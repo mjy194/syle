@@ -23,37 +23,40 @@ bool lat_build(void*out,size_t cap,uint64_t base,size_t*size){
  uint8_t*d=out;for(unsigned i=0;i<LAT_SIZE;i++)d[i]=b[i];*size=LAT_SIZE;return true;
 }
 
-bool lat_build_smp(void*out,size_t cap,uint64_t base,size_t*size){
- if(!out||!size||base!=LAT_GPA||cap<LAT_SMP_SIZE||cap>LAT_REGION_SIZE)return false;
- uint8_t b[LAT_SMP_SIZE]={0};
+bool lat_build_smp(void*out,size_t cap,uint64_t base,unsigned cpus,size_t*size){
+ if(cpus<2||cpus>LAT_SMP_MAX_CPUS||!out||!size||base!=LAT_GPA||
+    cap<LAT_SMP_SIZE(cpus)||cap>LAT_REGION_SIZE)return false;
+ uint8_t b[LAT_SMP_SIZE(LAT_SMP_MAX_CPUS)]={0};
+ unsigned madt_size=56+8*cpus,hpet_offset=128+madt_size+8;
  roots(b,base);
  uint8_t *x=b+64;
  header(x,"XSDT",52,1);
  put(x+36,base+128,8);
- put(x+44,base+208,8);
+ put(x+44,base+hpet_offset,8);
  checksum(x,52,9);
  uint8_t *m=b+128;
- header(m,"APIC",72,5);
+ header(m,"APIC",madt_size,5);
  put(m+36,0xfee00000,4);
  put(m+40,1,4); /* PCAT_COMPAT */
- for(unsigned id=0;id<2;id++){
+ for(unsigned id=0;id<cpus;id++){
   uint8_t *entry=m+44+id*8;
   entry[1]=8;
   entry[2]=id;
   entry[3]=id;
   entry[4]=1;
  }
- m[60]=1;m[61]=12;m[62]=2;
- put(m+64,0xfec00000,4);
- checksum(m,72,9);
- uint8_t *h=b+208;
+ uint8_t *io=m+madt_size-12;
+ io[0]=1;io[1]=12;io[2]=cpus;
+ put(io+4,0xfec00000,4);
+ checksum(m,madt_size,9);
+ uint8_t *h=b+hpet_offset;
  header(h,"HPET",56,1);
  put(h+36,LAT_SMP_HPET_ID,4);
  h[41]=32; /* GAS: system memory, 32-bit registers. */
  put(h+44,LAT_SMP_HPET_BASE,8);
  checksum(h,56,9);
  uint8_t *d=out;
- for(unsigned i=0;i<LAT_SMP_SIZE;i++)d[i]=b[i];
- *size=LAT_SMP_SIZE;
+ for(unsigned i=0;i<LAT_SMP_SIZE(cpus);i++)d[i]=b[i];
+ *size=LAT_SMP_SIZE(cpus);
  return true;
 }

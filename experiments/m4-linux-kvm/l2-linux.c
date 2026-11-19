@@ -236,6 +236,7 @@ struct l2_ap {
     struct l2_devices *devices;
     struct kvm_run *run;
     int vm, vcpu, host_cpu;
+    pthread_t thread;
     atomic_bool stop;
 };
 static void bind_cpu(int target) {
@@ -261,8 +262,8 @@ static void *run_ap(void *arg) {
 
 static void stop_worker(int sig) { (void)sig; }
 
-static void set_cpuid(int fd,struct kvm_cpuid2 *cpuid,bool smp,bool deadline,unsigned id) {
-    if (smp && !id) {
+static void set_cpuid(int fd,struct kvm_cpuid2 *cpuid,unsigned cpus,bool deadline,unsigned id) {
+    if (cpus > 1 && !id) {
         /* Linux uses the 1GHz KVM LAPIC bus and the advertised TSC ratio
          * to avoid estimating either rate from delayed virtual PIT edges. */
         unsigned eax, ebx, ecx, edx;
@@ -287,10 +288,10 @@ static void set_cpuid(int fd,struct kvm_cpuid2 *cpuid,bool smp,bool deadline,uns
             }
         }
     }
-    if(smp) for(unsigned i=0;i<cpuid->nent;i++){
+    if(cpus>1) for(unsigned i=0;i<cpuid->nent;i++){
         struct kvm_cpuid_entry2 *e=&cpuid->entries[i];
         if(e->function==1) {
-            e->ebx=(e->ebx&0xffff)|(2u<<16)|(id<<24);
+            e->ebx=(e->ebx&0xffff)|(cpus<<16)|(id<<24);
             e->ecx&=~((1u<<21)|(1u<<5)); /* xAPIC transport, VMX belongs to L1. */
             /* In-kernel KVM LAPIC reports this through the VM capability,
              * not through KVM_GET_SUPPORTED_CPUID. */
@@ -306,12 +307,22 @@ static void set_cpuid(int fd,struct kvm_cpuid2 *cpuid,bool smp,bool deadline,uns
 }
 
 int main(int argc,char **argv) {
-    bool deadline=argc==4 && !strcmp(argv[3],"--smp-shell-deadline");
-    bool smp_shell=deadline || (argc==4 && !strcmp(argv[3],"--smp-shell"));
-    bool smp=smp_shell || (argc==4 && !strcmp(argv[3],"--smp"));
+    bool deadline=(argc==4||argc==5) && !strcmp(argv[3],"--smp-shell-deadline");
+    bool smp_shell=deadline || ((argc==4||argc==5) && !strcmp(argv[3],"--smp-shell"));
+    bool smp=smp_shell || ((argc==4||argc==5) && !strcmp(argv[3],"--smp"));
     bool disk_root=argc==5 && !strcmp(argv[3],"--disk");
     bool interactive=disk_root || smp_shell || (argc==4 && !strcmp(argv[3],"--shell"));
-    if (argc != 3 && !interactive && !smp) { fprintf(stderr,"usage: %s bzImage initramfs.cpio [--shell | --disk ROOT.img | --smp | --smp-shell | --smp-shell-deadline]\n",argv[0]); return 2; }
+    if (argc != 3 && !interactive && !smp) { fprintf(stderr,"usage: %s bzImage initramfs.cpio [--shell | --disk ROOT.img | {--smp|--smp-shell|--smp-shell-deadline} [CPUS]]\n",argv[0]); return 2; }
+    unsigned cpus=smp?2:1;
+    if(smp && argc==5){
+        char *end;
+        unsigned long count=strtoul(argv[4],&end,10);
+        if(*end||count<2||count>LAT_SMP_MAX_CPUS){
+            fprintf(stderr,"L2 CPU count must be 2 through %u\n",LAT_SMP_MAX_CPUS);
+            return 2;
+        }
+        cpus=count;
+    }
     setbuf(stdout,NULL);
     size_t ks,rs;
     void *kernel = input(argv[1],&ks), *initrd = input(argv[2],&rs);
@@ -333,10 +344,10 @@ int main(int argc,char **argv) {
     }
     if(smp) {
         size_t acpi_size;
-        uint8_t acpi[LAT_SMP_SIZE];
+        uint8_t acpi[LAT_SMP_SIZE(LAT_SMP_MAX_CPUS)];
         uint8_t rsdp[8];
         for(unsigned i=0;i<sizeof rsdp;i++)rsdp[i]=LAT_GPA>>(8*i);
-        if(!lat_build_smp(acpi,sizeof acpi,LAT_GPA,&acpi_size)||
+        if(!lat_build_smp(acpi,sizeof acpi,LAT_GPA,cpus,&acpi_size)||
            !copy_ram(ram,LAT_GPA,acpi,acpi_size)||
            !copy_ram(ram,plan.params_addr+0x70,rsdp,sizeof rsdp))return 1;
     }
@@ -364,7 +375,7 @@ int main(int argc,char **argv) {
     if(!cpuid)return 1;
     cpuid->nent=256;
     check(ioctl(kvm,KVM_GET_SUPPORTED_CPUID,cpuid),"GET_SUPPORTED_CPUID");
-    set_cpuid(cpu,cpuid,smp,deadline,0);
+    set_cpuid(cpu,cpuid,cpus,deadline,0);
     struct kvm_sregs sr;
     check(ioctl(cpu,KVM_GET_SREGS,&sr),"GET_SREGS");
     sr.cr0=entry.cr0; sr.cr3=entry.cr3; sr.cr4=entry.cr4; sr.efer=entry.efer;
@@ -383,22 +394,25 @@ int main(int argc,char **argv) {
         .cmos={[6]=2,[7]=1,[8]=1,[9]=0x24,[10]=0x26,[11]=2,[13]=0x80,[0x32]=0x20},
         .lock=PTHREAD_MUTEX_INITIALIZER,
     };
-    struct l2_ap ap={.devices=&devices,.vm=vm};
+    struct l2_ap aps[LAT_SMP_MAX_CPUS-1]={0};
     struct uart *u=&devices.serial;
-    pthread_t ap_thread;
     if(smp) {
         cpu_set_t mask;
         check(sched_getaffinity(0,sizeof mask,&mask),"get CPU affinity");
-        int ids[2], found=0;
-        for(int id=0;id<CPU_SETSIZE&&found<2;id++)
+        int ids[LAT_SMP_MAX_CPUS];
+        unsigned found=0;
+        for(int id=0;id<CPU_SETSIZE&&found<cpus;id++)
             if(CPU_ISSET(id,&mask))ids[found++]=id;
-        if(found!=2){fprintf(stderr,"--smp needs two available L1 CPUs\n");return 1;}
+        if(found!=cpus){fprintf(stderr,"--smp needs %u available L1 CPUs\n",cpus);return 1;}
         bind_cpu(ids[0]);
-        ap.host_cpu=ids[1];
-        ap.vcpu=check(ioctl(vm,KVM_CREATE_VCPU,1),"CREATE_AP_VCPU");
-        set_cpuid(ap.vcpu,cpuid,true,deadline,1);
-        ap.run=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,ap.vcpu,0);
-        if(ap.run==MAP_FAILED){perror("AP mmap");return 1;}
+        for(unsigned id=1;id<cpus;id++){
+            struct l2_ap *ap=&aps[id-1];
+            ap->devices=&devices;ap->vm=vm;ap->host_cpu=ids[id];
+            ap->vcpu=check(ioctl(vm,KVM_CREATE_VCPU,id),"CREATE_AP_VCPU");
+            set_cpuid(ap->vcpu,cpuid,cpus,deadline,id);
+            ap->run=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,ap->vcpu,0);
+            if(ap->run==MAP_FAILED){perror("AP mmap");return 1;}
+        }
         struct sigaction wake={.sa_handler=stop_worker};
         sigemptyset(&wake.sa_mask);
         check(sigaction(SIGUSR1,&wake,NULL),"AP wake signal");
@@ -407,7 +421,8 @@ int main(int argc,char **argv) {
         sigemptyset(&alarm);
         sigaddset(&alarm,SIGALRM);
         int error=pthread_sigmask(SIG_BLOCK,&alarm,&saved);
-        if(!error)error=pthread_create(&ap_thread,NULL,run_ap,&ap);
+        for(unsigned i=0;!error&&i<cpus-1;i++)
+            error=pthread_create(&aps[i].thread,NULL,run_ap,&aps[i]);
         if(!error)error=pthread_sigmask(SIG_SETMASK,&saved,NULL);
         if(error){errno=error;perror("start AP worker");return 1;}
         printf("L2_BSP_WORKER online l1_cpu=%d\n",sched_getcpu());
@@ -439,20 +454,29 @@ int main(int argc,char **argv) {
                     check(ioctl(cpu,KVM_GET_REGS,&regs),"GET_REGS");
                     if (regs.rflags & 0x200) continue;
                     if(smp) {
-                        struct kvm_mp_state ap_state;
-                        atomic_store(&ap.stop,true);
-                        __atomic_store_n(&ap.run->immediate_exit,1,__ATOMIC_RELEASE);
-                        int error=pthread_kill(ap_thread,SIGUSR1);
-                        if(!error)error=pthread_join(ap_thread,NULL);
-                        if(error){errno=error;perror("stop AP worker");return 1;}
-                        check(ioctl(ap.vcpu,KVM_GET_MP_STATE,&ap_state),"AP GET_MP_STATE");
-                        struct kvm_regs ap_regs;
-                        check(ioctl(ap.vcpu,KVM_GET_REGS,&ap_regs),"AP GET_REGS");
-                        if(ap_state.mp_state!=KVM_MP_STATE_HALTED||(ap_regs.rflags&0x200)){
-                            fprintf(stderr,"AP did not halt: MP state=%u RFLAGS=%llx\n",ap_state.mp_state,ap_regs.rflags);
-                            return 1;
+                        for(unsigned i=0;i<cpus-1;i++){
+                            atomic_store(&aps[i].stop,true);
+                            __atomic_store_n(&aps[i].run->immediate_exit,1,__ATOMIC_RELEASE);
+                            int error=pthread_kill(aps[i].thread,SIGUSR1);
+                            if(error&&error!=ESRCH){errno=error;perror("stop AP worker");return 1;}
                         }
-                        printf("L2_SMP_SHUTDOWN bsp_halted=1 ap_mp_state=%u\n",ap_state.mp_state);
+                        for(unsigned i=0;i<cpus-1;i++){
+                            struct l2_ap *ap=&aps[i];
+                            int error=pthread_join(ap->thread,NULL);
+                            if(error){errno=error;perror("join AP worker");return 1;}
+                            struct kvm_mp_state ap_state;
+                            check(ioctl(ap->vcpu,KVM_GET_MP_STATE,&ap_state),"AP GET_MP_STATE");
+                            struct kvm_regs ap_regs;
+                            check(ioctl(ap->vcpu,KVM_GET_REGS,&ap_regs),"AP GET_REGS");
+                            if(ap_state.mp_state!=KVM_MP_STATE_HALTED||(ap_regs.rflags&0x200)){
+                                fprintf(stderr,"AP %u did not halt: MP state=%u RFLAGS=%llx\n",i+1,
+                                        ap_state.mp_state,ap_regs.rflags);
+                                return 1;
+                            }
+                            printf("L2_SMP_AP_HALTED id=%u\n",i+1);
+                        }
+                        printf("L2_SMP_SHUTDOWN bsp_halted=1 ap_mp_state=%u ap_count=%u\n",
+                               KVM_MP_STATE_HALTED,cpus-1);
                     }
                     puts("L2_SHUTDOWN_PASS halted=1 IF=0");
                     return 0;

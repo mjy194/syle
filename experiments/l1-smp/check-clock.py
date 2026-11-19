@@ -12,13 +12,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'm2'))
 from check_manual import Console
 
 
-def check_l2_busybox(console, clock_observe=0):
+def check_l2_busybox(console, clock_observe=0, cpus=2, boot_timeout=180):
     prompt = b'L2 busybox # '
-    console.expect(b'L2 | SYLE_LINUX_USERSPACE_READY', timeout=180)
+    console.expect(b'L2 | SYLE_LINUX_USERSPACE_READY', timeout=boot_timeout)
     console.expect(prompt)
     console.send(b'uname -s; cat /sys/devices/system/cpu/online\r')
     console.expect(b'\nLinux\r')
-    console.expect(b'\n0-1\r')
+    console.expect(f'\n0-{cpus - 1}\r'.encode())
     console.expect(prompt)
     token = secrets.token_hex(6).encode()
     console.send(b"printf 'L2_BUSYBOX_%s\\n' " + token + b'\r')
@@ -159,28 +159,43 @@ def check_migration(data, path):
         raise SystemExit(f'L2 migration order, file descriptor or state mismatch in {path}')
 
 
-def check_host_parallel(data, directory):
+def check_host_parallel(data, directory, cpus=2):
     affinity = json.loads((directory / 'affinity.json').read_text())
-    if ([cpu['syle_cpu'] for cpu in affinity] != [0, 1] or
-            len({(cpu['package'], cpu['core']) for cpu in affinity}) != 2):
+    if ([cpu['syle_cpu'] for cpu in affinity] != list(range(cpus)) or
+            len({(cpu['package'], cpu['core']) for cpu in affinity}) != cpus):
         raise SystemExit(f'The QEMU vCPU threads did not use separate physical cores in {directory}')
-    owner = re.search(rb'FMG.HOST_AP_OWNER vmcs=0x([0-9a-f]+)', data)
+    owners = re.findall(rb'FMG.HOST_AP_OWNER vmcs=0x([0-9a-f]+)\s+vmxon=0x([0-9a-f]+)', data)
     create = re.search(rb'FMG.CREATE generation=0x[0-9a-f]+\s+vmcs=0x([0-9a-f]+)', data)
-    if not owner or not create or owner[1] == create[1]:
-        raise SystemExit(f'Missing independent VMCS01 owners in {directory}')
-    _, marker, summary = data.rpartition(b'FMG.HOST_PARALLEL ')
-    summary = summary.split(b'FMG.RELEASE', 1)[0]
-    values = {key.decode(): int(value, 16) for key, value in re.findall(rb'(\w+)=0x([0-9a-f]+)', summary)}
+    if (not create or len(owners) != cpus - 1 or
+            len({create[1], *(vmcs for vmcs, _ in owners)}) != cpus or
+            len({vmxon for _, vmxon in owners}) != cpus - 1):
+        raise SystemExit(f'Missing independent VMX owners in {directory}')
+    before_release = data.rpartition(b'FMG.RELEASE generation=')[0]
+    report = re.findall(rb'^FMG.HOST_PARALLEL ((?:[^\r\n]|\r\n (?!\r\n))*)',
+                        before_release, re.MULTILINE)
     counts = ('ap_entries', 'l1_overlap_pairs', 'l2_overlap_pairs', 'l2_overlap_tsc',
               'cross_ipis', 'shared_ept_ack', 'bsp_l2_invept', 'ap_l2_invept')
-    if (not marker or any(values.get(key, 0) <= 0 for key in counts)
-            or values.get('host_ipi_ack', 0) < values['shared_ept_ack']
-            or any(values.get(key, -1) != 0 for key in ('ap_vmx_active', 'ap_vmxon', 'ap_vmcs'))
-            or b'L2_SMP_WORK_PASS workers=2' not in data
+    rows = []
+    for cpu, summary in enumerate(report, 1):
+        values = {key.decode(): int(value, 16)
+                  for key, value in re.findall(rb'(\w+)=0x([0-9a-f]+)', summary)}
+        if (values.get('l1_cpu', 1 if cpus == 2 else -1) != cpu
+                or any(values.get(key, 0) <= 0 for key in counts)
+                or values.get('host_ipi_ack', 0) < values['shared_ept_ack']
+                or any(values.get(key, -1) != 0 for key in ('ap_vmx_active', 'ap_vmxon', 'ap_vmcs'))
+                or (cpus > 2 and values.get('all_l1_overlap_groups', 0) <= 0)):
+            raise SystemExit(f'Incomplete parallelism or cleanup for CPU {cpu} in {directory}: {values}')
+        rows.append(values)
+    if (len(rows) != cpus - 1 or f'L2_SMP_WORK_PASS workers={cpus}'.encode() not in data
             or b'FMG.RESUME same_guest=1' not in data):
-        raise SystemExit(f'Incomplete host parallelism or AP cleanup evidence in {directory}: {values}')
-    print(f"{directory.name}: VM-entry overlaps L1={values['l1_overlap_pairs']} "
-          f"L2={values['l2_overlap_pairs']}, shared EPT acknowledgements={values['shared_ept_ack']}")
+        raise SystemExit(f'Incomplete host parallelism or AP cleanup evidence in {directory}')
+    for cpu, values in enumerate(rows, 1):
+        print(f"{directory.name}: CPU{cpu} VM-entry overlaps L1={values['l1_overlap_pairs']} "
+              f"L2={values['l2_overlap_pairs']}, shared EPT acknowledgements={values['shared_ept_ack']}")
+    if cpus > 2:
+        print(f"{directory.name}: four-way VM-entry overlap groups "
+              f"L1={rows[0]['all_l1_overlap_groups']} "
+              f"L2={rows[0].get('all_l2_overlap_groups', 0)}")
 
 
 def main():
@@ -192,22 +207,32 @@ def main():
     mode.add_argument('--nested', action='store_true', help='check the sequential L2 probes')
     mode.add_argument('--concurrent', action='store_true', help='check the interleaved L2 probes')
     mode.add_argument('--migrate', action='store_true', help='check one L2 vCPU migrating 0→1→0')
-    mode.add_argument('--l2-smp', action='store_true', help='check Linux in a single L2 with two vCPUs')
+    mode.add_argument('--l2-smp', action='store_true', help='check one L2 Linux guest with the configured vCPU count')
     parser.add_argument('--host-parallel', action='store_true',
                         help='require distinct physical cores, hardware overlap and AP teardown')
+    parser.add_argument('--vcpus', type=int, choices=range(2, 9), default=2, metavar='2..8',
+                        help='check the configured L1 CPU count')
     parser.add_argument('--l2-clock', type=int, default=0, metavar='SECONDS',
                         help='check three L2 TSC snapshots spaced by SECONDS; requires --trace-l2-clock build')
+    parser.add_argument('--l2-boot-timeout', type=int, default=180, metavar='SECONDS',
+                        help='maximum time to reach the L2 BusyBox console')
     parser.add_argument('--l2-tick-hz', type=int, metavar='HZ',
                         help='require both L2 LAPIC interrupt rates to be within 5%% of HZ')
     args = parser.parse_args()
     if args.host_parallel and not args.l2_smp:
         parser.error('--host-parallel requires --l2-smp')
+    if args.host_parallel and args.vcpus not in (2, 4):
+        parser.error('--host-parallel checks two or four vCPUs')
+    if args.vcpus > 2 and (args.concurrent or args.migrate or args.l2_clock):
+        parser.error('interleave, migration and L2 clock probes currently check two vCPUs')
     if args.l2_clock and (not args.l2_smp or not 1 <= args.l2_clock <= 300):
         parser.error('--l2-clock requires --l2-smp and an interval of 1–300 seconds')
     if args.l2_tick_hz is not None and (not args.l2_clock or args.l2_tick_hz < 1):
         parser.error('--l2-tick-hz requires --l2-clock and a positive rate')
     if args.observe < 1:
         parser.error('--observe must be positive')
+    if args.l2_boot_timeout < 1:
+        parser.error('--l2-boot-timeout must be positive')
     directory = args.run_directory.resolve()
     with socket.socket(socket.AF_UNIX) as stream:
         deadline = time.monotonic() + 30
@@ -230,17 +255,19 @@ def main():
                 console.expect(marker, 120)
             console.send(b'a')
             if args.l2_smp:
-                check_l2_busybox(console, args.l2_clock)
+                check_l2_busybox(console, args.l2_clock, args.vcpus, args.l2_boot_timeout)
                 console.expect(b'L2_SMP_RUNNER_DONE rc=0')
             else:
-                console.expect(b'SMP_DUAL_PASS', timeout=120)
+                marker = (b'SMP_DUAL_PASS' if args.vcpus == 2 else
+                          f'SMP_VCPU_PASS count={args.vcpus}'.encode())
+                console.expect(marker, timeout=120)
             deadline = time.monotonic() + args.observe
             while time.monotonic() < deadline:
                 console.receive()
             console.detach()
             console.send(b'p')
             console.expect(b'M2 paused')
-            if args.host_parallel:
+            if args.host_parallel or args.vcpus > 2:
                 console.send(b's')
                 console.expect(b'M2 running')
                 console.send(b'p')
@@ -251,31 +278,42 @@ def main():
     if args.l2_clock:
         check_l2_clock(data, path, args.l2_tick_hz)
     if args.host_parallel:
-        check_host_parallel(data, directory)
+        check_host_parallel(data, directory, args.vcpus)
     l1 = b'\n'.join(line for line in data.splitlines() if not line.startswith(b'L2 | '))
     sources = re.findall(rb'\bSwitched to clocksource ([\w-]+)', l1)
     if b'clocksource: hpet: mask:' not in data:
         raise SystemExit(f'Guest did not register the HPET clocksource in {path}')
-    markers = (b'SMP_ONLINE=0-1', b'SMP_PIN requested=0 actual=0', b'SMP_PIN requested=1 actual=1')
+    markers = [f'SMP_ONLINE=0-{args.vcpus - 1}'.encode()]
+    markers += [f'SMP_PIN requested={i} actual={i}'.encode() for i in range(args.vcpus)]
     if args.concurrent:
         check_interleaved(data, path)
     if args.migrate:
         check_migration(data, path)
     if args.l2_smp:
-        markers = (b'L2_BSP_WORKER online l1_cpu=0', b'L2_AP_WORKER online l1_cpu=1',
-                   b'L2_SMP_PIN actual=0', b'L2_SMP_PIN actual=1',
-                   b'L2_SMP_USERSPACE_PASS', b'L2_SMP_SHUTDOWN bsp_halted=1 ap_mp_state=3',
-                   b'L2_SMP_RUNNER_DONE rc=0')
-    if args.concurrent or args.migrate or args.l2_smp:
+        markers = [b'L2_BSP_WORKER online l1_cpu=0', b'L2_SMP_USERSPACE_PASS',
+                   b'L2_SMP_SHUTDOWN bsp_halted=1 ap_mp_state=3', b'L2_SMP_RUNNER_DONE rc=0',
+                   f'L2_SMP_WORK_PASS workers={args.vcpus}'.encode()]
+        markers += [f'L2_AP_WORKER online l1_cpu={cpu}'.encode() for cpu in range(1, args.vcpus)]
+        markers += [f'L2_SMP_PIN actual={cpu}'.encode() for cpu in range(args.vcpus)]
+        if args.vcpus > 2:
+            markers += [f'L2_SMP_AP_HALTED id={cpu}'.encode() for cpu in range(1, args.vcpus)]
+    if args.vcpus > 2:
+        pages = re.findall(rb'FMG.AP parked vmcs=(0x[0-9a-f]+)\s+ept=0x[0-9a-f]+\s+cpu=(0x[0-9a-f]+)', data)
+        if ([int(cpu, 16) for _, cpu in pages] != list(range(1, args.vcpus))
+                or len({page for page, _ in pages}) != args.vcpus - 1):
+            raise SystemExit(f'Missing distinct AP VMCS pages in {path}')
+        if b'FMG.RESUME same_guest=1' not in data:
+            raise SystemExit(f'Missing same-guest resume evidence in {path}')
+    if args.concurrent or args.migrate or args.l2_smp or args.vcpus > 2:
         release = data.rpartition(b'FMG.RELEASE generation=')[2].split(b'M2 closed', 1)[0]
         fields = dict(re.findall(rb'(\w+)=0x([0-9a-f]+)', release))
         if (not fields.get(b'pages_baseline') or fields[b'pages_baseline'] != fields.get(b'pages_after')
                 or any(int(fields.get(key, b'1'), 16) for key in (b'vmx_active', b'vmxon', b'vmcs'))
                 or any(int(fields.get(key, b'0'), 16) != 1 for key in (b'ept_released', b'adapter_revoked'))):
             raise SystemExit(f'Guest resources did not return to baseline in {path}')
-        print(f'{directory.name}: L2 exit state and resource release passed', flush=True)
+        print(f'{directory.name}: guest resource release passed', flush=True)
     if args.nested:
-        for cpu in range(2):
+        for cpu in range(args.vcpus):
             begin = f'SMP_PIN requested={cpu} actual={cpu}'.encode()
             end = f'SMP_KVM_L2_RESUME_PASS cpu={cpu}'.encode()
             _, start, tail = data.partition(begin)
@@ -294,9 +332,17 @@ def main():
     if (b'tsc' not in sources or any(name != b'tsc' for name in sources[sources.index(b'tsc'):])
             or b'Marking TSC unstable' in l1):
         raise SystemExit(f'Clocksource check failed in {path}: {sources!r}')
-    result = 'dual-vCPU L2 BusyBox round trip and halt' if args.l2_smp else (
-        'L2 migration' if args.migrate else 'interleaved L2 state' if args.concurrent else 'both affinities')
-    print(f'{directory.name}: tsc, CPUs 0-1, {result} passed, {args.observe}s observed')
+    if args.l2_smp:
+        result = f'{args.vcpus}-vCPU L2 BusyBox round trip and halt'
+    elif args.migrate:
+        result = 'L2 migration'
+    elif args.concurrent:
+        result = 'interleaved L2 state'
+    elif args.nested:
+        result = 'minimal L2 entry, exit and resume on every L1 CPU'
+    else:
+        result = 'L1 affinities'
+    print(f'{directory.name}: tsc, CPUs 0-{args.vcpus - 1}, {result} passed, {args.observe}s observed')
 
 
 if __name__ == '__main__':

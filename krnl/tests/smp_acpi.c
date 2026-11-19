@@ -110,5 +110,18 @@ int main(void)
     assert(!smp_acpi_discover_single(R,2,readmem,0,&t)); /* disabled but online-capable */
     w32(M+56,0);w32(M+48,0);fix(M,60,9);
     assert(!smp_acpi_discover_single(R,2,readmem,0,&t)); /* none enabled */
+
+    base(true);
+    mem[M+60]=9;mem[M+61]=16;w32(M+64,15);w32(M+68,1);
+    mem[M+76]=0;mem[M+77]=8;mem[M+79]=9;w32(M+80,1);
+    table(M,"APIC",84);
+    assert(smp_acpi_discover_count(R,2,4,readmem,0,&t));
+    assert(t.enabled_count==4 && t.ap_ids[0]==7 && t.ap_ids[1]==15 && t.ap_ids[2]==9);
+    saved=t;
+    assert(!smp_acpi_discover_count(R,2,3,readmem,0,&t));
+    assert(!smp_acpi_discover_count(R,2,5,readmem,0,&t));
+    w32(M+64,9);fix(M,84,9);
+    assert(!smp_acpi_discover_count(R,2,4,readmem,0,&t));
+    assert(!memcmp(&t,&saved,sizeof t));
     puts("smp_acpi: PASS");
 }

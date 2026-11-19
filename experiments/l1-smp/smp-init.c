@@ -5,6 +5,9 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <unistd.h>
+#ifndef SMP_VCPUS
+#define SMP_VCPUS 2
+#endif
 #ifdef SMP_NESTED_PROBE
 #include <sys/wait.h>
 #ifdef SMP_CONCURRENT_PROBE
@@ -123,7 +126,7 @@ int main(void)
     fclose(file);
     online[strcspn(online, "\n")] = 0;
     printf("SMP_ONLINE=%s\n", online);
-    for (int cpu = 0; cpu < 2; ++cpu) {
+    for (int cpu = 0; cpu < SMP_VCPUS; ++cpu) {
         cpu_set_t mask;
         CPU_ZERO(&mask);
         CPU_SET(cpu, &mask);
@@ -149,7 +152,9 @@ int main(void)
         printf("SMP_KVM_L2_RESUME_PASS cpu=%d\n", cpu);
 #endif
     }
-    if (strcmp(online, "0-1") == 0) {
+    char expected[64];
+    snprintf(expected, sizeof(expected), "0-%d", SMP_VCPUS - 1);
+    if (strcmp(online, expected) == 0) {
 #ifdef SMP_CONCURRENT_PROBE
         if (!run_concurrent())
             goto done;
@@ -167,11 +172,13 @@ int main(void)
             !WIFEXITED(status) || WEXITSTATUS(status))
             goto done;
 #endif
-        puts("SMP_DUAL_PASS");
+        printf("SMP_VCPU_PASS count=%d\n", SMP_VCPUS);
+        if (SMP_VCPUS == 2)
+            puts("SMP_DUAL_PASS");
         goto idle;
     }
 done:
-    puts("SMP_DUAL_FAIL");
+    puts("SMP_VCPU_FAIL");
 idle:
     for (;;)
         pause();

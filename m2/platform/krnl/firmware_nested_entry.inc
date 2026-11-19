@@ -11,7 +11,7 @@ static bool nested_batch_add(struct nested_vmcs_batch *b,uint32_t field,uint64_t
 }
 static bool nested_batch_exec(struct nested_vmcs_batch *b,bool write){
 #ifdef SYLE_M2_HOST_PARALLEL
- if(nested_current==&nested_contexts[1])return fmp_vmcs_batch(b,write);
+ if(nested_current!=nested_contexts)return fmp_vmcs_batch(b,write);
 #endif
  for(unsigned i=0;i<b->count;i++)
   if(write?!wr(b->entry[i].field,b->entry[i].value):!rd(b->entry[i].field,&b->entry[i].value))return false;
@@ -33,7 +33,9 @@ static void nested_page_free(void *ctx,struct nested_sparse_page page){
 }
 static bool nested_flush(void *ctx,uint64_t eptp){
  #ifdef SYLE_M2_HOST_PARALLEL
- return fmp_nested_invept(ctx==&nested_contexts[1].composed_budget,eptp);
+ const struct nested_l1_context *owner=(const void*)((const char*)ctx-
+                                                    offsetof(struct nested_l1_context,composed_budget));
+ return fmp_nested_invept(owner-nested_contexts,eptp);
 #else
  (void)ctx;return ops.invept(ops.context,eptp);
 #endif
@@ -44,7 +46,7 @@ static bool nested_flush(void *ctx,uint64_t eptp){
  * stop, VMXOFF, VMCLEAR or backing release. */
 static bool nested_clear(uint64_t page){
 #ifdef SYLE_M2_HOST_PARALLEL
- if(nested_current==&nested_contexts[1])return fmp_call(FMP_CLEAR,page,0);
+ if(nested_current!=nested_contexts)return fmp_call(nested_current-nested_contexts,FMP_CLEAR,page,0);
 #endif
  return ops.vmclear(ops.context,page);
 }
@@ -161,6 +163,7 @@ static bool nested_event_valid(uint64_t info){
  if(info&~UINT64_C(0x80000fff))return false;
  unsigned type=(info>>8)&7, vector=info&255;
  if(type==0)return !(info&(1u<<11));
+ if(type==2)return vector==2&&!(info&(1u<<11));
  if(type==6)return (vector==3||vector==4)&&!(info&(1u<<11));
  if(type!=3||vector>=32)return false;
  const uint32_t error_vectors=0x60227d00u; /* vectors with error codes */
@@ -260,6 +263,44 @@ static bool nested_preempt_ticks(const struct nested_l1_context *ctx,uint64_t *t
  return true;
 }
 #endif
+
+#ifdef SYLE_M2_L2_TSC_SCALING
+#define L2_TSC_OFFSET (1u<<3)
+#define L2_RDTSC_EXIT (1u<<12)
+#define L2_TSC_SCALE (1u<<25)
+
+/* VMCS12 TSC offset stays in 10 MHz units. Only VMCS02 gets the hardware
+ * transform. A new or invalid reference epoch falls back to trapped reads. */
+static uint32_t nested_tsc_sequence(struct nested_l1_context *ctx,uint64_t *offset){
+ const uint32_t sequence=m2_hv_ref.verified_sequence;
+ uint64_t primary,l1_offset=0;
+ if(!m2_hv_ref_sequence_valid(sequence)||!m2_hv_ref.vmx_multiplier||
+    (host.caps.primary&L2_RDTSC_EXIT)||!(host.caps.primary&((uint64_t)L2_TSC_OFFSET<<32))||
+    !(host.caps.secondary&((uint64_t)L2_TSC_SCALE<<32))||
+    !nvmx_peek(&ctx->vmcs,0x4002,&primary)||(primary&L2_RDTSC_EXIT))return 0;
+ if((primary&L2_TSC_OFFSET)&&!nvmx_peek(&ctx->vmcs,0x2010,&l1_offset))return 0;
+ *offset=m2_hv_ref.vmx_offset-virtual_tsc.origin+l1_offset;
+ return sequence;
+}
+
+static bool nested_tsc_revalidate(struct nested_l1_context *ctx){
+ if(!ctx->entry.tsc_sequence||m2_hv_ref_sequence_valid(ctx->entry.tsc_sequence))return true;
+ struct nested_vmcs_batch batch={0};
+ for(unsigned i=0;i<host.plan.count;i++){
+  const uint32_t field=host.plan.fields[i].encoding;
+  uint64_t value=ctx->cpu.fields[i];
+  if(field==0x4002)value=(value&~L2_TSC_OFFSET)|L2_RDTSC_EXIT;
+  else if(field==0x401e)value&=~L2_TSC_SCALE;
+  else continue;
+  if(!nested_batch_add(&batch,field,value))return false;
+  ctx->cpu.fields[i]=value;
+ }
+ if(!nested_batch_exec(&batch,true))return false;
+ ctx->entry.tsc_sequence=0;
+ return true;
+}
+#endif
+
 static bool nested_run_entry(void){
  struct nested_l1_context *ctx=nested_current;
  ctx->entry=(__typeof__(ctx->entry)){0};
@@ -341,6 +382,14 @@ static bool nested_run_entry(void){
  if(fresh)for(unsigned i=0;i<sizeof host_fields/sizeof *host_fields;i++)
   if(!wr(host_fields[i],host_values[i]))goto done;
  struct nested_vmcs_batch batch={0};
+#ifdef SYLE_M2_L2_TSC_SCALING
+ uint64_t tsc_offset=0;
+ if(long_mode)ctx->entry.tsc_sequence=nested_tsc_sequence(ctx,&tsc_offset);
+ if(ctx->entry.tsc_sequence&&ctx->cpu.tsc_multiplier!=m2_hv_ref.vmx_multiplier){
+  if(!nested_batch_add(&batch,0x2032,m2_hv_ref.vmx_multiplier))goto done;
+  ctx->cpu.tsc_multiplier=m2_hv_ref.vmx_multiplier;
+ }
+#endif
  for(unsigned i=0;i<host.plan.count;i++){
   uint32_t f=host.plan.fields[i].encoding;
   ctx->entry.field=f;
@@ -357,6 +406,11 @@ static bool nested_run_entry(void){
    if(!nvmx_peek(&ctx->vmcs,f,&primary))goto done;
    const uint32_t selective_exits=(1u<<2)|(1u<<9)|(1u<<15)|(1u<<16)|(1u<<30);
    v=(v&~selective_exits)|(primary&selective_exits);
+#if NESTED_L1_CPUS > 2
+   /* On the serial scheduler an AP in a spin loop spends its run slot
+    * waiting for work that can only be done by another vCPU. */
+   if(ctx!=nested_contexts&&long_mode&&(host.caps.primary&(UINT64_C(1)<<62)))v|=1u<<30;
+#endif
   }
   if((long_mode||unrestricted)&&(f==0x6000||f==0x6002||f==0x6004||f==0x6006))
    if(!nvmx_peek(&ctx->vmcs,f,&v))goto done;
@@ -367,6 +421,13 @@ static bool nested_run_entry(void){
      (!nvmx_peek(&ctx->vmcs,f,&v)||!v||v>15))goto done;
   if(f==0x4018&&(event&(1u<<11))&&!nvmx_peek(&ctx->vmcs,f,&v))goto done;
   if(f==0x201a)v=ctx->composed.eptp;
+#ifdef SYLE_M2_L2_TSC_SCALING
+  if(ctx->entry.tsc_sequence){
+   if(f==0x4002)v=(v&~L2_RDTSC_EXIT)|L2_TSC_OFFSET;
+   if(f==0x401e)v|=L2_TSC_SCALE;
+   if(f==0x2010)v=tsc_offset;
+  }
+#endif
   if(f==0x4004)v=UINT32_MAX;
   if(long_mode&&(f==0x4004||f==0x4006||f==0x4008))
    if(!nvmx_peek(&ctx->vmcs,f,&v))goto done;
@@ -428,6 +489,9 @@ static bool nested_execute_slice(void){
   }else
 #endif
   {
+#ifdef SYLE_M2_L2_TSC_SCALING
+   if(!nested_tsc_revalidate(ctx))break;
+#endif
 #ifdef SYLE_M2_DUAL_VCPU
    uint64_t ticks;
    if(!nested_preempt_ticks(ctx,&ticks)||!wr(0x482e,ticks))break;
@@ -485,6 +549,21 @@ static bool nested_execute_slice(void){
       !wr(0x4016,0))break;
    continue;
   }
+#if NESTED_L1_CPUS > 2
+  if(ctx->entry.reason==40){
+   uint64_t primary,len,rip,flags;
+   if(!nvmx_peek(&ctx->vmcs,0x4002,&primary))break;
+   if(primary&(1u<<30)){reflect=nested_save_exit();break;}
+   if(!rd(0x440c,&len)||!len||len>15||!rd(0x681e,&rip)||rip>UINT64_MAX-len||
+      !rd(0x6820,&flags)||!wr(0x681e,rip+len)||!wr(0x6820,flags&~UINT64_C(0x10000))||
+      !nested_reentry_event(ctx))break;
+   /* Yield immediately. Give peers a bounded head start when the AP
+    * cannot receive L2 interrupts, as at Linux's early CPU barriers. */
+   if(!(flags&0x200))ctx->pause_backoff=8;
+   attempt=limit;
+   break;
+  }
+#endif
   if(ctx->entry.reason==52){
 #ifdef SYLE_M2_DUAL_VCPU
 #ifdef SYLE_NESTED_VMX_TIMER

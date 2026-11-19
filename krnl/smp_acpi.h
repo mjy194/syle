@@ -6,9 +6,10 @@
 /* Reader must copy only accessible physical bytes, returning false otherwise.
  * Firmware must remain stable during discovery. No returned pointer is retained. */
 typedef bool (*smp_acpi_read_fn)(void *ctx, uint64_t pa, void *dst, size_t length);
+#define SMP_AP_LIMIT 3u
 struct smp_acpi_topology {
     uint64_t lapic_base;
-    uint32_t bsp_id, ap_id;
+    uint32_t bsp_id, ap_id, ap_ids[SMP_AP_LIMIT];
     unsigned enabled_count;
     bool used_xsdt;
 };
@@ -23,4 +24,7 @@ bool smp_acpi_discover(uint64_t rsdp_pa, uint32_t bsp_id,
 bool smp_acpi_discover_single(uint64_t rsdp_pa, uint32_t bsp_id,
                               smp_acpi_read_fn read, void *ctx,
                               struct smp_acpi_topology *out);
+bool smp_acpi_discover_count(uint64_t rsdp_pa, uint32_t bsp_id, unsigned cpus,
+                             smp_acpi_read_fn read, void *ctx,
+                             struct smp_acpi_topology *out);
 #endif

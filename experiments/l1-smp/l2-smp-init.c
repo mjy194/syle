@@ -12,6 +12,11 @@
 #include <sys/reboot.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#ifndef SMP_VCPUS
+#define SMP_VCPUS 2
+#endif
+
 static int pin(int cpu){
     cpu_set_t mask;
     CPU_ZERO(&mask);
@@ -20,17 +25,17 @@ static int pin(int cpu){
 }
 
 struct shared_work {
-    atomic_int ready[2];
-    uint64_t checksum[2];
+    atomic_int ready;
+    atomic_bool failed;
+    uint64_t checksum[SMP_VCPUS];
 };
 
 static int work_cpu(struct shared_work *work,int cpu) {
-    const int failed=pin(cpu);
-    atomic_store(&work->ready[cpu],failed?-1:1);
-    int sibling;
-    while(!(sibling=atomic_load(&work->ready[1-cpu])))
+    if(pin(cpu))atomic_store(&work->failed,1);
+    atomic_fetch_add(&work->ready,1);
+    while(atomic_load(&work->ready)<SMP_VCPUS&&!atomic_load(&work->failed))
         sched_yield();
-    if(failed||sibling<0)return 1;
+    if(atomic_load(&work->failed))return 1;
     uint64_t value=cpu+1;
     for(unsigned i=0;i<8000000;i++)
         value=value*UINT64_C(6364136223846793005)+1;
@@ -38,20 +43,34 @@ static int work_cpu(struct shared_work *work,int cpu) {
     return 0;
 }
 
-static int work_both_cpus(void) {
+static int work_all_cpus(void) {
     struct shared_work *work=mmap(NULL,sizeof *work,PROT_READ|PROT_WRITE,
                                   MAP_SHARED|MAP_ANONYMOUS,-1,0);
     if(work==MAP_FAILED)return 1;
-    atomic_init(&work->ready[0],0);
-    atomic_init(&work->ready[1],0);
-    pid_t peer=fork();
-    if(!peer)_exit(work_cpu(work,1));
-    int status=0;
-    int failed=peer<0||work_cpu(work,0);
-    if(peer>0&&(waitpid(peer,&status,0)!=peer||!WIFEXITED(status)||WEXITSTATUS(status)))
-        failed=1;
-    if(!work->checksum[0]||!work->checksum[1]||work->checksum[0]==work->checksum[1])
-        failed=1;
+    atomic_init(&work->ready,0);
+    atomic_init(&work->failed,0);
+    pid_t peers[SMP_VCPUS-1];
+    int started=0;
+    for(int cpu=1;cpu<SMP_VCPUS;cpu++){
+        pid_t peer=fork();
+        if(!peer)_exit(work_cpu(work,cpu));
+        if(peer<0){
+            atomic_store(&work->failed,1);
+            break;
+        }
+        peers[started++]=peer;
+    }
+    int failed=work_cpu(work,0);
+    for(int i=0;i<started;i++){
+        int status;
+        if(waitpid(peers[i],&status,0)!=peers[i]||!WIFEXITED(status)||WEXITSTATUS(status))
+            failed=1;
+    }
+    for(int cpu=0;cpu<SMP_VCPUS;cpu++){
+        if(!work->checksum[cpu])failed=1;
+        for(int prev=0;prev<cpu;prev++)
+            if(work->checksum[cpu]==work->checksum[prev])failed=1;
+    }
     munmap(work,sizeof *work);
     return failed;
 }
@@ -85,13 +104,15 @@ int main(void){
     FILE *f=fopen("/sys/devices/system/cpu/online","r");
     if(!f||!fgets(online,sizeof online,f))goto failed;
     fclose(f);
-    if(strcmp(online,"0-1\n"))goto failed;
-    for(int cpu=0;cpu<2;cpu++){
+    char expected[32];
+    snprintf(expected,sizeof expected,"0-%d\n",SMP_VCPUS-1);
+    if(strcmp(online,expected))goto failed;
+    for(int cpu=0;cpu<SMP_VCPUS;cpu++){
         if(pin(cpu))goto failed;
         dprintf(log,"<5>L2_SMP_PIN actual=%d\n",cpu);
     }
-    if(work_both_cpus())goto failed;
-    dprintf(log,"<5>L2_SMP_WORK_PASS workers=2\n");
+    if(work_all_cpus())goto failed;
+    dprintf(log,"<5>L2_SMP_WORK_PASS workers=%d\n",SMP_VCPUS);
     dprintf(log,"<5>L2_SMP_USERSPACE_PASS\n");
     if(sched_setaffinity(0,sizeof initial_mask,&initial_mask)||run_shell())goto failed;
     reboot(RB_HALT_SYSTEM);

@@ -79,8 +79,8 @@ static int fmg_failed_step(unsigned line){
  if(nested_enabled){log_text("NESTED.last_field=");log_hex(nested_current->last_field);log_text("\n");}
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
- log_text("FMG.LAPIC svr_writes=");log_hex(firmware_ap.svr_changes);log_text(" svr=");log_hex(firmware_ap.bsp_linux.irq.svr);log_text(" pic=");log_hex(disk_pic_active);log_text("\n");
- log_text("FMG.AP entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.mode.cr4);log_text(" efer=");log_hex(firmware_ap.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_ap.icr_low);log_text("\n");
+ log_text("FMG.LAPIC svr_writes=");log_hex(firmware_smp.svr_changes);log_text(" svr=");log_hex(firmware_smp.bsp_linux.irq.svr);log_text(" pic=");log_hex(disk_pic_active);log_text("\n");
+ log_text("FMG.AP entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.mode.cr4);log_text(" efer=");log_hex(firmware_ap.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_smp.icr_low);log_text("\n");
 #endif
  log_text("FMG.STEP_FAILED generation=");log_hex(fmg.generation);log_text(" line=");log_hex(line);
  log_text(" exits=");log_hex(fmg_observed);log_text(" reason=");log_hex(fmg_reason);
@@ -121,19 +121,30 @@ static bool fmg_snapshot(uint64_t*out){
  }
 #define HASH(x) h=fmg_hash(h,&x,sizeof x)
 #ifdef SYLE_M2_NESTED
- HASH(nested_enabled);if(nested_enabled)for(unsigned i=0;i<NESTED_L1_CPUS;i++){HASH(nested_contexts[i].vmcs);HASH(nested_contexts[i].parked_vmcs);HASH(nested_contexts[i].entry);}
+ HASH(nested_enabled);
+ if(nested_enabled)for(unsigned i=0;i<NESTED_L1_CPUS;i++){
+  HASH(nested_contexts[i].vmcs);HASH(nested_contexts[i].parked_vmcs);HASH(nested_contexts[i].entry);
+#if NESTED_L1_CPUS > 2
+  HASH(nested_contexts[i].pause_backoff);
+#endif
+ }
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
- HASH(firmware_ap);
- if(!firmware_ap.page||!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
- bool ap_ok=true;
- for(unsigned i=0;i<host.plan.count;i++){
-  uint64_t value;
-  if(!rd(host.plan.fields[i].encoding,&value)){ap_ok=false;break;}
-  h=fmg_hash(h,&value,sizeof value);
+ HASH(firmware_smp);HASH(firmware_aps);
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+  firmware_ap_id=id;
+  bool ap_ok=firmware_ap.page&&FW_SWITCH(host.vmcs_page,firmware_ap.page);
+  if(ap_ok){
+   for(unsigned i=0;i<host.plan.count;i++){
+    uint64_t value;
+    if(!rd(host.plan.fields[i].encoding,&value)){ap_ok=false;break;}
+    h=fmg_hash(h,&value,sizeof value);
+   }
+   if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
+  }
+  firmware_ap_id=1;
+  if(!ap_ok)return false;
  }
- if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
- if(!ap_ok)return false;
 #endif
  HASH(mode);HASH(irq_session);HASH(irq_window);HASH(halt_state);HASH(pause_state);HASH(active_apic);HASH(virtual_tsc);HASH(pci);HASH(cmos);HASH(fwcfg);HASH(debug_bank);HASH(disk_state);HASH(disk_legacy);HASH(disk_pic_run);HASH(disk_gp);HASH(disk_pit2);HASH(disk_debug_bank);
 #undef HASH
@@ -177,7 +188,10 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  fmg.owned=true;fmg.failed=false;fmg.paused=false;fmg.running=false;fmg.baseline_pages=pmm_get_stats().allocated_pages;fmg.generation++;
  if(!fmg_prepare_runtime()){fmg.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host.open_stage);log_text("\n");goto done;}
 #ifdef SYLE_M2_DUAL_VCPU
- log_text("FMG.AP parked vmcs=");log_hex(firmware_ap.page);log_text(" ept=");log_hex(mem.eptp);log_text("\n");
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+  log_text("FMG.AP parked vmcs=");log_hex(firmware_aps[id-1].page);
+  log_text(" ept=");log_hex(mem.eptp);log_text(" cpu=");log_hex(id);log_text("\n");
+ }
 #endif
  fmg.prepared=true;result=0;
  log_text("FMG.CREATE generation=");log_hex(fmg.generation);log_text(" vmcs=");log_hex(host.vmcs_page);log_text(" ept=");log_hex(mem.eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-fmg.baseline_pages);log_text("\n");
@@ -227,12 +241,18 @@ static int fmg_release(void*ctx){
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
 #ifdef SYLE_M2_HOST_PARALLEL
- if(!fmp_call(FMP_CLOSE,0,0))goto done;
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++)
+  if(!fmp_call(id,FMP_CLOSE,0,0))goto done;
 
 #else
- if(firmware_ap.page&&(!ops.vmclear(ops.context,firmware_ap.page)||!release(0,firmware_ap.page)))fatal();
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+  uint64_t page=firmware_aps[id-1].page;
+  if(page&&(!ops.vmclear(ops.context,page)||!release(0,page)))fatal();
+ }
 #endif
- firmware_ap=(__typeof__(firmware_ap)){0};
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++)firmware_aps[id-1]=(struct firmware_ap_cpu){0};
+ firmware_smp=(__typeof__(firmware_smp)){0};
+ firmware_ap_id=1;
 #endif
 #ifdef SYLE_NESTED_VMX_TIMER
  uint64_t ref_reads=m2_hv_ref.fast_reads;
@@ -249,8 +269,6 @@ static int fmg_release(void*ctx){
  if(pmm_get_stats().allocated_pages!=fmg.baseline_pages){log_text("FMG.RELEASE page_balance_failed\n");goto done;}
 #ifdef SYLE_M2_HOST_PARALLEL
  fmp_report();
- fmp.entries=fmp.l1_pairs=fmp.nested_pairs=fmp.overlap_ticks=fmp.shootdowns=fmp.cross_ipis=0;
- fmp.nested_flushes[0]=fmp.nested_flushes[1]=0;
 #endif
  observation_deferred=false;observation_finished=true;console_sample_quiet=false;
 #ifdef SYLE_NESTED_VMX_TIMER

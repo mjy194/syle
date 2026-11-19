@@ -17,5 +17,27 @@ int main(void) {
     BAD(0x8001,0x100000,0x4010000,entry);BAD(0x8000,0x100000000ULL,0x4010000,entry);
     BAD(0x8000,0x100001,0x4010000,entry);BAD(0x8000,0x100000,0x800000000000ULL,entry);
     BAD(0x8000,0x100000,0x4010000,0);
+
+    struct smp_cpu_boot aps[] = {
+        {7, 0x4010000, (void *)0x4020000},
+        {2, 0x4030000, (void *)0x4040000},
+        {19, 0x4050000, (void *)0x4060000},
+    };
+    assert(smp_bootstrap_prepare_many(page,0x8000,0x100000,entry,aps,3));
+    assert(read_le(0x204,4)==3);
+    for(unsigned i=0;i<3;i++){
+        const unsigned record=0x280+24*i;
+        assert(read_le(record,4)==aps[i].apic_id);
+        assert(read_le(record+8,8)==aps[i].stack_top);
+        assert(read_le(record+16,8)==(uintptr_t)aps[i].context);
+    }
+    memcpy(before,page,sizeof before);
+    aps[2].apic_id=7;
+    assert(!smp_bootstrap_prepare_many(page,0x8000,0x100000,entry,aps,3));
+    assert(!memcmp(before,page,sizeof before));
+    aps[2].apic_id=19;
+    aps[2].stack_top=aps[1].stack_top;
+    assert(!smp_bootstrap_prepare_many(page,0x8000,0x100000,entry,aps,3));
+    assert(!memcmp(before,page,sizeof before));
     puts("PASS SMP bootstrap layout and atomic input rejection");
 }

@@ -56,10 +56,28 @@ smp_trampoline_start:
     wrmsr /* GS_BASE */
     inc %ecx
     wrmsr /* KERNEL_GS_BASE */
+    mov .Lsmp_config+4(%rip),%r8d
+    test %r8d,%r8d
+    jnz .Lsmp_select_ap
     mov .Lsmp_config+8(%rip),%rsp
+    mov .Lsmp_config+24(%rip),%rdi
+    jmp .Lsmp_enter
+.Lsmp_select_ap:
+    mov $1,%eax
+    cpuid
+    shr $24,%ebx
+    lea smp_trampoline_start+0x280(%rip),%rsi
+1:  cmp (%rsi),%ebx
+    je 2f
+    add $24,%rsi
+    dec %r8d
+    jnz 1b
+    jmp .Lsmp_stopped
+2:  mov 8(%rsi),%rsp
+    mov 16(%rsi),%rdi
+.Lsmp_enter:
     and $-16,%rsp
     xor %ebp,%ebp
-    mov .Lsmp_config+24(%rip),%rdi
     mov .Lsmp_config+16(%rip),%rax
     call *%rax
 .Lsmp_stopped:
@@ -69,7 +87,7 @@ smp_trampoline_start:
 .org 0x200
 .Lsmp_config:
     .long 0 /* CR3 */
-    .long 0
+    .long 0 /* number of AP-specific records at 0x280, zero for legacy */
     .quad 0 /* stack top */
     .quad 0 /* C entry */
     .quad 0 /* context */

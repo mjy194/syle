@@ -2,11 +2,26 @@
 # Usage: build-l2-smp-disk.sh bzImage base-root.ext2 gnu-efi-prefix gen_init_cpio new-output-dir [L2-bzImage]
 set -eu
 [ "$#" = 5 ] || [ "$#" = 6 ]
+cpus=${SMP_VCPUS:-2}
+case "$cpus" in
+    [2-8]) ;;
+    *) echo 'SMP_VCPUS must be 2 through 8' >&2; exit 2 ;;
+esac
 case "${L2_CLOCKEVENT:-lapic}" in
     lapic) mode=--smp-shell ;;
     tsc-deadline) mode=--smp-shell-deadline ;;
     *) echo 'L2_CLOCKEVENT must be lapic or tsc-deadline' >&2; exit 2 ;;
 esac
+min_timer_period_us=${L2_MIN_TIMER_PERIOD_US:-}
+if [ -n "$min_timer_period_us" ]; then
+    case "$min_timer_period_us" in
+        0*|*[!0-9]*) echo 'L2_MIN_TIMER_PERIOD_US must be a positive decimal integer' >&2; exit 2 ;;
+    esac
+    if ! { [ "$min_timer_period_us" -ge 1 ] && [ "$min_timer_period_us" -le 4294967295 ]; }; then
+        echo 'L2_MIN_TIMER_PERIOD_US must be a positive 32-bit integer' >&2
+        exit 2
+    fi
+fi
 busybox=$(realpath "${BUSYBOX:-$(command -v busybox)}")
 [ -x "$busybox" ]
 if readelf -l "$busybox" | grep -q INTERP; then
@@ -16,7 +31,7 @@ fi
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 mkdir -- "$5"
 out=$(cd -- "$5" && pwd)
-musl-gcc -static -Wall -Wextra -Werror -Os "$repo/experiments/l1-smp/l2-smp-init.c" -o "$out/l2-init"
+musl-gcc -DSMP_VCPUS="$cpus" -static -Wall -Wextra -Werror -Os "$repo/experiments/l1-smp/l2-smp-init.c" -o "$out/l2-init"
 musl-gcc -static -Wall -Wextra -Werror -Os "$repo/experiments/l1-smp/l2-clock.c" -o "$out/l2-clock"
 # gen_init_cpio creates the guest device nodes without privileges on the host.
 cat >"$out/initramfs.list" <<LIST
@@ -41,9 +56,23 @@ kvm="$repo/experiments/m4-linux-kvm"
 cc -static -pthread -Os -Wall -Wextra -Werror -I"$repo/krnl" -DLB_RAM_SIZE=50331648 \
     "$kvm/l2-linux.c" "$kvm/l2-disk.c" "$repo/krnl/virtio_blk/rw_backend.c" \
     "$repo/krnl/linux_boot.c" "$repo/krnl/linux_acpi_topology.c" -o "$out/l2-run"
-printf '#!/bin/sh\n/l2-run /l2-kernel /l2-initrd %s\n' "$mode" >"$out/smp-init"
+printf '#!/bin/sh\nold_timer_period=\n' >"$out/smp-init"
+if [ -n "$min_timer_period_us" ]; then
+    printf 'min_timer_period_us=%s\n' "$min_timer_period_us" >>"$out/smp-init"
+    cat >>"$out/smp-init" <<'INIT'
+param=/sys/module/kvm/parameters/min_timer_period_us
+[ -r "$param" ] || /bin/busybox mount -t sysfs sysfs /sys || exit 1
+old_timer_period=$(/bin/busybox cat "$param") || exit 1
+printf '%s\n' "$min_timer_period_us" >"$param" || exit 1
+printf 'L1 KVM min_timer_period_us=%s\n' "$(/bin/busybox cat "$param")"
+INIT
+fi
+printf '/l2-run /l2-kernel /l2-initrd %s %s\n' "$mode" "$cpus" >>"$out/smp-init"
 cat >>"$out/smp-init" <<'INIT'
 rc=$?
+if [ -n "${old_timer_period:-}" ] && ! printf '%s\n' "$old_timer_period" >"$param"; then
+    rc=1
+fi
 echo "L2_SMP_RUNNER_DONE rc=$rc"
 while :; do /bin/busybox sleep 3600; done
 INIT

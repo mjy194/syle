@@ -356,9 +356,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
     EFI_GUID acpi1 = ACPI_TABLE_GUID, acpi2 = ACPI_20_TABLE_GUID;
     for (UINTN i = 0; i < system->NumberOfTableEntries; ++i) {
         EFI_CONFIGURATION_TABLE *t = &system->ConfigurationTable[i];
-        if (CompareGuid(&t->VendorGuid, &acpi2) == 0) {
+        if (CompareMem(&t->VendorGuid, &acpi2, sizeof acpi2) == 0) {
             boot.acpi_rsdp = (UINTN)t->VendorTable; boot.acpi_revision = 2;
-        } else if (boot.acpi_revision != 2 && CompareGuid(&t->VendorGuid, &acpi1) == 0) {
+        } else if (boot.acpi_revision != 2 &&
+                   CompareMem(&t->VendorGuid, &acpi1, sizeof acpi1) == 0) {
             boot.acpi_rsdp = (UINTN)t->VendorTable; boot.acpi_revision = 1;
         }
     }

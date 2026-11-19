@@ -19,8 +19,17 @@ p.add_argument('--socket',action='store_true',help='use serial.sock for an exter
 p.add_argument('--check',action='store_true',help='run the serial acceptance check and shut down QEMU')
 p.add_argument('--idle',type=int,default=130,help='seconds of guest idle in --check mode')
 p.add_argument('--display',choices=('none','gtk'),default='none')
-p.add_argument('--host-parallel',action='store_true',help='pin two Syle host vCPUs to distinct physical cores')
+p.add_argument('--host-parallel',action='store_true',help='pin the Syle host vCPUs to distinct physical cores')
 a=p.parse_args()
+host_profile=a.build/'host-cpus'
+if host_profile.is_file():
+    value=host_profile.read_text().strip()
+    if value not in ('2','4'):
+        p.error('invalid host CPU count in build profile')
+    host_cpus=int(value)
+    a.host_parallel=True
+else:
+    host_cpus=2 if a.host_parallel else 1
 cores={}
 if a.host_parallel:
     for cpu in sorted(os.sched_getaffinity(0)):
@@ -28,8 +37,8 @@ if a.host_parallel:
         key=tuple(int((topology/name).read_text()) for name in ('physical_package_id','core_id'))
         if all(part>=0 for part in key):
             cores.setdefault(key,cpu)
-    if len(cores)<2:
-        p.error('--host-parallel requires two available physical cores')
+    if len(cores)<host_cpus:
+        p.error(f'--host-parallel requires {host_cpus} available physical cores')
 os.umask(0o077)
 out=a.run_directory.resolve()
 out.mkdir(exist_ok=False)
@@ -51,7 +60,8 @@ shutil.copyfile(built/'firmware-mgmt.elf',esp/'syle/mgmt.elf')
 shutil.copyfile(a.seed,esp/'syle/disk.img')
 (esp/'syle/boot.cfg').write_text('default=normal\ntimeout=0\ntitle=Syle\n')
 shutil.copyfile(a.vars,out/'vars.fd')
-cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host,hv-time=on','-smp','2,sockets=1,cores=2,threads=1' if a.host_parallel else '1','-m','512M',
+cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host,hv-time=on',
+     '-smp',f'{host_cpus},sockets=1,cores={host_cpus},threads=1','-m','512M',
      '-drive','if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
      '-drive','if=pflash,format=raw,file=vars.fd','-drive','if=none,id=esp,format=raw,readonly=on,file=fat:esp',
      '-device','virtio-blk-pci,drive=esp,bootindex=1','-nic','none','-display',a.display,'-monitor','none',
@@ -91,8 +101,8 @@ def pin_host_cpus():
 
             execute('qmp_capabilities')
             vcpus=sorted(execute('query-cpus-fast'),key=lambda v:v['cpu-index'])
-            if [v['cpu-index'] for v in vcpus]!=[0,1]:
-                raise RuntimeError('expected two Syle host CPUs')
+            if [v['cpu-index'] for v in vcpus]!=list(range(host_cpus)):
+                raise RuntimeError(f'expected {host_cpus} Syle host CPUs')
             assigned=[]
             for info,((package,core),cpu) in zip(vcpus,cores.items()):
                 tid=info['thread-id']

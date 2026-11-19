@@ -14,7 +14,7 @@ bool frfb_io(struct frfb_state*s,struct ffc_state*f,uint16_t port,unsigned width
  if((op&~30u)||((op&2)!=0)+((op&4)!=0)+((op&16)!=0)!=1)return false;
  if(op&8){uint64_t key=ctl>>16;if(!ffc_io(f,0x510,2,false,&key))return false;}
  else if(ctl>>16)return false;
- bool table_read=(op&2)&&f->cpu_count_le[0]==2&&(f->selector==0x19||f->selector==0x21||f->selector==0x22);
+ bool table_read=(op&2)&&f->cpu_count_le[0]>1&&(f->selector==0x19||f->selector==0x21||f->selector==0x22);
  if(n>sizeof b&&(!table_read||n>384))return false;
  if((op&4)==0&&n&&(!owned(ctx,target,n)||overlap(desc,16,target,n)))return false;
  if(op&2){

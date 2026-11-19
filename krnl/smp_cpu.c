@@ -30,6 +30,28 @@ bool smp_bootstrap_prepare(void *page,uint64_t physical,uint64_t cr3,
     __atomic_thread_fence(__ATOMIC_RELEASE);
     return true;
 }
+bool smp_bootstrap_prepare_many(void *page,uint64_t physical,uint64_t cr3,
+    void (*entry)(void *),const struct smp_cpu_boot *cpus,unsigned count) {
+    if(!cpus||!count||count>SMP_AP_LIMIT)return false;
+    for(unsigned i=0;i<count;i++){
+        uint64_t stack=cpus[i].stack_top;
+        if(cpus[i].apic_id>255||stack<32||!canonical(stack)||!canonical(stack-32)||
+           !canonical((uintptr_t)cpus[i].context))return false;
+        for(unsigned j=0;j<i;j++)
+            if(cpus[i].apic_id==cpus[j].apic_id||stack==cpus[j].stack_top)return false;
+    }
+    if(!smp_bootstrap_prepare(page,physical,cr3,cpus[0].stack_top,entry,cpus[0].context))return false;
+    unsigned char *p=page;
+    put(p+0x204,count,4);
+    for(unsigned i=0;i<count;i++){
+        unsigned char *record=p+0x280+24*i;
+        put(record,cpus[i].apic_id,4);
+        put(record+8,cpus[i].stack_top,8);
+        put(record+16,(uintptr_t)cpus[i].context,8);
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    return true;
+}
 struct __attribute__((packed)) smp_table_ptr {uint16_t limit;uint64_t base;};
 struct __attribute__((packed)) smp_gate {
     uint16_t low,selector;uint8_t ist,flags;uint16_t mid;uint32_t high,reserved;
@@ -40,42 +62,59 @@ struct __attribute__((packed)) smp_tss {
     uint16_t reserved3,iomap;
 };
 _Static_assert(sizeof(struct smp_tss)==104,"x86-64 TSS size");
-static struct smp_gate ap_idt[256] __attribute__((aligned(16)));
-static uint64_t ap_gdt[5] __attribute__((aligned(16)));
-static struct smp_tss ap_tss;
-static unsigned char ap_ist[32768] __attribute__((aligned(16)));
-static unsigned char ap_df_ist[16384] __attribute__((aligned(16)));
-static unsigned char ap_nmi_ist[16384] __attribute__((aligned(16)));
-static struct smp_cpu_fault *ap_fault;
-static unsigned char ap_ipi_ist[16384] __attribute__((aligned(16)));
-static void (*ap_ipi_handler)(void *);
-static void *ap_ipi_context;
+struct smp_cpu_local {
+    _Alignas(16) struct smp_gate idt[256];
+    _Alignas(16) uint64_t gdt[5];
+    struct smp_tss tss;
+    _Alignas(16) unsigned char ist[32768],df_ist[16384],nmi_ist[16384],ipi_ist[16384];
+    struct smp_cpu_fault *fault;
+    void (*ipi_handler)(void *);
+    void *ipi_context;
+    volatile uint64_t vmx_fault_rip;
+};
+static struct smp_cpu_local ap_cpus[SMP_AP_LIMIT];
+static struct smp_cpu_local *current_ap(void) {
+    struct smp_table_ptr gdt;
+    __asm__ volatile("sgdt %0":"=m"(gdt));
+    for(unsigned i=0;i<SMP_AP_LIMIT;i++)
+        if(gdt.base==(uintptr_t)ap_cpus[i].gdt)return &ap_cpus[i];
+    return 0;
+}
+volatile uint64_t *smp_cpu_vmx_fault_slot(void) {
+    struct smp_cpu_local *cpu=current_ap();
+    return cpu?&cpu->vmx_fault_rip:0;
+}
 extern void smp_ipi_entry(void);
 extern const uintptr_t smp_exception_stubs[33];
 extern void smp_load_gdt(const struct smp_table_ptr *);
 void smp_cpu_init(struct smp_cpu_fault *fault) {
+    smp_cpu_init_at(0,fault);
+}
+void smp_cpu_init_at(unsigned slot,struct smp_cpu_fault *fault) {
     __asm__ volatile("cli":::"memory");
-    ap_fault=fault;
-    /* Dedicated single-AP descriptor; LTR busy-bit cannot touch BSP GDT. */
-    ap_tss=(struct smp_tss){0};
-    ap_tss.ist[0]=(uintptr_t)(ap_ist+sizeof ap_ist);
-    ap_tss.ist[1]=(uintptr_t)(ap_df_ist+sizeof ap_df_ist);
-    ap_tss.ist[2]=(uintptr_t)(ap_nmi_ist+sizeof ap_nmi_ist);
-    ap_tss.ist[3]=(uintptr_t)(ap_ipi_ist+sizeof ap_ipi_ist);
-    ap_tss.iomap=sizeof ap_tss;
-    uint64_t base=(uintptr_t)&ap_tss,limit=sizeof ap_tss-1;
-    ap_gdt[0]=0;
-    ap_gdt[1]=UINT64_C(0x00af9b000000ffff);
-    ap_gdt[2]=UINT64_C(0x00cf93000000ffff);
-    ap_gdt[3]=limit|((base&0xffffff)<<16)|(UINT64_C(0x89)<<40)|(((base>>24)&255)<<56);
-    ap_gdt[4]=base>>32;
+    if(slot>=SMP_AP_LIMIT)for(;;)__asm__ volatile("hlt");
+    struct smp_cpu_local *cpu=&ap_cpus[slot];
+    cpu->fault=fault;
+    /* LTR can set the busy bit in this CPU's own GDT. */
+    cpu->tss=(struct smp_tss){0};
+    cpu->tss.ist[0]=(uintptr_t)(cpu->ist+sizeof cpu->ist);
+    cpu->tss.ist[1]=(uintptr_t)(cpu->df_ist+sizeof cpu->df_ist);
+    cpu->tss.ist[2]=(uintptr_t)(cpu->nmi_ist+sizeof cpu->nmi_ist);
+    cpu->tss.ist[3]=(uintptr_t)(cpu->ipi_ist+sizeof cpu->ipi_ist);
+    cpu->tss.iomap=sizeof cpu->tss;
+    uint64_t base=(uintptr_t)&cpu->tss,limit=sizeof cpu->tss-1;
+    cpu->gdt[0]=0;
+    cpu->gdt[1]=UINT64_C(0x00af9b000000ffff);
+    cpu->gdt[2]=UINT64_C(0x00cf93000000ffff);
+    cpu->gdt[3]=limit|((base&0xffffff)<<16)|(UINT64_C(0x89)<<40)|(((base>>24)&255)<<56);
+    cpu->gdt[4]=base>>32;
     for(unsigned i=0;i<256;i++) {
         uint64_t a=smp_exception_stubs[i<32?i:32];
-        ap_idt[i]=(struct smp_gate){a&0xffff,8,i==8?2:i==2?3:1,0x8e,
+        cpu->idt[i]=(struct smp_gate){a&0xffff,8,i==8?2:i==2?3:1,0x8e,
                                   (a>>16)&0xffff,a>>32,0};
     }
-    struct smp_table_ptr gdtr={sizeof ap_gdt-1,(uintptr_t)ap_gdt};
-    struct smp_table_ptr idtr={sizeof ap_idt-1,(uintptr_t)ap_idt};
+    struct smp_table_ptr gdtr={sizeof cpu->gdt-1,(uintptr_t)cpu->gdt};
+    struct smp_table_ptr idtr={sizeof cpu->idt-1,(uintptr_t)cpu->idt};
     smp_load_gdt(&gdtr);
     uint16_t tr=0x18;
     __asm__ volatile("ltr %0"::"r"(tr):"memory");
@@ -84,25 +123,28 @@ void smp_cpu_init(struct smp_cpu_fault *fault) {
 __attribute__((noreturn)) void smp_cpu_fault_publish(uint64_t vector,uint64_t error,
     uint64_t rip,uint64_t cr2) {
     /* No firmware, console, locks or allocation. Never return to bad state. */
-    if(ap_fault) {
-        ap_fault->vector=vector;ap_fault->error=error;
-        ap_fault->rip=rip;ap_fault->cr2=cr2;
-        __atomic_store_n(&ap_fault->valid,1,__ATOMIC_RELEASE);
+    struct smp_cpu_local *cpu=current_ap();
+    if(cpu&&cpu->fault) {
+        cpu->fault->vector=vector;cpu->fault->error=error;
+        cpu->fault->rip=rip;cpu->fault->cr2=cr2;
+        __atomic_store_n(&cpu->fault->valid,1,__ATOMIC_RELEASE);
     }
     for(;;)__asm__ volatile("cli; hlt":::"memory");
 }
 
 void smp_cpu_set_ipi(void (*handler)(void *),void *context) {
-    /* IF=0 and single AP makes descriptor publication nonconcurrent with
-     * maskable delivery. Unknown vectors retain the fail-closed gates. */
-    ap_ipi_context=context;
-    ap_ipi_handler=handler;
+    struct smp_cpu_local *cpu=current_ap();
+    if(!cpu)smp_cpu_fault_publish(0x40,0,0,0);
+    /* The AP installs its own gate with IF clear. */
+    cpu->ipi_context=context;
+    cpu->ipi_handler=handler;
     __asm__ volatile("":::"memory");
     uint64_t a=(uintptr_t)smp_ipi_entry;
-    ap_idt[0x40]=(struct smp_gate){a&0xffff,8,4,0x8e,(a>>16)&0xffff,a>>32,0};
+    cpu->idt[0x40]=(struct smp_gate){a&0xffff,8,4,0x8e,(a>>16)&0xffff,a>>32,0};
     __asm__ volatile("":::"memory");
 }
 void smp_cpu_ipi_dispatch(void) {
-    if(!ap_ipi_handler) smp_cpu_fault_publish(0x40,0,0,0);
-    ap_ipi_handler(ap_ipi_context);
+    struct smp_cpu_local *cpu=current_ap();
+    if(!cpu||!cpu->ipi_handler) smp_cpu_fault_publish(0x40,0,0,0);
+    cpu->ipi_handler(cpu->ipi_context);
 }

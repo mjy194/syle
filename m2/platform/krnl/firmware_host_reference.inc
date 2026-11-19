@@ -9,11 +9,18 @@ static struct {
  const struct m2_hv_tsc_page *view;
  uint64_t page,last,fast_reads;
  uint32_t verified_sequence;
+#ifdef SYLE_M2_L2_TSC_SCALING
+ uint64_t vmx_multiplier,vmx_offset;
+#endif
 } m2_hv_ref;
 extern bool lvn_read_reference_tsc_page_msr(uint64_t*);
 extern bool lvn_write_reference_tsc_page_msr(uint64_t);
 
-static uint32_t m2_hv_ref_read(uint64_t *value){
+struct m2_hv_reference_sample {
+ uint64_t ticks,tsc,scale;
+};
+
+static uint32_t m2_hv_ref_read(struct m2_hv_reference_sample *sample){
  const struct m2_hv_tsc_page *p=m2_hv_ref.view;
  uint32_t seq=__atomic_load_n(&p->sequence,__ATOMIC_ACQUIRE);
  if(!seq)return 0;
@@ -22,31 +29,39 @@ static uint32_t m2_hv_ref_read(uint64_t *value){
  uint32_t a,d;
  __asm__ volatile("lfence;rdtsc;lfence":"=a"(a),"=d"(d)::"memory");
  if(!scale||seq!=__atomic_load_n(&p->sequence,__ATOMIC_ACQUIRE))return 0;
- uint64_t tsc=((uint64_t)d<<32)|a;
- *value=(uint64_t)(((__uint128_t)tsc*scale)>>64)+offset;
+ sample->tsc=((uint64_t)d<<32)|a;
+ sample->scale=scale;
+ sample->ticks=(uint64_t)(((__uint128_t)sample->tsc*scale)>>64)+offset;
  return seq;
 }
 
 static bool m2_hv_ref_sample(void *arg,struct lhc_sample *sample){
  (void)arg;
  const struct lhcr_source *slow=&m2_hv_ref.fallback;
- uint64_t value;
- uint32_t seq=m2_hv_ref_read(&value);
- if(seq&&value>=m2_hv_ref.last){
+ struct m2_hv_reference_sample ref;
+ uint32_t seq=m2_hv_ref_read(&ref);
+ if(seq&&ref.ticks>=m2_hv_ref.last){
   if(m2_hv_ref.verified_sequence!=seq){
    struct lhc_sample before,after;
    if(!slow->sample(slow->ctx,&before))return false;
-   seq=m2_hv_ref_read(&value);
+   seq=m2_hv_ref_read(&ref);
    if(!slow->sample(slow->ctx,&after))return false;
-   if(!seq||value<before.tsc||value>after.tsc||value<m2_hv_ref.last){
+   if(!seq||ref.ticks<before.tsc||ref.ticks>after.tsc||ref.ticks<m2_hv_ref.last){
     m2_hv_ref.verified_sequence=0;
     if(after.tsc<m2_hv_ref.last)return false;
     *sample=after;m2_hv_ref.last=after.tsc;return true;
    }
+#ifdef SYLE_M2_L2_TSC_SCALING
+   /* The reference page uses 64 fractional bits, VMX uses 48. Anchor the
+    * rounded multiplier to the same verified reference sample on every CPU. */
+   const uint64_t multiplier=(ref.scale>>16)+((ref.scale&0xffff)>=0x8000);
+   m2_hv_ref.vmx_multiplier=multiplier;
+   m2_hv_ref.vmx_offset=ref.ticks-(uint64_t)(((__uint128_t)ref.tsc*multiplier)>>48);
+#endif
    m2_hv_ref.verified_sequence=seq;
   }
-  *sample=(struct lhc_sample){value,slow->properties.epoch,slow->properties.cpu};
-  m2_hv_ref.last=value;m2_hv_ref.fast_reads++;
+  *sample=(struct lhc_sample){ref.ticks,slow->properties.epoch,slow->properties.cpu};
+  m2_hv_ref.last=ref.ticks;m2_hv_ref.fast_reads++;
   return true;
  }
  /* Sequence zero is expected before the outer hypervisor publishes the
@@ -56,6 +71,13 @@ static bool m2_hv_ref_sample(void *arg,struct lhc_sample *sample){
  m2_hv_ref.last=sample->tsc;
  return true;
 }
+
+#ifdef SYLE_M2_L2_TSC_SCALING
+static bool m2_hv_ref_sequence_valid(uint32_t sequence){
+ return sequence&&sequence==m2_hv_ref.verified_sequence&&
+        __atomic_load_n(&m2_hv_ref.view->sequence,__ATOMIC_ACQUIRE)==sequence;
+}
+#endif
 
 static bool m2_hv_ref_start(struct lhcr_source *source,uint64_t last){
  uint32_t a,b,c,d;

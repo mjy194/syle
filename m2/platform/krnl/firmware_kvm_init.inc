@@ -68,20 +68,31 @@ static bool nested_save_cleared(uint64_t page,const uint64_t fields[NVMX_FIELDS]
         fwm_write_ram(&mem,page+8,&tag,sizeof tag);
 }
 
-/* One running VMCS and one parked VMCS per L1 CPU. Parked VMCSs
- * retain their virtual launch state in L0-owned storage. */
-static bool nested_load_next(struct nested_l1_context *ctx,uint64_t page,uint32_t revision){
+static struct nvmx *nested_find_parked(struct nested_l1_context *ctx,uint64_t page){
+ for(unsigned i=0;i<NESTED_PARKED_VMCS;i++){
+  struct nvmx *vmcs=&ctx->parked_vmcs[i];
+  if(vmcs->active&&vmcs->current==page)return vmcs;
+ }
+ return NULL;
+}
+
+/* Parked VMCSs retain their virtual launch state in L0-owned storage. */
+static bool nested_load_next(struct nested_l1_context *ctx,struct nvmx *parked,
+                             uint64_t page,uint32_t revision){
  if(revision!=NVMX_REVISION)return false;
  struct nvmx previous=ctx->vmcs;
- if(ctx->parked_vmcs.active){
-  if(page!=ctx->parked_vmcs.current)return false;
-  ctx->vmcs=ctx->parked_vmcs;
+ if(parked){
+  ctx->vmcs=*parked;
  }else{
+  for(unsigned i=0;i<NESTED_PARKED_VMCS;i++){
+   if(!ctx->parked_vmcs[i].active){parked=&ctx->parked_vmcs[i];break;}
+  }
+  if(!parked)return false;
   ctx->vmcs=(struct nvmx){.root=true,.on_region=previous.on_region,.physical_bits=32,
                        .vmcs_region=NVMX_NONE,.current=NVMX_NONE};
   if(!nested_bind_region(page,false)){ctx->vmcs=previous;return false;}
  }
- ctx->parked_vmcs=previous;
+ *parked=previous;
  nested_drop_cpu();
  nested_drop_ept();
  return true;
@@ -136,21 +147,20 @@ static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,
      * from guest RAM after the original CPU has issued VMCLEAR. */
     for(unsigned i=0;i<NESTED_L1_CPUS;i++){
      const struct nvmx *other=&nested_contexts[i].vmcs;
-     const struct nvmx *parked=&nested_contexts[i].parked_vmcs;
-    if(other!=&ctx->vmcs&&other->root&&
-       (request.operand==other->on_region||(other->active&&request.operand==other->current)||
-        (parked->active&&request.operand==parked->current)))return false;
+     if(other!=&ctx->vmcs&&other->root&&
+        (request.operand==other->on_region||(other->active&&request.operand==other->current)||
+         nested_find_parked(&nested_contexts[i],request.operand)))return false;
     }
     if(!fwm_read_ram(&mem,request.operand,&request.region_revision,4))return false;
-    /* KVM initializes a second vCPU while the first VMCS remains
+    struct nvmx *parked=nested_find_parked(ctx,request.operand);
+    /* KVM initializes another vCPU while a different VMCS remains
      * current. VMCLEAR on the inactive page leaves that current owner
      * and its VMCS02 intact. The cleared page is bound on its first load. */
-    if(op.op==NVMX_CLEAR&&ctx->vmcs.root&&
-       (ctx->vmcs.active||(ctx->parked_vmcs.active&&request.operand==ctx->parked_vmcs.current))&&
+    if(op.op==NVMX_CLEAR&&ctx->vmcs.root&&(ctx->vmcs.active||parked)&&
        request.operand!=ctx->vmcs.current&&request.operand!=ctx->vmcs.on_region){
-     if(ctx->parked_vmcs.active&&request.operand==ctx->parked_vmcs.current){
-      if(!nested_save_cleared(request.operand,ctx->parked_vmcs.fields))return false;
-      ctx->parked_vmcs=(struct nvmx){0};
+     if(parked){
+      if(!nested_save_cleared(request.operand,parked->fields))return false;
+      *parked=(struct nvmx){0};
      }else{
       uint64_t tag;
       if(!fwm_read_ram(&mem,request.operand+8,&tag,sizeof tag))return false;
@@ -162,9 +172,8 @@ static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,
      return wr(0x6820,flags&~UINT64_C(0x8d5))&&wr(0x681e,rip+len);
     }
     if(op.op==NVMX_PTRLD&&ctx->vmcs.root&&request.operand!=ctx->vmcs.current&&
-       request.operand!=ctx->vmcs.on_region&&
-       (ctx->vmcs.active||(ctx->parked_vmcs.active&&request.operand==ctx->parked_vmcs.current))){
-     if(!nested_load_next(ctx,request.operand,request.region_revision))return false;
+       request.operand!=ctx->vmcs.on_region&&(ctx->vmcs.active||parked)){
+     if(!nested_load_next(ctx,parked,request.operand,request.region_revision))return false;
     }
     if(op.op==NVMX_ON&&!ctx->vmcs.root)ctx->vmcs.on_region=request.operand;
     if((op.op==NVMX_CLEAR||op.op==NVMX_PTRLD)&&ctx->vmcs.root&&!ctx->vmcs.active&&
@@ -178,7 +187,8 @@ static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,
   request.value=regs[op.regA];
   ctx->last_field=request.field;
  }
- if(op.op==NVMX_OFF&&ctx->parked_vmcs.active)return false;
+ if(op.op==NVMX_OFF)
+  for(unsigned i=0;i<NESTED_PARKED_VMCS;i++)if(ctx->parked_vmcs[i].active)return false;
  if(op.op!=NVMX_INVEPT)result=nvmx_execute(&ctx->vmcs,request);
  if(result.status==NVMX_ENTRY_REQUEST)return nested_run_entry();
  if(result.status!=NVMX_SUCCESS&&result.status!=NVMX_FAIL_VALID&&

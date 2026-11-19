@@ -1,5 +1,8 @@
 #include "linux_vcpu_native.h"
 #include <stddef.h>
+#ifdef SYLE_M2_HOST_PARALLEL
+#include "smp_cpu.h"
+#endif
 _Static_assert(offsetof(struct lvn_context,cr2)==120,"cr2 offset");
 _Static_assert(offsetof(struct lvn_context,host_cr2)==128,"host cr2 offset");
 _Static_assert(offsetof(struct lvn_context,resume)==136,"resume offset");
@@ -11,8 +14,6 @@ volatile uint64_t lvn_armed_rip;
 _Static_assert(offsetof(struct lvn_context,fault_slot)==184,"fault slot offset");
 _Static_assert(offsetof(struct lvn_context,entry_tsc)==200,"entry TSC offset");
 _Static_assert(offsetof(struct lvn_context,exit_tsc)==208,"exit TSC offset");
-static volatile uint64_t ap_armed_rip;
-static struct lvn_context ap_probe={.fault_slot=&ap_armed_rip};
 extern const uint8_t lvn_exception_hook_present __attribute__((weak));
 extern char lvn_rd_fault[],lvn_wr_fault[],lvn_fxsave_fault[],lvn_fxload_fault[],lvn_false[];
 extern char lvn_rsp_fault[],lvn_rip_fault[],lvn_early_fail[];
@@ -34,7 +35,7 @@ static bool allowed(const struct lvn_context *c){
  __asm__ volatile("mov %%cs,%0":"=r"(cs));if(cs&3)return false;
  __asm__ volatile("pushfq;pop %0":"=r"(flags));
  return !(flags&0x600)&&
-  (c&&c->fault_slot==&ap_armed_rip?!ap_armed_rip:
+  (c&&c->fault_slot?!*c->fault_slot:
    !lvn_armed_rip&& &lvn_exception_hook_present&&lvn_exception_hook_present==1);
 }
 static bool listed(uint32_t n){
@@ -55,9 +56,12 @@ static bool readable(uint32_t n){
 bool lvn_read_msr(void *ctx,uint32_t n,uint64_t *v){
  return v&&readable(n)&&allowed(ctx)&&lvn_read_raw(ctx,n,v);
 }
+#ifdef SYLE_M2_HOST_PARALLEL
 bool lvn_read_ap_msr(uint32_t n,uint64_t*v){
- return lvn_read_msr(&ap_probe,n,v);
+ struct lvn_context probe={.fault_slot=smp_cpu_vmx_fault_slot()};
+ return probe.fault_slot&&lvn_read_msr(&probe,n,v);
 }
+#endif
 bool lvn_write_msr(void *ctx,uint32_t n,uint64_t v){
  struct lvn_context*c=ctx;
  return c&&c->enabled&&listed(n)&&allowed(c)&&lvn_write_raw(ctx,n,v);
@@ -103,9 +107,11 @@ static bool bind(struct lvn_context*c,struct lvs_ops*o){
 bool lvn_bind(struct lvn_context*c,struct lvs_ops*o){
  return c&&!c->fault_slot&&bind(c,o);
 }
+#ifdef SYLE_M2_HOST_PARALLEL
 bool lvn_bind_ap(struct lvn_context*c,struct lvs_ops*o){
  if(!c||c->enabled||c->fault_slot)return false;
- c->fault_slot=&ap_armed_rip;
- if(bind(c,o))return true;
+ c->fault_slot=smp_cpu_vmx_fault_slot();
+ if(c->fault_slot&&bind(c,o))return true;
  c->fault_slot=0;return false;
 }
+#endif

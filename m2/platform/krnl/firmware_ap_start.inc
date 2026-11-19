@@ -27,8 +27,8 @@ static bool linux_hpet(const struct fmm_memory *m,const struct fat_exit *e,uint6
  if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=active_apic.epoch||
     sample.cpu!=clock_source.properties.cpu||sample.tsc<active_apic.reference||
     sample.tsc-active_apic.reference>clock_source.max_gap)return false;
- uint32_t count=firmware_ap.hpet_count;
- if(firmware_ap.hpet_enabled)count+=(uint32_t)(sample.tsc-firmware_ap.hpet_started);
+ uint32_t count=firmware_smp.hpet_count;
+ if(firmware_smp.hpet_enabled)count+=(uint32_t)(sample.tsc-firmware_smp.hpet_started);
  unsigned off=e->physical-0xfed00000;
  uint32_t v=mov.store_value;
  switch(off){
@@ -37,18 +37,18 @@ static bool linux_hpet(const struct fmm_memory *m,const struct fat_exit *e,uint6
  case 0x10:
   if(mov.write){
    if(v&~1u)return false;
-   firmware_ap.hpet_count=count;firmware_ap.hpet_started=sample.tsc;firmware_ap.hpet_enabled=v&1;
-  }else v=firmware_ap.hpet_enabled;
+   firmware_smp.hpet_count=count;firmware_smp.hpet_started=sample.tsc;firmware_smp.hpet_enabled=v&1;
+  }else v=firmware_smp.hpet_enabled;
   break;
  case 0xf0:
   if(mov.write){
-   if(firmware_ap.hpet_enabled)return false;
-   firmware_ap.hpet_count=v;
+   if(firmware_smp.hpet_enabled)return false;
+   firmware_smp.hpet_count=v;
   }else v=count;
   break;
  case 0x108:case 0x128:case 0x148:
-  if(mov.write)firmware_ap.hpet_compare[(off-0x108)/32]=v;
-  else v=firmware_ap.hpet_compare[(off-0x108)/32];
+  if(mov.write)firmware_smp.hpet_compare[(off-0x108)/32]=v;
+  else v=firmware_smp.hpet_compare[(off-0x108)/32];
   break;
  case 0x14:case 0x20:case 0x24:case 0xf4:
  case 0x100:case 0x120:case 0x140:
@@ -69,12 +69,20 @@ static bool linux_imcr_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
  unsigned port=q>>16;
  if((q&7)||!fpp_encoding(q,len,bytes,n)||(!(q&64)&&(uint16_t)g[3]!=port))return false;
  if(port==0x22&&(q&8))return false;
- if(port==0x23&&firmware_ap.imcr_index!=0x70)return false;
+ if(port==0x23&&firmware_smp.imcr_index!=0x70)return false;
  if(!wr(0x681e,rip+len))return false;
- if(port==0x22)firmware_ap.imcr_index=g[0];
- else if(q&8)g[0]=(g[0]&~UINT64_C(255))|firmware_ap.imcr;
- else firmware_ap.imcr=g[0]&1;
+ if(port==0x22)firmware_smp.imcr_index=g[0];
+ else if(q&8)g[0]=(g[0]&~UINT64_C(255))|firmware_smp.imcr;
+ else firmware_smp.imcr=g[0]&1;
  return true;
+}
+static struct guest_apic *firmware_lapic(unsigned id){
+ return id?&firmware_aps[id-1].apic:&firmware_smp.bsp_linux;
+}
+static unsigned firmware_lapic_id(const struct guest_apic *apic){
+ for(unsigned id=0;id<SYLE_M2_VCPU_COUNT;id++)
+  if(apic==firmware_lapic(id))return id;
+ fatal();
 }
 static bool linux_lapic_poll(struct guest_apic *apic,uint64_t *now){
  if(active_apic.reference<active_apic.clock.timer.origin)return false;
@@ -84,7 +92,7 @@ static bool linux_lapic_poll(struct guest_apic *apic,uint64_t *now){
  /* A descheduled vCPU can miss several periodic deadlines, or a new
   * period can expire with its vector already in IRR. Keep the excess in
   * the timer device and offer one edge whenever IRR has room again. */
- uint64_t *backlog=&firmware_ap.timer_backlog[apic==&firmware_ap.apic];
+ uint64_t *backlog=&firmware_smp.timer_backlog[firmware_lapic_id(apic)];
  unsigned vector=apic->timer.lvt&255;
  uint32_t bit=UINT32_C(1)<<(vector%32);
  bool pending=(apic->irq.irr[vector/32]&bit)!=0;
@@ -94,7 +102,7 @@ static bool linux_lapic_poll(struct guest_apic *apic,uint64_t *now){
  if(!guest_apic_poll(apic,*now))return false;
 #ifdef SYLE_TRACE_L2_CLOCK
  if(vector==0xec&&!(apic->timer.lvt&(1u<<16))&&apic->timer.last_expirations){
-  struct nested_timer_counters *t=&nested_timer_counters[apic==&firmware_ap.apic];
+  struct nested_timer_counters *t=&nested_timer_counters[firmware_lapic_id(apic)];
   uint64_t late=(*now-deadline)/(10*LAPIC_TIMER_BASE_TICKS);
   t->l1_expired+=apic->timer.last_expirations;
   t->l1_batched+=apic->timer.last_expirations-1;
@@ -119,12 +127,12 @@ static bool linux_lapic_poll(struct guest_apic *apic,uint64_t *now){
 }
 #ifdef SYLE_M2_NESTED
 static bool nested_l1_irq_poll(uint8_t *vector){
- struct guest_apic *apic=nested_current==nested_contexts?&firmware_ap.bsp_linux:&firmware_ap.apic;
+ struct guest_apic *apic=firmware_lapic(nested_current-nested_contexts);
  uint64_t now;
  return linux_lapic_poll(apic,&now)&&guest_apic_select(apic,vector);
 }
 static bool nested_l1_irq_accept(uint8_t vector){
- struct guest_apic *apic=nested_current==nested_contexts?&firmware_ap.bsp_linux:&firmware_ap.apic;
+ struct guest_apic *apic=firmware_lapic(nested_current-nested_contexts);
  if(!guest_apic_accept(apic,vector))return false;
 #ifdef SYLE_TRACE_L2_CLOCK
  if(vector==0xec)nested_timer_counters[nested_current-nested_contexts].l1_reflect++;
@@ -144,7 +152,7 @@ static bool linux_lapic_before(struct guest_apic *apic,unsigned *injected){
 static bool linux_lapic_after(struct guest_apic *apic,unsigned vector,uint64_t reason,uint64_t vectoring){
  if((reason>>16)||(vectoring&0x80000000)||!guest_apic_accept(apic,vector)||!wr(0x4016,0))return false;
 #ifdef SYLE_TRACE_L2_CLOCK
- if(vector==0xec)nested_timer_counters[apic==&firmware_ap.apic].l1_accept++;
+ if(vector==0xec)nested_timer_counters[firmware_lapic_id(apic)].l1_accept++;
 #endif
  return true;
 }
@@ -161,21 +169,21 @@ static bool linux_lapic_register(struct guest_apic *apic,uint32_t off,bool write
    apic->timer.lvt|=1u<<16;
   }
   apic->irq.svr=*value|15;
-  if(apic==&firmware_ap.bsp_linux)firmware_ap.svr_changes++;
+  if(apic==&firmware_smp.bsp_linux)firmware_smp.svr_changes++;
  }else if(write&&(off==0x350||off==0x360||off==0x370)&&!(*value&~(off==0x370?0x100ffu:0x1a7ffu))){
   apic->lvt[off==0x350?3:off==0x360?4:5]=*value;
  }else if(write&&off==0x3e0&&*value==apic->timer.divide){
   /* Re-selecting the current divisor preserves the running countdown. */
  }else if(!guest_apic_mmio(apic,off,4,write,value,now,&effect))return false;
  if(write&&(off==0x380||apic->timer.lvt!=old_lvt))
-  firmware_ap.timer_backlog[apic==&firmware_ap.apic]=0;
+  firmware_smp.timer_backlog[firmware_lapic_id(apic)]=0;
  return true;
 }
 static bool linux_bsp_mmio(const struct fmm_memory *m,const struct fat_exit *e){
  struct guest_mmio_mov mov;
  if(!firmware_apic_mov(m,e,native.gpr,&mov))return false;
  uint32_t off=e->physical-0xfee00000,value=mov.store_value;
- if(!firmware_ap.handoff){
+ if(!firmware_smp.handoff){
   if(!mov.write)return fiap_mmio(&active_apic.device,&irq_session,native.gpr,m,e,0,pic_write)==FAT_COMMITTED;
   if(off!=0xf0||(value&0x100)||!irq_session.ready||!irq_session.owner.masked||
      irq_session.owner.pending||irq_session.owner.in_service||irq_session.owner.reserved||
@@ -184,17 +192,17 @@ static bool linux_bsp_mmio(const struct fmm_memory *m,const struct fat_exit *e){
    * the MMIO register bank. Carry its masked periodic phase into Linux. */
   const struct fti_owner *owner=&irq_session.owner;
   if(owner->origin!=active_apic.clock.timer.origin||owner->deadline_bus>UINT64_MAX/LAPIC_TIMER_BASE_TICKS)return false;
-  firmware_ap.bsp_linux=active_apic.device.apic;
-  struct lapic_timer *timer=&firmware_ap.bsp_linux.timer;
+  firmware_smp.bsp_linux=active_apic.device.apic;
+  struct lapic_timer *timer=&firmware_smp.bsp_linux.timer;
   timer->lvt=(3u<<16)|FTI_VECTOR;
   timer->divide=0xb;
   timer->initial=FTI_PERIOD_BUS;
   timer->period=FTI_PERIOD_BUS*LAPIC_TIMER_BASE_TICKS;
   timer->deadline=owner->deadline_bus*LAPIC_TIMER_BASE_TICKS;
   timer->armed=true;
-  firmware_ap.handoff=true;
+  firmware_smp.handoff=true;
  }
- struct guest_apic *apic=&firmware_ap.bsp_linux;
+ struct guest_apic *apic=&firmware_smp.bsp_linux;
  if(!linux_lapic_register(apic,off,mov.write,&value))return false;
  if(!mov.write&&!reg_write(mov.reg,value))return false;
  return (!(e->rflags&0x10000)||wr(0x6820,e->rflags&~UINT64_C(0x10000)))&&wr(0x681e,mov.next_rip);
@@ -206,18 +214,18 @@ static bool firmware_ap_init(void){
  struct fcm_state reset={.cr0=cache_bits|16};
  bool ok=rd(0x2804,&pat)&&
 #ifdef SYLE_M2_HOST_PARALLEL
-         fmp_call(FMP_RESET,0,0)&&
+         fmp_call(firmware_ap_id,FMP_RESET,0,0)&&
 #else
          fwh_program_reset(&host,(uintptr_t)(fallback_stack+sizeof fallback_stack),(uintptr_t)fallback)&&
 #endif
          wr(0x2804,pat)&&
-         commit_vcpu_mode(&firmware_ap.mode,&reset)&&(!firmware_ap.handoff||wr(0x4004,0x42));
+         commit_vcpu_mode(&firmware_ap.mode,&reset)&&(!firmware_smp.handoff||wr(0x4004,0x42));
  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
  if(!ok)return false;
  for(unsigned i=0;i<15;i++)firmware_ap.native.gpr[i]=host.plan.gpr[i];
  firmware_ap.native.cr2=0;
  firmware_ap.debug=(struct fbd_bank){0};
- firmware_ap.timer_backlog[1]=0;
+ firmware_smp.timer_backlog[firmware_ap_id]=0;
  guest_apic_init_mode(&firmware_ap.apic,0,false);
  firmware_ap.timer=(struct ft100_mmio){0};
  if(!ft100_mmio_init(&firmware_ap.timer,active_apic.epoch,active_apic.reference,clock_source.max_gap))return false;
@@ -226,18 +234,18 @@ static bool firmware_ap_init(void){
  firmware_ap.starts++;
  return true;
 }
-/* Physical and flat-logical fixed IPIs share the same two LAPICs as
- * timer interrupts. Enqueue on the target before it next gets a run slot. */
+/* Physical and flat-logical fixed IPIs share the same LAPICs as
+ * timer interrupts. Enqueue on the target before its next run slot. */
 static bool linux_fixed_ipi(unsigned sender,uint32_t high,uint32_t command){
  if(command&~UINT32_C(0xc48ff)||(command&255)<32)return false;
  unsigned shorthand=(command>>18)&3,dest=high>>24;
- for(unsigned id=0;id<2;id++){
-  struct guest_apic *target=id?&firmware_ap.apic:&firmware_ap.bsp_linux;
+ for(unsigned id=0;id<SYLE_M2_VCPU_COUNT;id++){
+  struct guest_apic *target=firmware_lapic(id);
   bool explicit_target=(command&0x800)?((target->ldr>>24)&dest)!=0:(dest==id||dest==255);
   if(!(shorthand==1?id==sender:shorthand==2?true:shorthand==3?id!=sender:explicit_target))continue;
   if(!guest_apic_enqueue(target,command&255,false))return false;
 #ifdef SYLE_M2_HOST_PARALLEL
-  if(id!=sender)fmp.cross_ipis++;
+  if(id!=sender)fmp_cross_ipis++;
 #endif
  }
  return true;
@@ -250,43 +258,51 @@ static bool firmware_icr(const struct fmm_memory *m,const struct fat_exit *e){
  uint32_t value=mov.store_value;
  if(mov.write&&!high){
   unsigned shorthand=(value>>18)&3,delivery=(value>>8)&7;
-  bool target=shorthand==3||(!shorthand&&(firmware_ap.icr_high>>24)==1);
-  if(!delivery&&firmware_ap.handoff){
-   if(!linux_fixed_ipi(0,firmware_ap.icr_high,value))return false;
+  if(!delivery&&firmware_smp.handoff){
+   if(!linux_fixed_ipi(0,firmware_smp.icr_high,value))return false;
   }else{
-  if(!target||(value&~UINT32_C(0xcc7ff))||(delivery!=5&&delivery!=6))return false;
-  if(delivery==5){
-   if(value&255)return false;
-   if((!(value&0x8000)||(value&0x4000))&&!firmware_ap_init())return false;
-  }else if(firmware_ap.initialized){
-   uint32_t vector=value&255;
-   if(!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
-   bool ok=wr(0x0802,vector<<8)&&wr(0x6808,vector<<12)&&wr(0x681e,0);
-   if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
-   if(!ok)return false;
-   firmware_ap.initialized=false;
-   firmware_ap.runnable=true;
-  }
+   unsigned dest=firmware_smp.icr_high>>24;
+   if((value&~UINT32_C(0xcc7ff))||(delivery!=5&&delivery!=6)||
+      (delivery==5&&(value&255))||
+      (shorthand!=3&&(shorthand||!dest||dest>=SYLE_M2_VCPU_COUNT)))return false;
+   for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+    if(shorthand!=3&&id!=dest)continue;
+    firmware_ap_id=id;
+    bool ok=true;
+    if(delivery==5){
+     if(!(value&0x8000)||(value&0x4000))ok=firmware_ap_init();
+    }else if(firmware_ap.initialized){
+     uint32_t vector=value&255;
+     ok=FW_SWITCH(host.vmcs_page,firmware_ap.page);
+     if(ok){
+      ok=wr(0x0802,vector<<8)&&wr(0x6808,vector<<12)&&wr(0x681e,0);
+      if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
+      if(ok){firmware_ap.initialized=false;firmware_ap.runnable=true;}
+     }
+    }
+    firmware_ap_id=1;
+    if(!ok)return false;
+   }
   }
  }
  if((e->rflags&0x10000)&&!wr(0x6820,e->rflags&~UINT64_C(0x10000)))return false;
  if(!mov.write){
-  uint32_t loaded=high?firmware_ap.icr_high:firmware_ap.icr_low;
+  uint32_t loaded=high?firmware_smp.icr_high:firmware_smp.icr_low;
   if(mov.reg==4){if(!wr(0x681c,loaded))return false;}
   else native.gpr[indices[mov.reg]]=loaded;
- }else if(high)firmware_ap.icr_high=value&0xff000000;
- else firmware_ap.icr_low=value;
+ }else if(high)firmware_smp.icr_high=value&0xff000000;
+ else firmware_smp.icr_low=value;
  return wr(0x681e,mov.next_rip);
 }
 
 static void firmware_cpu_identity(uint32_t leaf,unsigned id,struct fcp_result *r){
  /* The LAPIC bus is 100 MHz. CPUID.15H describes a 10 MHz TSC
-  * derived from that crystal, shared by both virtual CPUs. */
+  * derived from that crystal, shared by the virtual CPUs. */
  if(leaf==0x15||(leaf>0x15&&leaf<0x80000000u)||leaf>0x80000008u){
   *r=(struct fcp_result){10,1,100000000,0};
  }
  if(leaf==1){
-  r->b=(r->b&0xffff)|(2u<<16)|(id<<24);
+  r->b=(r->b&0xffff)|((unsigned)SYLE_M2_VCPU_COUNT<<16)|(id<<24);
   r->d|=1u<<28;
  }
 }
@@ -309,16 +325,16 @@ static bool firmware_ap_mmio(void){
  uint32_t offset=e.physical-0xfee00000,value=mov.store_value;
  firmware_ap.mmio_value=value;
  struct guest_apic_effect effect={0};
- if(!mov.write&&offset==0x20)value=1u<<24;
+ if(!mov.write&&offset==0x20)value=firmware_ap_id<<24;
  /* The AP has no wired LINT pins in this topology. The legacy PIC is
   * connected exclusively to BSP LINT0. Preserve the programmed LVTs. */
- else if(firmware_ap.handoff){
+ else if(firmware_smp.handoff){
   if(offset==0x310){
    if(mov.write)firmware_ap.apic.icr=((uint64_t)(value&0xff000000)<<32)|(uint32_t)firmware_ap.apic.icr;
    else value=firmware_ap.apic.icr>>32;
   }else if(offset==0x300){
    if(mov.write){
-    if(!linux_fixed_ipi(1,firmware_ap.apic.icr>>32,value))return false;
+    if(!linux_fixed_ipi(firmware_ap_id,firmware_ap.apic.icr>>32,value))return false;
     firmware_ap.apic.icr=(firmware_ap.apic.icr&~UINT64_C(0xffffffff))|value;
    }else value=(uint32_t)firmware_ap.apic.icr;
   }else if(!linux_lapic_register(&firmware_ap.apic,offset,mov.write,&value))return false;
@@ -354,7 +370,7 @@ static bool firmware_ap_exit(void){
  if(reason==52)return wr(0x482e,UINT64_C(1)<<(28-host.caps.timer_shift));
  if(!rd(0x440c,&len)||!len||len>15)return false;
  struct fcm_state *current=&firmware_ap.mode,next;
- if(reason==14&&firmware_ap.handoff&&current->ia32e)return disk_cpu_invlpg(g,firmware_ap.last_rip,q,len);
+ if(reason==14&&firmware_smp.handoff&&current->ia32e)return disk_cpu_invlpg(g,firmware_ap.last_rip,q,len);
 #ifdef SYLE_M2_NESTED
  if(nested_enabled&&((reason>=19&&reason<=27)||reason==50||(reason==31&&nested_msr_supported(g[2])))){
   uint64_t flags,cs,block,vector;
@@ -415,7 +431,7 @@ static bool firmware_ap_exit(void){
  }else if(reason==40){
   struct fpa_trace trace={0};
   return fpa_handle(&firmware_ap.pause,&mem,true,0,pause_read,pic_write,&trace)==FAT_COMMITTED;
- }else if(reason==30&&firmware_ap.handoff){
+ }else if(reason==30&&firmware_smp.handoff){
   unsigned port=q>>16;
   uint8_t bytes[15];size_t n=io_instruction_fetch(firmware_ap.last_rip,bytes);
   uint64_t ip=firmware_ap.last_rip,cs;
@@ -448,7 +464,7 @@ static bool firmware_ap_exit(void){
  }else if(reason==10){
   struct fcp_result r;
   if(!fcats_query(&cpu,tsc_source_ready(),(uint32_t)g[0],(uint32_t)g[2],&r))return false;
-  firmware_cpu_identity((uint32_t)g[0],1,&r);
+  firmware_cpu_identity((uint32_t)g[0],firmware_ap_id,&r);
 #ifdef SYLE_M2_NESTED
   if(nested_enabled&&(uint32_t)g[0]==1)r.c|=1u<<5;
 #endif
@@ -456,7 +472,7 @@ static bool firmware_ap_exit(void){
  }else if(reason==31||reason==32){
   uint32_t msr=g[2];
   firmware_ap.last_operand=msr;
-  if(current->ia32e&&firmware_ap.handoff&&disk_linux_msr_supported(msr))return disk_cpu_msr(g,&firmware_ap.state,&firmware_ap.microcode,firmware_ap.last_rip,reason,len);
+  if(current->ia32e&&firmware_smp.handoff&&disk_linux_msr_supported(msr))return disk_cpu_msr(g,&firmware_ap.state,&firmware_ap.microcode,firmware_ap.last_rip,reason,len);
   if(msr==0x8b)return lmc_msr(&firmware_ap.microcode,g,firmware_ap.last_rip,0,reason,len,0,pic_write);
   if(msr==0x17&&reason==31){
    struct fcp_result signature;
@@ -469,7 +485,7 @@ static bool firmware_ap_exit(void){
   }else if(reason==31&&(msr==0xc0000080||msr==0x1b)){
    uint64_t value=msr==0x1b?UINT64_C(0xfee00800):current->efer;
    g[0]=(uint32_t)value;g[3]=value>>32;
-  }else if(firmware_ap.handoff&&current->ia32e){
+  }else if(firmware_smp.handoff&&current->ia32e){
    uint64_t event,flags;
    if(!rd(0x4016,&event)||event||!rd(0x6820,&flags)||!wr(0x4018,0)||!wr(0x401a,0)||
       !wr(0x6820,flags|0x10000)||!wr(0x4016,0x80000b0d))return false;
@@ -493,65 +509,103 @@ static bool linux_nested_register_exit(uint64_t reason){
         rd(0x6820,&flags)&&!(flags&0x200);
 }
 #endif
-static bool firmware_ap_step(enum lvs_result *bsp_result){
- if((!bsp_result&&!clock_sync())||ft100_sample(&firmware_ap.timer.timer,active_apic.epoch,active_apic.reference,0)!=FT100_OK)return false;
- if(!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
-#ifdef SYLE_M2_NESTED
- if(nested_enabled&&nested_contexts[1].entry.suspended){
-  nested_current=&nested_contexts[1];
-  bool resumed=nested_resume_slice();
-  nested_current=nested_contexts;
-  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
-  return resumed;
- }
-#endif
- unsigned vector=0;
- if(firmware_ap.handoff&&!linux_lapic_before(&firmware_ap.apic,&vector)){
-  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
-  return false;
- }
+static bool firmware_ap_prepare_entry(unsigned *vector){
+ if(firmware_smp.handoff&&!linux_lapic_before(&firmware_ap.apic,vector))return false;
  uint64_t ticks=(UINT64_C(1)<<20)>>host.caps.timer_shift;
- if(firmware_ap.handoff&&!wr(0x482e,ticks?ticks:1)){
-  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
-  return false;
- }
+ return !firmware_smp.handoff||wr(0x482e,ticks?ticks:1);
+}
+static bool firmware_ap_collect_exit(enum lvs_result run,unsigned vector){
+ if(firmware_ap.state.host_dirty||!safe())fatal();
+ bool ok=run==LVS_EXIT&&firmware_ap.native.entry_status==1&&
+         rd(0x4402,&firmware_ap.last_reason)&&rd(0x6400,&firmware_ap.last_qual)&&
+         rd(0x681e,&firmware_ap.last_rip)&&!(firmware_ap.last_reason>>16);
+ if(ok&&firmware_ap.gp_pending){uint64_t v;ok=rd(0x4408,&v)&&!(v&0x80000000)&&wr(0x4016,0);firmware_ap.gp_pending=false;}
+ if(ok&&vector){uint64_t v;ok=rd(0x4408,&v)&&linux_lapic_after(&firmware_ap.apic,vector,firmware_ap.last_reason,v);}
+ return ok;
+}
+static bool firmware_ap_dispatch_entry(void){
+ firmware_ap.entries++;
+ firmware_ap.native.resume=1;
+#ifdef SYLE_M2_NESTED
+ nested_current=&nested_contexts[firmware_ap_id];
+#endif
+ bool ok=firmware_ap_exit();
+#ifdef SYLE_M2_NESTED
+ nested_current=nested_contexts;
+#endif
+ return ok;
+}
+static bool firmware_ap_dispatch_burst(bool collected,unsigned vector){
  /* Linux reads HPET, TSC and HPET with interrupts disabled. Preserve that
   * short read sequence on this CPU instead of charging an intervening BSP
   * run slot to the watchdog. Every exit is accounted before another entry. */
  bool ok=false;
  for(unsigned burst=0;burst<16;burst++){
-  enum lvs_result run;
-#ifdef SYLE_M2_HOST_PARALLEL
-  if(bsp_result&&!burst)run=fmp_pair_run(bsp_result,false);
-  else
-#endif
-  run=FW_AP_RUN();
-  if(firmware_ap.state.host_dirty||!safe())fatal();
-  ok=run==LVS_EXIT&&firmware_ap.native.entry_status==1&&
-          rd(0x4402,&firmware_ap.last_reason)&&rd(0x6400,&firmware_ap.last_qual)&&
-          rd(0x681e,&firmware_ap.last_rip)&&!(firmware_ap.last_reason>>16);
-  if(ok&&firmware_ap.gp_pending){uint64_t v;ok=rd(0x4408,&v)&&!(v&0x80000000)&&wr(0x4016,0);firmware_ap.gp_pending=false;}
-  if(ok&&vector){uint64_t v;ok=rd(0x4408,&v)&&linux_lapic_after(&firmware_ap.apic,vector,firmware_ap.last_reason,v);vector=0;}
-  if(ok){
-   firmware_ap.entries++;
-   firmware_ap.native.resume=1;
-#ifdef SYLE_M2_NESTED
-   nested_current=&nested_contexts[1];
-#endif
-   ok=firmware_ap_exit();
-#ifdef SYLE_M2_NESTED
-   nested_current=nested_contexts;
-#endif
-  }
-  if(!ok||!firmware_ap.handoff||!firmware_ap.runnable)break;
+  ok=(collected||firmware_ap_collect_exit(FW_AP_RUN(),vector))&&firmware_ap_dispatch_entry();
+  collected=false;
+  vector=0;
+  if(!ok||!firmware_smp.handoff||!firmware_ap.runnable)break;
 #ifdef SYLE_M2_NESTED
   /* A KVM timer callback gets back to L2 through a group of register
    * VMREAD/VMWRITE instructions. Do not run a BSP slot after each one. */
-  if(nested_enabled&&nested_contexts[1].vmcs.active&&
+  if(nested_enabled&&nested_contexts[firmware_ap_id].vmcs.active&&
      linux_nested_register_exit(firmware_ap.last_reason))continue;
 #endif
   if(burst>=3||!linux_clock_read_exit(firmware_ap.last_reason))break;
  }
+ return ok;
+}
+static bool firmware_ap_sample(void){
+ return ft100_sample(&firmware_ap.timer.timer,active_apic.epoch,active_apic.reference,0)==FT100_OK;
+}
+static bool firmware_ap_step(void){
+ if(!clock_sync()||!firmware_ap_sample()||!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
+ bool ok;
+#ifdef SYLE_M2_NESTED
+ if(nested_enabled&&nested_contexts[firmware_ap_id].entry.suspended){
+  nested_current=&nested_contexts[firmware_ap_id];
+  ok=nested_resume_slice();
+  nested_current=nested_contexts;
+ }else
+#endif
+ {
+  unsigned vector=0;
+  ok=firmware_ap_prepare_entry(&vector)&&firmware_ap_dispatch_burst(false,vector);
+ }
  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
  return ok;
 }
+#ifdef SYLE_M2_HOST_PARALLEL
+static bool firmware_ap_group(unsigned mask,enum lvs_result *bsp_outcome){
+ unsigned vectors[SYLE_M2_VCPU_COUNT]={0};
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+  if(!(mask&(1u<<id)))continue;
+  firmware_ap_id=id;
+  if(!firmware_ap_sample()||!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
+  bool ok=firmware_ap_prepare_entry(&vectors[id]);
+  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
+  if(!ok)return false;
+ }
+ *bsp_outcome=fmp_l1_group_run(mask);
+ /* Commit every entry's interrupt receipt before dispatching exits that
+  * can send an IPI or change another vCPU's interrupt state. */
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+  if(!(mask&(1u<<id)))continue;
+  firmware_ap_id=id;
+  if(!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
+  bool ok=firmware_ap_collect_exit(fmp_aps[id-1].run,vectors[id]);
+  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
+  if(!ok)return false;
+ }
+ for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+  if(!(mask&(1u<<id)))continue;
+  firmware_ap_id=id;
+  if(!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
+  bool ok=firmware_ap_dispatch_burst(true,0);
+  if(!FW_SWITCH(firmware_ap.page,host.vmcs_page))fatal();
+  if(!ok)return false;
+ }
+ firmware_ap_id=1;
+ return true;
+}
+#endif

@@ -21,25 +21,27 @@ struct fw_file { uint8_t size_be[4],selector_be[2],reserved[2]; char name[56]; }
 static const struct {
  uint8_t count[4];
  struct fw_file files[3];
-} dual_directory={{0,0,0,3},{
+} smp_directory={{0,0,0,3},{
  {{0,0,0,28},{0,0x20},{0},"etc/ramfb"},
- {{0,0,0,132},{0,0x21},{0},"etc/acpi/tables"},
+ {{0,0,0,0},{0,0x21},{0},"etc/acpi/tables"},
  {{0,0,1,128},{0,0x22},{0},"etc/table-loader"}
 }};
 struct loader_allocate { uint8_t type[4];char file[56];uint8_t alignment[4],zone,pad[63]; };
 struct loader_pointer { uint8_t type[4];char file[56],target[56];uint8_t offset[4],width,pad[7]; };
-static const struct {struct loader_allocate allocate;struct loader_pointer madt,hpet;} dual_loader={
+static const struct {struct loader_allocate allocate;struct loader_pointer madt,hpet;} smp_loader={
  {{1},"etc/acpi/tables",{16},1,{0}},
  {{2},"etc/acpi/tables","etc/acpi/tables",{0},8,{0}},
  {{2},"etc/acpi/tables","etc/acpi/tables",{8},8,{0}}
 };
-_Static_assert(sizeof dual_loader==384 && sizeof dual_directory==196,"fw_cfg wire layout");
-static const uint8_t dual_tables[132]={
- 16,0,0,0,0,0,0,0, 76,0,0,0,0,0,0,0,
- 'A','P','I','C',60,0,0,0,5,166,'S','Y','L','E',' ',' ',
+_Static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof ((struct ffc_state*)0)->smp_directory,
+               "fw_cfg wire layout");
+_Static_assert(FFC_ACPI_BYTES(FFC_MAX_CPUS)<=UINT8_MAX,"ACPI lengths fit in one byte");
+static const uint8_t madt_header[44]={
+ 'A','P','I','C',0,0,0,0,5,0,'S','Y','L','E',' ',' ',
  'S','Y','L','E',' ','S','M','P',1,0,0,0,'S','Y','L','E',1,0,0,0,
- 0,0,0xe0,0xfe,1,0,0,0,
- 0,8,0,0,1,0,0,0, 0,8,1,1,1,0,0,0,
+ 0,0,0xe0,0xfe,1,0,0,0
+};
+static const uint8_t hpet_table[56]={
  'H','P','E','T',56,0,0,0,1,21,'S','Y','L','E',' ',' ',
  'S','Y','L','E','H','P','E','T',1,0,0,0,'S','Y','L','E',1,0,0,0,
  1,2,0x86,0x80,0,0,0,0,0,0,0xd0,0xfe,0,0,0,0,0,128,0,0
@@ -55,10 +57,10 @@ static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 #endif
 static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
- if(s->cpu_count_le[0]==2){
-  if(selector==0x19){*n=sizeof dual_directory;return (const uint8_t*)&dual_directory;}
-  if(selector==0x21){*n=sizeof dual_tables;return dual_tables;}
-  if(selector==0x22){*n=sizeof dual_loader;return (const uint8_t*)&dual_loader;}
+ if(s->cpu_count_le[0]>1){
+  if(selector==0x19){*n=sizeof s->smp_directory;return s->smp_directory;}
+  if(selector==0x21){*n=FFC_ACPI_BYTES(s->cpu_count_le[0]);return s->smp_tables;}
+  if(selector==0x22){*n=sizeof smp_loader;return (const uint8_t*)&smp_loader;}
  }
 #endif
  switch(selector){
@@ -80,8 +82,33 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  }
 }
 bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
- if(!s||s->ready||s->cursor||s->selector||ram_size!=UINT64_C(128)*1024*1024||(cpu_count!=1&&cpu_count!=2))return false;
- *s=(struct ffc_state){.ready=true,.cpu_count_le={(uint8_t)cpu_count,0}};return true;
+ if(!s||s->ready||s->cursor||s->selector||ram_size!=UINT64_C(128)*1024*1024||
+    !cpu_count||cpu_count>FFC_MAX_CPUS)return false;
+#ifndef FFC_RAMFB
+ if(cpu_count>2)return false; /* The legacy probe has no ACPI file service. */
+#endif
+ *s=(struct ffc_state){.ready=true,.cpu_count_le={(uint8_t)cpu_count,0}};
+#ifdef FFC_RAMFB
+ if(cpu_count>1){
+  const size_t size_offset=offsetof(__typeof__(smp_directory),files[1].size_be);
+  const unsigned bytes=FFC_ACPI_BYTES(cpu_count),madt_size=sizeof madt_header+8*cpu_count;
+  for(unsigned i=0;i<sizeof smp_directory;i++)s->smp_directory[i]=((const uint8_t*)&smp_directory)[i];
+  s->smp_directory[size_offset+3]=bytes;
+  uint8_t *madt=s->smp_tables+16;
+  s->smp_tables[0]=16;s->smp_tables[8]=16+madt_size;
+  for(unsigned i=0;i<sizeof madt_header;i++)madt[i]=madt_header[i];
+  madt[4]=madt_size;
+  for(unsigned i=0;i<cpu_count;i++){
+   uint8_t *cpu=madt+sizeof madt_header+8*i;
+   cpu[1]=8;cpu[2]=i;cpu[3]=i;cpu[4]=1;
+  }
+  uint8_t sum=0;
+  for(unsigned i=0;i<madt_size;i++)sum+=madt[i];
+  madt[9]=(uint8_t)(0u-sum);
+  for(unsigned i=0;i<sizeof hpet_table;i++)madt[madt_size+i]=hpet_table[i];
+ }
+#endif
+ return true;
 }
 bool ffc_io(struct ffc_state*s,uint16_t port,unsigned width,bool input,uint64_t*rax){
  if(!s||!s->ready||!rax)return false;

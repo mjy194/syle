@@ -40,5 +40,22 @@ int main(void){
  descriptor((0x22u<<16)|10,384,0x6ff0);assert(trigger(&s,&dual));
  assert(memory[0x6ff0]==1&&memory[0x7070]==2&&memory[0x7070+120]==8);
  assert(memory[0x70f0]==2&&memory[0x70f0+116]==8&&memory[0x70f0+120]==8);
+ for(unsigned count=3;count<=FFC_MAX_CPUS;count++){
+  struct ffc_state smp={0};
+  unsigned madt_bytes=44+8*count, blob_bytes=FFC_ACPI_BYTES(count);
+  assert(ffc_init(&smp,FWM_RAM_SIZE,count));
+  descriptor((0x19u<<16)|10,196,0x8000);assert(trigger(&s,&smp));
+  assert(memory[0x8000+71]==blob_bytes);
+  descriptor((0x21u<<16)|10,blob_bytes,0x9000);assert(trigger(&s,&smp));
+  madt=memory+0x9010;hpet=madt+madt_bytes;
+  assert(memory[0x9008]==16+madt_bytes && madt[4]==madt_bytes);
+  sum=0;for(unsigned i=0;i<madt_bytes;i++)sum+=madt[i];assert(!(sum&255));
+  assert(!memcmp(hpet,"HPET",4));
+  for(unsigned i=0;i<count;i++){
+   const uint8_t *lapic=madt+44+8*i;
+   assert(lapic[0]==0&&lapic[1]==8&&lapic[2]==i&&lapic[3]==i&&lapic[4]==1);
+  }
+ }
+ struct ffc_state out_of_range={0};assert(!ffc_init(&out_of_range,FWM_RAM_SIZE,FFC_MAX_CPUS+1));
  puts("ramfb DMA: feature/directory/read/select/write config, BE, completion, bounds, overlap, invalid requests and partial write failure PASS");
 }

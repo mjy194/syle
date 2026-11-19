@@ -5,6 +5,16 @@ case "$#:${5:-}" in
     4:|5:--nested|5:--concurrent|5:--migrate) ;;
     *) exit 2 ;;
 esac
+cpus=${SMP_VCPUS:-2}
+case "$cpus" in
+    [2-8]) ;;
+    *) echo 'SMP_VCPUS must be 2 through 8' >&2; exit 2 ;;
+esac
+case "$cpus:${5:-}" in
+    [3-8]:--concurrent|[3-8]:--migrate)
+        echo 'interleave and migration probes require SMP_VCPUS=2' >&2
+        exit 2 ;;
+esac
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 mkdir -- "$4"
 out=$(cd -- "$4" && pwd)
@@ -17,7 +27,7 @@ if [ "$#" = 5 ]; then
     esac
     cc -static -Os -Wall -Wextra -Werror "$repo/experiments/m4-linux-kvm/l2-probe.c" -o "$out/l2-probe"
 fi
-musl-gcc $flags -static -Wall -Wextra -Werror -Os "$repo/experiments/l1-smp/smp-init.c" -o "$out/smp-init"
+musl-gcc $flags -DSMP_VCPUS="$cpus" -static -Wall -Wextra -Werror -Os "$repo/experiments/l1-smp/smp-init.c" -o "$out/smp-init"
 cp -- "$2" "$out/root.ext2"
 (cd "$out" && debugfs -w -R 'write smp-init /sbin/smp-init' root.ext2 &&
  debugfs -R 'dump /sbin/smp-init verify-init' root.ext2 && cmp smp-init verify-init)

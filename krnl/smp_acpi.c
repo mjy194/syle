@@ -49,7 +49,7 @@ static bool madt(struct reader *r, uint64_t pa, uint32_t len,
                  uint32_t bsp, unsigned expected, struct smp_acpi_topology *top)
 {
     uint8_t b[16];
-    uint32_t ids[2]={0,0};
+    uint32_t ids[1+SMP_AP_LIMIT];
     unsigned count=0, records=0;
     bool override=false;
     if (len<44 || !bytes(r,pa+36,b,8)) return false;
@@ -78,11 +78,17 @@ static bool madt(struct reader *r, uint64_t pa, uint32_t len,
         }
         off+=size;
     }
-    if (!lapic_valid(lapic) || count!=expected ||
-        (ids[0]!=bsp && (count<2 || ids[1]!=bsp))) return false;
+    if (!lapic_valid(lapic) || count!=expected) return false;
+    unsigned aps=0;
+    for (unsigned i=0;i<count;i++) {
+        if (ids[i]==bsp) continue;
+        if (aps==SMP_AP_LIMIT) return false;
+        top->ap_ids[aps++]=ids[i];
+    }
+    if (aps!=count-1) return false;
     top->lapic_base=lapic;
     top->bsp_id=bsp;
-    top->ap_id=count==1?0:(ids[0]==bsp?ids[1]:ids[0]);
+    top->ap_id=top->ap_ids[0];
     top->enabled_count=count;
     return true;
 }
@@ -92,7 +98,7 @@ static bool discover(uint64_t pa, uint32_t bsp, smp_acpi_read_fn read,
     struct reader r={read,ctx};
     struct smp_acpi_topology top={0};
     uint8_t b[36], h[36];
-    if (!read || !out || bsp>255 || !bytes(&r,pa,b,20) ||
+    if (!expected || expected>1+SMP_AP_LIMIT || !read || !out || bsp>255 || !bytes(&r,pa,b,20) ||
         !equal(b,"RSD PTR ",8) || !checksum(&r,pa,20)) return false;
     uint64_t root=u32(b+16);
     if (b[15]) {
@@ -130,3 +136,7 @@ bool smp_acpi_discover(uint64_t pa,uint32_t bsp,smp_acpi_read_fn read,
 bool smp_acpi_discover_single(uint64_t pa,uint32_t bsp,smp_acpi_read_fn read,
                               void *ctx,struct smp_acpi_topology *out)
 { return discover(pa,bsp,read,ctx,out,1); }
+
+bool smp_acpi_discover_count(uint64_t pa,uint32_t bsp,unsigned cpus,
+                             smp_acpi_read_fn read,void *ctx,struct smp_acpi_topology *out)
+{ return discover(pa,bsp,read,ctx,out,cpus); }
