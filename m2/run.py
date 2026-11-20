@@ -24,7 +24,7 @@ a=p.parse_args()
 host_profile=a.build/'host-cpus'
 if host_profile.is_file():
     value=host_profile.read_text().strip()
-    if value not in ('2','4'):
+    if not value.isdecimal() or not 1<=int(value)<=128:
         p.error('invalid host CPU count in build profile')
     host_cpus=int(value)
     a.host_parallel=True

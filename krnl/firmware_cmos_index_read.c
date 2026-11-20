@@ -7,7 +7,7 @@ enum fat_result fcri_read(struct fcri_guard*b,struct fcr_state*s,uint64_t g[15],
  if(!exclusive)return FAT_REJECTED;
  if(b&&b->busy)return fatal(b,s);
  if(!b||b->failed||!s||!s->ready||s->failed||s->rtc.failed||!s->memory.ready||
- s->memory.above16_low||s->memory.above16_high!=7||s->rtc.index>127||
+ s->memory.above16_low||s->memory.above16_high!=FCMI_ABOVE16_HIGH||s->rtc.index>127||
  (s->rtc.status_c&~0x50)||!s->epoch||s->last<s->origin||!g||!e||!bytes||!n||!w||
  cpl||len!=1||bytes[0]!=0xec||e->reason!=30||e->qualification!=0x700008||
  (uint16_t)g[3]!=0x70||e->vectoring||e->entry_event||e->blocking||

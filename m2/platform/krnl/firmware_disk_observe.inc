@@ -90,21 +90,29 @@ static bool disk_gs_msr(uint64_t rip,unsigned reason,unsigned len){
 static bool disk_cr_encoding(uint64_t rip,uint64_t q,unsigned len){
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);return fboot_cr_encoding(q,len,bytes,n);
 }
-static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,unsigned len){
+static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,unsigned len,bool scaled_tsc){
  if(rip>UINT64_MAX-len||(((rip+len)>>47)!=0&&((rip+len)>>47)!=0x1ffff))return false;
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t regs[16],primary,secondary,rsp,eptp;
  static const unsigned rm[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
  if(!rd(0x681c,&rsp)||!rd(0x4002,&primary)||!(primary&0x200)||
-    !rd(0x401e,&secondary)||secondary!=0xc2||!rd(0x201a,&eptp)||eptp!=mem.eptp)return false;
+    !rd(0x401e,&secondary)||secondary!=(0xc2|(scaled_tsc?1u<<25:0))||
+    !rd(0x201a,&eptp)||eptp!=mem.eptp)return false;
  for(unsigned i=0;i<16;i++)regs[i]=i==4?rsp:g[rm[i]];
- if(!fbinv_decode(bytes,n,len,regs,linear)||!FW_SHARED_INVEPT())return false;
+ if(!fbinv_decode(bytes,n,len,regs,linear))return false;
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+ /* INVLPG targets this guest CPU. With VPID disabled VM entry already
+  * flushes its guest translations. The EPT mappings did not change. */
+ if(FW_CPU_COUNT<=32&&!FW_SHARED_INVEPT())return false;
+#else
+ if(!FW_SHARED_INVEPT())return false;
+#endif
  /* VPID disabled: next entry invalidates guest linear/combined caches. Never
   * issue native INVLPG against the operand in the host address space. */
  return pic_write(0,0x681e,rip+len);
 }
 
 static bool disk_invlpg(uint64_t rip,uint64_t linear,unsigned len){
- return irq_identity()&&disk_cpu_invlpg(native.gpr,rip,linear,len);
+ return irq_identity()&&disk_cpu_invlpg(native.gpr,rip,linear,len,false);
 }
 
 static struct lpit2 disk_pit2;static bool disk_pit2_ready;

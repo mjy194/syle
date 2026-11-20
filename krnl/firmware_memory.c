@@ -1,10 +1,10 @@
 #include "firmware_memory.h"
 #define PAGE UINT64_C(4096)
-_Static_assert(FWM_HASH_SLOTS==65536u,"hash width must match fixed table");
+_Static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_TABLES<=512u,"low EPT layout");
 _Static_assert(FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES<FWM_HASH_SLOTS,"owned set capacity");
 static void wipe(void*p,size_t n){unsigned char*b=p;while(n--)*b++=0;}
 static void bytes(void*d,const void*s,size_t n){unsigned char*a=d;const unsigned char*b=s;while(n--)*a++=*b++;}
-static unsigned hash(uint64_t p){return (unsigned)(((p>>12)*UINT64_C(11400714819323198485))>>(64-16));}
+static unsigned hash(uint64_t p){return (unsigned)(((p>>12)*UINT64_C(11400714819323198485))>>(64-FWM_HASH_BITS));}
 bool fwm_owned_page(const struct firmware_memory*m,uint64_t p){
  if(!m||!p||(p&(PAGE-1)))return false;
  unsigned h=hash(p);
@@ -99,7 +99,7 @@ bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
  uint64_t*lo=map(m,m->tables[2]),*hi=map(m,m->tables[3]);
  if(!root||!pdpt||!lo||!hi)goto fail;
  root[0]=m->tables[1]|7;pdpt[0]=m->tables[2]|7;pdpt[3]=m->tables[3]|7;
- for(unsigned i=0;i<64;i++){
+ for(unsigned i=0;i<FWM_RAM_TABLES;i++){
   uint64_t*pt=map(m,m->tables[4+i]);if(!pt)goto fail;lo[i]=m->tables[4+i]|7;
   for(unsigned j=0;j<512;j++)pt[j]=m->ram[i*512+j]|0x37;
  }
@@ -109,7 +109,7 @@ bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
   uint64_t gpa=p.vars.base+(uint64_t)i*PAGE;
   unsigned di=(unsigned)((gpa>>21)&511),ti=(unsigned)((gpa>>12)&511);
   if(di<510)goto fail;
-  unsigned table=68+(di-510);uint64_t*pt=map(m,m->tables[table]);if(!pt)goto fail;
+  unsigned table=FWM_FLASH_TABLE_START+(di-510);uint64_t*pt=map(m,m->tables[table]);if(!pt)goto fail;
   hi[di]=m->tables[table]|7;
   pt[ti]=m->flash[i]|(gpa<p.code.base?0x31:0x35);
  }

@@ -17,10 +17,15 @@ enum fat_result fpa_handle(struct fpa_state*s,struct firmware_memory*memory,bool
   if(!read(ctx,fields[i],&v[i]))return FAT_REJECTED;
  struct fpa_trace t={.rip=v[1],.length=v[2],.flags=v[3],.primary=v[9],.secondary=v[10]};
  if(trace)*trace=t;
+ bool controls_ok=v[10]==0xc2;
+#ifdef SYLE_M2_RUNTIME_SMP
+ /* Scaled APs use a VMCS offset and execute RDTSC directly. */
+ controls_ok|=v[10]==(0xc2|(1u<<25))&&(v[9]&((1u<<12)|(1u<<3)))==(1u<<3);
+#endif
  if(v[0]!=40||v[2]!=2||!(v[3]&2)||(v[3]&~UINT64_C(0x250ed7))||
  v[4]>2||(v[4]==1&&!(v[3]&0x200))||v[5]||v[6]!=0x400||v[7]||v[8]>UINT32_MAX||(v[8]&UINT64_C(0x80000000))||
  v[9]>UINT32_MAX||(v[9]&UINT64_C(0xc0000000))!=UINT64_C(0xc0000000)||
- v[10]!=0xc2||v[11]>UINT32_MAX||!(v[11]&0x200)||v[12]||
+ !controls_ok||v[11]>UINT32_MAX||!(v[11]&0x200)||v[12]||
  v[18]>UINT32_MAX||v[19]>UINT16_MAX||
  !canonical(v[1])||v[1]>UINT64_MAX-2||!canonical(v[1]+2))return FAT_REJECTED;
  /* An invalid IDT-vectoring field's payload is architecturally undefined.

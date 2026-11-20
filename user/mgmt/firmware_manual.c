@@ -8,12 +8,38 @@ static void print(const char *s) {
     syle_guest_call(1,(uintptr_t)s,n);
 }
 
+#ifdef SYLE_M2_RUNTIME_SMP
+static unsigned select_vcpus(void) {
+    unsigned count=0;
+    bool invalid=false;
+    print("M2 vCPUs (1-128)\n");
+    for (;;) {
+        int64_t key=syle_guest_call(SYLE_HOST_CONSOLE_RECV,0,0);
+        if (key==SYLE_HOST_CONSOLE_EMPTY) continue;
+        if (key=='\r'||key=='\n') return invalid?0:count;
+        if (key<'0'||key>'9') {
+            if (key<0) return 0;
+            invalid=true;
+        } else if (!invalid) {
+            count=count*10+(unsigned)(key-'0');
+            invalid=count>SYLE_GUEST_MAX_VCPUS;
+        }
+    }
+}
+#endif
+
 void firmware_lifecycle_main(void) {
     int64_t handle=0;
     bool running=false, attached=false, failed=false;
+#ifdef SYLE_M2_RUNTIME_SMP
+    unsigned vcpus=0;
+#endif
     const char *menu="\nM2 [c]reate "
 #ifdef SYLE_M2_NESTED
         "[n]ested create "
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+        "[v]CPU count "
 #endif
         "[s]tart/resume [p]ause [a]ttach [d]estroy [q]uit\n";
     print(menu);
@@ -45,10 +71,19 @@ void firmware_lifecycle_main(void) {
                                || key=='n'
 #endif
                                )) {
-            unsigned profile=key=='c'?SYLE_GUEST_BOOT_PROFILE:SYLE_GUEST_NESTED_BOOT_PROFILE;
+            uint64_t profile=key=='c'?SYLE_GUEST_BOOT_PROFILE:SYLE_GUEST_NESTED_BOOT_PROFILE;
+#ifdef SYLE_M2_RUNTIME_SMP
+            profile|=(uint64_t)vcpus<<SYLE_GUEST_CREATE_VCPU_SHIFT;
+#endif
             handle=syle_guest_call(SYLE_GUEST_CREATE,0,profile);
             if (handle<=0) {syle_guest_call(SYLE_GUEST_REAP,0,0);handle=0;failed=true;break;}
             print("M2 ready\n");
+#ifdef SYLE_M2_RUNTIME_SMP
+        } else if (key=='v' && !handle) {
+            unsigned count=select_vcpus();
+            if (count) vcpus=count;
+            print(count?"M2 vCPU count set\n":"M2 invalid vCPU count\n");
+#endif
         } else if (key=='s' && handle && !running) {
             if (syle_guest_call(SYLE_GUEST_START,handle,0)) {failed=true;break;}
             running=true;

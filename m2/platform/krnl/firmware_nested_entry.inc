@@ -409,7 +409,7 @@ static bool nested_run_entry(void){
 #if NESTED_L1_CPUS > 2
    /* On the serial scheduler an AP in a spin loop spends its run slot
     * waiting for work that can only be done by another vCPU. */
-   if(ctx!=nested_contexts&&long_mode&&(host.caps.primary&(UINT64_C(1)<<62)))v|=1u<<30;
+   if(FW_CPU_COUNT>2&&ctx!=nested_contexts&&long_mode&&(host.caps.primary&(UINT64_C(1)<<62)))v|=1u<<30;
 #endif
   }
   if((long_mode||unrestricted)&&(f==0x6000||f==0x6002||f==0x6004||f==0x6006))

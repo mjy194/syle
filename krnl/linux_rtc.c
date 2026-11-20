@@ -1,4 +1,7 @@
 #include "linux_rtc.h"
+#ifdef LRTC_FIRMWARE_COLD_BOOT
+#include "firmware_cmos_memory.h"
+#endif
 #define HZ UINT64_C(1193182)
 #define SECONDS UINT64_C(3155760000) /* 2000..2099 inclusive, 25 leap years. */
 static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
@@ -17,11 +20,9 @@ static bool read_data(struct lrtc_state*s,uint8_t*out){
  /* Explicit firmware cold-reset profile: no S3 resume/shutdown payload.
   * Private zero shutdown byte with idempotent clear only; never host CMOS access. */
  case 15:*out=0;break;
- /* Firmware wrapper admits only owned-layout RAM [0,128MiB).
-  * 0x0700 units of 64KiB above 16MiB, no RAM above 4GiB.
-  * These are size descriptors, not a claim that low legacy holes are usable. */
+ /* Describe the admitted low RAM in 64 KiB units above 16 MiB. */
  case 0x34:case 0x5b:case 0x5c:case 0x5d:*out=0;break;
- case 0x35:*out=7;break;
+ case 0x35:*out=FCMI_ABOVE16_HIGH;break;
 #endif
  case 10:*out=0x26|((s->tick%HZ)>=HZ-292?0x80:0);break;
  case 11:*out=2;break;case 12:*out=s->status_c;s->status_c=0;break;case 13:*out=0x80;break;

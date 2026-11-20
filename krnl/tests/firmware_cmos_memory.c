@@ -4,8 +4,8 @@
 #include <string.h>
 static void reject(struct fwl_plan*p){struct fcmi_state s={0},old=s;assert(!fcmi_init(&s,p)&&!memcmp(&s,&old,sizeof s));}
 int main(void){
- struct fwl_request r={0x8000000,3653632,540672,36};struct fwl_plan p;assert(fwl_plan_build(&r,&p));
- struct fcmi_state s={0};assert(fcmi_init(&s,&p));assert(s.above16_low==0&&s.above16_high==7);
+ struct fwl_request r={FWM_RAM_SIZE,3653632,540672,36};struct fwl_plan p;assert(fwl_plan_build(&r,&p));
+ struct fcmi_state s={0};assert(fcmi_init(&s,&p));assert(s.above16_low==0&&s.above16_high==FCMI_ABOVE16_HIGH);
  uint8_t lo=0xff,hi=0xff;assert(fcmi_read(&s,0x34,&lo)&&fcmi_read(&s,0x35,&hi));assert((((uint64_t)hi<<8|lo)<<16)+0x1000000==p.ram.size);
  for(unsigned i=0x5b;i<=0x5d;i++){uint8_t v=0xff;assert(fcmi_read(&s,i,&v)&&!v);}
  for(unsigned i=0;i<256;i++)if(i!=0x34&&i!=0x35&&(i<0x5b||i>0x5d)){uint8_t v=0xa5;assert(!fcmi_read(&s,i,&v)&&v==0xa5);}
@@ -22,7 +22,7 @@ int main(void){
  bad=p;bad.vars.write=true;reject(&bad);bad=p;bad.vars.execute=true;reject(&bad);bad=p;bad.vars.read=false;reject(&bad);bad=p;bad.vars.kind=FWL_RAM;reject(&bad);
  bad=p;bad.reset_linear--;reject(&bad);bad=p;bad.reset_code_offset++;reject(&bad);
  /* No borrowed layout pointer: caller mutations do not rewrite size facts. */
- p.ram.size=0;assert(fcmi_read(&s,0x35,&v)&&v==7);struct fcmi_state clone=s;clone.above16_high=8;v=0xa5;assert(!fcmi_read(&clone,0x35,&v)&&v==0xa5);
+ p.ram.size=0;assert(fcmi_read(&s,0x35,&v)&&v==hi);struct fcmi_state clone=s;clone.above16_high++;v=0xa5;assert(!fcmi_read(&clone,0x35,&v)&&v==0xa5);
  r.code_size=65536;r.vars_size=4096;assert(fwl_plan_build(&r,&p));memset(&zero,0,sizeof zero);assert(fcmi_init(&zero,&p));
- puts("firmware CMOS memory: actual-layout contract, 128MiB encoding, zero upper RAM, rejects PASS");return 0;
+ printf("firmware CMOS memory: %u MiB layout encoding, zero upper RAM, rejects PASS\n",FWM_RAM_MIB);return 0;
 }

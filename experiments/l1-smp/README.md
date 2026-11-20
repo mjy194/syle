@@ -1,6 +1,6 @@
 # L1 Linux SMP bring-up
 
-The experimental profile takes the L1 CPU count at build time with
+The fixed-size profile takes the L1 CPU count at build time with
 `m2/build.py --vcpus 1..8` (default 1, with `--dual-vcpu` as an alias for
 `--vcpus 2`). Each vCPU has its own VMCS, register state, xAPIC and timer.
 They share the guest EPT. OVMF discovers the CPU count via fw_cfg and
@@ -39,6 +39,267 @@ VMX and page reclamation on close.
 Cold boots with four and eight vCPUs passed with Linux 6.12,
 `CONFIG_NR_CPUS=8` and `CONFIG_HZ=250`. Both configurations also passed
 the sequential KVM probe on every L1 CPU and retained TSC after the probe.
+
+## Runtime L1 topology
+
+Build once with `--runtime-vcpus`. In the Ring3 manager, enter `v`, a
+count from 1 through 128 and Enter before creating the guest with `c`.
+The selected count drives OVMF fw_cfg, MADT type 0 entries with physical
+xAPIC IDs, CPUID topology and per-vCPU VMCS/LAPIC creation. Targeted IPIs
+use those physical IDs. The default runtime profile schedules all L1
+vCPUs on one Syle execution CPU. Adding `--host-parallel` starts four
+physical VMX owners. Use `--runtime-vcpus --host-cpus N` to select
+1–128 host cores at build time. The manager selects the guest count at
+creation. vCPU `id` runs on owner `id % N`. The launcher requires N
+distinct physical cores in its allowed CPU set and records QEMU thread
+affinities in `affinity.json`. Syle uses xAPIC-compatible host APIC IDs.
+The runtime profile gives the guest 192 MiB so Linux can create its
+per-CPU kernel workers and userspace can create a latency worker per CPU.
+
+Use the same EFI-stub Linux kernel for both fixtures, with
+`CONFIG_NR_CPUS=128`, `CONFIG_HZ=250` and `CONFIG_HZ_PERIODIC=y`.
+
+    python3 m2/build.py "$build" "$efi_prefix" "$ovmf_code" "$ovmf_vars" --runtime-vcpus
+    SMP_VCPUS="$count" SMP_SHUTDOWN=1 sh experiments/l1-smp/build-disk.sh \
+      "$bzimage" "$rootfs" "$efi_prefix" "$fixture"
+    python3 m2/run.py "$build" "$run_directory" --seed "$fixture/seed.img" \
+      --disk "$persistent_disk" --vars /usr/share/edk2/x64/OVMF_VARS.4m.fd --socket
+
+Run the checker in a second terminal with `count=17` or `count=128`.
+
+    python3 experiments/l1-smp/check-clock.py "$run_directory" --vcpus "$count" \
+      --runtime-vcpus --l1-shutdown --l1-boot-timeout 720
+
+The shutdown fixture uses `efi=noruntime` in Linux and keeps ACPI
+discovery and UEFI disk boot. PID 1 verifies each affinity and executes
+a checksum workload before requesting Linux system halt. The checker
+requires halted BSP and AP state, distinct VMCS pages, same-guest
+management resume and resource reclamation. It reports Linux's final
+clocksource selection.
+
+For the 4 ms scheduler test, rebuild the fixture with `SMP_LATENCY=1`
+and add `--l1-latency` to the checker. One thread per vCPU measures 64
+absolute `CLOCK_MONOTONIC` deadlines in the same 4 ms phase. The report
+gives p50, p99, maximum and the number of wakeups at least one period late.
+This measures guest thread wakeup lateness under simultaneous timer
+load on the single-host-CPU scheduler. The probe keeps every original
+deadline, so the distribution includes accumulated lateness when a
+worker falls behind.
+
+The 2026-11-20 cold boots used one Syle and manager build and the same
+Linux 6.12 image. The kernel configuration changed only `CONFIG_NR_CPUS`
+from the four-host 4 ms checkpoint. At 17 and 128 vCPUs every CPU came
+online, ran the pinned checksum and halted. Both manager releases
+returned to 262 allocated pages. Both cold boots retained TSC.
+The fixed four-physical-core L2 BusyBox regression also passed.
+
+The latency runs shared host logical CPU 10 on an Intel Core Ultra 9
+185H. Both used the same 250 Hz kernel and synchronized 4 ms deadlines.
+
+| L1 vCPUs | p50 | p99 | Maximum | At least 4 ms late |
+| --- | ---: | ---: | ---: | ---: |
+| 17 | 8.817 s | 23.586 s | 24.597 s | 1,088 / 1,088 |
+| 128 | 37.826 s | 62.646 s | 89.978 s | 8,191 / 8,192 |
+
+The 17-vCPU run retained TSC. The 128-vCPU run switched to HPET
+under load after a 2.466 ms watchdog read-back window exceeded its
+125 µs limit. CPU 0's maximum lateness was 65.194 ms and 60.860 ms
+in the respective runs. The AP workers accounted for the long tail.
+Serial logs and build hashes are recorded under
+`efi/build/smp-completion/l1-runtime-128/`.
+
+### AP wakeup breakdown and scheduling changes
+
+Use `--trace-l1-latency` when building the runtime and
+`SMP_LATENCY_TRACE=1` when making the latency fixture.
+Add `--l1-latency-trace` to the checker to match the per-CPU firmware
+and guest timing windows. The firmware timestamps AP run slots, LAPIC
+deadline detection and interrupt injection staging on the host's
+100 ns reference. Linux supplies each worker's runqueue time from
+`/proc/thread-self/schedstat`. The outer KVM thread's host runqueue
+counter is in `/proc/<tid>/schedstat` on the host.
+The firmware's AP ready time can include outer KVM wait, and Linux
+runqueue time can include L1 descheduling. The counters describe
+different layers and can overlap. In future-deadline mode, the
+first guest runqueue read precedes the start gate.
+
+In the traced 17-vCPU baseline, the longest AP window lasted 108.928 s.
+AP 3 spent 104.294 s waiting between runnable Syle slots and received
+19,003 LAPIC timer interrupts. Its Linux worker accumulated 198 ms on
+the guest runqueue. Over all APs, the maximum deadline-to-poll delay was
+15.322 ms and the maximum poll-to-injection-staging delay was 64.922 ms.
+On the host, the outer KVM thread's total runqueue wait across the
+entire run was under 11 s. Repeated timer handling across AP slots,
+combined with expired deadlines in the original probe, dominated the
+seconds-long windows. The traced 128-vCPU baseline reached all 128
+workers' affinity checks and stopped at an RCU stall that attempted an
+NMI IPI. The earlier untraced 128-vCPU baseline completed.
+
+The runtime uses the validated Hyper-V TSC reference page when available.
+APs with VMX TSC scaling read the same 10 MHz virtual clock directly.
+The runtime falls back to trapped reads if the reference conversion
+becomes invalid. An AP can retire a bounded batch of exits in one slot,
+so EOI and timer rearming can finish before another round. PAUSE yields
+use the host reference and the scheduler skips halted BSP entries with
+no interrupt ready. The Linux kernel and 4 ms period are unchanged.
+
+The same fixed-deadline probe, with tracing enabled, measured p99 of
+3.610 ms at 17 vCPUs and 2.848 s at 128 vCPUs after the changes.
+At 128 vCPUs most calls were already overdue when issued.
+
+Set `SMP_LATENCY_FRESH=1` on the fixture build to report wakeup latency
+for future deadlines and count missed periods separately. The threads
+remain aligned to the original 4 ms grid. Set `SMP_TSC_WATCH=1` and pass
+`--l1-tsc-watch` to the checker to verify the selected clocksource after
+the workload and again after 70 seconds of guest time.
+
+| L1 vCPUs | p50 | p99 | Maximum | At least 4 ms late | Skipped periods | TSC after workload and 70 s |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 17 | 1.046 ms | 3.109 ms | 6.857 ms | 3 / 1,088 | 3 | Passed |
+| 128 | 15.500 ms | 19.367 ms | 60.984 ms | 8,184 / 8,192 | 27,564 | Passed |
+
+The 128-vCPU future-deadline run had a maximum AP deadline-to-poll
+delay of 20.597 ms and poll-to-injection-staging delay of 34.595 ms.
+The longest AP sample window was 1.313 s, with 16.880 ms of Syle
+ready wait and 0.092 ms charged to the Linux worker's runqueue.
+Both runs halted every CPU and reclaimed the guest's pages.
+The existing four-physical-core L2 BusyBox regression passed on four
+P-cores. A separate run using three P-cores and one E-core exceeded
+the 320 s L2 userspace boot budget.
+The follow-up logs are in
+`efi/build/smp-completion/l1-runtime-128/latency-fix/`.
+
+### Host core count acceptance
+
+Build an ordinary L1 profile with `--runtime-vcpus --host-cpus 128`.
+On a machine with 128 available physical cores, the normal runner selects
+one logical CPU from each distinct package/core pair before resuming QEMU.
+Select 128 in the guest manager to use one guest vCPU per owner.
+
+On 2026-11-20 the 17-vCPU Linux fixture completed on 6 and 16 distinct
+physical cores, including pinned guest work, the 70-second TSC check,
+halt and resource reclamation. The timestamps recorded 1,092 six-way
+and 3,048 sixteen-way execution overlaps. This machine has 16 physical
+cores. A separate oversubscribed KVM topology exercised the 128-owner
+image: the BSP brought up 127 APs, Ring3 created a 128-vCPU guest, and
+all AP owners acknowledged shared EPT invalidation and released VMX on
+destroy. Allocated pages returned to 264. That test ended after creation
+and destruction. The 128-physical-core parallel workload still requires
+a machine with 128 available cores. Evidence is under
+`efi/build/smp-completion/host-core-count/`.
+
+### Runtime L1 on four host cores
+
+Build with `--runtime-vcpus --host-parallel --trace-l1-latency`, then
+use the same `SMP_LATENCY_TRACE=1 SMP_LATENCY_FRESH=1 SMP_TSC_WATCH=1`
+fixture as for the single-host run. Run `m2/run.py` under `taskset` with
+four logical CPUs on distinct physical cores. The runner pins the outer
+KVM vCPU threads and records their topology in `affinity.json`. Use the
+runtime topology checker with these additional options.
+
+    python3 experiments/l1-smp/check-clock.py "$run_directory" --vcpus "$count" \
+      --runtime-vcpus --host-parallel --l1-shutdown --l1-boot-timeout 720 \
+      --l1-latency-trace --l1-tsc-watch
+
+At 128 vCPUs each owner runs 32 vCPU VMCS contexts in rotation,
+including the BSP on owner 0. The BSP coordinates device exits and IPI
+delivery after all four owners retire their entries for the round. The
+checker verifies per-vCPU ownership, overlapping guest entries on distinct
+physical cores, cross-owner IPIs and EPT invalidation, and resource
+reclamation on every owner. This profile boots ordinary L1 guests.
+
+The 2026-11-20 comparison used the same 250 Hz Linux image and the
+same future-deadline disk fixtures as the single-host runs above. The
+single-host runs used CPU 10. The four-host runs used CPUs 1, 3, 6
+and 10 on distinct P-cores of the same Intel Core Ultra 9 185H.
+
+| L1 vCPUs | Host cores | p50 | p99 | Maximum | At least 4 ms late | Skipped periods |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 1 | 1.046 ms | 3.109 ms | 6.857 ms | 3 / 1,088 | 3 |
+| 17 | 4 | 1.305 ms | 2.737 ms | 3.117 ms | 0 / 1,088 | 0 |
+| 128 | 1 | 15.500 ms | 19.367 ms | 60.984 ms | 8,184 / 8,192 | 27,564 |
+| 128 | 4 | 9.424 ms | 20.514 ms | 1,105.067 ms | 8,128 / 8,192 | 47,159 |
+
+The 128-vCPU run recorded 120,275 four-way VM-entry overlaps and
+3,391 cross-owner IPIs. At 17 vCPUs the owner counts were 5, 4, 4, 4
+and the trace recorded 19,077 four-way overlaps. Both runs completed
+the pinned workloads and halted every vCPU. The manager returned to
+its 264-page baseline and released VMX on all four owners. Linux used
+TSC after each workload and after the 70-second watch.
+
+The 128-vCPU AP trace showed up to 11.409 ms from LAPIC timer
+deadline to detection and 790.851 ms from detection to injection
+staging. The four-host run improved the median at 128 vCPUs, with
+slightly higher p99 and more missed periods.
+
+Serial logs, CPU affinity, QEMU commands and artifact hashes are under
+`efi/build/smp-completion/l1-runtime-128/four-host-runtime/`.
+
+### 128-vCPU interrupt delivery and local TLB invalidation
+
+The four-owner scheduler previously rotated a large guest after one
+BSP round or at most two AP rounds. At 32 vCPUs per owner this delayed
+completion of multi-exit, interrupt-disabled guest code. The scheduler
+now allows up to 16 AP-only rounds on the large topology, checks a 350 µs
+rotation budget between rounds and handles a bounded sequence of xAPIC
+ICR accesses on the sending vCPU. A group containing a BSP entry
+returns after its first round to settle the pending PIC receipt.
+
+With these scheduling changes alone, CPU 127 still spent 352.497 ms
+with a timer pending when sampled with IF clear. Its last exit was
+INVLPG at `0xffffffff810a8ba0`, which the tested kernel's System.map
+identifies as `native_flush_tlb_one_user`. The emulation had issued
+a synchronous EPT invalidation on all owners for each guest INVLPG.
+On this ordinary L1 profile, APs use native guest INVLPG when VMX
+permits it and the direct TSC controls are installed. The trapped
+fallback verifies EPT and disabled VPID before relying on the next
+VM entry to invalidate local guest translations. Actual EPT changes
+continue to use shared invalidation acknowledgements.
+
+In a tagged AP measurement window, `blocked_age` (100 ns units)
+records the greatest sampled age of a pending timer while entry could
+not stage an interrupt. The associated fields record the last exit RIP,
+reason and MMIO address. Gate 1 denotes no selectable LAPIC vector,
+2 denotes IF clear, 3 denotes interrupt blocking and 4 denotes an
+existing entry event. The observation identifies a point during the
+delay. It does not measure the duration of a single guest instruction.
+
+Two consecutive cold boots of the final build used the same 128-vCPU
+fixture, kernel, host CPU affinity and 4 ms probe as the previous run.
+Each row contains 8,192 wakeups.
+
+| Four-host run | Median | p99 | Maximum | At least 4 ms late | Skipped periods |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous | 9.424 ms | 20.514 ms | 1,105.067 ms | 8,128 | 47,159 |
+| Final boot 1 | 8.755 ms | 30.883 ms | 223.238 ms | 8,037 | 28,509 |
+| Final boot 2 | 7.029 ms | 33.043 ms | 132.996 ms | 7,970 | 25,026 |
+
+The maximum and missed periods improved in both boots. The p99 increased.
+Boot 1 sampled CPU 127 with IF clear in Linux's `__free_one_page`
+during the longest pending-interrupt window. A pending timer still
+depends on guest interrupts becoming deliverable and the vCPU obtaining
+an execution slot. Logs and artifact hashes are in
+`efi/build/smp-completion/l1-runtime-128/tlb-latency/`.
+
+### Isolating the p99 change at 128 vCPUs
+
+The follow-up retained local guest TLB invalidation and used the same
+four physical cores, kernel, seed and 4 ms workload. The first variant
+restored the two-round, 150 µs AP-only budget and kept bounded xAPIC ICR
+handling. Two boots measured p99 of 29.362 and 43.167 ms, maxima of
+81.760 and 264.002 ms, and 34,920 and 54,727 skipped periods. Shorter
+rounds alone did not consistently lower p99.
+
+Removing the additional ICR handling from that variant gave p99 of
+22.409 ms, a maximum of 1,310.153 ms and 49,783 skipped periods in one
+completed run. CPU 127's timer had been pending for 1,303.317 ms when
+sampled with IF clear at `default_send_IPI_mask_sequence_phys` on an
+xAPIC ICR access. A separate cold boot stopped at BSP PIC receipt
+validation before the workload. The completed runs retained TSC.
+Two contemporary retries of the original four-host binary stopped before
+producing latency summaries. Its 20.514 ms p99 is a historical single-run
+reference. The runtime retains the previous 16-round implementation. Raw logs are
+under `efi/build/smp-completion/l1-runtime-128/tlb-latency/budget-comparison/`.
 
 ## Firmware handoff and affinity verification
 

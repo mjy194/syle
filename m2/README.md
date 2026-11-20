@@ -19,6 +19,13 @@ The runner copies the seed when the writable disk is first created. Reuse the wr
 | d | Destroy the guest and release its resources |
 | q | Destroy any remaining guest and exit management |
 
+Build with `--runtime-vcpus` to enable the `v` command. Enter a count
+from 1 through 128 before creating the guest. Add `--host-parallel` to
+assign L1 vCPUs by ID across four physical VMX owners. Select a different
+host count with `--runtime-vcpus --host-cpus N` (1 through 128). The runner
+pins one KVM thread per distinct physical core within its allowed CPU set. See the
+[L1 SMP acceptance procedure](../experiments/l1-smp/README.md#runtime-l1-topology).
+
 For repeatable acceptance, add `--check` to the run command. This writes a fresh token to `/persist/probe.txt` on the writable disk. It checks the same shell after pause/resume and 130 seconds of idle running, remounts the root read-only before destroying the guest, checks the token after a fresh boot, and checks resource release for both generations. Each run stores its serial transcript and QEMU command in its run directory. `--idle SECONDS` selects another observation interval. `--socket` exposes the same serial stream to a separate client instead.
 
 ## Acceptance on 2026-11-18

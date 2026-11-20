@@ -80,6 +80,15 @@ int main(void){
  {0x0802,0},{0x0802,0xb},{0x0802,0x10008},{0x681e,UINT64_MAX-1},
  {0x681e,UINT64_C(0x7ffffffffffe)},{0x681e,UINT64_C(0x800000000000)}};
  for(unsigned i=0;i<sizeof invalid/sizeof*invalid;i++){v=initial();*value(&v,invalid[i].id)=invalid[i].value;rejected(m,&v);}
+#ifdef SYLE_M2_RUNTIME_SMP
+ v=initial();*value(&v,0x401e)|=1u<<25;
+ rejected(m,&v);
+ *value(&v,0x4002)|=(1u<<3)|(1u<<12);
+ rejected(m,&v);
+ *value(&v,0x4002)&=~(1u<<12);
+ struct fpa_state scaled={0};
+ assert(fpa_handle(&scaled,m,true,&v,rd,wr,NULL)==FAT_COMMITTED&&scaled.completed==1);
+#endif
  for(unsigned fail=1;fail<=2;fail++){
   s=(struct fpa_state){0};v=initial();v.fail_write=fail;
   assert(fpa_handle(&s,m,true,&v,rd,wr,NULL)==FAT_FATAL&&s.failed&&!s.busy&&!s.completed&&v.writes==fail);

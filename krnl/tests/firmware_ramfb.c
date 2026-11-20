@@ -8,6 +8,9 @@ static bool readmem(void*x,uint64_t a,void*p,unsigned n){if(!owned(x,a,n))return
 static bool writemem(void*x,uint64_t a,const void*p,unsigned n){writes++;if(fail_write||!owned(x,a,n))return false;memcpy(memory+a,p,n);return true;}
 static void put32(uint8_t*p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(24-i*8));}
 static void put64(uint8_t*p,uint64_t v){put32(p,(uint32_t)(v>>32));put32(p+4,(uint32_t)v);}
+static uint64_t read_le(const uint8_t*p,unsigned width){
+ uint64_t value=0;for(unsigned i=0;i<width;i++)value|=(uint64_t)p[i]<<(8*i);return value;
+}
 static void descriptor(uint32_t ctl,uint32_t n,uint64_t a){put32(memory+0x1000,ctl);put32(memory+0x1004,n);put64(memory+0x1008,a);}
 static bool trigger(struct frfb_state*s,struct ffc_state*f){uint64_t a=__builtin_bswap32(0x1000);return frfb_io(s,f,0x518,4,false,&a,0,readmem,writemem,owned);}
 int main(void){
@@ -45,10 +48,14 @@ int main(void){
   unsigned madt_bytes=44+8*count, blob_bytes=FFC_ACPI_BYTES(count);
   assert(ffc_init(&smp,FWM_RAM_SIZE,count));
   descriptor((0x19u<<16)|10,196,0x8000);assert(trigger(&s,&smp));
-  assert(memory[0x8000+71]==blob_bytes);
-  descriptor((0x21u<<16)|10,blob_bytes,0x9000);assert(trigger(&s,&smp));
-  madt=memory+0x9010;hpet=madt+madt_bytes;
-  assert(memory[0x9008]==16+madt_bytes && madt[4]==madt_bytes);
+  uint8_t size[4];put32(size,blob_bytes);
+  assert(!memcmp(memory+0x8000+68,size,sizeof size));
+  const unsigned blob=0x9ff0;
+  descriptor((0x21u<<16)|10,blob_bytes+1,blob);assert(!trigger(&s,&smp));
+  descriptor((0x21u<<16)|10,blob_bytes,blob);assert(trigger(&s,&smp));
+  madt=memory+blob+16;hpet=madt+madt_bytes;
+  assert(read_le(memory+blob,8)==16 && read_le(memory+blob+8,8)==16+madt_bytes &&
+         read_le(madt+4,4)==madt_bytes);
   sum=0;for(unsigned i=0;i<madt_bytes;i++)sum+=madt[i];assert(!(sum&255));
   assert(!memcmp(hpet,"HPET",4));
   for(unsigned i=0;i<count;i++){

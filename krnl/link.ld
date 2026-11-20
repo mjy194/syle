@@ -21,5 +21,6 @@ SECTIONS {
     . = ALIGN(4096);
     __kernel_end = .;
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
-    ASSERT(__kernel_end - __kernel_start <= 0x800000, "kernel exceeds 8 MiB bootstrap window")
+    PROVIDE(syle_kernel_span = 0x800000);
+    ASSERT(__kernel_end - __kernel_start <= syle_kernel_span, "kernel exceeds bootstrap window")
 }

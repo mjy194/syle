@@ -5,8 +5,15 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <unistd.h>
+#ifdef SMP_SHUTDOWN
+#include <stdint.h>
+#include <sys/reboot.h>
+#endif
 #ifndef SMP_VCPUS
 #define SMP_VCPUS 2
+#endif
+#ifdef SMP_LATENCY
+int smp_latency(void);
 #endif
 #ifdef SMP_NESTED_PROBE
 #include <sys/wait.h>
@@ -134,6 +141,12 @@ int main(void)
             perror("sched_setaffinity");
             goto done;
         }
+#ifdef SMP_SHUTDOWN
+        volatile uint32_t work = (unsigned)cpu;
+        for (unsigned i = 0; i < 4096; ++i)
+            work = work * UINT32_C(1664525) + UINT32_C(1013904223);
+        printf("SMP_WORK cpu=%d value=%08x\n", cpu, (unsigned)work);
+#endif
         int current = sched_getcpu();
         printf("SMP_PIN requested=%d actual=%d\n", cpu, current);
         if (current != cpu)
@@ -172,14 +185,27 @@ int main(void)
             !WIFEXITED(status) || WEXITSTATUS(status))
             goto done;
 #endif
+#ifdef SMP_LATENCY
+        if (!smp_latency())
+            goto done;
+#endif
         printf("SMP_VCPU_PASS count=%d\n", SMP_VCPUS);
         if (SMP_VCPUS == 2)
             puts("SMP_DUAL_PASS");
+#ifdef SMP_SHUTDOWN
+        sync();
+        if (reboot(RB_HALT_SYSTEM) < 0)
+            perror("reboot(RB_HALT_SYSTEM)");
+        goto done;
+#else
         goto idle;
+#endif
     }
 done:
     puts("SMP_VCPU_FAIL");
+#ifndef SMP_SHUTDOWN
 idle:
+#endif
     for (;;)
         pause();
 }

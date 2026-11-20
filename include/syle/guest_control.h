@@ -22,4 +22,9 @@ enum syle_guest_error { SYLE_GUEST_EINVAL=1, SYLE_GUEST_EPERM,
     SYLE_GUEST_EEXHAUSTED };
 #define SYLE_GUEST_BOOT_PROFILE 1u
 #define SYLE_GUEST_NESTED_BOOT_PROFILE 2u
+#define SYLE_GUEST_MAX_VCPUS 128u
+/* Runtime SMP create argument. Bits 0..7 hold the profile. The remaining
+ * bits hold the vCPU count, with zero selecting the build's default. */
+#define SYLE_GUEST_CREATE_PROFILE_MASK UINT64_C(0xff)
+#define SYLE_GUEST_CREATE_VCPU_SHIFT 8
 #endif

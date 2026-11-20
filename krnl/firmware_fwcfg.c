@@ -1,4 +1,5 @@
 #include "firmware_fwcfg.h"
+#include "firmware_memory.h"
 #include <stddef.h>
 /* Explicit wire bytes, independent of host endianness. File directory is a
  * BE32 zero count, not an invented empty e820 memory map. */
@@ -8,7 +9,7 @@ static const uint8_t revision[]={3,0,0,0};
 #else
 static const uint8_t revision[]={1,0,0,0}; /* DMA bit1 absent */
 #endif
-static const uint8_t ram_size[]={0,0,0,8,0,0,0,0}; /* LE64 128MiB */
+static const uint8_t ram_size[]={0,0,(uint8_t)(FWM_RAM_SIZE>>16),FWM_RAM_SIZE>>24,0,0,0,0};
 #ifdef FFC_BOOT_MENU_DEFAULT
 static const uint8_t boot_menu_default[]={0,0};
 #endif
@@ -35,7 +36,12 @@ static const struct {struct loader_allocate allocate;struct loader_pointer madt,
 };
 _Static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof ((struct ffc_state*)0)->smp_directory,
                "fw_cfg wire layout");
-_Static_assert(FFC_ACPI_BYTES(FFC_MAX_CPUS)<=UINT8_MAX,"ACPI lengths fit in one byte");
+static void put_be32(uint8_t *p,uint32_t value){
+ for(unsigned i=0;i<4;i++)p[3-i]=(uint8_t)(value>>(8*i));
+}
+static void put_le(uint8_t *p,unsigned width,uint64_t value){
+ for(unsigned i=0;i<width;i++)p[i]=(uint8_t)(value>>(8*i));
+}
 static const uint8_t madt_header[44]={
  'A','P','I','C',0,0,0,0,5,0,'S','Y','L','E',' ',' ',
  'S','Y','L','E',' ','S','M','P',1,0,0,0,'S','Y','L','E',1,0,0,0,
@@ -82,7 +88,7 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  }
 }
 bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
- if(!s||s->ready||s->cursor||s->selector||ram_size!=UINT64_C(128)*1024*1024||
+ if(!s||s->ready||s->cursor||s->selector||ram_size!=FWM_RAM_SIZE||
     !cpu_count||cpu_count>FFC_MAX_CPUS)return false;
 #ifndef FFC_RAMFB
  if(cpu_count>2)return false; /* The legacy probe has no ACPI file service. */
@@ -93,11 +99,11 @@ bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
   const size_t size_offset=offsetof(__typeof__(smp_directory),files[1].size_be);
   const unsigned bytes=FFC_ACPI_BYTES(cpu_count),madt_size=sizeof madt_header+8*cpu_count;
   for(unsigned i=0;i<sizeof smp_directory;i++)s->smp_directory[i]=((const uint8_t*)&smp_directory)[i];
-  s->smp_directory[size_offset+3]=bytes;
+  put_be32(s->smp_directory+size_offset,bytes);
   uint8_t *madt=s->smp_tables+16;
-  s->smp_tables[0]=16;s->smp_tables[8]=16+madt_size;
+  put_le(s->smp_tables,8,16);put_le(s->smp_tables+8,8,16+madt_size);
   for(unsigned i=0;i<sizeof madt_header;i++)madt[i]=madt_header[i];
-  madt[4]=madt_size;
+  put_le(madt+4,4,madt_size);
   for(unsigned i=0;i<cpu_count;i++){
    uint8_t *cpu=madt+sizeof madt_header+8*i;
    cpu[1]=8;cpu[2]=i;cpu[3]=i;cpu[4]=1;

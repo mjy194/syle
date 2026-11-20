@@ -58,7 +58,7 @@ static void fmg_leave(struct mhc_saved*s){if(!mhc_leave(s,&fmg_context_ops))fata
 static int fmg_failed_step(unsigned line){
  fmg.failed=true;console_sample_quiet=false;
 #ifdef SYLE_M2_NESTED
- for(unsigned i=0;nested_enabled&&i<NESTED_L1_CPUS;i++){
+ for(unsigned i=0;nested_enabled&&i<FW_CPU_COUNT;i++){
   const struct nested_l1_context *ctx=&nested_contexts[i];
   if(!ctx->vmcs.prepared)continue;
   log_text("NESTED.l1_cpu=");log_hex(i);
@@ -122,7 +122,7 @@ static bool fmg_snapshot(uint64_t*out){
 #define HASH(x) h=fmg_hash(h,&x,sizeof x)
 #ifdef SYLE_M2_NESTED
  HASH(nested_enabled);
- if(nested_enabled)for(unsigned i=0;i<NESTED_L1_CPUS;i++){
+ if(nested_enabled)for(unsigned i=0;i<FW_CPU_COUNT;i++){
   HASH(nested_contexts[i].vmcs);HASH(nested_contexts[i].parked_vmcs);HASH(nested_contexts[i].entry);
 #if NESTED_L1_CPUS > 2
   HASH(nested_contexts[i].pause_backoff);
@@ -131,7 +131,10 @@ static bool fmg_snapshot(uint64_t*out){
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
  HASH(firmware_smp);HASH(firmware_aps);
- for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+#ifdef SYLE_M2_RUNTIME_SMP
+ HASH(firmware_bsp_halted);
+#endif
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
   firmware_ap_id=id;
   bool ap_ok=firmware_ap.page&&FW_SWITCH(host.vmcs_page,firmware_ap.page);
   if(ap_ok){
@@ -154,6 +157,9 @@ static bool fmg_snapshot(uint64_t*out){
  * This is fresh-domain initialization, never a reset of live IRQ/VMCS owners. */
 static void fmg_fresh_domain(void){
 #define ZERO(x) x=(__typeof__(x)){0}
+#ifdef SYLE_TRACE_L1_LATENCY
+ for(unsigned id=0;id<FW_CPU_COUNT;id++)ZERO(l1_latency[id]);
+#endif
 #ifdef SYLE_M2_NESTED
  ZERO(nested_current->irq0_cost);
 #endif
@@ -175,11 +181,24 @@ static void fmg_fresh_domain(void){
 static int fmg_prepare(void*ctx,uint64_t profile){
  (void)ctx;struct mhc_saved saved=fmg_enter();int result=1;
  if(fmg.owned||fmg.generation==UINT64_MAX)goto done;
+#ifdef SYLE_M2_RUNTIME_SMP
+ uint64_t requested=profile>>SYLE_GUEST_CREATE_VCPU_SHIFT;
+ profile&=SYLE_GUEST_CREATE_PROFILE_MASK;
+ if(!requested)requested=SYLE_M2_VCPU_COUNT;
+ if(requested>FW_CPU_CAPACITY)goto done;
+#ifdef SYLE_M2_NESTED
+ if(profile==SYLE_GUEST_NESTED_BOOT_PROFILE&&requested>NESTED_L1_CPUS)goto done;
+#endif
+#endif
 #ifdef SYLE_M2_NESTED
  if(profile!=SYLE_GUEST_BOOT_PROFILE&&profile!=SYLE_GUEST_NESTED_BOOT_PROFILE)goto done;
  nested_enabled=profile==SYLE_GUEST_NESTED_BOOT_PROFILE;
 #else
  if(profile!=SYLE_GUEST_BOOT_PROFILE)goto done;
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+ firmware_vcpus=(unsigned)requested;
+ firmware_bsp_halted=firmware_reported_halt=false;
 #endif
  fmg_fresh_domain();
 #ifdef SYLE_FIRMWARE_GRAPHICS
@@ -188,7 +207,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  fmg.owned=true;fmg.failed=false;fmg.paused=false;fmg.running=false;fmg.baseline_pages=pmm_get_stats().allocated_pages;fmg.generation++;
  if(!fmg_prepare_runtime()){fmg.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host.open_stage);log_text("\n");goto done;}
 #ifdef SYLE_M2_DUAL_VCPU
- for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
   log_text("FMG.AP parked vmcs=");log_hex(firmware_aps[id-1].page);
   log_text(" ept=");log_hex(mem.eptp);log_text(" cpu=");log_hex(id);log_text("\n");
  }
@@ -205,6 +224,19 @@ static int fmg_start(void*ctx){
   log_text("FMG.RESUME same_guest=1 generation=");log_hex(fmg.generation);log_text(" entries_unchanged=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(hash);log_text("\n");fmg.paused=false;
  }
  result=fmg_run_entries();
+#ifdef SYLE_M2_RUNTIME_SMP
+ if(!result&&firmware_bsp_halted&&!firmware_reported_halt){
+  unsigned halted=1;
+  for(unsigned i=0;i+1<FW_CPU_COUNT;i++){
+   const struct firmware_ap_cpu *ap=&firmware_aps[i];
+   if(ap->starts&&ap->last_reason==12&&!ap->initialized&&!ap->runnable&&!ap->halt_if)halted++;
+  }
+  if(halted==FW_CPU_COUNT){
+   firmware_reported_halt=true;
+   log_text("FMG.L1_HALTED cpus=");log_hex(halted);log_text("\n");
+  }
+ }
+#endif
 #ifdef SYLE_FIRMWARE_GRAPHICS
  if(!result&&!firmware_display_present(&mem,&fwcfg.graphics,active_apic.reference,false))result=fmg_failed_step(__LINE__);
 #endif
@@ -236,25 +268,49 @@ static int fmg_release(void*ctx){
  /* All operations are synchronous; no vCPU or producer is in flight. Disk
   * close failures retain ownership before any backing RAM can be released. */
  if(persistent_store.sectors&&!syle_ata_close())goto done;
+#ifdef SYLE_M2_RUNTIME_SMP
+ log_text("FMG.SMP_CLOCK scaled_ap_slots=");log_hex(firmware_smp.scaled_ap_slots);
+ log_text(" idle_bsp_skips=");log_hex(firmware_smp.idle_bsp_skips);log_text("\n");
+#endif
+#ifdef SYLE_TRACE_L1_LATENCY
+ for(unsigned id=0;id<FW_CPU_COUNT;id++){
+  const struct l1_latency *t=&l1_latency[id];
+  if(!t->end)continue;
+  log_text("L1.LAT cpu=");log_hex(id);log_text(" span=");log_hex(t->end-t->begin);
+  log_text(" ready_wait=");log_hex(t->wait);log_text(" ready_max=");log_hex(t->wait_max);
+  log_text(" slots=");log_hex(t->slots);log_text(" pauses=");log_hex(t->pauses);
+  log_text(" poll_max=");log_hex(t->poll_delay_max);log_text(" inject_max=");log_hex(t->inject_delay_max);
+  log_text(" irqs=");log_hex(t->irqs);log_text(" irq_tail=");log_hex(t->last_irq?t->end-t->last_irq:0);
+  log_text(" periodic=");log_hex(t->timer_periodic);log_text(" oneshot=");log_hex(t->timer_oneshot);
+  log_text(" blocked_age=");log_hex(t->blocked_age);log_text(" blocked_gate=");log_hex(t->blocked_gate);
+  log_text(" blocked_rip=");log_hex(t->blocked_rip);log_text(" blocked_exit=");log_hex(t->blocked_exit);
+  log_text(" blocked_mmio=");log_hex(t->blocked_operand);
+  log_text("\n");
+ }
+#endif
 #ifdef SYLE_M2_NESTED
  nested_drop_all(false);
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
-#ifdef SYLE_M2_HOST_PARALLEL
- for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++)
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+ if(!fmp_release_vcpus())goto done;
+ for(unsigned id=1;id<FMP_HOST_CPUS;id++)
+  if(!fmp_call(id,FMP_CLOSE,0,0))goto done;
+#elif defined(SYLE_M2_HOST_PARALLEL)
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)
   if(!fmp_call(id,FMP_CLOSE,0,0))goto done;
 
 #else
- for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++){
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
   uint64_t page=firmware_aps[id-1].page;
   if(page&&(!ops.vmclear(ops.context,page)||!release(0,page)))fatal();
  }
 #endif
- for(unsigned id=1;id<SYLE_M2_VCPU_COUNT;id++)firmware_aps[id-1]=(struct firmware_ap_cpu){0};
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)firmware_aps[id-1]=(struct firmware_ap_cpu){0};
  firmware_smp=(__typeof__(firmware_smp)){0};
  firmware_ap_id=1;
 #endif
-#ifdef SYLE_NESTED_VMX_TIMER
+#ifdef SYLE_M2_FAST_REFERENCE
  uint64_t ref_reads=m2_hv_ref.fast_reads;
  if(!m2_hv_ref_stop())goto done;
 #endif
@@ -271,7 +327,7 @@ static int fmg_release(void*ctx){
  fmp_report();
 #endif
  observation_deferred=false;observation_finished=true;console_sample_quiet=false;
-#ifdef SYLE_NESTED_VMX_TIMER
+#ifdef SYLE_M2_FAST_REFERENCE
  log_text("FMG.HOST_REFERENCE fast_reads=");log_hex(ref_reads);log_text("\n");
 #endif
 #ifdef SYLE_TRACE_L2_CLOCK

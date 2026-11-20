@@ -12,6 +12,56 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'm2'))
 from check_manual import Console
 
 
+def check_l1_latency(data, path, cpus):
+    samples = re.findall(rb'^SMP_LATENCY_CPU cpu=(\d+) samples=(\d+) max_ns=(\d+) over_period=(\d+)$',
+                         data, re.MULTILINE)
+    summary = re.findall(rb'^SMP_LATENCY cpus=(\d+) period_ns=(\d+) samples=(\d+) p50_ns=(\d+)'
+                         rb' p99_ns=(\d+) max_ns=(\d+) over_period=(\d+)$', data, re.MULTILINE)
+    rows = [tuple(map(int, row)) for row in samples]
+    if len(summary) != 1 or [row[0] for row in rows] != list(range(cpus)):
+        raise SystemExit(f'Missing or repeated L1 latency samples in {path}')
+    count, period, total, median, p99, maximum, over = map(int, summary[0])
+    if (count != cpus or period != 4_000_000 or total != 64 * cpus
+            or any(n != 64 or late > n or bool(late) != (hi >= period) for _, n, hi, late in rows)
+            or maximum != max(row[2] for row in rows) or over != sum(row[3] for row in rows)
+            or not 0 <= median <= p99 <= maximum):
+        raise SystemExit(f'Invalid L1 latency results in {path}')
+    print(f'{path.parent.name}: 4 ms wakeup latency, p50 {median / 1e6:.3f} ms, '
+          f'p99 {p99 / 1e6:.3f} ms, max {maximum / 1e6:.3f} ms, {over}/{total} ≥ 4 ms')
+    skipped = re.findall(rb'^SMP_LATENCY_GRID cpu=(\d+) missed=(\d+)$', data, re.MULTILINE)
+    skipped_total = re.findall(rb'^SMP_LATENCY_GRID total_missed=(\d+)$', data, re.MULTILINE)
+    if skipped or skipped_total:
+        if ([int(cpu) for cpu, _ in skipped] != list(range(cpus)) or len(skipped_total) != 1
+                or int(skipped_total[0]) != sum(int(count) for _, count in skipped)):
+            raise SystemExit(f'Invalid skipped-deadline counts in {path}')
+        print(f'{path.parent.name}: {int(skipped_total[0])} expired periods skipped before arming')
+
+
+def check_l1_latency_trace(data, path, cpus):
+    guest_rows = [tuple(map(int, row)) for row in re.findall(
+        rb'^SMP_LATENCY_TRACE cpu=(\d+) host_span_ns=(\d+) guest_wait_ns=(\d+) already_due=(\d+)$',
+        data, re.MULTILINE)]
+    host_rows = [
+        {k: int(v, 16) for k, v in re.findall(rb'(\w+)=0x([0-9a-f]+)', row)}
+        for row in re.findall(rb'^L1\.LAT cpu=0x[0-9a-f]+(?:\s+\w+=0x[0-9a-f]+)+', data, re.MULTILINE)
+    ]
+    if ([row[b'cpu'] for row in host_rows] != list(range(cpus))
+            or [row[0] for row in guest_rows] != list(range(cpus))):
+        raise SystemExit(f'Missing or repeated L1 timing windows in {path}')
+    for (_, span, _, already_due), host in zip(guest_rows, host_rows):
+        if span != 100 * host[b'span'] or host[b'ready_wait'] > host[b'span'] or already_due > 64:
+            raise SystemExit(f'Unmatched L1 timing windows in {path}')
+    slowest = max(host_rows[1:], key=lambda row: row[b'span'])
+    cpu = slowest[b'cpu']
+    print(f'{path.parent.name}: AP {cpu} window {slowest[b"span"] / 1e4:.3f} ms, '
+          f'Syle ready wait {slowest[b"ready_wait"] / 1e4:.3f} ms, '
+          f'Linux thread runqueue {guest_rows[cpu][2] / 1e6:.3f} ms, {slowest[b"irqs"]} LAPIC timer IRQs')
+    print(f'{path.parent.name}: AP maxima, timer deadline to poll '
+          f'{max(row[b"poll_max"] for row in host_rows[1:]) / 1e4:.3f} ms, poll to injection staging '
+          f'{max(row[b"inject_max"] for row in host_rows[1:]) / 1e4:.3f} ms, '
+          f'largest ready gap {max(row[b"ready_max"] for row in host_rows[1:]) / 1e4:.3f} ms')
+
+
 def check_l2_busybox(console, clock_observe=0, cpus=2, boot_timeout=180):
     prompt = b'L2 busybox # '
     console.expect(b'L2 | SYLE_LINUX_USERSPACE_READY', timeout=boot_timeout)
@@ -57,7 +107,7 @@ def check_l2_clock(data, path, tick_hz=None):
         }
     expected = list(range(8, 32))
     if ([row[0] for row in host] != expected or [row[0] for row in guest] != expected
-            or [row[0] for row in irqs] != [1, 2, 3]):
+            or [row[0] for row in irqs] != list(range(1, hosts))):
         raise SystemExit(f'Missing or repeated L2 clock probe samples in {path}')
     if any((index, cpu, tsc) != (i, owner, value) or cpu != index % 2
            for (index, cpu, tsc), (i, owner, _, _, _, value) in zip(guest, host)):
@@ -198,6 +248,39 @@ def check_host_parallel(data, directory, cpus=2):
               f"L2={rows[0].get('all_l2_overlap_groups', 0)}")
 
 
+def check_runtime_host_parallel(data, directory, cpus):
+    affinity = json.loads((directory / 'affinity.json').read_text())
+    hosts = len(affinity)
+    if (not 2 <= hosts <= 128 or [cpu['syle_cpu'] for cpu in affinity] != list(range(hosts))
+            or len({(cpu['package'], cpu['core']) for cpu in affinity}) != hosts):
+        raise SystemExit('Runtime SMP requires distinct physical host cores')
+    assignments = [
+        tuple(int(field, 16) for field in row)
+        for row in re.findall(rb'FMG\.HOST_VCPU id=(0x[0-9a-f]+)\s+owner=(0x[0-9a-f]+)'
+                             rb'\s+entries=(0x[0-9a-f]+)', data)
+    ]
+    if ([(cpu, owner) for cpu, owner, _ in assignments] != [(i, i % hosts) for i in range(1, cpus)]
+            or any(not entries for _, _, entries in assignments)):
+        raise SystemExit('Missing execution evidence for assigned runtime vCPUs')
+    reports = [
+        dict((key, int(value, 16)) for key, value in re.findall(rb'(\w+)=0x([0-9a-f]+)', row))
+        for row in re.findall(rb'FMG\.HOST_PARALLEL (?:\s*\w+=0x[0-9a-f]+)+', data)
+    ]
+    if ([row[b'l1_cpu'] for row in reports] != list(range(1, hosts))
+            or any(any(row[key] for key in (b'ap_vmx_active', b'ap_vmxon', b'ap_vmcs'))
+                   for row in reports)
+            or any(not row[b'shared_ept_ack'] or row[b'host_ipi_ack'] < row[b'shared_ept_ack']
+                   for row in reports)
+            or any(not row[b'l1_overlap_pairs'] for row in reports[:min(cpus - 1, hosts - 1)])
+            or (cpus > 1 and not reports[0][b'cross_ipis'])
+            or (cpus >= hosts and not reports[0][b'all_l1_overlap_groups'])):
+        raise SystemExit('Missing host overlap, IPI, shared EPT or VMX release evidence')
+    counts = [sum(owner == i for _, owner, _ in assignments) + (i == 0) for i in range(hosts)]
+    groups = reports[0][b'all_l1_overlap_groups']
+    print(f'{directory.name}: vCPUs per host core {counts}, {hosts}-way overlap groups {groups}, '
+          f'cross-owner IPIs {reports[0][b"cross_ipis"]}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run_directory', type=Path)
@@ -210,8 +293,19 @@ def main():
     mode.add_argument('--l2-smp', action='store_true', help='check one L2 Linux guest with the configured vCPU count')
     parser.add_argument('--host-parallel', action='store_true',
                         help='require distinct physical cores, hardware overlap and AP teardown')
-    parser.add_argument('--vcpus', type=int, choices=range(2, 9), default=2, metavar='2..8',
+    parser.add_argument('--vcpus', type=int, choices=range(2, 129), default=2, metavar='2..128',
                         help='check the configured L1 CPU count')
+    parser.add_argument('--runtime-vcpus', action='store_true',
+                        help='set the L1 vCPU count in the manager before creating the guest')
+    parser.add_argument('--l1-shutdown', action='store_true',
+                        help='require all L1 CPUs to halt after the pinned workload')
+    parser.add_argument('--l1-latency', action='store_true',
+                        help='check 4 ms wakeup latency samples from every L1 CPU')
+    parser.add_argument('--l1-latency-trace', action='store_true',
+                        help='match the L1 firmware and guest timing windows')
+    parser.add_argument('--l1-tsc-watch', action='store_true',
+                        help='require TSC to stay selected through the post-probe watchdog window')
+    parser.add_argument('--l1-boot-timeout', type=int, default=120, metavar='SECONDS')
     parser.add_argument('--l2-clock', type=int, default=0, metavar='SECONDS',
                         help='check three L2 TSC snapshots spaced by SECONDS; requires --trace-l2-clock build')
     parser.add_argument('--l2-boot-timeout', type=int, default=180, metavar='SECONDS',
@@ -219,10 +313,19 @@ def main():
     parser.add_argument('--l2-tick-hz', type=int, metavar='HZ',
                         help='require both L2 LAPIC interrupt rates to be within 5%% of HZ')
     args = parser.parse_args()
-    if args.host_parallel and not args.l2_smp:
-        parser.error('--host-parallel requires --l2-smp')
-    if args.host_parallel and args.vcpus not in (2, 4):
-        parser.error('--host-parallel checks two or four vCPUs')
+    if args.host_parallel:
+        if args.runtime_vcpus and (not args.l1_shutdown or args.nested or args.concurrent or args.migrate):
+            parser.error('runtime --host-parallel checks an ordinary L1 shutdown fixture')
+        if not args.runtime_vcpus and (not args.l2_smp or args.vcpus not in (2, 4)):
+            parser.error('fixed --host-parallel checks two or four vCPUs with --l2-smp')
+    if args.l1_shutdown and (not args.runtime_vcpus or args.l2_smp):
+        parser.error('--l1-shutdown requires an L1 runtime vCPU fixture')
+    if args.l1_latency and not args.l1_shutdown:
+        parser.error('--l1-latency requires --l1-shutdown')
+    if args.l1_latency_trace and not args.l1_latency:
+        parser.error('--l1-latency-trace requires --l1-latency')
+    if args.l1_tsc_watch and not args.l1_latency:
+        parser.error('--l1-tsc-watch requires --l1-latency')
     if args.vcpus > 2 and (args.concurrent or args.migrate or args.l2_clock):
         parser.error('interleave, migration and L2 clock probes currently check two vCPUs')
     if args.l2_clock and (not args.l2_smp or not 1 <= args.l2_clock <= 300):
@@ -231,8 +334,8 @@ def main():
         parser.error('--l2-tick-hz requires --l2-clock and a positive rate')
     if args.observe < 1:
         parser.error('--observe must be positive')
-    if args.l2_boot_timeout < 1:
-        parser.error('--l2-boot-timeout must be positive')
+    if min(args.l1_boot_timeout, args.l2_boot_timeout) < 1:
+        parser.error('boot timeouts must be positive')
     directory = args.run_directory.resolve()
     with socket.socket(socket.AF_UNIX) as stream:
         deadline = time.monotonic() + 30
@@ -249,6 +352,11 @@ def main():
         with path.open('xb', buffering=0) as log:
             console = Console(stream, log)
             console.expect(b'[q]uit')
+            if args.runtime_vcpus:
+                console.send(b'v')
+                console.expect(b'M2 vCPUs (1-128)')
+                console.send(f'{args.vcpus}\n'.encode())
+                console.expect(b'M2 vCPU count set')
             nested = args.nested or args.concurrent or args.migrate or args.l2_smp
             for key, marker in [(b'n' if nested else b'c', b'M2 ready'), (b's', b'M2 running')]:
                 console.send(key)
@@ -260,7 +368,9 @@ def main():
             else:
                 marker = (b'SMP_DUAL_PASS' if args.vcpus == 2 else
                           f'SMP_VCPU_PASS count={args.vcpus}'.encode())
-                console.expect(marker, timeout=120)
+                console.expect(marker, timeout=args.l1_boot_timeout)
+                if args.l1_shutdown:
+                    console.expect(f'FMG.L1_HALTED cpus=0x{args.vcpus:016x}'.encode(), timeout=120)
             deadline = time.monotonic() + args.observe
             while time.monotonic() < deadline:
                 console.receive()
@@ -277,7 +387,9 @@ def main():
     data = path.read_bytes()
     if args.l2_clock:
         check_l2_clock(data, path, args.l2_tick_hz)
-    if args.host_parallel:
+    if args.host_parallel and args.runtime_vcpus:
+        check_runtime_host_parallel(data, directory, args.vcpus)
+    elif args.host_parallel:
         check_host_parallel(data, directory, args.vcpus)
     l1 = b'\n'.join(line for line in data.splitlines() if not line.startswith(b'L2 | '))
     sources = re.findall(rb'\bSwitched to clocksource ([\w-]+)', l1)
@@ -329,7 +441,32 @@ def main():
                     raise SystemExit(f'Missing {marker!r} on CPU {cpu} in {path}')
     if not all(marker in data for marker in markers):
         raise SystemExit(f'Missing CPU affinity evidence in {path}')
-    if (b'tsc' not in sources or any(name != b'tsc' for name in sources[sources.index(b'tsc'):])
+    if args.l1_shutdown:
+        pins = re.findall(rb'SMP_PIN requested=(\d+) actual=(\d+)\r?\n', l1)
+        work = re.findall(rb'SMP_WORK cpu=(\d+) value=([0-9a-f]{8})\r?\n', l1)
+        expected_work = []
+        for cpu in range(args.vcpus):
+            value = cpu
+            for _ in range(4096):
+                value = (value * 1664525 + 1013904223) & 0xffffffff
+            expected_work.append((cpu, value))
+        if ([(int(a), int(b)) for a, b in pins] != [(cpu, cpu) for cpu in range(args.vcpus)]
+                or [(int(cpu), int(value, 16)) for cpu, value in work] != expected_work
+                or b'reboot: System halted' not in l1 or b'SMP_VCPU_FAIL' in l1):
+            raise SystemExit(f'Pinned work or orderly L1 halt failed in {path}')
+    if args.l1_latency:
+        check_l1_latency(l1, path, args.vcpus)
+    if args.l1_latency_trace:
+        check_l1_latency_trace(l1, path, args.vcpus)
+    if args.l1_tsc_watch:
+        # A timestamped printk can interrupt a userspace write on ttyS0.
+        watch = re.sub(rb'\[ *\d+\.\d+\] [^\n]*\n', b'', l1)
+        phases = re.findall(rb'SMP_TSC_WATCH phase=(\d+) source=(\S+)', watch)
+        elapsed = re.findall(rb'SMP_TSC_WATCH elapsed_ns=(\d+)', watch)
+        if phases != [(b'1', b'tsc'), (b'2', b'tsc')] or len(elapsed) != 1 or int(elapsed[0]) < 70_000_000_000:
+            raise SystemExit(f'Post-load TSC observation failed in {path}')
+    if (args.l1_tsc_watch or not args.l1_shutdown) and (b'tsc' not in sources
+            or any(name != b'tsc' for name in sources[sources.index(b'tsc'):])
             or b'Marking TSC unstable' in l1):
         raise SystemExit(f'Clocksource check failed in {path}: {sources!r}')
     if args.l2_smp:
@@ -340,9 +477,12 @@ def main():
         result = 'interleaved L2 state'
     elif args.nested:
         result = 'minimal L2 entry, exit and resume on every L1 CPU'
+    elif args.l1_shutdown:
+        result = 'L1 pinned work and halt'
     else:
         result = 'L1 affinities'
-    print(f'{directory.name}: tsc, CPUs 0-{args.vcpus - 1}, {result} passed, {args.observe}s observed')
+    clock = sources[-1].decode() if sources else 'no clocksource switch reported'
+    print(f'{directory.name}: {clock}, CPUs 0-{args.vcpus - 1}, {result} passed, {args.observe}s observed')
 
 
 if __name__ == '__main__':

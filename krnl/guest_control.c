@@ -31,9 +31,15 @@ static int64_t call_locked(struct guest_control *c, uint64_t op,
                             uint64_t handle, uint64_t arg) {
     if (op < SYLE_GUEST_CREATE || op > SYLE_GUEST_CONSOLE_SPACE) return ERR(EINVAL);
     if (op==SYLE_GUEST_CREATE) {
-        bool valid_profile=arg==SYLE_GUEST_BOOT_PROFILE;
+        uint64_t profile=arg;
+#ifdef SYLE_M2_RUNTIME_SMP
+        if ((arg>>SYLE_GUEST_CREATE_VCPU_SHIFT)>SYLE_GUEST_MAX_VCPUS)
+            return ERR(EINVAL);
+        profile=arg&SYLE_GUEST_CREATE_PROFILE_MASK;
+#endif
+        bool valid_profile=profile==SYLE_GUEST_BOOT_PROFILE;
 #ifdef SYLE_M2_NESTED
-        valid_profile|=arg==SYLE_GUEST_NESTED_BOOT_PROFILE;
+        valid_profile|=profile==SYLE_GUEST_NESTED_BOOT_PROFILE;
 #endif
         if (handle || !valid_profile) return ERR(EINVAL);
         if (!c->configured) return ERR(ENOTSUP);

@@ -1,7 +1,8 @@
 #include "firmware_dirty_transaction.h"
+#include "firmware_memory.h"
 static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 static bool shape(const struct fwd_plan*p){
- return !(p->leaf_entry_gpa&7)&&p->leaf_entry_gpa<UINT64_C(0x8000000)&&
+ return !(p->leaf_entry_gpa&7)&&p->leaf_entry_gpa<FWM_RAM_SIZE&&
  (p->leaf_value&0xa7)==0xa3&&!(p->leaf_value&UINT64_C(0xffffffff001fe000))&&
  canonical(p->rip)&&canonical(p->next_rip)&&p->next_rip>p->rip&&p->next_rip-p->rip<=15&&
  (p->rflags&2)&&!(p->rflags&~UINT64_C(0x250ed7));

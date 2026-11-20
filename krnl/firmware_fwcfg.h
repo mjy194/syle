@@ -10,7 +10,7 @@
  * Copyable private model contains no host/GPA pointers. Zero-init then init.
  * Owner stages model/GPR and publishes only after architectural commit; on
  * partial commit failure it must fail-stop, not retry against advanced cursor. */
-#define FFC_MAX_CPUS 8u /* Flat xAPIC logical destination bits. */
+#define FFC_MAX_CPUS 128u /* Physical xAPIC IDs 0 through 127. */
 #define FFC_ACPI_BYTES(n) (16u+44u+8u*(n)+56u)
 struct ffc_state {
  uint64_t cursor;
@@ -21,7 +21,7 @@ struct ffc_state {
 };
 /* Pass prepared memory.layout.ram.size and actual vCPU count, not unchecked
  * CPUID/firmware guesses. The ACPI file profile admits up to FFC_MAX_CPUS
- * vCPUs, and the legacy probe up to two. Both require 128 MiB. */
+ * vCPUs, and the legacy probe up to two. RAM must match the built profile. */
 bool ffc_init(struct ffc_state*,uint64_t ram_size,unsigned cpu_count);
 /* Selector OUT16 0x510 uses AX (little-endian IO operand); resets cursor.
  * Data IN8 0x511 preserves upper RAX and advances even for zero-filled tail.

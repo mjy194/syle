@@ -32,6 +32,7 @@ bool smp_bootstrap_prepare(void *page,uint64_t physical,uint64_t cr3,
 }
 bool smp_bootstrap_prepare_many(void *page,uint64_t physical,uint64_t cr3,
     void (*entry)(void *),const struct smp_cpu_boot *cpus,unsigned count) {
+    _Static_assert(0x280 + 24*SMP_AP_LIMIT <= 4096, "AP records exceed SIPI page");
     if(!cpus||!count||count>SMP_AP_LIMIT)return false;
     for(unsigned i=0;i<count;i++){
         uint64_t stack=cpus[i].stack_top;

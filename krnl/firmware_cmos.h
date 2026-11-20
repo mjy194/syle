@@ -5,7 +5,7 @@
 /* Reuses RTC synthetic epoch 2000-01-01, not real host wall time. Same admitted
  * Hv 10MHz source as APIC; exact rational conversion to RTC's 1193182Hz unit.
  * Compile RTC object with LRTC_FIRMWARE_COLD_BOOT for zero shutdown byte0F with idempotent clear only.
- * Init requires the canonical 128MiB layout from successful owned preparation;
+ * Init requires the canonical RAM layout from successful owned preparation;
  * size bytes34/35=00/07 and5B..5D=0 do not describe usable legacy holes.
  * Private NMI mask latch has no NMI source/delivery and never touches host. */
 struct fcr_state {struct lrtc_state rtc;struct fcmi_state memory;uint64_t origin,last,epoch;bool ready,failed;};

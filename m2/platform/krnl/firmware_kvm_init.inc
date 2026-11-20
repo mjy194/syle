@@ -145,7 +145,7 @@ static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,
    if(!(request.operand&4095)&&request.operand<FWM_RAM_SIZE){
     /* A live region has one owner. A different CPU can bind the VMCS12
      * from guest RAM after the original CPU has issued VMCLEAR. */
-    for(unsigned i=0;i<NESTED_L1_CPUS;i++){
+    for(unsigned i=0;i<FW_CPU_COUNT;i++){
      const struct nvmx *other=&nested_contexts[i].vmcs;
      if(other!=&ctx->vmcs&&other->root&&
         (request.operand==other->on_region||(other->active&&request.operand==other->current)||
@@ -216,7 +216,8 @@ static bool nested_read_msr(uint64_t g[15],uint64_t rip,unsigned len){
  return wr(0x681e,rip+len);
 }
 static void nested_drop_all(bool keep_suspended){
- for(unsigned i=0;i<NESTED_L1_CPUS;i++){
+ if(!nested_enabled)return;
+ for(unsigned i=0;i<FW_CPU_COUNT;i++){
   nested_current=&nested_contexts[i];
   if(keep_suspended&&nested_current->entry.suspended)continue;
   nested_drop_cpu();

@@ -113,7 +113,7 @@ static bool vars_token(const struct firmware_memory*f,uint64_t gpa,uint64_t*out)
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(f->tables[i]==token)return false;
  /* This builder uses a fixed four-level topology for the last4MiB. Verify
   * actual links/permissions, not merely the intended region metadata. */
- unsigned slots[]={0,1,3,68+(unsigned)((gpa-UINT64_C(0xffc00000))>>21)};
+ unsigned slots[]={0,1,3,FWM_FLASH_TABLE_START+(unsigned)((gpa-UINT64_C(0xffc00000))>>21)};
  unsigned shifts[]={39,30,21,12};
  for(unsigned level=0;level<4;level++){
   uint64_t pa=f->tables[slots[level]];if(!fwm_owned_page(f,pa))return false;
@@ -154,7 +154,7 @@ static bool code_token(const struct firmware_memory*f,uint64_t gpa,uint64_t*out)
  for(unsigned i=0;i<FWM_RAM_PAGES;i++)if(f->ram[i]==token)return false;
  for(unsigned i=0;i<FWM_FLASH_PAGES;i++)if(i!=index&&f->flash[i]==token)return false;
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(f->tables[i]==token)return false;
- unsigned slots[]={0,1,3,68+(unsigned)((gpa-UINT64_C(0xffc00000))>>21)};
+ unsigned slots[]={0,1,3,FWM_FLASH_TABLE_START+(unsigned)((gpa-UINT64_C(0xffc00000))>>21)};
  unsigned shifts[]={39,30,21,12};
  for(unsigned level=0;level<4;level++){
   uint64_t pa=f->tables[slots[level]];if(!fwm_owned_page(f,pa))return false;
@@ -211,7 +211,7 @@ static void diagnose_backing(const struct firmware_memory*f,uint64_t gpa,struct 
  for(unsigned i=0;i<FWM_RAM_PAGES;i++)if(f->ram[i]==token)return;
  for(unsigned i=0;i<FWM_FLASH_PAGES;i++)if(i!=index&&f->flash[i]==token)return;
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(f->tables[i]==token)return;
- unsigned slots[]={0,1,3,68+(unsigned)((gpa-UINT64_C(0xffc00000))>>21)};
+ unsigned slots[]={0,1,3,FWM_FLASH_TABLE_START+(unsigned)((gpa-UINT64_C(0xffc00000))>>21)};
  unsigned shifts[]={39,30,21,12};
  for(unsigned level=0;level<4;level++){
   uint64_t pa=f->tables[slots[level]];d->backing_stop=FMM_VARS_OWNER;if(!fwm_owned_page(f,pa))return;

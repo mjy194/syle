@@ -1,5 +1,6 @@
 #ifndef SYLE_BOOT_VALIDATE_H
 #define SYLE_BOOT_VALIDATE_H
+#include "kernel_limits.h"
 #include "boot.h"
 
 /* Validate the contents of a loader-owned, readable V4 record before following
@@ -27,7 +28,7 @@ static inline int syle_boot_info_valid(const struct syle_boot_info *b) {
             (struct syle_range){b->memory_map, b->memory_map_bytes}) ||
         !b->image.base || !b->image.size || !syle_boot_range_valid(b->image) ||
         b->kernel_image.base != UINT64_C(0x04000000) ||
-        !b->kernel_image.size || b->kernel_image.size > 8*1024*1024 ||
+        !b->kernel_image.size || b->kernel_image.size > SYLE_KERNEL_MAX_SPAN ||
         b->kernel_image.size % 4096 ||
         b->kernel_entry < b->kernel_image.base ||
         b->kernel_entry - b->kernel_image.base >= b->kernel_image.size ||
