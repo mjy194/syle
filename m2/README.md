@@ -26,6 +26,11 @@ host count with `--runtime-vcpus --host-cpus N` (1 through 128). The runner
 pins one KVM thread per distinct physical core within its allowed CPU set. See the
 [L1 SMP acceptance procedure](../experiments/l1-smp/README.md#runtime-l1-topology).
 
+The parallel runtime accepts up to 16 L1 vCPUs for the nested boot profile
+when built with `--nested`. Use `v` to select the count and `n` to
+create the guest. For the tested configurations and current Linux boot
+limits, see [runtime nested SMP](../experiments/l1-smp/README.md#runtime-host-scheduling-with-a-nested-guest).
+
 For repeatable acceptance, add `--check` to the run command. This writes a fresh token to `/persist/probe.txt` on the writable disk. It checks the same shell after pause/resume and 130 seconds of idle running, remounts the root read-only before destroying the guest, checks the token after a fresh boot, and checks resource release for both generations. Each run stores its serial transcript and QEMU command in its run directory. `--idle SECONDS` selects another observation interval. `--socket` exposes the same serial stream to a separate client instead.
 
 ## Acceptance on 2026-11-18

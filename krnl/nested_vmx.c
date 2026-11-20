@@ -30,9 +30,22 @@ static const struct field fields[]={
 #define COUNT (sizeof(fields)/sizeof(fields[0]))
 _Static_assert(COUNT<=NVMX_FIELDS,"VMCS12 storage");
 static int find(uint64_t field,bool *high) {
-    for(unsigned i=0;i<COUNT;i++) {
-        if(field==fields[i].encoding) {*high=false;return (int)i;}
-        if(fields[i].width==64&&field==(uint64_t)fields[i].encoding+1) {*high=true;return (int)i;}
+    /* Keep the existing saved-image slot numbers. Optional fields precede
+     * the main table, whose VMCS encodings are in increasing order. */
+    uint64_t encoding=field&~UINT64_C(1);
+    unsigned i=0;
+    while(fields[i].encoding!=0x800&&fields[i].encoding!=encoding)i++;
+    if(fields[i].encoding==0x800){
+        unsigned end=COUNT;
+        while(i<end){
+            unsigned mid=i+(end-i)/2;
+            if(fields[mid].encoding<encoding)i=mid+1;
+            else end=mid;
+        }
+    }
+    if(i<COUNT&&fields[i].encoding==encoding&&(!(field&1)||fields[i].width==64)){
+        *high=(field&1)!=0;
+        return (int)i;
     }
     return -1;
 }

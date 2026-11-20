@@ -44,6 +44,12 @@ static bool fmp_pick_vcpu(unsigned owner,unsigned *selected){
   unsigned id=first+cursor*FMP_HOST_CPUS;
   if(++cursor==count)cursor=0;
   struct firmware_ap_cpu *ap=&firmware_aps[id-1];
+#ifdef SYLE_M2_NESTED
+  if(nested_enabled&&nested_contexts[id].pause_backoff){
+   nested_contexts[id].pause_backoff--;
+   continue;
+  }
+#endif
   if(ap->pause_until>active_apic.reference)continue;
   if(!ap->initialized&&!ap->runnable&&ap->halt_if){
    uint64_t now;uint8_t vector;
@@ -102,7 +108,7 @@ static bool fmp_runtime_round(unsigned ids[FMP_HOST_CPUS],enum lvs_result *bsp_o
   if(firmware_ap.tsc_sequence)firmware_smp.scaled_ap_slots++;
  }
  for(unsigned owner=1;owner<FMP_HOST_CPUS;owner++)
-  if(ids[owner])fmp_submit(&fmp_aps[owner-1],FMP_RUN,1,ids[owner]);
+  if(ids[owner])fmp_submit(&fmp_aps[owner-1],FMP_RUN,vectors[owner]?1:2,ids[owner]);
  if(bsp_outcome)*bsp_outcome=lvs_run(&state,&state_ops);
  else if(ids[0]){
   firmware_ap_id=ids[0];
@@ -132,6 +138,13 @@ static bool fmp_runtime_round(unsigned ids[FMP_HOST_CPUS],enum lvs_result *bsp_o
   firmware_ap_id=ids[owner];
   if(!FW_SWITCH(host.vmcs_page,firmware_ap.page))return false;
   bool ok=firmware_ap_dispatch_entry();
+#ifdef SYLE_M2_NESTED
+  /* A register-only KVM VMCS access with IF clear can continue on its
+   * owner without waiting for the next rotation through the other vCPUs. */
+  for(unsigned i=1;i<16&&ok&&nested_enabled&&firmware_ap.runnable&&
+      linux_nested_register_exit(firmware_ap.last_reason);i++)
+   ok=firmware_ap_collect_exit(FW_AP_RUN(),0)&&firmware_ap_dispatch_entry();
+#endif
   /* The watchdog reads HPET around a TSC sample with interrupts off.
    * Keep the read sequence on this AP before rotating the group. */
   for(unsigned i=0;i<3&&ok&&firmware_ap.runnable&&linux_clock_read_exit(firmware_ap.last_reason);i++)
@@ -162,6 +175,15 @@ static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
  if(!bsp_outcome&&!clock_sync())return false;
  for(unsigned owner=first;owner<FMP_HOST_CPUS;owner++){
   if(!fmp_pick_vcpu(owner,&ids[owner]))return false;
+#ifdef SYLE_M2_NESTED
+  if(nested_enabled&&ids[owner]&&nested_contexts[ids[owner]].entry.suspended){
+   firmware_ap_id=ids[owner];
+   if(!firmware_ap_step())return false;
+   /* A reflected exit leaves KVM runnable on this same physical owner. */
+   if(nested_contexts[ids[owner]].entry.suspended||!firmware_ap.runnable)ids[owner]=0;
+   firmware_ap_id=1;
+  }
+#endif
 #ifdef SYLE_TRACE_L1_LATENCY
   if(ids[owner])l1_latency_slot(ids[owner],true,false,active_apic.reference);
 #endif
@@ -187,7 +209,11 @@ static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
   for(unsigned owner=first;owner<FMP_HOST_CPUS;owner++){
    if(!ids[owner])continue;
    const struct firmware_ap_cpu *ap=&firmware_aps[ids[owner]-1];
-   if(!ap->runnable||ap->last_reason==40||ap->last_reason==52)ids[owner]=0;
+   if(
+#ifdef SYLE_M2_NESTED
+      (nested_enabled&&nested_contexts[ids[owner]].entry.suspended)||
+#endif
+      !ap->runnable||ap->last_reason==40||ap->last_reason==52)ids[owner]=0;
   }
  }
 #ifdef SYLE_TRACE_L1_LATENCY

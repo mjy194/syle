@@ -509,6 +509,62 @@ the VMX and EPT resources on close. At the original 4 ms periodic
 interval, long interrupt service can still starve kernel threads after
 secondary CPU bring-up.
 
+### Runtime host scheduling with a nested guest
+
+For a 16-vCPU Linux guest at both levels, build the L1 fixture with
+`SMP_VCPUS=16` and kernels configured for at least 16 CPUs. Build Syle
+with `--runtime-vcpus --host-cpus 16 --nested --nested-vmx-timer`.
+Use `--host-cpus 4` to share each physical owner among four L1 vCPUs.
+Both configurations use the same fixture, including the L2 initramfs.
+
+    python3 m2/run.py "$build" "$run_directory" --seed "$fixture/seed.img" --disk "$disk" --vars "$ovmf_vars" --socket --host-parallel
+    python3 experiments/l1-smp/check-clock.py "$run_directory" --runtime-vcpus --vcpus 16 --l2-smp --host-parallel --l2-boot-timeout 300
+
+The checker enters the vCPU count in Ring3, starts the nested boot profile
+and checks the online mask, per-CPU work and serial shell in L2. After
+halt it checks each owner's entry overlap and EPT invalidations, same-guest
+resume and page reclamation.
+
+On 2026-11-20 the runtime four-owner/four-vCPU regression entered BusyBox,
+reported CPUs `0-3`, ran all four pinned workers, echoed a serial token
+and halted. All three remote owners recorded overlapping L2 entries
+and owner-local EPT invalidations. Ring3 resumed the same L1 and guest
+pages returned to baseline on close. The serial transcript, affinity
+and result are in `efi/build/smp-completion/runtime-nested/four`.
+
+In a separate live-guest check with 16 L1 and 16 L2 vCPUs sharing four
+host cores, VMCS02 samples showed execution on all 16 vCPUs before the
+manager paused the guest. Each owner ran four L1 vCPUs. All three remote
+owners recorded L2 overlap and composed EPT invalidations. Same-guest
+resume and close succeeded, and allocated pages returned to 264.
+See `efi/build/nest4x16-livevmcs.result` and the corresponding run directory.
+
+With the original Linux 6.12 HZ=250 kernel and initramfs, native KVM
+passed the 16-worker, BusyBox and halt checks. Early Syle runs stalled in
+`cpuhp_ap_sync_alive`; the four-host log also showed an RCU stall in
+`cpuhp/1`. Exposing KVM's TSC deadline capability allowed all 16 L2 CPUs
+to come online on both host configurations. Deadline support alone still
+timed out before BusyBox.
+
+On the runtime parallel path, L0 allows a spinning L2 to use its VMX
+time slice after AP startup. A reflected exit can run its owning KVM
+vCPU in the current scheduling round. A remote owner can service a
+bounded sequence of register-only VMREAD/VMWRITE exits with interrupts
+disabled, saving and restoring the host state once per sequence. On the
+larger host configuration the scheduler spaces out full AP rounds so the
+BSP can finish sending SIPIs and service its own exits.
+
+Both four shared cores and 16 dedicated cores passed the 300-second
+BusyBox boot check. L2 reported `0-15` and `lapic-deadline`, completed
+all 16 pinned workers, echoed a fresh serial token and halted all vCPUs.
+Ring3 resumed the same L1 and returned allocated pages to 264 on close.
+The dedicated run observed 10 simultaneous 16-owner L1 entry intervals.
+Every remote owner recorded overlapping L2 execution with a peer; the
+16-owner L2 overlap counter was zero. Results, serial transcripts and
+physical core assignments are under
+`efi/build/smp-completion/runtime-nested/fix-Htn9Qe/` (`final4` and
+`stride`).
+
 ### Host parallel VMX and INVEPT
 
 The `smp-nested` hardware fixture validates two separate host CPU owners
@@ -652,7 +708,9 @@ and resource release checks passed.
 
 For the accelerated clock-event profile, add both `--nested-vmx-timer`
 and `--trace-l2-clock` to the host-parallel build, and build the SMP seed
-with `L2_CLOCKEVENT=tsc-deadline`. This retains the original guest kernel.
+with `L2_CLOCKEVENT=tsc-deadline` to require deadline support. By default
+the runner queries KVM and advertises TSC deadline when available. Set
+`L2_CLOCKEVENT=lapic` to reproduce the legacy LAPIC clock-event profile.
 Then run:
 
     python3 experiments/l1-smp/check-clock.py "$run_directory" --l2-smp --host-parallel --l2-clock 15 --l2-tick-hz 250

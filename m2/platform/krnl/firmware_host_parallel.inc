@@ -8,6 +8,9 @@
 static unsigned fmp_owner(unsigned id){return id%FMP_HOST_CPUS;}
 #else
 #define FMP_HOST_CPUS SYLE_M2_VCPU_COUNT
+#ifdef SYLE_M2_NESTED
+static unsigned fmp_owner(unsigned id){return id;}
+#endif
 #endif
 _Static_assert(FMP_HOST_CPUS<=1+SMP_AP_LIMIT,"host AP count");
 struct fmp_cpu {
@@ -23,6 +26,9 @@ struct fmp_cpu {
  bool ok,waking;
  uint64_t entries,l1_pairs,nested_pairs,overlap_ticks,shootdowns,nested_flushes;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_NESTED
+ bool register_burst_ok;
+#endif
  unsigned entry_write_count;
  struct {uint32_t field;uint64_t value;} entry_writes[6];
 #endif
@@ -79,12 +85,65 @@ static bool fmp_close_ap(struct fmp_cpu *ap){
 #endif
  return true;
 }
+#if defined(SYLE_M2_RUNTIME_PARALLEL) && defined(SYLE_M2_NESTED)
+/* A physical owner can finish register-only KVM accesses without a
+ * round trip to the device coordinator. The VMCS12 and register bank
+ * belong exclusively to this vCPU until the group is joined. */
+static bool fmp_nested_register_burst(struct fmp_cpu *ap,struct firmware_ap_cpu *vcpu,unsigned id){
+ struct nested_l1_context *ctx=&nested_contexts[id];
+ for(unsigned burst=0;burst<32&&vcpu->native.entry_status==1;burst++){
+  uint64_t reason,info,flags,rip,len,cs,ar,base,block,vector,event;
+  if(!lvb_read(&ap->backend,0x4402,&reason))return false;
+  if(reason!=23&&reason!=25)break;
+  if(!lvb_read(&ap->backend,0x440e,&info)||!lvb_read(&ap->backend,0x6820,&flags))return false;
+  unsigned data=(info>>3)&15,field=(info>>28)&15;
+  if(!(info&(1u<<10))||(flags&(512|256))||field==4||data==4)break;
+  if(!lvb_read(&ap->backend,0x0802,&cs)||!lvb_read(&ap->backend,0x4816,&ar)||
+     !lvb_read(&ap->backend,0x6808,&base)||!lvb_read(&ap->backend,0x4824,&block)||
+     !lvb_read(&ap->backend,0x4408,&vector)||!lvb_read(&ap->backend,0x4016,&event)||
+     !lvb_read(&ap->backend,0x440c,&len)||!lvb_read(&ap->backend,0x681e,&rip))return false;
+  if((cs&3)||(ar&~UINT64_C(1))!=0xa09a||base||block||(vector>>31)||event||
+     (len!=3&&len!=4)||rip>UINT64_MAX-len||((rip+len)>>47!=0&&(rip+len)>>47!=0x1ffff))break;
+  struct nvmx_request request={.op=reason==23?NVMX_READ:NVMX_WRITE,.flags=flags};
+  if(!vcpu_reg_read(vcpu->native.gpr,field,&request.field)||
+     !vcpu_reg_read(vcpu->native.gpr,data,&request.value))return false;
+  struct nvmx_result result=nvmx_execute(&ctx->vmcs,request);
+  if(result.status!=NVMX_SUCCESS&&result.status!=NVMX_FAIL_VALID&&result.status!=NVMX_FAIL_INVALID)
+   return false;
+  if(result.status==NVMX_SUCCESS&&reason==23&&!vcpu_reg_write(vcpu->native.gpr,data,result.value))return false;
+  if(!ap->ops.vmwrite(&ap->backend,0x6820,result.flags)||
+     !ap->ops.vmwrite(&ap->backend,0x681e,rip+len))return false;
+  ctx->last_field=request.field;
+  ctx->irq0_cost.vmx_ops++;
+  vcpu->entries++;ap->entries++;
+  vcpu->native.resume=1;
+  if(!lvn_enter(&vcpu->native))return false;
+ }
+ return true;
+}
+
+/* Called with this guest's FX/MSR bank installed and host IRQs disabled.
+ * Finish the state capture and host restore even after a later entry fails. */
+static bool fmp_nested_enter(void *native_context){
+ struct firmware_ap_cpu *vcpu=(void*)((char*)native_context-
+                                      offsetof(struct firmware_ap_cpu,native));
+ unsigned id=(unsigned)(vcpu-firmware_aps)+1;
+ struct fmp_cpu *ap=&fmp_aps[fmp_owner(id)-1];
+ if(!lvn_enter(native_context))return false;
+ ap->register_burst_ok=fmp_nested_register_burst(ap,vcpu,id);
+ return true;
+}
+#endif
 static bool fmp_run_ap(struct fmp_cpu *ap){
  if(!ap->host.ready||!ap->backend.current)return false;
  unsigned id=ap->id;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
  if(!ap->b||ap->b>=FW_CPU_COUNT||fmp_owner(ap->b)!=ap->id||
-    ap->backend.current!=firmware_aps[ap->b-1].page)return false;
+    (ap->backend.current!=firmware_aps[ap->b-1].page
+#ifdef SYLE_M2_NESTED
+     &&(!nested_enabled||ap->backend.current!=nested_contexts[ap->b].cpu.page)
+#endif
+    ))return false;
  id=(unsigned)ap->b;
 #endif
  struct firmware_ap_cpu *vcpu=&firmware_aps[id-1];
@@ -92,6 +151,16 @@ static bool fmp_run_ap(struct fmp_cpu *ap){
  for(unsigned i=0;i<ap->entry_write_count;i++)
   if(!ap->ops.vmwrite(ap->ops.context,ap->entry_writes[i].field,ap->entry_writes[i].value))return false;
  ap->entry_write_count=0;
+#endif
+#if defined(SYLE_M2_RUNTIME_PARALLEL) && defined(SYLE_M2_NESTED)
+ if(ap->a!=1&&nested_enabled&&ap->backend.current==vcpu->page&&!vcpu->gp_pending&&
+    vcpu->mode.ia32e&&(vcpu->mode.cr4&0x2000)&&nested_contexts[id].vmcs.active){
+  struct lvs_ops batch_ops=vcpu->state_ops;
+  batch_ops.enter=fmp_nested_enter;
+  ap->register_burst_ok=true;
+  ap->run=lvs_run(&vcpu->state,&batch_ops);
+  if(!ap->register_burst_ok)return false;
+ }else
 #endif
  ap->run=lvs_run(&vcpu->state,&vcpu->state_ops);
  ap->run_reason=UINT64_MAX;
@@ -106,6 +175,7 @@ static bool fmp_run_ap(struct fmp_cpu *ap){
    count=sizeof fmp_exit_fields/sizeof fmp_exit_fields[0];
    break;
   }
+  if(ap->backend.current!=vcpu->page)count=0;
   for(unsigned i=1;i<count;i++)
    if(!lvb_read(&ap->backend,fmp_exit_fields[i],&vcpu->exit_fields[i]))return false;
   vcpu->exit_cached=count;
@@ -344,6 +414,7 @@ static bool fmp_quiescent(void){
 #ifdef SYLE_M2_RUNTIME_PARALLEL
 static uint64_t *fmp_cached_field(uint32_t field){
  struct firmware_ap_cpu *vcpu=&firmware_aps[fmp_selected-1];
+ if(fmp_aps[fmp_owner(fmp_selected)-1].backend.current!=vcpu->page)return NULL;
  for(unsigned i=0;i<vcpu->exit_cached;i++)
   if(fmp_exit_fields[i]==field)return &vcpu->exit_fields[i];
  return NULL;
@@ -373,6 +444,15 @@ static bool fmp_write(uint32_t field,uint64_t value){
  return true;
 }
 static bool fmp_switch(uint64_t from,uint64_t to){
+#ifdef SYLE_M2_NESTED
+ if(nested_enabled&&nested_current->cpu.page&&
+    (from==nested_current->cpu.page||to==nested_current->cpu.page)){
+  unsigned id=nested_current-nested_contexts,owner=fmp_owner(id);
+  if(fmp_selected!=id)return false;
+  if(id)firmware_aps[id-1].exit_cached=0;
+  return owner?fmp_call(owner,FMP_SWITCH,from,to):lvb_switch_current(&backend,from,to);
+ }
+#endif
  if(fmp_selected){
   unsigned owner=fmp_owner(fmp_selected);
   if(from!=firmware_aps[fmp_selected-1].page||to!=host.vmcs_page)return false;
@@ -508,11 +588,14 @@ static enum lvs_result fmp_l1_group_run(unsigned mask){
  return result;
 }
 
+#endif /* fixed one-to-one host profile */
+
 #ifdef SYLE_M2_NESTED
 static bool fmp_vmcs_batch(struct nested_vmcs_batch *batch,bool write){
- return fmp_call(fmp_selected,write?FMP_WRITE_BATCH:FMP_READ_BATCH,(uintptr_t)batch,0);
+ return fmp_call(fmp_owner(fmp_selected),write?FMP_WRITE_BATCH:FMP_READ_BATCH,(uintptr_t)batch,0);
 }
 static bool fmp_nested_invept(unsigned id,uint64_t eptp){
+ id=fmp_owner(id);
  if(id){
   if(!fmp_call(id,FMP_INVEPT,eptp,0))return false;
   fmp_aps[id-1].nested_flushes++;
@@ -522,6 +605,7 @@ static bool fmp_nested_invept(unsigned id,uint64_t eptp){
  }
  return true;
 }
+#ifndef SYLE_M2_RUNTIME_PARALLEL
 static bool fmp_owner_switch(unsigned id,uint64_t from,uint64_t to){
  return id?fmp_call(id,FMP_SWITCH,from,to):lvb_switch_current(&backend,from,to);
 }
@@ -576,6 +660,7 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
  }
  return outcomes[owner];
 }
+#else
+#include "firmware_runtime_nested.inc"
 #endif
-
-#endif /* fixed one-to-one host profile */
+#endif

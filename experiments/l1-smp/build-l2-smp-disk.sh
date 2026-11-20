@@ -4,13 +4,14 @@ set -eu
 [ "$#" = 5 ] || [ "$#" = 6 ]
 cpus=${SMP_VCPUS:-2}
 case "$cpus" in
-    [2-8]) ;;
-    *) echo 'SMP_VCPUS must be 2 through 8' >&2; exit 2 ;;
+    [2-9]|1[0-6]) ;;
+    *) echo 'SMP_VCPUS must be 2 through 16' >&2; exit 2 ;;
 esac
-case "${L2_CLOCKEVENT:-lapic}" in
-    lapic) mode=--smp-shell ;;
+case "${L2_CLOCKEVENT:-auto}" in
+    auto) mode=--smp-shell ;;
+    lapic) mode=--smp-shell-lapic ;;
     tsc-deadline) mode=--smp-shell-deadline ;;
-    *) echo 'L2_CLOCKEVENT must be lapic or tsc-deadline' >&2; exit 2 ;;
+    *) echo 'L2_CLOCKEVENT must be auto, lapic or tsc-deadline' >&2; exit 2 ;;
 esac
 min_timer_period_us=${L2_MIN_TIMER_PERIOD_US:-}
 if [ -n "$min_timer_period_us" ]; then

@@ -48,7 +48,9 @@ static bool firmware_bsp_halted,firmware_reported_halt;
 #include "nested_ept_sparse.h"
 static bool nested_enabled;
 struct nested_page_budget {uint64_t vmcs;unsigned pages;};
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+#define NESTED_L1_CPUS 16
+#elif defined(SYLE_M2_RUNTIME_SMP)
 #define NESTED_L1_CPUS 8
 #else
 #define NESTED_L1_CPUS FW_CPU_CAPACITY
@@ -63,7 +65,7 @@ struct nested_timer_counters {
  uint64_t l1_expired,l1_late_ticks,l1_max_late,l1_batched,l1_accept,l1_reflect;
  uint64_t l2_submit,l2_deliver,l1_vmx_expired;
 };
-static struct nested_timer_counters nested_timer_counters[2];
+static struct nested_timer_counters nested_timer_counters[FW_CPU_CAPACITY];
 #endif
 struct nested_l1_context {
  struct nvmx vmcs, parked_vmcs[NESTED_PARKED_VMCS];
@@ -400,6 +402,7 @@ static bool fmp_quiescent(void);
 static bool fmp_switch(uint64_t,uint64_t);
 static bool fmp_shared_invept(void);
 #ifdef SYLE_M2_NESTED
+static unsigned fmp_owner(unsigned);
 struct nested_vmcs_batch;
 static bool fmp_vmcs_batch(struct nested_vmcs_batch *,bool);
 static enum lvs_result fmp_nested_run(struct nested_l1_context *,bool);
@@ -861,6 +864,9 @@ static struct {
 #ifdef SYLE_M2_RUNTIME_PARALLEL
  unsigned host_cursor[SYLE_HOST_CPU_COUNT];
  bool local_ap_turn;
+#ifdef SYLE_M2_NESTED
+ unsigned nested_bsp_turn;
+#endif
 #endif
  uint8_t elcr[2],shutdown_code,imcr_index,imcr;
  bool handoff,hpet_enabled;
@@ -1593,6 +1599,22 @@ static int fmg_run_entries(void){
 #ifdef SYLE_M2_DUAL_VCPU
 #ifdef SYLE_M2_RUNTIME_PARALLEL
   const bool parallel_l1=firmware_smp.handoff&&disk_pic_active;
+  bool schedule_peers=true;
+#ifdef SYLE_M2_NESTED
+  /* During nested entry/exit, KVM services a single guest interrupt
+   * across multiple L1 exits. Bound the number of full AP rounds on
+   * that path, while preserving unconditional service on BSP idle. */
+  if(nested_enabled&&FW_CPU_COUNT>4&&nested_contexts[0].cpu.launched){
+   unsigned interval=1;
+   if(!nested_contexts[1].cpu.launched)interval=8;
+   if(FMP_HOST_CPUS>4){
+    /* A full remote round dispatches exits serially on the BSP. Bound
+     * that work per BSP entry, including the INIT/SIPI send sequence. */
+    interval=nested_contexts[FW_CPU_COUNT-1].cpu.launched?(FMP_HOST_CPUS+3)/4:8;
+   }
+   schedule_peers=(firmware_smp.nested_bsp_turn++%interval)==0;
+  }
+#endif
   if(!parallel_l1){
 #elif defined(SYLE_M2_HOST_PARALLEL)
   unsigned parallel_aps=0;
@@ -1657,6 +1679,9 @@ static int fmg_run_entries(void){
 #endif
 #if defined(SYLE_M2_DUAL_VCPU) && defined(SYLE_M2_NESTED)
   if(nested_enabled&&nested_current->entry.suspended){
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+   if(schedule_peers&&!fmp_runtime_group(NULL))return fmg_failed_step(__LINE__);
+#endif
    if(!clock_sync()||!nested_resume_slice())return fmg_failed_step(__LINE__);
    continue;
   }
@@ -1759,9 +1784,9 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   native.entry_status=UINT32_MAX;
   enum lvs_result result;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
-  const bool run_ap_after_receipt=parallel_l1&&(staged||lapic_vector||disk_pic_window||
+  const bool run_ap_after_receipt=parallel_l1&&(staged||windowed||lapic_vector||disk_pic_window||
                                                disk_gp_pending()||entered_halted);
-  if(parallel_l1&&!run_ap_after_receipt){
+  if(parallel_l1&&schedule_peers&&!run_ap_after_receipt){
    if(!fmp_runtime_group(&result))return fmg_failed_step(__LINE__);
   }else
 #elif defined(SYLE_M2_HOST_PARALLEL)
@@ -1870,9 +1895,9 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   if(parallel_l1){
    /* CPU 0 also owns vCPUs 4, 8, ... . Let them run even while the
     * BSP stays runnable or waits in an interrupt-disabled spin loop. */
-   if((run_ap_after_receipt||(firmware_smp.local_ap_turn&&FW_CPU_COUNT>FMP_HOST_CPUS))&&
+   if(schedule_peers&&(run_ap_after_receipt||(firmware_smp.local_ap_turn&&FW_CPU_COUNT>FMP_HOST_CPUS))&&
       !fmp_runtime_group(NULL))return fmg_failed_step(__LINE__);
-   firmware_smp.local_ap_turn=!firmware_smp.local_ap_turn;
+   if(schedule_peers)firmware_smp.local_ap_turn=!firmware_smp.local_ap_turn;
   }
 #elif defined(SYLE_M2_HOST_PARALLEL)
   if(run_ap_after_receipt){

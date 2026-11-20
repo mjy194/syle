@@ -288,31 +288,60 @@ static void set_cpuid(int fd,struct kvm_cpuid2 *cpuid,unsigned cpus,bool deadlin
             }
         }
     }
+    /* Give the large SMP fixture the same core topology on native KVM
+     * and Syle. KVM's supported CPUID can omit the topology subleaves. */
+    if(cpus>8){
+        for(unsigned level=0;level<3;level++){
+            struct kvm_cpuid_entry2 *entry=NULL;
+            for(unsigned i=0;i<cpuid->nent;i++)
+                if(cpuid->entries[i].function==0xb&&cpuid->entries[i].index==level)
+                    entry=&cpuid->entries[i];
+            if(!entry){
+                if(cpuid->nent==256){fprintf(stderr,"no room for L2 topology\n");exit(1);}
+                entry=&cpuid->entries[cpuid->nent++];
+            }
+            *entry=(struct kvm_cpuid_entry2){.function=0xb,.index=level,
+                       .flags=KVM_CPUID_FLAG_SIGNIFCANT_INDEX};
+        }
+    }
     if(cpus>1) for(unsigned i=0;i<cpuid->nent;i++){
         struct kvm_cpuid_entry2 *e=&cpuid->entries[i];
+        if(cpus>8&&e->function==0&&e->eax<0xb)e->eax=0xb;
         if(e->function==1) {
             e->ebx=(e->ebx&0xffff)|(cpus<<16)|(id<<24);
             e->ecx&=~((1u<<21)|(1u<<5)); /* xAPIC transport, VMX belongs to L1. */
             /* In-kernel KVM LAPIC reports this through the VM capability,
              * not through KVM_GET_SUPPORTED_CPUID. */
             if(deadline)e->ecx|=1u<<24;
+            else e->ecx&=~(1u<<24);
             e->edx|=1u<<28;
         }
         if(e->function==0xb||e->function==0x1f) {
             e->edx=id;
-            e->eax=e->ebx=0; /* Leaf 1 supplies the legacy topology. */
+            e->eax=e->ebx=0;
+            if(cpus>8&&e->function==0xb){
+                unsigned level=e->index;
+                e->ecx=level;
+                if(level==0||level==1){
+                    e->eax=level?32u-(unsigned)__builtin_clz(cpus-1):0;
+                    e->ebx=level?cpus:1;
+                    e->ecx|=(level+1)<<8;
+                }
+            }
         }
     }
     check(ioctl(fd,KVM_SET_CPUID2,cpuid),"SET_CPUID2");
 }
 
 int main(int argc,char **argv) {
-    bool deadline=(argc==4||argc==5) && !strcmp(argv[3],"--smp-shell-deadline");
-    bool smp_shell=deadline || ((argc==4||argc==5) && !strcmp(argv[3],"--smp-shell"));
+    bool smp_args=argc==4||argc==5;
+    bool require_deadline=smp_args && !strcmp(argv[3],"--smp-shell-deadline");
+    bool legacy_lapic=smp_args && !strcmp(argv[3],"--smp-shell-lapic");
+    bool smp_shell=require_deadline || legacy_lapic || (smp_args && !strcmp(argv[3],"--smp-shell"));
     bool smp=smp_shell || ((argc==4||argc==5) && !strcmp(argv[3],"--smp"));
     bool disk_root=argc==5 && !strcmp(argv[3],"--disk");
     bool interactive=disk_root || smp_shell || (argc==4 && !strcmp(argv[3],"--shell"));
-    if (argc != 3 && !interactive && !smp) { fprintf(stderr,"usage: %s bzImage initramfs.cpio [--shell | --disk ROOT.img | {--smp|--smp-shell|--smp-shell-deadline} [CPUS]]\n",argv[0]); return 2; }
+    if (argc != 3 && !interactive && !smp) { fprintf(stderr,"usage: %s bzImage initramfs.cpio [--shell | --disk ROOT.img | {--smp|--smp-shell|--smp-shell-lapic|--smp-shell-deadline} [CPUS]]\n",argv[0]); return 2; }
     unsigned cpus=smp?2:1;
     if(smp && argc==5){
         char *end;
@@ -333,7 +362,7 @@ int main(int argc,char **argv) {
     struct lb_entry_state entry;
     const char *cmd = "earlycon=uart8250,io,0x3f8,115200n8 console=ttyS0,115200n8 rdinit=/init nokaslr noapic nolapic acpi=off pci=off tsc=reliable lpj=1000000";
     if(smp)
-        cmd="earlycon=uart8250,io,0x3f8,115200n8 console=ttyS0,115200n8 rdinit=/init nokaslr pci=off";
+        cmd="earlycon=uart8250,io,0x3f8,115200n8 console=ttyS0,115200n8 rdinit=/init nokaslr pci=off printk.devkmsg=on";
     struct l2_disk disk={0};
     if(disk_root) {
         if(!l2_disk_open(&disk,argv[4],ram)){perror("L2 root disk");return 1;}
@@ -357,11 +386,13 @@ int main(int argc,char **argv) {
     int vm=check(ioctl(kvm,KVM_CREATE_VM,0),"CREATE_VM");
     check(ioctl(vm,KVM_SET_TSS_ADDR,0xfffbd000UL),"SET_TSS");
     check(ioctl(vm,KVM_CREATE_IRQCHIP,0),"CREATE_IRQCHIP");
-    if(deadline && !check(ioctl(kvm,KVM_CHECK_EXTENSION,KVM_CAP_TSC_DEADLINE_TIMER),
-                          "TSC deadline capability")){
+    bool deadline=smp && !legacy_lapic &&
+        check(ioctl(kvm,KVM_CHECK_EXTENSION,KVM_CAP_TSC_DEADLINE_TIMER),"TSC deadline capability")>0;
+    if(require_deadline && !deadline){
         fprintf(stderr,"KVM did not provide a TSC deadline timer\n");
         return 1;
     }
+    if(smp)printf("L2 CPUID tsc_deadline=%u\n",(unsigned)deadline);
     struct kvm_pit_config pit={.flags=KVM_PIT_SPEAKER_DUMMY};
     check(ioctl(vm,KVM_CREATE_PIT2,&pit),"CREATE_PIT2");
     /* A delayed vCPU observes coalesced PIT edges, as on an 8259.

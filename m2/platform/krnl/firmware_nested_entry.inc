@@ -11,7 +11,7 @@ static bool nested_batch_add(struct nested_vmcs_batch *b,uint32_t field,uint64_t
 }
 static bool nested_batch_exec(struct nested_vmcs_batch *b,bool write){
 #ifdef SYLE_M2_HOST_PARALLEL
- if(nested_current!=nested_contexts)return fmp_vmcs_batch(b,write);
+ if(fmp_owner(nested_current-nested_contexts))return fmp_vmcs_batch(b,write);
 #endif
  for(unsigned i=0;i<b->count;i++)
   if(write?!wr(b->entry[i].field,b->entry[i].value):!rd(b->entry[i].field,&b->entry[i].value))return false;
@@ -46,7 +46,8 @@ static bool nested_flush(void *ctx,uint64_t eptp){
  * stop, VMXOFF, VMCLEAR or backing release. */
 static bool nested_clear(uint64_t page){
 #ifdef SYLE_M2_HOST_PARALLEL
- if(nested_current!=nested_contexts)return fmp_call(nested_current-nested_contexts,FMP_CLEAR,page,0);
+ unsigned owner=fmp_owner(nested_current-nested_contexts);
+ if(owner)return fmp_call(owner,FMP_CLEAR,page,0);
 #endif
  return ops.vmclear(ops.context,page);
 }
@@ -407,9 +408,14 @@ static bool nested_run_entry(void){
    const uint32_t selective_exits=(1u<<2)|(1u<<9)|(1u<<15)|(1u<<16)|(1u<<30);
    v=(v&~selective_exits)|(primary&selective_exits);
 #if NESTED_L1_CPUS > 2
-   /* On the serial scheduler an AP in a spin loop spends its run slot
-    * waiting for work that can only be done by another vCPU. */
-   if(FW_CPU_COUNT>2&&ctx!=nested_contexts&&long_mode&&(host.caps.primary&(UINT64_C(1)<<62)))v|=1u<<30;
+   /* Give the BSP time to send the remaining SIPIs. Once the full
+    * parallel group is running, its preemption timers bound spin time. */
+   bool yield_on_pause=true;
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+   yield_on_pause=SYLE_HOST_CPU_COUNT>4&&!nested_contexts[FW_CPU_COUNT-1].cpu.launched;
+#endif
+   if(yield_on_pause&&FW_CPU_COUNT>2&&ctx!=nested_contexts&&long_mode&&
+      (host.caps.primary&(UINT64_C(1)<<62)))v|=1u<<30;
 #endif
   }
   if((long_mode||unrestricted)&&(f==0x6000||f==0x6002||f==0x6004||f==0x6006))

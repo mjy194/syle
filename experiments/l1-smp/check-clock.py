@@ -64,12 +64,16 @@ def check_l1_latency_trace(data, path, cpus):
 
 def check_l2_busybox(console, clock_observe=0, cpus=2, boot_timeout=180):
     prompt = b'L2 busybox # '
-    console.expect(b'L2 | SYLE_LINUX_USERSPACE_READY', timeout=boot_timeout)
+    boot = console.expect(b'L2 | SYLE_LINUX_USERSPACE_READY', timeout=boot_timeout)
     console.expect(prompt)
     console.send(b'uname -s; cat /sys/devices/system/cpu/online\r')
     console.expect(b'\nLinux\r')
     console.expect(f'\n0-{cpus - 1}\r'.encode())
     console.expect(prompt)
+    if b'L2 CPUID tsc_deadline=1' in boot:
+        console.send(b'cat /sys/devices/system/clockevents/clockevent0/current_device\r')
+        console.expect(b'\nlapic-deadline\r')
+        console.expect(prompt)
     token = secrets.token_hex(6).encode()
     console.send(b"printf 'L2_BUSYBOX_%s\\n' " + token + b'\r')
     console.expect(b'\nL2_BUSYBOX_' + token + b'\r')
@@ -107,7 +111,7 @@ def check_l2_clock(data, path, tick_hz=None):
         }
     expected = list(range(8, 32))
     if ([row[0] for row in host] != expected or [row[0] for row in guest] != expected
-            or [row[0] for row in irqs] != list(range(1, hosts))):
+            or [row[0] for row in irqs] != [1, 2, 3]):
         raise SystemExit(f'Missing or repeated L2 clock probe samples in {path}')
     if any((index, cpu, tsc) != (i, owner, value) or cpu != index % 2
            for (index, cpu, tsc), (i, owner, _, _, _, value) in zip(guest, host)):
@@ -248,7 +252,7 @@ def check_host_parallel(data, directory, cpus=2):
               f"L2={rows[0].get('all_l2_overlap_groups', 0)}")
 
 
-def check_runtime_host_parallel(data, directory, cpus):
+def check_runtime_host_parallel(data, directory, cpus, nested=False):
     affinity = json.loads((directory / 'affinity.json').read_text())
     hosts = len(affinity)
     if (not 2 <= hosts <= 128 or [cpu['syle_cpu'] for cpu in affinity] != list(range(hosts))
@@ -275,6 +279,12 @@ def check_runtime_host_parallel(data, directory, cpus):
             or (cpus > 1 and not reports[0][b'cross_ipis'])
             or (cpus >= hosts and not reports[0][b'all_l1_overlap_groups'])):
         raise SystemExit('Missing host overlap, IPI, shared EPT or VMX release evidence')
+    if nested:
+        active = reports[:min(cpus - 1, hosts - 1)]
+        if any(not row[b'l2_overlap_pairs'] or not row[b'ap_l2_invept'] for row in active):
+            raise SystemExit('Missing concurrent L2 execution or owner-local EPT invalidation')
+        print(f'{directory.name}: L2 entry overlap pairs per remote owner '
+              f'{[row[b"l2_overlap_pairs"] for row in active]}')
     counts = [sum(owner == i for _, owner, _ in assignments) + (i == 0) for i in range(hosts)]
     groups = reports[0][b'all_l1_overlap_groups']
     print(f'{directory.name}: vCPUs per host core {counts}, {hosts}-way overlap groups {groups}, '
@@ -313,9 +323,12 @@ def main():
     parser.add_argument('--l2-tick-hz', type=int, metavar='HZ',
                         help='require both L2 LAPIC interrupt rates to be within 5%% of HZ')
     args = parser.parse_args()
+    if args.l2_smp and args.vcpus > 16:
+        parser.error('the L2 Linux SMP fixture supports at most 16 vCPUs')
     if args.host_parallel:
-        if args.runtime_vcpus and (not args.l1_shutdown or args.nested or args.concurrent or args.migrate):
-            parser.error('runtime --host-parallel checks an ordinary L1 shutdown fixture')
+        if args.runtime_vcpus and (not (args.l1_shutdown or args.l2_smp)
+                                   or args.nested or args.concurrent or args.migrate):
+            parser.error('runtime --host-parallel requires an L1 shutdown or L2 SMP fixture')
         if not args.runtime_vcpus and (not args.l2_smp or args.vcpus not in (2, 4)):
             parser.error('fixed --host-parallel checks two or four vCPUs with --l2-smp')
     if args.l1_shutdown and (not args.runtime_vcpus or args.l2_smp):
@@ -388,7 +401,7 @@ def main():
     if args.l2_clock:
         check_l2_clock(data, path, args.l2_tick_hz)
     if args.host_parallel and args.runtime_vcpus:
-        check_runtime_host_parallel(data, directory, args.vcpus)
+        check_runtime_host_parallel(data, directory, args.vcpus, args.l2_smp)
     elif args.host_parallel:
         check_host_parallel(data, directory, args.vcpus)
     l1 = b'\n'.join(line for line in data.splitlines() if not line.startswith(b'L2 | '))

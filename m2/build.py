@@ -31,8 +31,6 @@ if a.dual_vcpu and a.vcpus not in (None,2):
 vcpu_count=a.vcpus if a.vcpus is not None else (2 if a.dual_vcpu else 1)
 if a.host_parallel and not a.runtime_vcpus and vcpu_count not in (2, 4):
     p.error('--host-parallel requires --vcpus 2 or 4')
-if a.runtime_vcpus and a.host_parallel and a.nested:
-    p.error('runtime host-parallel scheduling currently supports ordinary L1 guests')
 if a.trace_l2_clock and not (vcpu_count==2 and a.nested and not a.runtime_vcpus):
     p.error('--trace-l2-clock requires a fixed --vcpus 2 build with --nested')
 if a.trace_l1_latency and not a.runtime_vcpus:
@@ -70,12 +68,14 @@ with (src/'efi/firmware-managed-runtime.mk').open('a') as f:
                 'build/krnl-firmware-disk.elf: build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o\n')
         if a.runtime_vcpus:
             f.write(f'KFLAGS += -DSYLE_HOST_CPU_COUNT={runtime_hosts}\n')
-            if runtime_hosts>4:
+            if runtime_hosts>4 or a.nested:
                 # Per-owner VMX state, stacks and interrupt tables live in ELF BSS.
                 f.write('KFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
                         'CFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
                         'build/krnl-firmware-disk.elf: KERNEL_LINK_FLAGS += --defsym=syle_kernel_span=67108864\n')
             f.write('build/fmg-observer.o: ../krnl/firmware_runtime_parallel.inc\n')
+            if a.nested:
+                f.write('build/fmg-observer.o: ../krnl/firmware_runtime_nested.inc\n')
     if a.nested:
         f.write('build/fmg-observer.o build/k-guest-control.o build/fmg-nested-model.o build/fmg-nested-ept.o: KFLAGS += -DSYLE_M2_NESTED\n'
                 'build/fmg-manager.o: FMG_USER_FLAGS += -DSYLE_M2_NESTED\n'
