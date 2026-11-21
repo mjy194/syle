@@ -1,5 +1,10 @@
 #define _POSIX_C_SOURCE 200112L
+#ifdef SYLE_M2_WINDOWS
+#include "../../m2/platform/krnl/firmware_mmio_memory.h"
+#include "../firmware_windows_cs.h"
+#else
 #include "../firmware_mmio_memory.h"
+#endif
 #include "../guest_mmio_mov.h"
 #include <assert.h>
 #include <stdio.h>
@@ -39,6 +44,55 @@ int main(void){
  for(unsigned i=0;i<16;i++)put(m,0x5000+(496+i)*8,0xffff0000ULL+(uint64_t)i*4096+0x63);
  put(m,0x4000+503*8,0x6023);put(m,0x6000,0xfee00063);
  uint64_t p=0xdead;uint8_t b[15];
+#ifdef SYLE_M2_WINDOWS
+ f.advanced_ept_info=true;
+ struct fmm_memory user=f;user.cs_selector=0x33;user.cs_ar=0x20fb;
+ put(m,0x1000,0x2027);put(m,0x2000,0x3027);put(m,0x3000,0xe7);
+ assert(fmm_translate(&user,0,FMM_EXEC,&p)&&p==0);
+ user.cs_ar=0xa0fb;assert(fmm_translate(&user,0,FMM_EXEC,&p)&&p==0);
+ user.cs_selector=0x23;user.cs_ar=0xc0fb;
+ assert(fmm_translate(&user,0,FMM_EXEC,&p)&&p==0);
+ /* Make the 4 GiB alias present so rejection exercises the segment limit. */
+ put(m,0x2020,0x3027);
+ assert(!fmm_translate(&user,UINT64_C(1)<<32,FMM_EXEC,&p));
+ assert(win_next_ip(0x23,0xc0fb,UINT64_C(1)<<32)==0);
+ assert(win_next_ip(0x33,0xa0fb,UINT64_C(1)<<32)==(UINT64_C(1)<<32));
+ user.cs_ar=0xe0fb;assert(!fmm_translate(&user,0,FMM_EXEC,&p)); /* L and D */
+ user.cs_ar=0xc0fb;
+ const uint64_t compat_ip=0x7669934c;
+ put(m,0x2008,0x3027);put(m,0x3000+8*((compat_ip>>21)&511),0xe7);
+ const uint8_t cpuid[2]={0x0f,0xa2};
+ assert(fwm_write_ram(m,compat_ip&0x1fffff,cpuid,sizeof cpuid));
+ assert(fmm_fetch(&user,compat_ip,b)>=2 && !memcmp(b,cpuid,2));
+ put(m,0x2000,0x3023);assert(!fmm_translate(&user,0,FMM_EXEC,&p));
+ put(m,0x3000,0xe3);
+ put(m,0x1000,0x2023|(UINT64_C(1)<<52));
+ assert(fmm_translate(&f,0,FMM_EXEC,&p)&&p==0);
+ put(m,0x1000,0x2023|(UINT64_C(1)<<32));
+ assert(!fmm_translate(&f,0,FMM_EXEC,&p));
+ put(m,0x1000,0x2023);
+ f.efer|=UINT64_C(1)<<11;
+ const uint64_t nx=UINT64_C(1)<<63, mmio=0xfee00000;
+ put(m,0x2018,0x4023|nx);
+ assert(fmm_translate(&f,mmio,FMM_READ,&p)&&p==mmio);
+ assert(!fmm_translate(&f,mmio,FMM_EXEC,&p));
+ assert(fmm_validate(&f,mmio,4,false,48,0xd81,mmio,mmio,0,mmio,4096));
+ assert(!fmm_validate(&f,mmio,4,false,48,0x581,mmio,mmio,0,mmio,4096));
+ put(m,0x2018,0x4023);put(m,0x6000,0xfee00063|nx);
+ assert(fmm_validate(&f,mmio,4,true,48,0xd82,mmio,mmio,0,mmio,4096));
+ put(m,0x6000,(mmio|nx|0x1b));
+ uint64_t leaf;
+ assert(!fmm_device_access(&f,mmio,4,false,48,0x581,mmio,mmio,0,mmio));
+ assert(fwm_read_ram(m,0x6000,&leaf,8)&&leaf==(mmio|nx|0x1b));
+ assert(fmm_device_access(&f,mmio,4,false,48,0xd81,mmio,mmio,0,mmio));
+ assert(fwm_read_ram(m,0x6000,&leaf,8)&&leaf==(mmio|nx|0x3b));
+ assert(fmm_device_access(&f,mmio,4,true,48,0xd82,mmio,mmio,0,mmio));
+ assert(fwm_read_ram(m,0x6000,&leaf,8)&&leaf==(mmio|nx|0x7b));
+ f.efer&=~(UINT64_C(1)<<11);
+ assert(!fmm_validate(&f,mmio,4,false,48,0xd81,mmio,mmio,0,mmio,4096));
+ assert(fwm_release(m));free(h->bytes);free(h);free(m);
+ puts("Windows NX leaf and ancestor EPT evidence PASS");return 0;
+#endif
  /* Decode from ROM bytes, not an exit-supplied instruction length. */
  uint8_t*rom=h->bytes+(m->flash[m->flash_pages-1]-BASE);
  rom[0xff0]=0x8b;rom[0xff1]=0x00;

@@ -1,4 +1,4 @@
-#include "../firmware_piix_pm.h"
+#include "firmware_piix_pm.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -35,6 +35,11 @@ int main(void){const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={
  addr(&s,g,0x80000b40);assert(io(&s,g,0xcfc,3,true,0)&&g[0]==1);
  g[0]=0xb001;assert(io(&s,g,0xcfc,3,false,0));addr(&s,g,0x80000b80);g[0]=1;assert(io(&s,g,0xcfc,0,false,0));
  assert(io(&s,g,0xb008,3,true,10000000)&&g[0]==3579545);
+#ifdef SYLE_M2_WINDOWS
+ g[0]=UINT64_MAX;assert(io(&s,g,0xb000,1,true,10000000)&&g[0]==UINT64_C(0xffffffffffff0000));
+ g[0]=0x564d5868;g[1]=0x1234;assert(io(&s,g,0x5658,3,true,10000000));
+ assert(g[0]==UINT32_MAX&&g[1]==0x1234);
+#endif
  struct fpp_state saved=s;g[0]=0;fail=true;calls=0;
  assert(!io(&s,g,0xcfc,0,false,10000000)&&s.failed&&s.pm.enable==saved.pm.enable&&g[0]==0&&calls==1);fail=false;
  struct fpp_state x={0};assert(fpp_init(&x,1,0,UINT64_MAX));addr(&x,g,0x80000b00);g[0]=123;calls=0;assert(!io(&x,g,0xcfc,3,true,0)&&x.failed&&g[0]==123&&!calls);

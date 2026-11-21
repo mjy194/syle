@@ -1,68 +1,6 @@
-/* Physical xAPIC startup. Only the BSP runs while its ICR MOV
- * is decoded and committed. AP execution has separate registers and VMCS. */
-static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit *e,
-                              const uint64_t *g,struct guest_mmio_mov *mov,uint64_t base){
- static const unsigned indices[]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
- if(!host.vmcs_page||e->ds_base||e->es_base||e->ss_base||e->entry_event||
-    e->vectoring||e->blocking||e->pending_debug||e->dr7!=0x400)return false;
- uint64_t regs[16];
- for(unsigned i=0;i<16;i++)regs[i]=i==4?e->rsp:g[indices[i]];
- uint8_t bytes[15];
- size_t n=fmm_fetch(m,e->rip,bytes);
- return guest_mmio_mov_decode(bytes,n,e->rip,regs,mov)&&mov->width==4&&
-        fmm_validate(m,mov->linear,4,mov->write,e->reason,e->qualification,e->linear,
-                     e->physical,e->vectoring,base,4096);
-}
 static bool firmware_apic_mov(const struct fmm_memory *m,const struct fat_exit *e,
                               const uint64_t *g,struct guest_mmio_mov *mov){
  return firmware_device_mov(m,e,g,mov,0xfee00000);
-}
-/* Free-running HPET clocksource. Three 32-bit channels have no IRQ routes,
- * periodic mode, FSB delivery or legacy replacement capability. */
-static bool linux_hpet(const struct fmm_memory *m,const struct fat_exit *e,uint64_t g[15]){
- static const unsigned indices[]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
- struct guest_mmio_mov mov;
- if(!firmware_device_mov(m,e,g,&mov,0xfed00000))return false;
- struct lhc_sample sample;
- if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=active_apic.epoch||
-    sample.cpu!=clock_source.properties.cpu||sample.tsc<active_apic.reference||
-    sample.tsc-active_apic.reference>clock_source.max_gap)return false;
- uint32_t count=firmware_smp.hpet_count;
- if(firmware_smp.hpet_enabled)count+=(uint32_t)(sample.tsc-firmware_smp.hpet_started);
- unsigned off=e->physical-0xfed00000;
- uint32_t v=mov.store_value;
- switch(off){
- case 0: if(mov.write)return false;v=0x80860201;break;
- case 4: if(mov.write)return false;v=100000000;break; /* femtoseconds per tick */
- case 0x10:
-  if(mov.write){
-   if(v&~1u)return false;
-   firmware_smp.hpet_count=count;firmware_smp.hpet_started=sample.tsc;firmware_smp.hpet_enabled=v&1;
-  }else v=firmware_smp.hpet_enabled;
-  break;
- case 0xf0:
-  if(mov.write){
-   if(firmware_smp.hpet_enabled)return false;
-   firmware_smp.hpet_count=v;
-  }else v=count;
-  break;
- case 0x108:case 0x128:case 0x148:
-  if(mov.write)firmware_smp.hpet_compare[(off-0x108)/32]=v;
-  else v=firmware_smp.hpet_compare[(off-0x108)/32];
-  break;
- case 0x14:case 0x20:case 0x24:case 0xf4:
- case 0x100:case 0x120:case 0x140:
- case 0x104:case 0x124:case 0x144:
- case 0x10c:case 0x12c:case 0x14c:
-  if(mov.write&&v)return false;
-  v=0;break;
- default:return false;
- }
- if(!mov.write){
-  if(mov.reg==4){if(!wr(0x681c,v))return false;}
-  else g[indices[mov.reg]]=v;
- }
- return (!(e->rflags&0x10000)||wr(0x6820,e->rflags&~UINT64_C(0x10000)))&&wr(0x681e,mov.next_rip);
 }
 static bool linux_imcr_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);
@@ -197,22 +135,8 @@ static bool linux_lapic_register(unsigned id,uint32_t off,bool write,uint32_t *v
  uint64_t now;if(!linux_lapic_poll(id,&now))return false;
  uint32_t old_lvt=apic->timer.lvt;
  struct guest_apic_effect effect={0};
- if(write&&!(apic->irq.svr&0x100)&&(off==0x2f0||(off>=0x320&&off<=0x370)))
-  *value|=1u<<16;
- if(write&&off==0xf0){
-  if(*value&~0x3ffu)return false;
-  if(!(*value&0x100)){
-   for(unsigned i=0;i<6;i++)apic->lvt[i]|=1u<<16;
-   apic->timer.lvt|=1u<<16;
-  }
-  apic->irq.svr=*value|15;
-  if(apic==&firmware_smp.bsp_linux)firmware_smp.svr_changes++;
- }else if(write&&(off==0x350||off==0x360||off==0x370)&&!(*value&~(off==0x370?0x110ffu:0x1f7ffu))){
-  /* Delivery status and LINT remote IRR are read-only even on RMW writes. */
-  apic->lvt[off==0x350?3:off==0x360?4:5]=*value&~0x5000u;
- }else if(write&&off==0x3e0&&*value==apic->timer.divide){
-  /* Re-selecting the current divisor preserves the running countdown. */
- }else if(!guest_apic_mmio(apic,off,4,write,value,now,&effect))return false;
+ if(!firmware_lapic_register(apic,off,write,value,now,&effect))return false;
+ if(write&&off==0xf0&&apic==&firmware_smp.bsp_linux)firmware_smp.svr_changes++;
  if(write&&(off==0x380||apic->timer.lvt!=old_lvt))
   firmware_smp.timer_backlog[id]=0;
  return true;
@@ -386,7 +310,7 @@ static bool firmware_ap_mmio(void){
     !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||!rd(0x0802,&cs))return false;
  m.cs_ar=ar;m.cs_selector=cs;e.vectoring=vector&0x80000000;e.entry_event=event;
  firmware_ap.last_operand=e.physical;
- if((e.physical&~UINT64_C(4095))==0xfed00000)return linux_hpet(&m,&e,firmware_ap.native.gpr);
+ if((e.physical&~UINT64_C(4095))==0xfed00000)return firmware_hpet_mmio(&m,&e,firmware_ap.native.gpr);
  struct guest_mmio_mov mov;
  if(!firmware_apic_mov(&m,&e,firmware_ap.native.gpr,&mov))return false;
  uint32_t offset=e.physical-0xfee00000,value=mov.store_value;
@@ -552,9 +476,9 @@ static bool firmware_ap_exit(void){
   if(port==0xcf8||(port>=0xcfc&&port<=0xcff))
    return fpp_io(&pci,g,ip,0,q,len,active_apic.epoch,active_apic.reference,bytes,n,true,0,pic_write);
   return false;
- }else if(reason==16){
+ }else if(reason==16||(reason==31&&(uint32_t)g[2]==0x10)){
   uint64_t cs,flags;
-  if(len!=2||!rd(0x0802,&cs)||((cs&3)&&(current->cr4&4))||!rd(0x6820,&flags))return false;
+  if(len!=2||!rd(0x0802,&cs)||((cs&3)&&(reason==31||(current->cr4&4)))||!rd(0x6820,&flags))return false;
   struct lhc_sample sample;
   if(!ap_reference(&sample))return false;
   uint64_t value=sample.tsc-virtual_tsc.origin;

@@ -7,6 +7,9 @@ _Static_assert(offsetof(struct lvn_context,entry_status)==140,"status offset");
 _Static_assert(offsetof(struct lvn_context,host_dr6)==152,"dr6 offset");
 _Static_assert(offsetof(struct lvn_context,host_gdtr)==160,"gdtr offset");
 _Static_assert(offsetof(struct lvn_context,host_idtr)==170,"idtr offset");
+#ifdef SYLE_M2_WINDOWS
+_Static_assert(offsetof(struct lvn_context,guest_dr6)==216,"guest DR6 offset");
+#endif
 volatile uint64_t lvn_armed_rip;
 _Static_assert(offsetof(struct lvn_context,fault_slot)==184,"fault slot offset");
 _Static_assert(offsetof(struct lvn_context,entry_tsc)==200,"entry TSC offset");
@@ -105,6 +108,9 @@ static bool bind(struct lvn_context*c,struct lvs_ops*o){
  _Alignas(16) uint8_t fx[512]={0};if(!lvn_save_raw(c,fx))return false;
  uint32_t mask=(uint32_t)fx[28]|((uint32_t)fx[29]<<8)|((uint32_t)fx[30]<<16)|((uint32_t)fx[31]<<24);
  c->mxcsr_mask=mask?mask:0xffbf;
+#ifdef SYLE_M2_WINDOWS
+ c->guest_dr6=UINT64_C(0xffff0ff0);
+#endif
  c->enabled=true;*o=(struct lvs_ops){c,save,load,lvn_read_msr,lvn_write_msr,lvn_enter};return true;
 }
 bool lvn_bind(struct lvn_context*c,struct lvs_ops*o){

@@ -1,4 +1,7 @@
 #include "firmware_mmio_memory.h"
+#ifdef SYLE_M2_WINDOWS
+#include "firmware_windows_cs.h"
+#endif
 static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 /* Only separately admitted IRQ DE profile; default binary mask unchanged. */
 #ifdef SYLE_FIRMWARE_BOOT_LINUX
@@ -9,17 +12,31 @@ static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 #define FMM_CR4_ALLOWED UINT64_C(0x2660)
 #endif
 static bool mode(const struct fmm_memory*m){return m&&m->memory&&m->memory->prepared&&!m->memory->quarantined&&m->memory->owner.map&&
- (m->cr0&0x80000031)==0x80000031&&!(m->cr0&~(UINT64_C(0x8005003b)|(m->ap_startup_cache_state?UINT64_C(0x60000000):0)))&&
+ (m->cr0&0x80000031)==0x80000031&&!(m->cr0&~(UINT64_C(0x8005003b)|
+#ifdef SYLE_M2_WINDOWS
+ UINT64_C(0x60000000)
+#else
+ (m->ap_startup_cache_state?UINT64_C(0x60000000):0)
+#endif
+))&&
  (m->cr4&32)&&!(m->cr4&~FMM_CR4_ALLOWED)&&
 
-#ifdef SYLE_FIRMWARE_BOOT_LINUX
+#ifdef SYLE_M2_WINDOWS
+ (m->efer&~UINT64_C(0x801))==0x500&&
+#elif defined(SYLE_FIRMWARE_BOOT_LINUX)
  (m->efer&~UINT64_C(1))==0x500&&
 #else
  m->efer==0x500&&
 #endif
  !(m->cr3&~UINT64_C(0xfffff018))&&!m->cs_base&&m->cs_selector&&
 #ifdef SYLE_FIRMWARE_BOOT_LINUX
- (((m->cs_selector&7)==0&&(m->cs_ar&~1u)==0xa09a)||((m->cs_selector&7)==3&&(m->cs_ar&~1u)==0xa0fa));
+ (((m->cs_selector&7)==0&&(m->cs_ar&~0x8001u)==0x209a)||((m->cs_selector&7)==3&&
+#ifdef SYLE_M2_WINDOWS
+ ((m->cs_ar&~0x8001u)==0x20fa||win_compat_cs(m->cs_selector,m->cs_ar))
+#else
+ (m->cs_ar&~1u)==0xa0fa
+#endif
+ ));
 #else
  !(m->cs_selector&7)&&(m->cs_ar&~1u)==0xa09a;
 #endif
@@ -30,14 +47,35 @@ static bool read64(const struct fmm_memory*m,uint64_t p,uint64_t*out){
  uint8_t b[8];if(!fwm_read_ram(m->memory,p,b,8))return false;
  uint64_t v=0;for(unsigned i=0;i<8;i++)v|=(uint64_t)b[i]<<(i*8);*out=v;return true;
 }
-static bool translate(const struct fmm_memory*m,uint64_t va,enum fmm_access access,uint64_t*out,uint64_t *attributes){
+#ifdef SYLE_M2_WINDOWS
+/* The guest advertises MAXPHYADDR=32. Bits 51:32 of a present entry are
+ * reserved, while bits 62:52 are ignored with protection keys disabled. */
+#define FMM_RESERVED_ADDRESS_BITS UINT64_C(0x000fffff00000000)
+#else
+#define FMM_RESERVED_ADDRESS_BITS UINT64_C(0x7fffffff00000000)
+#endif
+struct leaf_update {uint64_t slot,before,after;};
+static bool walk(const struct fmm_memory*m,uint64_t va,enum fmm_access access,
+ uint64_t*out,uint64_t *attributes,struct leaf_update *update){
  if(!out||!mode(m)||!canonical(va)||access>FMM_EXEC||(int)access<0)return false;
+#ifdef SYLE_M2_WINDOWS
+ if(win_compat_cs(m->cs_selector,m->cs_ar)&&va>UINT32_MAX)return false;
+#endif
  uint64_t table=m->cr3&UINT64_C(0xfffff000);bool rw=true,user=true;
+#ifdef SYLE_M2_WINDOWS
+ bool nx=false;
+#endif
  for(unsigned level=0;level<4;level++){
   if(table>FWM_RAM_SIZE-4096)return false;
   unsigned shift=39-9*level;uint64_t e;
-  if(!read64(m,table+((va>>shift)&511)*8,&e)||!(e&1)||!(e&32)||
-     (e&UINT64_C(0xffffffff00000000)))return false;
+  uint64_t slot=table+((va>>shift)&511)*8;
+  bool track_leaf=update&&level==3;
+  if(!read64(m,slot,&e)||!(e&1)||(!(e&32)&&!track_leaf)||
+     (e&FMM_RESERVED_ADDRESS_BITS))return false;
+  if((e>>63)&&(!(m->efer&0x800)||access==FMM_EXEC))return false;
+#ifdef SYLE_M2_WINDOWS
+  nx=nx||!!(e>>63);
+#endif
   rw=rw&&!!(e&2);user=user&&!!(e&4);
 #ifdef SYLE_FIRMWARE_BOOT_LINUX
   if((m->cs_selector&3)==3&&!user)return false;
@@ -46,14 +84,24 @@ static bool translate(const struct fmm_memory*m,uint64_t va,enum fmm_access acce
   bool huge=(e&128)&&level==2;
   if((e&128)&&level<2)return false;
   if(level==3||huge){
-   if(access==FMM_WRITE&&!(e&64))return false;
+   if(access==FMM_WRITE&&!(e&64)&&!track_leaf)return false;
+   if(track_leaf)*update=(struct leaf_update){slot,e,e|32|(access==FMM_WRITE?64:0)};
    uint64_t mask=huge?UINT64_C(0x1fffff):4095;
    if(huge&&(e&UINT64_C(0x1fe000)))return false;
-   *out=(e&UINT64_C(0xfffff000)&~mask)|(va&mask);if(attributes)*attributes=(rw?0x400:0)|(user?0x200:0);return true;
+   *out=(e&UINT64_C(0xfffff000)&~mask)|(va&mask);if(attributes){
+    *attributes=(rw?0x400:0)|(user?0x200:0);
+#ifdef SYLE_M2_WINDOWS
+    if(nx)*attributes|=0x800;
+#endif
+   }
+   return true;
   }
   table=e&UINT64_C(0xfffff000);
  }
  return false;
+}
+static bool translate(const struct fmm_memory*m,uint64_t va,enum fmm_access access,uint64_t*out,uint64_t *attrs){
+ return walk(m,va,access,out,attrs,0);
 }
 bool fmm_translate(const struct fmm_memory*m,uint64_t va,enum fmm_access access,uint64_t*out){
  return translate(m,va,access,out,0);
@@ -95,20 +143,40 @@ size_t fmm_fetch(const struct fmm_memory*m,uint64_t rip,uint8_t b[15]){
  }
  return n;
 }
-bool fmm_validate(const struct fmm_memory*m,uint64_t va,unsigned width,bool write,
- uint32_t reason,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vector,uint64_t base,uint64_t size){
+static bool validate_device(const struct fmm_memory*m,uint64_t va,unsigned width,bool write,
+ uint32_t reason,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vector,uint64_t base,uint64_t size,struct leaf_update *update){
+#ifdef SYLE_M2_WINDOWS
+ const uint64_t access_bits=0xe00, allowed_bits=0xc00;
+#else
+ const uint64_t access_bits=0x600, allowed_bits=0x400;
+#endif
  if(!mode(m)||base<FWM_RAM_SIZE||base>=UINT64_C(0x100000000)||size>UINT64_C(0x100000000)-base||
     base>=m->memory->layout.vars.base||size>m->memory->layout.vars.base-base||
-    reason!=48||vector||(q&~UINT64_C(0x400))!=(write?UINT64_C(0x182):UINT64_C(0x181))||va!=gla||
+    reason!=48||vector||(q&~allowed_bits)!=(write?UINT64_C(0x182):UINT64_C(0x181))||va!=gla||
     (width!=1&&width!=2&&width!=4&&width!=8)||!size||base>UINT64_MAX-(size-1)||
     gpa<base||gpa-base>=size||size-(gpa-base)<width||va>UINT64_MAX-(width-1)||
     (va&4095)+width>4096||gpa>UINT64_MAX-(width-1))return false;
  for(unsigned i=0;i<width;i++){
-  uint64_t p,attributes=0;if(!translate(m,va+i,write?FMM_WRITE:FMM_READ,&p,&attributes)||p!=gpa+i)return false;
-  if(m->advanced_ept_info?((q&0x600)!=attributes):!!(q&0x400))return false;
+  uint64_t p,attributes=0;if(!walk(m,va+i,write?FMM_WRITE:FMM_READ,&p,&attributes,update)||p!=gpa+i)return false;
+  if(m->advanced_ept_info?((q&access_bits)!=attributes):!!(q&access_bits))return false;
  }
  return true;
 }
+
+bool fmm_validate(const struct fmm_memory*m,uint64_t va,unsigned width,bool write,
+ uint32_t reason,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vector,uint64_t base,uint64_t size){
+ return validate_device(m,va,width,write,reason,q,gla,gpa,vector,base,size,0);
+}
+#ifdef SYLE_M2_WINDOWS
+/* A device EPT exit may precede the CPU's A/D update. The request fits
+ * one page and the guest's sole vCPU is stopped throughout validation. */
+bool fmm_device_access(const struct fmm_memory*m,uint64_t va,unsigned width,bool write,
+ uint32_t reason,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vector,uint64_t base){
+ struct leaf_update leaf={0};
+ if(!validate_device(m,va,width,write,reason,q,gla,gpa,vector,base,4096,&leaf))return false;
+ return leaf.before==leaf.after||fwm_write_ram(m->memory,leaf.slot,&leaf.after,sizeof leaf.after);
+}
+#endif
 
 /* Separate immutable VARS path: never relax the device-hole validator. */
 static bool vars_token(const struct firmware_memory*f,uint64_t gpa,uint64_t*out){
@@ -134,7 +202,7 @@ static bool vars_token(const struct firmware_memory*f,uint64_t gpa,uint64_t*out)
   const uint8_t*p=f->owner.map(f->owner.context,pa);if(!p||((uintptr_t)p&4095))return false;
   unsigned off=(unsigned)((gpa>>shifts[level])&511)*8;uint64_t entry=0;
   for(unsigned i=0;i<8;i++)entry|=(uint64_t)p[off+i]<<(i*8);
-  uint64_t expected=level==3?(token|0x31):(f->tables[slots[level+1]]|7);
+  uint64_t expected=level==3?(token|1|fwm_leaf_type(f,gpa)):(f->tables[slots[level+1]]|7);
   if(entry!=expected)return false;
  }
  *out=token;return true;
@@ -175,7 +243,7 @@ static bool code_token(const struct firmware_memory*f,uint64_t gpa,uint64_t*out)
   const uint8_t*p=f->owner.map(f->owner.context,pa);if(!p||((uintptr_t)p&4095))return false;
   unsigned off=(unsigned)((gpa>>shifts[level])&511)*8;uint64_t entry=0;
   for(unsigned i=0;i<8;i++)entry|=(uint64_t)p[off+i]<<(i*8);
-  uint64_t expected=level==3?(token|0x35):(f->tables[slots[level+1]]|7);
+  uint64_t expected=level==3?(token|5|fwm_leaf_type(f,gpa)):(f->tables[slots[level+1]]|7);
   if(entry!=expected)return false;
  }
  *out=token;return true;
@@ -234,7 +302,7 @@ static void diagnose_backing(const struct firmware_memory*f,uint64_t gpa,struct 
   if(!p||((uintptr_t)p&4095))return;
   unsigned off=(unsigned)((gpa>>shifts[level])&511)*8;uint64_t entry=0;
   for(unsigned i=0;i<8;i++)entry|=(uint64_t)p[off+i]<<(i*8);
-  uint64_t expected=level==3?(token|0x31):(f->tables[slots[level+1]]|7);
+  uint64_t expected=level==3?(token|1|fwm_leaf_type(f,gpa)):(f->tables[slots[level+1]]|7);
   d->ept_permissions[level]=(uint8_t)(entry&0xff);d->ept_matches[level]=entry==expected;d->ept_count++;
   d->backing_stop=level==3?FMM_VARS_LEAF:FMM_VARS_PARENT;if(entry!=expected)return;
  }
@@ -293,7 +361,7 @@ static void diagnose_code_backing(const struct firmware_memory*f,uint64_t gpa,st
   if(!p||((uintptr_t)p&4095))return;
   unsigned off=(unsigned)((gpa>>shifts[level])&511)*8;uint64_t entry=0;
   for(unsigned i=0;i<8;i++)entry|=(uint64_t)p[off+i]<<(i*8);
-  uint64_t expected=level==3?(token|0x35):(f->tables[slots[level+1]]|7);
+  uint64_t expected=level==3?(token|5|fwm_leaf_type(f,gpa)):(f->tables[slots[level+1]]|7);
   d->ept_permissions[level]=(uint8_t)(entry&0xff);d->ept_matches[level]=entry==expected;d->ept_count++;
   d->backing_stop=level==3?FMM_VARS_LEAF:FMM_VARS_PARENT;if(entry!=expected)return;
  }

@@ -1,7 +1,22 @@
+#include "../firmware_hpet_irq.h"
 #include "../firmware_timer_100m.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
+ struct firmware_hpet_irq hp={0};
+ hpet_irq_set_config(&hp,4);
+ hpet_irq_set_match(&hp,UINT32_MAX-10,5);
+ assert(!hpet_irq_poll(&hp,UINT32_MAX));
+ assert(hpet_irq_poll(&hp,(UINT64_C(1)<<32)+5));
+ assert(!hpet_irq_poll(&hp,(UINT64_C(1)<<32)+6));
+ hpet_irq_set_config(&hp,4|8|64);
+ hpet_irq_set_match(&hp,1000,1100);
+ hpet_irq_set_match(&hp,1000,20);
+ assert(!hpet_irq_poll(&hp,1099)&&hpet_irq_poll(&hp,1100));
+ assert(hpet_irq_poll(&hp,1175)&&hp.target==1180);
+ hpet_irq_set_config(&hp,8);
+ assert(!hpet_irq_poll(&hp,1180)&&hp.target==1200);
+
  struct ft100 s={0};assert(ft100_init(&s,1,100,1000000000));
  assert(ft100_start(&s,1,100,0xffffffff,2,0x20005)==FT100_OK);
  /* Actual observed initial value gives 85.8993459 seconds, not BASE_TICKS. */

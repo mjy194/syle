@@ -55,6 +55,41 @@ static struct mhc_saved fmg_enter(void){
  return s;
 }
 static void fmg_leave(struct mhc_saved*s){if(!mhc_leave(s,&fmg_context_ops))fatal();}
+#ifdef SYLE_M2_WINDOWS
+/* Inspect a stopped Windows queue before teardown. Read only ring metadata
+ * and the request header, even when the transport has revoked its adapter. */
+static void fmg_windows_queue_failure(void){
+ uint64_t qualification;
+ if(!host.active||!rd(0x6400,&qualification)||!disk_state.pfn||
+    qualification!=(((uint64_t)disk_state.bar+16)<<16|1))return;
+ uint64_t base=(uint64_t)disk_state.pfn<<12;
+ uint16_t avail,used,head;
+ log_text("FMG.DISK_NOTIFY device_failed=");log_hex(disk_state.failed);
+ log_text(" backend_failure_line=");log_hex(disk_state.backend.failure_line);
+ log_text(" adapter_active=");log_hex(disk_ram.active);
+ log_text(" last_index=");log_hex(disk_state.backend.index);
+ if(!fwm_read_ram(&mem,base+2050,&avail,2)||!fwm_read_ram(&mem,base+4098,&used,2))return;
+ log_text(" avail=");log_hex(avail);log_text(" used=");log_hex(used);log_text("\n");
+ if(avail==used||!fwm_read_ram(&mem,base+2052+2*(used%128),&head,2))return;
+ bool seen[128]={0};
+ for(unsigned i=0;head<128&&!seen[head];i++){
+  struct {uint64_t addr;uint32_t length;uint16_t flags,next;} desc;
+  if(!fwm_read_ram(&mem,base+16*head,&desc,sizeof desc))return;
+  seen[head]=true;
+  log_text(" desc=");log_hex(head);log_text(" addr=");log_hex(desc.addr);
+  log_text(" length=");log_hex(desc.length);log_text(" flags=");log_hex(desc.flags);
+  if(!i&&desc.length==16&&!(desc.flags&2)){
+   struct {uint32_t kind,reserved;uint64_t sector;} header;
+   if(fwm_read_ram(&mem,desc.addr,&header,sizeof header)){
+    log_text(" kind=");log_hex(header.kind);log_text(" sector=");log_hex(header.sector);
+   }
+  }
+  log_text("\n");
+  if(!(desc.flags&1))return;
+  head=desc.next;
+ }
+}
+#endif
 static int fmg_failed_step(unsigned line){
  fmg.failed=true;console_sample_quiet=false;
 #ifdef SYLE_M2_NESTED
@@ -82,13 +117,65 @@ static int fmg_failed_step(unsigned line){
  log_text("FMG.LAPIC svr_writes=");log_hex(firmware_smp.svr_changes);log_text(" svr=");log_hex(firmware_smp.bsp_linux.irq.svr);log_text(" pic=");log_hex(disk_pic_active);log_text("\n");
  log_text("FMG.AP entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.mode.cr4);log_text(" efer=");log_hex(firmware_ap.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_smp.icr_low);log_text("\n");
 #endif
+#ifdef SYLE_M2_WINDOWS
+ if(fmg_reason==30)fmg_windows_queue_failure();
+ log_text("FMG.WINDOWS irq_handoff=");log_hex(windows_irq.active);
+ if(fmg_reason==10||fmg_reason==16||fmg_reason==30){
+  uint64_t field;
+  if(rd(0x0802,&field)){log_text(" cs=");log_hex(field);}
+  if(rd(0x4816,&field)){log_text(" cs_ar=");log_hex(field);}
+  if(rd(0x0804,&field)){log_text(" ss=");log_hex(field);}
+  if(rd(0x4818,&field)){log_text(" ss_ar=");log_hex(field);}
+  if(rd(0x4824,&field)){log_text(" interruptibility=");log_hex(field);}
+  if(rd(0x6822,&field)){log_text(" pending_debug=");log_hex(field);}
+  if(rd(0x681a,&field)){log_text(" dr7=");log_hex(field);}
+  if(rd(0x4016,&field)){log_text(" entry_event=");log_hex(field);}
+ }
+ log_text(" disk_bar=");log_hex(disk_state.bar);
+ log_text(" disk_command=");log_hex(disk_state.command);
+ log_text(" disk_status=");log_hex(disk_state.status);
+ log_text(" disk_pfn=");log_hex(disk_state.pfn);
+ log_text(" cmos_index=");log_hex(cmos.rtc.index);
+ log_text(" ioapic_selector=");log_hex(windows_irq.io.selector);
+ log_text(" firmware_timer_masked=");log_hex(irq_session.owner.masked);
+ log_text(" firmware_timer_pending=");log_hex(irq_session.owner.pending);
+ log_text(" firmware_timer_isr=");log_hex(irq_session.owner.in_service);
+ log_text(" irq_staged=");log_hex(windows_irq.staged);log_text(" irq_accepted=");log_hex(windows_irq.accepted);
+ log_text(" lapic_eois=");log_hex(windows_irq.eois);
+ log_text(" hpet_irq_enabled=");log_hex(firmware_hpet.irq.enabled);
+ log_text(" rax=");log_hex(native.gpr[0]);log_text(" rdx=");log_hex(native.gpr[3]);log_text("\n");
+#endif
  log_text("FMG.STEP_FAILED generation=");log_hex(fmg.generation);log_text(" line=");log_hex(line);
  log_text(" exits=");log_hex(fmg_observed);log_text(" reason=");log_hex(fmg_reason);
+ if(fmg_reason==31||fmg_reason==32){log_text(" guest_msr=");log_hex((uint32_t)native.gpr[2]);
+  if(fmg_reason==32){log_text(" guest_value=");log_hex(((uint64_t)(uint32_t)native.gpr[3]<<32)|(uint32_t)native.gpr[0]);}}
  if(host.active){uint64_t v=0;rd(0x681e,&v);log_text(" rip=");log_hex(v);rd(0x6400,&v);log_text(" qual=");log_hex(v);if(fmg_reason==48&&rd(0x2400,&v)){log_text(" gpa=");log_hex(v);
 #ifdef SYLE_M2_DUAL_VCPU
  log_text(" rsi=");log_hex(native.gpr[4]);
 #endif
 }}
+#ifdef SYLE_M2_WINDOWS
+ if(host.active){
+  uint64_t rip,qual,value;
+  if(rd(0x681e,&rip)){
+   uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
+   log_text(" instruction_bytes=");log_hex(count);
+   for(size_t i=0;i<count&&i<6;i++){log_text(" byte=");log_hex(bytes[i]);}
+  }
+  if(fmg_reason==28&&rd(0x6400,&qual)&&vcpu_reg_read(native.gpr,(qual>>8)&15,&value)){
+   log_text(" cr_operand=");log_hex(value);
+   if((qual&15)==4){
+    log_text(" guest_cr4=");log_hex(mode.cr4);
+    if(rd(0x6002,&value)){log_text(" cr4_mask=");log_hex(value);}
+    if(rd(0x6006,&value)){log_text(" cr4_shadow=");log_hex(value);}
+   }
+  }
+  if(fmg_reason==0&&rd(0x4404,&value)){log_text(" interruption=");log_hex(value);}
+  if(rd(0x6800,&value)){log_text(" cr0=");log_hex(value);}
+  if(rd(0x6804,&value)){log_text(" cr4=");log_hex(value);}
+  if(rd(0x6820,&value)){log_text(" rflags=");log_hex(value);}
+ }
+#endif
  log_text("\n");return 1;
 }
 static uint64_t fmg_hash(uint64_t h,const void*p,size_t n){const uint8_t*b=p;for(size_t i=0;i<n;i++){h^=b[i];h*=UINT64_C(1099511628211);}return h;}
@@ -120,6 +207,10 @@ static bool fmg_snapshot(uint64_t*out){
   const void*v=mem.owner.map(mem.owner.context,mem.tables[p]);if(!v)return false;h=fmg_hash(h,v,4096);
  }
 #define HASH(x) h=fmg_hash(h,&x,sizeof x)
+#ifdef SYLE_M2_WINDOWS
+ uint64_t pat;if(!rd(0x2804,&pat))return false;
+ HASH(pat);HASH(mem.win_msrs);HASH(windows_irq);HASH(native.guest_dr6);
+#endif
 #ifdef SYLE_M2_NESTED
  HASH(nested_enabled);
  if(nested_enabled)for(unsigned i=0;i<FW_CPU_COUNT;i++){
@@ -149,6 +240,9 @@ static bool fmg_snapshot(uint64_t*out){
   if(!ap_ok)return false;
  }
 #endif
+#if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
+ HASH(firmware_hpet);
+#endif
  HASH(mode);HASH(irq_session);HASH(irq_window);HASH(halt_state);HASH(pause_state);HASH(active_apic);HASH(virtual_tsc);HASH(pci);HASH(cmos);HASH(fwcfg);HASH(debug_bank);HASH(disk_state);HASH(disk_legacy);HASH(disk_pic_run);HASH(disk_gp);HASH(disk_pit2);HASH(disk_debug_bank);
 #undef HASH
  *out=h;return true;
@@ -157,6 +251,12 @@ static bool fmg_snapshot(uint64_t*out){
  * This is fresh-domain initialization, never a reset of live IRQ/VMCS owners. */
 static void fmg_fresh_domain(void){
 #define ZERO(x) x=(__typeof__(x)){0}
+#if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
+ ZERO(firmware_hpet);
+#ifdef SYLE_M2_WINDOWS
+ win_irq_reset();win_user_cpuid_seen=win_user_pause_seen=win_step_read_seen=false;
+#endif
+#endif
 #ifdef SYLE_TRACE_L1_LATENCY
  for(unsigned id=0;id<FW_CPU_COUNT;id++)ZERO(l1_latency[id]);
 #endif
@@ -315,6 +415,12 @@ static int fmg_release(void*ctx){
  if(!m2_hv_ref_stop())goto done;
 #endif
  if(!lvh_close(&host))goto done;
+#ifdef SYLE_M2_WINDOWS
+ if(windows_irq.shadow_page){
+  if(!pmm_free_page(windows_irq.shadow_page))goto done;
+  windows_irq.shadow=NULL;windows_irq.shadow_page=0;
+ }
+#endif
  if(changed){if(!safe())fatal();__asm__ volatile("mov %0,%%cr4"::"r"(saved_cr4):"memory");changed=false;}
 #ifdef SYLE_FIRMWARE_GRAPHICS
  struct fdp_stats display=firmware_display_stats();firmware_display_revoke();

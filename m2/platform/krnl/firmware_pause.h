@@ -10,8 +10,8 @@ struct fpa_trace {
 };
 /* Fresh zeroed state for one serialized VMCS lifetime. The caller excludes
  * guest execution and freezes owned memory/page tables throughout this call.
- * Reads actual VMCS state and owned F3 90 bytes; supports only the existing
- * CPL0 long-mode firmware profile with PAUSE exiting and no PLE.
+ * Reads VMCS state and owned F3 90 bytes with PAUSE exiting and no PLE.
+ * The Windows dispatcher also admits an authenticated long-mode user CS.
  * Retires RF then RIP, publishing completed last. A failed VMWRITE may have
  * taken effect: latch failed permanently, never resume/retry. Every rejection
  * also requires the caller to stop. No GPR, memory, timer or control writes.

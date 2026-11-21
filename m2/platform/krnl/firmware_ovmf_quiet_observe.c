@@ -34,7 +34,7 @@ static bool firmware_bsp_halted,firmware_reported_halt;
 #define FW_CPU_COUNT SYLE_M2_VCPU_COUNT
 #define FW_CPU_CAPACITY SYLE_M2_VCPU_COUNT
 #endif
-#if defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_NESTED_VMX_TIMER)
+#if defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_NESTED_VMX_TIMER) || defined(SYLE_M2_WINDOWS)
 #define SYLE_M2_FAST_REFERENCE
 #endif
 #if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
@@ -127,6 +127,10 @@ static struct nested_l1_context *nested_current=nested_contexts;
 static bool disk_pic_active,disk_pic_window;
 static bool disk_tick(void);
 static bool disk_cs_identity(uint64_t,uint64_t);
+#ifdef SYLE_M2_WINDOWS
+static bool win_irq_active(void);
+static uint64_t win_primary_controls(uint64_t planned);
+#endif
 #else
 #define disk_pic_active false
 #define disk_pic_window false
@@ -289,6 +293,14 @@ static struct fcon_state console_state;
 static uint8_t console_output[65536];static unsigned console_count;
 static void console_live_byte(uint8_t b){fmg_emit(b);}
 #endif
+#ifdef SYLE_M2_WINDOWS
+static bool win_user_cpuid_seen,win_user_pause_seen,win_step_read_seen;
+static void win_first_exit(bool *seen,const char *event,uint64_t rip){
+ if(*seen)return;
+ *seen=true;
+ log_text(event);log_hex(rip);log_text("\n");
+}
+#endif
 #define log_text observation_text
 #define log_hex observation_hex
 #ifdef SYLE_M2_FAST_REFERENCE
@@ -300,7 +312,7 @@ static bool clock_init(void) {
  !clock_source.properties.verified||!clock_source.properties.invariant||
  !clock_source.sample(clock_source.ctx,&sample))return false;
 #ifdef SYLE_M2_FAST_REFERENCE
-#ifndef SYLE_NESTED_VMX_TIMER
+#if !defined(SYLE_NESTED_VMX_TIMER) && !defined(SYLE_M2_WINDOWS)
  if(FW_CPU_COUNT>8)
 #endif
  if(!m2_hv_ref_start(&clock_source,sample.tsc))return false;
@@ -323,7 +335,14 @@ static bool clock_sync(void) {
  active_apic.epoch=sample.epoch;active_apic.reference=sample.tsc;
  if(irq_session.ready){
   cause="irq_route_failed";
-  if(!irq_identity()||!ftirt_sample(&irq_route,sample.tsc,0,0))goto stop;
+  /* Once Windows owns the LAPIC, the masked firmware timer can
+   * advance its reference without inspecting the active VMCS. */
+  bool verify_owner=true;
+#ifdef SYLE_M2_WINDOWS
+  verify_owner=!win_irq_active()||!irq_session.owner.masked||irq_session.owner.pending||
+               irq_session.owner.in_service||irq_session.owner.reserved||irq_session.active_attempt;
+#endif
+  if((verify_owner&&!irq_identity())||!ftirt_sample(&irq_route,sample.tsc,0,0))goto stop;
  }else if(active_apic.clock.timer.lvt==0x20020&&active_apic.clock.timer.initial==10000000&&
           active_apic.clock.timer.divisor==1&&active_apic.clock.timer.armed){
   cause="irq_transfer_failed";
@@ -370,7 +389,13 @@ static bool cpu_init(void){
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0));cpu.max_extended=a;
  if(a<0x80000008u)return false;
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));cpu.basic_edx=d;
+#ifdef SYLE_M2_WINDOWS
+ cpu.basic_ecx=c;cpu.clflush_units=(b>>8)&255;
+#endif
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001u),"c"(0));cpu.extended_edx=d;
+#ifdef SYLE_M2_WINDOWS
+ cpu.extended_ecx=c;
+#endif
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000008u),"c"(0));cpu.physical_bits=a&255;cpu.virtual_bits=(a>>8)&255;
  return fcats_supported(&cpu);
 }
@@ -448,10 +473,13 @@ static bool irq_planned(uint32_t encoding,uint64_t*out){
  for(unsigned i=0;i<host.plan.count;i++)if(host.plan.fields[i].encoding==encoding){*out=host.plan.fields[i].value;return true;}
  return false;
 }
-/* Deliberately incomplete debug execution subset: ALL MOV DR still stop.
- * Debug register intercept has priority over DR4/5 #UD; never pass it through. */
+/* Keep MOV DR exiting enabled. Its exit takes priority over the DR4/5 #UD,
+ * so the dispatcher must validate the encoding even when VMX delivers #DB. */
 static bool de_gate(struct fcmd_gate*g){
- uint64_t bitmap;
+ uint64_t bitmap,required=0x42;
+#ifdef SYLE_M2_WINDOWS
+ if(win_irq_active())required=0x40;
+#endif
  *g=(struct fcmd_gate){.host_leaf1_edx=cpu.basic_edx,
  .cr4_fixed0=host.caps.cr4_fixed0,.cr4_fixed1=host.caps.cr4_fixed1};
  return (cpu.basic_edx&4)&&
@@ -460,8 +488,8 @@ static bool de_gate(struct fcmd_gate*g){
  rd(0x6822,&g->pending_debug)&&!g->pending_debug&&
  rd(0x4012,&g->entry_controls)&&(g->entry_controls&4)&&
  rd(0x400c,&g->exit_controls)&&(g->exit_controls&4)&&
- rd(0x4004,&bitmap)&&(bitmap&0x42)==0x42&&(host.caps.cr4_fixed1&8)&&
- g->primary_controls<=UINT32_MAX&&g->entry_controls<=UINT32_MAX&&g->exit_controls<=UINT32_MAX&&bitmap<=UINT32_MAX&&(!disk_pic_active||bitmap==0x42);
+ rd(0x4004,&bitmap)&&(bitmap&0x42)==required&&(host.caps.cr4_fixed1&8)&&
+ g->primary_controls<=UINT32_MAX&&g->entry_controls<=UINT32_MAX&&g->exit_controls<=UINT32_MAX&&bitmap<=UINT32_MAX&&(!disk_pic_active||bitmap==required);
 }
 static bool de_mode_write(const struct fcm_state *current,enum fcm_register reg,uint64_t value,struct fcm_state*out){
  struct fcmd_gate gate;
@@ -481,18 +509,28 @@ static bool de_mode_write(const struct fcm_state *current,enum fcm_register reg,
 }
 static bool irq_identity(void){
  struct fcmd_gate gate;if(!de_gate(&gate))return false;
- uint64_t current=UINT64_MAX,primary,secondary,eptp,pin,entry,cr4,flags,expected_primary,expected_pin,expected_entry,efer,cs,cs_ar;unsigned char bad;
+ uint64_t current=UINT64_MAX,secondary,eptp,pin,cr4,flags,expected_primary,expected_pin,expected_entry,efer,cs,cs_ar;unsigned char bad;
  __asm__ volatile("pushfq;pop %0":"=r"(flags));
  __asm__ volatile("vmptrst %1;setna %0":"=qm"(bad),"=m"(current)::"cc","memory");
- return irq_planned(0x4002,&expected_primary)&&irq_planned(0x4000,&expected_pin)&&
+ if(!irq_planned(0x4002,&expected_primary))return false;
+#ifdef SYLE_M2_WINDOWS
+ expected_primary=win_primary_controls(expected_primary);
+#endif
+ return irq_planned(0x4000,&expected_pin)&&
  irq_planned(0x4012,&expected_entry)&&!(expected_primary&4)&&
  !bad&&current==host.vmcs_page&&host.ready&&!host.quarantined&&safe()&&
  !(flags&0x200)&&!lvn_armed_rip&&FW_QUIESCENT()&&
- rd(0x4002,&primary)&&primary==(expected_primary|((irq_window.armed||disk_pic_window)?4:0))&&(primary&(1u<<31))&&
+ gate.primary_controls==(expected_primary|((irq_window.armed||disk_pic_window)?4:0))&&(gate.primary_controls&(1u<<31))&&
  rd(0x401e,&secondary)&&secondary==0xc2&&rd(0x201a,&eptp)&&eptp==mem.eptp&&
  rd(0x4000,&pin)&&pin==expected_pin&&!(pin&0x80)&&fag_host_events_exit(pin)&&
- rd(0x4012,&entry)&&entry==(expected_entry|0x200)&&!(entry&~UINT64_C(0xd3ff))&&
- rd(0x2806,&efer)&&(efer&~UINT64_C(1))==0x500&&rd(0x0802,&cs)&&cs&&cs<=UINT16_MAX&&
+ gate.entry_controls==(expected_entry|0x200)&&!(gate.entry_controls&~UINT64_C(0xd3ff))&&
+ rd(0x2806,&efer)&&
+#ifdef SYLE_M2_WINDOWS
+ (efer&~UINT64_C(0x801))==0x500&&
+#else
+ (efer&~UINT64_C(1))==0x500&&
+#endif
+ rd(0x0802,&cs)&&cs&&cs<=UINT16_MAX&&
  rd(0x4816,&cs_ar)&&
 #ifdef SYLE_FIRMWARE_DISK
  disk_cs_identity(cs,cs_ar)
@@ -638,6 +676,15 @@ static void irq_lvt_diagnose(const struct fmm_memory*m,const struct fat_exit*e){
   for(unsigned i=0;i<d.count;i++){log_text("OVMF.IRQ LVT_PTE gpa=");log_hex(d.entries[i].entry_gpa);log_text(" value=");log_hex(d.entries[i].value);}
  }
 }
+#ifdef SYLE_M2_WINDOWS
+/* The Windows guest has only coherent RAM and emulated devices, with no
+ * assigned DMA hardware. Order guest stores before advancing the instruction. */
+static bool guest_cache_barrier(void*ctx){
+ (void)ctx;
+ __asm__ volatile("mfence":::"memory");
+ return true;
+}
+#endif
 static bool cache_maintain(void*ctx){
  bool *attempted=ctx?ctx:&cache_attempted;
  if(*attempted||!safe()||lvn_armed_rip||!fwb_kvm_environment())return false;
@@ -679,6 +726,7 @@ static size_t io_instruction_fetch(uint64_t rip,uint8_t bytes[15]) {
  return fmm_fetch(&m,rip,bytes);
 }
 static void io_instruction_diag(uint64_t rip) {
+ if(console_sample_quiet)return;
  uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
  log_text("OVMF.CLOCK_APIC io_bytes rip=");log_hex(rip);log_text(" available=");log_hex(count);
  for(size_t i=0;i<count;i++){log_text(" byte=");log_hex(bytes[i]);}
@@ -691,7 +739,7 @@ static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
  struct fmm_memory m={.memory=&mem};
  struct fat_exit e={.rip=rip,.reason=28,.qualification=q,.rflags=flags,
  .blocking=blocking,.pending_debug=pending_debug,.vectoring=vector};
- uint64_t ar,selector,event,primary;bool write=q==8;
+ uint64_t ar,selector,event,primary;bool write=(q&0x30)==0;
  io_instruction_diag(rip);
  if(!irq_session.ready||!clock_sync()||!irq_identity()||
  !traced_rd(0x4002,&primary)||!(primary&(UINT64_C(1)<<(write?19:20)))||
@@ -702,6 +750,20 @@ static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
  !traced_rd(0x0802,&selector)||!traced_rd(0x681a,&e.dr7)||
  !traced_rd(0x4016,&event)||ar>UINT32_MAX||selector>UINT16_MAX||event>UINT32_MAX)return false;
  m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
+#ifdef SYLE_M2_WINDOWS
+ /* Windows raises IRQL using several GPRs. Decode the actual instruction
+  * against the VM exit and publish the new TPR only after retiring the MOV. */
+ bool ready;uint8_t bytes[15];uint64_t value=0;
+ unsigned reg=(q>>8)&15;
+ if(!fiap_select(&active_apic.device,&irq_session,&ready)||(selector&3)||event||vector||
+    blocking||pending_debug||e.dr7!=0x400||!(flags&2)||(flags&~UINT64_C(0x250ed7))||
+    !fboot_cr_encoding(q,len,bytes,fmm_fetch(&m,rip,bytes))||rip>UINT64_MAX-len)return false;
+ if(write&&(!vcpu_reg_read(native.gpr,reg,&value)||value>15))return false;
+ if((flags&0x10000)&&!irq_write(0,0x6820,flags&~UINT64_C(0x10000)))return false;
+ if(!irq_write(0,0x681e,rip+len))return false;
+ if(write){active_apic.device.apic.irq.tpr=(uint8_t)(value<<4);return true;}
+ return vcpu_reg_write(native.gpr,reg,active_apic.device.apic.irq.tpr>>4);
+#endif
  log_text("OVMF.IRQ CR8_live value64=");log_hex(native.gpr[0]);
  log_text(" reserved=");log_hex(irq_session.owner.reserved);log_text(" attempt=");log_hex(irq_session.active_attempt);
  log_text(" phase=");log_hex(irq_session.event.phase);log_text(" last=");log_hex(irq_session.owner.last);
@@ -812,6 +874,10 @@ static bool nested_l1_irq_accept(uint8_t vector);
 #endif
 #include "firmware_kvm_init.inc"
 #endif
+#if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
+#include "firmware_lapic_register.inc"
+#include "firmware_hpet.inc"
+#endif
 #ifdef SYLE_M2_DUAL_VCPU
 #ifdef SYLE_M2_RUNTIME_PARALLEL
 /* Snapshot these exit fields on the VMCS owner before returning the
@@ -854,8 +920,8 @@ static unsigned firmware_ap_id=1;
 #define firmware_ap firmware_aps[firmware_ap_id-1]
 static struct {
  struct guest_apic bsp_linux;
- uint64_t timer_backlog[FW_CPU_CAPACITY],hpet_started;
- uint32_t hpet_count,hpet_compare[3],icr_high,icr_low;
+ uint64_t timer_backlog[FW_CPU_CAPACITY];
+ uint32_t icr_high,icr_low;
  unsigned svr_changes;
 #ifdef SYLE_M2_RUNTIME_SMP
  unsigned ap_cursor;
@@ -869,7 +935,7 @@ static struct {
 #endif
 #endif
  uint8_t elcr[2],shutdown_code,imcr_index,imcr;
- bool handoff,hpet_enabled;
+ bool handoff;
 } firmware_smp;
 #ifdef SYLE_TRACE_L1_LATENCY
 #include "firmware_l1_latency.inc"
@@ -892,6 +958,9 @@ static struct {
 #endif
 static bool dispatch(uint64_t reason){
  uint64_t rip,len,q,vector,cs;
+#ifdef SYLE_M2_WINDOWS
+ uint64_t user_ar=0;
+#endif
  if(!traced_rd(0x681e,&rip)||!traced_rd(0x440c,&len)||!traced_rd(0x6400,&q)||!traced_rd(0x4408,&vector))return false;
  if(irq_session.ready&&!(vector&0x80000000)){
   if(vector){log_text("OVMF.IRQ vectoring_invalid_payload=");log_hex(vector);log_text(" ignored_per_valid_bit\n");}
@@ -901,7 +970,16 @@ static bool dispatch(uint64_t reason){
  if(!traced_rd(0x0802,&cs))return false;
  if(cs&3){
 #ifdef SYLE_FIRMWARE_DISK
-  uint64_t ar;if((reason!=10&&reason!=16&&reason!=52)||!rd(0x4816,&ar)||!disk_cs_identity(cs,ar))return false;
+  bool allowed=reason==10||reason==16||reason==52;
+#ifdef SYLE_M2_WINDOWS
+  if(reason==40&&win_irq_active())allowed=true;
+#endif
+  uint64_t ar;if(!allowed||!rd(0x4816,&ar)||!disk_cs_identity(cs,ar))return false;
+#ifdef SYLE_M2_WINDOWS
+  user_ar=ar;
+  if(win_compat_cs(cs,ar)&&(rip>UINT32_MAX||
+     (reason!=52&&len>UINT64_C(0x100000000)-rip)))return false;
+#endif
 #else
   log_text("OVMF.CLOCK_APIC reject=cpl cs=");log_hex(cs);log_text("\n");return false;
 #endif
@@ -933,31 +1011,68 @@ static bool dispatch(uint64_t reason){
  if(reason==12)return halt_dispatch();
 #endif
 #ifdef SYLE_FIRMWARE_PAUSE
- if(reason==40)return pause_dispatch(); /* Own RF retirement; outer clock/IRQ accounting unchanged. */
+ if(reason==40){
+  if(!pause_dispatch())return false;
+#ifdef SYLE_M2_WINDOWS
+  if((cs&3)==3)win_first_exit(&win_user_pause_seen,"WIN.USER_PAUSE retired_rip=",rip);
+#endif
+  return true;
+ }
 #endif
  /* Only exact CR8 accesses use their own RF retirement and strict instruction gate. */
  if(reason==0){debug_bank.failed=true;log_text("OVMF.IRQ exception_exit_no_debug_state_resume\n");return false;}
  if(reason==29){if(len>15)return false;return disk_debug(rip,q,(unsigned)len,flags,blocking,pending_debug,(uint32_t)vector);}
  if(reason==28&&(q&15)==8){if(len>15)return false;return irq_cr8_access(rip,q,(unsigned)len,flags,blocking,pending_debug,(uint32_t)vector);}
- if((flags&(UINT64_C(1)<<8))||((flags&(UINT64_C(1)<<16))&&reason!=48)||blocking||pending_debug){log_text("OVMF.CLOCK_APIC reject=instruction_state\n");return false;}
+ if((flags&(UINT64_C(1)<<8))||((flags&(UINT64_C(1)<<16))&&reason!=48)||
+    (blocking&&!(reason==16&&blocking==1&&(flags&0x200)))||pending_debug){log_text("OVMF.CLOCK_APIC reject=instruction_state\n");return false;}
 #ifdef SYLE_FIRMWARE_DISK
 #ifdef SYLE_M2_NESTED
  if(nested_enabled&&((reason>=19&&reason<=27)||reason==50))return nested_root_instruction(reason,rip,len,q,flags);
  if(nested_enabled&&reason==31&&nested_msr_supported(native.gpr[2]))return nested_read_msr(native.gpr,rip,len);
 #endif
- if(reason==31&&(uint32_t)native.gpr[2]==0xce)return disk_inject_gp(rip,(unsigned)len);
+#ifdef SYLE_M2_WINDOWS
+ if((reason==31||reason==32)&&len==2&&!q){
+  uint32_t id=(uint32_t)native.gpr[2];bool write=reason==32;
+  uint64_t value=((uint64_t)(uint32_t)native.gpr[3]<<32)|(uint32_t)native.gpr[0];
+  enum win_msr_result result;
+  if(id==0x277){
+   if(write&&!win_types(value,true))return windows_msr_gp(flags);
+   if(write?!wr(0x2804,value):!rd(0x2804,&value))return false;
+   result=WIN_MSR_VALID;
+  }else{
+   bool enabled=(mem.win_msrs.default_type&0x800)!=0;
+   result=win_model_msr(&mem.win_msrs,id,write,&value);
+   if(result==WIN_MSR_VALID&&write&&id>=0x200&&id<=0x2ff&&
+      (enabled||(mem.win_msrs.default_type&0x800))&&
+      (!fwm_update_types(&mem)||!FW_SHARED_INVEPT()))return false;
+  }
+  if(result==WIN_MSR_INVALID)return windows_msr_gp(flags);
+  if(result==WIN_MSR_VALID){
+   if(!wr(0x681e,rip+len))return false;
+   if(!write){native.gpr[0]=(uint32_t)value;native.gpr[3]=(uint32_t)(value>>32);}
+   return true;
+  }
+ }
+#endif
+ if(reason==31&&(uint32_t)native.gpr[2]==0xce){
+#ifdef SYLE_M2_WINDOWS
+  return len==2&&windows_msr_gp(flags);
+#else
+  return disk_inject_gp(rip,(unsigned)len);
+#endif
+ }
  if(reason==14)return disk_invlpg(rip,q,(unsigned)len);
  if((reason==31||reason==32)&&disk_linux_msr_supported((uint32_t)native.gpr[2]))return disk_gs_msr(rip,(unsigned)reason,(unsigned)len);
 #endif
- if(reason==16){
+ if(ftsc_handles(&virtual_tsc,reason,(uint32_t)native.gpr[2])){
   if(!clock_sync()||!irq_identity()||!tsc_source_ready())return false;
-  struct fmm_memory m={.memory=&mem};struct fat_exit e={.rip=rip,.qualification=q,.reason=16,
+  struct fmm_memory m={.memory=&mem};struct fat_exit e={.rip=rip,.qualification=q,.reason=reason,
    .rflags=flags,.blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
   uint64_t ar,selector,event,primary;
   if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
      !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||!rd(0x0802,&selector)||
      !rd(0x681a,&e.dr7)||!rd(0x4016,&event)||event>UINT32_MAX||
-     !rd(0x4002,&primary)||!(primary&(1u<<12)))return false;
+     !rd(0x4002,&primary)||(reason==16&&!(primary&(1u<<12))))return false;
   m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
   uint8_t bytes[15];size_t available=fmm_fetch(&m,rip,bytes);
   log_text("OVMF.TSC actual_bytes available=");log_hex(available);
@@ -992,8 +1107,15 @@ static bool dispatch(uint64_t reason){
   if(!fcats_query(&cpu,tsc_source_ready(),1,0,&cpu_result)){log_text("OVMF.CLOCK_APIC reject=cpu_query\n");return false;}
   log_text("OVMF.CLOCK_APIC ept_snapshot_ready cr0=");log_hex(m.cr0);log_text(" cr3=");log_hex(m.cr3);log_text(" cr4=");log_hex(m.cr4);log_text(" cs_ar=");log_hex(ar);log_text(" ept_caps=");log_hex(host.caps.ept);log_text("\n");
   m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
+#ifdef SYLE_M2_WINDOWS
+  if((e.physical&~UINT64_C(4095))==0xfec00000)return win_irq_mmio(&m,&e,0xfec00000);
+  if((e.rip>>63)&&(e.physical&~UINT64_C(4095))==0xfee00000)
+   return win_irq_handoff()&&win_irq_mmio(&m,&e,0xfee00000);
+#endif
+#if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
+  if((e.physical&~UINT64_C(4095))==0xfed00000)return firmware_hpet_mmio(&m,&e,native.gpr);
+#endif
 #ifdef SYLE_M2_DUAL_VCPU
-  if((e.physical&~UINT64_C(4095))==0xfed00000)return linux_hpet(&m,&e,native.gpr);
   if(e.physical==0xfee00300||e.physical==0xfee00310)return firmware_icr(&m,&e);
   if((firmware_smp.handoff||(e.rip>>63&&e.physical==0xfee000f0))&&
      e.physical>=0xfee00000&&e.physical<0xfee01000)return linux_bsp_mmio(&m,&e);
@@ -1177,6 +1299,13 @@ static bool dispatch(uint64_t reason){
   return result==FAT_COMMITTED;
  }
  if(reason==54){
+#ifdef SYLE_M2_WINDOWS
+  /* A hardware WBINVD exit identifies the instruction even during the
+   * firmware's CR0.CD transition, when the normal page walker is offline. */
+  if(q||len!=2||(cs&3)||rip>UINT64_MAX-len)return false;
+  guest_cache_barrier(0);
+  return wr(0x681e,rip+len);
+#endif
   uint64_t secondary,cr0,cr3,cr4,efer;
   if(!rd(0x401e,&secondary)||!rd(0x6800,&cr0)||!rd(0x6802,&cr3)||
    !rd(0x6804,&cr4)||!rd(0x2806,&efer))return false;
@@ -1186,7 +1315,8 @@ static bool dispatch(uint64_t reason){
   io_instruction_diag(rip);
   uint64_t dr7,event;uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
   if(!rd(0x681a,&dr7)||dr7!=0x400||!rd(0x4016,&event)||event||
-   !(secondary&(UINT64_C(1)<<6))||!(host.caps.secondary&(UINT64_C(1)<<38))||cache_attempted||!fwb_kvm_environment())return false;
+   !(secondary&(UINT64_C(1)<<6))||!(host.caps.secondary&(UINT64_C(1)<<38))||!fwb_kvm_environment())return false;
+  if(cache_attempted)return false;
   log_text("OVMF.CACHE_KVM exported_secondary_caps=");log_hex(host.caps.secondary);log_text("\n");
   bool result=fwb_apply(&cache_transaction,(uint32_t)reason,q,rip,(unsigned)len,
    (unsigned)(cs&3),bytes,available,true,true,0,cache_sample,cache_maintain,pic_write);
@@ -1293,6 +1423,14 @@ static bool dispatch(uint64_t reason){
     if(result==FAT_FATAL){irq_session.failed=true;fti_quarantine(&irq_session.owner);}
     return result==FAT_COMMITTED;
    }
+#ifdef SYLE_M2_WINDOWS
+   if(windows_irq.active&&q==UINT64_C(0x710000)&&lrtc_calendar_register(cmos.rtc.index)){
+    uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
+    if(!fpp_encoding(q,len,bytes,count))return false;
+    return fcr_io(&cmos,native.gpr,rip,(unsigned)(cs&3),reason,q,(unsigned)len,
+                  active_apic.epoch,active_apic.reference,0,pic_write);
+   }
+#endif
    if(q==UINT64_C(0x710000)&&cmos.rtc.index!=15){
     struct fat_exit e={.rip=rip,.qualification=q,.reason=30,.rflags=flags,
      .blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
@@ -1387,7 +1525,16 @@ if(!pm_delay_quiet){
     log_text("OVMF.IRQ DE_config actual_hw4=");log_hex(hw4);log_text(" shadow4=");log_hex(shadow4);
     log_text(" host_edx=");log_hex(cpu.basic_edx);log_text(" fixed1=");log_hex(host.caps.cr4_fixed1);log_text(" all_MOVDR_failstop\n");
    }
-   if(!de_mode_write(&mode,cr==0?FCM_CR0:(cr==3?FCM_CR3:FCM_CR4),v,&n)||!commit_mode(&n))return false;
+   if(!de_mode_write(&mode,cr==0?FCM_CR0:(cr==3?FCM_CR3:FCM_CR4),v,&n))return false;
+#ifdef SYLE_M2_WINDOWS
+   /* A CR3 reload changes only the page-table root. VPID is disabled, so
+    * VM entry invalidates the guest translations even for a same-root reload. */
+   if(cr==3){
+    if(!wr(0x6802,n.cr3))return mode_commit_failed();
+    mode.cr3=n.cr3;
+   }else
+#endif
+   if(!commit_mode(&n))return false;
    if(de_transition){uint64_t hw,shadow;if(!rd(0x6804,&hw)||!rd(0x6006,&shadow)||hw!=(v|0x2000)||shadow!=v)return mode_commit_failed();
     log_text("OVMF.IRQ DE_config readback_hw4=");log_hex(hw);log_text(" shadow4=");log_hex(shadow);log_text(" ISR=");log_hex(irq_session.owner.in_service);log_text(" pending=");log_hex(irq_session.owner.pending);log_text(" configuration_only\n");}
   }
@@ -1419,6 +1566,9 @@ if(!pm_delay_quiet){
    return true;
   }
   if((uint32_t)native.gpr[2]!=0xc0000080){
+#ifdef SYLE_M2_WINDOWS
+   return len==2&&windows_msr_gp(flags);
+#endif
 #ifdef SYLE_M2_NESTED
    /* Unsupported MSRs fault in L1; they never reach host RDMSR/WRMSR. */
    if(nested_enabled && disk_pic_active && len==2 && !disk_gp.pending && !disk_pic_run.inflight &&
@@ -1433,9 +1583,20 @@ if(!pm_delay_quiet){
    return false;
   }
   if(reason==31){native.gpr[0]=(uint32_t)mode.efer;native.gpr[3]=(uint32_t)(mode.efer>>32);}
-  else {struct fcm_state n;uint64_t v=(uint32_t)native.gpr[0]|((uint64_t)(uint32_t)native.gpr[3]<<32);if(!fcp_efer_allowed(v)||!de_mode_write(&mode,FCM_EFER,v,&n)||!commit_mode(&n))return false;}
+  else {struct fcm_state n;uint64_t v=(uint32_t)native.gpr[0]|((uint64_t)(uint32_t)native.gpr[3]<<32);uint64_t checked=v;
+#ifdef SYLE_M2_WINDOWS
+   if(cpu.extended_edx&(1u<<20))checked&=~UINT64_C(0x800);
+#endif
+   if(!fcp_efer_allowed(checked)||!de_mode_write(&mode,FCM_EFER,v,&n)||!commit_mode(&n))return false;}
  }else return false;
- if(!wr(0x681e,rip+len))return mode_commit_failed();
+ uint64_t next=rip+len;
+#ifdef SYLE_M2_WINDOWS
+ next=win_next_ip(cs,user_ar,next);
+#endif
+ if(!wr(0x681e,next))return mode_commit_failed();
+#ifdef SYLE_M2_WINDOWS
+ if(reason==10&&(cs&3)==3)win_first_exit(&win_user_cpuid_seen,"WIN.USER_CPUID retired_rip=",rip);
+#endif
  return true;
 }
 static uint64_t fmg_observed,fmg_reason;
@@ -1589,6 +1750,9 @@ static bool fmg_prepare_runtime(void){
  mode=(struct fcm_state){.cr0=0x60000010};
  if(!fdr_init(&debug_bank,host.vmcs_page,host.vmcs_page)||
     !ftsc_init(&virtual_tsc,host.vmcs_page,active_apic.epoch,active_apic.clock.timer.origin,clock_source.max_gap,clock_source.properties.cpu))return false;
+#ifdef SYLE_M2_WINDOWS
+ virtual_tsc.adjustable=true;
+#endif
  log_text("OVMF.TSC virtual_hz=10MHz boot_origin=");log_hex(virtual_tsc.origin);log_text(" epoch=");log_hex(virtual_tsc.epoch);log_text(" cpu=");log_hex(virtual_tsc.cpu);log_text("\n");
  fmg_observed=0;
  log_text("M2 continuous runtime, 64 entries per management call\n");
@@ -1700,7 +1864,13 @@ static int fmg_run_entries(void){
 #endif
   uint64_t entry_event,vectoring,pending;
   if(active_apic.device.lint0_extint_deasserted&&(!flq_pic_quiet(&pic)||
-   !rd(0x4016,&entry_event)||entry_event||(native.resume&&(!rd(0x4408,&vectoring)||(vectoring&(irq_session.ready?UINT64_C(0x80000000):UINT64_MAX))))||
+   !rd(0x4016,&entry_event)||
+#ifdef SYLE_M2_WINDOWS
+   entry_event!=(disk_gp_pending()?UINT64_C(0x80000b0d):0)||
+#else
+   entry_event||
+#endif
+   (native.resume&&(!rd(0x4408,&vectoring)||(vectoring&(irq_session.ready?UINT64_C(0x80000000):UINT64_MAX))))||
    !rd(0x6822,&pending)||pending)){log_text("OVMF.CLOCK_APIC reject=lint0_entry_contract\n");return fmg_failed_step(__LINE__);}
 #ifdef SYLE_FIRMWARE_DISK
   if(disk_pic_active&&!fmg_input()){log_text("OVMF.DISK input_before_reservation_failed\n");return fmg_failed_step(__LINE__);}
@@ -1719,6 +1889,9 @@ static int fmg_run_entries(void){
 #endif
 #ifdef SYLE_FIRMWARE_DISK
   if(disk_gp_pending()){if(!disk_gp_entry())return fmg_failed_step(__LINE__);}else
+#ifdef SYLE_M2_WINDOWS
+  if(windows_irq.active){if(!win_irq_before(&lapic_vector))return fmg_failed_step(__LINE__);}else
+#endif
   if(disk_pic_active){
 #ifdef SYLE_M2_DUAL_VCPU
    if(firmware_smp.handoff&&!disk_pic_window&&!linux_lapic_before(0,&lapic_vector))return fmg_failed_step(__LINE__);
@@ -1752,7 +1925,11 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   if(!disk_pic_active&&irq_session.ready){
    uint64_t entry_info,error,length;
    if(!irq_identity()||!rd(0x4016,&entry_info)||!rd(0x4018,&error)||!rd(0x401a,&length)||
-      entry_info!=(staged?UINT64_C(0x80000020):0)||error||length)return fmg_failed_step(__LINE__);
+      entry_info!=(
+#ifdef SYLE_M2_WINDOWS
+       disk_gp_pending()?UINT64_C(0x80000b0d):lapic_vector?(UINT64_C(0x80000000)|lapic_vector):
+#endif
+       staged?UINT64_C(0x80000020):0)||error||length)return fmg_failed_step(__LINE__);
    if(staged){log_text("OVMF.IRQ staged_entry_readback=");log_hex(entry_info);log_text(" error_length_zero1 VMCS_profile_verified1\n");}
   }
   if(!observation_ok()){mode_commit_failed();return fmg_failed_step(__LINE__);}
@@ -1834,6 +2011,17 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   if(disk_gp_pending()){
    if(!disk_gp_after(native.entry_status==1&&result==LVS_EXIT&&exit_fields&&safe(),(uint32_t)raw_reason,(uint32_t)raw_vector,(uint32_t)raw_interrupt))return fmg_failed_step(__LINE__);
   }else
+#ifdef SYLE_M2_WINDOWS
+  if(windows_irq.active){
+   if(lapic_vector){
+    if(!exit_fields||(raw_reason>>16)||(raw_vector&0x80000000u)||
+       !guest_apic_accept(&windows_irq.lapic,lapic_vector)||!wr(0x4016,0))return fmg_failed_step(__LINE__);
+    windows_irq.accepted++;
+    staged=halt_receipt=true;
+   }
+   win_tpr_readback();
+  }else
+#endif
   if(disk_pic_active){
 #ifdef SYLE_M2_DUAL_VCPU
    if(lapic_vector){
@@ -1911,6 +2099,12 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
 #endif
   fmg_reason=raw_reason;
   if(!clock_sync())return fmg_failed_step(__LINE__);
+#ifdef SYLE_M2_WINDOWS
+  if(fmg_reason==43&&windows_irq.shadow&&windows_irq.threshold){
+   /* TPR-below-threshold is a trap after MOV CR8 has retired. */
+   native.resume=1;goto fmg_accounted;
+  }
+#endif
   if(fmg_reason==7){
 #ifdef SYLE_FIRMWARE_DISK
    if(disk_pic_active){

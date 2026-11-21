@@ -7,7 +7,6 @@ static bool ready,failed;static uint64_t sectors;
 static uint8_t in8(uint16_t p){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p):"memory");return v;}
 static uint16_t in16(uint16_t p){uint16_t v;__asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p):"memory");return v;}
 static void out8(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p):"memory");}
-static void out16(uint16_t p,uint16_t v){__asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p):"memory");}
 static uint32_t pci_read(unsigned off){uint32_t v,a=0x80002800|off;__asm__ volatile("outl %0,%1"::"a"(a),"Nd"((uint16_t)0xcf8):"memory");__asm__ volatile("inl %1,%0":"=a"(v):"Nd"((uint16_t)0xcfc):"memory");return v;}
 static void pci_write(unsigned off,uint32_t v){uint32_t a=0x80002800|off;__asm__ volatile("outl %0,%1"::"a"(a),"Nd"((uint16_t)0xcf8):"memory");__asm__ volatile("outl %0,%1"::"a"(v),"Nd"((uint16_t)0xcfc):"memory");}
 static bool bad(void){failed=true;return false;}
@@ -28,11 +27,14 @@ static bool command(uint64_t lba,uint8_t cmd){
 }
 static bool read_sector(void*x,uint64_t lba,uint8_t b[512]){
  (void)x;if(!b||!command(lba,0x20))return bad();
- for(unsigned i=0;i<256;i++){uint16_t v=in16(0x1f0);b[2*i]=(uint8_t)v;b[2*i+1]=(uint8_t)(v>>8);}delay();return wait(false);
+ unsigned words=256;
+ __asm__ volatile("cld; rep insw":"+D"(b),"+c"(words):"d"((uint16_t)0x1f0):"memory","cc");
+ delay();return wait(false);
 }
 static bool write_sector(void*x,uint64_t lba,const uint8_t b[512]){
  (void)x;if(!b||!command(lba,0x30))return bad();
- for(unsigned i=0;i<256;i++){out16(0x1f0,(uint16_t)b[2*i]|((uint16_t)b[2*i+1]<<8));}
+ unsigned words=256;
+ __asm__ volatile("cld; rep outsw":"+S"(b),"+c"(words):"d"((uint16_t)0x1f0):"memory","cc");
  delay();return wait(false);
 }
 static bool flush(void*x){(void)x;if(!ready||failed||!wait(false))return bad();out8(0x1f7,0xe7);delay();return wait(false);}
@@ -45,7 +47,9 @@ bool syle_ata_bind(struct vrw_store*out){
  static const char serial[21]="SYLE-PERSIST-0001   ";
  for(unsigned i=0;i<20;i++){uint8_t v=(uint8_t)(id[10+i/2]>>((i&1)?0:8));if(v!=(uint8_t)serial[i])return bad();}
  sectors=(uint64_t)id[60]|((uint64_t)id[61]<<16);
- if(sectors!=131072||!(id[49]&512)||(id[83]&0xc000)!=0x4000||!(id[83]&0x1000))return bad();
+ if((id[83]&(1u<<10))&&sectors!=((uint64_t)id[100]|((uint64_t)id[101]<<16)|
+    ((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48)))return bad();
+ if(!sectors||sectors>0x0fffffff||!(id[49]&512)||(id[83]&0xc000)!=0x4000||!(id[83]&0x1000))return bad();
  ready=true;*out=(struct vrw_store){0,sectors,read_sector,write_sector,flush};return true;
 }
 

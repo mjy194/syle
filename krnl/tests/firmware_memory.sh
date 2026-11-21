@@ -8,3 +8,6 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
  -c "$here/../firmware_memory.c" -o "$tmp/memory.o"
+${CC:-cc} -DSYLE_M2_WINDOWS -std=c11 -Wall -Wextra -Werror -O2 \
+ "$here/../firmware_layout.c" "$here/../firmware_memory.c" "$here/firmware_memory.c" -o "$tmp/windows-memory"
+"$tmp/windows-memory"

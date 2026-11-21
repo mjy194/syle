@@ -1,5 +1,8 @@
 #include "pic_master_04.h"
-#ifdef SYLE_PIC_IRQ5
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_PIC_IRQ5)
+#define PM_BITS 57u
+#define PM_MASK 0xc2u
+#elif defined(SYLE_PIC_IRQ5)
 #define PM_BITS 49u
 #define PM_MASK 0xcau
 #else
@@ -8,9 +11,13 @@
 #endif
 static bool eq(const struct pm04_ticket*a,const struct pm04_ticket*b){return a&&b&&a->domain==b->domain&&a->serial==b->serial&&a->generation==b->generation&&a->source==b->source&&a->vector==b->vector;}
 static bool empty(const struct pm04_ticket*t){return !t->domain&&!t->serial&&!t->generation&&!t->source&&!t->vector;}
-static uint64_t seen(const struct pic_master_04*s,unsigned n){return n==5?s->seen5:n==4?s->seen4:s->seen0;}
+static uint64_t seen(const struct pic_master_04*s,unsigned n){
+#ifdef SYLE_M2_WINDOWS
+ if(n==3)return s->seen3;
+#endif
+ return n==5?s->seen5:n==4?s->seen4:s->seen0;}
 static bool ticket(const struct pic_master_04*s,const struct pm04_ticket*t){
- return t->serial&&t->serial<=s->serial&&t->domain==s->domain&&(t->source==0||t->source==4||(PM_BITS==49&&t->source==5))&&t->vector==s->vector+t->source&&t->generation<=seen(s,t->source);
+ return t->serial&&t->serial<=s->serial&&t->domain==s->domain&&(t->source<8&&(PM_BITS&(1u<<t->source)))&&t->vector==s->vector+t->source&&t->generation<=seen(s,t->source);
 }
 static bool mask(uint8_t m){return (m&PM_MASK)==PM_MASK;}
 static bool valid(const struct pic_master_04*s){
@@ -37,13 +44,21 @@ bool pm04_edges0(struct pic_master_04*s,uint64_t d,uint64_t n){
  if(n>s->seen0&&s->initialized)s->irr|=1;
  s->seen0=n;return true;
 }
+#ifdef SYLE_M2_WINDOWS
+bool pm04_pulse3(struct pic_master_04*s,uint64_t domain){
+ if(!(PM_BITS&8)||!valid(s)||s->quarantined||s->domain!=domain||s->seen3==UINT64_MAX)return false;
+ s->seen3++;
+ if(s->initialized)s->irr|=8;
+ return true;
+}
+#endif
 bool pm04_level4(struct pic_master_04*s,uint64_t d,bool level){
  if(!valid(s)||s->quarantined||s->domain!=d)return false;
  if(level&&!s->level4){if(s->seen4==UINT64_MAX)return false;s->seen4++;if(s->initialized)s->irr|=16;}
  s->level4=level;return true;
 }
 bool pm04_level5(struct pic_master_04*s,uint64_t d,bool level){
- if(PM_BITS!=49||!valid(s)||s->quarantined||s->domain!=d)return false;
+ if(!(PM_BITS&32)||!valid(s)||s->quarantined||s->domain!=d)return false;
  if(level&&!s->level5){if(s->seen5==UINT64_MAX)return false;s->seen5++;if(s->initialized)s->irr|=32;}
  s->level5=level;return true;
 }
@@ -55,7 +70,8 @@ bool pm04_access(struct pic_master_04*s,uint16_t port,bool write,uint8_t*v,bool 
   if(b==17){n.phase=1;n.initialized=n.aeoi=n.read_isr=false;n.irr=n.isr=n.vector=n.imr=0;n.mask_pending=true;n.completed=(struct pm04_ticket){0};}
   else if(n.phase)return false;
   else if(b==10||b==11)n.read_isr=b==11;
-  else if(n.initialized&&(b==32||b==96||b==100||(PM_BITS==49&&b==101))){uint8_t clear=b==96?1:b==100?16:b==101?32:(n.isr&1)?1:(n.isr&16)?16:32;n.isr&=~clear;}
+  else if(n.initialized&&b==32)n.isr&=(uint8_t)(n.isr-1);
+  else if(n.initialized&&(b&0xf8)==0x60&&(PM_BITS&(1u<<(b&7))))n.isr&=~(1u<<(b&7));
   else return false;
  }else{
   if(n.phase==1){if(b<32||(b&7))return false;n.vector=b;n.phase=2;}
@@ -70,8 +86,9 @@ bool pm04_peek(const struct pic_master_04*s,uint8_t*src,uint8_t*vec){
  if(!valid(s)||s->quarantined||!src||!vec||!s->initialized||s->phase||s->mask_pending||s->reserved.serial)return false;
  uint8_t pending=s->irr&~s->imr;unsigned n;
  if((pending&1)&&!(s->isr&1))n=0;
- else if((pending&16)&&!(s->isr&17))n=4;
- else if((pending&32)&&PM_BITS==49&&!s->isr)n=5;else return false;
+ else if((PM_BITS&8)&&(pending&8)&&!(s->isr&15))n=3;
+ else if((pending&16)&&!(s->isr&31))n=4;
+ else if((pending&32)&&(PM_BITS&32)&&!s->isr)n=5;else return false;
  *src=n;*vec=s->vector+n;return true;
 }
 bool pm04_reserve(struct pic_master_04*s,struct pm04_ticket*t){

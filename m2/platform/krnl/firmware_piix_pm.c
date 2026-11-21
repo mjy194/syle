@@ -10,13 +10,22 @@ static bool access(struct fpp_state*s,uint64_t q,uint64_t*rax,uint64_t epoch,uin
  unsigned size=q&7,w=size==0?1:size==1?2:size==3?4:0,port=(q>>16)&0xffff;
  bool input=!!(q&8);
  if(!w)return false;
+#ifdef SYLE_M2_WINDOWS
+ /* No device decodes the VMware identification port on this machine. */
+ if(port==0x5658&&input&&w==4){*rax=UINT32_MAX;return true;}
+#endif
  if(port==0x92)return fp92_io((uint16_t)port,w,input,rax);
  if(port==0xaf00||port==0xaf05)return fcha_io((uint16_t)port,w,input,rax);
 #ifdef SYLE_FPM_SCI_CONTROL
- if(port==0xb004){
+ if(port==0xb004
+#ifdef SYLE_M2_WINDOWS
+    ||(port>=0xb000&&port<0xb004)
+#endif
+ ){
+
   uint32_t value=(uint16_t)*rax;
   if(!fpm_io(&s->pm,epoch,ref,port,w,input,&value))return false;
-  if(input)*rax=(*rax&~UINT64_C(0xffff))|value;
+  if(input){uint64_t mask=w==1?0xff:0xffff;*rax=(*rax&~mask)|value;}
   return true;
  }
 #endif

@@ -13,7 +13,10 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('build',type=Path)
 p.add_argument('run_directory',type=Path,help='new private directory for this launch')
 p.add_argument('--seed',type=Path,required=True)
-p.add_argument('--disk',type=Path,required=True,help='persistent raw disk, created from seed on first use')
+p.add_argument('--disk',type=Path,required=True,help='persistent disk, raw images are created from seed on first use')
+p.add_argument('--disk-format', choices=('raw','qcow2'), default='raw',
+               help='qcow2 uses an existing standalone guest disk copy')
+p.add_argument('--disk-snapshot',action='store_true',help='discard guest disk writes at the end of this launch')
 p.add_argument('--vars',type=Path,required=True)
 p.add_argument('--socket',action='store_true',help='use serial.sock for an external terminal')
 p.add_argument('--check',action='store_true',help='run the serial acceptance check and shut down QEMU')
@@ -45,11 +48,19 @@ out.mkdir(exist_ok=False)
 disk=a.disk.absolute()
 if disk.is_symlink() or not a.seed.is_file() or a.seed.stat().st_size!=67108864:
     p.error('requires a regular 64 MiB seed and a non-symlink disk')
-if not disk.exists():
+if not disk.exists() and a.disk_format=='raw':
     with disk.open('xb') as target, a.seed.open('rb') as source:
         shutil.copyfileobj(source,target)
-if not disk.is_file() or disk.samefile(a.seed) or disk.stat().st_size!=67108864 or ',' in str(disk):
+if not disk.is_file() or disk.samefile(a.seed) or ',' in str(disk):
     p.error('invalid writable backing file')
+if a.disk_format=='qcow2':
+    info=json.loads(subprocess.check_output(['qemu-img','info','--output=json','-f','qcow2',str(disk)]))
+    size=info['virtual-size']
+    if (info.get('backing-filename') or info['format-specific']['data'].get('data-file')
+            or not 0<size<=0x0fffffff*512 or size%512):
+        p.error('requires a standalone qcow2 image with a sector-aligned LBA28 capacity')
+elif disk.stat().st_size!=67108864:
+    p.error('requires a 64 MiB raw disk')
 esp=out/'esp'
 (esp/'EFI/BOOT').mkdir(parents=True)
 (esp/'syle').mkdir()
@@ -61,14 +72,14 @@ shutil.copyfile(a.seed,esp/'syle/disk.img')
 (esp/'syle/boot.cfg').write_text('default=normal\ntimeout=0\ntitle=Syle\n')
 shutil.copyfile(a.vars,out/'vars.fd')
 cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host,hv-time=on',
-     '-smp',f'{host_cpus},sockets=1,cores={host_cpus},threads=1','-m','512M',
+     '-smp',f'{host_cpus},sockets=1,cores={host_cpus},threads=1','-m','2048M' if (a.build/'windows-profile').is_file() else '512M',
      '-drive','if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
      '-drive','if=pflash,format=raw,file=vars.fd','-drive','if=none,id=esp,format=raw,readonly=on,file=fat:esp',
      '-device','virtio-blk-pci,drive=esp,bootindex=1','-nic','none','-display',a.display,'-monitor','none',
      '-serial',('unix:serial.sock,server=on,wait=off' if a.host_parallel else
                 'unix:serial.sock,server=on,wait=on') if a.socket or a.check else 'stdio',
      '-device','isa-debug-exit,iobase=0xf4,iosize=0x04','-no-reboot',
-     '-drive','if=none,id=persist-backend,format=raw,cache=writeback,aio=threads,file='+str(disk),
+     '-drive','if=none,id=persist-backend,format='+a.disk_format+(',snapshot=on' if a.disk_snapshot else '')+',cache=writeback,aio=threads,file='+str(disk),
      '-device','piix3-ide,id=persist-ide,addr=05.0',
      '-device','ide-hd,id=persist-drive,bus=persist-ide.0,unit=0,drive=persist-backend,serial=SYLE-PERSIST-0001,bootindex=2']
 if a.host_parallel:

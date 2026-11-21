@@ -63,6 +63,8 @@ bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
   case 19:*v=s->backend.interrupt?1:0;s->backend.interrupt=false;break; /* read-to-clear legacy ISR */
   default:*v=(uint32_t)(((uint64_t)s->disk.sectors)>>(8*(o-20)));if(n<4)*v&=(1u<<(8*n))-1;break;
  }return true;}
+ /* Legacy BAR without MSI-X: bytes 20..27 report read-only disk capacity. */
+ if(o>=20)return true;
  if(o==18){
   uint8_t x=(uint8_t)*v;
   if(!x){reset(s);return true;}

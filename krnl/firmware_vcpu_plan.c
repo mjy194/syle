@@ -31,7 +31,15 @@ bool fvp_reset_plan(const struct fwl_request*r,uint64_t eptp,const struct lvp_ca
  struct lvp_plan p={0};
 #define W(k,v) do{if(!add(&p,(k),(v)))return false;}while(0)
  W(0x4000,pin);W(0x4002,pri);W(0x401e,sec);W(0x4012,en);W(0x400c,ex);
- W(0x201a,eptp);W(0x4004,UINT32_MAX&~B(14));W(0x4006,0);W(0x4008,0);
+ W(0x201a,eptp);
+#ifdef SYLE_M2_WINDOWS
+ /* Let the guest IDT handle software breakpoints and normal faults from
+  * reset. Debug-register and undefined-instruction exits remain observable. */
+ W(0x4004,B(1)|B(6));
+#else
+ W(0x4004,UINT32_MAX&~B(14));
+#endif
+ W(0x4006,0);W(0x4008,0);
  W(0x400a,0);W(0x400e,0);W(0x4010,0);W(0x4014,0);W(0x4016,0);
  W(0x4018,0);W(0x401a,0);W(0x2010,0);
  W(0x6000,UINT64_MAX);W(0x6002,UINT64_MAX);W(0x6004,0x60000010);W(0x6006,0);

@@ -104,9 +104,13 @@ static bool write_inner(struct guest_apic *a,uint32_t msr,uint64_t value,
          * or all-including-self with only BSP present. No lowest/NMI/INIT/SIPI. */
         uint32_t lo=(uint32_t)value;
         unsigned shorthand=(lo>>18)&3;
-        if((value>>32)!=0 || (lo&~0xc40ffu) || (lo&0xff)<32 || shorthand==3)
+        if((value>>32)!=0 || (lo&~0xc40ffu) || shorthand==3)
             return false;
-        if(!guest_apic_enqueue(a,lo&0xff,false)) return false;
+        /* Priority class one is available for local software interrupts.
+         * External pins and timers in this model start at vector 32. */
+        if((lo&255)<32){
+            if(!lapic_enqueue_fixed(&a->irq,lo&255))return false;
+        }else if(!guest_apic_enqueue(a,lo&255,false))return false;
         a->icr=value;return true;
     }
     case 0x83f:
@@ -150,8 +154,20 @@ bool guest_apic_mmio(struct guest_apic *a,uint64_t offset,unsigned width,
             } else {if(*value!=UINT32_MAX) return false;n.dfr=*value;}
         } else out=offset==0xd0?n.ldr:n.dfr;
     } else if(offset==0x310) {
-        if(write && *value!=0) return false; /* physical destination ID0 only */
-        out=0;
+        if(write) n.icr=((uint64_t)(*value>>24)<<32)|(uint32_t)n.icr;
+        else out=(n.icr>>32)<<24;
+    } else if(offset==0x300 && write) {
+        uint32_t command=*value;
+        unsigned shorthand=(command>>18)&3;
+        unsigned dest=(unsigned)(n.icr>>32);
+        bool local=shorthand==1 || shorthand==2 ||
+            (!shorthand && (dest==255 || ((command&0x800)?
+                         (dest&(n.ldr>>24))!=0:dest==0)));
+        /* Flat logical and physical fixed IPIs share the single receiver.
+         * Writing ICR-high alone never sends an interrupt. */
+        if((command&~0xc48ffu) || (command&255)<16) return false;
+        if(local && !write_inner(&n,0x830,0x40000|(command&255),now,&e)) return false;
+        n.icr=((uint64_t)dest<<32)|command;
     } else if(write) {
         if(!write_register(&n,0x800+(uint32_t)(offset/16),*value,now,&e)) return false;
     } else {

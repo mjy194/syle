@@ -31,13 +31,13 @@ static void verify(struct firmware_memory*m,struct heap*h,const unsigned char*co
  assert(m->prepared&&!m->quarantined&&m->eptp==(m->tables[0]|0x1e));
  assert(m->flash_pages==(cn+vn)/4096&&h->live==FWM_RAM_PAGES+m->flash_pages+FWM_TABLE_PAGES);
  for(unsigned i=0;i<FWM_RAM_PAGES;i++){
-  assert(leaf(m,h,(uint64_t)i*4096)==(m->ram[i]|0x37));assert(fwm_owned_page(m,m->ram[i]));
+  assert(leaf(m,h,(uint64_t)i*4096)==(m->ram[i]|7|fwm_leaf_type(m,(uint64_t)i*4096)));assert(fwm_owned_page(m,m->ram[i]));
   unsigned char*p=h->bytes+(m->ram[i]-BASE);for(unsigned j=0;j<4096;j++)assert(!p[j]);
  }
  for(uint64_t a=FWM_RAM_SIZE;a<m->layout.vars.base;a+=4096)assert(!leaf(m,h,a));
  for(unsigned i=0;i<m->flash_pages;i++){
   uint64_t a=m->layout.vars.base+(uint64_t)i*4096;bool v=a<m->layout.code.base;
-  assert(leaf(m,h,a)==(m->flash[i]|(v?0x31:0x35)));
+  assert(leaf(m,h,a)==(m->flash[i]|(v?1:5)|fwm_leaf_type(m,a)));
   const unsigned char*src=v?vars+(uint64_t)i*4096:code+(uint64_t)i*4096-vn;
   assert(!memcmp(h->bytes+(m->flash[i]-BASE),src,4096));assert(fwm_owned_page(m,m->flash[i]));
  }
@@ -52,6 +52,20 @@ int main(void){
  for(unsigned i=0;i<FWM_FLASH_MAX;i++){code[i]=(unsigned char)(i*3+17);vars[i]=(unsigned char)(i*7+9);}
  struct sg_memory_ops o={h,alloc,release,map,wb};
  size_t cn=65536,vn=4096;assert(fwm_prepare(m,&o,code,cn,vars,vn,36));verify(m,h,code,cn,vars,vn);
+#ifdef SYLE_M2_WINDOWS
+ assert((leaf(m,h,0)&0x38)==0);
+ m->win_msrs.default_type=0x806;
+ m->win_msrs.ranges[0]=0x200000;
+ m->win_msrs.ranges[1]=0xffe00800;
+ assert(fwm_update_types(m));
+ assert(leaf(m,h,0)==(m->ram[0]|0x37));
+ assert(leaf(m,h,0x200000)==(m->ram[512]|7));
+ assert(leaf(m,h,m->layout.vars.base)==(m->flash[0]|0x31));
+ assert(leaf(m,h,m->layout.code.base)==(m->flash[vn/4096]|0x35));
+ assert(fwm_release(m)&&!h->live&&!m->win_msrs.default_type&&!m->win_msrs.ranges[1]);
+ free(h->bytes);free(h);free(m);free(code);free(vars);
+ puts("Windows RAM and flash EPT types, permissions and guest teardown PASS");return 0;
+#endif
  unsigned char in[32],out[32];memset(in,0x72,sizeof in);assert(fwm_write_ram(m,4090,in,sizeof in));assert(fwm_read_ram(m,4090,out,sizeof out));assert(!memcmp(in,out,sizeof in));
  assert(!fwm_write_ram(m,FWM_RAM_SIZE-1,in,2));assert(!fwm_read_ram(m,UINT64_MAX,out,1));assert(!fwm_write_ram(m,m->layout.vars.base,in,1));
  assert(!fwm_read_ram(m,0,out,0));assert(!fwm_write_ram(m,0,0,1));

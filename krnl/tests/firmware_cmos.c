@@ -52,6 +52,22 @@ int main(void){
  g[0]=7;assert(io(&date,g,0x70,false,10000500));assert(io(&date,g,0x71,true,10000500)&&(g[0]&255)==1);
  g[0]=8;assert(io(&date,g,0x70,false,10000500));assert(io(&date,g,0x71,true,10000500)&&(g[0]&255)==1);
  g[0]=9;assert(io(&date,g,0x70,false,10000500));assert(io(&date,g,0x71,true,10000500)&&(g[0]&255)==0);
+ /* A guest calendar write must survive later oscillator ticks and roll over. */
+ struct fcr_state guest={0};assert(fcr_init(&guest,&layout,1,0));guest.rtc.calendar_writable=true;
+ unsigned fields[]={9,8,7,4,2,0}, values[]={0x24,2,0x28,0x23,0x59,0x59};
+ for(unsigned i=0;i<6;i++){
+  g[0]=fields[i];assert(io(&guest,g,0x70,false,0));
+  g[0]=values[i];assert(io(&guest,g,0x71,false,0));
+ }
+ assert(io(&guest,g,0x71,true,10000000)&&(g[0]&255)==0);
+ g[0]=7;assert(io(&guest,g,0x70,false,10000000));
+ assert(io(&guest,g,0x71,true,10000000)&&(g[0]&255)==0x29);
+ struct fcr_state invalid_day=guest;g[0]=0x30;calls=0;
+ assert(!io(&invalid_day,g,0x71,false,10000000)&&!calls);
+ assert(invalid_day.rtc.calendar_offset==guest.rtc.calendar_offset);
+ g[0]=0x32;assert(io(&guest,g,0x70,false,10000000));
+ g[0]=0x20;assert(io(&guest,g,0x71,false,10000000));
+ assert(io(&guest,g,0x71,true,10000000)&&(g[0]&255)==0x20);
  struct fcr_state fractional={0};assert(fcr_init(&fractional,&layout,1,0));g[0]=15;
  assert(io(&fractional,g,0x70,false,9999999)&&fractional.rtc.tick==1193181);
  calls=0;assert(!io(&fractional,g,0x71,true,9999998)&&fractional.failed&&!calls);

@@ -22,6 +22,9 @@ struct ffc_state {
 /* Pass prepared memory.layout.ram.size and actual vCPU count, not unchecked
  * CPUID/firmware guesses. The ACPI file profile admits up to FFC_MAX_CPUS
  * vCPUs, and the legacy probe up to two. RAM must match the built profile. */
+#ifdef SYLE_M2_WINDOWS
+unsigned ffc_windows_table_limit(const struct ffc_state*);
+#endif
 bool ffc_init(struct ffc_state*,uint64_t ram_size,unsigned cpu_count);
 /* Selector OUT16 0x510 uses AX (little-endian IO operand); resets cursor.
  * Data IN8 0x511 preserves upper RAX and advances even for zero-filled tail.

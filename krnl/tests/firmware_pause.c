@@ -44,11 +44,38 @@ static void rejected(struct firmware_memory*m,struct vm*v){
  assert(fpa_handle(&s,m,true,v,rd,wr,NULL)==FAT_REJECTED&&!v->writes);
  assert(!memcmp(&s,&old,sizeof s)&&!memcmp(before,v->fields,sizeof before));
 }
+#ifdef SYLE_M2_WINDOWS
+static void windows_user_pause(struct firmware_memory *m){
+ const uint64_t rip=UINT64_C(0x00007ff8a28c7bc1);
+ uint64_t pml4=0x1000+8*((rip>>39)&511),pdpt=0x2000+8*((rip>>30)&511);
+ uint64_t pd=0x3000+8*((rip>>21)&511),pt=0x4000+8*((rip>>12)&511);
+ put(m,pml4,0x2027);put(m,pdpt,0x3027);put(m,pd,0x4027);put(m,pt,0x7067);
+ const uint8_t bytes[]={0xf3,0x90};
+ assert(fwm_write_ram(m,0x7000+(rip&4095),bytes,sizeof bytes));
+ struct vm v=initial();struct fpa_state state={0};
+ *value(&v,0x681e)=rip;*value(&v,0x0802)=0x33;*value(&v,0x4816)=0x20fb;
+ *value(&v,0x6800)=0x80050033;*value(&v,0x6804)=0x26f8;*value(&v,0x2806)=0xd01;
+ for(unsigned flags=0x202;flags<=0x206;flags+=4){
+  *value(&v,0x6820)=flags;
+  assert(fpa_handle(&state,m,true,&v,rd,wr,NULL)==FAT_COMMITTED);
+  assert(v.writes==1&&v.written[0]==0x681e&&v.values[0]==rip+2);
+  v.writes=0;*value(&v,0x681e)=rip;
+ }
+ put(m,pdpt,0x3023);rejected(m,&v);
+}
+#endif
 int main(void){
  struct heap h={0};struct firmware_memory*m=calloc(1,sizeof*m);assert(m);
  size_t total=(size_t)COUNT*4096;assert(!posix_memalign((void**)&h.bytes,4096,total));
- uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672),*before=malloc(total);assert(code&&vars&&before);
+ uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672);assert(code&&vars);
  struct sg_memory_ops ops={&h,alloc,release,map,wb};assert(fwm_prepare(m,&ops,code,3653632,vars,540672,36));
+#ifdef SYLE_M2_WINDOWS
+ windows_user_pause(m);
+ assert(fwm_release(m)&&!h.live);free(code);free(vars);free(h.bytes);free(m);
+ puts("Windows CPL3 PAUSE: two-byte retirement and supervisor-page rejection PASS");
+ return 0;
+#endif
+ uint8_t *before=malloc(total);assert(before);
  put(m,0x1000,0x2023);put(m,0x2000,0x3023);put(m,0x3000,0xe3);
  const uint8_t pause[]={0xf3,0x90};assert(fwm_write_ram(m,0x7000,pause,2));
  memcpy(before,h.bytes,total);

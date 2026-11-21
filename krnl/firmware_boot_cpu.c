@@ -6,11 +6,31 @@ bool fboot_query(const struct fcp_host*h,bool source,uint32_t leaf,uint32_t sub,
  if(leaf==0x15||(leaf>0x15&&leaf<0x80000000u)||leaf>0x80000008u){
   *out=(struct fcp_result){1,1,10000000,0};return true;
  }
- if(leaf>1&&leaf<0x80000000u){*out=r;return true;}
+ if(leaf>1&&leaf<0x80000000u){
+#ifdef SYLE_M2_WINDOWS
+  if(leaf==7&&sub==0)r.b=1u<<1; /* IA32_TSC_ADJUST */
+#endif
+  *out=r;return true;
+ }
  if(!fcats_query(h,source,leaf,sub,&r))return false;
  if(leaf==0)r.a=0x15;
  if(leaf==1||(leaf>1&&leaf<0x80000000u)||leaf>0x80000008u)r.d|=0x2008;
  if(leaf==0x80000001)r.d|=0x800;
+#ifdef SYLE_M2_WINDOWS
+ /* This single-vCPU profile derives the TSC from the verified
+  * invariant 10 MHz reference, including while the guest is halted. */
+ if(leaf==0x80000007)r.d|=1u<<8;
+ if(leaf==1)r.d|=h->basic_edx&((1u<<12)|(1u<<14)|(1u<<16));
+ /* These instructions use the existing GPR/XMM state. */
+ if(leaf==1)r.c|=h->basic_ecx&((1u<<0)|(1u<<9)|(1u<<13)|(1u<<19)|(1u<<20)|(1u<<23));
+ if(leaf==1&&(h->basic_edx&(1u<<19))&&h->clflush_units){
+  r.d|=1u<<19; r.b|=(h->clflush_units&255)<<8;
+ }
+ if(leaf==0x80000001){
+  r.c|=h->extended_ecx&((1u<<0)|(1u<<8)); /* LAHF/SAHF and PREFETCHW */
+  r.d|=h->extended_edx&(1u<<20);
+ }
+#endif
  *out=r;return true;
 }
 bool fboot_efer_allowed(uint64_t value){return !(value&~UINT64_C(0x501));}

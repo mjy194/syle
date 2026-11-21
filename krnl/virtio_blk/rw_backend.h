@@ -14,6 +14,7 @@ struct vrw {
  struct vro_io io;struct vrw_store store;uint64_t base;
  uint64_t reads,writes,flushes,completions;uint16_t index;
  bool failed,busy,interrupt;
+ unsigned failure_line;
 };
 bool vrw_init(struct vrw*,struct vro_io,struct vrw_store,uint32_t);
 /* One completion per call; transport drains at most128 heads per notify.

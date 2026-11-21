@@ -1,4 +1,4 @@
-#include "../firmware_pmtimer.h"
+#include "firmware_pmtimer.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +9,15 @@ int main(void){
  assert(fpm_io(&s,1,10000100,0xb008,4,true,&v)&&v==3579545&&!s.timer_status);
  uint64_t wrap=(UINT64_C(1)<<24)*10000000/3579545+1;
  assert(fpm_io(&s,1,100+wrap,0xb008,4,true,&v)&&v<2&&s.timer_status);
+#ifdef SYLE_M2_WINDOWS
+ assert(fpm_io(&s,1,s.last,0xb000,2,true,&v)&&v==1);
+ v=0x0100;assert(fpm_io(&s,1,s.last,0xb000,2,false,&v)&&s.timer_status);
+ v=1;assert(fpm_io(&s,1,s.last,0xb000,2,false,&v)&&!s.timer_status);
+ assert(fpm_io(&s,1,s.last,0xb002,2,false,&v)&&s.timer_irq_enabled);
+ assert(fpm_io(&s,1,s.last,0xb003,1,true,&v)&&v==0);
+ assert(fpm_io(&s,1,s.last,0xb002,2,true,&v)&&v==1);
+ assert(!fpm_io(&s,1,s.last,0xb001,2,true,&v));
+#endif
  struct fpm_state old=s;v=0xabcdef;
  assert(!fpm_io(&s,1,100+wrap,6,4,true,&v)&&v==0xabcdef&&!memcmp(&s,&old,sizeof s));
  assert(!fpm_io(&s,1,100+wrap,0xb008,2,true,&v));assert(!fpm_io(&s,1,100+wrap,0xb008,4,false,&v));

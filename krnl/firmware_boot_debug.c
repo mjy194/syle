@@ -9,11 +9,22 @@ bool fbd_apply_qualified(struct fbd_bank*d,uint64_t r[16],uint64_t rip,uint64_t 
  unsigned dr=q&7,reg=(q>>8)&15;bool input=(q&16)!=0;
  if((len!=3&&len!=4)||dr==4||dr==5)return false;
  for(unsigned j=0;j<4;j++)if(!canonical(d->address[j]))return false;
- uint64_t v=input?(dr<4?d->address[dr]:dr==6?UINT64_C(0xffff0ff0):0x400):r[reg];
- if(!input&&((dr<4&&!canonical(v))||(dr==6&&v!=0&&v!=0xffff0ff0)||(dr==7&&v!=0&&v!=0x400)))return false;
+ uint64_t dr6=UINT64_C(0xffff0ff0);
+#ifdef SYLE_M2_WINDOWS
+ if(d->single_step)dr6|=UINT64_C(1)<<14;
+#endif
+ uint64_t v=input?(dr<4?d->address[dr]:dr==6?dr6:0x400):r[reg];
+ uint64_t dr6_fixed=v;
+#ifdef SYLE_M2_WINDOWS
+ dr6_fixed&=~(UINT64_C(1)<<14);
+#endif
+ if(!input&&((dr<4&&!canonical(v))||(dr==6&&dr6_fixed!=0&&dr6_fixed!=0xffff0ff0)||(dr==7&&v!=0&&v!=0x400)))return false;
  d->busy=true;
  if(((flags&0x10000)&&(!w(c,0x6820,flags&~UINT64_C(0x10000))||d->failed))||
  (input&&reg==4&&(!w(c,0x681c,v)||d->failed))||!w(c,0x681e,rip+len)||d->failed){d->failed=true;d->busy=false;return false;}
+#ifdef SYLE_M2_WINDOWS
+ if(dr==6&&!input)d->single_step=(v&(UINT64_C(1)<<14))!=0;
+#endif
  if(input)r[reg]=v;else if(dr<4)d->address[dr]=v;
  d->busy=false;return true;
 }

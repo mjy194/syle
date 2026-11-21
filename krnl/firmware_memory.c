@@ -64,6 +64,9 @@ bool fwm_release(struct firmware_memory*m){
  for(unsigned i=0;i<FWM_RAM_PAGES;i++)if(m->ram[i])(void)record(m,m->ram[i]);
  for(unsigned i=0;i<FWM_FLASH_PAGES;i++)if(m->flash[i])(void)record(m,m->flash[i]);
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(m->tables[i])(void)record(m,m->tables[i]);
+#ifdef SYLE_M2_WINDOWS
+ if(ok)wipe(&m->win_msrs,sizeof m->win_msrs);
+#endif
  if(ok){wipe(&m->owner,sizeof m->owner);wipe(&m->layout,sizeof m->layout);m->flash_pages=0;m->physical_bits=0;}
  return ok;
 }
@@ -101,7 +104,7 @@ bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
  root[0]=m->tables[1]|7;pdpt[0]=m->tables[2]|7;pdpt[3]=m->tables[3]|7;
  for(unsigned i=0;i<FWM_RAM_TABLES;i++){
   uint64_t*pt=map(m,m->tables[4+i]);if(!pt)goto fail;lo[i]=m->tables[4+i]|7;
-  for(unsigned j=0;j<512;j++)pt[j]=m->ram[i*512+j]|0x37;
+  for(unsigned j=0;j<512;j++)pt[j]=m->ram[i*512+j]|7|fwm_leaf_type(m,(uint64_t)(i*512+j)*PAGE);
  }
  /* Flash occupies a suffix of the final 4MiB. Only populated PT parents are
   * installed; the rest of high GPA and every intermediate hole stays absent. */
@@ -111,9 +114,36 @@ bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
   if(di<510)goto fail;
   unsigned table=FWM_FLASH_TABLE_START+(di-510);uint64_t*pt=map(m,m->tables[table]);if(!pt)goto fail;
   hi[di]=m->tables[table]|7;
-  pt[ti]=m->flash[i]|(gpa<p.code.base?0x31:0x35);
+  pt[ti]=m->flash[i]|(gpa<p.code.base?1:5)|fwm_leaf_type(m,gpa);
  }
  m->eptp=m->tables[0]|0x1e;m->prepared=true;return true;
 fail:
  (void)fwm_release(m);return false;
 }
+
+#ifdef SYLE_M2_WINDOWS
+/* The sole guest vCPU is stopped. Keep identity and permissions exact and
+ * require single-context INVEPT before the next entry. */
+bool fwm_update_types(struct firmware_memory*m){
+ if(!m->prepared||m->quarantined)return false;
+ for(unsigned i=0;i<FWM_RAM_TABLES;i++){
+  if(!fwm_owned_page(m,m->tables[4+i]))return false;
+  uint64_t*pt=map(m,m->tables[4+i]);if(!pt)return false;
+  for(unsigned j=0;j<512;j++){
+   unsigned page=i*512+j;uint64_t expected=m->ram[page]|7;
+   if((pt[j]&~UINT64_C(0x38))!=expected)return false;
+   pt[j]=expected|fwm_leaf_type(m,(uint64_t)page*PAGE);
+  }
+ }
+ for(unsigned i=0;i<m->flash_pages;i++){
+  uint64_t gpa=m->layout.vars.base+(uint64_t)i*PAGE;
+  unsigned slot=FWM_FLASH_TABLE_START+((gpa-0xffc00000u)>>21);
+  if(slot>=FWM_TABLE_PAGES||!fwm_owned_page(m,m->tables[slot]))return false;
+  uint64_t*pt=map(m,m->tables[slot]);if(!pt)return false;
+  unsigned j=(gpa>>12)&511;uint64_t expected=m->flash[i]|(gpa<m->layout.code.base?1:5);
+  if((pt[j]&~UINT64_C(0x38))!=expected)return false;
+  pt[j]=expected|fwm_leaf_type(m,gpa);
+ }
+ return true;
+}
+#endif

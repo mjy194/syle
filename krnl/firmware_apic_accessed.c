@@ -34,7 +34,7 @@ static bool ram_pointer(struct firmware_memory*f,uint64_t gpa,uint64_t**pointer,
   for(unsigned i=0;i<level;i++)if(pa==f->tables[slots[i]])return false;
   const uint8_t*p=f->owner.map(f->owner.context,pa);if(!p||((uintptr_t)p&4095))return false;
   uint64_t value=little(p+((gpa>>shift[level])&511)*8);
-  if(value!=(level==3?(t|0x37):(f->tables[slots[level+1]]|7)))return false;
+  if(value!=(level==3?(t|7|fwm_leaf_type(f,gpa)):(f->tables[slots[level+1]]|7)))return false;
  }
  uint8_t*p=f->owner.map(f->owner.context,t);if(!p||((uintptr_t)p&4095))return false;
  *pointer=(uint64_t*)(void*)(p+(gpa&4095));*token=t;return true;

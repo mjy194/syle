@@ -71,14 +71,34 @@ int main(void) {
     mm=0x01000000;assert(guest_apic_mmio(&a,0xd0,4,true,&mm,0,&e));
     mm=0;assert(guest_apic_mmio(&a,0xd0,4,false,&mm,0,&e) && mm==0x01000000);
     assert(guest_apic_mmio(&a,0xe0,4,false,&mm,0,&e) && mm==UINT32_MAX);
+    mm=0x4001f;assert(guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
+    assert(guest_apic_accept(&a,31));
+    mm=0;assert(guest_apic_mmio(&a,0xb0,4,true,&mm,0,&e)&&e.eoi&&e.vector==31&&!e.level);
+    mm=0x4000f;assert(!guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
     mm=0x40040;assert(guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
     assert(guest_apic_accept(&a,64));
     mm=0;assert(guest_apic_mmio(&a,0xb0,4,true,&mm,0,&e) && e.eoi && e.vector==64);
+    mm=0x01000055;assert(guest_apic_mmio(&a,0x310,4,true,&mm,0,&e));
+    assert(guest_apic_mmio(&a,0x310,4,false,&mm,0,&e) && mm==0x01000000);
+    uint8_t selected;
+    assert(!guest_apic_select(&a,&selected));
+    mm=0xd2;assert(guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
+    assert(!guest_apic_select(&a,&selected)); /* physical ID 1 absent */
+    mm=0x8d2;assert(guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
+    assert(guest_apic_accept(&a,0xd2)); /* logical bit 0 */
+    mm=0;assert(guest_apic_mmio(&a,0xb0,4,true,&mm,0,&e)&&e.vector==0xd2);
+    mm=0xc00d2;assert(guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
+    assert(!guest_apic_select(&a,&selected)); /* all excluding self */
+    mm=0xff000000;assert(guest_apic_mmio(&a,0x310,4,true,&mm,0,&e));
+    assert(guest_apic_mmio(&a,0x300,4,false,&mm,0,&e) && mm==0xc00d2);
+    mm=0x40d2;assert(guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
+    assert(guest_apic_accept(&a,0xd2)); /* physical broadcast */
+    mm=0;assert(guest_apic_mmio(&a,0xb0,4,true,&mm,0,&e)&&e.vector==0xd2);
     struct guest_apic before;memcpy(&before,&a,sizeof a);
     mm=0xdeadbeef;e=(struct guest_apic_effect){.eoi=true,.level=true,.vector=123};
     assert(!guest_apic_mmio(&a,0x31,4,false,&mm,0,&e));
     assert(!guest_apic_mmio(&a,0x30,8,false,&mm,0,&e));
-    assert(!guest_apic_mmio(&a,0x310,4,true,&mm,0,&e));
+    assert(!guest_apic_mmio(&a,0x300,4,true,&mm,0,&e));
     assert(!guest_apic_mmio(&a,0x3f0,4,true,&mm,0,&e));
     assert(memcmp(&a,&before,sizeof a)==0 && mm==0xdeadbeef && e.vector==123 && e.eoi);
     wr(&a,0x1b,0xfee00d00,0);

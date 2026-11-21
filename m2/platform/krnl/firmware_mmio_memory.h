@@ -13,11 +13,15 @@ struct fmm_memory {
  bool advanced_ept_info; /* IA32_VMX_EPT_VPID_CAP bit22, captured by host opener. */
  bool ap_startup_cache_state; /* Permit reset CD/NW while walking the AP startup mappings. */
 };
+#ifdef SYLE_M2_WINDOWS
+bool fmm_device_access(const struct fmm_memory*,uint64_t,unsigned,bool,
+ uint32_t,uint64_t,uint64_t,uint64_t,uint32_t,uint64_t);
+#endif
 enum fmm_access { FMM_READ,FMM_WRITE,FMM_EXEC };
-/* Physical32, CPL0, flat 64-bit CS, four-level paging only. 4K/2M pages;
- * no 1GiB/NX/PCID/LA57/SMEP/SMAP/PKU/CET. Requires hardware-set A throughout
- * and D on a write leaf; EFER exactly LME|LMA, CR4 allows PAE/MCE/
- * OSFXSR/OSXMMEXCPT/VMXE only. CR0.WP=0 supervisor writes are honored; never writes guest page tables. Output on success. */
+/* Four-level physical32 guest paging with 4 KiB and 2 MiB pages. The pure
+ * translator requires A throughout and D on writes. With guest EFER.NXE,
+ * an NX bit at any level rejects instruction fetch. Windows device access
+ * can complete a missing 4 KiB leaf A/D update after validating the exit. */
 bool fmm_translate(const struct fmm_memory*,uint64_t linear,enum fmm_access,uint64_t *gpa);
 /* Read executable owned RAM or CODE RX (never VARS/MMIO), up to 15 bytes, without fetching beyond either
  * the 15-byte maximum or a permission/mapping boundary. Returns available prefix.

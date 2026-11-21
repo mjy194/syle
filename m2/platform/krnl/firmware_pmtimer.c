@@ -28,6 +28,19 @@ bool fpm_config(struct fpm_state*s,unsigned off,unsigned width,bool write,uint32
 }
 bool fpm_io(struct fpm_state*s,uint64_t e,uint64_t r,unsigned port,unsigned width,bool input,uint32_t*v){
 #ifdef SYLE_FPM_SCI_CONTROL
+#ifdef SYLE_M2_WINDOWS
+ if(port>=0xb000&&port<0xb004){
+  if(!s||!v||!s->enable||s->pmba!=0xb001||
+     (width!=1&&width!=2)||(width==2&&(port&1))||!fpm_sample(s,e,r))return false;
+  bool status=port<0xb002;
+  if(input)*v=(port&1)?0:(status?s->timer_status:s->timer_irq_enabled);
+  else if(!(port&1)){
+   if(status){if(*v&1)s->timer_status=false;} /* TMR_STS is write-one-to-clear. */
+   else s->timer_irq_enabled=(*v&1)!=0;
+  }
+  return true;
+ }
+#endif
  if(port==0xb004){
   if(!s||!s->ready||s->failed||!v||!s->enable||s->pmba!=0xb001||width!=2)return false;
   if(!input&&*v>1)return false; /* Sleep, SMI and all unimplemented bits reject. */

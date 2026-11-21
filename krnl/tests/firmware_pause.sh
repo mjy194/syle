@@ -9,3 +9,12 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DS
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
  -c "$here/../firmware_pause.c" -o "$tmp/pause.o"
+
+platform="$here/../../m2/platform/krnl"
+# Use the Windows platform overlay's page walker and memory descriptor.
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -O2 -D_POSIX_C_SOURCE=200112L -DSYLE_M2_WINDOWS \
+ -DSYLE_FIRMWARE_BOOT_LINUX -DSYLE_FMM_DE_CONFIG -I"$here/.." \
+ -include "$platform/firmware_mmio_memory.h" "$here/../firmware_layout.c" \
+ "$here/../firmware_memory.c" "$platform/firmware_mmio_memory.c" \
+ "$here/../firmware_pause.c" "$here/firmware_pause.c" -o "$tmp/windows"
+"$tmp/windows"

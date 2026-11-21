@@ -1,4 +1,7 @@
 #include "firmware_pause.h"
+#ifdef SYLE_M2_WINDOWS
+#include "firmware_windows_cs.h"
+#endif
 
 static bool canonical(uint64_t a){return (a>>47)==0||(a>>47)==0x1ffff;}
 static enum fat_result fatal(struct fpa_state*s){s->failed=true;s->busy=false;return FAT_FATAL;}
@@ -36,9 +39,13 @@ enum fat_result fpa_handle(struct fpa_state*s,struct firmware_memory*memory,bool
  for(unsigned i=0;i<2&&i<t.available;i++)t.bytes[i]=bytes[i];
  if(trace)*trace=t;
  if(t.available<2||bytes[0]!=0xf3||bytes[1]!=0x90)return FAT_REJECTED;
+ uint64_t next=t.rip+2;
+#ifdef SYLE_M2_WINDOWS
+ next=win_next_ip(m.cs_selector,m.cs_ar,next);
+#endif
  s->busy=true;
  if(((t.flags&0x10000)&&(!write(ctx,0x6820,t.flags&~UINT64_C(0x10000))||s->failed||!s->busy))||
  (v[4]&&(!write(ctx,0x4824,0)||s->failed||!s->busy))||
- !write(ctx,0x681e,t.rip+2)||s->failed||!s->busy)return fatal(s);
+ !write(ctx,0x681e,next)||s->failed||!s->busy)return fatal(s);
  s->busy=false;s->completed++;return FAT_COMMITTED;
 }

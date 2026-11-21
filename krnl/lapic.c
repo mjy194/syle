@@ -15,10 +15,13 @@ static bool enabled(const struct lapic *a) {
 void lapic_init(struct lapic *a) {
     *a = (struct lapic){.base = APIC_BASE_XAPIC, .svr = 0xff};
 }
-bool lapic_enqueue_external(struct lapic *a, unsigned vector) {
-    if(!a || !enabled(a) || vector<32 || vector>255) return false;
+bool lapic_enqueue_fixed(struct lapic *a, unsigned vector) {
+    if(!a || !enabled(a) || vector<16 || vector>255) return false;
     a->irr[vector/32] |= UINT32_C(1) << (vector%32);
     return true;
+}
+bool lapic_enqueue_external(struct lapic *a, unsigned vector) {
+    return vector>=32 && lapic_enqueue_fixed(a,vector);
 }
 bool lapic_eoi_vector(struct lapic *a, uint8_t *vector) {
     if(!a || !vector || a->base!=APIC_BASE_X2APIC) return false;

@@ -5,6 +5,10 @@
 #include "virtio_blk/firmware_ram_adapter.h"
 #include "virtio_blk/ata_pio.h"
 static struct vrw_store persistent_store;
+#ifdef SYLE_M2_WINDOWS
+static bool win_irq_line(unsigned,bool);
+static bool win_irq_active(void);
+#endif
 static bool persistent_irq(bool);
 static bool persistent_init(struct vrwt*s,struct vro_io io,const uint8_t*seed,size_t n){
  if(!seed||n!=64u*1024u*1024u||!syle_ata_bind(&persistent_store))return false;
@@ -16,6 +20,9 @@ static bool persistent_init(struct vrwt*s,struct vro_io io,const uint8_t*seed,si
 #define vrt_io vrwt_io
 #include "firmware_disk_observe.inc"
 static bool persistent_irq(bool level){
+#ifdef SYLE_M2_WINDOWS
+ if(!win_irq_line(5,level))return false;
+#endif
  return disk_legacy_ready&&pm04_level5(&disk_legacy.master,disk_legacy.master.domain,level);
 }
 static bool persistent_reboot;

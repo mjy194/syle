@@ -61,8 +61,18 @@ static const uint8_t directory[]={0,0,0,0};
 /* No externally supplied setup/kernel/initrd/cmdline payload in this profile. */
 static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 #endif
+#if defined(FFC_RAMFB) && defined(SYLE_M2_WINDOWS)
+#include "firmware_windows_acpi.inc"
+#endif
 static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
+#ifdef SYLE_M2_WINDOWS
+ if(s->cpu_count_le[0]==1){
+  if(selector==0x19){*n=sizeof win_directory;return win_directory;}
+  if(selector==0x21){*n=sizeof win_tables;return win_tables;}
+  if(selector==0x22){*n=sizeof win_loader;return win_loader;}
+ }
+#endif
  if(s->cpu_count_le[0]>1){
   if(selector==0x19){*n=sizeof s->smp_directory;return s->smp_directory;}
   if(selector==0x21){*n=FFC_ACPI_BYTES(s->cpu_count_le[0]);return s->smp_tables;}
@@ -87,6 +97,13 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  default:return 0;
  }
 }
+#ifdef SYLE_M2_WINDOWS
+unsigned ffc_windows_table_limit(const struct ffc_state*s){
+ size_t n=0;
+ if(s->selector==0x19||s->selector==0x21||s->selector==0x22)(void)item(s,s->selector,&n);
+ return (unsigned)n;
+}
+#endif
 bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
  if(!s||s->ready||s->cursor||s->selector||ram_size!=FWM_RAM_SIZE||
     !cpu_count||cpu_count>FFC_MAX_CPUS)return false;

@@ -15,6 +15,8 @@ void lapic_init(struct lapic *a);
 /* Unsupported/invalid accesses return false without changing state/output. */
 bool lapic_read(const struct lapic *a, uint32_t msr, uint64_t *value);
 bool lapic_write(struct lapic *a, uint32_t msr, uint64_t value);
+/* Local fixed IPIs can also use priority class one (vectors 16..31). */
+bool lapic_enqueue_fixed(struct lapic *a, unsigned vector);
 /* Fixed external delivery into the existing x2APIC-only model. Accept only
  * vectors 32..255 while software/hardware APIC enabled; otherwise false,
  * unchanged. TPR/ISR priority does NOT reject enqueue: select gates delivery.

@@ -41,7 +41,11 @@ static bool disk_cpu_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,bool
   }
   ok=vrt_io(&next,(uint16_t)port,width,!input,&value);
  }
- if(!ok||!pic_write(0,0x681e,rip+len)){disk_state.failed=true;disk_state.backend.failed=true;vfr_abort(&disk_ram);return false;}
+ if(!ok||!pic_write(0,0x681e,rip+len)){disk_state.failed=true;
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  disk_state.backend.failure_line=next.backend.failure_line;
+#endif
+  disk_state.backend.failed=true;vfr_abort(&disk_ram);return false;}
  if(!config&&!input&&port-next.bar==16){disk_notifies++;disk_completions=disk_ram.publications;}
  disk_state=next;
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -58,12 +62,23 @@ static bool disk_clock_ready(void){return clock_source.sample&&clock_source.prop
 static struct lmc_state disk_microcode;
 static bool disk_read_field(void*x,uint32_t field,uint64_t*out){(void)x;return rd(field,out);}
 static bool disk_linux_msr_supported(uint32_t id){
- return id==0x3a||id==0x140||(id>=0x174&&id<=0x176)||id==0x8b||id==0xc0000100u||id==0xc0000101u||id==0xc0000102u||(id>=0xc0000081u&&id<=0xc0000084u);
+ return id==0x1a0||id==0x3a||id==0x140||(id>=0x174&&id<=0x176)||id==0x8b||id==0xc0000100u||id==0xc0000101u||id==0xc0000102u||(id>=0xc0000081u&&id<=0xc0000084u);
 }
 static bool disk_cpu_msr(uint64_t g[15],struct lvs_state *saved,struct lmc_state *microcode,uint64_t rip,unsigned reason,unsigned len){
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t gs;
  if(len!=2||n<2||bytes[0]!=0x0f||bytes[1]!=(reason==31?0x32:0x30)||!rd(0x6810,&gs))return false;
  uint32_t id=(uint32_t)g[2];
+ if(id==0x1a0){
+  /* IA32_MISC_ENABLE: fast strings enabled, PEBS and BTS unavailable.
+   * Neither CPUID limiting nor execute-disable suppression is enabled. */
+  const uint32_t misc_enable=0x1801;
+  uint64_t cs;
+  if(!rd(0x0802,&cs)||(cs&3))return false;
+  if(reason==32&&((uint32_t)g[0]!=misc_enable||(uint32_t)g[3]))return false;
+  if(!pic_write(0,0x681e,rip+len))return false;
+  if(reason==31){g[0]=misc_enable;g[3]=0;}
+  return true;
+ }
  if(id==0xc0000101)return lgsc_apply(g,rip,gs,0,reason,len,0,pic_write);
  if(id==0x8b)return lmc_msr(microcode,g,rip,0,reason,len,0,pic_write);
  struct fcp_result basic,ext;uint64_t fs;
@@ -71,7 +86,7 @@ static bool disk_cpu_msr(uint64_t g[15],struct lvs_state *saved,struct lmc_state
  if(id>=0x174&&id<=0x176)return lse_apply(g,rip,0,reason,len,basic.d,ext.d,0,disk_read_field,0,pic_write);
  if(id==0x3a||id==0x140){
   /* Feature-control is locked for the lifetime of this guest. */
-  if(basic.c||basic.a!=0x600||(id==0x3a&&reason!=31)||(reason==32&&((uint32_t)g[0]||(uint32_t)g[3])))return false;
+  if((basic.c&((1u<<5)|(1u<<6)))||basic.a!=0x600||(id==0x3a&&reason!=31)||(reason==32&&((uint32_t)g[0]||(uint32_t)g[3])))return false;
   if(!pic_write(0,0x681e,rip+len))return false;
   if(reason==31){
    g[0]=id==0x3a?1:0;
@@ -134,7 +149,15 @@ static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint6
  block||pending||vector||!rd(0x4016,&event)||event)return false;
  static const unsigned map[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};
  for(unsigned i=0;i<16;i++){if(i==4){if(!rd(0x681c,&r[i]))return false;}else r[i]=native.gpr[map[i]];}
+#ifdef SYLE_M2_WINDOWS
+ disk_debug_bank.single_step=(native.guest_dr6&(1u<<14))!=0;
+#endif
  if(!fbd_apply(&disk_debug_bank,r,rip,flags,q,len,b,n,0,irq_write)){if(disk_debug_bank.failed)debug_bank.failed=true;return false;}
+#ifdef SYLE_M2_WINDOWS
+ if((q&0x17)==0x16&&disk_debug_bank.single_step)
+  win_first_exit(&win_step_read_seen,"WIN.DR6 guest_read_BS_rip=",rip);
+ if((q&0x17)==6)native.guest_dr6=UINT64_C(0xffff0ff0)|((uint64_t)disk_debug_bank.single_step<<14);
+#endif
  for(unsigned i=0;i<16;i++)if(i!=4)native.gpr[map[i]]=r[i];
  return true;
 }
@@ -148,12 +171,18 @@ static uint64_t disk_pic_receipts,disk_irq0_receipts,disk_irq4_receipts,disk_rx_
 #ifdef SYLE_FIRMWARE_PERSISTENT
 static uint64_t disk_irq5_receipts;
 #endif
+#ifdef SYLE_M2_WINDOWS
+static bool firmware_hpet_tick(uint64_t now);
+#endif
 static bool disk_tick(void){
  if(!disk_legacy_ready)return true;
  if(active_apic.reference<active_apic.clock.timer.origin)return false;
  uint64_t d=active_apic.reference-active_apic.clock.timer.origin;
  if(d/10000000>UINT64_MAX/LPIT_HZ)return false;
  uint64_t t=d/10000000*LPIT_HZ+d%10000000*LPIT_HZ/10000000;
+#ifdef SYLE_M2_WINDOWS
+ if(!firmware_hpet_tick(active_apic.reference))return false;
+#endif
  return lpd_tick(&disk_legacy,t);
 }
 static bool disk_legacy_init(void){
@@ -173,11 +202,14 @@ static bool disk_pic_route(void){
  /* ICW1 reinitializes the cold source-free master. Preserve the slave's live
   * masks/configuration; PIT and UART state remain in this same device domain. */
  disk_legacy.slave=pic;disk_legacy.slave.master=255;
+ uint32_t exceptions=0x42;
+#ifdef SYLE_M2_WINDOWS
+ if(win_irq_active())exceptions=0x40;
+#endif
  if(!lpr_init(&disk_pic_run,&disk_legacy.master,host.caps.primary)||!fag_lint0_route_enable(&active_apic.device)||
- !irq_write(0,0x4004,0x42))return false;
- /* Normal guest exceptions, including Linux's INT3 alternatives self-test,
-  * are delivered by VMX. #DB remains intercepted: no active debug support.
-  * #UD stays a terminal unsupported-instruction diagnostic in this profile. */
+ !irq_write(0,0x4004,exceptions))return false;
+ /* VMX delivers ordinary guest exceptions, including Linux's INT3 self-test.
+  * Windows also owns #DB after I/O APIC handoff. #UD stays intercepted. */
  disk_pic_active=true;
  log_text("OVMF.DISK PIC_ExtINT_route enabled old_APIC_timer_masked_no_pending1\n");return true;
 }
@@ -248,6 +280,18 @@ static bool disk_input(void){
 #include "firmware_boot_gp.h"
 static struct fbg_state disk_gp;
 static bool disk_gp_pending(void){return disk_gp.pending;}
+#ifdef SYLE_M2_WINDOWS
+/* Faulting RDMSR/WRMSR keeps its RIP. VMX uses the guest IDT on entry. */
+static bool windows_msr_gp(uint64_t flags){
+ uint64_t event;
+ if(disk_gp.failed||disk_gp.pending||disk_pic_run.inflight||irq_window.armed||
+    disk_pic_window||!rd(0x4016,&event)||event)return false;
+ if(!wr(0x6820,flags|0x10000)||!wr(0x4018,0)||!wr(0x401a,0)||!wr(0x4016,0x80000b0d))return false;
+ disk_gp.pending=true;
+ return true;
+}
+#endif
+#ifndef SYLE_M2_WINDOWS
 static bool disk_inject_gp(uint64_t rip,unsigned len){
  struct fbg_exit e={.rip=rip};struct fmm_memory m={.memory=&mem};uint64_t ar,cs,v;
  const uint32_t zero[]={0x4016,0x4018,0x401a,0x4824,0x4826,0x6822};
@@ -262,6 +306,7 @@ static bool disk_inject_gp(uint64_t rip,unsigned len){
  bool ok=fbg_inject(&disk_gp,&m,&e,0,irq_write);
  log_text("OVMF.DISK unsupported_MSR_CE_GP injected=");log_hex(ok);log_text(" count=");log_hex(disk_gp.count);log_text("\n");return ok;
 }
+#endif
 static bool disk_gp_entry(void){
  uint64_t v;
  if(disk_gp.failed)return false;
@@ -271,12 +316,35 @@ static bool disk_gp_entry(void){
  return true;
 }
 static bool disk_gp_after(bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
+#ifdef SYLE_M2_WINDOWS
+ (void)reason;
+ if(!proven||!disk_gp.pending||((vector|interruption)&0x80000000u)||
+    !wr(0x4016,0)||!wr(0x4018,0)||!wr(0x401a,0))return false;
+ disk_gp.pending=false;
+ return true;
+#else
  return proven&&irq_identity()&&fbg_after(&disk_gp,reason,vector,interruption,0,irq_write);
+#endif
 }
 
+#ifdef SYLE_M2_WINDOWS
+#include "firmware_windows_cs.h"
+#endif
 static bool disk_cs_identity(uint64_t cs,uint64_t ar){
- if(!(cs&7))return (ar&~UINT64_C(1))==0xa09a;
+ /* CS.limit and its granularity are ignored for 64-bit code. */
+ if(!(cs&7))return (ar&~UINT64_C(0x8001))==0x209a;
  uint64_t base,limit,ss,ssar;
+#ifdef SYLE_M2_WINDOWS
+ /* Long-mode user CS and SS ignore segment limits and granularity. */
+ if(win_irq_active()&&win_compat_cs(cs,ar))
+  return rd(0x6808,&base)&&!base&&rd(0x4802,&limit)&&limit==UINT32_MAX&&
+   rd(0x0804,&ss)&&ss<=UINT16_MAX&&(ss&7)==3&&rd(0x4818,&ssar)&&(ssar&~UINT64_C(1))==0xc0f2&&
+   rd(0x680a,&base)&&!base&&rd(0x4804,&limit)&&limit==UINT32_MAX;
+ if(win_irq_active())
+  return (cs&7)==3&&(ar&~UINT64_C(0x8001))==0x20fa&&
+   rd(0x6808,&base)&&!base&&rd(0x0804,&ss)&&ss&&ss<=UINT16_MAX&&(ss&7)==3&&
+   rd(0x4818,&ssar)&&(ssar&~UINT64_C(0xc001))==0xf2&&rd(0x680a,&base)&&!base;
+#endif
  return disk_pic_active&&(cs&7)==3&&(ar&~UINT64_C(1))==0xa0fa&&
  rd(0x6808,&base)&&!base&&rd(0x4802,&limit)&&limit==UINT32_MAX&&
  rd(0x0804,&ss)&&ss&&ss<=UINT16_MAX&&(ss&7)==3&&rd(0x4818,&ssar)&&ssar==0xc0f3&&

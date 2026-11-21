@@ -8,8 +8,29 @@ int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));asse
  struct fcp_result r;assert(fboot_query(&h,true,1,0,&r)&&(r.d&0x2008)==0x2008);
  assert(fboot_query(&h,true,0,0,&r)&&r.a==0x15);
  assert(fboot_query(&h,true,0x15,0,&r)&&r.a==1&&r.b==1&&r.c==10000000);
+#ifndef SYLE_M2_WINDOWS
  assert(fboot_query(&h,true,7,0,&r)&&!r.a&&!r.b&&!r.c&&!r.d);
+#endif
  assert(fboot_query(&h,true,0x80000001,0,&r)&&(r.d&0x20000800)==0x20000800);
+#ifdef SYLE_M2_WINDOWS
+ assert(!(r.d&(1u<<20))&&!r.c);
+ assert(fboot_query(&h,true,7,0,&r)&&!r.a&&r.b==2&&!r.c&&!r.d);
+ assert(fboot_query(&h,true,7,1,&r)&&!r.b);
+ assert(fboot_query(&h,true,0x80000007,0,&r)&&r.d==(1u<<8));
+ assert(!fboot_query(&h,false,0x80000007,0,&r));
+ h.extended_edx|=1u<<20;h.extended_ecx=UINT32_MAX;h.basic_ecx=UINT32_MAX;
+ assert(fboot_query(&h,true,0x80000001,0,&r)&&(r.d&(1u<<20))&&r.c==0x101);
+ assert(fboot_query(&h,true,1,0,&r)&&r.c==0x982201);
+ const unsigned mem_features=(1u<<12)|(1u<<14)|(1u<<16);
+ h.basic_edx&=~mem_features;
+ assert(fboot_query(&h,true,1,0,&r)&&!(r.d&mem_features));
+ h.basic_edx|=mem_features;
+ assert(fboot_query(&h,true,1,0,&r)&&(r.d&mem_features)==mem_features);
+ h.basic_edx|=1u<<19;h.clflush_units=8;
+ assert(fboot_query(&h,true,1,0,&r)&&(r.d&(1u<<19))&&((r.b>>8)&255)==8);
+ h.clflush_units=0;assert(fboot_query(&h,true,1,0,&r)&&!(r.d&(1u<<19)));
+ h.basic_ecx=0;assert(fboot_query(&h,true,1,0,&r)&&!r.c);
+#endif
  h.extended_edx&=~0x800u;assert(!fboot_query(&h,true,1,0,&r));h.extended_edx|=0x800;
  assert(!fboot_query(&h,false,1,0,&r));assert(fboot_efer_allowed(0x501)&&!fboot_efer_allowed(0xd01));
  struct fcm_state s={.cr0=0x80010033,.cr3=0x1000,.cr4=0x660,.efer=0x500,.ia32e=true},n;
@@ -19,5 +40,8 @@ int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));asse
  assert(!fcm_write(&n,128u<<20,FCM_CR4,0x1030,&s));
  const uint8_t cr[]={0x0f,0x22,0xe1};assert(fboot_cr_encoding(0x104,3,cr,3));
  assert(!fboot_cr_encoding(4,3,cr,3));assert(!fboot_cr_encoding(0x104,4,cr,3));
+ const uint8_t raise_irql[]={0x44,0x0f,0x22,0xc1},read_irql[]={0x45,0x0f,0x20,0xc0};
+ assert(fboot_cr_encoding(0x108,4,raise_irql,4)&&!fboot_cr_encoding(0x8,4,raise_irql,4));
+ assert(fboot_cr_encoding(0x818,4,read_irql,4)&&!fboot_cr_encoding(0x808,4,read_irql,4));
  puts("firmware/Linux fixed CPU PSE/PGE/SYSCALL exposure and CR4/EFER gates PASS");
 }

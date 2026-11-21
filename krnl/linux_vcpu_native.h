@@ -11,6 +11,9 @@ struct lvn_context {
  volatile uint64_t *fault_slot;
  uint32_t mxcsr_mask;
  uint64_t entry_tsc,exit_tsc;
+#ifdef SYLE_M2_WINDOWS
+ uint64_t guest_dr6;
+#endif
 };
 /* Exclusive pinned BSP, IF=0, no NMI xstate/MSR use, resident trusted buffers.
  * Compile all reachable C with general-registers-only/no-red-zone. No tracing.

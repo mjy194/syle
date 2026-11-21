@@ -20,8 +20,24 @@ static bool io(struct vrwt*t,unsigned o,unsigned n,uint32_t v){return vrwt_io(t,
 static struct vrwt init(void){memset(ram,0,sizeof ram);struct vrwt t;assert(vrwt_init(&t,(struct vro_io){0,admit,rd,wr,barrier},(struct vrw_store){0,16,diskread,diskwrite,flush}));uint32_t v=0xc001;assert(vrwt_config(&t,16,4,1,&v));v=5;assert(vrwt_config(&t,4,2,1,&v));assert(io(&t,18,1,3)&&io(&t,4,4,512)&&io(&t,8,4,1)&&io(&t,18,1,7));fail_flush=fail_write=false;return t;}
 static void request(unsigned head,unsigned kind,uint64_t sector,unsigned slot){unsigned h=16384+head*32,data=24576+head*1024,status=49152+head;put(h,kind,4);put(h+8,sector,8);desc(head,h,16,1,head+1);if(kind==4)desc(head+1,status,1,2,0);else{desc(head+1,data,17,kind==1?1:3,head+2);desc(head+2,data+17,495,kind==1?1:3,head+3);desc(head+3,status,1,2,0);}ram[status]=99;put(6148+slot*2,head,2);put(6146,slot+1,2);}
 int main(void){char name[]="/tmp/syle-rw-test.XXXXXX";int fd=mkstemp(name);assert(fd>=0);file=fdopen(fd,"w+b");uint8_t zero[8192]={0};assert(fwrite(zero,1,sizeof zero,file)==sizeof zero);assert(!fflush(file));
- struct vrwt t=init();request(0,1,15,0);for(unsigned i=0;i<512;i++)ram[24576+i]=i*13;assert(io(&t,16,2,0));assert(ram[49152]==0&&get(8194,2)==1&&flushes==1&&stores==1&&vrwt_irq(&t));assert(!fclose(file));file=fopen(name,"r+b");uint8_t saved[512];assert(diskread(0,15,saved)&&!memcmp(saved,ram+24576,512));uint32_t v=0;assert(vrwt_io(&t,0xc013,1,false,&v)&&v==1&&!vrwt_irq(&t));
+ struct vrwt t=init();
+ uint32_t capacity=0;
+ assert(vrwt_io(&t,0xc014,4,false,&capacity)&&capacity==t.disk.sectors);
+ assert(io(&t,20,2,0)&&io(&t,24,4,UINT32_MAX));
+ assert(vrwt_io(&t,0xc014,4,false,&capacity)&&capacity==t.disk.sectors);
+ assert(vrwt_io(&t,0xc018,4,false,&capacity)&&capacity==0);
+ request(0,1,15,0);for(unsigned i=0;i<512;i++)ram[24576+i]=i*13;assert(io(&t,16,2,0));assert(ram[49152]==0&&get(8194,2)==1&&flushes==1&&stores==1&&vrwt_irq(&t));assert(!fclose(file));file=fopen(name,"r+b");uint8_t saved[512];assert(diskread(0,15,saved)&&!memcmp(saved,ram+24576,512));uint32_t v=0;assert(vrwt_io(&t,0xc013,1,false,&v)&&v==1&&!vrwt_irq(&t));
  t=init();request(0,0,15,0);request(4,4,0,1);assert(io(&t,16,2,0)&&get(8194,2)==2&&!memcmp(ram+24576,saved,512)&&ram[49156]==0);
+ /* Windows viostor can direct consecutive pages to the same buffer. */
+ t=init();request(0,0,0,0);
+ memset(ram+24576,0xaa,4096);
+ desc(1,24576,4096,3,2);desc(2,24576,4096,3,3);
+ assert(io(&t,16,2,0)&&t.reads==16&&get(8194,2)==1&&get(8200,4)==8193);
+ assert(ram[49152]==0&&!memcmp(ram+24576,zero,3584)&&!memcmp(ram+24576+3584,saved,512));
+ t=init();request(0,0,0,0);desc(3,24576,1,2,0);
+ assert(!io(&t,16,2,0)&&t.reads==0&&get(8194,2)==0);
+ t=init();request(0,0,0,0);desc(1,16384,17,3,2);
+ assert(!io(&t,16,2,0)&&t.reads==0&&get(8194,2)==0);
  t=init();request(0,1,16,0);unsigned before=stores;assert(io(&t,16,2,0)&&ram[49152]==1&&stores==before);
  t=init();request(0,1,0,0);fail_flush=true;assert(!io(&t,16,2,0)&&t.failed&&get(8194,2)==0&&ram[49152]==99);assert(!io(&t,18,1,0));
  t=init();request(0,1,0,0);fail_write=true;assert(!io(&t,16,2,0)&&t.failed&&get(8194,2)==0);

@@ -32,7 +32,7 @@ static void put(struct firmware_memory*m,uint64_t a,uint64_t v){assert(fwm_write
 
 
 struct cb {unsigned calls,fail;bool recursive;struct ftsc_state*s;struct ftsc_sample*t;uint64_t*g;struct fmm_memory*m;struct fat_exit*e;};
-static bool wr(void*x,uint32_t field,uint64_t value){struct cb*c=x;++c->calls;assert((field==0x6820&&value==0x46)||(field==0x681e&&value==0xfffffff2));
+static bool wr(void*x,uint32_t field,uint64_t value){struct cb*c=x;++c->calls;assert((field==0x4824&&!value)||(field==0x6820&&value==0x46)||(field==0x681e&&value==0xfffffff2));
  if(c->recursive)assert(ftsc_read(c->s,c->t,c->g,c->m,c->e,2,true,c,wr)==FAT_FATAL);
  return c->calls!=c->fail;}
 int main(void){struct heap*h=calloc(1,sizeof*h);struct firmware_memory*m=calloc(1,sizeof*m);assert(h&&m);assert(!posix_memalign((void**)&h->bytes,4096,(size_t)COUNT*4096));
@@ -58,6 +58,37 @@ int main(void){struct heap*h=calloc(1,sizeof*h);struct firmware_memory*m=calloc(
  for(uint64_t ref=110;ref<=1100;ref+=10)assert(ftsc_sample(&s,7,8,0,ref));
  t=(struct ftsc_sample){7,8,1100,0,true};c.fail=0;c.recursive=false;c.calls=0;
  assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&g[0]==1000);
+ /* STI; RDTSC consumes one interrupt shadow and advances guest RIP. */
+ e.rflags=0x202;e.blocking=1;c.calls=0;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&c.calls==2);
+ e.rflags=2;c.calls=0;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_REJECTED&&!c.calls);
+ e.blocking=0;e.rflags=0x10046;
+ /* IA32_TSC reads use the same counter and require the right MSR and CPL. */
+ e.reason=31;rom[1]=0x32;g[2]=0x10;c.calls=0;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&g[0]==1000&&g[3]==0);
+ g[2]=0x11;c.calls=0;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_REJECTED&&!c.calls);
+ g[2]=0x10;f.cs_selector=3;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_REJECTED&&!c.calls);
+ f.cs_selector=8;g[2]=0x3b;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_REJECTED);
+ s.adjustable=true;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&!g[0]&&!g[3]);
+ e.reason=32;rom[1]=0x30;g[0]=27;c.calls=0;c.fail=0;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&s.adjustment==27&&g[0]==27);
+ e.reason=16;rom[1]=0x31;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&g[0]==1027&&!g[3]);
+ e.reason=32;rom[1]=0x30;g[2]=0x10;g[0]=900;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&s.adjustment==(uint64_t)-100);
+ e.reason=31;rom[1]=0x32;g[2]=0x3b;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&g[0]==(uint32_t)-100&&g[3]==UINT32_MAX);
+ g[2]=0x10;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_COMMITTED&&g[0]==900&&!g[3]);
+ e.reason=32;rom[1]=0x30;f.cs_selector=3;g[0]=5;c.calls=0;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_REJECTED&&!c.calls);
+ f.cs_selector=8;c.fail=2;
+ assert(ftsc_read(&s,&t,g,&f,&e,2,true,&c,wr)==FAT_FATAL&&s.adjustment==(uint64_t)-100);
  for(unsigned k=0;k<4;k++){s=initial;s.max_gap=10;
   assert(!ftsc_sample(&s,k==0?9:7,k==1?9:8,k==2?1:0,k==3?111:101)&&s.failed);
  }
