@@ -62,12 +62,62 @@ python3 m2/build.py NEW_BUILD GNU_EFI_PREFIX GUEST_OVMF_CODE GUEST_OVMF_VARS --w
 python3 m2/run.py NEW_BUILD NEW_RUN --seed SEED_DISK --disk WINDOWS_COPY.qcow2 --disk-format qcow2 --disk-snapshot --vars HOST_OVMF_VARS --display gtk
 ```
 
+For the four-core Windows profile, append `--vcpus 4 --memory-mib 4096 --host-parallel`
+to the build command. The same runner reads that profile, reserves 5 GiB for
+the outer VM and pins its execution threads to four distinct physical cores.
+Windows receives 4 GiB of RAM. In a cold boot, the Windows kernel reported
+four active processors and 1,046,594 physical pages (3.99 GiB).
+
+For nested VMX in the fixed four-core profile, also pass `--nested` at build time.
+At the serial menu, press `n` to create the nested guest and `s` to start it.
+The local launcher selects this build with `./dev.sh --nested` and accepts
+`--persist` to write to the saved Windows disk.
+
+On 2026-11-23, a snapshot of the saved Windows 11 disk reproduced service
+error 31 on this profile. The registered VT_Driver.sys (SHA-256
+`dd8fe254d350ee880bdaae1dbd8ba1902a12607058f5e440a80bc26a41421035`)
+passed its CPUID VMX check. On guest CPU 0 its first VMXON at image offset
+`0xa101` supplied guest physical address `0x1bcd9a000`. That page is in the
+Windows high RAM bank. The nested instruction handler only reads the revision
+from low RAM, and its VMX model validates region pointers against 32 bits.
+That build returned VMfailInvalid and the driver unwound before VMCLEAR.
+
+After the control-page fix, VMXON and VMCS regions use the guest RAM ranges
+and the four-core 4 GiB profile uses its advertised 36-bit address width.
+A cold boot using the saved disk in snapshot mode passed the previous failure
+and reached register-form VMWRITE (exit 25, instruction bytes `0f 79 c1`,
+RAX `0x4000`). Syle stopped the guest there. The driver did not reach RUNNING.
+The release log returned from 0x40d pages to the same baseline and recorded
+EPT release. See `efi/build/win11-queue-recheck/wnest-high-test/serial.log`.
+
+The register-form VMCS access path now uses the same privileged long-mode CS
+check as the disk runtime. On a fresh four-core boot the driver passed field
+`0x4000` and next attempted the absent MSR bitmap field `0x2004`. M2 now
+reports VM-instruction error 12 to L1 on access to an absent VMCS component.
+Two subsequent snapshot boots advanced to guest PAT field `0x2804`.
+The diagnostic run recorded a general-protection fault on RDMSR `0x38f`
+(IA32_PERF_GLOBAL_CTRL) at driver offset `0xc2a6`. The Windows CPU profile
+exposes no architectural PMU. Windows subsequently wrote `0xc00` to LAPIC
+ICR low, an unsupported logical NMI request. The guest stopped and Syle
+released its resources. HyperPlatform startup is still pending acceptance.
+The exception and subsequent stop are recorded in
+`efi/build/win11-queue-recheck/wnest-diag-test/serial.log`.
+
 The example discards disk writes at exit so the next launch sees the same boot entry.
 Omit `--disk-snapshot` to persist changes on the copy.
 
 On the serial management terminal, press `c` to create the guest and `s` to
 start it. Press `a` once the manager reports `M2 running` to attach. Watch
 the framebuffer for Windows Boot Manager. The original VM in this experiment used AHCI.
+
+For interactive Windows use, rebuild the Windows profile and launch with
+`--display gtk`. Click the QEMU window to capture the keyboard and mouse;
+`Ctrl+Alt+G` releases them. The management terminal remains the serial
+console. The Windows ACPI tables advertise a PS/2 keyboard and mouse to
+the inbox i8042 driver. Syle uses the dedicated outer Q35 PS/2 devices for
+key and relative pointer data, keeps reset and output-port commands local,
+and routes keyboard IRQ 1 and mouse IRQ 12 through the guest I/O APIC.
+Existing builds must be restarted with the updated firmware and ACPI tables.
 
 A Windows 11 image originally configured for AHCI reached the desktop in the
 1 GiB reference KVM guest. Switching its boot disk to virtio-blk produced
@@ -366,3 +416,461 @@ run and stopped with Win32 exit code zero. This verifies a visible
 Windows 11 Explorer desktop on the single-vCPU, 1 GiB Syle profile.
 
 [Windows 11 Explorer desktop at 18:31:02](windows/explorer-desktop.png)
+
+
+### Four-vCPU Windows cold-boot profiling
+
+The BSP and AP port dispatchers share one PIIX PM device. The Windows
+port test writes SCI_EN through one register bank, reads it back through
+another at port 0xB004 and repeats in the opposite direction. Run
+`sh krnl/tests/firmware_piix_pm.sh` for the register and retirement checks.
+
+The Windows dispatcher counts HPET MMIO and PAUSE exits on all vCPUs.
+Times below use the 10 MHz host reference around exit handling. They exclude
+guest execution and time spent waiting for a vCPU to return to the coordinator.
+Both four-vCPU measurements used 4 GiB, the same qcow2 base with fresh
+disposable writes, and physical CPU affinity 0, 1, 3 and 6.
+
+| Build and wall time after guest start | HPET exits | HPET handler time | PAUSE exits | PAUSE handler time |
+| --- | ---: | ---: | ---: | ---: |
+| Shared ACPI dispatcher, 150.6 s | 339,793 | 4.63 s | 1,025,946 | 20.12 s |
+| Owner-side VMCS field capture, bounded HPET dispatch and 50 µs repeated-spin delay, 153.1 s | 354,816 | 2.23 s | 759,781 | 8.17 s |
+| Native PAUSE, per-vCPU TPR shadows, TSC scaling and shared CMOS, 154.1 s | 584,343 | 2.54 s | 1,343 | 4.55 s |
+
+A later sample of 3,000 most recently published AP exit locations during
+driver initialization found 1,247 in PAUSE at `KxWaitForSpinLockAndAcquire`.
+CR8 operations in `HalpAcquireHighLevelLock` accounted for 259 samples.
+These samples describe locations observed by a periodic sampler; use the
+dispatcher counters above for actual exit counts.
+
+On an earlier native-PAUSE run, CPU 3 completed the PM1 control read at
+0xB004. Between 140 s and 218.5 s the PAUSE count held at 1,332 and its
+handler time held at 4.78 s. HPET advanced from 552,033 exits and 3.77 s
+to 1,264,167 exits and 8.63 s. Windows retained
+its HPET comparator, a 10 MHz performance counter and four active CPUs.
+The hardware TSC conversion uses the verified host reference and each
+vCPU's TSC adjustment. A bounded VMX preemption timer returns control to
+Syle while Windows spins. Each vCPU accepts its injected interrupt before
+importing priority changes made by the handler.
+
+Session Manager appeared at 501.3 s on this boot. A later AP write to the
+CMOS index port (0x70) ended the run during autochk. The BSP and Windows
+APs now use the same CMOS index latch, clock, register handlers and
+instruction retirement, with the calling vCPU's registers.
+
+The cold boots below used the same standalone Windows qcow2 with
+`snapshot=on`, fresh UEFI variables, 4 GiB of guest RAM and the normal
+10 MHz clock. The four-vCPU run pinned the four Syle host CPUs to separate
+physical cores (logical CPU IDs 0, 1, 3 and 6). The single-vCPU control
+used host CPU 8. Times start at the Ring3 start command and use host wall
+time. Process and framebuffer samples were approximately 15 s apart.
+
+| First observed stage | 1 vCPU | 4 vCPUs |
+| --- | ---: | ---: |
+| Session Manager (smss.exe) | 5:26 | 4:07 |
+| Winlogon | 9:21 | 7:44 |
+| LogonUI | 14:34 | 13:11 |
+| Explorer process | 19:47 | 18:41 |
+| Desktop wallpaper first sampled | 29:12 | 21:15 |
+
+The four-vCPU framebuffer showed the lighthouse wallpaper and desktop
+icons. The guest had Explorer, ShellHost and StartMenuExperienceHost running.
+The single-vCPU framebuffer also showed the taskbar at 33:24. On the first
+four-vCPU run the display subsequently went black while Explorer and
+ShellHost remained alive. No taskbar was captured in that run.
+
+
+A direct KVM control booted four vCPUs and 4 GiB from the same Windows
+disk, OVMF code and variable template. The disk used legacy virtio-blk
+with one queue, RAMFB supplied the display, and no NIC was present. The
+taskbar appeared 27.56 s after releasing the vCPUs, sampled once per second.
+The guest issued 27,096 reads totaling 1,607,709,184 bytes. The control ran
+concurrently with a Syle boot and shared some physical cores through SMT.
+
+With Syle's single-sector host IDE backend, the first 365.5 s produced
+1,937,330 host reads totaling 991,966,720 bytes and 89.46 s of cumulative
+backend read time. The Windows guest sees virtio-blk in both configurations.
+Syle now uses the IDE drive's advertised READ/WRITE MULTIPLE block size for
+contiguous data in a guest descriptor. Short transfers and split sectors
+retain their single-sector path, and writes still flush before completion.
+At 175.2 s the new path had issued 76,448 reads for 604,544,000 bytes, with
+3.60 s of cumulative backend read time. These are different boot stages.
+
+The 4 GiB allocation path previously read host MTRRs, PAT and CPUID for
+every physical page. It now takes one host memory-type snapshot for the
+synchronous allocation. Every page still undergoes its own mapping and
+cache-type checks. After preparation the allocator restores the live
+validation callback. In back-to-back create/destroy runs pinned to host
+CPU IDs 12–15, Ring3 create-to-ready fell from 66.24 s to 5.61 s.
+Both releases returned to exactly 0x40d allocated pages and released EPT.
+This interval precedes the Windows guest start times above.
+
+When Windows owns the LAPIC, native INVLPG and CR3 reads are enabled
+where the VMX controls permit. CR3 writes retain guest RAM validation.
+Only CR4.PGE passes through the CR4 mask, and Syle imports that bit from
+the VMCS on exit. CR4.VMXE retains its guest shadow. The AP's validated
+CR3-only update now writes just the guest page-table root.
+
+The batched-storage and native-PGE runtime was then booted with 4 GiB in
+both configurations. The first complete taskbar frame included the Start
+button, search and notification area. Each time starts at the Ring3 start
+command. The display sampler ran about every two seconds after login.
+
+| First observed stage | 1 vCPU | 4 vCPUs |
+| --- | ---: | ---: |
+| Session Manager | 1:33 | 2:19 |
+| Winlogon | 2:35 | 4:08 |
+| Explorer process | 12:31 | 12:01 |
+| Lighthouse desktop | 16:14 | 14:27 |
+| Taskbar | 19:37 | 16:49 |
+
+The four-vCPU run used CPU IDs 2, 4, 5 and 8. An earlier four-vCPU test
+shared three of their physical cores via SMT during part of this boot.
+The single-vCPU run used host CPU 10. At the four-vCPU taskbar sample
+Windows reported four active processors, 1,046,594 physical pages and
+zero bugcheck code. Explorer PID 4148 and ShellHost PID 3860 were present.
+The separate create/destroy measurement above covers the subsequent
+allocation-only change.
+
+A direct KVM cold boot with exclusive use of the same four physical cores
+(host CPU IDs 2, 4, 5 and 8) showed the taskbar at 19.59 s. This control
+used the same Windows disk and guest firmware inputs, 4 GiB and host CPUID.
+The Syle test adds a hypervisor layer and exposes Syle's guest CPU model.
+
+The allocation-optimized Syle build then booted alone on those cores.
+From Ring3 start, Explorer was first observed at 355.3 s, the wallpaper at
+407.26 s and the populated taskbar at 524.51 s (8:45). Including outer
+launch and VM creation, the taskbar appeared at approximately 527.6 s.
+Windows reported four active CPUs, 1,046,594 physical pages, a 10 MHz QPC
+and zero bugcheck code. The firmware log confirmed CPU 3 read PM1 control.
+Each result is a single cold boot with its own temporary disk overlay.
+
+At 526.6 s Syle had handled 1,842,407 HPET exits in 5.46 s and 1,450
+PAUSE exits in 2.69 s. These counters cover handler time only. At 315 s
+the outer KVM counters across all four threads already showed 6.91 million
+nested runs and 284.65 million exits. The total includes host-side VMX
+operations and does not partition elapsed time by exit reason.
+
+[Four-vCPU Windows 11 taskbar at 524.51 seconds](windows/explorer-four-vcpu.png)
+
+### Windows four-core entry, exit and mailbox timing
+
+All timed runs below cold-booted Windows from the same standalone qcow2
+with a fresh temporary write layer, 4 GiB, normal guest time and physical
+host CPU IDs 2, 4, 5 and 8. Only one test VM ran at a time. The start is
+the Ring3 start command. The endpoint is the first screen sample with the
+Start button, search box and notification area, sampled about every two seconds.
+
+| Configuration | First complete taskbar |
+| --- | ---: |
+| Previous four-core build | 524.51 s |
+| Hardware guest MSR lists | 443.51 s |
+| Host MSRs refreshed per management slice and synchronous PIIX DMA | 276.50 s |
+| Hardware CR3 loads and guest FS/GS/KERNEL_GS_BASE access | 102.83 s |
+| Same final build, new overlay, per-control image check | 99.67 s |
+
+Ordered owner-local TSC samples bracket the whole run and the assembly
+entry/exit stub. The middle interval includes Windows execution and both
+hardware transitions. Mailbox waits are measured separately on the BSP and
+overlap the owners' execution. TSC calibration was approximately 3.072 GHz.
+
+| Mean duration | Previous state switch at 210 s | Final build at taskbar (~101 s) |
+| --- | ---: | ---: |
+| BSP prepare / execute and transition / restore | 10.93 / 10.60 / 8.91 µs | 4.48 / 17.26 / 2.02 µs |
+| AP prepare | 11.29–12.87 µs | 4.34–4.95 µs |
+| AP execute and transition | 11.46–12.30 µs | 23.29–23.54 µs |
+| AP restore | 9.15–10.38 µs | 1.59–1.83 µs |
+| BSP waiting per AP run acknowledgement | 19.78 µs | 18.89 µs |
+
+At the final sample, 2.04 million AP run acknowledgements accounted for
+38.50 s of BSP wall time. Read and write acknowledgements accounted for
+0.41 s and 1.53 s. The longer interval inside each guest entry is consistent
+with more Windows work completing before an exit. The timestamps measure
+different cumulative boot windows. A live sample with the matching kernel
+ELF can be collected on this host with the following command.
+
+```sh
+python3 m2/windows/round_profile.py ELF QMP_SOCKET --tsc-hz 3072000000
+```
+
+During service startup, 633 of 1,200 randomized BSP instruction-pointer
+samples were in the PIO transfer loop, including 601 at REP OUTSW. After
+switching the fixed outer PIIX controller to DMA, only 10 of 1,200 samples
+were in the DMA transfer routine. Guest descriptors never reach that DMA
+engine. Syle builds its own PRD table over a supervisor-owned bounce area
+and checks both controller and ATA completion before returning data.
+Reads and writes use the existing guest virtio disk and flush semantics.
+
+With DMA, AP exit samples frequently landed on CR3 loads in system calls,
+returns and address-space changes. Windows now switches its page tables
+inside EPT on the four-core profile. At exit, Syle checks the root is aligned
+and in guest RAM before using it for host emulation. FS/GS bases are switched
+by the VMCS and KERNEL_GS_BASE by the per-owner MSR lists. All other MSRs
+retain interception in the bitmap. The final desktop sample showed four
+active CPUs, 1,046,594 physical pages, a 10 MHz QPC, Explorer and ShellHost,
+and zero bugcheck code.
+
+For this image and resolution, verify the Start button, Search, Task View
+and notification area individually with `python3 m2/windows/check_taskbar.py FRAME`.
+A separate boot painted the tray by 100.72 s but still lacked the centered
+controls in that frame. Its complete frame was captured by 122.2 s, with
+no intervening image to establish when the centered controls appeared.
+Including outer VM launch and creation, the two individually verified
+cold starts took approximately 105.6 s and 102.4 s.
+
+[Complete Windows taskbar at 102.83 seconds](windows/explorer-four-vcpu-103s.png)
+
+### Where the four-core coordinator waits
+
+A diagnostic build split the BSP's FMP_RUN waits by call site. The disk,
+temporary snapshot policy, 4 GiB guest, host CPU IDs 2, 4, 5 and 8, and
+per-control taskbar check matched the preceding cold boots. Each wait was
+timed once on the coordinator's TSC. AP guest time overlaps these waits.
+
+| Scheduling path | AP acknowledgements | BSP wall time waiting |
+| --- | ---: | ---: |
+| Group including the BSP | 1,036,146 | 9.16 s |
+| AP group while the BSP was halted | 72,081 | 1.84 s |
+| First individual AP entry after a BSP interrupt or wake receipt | 228,412 | 9.27 s |
+| Extra individual entries following an HPET exit | 403,315 | 9.01 s |
+| Extra individual entries following other exits | 420,580 | 12.28 s |
+| Other individual entries | 4,800 | 0.13 s |
+
+At the first complete taskbar (105.26 s), the sample at 105.67 s reported
+41.68 s waiting for runs and a separate 2.06 s waiting for remote VMCS
+reads and writes. The extra individual entries accounted for 51% of
+run-wait time. This category counts the next AP run triggered by the
+preceding exit, including useful work by that AP. The grouped path times
+only the residual wait after BSP execution. It does not add together the
+three workers' simultaneous execution times.
+
+Two isolated variants changed one scheduling decision each. The first
+rechecked AP eligibility after the BSP receipt. When at least two APs
+were still runnable, it sampled the clock and called the existing AP
+group routine. That routine settles all interrupt receipts before
+dispatching exits that can modify shared interrupt or device state.
+A lone AP followed the original path. In the second variant, the original
+post-receipt policy remained active. An AP could get one immediate
+HPET/high-priority continuation with another AP runnable, instead of up
+to seven (the existing elapsed-time and ordinary clock-read rules remained).
+
+| First comparison | Complete taskbar | Total run wait | Post-receipt individual wait | Extra individual wait |
+| --- | ---: | ---: | ---: | ---: |
+| Original scheduler | 105.26 s | 41.68 s | 9.27 s | 21.29 s |
+| Group runnable APs after the BSP receipt | 95.72 s | 33.09 s | 0.64 s | 17.85 s |
+| Limit immediate AP continuations | 103.99 s | 35.17 s | 9.18 s | 12.61 s |
+
+Limiting continuations removed 8.68 s of extra individual wait, but the
+wait for AP groups increased from 11.00 s to 13.23 s and the BSP spent
+19.30 s inside guest runs and transitions compared with 16.58 s on the
+original scheduler. The 1.27 s taskbar difference is smaller than the
+roughly two-second display sampling interval.
+
+Repeating the faster variant first and then the original scheduler gave
+99.76 s and 101.90 s to the complete taskbar, respectively. Total run
+wait was 34.79 s and 38.52 s, of which 0.66 s and 8.73 s was spent on
+the first individual AP entries after BSP receipts. Across the two pairs
+the observed desktop advantage was 2.14–9.54 s (two-run mean 5.84 s).
+The individual wait is repeatably reduced; the desktop benefit varies.
+Both group runs showed four active CPUs, Explorer and ShellHost, with
+zero bugcheck code. These variants were measured in isolated builds.
+
+### Default four-core Windows scheduling after a BSP interrupt receipt
+
+The coordinator rechecks the previously eligible APs after it processes
+the BSP interrupt receipt. Two or more runnable APs enter as a group on
+their own host cores. A single runnable AP keeps its individual entry.
+The coordinator commits all interrupt receipts from the group before
+emulating any exit that could send an IPI to a peer.
+
+To check this path during a Windows boot, add `--trace-windows-ipi` to
+the four-vCPU `--windows --host-parallel` build. Once the taskbar appears,
+run the following against the running guest, using the matching ELF and
+the calibrated host TSC frequency in Hz.
+
+```sh
+python3 m2/windows/round_profile.py "$elf" "$qmp" --tsc-hz "$hz" --check-ipi
+```
+
+The diagnostic counts APs with confirmed interrupt delivery in each
+post-receipt group. Its overlap check requires the guest execution
+intervals of at least two interrupt recipients to overlap beyond the TSC
+calibration uncertainty and transition margin. It also requires a fixed
+IPI accepted in each direction between each pair of APs over the boot.
+Duplicate sends to an already pending vector share an IRR bit and do not
+increase the count. The timed default builds omit this diagnostic.
+
+On 2026-11-22, sequential Windows 11 cold boots used the same qcow2
+base with a fresh disposable overlay and UEFI variable store per boot.
+Windows had 4 GiB of RAM. The four vCPUs were pinned individually to
+host CPUs 2, 4, 5 and 8 (physical core IDs 8, 12, 16 and 24).
+Time starts at the managed guest start command. The screen was sampled
+about every two seconds for Start, Search, Task view and the notification
+area. Run wait was sampled immediately after the first matching frame.
+
+| Default cold boot | Complete taskbar | BSP run wait | AP acknowledgements | Mean wait |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 136.29 s | 52.78 s | 2,703,268 | 19.52 µs |
+| 2 | 130.18 s | unavailable | unavailable | unavailable |
+| 3 | 125.75 s | 48.24 s | 2,482,895 | 19.43 µs |
+| 4 | 124.04 s | 47.52 s | 2,408,078 | 19.73 µs |
+
+Boot 2 produced a verified taskbar frame, but the checker opened a second
+copy before its PNG write finished and the timing capture was skipped.
+The harness waited for the screenshot writer to finish on subsequent
+boots. All three full snapshots showed four active Windows CPUs,
+Explorer, ShellHost and a zero bugcheck code.
+
+A separate diagnostic cold boot reached the taskbar in 126.33 s.
+After BSP receipts, exactly two APs accepted interrupts in 10,862 groups,
+and all three did so in 81 groups. In 10,885 of these 10,943 groups, at
+least two recipients had overlapping guest execution intervals. The
+accepted AP-to-AP fixed IPI counts through the taskbar were:
+
+| Sender / recipient | AP 1 | AP 2 | AP 3 |
+| --- | ---: | ---: | ---: |
+| AP 1 | — | 15,695 | 14,718 |
+| AP 2 | 16,950 | — | 13,927 |
+| AP 3 | 13,150 | 13,128 | — |
+
+A sequential control boot restored individual AP dispatch after BSP
+receipts in an otherwise identical default build. It reached the full
+taskbar at 132.34 s, with 54.07 s of BSP run wait across 2,492,693
+acknowledgements (21.69 µs each). The grouped boots had a median taskbar
+time of 127.97 s and every measured mean acknowledgement wait was lower
+(19.43–19.73 µs). The slowest grouped boot took longer than the control.
+No boot in this retest reached the complete taskbar within 120 s.
+
+### Windows cold-start stages and early serial output
+
+In the 124–136 s series the first black screen after the boot logo took
+45.78–47.99 s from guest start. The later “Please wait” screen to wallpaper
+took 36.8–37.0 s. Wallpaper to the complete taskbar took 8.42–16.60 s,
+the largest spread. The coordinator waited 47.52–52.78 s for AP runs over
+the entire boot. Its mean wait per acknowledgement measures neither the
+number of acknowledgements nor time spent outside those waits.
+
+The four-core Windows path used to print roughly 1.58 MB to the diagnostic
+UART, mostly register dumps and routine firmware exits. It now reports the
+first 16 exits and samples one in 256 thereafter until the existing quiet
+phase. Failure reporting and guest console output keep their existing paths.
+The production tests emitted 18–22 kB. With the same disk, CPU pinning,
+memory, screen checks and two-second sampling, the following results were
+recorded later on November 22. Each launch had fresh UEFI variables and a
+discarded disk overlay. Host disk caches were not flushed.
+
+| Build and boot | First black screen | Complete taskbar | BSP run wait |
+| --- | ---: | ---: | ---: |
+| Original, first control | 34.07 s | 66.94 s | 19.86 s |
+| Original, repeat control | 40.41 s | 77.36 s | 20.94 s |
+| New default, boot 1 | 27.97 s | 66.94 s | 20.95 s |
+| New default, boot 2 | 27.92 s | 71.12 s | 22.66 s |
+| New default, boot 3 | 28.02 s | 67.05 s | 21.31 s |
+
+All three release boots had four active Windows CPUs, Explorer, ShellHost
+and zero bugcheck code. Including the outer VM launch adds 3.05–3.15 s.
+Sampling an otherwise equivalent build also produced complete taskbars at
+60.27, 63.10 and 67.33 s. The original build itself ran faster than in the
+earlier series, with 1.48–1.56 million acknowledgements at 13.39–13.46 µs
+instead of 2.41–2.70 million at 19.43–19.73 µs. The full difference
+between series therefore cannot be attributed to reduced output.
+
+On the repeat control, Windows process creation times put services.exe at
+about 39.92 s and Explorer at 60.57 s. On the three default boots the
+corresponding ranges were 26.88–28.03 s and 47.95–51.38 s. The release
+taskbar appeared 18.99–19.74 s after Explorer creation. The earlier service
+startup accounts for the reproducible early gain. These process times are
+estimates from the matching Windows process objects and system clock.
+
+Two isolated scheduler experiments kept native PAUSE enabled. Quadrupling
+the VMX preemption quantum with original logging reduced the AP receipt
+count to 1.18 million but raised the mean wait to 31.52 µs and the time to
+taskbar to 89.58 s. Halving the quantum with sampled logging shortened the
+mean wait to 8.78 µs but increased the count to 2.47 million and the desktop
+time to 75.49 s. The default retains its previous quantum. Limiting the
+VM-exit MSR store list to KERNEL_GS_BASE in another isolated test produced
+a 63.00 s taskbar, within the sampled-logging range.
+
+A separate login trace sampled Windows process accounting every four seconds.
+Between 54.28 s (Explorer already present) and 70.14 s (before the first
+complete frame at 71.18 s), Explorer accounted for 33% of the observed
+process cycle increase, SearchIndexer 28%, and the svchost instances 23%.
+These percentages describe measured process work; they do not identify a
+blocking dependency. An instrumented full-frame scanout spent 0.75 s in
+664 refreshes over a 69.33 s boot. A comparison writing only changed
+pixels reduced framebuffer stores from 318.72 million to 5.36 million
+but spent 0.80 s in scanout and took 68.98 s to the taskbar. The default
+keeps the original scanout and refresh cadence.
+
+### Windows xAPIC NMI delivery
+
+The four-vCPU Windows profile accepts NMI IPIs after LAPIC handoff. Each
+target has a pending NMI independent of its fixed-interrupt priority and
+EOI state. VM entry uses interruption type 2 and vector 2. The VMCS retains
+virtual-NMI blocking across emulated device accesses and clears it on guest
+IRET. BSP and AP port accesses use the same PIT channel 2 device.
+
+A throwaway four-core, 4 GiB Windows 11 run injected one physical IPI to
+CPU 2 after Windows reached user mode. The pending mask was 0x4. CPU 2
+exited from the guest handler with interruptibility 0x8 and no IDT vectoring
+in progress. Its port 0x61 read completed. Subsequent NMI receipts were
+observed on CPUs 1 and 3. Windows displayed NMI_HARDWARE_FAILURE (0x80).
+The injection was present only in the diagnostic build.
+
+The normal nested-enabled build reached wallpaper at 95.15 s and the full
+Explorer taskbar at 97.29 s on the same persistent image using a disposable
+write overlay. One earlier ordinary boot stopped during a 16-bit AP output
+to port 0xc010 (disk I/O BAR 0xc000). The specific rejection in the queue
+notification path has not been isolated.
+
+### Windows nested driver startup check
+
+On the four-vCPU, 4 GiB profile, starting the HyperPlatform service from an
+elevated console on two independent disposable boots produced Windows stop
+0x7e with exception 0xc0000096 at VT_Driver.sys+0xc2a6. The second
+exception context identifies RDMSR (0f 32) with ECX=0x38f, the architectural
+performance-monitoring global control register. The Windows CPU profile
+reports version zero in CPUID leaf 0x0a. Neither run reached a confirmed
+running service. Direct KVM also showed stop 0x7e naming the same driver;
+its faulting instruction was not sampled.
+
+The writable legacy PCI disk now accepts a zero queue PFN as a device
+reset, including immediately after a status reset. This allowed Windows to
+display the crash and start writing its dump. A later dump write was
+rejected when its 64 KiB source spanned the active queue. The exception
+record was collected from guest memory before that rejection.
+
+A follow-up direct KVM run from the same Win11 image also faulted at
+VT_Driver.sys+0xc2a6, with exception 0xc0000096, opcode 0f 32 and ECX=0x38f.
+The independent EFI probe in experiments/pmu-probe ran from the same disk
+image on both four-vCPU configurations. Both reported all zeros for CPUID
+0x0a, and both raised #GP for a read and a zero write to MSR 0x38f. The
+host's kvm/parameters/enable_pmu was N. VMX capability reporting did differ:
+direct KVM allowed loading PERF_GLOBAL_CTRL at VM entry and exit in the
+true control MSRs, while Syle allowed neither in its legacy controls.
+The standalone probe tested the advertised controls, not an actual L2
+state switch. These runs isolate the observed driver dependency to an
+unavailable MSR; they do not establish how the driver chooses to access it.
+
+### Syle 内核调试器
+
+运行 `./dev.sh --nested --debug`。启动脚本会用当前源码构建四核 Syle，并在内核启动后通过宿主管理串口显示 `syle-kdb>`。用 `m2/build.py` 构建其他配置时加上 `--kernel-debug`，即可在同一个管理串口使用调试器。
+
+| 命令 | 作用 |
+| --- | --- |
+| `regs` | 查看停止时保存的 Syle CPU 寄存器 |
+| `bt` | 查看 Syle 调用栈的返回地址 |
+| `stack` | 查看已注册的 Syle 内核栈内容 |
+| `break nested` | 在嵌套配置中设置一次性断点，于下一次 L2 VM exit 分派前停住 |
+| `break nested msr` | 在下一次 L2 的 MSR 读写退出时停住，用 `vm` 查看 MSR 编号和 RIP |
+| `vm` | 在嵌套断点查看 L1 vCPU 编号、L2 RIP 和退出信息。在受管运行失败时查看 Syle 源码行号和可用的 VMCS 字段 |
+| `pt <根表GPA> <Windows虚拟地址>` | 从 L1 的四级页表根逐级读取，显示表项地址、原值、叶大小和 L1 GPA |
+| `ept <根表GPA> <L2物理地址>` | 遍历 Windows 驱动在 L1 RAM 中建立的四级 EPT，可检查尚未用于 VM entry 的表 |
+| `continue` | 从主动断点恢复。受管运行失败时继续原有错误处理和清理流程 |
+| `halt` | 让当前 CPU 保持停止 |
+
+在启动断点输入 `break nested` 和 `continue`，然后用管理菜单创建并启动嵌套来宾。命中断点时输入 `vm`、`bt`，再输入 `continue` 恢复执行。Syle 内核遇到无效指令、一般保护异常或页错误时也会进入只读调试会话。致命异常现场只能检查或停机。
+
+当前断点位于 Syle 预设的执行位置。调用栈显示地址，可用同一次构建的 `source/efi/build/krnl-firmware-disk.elf.debug` 和 `addr2line` 定位源码。需要从复位入口使用外部 GDB 时，运行 `./dev.sh --nested --gdb`，然后执行启动器打印的连接命令。
+
+页表命令可在受管 VM 失败或嵌套退出断点使用。参数以十六进制输入，根表参数取 CR3 或 EPTP 的页基址（去掉低 12 位标志）。例如在上述 v4 蓝屏记录对应的现场，`pt 1ae000 ffff9502c2dfd000` 可查 Windows 为 EPT 根表分配的虚拟页；再以得到的 L1 GPA 为根，对内层物理地址 `1000` 执行 `ept`。每一级会显示原始表项，即使后续表项缺失也能看到中断位置。结果是逐项读取的结构观测，不模拟硬件权限检查，也不冻结其他 vCPU。
