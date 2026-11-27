@@ -1,12 +1,12 @@
 #include "firmware_ram_adapter.h"
 static bool admit(void*x,uint64_t a,size_t n,bool write){
  struct vfr*s=x;(void)write;
- if(!s||!s->active||!s->memory||!s->memory->prepared||s->memory->quarantined||!n||a>=FWM_RAM_SIZE||n>FWM_RAM_SIZE-a)return false;
+ if(!s||!s->active||!s->memory||!s->memory->prepared||s->memory->quarantined||!fwm_ram_range(a,n))return false;
  struct firmware_memory*m=s->memory;
- /* Actual low-RAM ledger only. FLASH/MMIO/EPT pages are not valid GPAs here.
+ /* Check each page against the RAM ledger. FLASH/MMIO/EPT pages are not valid GPAs here.
   * Membership detects missing records, not global EPT aliases or sharing. */
  uint64_t end=a+n;
- for(uint64_t p=a/4096;p<=(end-1)/4096;p++)if(!fwm_owned_page(m,m->ram[p]))return false;
+ for(uint64_t p=fwm_ram_index(a);p<=fwm_ram_index(end-1);p++)if(!fwm_owned_page(m,m->ram[p]))return false;
  return true;
 }
 static bool read_ram(void*x,uint64_t a,void*b,size_t n){

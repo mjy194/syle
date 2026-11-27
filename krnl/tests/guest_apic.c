@@ -14,7 +14,25 @@ static void bad(struct guest_apic *a,uint32_t m,uint64_t v,uint64_t now) {
     assert(!guest_apic_write(a,m,v,now,&e));
     assert(memcmp(a,&b,sizeof b)==0 && e.eoi && e.level && e.vector==123);
 }
+static void four_cpu_ipi(void) {
+    const struct { unsigned command,destination,mask; } cases[] = {
+        {0xc00,0,0}, {0xc00,5,5}, {0xc00,8,8}, {0x400,2,4},
+        {0x400,255,15}, {0x40400,0,2}, {0x80400,0,15}, {0xc0400,0,13},
+        {0x840,5,5}, {0x40,2,4}
+    };
+    for(unsigned i=0;i<sizeof cases/sizeof cases[0];i++){
+        unsigned mask=0;
+        for(unsigned id=0;id<4;id++)
+            if(guest_apic_target(1,id,1u<<(24+id),cases[i].destination,cases[i].command))
+                mask|=1u<<id;
+        assert(mask==cases[i].mask);
+    }
+    assert(guest_apic_nmi_ready(0,0));
+    assert(!guest_apic_nmi_ready(8,0) && !guest_apic_nmi_ready(1,0));
+    assert(!guest_apic_nmi_ready(2,0) && !guest_apic_nmi_ready(0,0x80000b0d));
+}
 int main(void) {
+    four_cpu_ipi();
     struct guest_apic a;guest_apic_init(&a,0);
     assert(rd(&a,0x1b,0)==0xfee00d00 && rd(&a,0x803,0)==0x60014);
     assert(rd(&a,0x802,0)==0 && rd(&a,0x80d,0)==1);

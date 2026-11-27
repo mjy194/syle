@@ -30,6 +30,16 @@ int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));asse
  assert(fboot_query(&h,true,1,0,&r)&&(r.d&(1u<<19))&&((r.b>>8)&255)==8);
  h.clflush_units=0;assert(fboot_query(&h,true,1,0,&r)&&!(r.d&(1u<<19)));
  h.basic_ecx=0;assert(fboot_query(&h,true,1,0,&r)&&!r.c);
+ win_xstate_cpuid(1,0,FCM_EXTRA,0,&r);
+ assert(r.c==(1u<<26));
+ win_xstate_cpuid(1,0,FCM_EXTRA,FCM_OSXSAVE,&r);
+ assert(r.c==((1u<<26)|(1u<<27)));
+ r=(struct fcp_result){0};win_xstate_cpuid(13,0,FCM_EXTRA,0,&r);
+ assert(r.a==3&&r.b==576&&r.c==576&&!r.d);
+ uint32_t bank=1;
+ assert(fcm_xcr0_write(&bank,0,3)&&bank==3);
+ assert(!fcm_xcr0_write(&bank,1,1)&&!fcm_xcr0_write(&bank,0,2)&&
+        !fcm_xcr0_write(&bank,0,7)&&!fcm_xcr0_write(&bank,0,UINT64_C(1)<<32)&&bank==3);
 #endif
  h.extended_edx&=~0x800u;assert(!fboot_query(&h,true,1,0,&r));h.extended_edx|=0x800;
  assert(!fboot_query(&h,false,1,0,&r));assert(fboot_efer_allowed(0x501)&&!fboot_efer_allowed(0xd01));

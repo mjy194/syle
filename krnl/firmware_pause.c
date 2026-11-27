@@ -21,7 +21,7 @@ enum fat_result fpa_handle(struct fpa_state*s,struct firmware_memory*memory,bool
  struct fpa_trace t={.rip=v[1],.length=v[2],.flags=v[3],.primary=v[9],.secondary=v[10]};
  if(trace)*trace=t;
  bool controls_ok=v[10]==0xc2;
-#ifdef SYLE_M2_RUNTIME_SMP
+#if defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
  /* Scaled APs use a VMCS offset and execute RDTSC directly. */
  controls_ok|=v[10]==(0xc2|(1u<<25))&&(v[9]&((1u<<12)|(1u<<3)))==(1u<<3);
 #endif

@@ -90,12 +90,100 @@ static void fmg_windows_queue_failure(void){
  }
 }
 #endif
+#ifdef SYLE_KERNEL_DEBUG
+static void fmg_debug_vm_field(const char *name,uint32_t encoding){
+ uint64_t value;
+ log_text(name);
+ if(rd(encoding,&value))log_hex(value);
+ else log_text("unavailable\n");
+}
+bool kernel_debug_read_guest_entry(uint64_t gpa,uint64_t *entry){
+ return fwm_read_ram(&mem,gpa,entry,sizeof *entry);
+}
+#ifdef SYLE_DEBUG_L1_PF
+static struct {
+ unsigned id;
+ uint64_t address,error;
+ const struct lvn_context *cpu;
+} pf_stop;
+static void fmg_debug_pf_snapshot(void){
+ static const char *const names[]={"rax=","rbx=","rcx=","rdx=","rsi=","rdi=","rbp=",
+  "r8=","r9=","r10=","r11=","r12=","r13=","r14=","r15="};
+ log_text("L1 vCPU=");log_hex(pf_stop.id);
+ log_text("fault VA=");log_hex(pf_stop.address);
+ log_text("PF error=");log_hex(pf_stop.error);
+ fmg_debug_vm_field("L1 RIP=",0x681e);fmg_debug_vm_field("L1 RSP=",0x681c);
+ fmg_debug_vm_field("L1 CR3=",0x6802);fmg_debug_vm_field("L1 RFLAGS=",0x6820);
+ for(unsigned i=0;i<15;i++){log_text(names[i]);log_hex(pf_stop.cpu->gpr[i]);}
+}
+static bool debug_pf_exit(unsigned id,struct lvn_context *cpu,uint64_t address){
+ uint64_t info,error,vector,event,cs,flags;
+ if(!rd(0x4404,&info)||info!=0x80000b0e||!rd(0x4406,&error)||error>UINT32_MAX||
+    !rd(0x4408,&vector)||(vector&(1u<<31))||!rd(0x4016,&event)||(event&(1u<<31))||
+    !rd(0x0802,&cs)||!rd(0x6820,&flags))return false;
+ if(kernel_debug_pf_armed() && !address && !(cs&3) && !(error&0x16)){
+  kernel_debug_pf_hit();
+  pf_stop=(__typeof__(pf_stop)){id,address,error,cpu};
+  kernel_debug_stop("L1 kernel read page fault",fmg_debug_pf_snapshot);
+  pf_stop.cpu=0;
+ }
+ if(!wr(0x6820,flags|0x10000)||!wr(0x4018,error)||!wr(0x401a,0)||
+    !wr(0x4016,0x80000b0e))return false;
+ cpu->cr2=address;
+ debug_pf[id].error=error;
+ debug_pf[id].pending=true;
+ return true;
+}
+#endif
+static unsigned fmg_debug_failure_line;
+static void fmg_debug_failed_step(void){
+ log_text("source line=");log_hex(fmg_debug_failure_line);
+ log_text("managed exit reason=");log_hex(fmg_reason);
+ if(host.active){
+  fmg_debug_vm_field("guest RIP=",0x681e);
+  fmg_debug_vm_field("guest CR3=",0x6802);
+  fmg_debug_vm_field("exit qualification=",0x6400);
+ }
+}
+#ifdef SYLE_KERNEL_DEBUG_NESTED
+static void fmg_debug_trace_cr0(struct nested_l1_context *ctx,bool entering){
+ log_text(entering?"KDB.CR0 ENTER cpu=":"KDB.CR0 EXIT cpu=");log_hex(ctx-nested_contexts);
+ log_text("previous_or_current_reason=");log_hex(ctx->debug_cr0_exit-1);
+ fmg_debug_vm_field("rip=",0x681e);
+ fmg_debug_vm_field("rsp=",0x681c);
+ fmg_debug_vm_field("cs=",0x0802);
+ fmg_debug_vm_field("cr0=",0x6800);
+ fmg_debug_vm_field("cr0_mask=",0x6000);
+ fmg_debug_vm_field("cr0_shadow=",0x6004);
+ fmg_debug_vm_field(entering?"entry_event=":"exit_interruption=",entering?0x4016:0x4404);
+ if(!entering){log_text("qualification=");log_hex(ctx->entry.qualification);}
+ log_text("rax=");log_hex(ctx->l1_native->gpr[0]);
+ log_text("rcx=");log_hex(ctx->l1_native->gpr[2]);
+ log_text("rdx=");log_hex(ctx->l1_native->gpr[3]);
+}
+static void fmg_debug_nested_exit(void){
+ const struct nested_l1_context *ctx=nested_current;
+ log_text("L1 vCPU=");log_hex(ctx-nested_contexts);
+ log_text("L2 exit reason=");log_hex(ctx->entry.reason);
+ log_text("L2 exit qualification=");log_hex(ctx->entry.qualification);
+ fmg_debug_vm_field("L2 RIP=",0x681e);
+ if(ctx->entry.reason==48)fmg_debug_vm_field("L2 guest physical address=",0x2400);
+ if(ctx->entry.reason==31||ctx->entry.reason==32){
+  log_text("L2 MSR=");log_hex((uint32_t)ctx->l1_native->gpr[2]);
+  fmg_debug_vm_field("L2 CS=",0x0802);
+ }
+ if(ctx->entry.reason==0)fmg_debug_vm_field("L2 exit interruption=",0x4404);
+}
+#endif
+#endif
 static int fmg_failed_step(unsigned line){
  fmg.failed=true;console_sample_quiet=false;
 #ifdef SYLE_M2_NESTED
  for(unsigned i=0;nested_enabled&&i<FW_CPU_COUNT;i++){
   const struct nested_l1_context *ctx=&nested_contexts[i];
-  if(!ctx->vmcs.prepared)continue;
+  /* Reflection can consume the prepared entry before host-state checks fail. */
+  if(!ctx->vmcs.prepared&&!(ctx==nested_current&&ctx->entry.stage&&
+     (fmg_reason==20||fmg_reason==24)))continue;
   log_text("NESTED.l1_cpu=");log_hex(i);
   log_text("NESTED.walk=");log_hex(ctx->entry.walk_status);log_text(" fill=");log_hex(ctx->entry.fill_status);
   log_text(" attempt=");log_hex(ctx->entry.attempt);log_text(" vectoring=");log_hex(ctx->entry.vectoring);
@@ -115,6 +203,12 @@ static int fmg_failed_step(unsigned line){
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
  log_text("FMG.LAPIC svr_writes=");log_hex(firmware_smp.svr_changes);log_text(" svr=");log_hex(firmware_smp.bsp_linux.irq.svr);log_text(" pic=");log_hex(disk_pic_active);log_text("\n");
+#ifdef SYLE_M2_WINDOWS
+ if(firmware_ap.last_reason==31||firmware_ap.last_reason==32){
+  log_text("FMG.AP_MSR cpu=");log_hex(firmware_ap_id);
+  log_text(" msr=");log_hex((uint32_t)firmware_ap.native.gpr[2]);log_text("\n");
+ }
+#endif
  log_text("FMG.AP entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.mode.cr4);log_text(" efer=");log_hex(firmware_ap.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_smp.icr_low);log_text("\n");
 #endif
 #ifdef SYLE_M2_WINDOWS
@@ -176,7 +270,12 @@ static int fmg_failed_step(unsigned line){
   if(rd(0x6820,&value)){log_text(" rflags=");log_hex(value);}
  }
 #endif
- log_text("\n");return 1;
+ log_text("\n");
+#ifdef SYLE_KERNEL_DEBUG
+ fmg_debug_failure_line=line;
+ kernel_debug_stop("managed VM step failed",fmg_debug_failed_step);
+#endif
+ return 1;
 }
 static uint64_t fmg_hash(uint64_t h,const void*p,size_t n){const uint8_t*b=p;for(size_t i=0;i<n;i++){h^=b[i];h*=UINT64_C(1099511628211);}return h;}
 /* A diagnostic integrity digest, not a cryptographic security claim. Includes
@@ -254,7 +353,20 @@ static void fmg_fresh_domain(void){
 #if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
  ZERO(firmware_hpet);
 #ifdef SYLE_M2_WINDOWS
- win_irq_reset();win_user_cpuid_seen=win_user_pause_seen=win_step_read_seen=false;
+#ifdef SYLE_WINDOWS_EXIT_PROFILE
+#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_TRACE_WINDOWS_IPI
+ ZERO(win_ipi_profile);win_post_receipt_group=false;
+ for(unsigned id=0;id<FW_CPU_CAPACITY;id++)
+  for(unsigned v=0;v<256;v++)win_pending_ipi[id][v]=0;
+#endif
+ win_bitmap_ready=false;win_slice=0;
+ for(unsigned i=0;i<FMP_HOST_CPUS;i++)ZERO(win_round[i]);
+ for(unsigned i=0;i<=FMP_RUN;i++)ZERO(win_wait[i]);
+#endif
+ ZERO(win_bsp_tsc);ZERO(win_exit_profile[0]);ZERO(win_exit_profile[1]);
+#endif
+ win_ps2_reset();win_irq_reset();win_user_cpuid_seen=win_user_pause_seen=win_step_read_seen=false;
 #endif
 #endif
 #ifdef SYLE_TRACE_L1_LATENCY
@@ -273,6 +385,9 @@ static void fmg_fresh_domain(void){
  ZERO(mem);ZERO(backend);ZERO(host);ZERO(native);ZERO(state);ZERO(state_ops);ZERO(ops);ZERO(mode);ZERO(cpu);ZERO(pci);ZERO(platform_id);ZERO(cmos);ZERO(cmos_index_guard);ZERO(cmos_alarm_guard);ZERO(cmos_rate_guard);ZERO(cmos_valid_guard);ZERO(fwcfg);ZERO(pic);ZERO(active_apic);ZERO(clock_source);ZERO(virtual_tsc);
  tsc_commits=rtc_data_reads=0;rtc_first_stack_done=false;ZERO(observation_trace);observation_deferred=observation_finished=console_sample_quiet=false;
  ZERO(console_state);console_count=0;ZERO(disk_state);ZERO(disk_ram);disk_notifies=disk_completions=0;ZERO(disk_microcode);ZERO(disk_pit2);disk_pit2_ready=false;ZERO(disk_debug_bank);ZERO(disk_legacy);ZERO(disk_pic_run);disk_legacy_ready=disk_pic_active=disk_pic_window=false;disk_pic_receipts=disk_irq0_receipts=disk_irq4_receipts=disk_irq5_receipts=disk_rx_sent=disk_rx_read=0;
+ #ifdef SYLE_DEBUG_L1_PF
+ for(unsigned i=0;i<FW_CPU_CAPACITY;i++)ZERO(debug_pf[i]);
+#endif
  ZERO(disk_post);ZERO(disk_gp);ZERO(persistent_store);persistent_reboot=false;persistent_cfb=0;
  saved_cr0=saved_cr3=saved_cr4=0;changed=false;fmg_observed=fmg_reason=0;fmg_io_failed=false;
  fmg.rx_head=fmg.rx_count=fmg.tx_head=fmg.tx_count=0;fmg.rx_sent=fmg.rx_delivered=fmg.tx_produced=fmg.tx_received=0;
@@ -406,7 +521,12 @@ static int fmg_release(void*ctx){
   if(page&&(!ops.vmclear(ops.context,page)||!release(0,page)))fatal();
  }
 #endif
- for(unsigned id=1;id<FW_CPU_COUNT;id++)firmware_aps[id-1]=(struct firmware_ap_cpu){0};
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+#ifdef SYLE_WINDOWS_EXIT_PROFILE
+  if(firmware_aps[id-1].tpr_page&&!pmm_free_page(firmware_aps[id-1].tpr_page))goto done;
+#endif
+  firmware_aps[id-1]=(struct firmware_ap_cpu){0};
+ }
  firmware_smp=(__typeof__(firmware_smp)){0};
  firmware_ap_id=1;
 #endif
@@ -416,6 +536,14 @@ static int fmg_release(void*ctx){
 #endif
  if(!lvh_close(&host))goto done;
 #ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_EXIT_PROFILE
+#ifdef SYLE_M2_HOST_PARALLEL
+ for(unsigned id=0;id<FW_CPU_COUNT;id++){
+  if(win_lists[id].page&&!pmm_free_page(win_lists[id].page))goto done;
+  win_lists[id].page=0;win_lists[id].active=NULL;
+ }
+#endif
+#endif
  if(windows_irq.shadow_page){
   if(!pmm_free_page(windows_irq.shadow_page))goto done;
   windows_irq.shadow=NULL;windows_irq.shadow_page=0;
@@ -438,6 +566,12 @@ static int fmg_release(void*ctx){
 #endif
 #ifdef SYLE_TRACE_L2_CLOCK
  nested_clock_report();
+#endif
+#ifdef SYLE_WINDOWS_EXIT_PROFILE
+ log_text("FMG.WINDOWS_PROFILE hpet_exits=");log_hex(win_exit_profile[0].count);
+ log_text(" hpet_100ns=");log_hex(win_exit_profile[0].ticks);
+ log_text(" pause_exits=");log_hex(win_exit_profile[1].count);
+ log_text(" pause_100ns=");log_hex(win_exit_profile[1].ticks);log_text("\n");
 #endif
  log_text("FMG.RELEASE generation=");log_hex(fmg.generation);log_text(" pages_baseline=");log_hex(fmg.baseline_pages);log_text(" pages_after=");log_hex(pmm_get_stats().allocated_pages);
  log_text(" vmx_active=");log_hex(host.active);log_text(" vmxon=");log_hex(host.vmxon_page);log_text(" vmcs=");log_hex(host.vmcs_page);log_text(" ept_released=");log_hex(!mem.prepared);log_text(" adapter_revoked=");log_hex(!disk_ram.active);

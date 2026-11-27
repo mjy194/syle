@@ -1,6 +1,9 @@
 #ifndef SYLE_LINUX_VCPU_NATIVE_H
 #define SYLE_LINUX_VCPU_NATIVE_H
 #include "linux_vcpu_state.h"
+#ifdef SYLE_M2_WINDOWS
+#include "guest_pmu.h"
+#endif
 struct lvn_context {
  uint64_t gpr[15]; /* AX BX CX DX SI DI BP R8..R15; RSP/RIP/RFLAGS in VMCS */
  uint64_t cr2,host_cr2;
@@ -13,12 +16,15 @@ struct lvn_context {
  uint64_t entry_tsc,exit_tsc;
 #ifdef SYLE_M2_WINDOWS
  uint64_t guest_dr6;
+ struct guest_pmu pmu;
+ bool pmu_available;
+ uint32_t extra_cr4,guest_xcr0,owner_xcr0;
 #endif
 };
 /* Exclusive pinned BSP, IF=0, no NMI xstate/MSR use, resident trusted buffers.
  * Compile all reachable C with general-registers-only/no-red-zone. No tracing.
  * Caller owns VMX root, current exclusive VMCS, full host VMCS validation,
- * and guest policy denying XSAVE/AVX/PKU/CET/AMX/unpreserved state.
+ * and a guest policy exposing only state that the owner can switch.
  * bind neither enables VMX nor installs handlers. The opt-in exception hook
  * must already be present. Debug registers inactive; host CR0.EM/TS clear.
  * No automatic resume transition: caller sets resume=1 after real valid exit.

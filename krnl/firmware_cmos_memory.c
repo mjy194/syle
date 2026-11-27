@@ -17,7 +17,7 @@ bool fcmi_read(const struct fcmi_state*s,uint8_t index,uint8_t*out){
  switch(index){
  case 0x34:value=s->above16_low;break;
  case 0x35:value=s->above16_high;break;
- case 0x5b:case 0x5c:case 0x5d:value=0;break;
+ case 0x5b:case 0x5c:case 0x5d:value=(uint8_t)(FWM_HIGH_BYTES>>(16+8*(index-0x5b)));break;
  default:return false;
  }
  *out=value;return true;

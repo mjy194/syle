@@ -25,7 +25,12 @@ bool fvp_reset_plan(const struct fwl_request*r,uint64_t eptp,const struct lvp_ca
  uint32_t pin,pri,sec,en,ex;
  uint32_t pw=B(7)|B(9)|B(10)|B(11)|B(12)|B(15)|B(16)|B(19)|B(20)|B(23)|B(24)|B(29)|B(30)|B(31);
  uint32_t ew=B(2)|B(14)|B(15),xw=B(2)|B(9)|(15u<<18),sw=B(1)|B(6)|B(7);
- if(!ctl(c->pin,0x49,0x5f,&pin)||!ctl(c->primary,pw,pw|0x0401e172u,&pri)||
+ uint32_t pin_wanted=0x49;
+#ifdef SYLE_M2_WINDOWS
+ /* Virtual-NMI blocking is owned by the guest VMCS until guest IRET. */
+ pin_wanted|=(uint32_t)(c->pin>>32)&B(5);
+#endif
+ if(!ctl(c->pin,pin_wanted,0x5f|pin_wanted,&pin)||!ctl(c->primary,pw,pw|0x0401e172u,&pri)||
  !ctl(c->secondary,sw,sw,&sec)||!ctl(c->entry,ew,ew|0x11ffu,&en)||
  !ctl(c->exit,xw,xw|0x36dffu,&ex))return false;
  struct lvp_plan p={0};

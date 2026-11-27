@@ -1,5 +1,8 @@
 #include "exceptions.h"
 #include "console.h"
+#ifdef SYLE_KERNEL_DEBUG
+#include "../../krnl/kernel_debugger.h"
+#endif
 
 struct __attribute__((packed)) table_ptr { UINT16 limit; UINT64 base; };
 struct __attribute__((packed)) gate {
@@ -79,10 +82,6 @@ __attribute__((noreturn)) void panic(const char *message) {
     }
     halt();
 }
-struct frame {
-    UINT64 r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;
-    UINT64 vector,error,rip,cs,rflags,rsp,ss;
-};
 extern void ring3_fault(const struct frame *, UINT64) __attribute__((weak));
 #define FIELD(name) do { log_text(#name "="); log_hex(f->name); } while (0)
 __attribute__((noreturn)) void exception_panic(const struct frame *f) {
@@ -104,5 +103,9 @@ __attribute__((noreturn)) void exception_panic(const struct frame *f) {
     FIELD(r13); FIELD(r14); FIELD(r15);
     log_text("PANIC.COMPLETE\n");
     }
+#ifdef SYLE_KERNEL_DEBUG
+    if (!(f->cs & 3) && (f->vector == 6 || f->vector == 13 || f->vector == 14))
+        kernel_debug_fault(f, cr2);
+#endif
     halt();
 }

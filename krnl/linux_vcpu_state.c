@@ -1,7 +1,7 @@
 #include "linux_vcpu_state.h"
 const uint32_t lvs_msr_ids[LVS_MSR_COUNT]={0xc0000081u,0xc0000082u,
  0xc0000083u,0xc0000084u,0xc0000102u,0xc0000103u};
-static bool aligned(const struct lvs_state *s){return s&&!((uintptr_t)s&15);}
+static bool aligned(const struct lvs_state *s){return s&&!((uintptr_t)s%_Alignof(struct lvs_state));}
 static bool ops_ok(const struct lvs_ops *o){
  return o&&o->save_fx&&o->load_fx&&o->read_msr&&o->write_msr&&o->enter;
 }
@@ -11,7 +11,7 @@ static bool same(const struct lvs_ops *a,const struct lvs_ops *b){
 }
 bool lvs_init(struct lvs_state *s){
  if(!aligned(s)||s->ready||s->host_dirty)return false;
- for(unsigned i=0;i<512;i++)s->guest.fx[i]=0;
+ for(unsigned i=0;i<sizeof s->guest.fx;i++)s->guest.fx[i]=0;
  for(unsigned i=0;i<LVS_MSR_COUNT;i++)s->guest.msr[i]=0;
  s->guest.fx[0]=0x7f;s->guest.fx[1]=3;
  s->guest.fx[24]=0x80;s->guest.fx[25]=0x1f;

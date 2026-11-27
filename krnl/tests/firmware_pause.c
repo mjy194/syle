@@ -61,6 +61,14 @@ static void windows_user_pause(struct firmware_memory *m){
   assert(v.writes==1&&v.written[0]==0x681e&&v.values[0]==rip+2);
   v.writes=0;*value(&v,0x681e)=rip;
  }
+ *value(&v,0x401e)|=1u<<25;
+ rejected(m,&v);
+ *value(&v,0x4002)|=1u<<3;
+ assert(fpa_handle(&state,m,true,&v,rd,wr,NULL)==FAT_COMMITTED);
+ v.writes=0;*value(&v,0x681e)=rip;
+ *value(&v,0x4002)|=1u<<12;
+ rejected(m,&v);
+ *value(&v,0x4002)&=~(1u<<12);
  put(m,pdpt,0x3023);rejected(m,&v);
 }
 #endif

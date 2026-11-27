@@ -66,7 +66,8 @@ static bool read_data(struct lrtc_state*s,uint8_t*out){
   * Private zero shutdown byte with idempotent clear only; never host CMOS access. */
  case 15:*out=0;break;
  /* Describe the admitted low RAM in 64 KiB units above 16 MiB. */
- case 0x34:case 0x5b:case 0x5c:case 0x5d:*out=0;break;
+ case 0x34:*out=0;break;
+ case 0x5b:case 0x5c:case 0x5d:*out=(uint8_t)(FWM_HIGH_BYTES>>(16+8*(s->index-0x5b)));break;
  case 0x35:*out=FCMI_ABOVE16_HIGH;break;
 #endif
  case 10:*out=0x26|((s->tick%HZ)>=HZ-292?0x80:0);break;

@@ -31,7 +31,18 @@ int main(void) {
  assert(win_mtrr_type(&cpu, 0x200000) == 1);
  put(&cpu, 0x202, 0x180000);
  assert(win_mtrr_type(&cpu, 0x180000) == 0);
- value = UINT64_C(1)<<32;
+ assert(win_model_msr(&cpu, 0x1a0, false, &value) == WIN_MSR_VALID && value == 0x1801);
+ put(&cpu, 0x1a0, value);
+ value = 0;
+ assert(win_model_msr(&cpu, 0x1a0, true, &value) == WIN_MSR_INVALID);
+#ifdef SYLE_WINDOWS_RAM_4G
+ put(&other, 0x200, UINT64_C(0x100000006));
+ put(&other, 0x201, UINT64_C(0xffff00800));
+ put(&other, 0x2ff, 0x800);
+ assert(win_mtrr_type(&other, UINT64_C(0x100001000)) == 6);
+ assert(win_mtrr_type(&other, 0x1000) == 0);
+#endif
+ value = UINT64_C(1)<<WIN_PHYS_BITS;
  assert(win_model_msr(&cpu, 0x200, true, &value) == WIN_MSR_INVALID && cpu.ranges[0] == 0x100006);
  value = 0x807;
  assert(win_model_msr(&cpu, 0x2ff, true, &value) == WIN_MSR_INVALID && cpu.default_type == 0xc01);

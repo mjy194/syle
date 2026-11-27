@@ -17,6 +17,9 @@ struct vmx_memory_snapshot {
  * Unsupported or malformed states fail closed. No writes to CPU state. */
 int vmx_memory_snapshot_region_wb(const struct vmx_memory_snapshot *s,
                                   uint64_t physical);
+/* Read on the CPU performing the checks, with PAT, MTRRs and CR0 cache
+ * policy held fixed for the duration of the operation. */
+int vmx_memory_capture_snapshot(struct vmx_memory_snapshot *snapshot);
 /* Kernel-only snapshot acquisition and policy check. */
 int vmx_memory_region_wb(uint64_t physical);
 #endif

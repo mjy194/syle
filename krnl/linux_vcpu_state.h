@@ -12,7 +12,14 @@ struct lvs_ops {
  bool (*write_msr)(void *,uint32_t,uint64_t);
  bool (*enter)(void *);
 };
-struct lvs_image { _Alignas(16) uint8_t fx[512]; uint64_t msr[LVS_MSR_COUNT]; };
+struct lvs_image {
+#ifdef SYLE_M2_WINDOWS
+ _Alignas(64) uint8_t fx[576]; /* Standard XSAVE legacy area and header. */
+#else
+ _Alignas(16) uint8_t fx[512];
+#endif
+ uint64_t msr[LVS_MSR_COUNT];
+};
 struct lvs_state {
  struct lvs_image host,guest;
  struct lvs_ops owner;
@@ -28,7 +35,7 @@ enum lvs_result { LVS_BAD_STATE,LVS_CAPTURE_FAILED,LVS_ENTRY_FAILED,
  * after a VM exit; false guarantees no guest instruction executed. All buffers
  * stay resident. This layer cannot validate privileged backend behavior.
  * VMCS owns EFER/PAT, FS/GS bases, SYSENTER and DEBUGCTL separately.
- * XSAVE/AVX/PKU/CET/AMX and other unpreserved state must not be exposed.
+ * The Windows XSAVE profile uses the standard header and x87/SSE only.
  */
 bool lvs_init(struct lvs_state *);
 /* HOST_DIRTY requires retry with identical backend or fatal stop; no ordinary

@@ -65,9 +65,10 @@ bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
  }return true;}
  /* Legacy BAR without MSI-X: bytes 20..27 report read-only disk capacity. */
  if(o>=20)return true;
+ /* Legacy PCI drivers also reset the device by clearing the queue PFN. */
+ if(!*v&&(o==8||o==18)){reset(s);return true;}
  if(o==18){
   uint8_t x=(uint8_t)*v;
-  if(!x){reset(s);return true;}
   if((x&~0x87u)||(s->status&~x)||(!(x&1))||((x&4)&&!(x&2)))return bad(s);
   if((x&4)&&(!s->pfn||s->backend.failed))return bad(s);
   s->status=x;return true;
@@ -78,7 +79,7 @@ bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
   if(!(s->status&2)||(s->status&4)||s->started||(*v&~FEATURES))return bad(s);
   s->features=*v;return true;
  case 8:
-  if(s->select||!(s->status&2)||(s->status&4)||s->started||s->pfn||!*v)return bad(s);
+  if(s->select||!(s->status&2)||(s->status&4)||s->started||s->pfn)return bad(s);
   if(!vrw_init(&s->backend,s->io,s->disk,*v))return bad(s);
   s->pfn=*v;return true;
  case 14:s->select=(uint16_t)*v;return true;

@@ -36,6 +36,12 @@ int main(void){const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={
  g[0]=0xb001;assert(io(&s,g,0xcfc,3,false,0));addr(&s,g,0x80000b80);g[0]=1;assert(io(&s,g,0xcfc,0,false,0));
  assert(io(&s,g,0xb008,3,true,10000000)&&g[0]==3579545);
 #ifdef SYLE_M2_WINDOWS
+ /* Two vCPUs share PM1 control while retaining independent GPRs. */
+ uint64_t ap[15]={UINT64_MAX};
+ g[0]=1;assert(io(&s,g,0xb004,1,false,10000000));
+ assert(io(&s,ap,0xb004,1,true,10000000)&&ap[0]==UINT64_C(0xffffffffffff0001));
+ ap[0]=0;assert(io(&s,ap,0xb004,1,false,10000000));
+ assert(io(&s,g,0xb004,1,true,10000000)&&g[0]==0);
  g[0]=UINT64_MAX;assert(io(&s,g,0xb000,1,true,10000000)&&g[0]==UINT64_C(0xffffffffffff0000));
  g[0]=0x564d5868;g[1]=0x1234;assert(io(&s,g,0x5658,3,true,10000000));
  assert(g[0]==UINT32_MAX&&g[1]==0x1234);

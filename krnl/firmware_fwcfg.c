@@ -9,7 +9,7 @@ static const uint8_t revision[]={3,0,0,0};
 #else
 static const uint8_t revision[]={1,0,0,0}; /* DMA bit1 absent */
 #endif
-static const uint8_t ram_size[]={0,0,(uint8_t)(FWM_RAM_SIZE>>16),FWM_RAM_SIZE>>24,0,0,0,0};
+static const uint8_t ram_size[]={0,0,(uint8_t)(FWM_TOTAL_BYTES>>16),(uint8_t)(FWM_TOTAL_BYTES>>24),(uint8_t)(FWM_TOTAL_BYTES>>32),0,0,0};
 #ifdef FFC_BOOT_MENU_DEFAULT
 static const uint8_t boot_menu_default[]={0,0};
 #endif
@@ -67,7 +67,7 @@ static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
 #ifdef SYLE_M2_WINDOWS
- if(s->cpu_count_le[0]==1){
+ {
   if(selector==0x19){*n=sizeof win_directory;return win_directory;}
   if(selector==0x21){*n=sizeof win_tables;return win_tables;}
   if(selector==0x22){*n=sizeof win_loader;return win_loader;}

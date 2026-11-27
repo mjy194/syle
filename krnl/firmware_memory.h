@@ -5,7 +5,12 @@
 #ifdef SYLE_M2_WINDOWS
 #include "firmware_windows_msr.h"
 #define FWM_RAM_MIB 1024u
+#ifdef SYLE_WINDOWS_RAM_4G
+#define FWM_HIGH_GIB 3u
+#define FWM_HASH_BITS 21u
+#else
 #define FWM_HASH_BITS 19u
+#endif
 #else
 #define FWM_HASH_BITS 16u
 #ifdef SYLE_M2_RUNTIME_SMP
@@ -15,12 +20,29 @@
 #endif
 #endif
 #define FWM_RAM_SIZE (FWM_RAM_MIB*1024u*1024u)
-#define FWM_RAM_PAGES (FWM_RAM_SIZE/4096u)
+#ifndef FWM_HIGH_GIB
+#define FWM_HIGH_GIB 0u
+#endif
+#define FWM_HIGH_BYTES (FWM_HIGH_GIB * UINT64_C(0x40000000))
+#define FWM_TOTAL_BYTES (FWM_RAM_SIZE + FWM_HIGH_BYTES)
+#define FWM_RAM_PAGES (FWM_TOTAL_BYTES/4096u)
+static inline bool fwm_ram_range(uint64_t addr,uint64_t size){
+ if(addr<FWM_RAM_SIZE)return size&&size<=FWM_RAM_SIZE-addr;
+ return size && addr>=FWL_TOP && addr<FWL_TOP+FWM_HIGH_BYTES && size<=FWL_TOP+FWM_HIGH_BYTES-addr;
+}
+/* Call only after checking the full GPA range. */
+static inline uint64_t fwm_ram_index(uint64_t addr){
+ return (addr<FWL_TOP?addr:addr-FWL_TOP+FWM_RAM_SIZE)/4096;
+}
+static inline uint64_t fwm_page_gpa(unsigned page){
+ uint64_t off=(uint64_t)page*4096;
+ return off<FWM_RAM_SIZE?off:FWL_TOP+off-FWM_RAM_SIZE;
+}
 #define FWM_FLASH_MAX (4u*1024u*1024u)
 #define FWM_FLASH_PAGES (FWM_FLASH_MAX/4096u)
 #define FWM_RAM_TABLES (FWM_RAM_PAGES/512u)
 #define FWM_FLASH_TABLE_START (4u+FWM_RAM_TABLES)
-#define FWM_TABLE_PAGES (FWM_FLASH_TABLE_START+2u)
+#define FWM_TABLE_PAGES (FWM_FLASH_TABLE_START+2u+FWM_HIGH_GIB)
 #define FWM_HASH_SLOTS (1u<<FWM_HASH_BITS)
 /* Fresh zeroed, static/heap object only. No VMX is executed.
  * Allocator/map/writeback callbacks remain trusted: unique exclusively-owned

@@ -16,6 +16,7 @@ kernel_entry:
 .size kernel_entry, .-kernel_entry
 .section .bss,"aw",@nobits
 .balign 16
+.globl kernel_startup_stack,kernel_startup_stack_top
 kernel_startup_stack:
     .skip 32768
 kernel_startup_stack_top:

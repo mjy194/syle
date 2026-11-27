@@ -2085,6 +2085,18 @@ exception_common:
     testb $3,144(%r12)
     jnz .Llinux_no_fixup
     movq 120(%r12),%rdi
+#ifdef SYLE_KERNEL_DEBUG
+    cmpq $3,%rdi
+    jne .Lnot_debug_break
+    movq %r12,%rdi
+    andq $-16,%rsp
+    call kernel_debug_trap
+    movq %r12,%rsp
+    testb %al,%al
+    jnz .Llinux_resume
+    jmp .Llinux_no_fixup
+.Lnot_debug_break:
+#endif
     cmpq $6,%rdi
     je .Llinux_try_fixup
     cmpq $13,%rdi
@@ -2096,6 +2108,7 @@ exception_common:
     movq %r12,%rsp
     testb %al,%al
     jz .Llinux_no_fixup
+.Llinux_resume:
     movb $0,exception_entered(%rip)
     popq %r15
     popq %r14
@@ -2123,6 +2136,14 @@ exception_common:
 2:  cli
     hlt
     jmp 2b
+#ifdef SYLE_KERNEL_DEBUG
+.globl kernel_debug_break
+kernel_debug_break:
+    int3
+.globl kernel_debug_break_return
+kernel_debug_break_return:
+    ret
+#endif
 # NMI during an existing fatal exception: best-effort COM1 marker only.
 # No stack use, calls, framebuffer, or dependency on C console state. Hardware
 # NMI blocking remains active (no IRET); dedicated scratch slots cannot reenter

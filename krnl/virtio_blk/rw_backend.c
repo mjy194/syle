@@ -10,6 +10,7 @@ bool vrw_init(struct vrw*s,struct vro_io io,struct vrw_store disk,uint32_t pfn){
  if(!s)return false;
  *s=(struct vrw){.io=io,.store=disk,.base=(uint64_t)pfn<<12,.failed=true};
  if(!io.admit||!io.read||!io.write||!io.release||!disk.sectors||disk.sectors>UINT64_MAX/512||!disk.read||!disk.write||!disk.flush||!pfn)return false;
+ if(disk.batch&&(!disk.batch->transfer||disk.batch->sectors<2||disk.batch->sectors>VRW_BATCH_SECTORS))return false;
  if(!span(s,s->base,8192,false)||!span(s,s->base,8192,true))return false;
  s->failed=false;return true;
 }
@@ -73,6 +74,19 @@ int vrw_poll(struct vrw *s){
   uint32_t n=remaining<d[i].len?(uint32_t)remaining:d[i].len;
   if(kind==8&&n){if(!s->io.write(s->io.ctx,d[i].addr,id+(20-remaining),n))return fail_at(s,__LINE__);}
   else for(uint32_t done=0;done<n;){
+   struct vrw_batch *batch=s->store.batch;
+   if(batch&&!cursor&&n-done>=1024){
+    unsigned sectors=(n-done)/512;
+    if(sectors>batch->sectors)sectors=batch->sectors;
+    unsigned bytes=sectors*512;uint64_t addr=d[i].addr+done;
+    if(kind==1&&!s->io.read(s->io.ctx,addr,batch->bytes,bytes))return fail_at(s,__LINE__);
+    if(!batch->transfer(s->store.ctx,kind==1,sector+position/512,sectors,batch->bytes))return fail_at(s,__LINE__);
+    if(kind==0){
+     if(!s->io.write(s->io.ctx,addr,batch->bytes,bytes))return fail_at(s,__LINE__);
+     s->reads+=sectors;
+    }else s->writes+=sectors;
+    position+=bytes;done+=bytes;continue;
+   }
    if(!cursor&&kind==0){if(!s->store.read(s->store.ctx,sector+position/512,scratch))return fail_at(s,__LINE__);s->reads++;}
    unsigned chunk=512-cursor;if(chunk>n-done)chunk=n-done;
    if(kind==0){if(!s->io.write(s->io.ctx,d[i].addr+done,scratch+cursor,chunk))return fail_at(s,__LINE__);}

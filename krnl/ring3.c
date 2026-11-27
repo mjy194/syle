@@ -8,6 +8,9 @@ extern int host_console_recv(void);
 #include "memory.h"
 #include "user_elf.h"
 #include "../efi/src/exceptions.h"
+#ifdef SYLE_KERNEL_DEBUG
+#include "kernel_debugger.h"
+#endif
 
 /* Bounded bootstrap process. Inherit kernel-owned supervisor mappings;
  * user pages live in a separate PML4 slot. Storage belongs to krnl. */
@@ -54,10 +57,7 @@ static void guest_owner_exit(void) {
 }
 static unsigned syscall_count;
 static uint64_t fault_probe_address;
-struct frame {
-    uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;
-    uint64_t vector,error,rip,cs,rflags,rsp,ss;
-};
+
 #ifdef SYLE_RING3_DIAGNOSTIC
 static __attribute__((noreturn)) void finish(int pass) {
     log_text(pass ? "RING3.PASS\n" : "RING3.FAIL\n");
@@ -146,6 +146,9 @@ static __attribute__((noreturn)) void runtime(void) {
     log_text("WX.ALIAS_WRITE_TEST address="); log_hex(alias);
     *(volatile unsigned char *)(uintptr_t)alias = 0x90;
     panic("WX ALIAS WRITE WAS ALLOWED");
+#endif
+#ifdef SYLE_KERNEL_DEBUG
+    kernel_debug_register_stacks(kernel_stack, sizeof kernel_stack, syscall_stack, sizeof syscall_stack);
 #endif
     exceptions_user_setup((uintptr_t)(syscall_stack + sizeof syscall_stack), ring3_syscall_entry);
     log_text("RING3.OWN_CR3_AND_STACK\nRING3.USER_RX_DATA_RW_NX\n");

@@ -101,6 +101,13 @@ int main(void){
   assert(*value(&v,0x4826)==1&&!*value(&v,0x4824)&&*value(&v,0x6820)==0x206);
   assert(trace.opcode==0xf4&&trace.available==15);
  }
+#ifdef SYLE_M2_WINDOWS
+ v=initial();*value(&v,0x401e)|=1u<<25;
+ rejected(m,&v);
+ *value(&v,0x4002)|=(1u<<12)|(1u<<3);rejected(m,&v);
+ *value(&v,0x4002)&=~(1u<<12);s=(struct fhl_state){0};
+ assert(fhl_handle(&s,m,true,true,&v,rd,wr,&trace)==FAT_COMMITTED&&s.halted);
+#endif
  for(unsigned n=1;n<=23;n++){v=initial();v.fail_read=n;rejected(m,&v);assert(v.reads==n);}
  const struct field invalid[]={
  {0x4402,0x8000000c},{0x4402,52},{0x440c,0},{0x440c,2},{0x440c,UINT64_C(0x100000001)},
@@ -159,6 +166,13 @@ int main(void){
  s=halted(m,&v);assert(fhl_after(&s,true,true,true,false,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
  s=halted(m,&v);assert(fhl_after(&s,true,true,false,true,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
  s=halted(m,&v);*value(&v,0x4826)=1;assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
+#ifdef SYLE_M2_WINDOWS
+ s=halted(m,&v);*value(&v,0x4824)=8;
+ assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1);
+#endif
+ /* An injected handler may reach WBINVD as its first intercepted instruction. */
+ s=halted(m,&v);*value(&v,0x4402)=54;
+ assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1&&!s.halted);
  s=halted(m,&v);*value(&v,0x4402)=7;assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_FATAL);
  irq_cycle(m);
  assert(!memcmp(before,h.bytes,total));assert(fwm_release(m)&&!h.live);

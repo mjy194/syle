@@ -13,7 +13,7 @@ struct fcmi_state { uint8_t above16_low,above16_high; bool ready; };
  * kinds, overlaps, overflow, nonzero RAM base or any unsupported RAM size.
  * Fresh zeroed state required; failure leaves state unchanged. */
 bool fcmi_init(struct fcmi_state*,const struct fwl_plan*);
-/* 34/35: memory above16MiB in LE16 64KiB units; 5b/5c/5d: zero upper RAM.
+/* 34/35: memory above16MiB in LE16 64KiB units; 5b/5c/5d: RAM above 4 GiB in LE24 64 KiB units.
  * Only these five indices accepted. No implicit index masking or unknown-zero
  * policy; IO layer separately admits index-port/NMI latch and read direction.
  * False leaves output unchanged. No data-write API. */

@@ -13,3 +13,11 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/linux_gs_c
 ASAN_OPTIONS=detect_leaks=0 "$tmp/gs"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr.c" -o "$tmp/windows-msr"
 "$tmp/windows-msr"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$here/../linux_vcpu_state.c" -o "$tmp/windows-msr-switch"
+"$tmp/windows-msr-switch"
+
+cc -std=c11 -Wall -Wextra -Werror "$here/firmware_windows_ps2.c" -o "$tmp/windows-ps2"
+"$tmp/windows-ps2"
+
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DSYLE_M2_WINDOWS "$here/guest_pmu.c" -o "$tmp/pmu"
+"$tmp/pmu"

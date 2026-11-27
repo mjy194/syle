@@ -8,7 +8,7 @@ enum fir_result fir_classify(const struct fir_identity*i,const struct fir_eviden
  if(e->reason==UINT32_C(0x80000021)||e->reason==UINT32_C(0x80000022))return FIR_NO_ENTRY;
  if(e->reason&~UINT32_C(0xffff))return FIR_UNKNOWN;
  switch(e->reason){
- case 10:case 14:case 16:case 28:case 29:case 30:case 31:case 32:case 40:case 12:
+ case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:case 32:case 40:case 12:
   return FIR_ACCEPTED; /* Instruction exit, after injected event. */
  case 48:
   /* SDM28.2.4: EPT during event delivery reports vectoring-valid. Handler

@@ -17,8 +17,11 @@ bool fboot_query(const struct fcp_host*h,bool source,uint32_t leaf,uint32_t sub,
  if(leaf==1||(leaf>1&&leaf<0x80000000u)||leaf>0x80000008u)r.d|=0x2008;
  if(leaf==0x80000001)r.d|=0x800;
 #ifdef SYLE_M2_WINDOWS
- /* This single-vCPU profile derives the TSC from the verified
+ /* The Windows profile derives the TSC from the verified
   * invariant 10 MHz reference, including while the guest is halted. */
+#ifdef SYLE_WINDOWS_RAM_4G
+ if(leaf==0x80000008)r.a=FBOOT_PHYSICAL_BITS|(48u<<8);
+#endif
  if(leaf==0x80000007)r.d|=1u<<8;
  if(leaf==1)r.d|=h->basic_edx&((1u<<12)|(1u<<14)|(1u<<16));
  /* These instructions use the existing GPR/XMM state. */

@@ -19,10 +19,14 @@ enum fat_result fhl_handle(struct fhl_state*s,struct firmware_memory*memory,bool
  for(unsigned i=0;i<sizeof fields/sizeof*fields;i++)if(!r(c,fields[i],&v[i]))return FAT_REJECTED;
  struct fhl_trace t={.reason=v[0],.rip=v[1],.flags=v[3],.blocking=v[4],.activity=v[20]};
  if(trace)*trace=t;
+ bool controls_ok=v[10]==0xc2;
+#ifdef SYLE_M2_WINDOWS
+ controls_ok|=v[10]==(0xc2|(1u<<25))&&(v[9]&((1u<<12)|(1u<<3)))==(1u<<3);
+#endif
  if(v[0]!=12||v[2]!=1||!flags_ok(v[3])||!(v[3]&0x200)||v[4]>2||v[5]||
  v[6]!=0x400||v[7]||v[8]>UINT32_MAX||(v[8]&0x80000000)||
  v[9]>UINT32_MAX||(v[9]&UINT64_C(0x80000080))!=UINT64_C(0x80000080)||(v[9]&4)||
- v[10]!=0xc2||v[11]>UINT32_MAX||!(v[11]&0x200)||v[12]||
+ !controls_ok||v[11]>UINT32_MAX||!(v[11]&0x200)||v[12]||
  v[18]>UINT32_MAX||v[19]>UINT16_MAX||v[20]||v[21]>UINT32_MAX||(v[21]&0x60)||
  v[22]>UINT32_MAX||(v[22]&0x49)!=0x49||
  !canonical(v[1])||v[1]==UINT64_MAX||!canonical(v[1]+1))return FAT_REJECTED;
@@ -40,8 +44,8 @@ enum fat_result fhl_handle(struct fhl_state*s,struct firmware_memory*memory,bool
  s->halted=true;s->completed++;s->busy=false;return FAT_COMMITTED;
 }
 static bool receipt_reason(uint64_t reason){
- switch(reason){case 10:case 14:case 16:case 28:case 29:case 30:case 31:
- case 32:case 40:case 12:case 48:case 52:return true;default:return false;}
+ switch(reason){case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:
+ case 32:case 40:case 12:case 48:case 52:case 54:return true;default:return false;}
 }
 enum fat_result fhl_after(struct fhl_state*s,bool exclusive,bool proven,bool injected,
  bool receipt,void*c,bool(*r)(void*,uint32_t,uint64_t*),
@@ -54,7 +58,12 @@ enum fat_result fhl_after(struct fhl_state*s,bool exclusive,bool proven,bool inj
  uint64_t v[sizeof fields/sizeof*fields];
  for(unsigned i=0;i<sizeof fields/sizeof*fields;i++)if(!r(c,fields[i],&v[i]))return fatal(s);
  if(trace)*trace=(struct fhl_trace){.reason=v[0],.rip=v[1],.flags=v[2],.blocking=v[3],.activity=v[4]};
- if(!flags_ok(v[2])||v[3]>2||v[4]>1||v[5]||v[6]!=0x400||v[7]||
+ uint64_t shadow=v[3];
+#ifdef SYLE_M2_WINDOWS
+ /* An exit inside the handler can still carry virtual-NMI blocking. */
+ if(injected)shadow&=~UINT64_C(8);
+#endif
+ if(!flags_ok(v[2])||shadow>2||v[4]>1||v[5]||v[6]!=0x400||v[7]||
  v[8]>UINT32_MAX||(v[8]&0x80000000)||v[9]>UINT32_MAX||(v[9]&0x80000000))return fatal(s);
  if(injected){
   if(!receipt_reason(v[0])||v[4]||s->wakeups==UINT64_MAX)return fatal(s);

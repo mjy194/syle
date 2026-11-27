@@ -7,7 +7,17 @@ int main(void){
  struct fwl_request r={FWM_RAM_SIZE,3653632,540672,36};struct fwl_plan p;assert(fwl_plan_build(&r,&p));
  struct fcmi_state s={0};assert(fcmi_init(&s,&p));assert(s.above16_low==0&&s.above16_high==FCMI_ABOVE16_HIGH);
  uint8_t lo=0xff,hi=0xff;assert(fcmi_read(&s,0x34,&lo)&&fcmi_read(&s,0x35,&hi));assert((((uint64_t)hi<<8|lo)<<16)+0x1000000==p.ram.size);
- for(unsigned i=0x5b;i<=0x5d;i++){uint8_t v=0xff;assert(fcmi_read(&s,i,&v)&&!v);}
+ uint64_t high=0;
+ for(unsigned i=0;i<3;i++){
+  uint8_t v;assert(fcmi_read(&s,0x5b+i,&v));high|=(uint64_t)v<<(16+8*i);
+ }
+ assert(high==FWM_HIGH_BYTES);
+ assert(!fwm_ram_range(FWM_RAM_SIZE,1)&&!fwm_ram_range(FWM_RAM_SIZE-1,2));
+ if(high){
+  assert(fwm_ram_range(FWL_TOP,high)&&!fwm_ram_range(FWL_TOP,high+1));
+  assert(fwm_page_gpa(fwm_ram_index(FWL_TOP))==FWL_TOP);
+  assert(fwm_page_gpa(FWM_RAM_PAGES-1)==FWL_TOP+high-4096);
+ }
  for(unsigned i=0;i<256;i++)if(i!=0x34&&i!=0x35&&(i<0x5b||i>0x5d)){uint8_t v=0xa5;assert(!fcmi_read(&s,i,&v)&&v==0xa5);}
  struct fcmi_state old=s;assert(!fcmi_init(&s,&p)&&!memcmp(&old,&s,sizeof s));
  uint8_t v=0xa5;struct fcmi_state zero={0};assert(!fcmi_read(&zero,0x34,&v)&&v==0xa5);assert(!fcmi_read(0,0x34,&v)&&!fcmi_read(&s,0x34,0));assert(!fcmi_init(0,&p)&&!fcmi_init(&zero,0));
@@ -24,5 +34,5 @@ int main(void){
  /* No borrowed layout pointer: caller mutations do not rewrite size facts. */
  p.ram.size=0;assert(fcmi_read(&s,0x35,&v)&&v==hi);struct fcmi_state clone=s;clone.above16_high++;v=0xa5;assert(!fcmi_read(&clone,0x35,&v)&&v==0xa5);
  r.code_size=65536;r.vars_size=4096;assert(fwl_plan_build(&r,&p));memset(&zero,0,sizeof zero);assert(fcmi_init(&zero,&p));
- printf("firmware CMOS memory: %u MiB layout encoding, zero upper RAM, rejects PASS\n",FWM_RAM_MIB);return 0;
+ printf("firmware CMOS memory: %u MiB layout encoding, upper RAM encoding, rejects PASS\n",FWM_RAM_MIB);return 0;
 }

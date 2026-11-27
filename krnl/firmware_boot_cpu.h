@@ -2,6 +2,23 @@
 #define SYLE_FIRMWARE_BOOT_CPU_H
 #include "firmware_active_cpu_tsc.h"
 #include <stddef.h>
+#ifdef SYLE_M2_WINDOWS
+#include "firmware_cpu_mode.h"
+static inline void win_xstate_cpuid(uint32_t leaf,uint32_t sub,uint32_t caps,uint64_t cr4,struct fcp_result *r){
+ if(leaf==7&&!sub&&(caps&FCM_FSGSBASE))r->b|=1;
+ if(!(caps&FCM_OSXSAVE))return;
+ if(leaf==1){
+  r->c|=1u<<26;
+  if(cr4&FCM_OSXSAVE)r->c|=1u<<27;
+ }
+ if(leaf==13&&!sub)*r=(struct fcp_result){3,576,576,0};
+}
+#endif
+#ifdef SYLE_WINDOWS_RAM_4G
+#define FBOOT_PHYSICAL_BITS 36u
+#else
+#define FBOOT_PHYSICAL_BITS 32u
+#endif
 /* One fixed reset-through-Linux CPU contract; host capability checked. */
 bool fboot_query(const struct fcp_host*,bool,uint32_t,uint32_t,struct fcp_result*);
 bool fboot_efer_allowed(uint64_t);

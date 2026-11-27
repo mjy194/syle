@@ -3,8 +3,12 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
- "$here/../firmware_layout.c" "$here/../firmware_vcpu_plan.c" "$here/firmware_vcpu_plan.c" -o "$tmp/test"
-ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
+for profile in default windows; do
+ flags=
+ if [ "$profile" = windows ]; then flags=-DSYLE_M2_WINDOWS; fi
+ ${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+  "$here/../firmware_layout.c" "$here/../firmware_vcpu_plan.c" "$here/firmware_vcpu_plan.c" -o "$tmp/test"
+ ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
+done
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
  -c "$here/../firmware_vcpu_plan.c" -o "$tmp/plan.o"

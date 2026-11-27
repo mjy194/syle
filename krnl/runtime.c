@@ -2,6 +2,9 @@
 #include "../include/syle/boot_validate.h"
 #include "../efi/src/console.h"
 #include "../efi/src/exceptions.h"
+#ifdef SYLE_KERNEL_DEBUG
+#include "kernel_debugger.h"
+#endif
 
 /* Independent kernel diagnostics. UART was initialized by EFI; no firmware
  * service or EFI library is called by this separately linked ELF image. */
@@ -52,13 +55,21 @@ static void serial_putc(char c) {
     }
     uart_present = 0; /* One exhausted polling budget disables the channel. */
 }
-#ifdef SYLE_HOST_UART_INPUT
+#if defined(SYLE_HOST_UART_INPUT) || defined(SYLE_KERNEL_DEBUG)
 #include "host_uart_input.h"
 static uint8_t host_uart_read8(void *ctx,uint16_t port) {
     (void)ctx;return in8(port);
 }
 int host_console_recv(void) {
     return host_uart_poll(uart_present!=0,0,host_uart_read8);
+}
+#endif
+#ifdef SYLE_KERNEL_DEBUG
+unsigned kernel_debug_serial_begin(void) {
+    if (!uart_present) serial_probe();
+    unsigned previous = output_mode;
+    log_output_mode(1);
+    return previous;
 }
 #endif
 static void log_char(char c) {
@@ -85,6 +96,9 @@ __attribute__((noreturn)) void kernel_runtime(const struct syle_boot_info *boot)
     uart_present = boot->uart_present == 1;
     console_bind(&boot->framebuffer);
     log_text("KRNL.STANDALONE_ELF\nKRNL.OWN_STARTUP_STACK\n");
+#ifdef SYLE_KERNEL_DEBUG
+    kernel_debug_stop("kernel startup", 0);
+#endif
     /* Downstream PMM/paging must see the same disabled-screen decision. */
     static struct syle_boot_info normalized;
     normalized = *boot;

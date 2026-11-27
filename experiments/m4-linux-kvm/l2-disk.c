@@ -71,7 +71,7 @@ bool l2_disk_open(struct l2_disk *d,const char *path,void *ram) {
     struct stat st;
     if(fstat(fd,&st)<0 || !exclusive(fd,&st)) goto fail;
     if(!S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size%512) { errno=EINVAL; goto fail; }
-    d->store=(struct vrw_store){(void *)(intptr_t)fd,(uint64_t)st.st_size/512,disk_read,disk_write,flush};
+    d->store=(struct vrw_store){(void *)(intptr_t)fd,(uint64_t)st.st_size/512,disk_read,disk_write,flush,0};
     d->dma=(struct vro_io){ram,span,dma_read,dma_write,publish};
     return true;
 fail:

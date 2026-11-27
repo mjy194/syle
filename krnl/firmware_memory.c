@@ -1,6 +1,6 @@
 #include "firmware_memory.h"
 #define PAGE UINT64_C(4096)
-_Static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_TABLES<=512u,"low EPT layout");
+_Static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_SIZE<=UINT64_C(0x40000000),"low EPT layout");
 _Static_assert(FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES<FWM_HASH_SLOTS,"owned set capacity");
 static void wipe(void*p,size_t n){unsigned char*b=p;while(n--)*b++=0;}
 static void bytes(void*d,const void*s,size_t n){unsigned char*a=d;const unsigned char*b=s;while(n--)*a++=*b++;}
@@ -71,10 +71,10 @@ bool fwm_release(struct firmware_memory*m){
  return ok;
 }
 static bool ram_copy(struct firmware_memory*m,uint64_t a,void*buffer,size_t n,bool write){
- if(!m||!m->prepared||m->quarantined||!buffer||!n||a>FWM_RAM_SIZE||n>FWM_RAM_SIZE-a)return false;
+ if(!m||!m->prepared||m->quarantined||!buffer||!fwm_ram_range(a,n))return false;
  unsigned char*b=buffer;
  while(n){unsigned off=a&(PAGE-1);size_t k=PAGE-off;if(k>n)k=n;
-  unsigned char*p=map(m,m->ram[a/PAGE]);if(!p)return false;
+  unsigned char*p=map(m,m->ram[fwm_ram_index(a)]);if(!p)return false;
   if(write)bytes(p+off,b,k);else bytes(b,p+off,k);
   a+=k;b+=k;n-=k;
  }return true;
@@ -103,8 +103,14 @@ bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
  if(!root||!pdpt||!lo||!hi)goto fail;
  root[0]=m->tables[1]|7;pdpt[0]=m->tables[2]|7;pdpt[3]=m->tables[3]|7;
  for(unsigned i=0;i<FWM_RAM_TABLES;i++){
-  uint64_t*pt=map(m,m->tables[4+i]);if(!pt)goto fail;lo[i]=m->tables[4+i]|7;
-  for(unsigned j=0;j<512;j++)pt[j]=m->ram[i*512+j]|7|fwm_leaf_type(m,(uint64_t)(i*512+j)*PAGE);
+  uint64_t gpa=fwm_page_gpa(i*512);
+  if(gpa>=FWL_TOP && !(i%512)){
+   unsigned index=FWM_FLASH_TABLE_START+2+(unsigned)((gpa-FWL_TOP)>>30);
+   pdpt[gpa>>30]=m->tables[index]|7;
+   lo=map(m,m->tables[index]);if(!lo)goto fail;
+  }
+  uint64_t*pt=map(m,m->tables[4+i]);if(!pt)goto fail;lo[i%512]=m->tables[4+i]|7;
+  for(unsigned j=0;j<512;j++)pt[j]=m->ram[i*512+j]|7|fwm_leaf_type(m,fwm_page_gpa(i*512+j));
  }
  /* Flash occupies a suffix of the final 4MiB. Only populated PT parents are
   * installed; the rest of high GPA and every intermediate hole stays absent. */
@@ -122,7 +128,7 @@ fail:
 }
 
 #ifdef SYLE_M2_WINDOWS
-/* The sole guest vCPU is stopped. Keep identity and permissions exact and
+/* All guest vCPUs must be stopped. Keep identity and permissions exact and
  * require single-context INVEPT before the next entry. */
 bool fwm_update_types(struct firmware_memory*m){
  if(!m->prepared||m->quarantined)return false;
@@ -132,7 +138,7 @@ bool fwm_update_types(struct firmware_memory*m){
   for(unsigned j=0;j<512;j++){
    unsigned page=i*512+j;uint64_t expected=m->ram[page]|7;
    if((pt[j]&~UINT64_C(0x38))!=expected)return false;
-   pt[j]=expected|fwm_leaf_type(m,(uint64_t)page*PAGE);
+   pt[j]=expected|fwm_leaf_type(m,fwm_page_gpa(page));
   }
  }
  for(unsigned i=0;i<m->flash_pages;i++){

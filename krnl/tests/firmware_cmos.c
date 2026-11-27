@@ -45,6 +45,14 @@ int main(void){
  }
  struct fcr_state invalid={0};struct fwl_plan bad=layout;bad.ram.size-=4096;
  assert(!fcr_init(&invalid,&bad,1,0)&&!invalid.ready);
+ /* An AP selects a CMOS register and the BSP reads through the shared latch. */
+ struct fcr_state shared={0};assert(fcr_init(&shared,&layout,1,0));
+ uint64_t ap[15]={0},bsp[15]={0};
+ ap[0]=0x89;bsp[0]=0x1234ff;
+ assert(io(&shared,ap,0x70,false,0)&&shared.rtc.index==9&&shared.rtc.nmi_mask);
+ assert(io(&shared,bsp,0x71,true,0)&&bsp[0]==0x123400&&ap[0]==0x89);
+ bsp[0]=7;assert(io(&shared,bsp,0x70,false,0)&&!shared.rtc.nmi_mask);
+ assert(io(&shared,ap,0x71,true,0)&&ap[0]==1&&bsp[0]==7);
  /* Same elapsed Hv source, declared synthetic calendar, no host time. */
  struct fcr_state date={0};assert(fcr_init(&date,&layout,1,500));
  g[0]=0;assert(io(&date,g,0x70,false,500));assert(io(&date,g,0x71,true,10000500)&&(g[0]&255)==1);

@@ -31,7 +31,7 @@ bool fbg_inject(struct fbg_state*s,const struct fmm_memory*m,const struct fbg_ex
 bool fbg_after(struct fbg_state*s,uint32_t reason,uint32_t vector,uint32_t interruption,void*c,bool(*w)(void*,uint32_t,uint64_t)){
  if(!s)return false;
  if(s->failed||s->busy||!s->pending||!w||(vector&0x80000000u)||(interruption&0x80000000u)){s->failed=true;return false;}
- switch(reason){case 10:case 14:case 16:case 28:case 29:case 30:case 31:case 32:case 40:break;default:s->failed=true;return false;}
+ switch(reason){case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:case 32:case 40:break;default:s->failed=true;return false;}
  s->busy=true;
  if(!w(c,0x4016,0)||s->failed||!w(c,0x4018,0)||s->failed||!w(c,0x401a,0)||s->failed){s->busy=false;s->failed=true;return false;}
  s->pending=false;s->busy=false;return true;

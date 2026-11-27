@@ -3,7 +3,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Per-guest state for the single-vCPU, 32-bit physical address profile. */
+/* Guest physical address width exposed by CPUID and the MTRR model. */
+#ifdef SYLE_WINDOWS_RAM_4G
+#define WIN_PHYS_BITS 36u
+#else
+#define WIN_PHYS_BITS 32u
+#endif
+#define WIN_PHYS_PAGE_MASK (((UINT64_C(1)<<WIN_PHYS_BITS)-1)&~UINT64_C(4095))
 struct win_cpu_msrs {
  uint64_t ranges[16], fixed[11], default_type;
  uint64_t machine_status, bank_control[4];
@@ -40,7 +46,7 @@ static inline unsigned win_mtrr_type(const struct win_cpu_msrs *cpu,uint64_t add
  unsigned types=0;
  for(unsigned i=0;i<16;i+=2){
   uint64_t mask=cpu->ranges[i+1];
-  if((mask&0x800)&&!((cpu->ranges[i]^addr)&mask&UINT64_C(0xfffff000)))
+  if((mask&0x800)&&!((cpu->ranges[i]^addr)&mask&WIN_PHYS_PAGE_MASK))
    types|=1u<<(cpu->ranges[i]&255);
  }
  if(!types)return cpu->default_type&255;
@@ -55,6 +61,11 @@ enum win_msr_result { WIN_MSR_UNKNOWN, WIN_MSR_VALID, WIN_MSR_INVALID };
 static inline enum win_msr_result win_model_msr(struct win_cpu_msrs *cpu,
  uint32_t id,bool write,uint64_t *value){
  uint64_t *slot;
+ if(id==0x1a0){
+  /* Fast strings enabled, PEBS and BTS unavailable. */
+  if(write&&*value!=0x1801)return WIN_MSR_INVALID;
+  *value=0x1801;return WIN_MSR_VALID;
+ }
  if(id==0xfe||id==0x179){
   if(write)return WIN_MSR_INVALID;
   /* MTRRCAP has eight variable ranges, fixed ranges and WC. MCG_CAP
@@ -65,7 +76,7 @@ static inline enum win_msr_result win_model_msr(struct win_cpu_msrs *cpu,
  if(id>=0x200&&id<=0x20f){
   slot=&cpu->ranges[id-0x200];
   if(write){
-   if(*value>>32)return WIN_MSR_INVALID;
+   if(*value>>WIN_PHYS_BITS)return WIN_MSR_INVALID;
    if(id&1){
     if(*value&0x7ff)return WIN_MSR_INVALID;
    }else if((*value&0xf00)||!win_memtype(*value&255))return WIN_MSR_INVALID;

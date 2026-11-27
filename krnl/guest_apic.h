@@ -9,6 +9,7 @@
 struct guest_apic {
     struct lapic irq; /* priority core, internal x2APIC register encoding */
     bool x2apic;
+    bool nmi_pending;
     uint32_t ldr, dfr;
     struct lapic_timer timer;
     uint32_t lvt[6]; /* CMCI, thermal, perf, LINT0, LINT1, error */
@@ -16,6 +17,21 @@ struct guest_apic {
     uint32_t pending_level[8];
     uint64_t icr;
 };
+/* Flat xAPIC destination selection, shared by fixed interrupts and NMIs. */
+static inline bool guest_apic_target(unsigned sender,unsigned id,uint32_t ldr,
+                                     unsigned destination,uint32_t command) {
+    switch ((command >> 18) & 3) {
+    case 1: return id == sender;
+    case 2: return true;
+    case 3: return id != sender;
+    default: return (command & 0x800) ? ((ldr >> 24) & destination) != 0
+                                      : destination == 255 || id == destination;
+    }
+}
+/* The VM-entry event slot is shared with exceptions and ordinary IRQs. */
+static inline bool guest_apic_nmi_ready(uint64_t blocking,uint64_t entry) {
+    return !(blocking & ((1u<<0)|(1u<<1)|(1u<<3))) && !entry;
+}
 struct guest_apic_effect { bool eoi, level; uint8_t vector; };
 void guest_apic_init(struct guest_apic *, uint64_t now); /* explicit x2APIC */
 void guest_apic_init_mode(struct guest_apic *,uint64_t now,bool x2apic);

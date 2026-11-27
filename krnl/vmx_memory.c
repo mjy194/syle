@@ -50,28 +50,31 @@ static uint64_t read_msr(uint32_t n) {
     __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(n));
     return ((uint64_t)d<<32)|a;
 }
-int vmx_memory_region_wb(uint64_t physical) {
-    /* Bootstrap-only, one CPU and interrupts disabled. Snapshot is private to
-     * this call; no hidden static cache can survive a later MTRR change. */
-    struct vmx_memory_snapshot s={0};
+int vmx_memory_capture_snapshot(struct vmx_memory_snapshot *s) {
+    if (!s) return 0;
+    *s=(struct vmx_memory_snapshot){0};
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1u),"c"(0u));
-    s.cpu_mtrr=!!(d&(1u<<12)); s.cpu_pat=!!(d&(1u<<16));
-    if (!s.cpu_mtrr || !s.cpu_pat) return 0;
+    s->cpu_mtrr=!!(d&(1u<<12)); s->cpu_pat=!!(d&(1u<<16));
+    if (!s->cpu_mtrr || !s->cpu_pat) return 0;
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0u));
     if (a<0x80000008u) return 0;
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000008u),"c"(0u));
-    s.physical_bits=a&255;
-    __asm__ volatile("mov %%cr0,%0":"=r"(s.cr0));
-    s.cap=read_msr(0xfe); s.def_type=read_msr(0x2ff); s.pat=read_msr(0x277);
-    for (unsigned i=0;i<(s.cap&255);++i) {
-        s.variable[i].base=read_msr(0x200+i*2);
-        s.variable[i].mask=read_msr(0x201+i*2);
+    s->physical_bits=a&255;
+    __asm__ volatile("mov %%cr0,%0":"=r"(s->cr0));
+    s->cap=read_msr(0xfe); s->def_type=read_msr(0x2ff); s->pat=read_msr(0x277);
+    for (unsigned i=0;i<(s->cap&255);++i) {
+        s->variable[i].base=read_msr(0x200+i*2);
+        s->variable[i].mask=read_msr(0x201+i*2);
     }
-    if ((s.cap&(U64(1)<<8)) && (s.def_type&(U64(1)<<10))) {
-        s.fixed[0]=read_msr(0x250); s.fixed[1]=read_msr(0x258); s.fixed[2]=read_msr(0x259);
-        for (unsigned i=0;i<8;++i) s.fixed[i+3]=read_msr(0x268+i);
+    if ((s->cap&(U64(1)<<8)) && (s->def_type&(U64(1)<<10))) {
+        s->fixed[0]=read_msr(0x250); s->fixed[1]=read_msr(0x258); s->fixed[2]=read_msr(0x259);
+        for (unsigned i=0;i<8;++i) s->fixed[i+3]=read_msr(0x268+i);
     }
-    return vmx_memory_snapshot_region_wb(&s,physical);
+    return 1;
+}
+int vmx_memory_region_wb(uint64_t physical) {
+    struct vmx_memory_snapshot s;
+    return vmx_memory_capture_snapshot(&s)&&vmx_memory_snapshot_region_wb(&s,physical);
 }
 #endif

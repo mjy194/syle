@@ -52,7 +52,7 @@ build/fdisk-msr-bank.o: ../krnl/linux_msr_bank.c | build
 build/krnl-firmware-disk.elf: build/fdisk-microcode.o build/fdisk-cpu-commit.o build/fdisk-linux-policy.o build/fdisk-msr-bank.o
 
 # Preserve loader bounds; debugging sections are not guest runtime bytes.
-FQ_POST_LINK := $(OBJCOPY) --strip-debug
+FQ_POST_LINK = $(OBJCOPY) --only-keep-debug $@ $@.debug && $(OBJCOPY) --strip-debug
 
 build/fdisk-invlpg.o: ../krnl/firmware_boot_invlpg.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
