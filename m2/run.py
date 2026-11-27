@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -17,13 +18,26 @@ p.add_argument('--disk',type=Path,required=True,help='persistent disk, raw image
 p.add_argument('--disk-format', choices=('raw','qcow2'), default='raw',
                help='qcow2 uses an existing standalone guest disk copy')
 p.add_argument('--disk-snapshot',action='store_true',help='discard guest disk writes at the end of this launch')
+p.add_argument('--disk-overlay',action='store_true',help='allow an existing private qcow2 overlay and retain writes in it')
 p.add_argument('--vars',type=Path,required=True)
 p.add_argument('--socket',action='store_true',help='use serial.sock for an external terminal')
 p.add_argument('--check',action='store_true',help='run the serial acceptance check and shut down QEMU')
 p.add_argument('--idle',type=int,default=130,help='seconds of guest idle in --check mode')
 p.add_argument('--display',choices=('none','gtk'),default='none')
 p.add_argument('--host-parallel',action='store_true',help='pin the Syle host vCPUs to distinct physical cores')
+p.add_argument('--debug',action='store_true',help='pause at reset and expose Syle to local GDB')
 a=p.parse_args()
+if a.disk_overlay and (a.disk_snapshot or a.disk_format!='qcow2'):
+    p.error('--disk-overlay requires qcow2 without --disk-snapshot')
+if a.debug and a.check:
+    p.error('--debug requires interactive execution and cannot be combined with --check')
+windows_profile=a.build/'windows-profile'
+host_memory='512M'
+if windows_profile.is_file():
+    guest_mib=windows_profile.read_text().strip() or '1024'
+    if guest_mib not in ('1024','4096'):
+        p.error('invalid Windows RAM size in build profile')
+    host_memory=f'{int(guest_mib)+1024}M'
 host_profile=a.build/'host-cpus'
 if host_profile.is_file():
     value=host_profile.read_text().strip()
@@ -56,9 +70,9 @@ if not disk.is_file() or disk.samefile(a.seed) or ',' in str(disk):
 if a.disk_format=='qcow2':
     info=json.loads(subprocess.check_output(['qemu-img','info','--output=json','-f','qcow2',str(disk)]))
     size=info['virtual-size']
-    if (info.get('backing-filename') or info['format-specific']['data'].get('data-file')
+    if ((info.get('backing-filename') and not a.disk_overlay) or info['format-specific']['data'].get('data-file')
             or not 0<size<=0x0fffffff*512 or size%512):
-        p.error('requires a standalone qcow2 image with a sector-aligned LBA28 capacity')
+        p.error('requires a sector-aligned LBA28 qcow2 image; backing files require --disk-overlay')
 elif disk.stat().st_size!=67108864:
     p.error('requires a 64 MiB raw disk')
 esp=out/'esp'
@@ -67,12 +81,17 @@ esp=out/'esp'
 built=a.build/'source/efi/build'
 shutil.copyfile(built/'firmware-disk-BOOTX64.EFI',esp/'EFI/BOOT/BOOTX64.EFI')
 shutil.copyfile(built/'krnl-firmware-disk.elf',esp/'syle/krnl.elf')
+if a.debug:
+    symbols=built/'krnl-firmware-disk.elf.debug'
+    if not symbols.is_file():
+        p.error('debug symbols missing: rebuild this profile with m2/build.py')
+    shutil.copyfile(symbols,out/'krnl.debug')
 shutil.copyfile(built/'firmware-mgmt.elf',esp/'syle/mgmt.elf')
 shutil.copyfile(a.seed,esp/'syle/disk.img')
 (esp/'syle/boot.cfg').write_text('default=normal\ntimeout=0\ntitle=Syle\n')
 shutil.copyfile(a.vars,out/'vars.fd')
 cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host,hv-time=on',
-     '-smp',f'{host_cpus},sockets=1,cores={host_cpus},threads=1','-m','2048M' if (a.build/'windows-profile').is_file() else '512M',
+     '-smp',f'{host_cpus},sockets=1,cores={host_cpus},threads=1','-m',host_memory,
      '-drive','if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
      '-drive','if=pflash,format=raw,file=vars.fd','-drive','if=none,id=esp,format=raw,readonly=on,file=fat:esp',
      '-device','virtio-blk-pci,drive=esp,bootindex=1','-nic','none','-display',a.display,'-monitor','none',
@@ -83,7 +102,11 @@ cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host,hv-time=on',
      '-device','piix3-ide,id=persist-ide,addr=05.0',
      '-device','ide-hd,id=persist-drive,bus=persist-ide.0,unit=0,drive=persist-backend,serial=SYLE-PERSIST-0001,bootindex=2']
 if a.host_parallel:
-    cmd.extend(['-S','-qmp','unix:qmp.sock,server=on,wait=off'])
+    cmd.extend(['-qmp','unix:qmp.sock,server=on,wait=off'])
+if a.host_parallel or a.debug:
+    cmd.append('-S')
+if a.debug:
+    cmd.extend(['-gdb','unix:gdb.sock,server=on,wait=off'])
 
 def pin_host_cpus():
     with socket.socket(socket.AF_UNIX) as qmp:
@@ -123,13 +146,18 @@ def pin_host_cpus():
                 assigned.append({'syle_cpu':info['cpu-index'],'host_cpu':cpu,
                                  'package':package,'core':core,'qemu_tid':tid})
             (out/'affinity.json').write_text(json.dumps(assigned,indent=2)+'\n')
-            execute('cont')
+            if not a.debug:
+                execute('cont')
 
 (out/'command.json').write_text(json.dumps(cmd,indent=2))
 with subprocess.Popen(cmd, cwd=out) as vm:
     try:
         if a.host_parallel:
             pin_host_cpus()
+        if a.debug:
+            print('Syle 已暂停在复位入口。在另一个终端运行以下命令连接调试器：', flush=True)
+            helper=Path(__file__).with_name('debug.sh').resolve()
+            print(shlex.join([str(helper),str(out)]), flush=True)
         if a.check:
             subprocess.run([sys.executable, str(Path(__file__).with_name('check_manual.py')),
                             str(out), '--idle', str(a.idle)], check=True)

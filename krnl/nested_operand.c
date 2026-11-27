@@ -46,20 +46,20 @@ bool nested_decode_operand(const uint8_t *code,size_t available,uint64_t rip,
         if(!byte(code,available,&p,&b)) return false;
     }
     if(b!=0x0f || !byte(code,available,&p,&opcode)) return false;
+    uint8_t third=0;
     bool invept=opcode==0x38;
     if(invept) {
-        uint8_t third;
-        if(prefix!=0x66 || !byte(code,available,&p,&third) || third!=0x80)
+        if(prefix!=0x66 || !byte(code,available,&p,&third) || (third!=0x80 && third!=0x81))
             return false;
     }
     if(!byte(code,available,&p,&modrm)) return false;
     struct nested_operand result={.regA=0xff,.regB=0xff};
     unsigned reason=0,mod=modrm>>6,rm=modrm&7,group=(modrm>>3)&7;
     if(invept && mod!=3) {
-        result.op=NVMX_INVEPT;
+        result.op=third==0x80?NVMX_INVEPT:NVMX_INVVPID;
         result.memory=true;
         result.regB=group|((rex&4)?8:0);
-        reason=50;
+        reason=third==0x80?50:53;
     } else if(opcode==0x01 && !prefix) {
         if(modrm==0xc2) { result.op=NVMX_LAUNCH;reason=20; }
         else if(modrm==0xc3) { result.op=NVMX_RESUME;reason=24; }
@@ -70,6 +70,11 @@ bool nested_decode_operand(const uint8_t *code,size_t available,uint64_t rip,
         reason=opcode==0x78?23:25;
         result.regA=rm|((rex&1)?8:0);
         result.regB=group|((rex&4)?8:0);
+#ifdef SYLE_M2_WINDOWS
+    } else if(opcode==0x78 && !prefix && mod!=3) {
+        result.op=NVMX_READ;reason=23;
+        result.memory=true;result.regB=group|((rex&4)?8:0);
+#endif
     } else if(opcode==0xc7 && mod!=3) {
         if(group==6) {
             if(prefix==0xf3) {result.op=NVMX_ON;reason=27;}
@@ -133,7 +138,7 @@ bool nested_decode_operand(const uint8_t *code,size_t available,uint64_t rip,
     uint64_t last;
     unsigned width=invept?16:8;
     if(!canonical48(ea) || !add(ea,width-1,&last) || !canonical48(last) ||
-       (ea&0xfff)>4096-width) return false;
+       (result.op!=NVMX_INVVPID && (ea&0xfff)>4096-width)) return false;
     result.ea=ea;
     result.length=(uint8_t)p;
     *out=result;

@@ -1,15 +1,21 @@
 #include "firmware_mmio_memory.h"
+#include "firmware_cpu_mode.h"
 #ifdef SYLE_M2_WINDOWS
 #include "firmware_windows_cs.h"
 #endif
 static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 /* Only separately admitted IRQ DE profile; default binary mask unchanged. */
 #ifdef SYLE_FIRMWARE_BOOT_LINUX
-#define FMM_CR4_ALLOWED UINT64_C(0x26f8)
+#define FMM_CR4_ALLOWED (UINT64_C(0x26f8)|FCM_PCE|FCM_EXTRA)
 #elif defined(SYLE_FMM_DE_CONFIG)
 #define FMM_CR4_ALLOWED UINT64_C(0x2668)
 #else
 #define FMM_CR4_ALLOWED UINT64_C(0x2660)
+#endif
+#ifdef SYLE_M2_WINDOWS
+#define FMM_PAGE_MASK WIN_PHYS_PAGE_MASK
+#else
+#define FMM_PAGE_MASK UINT64_C(0xfffff000)
 #endif
 static bool mode(const struct fmm_memory*m){return m&&m->memory&&m->memory->prepared&&!m->memory->quarantined&&m->memory->owner.map&&
  (m->cr0&0x80000031)==0x80000031&&!(m->cr0&~(UINT64_C(0x8005003b)|
@@ -28,7 +34,7 @@ static bool mode(const struct fmm_memory*m){return m&&m->memory&&m->memory->prep
 #else
  m->efer==0x500&&
 #endif
- !(m->cr3&~UINT64_C(0xfffff018))&&!m->cs_base&&m->cs_selector&&
+ !(m->cr3&~(FMM_PAGE_MASK|0x18))&&!m->cs_base&&m->cs_selector&&
 #ifdef SYLE_FIRMWARE_BOOT_LINUX
  (((m->cs_selector&7)==0&&(m->cs_ar&~0x8001u)==0x209a)||((m->cs_selector&7)==3&&
 #ifdef SYLE_M2_WINDOWS
@@ -42,15 +48,18 @@ static bool mode(const struct fmm_memory*m){return m&&m->memory&&m->memory->prep
 #endif
 }
 static bool read64(const struct fmm_memory*m,uint64_t p,uint64_t*out){
- if(p>FWM_RAM_SIZE-8)return false;
- if(!fwm_owned_page(m->memory,m->memory->ram[p/4096]))return false;
+#ifdef SYLE_M2_WINDOWS
+ if(m->nested_ram&&!m->nested_ram(p,1,&p))return false;
+#endif
+ if(!fwm_ram_range(p,8))return false;
+ if(!fwm_owned_page(m->memory,m->memory->ram[fwm_ram_index(p)]))return false;
  uint8_t b[8];if(!fwm_read_ram(m->memory,p,b,8))return false;
  uint64_t v=0;for(unsigned i=0;i<8;i++)v|=(uint64_t)b[i]<<(i*8);*out=v;return true;
 }
 #ifdef SYLE_M2_WINDOWS
-/* The guest advertises MAXPHYADDR=32. Bits 51:32 of a present entry are
- * reserved, while bits 62:52 are ignored with protection keys disabled. */
-#define FMM_RESERVED_ADDRESS_BITS UINT64_C(0x000fffff00000000)
+/* Address bits above the guest MAXPHYADDR through bit 51 are reserved.
+ * Bits 62:52 are ignored with protection keys disabled. */
+#define FMM_RESERVED_ADDRESS_BITS (UINT64_C(0x000ffffffffff000)&~WIN_PHYS_PAGE_MASK)
 #else
 #define FMM_RESERVED_ADDRESS_BITS UINT64_C(0x7fffffff00000000)
 #endif
@@ -61,12 +70,15 @@ static bool walk(const struct fmm_memory*m,uint64_t va,enum fmm_access access,
 #ifdef SYLE_M2_WINDOWS
  if(win_compat_cs(m->cs_selector,m->cs_ar)&&va>UINT32_MAX)return false;
 #endif
- uint64_t table=m->cr3&UINT64_C(0xfffff000);bool rw=true,user=true;
+ uint64_t table=m->cr3&FMM_PAGE_MASK;bool rw=true,user=true;
 #ifdef SYLE_M2_WINDOWS
  bool nx=false;
 #endif
  for(unsigned level=0;level<4;level++){
-  if(table>FWM_RAM_SIZE-4096)return false;
+#ifdef SYLE_M2_WINDOWS
+  if(!m->nested_ram)
+#endif
+   if(!fwm_ram_range(table,4096))return false;
   unsigned shift=39-9*level;uint64_t e;
   uint64_t slot=table+((va>>shift)&511)*8;
   bool track_leaf=update&&level==3;
@@ -88,7 +100,7 @@ static bool walk(const struct fmm_memory*m,uint64_t va,enum fmm_access access,
    if(track_leaf)*update=(struct leaf_update){slot,e,e|32|(access==FMM_WRITE?64:0)};
    uint64_t mask=huge?UINT64_C(0x1fffff):4095;
    if(huge&&(e&UINT64_C(0x1fe000)))return false;
-   *out=(e&UINT64_C(0xfffff000)&~mask)|(va&mask);if(attributes){
+   *out=(e&FMM_PAGE_MASK&~mask)|(va&mask);if(attributes){
     *attributes=(rw?0x400:0)|(user?0x200:0);
 #ifdef SYLE_M2_WINDOWS
     if(nx)*attributes|=0x800;
@@ -96,7 +108,7 @@ static bool walk(const struct fmm_memory*m,uint64_t va,enum fmm_access access,
    }
    return true;
   }
-  table=e&UINT64_C(0xfffff000);
+  table=e&FMM_PAGE_MASK;
  }
  return false;
 }
@@ -110,8 +122,8 @@ bool fmm_translate(const struct fmm_memory*m,uint64_t va,enum fmm_access access,
  * Caller freezes memory ownership and page tables while this operation runs. */
 static bool instruction_byte(const struct fmm_memory*m,uint64_t p,uint8_t*out){
  struct firmware_memory*f=m->memory;
- if(p<FWM_RAM_SIZE){
-  return fwm_owned_page(f,f->ram[p/4096])&&fwm_read_ram(f,p,out,1);
+ if(fwm_ram_range(p,1)){
+  return fwm_owned_page(f,f->ram[fwm_ram_index(p)])&&fwm_read_ram(f,p,out,1);
  }
  const struct fwl_region*c=&f->layout.code;
  if(c->kind!=FWL_ROM_CODE||!c->read||!c->execute||c->write||
@@ -130,8 +142,11 @@ size_t fmm_fetch(const struct fmm_memory*m,uint64_t rip,uint8_t b[15]){
   if(!fmm_translate(m,rip+n,FMM_EXEC,&p))break;
   size_t count=4096-(p&4095);
   if(count>15-n)count=15-n;
-  if(p<FWM_RAM_SIZE){
-   if(!fwm_owned_page(m->memory,m->memory->ram[p/4096])||
+#ifdef SYLE_M2_WINDOWS
+  if(m->nested_ram&&(!m->nested_ram(p,4,&p)||!fwm_ram_range(p,count)))break;
+#endif
+  if(fwm_ram_range(p,1)){
+   if(!fwm_owned_page(m->memory,m->memory->ram[fwm_ram_index(p)])||
       !fwm_read_ram(m->memory,p,b+n,count))break;
    n+=count;
   }else{
@@ -156,11 +171,10 @@ static bool validate_device(const struct fmm_memory*m,uint64_t va,unsigned width
     (width!=1&&width!=2&&width!=4&&width!=8)||!size||base>UINT64_MAX-(size-1)||
     gpa<base||gpa-base>=size||size-(gpa-base)<width||va>UINT64_MAX-(width-1)||
     (va&4095)+width>4096||gpa>UINT64_MAX-(width-1))return false;
- for(unsigned i=0;i<width;i++){
-  uint64_t p,attributes=0;if(!walk(m,va+i,write?FMM_WRITE:FMM_READ,&p,&attributes,update)||p!=gpa+i)return false;
-  if(m->advanced_ept_info?((q&access_bits)!=attributes):!!(q&access_bits))return false;
- }
- return true;
+ /* The width check above keeps the complete access within one page. */
+ uint64_t p,attributes=0;
+ if(!walk(m,va,write?FMM_WRITE:FMM_READ,&p,&attributes,update)||p!=gpa)return false;
+ return (q&access_bits)==(m->advanced_ept_info?attributes:0);
 }
 
 bool fmm_validate(const struct fmm_memory*m,uint64_t va,unsigned width,bool write,
@@ -168,6 +182,19 @@ bool fmm_validate(const struct fmm_memory*m,uint64_t va,unsigned width,bool writ
  return validate_device(m,va,width,write,reason,q,gla,gpa,vector,base,size,0);
 }
 #ifdef SYLE_M2_WINDOWS
+bool fmm_nested_device_access(const struct fmm_memory *m,uint64_t va,unsigned width,bool write,
+ uint64_t q,uint64_t gla,uint64_t gpa){
+ uint64_t pa,attrs=0,l1_slot;
+ struct leaf_update leaf={0};
+ if(!m->nested_ram||(width!=4&&width!=8)||(gpa&(width-1))||(va&4095)+width>4096||va!=gla||
+    (q&~UINT64_C(0xc00))!=(write?0x182u:0x181u)||
+    !walk(m,va,write?FMM_WRITE:FMM_READ,&pa,&attrs,&leaf)||pa!=gpa)return false;
+ if((q&0xe00)!=(m->advanced_ept_info?attrs:0))return false;
+ if(leaf.before==leaf.after)return true;
+ return m->nested_ram(leaf.slot,2,&l1_slot)&&fwm_ram_range(l1_slot,8)&&
+        fwm_owned_page(m->memory,m->memory->ram[fwm_ram_index(l1_slot)])&&
+        fwm_write_ram(m->memory,l1_slot,&leaf.after,sizeof leaf.after);
+}
 /* A device EPT exit may precede the CPU's A/D update. The request fits
  * one page and the guest's sole vCPU is stopped throughout validation. */
 bool fmm_device_access(const struct fmm_memory*m,uint64_t va,unsigned width,bool write,
@@ -317,9 +344,9 @@ bool fmm_diagnose_vars_write(const struct fmm_memory*m,uint64_t va,uint64_t expe
  d.write_ok=translate(m,va,FMM_WRITE,&d.write_gpa,&d.write_attributes);
  uint64_t token;d.vars_backing_ok=vars_token(m->memory,expected_gpa,&token);
  diagnose_backing(m->memory,expected_gpa,&d);
- uint64_t table=m->cr3&UINT64_C(0xfffff000);
+ uint64_t table=m->cr3&FMM_PAGE_MASK;
  for(unsigned level=0;level<4;level++){
-  if(table>FWM_RAM_SIZE-4096){d.stop=FMM_DIAG_TABLE_RANGE;break;}
+  if(!fwm_ram_range(table,4096)){d.stop=FMM_DIAG_TABLE_RANGE;break;}
   if(!fwm_owned_page(m->memory,m->memory->ram[table/4096])){d.stop=FMM_DIAG_TABLE_OWNER;break;}
   uint64_t address=table+((va>>(39-9*level))&511)*8,e;
   if(!read64(m,address,&e)){d.stop=FMM_DIAG_TABLE_READ;break;}
@@ -330,7 +357,7 @@ bool fmm_diagnose_vars_write(const struct fmm_memory*m,uint64_t va,uint64_t expe
   if(level==3||((e&128)&&level==2)){
    d.stop=((level==2)&&(e&UINT64_C(0x1fe000)))?FMM_DIAG_ENTRY_SHAPE:FMM_DIAG_LEAF;break;
   }
-  table=e&UINT64_C(0xfffff000);
+  table=e&FMM_PAGE_MASK;
  }
  *out=d;return true;
 }

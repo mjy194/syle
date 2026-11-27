@@ -11,9 +11,15 @@ struct fmm_memory {
  uint64_t cr0,cr3,cr4,efer,cs_base;
  uint32_t cs_ar;uint16_t cs_selector;
  bool advanced_ept_info; /* IA32_VMX_EPT_VPID_CAP bit22, captured by host opener. */
+#ifdef SYLE_M2_WINDOWS
+ /* Translate L2 instruction bytes and paging structures through EPT12.
+  * Return an owned L1 RAM address with the requested EPT permission. */
+ bool (*nested_ram)(uint64_t,unsigned,uint64_t *);
+#endif
  bool ap_startup_cache_state; /* Permit reset CD/NW while walking the AP startup mappings. */
 };
 #ifdef SYLE_M2_WINDOWS
+bool fmm_nested_device_access(const struct fmm_memory*,uint64_t,unsigned,bool,uint64_t,uint64_t,uint64_t);
 bool fmm_device_access(const struct fmm_memory*,uint64_t,unsigned,bool,
  uint32_t,uint64_t,uint64_t,uint64_t,uint32_t,uint64_t);
 #endif

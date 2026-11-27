@@ -107,11 +107,23 @@ static bool disk_cr_encoding(uint64_t rip,uint64_t q,unsigned len){
 }
 static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,unsigned len,bool scaled_tsc){
  if(rip>UINT64_MAX-len||(((rip+len)>>47)!=0&&((rip+len)>>47)!=0x1ffff))return false;
- uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t regs[16],primary,secondary,rsp,eptp;
+ uint64_t primary,secondary,eptp;
+#ifndef SYLE_M2_WINDOWS
+ uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t regs[16],rsp;
  static const unsigned rm[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
- if(!rd(0x681c,&rsp)||!rd(0x4002,&primary)||!(primary&0x200)||
+ if(!rd(0x681c,&rsp))return false;
+#endif
+ if(!rd(0x4002,&primary)||!(primary&0x200)||
     !rd(0x401e,&secondary)||secondary!=(0xc2|(scaled_tsc?1u<<25:0))||
     !rd(0x201a,&eptp)||eptp!=mem.eptp)return false;
+#ifdef SYLE_M2_WINDOWS
+ /* VMX supplies both the decoded instruction length and linear address.
+  * VPID is disabled by the checked secondary controls, so the next entry
+  * invalidates the guest translations on this vCPU. */
+ uint64_t cs;
+ (void)g;(void)linear;
+ if(!len||len>15||!rd(0x0802,&cs)||(cs&3))return false;
+#else
  for(unsigned i=0;i<16;i++)regs[i]=i==4?rsp:g[rm[i]];
  if(!fbinv_decode(bytes,n,len,regs,linear))return false;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
@@ -121,24 +133,33 @@ static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,un
 #else
  if(!FW_SHARED_INVEPT())return false;
 #endif
+#endif
  /* VPID disabled: next entry invalidates guest linear/combined caches. Never
   * issue native INVLPG against the operand in the host address space. */
  return pic_write(0,0x681e,rip+len);
 }
 
 static bool disk_invlpg(uint64_t rip,uint64_t linear,unsigned len){
- return irq_identity()&&disk_cpu_invlpg(native.gpr,rip,linear,len,false);
+ bool scaled=false;
+#ifdef SYLE_M2_WINDOWS
+ scaled=win_bsp_tsc.sequence!=0;
+#endif
+ return irq_identity()&&disk_cpu_invlpg(native.gpr,rip,linear,len,scaled);
 }
 
 static struct lpit2 disk_pit2;static bool disk_pit2_ready;
-static bool disk_pit2_io(uint64_t rip,uint64_t q,unsigned len){
- uint8_t bytes[15];unsigned n=(unsigned)io_instruction_fetch(rip,bytes);
- if(!fpp_encoding(q,len,bytes,n)||!clock_sync()||!irq_identity()||active_apic.reference<active_apic.clock.timer.origin)return false;
+static bool disk_cpu_pit2_io(uint64_t *g,uint64_t rip,uint64_t q,unsigned len){
+ if(active_apic.reference<active_apic.clock.timer.origin)return false;
  uint64_t delta=active_apic.reference-active_apic.clock.timer.origin;
  if(delta/10000000>UINT64_MAX/LPIT_HZ)return false;
  uint64_t tick=(delta/10000000)*LPIT_HZ+(delta%10000000)*LPIT_HZ/10000000;
  if(!disk_pit2_ready){if(!lpit2_init(&disk_pit2,tick))return false;disk_pit2_ready=true;}
- return lpit2_io(&disk_pit2,native.gpr,rip,0,30,q,len,tick,0,pic_write)==LPIT_COMMITTED;
+ return lpit2_io(&disk_pit2,g,rip,0,30,q,len,tick,0,pic_write)==LPIT_COMMITTED;
+}
+static bool disk_pit2_io(uint64_t rip,uint64_t q,unsigned len){
+ uint8_t bytes[15];unsigned n=(unsigned)io_instruction_fetch(rip,bytes);
+ if(!fpp_encoding(q,len,bytes,n)||!clock_sync()||!irq_identity())return false;
+ return disk_cpu_pit2_io(native.gpr,rip,q,len);
 }
 
 static struct fbd_bank disk_debug_bank;
@@ -221,7 +242,42 @@ static bool disk_pic_entry_ok(uint64_t flags){
  !irq_window.armed&&lpd_entry_ok(&disk_legacy,flags);
 }
 static struct lp80_state disk_post;
+#ifdef SYLE_M2_WINDOWS
+/* Windows serial.sys uses REP OUTSB for buffered COM1 writes. Commit one
+ * byte per exit so each device effect has a matching RSI/RCX update and
+ * interrupts remain deliverable between repetitions. */
+static bool disk_uart_outs_commit(void *context,uint32_t field,uint64_t value){
+ (void)value;
+ return field==0x681e&&irq_write(0,field,*(const uint64_t*)context);
+}
+static bool disk_uart_outs(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ uint8_t bytes[15],value;uint64_t ar,selector,flags,gpa;
+ struct fmm_memory m={.memory=&mem};
+ if(q!=UINT64_C(0x3f80030)||len!=2||rip>UINT64_MAX-2||(uint16_t)g[3]!=0x3f8||
+    io_instruction_fetch(rip,bytes)<2||bytes[0]!=0xf3||bytes[1]!=0x6e||
+    !rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
+    !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||!rd(0x0802,&selector)||!rd(0x6820,&flags)||
+    (selector&3)||(ar&0x6000)!=0x2000)return false;
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;
+ if(!g[2])return irq_write(0,0x681e,rip+2);
+ uint64_t next_si=g[4]+((flags&0x400)?UINT64_MAX:1);
+ if(((flags&0x400)?g[4]==0:g[4]==UINT64_MAX)||
+    !fmm_translate(&m,g[4],FMM_READ,&gpa)||!fwm_read_ram(&mem,gpa,&value,1))return false;
+ uint64_t regs[15],next_rip=g[2]==1?rip+2:rip;
+ for(unsigned i=0;i<15;i++)regs[i]=g[i];
+ regs[0]=value;
+ if(!lpd_uart_io(&disk_legacy,regs,rip,UINT64_C(0x3f80000),1,&next_rip,disk_uart_outs_commit))return false;
+ g[4]=next_si;g[2]--;
+ bool available;uint8_t byte;
+ if(!lpd_recv(&disk_legacy,&available,&byte))return false;
+ if(available){if(console_count==sizeof console_output)console_count=0;console_output[console_count++]=byte;console_live_byte(byte);}
+ return true;
+}
+#endif
 static bool disk_uart_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+#ifdef SYLE_M2_WINDOWS
+  if(q&16)return disk_uart_outs(g,rip,q,len);
+#endif
   unsigned p=q>>16;
   bool read_rx=(q&8)&&p==0x3f8&&!(disk_legacy.uart.uart.lcr&128)&&disk_legacy.uart.uart.rc;
   if(!lpd_uart_io(&disk_legacy,g,rip,q,len,0,irq_write))return false;
@@ -233,6 +289,9 @@ static bool disk_uart_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
 }
 static bool disk_legacy_io(uint64_t rip,uint64_t q,unsigned len,uint64_t flags){
  uint8_t b[15];size_t n=io_instruction_fetch(rip,b);unsigned p=q>>16;
+#ifdef SYLE_M2_WINDOWS
+ if(p==0x3f8&&(q&16))return irq_identity()&&clock_sync()&&disk_tick()&&disk_uart_outs(native.gpr,rip,q,len);
+#endif
  if(!fpp_encoding(q,len,b,n)||!irq_identity()||!clock_sync()||!disk_tick())return false;
  if(p==0x80)return lp80_io(&disk_post,native.gpr,rip,0,30,q,len,0,irq_write);
  /* Explicit unpopulated ISA serial slots: open-bus reads and ignored writes. */
@@ -279,7 +338,20 @@ static bool disk_input(void){
 
 #include "firmware_boot_gp.h"
 static struct fbg_state disk_gp;
-static bool disk_gp_pending(void){return disk_gp.pending;}
+static bool disk_gp_pending(void){
+#ifdef SYLE_DEBUG_L1_PF
+ if(debug_pf[0].pending)return true;
+#endif
+ return disk_gp.pending;
+}
+#ifdef SYLE_M2_WINDOWS
+static uint64_t disk_exception_info(void){
+#ifdef SYLE_DEBUG_L1_PF
+ if(debug_pf[0].pending)return 0x80000b0e;
+#endif
+ return 0x80000b0d;
+}
+#endif
 #ifdef SYLE_M2_WINDOWS
 /* Faulting RDMSR/WRMSR keeps its RIP. VMX uses the guest IDT on entry. */
 static bool windows_msr_gp(uint64_t flags){
@@ -309,6 +381,10 @@ static bool disk_inject_gp(uint64_t rip,unsigned len){
 #endif
 static bool disk_gp_entry(void){
  uint64_t v;
+ #ifdef SYLE_DEBUG_L1_PF
+ if(debug_pf[0].pending)return rd(0x4016,&v)&&v==0x80000b0e&&
+  rd(0x4018,&v)&&v==debug_pf[0].error&&rd(0x401a,&v)&&!v;
+#endif
  if(disk_gp.failed)return false;
  if(!disk_gp.pending)return true;
  if(!irq_identity()||disk_pic_run.inflight||disk_pic_run.irq.event.phase!=LEI_IDLE||disk_legacy.master.reserved.serial||disk_pic_window||irq_window.armed||
@@ -318,6 +394,13 @@ static bool disk_gp_entry(void){
 static bool disk_gp_after(bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
 #ifdef SYLE_M2_WINDOWS
  (void)reason;
+#ifdef SYLE_DEBUG_L1_PF
+ if(debug_pf[0].pending){
+  if(!proven||(vector&0x80000000u)||!wr(0x4016,0)||!wr(0x4018,0))return false;
+  debug_pf[0].pending=false;
+  return true;
+ }
+#endif
  if(!proven||!disk_gp.pending||((vector|interruption)&0x80000000u)||
     !wr(0x4016,0)||!wr(0x4018,0)||!wr(0x401a,0))return false;
  disk_gp.pending=false;

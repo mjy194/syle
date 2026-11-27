@@ -129,8 +129,6 @@ enum nested_sparse_fill nested_ept_sparse_fill_tracked(struct nested_ept_sparse 
        (trap_write&&(!t->hardware_ad||!(r->effective02&2))))
         return NESTED_SPARSE_INVALID;
     if(!memory_admitted(t,r))return NESTED_SPARSE_INVALID;
-    for(struct nested_sparse_leaf *p=t->leaves;p;p=p->next)
-        if(p->gpa==gpa) return NESTED_SPARSE_EXISTS;
     struct nested_sparse_node *current=t->root,*staged=NULL;
     uint64_t *publish_slot=NULL,publish_value=0;
     for(unsigned depth=0;depth<3;depth++) {
@@ -150,7 +148,12 @@ enum nested_sparse_fill nested_ept_sparse_fill_tracked(struct nested_ept_sparse 
         }
     }
     uint64_t *leaf_slot=&((uint64_t *)current->table.view)[(gpa>>12)&511];
-    if(*leaf_slot) {free_nodes(t,staged);return NESTED_SPARSE_INVALID;}
+    if(*leaf_slot) {
+        free_nodes(t,staged);
+        for(struct nested_sparse_leaf *p=t->leaves;p;p=p->next)
+            if(p->gpa==gpa) return NESTED_SPARSE_EXISTS;
+        return NESTED_SPARSE_INVALID;
+    }
     struct nested_sparse_page meta;
     if(!alloc_page(t,&meta)) {free_nodes(t,staged);return NESTED_SPARSE_OOM;}
     struct nested_sparse_leaf *leaf=meta.view;

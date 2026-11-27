@@ -9,6 +9,20 @@ static void ok(struct nvmx_result r) {assert(r.status==NVMX_SUCCESS);assert((r.f
 static void err(struct nvmx_result r,unsigned error) {assert(r.status==NVMX_FAIL_VALID&&r.error==error);assert((r.flags&0x8d5)==0x40);}
 int main(void) {
     struct nvmx s;
+    const uint64_t high_on=UINT64_C(0x1bcd9a000), high_vmcs=high_on+4096;
+    assert(!nvmx_init(&s,high_on,high_vmcs,32));
+    assert(nvmx_init(&s,high_on,high_vmcs,36));
+    ok(call(&s,NVMX_ON,high_on,0,0));
+    ok(call(&s,NVMX_CLEAR,high_vmcs,0,0));
+    ok(call(&s,NVMX_PTRLD,high_vmcs,0,0));
+    assert(call(&s,NVMX_PTRST,0,0,0).value==high_vmcs);
+#ifdef SYLE_M2_WINDOWS
+    ok(call(&s,NVMX_WRITE,0,0x2808,1));
+    ok(call(&s,NVMX_WRITE,0,0x2c04,2));
+    ok(call(&s,NVMX_WRITE,0,0x2809,3));
+    assert(call(&s,NVMX_READ,0,0x2808,0).value==(UINT64_C(3)<<32|1));
+    assert(call(&s,NVMX_READ,0,0x2c04,0).value==2);
+#endif
     assert(!nvmx_init(&s,0x1001,0x2000,48));
     assert(!nvmx_init(&s,0x1000,0x1000,48));
     assert(!nvmx_init(&s,0x1000,UINT64_C(1)<<48,48));
@@ -38,13 +52,28 @@ int main(void) {
     err(call(&s,NVMX_WRITE,0,0x4001,0),12);
     err(call(&s,NVMX_READ,0,0x681f,0),12);
     struct nvmx before=s;
-    r=call(&s,NVMX_WRITE,0,0x0000,123); /* real VPID omitted by profile */
+    r=call(&s,NVMX_WRITE,0,0x0000,123);
+#ifdef SYLE_M2_NESTED
+#ifdef SYLE_M2_WINDOWS
+    ok(r);
+    assert(call(&s,NVMX_READ,0,0,0).value==123);
+    err(call(&s,NVMX_READ,0,1,0),12);
+#else
+    err(r,12);
+#endif
+    err(call(&s,NVMX_WRITE,0,0x2004,0x1000),12);
+    err(call(&s,NVMX_READ,0,0x2005,0),12);
+    assert(call(&s,NVMX_READ,0,0x4400,0).value==12);
+#else
     assert(r.status==NVMX_UNSUPPORTED&&memcmp(&before,&s,sizeof s)==0);
+#endif
     ok(call(&s,NVMX_WRITE,0,0x800,UINT64_MAX));assert(call(&s,NVMX_READ,0,0x800,0).value==0xffff);
     ok(call(&s,NVMX_WRITE,0,0x4000,UINT64_MAX));assert(call(&s,NVMX_READ,0,0x4000,0).value==UINT32_MAX);
 #ifdef SYLE_NESTED_VMX_TIMER
     ok(call(&s,NVMX_WRITE,0,0x482e,UINT64_C(0x1122334455667788)));
     assert(call(&s,NVMX_READ,0,0x482e,0).value==UINT64_C(0x55667788));
+#elif defined(SYLE_M2_NESTED)
+    err(call(&s,NVMX_READ,0,0x482e,0),12);
 #else
     assert(call(&s,NVMX_READ,0,0x482e,0).status==NVMX_UNSUPPORTED);
 #endif

@@ -1,4 +1,4 @@
-"""Build the single-vCPU Windows fw_cfg table set for the legacy PCI guest."""
+"""Build the Windows fw_cfg table set for the legacy PCI guest."""
 from pathlib import Path
 import struct
 import subprocess
@@ -10,7 +10,7 @@ def header(signature, length, revision):
     return bytearray(data.ljust(length, b'\0'))
 
 
-def build(output, kernel):
+def build(output, kernel, cpus=1):
     prefix = output / 'windows-dsdt'
     subprocess.run(['iasl', '-p', str(prefix), str(Path(__file__).with_name('pci.asl'))], check=True)
     dsdt = prefix.with_suffix('.aml').read_bytes()
@@ -21,9 +21,11 @@ def build(output, kernel):
     dsdt_offset = len(tables)
     tables.extend(dsdt)
     madt_offset = len(tables)
-    madt = header(b'APIC', 64, 1)
-    struct.pack_into('<IIBBBBI', madt, 36, 0xfee00000, 1, 0, 8, 0, 0, 1)
-    struct.pack_into('<BBBBII', madt, 52, 1, 12, 1, 0, 0xfec00000, 0)
+    madt = header(b'APIC', 44 + cpus*8 + 12, 1)
+    struct.pack_into('<II', madt, 36, 0xfee00000, 1)
+    for cpu in range(cpus):
+        struct.pack_into('<BBBBI', madt, 44 + 8*cpu, 0, 8, cpu, cpu, 1)
+    struct.pack_into('<BBBBII', madt, 44 + 8*cpus, 1, 12, cpus, 0, 0xfec00000, 0)
     madt[9] = -sum(madt) & 255
     tables.extend(madt)
 

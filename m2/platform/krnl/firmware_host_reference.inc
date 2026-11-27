@@ -9,7 +9,7 @@ static struct {
  const struct m2_hv_tsc_page *view;
  uint64_t page,last,fast_reads;
  uint32_t verified_sequence;
-#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
  uint64_t vmx_multiplier,vmx_offset;
 #endif
 } m2_hv_ref;
@@ -51,7 +51,7 @@ static bool m2_hv_ref_sample(void *arg,struct lhc_sample *sample){
     if(after.tsc<m2_hv_ref.last)return false;
     *sample=after;m2_hv_ref.last=after.tsc;return true;
    }
-#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
    /* The reference page uses 64 fractional bits, VMX uses 48. Anchor the
     * rounded multiplier to the same verified reference sample on every CPU. */
    const uint64_t multiplier=(ref.scale>>16)+((ref.scale&0xffff)>=0x8000);
@@ -72,7 +72,7 @@ static bool m2_hv_ref_sample(void *arg,struct lhc_sample *sample){
  return true;
 }
 
-#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
 static bool m2_hv_ref_sequence_valid(uint32_t sequence){
  return sequence&&sequence==m2_hv_ref.verified_sequence&&
         __atomic_load_n(&m2_hv_ref.view->sequence,__ATOMIC_ACQUIRE)==sequence;

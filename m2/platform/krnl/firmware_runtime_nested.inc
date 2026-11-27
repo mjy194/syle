@@ -12,7 +12,7 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
  for(unsigned offset=1;pair&&offset<FW_CPU_COUNT;offset++){
   unsigned id=(local_id+offset)%FW_CPU_COUNT,owner=fmp_owner(id);
   struct nested_l1_context *peer=&nested_contexts[id];
-  if(group[owner]||!peer->entry.suspended||peer->entry.prefetched||(id&&peer->pause_backoff))continue;
+  if(group[owner]||!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched||(id&&peer->pause_backoff))continue;
 #ifdef SYLE_M2_L2_TSC_SCALING
   if(peer->entry.tsc_sequence&&!m2_hv_ref_sequence_valid(peer->entry.tsc_sequence))continue;
 #endif

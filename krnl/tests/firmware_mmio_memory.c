@@ -30,6 +30,42 @@ static void*map(void*x,uint64_t p){struct heap*h=x;unsigned i=idx(p);assert(h->u
 static bool wb(void*x,uint64_t p){struct heap*h=x;assert(h->used[idx(p)]);return ++h->wbs!=h->fail_wb;}
 
 static void put(struct firmware_memory*m,uint64_t a,uint64_t v){assert(fwm_write_ram(m,a,&v,8));}
+#ifdef SYLE_M2_WINDOWS
+/* L2 page tables use a different GPA range than their backing in L1. */
+static bool nested_test_ram(uint64_t addr,unsigned access,uint64_t *l1){
+ if(access==1&&addr>=0x10000&&addr<0x16000){
+  *l1=addr-0xf000;
+  return true;
+ }
+ if(access==4&&addr<4096){*l1=0x8000+addr;return true;}
+ return false;
+}
+static void check_nested_access(struct firmware_memory *mem,struct fmm_memory f){
+ f.nested_ram=nested_test_ram;
+ f.cr3=0x10000;
+ put(mem,0x1000,0x11023);
+ put(mem,0x2000,0x12023);
+ put(mem,0x3000,0xe3);
+ put(mem,0x2018,0x13023);
+ put(mem,0x4000+503*8,0x14023);
+ put(mem,0x5000,0xfee00063);
+ put(mem,0x8000,0x12345678);
+ uint8_t bytes[15];
+ assert(fmm_fetch(&f,0,bytes)==15&&bytes[0]==0x78);
+ assert(!fmm_fetch(&f,4096,bytes));
+ uint64_t va=0xfee00300;
+ assert(fmm_nested_device_access(&f,va,4,false,0x581,va,va));
+ assert(fmm_nested_device_access(&f,va,4,true,0x582,va,va));
+ assert(fmm_nested_device_access(&f,va,8,false,0x581,va,va));
+ assert(!fmm_nested_device_access(&f,va+4,8,false,0x581,va+4,va+4));
+ assert(!fmm_nested_device_access(&f,va,2,false,0x581,va,va));
+ assert(!fmm_nested_device_access(&f,va,4,true,0x581,va,va));
+ assert(!fmm_nested_device_access(&f,va,4,false,0x581,va,va+4));
+ assert(!fmm_nested_device_access(&f,va,4,false,0x581,va+4,va));
+ put(mem,0x1000,0x16023);
+ assert(!fmm_fetch(&f,0,bytes));
+}
+#endif
 int main(void){
  struct heap*h=calloc(1,sizeof*h);struct firmware_memory*m=calloc(1,sizeof*m);assert(h&&m);
  assert(!posix_memalign((void**)&h->bytes,4096,(size_t)COUNT*4096));
@@ -37,6 +73,11 @@ int main(void){
  struct sg_memory_ops o={h,alloc,release,map,wb};
  assert(fwm_prepare(m,&o,code,sizeof code,vars,sizeof vars,36));
  struct fmm_memory f={m,0x80000033,0x1000,0x2660,0x500,0,0xa09b,8,false};
+#ifdef SYLE_M2_WINDOWS
+ f.advanced_ept_info=true;
+ check_nested_access(m,f);
+ puts("Nested MMIO non-identity page tables, execute permission and exit evidence PASS");
+#endif
  /* Identity low RAM, upper ROM and APIC through distinct owned low-RAM PTs. */
  put(m,0x1000,0x2023);put(m,0x2000,0x3023);put(m,0x2018,0x4023);
  put(m,0x3000,0xe3); /* 2MiB RAM RWAD */

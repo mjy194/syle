@@ -66,22 +66,82 @@ bool lvn_write_msr(void *ctx,uint32_t n,uint64_t v){
  struct lvn_context*c=ctx;
  return c&&c->enabled&&listed(n)&&allowed(c)&&lvn_write_raw(ctx,n,v);
 }
+#ifdef SYLE_M2_WINDOWS
+#include "firmware_cpu_mode.h"
+static uint64_t native_cr4(void){
+ uint64_t v;__asm__ volatile("mov %%cr4,%0":"=r"(v));return v;
+}
+static void native_set_cr4(uint64_t v){__asm__ volatile("mov %0,%%cr4"::"r"(v):"memory");}
+static void native_xcr0(uint32_t v){__asm__ volatile("xsetbv"::"c"(0),"a"(v),"d"(0):"memory");}
+/* The owner has no live extended components beyond x87/SSE. The guest is
+ * limited to those same components. Each image includes XSTATE_BV. */
+static bool legacy_xstate(struct lvn_context *c,uint8_t *v,bool restore){
+ if((uintptr_t)v&63)return false;
+ uint64_t cr4=native_cr4();
+ native_set_cr4(cr4|FCM_OSXSAVE);
+ if(c->owner_xcr0!=3)native_xcr0(3);
+ if(restore)__asm__ volatile("xrstor64 (%0)"::"r"(v),"a"(3),"d"(0):"memory");
+ else __asm__ volatile("xsave64 (%0)"::"r"(v),"a"(3),"d"(0):"memory");
+ if(c->owner_xcr0!=3)native_xcr0(c->owner_xcr0);
+ native_set_cr4(cr4);
+ return true;
+}
+#endif
 static bool save(void*ctx,uint8_t*v){
  struct lvn_context*c=ctx;
- return c&&c->enabled&&v&&!((uintptr_t)v&15)&&allowed(c)&&lvn_save_raw(ctx,v);
+ if(!c||!c->enabled||!v||((uintptr_t)v&15)||!allowed(c))return false;
+#ifdef SYLE_M2_WINDOWS
+ if(c->extra_cr4&FCM_OSXSAVE)return legacy_xstate(c,v,false);
+#endif
+ return lvn_save_raw(ctx,v);
 }
 static bool load(void*ctx,const uint8_t*v){
  struct lvn_context*c=ctx;
  if(!c||!c->enabled||!v||((uintptr_t)v&15)||!allowed(c))return false;
  uint32_t mx=(uint32_t)v[24]|((uint32_t)v[25]<<8)|((uint32_t)v[26]<<16)|((uint32_t)v[27]<<24);
- return !(mx&~c->mxcsr_mask)&&lvn_load_raw(ctx,v);
-}
-bool lvn_enter(void*ctx){
- struct lvn_context*c=ctx;
- return c&&c->enabled&&c->resume<=1&&allowed(c)&&lvn_enter_raw(ctx);
+ if(mx&~c->mxcsr_mask)return false;
+#ifdef SYLE_M2_WINDOWS
+ if(c->extra_cr4&FCM_OSXSAVE){
+  if(v[512]&~3u)return false;
+  for(unsigned i=513;i<576;i++)if(v[i])return false;
+  return legacy_xstate(c,(uint8_t *)v,true);
+ }
+#endif
+ return lvn_load_raw(ctx,v);
 }
 static void cpuid(uint32_t leaf,uint32_t*a,uint32_t*b,uint32_t*c,uint32_t*d){
  __asm__ volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(leaf),"c"(0));
+}
+#ifdef SYLE_M2_WINDOWS
+static bool pmu_vmread(uint64_t field,uint64_t *value){
+ unsigned char bad;
+ __asm__ volatile("vmread %2,%1;setna %0":"=qm"(bad),"=r"(*value):"r"(field):"cc","memory");
+ return !bad;
+}
+static bool pmu_vmwrite(uint64_t field,uint64_t value){
+ unsigned char bad;
+ __asm__ volatile("vmwrite %1,%2;setna %0":"=qm"(bad):"r"(value),"r"(field):"cc","memory");
+ return !bad;
+}
+#include "firmware_native_pmu.inc"
+#endif
+bool lvn_enter(void*ctx){
+ struct lvn_context*c=ctx;
+ if(!c||!c->enabled||c->resume>1||!allowed(c))return false;
+#ifdef SYLE_M2_WINDOWS
+ bool switch_xcr=(c->extra_cr4&FCM_OSXSAVE)&&c->guest_xcr0!=c->owner_xcr0;
+ uint64_t cr4=0;
+ if(switch_xcr){
+  cr4=native_cr4();native_set_cr4(cr4|FCM_OSXSAVE);native_xcr0(c->guest_xcr0);native_set_cr4(cr4);
+ }
+ bool ran=c->pmu_available&&(gpm_event(&c->pmu,0)||gpm_event(&c->pmu,1))?
+  lvn_enter_counted(c):lvn_enter_raw(ctx);
+ if(switch_xcr){
+  native_set_cr4(cr4|FCM_OSXSAVE);native_xcr0(c->owner_xcr0);native_set_cr4(cr4);
+ }
+ return ran;
+#endif
+ return lvn_enter_raw(ctx);
 }
 static bool bind(struct lvn_context*c,struct lvs_ops*o){
  if(!c||!o||c->enabled||!allowed(c))return false;
@@ -102,6 +162,28 @@ static bool bind(struct lvn_context*c,struct lvs_ops*o){
  _Alignas(16) uint8_t fx[512]={0};if(!lvn_save_raw(c,fx))return false;
  uint32_t mask=(uint32_t)fx[28]|((uint32_t)fx[29]<<8)|((uint32_t)fx[30]<<16)|((uint32_t)fx[31]<<24);
  c->mxcsr_mask=mask?mask:0xffbf;
+#ifdef SYLE_M2_WINDOWS
+ uint64_t fixed1;
+ if(!lvn_read_msr(c,0x489,&fixed1))return false;
+ cpuid(0,&a,&b,&x,&d);
+ uint32_t max_leaf=a;
+ if(max_leaf>=7){
+  cpuid(7,&a,&b,&x,&d);
+  if(b&1)c->extra_cr4=fixed1&FCM_FSGSBASE;
+ }
+ cpuid(1,&a,&b,&x,&d);
+ if(max_leaf>=13&&(x&(1u<<26))&&(fixed1&FCM_OSXSAVE)){
+  cpuid(13,&a,&b,&x,&d);
+  if((a&3)==3){
+   native_set_cr4(cr4|FCM_OSXSAVE);
+   __asm__ volatile("xgetbv":"=a"(a),"=d"(d):"c"(0));
+   native_set_cr4(cr4);
+   if(!d&&(a==1||a==3)){c->extra_cr4|=FCM_OSXSAVE;c->owner_xcr0=a;c->guest_xcr0=1;}
+  }
+ }
+ c->pmu_available=lvn_pmu_probe(c);
+ gpm_reset(&c->pmu);
+#endif
  c->enabled=true;*o=(struct lvs_ops){c,save,load,lvn_read_msr,lvn_write_msr,lvn_enter};return true;
 }
 bool lvn_bind(struct lvn_context*c,struct lvs_ops*o){

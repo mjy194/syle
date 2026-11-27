@@ -7,7 +7,7 @@
 #define NVMX_NONE UINT64_MAX
 /* Pure N0 model only. No instruction decoder, hardware VMCS or host pointers. */
 enum nvmx_op { NVMX_ON,NVMX_OFF,NVMX_PTRLD,NVMX_PTRST,NVMX_CLEAR,
-               NVMX_READ,NVMX_WRITE,NVMX_LAUNCH,NVMX_RESUME,NVMX_INVEPT };
+               NVMX_READ,NVMX_WRITE,NVMX_LAUNCH,NVMX_RESUME,NVMX_INVEPT,NVMX_INVVPID };
 enum nvmx_status { NVMX_SUCCESS,NVMX_FAIL_INVALID,NVMX_FAIL_VALID,
                    NVMX_FAULT_UD,NVMX_FAULT_GP,NVMX_UNSUPPORTED,NVMX_ENTRY_REQUEST };
 struct nvmx_result { enum nvmx_status status; uint32_t error; uint64_t flags,value; };

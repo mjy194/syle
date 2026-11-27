@@ -1,0 +1,52 @@
+#include "../linux_vcpu_state.h"
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#define SYLE_M2_VCPU_COUNT 4
+static _Alignas(4096) unsigned char pages[4][4096];
+static unsigned pages_used,reads,enters;
+static bool entry_ok=true;
+static uint64_t registers[LVS_MSR_COUNT];
+static uint64_t pmm_alloc_page(void){return (uintptr_t)pages[pages_used++];}
+static void *paging_phys_to_virt(uint64_t p){return (void*)(uintptr_t)p;}
+static bool irq_write(void *x,uint32_t f,uint64_t v){(void)x;(void)f;(void)v;return true;}
+#include "../../m2/platform/krnl/firmware_windows_msr_switch.inc"
+static unsigned index_of(uint32_t n){
+ for(unsigned i=0;i<LVS_MSR_COUNT;i++)if(lvs_msr_ids[i]==n)return i;
+ assert(0);return 0;
+}
+static bool get(void *c,uint32_t n,uint64_t *v){(void)c;reads++;*v=registers[index_of(n)];return true;}
+static bool set(void *c,uint32_t n,uint64_t v){(void)c;registers[index_of(n)]=v;return true;}
+static bool save(void *c,uint8_t *p){(void)c;memset(p,0,512);return true;}
+static bool load(void *c,const uint8_t *p){(void)c;(void)p;return true;}
+static bool enter(void *ctx){
+ unsigned id=*(unsigned*)ctx;struct win_msr_lists *l=win_lists[id].active;enters++;
+ for(unsigned i=0;i<LVS_MSR_COUNT;i++){
+  assert(l->host[i].msr==lvs_msr_ids[i]&&l->guest[i].msr==lvs_msr_ids[i]);
+  assert(l->host[i].value==registers[i]);
+  if(!entry_ok){registers[i]=1234;return false;}
+  l->guest[i].value+=id+1;
+ }
+ return true;
+}
+int main(void){
+ struct lvs_state s[2]={0};unsigned ids[]={0,1};
+ win_slice=1;
+ for(unsigned id=0;id<2;id++){
+  struct lvs_ops ops={&ids[id],save,load,get,set,enter};
+  assert(lvs_init(&s[id])&&win_bind_lists(id));
+  for(unsigned i=0;i<LVS_MSR_COUNT;i++)registers[i]=100+id;
+  unsigned before=reads;
+  for(unsigned n=0;n<2;n++)assert(win_switch_run(id,&s[id],&ops)==LVS_EXIT);
+  assert(reads==before+LVS_MSR_COUNT&&!s[id].host_dirty&&s[id].guest_valid);
+  for(unsigned i=0;i<LVS_MSR_COUNT;i++)assert(s[id].guest.msr[i]==2*(id+1));
+ }
+ assert(win_lists[0].page!=win_lists[1].page&&win_bind_lists(1)&&pages_used==2);
+ win_slice++;entry_ok=false;
+ for(unsigned i=0;i<LVS_MSR_COUNT;i++)registers[i]=789;
+ struct lvs_ops ops={ids,save,load,get,set,enter};
+ assert(win_switch_run(0,&s[0],&ops)==LVS_ENTRY_FAILED&&!s[0].host_dirty);
+ for(unsigned i=0;i<LVS_MSR_COUNT;i++)assert(registers[i]==789);
+ assert(enters==5);puts("Windows VMX MSR lists: per-owner isolation, slice refresh, reset and entry-failure restore PASS");
+}

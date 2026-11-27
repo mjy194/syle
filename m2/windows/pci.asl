@@ -1,5 +1,25 @@
 DefinitionBlock ("", "DSDT", 2, "SYLE", "WINGUEST", 1) {
     Scope (\_SB) {
+        Device (COM1) {
+            Name (_HID, EisaId ("PNP0501"))
+            Name (_UID, One)
+            Name (_CRS, ResourceTemplate () {
+                IO (Decode16, 0x03F8, 0x03F8, 1, 8)
+                IRQNoFlags () {4}
+            })
+        }
+        Device (KBD0) {
+            Name (_HID, EisaId ("PNP0303"))
+            Name (_CRS, ResourceTemplate () {
+                IO (Decode16, 0x0060, 0x0060, 1, 1)
+                IO (Decode16, 0x0064, 0x0064, 1, 1)
+                IRQNoFlags () {1}
+            })
+        }
+        Device (MOU0) {
+            Name (_HID, EisaId ("PNP0F13"))
+            Name (_CRS, ResourceTemplate () { IRQNoFlags () {12} })
+        }
         Device (PCI0) {
             Name (_HID, EisaId ("PNP0A03"))
             Name (_UID, Zero)
