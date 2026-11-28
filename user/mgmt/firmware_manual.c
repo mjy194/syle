@@ -42,8 +42,31 @@ void firmware_lifecycle_main(void) {
         "[v]CPU count "
 #endif
         "[s]tart/resume [p]ause [a]ttach [d]estroy [q]uit\n";
-    print(menu);
-    for (;;) {
+    bool no_uart=(syle_guest_call(SYLE_HOST_CONSOLE_RECV,0,0)==SYLE_HOST_CONSOLE_UNAVAILABLE);
+#ifdef SYLE_M2_AUTOSTART
+    no_uart=true;
+#endif
+    if (no_uart) {
+        print("[2/6] MGMT: Bare-metal auto-start (no host UART), creating Win11 VM...\n");
+#ifdef SYLE_M2_NESTED
+        uint64_t profile=SYLE_GUEST_NESTED_BOOT_PROFILE;
+#else
+        uint64_t profile=SYLE_GUEST_BOOT_PROFILE;
+#endif
+        handle=syle_guest_call(SYLE_GUEST_CREATE,0,profile);
+        if (handle<=0) {
+            print("[ERROR] SYLE_GUEST_CREATE failed\n=== M2 BARE-METAL HALTED ON ERROR (see logs above) ===\n");
+            for (;;) __asm__ volatile("pause");
+        }
+        else if (syle_guest_call(SYLE_GUEST_START,handle,0)) {
+            print("[ERROR] SYLE_GUEST_START failed\n=== M2 BARE-METAL HALTED ON ERROR (see logs above) ===\n");
+            for (;;) __asm__ volatile("pause");
+        }
+        else { running=true; print("[6/6] VMX: Guest started (waiting for OVMF/Windows display)...\n"); }
+    } else {
+        print(menu);
+    }
+    while (!failed) {
         if (running) {
             if (syle_guest_call(SYLE_GUEST_STEP,handle,0)) { failed=true; break; }
             for (unsigned i=0;i<128;i++) {
@@ -58,6 +81,7 @@ void firmware_lifecycle_main(void) {
                 if (!space) continue;
             }
         }
+        if (no_uart) continue;
         int64_t key=syle_guest_call(SYLE_HOST_CONSOLE_RECV,0,0);
         if (key==SYLE_HOST_CONSOLE_EMPTY) continue;
         if (key<0 || key>255) { failed=true; break; }
@@ -101,6 +125,10 @@ void firmware_lifecycle_main(void) {
             print("M2 destroyed\n");
         } else if (key=='q') break;
         else if (key!='\r' && key!='\n') print(menu);
+    }
+    if (no_uart && failed) {
+        print("\n=== M2 BARE-METAL HALTED ON ERROR (see logs above) ===\n");
+        for (;;) __asm__ volatile("pause");
     }
     if (handle && syle_guest_call(SYLE_GUEST_DESTROY,handle,0)) failed=true;
     print(failed?"M2 failed\n":"M2 closed\n");

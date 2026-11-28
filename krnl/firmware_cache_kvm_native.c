@@ -16,15 +16,25 @@ bool fwb_kvm_environment(void){
  __asm__ volatile("mov %%cs,%0":"=r"(cs));__asm__ volatile("pushfq; pop %0":"=r"(flags));
  if((cs&3)||(flags&512))return false;
  cpuid(1,&a,&b,&c,&d);if(!(c&(1u<<31)))return false;
- /* QEMU/KVM with Hv leaves uses the secondary KVM hypervisor range. */
+ /* QEMU/KVM with Hv leaves uses 0x40000100; without Hv leaves it uses 0x40000000. */
  cpuid(0x40000100,&a,&b,&c,&d);
- return a>=0x40000101&&a<0x40000200&&b==0x4b4d564b&&c==0x564b4d56&&d==0x4d;
+ if(a>=0x40000101&&a<0x40000200&&b==0x4b4d564b&&c==0x564b4d56&&d==0x4d)return true;
+ cpuid(0x40000000,&a,&b,&c,&d);
+ return a>=0x40000001&&a<0x40000100&&b==0x4b4d564b&&c==0x564b4d56&&d==0x4d;
+}
+bool fwb_cache_allowed(void){
+ uint32_t a,b,c,d;uint16_t cs;uint64_t flags;
+ __asm__ volatile("mov %%cs,%0":"=r"(cs));__asm__ volatile("pushfq; pop %0":"=r"(flags));
+ if((cs&3)||(flags&512))return false;
+ cpuid(1,&a,&b,&c,&d);
+ if(!(c&(1u<<31)))return true; /* Bare-metal CPL0 with IF=0. */
+ return fwb_kvm_environment();
 }
 bool fwb_kvm_maintain(void){
- if(!fwb_kvm_environment())return false;
+ if(!fwb_cache_allowed())return false;
  /* x86-64 CPL0 WBINVD has no memory operand and no optional CPUID feature.
-  * The admitted outer KVM owns its physical effect, which may include actual
-  * cache maintenance. Do not describe this as physical-domain isolation. */
+  * In nested KVM the outer KVM owns its physical effect; on bare metal CPL0
+  * executes native cache maintenance directly. */
  __asm__ volatile("mfence; wbinvd; mfence":::"memory");
  return true;
 }

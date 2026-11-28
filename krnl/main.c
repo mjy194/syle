@@ -42,8 +42,11 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
 #ifdef SYLE_FIRMWARE_GRAPHICS
     extern bool firmware_display_bind(const struct syle_framebuffer*);
     extern void log_output_mode(unsigned);
-    if(!firmware_display_bind(&boot->framebuffer))panic("GUEST DISPLAY TARGET UNAVAILABLE");
-    log_output_mode(1);
+    struct syle_framebuffer mapped_fb = boot->framebuffer;
+    if (mapped_fb.valid && paging_framebuffer_virt())
+        mapped_fb.base = (uint64_t)(uintptr_t)paging_framebuffer_virt();
+    if(!firmware_display_bind(&mapped_fb))panic("GUEST DISPLAY TARGET UNAVAILABLE");
+    if (boot->uart_present) log_output_mode(1);
 #endif
     extern bool firmware_managed_install(void);
     if(!firmware_managed_install())panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");

@@ -74,32 +74,60 @@ static bool m2_hv_ref_sample(void *arg,struct lhc_sample *sample){
 
 #if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
 static bool m2_hv_ref_sequence_valid(uint32_t sequence){
- return sequence&&sequence==m2_hv_ref.verified_sequence&&
-        __atomic_load_n(&m2_hv_ref.view->sequence,__ATOMIC_ACQUIRE)==sequence;
+ if(!sequence||sequence!=m2_hv_ref.verified_sequence)return false;
+ if(!m2_hv_ref.view)return true;
+ return __atomic_load_n(&m2_hv_ref.view->sequence,__ATOMIC_ACQUIRE)==sequence;
 }
 #endif
+
+extern bool linux_host_clock_native_tsc_scale(uint64_t *scale_out);
 
 static bool m2_hv_ref_start(struct lhcr_source *source,uint64_t last){
  uint32_t a,b,c,d;
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d)
-                  :"a"(0x40000003),"c"(0):"memory");
- uint64_t previous;
- if(!(a&(1u<<9))||!lvn_read_reference_tsc_page_msr(&previous)||previous)return true;
- uint64_t page=pmm_alloc_page();
- if(!page)return true;
- uint8_t *view=paging_phys_to_virt(page);
- if(!view)return pmm_free_page(page)!=0;
- for(unsigned i=0;i<4096;i++)view[i]=0;
- if(!lvn_write_reference_tsc_page_msr(page|1u))return pmm_free_page(page)!=0;
- m2_hv_ref.fallback=*source;
- m2_hv_ref.view=(const struct m2_hv_tsc_page*)view;
- m2_hv_ref.page=page;m2_hv_ref.last=last;
- source->sample=m2_hv_ref_sample;
+                  :"a"(1u),"c"(0):"memory");
+ if(c&(1u<<31)){
+  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d)
+                   :"a"(0x40000003u),"c"(0):"memory");
+  uint64_t previous;
+  if((a&(1u<<9))&&lvn_read_reference_tsc_page_msr(&previous)&&!previous){
+   uint64_t page=pmm_alloc_page();
+   if(!page)return true;
+   uint8_t *view=paging_phys_to_virt(page);
+   if(!view)return pmm_free_page(page)!=0;
+   for(unsigned i=0;i<4096;i++)view[i]=0;
+   if(!lvn_write_reference_tsc_page_msr(page|1u))return pmm_free_page(page)!=0;
+   m2_hv_ref.fallback=*source;
+   m2_hv_ref.view=(const struct m2_hv_tsc_page*)view;
+   m2_hv_ref.page=page;m2_hv_ref.last=last;
+   source->sample=m2_hv_ref_sample;
+   return true;
+  }
+ }
+ uint64_t tsc_scale=0;
+ if(linux_host_clock_native_tsc_scale(&tsc_scale)){
+#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
+  const uint64_t multiplier=(tsc_scale>>16)+((tsc_scale&0xffff)>=0x8000);
+  uint32_t lo,hi;
+  __asm__ volatile("lfence;rdtsc;lfence":"=a"(lo),"=d"(hi)::"memory");
+  uint64_t tsc=((uint64_t)hi<<32)|lo;
+  uint64_t ticks=(uint64_t)(((__uint128_t)tsc*tsc_scale)>>64);
+  m2_hv_ref.vmx_multiplier=multiplier;
+  m2_hv_ref.vmx_offset=ticks-(uint64_t)(((__uint128_t)tsc*multiplier)>>48);
+#endif
+  m2_hv_ref.view=0;
+  m2_hv_ref.page=0;
+  m2_hv_ref.last=last;
+  m2_hv_ref.verified_sequence=1;
+ }
  return true;
 }
 
 static bool m2_hv_ref_stop(void){
- if(!m2_hv_ref.page)return true;
+ if(!m2_hv_ref.page){
+  m2_hv_ref=(__typeof__(m2_hv_ref)){0};
+  return true;
+ }
  if(!lvn_write_reference_tsc_page_msr(0)||!pmm_free_page(m2_hv_ref.page))return false;
  m2_hv_ref=(__typeof__(m2_hv_ref)){0};
  return true;

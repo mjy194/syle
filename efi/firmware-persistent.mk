@@ -9,5 +9,7 @@ build/fdisk-rw-transport.o: ../krnl/virtio_blk/rw_transport.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fdisk-ata.o: ../krnl/virtio_blk/ata_pio.c | build
 	$(CC) $(KFLAGS) -DSYLE_PERSISTENT_KVM_FIXTURE -I../krnl -c $< -o $@
+build/fdisk-xhci.o: ../krnl/virtio_blk/xhci_bot.c | build
+	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fdisk-legacy-pic_master_04.o: KFLAGS += -DSYLE_PIC_IRQ5
-build/krnl-firmware-disk.elf: build/fdisk-rw-backend.o build/fdisk-rw-transport.o build/fdisk-ata.o
+build/krnl-firmware-disk.elf: build/fdisk-rw-backend.o build/fdisk-rw-transport.o build/fdisk-ata.o build/fdisk-xhci.o

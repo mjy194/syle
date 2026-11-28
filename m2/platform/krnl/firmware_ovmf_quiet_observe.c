@@ -195,6 +195,7 @@ static struct fcode_state code_rom;
 #endif
 static struct ftt_state tpm_absent_transaction;
 extern bool fwb_kvm_environment(void);
+extern bool fwb_cache_allowed(void);
 extern bool fwb_kvm_maintain(void);
 static struct fwb_state cache_transaction;
 static bool cache_attempted;
@@ -763,7 +764,7 @@ static bool guest_cache_barrier(void*ctx){
 #endif
 static bool cache_maintain(void*ctx){
  bool *attempted=ctx?ctx:&cache_attempted;
- if(*attempted||!safe()||lvn_armed_rip||!fwb_kvm_environment())return false;
+ if(*attempted||!safe()||lvn_armed_rip||!fwb_cache_allowed())return false;
  *attempted=true; /* Irreversible operation may start; never retry. */
  log_text("OVMF.CACHE_KVM attempting_L1_WBINVD outer_KVM_owns_physical_effect\n");
  bool maintained=fwb_kvm_maintain();
@@ -771,7 +772,14 @@ static bool cache_maintain(void*ctx){
  return maintained&&safe();
 }
 static bool enable(void){
- uint64_t f,lo,hi,v;__asm__ volatile("pushfq;pop %0":"=r"(f));
+ uint64_t f,lo,hi,v,c0,c4;__asm__ volatile("pushfq;pop %0":"=r"(f));
+ /* Normalize UEFI-inherited BSP CR0/CR4 before capturing saved_cr0/saved_cr4
+  * so bare-metal firmware settings (CR0.NE=0, CR4.OSXSAVE/PKE/CET=1) match VMX host rules. */
+ __asm__ volatile("mov %%cr0,%0":"=r"(c0));
+ __asm__ volatile("mov %%cr4,%0":"=r"(c4));
+ c0=(c0&~UINT64_C(0xc))|UINT64_C(0x20);
+ c4=(c4&~((UINT64_C(1)<<18)|(UINT64_C(1)<<22)|(UINT64_C(1)<<23)))|UINT64_C(0x600);
+ __asm__ volatile("mov %0,%%cr0;mov %1,%%cr4"::"r"(c0),"r"(c4):"memory");
  __asm__ volatile("mov %%cr0,%0":"=r"(saved_cr0));__asm__ volatile("mov %%cr3,%0":"=r"(saved_cr3));__asm__ volatile("mov %%cr4,%0":"=r"(saved_cr4));
  if((f&0x600)||(saved_cr4&0x2000)||!FW_QUIESCENT())return false;
  if(!lvn_read_msr(&native,0x3a,&v)||(v&5)!=5||!lvn_read_msr(&native,0x488,&lo)||!lvn_read_msr(&native,0x489,&hi))return false;
@@ -1202,8 +1210,12 @@ static bool dispatch_exit(uint64_t reason){
  if(reason==48||reason==52){log_text("OVMF.CLOCK_APIC instruction_gate reason=");log_hex(reason);log_text(" flags=");log_hex(flags);log_text(" blocking=");log_hex(blocking);log_text(" pending_debug=");log_hex(pending_debug);log_text(" cs=");log_hex(cs);log_text("\n");}
 #ifdef SYLE_M2_WINDOWS
  /* A running NMI handler can retire instructions normally. Leave the
-  * VMCS bit set for hardware IRET and the separate event-injection gate. */
+  * VMCS bit set for hardware IRET and the separate event-injection gate.
+  * On bare metal, asynchronous VMX-preemption timer (reason 52) can also
+  * fire inside an STI (1) or MOV SS (2) shadow; resuming unchanged preserves
+  * architectural shadow semantics. */
  if(blocking==8)blocking=0;
+ if(reason==52&&!(blocking&~UINT64_C(0xb)))blocking=0;
 #endif
  if(reason==52){
   uint64_t dr7,event;if(!traced_rd(0x681a,&dr7)||!traced_rd(0x4016,&event))return false;
@@ -1558,7 +1570,7 @@ static bool dispatch_exit(uint64_t reason){
   io_instruction_diag(rip);
   uint64_t dr7,event;uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
   if(!rd(0x681a,&dr7)||dr7!=0x400||!rd(0x4016,&event)||event||
-   !(secondary&(UINT64_C(1)<<6))||!(host.caps.secondary&(UINT64_C(1)<<38))||!fwb_kvm_environment())return false;
+   !(secondary&(UINT64_C(1)<<6))||!(host.caps.secondary&(UINT64_C(1)<<38))||!fwb_cache_allowed())return false;
   if(cache_attempted)return false;
   log_text("OVMF.CACHE_KVM exported_secondary_caps=");log_hex(host.caps.secondary);log_text("\n");
   bool result=fwb_apply(&cache_transaction,(uint32_t)reason,q,rip,(unsigned)len,
@@ -1879,10 +1891,14 @@ static bool fmg_prepare_runtime(void){
  if(!flq_pic_quiet(&pic)||!fag_lint0_quiet_enable(&active_apic.device)||
  !fag_lint1_quiet_enable(&active_apic.device))return false;
  if(!fpp_init(&pci,active_apic.epoch,active_apic.reference,clock_source.max_gap))return false;
+ log_text("[3/6] CLOCK: Host clock ready\n");
+ log_text("[4/6] RAM: Allocating guest memory...\n");
  log_text("OVMF.CLOCK_APIC bindings ready\n");
 #ifdef SYLE_FIRMWARE_DISK
  struct vro_io disk_io;
- if(!disk_legacy_init()||!disk_bytes||!vfr_bind(&disk_ram,&mem,&disk_io)||!vrt_init(&disk_state,disk_io,disk_bytes,disk_size))return false;
+ log_text("[5/6] DISK: Probing ATA / USB xHCI storage...\n");
+ if(!disk_legacy_init()||!disk_bytes||!vfr_bind(&disk_ram,&mem,&disk_io)||!vrt_init(&disk_state,disk_io,disk_bytes,disk_size)){log_text("[ERROR] DISK backend init failed\n");return false;}
+ log_text("[5/6] DISK: Storage bound\n");
 #endif
  if(!fvr_init(&vars_rom,&mem)){log_text("OVMF.CACHE_KVM fail=vars_ROM_contract\n");return false;}
  log_text("OVMF.CACHE_KVM vars_ROM_candidate=");log_hex(vars_rom.address);log_text(" original=");log_hex(vars_rom.original);log_text("\n");
@@ -1893,7 +1909,14 @@ static bool fmg_prepare_runtime(void){
 #endif
  if(!fcr_init(&cmos,&mem.layout,active_apic.epoch,active_apic.reference)){log_text("OVMF.CLOCK_APIC fail=cmos_memory_layout\n");return false;}
  if(!enable())return false;
- if(!fwh_open(&host,&ops,&mem,(uint64_t)(uintptr_t)(fallback_stack+sizeof fallback_stack),(uint64_t)(uintptr_t)fallback))return false;
+ if(!fwh_open(&host,&ops,&mem,(uint64_t)(uintptr_t)(fallback_stack+sizeof fallback_stack),(uint64_t)(uintptr_t)fallback)){
+  log_text("FWH.OPEN_FAIL cr0=");log_hex(host.host.cr0);
+  log_text(" cr4=");log_hex(host.host.cr4);
+  log_text(" efer=");log_hex(host.host.efer);
+  log_text(" dr7=");log_hex(host.host.dr7);
+  log_text(" dbg=");log_hex(host.host.debugctl);
+  return false;
+ }
 #ifdef SYLE_M2_RUNTIME_PARALLEL
  if(!fmp_open_lanes())return false;
 #endif
@@ -2429,6 +2452,23 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   native.resume=1;
 fmg_accounted:
   fmg_observed++;
+#ifdef SYLE_M2_WINDOWS
+  if(pci.pm.poweroff){
+   extern void log_output_mode(unsigned);
+   log_output_mode(0);
+   log_text("\nWIN.ACPI_S5_SHUTDOWN flushing storage and logs...\n");
+#ifdef SYLE_FIRMWARE_PERSISTENT
+   (void)persistent_store.flush(persistent_store.ctx);
+   syle_xhci_dump_log();
+#endif
+   if(!fwb_kvm_environment()){
+    log_text("WIN.ACPI_S5_SHUTDOWN bare-metal reboot via 0xCF9...\n");
+    __asm__ volatile("outb %0,%1"::"a"((uint8_t)0x06),"Nd"((uint16_t)0xcf9):"memory");
+    for(;;)__asm__ volatile("cli;hlt");
+   }
+   persistent_reboot=true;
+  }
+#endif
   if(fmg_io_failed||persistent_reboot)return fmg_failed_step(__LINE__);
  }
  return 0;

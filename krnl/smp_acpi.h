@@ -31,4 +31,7 @@ bool smp_acpi_discover_single(uint64_t rsdp_pa, uint32_t bsp_id,
 bool smp_acpi_discover_count(uint64_t rsdp_pa, uint32_t bsp_id, unsigned cpus,
                              smp_acpi_read_fn read, void *ctx,
                              struct smp_acpi_topology *out);
+bool smp_acpi_discover_at_least(uint64_t rsdp_pa, uint32_t bsp_id, unsigned min_cpus,
+                                smp_acpi_read_fn read, void *ctx,
+                                struct smp_acpi_topology *out);
 #endif

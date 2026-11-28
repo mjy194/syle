@@ -1,10 +1,16 @@
 #ifndef SYLE_PAGING_H
 #define SYLE_PAGING_H
+#include <stddef.h>
 #include "../include/syle/boot.h"
 void paging_init(const struct syle_boot_info *boot);
 uint64_t paging_root(void);
 /* Only for admitted mapped RAM, after paging_init. Not a mapping operation. */
 void *paging_phys_to_virt(uint64_t physical);
+/* Map a physical MMIO region (including >4 GiB 64-bit PCI BARs) as supervisor
+ * RW NX UC (PAT slot 3). Rejects RAM aliases. Returns virtual address or NULL. */
+void *paging_map_mmio(uint64_t physical, size_t size);
+void *paging_map_mmio_wc(uint64_t physical, size_t size);
+void *paging_framebuffer_virt(void);
 /* Diagnostic-only, BSP before AP start: turn an owned low trampoline page RX
  * and map an otherwise absent local APIC page UC. Reject RAM aliases. */
 int paging_smp_prepare(uint64_t trampoline,uint64_t lapic);

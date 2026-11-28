@@ -46,10 +46,10 @@ static bool lapic_valid(uint64_t pa)
     return pa && !(pa&4095) && pa<((uint64_t)1<<52);
 }
 static bool madt(struct reader *r, uint64_t pa, uint32_t len,
-                 uint32_t bsp, unsigned expected, struct smp_acpi_topology *top)
+                 uint32_t bsp, unsigned expected, bool at_least, struct smp_acpi_topology *top)
 {
     uint8_t b[16];
-    uint32_t ids[1+SMP_AP_LIMIT];
+    uint32_t ids[256];
     unsigned count=0, records=0;
     bool override=false;
     if (len<44 || !bytes(r,pa+36,b,8)) return false;
@@ -65,11 +65,21 @@ static bool madt(struct reader *r, uint64_t pa, uint32_t len,
             uint32_t flags=type==0?u32(b+4):u32(b+8);
             /* Single-CPU cache-transition profile excludes potential hotplug
              * CPUs too. Do not alter the old two-CPU discovery contract. */
-            if(expected==1 && !(flags&1) && (flags&2))return false;
+            if(!at_least && expected==1 && !(flags&1) && (flags&2))return false;
             if (flags&1) {
-                if (id>255 || count==expected) return false;
-                for (unsigned i=0;i<count;i++) if (ids[i]==id) return false;
-                ids[count++]=id;
+                if (id>255) {
+                    if (!at_least) return false;
+                } else {
+                    bool dup=false;
+                    for (unsigned i=0;i<count;i++) if (ids[i]==id) { dup=true; break; }
+                    if (dup) {
+                        if (!at_least) return false;
+                    } else if (!at_least && count==expected) {
+                        return false;
+                    } else if (count<256) {
+                        ids[count++]=id;
+                    }
+                }
             }
         } else if (type==5) {
             if (override || b[2] || b[3]) return false;
@@ -78,22 +88,26 @@ static bool madt(struct reader *r, uint64_t pa, uint32_t len,
         }
         off+=size;
     }
-    if (!lapic_valid(lapic) || count!=expected) return false;
-    unsigned aps=0;
+    if (!lapic_valid(lapic)) return false;
+    if (at_least ? (count<expected) : (count!=expected)) return false;
+    bool bsp_found=false;
+    unsigned aps=0, want_aps=expected-1;
     for (unsigned i=0;i<count;i++) {
-        if (ids[i]==bsp) continue;
-        if (aps==SMP_AP_LIMIT) return false;
-        top->ap_ids[aps++]=ids[i];
+        if (ids[i]==bsp) { bsp_found=true; continue; }
+        if (aps<want_aps) {
+            if (aps==SMP_AP_LIMIT) return false;
+            top->ap_ids[aps++]=ids[i];
+        }
     }
-    if (aps!=count-1) return false;
+    if (!bsp_found || aps!=want_aps) return false;
     top->lapic_base=lapic;
     top->bsp_id=bsp;
-    top->ap_id=top->ap_ids[0];
-    top->enabled_count=count;
+    top->ap_id=want_aps?top->ap_ids[0]:0;
+    top->enabled_count=expected;
     return true;
 }
 static bool discover(uint64_t pa, uint32_t bsp, smp_acpi_read_fn read,
-                       void *ctx, struct smp_acpi_topology *out,unsigned expected)
+                       void *ctx, struct smp_acpi_topology *out,unsigned expected, bool at_least)
 {
     struct reader r={read,ctx};
     struct smp_acpi_topology top={0};
@@ -118,6 +132,10 @@ static bool discover(uint64_t pa, uint32_t bsp, smp_acpi_read_fn read,
     for (unsigned off=36;off<length;off+=width) {
         if (!bytes(&r,root+off,b,width)) return false;
         uint64_t entry=width==8?u64(b):u32(b);
+        if (at_least) {
+            uint8_t sig[4];
+            if (!entry || !bytes(&r,entry,sig,4) || !equal(sig,"APIC",4)) continue;
+        }
         uint32_t n;
         if (!header(&r,entry,h,&n)) return false;
         if (equal(h,"APIC",4)) {
@@ -125,18 +143,22 @@ static bool discover(uint64_t pa, uint32_t bsp, smp_acpi_read_fn read,
             found=entry; foundlen=n;
         }
     }
-    if (!found || !madt(&r,found,foundlen,bsp,expected,&top)) return false;
+    if (!found || !madt(&r,found,foundlen,bsp,expected,at_least,&top)) return false;
     *out=top;
     return true;
 }
 
 bool smp_acpi_discover(uint64_t pa,uint32_t bsp,smp_acpi_read_fn read,
                        void *ctx,struct smp_acpi_topology *out)
-{ return discover(pa,bsp,read,ctx,out,2); }
+{ return discover(pa,bsp,read,ctx,out,2,false); }
 bool smp_acpi_discover_single(uint64_t pa,uint32_t bsp,smp_acpi_read_fn read,
                               void *ctx,struct smp_acpi_topology *out)
-{ return discover(pa,bsp,read,ctx,out,1); }
+{ return discover(pa,bsp,read,ctx,out,1,false); }
 
 bool smp_acpi_discover_count(uint64_t pa,uint32_t bsp,unsigned cpus,
                              smp_acpi_read_fn read,void *ctx,struct smp_acpi_topology *out)
-{ return discover(pa,bsp,read,ctx,out,cpus); }
+{ return discover(pa,bsp,read,ctx,out,cpus,false); }
+
+bool smp_acpi_discover_at_least(uint64_t pa,uint32_t bsp,unsigned min_cpus,
+                                smp_acpi_read_fn read,void *ctx,struct smp_acpi_topology *out)
+{ return discover(pa,bsp,read,ctx,out,min_cpus,true); }

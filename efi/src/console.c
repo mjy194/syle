@@ -82,6 +82,10 @@ void console_bind(const struct syle_framebuffer *fb) {
     boot_fb = *fb;
     clear();
 }
+void console_rebind_base(void *virt_base) {
+    if (!screen.pixels || !virt_base) return;
+    screen.pixels = (volatile UINT32 *)virt_base;
+}
 #ifndef SYLE_KERNEL
 void console_init(EFI_BOOT_SERVICES *bs) {
     EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
@@ -109,15 +113,8 @@ int console_available(void) { return screen.pixels != NULL; }
 static void newline(void) {
     screen.x = 0;
     if (++screen.y < screen.rows) return;
-    UINT32 used_h = screen.rows * CELL_H;
-    for (UINT32 y = 0; y < used_h - CELL_H; ++y)
-        for (UINT32 x = 0; x < screen.width; ++x)
-            screen.pixels[(UINTN)y * screen.stride + x] =
-                screen.pixels[(UINTN)(y + CELL_H) * screen.stride + x];
-    for (UINT32 y = used_h - CELL_H; y < used_h; ++y)
-        for (UINT32 x = 0; x < screen.width; ++x)
-            screen.pixels[(UINTN)y * screen.stride + x] = screen.background;
-    screen.y = screen.rows - 1;
+    /* Never read back from VRAM (slow on real GPUs); wrap cleanly to top. */
+    clear();
 }
 void console_putc(char c) {
     if (!screen.pixels) return;

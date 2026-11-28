@@ -25,6 +25,9 @@ p.add_argument('--check',action='store_true',help='run the serial acceptance che
 p.add_argument('--idle',type=int,default=130,help='seconds of guest idle in --check mode')
 p.add_argument('--display',choices=('none','gtk'),default='none')
 p.add_argument('--host-parallel',action='store_true',help='pin the Syle host vCPUs to distinct physical cores')
+p.add_argument('--usb-disk',action='store_true',help='attach persistent guest disk via qemu-xhci + usb-storage instead of PIIX3 IDE')
+p.add_argument('--baremetal-clock',action='store_true',help='omit hv-time=on and use invtsc=on to test CPUID.15H bare-metal clock fallback')
+p.add_argument('--no-serial',action='store_true',help='detach COM1 UART to test bare-metal auto-start')
 p.add_argument('--debug',action='store_true',help='pause at reset and expose Syle to local GDB')
 a=p.parse_args()
 if a.disk_overlay and (a.disk_snapshot or a.disk_format!='qcow2'):
@@ -73,8 +76,10 @@ if a.disk_format=='qcow2':
     if ((info.get('backing-filename') and not a.disk_overlay) or info['format-specific']['data'].get('data-file')
             or not 0<size<=0x0fffffff*512 or size%512):
         p.error('requires a sector-aligned LBA28 qcow2 image; backing files require --disk-overlay')
-elif disk.stat().st_size!=67108864:
-    p.error('requires a 64 MiB raw disk')
+elif not a.usb_disk and disk.stat().st_size!=67108864:
+    p.error('requires a 64 MiB raw disk (or use --usb-disk for larger raw images)')
+elif a.usb_disk and (disk.stat().st_size==0 or disk.stat().st_size%512!=0):
+    p.error('requires a non-empty 512-byte-aligned raw disk')
 esp=out/'esp'
 (esp/'EFI/BOOT').mkdir(parents=True)
 (esp/'syle').mkdir()
@@ -90,17 +95,23 @@ shutil.copyfile(built/'firmware-mgmt.elf',esp/'syle/mgmt.elf')
 shutil.copyfile(a.seed,esp/'syle/disk.img')
 (esp/'syle/boot.cfg').write_text('default=normal\ntimeout=0\ntitle=Syle\n')
 shutil.copyfile(a.vars,out/'vars.fd')
-cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host,hv-time=on',
+cpu_arg='host,invtsc=on' if a.baremetal_clock else 'host,hv-time=on'
+serial_arg='none' if a.no_serial else (('unix:serial.sock,server=on,wait=off' if a.host_parallel else
+                'unix:serial.sock,server=on,wait=on') if a.socket or a.check else 'stdio')
+cmd=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu',cpu_arg,
      '-smp',f'{host_cpus},sockets=1,cores={host_cpus},threads=1','-m',host_memory,
      '-drive','if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
      '-drive','if=pflash,format=raw,file=vars.fd','-drive','if=none,id=esp,format=raw,readonly=on,file=fat:esp',
      '-device','virtio-blk-pci,drive=esp,bootindex=1','-nic','none','-display',a.display,'-monitor','none',
-     '-serial',('unix:serial.sock,server=on,wait=off' if a.host_parallel else
-                'unix:serial.sock,server=on,wait=on') if a.socket or a.check else 'stdio',
+     '-serial',serial_arg,
      '-device','isa-debug-exit,iobase=0xf4,iosize=0x04','-no-reboot',
-     '-drive','if=none,id=persist-backend,format='+a.disk_format+(',snapshot=on' if a.disk_snapshot else '')+',cache=writeback,aio=threads,file='+str(disk),
-     '-device','piix3-ide,id=persist-ide,addr=05.0',
-     '-device','ide-hd,id=persist-drive,bus=persist-ide.0,unit=0,drive=persist-backend,serial=SYLE-PERSIST-0001,bootindex=2']
+     '-drive','if=none,id=persist-backend,format='+a.disk_format+(',snapshot=on' if a.disk_snapshot else '')+',cache=writeback,aio=threads,file='+str(disk)]
+if a.usb_disk:
+    cmd.extend(['-device','qemu-xhci,id=persist-xhci',
+                '-device','usb-storage,id=persist-usb,bus=persist-xhci.0,drive=persist-backend,removable=off'])
+else:
+    cmd.extend(['-device','piix3-ide,id=persist-ide,addr=05.0',
+                '-device','ide-hd,id=persist-drive,bus=persist-ide.0,unit=0,drive=persist-backend,serial=SYLE-PERSIST-0001,bootindex=2'])
 if a.host_parallel:
     cmd.extend(['-qmp','unix:qmp.sock,server=on,wait=off'])
 if a.host_parallel or a.debug:

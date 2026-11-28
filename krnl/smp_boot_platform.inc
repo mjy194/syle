@@ -6,9 +6,43 @@ static uint32_t cpu_id(void) {
 static uint64_t msr(unsigned n){uint32_t a,d;__asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(n));return ((uint64_t)d<<32)|a;}
 static uint8_t in8(uint16_t p){uint8_t x;__asm__ volatile("inb %1,%0":"=a"(x):"Nd"(p));return x;}
 static void out8(uint16_t p,uint8_t x){__asm__ volatile("outb %0,%1"::"a"(x),"Nd"(p));}
-/* PIT channel2 one-shot, 1.193182 MHz. No guessed host TSC frequency.
- * Bounded poll count makes a broken timer a diagnostic failure. */
+/* Prefer CPUID.15H/16H Invariant TSC for bounded delays (modern Intel PCH
+ * laptops such as Meteor Lake gate or omit legacy 8254 PIT channel 2).
+ * Fall back to PIT channel 2 (1.193182 MHz) when TSC frequency is absent. */
+static uint64_t smp_tsc_hz(void) {
+    uint32_t a,b,c,d;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0u),"c"(0u));
+    uint32_t max_basic=a;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0u));
+    if (a<0x80000007u) return 0;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000007u),"c"(0u));
+    if (!(d&(1u<<8))) return 0;
+    if (max_basic>=0x15u) {
+        __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x15u),"c"(0u));
+        if (a && b && c) return ((uint64_t)c*(uint64_t)b)/a;
+    }
+    if (max_basic>=0x16u) {
+        __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x16u),"c"(0u));
+        if (a&0xffffu) return (uint64_t)(a&0xffffu)*UINT64_C(1000000);
+    }
+    return 0;
+}
+static uint64_t smp_rdtsc(void) {
+    uint32_t lo,hi;
+    __asm__ volatile("lfence;rdtsc":"=a"(lo),"=d"(hi)::"memory");
+    return ((uint64_t)hi<<32)|lo;
+}
 static bool delay(unsigned ticks) {
+    static uint64_t cached_hz;
+    static int hz_probed;
+    if (!hz_probed) { cached_hz=smp_tsc_hz(); hz_probed=1; }
+    if (cached_hz>=UINT64_C(10000000)) {
+        uint64_t wait_cycles=((uint64_t)ticks*(cached_hz/UINT64_C(1000)))/UINT64_C(1193);
+        if (!wait_cycles) wait_cycles=1;
+        uint64_t start=smp_rdtsc();
+        while (smp_rdtsc()-start<wait_cycles) __asm__ volatile("pause");
+        return true;
+    }
     uint8_t old=in8(0x61);out8(0x61,old&~3u);
     out8(0x43,0xb0);out8(0x42,ticks&255);out8(0x42,ticks>>8);
     out8(0x61,(old&~2u)|1u);

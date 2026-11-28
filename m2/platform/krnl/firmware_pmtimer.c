@@ -43,6 +43,14 @@ bool fpm_io(struct fpm_state*s,uint64_t e,uint64_t r,unsigned port,unsigned widt
 #endif
  if(port==0xb004){
   if(!s||!s->ready||s->failed||!v||!s->enable||s->pmba!=0xb001||width!=2)return false;
+#ifdef SYLE_M2_WINDOWS
+  if(!input&&(*v&0x2000u)){
+   if(!fpm_sample(s,e,r))return false;
+   s->sci_enabled=(*v&1u)!=0;
+   s->poweroff=true;
+   return true;
+  }
+#endif
   if(!input&&*v>1)return false; /* Sleep, SMI and all unimplemented bits reject. */
   if(!fpm_sample(s,e,r))return false;
   if(input)*v=s->sci_enabled?1:0;else s->sci_enabled=!!*v;

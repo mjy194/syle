@@ -12,6 +12,7 @@ struct fpm_state {
  #ifdef SYLE_FPM_SCI_CONTROL
  #ifdef SYLE_M2_WINDOWS
  bool timer_irq_enabled;
+ bool poweroff;
  #endif
  bool sci_enabled;
 #endif

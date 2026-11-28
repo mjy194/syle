@@ -177,6 +177,12 @@ static bool bind(struct lvn_context*c,struct lvs_ops*o){
   if((a&3)==3){
    native_set_cr4(cr4|FCM_OSXSAVE);
    __asm__ volatile("xgetbv":"=a"(a),"=d"(d):"c"(0));
+   if(d||(a!=1&&a!=3)){
+    /* Bare-metal UEFI may leave AVX (XCR0=7) enabled; normalize to XCR0=1
+     * since Syle kernel uses -mgeneral-regs-only and manages guest XCR0. */
+    __asm__ volatile("xsetbv"::"a"(1u),"d"(0u),"c"(0u):"memory");
+    a=1;d=0;
+   }
    native_set_cr4(cr4);
    if(!d&&(a==1||a==3)){c->extra_cr4|=FCM_OSXSAVE;c->owner_xcr0=a;c->guest_xcr0=1;}
   }

@@ -10,6 +10,7 @@ void console_init(EFI_BOOT_SERVICES *bs);
 #endif
 /* Bind a validated framebuffer snapshot without any firmware calls. */
 void console_bind(const struct syle_framebuffer *framebuffer);
+void console_rebind_base(void *virt_base);
 int console_available(void);
 /* Screen only: caller can independently mirror characters to a UART. */
 void console_putc(char c);

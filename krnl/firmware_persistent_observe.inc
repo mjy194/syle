@@ -4,15 +4,25 @@
 #include "virtio_blk/rw_transport.h"
 #include "virtio_blk/firmware_ram_adapter.h"
 #include "virtio_blk/ata_pio.h"
+#include "virtio_blk/xhci_bot.h"
 static struct vrw_store persistent_store;
+static bool persistent_uses_xhci;
 #ifdef SYLE_M2_WINDOWS
 static bool win_irq_line(unsigned,bool);
 static bool win_irq_active(void);
 #endif
 static bool persistent_irq(bool);
 static bool persistent_init(struct vrwt*s,struct vro_io io,const uint8_t*seed,size_t n){
- if(!seed||n!=64u*1024u*1024u||!syle_ata_bind(&persistent_store))return false;
+ if(!seed||n!=64u*1024u*1024u)return false;
+ persistent_uses_xhci=false;
+ if(!syle_ata_bind(&persistent_store)){
+  if(!syle_xhci_bind(&persistent_store))return false;
+  persistent_uses_xhci=true;
+ }
  return vrwt_init(s,io,persistent_store);
+}
+static bool persistent_store_close(void){
+ return persistent_uses_xhci?syle_xhci_close():syle_ata_close();
 }
 #define vrt vrwt
 #define vrt_init persistent_init

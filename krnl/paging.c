@@ -1,13 +1,20 @@
 #include "paging.h"
 #include "memory.h"
 #include "../efi/src/exceptions.h"
+#ifndef PAGING_HOST_TEST
+extern void console_rebind_base(void *virt_base);
+#endif
 #define PAGE UINT64_C(4096)
 #define LOW_LIMIT UINT64_C(0x100000000)
 #define DIRECT_BASE UINT64_C(0xffff800000000000)
+#define MMIO_VA_BASE UINT64_C(0xffffa00000000000)
 #define HUGE UINT64_C(0x200000)
 #define NX (UINT64_C(1)<<63)
 #define ADDR UINT64_C(0x000ffffffffff000)
 static uint64_t root;
+static uint64_t mmio_va_next = MMIO_VA_BASE;
+static uint64_t fb_virt_base;
+static int paging_ready;
 static int ap_start_attempted;
 void paging_note_ap_start(void){ap_start_attempted=1;}
 int paging_ap_start_attempted(void){return ap_start_attempted;}
@@ -18,16 +25,20 @@ void *paging_phys_to_virt(uint64_t p) {
     if (p >= pmm_address_limit()) return 0;
     return (void *)(uintptr_t)(p < LOW_LIMIT ? p : DIRECT_BASE + p);
 }
+static uint64_t *pt_view(uint64_t p) {
+    return (uint64_t *)(paging_ready ? paging_phys_to_virt(p) : (void *)(uintptr_t)p);
+}
 static uint64_t new_table(void) {
     uint64_t p = pmm_alloc_page_below(LOW_LIMIT);
+    if (!p && paging_ready) p = pmm_alloc_page();
     if (!p) panic("PAGE TABLE ALLOCATION FAILED");
-    uint64_t *t = (void *)(uintptr_t)p;
+    uint64_t *t = pt_view(p);
     for (unsigned i=0;i<512;++i) t[i]=0;
     ++tables;
     return p;
 }
 static uint64_t *entry(uint64_t va, int create, int level) {
-    uint64_t *t=(void *)(uintptr_t)root;
+    uint64_t *t=pt_view(root);
     for (int shift=39;shift>level;shift-=9) {
         unsigned index=(va>>shift)&511;
         if (!(t[index]&1)) {
@@ -35,7 +46,7 @@ static uint64_t *entry(uint64_t va, int create, int level) {
             t[index]=new_table()|3;
         }
         if (t[index]&128) panic("PAGING UNEXPECTED HUGE LEAF");
-        t=(void *)(uintptr_t)(t[index]&ADDR);
+        t=pt_view(t[index]&ADDR);
     }
     return &t[(va>>level)&511];
 }
@@ -144,14 +155,12 @@ void paging_init(const struct syle_boot_info *boot) {
      * allocatable RAM has no such 4 GiB restriction. */
     struct syle_range low_objects[] = {
         {(uintptr_t)boot,sizeof(*boot)}, boot->image, boot->kernel_image,
-        boot->map_buffer, boot->user_image_buffer,
-        {boot->framebuffer.valid ? boot->framebuffer.base : 0,
-         boot->framebuffer.valid ? boot->framebuffer.size : 0}
+        boot->map_buffer, boot->user_image_buffer
     };
     for (unsigned i=0;i<sizeof(low_objects)/sizeof(low_objects[0]);++i)
         if (low_objects[i].size && (low_objects[i].base>=LOW_LIMIT ||
             low_objects[i].size>LOW_LIMIT-low_objects[i].base))
-            panic("BOOT OBJECT/FRAMEBUFFER MUST BE BELOW 4G");
+            panic("BOOT OBJECT MUST BE BELOW 4G");
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u));
     if (a<0x80000001u) panic("PAGING NX REQUIRED");
@@ -160,9 +169,12 @@ void paging_init(const struct syle_boot_info *boot) {
     uint64_t cr4;
     __asm__ volatile("mov %%cr4,%0":"=r"(cr4));
     if (cr4&((1u<<12)|(1u<<17)|(1u<<21))) panic("PAGING LA57 PCID SMAP UNSUPPORTED");
-    /* PCD+PWT selects PAT slot 3; require UC instead of assuming firmware PAT. */
+    /* PCD+PWT selects PAT slot 3; require UC instead of assuming firmware PAT.
+     * Program PAT slot 4 (PAT=1,PCD=0,PWT=0) to WC (0x01) for fast framebuffer writes. */
     __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(0x277u));
     if ((a & 255)!=6 || (a>>24)!=0) panic("PAGING PAT UC SLOT REQUIRED");
+    d = (d & ~255u) | 1u;
+    __asm__ volatile("wrmsr"::"a"(a),"d"(d),"c"(0x277u):"memory");
     root=new_table();
     /* Only RAM descriptors are mapped (low identity / high direct-map). Device holes stay absent.
      * Runtime/ACPI memory is mapped NX but never allocated or invoked. */
@@ -189,7 +201,11 @@ void paging_init(const struct syle_boot_info *boot) {
     protect_range((uintptr_t)__kernel_start,__kernel_end-__kernel_start,2|NX);
     protect_range((uintptr_t)__kernel_start,__text_end-__kernel_start,0);
     protect_range((uintptr_t)__rodata_start,__rodata_end-__rodata_start,NX);
-    if (boot->framebuffer.valid) map_range(boot->framebuffer.base,boot->framebuffer.size,2|NX|24);
+    if (boot->framebuffer.valid) {
+        void *fb_va = paging_map_mmio_wc(boot->framebuffer.base, (size_t)boot->framebuffer.size);
+        if (!fb_va) panic("FRAMEBUFFER MMIO MAP FAILED");
+        fb_virt_base = (uint64_t)(uintptr_t)fb_va;
+    }
     require_flags((uintptr_t)paging_init,0);
     require_flags((uintptr_t)&root,2|NX);
     require_flags((uintptr_t)__rodata_start,NX);
@@ -203,8 +219,52 @@ void paging_init(const struct syle_boot_info *boot) {
     __asm__ volatile("mov %%cr0,%0":"=r"(cr0)); cr0|=1u<<16;
     __asm__ volatile("mov %0,%%cr0"::"r"(cr0):"memory");
     __asm__ volatile("mov %0,%%cr3"::"r"(root):"memory");
+    paging_ready = 1;
+#ifndef PAGING_HOST_TEST
+    if (fb_virt_base) console_rebind_base((void *)(uintptr_t)fb_virt_base);
+#endif
     log_text("KRNL.EARLY_OWN_CR3=");log_hex(root);
     log_text("KRNL.PAGING_RX_RO_NX_NULL_GUARD tables=");log_hex(tables);
+}
+void *paging_framebuffer_virt(void) {
+    return (void *)(uintptr_t)fb_virt_base;
+}
+static void *map_mmio_flags(uint64_t physical, size_t size, uint64_t cache_flags) {
+    if (!root || !physical || !size || physical > UINT64_MAX - size) return 0;
+    uint64_t pa_base = physical & ~(PAGE - 1);
+    uint64_t pa_end = (physical + size + PAGE - 1) & ~(PAGE - 1);
+    uint64_t span = pa_end - pa_base;
+    if (pa_end > (UINT64_C(1) << 52) || span > UINT64_C(0x40000000)) return 0;
+    uint64_t va_base;
+    if (pa_end <= LOW_LIMIT) {
+        va_base = pa_base;
+    } else {
+        va_base = mmio_va_next;
+        if (va_base > UINT64_MAX - span) return 0;
+        mmio_va_next = va_base + span;
+    }
+    for (uint64_t off = 0; off < span; off += PAGE) {
+        uint64_t pa = pa_base + off;
+        uint64_t va = va_base + off;
+        uint64_t *e = leaf(va, 1);
+        if (!e) return 0;
+        if (*e & 1) {
+            /* Allow idempotent re-map of the exact same non-WB MMIO page; reject WB RAM. */
+            if ((*e & ADDR) != pa || (*e & (24 | 128)) == 0) return 0;
+            *e = pa | NX | 3 | cache_flags;
+            __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
+            continue;
+        }
+        *e = pa | NX | 3 | cache_flags;
+        __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
+    }
+    return (void *)(uintptr_t)(va_base + (physical - pa_base));
+}
+void *paging_map_mmio(uint64_t physical, size_t size) {
+    return map_mmio_flags(physical, size, 24); /* PAT3 UC */
+}
+void *paging_map_mmio_wc(uint64_t physical, size_t size) {
+    return map_mmio_flags(physical, size, 128); /* PAT4 WC */
 }
 int paging_smp_prepare(uint64_t trampoline,uint64_t lapic) {
     if(!trampoline||trampoline>=0x100000||(trampoline&4095)||

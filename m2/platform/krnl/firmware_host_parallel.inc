@@ -36,6 +36,38 @@ struct fmp_cpu {
 };
 static struct fmp_cpu fmp_aps[FMP_HOST_CPUS-1];
 static volatile uint32_t *fmp_lapic;
+static bool fmp_x2apic;
+static const char *fmp_fail_reason="FIRMWARE MANAGEMENT HOST AP UNAVAILABLE";
+const char *firmware_managed_host_error(void){return fmp_fail_reason;}
+static void fmp_wrmsr(unsigned n,uint64_t v){
+ __asm__ volatile("wrmsr"::"c"(n),"a"((uint32_t)v),"d"((uint32_t)(v>>32)):"memory");
+}
+static uint32_t fmp_lapic_id(void){
+ return fmp_x2apic?(uint32_t)msr(0x802):(fmp_lapic[0x20/4]>>24);
+}
+static void fmp_lapic_eoi(void){
+ if(fmp_x2apic)fmp_wrmsr(0x80b,0);
+ else fmp_lapic[0xb0/4]=0;
+}
+static void fmp_lapic_init_local(void){
+ if(fmp_x2apic){
+  uint64_t base=msr(0x1b);
+  if(!(base&(1u<<10)))fmp_wrmsr(0x1b,base|(1u<<10)|(1u<<11));
+  fmp_wrmsr(0x808,0);
+  fmp_wrmsr(0x80f,(msr(0x80f)&~UINT64_C(0x1ff))|0x1ff);
+ }else{
+  fmp_lapic[0x80/4]=0;
+  fmp_lapic[0xf0/4]=(fmp_lapic[0xf0/4]&~UINT32_C(0x1ff))|0x1ff;
+ }
+}
+static bool fmp_send_ipi(uint32_t target,uint32_t command){
+ if(fmp_x2apic){
+  __asm__ volatile("mfence":::"memory");
+  fmp_wrmsr(0x830,((uint64_t)target<<32)|command);
+  return true;
+ }
+ return icr(fmp_lapic,target,command);
+}
 static unsigned fmp_bsp_id,fmp_selected;
 static uint64_t fmp_cross_ipis,fmp_bsp_flushes,fmp_all_l1_overlaps,fmp_all_nested_overlaps;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
@@ -262,7 +294,7 @@ static bool fmp_dispatch(struct fmp_cpu *ap){
 }
 static void fmp_interrupt(void *context){
  struct fmp_cpu *ap=context;
- fmp_lapic[0xb0/4]=0;
+ fmp_lapic_eoi();
  ap->host_ipis++;
 }
 static __attribute__((noreturn)) void fmp_ap(void *context){
@@ -274,11 +306,9 @@ static __attribute__((noreturn)) void fmp_ap(void *context){
  cr0|=0x20;
  cr4|=0x600;
  __asm__ volatile("mov %0,%%cr0;mov %1,%%cr4"::"r"(cr0),"r"(cr4):"memory");
- if(cpu_id()!=ap->ap_id||
-    (fmp_lapic[0x20/4]>>24)!=ap->ap_id)for(;;)__asm__ volatile("cli;hlt");
+ fmp_lapic_init_local();
+ if(fmp_lapic_id()!=ap->ap_id)for(;;)__asm__ volatile("cli;hlt");
  smp_cpu_set_ipi(fmp_interrupt,ap);
- fmp_lapic[0x80/4]=0;
- fmp_lapic[0xf0/4]=(fmp_lapic[0xf0/4]&~UINT32_C(0x1ff))|0x1ff;
  __atomic_store_n(&ap->online,1,__ATOMIC_RELEASE);
  uint64_t last=0;
  for(;;){
@@ -319,16 +349,20 @@ bool firmware_managed_host_start(const struct syle_boot_info *boot){
  if((d&0x20100000)!=0x20100000)return false;
  const uint64_t apic=msr(0x1b);
  struct smp_acpi_topology top;
- fmp_bsp_id=cpu_id();
- if((apic&0xd00)!=0x900){
+ fmp_x2apic=(apic&0xd00)==0xd00;
+ if((apic&0xd00)!=0x900&&!fmp_x2apic){
+  fmp_fail_reason="HOST AP FAIL: APIC_MODE";
   log_text("FMG.HOST_APIC_MODE apic_base=");log_hex(apic);log_text("\n");return false;
  }
+ fmp_bsp_id=fmp_x2apic?(uint32_t)msr(0x802):cpu_id();
  if(!low_owned(boot)){
+  fmp_fail_reason="HOST AP FAIL: TRAMPOLINE_RANGE";
   log_text("FMG.HOST_TRAMPOLINE_UNAVAILABLE base=");log_hex(boot->ap_trampoline.base);log_text("\n");return false;
  }
- if(!smp_acpi_discover_count(boot->acpi_rsdp,fmp_bsp_id,FMP_HOST_CPUS,
-                            read_physical,(void*)boot,&top)||
+ if(!smp_acpi_discover_at_least(boot->acpi_rsdp,fmp_bsp_id,FMP_HOST_CPUS,
+                                read_physical,(void*)boot,&top)||
     top.lapic_base!=(apic&UINT64_C(0xfffff000))){
+  fmp_fail_reason="HOST AP FAIL: ACPI_MADT_TOPOLOGY";
   log_text("FMG.HOST_APIC_TOPOLOGY_UNAVAILABLE\n");return false;
  }
  fmp_lapic=(void*)(uintptr_t)top.lapic_base;
@@ -343,28 +377,33 @@ bool firmware_managed_host_start(const struct syle_boot_info *boot){
  if(!smp_bootstrap_prepare_many(paging_phys_to_virt(low),low,paging_root(),fmp_ap,
                                launch,FMP_HOST_CPUS-1)||
     !paging_smp_prepare(low,top.lapic_base)||
-    (fmp_lapic[0x20/4]>>24)!=fmp_bsp_id){
+    fmp_lapic_id()!=fmp_bsp_id){
+  fmp_fail_reason="HOST AP FAIL: TRAMPOLINE_SETUP";
   log_text("FMG.HOST_TRAMPOLINE_SETUP_FAILED\n");return false;
  }
  paging_note_ap_start();
+ log_text("[1/6] SMP: Starting host AP cores...\n");
  const uint32_t sipi=0x600|(low>>12);
  for(unsigned id=1;id<FMP_HOST_CPUS;id++){
   struct fmp_cpu *ap=&fmp_aps[id-1];
-  if(!icr(fmp_lapic,ap->ap_id,0xc500)||!delay(11932)||
-     !icr(fmp_lapic,ap->ap_id,0x8500)||!delay(239)||
-     !icr(fmp_lapic,ap->ap_id,sipi)||!delay(239)||
-     !icr(fmp_lapic,ap->ap_id,sipi)){
+  if(!fmp_send_ipi(ap->ap_id,0xc500)||!delay(11932)||
+     !fmp_send_ipi(ap->ap_id,0x8500)||!delay(239)||
+     !fmp_send_ipi(ap->ap_id,sipi)||!delay(239)||
+     !fmp_send_ipi(ap->ap_id,sipi)){
+   fmp_fail_reason="HOST AP FAIL: INIT_SIPI_SEND";
    log_text("FMG.HOST_START_IPI_FAILED ap=");log_hex(ap->ap_id);log_text("\n");return false;
   }
   unsigned attempt=0;
   while(!__atomic_load_n(&ap->online,__ATOMIC_ACQUIRE)){
    if(attempt++==2000||fmp_faulted(ap)||!delay(1193)){
+    fmp_fail_reason="HOST AP FAIL: AP_NOT_ONLINE";
     log_text("FMG.HOST_AP_NOT_ONLINE ap=");log_hex(ap->ap_id);log_text("\n");return false;
    }
   }
   log_text("FMG.HOST_CPUS bsp=");log_hex(fmp_bsp_id);log_text(" ap=");log_hex(ap->ap_id);
   log_text(" l1_cpu=");log_hex(id);log_text("\n");
  }
+ log_text("[1/6] SMP: All host cores online\n");
  return true;
 }
 static bool fmp_idle(const struct fmp_cpu *ap){
@@ -379,7 +418,7 @@ static void fmp_submit(struct fmp_cpu *ap,enum fmp_operation op,uint64_t a,uint6
  bool interrupt=ap->waking||op==FMP_SHOOTDOWN;
  if(interrupt)ap->previous_ipis=ap->host_ipis;
  __atomic_store_n(&ap->request,ap->request+1,__ATOMIC_RELEASE);
- if(interrupt&&!icr(fmp_lapic,ap->ap_id,0x40))fatal();
+ if(interrupt&&!fmp_send_ipi(ap->ap_id,0x40))fatal();
 }
 static bool fmp_wait(struct fmp_cpu *ap){
 #ifdef SYLE_M2_WINDOWS
@@ -442,7 +481,7 @@ static void fmp_report(void){
 }
 
 static bool fmp_quiescent(void){
- if(fmp_selected||fmp_bsp_id!=(fmp_lapic[0x20/4]>>24))return false;
+ if(fmp_selected||fmp_bsp_id!=fmp_lapic_id())return false;
  for(unsigned i=0;i<FMP_HOST_CPUS-1;i++){
   struct fmp_cpu *ap=&fmp_aps[i];
   if(!fmp_idle(ap)||!__atomic_load_n(&ap->online,__ATOMIC_ACQUIRE)||fmp_faulted(ap))return false;

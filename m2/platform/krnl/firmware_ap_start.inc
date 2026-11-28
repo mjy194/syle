@@ -627,7 +627,7 @@ static bool firmware_ap_exit(void){
    available=2;
   }
   bool attempted=false;
-  if(!rd(0x0802,&cs)||!rd(0x401e,&secondary)||!(secondary&64)||!fwb_kvm_environment())return false;
+  if(!rd(0x0802,&cs)||!rd(0x401e,&secondary)||!(secondary&64)||!fwb_cache_allowed())return false;
   return fwb_apply(&firmware_ap.cache,reason,q,firmware_ap.last_rip,len,cs&3,
                    bytes,available,true,true,&attempted,ap_cache_sample,cache_maintain,pic_write);
  }else if(reason==29){

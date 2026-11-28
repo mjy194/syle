@@ -221,7 +221,8 @@ __attribute__((noreturn)) void ring3_start(const struct syle_boot_info *boot) {
 #endif
 #ifdef SYLE_M2_HOST_PARALLEL
     extern bool firmware_managed_host_start(const struct syle_boot_info *);
-    if(!firmware_managed_host_start(boot))panic("FIRMWARE MANAGEMENT HOST AP UNAVAILABLE");
+    extern const char *firmware_managed_host_error(void);
+    if(!firmware_managed_host_start(boot))panic(firmware_managed_host_error());
 #endif
     /* Preserve the early kernel mappings and W^X permissions. */
     root[0] = ((uint64_t *)(uintptr_t)paging_root())[0];

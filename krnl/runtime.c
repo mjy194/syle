@@ -10,6 +10,12 @@
  * service or EFI library is called by this separately linked ELF image. */
 static int uart_present;
 static unsigned output_mode;
+static char klog_buf[262144];
+static size_t klog_len;
+const char *krnl_log_buffer(size_t *len_out) {
+    if (len_out) *len_out = klog_len;
+    return klog_buf;
+}
 void log_output_mode(unsigned mode) { output_mode = mode; }
 static inline uint8_t in8(uint16_t port) {
 #ifdef SYLE_DIAG_HOST_TEST
@@ -73,6 +79,7 @@ unsigned kernel_debug_serial_begin(void) {
 }
 #endif
 static void log_char(char c) {
+    if (klog_len < sizeof(klog_buf)) klog_buf[klog_len++] = c;
     if (output_mode != 2) {
         if (c == '\n') serial_putc('\r');
         serial_putc(c);

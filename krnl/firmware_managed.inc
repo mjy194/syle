@@ -177,6 +177,8 @@ static void fmg_debug_nested_exit(void){
 #endif
 #endif
 static int fmg_failed_step(unsigned line){
+ extern void log_output_mode(unsigned);
+ log_output_mode(0);
  fmg.failed=true;console_sample_quiet=false;
 #ifdef SYLE_M2_NESTED
  for(unsigned i=0;nested_enabled&&i<FW_CPU_COUNT;i++){
@@ -214,7 +216,7 @@ static int fmg_failed_step(unsigned line){
 #ifdef SYLE_M2_WINDOWS
  if(fmg_reason==30)fmg_windows_queue_failure();
  log_text("FMG.WINDOWS irq_handoff=");log_hex(windows_irq.active);
- if(fmg_reason==10||fmg_reason==16||fmg_reason==30){
+ if(fmg_reason==10||fmg_reason==16||fmg_reason==30||fmg_reason==52){
   uint64_t field;
   if(rd(0x0802,&field)){log_text(" cs=");log_hex(field);}
   if(rd(0x4816,&field)){log_text(" cs_ar=");log_hex(field);}
@@ -271,6 +273,9 @@ static int fmg_failed_step(unsigned line){
  }
 #endif
  log_text("\n");
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ syle_xhci_dump_log();
+#endif
 #ifdef SYLE_KERNEL_DEBUG
  fmg_debug_failure_line=line;
  kernel_debug_stop("managed VM step failed",fmg_debug_failed_step);
@@ -420,7 +425,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  firmware_display_reset();
 #endif
  fmg.owned=true;fmg.failed=false;fmg.paused=false;fmg.running=false;fmg.baseline_pages=pmm_get_stats().allocated_pages;fmg.generation++;
- if(!fmg_prepare_runtime()){fmg.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host.open_stage);log_text("\n");goto done;}
+ if(!fmg_prepare_runtime()){fmg.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host.open_stage);log_text("\n");syle_xhci_dump_log();goto done;}
 #ifdef SYLE_M2_DUAL_VCPU
  for(unsigned id=1;id<FW_CPU_COUNT;id++){
   log_text("FMG.AP parked vmcs=");log_hex(firmware_aps[id-1].page);
@@ -429,6 +434,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
 #endif
  fmg.prepared=true;result=0;
  log_text("FMG.CREATE generation=");log_hex(fmg.generation);log_text(" vmcs=");log_hex(host.vmcs_page);log_text(" ept=");log_hex(mem.eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-fmg.baseline_pages);log_text("\n");
+ syle_xhci_dump_log();
  done:fmg_leave(&saved);return result;
 }
 static int fmg_start(void*ctx){
@@ -482,7 +488,7 @@ static int fmg_release(void*ctx){
  if(!fmg.owned){result=0;goto done;}
  /* All operations are synchronous; no vCPU or producer is in flight. Disk
   * close failures retain ownership before any backing RAM can be released. */
- if(persistent_store.sectors&&!syle_ata_close())goto done;
+ if(persistent_store.sectors&&!persistent_store_close())goto done;
 #ifdef SYLE_M2_RUNTIME_SMP
  log_text("FMG.SMP_CLOCK scaled_ap_slots=");log_hex(firmware_smp.scaled_ap_slots);
  log_text(" idle_bsp_skips=");log_hex(firmware_smp.idle_bsp_skips);log_text("\n");

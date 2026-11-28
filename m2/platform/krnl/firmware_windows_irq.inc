@@ -189,6 +189,8 @@ static uint8_t win_ps2_in(uint16_t port){
  uint8_t value;__asm__ volatile("inb %w1,%0":"=a"(value):"Nd"(port));return value;
 }
 static void win_ps2_out(uint16_t port,uint8_t value){
+ /* Real laptop EC-emulated i8042 controllers require waiting for IBE (bit 1 == 0). */
+ for(unsigned i=0;i<100000u&&(win_ps2_in(0x64)&2);i++)__asm__ volatile("pause");
  __asm__ volatile("outb %0,%w1"::"a"(value),"Nd"(port));
 }
 #include "firmware_windows_ps2.inc"
