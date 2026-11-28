@@ -21,7 +21,8 @@ static bool record(struct firmware_memory*m,uint64_t p){
  }return false;
 }
 static bool fresh(const struct firmware_memory*m){
- if(m->prepared||m->quarantined||m->eptp||m->rejected_token||m->flash_pages||m->physical_bits)return false;
+ if(m->prepared||m->quarantined||m->eptp||m->rejected_token||m->mmio_pd_page||m->mmio_pt_count||m->flash_pages||m->physical_bits)return false;
+ for(unsigned i=0;i<FWM_MAX_MMIO_BARS;i++)if(m->mmio_pt_pages[i]||m->mmio_bars[i].size)return false;
  for(unsigned i=0;i<FWM_RAM_PAGES;i++)if(m->ram[i])return false;
  for(unsigned i=0;i<FWM_FLASH_PAGES;i++)if(m->flash[i])return false;
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(m->tables[i])return false;
@@ -58,12 +59,24 @@ bool fwm_release(struct firmware_memory*m){
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(m->tables[i]){
   if(m->owner.release(m->owner.context,m->tables[i]))m->tables[i]=0;else ok=false;
  }
+ if(m->mmio_pd_page){
+  if(m->owner.release(m->owner.context,m->mmio_pd_page))m->mmio_pd_page=0;else ok=false;
+ }
+ for(unsigned i=0;i<FWM_MAX_MMIO_BARS;i++){
+  if(m->mmio_pt_pages[i]){
+   if(m->owner.release(m->owner.context,m->mmio_pt_pages[i]))m->mmio_pt_pages[i]=0;else ok=false;
+  }
+  m->mmio_bars[i]=(struct fwm_mmio_bar){0};
+ }
+ if(ok)m->mmio_pt_count=0;
  /* Rebuild membership after partial release. Removing an open-addressed key
   * in place would break probe chains, so rebuild only from retained tokens. */
  wipe(m->owned_hash,sizeof m->owned_hash);
  for(unsigned i=0;i<FWM_RAM_PAGES;i++)if(m->ram[i])(void)record(m,m->ram[i]);
  for(unsigned i=0;i<FWM_FLASH_PAGES;i++)if(m->flash[i])(void)record(m,m->flash[i]);
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(m->tables[i])(void)record(m,m->tables[i]);
+ if(m->mmio_pd_page)(void)record(m,m->mmio_pd_page);
+ for(unsigned i=0;i<FWM_MAX_MMIO_BARS;i++)if(m->mmio_pt_pages[i])(void)record(m,m->mmio_pt_pages[i]);
 #ifdef SYLE_M2_WINDOWS
  if(ok)wipe(&m->win_msrs,sizeof m->win_msrs);
 #endif
@@ -153,3 +166,58 @@ bool fwm_update_types(struct firmware_memory*m){
  return true;
 }
 #endif
+
+bool fwm_map_mmio_bar(struct firmware_memory*m,unsigned slot,uint64_t gpa,uint64_t hpa,size_t size){
+ if(!m||!m->prepared||m->quarantined||slot>=FWM_MAX_MMIO_BARS||!size||(size&(PAGE-1))||size>0x200000u)return false;
+ if((gpa&(PAGE-1))||(hpa&(PAGE-1)))return false;
+ if(gpa<UINT64_C(0x80000000)||gpa+size>UINT64_C(0xfec00000))return false;
+ unsigned pi=(unsigned)((gpa>>30)&511),end_pi=(unsigned)(((gpa+size-1)>>30)&511);
+ unsigned di=(unsigned)((gpa>>21)&511),end_di=(unsigned)(((gpa+size-1)>>21)&511);
+ if(pi!=end_pi||di!=end_di||(pi!=2u&&pi!=3u))return false;
+ uint64_t*pdpt=map(m,m->tables[1]);if(!pdpt)return false;
+ /* Clear previous PTEs owned by this slot only (other slots may share the same 2MiB PT). */
+ if(m->mmio_bars[slot].size){
+  uint64_t old_gpa=m->mmio_bars[slot].gpa;
+  unsigned old_pi=(unsigned)((old_gpa>>30)&511);
+  unsigned old_di=(unsigned)((old_gpa>>21)&511);
+  uint64_t old_pd_pa=(old_pi==3u)?m->tables[3]:m->mmio_pd_page;
+  if(old_pd_pa){
+   uint64_t*old_pd=map(m,old_pd_pa);
+   if(old_pd&&(old_pd[old_di]&~UINT64_C(0xfff))){
+    uint64_t*old_pt=map(m,old_pd[old_di]&~UINT64_C(0xfff));
+    if(old_pt){
+     unsigned old_ti=(unsigned)((old_gpa>>12)&511);
+     unsigned old_pages=(unsigned)(m->mmio_bars[slot].size/PAGE);
+     for(unsigned i=0;i<old_pages;i++)old_pt[old_ti+i]=0;
+    }
+   }
+  }
+  m->mmio_bars[slot]=(struct fwm_mmio_bar){0};
+ }
+ uint64_t*pd=0;
+ if(pi==3u){
+  pd=map(m,m->tables[3]);if(!pd)return false;
+ }else{
+  if(!m->mmio_pd_page){
+   pd=alloc(m,&m->mmio_pd_page);if(!pd)return false;
+   pdpt[2]=m->mmio_pd_page|7u;
+  }else{
+   pd=map(m,m->mmio_pd_page);if(!pd)return false;
+  }
+ }
+ uint64_t*pt=0;
+ uint64_t pt_pa=pd[di]&~UINT64_C(0xfff);
+ if(pt_pa){
+  pt=map(m,pt_pa);if(!pt)return false;
+ }else{
+  if(m->mmio_pt_count>=FWM_MAX_MMIO_BARS)return false;
+  pt=alloc(m,&m->mmio_pt_pages[m->mmio_pt_count]);if(!pt)return false;
+  pt_pa=m->mmio_pt_pages[m->mmio_pt_count++];
+  pd[di]=pt_pa|7u;
+ }
+ unsigned ti=(unsigned)((gpa>>12)&511);
+ unsigned pages=(unsigned)(size/PAGE);
+ for(unsigned i=0;i<pages;i++)pt[ti+i]=(hpa+(uint64_t)i*PAGE)|3u; /* RW, UC, NX */
+ m->mmio_bars[slot]=(struct fwm_mmio_bar){.gpa=gpa,.hpa=hpa,.size=size};
+ return true;
+}

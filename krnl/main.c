@@ -14,11 +14,15 @@
 #include "smp.h"
 #endif
 
+static uint64_t krnl_acpi_rsdp_addr;
+uint64_t krnl_boot_acpi_rsdp(void) { return krnl_acpi_rsdp_addr; }
+
 /* First kernel entry, loaded from its own ELF image. No firmware calls. */
 __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("cli" ::: "memory");
     if (!syle_boot_info_valid(boot))
         panic("INVALID BOOT INFO");
+    krnl_acpi_rsdp_addr = boot->acpi_rsdp;
     log_text("SYLE.KRNL_ENTRY\nBOOT_INFO.V4\n");
     log_text("BOOT.MAP_BYTES="); log_hex(boot->memory_map_bytes);
     log_text("BOOT.IMAGE_BASE="); log_hex(boot->image.base);

@@ -44,11 +44,12 @@ static const UINT8 font[96][7] = {
     ['}'-32]={8,4,4,2,4,4,8}, ['~'-32]={0,0,8,21,2,0,0}
 };
 
-enum { SCALE = 2, CELL_W = 12, CELL_H = 16, MAX_DIM = 8192 };
+enum { MAX_DIM = 8192 };
 static struct syle_framebuffer boot_fb;
 static struct {
     volatile UINT32 *pixels;
     UINT32 width, height, stride, columns, rows, x, y, foreground, background;
+    UINT32 scale, cell_w, cell_h;
     int bgr;
 } screen;
 
@@ -67,14 +68,17 @@ void console_bind(const struct syle_framebuffer *fb) {
     boot_fb.valid = 0;
     if (!fb || fb->valid != 1 || fb->format > 1) return;
     UINT32 w = fb->width, h = fb->height, stride = fb->stride;
-    if (w < CELL_W || h < CELL_H || w > MAX_DIM || h > MAX_DIM ||
+    UINT32 scale = (w >= 2048 && h >= 1440) ? 4 : 2;
+    UINT32 cell_w = 6 * scale, cell_h = 8 * scale;
+    if (w < cell_w || h < cell_h || w > MAX_DIM || h > MAX_DIM ||
         stride < w || stride > MAX_DIM) return;
     UINT64 needed = (UINT64)stride * h * sizeof(UINT32);
     UINT64 base = fb->base;
     if (!base || (base & 3) || needed > fb->size ||
         base > (UINT64)(UINTN)-1 - needed) return;
     screen.width = w; screen.height = h; screen.stride = stride;
-    screen.columns = w / CELL_W; screen.rows = h / CELL_H;
+    screen.scale = scale; screen.cell_w = cell_w; screen.cell_h = cell_h;
+    screen.columns = w / cell_w; screen.rows = h / cell_h;
     screen.bgr = fb->format == 1;
     screen.foreground = color(225, 240, 250);
     screen.background = color(8, 18, 30);
@@ -125,12 +129,12 @@ void console_putc(char c) {
     if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
     if (ch < 32 || ch > 126) ch = '?';
     if (screen.x == screen.columns) newline();
-    for (unsigned y = 0; y < CELL_H; ++y)
-        for (unsigned x = 0; x < CELL_W; ++x) {
-            int ink = y < 7 * SCALE && x < 5 * SCALE &&
-                      (font[ch - 32][y / SCALE] & (1u << (4 - x / SCALE)));
-            UINTN offset = (UINTN)(screen.y * CELL_H + y) * screen.stride +
-                           screen.x * CELL_W + x;
+    for (unsigned y = 0; y < screen.cell_h; ++y)
+        for (unsigned x = 0; x < screen.cell_w; ++x) {
+            int ink = y < 7 * screen.scale && x < 5 * screen.scale &&
+                      (font[ch - 32][y / screen.scale] & (1u << (4 - x / screen.scale)));
+            UINTN offset = (UINTN)(screen.y * screen.cell_h + y) * screen.stride +
+                           screen.x * screen.cell_w + x;
             screen.pixels[offset] = ink ? screen.foreground : screen.background;
         }
     ++screen.x;

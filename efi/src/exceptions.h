@@ -6,6 +6,7 @@ struct frame {
     UINT64 vector,error,rip,cs,rflags,rsp,ss;
 };
 void exceptions_init(void);
+void exceptions_set_irq(unsigned vector, void (*handler)(void));
 /* 0: mirrored output, 1: UART only, 2: framebuffer only. */
 void log_output_mode(unsigned mode);
 __attribute__((noreturn)) void panic(const char *message);

@@ -951,6 +951,24 @@ static bool pause_dispatch(void){
 #ifdef SYLE_FIRMWARE_DISK
 #include "firmware_persistent_observe.inc"
 #endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+#include "pci_passthrough.h"
+extern uint64_t krnl_boot_acpi_rsdp(void);
+static void pci_pt_deliver_pending(void);
+static bool pci_pt_cpu_config(unsigned guest_dev,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ uint8_t b[15];unsigned available=(unsigned)io_instruction_fetch(rip,b);
+ if(!fpp_encoding(q,len,b,available)||((q&64)==0&&(uint16_t)g[3]!=(uint16_t)(q>>16)))return false;
+ unsigned size=q&7,width=size==3?4:size==1?2:1;
+ unsigned off=(pci.pci.address&252)+((q>>16)&3);
+ uint64_t value=g[0];
+ bool need_invept=false;
+ if(!pci_pt_config(guest_dev,&value,off,width,(q&8)==0,&mem,&need_invept))return false;
+ if(need_invept&&!FW_SHARED_INVEPT())return false;
+ if(!pic_write(0,0x681e,rip+len))return false;
+ g[0]=value;
+ return true;
+}
+#endif
 #ifdef SYLE_M2_NESTED
 #ifdef SYLE_M2_DUAL_VCPU
 static bool nested_l1_irq_poll(uint8_t *vector);
@@ -1066,6 +1084,25 @@ static struct {
 static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_t q,unsigned len,
  uint64_t cs,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector,bool bsp);
 #include "firmware_ap_start.inc"
+#ifdef SYLE_FIRMWARE_PERSISTENT
+static void pci_pt_deliver_pending(void){
+#ifdef SYLE_M2_WINDOWS
+ uint8_t vec=0,dest=0;
+ if(!windows_irq.active)return;
+ while(pci_pt_take_irq(&vec,&dest)){
+  if(dest==0||dest>=FW_CPU_COUNT){
+   (void)guest_apic_enqueue(&windows_irq.lapic,vec,false);
+  }
+#ifdef SYLE_M2_DUAL_VCPU
+  else{
+   (void)guest_apic_enqueue(&firmware_aps[dest-1].apic,vec,false);
+   firmware_aps[dest-1].runnable=true;
+  }
+#endif
+ }
+#endif
+}
+#endif
 #ifdef SYLE_M2_RUNTIME_PARALLEL
 #undef log_text
 #undef log_hex
@@ -1612,6 +1649,13 @@ static bool dispatch_exit(uint64_t reason){
   if(port==0x61||port==0x42||(port==0x43&&((uint8_t)native.gpr[0]>>6)==2))return disk_pit2_io(rip,q,(unsigned)len);
   if(disk_port((uint16_t)port))return disk_dispatch(rip,q,(unsigned)len,false);
   if(port>=0xcfc&&port<=0xcff&&(pci.pci.address&0x80ffff00)==0x80001800)return disk_dispatch(rip,q,(unsigned)len,true);
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(port>=0xcfc&&port<=0xcff){
+   uint32_t pt_dev=pci.pci.address&0x80ffff00u;
+   if(pt_dev==0x80002000u||pt_dev==0x80002800u||pt_dev==0x80003000u)
+    return pci_pt_cpu_config((pci.pci.address>>11)&31u,native.gpr,rip,q,(unsigned)len);
+  }
+#endif
 #endif
   if(fcon_port(&console_state,(uint16_t)port))return console_dispatch(rip,q,(unsigned)len);
   if(port>=0xcfc&&port<=0xcff&&(pci.pci.address&0x80ffff00)==0x80001000)
@@ -1899,6 +1943,10 @@ static bool fmg_prepare_runtime(void){
  log_text("[5/6] DISK: Probing ATA / USB xHCI storage...\n");
  if(!disk_legacy_init()||!disk_bytes||!vfr_bind(&disk_ram,&mem,&disk_io)||!vrt_init(&disk_state,disk_io,disk_bytes,disk_size)){log_text("[ERROR] DISK backend init failed\n");return false;}
  log_text("[5/6] DISK: Storage bound\n");
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ if(pci_pt_init(krnl_boot_acpi_rsdp(),&mem,backend.apic_id))
+  log_text("[5/6] VTD: PCIe passthrough enabled (00:04 xHCI, 00:05 I219-LM, 00:06 AX211)\n");
+#endif
 #endif
  if(!fvr_init(&vars_rom,&mem)){log_text("OVMF.CACHE_KVM fail=vars_ROM_contract\n");return false;}
  log_text("OVMF.CACHE_KVM vars_ROM_candidate=");log_hex(vars_rom.address);log_text(" original=");log_hex(vars_rom.original);log_text("\n");
@@ -2428,6 +2476,13 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
    native.resume=1;goto fmg_accounted;
   }
 #endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(fmg_reason==1&&pci_pt_active()){
+   __asm__ volatile("sti; nop; cli":::"memory");
+   pci_pt_deliver_pending();
+   native.resume=1;goto fmg_accounted;
+  }
+#endif
   if(fmg_reason==7){
 #ifdef SYLE_FIRMWARE_DISK
    if(disk_pic_active){
@@ -2453,11 +2508,27 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
 fmg_accounted:
   fmg_observed++;
 #ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(pci_pt_active()&&windows_irq.active){
+   static uint64_t pci_pt_next_dump;
+   static unsigned pci_pt_dumps;
+   if(pci_pt_dumps<4u&&active_apic.reference>=pci_pt_next_dump){
+    if(pci_pt_next_dump){
+     pci_pt_log_status();
+     syle_xhci_dump_log();
+     pci_pt_dumps++;
+    }
+    pci_pt_next_dump=active_apic.reference+UINT64_C(150000000); /* 15s */
+   }
+  }
+#endif
   if(pci.pm.poweroff){
    extern void log_output_mode(unsigned);
    log_output_mode(0);
    log_text("\nWIN.ACPI_S5_SHUTDOWN flushing storage and logs...\n");
 #ifdef SYLE_FIRMWARE_PERSISTENT
+   pci_pt_log_status();
+   pci_pt_shutdown();
    (void)persistent_store.flush(persistent_store.ctx);
    syle_xhci_dump_log();
 #endif

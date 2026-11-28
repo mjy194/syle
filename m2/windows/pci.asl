@@ -28,6 +28,9 @@ DefinitionBlock ("", "DSDT", 2, "SYLE", "WINGUEST", 1) {
                     0, 0, 0, 0, 1)
                 DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
                     0, 0xc000, 0xdfff, 0, 0x2000)
+                DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
+                    NonCacheable, ReadWrite,
+                    0x00000000, 0x80000000, 0xfebfffff, 0x00000000, 0x7ec00000)
             })
             Name (_PRT, Package () { Package () { 0x0003FFFF, 0, Zero, 5 } })
         }

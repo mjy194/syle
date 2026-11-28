@@ -55,6 +55,7 @@ static struct vrw_batch xhci_batch;
 static struct {
     bool ready;
     bool failed;
+    uint8_t bus, dev, fn;
     volatile uint8_t *cap;
     volatile uint8_t *op;
     volatile uint8_t *rt;
@@ -913,6 +914,9 @@ bool syle_xhci_bind(struct vrw_store *out) {
                 if ((cls >> 8) == 0x0c0330u) {
                     if (probe_controller((uint8_t)bus, dev, fn)) {
                         xh.ready = true;
+                        xh.bus = (uint8_t)bus;
+                        xh.dev = dev;
+                        xh.fn = fn;
                         xhci_batch.sectors = VRW_BATCH_SECTORS;
                         xhci_batch.transfer = xhci_transfer;
                         *out = (struct vrw_store){
@@ -930,6 +934,14 @@ bool syle_xhci_bind(struct vrw_store *out) {
         }
     }
     return false;
+}
+
+bool syle_xhci_bound_bdf(uint8_t *bus, uint8_t *dev, uint8_t *fn) {
+    if (!xh.ready) return false;
+    if (bus) *bus = xh.bus;
+    if (dev) *dev = xh.dev;
+    if (fn) *fn = xh.fn;
+    return true;
 }
 
 void syle_xhci_dump_log(void) {

@@ -44,7 +44,7 @@ enum fat_result fhl_handle(struct fhl_state*s,struct firmware_memory*memory,bool
  s->halted=true;s->completed++;s->busy=false;return FAT_COMMITTED;
 }
 static bool receipt_reason(uint64_t reason){
- switch(reason){case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:
+ switch(reason){case 1:case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:
  case 32:case 40:case 12:case 48:case 52:case 54:return true;default:return false;}
 }
 enum fat_result fhl_after(struct fhl_state*s,bool exclusive,bool proven,bool injected,
@@ -69,7 +69,7 @@ enum fat_result fhl_after(struct fhl_state*s,bool exclusive,bool proven,bool inj
   if(!receipt_reason(v[0])||v[4]||s->wakeups==UINT64_MAX)return fatal(s);
   s->halted=false;s->wakeups++;return FAT_COMMITTED;
  }
- if(v[0]!=52||v[1]!=s->resume_rip||v[2]!=s->halt_flags||v[3]||s->idle_exits==UINT64_MAX)return fatal(s);
+ if((v[0]!=52&&v[0]!=1)||v[1]!=s->resume_rip||v[2]!=s->halt_flags||v[3]||s->idle_exits==UINT64_MAX)return fatal(s);
  s->busy=true;
  if(!v[4]&&!store(s,c,w,0x4826,1))return fatal(s);
  s->idle_exits++;s->busy=false;return FAT_COMMITTED;

@@ -710,6 +710,10 @@ static bool firmware_ap_exit(void){
    uint32_t device=pci.pci.address&0x80ffff00;
    if(device==0x80001800)return disk_cpu_io(g,ip,q,len,true);
    if(device==0x80001000)return console_cpu_config(g,ip,q,len);
+#ifdef SYLE_FIRMWARE_PERSISTENT
+   if(device==0x80002000u||device==0x80002800u||device==0x80003000u)
+    return pci_pt_cpu_config((pci.pci.address>>11)&31u,g,ip,q,len);
+#endif
   }
   /* PCI and ACPI PM ports use the same device and decoder on every CPU. */
   bool ok=fpp_io(&pci,g,ip,0,q,len,active_apic.epoch,active_apic.reference,bytes,n,true,0,pic_write);

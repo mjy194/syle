@@ -307,6 +307,9 @@ static void win_pmu_interrupt(struct lvn_context *cpu,struct guest_apic *apic){
  apic->lvt[2]|=1u<<16;
 }
 static bool win_irq_before(unsigned *injected){
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ pci_pt_deliver_pending();
+#endif
  win_pmu_interrupt(&native,&windows_irq.lapic);
  uint8_t vector;uint64_t now,flags,block,entry;
  if(!win_ps2_poll())return false;

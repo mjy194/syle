@@ -52,6 +52,13 @@ void exceptions_init(void) {
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");
 }
 
+void exceptions_set_irq(unsigned vector, void (*handler)(void)) {
+    if (vector < 32 || vector >= 256 || !handler) return;
+    UINT64 address = (UINTN)handler;
+    idt[vector] = (struct gate){address & 0xffff, 8, 1, 0x8e,
+                                (address >> 16) & 0xffff, address >> 32, 0};
+}
+
 void exceptions_user_setup(UINT64 stack_top, void (*entry)(void)) {
     tss.rsp[0] = stack_top;
     gdt[5] = 0x00affa000000ffffULL; /* DPL3 long code, selector 0x2b */

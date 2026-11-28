@@ -7,6 +7,7 @@
  * to that partition. On bare metal, a "SYLE-WIN11" partition is required; in
  * QEMU/KVM testing, an unpartitioned/direct guest disk image is also accepted. */
 bool syle_xhci_bind(struct vrw_store *out);
+bool syle_xhci_bound_bdf(uint8_t *bus, uint8_t *dev, uint8_t *fn);
 bool syle_xhci_close(void);
 void syle_xhci_dump_log(void);
 #endif
