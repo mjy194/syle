@@ -1652,13 +1652,13 @@ static bool dispatch_exit(uint64_t reason){
 #ifdef SYLE_FIRMWARE_PERSISTENT
   if(port>=0xcfc&&port<=0xcff){
    uint32_t pt_dev=pci.pci.address&0x80ffff00u;
-   if(pt_dev==0x80002000u||pt_dev==0x80002800u||pt_dev==0x80003000u)
+   if(pt_dev==0x80001000u||pt_dev==0x80002000u||pt_dev==0x80002800u||pt_dev==0x80003000u||pt_dev==0x8000f800u)
     return pci_pt_cpu_config((pci.pci.address>>11)&31u,native.gpr,rip,q,(unsigned)len);
   }
 #endif
 #endif
   if(fcon_port(&console_state,(uint16_t)port))return console_dispatch(rip,q,(unsigned)len);
-  if(port>=0xcfc&&port<=0xcff&&(pci.pci.address&0x80ffff00)==0x80001000)
+  if(port>=0xcfc&&port<=0xcff&&(pci.pci.address&0x80ffff00)==0x80003800)
    return console_config(rip,q,(unsigned)len);
 #endif
   if(port==0x510||port==0x511||(port>=0x514&&port<=0x51b))return fwcfg_dispatch(rip,q,(unsigned)len,flags,blocking,pending_debug,vector);
@@ -1945,7 +1945,7 @@ static bool fmg_prepare_runtime(void){
  log_text("[5/6] DISK: Storage bound\n");
 #ifdef SYLE_FIRMWARE_PERSISTENT
  if(pci_pt_init(krnl_boot_acpi_rsdp(),&mem,backend.apic_id))
-  log_text("[5/6] VTD: PCIe passthrough enabled (00:04 xHCI, 00:05 I219-LM, 00:06 AX211)\n");
+  log_text("[5/6] VTD: PCIe passthrough enabled (00:02 Arc iGPU, 00:04 xHCI, 00:05 I219-LM, 00:06 AX211)\n");
 #endif
 #endif
  if(!fvr_init(&vars_rom,&mem)){log_text("OVMF.CACHE_KVM fail=vars_ROM_contract\n");return false;}

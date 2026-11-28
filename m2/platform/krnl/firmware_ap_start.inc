@@ -709,9 +709,9 @@ static bool firmware_ap_exit(void){
   if(port>=0xcfc&&port<=0xcff){
    uint32_t device=pci.pci.address&0x80ffff00;
    if(device==0x80001800)return disk_cpu_io(g,ip,q,len,true);
-   if(device==0x80001000)return console_cpu_config(g,ip,q,len);
+   if(device==0x80003800)return console_cpu_config(g,ip,q,len);
 #ifdef SYLE_FIRMWARE_PERSISTENT
-   if(device==0x80002000u||device==0x80002800u||device==0x80003000u)
+   if(device==0x80001000u||device==0x80002000u||device==0x80002800u||device==0x80003000u||device==0x8000f800u)
     return pci_pt_cpu_config((pci.pci.address>>11)&31u,g,ip,q,len);
 #endif
   }

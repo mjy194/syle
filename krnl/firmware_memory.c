@@ -218,6 +218,50 @@ bool fwm_map_mmio_bar(struct firmware_memory*m,unsigned slot,uint64_t gpa,uint64
  unsigned ti=(unsigned)((gpa>>12)&511);
  unsigned pages=(unsigned)(size/PAGE);
  for(unsigned i=0;i<pages;i++)pt[ti+i]=(hpa+(uint64_t)i*PAGE)|3u; /* RW, UC, NX */
- m->mmio_bars[slot]=(struct fwm_mmio_bar){.gpa=gpa,.hpa=hpa,.size=size};
+ m->mmio_bars[slot]=(struct fwm_mmio_bar){.gpa=gpa,.hpa=hpa,.size=size,.large=false};
+ return true;
+}
+
+bool fwm_map_mmio_bar_large(struct firmware_memory*m,unsigned slot,uint64_t gpa,uint64_t hpa,size_t size,bool wc){
+ const uint64_t LARGE=UINT64_C(0x200000);
+ if(!m||!m->prepared||m->quarantined||slot>=FWM_MAX_MMIO_BARS||!size||(size&(LARGE-1)))return false;
+ if((gpa&(LARGE-1))||(hpa&(LARGE-1)))return false;
+ if(gpa<UINT64_C(0x80000000)||gpa+size>UINT64_C(0xfec00000))return false;
+ uint64_t*pdpt=map(m,m->tables[1]);if(!pdpt)return false;
+ /* Clear previous 2MiB PDEs owned by this slot if remapping */
+ if(m->mmio_bars[slot].size&&m->mmio_bars[slot].large){
+  uint64_t old_gpa=m->mmio_bars[slot].gpa;
+  size_t old_cnt=m->mmio_bars[slot].size/LARGE;
+  for(size_t k=0;k<old_cnt;k++){
+   uint64_t cur=old_gpa+k*LARGE;
+   unsigned opi=(unsigned)((cur>>30)&511),odi=(unsigned)((cur>>21)&511);
+   uint64_t opd_pa=(opi==3u)?m->tables[3]:m->mmio_pd_page;
+   if(opd_pa){
+    uint64_t*opd=map(m,opd_pa);
+    if(opd)opd[odi]=0;
+   }
+  }
+  m->mmio_bars[slot]=(struct fwm_mmio_bar){0};
+ }
+ uint64_t mem_type=wc?(UINT64_C(1)<<3):0u; /* WC=1, UC=0 */
+ size_t cnt=size/LARGE;
+ for(size_t k=0;k<cnt;k++){
+  uint64_t cur_gpa=gpa+k*LARGE,cur_hpa=hpa+k*LARGE;
+  unsigned pi=(unsigned)((cur_gpa>>30)&511),di=(unsigned)((cur_gpa>>21)&511);
+  if(pi!=2u&&pi!=3u)return false;
+  uint64_t*pd=0;
+  if(pi==3u){
+   pd=map(m,m->tables[3]);if(!pd)return false;
+  }else{
+   if(!m->mmio_pd_page){
+    pd=alloc(m,&m->mmio_pd_page);if(!pd)return false;
+    pdpt[2]=m->mmio_pd_page|7u;
+   }else{
+    pd=map(m,m->mmio_pd_page);if(!pd)return false;
+   }
+  }
+  pd[di]=cur_hpa|(UINT64_C(1)<<7)|mem_type|3u; /* 2MiB large page, RW, NX */
+ }
+ m->mmio_bars[slot]=(struct fwm_mmio_bar){.gpa=gpa,.hpa=hpa,.size=size,.large=true};
  return true;
 }
