@@ -65,6 +65,21 @@ int syle_boot_parse(const char *text, size_t size, struct syle_boot_config *out)
             for (size_t i = val; i < end; ++i)
                 if ((unsigned char)text[i] < 32 || (unsigned char)text[i] > 126) return -1;
             copy(parsed.title, text + val, end - val);
+        } else if (equal(text + start, key_end - start, "host_cpus")) {
+            bit = 8;
+            if (!equal(text + val, end - val, "auto")) {
+                unsigned n = 0;
+                for (size_t i = val; i < end; ++i) {
+                    if (text[i] < '0' || text[i] > '9' || n > 128) return -1;
+                    n = n * 10 + (unsigned)(text[i] - '0');
+                }
+                if (!n || n > 128) return -1;
+                parsed.host_cpus = n;
+            }
+        } else if (equal(text + start, key_end - start, "restart")) {
+            bit = 16;
+            if (equal(text + val, end - val, "host")) parsed.restart_host = 1;
+            else if (!equal(text + val, end - val, "guest")) return -1;
         } else return -1;
         if (seen & bit) return -1;
         seen |= bit;

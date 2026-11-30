@@ -62,6 +62,15 @@ int main(void) {
     const char *good = " # comment\r\n default = diagnostic \r\n timeout=30\n title = Syle test \n";
     assert(!syle_boot_parse(good, strlen(good), &c));
     assert(c.mode == SYLE_BOOT_DIAGNOSTIC && c.timeout_seconds == 30 && !strcmp(c.title,"Syle test"));
+    assert(c.host_cpus==0 && !c.restart_host);
+    assert(!syle_boot_parse("restart=guest",13,&c) && !c.restart_host);
+    assert(!syle_boot_parse("restart=host",12,&c) && c.restart_host);
+    reject("restart="); reject("restart=system"); reject("restart=guest\nrestart=host");
+    assert(!syle_boot_parse("host_cpus=auto",14,&c) && c.host_cpus==0);
+    assert(!syle_boot_parse("host_cpus=1",11,&c) && c.host_cpus==1);
+    assert(!syle_boot_parse("host_cpus=128",13,&c) && c.host_cpus==128);
+    reject("host_cpus=0"); reject("host_cpus=129"); reject("host_cpus=-1");
+    reject("host_cpus="); reject("host_cpus=auto\nhost_cpus=2");
     reject("default=windows"); reject("default=normal\ndefault=normal");
     reject("timeout=31"); reject("timeout=-1"); reject("timeout=1x");
     reject("timeout="); reject("timeout=999999999999999999999999");

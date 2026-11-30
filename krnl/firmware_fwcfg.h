@@ -17,6 +17,9 @@ struct ffc_state {
  uint16_t selector;
  uint8_t cpu_count_le[2];
  bool ready;
+#ifdef SYLE_M2_WINDOWS
+ uint8_t cpu_ssdt_pointer[4],cpu_ssdt_header[36];
+#endif
  uint8_t smp_directory[196], smp_tables[FFC_ACPI_BYTES(FFC_MAX_CPUS)];
 };
 /* Pass prepared memory.layout.ram.size and actual vCPU count, not unchecked

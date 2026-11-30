@@ -123,9 +123,13 @@ static bool win_allow_native_pause(void){
  return rd(0x4002,&primary)&&irq_write(0,0x4002,primary&~(UINT64_C(1)<<30));
 }
 #endif
-static void win_tpr_readback(void){
- if(windows_irq.shadow)
-  active_apic.device.apic.irq.tpr=windows_irq.lapic.irq.tpr=*windows_irq.shadow;
+static void win_tpr_readback(const char *source){
+ (void)source; /* The event label is compiled out without boot telemetry. */
+ if(windows_irq.shadow){
+  uint8_t tpr=*windows_irq.shadow;
+  perf_priority(source,windows_irq.lapic.irq.tpr,tpr,0);
+  active_apic.device.apic.irq.tpr=windows_irq.lapic.irq.tpr=tpr;
+ }
 }
 static bool win_tpr_threshold(void){
  /* Parallel vCPUs recheck pending interrupts at bounded preemption exits.
@@ -159,14 +163,20 @@ static bool win_io_enqueue(void *context,uint8_t vector){
   struct guest_apic *lowest=0;
   for(unsigned id=0;id<FW_CPU_COUNT;id++){
    struct guest_apic *apic=firmware_lapic(id);
-   if(destination!=255&&((delivery&0x800)?!(destination&(apic->ldr>>24)):destination!=id))continue;
+   if(destination!=255&&((delivery&0x800)?!guest_apic_logical_target(apic->dfr,apic->ldr,destination):destination!=id))continue;
    if(delivery&0x100){
     if(!lowest||lapic_ppr(&apic->irq)<lapic_ppr(&lowest->irq))lowest=apic;
-   }else if(!guest_apic_enqueue(apic,vector,level))return false;
+   }else{
+    if(!guest_apic_enqueue(apic,vector,level))return false;
+    if(!id)perf_queue("ioapic_pin",vector,pin);
+   }
   }
-  return !lowest||guest_apic_enqueue(lowest,vector,level);
+  if(!lowest)return true;
+  if(!guest_apic_enqueue(lowest,vector,level))return false;
+  if(lowest==firmware_lapic(0))perf_queue("ioapic_pin",vector,pin);
+  return true;
 #else
-  if(destination!=255&&((delivery&0x800)?!(destination&(windows_irq.lapic.ldr>>24)):destination!=0))return false;
+  if(destination!=255&&((delivery&0x800)?!guest_apic_logical_target(windows_irq.lapic.dfr,windows_irq.lapic.ldr,destination):destination!=0))return false;
   return guest_apic_enqueue(&windows_irq.lapic,vector,level);
 #endif
  }
@@ -193,6 +203,7 @@ static void win_ps2_out(uint16_t port,uint8_t value){
  for(unsigned i=0;i<100000u&&(win_ps2_in(0x64)&2);i++)__asm__ volatile("pause");
  __asm__ volatile("outb %0,%w1"::"a"(value),"Nd"(port));
 }
+#include "virtio_blk/xhci_bot.h"
 #include "firmware_windows_ps2.inc"
 static bool win_lapic_time(uint64_t *now){
  uint64_t origin=active_apic.clock.timer.origin;
@@ -229,12 +240,20 @@ static bool win_irq_handoff(void){
  windows_irq.active=true;
  return true;
 }
+static bool win_bsp_timer_poll(uint64_t now){
+ struct guest_apic *a=&windows_irq.lapic;
+ if(!guest_apic_poll(a,now))return false;
+ if(a->timer.last_expirations&&!(a->timer.lvt&(1u<<16))&&(a->irq.svr&256))
+  perf_queue("lapic_timer",a->timer.lvt&255,0);
+ return true;
+}
 static bool win_bsp_lapic_register(unsigned off,bool write,uint32_t *value){
  uint64_t now;
  struct guest_apic_effect effect={0};
- if(!win_lapic_time(&now)||!guest_apic_poll(&windows_irq.lapic,now))return false;
+ if(!win_lapic_time(&now)||!win_bsp_timer_poll(now))return false;
  if(!firmware_lapic_register(&windows_irq.lapic,off,write,value,now,&effect))return false;
  if(write&&off==0x80){
+  perf_priority("lapic_write",active_apic.device.apic.irq.tpr,windows_irq.lapic.irq.tpr,0);
   active_apic.device.apic.irq.tpr=windows_irq.lapic.irq.tpr;
   if(windows_irq.shadow)*windows_irq.shadow=windows_irq.lapic.irq.tpr;
  }
@@ -304,6 +323,7 @@ static void win_pmu_interrupt(struct lvn_context *cpu,struct guest_apic *apic){
  unsigned delivery=(lvt>>8)&7;
  if(delivery==4)apic->nmi_pending=true;
  else if(delivery||!guest_apic_enqueue(apic,lvt&255,false))return;
+ if(apic==&windows_irq.lapic)perf_queue("pmu",delivery==4?2:lvt&255,0);
  apic->lvt[2]|=1u<<16;
 }
 static bool win_irq_before(unsigned *injected){
@@ -316,7 +336,7 @@ static bool win_irq_before(unsigned *injected){
  if(!win_irq_line(4,linux_uart_irq_level(&disk_legacy.uart.uart)))return false;
  if(!win_irq_line(9,pci.pm.sci_enabled&&pci.pm.timer_irq_enabled&&pci.pm.timer_status))return false;
  windows_irq.lapic.irq.tpr=active_apic.device.apic.irq.tpr;
- if(!win_lapic_time(&now)||!guest_apic_poll(&windows_irq.lapic,now))return false;
+ if(!win_lapic_time(&now)||!win_bsp_timer_poll(now))return false;
  if(!win_tpr_threshold())return false;
  if(windows_irq.lapic.nmi_pending){
   if(!win_nmi_before(&windows_irq.lapic,injected))return false;
@@ -326,6 +346,7 @@ static bool win_irq_before(unsigned *injected){
  if(!rd(0x6820,&flags)||!rd(0x4824,&block)||!rd(0x4016,&entry))return false;
  if(entry||!(flags&512)||(block&3))return true;
  if(!wr(0x4016,0x80000000u|vector))return false;
+ perf_irq_event("staged",vector,0,0);
  windows_irq.staged++;
  *injected=vector;
  return true;

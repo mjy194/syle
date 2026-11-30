@@ -21,7 +21,7 @@ int main(void) {
     struct smp_cpu_boot aps[] = {
         {7, 0x4010000, (void *)0x4020000},
         {2, 0x4030000, (void *)0x4040000},
-        {19, 0x4050000, (void *)0x4060000},
+        {0x107, 0x4050000, (void *)0x4060000},
     };
     assert(smp_bootstrap_prepare_many(page,0x8000,0x100000,entry,aps,3));
     assert(read_le(0x204,4)==3);

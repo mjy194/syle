@@ -91,6 +91,39 @@ void console_rebind_base(void *virt_base) {
     screen.pixels = (volatile UINT32 *)virt_base;
 }
 #ifndef SYLE_KERNEL
+/* GOP can live on a child output handle. Resolve its nearest PCI parent
+ * while Boot Services are still available. A console splitter may have none. */
+static UINT32 gop_pci_owner(EFI_BOOT_SERVICES *bs, EFI_GRAPHICS_OUTPUT_PROTOCOL *selected) {
+    EFI_GUID graphics = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    EFI_GUID device_path = EFI_DEVICE_PATH_PROTOCOL_GUID;
+    EFI_GUID pci_io = EFI_PCI_IO_PROTOCOL_GUID;
+    EFI_HANDLE *handles = NULL;
+    UINTN count = 0;
+    UINT32 owner = 0;
+    if (!bs->LocateHandleBuffer || !bs->HandleProtocol || !bs->LocateDevicePath || !bs->FreePool ||
+        EFI_ERROR(uefi_call_wrapper(bs->LocateHandleBuffer, 5, ByProtocol, &graphics, NULL, &count, &handles)))
+        return 0;
+    for (UINTN i = 0; i < count; ++i) {
+        EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
+        EFI_DEVICE_PATH *path = NULL;
+        EFI_HANDLE parent = handles[i];
+        EFI_PCI_IO_PROTOCOL *pci = NULL;
+        UINTN segment, bus, dev, fn;
+        if (EFI_ERROR(uefi_call_wrapper(bs->HandleProtocol, 3, parent, &graphics, (void **)&gop)) ||
+            gop != selected) continue;
+        if (EFI_ERROR(uefi_call_wrapper(bs->HandleProtocol, 3, parent, &pci_io, (void **)&pci))) {
+            if (EFI_ERROR(uefi_call_wrapper(bs->HandleProtocol, 3, parent, &device_path, (void **)&path)) ||
+                !path || EFI_ERROR(uefi_call_wrapper(bs->LocateDevicePath, 3, &pci_io, &path, &parent)) ||
+                EFI_ERROR(uefi_call_wrapper(bs->HandleProtocol, 3, parent, &pci_io, (void **)&pci))) continue;
+        }
+        if (pci && !EFI_ERROR(uefi_call_wrapper(pci->GetLocation, 5, pci, &segment, &bus, &dev, &fn)) &&
+            segment < 65535 && bus < 256 && dev < 32 && fn < 8)
+            owner = 1u + (UINT32)((segment << 16) | (bus << 8) | (dev << 3) | fn);
+        break;
+    }
+    uefi_call_wrapper(bs->FreePool, 1, handles);
+    return owner;
+}
 void console_init(EFI_BOOT_SERVICES *bs) {
     EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
     EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
@@ -106,7 +139,7 @@ void console_init(EFI_BOOT_SERVICES *bs) {
         .width = info->HorizontalResolution, .height = info->VerticalResolution,
         .stride = info->PixelsPerScanLine,
         .format = info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor ? 1 : 0,
-        .valid = 1
+        .valid = 1, .pci_owner = gop_pci_owner(bs, gop)
     };
     /* Copy metadata. Output never dereferences GOP or invokes firmware. */
     console_bind(&fb);

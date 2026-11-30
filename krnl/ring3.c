@@ -2,6 +2,9 @@
 #include "../include/syle/host_console.h"
 #ifdef SYLE_HOST_UART_INPUT
 extern int host_console_recv(void);
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+extern int firmware_power_menu_key(void);
+#endif
 #endif
 #include "guest_control.h"
 #include "paging.h"
@@ -91,6 +94,11 @@ void ring3_syscall(struct frame *f) {
 #ifdef SYLE_HOST_UART_INPUT
     case SYLE_HOST_CONSOLE_RECV:
         f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?SYLE_HOST_CONSOLE_INVALID:host_console_recv());
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+        if(managed_guest.state==SYLE_GUEST_POWERED_OFF&&
+           ((int64_t)f->rax==SYLE_HOST_CONSOLE_EMPTY||(int64_t)f->rax==SYLE_HOST_CONSOLE_UNAVAILABLE))
+            f->rax=(uint64_t)(int64_t)firmware_power_menu_key();
+#endif
         break;
 #endif
     case 1:
@@ -172,10 +180,8 @@ static __attribute__((noreturn)) void runtime(void) {
 __attribute__((noreturn)) void ring3_start(const struct syle_boot_info *boot) {
     manager_started=true;
     if (!boot || boot->image.base >= UINT64_C(0x100000000) ||
-        boot->image.size > UINT64_C(0x100000000)-boot->image.base ||
-        (boot->framebuffer.valid && (boot->framebuffer.base >= UINT64_C(0x100000000) ||
-         boot->framebuffer.size > UINT64_C(0x100000000)-boot->framebuffer.base)))
-        panic("RING3 BOOTSTRAP REQUIRES IMAGE/FB BELOW 4G");
+        boot->image.size > UINT64_C(0x100000000)-boot->image.base)
+        panic("RING3 BOOTSTRAP REQUIRES IMAGE BELOW 4G");
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(0x80000000u));
     if (a < 0x80000001u) panic("RING3 NX REQUIRED");
@@ -224,7 +230,7 @@ __attribute__((noreturn)) void ring3_start(const struct syle_boot_info *boot) {
     extern const char *firmware_managed_host_error(void);
     if(!firmware_managed_host_start(boot))panic(firmware_managed_host_error());
 #endif
-    /* Preserve the early kernel mappings and W^X permissions. */
+    /* Inherit supervisor mappings, including the high MMIO window for GOP. */
     root[0] = ((uint64_t *)(uintptr_t)paging_root())[0];
     for (unsigned i=256;i<512;++i)
         root[i] = ((uint64_t *)(uintptr_t)paging_root())[i];

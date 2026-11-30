@@ -20,9 +20,16 @@ The runner copies the seed when the writable disk is first created. Reuse the wr
 | q | Destroy any remaining guest and exit management |
 
 Build with `--runtime-vcpus` to enable the `v` command. Enter a count
-from 1 through 128 before creating the guest. Add `--host-parallel` to
-assign L1 vCPUs by ID across four physical VMX owners. Select a different
-host count with `--runtime-vcpus --host-cpus N` (1 through 128). The runner
+from 1 through 128 before creating the guest. Parallel images discover enabled host logical CPUs from the MADT at boot.
+On the ESP, omit `host_cpus` in `/syle/boot.cfg` or set `host_cpus=auto` to
+bring up all addressable CPUs (currently up to 128, including the BSP).
+Set e.g. `host_cpus=8` to cap the number used by that boot. Parallel Windows guests expose one logical processor per selected host CPU.
+For these guests, `restart=guest` (the default) restarts Windows in place.
+On guest shutdown the Syle manager displays the powered-off VM. Press 1 or Enter to power Windows on again.
+Set `restart=host` in the same file to request a full machine reboot when
+Windows issues a reset. Linux guest vCPU count is selected independently. Guest vCPUs share VMX owners when necessary, and additional
+online host CPUs wait for work when the guest has fewer vCPUs.
+Use `m2/run.py --host-cpus N` to change the QEMU topology for the same image. The runner
 pins one KVM thread per distinct physical core within its allowed CPU set. See the
 [L1 SMP acceptance procedure](../experiments/l1-smp/README.md#runtime-l1-topology).
 
@@ -874,3 +881,17 @@ unavailable MSR; they do not establish how the driver chooses to access it.
 当前断点位于 Syle 预设的执行位置。调用栈显示地址，可用同一次构建的 `source/efi/build/krnl-firmware-disk.elf.debug` 和 `addr2line` 定位源码。需要从复位入口使用外部 GDB 时，运行 `./dev.sh --nested --gdb`，然后执行启动器打印的连接命令。
 
 页表命令可在受管 VM 失败或嵌套退出断点使用。参数以十六进制输入，根表参数取 CR3 或 EPTP 的页基址（去掉低 12 位标志）。例如在上述 v4 蓝屏记录对应的现场，`pt 1ae000 ffff9502c2dfd000` 可查 Windows 为 EPT 根表分配的虚拟页；再以得到的 L1 GPA 为根，对内层物理地址 `1000` 执行 `ept`。每一级会显示原始表项，即使后续表项缺失也能看到中断位置。结果是逐项读取的结构观测，不模拟硬件权限检查，也不冻结其他 vCPU。
+
+### Windows 启动性能日志
+
+在 Windows host-parallel 配置中，Syle 从启动宿主 CPU 开始记录时间。裸机使用 xHCI 启动盘时，记录进入 ESP 的 `syle/boot.log`。KVM 测试可以读取宿主串口日志。回到 Linux 后运行：
+
+```sh
+python3 tools/boot_perf.py /run/media/$USER/SYLE-ESP/syle/boot.log
+```
+
+`PERF.BOOT` 标记 CPU 上线、创建客户机、内存就绪、存储就绪、直通设置结束、虚拟机就绪、首次绘制、Windows 接管中断及首次观测到用户态 CPUID 或 PAUSE 退出。最后三个事件在管理循环中观察，首次绘制可以是 OVMF 画面。登录界面需单独观察。宿主事件属于第 0 代，每次重新创建 Windows 都开始新一代。
+
+`PERF.SAMPLE` 从第一批 VM exit 处理完成开始，在约 0、1、5、15、30、60、120、300、600、1200 秒采样。原始计数在本代内累加。解析器用宿主 10 MHz 参考时钟换算 TSC 时间，输出相邻采样间的 BSP 退出数、读写 MiB、flush 次数、队列通知处理时间、实际绘制帧数及耗时、BSP 在客户机中的时间和等待辅助处理器的时间。最长队列通知耗时取本代至今的最大值。各类计时可能重叠，不宜相加。只有一次采样时保留原始 ticks。UEFI 加载 Syle 和进入宿主 CPU 初始化之前的时间不在测量范围内。
+
+`PERF.SCREEN` 在每代 Windows 的前 30 分钟内约每 5 秒记录一次。画面曾经可见，随后亮像素降至 0.1% 或以下时记为 `black`，恢复时记为 `visible`。亮像素指任一 RGB 通道至少为 8 的客户机像素。前 24 次切换各触发约 10 秒的一秒采样窗口。正常心跳约每 30 秒写回启动 U 盘，切换期间写回间隔最短 2 秒；宿主忙于 I/O 时采样可能延后。每行中的 host polls、BSP exits 和最长轮询间隔说明管理循环是否继续取得进展。键盘记录 PS/2 数据就绪及客体读取次数（按字节统计，可包含键盘协议应答），不记录键值。读写和显式刷盘耗时按成功处理的虚拟磁盘请求计时，直写模式的写请求包含自身的落盘时间。物理屏幕黑而亮像素持续存在时，需要继续检查宿主输出路径。宿主或同一块日志盘完全停止响应时，以最后成功持久化的时间为观测边界。

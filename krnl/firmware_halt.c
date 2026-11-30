@@ -44,7 +44,11 @@ enum fat_result fhl_handle(struct fhl_state*s,struct firmware_memory*memory,bool
  s->halted=true;s->completed++;s->busy=false;return FAT_COMMITTED;
 }
 static bool receipt_reason(uint64_t reason){
- switch(reason){case 1:case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:
+ switch(reason){
+#ifdef SYLE_TRACE_E1_CR8
+ case 37: /* Monitor trap after delivery to the traced BSP. */
+#endif
+ case 1:case 10:case 14:case 15:case 55:case 16:case 28:case 29:case 30:case 31:
  case 32:case 40:case 12:case 48:case 52:case 54:return true;default:return false;}
 }
 enum fat_result fhl_after(struct fhl_state*s,bool exclusive,bool proven,bool injected,

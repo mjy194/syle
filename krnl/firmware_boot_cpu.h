@@ -4,6 +4,17 @@
 #include <stddef.h>
 #ifdef SYLE_M2_WINDOWS
 #include "firmware_cpu_mode.h"
+/* Capture once on the boot processor so every guest CPU reports the same model.
+ * Feature bits, topology and model-specific registers use the virtual profile. */
+struct win_cpu_identity {
+ uint32_t signature;
+ struct fcp_result brand[3];
+};
+static inline void win_report_cpu_identity(const struct win_cpu_identity *identity,
+                                           uint32_t leaf,struct fcp_result *r){
+ if(leaf==1)r->a=identity->signature;
+ if(leaf>=0x80000002u&&leaf<=0x80000004u) *r=identity->brand[leaf-0x80000002u];
+}
 static inline void win_xstate_cpuid(uint32_t leaf,uint32_t sub,uint32_t caps,uint64_t cr4,struct fcp_result *r){
  if(leaf==7&&!sub&&(caps&FCM_FSGSBASE))r->b|=1;
  if(!(caps&FCM_OSXSAVE))return;

@@ -9,7 +9,7 @@ static void event(struct fake *f,char v) { assert(f->calls+1<sizeof f->trace); f
 static int prepare(void *ctx,uint64_t profile) { struct fake *f=ctx; event(f,'p'); assert(profile==1); assert(!f->allocated); f->allocated=1;
  if(f->reenter) assert(guest_control_call(f->c,7,SYLE_GUEST_CREATE,0,1)==E(EBUSY));
  return f->fail_prepare; }
-static int start(void *ctx) { struct fake *f=ctx; event(f,'s'); assert(f->allocated); f->running=1; return f->fail_start; }
+static int start(void *ctx) { struct fake *f=ctx; event(f,'s'); assert(f->allocated); f->running=f->fail_start!=SYLE_GUEST_POWERED_OFF; return f->fail_start; }
 static int stop(void *ctx) { struct fake *f=ctx; event(f,'t'); if(f->fail_stop) return 1; f->running=0; return 0; }
 static int release(void *ctx) { struct fake *f=ctx; event(f,'r'); assert(!f->running); if(f->fail_release) return 1; f->allocated=0; return 0; }
 static int space_value=16,space_calls;
@@ -58,6 +58,16 @@ int main(void) {
  assert(call(&c,SYLE_GUEST_CONSOLE_SEND,h,255)==0);assert(call(&c,SYLE_GUEST_CONSOLE_SEND,h,1)==E(EBUSY));
  assert(call(&c,SYLE_GUEST_CONSOLE_RECV,h,0)==255);assert(call(&c,SYLE_GUEST_CONSOLE_RECV,h,1)==E(EINVAL));
  assert(guest_control_call(&c,8,SYLE_GUEST_CONSOLE_SEND,h,2)==E(EPERM));assert(guest_control_owner_exit(&c,7)==0);
+ init(&c,&f);h=call(&c,SYLE_GUEST_CREATE,0,1);
+ assert(call(&c,SYLE_GUEST_START,h,0)==0);
+ f.fail_start=SYLE_GUEST_POWERED_OFF;
+ assert(call(&c,SYLE_GUEST_STEP,h,0)==SYLE_GUEST_POWERED_OFF);
+ assert(call(&c,SYLE_GUEST_STATUS,h,0)==SYLE_GUEST_POWERED_OFF);
+ assert(call(&c,SYLE_GUEST_STEP,h,0)==E(ESTATE));
+ assert(f.allocated&&!f.running);
+ f.fail_start=0;assert(call(&c,SYLE_GUEST_START,h,0)==0&&f.running);
+ f.fail_start=SYLE_GUEST_POWERED_OFF;assert(call(&c,SYLE_GUEST_STEP,h,0)==SYLE_GUEST_POWERED_OFF);
+ assert(call(&c,SYLE_GUEST_DESTROY,h,0)==0&&!f.allocated);
  /* Partial prepare rolls back; failed cleanup holds allocation and blocks reuse. */
  init(&c,&f);f.fail_prepare=1;assert(call(&c,SYLE_GUEST_CREATE,0,1)==E(EBACKEND));assert(!strcmp(f.trace,"ptr"));assert(!f.allocated);
  f.fail_stop=1;assert(call(&c,SYLE_GUEST_CREATE,0,1)==E(EQUARANTINED));assert(f.allocated);assert(c.state==SYLE_GUEST_QUARANTINED);

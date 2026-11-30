@@ -6,13 +6,22 @@
 #include <string.h>
 #include <unistd.h>
 static uint8_t ram[65536];static FILE*file;static unsigned flushes,stores;static bool fail_flush,fail_write;
+#ifdef SYLE_TEST_USB_TASK
+#include "../virtio_blk/usb_task.h"
+static unsigned wait_slices;
+static struct vrwt *serviced;
+static void delayed_request(void){assert(vrwt_service_one(serviced)==1);}
+static void wait_device(void){while(wait_slices){wait_slices--;usb_yield();}}
+#else
+static void wait_device(void){}
+#endif
 static bool admit(void*c,uint64_t a,size_t n,bool w){(void)c;(void)w;return a<sizeof ram&&n<=sizeof ram-a;}
 static bool rd(void*c,uint64_t a,void*b,size_t n){if(!admit(c,a,n,0))return false;memcpy(b,ram+a,n);return true;}
 static bool wr(void*c,uint64_t a,const void*b,size_t n){if(!admit(c,a,n,1))return false;memcpy(ram+a,b,n);return true;}
 static void barrier(void*c){(void)c;__atomic_thread_fence(__ATOMIC_RELEASE);}
 static bool diskread(void*c,uint64_t s,uint8_t b[512]){(void)c;return !fseek(file,(long)s*512,SEEK_SET)&&fread(b,1,512,file)==512;}
-static bool diskwrite(void*c,uint64_t s,const uint8_t b[512]){(void)c;stores++;return !fail_write&&!fseek(file,(long)s*512,SEEK_SET)&&fwrite(b,1,512,file)==512;}
-static bool flush(void*c){(void)c;flushes++;return !fail_flush&&!fflush(file)&&!fsync(fileno(file));}
+static bool diskwrite(void*c,uint64_t s,const uint8_t b[512]){(void)c;wait_device();stores++;return !fail_write&&!fseek(file,(long)s*512,SEEK_SET)&&fwrite(b,1,512,file)==512;}
+static bool flush(void*c){(void)c;wait_device();flushes++;return !fail_flush&&!fflush(file)&&!fsync(fileno(file));}
 static unsigned batches;
 static bool batch_transfer(void *ctx,bool write,uint64_t sector,unsigned count,uint8_t *data){
  batches++;
@@ -41,8 +50,38 @@ int main(void){char name[]="/tmp/syle-rw-test.XXXXXX";int fd=mkstemp(name);asser
  assert(io(&t,20,2,0)&&io(&t,24,4,UINT32_MAX));
  assert(vrwt_io(&t,0xc014,4,false,&capacity)&&capacity==t.disk.sectors);
  assert(vrwt_io(&t,0xc018,4,false,&capacity)&&capacity==0);
- request(0,1,15,0);for(unsigned i=0;i<512;i++)ram[24576+i]=i*13;assert(io(&t,16,2,0));assert(ram[49152]==0&&get(8194,2)==1&&flushes==1&&stores==1&&vrwt_irq(&t));assert(!fclose(file));file=fopen(name,"r+b");uint8_t saved[512];assert(diskread(0,15,saved)&&!memcmp(saved,ram+24576,512));uint32_t v=0;assert(vrwt_io(&t,0xc013,1,false,&v)&&v==1&&!vrwt_irq(&t));
+ request(0,1,15,0);for(unsigned i=0;i<512;i++)ram[24576+i]=i*13;assert(io(&t,16,2,0));assert(ram[49152]==0&&get(8194,2)==1&&flushes==0&&stores==1&&vrwt_irq(&t));request(4,4,0,1);
+ assert(io(&t,16,2,0)&&flushes==1&&t.flushes==1&&ram[49156]==0&&get(8194,2)==2);
+#ifdef SYLE_M2_WINDOWS
+ assert(t.write_ticks&&t.flush_ticks&&!t.read_ticks);
+#endif
+ assert(!fclose(file));file=fopen(name,"r+b");uint8_t saved[512];assert(diskread(0,15,saved)&&!memcmp(saved,ram+24576,512));uint32_t v=0;assert(vrwt_io(&t,0xc013,1,false,&v)&&v==1&&!vrwt_irq(&t));
  t=init();request(0,0,15,0);request(4,4,0,1);assert(io(&t,16,2,0)&&get(8194,2)==2&&!memcmp(ram+24576,saved,512)&&ram[49156]==0);
+#ifdef SYLE_M2_WINDOWS
+ assert(t.read_ticks&&t.flush_ticks&&!t.write_ticks);
+#endif
+ /* A delayed OUT and following FLUSH publish in order after the notify returns. */
+ t=init();t.deferred=true;
+ request(0,1,0,0);request(4,4,0,1);
+ assert(io(&t,16,2,0)&&t.pending&&!vrwt_irq(&t)&&get(8194,2)==0);
+ assert(vrwt_service_one(&t)==1&&t.writes==1&&!t.flushes&&ram[49156]==99);
+ assert(vrwt_service_one(&t)==1&&t.flushes==1&&vrwt_irq(&t)&&get(8194,2)==2);
+ assert(vrwt_service_one(&t)==0&&!t.pending);
+#ifdef SYLE_TEST_USB_TASK
+ t=init();t.deferred=true;serviced=&t;
+ request(0,1,0,0);request(4,4,0,1);
+ assert(io(&t,16,2,0));
+ for(unsigned i=0;i<2;i++){
+  wait_slices=12;usb_work=delayed_request;
+  do{
+   /* The host gets control on every delayed completion poll. */
+   assert(get(8194,2)==i&&ram[49152+4*i]==99);
+   usb_resume();
+  }while(usb_work);
+  assert(get(8194,2)==i+1&&ram[49152+4*i]==0);
+ }
+ assert(t.flushes==1);
+#endif
  /* Windows viostor can direct consecutive pages to the same buffer. */
  t=init();request(0,0,0,0);
  memset(ram+24576,0xaa,4096);
@@ -54,9 +93,24 @@ int main(void){char name[]="/tmp/syle-rw-test.XXXXXX";int fd=mkstemp(name);asser
  t=init();request(0,0,0,0);desc(1,16384,17,3,2);
  assert(!io(&t,16,2,0)&&t.reads==0&&get(8194,2)==0);
  t=init();request(0,1,16,0);unsigned before=stores;assert(io(&t,16,2,0)&&ram[49152]==1&&stores==before);
- t=init();request(0,1,0,0);fail_flush=true;assert(!io(&t,16,2,0)&&t.failed&&get(8194,2)==0&&ram[49152]==99);assert(!io(&t,18,1,0));
+ t=init();request(0,4,0,0);fail_flush=true;assert(!io(&t,16,2,0)&&t.failed&&get(8194,2)==0&&ram[49152]==99);assert(!io(&t,18,1,0));
+ /* A legacy driver that declines FLUSH still expects durable OUT completion. */
+ t=init();assert(io(&t,18,1,0));
+ assert(io(&t,18,1,3)&&io(&t,8,4,1)&&io(&t,4,4,0)&&io(&t,18,1,7));
+ request(0,1,0,0);assert(io(&t,16,2,0)&&t.flushes==1&&ram[49152]==0);
  t=init();request(0,1,0,0);fail_write=true;assert(!io(&t,16,2,0)&&t.failed&&get(8194,2)==0);
  t=init();request(0,0,0,0);desc(1,4096,512,3,3);assert(!io(&t,16,2,0)&&ram[49152]==99);
+ /* Reading the ring page as disk payload leaves its metadata intact. */
+ t=init();request(0,1,0,0);desc(1,4096,512,1,3);
+ uint8_t ring_source[512];memcpy(ring_source,ram+4096,sizeof ring_source);
+ assert(io(&t,16,2,0)&&diskread(0,0,saved)&&!memcmp(saved,ring_source,512));
+ /* The dump page contains both its own request header and status byte. */
+ t=init();request(0,1,0,0);desc(1,16384,512,1,3);desc(3,16400,1,2,0);
+ ram[16400]=99;
+ assert(io(&t,16,2,0)&&ram[16400]==0&&get(8194,2)==1);
+ assert(diskread(0,0,saved)&&saved[16]==99&&saved[0]==1);
+ t=init();request(0,0,0,0);desc(1,8194,512,3,3);
+ assert(!io(&t,16,2,0)&&get(8194,2)==0);
  t=init();request(0,0,0,0);put(6146,129,2);assert(!io(&t,16,2,0));
  /* Two-sector and four-sector chunks coexist with a split final sector. */
  t=init();t.backend.store.batch=&batch;request(0,1,0,0);
@@ -67,6 +121,13 @@ int main(void){char name[]="/tmp/syle-rw-test.XXXXXX";int fd=mkstemp(name);asser
  desc(1,24576,3073,3,2);desc(2,27649,511,3,3);
  assert(io(&t,16,2,0)&&batches==4&&t.reads==7&&get(8200,4)==3585);
  for(unsigned i=0;i<3584;i++)assert(ram[24576+i]==(uint8_t)(i*7+3));
+ /* Two disjoint guest fragments form one four-sector USB write. */
+ t=init();t.backend.store.batch=&batch;request(0,1,0,0);
+ unsigned calls=batches;
+ desc(1,24576,513,1,2);desc(2,32768,1535,1,3);
+ memset(ram+24576,0x55,513);memset(ram+32768,0xaa,1535);
+ assert(io(&t,16,2,0)&&batches==calls+1&&t.writes==4&&t.flushes==0);
+ assert(diskread(0,1,saved)&&saved[0]==0x55&&saved[1]==0xaa);
  t=init();t.backend.store.batch=&batch;request(0,1,0,0);
  desc(1,24576,2048,1,3);fail_write=true;
  assert(!io(&t,16,2,0)&&t.failed&&get(8194,2)==0&&ram[49152]==99);

@@ -8,7 +8,8 @@ bool fcr_io(struct fcr_state*s,uint64_t g[15],uint64_t rip,unsigned cpl,uint64_t
  if(!s||!s->ready||s->failed)return false;
  if(((q>>16)&0xffff)==0x71 && !(q&8) &&
     (!g||!((s->rtc.index==15&&(uint8_t)g[0]==0)||
-           (s->rtc.calendar_writable&&lrtc_calendar_register(s->rtc.index))))){s->failed=true;return false;}
+           (s->rtc.calendar_writable&&(lrtc_calendar_register(s->rtc.index)||
+            (s->rtc.index==11&&(uint8_t)g[0]==2)))))){s->failed=true;return false;}
  if(epoch!=s->epoch||reference<s->last||reference<s->origin){s->failed=true;return false;}
  uint64_t elapsed=reference-s->origin,seconds=elapsed/10000000,remainder=elapsed%10000000;
  if(seconds>=UINT64_C(3155760000)){s->failed=true;return false;}

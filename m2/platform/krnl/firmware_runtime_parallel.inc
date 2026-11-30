@@ -2,7 +2,7 @@
  * coordinator. A round runs at most one VMCS on each physical owner and
  * joins all entries before committing receipts or dispatching MMIO/IPIs. */
 static bool fmp_open_lanes(void){
- for(unsigned owner=1;owner<FMP_HOST_CPUS;owner++){
+ for(unsigned owner=1;owner<FMP_HOST_CPUS && owner<FW_CPU_COUNT;owner++){
   struct fmp_cpu *ap=&fmp_aps[owner-1];
   if(!fmp_call(owner,FMP_OPEN,0,0)){
    log_text("FMG.HOST_AP_OPEN_FAILED stage=");log_hex(ap->host.open_stage);log_text("\n");
@@ -34,6 +34,7 @@ static bool fmp_release_vcpus(void){
  return true;
 }
 
+#ifdef SYLE_M2_RUNTIME_PARALLEL
 static bool fmp_pick_vcpu(unsigned owner,unsigned *selected){
  unsigned first=owner?owner:FMP_HOST_CPUS;
  *selected=0;
@@ -65,8 +66,8 @@ static bool fmp_pick_vcpu(unsigned owner,unsigned *selected){
  return true;
 }
 
-static void fmp_runtime_overlap(const unsigned ids[FMP_HOST_CPUS],bool bsp){
- const struct lvn_context *ran[FMP_HOST_CPUS]={0};
+static void fmp_runtime_overlap(const unsigned ids[1+SMP_AP_LIMIT],bool bsp){
+ const struct lvn_context *ran[1+SMP_AP_LIMIT]={0};
  if(bsp&&native.entry_status==1)ran[0]=&native;
  for(unsigned owner=0;owner<FMP_HOST_CPUS;owner++){
   if(!ids[owner])continue;
@@ -92,9 +93,9 @@ static void fmp_runtime_overlap(const unsigned ids[FMP_HOST_CPUS],bool bsp){
     (end-begin-8192)/2>uncertainty)fmp_all_l1_overlaps++;
 }
 
-static bool fmp_runtime_round(unsigned ids[FMP_HOST_CPUS],enum lvs_result *bsp_outcome){
- unsigned vectors[FMP_HOST_CPUS]={0};
- enum lvs_result outcomes[FMP_HOST_CPUS];
+static bool fmp_runtime_round(unsigned ids[1+SMP_AP_LIMIT],enum lvs_result *bsp_outcome){
+ unsigned vectors[1+SMP_AP_LIMIT]={0};
+ enum lvs_result outcomes[1+SMP_AP_LIMIT];
  for(unsigned owner=0;owner<FMP_HOST_CPUS;owner++){
   if(!ids[owner])continue;
   firmware_ap_id=ids[owner];
@@ -170,7 +171,7 @@ static bool fmp_runtime_round(unsigned ids[FMP_HOST_CPUS],enum lvs_result *bsp_o
 }
 
 static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
- unsigned ids[FMP_HOST_CPUS]={0};
+ unsigned ids[1+SMP_AP_LIMIT]={0};
  unsigned first=bsp_outcome?1:0;
  if(!bsp_outcome&&!clock_sync())return false;
  for(unsigned owner=first;owner<FMP_HOST_CPUS;owner++){
@@ -189,7 +190,7 @@ static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
 #endif
  }
 #ifdef SYLE_TRACE_L1_LATENCY
- unsigned entered[FMP_HOST_CPUS];
+ unsigned entered[1+SMP_AP_LIMIT];
  for(unsigned owner=0;owner<FMP_HOST_CPUS;owner++)entered[owner]=ids[owner];
 #endif
  const uint64_t start=active_apic.reference;
@@ -224,3 +225,4 @@ static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
 #endif
  return true;
 }
+#endif

@@ -143,6 +143,20 @@ fail:
 #ifdef SYLE_M2_WINDOWS
 /* All guest vCPUs must be stopped. Keep identity and permissions exact and
  * require single-context INVEPT before the next entry. */
+bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){
+ if(!m||!m->prepared||m->quarantined||!code||size!=m->layout.code.size)return false;
+ for(unsigned i=0;i<FWM_RAM_PAGES;i++){
+  void *page=map(m,m->ram[i]);if(!page)return false;
+  wipe(page,PAGE);
+ }
+ unsigned vars_pages=m->layout.vars.size/PAGE;
+ for(unsigned i=vars_pages;i<m->flash_pages;i++){
+  void *page=map(m,m->flash[i]);if(!page)return false;
+  bytes(page,code+(i-vars_pages)*PAGE,PAGE);
+ }
+ m->win_msrs=(struct win_cpu_msrs){0};
+ return fwm_update_types(m);
+}
 bool fwm_update_types(struct firmware_memory*m){
  if(!m->prepared||m->quarantined)return false;
  for(unsigned i=0;i<FWM_RAM_TABLES;i++){

@@ -17,6 +17,10 @@
 static uint64_t krnl_acpi_rsdp_addr;
 uint64_t krnl_boot_acpi_rsdp(void) { return krnl_acpi_rsdp_addr; }
 
+#ifdef SYLE_EARLY_STORAGE_LOG
+#include "firmware_crash_log.inc"
+#endif
+
 /* First kernel entry, loaded from its own ELF image. No firmware calls. */
 __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("cli" ::: "memory");
@@ -37,6 +41,11 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     if (!probe || !pmm_free_page(probe) || pmm_free_page(probe))
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     paging_init(boot);
+#ifdef SYLE_EARLY_STORAGE_LOG
+    extern void firmware_early_storage(void);
+    crash_boot=boot;
+    firmware_early_storage();
+#endif
 #ifdef SYLE_FIRMWARE_PROBE
 #ifdef SYLE_FIRMWARE_DISK
     extern bool firmware_disk_bind(const void*,size_t);
@@ -50,6 +59,9 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     if (mapped_fb.valid && paging_framebuffer_virt())
         mapped_fb.base = (uint64_t)(uintptr_t)paging_framebuffer_virt();
     if(!firmware_display_bind(&mapped_fb))panic("GUEST DISPLAY TARGET UNAVAILABLE");
+    log_text("DISPLAY.GOP width=");log_hex(mapped_fb.width);
+    log_text(" height=");log_hex(mapped_fb.height);
+    log_text(" stride=");log_hex(mapped_fb.stride);
     if (boot->uart_present) log_output_mode(1);
 #endif
     extern bool firmware_managed_install(void);

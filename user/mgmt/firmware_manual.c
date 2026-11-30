@@ -30,7 +30,7 @@ static unsigned select_vcpus(void) {
 
 void firmware_lifecycle_main(void) {
     int64_t handle=0;
-    bool running=false, attached=false, failed=false;
+    bool running=false, attached=false, failed=false, powered_off=false;
 #ifdef SYLE_M2_RUNTIME_SMP
     unsigned vcpus=0;
 #endif
@@ -68,7 +68,13 @@ void firmware_lifecycle_main(void) {
     }
     while (!failed) {
         if (running) {
-            if (syle_guest_call(SYLE_GUEST_STEP,handle,0)) { failed=true; break; }
+            int64_t step=syle_guest_call(SYLE_GUEST_STEP,handle,0);
+            if (step==SYLE_GUEST_POWERED_OFF) {
+                running=false; attached=false; powered_off=true;
+                print("\nSyle - Windows is powered off\n[1] Power on Windows (Enter or left-click)\n");
+                continue;
+            }
+            if (step) { failed=true; break; }
             for (unsigned i=0;i<128;i++) {
                 int64_t byte=syle_guest_call(SYLE_GUEST_CONSOLE_RECV,handle,0);
                 if (byte==-SYLE_GUEST_EBUSY) break;
@@ -81,11 +87,16 @@ void firmware_lifecycle_main(void) {
                 if (!space) continue;
             }
         }
-        if (no_uart) continue;
+        if (no_uart && !powered_off) continue;
         int64_t key=syle_guest_call(SYLE_HOST_CONSOLE_RECV,0,0);
         if (key==SYLE_HOST_CONSOLE_EMPTY) continue;
         if (key<0 || key>255) { failed=true; break; }
-        if (attached && key!=29) {
+        if (powered_off) {
+            if (key!='1' && key!='\r' && key!='\n' && key!='s') continue;
+            if (syle_guest_call(SYLE_GUEST_START,handle,0)) {failed=true;break;}
+            running=true; powered_off=false;
+            print("M2 running\n");
+        } else if (attached && key!=29) {
             if (syle_guest_call(SYLE_GUEST_CONSOLE_SEND,handle,key)) {failed=true;break;}
         } else if (attached) {
             attached=false;

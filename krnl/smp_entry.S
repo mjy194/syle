@@ -63,9 +63,24 @@ smp_trampoline_start:
     mov .Lsmp_config+24(%rip),%rdi
     jmp .Lsmp_enter
 .Lsmp_select_ap:
+    /* After INIT the local APIC may still be in legacy mode. CPUID
+     * topology supplies the initial 32-bit ID before the AP has a stack. */
+    xor %eax,%eax
+    cpuid
+    cmp $0xb,%eax
+    jb .Lsmp_legacy_id
+    mov $0xb,%eax
+    xor %ecx,%ecx
+    cpuid
+    test %bx,%bx
+    jz .Lsmp_legacy_id
+    mov %edx,%ebx
+    jmp .Lsmp_find_record
+.Lsmp_legacy_id:
     mov $1,%eax
     cpuid
     shr $24,%ebx
+.Lsmp_find_record:
     lea smp_trampoline_start+0x280(%rip),%rsi
 1:  cmp (%rsi),%ebx
     je 2f

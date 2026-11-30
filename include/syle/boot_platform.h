@@ -12,6 +12,8 @@ enum syle_boot_mode {
 struct syle_boot_config {
     enum syle_boot_mode mode;
     unsigned timeout_seconds;
+    unsigned restart_host;
+    unsigned host_cpus; /* zero selects all available logical CPUs */
     char title[SYLE_BOOT_TITLE_LIMIT + 1];
 };
 /* Firmware adapter valid only during syle_boot_run, before kernel handoff.

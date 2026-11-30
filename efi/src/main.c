@@ -119,6 +119,104 @@ static void platform_log(void *context, const char *text) {
     (void)context;
     log_text(text);
 }
+/* Update only the first sector of the preallocated SYLELOG1 file. The
+ * loader owns the filesystem until the final memory-map transaction. */
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_FIRMWARE_DISK)
+static EFI_FILE_HANDLE early_file;
+static char early_payload[496];
+static UINT32 early_used,early_sequence;
+
+static void early_stage(const char *stage) {
+    if (!early_file) return;
+    UINTN n = 0;
+    while (stage[n]) ++n;
+    if (n + 1 > sizeof early_payload - early_used) return;
+    __builtin_memcpy(early_payload + early_used, stage, n);
+    early_used += n;
+    early_payload[early_used++] = '\n';
+    struct { char magic[8]; UINT32 length, sequence; char payload[496]; }
+        record = {{0}, early_used, ++early_sequence, {0}};
+    __builtin_memcpy(record.magic, "SYLELOG1", sizeof record.magic);
+    __builtin_memcpy(record.payload, early_payload, early_used);
+    UINTN bytes = sizeof record;
+    EFI_STATUS status = uefi_call_wrapper(early_file->SetPosition, 2, early_file, 0);
+    if (!EFI_ERROR(status))
+        status = uefi_call_wrapper(early_file->Write, 3, early_file, &bytes, &record);
+    if (!EFI_ERROR(status) && bytes == sizeof record)
+        status = uefi_call_wrapper(early_file->Flush, 1, early_file);
+    if (EFI_ERROR(status) || bytes != sizeof record) log_text("EFI.EARLY_LOG_WRITE_FAILED\n");
+}
+/* The partition GUID keeps a failed boot attached to its originating disk.
+ * Keep the variable until the filesystem has acknowledged the recovered log. */
+static void recover_crash_log(EFI_SYSTEM_TABLE *system,EFI_HANDLE device,EFI_FILE_HANDLE root) {
+    EFI_DEVICE_PATH *node = NULL;
+    EFI_GUID dp = DEVICE_PATH_PROTOCOL;
+    if (EFI_ERROR(uefi_call_wrapper(system->BootServices->HandleProtocol,3,device,&dp,(void **)&node))) return;
+    for (;node && !IsDevicePathEnd(node);node=NextDevicePathNode(node)) {
+        if (DevicePathNodeLength(node)<(int)sizeof(EFI_DEVICE_PATH)) return;
+        if (DevicePathType(node)!=MEDIA_DEVICE_PATH || node->SubType!=MEDIA_HARDDRIVE_DP ||
+            DevicePathNodeLength(node)<42) continue;
+        HARDDRIVE_DEVICE_PATH *hd=(void *)node;
+        if (hd->SignatureType!=SIGNATURE_TYPE_GUID) return;
+        EFI_GUID guid;
+        __builtin_memcpy(&guid,hd->Signature,16);
+        __builtin_memcpy(boot.crash_esp_guid,&guid,16);
+        EFI_RUNTIME_SERVICES *rt=system->RuntimeServices;
+        if (!rt || !rt->SetVariable || !rt->GetVariable) return;
+        boot.crash_set_variable=(UINTN)rt->SetVariable;
+        UINT8 data[2048];
+        UINTN size=sizeof(data);
+        EFI_STATUS st=uefi_call_wrapper(rt->GetVariable,5,L"SyleLastFailure",&guid,NULL,&size,data);
+        if (EFI_ERROR(st) || size!=sizeof(data) || __builtin_memcmp(data,"SYLELOG1",8)) return;
+        UINT32 length;
+        __builtin_memcpy(&length,data+8,sizeof(length));
+        if (length>sizeof(data)-16) return;
+        EFI_FILE_HANDLE file=NULL;
+        st=uefi_call_wrapper(root->Open,5,root,&file,L"\\syle\\boot-failed.log",
+                             EFI_FILE_MODE_CREATE|EFI_FILE_MODE_WRITE|EFI_FILE_MODE_READ,0);
+        if (EFI_ERROR(st)) return;
+        st=uefi_call_wrapper(file->Write,3,file,&size,data);
+        if (!EFI_ERROR(st) && size==sizeof(data)) st=uefi_call_wrapper(file->Flush,1,file);
+        EFI_STATUS closed=uefi_call_wrapper(file->Close,1,file);
+        if (!EFI_ERROR(st) && !EFI_ERROR(closed) && size==sizeof(data))
+            uefi_call_wrapper(rt->SetVariable,5,L"SyleLastFailure",&guid,0,0,NULL);
+        return;
+    }
+}
+static void early_open(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
+    EFI_BOOT_SERVICES *bs = system->BootServices;
+    EFI_LOADED_IMAGE *loaded = NULL;
+    EFI_FILE_IO_INTERFACE *fs = NULL;
+    EFI_FILE_HANDLE root = NULL;
+    EFI_GUID ig = LOADED_IMAGE_PROTOCOL, fg = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+    if (EFI_ERROR(uefi_call_wrapper(bs->HandleProtocol,3,image,&ig,(void **)&loaded)) ||
+        EFI_ERROR(uefi_call_wrapper(bs->HandleProtocol,3,loaded->DeviceHandle,&fg,(void **)&fs)) ||
+        EFI_ERROR(uefi_call_wrapper(fs->OpenVolume,2,fs,&root))) return;
+    recover_crash_log(system,loaded->DeviceHandle,root);
+    EFI_STATUS st = uefi_call_wrapper(root->Open,5,root,&early_file,L"\\syle\\boot.log",
+                                     EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0);
+    uefi_call_wrapper(root->Close,1,root);
+    if (EFI_ERROR(st)) early_file = NULL;
+    if (!early_file) { log_text("EFI.EARLY_LOG_UNAVAILABLE\n"); return; }
+    UINT32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    UINT64 ticks = ((UINT64)hi << 32) | lo;
+    char entry[] = "EFI.ENTRY session_tsc=0x0000000000000000";
+    for (unsigned i = 0; i < 16; ++i) {
+        entry[sizeof entry - 2 - i] = "0123456789abcdef"[ticks & 15];
+        ticks >>= 4;
+    }
+    early_stage(entry);
+}
+static void early_close(void) {
+    if (early_file) uefi_call_wrapper(early_file->Close,1,early_file);
+    early_file = NULL;
+}
+#else
+#define early_stage(stage) ((void)0)
+#define early_open(image,system) ((void)0)
+#define early_close() ((void)0)
+#endif
 static int platform_config(void *context, char *buffer, size_t capacity, size_t *used) {
     UINTN bytes = 0;
     EFI_STATUS status = read_file(context, L"\\syle\\boot.cfg", buffer, capacity, &bytes);
@@ -212,7 +310,10 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     struct efi_context *ctx = context;
     EFI_BOOT_SERVICES *bs = ctx->system->BootServices;
     EFI_STATUS status;
+    early_stage("EFI.LAUNCH_SELECTED");
     boot.mode = config->mode;
+    boot.host_cpus = config->host_cpus;
+    boot.restart_host = config->restart_host;
 #if defined(SMOKE_TEST) || defined(FAULT_TEST) || defined(RING3_TEST)
     log_text("BOOT.TEST_IMAGE_OVERRIDE (compiled diagnostic takes precedence)\n");
 #endif
@@ -264,6 +365,7 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
 #endif
     }
 #endif
+    early_stage("EFI.LOAD_KERNEL");
     void *kernel_file = NULL;
     UINTN kernel_bytes = 0;
     struct syle_kernel_plan plan;
@@ -307,6 +409,8 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     struct syle_exit_result result;
     ctx->final_stage = FINAL_NONE;
     ctx->final_status = EFI_SUCCESS;
+    early_stage("EFI.EXIT_BOOT_SERVICES_BEGIN");
+    early_close();
     log_text("STAGE0.EXIT_BOOT_SERVICES_BEGIN\n");
     if (!syle_exit_services(&exit_ops, &result)) {
         __asm__ volatile ("cli" ::: "memory");
@@ -336,6 +440,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
     EFI_STATUS status;
 
     serial_init();
+    early_open(image, system);
     console_init(bs);
     log_text("STAGE0.UEFI_ENTRY\n");
     log_text(console_available() ? "SCREEN.READY\n" : "SCREEN.UNAVAILABLE\n");
@@ -371,7 +476,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
         .read_config = platform_config, .poll_key = platform_key,
         .stall_ms = platform_stall, .launch = platform_launch
     };
+    early_stage("EFI.BOOT_MENU");
     syle_boot_run(&platform);
+    early_stage("EFI.LAUNCH_FAILED");
+    early_close();
     log_text("ERROR.BOOT_LAUNCH\n");
     /* Returning here is possible only before the first EBS attempt. */
     if (boot.kernel_image.base) {

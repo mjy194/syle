@@ -18,8 +18,10 @@ p.add_argument('--runtime-vcpus',action='store_true',
 p.add_argument('--kernel-debug',action='store_true',help='enable the native Syle COM1 debugger')
 p.add_argument('--nested',action='store_true',help='enable the guest VMX initialization profile')
 p.add_argument('--host-cpus',type=int,choices=range(1,129),metavar='1..128',
-               help='number of physical execution cores for the runtime L1 profile')
-p.add_argument('--host-parallel',action='store_true',help='use four host CPUs for runtime L1 guests or one per fixed vCPU')
+               help='default QEMU host topology for the runtime L1 profile')
+p.add_argument('--host-parallel',action='store_true',help='build the SMP host, with CPU selection at boot')
+p.add_argument('--trace-display',action='store_true',help='sample Windows boot and BasicDisplay framebuffer mappings')
+p.add_argument('--trace-e1-cr8',action='store_true',help='trace BSP CR8 writes during Windows vector 0xe1')
 p.add_argument('--trace-l2-clock',action='store_true',help='trace explicitly tagged L2 RDTSC samples')
 p.add_argument('--trace-windows-ipi',action='store_true',help='count post-receipt AP interrupt groups and delivered guest IPIs')
 p.add_argument('--trace-l1-latency',action='store_true',help='account for tagged L1 wakeup probe windows')
@@ -41,6 +43,10 @@ if a.dual_vcpu and a.vcpus not in (None,2):
 vcpu_count=a.vcpus if a.vcpus is not None else (2 if a.dual_vcpu else 1)
 if a.host_parallel and not a.runtime_vcpus and vcpu_count not in (2, 4):
     p.error('--host-parallel requires --vcpus 2 or 4')
+if a.trace_display and not (a.windows and a.host_parallel and a.vcpus==4):
+    p.error('--trace-display requires --windows --vcpus 4 --host-parallel')
+if a.trace_e1_cr8 and not (a.windows and a.host_parallel and a.vcpus==4):
+    p.error('--trace-e1-cr8 requires --windows --vcpus 4 --host-parallel')
 if a.trace_l2_clock and not (vcpu_count==2 and a.nested and not a.runtime_vcpus):
     p.error('--trace-l2-clock requires a fixed --vcpus 2 build with --nested')
 if a.trace_windows_ipi and not (a.windows and a.host_parallel and a.vcpus==4):
@@ -90,6 +96,12 @@ with (src/'efi/firmware-managed-runtime.mk').open('a') as f:
     if a.runtime_vcpus:
         f.write('KFLAGS += -DSYLE_M2_RUNTIME_SMP\n'
                 'build/fmg-manager.o: FMG_USER_FLAGS += -DSYLE_M2_RUNTIME_SMP\n')
+    if a.trace_display:
+        f.write('build/fmg-observer.o: KFLAGS += -DSYLE_TRACE_DISPLAY\n'
+                'build/fmg-observer.o: ../krnl/firmware_display_trace.inc\n')
+    if a.trace_e1_cr8:
+        f.write('build/fmg-observer.o: ../krnl/firmware_e1_trace.inc\n'
+                'build/fmg-observer.o build/fhalt-model.o: KFLAGS += -DSYLE_TRACE_E1_CR8\n')
     if a.trace_l2_clock:
         f.write('build/fmg-observer.o: KFLAGS += -DSYLE_TRACE_L2_CLOCK\n')
     if a.trace_windows_ipi:
@@ -99,19 +111,20 @@ with (src/'efi/firmware-managed-runtime.mk').open('a') as f:
                 'build/fmg-observer.o: ../krnl/firmware_l1_latency.inc\n')
     if a.nested_vmx_timer:
         f.write('build/fmg-observer.o build/fmg-nested-model.o: KFLAGS += -DSYLE_NESTED_VMX_TIMER\n')
+    if a.windows and a.host_parallel:
+        f.write('build/fmg-main.o: KFLAGS += -DSYLE_EARLY_STORAGE_LOG\n')
     if a.host_parallel:
         f.write('build/fdisk-loader.o: CFLAGS += -DSYLE_M2_HOST_PARALLEL\n'
                 'build/fmg-ring3.o build/fmg-observer.o build/fp-linux_vcpu_backend.o build/fp-linux_vcpu_native.o: KFLAGS += -DSYLE_M2_HOST_PARALLEL\n'
                 'build/fp-native-asm.o: FP_NATIVE_FLAGS += -DSYLE_M2_HOST_PARALLEL\n'
                 'build/fmg-observer.o: ../krnl/firmware_host_parallel.inc ../krnl/smp_boot_platform.inc\n'
                 'build/krnl-firmware-disk.elf: build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o\n')
+        f.write('KFLAGS += -DSYLE_HOST_SMP\n')
+        if not a.windows:
+            f.write('KFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
+                'CFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
+                'build/krnl-firmware-disk.elf: KERNEL_LINK_FLAGS += --defsym=syle_kernel_span=67108864\n')
         if a.runtime_vcpus:
-            f.write(f'KFLAGS += -DSYLE_HOST_CPU_COUNT={runtime_hosts}\n')
-            if runtime_hosts>4 or a.nested:
-                # Per-owner VMX state, stacks and interrupt tables live in ELF BSS.
-                f.write('KFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
-                        'CFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
-                        'build/krnl-firmware-disk.elf: KERNEL_LINK_FLAGS += --defsym=syle_kernel_span=67108864\n')
             f.write('build/fmg-observer.o: ../krnl/firmware_runtime_parallel.inc\n')
             if a.nested:
                 f.write('build/fmg-observer.o: ../krnl/firmware_runtime_nested.inc\n')

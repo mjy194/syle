@@ -8,10 +8,13 @@ struct vrwt {
  struct vro_io io;
  struct vrw_store disk;
  uint64_t reads,writes,flushes,completions;
+#ifdef SYLE_M2_WINDOWS
+ uint64_t read_ticks,write_ticks,flush_ticks;
+#endif
  uint32_t features,pfn,bar;
  uint16_t command,select;
  uint8_t status;
- bool probe,failed,started;
+ bool probe,failed,started,deferred,pending;
 };
 bool vrwt_init(struct vrwt *,struct vro_io,struct vrw_store);
 /* Byte/word/dword aligned configuration transactions within 256 bytes.
@@ -21,5 +24,6 @@ bool vrwt_config(struct vrwt *,unsigned offset,unsigned width,bool write,uint32_
  * device/guest ownership through completion of enclosing IO instruction.
  * An instruction-commit failure must terminally stop even after success here. */
 bool vrwt_io(struct vrwt *,uint16_t port,unsigned width,bool write,uint32_t *);
+int vrwt_service_one(struct vrwt *);
 bool vrwt_irq(const struct vrwt*);
 #endif

@@ -3,16 +3,7 @@
 #include "smp_cpu.h"
 #include "smp_boot_platform.inc"
 
-#ifdef SYLE_M2_RUNTIME_PARALLEL
-#define FMP_HOST_CPUS SYLE_HOST_CPU_COUNT
-static unsigned fmp_owner(unsigned id){return id%FMP_HOST_CPUS;}
-#else
-#define FMP_HOST_CPUS SYLE_M2_VCPU_COUNT
-#if defined(SYLE_M2_NESTED) || defined(FMP_EXIT_SNAPSHOT)
-static unsigned fmp_owner(unsigned id){return id;}
-#endif
-#endif
-_Static_assert(FMP_HOST_CPUS<=1+SMP_AP_LIMIT,"host AP count");
+static unsigned fmp_owner(unsigned id){return id%fmp_host_cpus;}
 struct fmp_cpu {
  _Alignas(64) uint64_t request,done;
  unsigned id,online,ap_id,host_ipis,previous_ipis;
@@ -34,7 +25,7 @@ struct fmp_cpu {
 #endif
  _Alignas(16) unsigned char stack[32768];
 };
-static struct fmp_cpu fmp_aps[FMP_HOST_CPUS-1];
+static struct fmp_cpu fmp_aps[SMP_AP_LIMIT];
 static volatile uint32_t *fmp_lapic;
 static bool fmp_x2apic;
 static const char *fmp_fail_reason="FIRMWARE MANAGEMENT HOST AP UNAVAILABLE";
@@ -84,12 +75,19 @@ static uint64_t fmp_tsc(void){
  * and mailbox wait, so their totals are intentionally reported separately. */
 static struct {
  _Alignas(64) uint64_t runs,prepare,guest,restore;
-} win_round[FMP_HOST_CPUS];
+} win_round[FW_CPU_CAPACITY];
 static struct {uint64_t calls,ticks;} win_wait[FMP_RUN+1];
+#ifdef SYLE_TRACE_E1_CR8
+#include "firmware_e1_trace.inc"
+#endif
 static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
  struct lvn_context *cpu=o->ctx;
  uint64_t start=fmp_tsc();
+#ifdef SYLE_TRACE_E1_CR8
+ enum lvs_result result=id?win_switch_run(id,s,o):e1_run(s,o);
+#else
  enum lvs_result result=win_switch_run(id,s,o);
+#endif
  uint64_t end=fmp_tsc();
  if(result==LVS_EXIT&&cpu->entry_status==1&&start<=cpu->entry_tsc&&
     cpu->entry_tsc<=cpu->exit_tsc&&cpu->exit_tsc<=end){
@@ -108,9 +106,6 @@ static bool fmp_open_ap(struct fmp_cpu *ap){
  uint64_t cr0,cr4,low,high;
  if(!lvb_bind_owned(&ap->backend,&memory_ops,&ap->ops,true)||
     ap->backend.apic_id!=ap->ap_id||!lvb_is_owner(&ap->backend)||
-#ifndef SYLE_M2_RUNTIME_PARALLEL
-    !lvn_bind_ap(&firmware_aps[ap->id-1].native,&firmware_aps[ap->id-1].state_ops)||
-#endif
     !ap->ops.read_msr(ap->ops.context,0x488,&low)||
     !ap->ops.read_msr(ap->ops.context,0x489,&high))return false;
  __asm__ volatile("mov %%cr4,%0":"=r"(ap->saved_cr4));
@@ -193,16 +188,14 @@ static bool fmp_nested_enter(void *native_context){
 #endif
 static bool fmp_run_ap(struct fmp_cpu *ap){
  if(!ap->host.ready||!ap->backend.current)return false;
- unsigned id=ap->id;
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+
  if(!ap->b||ap->b>=FW_CPU_COUNT||fmp_owner(ap->b)!=ap->id||
     (ap->backend.current!=firmware_aps[ap->b-1].page
 #ifdef SYLE_M2_NESTED
      &&(!nested_enabled||ap->backend.current!=nested_contexts[ap->b].cpu.page)
 #endif
     ))return false;
- id=(unsigned)ap->b;
-#endif
+ unsigned id=(unsigned)ap->b;
  struct firmware_ap_cpu *vcpu=&firmware_aps[id-1];
 #ifdef SYLE_M2_RUNTIME_PARALLEL
  for(unsigned i=0;i<ap->entry_write_count;i++)
@@ -261,7 +254,6 @@ static bool fmp_dispatch(struct fmp_cpu *ap){
   return true;
  }
 #endif
-#ifdef SYLE_M2_RUNTIME_PARALLEL
  case FMP_BIND_VCPU: {
   if(!ap->a||ap->a>=FW_CPU_COUNT||fmp_owner(ap->a)!=ap->id)return false;
   struct firmware_ap_cpu *vcpu=&firmware_aps[ap->a-1];
@@ -270,7 +262,6 @@ static bool fmp_dispatch(struct fmp_cpu *ap){
   return lvn_bind_ap(&vcpu->native,&vcpu->state_ops)&&
          fwh_program_reset(&ap->host,(uintptr_t)(ap->stack+sizeof ap->stack),(uintptr_t)fallback);
  }
-#endif
  case FMP_OPEN:return fmp_open_ap(ap);
  case FMP_CLOSE:return fmp_close_ap(ap);
  case FMP_READ:return lvb_read(&ap->backend,ap->a,&ap->value);
@@ -282,9 +273,6 @@ static bool fmp_dispatch(struct fmp_cpu *ap){
   /* fall through */
  case FMP_INVEPT:return ap->ops.invept(ap->ops.context,ap->a);
  case FMP_RESET:
-#if defined(FMP_EXIT_SNAPSHOT) && !defined(SYLE_M2_RUNTIME_PARALLEL)
-  firmware_aps[ap->id-1].exit_cached=0;
-#endif
   return fwh_program_reset(&ap->host,(uintptr_t)(ap->stack+sizeof ap->stack),
                                          (uintptr_t)fallback);
  case FMP_TSC:ap->value=fmp_tsc();return true;
@@ -340,6 +328,7 @@ static bool fmp_faulted(struct fmp_cpu *ap){
  return true;
 }
 bool firmware_managed_host_start(const struct syle_boot_info *boot){
+ perf_early_mark("host_cpu_start");
  uint32_t a,b,c,d;
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));
  if(!(c&(1u<<5))||!(d&(1u<<9)))return false;
@@ -355,18 +344,30 @@ bool firmware_managed_host_start(const struct syle_boot_info *boot){
   log_text("FMG.HOST_APIC_MODE apic_base=");log_hex(apic);log_text("\n");return false;
  }
  fmp_bsp_id=fmp_x2apic?(uint32_t)msr(0x802):cpu_id();
- if(!low_owned(boot)){
-  fmp_fail_reason="HOST AP FAIL: TRAMPOLINE_RANGE";
-  log_text("FMG.HOST_TRAMPOLINE_UNAVAILABLE base=");log_hex(boot->ap_trampoline.base);log_text("\n");return false;
- }
- if(!smp_acpi_discover_at_least(boot->acpi_rsdp,fmp_bsp_id,FMP_HOST_CPUS,
+ if(!smp_acpi_available(boot->acpi_rsdp,fmp_bsp_id,fmp_x2apic,
                                 read_physical,(void*)boot,&top)||
     top.lapic_base!=(apic&UINT64_C(0xfffff000))){
   fmp_fail_reason="HOST AP FAIL: ACPI_MADT_TOPOLOGY";
   log_text("FMG.HOST_APIC_TOPOLOGY_UNAVAILABLE\n");return false;
  }
  fmp_lapic=(void*)(uintptr_t)top.lapic_base;
- struct smp_cpu_boot launch[FMP_HOST_CPUS-1];
+#ifdef SYLE_M2_WINDOWS
+ win_restart_host=boot->restart_host==1;
+#endif
+ fmp_host_cpus=top.enabled_count>1+SMP_AP_LIMIT?1+SMP_AP_LIMIT:top.enabled_count;
+ if(boot->host_cpus && boot->host_cpus<fmp_host_cpus)fmp_host_cpus=boot->host_cpus;
+ log_text("FMG.HOST_CPU_COUNT available=");log_hex(top.enabled_count);
+ log_text(" requested=");log_hex(boot->host_cpus);
+ log_text(" selected=");log_hex(fmp_host_cpus);log_text("\n");
+ if(fmp_host_cpus==1){
+  if(!fmp_x2apic)fmp_lapic=paging_map_mmio(top.lapic_base,4096);
+  return fmp_x2apic||fmp_lapic;
+ }
+ if(!low_owned(boot)){
+  fmp_fail_reason="HOST AP FAIL: TRAMPOLINE_RANGE";
+  log_text("FMG.HOST_TRAMPOLINE_UNAVAILABLE base=");log_hex(boot->ap_trampoline.base);log_text("\n");return false;
+ }
+ struct smp_cpu_boot launch[SMP_AP_LIMIT];
  for(unsigned id=1;id<FMP_HOST_CPUS;id++){
   struct fmp_cpu *ap=&fmp_aps[id-1];
   ap->id=id;
@@ -403,6 +404,7 @@ bool firmware_managed_host_start(const struct syle_boot_info *boot){
   log_text("FMG.HOST_CPUS bsp=");log_hex(fmp_bsp_id);log_text(" ap=");log_hex(ap->ap_id);
   log_text(" l1_cpu=");log_hex(id);log_text("\n");
  }
+ perf_early_mark("host_cpus_online");
  log_text("[1/6] SMP: All host cores online\n");
  return true;
 }
@@ -524,7 +526,6 @@ static bool fmp_write(uint32_t field,uint64_t value){
  return true;
 }
 #endif
-#ifdef SYLE_M2_RUNTIME_PARALLEL
 static bool fmp_switch(uint64_t from,uint64_t to){
 #ifdef SYLE_M2_NESTED
  if(nested_enabled&&nested_current->cpu.page&&
@@ -560,40 +561,6 @@ static bool fmp_reset_vcpu(unsigned id){
  return owner?fmp_call(owner,FMP_RESET,0,0):
               fwh_program_reset(&host,(uintptr_t)(fallback_stack+sizeof fallback_stack),(uintptr_t)fallback);
 }
-#else
-#ifndef FMP_EXIT_SNAPSHOT
-static bool fmp_read(uint32_t field,uint64_t *value){
- if(!fmp_selected)return lvb_read(&backend,field,value);
- if(!fmp_call(fmp_selected,FMP_READ,field,0))return false;
- *value=fmp_aps[fmp_selected-1].value;
- return true;
-}
-static bool fmp_write(uint32_t field,uint64_t value){
- return fmp_selected?fmp_call(fmp_selected,FMP_WRITE,field,value):ops.vmwrite(ops.context,field,value);
-}
-#endif
-static bool fmp_switch(uint64_t from,uint64_t to){
- if(fmp_selected){
-  struct fmp_cpu *ap=&fmp_aps[fmp_selected-1];
-  if(from==ap->host.vmcs_page&&to==host.vmcs_page){
-   if(ap->backend.current!=from||backend.current!=to)return false;
-   fmp_selected=0;
-   return true;
-  }
-  return fmp_call(fmp_selected,FMP_SWITCH,from,to);
- }
- if(from==host.vmcs_page){
-  for(unsigned id=1;id<FMP_HOST_CPUS;id++){
-   struct fmp_cpu *ap=&fmp_aps[id-1];
-   if(to!=ap->host.vmcs_page)continue;
-   if(backend.current!=from||ap->backend.current!=to)return false;
-   fmp_selected=id;
-   return true;
-  }
- }
- return lvb_switch_current(&backend,from,to);
-}
-#endif
 static bool fmp_shared_invept(void){
  for(unsigned i=0;i<FMP_HOST_CPUS-1;i++)
   if(!fmp_idle(&fmp_aps[i]))return false;
@@ -610,11 +577,8 @@ static bool fmp_shared_invept(void){
  return ok;
 }
 static enum lvs_result fmp_run_remote(void){
- unsigned owner=fmp_selected;
-#ifdef SYLE_M2_RUNTIME_PARALLEL
- owner=fmp_owner(fmp_selected);
- if(!owner)return lvs_run(&firmware_ap.state,&firmware_ap.state_ops);
-#endif
+ unsigned owner=fmp_owner(fmp_selected);
+ if(!owner)return FMP_RUN_STATE(fmp_selected,&firmware_ap.state,&firmware_ap.state_ops);
  if(!fmp_call(owner,FMP_RUN,0,fmp_selected))fatal();
  struct fmp_cpu *ap=&fmp_aps[owner-1];
  if(ap->run==LVS_EXIT)ap->entries++;
@@ -629,10 +593,12 @@ static uint64_t fmp_overlap(const struct lvn_context *local,const struct lvn_con
  return end-begin;
 }
 #ifndef SYLE_M2_RUNTIME_PARALLEL
-static void fmp_count_overlap(unsigned mask,bool nested){
+typedef __uint128_t fmp_cpu_mask;
+static inline fmp_cpu_mask fmp_cpu_bit(unsigned id){return (fmp_cpu_mask)1<<id;}
+static void fmp_count_overlap(fmp_cpu_mask mask,bool nested){
  uint64_t begin=native.entry_tsc,end=native.exit_tsc,uncertainty=0;
- for(unsigned id=1;id<FMP_HOST_CPUS;id++){
-  if(!(mask&(1u<<id)))continue;
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+  if(!(mask&(fmp_cpu_bit(id))))continue;
   struct fmp_cpu *ap=&fmp_aps[id-1];
   const struct lvn_context *remote=&firmware_aps[id-1].native;
   uint64_t overlap=fmp_overlap(&native,remote,ap->tsc_uncertainty);
@@ -645,24 +611,24 @@ static void fmp_count_overlap(unsigned mask,bool nested){
   if(ap->tsc_uncertainty>uncertainty)uncertainty=ap->tsc_uncertainty;
  }
  /* Both ends of the common interval can come from remote clocks. */
- if(mask==(1u<<FMP_HOST_CPUS)-1&&end>begin&&end-begin>8192&&
+ if(mask==(~(fmp_cpu_mask)0>>(128-FW_CPU_COUNT))&&end>begin&&end-begin>8192&&
     (end-begin-8192)/2>uncertainty){
   if(nested)fmp_all_nested_overlaps++;
   else fmp_all_l1_overlaps++;
  }
 }
-static void fmp_l1_group_run(unsigned mask,enum lvs_result *bsp_result){
- for(unsigned id=1;id<FMP_HOST_CPUS;id++)
-  if(mask&(1u<<id))fmp_submit(&fmp_aps[id-1],FMP_RUN,1,0);
+static void fmp_l1_group_run(fmp_cpu_mask mask,enum lvs_result *bsp_result){
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)
+  if(mask&(fmp_cpu_bit(id)))fmp_submit(&fmp_aps[id-1],FMP_RUN,1,id);
  if(bsp_result)*bsp_result=FMP_RUN_STATE(0,&state,&state_ops);
- unsigned entered=1;
- for(unsigned id=1;id<FMP_HOST_CPUS;id++){
-  if(!(mask&(1u<<id)))continue;
+ fmp_cpu_mask entered=1;
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+  if(!(mask&(fmp_cpu_bit(id))))continue;
   struct fmp_cpu *ap=&fmp_aps[id-1];
   if(!fmp_wait(ap))fatal();
   if(ap->run==LVS_EXIT){
    ap->entries++;
-   if(!(ap->run_reason>>16))entered|=1u<<id;
+   if(!(ap->run_reason>>16))entered|=fmp_cpu_bit(id);
   }
  }
  if(!safe())fatal();
@@ -701,13 +667,13 @@ static bool nested_win_has_event(unsigned id);
  * A prefetched exit is consumed once, in that vCPU's normal dispatch slot. */
 static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair){
  const unsigned owner=local-nested_contexts;
- if(!pair)return owner?fmp_run_remote():FMP_RUN_STATE(0,&state,&state_ops);
+ if(!pair||fmp_host_cpus<FW_CPU_COUNT)return owner?fmp_run_remote():FMP_RUN_STATE(0,&state,&state_ops);
  bool run[NESTED_L1_CPUS]={0};
- unsigned entered=0;
+ fmp_cpu_mask entered=0;
  uint32_t resume[NESTED_L1_CPUS];
  enum lvs_result outcomes[NESTED_L1_CPUS];
  run[owner]=true;
- for(unsigned id=0;id<NESTED_L1_CPUS;id++){
+ for(unsigned id=0;id<FW_CPU_COUNT;id++){
   struct nested_l1_context *peer=&nested_contexts[id];
   if(id==owner||!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched)continue;
 #ifdef SYLE_M2_WINDOWS
@@ -724,22 +690,22 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
   peer->l1_native->resume=peer->cpu.launched;
   run[id]=true;
  }
- for(unsigned id=1;id<NESTED_L1_CPUS;id++)
-  if(run[id])fmp_submit(&fmp_aps[id-1],FMP_RUN,1,0);
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)
+  if(run[id])fmp_submit(&fmp_aps[id-1],FMP_RUN,1,id);
  if(run[0])outcomes[0]=FMP_RUN_STATE(0,&state,&state_ops);
- for(unsigned id=1;id<NESTED_L1_CPUS;id++){
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
   if(!run[id])continue;
   struct fmp_cpu *ap=&fmp_aps[id-1];
   if(!fmp_wait(ap))fatal();
   outcomes[id]=ap->run;
   if(ap->run==LVS_EXIT)ap->entries++;
-  if(ap->run==LVS_EXIT&&!(ap->run_reason>>16))entered|=1u<<id;
+  if(ap->run==LVS_EXIT&&!(ap->run_reason>>16))entered|=fmp_cpu_bit(id);
  }
  if(!safe())fatal();
  uint64_t reason;
  if(run[0]&&outcomes[0]==LVS_EXIT&&lvb_read(&backend,0x4402,&reason)&&!(reason>>16))
   fmp_count_overlap(entered|1u,true);
- for(unsigned id=0;id<NESTED_L1_CPUS;id++){
+ for(unsigned id=0;id<FW_CPU_COUNT;id++){
   if(!run[id]||id==owner)continue;
   struct nested_l1_context *peer=&nested_contexts[id];
   peer->l1_native->resume=resume[id];

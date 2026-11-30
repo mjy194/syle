@@ -17,14 +17,19 @@ struct guest_apic {
     uint32_t pending_level[8];
     uint64_t icr;
 };
-/* Flat xAPIC destination selection, shared by fixed interrupts and NMIs. */
-static inline bool guest_apic_target(unsigned sender,unsigned id,uint32_t ldr,
+static inline bool guest_apic_logical_target(uint32_t dfr,uint32_t ldr,unsigned destination){
+    unsigned logical=ldr>>24;
+    if(destination==255)return true;
+    if(dfr==UINT32_MAX)return (logical&destination)!=0;
+    return (logical>>4)==(destination>>4) && (logical&destination&15)!=0;
+}
+static inline bool guest_apic_target(unsigned sender,unsigned id,uint32_t dfr,uint32_t ldr,
                                      unsigned destination,uint32_t command) {
     switch ((command >> 18) & 3) {
     case 1: return id == sender;
     case 2: return true;
     case 3: return id != sender;
-    default: return (command & 0x800) ? ((ldr >> 24) & destination) != 0
+    default: return (command & 0x800) ? guest_apic_logical_target(dfr,ldr,destination)
                                       : destination == 255 || id == destination;
     }
 }

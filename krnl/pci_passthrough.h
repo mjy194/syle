@@ -15,5 +15,6 @@ bool pci_pt_config(unsigned guest_dev, uint64_t *rax, unsigned off, unsigned wid
                    struct firmware_memory *mem, bool *need_invept);
 bool pci_pt_take_irq(uint8_t *guest_vec, uint8_t *guest_dest);
 void pci_pt_log_status(void);
+bool pci_pt_quiesce_restart(void);
 void pci_pt_shutdown(void);
 #endif

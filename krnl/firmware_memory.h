@@ -83,6 +83,7 @@ static inline uint64_t fwm_leaf_type(const struct firmware_memory*m,uint64_t gpa
 #endif
 }
 #ifdef SYLE_M2_WINDOWS
+bool fwm_warm_reset(struct firmware_memory *,const uint8_t *code,size_t size);
 bool fwm_update_types(struct firmware_memory*);
 #endif
 bool fwm_map_mmio_bar(struct firmware_memory*,unsigned slot,uint64_t gpa,uint64_t hpa,size_t size);

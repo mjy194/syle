@@ -24,8 +24,16 @@ static bool disk_cpu_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,bool
  bool input=(q&8)!=0;
  if(disk_state.failed||!observation_ok()||!fpp_encoding(q,len,b,available)||
     (!(q&64)&&(uint16_t)g[3]!=port))return false;
- struct vrt next=disk_state;uint32_t value=(uint32_t)g[0];bool ok;
+ uint32_t value=(uint32_t)g[0];
  if(width<4)value&=(1u<<(width*8))-1;
+#ifdef SYLE_BOOT_PERF
+ if(disk_state.deferred&&!input){
+  bool queue_reset=!config&&!value&&(port==disk_state.bar+8u||port==disk_state.bar+18u);
+  bool stop_dma=config&&((pci.pci.address&252)+(port-0xcfc)==4)&&!(value&4);
+  if((queue_reset||stop_dma)&&!persistent_drain())return false;
+ }
+#endif
+ struct vrt next=disk_state;bool ok;
  if(config){
   unsigned off=(pci.pci.address&252)+(port-0xcfc);
   if(!input&&off==16&&width==4&&value!=UINT32_MAX){
@@ -39,7 +47,18 @@ static bool disk_cpu_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,bool
    uint8_t a[2],u[2];uint64_t base=(uint64_t)value<<12;
    if(!next.io.read(next.io.ctx,base+2050,a,2)||!next.io.read(next.io.ctx,base+4098,u,2)||a[0]||a[1]||u[0]||u[1])return false;
   }
+#ifdef SYLE_BOOT_PERF
+  bool notify=!next.deferred&&!input&&off==16;
+  uint64_t start=notify?fmp_tsc():0;
+#endif
   ok=vrt_io(&next,(uint16_t)port,width,!input,&value);
+#ifdef SYLE_BOOT_PERF
+  if(notify){
+   uint64_t ticks=fmp_tsc()-start;
+   perf_disk_ticks+=ticks;
+   if(ticks>perf_disk_max)perf_disk_max=ticks;
+  }
+#endif
  }
  if(!ok||!pic_write(0,0x681e,rip+len)){disk_state.failed=true;
 #ifdef SYLE_FIRMWARE_PERSISTENT

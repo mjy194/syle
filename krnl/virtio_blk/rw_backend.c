@@ -14,6 +14,30 @@ bool vrw_init(struct vrw*s,struct vro_io io,struct vrw_store disk,uint32_t pfn){
  if(!span(s,s->base,8192,false)||!span(s,s->base,8192,true))return false;
  s->failed=false;return true;
 }
+/* Guest buffers may be fragmented while the request covers consecutive LBAs.
+ * Gather an entire backing-store window before issuing its WRITE command. */
+static bool write_batch(struct vrw *s,const struct desc *descs,unsigned count,
+                        uint64_t sector,uint64_t bytes){
+ struct vrw_batch *batch=s->store.batch;
+ unsigned index=0,offset=0;
+ while(bytes){
+  unsigned sectors=bytes/512>batch->sectors?batch->sectors:(unsigned)(bytes/512);
+  unsigned length=sectors*512;
+  for(unsigned filled=0;filled<length;){
+   if(index>=count)return false;
+   unsigned n=descs[index].len-offset;
+   if(n>length-filled)n=length-filled;
+   if(!s->io.read(s->io.ctx,descs[index].addr+offset,batch->bytes+filled,n))return false;
+   filled+=n;offset+=n;
+   if(offset==descs[index].len){index++;offset=0;}
+  }
+  if(sectors==1){
+   if(!s->store.write(s->store.ctx,sector,batch->bytes))return false;
+  }else if(!batch->transfer(s->store.ctx,true,sector,sectors,batch->bytes))return false;
+  s->writes+=sectors;sector+=sectors;bytes-=length;
+ }
+ return true;
+}
 int vrw_poll(struct vrw *s){
  uint8_t b[16],h[16],seen[N]={0},status=0,element[8],scratch[512];
  struct desc d[N];unsigned count=0,head,cur;uint64_t total=0,data=0,sector,remaining=0;bool writable=false;
@@ -37,7 +61,11 @@ int vrw_poll(struct vrw *s){
   if(!s->io.read(s->io.ctx,s->base+16*cur,b,16))return fail_at(s,__LINE__);
   struct desc x={le(b,8),(uint32_t)le(b+8,4),(uint16_t)le(b+12,2),(uint16_t)le(b+14,2)};
   if(x.flags&~3u || !span(s,x.addr,x.len,(x.flags&2)!=0))return fail_at(s,__LINE__);
-  if(overlap(x.addr,x.len,s->base,8192))return fail_at(s,__LINE__);
+  /* Descriptors are copied before I/O. A disk OUT may read any admitted
+   * guest RAM, including a page containing the ring. Only device writes
+   * can corrupt live queue metadata. EVENT_IDX is not negotiated. */
+  if((x.flags&2)&&(overlap(x.addr,x.len,s->base,16*N+4+2*N)||
+                   overlap(x.addr,x.len,s->base+4096,4+8*N)))return fail_at(s,__LINE__);
   if(writable && !(x.flags&2))return fail_at(s,__LINE__);
   writable|=(x.flags&2)!=0;
   total+=x.len;if(total>UINT64_C(0x100000000))return fail_at(s,__LINE__);
@@ -53,6 +81,9 @@ int vrw_poll(struct vrw *s){
   for(unsigned j=0;j<i;j++){
    if(!((d[i].flags|d[j].flags)&2))continue;
    if(kind==0&&j>0&&i<count-1)continue;
+   /* A crash dump may include its own status byte in the disk OUT source.
+    * All source bytes are consumed before status is written. */
+   if(kind==1&&i==count-1&&j>0&&!(d[j].flags&2))continue;
    if(overlap(d[i].addr,d[i].len,d[j].addr,d[j].len))return fail_at(s,__LINE__);
   }
  }
@@ -70,6 +101,10 @@ int vrw_poll(struct vrw *s){
  else status=2;
  static const uint8_t id[20]={'S','Y','L','E','-','P','E','R','S','I','S','T','E','N','T','-','0','0','0','1'};
  bool prefix=true;unsigned cursor=0;uint64_t position=0;
+ if(kind==1&&remaining&&s->store.batch){
+  if(!write_batch(s,d+1,count-2,sector,remaining))return fail_at(s,__LINE__);
+  remaining=0;
+ }
  for(unsigned i=1;i+1<count;i++){
   uint32_t n=remaining<d[i].len?(uint32_t)remaining:d[i].len;
   if(kind==8&&n){if(!s->io.write(s->io.ctx,d[i].addr,id+(20-remaining),n))return fail_at(s,__LINE__);}
@@ -79,12 +114,9 @@ int vrw_poll(struct vrw *s){
     unsigned sectors=(n-done)/512;
     if(sectors>batch->sectors)sectors=batch->sectors;
     unsigned bytes=sectors*512;uint64_t addr=d[i].addr+done;
-    if(kind==1&&!s->io.read(s->io.ctx,addr,batch->bytes,bytes))return fail_at(s,__LINE__);
-    if(!batch->transfer(s->store.ctx,kind==1,sector+position/512,sectors,batch->bytes))return fail_at(s,__LINE__);
-    if(kind==0){
-     if(!s->io.write(s->io.ctx,addr,batch->bytes,bytes))return fail_at(s,__LINE__);
-     s->reads+=sectors;
-    }else s->writes+=sectors;
+    if(!batch->transfer(s->store.ctx,false,sector+position/512,sectors,batch->bytes)||
+       !s->io.write(s->io.ctx,addr,batch->bytes,bytes))return fail_at(s,__LINE__);
+    s->reads+=sectors;
     position+=bytes;done+=bytes;continue;
    }
    if(!cursor&&kind==0){if(!s->store.read(s->store.ctx,sector+position/512,scratch))return fail_at(s,__LINE__);s->reads++;}
@@ -100,7 +132,7 @@ int vrw_poll(struct vrw *s){
   remaining-=n;
   if(d[i].flags&2){if(prefix)used+=n;if(n<d[i].len)prefix=false;}
  }
- if(!status&&(kind==1||kind==4)){
+ if(!status&&(kind==4||(kind==1&&!s->writeback))){
   if(!s->store.flush(s->store.ctx))return fail_at(s,__LINE__);
   s->flushes++;
  }

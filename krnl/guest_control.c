@@ -82,9 +82,14 @@ static int64_t call_locked(struct guest_control *c, uint64_t op,
         return c->backend.console_recv ? c->backend.console_recv(c->context) : ERR(ENOTSUP);
     if (op==SYLE_GUEST_START || op==SYLE_GUEST_STEP) {
         if (op==SYLE_GUEST_STEP ? c->state!=SYLE_GUEST_RUNNING :
-            (c->state!=SYLE_GUEST_READY && c->state!=SYLE_GUEST_STOPPED))
+            (c->state!=SYLE_GUEST_READY && c->state!=SYLE_GUEST_STOPPED && c->state!=SYLE_GUEST_POWERED_OFF))
             return ERR(ESTATE);
-        if (c->backend.start(c->context)) {
+        int result=c->backend.start(c->context);
+        if (result==SYLE_GUEST_POWERED_OFF) {
+            c->state=SYLE_GUEST_POWERED_OFF;
+            return result;
+        }
+        if (result) {
             c->state=SYLE_GUEST_QUARANTINED;
             return ERR(EBACKEND);
         }

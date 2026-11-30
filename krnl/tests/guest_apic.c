@@ -23,7 +23,7 @@ static void four_cpu_ipi(void) {
     for(unsigned i=0;i<sizeof cases/sizeof cases[0];i++){
         unsigned mask=0;
         for(unsigned id=0;id<4;id++)
-            if(guest_apic_target(1,id,1u<<(24+id),cases[i].destination,cases[i].command))
+            if(guest_apic_target(1,id,UINT32_MAX,1u<<(24+id),cases[i].destination,cases[i].command))
                 mask|=1u<<id;
         assert(mask==cases[i].mask);
     }
@@ -33,6 +33,9 @@ static void four_cpu_ipi(void) {
 }
 int main(void) {
     four_cpu_ipi();
+    assert(guest_apic_logical_target(0x0fffffffu,0x22000000u,0x26));
+    assert(!guest_apic_logical_target(0x0fffffffu,0x22000000u,0x16));
+    assert(!guest_apic_logical_target(0x0fffffffu,0x22000000u,0x24));
     struct guest_apic a;guest_apic_init(&a,0);
     assert(rd(&a,0x1b,0)==0xfee00d00 && rd(&a,0x803,0)==0x60014);
     assert(rd(&a,0x802,0)==0 && rd(&a,0x80d,0)==1);

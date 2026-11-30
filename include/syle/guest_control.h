@@ -4,7 +4,7 @@
 /* int 0x80: rax=operation; rdi=handle (zero for create); rsi=argument.
  * No user pointers, host addresses, flags or arbitrary images are accepted.
  * Successful create returns a positive handle, status a state, console recv
- * a byte, and other operations zero.
+ * a byte. START/STEP return SYLE_GUEST_POWERED_OFF on guest shutdown.
  * CONSOLE_SPACE returns 0..16 RX slots, only while RUNNING, with argument0.
  * It does not reserve capacity: use only in the serialized single-BSP manager,
  * with no intervening STEP or other producer before SEND. SEND errors are fatal
@@ -15,7 +15,7 @@ enum syle_guest_call { SYLE_GUEST_CREATE=16, SYLE_GUEST_START,
     SYLE_GUEST_STOP, SYLE_GUEST_STATUS, SYLE_GUEST_DESTROY, SYLE_GUEST_REAP, SYLE_GUEST_STEP,
     SYLE_GUEST_CONSOLE_SEND, SYLE_GUEST_CONSOLE_RECV, SYLE_GUEST_CONSOLE_SPACE };
 enum syle_guest_state { SYLE_GUEST_EMPTY=0, SYLE_GUEST_READY,
-    SYLE_GUEST_RUNNING, SYLE_GUEST_STOPPED, SYLE_GUEST_QUARANTINED };
+    SYLE_GUEST_RUNNING, SYLE_GUEST_STOPPED, SYLE_GUEST_QUARANTINED, SYLE_GUEST_POWERED_OFF };
 enum syle_guest_error { SYLE_GUEST_EINVAL=1, SYLE_GUEST_EPERM,
     SYLE_GUEST_ENOENT, SYLE_GUEST_EBUSY, SYLE_GUEST_ESTATE,
     SYLE_GUEST_ENOTSUP, SYLE_GUEST_EBACKEND, SYLE_GUEST_EQUARANTINED,

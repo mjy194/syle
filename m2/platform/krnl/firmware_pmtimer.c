@@ -44,7 +44,8 @@ bool fpm_io(struct fpm_state*s,uint64_t e,uint64_t r,unsigned port,unsigned widt
  if(port==0xb004){
   if(!s||!s->ready||s->failed||!v||!s->enable||s->pmba!=0xb001||width!=2)return false;
 #ifdef SYLE_M2_WINDOWS
-  if(!input&&(*v&0x2000u)){
+  /* The Windows DSDT advertises S5 with SLP_TYP zero. */
+  if(!input&&(*v&0x2000u)&&!(*v&0x1c00u)){
    if(!fpm_sample(s,e,r))return false;
    s->sci_enabled=(*v&1u)!=0;
    s->poweroff=true;

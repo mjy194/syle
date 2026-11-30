@@ -3,9 +3,10 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-for profile in default windows; do
+for profile in default windows windows_trace; do
  flags=
- if [ "$profile" = windows ]; then flags=-DSYLE_M2_WINDOWS; fi
+ if [ "$profile" != default ]; then flags=-DSYLE_M2_WINDOWS; fi
+ if [ "$profile" = windows_trace ]; then flags="$flags -DSYLE_TRACE_E1_CR8"; fi
  ${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DSYLE_FMM_DE_CONFIG \
   "$here/../firmware_layout.c" "$here/../firmware_memory.c" "$here/../firmware_mmio_memory.c" \
   "$here/../firmware_halt.c" "$here/../linux_external_irq.c" "$here/../firmware_timer_irq_owner.c" \

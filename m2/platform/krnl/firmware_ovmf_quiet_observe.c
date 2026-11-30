@@ -1,3 +1,11 @@
+#ifdef SYLE_M2_HOST_PARALLEL
+#include "smp_acpi.h"
+static unsigned fmp_host_cpus;
+#ifdef SYLE_M2_WINDOWS
+static bool win_restart_host,win_warm_restart;
+#endif
+#define FMP_HOST_CPUS fmp_host_cpus
+#endif
 #ifdef SYLE_KERNEL_DEBUG
 #include "kernel_debugger.h"
 #endif
@@ -33,6 +41,10 @@ static unsigned firmware_vcpus=SYLE_M2_VCPU_COUNT;
 static bool firmware_bsp_halted,firmware_reported_halt;
 #define FW_CPU_COUNT firmware_vcpus
 #define FW_CPU_CAPACITY SYLE_GUEST_MAX_VCPUS
+#elif defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+static unsigned firmware_vcpus;
+#define FW_CPU_COUNT firmware_vcpus
+#define FW_CPU_CAPACITY (1u+SMP_AP_LIMIT)
 #else
 #define FW_CPU_COUNT SYLE_M2_VCPU_COUNT
 #define FW_CPU_CAPACITY SYLE_M2_VCPU_COUNT
@@ -59,7 +71,11 @@ struct nested_page_budget {uint64_t vmcs;unsigned pages;};
 #define NESTED_L1_CPUS FW_CPU_CAPACITY
 #endif
 /* KVM can initialize every L2 vCPU on the same L1 CPU before running it. */
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#define NESTED_PARKED_VMCS (SYLE_M2_VCPU_COUNT-1u)
+#else
 #define NESTED_PARKED_VMCS (NESTED_L1_CPUS > 1 ? NESTED_L1_CPUS - 1 : 1)
+#endif
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_NESTED_VMX_TIMER) && NESTED_L1_CPUS > 2
 #define SYLE_M2_L2_TSC_SCALING
 #endif
@@ -234,6 +250,9 @@ static struct lvs_ops state_ops;
 static struct lvh_ops ops;
 static struct fcm_state mode;
 static struct fcp_host cpu;
+#ifdef SYLE_M2_WINDOWS
+static struct win_cpu_identity win_identity;
+#endif
 static struct fpp_state pci;
 static struct fpid_state platform_id;
 static struct fcr_state cmos;
@@ -317,12 +336,39 @@ static uint8_t console_output[65536];static unsigned console_count;
 static void console_live_byte(uint8_t b){fmg_emit(b);}
 #endif
 #ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_M2_DUAL_VCPU
+static const char bsp_clock_readback[]="clock_readback";
+#endif
 static bool win_user_cpuid_seen,win_user_pause_seen,win_step_read_seen;
 static void win_first_exit(bool *seen,const char *event,uint64_t rip){
  if(*seen)return;
  *seen=true;
  log_text(event);log_hex(rip);log_text("\n");
 }
+#endif
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_FIRMWARE_PERSISTENT)
+#define SYLE_BOOT_PERF
+static uint64_t fmp_tsc(void);
+static uint64_t perf_disk_ticks,perf_disk_max;
+static void perf_irq_event(const char *event,unsigned vector,unsigned source,uint64_t rip);
+static void perf_priority(const char *event,unsigned before,unsigned after,uint64_t rip);
+static void perf_hlt(uint64_t rip,uint64_t flags);
+static void perf_wake(unsigned vector);
+static void perf_queue(const char *event,unsigned vector,unsigned source);
+static void perf_mark(const char *stage);
+static void perf_early_mark(const char *stage);
+static const char *bsp_branch;
+static uint64_t bsp_nested_runs;
+#define BSP_BRANCH(name) (bsp_branch=(name))
+#else
+#define perf_irq_event(...) ((void)0)
+#define perf_priority(...) ((void)0)
+#define perf_hlt(...) ((void)0)
+#define perf_wake(...) ((void)0)
+#define perf_queue(...) ((void)0)
+#define perf_mark(stage) ((void)0)
+#define perf_early_mark(stage) ((void)0)
+#define BSP_BRANCH(name) ((void)0)
 #endif
 #define log_text observation_text
 #define log_hex observation_hex
@@ -413,7 +459,13 @@ static bool cpu_init(void){
  if(a<0x80000008u)return false;
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));cpu.basic_edx=d;
 #ifdef SYLE_M2_WINDOWS
+ win_identity.signature=a;
  cpu.basic_ecx=c;cpu.clflush_units=(b>>8)&255;
+ for(unsigned i=0;i<3;i++){
+  struct fcp_result *brand=&win_identity.brand[i];
+  __asm__ volatile("cpuid":"=a"(brand->a),"=b"(brand->b),"=c"(brand->c),"=d"(brand->d)
+                   :"a"(0x80000002u+i),"c"(0));
+ }
 #endif
  __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001u),"c"(0));cpu.extended_edx=d;
 #ifdef SYLE_M2_WINDOWS
@@ -466,13 +518,12 @@ static bool prepare_firmware_memory(unsigned bits){
 }
 #ifdef SYLE_M2_HOST_PARALLEL
 enum fmp_operation { FMP_OPEN, FMP_CLOSE, FMP_READ, FMP_WRITE, FMP_SWITCH,
-                     FMP_CLEAR, FMP_INVEPT, FMP_SHOOTDOWN, FMP_RESET, FMP_TSC, FMP_RUN,
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+                     FMP_CLEAR, FMP_INVEPT, FMP_SHOOTDOWN, FMP_RESET, FMP_TSC,
                      FMP_BIND_VCPU,
-#endif
 #ifdef SYLE_M2_NESTED
                      FMP_READ_BATCH, FMP_WRITE_BATCH,
 #endif
+                     FMP_RUN
 };
 static bool fmp_call(unsigned,enum fmp_operation,uint64_t,uint64_t);
 static bool fmp_read(uint32_t,uint64_t *);
@@ -845,7 +896,11 @@ static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
  if(write&&(!vcpu_reg_read(native.gpr,reg,&value)||value>15))return false;
  if((flags&0x10000)&&!irq_write(0,0x6820,flags&~UINT64_C(0x10000)))return false;
  if(!irq_write(0,0x681e,rip+len))return false;
- if(write){active_apic.device.apic.irq.tpr=(uint8_t)(value<<4);return true;}
+ if(write){
+  perf_priority("cr8_write",active_apic.device.apic.irq.tpr,value<<4,rip);
+  active_apic.device.apic.irq.tpr=(uint8_t)(value<<4);
+  return true;
+ }
  return vcpu_reg_write(native.gpr,reg,active_apic.device.apic.irq.tpr>>4);
 #endif
  log_text("OVMF.IRQ CR8_live value64=");log_hex(native.gpr[0]);
@@ -1000,7 +1055,7 @@ static void win_profile_end(uint64_t reason,uint64_t start){
 #include "firmware_hpet.inc"
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
-#if defined(SYLE_M2_RUNTIME_PARALLEL) || (defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL))
+#ifdef SYLE_M2_HOST_PARALLEL
 #define FMP_EXIT_SNAPSHOT
 /* Snapshot these exit fields on the VMCS owner before returning the
  * mailbox response. The coordinator can decode MMIO in one round trip. */
@@ -1062,7 +1117,7 @@ static struct {
  uint64_t scaled_ap_slots,idle_bsp_skips;
 #endif
 #ifdef SYLE_M2_RUNTIME_PARALLEL
- unsigned host_cursor[SYLE_HOST_CPU_COUNT];
+ unsigned host_cursor[1+SMP_AP_LIMIT];
  bool local_ap_turn;
 #ifdef SYLE_M2_NESTED
  unsigned nested_bsp_turn;
@@ -1091,7 +1146,7 @@ static void pci_pt_deliver_pending(void){
  if(!windows_irq.active)return;
  while(pci_pt_take_irq(&vec,&dest)){
   if(dest==0||dest>=FW_CPU_COUNT){
-   (void)guest_apic_enqueue(&windows_irq.lapic,vec,false);
+   if(guest_apic_enqueue(&windows_irq.lapic,vec,false))perf_queue("msi",vec,dest);
   }
 #ifdef SYLE_M2_DUAL_VCPU
   else{
@@ -1103,7 +1158,7 @@ static void pci_pt_deliver_pending(void){
 #endif
 }
 #endif
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_HOST_PARALLEL
 #undef log_text
 #undef log_hex
 #include "firmware_runtime_parallel.inc"
@@ -1178,7 +1233,8 @@ static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_
     return result==FAT_COMMITTED;
    }
 #ifdef SYLE_M2_WINDOWS
-   if(windows_irq.active&&q==UINT64_C(0x710000)&&lrtc_calendar_register(cmos.rtc.index)){
+   if(windows_irq.active&&q==UINT64_C(0x710000)&&
+      (lrtc_calendar_register(cmos.rtc.index)||cmos.rtc.index==11)){
     uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
     if(!fpp_encoding(q,len,bytes,count))return false;
     return fcr_io(&cmos,g,rip,(unsigned)(cs&3),30,q,(unsigned)len,
@@ -1275,7 +1331,11 @@ static bool dispatch_exit(uint64_t reason){
   return true;
  }
 #endif
- if(reason==12)return halt_dispatch();
+ if(reason==12){
+  bool ok=halt_dispatch();
+  if(ok)perf_hlt(rip,flags);
+  return ok;
+ }
 #endif
 #ifdef SYLE_FIRMWARE_PAUSE
  if(reason==40){
@@ -1715,6 +1775,7 @@ if(!pm_delay_quiet){
   if(nested_enabled && (uint32_t)native.gpr[0]==1)r.c|=1u<<5;
 #endif
 #ifdef SYLE_M2_WINDOWS
+  win_report_cpu_identity(&win_identity,(uint32_t)native.gpr[0],&r);
   win_xstate_cpuid((uint32_t)native.gpr[0],(uint32_t)native.gpr[2],native.extra_cr4,mode.cr4,&r);
   if((uint32_t)native.gpr[0]==10&&native.pmu_available)
    r=(struct fcp_result){GPM_CPUID_EAX,GPM_CPUID_EBX,0,0};
@@ -1831,26 +1892,7 @@ static int fmg_failed_step(unsigned);
 #ifdef SYLE_M2_DUAL_VCPU
 static bool prepare_parked_ap(void){
  if(firmware_ap.page||!lvs_init(&firmware_ap.state))return false;
-#if defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
- struct fmp_cpu *ap=&fmp_aps[firmware_ap_id-1];
- if(!fmp_call(firmware_ap_id,FMP_OPEN,0,0)){
-  log_text("FMG.HOST_AP_OPEN_FAILED stage=");log_hex(ap->host.open_stage);log_text("\n");
-  return false;
- }
- firmware_ap.page=ap->host.vmcs_page;
- fmp_calibrate_tsc(firmware_ap_id);
- if(firmware_ap.page==host.vmcs_page||ap->host.vmxon_page==host.vmxon_page||
-    ap->host.host.tr_base==host.host.tr_base||ap->host.host.idt_base==host.host.idt_base)fatal();
- for(unsigned i=0;i<firmware_ap_id-1;i++){
-  const struct lvh_context *other=&fmp_aps[i].host;
-  if(firmware_ap.page==other->vmcs_page||ap->host.vmxon_page==other->vmxon_page||
-     ap->host.host.tr_base==other->host.tr_base||ap->host.host.idt_base==other->host.idt_base)fatal();
- }
- log_text("FMG.HOST_AP_OWNER vmcs=");log_hex(firmware_ap.page);
- log_text(" vmxon=");log_hex(ap->host.vmxon_page);
- log_text(" ept=");log_hex(ap->host.eptp);log_text(" l1_cpu=");log_hex(firmware_ap_id);log_text("\n");
-#else
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_HOST_PARALLEL
  unsigned owner=fmp_owner(firmware_ap_id);
  if(!owner&&!lvn_bind(&firmware_ap.native,&firmware_ap.state_ops))return false;
 #else
@@ -1868,21 +1910,16 @@ static bool prepare_parked_ap(void){
  for(unsigned i=0;i<1024;i++)region[i]=0;
  region[0]=host.basic&0x7fffffff;
  firmware_ap.page=page;
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_HOST_PARALLEL
  if(owner){
   if(!fmp_call(owner,FMP_BIND_VCPU,firmware_ap_id,page))return false;
  }else
 #endif
  if(!ops.vmclear(ops.context,page))fatal();
-#endif
  firmware_ap.mode.cr0=0x60000010;
  guest_apic_init_mode(&firmware_ap.apic,0,false);
  if(!ft100_mmio_init(&firmware_ap.timer,active_apic.epoch,active_apic.reference,clock_source.max_gap))return false;
-#if defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
- for(unsigned i=0;i<15;i++)firmware_ap.native.gpr[i]=ap->host.plan.gpr[i];
- return true;
-#else
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_HOST_PARALLEL
  if(owner){
   for(unsigned i=0;i<15;i++)firmware_ap.native.gpr[i]=host.plan.gpr[i];
   return true;
@@ -1893,7 +1930,6 @@ static bool prepare_parked_ap(void){
  for(unsigned i=0;i<15;i++)firmware_ap.native.gpr[i]=host.plan.gpr[i];
  if(!lvb_switch_current(&backend,page,host.vmcs_page))fatal();
  return ok;
-#endif
 }
 #endif
 static bool fmg_prepare_runtime(void){
@@ -1927,7 +1963,13 @@ static bool fmg_prepare_runtime(void){
  if(!cpu_init()){log_text("OVMF.CLOCK_APIC fail=cpu_profile_host\n");return false;}
  /* Preparing guest RAM can exceed the maximum gap between clock samples.
   * Start device clocks after allocation, before exposing them to the guest. */
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(win_warm_restart){
+  if(!fwm_warm_reset(&mem,firmware_probe_start,firmware_probe_end-firmware_probe_start))return false;
+ }else
+#endif
  if(!prepare_firmware_memory(ops.physical_bits)){log_text("OVMF.CLOCK_APIC fail=memory_prepare\n");if(!fwm_release(&mem))fatal();return false;}
+ perf_early_mark("ram_ready");
  lpic_init(&pic);
  if(!fag_init(&active_apic.device)||!clock_init()){log_text("OVMF.CLOCK_APIC source_admission_failed\n");return false;}
  /* This target has no PIC/PIT/UART IRQ producer, LINT signal source or
@@ -1942,12 +1984,17 @@ static bool fmg_prepare_runtime(void){
  struct vro_io disk_io;
  log_text("[5/6] DISK: Probing ATA / USB xHCI storage...\n");
  if(!disk_legacy_init()||!disk_bytes||!vfr_bind(&disk_ram,&mem,&disk_io)||!vrt_init(&disk_state,disk_io,disk_bytes,disk_size)){log_text("[ERROR] DISK backend init failed\n");return false;}
+ perf_mark("storage_ready");
  log_text("[5/6] DISK: Storage bound\n");
 #ifdef SYLE_FIRMWARE_PERSISTENT
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!win_warm_restart)
+#endif
  if(pci_pt_init(krnl_boot_acpi_rsdp(),&mem,backend.apic_id))
-  log_text("[5/6] VTD: PCIe passthrough enabled (00:02 Arc iGPU, 00:04 xHCI, 00:05 I219-LM, 00:06 AX211)\n");
+  log_text("[5/6] VTD: PCIe passthrough enabled for devices listed above\n");
 #endif
 #endif
+ perf_mark("passthrough_setup_done");
  if(!fvr_init(&vars_rom,&mem)){log_text("OVMF.CACHE_KVM fail=vars_ROM_contract\n");return false;}
  log_text("OVMF.CACHE_KVM vars_ROM_candidate=");log_hex(vars_rom.address);log_text(" original=");log_hex(vars_rom.original);log_text("\n");
 #ifdef SYLE_FIRMWARE_CODE_ROM
@@ -1965,7 +2012,7 @@ static bool fmg_prepare_runtime(void){
   log_text(" dbg=");log_hex(host.host.debugctl);
   return false;
  }
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_HOST_PARALLEL
  if(!fmp_open_lanes())return false;
 #endif
  unsigned cpu_count=1;
@@ -2013,6 +2060,7 @@ static bool fmg_prepare_runtime(void){
  virtual_tsc.adjustable=true;
 #endif
  log_text("OVMF.TSC virtual_hz=10MHz boot_origin=");log_hex(virtual_tsc.origin);log_text(" epoch=");log_hex(virtual_tsc.epoch);log_text(" cpu=");log_hex(virtual_tsc.cpu);log_text("\n");
+ perf_mark("vm_ready");
  fmg_observed=0;
  log_text("M2 continuous runtime, 64 entries per management call\n");
  return true;
@@ -2022,6 +2070,12 @@ static int fmg_run_entries(void){
  if(++win_slice==0)return fmg_failed_step(__LINE__);
 #endif
  for(unsigned slice=0;slice<64;slice++){
+#ifdef SYLE_BOOT_PERF
+  if(!persistent_service())return fmg_failed_step(__LINE__);
+#endif
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+  if(persistent_reboot||pci.pm.poweroff)return 0;
+#endif
 #ifdef SYLE_M2_DUAL_VCPU
 #ifdef SYLE_M2_RUNTIME_PARALLEL
   const bool parallel_l1=firmware_smp.handoff&&disk_pic_active;
@@ -2043,7 +2097,7 @@ static int fmg_run_entries(void){
 #endif
   if(!parallel_l1){
 #elif defined(SYLE_M2_HOST_PARALLEL)
-  unsigned parallel_aps=0;
+  fmp_cpu_mask parallel_aps=0;
 #endif
 #ifdef SYLE_M2_RUNTIME_SMP
   unsigned ap_runs=0,first=firmware_smp.ap_cursor;
@@ -2085,12 +2139,12 @@ static int fmg_run_entries(void){
     firmware_ap.runnable=firmware_ap.apic.nmi_pending||guest_apic_select(&firmware_ap.apic,&v);
    }
 #if defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
-   if(firmware_ap.runnable&&firmware_smp.handoff&&disk_pic_active
+   if(id<fmp_host_cpus&&firmware_ap.runnable&&firmware_smp.handoff&&disk_pic_active
 #ifdef SYLE_M2_NESTED
       &&(!nested_enabled||(!nested_contexts[0].entry.suspended&&!nested_contexts[id].entry.suspended))
 #endif
      ){
-    parallel_aps|=1u<<id;
+    parallel_aps|=fmp_cpu_bit(id);
     continue;
    }
 #endif
@@ -2112,6 +2166,7 @@ static int fmg_run_entries(void){
 #endif
 #ifdef SYLE_M2_RUNTIME_SMP
   if(firmware_bsp_halted){
+   BSP_BRANCH("bsp_parked");
 #ifdef SYLE_M2_RUNTIME_PARALLEL
    if(!fmp_runtime_group(NULL))return fmg_failed_step(__LINE__);
 #endif
@@ -2136,9 +2191,16 @@ static int fmg_run_entries(void){
      win_pmu_interrupt(&native,&windows_irq.lapic);
      if(!linux_lapic_poll(0,&now))return fmg_failed_step(__LINE__);
      if(!windows_irq.lapic.nmi_pending&&
-        (!nested_current->entry.halt_if||!guest_apic_select(&windows_irq.lapic,&v)))continue;
+        (!nested_current->entry.halt_if||!guest_apic_select(&windows_irq.lapic,&v))){
+      BSP_BRANCH("nested_wait_irq");
+      continue;
+     }
     }
    }
+#endif
+   BSP_BRANCH("nested_resume");
+#ifdef SYLE_BOOT_PERF
+   bsp_nested_runs++;
 #endif
    if(!nested_resume_slice())return fmg_failed_step(__LINE__);
    continue;
@@ -2261,6 +2323,7 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
    * peers use their VMCS owners; poll again before attempting a BSP wake. */
   if(entered_halted&&parallel_aps&&windows_irq.active&&!lapic_vector&&!disk_gp_pending()&&
      !staged&&!windowed&&!disk_pic_window){
+   BSP_BRANCH("halt_run_peers");
    if(!firmware_ap_group(parallel_aps,NULL))return fmg_failed_step(__LINE__);
    continue;
   }
@@ -2272,6 +2335,7 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
      !staged&&!lapic_vector&&!disk_pic_window&&!disk_gp_pending()){
    if(pic_connected&&!lpr_after(&disk_pic_run,&disk_legacy.master,PMG_NO_ENTRY,0,0,0,irq_write))
     return fmg_failed_step(__LINE__);
+   BSP_BRANCH("skip_idle_bsp");
    firmware_smp.idle_bsp_skips++;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
    if(!fmp_runtime_group(NULL))return fmg_failed_step(__LINE__);
@@ -2287,6 +2351,11 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   if(!console_poll()){log_text("OVMF.CONSOLE input_error\n");return fmg_failed_step(__LINE__);}
 #endif
 #endif
+#if defined(SYLE_BOOT_PERF) && defined(SYLE_FIRMWARE_HALT)
+  uint64_t halt_entry_event=0;
+  if(entered_halted)(void)rd(0x4016,&halt_entry_event);
+#endif
+  BSP_BRANCH("run_bsp");
   native.entry_status=UINT32_MAX;
   enum lvs_result result;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
@@ -2298,7 +2367,11 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
 #elif defined(SYLE_M2_HOST_PARALLEL)
   /* A staged BSP receipt must commit before an AP exit can enqueue a
    * higher-priority IPI or touch the same device. */
-  const bool run_ap_after_receipt=parallel_aps&&(staged||windowed||lapic_vector||
+  const bool run_ap_after_receipt=parallel_aps&&(
+#ifdef SYLE_TRACE_E1_CR8
+      e1_trace.active||
+#endif
+      staged||windowed||lapic_vector||
       disk_pic_window||disk_gp_pending()||entered_halted);
   if(parallel_aps&&!run_ap_after_receipt){
    if(!firmware_ap_group(parallel_aps,&result))return fmg_failed_step(__LINE__);
@@ -2356,10 +2429,11 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
    if(lapic_vector){
     if(!exit_fields||(raw_reason>>16)||(raw_vector&0x80000000u)||
        (lapic_vector!=2&&!guest_apic_accept(&windows_irq.lapic,lapic_vector))||!wr(0x4016,0))return fmg_failed_step(__LINE__);
+    perf_irq_event("accepted",lapic_vector,0,0);
     windows_irq.accepted++;
     staged=halt_receipt=true;
    }
-   win_tpr_readback();
+   win_tpr_readback("shadow_readback");
   }else
 #endif
   if(disk_pic_active){
@@ -2409,6 +2483,7 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   }
 #ifdef SYLE_FIRMWARE_HALT
   if(entered_halted&&!halt_after_entry(native.entry_status==1&&!state.host_dirty&&safe()&&irq_identity(),staged,halt_receipt))return fmg_failed_step(__LINE__);
+  if(entered_halted&&halt_receipt&&!halt_state.halted)perf_wake(halt_entry_event&255);
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
   /* Receipts are settled. Finish a short HPET/TSC read sequence here
@@ -2430,6 +2505,11 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
 #endif
     if(result!=LVS_EXIT||native.entry_status!=1||!rd(0x4402,&raw_reason)||raw_reason>UINT32_MAX)
      return fmg_failed_step(__LINE__);
+#ifdef SYLE_M2_WINDOWS
+    /* This entry can retire MOV CR8 before exiting on HLT. Publish its
+     * hardware TPR before dispatching the exit or selecting a wake vector. */
+    if(windows_irq.active)win_tpr_readback(bsp_clock_readback);
+#endif
    }
   }
 #endif
@@ -2447,7 +2527,7 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
    /* Recheck the pre-entry candidate mask after committing the BSP receipt.
     * The group commits all AP receipts before dispatching any peer's IPI. */
    for(unsigned id=1;id<FW_CPU_COUNT;id++)
-    if(!firmware_aps[id-1].runnable)parallel_aps&=~(1u<<id);
+    if(!firmware_aps[id-1].runnable)parallel_aps&=~(fmp_cpu_bit(id));
    if(parallel_aps&(parallel_aps-1)){
 #ifdef SYLE_TRACE_WINDOWS_IPI
     win_post_receipt_group=true;
@@ -2460,7 +2540,7 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
 #endif
    {
     for(unsigned id=1;id<FW_CPU_COUNT;id++){
-     if(!(parallel_aps&(1u<<id)))continue;
+     if(!(parallel_aps&(fmp_cpu_bit(id))))continue;
      firmware_ap_id=id;
      if(firmware_ap.runnable&&!firmware_ap_step())return fmg_failed_step(__LINE__);
     }
@@ -2471,6 +2551,9 @@ if(!pm_delay_quiet || gate!=FIW_WAIT || irq_session.owner.pending || irq_session
   fmg_reason=raw_reason;
   if(!clock_sync())return fmg_failed_step(__LINE__);
 #ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_TRACE_E1_CR8
+  if(fmg_reason==37){native.resume=1;goto fmg_accounted;}
+#endif
   if(fmg_reason==43&&windows_irq.shadow&&windows_irq.threshold){
    /* TPR-below-threshold is a trap after MOV CR8 has retired. */
    native.resume=1;goto fmg_accounted;
@@ -2515,32 +2598,44 @@ fmg_accounted:
    if(pci_pt_dumps<4u&&active_apic.reference>=pci_pt_next_dump){
     if(pci_pt_next_dump){
      pci_pt_log_status();
+#ifndef SYLE_BOOT_PERF
      syle_xhci_dump_log();
+#endif
      pci_pt_dumps++;
     }
     pci_pt_next_dump=active_apic.reference+UINT64_C(150000000); /* 15s */
    }
   }
 #endif
+#ifdef SYLE_M2_HOST_PARALLEL
+  if(pci.pm.poweroff)return 0;
+#else
   if(pci.pm.poweroff){
    extern void log_output_mode(unsigned);
    log_output_mode(0);
    log_text("\nWIN.ACPI_S5_SHUTDOWN flushing storage and logs...\n");
 #ifdef SYLE_FIRMWARE_PERSISTENT
    pci_pt_log_status();
-   pci_pt_shutdown();
-   (void)persistent_store.flush(persistent_store.ctx);
+   if(!persistent_store.flush(persistent_store.ctx)||!pci_pt_quiesce_restart())
+    return fmg_failed_step(__LINE__);
    syle_xhci_dump_log();
+   pci_pt_shutdown();
 #endif
    if(!fwb_kvm_environment()){
     log_text("WIN.ACPI_S5_SHUTDOWN bare-metal reboot via 0xCF9...\n");
     __asm__ volatile("outb %0,%1"::"a"((uint8_t)0x06),"Nd"((uint16_t)0xcf9):"memory");
     for(;;)__asm__ volatile("cli;hlt");
    }
-   persistent_reboot=true;
+   return fmg_failed_step(__LINE__);
   }
 #endif
-  if(fmg_io_failed||persistent_reboot)return fmg_failed_step(__LINE__);
+#endif
+  if(fmg_io_failed)return fmg_failed_step(__LINE__);
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+  if(persistent_reboot)return 0;
+#else
+  if(persistent_reboot)return fmg_failed_step(__LINE__);
+#endif
  }
  return 0;
 }

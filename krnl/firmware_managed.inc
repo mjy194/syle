@@ -23,6 +23,33 @@ static struct {
  unsigned rx_head,rx_count,tx_head,tx_count;
  uint8_t rx[16],tx[4096];
 } fmg;
+#ifdef SYLE_BOOT_PERF
+static const char *disk_job_failure;
+static void persistent_job(void){
+ if(usb_checkpoint_pending){
+  usb_checkpoint_pending=false;
+  usb_checkpoint_failed=!syle_xhci_dump_log();
+ }else if(usb_shutdown_barrier&&!disk_state.pending){
+  usb_shutdown_barrier=false;
+  if(!persistent_store.flush(persistent_store.ctx)){disk_job_failure="shutdown_flush";disk_state.failed=true;}
+  else{
+   log_text("FMG.S5_DISK_FLUSHED\n");
+   usb_checkpoint_pending=true;
+  }
+ }else{
+  uint64_t start=fmp_tsc();
+  if(vrwt_service_one(&disk_state)<0){
+   disk_job_failure="virtqueue";disk_state.failed=true;
+  }else if(!persistent_irq(vrwt_irq(&disk_state))){
+   disk_job_failure="completion_irq";disk_state.failed=true;
+  }
+  uint64_t ticks=fmp_tsc()-start;
+  perf_disk_ticks+=ticks;
+  if(ticks>perf_disk_max)perf_disk_max=ticks;
+ }
+}
+#include "firmware_boot_perf.inc"
+#endif
 static void fmg_emit(uint8_t b){
  if(fmg.tx_count==sizeof fmg.tx){fmg_io_failed=true;return;}
  fmg.tx[(fmg.tx_head+fmg.tx_count)%sizeof fmg.tx]=b;fmg.tx_count++;fmg.tx_produced++;
@@ -60,8 +87,11 @@ static void fmg_leave(struct mhc_saved*s){if(!mhc_leave(s,&fmg_context_ops))fata
  * and the request header, even when the transport has revoked its adapter. */
 static void fmg_windows_queue_failure(void){
  uint64_t qualification;
- if(!host.active||!rd(0x6400,&qualification)||!disk_state.pfn||
-    qualification!=(((uint64_t)disk_state.bar+16)<<16|1))return;
+ if(!disk_state.pfn)return;
+ /* A secondary CPU may have submitted the failed request while the BSP
+  * exited for its timer. Its VMCS does not describe the queue access. */
+ if(!disk_state.failed && (!host.active||!rd(0x6400,&qualification)||
+    qualification!=(((uint64_t)disk_state.bar+16)<<16|1)))return;
  uint64_t base=(uint64_t)disk_state.pfn<<12;
  uint16_t avail,used,head;
  log_text("FMG.DISK_NOTIFY device_failed=");log_hex(disk_state.failed);
@@ -176,6 +206,13 @@ static void fmg_debug_nested_exit(void){
 }
 #endif
 #endif
+static void fmg_dump_failure_log(void){
+ if(syle_xhci_dump_log())return;
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ extern void firmware_save_crash_log(void);
+ firmware_save_crash_log();
+#endif
+}
 static int fmg_failed_step(unsigned line){
  extern void log_output_mode(unsigned);
  log_output_mode(0);
@@ -211,10 +248,10 @@ static int fmg_failed_step(unsigned line){
   log_text(" msr=");log_hex((uint32_t)firmware_ap.native.gpr[2]);log_text("\n");
  }
 #endif
- log_text("FMG.AP entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.mode.cr4);log_text(" efer=");log_hex(firmware_ap.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_smp.icr_low);log_text("\n");
+ log_text("FMG.AP id=");log_hex(firmware_ap_id);log_text(" entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.mode.cr4);log_text(" efer=");log_hex(firmware_ap.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_smp.icr_low);log_text("\n");
 #endif
 #ifdef SYLE_M2_WINDOWS
- if(fmg_reason==30)fmg_windows_queue_failure();
+ if(disk_state.failed||fmg_reason==30)fmg_windows_queue_failure();
  log_text("FMG.WINDOWS irq_handoff=");log_hex(windows_irq.active);
  if(fmg_reason==10||fmg_reason==16||fmg_reason==30||fmg_reason==52){
   uint64_t field;
@@ -273,8 +310,17 @@ static int fmg_failed_step(unsigned line){
  }
 #endif
  log_text("\n");
+#ifdef SYLE_BOOT_PERF
+ if(disk_state.failed){
+  log_text("FMG.DISK_FAILED stage=");log_text(disk_job_failure?disk_job_failure:"transport");
+  log_text(" backend_line=");log_hex(disk_state.backend.failure_line);
+  log_text(" index=");log_hex(disk_state.backend.index);
+  syle_xhci_report_failure();
+  log_text("\n");
+ }
+#endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
- syle_xhci_dump_log();
+ fmg_dump_failure_log();
 #endif
 #ifdef SYLE_KERNEL_DEBUG
  fmg_debug_failure_line=line;
@@ -366,7 +412,7 @@ static void fmg_fresh_domain(void){
   for(unsigned v=0;v<256;v++)win_pending_ipi[id][v]=0;
 #endif
  win_bitmap_ready=false;win_slice=0;
- for(unsigned i=0;i<FMP_HOST_CPUS;i++)ZERO(win_round[i]);
+ for(unsigned i=0;i<FW_CPU_CAPACITY;i++)ZERO(win_round[i]);
  for(unsigned i=0;i<=FMP_RUN;i++)ZERO(win_wait[i]);
 #endif
  ZERO(win_bsp_tsc);ZERO(win_exit_profile[0]);ZERO(win_exit_profile[1]);
@@ -387,13 +433,22 @@ static void fmg_fresh_domain(void){
  ZERO(debug_bank);ZERO(irq_session);ZERO(irq_route);ZERO(irq_window);ZERO(pause_state);ZERO(halt_state);halt_supported=false;halt_eois=halt_last_eoi_wake=0;
  pm_delay_seen=pm_delay_quiet=pm_delay_report=false;pm_delay_target=pm_delay_reads=pm_delay_pauses=pm_delay_quiet_exits=0;
  ZERO(svr_dirty);ZERO(apic_accessed);ZERO(vars_dirty);ZERO(vars_rom);ZERO(code_rom);ZERO(tpm_absent_transaction);ZERO(cache_transaction);cache_attempted=false;
- ZERO(mem);ZERO(backend);ZERO(host);ZERO(native);ZERO(state);ZERO(state_ops);ZERO(ops);ZERO(mode);ZERO(cpu);ZERO(pci);ZERO(platform_id);ZERO(cmos);ZERO(cmos_index_guard);ZERO(cmos_alarm_guard);ZERO(cmos_rate_guard);ZERO(cmos_valid_guard);ZERO(fwcfg);ZERO(pic);ZERO(active_apic);ZERO(clock_source);ZERO(virtual_tsc);
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!win_warm_restart)
+#endif
+ {ZERO(mem);}
+ ZERO(backend);ZERO(host);ZERO(native);ZERO(state);ZERO(state_ops);ZERO(ops);ZERO(mode);ZERO(cpu);ZERO(pci);ZERO(platform_id);ZERO(cmos);ZERO(cmos_index_guard);ZERO(cmos_alarm_guard);ZERO(cmos_rate_guard);ZERO(cmos_valid_guard);ZERO(fwcfg);ZERO(pic);ZERO(active_apic);ZERO(clock_source);ZERO(virtual_tsc);
  tsc_commits=rtc_data_reads=0;rtc_first_stack_done=false;ZERO(observation_trace);observation_deferred=observation_finished=console_sample_quiet=false;
  ZERO(console_state);console_count=0;ZERO(disk_state);ZERO(disk_ram);disk_notifies=disk_completions=0;ZERO(disk_microcode);ZERO(disk_pit2);disk_pit2_ready=false;ZERO(disk_debug_bank);ZERO(disk_legacy);ZERO(disk_pic_run);disk_legacy_ready=disk_pic_active=disk_pic_window=false;disk_pic_receipts=disk_irq0_receipts=disk_irq4_receipts=disk_irq5_receipts=disk_rx_sent=disk_rx_read=0;
  #ifdef SYLE_DEBUG_L1_PF
  for(unsigned i=0;i<FW_CPU_CAPACITY;i++)ZERO(debug_pf[i]);
 #endif
- ZERO(disk_post);ZERO(disk_gp);ZERO(persistent_store);persistent_reboot=false;persistent_cfb=0;
+ ZERO(disk_post);ZERO(disk_gp);
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!win_warm_restart)
+#endif
+ {ZERO(persistent_store);}
+ persistent_cf9=0;persistent_reboot=false;persistent_cfb=0;
  saved_cr0=saved_cr3=saved_cr4=0;changed=false;fmg_observed=fmg_reason=0;fmg_io_failed=false;
  fmg.rx_head=fmg.rx_count=fmg.tx_head=fmg.tx_count=0;fmg.rx_sent=fmg.rx_delivered=fmg.tx_produced=fmg.tx_received=0;
 #undef ZERO
@@ -401,6 +456,9 @@ static void fmg_fresh_domain(void){
 static int fmg_prepare(void*ctx,uint64_t profile){
  (void)ctx;struct mhc_saved saved=fmg_enter();int result=1;
  if(fmg.owned||fmg.generation==UINT64_MAX)goto done;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+ firmware_vcpus=fmp_host_cpus;
+#endif
 #ifdef SYLE_M2_RUNTIME_SMP
  uint64_t requested=profile>>SYLE_GUEST_CREATE_VCPU_SHIFT;
  profile&=SYLE_GUEST_CREATE_PROFILE_MASK;
@@ -424,8 +482,19 @@ static int fmg_prepare(void*ctx,uint64_t profile){
 #ifdef SYLE_FIRMWARE_GRAPHICS
  firmware_display_reset();
 #endif
- fmg.owned=true;fmg.failed=false;fmg.paused=false;fmg.running=false;fmg.baseline_pages=pmm_get_stats().allocated_pages;fmg.generation++;
- if(!fmg_prepare_runtime()){fmg.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host.open_stage);log_text("\n");syle_xhci_dump_log();goto done;}
+ fmg.owned=true;fmg.failed=false;fmg.paused=false;fmg.running=false;
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!win_warm_restart)
+#endif
+ fmg.baseline_pages=pmm_get_stats().allocated_pages;
+ fmg.generation++;
+#ifdef SYLE_BOOT_PERF
+ perf_begin();
+#endif
+ if(!fmg_prepare_runtime()){
+  fmg.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host.open_stage);log_text("\n");
+  fmg_dump_failure_log();goto done;
+ }
 #ifdef SYLE_M2_DUAL_VCPU
  for(unsigned id=1;id<FW_CPU_COUNT;id++){
   log_text("FMG.AP parked vmcs=");log_hex(firmware_aps[id-1].page);
@@ -437,6 +506,29 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  syle_xhci_dump_log();
  done:fmg_leave(&saved);return result;
 }
+static int fmg_release(void *ctx);
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+static bool menu_mouse_down;
+int firmware_power_menu_key(void){
+ uint8_t status=win_ps2_in(0x64);
+ if(status!=0xff&&(status&1)){
+  uint8_t code=win_ps2_in(0x60);
+  if(!(status&0xe0)&&(code==0x1c||code==0x02))return '1';
+ }
+ if(!syle_xhci_mouse_present())return -1;
+ /* The xHCI mappings belong to the kernel address space. */
+ struct mhc_saved saved=fmg_enter();
+ uint8_t report[3];
+ bool received=syle_xhci_mouse_read(report);
+ fmg_leave(&saved);
+ if(received){
+  bool down=(report[0]&1)!=0,pressed=down&&!menu_mouse_down;
+  menu_mouse_down=down;
+  if(pressed)return '1';
+ }
+ return -1;
+}
+#endif
 static int fmg_start(void*ctx){
  (void)ctx;struct mhc_saved saved=fmg_enter();int result=1;
  if(!fmg.prepared||fmg.failed||!safe())goto done;
@@ -444,7 +536,91 @@ static int fmg_start(void*ctx){
   uint64_t hash;if(fmg_observed!=fmg.entries_at_stop||!fmg_snapshot(&hash)||hash!=fmg.stop_hash){fmg_failed_step(__LINE__);goto done;}
   log_text("FMG.RESUME same_guest=1 generation=");log_hex(fmg.generation);log_text(" entries_unchanged=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(hash);log_text("\n");fmg.paused=false;
  }
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ /* Only an explicit START can enter here again after S5. */
+#ifdef SYLE_BOOT_PERF
+ static bool closing_s5,logging_poweroff;
+ bool power_on=pci.pm.poweroff&&!closing_s5;
+#else
+ bool power_on=pci.pm.poweroff;
+#endif
+ result=pci.pm.poweroff?0:fmg_run_entries();
+ if(!result&&!power_on&&pci.pm.poweroff){
+#ifdef SYLE_BOOT_PERF
+  if(persistent_uses_xhci){
+   if(!closing_s5){
+    log_text("FMG.S5_RECEIVED generation=");log_hex(fmg.generation);
+    closing_s5=true;
+    usb_checkpoint_pending=true;
+    usb_shutdown_barrier=true;
+   }
+   if(!persistent_service()){result=fmg_failed_step(__LINE__);goto done;}
+   if(persistent_busy())goto done;
+  }else
+#endif
+  {
+   log_text("FMG.S5_RECEIVED generation=");log_hex(fmg.generation);
+   if(!persistent_store.flush(persistent_store.ctx)){result=fmg_failed_step(__LINE__);goto done;}
+   log_text("FMG.S5_DISK_FLUSHED\n");
+  }
+#ifdef SYLE_BOOT_PERF
+  if(!logging_poweroff)
+#endif
+  {
+   if(!pci_pt_quiesce_restart()){result=fmg_failed_step(__LINE__);goto done;}
+   firmware_display_revoke();
+   extern void log_output_mode(unsigned);
+   log_output_mode(0);
+#ifdef SYLE_BOOT_PERF
+   perf_usb_commands();
+#endif
+   log_text("FMG.POWER_OFF generation=");log_hex(fmg.generation);log_text("\n");
+#ifdef SYLE_BOOT_PERF
+   if(persistent_uses_xhci){
+    usb_checkpoint_pending=true;logging_poweroff=true;goto done;
+   }
+#endif
+  }
+#ifdef SYLE_BOOT_PERF
+  closing_s5=false;logging_poweroff=false;
+#endif
+  fmg.running=false;
+  menu_mouse_down=(win_ps2.buttons&1)!=0;
+  /* Enable the translated keyboard in polling mode, with IRQs masked. */
+  if(win_ps2_in(0x64)!=0xff){
+   win_ps2_out(0x64,0x60);win_ps2_out(0x60,0x64);
+   for(unsigned i=0;i<64&&(win_ps2_in(0x64)&1);i++)(void)win_ps2_in(0x60);
+   win_ps2_out(0x60,0xf4);
+  }
+  result=SYLE_GUEST_POWERED_OFF;goto done;
+ }
+#else
  result=fmg_run_entries();
+#endif
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!result && (persistent_reboot||power_on)){
+  if(!pci_pt_quiesce_restart()){result=fmg_failed_step(__LINE__);goto done;}
+#ifdef SYLE_BOOT_PERF
+  perf_usb_commands();
+#endif
+  log_text(power_on?"FMG.POWER_ON previous_generation=":"FMG.RESTART requested generation=");log_hex(fmg.generation);
+  if(!power_on&&win_restart_host){
+   log_text(" target=host\n");syle_xhci_dump_log();
+   __asm__ volatile("outb %0,%1"::"a"((uint8_t)6),"Nd"((uint16_t)0xcf9):"memory");
+   for(;;)__asm__ volatile("cli;hlt");
+  }
+  log_text(" target=guest\n");
+  uint64_t profile=SYLE_GUEST_BOOT_PROFILE;
+#ifdef SYLE_M2_NESTED
+  if(nested_enabled)profile=SYLE_GUEST_NESTED_BOOT_PROFILE;
+#endif
+  fmg_leave(&saved);
+  win_warm_restart=true;
+  result=fmg_release(ctx)||fmg_prepare(ctx,profile);
+  win_warm_restart=false;
+  return result;
+ }
+#endif
 #ifdef SYLE_M2_RUNTIME_SMP
  if(!result&&firmware_bsp_halted&&!firmware_reported_halt){
   unsigned halted=1;
@@ -461,6 +637,9 @@ static int fmg_start(void*ctx){
 #ifdef SYLE_FIRMWARE_GRAPHICS
  if(!result&&!firmware_display_present(&mem,&fwcfg.graphics,active_apic.reference,false))result=fmg_failed_step(__LINE__);
 #endif
+#ifdef SYLE_BOOT_PERF
+ if(!result)perf_poll();
+#endif
  fmg.running=result==0;
  done:if(state.host_dirty||(changed&&!safe()))fatal();fmg_leave(&saved);return result;
 }
@@ -468,6 +647,9 @@ static int fmg_stop(void*ctx){
  (void)ctx;struct mhc_saved saved=fmg_enter();int result=0;
  if(state.host_dirty||(changed&&!safe()))fatal();
  if(fmg.prepared&&!fmg.failed&&!fmg.paused){
+#ifdef SYLE_BOOT_PERF
+  if(!persistent_drain()){result=1;fmg.failed=true;goto done;}
+#endif
 #ifdef SYLE_M2_NESTED
   nested_drop_all(true);
 #endif
@@ -486,8 +668,18 @@ static int fmg_release(void*ctx){
  (void)ctx;struct mhc_saved saved=fmg_enter();int result=1;
  if(state.host_dirty||(changed&&!safe()))fatal();
  if(!fmg.owned){result=0;goto done;}
+#ifdef SYLE_BOOT_PERF
+ if(!persistent_drain())goto done;
+#endif
  /* All operations are synchronous; no vCPU or producer is in flight. Disk
   * close failures retain ownership before any backing RAM can be released. */
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!win_warm_restart && pci_pt_active()){
+  if(!pci_pt_quiesce_restart())goto done;
+  pci_pt_shutdown();
+ }
+ if(!win_warm_restart)
+#endif
  if(persistent_store.sectors&&!persistent_store_close())goto done;
 #ifdef SYLE_M2_RUNTIME_SMP
  log_text("FMG.SMP_CLOCK scaled_ap_slots=");log_hex(firmware_smp.scaled_ap_slots);
@@ -513,13 +705,10 @@ static int fmg_release(void*ctx){
  nested_drop_all(false);
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_M2_HOST_PARALLEL
  if(!fmp_release_vcpus())goto done;
  for(unsigned id=1;id<FMP_HOST_CPUS;id++)
-  if(!fmp_call(id,FMP_CLOSE,0,0))goto done;
-#elif defined(SYLE_M2_HOST_PARALLEL)
- for(unsigned id=1;id<FW_CPU_COUNT;id++)
-  if(!fmp_call(id,FMP_CLOSE,0,0))goto done;
+  if(fmp_aps[id-1].backend.bound&&!fmp_call(id,FMP_CLOSE,0,0))goto done;
 
 #else
  for(unsigned id=1;id<FW_CPU_COUNT;id++){
@@ -561,6 +750,11 @@ static int fmg_release(void*ctx){
  log_text("GFX.RELEASE generation=");log_hex(fmg.generation);log_text(" configs=");log_hex(fwcfg.graphics.configurations);log_text(" dma=");log_hex(fwcfg.graphics.transfers);log_text(" frames=");log_hex(display.frames);log_text(" pixels=");log_hex(display.pixels);log_text(" last_hash=");log_hex(display.last_hash);log_text(" scanout_revoked=");log_hex(!firmware_display_stats().active);log_text("\n");
 #endif
  vfr_abort(&disk_ram);
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(win_warm_restart){
+  fmg.owned=fmg.prepared=fmg.running=fmg.paused=false;result=0;goto done;
+ }
+#endif
  if(!fwm_release(&mem))goto done;
  if(pmm_get_stats().allocated_pages!=fmg.baseline_pages){log_text("FMG.RELEASE page_balance_failed\n");goto done;}
 #ifdef SYLE_M2_HOST_PARALLEL

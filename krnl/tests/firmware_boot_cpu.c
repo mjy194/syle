@@ -14,6 +14,16 @@ int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));asse
  assert(fboot_query(&h,true,0x80000001,0,&r)&&(r.d&0x20000800)==0x20000800);
 #ifdef SYLE_M2_WINDOWS
  assert(!(r.d&(1u<<20))&&!r.c);
+ struct win_cpu_identity identity={.signature=0xa06a4,.brand={{1,2,3,4},{5,6,7,8},{9,10,11,12}}};
+ struct fcp_result reported={0x600,22u<<16,13,17};
+ win_report_cpu_identity(&identity,1,&reported);
+ assert(reported.a==identity.signature&&reported.b==(22u<<16)&&reported.c==13&&reported.d==17);
+ for(unsigned i=0;i<3;i++){
+  win_report_cpu_identity(&identity,0x80000002u+i,&reported);
+  assert(reported.a==4*i+1&&reported.b==4*i+2&&reported.c==4*i+3&&reported.d==4*i+4);
+ }
+ win_report_cpu_identity(&identity,0xb,&reported);
+ assert(reported.a==9&&reported.d==12);
  assert(fboot_query(&h,true,7,0,&r)&&!r.a&&r.b==2&&!r.c&&!r.d);
  assert(fboot_query(&h,true,7,1,&r)&&!r.b);
  assert(fboot_query(&h,true,0x80000007,0,&r)&&r.d==(1u<<8));

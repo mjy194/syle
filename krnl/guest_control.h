@@ -8,7 +8,8 @@
  * Every callback must restore a safe host context before returning, including
  * error returns. Unsafe host restoration must fail-stop, never return to user.
  * Quarantine tracks resource ownership, not permission to run with dirty host.
- * The four lifecycle callbacks return zero for success, nonzero for failure.
+ * Lifecycle callbacks return zero on success. start can also report
+ * SYLE_GUEST_POWERED_OFF once the guest and its device DMA are quiescent.
  * prepare owns ALL partial allocations until release succeeds, even on error.
  * start must return boundedly to management. Success means runnable, not Linux
  * boot success. stop must quiesce execution and restore host before returning.

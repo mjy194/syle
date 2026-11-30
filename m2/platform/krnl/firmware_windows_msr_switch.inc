@@ -6,10 +6,10 @@ struct win_msr_lists {
  struct win_msr_slot guest[LVS_MSR_COUNT],host[LVS_MSR_COUNT];
 };
 static uint64_t win_slice;
-static struct {uint64_t page,slice;struct win_msr_lists *active;} win_lists[SYLE_M2_VCPU_COUNT];
+static struct {uint64_t page,slice;struct win_msr_lists *active;} win_lists[FW_CPU_CAPACITY];
 #ifdef SYLE_M2_NESTED
 static bool win_msr_list_info(unsigned id,uint64_t *guest_pa,uint64_t *host_pa){
- if(id>=SYLE_M2_VCPU_COUNT||!win_lists[id].active)return false;
+ if(id>=FW_CPU_COUNT||!win_lists[id].active)return false;
  *guest_pa=win_lists[id].page;
  *host_pa=win_lists[id].page+sizeof win_lists[id].active->guest;
  return true;

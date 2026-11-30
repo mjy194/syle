@@ -28,11 +28,20 @@ static bool vmxe(void){uint64_t x;__asm__ volatile("mov %%cr4,%0":"=r"(x));retur
 static void cpuid(uint32_t n,uint32_t*a,uint32_t*b,uint32_t*c,uint32_t*d){
  __asm__ volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(n),"c"(0));
 }
+static uint32_t owner_apic_id(void){
+ uint32_t a,b,c,d;
+ cpuid(0,&a,&b,&c,&d);
+ if(a>=0xb){
+  cpuid(0xb,&a,&b,&c,&d);
+  if(b&0xffffu)return d;
+ }
+ cpuid(1,&a,&b,&c,&d);
+ return b>>24;
+}
 bool lvb_is_owner(const struct lvb_context*c){
  if(!c||!c->bound||!execution())return false;
  if(!c->owned)return !paging_ap_start_attempted();
- uint32_t a,b,x,d;cpuid(1,&a,&b,&x,&d);
- return (b>>24)==c->apic_id;
+ return owner_apic_id()==c->apic_id;
 }
 static bool read_msr(void*v,uint32_t n,uint64_t*out){
  struct lvb_context*c=v;
@@ -128,7 +137,7 @@ static bool bind(struct lvb_context*c,const struct sg_memory_ops*m,struct lvh_op
  uint32_t a,b,x,d;cpuid(0,&a,&b,&x,&d);
  if(a<1||b!=0x756e6547||d!=0x49656e69||x!=0x6c65746e)return false;
  cpuid(1,&a,&b,&x,&d);if(!(x&(1u<<5))||!(d&(1u<<5)))return false;
- c->apic_id=b>>24;
+ c->apic_id=owner_apic_id();
  cpuid(0x80000000,&a,&b,&x,&d);if(a<0x80000008)return false;
  cpuid(0x80000008,&a,&b,&x,&d);unsigned bits=a&255;if(bits<32||bits>52)return false;
  c->physical_bits=bits;c->owned=owned;c->ap=ap;c->bound=true;

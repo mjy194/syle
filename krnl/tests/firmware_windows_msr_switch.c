@@ -3,7 +3,8 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
-#define SYLE_M2_VCPU_COUNT 4
+#define FW_CPU_COUNT 4
+#define FW_CPU_CAPACITY 4
 static _Alignas(4096) unsigned char pages[4][4096];
 static unsigned pages_used,reads,enters;
 static bool entry_ok=true;

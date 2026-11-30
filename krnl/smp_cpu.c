@@ -36,7 +36,7 @@ bool smp_bootstrap_prepare_many(void *page,uint64_t physical,uint64_t cr3,
     if(!cpus||!count||count>SMP_AP_LIMIT)return false;
     for(unsigned i=0;i<count;i++){
         uint64_t stack=cpus[i].stack_top;
-        if(cpus[i].apic_id>255||stack<32||!canonical(stack)||!canonical(stack-32)||
+        if(cpus[i].apic_id==UINT32_MAX||stack<32||!canonical(stack)||!canonical(stack-32)||
            !canonical((uintptr_t)cpus[i].context))return false;
         for(unsigned j=0;j<i;j++)
             if(cpus[i].apic_id==cpus[j].apic_id||stack==cpus[j].stack_top)return false;

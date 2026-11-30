@@ -1,5 +1,12 @@
 #include "rw_transport.h"
-#define FEATURES (1u<<9)
+#define BLK_F_FLUSH (1u<<9)
+#ifdef SYLE_M2_WINDOWS
+static uint64_t request_tsc(void){
+ uint32_t lo,hi;
+ __asm__ volatile("lfence;rdtsc;lfence":"=a"(lo),"=d"(hi)::"memory");
+ return ((uint64_t)hi<<32)|lo;
+}
+#endif
 static bool bad(struct vrwt *s){s->failed=true;return false;}
 static uint8_t cfg(struct vrwt *s,unsigned o){
  uint32_t v=0;unsigned start=o&~3u;
@@ -43,8 +50,26 @@ bool vrwt_config(struct vrwt *s,unsigned off,unsigned n,bool write,uint32_t *v){
  return true;
 }
 static void reset(struct vrwt *s){
- s->features=0;s->pfn=0;s->select=0;s->status=0;s->started=false;
+ s->features=0;s->pfn=0;s->select=0;s->status=0;s->started=false;s->pending=false;
  s->backend=(struct vrw){0};
+}
+int vrwt_service_one(struct vrwt *s){
+   uint64_t r0=s->backend.reads,w0=s->backend.writes,f0=s->backend.flushes,c0=s->backend.completions;
+#ifdef SYLE_M2_WINDOWS
+   uint64_t start=request_tsc();
+#endif
+   int r=vrw_poll(&s->backend);
+#ifdef SYLE_M2_WINDOWS
+   uint64_t elapsed=request_tsc()-start;
+   /* OUT includes its durability barrier when the driver uses writethrough. */
+   if(s->backend.writes!=w0)s->write_ticks+=elapsed;
+   else if(s->backend.reads!=r0)s->read_ticks+=elapsed;
+   else if(s->backend.flushes!=f0)s->flush_ticks+=elapsed;
+#endif
+   s->reads+=s->backend.reads-r0;s->writes+=s->backend.writes-w0;s->flushes+=s->backend.flushes-f0;s->completions+=s->backend.completions-c0;
+   if(r<0)bad(s);
+   if(!r)s->pending=false;
+   return r;
 }
 bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
  if(!s||s->failed)return false;
@@ -53,7 +78,7 @@ bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
  if((o==0||o==4||o==8)?n!=4:(o==12||o==14||o==16)?n!=2:(o==18||o==19)?n!=1:!(o>=20&&o<28&&(n==1||n==2||n==4)&&n<=28-o))return bad(s);
  if(write&&n<4)*v&=(1u<<(8*n))-1;
  if(!write){switch(o){
-  case 0:*v=FEATURES;break;
+  case 0:*v=BLK_F_FLUSH;break;
   case 4:*v=s->features;break;
   case 8:*v=s->select?0:s->pfn;break;
   case 12:*v=s->select?0:128;break;
@@ -76,7 +101,7 @@ bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
  if(s->status&0x80)return bad(s);
  switch(o){
  case 4:
-  if(!(s->status&2)||(s->status&4)||s->started||(*v&~FEATURES))return bad(s);
+  if(!(s->status&2)||(s->status&4)||s->started||(*v&~BLK_F_FLUSH))return bad(s);
   s->features=*v;return true;
  case 8:
   if(s->select||!(s->status&2)||(s->status&4)||s->started||s->pfn)return bad(s);
@@ -85,11 +110,12 @@ bool vrwt_io(struct vrwt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
  case 14:s->select=(uint16_t)*v;return true;
  case 16:
   if(*v||!(s->status&2)||!(s->command&4)||!s->pfn)return bad(s);
+  s->backend.writeback=(s->features&BLK_F_FLUSH)!=0;
   s->started=true; /* Legacy first use finalizes features, even without a write. */
+  s->pending=true;
+  if(s->deferred)return true;
   for(unsigned i=0;i<128;i++){
-   uint64_t r0=s->backend.reads,w0=s->backend.writes,f0=s->backend.flushes,c0=s->backend.completions;
-   int r=vrw_poll(&s->backend);
-   s->reads+=s->backend.reads-r0;s->writes+=s->backend.writes-w0;s->flushes+=s->backend.flushes-f0;s->completions+=s->backend.completions-c0;
+   int r=vrwt_service_one(s);
    if(r<0)return bad(s);
    if(!r)break;
   }

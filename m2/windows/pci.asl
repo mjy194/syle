@@ -1,4 +1,5 @@
 DefinitionBlock ("", "DSDT", 2, "SYLE", "WINGUEST", 1) {
+    Name (_S5, Package (4) { Zero, Zero, Zero, Zero })
     Scope (\_SB) {
         Device (COM1) {
             Name (_HID, EisaId ("PNP0501"))

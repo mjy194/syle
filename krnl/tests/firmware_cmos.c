@@ -62,6 +62,8 @@ int main(void){
  g[0]=9;assert(io(&date,g,0x70,false,10000500));assert(io(&date,g,0x71,true,10000500)&&(g[0]&255)==0);
  /* A guest calendar write must survive later oscillator ticks and roll over. */
  struct fcr_state guest={0};assert(fcr_init(&guest,&layout,1,0));guest.rtc.calendar_writable=true;
+ g[0]=11;assert(io(&guest,g,0x70,false,0));
+ g[0]=0xffffff02;assert(io(&guest,g,0x71,false,0)&&g[0]==0xffffff02);
  unsigned fields[]={9,8,7,4,2,0}, values[]={0x24,2,0x28,0x23,0x59,0x59};
  for(unsigned i=0;i<6;i++){
   g[0]=fields[i];assert(io(&guest,g,0x70,false,0));

@@ -123,5 +123,12 @@ int main(void)
     w32(M+64,9);fix(M,84,9);
     assert(!smp_acpi_discover_count(R,2,4,readmem,0,&t));
     assert(!memcmp(&t,&saved,sizeof t));
+    w32(M+64,0x109);fix(M,84,9);
+    assert(smp_acpi_available(R,0x109,true,readmem,0,&t));
+    assert(t.enabled_count==4 && t.ap_ids[0]==2 && t.ap_ids[2]==9);
+    assert(smp_acpi_available(R,2,false,readmem,0,&t));
+    assert(t.enabled_count==3 && t.ap_ids[1]==9);
+    base(true);table(M,"APIC",52);
+    assert(smp_acpi_available(R,2,false,readmem,0,&t) && t.enabled_count==1);
     puts("smp_acpi: PASS");
 }

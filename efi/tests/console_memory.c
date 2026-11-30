@@ -11,6 +11,7 @@ static void legacy_guard_test(void) {
     screen.pixels=storage+1;
     screen.width=36; screen.height=32; screen.stride=40;
     screen.columns=3; screen.rows=2; screen.bgr=1;
+    screen.scale=2; screen.cell_w=12; screen.cell_h=16;
     screen.foreground=color(255,255,255); screen.background=color(8,18,30);
     clear();
     for (unsigned i=0; i<200; ++i) console_putc((char)(32+i%96));
@@ -85,7 +86,7 @@ static void check_snapshot(const struct syle_framebuffer *fb) {
     assert(actual.base==fb->base && actual.size==fb->size);
     assert(actual.width==fb->width && actual.height==fb->height);
     assert(actual.stride==fb->stride && actual.format==fb->format);
-    assert(actual.valid==fb->valid && actual.reserved==fb->reserved);
+    assert(actual.valid==fb->valid && actual.pci_owner==fb->pci_owner);
 }
 static void pixels_and_controls(void) {
     for (unsigned format=0; format<2; ++format) {
@@ -140,18 +141,12 @@ static void pixels_and_controls(void) {
     for (unsigned i=0; i<4; ++i) console_putc(' ');
     assert(screen.x==tab_x && screen.y==tab_y);
     assert(memcmp(before,pixels,sizeof pixels)==0);
-    /* Distinct values make a wrong scroll source/extent observable. */
-    for (unsigned y=0; y<TEST_H; ++y)
-        for (unsigned x=0; x<TEST_W; ++x) pixels[1+y*TEST_STRIDE+x]=0x10000*y+x;
-    memcpy(before,pixels,sizeof pixels);
+    /* Wrapping below the last row clears the visible area without reading VRAM. */
     assert(screen.y==1); console_putc('\n');
-    assert(screen.x==0 && screen.y==1);
+    assert(screen.x==0 && screen.y==0);
     for (unsigned y=0; y<TEST_H; ++y)
-        for (unsigned x=0; x<TEST_W; ++x) {
-            UINT32 expected=y<16?before[1+(y+16)*TEST_STRIDE+x]:
-                y<32?screen.background:before[1+y*TEST_STRIDE+x];
-            assert(pixels[1+y*TEST_STRIDE+x]==expected);
-        }
+        for (unsigned x=0; x<TEST_W; ++x)
+            assert(pixels[1+y*TEST_STRIDE+x]==screen.background);
     check_guards();
 }
 static void validation_and_snapshot(void) {
@@ -206,6 +201,47 @@ static EFI_STATUS EFIAPI mock_locate(EFI_GUID *guid, void *registration, void **
     assert(memcmp(guid,&expected,sizeof expected)==0 && registration==NULL);
     ++locate_calls; *out=located_gop; return locate_status;
 }
+static EFI_GRAPHICS_OUTPUT_PROTOCOL adapter_gop;
+static EFI_PCI_IO_PROTOCOL adapter_pci;
+static EFI_DEVICE_PATH adapter_path;
+static EFI_HANDLE child_handles[] = {&adapter_gop};
+static unsigned freed_handles;
+static EFI_STATUS EFIAPI handles_by_gop(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, void *key,
+                                         UINTN *count, EFI_HANDLE **handles) {
+    EFI_GUID graphics=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    assert(type==ByProtocol && !memcmp(guid,&graphics,sizeof graphics) && !key);
+    *count=1; *handles=child_handles; return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI child_protocol(EFI_HANDLE handle, EFI_GUID *guid, void **out) {
+    EFI_GUID graphics=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, pci=EFI_PCI_IO_PROTOCOL_GUID;
+    EFI_GUID path=EFI_DEVICE_PATH_PROTOCOL_GUID;
+    if (handle==&adapter_gop && !memcmp(guid,&graphics,sizeof graphics)) *out=&adapter_gop;
+    else if (handle==&adapter_gop && !memcmp(guid,&path,sizeof path)) *out=&adapter_path;
+    else if (handle==&adapter_pci && !memcmp(guid,&pci,sizeof pci)) *out=&adapter_pci;
+    else return EFI_NOT_FOUND;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI pci_parent(EFI_GUID *guid, EFI_DEVICE_PATH **path, EFI_HANDLE *parent) {
+    EFI_GUID pci=EFI_PCI_IO_PROTOCOL_GUID;
+    assert(!memcmp(guid,&pci,sizeof pci) && *path==&adapter_path);
+    *parent=&adapter_pci; return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI pci_location(EFI_PCI_IO_PROTOCOL *pci, UINTN *seg, UINTN *bus,
+                                       UINTN *dev, UINTN *fn) {
+    assert(pci==&adapter_pci); *seg=0; *bus=0; *dev=2; *fn=0; return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI release_handles(void *p) {
+    assert(p==child_handles); ++freed_handles; return EFI_SUCCESS;
+}
+static void display_owner(void) {
+    EFI_BOOT_SERVICES bs={.LocateHandleBuffer=handles_by_gop,.HandleProtocol=child_protocol,
+                          .LocateDevicePath=pci_parent,.FreePool=release_handles};
+    EFI_GRAPHICS_OUTPUT_PROTOCOL other={0};
+    adapter_pci.GetLocation=pci_location;
+    assert(gop_pci_owner(&bs,&adapter_gop)==17);
+    assert(gop_pci_owner(&bs,&other)==0);
+    assert(freed_handles==2);
+}
 static void firmware_adapter(void) {
     EFI_BOOT_SERVICES bs={0}; bs.LocateProtocol=mock_locate;
     EFI_GRAPHICS_OUTPUT_PROTOCOL gop={0};
@@ -254,6 +290,6 @@ static void firmware_adapter(void) {
     }
 }
 int main(void) {
-    legacy_guard_test(); pixels_and_controls(); validation_and_snapshot(); firmware_adapter();
+    legacy_guard_test(); pixels_and_controls(); validation_and_snapshot(); firmware_adapter(); display_owner();
     puts("PASS CONSOLE exact pixels, RGB/BGR, all unsupported bytes, case folding, controls, scroll, snapshot, metadata bounds and mocked GOP adapter");
 }

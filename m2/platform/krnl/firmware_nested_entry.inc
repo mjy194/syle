@@ -603,7 +603,7 @@ static bool nested_run_entry(void){
     * parallel group is running, its preemption timers bound spin time. */
    bool yield_on_pause=true;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
-   yield_on_pause=SYLE_HOST_CPU_COUNT>4&&!nested_contexts[FW_CPU_COUNT-1].cpu.launched;
+   yield_on_pause=FMP_HOST_CPUS>4&&!nested_contexts[FW_CPU_COUNT-1].cpu.launched;
 #endif
    if(yield_on_pause&&FW_CPU_COUNT>2&&ctx!=nested_contexts&&long_mode&&
       (host.caps.primary&(UINT64_C(1)<<62)))v|=1u<<30;

@@ -24,6 +24,8 @@ p.add_argument('--socket',action='store_true',help='use serial.sock for an exter
 p.add_argument('--check',action='store_true',help='run the serial acceptance check and shut down QEMU')
 p.add_argument('--idle',type=int,default=130,help='seconds of guest idle in --check mode')
 p.add_argument('--display',choices=('none','gtk'),default='none')
+p.add_argument('--host-cpus',type=int,choices=range(1,129),metavar='1..128',
+               help='override the number of logical CPUs QEMU presents to Syle')
 p.add_argument('--host-parallel',action='store_true',help='pin the Syle host vCPUs to distinct physical cores')
 p.add_argument('--usb-disk',action='store_true',help='attach persistent guest disk via qemu-xhci + usb-storage instead of PIIX3 IDE')
 p.add_argument('--baremetal-clock',action='store_true',help='omit hv-time=on and use invtsc=on to test CPUID.15H bare-metal clock fallback')
@@ -50,6 +52,8 @@ if host_profile.is_file():
     a.host_parallel=True
 else:
     host_cpus=2 if a.host_parallel else 1
+if a.host_cpus is not None:
+    host_cpus=a.host_cpus
 cores={}
 if a.host_parallel:
     for cpu in sorted(os.sched_getaffinity(0)):

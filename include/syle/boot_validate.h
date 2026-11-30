@@ -18,7 +18,7 @@ static inline int syle_boot_range_contains(struct syle_range outer,
 }
 static inline int syle_boot_info_valid(const struct syle_boot_info *b) {
     if (!b || b->magic != SYLE_BOOT_MAGIC || b->version != SYLE_BOOT_VERSION ||
-        b->size != sizeof(*b) || b->boot_services_exited != 1 || b->mode > 1 ||
+        (b->size != sizeof(*b) && b->size != __builtin_offsetof(struct syle_boot_info, crash_set_variable)) || b->boot_services_exited != 1 || b->mode > 1 ||
         b->uart_present > 1 || !b->memory_map || !b->memory_map_bytes ||
         b->descriptor_size < 40 || b->descriptor_size % 8 ||
         b->descriptor_version != 1 ||

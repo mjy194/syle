@@ -6,7 +6,9 @@
 /* Reader must copy only accessible physical bytes, returning false otherwise.
  * Firmware must remain stable during discovery. No returned pointer is retained. */
 typedef bool (*smp_acpi_read_fn)(void *ctx, uint64_t pa, void *dst, size_t length);
-#ifdef SYLE_HOST_CPU_COUNT
+#ifdef SYLE_HOST_SMP
+#define SMP_AP_LIMIT 127u
+#elif defined(SYLE_HOST_CPU_COUNT)
 #define SMP_AP_LIMIT (SYLE_HOST_CPU_COUNT-1u)
 #else
 #define SMP_AP_LIMIT 3u
@@ -31,6 +33,9 @@ bool smp_acpi_discover_single(uint64_t rsdp_pa, uint32_t bsp_id,
 bool smp_acpi_discover_count(uint64_t rsdp_pa, uint32_t bsp_id, unsigned cpus,
                              smp_acpi_read_fn read, void *ctx,
                              struct smp_acpi_topology *out);
+/* Discover all addressable enabled CPUs, retaining up to SMP_AP_LIMIT AP IDs. */
+bool smp_acpi_available(uint64_t rsdp_pa, uint32_t bsp_id, bool x2apic,
+                        smp_acpi_read_fn read, void *ctx, struct smp_acpi_topology *out);
 bool smp_acpi_discover_at_least(uint64_t rsdp_pa, uint32_t bsp_id, unsigned min_cpus,
                                 smp_acpi_read_fn read, void *ctx,
                                 struct smp_acpi_topology *out);

@@ -1,11 +1,11 @@
 /* Join one VMCS02 per distinct physical owner. Restore each peer's
  * previous current VMCS before the L1 scheduler can rotate that owner. */
 static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair){
- struct nested_l1_context *group[FMP_HOST_CPUS]={0};
- uint64_t previous_page[FMP_HOST_CPUS]={0};
- unsigned previous_resume[FMP_HOST_CPUS];
- enum lvs_result result[FMP_HOST_CPUS];
- bool valid_exit[FMP_HOST_CPUS]={0};
+ struct nested_l1_context *group[1+SMP_AP_LIMIT]={0};
+ uint64_t previous_page[1+SMP_AP_LIMIT]={0};
+ unsigned previous_resume[1+SMP_AP_LIMIT];
+ enum lvs_result result[1+SMP_AP_LIMIT];
+ bool valid_exit[1+SMP_AP_LIMIT]={0};
  unsigned local_id=local-nested_contexts;
  unsigned local_owner=fmp_owner(local_id);
  group[local_owner]=local;

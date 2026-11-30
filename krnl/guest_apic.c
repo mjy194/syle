@@ -151,18 +151,15 @@ bool guest_apic_mmio(struct guest_apic *a,uint64_t offset,unsigned width,
             if(offset==0xd0) {
                 if(*value&0xffffff) return false;
                 n.ldr=*value;
-            } else {if(*value!=UINT32_MAX) return false;n.dfr=*value;}
+            } else {if(*value!=UINT32_MAX && *value!=0x0fffffffu) return false;n.dfr=*value;}
         } else out=offset==0xd0?n.ldr:n.dfr;
     } else if(offset==0x310) {
         if(write) n.icr=((uint64_t)(*value>>24)<<32)|(uint32_t)n.icr;
         else out=(n.icr>>32)<<24;
     } else if(offset==0x300 && write) {
         uint32_t command=*value;
-        unsigned shorthand=(command>>18)&3;
         unsigned dest=(unsigned)(n.icr>>32);
-        bool local=shorthand==1 || shorthand==2 ||
-            (!shorthand && (dest==255 || ((command&0x800)?
-                         (dest&(n.ldr>>24))!=0:dest==0)));
+        bool local=guest_apic_target(0,0,n.dfr,n.ldr,dest,command);
         /* Flat logical and physical fixed IPIs share the single receiver.
          * Writing ICR-high alone never sends an interrupt. */
         if((command&~0xc48ffu) || (command&255)<16) return false;

@@ -1,6 +1,7 @@
 #include "pci_passthrough.h"
 #include "vtd_iommu.h"
 #include "paging.h"
+#include "../efi/src/console.h"
 #include "virtio_blk/xhci_bot.h"
 #include "../efi/src/exceptions.h"
 #include <stddef.h>
@@ -331,6 +332,8 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev, uint8_t host_vec
 bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_bsp_apic_id) {
     if (fwb_kvm_environment() || !acpi_rsdp || !mem || !mem->prepared) return false;
 
+    /* Physical MSI currently uses the 8-bit destination format. */
+    if (host_bsp_apic_id >= 255u) return false;
     pt.host_bsp_apic_id = host_bsp_apic_id;
     pt.any_active = false;
     pt.igd_active = false;
@@ -359,7 +362,14 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
     }
 
     /* Slot 3 -> Guest 00:02.0: Host 00:02.0 (Intel Arc Graphics iGPU, class 0x0300xx) */
-    if (probe_one_device(3u, 2u, PCI_PT_HOST_VEC0 + 3u, 0u, 0x02u, 0u, 0xffff00u, 0x030000u, false, true, mem)) {
+    struct syle_framebuffer console;
+    console_snapshot(&console);
+    /* Syle continues to present guest RAMFB on its boot display, including
+     * the powered-off menu. Keep that controller and its DMA domain on host. */
+    if (console.valid && (!console.pci_owner || console.pci_owner == 1u + (2u << 3))) {
+        log_text("PCI_PT.IGD reserved for host console; GOP PCI owner=");
+        log_hex(console.pci_owner); log_text("\n");
+    } else if (probe_one_device(3u, 2u, PCI_PT_HOST_VEC0 + 3u, 0u, 0x02u, 0u, 0xffff00u, 0x030000u, false, true, mem)) {
         bdfs[count++] = (struct vtd_bdf){0u, 0x02u, 0u};
         pt.igd_active = true;
     }
@@ -655,6 +665,30 @@ void pci_pt_log_status(void) {
     vtd_log_status();
 }
 
+bool pci_pt_quiesce_restart(void) {
+    for (unsigned i=0;i<PCI_PT_MAX_DEVS;i++) {
+        struct pci_pt_dev *d=&pt.devs[i];
+        if (!d->active) continue;
+        program_phys_msi(d,false);
+        uint16_t cmd=pci_r16(d->bus,d->dev,d->fn,4);
+        pci_w16(d->bus,d->dev,d->fn,4,(cmd | 0x400u) & ~4u);
+        if (pci_r16(d->bus,d->dev,d->fn,4) & 4u) return false;
+        uint8_t cap=find_cap(d->bus,d->dev,d->fn,0x10);
+        if (cap) {
+            unsigned poll=0;
+            while (pci_r16(d->bus,d->dev,d->fn,cap+10u) & 0x20u) {
+                if (++poll==5000000u) return false;
+                __asm__ volatile("pause");
+            }
+        }
+        d->guest_cmd &= ~4u;
+        d->guest_msi_en=false;
+        d->guest_msi_addr_lo=d->guest_msi_addr_hi=d->guest_msi_data=0;
+        d->bar0_lo_probe=d->bar2_lo_probe=false;
+    }
+    pci_pt_irq_mask=0;
+    return true;
+}
 void pci_pt_shutdown(void) {
     if (!pt.any_active) return;
     for (unsigned i = 0; i < PCI_PT_MAX_DEVS; i++) {

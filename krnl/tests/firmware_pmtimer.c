@@ -17,6 +17,8 @@ int main(void){
  assert(fpm_io(&s,1,s.last,0xb003,1,true,&v)&&v==0);
  assert(fpm_io(&s,1,s.last,0xb002,2,true,&v)&&v==1);
  assert(!fpm_io(&s,1,s.last,0xb001,2,true,&v));
+ v=0x2401;assert(!fpm_io(&s,1,s.last,0xb004,2,false,&v)&&!s.poweroff);
+ v=0x2001;assert(fpm_io(&s,1,s.last,0xb004,2,false,&v)&&s.poweroff);
 #endif
  struct fpm_state old=s;v=0xabcdef;
  assert(!fpm_io(&s,1,100+wrap,6,4,true,&v)&&v==0xabcdef&&!memcmp(&s,&old,sizeof s));

@@ -92,7 +92,9 @@ copy_esp_files() {
     cp -f "$BUILT/krnl-firmware-disk.elf" "$mnt/syle/krnl.elf"
     cp -f "$BUILT/firmware-mgmt.elf" "$mnt/syle/mgmt.elf"
     cp -f "$SEED" "$mnt/syle/disk.img"
-    printf 'default=normal\ntimeout=0\ntitle=Syle\n' > "$mnt/syle/boot.cfg"
+    if [[ ! -f "$mnt/syle/boot.cfg" ]]; then
+        printf 'default=normal\ntimeout=3\ntitle=Syle\nhost_cpus=auto\nrestart=guest\n' > "$mnt/syle/boot.cfg"
+    fi
     # Preallocate contiguous 256 KiB syle/boot.log so bare-metal Syle can write
     # logs directly to its physical sectors and Linux can read it without sudo.
     rm -f "$mnt/syle/boot.log"

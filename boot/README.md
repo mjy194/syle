@@ -19,6 +19,8 @@ timeout=3
 title=Syle
 ```
 
+并行 Windows 镜像默认使用 `host_cpus=auto` 和 `restart=guest`。前者将本次启动可用的逻辑 CPU 提供给 Windows（最多 128 个），也可填 1–128 限制数量。后者让 Windows 的重启请求只重置来宾。需要整机重启时，在 ESP 的 `/syle/boot.cfg` 里设置 `restart=host`，下次启动生效。
+
 - 最多 4096 字节，ASCII 文本，允许 LF/CRLF、空行、行首 `#` 注释、键值两侧空白。
 - `default`：`normal`（管理程序）或 `diagnostic`（内核诊断后停机）。
 - `timeout`：0–30 秒；0 立即启动，不等待按键。

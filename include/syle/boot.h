@@ -6,12 +6,12 @@
 /* All addresses are physical/identity-mapped in this x86-64 prototype.
  * No memory reclamation is permitted: inherited firmware allocations stay reserved.
  * Kernel entry replaces its stack; early kernel initialization replaces CR3.
- * No EFI service pointers cross this boundary. */
+ * The optional crash recorder uses physical-mode EFI runtime services only. */
 struct syle_range { uint64_t base, size; };
 struct syle_framebuffer {
     uint64_t base, size;
     uint32_t width, height, stride, format; /* 0 RGBX, 1 BGRX */
-    uint32_t valid, reserved;
+    uint32_t valid, pci_owner; /* segment:BDF plus one, zero when firmware cannot identify it */
 };
 struct syle_boot_info {
     uint64_t magic;
@@ -23,7 +23,8 @@ struct syle_boot_info {
     uint64_t kernel_entry;
     struct syle_range user_image; /* ELF bytes loaded before EBS */
     struct syle_range user_image_buffer; /* full reserved allocation */
-    uint32_t mode, reserved; /* 0 management, 1 diagnostic */
+    uint32_t mode; /* 0 management, 1 diagnostic */
+    uint16_t host_cpus, restart_host;
     struct syle_range map_buffer; /* allocation capacity, not just used bytes */
     struct syle_framebuffer framebuffer;
     uint64_t acpi_rsdp; /* firmware configuration-table pointer; not validated */
@@ -31,6 +32,8 @@ struct syle_boot_info {
     uint64_t inherited_rsp, inherited_cr3;
     struct syle_range ap_trampoline; /* optional EFI-owned page below 1MiB; never reclaimed */
     uint32_t inherited_stack_and_tables, reclaim_allowed; /* 1, 0 */
+    uint64_t crash_set_variable; /* optional EFI runtime entry, physical mode */
+    uint8_t crash_esp_guid[16]; /* GPT partition UUID scopes the recovery record */
 };
 __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot);
 #endif

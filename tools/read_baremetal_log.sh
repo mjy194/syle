@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Read persistent bare-metal Syle boot log from SYLE-ESP/syle/boot.log (NO SUDO NEEDED).
-# Falls back to raw /dev/sdX2 tail if invoked with sudo and syle/boot.log is empty.
-# Usage: ./tools/read_baremetal_log.sh [/dev/sda] [output.log]
-
+# Usage: read_baremetal_log.sh [--failure] [/dev/sda] [output.log]
+# --failure reads the same machine's pending EFI record or the last file
+# recovered by the Syle loader on this disk.
+failure=false
+if [[ ${1:-} == --failure ]]; then failure=true; shift; fi
 DEV="${1:-/dev/sda}"
 OUT="${2:-}"
 ESP="${DEV}1"
@@ -29,13 +30,24 @@ cleanup() {
 trap cleanup EXIT
 
 LOGFILE="$mnt/syle/boot.log"
+skip=0
+if "$failure"; then
+    partuuid=$(lsblk -ndo PARTUUID "$ESP")
+    pending="/sys/firmware/efi/efivars/SyleLastFailure-${partuuid,,}"
+    if [[ -n "$partuuid" && -e "$pending" ]]; then
+        LOGFILE="$pending"
+        skip=4  # efivarfs attributes precede the variable payload
+    else
+        LOGFILE="$mnt/syle/boot-failed.log"
+    fi
+fi
 [[ -f "$LOGFILE" ]] || { echo "ERROR: 找不到 $LOGFILE" >&2; exit 1; }
 
-python3 - "$LOGFILE" "$OUT" <<'EOF'
+python3 - "$LOGFILE" "$OUT" "$skip" <<'EOF'
 import struct, sys
 
 path, out = sys.argv[1], sys.argv[2]
-data = open(path, "rb").read()
+data = open(path, "rb").read()[int(sys.argv[3]):]
 if data[:8] != b"SYLELOG1":
     sys.exit(f"No SYLELOG1 log written yet in {path} (magic={data[:8]!r})")
 length, seq = struct.unpack_from("<II", data, 8)

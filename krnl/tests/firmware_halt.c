@@ -170,6 +170,12 @@ int main(void){
  s=halted(m,&v);*value(&v,0x4824)=8;
  assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1);
 #endif
+ s=halted(m,&v);*value(&v,0x4402)=37;
+#ifdef SYLE_TRACE_E1_CR8
+ assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1);
+#else
+ assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
+#endif
  /* An injected handler may reach WBINVD as its first intercepted instruction. */
  s=halted(m,&v);*value(&v,0x4402)=54;
  assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1&&!s.halted);
