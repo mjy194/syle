@@ -28,7 +28,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_lea
 ASAN_OPTIONS=detect_leaks=0 build/cache-lease-refs-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_lease_contexts.c ../krnl/cache_lease_refs.c ../krnl/nested_ept_contexts.c ../krnl/nested_ept_sparse.c -o build/cache-lease-contexts-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-lease-contexts-test
-make vmx-nested-uc-context
+make -f ../experiments/efi-make/Makefile vmx-nested-uc-context
 set +e
 ESP_DIR=build/vmx-nested-uc-context-esp timeout 90 scripts/run.sh smoke >build/nested28-tcg.log 2>&1
 status=$?

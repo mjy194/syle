@@ -20,7 +20,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ep
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-ad0-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_memory_type.c ../krnl/nested_memory_type.c -o build/nested-memory-type-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-memory-type-test
-make vmx-nested-memory
+make -f ../experiments/efi-make/Makefile vmx-nested-memory
 set +e
 ESP_DIR=build/vmx-nested-memory-esp timeout 90 scripts/run.sh smoke >build/nested17-tcg.log 2>&1
 status=$?

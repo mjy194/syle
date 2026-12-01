@@ -27,7 +27,7 @@ Temporary test binaries are removed. Existing evidence is not deleted.
 
 ## Opt-in runtime build boundaries
 
-`efi/linux-first-exit-recovery.mk` holds explicit diagnostic targets only.
+`experiments/efi-make/linux-first-exit-recovery.mk` holds explicit diagnostic targets only.
 Normal `make all` is unaffected. Reproducing those targets additionally needs
 operator-provided fixed bzImage/initramfs and the matching historical EFI loader.
 `LR_INPUTS` and `LR_BOOT_EFI` select them; expected hashes are checked by make.

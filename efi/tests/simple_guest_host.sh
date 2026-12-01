@@ -2,7 +2,7 @@
 # Host/build verification only: never starts QEMU, KVM, firmware or a guest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-make all simple-guest
+make -f ../experiments/efi-make/Makefile all simple-guest
 ../krnl/tests/simple_guest_image.sh "$PWD/build/simple-guest.elf"
 ../krnl/tests/simple_guest_dispatch.sh
 ../boot/tests/policy.sh

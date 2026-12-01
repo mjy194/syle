@@ -1,4 +1,4 @@
-# Companion makefile: make -f Makefile -f tests/wx_alias.mk wx-alias
+# Companion makefile: make -f ../experiments/efi-make/Makefile -f tests/wx_alias.mk wx-alias
 .PHONY: wx-alias
 wx-alias: build/krnl-wx-1.elf build/krnl-wx-2.elf build/krnl-wx-3.elf
 build/k-ring3-wx-%.o: ../krnl/ring3.c | build

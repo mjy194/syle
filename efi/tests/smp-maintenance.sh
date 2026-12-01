@@ -10,7 +10,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/shootdown
 ASAN_OPTIONS=detect_leaks=0 build/shootdown-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_rendezvous.c ../krnl/cache_rendezvous.c -o build/cache-rendezvous-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-rendezvous-test
-make smp-maintenance
+make -f ../experiments/efi-make/Makefile smp-maintenance
 set +e
 QEMU_CPUS=2 ESP_DIR=build/smp-maintenance-esp timeout 90 scripts/run.sh smoke >build/smp-maintenance-tcg.log 2>&1
 status=$?

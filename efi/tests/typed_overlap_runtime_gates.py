@@ -33,7 +33,7 @@ serial = entry.replace(old, '''    uint64_t start=typed_clock();
 gate = '        if(phase==3&&!typed_overlap_wait(&typed_runtime.teardown_turn))goto fail;'
 assert checkpoint.count(gate) == 1
 recipe = '.PHONY: overlap-flags\noverlap-flags:\n\t@printf "%s\\n" "$(N39B2FLAGS)"\n'
-defines = subprocess.check_output(['make','--no-print-directory','-s','-f','Makefile','-f','-','overlap-flags'],input=recipe,text=True,cwd=ROOT/'efi')
+defines = subprocess.check_output(['make','--no-print-directory','-s','-f','../experiments/efi-make/Makefile','-f','-','overlap-flags'],input=recipe,text=True,cwd=ROOT/'efi')
 with tempfile.TemporaryDirectory(prefix='syle-overlap-gates-') as temp:
     out = Path(temp)
     for name, body in [('production', parts+entry+checkpoint), ('serial_turn', parts+serial+checkpoint), ('late_teardown', parts+entry+checkpoint.replace(gate,''))]:

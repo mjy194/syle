@@ -5,7 +5,7 @@
 #include "managed_host_context.h"
 #include "linux_pf_diagnostic.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 extern const unsigned char linux_kernel_start[],linux_kernel_end[],linux_initrd_start[],linux_initrd_end[];
 static struct lgs_session session;
 static struct lvb_context backend;

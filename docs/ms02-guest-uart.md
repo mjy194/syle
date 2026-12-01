@@ -49,7 +49,7 @@ The existing 256-entry/output limits and per-entry preemption budget remain.
 
 ```sh
 . efi/scripts/cloud-env.sh  # workspace-specific GNU-EFI location
-make -C efi simple-guest-uart
+make -C efi -f ../experiments/efi-make/Makefile simple-guest-uart
 bash efi/tests/simple_guest_uart_host.sh
 ```
 

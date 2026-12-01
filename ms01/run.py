@@ -7,7 +7,7 @@ import argparse, datetime, hashlib, json, os, pathlib, subprocess, sys, time, si
 from runtime_fingerprint import collect as collect_runtime_fingerprint
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 TESTS=[
- ('build','build',['make','-C','efi','-j4','all','smoke','faults','ring3']),
+ ('build','build',['make','-f', '../experiments/efi-make/Makefile', '-C','efi','-j4','all','smoke','faults','ring3']),
  ('provenance','host',['python3','ms01/tests/runtime_fingerprint.py']),
  ('suite-contract','host',['python3','ms01/tests/suite_contract.py']),
  ('boot-policy','host',['sh','boot/tests/policy.sh']),
@@ -42,10 +42,14 @@ TESTS=[
 ]
 def source_hashes():
     result={}
-    for top in ('boot','efi','include','krnl','user','ms01'):
-        for p in sorted((ROOT/top).rglob('*')):
-            if not p.is_file() or any(x in ('build','evidence','__pycache__') for x in p.parts):continue
-            result[str(p.relative_to(ROOT))]=hashlib.sha256(p.read_bytes()).hexdigest()
+    excluded = {'build', 'evidence', '__pycache__'}
+    for top in ('boot', 'efi', 'include', 'krnl', 'user', 'ms01', 'experiments/efi-make'):
+        for directory, dirs, files in os.walk(ROOT / top):
+            dirs[:] = sorted(d for d in dirs if d not in excluded)
+            for name in sorted(files):
+                path = pathlib.Path(directory) / name
+                if path.is_file():
+                    result[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     return result
 def write_json(path, value):
     """Readers see either the previous complete snapshot or the new one."""

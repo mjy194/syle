@@ -22,7 +22,7 @@ python3 efi/tests/nested42b_freestanding.py | tee "$out/freestanding.log"
 echo 'PASS N42B focused production host and freestanding wiring; physical primitives mocked, no VMX claim'
 fi
 if [[ $mode != host ]]; then
- make -C efi smp-nested-atomic-retrack
+ make -f ../experiments/efi-make/Makefile -C efi smp-nested-atomic-retrack
  nm -u efi/build/krnl-smp-nested-atomic-retrack.elf > "$out/undefined"
  [[ ! -s $out/undefined ]]
  nm efi/build/krnl-smp-nested-atomic-retrack.elf > "$out/symbols"

@@ -18,7 +18,7 @@ cc "${san[@]}" -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_AD_TEST ../krnl/tests
 ASAN_OPTIONS=detect_leaks=0 build/nested-owner-ad-test
 cc "${san[@]}" ../krnl/tests/nested_domain_maintenance.c ../krnl/nested_domain.c ../krnl/nested_domain_dispatch.c ../krnl/nested_vmx.c -o build/nested-domain-maintenance-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-domain-maintenance-test
-make smp-nested-ad-reset
+make -f ../experiments/efi-make/Makefile smp-nested-ad-reset
 for obj in build/k-nested35c-guest.o build/k-nested35c-adapter.o build/k-owner-ad-sparse.o build/k-owner-pool.o; do
  nm -u "$obj" >"$obj.undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$obj.undefined"

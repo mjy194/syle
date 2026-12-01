@@ -13,7 +13,7 @@ grep -Fq 'if(*(uint64_t *)ram(f,config_gpa+0x820)!=2)break;' ../krnl/nested_gues
 ! grep -Fq 'if(*(uint64_t *)ram(f,0xc820)!=2)break;' ../krnl/nested_guest.c
 cc "${san[@]}" ../krnl/tests/nested_owner_pool.c ../krnl/nested_owner_pool.c -o build/nested-owner-pool-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-owner-pool-test
-make smp-nested-sparse
+make -f ../experiments/efi-make/Makefile smp-nested-sparse
 for obj in build/k-nested34a-guest.o build/k-nested34a-adapter.o build/k-owner-sparse.o build/k-owner-pool.o; do
  nm -u "$obj" >"$obj.undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$obj.undefined"

@@ -15,7 +15,7 @@ cc "${san[@]}" ../krnl/tests/nested_owner_pool.c ../krnl/nested_owner_pool.c -o 
 ASAN_OPTIONS=detect_leaks=0 build/nested-owner-pool-test
 cc "${san[@]}" ../krnl/tests/nested_local_invept.c ../krnl/nested_local_invept.c -o build/nested-local-invept-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-local-invept-test
-make smp-nested-local-invept
+make -f ../experiments/efi-make/Makefile smp-nested-local-invept
 for obj in build/k-nested34b-guest.o build/k-nested34b-adapter.o build/k-owner-sparse.o build/k-owner-pool.o; do
  nm -u "$obj" >"$obj.undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$obj.undefined"

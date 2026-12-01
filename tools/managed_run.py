@@ -101,8 +101,8 @@ def main(argv=None):
         shutil.copy2(source, target)
         source_hashes[name] = sha(target)
     # Force a rebuild: prior opt-in flags must not leak through cached objects.
-    build = ["make", "-B", "-C", str(snapshot / "efi"), "-f", "Makefile", "-f",
-             "managed-terminal.mk", "all", "managed-terminal", f"MG_INPUTS={inputs}"]
+    build = ["make", "-B", "-C", str(snapshot / "efi"), "-f", "../experiments/efi-make/Makefile", "-f",
+             "../experiments/efi-make/managed-terminal.mk", "all", "managed-terminal", f"MG_INPUTS={inputs}"]
     with open(run / "build.log", "wb") as log:
         subprocess.run(build, stdout=log, stderr=subprocess.STDOUT, check=True)
     esp = run / "esp"

@@ -2,7 +2,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 _Static_assert(EPT_GUEST_PAGES==63,"shared domain backing shape");
 static uint64_t *ptr(uint64_t p){return paging_phys_to_virt(p);}
 static bool alloc(uint64_t *p){*p=pmm_alloc_page_below(UINT64_C(0x100000000));if(!*p||!vmx_memory_region_wb(*p)||!ptr(*p))return false;for(unsigned i=0;i<512;i++)ptr(*p)[i]=0;return true;}

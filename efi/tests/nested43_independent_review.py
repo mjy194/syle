@@ -14,7 +14,7 @@ root=pathlib.Path(tempfile.mkdtemp(prefix='syle-n43-independent-'))
 print('N43_INDEPENDENT_EVIDENCE',root,flush=True)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 for directory in ['krnl','include']:shutil.copytree(repo/directory,root/directory)
-for name in ['efi/tests/nested41c_memory.c','efi/src/exceptions.h']:
+for name in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  target=root/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/name,target)
 fixture=(root/'krnl/nested_owner_atomic_maintenance_test.c').read_text()
 assert fixture.count('int main(void)')==1

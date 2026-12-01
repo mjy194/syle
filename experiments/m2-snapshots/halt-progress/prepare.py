@@ -120,7 +120,10 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(base / 'source' / rel, target)
     for name in FILES:
-        shutil.copy2(repo / name, dest / name)
+        source = repo / name
+        if source.suffix == ".mk":
+            source = repo / "experiments/efi-make" / source.name
+        shutil.copy2(source, dest / name)
     (dest / 'krnl/firmware_ovmf_quiet_observe.c').write_text(patch_observer(observer.read_text()))
     (dest / 'efi/firmware-halt-runtime.mk').write_text('''# Native PM-countdown baseline; include after firmware-halt.mk.
 build/fhalt-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_HALT_PROBE

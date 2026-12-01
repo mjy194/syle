@@ -18,7 +18,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/efi/build"
 if test "${NMI_GUARD_LINK:-0}" = 1; then
  mkdir -p "$tmp/krnl"
- for f in "$repo"/krnl/*; do name=$(basename "$f");test "$name" = ring3.c && continue
+ for f in "$repo"/krnl/*; do name=$(basename "$f");case "$name" in ring3.c|arch) continue;; esac
   if test "${PREPARE_CONTEXT_LINK:-0}" = 1 && test "$name" = linux_guest_manager.c; then continue; fi
   ln -s "$f" "$tmp/krnl/$name"; done
 else
@@ -28,29 +28,29 @@ ln -s "$repo/include" "$tmp/include"
 ln -s "$repo/boot" "$tmp/boot"
 ln -s "$repo/guest" "$tmp/guest"
 ln -s "$repo/user" "$tmp/user"
-ln -s "$repo/efi/Makefile" "$tmp/efi/Makefile"
 if test "${NMI_GUARD_LINK:-0}" = 1; then
- mkdir -p "$tmp/efi/src"
- for f in "$repo"/efi/src/*; do
+ mkdir -p "$tmp/krnl/arch/x86_64"
+ for f in "$repo"/krnl/arch/x86_64/*; do
   name=$(basename "$f");test "$name" != exceptions.c || continue
   if test "${EXCEPTION_GATE_LINK:-0}" = 1; then
    case "$name" in exceptions.S|linux_exceptions.S) continue;; esac
   fi
-  ln -s "$f" "$tmp/efi/src/$name"
+  ln -s "$f" "$tmp/krnl/arch/x86_64/$name"
  done
  probe='';test "${NMI_PROBE_LINK:-0}" != 1 || probe='--probe'
  python3 "$here/nmi_guard_candidate.py" "$tmp" --patched $probe
  # Preserve exact candidate deltas alongside captured original sources.
  mkdir -p "$out/nmi-candidate"
- cp "$tmp/krnl/ring3.c" "$tmp/efi/src/exceptions.c" "$out/nmi-candidate/"
+ cp "$tmp/krnl/ring3.c" "$tmp/krnl/arch/x86_64/exceptions.c" "$out/nmi-candidate/"
 fi
-if test "${NMI_GUARD_LINK:-0}" != 1; then ln -s "$repo/efi/src" "$tmp/efi/src"; fi
-for f in "$repo"/efi/*.mk; do ln -s "$f" "$tmp/efi/$(basename "$f")"; done
+ln -s "$repo/efi/src" "$tmp/efi/src"
+mkdir -p "$tmp/experiments"
+ln -s "$repo/experiments/efi-make" "$tmp/experiments/efi-make"
 if test "${EXCEPTION_GATE_LINK:-0}" = 1; then
- python3 "$here/exception_context_gate_candidate.py" "$tmp/efi/src/exceptions.c"
- python3 "$here/exception_marker_candidate.py" "$tmp/efi/src"
+ python3 "$here/exception_context_gate_candidate.py" "$tmp/krnl/arch/x86_64/exceptions.c"
+ python3 "$here/exception_marker_candidate.py" "$tmp/krnl/arch/x86_64"
  mkdir -p "$out/context-candidate"
- cp "$tmp/efi/src/exceptions.c" "$tmp/efi/src/exceptions.S" "$tmp/efi/src/linux_exceptions.S" "$out/context-candidate/"
+ cp "$tmp/krnl/arch/x86_64/exceptions.c" "$tmp/krnl/arch/x86_64/exceptions.S" "$tmp/krnl/arch/x86_64/linux_exceptions.S" "$out/context-candidate/"
 fi
 if test "${PREPARE_CONTEXT_LINK:-0}" = 1; then
  test "${NMI_GUARD_LINK:-0}" = 1 || { echo 'PREPARE_CONTEXT_LINK requires private krnl tree';exit 1; }
@@ -98,11 +98,11 @@ if test "${NATIVE_MAP_LINK:-0}" = 1; then
   extra_binding="$extra_binding build/k-$unit.o"
  done
 fi
-common=$(sed -n 's/^KCOMMON = //p' "$repo/efi/Makefile" | sed 's@build/k-memory.o@build/k-authority.o@')
+common=$(sed -n 's/^KCOMMON = //p' "$repo/experiments/efi-make/Makefile" | sed 's@build/k-memory.o@build/k-authority.o@')
 test -n "$common"
 # Build real managed-host-clock-24 target from fresh sources, PMM replacement only.
 # No final install, ESP copy, boot, or default repository build occurs.
-make -C "$tmp/efi" -f Makefile -f managed-host-clock.mk MB_INPUTS="$MB_INPUTS" HC_BITS=24 EFI_INC="$EFI_INC" CC='gcc -fno-lto' \
+make -C "$tmp/efi" -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-host-clock.mk MB_INPUTS="$MB_INPUTS" HC_BITS=24 EFI_INC="$EFI_INC" CC='gcc -fno-lto' \
  LD="ld -Map=$out/kernel.map" KCOMMON="$common build/k-wb-publication.o $extra_binding" \
  build/krnl-managed-host-clock-24.elf > "$out/build.log" 2>&1
 cp "$tmp/efi/build/krnl-managed-host-clock-24.elf" "$out/authority-link-proof.elf"

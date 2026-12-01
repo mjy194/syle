@@ -56,7 +56,7 @@ archive/manifest explicit. Combine without modifying historical inputs:
 python3 guest/linux-rebuild/assemble-inputs.py --kernel-build /new/linux-build-1 \
  --archive /verified/initramfs.cpio --archive-manifest /verified/manifest.json \
  --output /new/rebuild-inputs
-make -C efi -f Makefile -f managed-rebuild.mk managed-rebuild \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-rebuild.mk managed-rebuild \
  MB_INPUTS=/new/rebuild-inputs MB_MANIFEST=/new/rebuild-inputs/manifest.json
 ```
 

@@ -26,7 +26,7 @@ python3 guest/linux-baseline/make-initramfs.py --busybox /verified/busybox \
  --probe /new/clockpause-probe --output /new/inputs/initramfs.cpio \
  > /new/inputs/manifest.json
 # Copy the fixed bzImage to /new/inputs/bzImage, retaining its hash.
-make -C efi -f Makefile -f managed-clock-pause.mk managed-clock-pause \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-clock-pause.mk managed-clock-pause \
  HC_BITS=20 HC_TSC_FREQ=1 MB_INPUTS=/new/inputs MB_MANIFEST=/new/inputs/manifest.json
 ```
 

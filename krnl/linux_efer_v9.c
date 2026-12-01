@@ -11,7 +11,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 extern const unsigned char linux_kernel_start[],linux_kernel_end[],linux_initrd_start[],linux_initrd_end[];
 static struct linux_guest_memory memory;
 static struct lvh_context host;

@@ -4,7 +4,7 @@ import os, subprocess, shutil, time, re
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make','-j8','all'],check=True)
+subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-j8','all'],check=True)
 for memory in ('256M','5G','8G'):
     esp=root/'build'/f'high-{memory}-esp'
     shutil.rmtree(esp,ignore_errors=True)
@@ -37,7 +37,7 @@ for memory in ('256M','5G','8G'):
 
 # Reuse the protected-kernel-address read test; with high RAM its target is a
 # proven-present high direct-map page, so #PF error 5 proves privilege denial.
-subprocess.run(['make','ring3'],check=True)
+subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'ring3'],check=True)
 path=root/'build/high-user-denial.log'
 with path.open('w') as log:
     result=subprocess.run(['scripts/run.sh','ring3-1'],env=dict(os.environ,QEMU_MEMORY='5G'),stdout=log,stderr=subprocess.STDOUT,timeout=120)

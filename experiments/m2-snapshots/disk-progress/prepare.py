@@ -76,9 +76,24 @@ if __name__=='__main__':
  a.output.mkdir(parents=True,exist_ok=False);dest=a.output/'source'
  for rel in paths:
   f=dest/rel;f.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(a.base/'source'/rel,f)
- files=['krnl/firmware_boot_debug.c','krnl/firmware_boot_debug.h','krnl/firmware_apic_guard.c','krnl/firmware_apic_guard.h','krnl/firmware_boot_gp.c','krnl/firmware_boot_gp.h','krnl/firmware_disk.h','krnl/firmware_disk_observe.inc','efi/firmware-disk.mk','efi/src/main.c','krnl/main.c','krnl/runtime.c','krnl/firmware_irq_lvt_mask.c','krnl/firmware_irq_lvt_mask.h','krnl/firmware_timer_irq_owner.c','krnl/firmware_timer_irq_owner.h','krnl/firmware_timer_irq_import.c','krnl/firmware_timer_irq_session_import.c','krnl/firmware_irq_apic.c','krnl/firmware_boot_cpu.c','krnl/firmware_boot_cpu.h','krnl/firmware_cpu_mode.c','krnl/firmware_boot_invlpg.c','krnl/firmware_boot_invlpg.h']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir()]
+ files=['krnl/arch/x86_64/exceptions.h','krnl/firmware_boot_debug.c','krnl/firmware_boot_debug.h','krnl/firmware_apic_guard.c','krnl/firmware_apic_guard.h','krnl/firmware_boot_gp.c','krnl/firmware_boot_gp.h','krnl/firmware_disk.h','krnl/firmware_disk_observe.inc','efi/firmware-disk.mk','efi/src/main.c','krnl/main.c','krnl/runtime.c','krnl/firmware_irq_lvt_mask.c','krnl/firmware_irq_lvt_mask.h','krnl/firmware_timer_irq_owner.c','krnl/firmware_timer_irq_owner.h','krnl/firmware_timer_irq_import.c','krnl/firmware_timer_irq_session_import.c','krnl/firmware_irq_apic.c','krnl/firmware_boot_cpu.c','krnl/firmware_boot_cpu.h','krnl/firmware_cpu_mode.c','krnl/firmware_boot_invlpg.c','krnl/firmware_boot_invlpg.h']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir()]
+ # The current EFI adapter uses the public boot loader API in the staged tree.
+ files += ['include/syle/boot_loader.h', 'include/syle/kernel_limits.h',
+           'boot/kernel_elf.c', 'boot/kernel_elf.h', 'boot/firmware_io.c', 'include/syle/boot_platform.h',
+           'boot/boot.c', 'boot/config.c', 'efi/src/menu.c', 'efi/src/menu.h']
  for rel in files:
-  f=dest/rel;f.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/rel,f)
+  f=dest/rel
+  f.parent.mkdir(parents=True,exist_ok=True)
+  source = repo / rel
+  if source.suffix == ".mk":
+      source = repo / "experiments/efi-make" / source.name
+  shutil.copy2(source, f)
+ with (dest/'efi/Makefile').open('a') as makefile:
+  makefile.write('\nbuild/fdisk-loader.so: build/boot-firmware-io.o build/boot-menu.o\n'
+                 'build/boot-menu.o: src/menu.c | build\n'
+                 '\t$(CC) $(CFLAGS) -c $< -o $@\n'
+                 'build/boot-firmware-io.o: ../boot/firmware_io.c | build\n'
+                 '\t$(CC) $(CFLAGS) -c $< -o $@\n')
  f=dest/'krnl/firmware_mmio_memory.c';memtext=f.read_text().replace('#ifdef SYLE_FMM_DE_CONFIG','#ifdef SYLE_FIRMWARE_BOOT_LINUX\n#define FMM_CR4_ALLOWED UINT64_C(0x26f8)\n#elif defined(SYLE_FMM_DE_CONFIG)').replace(' m->efer==0x500&&','\n#ifdef SYLE_FIRMWARE_BOOT_LINUX\n (m->efer&~UINT64_C(1))==0x500&&\n#else\n m->efer==0x500&&\n#endif');memtext=user_memory(memtext);f.write_text(memtext)
  q=dest/'efi/firmware-ovmf-quiet.mk' ;q.write_text(q.read_text().replace('$(filter %.o,$^)','$(filter-out $(FQ_LINK_EXCLUDE),$(filter %.o,$^))'))
  q.write_text(q.read_text().replace('$(filter-out $(FQ_LINK_EXCLUDE),$(filter %.o,$^)) -o $@','$(filter-out $(FQ_LINK_EXCLUDE),$(filter %.o,$^)) -o $@\n\t$(if $(FQ_POST_LINK),$(FQ_POST_LINK) $@)'))

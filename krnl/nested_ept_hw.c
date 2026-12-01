@@ -2,7 +2,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 static uint64_t *ptr(uint64_t p) {return paging_phys_to_virt(p);}
 static bool resolve(void *ctx,uint64_t gpa,uint8_t need,uint64_t *hpa,const uint64_t **view,uint8_t *perm) {
     (void)need;struct ept_fixture *f=ctx;

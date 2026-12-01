@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vcpu.c ../krnl/vcpu.c -o build/vcpu-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/vcpu-policy-test
-make vmx-wakeup
+make -f ../experiments/efi-make/Makefile vmx-wakeup
 set +e
 ESP_DIR=build/vmx-wakeup-esp timeout 90 scripts/run.sh smoke > build/wakeup-tcg.log 2>&1
 status=$?

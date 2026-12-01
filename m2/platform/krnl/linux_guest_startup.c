@@ -55,7 +55,7 @@ bool linux_guest_startup_install(void) {
 #error "Progress diagnostic is limited to opt-in legacy PIC target"
 #endif
 #include "linux_progress_diag.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 static struct lprog_gate progress_gate;
 static unsigned progress_pending;
 static bool progress_irq4_sent;

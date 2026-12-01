@@ -6,7 +6,7 @@ cc -g -Wall -Wextra -Werror -DVMX_NESTED_TEST -fsanitize=address,undefined ../kr
 ASAN_OPTIONS=detect_leaks=0 build/nested-parallel-test
 ./tests/nested32.sh
 ./tests/ept.sh
-make smp-nested
+make -f ../experiments/efi-make/Makefile smp-nested
 for obj in build/k-nested32b-guest.o build/k-nested32b-adapter.o; do
   nm -u "$obj" >"$obj.undefined"
   ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$obj.undefined"

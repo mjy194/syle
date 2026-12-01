@@ -137,7 +137,7 @@ extern const unsigned char nested_map_warm_call[],nested_map_write_fault[],neste
 #include "paging.h"
 #include "memory.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #ifndef VMX_NESTED_VCPU_TEST
 extern struct vmx_guest_registers vmx_guest_regs;
 #endif

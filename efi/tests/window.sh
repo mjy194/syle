@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic.c ../krnl/lapic.c -o build/lapic-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/lapic-policy-test
-make vmx-window
+make -f ../experiments/efi-make/Makefile vmx-window
 set +e
 ESP_DIR=build/vmx-window-esp timeout 90 scripts/run.sh smoke > build/window-tcg.log 2>&1
 status=$?

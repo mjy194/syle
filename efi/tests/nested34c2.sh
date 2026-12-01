@@ -17,7 +17,7 @@ cc "${san[@]}" ../krnl/tests/nested_local_invept.c ../krnl/nested_local_invept.c
 ASAN_OPTIONS=detect_leaks=0 build/nested-local-invept-test
 cc "${san[@]}" ../krnl/tests/nested_owner_contexts.c ../krnl/nested_owner_pool.c ../krnl/nested_ept_contexts.c ../krnl/nested_ept_sparse.c -o build/nested-owner-contexts-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-owner-contexts-test
-make smp-nested-owner-evict
+make -f ../experiments/efi-make/Makefile smp-nested-owner-evict
 for obj in build/k-nested34c2-guest.o build/k-nested34c2-adapter.o build/k-owner-context-sparse.o build/k-owner-pool.o; do
  nm -u "$obj" >"$obj.undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$obj.undefined"

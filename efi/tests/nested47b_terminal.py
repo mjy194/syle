@@ -8,7 +8,7 @@ p=argparse.ArgumentParser();p.add_argument('--sanitizer',choices=['none','addres
 root=(a.source_root or Path(__file__).resolve().parents[2]).resolve();out=Path(tempfile.mkdtemp(prefix='syle-n47b-terminal-'));source=out/'source'
 print('N47B_TERMINAL_EVIDENCE',out,flush=True)
 shutil.copytree(root,source,ignore=shutil.ignore_patterns('build','.git','__pycache__'))
-r=subprocess.run(['make','-s','--eval=print-n47b-flags:;@echo $(KFLAGS) $(N47BFLAGS)','print-n47b-flags'],cwd=source/'efi',capture_output=True,text=True);assert not r.returncode,r.stderr
+r=subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-s','--eval=print-n47b-flags:;@echo $(KFLAGS) $(N47BFLAGS)','print-n47b-flags'],cwd=source/'efi',capture_output=True,text=True);assert not r.returncode,r.stderr
 flags=[f for f in r.stdout.split() if f not in ('-MMD','-MP')];assert '-DVMX_NESTED_SOURCE_REPLACE_TEST' in flags and '-DVMX_NESTED_DOMAIN_TEST' in flags
 cmd=['cc','-E','-P',*flags,'-DSMP_NESTED_TEST','-DSMP_VMX_TEST',str(source/'krnl/smp.c')]
 r=subprocess.run(cmd,cwd=source/'efi',capture_output=True,text=True);(out/'preprocess.log').write_text(r.stderr);assert not r.returncode,r.stderr

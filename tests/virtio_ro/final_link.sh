@@ -15,9 +15,9 @@ mkdir -p "$tmp/efi/build"
 ln -s "$repo/krnl" "$tmp/krnl"
 ln -s "$repo/include" "$tmp/include"
 ln -s "$repo/boot" "$tmp/boot"
-ln -s "$repo/efi/Makefile" "$tmp/efi/Makefile"
 ln -s "$repo/efi/src" "$tmp/efi/src"
-for f in "$repo"/efi/*.mk; do ln -s "$f" "$tmp/efi/$(basename "$f")"; done
+mkdir -p "$tmp/experiments"
+ln -s "$repo/experiments/efi-make" "$tmp/experiments/efi-make"
 flags='-std=c11 -O1 -ffreestanding -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL -fno-lto -Wall -Wextra -Werror'
 # shellcheck disable=SC2086
 cc $flags -c "$here/native_candidate.c" -o "$tmp/authority.raw.o"
@@ -26,11 +26,11 @@ test -s "$tmp/private"
 objcopy --localize-symbols="$tmp/private" "$tmp/authority.raw.o" "$tmp/efi/build/k-authority.o"
 # shellcheck disable=SC2086
 cc $flags -c "$here/wb_publish.c" -o "$tmp/efi/build/k-wb-publication.o"
-common=$(sed -n 's/^KCOMMON = //p' "$repo/efi/Makefile" | sed 's@build/k-memory.o@build/k-authority.o@')
+common=$(sed -n 's/^KCOMMON = //p' "$repo/experiments/efi-make/Makefile" | sed 's@build/k-memory.o@build/k-authority.o@')
 test -n "$common"
 # Build the real standard kernel target from fresh sources, replacing PMM only.
 # No final install, ESP copy, boot, or default repository build occurs.
-make -C "$tmp/efi" EFI_INC="$EFI_INC" CC='gcc -fno-lto' \
+make -C "$tmp/efi" -f ../experiments/efi-make/Makefile EFI_INC="$EFI_INC" CC='gcc -fno-lto' \
  LD="ld -Map=$out/kernel.map" KCOMMON="$common build/k-wb-publication.o" \
  build/krnl.elf > "$out/build.log" 2>&1
 cp "$tmp/efi/build/krnl.elf" "$out/authority-link-proof.elf"

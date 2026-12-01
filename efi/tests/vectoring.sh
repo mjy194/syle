@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 cc -g -Wall -Wextra -Werror -DEPT_HOST_TEST -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}" -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}/x86_64" -fsanitize=address,undefined ../krnl/tests/ept.c ../krnl/ept.c ../krnl/ept_payload.S -o build/ept-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/ept-policy-test
-make vmx-vectoring
+make -f ../experiments/efi-make/Makefile vmx-vectoring
 set +e
 ESP_DIR=build/vmx-vectoring-esp timeout 90 scripts/run.sh smoke > build/vectoring-tcg.log 2>&1
 status=$?

@@ -63,13 +63,13 @@ for directory, names, files in os.walk(ROOT):
         shutil.copy2(source, target)
         manifest[str(relative)] = hashlib.sha256(target.read_bytes()).hexdigest()
 (work / 'source-sha256.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
-for name in ('efi/Makefile', 'krnl/nested_atomic_uc_runtime.inc',
+for name in ('experiments/efi-make/Makefile', 'krnl/nested_atomic_uc_runtime.inc',
              'krnl/nested_atomic_uc_bootstrap.inc', 'krnl/nested_atomic_uc_provision.c'):
     assert name in manifest, name
 assert not (work / 'efi/build').exists()
 
 result = subprocess.run(
-    ['make', '--no-print-directory', TARGET], cwd=work / 'efi', text=True,
+    ['make', '-f', '../experiments/efi-make/Makefile', '--no-print-directory', TARGET], cwd=work / 'efi', text=True,
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
 )
 (work / 'freestanding-build.log').write_text(result.stdout)
@@ -145,7 +145,7 @@ for dependency, object_name in (
     ('nested_atomic_multiround_l2.inc', 'k-nested46b-payload.o'),
 ):
     planned = subprocess.check_output(
-        ['make', '--no-print-directory', '-n', '-W', '../krnl/' + dependency,
+        ['make', '-f', '../experiments/efi-make/Makefile', '--no-print-directory', '-n', '-W', '../krnl/' + dependency,
          'build/' + object_name], cwd=work / 'efi', text=True,
     )
     assert ' -c ' in planned and ' -o build/' + object_name in planned, (dependency, planned)

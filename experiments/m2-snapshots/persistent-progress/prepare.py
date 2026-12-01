@@ -12,7 +12,12 @@ for line in (base/'source.sha256').read_text().splitlines():
  target=dest/name.strip();target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(f,target)
 files=['krnl/firmware_persistent_observe.inc','krnl/firmware_disk_observe.inc','krnl/pic_master_04.c','krnl/pic_master_04.h','efi/firmware-persistent.mk']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir() if f.is_file()]
 for name in files:
- target=dest/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/name,target)
+ target=dest/name
+ target.parent.mkdir(parents=True,exist_ok=True)
+ source = repo / name
+ if source.suffix == ".mk":
+     source = repo / "experiments/efi-make" / source.name
+ shutil.copy2(source, target)
 f=dest/'krnl/firmware_ovmf_quiet_observe.c';s=f.read_text().replace('#include "firmware_disk_observe.inc"','#include "firmware_persistent_observe.inc"')
 s=once(s,'if(console_matches("\\nSYLE_LINUX_DISK_COMMAND_OK_20261118\\r\\n") && console_matches("\\nLinux\\r\\n") && console_matches("\\n6.12.0-syle-efi1\\r\\n") && console_matches("\\n# ")>=4)', 'if(persistent_reboot)')
 s=once(s,'  if(port>=0x3f8', '  if(port==0x64||port==0xcf9)return persistent_reset(rip,q,(unsigned)len);\n  if(port>=0x3f8') if '  if(port>=0x3f8' in s else once(s,'  if(port==0x80||','  if(port==0x64||port==0xcf9)return persistent_reset(rip,q,(unsigned)len);\n  if(port==0x80||')

@@ -20,7 +20,7 @@ import signal
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-PRODUCTION = ["efi/src/console.c", "efi/src/console.h", "efi/src/exceptions.h",
+PRODUCTION = ["efi/src/console.c", "efi/src/console.h", "krnl/arch/x86_64/exceptions.h",
               "krnl/runtime.c", "include/syle/boot.h", "include/syle/boot_validate.h"]
 CASES = {
     "console": ("efi/tests/console_memory.c", ["-fshort-wchar"], "efi/src/console.c"),

@@ -86,8 +86,8 @@ def compile_frame(source, directory, stem):
 def main():
     if not __debug__:
         raise SystemExit('Assertions required: do not use python -O or PYTHONOPTIMIZE')
-    source = (ROOT / 'efi/src/exceptions.S').read_text()
-    hashes = {'efi/src/exceptions.S': hashlib.sha256(source.encode()).hexdigest()}
+    source = (ROOT / 'krnl/arch/x86_64/exceptions.S').read_text()
+    hashes = {'krnl/arch/x86_64/exceptions.S': hashlib.sha256(source.encode()).hexdigest()}
     with tempfile.TemporaryDirectory(prefix='syle-entry-contract-') as temp:
         directory = Path(temp)
         blocks, rel, object_hash = inspect(source, directory, 'production')
@@ -110,19 +110,19 @@ def main():
                 pass
             else:
                 raise AssertionError('mutation escaped: ' + name)
-        for i, name in enumerate(('efi/src/exceptions.c', 'krnl/ring3.c')):
-            frame = (ROOT / name).read_text()
-            hashes[name] = hashlib.sha256(frame.encode()).hexdigest()
-            result = compile_frame(frame, directory, f'frame-{i}')
-            if result.returncode:
-                raise AssertionError(name + ': ' + result.stderr)
-            mutant = frame.replace('vector,error,rip,cs', 'vector,rip,error,cs', 1)
-            if mutant == frame or compile_frame(mutant, directory, f'bad-frame-{i}').returncode == 0:
-                raise AssertionError('frame mutation escaped: ' + name)
+        name = 'krnl/arch/x86_64/exceptions.h'
+        frame = (ROOT / name).read_text()
+        hashes[name] = hashlib.sha256(frame.encode()).hexdigest()
+        result = compile_frame(frame, directory, 'frame')
+        if result.returncode:
+            raise AssertionError(name + ': ' + result.stderr)
+        mutant = frame.replace('vector,error,rip,cs', 'vector,rip,error,cs', 1)
+        if mutant == frame or compile_frame(mutant, directory, 'bad-frame').returncode == 0:
+            raise AssertionError('frame mutation escaped: ' + name)
     print(json.dumps({'status': 'PASS', 'layer': 'assembled object and compiled C layout only',
                       'vectorCount': 256, 'negativeObjectChecks': list(mutants),
-                      'frameOffsetAssertions': 44, 'frameSizeAssertions': 2,
-                      'negativeFrameChecks': 2, 'sourceSha256': hashes,
+                      'frameOffsetAssertions': 22, 'frameSizeAssertions': 1,
+                      'negativeFrameChecks': 1, 'sourceSha256': hashes,
                       'objectSha256': object_hash, 'noGuestExecution': True}))
 
 

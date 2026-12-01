@@ -18,7 +18,7 @@ extern const uint32_t smp_guest_payload_call_offset;
 #endif
 #endif
 #include "paging.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #include <stddef.h>
 #ifdef SMP_MP_TYPE_TEST
 #include "cache_mp_transition.h"

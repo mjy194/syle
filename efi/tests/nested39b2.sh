@@ -35,7 +35,7 @@ python3 efi/tests/typed_overlap_runtime_gates.py
 python3 efi/tests/nested_owner_completion.py
 [[ ${N39B2_PURE_ONLY:-0} != 1 ]] || exit 0
 cd efi
-make smp-nested-typed-overlap
+make -f ../experiments/efi-make/Makefile smp-nested-typed-overlap
 for obj in build/k-nested39b2-guest.o build/k-nested39b2-adapter.o build/k-owner-overlap-typed.o build/k-owner-overlap-sparse.o build/k-typed-root-local-provider.o build/k-typed-root-overlap.o; do
  nm -u "$obj" > "$out/undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

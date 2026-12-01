@@ -4,7 +4,7 @@ out=pathlib.Path(sys.argv[1]);here=pathlib.Path(__file__).resolve().parent;repo=
 m=json.loads((out/'manifest.json').read_text())
 files={pathlib.Path(p):h for p,h in m['sources'].items()}
 # Build control/assembly/input-checker sources aren't all emitted in C .d files.
-for root,pattern in [(repo/'efi','*.mk'),(repo/'krnl','*.S'),(repo/'efi/src','*.S'),(repo/'guest/linux-baseline','*.py'),(here,'*.sh'),(here,'*.py'),(here,'*.c'),(here,'*.h')]:
+for root,pattern in [(repo/'efi','*.mk'),(repo/'experiments/efi-make','*.mk'),(repo/'krnl','*.S'),(repo/'efi/src','*.S'),(repo/'guest/linux-baseline','*.py'),(here,'*.sh'),(here,'*.py'),(here,'*.c'),(here,'*.h')]:
     for p in root.rglob(pattern):
         if 'build' not in p.parts:files[p.resolve()]=hashlib.sha256(p.read_bytes()).hexdigest()
 for p,h in files.items():

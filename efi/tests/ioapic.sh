@@ -6,7 +6,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/ioapic.c 
 ASAN_OPTIONS=detect_leaks=0 build/ioapic-policy-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/mmio_decode.c ../krnl/mmio_decode.c -o build/mmio-decode-test
 ASAN_OPTIONS=detect_leaks=0 build/mmio-decode-test
-make vmx-ioapic
+make -f ../experiments/efi-make/Makefile vmx-ioapic
 set +e
 ESP_DIR=build/vmx-ioapic-esp timeout 90 scripts/run.sh smoke > build/ioapic-tcg.log 2>&1
 status=$?

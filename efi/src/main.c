@@ -1,16 +1,10 @@
 #include <efi.h>
 #include <efilib.h>
 #include "console.h"
-#include "exceptions.h"
+#include "menu.h"
 #include "../../include/syle/boot.h"
 #include "../../include/syle/boot_platform.h"
-#include "../../boot/kernel_elf.h"
-#include "../../boot/exit_services.h"
-#include "../../boot/kernel_prepare.h"
-#include "../../boot/read_bounded.h"
-#ifdef SIMPLE_GUEST_PROTOTYPE
-#include "../../krnl/simple_guest.h"
-#endif
+#include "../../include/syle/boot_loader.h"
 
 /* Stage 0 is a loader/debug harness, not yet a VMX hypervisor. */
 static inline void out8(UINT16 port, UINT8 value) {
@@ -284,6 +278,10 @@ static void kernel_release(void *context, uint64_t address, size_t size) {
 }
 /* Log once at the call site, never inside a map/EBS adapter. */
 static void kernel_failure(const struct efi_context *ctx, int prepared) {
+    if (prepared == -1) {
+        log_text("ERROR.KERNEL_ELF\n");
+        return;
+    }
     log_text(prepared == -2 ? "ERROR.KERNEL_ADDRESS_UNAVAILABLE\n" : "ERROR.KERNEL_LOAD\n");
     if (prepared == -2) {
         log_text("KERNEL.ALLOCATE_PAGES status="); log_hex(ctx->kernel_status);
@@ -306,10 +304,20 @@ static void final_failure(const struct efi_context *ctx, const struct syle_exit_
     log_text("FINAL.EFI_STATUS="); log_hex(ctx->final_status);
     log_text("FINAL.TRANSACTION_STATUS="); log_hex(r->status);
 }
+/* Config paths are validated printable ASCII, absolute on the boot volume. */
+static void efi_path(CHAR16 *out, const char *path) {
+    while (*path) {
+        *out++ = *path == '/' ? L'\\' : (CHAR16)*path;
+        ++path;
+    }
+    *out = 0;
+}
 static int platform_launch(void *context, const struct syle_boot_config *config) {
     struct efi_context *ctx = context;
     EFI_BOOT_SERVICES *bs = ctx->system->BootServices;
     EFI_STATUS status;
+    const struct syle_boot_entry *entry = &config->entries[config->selected];
+    CHAR16 path[SYLE_BOOT_PATH_LIMIT + 1];
     early_stage("EFI.LAUNCH_SELECTED");
     boot.mode = config->mode;
     boot.host_cpus = config->host_cpus;
@@ -323,7 +331,7 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
      * external guest ELF instead of the management ELF. Default ABI is unchanged. */
     boot.mode = SYLE_BOOT_DIAGNOSTIC;
     {
-        const UINTN maximum = SG_MAX_IMAGE;
+        const UINTN maximum = SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES;
 #else
     if (boot.mode == SYLE_BOOT_NORMAL) {
         #ifdef SYLE_FIRMWARE_DISK
@@ -336,15 +344,18 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
         status = uefi_call_wrapper(bs->AllocatePool, 3, EfiLoaderData, maximum, &program);
         if (EFI_ERROR(status)) { log_text("ERROR.USER_IMAGE_ALLOC\n"); return -1; }
         UINTN size = 0;
+        const char *payload = entry->payload;
+        if (!payload[0]) {
 #ifdef SIMPLE_GUEST_PROTOTYPE
-        status = read_file(ctx, L"\\syle\\guest.elf", program, maximum, &size);
+            payload = "/syle/guest.elf";
+#elif defined(SYLE_FIRMWARE_DISK)
+            payload = "/syle/disk.img";
 #else
-        #ifdef SYLE_FIRMWARE_DISK
-        status = read_file(ctx, L"\\syle\\disk.img", program, maximum, &size);
-#else
-        status = read_file(ctx, L"\\syle\\mgmt.elf", program, maximum, &size);
+            payload = "/syle/mgmt.elf";
 #endif
-#endif
+        }
+        efi_path(path, payload);
+        status = read_file(ctx, path, program, maximum, &size);
         if (EFI_ERROR(status) || !size) {
 #ifdef SIMPLE_GUEST_PROTOTYPE
             log_text("ERROR.SIMPLE_GUEST_IMAGE_READ\n");
@@ -372,10 +383,11 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     status = uefi_call_wrapper(bs->AllocatePool, 3, EfiLoaderData,
                               SYLE_KERNEL_MAX_FILE, &kernel_file);
     if (EFI_ERROR(status)) { log_text("ERROR.KERNEL_FILE_ALLOC\n"); return -1; }
-    status = read_file(ctx, L"\\syle\\krnl.elf", kernel_file,
+    efi_path(path, entry->kernel);
+    status = read_file(ctx, path, kernel_file,
                        SYLE_KERNEL_MAX_FILE, &kernel_bytes);
-    if (EFI_ERROR(status) || syle_kernel_elf_inspect(kernel_file, kernel_bytes, &plan)) {
-        log_text(EFI_ERROR(status) ? "ERROR.KERNEL_FILE_READ\n" : "ERROR.KERNEL_ELF\n");
+    if (EFI_ERROR(status)) {
+        log_text("ERROR.KERNEL_FILE_READ\n");
         uefi_call_wrapper(bs->FreePool, 1, kernel_file);
         return -1;
     }
@@ -433,6 +445,11 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     for (;;) __asm__ volatile ("hlt");
 }
 
+static unsigned platform_select_entry(void *context, const struct syle_boot_config *config) {
+    const struct efi_menu_io io = {context, platform_log, platform_key, platform_stall};
+    return efi_menu_select(&io, config);
+}
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
     EFI_BOOT_SERVICES *bs = system->BootServices;
     EFI_LOADED_IMAGE *loaded = NULL;
@@ -473,8 +490,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
     platform_context.system = system;
     const struct syle_boot_platform platform = {
         .context = &platform_context, .log = platform_log,
-        .read_config = platform_config, .poll_key = platform_key,
-        .stall_ms = platform_stall, .launch = platform_launch
+        .read_config = platform_config, .select_entry = platform_select_entry,
+        .launch = platform_launch
     };
     early_stage("EFI.BOOT_MENU");
     syle_boot_run(&platform);

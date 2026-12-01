@@ -50,7 +50,7 @@ Keep the original `bzImage` and new archive in a separate directory, named
 `bzImage` and `initramfs.cpio`. Pass the generated manifest explicitly:
 
 ```
-make -C efi -f Makefile -f managed-baseline.mk managed-baseline-probe \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-baseline.mk managed-baseline-probe \
  MB_INPUTS=/absolute/baseline-inputs MB_MANIFEST=/absolute/manifest.json
 ```
 

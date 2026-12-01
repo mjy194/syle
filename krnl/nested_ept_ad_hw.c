@@ -1,6 +1,6 @@
 #include "nested_ept_ad_hw.h"
 #include "paging.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 struct nested_ad_record {
     struct nested_sparse_page self;
     struct nested_ad_record *next;

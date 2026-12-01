@@ -3,7 +3,7 @@
 Opt-in only; normal management demo and lifecycle smoke are unchanged.
 
 ```
-make -C efi -f Makefile -f managed-continuous.mk \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-continuous.mk \
   managed-continuous MG_INPUTS=/path/to/fixed-linux-inputs
 ```
 
@@ -38,7 +38,7 @@ Host-only checks:
 
 ```
 sh user/mgmt/tests/guest_continuous.sh
-make -C efi -f Makefile -f managed-continuous.mk build/mgmt-guest-continuous.elf
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-continuous.mk build/mgmt-guest-continuous.elf
 ```
 
 The first checks slice counts, bounded output draining, empty queues, create /

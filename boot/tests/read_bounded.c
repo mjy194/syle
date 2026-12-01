@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../read_bounded.h"
+#include "../../include/syle/boot_loader.h"
 struct fake { size_t bytes, continuation; unsigned reads, fail_at, overreport; };
 static int read(void *ctx, void *buffer, size_t *bytes) {
     struct fake *f=ctx;

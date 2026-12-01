@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-make ring3
+make -f ../experiments/efi-make/Makefile ring3
 for n in 0 1 2 3 4; do
     set +e
     timeout 90 scripts/run.sh "ring3-$n" > "build/ring3-$n.log" 2>&1

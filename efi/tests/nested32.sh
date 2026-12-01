@@ -5,7 +5,7 @@ mkdir -p build
 ./tests/nested1-policy.sh
 cc -g -Wall -Wextra -Werror -DVMX_NESTED_TEST -fsanitize=address,undefined ../krnl/tests/nested_vcpu_policy.c ../krnl/nested_vcpu_policy.c -o build/nested-vcpu-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-vcpu-policy-test
-make vmx-nested-context vmx-nested-context-pf
+make -f ../experiments/efi-make/Makefile vmx-nested-context vmx-nested-context-pf
 for target in vmx-nested-context vmx-nested-context-pf; do
   ! nm "build/$target-esp/syle/krnl.elf" | grep -E ' (vmx_guest_regs|vmx_host_cr2|vmx_guest_cr2|guest_stack|vmx_guest_enter)$'
   strings "build/$target-esp/syle/krnl.elf" >"build/$target-strings.log"

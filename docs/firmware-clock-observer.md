@@ -9,7 +9,7 @@ A timer-MMIO transaction first persistently samples real state under exclusive o
 Build (supply local EFI and pinned firmware paths):
 
 ```
-make -C efi -f Makefile -f firmware-probe.mk -f firmware-ovmf-observe.mk -f firmware-ovmf-clock.mk firmware-ovmf-clock EFI_PREFIX=... OVMF_CODE=... OVMF_VARS=...
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/firmware-probe.mk -f ../experiments/efi-make/firmware-ovmf-observe.mk -f ../experiments/efi-make/firmware-ovmf-clock.mk firmware-ovmf-clock EFI_PREFIX=... OVMF_CODE=... OVMF_VARS=...
 ```
 
 Run host scripts `firmware_timer_100m.sh`, `firmware_timer_100m_mmio.sh`, `firmware_clock_apic_transaction.sh`. Check `nm -u` is empty and loader ELF bounds. Then serially run tiny regression, no-Hv negative control, and Hv-time observer in fresh isolated ESP/outer VARS, single-vCPU/no-network/bounded timeout. Preserve raw serial logs and confirm no residual VM. This is an observation run, always reports STOPPED rather than firmware boot success.

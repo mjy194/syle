@@ -3,7 +3,7 @@
 #include "paging.h"
 #include "../efi/src/console.h"
 #include "virtio_blk/xhci_bot.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #include <stddef.h>
 #include <stdint.h>
 

@@ -4,7 +4,7 @@ import os, subprocess, shutil, time
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make', '-j8', 'all', 'memory-checks', 'build/krnl-memory-4.elf', 'build/krnl-memory-5.elf'], check=True)
+subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', '-j8', 'all', 'memory-checks', 'build/krnl-memory-4.elf', 'build/krnl-memory-5.elf'], check=True)
 for case, error in ((1,3),(2,17),(3,0),(4,3),(5,17)):
     esp=root/'build'/f'memory-{case}-esp'
     shutil.rmtree(esp,ignore_errors=True)

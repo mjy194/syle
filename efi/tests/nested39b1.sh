@@ -13,7 +13,7 @@ cc "${flags[@]}" krnl/typed_root_local_provider_test.c krnl/typed_root_local_pro
 ASAN_OPTIONS=detect_leaks=0 "$out/provider"
 python3 efi/tests/nested_owner_completion.py
 cd efi
-make smp-nested-typed-root-scoped
+make -f ../experiments/efi-make/Makefile smp-nested-typed-root-scoped
 for obj in build/k-nested39b1-guest.o build/k-nested39b1-adapter.o build/k-owner-root-scoped-typed.o build/k-owner-root-scoped-sparse.o build/k-typed-root-local-provider.o; do
  nm -u "$obj" > "$out/undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

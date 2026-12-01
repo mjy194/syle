@@ -6,7 +6,7 @@ coverage is explicitly outside these emulator tests.
 import json, os, pathlib, subprocess, time, shutil
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make','all'],check=True,stdout=subprocess.DEVNULL)
+subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'all'],check=True,stdout=subprocess.DEVNULL)
 out=root/'build/ms01-diagnostics';out.mkdir(exist_ok=True)
 (out/'report.json').unlink(missing_ok=True)
 # Immutable test inputs prevent concurrent aggregate builds changing FAT content.

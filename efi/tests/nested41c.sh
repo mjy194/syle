@@ -20,7 +20,7 @@ if [[ $mode != runtime ]]; then
  echo 'PASS N41C host production memory/profile/entry/dispatch/adapter/integration and weakening checks; no VMX claim'
 fi
 if [[ $mode != host ]]; then
- make -C efi smp-nested-atomic-catalog
+ make -f ../experiments/efi-make/Makefile -C efi smp-nested-atomic-catalog
  for obj in k-nested41c-owner.o k-nested41c-sparse.o k-nested41c-vcpu.o k-nested41c-runtime.o k-typed-root-atomic.o; do
   nm -u "efi/build/$obj" > "$out/undefined"
   ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

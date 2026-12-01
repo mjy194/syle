@@ -9,7 +9,7 @@ python3 ms01/run.py --only object-contract,vector-layout,suite-contract
 `object-contract` needs Python 3, GNU-compatible `as` and `objdump`, and a C11
 compiler supporting `-m64`. `AS`, `OBJDUMP` and `CC` may select those tools.
 Do not use Python optimization: the script explicitly rejects disabled assertions.
-The test assembles production `efi/src/exceptions.S` in a temporary directory;
+The test assembles production `krnl/arch/x86_64/exceptions.S` in a temporary directory;
 it never links, loads or executes that exception code. All generated files are
 removed after the invocation. The aggregate captures its JSON stdout in the log.
 

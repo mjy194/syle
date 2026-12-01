@@ -17,15 +17,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = {
-    "policy": ["boot/boot.c", "boot/config.c", "boot/tests/policy.c"],
-    "exit_services": ["boot/tests/exit_services.c"],
-    "read_bounded": ["boot/tests/read_bounded.c"],
+    "policy": ["boot/boot.c", "efi/src/menu.c", "boot/config.c", "boot/tests/policy.c"],
+    "exit_services": ["boot/firmware_io.c", "boot/tests/exit_services.c"],
+    "read_bounded": ["boot/firmware_io.c", "boot/tests/read_bounded.c"],
     "kernel_elf": ["boot/kernel_elf.c", "boot/tests/kernel_elf.c"],
 }
 PRODUCTION = {
-    "boot/boot.c", "boot/config.c", "boot/exit_services.h",
-    "boot/read_bounded.h", "boot/kernel_elf.c", "boot/kernel_elf.h",
-    "boot/kernel_prepare.h", "include/syle/boot_platform.h",
+    "boot/boot.c", "efi/src/menu.c", "boot/config.c", "efi/src/menu.h", "boot/firmware_io.c",
+    "boot/kernel_elf.c", "boot/kernel_elf.h",
+    "include/syle/boot_loader.h", "include/syle/boot_platform.h",
 }
 
 

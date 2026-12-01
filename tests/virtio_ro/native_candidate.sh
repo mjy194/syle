@@ -13,7 +13,7 @@ localize() {
 }
 # Native artifact compiles real BSP/IF guard and full LGM capacity; no native run.
 # Explicit no-LTO: localization contract is defined only for ELF object symbols.
-# Material kernel ABI flags match efi/Makefile KFLAGS (no EFI headers needed).
+# Material kernel ABI flags match experiments/efi-make/Makefile KFLAGS (no EFI headers needed).
 cc -std=c11 -Wall -Wextra -Werror -pedantic -O1 -ffreestanding -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL -fno-lto -c native_candidate.c -o "$tmp/native.raw.o"
 localize "$tmp/native.raw.o" "$tmp/native.o"
 objdump -d "$tmp/native.o" | grep -q rdmsr

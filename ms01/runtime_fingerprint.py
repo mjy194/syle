@@ -32,7 +32,7 @@ def collect():
                                    ('make', None, 'make'),
                                    ('qemu', 'QEMU', 'qemu-system-x86_64'),
                                    ('gdb', 'GDB', 'gdb')]:
-        # The aggregate invokes literal make; efi/Makefile fixes CC=gcc/LD=ld.
+        # The aggregate invokes literal make; experiments/efi-make/Makefile fixes CC=gcc/LD=ld.
         # Do not mislabel an unused CC/LD/MAKE environment override as that tool.
         executable = os.environ.get(env_key, default) if env_key else default
         entry = {'command': [executable, '--version']}

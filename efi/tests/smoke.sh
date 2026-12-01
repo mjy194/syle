@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-make smoke
+make -f ../experiments/efi-make/Makefile smoke
 set +e
 timeout 90 scripts/run.sh smoke > build/smoke.log 2>&1
 status=$?

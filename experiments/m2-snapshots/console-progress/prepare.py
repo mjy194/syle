@@ -2,7 +2,7 @@
 """Create new console runtime; preserve the verified HLT source and evidence."""
 import argparse,hashlib,json,shutil
 from pathlib import Path
-FILES=['krnl/firmware_console.c','krnl/firmware_console.h','krnl/firmware_console_observe.inc','efi/firmware-console.mk','krnl/runtime.c']
+FILES=['krnl/arch/x86_64/exceptions.h','krnl/firmware_console.c','krnl/firmware_console.h','krnl/firmware_console_observe.inc','efi/firmware-console.mk','krnl/runtime.c']
 def once(s,a,b):
     assert s.count(a)==1,a
     return s.replace(a,b)
@@ -62,7 +62,12 @@ if __name__=='__main__':
     a.output.mkdir(exist_ok=False,parents=True);dest=a.output/'source'
     for rel in paths:
         target=dest/rel;target.parent.mkdir(exist_ok=True,parents=True);shutil.copy2(a.base/'source'/rel,target)
-    for rel in FILES:shutil.copy2(repo/rel,dest/rel)
+    for rel in FILES:
+        (dest/rel).parent.mkdir(parents=True,exist_ok=True)
+        source = repo / rel
+        if source.suffix == ".mk":
+            source = repo / "experiments/efi-make" / source.name
+        shutil.copy2(source, dest/rel)
     (dest/'krnl/firmware_ovmf_quiet_observe.c').write_text(patch(observer.read_text()))
     (dest/'efi/firmware-console-runtime.mk').write_text('build/fconsole-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_CONSOLE_PROBE\n')
     (a.output/'source.sha256').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(dest))+'\n' for f in sorted(dest.rglob('*')) if f.is_file()))

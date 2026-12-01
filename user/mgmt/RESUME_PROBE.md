@@ -4,7 +4,7 @@ Independent opt-in target; existing shell/terminal probes and kernel semantics
 are unchanged. Build with the frozen Linux inputs:
 
 ```
-make -C efi -f Makefile -f managed-resume-probe.mk managed-resume-probe MG_INPUTS=/absolute/inputs
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-resume-probe.mk managed-resume-probe MG_INPUTS=/absolute/inputs
 ```
 
 Pair `krnl-managed-pic04.elf` and `mgmt-guest-resume-probe.elf` in a new isolated

@@ -11,7 +11,7 @@ cc "${flags[@]}" ../krnl/tests/cache_page.c ../krnl/cache_page.c -o "$out/host"
 cc "${flags[@]}" ../krnl/tests/nested_domain_maintenance.c ../krnl/nested_domain.c ../krnl/nested_domain_dispatch.c ../krnl/nested_vmx.c -o "$out/gate"
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DVMX_NESTED_DOMAIN_TEST -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}" -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}/x86_64" ../krnl/tests/nested_domain_memory.c ../krnl/nested_domain_memory.c ../krnl/nested_ept.c -o "$out/setup"
 for t in aliases owner host gate setup; do ASAN_OPTIONS=detect_leaks=0 "$out/$t"; done
-make smp-nested-typed-uc
+make -f ../experiments/efi-make/Makefile smp-nested-typed-uc
 for obj in build/k-nested36b-guest.o build/k-nested36b-adapter.o build/k-owner-typed.o build/k-owner-typed-sparse.o; do
  nm -u "$obj" > "$out/undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

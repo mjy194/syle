@@ -5,7 +5,7 @@ p=argparse.ArgumentParser();p.add_argument('--sanitizer',choices=['none','addres
 repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n43-host-'));print('N43_HOST_EVIDENCE',out,flush=True)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 for d in ['krnl','include']:shutil.copytree(repo/d,out/d)
-for f in ['efi/tests/nested41c_memory.c','efi/src/exceptions.h']:
+for f in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  target=out/f;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/f,target)
 fixture=(out/'krnl/nested_owner_atomic_maintenance_test.c').read_text();assert fixture.count('int main(void)')==1
 (out/'krnl/n43_fixture_base.inc').write_text(fixture.replace('int main(void)','int n42b_fixture_main(void)'))

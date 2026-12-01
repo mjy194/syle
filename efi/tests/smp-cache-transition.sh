@@ -14,7 +14,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_mp_
 ASAN_OPTIONS=detect_leaks=0 build/cache-mp-transition-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_ept_alias.c ../krnl/cache_ept_alias.c -o build/cache-ept-alias-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-ept-alias-test
-make smp-cache-transition
+make -f ../experiments/efi-make/Makefile smp-cache-transition
 set +e
 QEMU_CPUS=2 ESP_DIR=build/smp-cache-transition-esp timeout 90 scripts/run.sh smoke >build/smp-cache-transition-tcg.log 2>&1
 status=$?

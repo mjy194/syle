@@ -22,7 +22,7 @@ root = (a.source_root or Path(__file__).resolve().parents[2]).resolve()
 out = Path(tempfile.mkdtemp(prefix='syle-n47b-checkpoint-'))
 print('N47B_CHECKPOINT_EVIDENCE', out, flush=True)
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-r = subprocess.run(['make', '-s', '--eval=print-n47b-flags:;@echo $(N47BFLAGS)',
+r = subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', '-s', '--eval=print-n47b-flags:;@echo $(N47BFLAGS)',
                     'print-n47b-flags'], cwd=root/'efi', capture_output=True, text=True)
 assert r.returncode == 0, r.stderr
 profile = r.stdout.split()

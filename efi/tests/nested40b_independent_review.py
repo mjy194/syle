@@ -5,7 +5,7 @@ import os, shlex, subprocess, tempfile
 ROOT=Path(__file__).resolve().parents[2]
 ENV=dict(os.environ,ASAN_OPTIONS='detect_leaks=0')
 recipe=".PHONY: review-flags\nreview-flags:\n\t@printf '%s\\n' '$(N40BFLAGS)'\n"
-DEFINES=shlex.split(subprocess.check_output(['make','--no-print-directory','-s','-f','Makefile','-f','-','review-flags'],input=recipe,text=True,cwd=ROOT/'efi'))
+DEFINES=shlex.split(subprocess.check_output(['make','--no-print-directory','-s','-f','../experiments/efi-make/Makefile','-f','-','review-flags'],input=recipe,text=True,cwd=ROOT/'efi'))
 FLAGS=['-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',*DEFINES,'-I'+str(ROOT/'krnl')]
 source=(ROOT/'krnl/nested_typed_dynamic_maintenance.inc').read_text()
 def function(name):

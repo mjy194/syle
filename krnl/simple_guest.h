@@ -4,13 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "vmx_guest.h"
+#include "../include/syle/boot.h"
 
 /* Opt-in technical prototype only. Not a selected OS or stable guest ABI. */
 #define SG_PAGE_SIZE 4096u
 #define SG_PAGE_COUNT 64u
 #define SG_RAM_SIZE (SG_PAGE_COUNT * SG_PAGE_SIZE)
 #define SG_IMAGE_MIN UINT64_C(0x10000)
-#define SG_MAX_IMAGE (256u * 1024u)
+#define SG_MAX_IMAGE SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES
 #define SG_MAX_SEGMENTS 8u
 #define SG_CR3 UINT64_C(0x1000)
 #define SG_GDT UINT64_C(0x5000)

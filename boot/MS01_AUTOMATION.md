@@ -5,7 +5,7 @@ implementation choices, not claims of user-confirmed product decisions.
 
 ## Production changes
 
-- `exit_services.h` is the actual transaction called by the EFI adapter. It
+- `syle_exit_services()` in `firmware_io.c` is the actual transaction called by the EFI adapter. It
   accepts only nonempty complete descriptors (minimum 40 bytes, version 1),
   permits at most three map-buffer allocations with 32-descriptor slack and a
   1 MiB capacity bound, and at most three ExitBootServices calls. It refreshes
@@ -14,10 +14,10 @@ implementation choices, not claims of user-confirmed product decisions.
   to firmware. Only map/exit calls are allowed; final failure uses the loader's
   hardware-only serial/framebuffer output and halt. Growth after a failed EBS is
   deliberately fatal rather than using potentially unavailable services.
-- `kernel_prepare.h` is the production allocation/load transaction. Invalid
+- `syle_kernel_prepare()` in `kernel_elf.c` is the production allocation/load transaction. Invalid
   later segments cause no allocation; address conflicts cause no writes;
   successful allocation at an unexpected address is released and rejected.
-- `read_bounded.h` is the production read core. A second read establishes EOF;
+- `syle_read_bounded()` in `firmware_io.c` is the production read core. A second read establishes EOF;
   errors, over-capacity input, and short reads with continuation fail without
   publishing a byte count. Missing-file open failures remain EFI-adapter logic.
 - Existing menu policy retained: missing config uses normal/3 seconds; unreadable

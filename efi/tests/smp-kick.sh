@@ -8,7 +8,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_guest
 ASAN_OPTIONS=detect_leaks=0 build/smp-guest-policy-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/shootdown.c ../krnl/shootdown.c -o build/shootdown-test
 ASAN_OPTIONS=detect_leaks=0 build/shootdown-test
-make smp-kick
+make -f ../experiments/efi-make/Makefile smp-kick
 set +e
 QEMU_CPUS=2 ESP_DIR=build/smp-kick-esp timeout 90 scripts/run.sh smoke >build/smp-kick-tcg.log 2>&1
 status=$?

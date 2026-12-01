@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../kernel_elf.h"
-#include "../kernel_prepare.h"
 struct eh {
     unsigned char ident[16]; uint16_t type,machine; uint32_t version;
     uint64_t entry,phoff,shoff; uint32_t flags;

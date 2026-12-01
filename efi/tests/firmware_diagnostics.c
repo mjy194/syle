@@ -9,6 +9,7 @@
 #undef uefi_call_wrapper
 #define uefi_call_wrapper(function, count, ...) function(__VA_ARGS__)
 #include "../src/main.c"
+#include "../../boot/kernel_elf.h"
 
 static char output[8192], events[128];
 static size_t output_used, event_count;

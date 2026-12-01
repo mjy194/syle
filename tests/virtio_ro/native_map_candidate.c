@@ -1,7 +1,7 @@
 #include "native_map_candidate.h"
 #include "../../krnl/paging.h"
 #include "../../krnl/vmx_memory.h"
-#include "../../efi/src/exceptions.h"
+#include "../../krnl/arch/x86_64/exceptions.h"
 static bool gate(void){
 #ifdef VNMAP_HOST_TEST
  extern bool vnm_test_context(void);

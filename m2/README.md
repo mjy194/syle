@@ -1,6 +1,6 @@
 # Single-vCPU UEFI disk guest
 
-Run from the checkout root on the Intel nested-KVM host used for the graphics checkpoint. The profile uses the accepted 64 MiB GPT disk with an EFI system partition, an EFI Linux kernel and an ext2 root. Paths beginning with NEW must be unused. The build stages the checkout and the profile-specific platform sources together under the output directory.
+Run from the checkout root on the Intel nested-KVM host used for the graphics checkpoint. The profile uses the accepted 64 MiB GPT disk with an EFI system partition, an EFI Linux kernel and an ext2 root. Paths beginning with NEW must be unused. Build tools include CMake 3.20+, Ninja and the x86-64 GNU toolchain. The build stages the checkout and the profile-specific platform sources together under the output directory.
 
 ```sh
 python3 m2/build.py NEW_BUILD GNU_EFI_PREFIX GUEST_OVMF_CODE GUEST_OVMF_VARS

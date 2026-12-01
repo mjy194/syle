@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./tests/nested1-policy.sh
-make vmx-nested-state
+make -f ../experiments/efi-make/Makefile vmx-nested-state
 set +e
 ESP_DIR=build/vmx-nested-state-esp timeout 90 scripts/run.sh smoke >build/nested3-tcg.log 2>&1
 status=$?

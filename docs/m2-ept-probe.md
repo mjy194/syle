@@ -8,7 +8,7 @@ payload before Linux executes. Do not describe this as modifying live Linux or
 as validating arbitrary runtime EPT permissions under Linux load.
 
 ```
-make -C efi -f Makefile -f managed-ept-probe.mk managed-ept-probe \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-ept-probe.mk managed-ept-probe \
  MG_INPUTS=/absolute/path/to/historical-fixed-inputs
 ```
 

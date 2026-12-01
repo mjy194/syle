@@ -6,7 +6,7 @@ import os, re, shutil, subprocess, time
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make','-j8','-f','Makefile','-f','tests/wx_alias.mk','all','wx-alias'],check=True)
+subprocess.run(['make','-j8','-f','../experiments/efi-make/Makefile','-f','tests/wx_alias.mk','all','wx-alias'],check=True)
 for case in (1,2,3):
     esp=root/'build'/f'wx-{case}-esp'
     shutil.rmtree(esp,ignore_errors=True)

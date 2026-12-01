@@ -6,7 +6,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vmx_polic
 ASAN_OPTIONS=detect_leaks=0 build/vmx-policy-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DVMX_MEMORY_POLICY_ONLY ../krnl/tests/vmx_memory.c ../krnl/vmx_memory.c -o build/vmx-memory-test
 ASAN_OPTIONS=detect_leaks=0 build/vmx-memory-test
-make vmx
+make -f ../experiments/efi-make/Makefile vmx
 set +e
 ESP_DIR=build/vmx-esp timeout 90 scripts/run.sh smoke > build/vmx-tcg.log 2>&1
 status=$?

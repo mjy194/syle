@@ -26,7 +26,7 @@ def main():
         (OUT / name).unlink(missing_ok=True)
     with (ROOT / 'build/.ms01-build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        subprocess.run(['make', 'all'], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', 'all'], check=True, stdout=subprocess.DEVNULL)
         esp = OUT / 'esp'
         shutil.rmtree(esp, ignore_errors=True)
         shutil.copytree(ROOT / 'build/esp', esp)
@@ -37,7 +37,7 @@ def main():
     (OUT / 'image-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     # Static emergency-path contract: finite literal, bounded poll, immediate
     # exit on exhausted budget/absent COM1; no stack or console dependencies.
-    assembly = (ROOT / 'src/exceptions.S').read_text()
+    assembly = (ROOT.parent / 'krnl/arch/x86_64/exceptions.S').read_text()
     emergency = assembly.split('nmi_emergency_stop:', 1)[1].split('# Fatal path:', 1)[0]
     assert all(word not in emergency for word in ['push', 'pop', 'call', '%rsp', 'iret'])
     assert 'movl $1024, %ecx' in emergency

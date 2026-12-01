@@ -15,7 +15,7 @@ cc "${flags[@]}" -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_TYPED_TEST -DVMX_NE
 cc "${flags[@]}" -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_TYPED_TEST -DVMX_NESTED_OWNER_CONTEXT_TEST -DVMX_NESTED_OWNER_TYPED_CONTEXT_TEST ../krnl/tests/nested_owner_typed_bootstrap.c ../krnl/nested_owner_sparse.c ../krnl/nested_owner_typed.c ../krnl/nested_ept.c ../krnl/nested_ept_contexts.c ../krnl/nested_ept_sparse.c ../krnl/nested_owner_pool.c ../krnl/domain_typed_lease.c -o "$out/bootstrap"
 cc "${flags[@]}" ../krnl/tests/domain_typed_lease.c ../krnl/domain_typed_lease.c -o "$out/history"
 for t in aliases owner host gate setup contexts bootstrap history; do ASAN_OPTIONS=detect_leaks=0 "$out/$t"; done
-make smp-nested-typed-contexts
+make -f ../experiments/efi-make/Makefile smp-nested-typed-contexts
 for obj in build/k-nested38b-guest.o build/k-nested38b-adapter.o build/k-owner-typed-context.o build/k-owner-typed-context-sparse.o; do
  nm -u "$obj" > "$out/undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

@@ -4,7 +4,7 @@ Build the supervisor-only diagnostic kernel:
 
 ```
 cd efi
-make -f Makefile -f firmware-probe.mk firmware-probe
+make -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/firmware-probe.mk firmware-probe
 ```
 
 Use `build/krnl-firmware-probe.elf` in a NEW isolated ESP with the usual Syle EFI

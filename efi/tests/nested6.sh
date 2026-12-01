@@ -6,7 +6,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ev
 ASAN_OPTIONS=detect_leaks=0 build/nested-inject-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_entry.c ../krnl/nested_events.c ../krnl/nested_vmx.c -o build/nested-entry-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-entry-test
-make vmx-nested-inject
+make -f ../experiments/efi-make/Makefile vmx-nested-inject
 set +e
 ESP_DIR=build/vmx-nested-inject-esp timeout 90 scripts/run.sh smoke >build/nested6-tcg.log 2>&1
 status=$?

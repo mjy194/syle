@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 out=$(mktemp -d /tmp/syle-nested40b.XXXXXX)
 trap 'rm -rf "$out"' EXIT
 flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined)
-read -r -a profile <<< "$(make -s -C efi -f Makefile -f - print-n40 <<'MAKE'
+read -r -a profile <<< "$(make -s -C efi -f ../experiments/efi-make/Makefile -f - print-n40 <<'MAKE'
 print-n40:
 	@echo $(N40BFLAGS)
 MAKE
@@ -21,7 +21,7 @@ python3 efi/tests/nested_owner_completion.py
 python3 efi/tests/nested40b_independent_review.py
 [[ ${N40B_PURE_ONLY:-0} != 1 ]] || exit 0
 cd efi
-make smp-nested-root-catalog
+make -f ../experiments/efi-make/Makefile smp-nested-root-catalog
 for obj in build/k-nested40b-guest.o build/k-nested40b-adapter.o build/k-owner-catalog-typed.o build/k-owner-catalog-sparse.o build/k-nested-root-catalog.o; do
  nm -u "$obj" > "$out/undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

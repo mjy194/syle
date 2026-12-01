@@ -28,7 +28,7 @@ def wait_until(predicate,timeout=90):
 
 with (ROOT/'build/.ms01-build.lock').open('w') as lock:
  fcntl.flock(lock,fcntl.LOCK_EX)
- subprocess.run(['make','-j4','all'],check=True)
+ subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-j4','all'],check=True)
  esp=OUT/'esp';shutil.rmtree(esp,ignore_errors=True);shutil.copytree(ROOT/'build/esp',esp)
  (esp/'syle/boot.cfg').write_text('default=diagnostic\ntimeout=0\n')
  elf=OUT/'krnl.elf';shutil.copyfile(ROOT/'build/krnl.elf',elf)

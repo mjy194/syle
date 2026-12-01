@@ -22,7 +22,7 @@ Build:
 ```
 sh krnl/tests/linux_host_clock.sh
 sh krnl/tests/linux_host_clock_dispatch.sh
-make -C efi -f Makefile -f managed-host-clock.mk managed-host-clock \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-host-clock.mk managed-host-clock \
  MB_INPUTS=/absolute/clock-v3-inputs \
  MB_MANIFEST=/absolute/clock-v3-inputs/manifest.json
 ```

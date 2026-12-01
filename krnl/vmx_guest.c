@@ -59,7 +59,7 @@ static struct ept_fixture ept;
 void ept_guest_release(void) { ept_fixture_destroy(&ept); }
 #endif
 #endif
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 
 struct table { uint16_t limit; uint64_t base; } __attribute__((packed));
 struct segment { uint16_t selector; uint32_t limit, ar; uint64_t base; };

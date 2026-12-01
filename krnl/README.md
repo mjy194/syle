@@ -1,7 +1,7 @@
 # Syle krnl 当前实现
 
 `krnl.elf` 是独立的固定地址 ELF，boot 从 ESP 读取并加载，EFI 不链接内核。
-boot_info V3 定义于 `include/syle/boot.h`。
+内核通过 `RDI` 接收 V4 交接记录，详见 [EFI 与内核的启动协议](../boot/README.md#efi-与内核的启动协议)。
 
 启动链：`EFI → boot 菜单/加载 → ExitBootServices → kernel_entry → 自有启动栈
 → GDT/TSS/IDT/IST → PMM → 早期自有 CR3 → 用户 ELF/Ring 3 或诊断停机`。

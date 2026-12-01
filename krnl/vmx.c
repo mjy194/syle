@@ -14,7 +14,7 @@
 #ifdef VMX_GUEST_TEST
 #include "vmx_guest.h"
 #endif
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 static uint64_t rdmsr(uint32_t n) {
     uint32_t a,d;
     __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(n));

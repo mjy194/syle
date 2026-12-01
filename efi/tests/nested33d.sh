@@ -11,7 +11,7 @@ for t in nested-domain-test nested-domain-dispatch-test nested-domain-profile-te
 # Tie the private-counter fixture test to the adapter's completion address.
 grep -Fq 'if(*(uint64_t *)ram(f,config_gpa+0x820)!=2)break;' ../krnl/nested_guest.c
 ! grep -Fq 'if(*(uint64_t *)ram(f,0xc820)!=2)break;' ../krnl/nested_guest.c
-make smp-nested-kick
+make -f ../experiments/efi-make/Makefile smp-nested-kick
 for obj in build/k-nested33d-guest.o build/k-nested33d-adapter.o; do
  nm -u "$obj" >"$obj.undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$obj.undefined"

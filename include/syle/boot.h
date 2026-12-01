@@ -1,6 +1,9 @@
 #ifndef SYLE_BOOT_H
 #define SYLE_BOOT_H
 #include <stdint.h>
+
+/* Maximum ELF payload handed off by the opt-in simple guest loader. */
+#define SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES (256u * 1024u)
 #define SYLE_BOOT_MAGIC UINT64_C(0x53594c45424f4f54)
 #define SYLE_BOOT_VERSION 4u
 /* All addresses are physical/identity-mapped in this x86-64 prototype.

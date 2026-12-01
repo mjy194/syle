@@ -6,7 +6,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ev
 ASAN_OPTIONS=detect_leaks=0 build/nested-pf-route-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_entry.c ../krnl/nested_events.c ../krnl/nested_vmx.c -o build/nested-entry-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-entry-test
-make vmx-nested-pf-route
+make -f ../experiments/efi-make/Makefile vmx-nested-pf-route
 set +e
 ESP_DIR=build/vmx-nested-pf-route-esp timeout 90 scripts/run.sh smoke >build/nested9-tcg.log 2>&1
 status=$?

@@ -5,7 +5,7 @@ import hashlib,json,subprocess,tempfile
 root=Path(__file__).resolve().parents[2]
 out=Path(tempfile.mkdtemp(prefix='syle-n47b-wiring-'))
 print('N47B_WIRING_EVIDENCE',out,flush=True)
-r=subprocess.run(['make','-s','--eval=print-n47b-flags:;@echo $(KFLAGS) $(N47BFLAGS)','print-n47b-flags'],cwd=root/'efi',capture_output=True,text=True)
+r=subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-s','--eval=print-n47b-flags:;@echo $(KFLAGS) $(N47BFLAGS)','print-n47b-flags'],cwd=root/'efi',capture_output=True,text=True)
 assert r.returncode==0,r.stderr
 flags=[f for f in r.stdout.strip().split() if f not in ('-MMD','-MP')];assert '-DVMX_NESTED_SOURCE_REPLACE_TEST' in flags
 assert '-DVMX_NESTED_ATOMIC_RETRACK_TEST' not in flags and '-DVMX_NESTED_ATOMIC_MULTIROUND_TEST' not in flags

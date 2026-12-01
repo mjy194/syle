@@ -12,7 +12,7 @@ for directory,names,files in os.walk(ROOT):
   assert not source.is_symlink()
   target=work/source.relative_to(ROOT);target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
 assert not (work/'efi/build').exists()
-result=subprocess.run(['make','smp-nested-atomic-retrack'],cwd=work/'efi',text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
+result=subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'smp-nested-atomic-retrack'],cwd=work/'efi',text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
 (work/'freestanding-build.log').write_text(result.stdout)
 assert result.returncode==0,result.stdout
 assert '-nostdlib -static -T ../krnl/link.ld' in result.stdout

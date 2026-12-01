@@ -239,7 +239,7 @@ static bool cache_attempted;
 #include "memory.h"
 #include "paging.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 static struct firmware_memory mem;
 static struct lvb_context backend;
@@ -1139,6 +1139,14 @@ static struct {
 static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_t q,unsigned len,
  uint64_t cs,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector,bool bsp);
 #include "firmware_ap_start.inc"
+#ifdef SYLE_M2_HOST_PARALLEL
+#undef log_text
+#undef log_hex
+#include "firmware_runtime_parallel.inc"
+#define log_text observation_text
+#define log_hex observation_hex
+#endif
+#endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
 static void pci_pt_deliver_pending(void){
 #ifdef SYLE_M2_WINDOWS
@@ -1157,14 +1165,6 @@ static void pci_pt_deliver_pending(void){
  }
 #endif
 }
-#endif
-#ifdef SYLE_M2_HOST_PARALLEL
-#undef log_text
-#undef log_hex
-#include "firmware_runtime_parallel.inc"
-#define log_text observation_text
-#define log_hex observation_hex
-#endif
 #endif
 static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_t q,unsigned len,
  uint64_t cs,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector,bool bsp){

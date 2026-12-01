@@ -89,7 +89,7 @@ The independent `managed-clock.mk` target tests whether the VMX entry bound
 contributes. Build both with the **same** v3 input archive and manifest:
 
 ```
-make -C efi -f Makefile -f managed-clock.mk managed-clock CLOCK_BITS=28 \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-clock.mk managed-clock CLOCK_BITS=28 \
  MB_INPUTS=/absolute/clock-inputs MB_MANIFEST=/absolute/clock-inputs/manifest.json
 # Repeat with CLOCK_BITS=24; pair each krnl-managed-clock-{bits}.elf
 # with the same mgmt-guest-terminal.elf in separate fresh ESP/VARS.

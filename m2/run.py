@@ -97,7 +97,7 @@ if a.debug:
     shutil.copyfile(symbols,out/'krnl.debug')
 shutil.copyfile(built/'firmware-mgmt.elf',esp/'syle/mgmt.elf')
 shutil.copyfile(a.seed,esp/'syle/disk.img')
-(esp/'syle/boot.cfg').write_text('default=normal\ntimeout=0\ntitle=Syle\n')
+shutil.copyfile(Path(__file__).with_name('boot.cfg'), esp/'syle/boot.cfg')
 shutil.copyfile(a.vars,out/'vars.fd')
 cpu_arg='host,invtsc=on' if a.baremetal_clock else 'host,hv-time=on'
 serial_arg='none' if a.no_serial else (('unix:serial.sock,server=on,wait=off' if a.host_parallel else

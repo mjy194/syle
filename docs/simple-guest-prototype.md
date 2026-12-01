@@ -13,7 +13,7 @@ From the source root, with GCC/binutils and GNU-EFI available:
 ```sh
 # This workspace only; elsewhere set EFI_PREFIX for your installed GNU-EFI.
 . efi/scripts/cloud-env.sh
-make -C efi simple-guest
+make -C efi -f ../experiments/efi-make/Makefile simple-guest
 bash efi/tests/simple_guest_host.sh
 ```
 

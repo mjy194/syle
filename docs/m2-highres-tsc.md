@@ -50,7 +50,7 @@ altering the published rate. Existing source lifecycle limitations still apply.
 selects distinct `hc20-tsc-*` objects and `krnl-managed-host-clock-20-tsc.elf`:
 
 ```
-make -C efi -f Makefile -f managed-host-clock.mk managed-host-clock \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-host-clock.mk managed-host-clock \
  HC_BITS=20 HC_TSC_FREQ=1 MB_INPUTS=/absolute/v3-inputs \
  MB_MANIFEST=/absolute/v3-inputs/manifest.json
 ```

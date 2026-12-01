@@ -37,7 +37,7 @@ def stop(p):
 # Build and snapshot under the same lock used by other MS01 runners.
 with (ROOT / 'build/.ms01-build.lock').open('w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    subprocess.run(['make', '-j4', 'all'], check=True)
+    subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', '-j4', 'all'], check=True)
     esp = OUT / 'esp'
     shutil.rmtree(esp, ignore_errors=True)
     shutil.copytree(ROOT / 'build/esp', esp)

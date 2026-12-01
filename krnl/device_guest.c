@@ -4,7 +4,7 @@
 #include "mmio_decode.h"
 #include "lapic.h"
 #include "paging.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 extern struct vmx_guest_registers vmx_guest_regs;
 static struct device_bus bus;
 static struct ioapic io;

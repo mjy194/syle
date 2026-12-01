@@ -1,5 +1,5 @@
 #include "kernel_debugger.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #include "../include/syle/host_console.h"
 #include <stdint.h>
 
@@ -54,7 +54,7 @@ static struct stack_bounds find_stack(uintptr_t sp) {
     return (struct stack_bounds){0};
 }
 
-static void field(const char *name, UINT64 value) {
+static void field(const char *name, uint64_t value) {
     log_text(name);
     log_hex(value);
 }
@@ -200,7 +200,7 @@ static bool read_command(char *line, size_t capacity) {
     }
 }
 
-static void session(const struct frame *f, bool resumable, UINT64 cr2) {
+static void session(const struct frame *f, bool resumable, uint64_t cr2) {
     unsigned output = kernel_debug_serial_begin();
     log_text("KDB.STOP ");
     log_text(resumable ? stop_reason : "fatal kernel exception");

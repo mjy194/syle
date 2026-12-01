@@ -8,7 +8,7 @@ p=argparse.ArgumentParser();p.add_argument('repo',nargs='?',default='.');p.add_a
 repo=pathlib.Path(a.repo).resolve();out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n42b-independent-'))
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 for d in ['krnl','include']:shutil.copytree(repo/d,out/d)
-for f in ['efi/tests/nested41c_memory.c','efi/src/exceptions.h']:
+for f in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  t=out/f;t.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/f,t)
 fixture=(out/'krnl/nested_owner_atomic_maintenance_test.c').read_text();needle='int main(void)';assert fixture.count(needle)==1
 (out/'krnl/n42b_fixture_base.inc').write_text(fixture.replace(needle,'int n42b_fixture_main(void)',1))

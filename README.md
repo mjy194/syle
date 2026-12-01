@@ -1,9 +1,11 @@
 # Syle
 
+嵌套虚拟化各阶段的设计、计划和验收配置见[里程碑索引](docs/milestones/README.md)。
+
 从 EFI 启动、从零构建的裸机 Hypervisor 项目。当前已实现第一阶段最小启动闭环：
 
 ```text
-UEFI → efi 固件适配 → boot 配置/菜单 → ExitBootServices
+UEFI → efi 固件适配 → boot 解析配置 → EFI 启动菜单 → ExitBootServices
      → krnl → 自有页表/栈 → ELF 管理程序（Ring 3）→ 系统调用退出 → 内核 idle
 ```
 
@@ -16,7 +18,7 @@ guest 诊断共享内核地址空间，不提供隔离；Windows 引导和嵌套
 ```text
 syle/
 ├── efi/                   # UEFI 协议适配、目前共用的早期诊断、构建/QEMU
-├── boot/                  # 独立于 EFI 类型的配置解析、菜单和启动策略
+├── boot/                  # 独立于 EFI 类型的配置解析和启动策略
 ├── include/syle/
 │   ├── boot.h             # V3 稳定数据交接（不含服务指针）
 │   └── boot_platform.h    # 仅 Boot Services 存活期间使用的回调
@@ -29,7 +31,7 @@ syle/
 退出 Boot Services 后跳到独立 `kernel_entry`，立即使用内核自己的启动栈。
 管理程序也是独立 ELF，由 EFI 从启动设备读取、krnl 校验并装入用户页。
 
-当前内核固定链接/装载于 **64 MiB (`0x04000000`)**，最大跨度 8 MiB。
+当前内核固定链接/装载于 **64 MiB (`0x04000000`)**，基础镜像最大跨度为 8 MiB。M2 普通 Linux 配置使用 16 MiB，Windows 或并行宿主配置使用 64 MiB。
 若该范围被固件占用，明确失败，不覆盖保留区；没有重定位、KASLR 或任意地址加载。
 默认 QEMU 曾验证 16 MiB 被 BootServicesData 占用并被正确拒绝，因此使用 64 MiB。
 
@@ -42,32 +44,34 @@ syle/krnl.elf
 syle/mgmt.elf
 ```
 
-`boot.cfg` 可配置 `default=normal|diagnostic`、`timeout=0..30`、`title=...`。
-键盘 `1` 启动管理程序，`2` 诊断停机，Enter 选择默认项。无输入接口自动默认；
-缺配置使用默认值，配置错误则诊断停机。菜单属于启动前 `boot`，不是运行时管理 UI。
+启动菜单从 ESP 的 `/syle/boot.cfg` 读取。全局 `title` 设置菜单标题，`default` 指定默认条目 ID，`timeout` 指定等待秒数。每个 `[entry ID]` 定义一项的显示名称、内核 ELF 路径和可选载荷。按数字选择，Enter 启动默认项。参见[配置示例](boot/README.md#配置)。
+无输入接口自动默认；
+缺配置使用默认值，配置错误则诊断停机。启动前的菜单由 [EFI](efi/src/menu.c) 展示。
 
 ## 构建与运行
 
+基础镜像使用 CMake 3.20+、Ninja、x86-64 GNU 工具链和 GNU-EFI。从仓库根目录运行：
+
 ```sh
-cd efi
-source scripts/cloud-env.sh  # 仅当前云端已解包依赖；其他环境见 EFI 文档
-make all smoke faults ring3
-scripts/run.sh              # 默认菜单，3 秒后启动 Ring 3 管理程序
+cmake -S efi -B efi/build/cmake -G Ninja -DEFI_PREFIX="${EFI_PREFIX:-/usr}"
+cmake --build efi/build/cmake
+ESP_DIR="$PWD/efi/build/cmake/esp" efi/scripts/run.sh
 ```
 
-修改源配置 `boot/boot.cfg` 后重新 `make all`，会更新默认 ESP 的配置。
-镜像通过 QEMU FAT 目录挂载；没有更改主机引导项、磁盘或 Secure Boot 设置。
+GNU-EFI 安装在独立目录时，将 `EFI_PREFIX` 指向含有 `include/efi` 和 `lib` 的前缀。发行版的库目录不同时可单独指定 `-DEFI_LIB=...`。ESP 包含启动器、内核、管理程序和 `boot.cfg`。修改配置后再次构建即可更新 ESP。
+
+M2 的 Linux、Windows、SMP 和嵌套配置沿用 [m2/build.py](m2/build.py) 命令行，由它准备平台源码和固件输入，再调用 CMake + Ninja。构建选项见 [M2 说明](m2/README.md)。历史 Make 片段集中在 [experiments/efi-make](experiments/efi-make/)。诊断和测试镜像仍可在 `efi/` 中用 `make -f ../experiments/efi-make/Makefile smoke faults ring3` 等目标构建。
 
 ## 验证
 
 ```sh
 krnl/tests/memory.sh
 boot/tests/policy.sh
-boot/tests/kernel_elf.sh "$PWD/efi/build/krnl.elf"
+boot/tests/kernel_elf.sh "$PWD/efi/build/cmake/esp/syle/krnl.elf"
 # ELF 加载器宿主测试
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
   krnl/user_elf.c krnl/tests/user_elf.c -o /tmp/syle-elf-test
-ASAN_OPTIONS=detect_leaks=0 /tmp/syle-elf-test efi/build/mgmt-runtime.elf
+ASAN_OPTIONS=detect_leaks=0 /tmp/syle-elf-test efi/build/cmake/esp/syle/mgmt.elf
 # 以下在 efi/ 中、source scripts/cloud-env.sh 后执行
 python3 tests/boot_chain.py
 python3 tests/kernel_memory.py

@@ -5,7 +5,7 @@
 #include "memory.h"
 #include "vmx_memory.h"
 #include "ept.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 struct table { uint16_t limit; uint64_t base; } __attribute__((packed));
 struct segment { uint16_t selector; uint32_t limit, ar; uint64_t base; };
 struct vmx_guest_registers vmx_guest_regs;

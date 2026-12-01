@@ -1,7 +1,7 @@
 #include <stdbool.h>
 #include "../include/syle/boot.h"
 #include "../include/syle/boot_validate.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 
 #include "ring3.h"
 #include "memory.h"
@@ -70,7 +70,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
 #else
     extern bool firmware_probe_run(void);
     bool firmware_ok = firmware_probe_run();
-    __asm__ volatile("outl %0,%1" : : "a"(firmware_ok ? 0x10u : 0x11u), "Nd"((UINT16)0xf4));
+    __asm__ volatile("outl %0,%1" : : "a"(firmware_ok ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));
     for (;;) __asm__ volatile("cli; hlt");
 #endif
 #endif
@@ -85,7 +85,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     extern bool linux_recovery_first_exit(void);
     bool observed = linux_recovery_first_exit();
 #endif
-    __asm__ volatile("outl %0,%1" : : "a"(observed ? 0x10u : 0x11u), "Nd"((UINT16)0xf4));
+    __asm__ volatile("outl %0,%1" : : "a"(observed ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));
     for (;;) __asm__ volatile("cli; hlt");
 #endif
 #ifdef SIMPLE_GUEST_PROTOTYPE
@@ -104,7 +104,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     /* This image is a QEMU-targeted prototype, never the default boot image.
      * Missing VMX and all rejected/failed paths use failure status, not smoke. */
     __asm__ volatile ("outl %0,%1" : : "a"(completed ? 0x10u : 0x11u),
-                      "Nd"((UINT16)0xf4));
+                      "Nd"((uint16_t)0xf4));
     for (;;) __asm__ volatile("cli; hlt");
 #endif
 #ifdef NESTED_WT_PLATFORM_TEST
@@ -165,7 +165,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
 #if FAULT_TEST == 6
     __asm__ volatile("ud2");
 #elif FAULT_TEST == 14
-    *(volatile UINT64 *)0xffff800000000000ULL = 0x1234;
+    *(volatile uint64_t *)0xffff800000000000ULL = 0x1234;
 #else
     panic("EXPLICIT PANIC TEST");
 #endif
@@ -173,7 +173,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
 #ifdef SMOKE_TEST
     log_text("STAGE0.SMOKE_PASS\n");
     /* QEMU isa-debug-exit: (0x10 << 1) | 1 == 33. */
-    __asm__ volatile ("outl %0,%1" : : "a"(0x10u), "Nd"((UINT16)0xf4));
+    __asm__ volatile ("outl %0,%1" : : "a"(0x10u), "Nd"((uint16_t)0xf4));
 #endif
 #if !defined(RING3_TEST) && !defined(FAULT_TEST) && !defined(SMOKE_TEST)
     if (boot->mode == 0) {

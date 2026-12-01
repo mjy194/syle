@@ -19,7 +19,7 @@ if [[ $mode != runtime ]]; then
  echo 'PASS N43 focused host and freestanding gates; physical primitives mocked, no VMX claim'
 fi
 if [[ $mode != host ]]; then
- make -C efi smp-nested-atomic-multiround > "$out/build.log" 2>&1
+ make -f ../experiments/efi-make/Makefile -C efi smp-nested-atomic-multiround > "$out/build.log" 2>&1
  nm -u efi/build/krnl-smp-nested-atomic-multiround.elf > "$out/undefined"
  [[ ! -s $out/undefined ]]
  nm efi/build/krnl-smp-nested-atomic-multiround.elf > "$out/symbols"

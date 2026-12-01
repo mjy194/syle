@@ -10,7 +10,7 @@ k=out/'krnl';k.mkdir()
 for f in (repo/'krnl').iterdir():
  if f.is_file():shutil.copy2(f,k/f.name)
 shutil.copytree(repo/'include',out/'include')
-for rel in ['efi/tests/nested41c_memory.c','efi/src/exceptions.h']:
+for rel in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  dest=out/rel;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/rel,dest)
 before={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in k.iterdir() if f.is_file()}
 (out/'production-sha256.json').write_text(json.dumps(before,indent=2)+'\n')

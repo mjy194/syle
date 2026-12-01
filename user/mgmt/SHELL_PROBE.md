@@ -7,7 +7,7 @@ a general terminal, or a claim that Linux is already interactive.
 Build from `efi/` with the verified fixed input directory:
 
 ```
-make -f Makefile -f managed-shell-probe.mk managed-shell-probe-progress MG_INPUTS=/path/to/inputs
+make -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-shell-probe.mk managed-shell-probe-progress MG_INPUTS=/path/to/inputs
 ```
 
 Pair `krnl-managed-pic04-progress.elf` with `mgmt-guest-shell-probe.elf` in a new

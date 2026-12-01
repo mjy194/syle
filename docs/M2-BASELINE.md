@@ -32,7 +32,7 @@ the original configuration; source-level kernel reproducibility remains open.
 ## Frozen historical input
 
 The default managed builds retain the original `bzImage` and `initramfs.cpio`
-hashes in `efi/managed-guest.mk`. Preserve these bytes and their provenance.
+hashes in `experiments/efi-make/managed-guest.mk`. Preserve these bytes and their provenance.
 Their source/config reconstruction is a separate deliverable: a matching hash
 does not imply a reproducible source build has been documented.
 

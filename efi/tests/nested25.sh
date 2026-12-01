@@ -10,7 +10,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ep
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-large-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_classified.c ../krnl/nested_ept.c -o build/nested-ept-classified-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-classified-test
-make vmx-nested-ept-misconfig
+make -f ../experiments/efi-make/Makefile vmx-nested-ept-misconfig
 set +e
 ESP_DIR=build/vmx-nested-ept-misconfig-esp timeout 90 scripts/run.sh smoke >build/nested25-tcg.log 2>&1
 status=$?

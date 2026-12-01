@@ -50,9 +50,9 @@ def check_layout(source, frame_sources):
 
 
 def production_sources():
-    return ((ROOT / 'efi/src/exceptions.S').read_text(),
+    return ((ROOT / 'krnl/arch/x86_64/exceptions.S').read_text(),
             {name: (ROOT / name).read_text()
-             for name in ('efi/src/exceptions.c', 'krnl/ring3.c')})
+             for name in ('krnl/arch/x86_64/exceptions.h',)})
 
 
 if __name__ == '__main__':

@@ -2,7 +2,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 static uint64_t *ptr(uint64_t p){return paging_phys_to_virt(p);}
 static bool allocate(void *ctx,struct nested_sparse_page *page) {
     struct nested_ept_sparse_hw *c=ctx;

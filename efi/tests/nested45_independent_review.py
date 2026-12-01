@@ -9,7 +9,7 @@ resource.setrlimit(resource.RLIMIT_CORE,(0,0));k=out/'krnl';k.mkdir()
 for f in (repo/'krnl').iterdir():
  if f.is_file():shutil.copy2(f,k/f.name)
 shutil.copytree(repo/'include',out/'include')
-for rel in ['efi/tests/nested41c_memory.c','efi/src/exceptions.h']:
+for rel in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  dest=out/rel;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/rel,dest)
 p=out/'efi/tests/nested41c_memory.c';s=p.read_text()
 s=s.replace('ram[NAM_OWNED_PAGES]','ram[NAM_OWNED_PAGES+10]').replace('(NAM_OWNED_PAGES+1)*4096','(NAM_OWNED_PAGES+11)*4096').replace('allocated<NAM_OWNED_PAGES','allocated<NAM_OWNED_PAGES+10').replace('saved[NAM_OWNED_PAGES]','saved[NAM_OWNED_PAGES+10]')

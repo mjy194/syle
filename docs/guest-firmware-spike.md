@@ -132,7 +132,7 @@ that writes before returning failure. Rejected transactions must also stop the
 caller. No backing, EPT, guest page-table or GPR writes are performed.
 
 The quiet observer calls this path only with `SYLE_FIRMWARE_CODE_ROM`. Include
-`efi/firmware-code-rom.mk` **before** `efi/firmware-ovmf-quiet.mk`, after the
+`experiments/efi-make/firmware-code-rom.mk` **before** `experiments/efi-make/firmware-ovmf-quiet.mk`, after the
 existing firmware-probe/observe/clock/apic/cache-kvm/irq makefile chain, and build
 `firmware-code-rom`. Its observer object and `build/krnl-code-rom.elf` are distinct
 from the normal quiet artifacts, preventing opt-in object reuse on a subsequent

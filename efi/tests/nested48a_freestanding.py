@@ -14,7 +14,7 @@ for directory,names,files in os.walk(ROOT):
   target=work/source.relative_to(ROOT);target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
 (work/'source-sha256.json').write_text(json.dumps({str(f.relative_to(work)):hashlib.sha256(f.read_bytes()).hexdigest() for f in work.rglob('*') if f.is_file()},indent=2)+'\n')
 # Kernel-only link needs no UEFI SDK/loader. This test promises no ESP build.
-r=subprocess.run(['make','build/krnl-smp-nested-source-replace.elf'],cwd=work/'efi',capture_output=True,text=True,timeout=180)
+r=subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'build/krnl-smp-nested-source-replace.elf'],cwd=work/'efi',capture_output=True,text=True,timeout=180)
 log=r.stdout+r.stderr;(work/'freestanding-build.log').write_text(log);assert r.returncode==0,log
 compile_line=next(l for l in log.splitlines() if ' -c ../krnl/nested_source_replace_round.c ' in l)
 cmd=shlex.split(compile_line)
@@ -35,7 +35,7 @@ symbols=subprocess.check_output(['nm',str(elf)],text=True)
 for symbol in ('nsrc_init','nsrc_run','nsrc_before_entry','nosr_checkpoint','tsr_init_successor_locked','tsr_departed_locked','nsrr_retain_stop'):
  assert any(l.endswith(' T '+symbol) for l in symbols.splitlines()),symbol
 # Explicit Make dependency and generated compiler dependency both name .inc.
-assert '../krnl/typed_root_source_successor.inc' in (work/'efi/Makefile').read_text()
+assert '../krnl/typed_root_source_successor.inc' in (work/'experiments/efi-make/Makefile').read_text()
 assert '../krnl/typed_root_source_successor.inc' in (work/'efi/build/k-typed-root-atomic.d').read_text()
 (work/'n48a-freestanding-result.json').write_text(json.dumps({'status':'PASS','commands':commands,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),'runtime_wiring':False,'hardware_claim':False},indent=2)+'\n')
 print('PASS N48A chain/round/owner/successor freestanding compile and complete static ELF link; no undefined symbols; not runtime or hardware acceptance')

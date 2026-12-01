@@ -41,10 +41,10 @@ sh krnl/tests/firmware_pause.sh
 sh krnl/tests/firmware_code_rom.sh
 sh krnl/tests/firmware_irq_receipt.sh
 sh krnl/tests/firmware_preemption_resume.sh
-make -C efi -f Makefile -f firmware-probe.mk -f firmware-ovmf-observe.mk \
-  -f firmware-ovmf-clock.mk -f firmware-ovmf-apic.mk \
-  -f firmware-ovmf-cache-kvm.mk -f firmware-ovmf-irq.mk \
-  -f firmware-code-rom.mk -f firmware-pause.mk -f firmware-ovmf-quiet.mk \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/firmware-probe.mk -f ../experiments/efi-make/firmware-ovmf-observe.mk \
+  -f ../experiments/efi-make/firmware-ovmf-clock.mk -f ../experiments/efi-make/firmware-ovmf-apic.mk \
+  -f ../experiments/efi-make/firmware-ovmf-cache-kvm.mk -f ../experiments/efi-make/firmware-ovmf-irq.mk \
+  -f ../experiments/efi-make/firmware-code-rom.mk -f ../experiments/efi-make/firmware-pause.mk -f ../experiments/efi-make/firmware-ovmf-quiet.mk \
   firmware-pause EFI_PREFIX=/path/to/gnu-efi/usr \
   OVMF_CODE=/path/to/OVMF_CODE_4M.fd OVMF_VARS=/path/to/OVMF_VARS_4M.fd
 ```

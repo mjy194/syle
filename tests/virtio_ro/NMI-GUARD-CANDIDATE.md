@@ -2,7 +2,7 @@
 
 ## Observed source path, not a demonstrated PMM reentry
 
-`efi/src/exceptions.S:exception_2` sets nmi_entered and goes to exception_common;
+`krnl/arch/x86_64/exceptions.S:exception_2` sets nmi_entered and goes to exception_common;
 exception_common calls `exception_panic` in exceptions.c. That function calls
 ring3_fault before begin_panic/fatal-stop. ring3_fault currently filters only
 saved CS privilege, then calls guest_owner_exit. Thus a first NMI interrupting

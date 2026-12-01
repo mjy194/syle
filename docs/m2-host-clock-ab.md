@@ -22,7 +22,7 @@ The new make target accepts `HC_BITS=24` or `HC_BITS=20`. All hc objects and
 kernel filenames contain the bits value, preventing stale-object cross-use:
 
 ```
-make -C efi -f Makefile -f managed-host-clock.mk managed-host-clock HC_BITS=24 \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-host-clock.mk managed-host-clock HC_BITS=24 \
  MB_INPUTS=/absolute/clock-v3-inputs MB_MANIFEST=/absolute/clock-v3-inputs/manifest.json
 # Repeat with HC_BITS=20.
 ```

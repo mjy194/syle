@@ -30,7 +30,7 @@ intercepted PF in this profile fails closed rather than falling back to the
 old diagnostic injector.
 
 ```
-make -C efi -f Makefile -f managed-native-pf.mk \
+make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-native-pf.mk \
   managed-native-pf MG_INPUTS=/path/to/pinned-inputs
 ```
 

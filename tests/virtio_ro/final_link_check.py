@@ -36,7 +36,7 @@ for d in build.glob('*.d'):
         if not p.is_absolute():p=build.parent/p
         if p.is_file():sources[str(p.resolve())]=hashlib.sha256(p.read_bytes()).hexdigest()
 here=pathlib.Path(__file__).resolve().parent
-for name in ('native_candidate.c','native_candidate.h','lease_model.c','lease_model.h','pmm_authority.c','pmm_authority.h','wb_publish.c','wb_publish.h','../../krnl/memory.c','../../krnl/memory.h','../../krnl/link.ld','../../efi/Makefile'):
+for name in ('native_candidate.c','native_candidate.h','lease_model.c','lease_model.h','pmm_authority.c','pmm_authority.h','wb_publish.c','wb_publish.h','../../krnl/memory.c','../../krnl/memory.h','../../krnl/link.ld','../../experiments/efi-make/Makefile'):
     p=(here/name).resolve();sources[str(p)]=hashlib.sha256(p.read_bytes()).hexdigest()
 manifest={'sources':sources,'kernel_memory_bytes':values['__kernel_end']-values['__kernel_start'],'scope':'static final-link proof only; NOT booted, no DMA integration',
           'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),

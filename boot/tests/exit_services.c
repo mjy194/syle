@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "../exit_services.h"
+#include "../../include/syle/boot_loader.h"
 struct fake {
     unsigned maps, allocations, frees, exits, grow, stale;
     int map_error, exit_error, alloc_error, malformed, grow_after, bad_size;

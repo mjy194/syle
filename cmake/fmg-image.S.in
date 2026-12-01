@@ -1,0 +1,7 @@
+.section .rodata,"a",@progbits
+.balign 16
+.global firmware_mgmt_start,firmware_mgmt_end
+firmware_mgmt_start:
+.incbin "@PROJECT_BINARY_DIR@/firmware-mgmt.elf"
+firmware_mgmt_end:
+.section .note.GNU-stack,"",@progbits

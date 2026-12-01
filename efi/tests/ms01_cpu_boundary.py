@@ -2,7 +2,7 @@
 """Debugger-directed ABI/state negatives; actual CPUID NX absence in TCG."""
 import json, os, pathlib, shutil, subprocess, time
 root=pathlib.Path(__file__).resolve().parents[1]; os.chdir(root)
-subprocess.run(['make','all'],check=True,stdout=subprocess.DEVNULL)
+subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'all'],check=True,stdout=subprocess.DEVNULL)
 out=root/'build/ms01-cpu-boundary';out.mkdir(exist_ok=True)
 esp=out/'esp'
 if esp.exists():shutil.rmtree(esp)

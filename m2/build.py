@@ -62,88 +62,26 @@ src=out/'source'
 for part in ['efi','boot','krnl','include','user']:
     shutil.copytree(repo/part,src/part,ignore=shutil.ignore_patterns('build','tests','__pycache__','.git'))
 shutil.copytree(repo/'m2/platform',src,dirs_exist_ok=True)
-shutil.copyfile(src/'user/mgmt/firmware_manual.c',src/'user/mgmt/firmware_lifecycle.c')
 if a.windows:
     from windows.acpi import build as build_windows_acpi
     build_windows_acpi(out, src/'krnl', vcpu_count)
-with (src/'efi/firmware-managed-runtime.mk').open('a') as f:
-    f.write('\nbuild/fmg-ring3.o build/fconsole-runtime.o: KFLAGS += -DSYLE_HOST_UART_INPUT\n')
-    if a.kernel_debug:
-        f.write('KFLAGS += -DSYLE_KERNEL_DEBUG -fno-omit-frame-pointer -fno-optimize-sibling-calls\n'
-                'EXCEPTION_ASM_FLAGS += -DSYLE_KERNEL_DEBUG\n'
-                'build/krnl-firmware-disk.elf: build/fmg-kernel-debugger.o\n'
-                'build/fmg-kernel-debugger.o: ../krnl/kernel_debugger.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n')
-        if a.nested:
-            f.write('KFLAGS += -DSYLE_KERNEL_DEBUG_NESTED\n')
-    if a.windows or vcpu_count>1 or a.runtime_vcpus:
-        f.write('build/fmg-observer.o: ../krnl/firmware_hpet.inc ../krnl/firmware_lapic_register.inc\n')
-    if a.windows and a.memory_mib==4096:
-        f.write('KFLAGS += -DSYLE_WINDOWS_RAM_4G\n')
-    if a.windows:
-        f.write('build/fmg-observer.o: ../krnl/firmware_windows_irq.inc ../krnl/firmware_windows_ps2.inc ../krnl/firmware_windows_msr_switch.inc ../krnl/firmware_hpet_irq.h\n'
-                'build/fp-linux_vcpu_native.o: ../krnl/firmware_native_pmu.inc ../krnl/guest_pmu.h\n'
-                'build/fp-native-asm.o: FP_NATIVE_FLAGS += -DSYLE_M2_WINDOWS\n'
-                'build/fmg-win-ioapic.o: ../krnl/ioapic.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n'
-                'build/krnl-firmware-disk.elf: build/fmg-win-ioapic.o\n'
-                'KFLAGS += -DSYLE_M2_WINDOWS -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
-                'CFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
-                'build/krnl-firmware-disk.elf: KERNEL_LINK_FLAGS += --defsym=syle_kernel_span=67108864\n')
-    if vcpu_count>1 or a.runtime_vcpus:
-        f.write(f'build/fmg-observer.o: KFLAGS += -DSYLE_M2_DUAL_VCPU -DSYLE_M2_VCPU_COUNT={vcpu_count}\n'
-                'build/fmg-observer.o: ../krnl/firmware_ap_start.inc\n')
-    if a.runtime_vcpus:
-        f.write('KFLAGS += -DSYLE_M2_RUNTIME_SMP\n'
-                'build/fmg-manager.o: FMG_USER_FLAGS += -DSYLE_M2_RUNTIME_SMP\n')
-    if a.trace_display:
-        f.write('build/fmg-observer.o: KFLAGS += -DSYLE_TRACE_DISPLAY\n'
-                'build/fmg-observer.o: ../krnl/firmware_display_trace.inc\n')
-    if a.trace_e1_cr8:
-        f.write('build/fmg-observer.o: ../krnl/firmware_e1_trace.inc\n'
-                'build/fmg-observer.o build/fhalt-model.o: KFLAGS += -DSYLE_TRACE_E1_CR8\n')
-    if a.trace_l2_clock:
-        f.write('build/fmg-observer.o: KFLAGS += -DSYLE_TRACE_L2_CLOCK\n')
-    if a.trace_windows_ipi:
-        f.write('build/fmg-observer.o: KFLAGS += -DSYLE_TRACE_WINDOWS_IPI\n')
-    if a.trace_l1_latency:
-        f.write('build/fmg-observer.o: KFLAGS += -DSYLE_TRACE_L1_LATENCY\n'
-                'build/fmg-observer.o: ../krnl/firmware_l1_latency.inc\n')
-    if a.nested_vmx_timer:
-        f.write('build/fmg-observer.o build/fmg-nested-model.o: KFLAGS += -DSYLE_NESTED_VMX_TIMER\n')
-    if a.windows and a.host_parallel:
-        f.write('build/fmg-main.o: KFLAGS += -DSYLE_EARLY_STORAGE_LOG\n')
-    if a.host_parallel:
-        f.write('build/fdisk-loader.o: CFLAGS += -DSYLE_M2_HOST_PARALLEL\n'
-                'build/fmg-ring3.o build/fmg-observer.o build/fp-linux_vcpu_backend.o build/fp-linux_vcpu_native.o: KFLAGS += -DSYLE_M2_HOST_PARALLEL\n'
-                'build/fp-native-asm.o: FP_NATIVE_FLAGS += -DSYLE_M2_HOST_PARALLEL\n'
-                'build/fmg-observer.o: ../krnl/firmware_host_parallel.inc ../krnl/smp_boot_platform.inc\n'
-                'build/krnl-firmware-disk.elf: build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o\n')
-        f.write('KFLAGS += -DSYLE_HOST_SMP\n')
-        if not a.windows:
-            f.write('KFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
-                'CFLAGS += -DSYLE_KERNEL_MAX_SPAN=67108864u\n'
-                'build/krnl-firmware-disk.elf: KERNEL_LINK_FLAGS += --defsym=syle_kernel_span=67108864\n')
-        if a.runtime_vcpus:
-            f.write('build/fmg-observer.o: ../krnl/firmware_runtime_parallel.inc\n')
-            if a.nested:
-                f.write('build/fmg-observer.o: ../krnl/firmware_runtime_nested.inc\n')
-    if a.nested:
-        f.write('build/fmg-observer.o build/k-guest-control.o build/fmg-nested-model.o build/fmg-nested-ept.o: KFLAGS += -DSYLE_M2_NESTED\n'
-                'build/fmg-manager.o: FMG_USER_FLAGS += -DSYLE_M2_NESTED\n'
-                'build/fmg-observer.o: ../krnl/firmware_kvm_init.inc ../krnl/firmware_nested_entry.inc\n'
-                'build/fmg-nested-operand.o: ../krnl/nested_operand.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n'
-                'build/fmg-nested-model.o: ../krnl/nested_vmx.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n'
-                'build/fmg-invept.o: ../krnl/nested_local_invept.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n'
-                'build/fmg-nested-ept.o: ../krnl/nested_ept.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n'
-                'build/fmg-sparse.o: ../krnl/nested_ept_sparse.c | build\n'
-                '\t$(CC) $(KFLAGS) -c $< -o $@\n'
-                'build/krnl-firmware-disk.elf: build/fmg-sparse.o build/fmg-nested-ept.o build/fmg-nested-operand.o build/fmg-nested-model.o build/fmg-invept.o\n')
-subprocess.run(['sh',str(repo/'experiments/m2-snapshots/graphics-progress/build.sh'),str(out),a.efi_prefix,a.ovmf_code,a.ovmf_vars],check=True)
+build_dir = src / 'efi/build'
+settings = {
+    'SYLE_M2': 'ON',
+    'SYLE_SOURCE_DIR': src,
+    'EFI_PREFIX': Path(a.efi_prefix).resolve(),
+    'OVMF_CODE': Path(a.ovmf_code).resolve(),
+    'OVMF_VARS': Path(a.ovmf_vars).resolve(),
+    'VCPUS': vcpu_count,
+    'MEMORY_MIB': a.memory_mib or 1024,
+}
+for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_debug',
+               'trace_display', 'trace_e1_cr8', 'trace_l2_clock', 'trace_windows_ipi',
+               'trace_l1_latency', 'nested_vmx_timer'):
+    settings[option.upper()] = 'ON' if getattr(a, option) else 'OFF'
+subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
+                *(f'-D{name}={value}' for name, value in settings.items())], check=True)
+subprocess.run(['cmake', '--build', str(build_dir), '--target', 'image'], check=True)
 if a.host_parallel or a.host_cpus is not None:
     (out/'host-cpus').write_text(f'{runtime_hosts if a.runtime_vcpus else vcpu_count}\n')
 

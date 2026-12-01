@@ -28,7 +28,7 @@ def verify_identity(manifest):
     for path,expected in manifest.items():
         if sha(path)!=expected: raise ValueError('Debug symbol/image identity mismatch: '+path)
 
-subprocess.run(['make','-j4','all'],check=True)
+subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-j4','all'],check=True)
 esp=OUT/'esp'
 shutil.rmtree(esp,ignore_errors=True);shutil.copytree(ROOT/'build/esp',esp)
 runenv=dict(os.environ,ESP_DIR=str(esp),QEMU_GDB_PORT='12435',OVMF_VARS_RUNTIME=str(OUT/'vars.fd'))

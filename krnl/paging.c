@@ -1,6 +1,6 @@
 #include "paging.h"
 #include "memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #ifndef PAGING_HOST_TEST
 extern void console_rebind_base(void *virt_base);
 #endif

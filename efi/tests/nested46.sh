@@ -22,7 +22,7 @@ if [[ $mode != runtime ]]; then
  echo 'PASS N46 combined focused software gates; physical primitives mocked, no physical UC or VMX claim'
 fi
 if [[ $mode != host ]]; then
- make -C efi smp-nested-atomic-uc > "$out/build.log" 2>&1
+ make -f ../experiments/efi-make/Makefile -C efi smp-nested-atomic-uc > "$out/build.log" 2>&1
  nm -u efi/build/krnl-smp-nested-atomic-uc.elf > "$out/undefined"
  [[ ! -s $out/undefined ]]
  cmp efi/build/krnl-smp-nested-atomic-uc.elf efi/build/smp-nested-atomic-uc-esp/syle/krnl.elf

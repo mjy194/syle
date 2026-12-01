@@ -2,5 +2,5 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer boot.c config.c tests/policy.c -o build/policy-test
+cc -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer boot.c ../efi/src/menu.c config.c tests/policy.c -o build/policy-test
 ASAN_OPTIONS=detect_leaks=0 ./build/policy-test

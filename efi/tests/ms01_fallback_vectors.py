@@ -313,7 +313,7 @@ def run(args):
         try:
             with lock(ROOT / 'build/.ms01-build.lock'):
                 with (run_dir / 'build.log').open('w') as log:
-                    builder = subprocess.Popen(['make', 'all'], cwd=ROOT, stdout=log,
+                    builder = subprocess.Popen(['make', '-f', '../experiments/efi-make/Makefile', 'all'], cwd=ROOT, stdout=log,
                                                stderr=subprocess.STDOUT, start_new_session=True)
                     try:
                         build_returncode = builder.wait(timeout=180)

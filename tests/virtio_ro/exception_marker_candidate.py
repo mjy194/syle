@@ -15,7 +15,7 @@ exceptions_fatal_context:
 .section .note.GNU-stack,"",@progbits
 '''
 for name in ['exceptions.S','linux_exceptions.S']:
- s=(repo/'efi/src'/name).read_text()
+ s=(repo/'krnl/arch/x86_64'/name).read_text()
  assert s.count('nmi_entered: .byte 0')==1 and s.count('exception_entered: .byte 0')==1
  entry=s[s.index('exception_2:'):s.index('.globl exception_3')]
  assert entry.index('movb $1, nmi_entered')<entry.index('tss+52')<entry.index('jmp exception_common')

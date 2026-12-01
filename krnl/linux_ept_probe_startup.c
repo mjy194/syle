@@ -1,5 +1,5 @@
 #include "linux_ept_probe.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #ifndef MG_FIXED_INPUTS_VERIFIED
 #error "managed EPT probe requires historical image hash gate"
 #endif

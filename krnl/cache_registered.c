@@ -8,7 +8,7 @@
 #include "memory.h"
 #include "vmx_memory.h"
 #include "nested_ept_sparse_hw.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 static struct cache_page_registry registry;
 static struct cache_page_proof proof;
 static bool platform_ready,pinned,live;

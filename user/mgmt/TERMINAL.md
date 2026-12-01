@@ -11,7 +11,7 @@ local terminal -> QEMU COM1 / host UART -> host input syscall
 Build from `efi/`:
 
 ```
-make -f Makefile -f managed-terminal.mk managed-terminal MG_INPUTS=/path/to/inputs
+make -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-terminal.mk managed-terminal MG_INPUTS=/path/to/inputs
 ```
 
 Pair `krnl-managed-terminal.elf` and `mgmt-guest-terminal.elf` in a fresh isolated

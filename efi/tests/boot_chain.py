@@ -10,7 +10,7 @@ import time
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make', 'all'], check=True)
+subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', 'all'], check=True)
 
 
 def run(name, config, marker, *, image='valid', no_gop=False, key=None, kernel='valid'):

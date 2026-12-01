@@ -6,7 +6,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_acpi.
 ASAN_OPTIONS=detect_leaks=0 build/smp-acpi-test
 cc -g -Wall -Wextra -Werror -mgeneral-regs-only -no-pie -fsanitize=address,undefined ../krnl/tests/smp_bootstrap.c ../krnl/smp_cpu.c ../krnl/smp_entry.S -o build/smp-bootstrap-test
 ASAN_OPTIONS=detect_leaks=0 build/smp-bootstrap-test
-make smp-ipi
+make -f ../experiments/efi-make/Makefile smp-ipi
 set +e
 QEMU_CPUS=2 ESP_DIR=build/smp-ipi-esp timeout 90 scripts/run.sh smoke >build/smp-ipi-tcg.log 2>&1
 status=$?

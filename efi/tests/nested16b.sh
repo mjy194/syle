@@ -16,7 +16,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ep
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-ad-prefix-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_contexts.c ../krnl/nested_ept_contexts.c ../krnl/nested_ept_sparse.c -o build/nested-ept-contexts-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-contexts-test
-make vmx-nested-ept-ad-context
+make -f ../experiments/efi-make/Makefile vmx-nested-ept-ad-context
 set +e
 ESP_DIR=build/vmx-nested-ept-ad-context-esp timeout 90 scripts/run.sh smoke >build/nested16b-tcg.log 2>&1
 status=$?

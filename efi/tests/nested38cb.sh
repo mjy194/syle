@@ -18,7 +18,7 @@ cc "${flags[@]}" ../krnl/tests/domain_typed_lease.c ../krnl/domain_typed_lease.c
 cc "${flags[@]}" -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_TYPED_TEST -DVMX_NESTED_OWNER_CONTEXT_TEST -DVMX_NESTED_OWNER_TYPED_CONTEXT_TEST -DVMX_NESTED_OWNER_TYPED_DYNAMIC_TEST -DVMX_NESTED_OWNER_EVICT_TEST ../krnl/tests/nested_owner_dynamic_typed.c ../krnl/nested_owner_dynamic_typed.c ../krnl/nested_owner_sparse.c ../krnl/typed_root_registry.c ../krnl/typed_root_lease.c ../krnl/typed_directory_registry.c ../krnl/typed_directory.c ../krnl/nested_ept.c ../krnl/nested_ept_contexts.c ../krnl/nested_ept_sparse.c ../krnl/nested_owner_pool.c -o "$out/dynamic"
 cc "${flags[@]}" ../krnl/tests/cache_mp_transition.c ../krnl/cache_mp_transition.c -o "$out/mptransition"
 for t in aliases owner host gate setup contexts bootstrap history dynamic mptransition; do ASAN_OPTIONS=detect_leaks=0 "$out/$t"; done
-make smp-nested-typed-dynamic
+make -f ../experiments/efi-make/Makefile smp-nested-typed-dynamic
 for obj in build/k-nested38cb-guest.o build/k-nested38cb-adapter.o build/k-owner-dynamic-typed.o build/k-owner-typed-dynamic-sparse.o; do
  nm -u "$obj" > "$out/undefined"
  ! grep -E ' (pmm_alloc_page|pmm_free_page|log_text|log_hex|panic|vmx_guest_enter)$' "$out/undefined"

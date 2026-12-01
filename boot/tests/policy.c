@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include "../../efi/src/menu.h"
 #include <string.h>
 #include "../../include/syle/boot_platform.h"
 struct fake {
@@ -26,6 +27,14 @@ static int read_config(void *ctx, char *p, size_t cap, size_t *size) {
 }
 static int poll_key(void *ctx) { struct fake *f = ctx; ++f->polls; return f->elapsed >= f->key_after ? f->key : 0; }
 static void stall(void *ctx, unsigned ms) { ((struct fake *)ctx)->elapsed += ms; }
+static unsigned select_entry(void *context, const struct syle_boot_config *config) {
+    const struct efi_menu_io io = {context, log_line, poll_key, stall};
+    return efi_menu_select(&io, config);
+}
+static unsigned invalid_entry(void *context, const struct syle_boot_config *config) {
+    (void)context;
+    return config->count;
+}
 static int launch(void *ctx, const struct syle_boot_config *c) {
     struct fake *f = ctx;
     f->selected = *c;
@@ -33,7 +42,7 @@ static int launch(void *ctx, const struct syle_boot_config *c) {
     return f->launch_status;
 }
 static void run(struct fake *f, enum syle_boot_mode selected, unsigned elapsed) {
-    struct syle_boot_platform p = { f, log_line, read_config, poll_key, stall, launch };
+    struct syle_boot_platform p = { f, log_line, read_config, select_entry, launch };
     int status = syle_boot_run(&p);
     assert(status == (f->launch_status < 0 ? f->launch_status : -1));
     assert(f->launched == 1 && f->selected.mode == selected && f->elapsed == elapsed);
@@ -122,20 +131,40 @@ int main(void) {
     assert(!syle_boot_parse(title,strlen(title),&c));
     assert(strlen(c.title)==SYLE_BOOT_TITLE_LIMIT);
     reject("default=diag"); reject("title=bad\xff");
+    const char *entries = "title=Boot choices\ndefault=old\n"
+        "[entry live]\ntitle=Live\nkernel=/syle/krnl.elf\n"
+        "[entry old]\ntitle=Previous\nkernel=/prev/kernel.elf\npayload=/prev/user.elf\n"
+        "[entry check]\ntitle=Check\nkernel=/diag/kernel.elf\nmode=diagnostic\n";
+    f = (struct fake){.text=entries, .key='\r'};
+    run(&f,SYLE_BOOT_NORMAL,0);
+    assert(f.selected.count == 3 && f.selected.selected == 1);
+    assert(!strcmp(f.selected.entries[1].kernel,"/prev/kernel.elf"));
+    assert(!strcmp(f.selected.entries[1].payload,"/prev/user.elf"));
+    assert(strstr(f.log,"Boot choices") && strstr(f.log,"[2]  Previous"));
+    f = (struct fake){.text=entries, .key='3'};
+    run(&f,SYLE_BOOT_DIAGNOSTIC,0);
+    assert(f.selected.selected == 2);
+    reject("default=missing\n[entry x]\ntitle=X\nkernel=/x");
+    reject("[entry x]\ntitle=X");
+    reject("[entry x]\ntitle=X\nkernel=/x\n[entry x]\ntitle=Y\nkernel=/y");
+    reject("[entry x]\ntitle=X\nkernel=/bad/../x");
+    reject("[entry x]\ntitle=X\nkernel=x");
     assert(syle_boot_run(NULL)==-1);
     /* Every required callback is validated before the first side effect. */
-    for(unsigned missing=0;missing<5;++missing) {
+    for(unsigned missing=0;missing<4;++missing) {
         f=(struct fake){0};
-        struct syle_boot_platform platform={&f,log_line,read_config,poll_key,stall,launch};
+        struct syle_boot_platform platform={&f,log_line,read_config,select_entry,launch};
         switch(missing) {
             case 0: platform.log=NULL; break;
             case 1: platform.read_config=NULL; break;
-            case 2: platform.poll_key=NULL; break;
-            case 3: platform.stall_ms=NULL; break;
+            case 2: platform.select_entry=NULL; break;
             default: platform.launch=NULL; break;
         }
         assert(syle_boot_run(&platform)==-1);
         assert(!f.reads && !f.polls && !f.elapsed && !f.launched && !f.log[0]);
     }
+    f = (struct fake){.read_status=1};
+    struct syle_boot_platform bad_choice = {&f, log_line, read_config, invalid_entry, launch};
+    assert(syle_boot_run(&bad_choice) == -1 && !f.launched);
     puts("boot policy: parser + menu + fallback + callback failure PASS");
 }

@@ -5,7 +5,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "vmx_memory.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 static struct firmware_memory mem;
 static struct lvb_context backend;

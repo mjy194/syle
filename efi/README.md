@@ -3,6 +3,8 @@
 从零自研 L0 项目的第一步：先打通 **QEMU → OVMF → EFI 应用 → ExitBootServices → 独立日志/断点**。
 本项目尚不是可运行客体的 Hypervisor。gnu-efi 仅用于 EFI ABI/重定位，不是 Hypervisor 基座。
 
+原 EFI 目录下的 N 系列文档已汇入[里程碑索引](../docs/milestones/README.md)。
+
 ## 阶段边界
 
 已实现的源码路径：
@@ -23,22 +25,22 @@
 
 项目名为 **Syle**。`stage0` 构建产物名、函数名和 `STAGE0.*` 日志标记继续表示当前启动阶段，保留以兼容调试脚本和已有验证记录。
 
-依赖：x86-64 Linux、GCC、GNU binutils、make、gnu-efi；运行还需 QEMU x86、OVMF，调试需 GDB，测试需 Python 3/timeout。
+依赖：x86-64 Linux、GCC、GNU binutils、CMake、Ninja、gnu-efi；运行还需 QEMU x86、OVMF，调试需 GDB，测试需 Python 3/timeout。
 在 Debian 已有工具的机器上：
 
 ```sh
-make
-make smoke
+cmake -S . -B build/cmake -G Ninja
+cmake --build build/cmake
 ```
 
 gnu-efi 在用户目录解包时：
 
 ```sh
-export EFI_PREFIX=/path/to/unpacked/usr
-make
+cmake -S . -B build/cmake -G Ninja -DEFI_PREFIX=/path/to/unpacked/usr
+cmake --build build/cmake
 ```
 
-生成 `build/esp/EFI/BOOT/BOOTX64.EFI` 和带 DWARF 符号的 `build/stage0.so`。
+生成 `build/cmake/esp/EFI/BOOT/BOOTX64.EFI` 和带 DWARF 符号的 `build/cmake/stage0.so`。
 不要用剥离后的 EFI 文件作为源码调试符号来源。
 
 ## 运行与验证
@@ -49,7 +51,7 @@ export OVMF_CODE=/path/to/OVMF_CODE_4M.fd
 export OVMF_VARS=/path/to/OVMF_VARS_4M.fd
 # 如非系统安装，请令 QEMU 指向能够找到动态库及固件资源的启动包装脚本：
 export QEMU=/path/to/qemu-system-x86_64
-scripts/run.sh run
+ESP_DIR="$PWD/build/cmake/esp" scripts/run.sh run
 # 正常版本在打印 STAGE0.POST_EBS 后 HLT，手动 Ctrl-C 结束。
 tests/smoke.sh
 ```
@@ -96,7 +98,7 @@ VMX 阶段需可用且暴露 VMX 的硬件/KVM 环境，届时先核查能力与
 
 ```sh
 source scripts/cloud-env.sh
-make all smoke
+make -f ../experiments/efi-make/Makefile all smoke
 tests/smoke.sh
 python3 tests/debugger.py
 ```
@@ -133,7 +135,7 @@ python3 tests/debugger.py
 
 ```sh
 source scripts/cloud-env.sh
-make all smoke faults
+make -f ../experiments/efi-make/Makefile all smoke faults
 tests/smoke.sh
 python3 tests/display_faults.py
 python3 tests/debugger.py
@@ -155,8 +157,6 @@ NO_UART=1 DISPLAY_BACKEND=gtk scripts/run.sh ud
 实际硬件若 framebuffer 不可写或映射损坏，panic 屏幕也可能失败；嵌套 panic 选择停机而非冒险恢复。
 没有验证 double-fault/栈损坏、多核并发、NMI重入、所有32向量或物理机兼容性。
 
-## EFI → krnl 交接（v1）
+## EFI → krnl 交接
 
-成功 ExitBootServices 后，通过版本化 `syle_boot_info` 进入
-`../krnl/main.c:syle_main`。仍构建为一个 EFI 镜像；旧 GDB 断点及测试分支保留。
-交接信息和内存保留限制详见 [krnl 文档](../krnl/README.md)。
+加载器成功退出 Boot Services 后，通过 `RDI` 将 V4 启动记录传给独立内核 ELF 的入口。调用顺序、字段语义和内存生命周期见 [EFI 与内核的启动协议](../boot/README.md#efi-与内核的启动协议)。

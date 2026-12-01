@@ -22,7 +22,7 @@ profiles = ("N40BFLAGS", "N39B2FLAGS", "N39B1FLAGS", "N38CBFLAGS", "N34C2FLAGS")
 recipe = ".PHONY: completion-profile-flags\ncompletion-profile-flags:\n"
 recipe += "\t@printf '%s\\n' " + " ".join("'$(" + p + ")'" for p in profiles) + "\n"
 flags = subprocess.check_output(
-    ["make", "--no-print-directory", "-s", "-f", "Makefile", "-f", "-", "completion-profile-flags"],
+    ["make", "--no-print-directory", "-s", "-f", "../experiments/efi-make/Makefile", "-f", "-", "completion-profile-flags"],
     input=recipe, text=True, cwd=EFI,
 ).splitlines()
 assert len(flags) == len(profiles)

@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="syle-n42a-freestanding-") as tmp:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
     assert not (work / "efi/build").exists()
-    result = run(work, "make", TARGET)
+    result = run(work, "make", "-f", "../experiments/efi-make/Makefile", TARGET)
     assert result.returncode == 0, "fresh actual freestanding kernel link failed"
     commands = [line for line in result.stdout.splitlines()
                 if " -c ../krnl/typed_root_atomic.c " in line]
@@ -67,10 +67,10 @@ with tempfile.TemporaryDirectory(prefix="syle-n42a-freestanding-") as tmp:
     source.write_text(text.replace(NEW, OLD))
     (work / "efi" / OBJECT).unlink()
     (work / "efi" / TARGET).unlink()
-    result = run(work, "make", OBJECT)
+    result = run(work, "make", "-f", "../experiments/efi-make/Makefile", OBJECT)
     assert result.returncode == 0
     assert "memset" in symbols(work, OBJECT), "old aggregate no longer witnesses defect"
-    result = run(work, "make", TARGET)
+    result = run(work, "make", "-f", "../experiments/efi-make/Makefile", TARGET)
     assert result.returncode != 0, "old aggregate unexpectedly linked without libc"
     assert "undefined reference to `memset'" in result.stdout
     assert "typed_root_atomic_maintenance.inc:" in result.stdout

@@ -1,7 +1,7 @@
 #include "../include/syle/boot.h"
 #include "../include/syle/boot_validate.h"
 #include "../efi/src/console.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #ifdef SYLE_KERNEL_DEBUG
 #include "kernel_debugger.h"
 #endif
@@ -97,7 +97,7 @@ static void log_char(char c) {
     if (output_mode != 1) console_putc(c);
 }
 void log_text(const char *s) { while (*s) log_char(*s++); }
-void log_hex(UINT64 value) {
+void log_hex(uint64_t value) {
     static const char digits[] = "0123456789abcdef";
     log_text("0x");
     for (int shift = 60; shift >= 0; shift -= 4)

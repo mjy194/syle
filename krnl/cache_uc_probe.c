@@ -6,7 +6,7 @@
 #include "smp_vmx.h"
 #include "smp_guest.h"
 #include "smp_ept.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 static struct cache_page_registry registry;
 static struct smp_ept fixture;
 static struct smp_vmx_context rootctx;

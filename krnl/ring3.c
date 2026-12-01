@@ -10,7 +10,7 @@ extern int firmware_power_menu_key(void);
 #include "paging.h"
 #include "memory.h"
 #include "user_elf.h"
-#include "../efi/src/exceptions.h"
+#include "arch/x86_64/exceptions.h"
 #ifdef SYLE_KERNEL_DEBUG
 #include "kernel_debugger.h"
 #endif
@@ -37,7 +37,6 @@ static uint64_t user_entry = USER_BASE;
 extern void ring3_syscall_entry(void);
 extern __attribute__((noreturn)) void ring3_kernel_switch(uint64_t, uint64_t, void (*)(void));
 extern __attribute__((noreturn)) void ring3_enter(uint64_t, uint64_t, uint64_t, uint64_t);
-extern void exceptions_user_setup(uint64_t stack_top, void (*entry)(void));
 #ifndef RING3_CASE
 #define RING3_CASE 0
 #endif

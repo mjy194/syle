@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import pathlib,sys
 repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(sys.argv[1]);out.parent.mkdir(parents=True,exist_ok=True)
-s=(repo/'efi/src/exceptions.c').read_text();assert 'f->vector != 2 && ring3_fault' in s
+s=(repo/'krnl/arch/x86_64/exceptions.c').read_text();assert 'f->vector != 2 && ring3_fault' in s
 assert 'exceptions_owned_context' not in s
 if '--host-bootstrap' in sys.argv:
  s=s.replace('void exceptions_init(void) {','extern void ecg_test_cli_cld(void);\nextern void ecg_test_ltr(UINT16);\nextern void ecg_test_lidt(const struct table_ptr *);\nvoid exceptions_init(void) {')
