@@ -63,8 +63,8 @@ for directory, names, files in os.walk(ROOT):
         shutil.copy2(source, target)
         manifest[str(relative)] = hashlib.sha256(target.read_bytes()).hexdigest()
 (work / 'source-sha256.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
-for name in ('experiments/efi-make/Makefile', 'krnl/nested_atomic_uc_runtime.inc',
-             'krnl/nested_atomic_uc_bootstrap.inc', 'krnl/nested_atomic_uc_provision.c'):
+for name in ('experiments/efi-make/Makefile', 'hv/nested_atomic_uc_runtime.inc',
+             'hv/nested_atomic_uc_bootstrap.inc', 'hv/nested_atomic_uc_provision.c'):
     assert name in manifest, name
 assert not (work / 'efi/build').exists()
 

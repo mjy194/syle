@@ -15,7 +15,7 @@ static bool partial_unpin;
 static uint64_t retain_control;
 static bool deny_on(void *ctx,uint64_t pa){(void)ctx;(void)pa;assert(!m.active);m.calls++;return false;}
 static bool unpin_controls(void *ctx){
- assert(ctx==&epoch&&!c.active&&!m.active&&!c.ready);barriers++;
+ assert(ctx==&epoch&&!c.cpu.active&&!m.active&&!c.ready);barriers++;
  if(barrier_fail)return false;
  for(unsigned i=0;i<2;i++)if(pinned[i]){if(!pna_unpin(epoch,held[i]))return false;pinned[i]=false;if(partial_unpin){partial_unpin=false;return false;}}
  return true;
@@ -46,19 +46,19 @@ int main(void){assert(!legacy_host_test_main());struct syle_boot_info b={0};b.ma
  /* Lifetime pins block automatic legacy cleanup; only actual close-success
   * control flow permits unpin, never a caller-created quiesced flag. */
  begin_case();lifetime_pin=true;assert(lvh_open_roles(&c,&ops,&ram,0x80000,0x400000,role_allocate));
- m.block=3;assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&c.active&&!barriers&&pinned[0]&&pinned[1]);
- m.block=0;barrier_fail=true;assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&!c.active&&barriers==1&&m.live==2);
+ m.block=3;assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&c.cpu.active&&!barriers&&pinned[0]&&pinned[1]);
+ m.block=0;barrier_fail=true;assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&!c.cpu.active&&barriers==1&&m.live==2);
  unsigned closed_calls=m.calls;barrier_fail=false;assert(lvh_close_with_barrier(&c,unpin_controls,&epoch)&&m.calls==closed_calls);end_case();
  begin_case();lifetime_pin=true;m.fail=steps;
  assert(!lvh_open_roles(&c,&ops,&ram,0x80000,0x400000,role_allocate));
- assert(!c.active&&!m.active&&m.live==2&&pinned[0]&&pinned[1]);
+ assert(!c.cpu.active&&!m.active&&m.live==2&&pinned[0]&&pinned[1]);
  closed_calls=m.calls;assert(lvh_close_with_barrier(&c,unpin_controls,&epoch)&&m.calls==closed_calls);end_case();
  begin_case();lifetime_pin=true;assert(lvh_open_roles(&c,&ops,&ram,0x80000,0x400000,role_allocate));
- partial_unpin=true;assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&!pinned[0]&&pinned[1]&&m.live==2&&!c.active);
- closed_calls=m.calls;retain_control=c.vmxon_page;
- assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&!pinned[0]&&!pinned[1]&&m.live==1&&c.vmxon_page&&!c.vmcs_page&&m.calls==closed_calls);
+ partial_unpin=true;assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&!pinned[0]&&pinned[1]&&m.live==2&&!c.cpu.active);
+ closed_calls=m.calls;retain_control=c.cpu.page;
+ assert(!lvh_close_with_barrier(&c,unpin_controls,&epoch)&&!pinned[0]&&!pinned[1]&&m.live==1&&c.cpu.page&&!c.vmcs.page&&m.calls==closed_calls);
  retain_control=0;assert(lvh_close_with_barrier(&c,unpin_controls,&epoch)&&m.calls==closed_calls);end_case();
  begin_case();lifetime_pin=true;ops.vmxon=deny_on;
- assert(!lvh_open_roles(&c,&ops,&ram,0x80000,0x400000,role_allocate)&&!c.active&&m.live==2);
+ assert(!lvh_open_roles(&c,&ops,&ram,0x80000,0x400000,role_allocate)&&!c.cpu.active&&m.live==2);
  closed_calls=m.calls;assert(lvh_close_with_barrier(&c,unpin_controls,&epoch)&&m.calls==closed_calls);ops.vmxon=on;end_case();
  printf("actual VMXON/VMCS role sites + PMM: %u failure positions PASS (mock VMX only)\n",steps);return 0;}

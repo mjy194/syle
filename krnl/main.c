@@ -1,14 +1,15 @@
 #include <stdbool.h>
 #include "../include/syle/boot.h"
 #include "../include/syle/boot_validate.h"
+#include "../include/syle/hv.h"
 #include "arch/x86_64/exceptions.h"
 
 #include "ring3.h"
 #include "memory.h"
 #include "paging.h"
-#include "vmx.h"
+#include "../hv/vmx.h"
 #ifdef SIMPLE_GUEST_PROTOTYPE
-#include "simple_guest.h"
+#include "../hv/simple_guest.h"
 #endif
 #ifdef SMP_TEST
 #include "smp.h"

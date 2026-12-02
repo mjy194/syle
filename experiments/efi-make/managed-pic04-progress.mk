@@ -7,13 +7,15 @@ M4D_MODS = $(sort $(MG_MODS) linux_progress_diag pit0 pic0 pic0_ports pic0_glue 
 M4D_OBJS = $(addprefix build/m4d-,$(addsuffix .o,$(M4D_MODS))) build/m4d-native-asm.o build/mg-inputs.o build/m4d-main.o build/m4d-exceptions-asm.o
 build/m4d-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(M4D_DEFS) -c $< -o $@
-build/m4d-linux_guest_startup.o: ../krnl/linux_guest_startup.c mg-check-inputs | build
+build/m4d-%.o: ../hv/%.c | build
+	$(CC) $(KFLAGS) $(M4D_DEFS) -c $< -o $@
+build/m4d-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(M4D_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/m4d-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(M4D_DEFS) -c $< -o $@
-build/m4d-exceptions-asm.o: ../krnl/arch/x86_64/linux_exceptions.S | build
+build/m4d-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(M4D_DEFS) -c $< -o $@
-build/m4d-native-asm.o: ../krnl/linux_vcpu_native.S | build
+build/m4d-native-asm.o: ../hv/linux_vcpu_native.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-pic04-progress.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(M4D_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../vmx_memory.h"
+#include "../../hv/vmx_memory.h"
 #define PAGE UINT64_C(4096)
 static struct vmx_memory_snapshot baseline(void) {
     struct vmx_memory_snapshot s={.physical_bits=48,.cpu_mtrr=1,.cpu_pat=1,

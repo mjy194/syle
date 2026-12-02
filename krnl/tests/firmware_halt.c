@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_halt.h"
-#include "../firmware_timer_irq_delivery.h"
+#include "../../hv/firmware_halt.h"
+#include "../../hv/firmware_timer_irq_delivery.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +108,14 @@ int main(void){
  *value(&v,0x4002)&=~(1u<<12);s=(struct fhl_state){0};
  assert(fhl_handle(&s,m,true,true,&v,rd,wr,&trace)==FAT_COMMITTED&&s.halted);
 #endif
+ /* NXE is supported by the extended walker, not the baseline profile. */
+ v=initial();*value(&v,0x2806)=0xd00;
+#ifdef SYLE_M2_WINDOWS
+ s=(struct fhl_state){0};
+ assert(fhl_handle(&s,m,true,true,&v,rd,wr,&trace)==FAT_COMMITTED&&s.halted);
+#else
+ rejected(m,&v);
+#endif
  for(unsigned n=1;n<=23;n++){v=initial();v.fail_read=n;rejected(m,&v);assert(v.reads==n);}
  const struct field invalid[]={
  {0x4402,0x8000000c},{0x4402,52},{0x440c,0},{0x440c,2},{0x440c,UINT64_C(0x100000001)},
@@ -115,7 +123,7 @@ int main(void){
  {0x6822,1},{0x681a,0x401},{0x4016,0x80000020},{0x4408,0x80000020},{0x4408,UINT64_C(1)<<32},
  {0x4002,0x80000000},{0x4002,0x80},{0x4002,0xc0000084},{0x4002,UINT64_C(0x180000080)},
  {0x401e,0x42},{0x401e,0x4c2},{0x4012,0xc004},{0x4012,UINT64_C(0x10000c204)},{0x2802,1},
- {0x6800,0x10033},{0x6804,0x3668},{0x2806,0xd00},{0x6808,1},{0x4816,0xc09b},
+ {0x6800,0x10033},{0x6804,0x3668},{0x2806,0x1500},{0x6808,1},{0x4816,0xc09b},
  {0x4816,UINT64_C(0x10000a09b)},{0x0802,0xb},{0x0802,0x10008},{0x4826,1},{0x4826,2},
  {0x4818,0xc0f3},{0x4818,UINT64_C(0x10000c093)},{0x4000,0x9},{0x4000,UINT64_C(0x100000049)},
  {0x681e,UINT64_MAX},{0x681e,UINT64_C(0x7fffffffffff)},{0x681e,UINT64_C(0x800000000000)}};

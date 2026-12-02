@@ -17,7 +17,7 @@ repo = pathlib.Path(__file__).resolve().parents[2]
 out = pathlib.Path(tempfile.mkdtemp(prefix='syle-n47b-alias-'))
 print('N47B_ALIAS_EVIDENCE', out, flush=True)
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-files = ['krnl/cache_page.c', 'krnl/cache_page.h', 'krnl/tests/cache_page.c',
+files = ['hv/cache_page.c', 'hv/cache_page.h', 'krnl/tests/cache_page.c',
          'efi/tests/nested47b_alias.c', 'efi/tests/nested47b_alias.py']
 for name in files:
     target = out / name
@@ -30,7 +30,7 @@ if args.sanitizer != 'none':
     flags += ['-fsanitize=' + args.sanitizer, '-fno-omit-frame-pointer']
 results = {'sanitizer': args.sanitizer, 'serial_fixture': True, 'hardware_claim': False, 'tests': []}
 for name, source in [('alias', 'efi/tests/nested47b_alias.c'), ('legacy', 'krnl/tests/cache_page.c')]:
-    cmd = [os.environ.get('CC', 'cc'), *flags, str(out / source), str(out / 'krnl/cache_page.c'), '-o', str(out / name)]
+    cmd = [os.environ.get('CC', 'cc'), *flags, str(out / source), str(out / 'hv/cache_page.c'), '-o', str(out / name)]
     (out / (name + '-command.json')).write_text(json.dumps(cmd, indent=2) + '\n')
     build = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (out / (name + '-build.log')).write_text(build.stdout)

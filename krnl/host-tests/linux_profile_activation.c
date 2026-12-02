@@ -1,8 +1,8 @@
 #define main gate_regression
 #include "linux_profile_gate.c"
 #undef main
-#include "../linux_guest_dispatch.h"
-#include "linux_guest_manager.h"
+#include "../../hv/linux_guest_dispatch.h"
+#include "../../hv/linux_guest_manager.h"
 static bool write_live(void*c,uint32_t field,uint64_t value){(void)c;f[field]=value;return true;}
 static bool inv_live(void*c,uint64_t value){(void)c;(void)value;return true;}
 int main(void){
@@ -29,6 +29,6 @@ int main(void){
  assert(lgd_before_entry(&d,&s));result.reason=52;assert(lgd_after_entry(&d,&s,&result));
  f[0x4002]|=1u<<28;assert(!lgd_before_entry(&d,&s)&&d.failed&&d.activation.failed);
  assert(!lgd_dispatch(&d,&s,10)&&lgd_send(&d,1)==-16&&!lgd_reset(&d));
- s.prepared=s.enabled=s.host.active=s.memory.prepared=false;assert(lgd_reset(&d)&&!d.activation.active&&d.activation.kind==LCP_BASELINE);
+ s.prepared=s.enabled=s.host.cpu.active=s.memory.prepared=false;assert(lgd_reset(&d)&&!d.activation.active&&d.activation.kind==LCP_BASELINE);
  free(ram);free(tables);puts("linux_profile_activation: actual gate -> shared CPUID/MSR view, sticky control failure, teardown reset PASS (host only)");
 }

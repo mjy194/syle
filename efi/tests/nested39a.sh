@@ -7,14 +7,14 @@ efi/tests/nested38ca.sh
 out=$(mktemp -d /tmp/syle-nested39a.XXXXXX)
 trap 'rm -rf "$out"' EXIT
 flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ikrnl)
-sources=(krnl/typed_root_concurrent_test.c krnl/typed_root_lease.c krnl/typed_directory_registry.c krnl/typed_directory.c krnl/nested_owner_pool.c krnl/nested_ept_contexts.c krnl/nested_ept_sparse.c krnl/nested_ept.c)
-cc "${flags[@]}" "${sources[@]}" krnl/typed_root_registry.c -o "$out/concurrent"
+sources=(hv/typed_root_concurrent_test.c hv/typed_root_lease.c hv/typed_directory_registry.c hv/typed_directory.c hv/nested_owner_pool.c hv/nested_ept_contexts.c hv/nested_ept_sparse.c hv/nested_ept.c)
+cc "${flags[@]}" "${sources[@]}" hv/typed_root_registry.c -o "$out/concurrent"
 ASAN_OPTIONS=detect_leaks=0 "$out/concurrent"
 # Demonstrate this test rejects reintroducing either old global assumption.
 python3 - "$out" <<'PY'
 from pathlib import Path
 import sys
-source=Path('krnl/typed_root_registry.c').read_text()
+source=Path('hv/typed_root_registry.c').read_text()
 changes={
  'global_fence':('if(!supplied||!healthy(b)||', 'if(directory->version!=version||!supplied||!healthy(b)||'),
  'adjacent_commit':('(b->root_scoped?s->receipt_version>s->evidence_version:', '(b->root_scoped?s->receipt_version==s->evidence_version+1:'),

@@ -1,7 +1,7 @@
 #define main old_regression
 #include "linux_guest_dispatch.c"
 #undef main
-#include "../linux_sysenter_msr.h"
+#include "../../hv/linux_sysenter_msr.h"
 int main(void){
  const uint32_t ids[]={0x174,0x175,0x176},fields[]={0x482a,0x6824,0x6826};
  const uint64_t values[]={0x10,0xffff888000001000ULL,0xffffffff81001234ULL};

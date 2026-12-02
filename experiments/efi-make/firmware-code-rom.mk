@@ -3,7 +3,7 @@
 FQ_KERNEL := build/krnl-code-rom.elf
 FQ_OBSERVER := build/fcode-observer.o
 build/fcode-observer.o: KFLAGS += -DSYLE_FIRMWARE_CODE_ROM
-build/fq-firmware_code_rom.o: ../krnl/firmware_code_rom.c | build
+build/fq-firmware_code_rom.o: ../hv/firmware_code_rom.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/krnl-code-rom.elf: build/fq-firmware_code_rom.o
 .PHONY: firmware-code-rom

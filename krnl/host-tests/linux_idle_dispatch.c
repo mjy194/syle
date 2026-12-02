@@ -1,7 +1,7 @@
 #define main original_tests
 #include "linux_idle_fixture.c"
 #undef main
-#include "linux_idle_pit.h"
+#include "../../hv/linux_idle_pit.h"
 static void writepic(struct pic0*p,unsigned port,uint8_t v){assert(pic0_access(p,port,true,&v));}
 static void setup_timer(struct pt0*p,unsigned reload){assert(pt0_init(p,1));writepic(&p->pic,0x20,17);writepic(&p->pic,0x21,48);writepic(&p->pic,0x21,4);writepic(&p->pic,0x21,1);writepic(&p->pic,0x21,254);uint8_t v=0x34;assert(pit0_access(&p->timer,0,0x43,true,&v));v=reload;assert(pit0_access(&p->timer,0,0x40,true,&v));v=reload>>8;assert(pit0_access(&p->timer,0,0x40,true,&v));}
 static void legacy(void){setup(false);dispatch.config.legacy_pic_enabled=dispatch.config.legacy_idle_advance=true;session.host.caps.primary=UINT64_C(0xffffffff00000000);mock.f[0x4002]=0x80000080;assert(lgd_before_entry(&dispatch,&session));struct lgs_entry_result r={.state_result=LVS_EXIT,.fields_valid=true,.reason=52};assert(lgd_after_entry(&dispatch,&session,&r));setup_timer(&dispatch.legacy.timer,4773);mock.f[0x4826]=1;mock.f[0x6820]=512;}

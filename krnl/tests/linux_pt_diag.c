@@ -1,4 +1,4 @@
-#include "../linux_pt_diag.h"
+#include "../../hv/linux_pt_diag.h"
 #include <assert.h>
 #include <stdio.h>
 static uint64_t m[4096];static unsigned reads;

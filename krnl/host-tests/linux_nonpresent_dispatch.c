@@ -1,8 +1,8 @@
 #define main pf_regression
 #include "linux_nonpresent_pf.c"
 #undef main
-#include "../linux_guest_dispatch.h"
-#include "linux_guest_manager.h"
+#include "../../hv/linux_guest_dispatch.h"
+#include "../../hv/linux_guest_manager.h"
 static bool inv(void*x,uint64_t p){(void)x;(void)p;return true;}
 static bool irq(void*x,unsigned n,bool v){(void)x;(void)v;return n==4;}
 static void initialize(struct lgd_context*d){

@@ -14,7 +14,7 @@ for i in "${!sources[@]}"; do sources[$i]=krnl/${sources[$i]}; done
 cc -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -Ikrnl -I"${EFI_INC:-$EFI_PREFIX/include/efi}" -I"${EFI_INC:-$EFI_PREFIX/include/efi}/x86_64" -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_SPARSE_TEST -DVMX_NESTED_OWNER_CONTEXT_TEST -DVMX_NESTED_ATOMIC_CATALOG_TEST "${sources[@]}" -o "$out/runtime"
 ASAN_OPTIONS=detect_leaks=0 timeout 90 "$out/runtime" 2>&1 | tee "$out/runtime.log"
 
-cc -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DNESTED_PARALLEL_POLICY_ONLY -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_SPARSE_TEST -DVMX_NESTED_OWNER_CONTEXT_TEST -DVMX_NESTED_ATOMIC_CATALOG_TEST -DVMX_NESTED_ATOMIC_RETRACK_TEST -Ikrnl krnl/nested_atomic_retrack_fault_test.c krnl/nested_parallel.c -o "$out/fault"
+cc -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DNESTED_PARALLEL_POLICY_ONLY -DVMX_NESTED_DOMAIN_TEST -DVMX_NESTED_OWNER_SPARSE_TEST -DVMX_NESTED_OWNER_CONTEXT_TEST -DVMX_NESTED_ATOMIC_CATALOG_TEST -DVMX_NESTED_ATOMIC_RETRACK_TEST -Ikrnl hv/nested_atomic_retrack_fault_test.c hv/nested_parallel.c -o "$out/fault"
 ASAN_OPTIONS=detect_leaks=0 "$out/fault" | tee "$out/fault.log"
 python3 efi/tests/nested42b_integration.py | tee "$out/integration.log"
 python3 efi/tests/nested42b_independent_review.py . --efi-prefix "$EFI_PREFIX" | tee "$out/independent.log"

@@ -1,4 +1,4 @@
-#include "../firmware_irq_receipt.h"
+#include "../../hv/firmware_irq_receipt.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){

@@ -10,7 +10,7 @@ p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);a
 for line in (base/'source.sha256').read_text().splitlines():
  h,name=line.split(None,1);f=base/'source'/name.strip();assert hashlib.sha256(f.read_bytes()).hexdigest()==h
  t=dest/name.strip();t.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(f,t)
-files=['krnl/arch/x86_64/exceptions.h','krnl/main.c','krnl/ring3.c','krnl/firmware_managed.h','krnl/firmware_managed.inc','krnl/managed_host_context.h','krnl/virtio_blk/ata_pio.c','krnl/virtio_blk/ata_pio.h','efi/firmware-managed.mk','user/mgmt/firmware_lifecycle.c','user/mgmt/firmware_lifecycle.h','user/mgmt/firmware_lifecycle_entry.S']
+files=['krnl/arch/x86_64/exceptions.h','krnl/main.c','krnl/ring3.c','hv/firmware_managed.h','hv/firmware_managed.inc','hv/managed_host_context.h','krnl/virtio_blk/ata_pio.c','krnl/virtio_blk/ata_pio.h','efi/firmware-managed.mk','user/mgmt/firmware_lifecycle.c','user/mgmt/firmware_lifecycle.h','user/mgmt/firmware_lifecycle_entry.S']
 for name in files:
  t=dest/name
  t.parent.mkdir(parents=True,exist_ok=True)
@@ -18,7 +18,7 @@ for name in files:
  if source.suffix == ".mk":
      source = repo / "experiments/efi-make" / source.name
  shutil.copy2(source, t)
-f=dest/'krnl/firmware_ovmf_quiet_observe.c';s=f.read_text()
+f=dest/'hv/firmware_ovmf_quiet_observe.c';s=f.read_text()
 s=once(s,'static bool observation_deferred,observation_finished;', 'static bool observation_deferred,observation_finished;\nstatic void fmg_emit(uint8_t);\nstatic bool fmg_input(void);')
 s=once(s,'static void console_live_byte(uint8_t b){char text[2]={(char)b,0};log_text(text);}', 'static void console_live_byte(uint8_t b){fmg_emit(b);}')
 s=s.replace('!disk_input()', '!fmg_input()')

@@ -1,4 +1,5 @@
 #include "vtd_iommu.h"
+#include "pci_dma_scope.h"
 #include "memory.h"
 #include "paging.h"
 #include <stddef.h>
@@ -18,6 +19,9 @@ extern void log_hex(uint64_t);
 
 #define GSTS_ONE_SHOT_MASK 0x96ffffffu
 #define VTD_MAX_UNITS 4u
+/* Two roots, eight PDs, 4096 PTs, plus per-unit roots/default context and
+ * at most sixteen selected buses per unit. Bound before allocating. */
+#define VTD_MAX_PAGES (2u+8u+4096u+VTD_MAX_UNITS*(2u+16u))
 
 struct vtd_unit {
     bool enabled;
@@ -29,6 +33,8 @@ struct vtd_unit {
 static struct {
     unsigned count;
     struct vtd_unit units[VTD_MAX_UNITS];
+    unsigned page_count;
+    uint64_t pages[VTD_MAX_PAGES];
 } vtd;
 
 static inline uint32_t vrd32(struct vtd_unit *u, uint32_t off) {
@@ -67,13 +73,33 @@ static const uint8_t *phys_view(uint64_t pa) {
 }
 
 static uint64_t alloc_zero_page(uint64_t **va_out) {
+    if (vtd.page_count == VTD_MAX_PAGES) return 0;
     uint64_t pa = pmm_alloc_page();
     if (!pa) return 0;
+    /* Record before mapping: mapping failure must not lose allocation ownership. */
+    vtd.pages[vtd.page_count++] = pa;
     uint64_t *va = (uint64_t *)paging_phys_to_virt(pa);
-    if (!va) { (void)pmm_free_page(pa); return 0; }
+    if (!va) return 0;
     for (unsigned i = 0; i < 512u; i++) va[i] = 0;
     *va_out = va;
     return pa;
+}
+static bool release_pages(void) {
+    while (vtd.page_count) {
+        unsigned last = vtd.page_count - 1;
+        if (!pmm_free_page(vtd.pages[last])) return false;
+        vtd.pages[last] = 0;
+        vtd.page_count = last;
+    }
+    return true;
+}
+
+static uint32_t config_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
+    uint32_t address = 0x80000000u | ((uint32_t)bus << 16) | (dev << 11) | (fn << 8) | (off & 0xfcu);
+    uint32_t value;
+    __asm__ volatile("outl %0, %1" : : "a"(address), "Nd"((uint16_t)0xcf8));
+    __asm__ volatile("inl %1, %0" : "=a"(value) : "Nd"((uint16_t)0xcfc));
+    return value;
 }
 
 static uint64_t find_drhd_base(uint64_t rsdp_pa, uint8_t bus, uint8_t dev, uint8_t fn) {
@@ -105,6 +131,22 @@ static uint64_t find_drhd_base(uint64_t rsdp_pa, uint8_t bus, uint8_t dev, uint8
     }
     if (!dmar || dmar_len < 48u || dmar_len > 65536u) return 0;
 
+    /* Firmware may continue DMA into RMRR memory. Until that memory is
+     * represented in the guest domain, keep affected functions on host. */
+    for (uint32_t off = 48u; off + 4u <= dmar_len; ) {
+        uint16_t type = u16(dmar + off), len = u16(dmar + off + 2u);
+        if (len < 4u || off + len > dmar_len) return 0;
+        if (type == 1u && len >= 24u && u16(dmar + off + 6u) == 0u) {
+            for (uint32_t p = 24u; p + 6u <= len; ) {
+                uint8_t n = dmar[off + p + 1u];
+                if (n < 8u || p + n > len) return 0;
+                if (pci_scope_matches(config_read, dmar + off + p, bus, dev, fn)) return 0;
+                p += n;
+            }
+        }
+        off += len;
+    }
+
     uint64_t fallback_all = 0;
     for (uint32_t off = 48u; off + 4u <= dmar_len; ) {
         uint16_t type = u16(dmar + off);
@@ -122,11 +164,8 @@ static uint64_t find_drhd_base(uint64_t rsdp_pa, uint8_t bus, uint8_t dev, uint8
                     uint8_t dtype = dmar[off + doff];
                     uint8_t dlen = dmar[off + doff + 1u];
                     if (dlen < 6u || doff + dlen > slen) break;
-                    uint8_t start_bus = dmar[off + doff + 5u];
-                    if (dtype == 1u && dlen == 8u && start_bus == bus &&
-                        dmar[off + doff + 6u] == dev && dmar[off + doff + 7u] == fn) {
-                        return base;
-                    }
+                    if ((dtype == 1u || dtype == 2u) &&
+                        pci_scope_matches(config_read, dmar + off + doff, bus, dev, fn)) return base;
                     doff += dlen;
                 }
             }
@@ -163,10 +202,25 @@ static bool vtd_inv_context_and_iotlb(struct vtd_unit *u) {
     return false;
 }
 
-/* Build both 4-level (pml4_pa) and 3-level (pdpt_pa) roots sharing the same
- * guest 4 GiB RAM page tables so dmar0 (39-bit or 48-bit) and dmar1 can share it. */
-static bool build_slpt_shared(const struct firmware_memory *mem,
+static bool dma_ranges_valid(const struct host_dma_range *ranges,size_t count){
+    const uint64_t limit=UINT64_C(8)<<30;
+    uint64_t end=0;
+    if(!ranges||!count||count>4096u)return false;
+    for(size_t r=0;r<count;r++){
+        const struct host_dma_range *v=&ranges[r];
+        if(!v->pages||!v->page_count||(v->page_count&511u)||
+           (v->iova&((UINT64_C(1)<<21)-1))||v->iova<end||v->iova>=limit||
+           v->page_count>(limit-v->iova)/4096u)return false;
+        end=v->iova+v->page_count*4096u;
+        for(size_t p=0;p<v->page_count;p++)
+            if(!v->pages[p]||(v->pages[p]&~UINT64_C(0x000ffffffffff000)))return false;
+    }
+    return true;
+}
+/* Build 4-level and 3-level roots over the same explicit DMA ranges. */
+static bool build_slpt_shared(const struct host_dma_range *ranges, size_t range_count,
                               uint64_t *pml4_pa_out, uint64_t *pdpt_pa_out) {
+    if(!dma_ranges_valid(ranges,range_count))return false;
     uint64_t *pml4 = 0, *pdpt = 0;
     uint64_t pml4_pa = alloc_zero_page(&pml4);
     uint64_t pdpt_pa = alloc_zero_page(&pdpt);
@@ -174,8 +228,9 @@ static bool build_slpt_shared(const struct firmware_memory *mem,
     pml4[0] = pdpt_pa | 3u;
 
     uint64_t *pds[8] = {0};
-    for (unsigned i = 0; i < FWM_RAM_TABLES; i++) {
-        uint64_t base_gpa = fwm_page_gpa(i * 512u);
+    for (size_t r = 0; r < range_count; r++) {
+      for (size_t page = 0; page < ranges[r].page_count; page += 512u) {
+        uint64_t base_gpa = ranges[r].iova + page * 4096u;
         unsigned pdpt_idx = (unsigned)((base_gpa >> 30) & 511u);
         unsigned pd_idx = (unsigned)((base_gpa >> 21) & 511u);
         if (pdpt_idx >= 8u) return false;
@@ -189,8 +244,9 @@ static bool build_slpt_shared(const struct firmware_memory *mem,
         if (!pt_pa) return false;
         pds[pdpt_idx][pd_idx] = pt_pa | 3u;
         for (unsigned j = 0; j < 512u; j++) {
-            pt[j] = mem->ram[i * 512u + j] | 3u; /* Read | Write */
+            pt[j] = ranges[r].pages[page + j] | 3u; /* Read | Write */
         }
+    }
     }
     *pml4_pa_out = pml4_pa;
     *pdpt_pa_out = pdpt_pa;
@@ -198,7 +254,7 @@ static bool build_slpt_shared(const struct firmware_memory *mem,
 }
 
 static bool init_one_unit(struct vtd_unit *u, uint64_t base,
-                          const struct vtd_bdf *devs, const uint64_t *dev_bases, unsigned count,
+                          const struct host_dma_device *devs, const uint64_t *dev_bases, unsigned count,
                           uint64_t pml4_pa, uint64_t pdpt_pa) {
     volatile uint8_t *regs = (volatile uint8_t *)paging_map_mmio(base, 4096u);
     if (!regs) {
@@ -225,36 +281,40 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
     uint64_t aw_code = use_4level ? 2u : 1u;
     uint64_t slpt_pa = use_4level ? pml4_pa : pdpt_pa;
 
-    uint64_t *root_tbl = 0, *ctx_target = 0, *ctx_pt = 0;
+    /* Unassigned devices must retain host DMA access. */
+    if (!has_pt) return false;
+    uint64_t *root_tbl = 0, *ctx_pt = 0;
     uint64_t root_pa = alloc_zero_page(&root_tbl);
-    uint64_t ctx_target_pa = alloc_zero_page(&ctx_target);
     uint64_t ctx_pt_pa = alloc_zero_page(&ctx_pt);
-    if (!root_pa || !ctx_target_pa || !ctx_pt_pa) return false;
-
+    if (!root_pa || !ctx_pt_pa) return false;
     for (unsigned d = 0; d < 256u; d++) {
-        if (has_pt) {
-            ctx_pt[d * 2u] = (UINT64_C(2) << 2) | 1u;
-            ctx_pt[d * 2u + 1u] = (UINT64_C(2) << 8) | aw_code;
-            ctx_target[d * 2u] = (UINT64_C(2) << 2) | 1u;
-            ctx_target[d * 2u + 1u] = (UINT64_C(2) << 8) | aw_code;
-        }
+        ctx_pt[d * 2u] = (UINT64_C(2) << 2) | 1u;
+        ctx_pt[d * 2u + 1u] = (UINT64_C(2) << 8) | aw_code;
     }
-
-    for (unsigned i = 0; i < count; i++) {
-        if (dev_bases[i] != base || devs[i].bus != 0u) continue;
-        unsigned devfn = ((unsigned)devs[i].dev << 3) | (unsigned)devs[i].fn;
-        ctx_target[devfn * 2u] = (slpt_pa & ~UINT64_C(0xfff)) | 1u; /* P=1, T=0 */
-        ctx_target[devfn * 2u + 1u] = (UINT64_C(1) << 8) | aw_code; /* DID=1, AW */
-    }
-
     for (unsigned b = 0; b < 256u; b++) {
-        uint64_t cpa = (b == 0u) ? ctx_target_pa : ctx_pt_pa;
+        bool selected = false;
+        for (unsigned i = 0; i < count; i++)
+            if (dev_bases[i] == base && devs[i].bus == b) selected = true;
+        uint64_t *ctx = ctx_pt;
+        uint64_t cpa = ctx_pt_pa;
+        if (selected) {
+            cpa = alloc_zero_page(&ctx);
+            if (!cpa) return false;
+            for (unsigned j = 0; j < 512; j++) ctx[j] = ctx_pt[j];
+            for (unsigned i = 0; i < count; i++) {
+                if (dev_bases[i] != base || devs[i].bus != b) continue;
+                unsigned devfn = ((unsigned)devs[i].dev << 3) | devs[i].fn;
+                ctx[devfn * 2u] = (slpt_pa & ~UINT64_C(0xfff)) | 1u;
+                ctx[devfn * 2u + 1u] = (UINT64_C(1) << 8) | aw_code;
+            }
+        }
         root_tbl[b * 2u] = (cpa & ~UINT64_C(0xfff)) | 1u;
-        root_tbl[b * 2u + 1u] = 0;
     }
 
     __asm__ volatile("mfence; wbinvd; mfence" ::: "memory");
 
+    /* Track even an enable/disable command whose completion times out. */
+    u->enabled = true;
     uint32_t gsts = vrd32(u, VTD_GSTS);
     if (gsts & (1u << 31)) {
         vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) & ~(1u << 31));
@@ -288,9 +348,13 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
     return true;
 }
 
-bool vtd_init_for_devices(uint64_t acpi_rsdp, const struct vtd_bdf *devs,
-                          unsigned count, const struct firmware_memory *mem) {
-    if (vtd.count || !acpi_rsdp || !devs || !count || count > 16u || !mem || !mem->prepared || fwb_kvm_environment())
+bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
+    return find_drhd_base(rsdp, bus, dev, fn) != 0;
+}
+
+bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
+                          unsigned count, const struct host_dma_range *ranges, size_t range_count) {
+    if (vtd.count || vtd.page_count || !acpi_rsdp || !devs || !count || count > 16u || !dma_ranges_valid(ranges, range_count) || fwb_kvm_environment())
         return false;
 
     uint64_t dev_bases[16];
@@ -300,13 +364,15 @@ bool vtd_init_for_devices(uint64_t acpi_rsdp, const struct vtd_bdf *devs,
     for (unsigned i = 0; i < count; i++) {
         uint64_t b = find_drhd_base(acpi_rsdp, devs[i].bus, devs[i].dev, devs[i].fn);
         dev_bases[i] = b;
-        if (!b) continue;
+        if (!b) return false;
         bool seen = false;
         for (unsigned j = 0; j < unique_count; j++) {
             if (unique_bases[j] == b) { seen = true; break; }
         }
-        if (!seen && unique_count < VTD_MAX_UNITS)
+        if (!seen) {
+            if (unique_count == VTD_MAX_UNITS) return false;
             unique_bases[unique_count++] = b;
+        }
     }
     if (!unique_count) {
         log_text("VTD.NO_DRHD\n");
@@ -314,37 +380,43 @@ bool vtd_init_for_devices(uint64_t acpi_rsdp, const struct vtd_bdf *devs,
     }
 
     uint64_t pml4_pa = 0, pdpt_pa = 0;
-    if (!build_slpt_shared(mem, &pml4_pa, &pdpt_pa)) {
+    if (!build_slpt_shared(ranges, range_count, &pml4_pa, &pdpt_pa)) {
         log_text("VTD.SLPT_ALLOC_FAIL\n");
         return false;
     }
 
     for (unsigned u = 0; u < unique_count; u++) {
-        if (!init_one_unit(&vtd.units[vtd.count], unique_bases[u],
+        struct vtd_unit *unit = &vtd.units[vtd.count++];
+        *unit = (struct vtd_unit){0};
+        if (!init_one_unit(unit, unique_bases[u],
                            devs, dev_bases, count, pml4_pa, pdpt_pa)) {
-            vtd_disable();
+            /* Caller must quiesce devices before retryable teardown. */
             return false;
         }
-        vtd.count++;
     }
     return vtd.count > 0;
 }
 
-void vtd_disable(void) {
+bool host_dma_disable(void) {
+    bool stopped = true;
     for (unsigned i = 0; i < vtd.count; i++) {
         struct vtd_unit *u = &vtd.units[i];
-        if (!u->enabled || !u->regs) continue;
+        if (!u->enabled) continue;
+        if (!u->regs) { stopped = false; continue; }
         uint32_t gsts = vrd32(u, VTD_GSTS);
         vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) & ~(1u << 31));
-        (void)vtd_wait_gsts(u, 1u << 31, 0);
+        if (!vtd_wait_gsts(u, 1u << 31, 0)) { stopped = false; continue; }
         u->enabled = false;
     }
+    if (!stopped) return false;
+    if (!release_pages()) return false;
     vtd.count = 0;
+    return true;
 }
 
-bool vtd_active(void) { return vtd.count > 0; }
+bool host_dma_active(void) { return vtd.count > 0 || vtd.page_count > 0; }
 
-void vtd_log_status(void) {
+void host_dma_log_status(void) {
     for (unsigned i = 0; i < vtd.count; i++) {
         struct vtd_unit *u = &vtd.units[i];
         if (!u->regs) continue;

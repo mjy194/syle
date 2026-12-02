@@ -1,4 +1,4 @@
-#include "../simple_guest.h"
+#include "../../hv/simple_guest.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

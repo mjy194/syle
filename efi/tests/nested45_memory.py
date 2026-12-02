@@ -6,7 +6,7 @@ repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(tempfile.mkdte
 for d in ('krnl','include','efi/tests','efi/src'):shutil.copytree(repo/d,out/d)
 legacy=(out/'efi/tests/nested41c_memory.c').read_text().replace('ram[NAM_OWNED_PAGES]', 'ram[NAM_OWNED_PAGES+10]').replace('(NAM_OWNED_PAGES+1)*4096', '(NAM_OWNED_PAGES+11)*4096').replace('allocated<NAM_OWNED_PAGES', 'allocated<NAM_OWNED_PAGES+10').replace('before[NAM_OWNED_PAGES]', 'before[NAM_OWNED_PAGES+10]').replace('saved[NAM_OWNED_PAGES]', 'saved[NAM_OWNED_PAGES+10]')
 (out/'efi/tests/nested41c_memory.c').write_text(legacy)
-fixture=(out/'krnl/nested_owner_atomic_maintenance_test.c').read_text().replace('int main(void)','int unused_owner_main(void)')
+fixture=(out/'hv/nested_owner_atomic_maintenance_test.c').read_text().replace('int main(void)','int unused_owner_main(void)')
 assert fixture.count('assert(nested_atomic_memory_prepare(&m,&d,id));')==1
 fixture=fixture.replace('assert(nested_atomic_memory_prepare(&m,&d,id));','assert(nested_atomic_memory_prepare_1g(&m,&d,id));')
 (out/'krnl/n45_owner_fixture.inc').write_text(fixture)

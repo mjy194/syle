@@ -8,7 +8,7 @@ repo=pathlib.Path(__file__).resolve().parents[2]
 out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n46b-provision-'))
 print('N46B_PROVISION_EVIDENCE', out, flush=True)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-files=['krnl/nested_atomic_uc_provision.h','krnl/nested_atomic_uc_provision.c','efi/tests/nested46b_provision_test.c']
+files=['hv/nested_atomic_uc_provision.h','hv/nested_atomic_uc_provision.c','efi/tests/nested46b_provision_test.c']
 for name in files: shutil.copy2(repo/name,out/pathlib.Path(name).name)
 (out/'source-sha256.json').write_text(json.dumps({name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in files},indent=2)+'\n')
 flags=['-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-fno-pie','-no-pie','-I'+str(out)]

@@ -1,6 +1,6 @@
 #ifndef SYLE_HOST_LGM_AUDIT_H
 #define SYLE_HOST_LGM_AUDIT_H
-#include "../../krnl/linux_guest_memory.h"
+#include "../../hv/linux_guest_memory.h"
 /* Read-only consistency audit, NOT DMA admission or a pin/ownership proof.
  * Caller freezes memory, allocator, EPT and all vCPUs for the whole call.
  * Operates on the real LGM ledger shape, no caller-created owner label.

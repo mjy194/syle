@@ -1,4 +1,4 @@
-#include "../linux_vcpu_state.h"
+#include "../../hv/linux_vcpu_state.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -12,7 +12,7 @@ static uint64_t registers[LVS_MSR_COUNT];
 static uint64_t pmm_alloc_page(void){return (uintptr_t)pages[pages_used++];}
 static void *paging_phys_to_virt(uint64_t p){return (void*)(uintptr_t)p;}
 static bool irq_write(void *x,uint32_t f,uint64_t v){(void)x;(void)f;(void)v;return true;}
-#include "../../m2/platform/krnl/firmware_windows_msr_switch.inc"
+#include "../../hv/firmware_windows_msr_switch.inc"
 static unsigned index_of(uint32_t n){
  for(unsigned i=0;i<LVS_MSR_COUNT;i++)if(lvs_msr_ids[i]==n)return i;
  assert(0);return 0;

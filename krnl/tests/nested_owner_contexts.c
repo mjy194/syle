@@ -1,5 +1,5 @@
-#include "../nested_owner_pool.h"
-#include "../nested_ept_contexts.h"
+#include "../../hv/nested_owner_pool.h"
+#include "../../hv/nested_ept_contexts.h"
 #include <assert.h>
 #include <stdio.h>
 static _Alignas(4096) unsigned char mem[32][4096];

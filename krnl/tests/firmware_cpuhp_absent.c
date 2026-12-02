@@ -1,4 +1,4 @@
-#include "../firmware_cpuhp_absent.h"
+#include "../../hv/firmware_cpuhp_absent.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

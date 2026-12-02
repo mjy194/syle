@@ -1,5 +1,5 @@
-#include "../device_guest.h"
-#include "../mmio_decode.h"
+#include "../../hv/device_guest.h"
+#include "../../hv/mmio_decode.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

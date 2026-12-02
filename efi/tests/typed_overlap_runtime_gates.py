@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[2]
-source = (ROOT / 'krnl/nested_typed_dynamic_maintenance.inc').read_text()
+source = (ROOT / 'hv/nested_typed_dynamic_maintenance.inc').read_text()
 def function(name):
     # Balanced braces preserve complete production bodies; declarations unique.
     start = source.index('static ' + name)
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='syle-overlap-gates-') as temp:
     for name, body in [('production', parts+entry+checkpoint), ('serial_turn', parts+serial+checkpoint), ('late_teardown', parts+entry+checkpoint.replace(gate,''))]:
         (out/'typed-overlap-runtime-gates.inc').write_text(body)
         binary = out/name
-        subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',*shlex.split(defines),'-I',str(out),str(ROOT/'krnl/tests/typed_overlap_runtime_gates.c'),'-o',str(binary),str(ROOT/'krnl/typed_root_overlap.c')],check=True)
+        subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',*shlex.split(defines),'-I',str(out),str(ROOT/'krnl/tests/typed_overlap_runtime_gates.c'),'-o',str(binary),str(ROOT/'hv/typed_root_overlap.c')],check=True)
         result = subprocess.run([str(binary)],capture_output=True,text=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
         if name=='production':
             assert result.returncode==0, result.stdout+result.stderr

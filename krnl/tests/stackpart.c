@@ -1,9 +1,9 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../ept.h"
+#include "../../hv/ept.h"
 #include "../memory.h"
-#include "../vmx_memory.h"
+#include "../../hv/vmx_memory.h"
 static _Alignas(4096) unsigned char memory[32][4096];
 static unsigned count,live,flushes,fail_after=32;
 static bool used[32];

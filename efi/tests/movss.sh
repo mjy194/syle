@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic.c ../krnl/lapic.c -o build/lapic-policy-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic.c ../hv/lapic.c -o build/lapic-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/lapic-policy-test
 make -f ../experiments/efi-make/Makefile vmx-movss
 set +e

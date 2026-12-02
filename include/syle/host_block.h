@@ -1,0 +1,63 @@
+#ifndef SYLE_HOST_BLOCK_H
+#define SYLE_HOST_BLOCK_H
+#include <stdbool.h>
+#include <stdint.h>
+/* Exclusive synchronous storage. Success of flush means stable backing;
+ * failure may follow partial I/O and poisons the entire device. No callback
+ * may reenter, mutate queue metadata, or resume the guest. */
+/* Optional contiguous transfer window owned exclusively by the backing store. */
+#ifdef SYLE_M2_WINDOWS
+#define VRW_BATCH_SECTORS 128u
+#else
+#define VRW_BATCH_SECTORS 16u
+#endif
+struct vrw_batch {
+ unsigned sectors;
+ bool (*transfer)(void*,bool,uint64_t,unsigned,uint8_t*);
+ uint8_t bytes[512*VRW_BATCH_SECTORS];
+};
+struct vrw_store {
+ void *ctx;uint64_t sectors;
+ bool (*read)(void*,uint64_t,uint8_t[512]);
+ bool (*write)(void*,uint64_t,const uint8_t[512]);
+ bool (*flush)(void*);
+ struct vrw_batch *batch;
+};
+/* One serialized binding. Move the whole value for early-boot handoff and
+ * clear the source; do not duplicate or alter an active binding. Callbacks
+ * remain valid until close succeeds. Failed close retains the binding.
+ * Driver probe/cache allocations remain kernel-owned even when bind fails;
+ * closing a binding does not promise release of those long-lived pools. */
+struct host_block_binding {
+ struct vrw_store store;
+ bool usb;
+ bool (*close)(void); /* Host-owned callback; consumers use host_block_close. */
+ bool (*service)(void (*work)(void*),void *context); /* Optional cooperative executor. */
+ bool pending, servicing; /* Host-owned; never move a running binding. */
+};
+enum host_block_progress { HOST_BLOCK_REJECTED, HOST_BLOCK_PENDING, HOST_BLOCK_DONE };
+/* Submit work/context once; pass NULL/NULL to continue it. Work/context and all accessed
+ * Guest memory must remain live until DONE. No reentry, parallel calls, guest
+ * resume from work, or close while pending. DONE means callback completion,
+ * not I/O success: work publishes its own result. REJECTED preserves the task.
+ * Bindings without an executor reject this optional operation. */
+enum host_block_progress host_block_service(struct host_block_binding *,void (*work)(void*),void *context);
+bool host_block_bind(struct host_block_binding *);
+/* Transfer a quiescent live binding into an unbound destination. Failure
+ * changes neither object; success clears the source. No driver close/reopen. */
+bool host_block_take(struct host_block_binding *destination,struct host_block_binding *source);
+bool host_block_close(struct host_block_binding *);
+/* Serialized management-context diagnostics. Reporting consumes completed
+ * driver counters and writes to the host log; ticks labels the whole sample.
+ * Unsupported bindings emit nothing / return false without modifying out. */
+void host_block_report_cost(const struct host_block_binding *,uint64_t generation,uint64_t ticks);
+bool host_block_write_commands(const struct host_block_binding *,uint64_t *out);
+/* Append driver failure details; no I/O, close or task cancellation. */
+void host_block_report_failure(const struct host_block_binding *);
+struct host_block_controller { uint8_t bus,device,function; };
+/* Snapshot of the current native boot-storage controller in PCI segment 0.
+ * Serialized with driver binding/close. False leaves output unchanged.
+ * Currently reports the native USB backend; the KVM-only legacy ATA backend
+ * is outside native passthrough. This is not a complete PCI ownership map. */
+bool host_block_boot_controller(struct host_block_controller *);
+#endif

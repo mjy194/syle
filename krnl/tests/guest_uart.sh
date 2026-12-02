@@ -8,6 +8,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 cc=${CC:-cc}
 $cc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -fno-omit-frame-pointer -no-pie tests/guest_uart.c guest_uart.c -o "$tmp/uart"
+    -fno-omit-frame-pointer -no-pie tests/guest_uart.c ../hv/guest_uart.c -o "$tmp/uart"
 "$tmp/uart"
-$cc -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only guest_uart.c
+$cc -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only ../hv/guest_uart.c

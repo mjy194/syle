@@ -27,7 +27,7 @@ r = subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', '-s', '--e
 assert r.returncode == 0, r.stderr
 profile = r.stdout.split()
 assert '-DVMX_NESTED_SOURCE_REPLACE_TEST' in profile
-runtime = root/'krnl/nested_source_replace_runtime.inc'
+runtime = root/'hv/nested_source_replace_runtime.inc'
 source = runtime.read_text()
 begin = source.index('static bool atomic_checkpoint(')
 end = source.index('static bool atomic_final(', begin)

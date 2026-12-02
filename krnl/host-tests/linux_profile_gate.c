@@ -1,7 +1,7 @@
-#include "../linux_profile_gate.h"
-#include "../linux_profile_activation.h"
-#include "../linux_acpi_reduced.h"
-#include "linux_guest_session.h"
+#include "../../hv/linux_profile_gate.h"
+#include "../../hv/linux_profile_activation.h"
+#include "../../hv/linux_acpi_reduced.h"
+#include "../../hv/linux_guest_session.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,11 +19,11 @@ static bool now_alt(void*c,uint64_t*v){return now(c,v);}
 static void put(uint8_t*p,uint64_t v,unsigned n){for(unsigned i=0;i<n;i++)p[i]=(uint8_t)(v>>(i*8));}
 static void setup(void){memset(&s,0,sizeof s);memset(&tx,0,sizeof tx);memset(&lio,0,sizeof lio);memset(f,0,sizeof f);memset(ram,0,LGM_RAM_SIZE);memset(tables,0,LGM_TABLE_COUNT*4096);readfail=clockfail=false;current_time=1;
  guest_apic_init_mode(&apic,1,false);ioapic_init_guest(&io,gia_enqueue,&gia);assert(gia_init(&gia,&apic,&io,123,true));assert(lams_init(&tx,&apic,123,&gia,gia_notify));assert(lio_init(&lio,&gia));cfg=(struct lad_config){.transactions=&tx,.irq=&gia,.now=now,.ioapic=&lio};
- s.prepared=s.enabled=s.host.active=s.host.ready=s.memory.prepared=s.state.ready=s.state.guest_valid=true;s.host.caps.physical_bits=32;s.host.caps.timer_shift=5;
+ s.prepared=s.enabled=s.host.cpu.active=s.host.ready=s.memory.prepared=s.state.ready=s.state.guest_valid=true;s.host.caps.physical_bits=32;s.host.caps.timer_shift=5;
  s.memory.owner.map=map;s.platform.read_field=rd;s.hop.vmwrite=s.host.owner.vmwrite=wr;s.memory.plan.ram_size=LGM_RAM_SIZE;s.memory.plan.params_addr=0x90000;s.memory.entry.rip=0x1000200;s.memory.entry.rsp=0x80000;s.native.gpr[4]=0x90000; /* Native index4 is RSI, Linux boot_params. */
  for(unsigned i=0;i<LGM_PAGE_COUNT;i++)s.memory.pages[i]=0x100000+(uint64_t)i*4096;
  for(unsigned i=0;i<LGM_TABLE_COUNT;i++)s.memory.tables[i]=0x20000000+(uint64_t)i*4096;
- s.memory.eptp=s.host.eptp=s.memory.tables[0]|0x1e;
+ s.memory.eptp=s.host.vmcs.eptp=s.memory.tables[0]|0x1e;
  put(tables,s.memory.tables[1]|7,8);put(tables+4096,s.memory.tables[2]|7,8);
  for(unsigned i=0;i<LGM_PT_COUNT;i++){put(tables+8192+8*i,s.memory.tables[i+3]|7,8);for(unsigned j=0;j<512;j++)put(tables+(i+3)*4096+8*j,s.memory.pages[i*512+j]|0x37,8);}
  f[0x4000]=0x49;f[0x4002]=(1u<<7)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<15)|(1u<<16)|(1u<<19)|(1u<<20)|(1u<<23)|(1u<<24)|(1u<<29)|(1u<<30)|(1u<<31);

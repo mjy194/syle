@@ -8,8 +8,8 @@ repo = pathlib.Path(__file__).resolve().parents[2]
 out = pathlib.Path(tempfile.mkdtemp(prefix='syle-n47a-dispatch-'))
 print('N47A_DISPATCH_EVIDENCE', out, flush=True)
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-files = ['krnl/nested_domain.c', 'krnl/nested_domain.h', 'krnl/nested_domain_dispatch.c',
-         'krnl/nested_domain_dispatch.h', 'krnl/nested_vmx.c', 'krnl/nested_vmx.h',
+files = ['hv/nested_domain.c', 'hv/nested_domain.h', 'hv/nested_domain_dispatch.c',
+         'hv/nested_domain_dispatch.h', 'hv/nested_vmx.c', 'hv/nested_vmx.h',
          'krnl/tests/nested_domain_dispatch.c', 'krnl/tests/nested_domain_maintenance.c',
          'efi/tests/nested47a_dispatch.c', 'efi/tests/nested47a_dispatch.py']
 for name in files:

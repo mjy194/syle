@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "../vmx.h"
+#include "../../hv/vmx.h"
 int main(void) {
     struct vmx_caps good={.feature_control=5,
         .basic=(6ULL<<50)|(4096ULL<<32)|42,

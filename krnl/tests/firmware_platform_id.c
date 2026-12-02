@@ -1,4 +1,4 @@
-#include "../firmware_platform_id.h"
+#include "../../hv/firmware_platform_id.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

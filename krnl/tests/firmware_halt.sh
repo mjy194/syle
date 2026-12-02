@@ -8,12 +8,12 @@ for profile in default windows windows_trace; do
  if [ "$profile" != default ]; then flags=-DSYLE_M2_WINDOWS; fi
  if [ "$profile" = windows_trace ]; then flags="$flags -DSYLE_TRACE_E1_CR8"; fi
  ${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DSYLE_FMM_DE_CONFIG \
-  "$here/../firmware_layout.c" "$here/../firmware_memory.c" "$here/../firmware_mmio_memory.c" \
-  "$here/../firmware_halt.c" "$here/../linux_external_irq.c" "$here/../firmware_timer_irq_owner.c" \
-  "$here/../firmware_timer_irq_session.c" "$here/../firmware_irq_receipt.c" \
-  "$here/../firmware_irq_native_evidence.c" "$here/../firmware_timer_irq_delivery.c" \
+  "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hv/firmware_mmio_memory.c" \
+  "$here/../../hv/firmware_halt.c" "$here/../../hv/linux_external_irq.c" "$here/../../hv/firmware_timer_irq_owner.c" \
+  "$here/../../hv/firmware_timer_irq_session.c" "$here/../../hv/firmware_irq_receipt.c" \
+  "$here/../../hv/firmware_irq_native_evidence.c" "$here/../../hv/firmware_timer_irq_delivery.c" \
   "$here/firmware_halt.c" -o "$tmp/test"
  ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 done
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
- -c "$here/../firmware_halt.c" -o "$tmp/halt.o"
+ -c "$here/../../hv/firmware_halt.c" -o "$tmp/halt.o"

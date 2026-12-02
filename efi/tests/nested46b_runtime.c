@@ -15,11 +15,11 @@
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include <time.h>
-#include "../../krnl/nested_parallel.h"
+#include "../../hv/nested_parallel.h"
 #include "../../krnl/smp_vmx.h"
-#include "../../krnl/cache_maintenance.h"
-#include "../../krnl/nested_atomic_multiround.h"
-#include "../../krnl/nested_atomic_uc_provision.h"
+#include "../../hv/cache_maintenance.h"
+#include "../../hv/nested_atomic_multiround.h"
+#include "../../hv/nested_atomic_uc_provision.h"
 static struct nested_domain_memory domain_memory;
 static struct nested_parallel_runtime nested_runs[2];
 static struct smp_vmx_context bsp_vmx,ap_vmx;
@@ -100,7 +100,7 @@ static void log_text(const char *p){(void)p;protect_as_pte();}
 static void log_hex(uint64_t n){(void)n;}
 #include "runtime_prepare.h"
 #include "runtime_inventory.h"
-#include "../../krnl/nested_atomic_uc_bootstrap.inc"
+#include "../../hv/nested_atomic_uc_bootstrap.inc"
 static void restore_target(void){if(protected_target){assert(!mprotect(ram[14],4096,PROT_READ|PROT_WRITE));protected_target=false;}}
 static void setup(void){
  restore_target();memset(&atomic_runtime,0,sizeof atomic_runtime);memset(&atomic_uc,0,sizeof atomic_uc);

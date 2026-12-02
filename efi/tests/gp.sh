@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vcpu.c ../krnl/vcpu.c -o build/vcpu-policy-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vcpu.c ../hv/vcpu.c -o build/vcpu-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/vcpu-policy-test
 make -f ../experiments/efi-make/Makefile vmx-gp
 set +e

@@ -3,7 +3,7 @@
  * Roles come from explicit real LGM allocation sites; no ordinal role inference. */
 #define _POSIX_C_SOURCE 200112L
 #include "native_candidate.h"
-#include "../../krnl/linux_guest_memory.h"
+#include "../../hv/linux_guest_memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

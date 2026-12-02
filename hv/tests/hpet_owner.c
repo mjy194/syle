@@ -1,0 +1,52 @@
+#include "../devices/hpet.h"
+#include "../ioapic.h"
+#include "../devices/pic/master.h"
+#include "../linux_host_clock_runtime.h"
+#include <assert.h>
+#include <stdio.h>
+struct firmware_vm {
+ struct {struct {uint64_t epoch,reference;} firmware_apic;} bsp;
+ struct {struct hpet_device hpet;struct hpet_delivery hpet_delivery;
+         struct hpet_access_guard hpet_access;
+         struct {struct ioapic io;} ioapic;
+         struct {struct pic_master_04 master;} legacy;} devices;
+};
+static struct lhcr_source clock_source;
+static struct lhc_sample sample;
+static unsigned samples,commits;
+static bool sample_clock(void *context,struct lhc_sample *out){
+ (void)context;samples++;*out=sample;return true;
+}
+#ifdef SYLE_M2_WINDOWS
+static bool win_profile_hpet;
+static bool firmware_hpet_pulse(void *context){(void)context;assert(0);return false;}
+#include "tick.inc"
+#endif
+#include "access.inc"
+static bool commit(void *context,uint64_t value){commits++;*(uint64_t *)context=value;return true;}
+int main(void){
+ struct firmware_vm a={0},b={0};
+ hpet_init(&a.devices.hpet,false);hpet_init(&b.devices.hpet,false);
+ a.bsp.firmware_apic.epoch=1;b.bsp.firmware_apic.epoch=2;
+ a.bsp.firmware_apic.reference=b.bsp.firmware_apic.reference=100;
+ clock_source=(struct lhcr_source){.properties={.cpu=3},.max_gap=100,.sample=sample_clock};
+ sample=(struct lhc_sample){.tsc=101,.epoch=2,.cpu=3};uint64_t value=0;
+ a.devices.hpet_access.failed=true;
+ assert(!firmware_hpet_access(&a,0xf0,4,true,77,&value,commit)&&!samples&&!commits);
+ assert(firmware_hpet_access(&b,0xf0,4,true,88,&value,commit));
+ assert(samples==1&&commits==1&&b.devices.hpet.count==88&&a.devices.hpet.count==0);
+ assert(a.devices.hpet_access.failed&&!b.devices.hpet_access.failed);
+ /* Time admission must use the selected VM's epoch as well as its device. */
+ a.devices.hpet_access.failed=false;
+ assert(!firmware_hpet_access(&a,0xf0,4,true,77,&value,commit)&&commits==1);
+ sample.epoch=1;
+ assert(firmware_hpet_access(&a,0xf0,4,true,77,&value,commit)&&commits==2);
+ assert(a.devices.hpet.count==77&&b.devices.hpet.count==88);
+#ifdef SYLE_M2_WINDOWS
+ a.devices.hpet_access.busy=true;
+ assert(!firmware_hpet_tick(&a,102)&&a.devices.hpet_access.failed);
+ assert(firmware_hpet_tick(&b,102)&&!b.devices.hpet_access.failed);
+ assert(win_profile_hpet);
+#endif
+ puts("HPET adapter: explicit VM device/guard/time ownership PASS");
+}

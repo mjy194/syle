@@ -17,7 +17,9 @@ HC_MODS = $(MG_MODS) linux_host_clock linux_host_clock_runtime linux_host_clock_
 HC_OBJS = $(addprefix build/$(HC_PREFIX)-,$(addsuffix .o,$(HC_MODS))) build/mb-native-asm.o build/$(MB_EMBED_TAG)-inputs.o build/$(HC_PREFIX)-main.o build/mb-exceptions-asm.o
 build/$(HC_PREFIX)-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(HC_DEFS) -c $< -o $@
-build/$(HC_PREFIX)-linux_guest_startup.o: ../krnl/linux_guest_startup.c mb-check-inputs | build
+build/$(HC_PREFIX)-%.o: ../hv/%.c | build
+	$(CC) $(KFLAGS) $(HC_DEFS) -c $< -o $@
+build/$(HC_PREFIX)-linux_guest_startup.o: ../hv/linux_guest_startup.c mb-check-inputs | build
 	$(CC) $(KFLAGS) $(HC_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/$(HC_PREFIX)-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(HC_DEFS) -c $< -o $@

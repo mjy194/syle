@@ -4,7 +4,7 @@ import argparse,hashlib,json,os,pathlib,resource,shutil,subprocess,tempfile
 p=argparse.ArgumentParser();p.add_argument('--sanitizer',choices=['none','address,undefined','thread'],default='address,undefined');a=p.parse_args()
 repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n46a-core-'));print('N46A_CORE_EVIDENCE',out,flush=True)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0));shutil.copytree(repo/'krnl',out/'krnl')
-fixture=(out/'krnl/typed_root_atomic_maintenance_test.c').read_text();assert fixture.count('int main(void)')==1
+fixture=(out/'hv/typed_root_atomic_maintenance_test.c').read_text();assert fixture.count('int main(void)')==1
 (out/'krnl/n46a_fixture_base.inc').write_text(fixture.replace('int main(void)','int n42a_fixture_main(void)'))
 shutil.copy2(repo/'efi/tests/nested46a_core_test.c',out/'krnl/test.c')
 sources='test.c typed_root_atomic.c typed_root_registry.c typed_root_local_provider.c typed_root_lease.c typed_directory_registry.c typed_directory.c nested_owner_pool.c nested_ept_contexts.c nested_ept_sparse.c nested_ept.c nested_atomic_catalog.c nested_root_catalog.c nested_ept_atomic.c ad_updater_gate.c'.split()

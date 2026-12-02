@@ -2,8 +2,8 @@
 #include "smp_acpi.h"
 #include "smp_cpu.h"
 #ifdef SMP_NESTED_TEST
-#include "nested_parallel.h"
-#include "vmx_memory.h"
+#include "../hv/nested_parallel.h"
+#include "../hv/vmx_memory.h"
 #endif
 #ifdef SMP_VMX_TEST
 #include "smp_vmx.h"
@@ -21,9 +21,9 @@ extern const uint32_t smp_guest_payload_call_offset;
 #include "arch/x86_64/exceptions.h"
 #include <stddef.h>
 #ifdef SMP_MP_TYPE_TEST
-#include "cache_mp_transition.h"
-#include "cache_ept_alias.h"
-#include "cache_page.h"
+#include "../hv/cache_mp_transition.h"
+#include "../hv/cache_ept_alias.h"
+#include "../hv/cache_page.h"
 static struct cache_mp_transition mp_transition;
 static struct cache_ept_alias_plan mp_alias;
 static struct cache_page_lease mp_host_lease;
@@ -31,8 +31,8 @@ static uint64_t ap_mp_epoch;
 static enum cache_mp_phase ap_mp_phase;
 #endif
 #ifdef SMP_MAINTENANCE_TEST
-#include "cache_rendezvous.h"
-#include "cache_maintenance.h"
+#include "../hv/cache_rendezvous.h"
+#include "../hv/cache_maintenance.h"
 static struct cache_rendezvous maintenance;
 static struct cache_cpu_snapshot bsp_cache,ap_cache;
 static uint64_t ap_cache_epoch;

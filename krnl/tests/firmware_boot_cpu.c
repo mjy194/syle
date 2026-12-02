@@ -1,5 +1,5 @@
-#include "../firmware_boot_cpu.h"
-#include "../firmware_cpu_mode.h"
+#include "../../hv/firmware_boot_cpu.h"
+#include "../../hv/firmware_cpu_mode.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));assert(!fboot_preemption_resume(52,0x31,0x202,0,0,0x400,0,0));assert(!fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0x80000020,0));

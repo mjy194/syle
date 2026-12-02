@@ -4,7 +4,7 @@ import argparse,hashlib,json,os,pathlib,re,resource,shutil,subprocess,tempfile
 p=argparse.ArgumentParser();p.add_argument('--sanitizer',choices=['none','address,undefined','thread'],default='address,undefined');a=p.parse_args()
 repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n47b-owner-'));print('N47B_OWNER_EVIDENCE',out,flush=True)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0));shutil.copytree(repo/'krnl',out/'krnl')
-s=(out/'krnl/typed_root_atomic_test.c').read_text().replace('int main(void)','int legacy_fixture_main(void)')
+s=(out/'hv/typed_root_atomic_test.c').read_text().replace('int main(void)','int legacy_fixture_main(void)')
 s=s.replace('#include <assert.h>','#include <assert.h>\n#include "nested_owner_source_replace.h"\n#include "nested_owner_sparse.h"\n#include <pthread.h>\nstatic pthread_mutex_t metadata_lock=PTHREAD_MUTEX_INITIALIZER;\nstatic _Thread_local unsigned tls_depth,tls_cpu;\n#if defined(__SANITIZE_ADDRESS__)\n#include <sanitizer/asan_interface.h>\n#define POISON(p,n) __asan_poison_memory_region((p),(n))\n#define UNPOISON(p,n) __asan_unpoison_memory_region((p),(n))\n#else\n#define POISON(p,n) ((void)0)\n#define UNPOISON(p,n) ((void)0)\n#endif')
 s=s.replace('#define SLOTS 16u','#define SLOTS NESTED_ATOMIC_SLOTS')
 s=s.replace(' struct tr_atomic_owner atomic;',' struct nested_owner_atomic wrapper;\n struct nested_vcpu vcpu;\n struct ept_fixture parking;\n uint64_t current,physical[2],composed;\n bool launched[2],parking_ok;\n unsigned calls[4],fail_kind,fail_n,bad_kind,bad_n,uncertain_write;')

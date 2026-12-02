@@ -1,4 +1,4 @@
-#include "../domain_typed_lease.h"
+#include "../../hv/domain_typed_lease.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

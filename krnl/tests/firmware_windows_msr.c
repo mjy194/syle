@@ -1,4 +1,4 @@
-#include "../firmware_windows_msr.h"
+#include "../../hv/firmware_windows_msr.h"
 #include <assert.h>
 
 static void put(struct win_cpu_msrs *cpu, unsigned reg, uint64_t value) {

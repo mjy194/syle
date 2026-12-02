@@ -1,4 +1,4 @@
-#include "../linux_disabled_apic.h"
+#include "../../hv/linux_disabled_apic.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

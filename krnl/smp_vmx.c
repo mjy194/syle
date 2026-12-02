@@ -1,5 +1,5 @@
 #include "smp_vmx.h"
-#include "vmx_memory.h"
+#include "../hv/vmx_memory.h"
 #define VMXE (UINT64_C(1)<<13)
 #define NE (UINT64_C(1)<<5)
 enum smp_vmx_status smp_vmx_policy(const struct vmx_caps *c,

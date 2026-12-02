@@ -5,11 +5,11 @@ tests/nested36a.sh
 out=$(mktemp -d /tmp/syle-n36b.XXXXXX)
 trap 'rm -rf "$out"' EXIT
 flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined)
-cc "${flags[@]}" ../krnl/tests/domain_typed_alias_plan.c ../krnl/domain_typed_alias_plan.c ../krnl/domain_typed_inventory.c -o "$out/aliases"
-cc "${flags[@]}" -DVMX_NESTED_DOMAIN_TEST ../krnl/tests/nested_owner_typed.c ../krnl/nested_owner_typed.c ../krnl/nested_ept.c ../krnl/nested_ept_sparse.c ../krnl/nested_owner_pool.c ../krnl/domain_typed_lease.c -o "$out/owner"
-cc "${flags[@]}" ../krnl/tests/cache_page.c ../krnl/cache_page.c -o "$out/host"
-cc "${flags[@]}" ../krnl/tests/nested_domain_maintenance.c ../krnl/nested_domain.c ../krnl/nested_domain_dispatch.c ../krnl/nested_vmx.c -o "$out/gate"
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DVMX_NESTED_DOMAIN_TEST -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}" -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}/x86_64" ../krnl/tests/nested_domain_memory.c ../krnl/nested_domain_memory.c ../krnl/nested_ept.c -o "$out/setup"
+cc "${flags[@]}" ../krnl/tests/domain_typed_alias_plan.c ../hv/domain_typed_alias_plan.c ../hv/domain_typed_inventory.c -o "$out/aliases"
+cc "${flags[@]}" -DVMX_NESTED_DOMAIN_TEST ../krnl/tests/nested_owner_typed.c ../hv/nested_owner_typed.c ../hv/nested_ept.c ../hv/nested_ept_sparse.c ../hv/nested_owner_pool.c ../hv/domain_typed_lease.c -o "$out/owner"
+cc "${flags[@]}" ../krnl/tests/cache_page.c ../hv/cache_page.c -o "$out/host"
+cc "${flags[@]}" ../krnl/tests/nested_domain_maintenance.c ../hv/nested_domain.c ../hv/nested_domain_dispatch.c ../hv/nested_vmx.c -o "$out/gate"
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DVMX_NESTED_DOMAIN_TEST -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}" -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}/x86_64" ../krnl/tests/nested_domain_memory.c ../hv/nested_domain_memory.c ../hv/nested_ept.c -o "$out/setup"
 for t in aliases owner host gate setup; do ASAN_OPTIONS=detect_leaks=0 "$out/$t"; done
 make -f ../experiments/efi-make/Makefile smp-nested-typed-uc
 for obj in build/k-nested36b-guest.o build/k-nested36b-adapter.o build/k-owner-typed.o build/k-owner-typed-sparse.o; do

@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_irq_lvt_mask.h"
-#include "../guest_mmio_mov.h"
-#include "../firmware_dirty_cas.h"
+#include "../../hv/firmware_irq_lvt.h"
+#include "../../hv/guest_mmio_mov.h"
+#include "../../hv/firmware_dirty_cas.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +34,7 @@ static void put(struct firmware_memory*m,uint64_t a,uint64_t v){assert(fwm_write
 struct callback {unsigned calls,fail;bool reenter;struct fag_state*d;struct ftis_session*s;uint64_t*g;struct fmm_memory*m;struct fat_exit*e;};
 static bool wr(void*x,uint32_t field,uint64_t value){struct callback*c=x;++c->calls;
  assert((field==0x6820&&value==0x46)||(field==0x681e&&value==0xfffffff2));
- if(c->reenter)assert(film_write(c->d,c->s,c->g,c->m,c->e,true,c,wr)==FAT_FATAL);
+ if(c->reenter)assert(firmware_irq_lvt_write(true,c->d,c->s,c->g,c->m,c->e,true,c,wr)==FAT_FATAL);
  return c->calls!=c->fail;
 }
 int main(void){
@@ -50,24 +50,24 @@ int main(void){
  struct callback c={.d=&d,.s=&s,.g=g,.m=&f,.e=&e};
  for(unsigned state=0;state<4;state++){s=pristine;s.owner.pending=state&1;s.owner.in_service=!!(state&2);
   struct ftis_session before=s;struct fag_state device=d;c.calls=0;
-  assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&c.calls==2);
+  assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&c.calls==2);
   assert(!memcmp(&before,&s,sizeof s)&&!memcmp(&device,&d,sizeof d)&&!memcmp(saved,g,sizeof g));
  }
  /* Mask keeps phase and existing requests; masked expirations create no IRR. */
  s=pristine;g[0]=0x30020;c.calls=0;
- assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&s.owner.masked);
+ assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&s.owner.masked);
  assert(ftis_sample(&s,7,0x1234,3500000)&&!s.owner.pending&&s.owner.expirations==3&&s.owner.deadline_bus==40000000);
  g[0]=0x20020;c.calls=0;
- assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&!s.owner.masked);
+ assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&!s.owner.masked);
  assert(ftis_sample(&s,7,0x1234,4500000)&&s.owner.pending);
  g[0]=0x30020;c.calls=0;
- assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&s.owner.masked&&s.owner.pending);
+ assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&s.owner.masked&&s.owner.pending);
  g[0]=0x20020;
  /* Sample before and after multiple due boundaries; never restores old phase. */
  s=pristine;assert(ftis_sample(&s,7,0x1234,999999));struct ftis_session before=s;c.calls=0;
- assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&!memcmp(&s,&before,sizeof s));
+ assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&!memcmp(&s,&before,sizeof s));
  assert(ftis_sample(&s,7,0x1234,3500000)&&s.owner.pending&&s.owner.expirations==3);before=s;c.calls=0;
- assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&!memcmp(&s,&before,sizeof s));
+ assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_COMMITTED&&!memcmp(&s,&before,sizeof s));
  for(unsigned k=0;k<16;k++){s=pristine;struct fmm_memory bad=f;struct fat_exit be=e;c.calls=0;
   switch(k){case 0:g[0]=0x30021;break;case 1:g[0]=0;break;case 2:rom[0]=0x88;break;
   case 3:rom[0]=0x8b;break;case 4:be.physical++;break;case 5:be.linear++;break;
@@ -76,11 +76,11 @@ int main(void){
   case 10:be.blocking=1;break;case 11:put(m,0x7c06fb8,0xfee000a3);break;
   case 12:put(m,0x7c02018,0x7c06003);break;
   case 13:be.entry_event=0x80000020;break;case 14:s.owner.reserved=true;break;case 15:put(m,0x7c06fb8,0x2000e3);break;}
-  assert(film_write(&d,&s,g,&bad,&be,true,&c,wr)==FAT_REJECTED&&!c.calls);
+  assert(firmware_irq_lvt_write(true,&d,&s,g,&bad,&be,true,&c,wr)==FAT_REJECTED&&!c.calls);
   g[0]=0x20020;rom[0]=0x89;put(m,0x7c06fb8,0xfee000e3);put(m,0x7c02018,0x7c06023);
  }
  for(unsigned k=1;k<=3;k++){s=pristine;s.owner.pending=true;s.owner.in_service=true;c.calls=0;c.fail=k<=2?k:0;c.reenter=k==3;
-  assert(film_write(&d,&s,g,&f,&e,true,&c,wr)==FAT_FATAL&&s.failed&&s.owner.terminal&&s.owner.pending&&s.owner.in_service&&c.calls==(k==2?2:1));
+  assert(firmware_irq_lvt_write(true,&d,&s,g,&f,&e,true,&c,wr)==FAT_FATAL&&s.failed&&s.owner.terminal&&s.owner.pending&&s.owner.in_service&&c.calls==(k==2?2:1));
   assert(!memcmp(g,saved,sizeof g));
  }
  assert(fwm_release(m));free(h->bytes);free(h);free(m);free(code);free(vars);

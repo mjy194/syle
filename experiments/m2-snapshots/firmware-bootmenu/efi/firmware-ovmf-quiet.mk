@@ -1,5 +1,5 @@
 # Include AFTER firmware-ovmf-irq.mk; only observer output scheduling differs.
-build/fq-firmware_ovmf_quiet_observe.o: ../krnl/firmware_ovmf_quiet_observe.c | build
+build/fq-firmware_ovmf_quiet_observe.o: ../hv/firmware_ovmf_quiet_observe.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FIRMWARE_PROBE -DLRTC_FIRMWARE_COLD_BOOT -DSYLE_CACHE_KVM_FIXTURE -DSYLE_FIRMWARE_IRQ_FIXTURE -c $< -o $@
 build/fq-firmware_observer_compact.o: ../krnl/firmware_observer_compact.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
@@ -8,33 +8,33 @@ build/krnl-ovmf-quiet.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(K
 .PHONY: firmware-ovmf-quiet
 firmware-ovmf-quiet: build/krnl-ovmf-quiet.elf
 
-build/fq-firmware_irq_lvt_same.o: ../krnl/firmware_irq_lvt_same.c | build
+build/fq-firmware_irq_lvt_same.o: ../hv/firmware_irq_lvt.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_index_read.o: ../krnl/firmware_cmos_index_read.c | build
+build/fq-firmware_cmos_index_read.o: ../hv/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_rate_same.o: ../krnl/firmware_cmos_rate_same.c | build
+build/fq-firmware_cmos_rate_same.o: ../hv/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_valid_write.o: ../krnl/firmware_cmos_valid_write.c | build
+build/fq-firmware_cmos_valid_write.o: ../hv/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_alarm_read.o: ../krnl/firmware_cmos_alarm_read.c | build
+build/fq-firmware_cmos_alarm_read.o: ../hv/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
 # Explicit absence of fw_cfg kernel blobs; default firmware model unchanged.
-build/fq-firmware_fwcfg_bootmenu.o: ../krnl/firmware_fwcfg.c | build
+build/fq-firmware_fwcfg_bootmenu.o: ../hv/firmware_fwcfg.c | build
 	$(CC) $(KFLAGS) -I../krnl -DFFC_NO_KERNEL_BLOBS -DFFC_BOOT_MENU_DEFAULT -c $< -o $@
 
-build/fq-firmware_tsc_read.o: ../krnl/firmware_tsc_read.c | build
+build/fq-firmware_tsc_read.o: ../hv/firmware_tsc_read.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
-build/fq-firmware_active_cpu_tsc.o: ../krnl/firmware_active_cpu_tsc.c | build
+build/fq-firmware_active_cpu_tsc.o: ../hv/firmware_active_cpu_tsc.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_observer_stack.o: ../krnl/firmware_observer_stack.c | build
+build/fq-firmware_observer_stack.o: ../hv/firmware_observer_stack.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
 # Synthetic host bridge complete readonly256B view; observation profile only.
-build/fq-firmware_pci_enum.o: ../krnl/firmware_pci_probe.c | build
+build/fq-firmware_pci_enum.o: ../hv/firmware_pci_probe.c | build
 	$(CC) $(KFLAGS) -I../krnl -DFPI_HOSTBRIDGE_READONLY_CONFIG -DFPI_HOSTBRIDGE_ENUM_NO_RESOURCES -c $< -o $@

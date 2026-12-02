@@ -1,10 +1,11 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_memory.h"
+#include "../../hv/firmware_memory.h"
+#include "../../hv/firmware_mmio_memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define COUNT (FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES)
+#define COUNT (FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES+FWM_MAX_MMIO_BARS+FWM_MMIO_HIGH_PDS+1u)
 #define BASE UINT64_C(0x100000000)
 struct heap {unsigned char*bytes;bool used[COUNT];unsigned allocs,live,maps,wbs,releases;
  unsigned fail_alloc,fail_map,fail_wb,fail_free,duplicate_at,bad_at,unaligned_map;
@@ -52,6 +53,61 @@ int main(void){
  for(unsigned i=0;i<FWM_FLASH_MAX;i++){code[i]=(unsigned char)(i*3+17);vars[i]=(unsigned char)(i*7+9);}
  struct sg_memory_ops o={h,alloc,release,map,wb};
  size_t cn=65536,vn=4096;assert(fwm_prepare(m,&o,code,cn,vars,vn,36));verify(m,h,code,cn,vars,vn);
+ /* Revoke one BAR without disturbing another in the same EPT page table. */
+ assert(fwm_map_mmio_bar(m,0,0x80000000,UINT64_C(0x800000000),4096));
+ assert(fwm_map_mmio_bar(m,1,0x80001000,UINT64_C(0x800001000),4096));
+ assert(leaf(m,h,0x80000000)==(UINT64_C(0x800000000)|3));
+ assert(fwm_unmap_mmio_bar(m,0));
+ assert(!leaf(m,h,0x80000000));
+ assert(leaf(m,h,0x80001000)==(UINT64_C(0x800001000)|3));
+ assert(fwm_map_mmio_bar(m,0,0x80002000,UINT64_C(0x800000000),4096));
+ assert(!leaf(m,h,0x80000000));
+ assert(leaf(m,h,0x80002000)==(UINT64_C(0x800000000)|3));
+ assert(fwm_unmap_mmio_bar(m,0)&&fwm_unmap_mmio_bar(m,1));
+ assert(fwm_unmap_mmio_bar(m,0));
+ assert(!fwm_unmap_mmio_bar(m,FWM_MAX_MMIO_BARS));
+ /* High NVMe BAR: registers native, full MSI-X table/PBA pages absent. */
+ uint64_t high=UINT64_C(0x800118000),physical=UINT64_C(0x900000000);
+ struct fwm_mmio_hole holes[2]={{0x2000,256},{0x3000,8}};
+ assert(fwm_map_mmio_bar_filtered(m,2,high,physical,0x4000,holes));
+ assert(leaf(m,h,high)==(physical|3) && leaf(m,h,high+4096)==((physical+4096)|3));
+ assert(!leaf(m,h,high+0x2000)&&!leaf(m,h,high+0x3000));
+ assert(fwm_owned_page(m,m->mmio_high_pd_pages[0]));
+ assert(!fwm_map_mmio_bar(m,3,high+4096,physical,4096)); /* Do not overwrite another BAR. */
+ assert(leaf(m,h,high+4096)==((physical+4096)|3));
+ assert(!fwm_map_mmio_bar(m,3,UINT64_C(0x1000000000),physical,4096));
+ assert(!fwm_map_mmio_bar(m,3,high+0x8000,UINT64_C(0x1000000000),4096));
+ assert(!fwm_map_mmio_bar_filtered(m,2,high,physical,0x4000,
+                                 (struct fwm_mmio_hole[]){{0x3fff,2},{0,0}}));
+ assert(leaf(m,h,high)==(physical|3)); /* Rejection preserves the installed mapping. */
+ assert(fwm_map_mmio_bar(m,3,high+0x4000,physical+0x4000,4096));
+ assert(fwm_unmap_mmio_bar(m,2));
+ assert(!leaf(m,h,high) && leaf(m,h,high+0x4000)==((physical+0x4000)|3));
+ /* Relocate across a 1 GiB PD boundary, retaining neighbors. */
+ assert(fwm_map_mmio_bar(m,2,UINT64_C(0x840000000),physical,0x4000));
+ assert(fwm_map_mmio_bar(m,2,high,physical,0x4000));
+ assert(!leaf(m,h,UINT64_C(0x840000000))&&leaf(m,h,high+0x2000)==((physical+0x2000)|3));
+ assert(fwm_unmap_mmio_bar(m,2)&&fwm_unmap_mmio_bar(m,3));
+ /* Large ordinary BARs also map above 4 GiB with UC, RW and no execute. */
+ assert(fwm_map_mmio_bar_large(m,4,UINT64_C(0x880000000),physical,0x400000,false));
+ uint64_t *high_pd=map(h,m->mmio_high_pd_pages[2]);
+ assert(high_pd[0]==(physical|0x83)&&high_pd[1]==((physical+0x200000)|0x83));
+ assert(fwm_unmap_mmio_bar(m,4)&&!high_pd[0]&&!high_pd[1]);
+ /* Byte-range exclusions trap every intersecting page, including a straddle. */
+ holes[0]=(struct fwm_mmio_hole){0x1ff8,16};holes[1]=(struct fwm_mmio_hole){0,0};
+ assert(fwm_map_mmio_bar_filtered(m,2,high,physical,0x4000,holes));
+ assert(leaf(m,h,high)==(physical|3) && !leaf(m,h,high+0x1000)&&!leaf(m,h,high+0x2000));
+ assert(leaf(m,h,high+0x3000)==((physical+0x3000)|3));
+ assert(fwm_unmap_mmio_bar(m,2));
+ /* Failed dynamic PD/PT allocations remain owned and are reclaimed at teardown. */
+ h->fail_wb=h->wbs+1;
+ assert(!fwm_map_mmio_bar(m,5,UINT64_C(0x8c0000000),physical,4096));
+ assert(fwm_owned_page(m,m->mmio_high_pd_pages[3]));h->fail_wb=0;
+ assert(!leaf(m,h,UINT64_C(0x8c0000000)));
+ unsigned pt_before=m->mmio_pt_count;
+ h->fail_wb=h->wbs+1;
+ assert(!fwm_map_mmio_bar(m,5,high+0x400000,physical,4096));h->fail_wb=0;
+ assert(m->mmio_pt_count==pt_before+1 && fwm_owned_page(m,m->mmio_pt_pages[pt_before]));
 #ifdef SYLE_M2_WINDOWS
  assert((leaf(m,h,0)&0x38)==0);
  m->win_msrs.default_type=0x806;
@@ -82,9 +138,13 @@ int main(void){
  for(unsigned j=1;j<=5;j++){reset(h);h->fail_map=total+j;assert(!fwm_prepare(m,&o,code,cn,vars,vn,36));assert(!h->live);}
  reset(h);h->unaligned_map=1;assert(!fwm_prepare(m,&o,code,cn,vars,vn,36));assert(!h->live);
  reset(h);assert(fwm_prepare(m,&o,code,cn,vars,vn,36));h->fail_free=1;
+ struct fmm_paging_policy policy={0},startup_policy={0};
+ m->paging_policy=&policy;m->startup_paging_policy=&startup_policy;
  assert(!fwm_release(m)&&h->live==1&&m->ram[0]==BASE&&!m->prepared&&!m->eptp);
+ assert(m->paging_policy==&policy&&m->startup_paging_policy==&startup_policy);
  assert(fwm_owned_page(m,BASE)&&!fwm_owned_page(m,BASE+4096));
  assert(!fwm_prepare(m,&o,code,cn,vars,vn,36));h->fail_free=0;assert(fwm_release(m)&&!h->live);
+ assert(!m->paging_policy&&!m->startup_paging_policy);
  /* Failure during prepare plus failed unwind retains the unique live token. */
  reset(h);h->fail_alloc=2;h->fail_free=1;assert(!fwm_prepare(m,&o,code,cn,vars,vn,36));assert(h->live==1&&fwm_owned_page(m,BASE));h->fail_free=0;assert(fwm_release(m));
  /* Allocator violations quarantine before touching the returned page. */

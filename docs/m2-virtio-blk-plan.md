@@ -35,13 +35,13 @@ observations, not proof those drivers dispatch in the pinned binary.
 
 Current local code:
 
-- `krnl/firmware_pci_probe.c:fpi_io`: CF8/CFC mechanism 1, absent BDF all-ones,
+- `hv/firmware_pci_probe.c:fpi_io`: CF8/CFC mechanism 1, absent BDF all-ones,
   only read-only first 16 bytes of i440fx 00:00.0. Present-header writes and
   later offsets fail. Not a general PCI bus or BAR allocator.
-- `krnl/firmware_piix_pm.c:access`: separate 00:01.3 restricted PM configuration
+- `hv/firmware_piix_pm.c:access`: separate 00:01.3 restricted PM configuration
   interception, no complete enumerable PIIX topology. A complete bus must retain
   this PM state, not replace it with a second independent configuration copy.
-- `krnl/firmware_memory.c:ram_copy`: low 128 MiB RAM copy with owned backing;
+- `hv/firmware_memory.c:ram_copy`: low 128 MiB RAM copy with owned backing;
   whole arithmetic range is checked, but mappings happen page by page and a
   later mapping failure can leave writes partial. No DMA transaction abstraction.
 - `firmware_mmio_memory.h`: CPU virtual-address translation/instruction-exit

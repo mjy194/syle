@@ -16,7 +16,7 @@ and a non-probing assigned BAR. Relocation disables the old aperture; unexpected
 port accesses fail terminally under the existing strict-board contract. DMA
 still requires BUS_MASTER and the backend's polling/single-head profile.
 
-Instruction admission reuses actual fpp_encoding, checks privilege/DX/canonical
+Instruction admission reuses actual vmx_scalar_io_encoding, checks privilege/DX/canonical
 RIP, samples the actual PM clock and stages the disk/GPR state until RIP commit.
 A notify may already have written guest data/status/used.idx before RIP write
 fails. In that case ALL later bus calls are refused; no replay/rollback is

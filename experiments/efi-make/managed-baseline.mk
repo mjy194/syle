@@ -13,13 +13,15 @@ mb-check-inputs:
 	python3 $(MB_CHECK_SCRIPT) --inputs "$(MB_INPUTS)" --manifest "$(MB_MANIFEST)"
 build/mb-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(MB_DEFS) -c $< -o $@
-build/mb-linux_guest_startup.o: ../krnl/linux_guest_startup.c mb-check-inputs | build
+build/mb-%.o: ../hv/%.c | build
+	$(CC) $(KFLAGS) $(MB_DEFS) -c $< -o $@
+build/mb-linux_guest_startup.o: ../hv/linux_guest_startup.c mb-check-inputs | build
 	$(CC) $(KFLAGS) $(MB_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/mb-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MB_DEFS) -c $< -o $@
-build/mb-exceptions-asm.o: ../krnl/arch/x86_64/linux_exceptions.S | build
+build/mb-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(MB_DEFS) -c $< -o $@
-build/mb-native-asm.o: ../krnl/linux_vcpu_native.S | build
+build/mb-native-asm.o: ../hv/linux_vcpu_native.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 # Phony validation is intentional: a new manifest/input path cannot reuse stale
 # embedded bytes merely because its mtime precedes a previous build.

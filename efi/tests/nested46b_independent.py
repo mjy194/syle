@@ -18,7 +18,7 @@ for mode in ('none','address,undefined','thread'):
   if group=='memory':
    flags+=['-I'+inc,'-I'+inc+'/x86_64']+['-D'+d for d in ('VMX_NESTED_DOMAIN_TEST','VMX_NESTED_OWNER_SPARSE_TEST','VMX_NESTED_OWNER_CONTEXT_TEST','VMX_NESTED_ATOMIC_CATALOG_TEST')]
    sources=[copy/'efi/tests/memory_review.c']+[copy/'krnl'/s for s in ('nested_atomic_memory.c','nested_domain_memory.c','nested_root_catalog.c','nested_ept.c')]
-  else:sources=[out/'controller_review.c',copy/'krnl/nested_atomic_uc_provision.c']
+  else:sources=[out/'controller_review.c',copy/'hv/nested_atomic_uc_provision.c']
   r=subprocess.run(['cc',*flags,*map(str,sources),'-o',str(folder/'test')],text=True,capture_output=True);(folder/'build.log').write_text(r.stdout+r.stderr);assert r.returncode==0,(folder,r.stdout,r.stderr)
   r=subprocess.run([str(folder/'test')],text=True,capture_output=True,env=env,timeout=120);(folder/'run.log').write_text(r.stdout+r.stderr);print(r.stdout,end='',flush=True);assert r.returncode==0,(folder,r.returncode,r.stderr)
 
@@ -53,7 +53,7 @@ for name,group,file,old,new in M:
  if group=='memory':
   flags+=['-I'+inc,'-I'+inc+'/x86_64']+['-D'+d for d in ('VMX_NESTED_DOMAIN_TEST','VMX_NESTED_OWNER_SPARSE_TEST','VMX_NESTED_OWNER_CONTEXT_TEST','VMX_NESTED_ATOMIC_CATALOG_TEST')]
   sources=[copy/'efi/tests/memory_review.c']+[copy/'krnl'/s for s in ('nested_atomic_memory.c','nested_domain_memory.c','nested_root_catalog.c','nested_ept.c')]
- else:sources=[out/'controller_review.c',copy/'krnl/nested_atomic_uc_provision.c']
+ else:sources=[out/'controller_review.c',copy/'hv/nested_atomic_uc_provision.c']
  r=subprocess.run(['cc',*flags,*map(str,sources),'-o',str(folder/'test')],text=True,capture_output=True);(folder/'build.log').write_text(r.stdout+r.stderr);assert r.returncode==0,(folder,r.stdout,r.stderr)
  r=subprocess.run([str(folder/'test')],text=True,capture_output=True,timeout=120);(folder/'run.log').write_text(r.stdout+r.stderr);assert r.returncode==-6 and 'Assertion' in r.stderr,(folder,r.returncode,r.stdout,r.stderr)
  results.append({'name':name,'status':'COMPILED_ASSERTION_REJECTED','witness':group});print('PASS N46B mutant',name,flush=True)

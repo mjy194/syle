@@ -29,7 +29,7 @@ int main(void){
   * PWT/PCD bits3/4 are architectural cache controls, not rejected here. */
  unsigned bad[]={1,2,3,4,7,8,9,10,11,12,13};
  for(unsigned i=0;i<sizeof bad/sizeof*bad;i++){newcase=bad[i];setup();assert(!lvh_open(&c,&ops,&ram,0x80000,0x400000));assert(!alloc_calls&&!m.active&&!c.quarantined);}
- for(newcase=20;newcase<=24;newcase++){setup();memset(m.page,0xa5,sizeof m.page);assert(!lvh_open(&c,&ops,&ram,0x80000,0x400000));assert(c.quarantined&&!c.active&&!c.ready&&!release_calls);assert(!lvh_close(&c));assert(!release_calls);assert(!lvh_open(&c,&ops,&ram,0x80000,0x400000));
+ for(newcase=20;newcase<=24;newcase++){setup();memset(m.page,0xa5,sizeof m.page);assert(!lvh_open(&c,&ops,&ram,0x80000,0x400000));assert(c.quarantined&&!c.cpu.active&&!c.ready&&!release_calls);assert(!lvh_close(&c));assert(!release_calls);assert(!lvh_open(&c,&ops,&ram,0x80000,0x400000));
   if(newcase==23){assert(alloc_calls==2&&map_calls==1&&wb_calls==1);assert(m.page[0][0]==1);}
   else{assert(alloc_calls==1&&!map_calls&&!wb_calls);for(unsigned i=0;i<sizeof m.page;i++)assert(((unsigned char*)m.page)[i]==0xa5);}
  }

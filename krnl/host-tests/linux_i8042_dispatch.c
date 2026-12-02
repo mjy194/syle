@@ -1,7 +1,7 @@
 #define main original_tests
 #include "linux_i8042_fixture.c"
 #undef main
-#include "linux_i8042_absent.h"
+#include "../../hv/linux_i8042_absent.h"
 static unsigned nw;static uint64_t newrip;static bool fail;
 static bool writeone(void*c,uint32_t f,uint64_t v){(void)c;assert(f==0x681e);nw++;newrip=v;return !fail;}
 static bool input(unsigned port,bool imm){session.native.gpr[0]=0x123456789abcdef0;session.native.gpr[3]=port;mock.f[0x6400]=((uint64_t)port<<16)|8|(imm?64:0);mock.f[0x440c]=imm?2:1;return run(30);}

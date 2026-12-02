@@ -1,4 +1,5 @@
-#include "linux_pic04_domain.h"
+#include "../../hv/vcpu/legacy_io.h"
+#include "../../hv/platform/legacy_isa.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

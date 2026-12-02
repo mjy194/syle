@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic_timer.c ../krnl/lapic_timer.c -o build/timer-policy-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic_timer.c ../hv/lapic_timer.c -o build/timer-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/timer-policy-test
 make -f ../experiments/efi-make/Makefile vmx-periodic
 set +e

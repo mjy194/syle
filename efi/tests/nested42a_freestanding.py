@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="syle-n42a-freestanding-") as tmp:
     result = run(work, "make", "-f", "../experiments/efi-make/Makefile", TARGET)
     assert result.returncode == 0, "fresh actual freestanding kernel link failed"
     commands = [line for line in result.stdout.splitlines()
-                if " -c ../krnl/typed_root_atomic.c " in line]
+                if " -c ../hv/typed_root_atomic.c " in line]
     assert len(commands) == 1
     for flag in ("-O1", "-ffreestanding", "-mgeneral-regs-only", "-DSYLE_KERNEL"):
         assert flag in commands[0].split(), (flag, commands[0])
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="syle-n42a-freestanding-") as tmp:
         print("FREESTANDING_SHA256", hashlib.sha256((work / "efi" / path).read_bytes()).hexdigest(), path)
 
     # Observed negative witness: only restore the exact rejected aggregate init.
-    source = work / "krnl/typed_root_atomic_maintenance.inc"
+    source = work / "hv/typed_root_atomic_maintenance.inc"
     text = source.read_text()
     assert text.count(NEW) == 1
     source.write_text(text.replace(NEW, OLD))

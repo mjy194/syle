@@ -1,9 +1,9 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_irq_apic.h"
-#include "../firmware_timer_irq_session_import.h"
-#include "../firmware_timer_irq_delivery.h"
-#include "../firmware_irq_window.h"
-#include "../guest_mmio_mov.h"
+#include "../../hv/firmware_irq_apic.h"
+#include "../../hv/firmware_timer_irq_session_import.h"
+#include "../../hv/firmware_timer_irq_delivery.h"
+#include "../../hv/firmware_irq_window.h"
+#include "../../hv/guest_mmio_mov.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +36,7 @@ int main(void){
  assert(!posix_memalign((void**)&h->bytes,4096,(size_t)COUNT*4096));
  unsigned char code[65536]={0},vars[4096]={0};
  struct sg_memory_ops o={h,alloc,release,map,wb};assert(fwm_prepare(m,&o,code,sizeof code,vars,sizeof vars,36));
- struct fmm_memory f={m,0x80000033,0x1000,0x2660,0x500,0,0xa09b,8,false};
+ struct fmm_memory f={.memory=m,.cr0=0x80000033,.cr3=0x1000,.cr4=0x2660,.efer=0x500,.cs_base=0,.cs_ar=0xa09b,.cs_selector=8,.advanced_ept_info=false};
  put(m,0x1000,0x2023);put(m,0x2018,0x4023);put(m,0x4000+511*8,0x5023);
  put(m,0x5000+511*8,0xfffff063);put(m,0x4000+503*8,0x6023);put(m,0x6000,0xfee00063);
  uint8_t*rom=h->bytes+(m->flash[m->flash_pages-1]-BASE)+0xff0;

@@ -1,4 +1,4 @@
-#include "../firmware_cmos_memory.h"
+#include "../../hv/firmware_cmos_memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

@@ -1,4 +1,4 @@
-#include "../guest_control.h"
+#include "../../hv/guest_control.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -84,5 +84,16 @@ int main(void) {
  init(&c,&f);c.generation=INT64_MAX;assert(call(&c,SYLE_GUEST_CREATE,0,1)==E(EEXHAUSTED));assert(f.calls==0);
  guest_control_init(&c,7,0,0);assert(call(&c,SYLE_GUEST_CREATE,0,1)==E(ENOTSUP));
  struct guest_backend broken=ops;broken.release=0;guest_control_init(&c,7,&broken,&f);assert(call(&c,SYLE_GUEST_CREATE,0,1)==E(ENOTSUP));
+ memset(&f,0,sizeof f);
+ assert(!hv_management_bind(&broken,&f));
+ assert(hv_management_bind(&ops,&f));
+ assert(!hv_management_bind(&ops,&f));
+ assert(hv_disable()==0);assert(hv_enable()==0);
+ assert(!hv_management_bind(&ops,&f));
+ h=hv_management_call(SYLE_GUEST_CREATE,0,1);assert(h>0);
+ assert(hv_management_call(SYLE_GUEST_START,h,0)==0);
+ f.fail_stop=1;assert(hv_management_exit()==E(EQUARANTINED));assert(f.allocated);
+ f.fail_stop=0;assert(hv_management_exit()==0);assert(!f.allocated);
+ assert(hv_management_call(SYLE_GUEST_CREATE,0,1)==E(EPERM));
  puts("guest_control: parameter/owner/handle/state/rollback/quarantine/reentry/exit tests PASS");return 0;
 }

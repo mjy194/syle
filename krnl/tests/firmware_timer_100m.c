@@ -1,5 +1,5 @@
-#include "../firmware_hpet_irq.h"
-#include "../firmware_timer_100m.h"
+#include "../../hv/firmware_hpet_irq.h"
+#include "../../hv/firmware_timer_100m.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void) {

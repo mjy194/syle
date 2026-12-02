@@ -10,7 +10,7 @@ a.output.mkdir(parents=True,exist_ok=False)
 for line in (base/'source.sha256').read_text().splitlines():
  h,name=line.split(None,1);f=base/'source'/name.strip();assert hashlib.sha256(f.read_bytes()).hexdigest()==h
  target=dest/name.strip();target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(f,target)
-files=['krnl/firmware_persistent_observe.inc','krnl/firmware_disk_observe.inc','krnl/pic_master_04.c','krnl/pic_master_04.h','efi/firmware-persistent.mk']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir() if f.is_file()]
+files=['hv/firmware_persistent_observe.inc','hv/firmware_disk_observe.inc','hv/devices/pic/master.c','hv/devices/pic/master.h','hv/platform/legacy_isa.c','hv/platform/legacy_isa.h','hv/vcpu/legacy_io.c','hv/vcpu/legacy_io.h','hv/vcpu/pic_mask_io.h','hv/vcpu/pic_mask_io.c','hv/devices/pic/masked.c','hv/devices/pic/masked.h','hv/devices/pit/channel0.c','hv/devices/pit/channel0.h','hv/devices/pit/channel2.c','hv/devices/pit/channel2.h','hv/vcpu/pit2_io.c','hv/vcpu/pit2_io.h','hv/vcpu/uart_runtime_io.h','hv/vcpu/uart_runtime_io.c','hv/vcpu/uart_model_io.c','hv/vcpu/uart_model_io.h','hv/devices/uart/runtime.c','hv/devices/uart/runtime.h','hv/devices/uart/runtime_internal.h','hv/devices/uart/model.c','hv/devices/uart/model.h','efi/firmware-persistent.mk']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir() if f.is_file()]
 for name in files:
  target=dest/name
  target.parent.mkdir(parents=True,exist_ok=True)
@@ -18,7 +18,7 @@ for name in files:
  if source.suffix == ".mk":
      source = repo / "experiments/efi-make" / source.name
  shutil.copy2(source, target)
-f=dest/'krnl/firmware_ovmf_quiet_observe.c';s=f.read_text().replace('#include "firmware_disk_observe.inc"','#include "firmware_persistent_observe.inc"')
+f=dest/'hv/firmware_ovmf_quiet_observe.c';s=f.read_text().replace('#include "firmware_disk_observe.inc"','#include "firmware_persistent_observe.inc"')
 s=once(s,'if(console_matches("\\nSYLE_LINUX_DISK_COMMAND_OK_20261118\\r\\n") && console_matches("\\nLinux\\r\\n") && console_matches("\\n6.12.0-syle-efi1\\r\\n") && console_matches("\\n# ")>=4)', 'if(persistent_reboot)')
 s=once(s,'  if(port>=0x3f8', '  if(port==0x64||port==0xcf9)return persistent_reset(rip,q,(unsigned)len);\n  if(port>=0x3f8') if '  if(port>=0x3f8' in s else once(s,'  if(port==0x80||','  if(port==0x64||port==0xcf9)return persistent_reset(rip,q,(unsigned)len);\n  if(port==0x80||')
 s=s.replace('FPM_DELAY_EXIT_CAP==131072,','FPM_DELAY_EXIT_CAP==131072 || FPM_DELAY_EXIT_CAP==1048576,')

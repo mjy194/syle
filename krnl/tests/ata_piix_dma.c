@@ -1,6 +1,6 @@
 /* Exercise the same PRD construction, copy and completion paths as the
  * Windows fixture, substituting memory-backed controller registers. */
-#include "../virtio_blk/rw_backend.h"
+#include "../../include/syle/host_block.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

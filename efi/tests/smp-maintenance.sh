@@ -8,7 +8,7 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_guest
 ASAN_OPTIONS=detect_leaks=0 build/smp-guest-policy-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/shootdown.c ../krnl/shootdown.c -o build/shootdown-test
 ASAN_OPTIONS=detect_leaks=0 build/shootdown-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_rendezvous.c ../krnl/cache_rendezvous.c -o build/cache-rendezvous-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_rendezvous.c ../hv/cache_rendezvous.c -o build/cache-rendezvous-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-rendezvous-test
 make -f ../experiments/efi-make/Makefile smp-maintenance
 set +e

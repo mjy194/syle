@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_code_rom.h"
-#include "../guest_mmio_mov.h"
+#include "../../hv/firmware_code_rom.h"
+#include "../../hv/guest_mmio_mov.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

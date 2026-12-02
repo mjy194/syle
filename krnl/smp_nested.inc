@@ -1,57 +1,57 @@
 #ifdef VMX_NESTED_DOMAIN_KICK_TEST
-#include "nested_kick.h"
+#include "../hv/nested_kick.h"
 #endif
 /* N32B orchestration. Only BSP allocates/frees or writes the console. */
 static struct nested_parallel_runtime nested_runs[2];
 static uint64_t nested_shared;
 #ifdef VMX_NESTED_DOMAIN_TEST
-#include "nested_domain_memory.h"
+#include "../hv/nested_domain_memory.h"
 static struct nested_domain_memory domain_memory;
 static struct nested_domain_dispatch domain_dispatch;
 #ifdef VMX_NESTED_ATOMIC_CATALOG_TEST
 #ifdef VMX_NESTED_SOURCE_REPLACE_TEST
-#include "nested_source_replace_runtime.inc"
+#include "../hv/nested_source_replace_runtime.inc"
 static _Noreturn void source_panic(const char *reason){atomic_fail();panic(reason);}
 #define panic(s) source_panic(s)
 #elif defined(VMX_NESTED_ATOMIC_RETRACK_TEST)
 #ifdef VMX_NESTED_ATOMIC_MULTIROUND_TEST
 #ifdef VMX_NESTED_ATOMIC_UC_TEST
-#include "nested_atomic_uc_runtime.inc"
+#include "../hv/nested_atomic_uc_runtime.inc"
 #elif defined(VMX_NESTED_ATOMIC_GIGAPAGE_TEST)
-#include "nested_atomic_gigapage_runtime.inc"
+#include "../hv/nested_atomic_gigapage_runtime.inc"
 #elif defined(VMX_NESTED_ATOMIC_LARGEPAGE_TEST)
-#include "nested_atomic_largepage_runtime.inc"
+#include "../hv/nested_atomic_largepage_runtime.inc"
 #else
-#include "nested_atomic_multiround_runtime.inc"
+#include "../hv/nested_atomic_multiround_runtime.inc"
 #endif
 #else
-#include "nested_atomic_retrack_runtime.inc"
+#include "../hv/nested_atomic_retrack_runtime.inc"
 #endif
 static _Noreturn void retrack_panic(const char *reason){atomic_fail();panic(reason);}
 /* BSP orchestration failures also stop peer admission before parking. */
 #define panic(s) retrack_panic(s)
 #else
-#include "nested_atomic_runtime.inc"
+#include "../hv/nested_atomic_runtime.inc"
 #endif
 #endif
 #ifdef VMX_NESTED_OWNER_TYPED_TEST
-#include "nested_typed_maintenance.inc"
+#include "../hv/nested_typed_maintenance.inc"
 #endif
 #ifdef VMX_NESTED_OWNER_AD_TEST
 static struct ad_updater_gate domain_ad_gate;
 static struct ad_entry_stamp domain_ad_stamp={0x5333,1,0x10000,1,1};
 #ifdef VMX_NESTED_OWNER_AD_RESET_TEST
-#include "nested_ad_maintenance.inc"
+#include "../hv/nested_ad_maintenance.inc"
 #endif
 #endif
 #if defined(VMX_NESTED_OWNER_CONTEXT_TEST) && !defined(VMX_NESTED_OWNER_TYPED_CONTEXT_TEST) && !defined(VMX_NESTED_ATOMIC_CATALOG_TEST)
-#include "nested_context_runtime.inc"
+#include "../hv/nested_context_runtime.inc"
 #endif
 #ifdef VMX_NESTED_LOCAL_INVEPT_TEST
-#include "nested_local_runtime.inc"
+#include "../hv/nested_local_runtime.inc"
 #endif
 #ifdef VMX_NESTED_RECLAIM_TEST
-#include "nested_reclaim_runtime.inc"
+#include "../hv/nested_reclaim_runtime.inc"
 #endif
 #endif
 static uint64_t nested_page(void **view) {

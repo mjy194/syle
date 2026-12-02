@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <string.h>
-#include "../vmexit.h"
+#include "../../hv/vmexit.h"
 int main(void) {
     struct vmx_guest_registers r={0},old;
     uint64_t next=0xaaaa;

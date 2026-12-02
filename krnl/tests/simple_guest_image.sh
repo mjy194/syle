@@ -13,7 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 cc=${CC:-cc}
 flags='-std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie'
-$cc $flags tests/simple_guest_image.c simple_guest_image.c -o "$tmp/image"
-$cc $flags tests/simple_guest_memory.c simple_guest_image.c simple_guest_memory.c -o "$tmp/memory"
+$cc $flags tests/simple_guest_image.c ../hv/simple_guest_image.c -o "$tmp/image"
+$cc $flags tests/simple_guest_memory.c ../hv/simple_guest_image.c ../hv/simple_guest_memory.c -o "$tmp/memory"
 "$tmp/image"
 "$tmp/memory" "$@"

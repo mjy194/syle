@@ -8,7 +8,7 @@
 #undef lgm_release
 #undef lvh_close
 #pragma GCC diagnostic pop
-#include "../../krnl/linux_guest_role_binding.h"
+#include "../../hv/linux_guest_role_binding.h"
 #include "session_authority.h"
 static struct vsa a;
 static struct vtc_entry entries[4];

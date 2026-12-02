@@ -1,5 +1,5 @@
 #include <assert.h>
-#include "../vmx_guest.h"
+#include "../../hv/vmx_guest.h"
 int main(void) {
     uint32_t out=0;
     assert(vmx_guest_controls(0xffffffff00000000ULL,0x200,0x200,&out)&&out==0x200);

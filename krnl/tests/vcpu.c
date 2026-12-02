@@ -1,5 +1,5 @@
-#include "../vcpu.h"
-#include "../ept.h"
+#include "../../hv/vcpu.h"
+#include "../../hv/ept.h"
 #include <assert.h>
 #include <stdio.h>
 static bool inject(struct vcpu *v) {

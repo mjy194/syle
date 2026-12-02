@@ -1,4 +1,4 @@
-#include "../guest_mmio_mov.h"
+#include "../../hv/guest_mmio_mov.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -56,7 +56,23 @@ int main(void) {
     REJECT(0x40,0x66,0x8b,0x08);REJECT(0x48,0x40,0x8b,0x08);
     REJECT(0x66,0x66,0x8b,0x08);REJECT(0x67,0x67,0x8b,0x08);
     REJECT(0x8b,0xc0);REJECT(0xc7,0x08,0,0,0,0);REJECT(0x44,0xc7,0,0,0,0,0);
-    REJECT(0xa1,0,0,0,0,0,0,0,0);REJECT(0xa5);REJECT(0x0f,0xb6,0);REJECT(0x87,0);
+    REJECT(0xa1,0,0,0,0,0,0,0,0);REJECT(0xa5);REJECT(0x0f,0xbe,0);REJECT(0x87,0);
+    m=DECODE(0x44,0x0f,0xb7,0); /* Captured sound-controller read: MOVZX R8D,[RAX]. */
+    assert(m.reg==8 && m.width==2 && m.destination_width==4 && !m.write && m.zero_extend);
+    assert(m.linear==r[0] && m.next_rip==0x1004);
+    assert(guest_mmio_mov_load_value(&m,UINT64_MAX,0xdead8001,&loaded) && loaded==0x8001);
+    m=DECODE(0x0f,0xb6,0x20); /* Destination is ESP, never AH. */
+    assert(m.reg==4 && !m.reg_shift && m.width==1);
+    assert(guest_mmio_mov_load_value(&m,UINT64_MAX,0x180,&loaded) && loaded==0x80);
+    m=DECODE(0x66,0x0f,0xb6,0x18);
+    assert(m.destination_width==2 && m.reg==3);
+    assert(guest_mmio_mov_load_value(&m,UINT64_MAX,0x80,&loaded) && loaded==UINT64_C(0xffffffffffff0080));
+    m=DECODE(0x4d,0x0f,0xb7,0x65,0);
+    assert(m.reg==12 && m.linear==r[13] && m.destination_width==8);
+    assert(guest_mmio_mov_load_value(&m,UINT64_MAX,0xffff,&loaded) && loaded==0xffff);
+    REJECT(0x0f,0xb7,0xc0);REJECT(0xf0,0x0f,0xb7,0);
+    r[0]=0xffe;m=DECODE(0x44,0x0f,0xb7,0);assert(m.width==2);
+    r[0]=0xfff;REJECT(0x44,0x0f,0xb7,0);
     r[0]=0xfff;REJECT(0x8b,0); /* cross page */
     r[0]=UINT64_C(0x800000000000);REJECT(0x8b,0);
     r[0]=UINT64_MAX;REJECT(0x48,0x8b,0);

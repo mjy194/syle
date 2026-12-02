@@ -1,4 +1,4 @@
-#include "legacy_irq_runtime.h"
+#include "../../hv/legacy_irq_runtime.h"
 #include <assert.h>
 #include <stdio.h>
 struct io{uint64_t ctl;unsigned writes,fail;};static bool rd(void*c,uint32_t f,uint64_t*v){struct io*i=c;assert(f==0x4002);*v=i->ctl;return true;}static bool wr(void*c,uint32_t f,uint64_t v){struct io*i=c;if(++i->writes==i->fail)return false;if(f==0x4002)i->ctl=v;return true;}

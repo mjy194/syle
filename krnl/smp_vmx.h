@@ -2,7 +2,7 @@
 #define SYLE_SMP_VMX_H
 #include <stdbool.h>
 #include <stdint.h>
-#include "vmx.h"
+#include "../hv/vmx.h"
 enum smp_vmx_status {
     SMP_VMX_OK, SMP_VMX_BAD_CONTEXT, SMP_VMX_WRONG_CPU,
     SMP_VMX_BLOCKED_NO_VMX, SMP_VMX_BLOCKED_FEATURE_CONTROL,

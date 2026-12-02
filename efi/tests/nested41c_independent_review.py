@@ -8,11 +8,19 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[2]
 K=ROOT/'krnl'
+H=ROOT/'hv'
+def source_file(name):
+ if name in ('nested_atomic_dispatch_review_test.c','typed_root_atomic_entry_review_test.c',
+             'nested_atomic_fixture_review_test.c','nested_owner_atomic_review_test.c'):
+  return H/'tests'/name
+ if (H/name).is_file():
+  return H/name
+ return K/name
 EFI=Path(os.environ.get('EFI_INC',str(Path(os.environ.get('EFI_PREFIX','/usr'))/'include/efi')))
 if not (EFI/'efi.h').is_file() and Path('/workspace/shared/qemu-deps/root/usr/include/efi/efi.h').is_file():
  EFI=Path('/workspace/shared/qemu-deps/root/usr/include/efi')
 BASE=['-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-pthread','-fsanitize=address,undefined',
- '-I'+str(K),'-I'+str(EFI),'-I'+str(EFI/'x86_64')]
+ '-I'+str(K),'-I'+str(H),'-I'+str(EFI),'-I'+str(EFI/'x86_64')]
 COMMON=['typed_root_atomic.c','typed_root_registry.c','typed_root_lease.c','typed_root_local_provider.c',
  'typed_directory_registry.c','typed_directory.c','nested_atomic_catalog.c','nested_root_catalog.c',
  'nested_ept_atomic.c','ad_updater_gate.c','nested_owner_pool.c','nested_ept_contexts.c','nested_ept_sparse.c','nested_ept.c']
@@ -89,15 +97,16 @@ else:
 def compile_test(suite,out,replace=None):
  sources,macros=SUITES[suite];replace=replace or {}
  subprocess.run(['gcc',*BASE,*['-D'+x for x in macros],
-  *[str(replace.get(s,K/s)) for s in sources],'-o',str(out)],check=True)
+  *[str(replace.get(s,source_file(s))) for s in sources],'-o',str(out)],check=True)
 
 def run(binary,case='all'):
  return subprocess.run([str(binary),case],env=ENV,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=120)
 
-paths={K/s for sources,_ in SUITES.values() for s in sources}
+paths={source_file(s) for sources,_ in SUITES.values() for s in sources}
 paths.update(K.glob('*.h'))
-paths.update([K/'typed_root_atomic_review_test.c',K/'tests/nested_domain_dispatch.c',ROOT/'efi/tests/nested41c_memory.c',Path(__file__),
- K/'typed_root_atomic_maintenance.inc',K/'nested_atomic_runtime.inc',K/'nested_guest.c',K/'smp_nested.inc',K/'nested_atomic_catalog_l1.inc',K/'nested_atomic_catalog_l2.inc',K/'paging.c'])
+paths.update(H.glob('*.h'))
+paths.update([source_file('typed_root_atomic_review_test.c'),K/'tests/nested_domain_dispatch.c',ROOT/'efi/tests/nested41c_memory.c',Path(__file__),
+ source_file('typed_root_atomic_maintenance.inc'),source_file('nested_atomic_runtime.inc'),source_file('nested_guest.c'),source_file('smp_nested.inc'),source_file('nested_atomic_catalog_l1.inc'),source_file('nested_atomic_catalog_l2.inc'),source_file('paging.c')])
 def hashes():return {str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
 before=hashes();results=[]
 with tempfile.TemporaryDirectory(prefix='syle-n41c-review-build-') as temporary:
@@ -108,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='syle-n41c-review-build-') as temporary:
   if result.returncode:raise SystemExit(f'{name} production review failed: {result.returncode}')
   results.append({'suite':name,'status':'PASS'})
  for suite,case,source,name,edits in MUTANTS:
-  changed=(K/source).read_text()
+  changed=source_file(source).read_text()
   for old,new,count in edits:
    if changed.count(old)!=count:raise SystemExit(f'{name}: expected {count} mutation seams')
    changed=changed.replace(old,new)

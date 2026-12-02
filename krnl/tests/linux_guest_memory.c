@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../linux_guest_memory.h"
+#include "../../hv/linux_guest_memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

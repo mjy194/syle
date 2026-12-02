@@ -1,5 +1,5 @@
-#include "../linux_apic_dispatch.h"
-#include "linux_guest_session.h"
+#include "../../hv/linux_apic_dispatch.h"
+#include "../../hv/linux_guest_session.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

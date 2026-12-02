@@ -1,4 +1,5 @@
-#include "../../krnl/guest_control.h"
+#include "../../hv/guest_control.h"
+#include "../../hv/guest_control.h"
 #include "../../krnl/ring3.h"
 #include <assert.h>
 #include <setjmp.h>
@@ -20,7 +21,7 @@ static int start(void *c){(void)c;return 0;}
 static int stop(void *c){(void)c;stops++;return 0;}
 static int release(void *c){(void)c;releases++;owned=false;return 0;}
 int main(int argc,char **argv){assert(argc==5||argc==6);bool running=argc==6;unsigned vector=(unsigned)strtoul(argv[1],0,0),cpl=(unsigned)strtoul(argv[2],0,0),expected=(unsigned)strtoul(argv[3],0,0),direct=(unsigned)strtoul(argv[4],0,0);
- struct guest_backend backend={prepare,start,stop,release,0,0,0};assert(ring3_guest_bind(&backend,0));
+ struct guest_backend backend={prepare,start,stop,release,0,0,0};assert(hv_management_bind(&backend,0));
  struct frame call={.cs=0x2b,.ss=0x33,.rax=SYLE_GUEST_CREATE,.rsi=1};ring3_syscall(&call);assert(call.rax==1);
  if(running){call.rax=SYLE_GUEST_START;call.rdi=1;call.rsi=0;ring3_syscall(&call);assert(!call.rax);}
  struct frame f={.vector=vector,.cs=cpl==3?0x2b:8};

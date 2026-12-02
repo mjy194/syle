@@ -151,14 +151,32 @@ static uint64_t xhci_tsc_per_ms(void) {
     per_ms = (hz >= UINT64_C(10000000)) ? (hz / UINT64_C(1000)) : UINT64_C(3000000);
     return per_ms;
 }
-bool syle_xhci_service(void (*work)(void)) {
-    if (usb_work && work) return false;
-    if (work) usb_work = work;
+bool syle_xhci_service(void (*work)(void*),void *context) {
+    if (usb_running || (usb_work && work) || (!work && context)) return false;
+    if (work) { usb_work = work; usb_work_context = context; }
     if (usb_work) {
         usb_deadline = xhci_rdtsc() + xhci_tsc_per_ms()/8;
         usb_resume();
     }
     return !usb_work;
+}
+/* Failure handling runs on the coordinator, where a BOT transaction may be
+ * suspended. Finish that transaction before borrowing its rings and buffers
+ * for the final log. Never discard or replace the suspended task. */
+static bool xhci_finish_task(uint64_t budget) {
+    if (usb_running) return false;
+    uint64_t start = xhci_rdtsc();
+    while (usb_work) {
+        if (xhci_rdtsc() - start >= budget) return false;
+        syle_xhci_service(0,0);
+    }
+    return true;
+}
+
+bool syle_xhci_dump_failure_log(void) {
+    if (!xh.ready || xh.failed || !xh.log_lba) return false;
+    if (!xhci_finish_task(UINT64_C(10000) * xhci_tsc_per_ms())) return false;
+    return syle_xhci_dump_log();
 }
 static void delay_ms(unsigned ms) {
     uint64_t wait = (uint64_t)ms * xhci_tsc_per_ms();
@@ -1257,20 +1275,27 @@ static bool probe_controller(uint8_t bus, uint8_t dev, uint8_t fn) {
     return false;
 }
 
-bool syle_xhci_bind(struct vrw_store *out) {
-    if (!out || xh.ready || xh.failed) return false;
-
-    /* Allocate shared DMA scratch + 64 KiB data pages once */
+/* Complete all shared DMA buffers before any controller can use them.
+ * A failed allocation retains its prefix; the next bind fills only holes. */
+static bool xhci_prepare_buffers(void) {
     if (!xh.scratch) {
         void *sva = 0;
         if (!alloc_low_page(&xh.scratch_pa, &sva)) return false;
         xh.scratch = (uint8_t *)sva;
-        for (unsigned i = 0; i < XHCI_DATA_PAGES; i++) {
-            void *dva = 0;
-            if (!alloc_low_page(&xh.data_pa[i], &dva)) return false;
-            xh.data_va[i] = (uint8_t *)dva;
-        }
     }
+    for (unsigned i = 0; i < XHCI_DATA_PAGES; i++) {
+        if (xh.data_va[i]) continue;
+        void *dva = 0;
+        if (!alloc_low_page(&xh.data_pa[i], &dva)) return false;
+        xh.data_va[i] = (uint8_t *)dva;
+    }
+    return true;
+}
+
+bool syle_xhci_bind(struct vrw_store *out) {
+    if (!out || xh.ready || xh.failed) return false;
+
+    if (!xhci_prepare_buffers()) return false;
 
     for (uint32_t bus = 0; bus < 256u; bus++) {
         for (uint8_t dev = 0; dev < 32u; dev++) {

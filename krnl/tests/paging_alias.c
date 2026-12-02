@@ -18,9 +18,10 @@ uint64_t pmm_alloc_page_below(uint64_t limit) {
     void *p=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
     assert(p!=MAP_FAILED && (uintptr_t)p<limit); return (uintptr_t)p;
 }
+uint64_t pmm_alloc_page(void) { return pmm_alloc_page_below(pmm_address_limit()); }
 void panic(const char *s) { fprintf(stderr,"panic: %s\n",s); abort(); }
 void log_text(const char *s) { (void)s; }
-void log_hex(UINT64 n) { (void)n; }
+void log_hex(uint64_t n) { (void)n; }
 static uint64_t raw(uint64_t va) { return *leaf(va,0); }
 int main(void) {
     root=new_table();

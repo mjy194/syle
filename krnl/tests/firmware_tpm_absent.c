@@ -1,4 +1,4 @@
-#include "../firmware_tpm_absent.h"
+#include "../../hv/firmware_tpm_absent.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){

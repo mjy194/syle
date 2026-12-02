@@ -6,7 +6,8 @@
 #include <stdint.h>
 static uintptr_t usb_caller_sp,usb_task_sp;
 static _Alignas(16) uintptr_t usb_stack[8192];
-static void (*usb_work)(void);
+static void (*usb_work)(void*);
+static void *usb_work_context;
 static bool usb_running;
 
 static __attribute__((naked,noinline)) void usb_switch(
@@ -18,8 +19,8 @@ static __attribute__((naked,noinline)) void usb_switch(
 static void usb_yield(void){usb_switch(&usb_task_sp,usb_caller_sp);}
 static void usb_worker(void){
  for(;;){
-  usb_work();
-  usb_work=0;
+  usb_work(usb_work_context);
+  usb_work=0;usb_work_context=0;
   usb_yield();
  }
 }

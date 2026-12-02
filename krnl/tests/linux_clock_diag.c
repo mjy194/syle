@@ -1,8 +1,8 @@
 #include <stdint.h>
 #include <assert.h>
 #include <string.h>
-#include "../linux_clock_slice.h"
-#include "../linux_clock_diag.h"
+#include "../../hv/linux_clock_slice.h"
+#include "../../hv/linux_clock_diag.h"
 static unsigned texts,hexes;
 void log_text(const char*s){assert(s&&strlen(s));++texts;}
 void log_hex(uint64_t v){(void)v;++hexes;}

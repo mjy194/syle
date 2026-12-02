@@ -1,6 +1,6 @@
 /* Targeted regression tests for reconstructed loader reservations/entry gate.
  * Deliberately separate from the prior unchanged full-suite run. */
-#include "../linux_boot.h"
+#include "../../hv/linux_boot.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

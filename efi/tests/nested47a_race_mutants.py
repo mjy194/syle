@@ -11,7 +11,7 @@ mutants=[
 for name,a,b in mutants:
  d=out/name;shutil.copytree(R/'krnl',d/'krnl');(d/'efi/tests').mkdir(parents=True)
  for src in (R/'efi/tests').glob('nested47a*'):shutil.copy2(src,d/'efi/tests'/src.name)
- f=d/'krnl/typed_root_source_replace.inc';s=f.read_text();assert s.count(a)==1,(name,s.count(a));f.write_text(s.replace(a,b));(d/'mutation.json').write_text(json.dumps({'before':a,'after':b},indent=2)+'\n')
+ f=d/'hv/typed_root_source_replace.inc';s=f.read_text();assert s.count(a)==1,(name,s.count(a));f.write_text(s.replace(a,b));(d/'mutation.json').write_text(json.dumps({'before':a,'after':b},indent=2)+'\n')
  r=subprocess.run(['python3',str(d/'efi/tests/nested47a_core.py'),'--sanitizer','thread'],capture_output=True,text=True,timeout=100);log=r.stdout+r.stderr;(d/'run.log').write_text(log)
  assert r.returncode!=0 and 'WARNING: ThreadSanitizer: data race' in log and "('runtime failed', 66)" in log,(name,log)
  results.append({'mutant':name,'status':'TSAN_RACE_DETECTED','instrumented_exit':66});print('PASS N47A TSAN_RACE_DETECTED',name,flush=True)

@@ -60,7 +60,7 @@ Run without touching EFI build artifacts:
 
 ```
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-  krnl/tests/ad_entry_merge.c krnl/ad_entry_merge.c -o /tmp/ad-entry-merge-test
+  krnl/tests/ad_entry_merge.c hv/ad_entry_merge.c -o /tmp/ad-entry-merge-test
 ASAN_OPTIONS=detect_leaks=0 /tmp/ad-entry-merge-test
 ```
 

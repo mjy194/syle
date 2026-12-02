@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../simple_guest.h"
+#include "../../hv/simple_guest.h"
 static struct sg_image image={.entry=0x10000,.count=1,.segments={{.address=0x10000,.filesz=0x1000,.memsz=0x1000,.flags=5}}};
 static struct vmx_guest_registers regs;
 static uint64_t next;

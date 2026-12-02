@@ -1,5 +1,5 @@
-#include "../nested_ept_contexts.h"
-#include "../cache_lease_refs.h"
+#include "../../hv/nested_ept_contexts.h"
+#include "../../hv/cache_lease_refs.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

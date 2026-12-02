@@ -1,7 +1,7 @@
 #define main legacy_host_main
 #include "../../krnl/tests/linux_vcpu_host.c"
 #undef main
-#include "../../krnl/linux_guest_role_binding.h"
+#include "../../hv/linux_guest_role_binding.h"
 #include "session_authority.h"
 #include <setjmp.h>
 static struct lgs_session session;
@@ -22,7 +22,7 @@ static uint64_t allocate_role(void *ctx,enum sg_memory_role role){assert(role==S
 static bool free_control(void *ctx,uint64_t pa){if(pa==retain)return false;if(!vsa_release(ctx,pa))return false;return release(0,pa);}
 static void *map_control(void *ctx,uint64_t pa){enum vlm_kind k;if(ctx!=&authority||!vsa_query(ctx,pa,&k)||k!=VLM_VMX_CONTROL||!held[idx(pa)])return 0;return m.page[idx(pa)];}
 static bool wb_control(void *ctx,uint64_t pa){return map_control(ctx,pa)!=0;}
-static bool barrier(void *ctx){assert(ctx==&authority&&binding.close_inflight&&!session.host.active&&!session.host.ready&&!m.active&&session.enabled);
+static bool barrier(void *ctx){assert(ctx==&authority&&binding.close_inflight&&!session.host.cpu.active&&!session.host.ready&&!m.active&&session.enabled);
  assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)==-SYLE_GUEST_EBUSY);
  assert(guest_control_call(&ctl,1,SYLE_GUEST_CREATE,0,1)==-SYLE_GUEST_EBUSY);
  barriers++;if(deny_barrier||epoch!=authority.owned.epoch)return false;
@@ -30,7 +30,7 @@ static bool barrier(void *ctx){assert(ctx==&authority&&binding.close_inflight&&!
  return true;
 }
 static bool enable(void *ctx){(void)ctx;return true;}
-static bool disable(void *ctx){(void)ctx;assert(!session.host.active&&!m.active&&!m.live&&!held[0]&&!held[1]);disables++;return !disable_fail;}
+static bool disable(void *ctx){(void)ctx;assert(!session.host.cpu.active&&!m.active&&!m.live&&!held[0]&&!held[1]);disables++;return !disable_fail;}
 static bool safe(void *ctx){(void)ctx;return true;}
 static bool read_field(void *ctx,uint32_t field,uint64_t *v){(void)ctx;(void)field;(void)v;return false;}
 static bool dispatch(void *ctx,struct lgs_session*s,uint32_t reason){(void)ctx;(void)s;(void)reason;return false;}
@@ -54,7 +54,7 @@ int main(int argc,char **argv){
  deny_barrier=false;uint64_t saved_epoch=epoch;epoch++;
  assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)<0&&held[0]&&held[1]&&m.calls==calls&&!disables);epoch=saved_epoch;
  partial=true;assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)<0&&!held[0]&&held[1]&&m.calls==calls&&!disables);
- retain=session.host.vmxon_page;assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)<0&&m.live==1&&!held[1]&&!disables&&!ram_releases&&m.calls==calls);
+ retain=session.host.cpu.page;assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)<0&&m.live==1&&!held[1]&&!disables&&!ram_releases&&m.calls==calls);
  retain=0;
  if(argc==2){
   disable_fail=true;expect_fatal=true;

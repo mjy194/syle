@@ -116,7 +116,7 @@ Frozen evidence archive: `evidence.tar.gz` in the run directory; SHA256
 
 ## Opt-in CODE ROM transaction
 
-`krnl/firmware_code_rom.c` now implements an independent immutable CODE probe,
+`hv/firmware_code_rom.c` now implements an independent immutable CODE probe,
 not a relaxation of VARS or MMIO admission. It binds the first non00/50/70 byte
 in the first64KiB CODE block and accepts at most byte50 then byte70 at that
 address. Native reads between writes are not receipt-verified, and the caller

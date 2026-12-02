@@ -1,6 +1,6 @@
 #include "smp_guest.h"
-#include "vmx_guest.h"
-#include "vmx_memory.h"
+#include "../hv/vmx_guest.h"
+#include "../hv/vmx_memory.h"
 #include <stddef.h>
 _Static_assert(offsetof(struct smp_guest_frame,guest_cr2)==120,"assembly guest CR2");
 _Static_assert(offsetof(struct smp_guest_frame,host_cr2)==128,"assembly host CR2");

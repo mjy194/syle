@@ -5,7 +5,7 @@
  #include "firmware_cpu_profile.h"
  #include "firmware_pci_probe.h"
 +#include "virtio_probe/pci_probe_nodma.h"
- #include "linux_pic_mask.h"
+ #include "devices/pic/masked.h"
  #include "firmware_active_cpu.h"
  #include "firmware_clock_apic_transaction.h"
 @@ -80,7 +81,8 @@

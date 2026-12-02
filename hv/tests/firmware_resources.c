@@ -1,0 +1,78 @@
+#include "../core/firmware_host_pool.h"
+#include "../core/instance.h"
+#include <assert.h>
+#include <stdio.h>
+static struct firmware_host_pool host_pool;
+static struct {struct {bool owned;} control;struct {struct {bool host_dirty;} state;} bsp;} firmware_vm;
+struct host_context {unsigned token;};
+struct stats {uint64_t allocated_pages;};
+static unsigned calls,fail,depth;static uint64_t pages=100;
+static bool tick(void){return ++calls!=fail;}
+static struct host_context fmg_enter(void){assert(!depth);depth=1;return (struct host_context){7};}
+static void fmg_leave(struct host_context *s){assert(depth==1&&s->token==7);depth=0;}
+static struct stats pmm_get_stats(void){return (struct stats){pages};}
+static const struct sg_memory_ops memory_ops={0};
+static bool bind_cpu(struct lvb_context *b){if(!tick())return false;b->bound=true;return true;}
+bool lvb_bind(struct lvb_context *b,const struct sg_memory_ops *m,struct lvh_ops *o){(void)m;(void)o;return bind_cpu(b);}
+bool lvb_bind_owned(struct lvb_context *b,const struct sg_memory_ops *m,struct lvh_ops *o,bool ap){(void)ap;return lvb_bind(b,m,o);}
+bool lvb_is_owner(const struct lvb_context *b){return b->bound;}
+static bool enable(void){host_pool.bsp.control.vmxe_changed=true;return tick();}
+bool lvh_open_cpu(struct lvh_context *h,const struct lvh_ops *o){
+ (void)o;h->cpu.page=++pages;h->vmcs.detached=true;
+ if(!tick())return false;
+ h->cpu.active=true;return true;
+}
+static bool close_session(struct firmware_cpu_session *s){
+ if(!tick())return false;
+ if(s->host.cpu.page)pages--;
+ *s=(struct firmware_cpu_session){0};return true;
+}
+static bool close_bsp_cpu(void){return close_session(&host_pool.bsp);}
+#ifdef SYLE_M2_HOST_PARALLEL
+#define FMP_HOST_CPUS host_pool.count
+static bool fmp_call(unsigned id,enum fmp_operation op,uint64_t a,uint64_t b){
+ (void)a;(void)b;assert(depth&&id&&id<host_pool.count);
+ struct firmware_cpu_session *s=&host_pool.aps[id-1].session;
+ if(op==FMP_ACQUIRE){
+  s->backend.bound=true;s->control.vmxe_changed=true;s->host.cpu.page=++pages;
+  if(!tick())return false;
+  s->host.cpu.active=true;return true;
+ }
+ assert(op==FMP_CLOSE);return close_session(s);
+}
+#endif
+#include "../firmware_host_resources.inc"
+static void setup(void){
+ assert(!depth&&pages==100);
+ host_pool=(struct firmware_host_pool){0};firmware_vm.control.owned=false;
+ firmware_vm.bsp.state.host_dirty=false;calls=fail=0;
+#ifdef SYLE_M2_HOST_PARALLEL
+ host_pool.count=3;
+#endif
+}
+int main(void){
+ setup();assert(!fmg_resources.acquire(&host_pool));unsigned steps=calls;
+ assert(!depth&&host_pool.resources_started&&host_pool.resources_ready&&pages>100);
+ unsigned before=calls;assert(fmg_resources.acquire(&host_pool)&&calls==before);
+ firmware_vm.control.owned=true;assert(fmg_resources.release(&host_pool)&&calls==before);
+ firmware_vm.control.owned=false;firmware_vm.bsp.state.host_dirty=true;
+ assert(fmg_resources.release(&host_pool)&&calls==before);
+ firmware_vm.bsp.state.host_dirty=false;
+ assert(!fmg_resources.release(&host_pool)&&pages==100&&!host_pool.resources_started);
+ unsigned release_steps=calls-before;
+ assert(!fmg_resources.release(&host_pool)&&calls==before+release_steps);
+ for(unsigned f=1;f<=steps;f++){
+  setup();fail=f;assert(fmg_resources.acquire(&host_pool));
+  assert(!depth&&host_pool.resources_started&&!host_pool.resources_ready);
+  fail=0;assert(!fmg_resources.release(&host_pool)&&pages==100);
+ }
+ for(unsigned f=1;f<=release_steps;f++){
+  setup();assert(!fmg_resources.acquire(&host_pool));fail=calls+f;
+  assert(fmg_resources.release(&host_pool)&&host_pool.resources_started&&!host_pool.resources_ready&&!depth);
+  fail=0;assert(!fmg_resources.release(&host_pool)&&pages==100);
+ }
+ setup();assert(!fmg_resources.acquire(&host_pool));pages++;
+ assert(fmg_resources.release(&host_pool)&&host_pool.resources_started);
+ pages--;assert(!fmg_resources.release(&host_pool)&&!host_pool.resources_started);
+ puts("firmware instance resources: acquire/close ordering, partial failure retention, VM exclusion, page balance and retry PASS");
+}

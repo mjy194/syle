@@ -9,6 +9,6 @@ objcopy --localize-symbols="$t/private" "$t/raw.o" "$t/native.o"
 cc $flags session_authority.c create_context.c session_authority_test.c "$t/native.o" -o "$t/test"
 ASAN_OPTIONS=detect_leaks=0 "$t/test"
 cc $flags -Dpna_page=fi_pna_page -c create_context.c -o "$t/create-fi.o"
-cc $flags ../../krnl/guest_control.c ../../krnl/linux_guest_session.c ../../krnl/linux_guest_role_binding.c session_authority.c "$t/create-fi.o" session_epoch_test.c "$t/native.o" -o "$t/epoch-test"
+cc $flags ../../hv/guest_control.c ../../hv/linux_guest_session.c ../../hv/linux_guest_role_binding.c session_authority.c "$t/create-fi.o" session_epoch_test.c "$t/native.o" -o "$t/epoch-test"
 ASAN_OPTIONS=detect_leaks=0 "$t/epoch-test"
 ASAN_OPTIONS=detect_leaks=0 "$t/epoch-test" fail-admission

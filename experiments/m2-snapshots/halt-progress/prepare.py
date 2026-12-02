@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 
 OBSERVER_SHA = '0bc0cfde67fca1c8f6655a68fe230eeb21497ad40168900f1550a3719ec2de2b'
-FILES = ['krnl/firmware_halt.c', 'krnl/firmware_halt.h', 'krnl/firmware_halt_observe.inc',
+FILES = ['hv/firmware_halt.c', 'hv/firmware_halt.h', 'hv/firmware_halt_observe.inc',
          'krnl/tests/firmware_halt.c', 'krnl/tests/firmware_halt.sh', 'efi/firmware-halt.mk']
 
 
@@ -100,7 +100,7 @@ def main():
     args = ap.parse_args()
     base, out = args.base.resolve(), args.output.resolve()
     repo = Path(__file__).resolve().parents[3]
-    observer = base / 'source/krnl/firmware_ovmf_quiet_observe.c'
+    observer = base / 'source/hv/firmware_ovmf_quiet_observe.c'
     if hashlib.sha256(observer.read_bytes()).hexdigest() != OBSERVER_SHA:
         raise ValueError('not the frozen final countdown observer')
     paths = []
@@ -124,13 +124,13 @@ def main():
         if source.suffix == ".mk":
             source = repo / "experiments/efi-make" / source.name
         shutil.copy2(source, dest / name)
-    (dest / 'krnl/firmware_ovmf_quiet_observe.c').write_text(patch_observer(observer.read_text()))
+    (dest / 'hv/firmware_ovmf_quiet_observe.c').write_text(patch_observer(observer.read_text()))
     (dest / 'efi/firmware-halt-runtime.mk').write_text('''# Native PM-countdown baseline; include after firmware-halt.mk.
 build/fhalt-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_HALT_PROBE
 ''')
     (out / 'preparation.json').write_text(json.dumps({
         'base': str(base), 'verified_source_files': len(paths), 'added': FILES + ['efi/firmware-halt-runtime.mk'],
-        'changed': ['krnl/firmware_ovmf_quiet_observe.c'],
+        'changed': ['hv/firmware_ovmf_quiet_observe.c'],
         'limits': {'dispatches': 131072, 'reference_seconds': 30, 'trace_bytes': 2097152, 'outer_seconds': 180},
         'probe_stop': 'four HLT completions, at least one no-injection idle slice, three verified wakes and guest EOIs',
         'prior_architectural_wbinvd_count': 44}, indent=2))

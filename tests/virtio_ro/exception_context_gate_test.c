@@ -36,7 +36,7 @@ static void reset(void){
 #include "../../krnl/tests/linux_vcpu_host.c"
 #undef main
 #undef reset
-#include "../../krnl/linux_vcpu_backend.h"
+#include "../../hv/linux_vcpu_backend.h"
 static bool lifecycle_capture(void *ctx,struct lvh_host *h){
  if(!capture(ctx,h))return false;
  h->gdt_base=(UINTN)gdt;h->gdt_limit=sizeof(gdt)-1;h->idt_base=(UINTN)idt;h->idt_limit=sizeof(idt)-1;

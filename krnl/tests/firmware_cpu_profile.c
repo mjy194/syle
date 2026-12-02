@@ -1,4 +1,4 @@
-#include "../firmware_cpu_profile.h"
+#include "../../hv/firmware_cpu_profile.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

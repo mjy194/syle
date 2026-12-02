@@ -15,7 +15,7 @@ manifest={str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() fo
 (OUT/'source-sha256.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
 from pathlib import Path
 import subprocess,json,os,shutil
-source=(ROOT/'krnl/cache_maintenance.c').read_text()
+source=(ROOT/'hv/cache_maintenance.c').read_text()
 def replace_fn(t,name,new):
  start=t.index(name+'('); start=t.rfind('\n',0,start)+1
  brace=t.index('{',start);end=brace+1;depth=1
@@ -31,7 +31,7 @@ replacements={
 for a,b in replacements.items():assert source.count(a)==1;source=source.replace(a,b)
 assert '__asm__' not in source
 (OUT/'cache_maintenance_injected.c').write_text(source)
-guest=(ROOT/'krnl/nested_guest.c').read_text()
+guest=(ROOT/'hv/nested_guest.c').read_text()
 needle='#if defined(VMX_NESTED_WT_TEST) || defined(VMX_NESTED_OWNER_TYPED_TEST) || defined(VMX_NESTED_ATOMIC_UC_TEST)'
 assert guest.count(needle)==1
 start=guest.index('\n',guest.index(needle));end=guest.index('#endif',start)
@@ -39,7 +39,7 @@ body=guest[start:end]
 (OUT/'entry_guard.h').write_text('static bool actual_entry_guard(void){bool ok=false; do {\n'+body+'\n ok=true;}while(0);return ok;}\n')
 for mode in ['none','address,undefined','thread']:
  d=OUT/('primitives-'+mode);d.mkdir(exist_ok=True)
- cmd=['cc','-D_GNU_SOURCE','-std=c11','-g','-O2' if mode=='none' else '-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fno-pie','-no-pie','-I'+str(ROOT/'krnl'),'-I'+os.environ.get('EFI_PREFIX','/usr')+'/include/efi','-I'+os.environ.get('EFI_PREFIX','/usr')+'/include/efi/x86_64',str(OUT/'primitives.c'),str(ROOT/'krnl/cache_page.c'),'-o',str(d/'test')]
+ cmd=['cc','-D_GNU_SOURCE','-std=c11','-g','-O2' if mode=='none' else '-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fno-pie','-no-pie','-I'+str(ROOT/'krnl'),'-I'+os.environ.get('EFI_PREFIX','/usr')+'/include/efi','-I'+os.environ.get('EFI_PREFIX','/usr')+'/include/efi/x86_64',str(OUT/'primitives.c'),str(ROOT/'hv/cache_page.c'),'-o',str(d/'test')]
  if mode!='none':cmd+=['-fsanitize='+mode]
  r=subprocess.run(cmd,capture_output=True,text=True);(d/'build.log').write_text(r.stdout+r.stderr);assert r.returncode==0,r.stderr
  r=subprocess.run([str(d/'test')],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TSAN_OPTIONS='halt_on_error=1'));(d/'run.log').write_text(r.stdout+r.stderr);print(mode,r.stdout,r.stderr);assert r.returncode==0,r.returncode
@@ -57,7 +57,7 @@ d=OUT/'runtime-source'
 if d.exists():shutil.rmtree(d)
 for sub in ('krnl','include','efi/tests','efi/src'):shutil.copytree(base/sub,d/sub)
 s=(d/'efi/tests/nested46b_runtime.c').read_text()
-runtime=(ROOT/'krnl/nested_atomic_uc_runtime.inc').read_text()
+runtime=(ROOT/'hv/nested_atomic_uc_runtime.inc').read_text()
 def function(text,name):
  start=text.index(name+'(');start=text.rfind('\n',0,start)+1;b=text.index('{',start);end=b+1;n=1
  while n:n+=(text[end]=='{')-(text[end]=='}');end+=1
@@ -111,14 +111,14 @@ primitives=[
 ]
 runtime=[
  ('dispatch_fault_latch','efi/tests/nested46b_runtime.c','nested_domain_dispatch_markfail(&domain_dispatch);','(void)domain_dispatch;'),
- ('skip_fixed_invept','krnl/nested_atomic_uc_bootstrap.inc','if(!atomic_uc_invalidate_fixed(q->eptp)||','if('),
- ('host_make_wb','krnl/nested_atomic_uc_bootstrap.inc','atomic_uc.broken|UINT64_C(0x19)','atomic_uc.broken|UINT64_C(1)'),
- ('skip_host_break','krnl/nested_atomic_uc_bootstrap.inc','__atomic_store_n(&pte[atomic_uc.host.index],atomic_uc.broken,__ATOMIC_RELEASE);','(void)pte;'),
- ('skip_final_inventory','krnl/nested_atomic_uc_bootstrap.inc','!nested_atomic_memory_ready(&atomic_runtime.memory)||!atomic_private_inventory()','!nested_atomic_memory_ready(&atomic_runtime.memory)'),
- ('skip_publish_readiness','krnl/nested_atomic_memory.c','return nested_atomic_memory_ready(m);','return true;'),
- ('early_release','krnl/nested_atomic_uc_bootstrap.inc','if(!nauc_run(&atomic_uc.controller,','__atomic_store_n(&atomic_uc.released,1,__ATOMIC_RELEASE);\n if(!nauc_run(&atomic_uc.controller,'),
- ('drop_ad_cap','krnl/nested_atomic_uc_bootstrap.inc','||!(ept&(UINT64_C(1)<<21))',''),
- ('drop_optional_msr_gate','krnl/nested_atomic_uc_bootstrap.inc','if(!(primary&(UINT64_C(1)<<63)))return false;',''),
+ ('skip_fixed_invept','hv/nested_atomic_uc_bootstrap.inc','if(!atomic_uc_invalidate_fixed(q->eptp)||','if('),
+ ('host_make_wb','hv/nested_atomic_uc_bootstrap.inc','atomic_uc.broken|UINT64_C(0x19)','atomic_uc.broken|UINT64_C(1)'),
+ ('skip_host_break','hv/nested_atomic_uc_bootstrap.inc','__atomic_store_n(&pte[atomic_uc.host.index],atomic_uc.broken,__ATOMIC_RELEASE);','(void)pte;'),
+ ('skip_final_inventory','hv/nested_atomic_uc_bootstrap.inc','!nested_atomic_memory_ready(&atomic_runtime.memory)||!atomic_private_inventory()','!nested_atomic_memory_ready(&atomic_runtime.memory)'),
+ ('skip_publish_readiness','hv/nested_atomic_memory.c','return nested_atomic_memory_ready(m);','return true;'),
+ ('early_release','hv/nested_atomic_uc_bootstrap.inc','if(!nauc_run(&atomic_uc.controller,','__atomic_store_n(&atomic_uc.released,1,__ATOMIC_RELEASE);\n if(!nauc_run(&atomic_uc.controller,'),
+ ('drop_ad_cap','hv/nested_atomic_uc_bootstrap.inc','||!(ept&(UINT64_C(1)<<21))',''),
+ ('drop_optional_msr_gate','hv/nested_atomic_uc_bootstrap.inc','if(!(primary&(UINT64_C(1)<<63)))return false;',''),
 ]
 results=[]
 def buildrun(name,cmd,d):
@@ -132,7 +132,7 @@ def buildrun(name,cmd,d):
 for name,file,a,b in primitives:
  d=M/name;d.mkdir(exist_ok=True)
  for f in ['primitives.c','cache_maintenance_injected.c','entry_guard.h']:shutil.copy2(OUT/f,d/f)
- shutil.copy2(ROOT/'krnl/cache_page.c',d/'cache_page.c')
+ shutil.copy2(ROOT/'hv/cache_page.c',d/'cache_page.c')
  p=d/file;s=p.read_text();assert s.count(a)==1,(name,s.count(a));p.write_text(s.replace(a,b))
  cmd=['cc','-D_GNU_SOURCE','-std=c11','-g','-O2','-Wall','-Wextra','-Werror','-Wno-unused-but-set-variable','-Wno-unused-function','-Wno-misleading-indentation','-fno-pie','-no-pie','-I'+str(ROOT/'krnl'),'-I'+os.environ.get('EFI_PREFIX','/usr')+'/include/efi','-I'+os.environ.get('EFI_PREFIX','/usr')+'/include/efi/x86_64',str(d/'primitives.c'),str(d/'cache_page.c'),'-o',str(d/'test')]
  buildrun(name,cmd,d)

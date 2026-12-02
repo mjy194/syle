@@ -1,7 +1,7 @@
 #define main original_tests
 #include "linux_guest_dispatch.c"
 #undef main
-#include "linux_misc_features.h"
+#include "../../hv/linux_misc_features.h"
 int main(void){original_tests();for(unsigned k=0;k<2;k++){setup(false);uint64_t g[15];for(unsigned i=0;i<15;i++)g[i]=UINT64_MAX;g[2]=0xab0000000140ull;assert(lmf_apply(k,&dispatch.config.cpu,g,0x1000,0,31,2,&mock,wr)&&!g[0]&&!g[3]);g[0]=g[3]=0xffffffff00000000ull;assert(lmf_apply(k,&dispatch.config.cpu,g,0x1000,0,32,2,&mock,wr)&&g[0]==0xffffffff00000000ull&&g[3]==g[0]);}
  for(unsigned b=0;b<64;b++){setup(false);uint64_t g[15]={0};g[2]=0x140;g[b<32?0:3]=1ull<<(b%32);assert(!lmf_apply(0,&dispatch.config.cpu,g,0x1000,0,32,2,&mock,wr)&&!mock.writes);}
  setup(false);session.native.gpr[2]=0x140;session.native.gpr[0]=session.native.gpr[3]=UINT64_MAX;assert(run(31)&&!session.native.gpr[0]&&!session.native.gpr[3]&&dispatch.ticks==1);assert(run(32)&&dispatch.ticks==2);

@@ -36,6 +36,6 @@ with tempfile.TemporaryDirectory(prefix="syle-owner-completion-") as directory:
             "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
             *shlex.split(defines), "-I", str(out),
             str(ROOT / "krnl/tests/nested_owner_completion.c"),
-            str(ROOT / "krnl/nested_owner_pool.c"), str(ROOT / "krnl/typed_root_overlap.c"), "-o", str(binary),
+            str(ROOT / "hv/nested_owner_pool.c"), str(ROOT / "hv/typed_root_overlap.c"), "-o", str(binary),
         ], check=True, cwd=EFI)
         subprocess.run([str(binary)], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

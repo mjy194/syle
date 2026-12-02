@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/ioapic.c ../krnl/ioapic.c ../krnl/device_bus.c -o build/ioapic-policy-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/ioapic.c ../hv/ioapic.c ../hv/device_bus.c -o build/ioapic-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/ioapic-policy-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/mmio_decode.c ../krnl/mmio_decode.c -o build/mmio-decode-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/mmio_decode.c ../hv/mmio_decode.c -o build/mmio-decode-test
 ASAN_OPTIONS=detect_leaks=0 build/mmio-decode-test
 make -f ../experiments/efi-make/Makefile vmx-ioapic
 set +e

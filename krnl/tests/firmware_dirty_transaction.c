@@ -1,4 +1,4 @@
-#include "../firmware_dirty_transaction.h"
+#include "../../hv/firmware_dirty_transaction.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

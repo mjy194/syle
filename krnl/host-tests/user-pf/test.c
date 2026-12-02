@@ -1,5 +1,5 @@
-#include "linux_user_pf.h"
-#include "linux_guest_session.h"
+#include "../../../hv/linux_user_pf.h"
+#include "../../../hv/linux_guest_session.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -18,7 +18,7 @@ static void setup(void){
  for(unsigned i=5;i<=10;i++)put(0xd000+i*8,(i*4096)|1|(i==8?2:0)|(i==10?0:UINT64_C(1)<<63));
  put(0x50e0,UINT64_C(0x00008e000010a000));put(0x50e8,0xffff8000);
  put(0x6010,UINT64_C(0x00af9b000000ffff));put(0x6040,UINT64_C(0x00008b0090000067));put(0x6048,0xffff8000);put(0x9004,K+0x9000);
- session.prepared=session.memory.prepared=session.host.active=session.host.ready=session.state.ready=session.state.guest_valid=true;
+ session.prepared=session.memory.prepared=session.host.cpu.active=session.host.ready=session.state.ready=session.state.guest_valid=true;
  session.memory.owner.map=map;session.platform.read_field=rd;session.hop.vmwrite=wr;
  for(unsigned i=1;i<16;i++)session.memory.pages[i]=i*4096;
  uint64_t vals[]={g.reason,g.info,g.error,g.address,g.rip,g.rsp,g.cr0,g.cr3,g.cr4,g.efer,g.cs,g.csbase,g.cslimit,g.csar,g.ss,g.ssbase,g.sslimit,g.ssar,g.idtr,g.idtlimit,g.gdtr,g.gdtlimit,g.tr,g.trbase,g.trlimit,g.trar,g.flags,g.debug,g.event,g.entryerror,g.entrylen,g.vector,g.blocking,g.activity};

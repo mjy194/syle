@@ -1,6 +1,6 @@
 /* Read-only host CR3 enumeration only. This serial fixture makes no VMX,
  * concurrent-paging, MTRR, cache-transition, or hardware validation claim. */
-#include "../../krnl/cache_page.h"
+#include "../../hv/cache_page.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

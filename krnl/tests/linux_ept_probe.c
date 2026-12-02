@@ -5,7 +5,7 @@
 #include "linux_guest_memory.c"
 #undef main
 #pragma GCC diagnostic pop
-#include "../linux_ept_probe.h"
+#include "../../hv/linux_ept_probe.h"
 struct vm {uint64_t rip,q,gpa,gla,info,vector,cr3,cs,len;unsigned writes,invalidations;bool fail_read,fail_write,fail_inv;};
 static struct vm v;
 static struct lgs_session *session;

@@ -1,6 +1,6 @@
 #ifndef SYLE_DISK_XHCI_BOT_H
 #define SYLE_DISK_XHCI_BOT_H
-#include "rw_backend.h"
+#include "../../include/syle/host_block.h"
 /* Polling PCI xHCI + USB Mass Storage (SCSI Bulk-Only Transport) backing store.
  * Scans all xHCI controllers (class 0x0c0330), binds the first USB BOT disk.
  * If the disk has a GPT partition named "SYLE-WIN11", I/O is strictly confined
@@ -19,8 +19,9 @@ struct usb_bot_cost {
 };
 void syle_xhci_take_cost(enum usb_bot_operation op, struct usb_bot_cost *out);
 uint64_t syle_xhci_write_commands(void);
-bool syle_xhci_service(void (*work)(void));
+bool syle_xhci_service(void (*work)(void*),void *context);
 void syle_xhci_report_failure(void);
 bool syle_xhci_close(void);
 bool syle_xhci_dump_log(void);
+bool syle_xhci_dump_failure_log(void);
 #endif

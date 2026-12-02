@@ -1,5 +1,5 @@
-#include "linux_pf_diagnostic.h"
-#include "linux_guest_session.h"
+#include "../../hv/linux_pf_diagnostic.h"
+#include "../../hv/linux_guest_session.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -9,7 +9,7 @@ static bool rd(void*c,uint32_t f,uint64_t*v){(void)c;reads++;if(f==failfield)ret
 static void put(uint64_t pa,uint64_t v){for(unsigned i=0;i<8;i++)mem[(pa+i)/4096-1][(pa+i)%4096]=v>>(8*i);}
 static void setup(void){
  memset(&s,0,sizeof s);memset(mem,0,sizeof mem);memset(fields,0,sizeof fields);maps=reads=0;failfield=0;mapfail=false;
- s.memory.prepared=s.host.active=s.host.ready=true;s.memory.owner.map=map;s.platform.read_field=rd;
+ s.memory.prepared=s.host.cpu.active=s.host.ready=true;s.memory.owner.map=map;s.platform.read_field=rd;
  for(unsigned i=1;i<=16;i++)s.memory.pages[i]=i*4096;
  put(0x1000,0x2003);put(0x2000,0x3003);put(0x3000,0x4003);
  for(unsigned i=1;i<=15;i++)put(0x4000+i*8,i*4096+3);

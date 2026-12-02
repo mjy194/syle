@@ -1,4 +1,5 @@
 #include "kernel_debugger.h"
+#include "../include/syle/host_debug.h"
 #include "arch/x86_64/exceptions.h"
 #include "../include/syle/host_console.h"
 #include <stdint.h>
@@ -16,18 +17,19 @@ struct stack_bounds {
 static struct stack_bounds stacks[2];
 #ifdef SYLE_M2_WINDOWS
 static bool pf_armed;
-bool kernel_debug_pf_armed(void) { return pf_armed; }
-void kernel_debug_pf_hit(void) { pf_armed = false; }
+bool host_debug_pf_armed(void) { return pf_armed; }
+void host_debug_pf_hit(void) { pf_armed = false; }
 #endif
 static const char *stop_reason;
 static void (*inspect_stop)(void);
+static bool (*read_guest_entry)(uint64_t,uint64_t *);
 #ifdef SYLE_KERNEL_DEBUG_NESTED
 static enum { BREAK_NONE, BREAK_ANY, BREAK_MSR } break_nested;
 static bool trace_nested_cr0;
-bool kernel_debug_trace_cr0(void) {
+bool host_debug_trace_cr0(void) {
     return trace_nested_cr0;
 }
-bool kernel_debug_take_nested_break(unsigned reason) {
+bool host_debug_take_nested_break(unsigned reason) {
     if (break_nested == BREAK_NONE) return false;
     if (break_nested == BREAK_MSR && reason != 31 && reason != 32) return false;
     break_nested = BREAK_NONE;
@@ -144,7 +146,7 @@ static void page_walk(const char *args, bool ept) {
         uint64_t entry;
         field("level=", level);
         field("entry GPA=", slot);
-        if (!kernel_debug_read_guest_entry(slot, &entry)) {
+        if (!read_guest_entry || !read_guest_entry(slot, &entry)) {
             log_text("Table entry outside readable guest RAM.\n");
             return;
         }
@@ -274,10 +276,17 @@ void kernel_debug_fault(const struct frame *f, unsigned long long cr2) {
     session(f, false, cr2);
 }
 
-void kernel_debug_stop(const char *reason, void (*inspect)(void)) {
+void host_debug_stop(const char *reason, void (*inspect)(void),
+                     bool (*read)(uint64_t,uint64_t *)) {
     stop_reason = reason;
     inspect_stop = inspect;
+    read_guest_entry = read;
     kernel_debug_break();
+    read_guest_entry = 0;
     inspect_stop = 0;
     stop_reason = 0;
+}
+
+void kernel_debug_stop(const char *reason, void (*inspect)(void)) {
+    host_debug_stop(reason, inspect, 0);
 }

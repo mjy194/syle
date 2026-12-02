@@ -10,7 +10,7 @@
 #include "firmware_irq_apic.h"
 #include "firmware_irq_cr8.h"
 #include "firmware_irq_cr8_write.h"
-#include "firmware_irq_lvt_same.h"
+#include "firmware_irq_lvt.h"
 #include "firmware_cpu_mode_de.h"
 #include "firmware_active_cpu_de.h"
 #include "firmware_active_cpu_tsc.h"
@@ -51,20 +51,17 @@ static bool cache_attempted;
 #include "firmware_piix_pm.h"
 #include "firmware_preemption_resume.h"
 #include "firmware_cmos.h"
-#include "firmware_cmos_index_read.h"
-#include "firmware_cmos_alarm_read.h"
-#include "firmware_cmos_rate_same.h"
-#include "firmware_cmos_valid_write.h"
+#include "firmware_cmos_access.h"
 #include "linux_host_clock_hv.h"
 #include "firmware_vcpu_host.h"
 #include "firmware_cpu_mode.h"
 #include "firmware_cpu_profile.h"
 #include "firmware_pci_probe.h"
 #include "virtio_probe/pci_probe_nodma.h"
-#include "linux_pic_mask.h"
+#include "devices/pic/masked.h"
 #include "firmware_active_cpu.h"
 #include "firmware_clock_apic_transaction.h"
-#include "host_clock_cpuid_diag.h"
+#include "../hv/diagnostics/clock_cpuid.h"
 #include "linux_vcpu_backend.h"
 #include "linux_vcpu_native.h"
 #include "memory.h"
@@ -85,10 +82,10 @@ static struct vfb enumeration;
 static unsigned enumeration_cycles;
 static struct fpid_state platform_id;
 static struct fcr_state cmos;
-static struct fcri_guard cmos_index_guard;
-static struct fcra_guard cmos_alarm_guard;
-static struct fcrs_guard cmos_rate_guard;
-static struct fcrv_guard cmos_valid_guard;
+static struct fcr_access_guard cmos_index_guard;
+static struct fcr_access_guard cmos_alarm_guard;
+static struct fcr_access_guard cmos_rate_guard;
+static struct fcr_access_guard cmos_valid_guard;
 static struct fwc_state fwcfg;
 static struct lpic_state pic;
 static struct fct_state active_apic;
@@ -649,7 +646,7 @@ static bool dispatch(uint64_t reason){
    if(ir==FAT_REJECTED&&e.physical==UINT64_C(0xfee00320)){
     irq_lvt_diagnose(&m,&e);
     bool admitted=irq_identity()&&observation_ok();
-    ir=fils_write(&active_apic.device,&irq_session,native.gpr,&m,&e,admitted,0,irq_write);
+    ir=firmware_irq_lvt_write(false,&active_apic.device,&irq_session,native.gpr,&m,&e,admitted,0,irq_write);
     log_text("OVMF.IRQ LVT_same_result=");log_hex((uint64_t)(int64_t)ir);
     log_text(" admitted=");log_hex(admitted);log_text(" last=");log_hex(irq_session.owner.last);
     log_text(" deadline=");log_hex(irq_session.owner.deadline_bus);log_text(" pending=");log_hex(irq_session.owner.pending);
@@ -751,7 +748,7 @@ static bool dispatch(uint64_t reason){
     if(!irq_session.ready||!irq_identity()||!observation_ok()||
        !rd(0x681a,&dr7)||!rd(0x4016,&event))return false;
     e.dr7=dr7;e.entry_event=(uint32_t)event;
-    enum fat_result result=fcri_read(&cmos_index_guard,&cmos,native.gpr,&e,(unsigned)len,
+    enum fat_result result=fcr_access(FCR_READ_INDEX,&cmos_index_guard,&cmos,native.gpr,&e,(unsigned)len,
       (unsigned)(cs&3),bytes,available,true,0,pic_write);
     log_text("OVMF.CMOS_INDEX result=");log_hex((uint64_t)(int64_t)result);
     log_text(" after_rax=");log_hex(native.gpr[0]);log_text(" index=");log_hex(cmos.rtc.index);
@@ -774,7 +771,7 @@ static bool dispatch(uint64_t reason){
     if(!irq_session.ready||!irq_identity()||!observation_ok()||
        !rd(0x681a,&dr7)||!rd(0x4016,&event))return false;
     e.dr7=dr7;e.entry_event=(uint32_t)event;
-    enum fat_result result=fcra_read(&cmos_alarm_guard,&cmos,native.gpr,&e,(unsigned)len,
+    enum fat_result result=fcr_access(FCR_READ_ALARM,&cmos_alarm_guard,&cmos,native.gpr,&e,(unsigned)len,
       (unsigned)(cs&3),bytes,available,true,0,pic_write);
     log_text("OVMF.CMOS_ALARM_READ result=");log_hex((uint64_t)(int64_t)result);
     log_text(" after_rax=");log_hex(native.gpr[0]);log_text(" index=");log_hex(cmos.rtc.index);
@@ -798,8 +795,8 @@ static bool dispatch(uint64_t reason){
        !rd(0x681a,&dr7)||!rd(0x4016,&event))return false;
     e.dr7=dr7;e.entry_event=(uint32_t)event;
     enum fat_result result=cmos.rtc.index==13?
-      fcrv_write(&cmos_valid_guard,&cmos,native.gpr,&e,(unsigned)len,(unsigned)(cs&3),bytes,available,true,0,pic_write):
-      fcrs_write(&cmos_rate_guard,&cmos,native.gpr,&e,(unsigned)len,(unsigned)(cs&3),bytes,available,true,0,pic_write);
+      fcr_access(FCR_WRITE_VALID,&cmos_valid_guard,&cmos,native.gpr,&e,(unsigned)len,(unsigned)(cs&3),bytes,available,true,0,pic_write):
+      fcr_access(FCR_WRITE_RATE,&cmos_rate_guard,&cmos,native.gpr,&e,(unsigned)len,(unsigned)(cs&3),bytes,available,true,0,pic_write);
     log_text("OVMF.CMOS_FIXED_WRITE result=");log_hex((uint64_t)(int64_t)result);
     log_text(" after_rax=");log_hex(native.gpr[0]);log_text(" index=");log_hex(cmos.rtc.index);
     log_text(" private_nmi_mask=");log_hex(cmos.rtc.nmi_mask);

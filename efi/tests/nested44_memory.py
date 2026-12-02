@@ -4,7 +4,7 @@ import argparse,os,pathlib,shutil,subprocess,tempfile,hashlib,json
 p=argparse.ArgumentParser();p.add_argument('--sanitizer',choices=['none','address,undefined','thread'],default='none');a=p.parse_args()
 repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n44-memory-'));print('N44_MEMORY_EVIDENCE',out,flush=True)
 for d in ('krnl','include','efi/tests','efi/src'):shutil.copytree(repo/d,out/d)
-fixture=(out/'krnl/nested_owner_atomic_maintenance_test.c').read_text().replace('int main(void)','int unused_owner_main(void)')
+fixture=(out/'hv/nested_owner_atomic_maintenance_test.c').read_text().replace('int main(void)','int unused_owner_main(void)')
 assert fixture.count('assert(nested_atomic_memory_prepare(&m,&d,id));')==1
 fixture=fixture.replace('assert(nested_atomic_memory_prepare(&m,&d,id));','assert(nested_atomic_memory_prepare_2m(&m,&d,id));')
 (out/'krnl/n44_owner_fixture.inc').write_text(fixture)

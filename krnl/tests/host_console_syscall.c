@@ -8,7 +8,7 @@ static unsigned input_calls;
 int host_console_recv(void){input_calls++;return 255;}
 #endif
 void log_text(const char*s){(void)s;}
-void log_hex(UINT64 n){(void)n;}
+void log_hex(uint64_t n){(void)n;}
 __attribute__((noreturn)) void panic(const char*s){(void)s;abort();}
 static int64_t readcall(uint64_t a,uint64_t b){struct frame f={.rax=SYLE_HOST_CONSOLE_RECV,.rdi=a,.rsi=b,.cs=0x2b,.ss=0x33};ring3_syscall(&f);return (int64_t)f.rax;}
 int main(void){

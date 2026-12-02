@@ -11,7 +11,7 @@ resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 for d in ('krnl','include','efi/tests','efi/src'): shutil.copytree(repo/d,out/d)
 manifest={str(f.relative_to(out)):hashlib.sha256(f.read_bytes()).hexdigest() for d in ('krnl','efi/tests','efi/src','include') for f in (out/d).rglob('*') if f.is_file()}
 (out/'source-sha256.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
-runtime=(out/'krnl/nested_atomic_uc_runtime.inc').read_text()
+runtime=(out/'hv/nested_atomic_uc_runtime.inc').read_text()
 context=runtime[runtime.index('static struct {'):runtime.index('} atomic_runtime;')+len('} atomic_runtime;')]
 (out/'efi/tests/runtime_context.h').write_text(context+'\n')
 def function(text,name):
@@ -23,7 +23,7 @@ def function(text,name):
 for name,dest in [('atomic_prepare','runtime_prepare.h'),('atomic_private_inventory','runtime_inventory.h')]:
     *_,body=function(runtime,name)
     (out/'efi/tests'/dest).write_text(body+'\n')
-bootstrap=out/'krnl/nested_atomic_uc_bootstrap.inc';original=bootstrap.read_text()
+bootstrap=out/'hv/nested_atomic_uc_bootstrap.inc';original=bootstrap.read_text()
 start,brace,end,body=function(original,'atomic_uc_invalidate_fixed')
 assert body.count('__asm__')==1 and 'invept ' in body
 replacement=original[start:brace]+'{return mock_fixed_invept(eptp);}'

@@ -2,7 +2,7 @@
 import pathlib,sys
 s=pathlib.Path(sys.argv[1]).read_text();a=s.index('static int prepare(void*c,uint64_t p){');b=s.index('static void diagnostic_field(',a)
 old=s[a:b];prefix=old[:old.index(' uint16_t incoming_ss;')]
-new=prefix.replace('static int prepare(', 'static int prepare_context_candidate(')+''' struct mhc_saved saved=enter_context();
+new=prefix.replace('static int prepare(', 'static int prepare_context_candidate(')+''' struct host_context saved=enter_context();
  source_prepare_observe();
  /* Diagnostic-only: NEVER enter lgs_prepare/VMX, even if window is missed. */
  leave_context(&saved);return 1;

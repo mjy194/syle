@@ -6,6 +6,6 @@ flags='-DPMM_TEST_PHYS_BITS=36 -DPNA_HOST_TEST -std=c11 -O1 -Wall -Wextra -Werro
 cc $flags -c native_candidate.c -o "$t/raw.o"
 nm -g --defined-only "$t/raw.o" | awk '$3 ~ /^(pmm_raw_|pmm_owned_|vlm_)/ {print $3}' > "$t/private"
 objcopy --localize-symbols="$t/private" "$t/raw.o" "$t/native.o"
-cc $flags ../../krnl/guest_control.c ../../krnl/linux_guest_session.c ../../krnl/linux_guest_role_binding.c ../../krnl/linux_vcpu_host.c ../../krnl/linux_vcpu_prepare.c session_authority.c create_context.c session_close_barrier_test.c "$t/native.o" -o "$t/test"
+cc $flags ../../hv/guest_control.c ../../hv/linux_guest_session.c ../../hv/linux_guest_role_binding.c ../../hv/linux_vcpu_host.c ../../hv/arch/x86/vmx/host.c ../../hv/linux_vcpu_prepare.c session_authority.c create_context.c session_close_barrier_test.c "$t/native.o" -o "$t/test"
 ASAN_OPTIONS=detect_leaks=0 "$t/test"
 ASAN_OPTIONS=detect_leaks=0 "$t/test" disable-fail

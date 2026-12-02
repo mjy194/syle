@@ -3,17 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 san=(-g -Wall -Wextra -Werror -fsanitize=address,undefined)
-cc "${san[@]}" ../krnl/tests/nested_domain.c ../krnl/nested_domain.c -o build/nested-domain-test
-cc "${san[@]}" ../krnl/tests/nested_domain_dispatch.c ../krnl/nested_domain_dispatch.c ../krnl/nested_domain.c ../krnl/nested_vmx.c -o build/nested-domain-dispatch-test
-cc "${san[@]}" ../krnl/tests/nested_domain_profile.c ../krnl/nested_profile.c ../krnl/nested_vmx.c -o build/nested-domain-profile-test
-cc "${san[@]}" -DVMX_NESTED_DOMAIN_TEST -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}" -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}/x86_64" ../krnl/tests/nested_domain_memory.c ../krnl/nested_domain_memory.c ../krnl/nested_ept.c -o build/nested-domain-memory-test
+cc "${san[@]}" ../krnl/tests/nested_domain.c ../hv/nested_domain.c -o build/nested-domain-test
+cc "${san[@]}" ../krnl/tests/nested_domain_dispatch.c ../hv/nested_domain_dispatch.c ../hv/nested_domain.c ../hv/nested_vmx.c -o build/nested-domain-dispatch-test
+cc "${san[@]}" ../krnl/tests/nested_domain_profile.c ../hv/nested_profile.c ../hv/nested_vmx.c -o build/nested-domain-profile-test
+cc "${san[@]}" -DVMX_NESTED_DOMAIN_TEST -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}" -I"${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}/x86_64" ../krnl/tests/nested_domain_memory.c ../hv/nested_domain_memory.c ../hv/nested_ept.c -o build/nested-domain-memory-test
 for t in nested-domain-test nested-domain-dispatch-test nested-domain-profile-test nested-domain-memory-test; do ASAN_OPTIONS=detect_leaks=0 "build/$t"; done
 # Tie the private-counter fixture test to the adapter's completion address.
-grep -Fq 'if(*(uint64_t *)ram(f,config_gpa+0x820)!=2)break;' ../krnl/nested_guest.c
-! grep -Fq 'if(*(uint64_t *)ram(f,0xc820)!=2)break;' ../krnl/nested_guest.c
-cc "${san[@]}" ../krnl/tests/nested_owner_pool.c ../krnl/nested_owner_pool.c -o build/nested-owner-pool-test
+grep -Fq 'if(*(uint64_t *)ram(f,config_gpa+0x820)!=2)break;' ../hv/nested_guest.c
+! grep -Fq 'if(*(uint64_t *)ram(f,0xc820)!=2)break;' ../hv/nested_guest.c
+cc "${san[@]}" ../krnl/tests/nested_owner_pool.c ../hv/nested_owner_pool.c -o build/nested-owner-pool-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-owner-pool-test
-cc "${san[@]}" ../krnl/tests/nested_local_invept.c ../krnl/nested_local_invept.c -o build/nested-local-invept-test
+cc "${san[@]}" ../krnl/tests/nested_local_invept.c ../hv/nested_local_invept.c -o build/nested-local-invept-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-local-invept-test
 make -f ../experiments/efi-make/Makefile smp-nested-local-invept
 for obj in build/k-nested34b-guest.o build/k-nested34b-adapter.o build/k-owner-sparse.o build/k-owner-pool.o; do

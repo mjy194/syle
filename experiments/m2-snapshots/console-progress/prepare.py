@@ -2,7 +2,7 @@
 """Create new console runtime; preserve the verified HLT source and evidence."""
 import argparse,hashlib,json,shutil
 from pathlib import Path
-FILES=['krnl/arch/x86_64/exceptions.h','krnl/firmware_console.c','krnl/firmware_console.h','krnl/firmware_console_observe.inc','efi/firmware-console.mk','krnl/runtime.c']
+FILES=['krnl/arch/x86_64/exceptions.h','hv/firmware_console.c','hv/firmware_console.h','hv/firmware_console_observe.inc','efi/firmware-console.mk','krnl/runtime.c']
 def once(s,a,b):
     assert s.count(a)==1,a
     return s.replace(a,b)
@@ -57,7 +57,7 @@ if __name__=='__main__':
     for line in (a.base/'source.sha256').read_text().splitlines():
         digest,rel=line.split('  ',1);assert not Path(rel).is_absolute() and '..' not in Path(rel).parts
         src=a.base/'source'/rel;assert not src.is_symlink() and hashlib.sha256(src.read_bytes()).hexdigest()==digest;paths.append(rel)
-    observer=a.base/'source/krnl/firmware_ovmf_quiet_observe.c'
+    observer=a.base/'source/hv/firmware_ovmf_quiet_observe.c'
     assert hashlib.sha256(observer.read_bytes()).hexdigest()=='40af7243414684a01a14e2dcbf988cb9d94d55d391bb6d76f3267381a916aca7'
     a.output.mkdir(exist_ok=False,parents=True);dest=a.output/'source'
     for rel in paths:
@@ -68,7 +68,7 @@ if __name__=='__main__':
         if source.suffix == ".mk":
             source = repo / "experiments/efi-make" / source.name
         shutil.copy2(source, dest/rel)
-    (dest/'krnl/firmware_ovmf_quiet_observe.c').write_text(patch(observer.read_text()))
+    (dest/'hv/firmware_ovmf_quiet_observe.c').write_text(patch(observer.read_text()))
     (dest/'efi/firmware-console-runtime.mk').write_text('build/fconsole-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_CONSOLE_PROBE\n')
     (a.output/'source.sha256').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(dest))+'\n' for f in sorted(dest.rglob('*')) if f.is_file()))
     (a.output/'preparation.json').write_text(json.dumps({'base':str(a.base),'added':FILES,'budgets':'131072 exits / 30s reference / 2MiB trace','prior_wbinvd':45},indent=2))

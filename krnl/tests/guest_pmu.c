@@ -1,5 +1,5 @@
 /* Exercise the production entry transaction against deterministic CPU/VMCS operations. */
-#include "../linux_vcpu_native.h"
+#include "../../hv/linux_vcpu_native.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -29,7 +29,7 @@ static bool lvn_enter_raw(void *c){
  if(guest_ran){msr[0xc1]=183;msr[0xc2]=52;}
  return guest_ran;
 }
-#include "../../m2/platform/krnl/firmware_native_pmu.inc"
+#include "../../hv/firmware_native_pmu.inc"
 int main(void){
  struct lvn_context a={0},b={0};
  uint64_t value;

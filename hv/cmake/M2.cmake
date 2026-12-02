@@ -1,0 +1,274 @@
+# Virtualization source selection and source-local definitions for M2.
+# M2 diagnostics retain eight frames; the base observer defaults to four.
+target_compile_definitions(syle_hv PRIVATE FOS_MAX_FRAMES=8u)
+target_sources(syle_hv PRIVATE
+    ${hv}/host/reference_clock.c
+    ${hv}/devices/virtio_blk/backend.c
+    ${hv}/devices/virtio_blk/transport.c
+    ${hv}/devices/virtio_blk/rw_backend.c
+    ${hv}/devices/virtio_blk/rw_transport.c
+    ${hv}/devices/virtio_blk/work.c
+    ${hv}/devices/virtio_blk/firmware_ram_adapter.c
+    ${hv}/guest_control.c
+        ${hv}/core/instance.c
+    ${hv}/vmx_memory.c
+    ${hv}/vmx.c
+    ${hv}/vmx_policy.c
+    ${hv}/firmware_layout.c
+    ${hv}/firmware_memory.c
+    ${hv}/firmware_vcpu_plan.c
+    ${hv}/firmware_vcpu_host.c
+    ${hv}/linux_vcpu_prepare.c
+    ${hv}/linux_vcpu_host.c
+    ${hv}/arch/x86/vmx/host.c
+    ${hv}/linux_vcpu_backend.c
+    ${hv}/linux_vcpu_state.c
+    ${hv}/linux_vcpu_native.c
+    ${hv}/arch/x86_64/linux_exceptions.S
+    ${hv}/linux_vcpu_native.S
+    ${hv}/firmware_lint0_quiet.c
+    ${hv}/firmware_platform_id.c
+    ${hv}/firmware_port92.c
+    ${hv}/firmware_cpuhp_absent.c
+    ${hv}/firmware_cmos_memory.c
+    ${hv}/firmware_fwcfg_target.c
+    ${hv}/firmware_fwcfg_transaction.c
+    ${hv}/firmware_preemption_resume.c
+    ${hv}/firmware_cmos.c
+    ${hv}/linux_rtc.c
+    ${hv}/firmware_active_cpu.c
+    ${hv}/firmware_apic_guard.c
+    ${hv}/firmware_timer_100m.c
+    ${hv}/firmware_timer_100m_mmio.c
+    ${hv}/guest_mmio_mov.c
+    ${hv}/arch/x86/nested/lapic_transfer.c
+    ${hv}/vcpu/event_commit.c
+    ${hv}/vcpu/lapic_handoff.c
+    ${hv}/guest_apic.c
+    ${hv}/lapic.c
+    ${hv}/lapic_timer.c
+    ${hv}/firmware_cpu_profile.c
+    ${hv}/devices/pic/masked.c
+    ${hv}/vcpu/pic_mask_io.c
+    ${hv}/linux_host_clock_hv.c
+    ${hv}/linux_host_clock_native.c
+    ${hv}/firmware_clock_reference_native.c
+    ${hv}/runtime/firmware.c
+    ${hv}/firmware_piix_pm.c
+    ${hv}/firmware_pmtimer.c
+    ${hv}/firmware_cache_kvm_native.c
+    ${hv}/firmware_wbinvd.c
+    ${hv}/firmware_tpm_absent.c
+    ${hv}/firmware_tpm_transaction.c
+    ${hv}/firmware_vars_rom.c
+    ${hv}/firmware_dirty_transaction.c
+    ${hv}/firmware_dirty_cas.c
+    ${hv}/firmware_vars_dirty.c
+    ${hv}/firmware_vars_dirty_transaction.c
+    ${hv}/firmware_accessed_cas.c
+    ${hv}/firmware_apic_accessed.c
+    ${hv}/firmware_apic_accessed_transaction.c
+    ${hv}/firmware_apic_svr_dirty.c
+    ${hv}/firmware_apic_svr_dirty_transaction.c
+    ${hv}/firmware_timer_div2to1.c
+    ${hv}/firmware_clock_apic_transaction.c
+    ${PROJECT_BINARY_DIR}/fo-rom.S
+    ${hv}/linux_external_irq.c
+    ${hv}/firmware_timer_irq_owner.c
+    ${hv}/firmware_timer_irq_import.c
+    ${hv}/firmware_timer_irq_route.c
+    ${hv}/firmware_timer_irq_session.c
+    ${hv}/firmware_timer_irq_session_import.c
+    ${hv}/firmware_irq_receipt.c
+    ${hv}/firmware_irq_native_evidence.c
+    ${hv}/firmware_timer_irq_delivery.c
+    ${hv}/firmware_irq_window.c
+    ${hv}/firmware_irq_apic.c
+    ${hv}/firmware_irq_cr8.c
+    ${hv}/firmware_irq_cr8_write.c
+    ${hv}/firmware_cpu_mode_de.c
+    ${hv}/firmware_active_cpu_de.c
+    ${hv}/firmware_debug_read.c
+    ${hv}/firmware_observer_compact.c
+    ${hv}/firmware_irq_lvt.c
+    ${hv}/firmware_cmos_access.c
+    ${hv}/firmware_fwcfg.c
+    ${hv}/firmware_tsc_read.c
+    ${hv}/firmware_pci_probe.c
+    ${hv}/devices/pci_serial.c
+    ${hv}/devices/uart/model.c
+    ${hv}/firmware_halt.c
+    ${hv}/firmware_pause.c
+    ${hv}/firmware_code_rom.c
+    ${hv}/linux_gs_commit.c
+    ${hv}/linux_vcpu_msr.c
+    ${hv}/firmware_boot_cpu.c
+    ${hv}/firmware_cpu_mode.c
+    ${hv}/firmware_mmio_memory.c
+    ${hv}/firmware_active_cpu_tsc.c
+    ${hv}/linux_microcode_model.c
+    ${hv}/linux_cpu_commit.c
+    ${hv}/linux_vcpu_policy.c
+    ${hv}/linux_msr_bank.c
+    ${hv}/firmware_boot_invlpg.c
+    ${hv}/devices/pit/channel2.c
+    ${hv}/vcpu/pit2_io.c
+    ${hv}/linux_sysenter_msr.c
+    ${hv}/firmware_boot_debug.c
+    ${hv}/linux_port80.c
+    ${hv}/platform/legacy_isa.c
+    ${hv}/vcpu/legacy_io.c
+    ${hv}/linux_pic04_runtime.c
+    ${hv}/devices/pic/master.c
+    ${hv}/pic_master_04_glue.c
+    ${hv}/devices/pit/channel0.c
+    ${hv}/devices/uart/runtime.c
+    ${hv}/vcpu/uart_runtime_io.c
+    ${hv}/vcpu/uart_model_io.c
+    ${hv}/guest_wait.c
+    ${hv}/vcpu/gp_event.c
+    ${hv}/vcpu/debug_pf.c
+    ${hv}/runtime/firmware_gp_policy.c
+    ${hv}/pci_passthrough.c
+    ${hv}/firmware_ramfb.c
+    ${hv}/ramfb_config.c
+    ${hv}/firmware_display.c
+)
+
+set_property(SOURCE
+    ${hv}/firmware_layout.c
+    ${hv}/firmware_memory.c
+    ${hv}/firmware_vcpu_plan.c
+    ${hv}/firmware_vcpu_host.c
+    ${hv}/linux_vcpu_prepare.c
+    ${hv}/linux_vcpu_host.c
+    ${hv}/arch/x86/vmx/host.c
+    ${hv}/linux_vcpu_backend.c
+    ${hv}/linux_vcpu_state.c
+    ${hv}/linux_vcpu_native.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SYLE_FIRMWARE_PROBE)
+
+set_property(SOURCE
+    ${hv}/arch/x86_64/linux_exceptions.S
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    LINUX_GUEST_PROBE)
+
+set_property(SOURCE
+    ${hv}/firmware_lint0_quiet.c
+    ${hv}/firmware_platform_id.c
+    ${hv}/firmware_port92.c
+    ${hv}/firmware_cpuhp_absent.c
+    ${hv}/firmware_cmos_memory.c
+    ${hv}/firmware_fwcfg_target.c
+    ${hv}/firmware_preemption_resume.c
+    ${hv}/firmware_cmos.c
+    ${hv}/linux_rtc.c
+    ${hv}/firmware_active_cpu.c
+    ${hv}/firmware_apic_guard.c
+    ${hv}/firmware_timer_100m.c
+    ${hv}/firmware_timer_100m_mmio.c
+    ${hv}/guest_mmio_mov.c
+    ${hv}/arch/x86/nested/lapic_transfer.c
+    ${hv}/vcpu/event_commit.c
+    ${hv}/vcpu/lapic_handoff.c
+    ${hv}/guest_apic.c
+    ${hv}/lapic.c
+    ${hv}/lapic_timer.c
+    ${hv}/firmware_cpu_profile.c
+    ${hv}/devices/pic/masked.c
+    ${hv}/vcpu/pic_mask_io.c
+    ${hv}/linux_host_clock_hv.c
+    ${hv}/linux_host_clock_native.c
+    ${hv}/firmware_clock_reference_native.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SYLE_FIRMWARE_PROBE
+    LRTC_FIRMWARE_COLD_BOOT)
+
+set_property(SOURCE
+    ${hv}/firmware_fwcfg_transaction.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    FFC_RAMFB
+    SYLE_FIRMWARE_PROBE
+    LRTC_FIRMWARE_COLD_BOOT)
+
+set_property(SOURCE
+    ${hv}/runtime/firmware.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SYLE_FIRMWARE_CODE_ROM
+    SYLE_FIRMWARE_PAUSE
+    SYLE_FIRMWARE_HALT
+    SYLE_FIRMWARE_CONSOLE
+    SYLE_FIRMWARE_DISK
+    SYLE_FIRMWARE_PERSISTENT
+    SYLE_FIRMWARE_MANAGED
+    SYLE_FIRMWARE_GRAPHICS
+    SYLE_FIRMWARE_PROBE
+    LRTC_FIRMWARE_COLD_BOOT
+    SYLE_CACHE_KVM_FIXTURE
+    SYLE_FIRMWARE_IRQ_FIXTURE)
+
+set_property(SOURCE
+    ${hv}/firmware_cache_kvm_native.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SYLE_CACHE_KVM_FIXTURE)
+
+set_property(SOURCE
+    ${hv}/firmware_clock_apic_transaction.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SYLE_EXPERIMENTAL_DIV2_TO_1)
+
+set_property(SOURCE
+    ${hv}/firmware_fwcfg.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    FFC_RAMFB
+    FFC_NO_KERNEL_BLOBS
+    FFC_BOOT_MENU_DEFAULT)
+
+set_property(SOURCE
+    ${hv}/firmware_pci_probe.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    FPI_HOSTBRIDGE_READONLY_CONFIG
+    FPI_HOSTBRIDGE_ENUM_NO_RESOURCES)
+
+set_property(SOURCE
+    ${hv}/firmware_cpu_mode.c
+    ${hv}/firmware_mmio_memory.c
+    ${hv}/runtime/firmware_gp_policy.c
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SYLE_FIRMWARE_BOOT_LINUX)
+
+
+target_include_directories(syle_hv PRIVATE "${kernel}")
+set(observer "${hv}/runtime/firmware.c")
+if(WINDOWS)
+    set_property(SOURCE ${hv}/linux_vcpu_native.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
+    target_sources(syle_hv PRIVATE ${hv}/ioapic.c)
+endif()
+if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
+    set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
+endif()
+if(HOST_PARALLEL)
+    set_property(SOURCE ${observer} ${hv}/linux_vcpu_backend.c ${hv}/linux_vcpu_native.c
+        ${hv}/linux_vcpu_native.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
+endif()
+if(NESTED)
+    target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
+        ${hv}/nested_operand.c ${hv}/nested_vmx.c ${hv}/nested_local_invept.c)
+    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hv}/nested_vmx.c ${hv}/nested_ept.c
+        APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
+endif()
+if(KERNEL_DEBUG)
+    set_property(SOURCE ${hv}/arch/x86_64/linux_exceptions.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_KERNEL_DEBUG)
+endif()
+foreach(flag TRACE_DISPLAY TRACE_E1_CR8 TRACE_L2_CLOCK TRACE_WINDOWS_IPI TRACE_L1_LATENCY NESTED_VMX_TIMER)
+    if(${flag})
+        set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_${flag})
+    endif()
+endforeach()
+if(TRACE_E1_CR8)
+    set_property(SOURCE ${hv}/firmware_halt.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_TRACE_E1_CR8)
+endif()
+if(NESTED_VMX_TIMER)
+    set_property(SOURCE ${hv}/nested_vmx.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX_TIMER)
+endif()

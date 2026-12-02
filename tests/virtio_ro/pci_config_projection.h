@@ -1,6 +1,6 @@
 #ifndef SYLE_PCI_CONFIG_PROJECTION_H
 #define SYLE_PCI_CONFIG_PROJECTION_H
-#include "../../krnl/firmware_pmtimer.h"
+#include "../../hv/firmware_pmtimer.h"
 /* Isolated diagnostic profile; caller owns zeroed metadata + same live PM state
  * as fpp. Nonalias inputs and exclusive no-reentry access required. PM decode
  * uses fixed PMBA/PMIOSE, not PCI command.IO (PIIX4 legacy port semantics). */

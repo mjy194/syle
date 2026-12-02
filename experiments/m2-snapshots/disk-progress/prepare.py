@@ -39,7 +39,7 @@ def patch(s):
  s=once(s,'  unsigned cr=q&15,access=(q>>4)&3,reg=(q>>8)&15;','  if(mode.ia32e&&!disk_cr_encoding(rip,q,(unsigned)len))return false;\n  unsigned cr=q&15,access=(q>>4)&3,reg=(q>>8)&15;')
  s=once(s,'q!=4||len!=3||count<3||bytes[0]!=0x0f||bytes[1]!=0x22||bytes[2]!=0xe0||\n     mode.cr4!=0x660||v!=0x668||','!fboot_cr_encoding(q,(unsigned)len,bytes,count)||')
  s=once(s,'hw!=0x2668||shadow!=0x668','hw!=(v|0x2000)||shadow!=v')
- s=once(s,'ir=fils_write(', 'ir=film_write(')
+ s=once(s,'ir=firmware_irq_lvt_write(false,', 'ir=firmware_irq_lvt_write(true,')
  s=once(s,' if(!fvr_init(&vars_rom,&mem))', '''#ifdef SYLE_FIRMWARE_DISK
  struct vro_io disk_io;
  if(!disk_bytes||!vfr_bind(&disk_ram,&mem,&disk_io)||!vrt_init(&disk_state,disk_io,disk_bytes,disk_size))goto cleanup;
@@ -71,12 +71,12 @@ if __name__=='__main__':
  for line in (a.base/'source.sha256').read_text().splitlines():
   digest,rel=line.split('  ',1);f=a.base/'source'/rel
   assert not Path(rel).is_absolute() and '..' not in Path(rel).parts and not f.is_symlink() and hashlib.sha256(f.read_bytes()).hexdigest()==digest;paths.append(rel)
- observer=a.base/'source/krnl/firmware_ovmf_quiet_observe.c'
+ observer=a.base/'source/hv/firmware_ovmf_quiet_observe.c'
  assert hashlib.sha256(observer.read_bytes()).hexdigest()=='a9fd93f4ba000d5951800119747095cf30d05b30b7aece9fb3555ec861511376'
  a.output.mkdir(parents=True,exist_ok=False);dest=a.output/'source'
  for rel in paths:
   f=dest/rel;f.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(a.base/'source'/rel,f)
- files=['krnl/arch/x86_64/exceptions.h','krnl/firmware_boot_debug.c','krnl/firmware_boot_debug.h','krnl/firmware_apic_guard.c','krnl/firmware_apic_guard.h','krnl/firmware_boot_gp.c','krnl/firmware_boot_gp.h','krnl/firmware_disk.h','krnl/firmware_disk_observe.inc','efi/firmware-disk.mk','efi/src/main.c','krnl/main.c','krnl/runtime.c','krnl/firmware_irq_lvt_mask.c','krnl/firmware_irq_lvt_mask.h','krnl/firmware_timer_irq_owner.c','krnl/firmware_timer_irq_owner.h','krnl/firmware_timer_irq_import.c','krnl/firmware_timer_irq_session_import.c','krnl/firmware_irq_apic.c','krnl/firmware_boot_cpu.c','krnl/firmware_boot_cpu.h','krnl/firmware_cpu_mode.c','krnl/firmware_boot_invlpg.c','krnl/firmware_boot_invlpg.h']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir()]
+ files=['krnl/arch/x86_64/exceptions.h','hv/firmware_boot_debug.c','hv/firmware_boot_debug.h','hv/firmware_apic_guard.c','hv/firmware_apic_guard.h','hv/runtime/firmware_gp_policy.c','hv/runtime/firmware_gp_policy.h','hv/vcpu/gp_event.c','hv/vcpu/gp_event.h','hv/arch/x86/vmx/event_fields.h','hv/runtime/firmware_gp_history.h','hv/firmware_disk.h','hv/firmware_disk_observe.inc','efi/firmware-disk.mk','efi/src/main.c','krnl/main.c','krnl/runtime.c','hv/firmware_irq_lvt_mask.c','hv/firmware_irq_lvt.h','hv/firmware_timer_irq_owner.c','hv/firmware_timer_irq_owner.h','hv/firmware_timer_irq_import.c','hv/firmware_timer_irq_session_import.c','hv/firmware_irq_apic.c','hv/firmware_boot_cpu.c','hv/firmware_boot_cpu.h','hv/firmware_cpu_mode.c','hv/firmware_boot_invlpg.c','hv/firmware_boot_invlpg.h']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir()]
  # The current EFI adapter uses the public boot loader API in the staged tree.
  files += ['include/syle/boot_loader.h', 'include/syle/kernel_limits.h',
            'boot/kernel_elf.c', 'boot/kernel_elf.h', 'boot/firmware_io.c', 'include/syle/boot_platform.h',
@@ -94,11 +94,11 @@ if __name__=='__main__':
                  '\t$(CC) $(CFLAGS) -c $< -o $@\n'
                  'build/boot-firmware-io.o: ../boot/firmware_io.c | build\n'
                  '\t$(CC) $(CFLAGS) -c $< -o $@\n')
- f=dest/'krnl/firmware_mmio_memory.c';memtext=f.read_text().replace('#ifdef SYLE_FMM_DE_CONFIG','#ifdef SYLE_FIRMWARE_BOOT_LINUX\n#define FMM_CR4_ALLOWED UINT64_C(0x26f8)\n#elif defined(SYLE_FMM_DE_CONFIG)').replace(' m->efer==0x500&&','\n#ifdef SYLE_FIRMWARE_BOOT_LINUX\n (m->efer&~UINT64_C(1))==0x500&&\n#else\n m->efer==0x500&&\n#endif');memtext=user_memory(memtext);f.write_text(memtext)
+ f=dest/'hv/firmware_mmio_memory.c';memtext=f.read_text().replace('#ifdef SYLE_FMM_DE_CONFIG','#ifdef SYLE_FIRMWARE_BOOT_LINUX\n#define FMM_CR4_ALLOWED UINT64_C(0x26f8)\n#elif defined(SYLE_FMM_DE_CONFIG)').replace(' m->efer==0x500&&','\n#ifdef SYLE_FIRMWARE_BOOT_LINUX\n (m->efer&~UINT64_C(1))==0x500&&\n#else\n m->efer==0x500&&\n#endif');memtext=user_memory(memtext);f.write_text(memtext)
  q=dest/'efi/firmware-ovmf-quiet.mk' ;q.write_text(q.read_text().replace('$(filter %.o,$^)','$(filter-out $(FQ_LINK_EXCLUDE),$(filter %.o,$^))'))
  q.write_text(q.read_text().replace('$(filter-out $(FQ_LINK_EXCLUDE),$(filter %.o,$^)) -o $@','$(filter-out $(FQ_LINK_EXCLUDE),$(filter %.o,$^)) -o $@\n\t$(if $(FQ_POST_LINK),$(FQ_POST_LINK) $@)'))
  # Reuse the transcript matcher for disk probe, but disable old command stop.
- f=dest/'krnl/firmware_console_observe.inc';f.write_text(f.read_text().replace('#ifdef SYLE_FIRMWARE_CONSOLE_PROBE','#if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)'))
+ f=dest/'hv/firmware_console_observe.inc';f.write_text(f.read_text().replace('#ifdef SYLE_FIRMWARE_CONSOLE_PROBE','#if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)'))
  text=patch(observer.read_text())
  if a.linux:
   text=text.replace('console_matches("SYLE_DISK_FILE_VERIFIED")','console_matches("SYLE_LINUX_USERSPACE_READY")')
@@ -106,7 +106,7 @@ if __name__=='__main__':
  if a.linux_console:
   assert a.linux
   text=text.replace('console_matches("SYLE_LINUX_USERSPACE_READY")', 'console_matches("\\nSYLE_LINUX_DISK_COMMAND_OK_20261118\\r\\n") && console_matches("\\nLinux\\r\\n") && console_matches("\\n6.12.0-syle-efi1\\r\\n") && console_matches("\\n# ")>=4')
- (dest/'krnl/firmware_ovmf_quiet_observe.c').write_text(text)
+ (dest/'hv/firmware_ovmf_quiet_observe.c').write_text(text)
  (dest/'efi/firmware-disk-runtime.mk').write_text('build/fdisk-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_DISK_PROBE\n')
  (a.output/'source.sha256').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(dest))+'\n' for f in sorted(dest.rglob('*')) if f.is_file()))
  (a.output/'preparation.json').write_text(json.dumps({'base':str(a.base),'prior_wbinvd':50,'disk_bdf':'00:03.0','profile':'read-only legacy block, polled, no disk IRQ'},indent=2))

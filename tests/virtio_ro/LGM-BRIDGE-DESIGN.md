@@ -2,11 +2,11 @@
 
 ## Actual source findings
 
-`krnl/linux_guest_memory.h/.c` owns RAM physical-page tokens in `pages[]` and EPT
+`hv/linux_guest_memory.h/.c` owns RAM physical-page tokens in `pages[]` and EPT
 page tokens in `tables[]`, with preparation state and `eptp`. `lgm_prepare` builds
 4K WB leaves (`page | 0x37`) and `lgm_release` clears prepared/eptp then releases
 pages. Its lifetime contract requires completed VMCLEAR, INVEPT and VMXOFF before
-release when installed. `sg_memory_ops` in `krnl/simple_guest.h` exposes only
+release when installed. `sg_memory_ops` in `hv/simple_guest.h` exposes only
 allocate/release/map/writeback. Its documented allocator contract promises
 unique/exclusive pages, but it exposes **no pin/lease, shared-owner query, epoch,
 or revocation mechanism**. `writeback` is cacheability checking, not an ownership

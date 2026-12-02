@@ -1,13 +1,13 @@
-#include "../managed_host_context.h"
+#include "../host_context_model.h"
 #include <assert.h>
 #include <stdio.h>
-struct mock{uint64_t root;struct mhc_selectors selectors;unsigned roots,sets;};
+struct mock{uint64_t root;struct host_selectors selectors;unsigned roots,sets;};
 static uint64_t root(void*p){return ((struct mock*)p)->root;}
 static void setroot(void*p,uint64_t r){struct mock*m=p;m->root=r;m->roots++;}
-static struct mhc_selectors get(void*p){return ((struct mock*)p)->selectors;}
-static void set(void*p,struct mhc_selectors s){struct mock*m=p;m->selectors=s;m->sets++;}
+static struct host_selectors get(void*p){return ((struct mock*)p)->selectors;}
+static void set(void*p,struct host_selectors s){struct mock*m=p;m->selectors=s;m->sets++;}
 int main(void){
- struct mock m={.root=0x2000,.selectors={0x33,0x33,0}};struct mhc_ops o={&m,root,setroot,get,set};struct mhc_saved s={0};
+ struct mock m={.root=0x2000,.selectors={0x33,0x33,0}};struct mhc_ops o={&m,root,setroot,get,set};struct host_context s={0};
  assert(m.root!=0x1000); /* unchanged strict WB proof rejects caller root */
  assert(mhc_enter(&s,&o,0x1000));assert(m.root==0x1000&&m.selectors.ss==0x10&&m.roots==1);
  assert(!mhc_enter(&s,&o,0x1000));assert(mhc_leave(&s,&o));assert(m.root==0x2000&&m.selectors.ds==0x33&&m.selectors.es==0x33&&!m.selectors.ss&&m.roots==2);

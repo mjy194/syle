@@ -36,7 +36,7 @@ symbols=subprocess.check_output(['nm',str(work/'efi/build/krnl-smp-nested-atomic
 for symbol in ('nrc_init_atomic_wb_successor','ad_updater_gate_init_successor','tsr_init','tsr_finish','nested_domain_dispatch_source_stopped'):
  assert any(line.endswith(' T '+symbol) for line in symbols.splitlines()),symbol
 obj=work/'source-memory.o'
-cmd=['cc','-std=c11','-O1','-ffreestanding','-mgeneral-regs-only','-DSYLE_KERNEL','-Wall','-Wextra','-Werror','-c',str(work/'krnl/nested_source_replace_memory.c'),'-o',str(obj)]
+cmd=['cc','-std=c11','-O1','-ffreestanding','-mgeneral-regs-only','-DSYLE_KERNEL','-Wall','-Wextra','-Werror','-c',str(work/'hv/nested_source_replace_memory.c'),'-o',str(obj)]
 r=subprocess.run(cmd,capture_output=True,text=True);(work/'memory-build.log').write_text(r.stdout+r.stderr);assert r.returncode==0,r.stderr
 u=subprocess.check_output(['nm','-u',str(obj)],text=True);assert not {'memset','memcpy','memmove','bzero'}&{line.split()[-1] for line in u.splitlines()}
 (work/'memory-undefined.log').write_text(u)

@@ -8,11 +8,11 @@ cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_guest
 ASAN_OPTIONS=detect_leaks=0 build/smp-guest-policy-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/shootdown.c ../krnl/shootdown.c -o build/shootdown-test
 ASAN_OPTIONS=detect_leaks=0 build/shootdown-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_rendezvous.c ../krnl/cache_rendezvous.c -o build/cache-rendezvous-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_rendezvous.c ../hv/cache_rendezvous.c -o build/cache-rendezvous-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-rendezvous-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_mp_transition.c ../krnl/cache_mp_transition.c -o build/cache-mp-transition-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_mp_transition.c ../hv/cache_mp_transition.c -o build/cache-mp-transition-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-mp-transition-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_ept_alias.c ../krnl/cache_ept_alias.c -o build/cache-ept-alias-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_ept_alias.c ../hv/cache_ept_alias.c -o build/cache-ept-alias-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-ept-alias-test
 make -f ../experiments/efi-make/Makefile smp-cache-transition
 set +e

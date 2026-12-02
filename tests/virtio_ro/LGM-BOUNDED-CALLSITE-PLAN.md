@@ -6,7 +6,7 @@ struct layout, VMX path or PF policy is changed by this document.
 
 ## Actual pointer consumers and smallest replacement
 
-`krnl/linux_guest_memory.c` currently has four distinct uses of raw maps:
+`hv/linux_guest_memory.c` currently has four distinct uses of raw maps:
 
 1. `owned`: after allocation and WB admission, map and zero all 4096 bytes.
 2. boot-writer `copy`: split GPA span into pages, map each and copy source bytes.

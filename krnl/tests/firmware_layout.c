@@ -1,4 +1,4 @@
-#include "../firmware_layout.h"
+#include "../../hv/firmware_layout.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

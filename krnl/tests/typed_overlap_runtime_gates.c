@@ -1,9 +1,9 @@
 /* Compiles unchanged production entry and terminal-checkpoint functions.
  * Stub only the physical guard and stopped-domain actions; no VMX executes. */
-#include "../nested_parallel.h"
-#include "../typed_root_overlap.h"
-#include "../cache_mp_transition.h"
-#include "../cache_maintenance.h"
+#include "../../hv/nested_parallel.h"
+#include "../../hv/typed_root_overlap.h"
+#include "../../hv/cache_mp_transition.h"
+#include "../../hv/cache_maintenance.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

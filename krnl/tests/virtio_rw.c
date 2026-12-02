@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "../virtio_blk/rw_transport.h"
+#include "../../hv/devices/virtio_blk/rw_transport.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +10,7 @@ static uint8_t ram[65536];static FILE*file;static unsigned flushes,stores;static
 #include "../virtio_blk/usb_task.h"
 static unsigned wait_slices;
 static struct vrwt *serviced;
-static void delayed_request(void){assert(vrwt_service_one(serviced)==1);}
+static void delayed_request(void *context){assert(context==serviced);assert(vrwt_service_one(context)==1);}
 static void wait_device(void){while(wait_slices){wait_slices--;usb_yield();}}
 #else
 static void wait_device(void){}
@@ -72,7 +72,7 @@ int main(void){char name[]="/tmp/syle-rw-test.XXXXXX";int fd=mkstemp(name);asser
  request(0,1,0,0);request(4,4,0,1);
  assert(io(&t,16,2,0));
  for(unsigned i=0;i<2;i++){
-  wait_slices=12;usb_work=delayed_request;
+  wait_slices=12;usb_work=delayed_request;usb_work_context=serviced;
   do{
    /* The host gets control on every delayed completion poll. */
    assert(get(8194,2)==i&&ram[49152+4*i]==99);

@@ -1,4 +1,5 @@
-#include "../linux_pit2.h"
+#include "../../hv/vcpu/pit2_io.h"
+#include "../../hv/devices/pit/channel2.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -28,5 +29,15 @@ int main(void){struct lpit2 p;uint8_t v;assert(lpit2_init(&p,0));program(&p,3);
  assert(lpit2_init(&p,0));program(&p,1000);g[0]=g[3]=UINT64_MAX;
  assert(lpit2_rdtsc(&p,g,0x2000,0,16,2,100,0,wr)==LPIT_COMMITTED&&g[0]==100000&&!g[3]&&p.count==901);
  assert(lpit2_rdtsc(&p,g,0x2000,0,16,2,UINT64_MAX/1000,0,wr)==LPIT_COMMITTED&&(((g[3]<<32)|g[0])==(UINT64_MAX/1000)*1000)&&p.out);
+ old=p;uint64_t old_rip=rip,old_rax=g[0],old_rdx=g[3];
  assert(lpit2_rdtsc(&p,g,0x2000,0,16,2,UINT64_MAX/1000+1,0,wr)==LPIT_REJECTED);
+ assert(!memcmp(&p,&old,sizeof p)&&rip==old_rip&&g[0]==old_rax&&g[3]==old_rdx);
+ /* The device timeline is independent of the legacy synthetic TSC factor. */
+ assert(lpit2_init(&p,UINT64_MAX));v=0;
+ assert(lpit2_access(&p,0x61,false,&v,UINT64_MAX)&&p.ticks==UINT64_MAX);
+ old=p;assert(!lpit2_advance(&p,UINT64_MAX-1)&&!memcmp(&p,&old,sizeof p));
+ assert(lpit2_init(&p,0));program(&p,3);
+ assert(lpit2_advance(&p,UINT64_MAX)&&p.ticks==UINT64_MAX&&p.out);
+ g[3]=0x61;assert(lpit2_io(&p,g,0x1000,0,30,UINT64_C(0x610008),1,UINT64_MAX,0,wr)==LPIT_COMMITTED);
+ old=p;assert(lpit2_rdtsc(&p,g,0x2000,0,16,2,UINT64_MAX,0,wr)==LPIT_REJECTED&&!memcmp(&p,&old,sizeof p));
  puts("linux_pit2: mode0 gate/load/live reads/output, immediate+DX staged IO, common exact tick/PIT/TSC and failure atomicity PASS (host only)");return 0;}

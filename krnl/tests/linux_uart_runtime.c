@@ -1,4 +1,5 @@
-#include "../linux_uart_runtime.h"
+#include "../../hv/vcpu/uart_runtime_io.h"
+#include "../../hv/devices/uart/runtime.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

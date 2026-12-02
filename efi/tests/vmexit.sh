@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vmexit.c ../krnl/vmexit.c -o build/vmexit-policy-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vmexit.c ../hv/vmexit.c -o build/vmexit-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/vmexit-policy-test
 make -f ../experiments/efi-make/Makefile vmx-exits
 set +e

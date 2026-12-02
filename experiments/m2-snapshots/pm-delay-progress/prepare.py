@@ -33,7 +33,7 @@ def main():
     if args.shell_delay_probe and args.stack_frames != 8:
         ap.error('--shell-delay-probe requires --stack-frames 8')
     base, out = args.base.resolve(), args.output.resolve()
-    observer = base / 'source/krnl/firmware_ovmf_quiet_observe.c'
+    observer = base / 'source/hv/firmware_ovmf_quiet_observe.c'
     if hashlib.sha256(observer.read_bytes()).hexdigest() != OBSERVER_SHA:
         raise ValueError('not the frozen PAUSE observer')
     entries = []
@@ -148,9 +148,9 @@ static bool pm_delay_report;''')
  return true; /* Missing/non-frame-pointer chain is diagnostic, not a guest fault. */''')
         text = replace_once(text, '  if(fresh)pm_delay_report=false;',
                             '  if(fresh){pm_delay_report=false;(void)rtc_observation("delay_new_target");}')
-    (dest / 'krnl/firmware_ovmf_quiet_observe.c').write_text(text)
+    (dest / 'hv/firmware_ovmf_quiet_observe.c').write_text(text)
     if args.stack_frames == 8:
-        header = dest / 'krnl/firmware_observer_stack.h'
+        header = dest / 'hv/firmware_observer_stack.h'
         header.write_text(replace_once(header.read_text(), '#define FOS_MAX_FRAMES 4u',
                                        '#define FOS_MAX_FRAMES 8u'))
         test = dest / 'krnl/tests/firmware_observer_stack.c'
@@ -170,8 +170,8 @@ firmware-pm-delay: $(FQ_KERNEL)
 ''')
     (out / 'preparation.json').write_text(json.dumps({
         'base': str(base), 'verified_source_files': len(entries),
-        'changed': ['krnl/firmware_ovmf_quiet_observe.c'] +
-                   (['krnl/firmware_observer_stack.h', 'krnl/tests/firmware_observer_stack.c']
+        'changed': ['hv/firmware_ovmf_quiet_observe.c'] +
+                   (['hv/firmware_observer_stack.h', 'krnl/tests/firmware_observer_stack.c']
                     if args.stack_frames == 8 else []),
         'added': ['efi/firmware-pm-delay.mk'], 'stack_frames': args.stack_frames,
         'shell_delay_probe': args.shell_delay_probe,

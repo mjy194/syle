@@ -1,4 +1,4 @@
-#include "../firmware_cmos.h"
+#include "../../hv/firmware_cmos.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -78,6 +78,25 @@ int main(void){
  g[0]=0x32;assert(io(&guest,g,0x70,false,10000000));
  g[0]=0x20;assert(io(&guest,g,0x71,false,10000000));
  assert(io(&guest,g,0x71,true,10000000)&&(g[0]&255)==0x20);
+ /* Bare-metal regression: EE, DX=71, index=6, AL=0 must not kill the VM. */
+ struct fcr_state weekday={0};assert(fcr_init(&weekday,&layout,1,0));weekday.rtc.calendar_writable=true;
+ g[0]=6;assert(io(&weekday,g,0x70,false,0));
+ assert(io(&weekday,g,0x71,true,0));unsigned before=g[0]&255;
+ uint64_t calendar=weekday.rtc.calendar_offset;uint8_t offset=weekday.rtc.weekday_offset;
+ g[0]=0x123400;calls=0;
+ assert(io(&weekday,g,0x71,false,0)&&calls==1&&!weekday.failed&&!weekday.rtc.failed&&g[0]==0x123400);
+ assert(weekday.rtc.calendar_offset==calendar&&weekday.rtc.weekday_offset==offset);
+ assert(io(&weekday,g,0x71,true,0)&&(g[0]&255)==before);
+ assert(io(&weekday,g,0x71,true,UINT64_C(864000000000))&&(g[0]&255)==before%7+1);
+ for(unsigned value=1;value<=7;value++){
+  g[0]=value;assert(io(&weekday,g,0x71,false,UINT64_C(864000000000)));
+  assert(io(&weekday,g,0x71,true,UINT64_C(864000000000))&&(g[0]&255)==value);
+ }
+ struct fcr_state reject=weekday;g[0]=8;calls=0;
+ assert(!io(&reject,g,0x71,false,UINT64_C(864000000000))&&!calls);
+ struct fcr_state commit_failure=weekday;g[0]=0;fail=true;calls=0;
+ assert(!io(&commit_failure,g,0x71,false,UINT64_C(864000000000))&&calls==1);
+ assert(commit_failure.rtc.weekday_offset==weekday.rtc.weekday_offset);fail=false;
  struct fcr_state fractional={0};assert(fcr_init(&fractional,&layout,1,0));g[0]=15;
  assert(io(&fractional,g,0x70,false,9999999)&&fractional.rtc.tick==1193181);
  calls=0;assert(!io(&fractional,g,0x71,true,9999998)&&fractional.failed&&!calls);

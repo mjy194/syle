@@ -1,6 +1,6 @@
-#include "../nested_owner_typed.h"
+#include "../../hv/nested_owner_typed.h"
 #include "../paging.h"
-#include "../vmx_memory.h"
+#include "../../hv/vmx_memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

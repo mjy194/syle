@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -DVMX_NESTED_TEST -fsanitize=address,undefined ../krnl/tests/nested_parallel.c ../krnl/nested_parallel.c -o build/nested-parallel-test
+cc -g -Wall -Wextra -Werror -DVMX_NESTED_TEST -fsanitize=address,undefined ../krnl/tests/nested_parallel.c ../hv/nested_parallel.c -o build/nested-parallel-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-parallel-test
 ./tests/nested32.sh
 ./tests/ept.sh

@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_pause.h"
+#include "../../hv/firmware_pause.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +44,48 @@ static void rejected(struct firmware_memory*m,struct vm*v){
  assert(fpa_handle(&s,m,true,v,rd,wr,NULL)==FAT_REJECTED&&!v->writes);
  assert(!memcmp(&s,&old,sizeof s)&&!memcmp(before,v->fields,sizeof before));
 }
+static struct vm real_initial(void){
+ struct vm v=initial();
+ *value(&v,0x0802)=0x100;*value(&v,0x6808)=0x1000;
+ *value(&v,0x4824)=1;
+ return v;
+}
+static void real_pause(struct firmware_memory*m){
+ const uint8_t bytes[]={0xf3,0x90};
+ assert(fwm_write_ram(m,0x1100,bytes,2));
+ struct fpa_state state={0};struct vm v=real_initial();
+ assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_COMMITTED);
+ assert(state.completed==1&&v.writes==3&&*value(&v,0x681e)==0x102);
+ for(unsigned fail=1;fail<=7;fail++){
+  state=(struct fpa_state){0};v=real_initial();v.fail_read=fail;
+  assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_REJECTED);
+  assert(!v.writes&&!state.completed&&!state.failed);
+ }
+ for(unsigned fail=1;fail<=3;fail++){
+  state=(struct fpa_state){0};v=real_initial();v.fail_write=fail;
+  assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_FATAL);
+  assert(state.failed&&!state.completed&&v.writes==fail);
+  unsigned reads=v.reads;
+  assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_REJECTED);
+  assert(v.reads==reads&&v.writes==fail);
+ }
+ const struct field bad[]={{0x0802,0x10000},{0x6808,0x1001},
+  {0x6820,0},{0x4824,3},{0x6822,1},{0x4016,0x80000020},{0x4408,0x80000000}};
+ for(unsigned i=0;i<sizeof bad/sizeof*bad;i++){
+  state=(struct fpa_state){0};v=real_initial();*value(&v,bad[i].id)=bad[i].value;
+  assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_REJECTED&&!v.writes);
+ }
+ state=(struct fpa_state){0};v=real_initial();
+ assert(fpa_real_handle(&state,m,true,0xffff,2,&v,rd,wr)==FAT_REJECTED&&!v.reads);
+ assert(fpa_real_handle(&state,m,true,0x100,1,&v,rd,wr)==FAT_REJECTED&&!v.reads);
+ const uint8_t wrong[]={0x90,0x90};assert(fwm_write_ram(m,0x1100,wrong,2));
+ assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_REJECTED&&!v.writes);
+ assert(fwm_write_ram(m,0x1100,bytes,2));
+ m->quarantined=true;v=real_initial();
+ assert(fpa_real_handle(&state,m,true,0x100,2,&v,rd,wr)==FAT_REJECTED&&!v.writes);
+ m->quarantined=false;
+ puts("real-mode PAUSE: owned bytes, segment/event gates, all read/write failures and no retry PASS");
+}
 #ifdef SYLE_M2_WINDOWS
 static void windows_user_pause(struct firmware_memory *m){
  const uint64_t rip=UINT64_C(0x00007ff8a28c7bc1);
@@ -77,6 +119,7 @@ int main(void){
  size_t total=(size_t)COUNT*4096;assert(!posix_memalign((void**)&h.bytes,4096,total));
  uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672);assert(code&&vars);
  struct sg_memory_ops ops={&h,alloc,release,map,wb};assert(fwm_prepare(m,&ops,code,3653632,vars,540672,36));
+ real_pause(m);
 #ifdef SYLE_M2_WINDOWS
  windows_user_pause(m);
  assert(fwm_release(m)&&!h.live);free(code);free(vars);free(h.bytes);free(m);
@@ -115,15 +158,17 @@ int main(void){
  {0x0802,0},{0x0802,0xb},{0x0802,0x10008},{0x681e,UINT64_MAX-1},
  {0x681e,UINT64_C(0x7ffffffffffe)},{0x681e,UINT64_C(0x800000000000)}};
  for(unsigned i=0;i<sizeof invalid/sizeof*invalid;i++){v=initial();*value(&v,invalid[i].id)=invalid[i].value;rejected(m,&v);}
-#ifdef SYLE_M2_RUNTIME_SMP
- v=initial();*value(&v,0x401e)|=1u<<25;
- rejected(m,&v);
- *value(&v,0x4002)|=(1u<<3)|(1u<<12);
- rejected(m,&v);
- *value(&v,0x4002)&=~(1u<<12);
- struct fpa_state scaled={0};
- assert(fpa_handle(&scaled,m,true,&v,rd,wr,NULL)==FAT_COMMITTED&&scaled.completed==1);
-#endif
+ /* The scaling/offset/RDTSC-exit relation is identical in every profile. */
+ for(unsigned mask=0;mask<4;mask++){
+  v=initial();*value(&v,0x401e)|=1u<<25;
+  if(mask&1)*value(&v,0x4002)|=1u<<3;
+  if(mask&2)*value(&v,0x4002)|=1u<<12;
+  if(mask!=1)rejected(m,&v);
+  else{
+   struct fpa_state scaled={0};
+   assert(fpa_handle(&scaled,m,true,&v,rd,wr,NULL)==FAT_COMMITTED&&scaled.completed==1);
+  }
+ }
  for(unsigned fail=1;fail<=2;fail++){
   s=(struct fpa_state){0};v=initial();v.fail_write=fail;
   assert(fpa_handle(&s,m,true,&v,rd,wr,NULL)==FAT_FATAL&&s.failed&&!s.busy&&!s.completed&&v.writes==fail);
@@ -150,7 +195,12 @@ int main(void){
  put(m,0x1000,0x2003);v=initial();rejected(m,&v);put(m,0x1000,0x2023);
  put(m,0x3000,0);v=initial();rejected(m,&v);put(m,0x3000,0xe3);
  m->quarantined=true;v=initial();rejected(m,&v);m->quarantined=false;
- for(unsigned fail=1;fail<=8;fail++){h.fail_map=h.maps+fail;v=initial();rejected(m,&v);h.fail_map=0;}
+ /* Count the real fetch mappings: batching may reduce their number, but
+  * failure at every mapping that is actually required must still reject. */
+ unsigned map_start=h.maps;v=initial();s=(struct fpa_state){0};
+ assert(fpa_handle(&s,m,true,&v,rd,wr,NULL)==FAT_COMMITTED);
+ unsigned fetch_maps=h.maps-map_start;assert(fetch_maps);
+ for(unsigned fail=1;fail<=fetch_maps;fail++){h.fail_map=h.maps+fail;v=initial();rejected(m,&v);h.fail_map=0;}
  /* 4KiB leaf and cross-page fetch; no need to read past the two-byte opcode. */
  put(m,0x3000,0x4023);put(m,0x4000+7*8,0x7023);v=initial();s=(struct fpa_state){0};
  assert(fpa_handle(&s,m,true,&v,rd,wr,NULL)==FAT_COMMITTED);

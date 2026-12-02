@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_mmio_memory.h"
-#include "../guest_mmio_mov.h"
+#include "../../hv/firmware_mmio_memory.h"
+#include "../../hv/guest_mmio_mov.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +31,7 @@ int main(void){
  unsigned char code[65536],vars[4096];memset(code,0x90,sizeof code);memset(vars,0xcc,sizeof vars);
  struct sg_memory_ops o={h,alloc,release,map,wb};
  assert(fwm_prepare(m,&o,code,sizeof code,vars,sizeof vars,36));
- struct fmm_memory f={m,0x80000033,0x1000,0x26f0,0x501,0,0xa09b,8,false};
+ struct fmm_memory f={.memory=m,.cr0=0x80000033,.cr3=0x1000,.cr4=0x26f0,.efer=0x501,.cs_base=0,.cs_ar=0xa09b,.cs_selector=8,.advanced_ept_info=false};
  /* Identity low RAM, upper ROM and APIC through distinct owned low-RAM PTs. */
  put(m,0x1000,0x2023);put(m,0x2000,0x3023);put(m,0x2018,0x4023);
  put(m,0x3000,0xe3); /* 2MiB RAM RWAD */

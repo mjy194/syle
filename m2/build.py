@@ -59,12 +59,16 @@ repo=Path(__file__).resolve().parents[1]
 out=a.output.resolve()
 out.mkdir(parents=True,exist_ok=False)
 src=out/'source'
-for part in ['efi','boot','krnl','include','user']:
+for part in ['efi','boot','krnl','hv','include','user']:
     shutil.copytree(repo/part,src/part,ignore=shutil.ignore_patterns('build','tests','__pycache__','.git'))
-shutil.copytree(repo/'m2/platform',src,dirs_exist_ok=True)
+# HV implementations belong to hv; only firmware/host assembly is overlaid.
+for platform_part in (repo/'m2/platform').iterdir():
+    if platform_part.name not in ('efi','krnl'):
+        raise RuntimeError(f'unsupported source overlay: {platform_part.name}')
+    shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
 if a.windows:
     from windows.acpi import build as build_windows_acpi
-    build_windows_acpi(out, src/'krnl', vcpu_count)
+    build_windows_acpi(out, src/'hv', vcpu_count)
 build_dir = src / 'efi/build'
 settings = {
     'SYLE_M2': 'ON',

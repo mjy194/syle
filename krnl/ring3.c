@@ -6,7 +6,7 @@ extern int host_console_recv(void);
 extern int firmware_power_menu_key(void);
 #endif
 #endif
-#include "guest_control.h"
+#include "../include/syle/hv.h"
 #include "paging.h"
 #include "memory.h"
 #include "user_elf.h"
@@ -40,21 +40,8 @@ extern __attribute__((noreturn)) void ring3_enter(uint64_t, uint64_t, uint64_t, 
 #ifndef RING3_CASE
 #define RING3_CASE 0
 #endif
-/* One trusted bootstrap manager. Owner is never supplied by user registers.
- * A real guest backend must be registered by boot code before ring3_start.
- * Without it guest calls return ENOTSUP, never simulated success. */
-static struct guest_control managed_guest = { .manager=1 };
-static bool manager_started, backend_registered;
-bool ring3_guest_bind(const struct guest_backend *backend, void *context) {
-    if (manager_started || backend_registered || !backend ||
-        !backend->prepare || !backend->start || !backend->stop || !backend->release)
-        return false;
-    guest_control_init(&managed_guest,1,backend,context);
-    backend_registered=true;
-    return true;
-}
 static void guest_owner_exit(void) {
-    if (guest_control_owner_exit(&managed_guest,1))
+    if (hv_management_exit())
         panic("GUEST CLEANUP QUARANTINED");
 }
 static unsigned syscall_count;
@@ -88,13 +75,13 @@ void ring3_syscall(struct frame *f) {
     case SYLE_GUEST_STATUS: case SYLE_GUEST_DESTROY: case SYLE_GUEST_REAP:
     case SYLE_GUEST_STEP: case SYLE_GUEST_CONSOLE_SEND: case SYLE_GUEST_CONSOLE_RECV:
     case SYLE_GUEST_CONSOLE_SPACE:
-        f->rax=(uint64_t)guest_control_call(&managed_guest,1,f->rax,f->rdi,f->rsi);
+        f->rax=(uint64_t)hv_management_call(f->rax,f->rdi,f->rsi);
         break;
 #ifdef SYLE_HOST_UART_INPUT
     case SYLE_HOST_CONSOLE_RECV:
         f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?SYLE_HOST_CONSOLE_INVALID:host_console_recv());
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
-        if(managed_guest.state==SYLE_GUEST_POWERED_OFF&&
+        if(hv_management_powered_off()&&
            ((int64_t)f->rax==SYLE_HOST_CONSOLE_EMPTY||(int64_t)f->rax==SYLE_HOST_CONSOLE_UNAVAILABLE))
             f->rax=(uint64_t)(int64_t)firmware_power_menu_key();
 #endif
@@ -173,11 +160,16 @@ static __attribute__((noreturn)) void runtime(void) {
             log_text("RING3.HIGH_USER_DENIAL_TEST\n");
         }
     }
+#ifdef SYLE_FIRMWARE_MANAGED
+    /* Registration happened in kernel startup. Enable only after host APs,
+     * the management address space/stack and user exception entry are ready.
+     * Resource callbacks may now acquire pinned CPU sessions before CREATE. */
+    if (hv_enable() != 0) panic("FIRMWARE HV ENABLE FAILED");
+#endif
     /* Assembly-only entry, no synthetic return address. */
     ring3_enter(user_entry, USER_BASE+4*PAGE-16, RING3_CASE, fault_probe_address);
 }
 __attribute__((noreturn)) void ring3_start(const struct syle_boot_info *boot) {
-    manager_started=true;
     if (!boot || boot->image.base >= UINT64_C(0x100000000) ||
         boot->image.size > UINT64_C(0x100000000)-boot->image.base)
         panic("RING3 BOOTSTRAP REQUIRES IMAGE BELOW 4G");

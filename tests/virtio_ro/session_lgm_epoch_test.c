@@ -11,7 +11,7 @@
 #undef lgm_release
 #undef lvh_close
 #pragma GCC diagnostic pop
-#include "../../krnl/linux_guest_role_binding.h"
+#include "../../hv/linux_guest_role_binding.h"
 #include "session_authority.h"
 #include <stdlib.h>
 #define TOTAL (LGM_PAGE_COUNT+LGM_TABLE_COUNT+2)

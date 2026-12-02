@@ -4,7 +4,7 @@ import argparse,hashlib,json,os,pathlib,resource,shutil,subprocess,tempfile
 p=argparse.ArgumentParser();p.add_argument('--sanitizer',choices=['none','address,undefined','thread'],default='address,undefined');a=p.parse_args()
 repo=pathlib.Path(__file__).resolve().parents[2];out=pathlib.Path(tempfile.mkdtemp(prefix='syle-n47a-core-'));print('N47A_CORE_EVIDENCE',out,flush=True)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0));shutil.copytree(repo/'krnl',out/'krnl')
-s=(out/'krnl/typed_root_atomic_test.c').read_text();s=s.replace('int main(void)','int legacy_fixture_main(void)')
+s=(out/'hv/typed_root_atomic_test.c').read_text();s=s.replace('int main(void)','int legacy_fixture_main(void)')
 s=s.replace('#include <assert.h>','#include <assert.h>\n#include <pthread.h>\n#include <stdatomic.h>\nstatic pthread_mutex_t metadata_lock=PTHREAD_MUTEX_INITIALIZER;\nstatic _Thread_local unsigned tls_depth,tls_cpu;\nstatic void pause_authority(void);\nstatic void pause_provider(void);\nstatic void pause_allocator(void);')
 s=s.replace('struct nrc_span spans[11]', 'struct nrc_span spans[12]').replace('f->spans,11,','f->spans,12,').replace('for(unsigned i=0;i<2;i++){\n  struct nrc_span', 'for(unsigned i=0;i<3;i++){\n  struct nrc_span')
 s=s.replace('o->f->depth','tls_depth').replace('o->f->cpu','tls_cpu').replace('f->depth','tls_depth').replace('f->cpu','tls_cpu')

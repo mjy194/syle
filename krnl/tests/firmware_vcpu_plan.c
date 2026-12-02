@@ -1,4 +1,4 @@
-#include "../firmware_vcpu_plan.h"
+#include "../../hv/firmware_vcpu_plan.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

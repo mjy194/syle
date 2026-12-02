@@ -1,5 +1,5 @@
-#include "../linux_nonpresent_pf.h"
-#include "linux_guest_session.h"
+#include "../../hv/linux_nonpresent_pf.h"
+#include "../../hv/linux_guest_session.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

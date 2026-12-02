@@ -1,7 +1,7 @@
 /* Executes the production smp_nested.inc completion slice, not copied predicates.
  * The runner extracts it unchanged and uses each target's actual Makefile flags.
  * Paging, console and PMM are host mocks; pool detachment is the real policy. */
-#include "../nested_parallel.h"
+#include "../../hv/nested_parallel.h"
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>

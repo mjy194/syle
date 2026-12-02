@@ -1,6 +1,6 @@
 #ifndef SYLE_VIRTIO_WRITE_WINDOW_H
 #define SYLE_VIRTIO_WRITE_WINDOW_H
-#include "rw_backend.h"
+#include "../../include/syle/host_block.h"
 
 /* Exclusive USB BOT store. All LBAs are validated by the caller. */
 struct write_window {

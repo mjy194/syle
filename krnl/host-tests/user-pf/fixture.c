@@ -1,6 +1,6 @@
-#include "linux_guest_dispatch.h"
-#include "linux_guest_snapshot.h"
-#include "linux_guest_manager.h"
+#include "../../../hv/linux_guest_dispatch.h"
+#include "../../../hv/linux_guest_snapshot.h"
+#include "../../../hv/linux_guest_manager.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +101,7 @@ int main(void){
  put(0x1634018,0xe3);assert(lgds_high(&session,0,mock.f[0x681e],mock.f[0x6400],0,0,&snap)&&!snap.permissions);put(0x1634018,0x80000000000000e3ull);
  assert(run(0)&&dispatch.high==LHP_PENDING&&session.native.cr2==0xffff888000090000ull);mock.f[0x4016]=0xb0e;
  assert(run(52)&&dispatch.high==LHP_CONSUMED);assert(!run(0));free(ram);
- session.prepared=false;session.enabled=false;session.memory.prepared=false;session.host.active=false;
+ session.prepared=false;session.enabled=false;session.memory.prepared=false;session.host.cpu.active=false;
  dispatch.microcode.loaded=true;
  assert(lgd_reset(&dispatch)&&!dispatch.microcode.loaded&&!dispatch.failed&&!dispatch.pf.count&&dispatch.high==LHP_UNUSED&&!dispatch.exits);
  puts("linux_guest_dispatch: CPU/CR/MSR/UART/PF/highPF, failures/budgets/reset PASS (host only)");

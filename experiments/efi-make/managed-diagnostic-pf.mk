@@ -7,13 +7,15 @@ MDP_MODS = $(sort $(MG_MODS) linux_progress_diag pit0 pic0 pic0_ports pic0_glue 
 MDP_OBJS = $(addprefix build/mdp-,$(addsuffix .o,$(MDP_MODS))) build/mdp-native-asm.o build/mg-inputs.o build/mdp-main.o build/mdp-exceptions-asm.o
 build/mdp-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(MDP_DEFS) -c $< -o $@
-build/mdp-linux_guest_startup.o: ../krnl/linux_guest_startup.c mg-check-inputs | build
+build/mdp-%.o: ../hv/%.c | build
+	$(CC) $(KFLAGS) $(MDP_DEFS) -c $< -o $@
+build/mdp-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MDP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/mdp-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MDP_DEFS) -c $< -o $@
-build/mdp-exceptions-asm.o: ../krnl/arch/x86_64/linux_exceptions.S | build
+build/mdp-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(MDP_DEFS) -c $< -o $@
-build/mdp-native-asm.o: ../krnl/linux_vcpu_native.S | build
+build/mdp-native-asm.o: ../hv/linux_vcpu_native.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-diagnostic-pf.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(MDP_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

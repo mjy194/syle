@@ -16,7 +16,7 @@ unchanged and reuse the real session's release state machine.
    session image/initrd/cmd identity, and held until release/end completes.
 2. Extend isolated source generation/build tooling to compile this adapter and
    bounded producer/LGM candidates with kernel ABI, preserving original inputs.
-   Do not edit shared krnl/linux_boot.c, linux_guest_memory.c, session or manager.
+   Do not edit shared hv/linux_boot.c, linux_guest_memory.c, session or manager.
 3. Host integration must drive actual session/guest_control CREATE and REAP,
    not only call LGM directly. Compare successful mock-host construction, source
    identity rejection, partial memory failure, close failure, owner-release

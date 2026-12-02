@@ -1,5 +1,5 @@
 /* Host-only composition experiment. Not a production entry wrapper. */
-#include "../linux_guest_irq_glue.h"
+#include "../../hv/linux_guest_irq_glue.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

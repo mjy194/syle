@@ -1,15 +1,50 @@
-#include "firmware_pmtimer.h"
+#include "../../hv/firmware_pmtimer.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+static void enable(struct fpm_state *s){
+ uint32_t v=0xb001;assert(fpm_config(s,0x40,4,true,&v));
+ v=1;assert(fpm_config(s,0x80,1,true,&v));
+}
+static void feature_profiles(void){
+ for(unsigned type=0;type<8;type++){
+  struct fpm_features f={.sci_control=true,.timer_irq=true,.s5=true,.s5_type=type};
+  struct fpm_state full={0},basic={0};
+  assert(fpm_init_features(&full,1,100,1000,&f));
+  assert(fpm_init(&basic,1,100,1000));enable(&full);enable(&basic);
+  f.s5_type=(type+1)&7;assert(full.features.s5_type==type);
+  uint32_t v=0x2001|(type<<10);struct fpm_state old=basic;
+  assert(!fpm_io(&basic,1,200,0xb004,2,false,&v)&&!memcmp(&basic,&old,sizeof old));
+  old=full;v=0x2001|(((type+1)&7)<<10);
+  assert(!fpm_io(&full,1,200,0xb004,2,false,&v)&&!memcmp(&full,&old,sizeof old));
+  v=0x2003|(type<<10);
+  assert(!fpm_io(&full,1,200,0xb004,2,false,&v)&&!memcmp(&full,&old,sizeof old));
+  v=0x2001|(type<<10);
+  assert(fpm_io(&full,1,200,0xb004,2,false,&v)&&full.poweroff&&full.sci_enabled);
+  assert(!basic.poweroff&&!basic.sci_enabled);
+ }
+ struct fpm_state invalid={0},before=invalid;
+ struct fpm_features f={.timer_irq=true};
+ assert(!fpm_init_features(&invalid,1,0,100,&f)&&!memcmp(&invalid,&before,sizeof invalid));
+ f=(struct fpm_features){.sci_control=true,.s5=true,.s5_type=8};
+ assert(!fpm_init_features(&invalid,1,0,100,&f)&&!memcmp(&invalid,&before,sizeof invalid));
+}
 int main(void){
- struct fpm_state s={0};assert(fpm_init(&s,1,100,UINT64_MAX));uint32_t v=0;
+ feature_profiles();
+ struct fpm_state s={0};
+#ifdef TEST_PM_FULL
+ const struct fpm_features features={.sci_control=true,.timer_irq=true,.s5=true};
+ assert(fpm_init_features(&s,1,100,UINT64_MAX,&features));
+#else
+ assert(fpm_init(&s,1,100,UINT64_MAX));
+#endif
+uint32_t v=0;
  assert(fpm_config(&s,0x40,4,false,&v)&&v==1);
  v=1;assert(!fpm_config(&s,0x80,1,true,&v));v=0xb001;assert(fpm_config(&s,0x40,4,true,&v));v=1;assert(fpm_config(&s,0x80,1,true,&v));
  assert(fpm_io(&s,1,10000100,0xb008,4,true,&v)&&v==3579545&&!s.timer_status);
  uint64_t wrap=(UINT64_C(1)<<24)*10000000/3579545+1;
  assert(fpm_io(&s,1,100+wrap,0xb008,4,true,&v)&&v<2&&s.timer_status);
-#ifdef SYLE_M2_WINDOWS
+#ifdef TEST_PM_FULL
  assert(fpm_io(&s,1,s.last,0xb000,2,true,&v)&&v==1);
  v=0x0100;assert(fpm_io(&s,1,s.last,0xb000,2,false,&v)&&s.timer_status);
  v=1;assert(fpm_io(&s,1,s.last,0xb000,2,false,&v)&&!s.timer_status);

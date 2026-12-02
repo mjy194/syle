@@ -7,7 +7,7 @@ ENV=dict(os.environ,ASAN_OPTIONS='detect_leaks=0')
 recipe=".PHONY: review-flags\nreview-flags:\n\t@printf '%s\\n' '$(N40BFLAGS)'\n"
 DEFINES=shlex.split(subprocess.check_output(['make','--no-print-directory','-s','-f','../experiments/efi-make/Makefile','-f','-','review-flags'],input=recipe,text=True,cwd=ROOT/'efi'))
 FLAGS=['-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',*DEFINES,'-I'+str(ROOT/'krnl')]
-source=(ROOT/'krnl/nested_typed_dynamic_maintenance.inc').read_text()
+source=(ROOT/'hv/nested_typed_dynamic_maintenance.inc').read_text()
 def function(name):
  seam='static bool '+name+'('
  assert source.count(seam)==1
@@ -139,7 +139,7 @@ int main(void){original_suite();review_no_selfmap=1;configure();owner.contexts_r
 '''
  files=['nested_owner_dynamic_typed.c','nested_owner_sparse.c','nested_root_catalog.c','typed_root_registry.c','typed_root_lease.c','typed_directory_registry.c','typed_directory.c','nested_ept.c','nested_ept_contexts.c','nested_ept_sparse.c','nested_owner_pool.c','typed_root_overlap.c']
  compile_run(out,'adapter',fixture,files)
- adapter=(ROOT/'krnl/nested_owner_catalog.inc').read_text()
+ adapter=(ROOT/'hv/nested_owner_catalog.inc').read_text()
  adapter_mutants=[
   ('restored_selfmap_requirement','t->bound=true;return true;','t->bound=true;return nested_owner_catalog_probe(t,t->selected_source.root_gpa,0x40000)||fail(t);'),
   ('missing_catalog_binding','t->catalog==t->bound_catalog&&',''),

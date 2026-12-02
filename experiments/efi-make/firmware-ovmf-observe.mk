@@ -1,7 +1,7 @@
 # Include after Makefile and firmware-probe.mk. Tiny target stays unchanged.
 OVMF_CODE ?=
 OVMF_VARS ?=
-build/fo-probe.o: ../krnl/firmware_ovmf_observe.c | build
+build/fo-probe.o: ../hv/experiments/ovmf/firmware_ovmf_observe.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 .PHONY: fo-input-check
 fo-input-check:

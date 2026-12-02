@@ -16,7 +16,7 @@ resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 for directory in ['krnl','include']:shutil.copytree(repo/directory,root/directory)
 for name in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  target=root/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/name,target)
-fixture=(root/'krnl/nested_owner_atomic_maintenance_test.c').read_text()
+fixture=(root/'hv/nested_owner_atomic_maintenance_test.c').read_text()
 assert fixture.count('int main(void)')==1
 (root/'krnl/n43_fixture_base.inc').write_text(fixture.replace('int main(void)','int n42b_fixture_main(void)'))
 fixture=(repo/'efi/tests/nested43_test.c').read_text()
@@ -71,7 +71,7 @@ results={}
 if mutate:
  for name,source,edits in mutants:
   if name in ('reset_nonce','accept_prior_receipt'):
-   inc=root/'krnl/typed_root_atomic_maintenance.inc';orig=inc.read_text()
+   inc=root/'hv/typed_root_atomic_maintenance.inc';orig=inc.read_text()
    if name=='reset_nonce':
     old='++m->next_nonce';assert orig.count(old)==1;inc.write_text(orig.replace(old,'(m->next_nonce=1)'))
    else:

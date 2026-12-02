@@ -7,7 +7,7 @@ resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 for d in ['krnl','include']:shutil.copytree(repo/d,out/d)
 for f in ['efi/tests/nested41c_memory.c','krnl/arch/x86_64/exceptions.h']:
  target=out/f;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(repo/f,target)
-fixture=(out/'krnl/nested_owner_atomic_maintenance_test.c').read_text();assert fixture.count('int main(void)')==1
+fixture=(out/'hv/nested_owner_atomic_maintenance_test.c').read_text();assert fixture.count('int main(void)')==1
 (out/'krnl/n43_fixture_base.inc').write_text(fixture.replace('int main(void)','int n42b_fixture_main(void)'))
 shutil.copy2(repo/'efi/tests/nested43_test.c',out/'krnl/test.c')
 sources='test.c nested_atomic_multiround.c nested_atomic_retrack.c nested_owner_atomic_maintenance.c nested_owner_atomic.c nested_atomic_memory.c nested_domain_memory.c nested_vcpu_policy.c nested_domain_dispatch.c nested_domain.c nested_vmx.c typed_root_atomic.c typed_root_registry.c typed_root_lease.c typed_root_local_provider.c typed_directory_registry.c typed_directory.c nested_atomic_catalog.c nested_root_catalog.c nested_ept_atomic.c ad_updater_gate.c nested_owner_pool.c nested_ept_contexts.c nested_ept_sparse.c nested_ept.c'.split()

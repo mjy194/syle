@@ -1,5 +1,5 @@
-#include "../nested_events.h"
-#include "../nested_vmx.h"
+#include "../../hv/nested_events.h"
+#include "../../hv/nested_vmx.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

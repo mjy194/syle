@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../krnl/nested_atomic_memory.h"
+#include "../../hv/nested_atomic_memory.h"
 static _Alignas(4096) uint64_t ram[NAM_OWNED_PAGES][512];
 static uint64_t denied_host,denied_wb;
 void *paging_phys_to_virt(uint64_t p){return p>=4096&&p<(NAM_OWNED_PAGES+1)*4096&&!(p&4095)?ram[p/4096-1]:NULL;}

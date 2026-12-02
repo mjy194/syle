@@ -1,4 +1,5 @@
-#include "firmware_piix_pm.h"
+#include "../../hv/arch/x86/vmx/io_instruction.h"
+#include "../../hv/firmware_piix_pm.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -6,7 +7,35 @@ static bool fail;static unsigned calls;static uint64_t expected_rip=0x1001;
 static bool wr(void*p,uint32_t f,uint64_t v){(void)p;assert(f==0x681e&&v==expected_rip);calls++;return !fail;}
 static bool io(struct fpp_state*s,uint64_t*g,unsigned p,unsigned size,bool in,uint64_t ref){unsigned length=size==1?2:1;expected_rip=0x1000+length;uint8_t bytes[2]={0};unsigned at=0;if(size==1)bytes[at++]=0x66;bytes[at]=(uint8_t)(0xec+(in?0:2)+(size==0?0:1));g[3]=p;return fpp_io(s,g,0x1000,0,((uint64_t)p<<16)|size|(in?8:0),length,1,ref,bytes,length,true,0,wr);}
 static void addr(struct fpp_state*s,uint64_t*g,uint32_t a){g[0]=a;assert(io(s,g,0xcf8,3,false,s->pm.last));}
-int main(void){const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={0};assert(fpp_init(&s,1,0,UINT64_MAX));
+struct recursive {struct fpp_state *state;unsigned calls;};
+static bool reenter(void *context,uint32_t field,uint64_t value){
+ struct recursive *r=context;assert(field==0x681e&&value==0x1001);r->calls++;
+ assert(r->calls==1);
+ uint64_t g[15]={0};g[3]=0xaf00;const uint8_t op=0xed;
+ assert(!fpp_io(r->state,g,0x1000,0,UINT64_C(0xaf00000b),1,1,2,&op,1,true,context,reenter));
+ return true;
+}
+static void reentry_test(void){
+ for(unsigned input=0;input<2;input++){
+  struct fpp_state state={0};assert(fpp_init(&state,1,0,100));
+  struct recursive r={&state,0};
+  uint64_t g[15]={0x80000b00};g[3]=input?0xaf00:0xcf8;
+  const uint8_t op=input?0xed:0xef;
+  uint64_t q=(g[3]<<16)|3|(input?8:0);
+  assert(!fpp_io(&state,g,0x1000,0,q,1,1,1,&op,1,true,&r,reenter));
+  assert(r.calls==1&&state.failed&&!state.busy&&state.pm.last==1);
+  assert(!state.pci.address&&g[0]==0x80000b00);
+  assert(!fpp_io(&state,g,0x1000,0,q,1,1,1,&op,1,true,&r,reenter)&&r.calls==1);
+ }
+}
+int main(void){reentry_test();const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={0};
+#ifdef TEST_PM_FULL
+ const struct fpp_features features={.pm={.sci_control=true,.timer_irq=true,.s5=true},.absent_dword_port=0x5658};
+ assert(fpp_init_features(&s,1,0,UINT64_MAX,&features));
+#else
+ assert(fpp_init(&s,1,0,UINT64_MAX));
+#endif
+
  /* Real OVMF absent CPU hotplug probe, no modern device invented. */
  struct fpp_state hp={0};assert(fpp_init(&hp,1,0,UINT64_MAX));g[0]=0;
  assert(io(&hp,g,0xaf00,3,false,0));assert(io(&hp,g,0xaf00,3,false,0));
@@ -35,7 +64,7 @@ int main(void){const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={
  addr(&s,g,0x80000b40);assert(io(&s,g,0xcfc,3,true,0)&&g[0]==1);
  g[0]=0xb001;assert(io(&s,g,0xcfc,3,false,0));addr(&s,g,0x80000b80);g[0]=1;assert(io(&s,g,0xcfc,0,false,0));
  assert(io(&s,g,0xb008,3,true,10000000)&&g[0]==3579545);
-#ifdef SYLE_M2_WINDOWS
+#ifdef TEST_PM_FULL
  /* Two vCPUs share PM1 control while retaining independent GPRs. */
  uint64_t ap[15]={UINT64_MAX};
  g[0]=1;assert(io(&s,g,0xb004,1,false,10000000));
@@ -45,6 +74,10 @@ int main(void){const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={
  g[0]=UINT64_MAX;assert(io(&s,g,0xb000,1,true,10000000)&&g[0]==UINT64_C(0xffffffffffff0000));
  g[0]=0x564d5868;g[1]=0x1234;assert(io(&s,g,0x5658,3,true,10000000));
  assert(g[0]==UINT32_MAX&&g[1]==0x1234);
+ struct fpp_state shutdown=s;g[0]=0x2001;calls=0;fail=true;
+ assert(!io(&shutdown,g,0xb004,1,false,10000000)&&shutdown.failed&&!shutdown.pm.poweroff&&calls==1);
+ assert(g[0]==0x2001);fail=false;
+
 #endif
  struct fpp_state saved=s;g[0]=0;fail=true;calls=0;
  assert(!io(&s,g,0xcfc,0,false,10000000)&&s.failed&&s.pm.enable==saved.pm.enable&&g[0]==0&&calls==1);fail=false;
@@ -64,10 +97,10 @@ int main(void){const uint8_t ed[]={0xed};struct fpp_state s={0};uint64_t g[15]={
  struct fpp_state olddword={0};assert(fpp_init(&olddword,1,0,UINT64_MAX));addr(&olddword,g,0x80000000);
  assert(io(&olddword,g,0xcfc,3,true,0)&&g[0]==0x12378086&&expected_rip==0x1001);
  const uint8_t word[]={0x66,0xed},addrprefix[]={0x67,0xed},repeat[]={0x66,0x66,0xed},rep[]={0xf3,0xed},rex[]={0x48,0xed},out[]={0x66,0xef};
- assert(fpp_encoding(0xcfe0009,2,word,2));assert(!fpp_encoding(0xcfe0009,1,word,2));
- assert(!fpp_encoding(0xcfe000b,2,addrprefix,2));assert(!fpp_encoding(0xcfe0009,3,repeat,3));
- assert(!fpp_encoding(0xcfe000b,2,rep,2));assert(!fpp_encoding(0xcfe000b,2,rex,2));
- assert(!fpp_encoding(0xcfe0009,2,out,2));assert(fpp_encoding(0xcfe0001,2,out,2));
- const uint8_t immediate[]={0x66,0xe5,0x80};assert(fpp_encoding(0x800049,3,immediate,3));
- assert(!fpp_encoding(0x810049,3,immediate,3));assert(!fpp_encoding(0x800049,3,immediate,2));
+ assert(vmx_scalar_io_encoding(0xcfe0009,2,word,2));assert(!vmx_scalar_io_encoding(0xcfe0009,1,word,2));
+ assert(!vmx_scalar_io_encoding(0xcfe000b,2,addrprefix,2));assert(!vmx_scalar_io_encoding(0xcfe0009,3,repeat,3));
+ assert(!vmx_scalar_io_encoding(0xcfe000b,2,rep,2));assert(!vmx_scalar_io_encoding(0xcfe000b,2,rex,2));
+ assert(!vmx_scalar_io_encoding(0xcfe0009,2,out,2));assert(vmx_scalar_io_encoding(0xcfe0001,2,out,2));
+ const uint8_t immediate[]={0x66,0xe5,0x80};assert(vmx_scalar_io_encoding(0x800049,3,immediate,3));
+ assert(!vmx_scalar_io_encoding(0x810049,3,immediate,3));assert(!vmx_scalar_io_encoding(0x800049,3,immediate,2));
  puts("firmware PIIX PM: discovery/PMBA/decode, atomic RIP, ownership PASS");}

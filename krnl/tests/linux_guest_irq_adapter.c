@@ -1,4 +1,4 @@
-#include "../linux_guest_irq_adapter.h"
+#include "../../hv/linux_guest_irq_adapter.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

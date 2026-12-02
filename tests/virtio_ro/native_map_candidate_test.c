@@ -11,7 +11,7 @@
 #undef pmm_alloc_page_below
 #undef pmm_address_limit
 #include "native_map_candidate.h"
-#include "../../krnl/vmx_memory.h"
+#include "../../hv/vmx_memory.h"
 char __kernel_start[1],__text_end[1],__rodata_start[1],__rodata_end[1],__kernel_end[1];
 static uint64_t cr3,cr4,pat=6;
 static bool context_ok=true;

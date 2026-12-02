@@ -1,5 +1,7 @@
 # Syle
 
+重新梳理项目时，可从[架构阅读指南](ARCHITECTURE.md)进入，按当前 M2 构建、启动链和 Guest 生命周期对照源码。
+
 嵌套虚拟化各阶段的设计、计划和验收配置见[里程碑索引](docs/milestones/README.md)。
 
 从 EFI 启动、从零构建的裸机 Hypervisor 项目。当前已实现第一阶段最小启动闭环：
@@ -12,6 +14,12 @@ UEFI → efi 固件适配 → boot 解析配置 → EFI 启动菜单 → ExitBoo
 新增只读 VT-x 能力检查，以及可选 VMXON/VMXOFF 和最小 VMCS/VMLAUNCH/VMCALL 诊断构建。
 当前环境无 VMX，仅验证了不可用分支、编译和策略单元测试；尚未实测 VMX root 或 guest/VM exit。
 guest 诊断共享内核地址空间，不提供隔离；Windows 引导和嵌套虚拟化仍未实现。详见 [VMX 状态](krnl/VMX.md)。
+
+## Linux / Windows 宿主模块
+
+`host/` 提供直接使用物理 VT-x 的 Linux 内核模块与 Windows WDM 驱动。
+当前实现管理员触发的 VMXON、VMCS 和 VMXOFF 生命周期自检，尚未接入 Guest 执行。
+构建、加载和验证范围见 [宿主模块说明](host/README.md)。
 
 ## 目录和职责
 

@@ -1,0 +1,46 @@
+#include "../vcpu/legacy_io.h"
+#include "../core/firmware_vm.h"
+#include <assert.h>
+#include <stdio.h>
+static struct firmware_vm a,b,*selected;
+static unsigned operation,fail,fetches,ticks,writes;
+static bool db;
+static size_t vm_instruction_fetch(struct firmware_vm *vm,uint64_t rip,uint8_t bytes[15]){assert(vm==selected&&rip==0x1000);fetches++;bytes[0]=0xec;return 1;}
+static bool vmx_scalar_io_encoding(uint64_t q,unsigned len,const uint8_t *b,size_t n){(void)q;assert(len==1&&n==1&&b[0]==0xec);return fail!=1;}
+static bool irq_identity(void){return fail!=2;}
+static bool vm_clock_sync(struct firmware_vm *vm){assert(vm==selected);return fail!=3;}
+static bool disk_tick(struct firmware_vm *vm){assert(vm==selected);ticks++;return fail!=4;}
+static bool irq_write(void *ctx,uint32_t field,uint64_t value){assert(!ctx&&field==0x681e&&value==0x1001);writes++;return fail!=5;}
+static bool disk_uart_outs(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){assert(vm==selected&&g==vm->bsp.native.gpr&&rip==0x1000&&(q&16)&&len==1);operation=1;return true;}
+static bool disk_uart_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){assert(vm==selected&&g==vm->bsp.native.gpr&&rip==0x1000&&q>>16==0x3f8&&len==1);operation=2;return true;}
+bool lp80_io(struct lp80_state *s,const uint64_t g[15],uint64_t rip,unsigned cpl,uint64_t reason,uint64_t q,unsigned len,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
+ assert(s==&selected->devices.post&&g==selected->bsp.native.gpr&&rip==0x1000&&!cpl&&reason==30&&q>>16==0x80&&len==1&&!ctx&&write==irq_write);operation=3;return true;
+}
+bool lpd_pit_io(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t tick,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
+ assert(d==&selected->devices.legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x40&&len==1&&tick==77&&!ctx&&write==irq_write);operation=4;return true;
+}
+static bool disk_pic_route(struct firmware_vm *vm,uint64_t caps,bool intercept_db){assert(vm==selected&&caps==123&&intercept_db==db);operation=5;if(fail==6)return false;vm->bsp.legacy_pic.active=true;return true;}
+bool lpd_ports(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t flags,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
+ assert(d==&selected->devices.legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x20&&len==1&&flags==2&&!ctx&&write==irq_write);operation=6;return true;
+}
+#include "adapter.inc"
+static bool run(unsigned port,unsigned bits){return disk_legacy_io(selected,123,db,0x1000,((uint64_t)port<<16)|bits,1,2);}
+static void reset(struct firmware_vm *vm){selected=vm;*vm=(struct firmware_vm){0};vm->devices.legacy.timer.tick=77;operation=fail=fetches=ticks=writes=0;}
+int main(void){
+ for(unsigned which=0;which<2;which++)for(unsigned policy=0;policy<2;policy++){
+  reset(which?&b:&a);db=policy;
+  assert(run(0x3f8,16)&&operation==1);assert(run(0x3f8,0)&&operation==2);
+  assert(run(0x80,0)&&operation==3);assert(run(0x40,0)&&operation==4);
+  selected->bsp.native.gpr[0]=0x1234;
+  assert(run(0x2f8,8)&&selected->bsp.native.gpr[0]==0x12ff);
+  selected->bsp.native.gpr[0]=0x1234;fail=5;
+  assert(!run(0x2f8,8)&&selected->bsp.native.gpr[0]==0x1234);fail=0;
+  assert(!run(0x20,0));selected->bsp.native.gpr[0]=0x11;fail=6;
+  assert(!run(0x20,0)&&!selected->bsp.legacy_pic.active);fail=0;
+  assert(run(0x20,0)&&operation==6&&selected->bsp.legacy_pic.active);
+ }
+ for(unsigned failure=1;failure<=4;failure++){
+  reset(&a);fail=failure;assert(!run(0x80,0)&&!operation&&!writes&&fetches==1);
+ }
+ puts("Legacy dispatch: explicit VM/device/register selection, route policy and pre-dispatch failures PASS");
+}

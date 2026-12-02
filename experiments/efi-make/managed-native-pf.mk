@@ -7,13 +7,15 @@ MNP_MODS = $(sort $(MG_MODS) linux_progress_diag pit0 pic0 pic0_ports pic0_glue 
 MNP_OBJS = $(addprefix build/mnp-,$(addsuffix .o,$(MNP_MODS))) build/mnp-native-asm.o build/mg-inputs.o build/mnp-main.o build/mnp-exceptions-asm.o
 build/mnp-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(MNP_DEFS) -c $< -o $@
-build/mnp-linux_guest_startup.o: ../krnl/linux_guest_startup.c mg-check-inputs | build
+build/mnp-%.o: ../hv/%.c | build
+	$(CC) $(KFLAGS) $(MNP_DEFS) -c $< -o $@
+build/mnp-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MNP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/mnp-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MNP_DEFS) -c $< -o $@
-build/mnp-exceptions-asm.o: ../krnl/arch/x86_64/linux_exceptions.S | build
+build/mnp-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(MNP_DEFS) -c $< -o $@
-build/mnp-native-asm.o: ../krnl/linux_vcpu_native.S | build
+build/mnp-native-asm.o: ../hv/linux_vcpu_native.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-native-pf.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(MNP_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

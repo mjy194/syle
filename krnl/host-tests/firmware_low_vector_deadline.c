@@ -1,6 +1,6 @@
 /* Host-only semantic experiment: NOT an initialization API or native clock. */
-#include "../firmware_timer_session.h"
-#include "../linux_host_clock.h"
+#include "../../hv/firmware_timer_session.h"
+#include "../../hv/linux_host_clock.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

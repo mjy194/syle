@@ -1,9 +1,9 @@
 #define main gate_regression
 #include "linux_profile_gate.c"
 #undef main
-#include "../linux_profile_prepare.h"
-#include "../linux_guest_dispatch.h"
-#include "linux_guest_manager.h"
+#include "../../hv/linux_profile_prepare.h"
+#include "../../hv/linux_guest_dispatch.h"
+#include "../../hv/linux_guest_manager.h"
 static unsigned writebacks,vmwrites,release_calls;static bool fail_vmwrite;
 static bool write_live(void*c,uint32_t field,uint64_t v){(void)c;vmwrites++;if(fail_vmwrite&&field==0x681e)return false;f[field]=v;return true;}
 static bool wb(void*c,uint64_t pa){(void)c;(void)pa;writebacks++;return true;}
@@ -21,7 +21,7 @@ int main(void){
  memset(&cfg,0,sizeof cfg);memset(&gia,0,sizeof gia);memset(&apic,0,sizeof apic);
  memset(&io,0,sizeof io);memset(&tx,0,sizeof tx);memset(&lio,0,sizeof lio);
  memset(ram+LAT_GPA,0,LAR_SIZE);put(ram+0x90070,0,8);
- s.prepared=s.enabled=s.host.ready=s.host.active=false;
+ s.prepared=s.enabled=s.host.ready=s.host.cpu.active=false;
  s.memory.owner.writeback=wb;s.memory.owner.release=release;
  struct lgd_context d={0};
  struct lpp_context *p=calloc(1,sizeof *p);assert(p&&lpp_init(p,987,&d,lgd_apic_now));
@@ -34,7 +34,7 @@ int main(void){
  assert(p->irq.apic==&p->apic&&p->irq.io==&p->io&&p->transactions.model==&p->apic&&p->config.irq==&p->irq);
  /* Mock the host's VMCS construction/enable, never execute VMX. First gate reads
   * precisely the RAM installed above, through the same owned-page callbacks. */
- s.prepared=s.enabled=s.host.ready=s.host.active=true;
+ s.prepared=s.enabled=s.host.ready=s.host.cpu.active=true;
  s.hop.vmwrite=s.host.owner.vmwrite=write_live;s.hop.invept=inv;
  entered_exit(&d,10);assert(d.activation.active&&d.activation.config.irq==&p->irq&&d.activation.domain==987);
  f[0x440c]=2;s.native.gpr[0]=1;assert(lgd_dispatch(&d,&s,10)&&(s.native.gpr[3]&(1u<<9))&&(s.native.gpr[2]&(1u<<21)));
@@ -50,7 +50,7 @@ int main(void){
  assert(!lgd_dispatch(&d,&s,10)&&d.failed&&!d.microcode.loaded&&s.native.gpr[0]==old&&!release_calls&&s.memory.prepared);
  assert(!lgd_reset(&d)&&!lpp_prepare_guest(p,&s));
  /* Explicit owner teardown is represented here, not performed by wrappers. */
- s.prepared=s.enabled=s.host.ready=s.host.active=s.memory.prepared=false;assert(lgd_reset(&d));
+ s.prepared=s.enabled=s.host.ready=s.host.cpu.active=s.memory.prepared=false;assert(lgd_reset(&d));
  assert(p->prepared&&p->firmware==LAI_INSTALLED&&!lpp_prepare_guest(p,&s)&&!release_calls);
  free(p);free(ram);free(tables);puts("linux_profile_lifecycle: same owned domain prepare -> gate -> CPUID/MSR/xAPIC MOV -> sticky failure/owner cleanup PASS (host only)");return 0;
 }

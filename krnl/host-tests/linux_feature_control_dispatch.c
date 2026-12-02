@@ -1,7 +1,7 @@
 #define main original_tests
 #include "linux_guest_dispatch.c"
 #undef main
-#include "linux_feature_control.h"
+#include "../../hv/linux_feature_control.h"
 int main(void){original_tests();
  for(unsigned kind=0;kind<2;kind++){setup(false);uint64_t g[15];for(unsigned i=0;i<15;i++)g[i]=UINT64_MAX;g[2]=0x12340000003aull;uint64_t saved[15];memcpy(saved,g,sizeof g);
  assert(lfc_read(kind,&dispatch.config.cpu,g,0x1000,0,31,2,&mock,wr)&&g[0]==1&&!g[3]);for(unsigned i=0;i<15;i++)if(i!=0&&i!=3)assert(g[i]==saved[i]);

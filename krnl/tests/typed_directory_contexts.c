@@ -1,5 +1,5 @@
-#include "../typed_directory.h"
-#include "../nested_ept_contexts.h"
+#include "../../hv/typed_directory.h"
+#include "../../hv/nested_ept_contexts.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

@@ -1,8 +1,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../simple_guest.h"
-#include "../guest_uart.h"
+#include "../../hv/simple_guest.h"
+#include "../../hv/guest_uart.h"
 static struct sg_image image={.entry=0x10000,.count=1,.segments={{.address=0x10000,.filesz=16,.memsz=4096,.flags=5}}};
 static struct guest_uart uart;
 static struct vmx_guest_registers regs;

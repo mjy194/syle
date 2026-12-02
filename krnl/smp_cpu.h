@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "smp_acpi.h"
+#include "../include/syle/host_cpu.h"
 /* BSP initializes valid=0 before startup and
  * reads fields only after acquire-loading valid. Fault handling never logs. */
 struct smp_cpu_fault {
@@ -30,7 +31,6 @@ bool smp_bootstrap_prepare_many(void *page,uint64_t physical,uint64_t cr3,
  * The tiny pre-init transition window has no general exception recovery. */
 void smp_cpu_init(struct smp_cpu_fault *fault);
 void smp_cpu_init_at(unsigned slot,struct smp_cpu_fault *fault);
-volatile uint64_t *smp_cpu_vmx_fault_slot(void);
 /* AP-only, after init and while IF=0. Install once before interrupts are
  * enabled; caller must not replace while a callback can run. Interrupt gate
  * clears IF; callback must not enable it. Callback owns APIC EOI, if needed.

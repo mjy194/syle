@@ -1,4 +1,5 @@
-#include "../linux_pic_mask.h"
+#include "../../hv/vcpu/pic_mask_io.h"
+#include "../../hv/devices/pic/masked.h"
 #include <assert.h>
 #include <stdio.h>
 static unsigned calls;static uint64_t next;static bool fail;

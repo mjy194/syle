@@ -36,13 +36,13 @@ assert 'DOMAIN SHARED READ FAILED RETAIN' not in run, 'N47 terminal must not inh
 assert 'SMP.DOMAIN_SHARED_READ=' in run
 assert 'pmm_free_page(' not in run and 'nested_owner_pool_release_all(' not in run
 assert 'nested_domain_memory_release(' not in run
-runtime=(root/'krnl/nested_source_replace_runtime.inc').read_text()
+runtime=(root/'hv/nested_source_replace_runtime.inc').read_text()
 assert 'tsr_consumer_stopped(&a->atomic)' in runtime
 assert 'cache_page_audit_wb(root,h,pat,8192' in runtime
 assert runtime.index('if(phase==2&&!source_host_audit(cpu))')<runtime.index('__atomic_store_n(&atomic_runtime.arrived[phase][cpu]')
 assert 'source_leaf(false)&~UINT64_C(0x300))!=0x1d073' in runtime
 assert 'nested_source_replace_fixture_raw_unchanged' in runtime
-rounds=(root/'krnl/nested_source_replace_round.c').read_text()
+rounds=(root/'hv/nested_source_replace_round.c').read_text()
 assert 'r->metadata_lock(r->metadata_context);struct tsr_ticket t=r->replacement.ticket;' in rounds
 assert 'nosr_root_equal(r->validated[c].root,r->replacement.fresh[c])' in rounds
 assert 'tsr_abort(&r->replacement,r->ticket);\n   if(!tsr_released' in rounds

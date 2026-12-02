@@ -50,13 +50,13 @@ if test "${EXCEPTION_GATE_LINK:-0}" = 1; then
  python3 "$here/exception_context_gate_candidate.py" "$tmp/krnl/arch/x86_64/exceptions.c"
  python3 "$here/exception_marker_candidate.py" "$tmp/krnl/arch/x86_64"
  mkdir -p "$out/context-candidate"
- cp "$tmp/krnl/arch/x86_64/exceptions.c" "$tmp/krnl/arch/x86_64/exceptions.S" "$tmp/krnl/arch/x86_64/linux_exceptions.S" "$out/context-candidate/"
+ cp "$tmp/krnl/arch/x86_64/exceptions.c" "$tmp/krnl/arch/x86_64/exceptions.S" "$tmp/hv/arch/x86_64/linux_exceptions.S" "$out/context-candidate/"
 fi
 if test "${PREPARE_CONTEXT_LINK:-0}" = 1; then
  test "${NMI_GUARD_LINK:-0}" = 1 || { echo 'PREPARE_CONTEXT_LINK requires private krnl tree';exit 1; }
- python3 "$here/prepare_context_candidate.py" "$repo/krnl/linux_guest_manager.c" "$tmp/krnl/linux_guest_manager.c"
+ python3 "$here/prepare_context_candidate.py" "$repo/hv/linux_guest_manager.c" "$tmp/hv/linux_guest_manager.c"
  mkdir -p "$out/prepare-context-candidate"
- cp "$tmp/krnl/linux_guest_manager.c" "$here/prepare_context_observe.c" "$here/prepare_context_pause.S" "$out/prepare-context-candidate/"
+ cp "$tmp/hv/linux_guest_manager.c" "$here/prepare_context_observe.c" "$here/prepare_context_pause.S" "$out/prepare-context-candidate/"
 fi
 flags='-std=c11 -O1 -ffreestanding -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL -fno-lto -Wall -Wextra -Werror'
 # shellcheck disable=SC2086
@@ -73,9 +73,9 @@ if test "${PREPARE_CONTEXT_LINK:-0}" = 1; then
  extra_binding="$extra_binding build/k-prepare-observe.o build/k-prepare-pause.o"
 fi
 if test "${MANAGED_BOUNDED_LINK:-0}" = 1; then
- python3 "$here/managed_bounded_candidate.py" "$repo/krnl/linux_guest_role_binding.c" "$tmp/managed-bounded.c"
- python3 "$here/lgm_bounded_candidate.py" "$repo/krnl/linux_guest_memory.c" "$tmp/lgm-bounded.c"
- python3 "$here/boot_source_candidate.py" "$repo/krnl/linux_boot.c" "$tmp/boot-source.c"
+ python3 "$here/managed_bounded_candidate.py" "$repo/hv/linux_guest_role_binding.c" "$tmp/managed-bounded.c"
+ python3 "$here/lgm_bounded_candidate.py" "$repo/hv/linux_guest_memory.c" "$tmp/lgm-bounded.c"
+ python3 "$here/boot_source_candidate.py" "$repo/hv/linux_boot.c" "$tmp/boot-source.c"
  for unit in managed-bounded lgm-bounded boot-source; do
   cc $flags -I"$here" -I"$repo/krnl" -c "$tmp/$unit.c" -o "$tmp/efi/build/k-$unit.o"
   extra_binding="$extra_binding build/k-$unit.o"
@@ -89,7 +89,7 @@ if test "${MANAGED_BOUNDED_LINK:-0}" = 1; then
 fi
 if test "${ROLE_BINDING_LINK:-0}" = 1; then
  # Static inclusion only; default manager still selects legacy callbacks.
- cc $flags -c "$repo/krnl/linux_guest_role_binding.c" -o "$tmp/efi/build/k-role-binding.o"
+ cc $flags -c "$repo/hv/linux_guest_role_binding.c" -o "$tmp/efi/build/k-role-binding.o"
  extra_binding="$extra_binding build/k-role-binding.o"
 fi
 if test "${NATIVE_MAP_LINK:-0}" = 1; then

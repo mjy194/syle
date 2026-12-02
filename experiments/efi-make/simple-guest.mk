@@ -11,17 +11,17 @@ build/stage0-simple-guest.so: build/main-simple-guest.o $(BOOT_OBJS)
 	$(LD) $(LDFLAGS) $(EFI_LIB)/crt0-efi-x86_64.o $^ -L$(EFI_LIB) -lefi -lgnuefi -o $@
 build/k-simple-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(SG_DEFS) -c $< -o $@
-build/k-simple-probe.o: ../krnl/vmx.c | build
+build/k-simple-probe.o: ../hv/vmx.c | build
 	$(CC) $(KFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -c $< -o $@
-build/k-simple-guest.o: ../krnl/simple_guest.c ../krnl/simple_guest.h ../krnl/guest_uart.h | build
+build/k-simple-guest.o: ../hv/simple_guest.c ../hv/simple_guest.h ../hv/guest_uart.h | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-simple-dispatch.o: ../krnl/simple_guest_dispatch.c | build
+build/k-simple-dispatch.o: ../hv/simple_guest_dispatch.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-simple-image.o: ../krnl/simple_guest_image.c | build
+build/k-simple-image.o: ../hv/simple_guest_image.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-simple-memory.o: ../krnl/simple_guest_memory.c | build
+build/k-simple-memory.o: ../hv/simple_guest_memory.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-simple-entry.o: ../krnl/vmx_guest.S | build
+build/k-simple-entry.o: ../hv/vmx_guest.S | build
 	$(CC) -g -fno-pie -DVMX_PF_TEST -c $< -o $@
 build/krnl-simple-guest.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) $(SG_OBJECTS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -43,9 +43,9 @@ simple-guest: build/simple-guest-esp/EFI/BOOT/BOOTX64.EFI \
     build/simple-guest-esp/syle/krnl.elf build/simple-guest-esp/syle/guest.elf \
     build/simple-guest-esp/syle/boot.cfg
 
-build/k-simple-io.o: ../krnl/simple_guest_io.c ../krnl/simple_guest.h ../krnl/guest_uart.h | build
+build/k-simple-io.o: ../hv/simple_guest_io.c ../hv/simple_guest.h ../hv/guest_uart.h | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-guest-uart.o: ../krnl/guest_uart.c ../krnl/guest_uart.h | build
+build/k-guest-uart.o: ../hv/guest_uart.c ../hv/guest_uart.h | build
 	$(CC) $(KFLAGS) -c $< -o $@
 
 # UART sample is an independent image/ESP; the original sample remains intact.

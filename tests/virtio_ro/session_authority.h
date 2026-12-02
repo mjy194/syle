@@ -1,7 +1,7 @@
 #ifndef SYLE_SESSION_AUTHORITY_H
 #define SYLE_SESSION_AUTHORITY_H
 #include "create_context.h"
-#include "../../krnl/guest_memory_role.h"
+#include "../../hv/guest_memory_role.h"
 /* One-shot stable CREATE context: never zero/reuse while old PA callbacks
  * exist. Native map/WB implementation and exclusion are deliberately absent. */
 struct vsa {struct vtc owned;struct vtc_entry *storage;unsigned capacity;bool begun;};

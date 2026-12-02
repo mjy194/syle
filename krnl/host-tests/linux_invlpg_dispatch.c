@@ -1,9 +1,9 @@
 #define main old_regression
 #include "linux_guest_dispatch.c"
 #undef main
-#include "../linux_invlpg.h"
-static void init(void){setup(false);session.memory.prepared=true;session.host.active=session.host.ready=true;
- session.memory.tables[0]=0x2000;session.memory.eptp=session.host.eptp=0x201e;
+#include "../../hv/linux_invlpg.h"
+static void init(void){setup(false);session.memory.prepared=true;session.host.cpu.active=session.host.ready=true;
+ session.memory.tables[0]=0x2000;session.memory.eptp=session.host.vmcs.eptp=0x201e;
  mock.f[0x201a]=0x201e;mock.f[0x4002]=0x80000200;mock.f[0x401e]=0x42;
  mock.f[0x2806]=0x500;mock.f[0x4816]=0xa09b;mock.f[0x4012]=0x200;
  mock.f[0x6400]=0xffffffffff400000ULL;mock.f[0x440c]=3;}
@@ -18,8 +18,8 @@ int main(void){init();uint64_t g[15];memcpy(g,session.native.gpr,sizeof g);
  for(unsigned i=1;i<=17;i++){init();mock.failread=i;assert(!run(14)&&!mock.invs);}
  init();mock.f[0x440c]=15;assert(run(14)&&mock.f[0x681e]==0x1000f);
  init();mock.f[0x4402]=13;assert(!linv_apply(&session,0x10000,0,3)&&!mock.invs);
- init();session.host.active=false;assert(!run(14)&&!mock.invs);
- init();session.host.eptp=0x301e;assert(!run(14)&&!mock.invs);
+ init();session.host.cpu.active=false;assert(!run(14)&&!mock.invs);
+ init();session.host.vmcs.eptp=0x301e;assert(!run(14)&&!mock.invs);
  init();session.memory.tables[0]=0x3000;assert(!run(14)&&!mock.invs);
  init();session.memory.prepared=false;assert(!run(14)&&!mock.invs);
  struct lnp_state pf={.count=1,.pending=true},next;assert(lnp_observe(&pf,14,0,0,&next)&&!next.pending);assert(!lnp_observe(&pf,52,0,0,&next));

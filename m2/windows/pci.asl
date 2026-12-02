@@ -32,6 +32,9 @@ DefinitionBlock ("", "DSDT", 2, "SYLE", "WINGUEST", 1) {
                 DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
                     NonCacheable, ReadWrite,
                     0x00000000, 0x80000000, 0xfebfffff, 0x00000000, 0x7ec00000)
+                QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
+                    NonCacheable, ReadWrite,
+                    0, 0x800000000, 0xfffffffff, 0, 0x800000000)
             })
             Name (_PRT, Package () { Package () { 0x0003FFFF, 0, Zero, 5 } })
         }

@@ -18,6 +18,7 @@ set(CMAKE_LINK_DEPENDS_USE_LINKER FALSE)
 set(CMAKE_C_LINK_EXECUTABLE "<CMAKE_LINKER> <LINK_FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")
 set(SYLE_SOURCE_DIR "${syle_root}" CACHE PATH "Source tree (M2 uses its prepared platform snapshot)")
 set(kernel "${SYLE_SOURCE_DIR}/krnl")
+set(hv "${SYLE_SOURCE_DIR}/hv")
 set(efi "${SYLE_SOURCE_DIR}/efi/src")
 set(boot "${SYLE_SOURCE_DIR}/boot")
 set(manager "${SYLE_SOURCE_DIR}/user/mgmt")
@@ -37,10 +38,14 @@ target_link_libraries(loader PRIVATE freestanding "${EFI_LIB}/libefi.a" "${EFI_L
 set_target_properties(loader PROPERTIES OUTPUT_NAME stage0.so
     LINK_DEPENDS "${EFI_LIB}/crt0-efi-x86_64.o;${EFI_LIB}/elf_x86_64_efi.lds")
 
-add_executable(syle_kernel)
-target_link_libraries(syle_kernel PRIVATE freestanding)
-target_compile_options(syle_kernel PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fno-pic;-fno-pie;-mcmodel=small;-DSYLE_KERNEL>"
+add_library(syle_machine INTERFACE)
+target_link_libraries(syle_machine INTERFACE freestanding)
+target_compile_options(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C>:-fno-pic;-fno-pie;-mcmodel=small;-DSYLE_KERNEL>"
     "$<$<COMPILE_LANGUAGE:ASM>:-g;-fno-pie>")
+
+include("${syle_root}/hv/CMakeLists.txt")
+add_executable(syle_kernel)
+target_link_libraries(syle_kernel PRIVATE syle_machine syle_hv)
 target_link_options(syle_kernel PRIVATE -nostdlib -static -T "${kernel}/link.ld")
 set_target_properties(syle_kernel PROPERTIES LINK_DEPENDS "${kernel}/link.ld")
 
@@ -53,8 +58,7 @@ if(SYLE_M2)
     set(efi_image "${PROJECT_BINARY_DIR}/firmware-disk-BOOTX64.EFI")
 else()
     target_sources(syle_kernel PRIVATE
-        ${kernel}/guest_control.c ${kernel}/vmx_memory.c ${kernel}/vmx.c ${kernel}/vmx_policy.c
-        ${kernel}/memory.c ${kernel}/paging.c ${kernel}/entry.S ${kernel}/runtime.c ${kernel}/firmware_probe_mem.c
+        ${kernel}/memory.c ${kernel}/paging.c ${kernel}/entry.S ${kernel}/runtime.c ${kernel}/host_context.c ${kernel}/firmware_probe_mem.c
         ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S ${kernel}/main.c
         ${kernel}/ring3.c ${kernel}/arch/x86_64/user.S ${kernel}/user_elf.c)
     target_sources(syle_manager PRIVATE ${manager}/main.S)

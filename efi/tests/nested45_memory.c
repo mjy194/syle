@@ -2,8 +2,8 @@
 #define main legacy_memory_main
 #include "nested41c_memory.c"
 #undef main
-#include "../../krnl/nested_ept_atomic.h"
-#include "../../krnl/ad_updater_gate.h"
+#include "../../hv/nested_ept_atomic.h"
+#include "../../hv/ad_updater_gate.h"
 static struct nrc_session session;
 static uint64_t source_nonce,updater_nonce;
 static struct ad_updater_gate gate;

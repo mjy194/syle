@@ -1,4 +1,4 @@
-#include "../linux_acpi_install.h"
+#include "../../hv/linux_acpi_install.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

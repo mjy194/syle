@@ -6,7 +6,7 @@
 #undef main
 #pragma GCC diagnostic pop
 #undef lgm_release
-#include "../../krnl/linux_guest_role_binding.h"
+#include "../../hv/linux_guest_role_binding.h"
 static unsigned begins,ends,role_memory,role_host;
 static bool begin_fail,end_fail,release_fail;
 static uint64_t role(void *ctx,enum sg_memory_role kind){(void)ctx;(void)kind;return 0;}

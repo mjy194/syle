@@ -101,7 +101,7 @@ int main(void){
 (OUT / 'memory.c').write_text(C)
 for mode, flags in [('plain', []), ('asan-ubsan', ['-fsanitize=address,undefined','-fno-omit-frame-pointer']), ('cas-injection', ['-DINJECT','-fno-inline-atomics','-Wl,--wrap=__atomic_compare_exchange_8','-latomic']), ('tsan', ['-fsanitize=thread'])]:
     exe = OUT / mode
-    cmd = ['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-I'+str(ROOT/'krnl'),str(OUT/'memory.c'),str(ROOT/'krnl/nested_source_replace_memory.c'),str(ROOT/'krnl/nested_root_catalog.c'),str(ROOT/'krnl/nested_ept.c'),'-o',str(exe)] + flags
+    cmd = ['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-I'+str(ROOT/'krnl'),str(OUT/'memory.c'),str(ROOT/'hv/nested_source_replace_memory.c'),str(ROOT/'hv/nested_root_catalog.c'),str(ROOT/'hv/nested_ept.c'),'-o',str(exe)] + flags
     build = subprocess.run(cmd, text=True, capture_output=True)
     if build.returncode:
         (OUT/(mode+'.log')).write_text(build.stdout+build.stderr)

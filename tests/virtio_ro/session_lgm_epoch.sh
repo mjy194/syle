@@ -8,6 +8,6 @@ nm -g --defined-only "$t/raw.o" | awk '$3 ~ /^(pmm_raw_|pmm_owned_|vlm_)/ {print
 objcopy --localize-symbols="$t/private" "$t/raw.o" "$t/native.o"
  : "${MB_INPUTS:=/workspace/shared/clock-evidence/inputs}"
 python3 ../../guest/linux-baseline/check-inputs.py --inputs "$MB_INPUTS" --manifest "$MB_INPUTS/manifest.json"
-cc $flags ../../krnl/linux_guest_session.c ../../krnl/linux_guest_role_binding.c ../../krnl/linux_guest_memory.c ../../krnl/linux_boot.c session_authority.c create_context.c session_lgm_epoch_test.c "$t/native.o" -o "$t/test"
+cc $flags ../../hv/linux_guest_session.c ../../hv/linux_guest_role_binding.c ../../hv/linux_guest_memory.c ../../hv/linux_boot.c session_authority.c create_context.c session_lgm_epoch_test.c "$t/native.o" -o "$t/test"
 ASAN_OPTIONS=detect_leaks=0 "$t/test" "$MB_INPUTS/bzImage" "$MB_INPUTS/initramfs.cpio"
 ASAN_OPTIONS=detect_leaks=0 "$t/test" "$MB_INPUTS/bzImage" "$MB_INPUTS/initramfs.cpio" fail-map

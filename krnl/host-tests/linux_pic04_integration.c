@@ -1,8 +1,8 @@
 #define main old_regression
 #include "linux_pic04_fixture.c"
 #undef main
-#include "linux_pic04_idle.h"
-#include "linux_progress_diag.h"
+#include "../../hv/linux_pic04_idle.h"
+#include "../../hv/linux_progress_diag.h"
 static void setup04(void){
  setup(false);struct lgd_config c=dispatch.config;c.legacy_pic04_enabled=true;c.legacy_idle_advance=true;c.sync_irq=0;c.irq_ctx=0;c.max_exits=10000;
  dispatch=(struct lgd_context){0};struct lgm_service_ops ops;assert(lgd_init(&dispatch,&c,&ops));
@@ -113,7 +113,7 @@ int main(void){
  setup04();pic_init();uart_thre();struct pic_master_04 master=dispatch.pic04.master;struct pmg gate;assert(pmg_init(&gate,&master));struct lei_snapshot guest={.rflags=512};assert(pmg_before(&gate,&master,&guest,&mock,wr)==PMG_READY);assert(pm04_level4(&master,master.domain,false)&&pm04_level4(&master,master.domain,true));assert(pmg_after(&gate,&master,PMG_EXIT,30,0,&mock,wr)&&master.irr==16&&master.isr==16);
  setup04();assert(lgd_before_entry(&dispatch,&session));struct lgs_entry_result uncertain={.state_result=LVS_GUEST_CAPTURE_FAILED};assert(!lgd_after_entry(&dispatch,&session,&uncertain)&&dispatch.failed); /* no ticket isn't proof of a safe outcome */
  /* Read-only progress has explicit source and once-only IRQ4 marker. */
- setup04();pic_init();uart_thre();assert(lgd_before_entry(&dispatch,&session));receipt(30);session.host.active=session.host.ready=true;session.platform.safe=safe;struct lprog_snapshot snap;struct lpd_domain saved=dispatch.pic04;assert(lprog_collect(&dispatch,&session,&snap)&&snap.receipt_source==4&&snap.irr==0&&snap.isr==16&&!memcmp(&saved,&dispatch.pic04,sizeof saved));bool sent=false;assert(!lprog_irq4_once(&sent,false)&&!sent);assert(lprog_irq4_once(&sent,true)&&sent);for(unsigned i=0;i<100;i++)assert(!lprog_irq4_once(&sent,true));
+ setup04();pic_init();uart_thre();assert(lgd_before_entry(&dispatch,&session));receipt(30);session.host.cpu.active=session.host.ready=true;session.platform.safe=safe;struct lprog_snapshot snap;struct lpd_domain saved=dispatch.pic04;assert(lprog_collect(&dispatch,&session,&snap)&&snap.receipt_source==4&&snap.irr==0&&snap.isr==16&&!memcmp(&saved,&dispatch.pic04,sizeof saved));bool sent=false;assert(!lprog_irq4_once(&sent,false)&&!sent);assert(lprog_irq4_once(&sent,true)&&sent);for(unsigned i=0;i<100;i++)assert(!lprog_irq4_once(&sent,true));
  /* Linux oneshot control0x38: count1 produces one IRQ0 and no periodic tail. */
  setup04();pic_init();assert(outp(0x43,0x38)&&outp(0x40,1)&&outp(0x40,0));
  assert(dispatch.pic04.timer.mode4&&dispatch.pic04.timer.reload==1);

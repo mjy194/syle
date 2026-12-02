@@ -2,7 +2,7 @@
 #define SYLE_VIRTIO_FIRMWARE_PCI_BUS_H
 #include "transport.h"
 #include "pci_config_projection.h"
-#include "../../krnl/firmware_piix_pm.h"
+#include "../../hv/firmware_piix_pm.h"
 /* Isolated HOST pilot: sole CF8 latch is board.pci.address. Preserves existing
  * restricted hostbridge/PIIX behavior; does not fabricate missing PIIX fn0.
  * Controller exclusively owns all callbacks and enclosing instruction commit.

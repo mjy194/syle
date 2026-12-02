@@ -1,5 +1,5 @@
-#include "../linux_guest_irq_glue.h"
-#include "../linux_apic_msr.h"
+#include "../../hv/linux_guest_irq_glue.h"
+#include "../../hv/linux_apic_msr.h"
 #include <assert.h>
 #include <stdio.h>
 static struct guest_apic a;static struct ioapic io;static struct gia adapter;static struct lig_state glue;static struct lei_snapshot snapshot;static unsigned writes;

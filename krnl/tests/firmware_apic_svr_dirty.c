@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../firmware_apic_svr_dirty_transaction.h"
-#include "../guest_mmio_mov.h"
-#include "../firmware_dirty_cas.h"
+#include "../../hv/firmware_apic_svr_dirty_transaction.h"
+#include "../../hv/guest_mmio_mov.h"
+#include "../../hv/firmware_dirty_cas.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

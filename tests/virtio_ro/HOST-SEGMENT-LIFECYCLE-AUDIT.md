@@ -10,8 +10,8 @@
    it does not deliberately replace kernel code/data/TSS or IDT2. This is a
    source lifecycle observation, not a write-protected table guarantee.
 3. The managed wrapper enters its host context before session operations.
-   The source explicitly notes int80 starts with the Ring3 root and null SS;
-   managed_host_context switches the already-owned root/selectors. A gate
+   The host_context service normalizes the Ring3 root and null SS;
+   krnl/host_context.c switches the already-owned root/selectors. A gate
    requiring SS16 belongs INSIDE that context, not arbitrary syscall entry.
 4. `linux_vcpu_backend.capture` uses SGDT/SIDT/STR and reads current GDT
    descriptors. It validates CS/SS code/data form and busy TSS base/limit.

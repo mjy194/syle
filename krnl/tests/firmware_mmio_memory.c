@@ -1,11 +1,11 @@
 #define _POSIX_C_SOURCE 200112L
 #ifdef SYLE_M2_WINDOWS
-#include "../../m2/platform/krnl/firmware_mmio_memory.h"
-#include "../firmware_windows_cs.h"
+#include "../../hv/firmware_mmio_memory.h"
+#include "../../hv/arch/x86/code_segment.h"
 #else
-#include "../firmware_mmio_memory.h"
+#include "../../hv/firmware_mmio_memory.h"
 #endif
-#include "../guest_mmio_mov.h"
+#include "../../hv/guest_mmio_mov.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,10 +30,11 @@ static void*map(void*x,uint64_t p){struct heap*h=x;unsigned i=idx(p);assert(h->u
 static bool wb(void*x,uint64_t p){struct heap*h=x;assert(h->used[idx(p)]);return ++h->wbs!=h->fail_wb;}
 
 static void put(struct firmware_memory*m,uint64_t a,uint64_t v){assert(fwm_write_ram(m,a,&v,8));}
-#ifdef SYLE_M2_WINDOWS
 /* L2 page tables use a different GPA range than their backing in L1. */
+static bool nested_write_allowed;
+static uint64_t nested_write_denied;
 static bool nested_test_ram(uint64_t addr,unsigned access,uint64_t *l1){
- if(access==1&&addr>=0x10000&&addr<0x16000){
+ if((access==1||(access==2&&nested_write_allowed&&addr!=nested_write_denied))&&addr>=0x10000&&addr<0x16000){
   *l1=addr-0xf000;
   return true;
  }
@@ -42,6 +43,7 @@ static bool nested_test_ram(uint64_t addr,unsigned access,uint64_t *l1){
 }
 static void check_nested_access(struct firmware_memory *mem,struct fmm_memory f){
  f.nested_ram=nested_test_ram;
+ f.advanced_ept_info=true;
  f.cr3=0x10000;
  put(mem,0x1000,0x11023);
  put(mem,0x2000,0x12023);
@@ -62,21 +64,74 @@ static void check_nested_access(struct firmware_memory *mem,struct fmm_memory f)
  assert(!fmm_nested_device_access(&f,va,4,true,0x581,va,va));
  assert(!fmm_nested_device_access(&f,va,4,false,0x581,va,va+4));
  assert(!fmm_nested_device_access(&f,va,4,false,0x581,va+4,va));
+ /* Nested translation must authorize every ancestor write before any change. */
+ put(mem,0x1000,0x11003);put(mem,0x2018,0x13003);
+ put(mem,0x4000+503*8,0x14003);put(mem,0x5000,0xfee00003);
+ assert(!fmm_device_access(&f,va,4,true,48,0x582,va,va,0,0xfee00000));
+ assert(!fmm_nested_device_access(NULL,va,4,true,0x582,va,va));
+ nested_write_allowed=true;nested_write_denied=0x14000;
+ assert(!fmm_nested_device_access(&f,va,4,true,0x582,va,va));
+ uint64_t entry;
+ assert(fwm_read_ram(mem,0x1000,&entry,8)&&entry==0x11003);
+ assert(fwm_read_ram(mem,0x2018,&entry,8)&&entry==0x13003);
+ nested_write_denied=0;
+ assert(fmm_nested_device_access(&f,va,4,true,0x582,va,va));
+ assert(fwm_read_ram(mem,0x1000,&entry,8)&&entry==0x11023);
+ assert(fwm_read_ram(mem,0x2018,&entry,8)&&entry==0x13023);
+ assert(fwm_read_ram(mem,0x4000+503*8,&entry,8)&&entry==0x14023);
+ assert(fwm_read_ram(mem,0x5000,&entry,8)&&entry==0xfee00063);
+ nested_write_allowed=false;
  put(mem,0x1000,0x16023);
  assert(!fmm_fetch(&f,0,bytes));
 }
-#endif
+static void check_paging_policy(struct firmware_memory*m,struct fmm_memory f){
+ struct fmm_paging_policy policy={
+  .mode={.cr4_allowed=0x2660,.page_mask=UINT64_C(0xffffff000),
+         .efer_optional=0x800,.code=X86_PAGING_KERNEL64},
+  .reserved_entry_bits=UINT64_C(0x000ffff000000000)};
+ f.paging_policy=&policy;f.efer=0xd00;
+ struct fmm_paging_policy startup=policy;
+ startup.mode.efer_optional=0;
+ m->paging_policy=&policy;m->startup_paging_policy=&startup;
+ put(m,0x1000,UINT64_C(0x8000000000002023));
+ put(m,0x2000,0x3023);put(m,0x3000,UINT64_C(0x1000000e3));
+ uint64_t pa=0;
+ assert(fmm_translate(&f,0x123,FMM_READ,&pa)&&pa==UINT64_C(0x100000123));
+ f.paging_policy=0;
+ assert(fmm_translate(&f,0x123,FMM_READ,&pa)&&pa==UINT64_C(0x100000123));
+ f.ap_startup_cache_state=true;
+ assert(!fmm_translate(&f,0x123,FMM_READ,&pa));
+ f.paging_policy=&policy;
+ assert(fmm_translate(&f,0x123,FMM_READ,&pa));
+ f.paging_policy=0;f.ap_startup_cache_state=false;
+ struct fmm_vars_diagnostic diagnostic;
+ assert(fmm_diagnose_vars_write(&f,0x123,0,&diagnostic));
+ assert(diagnostic.mode_ok&&diagnostic.read_ok&&diagnostic.count==3&&
+        diagnostic.stop==FMM_DIAG_LEAF&&diagnostic.read_gpa==UINT64_C(0x100000123));
+ pa=0xdead;assert(!fmm_translate(&f,0x123,FMM_EXEC,&pa)&&pa==0xdead);
+ /* One immutable policy per operation; narrowing it rejects the same leaf. */
+ policy.mode.page_mask=UINT64_C(0xfffff000);
+ policy.reserved_entry_bits=UINT64_C(0x000fffff00000000);
+ assert(!fmm_translate(&f,0x123,FMM_READ,&pa)&&pa==0xdead);
+ policy.mode.page_mask=UINT64_C(0xffffff000);
+ policy.reserved_entry_bits=UINT64_C(0x000ffff000000000);
+ policy.mode.efer_optional=0;
+ assert(!fmm_translate(&f,0x123,FMM_READ,&pa)&&pa==0xdead);
+ m->paging_policy=0;m->startup_paging_policy=0;
+ puts("explicit paging policy: high physical leaf, NX read/fetch distinction and capability narrowing PASS");
+}
 int main(void){
  struct heap*h=calloc(1,sizeof*h);struct firmware_memory*m=calloc(1,sizeof*m);assert(h&&m);
  assert(!posix_memalign((void**)&h->bytes,4096,(size_t)COUNT*4096));
  unsigned char code[65536],vars[4096];memset(code,0x90,sizeof code);memset(vars,0xcc,sizeof vars);
  struct sg_memory_ops o={h,alloc,release,map,wb};
  assert(fwm_prepare(m,&o,code,sizeof code,vars,sizeof vars,36));
- struct fmm_memory f={m,0x80000033,0x1000,0x2660,0x500,0,0xa09b,8,false};
-#ifdef SYLE_M2_WINDOWS
- f.advanced_ept_info=true;
+ struct fmm_memory f={.memory=m,.cr0=0x80000033,.cr3=0x1000,.cr4=0x2660,.efer=0x500,.cs_base=0,.cs_ar=0xa09b,.cs_selector=8,.advanced_ept_info=false};
+ check_paging_policy(m,f);
  check_nested_access(m,f);
  puts("Nested MMIO non-identity page tables, execute permission and exit evidence PASS");
+#ifdef SYLE_M2_WINDOWS
+ f.advanced_ept_info=true;
 #endif
  /* Identity low RAM, upper ROM and APIC through distinct owned low-RAM PTs. */
  put(m,0x1000,0x2023);put(m,0x2000,0x3023);put(m,0x2018,0x4023);
@@ -96,8 +151,8 @@ int main(void){
  /* Make the 4 GiB alias present so rejection exercises the segment limit. */
  put(m,0x2020,0x3027);
  assert(!fmm_translate(&user,UINT64_C(1)<<32,FMM_EXEC,&p));
- assert(win_next_ip(0x23,0xc0fb,UINT64_C(1)<<32)==0);
- assert(win_next_ip(0x33,0xa0fb,UINT64_C(1)<<32)==(UINT64_C(1)<<32));
+ assert(x86_flat_user_next_ip(0x23,0xc0fb,UINT64_C(1)<<32)==0);
+ assert(x86_flat_user_next_ip(0x33,0xa0fb,UINT64_C(1)<<32)==(UINT64_C(1)<<32));
  user.cs_ar=0xe0fb;assert(!fmm_translate(&user,0,FMM_EXEC,&p)); /* L and D */
  user.cs_ar=0xc0fb;
  const uint64_t compat_ip=0x7669934c;
@@ -112,6 +167,17 @@ int main(void){
  put(m,0x1000,0x2023|(UINT64_C(1)<<32));
  assert(!fmm_translate(&f,0,FMM_EXEC,&p));
  put(m,0x1000,0x2023);
+ /* REP MOVS RAM operand: preflight writes, complete A/D, never accept MMIO as RAM. */
+ uint8_t *operand=0;
+ put(m,0x2018,0x4003);put(m,0x4000+503*8,0x6003);put(m,0x6000,0x9003);
+ assert(fmm_prepare_ram_operand(&f,0xfee00000,4,true,&operand));
+ operand[0]=0xab;uint64_t observed=0;
+ assert(fwm_read_ram(m,0x9000,&observed,1)&&observed==0xab);
+ put(m,0x6000,0x9001);f.cr0|=0x10000;
+ assert(!fmm_prepare_ram_operand(&f,0xfee00000,4,true,&operand));
+ assert(!fmm_prepare_ram_operand(&f,0xfee00fff,4,false,&operand));
+ put(m,0x6000,0xfee00063);
+ assert(!fmm_prepare_ram_operand(&f,0xfee00000,4,false,&operand));
  f.efer|=UINT64_C(1)<<11;
  const uint64_t nx=UINT64_C(1)<<63, mmio=0xfee00000;
  put(m,0x2018,0x4023|nx);
@@ -131,8 +197,57 @@ int main(void){
  assert(fwm_read_ram(m,0x6000,&leaf,8)&&leaf==(mmio|nx|0x7b));
  f.efer&=~(UINT64_C(1)<<11);
  assert(!fmm_validate(&f,mmio,4,false,48,0xd81,mmio,mmio,0,mmio,4096));
+#ifdef SYLE_WINDOWS_RAM_4G
+ /* Diagnostic walkers must index split low/high RAM through the layout. */
+ uint8_t root_page[4096];
+ const uint64_t saved_cr3=f.cr3,high_root=UINT64_C(0x100001000);
+ assert(fwm_read_ram(m,saved_cr3,root_page,sizeof root_page));
+ assert(fwm_write_ram(m,high_root,root_page,sizeof root_page));
+ f.cr3=high_root;
+ struct fmm_vars_diagnostic high_diag;
+ assert(fmm_diagnose_vars_write(&f,0,m->layout.vars.base,&high_diag));
+ assert(high_diag.mode_ok&&high_diag.count&&high_diag.entries[0].table_gpa==high_root);
+ f.cr3=saved_cr3;
+ /* Regression: the failed bare-metal EPT read at 0x800118000, q=0x581. */
+ const uint64_t high=UINT64_C(0x800118000);
+ put(m,0x2100,0x7023);put(m,0x7000,0x8023);put(m,0x88c0,high|3);
+ assert(fmm_device_access(&f,high,4,false,48,0x581,high,high,0,high));
+ assert(fwm_read_ram(m,0x88c0,&leaf,8)&&leaf==(high|0x23));
+ assert(fmm_device_access(&f,high,4,true,48,0x582,high,high,0,high));
+ assert(fwm_read_ram(m,0x88c0,&leaf,8)&&leaf==(high|0x63));
+ /* OVMF also maps PCI space with 2 MiB leaves. EPT can precede A/D. */
+ put(m,0x1000,0x2003);put(m,0x2100,0x7003);
+ put(m,0x7000,UINT64_C(0x800000000)|0x83);
+ /* Full validation precedes all A/D changes, including ancestors. */
+ assert(!fmm_device_access(&f,high,4,false,48,0x581,high,high+4,0,high));
+ assert(fwm_read_ram(m,0x1000,&leaf,8)&&leaf==0x2003);
+ assert(fwm_read_ram(m,0x2100,&leaf,8)&&leaf==0x7003);
+ assert(fmm_device_access(&f,high,4,false,48,0x581,high,high,0,high));
+ assert(fwm_read_ram(m,0x7000,&leaf,8)&&leaf==(UINT64_C(0x800000000)|0xa3));
+ assert(fwm_read_ram(m,0x1000,&leaf,8)&&leaf==0x2023);
+ assert(fwm_read_ram(m,0x2100,&leaf,8)&&leaf==0x7023);
+ assert(fmm_device_access(&f,high,4,true,48,0x582,high,high,0,high));
+ assert(fwm_read_ram(m,0x7000,&leaf,8)&&leaf==(UINT64_C(0x800000000)|0xe3));
+ put(m,0x1000,0x2003);put(m,0x2100,0x7003);put(m,0x7000,0x8003);put(m,0x88c0,high|3);
+ f.cr0|=0x10000;
+ put(m,0x2100,0x7001);
+ assert(!fmm_device_access(&f,high,4,true,48,0x582,high,high,0,high));
+ assert(fwm_read_ram(m,0x1000,&leaf,8)&&leaf==0x2003);
+ put(m,0x2100,0x7003);
+ assert(fmm_device_access(&f,high,4,true,48,0x582,high,high,0,high));
+ assert(fwm_read_ram(m,0x1000,&leaf,8)&&leaf==0x2023);
+ assert(fwm_read_ram(m,0x2100,&leaf,8)&&leaf==0x7023);
+ assert(fwm_read_ram(m,0x7000,&leaf,8)&&leaf==0x8023);
+ assert(fwm_read_ram(m,0x88c0,&leaf,8)&&leaf==(high|0x63));
+ assert(!fmm_device_access(&f,high,4,false,48,0x581,high,high+4,0,high));
+ assert(!fmm_device_access(&f,high,4,false,48,0x181,high,high,0,high));
+ put(m,0x88c0,UINT64_C(0x100000000)|0x63);
+ assert(!fmm_device_access(&f,high,4,false,48,0x581,high,UINT64_C(0x100000000),0,UINT64_C(0x100000000)));
+ put(m,0x88c0,UINT64_C(0x1000000000)|0x63);
+ assert(!fmm_device_access(&f,high,4,false,48,0x581,high,UINT64_C(0x1000000000),0,UINT64_C(0x1000000000)));
+#endif
  assert(fwm_release(m));free(h->bytes);free(h);free(m);
- puts("Windows NX leaf and ancestor EPT evidence PASS");return 0;
+ puts("Windows NX and high PCI MMIO EPT evidence PASS");return 0;
 #endif
  /* Decode from ROM bytes, not an exit-supplied instruction length. */
  uint8_t*rom=h->bytes+(m->flash[m->flash_pages-1]-BASE);
@@ -146,7 +261,35 @@ int main(void){
  assert(fmm_fetch(&f,0xfffffff9,b)==7); /* physical32 top, no wrap */
  assert(fmm_fetch(&f,0xffff0ffa,b)==15); /* ROM cross-page */
  assert(fmm_fetch(&f,0x1ffffa,b)==6); /* stops at absent next PDE */
+ /* Device accesses can complete missing A/D updates in every profile.
+  * Failed evidence or any mapping failure must leave every entry intact. */
+ const uint64_t ad_slots[]={0x1000,0x2018,0x4000+503*8,0x6000};
+ const uint64_t ad_values[]={0x2003,0x4003,0x6003,0xfee00003};
+ for(unsigned fail=1;fail<=8;fail++){
+  for(unsigned i=0;i<4;i++)put(m,ad_slots[i],ad_values[i]);
+  h->fail_map=h->maps+fail;
+  assert(!fmm_device_access(&f,0xfee00020,8,true,48,0x182,0xfee00020,0xfee00020,0,0xfee00000));
+  h->fail_map=0;
+  for(unsigned i=0;i<4;i++){
+   uint64_t entry;assert(fwm_read_ram(m,ad_slots[i],&entry,8)&&entry==ad_values[i]);
+  }
+ }
+ assert(!fmm_device_access(&f,0xfee00020,8,false,48,0x181,0xfee00020,0xfee00024,0,0xfee00000));
+ for(unsigned i=0;i<4;i++){
+  uint64_t entry;assert(fwm_read_ram(m,ad_slots[i],&entry,8)&&entry==ad_values[i]);
+ }
+ assert(!fmm_validate(&f,0xfee00020,8,false,48,0x181,0xfee00020,0xfee00020,0,0xfee00000,4096));
+ assert(fmm_device_access(&f,0xfee00020,8,false,48,0x181,0xfee00020,0xfee00020,0,0xfee00000));
+ for(unsigned i=0;i<4;i++){
+  uint64_t entry;assert(fwm_read_ram(m,ad_slots[i],&entry,8)&&entry==(ad_values[i]|32));
+ }
+ assert(!fmm_validate(&f,0xfee00020,8,true,48,0x182,0xfee00020,0xfee00020,0,0xfee00000,4096));
+ assert(fmm_device_access(&f,0xfee00020,8,true,48,0x182,0xfee00020,0xfee00020,0,0xfee00000));
+ for(unsigned i=0;i<4;i++){
+  uint64_t entry;assert(fwm_read_ram(m,ad_slots[i],&entry,8)&&entry==(ad_values[i]|32|(i==3?64:0)));
+ }
  assert(fmm_validate(&f,0xfee00020,4,false,48,0x181,0xfee00020,0xfee00020,0,0xfee00000,4096));
+ assert(fmm_validate(&f,0xfee00020,8,false,48,0x181,0xfee00020,0xfee00020,0,0xfee00000,4096));
  assert(fmm_validate(&f,0xfee00020,4,true,48,0x182,0xfee00020,0xfee00020,0,0xfee00000,4096));
  assert(!fmm_validate(&f,0xfee00020,4,false,48,0x581,0xfee00020,0xfee00020,0,0xfee00000,4096));
  f.advanced_ept_info=true;

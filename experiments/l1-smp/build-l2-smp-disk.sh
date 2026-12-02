@@ -55,8 +55,8 @@ LIST
 "$4" "$out/initramfs.list" >"$out/l2-initrd"
 kvm="$repo/experiments/m4-linux-kvm"
 cc -static -pthread -Os -Wall -Wextra -Werror -I"$repo/krnl" -DLB_RAM_SIZE=50331648 \
-    "$kvm/l2-linux.c" "$kvm/l2-disk.c" "$repo/krnl/virtio_blk/rw_backend.c" \
-    "$repo/krnl/linux_boot.c" "$repo/krnl/linux_acpi_topology.c" -o "$out/l2-run"
+    "$kvm/l2-linux.c" "$kvm/l2-disk.c" "$repo/hv/devices/virtio_blk/rw_backend.c" \
+    "$repo/hv/linux_boot.c" "$repo/hv/linux_acpi_topology.c" -o "$out/l2-run"
 printf '#!/bin/sh\nold_timer_period=\n' >"$out/smp-init"
 if [ -n "$min_timer_period_us" ]; then
     printf 'min_timer_period_us=%s\n' "$min_timer_period_us" >>"$out/smp-init"

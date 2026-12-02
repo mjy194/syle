@@ -3,7 +3,7 @@
 #define main legacy_memory_main
 #include "nested41c_memory.c"
 #undef main
-#include "../../krnl/nested_source_replace_fixture.h"
+#include "../../hv/nested_source_replace_fixture.h"
 #include <pthread.h>
 static struct nested_source_replace_fixture f;
 static const struct nrc_identity next_id={1,2,5,6};

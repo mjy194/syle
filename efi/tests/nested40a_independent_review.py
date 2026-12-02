@@ -5,8 +5,8 @@ import os
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "krnl/nested_root_catalog.c"
-TEST = ROOT / "krnl/nested_root_catalog_review_test.c"
+SOURCE = ROOT / "hv/nested_root_catalog.c"
+TEST = ROOT / "hv/nested_root_catalog_review_test.c"
 FLAGS = ["-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-I" + str(ROOT / "krnl")]
 ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
 MUTANTS = [
@@ -24,7 +24,7 @@ MUTANTS = [
  ("missing_l0_permission", "(w.last.permissions&access)!=access", "false", "statuses"),
 ]
 def compile_run(src, binary, case="all"):
- subprocess.run(["cc", *FLAGS, str(TEST), str(src), str(ROOT / "krnl/nested_ept.c"), "-o", str(binary)], check=True)
+ subprocess.run(["cc", *FLAGS, str(TEST), str(src), str(ROOT / "hv/nested_ept.c"), "-o", str(binary)], check=True)
  return subprocess.run([str(binary), case], env=ENV, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
 with tempfile.TemporaryDirectory(prefix="syle-n40-independent-") as tmp:
  tmp=Path(tmp)
@@ -42,8 +42,8 @@ with tempfile.TemporaryDirectory(prefix="syle-n40-independent-") as tmp:
    print(result.stdout,end="")
    raise SystemExit(f"Mutation {name} did not hit an assertion witness: {result.returncode}")
   print(f"PASS independent mutant rejected: {name}")
-BRIDGE = ROOT / "krnl/typed_root_registry.c"
-BRIDGE_TEST = ROOT / "krnl/nested_root_catalog_registry_review_test.c"
+BRIDGE = ROOT / "hv/typed_root_registry.c"
+BRIDGE_TEST = ROOT / "hv/nested_root_catalog_registry_review_test.c"
 BRIDGE_COMMON = ["typed_root_lease.c", "typed_directory_registry.c", "typed_directory.c", "nested_owner_pool.c", "nested_ept_contexts.c", "nested_ept_sparse.c", "nested_ept.c"]
 with tempfile.TemporaryDirectory(prefix="syle-n40-bridge-review-") as tmp:
  tmp=Path(tmp)
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix="syle-n40-bridge-review-") as tmp:
   print(f"PASS independent bridge mutant rejected: {name}")
 with tempfile.TemporaryDirectory(prefix="syle-n40-concurrent-review-") as tmp:
  binary=Path(tmp)/"concurrent"
- subprocess.run(["cc", *FLAGS, "-pthread", str(ROOT / "krnl/nested_root_catalog_concurrent_review_test.c"), str(SOURCE), str(ROOT / "krnl/nested_ept.c"), "-o", str(binary)], check=True)
+ subprocess.run(["cc", *FLAGS, "-pthread", str(ROOT / "hv/nested_root_catalog_concurrent_review_test.c"), str(SOURCE), str(ROOT / "hv/nested_ept.c"), "-o", str(binary)], check=True)
  result=subprocess.run([str(binary)],env=ENV,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120)
  print(result.stdout,end="")
  if result.returncode:raise SystemExit(f"Concurrent catalog review failed: {result.returncode}")

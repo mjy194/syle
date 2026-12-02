@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./tests/nested1-policy.sh
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_events.c ../krnl/nested_events.c -o build/nested-events-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_events.c ../hv/nested_events.c -o build/nested-events-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-events-test
 make -f ../experiments/efi-make/Makefile vmx-nested-events
 set +e

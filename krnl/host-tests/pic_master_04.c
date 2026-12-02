@@ -1,4 +1,4 @@
-#include "pic_master_04.h"
+#include "../../hv/devices/pic/master.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

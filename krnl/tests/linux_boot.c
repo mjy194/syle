@@ -1,4 +1,4 @@
-#include "../linux_boot.h"
+#include "../../hv/linux_boot.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

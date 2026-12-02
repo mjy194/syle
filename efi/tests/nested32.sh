@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 ./tests/nested1-policy.sh
-cc -g -Wall -Wextra -Werror -DVMX_NESTED_TEST -fsanitize=address,undefined ../krnl/tests/nested_vcpu_policy.c ../krnl/nested_vcpu_policy.c -o build/nested-vcpu-policy-test
+cc -g -Wall -Wextra -Werror -DVMX_NESTED_TEST -fsanitize=address,undefined ../krnl/tests/nested_vcpu_policy.c ../hv/nested_vcpu_policy.c -o build/nested-vcpu-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-vcpu-policy-test
 make -f ../experiments/efi-make/Makefile vmx-nested-context vmx-nested-context-pf
 for target in vmx-nested-context vmx-nested-context-pf; do

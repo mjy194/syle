@@ -1,0 +1,2462 @@
+#include "../vcpu/pic_mask_io.h"
+#include "../arch/x86/vmx/io_instruction.h"
+#include "../core/firmware_capacity.h"
+#ifdef SYLE_M2_HOST_PARALLEL
+#include "../../include/syle/host_cpu.h"
+#ifdef SYLE_M2_WINDOWS
+static bool win_restart_host,win_warm_restart;
+#endif
+#define FMP_HOST_CPUS host_pool.count
+#endif
+#ifdef SYLE_KERNEL_DEBUG
+#include "../../include/syle/host_debug.h"
+#endif
+/* NONDEFAULT quiet-observer A/B; same timer/exit budgets.
+ * Deferred diagnostic bytes are dumped only after guest execution stops. */
+/* NONDEFAULT timer IRQ experiment; never a replacement for the frozen cache observer. */
+#ifndef SYLE_FIRMWARE_IRQ_FIXTURE
+#error "Explicit IRQ fixture required"
+#endif
+#include "../firmware_timer_irq_session_import.h"
+#include "../firmware_timer_irq_delivery.h"
+#include "../firmware_irq_window.h"
+#include "../firmware_irq_apic.h"
+#include "../firmware_irq_cr8.h"
+#include "../firmware_irq_cr8_write.h"
+#include "../firmware_irq_lvt.h"
+#include "../firmware_cpu_mode_de.h"
+#include "../firmware_active_cpu_de.h"
+#include "../firmware_active_cpu_tsc.h"
+#include "../firmware_boot_cpu.h"
+#define fcats_query fboot_query
+#define fcp_efer_allowed fboot_efer_allowed
+#include "../firmware_tsc_read.h"
+#include "../firmware_debug_read.h"
+#ifndef SYLE_M2_VCPU_COUNT
+#define SYLE_M2_VCPU_COUNT 1
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+#include "../guest_control.h"
+#define FW_CPU_COUNT firmware_vm.vcpu_count
+#elif defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#define FW_CPU_COUNT firmware_vm.vcpu_count
+#else
+#define FW_CPU_COUNT SYLE_M2_VCPU_COUNT
+#endif
+#if defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_NESTED_VMX_TIMER) || defined(SYLE_M2_WINDOWS)
+#define SYLE_M2_FAST_REFERENCE
+#endif
+#if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
+#define SYLE_M2_RUNTIME_PARALLEL
+#endif
+#ifdef SYLE_M2_NESTED
+#include "../core/firmware_nested.h"
+#ifdef SYLE_TRACE_L2_CLOCK
+struct nested_timer_counters {
+ uint64_t l1_expired,l1_late_ticks,l1_max_late,l1_batched,l1_accept,l1_reflect;
+ uint64_t l2_submit,l2_deliver,l1_vmx_expired;
+};
+static struct nested_timer_counters nested_timer_counters[FW_CPU_CAPACITY];
+#endif
+#endif
+#ifdef SYLE_FIRMWARE_DISK
+struct firmware_vm;
+static bool disk_tick(struct firmware_vm*);
+static bool disk_cs_identity(uint64_t,uint64_t);
+#ifdef SYLE_M2_WINDOWS
+static bool win_irq_active(void);
+static uint64_t win_primary_controls(uint64_t planned);
+#endif
+#else
+#define disk_tick(vm) true
+#endif
+static bool irq_identity(void);
+/* NONDEFAULT fixed QEMU/KVM cache experiment. Derived from the frozen
+ * read-only observer; no production/default target references this file. */
+#ifndef SYLE_CACHE_KVM_FIXTURE
+#error "Scoped KVM fixture target required"
+#endif
+#include "../firmware_wbinvd.h"
+#include "../arch/x86/vmx/retire.h"
+#include "../firmware_tpm_transaction.h"
+#include "../firmware_vars_rom.h"
+#ifdef SYLE_FIRMWARE_CODE_ROM
+#include "../firmware_code_rom.h"
+#endif
+#ifdef SYLE_FIRMWARE_PAUSE
+#include "../firmware_pause.h"
+#ifdef SYLE_FIRMWARE_HALT
+#include "../firmware_halt.h"
+static bool halt_supported;
+#endif
+
+#endif
+#include "../guest_mmio_mov.h"
+#include "../firmware_vars_dirty_transaction.h"
+#include "../firmware_dirty_cas.h"
+#include "../firmware_accessed_cas.h"
+#include "../firmware_apic_accessed_transaction.h"
+#include "../firmware_apic_svr_dirty_transaction.h"
+extern bool fwb_kvm_environment(void);
+extern bool fwb_cache_allowed(void);
+extern bool fwb_kvm_maintain(void);
+#include "../firmware_lint0_quiet.h"
+#include "../firmware_platform_id.h"
+#include "../firmware_fwcfg_transaction.h"
+#include "../firmware_piix_pm.h"
+#include "../firmware_preemption_resume.h"
+#include "../firmware_cmos.h"
+#include "../firmware_cmos_access.h"
+#include "../linux_host_clock_hv.h"
+#include "../firmware_vcpu_host.h"
+#include "../firmware_cpu_mode.h"
+#include "../firmware_cpu_profile.h"
+#include "../firmware_pci_probe.h"
+#include "../devices/pic/masked.h"
+#include "../firmware_active_cpu.h"
+#include "../firmware_clock_apic_transaction.h"
+#include "../diagnostics/clock_cpuid.h"
+#include "../linux_vcpu_backend.h"
+#include "../linux_vcpu_native.h"
+#include "../../include/syle/host_memory.h"
+#include "../vmx_memory.h"
+#include "../../include/syle/host_log.h"
+extern const unsigned char firmware_probe_start[],firmware_probe_end[];
+#include "../core/firmware_vm.h"
+#include "../core/firmware_vcpu.h"
+#include "../vcpu/lapic_handoff.h"
+#include "../arch/x86/nested/lapic_transfer.h"
+static struct firmware_vm firmware_vm;
+#include "../core/firmware_host_pool.h"
+static struct firmware_host_pool host_pool;
+static struct fcp_host cpu;
+#ifdef SYLE_M2_WINDOWS
+static struct win_cpu_identity win_identity;
+#endif
+static struct lhcr_source clock_source;
+#ifdef SYLE_M2_WINDOWS
+static struct win_tsc_binding win_bsp_tsc;
+#endif
+static uint64_t bsp_secondary_controls(void){
+#ifdef SYLE_M2_WINDOWS
+ if(win_bsp_tsc.sequence)return 0xc2|(1u<<25);
+#endif
+ return 0xc2;
+}
+static bool vm_tsc_source_ready(const struct firmware_vm *vm){return vm->tsc.ready&&!vm->tsc.failed&&
+ clock_source.sample&&clock_source.properties.verified&&clock_source.properties.invariant&&
+ clock_source.properties.hz==10000000&&vm->tsc.cpu==clock_source.properties.cpu&&
+ vm->tsc.epoch==clock_source.properties.epoch;}
+static bool tsc_source_ready(void){return vm_tsc_source_ready(&firmware_vm);}
+#include "../firmware_observer_compact.h"
+static struct foc_trace observation_trace;
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+/* Leave bootstrap space for the three host AP stacks and descriptors.
+ * The managed run records a compact boot summary in this buffer. */
+static char observation_bytes[1024u*1024u];
+#else
+static char observation_bytes[2u*1024u*1024u];
+#endif
+static bool observation_deferred,observation_finished;
+static void fmg_emit(uint8_t);
+static bool fmg_input(struct firmware_vm *);
+/* Original runtime logger has no transmission acknowledgement. This true
+ * means callback returned, not a guarantee that every UART byte arrived. */
+static bool observation_sink(void*unused,const char*bytes,size_t count){
+ (void)unused;char chunk[129];
+ for(size_t off=0;off<count;){size_t n=count-off;if(n>128)n=128;
+  for(size_t i=0;i<n;i++){chunk[i]=bytes[off+i];}
+  chunk[n]=0;log_text(chunk);off+=n;}
+ return true;
+}
+static bool console_sample_quiet;
+static void observation_text(const char*s){if(console_sample_quiet)return;if(observation_deferred){size_t n=0;while(s[n])n++;(void)foc_text(&observation_trace,s,n);}else log_text(s);}
+static void observation_hex(uint64_t value){if(console_sample_quiet)return;if(observation_deferred)(void)foc_hex(&observation_trace,value);else log_hex(value);}
+static bool observation_start(void){
+ if(!foc_defer(&observation_trace))return false;
+ observation_deferred=true;return true;
+}
+static bool observation_ok(void){return observation_trace.ready&&!observation_trace.failed&&!observation_finished;}
+static void observation_finish(void){
+#ifdef SYLE_FIRMWARE_CONSOLE
+ extern void log_serial_drain_mode(void);log_serial_drain_mode();
+#endif
+ if(observation_finished)return;
+ observation_finished=true;observation_deferred=false;
+ log_text("OVMF.TRACE guest_execution_stopped_deferred_dump_begin\n");
+ (void)foc_flush(&observation_trace);
+ log_text("OVMF.TRACE dump_end failed=");log_hex(observation_trace.failed);
+ log_text(" incomplete=");log_hex(observation_trace.incomplete);
+ log_text(" text_calls=");log_hex(observation_trace.text_calls);log_text(" hex_calls=");log_hex(observation_trace.hex_calls);
+ log_text(" requested_bytes=");log_hex(observation_trace.requested_bytes);log_text(" accepted_logical_bytes=");log_hex(observation_trace.accepted_bytes);
+ log_text(" sink_attempted_bytes=");log_hex(observation_trace.sink_attempted_bytes);log_text(" dropped_bytes=");log_hex(observation_trace.dropped_bytes);
+ log_text(" encoded_bytes=");log_hex(observation_trace.encoded_bytes);
+ log_text(" dictionary_entries=");log_hex(observation_trace.dict_count);
+ log_text(" decoded_events=");log_hex(observation_trace.decoded_events);log_text(" decoded_bytes=");log_hex(observation_trace.decoded_bytes);
+ log_text(" compact_v1_selected_records_only_same30s_sameVMslice_no_new_clock_sample\n");
+}
+static void observation_fatal(void){observation_deferred=false;log_text("OVMF.TRACE unsafe_host_fatal_no_drain_guarantee\n");}
+#ifdef SYLE_FIRMWARE_CONSOLE
+#include "../devices/pci_serial.h"
+#if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)
+/* Only legacy probe matching consumes captured output. */
+static uint8_t console_output[65536];static unsigned console_count;
+#endif
+static void console_live_byte(uint8_t b){
+#if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)
+ if(console_count==sizeof console_output)console_count=0;
+ console_output[console_count++]=b;
+#endif
+ fmg_emit(b);
+}
+#endif
+#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_M2_DUAL_VCPU
+static const char bsp_clock_readback[]="clock_readback";
+#endif
+static bool win_user_cpuid_seen,win_user_pause_seen,win_step_read_seen;
+static void win_first_exit(bool *seen,const char *event,uint64_t rip){
+ if(*seen)return;
+ *seen=true;
+ log_text(event);log_hex(rip);log_text("\n");
+}
+#endif
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_FIRMWARE_PERSISTENT)
+#define SYLE_BOOT_PERF
+static uint64_t fmp_tsc(void);
+static void perf_irq_event(const char *event,unsigned vector,unsigned source,uint64_t rip);
+static void perf_priority(const char *event,unsigned before,unsigned after,uint64_t rip);
+static void perf_hlt(uint64_t rip,uint64_t flags);
+static void perf_wake(unsigned vector);
+static void perf_queue(const char *event,unsigned vector,unsigned source);
+static void perf_mark(const char *stage);
+static void perf_early_mark(const char *stage);
+static const char *bsp_branch;
+static uint64_t bsp_nested_runs;
+#define BSP_BRANCH(name) (bsp_branch=(name))
+#else
+#define perf_irq_event(...) ((void)0)
+#define perf_priority(...) ((void)0)
+#define perf_hlt(...) ((void)0)
+#define perf_wake(...) ((void)0)
+#define perf_queue(...) ((void)0)
+#define perf_mark(stage) ((void)0)
+#define perf_early_mark(stage) ((void)0)
+#define BSP_BRANCH(name) ((void)0)
+#endif
+#define log_text observation_text
+#define log_hex observation_hex
+#ifdef SYLE_M2_FAST_REFERENCE
+#include "../firmware_host_reference.inc"
+#endif
+static bool clock_init(struct firmware_vm *vm) {
+ struct lhc_sample sample;
+ if(!linux_host_clock_native_source(&clock_source)||clock_source.properties.hz!=10000000||
+ !clock_source.properties.verified||!clock_source.properties.invariant||!clock_source.sample||
+ !clock_source.sample(clock_source.ctx,&sample)||sample.cpu!=clock_source.properties.cpu||
+ sample.epoch!=clock_source.properties.epoch)return false;
+#ifdef SYLE_M2_FAST_REFERENCE
+#if !defined(SYLE_NESTED_VMX_TIMER) && !defined(SYLE_M2_WINDOWS)
+ if(FW_CPU_COUNT>8)
+#endif
+ if(!m2_hv_ref_start(&clock_source,sample.tsc))return false;
+#endif
+ if(!ft100_mmio_init(&vm->bsp.firmware_apic.clock,sample.epoch,sample.tsc,clock_source.max_gap))return false;
+ vm->bsp.firmware_apic.epoch=sample.epoch;vm->bsp.firmware_apic.reference=sample.tsc;
+ return true;
+}
+static bool vm_clock_sync(struct firmware_vm *vm) {
+ struct lhc_sample sample={0};
+ struct ft100 before=vm->bsp.firmware_apic.clock.timer;
+ const char*cause="already_failed";bool sampled=false;
+ enum ft100_result timer_result=FT100_BAD;bool timer_called=false,pm_called=false;
+ if(vm->bsp.firmware_apic.failed)goto stop;
+ cause="source_missing";if(!clock_source.sample)goto stop;
+ cause="source_sample_failed";if(!clock_source.sample(clock_source.ctx,&sample))goto stop;
+ sampled=true;cause="source_cpu_mismatch";if(sample.cpu!=clock_source.properties.cpu)goto stop;
+ cause="source_epoch_mismatch";if(sample.epoch!=clock_source.properties.epoch)goto stop;
+ cause="virtual_tsc_source_failed";
+ if(!vm_tsc_source_ready(vm)||!ftsc_sample(&vm->tsc,host_pool.bsp.host.vmcs.page,sample.epoch,sample.cpu,sample.tsc))goto stop;
+ vm->bsp.firmware_apic.epoch=sample.epoch;vm->bsp.firmware_apic.reference=sample.tsc;
+ if(vm->bsp.irq_session.ready){
+  cause="irq_route_failed";
+  /* Once Windows owns the LAPIC, the masked firmware timer can
+   * advance its reference without inspecting the active VMCS. */
+  bool verify_owner=true;
+#ifdef SYLE_M2_WINDOWS
+  verify_owner=!vm->interrupts.active||!vm->bsp.irq_session.owner.masked||vm->bsp.irq_session.owner.pending||
+               vm->bsp.irq_session.owner.in_service||vm->bsp.irq_session.owner.reserved||vm->bsp.irq_session.active_attempt;
+#endif
+  if((verify_owner&&!irq_identity())||!ftirt_sample(&vm->bsp.irq_route,sample.tsc,0,0))goto stop;
+ }else if(vm->bsp.firmware_apic.clock.timer.lvt==0x20020&&vm->bsp.firmware_apic.clock.timer.initial==10000000&&
+          vm->bsp.firmware_apic.clock.timer.divisor==1&&vm->bsp.firmware_apic.clock.timer.armed){
+  cause="irq_transfer_failed";
+  if(!irq_identity()||!ftis_import(&vm->bsp.irq_session,&vm->bsp.irq_route,&vm->bsp.firmware_apic.clock.timer,
+      host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,sample.epoch,sample.tsc,true))goto stop;
+  if(!observation_start())goto stop;
+  log_text("OVMF.IRQ old_timer_retired pending=");log_hex(vm->bsp.irq_session.owner.pending);
+  log_text(" deadline=");log_hex(vm->bsp.irq_session.owner.deadline_bus);log_text("\n");
+ }else {
+ timer_called=true;timer_result=ft100_sample(&vm->bsp.firmware_apic.clock.timer,sample.epoch,sample.tsc,0);
+ cause=timer_result==FT100_STOP?"timer_unmasked_due":"timer_clock_or_shape_failed";
+ if(timer_result!=FT100_OK)goto stop;
+ }
+ cause="pm_clock_or_shape_failed";
+ if(vm->devices.pci.pm.ready){pm_called=true;if(!fpm_sample(&vm->devices.pci.pm,sample.epoch,sample.tsc))goto stop;}
+ return true;
+stop:
+ observation_finish();
+ vm->bsp.firmware_apic.failed=true;if(vm->bsp.irq_session.ready){vm->bsp.irq_session.failed=true;fti_quarantine(&vm->bsp.irq_session.owner);}else vm->bsp.firmware_apic.clock.timer.terminal=true;
+ log_text("OVMF.CLOCK_APIC stop_cause=");log_text(cause);
+ log_text(" sampled=");log_hex(sampled);log_text(" sample_cpu=");log_hex(sample.cpu);
+ log_text(" expected_cpu=");log_hex(clock_source.properties.cpu);
+ log_text(" sample_epoch=");log_hex(sample.epoch);log_text(" expected_epoch=");log_hex(clock_source.properties.epoch);
+ log_text(" sample_reference=");log_hex(sample.tsc);log_text(" source_maxgap=");log_hex(clock_source.max_gap);
+ log_text(" timer_called=");log_hex(timer_called);log_text(" timer_result=");log_hex(timer_result);
+ log_text(" pm_called=");log_hex(pm_called);log_text("\n");
+ log_text("OVMF.CLOCK_APIC stop_timer_before epoch=");log_hex(before.epoch);
+ log_text(" origin=");log_hex(before.origin);log_text(" last=");log_hex(before.last);
+ log_text(" deadline_bus=");log_hex(before.deadline_bus);log_text(" period_bus=");log_hex(before.period_bus);
+ log_text(" maxgap=");log_hex(before.max_gap);log_text(" initial=");log_hex(before.initial);
+ log_text(" divisor=");log_hex(before.divisor);log_text(" lvt=");log_hex(before.lvt);
+ log_text(" ready=");log_hex(before.ready);log_text(" armed=");log_hex(before.armed);log_text(" terminal=");log_hex(before.terminal);log_text("\n");
+ log_text("OVMF.CLOCK_APIC stop_pm ready=");log_hex(vm->devices.pci.pm.ready);log_text(" failed=");log_hex(vm->devices.pci.pm.failed);
+ log_text(" epoch=");log_hex(vm->devices.pci.pm.epoch);log_text(" origin=");log_hex(vm->devices.pci.pm.origin);
+ log_text(" last=");log_hex(vm->devices.pci.pm.last);log_text(" maxgap=");log_hex(vm->devices.pci.pm.max_gap);log_text(" ticks=");log_hex(vm->devices.pci.pm.ticks);
+ log_text(" status=");log_hex(vm->devices.pci.pm.timer_status);log_text("\n");
+ log_text("OVMF.CLOCK_APIC clock_or_expiry_stop, event retained\n");return false;
+}
+static bool clock_sync(void){return vm_clock_sync(&firmware_vm);}
+static bool cpu_init(void){
+ host_clock_cpuid_diag();
+ uint32_t a,b,c,d;
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0),"c"(0));cpu.max_basic=a;
+ if(a<1||b!=0x756e6547||c!=0x6c65746e||d!=0x49656e69)return false;
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0));cpu.max_extended=a;
+ if(a<0x80000008u)return false;
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));cpu.basic_edx=d;
+#ifdef SYLE_M2_WINDOWS
+ win_identity.signature=a;
+ cpu.basic_ecx=c;cpu.clflush_units=(b>>8)&255;
+ for(unsigned i=0;i<3;i++){
+  struct fcp_result *brand=&win_identity.brand[i];
+  __asm__ volatile("cpuid":"=a"(brand->a),"=b"(brand->b),"=c"(brand->c),"=d"(brand->d)
+                   :"a"(0x80000002u+i),"c"(0));
+ }
+#endif
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001u),"c"(0));cpu.extended_edx=d;
+#ifdef SYLE_M2_WINDOWS
+ cpu.extended_ecx=c;
+#endif
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000008u),"c"(0));cpu.physical_bits=a&255;cpu.virtual_bits=(a>>8)&255;
+ return fcats_supported(&cpu);
+}
+static _Alignas(16) unsigned char fallback_stack[4096];
+extern const unsigned char firmware_vars_start[],firmware_vars_end[];
+static __attribute__((noreturn)) void fatal(void){observation_fatal();panic("OVMF.CLOCK_APIC unsafe host/ownership");}
+static __attribute__((noreturn)) void fallback(void){fatal();}
+static uint64_t alloc(void*x){(void)x;return pmm_alloc_page();}
+static bool release(void*x,uint64_t p){(void)x;return pmm_free_page(p)!=0;}
+static void*map(void*x,uint64_t p){(void)x;return paging_phys_to_virt(p);}
+static struct vmx_memory_snapshot wb_snapshot;
+static bool wb_snapshot_ready;
+static bool wb(void*x,uint64_t p){
+ (void)x;
+ if(!paging_page_rw_wb(p))return false;
+ if(!wb_snapshot_ready){
+  if(!vmx_memory_capture_snapshot(&wb_snapshot))return false;
+  wb_snapshot_ready=true;
+ }
+ return vmx_memory_snapshot_region_wb(&wb_snapshot,p);
+}
+static const struct sg_memory_ops memory_ops={0,alloc,release,map,wb};
+#ifdef SYLE_WINDOWS_RAM_4G
+static bool prepare_wb(void *snapshot,uint64_t physical){
+ return paging_page_rw_wb(physical)&&vmx_memory_snapshot_region_wb(snapshot,physical);
+}
+#endif
+static bool prepare_firmware_memory(struct firmware_vm *vm,unsigned bits){
+ struct sg_memory_ops owner=memory_ops;
+#ifdef SYLE_WINDOWS_RAM_4G
+ /* No guest or AP owner is running during synchronous allocation. Each
+  * page still receives its own page-table and MTRR range checks. */
+ static struct vmx_memory_snapshot snapshot;
+ if(!vmx_memory_capture_snapshot(&snapshot))return false;
+ owner.context=&snapshot;owner.writeback=prepare_wb;
+#endif
+ bool ok=fwm_prepare(&vm->memory,&owner,firmware_probe_start,(size_t)(firmware_probe_end-firmware_probe_start),
+                     firmware_vars_start,(size_t)(firmware_vars_end-firmware_vars_start),bits);
+#ifdef SYLE_WINDOWS_RAM_4G
+ if(vm->memory.owner.context==&snapshot&&vm->memory.owner.writeback==prepare_wb)vm->memory.owner=memory_ops;
+#endif
+ if(ok){
+  vm->paging_policy=fmm_profile_policy(false);
+  vm->startup_paging_policy=fmm_profile_policy(true);
+  vm->memory.paging_policy=&vm->paging_policy;
+  vm->memory.startup_paging_policy=&vm->startup_paging_policy;
+ }
+ return ok;
+}
+#ifdef SYLE_M2_HOST_PARALLEL
+static bool fmp_call(unsigned,enum fmp_operation,uint64_t,uint64_t);
+static bool fmp_read(uint32_t,uint64_t *);
+static bool fmp_write(uint32_t,uint64_t);
+static bool fmp_quiescent(void);
+static bool fmp_switch(uint64_t,uint64_t);
+static bool fmp_shared_invept(void);
+#ifdef SYLE_M2_NESTED
+static unsigned fmp_owner(unsigned);
+struct nested_vmcs_batch;
+static bool fmp_vmcs_batch(struct nested_vmcs_batch *,bool);
+static enum lvs_result fmp_nested_run(struct nested_l1_context *,bool);
+static bool fmp_nested_invept(unsigned,uint64_t);
+#endif
+static enum lvs_result fmp_run_remote(void);
+#define FW_SWITCH(from,to) fmp_switch(from,to)
+#define FW_SHARED_INVEPT() fmp_shared_invept()
+#define FW_AP_RUN() fmp_run_remote()
+#define FW_QUIESCENT() fmp_quiescent()
+#else
+#define FW_SWITCH(from,to) lvb_switch_current(&host_pool.bsp.backend,from,to)
+#define FW_SHARED_INVEPT() host_pool.bsp.ops.invept(host_pool.bsp.ops.context,firmware_vm.memory.eptp)
+#define FW_AP_RUN() lvs_run(&firmware_ap.execution.state,&firmware_ap.execution.state_ops)
+#define FW_QUIESCENT() (!paging_ap_start_attempted())
+#endif
+static bool rd(uint32_t f,uint64_t*v){
+#ifdef SYLE_M2_HOST_PARALLEL
+ return fmp_read(f,v);
+#else
+ return lvb_read(&host_pool.bsp.backend,f,v);
+#endif
+}
+static bool traced_rd(uint32_t f,uint64_t*v){
+ if(rd(f,v))return true;
+ observation_finish();
+ log_text("OVMF.CLOCK_APIC vmread_failed field=");log_hex(f);log_text("\n");return false;
+}
+static bool wr(uint32_t f,uint64_t v){
+#ifdef SYLE_M2_HOST_PARALLEL
+ return fmp_write(f,v);
+#else
+ return host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context,f,v);
+#endif
+}
+static bool pic_write(void*x,uint32_t f,uint64_t v){(void)x;return wr(f,v);}
+static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));__asm__ volatile("mov %%cr3,%0":"=r"(b));__asm__ volatile("mov %%cr4,%0":"=r"(c));return !firmware_vm.bsp.state.host_dirty&&a==host_pool.bsp.control.cr0&&b==host_pool.bsp.control.cr3&&c==(host_pool.bsp.control.cr4|(host_pool.bsp.control.vmxe_changed?0x2000:0));}
+static bool irq_write(void*ctx,uint32_t field,uint64_t value){
+ (void)ctx;uint64_t readback;
+ return wr(field,value)&&rd(field,&readback)&&readback==value;
+}
+static bool irq_planned(uint32_t encoding,uint64_t*out){
+ for(unsigned i=0;i<host_pool.bsp.host.plan.count;i++)if(host_pool.bsp.host.plan.fields[i].encoding==encoding){*out=host_pool.bsp.host.plan.fields[i].value;return true;}
+ return false;
+}
+/* Keep MOV DR exiting enabled. Its exit takes priority over the DR4/5 #UD,
+ * so the dispatcher must validate the encoding even when VMX delivers #DB. */
+#if defined(SYLE_KERNEL_DEBUG) && defined(SYLE_M2_WINDOWS)
+#define SYLE_DEBUG_L1_PF
+static bool debug_pf_read(void *ctx,uint32_t field,uint64_t *value){
+ (void)ctx;return rd(field,value);
+}
+static bool debug_pf_control(struct firmware_vcpu_execution *vcpu){
+ bool wanted=host_debug_pf_armed() && win_irq_active();
+ return vcpu_debug_pf_configure(&vcpu->debug_pf,wanted,0,debug_pf_read,pic_write);
+}
+static bool debug_pf_exit(unsigned,struct firmware_vcpu_execution*,uint64_t);
+#endif
+static bool de_gate(struct fcmd_gate*g){
+ uint64_t bitmap,required=0x42;
+#ifdef SYLE_M2_WINDOWS
+ if(win_irq_active())required=0x40;
+#endif
+ *g=(struct fcmd_gate){.host_leaf1_edx=cpu.basic_edx,
+ .cr4_fixed0=host_pool.bsp.host.caps.cr4_fixed0,.cr4_fixed1=host_pool.bsp.host.caps.cr4_fixed1};
+ return (cpu.basic_edx&4)&&
+ rd(0x4002,&g->primary_controls)&&(g->primary_controls&(UINT64_C(1)<<23))&&
+ rd(0x2802,&g->debugctl)&&!g->debugctl&&rd(0x681a,&g->dr7)&&g->dr7==0x400&&
+ rd(0x6822,&g->pending_debug)&&!g->pending_debug&&
+ rd(0x4012,&g->entry_controls)&&(g->entry_controls&4)&&
+ rd(0x400c,&g->exit_controls)&&(g->exit_controls&4)&&
+ rd(0x4004,&bitmap)&&(bitmap&0x42)==required&&(host_pool.bsp.host.caps.cr4_fixed1&8)&&
+ g->primary_controls<=UINT32_MAX&&g->entry_controls<=UINT32_MAX&&g->exit_controls<=UINT32_MAX&&bitmap<=UINT32_MAX&&(!firmware_vm.bsp.legacy_pic.active||bitmap==(required
+#ifdef SYLE_DEBUG_L1_PF
+ |(firmware_vm.bsp.debug_pf.armed?0x4000u:0u)
+#endif
+ ));
+}
+static bool de_mode_write(const struct fcm_state *current,enum fcm_register reg,uint64_t value,struct fcm_state*out){
+ struct fcmd_gate gate;
+ struct fcm_state base=*current;
+#ifdef SYLE_M2_WINDOWS
+ if(reg==FCM_CR4&&(value&FCM_EXTRA&~(uint64_t)firmware_vm.bsp.native.extra_cr4))return false;
+#endif
+#ifdef SYLE_M2_NESTED
+ uint64_t vmxe=(reg==FCM_CR4?value:base.cr4)&0x2000;
+ if(vmxe&&!firmware_vm.nested_enabled)return false;
+ if(!vmxe&&firmware_vm.nested_current->vmcs.root)return false;
+ base.cr4&=~UINT64_C(0x2000);
+ if(reg==FCM_CR4)value&=~UINT64_C(0x2000);
+#endif
+ if(!de_gate(&gate)||!fcmd_write(&base,firmware_vm.memory.layout.ram.size,reg,value,&gate,out))return false;
+#ifdef SYLE_M2_NESTED
+ out->cr4|=vmxe;
+#endif
+ return true;
+}
+static bool irq_identity(void){
+ struct fcmd_gate gate;if(!de_gate(&gate))return false;
+ uint64_t current=UINT64_MAX,secondary,eptp,pin,cr4,flags,expected_primary,expected_pin,expected_entry,efer,cs,cs_ar;unsigned char bad;
+ __asm__ volatile("pushfq;pop %0":"=r"(flags));
+ __asm__ volatile("vmptrst %1;setna %0":"=qm"(bad),"=m"(current)::"cc","memory");
+ if(!irq_planned(0x4002,&expected_primary))return false;
+#ifdef SYLE_M2_WINDOWS
+ expected_primary=win_primary_controls(expected_primary);
+#endif
+ return irq_planned(0x4000,&expected_pin)&&
+ irq_planned(0x4012,&expected_entry)&&!(expected_primary&4)&&
+ !bad&&current==host_pool.bsp.host.vmcs.page&&host_pool.bsp.host.ready&&!host_pool.bsp.host.quarantined&&safe()&&
+ !(flags&0x200)&&!lvn_armed_rip&&FW_QUIESCENT()&&
+ gate.primary_controls==(expected_primary|((firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.legacy_pic.window)?4:0))&&(gate.primary_controls&(1u<<31))&&
+ rd(0x401e,&secondary)&&secondary==bsp_secondary_controls()&&rd(0x201a,&eptp)&&eptp==firmware_vm.memory.eptp&&
+ rd(0x4000,&pin)&&pin==expected_pin&&!(pin&0x80)&&fag_host_events_exit(pin)&&
+ gate.entry_controls==(expected_entry|0x200)&&!(gate.entry_controls&~UINT64_C(0xd3ff))&&
+ rd(0x2806,&efer)&&
+#ifdef SYLE_M2_WINDOWS
+ (efer&~UINT64_C(0x801))==0x500&&
+#else
+ (efer&~UINT64_C(1))==0x500&&
+#endif
+ rd(0x0802,&cs)&&cs&&cs<=UINT16_MAX&&
+ rd(0x4816,&cs_ar)&&
+#ifdef SYLE_FIRMWARE_DISK
+ disk_cs_identity(cs,cs_ar)
+#else
+ !(cs&7)&&(cs_ar&~UINT64_C(1))==0xa09a
+#endif
+&&rd(0x6804,&cr4)&&!(cr4&~(UINT64_C(0x26f8)|FCM_PCE|FCM_EXTRA));
+}
+static bool irq_snapshot(struct lei_snapshot*out,uint32_t*primary){
+ uint64_t flags,block,activity,event,vector=0,debug,dr7,p;
+ if(!irq_identity()||!rd(0x6820,&flags)||!rd(0x4824,&block)||!rd(0x4826,&activity)||
+ !rd(0x4016,&event)||!rd(0x6822,&debug)||!rd(0x681a,&dr7)||!rd(0x4002,&p)||
+ (firmware_vm.bsp.native.resume&&!rd(0x4408,&vector))||debug||dr7!=0x400||!(flags&2)||(flags&~UINT64_C(0x250ed7))||(flags&0x100)||
+ (vector&0x80000000)||block>2||activity>1||event||p>UINT32_MAX)return false;
+ *out=(struct lei_snapshot){.rflags=flags,.blocking=(uint32_t)block,.activity=(uint32_t)activity};
+ *primary=(uint32_t)p;
+if(!firmware_vm.trace_quiet || firmware_vm.bsp.irq_session.owner.pending || firmware_vm.bsp.irq_session.owner.in_service){
+ log_text("OVMF.IRQ fresh_gate flags=");log_hex(flags);log_text(" blocking=");log_hex(block);
+ log_text(" activity=");log_hex(activity);log_text(" vectoring_raw=");log_hex(vector);log_text("\n");
+ }
+ return true;
+}
+static bool cache_sample(void*ctx){(void)ctx;return safe()&&clock_sync();}
+/* Fixed single stopped-vCPU fixture. Current VMCS, not just the planner,
+ * must bind the owned EPT and disable VPID before guest-page-table mutation.
+ * VM entry then invalidates VPID0 linear/combined translations. */
+static bool dirty_admit(void){
+ uint64_t secondary,eptp,primary,flags;
+ __asm__ volatile("pushfq;pop %0":"=r"(flags));
+ return safe()&&!(flags&0x200)&&!lvn_armed_rip&&FW_QUIESCENT()&&
+  traced_rd(0x4002,&primary)&&(primary&(UINT64_C(1)<<31))&&
+  traced_rd(0x401e,&secondary)&&secondary==bsp_secondary_controls()&&
+  traced_rd(0x201a,&eptp)&&eptp==firmware_vm.memory.eptp&&(eptp&4095)==0x1e;
+}
+static enum fwd_cas_result dirty_cas(void*ctx,uint64_t*p,uint64_t old,uint64_t value){
+ (void)ctx;return fwd_atomic_cas(p,old,value);
+}
+static enum fwd_cas_result accessed_cas(void*ctx,uint64_t*p,uint64_t old,uint64_t value){
+ (void)ctx;return faa_atomic_cas(p,old,value);
+}
+static bool reg_read(unsigned,uint64_t*);
+static void io_instruction_diag(uint64_t rip);
+/* Read-only rejection evidence. Never authorizes retry/resume or touches A/D. */
+static void apic_id_diagnose(const struct fmm_memory*m,const struct fat_exit*e){
+ static const unsigned mapregs[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
+ uint64_t regs[16];for(unsigned i=0;i<16;i++)regs[i]=i==4?e->rsp:firmware_vm.bsp.native.gpr[mapregs[i]];
+ uint8_t bytes[15];size_t n=fmm_fetch(m,e->rip,bytes);struct guest_mmio_mov mov;
+ bool decoded=n&&guest_mmio_mov_decode(bytes,n,e->rip,regs,&mov);
+ io_instruction_diag(e->rip);
+ log_text("OVMF.CACHE_KVM APIC_ID_diag decoded=");log_hex(decoded);
+ if(decoded){log_text(" decoded_linear=");log_hex(mov.linear);log_text(" next_rip=");log_hex(mov.next_rip);}
+ log_text(" observed_gla=");log_hex(e->linear);log_text(" observed_gpa=");log_hex(e->physical);
+ log_text(" cr0=");log_hex(m->cr0);log_text(" cr3=");log_hex(m->cr3);log_text(" cr4=");log_hex(m->cr4);
+ log_text(" efer=");log_hex(m->efer);log_text(" advanced=");log_hex(m->advanced_ept_info);log_text("\n");
+ struct fmm_vars_diagnostic d;
+ /* Reuse the owned generic walk half only; VARS backing fields are inapplicable. */
+ if(fmm_diagnose_vars_write(m,e->linear,e->physical,&d)){
+  log_text("OVMF.CACHE_KVM APIC_ID_walk mode=");log_hex(d.mode_ok);log_text(" canonical=");log_hex(d.canonical);
+  log_text(" read_ok=");log_hex(d.read_ok);log_text(" read_gpa=");log_hex(d.read_gpa);
+  log_text(" attrs=");log_hex(d.read_attributes);
+  log_text(" write_ok=");log_hex(d.write_ok);log_text(" write_gpa=");log_hex(d.write_gpa);
+  log_text(" write_attrs=");log_hex(d.write_attributes);log_text(" stop=");log_hex(d.stop);log_text("\n");
+  for(unsigned i=0;i<d.count;i++){
+   log_text("OVMF.CACHE_KVM APIC_ID_PTE level=");log_hex(i);log_text(" entry_gpa=");log_hex(d.entries[i].entry_gpa);
+   log_text(" value=");log_hex(d.entries[i].value);log_text("\n");
+  }
+ }
+}
+/* Read-only evidence on the stopped-vCPU. No A/D, timer or device update. */
+static void irq_lvt_diagnose(const struct fmm_memory*m,const struct fat_exit*e){
+ static const unsigned rm[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
+ uint64_t regs[16];for(unsigned i=0;i<16;i++)regs[i]=i==4?e->rsp:firmware_vm.bsp.native.gpr[rm[i]];
+ uint8_t bytes[15];size_t n=fmm_fetch(m,e->rip,bytes);struct guest_mmio_mov plan;
+ bool decoded=n&&guest_mmio_mov_decode(bytes,n,e->rip,regs,&plan);
+ io_instruction_diag(e->rip);
+ log_text("OVMF.IRQ LVT_same_diag decoded=");log_hex(decoded);
+ if(decoded){log_text(" width=");log_hex(plan.width);log_text(" write=");log_hex(plan.write);
+ log_text(" reg=");log_hex(plan.reg);log_text(" value=");log_hex(plan.store_value);
+ log_text(" linear=");log_hex(plan.linear);log_text(" next_rip=");log_hex(plan.next_rip);}
+ log_text(" observed_gla=");log_hex(e->linear);log_text(" observed_gpa=");log_hex(e->physical);
+ log_text(" flags=");log_hex(e->rflags);log_text(" blocking=");log_hex(e->blocking);
+ log_text(" debug=");log_hex(e->pending_debug);log_text(" entry=");log_hex(e->entry_event);log_text("\n");
+ for(unsigned i=0;i<16;i++){log_text("OVMF.IRQ LVT_gpr index=");log_hex(i);log_text(" value=");log_hex(regs[i]);}
+ log_text("OVMF.IRQ LVT_live fixed_value20020 last=");log_hex(firmware_vm.bsp.irq_session.owner.last);
+ log_text(" origin=");log_hex(firmware_vm.bsp.irq_session.owner.origin);log_text(" deadline=");log_hex(firmware_vm.bsp.irq_session.owner.deadline_bus);
+ log_text(" period=");log_hex(FTI_PERIOD_BUS);log_text(" expirations=");log_hex(firmware_vm.bsp.irq_session.owner.expirations);
+ log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);
+ log_text(" reserved=");log_hex(firmware_vm.bsp.irq_session.owner.reserved);log_text(" active_attempt=");log_hex(firmware_vm.bsp.irq_session.active_attempt);
+ log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text(" source_epoch=");log_hex(firmware_vm.bsp.firmware_apic.epoch);log_text("\n");
+ struct fmm_vars_diagnostic d;
+ if(fmm_diagnose_vars_write(m,e->linear,e->physical,&d)){
+  log_text("OVMF.IRQ LVT_walk mode=");log_hex(d.mode_ok);log_text(" read_ok=");log_hex(d.read_ok);
+  log_text(" write_ok=");log_hex(d.write_ok);log_text(" write_gpa=");log_hex(d.write_gpa);
+  log_text(" write_attrs=");log_hex(d.write_attributes);log_text(" stop=");log_hex(d.stop);log_text(" VARS_backing_inapplicable\n");
+  for(unsigned i=0;i<d.count;i++){log_text("OVMF.IRQ LVT_PTE gpa=");log_hex(d.entries[i].entry_gpa);log_text(" value=");log_hex(d.entries[i].value);}
+ }
+}
+static bool cache_read(void *unused,uint32_t field,uint64_t *value){(void)unused;return rd(field,value);}
+#ifdef SYLE_M2_WINDOWS
+/* Legacy profile-selected ordering-only policy. This does not flush caches
+ * or establish coherency for assigned DMA devices; an explicit VM/host cache
+ * domain contract is still required to replace the profile assumption. */
+static bool guest_cache_barrier(void*ctx){
+ (void)ctx;
+ __asm__ volatile("mfence":::"memory");
+ return true;
+}
+struct cache_retirement_context {struct fwb_state *state;struct vmx_retirement retirement;uint64_t next;};
+static bool cache_retire_rip(void *ctx){
+ const struct cache_retirement_context *c=ctx;
+ return vmx_retire(c->retirement.flags,c->retirement.blocking,c->next,
+                   &c->state->failed,&c->state->busy,0,pic_write);
+}
+#endif
+static bool cache_maintain(void*ctx){
+ bool *attempted=ctx;
+ if(!attempted)return false;
+ if(*attempted||!safe()||lvn_armed_rip||!fwb_cache_allowed())return false;
+ *attempted=true; /* Irreversible operation may start; never retry. */
+ log_text("OVMF.CACHE_KVM attempting_L1_WBINVD outer_KVM_owns_physical_effect\n");
+ bool maintained=fwb_kvm_maintain();
+ log_text("OVMF.CACHE_KVM maintenance_returned=");log_hex(maintained);log_text("\n");
+ return maintained&&safe();
+}
+static bool enable(void){
+ uint64_t f,lo,hi,v,c0,c4;__asm__ volatile("pushfq;pop %0":"=r"(f));
+ /* Normalize UEFI-inherited BSP CR0/CR4 before capturing host_pool.bsp.control.cr0/host_pool.bsp.control.cr4
+  * so bare-metal firmware settings (CR0.NE=0, CR4.OSXSAVE/PKE/CET=1) match VMX host rules. */
+ __asm__ volatile("mov %%cr0,%0":"=r"(c0));
+ __asm__ volatile("mov %%cr4,%0":"=r"(c4));
+ c0=(c0&~UINT64_C(0xc))|UINT64_C(0x20);
+ c4=(c4&~((UINT64_C(1)<<18)|(UINT64_C(1)<<22)|(UINT64_C(1)<<23)))|UINT64_C(0x600);
+ __asm__ volatile("mov %0,%%cr0;mov %1,%%cr4"::"r"(c0),"r"(c4):"memory");
+ __asm__ volatile("mov %%cr0,%0":"=r"(host_pool.bsp.control.cr0));__asm__ volatile("mov %%cr3,%0":"=r"(host_pool.bsp.control.cr3));__asm__ volatile("mov %%cr4,%0":"=r"(host_pool.bsp.control.cr4));
+ if((f&0x600)||(host_pool.bsp.control.cr4&0x2000)||!FW_QUIESCENT())return false;
+ if(!lvn_read_msr(&firmware_vm.bsp.native,0x3a,&v)||(v&5)!=5||!lvn_read_msr(&firmware_vm.bsp.native,0x488,&lo)||!lvn_read_msr(&firmware_vm.bsp.native,0x489,&hi))return false;
+ v=host_pool.bsp.control.cr4|0x2000;if((v&lo)!=lo||(v&~hi))return false;
+ __asm__ volatile("mov %0,%%cr4"::"r"(v):"memory");host_pool.bsp.control.vmxe_changed=true;return true;
+}
+static bool close_bsp_cpu(void){
+ if(host_pool.bsp.backend.bound&&!lvb_is_owner(&host_pool.bsp.backend))return false;
+ if(host_pool.bsp.control.vmxe_changed&&!safe())return false;
+ if(!lvh_close(&host_pool.bsp.host))return false;
+ if(host_pool.bsp.control.vmxe_changed){
+  uint64_t restored;
+  __asm__ volatile("mov %1,%%cr4;mov %%cr4,%0":"=r"(restored):"r"(host_pool.bsp.control.cr4):"memory");
+  if(restored!=host_pool.bsp.control.cr4)return false;
+  host_pool.bsp.control.vmxe_changed=false;
+ }
+ return firmware_cpu_reset_closed(&host_pool.bsp);
+}
+static bool vcpu_reg_read(uint64_t g[15],unsigned n,uint64_t*v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return rd(0x681c,v);*v=g[ix[n]];return true;}
+static bool reg_read(unsigned n,uint64_t*v){return vcpu_reg_read(firmware_vm.bsp.native.gpr,n,v);}
+static bool vcpu_reg_write(uint64_t g[15],unsigned n,uint64_t v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return wr(0x681c,v);g[ix[n]]=v;return true;}
+static bool reg_write(unsigned n,uint64_t v){return vcpu_reg_write(firmware_vm.bsp.native.gpr,n,v);}
+static bool mode_commit_failed(void){log_text("OVMF.IRQ mode_commit_failed_effects_not_rolled_back_no_reentry\n");if(firmware_vm.bsp.irq_session.ready){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}return false;}
+static bool commit_vcpu_mode(struct fcm_state *current,const struct fcm_state*n){
+ uint64_t entry,hw0=n->cr0|(host_pool.bsp.host.caps.cr0_fixed0&~UINT64_C(0x80000001)),hw4=n->cr4|0x2000;
+ if((hw0&~host_pool.bsp.host.caps.cr0_fixed1)||(hw4&host_pool.bsp.host.caps.cr4_fixed0)!=host_pool.bsp.host.caps.cr4_fixed0||(hw4&~host_pool.bsp.host.caps.cr4_fixed1)||!rd(0x4012,&entry))return false;
+ entry=(entry&~UINT64_C(0x200))|(n->ia32e?0x200:0);
+ /* Any partial failure is terminal; never re-enter a mixed-mode VMCS. */
+ if(!wr(0x6800,hw0)||!wr(0x6004,n->cr0)||!wr(0x6802,n->cr3)||!wr(0x6804,hw4)||!wr(0x6006,n->cr4)||!wr(0x2806,n->efer)||!wr(0x4012,entry))return mode_commit_failed();
+ *current=*n;return true;
+}
+static bool commit_mode(const struct fcm_state*n){return commit_vcpu_mode(&firmware_vm.bsp.mode,n);}
+static size_t vm_instruction_fetch(struct firmware_vm *vm,uint64_t rip,uint8_t bytes[15]) {
+ struct fmm_memory m={.memory=&vm->memory};uint64_t ar,selector;
+ if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
+ !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||!rd(0x0802,&selector)) {
+  log_text("OVMF.CLOCK_APIC io_bytes=vmread_failed\n");return 0;
+ }
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;
+ return fmm_fetch(&m,rip,bytes);
+}
+static size_t io_instruction_fetch(uint64_t rip,uint8_t bytes[15]) {
+ return vm_instruction_fetch(&firmware_vm,rip,bytes);
+}
+static void io_instruction_diag(uint64_t rip) {
+ if(console_sample_quiet)return;
+ uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
+ log_text("OVMF.CLOCK_APIC io_bytes rip=");log_hex(rip);log_text(" available=");log_hex(count);
+ for(size_t i=0;i<count;i++){log_text(" byte=");log_hex(bytes[i]);}
+ log_text("\n");
+}
+/* CR8 is the virtual task-priority class, not host CR8 or current PPR.
+ * This isolated access cannot retire ISR or alter any timer ownership. */
+static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
+ uint64_t blocking,uint64_t pending_debug,uint32_t vector){
+ struct fmm_memory m={.memory=&firmware_vm.memory};
+ struct fat_exit e={.rip=rip,.reason=28,.qualification=q,.rflags=flags,
+ .blocking=blocking,.pending_debug=pending_debug,.vectoring=vector};
+ uint64_t ar,selector,event,primary;bool write=(q&0x30)==0;
+ io_instruction_diag(rip);
+ if(!firmware_vm.bsp.irq_session.ready||!clock_sync()||!irq_identity()||
+ !traced_rd(0x4002,&primary)||!(primary&(UINT64_C(1)<<(write?19:20)))||
+ (primary&(UINT64_C(1)<<21))||
+ !traced_rd(0x6800,&m.cr0)||!traced_rd(0x6802,&m.cr3)||
+ !traced_rd(0x6804,&m.cr4)||!traced_rd(0x2806,&m.efer)||
+ !traced_rd(0x6808,&m.cs_base)||!traced_rd(0x4816,&ar)||
+ !traced_rd(0x0802,&selector)||!traced_rd(0x681a,&e.dr7)||
+ !traced_rd(0x4016,&event)||ar>UINT32_MAX||selector>UINT16_MAX||event>UINT32_MAX)return false;
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
+#ifdef SYLE_M2_WINDOWS
+ /* Windows raises IRQL using several GPRs. Decode the actual instruction
+  * against the VM exit and publish the new TPR only after retiring the MOV. */
+ struct lapic *priority=win_irq_active()?&firmware_vm.bsp.lapic.irq:&firmware_vm.bsp.firmware_apic.device.apic.irq;
+ bool ready;uint8_t bytes[15];uint64_t value=0;
+ unsigned reg=(q>>8)&15;
+ if((!win_irq_active()&&!fiap_select(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,&ready))||(selector&3)||event||vector||
+    blocking||pending_debug||e.dr7!=0x400||!(flags&2)||(flags&~UINT64_C(0x250ed7))||
+    !fboot_cr_encoding(q,len,bytes,fmm_fetch(&m,rip,bytes))||rip>UINT64_MAX-len)return false;
+ if(write&&(!vcpu_reg_read(firmware_vm.bsp.native.gpr,reg,&value)||value>15))return false;
+ if((flags&0x10000)&&!irq_write(0,0x6820,flags&~UINT64_C(0x10000)))return false;
+ if(!irq_write(0,0x681e,rip+len))return false;
+ if(write){
+  perf_priority("cr8_write",priority->tpr,value<<4,rip);
+  priority->tpr=(uint8_t)(value<<4);
+  return true;
+ }
+ return vcpu_reg_write(firmware_vm.bsp.native.gpr,reg,priority->tpr>>4);
+#endif
+ log_text("OVMF.IRQ CR8_live value64=");log_hex(firmware_vm.bsp.native.gpr[0]);
+ log_text(" reserved=");log_hex(firmware_vm.bsp.irq_session.owner.reserved);log_text(" attempt=");log_hex(firmware_vm.bsp.irq_session.active_attempt);
+ log_text(" phase=");log_hex(firmware_vm.bsp.irq_session.event.phase);log_text(" last=");log_hex(firmware_vm.bsp.irq_session.owner.last);
+ log_text(" deadline=");log_hex(firmware_vm.bsp.irq_session.owner.deadline_bus);log_text(" period=");log_hex(FTI_PERIOD_BUS);
+ log_text(" fixed_live_timer_LVT20020_unmasked_no_reconfiguration\n");
+ log_text("OVMF.IRQ CR8_access write=");log_hex(write);log_text(" primary=");log_hex(primary);
+ log_text(" flags=");log_hex(flags);log_text(" tpr=");log_hex(firmware_vm.bsp.firmware_apic.device.apic.irq.tpr);
+ log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text("\n");
+ enum fat_result result=write?fir8_write(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,&m,&e,len,true,0,irq_write):fir8_read(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,&m,&e,len,true,0,irq_write);
+ log_text("OVMF.IRQ CR8_access result=");log_hex((uint64_t)(int64_t)result);
+ log_text(" rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" tpr=");log_hex(firmware_vm.bsp.firmware_apic.device.apic.irq.tpr);log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);
+ log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text("\n");
+ return result==FAT_COMMITTED;
+}
+/* Software clean bank only: NEVER source guest values from physical DRs. */
+static bool debug_read_dispatch(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
+ uint64_t blocking,uint64_t pending_debug,uint32_t vector){
+ struct fmm_memory m={.memory=&firmware_vm.memory};struct fcmd_gate controls;
+ struct fat_exit e={.rip=rip,.reason=29,.qualification=q,.rflags=flags,
+ .blocking=blocking,.pending_debug=pending_debug,.vectoring=vector};
+ uint64_t ar,selector,event;
+ io_instruction_diag(rip);
+ if(!firmware_vm.bsp.debug_read.ready||firmware_vm.bsp.debug_read.failed||!clock_sync()||!irq_identity()||!de_gate(&controls)||
+ !traced_rd(0x6800,&m.cr0)||!traced_rd(0x6802,&m.cr3)||!traced_rd(0x6804,&m.cr4)||
+ !traced_rd(0x2806,&m.efer)||!traced_rd(0x6808,&m.cs_base)||!traced_rd(0x4816,&ar)||
+ !traced_rd(0x0802,&selector)||!traced_rd(0x4016,&event)||ar>UINT32_MAX||selector>UINT16_MAX||event>UINT32_MAX)return false;
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;e.dr7=controls.dr7;
+ /* No exception exit has been resumed: reason0 is a permanent stop below. */
+ struct fdr_gate gate={.domain=host_pool.bsp.host.vmcs.page,.vmcs=host_pool.bsp.host.vmcs.page,
+ .primary_controls=controls.primary_controls,.debugctl=controls.debugctl,.debug_events_absent=true};
+ enum fat_result r=fdr_read(&firmware_vm.bsp.debug_read,&gate,firmware_vm.bsp.native.gpr,&m,&e,len,true,0,irq_write);
+ log_text("OVMF.IRQ virtual_debug_read q=");log_hex(q);log_text(" result=");log_hex((uint64_t)(int64_t)r);
+ log_text(" rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" actual_dr7=");log_hex(controls.dr7);
+ log_text(" primary=");log_hex(controls.primary_controls);log_text(" failed=");log_hex(firmware_vm.bsp.debug_read.failed);
+ log_text(" software_values_only_no_host_DR_source\n");
+ if(r==FAT_FATAL)mode_commit_failed();
+ return r==FAT_COMMITTED;
+}
+static bool fwcfg_ram_write(void*ctx,uint8_t*target,const uint8_t*bytes,unsigned count){
+ (void)ctx;if(!target||!bytes||count>64)return false;
+ for(unsigned i=0;i<count;i++)((volatile uint8_t*)target)[i]=bytes[i];
+ return true;
+}
+static bool fwcfg_dispatch(uint64_t rip,uint64_t q,unsigned length,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector){
+ struct fmm_memory m={.memory=&firmware_vm.memory};struct fwc_exit e={.rip=rip,.qualification=q,.length=length,.flags=flags,.blocking=blocking,.pending_debug=pending_debug,.vectoring=vector,.info_supported=!!(host_pool.bsp.host.basic&(UINT64_C(1)<<54))};
+ uint64_t ar,selector,info,es_ar;
+ if(!traced_rd(0x6800,&m.cr0)||!traced_rd(0x6802,&m.cr3)||!traced_rd(0x6804,&m.cr4)||!traced_rd(0x2806,&m.efer)||
+ !traced_rd(0x6808,&m.cs_base)||!traced_rd(0x4816,&ar)||!traced_rd(0x0802,&selector)||
+ !traced_rd(0x681a,&e.dr7)||!traced_rd(0x4016,&e.entry_event)||!traced_rd(0x6806,&e.es_base)||
+ !traced_rd(0x4814,&es_ar)||!traced_rd(0x640a,&e.linear)||!traced_rd(0x440e,&info))return false;
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.info=(uint32_t)info;e.es_ar=(uint32_t)es_ar;
+ if(!clock_sync())return false;
+ bool ok=fwc_apply(&firmware_vm.devices.firmware_config,firmware_vm.bsp.native.gpr,&m,&e,true,0,fwcfg_ram_write,pic_write);
+ log_text("OVMF.CLOCK_APIC fwcfg ok=");log_hex(ok);log_text(" stage=");log_hex(firmware_vm.devices.firmware_config.stage);log_text(" info_supported=");log_hex(e.info_supported);log_text(" selector=");log_hex(firmware_vm.devices.firmware_config.stream.selector);log_text(" cursor=");log_hex(firmware_vm.devices.firmware_config.stream.cursor);log_text(" rcx=");log_hex(firmware_vm.bsp.native.gpr[2]);log_text(" rdi=");log_hex(firmware_vm.bsp.native.gpr[5]);log_text(" info=");log_hex(info);log_text(" es_ar=");log_hex(es_ar);log_text("\n");
+ if(!ok)io_instruction_diag(rip);
+ return ok;
+}
+#ifdef SYLE_FIRMWARE_PAUSE
+static bool pause_read(void*x,uint32_t field,uint64_t*value){(void)x;return traced_rd(field,value);}
+static bool pause_dispatch(void){
+ struct fpa_trace trace={0};
+#ifdef SYLE_M2_DUAL_VCPU
+ if(!firmware_vm.bsp.irq_session.ready){
+  if(!dirty_admit()||!observation_ok())return false;
+ }else
+#endif
+ if(!firmware_vm.bsp.irq_session.ready||!irq_identity()||!observation_ok())return false;
+ enum fat_result result=fpa_handle(&firmware_vm.bsp.pause,&firmware_vm.memory,true,0,pause_read,pic_write,&trace);
+ if(!firmware_vm.trace_quiet || result!=FAT_COMMITTED){
+ log_text("OVMF.PAUSE result=");log_hex((uint64_t)(int64_t)result);
+ log_text(" rip=");log_hex(trace.rip);log_text(" length=");log_hex(trace.length);
+ log_text(" flags=");log_hex(trace.flags);log_text(" primary=");log_hex(trace.primary);
+ log_text(" secondary=");log_hex(trace.secondary);log_text(" available=");log_hex(trace.available);
+ log_text(" byte0=");log_hex(trace.bytes[0]);log_text(" byte1=");log_hex(trace.bytes[1]);
+ log_text(" completed=");log_hex(firmware_vm.bsp.pause.completed);log_text(" terminal=");log_hex(firmware_vm.bsp.pause.failed);
+ log_text(" same_instruction_and_clock_semantics\n");
+ }
+ if(result==FAT_FATAL)mode_commit_failed();
+ return result==FAT_COMMITTED;
+}
+#endif
+#ifdef SYLE_FIRMWARE_HALT
+#include "../firmware_halt_observe.inc"
+#endif
+#ifdef SYLE_FIRMWARE_CONSOLE
+#include "../firmware_console_observe.inc"
+#endif
+#ifdef SYLE_FIRMWARE_DISK
+#include "../firmware_persistent_observe.inc"
+#include "firmware_exception.inc"
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+#include "../pci_passthrough.h"
+extern uint64_t krnl_boot_acpi_rsdp(void);
+static void pci_pt_deliver_pending(void);
+static bool pci_pt_cpu_config(unsigned guest_dev,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ uint8_t b[15];unsigned available=(unsigned)io_instruction_fetch(rip,b);
+ if(!vmx_scalar_io_encoding(q,len,b,available)||((q&64)==0&&(uint16_t)g[3]!=(uint16_t)(q>>16)))return false;
+ unsigned size=q&7,width=size==3?4:size==1?2:1;
+ unsigned off=(firmware_vm.devices.pci.pci.address&252)+((q>>16)&3);
+ uint64_t value=g[0];
+ bool need_invept=false;
+ if(!pci_pt_config(guest_dev,&value,off,width,(q&8)==0,&firmware_vm.memory,&need_invept))return false;
+ if(need_invept&&!FW_SHARED_INVEPT())return false;
+ if(!pic_write(0,0x681e,rip+len))return false;
+ g[0]=value;
+ return true;
+}
+#endif
+#ifdef SYLE_M2_NESTED
+#ifdef SYLE_M2_DUAL_VCPU
+static bool nested_l1_irq_poll(uint8_t *vector);
+static bool nested_l1_irq_accept(uint8_t vector);
+#endif
+#include "../firmware_kvm_init.inc"
+#endif
+#if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
+#ifdef SYLE_M2_WINDOWS
+/* Dispatch runs on the coordinator even when an AP owns the VMCS.
+ * Times are handler wall time on the 10 MHz reference (exclude guest execution). */
+#define SYLE_WINDOWS_EXIT_PROFILE
+static struct {uint64_t count,ticks;} win_exit_profile[2];
+static bool win_profile_hpet;
+static uint64_t win_profile_start(uint64_t reason){
+ struct lhc_sample t;
+ win_profile_hpet=false;
+ if(reason!=40&&reason!=48)return 0;
+ return clock_source.sample(clock_source.ctx,&t)?t.tsc:0;
+}
+static void win_profile_end(uint64_t reason,uint64_t start){
+ struct lhc_sample t;
+ if(!start||(reason!=40&&!win_profile_hpet)||!clock_source.sample(clock_source.ctx,&t)||t.tsc<start)return;
+ unsigned kind=reason==40?1:0;
+ win_exit_profile[kind].count++;win_exit_profile[kind].ticks+=t.tsc-start;
+}
+#endif
+#include "../firmware_lapic_register.inc"
+#include "../firmware_hpet.inc"
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+#include "../firmware_pci_pt_access.inc"
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_M2_HOST_PARALLEL
+/* Snapshot these exit fields on the VMCS owner before returning the
+ * mailbox response. The coordinator can decode MMIO in one round trip. */
+static const uint32_t fmp_exit_fields[]={
+ 0x4402,0x6400,0x681e,0x440c,0x4408,0x4016,0x6820,0x4824,0x6822,0x681a,
+ 0x2400,0x640a,0x681c,0x680c,0x6806,0x680a,0x6800,0x6802,0x6804,0x2806,
+ 0x6808,0x4816,0x0802,0x401e,0x4002,0x201a
+};
+#define FMP_COMMON_EXIT_FIELDS 10
+_Static_assert(sizeof fmp_exit_fields/sizeof fmp_exit_fields[0]==FMP_EXIT_FIELD_COUNT,"AP exit snapshot capacity");
+#endif
+/* APs start on guest SIPI. Each has its own VMCS and LAPIC. */
+_Static_assert(FW_CPU_CAPACITY>1 && FW_CPU_CAPACITY<=FFC_MAX_CPUS,"L1 CPU capacity");
+
+/* The BSP coordinator selects the AP whose exit it is servicing. */
+#define firmware_ap firmware_vm.aps[firmware_vm.selected_ap-1]
+
+#ifdef SYLE_TRACE_L1_LATENCY
+#include "../firmware_l1_latency.inc"
+#endif
+#ifdef SYLE_M2_HOST_PARALLEL
+#undef log_text
+#undef log_hex
+#include "../firmware_host_parallel.inc"
+#define log_text observation_text
+#define log_hex observation_hex
+#endif
+static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_t q,unsigned len,
+ uint64_t cs,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector,bool bsp);
+#include "../firmware_ap_start.inc"
+#ifdef SYLE_M2_HOST_PARALLEL
+#undef log_text
+#undef log_hex
+#include "../firmware_runtime_parallel.inc"
+#define log_text observation_text
+#define log_hex observation_hex
+#endif
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+static void pci_pt_deliver_pending(void){
+#ifdef SYLE_M2_WINDOWS
+ uint8_t vec=0,dest=0;
+ if(!firmware_vm.interrupts.active)return;
+ while(pci_pt_take_irq(&vec,&dest)){
+  if(dest==0||dest>=FW_CPU_COUNT){
+   if(guest_apic_enqueue(&firmware_vm.bsp.lapic,vec,false))perf_queue("msi",vec,dest);
+  }
+#ifdef SYLE_M2_DUAL_VCPU
+  else{
+   (void)guest_apic_enqueue(&firmware_vm.aps[dest-1].execution.lapic,vec,false);
+   firmware_vm.aps[dest-1].runnable=true;
+  }
+#endif
+ }
+#endif
+}
+#endif
+static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_t q,unsigned len,
+ uint64_t cs,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector,bool bsp){
+ (void)port;
+#ifdef SYLE_M2_DUAL_VCPU
+   if(port==0x71&&firmware_vm.devices.rtc.rtc.index==15&&firmware_vm.smp.handoff){
+    uint8_t op[15];size_t count=io_instruction_fetch(rip,op);
+    if((q&7)||!vmx_scalar_io_encoding(q,len,op,count)||(!(q&64)&&(uint16_t)g[3]!=port))return false;
+    if(!wr(0x681e,rip+len))return false;
+    if(q&8)g[0]=(g[0]&~UINT64_C(255))|firmware_vm.smp.shutdown_code;
+    else firmware_vm.smp.shutdown_code=(uint8_t)g[0];
+    return true;
+   }
+#endif
+   if(bsp&&!clock_sync())return false;
+   if(q==UINT64_C(0x700008)){
+    struct fat_exit e={.rip=rip,.qualification=q,.reason=30,.rflags=flags,
+     .blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
+    uint64_t dr7,event;uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
+    log_text("OVMF.CMOS_INDEX actual_bytes available=");log_hex(available);
+    for(size_t i=0;i<available;i++){log_text(" byte=");log_hex(bytes[i]);}
+    log_text(" len=");log_hex(len);log_text(" actual_dx=");log_hex(g[3]&0xffff);
+    log_text(" index=");log_hex(firmware_vm.devices.rtc.rtc.index);log_text(" private_nmi_mask=");log_hex(firmware_vm.devices.rtc.rtc.nmi_mask);
+    log_text(" flags=");log_hex(flags);log_text(" blocking=");log_hex(blocking);
+    log_text(" pending_debug=");log_hex(pending_debug);log_text(" before_rax=");log_hex(g[0]);log_text("\n");
+    if(!firmware_vm.bsp.irq_session.ready||(bsp&&!irq_identity())||!observation_ok()||
+       !rd(0x681a,&dr7)||!rd(0x4016,&event))return false;
+    e.dr7=dr7;e.entry_event=(uint32_t)event;
+    enum fat_result result=fcr_access(FCR_READ_INDEX,&firmware_vm.devices.rtc_access,&firmware_vm.devices.rtc,g,&e,(unsigned)len,
+      (unsigned)(cs&3),bytes,available,true,0,pic_write);
+    log_text("OVMF.CMOS_INDEX result=");log_hex((uint64_t)(int64_t)result);
+    log_text(" after_rax=");log_hex(g[0]);log_text(" index=");log_hex(firmware_vm.devices.rtc.rtc.index);
+    log_text(" private_nmi_mask=");log_hex(firmware_vm.devices.rtc.rtc.nmi_mask);
+    log_text(" owner_pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
+    log_text(" owner_ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text("\n");
+    if(result==FAT_FATAL){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}
+    return result==FAT_COMMITTED;
+   }
+   if(q==UINT64_C(0x710008)&&(firmware_vm.devices.rtc.rtc.index==1||firmware_vm.devices.rtc.rtc.index==3||firmware_vm.devices.rtc.rtc.index==5)){
+    struct fat_exit e={.rip=rip,.qualification=q,.reason=30,.rflags=flags,
+     .blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
+    uint64_t dr7,event;uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
+    log_text("OVMF.CMOS_ALARM_READ actual_bytes available=");log_hex(available);
+    for(size_t i=0;i<available;i++){log_text(" byte=");log_hex(bytes[i]);}
+    log_text(" len=");log_hex(len);log_text(" actual_dx=");log_hex(g[3]&0xffff);
+    log_text(" index=");log_hex(firmware_vm.devices.rtc.rtc.index);log_text(" private_nmi_mask=");log_hex(firmware_vm.devices.rtc.rtc.nmi_mask);
+    log_text(" flags=");log_hex(flags);log_text(" blocking=");log_hex(blocking);
+    log_text(" pending_debug=");log_hex(pending_debug);log_text(" before_rax=");log_hex(g[0]);log_text("\n");
+    if(!firmware_vm.bsp.irq_session.ready||(bsp&&!irq_identity())||!observation_ok()||
+       !rd(0x681a,&dr7)||!rd(0x4016,&event))return false;
+    e.dr7=dr7;e.entry_event=(uint32_t)event;
+    enum fat_result result=fcr_access(FCR_READ_ALARM,&firmware_vm.devices.rtc_access,&firmware_vm.devices.rtc,g,&e,(unsigned)len,
+      (unsigned)(cs&3),bytes,available,true,0,pic_write);
+    log_text("OVMF.CMOS_ALARM_READ result=");log_hex((uint64_t)(int64_t)result);
+    log_text(" after_rax=");log_hex(g[0]);log_text(" index=");log_hex(firmware_vm.devices.rtc.rtc.index);
+    log_text(" private_nmi_mask=");log_hex(firmware_vm.devices.rtc.rtc.nmi_mask);
+    log_text(" owner_pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
+    log_text(" owner_ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text("\n");
+    if(result==FAT_FATAL){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}
+    return result==FAT_COMMITTED;
+   }
+#ifdef SYLE_M2_WINDOWS
+   if(firmware_vm.interrupts.active&&q==UINT64_C(0x710000)&&
+      (lrtc_calendar_register(firmware_vm.devices.rtc.rtc.index)||firmware_vm.devices.rtc.rtc.index==11)){
+    uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
+    if(!vmx_scalar_io_encoding(q,len,bytes,count))return false;
+    return fcr_io(&firmware_vm.devices.rtc,g,rip,(unsigned)(cs&3),30,q,(unsigned)len,
+                  firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,0,pic_write);
+   }
+#endif
+   if(q==UINT64_C(0x710000)&&firmware_vm.devices.rtc.rtc.index!=15){
+    struct fat_exit e={.rip=rip,.qualification=q,.reason=30,.rflags=flags,
+     .blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
+    uint64_t dr7,event;uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
+    log_text("OVMF.CMOS_FIXED_WRITE actual_bytes available=");log_hex(available);
+    for(size_t i=0;i<available;i++){log_text(" byte=");log_hex(bytes[i]);}
+    log_text(" len=");log_hex(len);log_text(" actual_dx=");log_hex(g[3]&0xffff);
+    log_text(" index=");log_hex(firmware_vm.devices.rtc.rtc.index);log_text(" private_nmi_mask=");log_hex(firmware_vm.devices.rtc.rtc.nmi_mask);
+    log_text(" flags=");log_hex(flags);log_text(" blocking=");log_hex(blocking);
+    log_text(" pending_debug=");log_hex(pending_debug);log_text(" before_rax=");log_hex(g[0]);log_text("\n");
+    if(!firmware_vm.bsp.irq_session.ready||(bsp&&!irq_identity())||!observation_ok()||
+       !rd(0x681a,&dr7)||!rd(0x4016,&event))return false;
+    e.dr7=dr7;e.entry_event=(uint32_t)event;
+    enum fat_result result=firmware_vm.devices.rtc.rtc.index==13?
+      fcr_access(FCR_WRITE_VALID,&firmware_vm.devices.rtc_access,&firmware_vm.devices.rtc,g,&e,(unsigned)len,(unsigned)(cs&3),bytes,available,true,0,pic_write):
+      fcr_access(FCR_WRITE_RATE,&firmware_vm.devices.rtc_access,&firmware_vm.devices.rtc,g,&e,(unsigned)len,(unsigned)(cs&3),bytes,available,true,0,pic_write);
+    log_text("OVMF.CMOS_FIXED_WRITE result=");log_hex((uint64_t)(int64_t)result);
+    log_text(" after_rax=");log_hex(g[0]);log_text(" index=");log_hex(firmware_vm.devices.rtc.rtc.index);
+    log_text(" private_nmi_mask=");log_hex(firmware_vm.devices.rtc.rtc.nmi_mask);
+    log_text(" owner_pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
+    log_text(" owner_ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text("\n");
+    if(result==FAT_FATAL){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}
+    return result==FAT_COMMITTED;
+   }
+   return fcr_io(&firmware_vm.devices.rtc,g,rip,(unsigned)(cs&3),30,q,(unsigned)len,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,0,pic_write);
+}
+#if defined(SYLE_FIRMWARE_CONSOLE) && defined(SYLE_FIRMWARE_DISK)
+/* These adapters own pre-effect event/debug admission and RF/shadow/RIP
+ * retirement. Other ports retain the legacy dispatcher gate. The caller has
+ * already checked exit vectoring and CPL; each adapter checks the instruction. */
+static bool dispatch_retiring_io(uint64_t rip,uint64_t q,uint64_t len,bool *handled){
+ *handled=true;
+ if(!len||len>15||rip>UINT64_MAX-len)return false;
+ unsigned port=(unsigned)((q>>16)&0xffff);
+ if(port==0xcfb)return persistent_config_probe(rip,q,(unsigned)len);
+ if(port==0xcf9)return persistent_reset(rip,q,(unsigned)len);
+ if(port==0x64){
+#ifdef SYLE_M2_WINDOWS
+  /* Ordinary keyboard status/commands still belong to the PS/2 controller. */
+  if(!(q&8)&&(uint8_t)firmware_vm.bsp.native.gpr[0]==0xfe)
+#endif
+   return persistent_reset(rip,q,(unsigned)len);
+ }
+ if(disk_port(&firmware_vm,(uint16_t)port))return disk_dispatch(rip,q,(unsigned)len,false);
+ if(port>=0xcfc&&port<=0xcff&&(firmware_vm.devices.pci.pci.address&0x80ffff00)==0x80001800)
+  return disk_dispatch(rip,q,(unsigned)len,true);
+ *handled=false;return false;
+}
+#endif
+static bool dispatch_exit(uint64_t reason){
+ uint64_t rip,len,q,vector,cs;
+#ifdef SYLE_M2_WINDOWS
+ uint64_t user_ar=0;
+#endif
+ if(!traced_rd(0x681e,&rip)||!traced_rd(0x440c,&len)||!traced_rd(0x6400,&q)||!traced_rd(0x4408,&vector))return false;
+ if(firmware_vm.bsp.irq_session.ready&&!(vector&0x80000000)){
+  if(vector){log_text("OVMF.IRQ vectoring_invalid_payload=");log_hex(vector);log_text(" ignored_per_valid_bit\n");}
+  vector=0; /* Logical helper input only; hardware field and raw receipt unchanged. */
+ }
+ if(vector){log_text("OVMF.CLOCK_APIC reject=vectoring value=");log_hex(vector);log_text("\n");return false;}
+ #ifdef SYLE_DEBUG_L1_PF
+ if(reason==0 && firmware_vm.bsp.debug_pf.armed)return debug_pf_exit(0,&firmware_vm.bsp,q);
+#endif
+ if(!traced_rd(0x0802,&cs))return false;
+ if(cs&3){
+#ifdef SYLE_FIRMWARE_DISK
+  bool allowed=reason==10||reason==16||reason==52;
+#ifdef SYLE_M2_WINDOWS
+  if(reason==15||(reason==40&&win_irq_active()))allowed=true;
+#endif
+  uint64_t ar;if(!allowed||!rd(0x4816,&ar)||!disk_cs_identity(cs,ar))return false;
+#ifdef SYLE_M2_WINDOWS
+  user_ar=ar;
+  if(x86_flat_user32_cs(cs,ar)&&(rip>UINT32_MAX||
+     (reason!=52&&len>UINT64_C(0x100000000)-rip)))return false;
+#endif
+#else
+  log_text("OVMF.CLOCK_APIC reject=cpl cs=");log_hex(cs);log_text("\n");return false;
+#endif
+ }
+ uint64_t flags,blocking,pending_debug;
+ if(!traced_rd(0x6820,&flags)||!traced_rd(0x4824,&blocking)||!traced_rd(0x6822,&pending_debug))return false;
+ if(reason==48||reason==52){log_text("OVMF.CLOCK_APIC instruction_gate reason=");log_hex(reason);log_text(" flags=");log_hex(flags);log_text(" blocking=");log_hex(blocking);log_text(" pending_debug=");log_hex(pending_debug);log_text(" cs=");log_hex(cs);log_text("\n");}
+#ifdef SYLE_M2_WINDOWS
+ /* A running NMI handler can retire instructions normally. Leave the
+  * VMCS bit set for hardware IRET and the separate event-injection gate.
+  * On bare metal, asynchronous VMX-preemption timer (reason 52) can also
+  * fire inside an STI (1) or MOV SS (2) shadow; resuming unchanged preserves
+  * architectural shadow semantics. */
+ if(blocking==8)blocking=0;
+ if(reason==52&&!(blocking&~UINT64_C(0xb)))blocking=0;
+#endif
+ if(reason==52){
+  uint64_t dr7,event;if(!traced_rd(0x681a,&dr7)||!traced_rd(0x4016,&event))return false;
+  /* For CPL3, identity above authenticated the flat user CS/SS. The pure
+   * preemption flag/event predicate is privilege-independent. */
+  bool resume;
+#ifdef SYLE_FIRMWARE_DISK
+  resume=fboot_preemption_resume(reason,cs,flags,blocking,pending_debug,dr7,event,vector);
+#else
+  resume=fpr_resume(reason,cs,flags,blocking,pending_debug,dr7,event,vector);
+#endif
+  log_text("OVMF.CLOCK_APIC preemption_resume_unchanged=");log_hex(resume);log_text(" dr7=");log_hex(dr7);log_text(" entry_event=");log_hex(event);log_text("\n");
+  return resume; /* No RIP/RFLAGS write: this was not an emulated instruction. */
+ }
+#ifdef SYLE_FIRMWARE_HALT
+#ifdef SYLE_M2_RUNTIME_SMP
+ if(reason==12&&firmware_vm.smp.handoff&&firmware_vm.bsp.legacy_pic.active&&!(flags&0x200)){
+  if(len!=1||blocking||pending_debug||!wr(0x681e,rip+len))return false;
+  firmware_vm.bsp_halted=true;
+  return true;
+ }
+#endif
+ if(reason==12){
+  bool ok=halt_dispatch();
+  if(ok)perf_hlt(rip,flags);
+  return ok;
+ }
+#endif
+#ifdef SYLE_FIRMWARE_PAUSE
+ if(reason==40){
+  if(!pause_dispatch())return false;
+#ifdef SYLE_M2_WINDOWS
+  if((cs&3)==3)win_first_exit(&win_user_pause_seen,"WIN.USER_PAUSE retired_rip=",rip);
+#endif
+  return true;
+ }
+#endif
+#if defined(SYLE_FIRMWARE_CONSOLE) && defined(SYLE_FIRMWARE_DISK)
+ if(reason==30){
+  bool handled;bool ok=dispatch_retiring_io(rip,q,len,&handled);
+  if(handled)return ok;
+ }
+#endif
+ /* Debug-register and CR8 accesses also own their instruction admission. */
+ if(reason==0){firmware_vm.bsp.debug_read.failed=true;log_text("OVMF.IRQ exception_exit_no_debug_state_resume\n");return false;}
+ if(reason==29){if(len>15)return false;return disk_debug(rip,q,(unsigned)len,flags,blocking,pending_debug,(uint32_t)vector);}
+ if(reason==28&&(q&15)==8){if(len>15)return false;return irq_cr8_access(rip,q,(unsigned)len,flags,blocking,pending_debug,(uint32_t)vector);}
+ if((flags&(UINT64_C(1)<<8))||((flags&(UINT64_C(1)<<16))&&reason!=48)||
+    (blocking&&!(reason==16&&blocking==1&&(flags&0x200)))||pending_debug){log_text("OVMF.CLOCK_APIC reject=instruction_state\n");return false;}
+#ifdef SYLE_FIRMWARE_DISK
+#ifdef SYLE_M2_NESTED
+ if(firmware_vm.nested_enabled&&((reason>=19&&reason<=27)||reason==53||reason==50))return nested_root_instruction(reason,rip,len,q,flags);
+ if(firmware_vm.nested_enabled&&reason==31&&nested_msr_supported(firmware_vm.bsp.native.gpr[2]))return nested_read_msr(firmware_vm.bsp.native.gpr,rip,len);
+#endif
+#ifdef SYLE_M2_WINDOWS
+ if(reason==55){
+  if(len!=3||!(firmware_vm.bsp.mode.cr4&FCM_OSXSAVE))return false;
+  uint64_t value=((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32)|(uint32_t)firmware_vm.bsp.native.gpr[0];
+  if(!fcm_xcr0_write(&firmware_vm.bsp.native.guest_xcr0,firmware_vm.bsp.native.gpr[2],value))return firmware_inject_gp(&firmware_vm.bsp,flags);
+  return wr(0x681e,rip+len);
+ }
+ if(reason==15){
+  if(len!=2)return false;
+  uint64_t count;
+  if(!gpm_rdpmc(&firmware_vm.bsp.native.pmu,firmware_vm.bsp.native.pmu_available,firmware_vm.bsp.native.gpr[2],cs&3,firmware_vm.bsp.mode.cr4,&count))return firmware_inject_gp(&firmware_vm.bsp,flags);
+  firmware_vm.bsp.native.gpr[0]=(uint32_t)count;firmware_vm.bsp.native.gpr[3]=count>>32;
+  return wr(0x681e,rip+len);
+ }
+ if((reason==31||reason==32)&&len==2&&!q){
+  uint32_t id=(uint32_t)firmware_vm.bsp.native.gpr[2];bool write=reason==32;
+  uint64_t value=((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32)|(uint32_t)firmware_vm.bsp.native.gpr[0];
+  enum win_msr_result result;
+  enum gpm_result pmu=gpm_guest_msr(&firmware_vm.bsp.native.pmu,firmware_vm.bsp.native.pmu_available,id,write,&value);
+  if(pmu!=GPM_UNKNOWN)result=pmu==GPM_OK?WIN_MSR_VALID:WIN_MSR_INVALID;
+  else if(id==0x277){
+   if(write&&!win_types(value,true))return firmware_inject_gp(&firmware_vm.bsp,flags);
+   if(write?!wr(0x2804,value):!rd(0x2804,&value))return false;
+   result=WIN_MSR_VALID;
+  }else{
+   bool enabled=(firmware_vm.memory.win_msrs.default_type&0x800)!=0;
+   result=win_model_msr(&firmware_vm.memory.win_msrs,id,write,&value);
+   if(result==WIN_MSR_VALID&&write&&id>=0x200&&id<=0x2ff&&
+      (enabled||(firmware_vm.memory.win_msrs.default_type&0x800))&&
+      (!fwm_update_types(&firmware_vm.memory)||!FW_SHARED_INVEPT()
+#ifdef SYLE_M2_NESTED
+       ||(firmware_vm.nested_enabled&&!nested_reset_ram_types())
+#endif
+      ))return false;
+  }
+  if(result==WIN_MSR_INVALID)return firmware_inject_gp(&firmware_vm.bsp,flags);
+  if(result==WIN_MSR_VALID){
+   if(!wr(0x681e,rip+len))return false;
+   if(!write){firmware_vm.bsp.native.gpr[0]=(uint32_t)value;firmware_vm.bsp.native.gpr[3]=(uint32_t)(value>>32);}
+   return true;
+  }
+ }
+#endif
+ if(reason==31&&(uint32_t)firmware_vm.bsp.native.gpr[2]==0xce){
+#ifdef SYLE_M2_WINDOWS
+  return len==2&&firmware_inject_gp(&firmware_vm.bsp,flags);
+#else
+  return firmware_inject_strict_gp(&firmware_vm,rip,(unsigned)len);
+#endif
+ }
+ if(reason==14)return disk_invlpg(rip,q,(unsigned)len);
+ if((reason==31||reason==32)&&disk_linux_msr_supported((uint32_t)firmware_vm.bsp.native.gpr[2]))return disk_gs_msr(rip,(unsigned)reason,(unsigned)len);
+#endif
+ if(ftsc_handles(&firmware_vm.tsc,reason,(uint32_t)firmware_vm.bsp.native.gpr[2])){
+  if(!clock_sync()||!irq_identity()||!tsc_source_ready())return false;
+  struct fmm_memory m={.memory=&firmware_vm.memory};struct fat_exit e={.rip=rip,.qualification=q,.reason=reason,
+   .rflags=flags,.blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
+  uint64_t ar,selector,event,primary;
+  if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
+     !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||!rd(0x0802,&selector)||
+     !rd(0x681a,&e.dr7)||!rd(0x4016,&event)||event>UINT32_MAX||
+     !rd(0x4002,&primary)||(reason==16&&!(primary&(1u<<12))))return false;
+  m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
+  log_text("OVMF.CLOCK_APIC ept_snapshot_ready cr0=");log_hex(m.cr0);log_text(" cr3=");log_hex(m.cr3);log_text(" cr4=");log_hex(m.cr4);log_text(" cs_ar=");log_hex(ar);log_text(" ept_caps=");log_hex(host_pool.bsp.host.caps.ept);log_text("\n");
+  uint8_t bytes[15];size_t available=fmm_fetch(&m,rip,bytes);
+  log_text("OVMF.TSC actual_bytes available=");log_hex(available);
+  for(size_t i=0;i<available;i++){log_text(" byte=");log_hex(bytes[i]);}
+  log_text(" len=");log_hex(len);log_text(" primary=");log_hex(primary);
+  log_text(" cr4=");log_hex(m.cr4);log_text(" cs=");log_hex(selector);
+  log_text(" flags=");log_hex(flags);log_text(" reference=");log_hex(firmware_vm.bsp.firmware_apic.reference);
+  log_text(" origin=");log_hex(firmware_vm.tsc.origin);log_text(" last=");log_hex(firmware_vm.tsc.last);
+  log_text(" epoch=");log_hex(firmware_vm.tsc.epoch);log_text(" cpu=");log_hex(firmware_vm.tsc.cpu);log_text("\n");
+  if(!observation_ok())return false;
+  struct ftsc_sample sample={.domain=host_pool.bsp.host.vmcs.page,.epoch=firmware_vm.bsp.firmware_apic.epoch,
+   .reference=firmware_vm.bsp.firmware_apic.reference,.cpu=clock_source.properties.cpu,.source_admitted=tsc_source_ready()};
+  enum fat_result result=ftsc_read(&firmware_vm.tsc,&sample,firmware_vm.bsp.native.gpr,&m,&e,(unsigned)len,true,0,pic_write);
+  log_text("OVMF.TSC result=");log_hex((uint64_t)(int64_t)result);
+  log_text(" eax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" edx=");log_hex(firmware_vm.bsp.native.gpr[3]);
+  log_text(" terminal=");log_hex(firmware_vm.tsc.failed);log_text("\n");
+  if(result==FAT_FATAL)mode_commit_failed();
+  return result==FAT_COMMITTED;
+ }
+ if(reason==48){
+  if(firmware_vm.bsp.firmware_apic.device.lint0_extint_deasserted&&!flq_pic_quiet(&firmware_vm.devices.pic)){
+   log_text("OVMF.CLOCK_APIC reject=lint0_pic_not_quiet\n");return false;
+  }
+  struct fmm_memory m={.memory=&firmware_vm.memory,.advanced_ept_info=!!(host_pool.bsp.host.caps.ept&(UINT64_C(1)<<22))};struct fat_exit e={.rip=rip,.qualification=q,.reason=48,.vectoring=(uint32_t)vector};
+  uint64_t ar,selector,event;struct fcp_result cpu_result;
+  if(!traced_rd(0x6800,&m.cr0)||!traced_rd(0x6802,&m.cr3)||!traced_rd(0x6804,&m.cr4)||!traced_rd(0x2806,&m.efer)||
+   !traced_rd(0x6808,&m.cs_base)||!traced_rd(0x4816,&ar)||!traced_rd(0x0802,&selector)||!traced_rd(0x681c,&e.rsp)||
+   !traced_rd(0x680c,&e.ds_base)||!traced_rd(0x6806,&e.es_base)||!traced_rd(0x680a,&e.ss_base)||
+   !traced_rd(0x640a,&e.linear)||!traced_rd(0x2400,&e.physical)||!traced_rd(0x6820,&e.rflags)||
+   !traced_rd(0x4824,&e.blocking)||!traced_rd(0x6822,&e.pending_debug)||!traced_rd(0x681a,&e.dr7)||!traced_rd(0x4016,&event))return false;
+  if(!fcats_query(&cpu,tsc_source_ready(),1,0,&cpu_result)){log_text("OVMF.CLOCK_APIC reject=cpu_query\n");return false;}
+  m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(pci_pt_address(e.physical,false))return pci_pt_cpu_mmio(&m,&e,firmware_vm.bsp.native.gpr,0);
+#endif
+  log_text("OVMF.CLOCK_APIC ept_snapshot_ready cr0=");log_hex(m.cr0);log_text(" cr3=");log_hex(m.cr3);log_text(" cr4=");log_hex(m.cr4);log_text(" cs_ar=");log_hex(ar);log_text(" ept_caps=");log_hex(host_pool.bsp.host.caps.ept);log_text("\n");
+#ifdef SYLE_M2_WINDOWS
+  if((e.physical&~UINT64_C(4095))==0xfec00000)return win_irq_mmio(&m,&e,0xfec00000,firmware_vm.bsp.native.gpr);
+  if((e.rip>>63)&&(e.physical&~UINT64_C(4095))==0xfee00000){
+   if(!win_irq_handoff())return false;
+#ifdef SYLE_M2_DUAL_VCPU
+   firmware_vm.smp.handoff=true;
+   if(e.physical==0xfee00300||e.physical==0xfee00310)return firmware_icr(&m,&e);
+#endif
+   return win_irq_mmio(&m,&e,0xfee00000,firmware_vm.bsp.native.gpr);
+  }
+#endif
+#if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
+  if((e.physical&~UINT64_C(4095))==0xfed00000)return firmware_hpet_mmio(&m,&e,firmware_vm.bsp.native.gpr);
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+  if(e.physical==0xfee00300||e.physical==0xfee00310)return firmware_icr(&m,&e);
+  if((firmware_vm.smp.handoff||(e.rip>>63&&e.physical==0xfee000f0))&&
+     e.physical>=0xfee00000&&e.physical<0xfee01000)return linux_bsp_mmio(&m,&e);
+#endif
+  if(!clock_sync())return false;
+  if(firmware_vm.bsp.irq_session.ready){log_text("OVMF.IRQ live_owner last=");log_hex(firmware_vm.bsp.irq_session.owner.last);log_text(" deadline=");log_hex(firmware_vm.bsp.irq_session.owner.deadline_bus);log_text(" following_legacy_fields_are_retired_snapshot\n");}
+  log_text("OVMF.CLOCK_APIC before_mmio svr=");log_hex(firmware_vm.bsp.firmware_apic.device.apic.irq.svr);
+  log_text(" reference=");log_hex(firmware_vm.bsp.firmware_apic.reference);log_text(" origin=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.origin);
+  log_text(" timer_last=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.last);log_text(" deadline_bus=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.deadline_bus);
+  log_text(" period_bus=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.period_bus);log_text(" divisor=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.divisor);log_text("\n");
+  log_text("OVMF.CLOCK_APIC lint0_quiet_profile=");log_hex(firmware_vm.bsp.firmware_apic.device.lint0_extint_deasserted);
+  log_text(" lint1_nmi_quiet_profile=");log_hex(firmware_vm.bsp.firmware_apic.device.lint1_nmi_deasserted);
+  log_text(" pic_master=");log_hex(firmware_vm.devices.pic.master);log_text(" slave=");log_hex(firmware_vm.devices.pic.slave);
+  log_text(" master_phase=");log_hex(firmware_vm.devices.pic.chip[0].phase);log_text(" slave_phase=");log_hex(firmware_vm.devices.pic.chip[1].phase);log_text("\n");
+#ifdef SYLE_FIRMWARE_CODE_ROM
+  if(fwl_contains(&firmware_vm.memory.layout.code,e.physical,1)){
+   io_instruction_diag(rip);
+   enum fat_result result=fcode_mmio(&firmware_vm.rom.code,firmware_vm.bsp.native.gpr,&m,&e,true,0,pic_write);
+   log_text("OVMF.CODE_ROM result=");log_hex((uint64_t)(int64_t)result);
+   log_text(" address=");log_hex(firmware_vm.rom.code.address);log_text(" original=");log_hex(firmware_vm.rom.code.original);
+   log_text(" stage=");log_hex(firmware_vm.rom.code.stage);log_text(" terminal=");log_hex(firmware_vm.rom.code.failed);
+   log_text(" immutable_backing_no_flash_write\n");
+   if(result==FAT_FATAL)mode_commit_failed();
+   return result==FAT_COMMITTED;
+  }
+#endif
+  /* Diagnostic stop only: do not complete/ignore the CODE write or change
+   * EPT, guest page tables, flags, RIP, GPR, or any virtual device state. */
+  if(e.physical==UINT64_C(0xffc84010)){
+   struct fmm_code_diagnostic d;
+   io_instruction_diag(rip);
+   log_text("OVMF.CODE_DIAG gla=");log_hex(e.linear);log_text(" gpa=");log_hex(e.physical);
+   log_text(" rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" ds=");log_hex(e.ds_base);
+   log_text(" flags=");log_hex(e.rflags);log_text(" vectoring=");log_hex(e.vectoring);log_text("\n");
+   for(unsigned i=0;i<15;i++){log_text("OVMF.CODE_DIAG gpr_index=");log_hex(i);log_text(" value=");log_hex(firmware_vm.bsp.native.gpr[i]);log_text("\n");}
+   if(fmm_diagnose_code_write(&m,e.linear,e.physical,&d)){
+    log_text("OVMF.CODE_DIAG mode=");log_hex(d.walk.mode_ok);log_text(" canonical=");log_hex(d.walk.canonical);
+    log_text(" read_ok=");log_hex(d.walk.read_ok);log_text(" read_gpa=");log_hex(d.walk.read_gpa);
+    log_text(" read_attrs=");log_hex(d.walk.read_attributes);log_text(" write_ok=");log_hex(d.walk.write_ok);
+    log_text(" write_gpa=");log_hex(d.walk.write_gpa);log_text(" write_attrs=");log_hex(d.walk.write_attributes);
+    log_text(" code_owner=");log_hex(d.code_backing_ok);log_text(" byte_ok=");log_hex(d.byte_ok);
+    log_text(" original=");log_hex(d.original);log_text(" backing_stop=");log_hex(d.walk.backing_stop);
+    log_text(" walk_stop=");log_hex(d.walk.stop);log_text("\n");
+    for(unsigned i=0;i<d.walk.ept_count;i++){log_text("OVMF.CODE_DIAG ept_level=");log_hex(i);log_text(" permissions=");log_hex(d.walk.ept_permissions[i]);log_text(" match=");log_hex(d.walk.ept_matches[i]);log_text("\n");}
+    for(unsigned i=0;i<d.walk.count;i++){log_text("OVMF.CODE_DIAG pt_level=");log_hex(i);log_text(" table_gpa=");log_hex(d.walk.entries[i].table_gpa);log_text(" entry_gpa=");log_hex(d.walk.entries[i].entry_gpa);log_text(" value=");log_hex(d.walk.entries[i].value);log_text("\n");}
+   }
+   log_text("OVMF.CODE_DIAG stop_only_no_store_no_commit\n");
+   return false;
+  }
+  if(fwl_contains(&firmware_vm.memory.layout.vars,e.physical,1)){
+   io_instruction_diag(rip);
+   struct fvr_trace rom_trace;
+   enum fat_result rom_result=fvr_mmio_traced(&firmware_vm.rom.vars,firmware_vm.bsp.native.gpr,&m,&e,true,0,pic_write,&rom_trace);
+   log_text("OVMF.CACHE_KVM ROM_trace stage=");log_hex(rom_trace.stage);
+   log_text(" available=");log_hex(rom_trace.available);log_text(" width=");log_hex(rom_trace.width);
+   log_text(" write=");log_hex(rom_trace.write);log_text(" linear=");log_hex(rom_trace.linear);
+   log_text(" value=");log_hex(rom_trace.value);log_text(" dr7=");log_hex(e.dr7);
+   log_text(" entry_event=");log_hex(e.entry_event);log_text(" ds=");log_hex(e.ds_base);
+   log_text(" es=");log_hex(e.es_base);log_text(" ss=");log_hex(e.ss_base);log_text("\n");
+   if(rom_result==FAT_REJECTED){
+    struct fmm_vars_diagnostic d;
+    if(fmm_diagnose_vars_write(&m,e.linear,e.physical,&d)){
+     log_text("OVMF.CACHE_KVM ROM_walk mode=");log_hex(d.mode_ok);log_text(" canonical=");log_hex(d.canonical);
+     log_text(" read_ok=");log_hex(d.read_ok);log_text(" read_gpa=");log_hex(d.read_gpa);
+     log_text(" read_attrs=");log_hex(d.read_attributes);log_text(" write_ok=");log_hex(d.write_ok);
+     log_text(" write_gpa=");log_hex(d.write_gpa);log_text(" write_attrs=");log_hex(d.write_attributes);
+     log_text(" backing_ok=");log_hex(d.vars_backing_ok);log_text(" backing_stop=");log_hex(d.backing_stop);
+     log_text(" stop=");log_hex(d.stop);log_text("\n");
+     for(unsigned i=0;i<d.ept_count;i++){
+      log_text("OVMF.CACHE_KVM ROM_EPT level=");log_hex(i);log_text(" permission_bits=");log_hex(d.ept_permissions[i]);
+      log_text(" expected_match=");log_hex(d.ept_matches[i]);log_text("\n");
+     }
+     for(unsigned i=0;i<d.count;i++){
+      log_text("OVMF.CACHE_KVM ROM_PTE level=");log_hex(i);log_text(" table_gpa=");log_hex(d.entries[i].table_gpa);
+      log_text(" entry_gpa=");log_hex(d.entries[i].entry_gpa);log_text(" value=");log_hex(d.entries[i].value);log_text("\n");
+     }
+    }
+   }
+   if(rom_result==FAT_REJECTED){
+    bool admission=dirty_admit();
+    rom_result=fvdt_apply(&firmware_vm.rom.vars_dirty,&firmware_vm.rom.vars,firmware_vm.bsp.native.gpr,&m,&e,
+      admission,admission,0,cache_sample,dirty_cas,pic_write);
+    log_text("OVMF.CACHE_KVM ROM_dirty admission=");log_hex(admission);
+    log_text(" result=");log_hex((uint64_t)(int64_t)rom_result);
+    log_text(" consumed=");log_hex(firmware_vm.rom.vars_dirty.transaction.consumed);
+    log_text(" CAS_confirmed=");log_hex(firmware_vm.rom.vars_dirty.transaction.dirty_changed);
+    log_text(" complete=");log_hex(firmware_vm.rom.vars_dirty.transaction.complete);
+    log_text(" terminal=");log_hex(firmware_vm.rom.vars_dirty.transaction.failed);
+    log_text(" failed_effect_not_rolled_back\n");
+   }
+   if(rom_result==FAT_FATAL){firmware_vm.bsp.firmware_apic.failed=true;if(firmware_vm.bsp.irq_session.ready){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}else firmware_vm.bsp.firmware_apic.clock.timer.terminal=true;}
+   log_text("OVMF.CACHE_KVM vars_ROM_probe result=");log_hex((uint64_t)(int64_t)rom_result);
+   log_text(" address=");log_hex(firmware_vm.rom.vars.address);log_text(" original=");log_hex(firmware_vm.rom.vars.original);
+   log_text(" stage=");log_hex(firmware_vm.rom.vars.stage);log_text(" terminal=");log_hex(firmware_vm.rom.vars.failed);
+   log_text(" immutable_backing_no_flash_write\n");
+   return rom_result==FAT_COMMITTED;
+  }
+  if(e.physical==UINT64_C(0xfed40000)){
+   io_instruction_diag(rip);
+   uint64_t before_rax=firmware_vm.bsp.native.gpr[0];
+   enum fat_result tpm_result=ftt_mmio(&firmware_vm.bsp.tpm_absent,firmware_vm.bsp.native.gpr,&m,&e,true,0,pic_write);
+   if(tpm_result==FAT_FATAL){firmware_vm.bsp.firmware_apic.failed=true;if(firmware_vm.bsp.irq_session.ready){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}else firmware_vm.bsp.firmware_apic.clock.timer.terminal=true;}
+   log_text("OVMF.CACHE_KVM tpm_absent_byte result=");log_hex((uint64_t)(int64_t)tpm_result);
+   log_text(" before_rax=");log_hex(before_rax);log_text(" after_rax=");log_hex(firmware_vm.bsp.native.gpr[0]);
+   log_text(" terminal=");log_hex(firmware_vm.bsp.tpm_absent.failed);log_text(" no_TPM_security_claim\n");
+   return tpm_result==FAT_COMMITTED;
+  }
+  if(firmware_vm.bsp.irq_session.ready){
+#ifdef SYLE_FIRMWARE_HALT
+   bool halt_was_in_service=firmware_vm.bsp.irq_session.owner.in_service;
+#endif
+   enum fat_result ir=fiap_mmio(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,&m,&e,0,pic_write);
+   if(ir==FAT_REJECTED&&e.physical==UINT64_C(0xfee00320)){
+    irq_lvt_diagnose(&m,&e);
+    bool admitted=irq_identity()&&observation_ok();
+    ir=firmware_irq_lvt_write(true,&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,&m,&e,admitted,0,irq_write);
+    log_text("OVMF.IRQ LVT_same_result=");log_hex((uint64_t)(int64_t)ir);
+    log_text(" admitted=");log_hex(admitted);log_text(" last=");log_hex(firmware_vm.bsp.irq_session.owner.last);
+    log_text(" deadline=");log_hex(firmware_vm.bsp.irq_session.owner.deadline_bus);log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
+    log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text("\n");
+   }
+#ifdef SYLE_FIRMWARE_HALT
+   if(ir==FAT_COMMITTED&&e.physical==UINT64_C(0xfee000b0)&&halt_was_in_service&&
+      !firmware_vm.bsp.irq_session.owner.in_service&&firmware_vm.bsp.halt.wakeups>firmware_vm.bsp.halt_last_eoi_wake){
+    firmware_vm.bsp.halt_last_eoi_wake=firmware_vm.bsp.halt.wakeups;firmware_vm.bsp.halt_eois++;
+    log_text("OVMF.HLT wake_EOI wakeups=");log_hex(firmware_vm.bsp.halt.wakeups);
+    log_text(" eois=");log_hex(firmware_vm.bsp.halt_eois);log_text(" rip=");log_hex(e.rip);log_text(" committed_guest_EOI\n");
+   }
+#endif
+   log_text("OVMF.IRQ mmio result=");log_hex((uint64_t)(int64_t)ir);
+   log_text(" gpa=");log_hex(e.physical);log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
+   log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text("\n");
+   return ir==FAT_COMMITTED;
+  }
+  struct fat_trace trace;
+  enum fat_result result=fct_mmio_traced(&firmware_vm.bsp.firmware_apic,firmware_vm.bsp.native.gpr,&m,&e,cpu_result.c,cpu_result.d,true,0,pic_write,&trace);
+  log_text("OVMF.CLOCK_APIC decode stage=");log_hex(trace.stage);log_text(" width=");log_hex(trace.width);log_text(" reg=");log_hex(trace.reg);log_text(" write=");log_hex(trace.write);log_text(" value=");log_hex(trace.store_value);log_text(" lvt=");log_hex(trace.lvt);log_text(" initial=");log_hex(trace.initial);log_text(" armed=");log_hex(trace.armed);log_text("\n");
+  log_text("OVMF.CLOCK_APIC mmio_result=");log_hex((uint64_t)(int64_t)result);log_text(" cs_ar=");log_hex(ar);log_text(" ept_caps=");log_hex(host_pool.bsp.host.caps.ept);log_text(" gla=");log_hex(e.linear);log_text("\n");
+  if(result==FAT_REJECTED&&trace.stage==3&&e.physical>=UINT64_C(0xfee00000)&&
+     e.physical<UINT64_C(0xfee01000)&&e.physical!=UINT64_C(0xfee00020)){
+   log_text("OVMF.CACHE_KVM APIC_other_rejection read_only_walk\n");
+   apic_id_diagnose(&m,&e); /* Generic owned walk; ID-tagged fields identify reuse. */
+   if(e.physical==UINT64_C(0xfee000f0)){
+    bool admission=dirty_admit();
+    result=fsdt_apply(&firmware_vm.bsp.apic_svr_dirty,&firmware_vm.bsp.firmware_apic,firmware_vm.bsp.native.gpr,&m,&e,cpu_result.c,cpu_result.d,
+       admission,admission,0,cache_sample,dirty_cas,pic_write);
+    log_text("OVMF.CACHE_KVM APIC_SVR_dirty admission=");log_hex(admission);
+    log_text(" result=");log_hex((uint64_t)(int64_t)result);
+    log_text(" consumed=");log_hex(firmware_vm.bsp.apic_svr_dirty.consumed);
+    log_text(" CAS_confirmed=");log_hex(firmware_vm.bsp.apic_svr_dirty.dirty_known);
+    log_text(" complete=");log_hex(firmware_vm.bsp.apic_svr_dirty.complete);
+    log_text(" terminal=");log_hex(firmware_vm.bsp.apic_svr_dirty.failed);
+    log_text(" svr=");log_hex(firmware_vm.bsp.firmware_apic.device.apic.irq.svr);
+    log_text(" timer_last=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.last);
+    log_text(" deadline_bus=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.deadline_bus);
+    log_text(" timer_terminal=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.terminal);
+    log_text(" failed_effect_not_rolled_back\n");
+   }
+  }
+  if(result==FAT_REJECTED&&trace.stage==3&&e.physical==UINT64_C(0xfee00020)){
+   apic_id_diagnose(&m,&e);
+   bool admission=dirty_admit(); /* Same fixed EPT, VPID-off, exclusive-vCPU contract. */
+   result=faat_apply(&firmware_vm.bsp.apic_accessed,&firmware_vm.bsp.firmware_apic,firmware_vm.bsp.native.gpr,&m,&e,cpu_result.c,cpu_result.d,
+      admission,admission,0,cache_sample,accessed_cas,pic_write);
+   log_text("OVMF.CACHE_KVM APIC_ID_accessed admission=");log_hex(admission);
+   log_text(" result=");log_hex((uint64_t)(int64_t)result);
+   log_text(" consumed=");log_hex(firmware_vm.bsp.apic_accessed.consumed);
+   log_text(" CAS_confirmed=");log_hex(firmware_vm.bsp.apic_accessed.accessed_known);
+   log_text(" complete=");log_hex(firmware_vm.bsp.apic_accessed.complete);
+   log_text(" terminal=");log_hex(firmware_vm.bsp.apic_accessed.failed);
+   log_text(" rax=");log_hex(firmware_vm.bsp.native.gpr[0]);
+   log_text(" failed_effect_not_rolled_back\n");
+  }
+  if(e.physical==UINT64_C(0xfee003e0)){
+   log_text("OVMF.CACHE_KVM virtual_divider_transition result=");log_hex((uint64_t)(int64_t)result);
+   log_text(" dcr=");log_hex(firmware_vm.bsp.firmware_apic.clock.dcr);log_text(" divisor=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.divisor);
+   log_text(" initial=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.initial);log_text(" last=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.last);
+   log_text(" period_bus=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.period_bus);log_text(" deadline_bus=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.deadline_bus);
+   log_text(" terminal=");log_hex(firmware_vm.bsp.firmware_apic.clock.timer.terminal);log_text(" explicit_Syle_nondefault_contract\n");
+  }
+  return result==FAT_COMMITTED;
+ }
+ if(reason==54){
+#ifdef SYLE_M2_WINDOWS
+  /* A hardware WBINVD exit identifies the instruction even during the
+   * firmware's CR0.CD transition, when the normal page walker is offline. */
+  if(q||len!=2||(cs&3)||rip>UINT64_MAX-len)return false;
+  struct cache_retirement_context c={.state=&firmware_vm.bsp.cache,.next=rip+len};
+  if(!vmx_capture_quiet_retirement(&c.retirement,0,cache_read))return false;
+  return fwb_effect(c.state,true,&c,guest_cache_barrier,cache_retire_rip);
+#endif
+  uint64_t secondary,cr0,cr3,cr4,efer;
+  if(!rd(0x401e,&secondary)||!rd(0x6800,&cr0)||!rd(0x6802,&cr3)||
+   !rd(0x6804,&cr4)||!rd(0x2806,&efer))return false;
+  log_text("OVMF.CLOCK_APIC cache_exit reason54 q=");log_hex(q);log_text(" len=");log_hex(len);
+  log_text(" secondary=");log_hex(secondary);log_text(" cr0=");log_hex(cr0);log_text(" cr3=");log_hex(cr3);
+  log_text(" cr4=");log_hex(cr4);log_text(" efer=");log_hex(efer);log_text(" flags=");log_hex(flags);log_text("\n");
+  io_instruction_diag(rip);
+  struct vmx_retirement retirement;
+  uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
+  if(!vmx_capture_quiet_retirement(&retirement,0,cache_read)||
+   !(secondary&(UINT64_C(1)<<6))||!(host_pool.bsp.host.caps.secondary&(UINT64_C(1)<<38))||!fwb_cache_allowed())return false;
+  if(firmware_vm.bsp.cache_attempted)return false;
+  log_text("OVMF.CACHE_KVM exported_secondary_caps=");log_hex(host_pool.bsp.host.caps.secondary);log_text("\n");
+  bool result=fwb_apply_retire(&firmware_vm.bsp.cache,(uint32_t)reason,q,rip,(unsigned)len,
+   (unsigned)(cs&3),bytes,available,&retirement,true,true,&firmware_vm.bsp.cache_attempted,cache_sample,cache_maintain,pic_write);
+  log_text("OVMF.CACHE_KVM transaction_result=");log_hex(result);
+  log_text(" attempted=");log_hex(firmware_vm.bsp.cache_attempted);log_text(" terminal=");log_hex(firmware_vm.bsp.cache.failed);log_text("\n");
+  return result;
+ }
+ if(len<1||len>15||rip>UINT64_MAX-len)return false;
+ if(reason==30){
+  unsigned port=(unsigned)((q>>16)&0xffff);
+#ifdef SYLE_FIRMWARE_CONSOLE
+#ifdef SYLE_FIRMWARE_DISK
+#ifdef SYLE_M2_DUAL_VCPU
+  if(port==0x22||port==0x23)return linux_imcr_io(firmware_vm.bsp.native.gpr,rip,q,len);
+  if(port==0x4d0||port==0x4d1){
+   unsigned chip=port-0x4d0;
+   if((q&0xffff)!=0&&(q&0xffff)!=8)return false;
+   if((uint16_t)firmware_vm.bsp.native.gpr[3]!=port)return false;
+   if(q&8)firmware_vm.bsp.native.gpr[0]=(firmware_vm.bsp.native.gpr[0]&~UINT64_C(255))|firmware_vm.smp.elcr[chip];
+   else{
+    uint8_t programmed=firmware_vm.bsp.native.gpr[0]&(chip?0xde:0xf8);
+    /* The current UART and disk routes have no programmable ELCR mode. */
+    if(!chip&&(programmed&0x30))return false;
+    firmware_vm.smp.elcr[chip]=programmed;
+   }
+   return wr(0x681e,rip+len);
+  }
+#endif
+#ifdef SYLE_M2_WINDOWS
+  if(port==0x60||(port==0x64&&((q&8)||(uint8_t)firmware_vm.bsp.native.gpr[0]!=0xfe)))
+   return !(cs&3)&&win_ps2_io(firmware_vm.bsp.native.gpr,rip,q,len);
+#endif
+  bool legacy_intercept_db=true;
+#ifdef SYLE_M2_WINDOWS
+  legacy_intercept_db=!win_irq_active();
+#endif
+  if(port==0x80||(port>=0x3f8&&port<=0x3ff)||(port>=0x2f8&&port<=0x2ff)||(port>=0x3e8&&port<=0x3ef)||(port>=0x2e8&&port<=0x2ef))return disk_legacy_io(&firmware_vm,host_pool.bsp.host.caps.primary,legacy_intercept_db,rip,q,(unsigned)len,flags);
+  if(port==0x40||(port==0x43&&((uint8_t)firmware_vm.bsp.native.gpr[0]>>6)!=2))return disk_legacy_io(&firmware_vm,host_pool.bsp.host.caps.primary,legacy_intercept_db,rip,q,(unsigned)len,flags);
+  if((port==0x20||port==0x21||port==0xa0||port==0xa1)&&(firmware_vm.bsp.legacy_pic.active||(!(q&8)&&port==0x20&&(uint8_t)firmware_vm.bsp.native.gpr[0]==0x11&&firmware_vm.bsp.irq_session.ready&&firmware_vm.bsp.irq_session.owner.masked)))return disk_legacy_io(&firmware_vm,host_pool.bsp.host.caps.primary,legacy_intercept_db,rip,q,(unsigned)len,flags);
+  if(port==0x61||port==0x42||(port==0x43&&((uint8_t)firmware_vm.bsp.native.gpr[0]>>6)==2))return disk_pit2_io(rip,q,(unsigned)len);
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(pci_pt_address(port,true))return pci_pt_cpu_io(firmware_vm.bsp.native.gpr,rip,q,(unsigned)len);
+  if(port>=0xcfc&&port<=0xcff){
+   uint32_t pt_dev=firmware_vm.devices.pci.pci.address&0x80ffff00u;
+   if(pt_dev==0x80001000u||pt_dev==0x80002000u||pt_dev==0x80002800u||pt_dev==0x80003000u||
+      (pt_dev>=0x80004000u&&pt_dev<=0x8000a000u&&(pt_dev&0x700u)==0)||pt_dev==0x8000f800u)
+    return pci_pt_cpu_config((firmware_vm.devices.pci.pci.address>>11)&31u,firmware_vm.bsp.native.gpr,rip,q,(unsigned)len);
+  }
+#endif
+#endif
+  if(fcon_port(&firmware_vm.devices.console,(uint16_t)port))return console_dispatch(rip,q,(unsigned)len);
+  if(port>=0xcfc&&port<=0xcff&&(firmware_vm.devices.pci.pci.address&0x80ffff00)==0x80003800)
+   return console_config(rip,q,(unsigned)len);
+#endif
+  if(port==0x510||port==0x511||(port>=0x514&&port<=0x51b))return fwcfg_dispatch(rip,q,(unsigned)len,flags,blocking,pending_debug,vector);
+  if(port==0x70||port==0x71)
+   return firmware_cmos_port(firmware_vm.bsp.native.gpr,port,rip,q,(unsigned)len,cs,flags,blocking,pending_debug,vector,true);
+  if(port==0x20||port==0x21||port==0xa0||port==0xa1){
+   uint64_t flags;if(!rd(0x6820,&flags))return false;
+   /* lpic commits RIP itself; do not advance it a second time below. */
+   return lpic_io_flags(&firmware_vm.devices.pic,firmware_vm.bsp.native.gpr,rip,(unsigned)(cs&3),reason,q,(unsigned)len,flags,0,pic_write);
+  }
+  if(!clock_sync())return false;
+  uint64_t io_ar;if(!traced_rd(0x4816,&io_ar)||
+   (io_ar&0x6000)!=0x2000){
+   log_text("OVMF.CLOCK_APIC reject=io_operand_default\n");return false;
+  }
+  uint8_t io_bytes[15];unsigned io_available=(unsigned)io_instruction_fetch(rip,io_bytes);
+  uint64_t before=firmware_vm.bsp.native.gpr[0];bool accepted=fpp_io(&firmware_vm.devices.pci,firmware_vm.bsp.native.gpr,rip,(unsigned)(cs&3),q,(unsigned)len,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,io_bytes,io_available,true,0,pic_write);
+if(!firmware_vm.trace_quiet || !accepted){
+  log_text("OVMF.CLOCK_APIC pci_cycle port=");log_hex(port);log_text(" q=");log_hex(q);
+  log_text(" config_address=");log_hex(firmware_vm.devices.pci.pci.address);log_text(" before_rax=");log_hex(before);
+  log_text(" after_rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" accepted=");log_hex(accepted);log_text("\n");
+ }
+  if(!accepted){io_instruction_diag(rip);return false;}
+if(!firmware_vm.trace_quiet){
+  log_text("OVMF.CLOCK_APIC pm_state base=");log_hex(firmware_vm.devices.pci.pm.pmba);log_text(" enabled=");log_hex(firmware_vm.devices.pci.pm.enable);log_text(" ticks=");log_hex(firmware_vm.devices.pci.pm.ticks);log_text(" status=");log_hex(firmware_vm.devices.pci.pm.timer_status);log_text("\n");
+ }
+  return true; /* fpp committed RIP exactly once. */
+ }else if(reason==10){
+  if(len!=2)return false;
+  struct fcp_result r;
+  if(!fcats_query(&cpu,tsc_source_ready(),(uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],&r))return false;
+#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_TRACE_L1_LATENCY
+  if(!l1_latency_cpuid(0,(uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],&r))
+#endif
+  firmware_cpu_identity((uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],0,&r);
+#endif
+#ifdef SYLE_M2_NESTED
+  if(firmware_vm.nested_enabled && (uint32_t)firmware_vm.bsp.native.gpr[0]==1)r.c|=1u<<5;
+#endif
+#ifdef SYLE_M2_WINDOWS
+  win_report_cpu_identity(&win_identity,(uint32_t)firmware_vm.bsp.native.gpr[0],&r);
+  win_xstate_cpuid((uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],firmware_vm.bsp.native.extra_cr4,firmware_vm.bsp.mode.cr4,&r);
+  if((uint32_t)firmware_vm.bsp.native.gpr[0]==10&&firmware_vm.bsp.native.pmu_available)
+   r=(struct fcp_result){GPM_CPUID_EAX,GPM_CPUID_EBX,0,0};
+#endif
+  firmware_vm.bsp.native.gpr[0]=r.a;firmware_vm.bsp.native.gpr[1]=r.b;firmware_vm.bsp.native.gpr[2]=r.c;firmware_vm.bsp.native.gpr[3]=r.d;
+  log_text("OVMF.CLOCK_APIC CPUID minimal startup profile\n");
+ }else if(reason==28){
+  if(firmware_vm.bsp.mode.ia32e&&!disk_cr_encoding(rip,q,(unsigned)len))return false;
+  unsigned cr=q&15,access=(q>>4)&3,reg=(q>>8)&15;
+  if((q&~UINT64_C(0xf3f))||(cr!=0&&cr!=3&&cr!=4)||access>1)return false;
+  if(access==0){uint64_t v;struct fcm_state n;if(!reg_read(reg,&v))return false;
+   bool de_transition=cr==4&&((firmware_vm.bsp.mode.cr4^v)&8);
+   if(de_transition){
+    uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);uint64_t hw0,hw4,shadow0,shadow4,mask0,mask4;
+    uint64_t expected_mask=UINT64_MAX;
+#ifdef SYLE_M2_WINDOWS
+    if(firmware_vm.bsp.native_paging)expected_mask&=~UINT64_C(0x80);
+#endif
+    io_instruction_diag(rip);
+    if(!firmware_vm.bsp.irq_session.ready||!irq_identity()||!fboot_cr_encoding(q,(unsigned)len,bytes,count)||!rd(0x6800,&hw0)||!rd(0x6804,&hw4)||
+     !rd(0x6004,&shadow0)||!rd(0x6006,&shadow4)||!rd(0x6000,&mask0)||!rd(0x6002,&mask4)||
+     mask0!=UINT64_MAX||mask4!=expected_mask||shadow0!=firmware_vm.bsp.mode.cr0||((shadow4&mask4)|(hw4&~mask4))!=firmware_vm.bsp.mode.cr4||
+     hw0!=(firmware_vm.bsp.mode.cr0|(host_pool.bsp.host.caps.cr0_fixed0&~UINT64_C(0x80000001)))||hw4!=(firmware_vm.bsp.mode.cr4|0x2000))return false;
+    log_text("OVMF.IRQ DE_config actual_hw4=");log_hex(hw4);log_text(" shadow4=");log_hex(shadow4);
+    log_text(" host_edx=");log_hex(cpu.basic_edx);log_text(" fixed1=");log_hex(host_pool.bsp.host.caps.cr4_fixed1);log_text(" all_MOVDR_failstop\n");
+   }
+   if(!de_mode_write(&firmware_vm.bsp.mode,cr==0?FCM_CR0:(cr==3?FCM_CR3:FCM_CR4),v,&n))return false;
+#ifdef SYLE_M2_WINDOWS
+   /* A CR3 reload changes only the page-table root. VPID is disabled, so
+    * VM entry invalidates the guest translations even for a same-root reload. */
+   if(cr==3){
+    if(!wr(0x6802,n.cr3))return mode_commit_failed();
+    firmware_vm.bsp.mode.cr3=n.cr3;
+   }else
+#endif
+   if(!commit_mode(&n))return false;
+   if(de_transition){uint64_t hw,shadow;if(!rd(0x6804,&hw)||!rd(0x6006,&shadow)||hw!=(v|0x2000)||shadow!=v)return mode_commit_failed();
+    log_text("OVMF.IRQ DE_config readback_hw4=");log_hex(hw);log_text(" shadow4=");log_hex(shadow);log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" configuration_only\n");}
+  }
+  else if(!reg_write(reg,cr==0?firmware_vm.bsp.mode.cr0:(cr==3?firmware_vm.bsp.mode.cr3:firmware_vm.bsp.mode.cr4)))return false;
+
+ }else if(reason==31||reason==32){
+  if((uint32_t)firmware_vm.bsp.native.gpr[2]==0x17){
+   struct fcp_result vendor,signature;uint64_t dr7,event;
+   if(!fcats_query(&cpu,tsc_source_ready(),0,0,&vendor)||!fcats_query(&cpu,tsc_source_ready(),1,0,&signature)||
+    !traced_rd(0x681a,&dr7)||!traced_rd(0x4016,&event)||dr7!=0x400||event)return false;
+   bool intel=vendor.b==0x756e6547&&vendor.d==0x49656e69&&vendor.c==0x6c65746e;
+   uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
+   io_instruction_diag(rip);
+   if(!clock_sync())return false;
+   bool accepted=fpid_apply(&firmware_vm.devices.identity,signature.a,intel,firmware_vm.bsp.native.gpr,rip,(unsigned)len,
+    (unsigned)(cs&3),(uint32_t)reason,bytes,available,true,0,pic_write);
+   log_text("OVMF.CLOCK_APIC virtual_platform_id signature=");log_hex(signature.a);
+   log_text(" intel=");log_hex(intel);log_text(" accepted=");log_hex(accepted);log_text("\n");
+   return accepted;
+  }
+  if((uint32_t)firmware_vm.bsp.native.gpr[2]==0x1b){
+   if(len!=2||firmware_vm.bsp.firmware_apic.failed)return false;
+   uint64_t value=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);
+   struct fag_state staged=firmware_vm.bsp.firmware_apic.device;
+   if(!fag_base(&staged,reason==32,&value))return false;
+   if(!wr(0x681e,rip+len)){firmware_vm.bsp.firmware_apic.failed=true;return false;}
+   firmware_vm.bsp.firmware_apic.device=staged;
+   if(reason==31){firmware_vm.bsp.native.gpr[0]=(uint32_t)value;firmware_vm.bsp.native.gpr[3]=(uint32_t)(value>>32);}
+   return true;
+  }
+  if((uint32_t)firmware_vm.bsp.native.gpr[2]!=0xc0000080){
+#ifdef SYLE_M2_WINDOWS
+   return len==2&&firmware_inject_gp(&firmware_vm.bsp,flags);
+#endif
+#ifdef SYLE_M2_NESTED
+   /* Unsupported MSRs fault in L1; they never reach host RDMSR/WRMSR. */
+   if(firmware_vm.nested_enabled && firmware_vm.bsp.legacy_pic.active && len==2 &&
+      !firmware_vm.bsp.irq_session.active_attempt && !firmware_vm.bsp.halt.halted){
+    return firmware_inject_gp(&firmware_vm.bsp,flags);
+   }
+#endif
+   return false;
+  }
+  if(reason==31){firmware_vm.bsp.native.gpr[0]=(uint32_t)firmware_vm.bsp.mode.efer;firmware_vm.bsp.native.gpr[3]=(uint32_t)(firmware_vm.bsp.mode.efer>>32);}
+  else {struct fcm_state n;uint64_t v=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);uint64_t checked=v;
+#ifdef SYLE_M2_WINDOWS
+   if(cpu.extended_edx&(1u<<20))checked&=~UINT64_C(0x800);
+#endif
+   if(!fcp_efer_allowed(checked)||!de_mode_write(&firmware_vm.bsp.mode,FCM_EFER,v,&n)||!commit_mode(&n))return false;}
+ }else return false;
+ uint64_t next=rip+len;
+#ifdef SYLE_M2_WINDOWS
+ next=x86_flat_user_next_ip(cs,user_ar,next);
+#endif
+ if(!wr(0x681e,next))return mode_commit_failed();
+#ifdef SYLE_M2_WINDOWS
+ if(reason==10&&(cs&3)==3)win_first_exit(&win_user_cpuid_seen,"WIN.USER_CPUID retired_rip=",rip);
+#endif
+ return true;
+}
+static bool dispatch(uint64_t reason){
+#ifdef SYLE_M2_WINDOWS
+ uint64_t start=win_profile_start(reason);
+#endif
+ bool ok=dispatch_exit(reason);
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ if(!ok&&reason==48){
+  struct fmm_memory m={.memory=&firmware_vm.memory};struct fat_exit e={.reason=48};
+  uint64_t ar=0,selector=0,event=0,vector=0;
+  rd(0x681e,&e.rip);rd(0x6400,&e.qualification);rd(0x640a,&e.linear);rd(0x2400,&e.physical);
+  rd(0x6800,&m.cr0);rd(0x6802,&m.cr3);rd(0x6804,&m.cr4);rd(0x2806,&m.efer);
+  rd(0x4816,&ar);rd(0x0802,&selector);m.cs_ar=ar;m.cs_selector=selector;
+  rd(0x681a,&e.dr7);rd(0x4016,&event);e.entry_event=event;
+  rd(0x4408,&vector);e.vectoring=vector;rd(0x4824,&e.blocking);rd(0x6822,&e.pending_debug);
+  rd(0x680c,&e.ds_base);rd(0x6806,&e.es_base);rd(0x680a,&e.ss_base);
+  pci_pt_mmio_failed(0,&m,&e);
+  log_text("PCI_PT.MMIO_REGS rbx=");log_hex(firmware_vm.bsp.native.gpr[1]);
+  log_text(" cr0=");log_hex(m.cr0);log_text(" cr4=");log_hex(m.cr4);
+  log_text(" efer=");log_hex(m.efer);log_text(" claimed=");log_hex(pci_pt_address(e.physical,false));log_text("\n");
+ }
+#endif
+#ifdef SYLE_M2_WINDOWS
+ win_profile_end(reason,start);
+#endif
+ return ok;
+}
+static uint64_t fmg_observed,fmg_reason;
+static bool fmg_io_failed;
+static int fmg_failed_step(struct firmware_vm *,unsigned);
+#ifdef SYLE_M2_DUAL_VCPU
+static bool prepare_parked_ap(struct firmware_vm *vm){
+ if((vm->aps[vm->selected_ap-1]).page||!lvs_init(&(vm->aps[vm->selected_ap-1]).execution.state))return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ unsigned owner=fmp_owner(vm->selected_ap);
+ if(!owner&&!lvn_bind(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.state_ops))return false;
+#else
+ if(!lvn_bind(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.state_ops))return false;
+#endif
+ uint64_t page=alloc(0);
+ if(!page)return false;
+ if(page==host_pool.bsp.host.cpu.page||page==host_pool.bsp.host.vmcs.page||fwm_owned_page(&vm->memory,page))fatal();
+ uint32_t *region=map(0,page);
+ unsigned bits=(host_pool.bsp.host.basic&(1ull<<48))?32:host_pool.bsp.host.caps.physical_bits;
+ if(!region||(page&4095)||(page>>bits)||!wb(0,page)){
+  if(!release(0,page))fatal();
+  return false;
+ }
+ for(unsigned i=0;i<1024;i++)region[i]=0;
+ region[0]=host_pool.bsp.host.basic&0x7fffffff;
+ (vm->aps[vm->selected_ap-1]).page=page;
+#ifdef SYLE_M2_HOST_PARALLEL
+ if(owner){
+  if(!fmp_call(owner,FMP_BIND_VCPU,vm->selected_ap,page))return false;
+ }else
+#endif
+ if(!host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,page))fatal();
+ (vm->aps[vm->selected_ap-1]).execution.mode.cr0=0x60000010;
+ guest_apic_init_mode(&(vm->aps[vm->selected_ap-1]).execution.lapic,0,false);
+ if(!ft100_mmio_init(&(vm->aps[vm->selected_ap-1]).timer,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,clock_source.max_gap))return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ if(owner){
+  for(unsigned i=0;i<15;i++)(vm->aps[vm->selected_ap-1]).execution.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
+  return true;
+ }
+#endif
+ if(!lvb_switch_current(&host_pool.bsp.backend,host_pool.bsp.host.vmcs.page,page))return false;
+ bool ok=fwh_program_reset(&host_pool.bsp.host,(uintptr_t)(fallback_stack+sizeof fallback_stack),(uintptr_t)fallback);
+ for(unsigned i=0;i<15;i++)(vm->aps[vm->selected_ap-1]).execution.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
+ if(!lvb_switch_current(&host_pool.bsp.backend,page,host_pool.bsp.host.vmcs.page))fatal();
+ return ok;
+}
+#endif
+static bool fmg_prepare_runtime(struct firmware_vm *vm){
+#ifdef SYLE_M2_NESTED
+ for(unsigned i=0;vm->nested_enabled&&i<FW_CPU_COUNT;i++){
+  struct nested_l1_context *ctx=&vm->nested[i];
+  *ctx=(struct nested_l1_context){.vmcs={.vmcs_region=NVMX_NONE,.current=NVMX_NONE,.physical_bits=FBOOT_PHYSICAL_BITS},
+   .last_field=NVMX_NONE,.l1_mode=&vm->bsp.mode,.l1_native=&vm->bsp.native,.l1_state=&vm->bsp.state,.l1_ops=&vm->bsp.state_ops,
+   .l1_page=&host_pool.bsp.host.vmcs.page,.debug=&firmware_vm.bsp.debug};
+#ifdef SYLE_M2_DUAL_VCPU
+  if(i){
+   struct firmware_ap_cpu *ap=&vm->aps[i-1];
+   ctx->l1_mode=&ap->execution.mode;ctx->l1_native=&ap->execution.native;
+   ctx->l1_state=&ap->execution.state;ctx->l1_ops=&ap->execution.state_ops;ctx->l1_page=&ap->page;ctx->debug=&ap->execution.debug;
+  }
+#endif
+ }
+ vm->nested_current=vm->nested;
+#endif
+ if(!foc_init(&observation_trace,observation_bytes,sizeof observation_bytes,0,observation_sink))return false;
+ log_text("OVMF.CACHE_KVM nondefault_single_maintenance_fixture\n");
+ log_text("OVMF.CLOCK_APIC begin NONDEFAULT timer32 IRQ experiment; host-tested ownership, native delivery unverified\n");
+ if(!lvn_bind(&vm->bsp.native,&vm->bsp.state_ops)){log_text("OVMF.CLOCK_APIC fail=native_bind\n");return false;}
+ if(!lvs_init(&vm->bsp.state)){log_text("OVMF.CLOCK_APIC fail=state_init\n");return false;}
+ if(!host_pool.resources_ready||!lvb_is_owner(&host_pool.bsp.backend)||!safe())return false;
+ if(!cpu_init()){log_text("OVMF.CLOCK_APIC fail=cpu_profile_host\n");return false;}
+ /* Preparing guest RAM can exceed the maximum gap between clock samples.
+  * Start device clocks after allocation, before exposing them to the guest. */
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(win_warm_restart){
+  if(!fwm_warm_reset(&vm->memory,firmware_probe_start,firmware_probe_end-firmware_probe_start))return false;
+ }else
+#endif
+ if(!prepare_firmware_memory(vm,host_pool.bsp.ops.physical_bits)){log_text("OVMF.CLOCK_APIC fail=memory_prepare\n");if(!fwm_release(&vm->memory))fatal();return false;}
+ perf_early_mark("ram_ready");
+ lpic_init(&vm->devices.pic);
+ if(!fag_init(&vm->bsp.firmware_apic.device)||!clock_init(vm)){log_text("OVMF.CLOCK_APIC source_admission_failed\n");return false;}
+ /* This target has no PIC/PIT/UART IRQ producer, LINT signal source or
+  * router. Enabling this contract is NOT an interrupt-delivery feature. */
+ if(!flq_pic_quiet(&vm->devices.pic)||!fag_lint0_quiet_enable(&firmware_vm.bsp.firmware_apic.device)||
+ !fag_lint1_quiet_enable(&firmware_vm.bsp.firmware_apic.device))return false;
+ const struct fpp_features pm_features={.pm={.sci_control=true,
+#ifdef SYLE_M2_WINDOWS
+ .timer_irq=true,.s5=true,.s5_type=0
+#endif
+ },
+#ifdef SYLE_M2_WINDOWS
+ .absent_dword_port=0x5658
+#endif
+ };
+ if(!fpp_init_features(&vm->devices.pci,vm->bsp.firmware_apic.epoch,vm->bsp.firmware_apic.reference,clock_source.max_gap,&pm_features))return false;
+ log_text("[3/6] CLOCK: Host clock ready\n");
+ log_text("[4/6] RAM: Allocating guest memory...\n");
+ log_text("OVMF.CLOCK_APIC bindings ready\n");
+#ifdef SYLE_FIRMWARE_DISK
+ struct vro_io disk_io;
+ log_text("[5/6] DISK: Probing ATA / USB xHCI storage...\n");
+ if(!disk_legacy_init(vm)||!disk_bytes||!vfr_bind(&vm->devices.disk_ram,&vm->memory,&disk_io)||!disk_transport_init(vm,disk_io,disk_bytes,disk_size)){log_text("[ERROR] DISK backend init failed\n");return false;}
+ perf_mark("storage_ready");
+ log_text("[5/6] DISK: Storage bound\n");
+#ifdef SYLE_FIRMWARE_PERSISTENT
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(!win_warm_restart){
+#endif
+ if(pci_pt_init(krnl_boot_acpi_rsdp(),&vm->memory,host_pool.bsp.backend.apic_id))
+  log_text("[5/6] VTD: PCIe passthrough enabled for devices listed above\n");
+ else if(pci_pt_active())return false;
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ }
+#endif
+#endif
+#endif
+ perf_mark("passthrough_setup_done");
+ if(!fvr_init(&firmware_vm.rom.vars,&vm->memory)){log_text("OVMF.CACHE_KVM fail=vars_ROM_contract\n");return false;}
+ log_text("OVMF.CACHE_KVM vars_ROM_candidate=");log_hex(firmware_vm.rom.vars.address);log_text(" original=");log_hex(firmware_vm.rom.vars.original);log_text("\n");
+#ifdef SYLE_FIRMWARE_CODE_ROM
+ if(!fcode_init(&firmware_vm.rom.code,&vm->memory)){log_text("OVMF.CODE_ROM fail=contract\n");return false;}
+ log_text("OVMF.CODE_ROM candidate=");log_hex(firmware_vm.rom.code.address);
+ log_text(" original=");log_hex(firmware_vm.rom.code.original);log_text("\n");
+#endif
+ if(!fcr_init(&vm->devices.rtc,&vm->memory.layout,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference)){log_text("OVMF.CLOCK_APIC fail=cmos_memory_layout\n");return false;}
+ if(!fwh_rebind_vmcs(&host_pool.bsp.host,&vm->memory,(uint64_t)(uintptr_t)(fallback_stack+sizeof fallback_stack),(uint64_t)(uintptr_t)fallback)){
+  log_text("FWH.OPEN_FAIL cr0=");log_hex(host_pool.bsp.host.host.cr0);
+  log_text(" cr4=");log_hex(host_pool.bsp.host.host.cr4);
+  log_text(" efer=");log_hex(host_pool.bsp.host.host.efer);
+  log_text(" dr7=");log_hex(host_pool.bsp.host.host.dr7);
+  log_text(" dbg=");log_hex(host_pool.bsp.host.host.debugctl);
+  return false;
+ }
+#ifdef SYLE_M2_HOST_PARALLEL
+ if(!fmp_open_lanes())return false;
+#endif
+ unsigned cpu_count=1;
+#ifdef SYLE_M2_DUAL_VCPU
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+  vm->selected_ap=id;
+  bool ok=prepare_parked_ap(vm);
+  vm->selected_ap=1;
+  if(!ok)return false;
+ }
+#ifdef SYLE_M2_WINDOWS
+ /* The guest can schedule a thread on any vCPU after querying CPUID. */
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)
+ {
+  vm->bsp.native.pmu_available &= vm->aps[id-1].execution.native.pmu_available;
+  vm->bsp.native.extra_cr4 &= vm->aps[id-1].execution.native.extra_cr4;
+ }
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)
+ {
+  vm->aps[id-1].execution.native.pmu_available=vm->bsp.native.pmu_available;
+  vm->aps[id-1].execution.native.extra_cr4=vm->bsp.native.extra_cr4;
+ }
+#endif
+ cpu_count=FW_CPU_COUNT;
+#endif
+#ifdef SYLE_M2_WINDOWS
+ log_text("WIN.CPU extra_cr4=");log_hex(vm->bsp.native.extra_cr4);log_text("\n");
+#endif
+ if(!ffc_init(&vm->devices.firmware_config.stream,vm->memory.layout.ram.size,cpu_count))return false;
+#ifdef SYLE_FIRMWARE_HALT
+ uint64_t halt_misc;
+ if(!host_pool.bsp.ops.read_msr(host_pool.bsp.ops.context,0x485,&halt_misc))return false;
+ halt_supported=(halt_misc&0x40)!=0;
+ log_text("OVMF.HLT capability misc=");log_hex(halt_misc);log_text(" supported=");log_hex(halt_supported);log_text("\n");
+ if(!halt_supported)return false;
+#endif
+ uint64_t pin_controls;if(!rd(0x4000,&pin_controls)||!fag_host_events_exit(pin_controls))return false;
+ log_text("OVMF.CLOCK_APIC host_external_nmi_exiting pin=");log_hex(pin_controls);log_text("\n");
+ if(!FW_SHARED_INVEPT()||host_pool.bsp.host.caps.timer_shift>24)return false;
+ for(unsigned i=0;i<15;i++)vm->bsp.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
+ vm->bsp.mode=(struct fcm_state){.cr0=0x60000010};
+ if(!fdr_init(&firmware_vm.bsp.debug_read,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page)||
+    !ftsc_init(&vm->tsc,host_pool.bsp.host.vmcs.page,vm->bsp.firmware_apic.epoch,vm->bsp.firmware_apic.clock.timer.origin,clock_source.max_gap,clock_source.properties.cpu))return false;
+#ifdef SYLE_M2_WINDOWS
+ firmware_vm.tsc.adjustable=true;
+#endif
+ log_text("OVMF.TSC virtual_hz=10MHz boot_origin=");log_hex(firmware_vm.tsc.origin);log_text(" epoch=");log_hex(firmware_vm.tsc.epoch);log_text(" cpu=");log_hex(firmware_vm.tsc.cpu);log_text("\n");
+ perf_mark("vm_ready");
+ fmg_observed=0;
+ log_text("M2 continuous runtime, 64 entries per management call\n");
+ return true;
+}
+static int fmg_run_entries(struct firmware_vm *vm){
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+ if(++win_slice==0)return fmg_failed_step(vm,__LINE__);
+#endif
+ for(unsigned slice=0;slice<64;slice++){
+#ifdef SYLE_BOOT_PERF
+  if(!persistent_service(vm))return fmg_failed_step(vm,__LINE__);
+#endif
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+  if(vm->platform_control.reboot||vm->devices.pci.pm.poweroff)return 0;
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+  const bool parallel_l1=vm->smp.handoff&&firmware_vm.bsp.legacy_pic.active;
+  bool schedule_peers=true;
+#ifdef SYLE_M2_NESTED
+  /* During nested entry/exit, KVM services a single guest interrupt
+   * across multiple L1 exits. Bound the number of full AP rounds on
+   * that path, while preserving unconditional service on BSP idle. */
+  if(vm->nested_enabled&&FW_CPU_COUNT>4&&vm->nested[0].cpu.launched){
+   unsigned interval=1;
+   if(!vm->nested[1].cpu.launched)interval=8;
+   if(FMP_HOST_CPUS>4){
+    /* A full remote round dispatches exits serially on the BSP. Bound
+     * that work per BSP entry, including the INIT/SIPI send sequence. */
+    interval=vm->nested[FW_CPU_COUNT-1].cpu.launched?(FMP_HOST_CPUS+3)/4:8;
+   }
+   schedule_peers=(vm->smp.nested_bsp_turn++%interval)==0;
+  }
+#endif
+  if(!parallel_l1){
+#elif defined(SYLE_M2_HOST_PARALLEL)
+  fmp_cpu_mask parallel_aps=0;
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+  unsigned ap_runs=0,first=vm->smp.ap_cursor;
+  unsigned ap_budget=vm->smp.handoff&&FW_CPU_COUNT>8?8:FW_CPU_COUNT;
+  for(unsigned offset=0;offset+1<FW_CPU_COUNT;offset++){
+   unsigned id=1+first+offset;
+   if(id>=FW_CPU_COUNT)id-=FW_CPU_COUNT-1;
+#else
+  for(unsigned id=1;id<FW_CPU_COUNT;id++){
+#endif
+#if defined(SYLE_M2_NESTED) && NESTED_L1_CPUS > 2
+   if(vm->nested_enabled&&vm->nested[id].pause_backoff){
+    vm->nested[id].pause_backoff--;
+    continue;
+   }
+#endif
+   vm->selected_ap=id;
+#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_M2_NESTED
+   if(vm->nested_enabled&&vm->nested[id].entry.suspended&&vm->nested[id].entry.halted){
+    uint64_t now;uint8_t v;
+    win_pmu_interrupt(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.lapic);
+    if(!linux_lapic_poll(id,&now))return fmg_failed_step(vm,__LINE__);
+    if(!(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending&&
+       (!vm->nested[id].entry.halt_if||!guest_apic_select(&(vm->aps[vm->selected_ap-1]).execution.lapic,&v)))continue;
+   }
+#endif
+   if((vm->aps[vm->selected_ap-1]).spin_retry>firmware_vm.bsp.firmware_apic.reference){
+    uint8_t vector;
+    if(!(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending&&!guest_apic_select(&(vm->aps[vm->selected_ap-1]).execution.lapic,&vector))continue;
+   }
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+   if((vm->aps[vm->selected_ap-1]).pause_until>firmware_vm.bsp.firmware_apic.reference)continue;
+#endif
+   if(vm->smp.handoff&&!(vm->aps[vm->selected_ap-1]).initialized&&!(vm->aps[vm->selected_ap-1]).runnable&&((vm->aps[vm->selected_ap-1]).halt_if||(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending)){
+    uint64_t now;uint8_t v;
+    if(!linux_lapic_poll(id,&now))return fmg_failed_step(vm,__LINE__);
+    (vm->aps[vm->selected_ap-1]).runnable=(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending||guest_apic_select(&(vm->aps[vm->selected_ap-1]).execution.lapic,&v);
+   }
+#if defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
+   if(id<host_pool.count&&(vm->aps[vm->selected_ap-1]).runnable&&vm->smp.handoff&&firmware_vm.bsp.legacy_pic.active
+#ifdef SYLE_M2_NESTED
+      &&(!vm->nested_enabled||(!vm->nested[0].entry.suspended&&!vm->nested[id].entry.suspended))
+#endif
+     ){
+    parallel_aps|=fmp_cpu_bit(id);
+    continue;
+   }
+#endif
+   if(!(vm->aps[vm->selected_ap-1]).runnable)continue;
+   if(!firmware_ap_step())return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_M2_RUNTIME_SMP
+   /* Rotate busy APs between BSP slots so a broadcast cannot make the
+    * BSP wait for an entire oversubscribed round of VM entries. */
+   if(++ap_runs==ap_budget){
+    vm->smp.ap_cursor=id==FW_CPU_COUNT-1?0:id;
+    break;
+   }
+#endif
+  }
+  vm->selected_ap=1;
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+  }
+#endif
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+  if(vm->bsp_halted){
+   BSP_BRANCH("bsp_parked");
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+   if(!fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+#endif
+   return 0;
+  }
+#endif
+#if defined(SYLE_M2_DUAL_VCPU) && defined(SYLE_M2_NESTED)
+  if(vm->nested_enabled&&vm->nested_current->entry.suspended){
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+   if(schedule_peers&&!fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+#endif
+   if(!vm_clock_sync(vm))return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_M2_WINDOWS
+   if(!disk_tick(vm)||(firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)))return fmg_failed_step(vm,__LINE__);
+   if(firmware_vm.interrupts.active){
+    if(!win_ps2_poll()||
+       !firmware_irq_line(vm,4,linux_uart_irq_level(&firmware_vm.devices.legacy.uart.uart))||
+       !firmware_irq_line(vm,9,vm->devices.pci.pm.sci_enabled&&vm->devices.pci.pm.timer_irq_enabled&&vm->devices.pci.pm.timer_status))
+     return fmg_failed_step(vm,__LINE__);
+    if(vm->nested_current->entry.halted){
+     uint64_t now;uint8_t v;
+     win_pmu_interrupt(&vm->bsp.native,&vm->bsp.lapic);
+     if(!linux_lapic_poll(0,&now))return fmg_failed_step(vm,__LINE__);
+     if(!vm->bsp.lapic.nmi_pending&&
+        (!vm->nested_current->entry.halt_if||!guest_apic_select(&vm->bsp.lapic,&v))){
+      BSP_BRANCH("nested_wait_irq");
+      continue;
+     }
+    }
+   }
+#endif
+   BSP_BRANCH("nested_resume");
+#ifdef SYLE_BOOT_PERF
+   bsp_nested_runs++;
+#endif
+   if(!nested_resume_slice())return fmg_failed_step(vm,__LINE__);
+   continue;
+  }
+#endif
+  if(fmg_observed==UINT64_MAX)return fmg_failed_step(vm,__LINE__);
+  /* Diagnostic sampling only: independent of guest code and register values.
+   * Errors and pending interrupt transitions retain their own logging. */
+  vm->trace_quiet=fmg_observed>=16&&(fmg_observed&255)!=0;
+
+  console_sample_quiet=firmware_vm.bsp.irq_session.ready;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+  /* Sample early firmware exits before the interrupt session goes quiet.
+   * Rejected exits and the failure path enable their own diagnostics. */
+  if(fmg_observed>=16&&(fmg_observed&255))console_sample_quiet=true;
+#endif
+  /* Bounded diagnostic expansion only; same per-entry execution slice. */
+  if(!observation_ok()||!vm_clock_sync(vm)||!disk_tick(vm)||firmware_vm.bsp.firmware_apic.failed||!fag_valid(&firmware_vm.bsp.firmware_apic.device))return fmg_failed_step(vm,__LINE__);
+  #ifdef SYLE_DEBUG_L1_PF
+  if(!debug_pf_control(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+#endif
+  struct fcmd_gate entry_debug;
+  uint64_t flags;if(firmware_vm.bsp.debug_read.failed||!de_gate(&entry_debug)||!rd(0x6820,&flags)||(flags&0x100))return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_FIRMWARE_DISK
+  if(!(firmware_vm.bsp.legacy_pic.active?disk_pic_entry_ok(vm,flags):lpic_entry_ok(&vm->devices.pic,flags)))return fmg_failed_step(vm,__LINE__);
+#else
+  if(!lpic_entry_ok(&vm->devices.pic,flags))return fmg_failed_step(vm,__LINE__);
+#endif
+  uint64_t entry_event,vectoring,pending;
+  if(firmware_vm.bsp.firmware_apic.device.lint0_extint_deasserted&&(!flq_pic_quiet(&vm->devices.pic)||
+   !rd(0x4016,&entry_event)||
+#ifdef SYLE_M2_WINDOWS
+   entry_event!=(firmware_exception_pending(vm)?firmware_exception_info(vm):0)||
+#else
+   entry_event||
+#endif
+   (vm->bsp.native.resume&&(!rd(0x4408,&vectoring)||(vectoring&(firmware_vm.bsp.irq_session.ready?UINT64_C(0x80000000):UINT64_MAX))))||
+   !rd(0x6822,&pending)||pending)){log_text("OVMF.CLOCK_APIC reject=lint0_entry_contract\n");return fmg_failed_step(vm,__LINE__);}
+#ifdef SYLE_FIRMWARE_DISK
+  if(firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)){log_text("OVMF.DISK input_before_reservation_failed\n");return fmg_failed_step(vm,__LINE__);}
+#endif
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
+  /* Let an interrupt handler release its shared HAL lock. A spin, halt or
+   * exhausted budget returns the APs to the very next scheduling round. */
+  if(firmware_vm.interrupts.active&&parallel_aps&&vm->bsp.lapic.irq.tpr>=0xd0&&
+     !firmware_vm.bsp.halt.halted&&fmg_reason!=40&&fmg_reason!=52){
+   if(!vm->smp.priority_slots)vm->smp.priority_start=firmware_vm.bsp.firmware_apic.reference;
+   if(vm->smp.priority_slots<7&&firmware_vm.bsp.firmware_apic.reference-vm->smp.priority_start<2500){
+    vm->smp.priority_slots++;
+    parallel_aps=0;
+   }else vm->smp.priority_slots=0;
+  }else vm->smp.priority_slots=0;
+#endif
+  bool pic_connected=true;
+  unsigned lapic_vector=0;
+#ifdef SYLE_M2_DUAL_VCPU
+  /* IMCR reset mode wires the 8259 directly to BSP INTR. In APIC mode
+   * the same physical line instead enters the BSP through LINT0. */
+  if(vm->smp.handoff&&vm->smp.imcr)pic_connected=(vm->bsp.lapic.irq.svr&0x100)&&((vm->bsp.lapic.lvt[3]&0x10700)==0x700);
+#endif
+  (void)pic_connected;
+  uint64_t irq_attempt=0,window_attempt=0;bool staged=false,windowed=false;
+#ifdef SYLE_FIRMWARE_HALT
+  bool halt_receipt=false;
+#endif
+#ifdef SYLE_FIRMWARE_DISK
+  if(firmware_exception_pending(vm)){if(!firmware_exception_entry(vm))return fmg_failed_step(vm,__LINE__);}else
+#ifdef SYLE_M2_WINDOWS
+  if(firmware_vm.interrupts.active){if(!win_irq_before(&lapic_vector))return fmg_failed_step(vm,__LINE__);}else
+#endif
+  if(firmware_vm.bsp.legacy_pic.active){
+#ifdef SYLE_M2_DUAL_VCPU
+   if(vm->smp.handoff&&!firmware_vm.bsp.legacy_pic.window&&!linux_lapic_before(0,&lapic_vector))return fmg_failed_step(vm,__LINE__);
+#endif
+   if(!disk_tick(vm)||(!lapic_vector&&pic_connected&&!disk_pic_before(vm,&staged)))return fmg_failed_step(vm,__LINE__);
+  }else
+#endif
+  if(firmware_vm.bsp.irq_session.ready){
+   struct lei_snapshot snapshot;uint32_t primary;bool priority;
+   if(!irq_snapshot(&snapshot,&primary)||!fiap_select(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,&priority))return fmg_failed_step(vm,__LINE__);
+   if(!firmware_vm.bsp.irq_window.ready&&!fiw_init(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,primary,host_pool.bsp.host.caps.primary))return fmg_failed_step(vm,__LINE__);
+   enum fiw_result gate=fiw_before(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,primary,
+      firmware_vm.bsp.irq_session.owner.pending,priority,&snapshot,0,irq_write,&window_attempt);
+if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.owner.pending || firmware_vm.bsp.irq_session.owner.in_service){
+   log_text("OVMF.IRQ window_gate=");log_hex((uint64_t)(int64_t)gate);
+   log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" priority_ready=");log_hex(priority);
+   log_text(" actual_primary=");log_hex(primary);log_text("\n");
+ }
+   if(gate==FIW_FATAL)return fmg_failed_step(vm,__LINE__);
+   if(gate==FIW_ARMED)windowed=true;
+   if(gate==FIW_READY){
+    if(ftis_before(&firmware_vm.bsp.irq_session,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,&snapshot,0,irq_write,&irq_attempt)!=FTIS_STAGED)return fmg_failed_step(vm,__LINE__);
+    staged=true;
+   }
+  }
+#ifdef SYLE_M2_WINDOWS
+  if(!win_tsc_update(&win_bsp_tsc,firmware_vm.tsc.adjustment,vm->bsp.mode.ia32e))return fmg_failed_step(vm,__LINE__);
+#endif
+  uint64_t quantum=UINT64_C(1)<<24;
+#ifdef SYLE_M2_DUAL_VCPU
+  if(vm->smp.handoff)quantum=UINT64_C(1)<<20;
+#ifdef SYLE_M2_WINDOWS
+  if(firmware_vm.interrupts.native_pause)quantum=UINT64_C(1)<<17;
+#endif
+#endif
+  if(!wr(0x482e,quantum>>host_pool.bsp.host.caps.timer_shift?quantum>>host_pool.bsp.host.caps.timer_shift:1))return fmg_failed_step(vm,__LINE__);
+  if(!firmware_vm.bsp.legacy_pic.active&&firmware_vm.bsp.irq_session.ready){
+   uint64_t entry_info,error,length;
+   if(!irq_identity()||!rd(0x4016,&entry_info)||!rd(0x4018,&error)||!rd(0x401a,&length)||
+      entry_info!=(
+#ifdef SYLE_M2_WINDOWS
+       firmware_exception_pending(vm)?firmware_exception_info(vm):lapic_vector==2?UINT64_C(0x80000202):lapic_vector?(UINT64_C(0x80000000)|lapic_vector):
+#endif
+       staged?UINT64_C(0x80000020):0)||error||length)return fmg_failed_step(vm,__LINE__);
+   if(staged){log_text("OVMF.IRQ staged_entry_readback=");log_hex(entry_info);log_text(" error_length_zero1 VMCS_profile_verified1\n");}
+  }
+  if(!observation_ok()){mode_commit_failed();return fmg_failed_step(vm,__LINE__);}
+#ifdef SYLE_FIRMWARE_HALT
+  if(!halt_entry_check()){log_text("OVMF.HLT entry_state_rejected\n");mode_commit_failed();return fmg_failed_step(vm,__LINE__);}
+  bool entered_halted=firmware_vm.bsp.halt.halted;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
+  /* A halted BSP has no work until a vector is deliverable. Let runnable
+   * peers use their VMCS owners; poll again before attempting a BSP wake. */
+  if(entered_halted&&parallel_aps&&firmware_vm.interrupts.active&&!lapic_vector&&!firmware_exception_pending(vm)&&
+     !staged&&!windowed&&!firmware_vm.bsp.legacy_pic.window){
+   BSP_BRANCH("halt_run_peers");
+   if(!firmware_ap_group(parallel_aps,NULL))return fmg_failed_step(vm,__LINE__);
+   continue;
+  }
+#endif
+#ifdef SYLE_M2_RUNTIME_SMP
+  /* Poll the devices and settle the empty PIC reservation without
+   * spending a preemption quantum in a halted BSP VMCS. */
+  if(FW_CPU_COUNT>8&&entered_halted&&vm->smp.handoff&&firmware_vm.bsp.legacy_pic.active&&
+     !staged&&!lapic_vector&&!firmware_vm.bsp.legacy_pic.window&&!firmware_exception_pending(vm)){
+   if(pic_connected&&!lpr_after(&firmware_vm.bsp.legacy_pic.runtime,&firmware_vm.devices.legacy.master,PMG_NO_ENTRY,0,0,0,irq_write))
+    return fmg_failed_step(vm,__LINE__);
+   BSP_BRANCH("skip_idle_bsp");
+   vm->smp.idle_bsp_skips++;
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+   if(!fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+#endif
+   continue;
+  }
+#endif
+#endif
+#ifdef SYLE_FIRMWARE_CONSOLE
+#ifdef SYLE_FIRMWARE_DISK
+  if(!firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)){log_text("OVMF.CONSOLE input_error\n");return fmg_failed_step(vm,__LINE__);}
+#else
+  if(!console_poll()){log_text("OVMF.CONSOLE input_error\n");return fmg_failed_step(vm,__LINE__);}
+#endif
+#endif
+#if defined(SYLE_BOOT_PERF) && defined(SYLE_FIRMWARE_HALT)
+  uint64_t halt_entry_event=0;
+  if(entered_halted)(void)rd(0x4016,&halt_entry_event);
+#endif
+  if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+  BSP_BRANCH("run_bsp");
+  vm->bsp.native.entry_status=UINT32_MAX;
+  enum lvs_result result;
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+  const bool run_ap_after_receipt=parallel_l1&&(staged||windowed||lapic_vector||firmware_vm.bsp.legacy_pic.window||
+                                               firmware_exception_pending(vm)||entered_halted);
+  if(parallel_l1&&schedule_peers&&!run_ap_after_receipt){
+   if(!fmp_runtime_group(&result))return fmg_failed_step(vm,__LINE__);
+  }else
+#elif defined(SYLE_M2_HOST_PARALLEL)
+  /* A staged BSP receipt must commit before an AP exit can enqueue a
+   * higher-priority IPI or touch the same device. */
+  const bool run_ap_after_receipt=parallel_aps&&(
+#ifdef SYLE_TRACE_E1_CR8
+      e1_trace.active||
+#endif
+      staged||windowed||lapic_vector||
+      firmware_vm.bsp.legacy_pic.window||firmware_exception_pending(vm)||entered_halted);
+  if(parallel_aps&&!run_ap_after_receipt){
+   if(!firmware_ap_group(parallel_aps,&result))return fmg_failed_step(vm,__LINE__);
+  }else
+#endif
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+  result=win_run(0,&vm->bsp.state,&vm->bsp.state_ops);
+#else
+  result=lvs_run(&vm->bsp.state,&vm->bsp.state_ops);
+#endif
+  if(!safe())fatal();
+#ifdef SYLE_M2_NESTED
+  /* A register-only VMCS12 access with L1 interrupts disabled cannot
+   * consume a PIC event. Share an empty PIC reservation across a bounded
+   * burst. Every entry still saves/restores host state. Return the first
+   * other exit, including interrupt-window and preemption, to normal dispatch. */
+  if(vm->nested_enabled&&vm->nested_current->vmcs.active&&firmware_vm.bsp.legacy_pic.active&&!lapic_vector&&!staged&&!windowed&&
+     !firmware_vm.bsp.legacy_pic.window&&!firmware_exception_pending(vm)&&!entered_halted){
+   for(unsigned burst=0;burst<16&&slice<63&&result==LVS_EXIT&&vm->bsp.native.entry_status==1;burst++){
+    uint64_t reason;
+#ifdef SYLE_M2_DUAL_VCPU
+    if(!rd(0x4402,&reason)||!linux_nested_register_exit(reason))break;
+#else
+    uint64_t info,rflags;
+    if(!rd(0x4402,&reason)||(reason!=23&&reason!=25)||
+       !rd(0x440e,&info)||!(info&(1u<<10))||
+       !rd(0x6820,&rflags)||(rflags&0x200))break;
+#endif
+    if(fmg_observed>=UINT64_MAX-1||!dispatch(reason))return fmg_failed_step(vm,__LINE__);
+    fmg_observed++;slice++;
+    if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+    vm->bsp.native.resume=1;vm->bsp.native.entry_status=UINT32_MAX;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+    result=win_run(0,&vm->bsp.state,&vm->bsp.state_ops);
+#else
+    result=lvs_run(&vm->bsp.state,&vm->bsp.state_ops);
+#endif
+    if(!safe())fatal();
+   }
+  }
+#endif
+  uint64_t raw_reason=0,raw_vector=0,raw_interrupt=0;bool exit_fields=false;
+  if(vm->bsp.native.entry_status==1&&result==LVS_EXIT){
+#ifdef SYLE_M2_WINDOWS
+   if(firmware_vm.bsp.native_paging&&!win_sync_paging(&vm->bsp.mode))return fmg_failed_step(vm,__LINE__);
+#endif
+   exit_fields=rd(0x4402,&raw_reason)&&rd(0x4408,&raw_vector)&&rd(0x4404,&raw_interrupt)&&
+      raw_reason<=UINT32_MAX&&raw_vector<=UINT32_MAX&&raw_interrupt<=UINT32_MAX;
+  }
+#ifdef SYLE_FIRMWARE_DISK
+  if(firmware_exception_pending(vm)){
+   if(!firmware_exception_after(vm,vm->bsp.native.entry_status==1&&result==LVS_EXIT&&exit_fields&&safe(),(uint32_t)raw_reason,(uint32_t)raw_vector,(uint32_t)raw_interrupt))return fmg_failed_step(vm,__LINE__);
+  }else
+#ifdef SYLE_M2_WINDOWS
+  if(firmware_vm.interrupts.active){
+   if(lapic_vector){
+    if(!vcpu_event_commit(&vm->bsp.event_commit,&vm->bsp.lapic,
+       lapic_vector,exit_fields&&!vm->bsp.state.host_dirty,raw_reason,raw_vector,0,pic_write))return fmg_failed_step(vm,__LINE__);
+    perf_irq_event("accepted",lapic_vector,0,0);
+    firmware_vm.interrupts.accepted++;
+    staged=halt_receipt=true;
+   }
+   win_tpr_readback("shadow_readback");
+  }else
+#endif
+  if(firmware_vm.bsp.legacy_pic.active){
+#ifdef SYLE_M2_DUAL_VCPU
+   if(lapic_vector){
+    if(!exit_fields||result!=LVS_EXIT||!linux_lapic_after(0,lapic_vector,raw_reason,raw_vector,exit_fields&&!vm->bsp.state.host_dirty))return fmg_failed_step(vm,__LINE__);
+    staged=halt_receipt=true;
+   }else
+#endif
+   if(pic_connected&&!disk_pic_after(vm,vm->bsp.native.entry_status==1&&result==LVS_EXIT&&exit_fields&&safe()&&irq_identity(),(uint32_t)raw_reason,(uint32_t)(raw_vector&0x80000000?raw_vector:0),&halt_receipt)){
+    fmg_reason=raw_reason;
+    return fmg_failed_step(vm,__LINE__);
+   }
+  }else
+#endif
+  if(staged){
+   struct fine_outcome evidence={.evidence={
+    .observed={host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,irq_attempt},.staged_info=0x80000020,
+    .native_status=vm->bsp.native.entry_status,.reason=(uint32_t)raw_reason,.vectoring=(uint32_t)raw_vector,
+    .exit_interruption=(uint32_t)raw_interrupt,.run_reported_exit=result==LVS_EXIT,
+    .host_restored=!vm->bsp.state.host_dirty&&safe(),.profile_admitted=irq_identity()},
+    .run_result=result,.status_sentinel_set=true,.exit_fields_read=exit_fields};
+   enum ftis_result receipt=ftid_after(&firmware_vm.bsp.irq_session,&evidence,0,irq_write);
+   log_text("OVMF.IRQ receipt=");log_hex((uint64_t)(int64_t)receipt);
+   log_text(" attempt=");log_hex(irq_attempt);log_text(" native_status=");log_hex(vm->bsp.native.entry_status);
+   log_text(" reason=");log_hex(raw_reason);log_text(" vectoring=");log_hex(raw_vector);log_text("\n");
+   log_text("OVMF.IRQ receipt_owner pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
+   log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text(" reserved=");log_hex(firmware_vm.bsp.irq_session.owner.reserved);
+   log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text("\n");
+   if(receipt!=FTIS_ACCOUNTED)return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_FIRMWARE_HALT
+   halt_receipt=true;
+#endif
+  }
+  if(windowed){
+   uint64_t actual_primary;
+   if(!exit_fields||!irq_identity()||!rd(0x4002,&actual_primary)||actual_primary>UINT32_MAX||
+    fiw_after(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,window_attempt,(uint32_t)actual_primary,
+      (uint32_t)raw_reason,true,0,irq_write)!=FIW_RECHECK)return fmg_failed_step(vm,__LINE__);
+  }
+  if(result!=LVS_EXIT||!exit_fields){
+   console_sample_quiet=false;observation_deferred=false;
+   log_text("OVMF.IRQ unproven_exit result=");log_hex(result);log_text(" status=");log_hex(vm->bsp.native.entry_status);
+   uint64_t error=0;if(rd(0x4400,&error)){log_text(" vm_instruction_error=");log_hex(error);}
+   log_text(" raw_reason=");log_hex(raw_reason);log_text("\n");
+   return fmg_failed_step(vm,__LINE__);
+  }
+#ifdef SYLE_FIRMWARE_HALT
+  if(entered_halted&&!halt_after_entry(vm->bsp.native.entry_status==1&&!vm->bsp.state.host_dirty&&safe()&&irq_identity(),staged,halt_receipt))return fmg_failed_step(vm,__LINE__);
+  if(entered_halted&&halt_receipt&&!firmware_vm.bsp.halt.halted)perf_wake(halt_entry_event&255);
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+  /* Receipts are settled. Finish a short HPET/TSC read sequence here
+   * even at the end of a management slice, before running the AP. */
+  if(vm->smp.handoff&&firmware_vm.bsp.legacy_pic.active&&!windowed&&!firmware_vm.bsp.legacy_pic.window&&!firmware_exception_pending(vm)){
+   for(unsigned burst=0;burst<3&&linux_clock_read_exit(raw_reason);burst++){
+    if(fmg_observed>=UINT64_MAX-1||!dispatch(raw_reason))return fmg_failed_step(vm,__LINE__);
+    fmg_observed++;slice++;
+    if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+    vm->bsp.native.resume=1;vm->bsp.native.entry_status=UINT32_MAX;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+    result=win_run(0,&vm->bsp.state,&vm->bsp.state_ops);
+#else
+    result=lvs_run(&vm->bsp.state,&vm->bsp.state_ops);
+#endif
+    if(!safe())fatal();
+#ifdef SYLE_M2_WINDOWS
+    if(result==LVS_EXIT&&vm->bsp.native.entry_status==1&&firmware_vm.bsp.native_paging&&!win_sync_paging(&vm->bsp.mode))
+     return fmg_failed_step(vm,__LINE__);
+#endif
+    if(result!=LVS_EXIT||vm->bsp.native.entry_status!=1||!rd(0x4402,&raw_reason)||raw_reason>UINT32_MAX)
+     return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_M2_WINDOWS
+    /* This entry can retire MOV CR8 before exiting on HLT. Publish its
+     * hardware TPR before dispatching the exit or selecting a wake vector. */
+    if(firmware_vm.interrupts.active)win_tpr_readback(bsp_clock_readback);
+#endif
+   }
+  }
+#endif
+#ifdef SYLE_M2_RUNTIME_PARALLEL
+  if(parallel_l1){
+   /* CPU 0 also owns vCPUs 4, 8, ... . Let them run even while the
+    * BSP stays runnable or waits in an interrupt-disabled spin loop. */
+   if(schedule_peers&&(run_ap_after_receipt||(vm->smp.local_ap_turn&&FW_CPU_COUNT>FMP_HOST_CPUS))&&
+      !fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+   if(schedule_peers)vm->smp.local_ap_turn=!vm->smp.local_ap_turn;
+  }
+#elif defined(SYLE_M2_HOST_PARALLEL)
+  if(run_ap_after_receipt){
+#ifdef SYLE_M2_WINDOWS
+   /* Recheck the pre-entry candidate mask after committing the BSP receipt.
+    * The group commits all AP receipts before dispatching any peer's IPI. */
+   for(unsigned id=1;id<FW_CPU_COUNT;id++)
+    if(!vm->aps[id-1].runnable)parallel_aps&=~(fmp_cpu_bit(id));
+   if(parallel_aps&(parallel_aps-1)){
+#ifdef SYLE_TRACE_WINDOWS_IPI
+    win_post_receipt_group=true;
+#endif
+    if(!vm_clock_sync(vm)||!firmware_ap_group(parallel_aps,NULL))return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_TRACE_WINDOWS_IPI
+    win_post_receipt_group=false;
+#endif
+   }else
+#endif
+   {
+    for(unsigned id=1;id<FW_CPU_COUNT;id++){
+     if(!(parallel_aps&(fmp_cpu_bit(id))))continue;
+     vm->selected_ap=id;
+     if((vm->aps[vm->selected_ap-1]).runnable&&!firmware_ap_step())return fmg_failed_step(vm,__LINE__);
+    }
+    vm->selected_ap=1;
+   }
+  }
+#endif
+  fmg_reason=raw_reason;
+  if(!vm_clock_sync(vm))return fmg_failed_step(vm,__LINE__);
+#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_TRACE_E1_CR8
+  if(fmg_reason==37){vm->bsp.native.resume=1;goto fmg_accounted;}
+#endif
+  if(fmg_reason==43&&firmware_vm.bsp.tpr.value&&firmware_vm.bsp.tpr.threshold){
+   /* TPR-below-threshold is a trap after MOV CR8 has retired. */
+   vm->bsp.native.resume=1;goto fmg_accounted;
+  }
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(fmg_reason==1&&pci_pt_active()){
+   __asm__ volatile("sti; nop; cli":::"memory");
+   pci_pt_deliver_pending();
+   vm->bsp.native.resume=1;goto fmg_accounted;
+  }
+#endif
+  if(fmg_reason==7){
+#ifdef SYLE_FIRMWARE_DISK
+   if(firmware_vm.bsp.legacy_pic.active){
+    if(!firmware_vm.bsp.legacy_pic.window||!gw_window_exit(0,disk_read_field,irq_write,firmware_vm.bsp.legacy_pic.runtime.must_one,firmware_vm.bsp.legacy_pic.runtime.allowed_one))return fmg_failed_step(vm,__LINE__);
+    firmware_vm.bsp.legacy_pic.window=false;vm->bsp.native.resume=1;goto fmg_accounted;
+   }
+#endif
+   if(!windowed)return fmg_failed_step(vm,__LINE__);
+   vm->bsp.native.resume=1;goto fmg_accounted; /* Fresh next gate, no RIP/RF write or receipt. */
+  }
+  uint64_t rip=0,q=0;rd(0x681e,&rip);rd(0x6400,&q);
+  if(!firmware_vm.trace_quiet){
+  log_text("OVMF.CLOCK_APIC exit reason=");log_hex(fmg_reason);log_text(" rip=");log_hex(rip);log_text(" qual=");log_hex(q);log_text(" cr0=");log_hex(vm->bsp.mode.cr0);log_text(" cr4=");log_hex(vm->bsp.mode.cr4);log_text(" efer=");log_hex(vm->bsp.mode.efer);log_text(" rax=");log_hex(vm->bsp.native.gpr[0]);log_text(" rcx=");log_hex(vm->bsp.native.gpr[2]);if(fmg_reason==48){uint64_t gpa=0;rd(0x2400,&gpa);log_text(" gpa=");log_hex(gpa);}log_text("\n");
+  }
+  if(fmg_reason>UINT16_MAX||!dispatch(fmg_reason)){
+   console_sample_quiet=false;io_instruction_diag(rip);log_text("OVMF.DISK rejected_rax=");log_hex(vm->bsp.native.gpr[0]);log_text(" rcx=");log_hex(vm->bsp.native.gpr[2]);log_text(" rdx=");log_hex(vm->bsp.native.gpr[3]);log_text("\n");log_text("OVMF.PM_DELAY dispatch_rejected reason=");log_hex(fmg_reason);log_text(" rip=");log_hex(rip);log_text(" qual=");log_hex(q);log_text("\n");return fmg_failed_step(vm,__LINE__);
+  }
+
+  vm->bsp.native.resume=1;
+fmg_accounted:
+  fmg_observed++;
+#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  if(pci_pt_active()&&firmware_vm.interrupts.active){
+   static uint64_t pci_pt_next_dump;
+   static unsigned pci_pt_dumps;
+   if(firmware_vm.bsp.firmware_apic.reference>=pci_pt_next_dump){
+    if(pci_pt_next_dump){
+     pci_pt_log_status();
+#ifndef SYLE_BOOT_PERF
+     host_log_checkpoint();
+#endif
+     if(pci_pt_dumps<4u)pci_pt_dumps++;
+    }
+    pci_pt_next_dump=firmware_vm.bsp.firmware_apic.reference+(pci_pt_dumps<4u?UINT64_C(150000000):UINT64_C(600000000));
+   }
+  }
+#endif
+#ifdef SYLE_M2_HOST_PARALLEL
+  if(vm->devices.pci.pm.poweroff)return 0;
+#else
+  if(vm->devices.pci.pm.poweroff){
+   extern void log_output_mode(unsigned);
+   log_output_mode(0);
+   log_text("\nWIN.ACPI_S5_SHUTDOWN flushing storage and logs...\n");
+#ifdef SYLE_FIRMWARE_PERSISTENT
+   pci_pt_log_status();
+   if(!firmware_vm.devices.backing.store.flush(firmware_vm.devices.backing.store.ctx)||!pci_pt_quiesce_restart())
+    return fmg_failed_step(vm,__LINE__);
+   host_log_checkpoint();
+   if(!pci_pt_shutdown())return fmg_failed_step(vm,__LINE__);
+#endif
+   if(!fwb_kvm_environment()){
+    log_text("WIN.ACPI_S5_SHUTDOWN bare-metal reboot via 0xCF9...\n");
+    __asm__ volatile("outb %0,%1"::"a"((uint8_t)0x06),"Nd"((uint16_t)0xcf9):"memory");
+    for(;;)__asm__ volatile("cli;hlt");
+   }
+   return fmg_failed_step(vm,__LINE__);
+  }
+#endif
+#endif
+  if(fmg_io_failed)return fmg_failed_step(vm,__LINE__);
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+  if(vm->platform_control.reboot)return 0;
+#else
+  if(vm->platform_control.reboot)return fmg_failed_step(vm,__LINE__);
+#endif
+ }
+ return 0;
+}
+
+#include "../firmware_managed.inc"

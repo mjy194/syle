@@ -1,4 +1,4 @@
-#include "../firmware_observer_trace.h"
+#include "../../hv/firmware_observer_trace.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

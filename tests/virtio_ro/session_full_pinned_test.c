@@ -2,7 +2,7 @@
 #define main legacy_host_main
 #include "../../krnl/tests/linux_vcpu_host.c"
 #undef main
-#include "../../krnl/linux_guest_role_binding.h"
+#include "../../hv/linux_guest_role_binding.h"
 #include "session_authority.h"
 #include <setjmp.h>
 #include <stdlib.h>
@@ -40,7 +40,7 @@ static uint64_t allocate_role(void *ctx,enum sg_memory_role role){
 static bool free_owned(void *ctx,uint64_t pa){
  unsigned n;if(!lookup(pa,&n)||pa==retain)return false;
  if(n>=COUNT)assert(!m.active&&m.used[n-COUNT]);
- else assert(!session.enabled&&!session.host.active);
+ else assert(!session.enabled&&!session.host.cpu.active);
  if(!vsa_release(ctx,pa))return false;
  if(n>=COUNT){m.used[n-COUNT]=false;m.live--;}
  return true;
@@ -51,7 +51,7 @@ static bool vmx_on(void *ctx,uint64_t pa){(void)ctx;unsigned n;assert(!m.active&
 static bool vmx_clear(void *ctx,uint64_t pa){(void)ctx;unsigned n;assert(m.active&&lookup(pa,&n)&&n==COUNT+1&&held[n]);return tick()&&m.block!=1;}
 static bool vmx_load(void *ctx,uint64_t pa){(void)ctx;unsigned n;assert(m.active&&lookup(pa,&n)&&n==COUNT+1&&held[n]);return tick();}
 static bool prepared(void *ctx,struct lgs_session *s){(void)ctx;assert(s==&session);ram.eptp=s->memory.eptp;return true;}
-static bool barrier(void *ctx){assert(ctx==&authority&&binding.close_inflight&&!session.host.active&&!session.host.ready&&!m.active);
+static bool barrier(void *ctx){assert(ctx==&authority&&binding.close_inflight&&!session.host.cpu.active&&!session.host.ready&&!m.active);
  assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)==-SYLE_GUEST_EBUSY);
  assert(guest_control_call(&ctl,1,SYLE_GUEST_CREATE,0,1)==-SYLE_GUEST_EBUSY);
  barriers++;if(deny_barrier||epoch!=authority.owned.epoch)return false;
@@ -59,7 +59,7 @@ static bool barrier(void *ctx){assert(ctx==&authority&&binding.close_inflight&&!
  return true;
 }
 static bool enable(void *ctx){(void)ctx;return true;}
-static bool disable(void *ctx){(void)ctx;assert(!session.host.active&&!m.active&&!m.live);for(unsigned n=0;n<TOTAL;n++)assert(!held[n]);disables++;return !disable_fail;}
+static bool disable(void *ctx){(void)ctx;assert(!session.host.cpu.active&&!m.active&&!m.live);for(unsigned n=0;n<TOTAL;n++)assert(!held[n]);disables++;return !disable_fail;}
 static bool safe(void *ctx){(void)ctx;return true;}
 static bool read_field(void *ctx,uint32_t field,uint64_t *v){(void)ctx;(void)field;(void)v;return false;}
 static bool dispatch(void *ctx,struct lgs_session*s,uint32_t reason){(void)ctx;(void)s;(void)reason;return false;}
@@ -81,7 +81,7 @@ int main(int argc,char **argv){
   assert(ctl.state==SYLE_GUEST_EMPTY&&!session.enabled&&!m.active&&!pmm_get_stats().allocated_pages&&ends==1&&barriers==1);
   puts("actual controller/session/LGM/lvh/PMM: first EPT map failure + pinned rollback through barrier PASS; host maps/mock VMX");
  }else{
-  assert(guest_control_call(&ctl,1,SYLE_GUEST_CREATE,0,1)==1&&pmm_get_stats().allocated_pages==TOTAL&&session.host.active);
+  assert(guest_control_call(&ctl,1,SYLE_GUEST_CREATE,0,1)==1&&pmm_get_stats().allocated_pages==TOTAL&&session.host.cpu.active);
   assert(!memcmp(bytes+session.memory.plan.initrd_addr,initrd,rn));
   m.block=3;assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)<0&&m.active&&!barriers&&!disables&&pmm_get_stats().allocated_pages==TOTAL);
   m.block=0;deny_barrier=true;assert(guest_control_call(&ctl,1,SYLE_GUEST_REAP,0,0)<0&&!m.active&&barriers==1&&!disables&&pmm_get_stats().allocated_pages==TOTAL);unsigned calls=m.calls;

@@ -1,3 +1,4 @@
+#include "../../hv/arch/x86/vmx/io_instruction.h"
 #include "firmware_pci_bus.h"
 void vfb_abort(struct vfb*s){if(s){s->failed=true;s->board.failed=true;s->disk.failed=true;s->disk.backend.failed=true;}}
 static bool canonical(uint64_t a){return (a>>47)==0||(a>>47)==0x1ffff;}
@@ -22,7 +23,7 @@ bool vfb_io(struct vfb*s,uint64_t g[15],uint64_t rip,unsigned cpl,uint64_t q,uns
  if(s->projected&&port==0xb008&&!vpc_pm_decode(&s->projection,&s->board.pm)){vfb_abort(s);s->busy=false;return false;}
  bool bar=s->disk.bar&&!s->disk.probe&&(s->disk.command&1)&&port>=s->disk.bar&&port-s->disk.bar<64;
  if(!cfg&&!bar){bool ok=fpp_io(&s->board,g,rip,cpl,q,len,epoch,ref,b,available,true,ctx,wr);s->busy=false;if(!ok||s->failed){vfb_abort(s);return false;}return true;}
- if(!fpm_sample(&s->board.pm,epoch,ref)||!fpp_encoding(q,len,b,available)||!g||!wr||cpl||!canonical(rip)||rip>UINT64_MAX-len||!canonical(rip+len)||
+ if(!fpm_sample(&s->board.pm,epoch,ref)||!vmx_scalar_io_encoding(q,len,b,available)||!g||!wr||cpl||!canonical(rip)||rip>UINT64_MAX-len||!canonical(rip+len)||
  (!(q&64)&&(uint16_t)g[3]!=port)){vfb_abort(s);s->busy=false;return false;}
  struct vrt next=s->disk;struct vpc config=s->projection;struct fpm_state pm=s->board.pm;uint32_t value=(uint32_t)g[0];if(w<4)value&=(1u<<(8*w))-1;
  bool ok;

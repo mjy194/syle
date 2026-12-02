@@ -1,5 +1,5 @@
-#include "../lapic.h"
-#include "../ept.h"
+#include "../../hv/lapic.h"
+#include "../../hv/ept.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

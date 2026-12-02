@@ -24,9 +24,10 @@ uint64_t pmm_alloc_page_below(uint64_t limit) {
     assert(p!=MAP_FAILED && (uintptr_t)p<limit);
     allocations[allocated++]=p;return (uintptr_t)p;
 }
+uint64_t pmm_alloc_page(void) { return pmm_alloc_page_below(pmm_address_limit()); }
 void panic(const char *s) { fprintf(stderr,"panic: %s\n",s);abort(); }
 void log_text(const char *s) { (void)s; }
-void log_hex(UINT64 n) { (void)n; }
+void log_hex(uint64_t n) { (void)n; }
 static void reset(void) {
     for(unsigned i=0;i<allocated;++i)assert(!munmap(allocations[i],4096));
     allocated=0;tables=0;flushes=0;ap_start_attempted=0;

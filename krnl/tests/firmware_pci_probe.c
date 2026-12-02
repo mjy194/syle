@@ -1,4 +1,4 @@
-#include "../firmware_pci_probe.h"
+#include "../../hv/firmware_pci_probe.h"
 #include <assert.h>
 #include <stdio.h>
 static void no(struct fpi_state*s,unsigned p,unsigned w,bool in){struct fpi_state old=*s;uint64_t r=0x123456789abcdef0,save=r;assert(!fpi_io(s,p,w,in,&r));assert(s->address==old.address&&r==save);}

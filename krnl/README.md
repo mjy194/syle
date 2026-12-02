@@ -1,5 +1,7 @@
 # Syle krnl 当前实现
 
+虚拟化实现已迁入 [hv](../hv/README.md)，并作为 syle_hv 对象库参与链接。此目录保留宿主内核及尚待细分的混合组件。
+
 `krnl.elf` 是独立的固定地址 ELF，boot 从 ESP 读取并加载，EFI 不链接内核。
 内核通过 `RDI` 接收 V4 交接记录，详见 [EFI 与内核的启动协议](../boot/README.md#efi-与内核的启动协议)。
 

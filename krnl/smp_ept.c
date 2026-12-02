@@ -1,7 +1,7 @@
 #include "smp_ept.h"
 #include "memory.h"
 #include "paging.h"
-#include "vmx_memory.h"
+#include "../hv/vmx_memory.h"
 #include "arch/x86_64/exceptions.h"
 extern const unsigned char smp_guest_payload_start[],smp_guest_payload_end[];
 static uint64_t *view(uint64_t hpa){return paging_phys_to_virt(hpa);}

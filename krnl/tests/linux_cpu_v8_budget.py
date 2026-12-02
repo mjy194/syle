@@ -1,5 +1,5 @@
 from pathlib import Path
-s=Path(__file__).resolve().parents[1]
+s=Path(__file__).resolve().parents[2]/"hv"
 a=(s/'linux_cpu_v7.c').read_text()
 b=(s/'linux_cpu_v8.c').read_text()
 assert a.count('index<16')==1 and a.count('index==15')==4

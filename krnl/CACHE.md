@@ -92,7 +92,7 @@ not counted as hardware VMX passes; the two KVM UC runs above supply that proof.
 
 ## N27: registered UC through real nested EPT
 
-`cache_registered.c` is a one-lease, one-composed-context service. It repeats
+`hv/experiments/cache/cache_registered.c` is a one-lease, one-composed-context service. It repeats
 N26's real MADT/no-AP and capability gates before allowing any transition.
 A dedicated allocator-owned L1 GPA f000 backing page is used, not L2's stack
 page8000. EPT01 initially detaches its only alias and flushes; host transitions

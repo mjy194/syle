@@ -4,7 +4,7 @@
 #undef main
 static void user_dispatch_setup(void){
  user_setup();setup(true);memcpy(mock.f,user_fields,sizeof mock.f);
- session.memory=user_session.memory;session.host.active=session.host.ready=true;
+ session.memory=user_session.memory;session.host.cpu.active=session.host.ready=true;
  dispatch.pf=(struct lpfg_state){4,15,false,true};dispatch.high=LHP_CONSUMED;
 }
 static void consecutive_setup(void){

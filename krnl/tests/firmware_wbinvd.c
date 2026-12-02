@@ -1,10 +1,20 @@
-#include "../firmware_wbinvd.h"
+#include "../../hv/firmware_wbinvd.h"
 #include <assert.h>
 #include <stdio.h>
-struct mock {unsigned maintain,write,order,samples,fail_sample;bool fail_maintain,fail_write;uint64_t rip;};
-static bool sample(void*x){struct mock*m=x;assert(m->order==0||m->order==2);m->order++;m->samples++;return m->samples!=m->fail_sample;}
-static bool maintain(void*x){struct mock*m=x;assert(m->order==1);m->order=2;m->maintain++;return !m->fail_maintain;}
-static bool write_rip(void*x,uint32_t field,uint64_t value){struct mock*m=x;assert(m->order==3&&field==0x681e);m->order=4;m->write++;m->rip=value;return !m->fail_write;}
+struct mock {unsigned maintain,write,order,samples,fail_sample;bool fail_maintain,fail_write;uint64_t rip;struct fwb_state *state;unsigned reenter;};
+static bool sample(void*);
+static bool maintain(void*);
+static bool write_rip(void*,uint32_t,uint64_t);
+static void reenter(struct mock *m){
+ if(!m->state||m->order!=m->reenter)return;
+ const uint8_t instruction[]={0x0f,0x09};
+ assert(!fwb_apply(m->state,54,0,0x8000,2,0,instruction,2,true,true,
+                  m,sample,maintain,write_rip));
+ assert(m->state->failed&&m->state->busy);
+}
+static bool sample(void*x){struct mock*m=x;assert(m->order==0||m->order==2);m->order++;m->samples++;reenter(m);return m->samples!=m->fail_sample;}
+static bool maintain(void*x){struct mock*m=x;assert(m->order==1);m->order=2;m->maintain++;reenter(m);return !m->fail_maintain;}
+static bool write_rip(void*x,uint32_t field,uint64_t value){struct mock*m=x;assert(m->order==3&&field==0x681e);m->order=4;m->write++;m->rip=value;reenter(m);return !m->fail_write;}
 int main(void){
  const uint8_t good[]={0x0f,0x09};struct fwb_state s={0};struct mock m={0};
  assert(fwb_apply(&s,54,0,0x8000,2,0,good,2,true,true,&m,sample,maintain,write_rip));
@@ -28,7 +38,7 @@ int main(void){
   if(t==16)q=UINT64_MAX;
   if(t==17)m.fail_sample=1;
   if(t==18)m.fail_sample=2;
-  assert(!fwb_apply(&s,reason,q,rip,len,cpl,t==13?0:bytes,n,true,admitted,&m,t==19?0:sample,t==14?0:maintain,t==15?0:write_rip)&&s.failed);
+  assert(!fwb_apply(&s,reason,q,rip,len,cpl,t==13?0:bytes,n,true,admitted,&m,t==19?0:sample,t==14?0:maintain,t==15?0:write_rip)&&s.failed&&!s.busy);
   assert(m.maintain==((t==11||t==12||t==18)?1u:0u)&&m.write==(t==12?1u:0u));
   assert(m.samples==((t==12||t==18)?2u:(t==11||t==17)?1u:0u));
   unsigned previous=m.order;
@@ -36,5 +46,22 @@ int main(void){
  }
  m=(struct mock){0};assert(!fwb_apply(0,54,0,0x8000,2,0,good,2,true,true,&m,sample,maintain,write_rip)&&!m.order);
  s=(struct fwb_state){0};assert(fwb_apply(&s,54,0,0xffff800000001000ULL,2,0,good,2,true,true,&m,sample,maintain,write_rip)&&m.rip==0xffff800000001002ULL);
- puts("WBINVD host-only transaction: strict admission, callback order, irreversible-failure latch PASS");return 0;
+ /* Each callback may report success after a rejected recursive call. The
+  * outer transaction must still stop before the next irreversible effect. */
+ for(unsigned stage=1;stage<=4;stage++){
+  s=(struct fwb_state){0};m=(struct mock){.state=&s,.reenter=stage};
+  assert(!fwb_apply(&s,54,0,0x8000,2,0,good,2,true,true,&m,sample,maintain,write_rip));
+  assert(s.failed&&!s.busy&&m.order==stage);
+  assert(m.maintain==(stage>=2?1u:0u)&&m.write==(stage==4?1u:0u));
+  unsigned previous=m.order;
+  assert(!fwb_apply(&s,54,0,0x8000,2,0,good,2,true,true,&m,sample,maintain,write_rip));
+  assert(m.order==previous);
+ }
+ s=(struct fwb_state){0};
+ for(unsigned repeat=0;repeat<2;repeat++){
+  m=(struct mock){0};
+  assert(fwb_apply(&s,54,0,0x8000,2,0,good,2,true,true,&m,sample,maintain,write_rip));
+  assert(!s.busy&&!s.failed&&m.maintain==1&&m.write==1);
+ }
+ puts("WBINVD host-only transaction: strict admission, callback order, reentry poison and irreversible-failure latch PASS");return 0;
 }
