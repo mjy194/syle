@@ -2,6 +2,8 @@
 # M2 diagnostics retain eight frames; the base observer defaults to four.
 target_compile_definitions(syle_hv PRIVATE FOS_MAX_FRAMES=8u)
 target_sources(syle_hv PRIVATE
+    ${hv}/cpu/hvcpu.cpp
+    ${hv}/mem/firmware.cpp
     ${hv}/host/reference_clock.c
     ${hv}/devices/virtio_blk/backend.c
     ${hv}/devices/virtio_blk/transport.c
@@ -136,6 +138,8 @@ target_sources(syle_hv PRIVATE
 )
 
 set_property(SOURCE
+    ${hv}/cpu/hvcpu.cpp
+    ${hv}/mem/firmware.cpp
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hv}/firmware_vcpu_plan.c
@@ -255,7 +259,8 @@ endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
         ${hv}/nested_operand.c ${hv}/nested_vmx.c ${hv}/nested_local_invept.c)
-    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hv}/nested_vmx.c ${hv}/nested_ept.c
+    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hv}/core/vm.cpp
+        ${hv}/nested_vmx.c ${hv}/nested_ept.c
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()
 if(KERNEL_DEBUG)

@@ -4,9 +4,15 @@ HV 负责 VMX、Guest 生命周期、vCPU、Guest 内存、虚拟设备和 neste
 
 ## 状态归属
 
+C++20 首版实施见 [C++20 架构与迁移边界](../docs/architecture/cpp20.md)。
+管理根、CPU 保存恢复和固件内存生命周期已接入生产 C++ 类；底层稳定 C bank 与汇编 ABI
+继续保留，完整目标类定义和未迁移部分在该文档中分别列明。
+
 | 对象 | 当前持有的状态 |
 |---|---|
-| `core/instance.c` 的 `hv_instance` | 管理控制器、准入及 draining 状态、句柄代数 |
+| `core/vmm.*` 的 `vmm`、`vm`、`hv` | 生产管理根、VM 状态、宿主资源与内存服务准入；`instance.c` 为兼容 C ABI |
+| `cpu/hvcpu.*` 的 `hvcpu` | 对原稳定 `lvs_state` bank 执行 FX/MSR 保存、进入及 RAII 宿主恢复 |
+| `mem/*` 的 `vmem`、`hvmem`、`mem_coord` | 固件内存准备/发布/关闭/热重启及 HV 所属关闭服务；不复制原页数组 |
 | `core/firmware_vm.h` 的 `firmware_vm` | Guest 内存及分页策略、共享时间起点、部分共享设备、管理/控制台状态、BSP 与 AP vCPU、调度、nested 上下文 |
 | `core/firmware_vcpu.h` 的执行对象 | native 寄存器与保存恢复、CPU 模式、LAPIC、固件 APIC/定时器交接、IRQ 会话/窗口、HLT/PAUSE 与事件提交 |
 | `core/firmware_ap.h` 的 AP 对象 | VMCS 页面记录、执行对象、虚拟计时器与退出缓存 |

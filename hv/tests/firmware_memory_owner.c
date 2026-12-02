@@ -1,0 +1,182 @@
+#include "../core/firmware_vm.h"
+#include "../core/firmware_host_pool.h"
+#include "../mem/firmware.h"
+#include <assert.h>
+#include <stdio.h>
+
+/* Compile the real managed prepare/release functions against boundary mocks.
+ * The separate memory_lifecycle test exercises the real C++/page allocator. */
+static struct firmware_vm firmware_vm;
+static struct firmware_host_pool host_pool;
+static struct fwm_cpp_info memory_info;
+static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory;
+static bool observation_deferred, observation_finished, console_sample_quiet;
+static struct { bool failed; unsigned dropped_bytes, encoded_bytes; } observation_trace;
+static unsigned depth, dma_closes, store_closes, memory_closes, memory_retains;
+static unsigned fresh_domains, runtime_prepares;
+static uint64_t allocated_pages;
+struct host_context { unsigned token; };
+struct page_stats { uint64_t allocated_pages; };
+
+static struct host_context fmg_enter(void) {
+    assert(!depth); depth = 1; return (struct host_context){7};
+}
+static void fmg_leave(struct host_context *context) {
+    assert(depth == 1 && context->token == 7); depth = 0;
+}
+static struct page_stats pmm_get_stats(void) { return (struct page_stats){allocated_pages}; }
+static bool safe(void) { return true; }
+static void fatal(void) { assert(!"unexpected fatal path"); }
+static void log_text(const char *text) { (void)text; }
+static void log_hex(uint64_t value) { (void)value; }
+static void host_log_checkpoint(void) {}
+static void fmg_dump_failure_log(void) {}
+static void fmp_report(void) {}
+static int pmm_free_page(uint64_t page) { (void)page; assert(!"unexpected TPR page"); return 0; }
+static bool fmg_memory_can_release(void *context, const struct firmware_memory *memory) {
+    return context == &firmware_vm && memory == &firmware_vm.memory;
+}
+static bool fmg_memory_can_retain(void *context, const struct firmware_memory *memory) {
+    return fmg_memory_can_release(context, memory);
+}
+static void fmg_fresh_domain(struct firmware_vm *vm) {
+    assert(vm == &firmware_vm); ++fresh_domains;
+}
+static bool fmg_prepare_runtime(struct firmware_vm *vm) {
+    assert(vm == &firmware_vm); ++runtime_prepares; return true;
+}
+static bool pci_pt_active(void) { return false; }
+static bool host_dma_active(void) { return dma_active; }
+static bool pci_pt_shutdown(void) {
+    assert(firmware_vm.control.owned && !win_warm_restart);
+    ++dma_closes;
+    if (fail_dma) return false;
+    dma_active = false;
+    return true;
+}
+static bool persistent_store_close(struct firmware_vm *vm) {
+    assert(vm == &firmware_vm && vm->control.owned && !dma_active && !win_warm_restart);
+    ++store_closes;
+    vm->devices.backing.store.sectors = 0;
+    return true;
+}
+bool lvh_release_vmcs(struct lvh_context *host) {
+    assert(host == &host_pool.bsp.host);
+    host->vmcs.page = 0;
+    host->vmcs.detached = true;
+    return true;
+}
+void vfr_abort(struct vfr *adapter) { adapter->active = false; }
+
+bool fwm_cpp_bind(struct firmware_memory *memory, const struct fwm_cpp_lifecycle_ops *ops) {
+    assert(memory == &firmware_vm.memory && ops->context == &firmware_vm);
+    memory_bound = true;
+    return true;
+}
+bool fwm_cpp_query(const struct firmware_memory *memory, struct fwm_cpp_info *out) {
+    assert(memory == &firmware_vm.memory);
+    if (!memory_bound) return false;
+    *out = memory_info;
+    return true;
+}
+bool fwm_cpp_can_reset(const struct firmware_memory *memory, bool retained) {
+    assert(memory == &firmware_vm.memory);
+    if (!memory_bound) return false;
+    return retained ? memory_info.phase == fwm_cpp_retained :
+        memory_info.phase == fwm_cpp_empty || memory_info.phase == fwm_cpp_closed;
+}
+bool fwm_cpp_retain(struct firmware_memory *memory) {
+    assert(memory == &firmware_vm.memory && firmware_vm.control.owned);
+    ++memory_retains;
+    if (memory_info.phase != fwm_cpp_published && memory_info.phase != fwm_cpp_retained) return false;
+    memory_info.phase = fwm_cpp_retained;
+    return true;
+}
+bool fwm_cpp_release(struct firmware_memory *memory) {
+    assert(memory == &firmware_vm.memory && firmware_vm.control.owned);
+    assert(!dma_active && !firmware_vm.devices.backing.store.sectors && !firmware_vm.devices.disk_ram.active);
+    ++memory_closes;
+    if (fail_memory) { memory_info.phase = fwm_cpp_failed; return false; }
+    memory_info.phase = fwm_cpp_closed;
+    memory->prepared = false;
+    allocated_pages = firmware_vm.control.baseline_pages;
+    return true;
+}
+
+#include "managed_memory.inc"
+
+static void setup(void) {
+    assert(!depth);
+    firmware_vm = (struct firmware_vm){0};
+    host_pool = (struct firmware_host_pool){0};
+    memory_info = (struct fwm_cpp_info){0};
+    memory_bound = win_warm_restart = dma_active = fail_dma = fail_memory = false;
+    observation_deferred = observation_finished = console_sample_quiet = false;
+    dma_closes = store_closes = memory_closes = memory_retains = 0;
+    fresh_domains = runtime_prepares = 0;
+    host_pool.resources_ready = true;
+    host_pool.bsp.host.cpu.active = true;
+    host_pool.bsp.host.vmcs.detached = true;
+    host_pool.count = 1;
+    allocated_pages = firmware_vm.control.baseline_pages = 100;
+}
+static void retained_bank(void) {
+    memory_bound = true;
+    memory_info.phase = fwm_cpp_retained;
+    memory_info.published = true;
+    firmware_vm.memory.prepared = true;
+    firmware_vm.devices.backing.store.sectors = 1;
+    firmware_vm.devices.disk_ram.active = true;
+    dma_active = true;
+    allocated_pages = 101;
+}
+int main(void) {
+    setup();
+    assert(!fmg_release(&firmware_vm) && !dma_closes && !memory_closes);
+    firmware_vm.control.generation = UINT64_MAX;
+    assert(fmg_prepare(&firmware_vm, SYLE_GUEST_BOOT_PROFILE));
+    assert(!memory_bound && !fresh_domains && !runtime_prepares);
+    assert(!fmg_release(&firmware_vm));
+
+    // Warm release has dropped control.owned but still owns RAM, store and DMA.
+    // The actual prepare rejects the exhausted generation before reacquiring it.
+    setup(); retained_bank();
+    firmware_vm.control.generation = UINT64_MAX;
+    win_warm_restart = true;
+    assert(fmg_prepare(&firmware_vm, SYLE_GUEST_BOOT_PROFILE));
+    assert(!firmware_vm.control.owned && !fresh_domains && !runtime_prepares);
+    assert(memory_info.phase == fwm_cpp_retained && allocated_pages == 101);
+    win_warm_restart = false; // fmg_start clears it after the failed prepare.
+    fail_dma = true;
+    assert(fmg_release(&firmware_vm));
+    assert(firmware_vm.control.owned && firmware_vm.control.failed && dma_active);
+    assert(dma_closes == 1 && !store_closes && !memory_closes);
+    assert(firmware_vm.control.baseline_pages == 100 && memory_info.phase == fwm_cpp_retained);
+    fail_dma = false;
+    assert(!fmg_release(&firmware_vm));
+    assert(!firmware_vm.control.owned && memory_info.phase == fwm_cpp_closed && allocated_pages == 100);
+    assert(dma_closes == 2 && store_closes == 1 && memory_closes == 1);
+    assert(!fmg_release(&firmware_vm) && memory_closes == 1);
+
+    // Recovery also forces cold cleanup if the caller has not cleared its warm
+    // request. A failed backing release keeps ownership for the next attempt.
+    setup(); retained_bank(); win_warm_restart = true; fail_memory = true;
+    assert(fmg_release(&firmware_vm));
+    assert(!win_warm_restart && firmware_vm.control.owned && !memory_retains);
+    assert(memory_info.phase == fwm_cpp_failed && allocated_pages == 101);
+    fail_memory = false;
+    assert(!fmg_release(&firmware_vm) && memory_closes == 2 && allocated_pages == 100);
+
+    // A partially applied warm reset already has owned=true and failed memory.
+    // It must close the retained device dependencies, never call retain again.
+    setup(); retained_bank(); firmware_vm.control.owned = true;
+    memory_info.phase = fwm_cpp_failed; win_warm_restart = true;
+    assert(!fmg_release(&firmware_vm));
+    assert(!win_warm_restart && !memory_retains && memory_closes == 1 && store_closes == 1 && dma_closes == 1);
+
+    setup(); memory_bound = true;
+    assert(!fmg_release(&firmware_vm) && !memory_closes);
+    memory_info.phase = fwm_cpp_closed;
+    assert(!fmg_release(&firmware_vm) && !memory_closes);
+    puts("firmware memory owner: actual prepare/release, retained handoff, cold fallback and failed close retry PASS");
+}

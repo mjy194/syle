@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(SyleEFI LANGUAGES C ASM)
+    project(SyleEFI LANGUAGES C CXX ASM)
 endif()
 
 get_filename_component(syle_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
@@ -13,9 +13,6 @@ if(NOT EXISTS "${EFI_INC}/efi.h" OR NOT EXISTS "${EFI_LIB}/crt0-efi-x86_64.o")
     message(FATAL_ERROR "Set EFI_PREFIX (or EFI_INC and EFI_LIB) to an x86-64 GNU-EFI installation")
 endif()
 
-# These freestanding images each have their own entry and linker script.
-set(CMAKE_LINK_DEPENDS_USE_LINKER FALSE)
-set(CMAKE_C_LINK_EXECUTABLE "<CMAKE_LINKER> <LINK_FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")
 set(SYLE_SOURCE_DIR "${syle_root}" CACHE PATH "Source tree (M2 uses its prepared platform snapshot)")
 set(kernel "${SYLE_SOURCE_DIR}/krnl")
 set(hv "${SYLE_SOURCE_DIR}/hv")
@@ -25,9 +22,7 @@ set(manager "${SYLE_SOURCE_DIR}/user/mgmt")
 set(esp "${PROJECT_BINARY_DIR}/esp")
 option(SYLE_M2 "Build the prepared M2 disk profile" OFF)
 
-add_library(freestanding INTERFACE)
-target_compile_options(freestanding INTERFACE
-    "$<$<COMPILE_LANGUAGE:C>:-ffreestanding;-fshort-wchar;-mno-red-zone;-mgeneral-regs-only;-fno-stack-protector;-fno-stack-check;-fno-asynchronous-unwind-tables;-fno-unwind-tables;-Wall;-Wextra;-Werror;-g;-O1>")
+include("${syle_root}/cmake/Freestanding.cmake")
 target_include_directories(freestanding INTERFACE "${EFI_INC}" "${EFI_INC}/x86_64" "${EFI_INC}/protocol")
 
 add_executable(loader ${efi}/main.c ${efi}/console.c ${boot}/boot.c ${efi}/menu.c ${boot}/config.c ${boot}/firmware_io.c ${boot}/kernel_elf.c)
@@ -38,19 +33,15 @@ target_link_libraries(loader PRIVATE freestanding "${EFI_LIB}/libefi.a" "${EFI_L
 set_target_properties(loader PROPERTIES OUTPUT_NAME stage0.so
     LINK_DEPENDS "${EFI_LIB}/crt0-efi-x86_64.o;${EFI_LIB}/elf_x86_64_efi.lds")
 
-add_library(syle_machine INTERFACE)
-target_link_libraries(syle_machine INTERFACE freestanding)
-target_compile_options(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C>:-fno-pic;-fno-pie;-mcmodel=small;-DSYLE_KERNEL>"
-    "$<$<COMPILE_LANGUAGE:ASM>:-g;-fno-pie>")
-
 include("${syle_root}/hv/CMakeLists.txt")
 add_executable(syle_kernel)
 target_link_libraries(syle_kernel PRIVATE syle_machine syle_hv)
 target_link_options(syle_kernel PRIVATE -nostdlib -static -T "${kernel}/link.ld")
-set_target_properties(syle_kernel PROPERTIES LINK_DEPENDS "${kernel}/link.ld")
+set_target_properties(syle_kernel PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/link.ld")
 
 add_executable(syle_manager)
-set_target_properties(syle_manager PROPERTIES LINKER_LANGUAGE C LINK_DEPENDS "${manager}/link.ld")
+target_link_libraries(syle_manager PRIVATE freestanding_cxx)
+set_target_properties(syle_manager PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${manager}/link.ld")
 target_link_options(syle_manager PRIVATE -nostdlib -static -T "${manager}/link.ld")
 
 if(SYLE_M2)
@@ -67,6 +58,9 @@ else()
     configure_file("${boot}/boot.cfg" "${esp}/syle/boot.cfg" COPYONLY)
     set(efi_image "${esp}/EFI/BOOT/BOOTX64.EFI")
 endif()
+
+syle_check_freestanding(syle_kernel)
+syle_check_freestanding(syle_manager)
 
 get_filename_component(efi_dir "${efi_image}" DIRECTORY)
 add_custom_command(OUTPUT "${efi_image}"

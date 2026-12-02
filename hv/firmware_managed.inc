@@ -16,6 +16,9 @@ static void nested_irq0_report(void){
 #include "guest_control.h"
 #include "core/instance.h"
 #include "../include/syle/host_context.h"
+#ifdef SYLE_FIRMWARE_PERSISTENT
+#include "../include/syle/host_dma.h"
+#endif
 
 #ifdef SYLE_BOOT_PERF
 static bool persistent_checkpoint(void *context){(void)context;return host_log_checkpoint();}
@@ -473,6 +476,60 @@ static void fmg_fresh_domain(struct firmware_vm *vm){
  firmware_control_reset_io(&vm->control);
 #undef ZERO
 }
+/* These checks consume the existing native teardown state. The C++ owner
+ * never interprets a destructor, a timeout or a software pause as proof that
+ * VMCS/EPT/DMA users detached. Caller holds fmg_enter's stopped-owner cut. */
+static bool fmg_memory_detached(void *context,const struct firmware_memory *memory){
+ struct firmware_vm *vm=context;
+ if(vm!=&firmware_vm||memory!=&vm->memory||vm->bsp.state.host_dirty||
+    vm->devices.disk_ram.active||vm->devices.backing.pending||
+    vm->devices.backing.servicing||vm->devices.block_work.active||
+    host_pool.bsp.host.quarantined||host_pool.bsp.host.ready||host_pool.bsp.host.vmcs.page)return false;
+ if(host_pool.bsp.host.cpu.active&&host_pool.bsp.host.vmcs.eptp&&!host_pool.bsp.host.vmcs.detached)return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ if(!FW_QUIESCENT())return false;
+ for(unsigned id=1;id<FMP_HOST_CPUS;id++){
+  const struct lvh_context *host=&host_pool.aps[id-1].session.host;
+  if(host->quarantined||host->ready||host->vmcs.page||
+     (host->cpu.active&&host->vmcs.eptp&&!host->vmcs.detached))return false;
+ }
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)if(vm->aps[id-1].page||vm->aps[id-1].execution.state.host_dirty)return false;
+#endif
+#ifdef SYLE_M2_NESTED
+ if(vm->nested_enabled)for(unsigned id=0;id<FW_CPU_COUNT;id++){
+  const struct nested_l1_context *nested=&vm->nested[id];
+  if(nested->cpu.page||nested->composed.root||nested->composed_budget.pages)return false;
+#ifdef SYLE_M2_WINDOWS
+  if(nested->win_ept.root_hpa||nested->win_ept.pages)return false;
+#endif
+ }
+#endif
+ return true;
+}
+static bool fmg_memory_can_release(void *context,const struct firmware_memory *memory){
+ struct firmware_vm *vm=context;
+ if(!fmg_memory_detached(context,memory))return false;
+ if(vm->devices.backing.store.sectors)return false;
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ if(pci_pt_active()||host_dma_active())return false;
+#endif
+ return true;
+}
+static bool fmg_memory_can_retain(void *context,const struct firmware_memory *memory){
+ if(!fmg_memory_detached(context,memory))return false;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ /* The warm profile retains the IOMMU domain. Recheck real device quiescence
+  * before clearing RAM; an active mapping alone is never a stop receipt. */
+ if(!pci_pt_quiesce_restart())return false;
+#endif
+ return true;
+#else
+ return false;
+#endif
+}
 static int fmg_prepare(void*ctx,uint64_t profile){
  if(ctx!=&firmware_vm)return 1;
  struct firmware_vm *vm=ctx;
@@ -502,6 +559,12 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  vm->bsp_halted=vm->reported_halt=false;
 #endif
  if(!host_pool.resources_ready)goto done;
+ const struct fwm_cpp_lifecycle_ops memory_lifecycle={vm,fmg_memory_can_release,fmg_memory_can_retain};
+ bool retain_memory=false;
+#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+ retain_memory=win_warm_restart;
+#endif
+ if(!fwm_cpp_bind(&vm->memory,&memory_lifecycle)||!fwm_cpp_can_reset(&vm->memory,retain_memory))goto done;
  fmg_fresh_domain(vm);
 #ifdef SYLE_FIRMWARE_GRAPHICS
  firmware_display_reset();
@@ -697,7 +760,27 @@ static int fmg_release(void*ctx){
  struct firmware_vm *vm=ctx;
  struct host_context saved=fmg_enter();int result=1;
  if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
- if(!vm->control.owned){result=0;goto done;}
+ if(!vm->control.owned){
+  struct fwm_cpp_info memory_info;
+  if(!fwm_cpp_query(&vm->memory,&memory_info)||fwm_cpp_can_reset(&vm->memory,false)){result=0;goto done;}
+  /* A retained bank survives the warm release/prepare gap. If prepare is
+   * rejected before setting owned (for example, exhausted generation), the
+   * next release must still close that bank and its device dependencies. */
+  vm->control.owned=true;vm->control.failed=true;
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+  win_warm_restart=false;
+#endif
+ }
+#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+ if(win_warm_restart){
+  struct fwm_cpp_info memory_info;
+  if(!fwm_cpp_query(&vm->memory,&memory_info))goto done;
+  /* A partially applied warm reset is not another retained restart. Close
+   * the retained devices/DMA domain before retrying backing reclamation. */
+  if(memory_info.phase==fwm_cpp_failed||memory_info.phase==fwm_cpp_closing||
+     memory_info.phase==fwm_cpp_quarantined)win_warm_restart=false;
+ }
+#endif
 #ifdef SYLE_BOOT_PERF
  if(!persistent_drain(vm))goto done;
 #endif
@@ -707,7 +790,7 @@ static int fmg_release(void*ctx){
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(!win_warm_restart)
 #endif
- if(pci_pt_active()&&!pci_pt_shutdown())goto done;
+ if((pci_pt_active()||host_dma_active())&&!pci_pt_shutdown())goto done;
 #endif
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(!win_warm_restart)
@@ -781,10 +864,11 @@ static int fmg_release(void*ctx){
  vfr_abort(&firmware_vm.devices.disk_ram);
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(win_warm_restart){
+  if(!fwm_cpp_retain(&vm->memory))goto done;
   vm->control.owned=vm->control.prepared=vm->control.running=vm->control.paused=false;result=0;goto done;
  }
 #endif
- if(!fwm_release(&vm->memory))goto done;
+ if(!fwm_cpp_release(&vm->memory))goto done;
  if(pmm_get_stats().allocated_pages!=vm->control.baseline_pages){log_text("FMG.RELEASE page_balance_failed\n");goto done;}
 #ifdef SYLE_M2_HOST_PARALLEL
  fmp_report();

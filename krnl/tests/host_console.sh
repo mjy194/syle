@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+syle_test_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$(dirname "$0")/../.."
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
@@ -7,7 +8,7 @@ inc=${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}
 flags="-std=c11 -Wall -Wextra -Werror -g -DSYLE_KERNEL -ffunction-sections -fdata-sections -Wl,--gc-sections -fsanitize=address,undefined"
 for opt in default terminal; do
  defs=;test "$opt" = default || defs=-DSYLE_HOST_UART_INPUT
- ${CC:-cc} $flags $defs -I"$inc" -I"$inc/x86_64" krnl/tests/host_console_syscall.c hv/guest_control.c hv/core/instance.c -o "$build/$opt"
+ python3 "$syle_test_root/tools/host_cc.py" $flags $defs -I"$inc" -I"$inc/x86_64" krnl/tests/host_console_syscall.c hv/guest_control.c hv/core/vm.cpp hv/core/instance.c hv/core/hv.cpp hv/core/vmm.cpp -o "$build/$opt"
  ASAN_OPTIONS=detect_leaks=0 "$build/$opt"
 done
 ${CC:-cc} $flags -I"$inc" -I"$inc/x86_64" krnl/tests/host_uart_runtime.c -o "$build/runtime"

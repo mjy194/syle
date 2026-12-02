@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+syle_test_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$(dirname "$0")/../.."
 t=$(mktemp -d);trap 'rm -rf "$t"' EXIT HUP INT TERM
 repo=$PWD;efi=/workspace/shared/syle-deps/root/usr/include/efi
@@ -11,7 +12,7 @@ for variant in baseline patched; do
  patch='';test "$variant" = baseline || patch='--patched'
  python3 tests/virtio_ro/nmi_guard_candidate.py "$t/$variant" --host $patch
  flags="-std=c11 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -fsanitize=address,undefined -g -I$efi -I$efi/x86_64"
- cc $flags "$t/$variant/krnl/arch/x86_64/exceptions.c" "$t/$variant/krnl/ring3.c" hv/guest_control.c hv/core/instance.c tests/virtio_ro/nmi_guard_path_test.c -Wl,--gc-sections -o "$t/$variant/test"
+ python3 "$syle_test_root/tools/host_cc.py" $flags "$t/$variant/krnl/arch/x86_64/exceptions.c" "$t/$variant/krnl/ring3.c" hv/guest_control.c hv/core/vm.cpp hv/core/instance.c hv/core/hv.cpp hv/core/vmm.cpp tests/virtio_ro/nmi_guard_path_test.c -Wl,--gc-sections -o "$t/$variant/test"
  expected=1;test "$variant" = baseline || expected=0
  ASAN_OPTIONS=detect_leaks=0 "$t/$variant/test" 2 3 "$expected" 0
  ASAN_OPTIONS=detect_leaks=0 "$t/$variant/test" 2 3 "$expected" 0 running

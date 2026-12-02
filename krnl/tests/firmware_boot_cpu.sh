@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+syle_test_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -13,7 +14,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/linux_gs_c
 ASAN_OPTIONS=detect_leaks=0 "$tmp/gs"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr.c" -o "$tmp/windows-msr"
 "$tmp/windows-msr"
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$here/../../hv/linux_vcpu_state.c" -o "$tmp/windows-msr-switch"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$here/../../hv/linux_vcpu_state.c" "$here/../../hv/cpu/hvcpu.cpp" -o "$tmp/windows-msr-switch"
 "$tmp/windows-msr-switch"
 
 cc -std=c11 -Wall -Wextra -Werror "$here/firmware_windows_ps2.c" -o "$tmp/windows-ps2"

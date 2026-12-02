@@ -1,6 +1,7 @@
 #!/bin/sh
 # Host-only contracts. No VM, guest, QEMU or firmware execution.
 set -eu
+syle_test_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 tmp=$(mktemp -d)
@@ -9,7 +10,7 @@ CC=${CC:-cc}
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 run() {
  name=$1; shift
- "$CC" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -fsanitize=address,undefined -g "$@" -o "$tmp/$name"
+ python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -fsanitize=address,undefined -g "$@" -o "$tmp/$name"
  "$tmp/$name"
 }
 for n in linux_boot linux_boot_reservations linux_boot_tss linux_guest_memory linux_vcpu_host linux_vcpu_host_alias linux_vcpu_prepare; do sh "krnl/tests/$n.sh"; done
@@ -82,6 +83,9 @@ sh hv/tests/uart_outs_owner.sh
 sh hv/tests/instruction_fetch_owner.sh
 sh hv/tests/device_mov.sh
 # Firmware memory ownership, explicit paging and instruction retirement.
+sh hv/tests/memory_lifecycle.sh
+SYLE_MEMORY_TEST_PROFILE=windows sh hv/tests/memory_lifecycle.sh
+sh hv/tests/firmware_memory_owner.sh
 for n in firmware_memory firmware_mmio_memory firmware_pause firmware_tsc_read firmware_disk virtio_rw; do sh "krnl/tests/$n.sh"; done
 for n in linux_high_pf_data linux_high_pf linux_efer_commit linux_pt_diag; do run "$n" "krnl/tests/$n.c" "hv/$n.c"; done
 run uart krnl/tests/linux_uart_io.c hv/linux_uart_io.c hv/guest_uart.c
@@ -91,9 +95,9 @@ for n in linux_pf_guard linux_pf_guard_v5; do run "$n" "krnl/tests/$n.c" "hv/$n.
 run permissions krnl/tests/linux_pt_permissions.c hv/linux_pt_permissions.c hv/linux_pt_diag.c
 for n in linux_vcpu_policy linux_vcpu_event linux_vcpu_msr; do run "$n" "host-tests/$n.c" "hv/$n.c"; done
 run cr host-tests/linux_vcpu_cr.c hv/linux_vcpu_cr.c hv/linux_vcpu_policy.c
-run state krnl/host-tests/linux_vcpu_state.c hv/linux_vcpu_state.c
+run state krnl/host-tests/linux_vcpu_state.c hv/linux_vcpu_state.c hv/cpu/hvcpu.cpp
 run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hv/linux_vcpu_backend.c
-run msr-bank krnl/host-tests/linux_msr_bank.c hv/linux_msr_bank.c hv/linux_vcpu_state.c
+run msr-bank krnl/host-tests/linux_msr_bank.c hv/linux_msr_bank.c hv/linux_vcpu_state.c hv/cpu/hvcpu.cpp
 run uart-model krnl/tests/linux_uart.c hv/devices/uart/model.c
 run uart-model-io krnl/tests/linux_uart_model_io.c hv/vcpu/uart_model_io.c hv/devices/uart/model.c
 run uart-runtime krnl/tests/linux_uart_runtime.c hv/devices/uart/runtime.c hv/vcpu/uart_runtime_io.c hv/vcpu/uart_model_io.c hv/devices/uart/model.c
@@ -149,7 +153,7 @@ sh krnl/tests/linux_pause_dispatch.sh
 sh krnl/tests/linux_rtc_dispatch.sh
 # Native harness uses CPL3 refusal/fixup and user FX state only. Do not apply
 # sanitizer instrumentation across the intentional FX-state exchange.
-"$CC" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -mgeneral-regs-only -mno-red-zone -fno-pie -no-pie krnl/host-tests/linux_vcpu_native.c krnl/host-tests/linux_vcpu_native_fx.S hv/linux_vcpu_native.c hv/linux_vcpu_native.S hv/linux_vcpu_state.c -o "$tmp/native"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -mgeneral-regs-only -mno-red-zone -fno-pie -no-pie krnl/host-tests/linux_vcpu_native.c krnl/host-tests/linux_vcpu_native_fx.S hv/linux_vcpu_native.c hv/linux_vcpu_native.S hv/linux_vcpu_state.c hv/cpu/hvcpu.cpp -o "$tmp/native"
 "$tmp/native"
 python3 krnl/tests/linux_cpu_v8_budget.py
 printf '%s\n' 'PASS host contracts only; Linux boot and VM execution not tested'

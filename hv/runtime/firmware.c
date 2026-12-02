@@ -123,6 +123,7 @@ extern bool fwb_kvm_maintain(void);
 #include "../../include/syle/host_log.h"
 extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 #include "../core/firmware_vm.h"
+#include "../mem/firmware.h"
 #include "../core/firmware_vcpu.h"
 #include "../vcpu/lapic_handoff.h"
 #include "../arch/x86/nested/lapic_transfer.h"
@@ -384,7 +385,7 @@ static bool prepare_firmware_memory(struct firmware_vm *vm,unsigned bits){
  if(!vmx_memory_capture_snapshot(&snapshot))return false;
  owner.context=&snapshot;owner.writeback=prepare_wb;
 #endif
- bool ok=fwm_prepare(&vm->memory,&owner,firmware_probe_start,(size_t)(firmware_probe_end-firmware_probe_start),
+ bool ok=fwm_cpp_prepare(&vm->memory,&owner,firmware_probe_start,(size_t)(firmware_probe_end-firmware_probe_start),
                      firmware_vars_start,(size_t)(firmware_vars_end-firmware_vars_start),bits);
 #ifdef SYLE_WINDOWS_RAM_4G
  if(vm->memory.owner.context==&snapshot&&vm->memory.owner.writeback==prepare_wb)vm->memory.owner=memory_ops;
@@ -1769,10 +1770,13 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
   * Start device clocks after allocation, before exposing them to the guest. */
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(win_warm_restart){
-  if(!fwm_warm_reset(&vm->memory,firmware_probe_start,firmware_probe_end-firmware_probe_start))return false;
+  if(!fwm_cpp_warm_reset(&vm->memory,firmware_probe_start,firmware_probe_end-firmware_probe_start))return false;
  }else
 #endif
- if(!prepare_firmware_memory(vm,host_pool.bsp.ops.physical_bits)){log_text("OVMF.CLOCK_APIC fail=memory_prepare\n");if(!fwm_release(&vm->memory))fatal();return false;}
+ if(!prepare_firmware_memory(vm,host_pool.bsp.ops.physical_bits)){log_text("OVMF.CLOCK_APIC fail=memory_prepare\n");if(!fwm_cpp_release(&vm->memory))fatal();return false;}
+ /* Every following device/VMCS adapter may retain the original C bank. Mark
+  * that obligation before exposing any borrower, including DMA setup. */
+ if(!fwm_cpp_publish(&vm->memory))return false;
  perf_early_mark("ram_ready");
  lpic_init(&vm->devices.pic);
  if(!fag_init(&vm->bsp.firmware_apic.device)||!clock_init(vm)){log_text("OVMF.CLOCK_APIC source_admission_failed\n");return false;}
@@ -2177,7 +2181,9 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
   BSP_BRANCH("run_bsp");
   vm->bsp.native.entry_status=UINT32_MAX;
-  enum lvs_result result;
+  /* Only an explicit run receipt authorizes exit accounting. A group that
+   * cannot report this BSP's outcome must retain the failure default. */
+  enum lvs_result result=LVS_BAD_STATE;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
   const bool run_ap_after_receipt=parallel_l1&&(staged||windowed||lapic_vector||firmware_vm.bsp.legacy_pic.window||
                                                firmware_exception_pending(vm)||entered_halted);

@@ -35,6 +35,11 @@ struct guest_control {
     enum syle_guest_state state;
     bool busy, configured;
 };
+/* Legacy C storage is an adapter to vm's single policy implementation.
+ * It remains caller-owned and must outlive callbacks and failed cleanup. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Register a bootstrap backend while its instance is empty, including late startup. */
 bool hv_management_bind(const struct guest_backend *, void *context);
 
@@ -46,4 +51,7 @@ int64_t guest_control_call(struct guest_control *, uint64_t caller,
 /* Called on management exit/fault. Does not release unsafe resources; failures
  * retain quarantine. The caller must not reuse its owner identity afterward. */
 int64_t guest_control_owner_exit(struct guest_control *, uint64_t caller);
+#ifdef __cplusplus
+}
+#endif
 #endif

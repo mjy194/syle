@@ -3,6 +3,7 @@
 #include "../devices/pit/channel2.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 static struct firmware_vm a,b;
 #ifdef SYLE_M2_WINDOWS
 static struct firmware_vm *hpet_vm;
@@ -35,7 +36,9 @@ int main(void){
  assert(lpd_init(x,(uintptr_t)x));
  assert(!x->master.level4&&y->master.level4&&y->uart.uart.rc==1);
  assert(x->uart.irq_context==x&&y->uart.irq_context==y&&lpd_valid(y));
- a=(struct firmware_vm){0};b=(struct firmware_vm){0};
+ /* These are C/POD fixtures. Reset their static banks in place: two Windows
+  * aggregate temporaries otherwise exceed the host's ordinary stack limit. */
+ memset(&a,0,sizeof a);memset(&b,0,sizeof b);
  a.bsp.firmware_apic.reference=a.bsp.firmware_apic.clock.timer.origin=100;
  b.bsp.firmware_apic.reference=b.bsp.firmware_apic.clock.timer.origin=200;
  assert(disk_tick(&a)&&!a.devices.legacy_ready);

@@ -3,14 +3,16 @@ EFI_PREFIX ?= /usr
 EFI_INC ?= $(EFI_PREFIX)/include/efi
 EFI_LIB ?= $(EFI_PREFIX)/lib
 CC = gcc
+CXX = g++
 LD = ld
 OBJCOPY = objcopy
 CFLAGS = -I$(EFI_INC) -I$(EFI_INC)/x86_64 -I$(EFI_INC)/protocol -ffreestanding -fpic -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -MMD -MP -Wall -Wextra -Werror -g -O1
 KFLAGS = $(filter-out -fpic,$(CFLAGS)) -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL
+KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
 BOOT_OBJS = build/console.o build/boot-policy.o build/boot-menu.o build/boot-config.o build/kernel-loader.o build/boot-firmware-io.o
-KCOMMON = build/k-host-smp-boot.o build/k-host-context.o build/k-hv-instance.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-vmx-policy.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
+KCOMMON = build/k-cxx-hv.o build/k-cxx-vm.o build/k-cxx-vmm.o build/k-host-smp-boot.o build/k-host-context.o build/k-hv-instance.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-vmx-policy.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
 KRUNTIME = build/k-ring3.o build/k-user-entry.o build/k-user-elf.o
 .PHONY: all smoke faults ring3 clean
 all: build/esp/EFI/BOOT/BOOTX64.EFI build/esp/syle/krnl.elf build/esp/syle/mgmt.elf build/esp/syle/boot.cfg
@@ -90,6 +92,8 @@ build/k-exceptions-asm.o: ../krnl/arch/x86_64/exceptions.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/k-guest-control.o: ../hv/guest_control.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
+build/k-cxx-%.o: ../hv/core/%.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-ring3.o: ../krnl/ring3.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-ring3-%.o: ../krnl/ring3.c | build

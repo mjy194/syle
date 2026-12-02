@@ -34,8 +34,8 @@ bool lvh_open_roles(struct lvh_context*h,const struct lvh_ops*o,const struct lin
  on=role(o->memory.context,SG_MEMORY_VMXON);cs=role(o->memory.context,SG_MEMORY_VMCS);assert(on&&cs);return lvh_open(h,o,m,rsp,rip);
 }
 bool lvh_close(struct lvh_context*h){if(!fixture_lvh_close(h))return false;if(cs){assert(vsa_release(&a,cs));cs=0;}if(on){assert(vsa_release(&a,on));on=0;}return true;}
-bool lgm_release(struct linux_guest_memory*m){assert(!s.host.active);if(ept){assert(vsa_release(&a,ept));ept=0;}if(ram){if(!vsa_release(&a,ram))return false;ram=0;}return fixture_lgm_release(m);}
-static bool end_epoch(void *ctx){ends++;assert(!ram&&!ept&&!on&&!cs&&!s.enabled&&!s.host.active);return !end_fail&&vsa_end(ctx);}
+bool lgm_release(struct linux_guest_memory*m){assert(!s.host.cpu.active);if(ept){assert(vsa_release(&a,ept));ept=0;}if(ram){if(!vsa_release(&a,ram))return false;ram=0;}return fixture_lgm_release(m);}
+static bool end_epoch(void *ctx){ends++;assert(!ram&&!ept&&!on&&!cs&&!s.enabled&&!s.host.cpu.active);return !end_fail&&vsa_end(ctx);}
 /* This fixture exercises the no-barrier configuration only. */
 bool lvh_close_with_barrier(struct lvh_context *h,bool (*hook)(void *),void *ctx){
  (void)h;(void)hook;(void)ctx;assert(!"barrier requires actual lvh test");return false;

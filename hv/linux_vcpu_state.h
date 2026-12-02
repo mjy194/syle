@@ -2,6 +2,12 @@
 #define SYLE_LINUX_VCPU_STATE_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+#define SYLE_LVS_ALIGNAS(n) alignas(n)
+extern "C" {
+#else
+#define SYLE_LVS_ALIGNAS(n) _Alignas(n)
+#endif
 #define LVS_MSR_COUNT 6u
 extern const uint32_t lvs_msr_ids[LVS_MSR_COUNT];
 struct lvs_ops {
@@ -14,9 +20,9 @@ struct lvs_ops {
 };
 struct lvs_image {
 #ifdef SYLE_M2_WINDOWS
- _Alignas(64) uint8_t fx[576]; /* Standard XSAVE legacy area and header. */
+ SYLE_LVS_ALIGNAS(64) uint8_t fx[576]; /* Standard XSAVE legacy area and header. */
 #else
- _Alignas(16) uint8_t fx[512];
+ SYLE_LVS_ALIGNAS(16) uint8_t fx[512];
 #endif
  uint64_t msr[LVS_MSR_COUNT];
 };
@@ -43,4 +49,8 @@ bool lvs_init(struct lvs_state *);
  * ENTRY_FAILED never implies successful guest execution. */
 enum lvs_result lvs_run(struct lvs_state *,const struct lvs_ops *);
 bool lvs_restore_host(struct lvs_state *,const struct lvs_ops *);
+#ifdef __cplusplus
+}
+#endif
+#undef SYLE_LVS_ALIGNAS
 #endif
