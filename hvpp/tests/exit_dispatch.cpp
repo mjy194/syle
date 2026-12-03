@@ -3,6 +3,8 @@
 #include <cassert>
 #include <cstdio>
 
+#include "../vm/vm.hpp"
+
 namespace {
     struct dispatch_fixture {
             syle::exit_dispatcher *dispatcher{};

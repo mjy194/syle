@@ -228,3 +228,6 @@ sh hv/tests/vm_step_scheduler.sh
 
 sh hv/tests/exit_dispatch.sh
 sh hv/tests/runtime_abi_bridge.sh
+
+sh hv/tests/arch_forward_chain.sh
+sh hv/tests/smp_concurrency.sh

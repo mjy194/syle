@@ -91,6 +91,7 @@ struct firmware_vm {
     struct firmware_smp_state smp;
     struct firmware_interrupt_runtime interrupts;
     struct firmware_rom_observation rom;
+    struct syle_vm_handle *vm_handle;
     unsigned vcpu_count, selected_ap;
     bool bsp_halted, reported_halt;
     /* Diagnostic sampling only; never controls guest execution or time. */

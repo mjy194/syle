@@ -17,6 +17,7 @@ bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
 bool syle_vm_bind_devices(const struct syle_vm_device_bindings *devs, const struct syle_vm_irq_sink *sink) {
     assert(devs && devs->pic == &firmware_vm.devices.pic && !sink); return true;
 }
+struct syle_vm_handle *syle_vm_active_handle(void) { return 0; }
 void syle_vm_unbind_devices(void) {}
 static struct fwm_cpp_info memory_info;
 static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory;

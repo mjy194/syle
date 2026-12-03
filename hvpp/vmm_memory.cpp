@@ -1,26 +1,22 @@
 #include "support/busy_scope.hpp"
 #include "vmm.hpp"
 
-extern "C" {
-    #include "../hv/firmware_memory.h"
-}
-
 namespace {
     using syle::memory_binding;
 
     bool stopped(void *context) {
         auto &b = *static_cast<memory_binding *>(context);
-        return b._ops.quiescent(b._ops.context, &b._record);
+        return b._ops.quiescent(b._ops.context, static_cast<firmware_memory *>(b._platform_ctx));
     }
 
     bool invalidate(void *context, uint64_t root) {
         auto &b = *static_cast<memory_binding *>(context);
-        return b._ops.invalidate(b._ops.context, &b._record, root);
+        return b._ops.invalidate(b._ops.context, static_cast<firmware_memory *>(b._platform_ctx), root);
     }
 
     bool detached(void *context) {
         auto &b = *static_cast<memory_binding *>(context);
-        return b._coord.can_release(b._record);
+        return b._coord.can_release(*static_cast<firmware_memory *>(b._platform_ctx));
     }
 
     bool release_pages(void *context) {
@@ -37,7 +33,7 @@ namespace {
 
     unsigned cache_type(void *context, uint64_t offset) {
         const auto &p = *static_cast<memory_binding::pages *>(context);
-        return fwm_leaf_type(p.record, p.gpa + offset) >> 3;
+        return p.platform->leaf_type(p.platform_ctx, p.gpa + offset);
     }
 
     bool map_bar(void *context, unsigned slot, uint64_t gpa, uint64_t hpa, size_t size, const fwm_mmio_hole *holes,
@@ -63,25 +59,28 @@ namespace syle {
         if (!_physical.open(ops, code, code_size, vars, vars_size, bits))
             return false;
         _setup_failed = true;
-        if (!_tables.initialize({bits, true, true, true, true}, fwm_table_pages(&_record),
+        if (!_tables.initialize({bits, true, true, true, true}, _platform.table_pages(_platform_ctx),
                                 {this, stopped, invalidate, detached, release_pages}))
             return false;
-        auto add = [&](unsigned slot, uint64_t gpa, uint64_t size, const uint64_t *tokens, region_kind kind,
-                       unsigned permissions) {
-            if (!size)
-                return true;
-            _backends[slot] = {&_record, tokens, gpa, size};
-            return _logical.add(
-                {gpa, size, kind, permissions, 6, {backing_kind::pages, 0, &_backends[slot], resolve, cache_type}});
-        };
-        if (!add(0, 0, FWM_RAM_SIZE, _record.ram, region_kind::ram, 7) ||
-            !add(1, FWL_TOP, FWM_HIGH_BYTES, _record.ram + FWM_RAM_SIZE / 4096, region_kind::ram, 7) ||
-            !add(2, _record.layout.vars.base, _record.layout.vars.size, _record.flash, region_kind::rom, 1) ||
-            !add(3, _record.layout.code.base, _record.layout.code.size, _record.flash + _record.layout.vars.size / 4096,
-                 region_kind::rom, 5))
+
+        boot::memory_region_slice plan[max_static_regions]{};
+        const size_t count = _platform.build_regions(_platform_ctx, plan, max_static_regions);
+        if (!count || count > max_static_regions)
             return false;
-        _record.eptp = _tables.eptp();
-        _record.address_space = {this, ::map_bar, ::unmap_bar, update_types};
+        for (size_t i = 0; i < count; ++i) {
+            if (!plan[i].size)
+                continue;
+            _backends[i] = {_platform_ctx, &_platform, plan[i].tokens, plan[i].gpa, plan[i].size};
+            if (!_logical.add({plan[i].gpa,
+                               plan[i].size,
+                               plan[i].kind,
+                               plan[i].permissions,
+                               6,
+                               {backing_kind::pages, 0, &_backends[i], resolve, cache_type}}))
+                return false;
+        }
+        _platform.publish_eptp(_platform_ctx, _tables.eptp());
+        _platform.bind_address_space(_platform_ctx, this, ::map_bar, ::unmap_bar, update_types);
         _setup_failed = false;
         return true;
     }
@@ -104,7 +103,6 @@ namespace syle {
         if (_busy)
             return false;
         detail::busy_scope guard(_busy);
-        // Failed allocation may precede EPT initialization. Never lose that owner.
         if (!_logical.close_regions() || !_physical.try_close())
             return false;
         for (auto &n : _bar_counts)
@@ -132,8 +130,7 @@ namespace syle {
     }
 
     bool memory_binding::unmap_bar(unsigned slot) noexcept {
-        static_assert(FWM_MAX_MMIO_BARS == 96);
-        if (slot >= 96 || _setup_failed || !_tables.can_edit())
+        if (slot >= max_mmio_bars || _setup_failed || !_tables.can_edit())
             return false;
         while (_bar_counts[slot]) {
             const unsigned i = _bar_counts[slot] - 1;
@@ -141,20 +138,19 @@ namespace syle {
                 return false;
             --_bar_counts[slot];
         }
-        _record.mmio_bars[slot] = {};
+        _platform.clear_bar(_platform_ctx, slot);
         return true;
     }
 
     bool memory_binding::map_bar(unsigned slot, uint64_t gpa, uint64_t hpa, size_t size, const fwm_mmio_hole *holes,
                                  bool large, bool wc) noexcept {
-        if (slot >= 96 || _setup_failed || !_tables.can_edit())
+        if (slot >= max_mmio_bars || _setup_failed || !_tables.can_edit())
             return false;
-        // Platform validation ran before this hook. Check inventory overlap before
-        // withdrawing the old BAR, including trapped pages with no EPT leaf.
-        const auto old = _record.mmio_bars[slot];
+        uint64_t old_gpa = 0, old_size = 0;
+        const bool had_old = _platform.get_bar(_platform_ctx, slot, old_gpa, old_size);
         for (uint64_t offset = 0; offset < size; offset += 4096) {
             const auto *r = _logical.find(gpa + offset);
-            if (r && (!old.size || r->gpa < old.gpa || r->gpa + r->size > old.gpa + old.size))
+            if (r && (!had_old || r->gpa < old_gpa || r->gpa + r->size > old_gpa + old_size))
                 return false;
         }
         if (!unmap_bar(slot))
@@ -180,7 +176,6 @@ namespace syle {
                 gpa + start, end - start,  region_kind::mmio,
                 3,           wc ? 1u : 0u, {hole ? backing_kind::trapped : backing_kind::contiguous, hpa + start},
                 large};
-            // Retain every registered fragment on a partial mapping failure.
             _bar_bases[slot][count++] = region.gpa;
             if (!_logical.add(region)) {
                 _setup_failed = true;
@@ -189,12 +184,11 @@ namespace syle {
             }
             start = end;
         }
-        _record.mmio_bars[slot] = {gpa, hpa, size, large};
+        _platform.set_bar(_platform_ctx, slot, gpa, hpa, size, large);
         return true;
     }
 }  // namespace syle
 
-/* Composition and legacy ABI selection live here, outside memory behavior. */
 namespace {
     int drain_memory(void *context) {
         const auto *binding = static_cast<const syle::memory_binding *>(context);

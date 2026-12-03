@@ -40,7 +40,7 @@ static bool save(void *x, uint8_t *p) {
     auto &m = *static_cast<machine *>(x);
     if (m.recurse_capture) {
         m.recurse_capture = false;
-        auto *cpu = m.root->machine().cpu(0);
+        auto *cpu = m.root->cpu(0);
         assert(!m.bank->host_dirty);  // Reentry before the hardware marks host dirty.
         assert(lvs_run(m.bank, &m.ops) == LVS_BAD_STATE);
         cpu->request_stop();
@@ -68,7 +68,7 @@ static bool write(void *, uint32_t, uint64_t) {
 static bool enter(void *x) {
     auto &m = *static_cast<machine *>(x);
     ++m.entries;
-    auto *cpu = m.root->machine().cpu(0);
+    auto *cpu = m.root->cpu(0);
     if (m.stop_in_entry)
         cpu->request_stop();
     if (m.recurse) {
@@ -98,9 +98,9 @@ int main() {
     machine first{}, second{};
     init(first, a, banks[0]);
     init(second, b, banks[1]);
-    assert(a.machine().cpu(0) != b.machine().cpu(0));
+    assert(a.cpu(0) != b.cpu(0));
     assert(!a.bind_cpu(1, &banks[0]) && !a.bind_cpu(SYLE_GUEST_MAX_VCPUS, &banks[2]));
-    auto *cpu = a.machine().cpu(0);
+    auto *cpu = a.cpu(0);
     auto handle = a.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
     assert(handle > 0 && a.call(1, SYLE_GUEST_START, handle, 0) == 0);
     assert(a.call(1, SYLE_GUEST_STOP, handle, 0) == 0 && cpu->stopped());
@@ -122,7 +122,7 @@ int main() {
     assert(lvs_run(&banks[0], &first.ops) == LVS_HOST_DIRTY && banks[0].host_dirty);
     assert(!a.close_cpu(0, &banks[0]));
     assert(a.shutdown() == -SYLE_GUEST_EQUARANTINED && !first.releases);
-    assert(a.machine().cpu(0) == cpu);
+    assert(a.cpu(0) == cpu);
     first.fail_restore = false;
     assert(lvs_restore_host(&banks[0], &first.ops));
     assert(!cpu->resume());  // Recovery permits cleanup, not replay.
@@ -130,7 +130,7 @@ int main() {
     assert(a.shutdown() == 0 && first.releases == 1);
     second.recurse = true;
     assert(lvs_run(&banks[1], &second.ops) == LVS_BAD_STATE && second.entries == 2);
-    assert(!b.machine().cpu(0)->resume());
+    assert(!b.cpu(0)->resume());
     assert(!b.close_cpu(0, &banks[0]));
     assert(b.close_cpu(0, &banks[1]) && b.shutdown() == 0);
     banks[0] = {};
@@ -143,7 +143,7 @@ int main() {
     init(first, a, banks[0]);
     first.recurse_capture = true;
     assert(lvs_run(&banks[0], &first.ops) == LVS_BAD_STATE);
-    assert(a.machine().cpu(0)->stopped() && !a.machine().cpu(0)->resume());
+    assert(a.cpu(0)->stopped() && !a.cpu(0)->resume());
     assert(a.close_cpu(0, &banks[0]) && a.shutdown() == 0);
     std::puts(
         "vcpu/hvcpu: VM ownership, direct/ABI/external execution, stop/resume, failure retention, reentry and "

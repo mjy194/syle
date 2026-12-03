@@ -7,7 +7,7 @@ python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -fsanitize=ad
     "$root/hvpp/hv/hv.cpp" \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vclock.cpp" \
-    "$root/hvpp/vm/scheduler.cpp" \
+    "$root/hvpp/vm/scheduler.cpp" "$root/hvpp/vm/exit_dispatch.cpp" \
     "$root/hvpp/vm/devices/vdev.cpp" \
     "$root/hvpp/vm/devices/hpet.cpp" \
     "$root/hvpp/vm/devices/pit/channel2.c" \

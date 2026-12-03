@@ -637,6 +637,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
   if(!syle_vm_bind_devices(&dev_bindings,0)){
    vm->control.failed=true;goto done;
   }
+  vm->vm_handle=syle_vm_active_handle();
  }
  vm->control.prepared=true;result=0;
  log_text("FMG.CREATE generation=");log_hex(vm->control.generation);log_text(" vmcs=");log_hex(host_pool.bsp.host.vmcs.page);log_text(" ept=");log_hex(vm->memory.eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-vm->control.baseline_pages);log_text("\n");
@@ -922,6 +923,7 @@ static int fmg_release(void*ctx){
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(win_warm_restart){
   if(!fwm_cpp_retain(&vm->memory))goto done;
+  vm->vm_handle=0;
   syle_vm_unbind_devices();
   vm->control.owned=vm->control.prepared=vm->control.running=vm->control.paused=false;result=0;goto done;
  }

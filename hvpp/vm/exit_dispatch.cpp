@@ -1,7 +1,5 @@
 #include "exit_dispatch.hpp"
 
-#include "../support/tx_guard.hpp"
-
 namespace {
 
     vm_exit_handler_fn select_handler(const vm_exit_handlers &h, uint32_t basic_reason) noexcept {
@@ -54,32 +52,14 @@ extern "C" vm_exit_action syle_vm_dispatch_exit(const vm_exit_handlers *handlers
 
 namespace syle {
 
-    bool exit_dispatcher::bind(const vm_exit_handlers &handlers) noexcept {
-        if (_busy || _failed || _bound)
-            return false;
-        _handlers = handlers;
-        _bound = true;
-        return true;
-    }
-
-    void exit_dispatcher::reset() noexcept {
-        if (_busy) {
-            _failed = true;
-            return;
-        }
-        _handlers = {};
-        _bound = false;
-        _failed = false;
-    }
-
     vm_exit_action exit_dispatcher::dispatch(const vm_exit_info &info) noexcept {
-        if (!_bound || _failed)
+        if (!_bound || _tx.is_failed())
             return VM_EXIT_FAULT;
-        detail::tx_guard guard(_busy, _failed);
+        detail::atomic_tx_guard guard(_tx, info.cpu_id);
         if (!guard.admitted())
             return VM_EXIT_FAULT;
         const vm_exit_action action = syle_vm_dispatch_exit(&_handlers, &info);
-        if (_failed || action == VM_EXIT_FAULT)
+        if (_tx.is_failed() || action == VM_EXIT_FAULT)
             return VM_EXIT_FAULT;
         guard.commit();
         return action;

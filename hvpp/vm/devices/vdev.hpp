@@ -1,6 +1,7 @@
 #ifndef SYLE_VM_DEVICES_VDEV_HPP
 #define SYLE_VM_DEVICES_VDEV_HPP
 
+#include "../../support/atomic_tx_guard.hpp"
 #include "hpet.h"
 #include "pio_adapters.h"
 #include "pio_retire.hpp"
@@ -26,7 +27,7 @@ namespace syle::vm_devices {
             hpet_access_guard *hpet_guard{};
     };
 
-    /* Stage-1/2 VM device multiplexer over PIO and MMIO retirement transactions. */
+    /* VM-shared device multiplexer with atomic SMP serialization & same-CPU reentry protection. */
     class vdev final {
         public:
             static constexpr uint64_t hpet_mmio_base = 0xfed00000ULL;
@@ -44,16 +45,16 @@ namespace syle::vm_devices {
             /* Route a CPL0 byte PIO exit to the matching device and retire RIP. */
             [[nodiscard]] io_tx_status handle_pio(const pio_exit &ex, uint64_t &rax, uint64_t rdx,
                                                   uint64_t vm_now_ticks, uint64_t guest_rflags, void *rip_ctx,
-                                                  bool (*commit_rip)(void *, uint64_t)) noexcept;
+                                                  bool (*commit_rip)(void *, uint64_t), uint32_t cpu_id = 0) noexcept;
 
-            /* Route a guest MMIO exit (currently HPET 0xFED00000..+0x400) via two-phase commit.
+            /* Route a guest MMIO exit (HPET 0xFED00000..+0x400) via two-phase commit.
              * commit_insn commits guest RIP/RF/blocking; failure latches sticky failed state. */
             [[nodiscard]] io_tx_status handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value,
                                                    uint64_t vm_now_100ns, void *commit_ctx,
-                                                   bool (*commit_insn)(void *, uint64_t)) noexcept;
+                                                   bool (*commit_insn)(void *, uint64_t), uint32_t cpu_id = 0) noexcept;
 
             /* Advance time-driven pure devices (PIT2, HPET) and pulse due IRQs via sink. */
-            [[nodiscard]] bool poll(uint64_t vm_now_ticks, uint64_t vm_now_100ns = 0) noexcept;
+            [[nodiscard]] bool poll(uint64_t vm_now_ticks, uint64_t vm_now_100ns = 0, uint32_t cpu_id = 0) noexcept;
 
             /* Quiesce device processing; sticky failed state cannot be cleared by quiesce. */
             [[nodiscard]] bool quiesce() noexcept;
@@ -62,8 +63,7 @@ namespace syle::vm_devices {
         private:
             device_bindings _devs{};
             irq_sink _sink{};
-            bool _busy{};
-            bool _failed{};
+            detail::atomic_tx_state _tx{};
             bool _quiesced{};
     };
 

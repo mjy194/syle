@@ -9,7 +9,8 @@
 namespace syle {
 
     /* Stable single-VM management root. shutdown must succeed before destruction;
-     * a failed close cannot be hidden by a destructor or forgotten C++ handle. */
+     * a failed close cannot be hidden by a destructor or forgotten C++ handle.
+     * All VM and HV mutations are strictly gated by VMM phase and transition state. */
     class vmm final {
         public:
             explicit vmm(uint64_t bootstrap_manager = 1) noexcept;
@@ -34,8 +35,84 @@ namespace syle {
             [[nodiscard]] bool bind_memory(firmware_memory *, const fwm_cpp_lifecycle_ops *) noexcept;
             [[nodiscard]] memory_binding *find_memory(const firmware_memory *) noexcept;
 
-            [[nodiscard]] host_lane_pool &lanes() noexcept {
-                return _hv.lanes();
+            /* Scoped component inspection (no raw mutable vm/hv escape hatch). */
+            [[nodiscard]] vcpu *cpu(unsigned id) noexcept {
+                return _vm.cpu(id);
+            }
+
+            [[nodiscard]] vmem *memory() noexcept {
+                return _vm.memory();
+            }
+
+            [[nodiscard]] const vclock &clock() const noexcept {
+                return _vm._clock;
+            }
+
+            /* Gated physical lane access (enforces VMM phase & non-transitioning). */
+            [[nodiscard]] bool bind_lane_access(uint32_t count, const syle_host_lane_access &access) noexcept {
+                return !_manager_closed && !_transitioning &&
+                       (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
+                       _hv.lanes().bind_access(count, access);
+            }
+
+            [[nodiscard]] bool read_lane(host_lane_id lane, uint32_t field, uint64_t &out) const noexcept {
+                return !_manager_closed && !_transitioning &&
+                       (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
+                       _hv.lanes().read(lane, field, out);
+            }
+
+            [[nodiscard]] bool write_lane(host_lane_id lane, uint32_t field, uint64_t value) noexcept {
+                return !_manager_closed && !_transitioning &&
+                       (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
+                       _hv.lanes().write(lane, field, value);
+            }
+
+            /* Gated VM clock, device, and forward exit-dispatch binding/routing. */
+            [[nodiscard]] bool bind_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept {
+                return vm_operational() && _vm.bind_c_clock(ctx, sample_ns);
+            }
+
+            [[nodiscard]] bool bind_clock_sampler(vclock::sample_fn sampler, void *ctx,
+                                                  bool freeze_on_pause = true) noexcept {
+                return vm_operational() && _vm._clock.bind(sampler, ctx, freeze_on_pause) && _vm._clock.start();
+            }
+
+            [[nodiscard]] bool clock_now_ns(uint64_t &out) const noexcept {
+                return !_manager_closed && _phase == HV_INSTANCE_ENABLED && _vm._state.state != SYLE_GUEST_EMPTY &&
+                       _vm._clock.now_ns(out);
+            }
+
+            [[nodiscard]] bool bind_devices(const syle_vm_device_bindings &devs, const syle_vm_irq_sink *sink,
+                                            vm_devices::vdev *(*factory)(void *storage, size_t cap,
+                                                                         const syle_vm_device_bindings &,
+                                                                         const syle_vm_irq_sink *) noexcept,
+                                            void (*teardown)(vm_devices::vdev *) noexcept) noexcept {
+                return vm_operational() && _vm.emplace_devices(devs, sink, factory, teardown);
+            }
+
+            void unbind_devices() noexcept {
+                if (!_manager_closed)
+                    _vm.unbind_devices();
+            }
+
+            [[nodiscard]] vm_devices::vdev *active_devices() noexcept {
+                return vm_operational() ? _vm.devices() : nullptr;
+            }
+
+            [[nodiscard]] syle_vm_handle *active_handle() noexcept {
+                return vm_operational() && _vm.devices() ? reinterpret_cast<syle_vm_handle *>(&_vm) : nullptr;
+            }
+
+            [[nodiscard]] bool bind_exit_handlers(const vm_exit_handlers &handlers) noexcept {
+                return vm_operational() && _vm.bind_exit_handlers(handlers);
+            }
+
+            [[nodiscard]] vm_run_result step_exits(uint64_t budget_slices, uint32_t cpu_count,
+                                                   vm_scheduler::runnable_fn is_runnable, fetch_exit_fn fetch_exit,
+                                                   void *ctx) noexcept {
+                if (!vm_operational())
+                    return {VM_ROUND_FAILED, 0};
+                return _vm.step_exits(budget_slices, cpu_count, is_runnable, fetch_exit, ctx);
             }
 
             [[nodiscard]] bool bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
@@ -44,19 +121,18 @@ namespace syle {
             }
 
             [[nodiscard]] bool run(void *context, vm_run_result &result) noexcept {
-                if (_phase != HV_INSTANCE_ENABLED || _manager_closed || _transitioning ||
-                    context != _vm._state.context || _vm._state.state == SYLE_GUEST_EMPTY ||
-                    _vm._state.state == SYLE_GUEST_QUARANTINED)
+                if (!vm_operational() || context != _vm._state.context)
                     return false;
                 result = _vm.run();
                 return result.outcome != VM_ROUND_FAILED;
             }
 
-            [[nodiscard]] vm &machine() noexcept {
-                return _vm;
+        private:
+            [[nodiscard]] bool vm_operational() const noexcept {
+                return _phase == HV_INSTANCE_ENABLED && !_manager_closed && !_transitioning &&
+                       _vm._state.state != SYLE_GUEST_EMPTY && _vm._state.state != SYLE_GUEST_QUARANTINED;
             }
 
-        private:
             hv _hv{};
             vm _vm{};
             hv_instance_phase _phase{HV_INSTANCE_EMPTY};

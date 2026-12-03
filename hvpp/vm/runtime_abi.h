@@ -47,6 +47,22 @@
                              void *commit_ctx, bool (*commit_insn)(void *, uint64_t));
     bool syle_vm_poll_devices(uint64_t vm_now_ticks, uint64_t vm_now_100ns);
 
+    /* Non-singleton per-VM runtime handle for forward execution without global management() lookups. */
+    struct syle_vm_handle;
+    struct vm_exit_info;
+
+    struct syle_vm_handle *syle_vm_active_handle(void);
+    bool syle_vm_ctx_clock_now_ns(struct syle_vm_handle *vm, uint64_t *out);
+    bool syle_vm_ctx_handle_pio(struct syle_vm_handle *vm, uint32_t cpu_id, uint64_t rip, uint64_t qualification,
+                                uint32_t insn_len, uint8_t cpl, uint32_t exit_reason, uint64_t *rax, uint64_t rdx,
+                                uint64_t vm_now_ticks, uint64_t guest_rflags, void *rip_ctx,
+                                bool (*commit_rip)(void *, uint64_t));
+    bool syle_vm_ctx_handle_mmio(struct syle_vm_handle *vm, uint32_t cpu_id, uint64_t gpa, unsigned width, bool write,
+                                 uint64_t *value, uint64_t vm_now_100ns, void *commit_ctx,
+                                 bool (*commit_insn)(void *, uint64_t));
+    bool syle_vm_ctx_poll_devices(struct syle_vm_handle *vm, uint32_t cpu_id, uint64_t vm_now_ticks,
+                                  uint64_t vm_now_100ns);
+
 #ifdef __cplusplus
     }
 #endif

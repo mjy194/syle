@@ -23,13 +23,13 @@ extern "C" bool syle_vm_run(void *context, vm_run_result *out) {
 }
 
 extern "C" bool syle_hv_bind_lane_access(uint32_t count, const syle_host_lane_access *access) {
-    return access && syle::management().lanes().bind_access(count, *access);
+    return access && syle::management().bind_lane_access(count, *access);
 }
 
 extern "C" bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *out) {
-    return out && syle::management().lanes().read(lane, field, *out);
+    return out && syle::management().read_lane(lane, field, *out);
 }
 
 extern "C" bool syle_hv_write_lane(uint32_t lane, uint32_t field, uint64_t value) {
-    return syle::management().lanes().write(lane, field, value);
+    return syle::management().write_lane(lane, field, value);
 }

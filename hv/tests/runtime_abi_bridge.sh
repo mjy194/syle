@@ -22,7 +22,7 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/hv/hv.cpp" \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vclock.cpp" \
-    "$root/hvpp/vm/scheduler.cpp" \
+    "$root/hvpp/vm/scheduler.cpp" "$root/hvpp/vm/exit_dispatch.cpp" \
     "$root/hvpp/vmm.cpp" \
     "$root/hvpp/compat/legacy_bridge.cpp" \
     "$root/hvpp/compat/device_bridge.cpp" \

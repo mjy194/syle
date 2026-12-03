@@ -211,8 +211,8 @@ int main() {
         assert(second.initialize(1, &backend, &second_checks, nullptr, nullptr));
         assert(first.bind_memory(&memory, &lifecycle));
         assert(second.bind_memory(&foreign_memory, &second_ops));
-        auto *first_mem = first.machine().memory();
-        auto *second_mem = second.machine().memory();
+        auto *first_mem = first.memory();
+        auto *second_mem = second.memory();
         assert(first_mem && second_mem && first_mem != second_mem);
         assert(first.find_memory(&memory)->_physical.query().hv_identity !=
                second.find_memory(&foreign_memory)->_physical.query().hv_identity);
@@ -222,12 +222,12 @@ int main() {
         assert(!first.find_memory(&memory)->prepare(allocation, code, sizeof code, vars, sizeof vars, 36));
         assert(pages._live == 1);
         assert(first.shutdown() == -SYLE_GUEST_EQUARANTINED);
-        assert(first.machine().memory() == first_mem && pages._live == 1);
-        assert(second.shutdown() == 0 && !second.machine().memory());
+        assert(first.memory() == first_mem && pages._live == 1);
+        assert(second.shutdown() == 0 && !second.memory());
         assert(!second.find_memory(&foreign_memory));
         pages._fail_release = 0;
         assert(first.find_memory(&memory)->close() && !pages._live);
-        assert(first.shutdown() == 0 && !first.machine().memory());
+        assert(first.shutdown() == 0 && !first.memory());
         assert(first.initialize(1, &backend, &second_checks, nullptr, nullptr));
         assert(first.bind_memory(&foreign_memory, &second_ops));
         assert(first.shutdown() == 0);
@@ -270,7 +270,7 @@ int main() {
     assert(info().phase == fwm_cpp_ready && info().generation == 2);
     checks._reenter = true;
     auto &root = syle::management();
-    auto *logical = root.machine().memory();
+    auto *logical = root.memory();
     auto *binding = root.find_memory(&memory);
     assert(logical->find(0)->kind == syle::region_kind::ram);
     assert(logical->find(memory.layout.code.base)->permissions == 5);

@@ -103,8 +103,8 @@ static void clock_lifecycle() {
         assert(root.initialize(7, &backend, &state, nullptr, nullptr));
         assert(root.enable() == 0);
         const auto handle = root.call(7, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
-        auto &clock = root.machine().clock();
-        assert(handle > 0 && clock.bind(clock_reference::sample, &reference) && clock.start());
+        assert(handle > 0 && root.bind_clock_sampler(clock_reference::sample, &reference));
+        const auto &clock = root.clock();
         assert(root.call(7, SYLE_GUEST_START, handle, 0) == 0);
         reference.ns = 1500;
         if (scenario == 1 || scenario == 3)
@@ -129,9 +129,13 @@ static void clock_lifecycle() {
             }
         }
         assert(root.shutdown() == 0 && !state.owned && !clock.started());
-        assert(!root.machine().devices());
+        assert(!root.active_devices());
         assert(root.initialize(7, &backend, &state, nullptr, nullptr));
-        assert(clock.bind(clock_reference::sample, &reference));
+        assert(!root.bind_clock_sampler(clock_reference::sample, &reference));
+        assert(root.enable() == 0);
+        const auto next_handle = root.call(7, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        reference.fail = false;
+        assert(next_handle > 0 && root.bind_clock_sampler(clock_reference::sample, &reference));
         assert(root.shutdown() == 0);
     }
 }

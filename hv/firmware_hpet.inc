@@ -98,8 +98,9 @@ static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit 
   if(!firmware_hpet_tick(&firmware_vm,sample.tsc))return false;
 #endif
   uint64_t io_val=mov.store_value;
-  return syle_vm_handle_mmio(e->physical,mov.width,mov.write,&io_val,sample.tsc,
-                             &context,firmware_hpet_commit_native);
+  return syle_vm_ctx_handle_mmio(firmware_vm.vm_handle,fmg_selected_lane(),e->physical,
+                                 mov.width,mov.write,&io_val,sample.tsc,
+                                 &context,firmware_hpet_commit_native);
  }
  return firmware_hpet_access(&firmware_vm,off,mov.width,mov.write,mov.store_value,
                              &context,firmware_hpet_commit_native);

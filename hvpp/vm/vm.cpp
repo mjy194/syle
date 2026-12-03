@@ -3,13 +3,66 @@
 #include <limits.h>
 
 #include "../support/busy_scope.hpp"
-#include "../support/tx_guard.hpp"
 
 namespace syle {
 
     vm::~vm() noexcept {
-        if (_state.busy || _state.state != SYLE_GUEST_EMPTY)
+        if (_state.busy || _state.state != SYLE_GUEST_EMPTY || _owned_devices)
             __builtin_trap();
+    }
+
+    bool vm::sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept {
+        const auto *a = static_cast<const c_clock_adapter *>(raw);
+        if (!a || !a->sample_ns)
+            return false;
+        uint64_t v = 0;
+        if (!a->sample_ns(a->ctx, &v))
+            return false;
+        out_ns = v;
+        out_epoch = 1;
+        return true;
+    }
+
+    bool vm::bind_c_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept {
+        if (!sample_ns)
+            return false;
+        if (_clock.started()) {
+            uint64_t now = 0;
+            return _clock_adapter.ctx == ctx && _clock_adapter.sample_ns == sample_ns && _clock.now_ns(now);
+        }
+        _clock_adapter = {ctx, sample_ns};
+        return _clock.bind(sample_c_clock, &_clock_adapter) && _clock.start();
+    }
+
+    void vm::teardown_owned_devices() noexcept {
+        if (_owned_devices && _teardown_devices)
+            _teardown_devices(_owned_devices);
+        _owned_devices = nullptr;
+        _teardown_devices = nullptr;
+        _devices = nullptr;
+        _irq_sink = {};
+    }
+
+    bool vm::emplace_devices(const syle_vm_device_bindings &devs, const syle_vm_irq_sink *sink,
+                             vm_devices::vdev *(*factory)(void *storage, size_t cap, const syle_vm_device_bindings &,
+                                                          const syle_vm_irq_sink *) noexcept,
+                             void (*teardown)(vm_devices::vdev *) noexcept) noexcept {
+        if (_devices != nullptr || !factory || !teardown)
+            return false;
+        _irq_sink = sink ? *sink : syle_vm_irq_sink{};
+        auto *dev = factory(_device_storage, sizeof(_device_storage), devs, sink ? &_irq_sink : nullptr);
+        if (!dev) {
+            _irq_sink = {};
+            return false;
+        }
+        _owned_devices = dev;
+        _teardown_devices = teardown;
+        _devices = dev;
+        return true;
+    }
+
+    void vm::unbind_devices() noexcept {
+        teardown_owned_devices();
     }
 
     void vm::initialize(uint64_t manager, const guest_backend *backend, void *context) noexcept {
@@ -43,9 +96,11 @@ namespace syle {
             return -SYLE_GUEST_EQUARANTINED;
         }
         _scheduler.reset();
-        _step_failed = false;
+        _dispatcher.reset();
+        _step_tx.reset();
         _clock.reset();
-        _devices = nullptr;
+        _clock_adapter = {};
+        teardown_owned_devices();
         _state.state = SYLE_GUEST_EMPTY;
         _state.handle = 0;
         return 0;
@@ -208,7 +263,7 @@ namespace syle {
     }
 
     bool vm::bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
-        if (_state.busy || _step_busy || !budget || !ops.round)
+        if (_state.busy || _step_tx.is_busy() || !budget || !ops.round)
             return false;
         if (_run_budget)
             return _run_budget == budget && _run_ops.context == ops.context && _run_ops.begin == ops.begin &&
@@ -220,23 +275,23 @@ namespace syle {
 
     vm_run_result vm::drive(const vm_run_ops &operations, uint64_t budget) noexcept {
         vm_run_result result{VM_ROUND_FAILED, 0};
-        if (_step_busy) {
-            _step_failed = true;
+        if (_step_tx.is_busy()) {
+            _step_tx.latch_failed();
             return result;
         }
-        if (!budget || !operations.round || _step_failed || (_state.busy && !_backend_active))
+        if (!budget || !operations.round || _step_tx.is_failed() || (_state.busy && !_backend_active))
             return result;
         const auto ops = operations;
         detail::busy_scope management_busy(_state.busy);
-        detail::tx_guard execution(_step_busy, _step_failed);
-        if (!execution.admitted() || (ops.begin && !ops.begin(ops.context)) || _step_failed)
+        detail::atomic_tx_guard execution(_step_tx, 0);
+        if (!execution.admitted() || (ops.begin && !ops.begin(ops.context)) || _step_tx.is_failed())
             return result;
         while (result.consumed < budget) {
             const uint64_t remaining = budget - result.consumed;
             uint64_t used = 0;
             const auto outcome = ops.round(ops.context, remaining, &used);
             const bool idle_zero = (outcome == VM_ROUND_IDLE && used == 0);
-            if (_step_failed || (!used && !idle_zero) || used > UINT64_MAX - result.consumed ||
+            if (_step_tx.is_failed() || (!used && !idle_zero) || used > UINT64_MAX - result.consumed ||
                 (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
                 outcome >= VM_ROUND_FAILED)
                 return result;
@@ -259,17 +314,17 @@ namespace syle {
 
         struct step_adapter {
                 vm_scheduler *scheduler;
-                const bool *step_failed;
+                const detail::atomic_tx_state *step_tx;
                 uint32_t cpu_count;
                 vm_scheduler::runnable_fn is_runnable;
                 slice_fn run_slice;
                 void *ctx;
-        } adapter{&_scheduler, &_step_failed, cpu_count, is_runnable, run_slice, ctx};
+        } adapter{&_scheduler, &_step_tx, cpu_count, is_runnable, run_slice, ctx};
 
         auto round = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
             auto &a = *static_cast<step_adapter *>(raw);
             const uint32_t id = a.scheduler->pick_next(a.cpu_count, a.is_runnable, a.ctx);
-            if (*a.step_failed)
+            if (a.step_tx->is_failed())
                 return VM_ROUND_FAILED;
             if (id == vm_scheduler::invalid_cpu) {
                 *used = 0;
@@ -292,6 +347,34 @@ namespace syle {
 
         const vm_run_ops ops{&adapter, nullptr, round, 0};
         return drive(ops, budget_slices);
+    }
+
+    vm_run_result vm::step_exits(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
+                                 fetch_exit_fn fetch_exit, void *ctx) noexcept {
+        if (!fetch_exit || !_dispatcher.bound() || _dispatcher.failed())
+            return {VM_ROUND_FAILED, 0};
+
+        struct forward_ctx {
+                vm *self;
+                vm_scheduler::runnable_fn is_runnable;
+                fetch_exit_fn fetch_exit;
+                void *user_ctx;
+        } fc{this, is_runnable, fetch_exit, ctx};
+
+        auto runnable = [](void *raw, uint32_t cpu_id) noexcept {
+            const auto &f = *static_cast<const forward_ctx *>(raw);
+            return f.is_runnable(f.user_ctx, cpu_id);
+        };
+        auto run_slice = [](void *raw, uint32_t cpu_id) noexcept {
+            auto &f = *static_cast<forward_ctx *>(raw);
+            vm_exit_info info{};
+            info.cpu_id = cpu_id;
+            if (!f.fetch_exit(f.user_ctx, cpu_id, info))
+                return slice_outcome::faulted;
+            info.cpu_id = cpu_id;
+            return exit_dispatcher::to_slice_outcome(f.self->_dispatcher.dispatch(info));
+        };
+        return step(budget_slices, cpu_count, runnable, run_slice, &fc);
     }
 
 }  // namespace syle

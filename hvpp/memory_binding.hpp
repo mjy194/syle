@@ -1,37 +1,45 @@
 #ifndef SYLE_MEM_FIRMWARE_BINDING_HPP
 #define SYLE_MEM_FIRMWARE_BINDING_HPP
+#include "boot/firmware_memory_layout.hpp"
 #include "hv/hvmem.hpp"
 #include "vm/vmem/vmem.hpp"
 
 struct fwm_mmio_hole;
 
 namespace syle {
-    /* VMM composition for the existing platform layout. The VM borrows only vmem;
-     * image buffers, legacy allocation inventories and device layout stay here. */
+    /* VMM composition over platform-supplied memory layout hooks. The VM borrows
+     * only vmem; platform layout constants stay in boot/firmware_memory_layout.hpp. */
     struct memory_binding final {
+            static constexpr unsigned max_static_regions = boot::firmware_static_region_count;
+            static constexpr unsigned max_mmio_bars = boot::firmware_mmio_bar_limit;
+
             mem_coord _coord;
             hvmem _physical;
             ept _tables;
             region_slot _regions[512]{};
             vmem _logical;
-            firmware_memory &_record;
+            void *_platform_ctx;
+            const boot::platform_memory_ops &_platform;
             fwm_cpp_lifecycle_ops _ops;
 
             struct pages {
-                    firmware_memory *record{};
+                    const void *platform_ctx{};
+                    const boot::platform_memory_ops *platform{};
                     const uint64_t *tokens{};
                     uint64_t gpa{}, size{};
-            } _backends[4]{};
+            } _backends[max_static_regions]{};
 
-            uint64_t _bar_bases[96][5]{};
-            unsigned _bar_counts[96]{};
+            uint64_t _bar_bases[max_mmio_bars][5]{};
+            unsigned _bar_counts[max_mmio_bars]{};
             bool _busy{}, _setup_failed{};
 
-            memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops) noexcept
+            memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
+                           const boot::platform_memory_ops &platform = boot::firmware_memory_ops()) noexcept
                 : _coord(ops),
                   _physical(memory, _coord),
                   _logical(_tables, _regions, 512, ops.context),
-                  _record(memory),
+                  _platform_ctx(&memory),
+                  _platform(platform),
                   _ops(ops) {}
 
             bool prepare(const sg_memory_ops &, const void *, size_t, const void *, size_t, unsigned) noexcept;

@@ -1,5 +1,6 @@
 #include "../../hvpp/hv/host_lane.h"
 #include "../../hvpp/vm/runtime_abi.h"
+#include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include "../../hvpp/hv/cpu_abi.h"
@@ -1575,7 +1576,8 @@ static bool dispatch_exit(uint64_t reason){
   if(port==0x20||port==0x21||port==0xa0||port==0xa1){
    uint64_t flags;if(!rd(0x6820,&flags))return false;
    /* vdev commits RIP via fmg_commit_rip; do not advance it a second time below. */
-   return syle_vm_handle_pio(rip,q,(uint32_t)len,(uint8_t)(cs&3),(uint32_t)reason,
+   return syle_vm_ctx_handle_pio(firmware_vm.vm_handle,fmg_selected_lane(),
+    rip,q,(uint32_t)len,(uint8_t)(cs&3),(uint32_t)reason,
     &firmware_vm.bsp.native.gpr[0],firmware_vm.bsp.native.gpr[3],0,flags,0,fmg_commit_rip);
   }
   if(!clock_sync())return false;
@@ -1706,11 +1708,17 @@ if(!firmware_vm.trace_quiet){
 #endif
  return true;
 }
+static enum vm_exit_action firmware_dispatch_exit_cb(void *ctx,const struct vm_exit_info *info){
+ (void)ctx;
+ return info&&dispatch_exit(info->reason)?VM_EXIT_CONTINUE:VM_EXIT_FAULT;
+}
 static bool dispatch(uint64_t reason){
 #ifdef SYLE_M2_WINDOWS
  uint64_t start=win_profile_start(reason);
 #endif
- bool ok=dispatch_exit(reason);
+ const struct vm_exit_handlers exit_handlers={.ctx=&firmware_vm,.on_fallback=firmware_dispatch_exit_cb};
+ const struct vm_exit_info exit_info={.cpu_id=fmg_selected_lane(),.reason=(uint32_t)reason};
+ bool ok=syle_vm_dispatch_exit(&exit_handlers,&exit_info)==VM_EXIT_CONTINUE;
 #ifdef SYLE_FIRMWARE_PERSISTENT
  if(!ok&&reason==48){
   struct fmm_memory m={.memory=&firmware_vm.memory};struct fat_exit e={.reason=48};
