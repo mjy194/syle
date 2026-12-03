@@ -59,7 +59,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/lapic.c
     ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
-    ${hv}/devices/pic/masked.c
+    ${hvpp}/vm/devices/pic/masked.c
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
     ${hv}/linux_host_clock_native.c
@@ -107,7 +107,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_tsc_read.c
     ${hv}/firmware_pci_probe.c
     ${hv}/devices/pci_serial.c
-    ${hv}/devices/uart/model.c
+    ${hvpp}/vm/devices/uart/model.c
     ${hv}/firmware_halt.c
     ${hv}/firmware_pause.c
     ${hv}/firmware_code_rom.c
@@ -120,15 +120,15 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_cpu_commit.c
     ${hv}/linux_vcpu_policy.c
     ${hv}/firmware_boot_invlpg.c
-    ${hv}/devices/pit/channel2.c
+    ${hvpp}/vm/devices/pit/channel2.c
     ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hv}/linux_port80.c
     ${hv}/platform/legacy_isa.c
     ${hv}/linux_pic04_runtime.c
-    ${hv}/devices/pic/master.c
+    ${hvpp}/vm/devices/pic/master.c
     ${hv}/pic_master_04_glue.c
-    ${hv}/devices/pit/channel0.c
-    ${hv}/devices/uart/runtime.c
+    ${hvpp}/vm/devices/pit/channel0.c
+    ${hvpp}/vm/devices/uart/runtime.c
     ${hv}/guest_wait.c
     ${hv}/runtime/firmware_gp_policy.c
     ${hv}/pci_passthrough.c
@@ -189,7 +189,7 @@ set_property(SOURCE
     ${hv}/lapic.c
     ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
-    ${hv}/devices/pic/masked.c
+    ${hvpp}/vm/devices/pic/masked.c
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
     ${hv}/linux_host_clock_native.c

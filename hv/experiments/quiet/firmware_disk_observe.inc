@@ -3,7 +3,7 @@
 #include "../../linux_port80.h"
 #include "../../../hvpp/vm/vcpu/ext/debug.h"
 #include "../../../hvpp/vm/vcpu/msr.h"
-#include "../../devices/pit/channel2.h"
+#include "../../../hvpp/vm/devices/pit/channel2.h"
 #include "../../firmware_boot_invlpg.h"
 #include "../../linux_microcode_model.h"
 #include "../../../hvpp/vm/vcpu/msr.h"

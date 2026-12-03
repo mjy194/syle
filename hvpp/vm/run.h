@@ -6,7 +6,14 @@
     extern "C" {
 #endif
 
-    enum vm_round_outcome { VM_ROUND_CONTINUE, VM_ROUND_YIELD, VM_ROUND_POWER_OFF, VM_ROUND_RESET, VM_ROUND_FAILED };
+    enum vm_round_outcome {
+        VM_ROUND_CONTINUE,
+        VM_ROUND_YIELD,
+        VM_ROUND_IDLE,
+        VM_ROUND_POWER_OFF,
+        VM_ROUND_RESET,
+        VM_ROUND_FAILED
+    };
 
     struct vm_run_ops {
             void *context;

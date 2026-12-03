@@ -71,7 +71,7 @@ extern bool fwb_kvm_maintain(void);
 #include "../../firmware_cpu_mode.h"
 #include "../../firmware_cpu_profile.h"
 #include "../../firmware_pci_probe.h"
-#include "../../devices/pic/masked.h"
+#include "../../../hvpp/vm/devices/pic/masked.h"
 #include "../../firmware_active_cpu.h"
 #include "../../firmware_clock_apic_transaction.h"
 #include "../../diagnostics/clock_cpuid.h"

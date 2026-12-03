@@ -1,6 +1,6 @@
 #include "../../hvpp/vm/devices/hpet.h"
 #include "../ioapic.h"
-#include "../devices/pic/master.h"
+#include "../../hvpp/vm/devices/pic/master.h"
 #include "../linux_host_clock_runtime.h"
 #include <assert.h>
 #include <stdio.h>

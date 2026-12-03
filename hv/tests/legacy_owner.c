@@ -1,6 +1,6 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../core/firmware_vm.h"
-#include "../devices/pit/channel2.h"
+#include "../../hvpp/vm/devices/pit/channel2.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

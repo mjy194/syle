@@ -87,6 +87,20 @@ static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit 
  struct guest_mmio_mov mov;
  if(!firmware_device_mov(m,e,g,&mov,0xfed00000,8))return false;
  struct firmware_hpet_instruction context={&mov,e,g,&firmware_vm.devices.hpet_access};
- return firmware_hpet_access(&firmware_vm,e->physical-0xfed00000,mov.width,mov.write,mov.store_value,
+ const unsigned off=(unsigned)(e->physical-0xfed00000);
+ if(off<0x400){
+  struct lhc_sample sample;
+  if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=firmware_vm.bsp.firmware_apic.epoch||
+     sample.cpu!=clock_source.properties.cpu||sample.tsc<firmware_vm.bsp.firmware_apic.reference||
+     sample.tsc-firmware_vm.bsp.firmware_apic.reference>clock_source.max_gap)return false;
+#ifdef SYLE_M2_WINDOWS
+  win_profile_hpet=true;
+  if(!firmware_hpet_tick(&firmware_vm,sample.tsc))return false;
+#endif
+  uint64_t io_val=mov.store_value;
+  return syle_vm_handle_mmio(e->physical,mov.width,mov.write,&io_val,sample.tsc,
+                             &context,firmware_hpet_commit_native);
+ }
+ return firmware_hpet_access(&firmware_vm,off,mov.width,mov.write,mov.store_value,
                              &context,firmware_hpet_commit_native);
 }

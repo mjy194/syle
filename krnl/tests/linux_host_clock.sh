@@ -6,7 +6,7 @@ python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,add
 ASAN_OPTIONS=detect_leaks=0 "$b/test"
 python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -c ../hv/linux_host_clock.c -o "$b/clock.o"
 if nm -u "$b/clock.o" | grep -E '__.*ti3'; then echo 'unexpected 128-bit runtime' >&2; exit 1; fi
-src='../hv/platform/legacy_isa.c hvpp/vm/devices/pio_adapters.cpp ../hv/devices/pit/channel0.c ../hv/devices/pic/master.c ../hv/devices/pic/masked.c  ../hv/devices/uart/runtime.c  ../hvpp/vm/devices/pio_adapters.cpp ../hv/devices/uart/model.c'
+src='../hv/platform/legacy_isa.c hvpp/vm/devices/pio_adapters.cpp ../hvpp/vm/devices/pit/channel0.c ../hvpp/vm/devices/pic/master.c ../hvpp/vm/devices/pic/masked.c  ../hvpp/vm/devices/uart/runtime.c  ../hvpp/vm/devices/pio_adapters.cpp ../hvpp/vm/devices/uart/model.c'
 python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,address ../hv/linux_host_clock.c tests/linux_host_clock_domain.c $src -o "$b/domain"
 ASAN_OPTIONS=detect_leaks=0 "$b/domain"
 python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,address ../hv/linux_host_clock_source.c tests/linux_host_clock_source.c -o "$b/source"

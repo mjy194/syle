@@ -235,7 +235,8 @@ namespace syle {
             const uint64_t remaining = budget - result.consumed;
             uint64_t used = 0;
             const auto outcome = ops.round(ops.context, remaining, &used);
-            if (_step_failed || !used || used > UINT64_MAX - result.consumed ||
+            const bool idle_zero = (outcome == VM_ROUND_IDLE && used == 0);
+            if (_step_failed || (!used && !idle_zero) || used > UINT64_MAX - result.consumed ||
                 (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
                 outcome >= VM_ROUND_FAILED)
                 return result;
@@ -251,63 +252,46 @@ namespace syle {
         return result;
     }
 
-    step_result vm::step(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
-                         slice_fn run_slice, void *ctx) noexcept {
-        step_result out{};
-        if (!budget_slices || !cpu_count || cpu_count > SYLE_GUEST_MAX_VCPUS || !is_runnable || !run_slice) {
-            out.reason = step_reason::faulted;
-            return out;
-        }
-        if (_step_busy) {
-            _step_failed = true;
-            out.reason = step_reason::faulted;
-            return out;
-        }
-        if (_state.busy || _step_failed) {
-            out.reason = step_reason::faulted;
-            return out;
-        }
-        detail::busy_scope management_busy(_state.busy);
-        detail::tx_guard execution(_step_busy, _step_failed);
-        if (!execution.admitted()) {
-            out.reason = step_reason::faulted;
-            return out;
-        }
-        for (uint64_t i = 0; i < budget_slices; ++i) {
-            const uint32_t id = _scheduler.pick_next(cpu_count, is_runnable, ctx);
-            if (_step_failed) {
-                out.reason = step_reason::faulted;
-                return out;
-            }
+    vm_run_result vm::step(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
+                           slice_fn run_slice, void *ctx) noexcept {
+        if (!budget_slices || !cpu_count || cpu_count > SYLE_GUEST_MAX_VCPUS || !is_runnable || !run_slice)
+            return {VM_ROUND_FAILED, 0};
+
+        struct step_adapter {
+                vm_scheduler *scheduler;
+                const bool *step_failed;
+                uint32_t cpu_count;
+                vm_scheduler::runnable_fn is_runnable;
+                slice_fn run_slice;
+                void *ctx;
+        } adapter{&_scheduler, &_step_failed, cpu_count, is_runnable, run_slice, ctx};
+
+        auto round = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
+            auto &a = *static_cast<step_adapter *>(raw);
+            const uint32_t id = a.scheduler->pick_next(a.cpu_count, a.is_runnable, a.ctx);
+            if (*a.step_failed)
+                return VM_ROUND_FAILED;
             if (id == vm_scheduler::invalid_cpu) {
-                out.reason = step_reason::idle;
-                execution.commit();
-                return out;
+                *used = 0;
+                return VM_ROUND_IDLE;
             }
-            const auto outcome = run_slice(ctx, id);
-            ++out.slices_executed;
-            if (_step_failed) {
-                out.reason = step_reason::faulted;
-                return out;
-            }
+            const auto outcome = a.run_slice(a.ctx, id);
+            *used = 1;
             if (outcome == slice_outcome::pause_spin) {
-                _scheduler.note_pause_exit(id, 1);
-            } else if (outcome == slice_outcome::powered_off) {
-                out.reason = step_reason::powered_off;
-                execution.commit();
-                return out;
-            } else if (outcome == slice_outcome::reset_requested) {
-                out.reason = step_reason::reset_requested;
-                execution.commit();
-                return out;
-            } else if (outcome != slice_outcome::continue_run) {
-                out.reason = step_reason::faulted;
-                return out;
+                a.scheduler->note_pause_exit(id, 1);
+                return VM_ROUND_CONTINUE;
             }
-        }
-        out.reason = step_reason::yielded;
-        execution.commit();
-        return out;
+            if (outcome == slice_outcome::continue_run)
+                return VM_ROUND_CONTINUE;
+            if (outcome == slice_outcome::powered_off)
+                return VM_ROUND_POWER_OFF;
+            if (outcome == slice_outcome::reset_requested)
+                return VM_ROUND_RESET;
+            return VM_ROUND_FAILED;
+        };
+
+        const vm_run_ops ops{&adapter, nullptr, round, 0};
+        return drive(ops, budget_slices);
     }
 
 }  // namespace syle

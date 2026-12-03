@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
-#include "../../hv/devices/pic/masked.h"
+#include "../../hvpp/vm/devices/pic/masked.h"
 #include <assert.h>
 #include <stdio.h>
 static unsigned calls;static uint64_t next;static bool fail;

@@ -50,7 +50,7 @@ namespace syle::vm_devices {
              * commit_insn commits guest RIP/RF/blocking; failure latches sticky failed state. */
             [[nodiscard]] io_tx_status handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value,
                                                    uint64_t vm_now_100ns, void *commit_ctx,
-                                                   bool (*commit_insn)(void *)) noexcept;
+                                                   bool (*commit_insn)(void *, uint64_t)) noexcept;
 
             /* Advance time-driven pure devices (PIT2, HPET) and pulse due IRQs via sink. */
             [[nodiscard]] bool poll(uint64_t vm_now_ticks, uint64_t vm_now_100ns = 0) noexcept;

@@ -1,0 +1,52 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+    extern "C" {
+#endif
+
+    struct lpit2;
+    struct linux_uart;
+    struct lpic_state;
+    struct lpd_domain;
+    struct hpet_device;
+    struct hpet_delivery;
+    struct hpet_access_guard;
+
+    struct syle_vm_device_bindings {
+            struct lpit2 *pit2;
+            struct linux_uart *uart;
+            struct lpic_state *pic;
+            struct lpd_domain *legacy;
+            struct hpet_device *hpet;
+            struct hpet_delivery *hpet_deliv;
+            struct hpet_access_guard *hpet_guard;
+    };
+
+    struct syle_vm_irq_sink {
+            void *ctx;
+            void (*raise_irq)(void *ctx, uint32_t gsi, bool level);
+            void (*request_reset)(void *ctx);
+            void (*request_poweroff)(void *ctx);
+    };
+
+    /* Bind and start the VM's monotonic virtual clock against a host time source. */
+    bool syle_vm_bind_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *));
+    bool syle_vm_clock_now_ns(uint64_t *out);
+
+    /* Bind/unbind the resident VM device multiplexer for the active VM generation. */
+    bool syle_vm_bind_devices(const struct syle_vm_device_bindings *devs, const struct syle_vm_irq_sink *sink);
+    void syle_vm_unbind_devices(void);
+
+    /* Route guest PIO/MMIO exits and time ticks through the bound vdev. */
+    bool syle_vm_handle_pio(uint64_t rip, uint64_t qualification, uint32_t insn_len, uint8_t cpl, uint32_t exit_reason,
+                            uint64_t *rax, uint64_t rdx, uint64_t vm_now_ticks, uint64_t guest_rflags, void *rip_ctx,
+                            bool (*commit_rip)(void *, uint64_t));
+    bool syle_vm_handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t *value, uint64_t vm_now_100ns,
+                             void *commit_ctx, bool (*commit_insn)(void *, uint64_t));
+    bool syle_vm_poll_devices(uint64_t vm_now_ticks, uint64_t vm_now_100ns);
+
+#ifdef __cplusplus
+    }
+#endif

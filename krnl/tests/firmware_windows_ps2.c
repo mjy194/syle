@@ -1,5 +1,5 @@
 #include "../../hv/core/firmware_interrupts.h"
-#include "../../hv/devices/ioapic_state.h"
+#include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../../hv/devices/ps2.h"
 #include "../../include/syle/host_pointer.h"
 #include <assert.h>

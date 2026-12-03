@@ -2,13 +2,13 @@
 #define SYLE_LINUX_GUEST_DISPATCH_H
 #include "linux_vcpu_policy.h"
 #include "linux_high_pf.h"
-#include "devices/uart/runtime.h"
+#include "../hvpp/vm/devices/uart/runtime.h"
 #include "linux_microcode_model.h"
 #include "linux_irq_glue.h"
 #include "linux_apic_dispatch.h"
 #include "linux_profile_activation.h"
 #include "linux_nonpresent_pf.h"
-#include "devices/pit/channel2.h"
+#include "../hvpp/vm/devices/pit/channel2.h"
 #include "legacy_irq_runtime.h"
 #include "pic0_ports.h"
 #include "platform/legacy_isa.h"
@@ -35,7 +35,7 @@ struct lgd_config {
  bool (*sync_irq)(void*,unsigned,bool); /* explicit logical sink, no fake APIC */
 };
 #include "linux_debug_disabled.h"
-#include "devices/pic/masked.h"
+#include "../hvpp/vm/devices/pic/masked.h"
 #include "linux_rtc.h"
 #include "linux_msr_gp.h"
 #include "linux_int3.h"

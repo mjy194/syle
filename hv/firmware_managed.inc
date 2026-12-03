@@ -555,6 +555,19 @@ static bool fmg_memory_can_retain(void *context,const struct firmware_memory *me
  return false;
 #endif
 }
+static bool fmg_clock_sample_ns(void *ctx,uint64_t *out){
+ struct lhcr_source *src=ctx;
+ struct lhc_sample sample;
+ if(!src||!out||!src->sample||!src->properties.verified||!src->properties.invariant||
+    src->properties.hz<1000000||src->properties.hz>UINT64_C(10000000000)||
+    !src->sample(src->ctx,&sample)||sample.epoch!=src->properties.epoch||
+    sample.cpu!=src->properties.cpu)return false;
+ const uint64_t seconds=sample.tsc/src->properties.hz;
+ const uint64_t fraction=(sample.tsc%src->properties.hz)*UINT64_C(1000000000)/src->properties.hz;
+ if(seconds>(UINT64_MAX-fraction)/UINT64_C(1000000000))return false;
+ *out=seconds*UINT64_C(1000000000)+fraction;
+ return true;
+}
 static int fmg_prepare(void*ctx,uint64_t profile){
  if(ctx!=&firmware_vm)return 1;
  struct firmware_vm *vm=ctx;
@@ -613,6 +626,18 @@ static int fmg_prepare(void*ctx,uint64_t profile){
   log_text(" ept=");log_hex(vm->memory.eptp);log_text(" cpu=");log_hex(id);log_text("\n");
  }
 #endif
+ {
+  const struct syle_vm_device_bindings dev_bindings={
+   .pit2=0,.uart=0,.pic=&vm->devices.pic,.legacy=&vm->devices.legacy,
+   .hpet=&vm->devices.hpet,.hpet_deliv=&vm->devices.hpet_delivery,.hpet_guard=&vm->devices.hpet_access
+  };
+  if(clock_source.sample&&!syle_vm_bind_clock(&clock_source,fmg_clock_sample_ns)){
+   vm->control.failed=true;goto done;
+  }
+  if(!syle_vm_bind_devices(&dev_bindings,0)){
+   vm->control.failed=true;goto done;
+  }
+ }
  vm->control.prepared=true;result=0;
  log_text("FMG.CREATE generation=");log_hex(vm->control.generation);log_text(" vmcs=");log_hex(host_pool.bsp.host.vmcs.page);log_text(" ept=");log_hex(vm->memory.eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-vm->control.baseline_pages);log_text("\n");
  host_log_checkpoint();
@@ -897,11 +922,13 @@ static int fmg_release(void*ctx){
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(win_warm_restart){
   if(!fwm_cpp_retain(&vm->memory))goto done;
+  syle_vm_unbind_devices();
   vm->control.owned=vm->control.prepared=vm->control.running=vm->control.paused=false;result=0;goto done;
  }
 #endif
  if(!fwm_cpp_release(&vm->memory))goto done;
  if(pmm_get_stats().allocated_pages!=vm->control.baseline_pages){log_text("FMG.RELEASE page_balance_failed\n");goto done;}
+ syle_vm_unbind_devices();
 #ifdef SYLE_M2_HOST_PARALLEL
  fmp_report();
 #endif

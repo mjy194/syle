@@ -3,7 +3,7 @@
 #include "../../firmware_cpu_mode.h"
 #include "../../firmware_cpu_profile.h"
 #include "../../firmware_pci_probe.h"
-#include "../../devices/pic/masked.h"
+#include "../../../hvpp/vm/devices/pic/masked.h"
 #include "../../linux_disabled_apic.h"
 #include "../../diagnostics/clock_cpuid.h"
 #include "../../linux_vcpu_backend.h"

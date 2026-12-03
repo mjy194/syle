@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
-#include "../../hv/devices/pit/channel2.h"
+#include "../../hvpp/vm/devices/pit/channel2.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

@@ -7,7 +7,7 @@ python3 - "$here/../firmware_managed.inc" "$tmp/managed_memory.inc" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
-prepare = source[source.index('static int fmg_prepare(void*ctx,'):source.index('static int fmg_release(void *ctx);')]
+prepare = source[source.index('static bool fmg_clock_sample_ns('):source.index('static int fmg_release(void *ctx);')]
 release = source[source.index('static int fmg_release(void*ctx){'):source.index('static int fmg_send(void*ctx,')]
 Path(sys.argv[2]).write_text(prepare + release)
 PY

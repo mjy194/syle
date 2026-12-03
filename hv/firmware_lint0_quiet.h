@@ -1,6 +1,6 @@
 #ifndef SYLE_FIRMWARE_LINT0_QUIET_H
 #define SYLE_FIRMWARE_LINT0_QUIET_H
-#include "devices/pic/masked.h"
+#include "../hvpp/vm/devices/pic/masked.h"
 /* PIC mask-only admission for a separate source-free LINT0 ExtINT profile.
  * This neither proves absence of producers nor drains events. Caller must
  * independently exclude all PIC input producers, pending external events and

@@ -6,5 +6,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vclock.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/scheduler.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/exit_dispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/vdev.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/compat/legacy_bridge.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/compat/legacy_bridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/compat/device_bridge.cpp)

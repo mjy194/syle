@@ -1,4 +1,4 @@
-#include "../../hv/devices/pic/master.h"
+#include "../../hvpp/vm/devices/pic/master.h"
 #include <assert.h>
 #include <stdio.h>
 static void out(struct pic_master_04*s,unsigned port,unsigned value){uint8_t b=value;assert(pm04_access(s,port,true,&b,true));}

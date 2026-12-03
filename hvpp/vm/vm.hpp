@@ -20,13 +20,7 @@ namespace syle {
     /* The one VM admitted by this management backend. The C execution backend
      * still owns its native firmware data; this object owns lifecycle policy and
      * its stable handle generation. No second control state machine is retained. */
-    enum class step_reason : uint8_t { yielded = 0, idle, powered_off, reset_requested, faulted };
     enum class slice_outcome : uint8_t { continue_run = 0, pause_spin, powered_off, reset_requested, faulted };
-
-    struct step_result {
-            step_reason reason{step_reason::yielded};
-            uint64_t slices_executed{};
-    };
 
     using slice_fn = slice_outcome (*)(void *ctx, uint32_t cpu_id) noexcept;
 
@@ -73,9 +67,9 @@ namespace syle {
                 return drive(_run_ops, _run_budget);
             }
 
-            [[nodiscard]] step_result step(uint64_t budget_slices, uint32_t cpu_count,
-                                           vm_scheduler::runnable_fn is_runnable, slice_fn run_slice,
-                                           void *ctx) noexcept;
+            [[nodiscard]] vm_run_result step(uint64_t budget_slices, uint32_t cpu_count,
+                                             vm_scheduler::runnable_fn is_runnable, slice_fn run_slice,
+                                             void *ctx) noexcept;
 
         private:
             friend class vmm;

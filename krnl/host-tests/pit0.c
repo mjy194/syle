@@ -1,4 +1,4 @@
-#include "../../hv/devices/pit/channel0.h"
+#include "../../hvpp/vm/devices/pit/channel0.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

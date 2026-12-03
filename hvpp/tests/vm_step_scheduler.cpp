@@ -42,7 +42,7 @@ namespace {
 
         // 1. Round-robin across vCPU 0 and vCPU 1
         auto r = machine.step(4, 4, is_runnable, run_slice, &f);
-        assert(r.reason == syle::step_reason::yielded && r.slices_executed == 4);
+        assert(r.outcome == VM_ROUND_YIELD && r.consumed == 4);
         assert(f.runs[0] == 2 && f.runs[1] == 2 && f.runs[2] == 0);
         assert(f.order[0] == 0 && f.order[1] == 1 && f.order[2] == 0 && f.order[3] == 1);
 
@@ -51,7 +51,7 @@ namespace {
         f.pause_on_cpu = 0;
         machine.scheduler().reset();
         r = machine.step(3, 2, is_runnable, run_slice, &f);
-        assert(r.reason == syle::step_reason::yielded && r.slices_executed == 3);
+        assert(r.outcome == VM_ROUND_YIELD && r.consumed == 3);
         assert(f.order[0] == 0 && f.order[1] == 1 && f.order[2] == 1);
 
         // 3. Powered-off stops bounded step early
@@ -59,13 +59,13 @@ namespace {
         f.stop_at_slice = 2;
         f.stop_outcome = syle::slice_outcome::powered_off;
         r = machine.step(10, 2, is_runnable, run_slice, &f);
-        assert(r.reason == syle::step_reason::powered_off && r.slices_executed == 2);
+        assert(r.outcome == VM_ROUND_POWER_OFF && r.consumed == 2);
 
         // 4. All vCPUs halted -> idle with 0 slices
         f = {};
         f.runnable[0] = f.runnable[1] = false;
         r = machine.step(10, 2, is_runnable, run_slice, &f);
-        assert(r.reason == syle::step_reason::idle && r.slices_executed == 0);
+        assert(r.outcome == VM_ROUND_IDLE && r.consumed == 0);
     }
 
     struct reentry_fixture {
@@ -89,7 +89,7 @@ namespace {
 
             static void reenter(reentry_fixture &f) noexcept {
                 const auto inner = f.machine->step(1, 1, runnable, run, &f);
-                assert(inner.reason == syle::step_reason::faulted && !inner.slices_executed);
+                assert(inner.outcome == VM_ROUND_FAILED && !inner.consumed);
             }
     };
 
@@ -98,17 +98,16 @@ namespace {
             syle::vm vm;
             reentry_fixture f{&vm, 0, pick};
             const auto result = vm.step(10, 1, reentry_fixture::runnable, reentry_fixture::run, &f);
-            assert(result.reason == syle::step_reason::faulted && f.slices == unsigned(!pick));
-            assert(vm.step(1, 1, reentry_fixture::runnable, reentry_fixture::run, &f).reason ==
-                   syle::step_reason::faulted);
+            assert(result.outcome == VM_ROUND_FAILED && f.slices == unsigned(!pick));
+            assert(vm.step(1, 1, reentry_fixture::runnable, reentry_fixture::run, &f).outcome == VM_ROUND_FAILED);
         }
         syle::vm vm;
         sched_fixture f;
         auto bad = [](void *, uint32_t) noexcept {
             return static_cast<syle::slice_outcome>(255);
         };
-        assert(vm.step(1, 1, is_runnable, bad, &f).reason == syle::step_reason::faulted);
-        assert(vm.step(1, 1, is_runnable, run_slice, &f).reason == syle::step_reason::faulted);
+        assert(vm.step(1, 1, is_runnable, bad, &f).outcome == VM_ROUND_FAILED);
+        assert(vm.step(1, 1, is_runnable, run_slice, &f).outcome == VM_ROUND_FAILED);
     }
 
     void test_hpet_delivery_failures() {
@@ -212,7 +211,7 @@ namespace {
             bool fail{};
     };
 
-    bool mmio_commit(void *ctx) {
+    bool mmio_commit(void *ctx, uint64_t) {
         auto *c = static_cast<mmio_commit_ctx *>(ctx);
         ++c->commits;
         return !c->fail;
@@ -256,7 +255,9 @@ namespace {
         return true;
     }
 
-    bool stub_rd(void *, syle::host_lane_id, uint32_t, uint64_t &) noexcept {
+    bool stub_rd(void *, syle::host_lane_id, uint32_t, uint64_t *out) noexcept {
+        if (out)
+            *out = 42;
         return true;
     }
 
@@ -270,11 +271,14 @@ namespace {
         syle::host_lane_ops ops{};
         ops.bind_vmcs = stub_bind;
         ops.release_vmcs = stub_rel;
-        ops.vmread = stub_rd;
-        ops.vmwrite = stub_wr;
+        ops.read = stub_rd;
+        ops.write = stub_wr;
         assert(hypervisor.lanes().bind(4, ops));
         assert(!hypervisor.lanes().bind(2, ops));
-        assert(hypervisor.lanes().bound() && hypervisor.lanes().lane_count() == 4);
+        assert(hypervisor.lanes().bound() && hypervisor.lanes().has_lifecycle() &&
+               hypervisor.lanes().lane_count() == 4);
+        uint64_t v = 0;
+        assert(hypervisor.lanes().read(0, 0x681e, v) && v == 42);
         hypervisor.lanes().reset();
         assert(!hypervisor.lanes().bound());
         unsigned reads = 0;
@@ -287,7 +291,7 @@ namespace {
                                            [](void *, uint32_t, uint32_t, uint64_t) {
                                                return true;
                                            }};
-        assert(hypervisor.lanes().bind_access(2, access));
+        assert(hypervisor.lanes().bind_access(2, access) && !hypervisor.lanes().has_lifecycle());
         uint64_t value = 7;
         assert(!hypervisor.lanes().read(0, 0x681e, value) && value == 7 && reads == 1);
         assert(!hypervisor.lanes().read(2, 0x681e, value) && value == 7 && reads == 1);

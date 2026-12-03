@@ -1,4 +1,5 @@
 #include "../../hvpp/hv/host_lane.h"
+#include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include "../../hvpp/hv/cpu_abi.h"
@@ -116,7 +117,7 @@ extern bool fwb_kvm_maintain(void);
 #include "../firmware_cpu_mode.h"
 #include "../firmware_cpu_profile.h"
 #include "../firmware_pci_probe.h"
-#include "../devices/pic/masked.h"
+#include "../../hvpp/vm/devices/pic/masked.h"
 #include "../firmware_active_cpu.h"
 #include "../firmware_clock_apic_transaction.h"
 #include "../diagnostics/clock_cpuid.h"
@@ -459,6 +460,7 @@ static bool traced_rd(uint32_t f,uint64_t*v){
 }
 static bool wr(uint32_t f,uint64_t v){return syle_hv_write_lane(fmg_selected_lane(),f,v);}
 static bool pic_write(void*x,uint32_t f,uint64_t v){(void)x;return wr(f,v);}
+static bool fmg_commit_rip(void*x,uint64_t next_rip){(void)x;return wr(0x681e,next_rip);}
 static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));__asm__ volatile("mov %%cr3,%0":"=r"(b));__asm__ volatile("mov %%cr4,%0":"=r"(c));return !firmware_vm.bsp.state.host_dirty&&a==host_pool.bsp.control.cr0&&b==host_pool.bsp.control.cr3&&c==(host_pool.bsp.control.cr4|(host_pool.bsp.control.vmxe_changed?0x2000:0));}
 static bool irq_write(void*ctx,uint32_t field,uint64_t value){
  (void)ctx;uint64_t readback;
@@ -1572,8 +1574,9 @@ static bool dispatch_exit(uint64_t reason){
    return firmware_cmos_port(firmware_vm.bsp.native.gpr,port,rip,q,(unsigned)len,cs,flags,blocking,pending_debug,vector,true);
   if(port==0x20||port==0x21||port==0xa0||port==0xa1){
    uint64_t flags;if(!rd(0x6820,&flags))return false;
-   /* lpic commits RIP itself; do not advance it a second time below. */
-   return lpic_io_flags(&firmware_vm.devices.pic,firmware_vm.bsp.native.gpr,rip,(unsigned)(cs&3),reason,q,(unsigned)len,flags,0,pic_write);
+   /* vdev commits RIP via fmg_commit_rip; do not advance it a second time below. */
+   return syle_vm_handle_pio(rip,q,(uint32_t)len,(uint8_t)(cs&3),(uint32_t)reason,
+    &firmware_vm.bsp.native.gpr[0],firmware_vm.bsp.native.gpr[3],0,flags,0,fmg_commit_rip);
   }
   if(!clock_sync())return false;
   uint64_t io_ar;if(!traced_rd(0x4816,&io_ar)||

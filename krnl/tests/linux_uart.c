@@ -1,4 +1,4 @@
-#include "../../hv/devices/uart/model.h"
+#include "../../hvpp/vm/devices/uart/model.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

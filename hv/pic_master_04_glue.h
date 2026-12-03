@@ -1,6 +1,6 @@
 #ifndef PIC_MASTER_04_GLUE_H
 #define PIC_MASTER_04_GLUE_H
-#include "devices/pic/master.h"
+#include "../hvpp/vm/devices/pic/master.h"
 #include "linux_external_irq.h"
 enum pmg_before_result {PMG_ERROR=-1,PMG_READY=0,PMG_DEFER_WINDOW=1};
 enum pmg_outcome {PMG_NO_ENTRY,PMG_EXIT,PMG_UNKNOWN};

@@ -1,4 +1,4 @@
-#include "../devices/ioapic_state.h"
+#include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../guest_apic.h"
 #include <assert.h>
 #include <stdio.h>

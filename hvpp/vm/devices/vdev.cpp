@@ -25,7 +25,7 @@ namespace syle::vm_devices {
         struct hpet_mmio_ctx {
                 const vdev *self;
                 void *commit_ctx;
-                bool (*commit_insn)(void *);
+                bool (*commit_insn)(void *, uint64_t);
                 uint64_t *out_value;
                 bool write;
         };
@@ -34,7 +34,7 @@ namespace syle::vm_devices {
             auto *c = static_cast<hpet_mmio_ctx *>(raw);
             if (!c || !c->commit_insn || !c->self)
                 return false;
-            const bool ok = c->commit_insn(c->commit_ctx);
+            const bool ok = c->commit_insn(c->commit_ctx, result_value);
             if (!ok || c->self->failed())
                 return false;
             if (!c->write && c->out_value) {
@@ -88,7 +88,7 @@ namespace syle::vm_devices {
     }
 
     io_tx_status vdev::handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value, uint64_t vm_now_100ns,
-                                   void *commit_ctx, bool (*commit_insn)(void *)) noexcept {
+                                   void *commit_ctx, bool (*commit_insn)(void *, uint64_t)) noexcept {
         if (_quiesced || failed() || !commit_insn)
             return io_tx_status::rejected;
         detail::tx_guard guard(_busy, _failed);

@@ -1,6 +1,6 @@
 #ifndef PIT0_TRANSACTION_H
 #define PIT0_TRANSACTION_H
-#include "devices/pit/channel0.h"
+#include "../hvpp/vm/devices/pit/channel0.h"
 #include "pic0.h"
 struct pt0 {struct pit0 timer;struct pic0 pic;bool failed;};
 bool pt0_init(struct pt0*,uint64_t domain);

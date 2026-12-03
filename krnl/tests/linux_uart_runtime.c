@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
-#include "../../hv/devices/uart/runtime.h"
+#include "../../hvpp/vm/devices/uart/runtime.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

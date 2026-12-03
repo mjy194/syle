@@ -8,11 +8,11 @@
     extern "C" {
 #endif
 
-    #include "../../../hv/devices/pic/masked.h"
-    #include "../../../hv/devices/pit/channel2.h"
-    #include "../../../hv/devices/uart/model.h"
-    #include "../../../hv/devices/uart/runtime.h"
     #include "../../../hv/platform/legacy_isa.h"
+    #include "pic/masked.h"
+    #include "pit/channel2.h"
+    #include "uart/model.h"
+    #include "uart/runtime.h"
 
     /* Legacy ISA (PIC/PIT0/COM1) byte PIO retirement adapters. */
     bool lpd_ports(struct lpd_domain *, uint64_t[15], uint64_t, uint64_t, unsigned, uint64_t, void *,

@@ -99,9 +99,9 @@ run cr host-tests/linux_vcpu_cr.c hv/linux_vcpu_cr.c hv/linux_vcpu_policy.c
 run state krnl/host-tests/linux_vcpu_state.c hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx_native.cpp
 run msr-bank krnl/host-tests/linux_msr_bank.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
-run uart-model krnl/tests/linux_uart.c hv/devices/uart/model.c
-run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hv/devices/uart/model.c hv/platform/legacy_isa.c hv/devices/pit/channel2.c hv/devices/pit/channel0.c hv/devices/pic/master.c hv/devices/pic/masked.c hv/devices/uart/runtime.c
-run uart-runtime krnl/tests/linux_uart_runtime.c hv/devices/uart/runtime.c hvpp/vm/devices/pio_adapters.cpp  hv/devices/uart/model.c hv/platform/legacy_isa.c hv/devices/pit/channel2.c hv/devices/pit/channel0.c hv/devices/pic/master.c hv/devices/pic/masked.c
+run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.c
+run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/uart/model.c hv/platform/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c hvpp/vm/devices/uart/runtime.c
+run uart-runtime krnl/tests/linux_uart_runtime.c hvpp/vm/devices/uart/runtime.c hvpp/vm/devices/pio_adapters.cpp  hvpp/vm/devices/uart/model.c hv/platform/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c
 run external-irq krnl/tests/linux_external_irq.c hv/linux_external_irq.c
 run irq-adapter krnl/tests/linux_irq_adapter.c hv/linux_irq_adapter.c hv/lapic.c hv/ioapic.c hv/linux_external_irq.c
 run acpi-topology krnl/tests/linux_acpi_topology.c hv/linux_acpi_topology.c
@@ -225,3 +225,6 @@ sh hv/tests/ept_execution_sync.sh
 sh hv/tests/vclock_vdev.sh
 
 sh hv/tests/vm_step_scheduler.sh
+
+sh hv/tests/exit_dispatch.sh
+sh hv/tests/runtime_abi_bridge.sh

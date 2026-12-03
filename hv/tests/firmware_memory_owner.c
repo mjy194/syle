@@ -1,6 +1,8 @@
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/hv/memory_api.h"
+#include "../../hvpp/vm/runtime_abi.h"
+#include "../linux_host_clock_runtime.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -8,6 +10,14 @@
  * The separate memory_lifecycle test exercises the real C++/page allocator. */
 static struct firmware_vm firmware_vm;
 static struct firmware_host_pool host_pool;
+static struct lhcr_source clock_source;
+bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
+    assert(ctx == &clock_source && sample); return true;
+}
+bool syle_vm_bind_devices(const struct syle_vm_device_bindings *devs, const struct syle_vm_irq_sink *sink) {
+    assert(devs && devs->pic == &firmware_vm.devices.pic && !sink); return true;
+}
+void syle_vm_unbind_devices(void) {}
 static struct fwm_cpp_info memory_info;
 static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory;
 static bool observation_deferred, observation_finished, console_sample_quiet;
@@ -137,7 +147,25 @@ static void retained_bank(void) {
     dma_active = true;
     allocated_pages = 101;
 }
+static bool clock_sample(void *ctx, struct lhc_sample *out) {
+    *out = *(struct lhc_sample *)ctx; return true;
+}
+static void clock_units(void) {
+    struct lhc_sample sample = {15000001, 7, 2};
+    struct lhcr_source source = {.properties = {10000000, 7, 2, true, true},
+                                 .ctx = &sample, .sample = clock_sample};
+    uint64_t ns = 42;
+    assert(fmg_clock_sample_ns(&source, &ns) && ns == 1500000100);
+    sample.epoch = 8;
+    assert(!fmg_clock_sample_ns(&source, &ns) && ns == 1500000100);
+    sample.epoch = 7; sample.cpu = 3;
+    assert(!fmg_clock_sample_ns(&source, &ns));
+    sample.cpu = 2; sample.tsc = UINT64_MAX;
+    assert(!fmg_clock_sample_ns(&source, &ns));
+}
+
 int main(void) {
+    clock_units();
     setup();
     assert(!fmg_release(&firmware_vm) && !dma_closes && !memory_closes);
     firmware_vm.control.generation = UINT64_MAX;

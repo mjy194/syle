@@ -1,7 +1,7 @@
 #ifndef PIC0_PORTS_H
 #define PIC0_PORTS_H
 #include "pic0.h"
-#include "devices/pic/masked.h"
+#include "../hvpp/vm/devices/pic/masked.h"
 struct pcp {struct pic0 *master;struct lpic_state slave;bool busy,failed;};
 bool pcp_init(struct pcp*,struct pic0*);
 bool pcp_entry_ok(const struct pcp*,uint64_t flags);

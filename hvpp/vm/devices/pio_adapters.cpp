@@ -3,7 +3,7 @@
 #include "pio_retire.hpp"
 
 extern "C" {
-    #include "../../../hv/devices/uart/runtime_internal.h"
+    #include "uart/runtime_internal.h"
 }
 
 using namespace syle::vm_devices;

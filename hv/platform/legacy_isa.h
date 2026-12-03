@@ -1,9 +1,9 @@
 #ifndef SYLE_PLATFORM_LEGACY_ISA_H
 #define SYLE_PLATFORM_LEGACY_ISA_H
-#include "../devices/pit/channel0.h"
-#include "../devices/pic/master.h"
-#include "../devices/pic/masked.h"
-#include "../devices/uart/runtime.h"
+#include "../../hvpp/vm/devices/pit/channel0.h"
+#include "../../hvpp/vm/devices/pic/master.h"
+#include "../../hvpp/vm/devices/pic/masked.h"
+#include "../../hvpp/vm/devices/uart/runtime.h"
 /* ISA platform composition: PIC master/slave mask state, PIT0 and COM1.
  * Device sources are configured per instance; no Guest OS policy belongs here.
  * All mutable device data is committed together. After any value copy call

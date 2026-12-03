@@ -12,5 +12,5 @@ Path(sys.argv[2]).write_text(s[a:b])
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
  -fno-sanitize-recover=undefined -I"$build" "$here/pit2_owner.c" \
- "$here/../devices/pit/channel2.c" "$here/../../hvpp/vm/devices/pio_adapters.cpp" "$here/../platform/legacy_isa.c" "$here/../devices/pit/channel0.c" "$here/../devices/pic/master.c" "$here/../devices/pic/masked.c" "$here/../devices/uart/runtime.c" "$here/../devices/uart/model.c" -o "$build/test"
+ "$here/../../hvpp/vm/devices/pit/channel2.c" "$here/../../hvpp/vm/devices/pio_adapters.cpp" "$here/../platform/legacy_isa.c" "$here/../../hvpp/vm/devices/pit/channel0.c" "$here/../../hvpp/vm/devices/pic/master.c" "$here/../../hvpp/vm/devices/pic/masked.c" "$here/../../hvpp/vm/devices/uart/runtime.c" "$here/../../hvpp/vm/devices/uart/model.c" -o "$build/test"
 "$build/test"
