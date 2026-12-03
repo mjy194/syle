@@ -37,34 +37,7 @@ public:
     [[nodiscard]] memory_binding* find_memory(const firmware_memory*) noexcept;
     [[nodiscard]] vm& machine() noexcept { return _vm; }
 
-    /* C compatibility records borrow the exact policy through reference views.
-     * They neither instantiate another owner nor duplicate lifecycle policy. */
-    [[nodiscard]] static bool initialize_legacy(hv_instance&, uint64_t owner,
-        const guest_backend*, void*, const hv_instance_resources*, void*) noexcept;
-    [[nodiscard]] static int64_t enable_legacy(hv_instance&) noexcept;
-    [[nodiscard]] static int64_t disable_legacy(hv_instance&) noexcept;
-    [[nodiscard]] static int64_t release_legacy(hv_instance&) noexcept;
-    [[nodiscard]] static int64_t call_legacy(hv_instance&, uint64_t owner,
-        uint64_t operation, uint64_t handle, uint64_t argument) noexcept;
-
 private:
-    struct view {
-        guest_control& _machine;
-        hv::view _hypervisor;
-        hv_instance_phase& _phase;
-        bool& _transitioning;
-        vm* _logical;
-    };
-    [[nodiscard]] view state() noexcept;
-    [[nodiscard]] static view legacy_state(hv_instance&) noexcept;
-    [[nodiscard]] static bool initialize(view, uint64_t owner,
-        const guest_backend*, void*, const hv_instance_resources*, void*) noexcept;
-    [[nodiscard]] static int64_t enable(view) noexcept;
-    [[nodiscard]] static int64_t disable(view) noexcept;
-    [[nodiscard]] static int64_t release(view) noexcept;
-    [[nodiscard]] static int64_t call(view, uint64_t owner, uint64_t operation,
-                                     uint64_t handle, uint64_t argument) noexcept;
-
     hv _hv{};
     vm _vm{};
     hv_instance_phase _phase{HV_INSTANCE_EMPTY};
@@ -72,9 +45,6 @@ private:
     bool _manager_closed{};
     detail::object_slot<memory_binding> _memory;
 };
-
-/* Internal C ABI composition root; runtime components do not call this. */
-vmm& management() noexcept;
 
 } // namespace syle
 #endif

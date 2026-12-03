@@ -212,6 +212,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/test_managed_run.py
 sh krnl/tests/linux_guest_memory_walk.sh
 
 sh hv/tests/vcpu_binding.sh
+sh hv/tests/pio_retire.sh
 sh hv/tests/cpu_state.sh
 
 sh hv/tests/vmx_binding.sh

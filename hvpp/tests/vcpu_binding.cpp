@@ -8,7 +8,7 @@ struct machine {
     syle::vmm* root;
     lvs_state* bank;
     unsigned entries{}, releases{};
-    bool stop_in_entry{}, recurse{}, fail_restore{};
+    bool stop_in_entry{}, recurse{}, fail_restore{}, recurse_capture{};
     lvs_ops ops{};
 };
 static int prepare(void*,uint64_t) { return 0; }
@@ -17,7 +17,19 @@ static const guest_backend backend{prepare,empty,empty,empty,nullptr,nullptr,nul
 static int acquire(void*) { return 0; }
 static int release(void* x) { ++static_cast<machine*>(x)->releases; return 0; }
 static const hv_instance_resources resources{acquire,release};
-static bool save(void*,uint8_t* p) { std::memset(p,0,sizeof(lvs_image::fx)); return true; }
+static bool save(void* x,uint8_t* p) {
+    auto& m=*static_cast<machine*>(x);
+    if(m.recurse_capture) {
+        m.recurse_capture=false;
+        auto* cpu=m.root->machine().cpu(0);
+        assert(!m.bank->host_dirty); // Reentry before the hardware marks host dirty.
+        assert(lvs_run(m.bank,&m.ops)==LVS_BAD_STATE);
+        cpu->request_stop();
+        assert(!cpu->stopped()&&!cpu->state()&&!cpu->resume());
+        assert(!m.root->close_cpu(0,m.bank));
+    }
+    std::memset(p,0,sizeof(lvs_image::fx)); return true;
+}
 static bool load(void* x,const uint8_t* p) {
     auto& m=*static_cast<machine*>(x);
     return !(m.fail_restore && p==m.bank->host.fx);
@@ -84,5 +96,11 @@ int main() {
     banks[0]={};first={};init(first,a,banks[0]);
     assert(lvs_run(&banks[0],&first.ops)==LVS_EXIT);
     assert(a.close_cpu(0,&banks[0]) && a.shutdown()==0);
+    banks[0]={};first={};init(first,a,banks[0]);
+    first.recurse_capture=true;
+    assert(lvs_run(&banks[0],&first.ops)==LVS_BAD_STATE);
+    assert(a.machine().cpu(0)->stopped()&&!a.machine().cpu(0)->resume());
+    assert(a.close_cpu(0,&banks[0])&&a.shutdown()==0);
     std::puts("vcpu/hvcpu: VM ownership, direct/ABI/external execution, stop/resume, failure retention, reentry and recreation PASS");
+    return 0;
 }

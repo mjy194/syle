@@ -273,7 +273,7 @@ endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
         ${hv}/nested_operand.c ${hv}/nested_vmx.c ${hv}/nested_local_invept.c)
-    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hvpp}/vm/vm.cpp
+    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
         ${hv}/nested_vmx.c ${hv}/nested_ept.c
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()

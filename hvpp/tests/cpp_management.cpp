@@ -93,4 +93,5 @@ int main() {
     successful_shutdown();
     failed_shutdown_cannot_destroy();
     std::puts("C++ management owner: stable lifetime, failed close retention, generations and destructor fail-stop PASS");
+    return 0;
 }

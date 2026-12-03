@@ -1,3 +1,4 @@
+#include "compat/legacy_bridge.hpp"
 #include "vmm.hpp"
 #include "hv/cpu_abi.h"
 namespace syle {

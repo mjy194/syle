@@ -9,40 +9,34 @@ vm::~vm() noexcept {
 }
 
 void vm::initialize(uint64_t manager, const guest_backend* backend, void* context) noexcept {
-    initialize_legacy(_state, manager, backend, context);
-}
-
-void vm::initialize_legacy(guest_control& state, uint64_t manager,
-                            const guest_backend* backend, void* context) noexcept {
-    state = {};
-    state.manager = manager;
-    state.context = context;
+    _state = {};
+    _state.manager = manager;
+    _state.context = context;
     if (backend && backend->prepare && backend->start && backend->stop &&
         backend->release && manager) {
-        state.backend = *backend;
-        state.configured = true;
+        _state.backend = *backend;
+        _state.configured = true;
     }
 }
 
-int64_t vm::dispose(guest_control& state) noexcept {
-    if (state.state == SYLE_GUEST_RUNNING || state.state == SYLE_GUEST_QUARANTINED) {
-        if (state.backend.stop(state.context)) {
-            state.state = SYLE_GUEST_QUARANTINED;
+int64_t vm::dispose() noexcept {
+    if (_state.state == SYLE_GUEST_RUNNING || _state.state == SYLE_GUEST_QUARANTINED) {
+        if (_state.backend.stop(_state.context)) {
+            _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EQUARANTINED;
         }
-        state.state = SYLE_GUEST_STOPPED;
+        _state.state = SYLE_GUEST_STOPPED;
     }
-    if (state.backend.release(state.context)) {
-        state.state = SYLE_GUEST_QUARANTINED;
+    if (_state.backend.release(_state.context)) {
+        _state.state = SYLE_GUEST_QUARANTINED;
         return -SYLE_GUEST_EQUARANTINED;
     }
-    state.state = SYLE_GUEST_EMPTY;
-    state.handle = 0;
+    _state.state = SYLE_GUEST_EMPTY;
+    _state.handle = 0;
     return 0;
 }
 
-int64_t vm::call_locked(guest_control& state, uint64_t operation,
-                        uint64_t handle, uint64_t argument, vm* logical) noexcept {
+int64_t vm::call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
     if (operation < SYLE_GUEST_CREATE || operation > SYLE_GUEST_CONSOLE_SPACE)
         return -SYLE_GUEST_EINVAL;
     if (operation == SYLE_GUEST_CREATE) {
@@ -57,93 +51,85 @@ int64_t vm::call_locked(guest_control& state, uint64_t operation,
         valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
 #endif
         if (handle || !valid_profile) return -SYLE_GUEST_EINVAL;
-        if (!state.configured) return -SYLE_GUEST_ENOTSUP;
-        if (state.state != SYLE_GUEST_EMPTY) return -SYLE_GUEST_EBUSY;
-        if (state.generation == INT64_MAX) return -SYLE_GUEST_EEXHAUSTED;
-        state.handle = ++state.generation;
-        state.state = SYLE_GUEST_READY;
-        if (state.backend.prepare(state.context, argument)) {
-            state.state = SYLE_GUEST_QUARANTINED;
-            if (dispose(state)) return -SYLE_GUEST_EQUARANTINED;
+        if (!_state.configured) return -SYLE_GUEST_ENOTSUP;
+        if (_state.state != SYLE_GUEST_EMPTY) return -SYLE_GUEST_EBUSY;
+        if (_state.generation == INT64_MAX) return -SYLE_GUEST_EEXHAUSTED;
+        _state.handle = ++_state.generation;
+        _state.state = SYLE_GUEST_READY;
+        if (_state.backend.prepare(_state.context, argument)) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            if (dispose()) return -SYLE_GUEST_EQUARANTINED;
             return -SYLE_GUEST_EBACKEND;
         }
-        return static_cast<int64_t>(state.handle);
+        return static_cast<int64_t>(_state.handle);
     }
     if (operation == SYLE_GUEST_CONSOLE_SEND ? argument > 255 : argument != 0)
         return -SYLE_GUEST_EINVAL;
-    if (!state.configured) return -SYLE_GUEST_ENOTSUP;
+    if (!_state.configured) return -SYLE_GUEST_ENOTSUP;
     if (operation == SYLE_GUEST_REAP) {
         if (handle) return -SYLE_GUEST_EINVAL;
-        return state.state == SYLE_GUEST_EMPTY ? 0 : dispose(state);
+        return _state.state == SYLE_GUEST_EMPTY ? 0 : dispose();
     }
-    if (!handle || handle != state.handle || state.state == SYLE_GUEST_EMPTY)
+    if (!handle || handle != _state.handle || _state.state == SYLE_GUEST_EMPTY)
         return -SYLE_GUEST_ENOENT;
-    if (operation == SYLE_GUEST_STATUS) return state.state;
-    if (operation == SYLE_GUEST_DESTROY) return dispose(state);
-    if (state.state == SYLE_GUEST_QUARANTINED) return -SYLE_GUEST_EQUARANTINED;
+    if (operation == SYLE_GUEST_STATUS) return _state.state;
+    if (operation == SYLE_GUEST_DESTROY) return dispose();
+    if (_state.state == SYLE_GUEST_QUARANTINED) return -SYLE_GUEST_EQUARANTINED;
     if (operation == SYLE_GUEST_CONSOLE_SPACE) {
-        if (state.state != SYLE_GUEST_RUNNING) return -SYLE_GUEST_ESTATE;
-        if (!state.backend.console_space) return -SYLE_GUEST_ENOTSUP;
-        int available = state.backend.console_space(state.context);
+        if (_state.state != SYLE_GUEST_RUNNING) return -SYLE_GUEST_ESTATE;
+        if (!_state.backend.console_space) return -SYLE_GUEST_ENOTSUP;
+        int available = _state.backend.console_space(_state.context);
         return available > 16 ? -SYLE_GUEST_EBACKEND : available;
     }
     if (operation == SYLE_GUEST_CONSOLE_SEND)
-        return state.backend.console_send ?
-            state.backend.console_send(state.context, static_cast<uint8_t>(argument)) :
+        return _state.backend.console_send ?
+            _state.backend.console_send(_state.context, static_cast<uint8_t>(argument)) :
             -SYLE_GUEST_ENOTSUP;
     if (operation == SYLE_GUEST_CONSOLE_RECV)
-        return state.backend.console_recv ? state.backend.console_recv(state.context) :
+        return _state.backend.console_recv ? _state.backend.console_recv(_state.context) :
             -SYLE_GUEST_ENOTSUP;
     if (operation == SYLE_GUEST_START || operation == SYLE_GUEST_STEP) {
-        if (operation == SYLE_GUEST_STEP ? state.state != SYLE_GUEST_RUNNING :
-            (state.state != SYLE_GUEST_READY && state.state != SYLE_GUEST_STOPPED &&
-             state.state != SYLE_GUEST_POWERED_OFF))
+        if (operation == SYLE_GUEST_STEP ? _state.state != SYLE_GUEST_RUNNING :
+            (_state.state != SYLE_GUEST_READY && _state.state != SYLE_GUEST_STOPPED &&
+             _state.state != SYLE_GUEST_POWERED_OFF))
             return -SYLE_GUEST_ESTATE;
-        if (logical && operation == SYLE_GUEST_STEP) {
-            for (unsigned i=0;i<SYLE_GUEST_MAX_VCPUS;++i)
-                if (auto* cpu=logical->cpu(i); cpu && cpu->stopped()) return -SYLE_GUEST_ESTATE;
+        if (operation == SYLE_GUEST_STEP) {
+            for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
+                if (auto* c = cpu(i); c && c->stopped()) return -SYLE_GUEST_ESTATE;
         }
-        if (logical && operation == SYLE_GUEST_START) {
-            for (unsigned i=0;i<SYLE_GUEST_MAX_VCPUS;++i) {
-                auto* cpu=logical->cpu(i);
-                if (cpu && !cpu->resume()) {
-                    for (unsigned j=0;j<SYLE_GUEST_MAX_VCPUS;++j)
-                        if (auto* other=logical->cpu(j)) other->request_stop();
-                    state.state=SYLE_GUEST_QUARANTINED;
+        if (operation == SYLE_GUEST_START) {
+            for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
+                auto* c = cpu(i);
+                if (c && !c->resume()) {
+                    for (unsigned j = 0; j < SYLE_GUEST_MAX_VCPUS; ++j)
+                        if (auto* other = cpu(j)) other->request_stop();
+                    _state.state = SYLE_GUEST_QUARANTINED;
                     return -SYLE_GUEST_EQUARANTINED;
                 }
             }
         }
-        int result = state.backend.start(state.context);
+        int result = _state.backend.start(_state.context);
         if (result == SYLE_GUEST_POWERED_OFF) {
-            state.state = SYLE_GUEST_POWERED_OFF;
+            _state.state = SYLE_GUEST_POWERED_OFF;
             return result;
         }
         if (result) {
-            state.state = SYLE_GUEST_QUARANTINED;
+            _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EBACKEND;
         }
-        state.state = SYLE_GUEST_RUNNING;
+        _state.state = SYLE_GUEST_RUNNING;
         return 0;
     }
-    if (state.state == SYLE_GUEST_STOPPED) return 0;
-    if (state.state != SYLE_GUEST_RUNNING) return -SYLE_GUEST_ESTATE;
-    if (state.backend.stop(state.context)) {
-        state.state = SYLE_GUEST_QUARANTINED;
+    if (_state.state == SYLE_GUEST_STOPPED) return 0;
+    if (_state.state != SYLE_GUEST_RUNNING) return -SYLE_GUEST_ESTATE;
+    if (_state.backend.stop(_state.context)) {
+        _state.state = SYLE_GUEST_QUARANTINED;
         return -SYLE_GUEST_EQUARANTINED;
     }
-    state.state = SYLE_GUEST_STOPPED;
-    if (logical) for (unsigned i=0;i<SYLE_GUEST_MAX_VCPUS;++i)
-        if (auto* cpu=logical->cpu(i)) cpu->request_stop();
+    _state.state = SYLE_GUEST_STOPPED;
+    for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
+        if (auto* c = cpu(i)) c->request_stop();
     return 0;
-}
-
-int64_t vm::call_legacy(guest_control& state, uint64_t caller, uint64_t operation,
-                        uint64_t handle, uint64_t argument) noexcept {
-    if (!caller || caller != state.manager) return -SYLE_GUEST_EPERM;
-    if (state.busy) return -SYLE_GUEST_EBUSY;
-    detail::busy_scope busy(state.busy);
-    return call_locked(state, operation, handle, argument);
 }
 
 int64_t vm::call(uint64_t caller, uint64_t operation,
@@ -151,38 +137,19 @@ int64_t vm::call(uint64_t caller, uint64_t operation,
     if (!caller || caller != _state.manager) return -SYLE_GUEST_EPERM;
     if (_state.busy) return -SYLE_GUEST_EBUSY;
     detail::busy_scope busy(_state.busy);
-    return call_locked(_state, operation, handle, argument, this);
-}
-
-int64_t vm::owner_exit_legacy(guest_control& state, uint64_t caller) noexcept {
-    if (!caller || caller != state.manager) return -SYLE_GUEST_EPERM;
-    if (state.busy) return -SYLE_GUEST_EBUSY;
-    int64_t result;
-    {
-        detail::busy_scope busy(state.busy);
-        result = state.state == SYLE_GUEST_EMPTY ? 0 : dispose(state);
-    }
-    if (!result) state.manager = 0;
-    return result;
+    return call_locked(operation, handle, argument);
 }
 
 int64_t vm::owner_exit(uint64_t caller) noexcept {
-    return owner_exit_legacy(_state, caller);
+    if (!caller || caller != _state.manager) return -SYLE_GUEST_EPERM;
+    if (_state.busy) return -SYLE_GUEST_EBUSY;
+    int64_t result;
+    {
+        detail::busy_scope busy(_state.busy);
+        result = _state.state == SYLE_GUEST_EMPTY ? 0 : dispose();
+    }
+    if (!result) _state.manager = 0;
+    return result;
 }
 
 } // namespace syle
-
-extern "C" void syle_vm_initialize(guest_control* state, uint64_t manager,
-                                    const guest_backend* backend, void* context) {
-    if (state) syle::vm::initialize_legacy(*state, manager, backend, context);
-}
-
-extern "C" int64_t syle_vm_call(guest_control* state, uint64_t caller,
-    uint64_t operation, uint64_t handle, uint64_t argument) {
-    return state ? syle::vm::call_legacy(*state, caller, operation, handle, argument) :
-        -SYLE_GUEST_EINVAL;
-}
-
-extern "C" int64_t syle_vm_owner_exit(guest_control* state, uint64_t caller) {
-    return state ? syle::vm::owner_exit_legacy(*state, caller) : -SYLE_GUEST_EINVAL;
-}

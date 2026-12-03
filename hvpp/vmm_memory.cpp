@@ -1,3 +1,4 @@
+#include "compat/legacy_bridge.hpp"
 #include "vmm.hpp"
 #include "support/busy_scope.hpp"
 extern "C" {

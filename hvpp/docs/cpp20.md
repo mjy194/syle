@@ -26,7 +26,7 @@
 5. 关闭时先完成 VM 后端清理，再由 `hv` 验证内存服务已关闭，最后归还物理 CPU 池。
 
 `hv/guest_control.c`、`hv/core/instance.c` 保留为窄 C ABI 转发层。
-原 CPU 状态 C 转发源已移除，其 ABI 由 `hvpp/vm/vcpu/cpu_state.cpp` 实现。兼容的 C 控制记录通过引用视图使用同一份 C++ 状态机，没有第二套策略实现。
+原 CPU 状态 C 转发源已移除，其 ABI 由 `hvpp/vm/vcpu/cpu_state.cpp` 实现。旧 C 控制记录现在由 `compat/legacy_bridge.cpp` 独立处理；`hv/vm/vmm` 的引用视图和 legacy 方法已移除。桥接实现与对象实现各自维护生命周期逻辑，后续改动需要同时验证两条路径。
 现有汇编、内核入口和设备适配继续使用原 ABI。
 
 ## 命名与语言子集
@@ -202,7 +202,7 @@ STEP 准入修正后的 vcpu_binding、instance、guest_control 测试通过；�
 - `vmx_native.hpp/.cpp`：`vmx_cpu_binding` 实现物理 CPU 绑定与 owner 检查；原生 VMX 指令及当前/已加载 VMCS 集合维护也在该 C++ 编译单元。
 - `vmx_linux.cpp`、`vmx_firmware.cpp`：两个 Guest 初始化路径的控制页分配、别名隔离检查、初始 VMCS 编程与保留 CPU 后的重绑定。
 
-C 入口保留原有符号并调用同一 C++ 实现，没有保留第二份 C 实现或 compat 层。
+CPU 与内存 C 入口保留原有符号并调用所属 C++ 实现。管理 C ABI 已按 strip-legacy 补丁集中到 `compat/legacy_bridge.*`。
 `vmx_session` 和 `vmx_cpu_binding` 借用现有地址稳定的资源记录，不复制其状态，也不在析构时隐式释放。
 页面或硬件操作失败仍显式保留所有权；关闭重试保留已完成的 VMCLEAR/INVEPT/VMXOFF 进度。
 C/汇编 ABI 记录和固件运行器的装配、CPU pinning、远端/Nested 清理证明继续保留；

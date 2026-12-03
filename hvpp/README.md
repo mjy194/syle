@@ -1,6 +1,6 @@
 # HV C++ 对象框架
 
-目录按对象职责划分，不设置 core 或 compat 聚合层。现有 C/汇编入口保留所属模块的 ABI；后续逐项迁移其实现，不复制第二套状态。
+目录按对象职责划分。管理类只操作自身持有的状态；旧 C 管理入口和管理根装配集中在 `compat/legacy_bridge.*`。其他 C/汇编入口仍保留所属模块的 ABI。
 
 ```
 hvpp/
@@ -10,15 +10,10 @@ hvpp/
 ├── memory_binding.hpp      VMM 持有的稳定组件组合
 ├── vm/
 │   ├── vm.hpp / vm.cpp     Guest 生命周期及已绑定组件
-│   ├── vmem.*             Guest 内存行为及区域管理
-│   ├── mem_region.hpp      GPA 区域及后端绑定描述
-│   ├── vmem_regions.cpp    区域注册、保护、撤销与 EPT 协调
-│   ├── vcpu.hpp            稳定逻辑 CPU、运行准入、停止和失败锁存
-│   ├── cpu_state.*         状态 ABI、绑定与入口检查
-│   ├── registers.*         GPR 访问与控制寄存器状态
-│   ├── debug.* / pmu.*     调试与性能计数器软件状态
-│   ├── events.* / gp_event.* / debug_pf.* 入口事件事务
-│   └── cache.*             缓存操作与指令提交事务
+│   ├── vmem/               Guest 内存区域、映射及 EPT 协调
+│   ├── vcpu/               CPU 状态、执行生命周期与入口事件
+│   └── devices/            设备请求提交辅助代码（尚未接入现有设备）
+├── compat/legacy_bridge.* 旧 C 管理记录的行为及 C ABI 管理根装配
 ├── hv/
 │   ├── hv.hpp / hv.cpp     宿主虚拟化资源生命周期
 │   ├── hvcpu.hpp / .cpp    执行 bank 的保存、进入、宿主恢复

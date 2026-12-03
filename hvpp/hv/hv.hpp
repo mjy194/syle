@@ -20,21 +20,10 @@ public:
 
 private:
     friend class vmm;
-    struct view {
-        hv_instance_resources& _resources;
-        void*& _resource_context;
-        bool& _resources_owned;
-        hv_instance_service& _service;
-        void*& _service_context;
-        bool& _service_registered;
-    };
-    [[nodiscard]] view state() noexcept;
-    [[nodiscard]] static view legacy_state(hv_instance&) noexcept;
-    [[nodiscard]] static int64_t acquire(view) noexcept;
-    [[nodiscard]] static int64_t release(view) noexcept;
-    [[nodiscard]] static bool register_service(view, const hv_instance_service*,
-                                               void*) noexcept;
-    static void reset(view) noexcept;
+    [[nodiscard]] int64_t acquire() noexcept;
+    [[nodiscard]] int64_t release() noexcept;
+    [[nodiscard]] bool register_service(const hv_instance_service*, void*) noexcept;
+    void reset() noexcept;
 
     hv_instance_resources _resources{};
     void* _resource_context{};
