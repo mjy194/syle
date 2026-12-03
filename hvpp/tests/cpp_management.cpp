@@ -73,6 +73,61 @@ static void successful_shutdown() {
     assert(root.shutdown() == 0 && state.releases == 2);
 }
 
+struct clock_reference {
+        uint64_t ns{1000};
+        bool fail{};
+
+        static bool sample(void *context, uint64_t &ns, uint64_t &epoch) noexcept {
+            auto &reference = *static_cast<clock_reference *>(context);
+            if (reference.fail)
+                return false;
+            ns = reference.ns;
+            epoch = 1;
+            return true;
+        }
+};
+
+static void clock_lifecycle() {
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        syle::vmm root(7);
+        backend_data state{&root};
+        clock_reference reference;
+        assert(root.initialize(7, &backend, &state, nullptr, nullptr));
+        assert(root.enable() == 0);
+        const auto handle = root.call(7, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        auto &clock = root.machine().clock();
+        assert(handle > 0 && clock.bind(clock_reference::sample, &reference) && clock.start());
+        assert(root.call(7, SYLE_GUEST_START, handle, 0) == 0);
+        reference.ns = 1500;
+        if (scenario == 1 || scenario == 3)
+            reference.fail = true;
+        if (scenario == 3) {
+            assert(root.shutdown() == -SYLE_GUEST_EQUARANTINED && state.owned && !state.running);
+        } else {
+            const auto stopped = root.call(7, SYLE_GUEST_STOP, handle, 0);
+            if (scenario == 1)
+                assert(stopped == -SYLE_GUEST_EQUARANTINED && clock.failed());
+            else {
+                assert(stopped == 0 && clock.paused());
+                reference.ns = 4500;
+                reference.fail = scenario == 2;
+                const auto resumed = root.call(7, SYLE_GUEST_START, handle, 0);
+                if (scenario == 2)
+                    assert(resumed == -SYLE_GUEST_EQUARANTINED && !state.running);
+                else {
+                    uint64_t now;
+                    assert(resumed == 0 && clock.now_ns(now) && now == 500);
+                }
+            }
+        }
+        assert(root.shutdown() == 0 && !state.owned && !clock.started());
+        assert(!root.machine().devices());
+        assert(root.initialize(7, &backend, &state, nullptr, nullptr));
+        assert(clock.bind(clock_reference::sample, &reference));
+        assert(root.shutdown() == 0);
+    }
+}
+
 static void failed_shutdown_cannot_destroy() {
     pid_t child = fork();
     assert(child >= 0);
@@ -99,6 +154,7 @@ static void failed_shutdown_cannot_destroy() {
 
 int main() {
     successful_shutdown();
+    clock_lifecycle();
     failed_shutdown_cannot_destroy();
     std::puts(
         "C++ management owner: stable lifetime, failed close retention, generations and destructor fail-stop PASS");

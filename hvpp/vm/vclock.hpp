@@ -49,6 +49,17 @@ namespace syle {
             }
 
         private:
+            friend class vm;
+
+            // Only after the owning VM has drained and released its backend.
+            void reset() noexcept {
+                _sampler = nullptr;
+                _ctx = nullptr;
+                _origin_ns = _last_ref_ns = _paused_at_ns = _accumulated_pause_ns = _epoch = 0;
+                _freeze_on_pause = true;
+                _started = _paused = _failed = false;
+            }
+
             [[nodiscard]] bool sample_checked(uint64_t &out_ns) const noexcept;
 
             sample_fn _sampler{};

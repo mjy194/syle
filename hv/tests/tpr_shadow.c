@@ -1,4 +1,4 @@
-#include "../vcpu/tpr_shadow.h"
+#include "../../hvpp/hv/tpr_shadow.h"
 #include "../arch/x86/vmx/tpr_shadow.h"
 #include <assert.h>
 #include <stdio.h>

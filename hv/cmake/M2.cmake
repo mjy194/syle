@@ -54,7 +54,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/guest_mmio_mov.c
     ${hv}/arch/x86/nested/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
-    ${hv}/vcpu/lapic_handoff.c
+    ${hvpp}/vm/vcpu/lapic_handoff.cpp
     ${hv}/guest_apic.c
     ${hv}/lapic.c
     ${hv}/lapic_timer.c
@@ -184,7 +184,7 @@ set_property(SOURCE
     ${hv}/guest_mmio_mov.c
     ${hv}/arch/x86/nested/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
-    ${hv}/vcpu/lapic_handoff.c
+    ${hvpp}/vm/vcpu/lapic_handoff.cpp
     ${hv}/guest_apic.c
     ${hv}/lapic.c
     ${hv}/lapic_timer.c

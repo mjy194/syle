@@ -22,6 +22,6 @@ for config in default windows runtime; do
         -fno-sanitize-recover=undefined $flags -I"$build" \
         "$here/firmware_registration.c" "$here/../core/instance.c" \
         "$here/../guest_control.c" "$here/../../hvpp/hv/hv.cpp" \
-        "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/compat/legacy_bridge.cpp" -o "$build/registration"
+        "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vm/vclock.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/compat/legacy_bridge.cpp" -o "$build/registration"
     "$build/registration"
 done

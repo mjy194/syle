@@ -25,6 +25,10 @@ namespace syle {
             [[nodiscard]] bool register_service(const hv_instance_service *, void *) noexcept;
             void reset() noexcept;
 
+            [[nodiscard]] void *service_context() const noexcept {
+                return _service_registered ? _service_context : nullptr;
+            }
+
             hv_instance_resources _resources{};
             void *_resource_context{};
             bool _resources_owned{};

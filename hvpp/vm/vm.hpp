@@ -3,12 +3,17 @@
 
 #include "../../hv/guest_control.h"
 #include "../support/object_slot.hpp"
+#include "vclock.hpp"
 #include "vcpu/vcpu.hpp"
 
 namespace syle {
 
     class vmm;
     class vmem;
+
+    namespace vm_devices {
+        class vdev;
+    }
 
     /* The one VM admitted by this management backend. The C execution backend
      * still owns its native firmware data; this object owns lifecycle policy and
@@ -34,6 +39,18 @@ namespace syle {
                 return _memory;
             }
 
+            [[nodiscard]] vclock &clock() noexcept {
+                return _clock;
+            }
+
+            [[nodiscard]] vm_devices::vdev *devices() noexcept {
+                return _devices;
+            }
+
+            void bind_devices(vm_devices::vdev *devs) noexcept {
+                _devices = devs;
+            }
+
         private:
             friend class vmm;
             void initialize(uint64_t manager, const guest_backend *, void *) noexcept;
@@ -43,6 +60,8 @@ namespace syle {
             guest_control _state{};
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
             vmem *_memory{};  // Bound by VMM; no management/HV back reference.
+            vclock _clock{};
+            vm_devices::vdev *_devices{};
     };
 
 }  // namespace syle

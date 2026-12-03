@@ -1,5 +1,6 @@
 /* Exercise the production entry transaction against deterministic CPU/VMCS operations. */
 #include "../../hvpp/hv/cpu_native.h"
+#include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

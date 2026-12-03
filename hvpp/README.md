@@ -89,3 +89,18 @@ profile activation 编译检查；修复编译器选择后，`/tmp/syle-vclock-c
 新增测试覆盖连续采样倒退、设备回调重入、PIT0/PIT2 端口分流和底层失败传播。
 Windows/runtime 四 vCPU、host-parallel、Nested 镜像最终构建通过，生产源码与工作区一致，
 内核 ELF 无未定义符号。未执行真实 Guest 启动；历史源码快照保持不变。
+
+P0/P1 分层整理：共用 CPU 架构数据移至 `hv/arch_state.h`；原生 PMU 切换所需的
+纯 bank 操作也在该层，Guest CPUID/MSR 策略仍位于 `vm/vcpu/ext/pmu.*`。
+逻辑 vCPU 的 C 入口分发移入 `vm/vcpu/state.cpp`，HV 不再包含 VM 头文件。
+TPR 页资源移至 `hv/tpr_shadow.h`，LAPIC 交接移至 `vm/vcpu/lapic_handoff.*`。
+
+`vm` 现在持有 `vclock`，并借用显式绑定的 `vdev`。已启动的时钟在 STOP 时暂停，
+START 时恢复；采样失败阻止继续运行并进入隔离状态，资源清理可重试。
+成功释放 Guest 后清除时钟绑定和设备引用。尚未新增对外 `vm.run()` 或退出事件路由。
+
+P0/P1 验证：按实际 include 路径审计，HV→VM 反向依赖和 compat 泄漏均为 0。
+新增 VM 时钟生命周期测试覆盖 STOP 暂停、START 恢复、采样失败隔离和清理重试；
+完整宿主回归退出 0，日志 `/tmp/syle-p0-contracts-final.log`。
+Windows/runtime 四 vCPU、host-parallel、Nested 最终镜像构建通过，相关生产源与
+工作区一致，内核 ELF 无未定义符号及 C++ 全局动态构造。未执行真实 Guest 启动。

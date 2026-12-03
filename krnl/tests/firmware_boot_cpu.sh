@@ -24,7 +24,7 @@ python3 - "$here/../../hvpp/hv/cpu_native.cpp" "$tmp/cpu_pmu.inc" <<'PYPMU'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text()
-a=s.index('static bool lvn_pmu_probe(');b=s.index('\n#endif\nbool lvn_enter(',a)
+a=s.index('static bool lvn_pmu_probe(');b=s.index('\n#endif',a)
 Path(sys.argv[2]).write_text(s[a:b])
 PYPMU
 python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DSYLE_M2_WINDOWS -I"$tmp" "$here/guest_pmu.c" "$here/../../hvpp/vm/vcpu/ext/pmu.cpp" -o "$tmp/pmu"

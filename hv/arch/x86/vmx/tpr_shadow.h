@@ -1,6 +1,6 @@
 #ifndef SYLE_VMX_TPR_SHADOW_H
 #define SYLE_VMX_TPR_SHADOW_H
-#include "../../../vcpu/tpr_shadow.h"
+#include "../../../../hvpp/hv/tpr_shadow.h"
 struct vmx_tpr_ops {
  void *ctx;
  uint64_t (*allocate)(void*);

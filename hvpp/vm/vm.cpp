@@ -27,12 +27,20 @@ namespace syle {
                 _state.state = SYLE_GUEST_QUARANTINED;
                 return -SYLE_GUEST_EQUARANTINED;
             }
+            // A failed clock cannot resume, but must not permanently prevent
+            // resource cleanup on a subsequent dispose retry.
+            if (_clock.started() && !_clock.paused() && !_clock.failed() && !_clock.pause()) {
+                _state.state = SYLE_GUEST_QUARANTINED;
+                return -SYLE_GUEST_EQUARANTINED;
+            }
             _state.state = SYLE_GUEST_STOPPED;
         }
         if (_state.backend.release(_state.context)) {
             _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EQUARANTINED;
         }
+        _clock.reset();
+        _devices = nullptr;
         _state.state = SYLE_GUEST_EMPTY;
         _state.handle = 0;
         return 0;
@@ -126,6 +134,15 @@ namespace syle {
                     }
                 }
             }
+            if (operation == SYLE_GUEST_START && _clock.started() && _clock.paused()) {
+                if (!_clock.resume()) {
+                    for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
+                        if (auto *c = cpu(i))
+                            c->request_stop();
+                    _state.state = SYLE_GUEST_QUARANTINED;
+                    return -SYLE_GUEST_EQUARANTINED;
+                }
+            }
             int result = _state.backend.start(_state.context);
             if (result == SYLE_GUEST_POWERED_OFF) {
                 _state.state = SYLE_GUEST_POWERED_OFF;
@@ -146,10 +163,14 @@ namespace syle {
             _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EQUARANTINED;
         }
-        _state.state = SYLE_GUEST_STOPPED;
         for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
             if (auto *c = cpu(i))
                 c->request_stop();
+        if (_clock.started() && !_clock.paused() && !_clock.pause()) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        _state.state = SYLE_GUEST_STOPPED;
         return 0;
     }
 

@@ -1,4 +1,4 @@
-#include "../vcpu/lapic_handoff.h"
+#include "../../hvpp/vm/vcpu/lapic_handoff.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

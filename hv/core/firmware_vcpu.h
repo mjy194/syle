@@ -4,7 +4,7 @@
 #include "../firmware_cpu_mode.h"
 #include "../guest_apic.h"
 #include "../../hvpp/vm/vcpu/events.h"
-#include "../vcpu/tpr_shadow.h"
+#include "../../hvpp/hv/tpr_shadow.h"
 #include "../firmware_halt.h"
 #include "../firmware_pause.h"
 #include "../firmware_timer_irq_session.h"

@@ -4,12 +4,7 @@
     extern "C" {
 #endif
 
-    #include "../vm/vcpu/state.h"
-
-#ifdef SYLE_M2_WINDOWS
-    #include "../vm/vcpu/ext/pmu.h"
-
-#endif
+    #include "arch_state.h"
 
     struct lvn_context {
             uint64_t gpr[15]; /* AX BX CX DX SI DI BP R8..R15; RSP/RIP/RFLAGS in VMCS */

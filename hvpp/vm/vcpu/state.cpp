@@ -1,6 +1,7 @@
 #include "state.hpp"
 
 #include "../../hv/cpu_abi.h"
+#include "vcpu.hpp"
 
 const uint32_t lvs_msr_ids[LVS_MSR_COUNT] = {0xc0000081u, 0xc0000082u, 0xc0000083u,
                                              0xc0000084u, 0xc0000102u, 0xc0000103u};
@@ -227,3 +228,42 @@ namespace syle {
         // the C exit handlers after this call. Pending state was consumed at entry.
     }
 }  // namespace syle
+
+extern "C" lvs_result syle_hvcpu_run(lvs_state *data, const lvs_ops *ops) {
+    if (data && data->execution)
+        return static_cast<syle::vcpu *>(data->execution)->run(ops);
+    syle::hvcpu cpu(data);
+    return cpu.run(ops);
+}
+
+extern "C" lvs_result syle_vcpu_run_with(lvs_state *data, const lvs_ops *ops, void *context,
+                                         lvs_result (*execute)(void *, lvs_state *, const lvs_ops *)) {
+    if (!data || !ops || !execute)
+        return LVS_BAD_STATE;
+    if (data->execution)
+        return static_cast<syle::vcpu *>(data->execution)->run(ops, execute, context);
+    return execute(context, data, ops);
+}
+
+extern "C" bool syle_vcpu_bind_state(lvs_state *bank, const cpu_state_binding *state) {
+    return bank && bank->execution && state && static_cast<syle::vcpu *>(bank->execution)->bind_state(*state);
+}
+
+extern "C" bool syle_vcpu_bind_architecture(lvs_state *bank, const cpu_arch_backend *backend) {
+    return bank && bank->execution && backend &&
+           static_cast<syle::vcpu *>(bank->execution)->bind_architecture(*backend);
+}
+
+extern "C" bool syle_vcpu_read_register(lvs_state *bank, cpu_register reg, uint64_t *out) {
+    if (!bank || !bank->execution || !out)
+        return false;
+    auto *state = static_cast<syle::vcpu *>(bank->execution)->state();
+    return state && state->read(reg, *out);
+}
+
+extern "C" bool syle_vcpu_stage_register(lvs_state *bank, cpu_register reg, uint64_t value) {
+    if (!bank || !bank->execution)
+        return false;
+    auto *state = static_cast<syle::vcpu *>(bank->execution)->state();
+    return state && state->stage(reg, value);
+}

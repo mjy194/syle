@@ -5,11 +5,16 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 - "$root/hvpp/hv/vmx_native.cpp" "$tmp/read.inc" <<'PY'
 from pathlib import Path
-import sys
-s=Path(sys.argv[1]).read_text();a=s.index('bool lvb_read(');b=s.index('\n}',a)+2;s=s[a:b]
-old='__asm__ volatile("vmread %2,%1;setna %0":"=qm"(bad),"=r"(value):"r"((uint64_t)f):"cc","memory");'
-assert old in s
-Path(sys.argv[2]).write_text(s.replace(old,'bad=mock_read(f,&value);'))
+import sys, re, textwrap
+source = Path(sys.argv[1]).read_text()
+match = re.search(r"(?m)^([ \t]*)bool lvb_read\(", source)
+assert match
+start = match.start()
+end = source.index("\n" + match[1] + "}", start) + len(match[1]) + 2
+snippet = textwrap.dedent(source[start:end])
+snippet, count = re.subn(r'__asm__ volatile\("vmread[^;]+;setna[^;]+;', 'bad=mock_read(f,&value);', snippet)
+assert count == 1
+Path(sys.argv[2]).write_text(snippet)
 PY
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -I"$tmp" \
  "$root/hv/tests/backend_read.c" -o "$tmp/test"

@@ -1,8 +1,8 @@
 #include "hvcpu.hpp"
 
-#include "../vm/vcpu/vcpu.hpp"
 #include "cpu_abi.h"
 #include "cpu_controls.hpp"
+#include "cpu_native.h"
 
 namespace {
 
@@ -170,25 +170,9 @@ extern "C" bool syle_hvcpu_init(lvs_state *data) {
     return cpu.init();
 }
 
-extern "C" lvs_result syle_hvcpu_run(lvs_state *data, const lvs_ops *ops) {
-    if (data && data->execution)
-        return static_cast<syle::vcpu *>(data->execution)->run(ops);
-    syle::hvcpu cpu(data);
-    return cpu.run(ops);
-}
-
 extern "C" bool syle_hvcpu_restore_host(lvs_state *data, const lvs_ops *ops) {
     syle::hvcpu cpu(data);
     return cpu.restore_host(ops);
-}
-
-extern "C" lvs_result syle_vcpu_run_with(lvs_state *data, const lvs_ops *ops, void *context,
-                                         lvs_result (*execute)(void *, lvs_state *, const lvs_ops *)) {
-    if (!data || !execute)
-        return LVS_BAD_STATE;
-    if (data->execution)
-        return static_cast<syle::vcpu *>(data->execution)->run(ops, execute, context);
-    return execute(context, data, ops);
 }
 
 extern "C" lvs_result syle_hvcpu_run_raw(lvs_state *data, const lvs_ops *ops) {
@@ -202,10 +186,6 @@ extern "C" lvs_result syle_hvcpu_run_list(lvs_state *data, const lvs_ops *ops, h
         return LVS_BAD_STATE;
     syle::hvcpu cpu(data);
     return cpu.run_list(ops, *lists, *cached_slice, slice);
-}
-
-extern "C" bool syle_vcpu_bind_state(lvs_state *bank, const cpu_state_binding *state) {
-    return bank && bank->execution && state && static_cast<syle::vcpu *>(bank->execution)->bind_state(*state);
 }
 
 namespace syle {
@@ -476,22 +456,3 @@ namespace syle {
         return true;
     }
 }  // namespace syle
-
-extern "C" bool syle_vcpu_bind_architecture(lvs_state *bank, const cpu_arch_backend *backend) {
-    return bank && bank->execution && backend &&
-           static_cast<syle::vcpu *>(bank->execution)->bind_architecture(*backend);
-}
-
-extern "C" bool syle_vcpu_read_register(lvs_state *bank, cpu_register reg, uint64_t *out) {
-    if (!bank || !bank->execution || !out)
-        return false;
-    auto *state = static_cast<syle::vcpu *>(bank->execution)->state();
-    return state && state->read(reg, *out);
-}
-
-extern "C" bool syle_vcpu_stage_register(lvs_state *bank, cpu_register reg, uint64_t value) {
-    if (!bank || !bank->execution)
-        return false;
-    auto *state = static_cast<syle::vcpu *>(bank->execution)->state();
-    return state && state->stage(reg, value);
-}

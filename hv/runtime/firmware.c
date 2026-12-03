@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include "../../hvpp/hv/cpu_abi.h"
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../arch/x86/vmx/io_instruction.h"
@@ -127,7 +128,7 @@ extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 #include "../../hvpp/hv/memory_api.h"
 #include "../core/firmware_vcpu.h"
 #include "../../hvpp/vm/vcpu/state.h"
-#include "../vcpu/lapic_handoff.h"
+#include "../../hvpp/vm/vcpu/lapic_handoff.h"
 #include "../arch/x86/nested/lapic_transfer.h"
 static struct firmware_vm firmware_vm;
 #include "../core/firmware_host_pool.h"

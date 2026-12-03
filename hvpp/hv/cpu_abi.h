@@ -1,6 +1,6 @@
 #ifndef SYLE_HV_CPU_ABI_H
 #define SYLE_HV_CPU_ABI_H
-#include "../vm/vcpu/state.h"
+#include "arch_state.h"
 
 #ifdef __cplusplus
     extern "C" {

@@ -1,5 +1,5 @@
 #pragma once
-#include "../vm/vcpu/state.h"
+#include "arch_state.h"
 
 namespace syle {
     class cpu_controls final {
