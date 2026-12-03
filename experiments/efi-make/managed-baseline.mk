@@ -21,7 +21,7 @@ build/mb-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MB_DEFS) -c $< -o $@
 build/mb-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(MB_DEFS) -c $< -o $@
-build/mb-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/mb-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 # Phony validation is intentional: a new manifest/input path cannot reuse stale
 # embedded bytes merely because its mtime precedes a previous build.

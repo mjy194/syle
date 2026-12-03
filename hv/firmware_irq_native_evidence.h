@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_IRQ_NATIVE_EVIDENCE_H
 #define SYLE_FIRMWARE_IRQ_NATIVE_EVIDENCE_H
 #include "firmware_irq_receipt.h"
-#include "linux_vcpu_state.h"
+#include "../hvpp/vm/vcpu/cpu_state.h"
 /* Pure adapter only. Native caller MUST set entry_status=UINT32_MAX immediately
  * before the single lvs_run under exclusive actual VMCS ownership. Raw assembly
  * changes it to2 before host VMWRITE,0 before VMLAUNCH/RESUME,1 only at VMEXIT.

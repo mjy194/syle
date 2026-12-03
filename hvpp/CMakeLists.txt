@@ -1,0 +1,6 @@
+# C++ implementation currently links into the existing HV object target.
+# C bridges and device/VMX implementations remain in hv during migration.
+target_sources(syle_hv PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp)

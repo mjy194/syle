@@ -1,4 +1,4 @@
-#include "../../hv/firmware_boot_debug.h"
+#include "../../hvpp/vm/vcpu/debug.h"
 #include <assert.h>
 #include <stdio.h>
 struct sink {unsigned count,fail;uint32_t field[4];uint64_t value[4];struct fbd_bank*bank;bool reenter;};

@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
+syle_cache_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_wbinvd.c" "$here/firmware_wbinvd.c" -o "$tmp/test"
+python3 "$syle_cache_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+ "$here/../../hvpp/vm/vcpu/cache.cpp" "$here/firmware_wbinvd.c" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
- -c "$here/../../hv/firmware_wbinvd.c" -o "$tmp/wbinvd.o"
+${CXX:-c++} -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -ffreestanding -fno-builtin \
+ -c "$here/../../hvpp/vm/vcpu/cache.cpp" -o "$tmp/wbinvd.o"

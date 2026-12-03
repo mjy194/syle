@@ -1,4 +1,4 @@
-#include "../firmware_wbinvd.h"
+#include "../../hvpp/vm/vcpu/cache.h"
 #include <assert.h>
 #include <stdio.h>
 static struct fwb_state state;

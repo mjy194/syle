@@ -14,7 +14,7 @@
 #else
 #define FCM_CR4_ALLOWED UINT64_C(0x660)
 #endif
-static bool valid(const struct fcm_state*s,uint64_t ram){
+static bool valid(const struct cpu_control_state*s,uint64_t ram){
  if(ram<4096||(ram&4095)||ram>UINT64_C(0xc0000000)||
  (s->cr0&~UINT64_C(0xe005003f))||!(s->cr0&16)||
  (s->cr4&~FCM_CR4_ALLOWED)||(s->efer&~UINT64_C(0xd01))||
@@ -30,9 +30,9 @@ static bool valid(const struct fcm_state*s,uint64_t ram){
  bool lm=(s->cr0&PG)&&(s->efer&LME);
  return (!lm||(s->cr4&PAE))&&s->ia32e==lm&&!!(s->efer&LMA)==lm;
 }
-bool fcm_write(const struct fcm_state*s,uint64_t ram,enum fcm_register reg,uint64_t v,struct fcm_state*out){
+bool fcm_write(const struct cpu_control_state*s,uint64_t ram,enum fcm_register reg,uint64_t v,struct cpu_control_state*out){
  if(!s||!out||!valid(s,ram))return false;
- struct fcm_state n=*s;
+ struct cpu_control_state n=*s;
  switch(reg){
  case FCM_CR0:
   /* No CS.L input: this tiny-ROM profile never exits long mode. */

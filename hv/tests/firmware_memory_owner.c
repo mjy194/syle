@@ -1,6 +1,6 @@
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
-#include "../mem/firmware.h"
+#include "../../hvpp/hv/memory_api.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -25,6 +25,7 @@ static void fmg_leave(struct host_context *context) {
     assert(depth == 1 && context->token == 7); depth = 0;
 }
 static struct page_stats pmm_get_stats(void) { return (struct page_stats){allocated_pages}; }
+static bool syle_vm_close_cpu(unsigned id,struct lvs_state *state) { (void)id; return !state->host_dirty && !state->execution; }
 static bool safe(void) { return true; }
 static void fatal(void) { assert(!"unexpected fatal path"); }
 static void log_text(const char *text) { (void)text; }
@@ -38,6 +39,12 @@ static bool fmg_memory_can_release(void *context, const struct firmware_memory *
 }
 static bool fmg_memory_can_retain(void *context, const struct firmware_memory *memory) {
     return fmg_memory_can_release(context, memory);
+}
+static bool fmg_memory_quiescent(void *context,const struct firmware_memory *memory) {
+    return context==&firmware_vm&&memory==&firmware_vm.memory;
+}
+static bool fmg_memory_invalidate(void *context,const struct firmware_memory *memory,uint64_t root) {
+    return fmg_memory_quiescent(context,memory)&&root==memory->eptp;
 }
 static void fmg_fresh_domain(struct firmware_vm *vm) {
     assert(vm == &firmware_vm); ++fresh_domains;

@@ -1,7 +1,7 @@
 /* Reconstructed opt-in first-exit only. Trusted fixed inputs, not Linux boot. */
 #include "linux_guest_memory.h"
 #include "linux_vcpu_backend.h"
-#include "linux_vcpu_native.h"
+#include "../hvpp/hv/cpu_native.h"
 #include "../include/syle/host_memory.h"
 #include "vmx_memory.h"
 #include "../include/syle/host_log.h"

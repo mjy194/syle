@@ -4,9 +4,9 @@
 #include <string.h>
 #define RAM UINT64_C(0x8000000)
 static struct fcmd_gate gate={.host_leaf1_edx=4,.primary_controls=1u<<23,.dr7=0x400,.entry_controls=4,.exit_controls=4,.cr4_fixed1=UINT64_MAX};
-static void reject(struct fcm_state*s,enum fcm_register reg,uint64_t v,struct fcmd_gate*g){struct fcm_state out,old;memset(&out,0xa5,sizeof out);old=out;assert(!fcmd_write(s,RAM,reg,v,g,&out)&&!memcmp(&out,&old,sizeof out));}
+static void reject(struct cpu_control_state*s,enum fcm_register reg,uint64_t v,struct fcmd_gate*g){struct cpu_control_state out,old;memset(&out,0xa5,sizeof out);old=out;assert(!fcmd_write(s,RAM,reg,v,g,&out)&&!memcmp(&out,&old,sizeof out));}
 int main(void){
- struct fcm_state s={.cr0=0x80010033,.cr3=0x7c01000,.cr4=0x660,.efer=0x500,.ia32e=true},n;
+ struct cpu_control_state s={.cr0=0x80010033,.cr3=0x7c01000,.cr4=0x660,.efer=0x500,.ia32e=true},n;
  assert(!fcm_write(&s,RAM,FCM_CR4,0x668,&n));
  assert(fcmd_write(&s,RAM,FCM_CR4,0x668,&gate,&n)&&n.cr4==0x668&&n.cr0==s.cr0&&n.cr3==s.cr3&&n.efer==s.efer&&n.ia32e);
  assert(!fcm_write(&n,RAM,FCM_CR3,0x1000,&s));
@@ -27,12 +27,12 @@ int main(void){
  /* Default equivalence for all DE0 register values in a bounded sweep. */
  for(unsigned reg=0;reg<4;reg++)for(uint64_t v=0;v<4096;v++){
   if(reg==FCM_CR4&&(v&8))continue;
-  struct fcm_state a,b;bool x=fcm_write(&n,RAM,(enum fcm_register)reg,v,&a);
+  struct cpu_control_state a,b;bool x=fcm_write(&n,RAM,(enum fcm_register)reg,v,&a);
   bool y=fcmd_write(&n,RAM,(enum fcm_register)reg,v,&gate,&b);assert(x==y);
   if(x)assert(a.cr0==b.cr0&&a.cr3==b.cr3&&a.cr4==b.cr4&&a.efer==b.efer&&a.ia32e==b.ia32e);
  }
  /* DE persists through the baseline supported reset-to-long-mode sequence. */
- s=(struct fcm_state){.cr0=0x10,.cr4=8};
+ s=(struct cpu_control_state){.cr0=0x10,.cr4=8};
  assert(fcmd_write(&s,RAM,FCM_CR0,0x11,&gate,&s));
  assert(fcmd_write(&s,RAM,FCM_CR4,0x28,&gate,&s));
  assert(fcmd_write(&s,RAM,FCM_EFER,0x100,&gate,&s));

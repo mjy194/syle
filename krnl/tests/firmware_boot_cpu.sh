@@ -10,15 +10,22 @@ ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 }
 check_cpu
 check_cpu -DSYLE_M2_WINDOWS
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/linux_gs_commit.c" "$here/../../hv/linux_gs_commit.c" "$here/../../hv/linux_vcpu_msr.c" -o "$tmp/gs"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/linux_gs_commit.c" "$here/../../hvpp/vm/vcpu/gs_msr.cpp" "$here/../../hvpp/vm/vcpu/gs_msr_stage.cpp" -o "$tmp/gs"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/gs"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr.c" -o "$tmp/windows-msr"
 "$tmp/windows-msr"
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$here/../../hv/linux_vcpu_state.c" "$here/../../hv/cpu/hvcpu.cpp" -o "$tmp/windows-msr-switch"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$here/../../hvpp/vm/vcpu/cpu_state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$tmp/windows-msr-switch"
 "$tmp/windows-msr-switch"
 
 cc -std=c11 -Wall -Wextra -Werror "$here/firmware_windows_ps2.c" -o "$tmp/windows-ps2"
 "$tmp/windows-ps2"
 
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DSYLE_M2_WINDOWS "$here/guest_pmu.c" -o "$tmp/pmu"
+python3 - "$here/../../hvpp/hv/cpu_native.cpp" "$tmp/cpu_pmu.inc" <<'PYPMU'
+from pathlib import Path
+import sys
+s=Path(sys.argv[1]).read_text()
+a=s.index('static bool lvn_pmu_probe(');b=s.index('\n#endif\nbool lvn_enter(',a)
+Path(sys.argv[2]).write_text(s[a:b])
+PYPMU
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DSYLE_M2_WINDOWS -I"$tmp" "$here/guest_pmu.c" "$here/../../hvpp/vm/vcpu/pmu.cpp" -o "$tmp/pmu"
 "$tmp/pmu"

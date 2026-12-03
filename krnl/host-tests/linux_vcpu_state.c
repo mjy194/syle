@@ -1,4 +1,4 @@
-#include "../../hv/linux_vcpu_state.h"
+#include "../../hvpp/vm/vcpu/cpu_state.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

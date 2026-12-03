@@ -17,7 +17,7 @@ s=(root/'runtime/firmware.c').read_text()
 a=s.index('static bool vcpu_reg_write(');b=s.index('\n',a)
 (out/'register.inc').write_text(s[a:b])
 PY
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=undefined -I"$build" "$here/hpet_commit.c" \
-    "$here/../devices/hpet.c" -o "$build/test"
+    "$here/../devices/hpet.c" "$here/../../hvpp/vm/vcpu/cpu_state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$build/test"
 "$build/test"

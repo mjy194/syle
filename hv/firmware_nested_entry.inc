@@ -470,6 +470,7 @@ static int nested_cache_intercept(struct nested_l1_context *ctx){
  return !!((primary&(UINT64_C(1)<<31))&&(ctx->entry.sec&(UINT64_C(1)<<6)));
 }
 static bool nested_run_entry(void){
+ if(!fwm_cpp_can_enter(&firmware_vm.memory))return false;
  struct nested_l1_context *ctx=firmware_vm.nested_current;
  if(ctx->cache.failed||ctx->cache.busy){ctx->cache.failed=true;return false;}
  ctx->entry=(__typeof__(ctx->entry)){0};

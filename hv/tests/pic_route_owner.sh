@@ -10,7 +10,7 @@ s=Path(sys.argv[1]).read_text();a=s.index('static bool disk_pic_route(');b=s.ind
 Path(sys.argv[2]).write_text(s[a:b])
 PY
 for flags in "" "-DSYLE_M2_WINDOWS"; do
-${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
- -fno-sanitize-recover=undefined -I"$build" "$here/pic_route_owner.c" -o "$build/test"
+python3 "$here/../../tools/host_cc.py" $flags -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+ -fno-sanitize-recover=undefined -I"$build" "$here/pic_route_owner.c" "$here/../../hvpp/vm/vcpu/cpu_state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$build/test"
 "$build/test"
 done

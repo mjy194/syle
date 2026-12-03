@@ -5,7 +5,7 @@ build/fk-firmware_ovmf_cache_kvm_observe.o: ../hv/experiments/cache/firmware_ovm
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FIRMWARE_PROBE -DLRTC_FIRMWARE_COLD_BOOT -DSYLE_CACHE_KVM_FIXTURE -c $< -o $@
 build/fk-firmware_cache_kvm_native.o: ../hv/firmware_cache_kvm_native.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_CACHE_KVM_FIXTURE -c $< -o $@
-build/fk-firmware_wbinvd.o: ../hv/firmware_wbinvd.c | build
+build/fk-firmware_wbinvd.o: ../hvpp/vm/vcpu/cache.cpp | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fk-firmware_tpm_absent.o: ../hv/firmware_tpm_absent.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@

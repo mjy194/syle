@@ -1,9 +1,9 @@
 #ifndef SYLE_FIRMWARE_VCPU_H
 #define SYLE_FIRMWARE_VCPU_H
-#include "../linux_vcpu_native.h"
+#include "../../hvpp/hv/cpu_native.h"
 #include "../firmware_cpu_mode.h"
 #include "../guest_apic.h"
-#include "../vcpu/event_commit.h"
+#include "../../hvpp/vm/vcpu/events.h"
 #include "../vcpu/tpr_shadow.h"
 #include "../firmware_halt.h"
 #include "../firmware_pause.h"
@@ -13,13 +13,14 @@
 #include "../linux_pic04_runtime.h"
 #include "../firmware_clock_apic_transaction.h"
 #include "../firmware_debug_read.h"
-#include "../firmware_boot_debug.h"
-#include "../vcpu/gp_event.h"
+#include "../../hvpp/vm/vcpu/debug.h"
+#include "../../hvpp/vm/vcpu/state_binding.h"
+#include "../../hvpp/vm/vcpu/gp_event.h"
 #include "../runtime/firmware_gp_history.h"
-#include "../vcpu/debug_pf.h"
+#include "../../hvpp/vm/vcpu/debug_pf.h"
 #include "../linux_microcode_model.h"
 #include "../firmware_tpm_transaction.h"
-#include "../firmware_wbinvd.h"
+#include "../../hvpp/vm/vcpu/cache.h"
 #include "../firmware_apic_accessed_transaction.h"
 #include "../firmware_apic_svr_dirty_transaction.h"
 
@@ -45,7 +46,7 @@ struct firmware_vcpu_execution {
     struct lvs_state state;
     struct lvs_ops state_ops;
     /* Guest control-register shadows; shared representation for BSP and AP. */
-    struct fcm_state mode;
+    struct cpu_control_state mode;
     /* Published only after this VMCS permits native paging operations. */
     bool native_paging;
     /* Programmable LAPIC bank, including pending NMI and timer state.
@@ -90,15 +91,15 @@ struct firmware_vcpu_execution {
     struct fpa_state pause;
     uint64_t halt_eois, halt_last_eoi_wake;
 };
+/* Assembly binds the complete architectural state to the logical CPU. */
+static inline bool firmware_vcpu_bind_state(struct firmware_vcpu_execution *vcpu){
+ const struct cpu_state_binding state={&vcpu->native,&vcpu->debug,&vcpu->gp,&vcpu->debug_pf,&vcpu->event_commit};
+ return syle_vcpu_bind_state(&vcpu->state,&state);
+}
 /* Local GP, debugger PF and LAPIC reservations share one VM-entry slot.
  * This checks software ownership, not VMCS fields or legacy PIC routing. */
 static inline bool firmware_vcpu_local_events_valid(const struct firmware_vcpu_execution *vcpu){
- if(vcpu->gp.failed||vcpu->gp.busy||vcpu->debug_pf.failed||vcpu->debug_pf.busy||
-    vcpu->event_commit.failed||vcpu->event_commit.busy)return false;
- unsigned vector=vcpu->event_commit.vector;
- if(vector&&vector!=2&&(vector<32||vector>255))return false;
- unsigned owners=(unsigned)vcpu->gp.pending+(unsigned)vcpu->debug_pf.pending+(vector!=0);
- return owners<=1;
+ return cpu_local_events_valid(&vcpu->gp,&vcpu->debug_pf,&vcpu->event_commit);
 }
 /* PIC inflight alone may be an empty/deferred reservation. Only an armed
  * staged event consumes the entry slot; delivered/quarantined receipts must

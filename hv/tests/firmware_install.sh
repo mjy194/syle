@@ -21,7 +21,7 @@ for config in default windows runtime; do
     python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $flags -I"$build" \
         "$here/firmware_registration.c" "$here/../core/instance.c" \
-        "$here/../guest_control.c" "$here/../core/hv.cpp" \
-        "$here/../core/vm.cpp" "$here/../core/vmm.cpp" -o "$build/registration"
+        "$here/../guest_control.c" "$here/../../hvpp/hv/hv.cpp" \
+        "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vmm.cpp" -o "$build/registration"
     "$build/registration"
 done

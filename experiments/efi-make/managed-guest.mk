@@ -10,7 +10,7 @@ build/mg-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
-build/mg-hvcpu.o: ../hv/cpu/hvcpu.cpp | build
+build/mg-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build
 	$(CXX) $(KCXXFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
@@ -18,7 +18,7 @@ build/mg-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(MG_DEFS) -c $< -o $@
-build/mg-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/mg-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/mg-inputs.S: $(MG_INPUTS)/bzImage $(MG_INPUTS)/initramfs.cpio | build
 	printf '%s\n' '.section .rodata,"a",@progbits' '.balign 16' '.global linux_kernel_start,linux_kernel_end,linux_initrd_start,linux_initrd_end' 'linux_kernel_start:' '.incbin "$(abspath $(MG_INPUTS)/bzImage)"' 'linux_kernel_end:' 'linux_initrd_start:' '.incbin "$(abspath $(MG_INPUTS)/initramfs.cpio)"' 'linux_initrd_end:' '.section .note.GNU-stack,"",@progbits' > $@
@@ -33,5 +33,15 @@ build/mgmt-guest-lifecycle.elf: build/mg-lifecycle.o ../user/mgmt/link.ld
 managed-guest: build/krnl-managed-guest.elf build/mgmt-guest-lifecycle.elf
 
 # Shared VMX machinery, independent of the Guest loader.
-build/mg-vmx_host.o: ../hv/arch/x86/vmx/host.c | build
-	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
+build/mg-vmx_host.o: ../hvpp/hv/vmx_session.cpp | build
+	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@
+build/mg-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
+	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@
+build/mg-linux_vcpu_backend.o: ../hvpp/hv/vmx_native.cpp | build
+	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@
+
+build/mg-linux_vcpu_native.o: ../hvpp/hv/cpu_native.cpp | build
+	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@
+
+build/mg-linux_vcpu_state.o: ../hvpp/vm/vcpu/cpu_state.cpp | build
+	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@

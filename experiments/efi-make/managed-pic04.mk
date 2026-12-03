@@ -15,7 +15,7 @@ build/m4-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(M4_DEFS) -c $< -o $@
 build/m4-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(M4_DEFS) -c $< -o $@
-build/m4-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/m4-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-pic04.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(M4_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

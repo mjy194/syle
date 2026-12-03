@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+syle_test_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
@@ -13,8 +14,8 @@ c=s.index('static bool firmware_exception_entry(')
 Path(sys.argv[2]).write_text(s[a:b]+s[c:])
 PY
 for flags in "" "-DSYLE_M2_WINDOWS" "-DSYLE_M2_WINDOWS -DSYLE_DEBUG_L1_PF"; do
-${CC:-cc} -std=c11 -Wall -Wextra -Werror $flags -fsanitize=undefined \
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror $flags -fsanitize=undefined \
  -fno-sanitize-recover=undefined -I"$build" "$here/exception_owner.c" \
- "$here/../vcpu/gp_event.c" "$here/../vcpu/debug_pf.c" -o "$build/test"
+ "$here/../../hvpp/vm/vcpu/gp_event.cpp" "$here/../../hvpp/vm/vcpu/debug_pf.cpp" -o "$build/test"
 "$build/test"
 done

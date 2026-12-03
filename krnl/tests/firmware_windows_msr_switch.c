@@ -1,4 +1,5 @@
-#include "../../hv/linux_vcpu_state.h"
+#include "../../hvpp/hv/cpu_abi.h"
+#include "../../hvpp/vm/vcpu/cpu_state.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ static bool set(void *c,uint32_t n,uint64_t v){(void)c;registers[index_of(n)]=v;
 static bool save(void *c,uint8_t *p){(void)c;memset(p,0,512);return true;}
 static bool load(void *c,const uint8_t *p){(void)c;(void)p;return true;}
 static bool enter(void *ctx){
- unsigned id=*(unsigned*)ctx;struct win_msr_lists *l=win_lists[id].active;enters++;
+ unsigned id=*(unsigned*)ctx;struct hv_msr_lists *l=win_lists[id].active;enters++;
  for(unsigned i=0;i<LVS_MSR_COUNT;i++){
   assert(l->host[i].msr==lvs_msr_ids[i]&&l->guest[i].msr==lvs_msr_ids[i]);
   assert(l->host[i].value==registers[i]);

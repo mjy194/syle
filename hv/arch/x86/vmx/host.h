@@ -1,5 +1,8 @@
 #ifndef SYLE_VMX_HOST_H
 #define SYLE_VMX_HOST_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include "field_plan.h"
 #include "resources.h"
 #include "../../../memory/ops.h"
@@ -98,4 +101,7 @@ bool lvh_close(struct lvh_context*);
  * Legacy close and automatic open-failure cleanup remain unchanged. */
 bool lvh_close_with_barrier(struct lvh_context *,bool (*)(void *),void *);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -53,7 +53,7 @@ int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));asse
 #endif
  h.extended_edx&=~0x800u;assert(!fboot_query(&h,true,1,0,&r));h.extended_edx|=0x800;
  assert(!fboot_query(&h,false,1,0,&r));assert(fboot_efer_allowed(0x501)&&!fboot_efer_allowed(0xd01));
- struct fcm_state s={.cr0=0x80010033,.cr3=0x1000,.cr4=0x660,.efer=0x500,.ia32e=true},n;
+ struct cpu_control_state s={.cr0=0x80010033,.cr3=0x1000,.cr4=0x660,.efer=0x500,.ia32e=true},n;
  assert(fcm_write(&s,128u<<20,FCM_CR4,0x30,&n)&&n.cr4==0x30);
  assert(fcm_write(&n,128u<<20,FCM_CR4,0xb0,&s)&&s.cr4==0xb0);
  assert(fcm_write(&s,128u<<20,FCM_EFER,0x501,&n)&&n.efer==0x501);

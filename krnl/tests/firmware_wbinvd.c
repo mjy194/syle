@@ -1,4 +1,4 @@
-#include "../../hv/firmware_wbinvd.h"
+#include "../../hvpp/vm/vcpu/cache.h"
 #include <assert.h>
 #include <stdio.h>
 struct mock {unsigned maintain,write,order,samples,fail_sample;bool fail_maintain,fail_write;uint64_t rip;struct fwb_state *state;unsigned reenter;};

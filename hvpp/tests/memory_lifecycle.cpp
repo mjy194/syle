@@ -1,0 +1,345 @@
+#include "../hv/memory_api.h"
+#include "../vmm.hpp"
+#include "../hv/cpu_abi.h"
+extern "C" {
+#include "../../hv/firmware_memory.h"
+#include "../../hv/core/instance.h"
+}
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+constexpr unsigned page_count = FWM_RAM_PAGES + FWM_FLASH_PAGES + FWM_TABLE_PAGES + 1;
+constexpr uint64_t base = UINT64_C(0x100000000);
+struct allocator {
+    unsigned char* _bytes{};
+    bool _used[page_count]{};
+    unsigned _allocations{}, _releases{}, _live{}, _maps{};
+    unsigned _fail_allocate{}, _fail_release{}, _duplicate_at{}, _fail_map{};
+};
+struct guards {
+    const firmware_memory* _memory{};
+    bool _release{}, _retain{};
+    bool _quiescent{true}, _invalidate{true};
+    unsigned _invalidations{};
+    unsigned _release_calls{}, _retain_calls{};
+    bool _reenter{};
+    unsigned _reentry_checks{};
+};
+allocator pages;
+firmware_memory memory;
+firmware_memory foreign_memory;
+lvs_state cpu_bank;
+unsigned entries{};
+bool save_fx(void*,uint8_t* out) { std::memset(out,0,512);return true; }
+bool load_fx(void*,const uint8_t*) { return true; }
+bool read_msr(void*,uint32_t,uint64_t* out) { *out=0;return true; }
+bool write_msr(void*,uint32_t,uint64_t) { return true; }
+bool enter(void*) { ++entries;return true; }
+const lvs_ops cpu_ops{nullptr,save_fx,load_fx,read_msr,write_msr,enter};
+guards checks{&memory};
+int memory_drained() {
+    auto* binding = syle::management().find_memory(&memory);
+    return binding && binding->closed() ? 0 : 1;
+}
+int prepare_empty(void*, uint64_t) { return 0; }
+int empty(void*) { return 0; }
+const guest_backend backend{prepare_empty, empty, empty, empty, nullptr, nullptr, nullptr};
+const sg_memory_ops* reentry_allocation{};
+const unsigned char* reentry_code{};
+const unsigned char* reentry_vars{};
+
+void attempt_reentry(guards& guard) {
+    if (!guard._reenter) return;
+    ++guard._reentry_checks;
+    fwm_cpp_info before{}, after{};
+    assert(fwm_cpp_query(guard._memory, &before));
+    assert(!fwm_cpp_release(&memory));
+    assert(!fwm_cpp_retain(&memory));
+    assert(!fwm_cpp_publish(&memory));
+    assert(!fwm_cpp_can_reset(&memory, false) && !fwm_cpp_can_reset(&memory, true));
+    assert(!fwm_cpp_warm_reset(&memory, reentry_code, 4096));
+    assert(!fwm_cpp_prepare(&memory, reentry_allocation, reentry_code, 4096, reentry_vars, 4096, 36));
+    assert(memory_drained() != 0);
+    assert(fwm_cpp_query(guard._memory, &after));
+    assert(before.phase == after.phase && before.generation == after.generation && before.published == after.published);
+}
+
+unsigned index(uint64_t physical) {
+    assert(physical >= base && (physical - base) / 4096 < page_count && !(physical & 4095));
+    return static_cast<unsigned>((physical - base) / 4096);
+}
+uint64_t allocate(void* context) {
+    auto& pool = *static_cast<allocator*>(context);
+    const unsigned request = ++pool._allocations;
+    if (request == pool._fail_allocate) return 0;
+    if (request == pool._duplicate_at) return base;
+    assert(request <= page_count && !pool._used[request - 1]);
+    pool._used[request - 1] = true;
+    ++pool._live;
+    return base + static_cast<uint64_t>(request - 1) * 4096;
+}
+bool release(void* context, uint64_t physical) {
+    auto& pool = *static_cast<allocator*>(context);
+    const unsigned slot = index(physical);
+    assert(pool._used[slot]);
+    ++pool._releases;
+    if (slot + 1 == pool._fail_release) return false;
+    pool._used[slot] = false;
+    --pool._live;
+    return true;
+}
+void* map(void* context, uint64_t physical) {
+    auto& pool = *static_cast<allocator*>(context);
+    const unsigned slot = index(physical);
+    assert(pool._used[slot]);
+    if (++pool._maps == pool._fail_map) return nullptr;
+    return pool._bytes + static_cast<size_t>(slot) * 4096;
+}
+bool writeback(void* context, uint64_t physical) {
+    auto& pool = *static_cast<allocator*>(context);
+    return pool._used[index(physical)];
+}
+bool can_release(void* context, const firmware_memory* original) {
+    auto& guard = *static_cast<guards*>(context);
+    assert(original == guard._memory);
+    ++guard._release_calls;
+    attempt_reentry(guard);
+    return guard._release;
+}
+bool can_retain(void* context, const firmware_memory* original) {
+    auto& guard = *static_cast<guards*>(context);
+    assert(original == guard._memory);
+    ++guard._retain_calls;
+    attempt_reentry(guard);
+    return guard._retain;
+}
+bool quiescent(void* context,const firmware_memory* record) {
+    auto& guard=*static_cast<guards*>(context);
+    assert(record==guard._memory);return guard._quiescent;
+}
+bool invalidate(void* context,const firmware_memory* record,uint64_t root) {
+    auto& guard=*static_cast<guards*>(context);
+    assert(record==guard._memory&&root==record->eptp);
+    ++guard._invalidations;return guard._invalidate;
+}
+void reset_allocator() {
+    assert(!pages._live);
+    auto* bytes = pages._bytes;
+    pages = allocator{};
+    pages._bytes = bytes;
+}
+fwm_cpp_info info() {
+    fwm_cpp_info result{};
+    assert(fwm_cpp_query(&memory, &result));
+    return result;
+}
+}
+
+int main() {
+    void* allocation_bytes = std::malloc(static_cast<size_t>(page_count) * 4096 + 4095);
+    assert(allocation_bytes);
+    pages._bytes = reinterpret_cast<unsigned char*>((reinterpret_cast<uintptr_t>(allocation_bytes) + 4095) & ~uintptr_t{4095});
+    const sg_memory_ops allocation{&pages, allocate, release, map, writeback};
+    const fwm_cpp_lifecycle_ops lifecycle{&checks, can_release, can_retain, quiescent, invalidate};
+    unsigned char code[4096]{}, vars[4096]{};
+    code[0] = 0x5a;
+    reentry_allocation = &allocation;
+    reentry_code = code;
+    reentry_vars = vars;
+
+    // Independent VMMs own independent bindings. VM calls its bound memory
+    // directly; a failed close must retain only that root's resources.
+    {
+        syle::vmm first(1), second(1);
+        guards second_checks{&foreign_memory};
+        const fwm_cpp_lifecycle_ops second_ops{&second_checks, can_release, can_retain, quiescent, invalidate};
+        assert(first.initialize(1, &backend, &checks, nullptr, nullptr));
+        assert(second.initialize(1, &backend, &second_checks, nullptr, nullptr));
+        assert(first.bind_memory(&memory, &lifecycle));
+        assert(second.bind_memory(&foreign_memory, &second_ops));
+        auto* first_mem = first.machine().memory();
+        auto* second_mem = second.machine().memory();
+        assert(first_mem && second_mem && first_mem != second_mem);
+        assert(first.find_memory(&memory)->_physical.query().hv_identity !=
+               second.find_memory(&foreign_memory)->_physical.query().hv_identity);
+        assert(!first.bind_memory(&foreign_memory, &second_ops));
+        pages._fail_allocate = 2;
+        pages._fail_release = 1;
+        assert(!first.find_memory(&memory)->prepare(allocation, code, sizeof code, vars, sizeof vars, 36));
+        assert(pages._live == 1);
+        assert(first.shutdown() == -SYLE_GUEST_EQUARANTINED);
+        assert(first.machine().memory() == first_mem && pages._live == 1);
+        assert(second.shutdown() == 0 && !second.machine().memory());
+        assert(!second.find_memory(&foreign_memory));
+        pages._fail_release = 0;
+        assert(first.find_memory(&memory)->close() && !pages._live);
+        assert(first.shutdown() == 0 && !first.machine().memory());
+        assert(first.initialize(1, &backend, &second_checks, nullptr, nullptr));
+        assert(first.bind_memory(&foreign_memory, &second_ops));
+        assert(first.shutdown() == 0);
+        reset_allocator();
+    }
+
+    assert(!fwm_cpp_bind(&memory, &lifecycle));
+    assert(!fwm_cpp_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
+    assert(!pages._allocations);
+    assert(hv_management_register(&backend, &checks, nullptr, nullptr));
+    assert(fwm_cpp_bind(&memory, &lifecycle));
+    assert(fwm_cpp_bind(&memory, &lifecycle));
+    assert(info().hv_identity != nullptr && info().vm_identity == &checks);
+    assert(!fwm_cpp_bind(&foreign_memory, &lifecycle));
+    assert(fwm_cpp_can_reset(&memory, false) && !fwm_cpp_can_reset(&memory, true));
+    assert(memory_drained() == 0);
+
+    // Real fwm_prepare unwinds unsuccessfully. Its exact HPA and callbacks must
+    // survive; neither a new generation nor fresh-domain ZERO may overwrite it.
+    pages._fail_allocate = 2;
+    pages._fail_release = 1;
+    assert(!fwm_cpp_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
+    assert(info().phase == fwm_cpp_failed && info().generation == 1 && !info().published);
+    assert(pages._live == 1 && memory.ram[0] == base && memory.owner.context == &pages);
+    assert(!fwm_cpp_can_reset(&memory, false));
+    const unsigned allocations_before = pages._allocations;
+    assert(!fwm_cpp_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
+    assert(pages._allocations == allocations_before);
+    assert(memory_drained() != 0);
+    assert(!fwm_cpp_release(&memory) && pages._live == 1);
+    assert(!checks._release_calls); // Never published: no hardware proof invented.
+    pages._fail_release = 0;
+    assert(fwm_cpp_release(&memory) && !pages._live && !memory.owner.release);
+    assert(info().phase == fwm_cpp_closed && fwm_cpp_can_reset(&memory, false));
+
+    reset_allocator();
+    assert(fwm_cpp_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
+    const uint64_t first_page = memory.ram[0];
+    assert(pages._live == FWM_RAM_PAGES + 2 + FWM_TABLE_PAGES);
+    assert(info().phase == fwm_cpp_ready && info().generation == 2);
+    checks._reenter = true;
+    auto& root=syle::management();
+    auto* logical=root.machine().memory();
+    auto* binding=root.find_memory(&memory);
+    assert(logical->find(0)->kind==syle::region_kind::ram);
+    assert(logical->find(memory.layout.code.base)->permissions==5);
+    assert(logical->find(memory.layout.vars.base)->permissions==1);
+    assert(root.enable()==0&&lvs_init(&cpu_bank)&&syle_vm_bind_cpu(0,&cpu_bank));
+    assert(lvs_run(&cpu_bank,&cpu_ops)==LVS_BAD_STATE&&!entries);
+    assert(!fwm_cpp_can_enter(&memory));
+    assert(fwm_cpp_publish(&memory) && info().published);
+    assert(fwm_cpp_can_enter(&memory)&&lvs_run(&cpu_bank,&cpu_ops)==LVS_EXIT&&entries==1);
+    const fwm_mmio_hole holes[2]={{4096,4096},{12288,4096}};
+    checks._quiescent=false;
+    assert(!fwm_map_mmio_bar_filtered(&memory,0,0x80000000,0x200000000,20480,holes));
+    checks._quiescent=true;
+    assert(fwm_map_mmio_bar_filtered(&memory,0,0x80000000,0x200000000,20480,holes));
+    assert(logical->find(0x80001000)->backing.kind==syle::backing_kind::trapped);
+    assert(logical->find(0x80002000)->backing.kind==syle::backing_kind::contiguous);
+    hv_ept_mapping mapped{};
+    assert(binding->_tables.translate(0x80001000,mapped)==HV_EPT_ABSENT);
+    assert(binding->_tables.translate(0x80002000,mapped)==HV_EPT_OK&&mapped.hpa==0x200002000);
+    assert(!fwm_cpp_can_enter(&memory)&&lvs_run(&cpu_bank,&cpu_ops)==LVS_BAD_STATE&&entries==1);
+    checks._invalidate=false;
+    assert(!fwm_cpp_synchronize(&memory)&&!fwm_cpp_can_enter(&memory));
+    assert(lvs_run(&cpu_bank,&cpu_ops)==LVS_BAD_STATE&&entries==1);
+    checks._invalidate=true;
+    assert(fwm_cpp_synchronize(&memory)&&checks._invalidations>=2);
+    assert(lvs_run(&cpu_bank,&cpu_ops)==LVS_EXIT&&entries==2);
+    assert(fwm_unmap_mmio_bar(&memory,0)&&!logical->find(0x80000000));
+    assert(binding->_tables.translate(0x80002000,mapped)==HV_EPT_ABSENT);
+    assert(fwm_map_mmio_bar_large(&memory,1,0x80200000,0x200200000,0x200000,true));
+    assert(binding->_tables.translate(0x80200000,mapped)==HV_EPT_OK&&mapped.page_shift==21&&mapped.memory_type==1);
+    assert(fwm_cpp_synchronize(&memory)&&fwm_unmap_mmio_bar(&memory,1));
+#ifdef SYLE_M2_WINDOWS
+    assert(fwm_update_types(&memory)&&!fwm_cpp_can_enter(&memory));
+    assert(fwm_cpp_synchronize(&memory));
+#endif
+    assert(syle_vm_close_cpu(0,&cpu_bank));
+    const unsigned full_count=pages._live;
+    const unsigned released_before = pages._releases;
+    assert(!fwm_cpp_release(&memory) && !fwm_cpp_retain(&memory));
+    assert(pages._releases == released_before && pages._live == full_count && memory.prepared);
+    assert(info().phase == fwm_cpp_published);
+    assert(!fwm_cpp_can_reset(&memory, false) && memory_drained() != 0);
+
+    checks._retain = true;
+    assert(fwm_cpp_retain(&memory) && info().phase == fwm_cpp_retained);
+    assert(fwm_cpp_can_reset(&memory, true) && !fwm_cpp_can_reset(&memory, false));
+    assert(memory.ram[0] == first_page && pages._live == full_count);
+#ifdef SYLE_M2_WINDOWS
+    static_cast<unsigned char*>(map(&pages, first_page))[0] = 0xa5;
+    checks._retain = false;
+    assert(!fwm_cpp_warm_reset(&memory, code, sizeof code));
+    assert(info().phase == fwm_cpp_retained && info().generation == 2);
+    checks._retain = true;
+    assert(fwm_cpp_warm_reset(&memory, code, sizeof code));
+    assert(info().phase == fwm_cpp_ready && info().generation == 3 && info().published);
+    assert(memory.ram[0] == first_page && pages._live == full_count);
+    assert(!static_cast<unsigned char*>(map(&pages, first_page))[0]);
+    assert(fwm_cpp_publish(&memory));
+    // A later failed warm reset may have cleared a prefix of RAM. It must
+    // retain the same bank and reject both fresh ZERO and another warm retry.
+    assert(fwm_cpp_retain(&memory));
+    static_cast<unsigned char*>(map(&pages, first_page))[0] = 0xa5;
+    static_cast<unsigned char*>(map(&pages, memory.ram[1]))[0] = 0x5a;
+    pages._fail_map = pages._maps + 2;
+    assert(!fwm_cpp_warm_reset(&memory, code, sizeof code));
+    pages._fail_map = 0;
+    assert(info().phase == fwm_cpp_failed && info().generation == 4 && info().published);
+    assert(!fwm_cpp_can_reset(&memory, false) && !fwm_cpp_can_reset(&memory, true));
+    assert(!fwm_cpp_retain(&memory) && !fwm_cpp_warm_reset(&memory, code, sizeof code));
+    assert(memory.ram[0] == first_page && pages._live == full_count);
+    assert(!static_cast<unsigned char*>(map(&pages, first_page))[0]);
+    assert(static_cast<unsigned char*>(map(&pages, memory.ram[1]))[0] == 0x5a);
+#else
+    assert(!fwm_cpp_warm_reset(&memory, code, sizeof code));
+    assert(info().phase == fwm_cpp_retained && info().generation == 2);
+#endif
+
+    checks._release = true;
+    checks._invalidate=false;
+    const unsigned before_failed_close=pages._releases;
+    assert(!fwm_cpp_release(&memory)&&pages._releases==before_failed_close);
+    assert(!fwm_cpp_can_enter(&memory));
+    checks._invalidate=true;
+    pages._fail_release = 1;
+    assert(!fwm_cpp_release(&memory) && pages._live == 1);
+    assert(pages._releases == released_before + full_count);
+    assert(info().phase == fwm_cpp_failed && info().published);
+    assert(memory.ram[0] == first_page && !memory.prepared && !memory.eptp);
+    assert(!fwm_cpp_can_reset(&memory, false) && !fwm_cpp_can_reset(&memory, true));
+    assert(!fwm_cpp_publish(&memory) && !fwm_cpp_retain(&memory));
+    assert(memory_drained() != 0);
+    pages._fail_release = 0;
+    const unsigned invalidated_before_retry=checks._invalidations;
+    assert(fwm_cpp_release(&memory) && !pages._live && !info().published);
+    assert(checks._invalidations==invalidated_before_retry);
+    const unsigned releases_after = pages._releases;
+    assert(fwm_cpp_release(&memory) && pages._releases == releases_after);
+    assert(memory_drained() == 0);
+    assert(checks._reentry_checks >= 5);
+
+    // Mapping fails after the backing owner is already published. Report the
+    // combined failure so the runner selects full teardown, never warm retain.
+    reset_allocator();
+    assert(fwm_cpp_prepare(&memory,&allocation,code,sizeof code,vars,sizeof vars,36));
+    assert(fwm_cpp_publish(&memory));
+    pages._fail_allocate=pages._allocations+1;
+    assert(!fwm_map_mmio_bar(&memory,0,0x80000000,0x200000000,4096));
+    assert(info().phase==fwm_cpp_failed&&!fwm_cpp_can_enter(&memory));
+    assert(!fwm_cpp_retain(&memory)&&!fwm_cpp_publish(&memory));
+    assert(fwm_cpp_release(&memory)&&!pages._live);
+
+    // A violated allocator contract remains quarantined. Even a positive
+    // external stop callback cannot authorize guessed ownership reclamation.
+    reset_allocator();
+    pages._duplicate_at = 2;
+    assert(!fwm_cpp_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
+    assert(info().phase == fwm_cpp_quarantined && memory.quarantined && pages._live == 1);
+    assert(!fwm_cpp_release(&memory) && !fwm_cpp_can_reset(&memory, false));
+    assert(!pages._releases && memory_drained() != 0);
+    // Process teardown owns the mock allocation; no production reclamation is
+    // asserted for the quarantined final case.
+    std::puts("memory_lifecycle: original bank, hv service, partial cleanup, region assembly, vCPU admission, MMIO holes, invalidation retries, retained reset and quarantine PASS");
+}

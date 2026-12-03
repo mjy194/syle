@@ -4,7 +4,7 @@
 #include "firmware_vcpu.h"
 #include "../nested_vmx.h"
 #include "../linux_vcpu_prepare.h"
-#include "../linux_vcpu_state.h"
+#include "../../hvpp/vm/vcpu/cpu_state.h"
 #include "../nested_ept.h"
 #include "../nested_ept_sparse.h"
 struct nested_page_budget {uint64_t vmcs;unsigned pages;};
@@ -34,7 +34,7 @@ struct nested_l1_context {
 #if NESTED_L1_CPUS > 2
  unsigned pause_backoff;
 #endif
- struct fcm_state *l1_mode;
+ struct cpu_control_state *l1_mode;
  struct lvn_context *l1_native;
  struct lvs_state *l1_state;
  struct lvs_ops *l1_ops;

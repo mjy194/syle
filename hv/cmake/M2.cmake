@@ -2,8 +2,12 @@
 # M2 diagnostics retain eight frames; the base observer defaults to four.
 target_compile_definitions(syle_hv PRIVATE FOS_MAX_FRAMES=8u)
 target_sources(syle_hv PRIVATE
-    ${hv}/cpu/hvcpu.cpp
-    ${hv}/mem/firmware.cpp
+    ${hvpp}/hv/hvcpu.cpp
+    ${hvpp}/vmm_cpu.cpp
+    ${hvpp}/hv/hvmem.cpp
+    ${hvpp}/vm/vmem/vmem.cpp
+    ${hvpp}/vm/vmem/vmem_regions.cpp
+    ${hvpp}/vmm_memory.cpp
     ${hv}/host/reference_clock.c
     ${hv}/devices/virtio_blk/backend.c
     ${hv}/devices/virtio_blk/transport.c
@@ -18,16 +22,19 @@ target_sources(syle_hv PRIVATE
     ${hv}/vmx_policy.c
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
+    ${hvpp}/hv/page_resources.cpp
+    ${hvpp}/hv/ept.cpp
     ${hv}/firmware_vcpu_plan.c
-    ${hv}/firmware_vcpu_host.c
+    ${hvpp}/boot/firmware.cpp
     ${hv}/linux_vcpu_prepare.c
-    ${hv}/linux_vcpu_host.c
-    ${hv}/arch/x86/vmx/host.c
-    ${hv}/linux_vcpu_backend.c
-    ${hv}/linux_vcpu_state.c
-    ${hv}/linux_vcpu_native.c
+    ${hvpp}/boot/linux.cpp
+    ${hvpp}/hv/vmx_session.cpp
+    ${hvpp}/hv/vmx_native.cpp
+    ${hvpp}/vm/vcpu/cpu_state.cpp
+    ${hvpp}/vm/vcpu/pmu.cpp
+    ${hvpp}/hv/cpu_native.cpp
     ${hv}/arch/x86_64/linux_exceptions.S
-    ${hv}/linux_vcpu_native.S
+    ${hvpp}/hv/cpu_entry.S
     ${hv}/firmware_lint0_quiet.c
     ${hv}/firmware_platform_id.c
     ${hv}/firmware_port92.c
@@ -44,7 +51,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_timer_100m_mmio.c
     ${hv}/guest_mmio_mov.c
     ${hv}/arch/x86/nested/lapic_transfer.c
-    ${hv}/vcpu/event_commit.c
+    ${hvpp}/vm/vcpu/events.cpp
     ${hv}/vcpu/lapic_handoff.c
     ${hv}/guest_apic.c
     ${hv}/lapic.c
@@ -59,7 +66,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_piix_pm.c
     ${hv}/firmware_pmtimer.c
     ${hv}/firmware_cache_kvm_native.c
-    ${hv}/firmware_wbinvd.c
+    ${hvpp}/vm/vcpu/cache.cpp
     ${hv}/firmware_tpm_absent.c
     ${hv}/firmware_tpm_transaction.c
     ${hv}/firmware_vars_rom.c
@@ -102,8 +109,8 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_halt.c
     ${hv}/firmware_pause.c
     ${hv}/firmware_code_rom.c
-    ${hv}/linux_gs_commit.c
-    ${hv}/linux_vcpu_msr.c
+    ${hvpp}/vm/vcpu/gs_msr.cpp
+    ${hvpp}/vm/vcpu/gs_msr_stage.cpp
     ${hv}/firmware_boot_cpu.c
     ${hv}/firmware_cpu_mode.c
     ${hv}/firmware_mmio_memory.c
@@ -111,12 +118,12 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_microcode_model.c
     ${hv}/linux_cpu_commit.c
     ${hv}/linux_vcpu_policy.c
-    ${hv}/linux_msr_bank.c
+    ${hvpp}/vm/vcpu/msr_bank.cpp
     ${hv}/firmware_boot_invlpg.c
     ${hv}/devices/pit/channel2.c
     ${hv}/vcpu/pit2_io.c
-    ${hv}/linux_sysenter_msr.c
-    ${hv}/firmware_boot_debug.c
+    ${hvpp}/vm/vcpu/sysenter_msr.cpp
+    ${hvpp}/vm/vcpu/debug.cpp
     ${hv}/linux_port80.c
     ${hv}/platform/legacy_isa.c
     ${hv}/vcpu/legacy_io.c
@@ -128,8 +135,8 @@ target_sources(syle_hv PRIVATE
     ${hv}/vcpu/uart_runtime_io.c
     ${hv}/vcpu/uart_model_io.c
     ${hv}/guest_wait.c
-    ${hv}/vcpu/gp_event.c
-    ${hv}/vcpu/debug_pf.c
+    ${hvpp}/vm/vcpu/gp_event.cpp
+    ${hvpp}/vm/vcpu/debug_pf.cpp
     ${hv}/runtime/firmware_gp_policy.c
     ${hv}/pci_passthrough.c
     ${hv}/firmware_ramfb.c
@@ -138,18 +145,25 @@ target_sources(syle_hv PRIVATE
 )
 
 set_property(SOURCE
-    ${hv}/cpu/hvcpu.cpp
-    ${hv}/mem/firmware.cpp
+    ${hvpp}/hv/hvcpu.cpp
+    ${hvpp}/vmm_cpu.cpp
+    ${hvpp}/hv/hvmem.cpp
+    ${hvpp}/vm/vmem/vmem.cpp
+    ${hvpp}/vm/vmem/vmem_regions.cpp
+    ${hvpp}/vmm_memory.cpp
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
+    ${hvpp}/hv/page_resources.cpp
+    ${hvpp}/hv/ept.cpp
     ${hv}/firmware_vcpu_plan.c
-    ${hv}/firmware_vcpu_host.c
+    ${hvpp}/boot/firmware.cpp
     ${hv}/linux_vcpu_prepare.c
-    ${hv}/linux_vcpu_host.c
-    ${hv}/arch/x86/vmx/host.c
-    ${hv}/linux_vcpu_backend.c
-    ${hv}/linux_vcpu_state.c
-    ${hv}/linux_vcpu_native.c
+    ${hvpp}/boot/linux.cpp
+    ${hvpp}/hv/vmx_session.cpp
+    ${hvpp}/hv/vmx_native.cpp
+    ${hvpp}/vm/vcpu/cpu_state.cpp
+    ${hvpp}/vm/vcpu/pmu.cpp
+    ${hvpp}/hv/cpu_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)
 
@@ -174,7 +188,7 @@ set_property(SOURCE
     ${hv}/firmware_timer_100m_mmio.c
     ${hv}/guest_mmio_mov.c
     ${hv}/arch/x86/nested/lapic_transfer.c
-    ${hv}/vcpu/event_commit.c
+    ${hvpp}/vm/vcpu/events.cpp
     ${hv}/vcpu/lapic_handoff.c
     ${hv}/guest_apic.c
     ${hv}/lapic.c
@@ -246,20 +260,20 @@ set_property(SOURCE
 target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware.c")
 if(WINDOWS)
-    set_property(SOURCE ${hv}/linux_vcpu_native.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
+    set_property(SOURCE ${hvpp}/hv/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
     target_sources(syle_hv PRIVATE ${hv}/ioapic.c)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
-    set_property(SOURCE ${observer} ${hv}/linux_vcpu_backend.c ${hv}/linux_vcpu_native.c
-        ${hv}/linux_vcpu_native.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
+    set_property(SOURCE ${observer} ${hvpp}/hv/vmx_native.cpp ${hvpp}/hv/cpu_native.cpp
+        ${hvpp}/hv/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
 endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
         ${hv}/nested_operand.c ${hv}/nested_vmx.c ${hv}/nested_local_invept.c)
-    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hv}/core/vm.cpp
+    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hvpp}/vm/vm.cpp
         ${hv}/nested_vmx.c ${hv}/nested_ept.c
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()

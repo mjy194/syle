@@ -1,6 +1,6 @@
 #ifndef SYLE_DEVICE_PCI_SERIAL_H
 #define SYLE_DEVICE_PCI_SERIAL_H
-#include "../devices/uart/model.h"
+#include "uart/model.h"
 #include <stddef.h>
 /* Serialized stopped vCPU. Synthetic PCI 00:02.0, IO BAR0 only, no DMA.
  * Caller validates mode/event state and actual instruction bytes. */

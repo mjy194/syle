@@ -8,7 +8,7 @@
 #include "../../firmware_apic_transaction.h"
 #include "../../diagnostics/clock_cpuid.h"
 #include "../../linux_vcpu_backend.h"
-#include "../../linux_vcpu_native.h"
+#include "../../../hvpp/hv/cpu_native.h"
 #include "../../../include/syle/host_memory.h"
 #include "../../vmx_memory.h"
 #include "../../../include/syle/host_log.h"
@@ -20,7 +20,7 @@ static struct lvn_context native;
 static struct lvs_state state;
 static struct lvs_ops state_ops;
 static struct lvh_ops ops;
-static struct fcm_state mode;
+static struct cpu_control_state mode;
 static struct fcp_host cpu;
 static struct fpi_state pci;
 static struct lpic_state pic;
@@ -66,7 +66,7 @@ static bool enable(void){
 }
 static bool reg_read(unsigned n,uint64_t*v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return rd(0x681c,v);*v=native.gpr[ix[n]];return true;}
 static bool reg_write(unsigned n,uint64_t v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return wr(0x681c,v);native.gpr[ix[n]]=v;return true;}
-static bool commit_mode(const struct fcm_state*n){
+static bool commit_mode(const struct cpu_control_state*n){
  uint64_t entry,hw0=n->cr0|(host.caps.cr0_fixed0&~UINT64_C(0x80000001)),hw4=n->cr4|0x2000;
  if((hw0&~host.caps.cr0_fixed1)||(hw4&host.caps.cr4_fixed0)!=host.caps.cr4_fixed0||(hw4&~host.caps.cr4_fixed1)||!rd(0x4012,&entry))return false;
  entry=(entry&~UINT64_C(0x200))|(n->ia32e?0x200:0);
@@ -120,7 +120,7 @@ static bool dispatch(uint64_t reason){
  }else if(reason==28){
   unsigned cr=q&15,access=(q>>4)&3,reg=(q>>8)&15;
   if((q&~UINT64_C(0xf3f))||(cr!=0&&cr!=3&&cr!=4)||access>1)return false;
-  if(access==0){uint64_t v;struct fcm_state n;if(!reg_read(reg,&v)||!fcm_write(&mode,mem.layout.ram.size,cr==0?FCM_CR0:(cr==3?FCM_CR3:FCM_CR4),v,&n)||!commit_mode(&n))return false;}
+  if(access==0){uint64_t v;struct cpu_control_state n;if(!reg_read(reg,&v)||!fcm_write(&mode,mem.layout.ram.size,cr==0?FCM_CR0:(cr==3?FCM_CR3:FCM_CR4),v,&n)||!commit_mode(&n))return false;}
   else if(!reg_write(reg,cr==0?mode.cr0:(cr==3?mode.cr3:mode.cr4)))return false;
  }else if(reason==31||reason==32){
   if((uint32_t)native.gpr[2]==0x1b){
@@ -135,7 +135,7 @@ static bool dispatch(uint64_t reason){
   }
   if((uint32_t)native.gpr[2]!=0xc0000080)return false;
   if(reason==31){native.gpr[0]=(uint32_t)mode.efer;native.gpr[3]=(uint32_t)(mode.efer>>32);}
-  else {struct fcm_state n;uint64_t v=(uint32_t)native.gpr[0]|((uint64_t)(uint32_t)native.gpr[3]<<32);if(!fcp_efer_allowed(v)||!fcm_write(&mode,mem.layout.ram.size,FCM_EFER,v,&n)||!commit_mode(&n))return false;}
+  else {struct cpu_control_state n;uint64_t v=(uint32_t)native.gpr[0]|((uint64_t)(uint32_t)native.gpr[3]<<32);if(!fcp_efer_allowed(v)||!fcm_write(&mode,mem.layout.ram.size,FCM_EFER,v,&n)||!commit_mode(&n))return false;}
  }else return false;
  return wr(0x681e,rip+len);
 }
@@ -154,7 +154,7 @@ bool firmware_probe_run(void){
  if(!fwh_open(&host,&ops,&mem,(uint64_t)(uintptr_t)(fallback_stack+sizeof fallback_stack),(uint64_t)(uintptr_t)fallback))goto cleanup;
  if(!ops.invept(ops.context,mem.eptp))goto cleanup;
  for(unsigned i=0;i<15;i++)native.gpr[i]=host.plan.gpr[i];
- mode=(struct fcm_state){.cr0=0x60000010};
+ mode=(struct cpu_control_state){.cr0=0x60000010};
  for(unsigned i=0;i<64;i++){
   if(active_apic.failed||!fag_valid(&active_apic.device))break;
   uint64_t flags;if(!rd(0x6820,&flags)||!lpic_entry_ok(&pic,flags))break;

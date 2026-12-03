@@ -15,7 +15,7 @@ build/m4d-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(M4D_DEFS) -c $< -o $@
 build/m4d-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(M4D_DEFS) -c $< -o $@
-build/m4d-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/m4d-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-pic04-progress.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(M4D_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

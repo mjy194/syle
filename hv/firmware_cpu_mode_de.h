@@ -13,6 +13,6 @@
  * remains unchanged. Caller must separately validate actual owned MOV-CR bytes.
  */
 struct fcmd_gate {uint32_t host_leaf1_edx;uint64_t primary_controls,debugctl,dr7,pending_debug,entry_controls,exit_controls,cr4_fixed0,cr4_fixed1;};
-bool fcmd_write(const struct fcm_state*,uint64_t ram_size,enum fcm_register,
- uint64_t value,const struct fcmd_gate*,struct fcm_state*);
+bool fcmd_write(const struct cpu_control_state*,uint64_t ram_size,enum fcm_register,
+ uint64_t value,const struct fcmd_gate*,struct cpu_control_state*);
 #endif

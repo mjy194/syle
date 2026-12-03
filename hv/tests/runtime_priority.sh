@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+syle_test_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
@@ -16,8 +17,8 @@ for name in ('win_tpr_readback', 'win_nmi_before', 'win_irq_before'):
     functions.append(match.group())
 pathlib.Path(sys.argv[2]).write_text('\n'.join(functions) + '\n')
 PY
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=undefined -I"$build" \
-    "$here/runtime_priority.c" "$here/../vcpu/event_commit.c" "$here/../guest_apic.c" \
+    "$here/runtime_priority.c" "$here/../../hvpp/vm/vcpu/events.cpp" "$here/../guest_apic.c" \
     "$here/../lapic.c" "$here/../lapic_timer.c" -o "$build/test"
 "$build/test"

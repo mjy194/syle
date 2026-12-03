@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
+syle_resource_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hv/firmware_mmio_memory.c" \
+python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+ "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" \
  "$here/../../hv/guest_mmio_mov.c" "$here/../../hv/firmware_apic_guard.c" "$here/../../hv/guest_apic.c" "$here/../../hv/lapic.c" "$here/../../hv/lapic_timer.c" \
  "$here/../../hv/firmware_timer_100m.c" "$here/../../hv/firmware_timer_100m_mmio.c" "$here/../../hv/firmware_accessed_cas.c" \
  "$here/../../hv/firmware_apic_accessed.c" "$here/../../hv/firmware_apic_accessed_transaction.c" "$here/firmware_apic_accessed.c" -o "$tmp/test"

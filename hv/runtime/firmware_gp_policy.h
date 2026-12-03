@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_GP_POLICY_H
 #define SYLE_FIRMWARE_GP_POLICY_H
 #include "../firmware_mmio_memory.h"
-#include "../vcpu/gp_event.h"
+#include "../../hvpp/vm/vcpu/gp_event.h"
 #include "firmware_gp_history.h"
 /* Restricted firmware policy, not the general #GP event interface. */
 struct fbg_exit {uint64_t rip,rsp,idtr,idt_limit,gdtr,gdt_limit,flags;};

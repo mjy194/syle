@@ -11,7 +11,7 @@ build/lep-startup.o: ../hv/linux_ept_probe_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(LEP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/lep-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(LEP_DEFS) -c $< -o $@
-build/lep-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/lep-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/lep-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(LEP_DEFS) -c $< -o $@

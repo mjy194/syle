@@ -1,4 +1,4 @@
-#include "../../hv/linux_msr_bank.h"
+#include "../../hvpp/vm/vcpu/msr_bank.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

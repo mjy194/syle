@@ -59,7 +59,7 @@ repo=Path(__file__).resolve().parents[1]
 out=a.output.resolve()
 out.mkdir(parents=True,exist_ok=False)
 src=out/'source'
-for part in ['efi','boot','krnl','hv','include','user']:
+for part in ['efi','boot','krnl','hv','hvpp','include','user']:
     shutil.copytree(repo/part,src/part,ignore=shutil.ignore_patterns('build','tests','__pycache__','.git'))
 # HV implementations belong to hv; only firmware/host assembly is overlaid.
 for platform_part in (repo/'m2/platform').iterdir():

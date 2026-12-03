@@ -3,7 +3,7 @@
 #include "guest_control.h"
 #include "linux_vcpu_backend.h"
 #include "linux_vcpu_host.h"
-#include "linux_vcpu_native.h"
+#include "../hvpp/hv/cpu_native.h"
 /* Persistent singleton, BSP only. VMCS remains current across STOP/START;
  * stop means quiesced, NOT VMCLEAR. Destroy performs full teardown. */
 struct lgs_session;

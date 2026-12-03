@@ -1,4 +1,5 @@
-#include "../vcpu/event_commit.h"
+#include "../guest_apic.h"
+#include "../../hvpp/vm/vcpu/events.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

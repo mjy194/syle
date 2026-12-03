@@ -30,7 +30,7 @@ static bool win_enable_paging(bool *enabled){
 }
 /* Import PGE without exposing VMXE. Admit the current page-table root
  * before any host software uses it to walk guest memory. */
-static bool win_sync_paging(struct fcm_state *current){
+static bool win_sync_paging(struct cpu_control_state *current){
  uint64_t hardware;
  if(!rd(0x6804,&hardware))return false;
 #ifdef SYLE_M2_HOST_PARALLEL

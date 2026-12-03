@@ -3,6 +3,7 @@
 #include "firmware_layout.h"
 #include <stddef.h>
 #include "memory/ops.h"
+#include "../hvpp/hv/ept_tables.h"
 #ifdef SYLE_M2_WINDOWS
 #include "firmware_windows_msr.h"
 #define FWM_RAM_MIB 1024u
@@ -62,6 +63,14 @@ struct fwm_mmio_bar {
  size_t size;
  bool large;
 };
+/* Layout adapter hooks. A managed bank delegates mapping to its bound vmem;
+ * standalone layout fixtures use the table walker directly. */
+struct fwm_address_space {
+ void *context;
+ bool (*map_bar)(void *,unsigned,uint64_t,uint64_t,size_t,const struct fwm_mmio_hole *,bool,bool);
+ bool (*unmap_bar)(void *,unsigned);
+ bool (*update_types)(void *);
+};
 struct fmm_paging_policy;
 struct firmware_memory {
  /* Borrowed immutable VM policies, attached after prepare; retained on
@@ -71,6 +80,7 @@ struct firmware_memory {
  struct win_cpu_msrs win_msrs;
 #endif
  struct sg_memory_ops owner;
+ struct fwm_address_space address_space;
  uint64_t ram[FWM_RAM_PAGES],flash[FWM_FLASH_PAGES],tables[FWM_TABLE_PAGES];
  uint64_t owned_hash[FWM_HASH_SLOTS];
  struct fwl_plan layout;
@@ -99,6 +109,9 @@ bool fwm_map_mmio_bar(struct firmware_memory*,unsigned slot,uint64_t gpa,uint64_
 bool fwm_map_mmio_bar_filtered(struct firmware_memory*,unsigned slot,uint64_t gpa,uint64_t hpa,size_t size,
                              const struct fwm_mmio_hole holes[2]);
 bool fwm_map_mmio_bar_large(struct firmware_memory*,unsigned slot,uint64_t gpa,uint64_t hpa,size_t size,bool wc);
+struct hv_ept_pages fwm_table_pages(struct firmware_memory*);
+bool fwm_prepare_backing(struct firmware_memory*,const struct sg_memory_ops*,
+ const void*code,size_t code_size,const void*vars,size_t vars_size,unsigned physical_bits);
 bool fwm_prepare(struct firmware_memory*,const struct sg_memory_ops*,
  const void*code,size_t code_size,const void*vars,size_t vars_size,unsigned physical_bits);
 /* All backing owned by this instance, including EPT tables. Exact aligned
@@ -108,8 +121,8 @@ bool fwm_owned_page(const struct firmware_memory*,uint64_t);
  * Callback map failure can make writes partial; caller must fail-stop. */
 bool fwm_read_ram(struct firmware_memory*,uint64_t,void*,size_t);
 bool fwm_write_ram(struct firmware_memory*,uint64_t,const void*,size_t);
-/* If ever installed, caller MUST prove VMCLEAR, INVEPT and VMXOFF complete and
- * no vCPU/device references remain. Partial release retains exact tokens for
+/* If ever installed, caller MUST prove VMCLEAR/INVEPT complete and no
+ * vCPU/device references remain. Physical VMX sessions may remain owned. Partial release retains exact tokens for
  * retry. No automatic reclamation of quarantined allocator violations. */
 bool fwm_release(struct firmware_memory*);
 #endif

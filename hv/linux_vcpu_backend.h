@@ -1,5 +1,8 @@
 #ifndef SYLE_LINUX_VCPU_BACKEND_H
 #define SYLE_LINUX_VCPU_BACKEND_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <stddef.h>
 #include "arch/x86/vmx/host.h"
 #include "arch/x86/vmx/active_vmcs.h"
@@ -34,4 +37,7 @@ bool lvb_read(struct lvb_context *,uint32_t,uint64_t *);
  * is the actual readable byte count; does not dereference hardware pointers. */
 bool lvb_descriptor(const uint8_t *,size_t,uint16_t,uint16_t,
                     uint32_t *,uint32_t *,uint64_t *);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "linux_vcpu_msr.h"
+#include "../hvpp/vm/vcpu/gs_msr_stage.h"
 static struct lvm_gs_state s;static struct lvm_gs_change out;
 static void reset(void){s=(struct lvm_gs_state){.rax=0xdeadbeef12345678ULL,.rdx=0xcafebabeffff8000ULL,.rcx=0x12345678c0000101ULL,.rip=0x200000,.gs_base=0xffff800012345678ULL};}
 static void no(uint64_t reason,unsigned len){memset(&out,0x5a,sizeof out);struct lvm_gs_change prior=out;assert(!lvm_gs_emulate(&s,reason,len,&out));assert(!memcmp(&out,&prior,sizeof out));}

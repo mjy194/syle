@@ -24,7 +24,8 @@ static struct {uint64_t calls,ticks;} win_wait[FMP_RUN+1];
 #ifdef SYLE_TRACE_E1_CR8
 #include "firmware_e1_trace.inc"
 #endif
-static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
+static enum lvs_result win_run_backend(void *context,struct lvs_state *s,const struct lvs_ops *o){
+ unsigned id=(unsigned)(uintptr_t)context;
  struct lvn_context *cpu=o->ctx;
  uint64_t start=fmp_tsc();
 #ifdef SYLE_TRACE_E1_CR8
@@ -41,6 +42,9 @@ static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_
   win_round[id].restore+=end-cpu->exit_tsc;
  }
  return result;
+}
+static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
+ return syle_vcpu_run_with(s,o,(void*)(uintptr_t)id,win_run_backend);
 }
 #define FMP_RUN_STATE(id,s,o) win_run(id,s,o)
 #else
@@ -131,7 +135,7 @@ static bool fmp_nested_register_burst(struct fmp_cpu *ap,struct firmware_ap_cpu 
   ctx->irq0_cost.vmx_ops++;
   vcpu->entries++;ap->entries++;
   vcpu->execution.native.resume=1;
-  if(!lvn_enter(&vcpu->execution.native))return false;
+  if(!fwm_cpp_can_enter(&firmware_vm.memory)||!lvn_enter(&vcpu->execution.native))return false;
  }
  return true;
 }
@@ -143,7 +147,7 @@ static bool fmp_nested_enter(void *native_context){
                                       offsetof(struct firmware_ap_cpu,execution.native));
  unsigned id=(unsigned)(vcpu-firmware_vm.aps)+1;
  struct fmp_cpu *ap=&host_pool.aps[fmp_owner(id)-1];
- if(!lvn_enter(native_context))return false;
+ if(!fwm_cpp_can_enter(&firmware_vm.memory)||!lvn_enter(native_context))return false;
  ap->register_burst_ok=fmp_nested_register_burst(ap,vcpu,id);
  return true;
 }
@@ -511,7 +515,7 @@ static bool fmp_reset_vcpu(unsigned id){
 static bool fmp_shared_invept(void){
  for(unsigned i=0;i<FMP_HOST_CPUS-1;i++)
   if(!fmp_idle(&host_pool.aps[i]))return false;
- if(!host_pool.bsp.ops.invept(host_pool.bsp.ops.context,firmware_vm.memory.eptp))return false;
+ if(host_pool.bsp.host.cpu.active&&!host_pool.bsp.ops.invept(host_pool.bsp.ops.context,firmware_vm.memory.eptp))return false;
  for(unsigned i=0;i<FMP_HOST_CPUS-1;i++)
   if(host_pool.aps[i].session.host.cpu.active)fmp_submit(&host_pool.aps[i],FMP_SHOOTDOWN,firmware_vm.memory.eptp,0);
  bool ok=true;

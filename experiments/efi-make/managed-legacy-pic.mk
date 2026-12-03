@@ -15,7 +15,7 @@ build/ml-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(ML_DEFS) -c $< -o $@
 build/ml-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(ML_DEFS) -c $< -o $@
-build/ml-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/ml-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-legacy-pic.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(ML_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

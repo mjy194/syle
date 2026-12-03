@@ -19,6 +19,12 @@ cat > "$build/headers.c" <<'EOF'
 #error "Linux Guest memory must not import the prototype Guest loader"
 #endif
 EOF
+cat > "$build/hardware.cpp" <<'EOF'
+#include "hvpp/hv/vmx_session.hpp"
+#if defined(SYLE_LINUX_VCPU_PREPARE_H) || defined(SYLE_LINUX_GUEST_MEMORY_H) || defined(SYLE_FIRMWARE_MEMORY_H) || defined(SYLE_FIRMWARE_LAYOUT_H)
+#error "VMX session must not import boot protocols or platform memory layouts"
+#endif
+EOF
 # These conflicting Linux loader profiles must have no effect on hardware
 # headers or implementation. The Linux loader itself still rejects them.
 for profile in default windows runtime; do
@@ -29,6 +35,9 @@ for profile in default windows runtime; do
     esac
     ${CC:-cc} -std=c11 -Wall -Wextra -Werror -I"$root" $flags \
         -DMG_NATIVE_GUEST_PF -DMG_DIAGNOSTIC_GUEST_PF -fsyntax-only \
-        "$build/headers.c" "$root/hv/arch/x86/vmx/host.c"
+        "$build/headers.c"
+    ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -I"$root" $flags \
+        -DMG_NATIVE_GUEST_PF -DMG_DIAGNOSTIC_GUEST_PF -fsyntax-only \
+        "$build/hardware.cpp" "$root/hvpp/hv/vmx_session.cpp"
 done
 printf '%s\n' 'VMX headers: no Linux/prototype loader imports or loader profile dependency PASS'

@@ -194,7 +194,7 @@ static bool firmware_ap_init(void){
  if(!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))return false;
  /* INIT preserves the FP image, MSR bank, cache control bits and PAT. */
  uint64_t cache_bits=firmware_ap.execution.mode.cr0&UINT64_C(0x60000000),pat;
- struct fcm_state reset={.cr0=cache_bits|16};
+ struct cpu_control_state reset={.cr0=cache_bits|16};
  bool ok=rd(0x2804,&pat)&&
 #ifdef SYLE_M2_HOST_PARALLEL
          fmp_reset_vcpu(firmware_vm.selected_ap)&&
@@ -565,7 +565,7 @@ static bool firmware_ap_exit(const char **step){
  if(reason==52)return wr(0x482e,UINT64_C(1)<<(28-host_pool.bsp.host.caps.timer_shift));
  if(!rd(0x440c,&len)){*step="dispatch.read_length";return false;}
  if(!len||len>15){*step="dispatch.invalid_length";return false;}
- struct fcm_state *current=&firmware_ap.execution.mode,next;
+ struct cpu_control_state *current=&firmware_ap.execution.mode,next;
 #ifdef SYLE_M2_WINDOWS
  if(reason==55){
   uint64_t flags;

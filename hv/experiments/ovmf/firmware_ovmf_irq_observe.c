@@ -22,7 +22,7 @@ static bool irq_identity(void);
 #ifndef SYLE_CACHE_KVM_FIXTURE
 #error "Scoped KVM fixture target required"
 #endif
-#include "../../firmware_wbinvd.h"
+#include "../../../hvpp/vm/vcpu/cache.h"
 #include "../../firmware_tpm_transaction.h"
 #include "../../firmware_vars_rom.h"
 #include "../../guest_mmio_mov.h"
@@ -56,7 +56,7 @@ static bool cache_attempted;
 #include "../../firmware_clock_apic_transaction.h"
 #include "../../diagnostics/clock_cpuid.h"
 #include "../../linux_vcpu_backend.h"
-#include "../../linux_vcpu_native.h"
+#include "../../../hvpp/hv/cpu_native.h"
 #include "../../../include/syle/host_memory.h"
 #include "../../vmx_memory.h"
 #include "../../../include/syle/host_log.h"
@@ -68,7 +68,7 @@ static struct lvn_context native;
 static struct lvs_state state;
 static struct lvs_ops state_ops;
 static struct lvh_ops ops;
-static struct fcm_state mode;
+static struct cpu_control_state mode;
 static struct fcp_host cpu;
 static struct fpp_state pci;
 static struct fpid_state platform_id;
@@ -189,7 +189,7 @@ static bool de_gate(struct fcmd_gate*g){
  rd(0x4004,&bitmap)&&(bitmap&0x42)==0x42&&(host.caps.cr4_fixed1&8)&&
  g->primary_controls<=UINT32_MAX&&g->entry_controls<=UINT32_MAX&&g->exit_controls<=UINT32_MAX&&bitmap<=UINT32_MAX;
 }
-static bool de_mode_write(enum fcm_register reg,uint64_t value,struct fcm_state*out){
+static bool de_mode_write(enum fcm_register reg,uint64_t value,struct cpu_control_state*out){
  struct fcmd_gate gate;return de_gate(&gate)&&fcmd_write(&mode,mem.layout.ram.size,reg,value,&gate,out);
 }
 static bool irq_identity(void){
@@ -284,7 +284,7 @@ static bool enable(void){
 static bool reg_read(unsigned n,uint64_t*v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return rd(0x681c,v);*v=native.gpr[ix[n]];return true;}
 static bool reg_write(unsigned n,uint64_t v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return wr(0x681c,v);native.gpr[ix[n]]=v;return true;}
 static bool mode_commit_failed(void){log_text("OVMF.IRQ mode_commit_failed_effects_not_rolled_back_no_reentry\n");if(irq_session.ready){irq_session.failed=true;fti_quarantine(&irq_session.owner);}return false;}
-static bool commit_mode(const struct fcm_state*n){
+static bool commit_mode(const struct cpu_control_state*n){
  uint64_t entry,hw0=n->cr0|(host.caps.cr0_fixed0&~UINT64_C(0x80000001)),hw4=n->cr4|0x2000;
  if((hw0&~host.caps.cr0_fixed1)||(hw4&host.caps.cr4_fixed0)!=host.caps.cr4_fixed0||(hw4&~host.caps.cr4_fixed1)||!rd(0x4012,&entry))return false;
  entry=(entry&~UINT64_C(0x200))|(n->ia32e?0x200:0);
@@ -596,7 +596,7 @@ static bool dispatch(uint64_t reason){
  }else if(reason==28){
   unsigned cr=q&15,access=(q>>4)&3,reg=(q>>8)&15;
   if((q&~UINT64_C(0xf3f))||(cr!=0&&cr!=3&&cr!=4)||access>1)return false;
-  if(access==0){uint64_t v;struct fcm_state n;if(!reg_read(reg,&v))return false;
+  if(access==0){uint64_t v;struct cpu_control_state n;if(!reg_read(reg,&v))return false;
    bool de_transition=cr==4&&((mode.cr4^v)&8);
    if(de_transition){
     uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);uint64_t hw0,hw4,shadow0,shadow4,mask0,mask4;
@@ -642,7 +642,7 @@ static bool dispatch(uint64_t reason){
   }
   if((uint32_t)native.gpr[2]!=0xc0000080)return false;
   if(reason==31){native.gpr[0]=(uint32_t)mode.efer;native.gpr[3]=(uint32_t)(mode.efer>>32);}
-  else {struct fcm_state n;uint64_t v=(uint32_t)native.gpr[0]|((uint64_t)(uint32_t)native.gpr[3]<<32);if(!fcp_efer_allowed(v)||!de_mode_write(FCM_EFER,v,&n)||!commit_mode(&n))return false;}
+  else {struct cpu_control_state n;uint64_t v=(uint32_t)native.gpr[0]|((uint64_t)(uint32_t)native.gpr[3]<<32);if(!fcp_efer_allowed(v)||!de_mode_write(FCM_EFER,v,&n)||!commit_mode(&n))return false;}
  }else return false;
  if(!wr(0x681e,rip+len))return mode_commit_failed();
  return true;
@@ -674,7 +674,7 @@ bool firmware_probe_run(void){
  log_text("OVMF.CLOCK_APIC host_external_nmi_exiting pin=");log_hex(pin_controls);log_text("\n");
  if(!ops.invept(ops.context,mem.eptp)||host.caps.timer_shift>24)goto cleanup;
  for(unsigned i=0;i<15;i++)native.gpr[i]=host.plan.gpr[i];
- mode=(struct fcm_state){.cr0=0x60000010};
+ mode=(struct cpu_control_state){.cr0=0x60000010};
  if(!fdr_init(&debug_bank,host.vmcs.page,host.vmcs.page))goto cleanup;
  unsigned observed=0;
  for(;observed<2048;observed++){

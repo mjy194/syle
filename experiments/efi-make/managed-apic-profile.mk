@@ -15,7 +15,7 @@ build/mp-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MP_DEFS) -c $< -o $@
 build/mp-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
 	$(CC) -g -fno-pie $(MP_DEFS) -c $< -o $@
-build/mp-native-asm.o: ../hv/linux_vcpu_native.S | build
+build/mp-native-asm.o: ../hvpp/hv/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-apic-profile.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(MP_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

@@ -1,4 +1,4 @@
-#include "../vcpu/gp_event.h"
+#include "../../hvpp/vm/vcpu/gp_event.h"
 #include <assert.h>
 #include <stdio.h>
 struct stage_sink {struct vcpu_gp_event *state;unsigned n,fail,reenter;};

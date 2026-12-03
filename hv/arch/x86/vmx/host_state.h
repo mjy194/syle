@@ -1,5 +1,8 @@
 #ifndef SYLE_VMX_HOST_STATE_H
 #define SYLE_VMX_HOST_STATE_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 struct lvh_context;
@@ -33,4 +36,7 @@ bool vmx_host_capture(struct lvh_context *);
  * not capture/program host state or mark the execution context ready. */
 bool vmx_vmcs_program_guest(struct lvh_context *);
 bool vmx_host_program_return(struct lvh_context *, uint64_t rsp, uint64_t rip);
+#ifdef __cplusplus
+}
+#endif
 #endif

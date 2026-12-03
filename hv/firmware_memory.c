@@ -1,27 +1,20 @@
 #include "firmware_memory.h"
+#include "../hvpp/hv/page_resources.h"
+#include "../hvpp/hv/ept_tables.h"
 #include "pci_mmio_window.h"
 #define PAGE UINT64_C(4096)
 _Static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_SIZE<=UINT64_C(0x40000000),"low EPT layout");
 _Static_assert(FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES<FWM_HASH_SLOTS,"owned set capacity");
 static void wipe(void*p,size_t n){unsigned char*b=p;while(n--)*b++=0;}
 static void bytes(void*d,const void*s,size_t n){unsigned char*a=d;const unsigned char*b=s;while(n--)*a++=*b++;}
-static unsigned hash(uint64_t p){return (unsigned)(((p>>12)*UINT64_C(11400714819323198485))>>(64-FWM_HASH_BITS));}
 bool fwm_owned_page(const struct firmware_memory*m,uint64_t p){
- if(!m||!p||(p&(PAGE-1)))return false;
- unsigned h=hash(p);
- for(unsigned n=0;n<FWM_HASH_SLOTS;n++,h=(h+1)&(FWM_HASH_SLOTS-1)){
-  if(!m->owned_hash[h])return false;
-  if(m->owned_hash[h]==p)return true;
- }return false;
+ return m&&hv_page_contains(m->owned_hash,FWM_HASH_BITS,p);
 }
 static bool record(struct firmware_memory*m,uint64_t p){
- unsigned h=hash(p);
- for(unsigned n=0;n<FWM_HASH_SLOTS;n++,h=(h+1)&(FWM_HASH_SLOTS-1)){
-  if(m->owned_hash[h]==p)return false;
-  if(!m->owned_hash[h]){m->owned_hash[h]=p;return true;}
- }return false;
+ return hv_page_record(m->owned_hash,FWM_HASH_BITS,p);
 }
 static bool fresh(const struct firmware_memory*m){
+ if(m->address_space.context||m->address_space.map_bar||m->address_space.unmap_bar||m->address_space.update_types)return false;
  if(m->paging_policy||m->startup_paging_policy||m->prepared||m->quarantined||m->eptp||m->rejected_token||m->mmio_pd_page||m->mmio_pt_count||m->flash_pages||m->physical_bits)return false;
  for(unsigned i=0;i<FWM_MAX_MMIO_BARS;i++)if(m->mmio_pt_pages[i]||m->mmio_bars[i].size)return false;
  for(unsigned i=0;i<FWM_MMIO_HIGH_PDS;i++)if(m->mmio_high_pd_pages[i])return false;
@@ -32,19 +25,49 @@ static bool fresh(const struct firmware_memory*m){
  return true;
 }
 static void*map(struct firmware_memory*m,uint64_t p){
- void*v=m->owner.map(m->owner.context,p);
- return v&&!((uintptr_t)v&(PAGE-1))?v:0;
+ return hv_page_map(&m->owner,p);
 }
 static void*alloc(struct firmware_memory*m,uint64_t*slot){
- uint64_t p=m->owner.allocate(m->owner.context);
- if(!p)return 0;
- if((p&(PAGE-1))||p>((UINT64_C(1)<<m->physical_bits)-PAGE)||!record(m,p)){
-  m->quarantined=true;m->rejected_token=p;return 0;
+ return hv_page_allocate(&m->owner,m->physical_bits,m->owned_hash,FWM_HASH_BITS,
+                         &m->quarantined,&m->rejected_token,slot);
+}
+/* The platform chooses storage placement; the generic EPT walker owns every
+ * table link, leaf encoding and split. Existing token arrays remain the sole
+ * release inventory until the old runner is retired. */
+static uint64_t*ept_map_page(void*context,uint64_t page){return map(context,page);}
+static bool ept_owns_page(void*context,uint64_t page){return fwm_owned_page(context,page);}
+static uint64_t ept_allocate_table(void*context,unsigned level,uint64_t gpa){
+ struct firmware_memory*m=context;
+ if(level==4)return m->tables[0];
+ if(level==3)return m->tables[1];
+ unsigned pi=(unsigned)(gpa>>30);
+ if(level==2){
+  if(pi==0)return m->tables[2];
+  if(pi==3)return m->tables[3];
+#if FWM_HIGH_GIB > 0
+  if(pi>=4&&pi<4+FWM_HIGH_GIB)return m->tables[FWM_FLASH_TABLE_START+2+pi-4];
+#endif
+  uint64_t*slot=0;
+  if(pi==2)slot=&m->mmio_pd_page;
+  else if(pi>=32&&pi<32+FWM_MMIO_HIGH_PDS)slot=&m->mmio_high_pd_pages[pi-32];
+  if(!slot||*slot)return 0;
+  return alloc(m,slot)?*slot:0;
  }
- *slot=p;
- if(!m->owner.writeback(m->owner.context,p))return 0;
- void*v=map(m,p);if(!v)return 0;
- wipe(v,PAGE);return v;
+ if(level==1){
+  if(fwm_ram_range(gpa,4096))return m->tables[4+fwm_ram_index(gpa)/512];
+  if(gpa>=UINT64_C(0xffc00000)&&gpa<FWL_TOP)
+   return m->tables[FWM_FLASH_TABLE_START+((gpa-0xffc00000u)>>21)];
+  if(m->mmio_pt_count>=FWM_MAX_MMIO_BARS)return 0;
+  uint64_t*slot=&m->mmio_pt_pages[m->mmio_pt_count++];
+  return alloc(m,slot)?*slot:0;
+ }
+ return 0;
+}
+struct hv_ept_pages fwm_table_pages(struct firmware_memory*m){
+ return (struct hv_ept_pages){m,ept_allocate_table,ept_map_page,ept_owns_page};
+}
+static struct hv_ept_view ept_view(struct firmware_memory*m){
+ return (struct hv_ept_view){{m,ept_allocate_table,ept_map_page,ept_owns_page},m->tables[0],m->physical_bits,true};
 }
 bool fwm_release(struct firmware_memory*m){
  if(!m)return false;
@@ -86,7 +109,7 @@ bool fwm_release(struct firmware_memory*m){
 #ifdef SYLE_M2_WINDOWS
  if(ok)wipe(&m->win_msrs,sizeof m->win_msrs);
 #endif
- if(ok){m->paging_policy=0;m->startup_paging_policy=0;wipe(&m->owner,sizeof m->owner);wipe(&m->layout,sizeof m->layout);m->flash_pages=0;m->physical_bits=0;}
+ if(ok){m->address_space=(struct fwm_address_space){0};m->paging_policy=0;m->startup_paging_policy=0;wipe(&m->owner,sizeof m->owner);wipe(&m->layout,sizeof m->layout);m->flash_pages=0;m->physical_bits=0;}
  return ok;
 }
 static bool ram_copy(struct firmware_memory*m,uint64_t a,void*buffer,size_t n,bool write){
@@ -100,7 +123,7 @@ static bool ram_copy(struct firmware_memory*m,uint64_t a,void*buffer,size_t n,bo
 }
 bool fwm_read_ram(struct firmware_memory*m,uint64_t a,void*b,size_t n){return ram_copy(m,a,b,n,false);}
 bool fwm_write_ram(struct firmware_memory*m,uint64_t a,const void*b,size_t n){return ram_copy(m,a,(void*)b,n,true);}
-bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
+bool fwm_prepare_backing(struct firmware_memory*m,const struct sg_memory_ops*o,
  const void*code,size_t code_size,const void*vars,size_t vars_size,unsigned physical_bits){
  const struct fwl_request request={FWM_RAM_SIZE,code_size,vars_size,physical_bits};
  const struct fwl_request*r=&request;struct fwl_plan p;
@@ -117,29 +140,22 @@ bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
   else bytes(v,(const unsigned char*)code+off-r->vars_size,PAGE);
  }
  for(unsigned i=0;i<FWM_TABLE_PAGES;i++)if(!alloc(m,&m->tables[i]))goto fail;
- uint64_t*root=map(m,m->tables[0]),*pdpt=map(m,m->tables[1]);
- uint64_t*lo=map(m,m->tables[2]),*hi=map(m,m->tables[3]);
- if(!root||!pdpt||!lo||!hi)goto fail;
- root[0]=m->tables[1]|7;pdpt[0]=m->tables[2]|7;pdpt[3]=m->tables[3]|7;
- for(unsigned i=0;i<FWM_RAM_TABLES;i++){
-  uint64_t gpa=fwm_page_gpa(i*512);
-  if(gpa>=FWL_TOP && !(i%512)){
-   unsigned index=FWM_FLASH_TABLE_START+2+(unsigned)((gpa-FWL_TOP)>>30);
-   pdpt[gpa>>30]=m->tables[index]|7;
-   lo=map(m,m->tables[index]);if(!lo)goto fail;
-  }
-  uint64_t*pt=map(m,m->tables[4+i]);if(!pt)goto fail;lo[i%512]=m->tables[4+i]|7;
-  for(unsigned j=0;j<512;j++)pt[j]=m->ram[i*512+j]|7|fwm_leaf_type(m,fwm_page_gpa(i*512+j));
+ m->prepared=true;return true;
+fail:
+ (void)fwm_release(m);return false;
+}
+bool fwm_prepare(struct firmware_memory*m,const struct sg_memory_ops*o,
+ const void*code,size_t code_size,const void*vars,size_t vars_size,unsigned physical_bits){
+ if(!fwm_prepare_backing(m,o,code,code_size,vars,vars_size,physical_bits))return false;
+ const struct fwl_plan p=m->layout;
+ struct hv_ept_view ept=ept_view(m);
+ for(unsigned i=0;i<FWM_RAM_PAGES;i++){
+  uint64_t gpa=fwm_page_gpa(i);
+  if(hv_ept_map(&ept,gpa,m->ram[i],PAGE,7,fwm_leaf_type(m,gpa)>>3,false)!=HV_EPT_OK)goto fail;
  }
- /* Flash occupies a suffix of the final 4MiB. Only populated PT parents are
-  * installed; the rest of high GPA and every intermediate hole stays absent. */
  for(unsigned i=0;i<m->flash_pages;i++){
   uint64_t gpa=p.vars.base+(uint64_t)i*PAGE;
-  unsigned di=(unsigned)((gpa>>21)&511),ti=(unsigned)((gpa>>12)&511);
-  if(di<510)goto fail;
-  unsigned table=FWM_FLASH_TABLE_START+(di-510);uint64_t*pt=map(m,m->tables[table]);if(!pt)goto fail;
-  hi[di]=m->tables[table]|7;
-  pt[ti]=m->flash[i]|(gpa<p.code.base?1:5)|fwm_leaf_type(m,gpa);
+  if(hv_ept_map(&ept,gpa,m->flash[i],PAGE,gpa<p.code.base?1:5,fwm_leaf_type(m,gpa)>>3,false)!=HV_EPT_OK)goto fail;
  }
  m->eptp=m->tables[0]|0x1e;m->prepared=true;return true;
 fail:
@@ -165,24 +181,20 @@ bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){
 }
 bool fwm_update_types(struct firmware_memory*m){
  if(!m->prepared||m->quarantined)return false;
- for(unsigned i=0;i<FWM_RAM_TABLES;i++){
-  if(!fwm_owned_page(m,m->tables[4+i]))return false;
-  uint64_t*pt=map(m,m->tables[4+i]);if(!pt)return false;
-  for(unsigned j=0;j<512;j++){
-   unsigned page=i*512+j;uint64_t expected=m->ram[page]|7;
-   if((pt[j]&~UINT64_C(0x38))!=expected)return false;
-   pt[j]=expected|fwm_leaf_type(m,fwm_page_gpa(page));
-  }
+ if(m->address_space.update_types)return m->address_space.update_types(m->address_space.context);
+ struct hv_ept_view ept=ept_view(m);struct hv_ept_mapping current;
+ for(unsigned i=0;i<FWM_RAM_PAGES;i++){
+  uint64_t gpa=fwm_page_gpa(i);
+  if(hv_ept_query(&ept,gpa,&current)!=HV_EPT_OK||current.hpa!=m->ram[i]||current.permissions!=7||
+     hv_ept_retype(&ept,gpa,PAGE,fwm_leaf_type(m,gpa)>>3)!=HV_EPT_OK)return false;
  }
  for(unsigned i=0;i<m->flash_pages;i++){
   uint64_t gpa=m->layout.vars.base+(uint64_t)i*PAGE;
-  unsigned slot=FWM_FLASH_TABLE_START+((gpa-0xffc00000u)>>21);
-  if(slot>=FWM_TABLE_PAGES||!fwm_owned_page(m,m->tables[slot]))return false;
-  uint64_t*pt=map(m,m->tables[slot]);if(!pt)return false;
-  unsigned j=(gpa>>12)&511;uint64_t expected=m->flash[i]|(gpa<m->layout.code.base?1:5);
-  if((pt[j]&~UINT64_C(0x38))!=expected)return false;
-  pt[j]=expected|fwm_leaf_type(m,gpa);
+  unsigned permissions=gpa<m->layout.code.base?1:5;
+  if(hv_ept_query(&ept,gpa,&current)!=HV_EPT_OK||current.hpa!=m->flash[i]||current.permissions!=permissions||
+     hv_ept_retype(&ept,gpa,PAGE,fwm_leaf_type(m,gpa)>>3)!=HV_EPT_OK)return false;
  }
+
  return true;
 }
 #endif
@@ -191,19 +203,6 @@ bool fwm_update_types(struct firmware_memory*m){
 static bool mmio_range(uint64_t gpa,size_t size){
  return size&&((gpa>=UINT64_C(0x80000000)&&gpa<UINT64_C(0xfec00000)&&
                 size<=UINT64_C(0xfec00000)-gpa)||pci_mmio64_range(gpa,size));
-}
-static uint64_t *mmio_pd(struct firmware_memory*m,uint64_t gpa,bool create){
- unsigned pi=(gpa>>30)&511;
- if(pi==3)return map(m,m->tables[3]);
- uint64_t *slot;
- if(pi==2)slot=&m->mmio_pd_page;
- else if(pi>=32&&pi<32+FWM_MMIO_HIGH_PDS)slot=&m->mmio_high_pd_pages[pi-32];
- else return 0;
- uint64_t *pdpt=map(m,m->tables[1]);if(!pdpt)return 0;
- if(*slot)return pdpt[pi]==(*slot|7u)?map(m,*slot):0;
- if(!create||pdpt[pi])return 0;
- uint64_t *pd=alloc(m,slot);if(!pd)return 0;
- pdpt[pi]=*slot|7u;return pd;
 }
 static bool mmio_overlap(const struct firmware_memory*m,unsigned slot,uint64_t gpa,size_t size){
  for(unsigned i=0;i<FWM_MAX_MMIO_BARS;i++){
@@ -216,17 +215,17 @@ bool fwm_unmap_mmio_bar(struct firmware_memory*m,unsigned slot){
  if(!m||!m->prepared||m->quarantined||slot>=FWM_MAX_MMIO_BARS)return false;
  struct fwm_mmio_bar*b=&m->mmio_bars[slot];
  if(!b->size)return true;
- size_t step=b->large?0x200000u:PAGE;
- for(size_t off=0;off<b->size;off+=step){
-  uint64_t gpa=b->gpa+off;
-  unsigned di=(gpa>>21)&511;
-  uint64_t*pd=mmio_pd(m,gpa,false);if(!pd)return false;
-  if(b->large)pd[di]=0;
-  else{
-   if(!pd[di]||(pd[di]&128))return false;
-   uint64_t*pt=map(m,pd[di]&~UINT64_C(4095));if(!pt)return false;
-   pt[(gpa>>12)&511]=0;
-  }
+ if(m->address_space.unmap_bar)return m->address_space.unmap_bar(m->address_space.context,slot);
+ struct hv_ept_view ept=ept_view(m);
+ for(size_t off=0;off<b->size;){
+  uint64_t gpa=b->gpa+off;struct hv_ept_mapping current;
+  enum hv_ept_result result=hv_ept_query(&ept,gpa,&current);
+  if(result==HV_EPT_ABSENT){off+=PAGE;continue;} /* Trapped device pages. */
+  if(result!=HV_EPT_OK)return false;
+  size_t step=PAGE;
+  if(current.page_shift==21&&!(gpa&0x1fffff)&&b->size-off>=0x200000)step=0x200000;
+  if(hv_ept_unmap(&ept,gpa,step)!=HV_EPT_OK)return false;
+  off+=step;
  }
  *b=(struct fwm_mmio_bar){0};return true;
 }
@@ -239,31 +238,23 @@ bool fwm_map_mmio_bar_filtered(struct firmware_memory*m,unsigned slot,uint64_t g
  if((gpa>>21)!=((gpa+size-1)>>21)||mmio_overlap(m,slot,gpa,size))return false;
  for(unsigned i=0;holes&&i<2;i++)if(holes[i].size&&
     (holes[i].offset>=size||holes[i].size>size-holes[i].offset))return false;
- uint64_t*pd=mmio_pd(m,gpa,true);if(!pd)return false;
- unsigned di=(gpa>>21)&511;
- if(pd[di]&128)return false;
- uint64_t*pt;
- if(pd[di])pt=map(m,pd[di]&~UINT64_C(4095));
- else{
-  if(m->mmio_pt_count>=FWM_MAX_MMIO_BARS)return false;
-  /* Track even a failed allocation until release; do not overwrite its token. */
-  unsigned index=m->mmio_pt_count++;
-  pt=alloc(m,&m->mmio_pt_pages[index]);if(!pt)return false;
-  pd[di]=m->mmio_pt_pages[index]|7u;
- }
- if(!pt)return false;
- unsigned ti=(gpa>>12)&511,pages=size/PAGE;
+ if(m->address_space.map_bar)return m->address_space.map_bar(m->address_space.context,slot,gpa,hpa,size,holes,false,false);
+ struct hv_ept_view ept=ept_view(m);
  const struct fwm_mmio_bar*old=&m->mmio_bars[slot];
- for(unsigned i=0;i<pages;i++)if(pt[ti+i]){
-  uint64_t a=gpa+(uint64_t)i*PAGE;
-  if(!old->size||old->large||a<old->gpa||a-old->gpa>=old->size)return false;
+ unsigned pages=size/PAGE;
+ for(unsigned i=0;i<pages;i++){
+  uint64_t a=gpa+(uint64_t)i*PAGE;struct hv_ept_mapping current;
+  enum hv_ept_result result=hv_ept_query(&ept,a,&current);
+  if(result==HV_EPT_OK){
+   if(!old->size||old->large||a<old->gpa||a-old->gpa>=old->size)return false;
+  }else if(result!=HV_EPT_ABSENT)return false;
  }
  if(!fwm_unmap_mmio_bar(m,slot))return false;
  for(unsigned i=0;i<pages;i++){
   uint64_t off=(uint64_t)i*PAGE;bool trapped=false;
   for(unsigned j=0;holes&&j<2;j++)if(holes[j].size&&
       off<holes[j].offset+holes[j].size&&holes[j].offset<off+PAGE)trapped=true;
-  pt[ti+i]=trapped?0:(hpa+off)|3u; /* RW, UC, NX; MSI-X pages remain absent. */
+  if(!trapped&&hv_ept_map(&ept,gpa+off,hpa+off,PAGE,3,0,false)!=HV_EPT_OK)return false;
  }
  m->mmio_bars[slot]=(struct fwm_mmio_bar){.gpa=gpa,.hpa=hpa,.size=size,.large=false};
  return true;
@@ -278,16 +269,18 @@ bool fwm_map_mmio_bar_large(struct firmware_memory*m,unsigned slot,uint64_t gpa,
  if((gpa&(LARGE-1))||(hpa&(LARGE-1))||!mmio_range(gpa,size))return false;
  if(hpa>=(UINT64_C(1)<<m->physical_bits)||size>(UINT64_C(1)<<m->physical_bits)-hpa||
     mmio_overlap(m,slot,gpa,size))return false;
+ if(m->address_space.map_bar)return m->address_space.map_bar(m->address_space.context,slot,gpa,hpa,size,0,true,wc);
  const struct fwm_mmio_bar*old=&m->mmio_bars[slot];
- for(size_t off=0;off<size;off+=LARGE){
-  uint64_t a=gpa+off,*pd=mmio_pd(m,a,true);if(!pd)return false;
-  if(pd[(a>>21)&511]&&(!old->large||a<old->gpa||a-old->gpa>=old->size))return false;
+ struct hv_ept_view ept=ept_view(m);
+ for(size_t off=0;off<size;off+=PAGE){
+  uint64_t a=gpa+off;struct hv_ept_mapping current;
+  enum hv_ept_result result=hv_ept_query(&ept,a,&current);
+  if(result==HV_EPT_OK){
+   if(!old->large||a<old->gpa||a-old->gpa>=old->size)return false;
+  }else if(result!=HV_EPT_ABSENT)return false;
  }
  if(!fwm_unmap_mmio_bar(m,slot))return false;
- for(size_t off=0;off<size;off+=LARGE){
-  uint64_t a=gpa+off,*pd=mmio_pd(m,a,false);if(!pd)return false;
-  pd[(a>>21)&511]=(hpa+off)|128u|(wc?8u:0u)|3u;
- }
+ if(hv_ept_map(&ept,gpa,hpa,size,3,wc?1:0,true)!=HV_EPT_OK)return false;
  m->mmio_bars[slot]=(struct fwm_mmio_bar){.gpa=gpa,.hpa=hpa,.size=size,.large=true};
  return true;
 }

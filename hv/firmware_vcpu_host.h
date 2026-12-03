@@ -1,5 +1,8 @@
 #ifndef SYLE_FIRMWARE_VCPU_HOST_H
 #define SYLE_FIRMWARE_VCPU_HOST_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include "arch/x86/vmx/host.h"
 #include "firmware_vcpu_plan.h"
 #include "firmware_memory.h"
@@ -12,4 +15,7 @@ bool fwh_open(struct lvh_context*,const struct lvh_ops*,const struct firmware_me
 bool fwh_rebind_vmcs(struct lvh_context*,const struct firmware_memory*,uint64_t rsp,uint64_t rip);
 /* Caller owns the current, cleared VMCS on the same pinned CPU as context. */
 bool fwh_program_reset(struct lvh_context*,uint64_t rsp,uint64_t rip);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,3 +1,4 @@
+#include "../../hvpp/hv/cpu_abi.h"
 #include "../vcpu/pic_mask_io.h"
 #include "../arch/x86/vmx/io_instruction.h"
 #include "../core/firmware_capacity.h"
@@ -76,7 +77,7 @@ static bool irq_identity(void);
 #ifndef SYLE_CACHE_KVM_FIXTURE
 #error "Scoped KVM fixture target required"
 #endif
-#include "../firmware_wbinvd.h"
+#include "../../hvpp/vm/vcpu/cache.h"
 #include "../arch/x86/vmx/retire.h"
 #include "../firmware_tpm_transaction.h"
 #include "../firmware_vars_rom.h"
@@ -117,14 +118,15 @@ extern bool fwb_kvm_maintain(void);
 #include "../firmware_clock_apic_transaction.h"
 #include "../diagnostics/clock_cpuid.h"
 #include "../linux_vcpu_backend.h"
-#include "../linux_vcpu_native.h"
+#include "../../hvpp/hv/cpu_native.h"
 #include "../../include/syle/host_memory.h"
 #include "../vmx_memory.h"
 #include "../../include/syle/host_log.h"
 extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 #include "../core/firmware_vm.h"
-#include "../mem/firmware.h"
+#include "../../hvpp/hv/memory_api.h"
 #include "../core/firmware_vcpu.h"
+#include "../../hvpp/vm/vcpu/architecture.h"
 #include "../vcpu/lapic_handoff.h"
 #include "../arch/x86/nested/lapic_transfer.h"
 static struct firmware_vm firmware_vm;
@@ -414,12 +416,12 @@ static bool fmp_nested_invept(unsigned,uint64_t);
 #endif
 static enum lvs_result fmp_run_remote(void);
 #define FW_SWITCH(from,to) fmp_switch(from,to)
-#define FW_SHARED_INVEPT() fmp_shared_invept()
+#define FW_SHARED_INVEPT() fwm_cpp_synchronize(&firmware_vm.memory)
 #define FW_AP_RUN() fmp_run_remote()
 #define FW_QUIESCENT() fmp_quiescent()
 #else
 #define FW_SWITCH(from,to) lvb_switch_current(&host_pool.bsp.backend,from,to)
-#define FW_SHARED_INVEPT() host_pool.bsp.ops.invept(host_pool.bsp.ops.context,firmware_vm.memory.eptp)
+#define FW_SHARED_INVEPT() fwm_cpp_synchronize(&firmware_vm.memory)
 #define FW_AP_RUN() lvs_run(&firmware_ap.execution.state,&firmware_ap.execution.state_ops)
 #define FW_QUIESCENT() (!paging_ap_start_attempted())
 #endif
@@ -485,9 +487,9 @@ static bool de_gate(struct fcmd_gate*g){
 #endif
  ));
 }
-static bool de_mode_write(const struct fcm_state *current,enum fcm_register reg,uint64_t value,struct fcm_state*out){
+static bool de_mode_write(const struct cpu_control_state *current,enum fcm_register reg,uint64_t value,struct cpu_control_state*out){
  struct fcmd_gate gate;
- struct fcm_state base=*current;
+ struct cpu_control_state base=*current;
 #ifdef SYLE_M2_WINDOWS
  if(reg==FCM_CR4&&(value&FCM_EXTRA&~(uint64_t)firmware_vm.bsp.native.extra_cr4))return false;
 #endif
@@ -679,20 +681,37 @@ static bool close_bsp_cpu(void){
  }
  return firmware_cpu_reset_closed(&host_pool.bsp);
 }
-static bool vcpu_reg_read(uint64_t g[15],unsigned n,uint64_t*v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return rd(0x681c,v);*v=g[ix[n]];return true;}
+static bool cpu_state_read(void*c,uint32_t f,uint64_t*v){(void)c;return rd(f,v);}
+static bool cpu_state_write(void*c,uint32_t f,uint64_t v){(void)c;return wr(f,v);}
+/* Only the owning VMCS may supply this logical CPU's architectural image.
+ * Nested L2 uses another VMCS and cannot consume queued L1 state changes. */
+static uint64_t cpu_state_identity(void *context){
+ const uint64_t expected=*(const uint64_t*)context;
+ if(!expected)return 0;
+ uint64_t current;unsigned char bad;
+ __asm__ volatile("vmptrst %1;setna %0":"=qm"(bad),"=m"(current)::"cc","memory");
+ return !bad&&current==expected?current:0;
+}
+static bool bind_vcpu_architecture(struct firmware_vcpu_execution *vcpu,uint64_t *page){
+ const struct cpu_arch_backend backend={
+  .vmcs={page,cpu_state_read,cpu_state_write},.identity=cpu_state_identity,
+  .fixed={host_pool.bsp.host.caps.cr0_fixed0,host_pool.bsp.host.caps.cr0_fixed1,
+   host_pool.bsp.host.caps.cr4_fixed0,host_pool.bsp.host.caps.cr4_fixed1},.controls=&vcpu->mode};
+ return syle_vcpu_bind_architecture(&vcpu->state,&backend);
+}
+static bool vcpu_reg_read(uint64_t g[15],unsigned n,uint64_t*v){return cpu_gpr_read(g,n,v,0,cpu_state_read);}
 static bool reg_read(unsigned n,uint64_t*v){return vcpu_reg_read(firmware_vm.bsp.native.gpr,n,v);}
-static bool vcpu_reg_write(uint64_t g[15],unsigned n,uint64_t v){static const unsigned ix[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};if(n>15)return false;if(n==4)return wr(0x681c,v);g[ix[n]]=v;return true;}
+static bool vcpu_reg_write(uint64_t g[15],unsigned n,uint64_t v){return cpu_gpr_write(g,n,v,0,cpu_state_write);}
 static bool reg_write(unsigned n,uint64_t v){return vcpu_reg_write(firmware_vm.bsp.native.gpr,n,v);}
 static bool mode_commit_failed(void){log_text("OVMF.IRQ mode_commit_failed_effects_not_rolled_back_no_reentry\n");if(firmware_vm.bsp.irq_session.ready){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}return false;}
-static bool commit_vcpu_mode(struct fcm_state *current,const struct fcm_state*n){
- uint64_t entry,hw0=n->cr0|(host_pool.bsp.host.caps.cr0_fixed0&~UINT64_C(0x80000001)),hw4=n->cr4|0x2000;
- if((hw0&~host_pool.bsp.host.caps.cr0_fixed1)||(hw4&host_pool.bsp.host.caps.cr4_fixed0)!=host_pool.bsp.host.caps.cr4_fixed0||(hw4&~host_pool.bsp.host.caps.cr4_fixed1)||!rd(0x4012,&entry))return false;
- entry=(entry&~UINT64_C(0x200))|(n->ia32e?0x200:0);
- /* Any partial failure is terminal; never re-enter a mixed-mode VMCS. */
- if(!wr(0x6800,hw0)||!wr(0x6004,n->cr0)||!wr(0x6802,n->cr3)||!wr(0x6804,hw4)||!wr(0x6006,n->cr4)||!wr(0x2806,n->efer)||!wr(0x4012,entry))return mode_commit_failed();
- *current=*n;return true;
+static bool commit_vcpu_mode(struct cpu_control_state *current,const struct cpu_control_state*n){
+ const struct cpu_fixed_bits caps={host_pool.bsp.host.caps.cr0_fixed0,host_pool.bsp.host.caps.cr0_fixed1,
+  host_pool.bsp.host.caps.cr4_fixed0,host_pool.bsp.host.caps.cr4_fixed1};
+ const struct cpu_vmcs_io io={0,cpu_state_read,cpu_state_write};
+ const enum cpu_control_result result=cpu_control_commit(current,n,&caps,&io);
+ return result==CPU_CONTROL_COMMITTED||(result==CPU_CONTROL_PARTIAL&&mode_commit_failed());
 }
-static bool commit_mode(const struct fcm_state*n){return commit_vcpu_mode(&firmware_vm.bsp.mode,n);}
+static bool commit_mode(const struct cpu_control_state*n){return commit_vcpu_mode(&firmware_vm.bsp.mode,n);}
 static size_t vm_instruction_fetch(struct firmware_vm *vm,uint64_t rip,uint8_t bytes[15]) {
  struct fmm_memory m={.memory=&vm->memory};uint64_t ar,selector;
  if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
@@ -1584,7 +1603,7 @@ if(!firmware_vm.trace_quiet){
   if(firmware_vm.bsp.mode.ia32e&&!disk_cr_encoding(rip,q,(unsigned)len))return false;
   unsigned cr=q&15,access=(q>>4)&3,reg=(q>>8)&15;
   if((q&~UINT64_C(0xf3f))||(cr!=0&&cr!=3&&cr!=4)||access>1)return false;
-  if(access==0){uint64_t v;struct fcm_state n;if(!reg_read(reg,&v))return false;
+  if(access==0){uint64_t v;struct cpu_control_state n;if(!reg_read(reg,&v))return false;
    bool de_transition=cr==4&&((firmware_vm.bsp.mode.cr4^v)&8);
    if(de_transition){
     uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);uint64_t hw0,hw4,shadow0,shadow4,mask0,mask4;
@@ -1654,7 +1673,7 @@ if(!firmware_vm.trace_quiet){
    return false;
   }
   if(reason==31){firmware_vm.bsp.native.gpr[0]=(uint32_t)firmware_vm.bsp.mode.efer;firmware_vm.bsp.native.gpr[3]=(uint32_t)(firmware_vm.bsp.mode.efer>>32);}
-  else {struct fcm_state n;uint64_t v=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);uint64_t checked=v;
+  else {struct cpu_control_state n;uint64_t v=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);uint64_t checked=v;
 #ifdef SYLE_M2_WINDOWS
    if(cpu.extended_edx&(1u<<20))checked&=~UINT64_C(0x800);
 #endif
@@ -1701,7 +1720,10 @@ static bool fmg_io_failed;
 static int fmg_failed_step(struct firmware_vm *,unsigned);
 #ifdef SYLE_M2_DUAL_VCPU
 static bool prepare_parked_ap(struct firmware_vm *vm){
- if((vm->aps[vm->selected_ap-1]).page||!lvs_init(&(vm->aps[vm->selected_ap-1]).execution.state))return false;
+ if((vm->aps[vm->selected_ap-1]).page||!lvs_init(&(vm->aps[vm->selected_ap-1]).execution.state)||
+    !syle_vm_bind_cpu(vm->selected_ap,&vm->aps[vm->selected_ap-1].execution.state)||
+    !firmware_vcpu_bind_state(&vm->aps[vm->selected_ap-1].execution)||
+    !bind_vcpu_architecture(&vm->aps[vm->selected_ap-1].execution,&vm->aps[vm->selected_ap-1].page))return false;
 #ifdef SYLE_M2_HOST_PARALLEL
  unsigned owner=fmp_owner(vm->selected_ap);
  if(!owner&&!lvn_bind(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.state_ops))return false;
@@ -1764,6 +1786,8 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
  log_text("OVMF.CLOCK_APIC begin NONDEFAULT timer32 IRQ experiment; host-tested ownership, native delivery unverified\n");
  if(!lvn_bind(&vm->bsp.native,&vm->bsp.state_ops)){log_text("OVMF.CLOCK_APIC fail=native_bind\n");return false;}
  if(!lvs_init(&vm->bsp.state)){log_text("OVMF.CLOCK_APIC fail=state_init\n");return false;}
+ if(!syle_vm_bind_cpu(0,&vm->bsp.state)||!firmware_vcpu_bind_state(&vm->bsp)||
+    !bind_vcpu_architecture(&vm->bsp,&host_pool.bsp.host.vmcs.page))return false;
  if(!host_pool.resources_ready||!lvb_is_owner(&host_pool.bsp.backend)||!safe())return false;
  if(!cpu_init()){log_text("OVMF.CLOCK_APIC fail=cpu_profile_host\n");return false;}
  /* Preparing guest RAM can exceed the maximum gap between clock samples.
@@ -1873,7 +1897,7 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
  log_text("OVMF.CLOCK_APIC host_external_nmi_exiting pin=");log_hex(pin_controls);log_text("\n");
  if(!FW_SHARED_INVEPT()||host_pool.bsp.host.caps.timer_shift>24)return false;
  for(unsigned i=0;i<15;i++)vm->bsp.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
- vm->bsp.mode=(struct fcm_state){.cr0=0x60000010};
+ vm->bsp.mode=(struct cpu_control_state){.cr0=0x60000010};
  if(!fdr_init(&firmware_vm.bsp.debug_read,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page)||
     !ftsc_init(&vm->tsc,host_pool.bsp.host.vmcs.page,vm->bsp.firmware_apic.epoch,vm->bsp.firmware_apic.clock.timer.origin,clock_source.max_gap,clock_source.properties.cpu))return false;
 #ifdef SYLE_M2_WINDOWS

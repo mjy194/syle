@@ -90,14 +90,15 @@ for n in firmware_memory firmware_mmio_memory firmware_pause firmware_tsc_read f
 for n in linux_high_pf_data linux_high_pf linux_efer_commit linux_pt_diag; do run "$n" "krnl/tests/$n.c" "hv/$n.c"; done
 run uart krnl/tests/linux_uart_io.c hv/linux_uart_io.c hv/guest_uart.c
 run cpu krnl/tests/linux_cpu_commit.c hv/linux_cpu_commit.c hv/linux_vcpu_policy.c
-run gs krnl/tests/linux_gs_commit.c hv/linux_gs_commit.c hv/linux_vcpu_msr.c
+run gs krnl/tests/linux_gs_commit.c hvpp/vm/vcpu/gs_msr.cpp hvpp/vm/vcpu/gs_msr_stage.cpp
 for n in linux_pf_guard linux_pf_guard_v5; do run "$n" "krnl/tests/$n.c" "hv/$n.c" hv/linux_vcpu_event.c; done
 run permissions krnl/tests/linux_pt_permissions.c hv/linux_pt_permissions.c hv/linux_pt_diag.c
-for n in linux_vcpu_policy linux_vcpu_event linux_vcpu_msr; do run "$n" "host-tests/$n.c" "hv/$n.c"; done
+for n in linux_vcpu_policy linux_vcpu_event; do run "$n" "host-tests/$n.c" "hv/$n.c"; done
+run linux_vcpu_msr host-tests/linux_vcpu_msr.c hvpp/vm/vcpu/gs_msr_stage.cpp
 run cr host-tests/linux_vcpu_cr.c hv/linux_vcpu_cr.c hv/linux_vcpu_policy.c
-run state krnl/host-tests/linux_vcpu_state.c hv/linux_vcpu_state.c hv/cpu/hvcpu.cpp
-run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hv/linux_vcpu_backend.c
-run msr-bank krnl/host-tests/linux_msr_bank.c hv/linux_msr_bank.c hv/linux_vcpu_state.c hv/cpu/hvcpu.cpp
+run state krnl/host-tests/linux_vcpu_state.c hvpp/vm/vcpu/cpu_state.cpp hvpp/hv/hvcpu.cpp
+run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx_native.cpp
+run msr-bank krnl/host-tests/linux_msr_bank.c hvpp/vm/vcpu/msr_bank.cpp hvpp/vm/vcpu/cpu_state.cpp hvpp/hv/hvcpu.cpp
 run uart-model krnl/tests/linux_uart.c hv/devices/uart/model.c
 run uart-model-io krnl/tests/linux_uart_model_io.c hv/vcpu/uart_model_io.c hv/devices/uart/model.c
 run uart-runtime krnl/tests/linux_uart_runtime.c hv/devices/uart/runtime.c hv/vcpu/uart_runtime_io.c hv/vcpu/uart_model_io.c hv/devices/uart/model.c
@@ -153,7 +154,7 @@ sh krnl/tests/linux_pause_dispatch.sh
 sh krnl/tests/linux_rtc_dispatch.sh
 # Native harness uses CPL3 refusal/fixup and user FX state only. Do not apply
 # sanitizer instrumentation across the intentional FX-state exchange.
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -mgeneral-regs-only -mno-red-zone -fno-pie -no-pie krnl/host-tests/linux_vcpu_native.c krnl/host-tests/linux_vcpu_native_fx.S hv/linux_vcpu_native.c hv/linux_vcpu_native.S hv/linux_vcpu_state.c hv/cpu/hvcpu.cpp -o "$tmp/native"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -mgeneral-regs-only -mno-red-zone -fno-pie -no-pie krnl/host-tests/linux_vcpu_native.c krnl/host-tests/linux_vcpu_native_fx.S hvpp/hv/cpu_native.cpp hvpp/hv/cpu_entry.S hvpp/vm/vcpu/cpu_state.cpp hvpp/hv/hvcpu.cpp -o "$tmp/native"
 "$tmp/native"
 python3 krnl/tests/linux_cpu_v8_budget.py
 printf '%s\n' 'PASS host contracts only; Linux boot and VM execution not tested'
@@ -209,3 +210,13 @@ sh user/mgmt/tests/guest_resume_probe.sh
 sh guest/linux-baseline/test.sh
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_managed_run.py
 sh krnl/tests/linux_guest_memory_walk.sh
+
+sh hv/tests/vcpu_binding.sh
+sh hv/tests/cpu_state.sh
+
+sh hv/tests/vmx_binding.sh
+
+sh hv/tests/page_resources.sh
+
+sh hv/tests/ept_regions.sh
+sh hv/tests/ept_execution_sync.sh

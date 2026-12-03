@@ -479,6 +479,31 @@ static void fmg_fresh_domain(struct firmware_vm *vm){
 /* These checks consume the existing native teardown state. The C++ owner
  * never interprets a destructor, a timeout or a software pause as proof that
  * VMCS/EPT/DMA users detached. Caller holds fmg_enter's stopped-owner cut. */
+/* Executed on the controller with interrupts/entry submission excluded.
+ * A selected AP may have exited; selection alone does not mean it is running. */
+static bool fmg_memory_quiescent(void *context,const struct firmware_memory *memory){
+ struct firmware_vm *vm=context;
+ if(vm!=&firmware_vm||memory!=&vm->memory||lvn_armed_rip||vm->bsp.state.host_dirty)return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ if(host_pool.bsp_id!=fmp_lapic_id())return false;
+ for(unsigned i=0;i<FMP_HOST_CPUS-1;i++)
+  if(!fmp_idle(&host_pool.aps[i])||fmp_faulted(&host_pool.aps[i]))return false;
+#else
+ if(!FW_QUIESCENT())return false;
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+ for(unsigned id=1;id<FW_CPU_COUNT;id++)if(vm->aps[id-1].execution.state.host_dirty)return false;
+#endif
+ return true;
+}
+static bool fmg_memory_invalidate(void *context,const struct firmware_memory *memory,uint64_t root){
+ if(!fmg_memory_quiescent(context,memory)||root!=memory->eptp)return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ return fmp_shared_invept();
+#else
+ return !host_pool.bsp.host.cpu.active||host_pool.bsp.ops.invept(host_pool.bsp.ops.context,root);
+#endif
+}
 static bool fmg_memory_detached(void *context,const struct firmware_memory *memory){
  struct firmware_vm *vm=context;
  if(vm!=&firmware_vm||memory!=&vm->memory||vm->bsp.state.host_dirty||
@@ -559,7 +584,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  vm->bsp_halted=vm->reported_halt=false;
 #endif
  if(!host_pool.resources_ready)goto done;
- const struct fwm_cpp_lifecycle_ops memory_lifecycle={vm,fmg_memory_can_release,fmg_memory_can_retain};
+ const struct fwm_cpp_lifecycle_ops memory_lifecycle={vm,fmg_memory_can_release,fmg_memory_can_retain,fmg_memory_quiescent,fmg_memory_invalidate};
  bool retain_memory=false;
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
  retain_memory=win_warm_restart;
@@ -621,6 +646,7 @@ static int fmg_start(void*ctx){
  struct firmware_vm *vm=ctx;
  struct host_context saved=fmg_enter();int result=1;
  if(!vm->control.prepared||vm->control.failed||!safe())goto done;
+ if(!fwm_cpp_synchronize(&vm->memory)||!fwm_cpp_can_enter(&vm->memory))goto done;
  if(vm->control.paused){
   uint64_t hash;if(fmg_observed!=vm->control.entries_at_stop||!fmg_snapshot(vm,&hash)||hash!=vm->control.stop_hash){fmg_failed_step(vm,__LINE__);goto done;}
   log_text("FMG.RESUME same_guest=1 generation=");log_hex(vm->control.generation);log_text(" entries_unchanged=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(hash);log_text("\n");vm->control.paused=false;
@@ -836,6 +862,7 @@ static int fmg_release(void*ctx){
 #ifdef SYLE_M2_WINDOWS
   if(!vcpu_tpr_release(&vm->aps[id-1].execution.tpr,pmm_free_page))goto done;
 #endif
+  if(!syle_vm_close_cpu(id,&vm->aps[id-1].execution.state))goto done;
   vm->aps[id-1]=(struct firmware_ap_cpu){0};
  }
  vm->smp=(__typeof__(vm->smp)){0};
@@ -846,6 +873,7 @@ static int fmg_release(void*ctx){
  if(!m2_hv_ref_stop(&clock_source))goto done;
 #endif
  if(host_pool.bsp.host.cpu.active&&!lvh_release_vmcs(&host_pool.bsp.host))goto done;
+ if(!syle_vm_close_cpu(0,&vm->bsp.state))goto done;
 #ifdef SYLE_M2_WINDOWS
 #ifdef SYLE_WINDOWS_EXIT_PROFILE
 #ifdef SYLE_M2_HOST_PARALLEL
