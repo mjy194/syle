@@ -1,4 +1,4 @@
-#include "../devices/hpet.h"
+#include "../../hvpp/vm/devices/hpet.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

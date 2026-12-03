@@ -19,5 +19,5 @@ a=s.index('static bool vcpu_reg_write(');b=s.index('\n',a)
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=undefined -I"$build" "$here/hpet_commit.c" \
-    "$here/../devices/hpet.c" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$build/test"
+    "$here/../../hvpp/vm/devices/hpet.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$build/test"
 "$build/test"

@@ -16,8 +16,8 @@ PY
 for profile in base irq; do
     define=
     if [ "$profile" = irq ]; then define=-DSYLE_M2_WINDOWS; fi
-    ${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+    python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $define -I"$build" "$here/hpet_owner.c" \
-        "$here/../devices/hpet.c" -o "$build/$profile"
+        "$here/../../hvpp/vm/devices/hpet.cpp" -o "$build/$profile"
     "$build/$profile"
 done

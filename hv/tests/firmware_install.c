@@ -1,3 +1,6 @@
+#include "../../hvpp/vm/run.h"
+#include "../../hvpp/hv/host_lane.h"
+#include "../../include/syle/host_ap.h"
 #include "../core/firmware_vm.h"
 #include "../core/instance.h"
 #include <assert.h>
@@ -15,6 +18,24 @@ bool hv_management_register(const struct guest_backend *backend, void *context,
     assert(!firmware_vm.control.installed);
     bind_calls++;
     return bind_ok;
+}
+static bool fmg_lane_read(void *ctx,uint32_t lane,uint32_t field,uint64_t *out){
+ assert(ctx==&host_pool&&lane==0&&field==0x681e);*out=0x1234;return true;
+}
+static bool fmg_lane_write(void *ctx,uint32_t lane,uint32_t field,uint64_t value){
+ assert(ctx==&host_pool&&lane==0&&field==0x681e&&value==0x1234);return true;
+}
+bool syle_hv_bind_lane_access(uint32_t count,const struct syle_host_lane_access *access){
+ assert(count&&access->context==&host_pool&&access->read==fmg_lane_read&&access->write==fmg_lane_write);
+ return true;
+}
+static bool fmg_begin_run(void *context){return context==&firmware_vm;}
+static enum vm_round_outcome fmg_run_round(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining);*used=1;return VM_ROUND_CONTINUE;
+}
+bool syle_vm_bind_execution(const struct vm_run_ops *ops,uint64_t budget){
+ assert(ops->context==&firmware_vm&&ops->begin==fmg_begin_run&&ops->round==fmg_run_round&&budget==64);
+ return true;
 }
 static void log_text(const char *s) { (void)s; }
 #include "install.inc"

@@ -104,3 +104,36 @@ P0/P1 验证：按实际 include 路径审计，HV→VM 反向依赖和 compat �
 完整宿主回归退出 0，日志 `/tmp/syle-p0-contracts-final.log`。
 Windows/runtime 四 vCPU、host-parallel、Nested 最终镜像构建通过，相关生产源与
 工作区一致，内核 ELF 无未定义符号及 C++ 全局动态构造。未执行真实 Guest 启动。
+
+
+P2 迁移：HPET 模型移至 `vm/devices/hpet.*`，宿主参考时钟移至
+`hv/reference_clock.*`，原生产调用点与测试直接使用新路径，无转发实现。
+`vdev` 新增 HPET MMIO 提交及 IRQ3 交付，硬件提交/中断回调失败保留失败状态和收据。
+`vm::step()` 提供有预算的协作轮询，外部传入 runnable 查询与单 CPU slice；
+PAUSE 可暂缓一个 CPU。重入、无效 slice 结果或执行失败阻止后续 step，
+成功释放 Guest 后重置调度状态。该接口目前独立验证，尚未替换旧固件运行循环。
+`hv::lanes()` 是宿主执行通道回调绑定，已绑定时拒绝覆盖；目前没有连接 AP 邮箱或
+替代 VMCS/EPT 生命周期管理，不能把它的 reset 当作硬件资源已释放的证明。
+
+P2 验证：分层依赖审计为 0 违规，新增测试覆盖轮询/PAUSE、公平选择、step 回调重入、
+非法执行结果、HPET MMIO 提交失败、IRQ 回调失败收据保留及 lane 绑定拒绝覆盖。
+完整宿主回归 `krnl/tests/linux_host_contracts.sh` 退出 0，日志 `/tmp/syle-p2-contracts.log`。
+Windows/runtime 四 vCPU、host-parallel、Nested 最终镜像构建通过，相关生产源码与工作区
+一致，内核 ELF 无未定义符号；未执行真实 Guest 启动。
+
+## 生产运行入口替换
+
+旧 `fmg_run_entries()` 外层循环已删除。安装时通过 compat 桥接绑定稳定的执行计划，
+管理 START/STEP 回调进入无参数 `vm::run()`；VM 持有 64 单元预算，处理继续、让出、
+关机、复位和失败结果。并行 VMCS 进入、收据结算与设备派发仍作为一轮平台执行事务，
+不能拆成任意独立 CPU 回调；原有 nested register burst 按剩余预算计费，时钟读取
+收尾允许最多额外 3 单元。VM 运行失败保留锁存，空 VM 和隔离 VM 拒绝运行。
+
+生产 `rd/wr` 已改为 host lane 读写。lane 传输按当前 owner 选择本地 VMCS 或原 AP
+邮箱，保留原缓存、暂存写入及同步规则；读失败不发布输出。VMCS 绑定/解除、切换及
+INVEPT 的硬件所有权仍由原 session/EPT 实现维护，lane 访问绑定不构成资源释放证明。
+
+验证：完整宿主回归 `/tmp/syle-replace-contracts.log` 退出 0。最终无参数入口与准入
+调整后，重新验证安装/注册、管理锁交接及 AGENTS 中八项核心测试；预算、提前返回、
+失败/重入、未创建/已销毁 VM 拒绝执行，以及 lane 边界与失败输出均有覆盖。
+默认单核、Windows 和 runtime 多核/Nested 三种最终镜像构建通过；未进行真实 Guest 启动。

@@ -2,6 +2,7 @@
 #define SYLE_CORE_HV_HPP
 
 #include "../../hv/core/instance.h"
+#include "host_lane.hpp"
 
 namespace syle {
 
@@ -17,6 +18,14 @@ namespace syle {
             hv &operator=(const hv &) = delete;
             hv(hv &&) = delete;
             hv &operator=(hv &&) = delete;
+
+            [[nodiscard]] host_lane_pool &lanes() noexcept {
+                return _lanes;
+            }
+
+            [[nodiscard]] const host_lane_pool &lanes() const noexcept {
+                return _lanes;
+            }
 
         private:
             friend class vmm;
@@ -35,6 +44,7 @@ namespace syle {
             hv_instance_service _service{};
             void *_service_context{};
             bool _service_registered{};
+            host_lane_pool _lanes{};
     };
 
 }  // namespace syle

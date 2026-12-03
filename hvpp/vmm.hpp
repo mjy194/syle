@@ -34,6 +34,24 @@ namespace syle {
             [[nodiscard]] bool bind_memory(firmware_memory *, const fwm_cpp_lifecycle_ops *) noexcept;
             [[nodiscard]] memory_binding *find_memory(const firmware_memory *) noexcept;
 
+            [[nodiscard]] host_lane_pool &lanes() noexcept {
+                return _hv.lanes();
+            }
+
+            [[nodiscard]] bool bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
+                return !_manager_closed && (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
+                       ops.context == _vm._state.context && _vm.bind_execution(ops, budget);
+            }
+
+            [[nodiscard]] bool run(void *context, vm_run_result &result) noexcept {
+                if (_phase != HV_INSTANCE_ENABLED || _manager_closed || _transitioning ||
+                    context != _vm._state.context || _vm._state.state == SYLE_GUEST_EMPTY ||
+                    _vm._state.state == SYLE_GUEST_QUARANTINED)
+                    return false;
+                result = _vm.run();
+                return result.outcome != VM_ROUND_FAILED;
+            }
+
             [[nodiscard]] vm &machine() noexcept {
                 return _vm;
             }

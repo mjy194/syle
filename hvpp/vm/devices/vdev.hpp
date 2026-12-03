@@ -1,6 +1,7 @@
 #ifndef SYLE_VM_DEVICES_VDEV_HPP
 #define SYLE_VM_DEVICES_VDEV_HPP
 
+#include "hpet.h"
 #include "pio_adapters.h"
 #include "pio_retire.hpp"
 
@@ -20,11 +21,17 @@ namespace syle::vm_devices {
             linux_uart *uart{};
             lpic_state *pic{};
             lpd_domain *legacy{};
+            hpet_device *hpet{};
+            hpet_delivery *hpet_deliv{};
+            hpet_access_guard *hpet_guard{};
     };
 
-    /* Stage-1 VM device multiplexer over PIO retirement transactions. */
+    /* Stage-1/2 VM device multiplexer over PIO and MMIO retirement transactions. */
     class vdev final {
         public:
+            static constexpr uint64_t hpet_mmio_base = 0xfed00000ULL;
+            static constexpr uint64_t hpet_mmio_size = 0x400ULL;
+
             vdev() noexcept = default;
             vdev(const vdev &) = delete;
             vdev &operator=(const vdev &) = delete;
@@ -34,14 +41,19 @@ namespace syle::vm_devices {
             /* Bind resident device records and sink; fails if already failed or busy. */
             [[nodiscard]] bool bind(const device_bindings &devs, const irq_sink &sink) noexcept;
 
-            /* Route a CPL0 byte PIO exit to the matching device and retire RIP.
-             * Returns rejected for unmapped ports without mutating state or VMCS. */
+            /* Route a CPL0 byte PIO exit to the matching device and retire RIP. */
             [[nodiscard]] io_tx_status handle_pio(const pio_exit &ex, uint64_t &rax, uint64_t rdx,
                                                   uint64_t vm_now_ticks, uint64_t guest_rflags, void *rip_ctx,
                                                   bool (*commit_rip)(void *, uint64_t)) noexcept;
 
-            /* Advance time-driven pure devices (e.g. PIT2) to vm_now_ticks. */
-            [[nodiscard]] bool poll(uint64_t vm_now_ticks) noexcept;
+            /* Route a guest MMIO exit (currently HPET 0xFED00000..+0x400) via two-phase commit.
+             * commit_insn commits guest RIP/RF/blocking; failure latches sticky failed state. */
+            [[nodiscard]] io_tx_status handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value,
+                                                   uint64_t vm_now_100ns, void *commit_ctx,
+                                                   bool (*commit_insn)(void *)) noexcept;
+
+            /* Advance time-driven pure devices (PIT2, HPET) and pulse due IRQs via sink. */
+            [[nodiscard]] bool poll(uint64_t vm_now_ticks, uint64_t vm_now_100ns = 0) noexcept;
 
             /* Quiesce device processing; sticky failed state cannot be cleared by quiesce. */
             [[nodiscard]] bool quiesce() noexcept;

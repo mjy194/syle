@@ -1,4 +1,4 @@
-#include "../devices/hpet.h"
+#include "../../hvpp/vm/devices/hpet.h"
 #include "../ioapic.h"
 #include "../devices/pic/master.h"
 #include "../linux_host_clock_runtime.h"

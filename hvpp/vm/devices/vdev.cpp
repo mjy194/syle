@@ -4,6 +4,46 @@
 
 namespace syle::vm_devices {
 
+    namespace {
+        struct hpet_pulse_ctx {
+                const vdev *owner;
+                const irq_sink *sink;
+        };
+
+        bool pulse_hpet_gsi3(void *ctx) {
+            const auto &pulse = *static_cast<const hpet_pulse_ctx *>(ctx);
+            const auto *sink = pulse.sink;
+            if (!sink || !sink->raise_irq)
+                return false;
+            sink->raise_irq(sink->ctx, 3u, true);
+            if (pulse.owner->failed())
+                return false;
+            sink->raise_irq(sink->ctx, 3u, false);
+            return !pulse.owner->failed();
+        }
+
+        struct hpet_mmio_ctx {
+                const vdev *self;
+                void *commit_ctx;
+                bool (*commit_insn)(void *);
+                uint64_t *out_value;
+                bool write;
+        };
+
+        bool commit_hpet_mmio(void *raw, uint64_t result_value) {
+            auto *c = static_cast<hpet_mmio_ctx *>(raw);
+            if (!c || !c->commit_insn || !c->self)
+                return false;
+            const bool ok = c->commit_insn(c->commit_ctx);
+            if (!ok || c->self->failed())
+                return false;
+            if (!c->write && c->out_value) {
+                *c->out_value = result_value;
+            }
+            return true;
+        }
+    }  // namespace
+
     bool vdev::bind(const device_bindings &devs, const irq_sink &sink) noexcept {
         if (_busy || failed())
             return false;
@@ -15,7 +55,8 @@ namespace syle::vm_devices {
 
     bool vdev::failed() const noexcept {
         return _failed || (_devs.pit2 && _devs.pit2->failed) || (_devs.pic && _devs.pic->failed) ||
-               (_devs.legacy && !lpd_valid(_devs.legacy));
+               (_devs.legacy && !lpd_valid(_devs.legacy)) || (_devs.hpet_guard && _devs.hpet_guard->failed) ||
+               (_devs.hpet_deliv && _devs.hpet_deliv->failed);
     }
 
     bool vdev::quiesce() noexcept {
@@ -25,7 +66,7 @@ namespace syle::vm_devices {
         return !failed();
     }
 
-    bool vdev::poll(uint64_t vm_now_ticks) noexcept {
+    bool vdev::poll(uint64_t vm_now_ticks, uint64_t vm_now_100ns) noexcept {
         if (_quiesced || failed())
             return false;
         detail::tx_guard guard(_busy, _failed);
@@ -34,8 +75,40 @@ namespace syle::vm_devices {
         if (_devs.pit2 && !lpit2_advance(_devs.pit2, vm_now_ticks)) {
             return false;
         }
+        if (_devs.hpet && _devs.hpet_deliv) {
+            hpet_pulse_ctx pulse{this, &_sink};
+            if (!hpet_poll_deliver(_devs.hpet, _devs.hpet_deliv, vm_now_100ns, &pulse, pulse_hpet_gsi3)) {
+                return false;
+            }
+        }
+        if (failed())
+            return false;
         guard.commit();
         return true;
+    }
+
+    io_tx_status vdev::handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value, uint64_t vm_now_100ns,
+                                   void *commit_ctx, bool (*commit_insn)(void *)) noexcept {
+        if (_quiesced || failed() || !commit_insn)
+            return io_tx_status::rejected;
+        detail::tx_guard guard(_busy, _failed);
+        if (!guard.admitted())
+            return io_tx_status::fatal;
+
+        if (_devs.hpet && _devs.hpet_guard && gpa >= hpet_mmio_base && gpa < hpet_mmio_base + hpet_mmio_size) {
+            const unsigned offset = static_cast<unsigned>(gpa - hpet_mmio_base);
+            hpet_mmio_ctx ctx{this, commit_ctx, commit_insn, &value, write};
+            const bool ok = hpet_access_commit(_devs.hpet, _devs.hpet_guard, vm_now_100ns, offset, width, write, value,
+                                               &ctx, commit_hpet_mmio);
+            if (_devs.hpet_guard->failed || failed()) {
+                return io_tx_status::fatal; /* tx_guard destructor latches _failed */
+            }
+            guard.commit();
+            return ok ? io_tx_status::committed : io_tx_status::rejected;
+        }
+
+        guard.commit();
+        return io_tx_status::rejected;
     }
 
     io_tx_status vdev::handle_pio(const pio_exit &ex, uint64_t &rax, uint64_t rdx, uint64_t vm_now_ticks,
@@ -54,11 +127,11 @@ namespace syle::vm_devices {
 
         auto commit = [&](uint64_t next_rip) {
             const bool ok = commit_rip(rip_ctx, next_rip);
-            return ok && !failed();  // Reentry/device failure must not publish the staged copy.
+            return ok && !failed(); /* Reentry/device failure must not publish the staged copy. */
         };
         io_tx_status st = io_tx_status::rejected;
 
-        /* 1. PIT Channel 2 (0x42, 0x43, 0x61) */
+        /* 1. PIT Channel 2 (0x42, 0x43 ch2, 0x61) */
         if (_devs.pit2 &&
             (peek.port == 0x42 || peek.port == 0x61 || (peek.port == 0x43 && peek.write && ((rax >> 6) & 3) == 2))) {
             st = retire_pio_byte(

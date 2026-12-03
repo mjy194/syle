@@ -3,6 +3,6 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-    -fno-sanitize-recover=undefined "$here/hpet.c" "$here/../devices/hpet.c" -o "$build/test"
+python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+    -fno-sanitize-recover=undefined "$here/hpet.c" "$here/../../hvpp/vm/devices/hpet.cpp" -o "$build/test"
 "$build/test"

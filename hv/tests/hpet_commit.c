@@ -1,4 +1,4 @@
-#include "../devices/hpet.h"
+#include "../../hvpp/vm/devices/hpet.h"
 #include "../arch/x86/vmx/retire.h"
 #include "../guest_mmio_mov.h"
 #include <assert.h>

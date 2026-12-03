@@ -10,7 +10,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/compat/memory_bridge.cpp
-    ${hv}/host/reference_clock.c
+    ${hvpp}/hv/reference_clock.cpp
     ${hv}/devices/virtio_blk/backend.c
     ${hv}/devices/virtio_blk/transport.c
     ${hv}/devices/virtio_blk/rw_backend.c

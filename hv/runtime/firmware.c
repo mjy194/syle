@@ -1,3 +1,5 @@
+#include "../../hvpp/hv/host_lane.h"
+#include "../../hvpp/vm/run.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include "../../hvpp/hv/cpu_abi.h"
 #include "../../hvpp/vm/devices/pio_adapters.h"
@@ -426,25 +428,36 @@ static enum lvs_result fmp_run_remote(void);
 #define FW_AP_RUN() lvs_run(&firmware_ap.execution.state,&firmware_ap.execution.state_ops)
 #define FW_QUIESCENT() (!paging_ap_start_attempted())
 #endif
-static bool rd(uint32_t f,uint64_t*v){
+static uint32_t fmg_selected_lane(void){
 #ifdef SYLE_M2_HOST_PARALLEL
- return fmp_read(f,v);
+ return fmp_owner(host_pool.selected);
 #else
- return lvb_read(&host_pool.bsp.backend,f,v);
+ return 0;
 #endif
 }
+static bool fmg_lane_read(void *context,uint32_t lane,uint32_t field,uint64_t *value){
+ if(context!=&host_pool||lane!=fmg_selected_lane())return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ return fmp_read(field,value);
+#else
+ return lvb_read(&host_pool.bsp.backend,field,value);
+#endif
+}
+static bool fmg_lane_write(void *context,uint32_t lane,uint32_t field,uint64_t value){
+ if(context!=&host_pool||lane!=fmg_selected_lane())return false;
+#ifdef SYLE_M2_HOST_PARALLEL
+ return fmp_write(field,value);
+#else
+ return host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context,field,value);
+#endif
+}
+static bool rd(uint32_t f,uint64_t*v){return syle_hv_read_lane(fmg_selected_lane(),f,v);}
 static bool traced_rd(uint32_t f,uint64_t*v){
  if(rd(f,v))return true;
  observation_finish();
  log_text("OVMF.CLOCK_APIC vmread_failed field=");log_hex(f);log_text("\n");return false;
 }
-static bool wr(uint32_t f,uint64_t v){
-#ifdef SYLE_M2_HOST_PARALLEL
- return fmp_write(f,v);
-#else
- return host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context,f,v);
-#endif
-}
+static bool wr(uint32_t f,uint64_t v){return syle_hv_write_lane(fmg_selected_lane(),f,v);}
 static bool pic_write(void*x,uint32_t f,uint64_t v){(void)x;return wr(f,v);}
 static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));__asm__ volatile("mov %%cr3,%0":"=r"(b));__asm__ volatile("mov %%cr4,%0":"=r"(c));return !firmware_vm.bsp.state.host_dirty&&a==host_pool.bsp.control.cr0&&b==host_pool.bsp.control.cr3&&c==(host_pool.bsp.control.cr4|(host_pool.bsp.control.vmxe_changed?0x2000:0));}
 static bool irq_write(void*ctx,uint32_t field,uint64_t value){
@@ -1910,16 +1923,26 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
  log_text("M2 continuous runtime, 64 entries per management call\n");
  return true;
 }
-static int fmg_run_entries(struct firmware_vm *vm){
+static bool fmg_begin_run(void *context){
+ if(context!=&firmware_vm)return false;
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
- if(++win_slice==0)return fmg_failed_step(vm,__LINE__);
+ if(++win_slice==0){fmg_failed_step(context,__LINE__);return false;}
 #endif
- for(unsigned slice=0;slice<64;slice++){
+ return true;
+}
+static enum vm_round_outcome fmg_round_failure(struct firmware_vm *vm,unsigned line){
+ fmg_failed_step(vm,line);return VM_ROUND_FAILED;
+}
+static enum vm_round_outcome fmg_run_round(void *context,uint64_t remaining,uint64_t *consumed){
+ struct firmware_vm *vm=context;
+ (void)remaining;
+ *consumed=1;
+
 #ifdef SYLE_BOOT_PERF
-  if(!persistent_service(vm))return fmg_failed_step(vm,__LINE__);
+  if(!persistent_service(vm))return fmg_round_failure(vm,__LINE__);
 #endif
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
-  if(vm->platform_control.reboot||vm->devices.pci.pm.poweroff)return 0;
+  if(vm->platform_control.reboot||vm->devices.pci.pm.poweroff)return vm->platform_control.reboot?VM_ROUND_RESET:VM_ROUND_POWER_OFF;
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
 #ifdef SYLE_M2_RUNTIME_PARALLEL
@@ -1965,7 +1988,7 @@ static int fmg_run_entries(struct firmware_vm *vm){
    if(vm->nested_enabled&&vm->nested[id].entry.suspended&&vm->nested[id].entry.halted){
     uint64_t now;uint8_t v;
     win_pmu_interrupt(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.lapic);
-    if(!linux_lapic_poll(id,&now))return fmg_failed_step(vm,__LINE__);
+    if(!linux_lapic_poll(id,&now))return fmg_round_failure(vm,__LINE__);
     if(!(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending&&
        (!vm->nested[id].entry.halt_if||!guest_apic_select(&(vm->aps[vm->selected_ap-1]).execution.lapic,&v)))continue;
    }
@@ -1980,7 +2003,7 @@ static int fmg_run_entries(struct firmware_vm *vm){
 #endif
    if(vm->smp.handoff&&!(vm->aps[vm->selected_ap-1]).initialized&&!(vm->aps[vm->selected_ap-1]).runnable&&((vm->aps[vm->selected_ap-1]).halt_if||(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending)){
     uint64_t now;uint8_t v;
-    if(!linux_lapic_poll(id,&now))return fmg_failed_step(vm,__LINE__);
+    if(!linux_lapic_poll(id,&now))return fmg_round_failure(vm,__LINE__);
     (vm->aps[vm->selected_ap-1]).runnable=(vm->aps[vm->selected_ap-1]).execution.lapic.nmi_pending||guest_apic_select(&(vm->aps[vm->selected_ap-1]).execution.lapic,&v);
    }
 #if defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
@@ -1994,7 +2017,7 @@ static int fmg_run_entries(struct firmware_vm *vm){
    }
 #endif
    if(!(vm->aps[vm->selected_ap-1]).runnable)continue;
-   if(!firmware_ap_step())return fmg_failed_step(vm,__LINE__);
+   if(!firmware_ap_step())return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_M2_RUNTIME_SMP
    /* Rotate busy APs between BSP slots so a broadcast cannot make the
     * BSP wait for an entire oversubscribed round of VM entries. */
@@ -2013,32 +2036,32 @@ static int fmg_run_entries(struct firmware_vm *vm){
   if(vm->bsp_halted){
    BSP_BRANCH("bsp_parked");
 #ifdef SYLE_M2_RUNTIME_PARALLEL
-   if(!fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+   if(!fmp_runtime_group(NULL))return fmg_round_failure(vm,__LINE__);
 #endif
-   return 0;
+   return VM_ROUND_YIELD;
   }
 #endif
 #if defined(SYLE_M2_DUAL_VCPU) && defined(SYLE_M2_NESTED)
   if(vm->nested_enabled&&vm->nested_current->entry.suspended){
 #ifdef SYLE_M2_RUNTIME_PARALLEL
-   if(schedule_peers&&!fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+   if(schedule_peers&&!fmp_runtime_group(NULL))return fmg_round_failure(vm,__LINE__);
 #endif
-   if(!vm_clock_sync(vm))return fmg_failed_step(vm,__LINE__);
+   if(!vm_clock_sync(vm))return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_M2_WINDOWS
-   if(!disk_tick(vm)||(firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)))return fmg_failed_step(vm,__LINE__);
+   if(!disk_tick(vm)||(firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)))return fmg_round_failure(vm,__LINE__);
    if(firmware_vm.interrupts.active){
     if(!win_ps2_poll()||
        !firmware_irq_line(vm,4,linux_uart_irq_level(&firmware_vm.devices.legacy.uart.uart))||
        !firmware_irq_line(vm,9,vm->devices.pci.pm.sci_enabled&&vm->devices.pci.pm.timer_irq_enabled&&vm->devices.pci.pm.timer_status))
-     return fmg_failed_step(vm,__LINE__);
+     return fmg_round_failure(vm,__LINE__);
     if(vm->nested_current->entry.halted){
      uint64_t now;uint8_t v;
      win_pmu_interrupt(&vm->bsp.native,&vm->bsp.lapic);
-     if(!linux_lapic_poll(0,&now))return fmg_failed_step(vm,__LINE__);
+     if(!linux_lapic_poll(0,&now))return fmg_round_failure(vm,__LINE__);
      if(!vm->bsp.lapic.nmi_pending&&
         (!vm->nested_current->entry.halt_if||!guest_apic_select(&vm->bsp.lapic,&v))){
       BSP_BRANCH("nested_wait_irq");
-      continue;
+      goto fmg_round_complete;
      }
     }
    }
@@ -2047,11 +2070,11 @@ static int fmg_run_entries(struct firmware_vm *vm){
 #ifdef SYLE_BOOT_PERF
    bsp_nested_runs++;
 #endif
-   if(!nested_resume_slice())return fmg_failed_step(vm,__LINE__);
-   continue;
+   if(!nested_resume_slice())return fmg_round_failure(vm,__LINE__);
+   goto fmg_round_complete;
   }
 #endif
-  if(fmg_observed==UINT64_MAX)return fmg_failed_step(vm,__LINE__);
+  if(fmg_observed==UINT64_MAX)return fmg_round_failure(vm,__LINE__);
   /* Diagnostic sampling only: independent of guest code and register values.
    * Errors and pending interrupt transitions retain their own logging. */
   vm->trace_quiet=fmg_observed>=16&&(fmg_observed&255)!=0;
@@ -2063,16 +2086,16 @@ static int fmg_run_entries(struct firmware_vm *vm){
   if(fmg_observed>=16&&(fmg_observed&255))console_sample_quiet=true;
 #endif
   /* Bounded diagnostic expansion only; same per-entry execution slice. */
-  if(!observation_ok()||!vm_clock_sync(vm)||!disk_tick(vm)||firmware_vm.bsp.firmware_apic.failed||!fag_valid(&firmware_vm.bsp.firmware_apic.device))return fmg_failed_step(vm,__LINE__);
+  if(!observation_ok()||!vm_clock_sync(vm)||!disk_tick(vm)||firmware_vm.bsp.firmware_apic.failed||!fag_valid(&firmware_vm.bsp.firmware_apic.device))return fmg_round_failure(vm,__LINE__);
   #ifdef SYLE_DEBUG_L1_PF
-  if(!debug_pf_control(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+  if(!debug_pf_control(&vm->bsp))return fmg_round_failure(vm,__LINE__);
 #endif
   struct fcmd_gate entry_debug;
-  uint64_t flags;if(firmware_vm.bsp.debug_read.failed||!de_gate(&entry_debug)||!rd(0x6820,&flags)||(flags&0x100))return fmg_failed_step(vm,__LINE__);
+  uint64_t flags;if(firmware_vm.bsp.debug_read.failed||!de_gate(&entry_debug)||!rd(0x6820,&flags)||(flags&0x100))return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_FIRMWARE_DISK
-  if(!(firmware_vm.bsp.legacy_pic.active?disk_pic_entry_ok(vm,flags):lpic_entry_ok(&vm->devices.pic,flags)))return fmg_failed_step(vm,__LINE__);
+  if(!(firmware_vm.bsp.legacy_pic.active?disk_pic_entry_ok(vm,flags):lpic_entry_ok(&vm->devices.pic,flags)))return fmg_round_failure(vm,__LINE__);
 #else
-  if(!lpic_entry_ok(&vm->devices.pic,flags))return fmg_failed_step(vm,__LINE__);
+  if(!lpic_entry_ok(&vm->devices.pic,flags))return fmg_round_failure(vm,__LINE__);
 #endif
   uint64_t entry_event,vectoring,pending;
   if(firmware_vm.bsp.firmware_apic.device.lint0_extint_deasserted&&(!flq_pic_quiet(&vm->devices.pic)||
@@ -2083,9 +2106,9 @@ static int fmg_run_entries(struct firmware_vm *vm){
    entry_event||
 #endif
    (vm->bsp.native.resume&&(!rd(0x4408,&vectoring)||(vectoring&(firmware_vm.bsp.irq_session.ready?UINT64_C(0x80000000):UINT64_MAX))))||
-   !rd(0x6822,&pending)||pending)){log_text("OVMF.CLOCK_APIC reject=lint0_entry_contract\n");return fmg_failed_step(vm,__LINE__);}
+   !rd(0x6822,&pending)||pending)){log_text("OVMF.CLOCK_APIC reject=lint0_entry_contract\n");return fmg_round_failure(vm,__LINE__);}
 #ifdef SYLE_FIRMWARE_DISK
-  if(firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)){log_text("OVMF.DISK input_before_reservation_failed\n");return fmg_failed_step(vm,__LINE__);}
+  if(firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)){log_text("OVMF.DISK input_before_reservation_failed\n");return fmg_round_failure(vm,__LINE__);}
 #endif
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
   /* Let an interrupt handler release its shared HAL lock. A spin, halt or
@@ -2112,21 +2135,21 @@ static int fmg_run_entries(struct firmware_vm *vm){
   bool halt_receipt=false;
 #endif
 #ifdef SYLE_FIRMWARE_DISK
-  if(firmware_exception_pending(vm)){if(!firmware_exception_entry(vm))return fmg_failed_step(vm,__LINE__);}else
+  if(firmware_exception_pending(vm)){if(!firmware_exception_entry(vm))return fmg_round_failure(vm,__LINE__);}else
 #ifdef SYLE_M2_WINDOWS
-  if(firmware_vm.interrupts.active){if(!win_irq_before(&lapic_vector))return fmg_failed_step(vm,__LINE__);}else
+  if(firmware_vm.interrupts.active){if(!win_irq_before(&lapic_vector))return fmg_round_failure(vm,__LINE__);}else
 #endif
   if(firmware_vm.bsp.legacy_pic.active){
 #ifdef SYLE_M2_DUAL_VCPU
-   if(vm->smp.handoff&&!firmware_vm.bsp.legacy_pic.window&&!linux_lapic_before(0,&lapic_vector))return fmg_failed_step(vm,__LINE__);
+   if(vm->smp.handoff&&!firmware_vm.bsp.legacy_pic.window&&!linux_lapic_before(0,&lapic_vector))return fmg_round_failure(vm,__LINE__);
 #endif
-   if(!disk_tick(vm)||(!lapic_vector&&pic_connected&&!disk_pic_before(vm,&staged)))return fmg_failed_step(vm,__LINE__);
+   if(!disk_tick(vm)||(!lapic_vector&&pic_connected&&!disk_pic_before(vm,&staged)))return fmg_round_failure(vm,__LINE__);
   }else
 #endif
   if(firmware_vm.bsp.irq_session.ready){
    struct lei_snapshot snapshot;uint32_t primary;bool priority;
-   if(!irq_snapshot(&snapshot,&primary)||!fiap_select(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,&priority))return fmg_failed_step(vm,__LINE__);
-   if(!firmware_vm.bsp.irq_window.ready&&!fiw_init(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,primary,host_pool.bsp.host.caps.primary))return fmg_failed_step(vm,__LINE__);
+   if(!irq_snapshot(&snapshot,&primary)||!fiap_select(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,&priority))return fmg_round_failure(vm,__LINE__);
+   if(!firmware_vm.bsp.irq_window.ready&&!fiw_init(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,primary,host_pool.bsp.host.caps.primary))return fmg_round_failure(vm,__LINE__);
    enum fiw_result gate=fiw_before(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,primary,
       firmware_vm.bsp.irq_session.owner.pending,priority,&snapshot,0,irq_write,&window_attempt);
 if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.owner.pending || firmware_vm.bsp.irq_session.owner.in_service){
@@ -2134,15 +2157,15 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
    log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" priority_ready=");log_hex(priority);
    log_text(" actual_primary=");log_hex(primary);log_text("\n");
  }
-   if(gate==FIW_FATAL)return fmg_failed_step(vm,__LINE__);
+   if(gate==FIW_FATAL)return fmg_round_failure(vm,__LINE__);
    if(gate==FIW_ARMED)windowed=true;
    if(gate==FIW_READY){
-    if(ftis_before(&firmware_vm.bsp.irq_session,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,&snapshot,0,irq_write,&irq_attempt)!=FTIS_STAGED)return fmg_failed_step(vm,__LINE__);
+    if(ftis_before(&firmware_vm.bsp.irq_session,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,&snapshot,0,irq_write,&irq_attempt)!=FTIS_STAGED)return fmg_round_failure(vm,__LINE__);
     staged=true;
    }
   }
 #ifdef SYLE_M2_WINDOWS
-  if(!win_tsc_update(&win_bsp_tsc,firmware_vm.tsc.adjustment,vm->bsp.mode.ia32e))return fmg_failed_step(vm,__LINE__);
+  if(!win_tsc_update(&win_bsp_tsc,firmware_vm.tsc.adjustment,vm->bsp.mode.ia32e))return fmg_round_failure(vm,__LINE__);
 #endif
   uint64_t quantum=UINT64_C(1)<<24;
 #ifdef SYLE_M2_DUAL_VCPU
@@ -2151,7 +2174,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   if(firmware_vm.interrupts.native_pause)quantum=UINT64_C(1)<<17;
 #endif
 #endif
-  if(!wr(0x482e,quantum>>host_pool.bsp.host.caps.timer_shift?quantum>>host_pool.bsp.host.caps.timer_shift:1))return fmg_failed_step(vm,__LINE__);
+  if(!wr(0x482e,quantum>>host_pool.bsp.host.caps.timer_shift?quantum>>host_pool.bsp.host.caps.timer_shift:1))return fmg_round_failure(vm,__LINE__);
   if(!firmware_vm.bsp.legacy_pic.active&&firmware_vm.bsp.irq_session.ready){
    uint64_t entry_info,error,length;
    if(!irq_identity()||!rd(0x4016,&entry_info)||!rd(0x4018,&error)||!rd(0x401a,&length)||
@@ -2159,12 +2182,12 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
 #ifdef SYLE_M2_WINDOWS
        firmware_exception_pending(vm)?firmware_exception_info(vm):lapic_vector==2?UINT64_C(0x80000202):lapic_vector?(UINT64_C(0x80000000)|lapic_vector):
 #endif
-       staged?UINT64_C(0x80000020):0)||error||length)return fmg_failed_step(vm,__LINE__);
+       staged?UINT64_C(0x80000020):0)||error||length)return fmg_round_failure(vm,__LINE__);
    if(staged){log_text("OVMF.IRQ staged_entry_readback=");log_hex(entry_info);log_text(" error_length_zero1 VMCS_profile_verified1\n");}
   }
-  if(!observation_ok()){mode_commit_failed();return fmg_failed_step(vm,__LINE__);}
+  if(!observation_ok()){mode_commit_failed();return fmg_round_failure(vm,__LINE__);}
 #ifdef SYLE_FIRMWARE_HALT
-  if(!halt_entry_check()){log_text("OVMF.HLT entry_state_rejected\n");mode_commit_failed();return fmg_failed_step(vm,__LINE__);}
+  if(!halt_entry_check()){log_text("OVMF.HLT entry_state_rejected\n");mode_commit_failed();return fmg_round_failure(vm,__LINE__);}
   bool entered_halted=firmware_vm.bsp.halt.halted;
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_PARALLEL)
   /* A halted BSP has no work until a vector is deliverable. Let runnable
@@ -2172,8 +2195,8 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   if(entered_halted&&parallel_aps&&firmware_vm.interrupts.active&&!lapic_vector&&!firmware_exception_pending(vm)&&
      !staged&&!windowed&&!firmware_vm.bsp.legacy_pic.window){
    BSP_BRANCH("halt_run_peers");
-   if(!firmware_ap_group(parallel_aps,NULL))return fmg_failed_step(vm,__LINE__);
-   continue;
+   if(!firmware_ap_group(parallel_aps,NULL))return fmg_round_failure(vm,__LINE__);
+   goto fmg_round_complete;
   }
 #endif
 #ifdef SYLE_M2_RUNTIME_SMP
@@ -2182,28 +2205,28 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   if(FW_CPU_COUNT>8&&entered_halted&&vm->smp.handoff&&firmware_vm.bsp.legacy_pic.active&&
      !staged&&!lapic_vector&&!firmware_vm.bsp.legacy_pic.window&&!firmware_exception_pending(vm)){
    if(pic_connected&&!lpr_after(&firmware_vm.bsp.legacy_pic.runtime,&firmware_vm.devices.legacy.master,PMG_NO_ENTRY,0,0,0,irq_write))
-    return fmg_failed_step(vm,__LINE__);
+    return fmg_round_failure(vm,__LINE__);
    BSP_BRANCH("skip_idle_bsp");
    vm->smp.idle_bsp_skips++;
 #ifdef SYLE_M2_RUNTIME_PARALLEL
-   if(!fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+   if(!fmp_runtime_group(NULL))return fmg_round_failure(vm,__LINE__);
 #endif
-   continue;
+   goto fmg_round_complete;
   }
 #endif
 #endif
 #ifdef SYLE_FIRMWARE_CONSOLE
 #ifdef SYLE_FIRMWARE_DISK
-  if(!firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)){log_text("OVMF.CONSOLE input_error\n");return fmg_failed_step(vm,__LINE__);}
+  if(!firmware_vm.bsp.legacy_pic.active&&!fmg_input(vm)){log_text("OVMF.CONSOLE input_error\n");return fmg_round_failure(vm,__LINE__);}
 #else
-  if(!console_poll()){log_text("OVMF.CONSOLE input_error\n");return fmg_failed_step(vm,__LINE__);}
+  if(!console_poll()){log_text("OVMF.CONSOLE input_error\n");return fmg_round_failure(vm,__LINE__);}
 #endif
 #endif
 #if defined(SYLE_BOOT_PERF) && defined(SYLE_FIRMWARE_HALT)
   uint64_t halt_entry_event=0;
   if(entered_halted)(void)rd(0x4016,&halt_entry_event);
 #endif
-  if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+  if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_round_failure(vm,__LINE__);
   BSP_BRANCH("run_bsp");
   vm->bsp.native.entry_status=UINT32_MAX;
   /* Only an explicit run receipt authorizes exit accounting. A group that
@@ -2213,7 +2236,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   const bool run_ap_after_receipt=parallel_l1&&(staged||windowed||lapic_vector||firmware_vm.bsp.legacy_pic.window||
                                                firmware_exception_pending(vm)||entered_halted);
   if(parallel_l1&&schedule_peers&&!run_ap_after_receipt){
-   if(!fmp_runtime_group(&result))return fmg_failed_step(vm,__LINE__);
+   if(!fmp_runtime_group(&result))return fmg_round_failure(vm,__LINE__);
   }else
 #elif defined(SYLE_M2_HOST_PARALLEL)
   /* A staged BSP receipt must commit before an AP exit can enqueue a
@@ -2225,7 +2248,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
       staged||windowed||lapic_vector||
       firmware_vm.bsp.legacy_pic.window||firmware_exception_pending(vm)||entered_halted);
   if(parallel_aps&&!run_ap_after_receipt){
-   if(!firmware_ap_group(parallel_aps,&result))return fmg_failed_step(vm,__LINE__);
+   if(!firmware_ap_group(parallel_aps,&result))return fmg_round_failure(vm,__LINE__);
   }else
 #endif
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
@@ -2241,7 +2264,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
    * other exit, including interrupt-window and preemption, to normal dispatch. */
   if(vm->nested_enabled&&vm->nested_current->vmcs.active&&firmware_vm.bsp.legacy_pic.active&&!lapic_vector&&!staged&&!windowed&&
      !firmware_vm.bsp.legacy_pic.window&&!firmware_exception_pending(vm)&&!entered_halted){
-   for(unsigned burst=0;burst<16&&slice<63&&result==LVS_EXIT&&vm->bsp.native.entry_status==1;burst++){
+   for(unsigned burst=0;burst<16&&*consumed<remaining&&result==LVS_EXIT&&vm->bsp.native.entry_status==1;burst++){
     uint64_t reason;
 #ifdef SYLE_M2_DUAL_VCPU
     if(!rd(0x4402,&reason)||!linux_nested_register_exit(reason))break;
@@ -2251,9 +2274,9 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
        !rd(0x440e,&info)||!(info&(1u<<10))||
        !rd(0x6820,&rflags)||(rflags&0x200))break;
 #endif
-    if(fmg_observed>=UINT64_MAX-1||!dispatch(reason))return fmg_failed_step(vm,__LINE__);
-    fmg_observed++;slice++;
-    if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+    if(fmg_observed>=UINT64_MAX-1||!dispatch(reason))return fmg_round_failure(vm,__LINE__);
+    fmg_observed++;(*consumed)++;
+    if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_round_failure(vm,__LINE__);
     vm->bsp.native.resume=1;vm->bsp.native.entry_status=UINT32_MAX;
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
     result=win_run(0,&vm->bsp.state,&vm->bsp.state_ops);
@@ -2267,20 +2290,20 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   uint64_t raw_reason=0,raw_vector=0,raw_interrupt=0;bool exit_fields=false;
   if(vm->bsp.native.entry_status==1&&result==LVS_EXIT){
 #ifdef SYLE_M2_WINDOWS
-   if(firmware_vm.bsp.native_paging&&!win_sync_paging(&vm->bsp.mode))return fmg_failed_step(vm,__LINE__);
+   if(firmware_vm.bsp.native_paging&&!win_sync_paging(&vm->bsp.mode))return fmg_round_failure(vm,__LINE__);
 #endif
    exit_fields=rd(0x4402,&raw_reason)&&rd(0x4408,&raw_vector)&&rd(0x4404,&raw_interrupt)&&
       raw_reason<=UINT32_MAX&&raw_vector<=UINT32_MAX&&raw_interrupt<=UINT32_MAX;
   }
 #ifdef SYLE_FIRMWARE_DISK
   if(firmware_exception_pending(vm)){
-   if(!firmware_exception_after(vm,vm->bsp.native.entry_status==1&&result==LVS_EXIT&&exit_fields&&safe(),(uint32_t)raw_reason,(uint32_t)raw_vector,(uint32_t)raw_interrupt))return fmg_failed_step(vm,__LINE__);
+   if(!firmware_exception_after(vm,vm->bsp.native.entry_status==1&&result==LVS_EXIT&&exit_fields&&safe(),(uint32_t)raw_reason,(uint32_t)raw_vector,(uint32_t)raw_interrupt))return fmg_round_failure(vm,__LINE__);
   }else
 #ifdef SYLE_M2_WINDOWS
   if(firmware_vm.interrupts.active){
    if(lapic_vector){
     if(!vcpu_event_commit(&vm->bsp.event_commit,&vm->bsp.lapic,
-       lapic_vector,exit_fields&&!vm->bsp.state.host_dirty,raw_reason,raw_vector,0,pic_write))return fmg_failed_step(vm,__LINE__);
+       lapic_vector,exit_fields&&!vm->bsp.state.host_dirty,raw_reason,raw_vector,0,pic_write))return fmg_round_failure(vm,__LINE__);
     perf_irq_event("accepted",lapic_vector,0,0);
     firmware_vm.interrupts.accepted++;
     staged=halt_receipt=true;
@@ -2291,13 +2314,13 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   if(firmware_vm.bsp.legacy_pic.active){
 #ifdef SYLE_M2_DUAL_VCPU
    if(lapic_vector){
-    if(!exit_fields||result!=LVS_EXIT||!linux_lapic_after(0,lapic_vector,raw_reason,raw_vector,exit_fields&&!vm->bsp.state.host_dirty))return fmg_failed_step(vm,__LINE__);
+    if(!exit_fields||result!=LVS_EXIT||!linux_lapic_after(0,lapic_vector,raw_reason,raw_vector,exit_fields&&!vm->bsp.state.host_dirty))return fmg_round_failure(vm,__LINE__);
     staged=halt_receipt=true;
    }else
 #endif
    if(pic_connected&&!disk_pic_after(vm,vm->bsp.native.entry_status==1&&result==LVS_EXIT&&exit_fields&&safe()&&irq_identity(),(uint32_t)raw_reason,(uint32_t)(raw_vector&0x80000000?raw_vector:0),&halt_receipt)){
     fmg_reason=raw_reason;
-    return fmg_failed_step(vm,__LINE__);
+    return fmg_round_failure(vm,__LINE__);
    }
   }else
 #endif
@@ -2315,7 +2338,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
    log_text("OVMF.IRQ receipt_owner pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);
    log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text(" reserved=");log_hex(firmware_vm.bsp.irq_session.owner.reserved);
    log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text("\n");
-   if(receipt!=FTIS_ACCOUNTED)return fmg_failed_step(vm,__LINE__);
+   if(receipt!=FTIS_ACCOUNTED)return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_FIRMWARE_HALT
    halt_receipt=true;
 #endif
@@ -2324,17 +2347,17 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
    uint64_t actual_primary;
    if(!exit_fields||!irq_identity()||!rd(0x4002,&actual_primary)||actual_primary>UINT32_MAX||
     fiw_after(&firmware_vm.bsp.irq_window,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page,window_attempt,(uint32_t)actual_primary,
-      (uint32_t)raw_reason,true,0,irq_write)!=FIW_RECHECK)return fmg_failed_step(vm,__LINE__);
+      (uint32_t)raw_reason,true,0,irq_write)!=FIW_RECHECK)return fmg_round_failure(vm,__LINE__);
   }
   if(result!=LVS_EXIT||!exit_fields){
    console_sample_quiet=false;observation_deferred=false;
    log_text("OVMF.IRQ unproven_exit result=");log_hex(result);log_text(" status=");log_hex(vm->bsp.native.entry_status);
    uint64_t error=0;if(rd(0x4400,&error)){log_text(" vm_instruction_error=");log_hex(error);}
    log_text(" raw_reason=");log_hex(raw_reason);log_text("\n");
-   return fmg_failed_step(vm,__LINE__);
+   return fmg_round_failure(vm,__LINE__);
   }
 #ifdef SYLE_FIRMWARE_HALT
-  if(entered_halted&&!halt_after_entry(vm->bsp.native.entry_status==1&&!vm->bsp.state.host_dirty&&safe()&&irq_identity(),staged,halt_receipt))return fmg_failed_step(vm,__LINE__);
+  if(entered_halted&&!halt_after_entry(vm->bsp.native.entry_status==1&&!vm->bsp.state.host_dirty&&safe()&&irq_identity(),staged,halt_receipt))return fmg_round_failure(vm,__LINE__);
   if(entered_halted&&halt_receipt&&!firmware_vm.bsp.halt.halted)perf_wake(halt_entry_event&255);
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
@@ -2342,9 +2365,9 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
    * even at the end of a management slice, before running the AP. */
   if(vm->smp.handoff&&firmware_vm.bsp.legacy_pic.active&&!windowed&&!firmware_vm.bsp.legacy_pic.window&&!firmware_exception_pending(vm)){
    for(unsigned burst=0;burst<3&&linux_clock_read_exit(raw_reason);burst++){
-    if(fmg_observed>=UINT64_MAX-1||!dispatch(raw_reason))return fmg_failed_step(vm,__LINE__);
-    fmg_observed++;slice++;
-    if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_failed_step(vm,__LINE__);
+    if(fmg_observed>=UINT64_MAX-1||!dispatch(raw_reason))return fmg_round_failure(vm,__LINE__);
+    fmg_observed++;(*consumed)++;
+    if(!firmware_vcpu_entry_events_valid(&vm->bsp))return fmg_round_failure(vm,__LINE__);
     vm->bsp.native.resume=1;vm->bsp.native.entry_status=UINT32_MAX;
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
     result=win_run(0,&vm->bsp.state,&vm->bsp.state_ops);
@@ -2354,10 +2377,10 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
     if(!safe())fatal();
 #ifdef SYLE_M2_WINDOWS
     if(result==LVS_EXIT&&vm->bsp.native.entry_status==1&&firmware_vm.bsp.native_paging&&!win_sync_paging(&vm->bsp.mode))
-     return fmg_failed_step(vm,__LINE__);
+     return fmg_round_failure(vm,__LINE__);
 #endif
     if(result!=LVS_EXIT||vm->bsp.native.entry_status!=1||!rd(0x4402,&raw_reason)||raw_reason>UINT32_MAX)
-     return fmg_failed_step(vm,__LINE__);
+     return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_M2_WINDOWS
     /* This entry can retire MOV CR8 before exiting on HLT. Publish its
      * hardware TPR before dispatching the exit or selecting a wake vector. */
@@ -2371,7 +2394,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
    /* CPU 0 also owns vCPUs 4, 8, ... . Let them run even while the
     * BSP stays runnable or waits in an interrupt-disabled spin loop. */
    if(schedule_peers&&(run_ap_after_receipt||(vm->smp.local_ap_turn&&FW_CPU_COUNT>FMP_HOST_CPUS))&&
-      !fmp_runtime_group(NULL))return fmg_failed_step(vm,__LINE__);
+      !fmp_runtime_group(NULL))return fmg_round_failure(vm,__LINE__);
    if(schedule_peers)vm->smp.local_ap_turn=!vm->smp.local_ap_turn;
   }
 #elif defined(SYLE_M2_HOST_PARALLEL)
@@ -2385,7 +2408,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
 #ifdef SYLE_TRACE_WINDOWS_IPI
     win_post_receipt_group=true;
 #endif
-    if(!vm_clock_sync(vm)||!firmware_ap_group(parallel_aps,NULL))return fmg_failed_step(vm,__LINE__);
+    if(!vm_clock_sync(vm)||!firmware_ap_group(parallel_aps,NULL))return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_TRACE_WINDOWS_IPI
     win_post_receipt_group=false;
 #endif
@@ -2395,14 +2418,14 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
     for(unsigned id=1;id<FW_CPU_COUNT;id++){
      if(!(parallel_aps&(fmp_cpu_bit(id))))continue;
      vm->selected_ap=id;
-     if((vm->aps[vm->selected_ap-1]).runnable&&!firmware_ap_step())return fmg_failed_step(vm,__LINE__);
+     if((vm->aps[vm->selected_ap-1]).runnable&&!firmware_ap_step())return fmg_round_failure(vm,__LINE__);
     }
     vm->selected_ap=1;
    }
   }
 #endif
   fmg_reason=raw_reason;
-  if(!vm_clock_sync(vm))return fmg_failed_step(vm,__LINE__);
+  if(!vm_clock_sync(vm))return fmg_round_failure(vm,__LINE__);
 #ifdef SYLE_M2_WINDOWS
 #ifdef SYLE_TRACE_E1_CR8
   if(fmg_reason==37){vm->bsp.native.resume=1;goto fmg_accounted;}
@@ -2422,11 +2445,11 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   if(fmg_reason==7){
 #ifdef SYLE_FIRMWARE_DISK
    if(firmware_vm.bsp.legacy_pic.active){
-    if(!firmware_vm.bsp.legacy_pic.window||!gw_window_exit(0,disk_read_field,irq_write,firmware_vm.bsp.legacy_pic.runtime.must_one,firmware_vm.bsp.legacy_pic.runtime.allowed_one))return fmg_failed_step(vm,__LINE__);
+    if(!firmware_vm.bsp.legacy_pic.window||!gw_window_exit(0,disk_read_field,irq_write,firmware_vm.bsp.legacy_pic.runtime.must_one,firmware_vm.bsp.legacy_pic.runtime.allowed_one))return fmg_round_failure(vm,__LINE__);
     firmware_vm.bsp.legacy_pic.window=false;vm->bsp.native.resume=1;goto fmg_accounted;
    }
 #endif
-   if(!windowed)return fmg_failed_step(vm,__LINE__);
+   if(!windowed)return fmg_round_failure(vm,__LINE__);
    vm->bsp.native.resume=1;goto fmg_accounted; /* Fresh next gate, no RIP/RF write or receipt. */
   }
   uint64_t rip=0,q=0;rd(0x681e,&rip);rd(0x6400,&q);
@@ -2434,7 +2457,7 @@ if(!firmware_vm.trace_quiet || gate!=FIW_WAIT || firmware_vm.bsp.irq_session.own
   log_text("OVMF.CLOCK_APIC exit reason=");log_hex(fmg_reason);log_text(" rip=");log_hex(rip);log_text(" qual=");log_hex(q);log_text(" cr0=");log_hex(vm->bsp.mode.cr0);log_text(" cr4=");log_hex(vm->bsp.mode.cr4);log_text(" efer=");log_hex(vm->bsp.mode.efer);log_text(" rax=");log_hex(vm->bsp.native.gpr[0]);log_text(" rcx=");log_hex(vm->bsp.native.gpr[2]);if(fmg_reason==48){uint64_t gpa=0;rd(0x2400,&gpa);log_text(" gpa=");log_hex(gpa);}log_text("\n");
   }
   if(fmg_reason>UINT16_MAX||!dispatch(fmg_reason)){
-   console_sample_quiet=false;io_instruction_diag(rip);log_text("OVMF.DISK rejected_rax=");log_hex(vm->bsp.native.gpr[0]);log_text(" rcx=");log_hex(vm->bsp.native.gpr[2]);log_text(" rdx=");log_hex(vm->bsp.native.gpr[3]);log_text("\n");log_text("OVMF.PM_DELAY dispatch_rejected reason=");log_hex(fmg_reason);log_text(" rip=");log_hex(rip);log_text(" qual=");log_hex(q);log_text("\n");return fmg_failed_step(vm,__LINE__);
+   console_sample_quiet=false;io_instruction_diag(rip);log_text("OVMF.DISK rejected_rax=");log_hex(vm->bsp.native.gpr[0]);log_text(" rcx=");log_hex(vm->bsp.native.gpr[2]);log_text(" rdx=");log_hex(vm->bsp.native.gpr[3]);log_text("\n");log_text("OVMF.PM_DELAY dispatch_rejected reason=");log_hex(fmg_reason);log_text(" rip=");log_hex(rip);log_text(" qual=");log_hex(q);log_text("\n");return fmg_round_failure(vm,__LINE__);
   }
 
   vm->bsp.native.resume=1;
@@ -2458,7 +2481,7 @@ fmg_accounted:
   }
 #endif
 #ifdef SYLE_M2_HOST_PARALLEL
-  if(vm->devices.pci.pm.poweroff)return 0;
+  if(vm->devices.pci.pm.poweroff)return VM_ROUND_POWER_OFF;
 #else
   if(vm->devices.pci.pm.poweroff){
    extern void log_output_mode(unsigned);
@@ -2467,27 +2490,29 @@ fmg_accounted:
 #ifdef SYLE_FIRMWARE_PERSISTENT
    pci_pt_log_status();
    if(!firmware_vm.devices.backing.store.flush(firmware_vm.devices.backing.store.ctx)||!pci_pt_quiesce_restart())
-    return fmg_failed_step(vm,__LINE__);
+    return fmg_round_failure(vm,__LINE__);
    host_log_checkpoint();
-   if(!pci_pt_shutdown())return fmg_failed_step(vm,__LINE__);
+   if(!pci_pt_shutdown())return fmg_round_failure(vm,__LINE__);
 #endif
    if(!fwb_kvm_environment()){
     log_text("WIN.ACPI_S5_SHUTDOWN bare-metal reboot via 0xCF9...\n");
     __asm__ volatile("outb %0,%1"::"a"((uint8_t)0x06),"Nd"((uint16_t)0xcf9):"memory");
     for(;;)__asm__ volatile("cli;hlt");
    }
-   return fmg_failed_step(vm,__LINE__);
+   return fmg_round_failure(vm,__LINE__);
   }
 #endif
 #endif
-  if(fmg_io_failed)return fmg_failed_step(vm,__LINE__);
+  if(fmg_io_failed)return fmg_round_failure(vm,__LINE__);
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
-  if(vm->platform_control.reboot)return 0;
+  if(vm->platform_control.reboot)return VM_ROUND_RESET;
 #else
-  if(vm->platform_control.reboot)return fmg_failed_step(vm,__LINE__);
+  if(vm->platform_control.reboot)return fmg_round_failure(vm,__LINE__);
 #endif
- }
- return 0;
+
+ goto fmg_round_complete;
+fmg_round_complete:
+ return VM_ROUND_CONTINUE;
 }
 
 #include "../firmware_managed.inc"

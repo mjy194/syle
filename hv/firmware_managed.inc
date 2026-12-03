@@ -641,6 +641,10 @@ int firmware_power_menu_key(void){
  return -1;
 }
 #endif
+static int fmg_run_vm(struct firmware_vm *vm){
+ struct vm_run_result result;
+ return syle_vm_run(vm,&result)?0:fmg_failed_step(vm,__LINE__);
+}
 static int fmg_start(void*ctx){
  if(ctx!=&firmware_vm)return 1;
  struct firmware_vm *vm=ctx;
@@ -659,7 +663,7 @@ static int fmg_start(void*ctx){
 #else
  bool power_on=vm->devices.pci.pm.poweroff;
 #endif
- result=vm->devices.pci.pm.poweroff?0:fmg_run_entries(vm);
+ result=vm->devices.pci.pm.poweroff?0:fmg_run_vm(vm);
  if(!result&&!power_on&&vm->devices.pci.pm.poweroff){
 #ifdef SYLE_BOOT_PERF
   if(firmware_vm.devices.backing.usb){
@@ -710,7 +714,7 @@ static int fmg_start(void*ctx){
   result=SYLE_GUEST_POWERED_OFF;goto done;
  }
 #else
- result=fmg_run_entries(vm);
+ result=fmg_run_vm(vm);
 #endif
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  if(!result && (vm->platform_control.reboot||power_on)){
@@ -939,6 +943,15 @@ bool firmware_managed_install(void){
  if(firmware_vm.control.installed||!disk_bytes||!hv_management_register(&fmg_ops,&firmware_vm,&fmg_resources,&host_pool))return false;
  /* Keep the large VM object in zero-initialized storage. Install precedes
   * host AP startup and every management operation. */
+ const struct syle_host_lane_access access={&host_pool,fmg_lane_read,fmg_lane_write};
+#ifdef SYLE_M2_HOST_PARALLEL
+ const unsigned lane_count=1+HOST_AP_LIMIT;
+#else
+ const unsigned lane_count=1;
+#endif
+ if(!syle_hv_bind_lane_access(lane_count,&access))return false;
+ const struct vm_run_ops execution={&firmware_vm,fmg_begin_run,fmg_run_round,3};
+ if(!syle_vm_bind_execution(&execution,64))return false;
  firmware_vm.selected_ap=1;
 #if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_SMP)
  firmware_vm.vcpu_count=0;

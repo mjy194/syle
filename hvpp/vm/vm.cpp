@@ -3,6 +3,7 @@
 #include <limits.h>
 
 #include "../support/busy_scope.hpp"
+#include "../support/tx_guard.hpp"
 
 namespace syle {
 
@@ -12,6 +13,8 @@ namespace syle {
     }
 
     void vm::initialize(uint64_t manager, const guest_backend *backend, void *context) noexcept {
+        _run_ops = {};
+        _run_budget = 0;
         _state = {};
         _state.manager = manager;
         _state.context = context;
@@ -39,6 +42,8 @@ namespace syle {
             _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EQUARANTINED;
         }
+        _scheduler.reset();
+        _step_failed = false;
         _clock.reset();
         _devices = nullptr;
         _state.state = SYLE_GUEST_EMPTY;
@@ -143,7 +148,11 @@ namespace syle {
                     return -SYLE_GUEST_EQUARANTINED;
                 }
             }
-            int result = _state.backend.start(_state.context);
+            int result;
+            {
+                detail::busy_scope execution_callback(_backend_active);
+                result = _state.backend.start(_state.context);
+            }
             if (result == SYLE_GUEST_POWERED_OFF) {
                 _state.state = SYLE_GUEST_POWERED_OFF;
                 return result;
@@ -196,6 +205,109 @@ namespace syle {
         if (!result)
             _state.manager = 0;
         return result;
+    }
+
+    bool vm::bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
+        if (_state.busy || _step_busy || !budget || !ops.round)
+            return false;
+        if (_run_budget)
+            return _run_budget == budget && _run_ops.context == ops.context && _run_ops.begin == ops.begin &&
+                   _run_ops.round == ops.round && _run_ops.completion_allowance == ops.completion_allowance;
+        _run_ops = ops;
+        _run_budget = budget;
+        return true;
+    }
+
+    vm_run_result vm::drive(const vm_run_ops &operations, uint64_t budget) noexcept {
+        vm_run_result result{VM_ROUND_FAILED, 0};
+        if (_step_busy) {
+            _step_failed = true;
+            return result;
+        }
+        if (!budget || !operations.round || _step_failed || (_state.busy && !_backend_active))
+            return result;
+        const auto ops = operations;
+        detail::busy_scope management_busy(_state.busy);
+        detail::tx_guard execution(_step_busy, _step_failed);
+        if (!execution.admitted() || (ops.begin && !ops.begin(ops.context)) || _step_failed)
+            return result;
+        while (result.consumed < budget) {
+            const uint64_t remaining = budget - result.consumed;
+            uint64_t used = 0;
+            const auto outcome = ops.round(ops.context, remaining, &used);
+            if (_step_failed || !used || used > UINT64_MAX - result.consumed ||
+                (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
+                outcome >= VM_ROUND_FAILED)
+                return result;
+            result.consumed += used;
+            if (outcome != VM_ROUND_CONTINUE) {
+                result.outcome = outcome;
+                execution.commit();
+                return result;
+            }
+        }
+        result.outcome = VM_ROUND_YIELD;
+        execution.commit();
+        return result;
+    }
+
+    step_result vm::step(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
+                         slice_fn run_slice, void *ctx) noexcept {
+        step_result out{};
+        if (!budget_slices || !cpu_count || cpu_count > SYLE_GUEST_MAX_VCPUS || !is_runnable || !run_slice) {
+            out.reason = step_reason::faulted;
+            return out;
+        }
+        if (_step_busy) {
+            _step_failed = true;
+            out.reason = step_reason::faulted;
+            return out;
+        }
+        if (_state.busy || _step_failed) {
+            out.reason = step_reason::faulted;
+            return out;
+        }
+        detail::busy_scope management_busy(_state.busy);
+        detail::tx_guard execution(_step_busy, _step_failed);
+        if (!execution.admitted()) {
+            out.reason = step_reason::faulted;
+            return out;
+        }
+        for (uint64_t i = 0; i < budget_slices; ++i) {
+            const uint32_t id = _scheduler.pick_next(cpu_count, is_runnable, ctx);
+            if (_step_failed) {
+                out.reason = step_reason::faulted;
+                return out;
+            }
+            if (id == vm_scheduler::invalid_cpu) {
+                out.reason = step_reason::idle;
+                execution.commit();
+                return out;
+            }
+            const auto outcome = run_slice(ctx, id);
+            ++out.slices_executed;
+            if (_step_failed) {
+                out.reason = step_reason::faulted;
+                return out;
+            }
+            if (outcome == slice_outcome::pause_spin) {
+                _scheduler.note_pause_exit(id, 1);
+            } else if (outcome == slice_outcome::powered_off) {
+                out.reason = step_reason::powered_off;
+                execution.commit();
+                return out;
+            } else if (outcome == slice_outcome::reset_requested) {
+                out.reason = step_reason::reset_requested;
+                execution.commit();
+                return out;
+            } else if (outcome != slice_outcome::continue_run) {
+                out.reason = step_reason::faulted;
+                return out;
+            }
+        }
+        out.reason = step_reason::yielded;
+        execution.commit();
+        return out;
     }
 
 }  // namespace syle

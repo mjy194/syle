@@ -223,3 +223,5 @@ sh hv/tests/ept_regions.sh
 sh hv/tests/ept_execution_sync.sh
 
 sh hv/tests/vclock_vdev.sh
+
+sh hv/tests/vm_step_scheduler.sh

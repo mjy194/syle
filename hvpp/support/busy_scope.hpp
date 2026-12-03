@@ -7,12 +7,12 @@ namespace syle::detail {
      * flag: no fallible resource cleanup or host restoration is deferred here. */
     class busy_scope final {
         public:
-            explicit busy_scope(bool &busy) noexcept : _busy(busy) {
+            explicit busy_scope(bool &busy) noexcept : _busy(busy), _previous(busy) {
                 _busy = true;
             }
 
             ~busy_scope() noexcept {
-                _busy = false;
+                _busy = _previous;
             }
 
             busy_scope(const busy_scope &) = delete;
@@ -22,6 +22,7 @@ namespace syle::detail {
 
         private:
             bool &_busy;
+            bool _previous;
     };
 
 }  // namespace syle::detail

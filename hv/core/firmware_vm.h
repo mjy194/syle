@@ -18,7 +18,7 @@
 #include "firmware_smp.h"
 #include "firmware_interrupts.h"
 #include "firmware_rom.h"
-#include "../devices/hpet.h"
+#include "../../hvpp/vm/devices/hpet.h"
 #include "../devices/ps2.h"
 #include "../devices/ioapic_state.h"
 #include "../../include/syle/host_block.h"

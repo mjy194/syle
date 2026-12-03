@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_HOST_POOL_H
 #define SYLE_FIRMWARE_HOST_POOL_H
 #include "firmware_cpu.h"
-#include "../host/reference_clock.h"
+#include "../../hvpp/hv/reference_clock.h"
 #ifdef SYLE_M2_HOST_PARALLEL
 #include "../../hvpp/vm/vcpu/state.h"
 #include "../../include/syle/host_ap.h"
