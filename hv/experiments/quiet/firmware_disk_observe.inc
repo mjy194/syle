@@ -11,7 +11,7 @@
 #include "../../../hvpp/vm/vcpu/msr.h"
 #include "../../firmware_irq_lvt.h"
 #include "../../firmware_disk.h"
-#include "../../devices/virtio_blk/firmware_ram_adapter.h"
+#include "../../../hvpp/vm/devices/virtio_blk/firmware_ram_adapter.h"
 /* Explicit profile adapter: no token replacement of transport APIs. */
 static bool disk_transport_init(firmware_disk_device *s,struct vro_io io,const uint8_t *bytes,size_t size){
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -137,7 +137,7 @@ static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint6
  return true;
 }
 
-#include "../../platform/legacy_isa.h"
+#include "../../../hvpp/vm/devices/legacy_isa.h"
 #include "../../linux_pic04_runtime.h"
 static struct lpd_domain disk_legacy;
 static struct lpr_runtime disk_pic_run;

@@ -3,15 +3,15 @@
     extern "C" {
 #endif
 
-    #include "../../../hv/devices/pci_serial.h"
-    #include "../../../hv/devices/virtio_blk/access.h"
-    #include "../../../hv/devices/virtio_blk/rw_transport.h"
-    #include "../../../hv/devices/virtio_blk/transport.h"
-    #include "../../../hv/devices/virtio_blk/work.h"
+    #include "pci_serial.h"
+    #include "virtio_blk/access.h"
+    #include "virtio_blk/rw_transport.h"
+    #include "virtio_blk/transport.h"
+    #include "virtio_blk/work.h"
     #include "../../../hv/firmware_cmos_access.h"
     #include "../../../hv/firmware_piix_pm.h"
     #include "../../../hv/linux_port80.h"
-    #include "../../../hv/platform/legacy_isa.h"
+    #include "legacy_isa.h"
     #include "fwcfg_state.h"
     #include "hpet.h"
     #include "ioapic_state.h"

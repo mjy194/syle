@@ -5,10 +5,10 @@
 #include "../firmware_memory.h"
 #include "../firmware_piix_pm.h"
 #include "../firmware_cmos_access.h"
-#include "../devices/pci_serial.h"
+#include "../../hvpp/vm/devices/pci_serial.h"
 #include "../firmware_fwcfg_transaction.h"
 #include "../../hvpp/vm/devices/pic/masked.h"
-#include "../platform/legacy_isa.h"
+#include "../../hvpp/vm/devices/legacy_isa.h"
 #include "../../hvpp/vm/devices/pit/channel2.h"
 #include "../linux_port80.h"
 #include "firmware_control.h"
@@ -23,11 +23,11 @@
 #include "../../hvpp/vm/devices/ps2.h"
 #include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../../include/syle/host_block.h"
-#include "../devices/virtio_blk/firmware_ram_adapter.h"
-#include "../devices/virtio_blk/work.h"
-#include "../devices/virtio_blk/access.h"
+#include "../../hvpp/vm/devices/virtio_blk/firmware_ram_adapter.h"
+#include "../../hvpp/vm/devices/virtio_blk/work.h"
+#include "../../hvpp/vm/devices/virtio_blk/access.h"
 #ifdef SYLE_FIRMWARE_PERSISTENT
-#include "../devices/virtio_blk/rw_transport.h"
+#include "../../hvpp/vm/devices/virtio_blk/rw_transport.h"
 #endif
 #include "../firmware_tsc_read.h"
 #ifdef SYLE_M2_NESTED

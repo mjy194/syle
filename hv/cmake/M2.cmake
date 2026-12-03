@@ -12,12 +12,12 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/compat/memory_bridge.cpp
     ${hvpp}/hv/reference_clock.cpp
-    ${hv}/devices/virtio_blk/backend.c
-    ${hv}/devices/virtio_blk/transport.c
-    ${hv}/devices/virtio_blk/rw_backend.c
-    ${hv}/devices/virtio_blk/rw_transport.c
-    ${hv}/devices/virtio_blk/work.c
-    ${hv}/devices/virtio_blk/firmware_ram_adapter.c
+    ${hvpp}/vm/devices/virtio_blk/backend.c
+    ${hvpp}/vm/devices/virtio_blk/transport.c
+    ${hvpp}/vm/devices/virtio_blk/rw_backend.c
+    ${hvpp}/vm/devices/virtio_blk/rw_transport.c
+    ${hvpp}/vm/devices/virtio_blk/work.c
+    ${hvpp}/vm/devices/virtio_blk/firmware_ram_adapter.c
     ${hv}/guest_control.c
         ${hv}/core/instance.c
     ${hv}/vmx_memory.c
@@ -109,7 +109,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_fwcfg.c
     ${hv}/firmware_tsc_read.c
     ${hv}/firmware_pci_probe.c
-    ${hv}/devices/pci_serial.c
+    ${hvpp}/vm/devices/pci_serial.c
     ${hvpp}/vm/devices/uart/model.c
     ${hv}/firmware_halt.c
     ${hv}/firmware_pause.c
@@ -126,7 +126,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/pit/channel2.c
     ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hv}/linux_port80.c
-    ${hv}/platform/legacy_isa.c
+    ${hvpp}/vm/devices/legacy_isa.c
     ${hv}/linux_pic04_runtime.c
     ${hvpp}/vm/devices/pic/master.c
     ${hv}/pic_master_04_glue.c

@@ -33,6 +33,6 @@ for config in default windows runtime; do
         "$here/../../hvpp/vm/devices/pic/master.c" \
         "$here/../../hvpp/vm/devices/uart/model.c" \
         "$here/../../hvpp/vm/devices/uart/runtime.c" \
-        "$here/../../hv/platform/legacy_isa.c" -o "$build/registration"
+        "$here/../../hvpp/vm/devices/legacy_isa.c" -o "$build/registration"
     "$build/registration"
 done

@@ -127,7 +127,7 @@ static void observation_finish(void){
 }
 static void observation_fatal(void){observation_deferred=false;log_text("OVMF.TRACE unsafe_host_fatal_no_drain_guarantee\n");}
 #ifdef SYLE_FIRMWARE_CONSOLE
-#include "../../devices/pci_serial.h"
+#include "../../../hvpp/vm/devices/pci_serial.h"
 static struct fcon_state console_state;
 static uint8_t console_output[65536];static unsigned console_count;
 static void console_live_byte(uint8_t b){char text[2]={(char)b,0};log_text(text);}

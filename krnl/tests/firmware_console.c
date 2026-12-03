@@ -1,4 +1,4 @@
-#include "../../hv/devices/pci_serial.h"
+#include "../../hvpp/vm/devices/pci_serial.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

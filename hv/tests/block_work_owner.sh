@@ -19,5 +19,5 @@ Path(sys.argv[2]).write_text('\n'.join(parts))
 PY
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -DSYLE_FIRMWARE_PERSISTENT \
  -fsanitize=undefined -fno-sanitize-recover=undefined -I"$build" \
- "$here/block_work_owner.c" "$here/../devices/virtio_blk/work.c" -o "$build/test"
+ "$here/block_work_owner.c" "$here/../../hvpp/vm/devices/virtio_blk/work.c" -o "$build/test"
 "$build/test"

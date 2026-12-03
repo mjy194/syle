@@ -8,7 +8,7 @@
     extern "C" {
 #endif
 
-    #include "../../../hv/platform/legacy_isa.h"
+    #include "legacy_isa.h"
     #include "pic/masked.h"
     #include "pit/channel2.h"
     #include "uart/model.h"

@@ -1,4 +1,4 @@
-#include "../devices/ps2_aux.h"
+#include "../../hvpp/vm/devices/ps2_aux.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){

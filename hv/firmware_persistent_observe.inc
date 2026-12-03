@@ -2,8 +2,8 @@
 /* Separate writable KVM profile. The original boot payload supplies capacity
  * admission only; every sector comes from the independently attached backing
  * file through the guarded PIO store. There is no RAM-image fallback. */
-#include "devices/virtio_blk/rw_transport.h"
-#include "devices/virtio_blk/firmware_ram_adapter.h"
+#include "../hvpp/vm/devices/virtio_blk/rw_transport.h"
+#include "../hvpp/vm/devices/virtio_blk/firmware_ram_adapter.h"
 #include "../include/syle/host_log.h"
 #ifdef SYLE_M2_WINDOWS
 static bool firmware_irq_line(struct firmware_vm*,unsigned,bool);

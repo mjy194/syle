@@ -13,7 +13,7 @@ python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -fsanitize=ad
     "$root/hvpp/vm/devices/pit/channel2.c" \
     "$root/hvpp/vm/devices/uart/model.c" \
     "$root/hvpp/vm/devices/pic/masked.c" \
-    "$root/hv/platform/legacy_isa.c" \
+    "$root/hvpp/vm/devices/legacy_isa.c" \
     "$root/hvpp/vm/devices/pit/channel0.c" \
     "$root/hvpp/vm/devices/pic/master.c" \
     "$root/hvpp/vm/devices/uart/runtime.c" \

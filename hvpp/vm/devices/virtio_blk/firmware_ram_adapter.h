@@ -1,7 +1,7 @@
 #ifndef SYLE_VIRTIO_FIRMWARE_RAM_ADAPTER_H
 #define SYLE_VIRTIO_FIRMWARE_RAM_ADAPTER_H
 #include "transport.h"
-#include "../../firmware_memory.h"
+#include "../../../../hv/firmware_memory.h"
 /* Native/host integration seam. Controller must hold
  * exclusive stopped-vCPU ownership, freeze fwm+callbacks+allocator backing and
  * exclude concurrent DMA/release throughout device access and instruction commit.

@@ -1,6 +1,6 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hv/linux_host_clock.h"
-#include "../../hv/platform/legacy_isa.h"
+#include "../../hvpp/vm/devices/legacy_isa.h"
 #include <assert.h>
 #include <stdio.h>
 static bool wr(void*p,uint32_t f,uint64_t v){(void)p;(void)v;return f==0x681e;}

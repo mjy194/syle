@@ -17,7 +17,7 @@ cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
 cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -c "$root/hvpp/vm/devices/pit/channel0.c" -o "$tmp/pit0.o"
 cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hv/platform/legacy_isa.c" -o "$tmp/legacy_isa.o"
+    -c "$root/hvpp/vm/devices/legacy_isa.c" -o "$tmp/legacy_isa.o"
 c++ -std=c++20 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vclock.cpp" \

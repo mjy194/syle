@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
-#include "../platform/legacy_isa.h"
+#include "../../hvpp/vm/devices/legacy_isa.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

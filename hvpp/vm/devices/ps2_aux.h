@@ -1,6 +1,6 @@
 #ifndef SYLE_HV_PS2_AUX_H
 #define SYLE_HV_PS2_AUX_H
-#include "../../hvpp/vm/devices/ps2.h"
+#include "ps2.h"
 /* Caller serializes access and supplies bounded relative motion (-128..128),
  * positive Y upward. No host input, IRQ routing, VMCS or global VM dependency.
  * Command replies replace the AUX queue; streaming packets require room for

@@ -11,7 +11,7 @@
 #include "../hvpp/vm/devices/pit/channel2.h"
 #include "legacy_irq_runtime.h"
 #include "pic0_ports.h"
-#include "platform/legacy_isa.h"
+#include "../hvpp/vm/devices/legacy_isa.h"
 #include "linux_pic04_runtime.h"
 #include "linux_host_clock_runtime.h"
 struct lgs_session;struct lgm_service_ops;struct lgs_entry_result;

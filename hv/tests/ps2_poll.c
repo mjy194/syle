@@ -1,4 +1,4 @@
-#include "../devices/ps2_controller.h"
+#include "../../hvpp/vm/devices/ps2_controller.h"
 #include <assert.h>
 #include <stdio.h>
 struct source {unsigned reads,motions;uint8_t status;};

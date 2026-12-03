@@ -224,7 +224,7 @@ static void observation_finish(void){
 }
 static void observation_fatal(void){observation_deferred=false;log_text("OVMF.TRACE unsafe_host_fatal_no_drain_guarantee\n");}
 #ifdef SYLE_FIRMWARE_CONSOLE
-#include "../devices/pci_serial.h"
+#include "../../hvpp/vm/devices/pci_serial.h"
 #if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)
 /* Only legacy probe matching consumes captured output. */
 static uint8_t console_output[65536];static unsigned console_count;
@@ -1710,35 +1710,44 @@ static bool firmware_mmio_exit(const struct firmware_exit_frame *f){
   return result==FAT_COMMITTED;
 
 }
+static bool firmware_bsp_cpuid_query(void *ctx,uint32_t leaf,uint32_t subleaf,struct cpu_cpuid_result *out){
+ (void)ctx;
+ struct fcp_result r;
+ if(!fcats_query(&cpu,tsc_source_ready(),leaf,subleaf,&r))return false;
+#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_TRACE_L1_LATENCY
+ if(!l1_latency_cpuid(0,leaf,subleaf,&r))
+#endif
+ firmware_cpu_identity(leaf,subleaf,0,&r);
+#endif
+#ifdef SYLE_M2_NESTED
+ if(firmware_vm.nested_enabled&&leaf==1)r.c|=1u<<5;
+#endif
+#ifdef SYLE_M2_WINDOWS
+ win_report_cpu_identity(&win_identity,leaf,&r);
+ win_xstate_cpuid(leaf,subleaf,firmware_vm.bsp.native.extra_cr4,firmware_vm.bsp.mode.cr4,&r);
+ if(leaf==10&&firmware_vm.bsp.native.pmu_available)
+  r=(struct fcp_result){GPM_CPUID_EAX,GPM_CPUID_EBX,0,0};
+#endif
+ *out=(struct cpu_cpuid_result){r.a,r.b,r.c,r.d};
+ log_text("OVMF.CLOCK_APIC CPUID minimal startup profile\n");
+ return true;
+}
+static bool firmware_bsp_cpuid_write(void *ctx,uint32_t field,uint64_t value){
+ const struct firmware_exit_frame *f=ctx;
+#ifdef SYLE_M2_WINDOWS
+ if(field==0x681e)value=x86_flat_user_next_ip(f->cs,f->user_ar,value);
+#else
+ (void)f;
+#endif
+ return wr(field,value)?true:mode_commit_failed();
+}
 static bool firmware_cpuid_exit(const struct firmware_exit_frame *f){
  const uint64_t rip=f->rip,len=f->len;
  if(!firmware_instruction_admit(10,f)||len!=2||rip>UINT64_MAX-len)return false;
-  if(len!=2)return false;
-  struct fcp_result r;
-  if(!fcats_query(&cpu,tsc_source_ready(),(uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],&r))return false;
-#ifdef SYLE_M2_DUAL_VCPU
-#ifdef SYLE_TRACE_L1_LATENCY
-  if(!l1_latency_cpuid(0,(uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],&r))
-#endif
-  firmware_cpu_identity((uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],0,&r);
-#endif
-#ifdef SYLE_M2_NESTED
-  if(firmware_vm.nested_enabled && (uint32_t)firmware_vm.bsp.native.gpr[0]==1)r.c|=1u<<5;
-#endif
-#ifdef SYLE_M2_WINDOWS
-  win_report_cpu_identity(&win_identity,(uint32_t)firmware_vm.bsp.native.gpr[0],&r);
-  win_xstate_cpuid((uint32_t)firmware_vm.bsp.native.gpr[0],(uint32_t)firmware_vm.bsp.native.gpr[2],firmware_vm.bsp.native.extra_cr4,firmware_vm.bsp.mode.cr4,&r);
-  if((uint32_t)firmware_vm.bsp.native.gpr[0]==10&&firmware_vm.bsp.native.pmu_available)
-   r=(struct fcp_result){GPM_CPUID_EAX,GPM_CPUID_EBX,0,0};
-#endif
-  firmware_vm.bsp.native.gpr[0]=r.a;firmware_vm.bsp.native.gpr[1]=r.b;firmware_vm.bsp.native.gpr[2]=r.c;firmware_vm.bsp.native.gpr[3]=r.d;
-  log_text("OVMF.CLOCK_APIC CPUID minimal startup profile\n");
-
- uint64_t next=rip+len;
-#ifdef SYLE_M2_WINDOWS
- next=x86_flat_user_next_ip(f->cs,f->user_ar,next);
-#endif
- if(!wr(0x681e,next))return mode_commit_failed();
+ const struct cpu_instruction insn={firmware_vm.bsp.native.gpr,rip,len,f->q,10,firmware_vm.bsp.mode.cr4};
+ const struct cpu_instruction_io io={(void *)f,0,firmware_bsp_cpuid_write,0};
+ if(!cpu_instruction_cpuid(&insn,&io,firmware_bsp_cpuid_query))return false;
 #ifdef SYLE_M2_WINDOWS
  if((f->cs&3)==3)win_first_exit(&win_user_cpuid_seen,"WIN.USER_CPUID retired_rip=",rip);
 #endif

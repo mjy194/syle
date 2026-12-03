@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../../hv/devices/virtio_blk/firmware_ram_adapter.h"
+#include "../../hvpp/vm/devices/virtio_blk/firmware_ram_adapter.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>

@@ -12,6 +12,6 @@ Path(sys.argv[2]).write_text(s[a:b])
 PY
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -DSYLE_FIRMWARE_PERSISTENT -DSYLE_BOOT_PERF \
  -fsanitize=undefined -fno-sanitize-recover=undefined -I"$build" \
- "$here/disk_io_owner.c" "$here/../devices/virtio_blk/rw_transport.c" \
- "$here/../devices/virtio_blk/rw_backend.c" -o "$build/test"
+ "$here/disk_io_owner.c" "$here/../../hvpp/vm/devices/virtio_blk/rw_transport.c" \
+ "$here/../../hvpp/vm/devices/virtio_blk/rw_backend.c" -o "$build/test"
 "$build/test"

@@ -1,5 +1,5 @@
 #include "../include/syle/host_pointer.h"
-#include "devices/ps2_controller.h"
+#include "../hvpp/vm/devices/ps2_controller.h"
 static void win_ps2_reset(void){ps2_controller_reset(&firmware_vm.devices.state->ps2);}
 static uint8_t ps2_read_host(void *ctx,uint16_t port){(void)ctx;return win_ps2_in(port);}
 static bool ps2_write_host(void *ctx,uint16_t port,uint8_t value){(void)ctx;return win_ps2_out(port,value);}

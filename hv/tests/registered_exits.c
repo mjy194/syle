@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/vcpu/instructions.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include <assert.h>

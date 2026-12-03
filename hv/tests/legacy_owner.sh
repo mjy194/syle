@@ -13,7 +13,7 @@ Path(sys.argv[1]).write_text(s[a:b])
 PYCODE
 for flags in "" "-DSYLE_M2_WINDOWS"; do
 python3 tools/host_cc.py $flags -I"$build" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
- -fno-sanitize-recover=undefined hv/tests/legacy_owner.c hv/platform/legacy_isa.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/pit/channel2.c \
+ -fno-sanitize-recover=undefined hv/tests/legacy_owner.c hvpp/vm/devices/legacy_isa.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/pit/channel2.c \
  hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c hvpp/vm/devices/uart/runtime.c \
  hvpp/vm/devices/uart/model.c -o "$build/test"
 "$build/test"
