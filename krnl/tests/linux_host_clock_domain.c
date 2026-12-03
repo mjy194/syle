@@ -1,4 +1,4 @@
-#include "../../hv/vcpu/legacy_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hv/linux_host_clock.h"
 #include "../../hv/platform/legacy_isa.h"
 #include <assert.h>

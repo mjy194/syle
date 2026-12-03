@@ -2,6 +2,6 @@
 set -eu
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d);trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g krnl/host-tests/linux_pit2.c hv/devices/pit/channel2.c hv/vcpu/pit2_io.c -o "$tmp/test"
+python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g krnl/host-tests/linux_pit2.c hv/devices/pit/channel2.c hvpp/vm/devices/pio_adapters.cpp hv/platform/legacy_isa.c hv/devices/pit/channel0.c hv/devices/pic/master.c hv/devices/pic/masked.c hv/devices/uart/runtime.c hv/devices/uart/model.c -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -mgeneral-regs-only -mno-red-zone -c hv/devices/pit/channel2.c -o "$tmp/native.o"
+python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -ffreestanding -mgeneral-regs-only -mno-red-zone -c hv/devices/pit/channel2.c -o "$tmp/native.o"

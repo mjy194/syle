@@ -1,5 +1,5 @@
 #include "../../hvpp/hv/cpu_abi.h"
-#include "../vcpu/pic_mask_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../arch/x86/vmx/io_instruction.h"
 #include "../core/firmware_capacity.h"
 #ifdef SYLE_M2_HOST_PARALLEL

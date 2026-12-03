@@ -1,4 +1,4 @@
-#include "../../hv/vcpu/uart_runtime_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hv/devices/uart/runtime.h"
 #include <assert.h>
 #include <string.h>

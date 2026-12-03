@@ -1,4 +1,4 @@
-#include "../vcpu/pit2_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>

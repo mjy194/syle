@@ -5,15 +5,16 @@
 ```
 hvpp/
 ├── vmm.hpp / vmm.cpp        管理根：拥有 HV、VM，协调启停和回收
-├── vmm_memory.cpp          VMM 内存装配及现有 C 入口
+├── vmm_memory.cpp          VMM 内存装配
 ├── vmm_cpu.cpp             VMM CPU 绑定与解除
 ├── memory_binding.hpp      VMM 持有的稳定组件组合
 ├── vm/
 │   ├── vm.hpp / vm.cpp     Guest 生命周期及已绑定组件
 │   ├── vmem/               Guest 内存区域、映射及 EPT 协调
 │   ├── vcpu/               CPU 状态、执行生命周期与入口事件
-│   └── devices/            设备请求提交辅助代码（尚未接入现有设备）
-├── compat/legacy_bridge.* 旧 C 管理记录的行为及 C ABI 管理根装配
+│   ├── vclock.*            独立虚拟时钟对象
+│   └── devices/            vdev、PIO 提交事务与现有设备适配器
+├── compat/                 管理、CPU、内存 C 入口与管理根装配
 ├── hv/
 │   ├── hv.hpp / hv.cpp     宿主虚拟化资源生命周期
 │   ├── hvcpu.hpp / .cpp    执行 bank 的保存、进入、宿主恢复
@@ -72,3 +73,19 @@ C++ 管理源由本目录 CMakeLists.txt 声明，M2 联合配置仍由 hv/cmake
 [VM 内存区域与 EPT](docs/ept-regions.md) 说明新接口、资源所有权、失效契约及旧运行器的迁移边界。
 
 [vCPU 状态管理](docs/vcpu-state.md) 说明已迁入的状态、生产入口绑定和失败恢复契约。
+
+
+本轮 `vclock_vdev_and_bridges` 接入范围：旧 PIO 适配器已迁入
+`vm/devices/pio_adapters.cpp`，生产运行器继续通过原 C 符号调用；
+`vclock` 与 `vdev` 已加入构建和宿主测试，尚未由 `vm` 持有或替代旧运行循环。
+虚拟时钟输出纳秒，`vdev` 接收现有设备 tick，单位转换由装配方明确提供。
+CPU/内存桥接入口分别位于 `compat/cpu_bridge.cpp` 和 `compat/memory_bridge.cpp`，
+VMM 方法文件不再包含这些 C 包装函数。
+
+本轮验证：宿主回归分段覆盖到末尾。`/tmp/syle-vclock-contracts.log` 覆盖到
+profile activation 编译检查；修复编译器选择后，`/tmp/syle-vclock-contracts-tail.log`
+续跑至 UART LCR；`/tmp/syle-vclock-contracts-tail-final.log` 续跑至 PIC04 UART clock；
+补齐 PIT2 链接依赖后，`/tmp/syle-vclock-contracts-tail-last.log` 从该项跑到末尾并退出 0。
+新增测试覆盖连续采样倒退、设备回调重入、PIT0/PIT2 端口分流和底层失败传播。
+Windows/runtime 四 vCPU、host-parallel、Nested 镜像最终构建通过，生产源码与工作区一致，
+内核 ELF 无未定义符号。未执行真实 Guest 启动；历史源码快照保持不变。

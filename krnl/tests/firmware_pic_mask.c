@@ -1,4 +1,4 @@
-#include "../../hv/vcpu/pic_mask_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hv/devices/pic/masked.h"
 #include <assert.h>
 #include <stdio.h>

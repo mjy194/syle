@@ -1,4 +1,4 @@
-#include "../../vcpu/pic_mask_io.h"
+#include "../../../hvpp/vm/devices/pio_adapters.h"
 /* NONDEFAULT timer IRQ experiment; never a replacement for the frozen cache observer. */
 #ifndef SYLE_FIRMWARE_IRQ_FIXTURE
 #error "Explicit IRQ fixture required"

@@ -4,4 +4,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vclock.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/vdev.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/legacy_bridge.cpp)

@@ -1,4 +1,4 @@
-#include "../vcpu/legacy_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../core/firmware_vm.h"
 #include "../devices/pit/channel2.h"
 #include <assert.h>

@@ -1,4 +1,4 @@
-#include "../../vcpu/pic_mask_io.h"
+#include "../../../hvpp/vm/devices/pio_adapters.h"
 #include "../../firmware_lint0_quiet.h"
 #include "../../firmware_platform_id.h"
 #include "../../firmware_fwcfg_transaction.h"

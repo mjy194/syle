@@ -1,4 +1,4 @@
-#include "../../vcpu/pic_mask_io.h"
+#include "../../../hvpp/vm/devices/pio_adapters.h"
 #include "../../firmware_vcpu_host.h"
 #include "../../firmware_cpu_mode.h"
 #include "../../firmware_cpu_profile.h"

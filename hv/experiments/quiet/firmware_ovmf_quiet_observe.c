@@ -1,4 +1,4 @@
-#include "../../vcpu/pic_mask_io.h"
+#include "../../../hvpp/vm/devices/pio_adapters.h"
 /* NONDEFAULT quiet-observer A/B; same timer/exit budgets.
  * Deferred diagnostic bytes are dumped only after guest execution stops. */
 /* NONDEFAULT timer IRQ experiment; never a replacement for the frozen cache observer. */

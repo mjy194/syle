@@ -1,4 +1,4 @@
-#include "../vcpu/legacy_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../platform/legacy_isa.h"
 #include <assert.h>
 #include <stdio.h>

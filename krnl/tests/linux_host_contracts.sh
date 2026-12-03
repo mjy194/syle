@@ -6,7 +6,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-CC=${CC:-cc}
+CC=python3 "$syle_test_root/tools/host_cc.py"
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 run() {
  name=$1; shift
@@ -100,8 +100,8 @@ run state krnl/host-tests/linux_vcpu_state.c hvpp/vm/vcpu/state.cpp hvpp/hv/hvcp
 run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx_native.cpp
 run msr-bank krnl/host-tests/linux_msr_bank.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run uart-model krnl/tests/linux_uart.c hv/devices/uart/model.c
-run uart-model-io krnl/tests/linux_uart_model_io.c hv/vcpu/uart_model_io.c hv/devices/uart/model.c
-run uart-runtime krnl/tests/linux_uart_runtime.c hv/devices/uart/runtime.c hv/vcpu/uart_runtime_io.c hv/vcpu/uart_model_io.c hv/devices/uart/model.c
+run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hv/devices/uart/model.c hv/platform/legacy_isa.c hv/devices/pit/channel2.c hv/devices/pit/channel0.c hv/devices/pic/master.c hv/devices/pic/masked.c hv/devices/uart/runtime.c
+run uart-runtime krnl/tests/linux_uart_runtime.c hv/devices/uart/runtime.c hvpp/vm/devices/pio_adapters.cpp  hv/devices/uart/model.c hv/platform/legacy_isa.c hv/devices/pit/channel2.c hv/devices/pit/channel0.c hv/devices/pic/master.c hv/devices/pic/masked.c
 run external-irq krnl/tests/linux_external_irq.c hv/linux_external_irq.c
 run irq-adapter krnl/tests/linux_irq_adapter.c hv/linux_irq_adapter.c hv/lapic.c hv/ioapic.c hv/linux_external_irq.c
 run acpi-topology krnl/tests/linux_acpi_topology.c hv/linux_acpi_topology.c
@@ -221,3 +221,5 @@ sh hv/tests/page_resources.sh
 
 sh hv/tests/ept_regions.sh
 sh hv/tests/ept_execution_sync.sh
+
+sh hv/tests/vclock_vdev.sh

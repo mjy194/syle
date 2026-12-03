@@ -1,5 +1,4 @@
-#include "../../vcpu/pit2_io.h"
-#include "../../vcpu/legacy_io.h"
+#include "../../../hvpp/vm/devices/pio_adapters.h"
 #include "../../arch/x86/vmx/io_instruction.h"
 #include "../../linux_port80.h"
 #include "../../../hvpp/vm/vcpu/ext/debug.h"

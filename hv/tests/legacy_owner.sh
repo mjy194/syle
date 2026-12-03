@@ -12,8 +12,8 @@ b=s.index('static bool disk_pic_route(',a)
 Path(sys.argv[1]).write_text(s[a:b])
 PYCODE
 for flags in "" "-DSYLE_M2_WINDOWS"; do
-${CC:-cc} $flags -I"$build" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
- -fno-sanitize-recover=undefined hv/tests/legacy_owner.c hv/platform/legacy_isa.c hv/vcpu/legacy_io.c \
+python3 tools/host_cc.py $flags -I"$build" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+ -fno-sanitize-recover=undefined hv/tests/legacy_owner.c hv/platform/legacy_isa.c hvpp/vm/devices/pio_adapters.cpp hv/devices/pit/channel2.c \
  hv/devices/pit/channel0.c hv/devices/pic/master.c hv/devices/pic/masked.c hv/devices/uart/runtime.c \
  hv/devices/uart/model.c -o "$build/test"
 "$build/test"

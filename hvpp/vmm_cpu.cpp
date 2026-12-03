@@ -1,7 +1,8 @@
-#include "compat/legacy_bridge.hpp"
 #include "vmm.hpp"
 #include "hv/cpu_abi.h"
+
 namespace syle {
+
 bool vmm::bind_cpu(unsigned id, lvs_state* bank) noexcept {
     if (!bank || id >= SYLE_GUEST_MAX_VCPUS || _manager_closed || _transitioning ||
         _phase != HV_INSTANCE_ENABLED || !bank->ready || bank->host_dirty) return false;
@@ -11,6 +12,7 @@ bool vmm::bind_cpu(unsigned id, lvs_state* bank) noexcept {
     slot.construct(id, *bank, _vm._memory);
     return true;
 }
+
 bool vmm::close_cpu(unsigned id, lvs_state* bank) noexcept {
     if (!bank || id >= SYLE_GUEST_MAX_VCPUS) return false;
     auto& slot = _vm._cpus[id];
@@ -20,10 +22,5 @@ bool vmm::close_cpu(unsigned id, lvs_state* bank) noexcept {
     slot.reset();
     return true;
 }
-}
-extern "C" bool syle_vm_bind_cpu(unsigned id, lvs_state* bank) {
-    return syle::management().bind_cpu(id, bank);
-}
-extern "C" bool syle_vm_close_cpu(unsigned id, lvs_state* bank) {
-    return syle::management().close_cpu(id, bank);
-}
+
+} // namespace syle

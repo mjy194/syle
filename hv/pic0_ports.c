@@ -1,4 +1,4 @@
-#include "vcpu/pic_mask_io.h"
+#include "../hvpp/vm/devices/pio_adapters.h"
 #include "pic0_ports.h"
 static bool canon(uint64_t v){return (v>>47)==0||(v>>47)==0x1ffff;}
 static bool state_ok(const struct pcp*s,uint64_t flags){

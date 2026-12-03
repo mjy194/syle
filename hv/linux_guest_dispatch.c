@@ -1,7 +1,4 @@
-#include "vcpu/pit2_io.h"
-#include "vcpu/uart_runtime_io.h"
-#include "vcpu/pic_mask_io.h"
-#include "vcpu/legacy_io.h"
+#include "../hvpp/vm/devices/pio_adapters.h"
 #ifdef MG_HOST_CLOCK_TSC_FREQ
 #ifndef MG_HOST_CLOCK
 #error "virtual TSC frequency requires admitted host-clock profile"

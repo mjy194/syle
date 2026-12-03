@@ -1,4 +1,4 @@
-#include "../../hv/vcpu/pic_mask_io.h"
+#include "../../hvpp/vm/devices/pio_adapters.h"
 #define main old_regression
 #include "linux_guest_dispatch.c"
 #undef main

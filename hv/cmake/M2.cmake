@@ -4,10 +4,12 @@ target_compile_definitions(syle_hv PRIVATE FOS_MAX_FRAMES=8u)
 target_sources(syle_hv PRIVATE
     ${hvpp}/hv/hvcpu.cpp
     ${hvpp}/vmm_cpu.cpp
+    ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
+    ${hvpp}/compat/memory_bridge.cpp
     ${hv}/host/reference_clock.c
     ${hv}/devices/virtio_blk/backend.c
     ${hv}/devices/virtio_blk/transport.c
@@ -58,7 +60,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
     ${hv}/devices/pic/masked.c
-    ${hv}/vcpu/pic_mask_io.c
+    ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c
@@ -119,18 +121,14 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_vcpu_policy.c
     ${hv}/firmware_boot_invlpg.c
     ${hv}/devices/pit/channel2.c
-    ${hv}/vcpu/pit2_io.c
     ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hv}/linux_port80.c
     ${hv}/platform/legacy_isa.c
-    ${hv}/vcpu/legacy_io.c
     ${hv}/linux_pic04_runtime.c
     ${hv}/devices/pic/master.c
     ${hv}/pic_master_04_glue.c
     ${hv}/devices/pit/channel0.c
     ${hv}/devices/uart/runtime.c
-    ${hv}/vcpu/uart_runtime_io.c
-    ${hv}/vcpu/uart_model_io.c
     ${hv}/guest_wait.c
     ${hv}/runtime/firmware_gp_policy.c
     ${hv}/pci_passthrough.c
@@ -142,10 +140,12 @@ target_sources(syle_hv PRIVATE
 set_property(SOURCE
     ${hvpp}/hv/hvcpu.cpp
     ${hvpp}/vmm_cpu.cpp
+    ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
+    ${hvpp}/compat/memory_bridge.cpp
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
@@ -190,7 +190,7 @@ set_property(SOURCE
     ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
     ${hv}/devices/pic/masked.c
-    ${hv}/vcpu/pic_mask_io.c
+    ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c

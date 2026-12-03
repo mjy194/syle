@@ -5,6 +5,9 @@
 
 namespace syle::vm_devices {
 
+/* committed: RIP advanced, device state and AL (for IN) published.
+ * rejected:  no hardware write occurred; device, GPRs and VMCS unchanged.
+ * fatal:     RIP commit failed or failed_flag set; sticky failure, no resume. */
 enum class io_tx_status : int32_t {
     committed = 0,
     rejected = -1,
@@ -34,6 +37,8 @@ constexpr bool valid_rip_span(uint64_t rip, unsigned len) noexcept {
            is_canonical(rip) && is_canonical(rip + len);
 }
 
+/* Decode an unprefixed CPL0 scalar byte IN/OUT exit (reason 30).
+ * Leaves out unchanged on rejection. */
 inline bool decode_pio_byte(const pio_exit& ex, uint64_t rdx,
                             bool allow_immediate, pio_decoded& out) noexcept {
     const uint64_t q_mask = allow_immediate ? 0xffff0048ULL : 0xffff0008ULL;
@@ -52,11 +57,10 @@ inline bool decode_pio_byte(const pio_exit& ex, uint64_t rdx,
     return true;
 }
 
-/* Caller excludes concurrent/reentrant access for the whole transaction.
- * DevState must be an independent value copy: stage_fn changes only that copy
- * and val, with no device I/O or other irreversible effect. commit_rip is the
- * only fallible hardware effect. Fatal means no resume, not rollback.
- * This helper admits only unprefixed CPL0 byte IN/OUT, not general PIO. */
+/* Emulate and retire one CPL0 byte IN/OUT: stage on a value copy of DevState,
+ * advance guest RIP via commit_rip (the only fallible hardware write), then
+ * publish the staged state and AL. Caller excludes reentry; stage_fn must have
+ * no irreversible side effects. Fatal latches failed_flag and forbids resume. */
 template <typename DevState, typename StageFn, typename CommitRipFn>
 [[nodiscard]] io_tx_status retire_pio_byte(
     DevState& dev, bool& failed_flag,

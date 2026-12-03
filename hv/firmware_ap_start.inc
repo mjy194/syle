@@ -1,4 +1,4 @@
-#include "vcpu/legacy_io.h"
+#include "../hvpp/vm/devices/pio_adapters.h"
 #include "arch/x86/vmx/io_instruction.h"
 static bool firmware_apic_mov(const struct fmm_memory *m,const struct fat_exit *e,
                               const uint64_t *g,struct guest_mmio_mov *mov){

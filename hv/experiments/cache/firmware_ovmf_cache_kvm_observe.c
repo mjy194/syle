@@ -1,4 +1,4 @@
-#include "../../vcpu/pic_mask_io.h"
+#include "../../../hvpp/vm/devices/pio_adapters.h"
 /* NONDEFAULT fixed QEMU/KVM cache experiment. Derived from the frozen
  * read-only observer; no production/default target references this file. */
 #ifndef SYLE_CACHE_KVM_FIXTURE
