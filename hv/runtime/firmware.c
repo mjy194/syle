@@ -77,7 +77,7 @@ static bool irq_identity(void);
 #ifndef SYLE_CACHE_KVM_FIXTURE
 #error "Scoped KVM fixture target required"
 #endif
-#include "../../hvpp/vm/vcpu/cache.h"
+#include "../../hvpp/vm/vcpu/ext/cache.h"
 #include "../arch/x86/vmx/retire.h"
 #include "../firmware_tpm_transaction.h"
 #include "../firmware_vars_rom.h"
@@ -126,7 +126,7 @@ extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 #include "../core/firmware_vm.h"
 #include "../../hvpp/hv/memory_api.h"
 #include "../core/firmware_vcpu.h"
-#include "../../hvpp/vm/vcpu/architecture.h"
+#include "../../hvpp/vm/vcpu/state.h"
 #include "../vcpu/lapic_handoff.h"
 #include "../arch/x86/nested/lapic_transfer.h"
 static struct firmware_vm firmware_vm;

@@ -2,8 +2,7 @@
 #define SYLE_VM_VCPU_HPP
 #include "../../hv/hvcpu.hpp"
 #include "../vmem/vmem.hpp"
-#include "entry_state.hpp"
-#include "cpu_state.hpp"
+#include "state.hpp"
 namespace syle {
 /* One logical CPU bound to one stable hardware bank. Management binds/closes
  * only with execution excluded. stop requests may arrive while run is active;

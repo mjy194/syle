@@ -30,8 +30,8 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/boot/linux.cpp
     ${hvpp}/hv/vmx_session.cpp
     ${hvpp}/hv/vmx_native.cpp
-    ${hvpp}/vm/vcpu/cpu_state.cpp
-    ${hvpp}/vm/vcpu/pmu.cpp
+    ${hvpp}/vm/vcpu/state.cpp
+    ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/hv/cpu_native.cpp
     ${hv}/arch/x86_64/linux_exceptions.S
     ${hvpp}/hv/cpu_entry.S
@@ -66,7 +66,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_piix_pm.c
     ${hv}/firmware_pmtimer.c
     ${hv}/firmware_cache_kvm_native.c
-    ${hvpp}/vm/vcpu/cache.cpp
+    ${hvpp}/vm/vcpu/ext/cache.cpp
     ${hv}/firmware_tpm_absent.c
     ${hv}/firmware_tpm_transaction.c
     ${hv}/firmware_vars_rom.c
@@ -109,8 +109,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_halt.c
     ${hv}/firmware_pause.c
     ${hv}/firmware_code_rom.c
-    ${hvpp}/vm/vcpu/gs_msr.cpp
-    ${hvpp}/vm/vcpu/gs_msr_stage.cpp
+    ${hvpp}/vm/vcpu/msr.cpp
     ${hv}/firmware_boot_cpu.c
     ${hv}/firmware_cpu_mode.c
     ${hv}/firmware_mmio_memory.c
@@ -118,12 +117,10 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_microcode_model.c
     ${hv}/linux_cpu_commit.c
     ${hv}/linux_vcpu_policy.c
-    ${hvpp}/vm/vcpu/msr_bank.cpp
     ${hv}/firmware_boot_invlpg.c
     ${hv}/devices/pit/channel2.c
     ${hv}/vcpu/pit2_io.c
-    ${hvpp}/vm/vcpu/sysenter_msr.cpp
-    ${hvpp}/vm/vcpu/debug.cpp
+    ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hv}/linux_port80.c
     ${hv}/platform/legacy_isa.c
     ${hv}/vcpu/legacy_io.c
@@ -135,8 +132,6 @@ target_sources(syle_hv PRIVATE
     ${hv}/vcpu/uart_runtime_io.c
     ${hv}/vcpu/uart_model_io.c
     ${hv}/guest_wait.c
-    ${hvpp}/vm/vcpu/gp_event.cpp
-    ${hvpp}/vm/vcpu/debug_pf.cpp
     ${hv}/runtime/firmware_gp_policy.c
     ${hv}/pci_passthrough.c
     ${hv}/firmware_ramfb.c
@@ -161,8 +156,8 @@ set_property(SOURCE
     ${hvpp}/boot/linux.cpp
     ${hvpp}/hv/vmx_session.cpp
     ${hvpp}/hv/vmx_native.cpp
-    ${hvpp}/vm/vcpu/cpu_state.cpp
-    ${hvpp}/vm/vcpu/pmu.cpp
+    ${hvpp}/vm/vcpu/state.cpp
+    ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/hv/cpu_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)

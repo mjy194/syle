@@ -1,8 +1,7 @@
 #ifndef SYLE_HV_CPU_HVCPU_HPP
 #define SYLE_HV_CPU_HVCPU_HPP
 
-#include "../vm/vcpu/cpu_state.h"
-#include "../vm/vcpu/architecture.h"
+#include "../vm/vcpu/state.h"
 struct lvn_context;
 struct fbd_bank;
 

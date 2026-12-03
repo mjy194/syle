@@ -114,4 +114,5 @@ static void extended(){
     assert(state.read_extended(image)&&image.msr[0]==0x123);
     assert(cpu.close());
 }
-int main(){roundtrip();failures();extended();std::puts("Guest cpu_state: staged register/VMCS/control/FX synchronization, identity, failures and callback exclusion PASS");}
+int main(){roundtrip();failures();extended();std::puts("Guest cpu_state: staged register/VMCS/control/FX synchronization, identity, failures and callback exclusion PASS");    return 0;
+}

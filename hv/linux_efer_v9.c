@@ -3,7 +3,7 @@
 #include "linux_guest_memory.h"
 #include "linux_vcpu_cr.h"
 #include "linux_pf_guard.h"
-#include "../hvpp/vm/vcpu/gs_msr.h"
+#include "../hvpp/vm/vcpu/msr.h"
 #include "linux_cpu_commit.h"
 #include "linux_efer_commit.h"
 #include "linux_vcpu_backend.h"

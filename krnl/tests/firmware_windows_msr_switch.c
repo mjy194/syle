@@ -1,5 +1,5 @@
 #include "../../hvpp/hv/cpu_abi.h"
-#include "../../hvpp/vm/vcpu/cpu_state.h"
+#include "../../hvpp/vm/vcpu/state.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>

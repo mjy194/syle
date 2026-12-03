@@ -22,11 +22,9 @@ build/fdisk-lvt-mask.o: ../hv/firmware_irq_lvt.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-lvt-mask.o
 
-build/fdisk-linux-gs.o: ../hvpp/vm/vcpu/gs_msr.cpp | build
+build/fdisk-linux-gs.o: ../hvpp/vm/vcpu/msr.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
-build/fdisk-linux-msr.o: ../hvpp/vm/vcpu/gs_msr_stage.cpp | build
-	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
-build/krnl-firmware-disk.elf: build/fdisk-linux-gs.o build/fdisk-linux-msr.o
+build/krnl-firmware-disk.elf: build/fdisk-linux-gs.o build/fdisk-linux-gs.o
 
 FQ_LINK_EXCLUDE := build/fp-firmware_cpu_mode.o build/fi-de-firmware_mmio_memory.o build/fq-firmware_active_cpu_tsc.o
 build/fdisk-cpu.o: ../hv/firmware_boot_cpu.c | build
@@ -47,9 +45,7 @@ build/fdisk-cpu-commit.o: ../hv/linux_cpu_commit.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fdisk-linux-policy.o: ../hv/linux_vcpu_policy.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
-build/fdisk-msr-bank.o: ../hvpp/vm/vcpu/msr_bank.cpp | build
-	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
-build/krnl-firmware-disk.elf: build/fdisk-microcode.o build/fdisk-cpu-commit.o build/fdisk-linux-policy.o build/fdisk-msr-bank.o
+build/krnl-firmware-disk.elf: build/fdisk-microcode.o build/fdisk-cpu-commit.o build/fdisk-linux-policy.o build/fdisk-linux-gs.o
 
 # Preserve loader bounds; debugging sections are not guest runtime bytes.
 FQ_POST_LINK = $(OBJCOPY) --only-keep-debug $@ $@.debug && $(OBJCOPY) --strip-debug
@@ -62,11 +58,9 @@ build/fdisk-pit2.o: ../hv/devices/pit/channel2.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-pit2.o
 
-build/fdisk-sysenter.o: ../hvpp/vm/vcpu/sysenter_msr.cpp | build
-	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
-build/krnl-firmware-disk.elf: build/fdisk-sysenter.o
+build/krnl-firmware-disk.elf: build/fdisk-linux-gs.o
 
-build/fdisk-debug.o: ../hvpp/vm/vcpu/debug.cpp | build
+build/fdisk-debug.o: ../hvpp/vm/vcpu/ext/debug.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-debug.o
 
@@ -79,6 +73,6 @@ build/krnl-firmware-disk.elf: $(addprefix build/fdisk-legacy-,$(addsuffix .o,$(F
 
 build/fdisk-gp.o: ../hv/runtime/firmware_gp_policy.c | build
 	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_BOOT_LINUX -I../krnl -c $< -o $@
-build/fdisk-gp-event.o: ../hvpp/vm/vcpu/gp_event.cpp | build
+build/fdisk-gp-event.o: ../hvpp/vm/vcpu/events.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-gp.o build/fdisk-gp-event.o

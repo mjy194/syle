@@ -36,14 +36,14 @@ interruptibility 和 pending-debug。现有 XSAVE 配置下还包括 XCR0 与两
 
 | 状态或行为 | 归属与实现 |
 |---|---|
-| Guest FX/XSAVE、六个软件切换 MSR、宿主恢复记录 | `vm/vcpu/cpu_state.h`；`hv/hvcpu.cpp` 负责保存、进入、捕获和恢复 |
+| Guest FX/XSAVE、六个软件切换 MSR、宿主恢复记录 | `vm/vcpu/state.h`；`hv/hvcpu.cpp` 负责保存、进入、捕获和恢复 |
 | GPR、CR2、DR6、resume、入口结果、GDTR/IDTR 恢复、故障槽 | `hv/cpu_native.h/.cpp` 和 `hv/cpu_entry.S`；汇编布局由编译期偏移断言保护 |
-| Intel GPR 编号与原生数组转换、VMCS RSP 访问 | `vm/vcpu/registers.hpp` 的 `cpu_registers`，实现在 `vm/vcpu/cpu_state.cpp` |
-| CR0/CR3/CR4/EFER 读取影子 | `vm/vcpu/registers.h` 的 `cpu_control_state`；`hv/cpu_controls.hpp` 提交硬件固定位、影子及 IA32e 控制 |
+| Intel GPR 编号与原生数组转换、VMCS RSP 访问 | `vm/vcpu/state.hpp` 的 `cpu_registers`，实现在 `vm/vcpu/state.cpp` |
+| CR0/CR3/CR4/EFER 读取影子 | `vm/vcpu/state.h` 的 `cpu_control_state`；`hv/cpu_controls.hpp` 提交硬件固定位、影子及 IA32e 控制 |
 | VMCS 中的 RIP/RFLAGS、段状态、EFER/PAT、SYSENTER、DR7 等 | `cpu_state` 暂存修改；`hvcpu` 与硬件 VMCS 同步，原初始化流程继续使用 `vmx_native`/`vmx_session` |
 | VMX MSR-list 切换 | `hvcpu::run_list()`；运行器只负责列表页分配、VMCS 列表字段绑定和宿主稳定 slice |
-| 可写调试寄存器软件 bank | `vm/vcpu/debug.h/.cpp`，保留当前受限断点策略与失败锁存 |
-| 两个虚拟 PMC、事件选择、溢出与 PMI 状态 | `vm/vcpu/pmu.h/.cpp`；硬件计数器安装、恢复和增量计入在 `hv/cpu_native.cpp` |
+| 可写调试寄存器软件 bank | `vm/vcpu/ext/debug.h/.cpp`，保留当前受限断点策略与失败锁存 |
+| 两个虚拟 PMC、事件选择、溢出与 PMI 状态 | `vm/vcpu/ext/pmu.h/.cpp`；硬件计数器安装、恢复和增量计入在 `hv/cpu_native.cpp` |
 | #GP、调试器 #PF、IRQ/NMI 入口提交及完成收据 | `vm/vcpu/gp_event.*`、`debug_pf.*`、`events.*`；硬件字段事务在 `hv/event_fields.h` |
 
 原 `linux_vcpu_state.*`、`linux_vcpu_native.*`、`firmware_native_pmu.inc`、
@@ -124,7 +124,7 @@ LAPIC/TPR 设备行为、固件计时交接、旧启动模式策略、诊断记�
 
 GS_BASE 的指令建模与 VMCS 提交、SYSENTER CS/ESP/EIP，以及 FS_BASE、
 KERNEL_GS_BASE、STAR/LSTAR/CSTAR/SFMASK 的处理已迁入 `hvpp/vm/`：
-`gs_msr_stage.cpp`、`gs_msr.cpp`、`sysenter_msr.cpp`、`msr_bank.cpp`。
+原先分散在 GS、SYSENTER 与 MSR bank 的实现现已合并到 `msr.cpp`，共享 `msr.h/.hpp`。
 原 `hv/linux_*` 对应实现和头文件删除，生产调用方直接包含新模块头文件，
 没有兼容目录或重复实现。保留 C 语言 ABI，供尚未迁移的运行器调用。
 
@@ -163,3 +163,20 @@ CPU 绑定和内存生命周期测试通过。默认与 Windows 四 vCPU / host-
 完整宿主回归 `krnl/tests/linux_host_contracts.sh` 最终退出 0：
 `/tmp/syle-cpu-connected-contracts-final.log`。本次同时修正上轮迁移遗留的
 `linux_vcpu_msr` 动态源码路径及根目录宿主夹具头文件引用。
+
+
+## vCPU 文件收拢（2026-12-03）
+
+- `state.h/.hpp/.cpp`：状态 ABI、寄存器访问、Guest 状态镜像及入口状态视图。
+- `events.h/.cpp`：IRQ/NMI、GP、调试器 PF 的注入与完成事务。
+- `msr.h/.hpp/.cpp`：MSR 指令解码与受支持 MSR 的处理。
+- `ext/`：调试、PMU、缓存指令辅助实现。
+- `vcpu.hpp`：保留此前修正的原子执行状态机。`failing` 表示失败已锁存但执行尚未返回，
+  只有外层运行结束后才进入可清理的 `failed`。准入条件未满足仍允许重试。
+
+目录整理没有引入新的 `vm.run()` 或对外退出事件接口；设备及旧运行器的边界未因此改变。
+
+整理后完整宿主回归 `krnl/tests/linux_host_contracts.sh` 退出 0，日志为
+`/tmp/syle-cleanup-contracts.log`。Windows 与 runtime 四 vCPU / host-parallel / Nested
+镜像构建通过，最终生产源码与工作区一致，内核 ELF 无未定义符号。
+旧 Make 实验入口同步了源码路径及合并对象规则，未验证完整构建；未执行真实 Guest 启动。

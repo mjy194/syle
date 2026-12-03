@@ -24,7 +24,7 @@ static bool wr(uint32_t field,uint64_t value){
       100,0xf0,4,true,999,0,unused_commit));
  return calls!=fail_at;
 }
-#include "../../hvpp/vm/vcpu/registers.h"
+#include "../../hvpp/vm/vcpu/state.h"
 static bool cpu_state_write(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
 #include "register.inc"
 static bool nested_reentry_event(struct nested_l1_context *cpu){assert(cpu->l1_native==&native);return wr(0x4016,0);}

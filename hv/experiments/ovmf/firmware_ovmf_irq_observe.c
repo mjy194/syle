@@ -22,7 +22,7 @@ static bool irq_identity(void);
 #ifndef SYLE_CACHE_KVM_FIXTURE
 #error "Scoped KVM fixture target required"
 #endif
-#include "../../../hvpp/vm/vcpu/cache.h"
+#include "../../../hvpp/vm/vcpu/ext/cache.h"
 #include "../../firmware_tpm_transaction.h"
 #include "../../firmware_vars_rom.h"
 #include "../../guest_mmio_mov.h"

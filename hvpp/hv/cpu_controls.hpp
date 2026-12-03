@@ -1,5 +1,5 @@
 #pragma once
-#include "../vm/vcpu/registers.h"
+#include "../vm/vcpu/state.h"
 namespace syle {
 class cpu_controls final {
 public:

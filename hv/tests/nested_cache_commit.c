@@ -1,4 +1,4 @@
-#include "../../hvpp/vm/vcpu/cache.h"
+#include "../../hvpp/vm/vcpu/ext/cache.h"
 #include "../arch/x86/vmx/retire.h"
 #include <assert.h>
 #include <stdio.h>

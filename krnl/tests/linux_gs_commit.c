@@ -1,4 +1,4 @@
-#include "../../hvpp/vm/vcpu/gs_msr.h"
+#include "../../hvpp/vm/vcpu/msr.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

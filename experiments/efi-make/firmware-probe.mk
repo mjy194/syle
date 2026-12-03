@@ -41,7 +41,7 @@ build/fp-ept.o: ../hvpp/hv/ept.cpp | build
 build/fp-linux_vcpu_native.o: ../hvpp/hv/cpu_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -DSYLE_FIRMWARE_PROBE -c $< -o $@
 
-build/fp-linux_vcpu_state.o: ../hvpp/vm/vcpu/cpu_state.cpp | build
+build/fp-linux_vcpu_state.o: ../hvpp/vm/vcpu/state.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -DSYLE_FIRMWARE_PROBE -c $< -o $@
 
 build/fp-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build

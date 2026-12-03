@@ -1,8 +1,8 @@
 #ifndef SYLE_FIRMWARE_AP_H
 #define SYLE_FIRMWARE_AP_H
 #include "firmware_vcpu.h"
-#include "../../hvpp/vm/vcpu/debug.h"
-#include "../../hvpp/vm/vcpu/cache.h"
+#include "../../hvpp/vm/vcpu/ext/debug.h"
+#include "../../hvpp/vm/vcpu/ext/cache.h"
 #include "../firmware_timer_100m_mmio.h"
 #ifdef SYLE_M2_WINDOWS
 #include "../firmware_windows_msr.h"

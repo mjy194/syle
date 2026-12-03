@@ -1,6 +1,5 @@
 #include "../../hv/cpu_abi.h"
-#include "registers.hpp"
-#include "entry_state.hpp"
+#include "state.hpp"
 
 const uint32_t lvs_msr_ids[LVS_MSR_COUNT] = {
     0xc0000081u, 0xc0000082u, 0xc0000083u,
@@ -52,8 +51,7 @@ extern "C" bool cpu_local_events_valid(const vcpu_gp_event* gp,const vcpu_debug_
     return gp&&pf&&event&&syle::cpu_entry_state::events_valid(*gp,*pf,*event);
 }
 
-#include "cpu_state.hpp"
-#include "pmu.h"
+#include "ext/pmu.h"
 #include "../../hv/hvcpu.hpp"
 namespace syle {
 bool cpu_state::pending() const noexcept {

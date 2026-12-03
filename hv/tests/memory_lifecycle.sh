@@ -12,7 +12,7 @@ ${CC:-cc} $defines -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,unde
 ${CC:-cc} $defines -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
  -c "$here/../firmware_layout.c" -o "$tmp/layout.o"
 ${CXX:-c++} $defines -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- -c "$here/../../hvpp/vm/vcpu/cpu_state.cpp" -o "$tmp/state.o"
+ -c "$here/../../hvpp/vm/vcpu/state.cpp" -o "$tmp/state.o"
 ${CXX:-c++} $defines -std=c++20 -fno-exceptions -fno-rtti \
  -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
  "$here/../../hvpp/hv/hvmem.cpp" "$here/../../hvpp/vm/vmem/vmem.cpp" "$here/../../hvpp/vm/vmem/vmem_regions.cpp" "$here/../../hvpp/vmm_memory.cpp" "$here/../../hvpp/hv/hv.cpp" "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/compat/legacy_bridge.cpp" "$here/../../hvpp/tests/memory_lifecycle.cpp" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/ept.cpp" "$here/../../hvpp/vmm_cpu.cpp" "$here/../../hvpp/hv/hvcpu.cpp" "$tmp/state.o" "$tmp/memory.o" "$tmp/layout.o" -o "$tmp/test"

@@ -198,5 +198,5 @@ build/lr-linux_vcpu_backend.o: ../hvpp/hv/vmx_native.cpp | build
 build/lr-linux_vcpu_native.o: ../hvpp/hv/cpu_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 
-build/lr-linux_vcpu_state.o: ../hvpp/vm/vcpu/cpu_state.cpp | build
+build/lr-linux_vcpu_state.o: ../hvpp/vm/vcpu/state.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@

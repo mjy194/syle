@@ -1,4 +1,4 @@
-#include "../../hvpp/vm/vcpu/debug_pf.h"
+#include "../../hvpp/vm/vcpu/events.h"
 #include <assert.h>
 #include <stdio.h>
 struct sink {struct vcpu_debug_pf *state;unsigned writes,fail,reenter;};

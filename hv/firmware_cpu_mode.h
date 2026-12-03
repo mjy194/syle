@@ -6,7 +6,7 @@
  * Guest read shadows only; caller must apply hardware fixed bits, update VMCS
  * EFER.LMA and VM-entry IA32e together, and fail-stop on partial commit.
  */
-#include "../hvpp/vm/vcpu/registers.h"
+#include "../hvpp/vm/vcpu/state.h"
 #ifdef SYLE_M2_WINDOWS
 #define FCM_FSGSBASE (UINT64_C(1)<<16)
 #define FCM_OSXSAVE (UINT64_C(1)<<18)

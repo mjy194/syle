@@ -3,7 +3,7 @@
 #include "firmware_cpu.h"
 #include "../host/reference_clock.h"
 #ifdef SYLE_M2_HOST_PARALLEL
-#include "../../hvpp/vm/vcpu/cpu_state.h"
+#include "../../hvpp/vm/vcpu/state.h"
 #include "../../include/syle/host_ap.h"
 /* Mailbox addresses must remain stable while
  * kernel AP entry callbacks or remote requests retain pointers into the pool. */

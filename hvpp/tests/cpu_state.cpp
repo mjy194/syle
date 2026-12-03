@@ -1,4 +1,4 @@
-#include "../vm/vcpu/registers.hpp"
+#include "../vm/vcpu/state.hpp"
 #include "../vm/vcpu/vcpu.hpp"
 #include "../hv/cpu_abi.h"
 #include <cassert>
@@ -140,4 +140,5 @@ void admission() {
     assert(cpu.close());
 }
 }
-int main(){registers();controls();lists();admission();std::puts("C++ CPU state: register/VMCS coherence, MSR-list restore failures, bank identity and unified entry gates PASS");}
+int main(){registers();controls();lists();admission();std::puts("C++ CPU state: register/VMCS coherence, MSR-list restore failures, bank identity and unified entry gates PASS");    return 0;
+}

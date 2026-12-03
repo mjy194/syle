@@ -16,6 +16,6 @@ PY
 for flags in "" "-DSYLE_M2_WINDOWS" "-DSYLE_M2_WINDOWS -DSYLE_DEBUG_L1_PF"; do
 python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror $flags -fsanitize=undefined \
  -fno-sanitize-recover=undefined -I"$build" "$here/exception_owner.c" \
- "$here/../../hvpp/vm/vcpu/gp_event.cpp" "$here/../../hvpp/vm/vcpu/debug_pf.cpp" -o "$build/test"
+ "$here/../../hvpp/vm/vcpu/events.cpp" "$here/../guest_apic.c" "$here/../lapic.c" "$here/../lapic_timer.c"  -o "$build/test"
 "$build/test"
 done
