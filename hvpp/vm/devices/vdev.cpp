@@ -1,123 +1,126 @@
 #include "vdev.hpp"
+
 #include "../../support/tx_guard.hpp"
 
 namespace syle::vm_devices {
 
-bool vdev::bind(const device_bindings& devs, const irq_sink& sink) noexcept {
-    if (_busy || failed()) return false;
-    _devs = devs;
-    _sink = sink;
-    _quiesced = false;
-    return true;
-}
-
-bool vdev::failed() const noexcept {
-    return _failed ||
-           (_devs.pit2 && _devs.pit2->failed) ||
-           (_devs.pic && _devs.pic->failed) ||
-           (_devs.legacy && !lpd_valid(_devs.legacy));
-}
-
-bool vdev::quiesce() noexcept {
-    if (_busy) return false;
-    _quiesced = true;
-    return !failed();
-}
-
-bool vdev::poll(uint64_t vm_now_ticks) noexcept {
-    if (_quiesced || failed()) return false;
-    detail::tx_guard guard(_busy, _failed);
-    if (!guard.admitted()) return false;
-    if (_devs.pit2 && !lpit2_advance(_devs.pit2, vm_now_ticks)) {
-        return false;
+    bool vdev::bind(const device_bindings &devs, const irq_sink &sink) noexcept {
+        if (_busy || failed())
+            return false;
+        _devs = devs;
+        _sink = sink;
+        _quiesced = false;
+        return true;
     }
-    guard.commit();
-    return true;
-}
 
-io_tx_status vdev::handle_pio(
-    const pio_exit& ex, uint64_t& rax, uint64_t rdx,
-    uint64_t vm_now_ticks, uint64_t guest_rflags,
-    void* rip_ctx, bool (*commit_rip)(void*, uint64_t)) noexcept
-{
-    if (_quiesced || failed() || !commit_rip) return io_tx_status::rejected;
-    detail::tx_guard guard(_busy, _failed);
-    if (!guard.admitted()) return io_tx_status::fatal;
+    bool vdev::failed() const noexcept {
+        return _failed || (_devs.pit2 && _devs.pit2->failed) || (_devs.pic && _devs.pic->failed) ||
+               (_devs.legacy && !lpd_valid(_devs.legacy));
+    }
 
-    pio_decoded peek{};
-    if (!decode_pio_byte(ex, rdx, true, peek)) {
+    bool vdev::quiesce() noexcept {
+        if (_busy)
+            return false;
+        _quiesced = true;
+        return !failed();
+    }
+
+    bool vdev::poll(uint64_t vm_now_ticks) noexcept {
+        if (_quiesced || failed())
+            return false;
+        detail::tx_guard guard(_busy, _failed);
+        if (!guard.admitted())
+            return false;
+        if (_devs.pit2 && !lpit2_advance(_devs.pit2, vm_now_ticks)) {
+            return false;
+        }
         guard.commit();
-        return io_tx_status::rejected;
+        return true;
     }
 
-    auto commit = [&](uint64_t next_rip) {
-        const bool ok = commit_rip(rip_ctx, next_rip);
-        return ok && !failed(); // Reentry/device failure must not publish the staged copy.
-    };
-    io_tx_status st = io_tx_status::rejected;
-
-    /* 1. PIT Channel 2 (0x42, 0x43, 0x61) */
-    if (_devs.pit2 && (peek.port == 0x42 || peek.port == 0x61 ||
-        (peek.port == 0x43 && peek.write && ((rax >> 6) & 3) == 2))) {
-        st = retire_pio_byte(
-            *_devs.pit2, _devs.pit2->failed, rax, rdx, ex, true,
-            [vm_now_ticks](lpit2& next, const pio_decoded& req, uint8_t& val) {
-                return lpit2_access(&next, req.port, req.write, &val, vm_now_ticks);
-            },
-            commit);
-    }
-    /* 2. COM1 UART (0x3F8..0x3FF) */
-    else if (_devs.uart && peek.port >= 0x3f8 && peek.port <= 0x3ff) {
-        bool irq_level = false;
-        st = retire_pio_byte(
-            *_devs.uart, _failed, rax, rdx, ex, false,
-            [&irq_level](linux_uart& next, const pio_decoded& req, uint8_t& val) {
-                if (!linux_uart_access(&next, req.port - 0x3f8, req.write, &val)) return false;
-                irq_level = linux_uart_irq_level(&next);
-                return true;
-            },
-            commit);
-        if (st == io_tx_status::committed && _sink.raise_irq) {
-            _sink.raise_irq(_sink.ctx, 4u, irq_level);
-        }
-    }
-    /* 3. Masked PIC (0x20, 0x21, 0xA0, 0xA1) */
-    else if (_devs.pic &&
-             (peek.port == 0x20 || peek.port == 0x21 || peek.port == 0xA0 || peek.port == 0xA1)) {
-        if (!lpic_entry_ok(_devs.pic, guest_rflags)) {
-            _devs.pic->failed = true;
+    io_tx_status vdev::handle_pio(const pio_exit &ex, uint64_t &rax, uint64_t rdx, uint64_t vm_now_ticks,
+                                  uint64_t guest_rflags, void *rip_ctx, bool (*commit_rip)(void *, uint64_t)) noexcept {
+        if (_quiesced || failed() || !commit_rip)
+            return io_tx_status::rejected;
+        detail::tx_guard guard(_busy, _failed);
+        if (!guard.admitted())
             return io_tx_status::fatal;
+
+        pio_decoded peek{};
+        if (!decode_pio_byte(ex, rdx, true, peek)) {
+            guard.commit();
+            return io_tx_status::rejected;
         }
-        st = retire_pio_byte(
-            *_devs.pic, _devs.pic->failed, rax, rdx, ex, true,
-            [guest_rflags](lpic_state& next, const pio_decoded& req, uint8_t& val) {
-                return lpic_access(&next, req.port, req.write, &val, guest_rflags);
-            },
-            commit);
-    }
-    /* 4. Legacy ISA domain fallback (PIC/PIT0/COM1) */
-    else if (_devs.legacy && lpd_valid(_devs.legacy) && !_devs.legacy->master.reserved.serial) {
-        const bool is_uart = (peek.port >= 0x3f8 && peek.port <= 0x3ff);
-        st = retire_pio_byte(
-            *_devs.legacy, _failed, rax, rdx, ex, !is_uart,
-            [guest_rflags, vm_now_ticks, is_uart](lpd_domain& next, const pio_decoded& req, uint8_t& val) {
-                lpd_bind(&next);
-                if (is_uart) return lpd_uart_access(&next, req.port, req.write, &val);
-                if (req.port >= 0x40 && req.port <= 0x43)
-                    return lpd_pit_access(&next, vm_now_ticks, req.port, req.write, &val);
-                return lpd_pic_access(&next, req.port, req.write, &val, guest_rflags);
-            },
-            commit);
-        if (st == io_tx_status::committed) {
-            lpd_bind(_devs.legacy);
+
+        auto commit = [&](uint64_t next_rip) {
+            const bool ok = commit_rip(rip_ctx, next_rip);
+            return ok && !failed();  // Reentry/device failure must not publish the staged copy.
+        };
+        io_tx_status st = io_tx_status::rejected;
+
+        /* 1. PIT Channel 2 (0x42, 0x43, 0x61) */
+        if (_devs.pit2 &&
+            (peek.port == 0x42 || peek.port == 0x61 || (peek.port == 0x43 && peek.write && ((rax >> 6) & 3) == 2))) {
+            st = retire_pio_byte(
+                *_devs.pit2, _devs.pit2->failed, rax, rdx, ex, true,
+                [vm_now_ticks](lpit2 &next, const pio_decoded &req, uint8_t &val) {
+                    return lpit2_access(&next, req.port, req.write, &val, vm_now_ticks);
+                },
+                commit);
         }
+        /* 2. COM1 UART (0x3F8..0x3FF) */
+        else if (_devs.uart && peek.port >= 0x3f8 && peek.port <= 0x3ff) {
+            bool irq_level = false;
+            st = retire_pio_byte(
+                *_devs.uart, _failed, rax, rdx, ex, false,
+                [&irq_level](linux_uart &next, const pio_decoded &req, uint8_t &val) {
+                    if (!linux_uart_access(&next, req.port - 0x3f8, req.write, &val))
+                        return false;
+                    irq_level = linux_uart_irq_level(&next);
+                    return true;
+                },
+                commit);
+            if (st == io_tx_status::committed && _sink.raise_irq) {
+                _sink.raise_irq(_sink.ctx, 4u, irq_level);
+            }
+        }
+        /* 3. Masked PIC (0x20, 0x21, 0xA0, 0xA1) */
+        else if (_devs.pic && (peek.port == 0x20 || peek.port == 0x21 || peek.port == 0xA0 || peek.port == 0xA1)) {
+            if (!lpic_entry_ok(_devs.pic, guest_rflags)) {
+                _devs.pic->failed = true;
+                return io_tx_status::fatal;
+            }
+            st = retire_pio_byte(
+                *_devs.pic, _devs.pic->failed, rax, rdx, ex, true,
+                [guest_rflags](lpic_state &next, const pio_decoded &req, uint8_t &val) {
+                    return lpic_access(&next, req.port, req.write, &val, guest_rflags);
+                },
+                commit);
+        }
+        /* 4. Legacy ISA domain fallback (PIC/PIT0/COM1) */
+        else if (_devs.legacy && lpd_valid(_devs.legacy) && !_devs.legacy->master.reserved.serial) {
+            const bool is_uart = (peek.port >= 0x3f8 && peek.port <= 0x3ff);
+            st = retire_pio_byte(
+                *_devs.legacy, _failed, rax, rdx, ex, !is_uart,
+                [guest_rflags, vm_now_ticks, is_uart](lpd_domain &next, const pio_decoded &req, uint8_t &val) {
+                    lpd_bind(&next);
+                    if (is_uart)
+                        return lpd_uart_access(&next, req.port, req.write, &val);
+                    if (req.port >= 0x40 && req.port <= 0x43)
+                        return lpd_pit_access(&next, vm_now_ticks, req.port, req.write, &val);
+                    return lpd_pic_access(&next, req.port, req.write, &val, guest_rflags);
+                },
+                commit);
+            if (st == io_tx_status::committed) {
+                lpd_bind(_devs.legacy);
+            }
+        }
+
+        if (st == io_tx_status::fatal || failed()) {
+            return io_tx_status::fatal; /* tx_guard destructor latches _failed */
+        }
+        guard.commit();
+        return st;
     }
 
-    if (st == io_tx_status::fatal || failed()) {
-        return io_tx_status::fatal; /* tx_guard destructor latches _failed */
-    }
-    guard.commit();
-    return st;
-}
-
-} // namespace syle::vm_devices
+}  // namespace syle::vm_devices

@@ -1,30 +1,39 @@
 #pragma once
 #include "page_resources.h"
+
 namespace syle {
-class owned_pages final {
-public:
-    owned_pages(uint64_t* slots, unsigned bits) noexcept : _slots(slots), _bits(bits) {}
-    bool contains(uint64_t) const noexcept;
-    bool record(uint64_t) noexcept;
-    bool valid() const noexcept { return _slots && _bits > 0 && _bits < 32; }
-private:
-    uint64_t* _slots;
-    unsigned _bits;
-};
-// Borrowed allocator and authoritative token inventory. No heap, global owner,
-// firmware layout or Guest OS policy. Caller owns teardown/exclusion proofs.
-class page_allocator final {
-public:
-    page_allocator(const sg_memory_ops& ops, owned_pages pages, unsigned bits,
-                   bool& quarantined, uint64_t& rejected) noexcept
-        : _ops(ops), _pages(pages), _bits(bits), _quarantined(quarantined), _rejected(rejected) {}
-    void* allocate(uint64_t& slot) noexcept;
-    static void* map(const sg_memory_ops&, uint64_t) noexcept;
-private:
-    const sg_memory_ops& _ops;
-    owned_pages _pages;
-    unsigned _bits;
-    bool& _quarantined;
-    uint64_t& _rejected;
-};
-}
+    class owned_pages final {
+        public:
+            owned_pages(uint64_t *slots, unsigned bits) noexcept : _slots(slots), _bits(bits) {}
+
+            bool contains(uint64_t) const noexcept;
+            bool record(uint64_t) noexcept;
+
+            bool valid() const noexcept {
+                return _slots && _bits > 0 && _bits < 32;
+            }
+
+        private:
+            uint64_t *_slots;
+            unsigned _bits;
+    };
+
+    // Borrowed allocator and authoritative token inventory. No heap, global owner,
+    // firmware layout or Guest OS policy. Caller owns teardown/exclusion proofs.
+    class page_allocator final {
+        public:
+            page_allocator(const sg_memory_ops &ops, owned_pages pages, unsigned bits, bool &quarantined,
+                           uint64_t &rejected) noexcept
+                : _ops(ops), _pages(pages), _bits(bits), _quarantined(quarantined), _rejected(rejected) {}
+
+            void *allocate(uint64_t &slot) noexcept;
+            static void *map(const sg_memory_ops &, uint64_t) noexcept;
+
+        private:
+            const sg_memory_ops &_ops;
+            owned_pages _pages;
+            unsigned _bits;
+            bool &_quarantined;
+            uint64_t &_rejected;
+    };
+}  // namespace syle

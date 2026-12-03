@@ -1,11 +1,13 @@
-#include "../vmm.hpp"
-#include <cassert>
-#include <cstdio>
-#include <type_traits>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <cassert>
+#include <cstdio>
+#include <type_traits>
+
+#include "../vmm.hpp"
 
 static_assert(!std::is_copy_constructible_v<syle::vmm>);
 static_assert(!std::is_move_constructible_v<syle::vmm>);
@@ -13,38 +15,43 @@ static_assert(!std::is_copy_constructible_v<syle::hv>);
 static_assert(!std::is_move_constructible_v<syle::vm>);
 
 struct backend_data {
-    syle::vmm* root{};
-    bool owned{}, running{}, fail_stop{};
-    unsigned releases{};
+        syle::vmm *root{};
+        bool owned{}, running{}, fail_stop{};
+        unsigned releases{};
 };
 
-static int prepare(void* context, uint64_t profile) {
-    auto& state = *static_cast<backend_data*>(context);
+static int prepare(void *context, uint64_t profile) {
+    auto &state = *static_cast<backend_data *>(context);
     assert(profile == SYLE_GUEST_BOOT_PROFILE && !state.owned);
     assert(state.root->disable() == -SYLE_GUEST_EBUSY);
     state.owned = true;
     return 0;
 }
-static int start(void* context) {
-    auto& state = *static_cast<backend_data*>(context);
+
+static int start(void *context) {
+    auto &state = *static_cast<backend_data *>(context);
     assert(state.owned);
     state.running = true;
     return 0;
 }
-static int stop(void* context) {
-    auto& state = *static_cast<backend_data*>(context);
+
+static int stop(void *context) {
+    auto &state = *static_cast<backend_data *>(context);
     assert(state.owned);
-    if (state.fail_stop) return 1;
+    if (state.fail_stop)
+        return 1;
     state.running = false;
     return 0;
 }
-static int release(void* context) {
-    auto& state = *static_cast<backend_data*>(context);
+
+static int release(void *context) {
+    auto &state = *static_cast<backend_data *>(context);
     assert(state.owned && !state.running);
     state.owned = false;
     state.releases++;
     return 0;
 }
+
 static const guest_backend backend{prepare, start, stop, release, nullptr, nullptr, nullptr};
 
 static void successful_shutdown() {
@@ -71,7 +78,8 @@ static void failed_shutdown_cannot_destroy() {
     assert(child >= 0);
     if (!child) {
         struct rlimit no_core{0, 0};
-        if (setrlimit(RLIMIT_CORE, &no_core)) _exit(2);
+        if (setrlimit(RLIMIT_CORE, &no_core))
+            _exit(2);
         {
             syle::vmm root(7);
             backend_data state{&root};
@@ -82,7 +90,7 @@ static void failed_shutdown_cannot_destroy() {
             state.fail_stop = true;
             assert(root.shutdown() == -SYLE_GUEST_EQUARANTINED);
         }
-        _exit(3); // A destructor must not return after forgetting owned resources.
+        _exit(3);  // A destructor must not return after forgetting owned resources.
     }
     int status = 0;
     assert(waitpid(child, &status, 0) == child);
@@ -92,6 +100,7 @@ static void failed_shutdown_cannot_destroy() {
 int main() {
     successful_shutdown();
     failed_shutdown_cannot_destroy();
-    std::puts("C++ management owner: stable lifetime, failed close retention, generations and destructor fail-stop PASS");
+    std::puts(
+        "C++ management owner: stable lifetime, failed close retention, generations and destructor fail-stop PASS");
     return 0;
 }

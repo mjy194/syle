@@ -1,0 +1,40 @@
+TabWidth: 4
+UseTab: Never
+
+Language: Cpp
+
+BasedOnStyle: Google
+
+ColumnLimit: 120
+IndentWidth: 4
+IndentAccessModifiers: true
+NamespaceIndentation: All
+IndentExternBlock: Indent
+IndentPPDirectives: Leave
+IndentCaseLabels: true
+SeparateDefinitionBlocks: Always
+
+# Single Line
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortBlocksOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: Empty
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortLoopsOnASingleLine: false
+
+PointerAlignment: Right
+ReflowComments: true
+SortUsingDeclarations: true
+SpaceAfterCStyleCast: false
+SpaceAfterTemplateKeyword: true
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeInheritanceColon: true
+SpaceBeforeParens: ControlStatements
+SpaceInEmptyParentheses: false
+SpacesBeforeTrailingComments: 2
+SpacesInAngles: false
+SpacesInContainerLiterals: true
+SpacesInCStyleCastParentheses: false
+SpacesInParentheses: false
+
+SortIncludes: CaseSensitive
