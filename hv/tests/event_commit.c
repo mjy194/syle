@@ -7,7 +7,7 @@
 struct fixture {
     struct vcpu_event_commit commit;
     struct guest_apic apic;
-    unsigned calls;
+    unsigned calls, irq_vector;
     bool fail, recurse, drop_busy;
 };
 static bool clear(void *context, uint32_t field, uint64_t value) {
@@ -16,7 +16,7 @@ static bool clear(void *context, uint32_t field, uint64_t value) {
     f->calls++;
     /* The live pending state must survive until the hardware clear succeeds. */
     uint8_t vector;
-    assert(guest_apic_select(&f->apic, &vector) && vector == 0x50);
+    assert(guest_apic_select(&f->apic, &vector) && vector == f->irq_vector);
     if (f->recurse)
         assert(!vcpu_event_commit(&f->commit, &f->apic, 0x50, true, 52, 0, f, clear));
     if (f->drop_busy) f->commit.busy = false;
@@ -34,7 +34,7 @@ static bool stage_nmi(void *context, uint32_t field, uint64_t value) {
 }
 static bool stage_irq(void *context, uint32_t field, uint64_t value) {
     struct fixture *f = context;
-    assert(field == 0x4016 && value == UINT32_C(0x80000050));
+    assert(field == 0x4016 && value == (UINT32_C(0x80000000) | f->irq_vector));
     assert(!f->commit.vector);
     f->calls++;
     if (f->recurse)
@@ -44,6 +44,7 @@ static bool stage_irq(void *context, uint32_t field, uint64_t value) {
 }
 static void init(struct fixture *f) {
     *f = (struct fixture){0};
+    f->irq_vector = 0x50;
     guest_apic_init(&f->apic, 0);
     f->apic.irq.svr = 0x1ff;
     assert(guest_apic_enqueue(&f->apic, 0x50, true));
@@ -84,6 +85,21 @@ int main(void) {
     assert(f.apic.irq.isr[2] & (1u << 16));
     assert(f.apic.tmr[2] & (1u << 16));
     assert(!(f.apic.pending_level[2] & (1u << 16)));
+    /* A fixed IPI can use a vector below the device IRQ range. */
+    for (unsigned vector = 0x10; vector < 0x20; ++vector) {
+        init(&f);
+        f.apic.irq.irr[2] = 0;
+        f.apic.pending_level[2] = 0;
+        f.irq_vector = vector;
+        const uint32_t bit = UINT32_C(1) << vector;
+        assert(!guest_apic_enqueue(&f.apic, vector, false));
+        assert(lapic_enqueue_fixed(&f.apic.irq, vector));
+        assert(vcpu_event_stage_irq(&f.commit, &f.apic, vector, &f, stage_irq));
+        assert(f.commit.vector == vector && f.apic.irq.irr[0] == bit);
+        assert(vcpu_event_commit(&f.commit, &f.apic, vector, true, 52, 0, &f, clear));
+        assert(f.calls == 2 && !f.commit.vector && !f.apic.irq.irr[0]);
+        assert(f.apic.irq.isr[0] == bit && !f.apic.tmr[0]);
+    }
     /* An unsolicited receipt cannot consume pending state. */
     init(&f);
     assert(!vcpu_event_commit(&f.commit, &f.apic, 0x50, true, 52, 0, &f, clear));

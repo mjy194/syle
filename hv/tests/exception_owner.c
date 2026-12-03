@@ -1,7 +1,8 @@
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm a,b;
+static struct vm_device_state a_devices,b_devices;
+static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
 static unsigned reads,writes,fail;
 static uint32_t bad_field;
 static uint64_t entry_info=0x80000b0d,entry_error;
@@ -26,7 +27,7 @@ static bool fbg_after(struct vcpu_gp_event *event,uint32_t reason,uint32_t vecto
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
 #include "adapter.inc"
 static void reset(void){
- a=(struct firmware_vm){0};b=a;reads=writes=fail=bad_field=0;identity=true;
+ a=(struct firmware_vm){.devices={.state=&a_devices}};b=(struct firmware_vm){.devices={.state=&b_devices}};a_devices=(struct vm_device_state){0};b_devices=a_devices;reads=writes=fail=bad_field=0;identity=true;
  b.bsp.gp.pending=true;entry_info=0x80000b0d;entry_error=0;
 }
 int main(void){
@@ -40,7 +41,7 @@ int main(void){
    case 1:b.bsp.legacy_pic.runtime.inflight=true;break;
    case 2:b.bsp.legacy_pic.window=true;break;
    case 3:b.bsp.irq_window.armed=true;break;
-   case 4:b.devices.legacy.master.reserved.serial=1;break;
+   case 4:b.devices.state->legacy.master.reserved.serial=1;break;
    case 5:identity=false;break;
   }
   assert(!firmware_exception_entry(&b)&&!reads);

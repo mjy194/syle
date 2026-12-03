@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text()
 a=s.index('static bool dispatch_retiring_io(')
-b=s.index('\n#endif\nstatic bool dispatch_exit(',a)
+b=s.index('\n#endif\nstruct firmware_exit_frame',a)
 Path(sys.argv[2]).write_text(s[a:b])
 PY
 for flags in "" "-DSYLE_M2_WINDOWS"; do

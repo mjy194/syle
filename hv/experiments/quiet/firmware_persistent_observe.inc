@@ -59,15 +59,15 @@ static bool usb_checkpoint_failed;
 static void persistent_job(void*);
 static bool persistent_busy(void){
  return usb_job_active||usb_checkpoint_pending||usb_shutdown_barrier||
-        (firmware_vm.devices.disk.deferred&&firmware_vm.devices.disk.pending);
+        (firmware_vm.devices.disk->deferred&&firmware_vm.devices.disk->pending);
 }
 static bool persistent_service(void){
- if(firmware_vm.devices.disk.deferred&&persistent_busy()){
+ if(firmware_vm.devices.disk->deferred&&persistent_busy()){
   enum host_block_progress progress=host_block_service(&firmware_vm.devices.backing,usb_job_active?0:persistent_job,usb_job_active?0:&firmware_vm);
   if(progress==HOST_BLOCK_REJECTED)return false;
   usb_job_active=progress==HOST_BLOCK_PENDING;
  }
- return !firmware_vm.devices.disk.failed;
+ return !firmware_vm.devices.disk->failed;
 }
 /* Destructive queue/lifecycle transitions own the stopped guest until its
  * last request has published used.idx. Never reuse its PFN or release RAM early. */

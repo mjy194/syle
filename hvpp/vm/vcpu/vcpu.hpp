@@ -1,6 +1,7 @@
 #ifndef SYLE_VM_VCPU_HPP
 #define SYLE_VM_VCPU_HPP
 #include "../../hv/hvcpu.hpp"
+#include "../exit_dispatch.h"
 #include "../vmem/vmem.hpp"
 #include "state.hpp"
 
@@ -8,6 +9,11 @@ namespace syle {
     /* One logical CPU bound to one stable hardware bank. Management binds/closes
      * only with execution excluded. stop requests may arrive while run is active;
      * they prevent the next entry, but do not synthesize a hardware VM exit. */
+    struct vcpu_run_result {
+            lvs_result status{LVS_BAD_STATE};
+            vm_exit_info exit{};
+    };
+
     class vcpu final {
         public:
             enum class exec_state : uint8_t {
@@ -51,6 +57,23 @@ namespace syle {
             }
 
             lvs_result run(const lvs_ops *ops, executor execute = nullptr, void *context = nullptr) noexcept {
+                return run_impl(ops, execute, context, nullptr);
+            }
+
+            // Snapshot belongs to this entry; cpu_id identifies the logical vCPU.
+            vcpu_run_result run_exit(uint32_t owner_cpu, const lvs_ops *ops, executor execute = nullptr,
+                                     void *context = nullptr) noexcept {
+                vcpu_run_result result;
+                if (owner_cpu == UINT32_MAX)
+                    return result;
+                result.status = run_impl(ops, execute, context, &result.exit);
+                if (result.status == LVS_EXIT)
+                    result.exit.owner_cpu = owner_cpu;
+                return result;
+            }
+
+        private:
+            lvs_result run_impl(const lvs_ops *ops, executor execute, void *context, vm_exit_info *exit) noexcept {
                 auto expected = static_cast<uint8_t>(exec_state::idle);
                 if (!__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::running),
                                                  false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -76,15 +99,29 @@ namespace syle {
                     finish_execution(true);
                     return LVS_BAD_STATE;
                 }
-                const auto result = _hardware.run_with(ops, execute, context);
+                _hardware.invalidate_exit();
+                auto result = _hardware.run_with(ops, execute, context);
+                vm_exit_info snapshot{};
+                if (result == LVS_EXIT && exit) {
+                    cpu_exit_snapshot raw{};
+                    if (!_hardware.read_exit(raw))
+                        result = LVS_BAD_STATE;
+                    else
+                        snapshot = {_id,        raw.reason,    raw.qualification, raw.rip,  raw.length,
+                                    raw.gpa,    raw.gla,       raw.rflags,        raw.vmcs, raw.valid,
+                                    UINT32_MAX, raw.vectoring, raw.interruption};
+                }
                 const bool reentered_failed = load_state() == exec_state::failing;
                 _state.exited(result == LVS_EXIT && !reentered_failed);
                 const bool healthy = finish_execution(result != LVS_EXIT);
                 if (!healthy)
                     _state.exited(false);
+                if (healthy && result == LVS_EXIT && exit)
+                    *exit = snapshot;
                 return !healthy && result == LVS_EXIT ? LVS_BAD_STATE : result;
             }
 
+        public:
             bool bind_state(const cpu_state_binding &state) noexcept {
                 const auto s = load_state();
                 return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty &&

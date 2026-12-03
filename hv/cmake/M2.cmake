@@ -6,6 +6,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
+    ${hvpp}/boot/firmware_memory.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
@@ -34,6 +35,8 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp
     ${hvpp}/vm/vcpu/ext/pmu.cpp
+    ${hvpp}/vm/vcpu/instructions.cpp
+    ${hvpp}/vm/devices/pio_router.cpp
     ${hvpp}/hv/cpu_native.cpp
     ${hv}/arch/x86_64/linux_exceptions.S
     ${hvpp}/hv/cpu_entry.S
@@ -142,6 +145,7 @@ set_property(SOURCE
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
+    ${hvpp}/boot/firmware_memory.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
@@ -158,6 +162,8 @@ set_property(SOURCE
     ${hvpp}/hv/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp
     ${hvpp}/vm/vcpu/ext/pmu.cpp
+    ${hvpp}/vm/vcpu/instructions.cpp
+    ${hvpp}/vm/devices/pio_router.cpp
     ${hvpp}/hv/cpu_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)

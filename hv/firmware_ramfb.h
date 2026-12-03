@@ -3,7 +3,7 @@
 #include "ramfb_config.h"
 #include "firmware_fwcfg.h"
 #include "firmware_memory.h"
-struct frfb_state {struct ramfb_config config;uint64_t transfers,configurations;uint32_t address_high;bool active;};
+#include "../hvpp/vm/devices/fwcfg_state.h"
 /* Single stopped vCPU, immutable private ownership. Physical guest RAM only.
  * Caller stages this state and the fw_cfg cursor, commits RIP afterwards, and
  * fail-stops on every partial memory/VMCS failure. No physical DMA is issued. */

@@ -64,11 +64,13 @@ namespace syle::vm_devices {
     }
 
     bool vdev::poll(uint64_t vm_now_ticks, uint64_t vm_now_100ns, uint32_t cpu_id) noexcept {
-        if (_quiesced || failed())
-            return false;
         detail::atomic_tx_guard guard(_tx, cpu_id);
         if (!guard.admitted())
             return false;
+        if (_quiesced || failed()) {
+            guard.commit();
+            return false;
+        }
         if (_devs.pit2 && !lpit2_advance(_devs.pit2, vm_now_ticks)) {
             return false;
         }
@@ -86,11 +88,15 @@ namespace syle::vm_devices {
 
     io_tx_status vdev::handle_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value, uint64_t vm_now_100ns,
                                    void *commit_ctx, bool (*commit_insn)(void *, uint64_t), uint32_t cpu_id) noexcept {
-        if (_quiesced || failed() || !commit_insn)
+        if (!commit_insn)
             return io_tx_status::rejected;
         detail::atomic_tx_guard guard(_tx, cpu_id);
         if (!guard.admitted())
             return io_tx_status::fatal;
+        if (_quiesced || failed()) {
+            guard.commit();
+            return io_tx_status::rejected;
+        }
 
         if (_devs.hpet && _devs.hpet_guard && gpa >= hpet_mmio_base && gpa < hpet_mmio_base + hpet_mmio_size) {
             const unsigned offset = static_cast<unsigned>(gpa - hpet_mmio_base);
@@ -111,11 +117,15 @@ namespace syle::vm_devices {
     io_tx_status vdev::handle_pio(const pio_exit &ex, uint64_t &rax, uint64_t rdx, uint64_t vm_now_ticks,
                                   uint64_t guest_rflags, void *rip_ctx, bool (*commit_rip)(void *, uint64_t),
                                   uint32_t cpu_id) noexcept {
-        if (_quiesced || failed() || !commit_rip)
+        if (!commit_rip)
             return io_tx_status::rejected;
         detail::atomic_tx_guard guard(_tx, cpu_id);
         if (!guard.admitted())
             return io_tx_status::fatal;
+        if (_quiesced || failed()) {
+            guard.commit();
+            return io_tx_status::rejected;
+        }
 
         pio_decoded peek{};
         if (!decode_pio_byte(ex, rdx, true, peek)) {

@@ -4,7 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static struct firmware_vm a,b;
+static struct vm_device_state a_devices,b_devices;
+static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
 #ifdef SYLE_M2_WINDOWS
 static struct firmware_vm *hpet_vm;
 static uint64_t hpet_time;
@@ -19,9 +20,9 @@ static void uart_out(struct lpd_domain *d,unsigned reg,uint8_t value){
  assert(lpd_uart_io(d,g,0x1000,g[3]<<16,1,0,write_vmcs));
 }
 int main(void){
- struct lpd_domain *x=&a.devices.legacy,*y=&b.devices.legacy;
+ struct lpd_domain *x=&a.devices.state->legacy,*y=&b.devices.state->legacy;
  assert(lpd_init(x,(uintptr_t)x)&&lpd_init(y,(uintptr_t)y));
- a.devices.legacy_ready=b.devices.legacy_ready=true;
+ a.devices.state->legacy_ready=b.devices.state->legacy_ready=true;
  assert(x->uart.irq_context==x&&y->uart.irq_context==y);
  uart_out(x,1,1);uart_out(x,4,8);
  uart_out(y,1,1);uart_out(y,4,8);
@@ -38,25 +39,25 @@ int main(void){
  assert(x->uart.irq_context==x&&y->uart.irq_context==y&&lpd_valid(y));
  /* These are C/POD fixtures. Reset their static banks in place: two Windows
   * aggregate temporaries otherwise exceed the host's ordinary stack limit. */
- memset(&a,0,sizeof a);memset(&b,0,sizeof b);
+ memset(&a,0,sizeof a);memset(&b,0,sizeof b);a.devices.state=&a_devices;b.devices.state=&b_devices;memset(&a_devices,0,sizeof a_devices);memset(&b_devices,0,sizeof b_devices);
  a.bsp.firmware_apic.reference=a.bsp.firmware_apic.clock.timer.origin=100;
  b.bsp.firmware_apic.reference=b.bsp.firmware_apic.clock.timer.origin=200;
- assert(disk_tick(&a)&&!a.devices.legacy_ready);
+ assert(disk_tick(&a)&&!a.devices.state->legacy_ready);
  assert(disk_legacy_init(&a)&&disk_legacy_init(&b));
- assert(a.devices.legacy.uart.irq_context==&a.devices.legacy&&b.devices.legacy.uart.irq_context==&b.devices.legacy);
+ assert(a.devices.state->legacy.uart.irq_context==&a.devices.state->legacy&&b.devices.state->legacy.uart.irq_context==&b.devices.state->legacy);
 #ifdef SYLE_M2_WINDOWS
- assert(a.devices.legacy.master.sources==57&&hpet_vm==&b&&hpet_time==200);
+ assert(a.devices.state->legacy.master.sources==57&&hpet_vm==&b&&hpet_time==200);
 #else
- assert(a.devices.legacy.master.sources==49);
+ assert(a.devices.state->legacy.master.sources==49);
 #endif
  assert(!disk_legacy_init(&a));
  a.bsp.firmware_apic.reference+=10000000;
- assert(disk_tick(&a)&&a.devices.legacy.timer.tick==LPIT_HZ&&!b.devices.legacy.timer.tick);
+ assert(disk_tick(&a)&&a.devices.state->legacy.timer.tick==LPIT_HZ&&!b.devices.state->legacy.timer.tick);
 #ifdef SYLE_M2_WINDOWS
  assert(hpet_vm==&a&&hpet_time==10000100);
 #endif
  a.bsp.firmware_apic.reference=99;
  assert(!disk_tick(&a)&&disk_tick(&b));
- assert(a.devices.legacy.timer.tick==LPIT_HZ&&!b.devices.legacy.timer.tick);
+ assert(a.devices.state->legacy.timer.tick==LPIT_HZ&&!b.devices.state->legacy.timer.tick);
  puts("legacy VM ownership: UART callback/PIC isolation, failed peer and reinit PASS");
 }

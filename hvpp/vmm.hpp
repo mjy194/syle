@@ -82,37 +82,37 @@ namespace syle {
                        _vm._clock.now_ns(out);
             }
 
-            [[nodiscard]] bool bind_devices(const syle_vm_device_bindings &devs, const syle_vm_irq_sink *sink,
-                                            vm_devices::vdev *(*factory)(void *storage, size_t cap,
-                                                                         const syle_vm_device_bindings &,
-                                                                         const syle_vm_irq_sink *) noexcept,
-                                            void (*teardown)(vm_devices::vdev *) noexcept) noexcept {
-                return vm_operational() && _vm.emplace_devices(devs, sink, factory, teardown);
+            [[nodiscard]] vm_device_state *create_devices() noexcept {
+                return vm_operational() ? _vm.create_devices() : nullptr;
             }
 
-            void unbind_devices() noexcept {
-                if (!_manager_closed)
-                    _vm.unbind_devices();
+            [[nodiscard]] bool bind_devices(const syle_vm_device_bindings &devs,
+                                            const syle_vm_irq_sink *sink) noexcept {
+                return vm_operational() && _vm.emplace_devices(devs, sink);
+            }
+
+            [[nodiscard]] bool unbind_devices() noexcept {
+                return !_manager_closed && _vm.unbind_devices();
             }
 
             [[nodiscard]] vm_devices::vdev *active_devices() noexcept {
                 return vm_operational() ? _vm.devices() : nullptr;
             }
 
-            [[nodiscard]] syle_vm_handle *active_handle() noexcept {
-                return vm_operational() && _vm.devices() ? reinterpret_cast<syle_vm_handle *>(&_vm) : nullptr;
+            [[nodiscard]] syle_vm_handle active_handle() noexcept {
+                return vm_operational() && _vm.devices() ? _vm.runtime_handle() : syle_vm_handle{};
             }
 
             [[nodiscard]] bool bind_exit_handlers(const vm_exit_handlers &handlers) noexcept {
                 return vm_operational() && _vm.bind_exit_handlers(handlers);
             }
 
-            [[nodiscard]] vm_run_result step_exits(uint64_t budget_slices, uint32_t cpu_count,
-                                                   vm_scheduler::runnable_fn is_runnable, fetch_exit_fn fetch_exit,
-                                                   void *ctx) noexcept {
+            [[nodiscard]] vm_run_result run_cpus(uint64_t budget_slices, uint32_t cpu_count,
+                                                 vm_scheduler::runnable_fn is_runnable, const cpu_run_binding *bindings,
+                                                 void *ctx) noexcept {
                 if (!vm_operational())
                     return {VM_ROUND_FAILED, 0};
-                return _vm.step_exits(budget_slices, cpu_count, is_runnable, fetch_exit, ctx);
+                return _vm.run_cpus(budget_slices, cpu_count, is_runnable, bindings, ctx);
             }
 
             [[nodiscard]] bool bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {

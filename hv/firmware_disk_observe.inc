@@ -22,7 +22,7 @@ static bool disk_transport_init(struct firmware_vm *vm,struct vro_io io,const ui
 #endif
  return persistent_init(vm,io,bytes,size,retain);
 #else
- return vrt_init(&vm->devices.disk,io,bytes,size);
+ return vrt_init(vm->devices.disk,io,bytes,size);
 #endif
 }
 static bool disk_transport_config(firmware_disk_device *s,unsigned offset,unsigned width,bool write,uint32_t *value){
@@ -44,24 +44,24 @@ bool firmware_disk_bind(const void*p,size_t n){
  if(disk_bytes||!p||n!=64u*1024u*1024u)return false;
  disk_bytes=p;disk_size=n;return true;
 }
-static bool disk_port(const struct firmware_vm *vm,uint16_t p){return vm->devices.disk.bar&&!vm->devices.disk.probe&&(vm->devices.disk.command&1)&&p>=vm->devices.disk.bar&&(uint32_t)p-vm->devices.disk.bar<64;}
+static bool disk_port(const struct firmware_vm *vm,uint16_t p){return vm->devices.disk->bar&&!vm->devices.disk->probe&&(vm->devices.disk->command&1)&&p>=vm->devices.disk->bar&&(uint32_t)p-vm->devices.disk->bar<64;}
 static bool disk_read_field(void*x,uint32_t field,uint64_t*out){(void)x;return rd(field,out);}
 static bool disk_cpu_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,bool config){
- struct firmware_block_access *guard=&vm->devices.disk_access;
+ struct firmware_block_access *guard=&vm->devices.state->disk_access;
  if(guard->busy){guard->failed=true;return false;}
- if(guard->failed||vm->devices.disk.failed||!len||len>15||rip>UINT64_MAX-len)return false;
+ if(guard->failed||vm->devices.disk->failed||!len||len>15||rip>UINT64_MAX-len)return false;
  uint8_t b[15];unsigned available=(unsigned)vm_instruction_fetch(vm,rip,b);
  unsigned size=q&7,width=size==3?4:size==1?2:1,port=(q>>16)&65535;
  bool input=(q&8)!=0;
- if(vm->devices.disk.failed||!observation_ok()||!vmx_scalar_io_encoding(q,len,b,available)||
+ if(vm->devices.disk->failed||!observation_ok()||!vmx_scalar_io_encoding(q,len,b,available)||
     (!(q&64)&&(uint16_t)g[3]!=port))return false;
  uint32_t value=(uint32_t)g[0];
  if(width<4)value&=(1u<<(width*8))-1;
  if(config){
-  unsigned off=(vm->devices.pci.pci.address&252)+(port-0xcfc);
+  unsigned off=(vm->devices.state->pci.pci.address&252)+(port-0xcfc);
   if(!input&&off==16&&width==4&&value!=UINT32_MAX){
    uint32_t base=value&0xffffffc0u;
-   if(base&&(base<0xc000||base>0xdfc0||(base<vm->devices.console.bar+8&&vm->devices.console.bar<base+64)))return false;
+   if(base&&(base<0xc000||base>0xdfc0||(base<vm->devices.state->console.bar+8&&vm->devices.state->console.bar<base+64)))return false;
   }
  }
  /* No guest debug-trap delivery is implemented by this I/O adapter. Capture
@@ -70,22 +70,22 @@ static bool disk_cpu_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint6
  if(!vmx_capture_quiet_retirement(&retirement,0,disk_read_field))return false;
  guard->busy=true;
 #ifdef SYLE_BOOT_PERF
- if(vm->devices.disk.deferred&&!input){
-  bool queue_reset=!config&&!value&&(port==vm->devices.disk.bar+8u||port==vm->devices.disk.bar+18u);
-  bool stop_dma=config&&((vm->devices.pci.pci.address&252)+(port-0xcfc)==4)&&!(value&4);
-  if((queue_reset||stop_dma)&&(!persistent_drain(vm)||guard->failed||!guard->busy||vm->devices.disk.failed))goto failed;
+ if(vm->devices.disk->deferred&&!input){
+  bool queue_reset=!config&&!value&&(port==vm->devices.disk->bar+8u||port==vm->devices.disk->bar+18u);
+  bool stop_dma=config&&((vm->devices.state->pci.pci.address&252)+(port-0xcfc)==4)&&!(value&4);
+  if((queue_reset||stop_dma)&&(!persistent_drain(vm)||guard->failed||!guard->busy||vm->devices.disk->failed))goto failed;
  }
 #endif
- __typeof__(vm->devices.disk) next=vm->devices.disk;bool ok;
+ __typeof__(*vm->devices.disk) next=*vm->devices.disk;bool ok;
  if(config){
-  unsigned off=(vm->devices.pci.pci.address&252)+(port-0xcfc);
+  unsigned off=(vm->devices.state->pci.pci.address&252)+(port-0xcfc);
   ok=disk_transport_config(&next,off,width,!input,&value);
  }else{
   unsigned off=port-next.bar;
   if(!input&&off==8&&value){
    uint8_t a[2],u[2];uint64_t base=(uint64_t)value<<12;
-   if(!next.io.read(next.io.ctx,base+2050,a,2)||guard->failed||!guard->busy||vm->devices.disk.failed||
-      !next.io.read(next.io.ctx,base+4098,u,2)||guard->failed||!guard->busy||vm->devices.disk.failed||
+   if(!next.io.read(next.io.ctx,base+2050,a,2)||guard->failed||!guard->busy||vm->devices.disk->failed||
+      !next.io.read(next.io.ctx,base+4098,u,2)||guard->failed||!guard->busy||vm->devices.disk->failed||
       a[0]||a[1]||u[0]||u[1])goto failed;
   }
 #ifdef SYLE_BOOT_PERF
@@ -96,20 +96,20 @@ static bool disk_cpu_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint6
 #ifdef SYLE_BOOT_PERF
   if(notify){
    uint64_t ticks=fmp_tsc()-start;
-   vm->devices.block_work.ticks+=ticks;
-   if(ticks>vm->devices.block_work.max_ticks)vm->devices.block_work.max_ticks=ticks;
+   vm->devices.state->block_work.ticks+=ticks;
+   if(ticks>vm->devices.state->block_work.max_ticks)vm->devices.state->block_work.max_ticks=ticks;
   }
 #endif
  }
- if(!ok||guard->failed||!guard->busy||vm->devices.disk.failed||
-    !vmx_retire(retirement.flags,retirement.blocking,rip+len,&guard->failed,&guard->busy,0,pic_write)||guard->failed||!guard->busy||vm->devices.disk.failed){vm->devices.disk.failed=true;
+ if(!ok||guard->failed||!guard->busy||vm->devices.disk->failed||
+    !vmx_retire(retirement.flags,retirement.blocking,rip+len,&guard->failed,&guard->busy,0,pic_write)||guard->failed||!guard->busy||vm->devices.disk->failed){vm->devices.disk->failed=true;
 #ifdef SYLE_FIRMWARE_PERSISTENT
-  vm->devices.disk.backend.failure_line=next.backend.failure_line;
+  vm->devices.disk->backend.failure_line=next.backend.failure_line;
 #endif
-  vm->devices.disk.backend.failed=true;vfr_abort(&vm->devices.disk_ram);goto failed;}
- vm->devices.disk=next;
+  vm->devices.disk->backend.failed=true;vfr_abort(&vm->devices.disk_ram);goto failed;}
+ *vm->devices.disk=next;
 #ifdef SYLE_FIRMWARE_PERSISTENT
- if(!persistent_irq(vm,vrwt_irq(&vm->devices.disk))||guard->failed||!guard->busy||vm->devices.disk.failed){vm->devices.disk.failed=true;goto failed;}
+ if(!persistent_irq(vm,vrwt_irq(vm->devices.disk))||guard->failed||!guard->busy||vm->devices.disk->failed){vm->devices.disk->failed=true;goto failed;}
 #endif
  if(input){uint64_t mask=width==4?UINT32_MAX:(UINT64_C(1)<<(width*8))-1;g[0]=width==4?value:(g[0]&~mask)|value;}
  guard->busy=false;return true;
@@ -214,8 +214,8 @@ static bool disk_cpu_pit2_io(struct firmware_vm *vm,uint64_t *g,uint64_t rip,uin
  uint64_t delta=vm->bsp.firmware_apic.reference-vm->bsp.firmware_apic.clock.timer.origin;
  if(delta/10000000>UINT64_MAX/LPIT_HZ)return false;
  uint64_t tick=(delta/10000000)*LPIT_HZ+(delta%10000000)*LPIT_HZ/10000000;
- if(!vm->devices.pit2_ready){if(!lpit2_init(&vm->devices.pit2,tick))return false;vm->devices.pit2_ready=true;}
- return lpit2_io(&vm->devices.pit2,g,rip,0,30,q,len,tick,0,pic_write)==LPIT_COMMITTED;
+ if(!vm->devices.state->pit2_ready){if(!lpit2_init(&vm->devices.state->pit2,tick))return false;vm->devices.state->pit2_ready=true;}
+ return lpit2_io(&vm->devices.state->pit2,g,rip,0,30,q,len,tick,0,pic_write)==LPIT_COMMITTED;
 }
 static bool disk_pit2_io(uint64_t rip,uint64_t q,unsigned len){
  uint8_t bytes[15];unsigned n=(unsigned)io_instruction_fetch(rip,bytes);
@@ -249,7 +249,7 @@ static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint6
 static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now);
 #endif
 static bool disk_tick(struct firmware_vm *vm){
- if(!vm->devices.legacy_ready)return true;
+ if(!vm->devices.state->legacy_ready)return true;
  if(vm->bsp.firmware_apic.reference<vm->bsp.firmware_apic.clock.timer.origin)return false;
  uint64_t d=vm->bsp.firmware_apic.reference-vm->bsp.firmware_apic.clock.timer.origin;
  if(d/10000000>UINT64_MAX/LPIT_HZ)return false;
@@ -257,7 +257,7 @@ static bool disk_tick(struct firmware_vm *vm){
 #ifdef SYLE_M2_WINDOWS
  if(!firmware_hpet_tick(vm,vm->bsp.firmware_apic.reference))return false;
 #endif
- return lpd_tick(&vm->devices.legacy,t);
+ return lpd_tick(&vm->devices.state->legacy,t);
 }
 static bool disk_legacy_init(struct firmware_vm *vm){
 #ifdef SYLE_M2_WINDOWS
@@ -265,27 +265,27 @@ static bool disk_legacy_init(struct firmware_vm *vm){
 #else
  const uint8_t pic_sources=49; /* timer, ISA UART, block IRQ */
 #endif
- if(vm->devices.legacy_ready||!lpd_init_sources(&vm->devices.legacy,(uint64_t)(uintptr_t)&vm->devices.legacy,pic_sources))return false;
+ if(vm->devices.state->legacy_ready||!lpd_init_sources(&vm->devices.state->legacy,(uint64_t)(uintptr_t)&vm->devices.state->legacy,pic_sources))return false;
 #ifdef SYLE_M2_DUAL_VCPU
- vm->devices.legacy.replay_periodic=true;
+ vm->devices.state->legacy.replay_periodic=true;
 #endif
- vm->devices.legacy_ready=true;return disk_tick(vm);
+ vm->devices.state->legacy_ready=true;return disk_tick(vm);
 }
 static bool disk_pic_route(struct firmware_vm *vm,uint64_t primary_caps,bool intercept_db){
  if(vm->bsp.legacy_pic.route_busy){vm->bsp.legacy_pic.route_failed=true;return false;}
  if(vm->bsp.legacy_pic.route_failed)return false;
  if(vm->bsp.legacy_pic.active)return true;
- if(!vm->devices.legacy_ready||!irq_identity()||!flq_pic_quiet(&vm->devices.pic)||!vm->bsp.irq_session.ready||
+ if(!vm->devices.state->legacy_ready||!irq_identity()||!flq_pic_quiet(&vm->devices.state->pic)||!vm->bsp.irq_session.ready||
  vm->bsp.irq_session.failed||vm->bsp.irq_session.busy||vm->bsp.irq_session.active_attempt||vm->bsp.irq_session.event.phase!=LEI_IDLE||
  !vm->bsp.irq_session.owner.masked||vm->bsp.irq_session.owner.pending||vm->bsp.irq_session.owner.in_service||vm->bsp.irq_session.owner.reserved||
- vm->bsp.irq_window.armed||vm->bsp.halt.halted||!lpd_valid(&vm->devices.legacy)||vm->devices.legacy.master.initialized||
- vm->devices.legacy.master.irr||vm->devices.legacy.master.isr||vm->devices.legacy.master.reserved.serial)return false;
+ vm->bsp.irq_window.armed||vm->bsp.halt.halted||!lpd_valid(&vm->devices.state->legacy)||vm->devices.state->legacy.master.initialized||
+ vm->devices.state->legacy.master.irr||vm->devices.state->legacy.master.isr||vm->devices.state->legacy.master.reserved.serial)return false;
  /* ICW1 reinitializes the cold source-free master. Preserve the slave's live
   * masks/configuration; PIT and UART state remain in this same device domain. */
- struct lpic_state slave=vm->devices.pic;slave.master=255;
+ struct lpic_state slave=vm->devices.state->pic;slave.master=255;
  struct lpr_runtime runtime;
  struct fag_state apic=vm->bsp.firmware_apic.device;
- if(!lpr_init(&runtime,&vm->devices.legacy.master,primary_caps)||!fag_lint0_route_enable(&apic))return false;
+ if(!lpr_init(&runtime,&vm->devices.state->legacy.master,primary_caps)||!fag_lint0_route_enable(&apic))return false;
  vm->bsp.legacy_pic.route_busy=true;
  uint64_t bitmap;
  bool read_ok=rd(0x4004,&bitmap);
@@ -299,7 +299,7 @@ static bool disk_pic_route(struct firmware_vm *vm,uint64_t primary_caps,bool int
  if(!irq_write(0,0x4004,exceptions)||vm->bsp.legacy_pic.route_failed||!vm->bsp.legacy_pic.route_busy){
   vm->bsp.legacy_pic.route_failed=true;vm->bsp.legacy_pic.route_busy=false;return false;
  }
- vm->devices.legacy.slave=slave;vm->bsp.legacy_pic.runtime=runtime;
+ vm->devices.state->legacy.slave=slave;vm->bsp.legacy_pic.runtime=runtime;
  vm->bsp.firmware_apic.device=apic;
  vm->bsp.legacy_pic.route_busy=false;
  /* Publish route ownership only after the VMCS update succeeds. */
@@ -307,11 +307,11 @@ static bool disk_pic_route(struct firmware_vm *vm,uint64_t primary_caps,bool int
  log_text("OVMF.DISK PIC_ExtINT_route enabled old_APIC_timer_masked_no_pending1\n");return true;
 }
 static bool disk_pic_entry_ok(const struct firmware_vm *vm,uint64_t flags){
- return !vm->bsp.legacy_pic.route_failed&&!vm->bsp.legacy_pic.route_busy&&vm->bsp.legacy_pic.active&&vm->devices.legacy_ready&&!vm->bsp.legacy_pic.runtime.failed&&
+ return !vm->bsp.legacy_pic.route_failed&&!vm->bsp.legacy_pic.route_busy&&vm->bsp.legacy_pic.active&&vm->devices.state->legacy_ready&&!vm->bsp.legacy_pic.runtime.failed&&
  vm->bsp.firmware_apic.device.lint0_extint_routed&&!vm->bsp.firmware_apic.device.lint0_extint_deasserted&&
  vm->bsp.firmware_apic.device.apic.lvt[3]==0x700&&(vm->bsp.firmware_apic.device.apic.irq.svr&0x100)&&
  vm->bsp.irq_session.owner.masked&&!vm->bsp.irq_session.owner.pending&&!vm->bsp.irq_session.owner.in_service&&!vm->bsp.irq_session.owner.reserved&&
- !vm->bsp.irq_window.armed&&lpd_entry_ok(&vm->devices.legacy,flags);
+ !vm->bsp.irq_window.armed&&lpd_entry_ok(&vm->devices.state->legacy,flags);
 }
 /* REP OUTSB supports buffered COM1 writes. Commit one
  * byte per exit so each device effect has a matching RSI/RCX update and
@@ -336,18 +336,18 @@ static bool disk_uart_outs(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,ui
  uint64_t regs[15],next_rip=g[2]==1?rip+2:rip;
  for(unsigned i=0;i<15;i++)regs[i]=g[i];
  regs[0]=value;
- if(!lpd_uart_io(&vm->devices.legacy,regs,rip,UINT64_C(0x3f80000),1,&next_rip,disk_uart_outs_commit))return false;
+ if(!lpd_uart_io(&vm->devices.state->legacy,regs,rip,UINT64_C(0x3f80000),1,&next_rip,disk_uart_outs_commit))return false;
  g[4]=next_si;g[2]--;
  bool available;uint8_t byte;
- if(!lpd_recv(&vm->devices.legacy,&available,&byte))return false;
+ if(!lpd_recv(&vm->devices.state->legacy,&available,&byte))return false;
  if(available)console_live_byte(byte);
  return true;
 }
 static bool disk_uart_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
   if(q&16)return disk_uart_outs(vm,g,rip,q,len);
-  if(!lpd_uart_io(&vm->devices.legacy,g,rip,q,len,0,irq_write))return false;
+  if(!lpd_uart_io(&vm->devices.state->legacy,g,rip,q,len,0,irq_write))return false;
   bool available;uint8_t byte;
-  if(!lpd_recv(&vm->devices.legacy,&available,&byte))return false;
+  if(!lpd_recv(&vm->devices.state->legacy,&available,&byte))return false;
   if(available)console_live_byte(byte);
   return true;
 }
@@ -355,7 +355,7 @@ static bool disk_legacy_io(struct firmware_vm *vm,uint64_t primary_caps,bool int
  uint8_t b[15];size_t n=vm_instruction_fetch(vm,rip,b);unsigned p=q>>16;
  if(p==0x3f8&&(q&16))return irq_identity()&&vm_clock_sync(vm)&&disk_tick(vm)&&disk_uart_outs(vm,vm->bsp.native.gpr,rip,q,len);
  if(!vmx_scalar_io_encoding(q,len,b,n)||!irq_identity()||!vm_clock_sync(vm)||!disk_tick(vm))return false;
- if(p==0x80)return lp80_io(&vm->devices.post,vm->bsp.native.gpr,rip,0,30,q,len,0,irq_write);
+ if(p==0x80)return lp80_io(&vm->devices.state->post,vm->bsp.native.gpr,rip,0,30,q,len,0,irq_write);
  /* Explicit unpopulated ISA serial slots: open-bus reads and ignored writes. */
  if((p>=0x2f8&&p<=0x2ff)||(p>=0x3e8&&p<=0x3ef)||(p>=0x2e8&&p<=0x2ef)){
   if((q&7)||!irq_write(0,0x681e,rip+len))return false;
@@ -365,17 +365,17 @@ static bool disk_legacy_io(struct firmware_vm *vm,uint64_t primary_caps,bool int
  if(p>=0x3f8&&p<=0x3ff){
   return disk_uart_io(vm,vm->bsp.native.gpr,rip,q,len);
  }
- if(p==0x40||p==0x43)return lpd_pit_io(&vm->devices.legacy,vm->bsp.native.gpr,rip,q,len,vm->devices.legacy.timer.tick,0,irq_write);
+ if(p==0x40||p==0x43)return lpd_pit_io(&vm->devices.state->legacy,vm->bsp.native.gpr,rip,q,len,vm->devices.state->legacy.timer.tick,0,irq_write);
  if(!vm->bsp.legacy_pic.active&&(!(q&8)&&p==0x20&&(uint8_t)vm->bsp.native.gpr[0]==0x11)){
   if(!disk_pic_route(vm,primary_caps,intercept_db))return false;
  }
  if(!vm->bsp.legacy_pic.active)return false;
- return lpd_ports(&vm->devices.legacy,vm->bsp.native.gpr,rip,q,len,flags,0,irq_write);
+ return lpd_ports(&vm->devices.state->legacy,vm->bsp.native.gpr,rip,q,len,flags,0,irq_write);
 }
 static bool disk_pic_before(struct firmware_vm *vm,bool*staged){
  struct lei_snapshot snap;uint32_t primary;uint64_t value;
  if(!disk_pic_entry_ok(vm,0)||!irq_snapshot(&snap,&primary)||
- !lpr_before(&vm->bsp.legacy_pic.runtime,&vm->devices.legacy.master,&snap,0,disk_read_field,irq_write)||!rd(0x4002,&value))return false;
+ !lpr_before(&vm->bsp.legacy_pic.runtime,&vm->devices.state->legacy.master,&snap,0,disk_read_field,irq_write)||!rd(0x4002,&value))return false;
  vm->bsp.legacy_pic.window=(value&4)!=0;
  *staged=vm->bsp.legacy_pic.runtime.irq.event.phase==LEI_STAGED;
  if(!rd(0x4016,&value)||value!=(*staged?(UINT64_C(0x80000000)|vm->bsp.legacy_pic.runtime.irq.event.vector):0))return false;
@@ -383,7 +383,7 @@ static bool disk_pic_before(struct firmware_vm *vm,bool*staged){
 }
 static bool disk_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,bool*receipt){
  bool staged=vm->bsp.legacy_pic.runtime.irq.event.phase==LEI_STAGED;unsigned source=vm->bsp.legacy_pic.runtime.irq.ticket.source;
- if(!lpr_after(&vm->bsp.legacy_pic.runtime,&vm->devices.legacy.master,proven?PMG_EXIT:PMG_UNKNOWN,reason,vector,0,irq_write))return false;
+ if(!lpr_after(&vm->bsp.legacy_pic.runtime,&vm->devices.state->legacy.master,proven?PMG_EXIT:PMG_UNKNOWN,reason,vector,0,irq_write))return false;
  *receipt=staged;
  if(staged&&source!=0&&source!=4){
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -396,10 +396,10 @@ static bool disk_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,ui
 }
 static bool disk_input(void){
  if(!firmware_vm.bsp.legacy_pic.active)return console_poll();
- if(firmware_vm.devices.legacy.uart.uart.rc)return true;
+ if(firmware_vm.devices.state->legacy.uart.uart.rc)return true;
  uint8_t status;__asm__ volatile("inb %1,%0":"=a"(status):"Nd"((uint16_t)0x3fd));
  if(status==255||(status&0x1e))return false;
- if(status&1){uint8_t b;bool accepted;__asm__ volatile("inb %1,%0":"=a"(b):"Nd"((uint16_t)0x3f8));if(!lpd_send(&firmware_vm.devices.legacy,b,&accepted)||!accepted)return false;}
+ if(status&1){uint8_t b;bool accepted;__asm__ volatile("inb %1,%0":"=a"(b):"Nd"((uint16_t)0x3f8));if(!lpd_send(&firmware_vm.devices.state->legacy,b,&accepted)||!accepted)return false;}
  return true;
 }
 

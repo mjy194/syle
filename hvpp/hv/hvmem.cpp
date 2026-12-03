@@ -1,9 +1,5 @@
 #include "hvmem.hpp"
 
-extern "C" {
-    #include "../../hv/firmware_memory.h"
-}
-
 namespace {
     class operation_guard final {
         public:
@@ -29,40 +25,9 @@ namespace {
             bool _entered;
     };
 
-    bool record_empty(const firmware_memory &memory) noexcept {
-        if (memory.address_space.context || memory.address_space.map_bar || memory.address_space.unmap_bar ||
-            memory.address_space.update_types)
-            return false;
-        if (memory.paging_policy || memory.startup_paging_policy || memory.prepared || memory.quarantined ||
-            memory.eptp || memory.rejected_token || memory.mmio_pd_page || memory.mmio_pt_count || memory.flash_pages ||
-            memory.physical_bits || memory.owner.context || memory.owner.allocate || memory.owner.release ||
-            memory.owner.map || memory.owner.writeback)
-            return false;
-        for (unsigned i = 0; i < FWM_RAM_PAGES; ++i)
-            if (memory.ram[i])
-                return false;
-        for (unsigned i = 0; i < FWM_FLASH_PAGES; ++i)
-            if (memory.flash[i])
-                return false;
-        for (unsigned i = 0; i < FWM_TABLE_PAGES; ++i)
-            if (memory.tables[i])
-                return false;
-        for (unsigned i = 0; i < FWM_HASH_SLOTS; ++i)
-            if (memory.owned_hash[i])
-                return false;
-        for (unsigned i = 0; i < FWM_MMIO_HIGH_PDS; ++i)
-            if (memory.mmio_high_pd_pages[i])
-                return false;
-        for (unsigned i = 0; i < FWM_MAX_MMIO_BARS; ++i)
-            if (memory.mmio_pt_pages[i] || memory.mmio_bars[i].size)
-                return false;
-        return true;
-    }
 }  // namespace
 
 namespace syle {
-    mem_coord::mem_coord(const fwm_cpp_lifecycle_ops &ops) noexcept : _ops(ops) {}
-
     mem_coord::~mem_coord() noexcept {
         if (_published)
             __builtin_trap();
@@ -75,18 +40,12 @@ namespace syle {
         return true;
     }
 
-    bool mem_coord::matches(const fwm_cpp_lifecycle_ops &ops) const noexcept {
-        return _ops.context == ops.context && _ops.can_release == ops.can_release &&
-               _ops.can_retain == ops.can_retain && _ops.quiescent == ops.quiescent &&
-               _ops.invalidate == ops.invalidate;
+    bool mem_coord::can_release() const noexcept {
+        return _provider && (!_published || (_ops.can_release && _ops.can_release(_ops.context)));
     }
 
-    bool mem_coord::can_release(const firmware_memory &record) const noexcept {
-        return _provider && (!_published || _ops.can_release(_ops.context, &record));
-    }
-
-    bool mem_coord::can_retain(const firmware_memory &record) const noexcept {
-        return _provider && _ops.can_retain(_ops.context, &record);
+    bool mem_coord::can_retain() const noexcept {
+        return _provider && (_ops.can_retain && _ops.can_retain(_ops.context));
     }
 
     void mem_coord::publish() noexcept {
@@ -97,45 +56,40 @@ namespace syle {
         _published = false;
     }
 
-    hvmem::hvmem(firmware_memory &record, mem_coord &coord) noexcept : _record(record), _coord(coord) {}
+    hvmem::hvmem(const physical_backing_ops &backing, mem_coord &coord) noexcept : _backing(backing), _coord(coord) {
+        if (!backing.empty || !backing.ready || !backing.quarantined || !backing.release)
+            __builtin_trap();
+    }
 
     hvmem::~hvmem() noexcept {
         if (!closed())
             __builtin_trap();
     }
 
-    bool hvmem::accepts(const firmware_memory &record) noexcept {
-        return record_empty(record);
-    }
-
     bool hvmem::closed() const noexcept {
-        return !_busy && (_phase == fwm_cpp_empty || _phase == fwm_cpp_closed) && record_empty(_record);
-    }
-
-    bool hvmem::owns(const firmware_memory *record) const noexcept {
-        return &_record == record;
+        return !_busy && (_phase == memory_phase::empty || _phase == memory_phase::closed) &&
+               _backing.empty(_backing.context);
     }
 
     bool hvmem::can_reset(bool retained) const noexcept {
-        return !_busy && (retained ? _phase == fwm_cpp_retained : closed());
+        return !_busy && (retained ? _phase == memory_phase::retained : closed());
     }
 
-    bool hvmem::open(const sg_memory_ops &ops, const void *code, size_t code_size, const void *vars, size_t vars_size,
-                     unsigned bits) noexcept {
-        if (!closed() || !_coord.provider() || _generation == UINT64_MAX)
+    bool hvmem::open(bool (*prepare)(void *), void *context) noexcept {
+        if (!prepare || !closed() || !_coord.provider() || _generation == UINT64_MAX)
             return false;
         operation_guard operation(_busy);
         if (!operation)
             return false;
-        _phase = fwm_cpp_opening;
+        _phase = memory_phase::opening;
         ++_generation;
-        if (!fwm_prepare_backing(&_record, &ops, code, code_size, vars, vars_size, bits)) {
-            // fwm_prepare may have freed only a prefix during its own unwind.
-            // Keep the exact original bank and allocator callbacks until close.
-            _phase = _record.quarantined ? fwm_cpp_quarantined : fwm_cpp_failed;
+        if (!prepare(context)) {
+            // A provider may have released only a prefix during its own unwind.
+            // Retain the same backing and callbacks until close succeeds.
+            _phase = _backing.quarantined(_backing.context) ? memory_phase::quarantined : memory_phase::failed;
             return false;
         }
-        _phase = fwm_cpp_ready;
+        _phase = memory_phase::ready;
         return true;
     }
 
@@ -143,12 +97,12 @@ namespace syle {
         operation_guard operation(_busy);
         if (!operation)
             return false;
-        if (_phase != fwm_cpp_ready && _phase != fwm_cpp_published)
+        if (_phase != memory_phase::ready && _phase != memory_phase::published)
             return false;
-        if (!_record.prepared || _record.quarantined)
+        if (!_backing.ready(_backing.context) || _backing.quarantined(_backing.context))
             return false;
         _coord.publish();
-        _phase = fwm_cpp_published;
+        _phase = memory_phase::published;
         return true;
     }
 
@@ -160,17 +114,17 @@ namespace syle {
         operation_guard operation(_busy);
         if (!operation)
             return false;
-        if (_phase == fwm_cpp_opening || _phase == fwm_cpp_quarantined)
+        if (_phase == memory_phase::opening || _phase == memory_phase::quarantined)
             return false;
-        if (!_coord.can_release(_record))
+        if (!_coord.can_release())
             return false;
-        _phase = fwm_cpp_closing;
-        if (!fwm_release(&_record)) {
-            _phase = _record.quarantined ? fwm_cpp_quarantined : fwm_cpp_failed;
+        _phase = memory_phase::closing;
+        if (!_backing.release(_backing.context)) {
+            _phase = _backing.quarantined(_backing.context) ? memory_phase::quarantined : memory_phase::failed;
             return false;
         }
         _coord.released();
-        _phase = fwm_cpp_closed;
+        _phase = memory_phase::closed;
         return true;
     }
 
@@ -178,40 +132,33 @@ namespace syle {
         operation_guard operation(_busy);
         if (!operation)
             return false;
-        if (_phase != fwm_cpp_published && _phase != fwm_cpp_retained)
+        if (_phase != memory_phase::published && _phase != memory_phase::retained)
             return false;
-        if (!_record.prepared || _record.quarantined || !_coord.can_retain(_record))
+        if (!_backing.ready(_backing.context) || _backing.quarantined(_backing.context) || !_coord.can_retain())
             return false;
-        _phase = fwm_cpp_retained;
+        _phase = memory_phase::retained;
         return true;
     }
 
-    bool hvmem::warm_reset(const uint8_t *code, size_t bytes) noexcept {
+    bool hvmem::reinitialize(bool (*prepare)(void *), void *context) noexcept {
         operation_guard operation(_busy);
         if (!operation)
             return false;
-#ifdef SYLE_M2_WINDOWS
-            if (_phase != fwm_cpp_retained || _generation == UINT64_MAX || !_coord.can_retain(_record))
-                return false;
-            ++_generation;
-            _phase = fwm_cpp_opening;
-            if (!fwm_warm_reset(&_record, code, bytes)) {
-                _phase = _record.quarantined ? fwm_cpp_quarantined : fwm_cpp_failed;
-                return false;
-            }
-            // DMA mappings may intentionally remain owned across this path. Retain
-            // the publication obligation even while no guest VMCS is attached.
-            _phase = fwm_cpp_ready;
-            return true;
-#else
-            (void)code;
-            (void)bytes;
+        if (!prepare || _phase != memory_phase::retained || _generation == UINT64_MAX || !_coord.can_retain())
             return false;
-#endif
-
+        ++_generation;
+        _phase = memory_phase::opening;
+        if (!prepare(context)) {
+            _phase = _backing.quarantined(_backing.context) ? memory_phase::quarantined : memory_phase::failed;
+            return false;
+        }
+        // DMA mappings may intentionally remain owned across this path. Retain
+        // the publication obligation even while no guest VMCS is attached.
+        _phase = memory_phase::ready;
+        return true;
     }
 
-    fwm_cpp_info hvmem::query() const noexcept {
+    memory_status hvmem::query() const noexcept {
         return {_phase, _generation, _coord.published(), _coord.provider(), _coord.machine()};
     }
 }  // namespace syle

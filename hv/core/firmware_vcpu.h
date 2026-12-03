@@ -1,7 +1,9 @@
 #ifndef SYLE_FIRMWARE_VCPU_H
 #define SYLE_FIRMWARE_VCPU_H
 #include "../../hvpp/hv/cpu_native.h"
+#include "../../hvpp/vm/exit_dispatch.h"
 #include "../firmware_cpu_mode.h"
+#include "../firmware_platform_id.h"
 #include "../guest_apic.h"
 #include "../../hvpp/vm/vcpu/events.h"
 #include "../../hvpp/hv/tpr_shadow.h"
@@ -43,6 +45,7 @@ struct firmware_vcpu_execution {
     struct lvn_context native;
     struct lvs_state state;
     struct lvs_ops state_ops;
+    struct vm_exit_info exit;
     /* Guest control-register shadows; shared representation for BSP and AP. */
     struct cpu_control_state mode;
     /* Published only after this VMCS permits native paging operations. */
@@ -62,6 +65,7 @@ struct firmware_vcpu_execution {
     struct vcpu_debug_pf debug_pf;
     /* Virtual signature-refresh state, never the host microcode revision. */
     struct lmc_state microcode;
+    struct fpid_state identity; /* Per-vCPU platform-ID instruction failure latch. */
     /* Instruction commit failure receipts, not TPM or physical cache state. */
     struct ftt_state tpm_absent;
     struct fwb_state cache;
@@ -82,6 +86,8 @@ struct firmware_vcpu_execution {
     struct ftis_session irq_session;
     struct ftirt_route irq_route;
     struct fiw_state irq_window;
+    /* Consumed by reason-7 dispatch after fiw_after restored entry controls. */
+    bool irq_window_rechecked;
     struct firmware_legacy_pic_execution legacy_pic;
     /* Instruction retirement/failure receipts belong to this VMCS lifetime.
      * Reset only after execution and VMCS teardown have completed. */

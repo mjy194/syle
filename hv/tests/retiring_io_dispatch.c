@@ -1,7 +1,8 @@
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm firmware_vm;
+static struct vm_device_state devices;
+static struct firmware_vm firmware_vm={.devices={.state=&devices}};
 static unsigned target,calls;
 static bool accept=true;
 static bool record(unsigned kind,uint64_t rip,uint64_t q,unsigned len){
@@ -31,11 +32,11 @@ int main(void){
 #endif
  check(0x60,false,0);check(0x70,true,0);check(0x80,false,0);check(0x3f8,false,0);
  check(0xc000,false,3);check(0xc03f,true,3);check(0xc040,true,0);
- firmware_vm.devices.pci.pci.address=0x80001810;
+ firmware_vm.devices.state->pci.pci.address=0x80001810;
  for(unsigned port=0xcfc;port<=0xcff;port++)check(port,true,4);
- firmware_vm.devices.pci.pci.address=0x80003810;check(0xcfc,true,0);
- firmware_vm.devices.pci.pci.address=0x80001010;check(0xcfc,true,0);
- firmware_vm.devices.pci.pci.address=0x1810;check(0xcfc,true,0);
+ firmware_vm.devices.state->pci.pci.address=0x80003810;check(0xcfc,true,0);
+ firmware_vm.devices.state->pci.pci.address=0x80001010;check(0xcfc,true,0);
+ firmware_vm.devices.state->pci.pci.address=0x1810;check(0xcfc,true,0);
  bool handled=false;calls=0;
  assert(!dispatch_retiring_io(0x1000,UINT64_C(0xcf9)<<16,0,&handled)&&handled&&!calls);
  assert(!dispatch_retiring_io(0x1000,UINT64_C(0xcf9)<<16,UINT64_C(1)<<32,&handled)&&handled&&!calls);

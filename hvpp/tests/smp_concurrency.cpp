@@ -4,10 +4,45 @@
 #include <thread>
 #include <vector>
 
+#include "../support/runtime_gate.hpp"
 #include "../vm/devices/vdev.hpp"
 #include "../vm/exit_dispatch.hpp"
+#include "../vm/vm.hpp"
 
 namespace {
+    void test_device_publication() {
+        syle::vm machine;
+        std::atomic<bool> done{false};
+        std::atomic<unsigned> observed{0};
+        std::thread reader([&] {
+            while (!done.load()) {
+                const auto handle = machine.runtime_handle();
+                if (!machine.acquire_runtime(handle.generation))
+                    continue;
+                auto *devices = machine.devices();
+                assert(devices);
+                assert(!devices->state().disk_attached && !devices->state().block_work.active);
+                assert(machine.runtime_handle().generation == handle.generation);
+                ++observed;
+                machine.release_runtime();
+            }
+        });
+        assert(machine.create_devices());
+        while (!observed.load())
+            std::this_thread::yield();
+        for (unsigned n = 0; n < 500; ++n) {
+            const auto old = machine.runtime_handle();
+            while (!machine.unbind_devices())
+                std::this_thread::yield();
+            assert(!machine.devices());
+            assert(machine.create_devices());
+            assert(!machine.acquire_runtime(old.generation));
+        }
+        done.store(true);
+        reader.join();
+        assert(machine.unbind_devices());
+    }
+
     bool noop_mmio_commit(void *, uint64_t) {
         return true;
     }
@@ -36,7 +71,7 @@ namespace {
             auto &c = *static_cast<shared_ctx *>(raw);
             uint64_t val = 0;
             const auto st =
-                c.dev->handle_mmio(info->guest_gpa, 8, false, val, 100, nullptr, noop_mmio_commit, info->cpu_id);
+                c.dev->handle_mmio(info->guest_gpa, 8, false, val, 100, nullptr, noop_mmio_commit, info->owner_cpu);
             if (st != syle::vm_devices::io_tx_status::committed || val == 0)
                 return VM_EXIT_FAULT;
             ++c.mmio_count;
@@ -55,8 +90,13 @@ namespace {
             threads.emplace_back([&, cpu]() {
                 while (!start.load(std::memory_order_acquire)) {}
                 for (uint32_t i = 0; i < kIters; ++i) {
-                    const vm_exit_info info{
-                        cpu, SYLE_EXIT_EPT_VIOLATION, 1, 0x1000, 4, syle::vm_devices::vdev::hpet_mmio_base, 0, 0x202};
+                    const vm_exit_info info{0,   SYLE_EXIT_EPT_VIOLATION,
+                                            1,   0x1000,
+                                            4,   syle::vm_devices::vdev::hpet_mmio_base,
+                                            0,   0x202,
+                                            0,   0,
+                                            cpu, 0,
+                                            0};
                     const auto act = dispatcher.dispatch(info);
                     assert(act == VM_EXIT_CONTINUE);
                 }
@@ -72,6 +112,55 @@ namespace {
 }  // namespace
 
 int main() {
+    syle::detail::runtime_gate gate;
+    assert(gate.open());
+    const auto generation = gate.generation();
+    std::atomic<bool> held{false}, leave{false};
+    std::thread borrower([&] {
+        assert(gate.acquire(generation));
+        held.store(true);
+        while (!leave.load())
+            std::this_thread::yield();
+        gate.release();
+    });
+    while (!held.load())
+        std::this_thread::yield();
+    assert(!gate.close());
+    assert(!gate.acquire(generation));
+    assert(!gate.open());
+    leave.store(true);
+    borrower.join();
+    assert(gate.close());
+    assert(gate.open());
+    assert(!gate.acquire(generation));
+    assert(gate.acquire(gate.generation()));
+    gate.release();
+    assert(gate.close());
+    assert(gate.open());
+    std::atomic<bool> observed{false}, done{false};
+    std::thread observer([&] {
+        while (!done.load()) {
+            const auto token = gate.generation();
+            if (gate.acquire(token)) {
+                assert(gate.generation() == token);
+                observed.store(true);
+                gate.release();
+            }
+        }
+    });
+    while (!observed.load())
+        std::this_thread::yield();
+    for (unsigned i = 0; i < 500; ++i) {
+        const auto old = gate.generation();
+        while (!gate.close())
+            std::this_thread::yield();
+        assert(gate.open() && gate.generation() == old + 1);
+        assert(!gate.acquire(old));
+    }
+    done.store(true);
+    observer.join();
+    assert(gate.close());
+    test_device_publication();
     test_smp_vdev_and_dispatcher();
     std::puts("P4 #4: SMP 4-CPU atomic_tx_guard serialization (vdev + exit_dispatcher) PASS");
     return 0;

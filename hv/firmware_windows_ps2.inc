@@ -1,6 +1,6 @@
 #include "../include/syle/host_pointer.h"
 #include "devices/ps2_controller.h"
-static void win_ps2_reset(void){ps2_controller_reset(&firmware_vm.devices.ps2);}
+static void win_ps2_reset(void){ps2_controller_reset(&firmware_vm.devices.state->ps2);}
 static uint8_t ps2_read_host(void *ctx,uint16_t port){(void)ctx;return win_ps2_in(port);}
 static bool ps2_write_host(void *ctx,uint16_t port,uint8_t value){(void)ctx;return win_ps2_out(port,value);}
 static bool ps2_pointer_present(void *ctx){(void)ctx;return host_pointer_present();}
@@ -19,11 +19,11 @@ static bool win_ps2_poll(void){
  observe=true;
 #endif
  uint8_t levels;
- if(!ps2_controller_poll(&firmware_vm.devices.ps2,&ps2_ops,firmware_vm.bsp.firmware_apic.reference,
+ if(!ps2_controller_poll(&firmware_vm.devices.state->ps2,&ps2_ops,firmware_vm.bsp.firmware_apic.reference,
                          10000,observe,&levels))return true;
  for(unsigned device=0;device<2;device++){
   unsigned pin=device?12:1;
-  bool ready=(levels&(1u<<device))&&!(firmware_vm.devices.ioapic.io.pins[pin].low&0x10000);
+  bool ready=(levels&(1u<<device))&&!(firmware_vm.devices.state->ioapic.io.pins[pin].low&0x10000);
   if(!firmware_irq_line(&firmware_vm,pin,ready))return false;
  }
  return true;
@@ -35,7 +35,7 @@ static bool win_ps2_io(uint64_t *g,uint64_t ip,uint64_t q,unsigned len){
 #ifdef SYLE_BOOT_PERF
  observe=true;
 #endif
- if(!ps2_controller_access(&firmware_vm.devices.ps2,&ps2_ops,port,(q&8)!=0,&value,
+ if(!ps2_controller_access(&firmware_vm.devices.state->ps2,&ps2_ops,port,(q&8)!=0,&value,
                            firmware_vm.bsp.firmware_apic.reference,observe))return false;
  if(q&8)g[0]=(g[0]&~UINT64_C(255))|value;
  return wr(0x681e,ip+len);

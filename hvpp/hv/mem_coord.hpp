@@ -1,24 +1,24 @@
-#ifndef SYLE_HV_MEM_MEM_COORD_HPP
-#define SYLE_HV_MEM_MEM_COORD_HPP
-#include "memory_api.h"
+#pragma once
 
 namespace syle {
-    /* The production firmware adapter still supplies the existing CPU/Nested/DMA
-     * teardown proof. This coordinator belongs to hv through its registered drain
-     * service. It does not manufacture typed-root or cache-transition receipts. */
+    struct memory_consumers {
+            void *context;
+            const void *machine;
+            bool (*can_release)(void *);
+            bool (*can_retain)(void *);
+    };
+
+    // Resident callbacks prove CPU/DMA consumers have relinquished this resource.
     class mem_coord final {
         public:
-            explicit mem_coord(const fwm_cpp_lifecycle_ops &) noexcept;
+            explicit mem_coord(const memory_consumers &ops) noexcept : _ops(ops) {}
+
             ~mem_coord() noexcept;
             mem_coord(const mem_coord &) = delete;
             mem_coord &operator=(const mem_coord &) = delete;
-            mem_coord(mem_coord &&) = delete;
-            mem_coord &operator=(mem_coord &&) = delete;
-
             bool bind_provider(const void *) noexcept;
-            bool matches(const fwm_cpp_lifecycle_ops &) const noexcept;
-            bool can_release(const firmware_memory &) const noexcept;
-            bool can_retain(const firmware_memory &) const noexcept;
+            bool can_release() const noexcept;
+            bool can_retain() const noexcept;
             void publish() noexcept;
             void released() noexcept;
 
@@ -31,13 +31,12 @@ namespace syle {
             }
 
             const void *machine() const noexcept {
-                return _ops.context;
+                return _ops.machine;
             }
 
         private:
-            fwm_cpp_lifecycle_ops _ops;
+            memory_consumers _ops;
             const void *_provider{};
             bool _published{};
     };
 }  // namespace syle
-#endif

@@ -1,6 +1,6 @@
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
-#include "../../hvpp/hv/memory_api.h"
+#include "../../hvpp/boot/firmware_memory_api.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../linux_host_clock_runtime.h"
 #include <assert.h>
@@ -10,15 +10,15 @@
  * The separate memory_lifecycle test exercises the real C++/page allocator. */
 static struct firmware_vm firmware_vm;
 static struct firmware_host_pool host_pool;
+static bool fmg_bind_dispatch(struct firmware_vm *vm) { return vm == &firmware_vm; }
 static struct lhcr_source clock_source;
 bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
     assert(ctx == &clock_source && sample); return true;
 }
-bool syle_vm_bind_devices(const struct syle_vm_device_bindings *devs, const struct syle_vm_irq_sink *sink) {
-    assert(devs && devs->pic == &firmware_vm.devices.pic && !sink); return true;
-}
-struct syle_vm_handle *syle_vm_active_handle(void) { return 0; }
-void syle_vm_unbind_devices(void) {}
+static struct vm_device_state owned_devices;
+struct vm_device_state *syle_vm_create_devices(void) { owned_devices=(struct vm_device_state){0};return &owned_devices; }
+struct syle_vm_handle syle_vm_active_handle(void) { return (struct syle_vm_handle){0}; }
+bool syle_vm_unbind_devices(void) { assert(!owned_devices.disk_attached&&!owned_devices.block_work.active);return true; }
 static struct fwm_cpp_info memory_info;
 static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory;
 static bool observation_deferred, observation_finished, console_sample_quiet;
@@ -209,6 +209,19 @@ int main(void) {
     memory_info.phase = fwm_cpp_failed; win_warm_restart = true;
     assert(!fmg_release(&firmware_vm));
     assert(!win_warm_restart && !memory_retains && memory_closes == 1 && store_closes == 1 && dma_closes == 1);
+
+    // An outstanding job retains the device bank and prevents any hardware close.
+    setup(); retained_bank(); firmware_vm.control.owned = true;
+    firmware_vm_bind_devices(&firmware_vm,&owned_devices);
+    owned_devices.disk_attached = owned_devices.block_work.active = true;
+    assert(fmg_release(&firmware_vm) && !dma_closes && !store_closes && !memory_closes);
+    assert(firmware_vm.devices.state == &owned_devices && owned_devices.disk_attached);
+    owned_devices.block_work.active = false; firmware_vm.devices.backing.pending = true;
+    assert(fmg_release(&firmware_vm) && !dma_closes);
+    firmware_vm.devices.backing.pending = false; fail_dma = true;
+    assert(fmg_release(&firmware_vm) && owned_devices.disk_attached);
+    fail_dma = false;
+    assert(!fmg_release(&firmware_vm) && !owned_devices.disk_attached && !firmware_vm.devices.disk);
 
     setup(); memory_bound = true;
     assert(!fmg_release(&firmware_vm) && !memory_closes);

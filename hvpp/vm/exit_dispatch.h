@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "../hv/cpu_exit.h"
+
 #ifdef __cplusplus
     extern "C" {
 #endif
@@ -14,6 +16,7 @@
         SYLE_EXIT_CPUID = 10,
         SYLE_EXIT_HLT = 12,
         SYLE_EXIT_INVLPG = 14,
+        SYLE_EXIT_RDPMC = 15,
         SYLE_EXIT_RDTSC = 16,
         SYLE_EXIT_VMCALL = 18,
         SYLE_EXIT_CR_ACCESS = 28,
@@ -21,10 +24,13 @@
         SYLE_EXIT_IO_INSN = 30,
         SYLE_EXIT_RDMSR = 31,
         SYLE_EXIT_WRMSR = 32,
+        SYLE_EXIT_MONITOR_TRAP = 37,
         SYLE_EXIT_PAUSE = 40,
+        SYLE_EXIT_TPR_THRESHOLD = 43,
         SYLE_EXIT_EPT_VIOLATION = 48,
         SYLE_EXIT_EPT_MISCONFIG = 49,
         SYLE_EXIT_PREEMPTION_TIMER = 52,
+        SYLE_EXIT_WBINVD = 54,
         SYLE_EXIT_XSETBV = 55
     };
 
@@ -39,7 +45,7 @@
     };
 
     struct vm_exit_info {
-            uint32_t cpu_id;
+            uint32_t cpu_id; /* Logical vCPU. */
             uint32_t reason;
             uint64_t qualification;
             uint64_t rip;
@@ -47,7 +53,32 @@
             uint64_t guest_gpa;
             uint64_t guest_gla;
             uint64_t guest_rflags;
+            uint64_t vmcs;
+            uint32_t valid;
+            uint32_t owner_cpu;               /* Pinned physical executor, used for reentry detection. */
+            uint32_t vectoring, interruption; /* Valid only with CPU_EXIT_EVENTS. */
     };
+
+    struct vm_exit_receipt {
+            uint32_t reason, vectoring, interruption;
+    };
+
+    /* Exit evidence belongs to this logical CPU and VMCS, before any reentry. */
+    static inline bool vm_exit_receipt_read(const struct vm_exit_info *info, uint32_t cpu_id, uint64_t vmcs,
+                                            struct vm_exit_receipt *out) {
+        if (!out)
+            return false;
+        const struct vm_exit_receipt empty = {0, 0, 0};
+        *out = empty;
+        if (!info || !vmcs || info->cpu_id != cpu_id || info->vmcs != vmcs ||
+            (info->valid & (CPU_EXIT_BASIC | CPU_EXIT_EVENTS)) != (CPU_EXIT_BASIC | CPU_EXIT_EVENTS) ||
+            (info->reason & (1u << 31)))
+            return false;
+        out->reason = info->reason;
+        out->vectoring = info->vectoring;
+        out->interruption = info->interruption;
+        return true;
+    }
 
     typedef enum vm_exit_action (*vm_exit_handler_fn)(void *ctx, const struct vm_exit_info *info);
 
@@ -66,6 +97,15 @@
             vm_exit_handler_fn on_irq_window;
             vm_exit_handler_fn on_preemption_timer;
             vm_exit_handler_fn on_fallback;
+            vm_exit_handler_fn on_invlpg;
+            vm_exit_handler_fn on_rdpmc;
+            vm_exit_handler_fn on_rdtsc;
+            vm_exit_handler_fn on_dr_access;
+            vm_exit_handler_fn on_wbinvd;
+            vm_exit_handler_fn on_xsetbv;
+            vm_exit_handler_fn on_vmx_instruction;
+            vm_exit_handler_fn on_monitor_trap;
+            vm_exit_handler_fn on_tpr_threshold;
     };
 
     /* Stateless table-driven VM-exit dispatch for C runtime adapters. */

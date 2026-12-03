@@ -6,7 +6,7 @@
 
 namespace syle {
 
-    enum class slice_outcome : uint8_t { continue_run = 0, pause_spin, powered_off, reset_requested, faulted };
+    enum class slice_outcome : uint8_t { continue_run = 0, pause_spin, powered_off, reset_requested, faulted, yielded };
 
     /* SMP-safe, reentry-guarded, fail-closed VM-exit router decoupled from platform runners. */
     class exit_dispatcher final {
@@ -18,8 +18,10 @@ namespace syle {
             exit_dispatcher &operator=(exit_dispatcher &&) = delete;
 
             [[nodiscard]] bool bind(const vm_exit_handlers &handlers) noexcept {
-                if (_tx.is_busy() || _tx.is_failed() || _bound)
+                if (_tx.is_busy() || _tx.is_failed())
                     return false;
+                if (_bound)
+                    return same_handlers(handlers);
                 _handlers = handlers;
                 _bound = true;
                 return true;
@@ -48,8 +50,9 @@ namespace syle {
             static constexpr slice_outcome to_slice_outcome(vm_exit_action action) noexcept {
                 switch (action) {
                     case VM_EXIT_CONTINUE:
-                    case VM_EXIT_YIELD:
                         return slice_outcome::continue_run;
+                    case VM_EXIT_YIELD:
+                        return slice_outcome::yielded;
                     case VM_EXIT_PAUSE_BACKOFF:
                         return slice_outcome::pause_spin;
                     case VM_EXIT_POWER_OFF:
@@ -64,6 +67,22 @@ namespace syle {
             }
 
         private:
+            bool same_handlers(const vm_exit_handlers &h) const noexcept {
+                return _handlers.ctx == h.ctx && _handlers.on_io == h.on_io && _handlers.on_mmio == h.on_mmio &&
+                       _handlers.on_cpuid == h.on_cpuid && _handlers.on_rdmsr == h.on_rdmsr &&
+                       _handlers.on_wrmsr == h.on_wrmsr && _handlers.on_cr_access == h.on_cr_access &&
+                       _handlers.on_hlt == h.on_hlt && _handlers.on_pause == h.on_pause &&
+                       _handlers.on_exception == h.on_exception && _handlers.on_external_irq == h.on_external_irq &&
+                       _handlers.on_irq_window == h.on_irq_window &&
+                       _handlers.on_preemption_timer == h.on_preemption_timer &&
+                       _handlers.on_fallback == h.on_fallback && _handlers.on_invlpg == h.on_invlpg &&
+                       _handlers.on_rdpmc == h.on_rdpmc && _handlers.on_rdtsc == h.on_rdtsc &&
+                       _handlers.on_dr_access == h.on_dr_access && _handlers.on_wbinvd == h.on_wbinvd &&
+                       _handlers.on_xsetbv == h.on_xsetbv && _handlers.on_vmx_instruction == h.on_vmx_instruction &&
+                       _handlers.on_monitor_trap == h.on_monitor_trap &&
+                       _handlers.on_tpr_threshold == h.on_tpr_threshold;
+            }
+
             vm_exit_handlers _handlers{};
             detail::atomic_tx_state _tx{};
             bool _bound{};

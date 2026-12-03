@@ -48,7 +48,7 @@ namespace syle {
                                      const struct vcpu_event_commit &event) noexcept {
                 if (gp.failed || gp.busy || pf.failed || pf.busy || event.failed || event.busy)
                     return false;
-                if (event.vector && event.vector != 2 && (event.vector < 32 || event.vector > 255))
+                if (event.vector && event.vector != 2 && !vcpu_lapic_irq_vector_valid(event.vector))
                     return false;
                 return static_cast<unsigned>(gp.pending) + static_cast<unsigned>(pf.pending) + (event.vector != 0) <= 1;
             }

@@ -35,19 +35,19 @@ static bool firmware_hpet_pulse(void *context){
  return pm04_pulse3(route->pic,route->pic->domain)&&!d->failed&&d->busy;
 }
 static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){
- if(vm->devices.hpet_access.busy||vm->devices.hpet_access.failed){
-  vm->devices.hpet_access.failed=true;return false;
+ if(vm->devices.state->hpet_access.busy||vm->devices.state->hpet_access.failed){
+  vm->devices.state->hpet_access.failed=true;return false;
  }
- struct firmware_hpet_route route={&vm->devices.ioapic.io,&vm->devices.legacy.master,
-                                   &vm->devices.hpet_delivery};
- return hpet_poll_deliver(&vm->devices.hpet,&vm->devices.hpet_delivery,
+ struct firmware_hpet_route route={&vm->devices.state->ioapic.io,&vm->devices.state->legacy.master,
+                                   &vm->devices.state->hpet_delivery};
+ return hpet_poll_deliver(&vm->devices.state->hpet,&vm->devices.state->hpet_delivery,
                           now,&route,firmware_hpet_pulse);
 }
 #endif
 static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned width,bool write,uint64_t value,
                                  void *context,bool (*commit)(void*,uint64_t)){
- if(vm->devices.hpet_access.busy||vm->devices.hpet_access.failed){
-  vm->devices.hpet_access.failed=true;return false;
+ if(vm->devices.state->hpet_access.busy||vm->devices.state->hpet_access.failed){
+  vm->devices.state->hpet_access.failed=true;return false;
  }
 #ifdef SYLE_M2_WINDOWS
  win_profile_hpet=true;
@@ -60,7 +60,7 @@ static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned wi
 #ifdef SYLE_M2_WINDOWS
  if(!firmware_hpet_tick(vm,sample.tsc))return false;
 #endif
- return hpet_access_commit(&vm->devices.hpet,&vm->devices.hpet_access,
+ return hpet_access_commit(&vm->devices.state->hpet,&vm->devices.state->hpet_access,
                            sample.tsc,off,width,write,value,context,commit);
 }
 static bool firmware_hpet_commit_write(void *context,uint32_t field,uint64_t value){
@@ -86,7 +86,7 @@ static bool firmware_hpet_commit_native(void *context,uint64_t value){
 static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit *e,uint64_t g[15]){
  struct guest_mmio_mov mov;
  if(!firmware_device_mov(m,e,g,&mov,0xfed00000,8))return false;
- struct firmware_hpet_instruction context={&mov,e,g,&firmware_vm.devices.hpet_access};
+ struct firmware_hpet_instruction context={&mov,e,g,&firmware_vm.devices.state->hpet_access};
  const unsigned off=(unsigned)(e->physical-0xfed00000);
  if(off<0x400){
   struct lhc_sample sample;
@@ -98,7 +98,7 @@ static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit 
   if(!firmware_hpet_tick(&firmware_vm,sample.tsc))return false;
 #endif
   uint64_t io_val=mov.store_value;
-  return syle_vm_ctx_handle_mmio(firmware_vm.vm_handle,fmg_selected_lane(),e->physical,
+  return syle_vm_ctx_handle_mmio(firmware_vm.vm_handle,0,e->physical,
                                  mov.width,mov.write,&io_val,sample.tsc,
                                  &context,firmware_hpet_commit_native);
  }

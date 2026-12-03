@@ -1,5 +1,5 @@
-#ifndef SYLE_HV_MEM_FIRMWARE_H
-#define SYLE_HV_MEM_FIRMWARE_H
+#ifndef SYLE_BOOT_FIRMWARE_MEMORY_API_H
+#define SYLE_BOOT_FIRMWARE_MEMORY_API_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

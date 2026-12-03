@@ -456,3 +456,17 @@ namespace syle {
         return true;
     }
 }  // namespace syle
+
+namespace syle {
+    void hvcpu::invalidate_exit() noexcept {
+        if (_native)
+            _native->exit = {};
+    }
+
+    bool hvcpu::read_exit(cpu_exit_snapshot &out) const noexcept {
+        if (!_native || !_data || _data->host_dirty || !(_native->exit.valid & CPU_EXIT_BASIC))
+            return false;
+        out = _native->exit;
+        return true;
+    }
+}  // namespace syle

@@ -34,7 +34,7 @@ int main(void){
  }
  for(unsigned vector=0;vector<=256;vector++){
   a.event_commit.vector=vector;
-  assert(firmware_vcpu_local_events_valid(&a)==(vector==0||vector==2||(vector>=32&&vector<=255)));
+  assert(firmware_vcpu_local_events_valid(&a)==(vector==0||vector==2||(vector>=16&&vector<=255)));
  }
  puts("entry ownership: GP/PF/IRQ/NMI receipts block register bursts, idle instrumentation and unreserved NMI do not, vCPU isolation PASS");
 }

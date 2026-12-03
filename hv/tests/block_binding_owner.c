@@ -1,6 +1,7 @@
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>
+static struct vm_device_state a_devices,b_devices;
 static struct firmware_vm a,b;
 #ifdef SYLE_BOOT_PERF
 static struct host_block_binding boot_store;
@@ -25,8 +26,8 @@ bool host_block_close(struct host_block_binding *binding){
 }
 bool vrwt_init(struct vrwt *disk,struct vro_io io,struct vrw_store store){
  (void)io;initializations++;
- assert(disk==&a.devices.disk||disk==&b.devices.disk);
- assert(store.sectors==100&&store.ctx==(disk==&a.devices.disk?(void*)&a.devices.backing:(void*)&b.devices.backing));
+ assert(disk==a.devices.disk||disk==b.devices.disk);
+ assert(store.sectors==100&&store.ctx==(disk==a.devices.disk?(void*)&a.devices.backing:(void*)&b.devices.backing));
  return init_ok;
 }
 #include "adapter.inc"
@@ -35,10 +36,11 @@ static bool prepare(struct firmware_vm *vm,bool retain){
  return persistent_init(vm,(struct vro_io){0},&seed,64u*1024u*1024u,retain);
 }
 int main(void){
+ firmware_vm_bind_devices(&a,&a_devices);firmware_vm_bind_devices(&b,&b_devices);
  assert(prepare(&a,false)&&binds==1&&initializations==1);
  assert(!b.devices.backing.store.sectors);
 #ifdef SYLE_BOOT_PERF
- assert(a.devices.disk.deferred);
+ assert(a.devices.disk->deferred);
 #endif
  assert(prepare(&a,true)&&binds==1&&initializations==2);
  a.devices.backing.pending=true;

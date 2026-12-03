@@ -83,6 +83,7 @@ sh hv/tests/uart_outs_owner.sh
 sh hv/tests/instruction_fetch_owner.sh
 sh hv/tests/device_mov.sh
 # Firmware memory ownership, explicit paging and instruction retirement.
+sh hv/tests/hvmem.sh
 sh hv/tests/memory_lifecycle.sh
 SYLE_MEMORY_TEST_PROFILE=windows sh hv/tests/memory_lifecycle.sh
 sh hv/tests/firmware_memory_owner.sh
@@ -227,6 +228,20 @@ sh hv/tests/vclock_vdev.sh
 sh hv/tests/vm_step_scheduler.sh
 
 sh hv/tests/exit_dispatch.sh
+sh hv/tests/firmware_dispatch.sh
+sh hv/tests/registered_exits.sh
+sh hv/tests/cr_exit.sh
+sh hv/tests/msr_exit.sh
+sh hv/tests/instruction_exits.sh
+sh hv/tests/async_exits.sh
+sh hv/tests/peer_stage.sh
+sh hv/tests/burst_adapters.sh
+sh hv/tests/ap_continuation.sh
+sh hv/tests/ap_exit_receipt.sh
+sh hv/tests/ap_cpu_exits.sh
+sh hv/tests/cpu_instructions.sh
+sh hv/tests/ap_instruction_dispatch.sh
+sh hv/tests/cpu_exit.sh
 sh hv/tests/runtime_abi_bridge.sh
 
 sh hv/tests/arch_forward_chain.sh

@@ -302,8 +302,23 @@ static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t
 
 #endif
 
+static bool native_exit_read(void *, uint32_t field, uint64_t *value) {
+    unsigned char bad;
+    __asm__ volatile("vmread %2,%1;setna %0" : "=qm"(bad), "=r"(*value) : "r"((uint64_t)field) : "cc", "memory");
+    return !bad;
+}
+
+static uint64_t native_exit_identity(void *) {
+    uint64_t current;
+    unsigned char bad;
+    __asm__ volatile("vmptrst %1;setna %0" : "=qm"(bad), "=m"(current)::"cc", "memory");
+    return bad || current == UINT64_MAX ? 0 : current;
+}
+
 bool lvn_enter(void *ctx) {
     auto *c = static_cast<lvn_context *>(ctx);
+    if (c)
+        c->exit = {};
     if (!c || !c->enabled || c->resume > 1 || !allowed(c))
         return false;
 #ifdef SYLE_M2_WINDOWS
@@ -322,10 +337,16 @@ bool lvn_enter(void *ctx) {
             native_xcr0(c->owner_xcr0);
             native_set_cr4(cr4);
         }
+        if (ran)
+            (void)cpu_exit_capture(&c->exit, c, native_exit_read, native_exit_identity);
+        return ran;
+#else
+        const bool ran = lvn_enter_raw(ctx);
+        if (ran)
+            (void)cpu_exit_capture(&c->exit, c, native_exit_read, native_exit_identity);
         return ran;
 #endif
 
-    return lvn_enter_raw(ctx);
 }
 
 static bool bind(struct lvn_context *c, struct lvs_ops *o) {

@@ -44,11 +44,11 @@ static enum lvs_result win_run_backend(void *context,struct lvs_state *s,const s
  return result;
 }
 static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
- return syle_vcpu_run_with(s,o,(void*)(uintptr_t)id,win_run_backend);
+ return firmware_run_cpu(id,fmp_owner(id),s,o,win_run_backend,(void*)(uintptr_t)id);
 }
 #define FMP_RUN_STATE(id,s,o) win_run(id,s,o)
 #else
-#define FMP_RUN_STATE(id,s,o) lvs_run(s,o)
+#define FMP_RUN_STATE(id,s,o) firmware_run_cpu(id,fmp_owner(id),s,o,0,0)
 #endif
 static bool fmp_acquire_ap(struct fmp_cpu *ap){
  uint64_t cr0,cr4,low,high;

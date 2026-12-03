@@ -10,7 +10,7 @@ bool vcpu_event_stage_irq(struct vcpu_event_commit *commit, struct guest_apic *a
     if (!commit)
         return false;
     uint8_t selected;
-    if (commit->busy || commit->failed || commit->vector || !apic || !write || vector < 32 || vector > 255 ||
+    if (commit->busy || commit->failed || commit->vector || !apic || !write || !vcpu_lapic_irq_vector_valid(vector) ||
         !guest_apic_select(apic, &selected) || selected != vector) {
         commit->failed = true;
         return false;
@@ -45,7 +45,7 @@ bool vcpu_event_commit(struct vcpu_event_commit *commit, struct guest_apic *apic
     if (!commit)
         return false;
     if (commit->busy || commit->failed || !apic || !clear || !host_safe_exit || (reason >> 16) || (vectoring >> 32) ||
-        (vectoring & UINT64_C(0x80000000)) || (vector != 2 && (vector < 32 || vector > 255)) ||
+        (vectoring & UINT64_C(0x80000000)) || (vector != 2 && !vcpu_lapic_irq_vector_valid(vector)) ||
         vector != commit->vector) {
         commit->failed = true;
         return false;

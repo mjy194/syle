@@ -217,7 +217,7 @@ static bool perf_bsp_watch(uint64_t ref){
  for(unsigned i=0;i<8;i++)perf_number(i?",":" irr_lo_to_hi=",apic->irq.irr[i]);
  for(unsigned i=0;i<8;i++)perf_number(i?",":" isr_lo_to_hi=",apic->irq.isr[i]);
  perf_number(" timer_armed=",apic->timer.armed);perf_number(" timer_lvt=",apic->timer.lvt);
- perf_number(" pic_irr=",firmware_vm.devices.legacy.master.irr);perf_number(" pic_imr=",firmware_vm.devices.legacy.master.imr);
+ perf_number(" pic_irr=",firmware_vm.devices.state->legacy.master.irr);perf_number(" pic_imr=",firmware_vm.devices.state->legacy.master.imr);
  perf_number(" pic_window=",firmware_vm.bsp.legacy_pic.window);
  log_text("\n");
  if(irq_trace.hlt.kind&&irq_trace.parked){
@@ -271,7 +271,7 @@ static void perf_begin(void){
  screen_trace=(__typeof__(screen_trace)){0};
  perf_checkpoint=0;
  perf_irq_seen=false;perf_frame_seen=false;perf_user_seen=false;
- firmware_vm.devices.block_work.ticks=0;firmware_vm.devices.block_work.max_ticks=0;
+ firmware_vm.devices.state->block_work.ticks=0;firmware_vm.devices.state->block_work.max_ticks=0;
  perf_early_mark("vm_create");
 }
 /* Emit a five-second history; persist promptly at screen edges, then take
@@ -304,8 +304,8 @@ static bool perf_screen(const struct fdp_stats *d,uint64_t ref){
  perf_number(" ref100ns=",ref);
  perf_number(" polls=",screen_trace.polls);perf_number(" gap100ns=",screen_trace.max_gap);
  perf_number(" frames=",d->frames);perf_number(" lit=",d->lit_pixels);perf_number(" pixels=",d->frame_pixels);
- perf_number(" ramfb_gpa=",firmware_vm.devices.firmware_config.graphics.config.address);
- perf_number(" ramfb_gen=",firmware_vm.devices.firmware_config.graphics.configurations);
+ perf_number(" ramfb_gpa=",firmware_vm.devices.state->firmware_config.graphics.config.address);
+ perf_number(" ramfb_gen=",firmware_vm.devices.state->firmware_config.graphics.configurations);
  perf_number(" sampled_gpa=",d->source_gpa);
  perf_number(" sampled_gen=",d->source_generation);
  perf_number(" rgb_hash=",d->last_hash);
@@ -313,10 +313,10 @@ static bool perf_screen(const struct fdp_stats *d,uint64_t ref){
  perf_windows_display();
 #endif
  perf_number(" exits=",fmg_observed);
- perf_number(" key_ready=",firmware_vm.devices.ps2.key_ready);perf_number(" key_reads=",firmware_vm.devices.ps2.key_reads);
- perf_number(" last_key_ref=",firmware_vm.devices.ps2.last_key_ref);
- perf_number(" read_ticks=",firmware_vm.devices.disk.read_ticks);perf_number(" write_ticks=",firmware_vm.devices.disk.write_ticks);
- perf_number(" flush_ticks=",firmware_vm.devices.disk.flush_ticks);
+ perf_number(" key_ready=",firmware_vm.devices.state->ps2.key_ready);perf_number(" key_reads=",firmware_vm.devices.state->ps2.key_reads);
+ perf_number(" last_key_ref=",firmware_vm.devices.state->ps2.last_key_ref);
+ perf_number(" read_ticks=",firmware_vm.devices.disk->read_ticks);perf_number(" write_ticks=",firmware_vm.devices.disk->write_ticks);
+ perf_number(" flush_ticks=",firmware_vm.devices.disk->flush_ticks);
  uint64_t host_writes;
  if(host_block_write_commands(&firmware_vm.devices.backing,&host_writes))perf_number(" usb_writes=",host_writes);
  log_text("\n");
@@ -336,7 +336,7 @@ static void perf_poll(void){
  uint64_t ref=firmware_vm.bsp.firmware_apic.reference;
  bool dump=perf_screen(&display,ref);
  if(perf_bsp_watch(ref))dump=true;
- if(firmware_vm.devices.block_work.checkpoint_failed){screen_trace.last_dump=0;firmware_vm.devices.block_work.checkpoint_failed=false;}
+ if(firmware_vm.devices.state->block_work.checkpoint_failed){screen_trace.last_dump=0;firmware_vm.devices.state->block_work.checkpoint_failed=false;}
  if(!perf_checkpoint)perf_ref_origin=ref;
  if(perf_checkpoint>=sizeof seconds/sizeof seconds[0]||
     ref-perf_ref_origin<(uint64_t)seconds[perf_checkpoint]*10000000)goto persist;
@@ -358,19 +358,19 @@ static void perf_poll(void){
 #endif
  perf_number(" bsp_guest_ticks=",win_round[0].guest);
  perf_number(" ap_wait_ticks=",wait_ticks);
- perf_number(" reads=",firmware_vm.devices.disk.reads);
- perf_number(" writes=",firmware_vm.devices.disk.writes);
- perf_number(" writeback=",firmware_vm.devices.disk.backend.writeback);
- perf_number(" flushes=",firmware_vm.devices.disk.flushes);
- perf_number(" disk_ticks=",firmware_vm.devices.block_work.ticks);
- perf_number(" max_notify_ticks=",firmware_vm.devices.block_work.max_ticks);
+ perf_number(" reads=",firmware_vm.devices.disk->reads);
+ perf_number(" writes=",firmware_vm.devices.disk->writes);
+ perf_number(" writeback=",firmware_vm.devices.disk->backend.writeback);
+ perf_number(" flushes=",firmware_vm.devices.disk->flushes);
+ perf_number(" disk_ticks=",firmware_vm.devices.state->block_work.ticks);
+ perf_number(" max_notify_ticks=",firmware_vm.devices.state->block_work.max_ticks);
  perf_number(" frames=",display.frames);
  perf_number(" draw_ticks=",display.present_ticks);
  log_text("\n");
  dump=true;
 persist:
  if(dump){
-  if(firmware_vm.devices.backing.usb)firmware_vm.devices.block_work.checkpoint_pending=true;
+  if(firmware_vm.devices.backing.usb)firmware_vm.devices.state->block_work.checkpoint_pending=true;
   screen_trace.last_dump=firmware_vm.bsp.firmware_apic.reference;
  }
 }

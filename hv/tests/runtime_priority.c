@@ -3,10 +3,12 @@
 #include <assert.h>
 #include <stdio.h>
 
-/* Deliberately divergent retired bank, to catch pre-entry copy-back. */
-static struct { struct firmware_interrupt_runtime interrupts;struct firmware_vcpu_execution bsp; struct { struct { struct {
-    bool sci_enabled, timer_irq_enabled, timer_status;
-} pm; } pci; struct {struct {int uart;} uart;} legacy; } devices; } firmware_vm;
+static struct test_device_state {
+ struct {struct {int uart;} uart;} legacy;
+ struct {struct {bool sci_enabled,timer_irq_enabled,timer_status;} pm;} pci;
+} device_state;
+static struct {struct firmware_interrupt_runtime interrupts;struct firmware_vcpu_execution bsp;
+ struct {struct test_device_state *state;} devices;} firmware_vm={.devices={.state=&device_state}};
 static uint64_t event;
 static uint64_t blocking;
 static bool write_ok = true;

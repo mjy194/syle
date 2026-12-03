@@ -788,7 +788,7 @@ static bool nested_device_access(struct nested_l1_context *ctx,uint64_t base){
   if(mov.width!=4||!win_irq_active()||!win_ioapic_register(off,mov.write,&value32))return false;
   value64=value32;
  }else if(base==UINT64_C(0xfed00000)){
-  struct nested_hpet_instruction commit={ctx,&mov,flags,block,&firmware_vm.devices.hpet_access};
+  struct nested_hpet_instruction commit={ctx,&mov,flags,block,&firmware_vm.devices.state->hpet_access};
   return firmware_hpet_access(&firmware_vm,off,mov.width,mov.write,value64,&commit,nested_hpet_commit);
  }else return false;
  if(!mov.write&&!vcpu_reg_write(ctx->l1_native->gpr,mov.reg,value64))return false;
@@ -873,7 +873,7 @@ static bool nested_execute_slice(void){
 #ifdef SYLE_M2_HOST_PARALLEL
    outcome=fmp_nested_run(ctx,attempt==0);
 #else
-   outcome=lvs_run(ctx->l1_state,ctx->l1_ops);
+   outcome=firmware_run_cpu((unsigned)(ctx-firmware_vm.nested),0,ctx->l1_state,ctx->l1_ops,0,0);
 #endif
    ctx->l1_native->resume=previous_resume;
   }

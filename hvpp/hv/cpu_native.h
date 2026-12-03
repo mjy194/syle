@@ -5,6 +5,7 @@
 #endif
 
     #include "arch_state.h"
+    #include "cpu_exit.h"
 
     struct lvn_context {
             uint64_t gpr[15]; /* AX BX CX DX SI DI BP R8..R15; RSP/RIP/RFLAGS in VMCS */
@@ -28,6 +29,7 @@
                 uint32_t extra_cr4, guest_xcr0, owner_xcr0;
 #endif
 
+            struct cpu_exit_snapshot exit;
     };
 
     /* Exclusive pinned BSP, IF=0, no NMI xstate/MSR use, resident trusted buffers.

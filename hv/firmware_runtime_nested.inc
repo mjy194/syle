@@ -32,7 +32,7 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
  for(unsigned owner=1;owner<FMP_HOST_CPUS;owner++)
   if(group[owner])fmp_submit(&host_pool.aps[owner-1],FMP_RUN,1,group[owner]-firmware_vm.nested);
  if(group[0]){
-  result[0]=lvs_run(group[0]->l1_state,group[0]->l1_ops);
+  result[0]=firmware_run_cpu((unsigned)(group[0]-firmware_vm.nested),0,group[0]->l1_state,group[0]->l1_ops,0,0);
   if(result[0]==LVS_EXIT&&group[0]->l1_native->entry_status==1){
    uint64_t reason;
    if(!lvb_read(&host_pool.bsp.backend,0x4402,&reason))fatal();

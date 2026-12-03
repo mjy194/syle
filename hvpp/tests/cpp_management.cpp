@@ -145,18 +145,20 @@ static void production_run_handoff() {
     backend_data state{&root};
     state.drive_run = true;
     assert(root.initialize(7, &backend, &state, nullptr, nullptr) && root.enable() == 0);
-    const vm_run_ops ops{&state, nullptr,
-                         [](void *ctx, uint64_t, uint64_t *used) {
+    const vm_run_ops ops{&state,
+                         nullptr,
+                         {[](void *ctx, uint64_t, uint64_t *used) {
                              auto &f = *static_cast<backend_data *>(ctx);
                              assert(f.root->disable() == -SYLE_GUEST_EBUSY);
                              ++f.rounds;
                              *used = 1;
                              return VM_ROUND_CONTINUE;
-                         },
+                         }},
                          0};
     assert(root.bind_execution(ops, 3));
     const auto handle = root.call(7, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
-    assert(handle > 0 && root.call(7, SYLE_GUEST_START, handle, 0) == 0 && state.rounds == 3);
+    assert(handle > 0 && root.create_devices());
+    assert(root.call(7, SYLE_GUEST_START, handle, 0) == 0 && state.rounds == 3);
     assert(root.call(7, SYLE_GUEST_STEP, handle, 0) == 0 && state.rounds == 6);
     assert(root.call(7, SYLE_GUEST_STOP, handle, 0) == 0);
     assert(root.shutdown() == 0);

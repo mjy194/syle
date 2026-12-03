@@ -1,34 +1,59 @@
-#ifndef SYLE_HV_MEM_HVMEM_HPP
-#define SYLE_HV_MEM_HVMEM_HPP
+#pragma once
+#include <cstdint>
+
 #include "mem_coord.hpp"
 
 namespace syle {
+    enum class memory_phase : uint8_t {
+        empty,
+        opening,
+        ready,
+        published,
+        retained,
+        closing,
+        closed,
+        failed,
+        quarantined
+    };
+
+    struct memory_status {
+            memory_phase phase;
+            uint64_t generation;
+            bool published;
+            const void *provider;
+            const void *machine;
+    };
+
+    struct physical_backing_ops {
+            void *context;
+            bool (*empty)(void *);
+            bool (*ready)(void *);
+            bool (*quarantined)(void *);
+            bool (*release)(void *);
+    };
+
+    // Owns one backing resource lifecycle. Providers retain partial allocations on failure.
+    // No image format, address layout or guest policy is interpreted here.
     class hvmem final {
         public:
-            hvmem(firmware_memory &, mem_coord &) noexcept;
+            hvmem(const physical_backing_ops &, mem_coord &) noexcept;
             ~hvmem() noexcept;
             hvmem(const hvmem &) = delete;
             hvmem &operator=(const hvmem &) = delete;
-            hvmem(hvmem &&) = delete;
-            hvmem &operator=(hvmem &&) = delete;
-
-            static bool accepts(const firmware_memory &) noexcept;
-            bool open(const sg_memory_ops &, const void *, size_t, const void *, size_t, unsigned) noexcept;
+            bool open(bool (*prepare)(void *), void *context) noexcept;
             bool publish() noexcept;
             bool try_close() noexcept;
             bool retain() noexcept;
-            bool warm_reset(const uint8_t *, size_t) noexcept;
+            bool reinitialize(bool (*prepare)(void *), void *context) noexcept;
             bool can_reset(bool retained) const noexcept;
             bool closed() const noexcept;
-            bool owns(const firmware_memory *) const noexcept;
-            fwm_cpp_info query() const noexcept;
+            memory_status query() const noexcept;
 
         private:
-            firmware_memory &_record;
+            physical_backing_ops _backing;
             mem_coord &_coord;
-            fwm_cpp_phase _phase{fwm_cpp_empty};
+            memory_phase _phase{memory_phase::empty};
             uint64_t _generation{};
             bool _busy{};
     };
 }  // namespace syle
-#endif

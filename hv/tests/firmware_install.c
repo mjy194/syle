@@ -30,11 +30,26 @@ bool syle_hv_bind_lane_access(uint32_t count,const struct syle_host_lane_access 
  return true;
 }
 static bool fmg_begin_run(void *context){return context==&firmware_vm;}
-static enum vm_round_outcome fmg_run_round(void *context,uint64_t remaining,uint64_t *used){
+static enum vm_round_outcome fmg_service_cycle(void *context,uint64_t remaining,uint64_t *used){
  assert(context==&firmware_vm&&remaining);*used=1;return VM_ROUND_CONTINUE;
 }
+static enum vm_round_outcome fmg_schedule_peers(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_run_primary(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_clock_burst(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_complete_peers(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_dispatch_primary(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
 bool syle_vm_bind_execution(const struct vm_run_ops *ops,uint64_t budget){
- assert(ops->context==&firmware_vm&&ops->begin==fmg_begin_run&&ops->round==fmg_run_round&&budget==64);
+ assert(ops->context==&firmware_vm&&ops->begin==fmg_begin_run&&ops->stages[0]==fmg_service_cycle&&ops->stages[1]==fmg_schedule_peers&&ops->stages[2]==fmg_run_primary&&ops->stages[3]==fmg_clock_burst&&ops->stages[4]==fmg_complete_peers&&ops->stages[5]==fmg_dispatch_primary&&!ops->stages[6]&&budget==64);
  return true;
 }
 static void log_text(const char *s) { (void)s; }

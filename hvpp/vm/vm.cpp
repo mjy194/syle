@@ -7,7 +7,7 @@
 namespace syle {
 
     vm::~vm() noexcept {
-        if (_state.busy || _state.state != SYLE_GUEST_EMPTY || _owned_devices)
+        if (!_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY || _owned_devices.get())
             __builtin_trap();
     }
 
@@ -34,35 +34,26 @@ namespace syle {
         return _clock.bind(sample_c_clock, &_clock_adapter) && _clock.start();
     }
 
-    void vm::teardown_owned_devices() noexcept {
-        if (_owned_devices && _teardown_devices)
-            _teardown_devices(_owned_devices);
-        _owned_devices = nullptr;
-        _teardown_devices = nullptr;
+    bool vm::teardown_owned_devices() noexcept {
+        if (auto *dev = _owned_devices.get(); dev && !dev->retire())
+            return false;
+        _owned_devices.reset();
         _devices = nullptr;
         _irq_sink = {};
-    }
-
-    bool vm::emplace_devices(const syle_vm_device_bindings &devs, const syle_vm_irq_sink *sink,
-                             vm_devices::vdev *(*factory)(void *storage, size_t cap, const syle_vm_device_bindings &,
-                                                          const syle_vm_irq_sink *) noexcept,
-                             void (*teardown)(vm_devices::vdev *) noexcept) noexcept {
-        if (_devices != nullptr || !factory || !teardown)
-            return false;
-        _irq_sink = sink ? *sink : syle_vm_irq_sink{};
-        auto *dev = factory(_device_storage, sizeof(_device_storage), devs, sink ? &_irq_sink : nullptr);
-        if (!dev) {
-            _irq_sink = {};
-            return false;
-        }
-        _owned_devices = dev;
-        _teardown_devices = teardown;
-        _devices = dev;
         return true;
     }
 
-    void vm::unbind_devices() noexcept {
-        teardown_owned_devices();
+    void vm::stop_cpus() noexcept {
+        for (unsigned id = 0; id < SYLE_GUEST_MAX_VCPUS; ++id)
+            if (auto *current = cpu(id))
+                current->request_stop();
+    }
+
+    bool vm::unbind_devices() noexcept {
+        stop_cpus();
+        if (!_runtime.close())
+            return false;
+        return teardown_owned_devices();
     }
 
     void vm::initialize(uint64_t manager, const guest_backend *backend, void *context) noexcept {
@@ -78,6 +69,11 @@ namespace syle {
     }
 
     int64_t vm::dispose() noexcept {
+        stop_cpus();
+        if (!_runtime.close()) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
         if (_state.state == SYLE_GUEST_RUNNING || _state.state == SYLE_GUEST_QUARANTINED) {
             if (_state.backend.stop(_state.context)) {
                 _state.state = SYLE_GUEST_QUARANTINED;
@@ -100,7 +96,10 @@ namespace syle {
         _step_tx.reset();
         _clock.reset();
         _clock_adapter = {};
-        teardown_owned_devices();
+        if (!teardown_owned_devices()) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
         _state.state = SYLE_GUEST_EMPTY;
         _state.handle = 0;
         return 0;
@@ -262,36 +261,74 @@ namespace syle {
         return result;
     }
 
-    bool vm::bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
-        if (_state.busy || _step_tx.is_busy() || !budget || !ops.round)
+    static bool valid_stages(const vm_run_ops &ops) noexcept {
+        if (!ops.stages[0])
             return false;
-        if (_run_budget)
-            return _run_budget == budget && _run_ops.context == ops.context && _run_ops.begin == ops.begin &&
-                   _run_ops.round == ops.round && _run_ops.completion_allowance == ops.completion_allowance;
+        bool ended = false;
+        for (auto stage : ops.stages) {
+            if (!stage)
+                ended = true;
+            else if (ended)
+                return false;
+        }
+        return true;
+    }
+
+    bool vm::bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
+        if (_state.busy || _step_tx.is_busy() || !budget || !valid_stages(ops))
+            return false;
+        if (_run_budget) {
+            if (_run_budget != budget || _run_ops.context != ops.context || _run_ops.begin != ops.begin ||
+                _run_ops.completion_allowance != ops.completion_allowance)
+                return false;
+            for (unsigned i = 0; i < VM_RUN_MAX_STAGES; ++i)
+                if (_run_ops.stages[i] != ops.stages[i])
+                    return false;
+            return true;
+        }
         _run_ops = ops;
         _run_budget = budget;
         return true;
     }
 
-    vm_run_result vm::drive(const vm_run_ops &operations, uint64_t budget) noexcept {
+    vm_run_result vm::drive(const vm_run_ops &operations, uint64_t budget,
+                            const detail::runtime_gate *admission) noexcept {
         vm_run_result result{VM_ROUND_FAILED, 0};
         if (_step_tx.is_busy()) {
             _step_tx.latch_failed();
             return result;
         }
-        if (!budget || !operations.round || _step_tx.is_failed() || (_state.busy && !_backend_active))
+        if (!budget || !valid_stages(operations) || _step_tx.is_failed() || (_state.busy && !_backend_active))
             return result;
         const auto ops = operations;
         detail::busy_scope management_busy(_state.busy);
         detail::atomic_tx_guard execution(_step_tx, 0);
-        if (!execution.admitted() || (ops.begin && !ops.begin(ops.context)) || _step_tx.is_failed())
+        if (!execution.admitted() || (admission && !admission->accepting()) || (ops.begin && !ops.begin(ops.context)) ||
+            _step_tx.is_failed() || (admission && !admission->accepting()))
             return result;
         while (result.consumed < budget) {
+            if (admission && !admission->accepting())
+                return result;
             const uint64_t remaining = budget - result.consumed;
             uint64_t used = 0;
-            const auto outcome = ops.round(ops.context, remaining, &used);
+            auto outcome = VM_ROUND_CONTINUE;
+            for (auto stage : ops.stages) {
+                if (!stage)
+                    break;
+                if (_step_tx.is_failed() || (admission && !admission->accepting()))
+                    return result;
+                const auto before = used;
+                outcome = stage(ops.context, remaining, &used);
+                if (used < before || used > UINT64_MAX - result.consumed ||
+                    (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
+                    outcome >= VM_ROUND_FAILED)
+                    return result;
+                if (outcome != VM_ROUND_CONTINUE)
+                    break;
+            }
             const bool idle_zero = (outcome == VM_ROUND_IDLE && used == 0);
-            if (_step_tx.is_failed() || (!used && !idle_zero) || used > UINT64_MAX - result.consumed ||
+            if (_step_tx.is_failed() || (admission && !admission->accepting()) || (!used && !idle_zero) ||
+                used > UINT64_MAX - result.consumed ||
                 (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
                 outcome >= VM_ROUND_FAILED)
                 return result;
@@ -307,24 +344,117 @@ namespace syle {
         return result;
     }
 
+    bool vm::repeat(uint64_t generation, uint32_t limit, vm_run_slice_fn slice, void *context) noexcept {
+        detail::runtime_reference reference(_runtime, generation);
+        if (!reference || !_step_tx.is_busy() || _step_tx.is_failed())
+            return false;
+        if (_repeat_busy || !limit || !slice) {
+            _step_tx.latch_failed();
+            return false;
+        }
+        detail::busy_scope busy(_repeat_busy);
+        for (uint32_t index = 0; index < limit; ++index) {
+            if (!_runtime.accepting() || _step_tx.is_failed()) {
+                _step_tx.latch_failed();
+                return false;
+            }
+            const auto outcome = slice(context, index);
+            if (!_runtime.accepting() || _step_tx.is_failed() ||
+                (outcome != VM_ROUND_CONTINUE && outcome != VM_ROUND_YIELD)) {
+                _step_tx.latch_failed();
+                return false;
+            }
+            if (outcome == VM_ROUND_YIELD)
+                return true;
+        }
+        return true;
+    }
+
+    bool vm::execute_entry(uint64_t generation, const vm_entry_ops &requested) noexcept {
+        const vm_entry_ops ops = requested;
+        detail::runtime_reference reference(_runtime, generation);
+        if (!reference || !_step_tx.is_busy() || _step_tx.is_failed())
+            return false;
+        if (_entry_busy || !ops.execute || !ops.settle) {
+            _step_tx.latch_failed();
+            return false;
+        }
+        detail::busy_scope busy(_entry_busy);
+        if (!ops.execute(ops.context)) {
+            _step_tx.latch_failed();
+            return false;
+        }
+        // Closing admission cannot cancel an already completed hardware entry's receipt.
+        const bool settled = ops.settle(ops.context);
+        if (!settled || !_runtime.accepting() || _step_tx.is_failed()) {
+            _step_tx.latch_failed();
+            return false;
+        }
+        return true;
+    }
+
+    bool vm::burst(uint64_t generation, const vm_burst_ops &requested, uint32_t limit, uint64_t &observed,
+                   uint64_t &consumed) noexcept {
+        const vm_burst_ops ops = requested;
+        detail::runtime_reference reference(_runtime, generation);
+        if (!reference || !_step_tx.is_busy() || _step_tx.is_failed())
+            return false;
+        if (_burst_busy || !ops.eligible || !ops.dispatch || !ops.enter) {
+            _step_tx.latch_failed();
+            return false;
+        }
+        detail::busy_scope busy(_burst_busy);
+        for (uint32_t n = 0; n < limit; ++n) {
+            if (!_runtime.accepting() || _step_tx.is_failed())
+                return false;
+            const bool eligible = ops.eligible(ops.context);
+            if (!_runtime.accepting() || _step_tx.is_failed())
+                return false;
+            if (!eligible)
+                return true;
+            if (observed >= UINT64_MAX - 1 || consumed == UINT64_MAX || !ops.dispatch(ops.context)) {
+                _step_tx.latch_failed();
+                return false;
+            }
+            ++observed;
+            ++consumed;
+            if (!_runtime.accepting() || _step_tx.is_failed() || !ops.enter(ops.context)) {
+                _step_tx.latch_failed();
+                return false;
+            }
+        }
+        return _runtime.accepting() && !_step_tx.is_failed();
+    }
+
     vm_run_result vm::step(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
                            slice_fn run_slice, void *ctx) noexcept {
         if (!budget_slices || !cpu_count || cpu_count > SYLE_GUEST_MAX_VCPUS || !is_runnable || !run_slice)
             return {VM_ROUND_FAILED, 0};
 
+        detail::runtime_reference reference(_runtime);
+        if (!reference)
+            return {VM_ROUND_FAILED, 0};
+
         struct step_adapter {
                 vm_scheduler *scheduler;
                 const detail::atomic_tx_state *step_tx;
+                const detail::runtime_gate *admission;
                 uint32_t cpu_count;
                 vm_scheduler::runnable_fn is_runnable;
                 slice_fn run_slice;
                 void *ctx;
-        } adapter{&_scheduler, &_step_tx, cpu_count, is_runnable, run_slice, ctx};
+        } adapter{&_scheduler, &_step_tx, &_runtime, cpu_count, is_runnable, run_slice, ctx};
 
         auto round = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
             auto &a = *static_cast<step_adapter *>(raw);
-            const uint32_t id = a.scheduler->pick_next(a.cpu_count, a.is_runnable, a.ctx);
-            if (a.step_tx->is_failed())
+            auto runnable = [](void *raw, uint32_t id) noexcept {
+                auto &a = *static_cast<step_adapter *>(raw);
+                if (a.step_tx->is_failed() || !a.admission->accepting())
+                    return false;
+                return a.is_runnable(a.ctx, id);
+            };
+            const uint32_t id = a.scheduler->pick_next(a.cpu_count, runnable, &a);
+            if (a.step_tx->is_failed() || !a.admission->accepting())
                 return VM_ROUND_FAILED;
             if (id == vm_scheduler::invalid_cpu) {
                 *used = 0;
@@ -338,6 +468,8 @@ namespace syle {
             }
             if (outcome == slice_outcome::continue_run)
                 return VM_ROUND_CONTINUE;
+            if (outcome == slice_outcome::yielded)
+                return VM_ROUND_YIELD;
             if (outcome == slice_outcome::powered_off)
                 return VM_ROUND_POWER_OFF;
             if (outcome == slice_outcome::reset_requested)
@@ -345,36 +477,22 @@ namespace syle {
             return VM_ROUND_FAILED;
         };
 
-        const vm_run_ops ops{&adapter, nullptr, round, 0};
-        return drive(ops, budget_slices);
-    }
-
-    vm_run_result vm::step_exits(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
-                                 fetch_exit_fn fetch_exit, void *ctx) noexcept {
-        if (!fetch_exit || !_dispatcher.bound() || _dispatcher.failed())
-            return {VM_ROUND_FAILED, 0};
-
-        struct forward_ctx {
-                vm *self;
-                vm_scheduler::runnable_fn is_runnable;
-                fetch_exit_fn fetch_exit;
-                void *user_ctx;
-        } fc{this, is_runnable, fetch_exit, ctx};
-
-        auto runnable = [](void *raw, uint32_t cpu_id) noexcept {
-            const auto &f = *static_cast<const forward_ctx *>(raw);
-            return f.is_runnable(f.user_ctx, cpu_id);
-        };
-        auto run_slice = [](void *raw, uint32_t cpu_id) noexcept {
-            auto &f = *static_cast<forward_ctx *>(raw);
-            vm_exit_info info{};
-            info.cpu_id = cpu_id;
-            if (!f.fetch_exit(f.user_ctx, cpu_id, info))
-                return slice_outcome::faulted;
-            info.cpu_id = cpu_id;
-            return exit_dispatcher::to_slice_outcome(f.self->_dispatcher.dispatch(info));
-        };
-        return step(budget_slices, cpu_count, runnable, run_slice, &fc);
+        const vm_run_ops ops{&adapter, nullptr, {round}, 0};
+        return drive(ops, budget_slices, &_runtime);
     }
 
 }  // namespace syle
+
+extern "C" bool syle_vm_ctx_burst(syle_vm_handle handle, const vm_burst_ops *ops, uint32_t limit, uint64_t *observed,
+                                  uint64_t *consumed) {
+    return handle.owner && ops && observed && consumed &&
+           static_cast<syle::vm *>(handle.owner)->burst(handle.generation, *ops, limit, *observed, *consumed);
+}
+
+extern "C" bool syle_vm_ctx_entry(syle_vm_handle handle, const vm_entry_ops *ops) {
+    return handle.owner && ops && static_cast<syle::vm *>(handle.owner)->execute_entry(handle.generation, *ops);
+}
+
+extern "C" bool syle_vm_ctx_repeat(syle_vm_handle handle, uint32_t limit, vm_run_slice_fn slice, void *context) {
+    return handle.owner && static_cast<syle::vm *>(handle.owner)->repeat(handle.generation, limit, slice, context);
+}

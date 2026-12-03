@@ -41,6 +41,8 @@ static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(v
 static void reset(void){
  firmware_ap=(struct firmware_ap_cpu){0};firmware_vm=(struct firmware_vm){0};
  firmware_vm.smp.handoff=true;firmware_ap.execution.mode.ia32e=true;
+ firmware_vm.selected_ap=1;firmware_ap.page=0x1000;
+ firmware_ap.execution.exit=(struct vm_exit_info){.cpu_id=1,.vmcs=0x1000,.valid=CPU_EXIT_BASIC|CPU_EXIT_EVENTS};
  lapic_calls=0;reads=writes=fail=bad_field=0;vector=interruption=entry=entry_error=0;clearing=false;
 }
 int main(void){
@@ -62,12 +64,12 @@ int main(void){
  for(unsigned condition=0;condition<6;condition++){
   reset();clearing=true;firmware_ap.execution.gp.pending=true;
   switch(condition){
-   case 0:bad_field=0x4408;break;
-   case 1:bad_field=0x4404;break;
-   case 2:vector=0x80000b0d;break;
-   case 3:interruption=0x80000b0e;break;
-   case 4:vector=UINT64_C(1)<<32;break;
-   case 5:interruption=UINT64_C(1)<<32;break;
+   case 0:firmware_ap.execution.exit.valid=CPU_EXIT_BASIC;break;
+   case 1:firmware_ap.execution.exit.cpu_id=2;break;
+   case 2:firmware_ap.execution.exit.vectoring=0x80000b0d;break;
+   case 3:firmware_ap.execution.exit.interruption=0x80000b0e;break;
+   case 4:firmware_ap.execution.exit.vmcs=0x2000;break;
+   case 5:firmware_ap.execution.exit.reason=1u<<31;break;
   }
   assert(!firmware_ap_gp_complete()&&!writes&&firmware_ap.execution.gp.pending);
  }

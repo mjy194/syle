@@ -4,43 +4,45 @@
 #include <stdio.h>
 #define SYLE_M2_DUAL_VCPU
 #define SYLE_M2_RUNTIME_SMP
+struct test_device_state {struct routed_ioapic_state ioapic;};
 struct firmware_vm {
  unsigned vcpu_count;
- struct {struct routed_ioapic_state ioapic;} devices;
+ struct test_device_state owned;
+ struct {struct test_device_state *state;} devices;
  struct {struct guest_apic lapic;} bsp;
  struct {struct {struct guest_apic lapic;} execution;} aps[1];
 };
 static void perf_queue(const char *kind,unsigned vector,unsigned pin){(void)kind;(void)vector;(void)pin;}
 #include "route_impl.h"
 static void init(struct firmware_vm *vm){
- *vm=(struct firmware_vm){.vcpu_count=2};
+ *vm=(struct firmware_vm){.vcpu_count=2};vm->devices.state=&vm->owned;
  guest_apic_init(&vm->bsp.lapic,0);vm->bsp.lapic.irq.svr=0x1ff;
  guest_apic_init(&vm->aps[0].execution.lapic,0);vm->aps[0].execution.lapic.irq.svr=0x1ff;
- ioapic_init_guest(&vm->devices.ioapic.io,win_io_enqueue,vm);
- vm->devices.ioapic.io.pins[5].low=0x8051;
+ ioapic_init_guest(&vm->devices.state->ioapic.io,win_io_enqueue,vm);
+ vm->devices.state->ioapic.io.pins[5].low=0x8051;
 }
 static bool pending(struct guest_apic *a){uint8_t vector=0;return guest_apic_select(a,&vector)&&vector==0x51;}
 int main(void){
  struct firmware_vm first,second;init(&first);init(&second);
- first.devices.ioapic.destination[5]=1;
- assert(ioapic_set_irq(&first.devices.ioapic.io,5,true));
+ first.devices.state->ioapic.destination[5]=1;
+ assert(ioapic_set_irq(&first.devices.state->ioapic.io,5,true));
  assert(pending(&first.aps[0].execution.lapic)&&!pending(&first.bsp.lapic));
  assert(!pending(&second.aps[0].execution.lapic)&&!pending(&second.bsp.lapic));
- assert(ioapic_set_irq(&second.devices.ioapic.io,5,true)&&pending(&second.bsp.lapic));
- init(&first);first.devices.ioapic.destination[5]=255;
- assert(ioapic_set_irq(&first.devices.ioapic.io,5,true));
+ assert(ioapic_set_irq(&second.devices.state->ioapic.io,5,true)&&pending(&second.bsp.lapic));
+ init(&first);first.devices.state->ioapic.destination[5]=255;
+ assert(ioapic_set_irq(&first.devices.state->ioapic.io,5,true));
  assert(pending(&first.bsp.lapic)&&pending(&first.aps[0].execution.lapic));
- init(&first);first.devices.ioapic.destination[5]=255;first.devices.ioapic.delivery[5]=0x100;
+ init(&first);first.devices.state->ioapic.destination[5]=255;first.devices.state->ioapic.delivery[5]=0x100;
  first.bsp.lapic.irq.tpr=0x20;
- assert(ioapic_set_irq(&first.devices.ioapic.io,5,true));
+ assert(ioapic_set_irq(&first.devices.state->ioapic.io,5,true));
  assert(!pending(&first.bsp.lapic)&&pending(&first.aps[0].execution.lapic));
- init(&first);first.devices.ioapic.destination[5]=2;first.devices.ioapic.delivery[5]=0x800;
+ init(&first);first.devices.state->ioapic.destination[5]=2;first.devices.state->ioapic.delivery[5]=0x800;
  first.bsp.lapic.dfr=first.aps[0].execution.lapic.dfr=UINT32_MAX;
  first.bsp.lapic.ldr=1u<<24;first.aps[0].execution.lapic.ldr=2u<<24;
- assert(ioapic_set_irq(&first.devices.ioapic.io,5,true));
+ assert(ioapic_set_irq(&first.devices.state->ioapic.io,5,true));
  assert(!pending(&first.bsp.lapic)&&pending(&first.aps[0].execution.lapic));
  init(&first);first.bsp.lapic.irq.svr=0xff;
- assert(!ioapic_set_irq(&first.devices.ioapic.io,5,true));
- assert(!first.devices.ioapic.io.pins[5].remote_irr);
+ assert(!ioapic_set_irq(&first.devices.state->ioapic.io,5,true));
+ assert(!first.devices.state->ioapic.io.pins[5].remote_irr);
  puts("IOAPIC context: distinct VMs, physical/logical targets, broadcast, lowest priority and failed enqueue PASS");
 }

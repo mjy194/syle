@@ -1,0 +1,58 @@
+#include "../firmware_cpu_mode.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static struct {
+ struct {uint64_t gpr[15];} native;
+ struct cpu_control_state mode;
+} execution;
+static struct {
+ uint64_t last_rip,last_operand;
+ bool halt_if,runnable;
+} firmware_ap;
+static uint64_t flags,blocking,rsp;
+static unsigned reads,writes,fail_read,fail_write;
+static uint32_t fields[3];
+static uint64_t values[3];
+static bool rd(unsigned field,uint64_t *v){
+ if(++reads==fail_read)return false;
+ if(field==0x6820)*v=flags;
+ else if(field==0x4824)*v=blocking;
+ else {assert(field==0x681c);*v=rsp;}
+ return true;
+}
+static bool wr(unsigned field,uint64_t value){
+ assert(writes<3);fields[writes]=field;values[writes++]=value;
+ return writes!=fail_write;
+}
+static bool de_mode_write(const struct cpu_control_state *s,enum fcm_register r,uint64_t v,struct cpu_control_state *next){
+ *next=*s;
+ if(r==FCM_CR0)next->cr0=v;
+ else if(r==FCM_CR3)next->cr3=v;
+ else next->cr4=v;
+ return true;
+}
+static bool commit_vcpu_mode(struct cpu_control_state *s,const struct cpu_control_state *next){*s=*next;return true;}
+#include "ap_cpu_exits.inc"
+static void reset(void){
+ memset(&execution,0,sizeof(execution));memset(&firmware_ap,0,sizeof(firmware_ap));
+ reads=writes=fail_read=fail_write=0;flags=0x202;blocking=0;rsp=0x4000;
+ firmware_ap.last_rip=0x1000;firmware_ap.runnable=true;
+}
+int main(void){
+ reset();execution.mode.cr3=0x9000;
+ assert(firmware_ap_cr_exit(3,3|(1u<<4)|(4u<<8)));
+ assert(writes==2&&fields[0]==0x681c&&values[0]==0x9000&&values[1]==0x1003);
+ reset();assert(firmware_ap_cr_exit(3,3|(4u<<8))&&execution.mode.cr3==rsp);
+ reset();fail_read=1;assert(!firmware_ap_cr_exit(3,3|(4u<<8))&&!writes);
+ reset();assert(!firmware_ap_cr_exit(3,2)&&!writes);
+ for(unsigned failure=1;failure<=2;failure++){
+  reset();fail_read=failure;assert(!firmware_ap_halt_exit(1)&&firmware_ap.runnable&&!writes);
+ }
+ reset();blocking=3;assert(!firmware_ap_halt_exit(1)&&firmware_ap.runnable&&!writes);
+ reset();blocking=1;fail_write=1;assert(!firmware_ap_halt_exit(1)&&firmware_ap.runnable);
+ reset();blocking=1;assert(firmware_ap_halt_exit(1)&&!firmware_ap.runnable&&firmware_ap.halt_if);
+ assert(writes==2&&fields[0]==0x4824&&values[0]==0&&fields[1]==0x681e&&values[1]==0x1001);
+ reset();fail_write=1;assert(!firmware_ap_halt_exit(1));
+ puts("AP CPU exits: CR/RSP access, HLT state, admission and commit failures PASS");
+}

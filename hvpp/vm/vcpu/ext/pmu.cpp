@@ -7,6 +7,21 @@ bool gpm_rdpmc(const struct guest_pmu *p, bool available, uint32_t index, unsign
     return true;
 }
 
+enum gpm_instruction_result gpm_retire_rdpmc(const struct guest_pmu *pmu, bool available, uint64_t gpr[15],
+                                             unsigned cpl, uint64_t cr4, uint64_t rip, uint64_t length, uint64_t flags,
+                                             bool clear_rf, void *context, bool (*write)(void *, uint32_t, uint64_t)) {
+    if (!pmu || !gpr || !write || length != 2)
+        return GPM_INSTRUCTION_REJECTED;
+    uint64_t count;
+    if (!gpm_rdpmc(pmu, available, (uint32_t)gpr[2], cpl, cr4, &count))
+        return GPM_INSTRUCTION_GP;
+    gpr[0] = (uint32_t)count;
+    gpr[3] = count >> 32;
+    if (clear_rf && (flags & 0x10000) && !write(context, 0x6820, flags & ~UINT64_C(0x10000)))
+        return GPM_INSTRUCTION_REJECTED;
+    return write(context, 0x681e, rip + length) ? GPM_INSTRUCTION_COMMITTED : GPM_INSTRUCTION_REJECTED;
+}
+
 enum gpm_result gpm_msr(struct guest_pmu *p, uint32_t msr, bool write, uint64_t *v) {
     if (msr >= 0xc1 && msr < 0xc1 + GPM_COUNTERS) {
         unsigned i = msr - 0xc1;

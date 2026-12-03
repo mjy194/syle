@@ -2,6 +2,7 @@
 #define SYLE_HV_CPU_HVCPU_HPP
 
 #include "arch_state.h"
+#include "cpu_exit.h"
 
 struct lvn_context;
 struct fbd_bank;
@@ -32,6 +33,9 @@ namespace syle {
             bool read_register(cpu_register, uint64_t &) const noexcept;
             bool write_register(cpu_register, uint64_t) noexcept;
             bool write_controls(const cpu_control_state &) noexcept;
+            // Exclusive execution owner only; read after host state restoration.
+            void invalidate_exit() noexcept;
+            bool read_exit(cpu_exit_snapshot &) const noexcept;
             bool read_extended(lvs_image &) const noexcept;
             bool write_extended(const lvs_image &) noexcept;
 

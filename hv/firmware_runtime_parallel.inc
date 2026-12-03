@@ -110,11 +110,11 @@ static bool fmp_runtime_round(unsigned ids[1+HOST_AP_LIMIT],enum lvs_result *bsp
  }
  for(unsigned owner=1;owner<FMP_HOST_CPUS;owner++)
   if(ids[owner])fmp_submit(&host_pool.aps[owner-1],FMP_RUN,vectors[owner]?1:2,ids[owner]);
- if(bsp_outcome)*bsp_outcome=lvs_run(&firmware_vm.bsp.state,&firmware_vm.bsp.state_ops);
+ if(bsp_outcome)*bsp_outcome=firmware_run_cpu(0,0,&firmware_vm.bsp.state,&firmware_vm.bsp.state_ops,0,0);
  else if(ids[0]){
   firmware_vm.selected_ap=ids[0];
   if(!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))fatal();
-  outcomes[0]=lvs_run(&firmware_ap.execution.state,&firmware_ap.execution.state_ops);
+  outcomes[0]=firmware_run_cpu(firmware_vm.selected_ap,0,&firmware_ap.execution.state,&firmware_ap.execution.state_ops,0,0);
   if(!FW_SWITCH(firmware_ap.page,host_pool.bsp.host.vmcs.page))fatal();
  }
  for(unsigned owner=1;owner<FMP_HOST_CPUS;owner++){

@@ -32,9 +32,9 @@ static bool persistent_init(struct firmware_vm *vm,struct vro_io io,const uint8_
 #endif
   if(!host_block_bind(&vm->devices.backing))return false;
  }
- if(!vrwt_init(&vm->devices.disk,io,vm->devices.backing.store))return false;
+ if(!vrwt_init(vm->devices.disk,io,vm->devices.backing.store))return false;
 #ifdef SYLE_BOOT_PERF
- vm->devices.disk.deferred=vm->devices.backing.service!=0;
+ vm->devices.disk->deferred=vm->devices.backing.service!=0;
 #endif
  return true;
 }
@@ -46,15 +46,17 @@ static bool persistent_irq(struct firmware_vm *vm,bool level){
 #ifdef SYLE_M2_WINDOWS
  if(!firmware_irq_line(vm,5,level))return false;
 #endif
- return vm->devices.legacy_ready&&pm04_level5(&vm->devices.legacy.master,vm->devices.legacy.master.domain,level);
+ return vm->devices.state->legacy_ready&&pm04_level5(&vm->devices.state->legacy.master,vm->devices.state->legacy.master.domain,level);
 }
 #ifdef SYLE_BOOT_PERF
 static void persistent_job(void*);
 static bool persistent_busy(const struct firmware_vm *vm){
- return firmware_block_work_busy(&vm->devices.block_work,&vm->devices.disk);
+ if(!vm->devices.state)return vm->devices.backing.pending||vm->devices.backing.servicing;
+ return firmware_block_work_busy(&vm->devices.state->block_work,vm->devices.disk);
 }
 static bool persistent_service(struct firmware_vm *vm){
- return firmware_block_work_service(&vm->devices.block_work,&vm->devices.disk,
+ if(!vm->devices.state||!vm->devices.disk)return false;
+ return firmware_block_work_service(&vm->devices.state->block_work,vm->devices.disk,
                                     &vm->devices.backing,persistent_job,vm);
 }
 /* Destructive queue/lifecycle transitions own the stopped guest until its

@@ -25,6 +25,11 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/exit_dispatch.cpp" \
     "$root/hvpp/vmm.cpp" \
+    "$root/hvpp/vmm_cpu.cpp" \
+    "$root/hvpp/compat/cpu_bridge.cpp" \
+    "$root/hvpp/compat/legacy_bridge.cpp" \
+    "$root/hvpp/hv/hvcpu.cpp" \
+    "$root/hvpp/vm/vcpu/state.cpp" \
     "$root/hvpp/vm/devices/vdev.cpp" \
     "$root/hvpp/vm/devices/pio_adapters.cpp" \
     "$root/hvpp/vm/devices/hpet.cpp" \

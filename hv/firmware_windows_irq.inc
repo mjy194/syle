@@ -134,11 +134,11 @@ static struct guest_apic *firmware_lapic(unsigned id);
 #endif
 static bool win_io_enqueue(void *context,uint8_t vector){
  struct firmware_vm *vm=context;
- struct ioapic *io=&vm->devices.ioapic.io;
+ struct ioapic *io=&vm->devices.state->ioapic.io;
  for(unsigned pin=0;pin<IOAPIC_PINS;pin++){
   uint32_t low=io->pins[pin].low;
   if((low&0x10000)||(uint8_t)low!=vector)continue;
-  unsigned destination=vm->devices.ioapic.destination[pin],delivery=vm->devices.ioapic.delivery[pin];
+  unsigned destination=vm->devices.state->ioapic.destination[pin],delivery=vm->devices.state->ioapic.delivery[pin];
   bool level=(low&0x8000)!=0;
 #ifdef SYLE_M2_DUAL_VCPU
 #if defined(SYLE_M2_RUNTIME_SMP) || (defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL))
@@ -172,17 +172,17 @@ static void win_irq_reset(void){
  firmware_vm.interrupts=(__typeof__(firmware_vm.interrupts)){0};
  firmware_vm.bsp.native_paging=false;
  firmware_vm.bsp.tpr=(struct vcpu_tpr_shadow){0};
- firmware_vm.devices.ioapic=(struct routed_ioapic_state){
+ firmware_vm.devices.state->ioapic=(struct routed_ioapic_state){
 #ifdef SYLE_M2_DUAL_VCPU
  .id=FW_CPU_COUNT
 #else
  .id=1
 #endif
  };
- ioapic_init_guest(&firmware_vm.devices.ioapic.io,win_io_enqueue,&firmware_vm);
+ ioapic_init_guest(&firmware_vm.devices.state->ioapic.io,win_io_enqueue,&firmware_vm);
 }
 static bool firmware_irq_line(struct firmware_vm *vm,unsigned pin,bool asserted){
- return ioapic_set_irq(&vm->devices.ioapic.io,pin,asserted);
+ return ioapic_set_irq(&vm->devices.state->ioapic.io,pin,asserted);
 }
 #include "../include/syle/host_i8042.h"
 static uint8_t win_ps2_in(uint16_t port){
@@ -204,7 +204,7 @@ static bool win_irq_handoff(void){
  if(!firmware_lapic_prepare_handoff(&firmware_vm.bsp.lapic,&firmware_vm.bsp.firmware_apic.device.apic,
     &firmware_vm.bsp.irq_session,firmware_vm.bsp.firmware_apic.clock.timer.origin,
     firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.legacy_pic.runtime.inflight||firmware_vm.bsp.legacy_pic.window))return false;
- firmware_vm.devices.rtc.rtc.calendar_writable=true;
+ firmware_vm.devices.state->rtc.rtc.calendar_writable=true;
  /* The processor delivers debug traps through the guest IDT. MOV DR
   * remains intercepted and each VM entry/exit switches the DR6 bank. */
  uint64_t bitmap;
@@ -240,33 +240,33 @@ static bool win_bsp_lapic_register(unsigned off,bool write,uint32_t *value){
   if(firmware_vm.bsp.tpr.value)*firmware_vm.bsp.tpr.value=firmware_vm.bsp.lapic.irq.tpr;
  }
  if(effect.eoi)firmware_vm.interrupts.eois++;
- if(effect.level&&!ioapic_eoi(&firmware_vm.devices.ioapic.io,effect.vector))return false;
+ if(effect.level&&!ioapic_eoi(&firmware_vm.devices.state->ioapic.io,effect.vector))return false;
  return true;
 }
 static bool win_ioapic_register(unsigned off,bool write,uint32_t *value){
- struct ioapic *io=&firmware_vm.devices.ioapic.io;
+ struct ioapic *io=&firmware_vm.devices.state->ioapic.io;
  uint32_t v=*value;
  if(off==0&&write)v&=255;
  if(off==16&&io->selector==1&&write){
   /* The version register is read-only, including when probed by a write. */
  }else if(off==16&&(io->selector==0||io->selector==2)){
-  if(write){if(io->selector==0)firmware_vm.devices.ioapic.id=(v>>24)&15;}
-  else v=(uint32_t)firmware_vm.devices.ioapic.id<<24;
+  if(write){if(io->selector==0)firmware_vm.devices.state->ioapic.id=(v>>24)&15;}
+  else v=(uint32_t)firmware_vm.devices.state->ioapic.id<<24;
  }else if(off==16&&io->selector>=16&&io->selector<16+2*IOAPIC_PINS){
   unsigned pin=(io->selector-16)/2;
   if(io->selector&1){
-   if(write)firmware_vm.devices.ioapic.destination[pin]=v>>24;
-   else v=(uint32_t)firmware_vm.devices.ioapic.destination[pin]<<24;
+   if(write)firmware_vm.devices.state->ioapic.destination[pin]=v>>24;
+   else v=(uint32_t)firmware_vm.devices.state->ioapic.destination[pin]<<24;
   }else{
    if(write){
     unsigned delivery=v&0xf00;
     if((delivery&0x700)>0x100)return false;
-    firmware_vm.devices.ioapic.delivery[pin]=delivery;
+    firmware_vm.devices.state->ioapic.delivery[pin]=delivery;
     v&=~0xf00u;
    }
    if(write&&v==0x10000&&!io->pins[pin].remote_irr)io->pins[pin].low=v;
    else if(ioapic_mmio(io,off,4,write,&v)!=DEVICE_HANDLED)return false;
-   if(!write)v|=firmware_vm.devices.ioapic.delivery[pin];
+   if(!write)v|=firmware_vm.devices.state->ioapic.delivery[pin];
   }
  }else if(off==16&&(io->selector<16||io->selector>=16+2*IOAPIC_PINS)&&io->selector!=1){
   v=0;
@@ -314,8 +314,8 @@ static bool win_irq_before(unsigned *injected){
  win_pmu_interrupt(&firmware_vm.bsp.native,&firmware_vm.bsp.lapic);
  uint8_t vector;uint64_t now,flags,block,entry;
  if(!win_ps2_poll())return false;
- if(!firmware_irq_line(&firmware_vm,4,linux_uart_irq_level(&firmware_vm.devices.legacy.uart.uart)))return false;
- if(!firmware_irq_line(&firmware_vm,9,firmware_vm.devices.pci.pm.sci_enabled&&firmware_vm.devices.pci.pm.timer_irq_enabled&&firmware_vm.devices.pci.pm.timer_status))return false;
+ if(!firmware_irq_line(&firmware_vm,4,linux_uart_irq_level(&firmware_vm.devices.state->legacy.uart.uart)))return false;
+ if(!firmware_irq_line(&firmware_vm,9,firmware_vm.devices.state->pci.pm.sci_enabled&&firmware_vm.devices.state->pci.pm.timer_irq_enabled&&firmware_vm.devices.state->pci.pm.timer_status))return false;
  if(!win_lapic_time(&now)||!win_bsp_timer_poll(now))return false;
  if(!win_tpr_threshold())return false;
  if(firmware_vm.bsp.lapic.nmi_pending){

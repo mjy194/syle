@@ -17,6 +17,15 @@
     bool gpm_rdpmc(const struct guest_pmu *p, bool available, uint32_t index, unsigned cpl, uint64_t cr4,
                    uint64_t *value);
 
+    enum gpm_instruction_result { GPM_INSTRUCTION_REJECTED, GPM_INSTRUCTION_GP, GPM_INSTRUCTION_COMMITTED };
+
+    /* Caller owns the CPU exclusively and fail-stops after a rejected hardware commit.
+     * Counter outputs precede VMCS writes, preserving the native execution contract. */
+    enum gpm_instruction_result gpm_retire_rdpmc(const struct guest_pmu *, bool available, uint64_t gpr[15],
+                                                 unsigned cpl, uint64_t cr4, uint64_t rip, uint64_t length,
+                                                 uint64_t flags, bool clear_rf, void *context,
+                                                 bool (*write)(void *, uint32_t, uint64_t));
+
     enum gpm_result { GPM_UNKNOWN, GPM_OK, GPM_GP };
 
     enum gpm_result gpm_msr(struct guest_pmu *p, uint32_t msr, bool write, uint64_t *v);

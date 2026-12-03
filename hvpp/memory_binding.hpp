@@ -1,7 +1,7 @@
 #ifndef SYLE_MEM_FIRMWARE_BINDING_HPP
 #define SYLE_MEM_FIRMWARE_BINDING_HPP
+#include "boot/firmware_memory.hpp"
 #include "boot/firmware_memory_layout.hpp"
-#include "hv/hvmem.hpp"
 #include "vm/vmem/vmem.hpp"
 
 struct fwm_mmio_hole;
@@ -13,8 +13,7 @@ namespace syle {
             static constexpr unsigned max_static_regions = boot::firmware_static_region_count;
             static constexpr unsigned max_mmio_bars = boot::firmware_mmio_bar_limit;
 
-            mem_coord _coord;
-            hvmem _physical;
+            boot::firmware_memory_owner _physical;
             ept _tables;
             region_slot _regions[512]{};
             vmem _logical;
@@ -35,8 +34,7 @@ namespace syle {
 
             memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
                            const boot::platform_memory_ops &platform = boot::firmware_memory_ops()) noexcept
-                : _coord(ops),
-                  _physical(memory, _coord),
+                : _physical(memory, ops),
                   _logical(_tables, _regions, 512, ops.context),
                   _platform_ctx(&memory),
                   _platform(platform),
@@ -56,6 +54,14 @@ namespace syle {
 
             bool closed() const noexcept {
                 return !_busy && _logical.closed() && _physical.closed();
+            }
+
+            fwm_cpp_info query() const noexcept {
+                auto info = _physical.query();
+                if ((_setup_failed || _logical.failed()) &&
+                    (info.phase == fwm_cpp_ready || info.phase == fwm_cpp_published || info.phase == fwm_cpp_retained))
+                    info.phase = fwm_cpp_failed;
+                return info;
             }
 
             bool map_bar(unsigned, uint64_t, uint64_t, size_t, const struct fwm_mmio_hole *, bool, bool) noexcept;

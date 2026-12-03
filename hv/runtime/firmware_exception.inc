@@ -35,7 +35,7 @@ static bool firmware_inject_strict_gp(struct firmware_vm *vm,uint64_t rip,unsign
  struct fbg_exit e={.rip=rip};struct fmm_memory m={.memory=&vm->memory};uint64_t ar,cs,v;
  const uint32_t zero[]={0x4016,0x4018,0x401a,0x4824,0x4826,0x6822};
  if(len!=2||(uint32_t)vm->bsp.native.gpr[2]!=0xce||!irq_identity()||!vm->bsp.legacy_pic.active||
- vm->bsp.legacy_pic.runtime.inflight||vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE||vm->devices.legacy.master.reserved.serial||
+ vm->bsp.legacy_pic.runtime.inflight||vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE||vm->devices.state->legacy.master.reserved.serial||
  vm->bsp.irq_window.armed||vm->bsp.legacy_pic.window||vm->bsp.halt.halted)return false;
  for(unsigned i=0;i<sizeof zero/sizeof*zero;i++)if(!rd(zero[i],&v)||v)return false;
  if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
@@ -54,7 +54,7 @@ static bool firmware_exception_entry(struct firmware_vm *vm){
 #endif
  if(vm->bsp.gp.failed||vm->bsp.gp.busy)return false;
  if(!vm->bsp.gp.pending)return true;
- if(!irq_identity()||vm->bsp.legacy_pic.runtime.inflight||vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE||vm->devices.legacy.master.reserved.serial||vm->bsp.legacy_pic.window||vm->bsp.irq_window.armed||
+ if(!irq_identity()||vm->bsp.legacy_pic.runtime.inflight||vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE||vm->devices.state->legacy.master.reserved.serial||vm->bsp.legacy_pic.window||vm->bsp.irq_window.armed||
  !vcpu_gp_entry(&vm->bsp.gp,0,firmware_exception_read)||!rd(0x4826,&v)||v||!rd(0x4824,&v)||v)return false;
  return true;
 }

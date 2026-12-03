@@ -99,6 +99,29 @@ int main() {
     assert(syle_vm_bind_devices(&bindings, nullptr));
     assert(!syle_vm_bind_devices(&bindings, nullptr));  // double-bind rejected
 
+    auto runtime_handle = syle_vm_active_handle();
+    assert(runtime_handle.owner);
+    unsigned dispatch_count = 0;
+    vm_exit_handlers handlers{};
+    handlers.ctx = &dispatch_count;
+    handlers.on_hlt = [](void *ctx, const vm_exit_info *) {
+        auto &count = *static_cast<unsigned *>(ctx);
+        ++count;
+        if (count == 2)
+            assert(!syle_vm_unbind_devices());  // Keep the borrowed dispatcher/device alive.
+        return VM_EXIT_YIELD;
+    };
+    assert(syle_vm_ctx_bind_exits(runtime_handle, &handlers));
+    assert(syle_vm_ctx_bind_exits(runtime_handle, &handlers));
+    auto replacement = handlers;
+    replacement.ctx = nullptr;
+    assert(!syle_vm_ctx_bind_exits(runtime_handle, &replacement));
+    vm_exit_info halt{};
+    halt.reason = SYLE_EXIT_HLT;
+    assert(syle_vm_ctx_dispatch_exit(runtime_handle, &halt) == VM_EXIT_YIELD);
+    assert(dispatch_count == 1);
+    assert(syle_vm_ctx_dispatch_exit({}, &halt) == VM_EXIT_FAULT);
+
     // Masked PIC IMR read (port 0x21, IN AL, 0x21 -> qual = (0x21<<16) | 8)
     uint64_t rax = 0;
     uint64_t committed_rip = 0;
@@ -112,7 +135,17 @@ int main() {
     assert(syle_vm_handle_mmio(0xfed00000ULL, 8, false, &mmio_val, 100, &committed_val, stub_commit_mmio));
     assert(mmio_val != 0 && committed_val == mmio_val);
 
-    syle_vm_unbind_devices();
+    assert(syle_vm_ctx_dispatch_exit(runtime_handle, &halt) == VM_EXIT_YIELD);
+    assert(dispatch_count == 2);
+    assert(syle_vm_ctx_dispatch_exit(runtime_handle, &halt) == VM_EXIT_FAULT);
+    assert(syle_vm_unbind_devices());
+    assert(syle_vm_bind_devices(&bindings, nullptr));
+    const auto next_handle = syle_vm_active_handle();
+    assert(next_handle.owner == runtime_handle.owner && next_handle.generation != runtime_handle.generation);
+    assert(syle_vm_ctx_dispatch_exit(runtime_handle, &halt) == VM_EXIT_FAULT);
+    assert(syle_vm_ctx_dispatch_exit(next_handle, &halt) == VM_EXIT_YIELD);
+    assert(dispatch_count == 3);
+    assert(syle_vm_unbind_devices());
     assert(hv_management_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(handle), 0) == 0);
     assert(hv_management_exit() == 0);
     std::puts("P3-2: runtime_abi vclock/vdev bridge PASS");

@@ -5,6 +5,7 @@
 #include "hpet.h"
 #include "pio_adapters.h"
 #include "pio_retire.hpp"
+#include "state.h"
 
 namespace syle::vm_devices {
 
@@ -34,6 +35,24 @@ namespace syle::vm_devices {
             static constexpr uint64_t hpet_mmio_size = 0x400ULL;
 
             vdev() noexcept = default;
+
+            ~vdev() noexcept {
+                if (_tx.is_busy() || _state.disk_attached || _state.disk_access.busy || _state.block_work.active)
+                    __builtin_trap();
+            }
+
+            // Owner has closed admission and drained all runtime borrows.
+            bool retire() noexcept {
+                if (_tx.is_busy() || _state.disk_attached || _state.disk_access.busy || _state.block_work.active)
+                    return false;
+                _quiesced = true;
+                return true;
+            }
+
+            vm_device_state &state() noexcept {
+                return _state;
+            }
+
             vdev(const vdev &) = delete;
             vdev &operator=(const vdev &) = delete;
             vdev(vdev &&) = delete;
@@ -61,6 +80,7 @@ namespace syle::vm_devices {
             [[nodiscard]] bool failed() const noexcept;
 
         private:
+            vm_device_state _state{};
             device_bindings _devs{};
             irq_sink _sink{};
             detail::atomic_tx_state _tx{};

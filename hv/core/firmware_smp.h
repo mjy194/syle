@@ -6,6 +6,18 @@
 /* Per-VM scheduler cursors and virtual interrupt-routing state. Only the
  * coordinator mutates these fields, with remote execution quiescent. */
 struct firmware_smp_state {
+ /* Primary exit is published after its receipts settle; peer completion precedes dispatch. */
+ uint64_t cycle_exit_reason;
+ bool cycle_exit_pending;
+ bool cycle_clock_burst;
+ /* Per-cycle decisions, published only after the peer stage has joined. */
+#if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
+ bool cycle_parallel_l1,cycle_schedule_peers;
+ bool cycle_run_peers_after_receipt;
+#elif defined(SYLE_M2_HOST_PARALLEL)
+ __uint128_t cycle_parallel_aps;
+ bool cycle_run_peers_after_receipt;
+#endif
  uint64_t timer_backlog[FW_CPU_CAPACITY];
  uint32_t icr_high,icr_low;
  unsigned svr_changes;

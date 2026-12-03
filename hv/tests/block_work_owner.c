@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+static struct vm_device_state a_devices,b_devices;
 static struct firmware_vm a,b;
 static uint64_t fmp_tsc(void){static uint64_t ticks;return ++ticks;}
 static bool checkpoint_ok=true,irq_ok=true,queue_ok=true;
@@ -36,45 +37,51 @@ static bool flush(void *context){
 }
 #include "adapter.inc"
 int main(void){
- a.devices.disk.deferred=b.devices.disk.deferred=true;
+ /* Retained host storage can outlive the retired VM bank between warm starts. */
+ assert(persistent_drain(&a));
+ a.devices.backing.pending=true;
+ assert(!persistent_drain(&a));
+ a.devices.backing.pending=false;
+ firmware_vm_bind_devices(&a,&a_devices);firmware_vm_bind_devices(&b,&b_devices);
+ a.devices.disk->deferred=b.devices.disk->deferred=true;
  a.devices.backing.store.ctx=&tasks[0];a.devices.backing.store.flush=flush;
  b.devices.backing.store.ctx=&tasks[1];b.devices.backing.store.flush=flush;
- a.devices.block_work.checkpoint_pending=true;
- b.devices.block_work.shutdown_barrier=true;
- assert(persistent_service(&a)&&a.devices.block_work.active);
- assert(persistent_service(&b)&&b.devices.block_work.active);
+ a.devices.state->block_work.checkpoint_pending=true;
+ b.devices.state->block_work.shutdown_barrier=true;
+ assert(persistent_service(&a)&&a.devices.state->block_work.active);
+ assert(persistent_service(&b)&&b.devices.state->block_work.active);
  unsigned calls=tasks[1].calls;
  assert(persistent_drain(&a)&&!persistent_busy(&a));
- assert(tasks[1].calls==calls&&b.devices.block_work.active&&b.devices.block_work.shutdown_barrier);
+ assert(tasks[1].calls==calls&&b.devices.state->block_work.active&&b.devices.state->block_work.shutdown_barrier);
  tasks[1].reject=true;
- assert(!persistent_drain(&b)&&b.devices.block_work.active&&b.devices.backing.pending);
+ assert(!persistent_drain(&b)&&b.devices.state->block_work.active&&b.devices.backing.pending);
  assert(tasks[1].context==&b);
  tasks[1].reject=false;
  assert(persistent_drain(&b)&&!persistent_busy(&b));
  assert(tasks[1].flushes==1&&!tasks[0].flushes);
- assert(!b.devices.block_work.checkpoint_pending);
- a.devices.block_work.shutdown_barrier=true;tasks[0].fail_flush=true;
+ assert(!b.devices.state->block_work.checkpoint_pending);
+ a.devices.state->block_work.shutdown_barrier=true;tasks[0].fail_flush=true;
  assert(!persistent_drain(&a));
- assert(a.devices.disk.failed&&!a.devices.block_work.active);
- assert(!strcmp(a.devices.block_work.failure,"shutdown_flush"));
- assert(!b.devices.disk.failed&&!b.devices.block_work.failure);
- b.devices.disk.pending=true;
- assert(persistent_drain(&b)&&!b.devices.disk.pending);
- assert(b.devices.block_work.ticks==1&&b.devices.block_work.max_ticks==1);
- assert(!a.devices.block_work.ticks&&!a.devices.block_work.max_ticks);
- b.devices.disk.pending=true;assert(persistent_drain(&b));
- assert(b.devices.block_work.ticks==2&&b.devices.block_work.max_ticks==1);
+ assert(a.devices.disk->failed&&!a.devices.state->block_work.active);
+ assert(!strcmp(a.devices.state->block_work.failure,"shutdown_flush"));
+ assert(!b.devices.disk->failed&&!b.devices.state->block_work.failure);
+ b.devices.disk->pending=true;
+ assert(persistent_drain(&b)&&!b.devices.disk->pending);
+ assert(b.devices.state->block_work.ticks==1&&b.devices.state->block_work.max_ticks==1);
+ assert(!a.devices.state->block_work.ticks&&!a.devices.state->block_work.max_ticks);
+ b.devices.disk->pending=true;assert(persistent_drain(&b));
+ assert(b.devices.state->block_work.ticks==2&&b.devices.state->block_work.max_ticks==1);
  /* A stopped VM may rebuild its work state without resetting its peer. */
- a.devices.block_work=(struct firmware_block_work){0};
- assert(b.devices.block_work.ticks==2&&b.devices.block_work.max_ticks==1);
- a.devices.disk.failed=false;a.devices.block_work.checkpoint_pending=true;checkpoint_ok=false;
- assert(persistent_drain(&a)&&a.devices.block_work.checkpoint_failed&&!a.devices.disk.failed);
- assert(!b.devices.block_work.checkpoint_failed);checkpoint_ok=true;
- queue_ok=false;a.devices.disk.pending=true;unsigned before_irq=irq_calls;
- assert(!persistent_drain(&a)&&a.devices.disk.failed&&irq_calls==before_irq);
- assert(!strcmp(a.devices.block_work.failure,"virtqueue")&&!b.devices.disk.failed);
- queue_ok=true;irq_ok=false;b.devices.disk.pending=true;
- assert(!persistent_drain(&b)&&b.devices.disk.failed&&irq_calls==before_irq+1);
- assert(!strcmp(b.devices.block_work.failure,"completion_irq"));
+ a.devices.state->block_work=(struct firmware_block_work){0};
+ assert(b.devices.state->block_work.ticks==2&&b.devices.state->block_work.max_ticks==1);
+ a.devices.disk->failed=false;a.devices.state->block_work.checkpoint_pending=true;checkpoint_ok=false;
+ assert(persistent_drain(&a)&&a.devices.state->block_work.checkpoint_failed&&!a.devices.disk->failed);
+ assert(!b.devices.state->block_work.checkpoint_failed);checkpoint_ok=true;
+ queue_ok=false;a.devices.disk->pending=true;unsigned before_irq=irq_calls;
+ assert(!persistent_drain(&a)&&a.devices.disk->failed&&irq_calls==before_irq);
+ assert(!strcmp(a.devices.state->block_work.failure,"virtqueue")&&!b.devices.disk->failed);
+ queue_ok=true;irq_ok=false;b.devices.disk->pending=true;
+ assert(!persistent_drain(&b)&&b.devices.disk->failed&&irq_calls==before_irq+1);
+ assert(!strcmp(b.devices.state->block_work.failure,"completion_irq"));
  puts("block work: VM context, independent tasks, retained pending on rejection, drain/checkpoint/flush isolation PASS");
 }

@@ -38,6 +38,7 @@ namespace {
 
     void test_vm_step_and_scheduler() {
         syle::vm machine;
+        assert(machine.create_devices());
         sched_fixture f{};
 
         // 1. Round-robin across vCPU 0 and vCPU 1
@@ -66,6 +67,7 @@ namespace {
         f.runnable[0] = f.runnable[1] = false;
         r = machine.step(10, 2, is_runnable, run_slice, &f);
         assert(r.outcome == VM_ROUND_IDLE && r.consumed == 0);
+        assert(machine.unbind_devices());
     }
 
     struct reentry_fixture {
@@ -96,18 +98,259 @@ namespace {
     void test_step_failures() {
         for (bool pick : {false, true}) {
             syle::vm vm;
+            assert(vm.create_devices());
             reentry_fixture f{&vm, 0, pick};
             const auto result = vm.step(10, 1, reentry_fixture::runnable, reentry_fixture::run, &f);
             assert(result.outcome == VM_ROUND_FAILED && f.slices == unsigned(!pick));
             assert(vm.step(1, 1, reentry_fixture::runnable, reentry_fixture::run, &f).outcome == VM_ROUND_FAILED);
+            assert(vm.unbind_devices());
         }
         syle::vm vm;
+        assert(vm.create_devices());
         sched_fixture f;
         auto bad = [](void *, uint32_t) noexcept {
             return static_cast<syle::slice_outcome>(255);
         };
         assert(vm.step(1, 1, is_runnable, bad, &f).outcome == VM_ROUND_FAILED);
         assert(vm.step(1, 1, is_runnable, run_slice, &f).outcome == VM_ROUND_FAILED);
+        assert(vm.unbind_devices());
+    }
+
+    void test_step_close() {
+        struct fixture {
+                syle::vm *machine;
+                vm_device_state *bank;
+                bool close_during_pick;
+                unsigned picks{}, slices{};
+
+                void close() {
+                    assert(!machine->unbind_devices());
+                    assert(machine->create_devices() == nullptr);
+                    assert(machine->devices() && &machine->devices()->state() == bank);
+                }
+        };
+
+        auto runnable = [](void *raw, uint32_t) noexcept {
+            auto &f = *static_cast<fixture *>(raw);
+            ++f.picks;
+            if (f.close_during_pick) {
+                f.close();
+                return false;
+            }
+            return true;
+        };
+        auto slice = [](void *raw, uint32_t) noexcept {
+            auto &f = *static_cast<fixture *>(raw);
+            ++f.slices;
+            f.close();
+            return syle::slice_outcome::continue_run;
+        };
+        for (bool pick : {false, true}) {
+            syle::vm machine;
+            fixture f{&machine, nullptr, pick};
+            assert(machine.step(4, 4, runnable, slice, &f).outcome == VM_ROUND_FAILED);
+            assert(f.picks == 0 && f.slices == 0);
+            f.bank = machine.create_devices();
+            assert(f.bank);
+            assert(machine.step(4, 4, runnable, slice, &f).outcome == VM_ROUND_FAILED);
+            assert(f.picks == 1 && f.slices == unsigned(!pick));
+            assert(machine.step(4, 4, runnable, slice, &f).outcome == VM_ROUND_FAILED);
+            assert(f.picks == 1 && f.slices == unsigned(!pick));
+            assert(machine.unbind_devices());
+        }
+    }
+
+    void test_repeat() {
+        struct fixture {
+                syle::vm *machine;
+                syle_vm_handle handle;
+                unsigned scenario, calls{};
+
+                static vm_round_outcome slice(void *context, uint32_t index) {
+                    auto &f = *static_cast<fixture *>(context);
+                    assert(index == f.calls++);
+                    assert(f.machine->devices());
+                    if (f.scenario == 3) {
+                        assert(!f.machine->unbind_devices());
+                        assert(f.machine->devices());
+                    }
+                    if (f.scenario == 4)
+                        assert(!syle_vm_ctx_repeat(f.handle, 1, slice, context));
+                    if (f.scenario == 1)
+                        return VM_ROUND_YIELD;
+                    if (f.scenario == 2)
+                        return VM_ROUND_FAILED;
+                    if (f.scenario == 6)
+                        return VM_ROUND_IDLE;
+                    return VM_ROUND_CONTINUE;
+                }
+
+                static vm_round_outcome stage(void *context, uint64_t, uint64_t *used) {
+                    auto &f = *static_cast<fixture *>(context);
+                    *used = 1;
+                    return syle_vm_ctx_repeat(f.handle, f.scenario == 7 ? 0 : 3, f.scenario == 8 ? nullptr : slice,
+                                              context)
+                               ? VM_ROUND_CONTINUE
+                               : VM_ROUND_FAILED;
+                }
+        };
+
+        for (unsigned scenario = 0; scenario < 9; ++scenario) {
+            syle::vm machine;
+            assert(machine.create_devices());
+            fixture f{&machine, machine.runtime_handle(), scenario};
+            assert(!syle_vm_ctx_repeat(f.handle, 3, fixture::slice, &f) && !f.calls);
+            if (scenario == 5)
+                ++f.handle.generation;
+            const vm_run_ops ops{&f, nullptr, {fixture::stage}, 0};
+            assert(machine.bind_execution(ops, 1));
+            assert(machine.run().outcome == (scenario < 2 ? VM_ROUND_YIELD : VM_ROUND_FAILED));
+            assert(f.calls == (scenario == 0 ? 3u : (scenario == 5 || scenario >= 7 ? 0u : 1u)));
+            if (scenario >= 2) {
+                const auto calls = f.calls;
+                assert(machine.run().outcome == VM_ROUND_FAILED && f.calls == calls);
+            }
+            assert(machine.unbind_devices());
+        }
+    }
+
+    void test_entry_settlement() {
+        struct fixture {
+                syle::vm *machine;
+                syle_vm_handle handle;
+                unsigned scenario, executes{}, settlements{};
+                vm_entry_ops ops{};
+
+                static bool execute(void *raw) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    ++f.executes;
+                    if (f.scenario == 3)
+                        assert(!f.machine->unbind_devices());
+                    if (f.scenario == 5)
+                        assert(!syle_vm_ctx_entry(f.handle, &f.ops));
+                    if (f.scenario == 7)
+                        f.ops = {};
+                    return f.scenario != 1;
+                }
+
+                static bool settle(void *raw) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    assert(f.executes == 1);
+                    ++f.settlements;
+                    assert(f.machine->devices());
+                    if (f.scenario == 4)
+                        assert(!f.machine->unbind_devices());
+                    return f.scenario != 2;
+                }
+
+                static vm_round_outcome stage(void *raw, uint64_t, uint64_t *used) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    *used = 1;
+                    return syle_vm_ctx_entry(f.handle, &f.ops) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
+                }
+        };
+
+        for (unsigned scenario = 0; scenario < 8; ++scenario) {
+            syle::vm machine;
+            assert(machine.create_devices());
+            fixture f{&machine, machine.runtime_handle(), scenario};
+            f.ops = {&f, fixture::execute, fixture::settle};
+            assert(!syle_vm_ctx_entry(f.handle, &f.ops) && !f.executes);
+            if (scenario == 6)
+                ++f.handle.generation;
+            const vm_run_ops ops{&f, nullptr, {fixture::stage}, 0};
+            assert(machine.bind_execution(ops, 1));
+            assert(machine.run().outcome == (scenario == 0 || scenario == 7 ? VM_ROUND_YIELD : VM_ROUND_FAILED));
+            assert(f.executes == unsigned(scenario != 6));
+            assert(f.settlements == unsigned(scenario != 1 && scenario != 6));
+            if (scenario && scenario != 7) {
+                const auto count = f.executes;
+                assert(machine.run().outcome == VM_ROUND_FAILED && f.executes == count);
+            }
+            assert(machine.unbind_devices());
+        }
+    }
+
+    void test_vm_burst() {
+        struct fixture {
+                syle::vm *machine;
+                syle_vm_handle handle;
+                unsigned scenario, selected{}, dispatched{}, entered{};
+                uint64_t observed{};
+                vm_burst_ops ops{};
+
+                static bool eligible(void *raw) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    ++f.selected;
+                    if (f.scenario == 11)
+                        f.ops = {};
+                    if (f.scenario == 6)
+                        assert(!f.machine->unbind_devices());
+                    return f.scenario != 1;
+                }
+
+                static bool dispatch(void *raw) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    ++f.dispatched;
+                    if (f.scenario == 7)
+                        assert(!f.machine->unbind_devices());
+                    if (f.scenario == 9) {
+                        uint64_t used = 0;
+                        assert(!syle_vm_ctx_burst(f.handle, &f.ops, 1, &f.observed, &used));
+                    }
+                    return f.scenario != 2;
+                }
+
+                static bool enter(void *raw) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    ++f.entered;
+                    if (f.scenario == 8)
+                        assert(!f.machine->unbind_devices());
+                    return f.scenario != 3;
+                }
+
+                static vm_round_outcome stage(void *raw, uint64_t, uint64_t *used) {
+                    auto &f = *static_cast<fixture *>(raw);
+                    *used = f.scenario == 5 ? UINT64_MAX : 1;
+                    return syle_vm_ctx_burst(f.handle, &f.ops, 3, &f.observed, used) ? VM_ROUND_CONTINUE
+                                                                                     : VM_ROUND_FAILED;
+                }
+        };
+
+        for (unsigned scenario = 0; scenario < 12; ++scenario) {
+            syle::vm machine;
+            assert(machine.create_devices());
+            fixture f{&machine, machine.runtime_handle(), scenario};
+            f.ops = {&f, fixture::eligible, fixture::dispatch, fixture::enter};
+            uint64_t outside_used = 0;
+            assert(!syle_vm_ctx_burst(f.handle, &f.ops, 1, &f.observed, &outside_used));
+            assert(!f.selected);
+            if (scenario == 4)
+                f.observed = UINT64_MAX - 1;
+            if (scenario == 10)
+                ++f.handle.generation;
+            const vm_run_ops ops{&f, nullptr, {fixture::stage}, 3};
+            assert(machine.bind_execution(ops, 1));
+            const auto result = machine.run();
+            assert(result.outcome == (scenario <= 1 || scenario == 11 ? VM_ROUND_YIELD : VM_ROUND_FAILED));
+            if (scenario == 0 || scenario == 11)
+                assert(f.selected == 3 && f.dispatched == 3 && f.entered == 3 && result.consumed == 4);
+            if (scenario == 1)
+                assert(f.selected == 1 && !f.dispatched && !f.entered && result.consumed == 1);
+            if (scenario == 2)
+                assert(f.dispatched == 1 && !f.entered && !f.observed);
+            if (scenario == 3 || scenario == 8)
+                assert(f.entered == 1 && f.observed == 1);
+            if (scenario == 4 || scenario == 5 || scenario == 6 || scenario == 10)
+                assert(!f.dispatched && !f.entered);
+            if (scenario == 7 || scenario == 9)
+                assert(f.dispatched == 1 && !f.entered);
+            if (scenario > 1 && scenario != 11) {
+                const auto calls = f.selected;
+                assert(machine.run().outcome == VM_ROUND_FAILED && f.selected == calls);
+            }
+            assert(machine.unbind_devices());
+        }
     }
 
     void test_hpet_delivery_failures() {
@@ -153,18 +396,26 @@ namespace {
             syle::vm *vm{};
             unsigned begin_count{}, rounds{};
             uint64_t charge{1};
-            bool reenter{}, no_progress{}, fail_begin{};
+            bool reenter{}, no_progress{}, fail_begin{}, close_begin{}, close_round{};
             vm_round_outcome outcome{VM_ROUND_CONTINUE};
 
             static bool begin(void *raw) {
                 auto &f = *static_cast<run_fixture *>(raw);
                 ++f.begin_count;
+                if (f.close_begin) {
+                    assert(!f.vm->unbind_devices());
+                    assert(f.vm->devices());
+                }
                 return !f.fail_begin;
             }
 
             static vm_round_outcome round(void *raw, uint64_t, uint64_t *used) {
                 auto &f = *static_cast<run_fixture *>(raw);
                 ++f.rounds;
+                if (f.close_round) {
+                    assert(!f.vm->unbind_devices());
+                    assert(f.vm->devices());
+                }
                 if (f.reenter) {
                     assert(f.vm->run().outcome == VM_ROUND_FAILED);
                 }
@@ -174,7 +425,7 @@ namespace {
     };
 
     void test_vm_run() {
-        for (unsigned scenario = 0; scenario < 7; ++scenario) {
+        for (unsigned scenario = 0; scenario < 9; ++scenario) {
             syle::vm vm;
             run_fixture f;
             f.vm = &vm;
@@ -182,12 +433,16 @@ namespace {
             f.no_progress = scenario == 2;
             f.reenter = scenario == 3;
             f.fail_begin = scenario == 4;
+            f.close_begin = scenario == 7;
+            f.close_round = scenario == 8;
             f.outcome = scenario == 5 ? VM_ROUND_RESET : scenario == 6 ? VM_ROUND_POWER_OFF : VM_ROUND_CONTINUE;
-            const vm_run_ops ops{&f, run_fixture::begin, run_fixture::round, scenario == 1 ? 3u : 0u};
+            const vm_run_ops ops{&f, run_fixture::begin, {run_fixture::round}, scenario == 1 ? 3u : 0u};
             assert(vm.bind_execution(ops, 3));
+            assert(vm.run().outcome == VM_ROUND_FAILED && !f.begin_count);
+            assert(vm.create_devices());
             const auto result = vm.run();
             assert(f.begin_count == 1);
-            if (scenario >= 2 && scenario <= 4) {
+            if ((scenario >= 2 && scenario <= 4) || scenario >= 7) {
                 assert(result.outcome == VM_ROUND_FAILED);
                 assert(vm.run().outcome == VM_ROUND_FAILED && f.begin_count == 1);
             } else {
@@ -196,14 +451,96 @@ namespace {
                                                           : VM_ROUND_YIELD));
                 assert(result.consumed == (scenario == 1 ? 4u : scenario >= 5 ? 1u : 3u));
             }
+            if (scenario == 7)
+                assert(!f.rounds);
+            if (scenario == 8)
+                assert(f.rounds == 1);
+            assert(vm.unbind_devices());
         }
         syle::vm vm;
         run_fixture f;
         f.vm = &vm;
         f.charge = 5;
-        const vm_run_ops ops{&f, nullptr, run_fixture::round, 1};
+        const vm_run_ops ops{&f, nullptr, {run_fixture::round}, 1};
         assert(vm.bind_execution(ops, 3));
+        assert(vm.create_devices());
         assert(vm.run().outcome == VM_ROUND_FAILED);  // exceeds completion allowance
+        assert(vm.unbind_devices());
+    }
+
+    void test_execution_stages() {
+        struct fixture {
+                syle::vm *machine;
+                unsigned scenario, count{};
+                unsigned order[8]{};
+        };
+
+        const auto first = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
+            auto &f = *static_cast<fixture *>(raw);
+            f.order[f.count++] = 1;
+            assert(!*used);
+            if (f.scenario == 6)
+                return VM_ROUND_IDLE;
+            *used = 1;
+            if (f.scenario == 2) {
+                assert(!f.machine->unbind_devices());
+                assert(f.machine->devices());
+            }
+            return VM_ROUND_CONTINUE;
+        };
+        const auto second = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
+            auto &f = *static_cast<fixture *>(raw);
+            f.order[f.count++] = 2;
+            assert(*used == 1);
+            if (f.scenario == 1)
+                return VM_ROUND_YIELD;
+            if (f.scenario == 3)
+                *used = 0;
+            if (f.scenario == 4)
+                return VM_ROUND_FAILED;
+            if (f.scenario == 5)
+                *used = 4;
+            if (f.scenario == 7)
+                return VM_ROUND_RESET;
+            return VM_ROUND_CONTINUE;
+        };
+        const auto third = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
+            auto &f = *static_cast<fixture *>(raw);
+            f.order[f.count++] = 3;
+            assert(*used == 1);
+            return VM_ROUND_CONTINUE;
+        };
+        for (unsigned scenario = 0; scenario < 8; ++scenario) {
+            syle::vm machine;
+            fixture f{&machine, scenario};
+            const vm_run_ops ops{&f, nullptr, {first, second, third}, 1};
+            auto invalid = ops;
+            invalid.stages[0] = nullptr;
+            assert(!machine.bind_execution(invalid, 2));
+            invalid = ops;
+            invalid.stages[1] = nullptr;
+            assert(!machine.bind_execution(invalid, 2));
+            assert(machine.bind_execution(ops, 2) && machine.bind_execution(ops, 2));
+            auto changed = ops;
+            changed.stages[2] = second;
+            assert(!machine.bind_execution(changed, 2));
+            assert(machine.create_devices());
+            const auto result = machine.run();
+            const auto expected = scenario == 6   ? VM_ROUND_IDLE
+                                  : scenario == 7 ? VM_ROUND_RESET
+                                  : scenario <= 1 ? VM_ROUND_YIELD
+                                                  : VM_ROUND_FAILED;
+            assert(result.outcome == expected);
+            const unsigned calls = scenario == 0 ? 6 : scenario == 2 || scenario == 6 ? 1 : 2;
+            assert(f.count == calls);
+            for (unsigned i = 0; i < f.count; ++i)
+                assert(f.order[i] == i % 3 + 1);
+            if (expected == VM_ROUND_FAILED) {
+                assert(machine.run().outcome == VM_ROUND_FAILED);
+                assert(f.count == calls);
+            }
+            assert(machine.unbind_devices());
+        }
     }
 
     struct mmio_commit_ctx {
@@ -302,9 +639,14 @@ namespace {
 }  // namespace
 
 int main() {
+    test_execution_stages();
     test_vm_step_and_scheduler();
     test_vm_run();
     test_step_failures();
+    test_step_close();
+    test_vm_burst();
+    test_repeat();
+    test_entry_settlement();
     test_hpet_delivery_failures();
     test_vdev_hpet_mmio();
     test_hv_host_lane_pool();

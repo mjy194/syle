@@ -13,6 +13,8 @@ struct machine {
         unsigned entries{}, releases{};
         bool stop_in_entry{}, recurse{}, fail_restore{}, recurse_capture{};
         lvs_ops ops{};
+        lvn_context *native{};
+        bool publish_exit{};
 };
 
 static int prepare(void *, uint64_t) {
@@ -68,6 +70,10 @@ static bool write(void *, uint32_t, uint64_t) {
 static bool enter(void *x) {
     auto &m = *static_cast<machine *>(x);
     ++m.entries;
+    if (m.publish_exit)
+        m.native->exit = {
+            0x1000,     0x1234,    0x202, 0, 0, 0, 10, 2, CPU_EXIT_BASIC | CPU_EXIT_LENGTH | CPU_EXIT_EVENTS,
+            0x80000020, 0x80000021};
     auto *cpu = m.root->cpu(0);
     if (m.stop_in_entry)
         cpu->request_stop();
@@ -144,6 +150,30 @@ int main() {
     first.recurse_capture = true;
     assert(lvs_run(&banks[0], &first.ops) == LVS_BAD_STATE);
     assert(a.cpu(0)->stopped() && !a.cpu(0)->resume());
+    assert(a.close_cpu(0, &banks[0]) && a.shutdown() == 0);
+    banks[0] = {};
+    first = {};
+    init(first, a, banks[0]);
+    lvn_context native{};
+    native.enabled = true;
+    fbd_bank debug{};
+    vcpu_gp_event gp{};
+    vcpu_debug_pf pf{};
+    struct vcpu_event_commit event{};
+    cpu = a.cpu(0);
+    assert(cpu->bind_state({&native, &debug, &gp, &pf, &event}));
+    first.native = &native;
+    first.publish_exit = true;
+    const auto exited = cpu->run_exit(7, &first.ops);
+    assert(exited.status == LVS_EXIT && exited.exit.vmcs == 0x1000);
+    assert(exited.exit.owner_cpu == 7 && exited.exit.cpu_id == 0 && exited.exit.reason == 10 &&
+           exited.exit.rip == 0x1234);
+    assert(exited.exit.valid == (CPU_EXIT_BASIC | CPU_EXIT_LENGTH | CPU_EXIT_EVENTS));
+    assert(exited.exit.vectoring == 0x80000020 && exited.exit.interruption == 0x80000021);
+    first.publish_exit = false;
+    const auto stale = cpu->run_exit(7, &first.ops);
+    assert(stale.status == LVS_BAD_STATE && !stale.exit.valid && !stale.exit.vmcs);
+    assert(cpu->stopped() && !cpu->resume());
     assert(a.close_cpu(0, &banks[0]) && a.shutdown() == 0);
     std::puts(
         "vcpu/hvcpu: VM ownership, direct/ABI/external execution, stop/resume, failure retention, reentry and "

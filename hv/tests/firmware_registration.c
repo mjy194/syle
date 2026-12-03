@@ -17,6 +17,7 @@ static int prepare(void *context, uint64_t profile) {
 #ifdef SYLE_M2_NESTED
     assert(firmware_vm.nested_current == firmware_vm.nested);
 #endif
+    assert(syle_vm_create_devices());
     prepares++;
     return 0;
 }
@@ -26,7 +27,7 @@ static int run(void *context){
  assert(syle_vm_run(context,&result)&&result.consumed==64&&result.outcome==VM_ROUND_YIELD);
  assert(hv_disable()==-SYLE_GUEST_EBUSY);return 0;
 }
-static int release(void *context) { assert(context == &firmware_vm); releases++; return 0; }
+static int release(void *context) { assert(context == &firmware_vm); assert(syle_vm_unbind_devices()); releases++; return 0; }
 static const struct guest_backend fmg_ops = {
     .prepare = prepare, .start = run, .stop = idle, .release = release
 };
@@ -37,8 +38,23 @@ static bool fmg_lane_write(void *ctx,uint32_t lane,uint32_t field,uint64_t value
  assert(ctx==&host_pool&&lane==0&&field==0x681e&&value==0x1234);return true;
 }
 static bool fmg_begin_run(void *context){return context==&firmware_vm;}
-static enum vm_round_outcome fmg_run_round(void *context,uint64_t remaining,uint64_t *used){
+static enum vm_round_outcome fmg_service_cycle(void *context,uint64_t remaining,uint64_t *used){
  assert(context==&firmware_vm&&remaining);*used=1;return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_schedule_peers(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_run_primary(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_clock_burst(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_complete_peers(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
+}
+static enum vm_round_outcome fmg_dispatch_primary(void *context,uint64_t remaining,uint64_t *used){
+ assert(context==&firmware_vm&&remaining&&*used==1);return VM_ROUND_CONTINUE;
 }
 static void log_text(const char *text) { (void)text; }
 #include "install.inc"

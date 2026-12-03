@@ -16,7 +16,7 @@ namespace {
 
     bool detached(void *context) {
         auto &b = *static_cast<memory_binding *>(context);
-        return b._coord.can_release(*static_cast<firmware_memory *>(b._platform_ctx));
+        return b._physical.detached();
     }
 
     bool release_pages(void *context) {
@@ -206,7 +206,7 @@ namespace syle {
 
     bool vmm::bind_memory(firmware_memory *memory, const fwm_cpp_lifecycle_ops *ops) noexcept {
         if (!memory || !ops || !ops->context || !ops->can_release || !ops->can_retain || !ops->quiescent ||
-            !ops->invalidate || _manager_closed || _transitioning ||
+            !ops->invalidate || _manager_closed || _transitioning || _vm._step_tx.is_busy() ||
             (_phase != HV_INSTANCE_ENABLED && _phase != HV_INSTANCE_DISABLED))
             return false;
         auto *binding = _memory.get();
@@ -215,11 +215,11 @@ namespace syle {
             for (auto &cpu : _vm._cpus)
                 if (cpu.get())
                     return false;
-            if (!hvmem::accepts(*memory))
+            if (!boot::firmware_memory_owner::accepts(*memory))
                 return false;
             binding = &_memory.construct(*memory, *ops);
         }
-        if (!binding->_physical.owns(memory) || !binding->_coord.matches(*ops))
+        if (!binding->_physical.owns(memory) || !binding->_physical.matches(*ops))
             return false;
         const void *provider = nullptr;
         if (!register_service(&memory_service, binding, &provider)) {
@@ -227,7 +227,7 @@ namespace syle {
                 _memory.reset();
             return false;
         }
-        if (!binding->_coord.bind_provider(provider))
+        if (!binding->_physical.bind_provider(provider))
             __builtin_trap();
         _vm._memory = &binding->_logical;
         return true;

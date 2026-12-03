@@ -11,9 +11,9 @@ hvpp/
 ├── vm/
 │   ├── vm.hpp / vm.cpp     Guest 生命周期及已绑定组件
 │   ├── vmem/               Guest 内存区域、映射及 EPT 协调
-│   ├── vcpu/               CPU 状态、执行生命周期与入口事件
+│   ├── vcpu/               CPU 状态、执行生命周期、入口事件及通用指令处理
 │   ├── vclock.*            独立虚拟时钟对象
-│   └── devices/            vdev、PIO 提交事务与现有设备适配器
+│   └── devices/            vdev、PIO 路由/提交事务与现有设备适配器
 ├── compat/                 管理、CPU、内存 C 入口与管理根装配
 ├── hv/
 │   ├── hv.hpp / hv.cpp     宿主虚拟化资源生命周期
@@ -26,12 +26,13 @@ hvpp/
 │   ├── vmx_session.hpp/.cpp VMXON、VMCS 生命周期与失败保留
 │   ├── vmx_native.hpp/.cpp 物理 CPU 绑定、原生 VMX 操作
 │   ├── hvmem.hpp / .cpp    内存资源持有、发布、失败保留和释放
-│   ├── mem_coord.hpp      内存使用者的关闭协调
 │   ├── cpu_abi.h           CPU C/汇编边界
-│   └── memory_api.h        内存 C 接口
+│   └── mem_coord.hpp       CPU/DMA 消费者释放约束
 ├── boot/                   启动装配，不属于硬件虚拟化层
 │   ├── linux.cpp           现有 direct64 加载器的初始状态及内存清单适配
-│   └── firmware.cpp        固件复位状态及虚拟平台内存清单适配
+│   ├── firmware.cpp        固件复位状态及虚拟平台内存清单适配
+│   ├── firmware_memory.hpp/.cpp 固件镜像与内存生命周期适配
+│   └── firmware_memory_api.h    固件内存 C 接口
 ├── support/                busy_scope、稳定对象存储
 ├── tests/                  C++ 测试源码
 └── docs/                   方案和目标接口
@@ -46,7 +47,7 @@ hvpp/
 - 普通 disable 保留组件，支持再次 enable；完整 shutdown 成功后才解除绑定和销毁组件。
 - 对象由稳定存储原位构造，禁止复制或移动；不会引入全局动态构造或隐式堆分配。
 
-`vcpu → hvcpu` 已接入现有 BSP/AP bank 的运行入口；VMCS 分配、解绑、释放与物理 CPU 绑定实现已迁入本目录的 C++ 后端；资源记录仍保持既有 C ABI 布局，运行器继续负责装配和跨核清理证明。`vdev/vclock` 尚未迁移，不创建占位类。正式后端仍为单 VM；两个管理根的对象隔离测试不代表支持并行运行多个 Guest。
+`vcpu → hvcpu` 已接入现有 BSP/AP bank 的运行入口；VMCS 分配、解绑、释放与物理 CPU 绑定实现已迁入本目录的 C++ 后端；资源记录仍保持既有 C ABI 布局，运行器继续负责装配和跨核清理证明。VM 已拥有虚拟时钟、有类型的设备集合及 PIC/PIT/HPET/legacy ISA 状态；其他虚拟平台设备仍在后续收敛范围内。正式后端仍为单 VM；两个管理根的对象隔离测试不代表支持并行运行多个 Guest。
 
 ## 启动与硬件边界
 
@@ -137,3 +138,19 @@ INVEPT 的硬件所有权仍由原 session/EPT 实现维护，lane 访问绑定�
 调整后，重新验证安装/注册、管理锁交接及 AGENTS 中八项核心测试；预算、提前返回、
 失败/重入、未创建/已销毁 VM 拒绝执行，以及 lane 边界与失败输出均有覆盖。
 默认单核、Windows 和 runtime 多核/Nested 三种最终镜像构建通过；未进行真实 Guest 启动。
+
+### 通用物理内存生命周期
+
+`hv/hvmem` 只接受物理 backing 和消费者回调，管理准备、发布、保留与显式关闭，不包含固件记录或 OS 宏。固件镜像准备、暖重启和旧内存记录由 `boot/firmware_memory` 适配；对应 C 接口位于 `boot/firmware_memory_api.h`。`compat/memory_bridge` 仅做接口转发。
+
+## AP 指令执行边界
+
+`vm/vcpu/instructions.*` 实现 CPUID、TSC、MSR 和嵌套指令的准入、状态转换及提交。
+生产 AP 路由在嵌套 MSR、TSC、普通 MSR 之间保留明确的优先级。
+输入携带本次 CPU 寄存器和退出字段；模型回调提供 CPUID profile、MSR 扩展、时钟采样及嵌套 VMCS 操作。
+这些回调借用当前 CPU，不持有 VMM 或访问通用层全局状态；部分硬件提交失败后，调用方停止执行并保留资源。
+
+`vm/devices/pio_router.*` 负责 PIO 准入和设备选择，实际设备处理器负责指令提交。
+PCI 地址到设备处理器的映射由装配层提供；通用路由中没有 Guest OS 宏或特定 VM 的 PCI 布局。
+`hv/firmware_ap_start.inc` 中的平台适配器继续连接当前设备模型和 CPU profile。
+验证入口为 `hv/tests/cpu_instructions.sh`、`hv/tests/ap_instruction_dispatch.sh`。

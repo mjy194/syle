@@ -1,4 +1,3 @@
-#include "../../hv/firmware_memory.h"
 #include "legacy_bridge.hpp"
 
 namespace {
@@ -46,12 +45,7 @@ extern "C" bool fwm_cpp_query(const firmware_memory *memory, fwm_cpp_info *out) 
     auto *binding = find_binding(memory);
     if (!binding || !out)
         return false;
-    *out = binding->_physical.query();
-    // The old runner uses this state to choose retained restart vs full cleanup.
-    // A healthy backing owner cannot hide a failed region/EPT transaction.
-    if ((binding->_setup_failed || binding->_logical.failed()) &&
-        (out->phase == fwm_cpp_ready || out->phase == fwm_cpp_published || out->phase == fwm_cpp_retained))
-        out->phase = fwm_cpp_failed;
+    *out = binding->query();
     return true;
 }
 

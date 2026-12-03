@@ -4,8 +4,8 @@
 namespace syle {
 
     bool vmm::bind_cpu(unsigned id, lvs_state *bank) noexcept {
-        if (!bank || id >= SYLE_GUEST_MAX_VCPUS || _manager_closed || _transitioning || _phase != HV_INSTANCE_ENABLED ||
-            !bank->ready || bank->host_dirty)
+        if (!bank || id >= SYLE_GUEST_MAX_VCPUS || _manager_closed || _transitioning || _vm._step_tx.is_busy() ||
+            _phase != HV_INSTANCE_ENABLED || !bank->ready || bank->host_dirty)
             return false;
         auto &slot = _vm._cpus[id];
         if (auto *existing = slot.get())
@@ -17,7 +17,7 @@ namespace syle {
     }
 
     bool vmm::close_cpu(unsigned id, lvs_state *bank) noexcept {
-        if (!bank || id >= SYLE_GUEST_MAX_VCPUS)
+        if (!bank || id >= SYLE_GUEST_MAX_VCPUS || _vm._step_tx.is_busy())
             return false;
         auto &slot = _vm._cpus[id];
         auto *cpu = slot.get();

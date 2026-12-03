@@ -2,7 +2,8 @@
 #include "../arch/x86/vmx/io_instruction.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm a,b;
+static struct vm_device_state a_devices,b_devices;
+static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
 static bool input,fail_write;
 static unsigned writes,reads,transports,irq_calls;
 static unsigned reenter_at,reenter_write;
@@ -60,52 +61,53 @@ static bool access(struct firmware_vm *vm,unsigned port,bool read,bool config,ui
  *value=g[0];return ok;
 }
 int main(void){
- a.devices.disk.bar=0xc000;b.devices.disk.bar=0xd000;
- a.devices.disk.command=b.devices.disk.command=1;
- a.devices.console.bar=0xc080;b.devices.console.bar=0xd080;
- a.devices.pci.pci.address=b.devices.pci.pci.address=16;
+ firmware_vm_bind_devices(&a,&a_devices);firmware_vm_bind_devices(&b,&b_devices);
+ a.devices.disk->bar=0xc000;b.devices.disk->bar=0xd000;
+ a.devices.disk->command=b.devices.disk->command=1;
+ a.devices.state->console.bar=0xc080;b.devices.state->console.bar=0xd080;
+ a.devices.state->pci.pci.address=b.devices.state->pci.pci.address=16;
  assert(disk_port(&a,0xc010)&&!disk_port(&b,0xc010));
  assert(disk_port(&b,0xd010)&&!disk_port(&a,0xd010));
  uint64_t value=0xc081;unsigned before=writes;
  assert(!access(&a,0xcfc,false,true,&value)&&writes==before);
- assert(access(&b,0xcfc,false,true,&value)&&b.devices.disk.bar==0xc080&&irq_vm==&b);
- assert(a.devices.disk.bar==0xc000&&!a.devices.disk.failed);
- a.devices.pci.pci.address=0;value=0;
+ assert(access(&b,0xcfc,false,true,&value)&&b.devices.disk->bar==0xc080&&irq_vm==&b);
+ assert(a.devices.disk->bar==0xc000&&!a.devices.disk->failed);
+ a.devices.state->pci.pci.address=0;value=0;
  assert(access(&a,0xcfc,true,true,&value)&&value==0x10011af4&&irq_vm==&a);
  value=0;assert(access(&b,0xcfc,true,true,&value)&&value==0xc081&&irq_vm==&b);
- a.devices.disk.deferred=true;value=0;
+ a.devices.disk->deferred=true;value=0;
  assert(access(&a,0xc008,false,false,&value)&&drained==&a);
- assert(b.devices.disk.bar==0xc080);
+ assert(b.devices.disk->bar==0xc080);
  fail_write=true;value=0xc101;
  assert(!access(&b,0xcfc,false,true,&value));
- assert(b.devices.disk.failed&&b.devices.disk.backend.failed&&aborted==&b.devices.disk_ram);
- assert(b.devices.disk.bar==0xc080&&!a.devices.disk.failed);
+ assert(b.devices.disk->failed&&b.devices.disk->backend.failed&&aborted==&b.devices.disk_ram);
+ assert(b.devices.disk->bar==0xc080&&!a.devices.disk->failed);
  fail_write=false;value=0;
  assert(access(&a,0xcfc,true,true,&value)&&value==0x10011af4);
  /* Reentry from each callback cannot publish over the poisoned guard,
   * continue to later effects, or replay the original access. */
  for(unsigned stage=1;stage<=5;stage++){
-  a=(struct firmware_vm){0};a.devices.disk.bar=0xc000;a.devices.disk.command=1;
-  a.devices.console.bar=0xd000;a.devices.pci.pci.address=16;
-  a.devices.disk.io.read=read_ram;a.devices.disk.deferred=stage==1;
+  a=(struct firmware_vm){.devices={.state=&a_devices}};a_devices=(struct vm_device_state){0};firmware_vm_bind_devices(&a,&a_devices);a.devices.disk->bar=0xc000;a.devices.disk->command=1;
+  a.devices.state->console.bar=0xd000;a.devices.state->pci.pci.address=16;
+  a.devices.disk->io.read=read_ram;a.devices.disk->deferred=stage==1;
   reenter_at=stage;writes=reads=transports=irq_calls=0;aborted=0;
   value=stage==1?0:stage==2?1:stage==5?0xdeadbeef:0xc041;
   uint64_t original=value;
   assert(!access(&a,stage<=2?0xc008:0xcfc,stage==5,stage>=3,&value));
-  assert(a.devices.disk_access.failed&&!a.devices.disk_access.busy&&value==original);
+  assert(a.devices.state->disk_access.failed&&!a.devices.state->disk_access.busy&&value==original);
   assert(reads==(stage==2)&&transports==(stage>=3)&&writes==(stage>=4)&&irq_calls==(stage==5));
-  if(stage<5)assert(a.devices.disk.bar==0xc000);
+  if(stage<5)assert(a.devices.disk->bar==0xc000);
   if(stage==1)assert(!aborted); /* Draining may still own a host task. */
   if(stage==3||stage==4)assert(aborted==&a.devices.disk_ram);
   before=writes;unsigned old_transports=transports;
   assert(!access(&a,0xcfc,true,true,&value)&&writes==before&&transports==old_transports);
-  assert(b.devices.disk.bar==0xc080&&b.devices.disk.failed);
+  assert(b.devices.disk->bar==0xc080&&b.devices.disk->failed);
  }
  trace_writes=true;flags=0x10202;blocking=9;
  const uint32_t order[]={0x6820,0x4824,0x681e};
  for(unsigned read=0;read<2;read++)for(unsigned failure=0;failure<=6;failure++){
-  a=(struct firmware_vm){0};a.devices.disk.bar=0xc000;a.devices.disk.command=1;
-  a.devices.console.bar=0xd000;a.devices.pci.pci.address=16;
+  a=(struct firmware_vm){.devices={.state=&a_devices}};a_devices=(struct vm_device_state){0};firmware_vm_bind_devices(&a,&a_devices);a.devices.disk->bar=0xc000;a.devices.disk->command=1;
+  a.devices.state->console.bar=0xd000;a.devices.state->pci.pci.address=16;
   writes=transports=irq_calls=0;aborted=0;
   write_failure=failure&&failure<=3?order[failure-1]:0;
   reenter_at=failure>3?4:0;reenter_write=failure>3?failure-3:0;
@@ -114,17 +116,17 @@ int main(void){
   unsigned count=failure?(failure<=3?failure:failure-3):3;
   assert(writes==count&&transports==1&&irq_calls==!failure);
   for(unsigned i=0;i<count;i++)assert(write_fields[i]==order[i]);
-  assert(!a.devices.disk_access.busy);
+  assert(!a.devices.state->disk_access.busy);
   if(failure){
-   assert(a.devices.disk_access.failed&&a.devices.disk.failed&&aborted==&a.devices.disk_ram);
-   assert(a.devices.disk.bar==0xc000&&value==original);
+   assert(a.devices.state->disk_access.failed&&a.devices.disk->failed&&aborted==&a.devices.disk_ram);
+   assert(a.devices.disk->bar==0xc000&&value==original);
    assert(!access(&a,0xcfc,read,true,&value)&&writes==count&&transports==1);
-  }else assert(read?value==0xc001:a.devices.disk.bar==0xc040);
+  }else assert(read?value==0xc001:a.devices.disk->bar==0xc040);
  }
  trace_writes=false;write_failure=reenter_at=reenter_write=0;flags=2;blocking=0;
  const uint32_t capture_fields[]={0x6820,0x4824,0x6822,0x681a,0x4016,0x4408};
  for(unsigned i=0;i<6;i++){
-  a=(struct firmware_vm){0};a.devices.disk.bar=0xc000;a.devices.disk.command=1;a.devices.disk.deferred=true;
+  a=(struct firmware_vm){.devices={.state=&a_devices}};a_devices=(struct vm_device_state){0};firmware_vm_bind_devices(&a,&a_devices);a.devices.disk->bar=0xc000;a.devices.disk->command=1;a.devices.disk->deferred=true;
   writes=transports=0;drained=0;read_failure=capture_fields[i];value=0;
   assert(!access(&a,0xc008,false,false,&value)&&!writes&&!transports&&!drained);
  }
@@ -132,7 +134,7 @@ int main(void){
  uint64_t *bad_fields[]={&flags,&blocking,&pending_debug,&dr7,&event,&vector};
  const uint64_t bad_values[]={0x102,3,1,0,1,0x80000000};
  for(unsigned i=0;i<6;i++){
-  a=(struct firmware_vm){0};a.devices.disk.bar=0xc000;a.devices.disk.command=1;a.devices.disk.deferred=true;
+  a=(struct firmware_vm){.devices={.state=&a_devices}};a_devices=(struct vm_device_state){0};firmware_vm_bind_devices(&a,&a_devices);a.devices.disk->bar=0xc000;a.devices.disk->command=1;a.devices.disk->deferred=true;
   writes=transports=0;drained=0;uint64_t saved=*bad_fields[i];*bad_fields[i]=bad_values[i];value=0;
   assert(!access(&a,0xc008,false,false,&value)&&!writes&&!transports&&!drained);
   *bad_fields[i]=saved;

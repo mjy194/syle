@@ -20,6 +20,11 @@
             unsigned vector;
     };
 
+    /* Fixed IPIs can use vectors 0x10 through 0x1f. Device sources apply their own limits. */
+    static inline bool vcpu_lapic_irq_vector_valid(unsigned vector) {
+        return vector >= 0x10 && vector <= 0xff;
+    }
+
     bool vcpu_event_stage_irq(struct vcpu_event_commit *, struct guest_apic *, unsigned vector, void *context,
                               bool (*write)(void *, uint32_t, uint64_t));
     bool vcpu_event_stage_nmi(struct vcpu_event_commit *, struct guest_apic *, void *context,
