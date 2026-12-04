@@ -1,6 +1,10 @@
 #ifndef SYLE_NESTED_EPT_SPARSE_H
 #define SYLE_NESTED_EPT_SPARSE_H
 #include "nested_ept.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct nested_sparse_page { uint64_t hpa; void *view; };
 struct nested_sparse_ops {
     bool (*alloc)(void *context,struct nested_sparse_page *page);
@@ -97,4 +101,7 @@ typedef bool (*nested_sparse_retire_fn)(void *context,const struct nested_ept_sp
 bool nested_ept_sparse_reset_guarded(struct nested_ept_sparse *,nested_sparse_retire_fn,void *);
 bool nested_ept_sparse_destroy_guarded(struct nested_ept_sparse *,nested_sparse_retire_fn,void *);
 bool nested_ept_sparse_destroy(struct nested_ept_sparse *tree);
+#ifdef __cplusplus
+}
+#endif
 #endif

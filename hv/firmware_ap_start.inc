@@ -770,7 +770,10 @@ static bool firmware_ap_nested_msr(void *ctx,const struct cpu_instruction *i){
  (void)ctx;return nested_read_msr(i->gpr,i->rip,i->length);
 }
 static bool firmware_ap_nested_instruction(void *ctx,const struct cpu_instruction *i,uint64_t flags){
- (void)ctx;return nested_root_instruction(i->reason,i->rip,i->length,i->qualification,flags);
+ (void)ctx;
+ const struct syle_nested_ops *ops=&firmware_vm.nested_ops;
+ return ops->handle_insn&&ops->handle_insn(ops->ctx,firmware_vm.selected_ap,i->reason,i->rip,
+  i->length,i->qualification,flags)==SYLE_NESTED_CONTINUE;
 }
 static bool firmware_ap_nested_exit(const struct cpu_instruction *i){
  const struct cpu_nested_binding binding={firmware_ap_nested_msr,firmware_ap_nested_instruction};

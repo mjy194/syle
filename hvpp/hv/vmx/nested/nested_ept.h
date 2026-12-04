@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Pure four-level/WB EPT12 walker and EPT02 composition planner.
  * Never casts an L1 GPA to a host pointer and never installs an EPT entry.
  * These legacy/policy APIs exclude A/D (explicit opt-in is in nested_ept_ad.h).
@@ -87,4 +91,7 @@ static inline enum nested_invept_status nested_invept_check(uint64_t type,uint64
     return eptp==0x1001e?NESTED_INVEPT_VALID:NESTED_INVEPT_UNSUPPORTED;
 }
 
+#ifdef __cplusplus
+}
+#endif
 #endif

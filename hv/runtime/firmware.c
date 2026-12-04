@@ -920,7 +920,129 @@ static bool pci_pt_cpu_config(unsigned guest_dev,uint64_t g[15],uint64_t rip,uin
 static bool nested_l1_irq_poll(uint8_t *vector);
 static bool nested_l1_irq_accept(uint8_t vector);
 #endif
-#include "../../hvpp/hv/vmx/nested/vmx_nested_firmware_glue.inc"
+#include "../../hvpp/hv/vmx/nested/nested_vmx.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_engine.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_insn.h"
+#ifdef SYLE_NESTED_VMX_TIMER
+#define NESTED_TIMER_SHIFT SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT /* L1 sees a 10 MHz TSC. */
+#endif
+static struct vmx_nested_caps_config nested_fw_caps(void){
+ struct vmx_nested_caps_config cfg={0};
+#ifdef SYLE_M2_WINDOWS
+ cfg.windows_profile=true;
+ cfg.pmu_available=firmware_vm.bsp.native.pmu_available;
+ cfg.extra_cr4=firmware_vm.bsp.native.extra_cr4;
+#endif
+#ifdef SYLE_M2_DUAL_VCPU
+ cfg.secondary_tsc_scaling=(host_pool.bsp.host.caps.secondary&(UINT64_C(1)<<39))!=0;
+#endif
+#ifdef SYLE_NESTED_VMX_TIMER
+ cfg.vmx_timer_enabled=true;
+ cfg.timer_shift=NESTED_TIMER_SHIFT;
+#endif
+ return cfg;
+}
+#include "../../hvpp/hv/vmx/nested/vmx_nested_entry.inc"
+_Static_assert(16+sizeof firmware_vm.nested_current->vmcs.fields<=4096,"cleared VMCS12 fits one page");
+static bool nested_fw_vmcs_rd(void *c,uint32_t f,uint64_t *v){(void)c;return rd(f,v);}
+static bool nested_fw_vmcs_wr(void *c,uint32_t f,uint64_t v){(void)c;return wr(f,v);}
+static bool nested_fw_gpr_rd(void *c,unsigned r,uint64_t *v){(void)c;return vcpu_reg_read(firmware_vm.nested_current->l1_native->gpr,r,v);}
+static bool nested_fw_gpr_wr(void *c,unsigned r,uint64_t v){(void)c;return vcpu_reg_write(firmware_vm.nested_current->l1_native->gpr,r,v);}
+static bool nested_fw_cs_id(void *c,uint64_t cs,uint64_t ar){(void)c;return disk_cs_identity(cs,ar);}
+static size_t nested_fw_fetch(void *c,uint64_t rip,uint8_t out[15]){(void)c;return io_instruction_fetch(rip,out);}
+static bool nested_fw_xlat(void *c,uint64_t ea,bool w,uint64_t *gpa){
+ (void)c;
+ struct nested_l1_context *ctx=firmware_vm.nested_current;
+ struct fmm_memory m={.memory=&firmware_vm.memory,.cr0=ctx->l1_mode->cr0,.cr3=ctx->l1_mode->cr3,
+  .cr4=ctx->l1_mode->cr4,.efer=ctx->l1_mode->efer};
+ uint64_t ar,cs;
+ if(!rd(0x4816,&ar)||!rd(0x0802,&cs)||!rd(0x6808,&m.cs_base))return false;
+ m.cs_ar=ar;m.cs_selector=cs;
+ return fmm_translate(&m,ea,w?FMM_WRITE:FMM_READ,gpa);
+}
+static bool nested_fw_ram_range(void *c,uint64_t gpa,size_t len){(void)c;return fwm_ram_range(gpa,len);}
+static bool nested_fw_read_ram(void *c,uint64_t gpa,void *out,size_t len){(void)c;return fwm_read_ram(&firmware_vm.memory,gpa,out,len);}
+static bool nested_fw_write_ram(void *c,uint64_t gpa,const void *src,size_t len){(void)c;return fwm_write_ram(&firmware_vm.memory,gpa,src,len);}
+static bool nested_fw_other_owns(void *c,uint64_t page){
+ (void)c;
+ const struct nvmx *cur=&firmware_vm.nested_current->vmcs;
+ for(unsigned i=0;i<FW_CPU_COUNT;i++){
+  const struct nvmx *o=&firmware_vm.nested[i].vmcs;
+  if(o!=cur&&o->root&&(page==o->on_region||(o->active&&page==o->current)||
+     vmx_nested_find_parked(firmware_vm.nested[i].parked_vmcs,NESTED_PARKED_VMCS,page)))return true;
+ }
+ return false;
+}
+static void nested_fw_drop_cpu(void *c){(void)c;nested_drop_cpu();}
+static void nested_fw_drop_ept(void *c){(void)c;nested_drop_ept();}
+static bool nested_fw_run_entry(void *c){(void)c;return nested_run_entry();}
+static bool nested_fw_reflect_host(void *c){(void)c;return nested_reflect_host();}
+static struct vmx_nested_insn_io nested_fw_io(void){
+ struct nested_l1_context *ctx=firmware_vm.nested_current;
+ return (struct vmx_nested_insn_io){
+  .ctx=&firmware_vm,.vmcs=&ctx->vmcs,.parked_vmcs=ctx->parked_vmcs,.parked_count=NESTED_PARKED_VMCS,
+  .last_field=&ctx->last_field,.vmx_ops_counter=&ctx->irq0_cost.vmx_ops,.caps=nested_fw_caps(),
+  .l1_vmxe_active=(ctx->l1_mode->cr4&0x2000)!=0,.l1_ia32e=ctx->l1_mode->ia32e,
+  .l1_pic_active=firmware_vm.bsp.legacy_pic.active,
+  .vmcs_read=nested_fw_vmcs_rd,.vmcs_write=nested_fw_vmcs_wr,.gpr_read=nested_fw_gpr_rd,.gpr_write=nested_fw_gpr_wr,
+  .cs_identity=nested_fw_cs_id,.fetch_insn=nested_fw_fetch,.translate_gva=nested_fw_xlat,
+  .ram_range=nested_fw_ram_range,.read_ram=nested_fw_read_ram,.write_ram=nested_fw_write_ram,
+  .other_cpu_owns_region=nested_fw_other_owns,.drop_cpu=nested_fw_drop_cpu,.drop_ept=nested_fw_drop_ept,
+  .run_entry=nested_fw_run_entry,.reflect_host=nested_fw_reflect_host,
+ };
+}
+static bool nested_msr_supported(uint32_t id){return vmx_nested_msr_supported(id);}
+static bool nested_read_msr(uint64_t g[15],uint64_t rip,unsigned len){
+ uint32_t id=g[2];uint64_t value=0;
+ if(len!=2)return false;
+ if(!firmware_vm.nested_ops.handle_msr||
+    firmware_vm.nested_ops.handle_msr(firmware_vm.nested_ops.ctx,0,id,false,&value)!=SYLE_NESTED_CONTINUE)
+  return false;
+ g[0]=(uint32_t)value;g[3]=value>>32;
+ return wr(0x681e,rip+len);
+}
+static void nested_drop_all(bool keep_suspended){
+ if(!firmware_vm.nested_enabled)return;
+ for(unsigned i=0;i<FW_CPU_COUNT;i++){
+  firmware_vm.nested_current=&firmware_vm.nested[i];
+  if(keep_suspended&&firmware_vm.nested_current->entry.suspended)continue;
+  nested_drop_cpu();nested_drop_ept();
+ }
+ firmware_vm.nested_current=firmware_vm.nested;
+}
+static enum syle_nested_status nested_fw_handle_insn(void *ctx,uint32_t cpu_id,uint32_t reason,uint64_t rip,
+                                                     uint32_t insn_len,uint64_t qualification,uint64_t rflags){
+ (void)ctx;(void)cpu_id;
+ const struct vmx_nested_insn_io io=nested_fw_io();
+ return vmx_nested_execute_root_insn(&io,reason,rip,insn_len,qualification,rflags)?SYLE_NESTED_CONTINUE:SYLE_NESTED_FAULT;
+}
+static enum syle_nested_status nested_fw_handle_msr(void *ctx,uint32_t cpu_id,uint32_t msr,bool write,uint64_t *value){
+ (void)ctx;(void)cpu_id;
+ if(write||!value)return SYLE_NESTED_FAULT;
+ const struct vmx_nested_insn_io io=nested_fw_io();
+ return vmx_nested_read_msr_value(&io,msr,value)?SYLE_NESTED_CONTINUE:SYLE_NESTED_FAULT;
+}
+#ifdef SYLE_M2_DUAL_VCPU
+static enum syle_nested_status nested_fw_enter_l2_slice(void *ctx,uint32_t cpu_id,uint64_t budget,uint64_t *consumed){
+ (void)ctx;(void)cpu_id;(void)budget;
+ if(!nested_resume_slice())return SYLE_NESTED_FAULT;
+ if(consumed)*consumed=1;
+ return SYLE_NESTED_CONTINUE;
+}
+#endif
+static bool nested_fw_quiesce(void *ctx){(void)ctx;nested_drop_all(true);return true;}
+static bool nested_fw_release(void *ctx){(void)ctx;nested_drop_all(false);return true;}
+static bool nested_firmware_bind_ops(struct vmx_nested_engine *engine,struct syle_nested_ops *ops){
+ const struct vmx_nested_host_hooks hooks={
+  .ctx=&firmware_vm,.handle_insn=nested_fw_handle_insn,.handle_msr=nested_fw_handle_msr,
+#ifdef SYLE_M2_DUAL_VCPU
+  .enter_l2_slice=nested_fw_enter_l2_slice,
+#endif
+  .quiesce=nested_fw_quiesce,.release=nested_fw_release,
+ };
+ return vmx_nested_engine_bind(engine,&hooks,ops);
+}
+
 #endif
 #if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
 #ifdef SYLE_M2_WINDOWS

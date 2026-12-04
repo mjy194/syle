@@ -9,6 +9,7 @@
 #include "../hv/svm/svm_backend.hpp"
 #include "../hv/svm/svm_nested_engine.hpp"
 #include "../hv/vmx/nested/vmx_nested_engine.hpp"
+#include "../hv/vmx/nested/vmx_nested_insn.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../vm/exit_dispatch.hpp"
 
@@ -263,11 +264,105 @@ namespace {
 
 }  // namespace
 
+
+    void test_cpp20_vmx_root_instruction_executor() {
+        struct mock_vmx_host {
+                uint64_t gpr[16]{};
+                uint64_t last_rip{}, last_flags{}, last_field{}, ops{};
+                uint64_t vmcs_info{}, pat{0x0007040600070406ULL};
+                unsigned drops_cpu{}, drops_ept{};
+                uint8_t ram[4096 * 4]{};
+        } host{};
+
+        nvmx vmcs{};
+        vmcs.root = true;
+        vmcs.active = true;
+        vmcs.on_region = 0x1000u;
+        vmcs.current = 0x2000u;
+        vmcs.vmcs_region = 0x2000u;
+        vmcs.physical_bits = 48u;
+        nvmx parked[2]{};
+
+        vmx_nested_insn_io io{};
+        io.ctx = &host;
+        io.vmcs = &vmcs;
+        io.parked_vmcs = parked;
+        io.parked_count = 2u;
+        io.last_field = &host.last_field;
+        io.vmx_ops_counter = &host.ops;
+        io.caps.windows_profile = true;
+        io.caps.pmu_available = true;
+        io.l1_vmxe_active = true;
+        io.l1_ia32e = true;
+        io.l1_pic_active = true;
+        io.vmcs_read = [](void *raw, uint32_t field, uint64_t *out) -> bool {
+            const auto &h = *static_cast<const mock_vmx_host *>(raw);
+            if (field == 0x440eu) { *out = h.vmcs_info; return true; }
+            if (field == 0x0802u) { *out = 0x08u; return true; }
+            if (field == 0x4816u) { *out = 0xa09bu; return true; }
+            if (field == 0x6808u) { *out = 0u; return true; }
+            if (field == 0x2802u) { *out = 0u; return true; }
+            if (field == 0x2804u) { *out = h.pat; return true; }
+            return false;
+        };
+        io.vmcs_write = [](void *raw, uint32_t field, uint64_t val) -> bool {
+            auto &h = *static_cast<mock_vmx_host *>(raw);
+            if (field == 0x681eu) { h.last_rip = val; return true; }
+            if (field == 0x6820u) { h.last_flags = val; return true; }
+            return false;
+        };
+        io.gpr_read = [](void *raw, unsigned r, uint64_t *out) -> bool {
+            if (r >= 16u) return false;
+            *out = static_cast<const mock_vmx_host *>(raw)->gpr[r];
+            return true;
+        };
+        io.gpr_write = [](void *raw, unsigned r, uint64_t val) -> bool {
+            if (r >= 16u) return false;
+            static_cast<mock_vmx_host *>(raw)->gpr[r] = val;
+            return true;
+        };
+        io.cs_identity = [](void *, uint64_t, uint64_t) -> bool { return true; };
+        io.read_ram = [](void *raw, uint64_t gpa, void *out, size_t len) -> bool {
+            auto &h = *static_cast<const mock_vmx_host *>(raw);
+            if (gpa + len > sizeof(h.ram)) return false;
+            std::memcpy(out, h.ram + gpa, len);
+            return true;
+        };
+        io.write_ram = [](void *raw, uint64_t gpa, const void *src, size_t len) -> bool {
+            auto &h = *static_cast<mock_vmx_host *>(raw);
+            if (gpa + len > sizeof(h.ram)) return false;
+            std::memcpy(h.ram + gpa, src, len);
+            return true;
+        };
+        io.drop_cpu = [](void *raw) { ++static_cast<mock_vmx_host *>(raw)->drops_cpu; };
+        io.drop_ept = [](void *raw) { ++static_cast<mock_vmx_host *>(raw)->drops_ept; };
+
+        // Fast-path register VMWRITE (reason=25): regB=RAX(0) holds field 0x681e (GUEST_RIP), regA=RCX(1) holds value
+        host.vmcs_info = (1u << 10) | (1u << 3) | (0u << 28);
+        host.gpr[0] = 0x681eu;
+        host.gpr[1] = 0xfeedfaceULL;
+        assert(syle::vmx::execute_root_instruction(io, 25u, 0x4000u, 3u, 0u, 0x202u));
+        assert(host.last_rip == 0x4003u && host.last_field == 0x681eu && host.ops == 1u);
+
+        // Fast-path register VMREAD (reason=23): regB=RAX(0) holds field 0x681e, regA=RDX(2) receives value
+        host.vmcs_info = (1u << 10) | (2u << 3) | (0u << 28);
+        host.gpr[2] = 0u;
+        assert(syle::vmx::execute_root_instruction(io, 23u, 0x4003u, 3u, 0u, 0x202u));
+        assert(host.gpr[2] == 0xfeedfaceULL && host.last_rip == 0x4006u && host.ops == 2u);
+
+        // Nested MSR reads via compiled C++20 read_nested_msr
+        uint64_t msr_val = 0;
+        assert(syle::vmx::read_nested_msr(io, 0x277u, msr_val) && msr_val == host.pat);
+        assert(syle::vmx::read_nested_msr(io, 0x1d9u, msr_val) && msr_val == 0u);
+        assert(syle::vmx::read_nested_msr(io, 0x480u, msr_val) && (msr_val & 0xffffffffULL) == NVMX_REVISION);
+    }
+
 int main() {
     test_backend_field_exit_and_smp_lanes();
     test_vendor_neutral_exit_dispatcher_for_vmx_and_svm();
     test_hvcpu_opaque_vmx_and_svm_nested_engines();
     test_passthrough_and_stage2_mmu();
+    test_cpp20_vmx_root_instruction_executor();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;
 }

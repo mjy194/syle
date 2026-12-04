@@ -1,6 +1,10 @@
 #ifndef SYLE_NESTED_LOCAL_INVEPT_H
 #define SYLE_NESTED_LOCAL_INVEPT_H
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 enum nested_local_invept_status {
     NESTED_LOCAL_INVEPT_OK,
     NESTED_LOCAL_INVEPT_INVALID28,
@@ -24,4 +28,7 @@ enum nested_local_invept_status nested_local_invept_check(
  * The original single-context checker above retains its old contract. */
 enum nested_local_invept_status nested_local_invept_check_allcontexts(
     uint64_t type,uint64_t eptp,uint64_t descriptor_high,unsigned maxphys);
+#ifdef __cplusplus
+}
+#endif
 #endif

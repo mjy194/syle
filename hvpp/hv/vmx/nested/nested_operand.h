@@ -2,6 +2,10 @@
 #define SYLE_NESTED_OPERAND_H
 #include <stddef.h>
 #include "nested_vmx.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct nested_operand {
     enum nvmx_op op;
     uint64_t ea;
@@ -32,4 +36,7 @@ static inline bool nested_memory_exit_matches(uint64_t info,uint64_t qualificati
     return ea==decoded_ea;
 }
 
+#ifdef __cplusplus
+}
+#endif
 #endif
