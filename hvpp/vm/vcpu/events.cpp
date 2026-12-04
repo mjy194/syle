@@ -1,7 +1,7 @@
 #include "events.h"
 
 extern "C" {
-    #include "../../../hv/guest_apic.h"
+    #include "guest_apic.h"
 }
 #include "../../hv/event_fields.h"
 

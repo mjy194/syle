@@ -1,4 +1,4 @@
-#include "../../hv/guest_apic.h"
+#include "../../hvpp/vm/vcpu/guest_apic.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

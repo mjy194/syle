@@ -1,6 +1,6 @@
 #ifndef SYLE_HV_INSTANCE_H
 #define SYLE_HV_INSTANCE_H
-#include "../guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
 
 enum hv_instance_phase {
     HV_INSTANCE_EMPTY,

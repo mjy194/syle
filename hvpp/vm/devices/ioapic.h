@@ -1,6 +1,6 @@
 #ifndef SYLE_IOAPIC_H
 #define SYLE_IOAPIC_H
-#include "device_bus.h"
+#include "../../../hv/device_bus.h"
 #define IOAPIC_PINS 24
 typedef bool (*ioapic_enqueue_fn)(void *context, uint8_t vector);
 struct ioapic_pin { uint32_t low; bool asserted, remote_irr; };

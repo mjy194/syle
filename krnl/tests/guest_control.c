@@ -1,4 +1,4 @@
-#include "../../hv/guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

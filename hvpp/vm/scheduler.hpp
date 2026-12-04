@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-#include "../../include/syle/guest_control.h"
+#include "guest_control.h"
 
 namespace syle {
 

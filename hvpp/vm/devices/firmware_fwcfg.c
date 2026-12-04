@@ -1,5 +1,5 @@
 #include "firmware_fwcfg.h"
-#include "firmware_memory.h"
+#include "../../../hv/firmware_memory.h"
 #include <stddef.h>
 /* Explicit wire bytes, independent of host endianness. File directory is a
  * BE32 zero count, not an invented empty e820 memory map. */

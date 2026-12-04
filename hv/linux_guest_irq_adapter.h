@@ -1,7 +1,7 @@
 #ifndef LINUX_GUEST_IRQ_ADAPTER_H
 #define LINUX_GUEST_IRQ_ADAPTER_H
-#include <guest_apic.h>
-#include <ioapic.h>
+#include "../hvpp/vm/vcpu/guest_apic.h"
+#include "../hvpp/vm/devices/ioapic.h"
 enum gia_source { GIA_UART_LEVEL, GIA_LOCAL_EDGE };
 struct gia {
  struct guest_apic *apic;struct ioapic *io;

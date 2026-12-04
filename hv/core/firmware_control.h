@@ -2,7 +2,7 @@
 #define SYLE_FIRMWARE_CONTROL_H
 #include <stdbool.h>
 #include <stdint.h>
-#include "../../include/syle/guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
 
 /* Per-VM management state. Serialized by the management owner; execution
  * must be quiescent before resetting queues. Preserve generation and resource

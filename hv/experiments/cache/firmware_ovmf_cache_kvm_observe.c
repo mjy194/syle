@@ -25,7 +25,7 @@ static bool cache_attempted;
 #include "../../firmware_lint0_quiet.h"
 #include "../../firmware_platform_id.h"
 #include "../../firmware_fwcfg_transaction.h"
-#include "../../firmware_piix_pm.h"
+#include "../../../hvpp/vm/devices/firmware_piix_pm.h"
 #include "../../firmware_preemption_resume.h"
 #include "../../firmware_cmos.h"
 #include "../../linux_host_clock_hv.h"

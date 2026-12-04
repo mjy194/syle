@@ -1,9 +1,9 @@
 #ifndef SYLE_GUEST_CONTROL_H
 #define SYLE_GUEST_CONTROL_H
-#include "../include/syle/hv.h"
+#include "../../include/syle/hv.h"
 #include <stdbool.h>
 #include <stdint.h>
-#include "../include/syle/guest_control.h"
+#include "guest_control.h"
 /* Single BSP, non-preemptible management entry. No SMP synchronization.
  * Backend initialization requires a fresh, unowned controller.
  * Every callback must restore a safe host context before returning, including

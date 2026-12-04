@@ -18,7 +18,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/rw_transport.c
     ${hvpp}/vm/devices/virtio_blk/work.c
     ${hvpp}/vm/devices/virtio_blk/firmware_ram_adapter.c
-    ${hv}/guest_control.c
+    ${hvpp}/vm/guest_control.c
         ${hv}/core/instance.c
     ${hv}/vmx_memory.c
     ${hv}/vmx.c
@@ -58,7 +58,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/arch/x86/nested/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
-    ${hv}/guest_apic.c
+    ${hvpp}/vm/vcpu/guest_apic.c
     ${hv}/lapic.c
     ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
@@ -68,7 +68,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c
     ${hv}/runtime/firmware.c
-    ${hv}/firmware_piix_pm.c
+    ${hvpp}/vm/devices/firmware_piix_pm.c
     ${hv}/firmware_pmtimer.c
     ${hv}/firmware_cache_kvm_native.c
     ${hvpp}/vm/vcpu/ext/cache.cpp
@@ -105,8 +105,8 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_debug_read.c
     ${hv}/firmware_observer_compact.c
     ${hv}/firmware_irq_lvt.c
-    ${hv}/firmware_cmos_access.c
-    ${hv}/firmware_fwcfg.c
+    ${hvpp}/vm/devices/firmware_cmos_access.c
+    ${hvpp}/vm/devices/firmware_fwcfg.c
     ${hv}/firmware_tsc_read.c
     ${hv}/firmware_pci_probe.c
     ${hvpp}/vm/devices/pci_serial.c
@@ -125,7 +125,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_boot_invlpg.c
     ${hvpp}/vm/devices/pit/channel2.c
     ${hvpp}/vm/vcpu/ext/debug.cpp
-    ${hv}/linux_port80.c
+    ${hvpp}/vm/devices/linux_port80.c
     ${hvpp}/vm/devices/legacy_isa.c
     ${hv}/linux_pic04_runtime.c
     ${hvpp}/vm/devices/pic/master.c
@@ -136,7 +136,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/runtime/firmware_gp_policy.c
     ${hv}/pci_passthrough.c
     ${hv}/firmware_ramfb.c
-    ${hv}/ramfb_config.c
+    ${hvpp}/vm/devices/ramfb_config.c
     ${hv}/firmware_display.c
 )
 
@@ -191,7 +191,7 @@ set_property(SOURCE
     ${hv}/arch/x86/nested/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
-    ${hv}/guest_apic.c
+    ${hvpp}/vm/vcpu/guest_apic.c
     ${hv}/lapic.c
     ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
@@ -238,7 +238,7 @@ set_property(SOURCE
     SYLE_EXPERIMENTAL_DIV2_TO_1)
 
 set_property(SOURCE
-    ${hv}/firmware_fwcfg.c
+    ${hvpp}/vm/devices/firmware_fwcfg.c
     APPEND PROPERTY COMPILE_DEFINITIONS
     FFC_RAMFB
     FFC_NO_KERNEL_BLOBS
@@ -262,7 +262,7 @@ target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware.c")
 if(WINDOWS)
     set_property(SOURCE ${hvpp}/hv/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
-    target_sources(syle_hv PRIVATE ${hv}/ioapic.c)
+    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.c)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
@@ -274,7 +274,7 @@ endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
         ${hv}/nested_operand.c ${hv}/nested_vmx.c ${hv}/nested_local_invept.c)
-    set_property(SOURCE ${observer} ${hv}/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
+    set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
         ${hv}/nested_vmx.c ${hv}/nested_ept.c
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()

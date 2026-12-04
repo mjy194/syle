@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/devices/ioapic_state.h"
-#include "../guest_apic.h"
+#include "../../hvpp/vm/vcpu/guest_apic.h"
 #include <assert.h>
 #include <stdio.h>
 #define SYLE_M2_DUAL_VCPU

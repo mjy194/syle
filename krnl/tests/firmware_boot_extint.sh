@@ -3,5 +3,5 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/firmware_boot_extint.c" "$here/../../hv/firmware_apic_guard.c" "$here/../../hv/guest_apic.c" "$here/../../hv/lapic.c" "$here/../../hv/lapic_timer.c" -I"$here/.." -o "$tmp/test"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/firmware_boot_extint.c" "$here/../../hv/firmware_apic_guard.c" "$here/../../hvpp/vm/vcpu/guest_apic.c" "$here/../../hv/lapic.c" "$here/../../hv/lapic_timer.c" -I"$here/.." -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"

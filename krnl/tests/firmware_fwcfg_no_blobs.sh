@@ -5,6 +5,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 for flags in "" "-DFFC_NO_KERNEL_BLOBS"; do
  ${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_fwcfg.c" "$here/firmware_fwcfg_no_blobs.c" -o "$tmp/test"
+ "$here/../../hvpp/vm/devices/firmware_fwcfg.c" "$here/firmware_fwcfg_no_blobs.c" -o "$tmp/test"
  ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 done

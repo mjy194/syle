@@ -1,6 +1,6 @@
 #include "device_guest.h"
 #include "device_bus.h"
-#include "ioapic.h"
+#include "../hvpp/vm/devices/ioapic.h"
 #include "mmio_decode.h"
 #include "lapic.h"
 #include "../include/syle/host_memory.h"

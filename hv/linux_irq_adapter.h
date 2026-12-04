@@ -1,7 +1,7 @@
 #ifndef LINUX_IRQ_ADAPTER_H
 #define LINUX_IRQ_ADAPTER_H
 #include <lapic.h>
-#include <ioapic.h>
+#include "../hvpp/vm/devices/ioapic.h"
 struct lia {
  struct lapic *apic;
  struct ioapic *io;

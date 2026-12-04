@@ -1,7 +1,7 @@
 #include "../hvpp/vm/devices/pio_adapters.h"
 #include "arch/x86/vmx/io_instruction.h"
 #include "arch/x86/vmx/retire.h"
-#include "linux_port80.h"
+#include "../hvpp/vm/devices/linux_port80.h"
 #include "../hvpp/vm/vcpu/ext/debug.h"
 #include "../hvpp/vm/vcpu/msr.h"
 #include "../hvpp/vm/devices/pit/channel2.h"

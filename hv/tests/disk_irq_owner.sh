@@ -18,6 +18,6 @@ Path(sys.argv[2]).write_text('\n'.join(parts))
 PY
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -DSYLE_M2_WINDOWS \
  -fsanitize=undefined -fno-sanitize-recover=undefined -I"$build" \
- "$here/disk_irq_owner.c" "$here/../ioapic.c" "$here/../../hvpp/vm/devices/pic/master.c" \
- "$here/../guest_apic.c" "$here/../lapic.c" "$here/../lapic_timer.c" -o "$build/test"
+ "$here/disk_irq_owner.c" "$here/../../hvpp/vm/devices/ioapic.c" "$here/../../hvpp/vm/devices/pic/master.c" \
+ "$here/../../hvpp/vm/vcpu/guest_apic.c" "$here/../lapic.c" "$here/../lapic_timer.c" -o "$build/test"
 "$build/test"

@@ -1,4 +1,4 @@
-#include "../../hv/firmware_fwcfg.h"
+#include "../../hvpp/vm/devices/firmware_fwcfg.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

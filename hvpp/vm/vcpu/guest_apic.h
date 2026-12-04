@@ -1,7 +1,7 @@
 #ifndef SYLE_GUEST_APIC_H
 #define SYLE_GUEST_APIC_H
-#include "lapic.h"
-#include "lapic_timer.h"
+#include "../../../hv/lapic.h"
+#include "../../../hv/lapic_timer.h"
 /* Opt-in single-BSP xAPIC/x2APIC register device profile. Not a complete Linux platform.
  * Guest exposure is caller-owned: do not advertise until CPUID, VM-exit/MSR
  * routing, firmware topology and event transactions are coherent.

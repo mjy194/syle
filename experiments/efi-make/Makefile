@@ -90,7 +90,7 @@ build/k-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-exceptions-asm.o: ../krnl/arch/x86_64/exceptions.S | build
 	$(CC) -g -fno-pie -c $< -o $@
-build/k-guest-control.o: ../hv/guest_control.c | build
+build/k-guest-control.o: ../hvpp/vm/guest_control.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-cxx-%.o: ../hv/core/%.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
@@ -448,7 +448,7 @@ vmx-periodic: build/vmx-periodic-esp/EFI/BOOT/BOOTX64.EFI build/vmx-periodic-esp
 # Separate device/MMIO vertical diagnostic, preserving prior images.
 build/k-device_bus.o: ../hv/device_bus.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-ioapic.o: ../hv/ioapic.c | build
+build/k-ioapic.o: ../hvpp/vm/devices/ioapic.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-mmio_decode.o: ../hv/mmio_decode.c | build
 	$(CC) $(KFLAGS) -c $< -o $@

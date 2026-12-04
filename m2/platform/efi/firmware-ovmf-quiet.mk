@@ -14,20 +14,20 @@ firmware-ovmf-quiet: $(FQ_KERNEL)
 build/fq-firmware_irq_lvt_same.o: ../hv/firmware_irq_lvt.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_index_read.o: ../hv/firmware_cmos_access.c | build
+build/fq-firmware_cmos_index_read.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_rate_same.o: ../hv/firmware_cmos_access.c | build
+build/fq-firmware_cmos_rate_same.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_valid_write.o: ../hv/firmware_cmos_access.c | build
+build/fq-firmware_cmos_valid_write.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_alarm_read.o: ../hv/firmware_cmos_access.c | build
+build/fq-firmware_cmos_alarm_read.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
 # Explicit absence of fw_cfg kernel blobs; default firmware model unchanged.
-build/fq-firmware_fwcfg_bootmenu.o: ../hv/firmware_fwcfg.c | build
+build/fq-firmware_fwcfg_bootmenu.o: ../hvpp/vm/devices/firmware_fwcfg.c | build
 	$(CC) $(KFLAGS) -I../krnl -DFFC_NO_KERNEL_BLOBS -DFFC_BOOT_MENU_DEFAULT -c $< -o $@
 
 build/fq-firmware_tsc_read.o: ../hv/firmware_tsc_read.c | build
@@ -42,7 +42,7 @@ build/fq-firmware_observer_stack.o: ../hv/firmware_observer_stack.c | build
 build/fq-firmware_pci_enum.o: ../hv/firmware_pci_probe.c | build
 	$(CC) $(KFLAGS) -I../krnl -DFPI_HOSTBRIDGE_READONLY_CONFIG -DFPI_HOSTBRIDGE_ENUM_NO_RESOURCES -c $< -o $@
 
-build/fq-firmware_piix_pm_sci.o: ../hv/firmware_piix_pm.c | build
+build/fq-firmware_piix_pm_sci.o: ../hvpp/vm/devices/firmware_piix_pm.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@
 build/fq-firmware_pmtimer_sci.o: ../hv/firmware_pmtimer.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@

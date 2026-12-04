@@ -1,7 +1,7 @@
-#include "arch/x86/vmx/io_instruction.h"
+#include "../../../hv/arch/x86/vmx/io_instruction.h"
 #include "firmware_piix_pm.h"
-#include "firmware_cpuhp_absent.h"
-#include "firmware_port92.h"
+#include "../../../hv/firmware_cpuhp_absent.h"
+#include "../../../hv/firmware_port92.h"
 static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 bool fpp_init_features(struct fpp_state*s,uint64_t e,uint64_t r,uint64_t gap,const struct fpp_features*f){
  if(!s||s->failed||s->pm.ready||!f)return false;

@@ -1,6 +1,6 @@
 #ifndef SYLE_LINUX_GUEST_SESSION_H
 #define SYLE_LINUX_GUEST_SESSION_H
-#include "guest_control.h"
+#include "../hvpp/vm/guest_control.h"
 #include "linux_vcpu_backend.h"
 #include "linux_vcpu_host.h"
 #include "../hvpp/hv/cpu_native.h"

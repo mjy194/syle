@@ -13,7 +13,7 @@ static void nested_irq0_report(void){
  log_text(" l1_vmx_ops=");log_hex(firmware_vm.nested_current->irq0_cost.ops_total);log_text("\n");
 }
 #endif
-#include "guest_control.h"
+#include "../hvpp/vm/guest_control.h"
 #include "core/instance.h"
 #include "../include/syle/host_context.h"
 #ifdef SYLE_FIRMWARE_PERSISTENT

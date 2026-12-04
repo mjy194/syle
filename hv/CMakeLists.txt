@@ -7,7 +7,7 @@ target_compile_options(syle_hv PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-fno-threadsafe-statics;-fno-use-cxa-atexit>")
 if(NOT SYLE_M2)
     target_sources(syle_hv PRIVATE
-        ${hv}/guest_control.c
+        ${hvpp}/vm/guest_control.c
         ${hv}/core/instance.c
         ${hv}/vmx_memory.c
         ${hv}/vmx.c

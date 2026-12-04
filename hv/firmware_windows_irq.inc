@@ -1,4 +1,4 @@
-#include "ioapic.h"
+#include "../hvpp/vm/devices/ioapic.h"
 #include "arch/x86/vmx/tpr_shadow.h"
 #include "arch/x86/vmx/paging_controls.h"
 /* The dispatcher serializes MMIO and IRQ changes while the vCPUs are stopped. */

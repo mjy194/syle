@@ -1,5 +1,5 @@
 #include "../../hv/arch/x86/vmx/io_instruction.h"
-#include "../../hv/firmware_piix_pm.h"
+#include "../../hvpp/vm/devices/firmware_piix_pm.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

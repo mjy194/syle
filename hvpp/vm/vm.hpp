@@ -1,7 +1,7 @@
 #ifndef SYLE_CORE_VM_HPP
 #define SYLE_CORE_VM_HPP
 
-#include "../../hv/guest_control.h"
+#include "guest_control.h"
 #include "../support/object_slot.hpp"
 #include "../support/runtime_gate.hpp"
 #include "devices/vdev.hpp"

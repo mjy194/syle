@@ -104,7 +104,7 @@ run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.c
 run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/uart/model.c hvpp/vm/devices/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c hvpp/vm/devices/uart/runtime.c
 run uart-runtime krnl/tests/linux_uart_runtime.c hvpp/vm/devices/uart/runtime.c hvpp/vm/devices/pio_adapters.cpp  hvpp/vm/devices/uart/model.c hvpp/vm/devices/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c
 run external-irq krnl/tests/linux_external_irq.c hv/linux_external_irq.c
-run irq-adapter krnl/tests/linux_irq_adapter.c hv/linux_irq_adapter.c hv/lapic.c hv/ioapic.c hv/linux_external_irq.c
+run irq-adapter krnl/tests/linux_irq_adapter.c hv/linux_irq_adapter.c hv/lapic.c hvpp/vm/devices/ioapic.c hv/linux_external_irq.c
 run acpi-topology krnl/tests/linux_acpi_topology.c hv/linux_acpi_topology.c
 run acpi-install krnl/tests/linux_acpi_install.c hv/linux_acpi_install.c hv/linux_acpi_topology.c
 sh krnl/tests/guest_apic.sh
@@ -115,7 +115,7 @@ sh hv/tests/nested_lapic_transfer.sh
 sh hv/tests/nested_cache_intercept.sh
 sh hv/tests/nested_cache_commit.sh
 sh krnl/tests/linux_apic_msr.sh
-run guest-irq-adapter krnl/tests/linux_guest_irq_adapter.c hv/linux_guest_irq_adapter.c hv/guest_apic.c hv/lapic.c hv/lapic_timer.c hv/ioapic.c
+run guest-irq-adapter krnl/tests/linux_guest_irq_adapter.c hv/linux_guest_irq_adapter.c hvpp/vm/vcpu/guest_apic.c hv/lapic.c hv/lapic_timer.c hvpp/vm/devices/ioapic.c
 sh krnl/tests/guest_mmio_mov.sh
 sh krnl/tests/linux_mmio_memory.sh
 SOURCE="$root" APIC_DEPS="$root/hv" IOAPIC_DEPS="$root/hv" OUTPUT="$tmp/apic-irq-combo" sh krnl/tests/run_linux_apic_irq_combo.sh

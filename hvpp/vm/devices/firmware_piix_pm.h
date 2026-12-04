@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_PIIX_PM_H
 #define SYLE_FIRMWARE_PIIX_PM_H
-#include "firmware_pci_probe.h"
-#include "firmware_pmtimer.h"
+#include "../../../hv/firmware_pci_probe.h"
+#include "../../../hv/firmware_pmtimer.h"
 /* absent_dword_port is a platform-declared unclaimed probe port, zero for none. */
 struct fpp_features {struct fpm_features pm;uint16_t absent_dword_port;};
 struct fpp_state {struct fpi_state pci;struct fpm_state pm;uint16_t absent_dword_port;bool failed,busy;};

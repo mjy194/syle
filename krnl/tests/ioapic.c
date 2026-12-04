@@ -1,4 +1,4 @@
-#include "../../hv/ioapic.h"
+#include "../../hvpp/vm/devices/ioapic.h"
 #include <assert.h>
 #include <stdio.h>
 struct sink {unsigned count;uint8_t last;bool fail;};

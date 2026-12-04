@@ -1,6 +1,6 @@
 #ifndef SYLE_FIRMWARE_CAPACITY_H
 #define SYLE_FIRMWARE_CAPACITY_H
-#include "../../include/syle/guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
 #include "../../include/syle/host_cpu.h"
 #ifndef SYLE_M2_VCPU_COUNT
 #define SYLE_M2_VCPU_COUNT 1

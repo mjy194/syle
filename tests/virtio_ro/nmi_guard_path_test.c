@@ -1,5 +1,5 @@
-#include "../../hv/guest_control.h"
-#include "../../hv/guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
 #include "../../krnl/ring3.h"
 #include <assert.h>
 #include <setjmp.h>

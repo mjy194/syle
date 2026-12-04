@@ -1,6 +1,6 @@
 #ifndef SYLE_FIRMWARE_APIC_GUARD_H
 #define SYLE_FIRMWARE_APIC_GUARD_H
-#include "guest_apic.h"
+#include "../hvpp/vm/vcpu/guest_apic.h"
 /* Independent active-xAPIC guarded register profile.
  * This model has no time source, timer start, IPI or interrupt injection.
  * The explicit routed ExtINT contract delegates its PIC source and delivery

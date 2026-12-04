@@ -4,7 +4,7 @@
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../firmware_cpu_mode.h"
 #include "../firmware_platform_id.h"
-#include "../guest_apic.h"
+#include "../../hvpp/vm/vcpu/guest_apic.h"
 #include "../../hvpp/vm/vcpu/events.h"
 #include "../../hvpp/hv/tpr_shadow.h"
 #include "../firmware_halt.h"

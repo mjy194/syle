@@ -1,4 +1,4 @@
-#include "../guest_apic.h"
+#include "../../hvpp/vm/vcpu/guest_apic.h"
 #include "../../hvpp/vm/vcpu/events.h"
 #include <assert.h>
 #include <stdio.h>

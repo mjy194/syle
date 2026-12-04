@@ -12,12 +12,12 @@ for test in lapic_timer guest_timer; do
 done
 for test in ioapic guest_ioapic; do
     "$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-        "$root/hv/ioapic.c" "$root/hv/device_bus.c" \
+        "$root/hvpp/vm/devices/ioapic.c" "$root/hv/device_bus.c" \
         "$root/krnl/tests/$test.c" -o "$build/$test"
     "$build/$test"
 done
 "$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-    "$root/hv/lapic.c" "$root/hv/ioapic.c" \
+    "$root/hv/lapic.c" "$root/hvpp/vm/devices/ioapic.c" \
     "$root/krnl/tests/lapic_external.c" -o "$build/lapic_external"
 "$build/lapic_external"
 for unit in lapic_timer ioapic lapic; do

@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_RAMFB_H
 #define SYLE_FIRMWARE_RAMFB_H
-#include "ramfb_config.h"
-#include "firmware_fwcfg.h"
+#include "../hvpp/vm/devices/ramfb_config.h"
+#include "../hvpp/vm/devices/firmware_fwcfg.h"
 #include "firmware_memory.h"
 #include "../hvpp/vm/devices/fwcfg_state.h"
 /* Single stopped vCPU, immutable private ownership. Physical guest RAM only.

@@ -39,7 +39,7 @@ struct lgd_config {
 #include "linux_rtc.h"
 #include "linux_msr_gp.h"
 #include "linux_int3.h"
-#include "linux_port80.h"
+#include "../hvpp/vm/devices/linux_port80.h"
 /* Last dispatch checkpoint, diagnostic only; never authorizes a resume. */
 enum lgd_stage {LGD_STAGE_NONE,LGD_STAGE_CONTEXT,LGD_STAGE_EXIT,
  LGD_STAGE_CLOCK,LGD_STAGE_RECEIPT,LGD_STAGE_ROUTE,LGD_STAGE_PF,LGD_STAGE_COMPLETE};

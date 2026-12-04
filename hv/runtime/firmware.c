@@ -44,7 +44,7 @@ static bool win_restart_host,win_warm_restart;
 #define SYLE_M2_VCPU_COUNT 1
 #endif
 #ifdef SYLE_M2_RUNTIME_SMP
-#include "../guest_control.h"
+#include "../../hvpp/vm/guest_control.h"
 #define FW_CPU_COUNT firmware_vm.vcpu_count
 #elif defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
 #define FW_CPU_COUNT firmware_vm.vcpu_count
@@ -111,10 +111,10 @@ extern bool fwb_kvm_maintain(void);
 #include "../firmware_lint0_quiet.h"
 #include "../firmware_platform_id.h"
 #include "../firmware_fwcfg_transaction.h"
-#include "../firmware_piix_pm.h"
+#include "../../hvpp/vm/devices/firmware_piix_pm.h"
 #include "../firmware_preemption_resume.h"
 #include "../firmware_cmos.h"
-#include "../firmware_cmos_access.h"
+#include "../../hvpp/vm/devices/firmware_cmos_access.h"
 #include "../linux_host_clock_hv.h"
 #include "../firmware_vcpu_host.h"
 #include "../firmware_cpu_mode.h"
@@ -1256,13 +1256,82 @@ static bool firmware_tsc_exit(uint64_t reason,const struct firmware_exit_frame *
   return result==FAT_COMMITTED;
 
 }
+struct firmware_bsp_msr_ctx {
+ const struct firmware_exit_frame *f;
+ uint64_t reason;
+};
+static bool firmware_bsp_msr_write(void *raw,uint32_t field,uint64_t value){
+ const struct firmware_bsp_msr_ctx *c=raw;
+#ifdef SYLE_M2_WINDOWS
+ if(field==0x681e)value=x86_flat_user_next_ip(c->f->cs,c->f->user_ar,value);
+#else
+ (void)c;
+#endif
+ return wr(field,value)?true:mode_commit_failed();
+}
+static bool firmware_bsp_msr_gp(void *raw){
+ const struct firmware_bsp_msr_ctx *c=raw;
+#ifdef SYLE_M2_WINDOWS
+ return c->f->len==2&&firmware_inject_gp(&firmware_vm.bsp,c->f->flags);
+#elif defined(SYLE_M2_NESTED)
+ if(firmware_vm.nested_enabled&&firmware_vm.bsp.legacy_pic.active&&c->f->len==2&&
+    !firmware_vm.bsp.irq_session.active_attempt&&!firmware_vm.bsp.halt.halted){
+  return firmware_inject_gp(&firmware_vm.bsp,c->f->flags);
+ }
+ return false;
+#else
+ (void)c;
+ return false;
+#endif
+}
+static bool firmware_bsp_msr_efer_write(void *raw,uint64_t v){
+ (void)raw;
+ struct cpu_control_state n;
+ uint64_t checked=v;
+#ifdef SYLE_M2_WINDOWS
+ if(cpu.extended_edx&(1u<<20))checked&=~UINT64_C(0x800);
+#endif
+ return fcp_efer_allowed(checked)&&de_mode_write(&firmware_vm.bsp.mode,FCM_EFER,v,&n)&&commit_mode(&n);
+}
+static bool firmware_bsp_msr_special_supported(void *raw,uint32_t msr){
+ (void)raw;
+ if(msr==0x17||msr==0x1b)return true;
+ return false;
+}
+static bool firmware_bsp_msr_special_access(void *raw,const struct cpu_instruction *insn){
+ const struct firmware_bsp_msr_ctx *c=raw;
+ const uint32_t msr=(uint32_t)insn->gpr[2];
+ const uint64_t rip=insn->rip,len=insn->length,reason=insn->reason,cs=c->f->cs;
+ if(msr==0x17){
+  struct fcp_result vendor,signature;uint64_t dr7,event;
+  if(!fcats_query(&cpu,tsc_source_ready(),0,0,&vendor)||!fcats_query(&cpu,tsc_source_ready(),1,0,&signature)||
+   !traced_rd(0x681a,&dr7)||!traced_rd(0x4016,&event)||dr7!=0x400||event)return false;
+  bool intel=vendor.b==0x756e6547&&vendor.d==0x49656e69&&vendor.c==0x6c65746e;
+  uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
+  io_instruction_diag(rip);
+  if(!clock_sync())return false;
+  bool accepted=fpid_apply(&firmware_vm.bsp.identity,signature.a,intel,firmware_vm.bsp.native.gpr,rip,(unsigned)len,
+   (unsigned)(cs&3),(uint32_t)reason,bytes,available,true,0,pic_write);
+  log_text("OVMF.CLOCK_APIC virtual_platform_id signature=");log_hex(signature.a);
+  log_text(" intel=");log_hex(intel);log_text(" accepted=");log_hex(accepted);log_text("\n");
+  return accepted;
+ }
+ if(msr==0x1b){
+  if(len!=2||firmware_vm.bsp.firmware_apic.failed)return false;
+  uint64_t value=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);
+  struct fag_state staged=firmware_vm.bsp.firmware_apic.device;
+  if(!fag_base(&staged,reason==32,&value))return false;
+  if(!wr(0x681e,rip+len)){firmware_vm.bsp.firmware_apic.failed=true;return false;}
+  firmware_vm.bsp.firmware_apic.device=staged;
+  if(reason==31){firmware_vm.bsp.native.gpr[0]=(uint32_t)value;firmware_vm.bsp.native.gpr[3]=(uint32_t)(value>>32);}
+  return true;
+ }
+ return false;
+}
 static bool firmware_msr_exit(uint64_t reason,const struct firmware_exit_frame *f){
- const uint64_t rip=f->rip,len=f->len,q=f->q,cs=f->cs,flags=f->flags;
+ const uint64_t rip=f->rip,len=f->len,q=f->q,flags=f->flags;
  (void)q;(void)flags;
  if(!firmware_instruction_admit(reason,f))return false;
-#ifdef SYLE_M2_WINDOWS
- const uint64_t user_ar=f->user_ar;
-#endif
 #ifdef SYLE_FIRMWARE_DISK
 #ifdef SYLE_M2_NESTED
  if(firmware_vm.nested_enabled&&reason==31&&nested_msr_supported(firmware_vm.bsp.native.gpr[2]))return nested_read_msr(firmware_vm.bsp.native.gpr,rip,len);
@@ -1308,57 +1377,21 @@ static bool firmware_msr_exit(uint64_t reason,const struct firmware_exit_frame *
 #endif
  if(ftsc_handles(&firmware_vm.tsc,reason,(uint32_t)firmware_vm.bsp.native.gpr[2]))return firmware_tsc_exit(reason,f);
  if(len<1||len>15||rip>UINT64_MAX-len)return false;
- if(reason==31||reason==32){
-  if((uint32_t)firmware_vm.bsp.native.gpr[2]==0x17){
-   struct fcp_result vendor,signature;uint64_t dr7,event;
-   if(!fcats_query(&cpu,tsc_source_ready(),0,0,&vendor)||!fcats_query(&cpu,tsc_source_ready(),1,0,&signature)||
-    !traced_rd(0x681a,&dr7)||!traced_rd(0x4016,&event)||dr7!=0x400||event)return false;
-   bool intel=vendor.b==0x756e6547&&vendor.d==0x49656e69&&vendor.c==0x6c65746e;
-   uint8_t bytes[15];size_t available=io_instruction_fetch(rip,bytes);
-   io_instruction_diag(rip);
-   if(!clock_sync())return false;
-   bool accepted=fpid_apply(&firmware_vm.bsp.identity,signature.a,intel,firmware_vm.bsp.native.gpr,rip,(unsigned)len,
-    (unsigned)(cs&3),(uint32_t)reason,bytes,available,true,0,pic_write);
-   log_text("OVMF.CLOCK_APIC virtual_platform_id signature=");log_hex(signature.a);
-   log_text(" intel=");log_hex(intel);log_text(" accepted=");log_hex(accepted);log_text("\n");
-   return accepted;
-  }
-  if((uint32_t)firmware_vm.bsp.native.gpr[2]==0x1b){
-   if(len!=2||firmware_vm.bsp.firmware_apic.failed)return false;
-   uint64_t value=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);
-   struct fag_state staged=firmware_vm.bsp.firmware_apic.device;
-   if(!fag_base(&staged,reason==32,&value))return false;
-   if(!wr(0x681e,rip+len)){firmware_vm.bsp.firmware_apic.failed=true;return false;}
-   firmware_vm.bsp.firmware_apic.device=staged;
-   if(reason==31){firmware_vm.bsp.native.gpr[0]=(uint32_t)value;firmware_vm.bsp.native.gpr[3]=(uint32_t)(value>>32);}
-   return true;
-  }
-  if((uint32_t)firmware_vm.bsp.native.gpr[2]!=0xc0000080){
-#ifdef SYLE_M2_WINDOWS
-   return len==2&&firmware_inject_gp(&firmware_vm.bsp,flags);
-#endif
-#ifdef SYLE_M2_NESTED
-   /* Unsupported MSRs fault in L1; they never reach host RDMSR/WRMSR. */
-   if(firmware_vm.nested_enabled && firmware_vm.bsp.legacy_pic.active && len==2 &&
-      !firmware_vm.bsp.irq_session.active_attempt && !firmware_vm.bsp.halt.halted){
-    return firmware_inject_gp(&firmware_vm.bsp,flags);
-   }
-#endif
-   return false;
-  }
-  if(reason==31){firmware_vm.bsp.native.gpr[0]=(uint32_t)firmware_vm.bsp.mode.efer;firmware_vm.bsp.native.gpr[3]=(uint32_t)(firmware_vm.bsp.mode.efer>>32);}
-  else {struct cpu_control_state n;uint64_t v=(uint32_t)firmware_vm.bsp.native.gpr[0]|((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32);uint64_t checked=v;
-#ifdef SYLE_M2_WINDOWS
-   if(cpu.extended_edx&(1u<<20))checked&=~UINT64_C(0x800);
-#endif
-   if(!fcp_efer_allowed(checked)||!de_mode_write(&firmware_vm.bsp.mode,FCM_EFER,v,&n)||!commit_mode(&n))return false;}
- }else return false;
- uint64_t next=rip+len;
-#ifdef SYLE_M2_WINDOWS
- next=x86_flat_user_next_ip(cs,user_ar,next);
-#endif
- if(!wr(0x681e,next))return mode_commit_failed();
- return true;
+ struct firmware_bsp_msr_ctx ctx={f,reason};
+ const struct cpu_instruction insn={firmware_vm.bsp.native.gpr,rip,len,q,reason,firmware_vm.bsp.mode.cr4};
+ const struct cpu_instruction_io io={&ctx,0,firmware_bsp_msr_write,firmware_bsp_msr_gp};
+ const struct cpu_msr_binding binding={
+  .extended=true,
+  .efer=firmware_vm.bsp.mode.efer,
+  .apic_base=0,
+  .model=0,
+  .extended_supported=firmware_bsp_msr_special_supported,
+  .extended_access=firmware_bsp_msr_special_access,
+  .microcode=0,
+  .platform_id=0,
+  .write_efer=firmware_bsp_msr_efer_write
+ };
+ return cpu_instruction_msr(&insn,&io,&binding);
 }
 static bool firmware_rdmsr_exit(const struct firmware_exit_frame *f){return firmware_msr_exit(31,f);}
 static bool firmware_wrmsr_exit(const struct firmware_exit_frame *f){return firmware_msr_exit(32,f);}

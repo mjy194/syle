@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/vcpu/instructions.h"
 #include "../firmware_cpu_mode.h"
 
 #include <assert.h>

@@ -1,6 +1,6 @@
 #pragma once
-#include "../../../hv/firmware_fwcfg.h"
-#include "../../../hv/ramfb_config.h"
+#include "firmware_fwcfg.h"
+#include "ramfb_config.h"
 
 /* Guest-visible fw_cfg stream and RAM framebuffer state. The platform revokes
  * display consumers before the owning VM destroys this bank. */

@@ -1,6 +1,6 @@
 #ifndef SYLE_FIRMWARE_FWCFG_TRANSACTION_H
 #define SYLE_FIRMWARE_FWCFG_TRANSACTION_H
-#include "firmware_fwcfg.h"
+#include "../hvpp/vm/devices/firmware_fwcfg.h"
 #include "firmware_fwcfg_target.h"
 #include "firmware_ramfb.h"
 struct fwc_exit {uint64_t rip,qualification,flags,blocking,pending_debug,dr7,entry_event,vectoring,es_base,linear;uint32_t length,info,es_ar;bool info_supported;};

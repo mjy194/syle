@@ -14,5 +14,5 @@ Path(sys.argv[2]).write_text(s[a:b])
 PY
 python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
  -fno-sanitize-recover=undefined -I"$build" "$here/gp_admission.c" \
- "$here/../../hvpp/vm/vcpu/events.cpp" "$here/../guest_apic.c" "$here/../lapic.c" "$here/../lapic_timer.c" -o "$build/test"
+ "$here/../../hvpp/vm/vcpu/events.cpp" "$here/../../hvpp/vm/vcpu/guest_apic.c" "$here/../lapic.c" "$here/../lapic_timer.c" -o "$build/test"
 "$build/test"

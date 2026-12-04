@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/devices/state.h"
-#include "../ioapic.h"
+#include "../../hvpp/vm/devices/ioapic.h"
 #include "../../hvpp/vm/devices/pic/master.h"
 #include "../linux_host_clock_runtime.h"
 #include <assert.h>

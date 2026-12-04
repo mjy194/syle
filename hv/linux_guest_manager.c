@@ -1,4 +1,4 @@
-#include "guest_control.h"
+#include "../hvpp/vm/guest_control.h"
 #include "linux_guest_manager.h"
 #include "../include/syle/host_memory.h"
 #include "../include/syle/host_context.h"

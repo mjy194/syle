@@ -1,6 +1,6 @@
 #ifndef SYLE_LINUX_APIC_MSR_H
 #define SYLE_LINUX_APIC_MSR_H
-#include <guest_apic.h>
+#include "../hvpp/vm/vcpu/guest_apic.h"
 enum lams_result { LAMS_REJECTED=-1,LAMS_FATAL=-2,LAMS_COMMITTED=0,LAMS_EFFECT_PENDING=1 };
 typedef bool (*lams_notify)(void*,uint64_t domain,uint64_t sequence,uint8_t vector);
 struct lams_state {

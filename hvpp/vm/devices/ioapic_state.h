@@ -1,6 +1,6 @@
 #ifndef SYLE_HV_IOAPIC_STATE_H
 #define SYLE_HV_IOAPIC_STATE_H
-#include "../../../hv/ioapic.h"
+#include "ioapic.h"
 
 /* VM-wide I/O interrupt controller plus routing fields used by the current
  * multi-vCPU adapter. Keep stable while io.context is bound; accesses and

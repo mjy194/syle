@@ -1,4 +1,4 @@
-#include "../../hv/firmware_cmos_access.h"
+#include "../../hvpp/vm/devices/firmware_cmos_access.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

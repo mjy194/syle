@@ -1,8 +1,8 @@
 #ifndef SYLE_FIRMWARE_CMOS_ACCESS_H
 #define SYLE_FIRMWARE_CMOS_ACCESS_H
-#include "firmware_cmos.h"
-#include "firmware_apic_transaction.h"
-#include "linux_external_irq.h"
+#include "../../../hv/firmware_cmos.h"
+#include "../../../hv/firmware_apic_transaction.h"
+#include "../../../hv/linux_external_irq.h"
 
 enum fcr_access_kind {
     FCR_READ_INDEX,

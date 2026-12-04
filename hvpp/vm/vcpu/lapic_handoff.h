@@ -6,7 +6,7 @@
 #endif
 
 #include "../../../hv/firmware_timer_irq_session.h"
-#include "../../../hv/guest_apic.h"
+#include "guest_apic.h"
 
     /* Serialized preparation only. Copies the register bank and converts the fixed
      * firmware countdown to the programmable timer's units without restarting its
