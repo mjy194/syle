@@ -1,3 +1,4 @@
+#include "../../hvpp/hv/vmx/nested/vmx_nested_runtime.h"
 /* Each L1 CPU owns its VMCS02 and the EPT composed for its active EPTP12.
  * VMCS12 host fields and guest MSR-list addresses stay virtual. */
 #include "../../hvpp/hv/vmx/nested/vmx_nested_vmcs_state.h"
@@ -220,28 +221,28 @@ static void nested_clock_report(void){
  }
 }
 #endif
+static bool nested_rdtsc_sample(void *c,uint64_t *tsc_out){
+ (void)c;
+ struct lhc_sample sample;
+ if(!tsc_source_ready()||!clock_source.sample(clock_source.ctx,&sample)||
+    !ftsc_sample(&firmware_vm.tsc,host_pool.bsp.host.vmcs.page,sample.epoch,sample.cpu,sample.tsc))return false;
+ *tsc_out=sample.tsc;
+ return true;
+}
 static bool nested_rdtsc(void){
  struct nested_l1_context *ctx=firmware_vm.nested_current;
- uint64_t len,rip,flags,cs,cr4,primary,offset=0;
- struct lhc_sample sample;
- if(!nvmx_peek(&ctx->vmcs,0x4002,&primary)||
-    !rd(0x440c,&len)||len!=2||!rd(0x681e,&rip)||!rd(0x6820,&flags)||
-    !rd(0x0802,&cs)||!rd(0x6804,&cr4)||((cs&3)&&(cr4&4))||
-    !tsc_source_ready()||!clock_source.sample(clock_source.ctx,&sample)||
-    !ftsc_sample(&firmware_vm.tsc,host_pool.bsp.host.vmcs.page,sample.epoch,sample.cpu,sample.tsc))return false;
- if((primary&(1u<<3))&&!nvmx_peek(&ctx->vmcs,0x2010,&offset))return false;
- uint64_t value=sample.tsc-firmware_vm.tsc.origin+offset;
+ struct vmx_nested_rdtsc_io io={NULL,nested_vmcs_io_rd,nested_vmcs_io_wr,nested_rdtsc_sample};
+ struct vmx_nested_rdtsc_result res={0};
+ if(!vmx_nested_emulate_rdtsc(&ctx->vmcs,firmware_vm.tsc.origin,ctx->l1_native->gpr,&io,&res))return false;
 #ifdef SYLE_TRACE_L2_CLOCK
  uint64_t tag,index;
- if((cs&3)==3&&vcpu_reg_read(ctx->l1_native->gpr,10,&tag)&&
+ if((res.cs&3)==3&&vcpu_reg_read(ctx->l1_native->gpr,10,&tag)&&
     tag==UINT64_C(0x53594c45434c4b31)&&vcpu_reg_read(ctx->l1_native->gpr,11,&index)&&
     nested_clock_count<sizeof nested_clock_trace/sizeof *nested_clock_trace)
   nested_clock_trace[nested_clock_count++]=(struct nested_clock_trace){
-   index,ctx-firmware_vm.nested,sample.tsc,ctx->l1_native->exit_tsc,offset,value,
+   index,ctx-firmware_vm.nested,res.sample_tsc,ctx->l1_native->exit_tsc,res.offset,res.value,
    nested_timer_counters[ctx-firmware_vm.nested]};
 #endif
- if(!wr(0x681e,rip+len)||!wr(0x6820,flags&~UINT64_C(0x10000)))return false;
- ctx->l1_native->gpr[0]=(uint32_t)value;ctx->l1_native->gpr[3]=value>>32;
  return true;
 }
 
@@ -293,30 +294,33 @@ static bool nested_preempt_ticks(const struct nested_l1_context *ctx,uint64_t *t
  * transform. A new or invalid reference epoch falls back to trapped reads. */
 static uint32_t nested_tsc_sequence(struct nested_l1_context *ctx,uint64_t *offset){
  const uint32_t sequence=host_pool.reference_clock.verified_sequence;
- uint64_t primary,l1_offset=0;
- if(!m2_hv_ref_sequence_valid(sequence)||!host_pool.reference_clock.vmx_multiplier||
-    (host_pool.bsp.host.caps.primary&L2_RDTSC_EXIT)||!(host_pool.bsp.host.caps.primary&((uint64_t)L2_TSC_OFFSET<<32))||
-    !(host_pool.bsp.host.caps.secondary&((uint64_t)L2_TSC_SCALE<<32))||
-    !nvmx_peek(&ctx->vmcs,0x4002,&primary)||(primary&L2_RDTSC_EXIT))return 0;
- if((primary&L2_TSC_OFFSET)&&!nvmx_peek(&ctx->vmcs,0x2010,&l1_offset))return 0;
- *offset=host_pool.reference_clock.vmx_offset-firmware_vm.tsc.origin+l1_offset;
- return sequence;
+ return vmx_nested_compute_tsc_sequence(&ctx->vmcs,sequence,m2_hv_ref_sequence_valid(sequence),
+                                        host_pool.reference_clock.vmx_multiplier,
+                                        host_pool.reference_clock.vmx_offset,firmware_vm.tsc.origin,
+                                        host_pool.bsp.host.caps.primary,host_pool.bsp.host.caps.secondary,offset);
+}
+
+static bool nested_tsc_batch_add_cb(void *c,uint32_t field,uint64_t value){
+ return nested_batch_add((struct nested_vmcs_batch*)c,field,value);
 }
 
 static bool nested_tsc_revalidate(struct nested_l1_context *ctx){
  if(!ctx->entry.tsc_sequence||m2_hv_ref_sequence_valid(ctx->entry.tsc_sequence))return true;
  struct nested_vmcs_batch batch={0};
- for(unsigned i=0;i<host_pool.bsp.host.plan.count;i++){
-  const uint32_t field=host_pool.bsp.host.plan.fields[i].encoding;
-  uint64_t value=ctx->cpu.fields[i];
-  if(field==0x4002)value=(value&~L2_TSC_OFFSET)|L2_RDTSC_EXIT;
-  else if(field==0x401e)value&=~L2_TSC_SCALE;
-  else continue;
-  if(!nested_batch_add(&batch,field,value))return false;
-  ctx->cpu.fields[i]=value;
+ uint32_t plan_fields[SYLE_VMX_NESTED_MAX_FIELDS];
+ uint64_t staged_fields[SYLE_VMX_NESTED_MAX_FIELDS];
+ uint32_t staged_sequence=ctx->entry.tsc_sequence;
+ const unsigned count=host_pool.bsp.host.plan.count;
+ if(count>SYLE_VMX_NESTED_MAX_FIELDS)return false;
+ for(unsigned i=0;i<count;i++){
+  plan_fields[i]=host_pool.bsp.host.plan.fields[i].encoding;
+  staged_fields[i]=ctx->cpu.fields[i];
  }
- if(!nested_batch_exec(&batch,true))return false;
- ctx->entry.tsc_sequence=0;
+ if(!vmx_nested_revalidate_tsc_scaling(&staged_sequence,false,plan_fields,count,
+                                       staged_fields,&batch,nested_tsc_batch_add_cb)||
+    !nested_batch_exec(&batch,true))return false;
+ for(unsigned i=0;i<count;i++)ctx->cpu.fields[i]=staged_fields[i];
+ ctx->entry.tsc_sequence=staged_sequence;
  return true;
 }
 #endif

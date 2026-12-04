@@ -11,16 +11,18 @@ for test in lapic_timer guest_timer; do
     "$build/$test"
 done
 for test in ioapic guest_ioapic; do
-    "$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-        "$root/hvpp/vm/devices/ioapic.c" "$root/hv/device_bus.c" \
+    python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+        "$root/hvpp/vm/devices/ioapic.cpp" "$root/hv/device_bus.c" \
         "$root/krnl/tests/$test.c" -o "$build/$test"
     "$build/$test"
 done
-"$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-    "$root/hv/lapic.c" "$root/hvpp/vm/devices/ioapic.c" \
+python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+    "$root/hv/lapic.c" "$root/hvpp/vm/devices/ioapic.cpp" \
     "$root/krnl/tests/lapic_external.c" -o "$build/lapic_external"
 "$build/lapic_external"
-for unit in lapic_timer ioapic lapic; do
+for unit in lapic_timer lapic; do
     "$cc" -std=c11 -Wall -Wextra -Werror -ffreestanding -mno-red-zone \
         -c "$root/hv/$unit.c" -o "$build/$unit.o"
 done
+ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -mno-red-zone \
+    -c "$root/hvpp/vm/devices/ioapic.cpp" -o "$build/ioapic.o"

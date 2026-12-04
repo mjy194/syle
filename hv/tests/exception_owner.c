@@ -26,7 +26,53 @@ static bool fbg_after(struct vcpu_gp_event *event,uint32_t reason,uint32_t vecto
 }
 #endif
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
-#include "adapter.inc"
+#include "../../hvpp/boot/exception_handler.h"
+static bool firmware_exception_pending(const struct firmware_vm *vm){
+#ifdef SYLE_DEBUG_L1_PF
+ return syle_exception_pending(&vm->bsp.gp,&vm->bsp.debug_pf);
+#else
+ return syle_exception_pending(&vm->bsp.gp,NULL);
+#endif
+}
+#ifdef SYLE_WINDOWS_GUEST
+static uint64_t firmware_exception_info(const struct firmware_vm *vm){
+#ifdef SYLE_DEBUG_L1_PF
+ return syle_exception_info(&vm->bsp.debug_pf);
+#else
+ (void)vm;
+ return syle_exception_info(NULL);
+#endif
+}
+#endif
+static bool firmware_exception_entry(struct firmware_vm *vm){
+ struct syle_exception_entry_state st={
+  .gp=&vm->bsp.gp,
+#ifdef SYLE_DEBUG_L1_PF
+  .debug_pf=&vm->bsp.debug_pf,
+#else
+  .debug_pf=NULL,
+#endif
+  .irq_identity_ok=irq_identity(),
+  .pic_inflight=vm->bsp.legacy_pic.runtime.inflight,
+  .pic_event_active=vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE,
+  .pic_reserved_serial=vm->devices.state->legacy.master.reserved.serial!=0,
+  .pic_window=vm->bsp.legacy_pic.window,
+  .irq_window_armed=vm->bsp.irq_window.armed,
+ };
+ return syle_exception_entry(&st,0,firmware_exception_read);
+}
+static bool firmware_exception_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
+#ifdef SYLE_WINDOWS_GUEST
+ (void)reason;
+#ifdef SYLE_DEBUG_L1_PF
+ return syle_exception_after(&vm->bsp.gp,&vm->bsp.debug_pf,proven,vector,interruption,0,pic_write);
+#else
+ return syle_exception_after(&vm->bsp.gp,NULL,proven,vector,interruption,0,pic_write);
+#endif
+#else
+ return proven&&irq_identity()&&fbg_after(&vm->bsp.gp,reason,vector,interruption,0,irq_write);
+#endif
+}
 static void reset(void){
  /* Reset the static fixtures in place: the Windows VM is too large for stack temporaries. */
  memset(&a,0,sizeof a);

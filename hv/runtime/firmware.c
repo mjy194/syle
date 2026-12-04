@@ -916,7 +916,81 @@ static bool pause_dispatch(void){
 #endif
 #ifdef SYLE_FIRMWARE_DISK
 #include "../firmware_persistent_observe.inc"
-#include "firmware_exception.inc"
+#include "firmware_gp_policy.h"
+#include "../../hvpp/boot/exception_handler.h"
+static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){
+ (void)ctx;return rd(field,value);
+}
+static bool firmware_exception_pending(const struct firmware_vm *vm){
+#ifdef SYLE_DEBUG_L1_PF
+ return syle_exception_pending(&vm->bsp.gp,&vm->bsp.debug_pf);
+#else
+ return syle_exception_pending(&vm->bsp.gp,NULL);
+#endif
+}
+#ifdef SYLE_WINDOWS_GUEST
+static uint64_t firmware_exception_info(const struct firmware_vm *vm){
+#ifdef SYLE_DEBUG_L1_PF
+ return syle_exception_info(&vm->bsp.debug_pf);
+#else
+ (void)vm;
+ return syle_exception_info(NULL);
+#endif
+}
+#endif
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_NESTED_VMX)
+static bool firmware_inject_gp(struct firmware_vcpu_execution *vcpu,uint64_t flags){
+ return syle_exception_inject_gp(&vcpu->gp,vcpu->legacy_pic.runtime.inflight,vcpu->irq_window.armed,
+                                 vcpu->legacy_pic.window,flags,0,firmware_exception_read,pic_write);
+}
+#endif
+#ifndef SYLE_WINDOWS_GUEST
+static bool firmware_inject_strict_gp(struct firmware_vm *vm,uint64_t rip,unsigned len){
+ struct fbg_exit e={.rip=rip};struct fmm_memory m={.memory=&vm->memory};uint64_t ar,cs,v;
+ const uint32_t zero[]={0x4016,0x4018,0x401a,0x4824,0x4826,0x6822};
+ if(len!=2||(uint32_t)vm->bsp.native.gpr[2]!=0xce||!irq_identity()||!vm->bsp.legacy_pic.active||
+ vm->bsp.legacy_pic.runtime.inflight||vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE||vm->devices.state->legacy.master.reserved.serial||
+ vm->bsp.irq_window.armed||vm->bsp.legacy_pic.window||vm->bsp.halt.halted)return false;
+ for(unsigned i=0;i<sizeof zero/sizeof*zero;i++)if(!rd(zero[i],&v)||v)return false;
+ if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
+ !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||ar>UINT32_MAX||!rd(0x0802,&cs)||cs>UINT16_MAX||
+ !rd(0x681c,&e.rsp)||!rd(0x6818,&e.idtr)||!rd(0x4812,&e.idt_limit)||!rd(0x6816,&e.gdtr)||!rd(0x4810,&e.gdt_limit)||!rd(0x6820,&e.flags))return false;
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)cs;
+ bool ok=fbg_inject(&vm->bsp.gp,&vm->bsp.gp_history,&m,&e,0,irq_write);
+ log_text("OVMF.DISK unsupported_MSR_CE_GP injected=");log_hex(ok);log_text(" count=");log_hex(vm->bsp.gp_history.count);log_text("\n");return ok;
+}
+#endif
+static bool firmware_exception_entry(struct firmware_vm *vm){
+ struct syle_exception_entry_state st={
+  .gp=&vm->bsp.gp,
+#ifdef SYLE_DEBUG_L1_PF
+  .debug_pf=&vm->bsp.debug_pf,
+#else
+  .debug_pf=NULL,
+#endif
+  .irq_identity_ok=true,
+  .pic_inflight=vm->bsp.legacy_pic.runtime.inflight,
+  .pic_event_active=vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE,
+  .pic_reserved_serial=vm->devices.state->legacy.master.reserved.serial!=0,
+  .pic_window=vm->bsp.legacy_pic.window,
+  .irq_window_armed=vm->bsp.irq_window.armed,
+ };
+ if(st.gp->pending&&!st.gp->failed&&!st.gp->busy&&(!st.debug_pf||!st.debug_pf->pending))
+  st.irq_identity_ok=irq_identity();
+ return syle_exception_entry(&st,0,firmware_exception_read);
+}
+static bool firmware_exception_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
+#ifdef SYLE_WINDOWS_GUEST
+ (void)reason;
+#ifdef SYLE_DEBUG_L1_PF
+ return syle_exception_after(&vm->bsp.gp,&vm->bsp.debug_pf,proven,vector,interruption,0,pic_write);
+#else
+ return syle_exception_after(&vm->bsp.gp,NULL,proven,vector,interruption,0,pic_write);
+#endif
+#else
+ return proven&&irq_identity()&&fbg_after(&vm->bsp.gp,reason,vector,interruption,0,irq_write);
+#endif
+}
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
 #include "../pci_passthrough.h"

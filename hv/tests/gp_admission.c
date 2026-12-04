@@ -12,7 +12,12 @@ static bool pic_write(void *ctx,uint32_t field,uint64_t value){
  assert(writes<4&&field==fields[writes]&&value==values[writes]);
  return ++writes!=fail;
 }
-#include "adapter.inc"
+#include "../../hvpp/boot/exception_handler.h"
+static bool rd_cb(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
+static bool firmware_inject_gp(struct firmware_vcpu_execution *vcpu,uint64_t flags){
+ return syle_exception_inject_gp(&vcpu->gp,vcpu->legacy_pic.runtime.inflight,vcpu->irq_window.armed,
+                                 vcpu->legacy_pic.window,flags,0,rd_cb,pic_write);
+}
 static struct firmware_vcpu_execution a,b;
 static void reset(void){a=(struct firmware_vcpu_execution){0};b=a;reads=writes=fail=0;entry=0;readable=true;}
 int main(void){

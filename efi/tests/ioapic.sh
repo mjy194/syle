@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/ioapic.c ../hvpp/vm/devices/ioapic.c ../hv/device_bus.c -o build/ioapic-policy-test
+python3 ../tools/host_cc.py -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/ioapic.c ../hvpp/vm/devices/ioapic.cpp ../hv/device_bus.c -o build/ioapic-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/ioapic-policy-test
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/mmio_decode.c ../hv/mmio_decode.c -o build/mmio-decode-test
 ASAN_OPTIONS=detect_leaks=0 build/mmio-decode-test

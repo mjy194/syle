@@ -1,3 +1,4 @@
+#include "../hv/vmx/nested/vmx_nested_runtime.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -697,7 +698,31 @@ namespace {
         assert(!syle_lapic_register_mmio(&apic, 0xf0u, true, &bad_svr, 100u, &eff));
     }
 
+static void test_nested_tsc_fallback_staging() {
+    uint32_t sequence = 7;
+    const uint32_t fields[] = {0x4002u, 0x401eu, 0x681eu};
+    constexpr uint64_t offset = 1u << 3, scaling = 1u << 25, trap = 1u << 12;
+    uint64_t values[] = {offset, scaling, 0x1000};
+    struct stage {
+        unsigned calls;
+        bool reject_secondary;
+    } st{0, true};
+    const auto write = [](void *ctx, uint32_t field, uint64_t value) {
+        auto &s = *static_cast<stage *>(ctx);
+        ++s.calls;
+        assert((field == 0x4002u && value == trap) || (field == 0x401eu && value == 0));
+        return !(s.reject_secondary && field == 0x401eu);
+    };
+    assert(vmx_nested_revalidate_tsc_scaling(&sequence, true, fields, 3, values, &st, write) && st.calls == 0);
+    assert(!vmx_nested_revalidate_tsc_scaling(&sequence, false, fields, 3, values, &st, write));
+    assert(st.calls == 2 && sequence == 7 && values[0] == offset && values[1] == scaling && values[2] == 0x1000);
+    st.reject_secondary = false;
+    assert(vmx_nested_revalidate_tsc_scaling(&sequence, false, fields, 3, values, &st, write));
+    assert(st.calls == 4 && sequence == 0 && values[0] == trap && values[1] == 0 && values[2] == 0x1000);
+}
+
 int main() {
+    test_nested_tsc_fallback_staging();
     test_backend_field_exit_and_smp_lanes();
     test_vendor_neutral_exit_dispatcher_for_vmx_and_svm();
     test_hvcpu_opaque_vmx_and_svm_nested_engines();

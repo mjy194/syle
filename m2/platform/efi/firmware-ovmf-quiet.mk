@@ -42,7 +42,7 @@ build/fq-firmware_observer_stack.o: ../hv/firmware_observer_stack.c | build
 build/fq-firmware_pci_enum.o: ../hv/firmware_pci_probe.c | build
 	$(CC) $(KFLAGS) -I../krnl -DFPI_HOSTBRIDGE_READONLY_CONFIG -DFPI_HOSTBRIDGE_ENUM_NO_RESOURCES -c $< -o $@
 
-build/fq-firmware_piix_pm_sci.o: ../hvpp/vm/devices/firmware_piix_pm.c | build
-	$(CC) $(KFLAGS) -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@
+build/fq-firmware_piix_pm_sci.o: ../hvpp/vm/devices/firmware_piix_pm.cpp | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@
 build/fq-firmware_pmtimer_sci.o: ../hv/firmware_pmtimer.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@

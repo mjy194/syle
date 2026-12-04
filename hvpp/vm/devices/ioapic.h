@@ -1,5 +1,8 @@
 #ifndef SYLE_IOAPIC_H
 #define SYLE_IOAPIC_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include "../../../hv/device_bus.h"
 #define IOAPIC_PINS 24
 typedef bool (*ioapic_enqueue_fn)(void *context, uint8_t vector);
@@ -29,4 +32,7 @@ enum device_status ioapic_mmio(void *context,uint64_t offset,unsigned width,
 bool ioapic_set_irq(struct ioapic *a,unsigned pin,bool asserted);
 bool ioapic_retry(struct ioapic *a,unsigned pin);
 bool ioapic_eoi(struct ioapic *a,uint8_t vector);
+#ifdef __cplusplus
+}
+#endif
 #endif

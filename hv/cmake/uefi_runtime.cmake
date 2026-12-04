@@ -29,6 +29,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
     ${hvpp}/boot/uefi_machine.cpp
+    ${hvpp}/boot/exception_handler.cpp
     ${hvpp}/boot/host_reference_clock.cpp
     ${hvpp}/boot/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
@@ -72,7 +73,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c
     ${hv}/runtime/firmware.c
-    ${hvpp}/vm/devices/firmware_piix_pm.c
+    ${hvpp}/vm/devices/firmware_piix_pm.cpp
     ${hv}/firmware_pmtimer.c
     ${hv}/firmware_cache_kvm_native.c
     ${hvpp}/vm/vcpu/ext/cache.cpp
@@ -266,7 +267,7 @@ set(observer "${hv}/runtime/firmware.c")
 # Use the same source-local layout switches as the observer.
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp)
 if(WINDOWS)
-    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.c)
+    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
@@ -279,10 +280,10 @@ if(NESTED)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.c
         ${hvpp}/hv/vmx/nested/nested_operand.c ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_local_invept.c
         ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
-        ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp)
+        ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp)
     set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
         ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
-        ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp
+        ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)
 endif()
 if(KERNEL_DEBUG)
