@@ -58,7 +58,9 @@ static bool win_restart_host,win_warm_restart;
 #define SYLE_M2_RUNTIME_PARALLEL
 #endif
 #ifdef SYLE_M2_NESTED
-#include "../core/firmware_nested.h"
+#include "../arch/x86/vmx/field_plan.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_context.h"
+_Static_assert(SYLE_VMX_NESTED_MAX_FIELDS == LVP_MAX_FIELDS, "nested field plan capacity");
 #ifdef SYLE_TRACE_L2_CLOCK
 struct nested_timer_counters {
  uint64_t l1_expired,l1_late_ticks,l1_max_late,l1_batched,l1_accept,l1_reflect;
@@ -918,7 +920,7 @@ static bool pci_pt_cpu_config(unsigned guest_dev,uint64_t g[15],uint64_t rip,uin
 static bool nested_l1_irq_poll(uint8_t *vector);
 static bool nested_l1_irq_accept(uint8_t vector);
 #endif
-#include "../firmware_kvm_init.inc"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_firmware_glue.inc"
 #endif
 #if defined(SYLE_M2_DUAL_VCPU) || defined(SYLE_M2_WINDOWS)
 #ifdef SYLE_M2_WINDOWS
@@ -1809,7 +1811,8 @@ static bool firmware_rdtsc_exit(const struct firmware_exit_frame *f){
 static bool firmware_vmx_exit(const struct firmware_exit_frame *f){
  if(!firmware_instruction_admit(f->reason,f))return false;
 #if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_M2_NESTED)
- return firmware_vm.nested_enabled&&nested_root_instruction(f->reason,f->rip,f->len,f->q,f->flags);
+ return firmware_vm.nested_enabled&&firmware_vm.nested_ops.handle_insn&&
+        firmware_vm.nested_ops.handle_insn(firmware_vm.nested_ops.ctx,0,(uint32_t)f->reason,f->rip,(uint32_t)f->len,f->q,f->flags)==SYLE_NESTED_CONTINUE;
 #else
  return false;
 #endif
@@ -2096,6 +2099,7 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
 #endif
  }
  vm->nested_current=vm->nested;
+ if(vm->nested_enabled&&!nested_firmware_bind_ops(&vm->nested_engine,&vm->nested_ops))return false;
 #endif
  if(!foc_init(&observation_trace,observation_bytes,sizeof observation_bytes,0,observation_sink))return false;
  log_text("OVMF.CACHE_KVM nondefault_single_maintenance_fixture\n");
@@ -2614,7 +2618,9 @@ static enum vm_round_outcome fmg_run_primary(void *context,uint64_t remaining,ui
 #ifdef SYLE_BOOT_PERF
    bsp_nested_runs++;
 #endif
-   if(!nested_resume_slice())return fmg_round_failure(vm,__LINE__);
+   if(!vm->nested_ops.enter_l2_slice||
+      vm->nested_ops.enter_l2_slice(vm->nested_ops.ctx,0,1,NULL)!=SYLE_NESTED_CONTINUE)
+    return fmg_round_failure(vm,__LINE__);
    goto fmg_round_complete;
   }
 #endif

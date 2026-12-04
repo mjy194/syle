@@ -1,107 +1,47 @@
-#include "../hvpp/hv/vmx/nested/nested_vmx.h"
+#include "nested_vmx.h"
+#include "vmx_nested_engine.h"
 #ifdef SYLE_NESTED_VMX_TIMER
-#define NESTED_TIMER_SHIFT 4u /* L1 sees a 10 MHz TSC. */
+#define NESTED_TIMER_SHIFT SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT /* L1 sees a 10 MHz TSC. */
 #endif
 
-/* Virtual control MSRs shared by the enabled L1 vCPUs. No MSR
- * number or VMX pointer supplied by L1 is used on the physical processor. */
 static bool nested_capability(uint32_t msr,uint64_t *value){
- const uint32_t primary=(1u<<2)|(1u<<3)|(1u<<7)|(1u<<9)|(1u<<10)|(1u<<11)|
-   (1u<<15)|(1u<<16)|(1u<<19)|(1u<<20)|(1u<<23)|(1u<<24)|(1u<<29)|(1u<<31);
+ struct vmx_nested_caps_config cfg={0};
 #ifdef SYLE_M2_WINDOWS
- /* Our virtual legacy controls already permit zero for every control.
-  * The true-control MSRs therefore have the same allowed settings. */
- if(msr>=0x48d&&msr<=0x490)msr=0x481+(msr-0x48d);
-#endif
- switch(msr){
- case 0x480:*value=NVMX_REVISION|(UINT64_C(4096)<<32)|(UINT64_C(6)<<50);
-#ifdef SYLE_M2_WINDOWS
-  *value|=UINT64_C(1)<<55;
-#endif
-  break;
- case 0x481:
-  *value=UINT64_C(9)<<32;
-#ifdef SYLE_NESTED_VMX_TIMER
-  *value|=UINT64_C(1)<<38;
-#endif
-  break;
- case 0x482:*value=(uint64_t)primary<<32;break;
- case 0x483:*value=UINT64_C(0x8204)<<32;
-#ifdef SYLE_M2_WINDOWS
-  if(firmware_vm.bsp.native.pmu_available)*value|=UINT64_C(1)<<44;
-#endif
-  break;
- case 0x484:*value=UINT64_C(0x204)<<32;
-#ifdef SYLE_M2_WINDOWS
-  if(firmware_vm.bsp.native.pmu_available)*value|=UINT64_C(1)<<45;
-#endif
-  break;
- case 0x491: /* VM functions */
- case 0x492: /* tertiary controls */
-  *value=0;break;
- case 0x485:
-#ifdef SYLE_NESTED_VMX_TIMER
-  *value=NESTED_TIMER_SHIFT;
-#else
-  *value=0;
-#endif
-  break;
- case 0x486:*value=0x80000021;break;
- case 0x487:*value=0xe005003f;break;
- case 0x488:*value=0x2000;break;
- case 0x489:*value=0x26f8|FCM_PCE;
-#ifdef SYLE_M2_WINDOWS
-  *value|=firmware_vm.bsp.native.extra_cr4;
-#endif
-  break;
- case 0x48a:*value=0x2e;break;
- case 0x48b:
-  *value=UINT64_C(2)<<32;
-#ifdef SYLE_M2_WINDOWS
-  *value|=UINT64_C(1)<<37; /* Virtual VPID, VMCS02 runs untagged. */
+ cfg.windows_profile=true;
+ cfg.pmu_available=firmware_vm.bsp.native.pmu_available;
+ cfg.extra_cr4=firmware_vm.bsp.native.extra_cr4;
 #endif
 #ifdef SYLE_M2_DUAL_VCPU
-  if(host_pool.bsp.host.caps.secondary&(UINT64_C(1)<<39))*value|=UINT64_C(1)<<39;
+ cfg.secondary_tsc_scaling=(host_pool.bsp.host.caps.secondary&(UINT64_C(1)<<39))!=0;
 #endif
-  break;
- case 0x48c:*value=(1u<<6)|(1u<<14)|(1u<<20)|(1u<<25)|(1u<<26);
-#ifdef SYLE_M2_WINDOWS
-  *value|=(1u<<16)|(1u<<17)|(UINT64_C(0xf01)<<32);
+#ifdef SYLE_NESTED_VMX_TIMER
+ cfg.vmx_timer_enabled=true;
+ cfg.timer_shift=NESTED_TIMER_SHIFT;
 #endif
-  break;
- default:return false;
- }
- return true;
+ return vmx_nested_capability_msr(msr,&cfg,value);
 }
 
-#include "../hvpp/hv/vmx/nested/nested_operand.h"
-#include "../hvpp/hv/vmx/nested/nested_local_invept.h"
-#include "firmware_nested_entry.inc"
+#include "nested_operand.h"
+#include "nested_local_invept.h"
+#include "vmx_nested_entry.inc"
 
-
-/* Opaque VMCS12 data after Intel's revision/abort header. A cleared
- * region can outlive the active slot. No host pointer or launch flag is
- * serialized. Linux also allocates fresh, zeroed regions for new vCPUs. */
-#define CLEARED_VMCS12_TAG UINT64_C(0x53594c45434c5201)
 _Static_assert(16+sizeof firmware_vm.nested_current->vmcs.fields<=4096,"cleared VMCS12 fits one page");
+static bool nested_fw_read_ram(void *ctx,uint64_t gpa,void *out,size_t len){
+ return fwm_read_ram((struct firmware_memory *)ctx,gpa,out,len);
+}
+static bool nested_fw_write_ram(void *ctx,uint64_t gpa,const void *src,size_t len){
+ return fwm_write_ram((struct firmware_memory *)ctx,gpa,src,len);
+}
 static bool nested_bind_region(uint64_t page,bool clear){
- uint64_t tag,fields[NVMX_FIELDS];
- if(!fwm_read_ram(&firmware_vm.memory,page+8,&tag,sizeof tag))return false;
- if(tag!=CLEARED_VMCS12_TAG)return clear&&nvmx_bind_cleared(&firmware_vm.nested_current->vmcs,page,NULL);
- return fwm_read_ram(&firmware_vm.memory,page+16,fields,sizeof fields)&&nvmx_bind_cleared(&firmware_vm.nested_current->vmcs,page,fields);
+ return vmx_nested_bind_cleared_region(&firmware_vm.nested_current->vmcs,page,clear,
+                                       &firmware_vm.memory,nested_fw_read_ram);
 }
 static bool nested_save_cleared(uint64_t page,const uint64_t fields[NVMX_FIELDS]){
- const uint64_t tag=CLEARED_VMCS12_TAG;
- return fwm_write_ram(&firmware_vm.memory,page+16,fields,sizeof firmware_vm.nested_current->vmcs.fields)&&
-        fwm_write_ram(&firmware_vm.memory,page+8,&tag,sizeof tag);
+ return vmx_nested_save_cleared_region(page,fields,&firmware_vm.memory,nested_fw_write_ram);
 }
 
 static struct nvmx *nested_find_parked(struct nested_l1_context *ctx,uint64_t page){
- for(unsigned i=0;i<NESTED_PARKED_VMCS;i++){
-  struct nvmx *vmcs=&ctx->parked_vmcs[i];
-  if(vmcs->active&&vmcs->current==page)return vmcs;
- }
- return NULL;
+ return vmx_nested_find_parked(ctx->parked_vmcs,NESTED_PARKED_VMCS,page);
 }
 
 /* Parked VMCSs retain their virtual launch state in L0-owned storage. */
@@ -214,7 +154,7 @@ static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,
      }else{
       uint64_t tag;
       if(!fwm_read_ram(&firmware_vm.memory,request.operand+8,&tag,sizeof tag))return false;
-      if(tag!=CLEARED_VMCS12_TAG){
+      if(tag!=SYLE_VMX_CLEARED_VMCS12_TAG){
        const uint64_t empty[NVMX_FIELDS]={0};
        if(!nested_save_cleared(request.operand,empty))return false;
       }
@@ -280,14 +220,20 @@ static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,
 }
 
 static bool nested_msr_supported(uint32_t id){
- return id==0x1d9||id==0x277||(id>=0x480&&id<=0x492);
+ return vmx_nested_msr_supported(id);
+}
+static bool nested_read_msr_value(uint32_t id,uint64_t *value){
+ if(id==0x1d9){if(!rd(0x2802,value)||*value)return false;return true;}
+ if(id==0x277)return rd(0x2804,value);
+ return nested_capability(id,value);
 }
 static bool nested_read_msr(uint64_t g[15],uint64_t rip,unsigned len){
- uint32_t id=g[2];uint64_t value;
+ uint32_t id=g[2];uint64_t value=0;
  if(len!=2)return false;
- if(id==0x1d9){if(!rd(0x2802,&value)||value)return false;}
- else if(id==0x277){if(!rd(0x2804,&value))return false;}
- else if(!nested_capability(id,&value))return false;
+ if(firmware_vm.nested_ops.handle_msr){
+  if(firmware_vm.nested_ops.handle_msr(firmware_vm.nested_ops.ctx,0,id,false,&value)!=SYLE_NESTED_CONTINUE)
+   return false;
+ }else if(!nested_read_msr_value(id,&value))return false;
  g[0]=(uint32_t)value;g[3]=value>>32;
  return wr(0x681e,rip+len);
 }
@@ -300,4 +246,46 @@ static void nested_drop_all(bool keep_suspended){
   nested_drop_ept();
  }
  firmware_vm.nested_current=firmware_vm.nested;
+}
+
+static enum syle_nested_status nested_fw_handle_insn(void *ctx,uint32_t cpu_id,uint32_t reason,uint64_t rip,
+                                                     uint32_t insn_len,uint64_t qualification,uint64_t rflags){
+ (void)ctx;(void)cpu_id;
+ return nested_root_instruction(reason,rip,insn_len,qualification,rflags)?SYLE_NESTED_CONTINUE:SYLE_NESTED_FAULT;
+}
+static enum syle_nested_status nested_fw_handle_msr(void *ctx,uint32_t cpu_id,uint32_t msr,bool write,uint64_t *value){
+ (void)ctx;(void)cpu_id;
+ if(write||!value)return SYLE_NESTED_FAULT;
+ return nested_read_msr_value(msr,value)?SYLE_NESTED_CONTINUE:SYLE_NESTED_FAULT;
+}
+#ifdef SYLE_M2_DUAL_VCPU
+static enum syle_nested_status nested_fw_enter_l2_slice(void *ctx,uint32_t cpu_id,uint64_t budget,uint64_t *consumed){
+ (void)ctx;(void)cpu_id;(void)budget;
+ if(!nested_resume_slice())return SYLE_NESTED_FAULT;
+ if(consumed)*consumed=1;
+ return SYLE_NESTED_CONTINUE;
+}
+#endif
+static bool nested_fw_quiesce(void *ctx){
+ (void)ctx;
+ nested_drop_all(true);
+ return true;
+}
+static bool nested_fw_release(void *ctx){
+ (void)ctx;
+ nested_drop_all(false);
+ return true;
+}
+static bool nested_firmware_bind_ops(struct vmx_nested_engine *engine,struct syle_nested_ops *ops){
+ const struct vmx_nested_host_hooks hooks={
+  .ctx=&firmware_vm,
+  .handle_insn=nested_fw_handle_insn,
+  .handle_msr=nested_fw_handle_msr,
+#ifdef SYLE_M2_DUAL_VCPU
+  .enter_l2_slice=nested_fw_enter_l2_slice,
+#endif
+  .quiesce=nested_fw_quiesce,
+  .release=nested_fw_release,
+ };
+ return vmx_nested_engine_bind(engine,&hooks,ops);
 }

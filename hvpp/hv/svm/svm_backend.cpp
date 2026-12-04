@@ -61,6 +61,7 @@ namespace syle {
             svm_encode_field,
             svm_decode_field,
             nullptr,
+            false,
         };
 
     }  // namespace

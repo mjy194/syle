@@ -25,6 +25,8 @@ namespace syle {
             syle_hw_field (*decode_field)(uint32_t native_id) noexcept {};
             /* Invalidate Stage-2 TLB/paging translations on the current physical CPU. */
             bool (*invalidate_stage2_local)(uint64_t root_pointer, bool global) noexcept {};
+            /* Whether this vendor backend provides a production nested virtualization engine. */
+            bool supports_nested{false};
     };
 
     /* Detect CPU hardware virtualization vendor from CPUID leaves (x86-64). */

@@ -1,6 +1,7 @@
 #ifndef SYLE_VM_EXIT_DISPATCH_HPP
 #define SYLE_VM_EXIT_DISPATCH_HPP
 
+#include "../hv/nested_ops.h"
 #include "../support/atomic_tx_guard.hpp"
 #include "exit_dispatch.h"
 
@@ -27,20 +28,51 @@ namespace syle {
                 return true;
             }
 
+            [[nodiscard]] bool bind_nested(const syle_nested_ops &ops) noexcept {
+                if (_tx.is_busy() || _tx.is_failed())
+                    return false;
+                if (_nested_bound)
+                    return same_nested_ops(ops);
+                _nested = ops;
+                _nested_bound = true;
+                return true;
+            }
+
+            void reset_nested() noexcept {
+                if (_tx.is_busy()) {
+                    _tx.latch_failed();
+                    return;
+                }
+                _nested = {};
+                _nested_bound = false;
+            }
+
             void reset() noexcept {
                 if (_tx.is_busy()) {
                     _tx.latch_failed();
                     return;
                 }
                 _handlers = {};
+                _nested = {};
                 _bound = false;
+                _nested_bound = false;
                 _tx.reset();
             }
 
             [[nodiscard]] vm_exit_action dispatch(const vm_exit_info &info) noexcept;
+            [[nodiscard]] syle_nested_status dispatch_nested_msr(uint32_t cpu_id, uint32_t msr, bool write,
+                                                                 uint64_t &value) noexcept;
+            [[nodiscard]] syle_nested_status enter_nested_slice(uint32_t cpu_id, uint64_t budget,
+                                                                uint64_t &consumed) noexcept;
+            [[nodiscard]] bool quiesce_nested() noexcept;
+            [[nodiscard]] bool release_nested() noexcept;
 
             [[nodiscard]] bool bound() const noexcept {
                 return _bound;
+            }
+
+            [[nodiscard]] bool nested_bound() const noexcept {
+                return _nested_bound;
             }
 
             [[nodiscard]] bool failed() const noexcept {
@@ -83,9 +115,18 @@ namespace syle {
                        _handlers.on_tpr_threshold == h.on_tpr_threshold;
             }
 
+            bool same_nested_ops(const syle_nested_ops &n) const noexcept {
+                return _nested.ctx == n.ctx && _nested.is_msr_supported == n.is_msr_supported &&
+                       _nested.handle_insn == n.handle_insn && _nested.handle_msr == n.handle_msr &&
+                       _nested.enter_l2_slice == n.enter_l2_slice && _nested.quiesce == n.quiesce &&
+                       _nested.release == n.release;
+            }
+
             vm_exit_handlers _handlers{};
+            syle_nested_ops _nested{};
             detail::atomic_tx_state _tx{};
             bool _bound{};
+            bool _nested_bound{};
     };
 
 }  // namespace syle

@@ -4,7 +4,7 @@ syle_cache_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$root/hv/firmware_nested_entry.inc" "$tmp/commit.inc" <<'PY'
+python3 - "$root/hvpp/hv/vmx/nested/vmx_nested_entry.inc" "$tmp/commit.inc" <<'PY'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text();a=s.index('struct nested_cache_effect {');b=s.index('\n#ifdef SYLE_KERNEL_DEBUG_NESTED\nstatic void fmg_debug_nested_exit',a)

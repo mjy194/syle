@@ -1,4 +1,5 @@
 #include "../firmware_cpu_mode.h"
+#include "../../hvpp/hv/nested_ops.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include <assert.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@ static struct {
   struct {uint64_t gpr[15];uint32_t guest_xcr0;struct guest_pmu pmu;bool pmu_available;} native;
   struct cpu_control_state mode;
  } bsp;
+ struct syle_nested_ops nested_ops;
  bool nested_enabled;
 } firmware_vm;
 static unsigned debug_calls,invlpg_calls,tsc_calls,vmx_calls,gps,writes;
@@ -25,8 +27,10 @@ static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint6
 static bool disk_invlpg(uint64_t rip,uint64_t q,unsigned len){assert(rip==0x1000&&q==0x123&&len==3);invlpg_calls++;return effect_ok;}
 static bool firmware_tsc_exit(uint64_t reason,const struct firmware_exit_frame *f){assert(reason==16&&f->rip==0x1000);tsc_calls++;return effect_ok;}
 #ifdef SYLE_M2_NESTED
-static bool nested_root_instruction(uint64_t reason,uint64_t rip,uint64_t len,uint64_t q,uint64_t flags){
- assert(reason==23&&rip==0x1000&&len==3&&q==0x123&&flags==0x202);vmx_calls++;return effect_ok;
+static enum syle_nested_status mock_nested_insn(void *ctx,uint32_t cpu_id,uint32_t reason,uint64_t rip,uint32_t len,uint64_t q,uint64_t flags){
+ (void)ctx;(void)cpu_id;
+ assert(reason==23&&rip==0x1000&&len==3&&q==0x123&&flags==0x202);vmx_calls++;
+ return effect_ok?SYLE_NESTED_CONTINUE:SYLE_NESTED_FAULT;
 }
 #endif
 #ifdef SYLE_M2_WINDOWS
@@ -42,6 +46,9 @@ int main(void){
  assert(!firmware_invlpg_exit(&f)&&!invlpg_calls);f.flags=0x202;f.blocking=f.pending_debug=0;
  assert(firmware_invlpg_exit(&f)&&invlpg_calls==1);
  f.blocking=1;assert(firmware_rdtsc_exit(&f)&&tsc_calls==1);f.blocking=2;assert(!firmware_rdtsc_exit(&f)&&tsc_calls==1);f.blocking=0;
+#ifdef SYLE_M2_NESTED
+ firmware_vm.nested_ops.handle_insn=mock_nested_insn;
+#endif
  f.reason=23;assert(!firmware_vmx_exit(&f)&&!vmx_calls);firmware_vm.nested_enabled=true;
 #ifdef SYLE_M2_NESTED
  assert(firmware_vmx_exit(&f)&&vmx_calls==1);

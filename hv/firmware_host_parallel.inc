@@ -667,6 +667,6 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
  return outcomes[owner];
 }
 #else
-#include "firmware_runtime_nested.inc"
+#include "../hvpp/hv/vmx/nested/vmx_nested_parallel.inc"
 #endif
 #endif

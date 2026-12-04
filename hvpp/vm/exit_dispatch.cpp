@@ -80,17 +80,87 @@ extern "C" vm_exit_action syle_vm_dispatch_exit(const vm_exit_handlers *handlers
 
 namespace syle {
 
+    namespace {
+
+        bool is_nested_insn_reason(uint32_t basic_reason) noexcept {
+            return (basic_reason >= 19u && basic_reason <= 27u) || basic_reason == 50u || basic_reason == 53u;
+        }
+
+    }  // namespace
+
     vm_exit_action exit_dispatcher::dispatch(const vm_exit_info &info) noexcept {
         if (!_bound || _tx.is_failed())
             return VM_EXIT_FAULT;
         detail::atomic_tx_guard guard(_tx, info.owner_cpu);
         if (!guard.admitted())
             return VM_EXIT_FAULT;
+        const uint32_t basic_reason = info.reason & 0xffffu;
+        if (_nested_bound && is_nested_insn_reason(basic_reason) && _nested.handle_insn) {
+            const syle_nested_status st =
+                _nested.handle_insn(_nested.ctx, info.cpu_id, basic_reason, info.rip, info.insn_len,
+                                    info.qualification, info.guest_rflags);
+            if (st == SYLE_NESTED_CONTINUE) {
+                if (_tx.is_failed())
+                    return VM_EXIT_FAULT;
+                guard.commit();
+                return VM_EXIT_CONTINUE;
+            }
+            if (st == SYLE_NESTED_YIELD) {
+                if (_tx.is_failed())
+                    return VM_EXIT_FAULT;
+                guard.commit();
+                return VM_EXIT_YIELD;
+            }
+            if (st == SYLE_NESTED_FAULT)
+                return VM_EXIT_FAULT;
+        }
         const vm_exit_action action = syle_vm_dispatch_exit(&_handlers, &info);
         if (_tx.is_failed() || action == VM_EXIT_FAULT)
             return VM_EXIT_FAULT;
         guard.commit();
         return action;
+    }
+
+    syle_nested_status exit_dispatcher::dispatch_nested_msr(uint32_t cpu_id, uint32_t msr, bool write,
+                                                            uint64_t &value) noexcept {
+        if (!_nested_bound || _tx.is_failed())
+            return SYLE_NESTED_NOT_HANDLED;
+        if (_nested.is_msr_supported && !_nested.is_msr_supported(_nested.ctx, msr))
+            return SYLE_NESTED_NOT_HANDLED;
+        if (!_nested.handle_msr)
+            return SYLE_NESTED_NOT_HANDLED;
+        return _nested.handle_msr(_nested.ctx, cpu_id, msr, write, &value);
+    }
+
+    syle_nested_status exit_dispatcher::enter_nested_slice(uint32_t cpu_id, uint64_t budget,
+                                                           uint64_t &consumed) noexcept {
+        if (!_nested_bound || _tx.is_failed() || !_nested.enter_l2_slice)
+            return SYLE_NESTED_NOT_HANDLED;
+        return _nested.enter_l2_slice(_nested.ctx, cpu_id, budget, &consumed);
+    }
+
+    bool exit_dispatcher::quiesce_nested() noexcept {
+        if (!_nested_bound)
+            return true;
+        if (_tx.is_busy()) {
+            _tx.latch_failed();
+            return false;
+        }
+        return !_nested.quiesce || _nested.quiesce(_nested.ctx);
+    }
+
+    bool exit_dispatcher::release_nested() noexcept {
+        if (!_nested_bound)
+            return true;
+        if (_tx.is_busy()) {
+            _tx.latch_failed();
+            return false;
+        }
+        if (_nested.release && !_nested.release(_nested.ctx))
+            return false;
+        _nested = {};
+        _nested_bound = false;
+        return true;
     }
 
 }  // namespace syle

@@ -1,4 +1,3 @@
-#include "arch/x86/vmx/retire.h"
 /* Each L1 CPU owns its VMCS02 and the EPT composed for its active EPTP12.
  * VMCS12 host fields and guest MSR-list addresses stay virtual. */
 struct nested_vmcs_batch {

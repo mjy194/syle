@@ -96,6 +96,7 @@ namespace syle {
             vmx_encode_field,
             vmx_decode_field,
             nullptr,
+            true,
         };
 
         constinit const stage2_mmu_ops g_ept_stage2_ops{

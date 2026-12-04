@@ -19,8 +19,9 @@
 
     struct syle_nested_ops {
             void *ctx;
+            bool (*is_msr_supported)(void *ctx, uint32_t msr);
             enum syle_nested_status (*handle_insn)(void *ctx, uint32_t cpu_id, uint32_t reason, uint64_t rip,
-                                                   uint32_t insn_len, uint64_t rflags);
+                                                   uint32_t insn_len, uint64_t qualification, uint64_t rflags);
             enum syle_nested_status (*handle_msr)(void *ctx, uint32_t cpu_id, uint32_t msr, bool write,
                                                   uint64_t *value);
             enum syle_nested_status (*enter_l2_slice)(void *ctx, uint32_t cpu_id, uint64_t budget, uint64_t *consumed);

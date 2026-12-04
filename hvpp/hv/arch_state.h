@@ -184,6 +184,10 @@
 #define GPM_MASK ((UINT64_C(1) << 40) - 1)
 #define GPM_GLOBAL_MASK ((UINT64_C(1) << GPM_COUNTERS) - 1)
 
+    struct fwb_state {
+            bool failed, busy;
+    };
+
     struct fbd_bank {
             uint64_t address[4];
             bool failed, busy;

@@ -31,7 +31,8 @@
 #endif
 #include "../firmware_tsc_read.h"
 #ifdef SYLE_M2_NESTED
-#include "firmware_nested.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_context.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_engine.h"
 #endif
 
 /* Platform adapters borrow the VM-owned device bank. Disk bindings and
@@ -61,6 +62,8 @@ struct firmware_vm {
     /* One L1 context per supported nested vCPU; array identity is stable. */
     struct nested_l1_context nested[NESTED_L1_CPUS];
     struct nested_l1_context *nested_current;
+    struct vmx_nested_engine nested_engine;
+    struct syle_nested_ops nested_ops;
     bool nested_enabled;
 #endif
     /* Shared time origin used by BSP, AP and nested execution. This legacy

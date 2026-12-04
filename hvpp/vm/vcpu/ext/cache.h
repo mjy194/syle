@@ -4,15 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../../hv/arch_state.h"
 #include "../../../../hv/arch/x86/vmx/retire.h"
 
 #ifdef __cplusplus
     extern "C" {
 #endif
-
-    struct fwb_state {
-            bool failed, busy;
-    };
 
     /* Guard an externally validated cache effect and its instruction retirement.
      * Caller proves exit/mode/next-IP and the scoped cache contract before entry.
