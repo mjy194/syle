@@ -448,6 +448,22 @@ namespace {
         assert(syle::vmx::run_parallel_l2_group(pio) == LVS_EXIT);
         assert(pm.submitted == 1u && pm.bsp_runs == 1u && pm.ap_waits == 1u && pm.restored == 1u);
         assert(pm.pair_overlaps == 1u && pm.all_overlaps == 1u);
+
+        // 4. Preemption timer, debug CR0 exit, and cache intercept policy
+        uint64_t ticks = 0;
+        assert(syle::vmx::preempt_ticks(true, false, 0, 4u, nullptr, nullptr, ticks) && ticks == (UINT64_C(1) << 17));
+        assert(syle::vmx::preempt_ticks(false, false, 0, 4u, nullptr, nullptr, ticks) && ticks == (UINT64_C(1) << 12));
+        auto fake_tsc = [](void *, uint64_t *out) { *out = 5000u; return true; };
+        assert(syle::vmx::preempt_ticks(false, true, 4000u, 4u, nullptr, fake_tsc, ticks) && ticks == 0u);
+        assert(syle::vmx::preempt_ticks(false, true, 9000u, 4u, nullptr, fake_tsc, ticks) && ticks == (UINT64_C(1) << 15));
+        assert(syle::vmx::debug_cr0_exit(0u, 0u, 0u));
+        assert(syle::vmx::debug_cr0_exit(28u, 0u, 0u));
+        assert(!syle::vmx::debug_cr0_exit(28u, 3u, 0u));
+        assert(syle::vmx::debug_cr0_exit(31u, 0u, 0x486u));
+        nvmx cvmcs{};
+        assert(syle::vmx::cache_intercept_policy(cvmcs, 10u, 0u) == 0);
+        assert(syle::vmx::cache_intercept_policy(cvmcs, 54u, 0u) == 0);
+        assert(syle::vmx::cache_intercept_policy(cvmcs, 54u, UINT64_C(1) << 6) == 0);
     }
 
 int main() {

@@ -41,6 +41,11 @@
                               const uint32_t *plan_encodings, unsigned plan_count);
     bool vmx_nested_sync_irq_window(struct nested_l1_context *ctx, const struct vmx_nested_vmcs_io *io,
                                     uint64_t vmcs12_primary, bool want);
+    bool vmx_nested_preempt_ticks(bool windows_profile, bool timer_enabled, uint64_t timer_deadline,
+                                  uint32_t timer_shift, void *clock_ctx,
+                                  bool (*sample_tsc)(void *ctx, uint64_t *tsc_out), uint64_t *ticks_out);
+    bool vmx_nested_debug_cr0_exit(uint64_t reason, uint64_t qualification, uint32_t msr);
+    int vmx_nested_cache_intercept_policy(const struct nvmx *vmcs, uint64_t reason, uint64_t sec);
 
 #ifdef __cplusplus
     }

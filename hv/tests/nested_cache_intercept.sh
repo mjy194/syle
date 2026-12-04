@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$root/hvpp/hv/vmx/nested/vmx_nested_entry.inc" "$tmp/intercept.inc" <<'PY'
+python3 - "$root/hv/runtime/firmware_nested_runtime.inc" "$tmp/intercept.inc" <<'PY'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text();a=s.index('static int nested_cache_intercept(');b=s.index('\n}',a)+2

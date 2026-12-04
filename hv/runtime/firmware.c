@@ -942,7 +942,7 @@ static struct vmx_nested_caps_config nested_fw_caps(void){
 #endif
  return cfg;
 }
-#include "../../hvpp/hv/vmx/nested/vmx_nested_entry.inc"
+#include "firmware_nested_runtime.inc"
 _Static_assert(16+sizeof firmware_vm.nested_current->vmcs.fields<=4096,"cleared VMCS12 fits one page");
 static bool nested_fw_vmcs_rd(void *c,uint32_t f,uint64_t *v){(void)c;return rd(f,v);}
 static bool nested_fw_vmcs_wr(void *c,uint32_t f,uint64_t v){(void)c;return wr(f,v);}

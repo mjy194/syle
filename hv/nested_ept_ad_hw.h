@@ -1,7 +1,7 @@
 #ifndef SYLE_NESTED_EPT_AD_HW_H
 #define SYLE_NESTED_EPT_AD_HW_H
 #include "nested_ept_sparse_hw.h"
-#include "nested_ept_ad.h"
+#include "../hvpp/hv/vmx/nested/nested_ept_ad.h"
 enum nested_ad_action {NESTED_AD_RETRY,NESTED_AD_L1_DENIED,NESTED_AD_FATAL};
 struct nested_ad_record;
 struct nested_ept_ad_cache {struct nested_ad_record *records;struct nested_ept_policy policy;};

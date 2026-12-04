@@ -740,7 +740,7 @@ vmx-nested-ept-large: build/vmx-nested-ept-large-esp/EFI/BOOT/BOOTX64.EFI build/
 
 
 # N15 software EPT12 A/D over physical AD-enabled EPT02.
-build/k-nested_ept_ad.o: ../hv/nested_ept_ad.c | build
+build/k-nested_ept_ad.o: ../hvpp/hv/vmx/nested/nested_ept_ad.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-nested_ept_ad_hw.o: ../hv/nested_ept_ad_hw.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -DVMX_NESTED_EPT_SPARSE_TEST -DVMX_NESTED_EPT_AD_TEST -c $< -o $@
@@ -1077,7 +1077,7 @@ build/k-nested32-probe.o: ../hv/vmx.c | build
 	$(CC) $(KFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_VCPU_TEST -c $< -o $@
 build/k-nested-vcpu-policy.o: ../hv/nested_vcpu_policy.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -c $< -o $@
-build/k-nested-vcpu-entry.o: ../hv/nested_vcpu_entry.S | build
+build/k-nested-vcpu-entry.o: ../experiments/efi-make/nested_vcpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/k-nested-host-state.o: ../hv/nested_host_state.c | build
 	$(CC) $(KFLAGS) -c $< -o $@

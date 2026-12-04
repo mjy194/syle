@@ -1,7 +1,7 @@
 /* Each L1 CPU owns its VMCS02 and the EPT composed for its active EPTP12.
  * VMCS12 host fields and guest MSR-list addresses stay virtual. */
-#include "vmx_nested_vmcs_state.h"
-#include "vmx_nested_shadow_ept.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_vmcs_state.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_shadow_ept.h"
 static bool nested_batch_add(struct nested_vmcs_batch *b,uint32_t field,uint64_t value){
  return vmx_nested_batch_add(b,field,value);
 }
@@ -251,35 +251,36 @@ static void nested_irq0_report(void);
 #ifdef SYLE_KERNEL_DEBUG_NESTED
 static void fmg_debug_trace_cr0(struct nested_l1_context *,bool);
 static bool nested_debug_cr0_exit(const struct nested_l1_context *ctx){
- uint64_t reason=ctx->entry.reason;
- uint32_t msr=ctx->l1_native->gpr[2];
- return reason==0||(reason==28&&(ctx->entry.qualification&15)==0)||
-        (reason==31&&(msr==0x486||msr==0x487));
+ return vmx_nested_debug_cr0_exit(ctx->entry.reason,ctx->entry.qualification,(uint32_t)ctx->l1_native->gpr[2]);
 }
 #endif
 static bool nested_execute_slice(void);
 #ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_NESTED_VMX_TIMER
+static bool nested_fw_sample_tsc(void *c,uint64_t *tsc_out){
+ (void)c;
+ struct lhc_sample sample;
+ if(!clock_source.sample(clock_source.ctx,&sample))return false;
+ *tsc_out=sample.tsc;
+ return true;
+}
+#endif
 static bool nested_preempt_ticks(const struct nested_l1_context *ctx,uint64_t *ticks){
+ bool windows_profile=false,timer_enabled=false;
+ uint64_t timer_deadline=0;
 #ifdef SYLE_M2_WINDOWS
- uint64_t quantum=UINT64_C(1)<<21;
-#else
- uint64_t quantum=UINT64_C(1)<<16;
+ windows_profile=true;
 #endif
 #ifdef SYLE_NESTED_VMX_TIMER
- if(ctx->entry.timer_enabled){
-  struct lhc_sample sample;
-  if(!clock_source.sample(clock_source.ctx,&sample))return false;
-  if(sample.tsc>=ctx->entry.timer_deadline){*ticks=0;return true;}
-  /* Fewer L0 round trips when KVM's deadline is far away. Keep the
-   * short slice near the deadline and when using L1 software timers. */
-  if(ctx->entry.timer_deadline-sample.tsc>=2000)quantum<<=3;
- }
+ timer_enabled=ctx->entry.timer_enabled;
+ timer_deadline=ctx->entry.timer_deadline;
+ return vmx_nested_preempt_ticks(windows_profile,timer_enabled,timer_deadline,
+                                 host_pool.bsp.host.caps.timer_shift,NULL,nested_fw_sample_tsc,ticks);
 #else
  (void)ctx;
+ return vmx_nested_preempt_ticks(windows_profile,timer_enabled,timer_deadline,
+                                 host_pool.bsp.host.caps.timer_shift,NULL,NULL,ticks);
 #endif
- *ticks=quantum>>host_pool.bsp.host.caps.timer_shift;
- if(!*ticks)*ticks=1;
- return true;
 }
 #endif
 

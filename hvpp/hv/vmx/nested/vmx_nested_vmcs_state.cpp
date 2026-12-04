@@ -206,6 +206,43 @@ namespace syle::vmx {
         return target == primary || io.vmcs_write(io.ctx, 0x4002u, target);
     }
 
+    bool preempt_ticks(bool windows_profile, bool timer_enabled, uint64_t timer_deadline, uint32_t timer_shift,
+                       void *clock_ctx, bool (*sample_tsc)(void *ctx, uint64_t *tsc_out),
+                       uint64_t &ticks_out) noexcept {
+        uint64_t quantum = windows_profile ? (UINT64_C(1) << 21) : (UINT64_C(1) << 16);
+        if (timer_enabled) {
+            if (!sample_tsc)
+                return false;
+            uint64_t now_tsc = 0;
+            if (!sample_tsc(clock_ctx, &now_tsc))
+                return false;
+            if (now_tsc >= timer_deadline) {
+                ticks_out = 0;
+                return true;
+            }
+            if (timer_deadline - now_tsc >= 2000u)
+                quantum <<= 3;
+        }
+        ticks_out = quantum >> timer_shift;
+        if (!ticks_out)
+            ticks_out = 1u;
+        return true;
+    }
+
+    bool debug_cr0_exit(uint64_t reason, uint64_t qualification, uint32_t msr) noexcept {
+        return reason == 0u || (reason == 28u && (qualification & 15u) == 0u) ||
+               (reason == 31u && (msr == 0x486u || msr == 0x487u));
+    }
+
+    int cache_intercept_policy(const nvmx &vmcs, uint64_t reason, uint64_t sec) noexcept {
+        if (reason != 54u)
+            return 0;
+        uint64_t primary = 0;
+        if (!nvmx_peek(&vmcs, 0x4002u, &primary))
+            return -1;
+        return ((primary & (UINT64_C(1) << 31)) != 0u && (sec & (UINT64_C(1) << 6)) != 0u) ? 1 : 0;
+    }
+
 }  // namespace syle::vmx
 
 extern "C" {
@@ -238,6 +275,21 @@ bool vmx_nested_save_exit(struct nested_l1_context *ctx, const struct vmx_nested
 bool vmx_nested_sync_irq_window(struct nested_l1_context *ctx, const struct vmx_nested_vmcs_io *io,
                                 uint64_t vmcs12_primary, bool want) {
     return ctx && io && syle::vmx::sync_irq_window(*ctx, *io, vmcs12_primary, want);
+}
+
+bool vmx_nested_preempt_ticks(bool windows_profile, bool timer_enabled, uint64_t timer_deadline,
+                              uint32_t timer_shift, void *clock_ctx,
+                              bool (*sample_tsc)(void *ctx, uint64_t *tsc_out), uint64_t *ticks_out) {
+    return ticks_out && syle::vmx::preempt_ticks(windows_profile, timer_enabled, timer_deadline, timer_shift,
+                                                 clock_ctx, sample_tsc, *ticks_out);
+}
+
+bool vmx_nested_debug_cr0_exit(uint64_t reason, uint64_t qualification, uint32_t msr) {
+    return syle::vmx::debug_cr0_exit(reason, qualification, msr);
+}
+
+int vmx_nested_cache_intercept_policy(const struct nvmx *vmcs, uint64_t reason, uint64_t sec) {
+    return vmcs ? syle::vmx::cache_intercept_policy(*vmcs, reason, sec) : -1;
 }
 
 }  // extern "C"
