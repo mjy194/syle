@@ -473,7 +473,8 @@ namespace syle::vm_devices {
         fadt[119] = 1u;
         put_le64(fadt + 120, 0xcf9ULL);
         fadt[128] = 6u;
-        fadt[9] = static_cast<uint8_t>(0u - checksum(fadt, kFadtBytes));
+        // Leave fadt[9] == 0: OVMF etc/table-loader runs ADD_POINTER on FACS/DSDT
+        // and then ADD_CHECKSUM (CalculateCheckSum8), which requires initial 0.
 
         // 5. MADT (APIC)
         uint8_t *madt = out_tables + madt_off;

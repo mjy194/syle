@@ -614,14 +614,50 @@ namespace {
         assert(std::memcmp(tables + madt_off, "APIC", 4) == 0);
         assert(std::memcmp(tables + ssdt_off, "SSDT", 4) == 0);
 
-        // Verify valid zero ACPI checksums on all 5 SDT tables
+        // Verify valid zero ACPI checksums on static SDTs; FADT checksum byte must start at 0
+        // because OVMF etc/table-loader runs ADD_POINTER (FACS/DSDT) then ADD_CHECKSUM (CalculateCheckSum8).
         assert(syle::vm_devices::acpi_builder::checksum(tables + dsdt_off, rd32(dsdt_off + 4u)) == 0u);
         assert(syle::vm_devices::acpi_builder::checksum(tables + hpet_off, 56u) == 0u);
-        assert(syle::vm_devices::acpi_builder::checksum(tables + fadt_off, 244u) == 0u);
+        assert(tables[fadt_off + 9u] == 0u);
         assert(syle::vm_devices::acpi_builder::checksum(tables + madt_off, rd32(madt_off + 4u)) == 0u);
         assert(syle::vm_devices::acpi_builder::checksum(tables + ssdt_off, rd32(ssdt_off + 4u)) == 0u);
         assert(tables[madt_off + 46u] == 4u);  // IOAPIC ID == cpu_count
         assert(ssdt_off + rd32(ssdt_off + 4u) == tables_size);
+
+        // Simulate OVMF etc/table-loader ADD_POINTER + ADD_CHECKSUM on a copy of tables
+        uint8_t sim[SYLE_ACPI_WIN_TABLES_CAPACITY]{};
+        std::memcpy(sim, tables, tables_size);
+        constexpr uint32_t kSimBase = 0x7fe00000u;
+        auto sim_rd32 = [&](uint32_t off) -> uint32_t {
+            return static_cast<uint32_t>(sim[off]) | (static_cast<uint32_t>(sim[off + 1]) << 8) |
+                   (static_cast<uint32_t>(sim[off + 2]) << 16) | (static_cast<uint32_t>(sim[off + 3]) << 24);
+        };
+        auto sim_wr32 = [&](uint32_t off, uint32_t v) {
+            sim[off + 0] = static_cast<uint8_t>(v & 0xffu);
+            sim[off + 1] = static_cast<uint8_t>((v >> 8) & 0xffu);
+            sim[off + 2] = static_cast<uint8_t>((v >> 16) & 0xffu);
+            sim[off + 3] = static_cast<uint8_t>((v >> 24) & 0xffu);
+        };
+        auto ldr_rd32 = [&](size_t off) -> uint32_t {
+            return static_cast<uint32_t>(loader[off]) | (static_cast<uint32_t>(loader[off + 1]) << 8) |
+                   (static_cast<uint32_t>(loader[off + 2]) << 16) | (static_cast<uint32_t>(loader[off + 3]) << 24);
+        };
+        for (size_t cmd = 0; cmd < SYLE_ACPI_WIN_LOADER_BYTES; cmd += 128u) {
+            const uint32_t kind = ldr_rd32(cmd);
+            if (kind == 2u) {  // ADD_POINTER
+                const uint32_t ptr_off = ldr_rd32(cmd + 4u + 112u);
+                assert(loader[cmd + 4u + 116u] == 4u);
+                sim_wr32(ptr_off, sim_rd32(ptr_off) + kSimBase);
+            } else if (kind == 3u) {  // ADD_CHECKSUM (EDK2 CalculateCheckSum8)
+                const uint32_t res_off = ldr_rd32(cmd + 4u + 56u);
+                const uint32_t start = ldr_rd32(cmd + 4u + 60u);
+                const uint32_t len = ldr_rd32(cmd + 4u + 64u);
+                sim[res_off] = static_cast<uint8_t>(0u - syle::vm_devices::acpi_builder::checksum(sim + start, len));
+            }
+        }
+        assert(sim_rd32(fadt_off + 36u) == kSimBase + facs_off);
+        assert(sim_rd32(fadt_off + 40u) == kSimBase + dsdt_off);
+        assert(syle::vm_devices::acpi_builder::checksum(sim + fadt_off, 244u) == 0u);
 
         // Verify 128-CPU SSDT fits cleanly within static buffer capacity
         uint32_t max_size = 0;
