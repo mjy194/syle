@@ -1,6 +1,7 @@
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 static struct vm_device_state a_devices,b_devices;
 static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
 static unsigned reads,writes,fail;
@@ -27,7 +28,14 @@ static bool fbg_after(struct vcpu_gp_event *event,uint32_t reason,uint32_t vecto
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
 #include "adapter.inc"
 static void reset(void){
- a=(struct firmware_vm){.devices={.state=&a_devices}};b=(struct firmware_vm){.devices={.state=&b_devices}};a_devices=(struct vm_device_state){0};b_devices=a_devices;reads=writes=fail=bad_field=0;identity=true;
+ /* Reset the static fixtures in place: the Windows VM is too large for stack temporaries. */
+ memset(&a,0,sizeof a);
+ memset(&b,0,sizeof b);
+ memset(&a_devices,0,sizeof a_devices);
+ memset(&b_devices,0,sizeof b_devices);
+ a.devices.state=&a_devices;
+ b.devices.state=&b_devices;
+ reads=writes=fail=bad_field=0;identity=true;
  b.bsp.gp.pending=true;entry_info=0x80000b0d;entry_error=0;
 }
 int main(void){
