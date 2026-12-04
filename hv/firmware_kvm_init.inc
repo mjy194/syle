@@ -1,4 +1,4 @@
-#include "nested_vmx.h"
+#include "../hvpp/hv/vmx/nested/nested_vmx.h"
 #ifdef SYLE_NESTED_VMX_TIMER
 #define NESTED_TIMER_SHIFT 4u /* L1 sees a 10 MHz TSC. */
 #endif
@@ -74,8 +74,8 @@ static bool nested_capability(uint32_t msr,uint64_t *value){
  return true;
 }
 
-#include "nested_operand.h"
-#include "nested_local_invept.h"
+#include "../hvpp/hv/vmx/nested/nested_operand.h"
+#include "../hvpp/hv/vmx/nested/nested_local_invept.h"
 #include "firmware_nested_entry.inc"
 
 

@@ -1,4 +1,4 @@
-#include "../../hv/nested_ept_sparse.h"
+#include "../../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include "../../hv/nested_memory_type.h"
 #include <assert.h>
 #include <stdio.h>

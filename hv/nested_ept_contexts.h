@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_EPT_CONTEXTS_H
 #define SYLE_NESTED_EPT_CONTEXTS_H
-#include "nested_ept_sparse.h"
+#include "../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include "cache_lease_refs.h"
 #define NESTED_EPT_CONTEXT_DEFAULT_BUDGET 4u
 enum nested_context_event {

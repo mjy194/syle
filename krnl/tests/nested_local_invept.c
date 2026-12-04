@@ -1,4 +1,4 @@
-#include "../../hv/nested_local_invept.h"
+#include "../../hvpp/hv/vmx/nested/nested_local_invept.h"
 #include <assert.h>
 #include <stdio.h>
 #define OK NESTED_LOCAL_INVEPT_OK

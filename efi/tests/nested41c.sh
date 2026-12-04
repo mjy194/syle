@@ -12,7 +12,7 @@ if [[ $mode != runtime ]]; then
  efi/tests/nested41c_memory.sh
  flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined)
  for test in nested_atomic_profile nested_domain_profile nested_catalog_profile nested_profile; do
-  cc "${flags[@]}" "krnl/tests/$test.c" hv/nested_profile.c hv/nested_vmx.c -o "$out/$test"
+  cc "${flags[@]}" "krnl/tests/$test.c" hv/nested_profile.c hvpp/hv/vmx/nested/nested_vmx.c -o "$out/$test"
   ASAN_OPTIONS=detect_leaks=0 "$out/$test"
  done
  python3 efi/tests/nested41c_integration.py

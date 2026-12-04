@@ -11,10 +11,10 @@ print-n40:
 	@echo $(N40BFLAGS)
 MAKE
 )"
-cc "${flags[@]}" "${profile[@]}" krnl/tests/nested_owner_catalog.c hv/nested_owner_dynamic_typed.c hv/nested_owner_sparse.c hv/nested_root_catalog.c hv/typed_root_registry.c hv/typed_root_lease.c hv/typed_directory_registry.c hv/typed_directory.c hv/nested_ept.c hv/nested_ept_contexts.c hv/nested_ept_sparse.c hv/nested_owner_pool.c -o "$out/owner"
+cc "${flags[@]}" "${profile[@]}" krnl/tests/nested_owner_catalog.c hv/nested_owner_dynamic_typed.c hv/nested_owner_sparse.c hv/nested_root_catalog.c hv/typed_root_registry.c hv/typed_root_lease.c hv/typed_directory_registry.c hv/typed_directory.c hvpp/hv/vmx/nested/nested_ept.c hv/nested_ept_contexts.c hvpp/hv/vmx/nested/nested_ept_sparse.c hv/nested_owner_pool.c -o "$out/owner"
 ASAN_OPTIONS=detect_leaks=0 "$out/owner"
 for test in nested_catalog_profile nested_domain_profile nested_profile; do
- cc "${flags[@]}" "krnl/tests/$test.c" hv/nested_profile.c hv/nested_vmx.c -o "$out/$test"
+ cc "${flags[@]}" "krnl/tests/$test.c" hv/nested_profile.c hvpp/hv/vmx/nested/nested_vmx.c -o "$out/$test"
  ASAN_OPTIONS=detect_leaks=0 "$out/$test"
 done
 python3 efi/tests/nested_owner_completion.py

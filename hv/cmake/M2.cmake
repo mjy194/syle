@@ -52,7 +52,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
     ${hv}/guest_mmio_mov.c
-    ${hv}/arch/x86/nested/lapic_transfer.c
+    ${hvpp}/vm/vcpu/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
     ${hvpp}/vm/vcpu/guest_apic.c
@@ -183,7 +183,7 @@ set_property(SOURCE
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
     ${hv}/guest_mmio_mov.c
-    ${hv}/arch/x86/nested/lapic_transfer.c
+    ${hvpp}/vm/vcpu/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
     ${hvpp}/vm/vcpu/guest_apic.c
@@ -267,10 +267,10 @@ if(HOST_PARALLEL)
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
 endif()
 if(NESTED)
-    target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
-        ${hv}/nested_operand.c ${hv}/nested_vmx.c ${hv}/nested_local_invept.c)
+    target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.c
+        ${hvpp}/hv/vmx/nested/nested_operand.c ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_local_invept.c)
     set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
-        ${hv}/nested_vmx.c ${hv}/nested_ept.c
+        ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()
 if(KERNEL_DEBUG)
@@ -285,5 +285,5 @@ if(TRACE_E1_CR8)
     set_property(SOURCE ${hv}/firmware_halt.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_TRACE_E1_CR8)
 endif()
 if(NESTED_VMX_TIMER)
-    set_property(SOURCE ${hv}/nested_vmx.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX_TIMER)
+    set_property(SOURCE ${hvpp}/hv/vmx/nested/nested_vmx.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX_TIMER)
 endif()

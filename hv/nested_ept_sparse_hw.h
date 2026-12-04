@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_EPT_SPARSE_HW_H
 #define SYLE_NESTED_EPT_SPARSE_HW_H
-#include "nested_ept_sparse.h"
+#include "../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include "ept.h"
 struct nested_ept_sparse_hw {
     struct nested_ept_sparse tree;

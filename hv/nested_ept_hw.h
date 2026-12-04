@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_EPT_HW_H
 #define SYLE_NESTED_EPT_HW_H
-#include "nested_ept.h"
+#include "../hvpp/hv/vmx/nested/nested_ept.h"
 #include "ept.h"
 struct nested_ept_hw {
     uint64_t tables[4],eptp;

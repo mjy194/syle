@@ -1,3 +1,4 @@
+#include "../../../hv/hw_field.h"
 #include "debug.h"
 
 static bool canonical(uint64_t v) {
@@ -38,8 +39,8 @@ bool fbd_apply_qualified(struct fbd_bank *d, uint64_t r[16], uint64_t rip, uint6
                    (dr == 7 && v != 0 && v != 0x400)))
         return false;
     d->busy = true;
-    if (((flags & 0x10000) && (!w(c, 0x6820, flags & ~UINT64_C(0x10000)) || d->failed)) ||
-        (input && reg == 4 && (!w(c, 0x681c, v) || d->failed)) || !w(c, 0x681e, rip + len) || d->failed) {
+    if (((flags & 0x10000) && (!w(c, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), flags & ~UINT64_C(0x10000)) || d->failed)) ||
+        (input && reg == 4 && (!w(c, syle_hw_field_id(SYLE_HW_GUEST_RSP), v) || d->failed)) || !w(c, syle_hw_field_id(SYLE_HW_GUEST_RIP), rip + len) || d->failed) {
         d->failed = true;
         d->busy = false;
         return false;

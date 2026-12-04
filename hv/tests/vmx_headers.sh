@@ -14,10 +14,7 @@ cat > "$build/headers.c" <<'EOF'
 #if defined(SYLE_LINUX_VCPU_PREPARE_H) || defined(SYLE_LINUX_VCPU_HOST_H) || defined(SYLE_LINUX_GUEST_MEMORY_H) || defined(SYLE_SIMPLE_GUEST_H)
 #error "Firmware VMCS setup must not import Linux or prototype loaders"
 #endif
-#include "hv/linux_guest_memory.h"
-#ifdef SYLE_SIMPLE_GUEST_H
-#error "Linux Guest memory must not import the prototype Guest loader"
-#endif
+
 EOF
 cat > "$build/hardware.cpp" <<'EOF'
 #include "hvpp/hv/vmx/vmx_session.hpp"

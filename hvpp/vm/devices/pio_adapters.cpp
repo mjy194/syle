@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "pio_adapters.h"
 
 #include "pio_retire.hpp"
@@ -28,7 +29,7 @@ namespace {
                 return access_fn(next, req, val);
             },
             [&](uint64_t next_rip) {
-                return w(ctx, 0x681e, next_rip);
+                return w(ctx, syle_hw_field_id(SYLE_HW_GUEST_RIP), next_rip);
             });
         if (st != io_tx_status::committed)
             return false;
@@ -76,7 +77,7 @@ extern "C" {
                 return lpic_access(&next, req.port, req.write, &val, flags);
             },
             [&](uint64_t next_rip) {
-                return write(ctx, 0x681e, next_rip);
+                return write(ctx, syle_hw_field_id(SYLE_HW_GUEST_RIP), next_rip);
             });
         if (st != io_tx_status::committed) {
             s->failed = true;
@@ -101,7 +102,7 @@ extern "C" {
                 return lpit2_access(&next, req.port, req.write, &val, tick);
             },
             [&](uint64_t next_rip) {
-                return w(c, 0x681e, next_rip);
+                return w(c, syle_hw_field_id(SYLE_HW_GUEST_RIP), next_rip);
             });
         return st == io_tx_status::committed ? LPIT_COMMITTED : st == io_tx_status::fatal ? LPIT_FATAL : LPIT_REJECTED;
     }
@@ -115,7 +116,7 @@ extern "C" {
         struct lpit2 next = *p;
         if (!lpit2_advance(&next, tick))
             return LPIT_REJECTED;
-        if (!w(c, 0x681e, rip + 2)) {
+        if (!w(c, syle_hw_field_id(SYLE_HW_GUEST_RIP), rip + 2)) {
             p->failed = true;
             return LPIT_FATAL;
         }
@@ -144,7 +145,7 @@ extern "C" {
                 return true;
             },
             [&](uint64_t next_rip) {
-                return write(ctx, 0x681e, next_rip);
+                return write(ctx, syle_hw_field_id(SYLE_HW_GUEST_RIP), next_rip);
             });
         if (st != io_tx_status::committed)
             return false;

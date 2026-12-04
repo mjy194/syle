@@ -1,6 +1,7 @@
 #ifndef SYLE_MEM_FIRMWARE_BINDING_HPP
 #define SYLE_MEM_FIRMWARE_BINDING_HPP
 #include "boot/firmware_memory.hpp"
+#include "hv/vmx/vmx_backend.hpp"
 #include "boot/firmware_memory_layout.hpp"
 #include "vm/vmem/vmem.hpp"
 
@@ -35,7 +36,7 @@ namespace syle {
             memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
                            const boot::platform_memory_ops &platform = boot::firmware_memory_ops()) noexcept
                 : _physical(memory, ops),
-                  _logical(_tables, _regions, 512, ops.context),
+                  _logical(make_ept_stage2_mmu(_tables), _regions, 512, ops.context),
                   _platform_ctx(&memory),
                   _platform(platform),
                   _ops(ops) {}

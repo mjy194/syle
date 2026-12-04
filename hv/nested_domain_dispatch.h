@@ -1,7 +1,7 @@
 #ifndef SYLE_NESTED_DOMAIN_DISPATCH_H
 #define SYLE_NESTED_DOMAIN_DISPATCH_H
 #include "nested_domain.h"
-#include "nested_vmx.h"
+#include "../hvpp/hv/vmx/nested/nested_vmx.h"
 #define NESTED_DISPATCH_LOCK_TRIES 1048576u
 enum nested_internal_origin { NESTED_INTERNAL_NONE,NESTED_INTERNAL_KICK,NESTED_INTERNAL_EPT };
 struct nested_domain_dispatch {

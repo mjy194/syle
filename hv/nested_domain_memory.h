@@ -1,7 +1,7 @@
 #ifndef SYLE_NESTED_DOMAIN_MEMORY_H
 #define SYLE_NESTED_DOMAIN_MEMORY_H
 #include "ept.h"
-#include "nested_ept.h"
+#include "../hvpp/hv/vmx/nested/nested_ept.h"
 /* BSP-built shared GPA map, identical on both physical EPT01s.
  * Fixture pages belong ONLY to this owner. Per-vCPU fixture views borrow them.
  * WB/4K/AD0, 63 pages, no guest EPT12 writers; one explicit stopped-domain data remap. */

@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "nested_atomic_catalog.h"
 #include "nested_ept_atomic_format.h"
-#include "nested_ept_sparse.h"
+#include "../../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>

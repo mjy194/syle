@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "events.h"
 
 extern "C" {
@@ -15,7 +16,7 @@ bool vcpu_event_stage_irq(struct vcpu_event_commit *commit, struct guest_apic *a
         commit->failed = true;
         return false;
     }
-    const uint32_t field = 0x4016;
+    const uint32_t field = syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO);
     const uint64_t value = UINT32_C(0x80000000) | vector;
     if (!vmx_event_fields_write(&commit->failed, &commit->busy, context, write, &field, &value, 1))
         return false;
@@ -31,7 +32,7 @@ bool vcpu_event_stage_nmi(struct vcpu_event_commit *commit, struct guest_apic *a
         commit->failed = true;
         return false;
     }
-    const uint32_t field = 0x4016;
+    const uint32_t field = syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO);
     const uint64_t value = UINT32_C(0x80000202);
     if (!vmx_event_fields_write(&commit->failed, &commit->busy, context, write, &field, &value, 1))
         return false;
@@ -55,7 +56,7 @@ bool vcpu_event_commit(struct vcpu_event_commit *commit, struct guest_apic *apic
         commit->failed = true;
         return false;
     }
-    const uint32_t field = 0x4016;
+    const uint32_t field = syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO);
     const uint64_t value = 0;
     if (!vmx_event_fields_write(&commit->failed, &commit->busy, context, clear, &field, &value, 1))
         return false;
@@ -73,7 +74,7 @@ bool vcpu_gp_stage(struct vcpu_gp_event *s, uint64_t flags, void *c, bool (*w)(v
     }
     if (s->failed || s->pending || !w)
         return false;
-    const uint32_t fields[] = {0x6820, 0x4018, 0x401a, 0x4016};
+    const uint32_t fields[] = {syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), syle_hw_field_id(SYLE_HW_ENTRY_ERROR_CODE), syle_hw_field_id(SYLE_HW_ENTRY_INSN_LEN), syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO)};
     const uint64_t values[] = {flags | 0x10000, 0, 0, 0x80000b0d};
     if (!vmx_event_fields_write(&s->failed, &s->busy, c, w, fields, values, 4))
         return false;
@@ -91,7 +92,7 @@ bool vcpu_gp_complete(struct vcpu_gp_event *s, bool proven, uint32_t vector, uin
     }
     if (!proven || ((vector | interruption) & 0x80000000u))
         return false;
-    const uint32_t fields[] = {0x4016, 0x4018, 0x401a};
+    const uint32_t fields[] = {syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO), syle_hw_field_id(SYLE_HW_ENTRY_ERROR_CODE), syle_hw_field_id(SYLE_HW_ENTRY_INSN_LEN)};
     const uint64_t values[] = {0, 0, 0};
     if (!vmx_event_fields_write(&s->failed, &s->busy, c, w, fields, values, 3))
         return false;
@@ -112,7 +113,7 @@ bool vcpu_gp_entry(struct vcpu_gp_event *s, void *ctx, bool (*read)(void *, uint
         return true;
     if (!read)
         return false;
-    const uint32_t fields[] = {0x4016, 0x4018, 0x401a};
+    const uint32_t fields[] = {syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO), syle_hw_field_id(SYLE_HW_ENTRY_ERROR_CODE), syle_hw_field_id(SYLE_HW_ENTRY_INSN_LEN)};
     const uint64_t values[] = {0x80000b0d, 0, 0};
     return vmx_event_fields_match(&s->failed, &s->busy, ctx, read, fields, values, 3);
 }
@@ -162,7 +163,7 @@ bool vcpu_debug_pf_stage(struct vcpu_debug_pf *s, uint64_t flags, uint32_t error
     }
     if (s->failed || s->pending || !write)
         return false;
-    const uint32_t fields[] = {0x6820, 0x4018, 0x401a, 0x4016};
+    const uint32_t fields[] = {syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), syle_hw_field_id(SYLE_HW_ENTRY_ERROR_CODE), syle_hw_field_id(SYLE_HW_ENTRY_INSN_LEN), syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO)};
     const uint64_t values[] = {flags | 0x10000, error, 0, 0x80000b0e};
     if (!vmx_event_fields_write(&s->failed, &s->busy, ctx, write, fields, values, 4))
         return false;
@@ -181,7 +182,7 @@ bool vcpu_debug_pf_complete(struct vcpu_debug_pf *s, bool proven, uint64_t vecto
     }
     if (!proven || vector > UINT32_MAX || (vector & 0x80000000u))
         return false;
-    const uint32_t fields[] = {0x4016, 0x4018};
+    const uint32_t fields[] = {syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO), syle_hw_field_id(SYLE_HW_ENTRY_ERROR_CODE)};
     const uint64_t values[] = {0, 0};
     if (!vmx_event_fields_write(&s->failed, &s->busy, ctx, write, fields, values, 2))
         return false;
@@ -202,7 +203,7 @@ bool vcpu_debug_pf_entry(struct vcpu_debug_pf *s, void *ctx, bool (*read)(void *
         return true;
     if (!read)
         return false;
-    const uint32_t fields[] = {0x4016, 0x4018, 0x401a};
+    const uint32_t fields[] = {syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO), syle_hw_field_id(SYLE_HW_ENTRY_ERROR_CODE), syle_hw_field_id(SYLE_HW_ENTRY_INSN_LEN)};
     const uint64_t values[] = {0x80000b0e, s->error, 0};
     return vmx_event_fields_match(&s->failed, &s->busy, ctx, read, fields, values, 3);
 }

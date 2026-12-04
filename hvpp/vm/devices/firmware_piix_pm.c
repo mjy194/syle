@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "../../../hv/arch/x86/vmx/io_instruction.h"
 #include "firmware_piix_pm.h"
 #include "../../../hv/firmware_cpuhp_absent.h"
@@ -47,6 +48,6 @@ bool fpp_io(struct fpp_state*s,uint64_t g[15],uint64_t rip,unsigned cpl,uint64_t
  struct fpp_state next=*s;uint64_t value=g[0];
  if(!access(&next,q,&value,epoch,ref)){s->failed=true;return false;}
  s->busy=true;
- if(!wr(ctx,0x681e,rip+len)||s->failed||!s->busy){s->failed=true;s->busy=false;return false;}
+ if(!wr(ctx,syle_hw_field_id(SYLE_HW_GUEST_RIP),rip+len)||s->failed||!s->busy){s->failed=true;s->busy=false;return false;}
  *s=next;g[0]=value;return true;
 }

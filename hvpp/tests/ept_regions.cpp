@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "../hv/vmx/vmx_backend.hpp"
 #include "../vm/vmem/vmem.hpp"
 
 namespace {
@@ -177,7 +178,8 @@ namespace {
         syle::ept e, other;
         assert(initialize(e, p) && initialize(other, q));
         syle::region_slot slots[8]{}, second[2]{};
-        syle::vmem memory(e, slots, 8, &p), independent(other, second, 2, &q);
+        syle::vmem memory(syle::make_ept_stage2_mmu(e), slots, 8, &p);
+        syle::vmem independent(syle::make_ept_stage2_mmu(other), second, 2, &q);
         backing backing{{0x800000, 0xa00000, 0xc00000}, false};
         syle::mem_region ram{0, 12288, syle::region_kind::ram, 7, 6, {syle::backing_kind::pages, 0, &backing, resolve}};
         assert(memory.add(ram));

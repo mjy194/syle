@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "state.hpp"
 
 #include "../../hv/cpu_abi.h"
@@ -33,7 +34,7 @@ namespace syle {
             return true;
         }
         uint64_t next;
-        if (!_io.read || !_io.read(_io.context, 0x681c, &next))
+        if (!_io.read || !_io.read(_io.context, syle_hw_field_id(SYLE_HW_GUEST_RSP), &next))
             return false;
         value = next;
         return true;
@@ -43,7 +44,7 @@ namespace syle {
         if (!_gpr || reg > 15)
             return false;
         if (reg == 4)
-            return _io.write && _io.write(_io.context, 0x681c, value);
+            return _io.write && _io.write(_io.context, syle_hw_field_id(SYLE_HW_GUEST_RSP), value);
         _gpr[native_index[reg]] = value;
         return true;
     }

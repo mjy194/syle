@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_PROFILE_H
 #define SYLE_NESTED_PROFILE_H
-#include "nested_vmx.h"
+#include "../hvpp/hv/vmx/nested/nested_vmx.h"
 #include <stddef.h>
 struct nested_field_value { uint64_t field,value; };
 struct nested_profile {

@@ -2,17 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./tests/nested1-policy.sh
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept.c ../hv/nested_ept.c -o build/nested-ept-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_sparse.c ../hv/nested_ept_sparse.c -o build/nested-ept-sparse-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_sparse.c ../hvpp/hv/vmx/nested/nested_ept_sparse.c -o build/nested-ept-sparse-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-sparse-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_large.c ../hv/nested_ept.c -o build/nested-ept-large-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_large.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-large-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-large-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_sparse_ad.c ../hv/nested_ept_sparse.c -o build/nested-ept-sparse-ad-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_sparse_ad.c ../hvpp/hv/vmx/nested/nested_ept_sparse.c -o build/nested-ept-sparse-ad-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-sparse-ad-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_ad.c ../hv/nested_ept_ad.c ../hv/nested_ept.c -o build/nested-ept-ad-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_ad.c ../hv/nested_ept_ad.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-ad-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-ad-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_ad_prefix.c ../hv/nested_ept_ad.c ../hv/nested_ept.c -o build/nested-ept-ad-prefix-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_ad_prefix.c ../hv/nested_ept_ad.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-ad-prefix-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-ad-prefix-test
 make -f ../experiments/efi-make/Makefile vmx-nested-ept-ad-fail
 set +e

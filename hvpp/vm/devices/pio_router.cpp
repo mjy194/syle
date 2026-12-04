@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "pio_router.h"
 
 bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const vm_pio_binding *b) {
@@ -14,11 +15,11 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
     if (b->reset && (port == 0xcf9 || (port == 0x64 && !(i->qualification & 8) && uint8_t(i->gpr[0]) == 0xfe)))
         return send(VM_PIO_RESET);
     if (b->ps2 && (port == 0x60 || port == 0x64))
-        return io->read(io->context, 0x0802, &r.cs) && !(r.cs & 3) && send(VM_PIO_PS2);
+        return io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) && !(r.cs & 3) && send(VM_PIO_PS2);
     r.count = b->fetch(b->context, i->rip, r.bytes);
     if (port == 0x3f8 && (i->qualification & 16))
-        return io->read(io->context, 0x0802, &r.cs) && !(r.cs & 3) && b->poll(b->context) && send(VM_PIO_UART_STRING);
-    if (!io->read(io->context, 0x0802, &r.cs) || (r.cs & 3) ||
+        return io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) && !(r.cs & 3) && b->poll(b->context) && send(VM_PIO_UART_STRING);
+    if (!io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) || (r.cs & 3) ||
         !b->scalar(b->context, i->qualification, i->length, r.bytes, r.count) || !b->poll(b->context))
         return false;
     if (port >= 0x3f8 && port <= 0x3ff)
@@ -27,8 +28,8 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
         return send(VM_PIO_PIT2);
     if (b->rtc && (port == 0x70 || port == 0x71)) {
         uint64_t vector;
-        if (!io->read(io->context, 0x6820, &r.flags) || !io->read(io->context, 0x4824, &r.blocking) ||
-            !io->read(io->context, 0x6822, &r.pending) || !io->read(io->context, 0x4408, &vector) ||
+        if (!io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), &r.flags) || !io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_INTERRUPTIBILITY), &r.blocking) ||
+            !io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_PENDING_DEBUG), &r.pending) || !io->read(io->context, syle_hw_field_id(SYLE_HW_IDT_VECTORING_INFO), &vector) ||
             (vector & (1u << 31)))
             return false;
         return send(VM_PIO_RTC);
@@ -38,7 +39,7 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
     if (port == 0x80)
         return send(VM_PIO_POST);
     if (port == 0x20 || port == 0x21 || port == 0xa0 || port == 0xa1)
-        return b->legacy_pic && io->read(io->context, 0x6820, &r.flags) && send(VM_PIO_PIC);
+        return b->legacy_pic && io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), &r.flags) && send(VM_PIO_PIC);
     if (b->passthrough && b->passthrough_port && b->passthrough_port(b->context, port))
         return send(VM_PIO_PASSTHROUGH);
     if (port == 0xcfb)

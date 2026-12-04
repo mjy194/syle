@@ -2,11 +2,11 @@
 #define SYLE_FIRMWARE_NESTED_H
 #include "firmware_capacity.h"
 #include "firmware_vcpu.h"
-#include "../nested_vmx.h"
-#include "../linux_vcpu_prepare.h"
+#include "../../hvpp/hv/vmx/nested/nested_vmx.h"
+#include "../arch/x86/vmx/field_plan.h"
 #include "../../hvpp/vm/vcpu/state.h"
-#include "../nested_ept.h"
-#include "../nested_ept_sparse.h"
+#include "../../hvpp/hv/vmx/nested/nested_ept.h"
+#include "../../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 struct nested_page_budget {uint64_t vmcs;unsigned pages;};
 #if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
 #define NESTED_L1_CPUS 16

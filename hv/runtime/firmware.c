@@ -135,7 +135,7 @@ extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 #include "../core/firmware_vcpu.h"
 #include "../../hvpp/vm/vcpu/state.h"
 #include "../../hvpp/vm/vcpu/lapic_handoff.h"
-#include "../arch/x86/nested/lapic_transfer.h"
+#include "../../hvpp/vm/vcpu/lapic_transfer.h"
 static struct firmware_vm firmware_vm;
 /* Each executor publishes only to its own stable bank. The coordinator reads
  * after joining it and settling the entry's interrupt/event receipts. */

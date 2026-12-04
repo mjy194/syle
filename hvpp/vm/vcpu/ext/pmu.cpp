@@ -1,3 +1,4 @@
+#include "../../../hv/hw_field.h"
 #include "pmu.h"
 
 bool gpm_rdpmc(const struct guest_pmu *p, bool available, uint32_t index, unsigned cpl, uint64_t cr4, uint64_t *value) {
@@ -17,9 +18,9 @@ enum gpm_instruction_result gpm_retire_rdpmc(const struct guest_pmu *pmu, bool a
         return GPM_INSTRUCTION_GP;
     gpr[0] = (uint32_t)count;
     gpr[3] = count >> 32;
-    if (clear_rf && (flags & 0x10000) && !write(context, 0x6820, flags & ~UINT64_C(0x10000)))
+    if (clear_rf && (flags & 0x10000) && !write(context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), flags & ~UINT64_C(0x10000)))
         return GPM_INSTRUCTION_REJECTED;
-    return write(context, 0x681e, rip + length) ? GPM_INSTRUCTION_COMMITTED : GPM_INSTRUCTION_REJECTED;
+    return write(context, syle_hw_field_id(SYLE_HW_GUEST_RIP), rip + length) ? GPM_INSTRUCTION_COMMITTED : GPM_INSTRUCTION_REJECTED;
 }
 
 enum gpm_result gpm_msr(struct guest_pmu *p, uint32_t msr, bool write, uint64_t *v) {

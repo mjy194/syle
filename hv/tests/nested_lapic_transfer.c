@@ -1,6 +1,6 @@
 #include "../core/firmware_interrupts.h"
 #include "../core/firmware_vcpu.h"
-#include "../arch/x86/nested/lapic_transfer.h"
+#include "../../hvpp/vm/vcpu/lapic_transfer.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

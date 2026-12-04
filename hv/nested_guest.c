@@ -44,7 +44,7 @@ extern unsigned char nested_typed_warm_call[],nested_typed_uc_call[],nested_type
 extern unsigned char nested_ad_reset_call[];
 #endif
 #if defined(VMX_NESTED_LOCAL_INVEPT_TEST) || defined(VMX_NESTED_OWNER_CONTEXT_TEST)
-#include "nested_local_invept.h"
+#include "../hvpp/hv/vmx/nested/nested_local_invept.h"
 extern unsigned char nested_owner_context_call[];
 extern unsigned char nested_local_second_call[];
 #endif
@@ -132,7 +132,7 @@ extern const unsigned char nested_map_warm_call[],nested_map_write_fault[],neste
 #endif
 #include "nested_guest.h"
 #include "nested_profile.h"
-#include "nested_operand.h"
+#include "../hvpp/hv/vmx/nested/nested_operand.h"
 #include "vmx_guest.h"
 #include "../include/syle/host_memory.h"
 #include "vmx_memory.h"

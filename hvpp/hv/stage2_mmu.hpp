@@ -14,6 +14,13 @@ namespace syle {
         failed
     };
 
+    struct stage2_mapping {
+            uint64_t hpa{};
+            unsigned page_shift{};
+            unsigned permissions{};
+            unsigned memory_type{};
+    };
+
     /* Static function-table abstraction over two-dimensional guest-physical MMUs
      * (Intel EPT under hv/vmx/ or AMD NPT under hv/svm/). Zero RTTI / virtual tables. */
     struct stage2_mmu_ops {
@@ -22,6 +29,8 @@ namespace syle {
             stage2_status (*unmap)(void *impl, uint64_t gpa, uint64_t size) noexcept {};
             stage2_status (*protect)(void *impl, uint64_t gpa, uint64_t size, unsigned perms) noexcept {};
             stage2_status (*retype)(void *impl, uint64_t gpa, uint64_t size, unsigned mem_type) noexcept {};
+            stage2_status (*translate)(const void *impl, uint64_t gpa, stage2_mapping &out) noexcept {};
+            bool (*can_edit)(void *impl) noexcept {};
             bool (*synchronize)(void *impl) noexcept {};
             bool (*publish)(void *impl) noexcept {};
             bool (*close)(void *impl) noexcept {};
@@ -57,6 +66,14 @@ namespace syle {
 
             [[nodiscard]] stage2_status retype(uint64_t gpa, uint64_t size, unsigned mem_type) noexcept {
                 return _impl && _ops && _ops->retype ? _ops->retype(_impl, gpa, size, mem_type) : stage2_status::invalid;
+            }
+
+            [[nodiscard]] stage2_status translate(uint64_t gpa, stage2_mapping &out) const noexcept {
+                return _impl && _ops && _ops->translate ? _ops->translate(_impl, gpa, out) : stage2_status::invalid;
+            }
+
+            [[nodiscard]] bool can_edit() noexcept {
+                return _impl && _ops && _ops->can_edit && _ops->can_edit(_impl);
             }
 
             [[nodiscard]] bool synchronize() noexcept {

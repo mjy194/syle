@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_OWNER_POOL_H
 #define SYLE_NESTED_OWNER_POOL_H
-#include "nested_ept_sparse.h"
+#include "../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include <stddef.h>
 struct nested_owner_slot { uint64_t generation; bool live; };
 struct nested_owner_token {

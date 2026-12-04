@@ -1,5 +1,5 @@
 #include "nested_atomic_catalog.h"
-#include "nested_ept_sparse.h"
+#include "../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include <assert.h>
 #include <pthread.h>
 #include <sched.h>

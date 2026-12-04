@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "pci_serial.h"
 static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 static bool available_state(struct fcon_state *s){
@@ -34,7 +35,7 @@ bool fcon_config_commit(struct fcon_state*s,unsigned off,unsigned width,bool inp
  struct fcon_state next=*s;uint64_t value=*rax;
  if(!fcon_config(&next,off,width,input,&value))return false;
  s->busy=true;
- if(!write(x,0x681e,rip+len)||s->failed||!s->busy){s->failed=true;s->busy=false;return false;}
+ if(!write(x,syle_hw_field_id(SYLE_HW_GUEST_RIP),rip+len)||s->failed||!s->busy){s->failed=true;s->busy=false;return false;}
  *s=next;*rax=value;return true;
 }
 bool fcon_port(const struct fcon_state*s,uint16_t p){return s&&!s->failed&&(s->command&1)&&!s->probe&&s->bar&&p>=s->bar&&(uint32_t)p-s->bar<8;}
@@ -49,7 +50,7 @@ bool fcon_io(struct fcon_state*s,uint64_t g[15],uint64_t rip,uint64_t q,unsigned
  if(!linux_uart_access(&n.uart,reg,!input,&value))return false;
  bool emitted=linux_uart_drain(&n.uart,&tx);
  s->busy=true;
- if(!write(x,0x681e,rip+len)||s->failed||!s->busy){s->failed=true;s->busy=false;return false;}
+ if(!write(x,syle_hw_field_id(SYLE_HW_GUEST_RIP),rip+len)||s->failed||!s->busy){s->failed=true;s->busy=false;return false;}
  if(input){g[0]=(g[0]&~UINT64_C(255))|value;n.reads++;}else n.writes++;
  *s=n;*emit=emitted;*byte=tx;return true;
 }

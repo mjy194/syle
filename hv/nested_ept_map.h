@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_EPT_MAP_H
 #define SYLE_NESTED_EPT_MAP_H
-#include "nested_ept.h"
+#include "../hvpp/hv/vmx/nested/nested_ept.h"
 #define NESTED_EPT_MAP_PAGES 64u
 #define NESTED_EPT_MAP_LIMIT UINT64_C(0x40000)
 /* Complete bounded plan, not a live EPT or synchronization primitive.

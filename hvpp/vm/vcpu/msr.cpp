@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "msr.h"
 
 #include "msr.hpp"
@@ -56,7 +57,7 @@ bool lmbr_apply(uint64_t gpr[15], uint64_t rip, unsigned cpl, uint64_t reason, u
         return false;
     if (is_fs && instruction.writes() && !write(ctx, 0x680e, value))
         return false;
-    if (!write(ctx, 0x681e, instruction.next_rip()))
+    if (!write(ctx, syle_hw_field_id(SYLE_HW_GUEST_RIP), instruction.next_rip()))
         return false;
     /* No fallible work remains. Software state changes commit after RIP. */
     if (instruction.writes()) {
@@ -104,7 +105,7 @@ bool lgsc_apply(uint64_t gpr[15], uint64_t rip, uint64_t gs, unsigned cpl, uint6
         return false;
     if (c.write_vmcs && !write(ctx, c.field, c.value))
         return false;
-    if (!write(ctx, 0x681e, c.next.rip))
+    if (!write(ctx, syle_hw_field_id(SYLE_HW_GUEST_RIP), c.next.rip))
         return false;
     gpr[0] = c.next.rax;
     gpr[2] = c.next.rcx;
@@ -136,7 +137,7 @@ bool lse_apply(uint64_t g[15], uint64_t rip, unsigned cpl, uint64_t reason, unsi
         return false;
     if (instruction.writes() && !write(w, field, value))
         return false;
-    if (!write(w, 0x681e, instruction.next_rip()))
+    if (!write(w, syle_hw_field_id(SYLE_HW_GUEST_RIP), instruction.next_rip()))
         return false;
     if (reason == 31) {
         g[0] = (uint32_t)value;

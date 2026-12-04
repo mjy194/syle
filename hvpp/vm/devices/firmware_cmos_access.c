@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "firmware_cmos_access.h"
 
 static bool canonical(uint64_t address) {
@@ -61,11 +62,11 @@ enum fat_result fcr_access(enum fcr_access_kind kind, struct fcr_access_guard *g
 
     guard->busy = true;
     if (exit->rflags & 0x10000) {
-        if (!write(context, 0x6820, exit->rflags & ~UINT64_C(0x10000)) ||
+        if (!write(context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), exit->rflags & ~UINT64_C(0x10000)) ||
             guard->failed || !guard->busy || rtc->failed)
             return fail(guard, rtc);
     }
-    if (!write(context, 0x681e, exit->rip + 1) ||
+    if (!write(context, syle_hw_field_id(SYLE_HW_GUEST_RIP), exit->rip + 1) ||
         guard->failed || !guard->busy || rtc->failed)
         return fail(guard, rtc);
     guard->busy = false;

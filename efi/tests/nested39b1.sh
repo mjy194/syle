@@ -9,7 +9,7 @@ flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ikrnl
 cc "${flags[@]}" hv/typed_root_local_provider_test.c hv/typed_root_local_provider.c \
  hv/typed_root_registry.c hv/typed_root_lease.c hv/typed_directory_registry.c \
  hv/typed_directory.c hv/nested_owner_pool.c hv/nested_ept_contexts.c \
- hv/nested_ept_sparse.c hv/nested_ept.c -o "$out/provider"
+ hvpp/hv/vmx/nested/nested_ept_sparse.c hvpp/hv/vmx/nested/nested_ept.c -o "$out/provider"
 ASAN_OPTIONS=detect_leaks=0 "$out/provider"
 python3 efi/tests/nested_owner_completion.py
 cd efi

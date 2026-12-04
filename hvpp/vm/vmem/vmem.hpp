@@ -1,13 +1,13 @@
 #ifndef SYLE_HV_MEM_VMEM_HPP
 #define SYLE_HV_MEM_VMEM_HPP
-#include "../../hv/vmx/ept.hpp"
+#include "../../hv/stage2_mmu.hpp"
 #include "mem_region.hpp"
 
 namespace syle {
-    /* VM-owned region inventory over a bound hardware EPT. */
+    /* VM-owned region inventory over a vendor-neutral Stage-2 MMU (EPT or NPT). */
     class vmem final {
         public:
-            vmem(ept &, region_slot *, size_t capacity, const void *machine) noexcept;
+            vmem(stage2_mmu mmu, region_slot *, size_t capacity, const void *machine) noexcept;
             // All region storage/backend callbacks remain resident and immutable while
             // registered; vmem owns registration, not the borrowed backing RAM/device.
             bool add(const mem_region &) noexcept;
@@ -19,7 +19,7 @@ namespace syle {
             bool publish() noexcept;
 
             bool ready() const noexcept {
-                return _published && !_region_busy && !_region_failed && _ept->ready();
+                return _published && !_region_busy && !_region_failed && _mmu.ready();
             }
 
             bool close_regions() noexcept;
@@ -30,7 +30,7 @@ namespace syle {
             vmem &operator=(vmem &&) = delete;
 
             bool failed() const noexcept {
-                return _region_failed || _ept->failed();
+                return _region_failed || _mmu.failed();
             }
 
             void suspend() noexcept {
@@ -41,7 +41,7 @@ namespace syle {
             bool closed() const noexcept;
 
         private:
-            ept *_ept{};
+            stage2_mmu _mmu{};
             region_slot *_regions{};
             size_t _capacity{};
             bool _region_busy{}, _region_failed{}, _published{};

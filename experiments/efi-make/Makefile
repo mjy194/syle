@@ -469,9 +469,9 @@ build/vmx-ioapic-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-ioapic: build/vmx-ioapic-esp/EFI/BOOT/BOOTX64.EFI build/vmx-ioapic-esp/syle/krnl.elf
 
 # Restricted true L1/L2 nested diagnostic.
-build/k-nested_vmx.o: ../hv/nested_vmx.c | build
+build/k-nested_vmx.o: ../hvpp/hv/vmx/nested/nested_vmx.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -c $< -o $@
-build/k-nested_operand.o: ../hv/nested_operand.c | build
+build/k-nested_operand.o: ../hvpp/hv/vmx/nested/nested_operand.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -c $< -o $@
 build/k-nested_profile.o: ../hv/nested_profile.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -c $< -o $@
@@ -492,7 +492,7 @@ build/vmx-nested-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-nested: build/vmx-nested-esp/EFI/BOOT/BOOTX64.EFI build/vmx-nested-esp/syle/krnl.elf
 
 # N2 owns separate composed EPT tables; N1 image is unchanged.
-build/k-nested_ept.o: ../hv/nested_ept.c | build
+build/k-nested_ept.o: ../hvpp/hv/vmx/nested/nested_ept.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -c $< -o $@
 build/k-nested_ept_hw.o: ../hv/nested_ept_hw.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -c $< -o $@
@@ -659,7 +659,7 @@ vmx-nested-ept-map: build/vmx-nested-ept-map-esp/EFI/BOOT/BOOTX64.EFI build/vmx-
 
 
 # N11 sparse four-level EPT02.
-build/k-nested_ept_sparse.o: ../hv/nested_ept_sparse.c | build
+build/k-nested_ept_sparse.o: ../hvpp/hv/vmx/nested/nested_ept_sparse.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-nested_ept_sparse_hw.o: ../hv/nested_ept_sparse_hw.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -DVMX_NESTED_EPT_SPARSE_TEST -c $< -o $@
@@ -1234,7 +1234,7 @@ smp-nested-sparse: build/smp-nested-sparse-esp/EFI/BOOT/BOOTX64.EFI build/smp-ne
 
 
 N34BFLAGS = $(N34AFLAGS) -DVMX_NESTED_LOCAL_INVEPT_TEST
-build/k-local-invept.o: ../hv/nested_local_invept.c | build
+build/k-local-invept.o: ../hvpp/hv/vmx/nested/nested_local_invept.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-nested34b-vcpu.o: ../hv/nested_vcpu_policy.c | build
 	$(CC) $(KFLAGS) $(N34BFLAGS) -c $< -o $@

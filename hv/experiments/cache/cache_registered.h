@@ -3,7 +3,7 @@
 #include "../../../include/syle/boot.h"
 #include "../../ept.h"
 #include "../../nested_ept_contexts.h"
-#include "../../nested_ept.h"
+#include "../../../hvpp/hv/vmx/nested/nested_ept.h"
 bool cache_registered_platform_type(const struct syle_boot_info *,uint8_t);
 bool cache_registered_platform(const struct syle_boot_info *);
 /* One private fixture; single tree or serialized registered contexts. No guest executes in begin/end. */

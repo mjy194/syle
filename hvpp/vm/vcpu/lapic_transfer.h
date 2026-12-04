@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_LAPIC_TRANSFER_H
 #define SYLE_NESTED_LAPIC_TRANSFER_H
-#include "../../../../hvpp/vm/vcpu/guest_apic.h"
+#include "guest_apic.h"
 
 /* Transfer a selected L1 LAPIC event to the current VMCS02 entry slot. Caller
  * has checked L1 pin controls, L2 blocking and the empty slot. All accesses

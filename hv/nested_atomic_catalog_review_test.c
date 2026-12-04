@@ -1,7 +1,7 @@
 /* Independent N41A source/permit/trace checks against production APIs. */
 #define _GNU_SOURCE
 #include "nested_atomic_catalog.h"
-#include "nested_ept_sparse.h"
+#include "../hvpp/hv/vmx/nested/nested_ept_sparse.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>

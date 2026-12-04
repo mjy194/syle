@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_ROOT_CATALOG_H
 #define SYLE_NESTED_ROOT_CATALOG_H
-#include "nested_ept.h"
+#include "../hvpp/hv/vmx/nested/nested_ept.h"
 #include <stddef.h>
 #define NRC_LOCK_TRIES 1048576u
 #define NRC_TYPE_WB (1u<<6)

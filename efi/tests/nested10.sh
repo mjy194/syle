@@ -2,11 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./tests/nested1-policy.sh
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept.c ../hv/nested_ept.c -o build/nested-ept-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_map.c ../hv/nested_ept_map.c ../hv/nested_ept.c -o build/nested-ept-map-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_ept_map.c ../hv/nested_ept_map.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-map-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-map-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DNESTED_MAP_HW_UNIT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -I"${EFI_PREFIX}/include/efi" -I"${EFI_PREFIX}/include/efi/x86_64" ../krnl/tests/nested_ept_map_hw.c ../hv/nested_ept_map_hw.c ../hv/nested_ept_map.c ../hv/nested_ept.c -o build/nested-ept-map-hw-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DNESTED_MAP_HW_UNIT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -I"${EFI_PREFIX}/include/efi" -I"${EFI_PREFIX}/include/efi/x86_64" ../krnl/tests/nested_ept_map_hw.c ../hv/nested_ept_map_hw.c ../hv/nested_ept_map.c ../hvpp/hv/vmx/nested/nested_ept.c -o build/nested-ept-map-hw-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-ept-map-hw-test
 make -f ../experiments/efi-make/Makefile vmx-nested-ept-map
 set +e

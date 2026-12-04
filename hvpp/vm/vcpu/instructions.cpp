@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "instructions.h"
 
 namespace {
@@ -15,7 +16,7 @@ namespace {
     }
 
     bool retire(const cpu_instruction &i, const cpu_instruction_io &io) {
-        return io.write(io.context, 0x681e, i.rip + i.length);
+        return io.write(io.context, syle_hw_field_id(SYLE_HW_GUEST_RIP), i.rip + i.length);
     }
 }  // namespace
 
@@ -38,8 +39,8 @@ bool cpu_instruction_tsc(const cpu_instruction *i, const cpu_instruction_io *io,
         (i->reason != 16 && i->reason != 31 && i->reason != 32))
         return false;
     uint64_t cs, flags, sample;
-    if (!io->read(io->context, 0x0802, &cs) || ((cs & 3) && (i->reason != 16 || (i->cr4 & 4))) ||
-        !io->read(io->context, 0x6820, &flags) || !b->sample(io->context, &sample))
+    if (!io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &cs) || ((cs & 3) && (i->reason != 16 || (i->cr4 & 4))) ||
+        !io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), &flags) || !b->sample(io->context, &sample))
         return false;
     uint64_t value = sample - b->origin;
     if (b->adjustment) {
@@ -50,7 +51,7 @@ bool cpu_instruction_tsc(const cpu_instruction *i, const cpu_instruction_io *io,
             result(*i, (adjust ? 0 : value) + *b->adjustment);
     } else
         result(*i, value);
-    if ((flags & 0x10000) && !io->write(io->context, 0x6820, flags & ~UINT64_C(0x10000)))
+    if ((flags & 0x10000) && !io->write(io->context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), flags & ~UINT64_C(0x10000)))
         return false;
     return retire(*i, *io);
 }
@@ -105,8 +106,8 @@ bool cpu_instruction_nested(const cpu_instruction *i, const cpu_instruction_io *
     if (!(i->reason >= 19 && i->reason <= 27) && i->reason != 50 && i->reason != 53 && i->reason != 31)
         return false;
     uint64_t cs, flags, block, vector;
-    if (!io->read(io->context, 0x0802, &cs) || (cs & 3) || !io->read(io->context, 0x6820, &flags) ||
-        !io->read(io->context, 0x4824, &block) || block || !io->read(io->context, 0x4408, &vector) ||
+    if (!io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &cs) || (cs & 3) || !io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_RFLAGS), &flags) ||
+        !io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_INTERRUPTIBILITY), &block) || block || !io->read(io->context, syle_hw_field_id(SYLE_HW_IDT_VECTORING_INFO), &vector) ||
         (vector & 0x80000000))
         return false;
     if (i->reason == 31)

@@ -1,3 +1,4 @@
+#include "../../hv/hw_field.h"
 #include "lapic_transfer.h"
 
 bool nested_lapic_transfer(struct guest_apic *apic, uint64_t event,
@@ -12,7 +13,7 @@ bool nested_lapic_transfer(struct guest_apic *apic, uint64_t event,
         if (event != (UINT64_C(0x80000000) | vector) || vector < 32 ||
             !guest_apic_accept(&next, (uint8_t)vector)) return false;
     }
-    if (!write(context, 0x4016, event)) return false;
+    if (!write(context, syle_hw_field_id(SYLE_HW_ENTRY_INTR_INFO), event)) return false;
     *apic = next;
     return true;
 }

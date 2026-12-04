@@ -112,6 +112,14 @@ namespace syle {
             [](void *impl, uint64_t gpa, uint64_t size, unsigned mem_type) noexcept {
                 return to_stage2_status(static_cast<ept *>(impl)->retype(gpa, size, mem_type));
             },
+            [](const void *impl, uint64_t gpa, stage2_mapping &out) noexcept {
+                hv_ept_mapping m{};
+                const auto r = static_cast<const ept *>(impl)->translate(gpa, m);
+                if (r == HV_EPT_OK)
+                    out = {m.hpa, m.page_shift, m.permissions, m.memory_type};
+                return to_stage2_status(r);
+            },
+            [](void *impl) noexcept { return static_cast<ept *>(impl)->can_edit(); },
             [](void *impl) noexcept { return static_cast<ept *>(impl)->synchronize(); },
             [](void *impl) noexcept { return static_cast<ept *>(impl)->publish(); },
             [](void *impl) noexcept { return static_cast<ept *>(impl)->close(); },

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 ./tests/nested1-policy.sh
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_events.c ../hv/nested_events.c -o build/nested-inject-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-inject-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_entry.c ../hv/nested_events.c ../hv/nested_vmx.c -o build/nested-entry-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/nested_entry.c ../hv/nested_events.c ../hvpp/hv/vmx/nested/nested_vmx.c -o build/nested-entry-test
 ASAN_OPTIONS=detect_leaks=0 build/nested-entry-test
 make -f ../experiments/efi-make/Makefile vmx-nested-inject
 set +e

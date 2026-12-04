@@ -1,6 +1,6 @@
 #ifndef SYLE_NESTED_EPT_ATOMIC_H
 #define SYLE_NESTED_EPT_ATOMIC_H
-#include "nested_ept.h"
+#include "../hvpp/hv/vmx/nested/nested_ept.h"
 #include "ad_entry_merge.h"
 struct nested_ept_atomic_ops {
     bool (*guard)(void *,struct ad_entry_stamp);
