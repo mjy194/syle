@@ -1064,7 +1064,7 @@ static void win_profile_end(uint64_t reason,uint64_t start){
  win_exit_profile[kind].count++;win_exit_profile[kind].ticks+=t.tsc-start;
 }
 #endif
-#include "../firmware_lapic_register.inc"
+#include "../../hvpp/vm/vcpu/lapic_register.h"
 #include "../firmware_hpet.inc"
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -1089,7 +1089,20 @@ _Static_assert(FW_CPU_CAPACITY>1 && FW_CPU_CAPACITY<=FFC_MAX_CPUS,"L1 CPU capaci
 #define firmware_ap firmware_vm.aps[firmware_vm.selected_ap-1]
 
 #ifdef SYLE_TRACE_L1_LATENCY
-#include "../firmware_l1_latency.inc"
+#include "../../hvpp/boot/l1_latency_monitor.h"
+static struct l1_latency l1_latency[FW_CPU_CAPACITY];
+static void l1_latency_slot(unsigned id,bool entering,bool runnable,uint64_t now){
+ syle_l1_latency_slot(&l1_latency[id],entering,runnable,now);
+}
+static bool l1_latency_cpuid(unsigned id,uint32_t leaf,uint32_t sub,struct fcp_result *r){
+ if(leaf!=SYLE_L1_LATENCY_CPUID||(sub!=1&&sub!=2)||!firmware_vm.smp.handoff)return false;
+ struct lhc_sample sample;
+ if(!clock_source.sample(clock_source.ctx,&sample))return false;
+ struct syle_l1_latency_cpuid_regs out;
+ if(!syle_l1_latency_cpuid(&l1_latency[id],id,leaf,sub,true,sample.tsc,&out))return false;
+ *r=(struct fcp_result){.a=out.a,.b=out.b,.c=out.c,.d=out.d};
+ return true;
+}
 #endif
 #ifdef SYLE_HOST_PARALLEL
 #undef log_text
@@ -2328,7 +2341,13 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
 #ifdef SYLE_WINDOWS_GUEST
  log_text("WIN.CPU extra_cr4=");log_hex(vm->bsp.native.extra_cr4);log_text("\n");
 #endif
- if(!ffc_init(&vm->devices.state->firmware_config.stream,vm->memory.layout.ram.size,cpu_count))return false;
+#ifdef SYLE_WINDOWS_GUEST
+ const enum syle_acpi_profile acpi_profile=SYLE_ACPI_PROFILE_FULL_PC;
+#else
+ const enum syle_acpi_profile acpi_profile=SYLE_ACPI_PROFILE_MINIMAL;
+#endif
+ if(!ffc_init_profile(&vm->devices.state->firmware_config.stream,vm->memory.layout.ram.size,cpu_count,
+                      acpi_profile))return false;
 #ifdef SYLE_FIRMWARE_HALT
  uint64_t halt_misc;
  if(!host_pool.bsp.ops.read_msr(host_pool.bsp.ops.context,0x485,&halt_misc))return false;

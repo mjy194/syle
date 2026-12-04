@@ -234,7 +234,7 @@ static bool win_bsp_lapic_register(unsigned off,bool write,uint32_t *value){
  uint64_t now;
  struct guest_apic_effect effect={0};
  if(!win_lapic_time(&now)||!win_bsp_timer_poll(now))return false;
- if(!firmware_lapic_register(&firmware_vm.bsp.lapic,off,write,value,now,&effect))return false;
+ if(!syle_lapic_register_mmio(&firmware_vm.bsp.lapic,off,write,value,now,&effect))return false;
  if(write&&off==0x80){
   perf_priority("lapic_write",old_tpr,firmware_vm.bsp.lapic.irq.tpr,0);
   if(firmware_vm.bsp.tpr.value)*firmware_vm.bsp.tpr.value=firmware_vm.bsp.lapic.irq.tpr;

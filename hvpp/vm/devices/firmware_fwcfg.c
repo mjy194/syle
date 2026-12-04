@@ -36,15 +36,12 @@ static const struct {struct loader_allocate allocate;struct loader_pointer madt,
 };
 _Static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof ((struct ffc_state*)0)->smp_directory,
                "fw_cfg wire layout");
-#ifndef SYLE_WINDOWS_GUEST
 static void put_be32(uint8_t *p,uint32_t value){
  for(unsigned i=0;i<4;i++)p[3-i]=(uint8_t)(value>>(8*i));
 }
 static void put_le(uint8_t *p,unsigned width,uint64_t value){
  for(unsigned i=0;i<width;i++)p[i]=(uint8_t)(value>>(8*i));
 }
-#endif
-#ifndef SYLE_WINDOWS_GUEST
 static const uint8_t madt_header[44]={
  'A','P','I','C',0,0,0,0,5,0,'S','Y','L','E',' ',' ',
  'S','Y','L','E',' ','S','M','P',1,0,0,0,'S','Y','L','E',1,0,0,0,
@@ -55,7 +52,6 @@ static const uint8_t hpet_table[56]={
  'S','Y','L','E','H','P','E','T',1,0,0,0,'S','Y','L','E',1,0,0,0,
  1,2,0x86,0x80,0,0,0,0,0,0,0xd0,0xfe,0,0,0,0,0,128,0,0
 };
-#endif
 static const uint8_t ramfb[28]={0};
 #endif
 #ifndef FFC_RAMFB
@@ -67,13 +63,11 @@ static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 #endif
 static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
-#ifdef SYLE_WINDOWS_GUEST
- {
+ if(s->acpi_profile==SYLE_ACPI_PROFILE_FULL_PC){
   if(selector==0x19){*n=SYLE_ACPI_WIN_DIRECTORY_BYTES;return s->smp_directory;}
   if(selector==0x21){*n=s->win_tables_size;return s->win_tables;}
   if(selector==0x22){*n=SYLE_ACPI_WIN_LOADER_BYTES;return s->win_loader;}
  }
-#endif
  if(s->cpu_count_le[0]>1){
   if(selector==0x19){*n=sizeof s->smp_directory;return s->smp_directory;}
   if(selector==0x21){*n=FFC_ACPI_BYTES(s->cpu_count_le[0]);return s->smp_tables;}
@@ -98,29 +92,29 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  default:return 0;
  }
 }
-#ifdef SYLE_WINDOWS_GUEST
 unsigned ffc_windows_table_limit(const struct ffc_state*s){
+ if(!s||!s->ready||s->acpi_profile!=SYLE_ACPI_PROFILE_FULL_PC)return 0;
  size_t n=0;
  if(s->selector==0x19||s->selector==0x21||s->selector==0x22)(void)item(s,s->selector,&n);
  return (unsigned)n;
 }
-#endif
-bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
+bool ffc_init_profile(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count,enum syle_acpi_profile profile){
  if(!s||s->ready||s->cursor||s->selector||ram_size!=FWM_RAM_SIZE||
-    !cpu_count||cpu_count>FFC_MAX_CPUS)return false;
+    !cpu_count||cpu_count>FFC_MAX_CPUS||
+    (profile!=SYLE_ACPI_PROFILE_MINIMAL&&profile!=SYLE_ACPI_PROFILE_FULL_PC))return false;
 #ifndef FFC_RAMFB
- if(cpu_count>2)return false; /* The legacy probe has no ACPI file service. */
+ if(cpu_count>2||profile!=SYLE_ACPI_PROFILE_MINIMAL)return false; /* The legacy probe has no ACPI file service. */
 #endif
- *s=(struct ffc_state){.ready=true,.cpu_count_le={(uint8_t)cpu_count,0}};
+ /* Clear in place; the full-profile buffers exceed the usual kernel stack budget. */
+ for(size_t i=0;i<sizeof *s;i++)((unsigned char *)s)[i]=0;
+ s->cpu_count_le[0]=(uint8_t)cpu_count;
+ s->acpi_profile=profile;
 #ifdef FFC_RAMFB
-#ifdef SYLE_WINDOWS_GUEST
- {
+ if(profile==SYLE_ACPI_PROFILE_FULL_PC){
   if(!syle_acpi_build_windows_fwcfg(cpu_count,s->win_tables,sizeof s->win_tables,&s->win_tables_size,
                                      s->win_loader,sizeof s->win_loader,s->smp_directory,sizeof s->smp_directory))
    return false;
- }
-#else
- if(cpu_count>1){
+ }else if(cpu_count>1){
   const size_t size_offset=offsetof(__typeof__(smp_directory),files[1].size_be);
   const unsigned bytes=FFC_ACPI_BYTES(cpu_count),madt_size=sizeof madt_header+8*cpu_count;
   for(unsigned i=0;i<sizeof smp_directory;i++)s->smp_directory[i]=((const uint8_t*)&smp_directory)[i];
@@ -139,8 +133,11 @@ bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
   for(unsigned i=0;i<sizeof hpet_table;i++)madt[madt_size+i]=hpet_table[i];
  }
 #endif
-#endif
+ s->ready=true;
  return true;
+}
+bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
+ return ffc_init_profile(s,ram_size,cpu_count,SYLE_ACPI_PROFILE_MINIMAL);
 }
 bool ffc_io(struct ffc_state*s,uint16_t port,unsigned width,bool input,uint64_t*rax){
  if(!s||!s->ready||!rax)return false;

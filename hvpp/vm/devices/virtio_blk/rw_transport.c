@@ -1,12 +1,10 @@
 #include "rw_transport.h"
 #define BLK_F_FLUSH (1u<<9)
-#ifdef SYLE_WINDOWS_GUEST
 static uint64_t request_tsc(void){
  uint32_t lo,hi;
  __asm__ volatile("lfence;rdtsc;lfence":"=a"(lo),"=d"(hi)::"memory");
  return ((uint64_t)hi<<32)|lo;
 }
-#endif
 static bool bad(struct vrwt *s){s->failed=true;return false;}
 static uint8_t cfg(struct vrwt *s,unsigned o){
  uint32_t v=0;unsigned start=o&~3u;
@@ -55,17 +53,13 @@ static void reset(struct vrwt *s){
 }
 int vrwt_service_one(struct vrwt *s){
    uint64_t r0=s->backend.reads,w0=s->backend.writes,f0=s->backend.flushes,c0=s->backend.completions;
-#ifdef SYLE_WINDOWS_GUEST
    uint64_t start=request_tsc();
-#endif
    int r=vrw_poll(&s->backend);
-#ifdef SYLE_WINDOWS_GUEST
    uint64_t elapsed=request_tsc()-start;
    /* OUT includes its durability barrier when the driver uses writethrough. */
    if(s->backend.writes!=w0)s->write_ticks+=elapsed;
    else if(s->backend.reads!=r0)s->read_ticks+=elapsed;
    else if(s->backend.flushes!=f0)s->flush_ticks+=elapsed;
-#endif
    s->reads+=s->backend.reads-r0;s->writes+=s->backend.writes-w0;s->flushes+=s->backend.flushes-f0;s->completions+=s->backend.completions-c0;
    if(r<0)bad(s);
    if(!r)s->pending=false;

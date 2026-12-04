@@ -163,7 +163,7 @@ static bool linux_lapic_register(unsigned id,uint32_t off,bool write,uint32_t *v
  uint64_t now;if(!linux_lapic_poll(id,&now))return false;
  uint32_t old_lvt=apic->timer.lvt;
  struct guest_apic_effect effect={0};
- if(!firmware_lapic_register(apic,off,write,value,now,&effect))return false;
+ if(!syle_lapic_register_mmio(apic,off,write,value,now,&effect))return false;
 #ifdef SYLE_WINDOWS_GUEST
  if(id&&write&&off==0x80&&firmware_vm.aps[id-1].execution.tpr.value)
   *firmware_vm.aps[id-1].execution.tpr.value=apic->irq.tpr;

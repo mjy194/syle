@@ -191,9 +191,7 @@
     struct fbd_bank {
             uint64_t address[4];
             bool failed, busy;
-#ifdef SYLE_WINDOWS_GUEST
-                bool single_step;
-#endif
+            bool single_step;
 
     };
 

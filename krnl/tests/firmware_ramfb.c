@@ -63,6 +63,16 @@ int main(void){
    assert(lapic[0]==0&&lapic[1]==8&&lapic[2]==i&&lapic[3]==i&&lapic[4]==1);
   }
  }
+ struct ffc_state full={0};
+ assert(!ffc_init_profile(&full,FWM_RAM_SIZE,1,(enum syle_acpi_profile)99)&&!full.ready);
+ assert(ffc_init_profile(&full,FWM_RAM_SIZE,4,SYLE_ACPI_PROFILE_FULL_PC));
+ assert(!ffc_init_profile(&full,FWM_RAM_SIZE,2,SYLE_ACPI_PROFILE_MINIMAL));
+ descriptor((0x19u<<16)|10,SYLE_ACPI_WIN_DIRECTORY_BYTES,0x12000);
+ assert(trigger(&s,&full)&&memory[0x12003]==3);
+ descriptor((0x21u<<16)|10,full.win_tables_size,0x13000);
+ assert(trigger(&s,&full)&&!memcmp(memory+0x13000,full.win_tables,full.win_tables_size));
+ descriptor((0x22u<<16)|10,SYLE_ACPI_WIN_LOADER_BYTES,0x16000);
+ assert(trigger(&s,&full)&&!memcmp(memory+0x16000,full.win_loader,SYLE_ACPI_WIN_LOADER_BYTES));
  struct ffc_state out_of_range={0};assert(!ffc_init(&out_of_range,FWM_RAM_SIZE,FFC_MAX_CPUS+1));
  puts("ramfb DMA: feature/directory/read/select/write config, BE, completion, bounds, overlap, invalid requests and partial write failure PASS");
 }

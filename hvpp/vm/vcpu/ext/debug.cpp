@@ -24,16 +24,12 @@ bool fbd_apply_qualified(struct fbd_bank *d, uint64_t r[16], uint64_t rip, uint6
         if (!canonical(d->address[j]))
             return false;
     uint64_t dr6 = UINT64_C(0xffff0ff0);
-#ifdef SYLE_WINDOWS_GUEST
-        if (d->single_step)
-            dr6 |= UINT64_C(1) << 14;
-#endif
+    if (d->single_step)
+        dr6 |= UINT64_C(1) << 14;
 
     uint64_t v = input ? (dr < 4 ? d->address[dr] : dr == 6 ? dr6 : 0x400) : r[reg];
     uint64_t dr6_fixed = v;
-#ifdef SYLE_WINDOWS_GUEST
-        dr6_fixed &= ~(UINT64_C(1) << 14);
-#endif
+    dr6_fixed &= ~(UINT64_C(1) << 14);
 
     if (!input && ((dr < 4 && !canonical(v)) || (dr == 6 && dr6_fixed != 0 && dr6_fixed != 0xffff0ff0) ||
                    (dr == 7 && v != 0 && v != 0x400)))
@@ -45,10 +41,8 @@ bool fbd_apply_qualified(struct fbd_bank *d, uint64_t r[16], uint64_t rip, uint6
         d->busy = false;
         return false;
     }
-#ifdef SYLE_WINDOWS_GUEST
-        if (dr == 6 && !input)
-            d->single_step = (v & (UINT64_C(1) << 14)) != 0;
-#endif
+    if (dr == 6 && !input)
+        d->single_step = (v & (UINT64_C(1) << 14)) != 0;
 
     if (input)
         r[reg] = v;

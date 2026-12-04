@@ -38,6 +38,9 @@ static inline bool guest_apic_nmi_ready(uint64_t blocking,uint64_t entry) {
     return !(blocking & ((1u<<0)|(1u<<1)|(1u<<3))) && !entry;
 }
 struct guest_apic_effect { bool eoi, level; uint8_t vector; };
+#ifdef __cplusplus
+extern "C" {
+#endif
 void guest_apic_init(struct guest_apic *, uint64_t now); /* explicit x2APIC */
 void guest_apic_init_mode(struct guest_apic *,uint64_t now,bool x2apic);
 /* xAPIC MMIO register offsets only; caller owns mapping and instruction decode.
@@ -61,4 +64,7 @@ bool guest_apic_accept(struct guest_apic *,uint8_t vector);
 /* Poll timer into IRR; expiry consumed while software APIC disabled, no IRQ.
  * Invalid time/overflow leaves model unchanged. Coalesces multiple expiries. */
 bool guest_apic_poll(struct guest_apic *,uint64_t now);
+#ifdef __cplusplus
+}
+#endif
 #endif

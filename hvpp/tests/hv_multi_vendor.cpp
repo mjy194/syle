@@ -20,6 +20,9 @@
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
 #include "../vm/devices/acpi_tables.hpp"
+#include "../vm/vm_profile.hpp"
+#include "../vm/vcpu/lapic_register.h"
+#include "../boot/l1_latency_monitor.hpp"
 #include "../vm/exit_dispatch.hpp"
 
 namespace {
@@ -664,6 +667,34 @@ namespace {
         assert(syle_acpi_build_windows_fwcfg(128u, tables, sizeof(tables), &max_size, loader, sizeof(loader), dir,
                                              sizeof(dir)));
         assert(max_size <= sizeof(tables));
+
+        // Verify explicit vm_profile presets and C ABI round-trip
+        constexpr auto min_p = syle::vm_profile::minimal();
+        constexpr auto pc_p = syle::vm_profile::full_pc();
+        assert(min_p.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !min_p.hpet_irq_routing);
+        assert(pc_p.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && pc_p.hpet_irq_routing);
+        assert(pc_p.to_c().acpi_profile == SYLE_ACPI_PROFILE_FULL_PC);
+
+        // Verify C++20 l1_latency_monitor (retired from hv/firmware_l1_latency.inc)
+        l1_latency lat{};
+        syle_l1_latency_cpuid_regs regs{};
+        assert(!syle_l1_latency_cpuid(&lat, 1u, SYLE_L1_LATENCY_CPUID, 1u, false, 1000u, &regs));
+        assert(syle_l1_latency_cpuid(&lat, 1u, SYLE_L1_LATENCY_CPUID, 1u, true, 1000u, &regs));
+        assert(lat.active && lat.begin == 1000u && regs.a == SYLE_L1_LATENCY_CPUID && regs.d == 1u);
+        syle_l1_latency_slot(&lat, false, true, 1200u);
+        syle_l1_latency_slot(&lat, true, false, 1550u);
+        assert(lat.slots == 1u && lat.wait == 350u && lat.wait_max == 350u);
+        assert(syle_l1_latency_cpuid(&lat, 1u, SYLE_L1_LATENCY_CPUID, 2u, true, 2000u, &regs));
+        assert(!lat.active && lat.end == 2000u);
+
+        // Verify C++20 lapic_register_mmio (retired from hv/firmware_lapic_register.inc)
+        guest_apic apic{};
+        guest_apic_effect eff{};
+        uint32_t svr = 0x1ffu;
+        assert(syle_lapic_register_mmio(&apic, 0xf0u, true, &svr, 100u, &eff));
+        assert(apic.irq.svr == 0x1ffu);
+        uint32_t bad_svr = 0x400u;
+        assert(!syle_lapic_register_mmio(&apic, 0xf0u, true, &bad_svr, 100u, &eff));
     }
 
 int main() {
