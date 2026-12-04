@@ -1,0 +1,48 @@
+#ifndef SYLE_HV_VMX_NESTED_VMCS_STATE_H
+#define SYLE_HV_VMX_NESTED_VMCS_STATE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "vmx_nested_context.h"
+
+#ifdef __cplusplus
+    extern "C" {
+#endif
+
+    struct nested_vmcs_batch {
+            struct {
+                    uint32_t field;
+                    uint64_t value;
+            } entry[SYLE_VMX_NESTED_MAX_FIELDS];
+            unsigned count;
+    };
+
+    /* Narrow callback table for VMCS02<->VMCS12 reflection, exit save, and event reentry. */
+    struct vmx_nested_vmcs_io {
+            void *ctx;
+            bool windows_profile;
+            uint64_t switchable_cr4;
+            uint32_t *pmu_global_out; /* Optional (Windows profile); receives host IA32_PERF_GLOBAL_CTRL. */
+
+            bool (*vmcs_read)(void *ctx, uint32_t field, uint64_t *out);
+            bool (*vmcs_write)(void *ctx, uint32_t field, uint64_t value);
+            bool (*batch_exec)(void *ctx, struct nested_vmcs_batch *batch, bool write);
+            void (*on_cr_mismatch)(void *ctx, uint64_t cr0, uint64_t cr3, uint64_t cr4,
+                                   uint64_t cur_cr0, uint64_t cur_cr3, uint64_t cur_cr4);
+    };
+
+    bool vmx_nested_batch_add(struct nested_vmcs_batch *b, uint32_t field, uint64_t value);
+    bool vmx_nested_event_has_len(uint64_t info);
+    bool vmx_nested_event_valid(uint64_t info);
+    bool vmx_nested_reentry_event(struct nested_l1_context *ctx, const struct vmx_nested_vmcs_io *io);
+    bool vmx_nested_reflect_host(struct nested_l1_context *ctx, const struct vmx_nested_vmcs_io *io);
+    bool vmx_nested_save_exit(struct nested_l1_context *ctx, const struct vmx_nested_vmcs_io *io,
+                              const uint32_t *plan_encodings, unsigned plan_count);
+    bool vmx_nested_sync_irq_window(struct nested_l1_context *ctx, const struct vmx_nested_vmcs_io *io,
+                                    uint64_t vmcs12_primary, bool want);
+
+#ifdef __cplusplus
+    }
+#endif
+#endif /* SYLE_HV_VMX_NESTED_VMCS_STATE_H */

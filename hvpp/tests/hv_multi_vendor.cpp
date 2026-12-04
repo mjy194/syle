@@ -10,6 +10,9 @@
 #include "../hv/svm/svm_nested_engine.hpp"
 #include "../hv/vmx/nested/vmx_nested_engine.hpp"
 #include "../hv/vmx/nested/vmx_nested_insn.hpp"
+#include "../hv/vmx/nested/vmx_nested_parallel.hpp"
+#include "../hv/vmx/nested/vmx_nested_shadow_ept.hpp"
+#include "../hv/vmx/nested/vmx_nested_vmcs_state.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../vm/exit_dispatch.hpp"
 
@@ -357,12 +360,103 @@ namespace {
         assert(syle::vmx::read_nested_msr(io, 0x480u, msr_val) && (msr_val & 0xffffffffULL) == NVMX_REVISION);
     }
 
+
+    void test_cpp20_nested_vmcs_shadow_ept_and_parallel() {
+        // 1. Pure VMX event validation
+        assert(syle::vmx::event_valid(0u));
+        assert(syle::vmx::event_valid(0x80000020u));          // external IRQ
+        assert(syle::vmx::event_valid(0x80000202u));          // NMI
+        assert(!syle::vmx::event_valid(0x80000203u));         // bad NMI vector
+        assert(syle::vmx::event_valid(0x80000b0eu));          // #PF with error code
+        assert(!syle::vmx::event_valid(0x8000030eu));         // #PF missing error code
+        assert(syle::vmx::event_has_len(0x80000480u));        // soft int
+        assert(!syle::vmx::event_has_len(0x80000020u));       // ext int has no len
+
+        // 2. Shadow EPT init/reset/drop lifecycle
+        struct ept_mock {
+                uint64_t pages[4][512]{};
+                unsigned alloc_count{}, release_count{}, flush_count{};
+        } em{};
+        vmx_nested_shadow_ept_io eio{};
+        eio.ctx = &em;
+        eio.alloc_page = [](void *raw) -> uint64_t {
+            auto &m = *static_cast<ept_mock *>(raw);
+            return (++m.alloc_count) * 4096ULL;
+        };
+        eio.map_page = [](void *raw, uint64_t hpa) -> uint64_t * {
+            auto &m = *static_cast<ept_mock *>(raw);
+            const unsigned idx = static_cast<unsigned>(hpa / 4096ULL);
+            return (idx >= 1u && idx <= 4u) ? m.pages[idx - 1u] : nullptr;
+        };
+        eio.wb_page = [](void *, uint64_t) { return true; };
+        eio.release_page = [](void *raw, uint64_t) {
+            ++static_cast<ept_mock *>(raw)->release_count;
+            return true;
+        };
+        eio.flush_ept = [](void *raw, uint64_t) {
+            ++static_cast<ept_mock *>(raw)->flush_count;
+            return true;
+        };
+        vmx_nested_win_ept_state wst{};
+        assert(syle::vmx::win_ept_init(wst, eio));
+        assert(wst.root_hpa == 4096ULL && wst.eptp == (4096ULL | 0x1eu) && wst.pages == 1u);
+        assert(syle::vmx::win_ept_reset(wst, eio) && em.flush_count == 1u);
+        syle::vmx::win_ept_drop(wst, eio);
+        assert(wst.root_hpa == 0u && wst.pages == 0u && em.release_count == 1u && em.flush_count == 2u);
+
+        // 3. Parallel L2 group coordination
+        struct par_mock {
+                unsigned submitted{}, bsp_runs{}, ap_waits{}, restored{}, pair_overlaps{}, all_overlaps{};
+        } pm{};
+        vmx_nested_parallel_io pio{};
+        pio.ctx = &pm;
+        pio.vcpu_count = 2u;
+        pio.host_cpu_count = 2u;
+        pio.local_vcpu_id = 0u;
+        pio.local_owner = 0u;
+        pio.pair = true;
+        pio.owner_of = [](void *, unsigned id) { return id; };
+        pio.peer_eligible = [](void *, unsigned) { return true; };
+        pio.prepare_peer = [](void *, unsigned, unsigned, uint64_t *pp, unsigned *pr) {
+            *pp = 0x10000ULL;
+            *pr = 1u;
+            return true;
+        };
+        pio.submit_ap = [](void *raw, unsigned, unsigned) { ++static_cast<par_mock *>(raw)->submitted; };
+        pio.run_bsp = [](void *raw, unsigned, bool *valid) {
+            ++static_cast<par_mock *>(raw)->bsp_runs;
+            *valid = true;
+            return LVS_EXIT;
+        };
+        pio.wait_ap = [](void *raw, unsigned, bool *valid) {
+            ++static_cast<par_mock *>(raw)->ap_waits;
+            *valid = true;
+            return LVS_EXIT;
+        };
+        pio.account_overlap = [](void *, unsigned, unsigned, bool, uint64_t *en, uint64_t *ex, uint64_t *sk) {
+            *en = 1000u;
+            *ex = 20000u;
+            *sk = 100u;
+        };
+        pio.record_pair_overlap = [](void *raw, unsigned, unsigned, unsigned, unsigned, uint64_t) {
+            ++static_cast<par_mock *>(raw)->pair_overlaps;
+        };
+        pio.record_all_overlap = [](void *raw) { ++static_cast<par_mock *>(raw)->all_overlaps; };
+        pio.restore_peer = [](void *raw, unsigned, unsigned, uint64_t, unsigned, lvs_result) {
+            ++static_cast<par_mock *>(raw)->restored;
+        };
+        assert(syle::vmx::run_parallel_l2_group(pio) == LVS_EXIT);
+        assert(pm.submitted == 1u && pm.bsp_runs == 1u && pm.ap_waits == 1u && pm.restored == 1u);
+        assert(pm.pair_overlaps == 1u && pm.all_overlaps == 1u);
+    }
+
 int main() {
     test_backend_field_exit_and_smp_lanes();
     test_vendor_neutral_exit_dispatcher_for_vmx_and_svm();
     test_hvcpu_opaque_vmx_and_svm_nested_engines();
     test_passthrough_and_stage2_mmu();
     test_cpp20_vmx_root_instruction_executor();
+    test_cpp20_nested_vmcs_shadow_ept_and_parallel();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;
 }

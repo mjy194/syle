@@ -667,6 +667,89 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
  return outcomes[owner];
 }
 #else
-#include "../hvpp/hv/vmx/nested/vmx_nested_parallel.inc"
+#include "../hvpp/hv/vmx/nested/vmx_nested_parallel.h"
+static unsigned fmp_np_owner(void *c,unsigned id){(void)c;return fmp_owner(id);}
+static bool fmp_np_eligible(void *c,unsigned id){
+ (void)c;
+ struct nested_l1_context *peer=&firmware_vm.nested[id];
+ if(!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched||(id&&peer->pause_backoff))return false;
+#ifdef SYLE_M2_L2_TSC_SCALING
+ if(peer->entry.tsc_sequence&&!m2_hv_ref_sequence_valid(peer->entry.tsc_sequence))return false;
+#endif
+ return true;
+}
+static bool fmp_np_prepare(void *c,unsigned owner,unsigned id,uint64_t *prev_page,unsigned *prev_resume){
+ (void)c;
+ struct nested_l1_context *peer=&firmware_vm.nested[id];
+ uint64_t ticks=0;
+ if(!nested_preempt_ticks(peer,&ticks))fatal();
+ uint64_t current=owner?host_pool.aps[owner-1].session.backend.current:host_pool.bsp.backend.current;
+ if(owner){
+  if(!fmp_call(owner,FMP_SWITCH,current,peer->cpu.page)||!fmp_call(owner,FMP_WRITE,0x482e,ticks))fatal();
+ }else if(!lvb_switch_current(&host_pool.bsp.backend,current,peer->cpu.page)||
+          !host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context,0x482e,ticks))fatal();
+ *prev_page=current;*prev_resume=peer->l1_native->resume;
+ peer->l1_native->resume=peer->cpu.launched;
+ return true;
+}
+static void fmp_np_submit(void *c,unsigned owner,unsigned id){
+ (void)c;fmp_submit(&host_pool.aps[owner-1],FMP_RUN,1,id);
+}
+static enum lvs_result fmp_np_run_bsp(void *c,unsigned id,bool *valid_exit){
+ (void)c;
+ struct nested_l1_context *p=&firmware_vm.nested[id];
+ enum lvs_result r=firmware_run_cpu(id,0,p->l1_state,p->l1_ops,0,0);
+ *valid_exit=false;
+ if(r==LVS_EXIT&&p->l1_native->entry_status==1){
+  uint64_t reason=0;
+  if(!lvb_read(&host_pool.bsp.backend,0x4402,&reason))fatal();
+  *valid_exit=!(reason>>16);
+ }
+ return r;
+}
+static enum lvs_result fmp_np_wait_ap(void *c,unsigned owner,bool *valid_exit){
+ (void)c;
+ struct fmp_cpu *ap=&host_pool.aps[owner-1];
+ if(!fmp_wait(ap))fatal();
+ *valid_exit=false;
+ if(ap->run==LVS_EXIT){ap->entries++;*valid_exit=!(ap->run_reason>>16);}
+ return ap->run;
+}
+static void fmp_np_account(void *c,unsigned owner,unsigned id,bool valid_exit,
+                           uint64_t *entry_tsc,uint64_t *exit_tsc,uint64_t *skew){
+ (void)c;(void)valid_exit;
+ struct nested_l1_context *p=&firmware_vm.nested[id];
+ *entry_tsc=p->l1_native->entry_tsc;*exit_tsc=p->l1_native->exit_tsc;
+ *skew=owner?host_pool.aps[owner-1].tsc_uncertainty:0;
+}
+static void fmp_np_pair_overlap(void *c,unsigned oa,unsigned va,unsigned ob,unsigned vb,uint64_t total_skew){
+ (void)c;
+ uint64_t overlap=fmp_overlap(firmware_vm.nested[va].l1_native,firmware_vm.nested[vb].l1_native,total_skew);
+ if(!overlap)return;
+ host_pool.aps[ob-1].nested_pairs++;host_pool.aps[ob-1].overlap_ticks+=overlap;
+ if(oa){host_pool.aps[oa-1].nested_pairs++;host_pool.aps[oa-1].overlap_ticks+=overlap;}
+}
+static void fmp_np_all_overlap(void *c){(void)c;host_pool.all_nested_overlaps++;}
+static void fmp_np_restore(void *c,unsigned owner,unsigned id,uint64_t prev_page,unsigned prev_resume,
+                           enum lvs_result outcome){
+ (void)c;
+ struct nested_l1_context *peer=&firmware_vm.nested[id];
+ peer->l1_native->resume=prev_resume;peer->entry.outcome=outcome;peer->entry.prefetched=true;
+ if(owner){
+  if(!fmp_call(owner,FMP_SWITCH,peer->cpu.page,prev_page))fatal();
+ }else if(!lvb_switch_current(&host_pool.bsp.backend,peer->cpu.page,prev_page))fatal();
+}
+static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair){
+ unsigned local_id=(unsigned)(local-firmware_vm.nested);
+ const struct vmx_nested_parallel_io io={
+  .ctx=&firmware_vm,.vcpu_count=FW_CPU_COUNT,.host_cpu_count=FMP_HOST_CPUS,
+  .local_vcpu_id=local_id,.local_owner=fmp_owner(local_id),.pair=pair,
+  .owner_of=fmp_np_owner,.peer_eligible=fmp_np_eligible,.prepare_peer=fmp_np_prepare,
+  .submit_ap=fmp_np_submit,.run_bsp=fmp_np_run_bsp,.wait_ap=fmp_np_wait_ap,
+  .account_overlap=fmp_np_account,.record_pair_overlap=fmp_np_pair_overlap,
+  .record_all_overlap=fmp_np_all_overlap,.restore_peer=fmp_np_restore,
+ };
+ return vmx_nested_run_parallel_group(&io);
+}
 #endif
 #endif

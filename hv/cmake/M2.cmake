@@ -255,31 +255,41 @@ set_property(SOURCE
 
 target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware.c")
+# This C++ translation unit reads the firmware-owned nested_l1_context.
+# Use the same source-local layout switches as the observer.
+set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp)
 if(WINDOWS)
     set_property(SOURCE ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
     target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.c)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
-    set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
+    set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
-    set_property(SOURCE ${observer} ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
+    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
 endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.c
         ${hvpp}/hv/vmx/nested/nested_operand.c ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_local_invept.c
-        ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp)
+        ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
+        ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp)
     set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
-        ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp
+        ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
+        ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()
 if(KERNEL_DEBUG)
     set_property(SOURCE ${hvpp}/hv/native/host_fault.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_KERNEL_DEBUG)
 endif()
-foreach(flag TRACE_DISPLAY TRACE_E1_CR8 TRACE_L2_CLOCK TRACE_WINDOWS_IPI TRACE_L1_LATENCY NESTED_VMX_TIMER)
+foreach(flag TRACE_DISPLAY TRACE_E1_CR8 TRACE_WINDOWS_IPI TRACE_L1_LATENCY)
     if(${flag})
         set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_${flag})
+    endif()
+endforeach()
+foreach(flag TRACE_L2_CLOCK NESTED_VMX_TIMER)
+    if(${flag})
+        set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_${flag})
     endif()
 endforeach()
 if(TRACE_E1_CR8)
