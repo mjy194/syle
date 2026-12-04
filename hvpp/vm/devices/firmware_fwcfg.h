@@ -18,7 +18,7 @@ struct ffc_state {
  uint16_t selector;
  uint8_t cpu_count_le[2];
  bool ready;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
     uint8_t win_tables[SYLE_ACPI_WIN_TABLES_CAPACITY];
     uint8_t win_loader[SYLE_ACPI_WIN_LOADER_BYTES];
     uint32_t win_tables_size;
@@ -28,7 +28,7 @@ struct ffc_state {
 /* Pass prepared memory.layout.ram.size and actual vCPU count, not unchecked
  * CPUID/firmware guesses. The ACPI file profile admits up to FFC_MAX_CPUS
  * vCPUs, and the legacy probe up to two. RAM must match the built profile. */
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 unsigned ffc_windows_table_limit(const struct ffc_state*);
 #endif
 bool ffc_init(struct ffc_state*,uint64_t ram_size,unsigned cpu_count);

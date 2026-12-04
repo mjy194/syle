@@ -13,13 +13,13 @@ timer = ap[timer_start:ap.index('\n}', timer_start)+3]
 ap = ap[ap.index('static enum vm_exit_action firmware_ap_dispatch_cb'):ap.index('struct firmware_ap_continuation')]
 bsp = (root/'hv/runtime/firmware.c').read_text()
 entry = bsp[bsp.index('static bool dispatch(uint64_t reason){'):bsp.index('static uint64_t fmg_observed,fmg_reason;')]
-bsp = (bsp[bsp.index('#ifdef SYLE_M2_DUAL_VCPU\n#define SYLE_AP_ROUTE'):bsp.index('static enum vm_exit_action firmware_halt_cb')] + bsp[bsp.index('static enum vm_exit_action firmware_cpuid_cb'):bsp.index('static enum vm_exit_action firmware_cr_cb')])
+bsp = (bsp[bsp.index('#ifdef SYLE_GUEST_SMP\n#define SYLE_AP_ROUTE'):bsp.index('static enum vm_exit_action firmware_halt_cb')] + bsp[bsp.index('static enum vm_exit_action firmware_cpuid_cb'):bsp.index('static enum vm_exit_action firmware_cr_cb')])
 (tmp/'test.c').write_text('''
 #include <assert.h>
 #include <stdio.h>
 #include "hvpp/vm/exit_dispatch.h"
 #include "hvpp/hv/cpu_exit.h"
-#define SYLE_M2_DUAL_VCPU 1
+#define SYLE_GUEST_SMP 1
 #define FW_CPU_COUNT 3
 struct ap { unsigned entries; uint64_t last_reason; struct { struct { unsigned resume; } native; struct vm_exit_info exit; } execution; };
 struct firmware_vm { struct {struct vm_exit_info exit;} bsp; struct ap aps[2]; unsigned selected_ap; uintptr_t vm_handle; } firmware_vm;

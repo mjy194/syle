@@ -106,7 +106,7 @@ bool fwm_release(struct firmware_memory*m){
  if(m->mmio_pd_page)(void)record(m,m->mmio_pd_page);
  for(unsigned i=0;i<FWM_MMIO_HIGH_PDS;i++)if(m->mmio_high_pd_pages[i])(void)record(m,m->mmio_high_pd_pages[i]);
  for(unsigned i=0;i<FWM_MAX_MMIO_BARS;i++)if(m->mmio_pt_pages[i])(void)record(m,m->mmio_pt_pages[i]);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(ok)wipe(&m->win_msrs,sizeof m->win_msrs);
 #endif
  if(ok){m->address_space=(struct fwm_address_space){0};m->paging_policy=0;m->startup_paging_policy=0;wipe(&m->owner,sizeof m->owner);wipe(&m->layout,sizeof m->layout);m->flash_pages=0;m->physical_bits=0;}
@@ -162,7 +162,7 @@ fail:
  (void)fwm_release(m);return false;
 }
 
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 /* All guest vCPUs must be stopped. Keep identity and permissions exact and
  * require single-context INVEPT before the next entry. */
 bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){

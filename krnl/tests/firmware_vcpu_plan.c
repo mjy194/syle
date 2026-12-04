@@ -15,7 +15,7 @@ int main(void){
  .physical_bits=36,.timer_shift=5,.want_wbinvd=true};
  assert(fvp_reset_plan(&r,eptp,&c,&p));assert(p.count<=LVP_MAX_FIELDS);
  for(unsigned i=0;i<p.count;i++){assert((p.fields[i].encoding&0xc00)!=0xc00);for(unsigned j=0;j<i;j++)assert(p.fields[i].encoding!=p.fields[j].encoding);}
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(val(0x4000)==0x69);
  struct lvp_caps no_vnmi=c;
  no_vnmi.pin&=~(UINT64_C(1)<<37);

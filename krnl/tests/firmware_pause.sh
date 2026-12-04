@@ -13,7 +13,7 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
 
 platform="$here/../../hv"
 # Exercise the extended configuration of the shared page walker.
-python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O2 -D_POSIX_C_SOURCE=200112L -DSYLE_M2_WINDOWS \
+python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O2 -D_POSIX_C_SOURCE=200112L -DSYLE_WINDOWS_GUEST \
  -DSYLE_FIRMWARE_BOOT_LINUX -DSYLE_FMM_DE_CONFIG -I"$here/.." \
  -include "$platform/firmware_mmio_memory.h" "$here/../../hv/firmware_layout.c" \
  "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$platform/firmware_mmio_memory.c" \

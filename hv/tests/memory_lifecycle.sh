@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 profile=${SYLE_MEMORY_TEST_PROFILE:-native}
 defines=
-if [ "$profile" = windows ]; then defines=-DSYLE_M2_WINDOWS; fi
+if [ "$profile" = windows ]; then defines=-DSYLE_WINDOWS_GUEST; fi
 ${CC:-cc} $defines -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
  -c "$here/../firmware_memory.c" -o "$tmp/memory.o"
 ${CC:-cc} $defines -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \

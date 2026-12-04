@@ -2,7 +2,7 @@
 #include "../include/syle/host_console.h"
 #ifdef SYLE_HOST_UART_INPUT
 extern int host_console_recv(void);
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
 extern int firmware_power_menu_key(void);
 #endif
 #endif
@@ -80,7 +80,7 @@ void ring3_syscall(struct frame *f) {
 #ifdef SYLE_HOST_UART_INPUT
     case SYLE_HOST_CONSOLE_RECV:
         f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?SYLE_HOST_CONSOLE_INVALID:host_console_recv());
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
         if(hv_management_powered_off()&&
            ((int64_t)f->rax==SYLE_HOST_CONSOLE_EMPTY||(int64_t)f->rax==SYLE_HOST_CONSOLE_UNAVAILABLE))
             f->rax=(uint64_t)(int64_t)firmware_power_menu_key();
@@ -216,7 +216,7 @@ __attribute__((noreturn)) void ring3_start(const struct syle_boot_info *boot) {
     *(volatile unsigned char *)code = 0x90;
     panic("WX ALIAS WRITE WAS ALLOWED");
 #endif
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
     extern bool firmware_managed_host_start(const struct syle_boot_info *);
     extern const char *firmware_managed_host_error(void);
     if(!firmware_managed_host_start(boot))panic(firmware_managed_host_error());

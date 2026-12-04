@@ -37,7 +37,7 @@ static struct nested_ept_result walk_core(uint64_t eptp12,uint64_t l2_gpa,
         }
         unsigned shift=12+9*(level-1);
         uint64_t entry=table[(l2_gpa>>shift)&0x1ff];
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
         /* L1 Linux uses architectural software-available EPT bits. Exclude
          * these from the entry decoded by L0, never from the actual table. */
         if(memory && ignore_ad0)

@@ -14,7 +14,7 @@ static unsigned samples,commits;
 static bool sample_clock(void *context,struct lhc_sample *out){
  (void)context;samples++;*out=sample;return true;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool win_profile_hpet;
 static bool firmware_hpet_pulse(void *context){(void)context;assert(0);return false;}
 #include "tick.inc"
@@ -40,7 +40,7 @@ int main(void){
  sample.epoch=1;
  assert(firmware_hpet_access(&a,0xf0,4,true,77,&value,commit)&&commits==2);
  assert(a.devices.state->hpet.count==77&&b.devices.state->hpet.count==88);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  a.devices.state->hpet_access.busy=true;
  assert(!firmware_hpet_tick(&a,102)&&a.devices.state->hpet_access.failed);
  assert(firmware_hpet_tick(&b,102)&&!b.devices.state->hpet_access.failed);

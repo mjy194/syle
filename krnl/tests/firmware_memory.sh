@@ -9,6 +9,6 @@ python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
  -c "$here/../../hv/firmware_memory.c" -o "$tmp/memory.o"
-python3 "$syle_resource_root/tools/host_cc.py" -DSYLE_M2_WINDOWS -std=c11 -Wall -Wextra -Werror -O2 \
+python3 "$syle_resource_root/tools/host_cc.py" -DSYLE_WINDOWS_GUEST -std=c11 -Wall -Wextra -Werror -O2 \
  "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/firmware_memory.c" -o "$tmp/windows-memory"
 "$tmp/windows-memory"

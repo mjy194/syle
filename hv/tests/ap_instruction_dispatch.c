@@ -26,11 +26,11 @@ static bool firmware_ap_pause_exit(uint64_t len){(void)len;hit=40;return good;}
 REQUEST(pio,30) REQUEST(tsc,16) REQUEST(msr,31)
 static bool disk_cpu_invlpg(uint64_t *g,uint64_t rip,uint64_t q,uint64_t len,bool scaled){(void)g;(void)rip;(void)q;(void)len;(void)scaled;hit=14;return good;}
 static bool ftsc_handles(const int *state,uint64_t reason,uint32_t msr){(void)state;return reason==16||((reason==31||reason==32)&&msr==0x10);}
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
 static bool nested_msr_supported(uint64_t msr){return msr==0x10;}
 REQUEST(nested,23)
 #endif
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #define FCM_OSXSAVE (1u<<18)
 static bool fcm_xcr0_write(uint32_t *state,uint32_t index,uint64_t value){(void)state;(void)index;(void)value;return false;}
 static bool firmware_ap_msr_gp(void){hit=55;return good;}
@@ -68,7 +68,7 @@ int main(void){
  }
  firmware_ap.last_reason=31;firmware_ap.execution.native.gpr[2]=0x10;hit=0;
  assert(firmware_ap_exit(&step)&&hit==16);
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  firmware_vm.nested_enabled=true;hit=0;
  assert(firmware_ap_exit(&step)&&hit==23);
  firmware_ap.last_reason=23;assert(firmware_ap_exit(&step));

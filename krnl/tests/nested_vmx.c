@@ -16,7 +16,7 @@ int main(void) {
     ok(call(&s,NVMX_CLEAR,high_vmcs,0,0));
     ok(call(&s,NVMX_PTRLD,high_vmcs,0,0));
     assert(call(&s,NVMX_PTRST,0,0,0).value==high_vmcs);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
     ok(call(&s,NVMX_WRITE,0,0x2808,1));
     ok(call(&s,NVMX_WRITE,0,0x2c04,2));
     ok(call(&s,NVMX_WRITE,0,0x2809,3));
@@ -53,8 +53,8 @@ int main(void) {
     err(call(&s,NVMX_READ,0,0x681f,0),12);
     struct nvmx before=s;
     r=call(&s,NVMX_WRITE,0,0x0000,123);
-#ifdef SYLE_M2_NESTED
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_NESTED_VMX
+#ifdef SYLE_WINDOWS_GUEST
     ok(r);
     assert(call(&s,NVMX_READ,0,0,0).value==123);
     err(call(&s,NVMX_READ,0,1,0),12);
@@ -72,7 +72,7 @@ int main(void) {
 #ifdef SYLE_NESTED_VMX_TIMER
     ok(call(&s,NVMX_WRITE,0,0x482e,UINT64_C(0x1122334455667788)));
     assert(call(&s,NVMX_READ,0,0x482e,0).value==UINT64_C(0x55667788));
-#elif defined(SYLE_M2_NESTED)
+#elif defined(SYLE_NESTED_VMX)
     err(call(&s,NVMX_READ,0,0x482e,0),12);
 #else
     assert(call(&s,NVMX_READ,0,0x482e,0).status==NVMX_UNSUPPORTED);

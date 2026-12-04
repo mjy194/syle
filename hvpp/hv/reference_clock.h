@@ -25,7 +25,7 @@
 
     /* Host-owned reference page and its fallback binding; serialized BSP sampling.
      * Retain storage until the outer hypervisor is detached and the page freed. */
-    struct m2_hv_tsc_page {
+    struct syle_hv_tsc_page {
             uint32_t sequence, reserved;
             uint64_t scale, offset;
     };
@@ -33,7 +33,7 @@
     struct firmware_reference_clock {
             struct lhcr_source fallback;
             firmware_reference_read read;
-            const struct m2_hv_tsc_page *view;
+            const struct syle_hv_tsc_page *view;
             uint64_t page, last, fast_reads;
             uint32_t verified_sequence;
             bool attached, closing;

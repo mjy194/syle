@@ -16,7 +16,7 @@ bool frfb_io(struct frfb_state*s,struct ffc_state*f,uint16_t port,unsigned width
  else if(ctl>>16)return false;
  bool table_read=(op&2)&&f->cpu_count_le[0]>1&&(f->selector==0x19||f->selector==0x21||f->selector==0x22);
  unsigned limit=f->selector==0x21?FFC_ACPI_BYTES(f->cpu_count_le[0]):384;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  limit=ffc_windows_table_limit(f);table_read=(op&2)&&limit;
 #endif
  if(n>sizeof b&&(!table_read||n>limit))return false;

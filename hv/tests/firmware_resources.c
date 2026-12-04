@@ -28,7 +28,7 @@ static bool close_session(struct firmware_cpu_session *s){
  *s=(struct firmware_cpu_session){0};return true;
 }
 static bool close_bsp_cpu(void){return close_session(&host_pool.bsp);}
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
 #define FMP_HOST_CPUS host_pool.count
 static bool fmp_call(unsigned id,enum fmp_operation op,uint64_t a,uint64_t b){
  (void)a;(void)b;assert(depth&&id&&id<host_pool.count);
@@ -46,7 +46,7 @@ static void setup(void){
  assert(!depth&&pages==100);
  host_pool=(struct firmware_host_pool){0};firmware_vm.control.owned=false;
  firmware_vm.bsp.state.host_dirty=false;calls=fail=0;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  host_pool.count=3;
 #endif
 }

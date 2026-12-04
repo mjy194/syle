@@ -16,11 +16,11 @@ static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit
  return fmm_device_access(m,mov->linear,mov->width,mov->write,e->reason,e->qualification,
                           e->linear,e->physical,e->vectoring,base);
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #include "firmware_windows_irq.inc"
 #endif
 /* Time admission and IRQ routing stay in the execution adapter. */
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 struct firmware_hpet_route {
  struct ioapic *ioapic;
  struct pic_master_04 *pic;
@@ -49,7 +49,7 @@ static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned wi
  if(vm->devices.state->hpet_access.busy||vm->devices.state->hpet_access.failed){
   vm->devices.state->hpet_access.failed=true;return false;
  }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  win_profile_hpet=true;
 #endif
  if((width!=4&&width!=8)||(off&(width-1))||off>4096-width)return false;
@@ -57,7 +57,7 @@ static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned wi
  if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=vm->bsp.firmware_apic.epoch||
     sample.cpu!=clock_source.properties.cpu||sample.tsc<vm->bsp.firmware_apic.reference||
     sample.tsc-vm->bsp.firmware_apic.reference>clock_source.max_gap)return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(!firmware_hpet_tick(vm,sample.tsc))return false;
 #endif
  return hpet_access_commit(&vm->devices.state->hpet,&vm->devices.state->hpet_access,
@@ -93,7 +93,7 @@ static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit 
   if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=firmware_vm.bsp.firmware_apic.epoch||
      sample.cpu!=clock_source.properties.cpu||sample.tsc<firmware_vm.bsp.firmware_apic.reference||
      sample.tsc-firmware_vm.bsp.firmware_apic.reference>clock_source.max_gap)return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   win_profile_hpet=true;
   if(!firmware_hpet_tick(&firmware_vm,sample.tsc))return false;
 #endif

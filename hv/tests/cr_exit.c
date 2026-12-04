@@ -51,7 +51,7 @@ static bool commit_mode(const struct cpu_control_state *n){commits++;if(!commit_
 static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint64_t blocking,uint64_t pending,uint32_t vector){
  assert(rip==0x1000&&(q&15)==8&&len==3&&flags==0x302&&!blocking&&!pending&&!vector);cr8_calls++;return commit_ok;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static uint64_t x86_flat_user_next_ip(uint64_t cs,uint64_t ar,uint64_t ip){(void)cs;(void)ar;return ip;}
 #endif
 #include "cr_exit.inc"

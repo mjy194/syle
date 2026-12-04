@@ -110,7 +110,7 @@ lvn_rip_fault:
  jbe lvn_early_fail
  mov %cr2,%rax
  mov %rax,128(%rdi)
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  mov 216(%rdi),%rax
  mov %rax,%dr6
 #endif
@@ -125,7 +125,7 @@ lvn_rip_fault:
  lea .Lresume_insn(%rip),%rax
 .Lload:
  push %rax
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  lfence
  rdtsc
  shl $32,%rdx
@@ -184,7 +184,7 @@ lvn_entry_fail:
  mov %r13,96(%rax)
  mov %r14,104(%rax)
  mov %r15,112(%rax)
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  mov %rax,%r11
  lfence
  rdtsc
@@ -195,7 +195,7 @@ lvn_entry_fail:
 #endif
  pop %rdx
  mov %rdx,0(%rax)
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  mov %dr6,%rdx
  mov %rdx,216(%rax)
 #endif

@@ -30,7 +30,7 @@ enum fat_result ftsc_read(struct ftsc_state*s,const struct ftsc_sample*t,uint64_
  bool adjust_msr=msr&&(uint32_t)g[2]==0x3b;
  uint64_t value=adjust_msr?s->adjustment:elapsed+s->adjustment;
  uint64_t next=e->rip+2;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  next=x86_flat_user_next_ip(m->cs_selector,m->cs_ar,next);
 #endif
  s->busy=true;

@@ -14,7 +14,7 @@ _Static_assert(sizeof(((struct vrw_batch *)0)->bytes)==512u*VRW_BATCH_SECTORS,"b
 C
 for config in default windows; do
  flags=''
- if [ "$config" = windows ]; then flags='-DSYLE_M2_WINDOWS'; fi
+ if [ "$config" = windows ]; then flags='-DSYLE_WINDOWS_GUEST'; fi
  ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding $flags -I"$root" \
   -c "$build/check.c" -o "$build/$config.o"
 done

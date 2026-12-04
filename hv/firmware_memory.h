@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include "memory/ops.h"
 #include "../hvpp/hv/vmx/ept_tables.h"
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #include "firmware_windows_msr.h"
 #define FWM_RAM_MIB 1024u
 #ifdef SYLE_WINDOWS_RAM_4G
@@ -15,7 +15,7 @@
 #endif
 #else
 #define FWM_HASH_BITS 16u
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
 #define FWM_RAM_MIB 192u
 #else
 #define FWM_RAM_MIB 128u
@@ -76,7 +76,7 @@ struct firmware_memory {
  /* Borrowed immutable VM policies, attached after prepare; retained on
   * partial release and cleared only after complete release. */
  const struct fmm_paging_policy *paging_policy,*startup_paging_policy;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  struct win_cpu_msrs win_msrs;
 #endif
  struct sg_memory_ops owner;
@@ -94,13 +94,13 @@ struct firmware_memory {
  bool prepared,quarantined;
 };
 static inline uint64_t fwm_leaf_type(const struct firmware_memory*m,uint64_t gpa){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  return (uint64_t)win_mtrr_type(&m->win_msrs,gpa)<<3;
 #else
  (void)m;(void)gpa;return 6u<<3;
 #endif
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 bool fwm_warm_reset(struct firmware_memory *,const uint8_t *code,size_t size);
 bool fwm_update_types(struct firmware_memory*);
 #endif

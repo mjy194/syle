@@ -11,7 +11,7 @@ static uint32_t last_w, last_h;
 #ifdef SYLE_KERNEL
 extern void log_output_mode(unsigned);
 #endif
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static uint64_t display_tsc(void){
  uint32_t lo,hi;
  __asm__ volatile("lfence;rdtsc;lfence":"=a"(lo),"=d"(hi)::"memory");
@@ -31,7 +31,7 @@ bool firmware_display_present(struct firmware_memory*m,const struct frfb_state*s
  if(!bound||!m||!m->prepared||m->quarantined||!s)return false;
  if(!s->active)return true;
  if(!force&&stats.frames&&reference-stats.last_reference<1000000)return true;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint64_t start=display_tsc();
 #endif
 #ifdef SYLE_KERNEL
@@ -100,7 +100,7 @@ bool firmware_display_present(struct firmware_memory*m,const struct frfb_state*s
    }
   }
  }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  stats.present_ticks+=display_tsc()-start;
 #endif
  stats.source_gpa=c->address;stats.source_generation=s->configurations;

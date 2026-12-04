@@ -60,18 +60,18 @@ int main(void) {
     firmware_vm.selected_ap = 77; firmware_vm.vcpu_count = 88;
     assert(!firmware_managed_install() && bind_calls == 1);
     assert(firmware_vm.selected_ap == 77 && firmware_vm.vcpu_count == 88);
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
     assert(!firmware_vm.nested_current);
 #endif
     bind_ok = true;
     assert(firmware_managed_install() && bind_calls == 2);
     assert(firmware_vm.control.installed && firmware_vm.selected_ap == 1);
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL) && !defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL) && !defined(SYLE_RUNTIME_SMP)
     assert(firmware_vm.vcpu_count == 0);
 #else
-    assert(firmware_vm.vcpu_count == SYLE_M2_VCPU_COUNT);
+    assert(firmware_vm.vcpu_count == SYLE_GUEST_VCPU_COUNT);
 #endif
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
     assert(firmware_vm.nested_current == firmware_vm.nested);
 #endif
     firmware_vm.selected_ap = 2; firmware_vm.vcpu_count = 3;

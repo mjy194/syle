@@ -68,7 +68,7 @@ for platform_part in (repo/'m2/platform').iterdir():
     shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
 build_dir = src / 'efi/build'
 settings = {
-    'SYLE_M2': 'ON',
+    'SYLE_UEFI_RUNTIME': 'ON',
     'SYLE_SOURCE_DIR': src,
     'EFI_PREFIX': Path(a.efi_prefix).resolve(),
     'OVMF_CODE': Path(a.ovmf_code).resolve(),

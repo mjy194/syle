@@ -108,7 +108,7 @@ int main(void){
  h->fail_wb=h->wbs+1;
  assert(!fwm_map_mmio_bar(m,5,high+0x400000,physical,4096));h->fail_wb=0;
  assert(m->mmio_pt_count==pt_before+1 && fwm_owned_page(m,m->mmio_pt_pages[pt_before]));
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert((leaf(m,h,0)&0x38)==0);
  m->win_msrs.default_type=0x806;
  m->win_msrs.ranges[0]=0x200000;

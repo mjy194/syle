@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 struct fcp_host { uint32_t basic_edx,extended_edx,max_basic,max_extended;unsigned physical_bits,virtual_bits;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint32_t basic_ecx,extended_ecx,clflush_units;
 #endif
 };

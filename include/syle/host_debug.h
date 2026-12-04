@@ -8,7 +8,7 @@
  * No reentrant stops or concurrent Guest execution are supported. */
 void host_debug_stop(const char *reason,void (*inspect)(void),
                      bool (*read)(uint64_t,uint64_t *));
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 bool host_debug_pf_armed(void);
 void host_debug_pf_hit(void);
 #endif

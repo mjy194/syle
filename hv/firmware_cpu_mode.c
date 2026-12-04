@@ -7,7 +7,7 @@
 #define PAE (UINT64_C(1)<<5)
 #define LME UINT64_C(0x100)
 #define LMA UINT64_C(0x400)
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #define FCM_CR4_ALLOWED (UINT64_C(0x7f0)|FCM_EXTRA) /* CR4.PCE gates user RDPMC */
 #elif defined(SYLE_FIRMWARE_BOOT_LINUX)
 #define FCM_CR4_ALLOWED UINT64_C(0x6f0)

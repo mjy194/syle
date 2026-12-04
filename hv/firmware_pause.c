@@ -38,7 +38,7 @@ enum fat_result fpa_handle(struct fpa_state*s,struct firmware_memory*memory,bool
  if(trace)*trace=t;
  if(t.available<2||bytes[0]!=0xf3||bytes[1]!=0x90)return FAT_REJECTED;
  uint64_t next=t.rip+2;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  next=x86_flat_user_next_ip(m.cs_selector,m.cs_ar,next);
 #endif
  return fpa_commit(s,true,t.flags,v[4],next,ctx,write);

@@ -57,13 +57,13 @@ int main(void){
  info.cpu_id=1;assert(firmware_external_irq_cb(&firmware_vm,&info)==VM_EXIT_FAULT&&services==1);info.cpu_id=0;
 #endif
  info.reason=43;assert(firmware_tpr_threshold_cb(&firmware_vm,&info)==VM_EXIT_FAULT);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint8_t zero=0;firmware_vm.bsp.tpr.value=&zero;
  assert(firmware_tpr_threshold_cb(&firmware_vm,&info)==VM_EXIT_FAULT);
  firmware_vm.bsp.tpr.threshold=&zero;assert(firmware_tpr_threshold_cb(&firmware_vm,&info)==VM_EXIT_CONTINUE);
 #endif
  info.reason=37;
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_TRACE_E1_CR8)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_TRACE_E1_CR8)
  assert(firmware_monitor_trap_cb(&firmware_vm,&info)==VM_EXIT_CONTINUE);
 #else
  assert(firmware_monitor_trap_cb(&firmware_vm,&info)==VM_EXIT_FAULT);

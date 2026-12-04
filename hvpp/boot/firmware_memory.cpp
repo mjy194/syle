@@ -97,7 +97,7 @@ namespace syle::boot {
     }
 
     bool firmware_memory_owner::warm_reset(const uint8_t *code, size_t bytes) noexcept {
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
             struct request {
                     firmware_memory *record;
                     const uint8_t *code;

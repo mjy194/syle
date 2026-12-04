@@ -7,7 +7,7 @@ bool fboot_query(const struct fcp_host*h,bool source,uint32_t leaf,uint32_t sub,
   *out=(struct fcp_result){1,1,10000000,0};return true;
  }
  if(leaf>1&&leaf<0x80000000u){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(leaf==7&&sub==0)r.b=1u<<1; /* IA32_TSC_ADJUST */
 #endif
   *out=r;return true;
@@ -16,7 +16,7 @@ bool fboot_query(const struct fcp_host*h,bool source,uint32_t leaf,uint32_t sub,
  if(leaf==0)r.a=0x15;
  if(leaf==1||(leaf>1&&leaf<0x80000000u)||leaf>0x80000008u)r.d|=0x2008;
  if(leaf==0x80000001)r.d|=0x800;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  /* The Windows profile derives the TSC from the verified
   * invariant 10 MHz reference, including while the guest is halted. */
 #ifdef SYLE_WINDOWS_RAM_4G

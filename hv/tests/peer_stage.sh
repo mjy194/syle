@@ -9,7 +9,7 @@ import sys
 s=Path(sys.argv[1]).read_text()
 Path(sys.argv[2]).write_text(s[s.index('static enum vm_round_outcome fmg_complete_peers'):s.index('static enum vm_round_outcome fmg_dispatch_primary')])
 PY
-for flags in "" "-DSYLE_M2_HOST_PARALLEL" "-DSYLE_M2_HOST_PARALLEL -DSYLE_M2_WINDOWS" "-DSYLE_M2_HOST_PARALLEL -DSYLE_M2_RUNTIME_PARALLEL"; do
+for flags in "" "-DSYLE_HOST_PARALLEL" "-DSYLE_HOST_PARALLEL -DSYLE_WINDOWS_GUEST" "-DSYLE_HOST_PARALLEL -DSYLE_RUNTIME_PARALLEL"; do
  cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined $flags -I"$tmp" "$here/peer_stage.c" -o "$tmp/test"
  ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 done

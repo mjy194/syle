@@ -105,7 +105,7 @@ static void roundtrip() {
     assert(state.stage(CPU_CR0, 0x80000001) && state.stage(CPU_CR4, 0x20) && state.stage(CPU_EFER, 0x100));
     assert(state.stage(CPU_FS_BASE, 0x123000) && state.stage(CPU_TR_SELECTOR, 0x28));
     assert(state.stage(CPU_GDTR_LIMIT, 0x7f) && state.stage(CPU_SYSENTER_EIP, 0x4000));
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         f.native.extra_cr4 = 1u << 18;
         f.native.guest_xcr0 = 1;
         assert(state.stage(CPU_XCR0, 3) && !state.stage(CPU_XCR0, 7));
@@ -122,7 +122,7 @@ static void roundtrip() {
     assert(f.native.gpr[0] == 31 && f.fields[0x681c] == 0x9000 && f.fields[0x681e] == 0x103);
     assert(f.fields[0x6004] == 0x80000001 && f.fields[0x6804] == 0x2020);
     assert(f.fields[0x2806] == 0x500 && (f.fields[0x4012] & 0x200) && f.mode.ia32e);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         assert(f.native.guest_xcr0 == 3 && f.native.pmu.counter[0] == 0x123 && f.native.pmu.global == 3 &&
                f.native.pmu.pmi);
 #endif

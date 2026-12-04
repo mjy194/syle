@@ -5,7 +5,7 @@
 #include "../hvpp/vm/devices/virtio_blk/rw_transport.h"
 #include "../hvpp/boot/firmware_ram_adapter.h"
 #include "../include/syle/host_log.h"
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool firmware_irq_line(struct firmware_vm*,unsigned,bool);
 static bool win_irq_active(void);
 #endif
@@ -43,7 +43,7 @@ static bool persistent_store_close(struct firmware_vm *vm){
 }
 #include "firmware_disk_observe.inc"
 static bool persistent_irq(struct firmware_vm *vm,bool level){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(!firmware_irq_line(vm,5,level))return false;
 #endif
  return vm->devices.state->legacy_ready&&pm04_level5(&vm->devices.state->legacy.master,vm->devices.state->legacy.master.domain,level);

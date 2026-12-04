@@ -6,7 +6,7 @@ struct field {uint16_t encoding;uint8_t width;bool ro;};
 /* The M2 runtime presents this table as its virtual VMCS component set.
  * Standalone model fixtures distinguish omitted fields from invalid encodings. */
 static const struct field fields[]={
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  /* VMCS12 guest addresses only. The adapter never installs these in VMCS01. */
  F(0x2006,64),F(0x2008,64),F(0x200a,64),F(0x2010,64),
 #endif
@@ -26,7 +26,7 @@ static const struct field fields[]={
  R(0x6400,0),R(0x640a,0),
  F(0x6800,0),F(0x6802,0),F(0x6804,0),F(0x6806,0),F(0x6808,0),F(0x680a,0),F(0x680c,0),F(0x680e,0),F(0x6810,0),F(0x6812,0),F(0x6814,0),F(0x6816,0),F(0x6818,0),F(0x681a,0),F(0x681c,0),F(0x681e,0),F(0x6820,0),F(0x6822,0),F(0x6824,0),F(0x6826,0),
  F(0x6c00,0),F(0x6c02,0),F(0x6c04,0),F(0x6c06,0),F(0x6c08,0),F(0x6c0a,0),F(0x6c0c,0),F(0x6c0e,0),F(0x6c10,0),F(0x6c12,0),F(0x6c14,0),F(0x6c16,0)
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  ,F(0x2808,64),F(0x2c04,64),F(0,16) /* append to preserve saved VMCS slots */
 #endif
 };
@@ -40,7 +40,7 @@ static int find(uint64_t field,bool *high) {
     while(fields[i].encoding!=0x800&&fields[i].encoding!=encoding)i++;
     if(fields[i].encoding==0x800){
         unsigned end=COUNT;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         end-=3;
         if(field==0){*high=false;return COUNT-1;}
         if(encoding==0)return -1;
@@ -136,7 +136,7 @@ struct nvmx_result nvmx_execute(struct nvmx *s,struct nvmx_request r) {
     if((r.field&~UINT64_C(0x6fff))||
        ((r.field&1)&&((r.field>>13)&3)!=1)) {RET(NVMX_FAIL_VALID,12,0);}
     if(i<0) {
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
         /* M2 exposes only its VMCS12 field table to L1. Reading or writing
          * an absent component fails the instruction in the current VMCS. */
         RET(NVMX_FAIL_VALID,12,0);

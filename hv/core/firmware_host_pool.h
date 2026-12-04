@@ -2,7 +2,7 @@
 #define SYLE_FIRMWARE_HOST_POOL_H
 #include "firmware_cpu.h"
 #include "../../hvpp/hv/reference_clock.h"
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
 #include "../../hvpp/vm/vcpu/state.h"
 #include "../../include/syle/host_ap.h"
 /* Mailbox addresses must remain stable while
@@ -10,7 +10,7 @@
 enum fmp_operation { FMP_ACQUIRE, FMP_OPEN, FMP_CLOSE, FMP_READ, FMP_WRITE, FMP_SWITCH,
                      FMP_CLEAR, FMP_INVEPT, FMP_SHOOTDOWN, FMP_RESET, FMP_TSC,
                      FMP_BIND_VCPU,
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
                      FMP_READ_BATCH, FMP_WRITE_BATCH,
 #endif
                      FMP_RELEASE_VMCS, FMP_RUN
@@ -25,8 +25,8 @@ struct fmp_cpu {
  enum lvs_result run;
  bool ok,waking;
  uint64_t entries,l1_pairs,nested_pairs,overlap_ticks,shootdowns,nested_flushes;
-#if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
-#ifdef SYLE_M2_NESTED
+#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
+#ifdef SYLE_NESTED_VMX
  bool register_burst_ok;
 #endif
  unsigned entry_write_count;
@@ -38,18 +38,18 @@ struct fmp_cpu {
  * instance lifetime storage; never clear it as part of fresh Guest state.
  * Guest vCPU registers, VMCS pages and device state remain VM-owned. */
 struct firmware_host_pool {
-#ifdef SYLE_M2_FAST_REFERENCE
+#ifdef SYLE_FAST_REFERENCE
  struct firmware_reference_clock reference_clock;
 #endif
  struct firmware_cpu_session bsp;
  uint64_t baseline_pages;
  bool resources_started,resources_ready;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  struct fmp_cpu aps[HOST_AP_LIMIT];
  struct host_apic apic;
  unsigned count,bsp_id,selected;
  uint64_t cross_ipis,bsp_flushes,all_l1_overlaps,all_nested_overlaps;
-#if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
  bool stage_entry;
 #endif
 #endif

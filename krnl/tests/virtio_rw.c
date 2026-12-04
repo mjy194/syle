@@ -52,12 +52,12 @@ int main(void){char name[]="/tmp/syle-rw-test.XXXXXX";int fd=mkstemp(name);asser
  assert(vrwt_io(&t,0xc018,4,false,&capacity)&&capacity==0);
  request(0,1,15,0);for(unsigned i=0;i<512;i++)ram[24576+i]=i*13;assert(io(&t,16,2,0));assert(ram[49152]==0&&get(8194,2)==1&&flushes==0&&stores==1&&vrwt_irq(&t));request(4,4,0,1);
  assert(io(&t,16,2,0)&&flushes==1&&t.flushes==1&&ram[49156]==0&&get(8194,2)==2);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(t.write_ticks&&t.flush_ticks&&!t.read_ticks);
 #endif
  assert(!fclose(file));file=fopen(name,"r+b");uint8_t saved[512];assert(diskread(0,15,saved)&&!memcmp(saved,ram+24576,512));uint32_t v=0;assert(vrwt_io(&t,0xc013,1,false,&v)&&v==1&&!vrwt_irq(&t));
  t=init();request(0,0,15,0);request(4,4,0,1);assert(io(&t,16,2,0)&&get(8194,2)==2&&!memcmp(ram+24576,saved,512)&&ram[49156]==0);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(t.read_ticks&&t.flush_ticks&&!t.write_ticks);
 #endif
  /* A delayed OUT and following FLUSH publish in order after the notify returns. */

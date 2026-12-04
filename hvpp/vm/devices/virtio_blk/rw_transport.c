@@ -1,6 +1,6 @@
 #include "rw_transport.h"
 #define BLK_F_FLUSH (1u<<9)
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static uint64_t request_tsc(void){
  uint32_t lo,hi;
  __asm__ volatile("lfence;rdtsc;lfence":"=a"(lo),"=d"(hi)::"memory");
@@ -55,11 +55,11 @@ static void reset(struct vrwt *s){
 }
 int vrwt_service_one(struct vrwt *s){
    uint64_t r0=s->backend.reads,w0=s->backend.writes,f0=s->backend.flushes,c0=s->backend.completions;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
    uint64_t start=request_tsc();
 #endif
    int r=vrw_poll(&s->backend);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
    uint64_t elapsed=request_tsc()-start;
    /* OUT includes its durability barrier when the driver uses writethrough. */
    if(s->backend.writes!=w0)s->write_ticks+=elapsed;

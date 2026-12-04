@@ -303,7 +303,7 @@ int main() {
     assert(binding->_tables.translate(0x80200000, mapped) == HV_EPT_OK && mapped.page_shift == 21 &&
            mapped.memory_type == 1);
     assert(fwm_cpp_synchronize(&memory) && fwm_unmap_mmio_bar(&memory, 1));
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         assert(fwm_update_types(&memory) && !fwm_cpp_can_enter(&memory));
         assert(fwm_cpp_synchronize(&memory));
 #endif
@@ -320,7 +320,7 @@ int main() {
     assert(fwm_cpp_retain(&memory) && info().phase == fwm_cpp_retained);
     assert(fwm_cpp_can_reset(&memory, true) && !fwm_cpp_can_reset(&memory, false));
     assert(memory.ram[0] == first_page && pages._live == full_count);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         static_cast<unsigned char *>(map(&pages, first_page))[0] = 0xa5;
         checks._retain = false;
         assert(!fwm_cpp_warm_reset(&memory, code, sizeof code));

@@ -12,8 +12,8 @@ PY
 for config in default windows runtime; do
     flags=''
     case "$config" in
-      windows) flags='-DSYLE_M2_WINDOWS -DSYLE_M2_DUAL_VCPU -DSYLE_M2_VCPU_COUNT=4 -DSYLE_M2_HOST_PARALLEL -DSYLE_M2_NESTED';;
-      runtime) flags='-DSYLE_M2_RUNTIME_SMP -DSYLE_M2_DUAL_VCPU -DSYLE_M2_VCPU_COUNT=4 -DSYLE_M2_HOST_PARALLEL -DSYLE_M2_NESTED';;
+      windows) flags='-DSYLE_WINDOWS_GUEST -DSYLE_GUEST_SMP -DSYLE_GUEST_VCPU_COUNT=4 -DSYLE_HOST_PARALLEL -DSYLE_NESTED_VMX';;
+      runtime) flags='-DSYLE_RUNTIME_SMP -DSYLE_GUEST_SMP -DSYLE_GUEST_VCPU_COUNT=4 -DSYLE_HOST_PARALLEL -DSYLE_NESTED_VMX';;
     esac
     python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $flags -I"$build" "$here/firmware_install.c" -o "$build/test"

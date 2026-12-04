@@ -10,7 +10,7 @@ static bool firmware_exception_pending(const struct firmware_vm *vm){
 #endif
  return vm->bsp.gp.pending;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static uint64_t firmware_exception_info(const struct firmware_vm *vm){
  (void)vm;
 #ifdef SYLE_DEBUG_L1_PF
@@ -19,7 +19,7 @@ static uint64_t firmware_exception_info(const struct firmware_vm *vm){
  return 0x80000b0d;
 }
 #endif
-#if defined(SYLE_M2_WINDOWS) || defined(SYLE_M2_NESTED)
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_NESTED_VMX)
 /* The caller admits the fault and selects this vCPU's stopped VMCS.
  * Fault injection keeps RIP; the guest IDT is consumed on VM-entry. */
 static bool firmware_inject_gp(struct firmware_vcpu_execution *vcpu,uint64_t flags){
@@ -30,7 +30,7 @@ static bool firmware_inject_gp(struct firmware_vcpu_execution *vcpu,uint64_t fla
  return vcpu_gp_stage(&vcpu->gp,flags,0,pic_write);
 }
 #endif
-#ifndef SYLE_M2_WINDOWS
+#ifndef SYLE_WINDOWS_GUEST
 static bool firmware_inject_strict_gp(struct firmware_vm *vm,uint64_t rip,unsigned len){
  struct fbg_exit e={.rip=rip};struct fmm_memory m={.memory=&vm->memory};uint64_t ar,cs,v;
  const uint32_t zero[]={0x4016,0x4018,0x401a,0x4824,0x4826,0x6822};
@@ -59,7 +59,7 @@ static bool firmware_exception_entry(struct firmware_vm *vm){
  return true;
 }
 static bool firmware_exception_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  (void)reason;
 #ifdef SYLE_DEBUG_L1_PF
  if(vm->bsp.debug_pf.pending){

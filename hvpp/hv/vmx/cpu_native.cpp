@@ -2,7 +2,7 @@
 
 #include <stddef.h>
 
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
     extern "C" {
     #include "../../../include/syle/host_cpu.h"
     }
@@ -15,7 +15,7 @@ static_assert(offsetof(struct lvn_context, entry_status) == 140, "status offset"
 static_assert(offsetof(struct lvn_context, host_dr6) == 152, "dr6 offset");
 static_assert(offsetof(struct lvn_context, host_gdtr) == 160, "gdtr offset");
 static_assert(offsetof(struct lvn_context, host_idtr) == 170, "idtr offset");
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
     static_assert(offsetof(struct lvn_context, guest_dr6) == 216, "guest DR6 offset");
 #endif
 
@@ -23,7 +23,7 @@ volatile uint64_t lvn_armed_rip;
 static_assert(offsetof(struct lvn_context, fault_slot) == 184, "fault slot offset");
 static_assert(offsetof(struct lvn_context, entry_tsc) == 200, "entry TSC offset");
 static_assert(offsetof(struct lvn_context, exit_tsc) == 208, "exit TSC offset");
-#ifndef SYLE_M2_HOST_PARALLEL
+#ifndef SYLE_HOST_PARALLEL
     static volatile uint64_t ap_armed_rip;
     static lvn_context ap_probe = [] {
         lvn_context c{};
@@ -122,7 +122,7 @@ bool lvn_read_msr(void *ctx, uint32_t n, uint64_t *v) {
     }
 #endif
 
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
     bool lvn_read_ap_msr(uint32_t n, uint64_t *v) {
         lvn_context probe{};
         probe.fault_slot = smp_cpu_vmx_fault_slot();
@@ -138,7 +138,7 @@ bool lvn_write_msr(void *ctx, uint32_t n, uint64_t v) {
     auto *c = static_cast<lvn_context *>(ctx);
     return c && c->enabled && listed(n) && allowed(c) && lvn_write_raw(ctx, n, v);
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
     constexpr uint32_t native_osxsave = UINT32_C(1) << 18;
     constexpr uint32_t native_fsgsbase = UINT32_C(1) << 16;
 
@@ -180,7 +180,7 @@ static bool save(void *ctx, uint8_t *v) {
     auto *c = static_cast<lvn_context *>(ctx);
     if (!c || !c->enabled || !v || ((uintptr_t)v & 15) || !allowed(c))
         return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         if (c->extra_cr4 & native_osxsave)
             return legacy_xstate(c, v, false);
 #endif
@@ -195,7 +195,7 @@ static bool load(void *ctx, const uint8_t *v) {
     uint32_t mx = (uint32_t)v[24] | ((uint32_t)v[25] << 8) | ((uint32_t)v[26] << 16) | ((uint32_t)v[27] << 24);
     if (mx & ~c->mxcsr_mask)
         return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         if (c->extra_cr4 & native_osxsave) {
             if (v[512] & ~3u)
                 return false;
@@ -212,7 +212,7 @@ static bool load(void *ctx, const uint8_t *v) {
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(0));
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
     static bool pmu_vmread(uint64_t field, uint64_t *value) {
         unsigned char bad;
         __asm__ volatile("vmread %2,%1;setna %0" : "=qm"(bad), "=r"(*value) : "r"(field) : "cc", "memory");
@@ -321,7 +321,7 @@ bool lvn_enter(void *ctx) {
         c->exit = {};
     if (!c || !c->enabled || c->resume > 1 || !allowed(c))
         return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         bool switch_xcr = (c->extra_cr4 & native_osxsave) && c->guest_xcr0 != c->owner_xcr0;
         uint64_t cr4 = 0;
         if (switch_xcr) {
@@ -382,7 +382,7 @@ static bool bind(struct lvn_context *c, struct lvs_ops *o) {
         return false;
     uint32_t mask = (uint32_t)fx[28] | ((uint32_t)fx[29] << 8) | ((uint32_t)fx[30] << 16) | ((uint32_t)fx[31] << 24);
     c->mxcsr_mask = mask ? mask : 0xffbf;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         c->guest_dr6 = UINT64_C(0xffff0ff0);
         uint64_t fixed1;
         if (!lvn_read_msr(c, 0x489, &fixed1))
@@ -427,7 +427,7 @@ static bool bind(struct lvn_context *c, struct lvs_ops *o) {
 bool lvn_bind(struct lvn_context *c, struct lvs_ops *o) {
     return c && !c->fault_slot && bind(c, o);
 }
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
     bool lvn_bind_ap(struct lvn_context *c, struct lvs_ops *o) {
         if (!c || c->enabled || c->fault_slot)
             return false;

@@ -11,7 +11,7 @@ a=s.index('static bool disk_uart_outs_commit(')
 b=s.index('static bool disk_legacy_io(',a)
 Path(sys.argv[2]).write_text(s[a:b])
 PY
-for flags in "" "-DSYLE_M2_WINDOWS"; do
+for flags in "" "-DSYLE_WINDOWS_GUEST"; do
 ${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
  -fno-sanitize-recover=undefined -I"$build" "$here/uart_outs_owner.c" -o "$build/test"
 "$build/test"

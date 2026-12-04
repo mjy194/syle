@@ -51,7 +51,7 @@ int main(int argc,char **argv){
  assert(image[0]==0x563412&&image[31*1024+31]==0x563412&&image[32]==0);
  assert(firmware_display_stats().lit_pixels==256&&firmware_display_stats().frame_pixels==256);
  uint64_t first_ticks=firmware_display_stats().present_ticks;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(first_ticks>0);
 #endif
  assert(firmware_display_stats().frames==1);assert(firmware_display_present(&memory,&state,2,false)&&firmware_display_stats().frames==1);

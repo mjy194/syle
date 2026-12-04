@@ -3,7 +3,7 @@
 #include <stdio.h>
 #define FW_CPU_COUNT 4u
 static struct firmware_host_pool host_pool;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
 static unsigned fmp_owner(unsigned id){return id%host_pool.count;}
 #endif
 #include "selected.inc"
@@ -11,12 +11,12 @@ static void select_vmcs(struct firmware_cpu_session *s,uint64_t page){
  s->host.cpu.active=true;s->backend.bound=true;s->backend.active=true;s->backend.current=page;
 }
 int main(void){
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  host_pool.count=2;
 #endif
  select_vmcs(&host_pool.bsp,0);assert(!fmg_vmcs_selected());
  select_vmcs(&host_pool.bsp,0x2000);assert(fmg_vmcs_selected());
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  host_pool.selected=1;assert(!fmg_vmcs_selected());
  select_vmcs(&host_pool.aps[0].session,0x3000);assert(fmg_vmcs_selected());
  host_pool.bsp.backend.current=0;assert(fmg_vmcs_selected());

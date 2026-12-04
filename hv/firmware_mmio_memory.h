@@ -26,7 +26,7 @@ struct fmm_memory {
  bool (*nested_ram)(uint64_t,unsigned,uint64_t *);
  bool ap_startup_cache_state; /* Permit reset CD/NW while walking the AP startup mappings. */
 };
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 /* Pinned single-page RAM operand; permissions and A/D updates validated first.
  * Caller keeps guest execution serialized until consuming the returned pointer. */
 bool fmm_prepare_ram_operand(const struct fmm_memory*,uint64_t,unsigned,bool,uint8_t **);

@@ -34,7 +34,7 @@ static bool fmp_release_vcpus(void){
  return true;
 }
 
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_RUNTIME_PARALLEL
 static bool fmp_pick_vcpu(unsigned owner,unsigned *selected){
  unsigned first=owner?owner:FMP_HOST_CPUS;
  *selected=0;
@@ -45,7 +45,7 @@ static bool fmp_pick_vcpu(unsigned owner,unsigned *selected){
   unsigned id=first+cursor*FMP_HOST_CPUS;
   if(++cursor==count)cursor=0;
   struct firmware_ap_cpu *ap=&firmware_vm.aps[id-1];
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
   if(firmware_vm.nested_enabled&&firmware_vm.nested[id].pause_backoff){
    firmware_vm.nested[id].pause_backoff--;
    continue;
@@ -139,7 +139,7 @@ static bool fmp_runtime_round(unsigned ids[1+HOST_AP_LIMIT],enum lvs_result *bsp
   firmware_vm.selected_ap=ids[owner];
   if(!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))return false;
   bool ok=firmware_ap_dispatch_entry();
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
   /* A register-only KVM VMCS access with IF clear can continue on its
    * owner without waiting for the next rotation through the other vCPUs. */
   for(unsigned i=1;i<16&&ok&&firmware_vm.nested_enabled&&firmware_ap.runnable&&
@@ -176,7 +176,7 @@ static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
  if(!bsp_outcome&&!clock_sync())return false;
  for(unsigned owner=first;owner<FMP_HOST_CPUS;owner++){
   if(!fmp_pick_vcpu(owner,&ids[owner]))return false;
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
   if(firmware_vm.nested_enabled&&ids[owner]&&firmware_vm.nested[ids[owner]].entry.suspended){
    firmware_vm.selected_ap=ids[owner];
    if(!firmware_ap_step())return false;
@@ -211,7 +211,7 @@ static bool fmp_runtime_group(enum lvs_result *bsp_outcome){
    if(!ids[owner])continue;
    const struct firmware_ap_cpu *ap=&firmware_vm.aps[ids[owner]-1];
    if(
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
       (firmware_vm.nested_enabled&&firmware_vm.nested[ids[owner]].entry.suspended)||
 #endif
       !ap->runnable||ap->last_reason==40||ap->last_reason==52)ids[owner]=0;

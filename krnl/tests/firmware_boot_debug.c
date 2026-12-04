@@ -7,7 +7,7 @@ int main(void){struct fbd_bank d={0};uint64_t r[16]={0};uint8_t b[]={15,35,0xc2}
  b[1]=0x21;r[2]=0;s=(struct sink){0};assert(fbd_apply(&d,r,0x1000,2,0x210,3,b,3,&s,write)&&r[2]==0x1234);
  b[1]=0x23;r[2]=0x800000000000;assert(!fbd_apply(&d,r,0x1000,2,0x200,3,b,3,&s,write));b[2]=0xfa;r[2]=1;assert(!fbd_apply(&d,r,0x1000,2,0x207,3,b,3,&s,write));r[2]=0x400;s=(struct sink){0};assert(fbd_apply(&d,r,0x1000,2,0x207,3,b,3,&s,write));
  b[1]=0x21;b[2]=0xf4;s=(struct sink){0};assert(fbd_apply(&d,r,0x1000,0x10002,0x416,3,b,3,&s,write));assert(r[4]==0xffff0ff0&&s.count==3&&s.field[0]==0x6820&&s.field[1]==0x681c&&s.field[2]==0x681e);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  d.single_step=true;
  s=(struct sink){0};assert(fbd_apply(&d,r,0x1000,2,0x416,3,b,3,&s,write));
  assert(r[4]==0xffff4ff0&&s.value[0]==0xffff4ff0&&d.single_step);

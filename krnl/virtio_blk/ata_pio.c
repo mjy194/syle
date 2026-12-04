@@ -21,7 +21,7 @@ static bool wait(bool drq){
  }
  return bad();
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static void out32(uint16_t port,uint32_t value){
  __asm__ volatile("outl %0,%1"::"a"(value),"d"(port):"memory");
 }
@@ -33,7 +33,7 @@ static bool command(uint64_t lba,unsigned count,uint8_t cmd){
  out8(0x1f2,(uint8_t)count);out8(0x1f3,(uint8_t)lba);out8(0x1f4,(uint8_t)(lba>>8));out8(0x1f5,(uint8_t)(lba>>16));out8(0x1f7,cmd);delay();return wait(true);
 }
 static bool read_sector(void*x,uint64_t lba,uint8_t b[512]){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(dma_port)return dma_transfer(x,false,lba,1,b);
 #endif
  (void)x;if(!b||!command(lba,1,0x20))return bad();
@@ -42,7 +42,7 @@ static bool read_sector(void*x,uint64_t lba,uint8_t b[512]){
  delay();return wait(false);
 }
 static bool write_sector(void*x,uint64_t lba,const uint8_t b[512]){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(dma_port)return dma_transfer(x,true,lba,1,(uint8_t*)b);
 #endif
  (void)x;if(!b||!command(lba,1,0x30))return bad();
@@ -73,7 +73,7 @@ bool syle_ata_bind(struct vrw_store*out){
  if((id[83]&(1u<<10))&&sectors!=((uint64_t)id[100]|((uint64_t)id[101]<<16)|
     ((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48)))return bad();
  if(!sectors||sectors>0x0fffffff||!(id[49]&512)||(id[83]&0xc000)!=0x4000||!(id[83]&0x1000))return bad();
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(!dma_bind(id[49]))return bad();
  if(dma_port){
   batch.sectors=VRW_BATCH_SECTORS;batch.transfer=dma_transfer;
@@ -96,7 +96,7 @@ bool syle_ata_close(void){
  if(failed)return false;
  if(!ready)return true;
  if(!flush(0))return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(dma_port){
   if((in8(dma_port)&1)||(in8(dma_port+2)&1))return bad();
   pci_write(4,(pci_read(4)&65535)&~4u);

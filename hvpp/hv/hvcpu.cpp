@@ -380,7 +380,7 @@ namespace syle {
             out = _debug->address[reg - CPU_DR0];
             return true;
         }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
             if (reg == CPU_DR6) {
                 if (!_native)
                     return false;
@@ -441,7 +441,7 @@ namespace syle {
             _debug->address[reg - CPU_DR0] = value;
             return true;
         }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
             if (reg == CPU_DR6) {
                 if (!_native)
                     return false;

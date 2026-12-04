@@ -27,8 +27,8 @@ EOF
 for profile in default windows runtime; do
     flags=''
     case "$profile" in
-      windows) flags='-DSYLE_M2_WINDOWS';;
-      runtime) flags='-DSYLE_M2_RUNTIME_SMP';;
+      windows) flags='-DSYLE_WINDOWS_GUEST';;
+      runtime) flags='-DSYLE_RUNTIME_SMP';;
     esac
     ${CC:-cc} -std=c11 -Wall -Wextra -Werror -I"$root" $flags \
         -DMG_NATIVE_GUEST_PF -DMG_DIAGNOSTIC_GUEST_PF -fsyntax-only \

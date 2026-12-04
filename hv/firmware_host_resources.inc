@@ -7,14 +7,14 @@ static int fmg_acquire_cpus(void *ctx){
  host_pool.baseline_pages=pmm_get_stats().allocated_pages;
  host_pool.resources_started=true;
  if(!firmware_cpu_reset_closed(&host_pool.bsp))goto done;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  if(!host_pool.count||!lvb_bind_owned(&host_pool.bsp.backend,&memory_ops,&host_pool.bsp.ops,false)||
     !lvb_is_owner(&host_pool.bsp.backend)||host_pool.bsp.backend.apic_id!=host_pool.bsp_id)goto done;
 #else
  if(!lvb_bind(&host_pool.bsp.backend,&memory_ops,&host_pool.bsp.ops))goto done;
 #endif
  if(!enable()||!lvh_open_cpu(&host_pool.bsp.host,&host_pool.bsp.ops))goto done;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  for(unsigned id=1;id<FMP_HOST_CPUS;id++)
   if(!fmp_call(id,FMP_ACQUIRE,0,0))goto done;
 #endif
@@ -26,7 +26,7 @@ static int fmg_release_cpus(void *ctx){
  struct host_context saved=fmg_enter();int result=1;
  host_pool.resources_ready=false;
  if(!host_pool.resources_started){result=0;goto done;}
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  for(unsigned id=1;id<FMP_HOST_CPUS;id++){
   struct firmware_cpu_session *s=&host_pool.aps[id-1].session;
   if((s->backend.bound||s->control.vmxe_changed)&&!fmp_call(id,FMP_CLOSE,0,0))goto done;

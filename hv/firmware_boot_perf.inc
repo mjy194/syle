@@ -187,13 +187,13 @@ static bool perf_bsp_watch(uint64_t ref){
  log_text(" branch=");log_text(bsp_branch);
  perf_number(" exits=",fmg_observed);perf_number(" last_exit=",fmg_reason);
  perf_number(" halted=",firmware_vm.bsp.halt.halted);
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
  perf_number(" parked=",firmware_vm.bsp_halted);
 #endif
  perf_vmcs_field(" rip=",0x681e);perf_vmcs_field(" rflags=",0x6820);
  perf_vmcs_field(" activity=",0x4826);perf_vmcs_field(" blocking=",0x4824);
  perf_vmcs_field(" entry_event=",0x4016);
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  if(firmware_vm.nested_enabled&&firmware_vm.nested[0].entry.suspended){
   perf_number(" nested_halted=",firmware_vm.nested[0].entry.halted);
   perf_number(" nested_if=",firmware_vm.nested[0].entry.halt_if);
@@ -205,7 +205,7 @@ static bool perf_bsp_watch(uint64_t ref){
  }
 #endif
  const struct guest_apic *apic=&firmware_vm.bsp.firmware_apic.device.apic;
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  if(firmware_vm.smp.handoff)apic=&firmware_vm.bsp.lapic;
 #endif
  if(firmware_vm.interrupts.active)apic=&firmware_vm.bsp.lapic;

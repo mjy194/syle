@@ -36,7 +36,7 @@ static const struct {struct loader_allocate allocate;struct loader_pointer madt,
 };
 _Static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof ((struct ffc_state*)0)->smp_directory,
                "fw_cfg wire layout");
-#ifndef SYLE_M2_WINDOWS
+#ifndef SYLE_WINDOWS_GUEST
 static void put_be32(uint8_t *p,uint32_t value){
  for(unsigned i=0;i<4;i++)p[3-i]=(uint8_t)(value>>(8*i));
 }
@@ -44,7 +44,7 @@ static void put_le(uint8_t *p,unsigned width,uint64_t value){
  for(unsigned i=0;i<width;i++)p[i]=(uint8_t)(value>>(8*i));
 }
 #endif
-#ifndef SYLE_M2_WINDOWS
+#ifndef SYLE_WINDOWS_GUEST
 static const uint8_t madt_header[44]={
  'A','P','I','C',0,0,0,0,5,0,'S','Y','L','E',' ',' ',
  'S','Y','L','E',' ','S','M','P',1,0,0,0,'S','Y','L','E',1,0,0,0,
@@ -67,7 +67,7 @@ static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 #endif
 static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  {
   if(selector==0x19){*n=SYLE_ACPI_WIN_DIRECTORY_BYTES;return s->smp_directory;}
   if(selector==0x21){*n=s->win_tables_size;return s->win_tables;}
@@ -98,7 +98,7 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  default:return 0;
  }
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 unsigned ffc_windows_table_limit(const struct ffc_state*s){
  size_t n=0;
  if(s->selector==0x19||s->selector==0x21||s->selector==0x22)(void)item(s,s->selector,&n);
@@ -113,7 +113,7 @@ bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
 #endif
  *s=(struct ffc_state){.ready=true,.cpu_count_le={(uint8_t)cpu_count,0}};
 #ifdef FFC_RAMFB
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  {
   if(!syle_acpi_build_windows_fwcfg(cpu_count,s->win_tables,sizeof s->win_tables,&s->win_tables_size,
                                      s->win_loader,sizeof s->win_loader,s->smp_directory,sizeof s->smp_directory))

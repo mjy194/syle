@@ -26,7 +26,7 @@ bool fvp_reset_plan(const struct fwl_request*r,uint64_t eptp,const struct lvp_ca
  uint32_t pw=B(7)|B(9)|B(10)|B(11)|B(12)|B(15)|B(16)|B(19)|B(20)|B(23)|B(24)|B(29)|B(30)|B(31);
  uint32_t ew=B(2)|B(14)|B(15),xw=B(2)|B(9)|(15u<<18),sw=B(1)|B(6)|B(7);
  uint32_t pin_wanted=0x49;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  /* Virtual-NMI blocking is owned by the guest VMCS until guest IRET. */
  pin_wanted|=(uint32_t)(c->pin>>32)&B(5);
 #endif
@@ -37,7 +37,7 @@ bool fvp_reset_plan(const struct fwl_request*r,uint64_t eptp,const struct lvp_ca
 #define W(k,v) do{if(!add(&p,(k),(v)))return false;}while(0)
  W(0x4000,pin);W(0x4002,pri);W(0x401e,sec);W(0x4012,en);W(0x400c,ex);
  W(0x201a,eptp);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  /* Let the guest IDT handle software breakpoints and normal faults from
   * reset. Debug-register and undefined-instruction exits remain observable. */
  W(0x4004,B(1)|B(6));

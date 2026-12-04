@@ -25,7 +25,7 @@ int main(void){
  check(0xcfb,false,1);check(0xcfb,true,1);
  check(0xcf9,false,2);check(0xcf9,true,2);
  firmware_vm.bsp.native.gpr[0]=0xfe;check(0x64,false,2);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  check(0x64,true,0);firmware_vm.bsp.native.gpr[0]=0x20;check(0x64,false,0);
 #else
  check(0x64,true,2);firmware_vm.bsp.native.gpr[0]=0x20;check(0x64,false,2);

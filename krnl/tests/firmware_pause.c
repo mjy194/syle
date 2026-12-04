@@ -86,7 +86,7 @@ static void real_pause(struct firmware_memory*m){
  m->quarantined=false;
  puts("real-mode PAUSE: owned bytes, segment/event gates, all read/write failures and no retry PASS");
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static void windows_user_pause(struct firmware_memory *m){
  const uint64_t rip=UINT64_C(0x00007ff8a28c7bc1);
  uint64_t pml4=0x1000+8*((rip>>39)&511),pdpt=0x2000+8*((rip>>30)&511);
@@ -120,7 +120,7 @@ int main(void){
  uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672);assert(code&&vars);
  struct sg_memory_ops ops={&h,alloc,release,map,wb};assert(fwm_prepare(m,&ops,code,3653632,vars,540672,36));
  real_pause(m);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  windows_user_pause(m);
  assert(fwm_release(m)&&!h.live);free(code);free(vars);free(h.bytes);free(m);
  puts("Windows CPL3 PAUSE: two-byte retirement and supervisor-page rejection PASS");

@@ -17,7 +17,7 @@ static bool linux_lapic_after(unsigned cpu,unsigned vector,uint64_t reason,uint6
  assert(cpu==2&&vector==32&&reason==48&&vectoring==0x80000020&&entered);
  ++lapic_calls;return !fail_lapic;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool win_sync_paging(struct cpu_control_state *state){(void)state;assert(lapic_calls);return true;}
 #endif
 #include "collect.inc"
@@ -32,7 +32,7 @@ static void reset(void){
 }
 int main(void){
  reset();firmware_ap.execution.gp.pending=true;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  firmware_ap.execution.native_paging=true;
 #endif
  assert(firmware_ap_collect_exit(LVS_EXIT,32)&&!failures&&gp_calls==1&&lapic_calls==1);

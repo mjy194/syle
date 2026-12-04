@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "uefi-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "SYLE_UEFI_RUNTIME": "ON",
+        "VCPUS": "1",
+        "MEMORY_MIB": "1024",
+        "WINDOWS": "OFF",
+        "HOST_PARALLEL": "OFF",
+        "RUNTIME_VCPUS": "OFF",
+        "NESTED": "OFF",
+        "KERNEL_DEBUG": "OFF"
+      }
+    },
+    {
+      "name": "linux-default",
+      "displayName": "Linux UEFI Guest (1 vCPU)",
+      "inherits": "uefi-base"
+    },
+    {
+      "name": "linux-nested",
+      "displayName": "Linux UEFI Guest with Nested VMX",
+      "inherits": "uefi-base",
+      "cacheVariables": {
+        "NESTED": "ON"
+      }
+    },
+    {
+      "name": "windows-4vcpu-nested",
+      "displayName": "Windows UEFI Guest (4 vCPU, Host Parallel, Nested VMX)",
+      "inherits": "uefi-base",
+      "cacheVariables": {
+        "WINDOWS": "ON",
+        "VCPUS": "4",
+        "MEMORY_MIB": "4096",
+        "HOST_PARALLEL": "ON",
+        "NESTED": "ON"
+      }
+    },
+    {
+      "name": "runtime-smp-nested",
+      "displayName": "Runtime SMP Guest (4 Host CPUs, Nested VMX + Timer)",
+      "inherits": "uefi-base",
+      "cacheVariables": {
+        "RUNTIME_VCPUS": "ON",
+        "VCPUS": "4",
+        "HOST_PARALLEL": "ON",
+        "NESTED": "ON",
+        "NESTED_VMX_TIMER": "ON"
+      }
+    }
+  ]
+}

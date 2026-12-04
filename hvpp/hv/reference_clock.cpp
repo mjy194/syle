@@ -73,7 +73,7 @@ bool frc_page_start(struct firmware_reference_clock *clock, struct lhcr_source *
         return frc_stop(clock, source, ops);
     clock->read = ops->read;
     clock->fallback = *source;
-    clock->view = (const struct m2_hv_tsc_page *)view;
+    clock->view = (const struct syle_hv_tsc_page *)view;
     clock->last = last;
     source->sample = frc_sample;
     source->ctx = clock;

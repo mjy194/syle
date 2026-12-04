@@ -8,11 +8,11 @@ int main(void){assert(fboot_preemption_resume(52,0x33,0x202,0,0,0x400,0,0));asse
  struct fcp_result r;assert(fboot_query(&h,true,1,0,&r)&&(r.d&0x2008)==0x2008);
  assert(fboot_query(&h,true,0,0,&r)&&r.a==0x15);
  assert(fboot_query(&h,true,0x15,0,&r)&&r.a==1&&r.b==1&&r.c==10000000);
-#ifndef SYLE_M2_WINDOWS
+#ifndef SYLE_WINDOWS_GUEST
  assert(fboot_query(&h,true,7,0,&r)&&!r.a&&!r.b&&!r.c&&!r.d);
 #endif
  assert(fboot_query(&h,true,0x80000001,0,&r)&&(r.d&0x20000800)==0x20000800);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(!(r.d&(1u<<20))&&!r.c);
  struct win_cpu_identity identity={.signature=0xa06a4,.brand={{1,2,3,4},{5,6,7,8},{9,10,11,12}}};
  struct fcp_result reported={0x600,22u<<16,13,17};

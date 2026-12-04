@@ -20,7 +20,7 @@ enum fat_result fhl_handle(struct fhl_state*s,struct firmware_memory*memory,bool
  struct fhl_trace t={.reason=v[0],.rip=v[1],.flags=v[3],.blocking=v[4],.activity=v[20]};
  if(trace)*trace=t;
  bool controls_ok=v[10]==0xc2;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  controls_ok|=v[10]==(0xc2|(1u<<25))&&(v[9]&((1u<<12)|(1u<<3)))==(1u<<3);
 #endif
  if(v[0]!=12||v[2]!=1||!flags_ok(v[3])||!(v[3]&0x200)||v[4]>2||v[5]||
@@ -63,7 +63,7 @@ enum fat_result fhl_after(struct fhl_state*s,bool exclusive,bool proven,bool inj
  for(unsigned i=0;i<sizeof fields/sizeof*fields;i++)if(!r(c,fields[i],&v[i]))return fatal(s);
  if(trace)*trace=(struct fhl_trace){.reason=v[0],.rip=v[1],.flags=v[2],.blocking=v[3],.activity=v[4]};
  uint64_t shadow=v[3];
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  /* An exit inside the handler can still carry virtual-NMI blocking. */
  if(injected)shadow&=~UINT64_C(8);
 #endif

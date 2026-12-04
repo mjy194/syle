@@ -115,7 +115,7 @@ static void platform_log(void *context, const char *text) {
 }
 /* Update only the first sector of the preallocated SYLELOG1 file. The
  * loader owns the filesystem until the final memory-map transaction. */
-#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_FIRMWARE_DISK)
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_FIRMWARE_DISK)
 static EFI_FILE_HANDLE early_file;
 static char early_payload[496];
 static UINT32 early_used,early_sequence;
@@ -405,7 +405,7 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     boot.kernel_entry = plan.entry;
     log_text("BOOT.KERNEL_LOADED base="); log_hex(kernel_base);
     log_text("BOOT.KERNEL_ENTRY="); log_hex(plan.entry);
-#if defined(SMP_TEST) || defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SMP_TEST) || defined(SYLE_HOST_PARALLEL)
     /* Reserve before the final memory-map/EBS transaction. No firmware AP
      * callback survives EBS; the kernel starts its AP with INIT/SIPI. */
     EFI_PHYSICAL_ADDRESS trampoline=0xfffff;

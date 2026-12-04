@@ -24,7 +24,7 @@
     };
 
     struct lvs_image {
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
                 SYLE_LVS_ALIGNAS(64) uint8_t fx[576];
 #else
             SYLE_LVS_ALIGNAS(16) uint8_t fx[512];
@@ -191,7 +191,7 @@
     struct fbd_bank {
             uint64_t address[4];
             bool failed, busy;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
                 bool single_step;
 #endif
 

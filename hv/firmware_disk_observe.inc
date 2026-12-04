@@ -17,7 +17,7 @@
 static bool disk_transport_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *bytes,size_t size){
 #ifdef SYLE_FIRMWARE_PERSISTENT
  bool retain=false;
-#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
  retain=win_warm_restart;
 #endif
  return persistent_init(vm,io,bytes,size,retain);
@@ -152,7 +152,7 @@ static bool disk_cpu_msr(uint64_t g[15],struct lvs_state *saved,struct lmc_state
   if(!pic_write(0,0x681e,rip+len))return false;
   if(reason==31){
    g[0]=id==0x3a?1:0;
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
    if(id==0x3a&&firmware_vm.nested_enabled)g[0]|=4; /* Locked, VMX permitted outside SMX. */
 #endif
    g[3]=0;
@@ -170,7 +170,7 @@ static bool disk_cr_encoding(uint64_t rip,uint64_t q,unsigned len){
 static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,unsigned len,bool scaled_tsc){
  if(rip>UINT64_MAX-len||(((rip+len)>>47)!=0&&((rip+len)>>47)!=0x1ffff))return false;
  uint64_t primary,secondary,eptp;
-#ifndef SYLE_M2_WINDOWS
+#ifndef SYLE_WINDOWS_GUEST
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t regs[16],rsp;
  static const unsigned rm[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
  if(!rd(0x681c,&rsp))return false;
@@ -178,7 +178,7 @@ static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,un
  if(!rd(0x4002,&primary)||!(primary&0x200)||
     !rd(0x401e,&secondary)||secondary!=(0xc2|(scaled_tsc?1u<<25:0))||
     !rd(0x201a,&eptp)||eptp!=firmware_vm.memory.eptp)return false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  /* VMX supplies both the decoded instruction length and linear address.
   * VPID is disabled by the checked secondary controls, so the next entry
   * invalidates the guest translations on this vCPU. */
@@ -188,7 +188,7 @@ static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,un
 #else
  for(unsigned i=0;i<16;i++)regs[i]=i==4?rsp:g[rm[i]];
  if(!fbinv_decode(bytes,n,len,regs,linear))return false;
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_RUNTIME_PARALLEL
  /* INVLPG targets this guest CPU. With VPID disabled VM entry already
   * flushes its guest translations. The EPT mappings did not change. */
  if(FW_CPU_COUNT<=32&&!FW_SHARED_INVEPT())return false;
@@ -203,7 +203,7 @@ static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,un
 
 static bool disk_invlpg(uint64_t rip,uint64_t linear,unsigned len){
  bool scaled=false;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  scaled=win_bsp_tsc.sequence!=0;
 #endif
  return irq_identity()&&disk_cpu_invlpg(firmware_vm.bsp.native.gpr,rip,linear,len,scaled);
@@ -230,11 +230,11 @@ static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint6
  block||pending||vector||!rd(0x4016,&event)||event)return false;
  static const unsigned map[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};
  for(unsigned i=0;i<16;i++){if(i==4){if(!rd(0x681c,&r[i]))return false;}else r[i]=firmware_vm.bsp.native.gpr[map[i]];}
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  firmware_vm.bsp.debug.single_step=(firmware_vm.bsp.native.guest_dr6&(1u<<14))!=0;
 #endif
  if(!fbd_apply(&firmware_vm.bsp.debug,r,rip,flags,q,len,b,n,0,irq_write)){if(firmware_vm.bsp.debug.failed)firmware_vm.bsp.debug_read.failed=true;return false;}
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if((q&0x17)==0x16&&firmware_vm.bsp.debug.single_step)
   win_first_exit(&win_step_read_seen,"WIN.DR6 guest_read_BS_rip=",rip);
  if((q&0x17)==6)firmware_vm.bsp.native.guest_dr6=UINT64_C(0xffff0ff0)|((uint64_t)firmware_vm.bsp.debug.single_step<<14);
@@ -245,7 +245,7 @@ static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint6
 
 #include "../hvpp/vm/devices/legacy_isa.h"
 #include "linux_pic04_runtime.h"
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now);
 #endif
 static bool disk_tick(struct firmware_vm *vm){
@@ -254,19 +254,19 @@ static bool disk_tick(struct firmware_vm *vm){
  uint64_t d=vm->bsp.firmware_apic.reference-vm->bsp.firmware_apic.clock.timer.origin;
  if(d/10000000>UINT64_MAX/LPIT_HZ)return false;
  uint64_t t=d/10000000*LPIT_HZ+d%10000000*LPIT_HZ/10000000;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(!firmware_hpet_tick(vm,vm->bsp.firmware_apic.reference))return false;
 #endif
  return lpd_tick(&vm->devices.state->legacy,t);
 }
 static bool disk_legacy_init(struct firmware_vm *vm){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  const uint8_t pic_sources=57; /* timer, PCI serial, ISA UART, block IRQ */
 #else
  const uint8_t pic_sources=49; /* timer, ISA UART, block IRQ */
 #endif
  if(vm->devices.state->legacy_ready||!lpd_init_sources(&vm->devices.state->legacy,(uint64_t)(uintptr_t)&vm->devices.state->legacy,pic_sources))return false;
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  vm->devices.state->legacy.replay_periodic=true;
 #endif
  vm->devices.state->legacy_ready=true;return disk_tick(vm);
@@ -403,14 +403,14 @@ static bool disk_input(void){
  return true;
 }
 
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #include "arch/x86/code_segment.h"
 #endif
 static bool disk_cs_identity(uint64_t cs,uint64_t ar){
  /* CS.limit and its granularity are ignored for 64-bit code. */
  if(!(cs&7))return (ar&~UINT64_C(0x8001))==0x209a;
  uint64_t base,limit,ss,ssar;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  /* Long-mode user CS and SS ignore segment limits and granularity. */
  if(win_irq_active()&&x86_flat_user32_cs(cs,ar))
   return rd(0x6808,&base)&&!base&&rd(0x4802,&limit)&&limit==UINT32_MAX&&

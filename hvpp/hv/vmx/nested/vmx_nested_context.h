@@ -20,8 +20,8 @@
 #define SYLE_VMX_NESTED_MAX_FIELDS 96u
 #endif
 
-#ifndef SYLE_M2_VCPU_COUNT
-#define SYLE_M2_VCPU_COUNT 1
+#ifndef SYLE_GUEST_VCPU_COUNT
+#define SYLE_GUEST_VCPU_COUNT 1
 #endif
 
     struct nested_page_budget {
@@ -29,25 +29,25 @@
             unsigned pages;
     };
 
-#if defined(SYLE_M2_RUNTIME_SMP) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
 #define NESTED_L1_CPUS 16u
-#elif defined(SYLE_M2_RUNTIME_SMP)
+#elif defined(SYLE_RUNTIME_SMP)
 #define NESTED_L1_CPUS 8u
-#elif defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#elif defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
 #define NESTED_L1_CPUS (1u + HOST_AP_LIMIT)
 #else
-#define NESTED_L1_CPUS SYLE_M2_VCPU_COUNT
+#define NESTED_L1_CPUS SYLE_GUEST_VCPU_COUNT
 #endif
 
 /* KVM can initialize every L2 vCPU on the same L1 CPU before running it. */
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
-#define NESTED_PARKED_VMCS (SYLE_M2_VCPU_COUNT - 1u)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+#define NESTED_PARKED_VMCS (SYLE_GUEST_VCPU_COUNT - 1u)
 #else
 #define NESTED_PARKED_VMCS (NESTED_L1_CPUS > 1 ? NESTED_L1_CPUS - 1 : 1)
 #endif
 
-#if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_NESTED_VMX_TIMER) && NESTED_L1_CPUS > 2
-#define SYLE_M2_L2_TSC_SCALING
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_NESTED_VMX_TIMER) && NESTED_L1_CPUS > 2
+#define SYLE_L2_TSC_SCALING
 #endif
 
     struct nested_l1_context {
@@ -78,13 +78,13 @@
                     uint64_t timer_deadline;
                     bool timer_enabled;
 #endif
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
                     uint32_t tsc_sequence;
 #endif
 #ifdef SYLE_TRACE_L2_CLOCK
                     bool trace_timer_pending;
 #endif
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
                     bool prefetched;
                     enum lvs_result outcome;
 #endif
@@ -92,7 +92,7 @@
 
             struct nested_ept_sparse composed;
             struct nested_page_budget composed_budget;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
             struct {
                     uint64_t root_hpa, eptp;
                     unsigned pages;
@@ -103,7 +103,7 @@
              * VMCLEAR, VMXOFF or guest teardown ends the VMCS02 lifetime. */
             struct {
                     uint64_t page, fields[SYLE_VMX_NESTED_MAX_FIELDS];
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
                     uint64_t tsc_multiplier;
 #endif
                     bool launched;

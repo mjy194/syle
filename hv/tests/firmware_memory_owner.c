@@ -1,6 +1,7 @@
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/boot/firmware_memory_api.h"
+#include "../../hvpp/boot/uefi_machine.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../linux_host_clock_runtime.h"
 #include <assert.h>
@@ -24,7 +25,7 @@ static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory;
 static bool observation_deferred, observation_finished, console_sample_quiet;
 static struct { bool failed; unsigned dropped_bytes, encoded_bytes; } observation_trace;
 static unsigned depth, dma_closes, store_closes, memory_closes, memory_retains;
-static unsigned fresh_domains, runtime_prepares;
+static unsigned fresh_domains, runtime_prepares, machine_reaps;
 static uint64_t allocated_pages;
 struct host_context { unsigned token; };
 struct page_stats { uint64_t allocated_pages; };
@@ -121,6 +122,12 @@ bool fwm_cpp_release(struct firmware_memory *memory) {
     return true;
 }
 
+bool syle_uefi_machine_reap(void) {
+    assert(depth == 1 && firmware_vm.control.owned && memory_info.phase == fwm_cpp_closed);
+    ++machine_reaps;
+    return true;
+}
+
 #include "managed_memory.inc"
 
 static void setup(void) {
@@ -131,7 +138,7 @@ static void setup(void) {
     memory_bound = win_warm_restart = dma_active = fail_dma = fail_memory = false;
     observation_deferred = observation_finished = console_sample_quiet = false;
     dma_closes = store_closes = memory_closes = memory_retains = 0;
-    fresh_domains = runtime_prepares = 0;
+    fresh_domains = runtime_prepares = machine_reaps = 0;
     host_pool.resources_ready = true;
     host_pool.bsp.host.cpu.active = true;
     host_pool.bsp.host.vmcs.detached = true;
@@ -186,12 +193,12 @@ int main(void) {
     fail_dma = true;
     assert(fmg_release(&firmware_vm));
     assert(firmware_vm.control.owned && firmware_vm.control.failed && dma_active);
-    assert(dma_closes == 1 && !store_closes && !memory_closes);
+    assert(dma_closes == 1 && !store_closes && !memory_closes && !machine_reaps);
     assert(firmware_vm.control.baseline_pages == 100 && memory_info.phase == fwm_cpp_retained);
     fail_dma = false;
     assert(!fmg_release(&firmware_vm));
     assert(!firmware_vm.control.owned && memory_info.phase == fwm_cpp_closed && allocated_pages == 100);
-    assert(dma_closes == 2 && store_closes == 1 && memory_closes == 1);
+    assert(dma_closes == 2 && store_closes == 1 && memory_closes == 1 && machine_reaps == 1);
     assert(!fmg_release(&firmware_vm) && memory_closes == 1);
 
     // Recovery also forces cold cleanup if the caller has not cleared its warm

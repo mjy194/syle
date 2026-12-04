@@ -14,7 +14,7 @@ static const struct hv_instance_resources fmg_resources={acquire_cpus,release_cp
 static int prepare(void *context, uint64_t profile) {
     assert(context == &firmware_vm && profile == 1);
     assert(firmware_vm.control.installed && firmware_vm.selected_ap == 1);
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
     assert(firmware_vm.nested_current == firmware_vm.nested);
 #endif
     assert(syle_vm_create_devices());

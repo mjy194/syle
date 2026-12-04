@@ -9,7 +9,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$@" -DSYLE_FIRMW
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 }
 check_cpu
-check_cpu -DSYLE_M2_WINDOWS
+check_cpu -DSYLE_WINDOWS_GUEST
 python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$here/linux_gs_commit.c" "$here/../../hvpp/vm/vcpu/msr.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$tmp/gs"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/gs"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr.c" -o "$tmp/windows-msr"
@@ -27,5 +27,5 @@ s=Path(sys.argv[1]).read_text()
 a=s.index('static bool lvn_pmu_probe(');b=s.index('\n#endif',a)
 Path(sys.argv[2]).write_text(s[a:b])
 PYPMU
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DSYLE_M2_WINDOWS -I"$tmp" "$here/guest_pmu.c" "$here/../../hvpp/vm/vcpu/ext/pmu.cpp" -o "$tmp/pmu"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DSYLE_WINDOWS_GUEST -I"$tmp" "$here/guest_pmu.c" "$here/../../hvpp/vm/vcpu/ext/pmu.cpp" -o "$tmp/pmu"
 "$tmp/pmu"

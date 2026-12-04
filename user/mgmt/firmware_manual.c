@@ -8,7 +8,7 @@ static void print(const char *s) {
     syle_guest_call(1,(uintptr_t)s,n);
 }
 
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
 static unsigned select_vcpus(void) {
     unsigned count=0;
     bool invalid=false;
@@ -31,24 +31,24 @@ static unsigned select_vcpus(void) {
 void firmware_lifecycle_main(void) {
     int64_t handle=0;
     bool running=false, attached=false, failed=false, powered_off=false;
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
     unsigned vcpus=0;
 #endif
     const char *menu="\nM2 [c]reate "
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
         "[n]ested create "
 #endif
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
         "[v]CPU count "
 #endif
         "[s]tart/resume [p]ause [a]ttach [d]estroy [q]uit\n";
     bool no_uart=(syle_guest_call(SYLE_HOST_CONSOLE_RECV,0,0)==SYLE_HOST_CONSOLE_UNAVAILABLE);
-#ifdef SYLE_M2_AUTOSTART
+#ifdef SYLE_AUTOSTART
     no_uart=true;
 #endif
     if (no_uart) {
         print("[2/6] MGMT: Bare-metal auto-start (no host UART), creating Win11 VM...\n");
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
         uint64_t profile=SYLE_GUEST_NESTED_BOOT_PROFILE;
 #else
         uint64_t profile=SYLE_GUEST_BOOT_PROFILE;
@@ -102,18 +102,18 @@ void firmware_lifecycle_main(void) {
             attached=false;
             print(menu);
         } else if (!handle && (key=='c'
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
                                || key=='n'
 #endif
                                )) {
             uint64_t profile=key=='c'?SYLE_GUEST_BOOT_PROFILE:SYLE_GUEST_NESTED_BOOT_PROFILE;
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
             profile|=(uint64_t)vcpus<<SYLE_GUEST_CREATE_VCPU_SHIFT;
 #endif
             handle=syle_guest_call(SYLE_GUEST_CREATE,0,profile);
             if (handle<=0) {syle_guest_call(SYLE_GUEST_REAP,0,0);handle=0;failed=true;break;}
             print("M2 ready\n");
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
         } else if (key=='v' && !handle) {
             unsigned count=select_vcpus();
             if (count) vcpus=count;

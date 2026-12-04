@@ -5,7 +5,7 @@ static struct {
  uint64_t rip,gpa;
  uint8_t bytes[15];size_t count;
 } pci_pt_failure;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static void pci_pt_failure_tail(void){
  if(!pci_pt_failure.stage)return;
  log_text("PCI_PT.FAILURE_TAIL stage=");log_hex(pci_pt_failure.stage);
@@ -18,7 +18,7 @@ static void pci_pt_failure_tail(void){
 }
 #endif
 static void pci_pt_log_walk(const struct fmm_memory *m,uint64_t address,const char *path){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint64_t table=m->cr3&WIN_PHYS_PAGE_MASK;
  for(unsigned level=0;level<4;level++){
   uint64_t slot=table+((address>>(39-level*9))&511)*8,entry;
@@ -85,7 +85,7 @@ static bool pci_pt_instruction_failed(const char *reason,unsigned cpu,const stru
  return false;
 }
 #include "guest_mmio_string.h"
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool pci_pt_string_mmio(const struct fmm_memory *m,const struct fat_exit *e,
  uint64_t g[15],const struct guest_mmio_string *s){
  bool write=!!(e->qualification&2);
@@ -115,7 +115,7 @@ static bool pci_pt_cpu_mmio(const struct fmm_memory *m,const struct fat_exit *e,
     (e->blocking&~UINT64_C(8))||e->pending_debug||e->dr7!=0x400)return pci_pt_mmio_failed(1,m,e);
  uint64_t regs[16];for(unsigned i=0;i<16;i++)regs[i]=i==4?e->rsp:g[indices[i]];
  uint8_t bytes[15];size_t n=fmm_fetch(m,e->rip,bytes);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  struct guest_mmio_string string;
  if(guest_mmio_string_decode(bytes,n,e->rip,regs,e->rflags,&string))
   return pci_pt_string_mmio(m,e,g,&string);
@@ -127,7 +127,7 @@ static bool pci_pt_cpu_mmio(const struct fmm_memory *m,const struct fat_exit *e,
  if(e->physical&(mov.width-1))
   return pci_pt_instruction_failed("alignment",cpu,m,e,regs,bytes,n,&mov);
  uint64_t page=e->physical&~UINT64_C(4095);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(!fmm_device_access(m,mov.linear,mov.width,mov.write,e->reason,e->qualification,
                        e->linear,e->physical,e->vectoring,page))return pci_pt_mmio_failed(3,m,e);
 #else

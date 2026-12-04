@@ -8,7 +8,7 @@ struct vrwt {
  struct vro_io io;
  struct vrw_store disk;
  uint64_t reads,writes,flushes,completions;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint64_t read_ticks,write_ticks,flush_ticks;
 #endif
  uint32_t features,pfn,bar;

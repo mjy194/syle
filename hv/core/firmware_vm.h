@@ -30,7 +30,7 @@
 #include "../../hvpp/vm/devices/virtio_blk/rw_transport.h"
 #endif
 #include "../firmware_tsc_read.h"
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
 #include "../../hvpp/hv/vmx/nested/vmx_nested_context.h"
 #include "../../hvpp/hv/vmx/nested/vmx_nested_engine.h"
 #endif
@@ -55,10 +55,10 @@ struct firmware_vm_devices {
 struct firmware_vm {
     /* Stable while native callbacks/VMCS references are bound. */
     struct firmware_vcpu_execution bsp;
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
     struct firmware_ap_cpu aps[FW_CPU_CAPACITY-1];
 #endif
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
     /* One L1 context per supported nested vCPU; array identity is stable. */
     struct nested_l1_context nested[NESTED_L1_CPUS];
     struct nested_l1_context *nested_current;

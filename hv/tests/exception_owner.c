@@ -16,7 +16,7 @@ static bool clear(void *ctx,uint32_t field,uint64_t value){
  (void)ctx;const uint32_t fields[]={0x4016,0x4018,0x401a};
  assert(writes<3&&field==fields[writes]&&!value);return ++writes!=fail;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #define pic_write clear
 #else
 #define irq_write clear
@@ -65,7 +65,7 @@ int main(void){
  }
  reset();assert(!firmware_exception_after(&b,false,30,0,0)&&!writes&&b.bsp.gp.pending);
  reset();assert(!firmware_exception_after(&b,true,30,0x80000000,0)&&!writes&&b.bsp.gp.pending);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  reset();assert(firmware_exception_info(&b)==0x80000b0d);
 #endif
 #ifdef SYLE_DEBUG_L1_PF

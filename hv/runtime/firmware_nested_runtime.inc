@@ -6,14 +6,14 @@ static bool nested_batch_add(struct nested_vmcs_batch *b,uint32_t field,uint64_t
  return vmx_nested_batch_add(b,field,value);
 }
 static bool nested_batch_exec(struct nested_vmcs_batch *b,bool write){
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  if(fmp_owner(firmware_vm.nested_current-firmware_vm.nested))return fmp_vmcs_batch(b,write);
 #endif
  for(unsigned i=0;i<b->count;i++)
   if(write?!wr(b->entry[i].field,b->entry[i].value):!rd(b->entry[i].field,&b->entry[i].value))return false;
  return true;
 }
-#ifndef SYLE_M2_WINDOWS
+#ifndef SYLE_WINDOWS_GUEST
 static bool nested_page_alloc(void *ctx,struct nested_sparse_page *out){
  struct nested_page_budget *budget=ctx;
  if(budget->pages>=512)return false;
@@ -30,7 +30,7 @@ static void nested_page_free(void *ctx,struct nested_sparse_page page){
 }
 #endif
 static bool nested_flush(void *ctx,uint64_t eptp){
- #ifdef SYLE_M2_HOST_PARALLEL
+ #ifdef SYLE_HOST_PARALLEL
  const struct nested_l1_context *owner=(const void*)((const char*)ctx-
                                                     offsetof(struct nested_l1_context,composed_budget));
  return fmp_nested_invept(owner-firmware_vm.nested,eptp);
@@ -43,7 +43,7 @@ static bool nested_flush(void *ctx,uint64_t eptp){
  * hardware may cache translations until INVEPT. No table survives a guest
  * stop, VMXOFF, VMCLEAR or backing release. */
 static bool nested_clear(uint64_t page){
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  unsigned owner=fmp_owner(firmware_vm.nested_current-firmware_vm.nested);
  if(owner)return fmp_call(owner,FMP_CLEAR,page,0);
 #endif
@@ -56,7 +56,7 @@ static void nested_drop_cpu(void){
  ctx->cpu=(__typeof__(ctx->cpu)){0};
  ctx->composed_budget.vmcs=0;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool nested_ram_page(void *ctx,uint64_t gpa,uint8_t access,uint64_t *hpa,
                             const uint64_t **view,uint8_t *perms);
 static uint64_t nested_sept_alloc(void *c){(void)c;return alloc(0);}
@@ -98,7 +98,7 @@ static bool nested_win_ept_init(struct nested_l1_context *ctx){
 #endif
 static void nested_drop_ept(void){
  struct nested_l1_context *ctx=firmware_vm.nested_current;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(ctx->win_ept.root_hpa){
   struct vmx_nested_win_ept_state st={ctx->win_ept.root_hpa,ctx->win_ept.eptp,ctx->win_ept.pages};
   const struct vmx_nested_shadow_ept_io io=nested_sept_io(ctx);
@@ -131,7 +131,7 @@ static bool nested_ram_page(void *ctx,uint64_t gpa,uint8_t access,uint64_t *hpa,
  *perms=7;*hpa=p;*view=map(0,p);return *view!=NULL;
 }
 
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool nested_reset_ram_types(void){
  for(unsigned id=0;id<FW_CPU_COUNT;id++){
   if(!nested_win_ept_reset_ctx(&firmware_vm.nested[id]))return false;
@@ -164,7 +164,7 @@ static struct vmx_nested_vmcs_io nested_vmcs_io(struct nested_l1_context *ctx){
   .ctx=ctx,.vmcs_read=nested_vmcs_io_rd,.vmcs_write=nested_vmcs_io_wr,
   .batch_exec=nested_vmcs_io_batch,.on_cr_mismatch=nested_vmcs_io_cr_mismatch,
  };
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  io.windows_profile=true;
  io.switchable_cr4=ctx->l1_native->extra_cr4;
  io.pmu_global_out=&ctx->l1_native->pmu.global;
@@ -255,7 +255,7 @@ static bool nested_debug_cr0_exit(const struct nested_l1_context *ctx){
 }
 #endif
 static bool nested_execute_slice(void);
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
 #ifdef SYLE_NESTED_VMX_TIMER
 static bool nested_fw_sample_tsc(void *c,uint64_t *tsc_out){
  (void)c;
@@ -268,7 +268,7 @@ static bool nested_fw_sample_tsc(void *c,uint64_t *tsc_out){
 static bool nested_preempt_ticks(const struct nested_l1_context *ctx,uint64_t *ticks){
  bool windows_profile=false,timer_enabled=false;
  uint64_t timer_deadline=0;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  windows_profile=true;
 #endif
 #ifdef SYLE_NESTED_VMX_TIMER
@@ -284,7 +284,7 @@ static bool nested_preempt_ticks(const struct nested_l1_context *ctx,uint64_t *t
 }
 #endif
 
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
 #define L2_TSC_OFFSET (1u<<3)
 #define L2_RDTSC_EXIT (1u<<12)
 #define L2_TSC_SCALE (1u<<25)
@@ -321,7 +321,7 @@ static bool nested_tsc_revalidate(struct nested_l1_context *ctx){
 }
 #endif
 
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
 static bool win_msr_list_info(unsigned id,uint64_t *guest_pa,uint64_t *host_pa);
 #endif
 /* Exit ownership precedes L0 emulation, independently of Guest mode/profile.
@@ -358,13 +358,13 @@ static bool nested_run_entry(void){
  /* The virtual controls omit LOAD_EFER. For IA-32e entry, inherit
   * L1's guest EFER and set LME/LMA in the L0-owned VMCS02. */
  uint64_t extra_cr4=0;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  extra_cr4=ctx->l1_native->extra_cr4;
 #endif
  const uint32_t ia32e_entry=1u<<9;
  bool long_mode=(en&ia32e_entry)!=0;
  bool unrestricted=false;
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  unrestricted=(secondary&128)&&(host_pool.bsp.host.caps.secondary&(UINT64_C(1)<<39));
 #endif
  uint64_t cs_ar,dr7,debugctl;
@@ -393,7 +393,7 @@ static bool nested_run_entry(void){
      (ctx->entry.guest_cr4&~(UINT64_C(0x26f8)|FCM_PCE|extra_cr4))||!(ctx->entry.guest_cr4&0x2000))return false;
  }else if(rip>=4096||ctx->entry.guest_cr0!=0x80000031||ctx->entry.guest_cr4!=0x2011)return false;
  uint32_t entry_allowed=4u|ia32e_entry;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  secondary&=~UINT64_C(32); /* VMCS12 VPID is virtual. */
  if(ctx->l1_native->pmu_available)entry_allowed|=1u<<13;
 #endif
@@ -404,7 +404,7 @@ static bool nested_run_entry(void){
  static const uint32_t host_fields[]={
   0xc00,0xc02,0xc04,0xc06,0xc08,0xc0a,0xc0c,0x4c00,0x2c00,0x2c02,
   0x6c00,0x6c02,0x6c04,0x6c06,0x6c08,0x6c0a,0x6c0c,0x6c0e,0x6c10,0x6c12,0x6c14,0x6c16};
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint64_t inherited_pat;
  if(!rd(0x2804,&inherited_pat)||!win_types(inherited_pat,true))return false;
 #endif
@@ -425,7 +425,7 @@ static bool nested_run_entry(void){
   if(!nested_clear(page))fatal();
   ctx->cpu.page=ctx->composed_budget.vmcs=page;
  }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(!ctx->win_ept.root_hpa&&!nested_win_ept_init(ctx))goto done;
 #else
  const struct nested_sparse_ops sparse_ops={nested_page_alloc,nested_page_free,nested_flush};
@@ -439,7 +439,7 @@ static bool nested_run_entry(void){
  if(fresh){
   for(unsigned i=0;i<sizeof host_fields/sizeof *host_fields;i++)
    if(!wr(host_fields[i],host_values[i]))goto done;
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
   uint64_t mg=0,mh=0;
   if(win_msr_list_info((unsigned)(ctx-firmware_vm.nested),&mg,&mh)){
    if(!wr(0x2006,mg)||!wr(0x2008,mh)||!wr(0x200a,mg))goto done;
@@ -447,7 +447,7 @@ static bool nested_run_entry(void){
 #endif
  }
  struct nested_vmcs_batch batch={0};
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
  uint64_t tsc_offset=0;
  if(long_mode)ctx->entry.tsc_sequence=nested_tsc_sequence(ctx,&tsc_offset);
  if(ctx->entry.tsc_sequence&&ctx->cpu.tsc_multiplier!=host_pool.reference_clock.vmx_multiplier){
@@ -459,7 +459,7 @@ static bool nested_run_entry(void){
   uint32_t f=host_pool.bsp.host.plan.fields[i].encoding;
   ctx->entry.field=f;
   uint64_t v=host_pool.bsp.host.plan.fields[i].value;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(f==0x401e)v&=~UINT64_C(32); /* flush L2 translations at VM transitions */
 #endif
   /* Guest-state fields only. Physical controls always come from the L0 plan. */
@@ -478,7 +478,7 @@ static bool nested_run_entry(void){
    /* Give the BSP time to send the remaining SIPIs. Once the full
     * parallel group is running, its preemption timers bound spin time. */
    bool yield_on_pause=true;
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_RUNTIME_PARALLEL
    yield_on_pause=FMP_HOST_CPUS>4&&!firmware_vm.nested[FW_CPU_COUNT-1].cpu.launched;
 #endif
    if(yield_on_pause&&FW_CPU_COUNT>2&&ctx!=firmware_vm.nested&&long_mode&&
@@ -487,7 +487,7 @@ static bool nested_run_entry(void){
   }
   if((long_mode||unrestricted)&&(f==0x6000||f==0x6002||f==0x6004||f==0x6006))
    if(!nvmx_peek(&ctx->vmcs,f,&v))goto done;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(f==0x2804)v=inherited_pat;
 #endif
   if(long_mode&&f==0x4012)v|=ia32e_entry;
@@ -496,12 +496,12 @@ static bool nested_run_entry(void){
   if(f==0x401a&&nested_event_has_len(event)&&
      (!nvmx_peek(&ctx->vmcs,f,&v)||!v||v>15))goto done;
   if(f==0x4018&&(event&(1u<<11))&&!nvmx_peek(&ctx->vmcs,f,&v))goto done;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(f==0x201a)v=ctx->win_ept.eptp;
 #else
   if(f==0x201a)v=ctx->composed.eptp;
 #endif
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
   if(ctx->entry.tsc_sequence){
    if(f==0x4002)v=(v&~L2_RDTSC_EXIT)|L2_TSC_OFFSET;
    if(f==0x401e)v|=L2_TSC_SCALE;
@@ -511,7 +511,7 @@ static bool nested_run_entry(void){
   if(f==0x4004)v=UINT32_MAX;
   if(long_mode&&(f==0x4004||f==0x4006||f==0x4008))
    if(!nvmx_peek(&ctx->vmcs,f,&v))goto done;
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
   {
    uint64_t mg=0,mh=0;
    if((f==0x400e||f==0x4010||f==0x4014)&&
@@ -550,7 +550,7 @@ static bool nested_run_entry(void){
   nested_timer_counters[ctx-firmware_vm.nested].l2_submit++;
  }
 #endif
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(en&(1u<<13)){
   uint64_t guest;
   if(!nvmx_peek(&ctx->vmcs,0x2808,&guest)||!gpm_valid_global(guest))goto done;
@@ -569,7 +569,7 @@ done:
  return false;
 }
 
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_DUAL_VCPU)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_GUEST_SMP)
 static bool nested_lapic_register(unsigned id,unsigned off,bool write,uint32_t *value);
 static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned width,bool write,uint64_t value,
                                  void *context,bool (*commit)(void*,uint64_t));
@@ -669,14 +669,14 @@ struct nested_cache_effect {
 };
 static bool nested_cache_maintain(void *opaque){
  struct nested_cache_effect *c=opaque;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(c->ordering_only)return guest_cache_barrier(0);
 #endif
  return cache_maintain(&c->attempted);
 }
 static bool nested_cache_retire(void *opaque){
  struct nested_cache_effect *c=opaque;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  if(c->ordering_only)return vmx_retire(c->flags,c->blocking,c->next,
      &c->cpu->cache.failed,&c->cpu->cache.busy,0,pic_write)&&nested_reentry_event(c->cpu);
 #endif
@@ -697,14 +697,14 @@ static bool nested_execute_slice(void){
  ctx->entry.suspended=false;
  uint32_t previous_resume=ctx->l1_native->resume;
  unsigned attempt=0,limit=long_mode?32768u:32u;
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  if(limit>256)limit=256;
 #endif
  for(;attempt<limit;attempt++){
   ctx->entry.attempt=attempt;
   enum lvs_result outcome;
   bool was_prefetched=false;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
   if(ctx->entry.prefetched){
    outcome=ctx->entry.outcome;
    ctx->entry.prefetched=false;
@@ -712,7 +712,7 @@ static bool nested_execute_slice(void){
   }else
 #endif
   {
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_DUAL_VCPU)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_GUEST_SMP)
    if(long_mode&&win_irq_active()){
     uint64_t pin,primary,rflags,block,entry_event;
     bool want_window=false;
@@ -726,15 +726,15 @@ static bool nested_execute_slice(void){
     if(!nested_sync_irq_window(ctx,primary,want_window))break;
    }
 #endif
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
    if(!nested_tsc_revalidate(ctx))break;
 #endif
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
    uint64_t ticks;
    if(!nested_preempt_ticks(ctx,&ticks)||!wr(0x482e,ticks))break;
 #endif
    ctx->l1_native->resume=ctx->cpu.launched;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
    outcome=fmp_nested_run(ctx,attempt==0);
 #else
    outcome=firmware_run_cpu((unsigned)(ctx-firmware_vm.nested),0,ctx->l1_state,ctx->l1_ops,0,0);
@@ -782,7 +782,7 @@ static bool nested_execute_slice(void){
    if(!wr(0x4016,0))break;
    continue;
   }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(ctx->entry.reason==15){
    uint64_t primary,cs,ip,len,count,flags;
    if(!nvmx_peek(&ctx->vmcs,0x4002,&primary))break;
@@ -806,7 +806,7 @@ static bool nested_execute_slice(void){
    if(!nested_rdtsc()||!wr(0x4016,0))break;
    continue;
   }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(ctx->entry.reason==54&&long_mode){
    uint64_t cs,ip,len,flags,blocking;
    if(ctx->entry.qualification||!rd(0x0802,&cs)||(cs&3)||!rd(0x681e,&ip)||
@@ -840,7 +840,7 @@ static bool nested_execute_slice(void){
   }
 #endif
   if(ctx->entry.reason==52){
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
 #ifdef SYLE_NESTED_VMX_TIMER
    if(ctx->entry.timer_enabled){
     struct lhc_sample sample;
@@ -855,7 +855,7 @@ static bool nested_execute_slice(void){
    }
 #endif
    if(!nested_reentry_event(ctx))break;
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_DUAL_VCPU)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_GUEST_SMP)
    if(was_prefetched&&nested_win_has_event(ctx-firmware_vm.nested))continue;
 #else
    (void)was_prefetched;
@@ -888,7 +888,7 @@ static bool nested_execute_slice(void){
    attempt=limit;
    break;
   }
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_DUAL_VCPU)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_GUEST_SMP)
   if(ctx->entry.reason==28&&long_mode&&(ctx->entry.qualification&15)==8&&win_irq_active()){
    uint64_t primary,cs,ip,len,flags,block,value=0;
    unsigned access=(ctx->entry.qualification>>4)&3,reg=(ctx->entry.qualification>>8)&15;
@@ -924,14 +924,14 @@ static bool nested_execute_slice(void){
   }
   if(!rd(0x2400,&ctx->entry.gpa))break;
   struct nested_ept_policy policy={ctx->vmcs.physical_bits,false,false};
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   /* Split L1 large leaves into independently validated 4K EPT02 mappings. */
   policy.allow_2m=true;policy.allow_1g=true;
 #endif
   uint64_t base=ctx->entry.gpa&~UINT64_C(4095);
   struct nested_ept_result resolved=nested_ept_walk_memory_classified(ctx->entry.eptp12,base,
     1,nested_ram_page,0,&policy);
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_DUAL_VCPU)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_GUEST_SMP)
   /* EPT12 reached a device leaf. Never give EPT02 a host device page. */
   if(resolved.status==NESTED_EPT_L0_BACKING_DENIED&&resolved.leaf_resolved&&
      (resolved.l1_gpa==UINT64_C(0xfee00000)||resolved.l1_gpa==UINT64_C(0xfed00000)||
@@ -953,7 +953,7 @@ static bool nested_execute_slice(void){
    reflect=nested_save_exit();break;
   }
   if(resolved.status!=NESTED_EPT_OK)break;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(!nested_win_ept_fill_2m(ctx,base,&resolved)){
    console_sample_quiet=false;observation_deferred=false;
    log_text("NESTED.fill l1_gpa=");log_hex(resolved.l1_gpa);log_text(" leaf_type=");log_hex(resolved.leaf_type);
@@ -980,7 +980,7 @@ static bool nested_execute_slice(void){
 #endif
   if(!nested_reentry_event(ctx))break;
  }
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  if(attempt==limit){
    uint64_t pin,exit;
    uint8_t vector;
@@ -1021,7 +1021,7 @@ done:
  return reflect;
 }
 
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
 static bool nested_resume_slice(void){
  struct nested_l1_context *ctx=firmware_vm.nested_current;
  if(ctx->cache.failed||ctx->cache.busy){ctx->cache.failed=true;return false;}

@@ -11,7 +11,7 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
  -c "$here/../../hv/firmware_mmio_memory.c" -o "$tmp/memory.o"
 
 for ram_flags in "" "-DSYLE_WINDOWS_RAM_4G"; do
-python3 "$syle_resource_root/tools/host_cc.py" $ram_flags -DSYLE_M2_WINDOWS -DSYLE_FIRMWARE_BOOT_LINUX -I"$here/.." -std=c11 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -fsanitize=undefined -fno-sanitize-recover=undefined \
+python3 "$syle_resource_root/tools/host_cc.py" $ram_flags -DSYLE_WINDOWS_GUEST -DSYLE_FIRMWARE_BOOT_LINUX -I"$here/.." -std=c11 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -fsanitize=undefined -fno-sanitize-recover=undefined \
  "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" "$here/../../hv/guest_mmio_mov.c" "$here/firmware_mmio_memory.c" -o "$tmp/windows"
 "$tmp/windows"
 done

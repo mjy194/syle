@@ -53,7 +53,7 @@ static bool commit_mode(const struct cpu_control_state *s){commit_calls++;if(!co
 static bool firmware_inject_strict_gp(void *vm,uint64_t rip,unsigned len){assert(vm==&firmware_vm&&rip==0x1000&&len==2);gp_calls++;return true;}
 static bool disk_linux_msr_supported(uint32_t id){return id==supported_linux;}
 static bool disk_gs_msr(uint64_t rip,unsigned reason,unsigned len){assert(rip==0x1000&&(reason==31||reason==32)&&len==2);linux_calls++;return true;}
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
 static bool nested_msr_supported(uint64_t id){return id==supported_nested;}
 static bool nested_read_msr(uint64_t *g,uint64_t rip,uint64_t len){assert(g==firmware_vm.bsp.native.gpr&&rip==0x1000&&len==2);nested_calls++;return true;}
 static bool firmware_inject_gp(void *bsp,uint64_t flags){assert(bsp==&firmware_vm.bsp&&flags==0x202);gp_calls++;return true;}
@@ -82,7 +82,7 @@ int main(void){
  f=reset(0x10);supported_linux=0x10;assert(firmware_rdmsr_exit(&f)&&linux_calls==1&&!tsc_calls);
  f=reset(0x10);f.flags|=0x100;assert(!firmware_rdmsr_exit(&f)&&!tsc_calls&&!writes);
  f=reset(0x999);assert(!firmware_rdmsr_exit(&f)&&!writes);
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  f=reset(0x10);firmware_vm.nested_enabled=true;supported_nested=supported_linux=0x10;
  assert(firmware_rdmsr_exit(&f)&&nested_calls==1&&!linux_calls&&!tsc_calls);
  f=reset(0x999);firmware_vm.nested_enabled=firmware_vm.bsp.legacy_pic.active=true;

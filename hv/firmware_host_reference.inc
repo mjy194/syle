@@ -4,7 +4,7 @@ extern bool lvn_read_reference_tsc_page_msr(uint64_t*);
 extern bool lvn_write_reference_tsc_page_msr(uint64_t);
 
 static uint32_t m2_hv_ref_read(const struct firmware_reference_clock *clock,struct firmware_reference_sample *sample){
- const struct m2_hv_tsc_page *p=clock->view;
+ const struct syle_hv_tsc_page *p=clock->view;
  if(!p)return 0;
  uint32_t seq=__atomic_load_n(&p->sequence,__ATOMIC_ACQUIRE);
  if(!seq)return 0;
@@ -20,7 +20,7 @@ static uint32_t m2_hv_ref_read(const struct firmware_reference_clock *clock,stru
 }
 
 
-#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
+#if defined(SYLE_L2_TSC_SCALING) || defined(SYLE_RUNTIME_SMP) || defined(SYLE_WINDOWS_GUEST)
 static bool m2_hv_ref_sequence_valid(uint32_t sequence){
  if(host_pool.reference_clock.closing||!sequence||sequence!=host_pool.reference_clock.verified_sequence)return false;
  if(!host_pool.reference_clock.view)return true;
@@ -53,7 +53,7 @@ static bool m2_hv_ref_start(struct lhcr_source *source,uint64_t last){
  }
  uint64_t tsc_scale=0;
  if(linux_host_clock_native_tsc_scale(&tsc_scale)){
-#if defined(SYLE_M2_L2_TSC_SCALING) || defined(SYLE_M2_RUNTIME_SMP) || defined(SYLE_M2_WINDOWS)
+#if defined(SYLE_L2_TSC_SCALING) || defined(SYLE_RUNTIME_SMP) || defined(SYLE_WINDOWS_GUEST)
   const uint64_t multiplier=(tsc_scale>>16)+((tsc_scale&0xffff)>=0x8000);
   uint32_t lo,hi;
   __asm__ volatile("lfence;rdtsc;lfence":"=a"(lo),"=d"(hi)::"memory");

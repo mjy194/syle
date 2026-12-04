@@ -3,7 +3,7 @@
  * emulated WRMSR. SWAPGS can change KERNEL_GS_BASE while the guest runs. */
 static uint64_t win_slice;
 static struct {uint64_t page,slice;struct hv_msr_lists *active;} win_lists[FW_CPU_CAPACITY];
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
 static bool win_msr_list_info(unsigned id,uint64_t *guest_pa,uint64_t *host_pa){
  if(id>=FW_CPU_COUNT||!win_lists[id].active)return false;
  *guest_pa=win_lists[id].page;

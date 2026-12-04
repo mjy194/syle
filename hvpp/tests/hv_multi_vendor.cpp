@@ -16,6 +16,7 @@
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../../include/syle/guest_control.h"
 #include "../boot/uefi_machine.hpp"
+#include "../boot/uefi_machine.h"
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
 #include "../vm/devices/acpi_tables.hpp"
@@ -472,6 +473,42 @@ namespace {
     }
 
 
+    void test_uefi_machine_c_bridge() {
+        struct state {
+                unsigned rounds{};
+                unsigned releases{};
+                bool can_release{};
+        } first{}, second{};
+        auto run = [](void *raw, int *out) -> bool {
+            ++static_cast<state *>(raw)->rounds;
+            *out = SYLE_UEFI_STEP_CONTINUE;
+            return true;
+        };
+        auto release = [](void *raw) -> bool {
+            auto &st = *static_cast<state *>(raw);
+            ++st.releases;
+            return st.can_release;
+        };
+
+        assert(!syle_uefi_machine_start());
+        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_FAULTED);
+        assert(syle_uefi_machine_reap());
+        assert(syle_uefi_machine_configure(&first, run, nullptr, nullptr, release));
+        assert(syle_uefi_machine_start());
+        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && first.rounds == 1u);
+        assert(syle_uefi_machine_quiesce());
+        assert(!syle_uefi_machine_configure(&second, run, nullptr, nullptr, release));
+        assert(first.releases == 1u && second.releases == 0u);
+        first.can_release = true;
+        second.can_release = true;
+        assert(syle_uefi_machine_configure(&second, run, nullptr, nullptr, release));
+        assert(syle_uefi_machine_start());
+        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && second.rounds == 1u);
+        assert(syle_uefi_machine_reap());
+        assert(first.releases == 2u && second.releases == 1u);
+        assert(syle_uefi_machine_reap() && second.releases == 1u);
+    }
+
     void test_three_phase_redesign() {
         // Phase 1: ABI & vendor-neutral page roles + quiet retire
         static_assert(SYLE_HV_EQUARANTINED == SYLE_GUEST_EQUARANTINED);
@@ -601,6 +638,7 @@ int main() {
     test_cpp20_vmx_root_instruction_executor();
     test_cpp20_nested_vmcs_shadow_ept_and_parallel();
     test_three_phase_redesign();
+    test_uefi_machine_c_bridge();
     test_cpp20_direct_acpi_tables();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;

@@ -263,15 +263,15 @@ set(observer "${hv}/runtime/firmware.c")
 # Use the same source-local layout switches as the observer.
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp)
 if(WINDOWS)
-    set_property(SOURCE ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
+    set_property(SOURCE ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_WINDOWS_GUEST)
     target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.c)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
-    set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
+    set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
     set_property(SOURCE ${nested_context_users} ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
-        ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
+        ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.c
@@ -281,7 +281,7 @@ if(NESTED)
     set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
         ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp
-        APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
+        APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)
 endif()
 if(KERNEL_DEBUG)
     set_property(SOURCE ${hvpp}/hv/native/host_fault.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_KERNEL_DEBUG)

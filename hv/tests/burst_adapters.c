@@ -1,8 +1,8 @@
 #include "../../hvpp/vm/run.h"
 #include <assert.h>
 #include <stdio.h>
-#define SYLE_M2_NESTED
-#define SYLE_M2_DUAL_VCPU
+#define SYLE_NESTED_VMX
+#define SYLE_GUEST_SMP
 struct firmware_vm {
  struct {struct {unsigned resume,entry_status;} native;struct lvs_state state;struct lvs_ops state_ops;struct vm_exit_info exit;} bsp;
  struct {bool cycle_exit_pending,cycle_clock_burst;uint64_t cycle_exit_reason;} smp;

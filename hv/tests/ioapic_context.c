@@ -2,8 +2,8 @@
 #include "../../hvpp/vm/vcpu/guest_apic.h"
 #include <assert.h>
 #include <stdio.h>
-#define SYLE_M2_DUAL_VCPU
-#define SYLE_M2_RUNTIME_SMP
+#define SYLE_GUEST_SMP
+#define SYLE_RUNTIME_SMP
 struct test_device_state {struct routed_ioapic_state ioapic;};
 struct firmware_vm {
  unsigned vcpu_count;

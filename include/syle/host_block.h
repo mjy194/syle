@@ -6,7 +6,7 @@
  * failure may follow partial I/O and poisons the entire device. No callback
  * may reenter, mutate queue metadata, or resume the guest. */
 /* Optional contiguous transfer window owned exclusively by the backing store. */
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #define VRW_BATCH_SECTORS 128u
 #else
 #define VRW_BATCH_SECTORS 16u

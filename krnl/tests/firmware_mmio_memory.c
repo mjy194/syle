@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200112L
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/arch/x86/code_segment.h"
 #else
@@ -130,7 +130,7 @@ int main(void){
  check_paging_policy(m,f);
  check_nested_access(m,f);
  puts("Nested MMIO non-identity page tables, execute permission and exit evidence PASS");
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  f.advanced_ept_info=true;
 #endif
  /* Identity low RAM, upper ROM and APIC through distinct owned low-RAM PTs. */
@@ -140,7 +140,7 @@ int main(void){
  for(unsigned i=0;i<16;i++)put(m,0x5000+(496+i)*8,0xffff0000ULL+(uint64_t)i*4096+0x63);
  put(m,0x4000+503*8,0x6023);put(m,0x6000,0xfee00063);
  uint64_t p=0xdead;uint8_t b[15];
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  f.advanced_ept_info=true;
  struct fmm_memory user=f;user.cs_selector=0x33;user.cs_ar=0x20fb;
  put(m,0x1000,0x2027);put(m,0x2000,0x3027);put(m,0x3000,0xe7);

@@ -2,7 +2,7 @@
 #include "firmware_cpu_mode.h"
 #include "arch/x86/paging_mode.h"
 #include "arch/x86/code_segment.h"
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #include "pci_mmio_window.h"
 _Static_assert(UINT64_C(0x100000000)+FWM_HIGH_BYTES<=PCI_MMIO64_BASE,"PCI aperture overlaps RAM");
 #endif
@@ -15,12 +15,12 @@ static bool canonical(uint64_t x){return (x>>47)==0||(x>>47)==0x1ffff;}
 #else
 #define FMM_CR4_ALLOWED UINT64_C(0x2660)
 #endif
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #define FMM_PAGE_MASK WIN_PHYS_PAGE_MASK
 #else
 #define FMM_PAGE_MASK UINT64_C(0xfffff000)
 #endif
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 /* Address bits above the guest MAXPHYADDR through bit 51 are reserved.
  * Bits 62:52 are ignored with protection keys disabled. */
 #define FMM_RESERVED_ADDRESS_BITS (UINT64_C(0x000ffffffffff000)&~WIN_PHYS_PAGE_MASK)
@@ -31,7 +31,7 @@ struct fmm_paging_policy fmm_profile_policy(bool startup_cache_state){
  (void)startup_cache_state;
  struct x86_paging_mode_policy policy={
   .cr4_allowed=FMM_CR4_ALLOWED,.page_mask=FMM_PAGE_MASK,
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   .cr0_optional=UINT64_C(0x60000000),.efer_optional=0x801,
 #else
   .cr0_optional=startup_cache_state?UINT64_C(0x60000000):0,
@@ -40,7 +40,7 @@ struct fmm_paging_policy fmm_profile_policy(bool startup_cache_state){
 #endif
 #endif
 #ifdef SYLE_FIRMWARE_BOOT_LINUX
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   .code=X86_PAGING_FLAT64_USER32
 #else
   .code=X86_PAGING_FLAT64
@@ -164,7 +164,7 @@ static bool validate_device(const struct fmm_memory*m,uint64_t va,unsigned width
  bool device_range=base>=FWM_RAM_SIZE && base<UINT64_C(0x100000000) &&
     size<=UINT64_C(0x100000000)-base && base<m->memory->layout.vars.base &&
     size<=m->memory->layout.vars.base-base;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  device_range=device_range||pci_mmio64_range(base,size);
 #endif
  if(!device_range||
@@ -204,7 +204,7 @@ static bool commit_walk(const struct fmm_memory *m,const struct walk_update *upd
   if(targets[i])__atomic_fetch_or(targets[i],update->entries[i].bits,__ATOMIC_ACQ_REL);
  return true;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 bool fmm_prepare_ram_operand(const struct fmm_memory *m,uint64_t va,unsigned width,bool write,uint8_t **out){
  if(!m||!out||m->nested_ram||(width!=1&&width!=2&&width!=4&&width!=8)||
     (va&4095)+width>4096)return false;

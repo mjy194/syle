@@ -20,17 +20,17 @@ static bool fail_collect,fail_dispatch,clock_read;
 static bool firmware_ap_collect_exit(enum lvs_result result,unsigned vector){assert(result==LVS_EXIT);++collects;received_vector=vector;return !fail_collect;}
 static bool firmware_ap_dispatch_entry(void){++dispatches;return !fail_dispatch;}
 static bool linux_clock_read_exit(uint64_t reason){(void)reason;return clock_read;}
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
 static bool linux_nested_register_exit(uint64_t reason){return reason==23;}
 #endif
-#if defined(SYLE_M2_WINDOWS) || defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
 struct lhc_sample {uint64_t tsc;};
 static bool fail_prepare,fail_sample;
 static bool firmware_ap_failure(const char *step,bool entered){(void)step;(void)entered;++failures;return false;}
 static bool ap_reference(struct lhc_sample *out){out->tsc=firmware_vm.bsp.firmware_apic.reference+1000;return !fail_sample;}
 static bool firmware_ap_prepare_entry(unsigned *vector){++prepares;*vector=33;return !fail_prepare;}
 #endif
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
 static bool firmware_ap_tsc_update(void){return true;}
 #endif
 bool syle_vm_ctx_repeat(struct syle_vm_handle handle,uint32_t limit,vm_run_slice_fn slice,void *context){
@@ -47,7 +47,7 @@ static void reset(void){
  firmware_vm.vm_handle.owner=&firmware_vm;firmware_vm.devices.state=&devices;
  firmware_vm.smp.handoff=true;firmware_ap.runnable=true;firmware_ap.last_reason=52;
  runs=collects=dispatches=prepares=failures=received_vector=0;fail_collect=fail_dispatch=clock_read=false;
-#if defined(SYLE_M2_WINDOWS) || defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
  fail_prepare=fail_sample=false;
 #endif
 }
@@ -57,11 +57,11 @@ int main(void){
  reset();clock_read=true;assert(firmware_ap_dispatch_burst(false,32)&&runs==4&&dispatches==4&&received_vector==0);
  reset();fail_collect=true;assert(!firmware_ap_dispatch_burst(false,32)&&runs==1&&!dispatches);
  reset();fail_dispatch=true;assert(!firmware_ap_dispatch_burst(true,32)&&!runs&&dispatches==1);
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  reset();firmware_vm.nested_enabled=true;firmware_vm.nested[0].vmcs.active=true;firmware_ap.last_reason=23;
  assert(firmware_ap_dispatch_burst(false,0)&&runs==16&&dispatches==16);
 #endif
-#if defined(SYLE_M2_WINDOWS) || defined(SYLE_M2_RUNTIME_SMP)
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
  reset();firmware_ap.last_reason=48;firmware_ap.last_operand=0xfed00000;fail_sample=true;
  assert(!firmware_ap_dispatch_burst(false,0)&&dispatches==1&&failures==1&&!prepares);
  reset();firmware_ap.last_reason=48;firmware_ap.last_operand=0xfed00000;fail_prepare=true;

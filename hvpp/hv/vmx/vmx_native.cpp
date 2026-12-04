@@ -103,7 +103,7 @@ bool lvb_descriptor(const uint8_t *g, size_t bytes, uint16_t limit, uint16_t sel
         auto *c = static_cast<lvb_context *>(v);
         if (!usable(c))
             return false;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
             if (c->ap)
                 return lvn_read_ap_msr(n, out);
 #endif

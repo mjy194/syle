@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#define SYLE_M2_HOST_PARALLEL
-#define SYLE_M2_DUAL_VCPU
+#define SYLE_HOST_PARALLEL
+#define SYLE_GUEST_SMP
 #define FMP_HOST_CPUS 3
 #define FW_CPU_COUNT 3
 #define FMP_SHOOTDOWN 1

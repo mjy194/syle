@@ -2,7 +2,7 @@
 #define SYLE_FIRMWARE_BOOT_CPU_H
 #include "firmware_active_cpu_tsc.h"
 #include <stddef.h>
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 #include "firmware_cpu_mode.h"
 /* Capture once on the boot processor so every guest CPU reports the same model.
  * Feature bits, topology and model-specific registers use the virtual profile. */

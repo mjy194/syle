@@ -45,14 +45,14 @@ namespace syle {
                 return -SYLE_GUEST_EINVAL;
             if (operation == SYLE_GUEST_CREATE) {
                 uint64_t profile = argument;
-#ifdef SYLE_M2_RUNTIME_SMP
+#ifdef SYLE_RUNTIME_SMP
                     if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
                         return -SYLE_GUEST_EINVAL;
                     profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
 #endif
 
                 bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
                     valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
 #endif
 

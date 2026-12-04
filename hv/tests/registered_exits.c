@@ -6,8 +6,8 @@
 #define SYLE_FIRMWARE_DISK
 #define SYLE_FIRMWARE_HALT
 #define SYLE_FIRMWARE_PAUSE
-#define SYLE_M2_RUNTIME_SMP
-#define SYLE_M2_DUAL_VCPU
+#define SYLE_RUNTIME_SMP
+#define SYLE_GUEST_SMP
 struct handle {uintptr_t owner;};
 struct firmware_vm {
  struct {struct {uint64_t gpr[15],extra_cr4;bool pmu_available;} native; struct {uint64_t cr4;} mode; struct {bool ready;} irq_session;struct {bool active;} legacy_pic;struct {bool armed;} debug_pf;} bsp;
@@ -44,7 +44,7 @@ static bool fboot_preemption_resume(uint64_t reason,uint64_t selector,uint64_t f
 static bool halt_dispatch(void){halts++;return handler_ok;}
 static void perf_hlt(uint64_t ip,uint64_t f){assert(ip==rip&&f==flags);}
 static bool pause_dispatch(void){pauses++;return handler_ok;}
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool win_user_pause_seen,win_user_cpuid_seen;
 static int win_identity;
 struct fcp_result;
@@ -112,7 +112,7 @@ static void firmware_cpu_identity(uint32_t leaf,uint32_t subleaf,unsigned id,str
  assert(leaf==1&&!subleaf&&!id);out->b=7;
 }
 static bool mode_commit_failed(void){commit_failures++;return false;}
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static void win_report_cpu_identity(int *identity,uint32_t leaf,struct fcp_result *out){assert(identity==&win_identity&&leaf==1&&out->b==7);}
 static void win_xstate_cpuid(uint32_t leaf,uint32_t subleaf,uint64_t extra,uint64_t cr4,struct fcp_result *out){
  assert(leaf==1&&!subleaf&&!extra&&!cr4);out->c=8;
@@ -151,7 +151,7 @@ int main(void){
  vector=0x20;firmware_vm.bsp.irq_session.ready=true;
  assert(dispatch(52)==VM_EXIT_CONTINUE&&!writes);vector=0;
  blocking=8;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(dispatch(52)==VM_EXIT_CONTINUE);
  blocking=3;assert(dispatch(52)==VM_EXIT_CONTINUE);
 #else

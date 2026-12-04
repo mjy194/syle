@@ -15,7 +15,7 @@ struct stack_bounds {
     uintptr_t low, high;
 };
 static struct stack_bounds stacks[2];
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static bool pf_armed;
 bool host_debug_pf_armed(void) { return pf_armed; }
 void host_debug_pf_hit(void) { pf_armed = false; }
@@ -217,7 +217,7 @@ static void session(const struct frame *f, bool resumable, uint64_t cr2) {
     while (read_command(command, sizeof command)) {
         if (equal(command, "help")) {
             log_text("pt <root GPA> <L1 VA>  |  ept <root GPA> <L2 GPA>  (hex)\n");
-            #ifdef SYLE_M2_WINDOWS
+            #ifdef SYLE_WINDOWS_GUEST
             log_text("break l1 pf read 0  Stop on a Windows kernel read fault at zero\n");
 #endif
             log_text("help  regs  bt  stack  vm  continue  halt\n");
@@ -227,7 +227,7 @@ static void session(const struct frame *f, bool resumable, uint64_t cr2) {
             log_text("trace nested cr0  Toggle tracing of CR0, VMX fixed bits and exceptions\n");
 #endif
         }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
         else if (equal(command, "break l1 pf read 0")) {
             pf_armed = true;
             log_text("L1 kernel page-fault breakpoint armed.\n");

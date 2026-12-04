@@ -10,7 +10,7 @@ static bool linux_host_clock_native_source(struct lhcr_source *s){
  assert(s==&clock_source);*s=(struct lhcr_source){.ctx=s,.sample=failure==3?0:sample,.max_gap=failure==7?0:1000};
  s->properties.hz=failure==2?1:10000000;s->properties.cpu=3;s->properties.epoch=7;s->properties.verified=s->properties.invariant=true;return failure!=1;
 }
-#ifdef SYLE_M2_FAST_REFERENCE
+#ifdef SYLE_FAST_REFERENCE
 #define FW_CPU_COUNT 12
 static bool m2_hv_ref_start(struct lhcr_source *s,uint64_t ref){assert(s==&clock_source&&ref==100);starts++;return failure!=8;}
 #endif
@@ -23,7 +23,7 @@ int main(void){
   assert(!clock_init(vm)&&vm->bsp.firmware_apic.clock.timer.origin==100);
  }
  for(unsigned fail=1;fail<=8;fail++){
-#ifndef SYLE_M2_FAST_REFERENCE
+#ifndef SYLE_FAST_REFERENCE
   if(fail==8)continue;
 #endif
   reset(&a);failure=fail;b.bsp.firmware_apic.reference=999;

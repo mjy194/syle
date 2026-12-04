@@ -6,7 +6,7 @@
 #include <string.h>
 static struct vm_device_state a_devices,b_devices;
 static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 static struct firmware_vm *hpet_vm;
 static uint64_t hpet_time;
 static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){hpet_vm=vm;hpet_time=now;return true;}
@@ -45,7 +45,7 @@ int main(void){
  assert(disk_tick(&a)&&!a.devices.state->legacy_ready);
  assert(disk_legacy_init(&a)&&disk_legacy_init(&b));
  assert(a.devices.state->legacy.uart.irq_context==&a.devices.state->legacy&&b.devices.state->legacy.uart.irq_context==&b.devices.state->legacy);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(a.devices.state->legacy.master.sources==57&&hpet_vm==&b&&hpet_time==200);
 #else
  assert(a.devices.state->legacy.master.sources==49);
@@ -53,7 +53,7 @@ int main(void){
  assert(!disk_legacy_init(&a));
  a.bsp.firmware_apic.reference+=10000000;
  assert(disk_tick(&a)&&a.devices.state->legacy.timer.tick==LPIT_HZ&&!b.devices.state->legacy.timer.tick);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  assert(hpet_vm==&a&&hpet_time==10000100);
 #endif
  a.bsp.firmware_apic.reference=99;

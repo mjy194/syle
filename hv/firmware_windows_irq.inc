@@ -2,7 +2,7 @@
 #include "arch/x86/vmx/tpr_shadow.h"
 #include "arch/x86/vmx/paging_controls.h"
 /* The dispatcher serializes MMIO and IRQ changes while the vCPUs are stopped. */
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
 static _Alignas(4096) uint8_t win_msr_bitmap[4096];
 static bool win_bitmap_ready;
 #endif
@@ -15,7 +15,7 @@ static uint64_t win_shadow_controls(uint64_t primary){
 /* Run guest paging operations locally when the VMX controls permit. */
 static uint64_t win_native_paging_controls(void){
  uint64_t native=(1u<<9)|(1u<<16);
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  native|=1u<<15;
 #endif
  return native;
@@ -33,7 +33,7 @@ static bool win_enable_paging(bool *enabled){
 static bool win_sync_paging(struct cpu_control_state *current){
  uint64_t hardware;
  if(!rd(0x6804,&hardware))return false;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  uint64_t root;
  if(!rd(0x6802,&root)||(root&4095)||!fwm_ram_range(root,4096))return false;
  current->cr3=root;
@@ -42,7 +42,7 @@ static bool win_sync_paging(struct cpu_control_state *current){
  return true;
 }
 static uint64_t win_primary_controls(uint64_t planned){
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  if(win_bitmap_ready)planned|=1u<<28;
 #endif
  if(firmware_vm.bsp.native_paging)planned=win_paging_primary(planned);
@@ -77,7 +77,7 @@ static bool win_tpr_bind(struct vcpu_tpr_shadow *tpr,uint8_t priority){
  const struct vmx_tpr_ops ops={0,win_tpr_allocate,win_tpr_map,win_tpr_read,irq_write};
  return vmx_tpr_bind(tpr,host_pool.bsp.host.caps.primary,priority,&ops);
 }
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
 #include "firmware_windows_msr_switch.inc"
 static bool win_enable_msr_bitmap(void){
  const uint32_t control=1u<<28;
@@ -115,7 +115,7 @@ static bool win_tpr_threshold(void){
  /* Parallel vCPUs recheck pending interrupts at bounded preemption exits.
   * The single-vCPU path also arms a hardware TPR threshold. */
  if(!firmware_vm.bsp.tpr.value)return true;
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  return true;
 #else
  struct lapic unmasked=firmware_vm.bsp.lapic.irq;
@@ -129,7 +129,7 @@ static bool win_tpr_threshold(void){
  return true;
 #endif
 }
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
 static struct guest_apic *firmware_lapic(unsigned id);
 #endif
 static bool win_io_enqueue(void *context,uint8_t vector){
@@ -140,11 +140,11 @@ static bool win_io_enqueue(void *context,uint8_t vector){
   if((low&0x10000)||(uint8_t)low!=vector)continue;
   unsigned destination=vm->devices.state->ioapic.destination[pin],delivery=vm->devices.state->ioapic.delivery[pin];
   bool level=(low&0x8000)!=0;
-#ifdef SYLE_M2_DUAL_VCPU
-#if defined(SYLE_M2_RUNTIME_SMP) || (defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_HOST_PARALLEL))
+#ifdef SYLE_GUEST_SMP
+#if defined(SYLE_RUNTIME_SMP) || (defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL))
   unsigned count=vm->vcpu_count;
 #else
-  unsigned count=SYLE_M2_VCPU_COUNT;
+  unsigned count=SYLE_GUEST_VCPU_COUNT;
 #endif
   struct guest_apic *lowest=0;
   for(unsigned id=0;id<count;id++){
@@ -173,7 +173,7 @@ static void win_irq_reset(void){
  firmware_vm.bsp.native_paging=false;
  firmware_vm.bsp.tpr=(struct vcpu_tpr_shadow){0};
  firmware_vm.devices.state->ioapic=(struct routed_ioapic_state){
-#ifdef SYLE_M2_DUAL_VCPU
+#ifdef SYLE_GUEST_SMP
  .id=FW_CPU_COUNT
 #else
  .id=1
@@ -210,7 +210,7 @@ static bool win_irq_handoff(void){
  uint64_t bitmap;
  if(!rd(0x4004,&bitmap)||!(bitmap&2)||!irq_write(0,0x4004,bitmap&~UINT64_C(2)))return false;
  if(!win_tpr_bind(&firmware_vm.bsp.tpr,firmware_vm.bsp.lapic.irq.tpr))return false;
-#ifdef SYLE_M2_HOST_PARALLEL
+#ifdef SYLE_HOST_PARALLEL
  if(!win_bind_lists(0)||!win_enable_msr_bitmap())return false;
  if(!(host_pool.bsp.host.caps.primary&(1u<<30))){
   if(!win_allow_native_pause())return false;

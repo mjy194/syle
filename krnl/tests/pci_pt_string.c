@@ -1,4 +1,4 @@
-#define SYLE_M2_WINDOWS
+#define SYLE_WINDOWS_GUEST
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/firmware_apic_transaction.h"
 #include "../../hv/guest_mmio_mov.h"

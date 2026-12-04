@@ -22,7 +22,7 @@
             volatile uint64_t *fault_slot;
             uint32_t mxcsr_mask;
             uint64_t entry_tsc, exit_tsc;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
                 uint64_t guest_dr6;
                 struct guest_pmu pmu;
                 bool pmu_available;

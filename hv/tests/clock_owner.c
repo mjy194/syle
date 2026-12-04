@@ -40,7 +40,7 @@ int main(void){
  }
  reset(&b);b.bsp.firmware_apic.clock.timer=(struct ft100){.lvt=0x20020,.initial=10000000,.divisor=1,.armed=true};
  assert(vm_clock_sync(&b)&&b.bsp.irq_session.ready&&!timer_calls&&pm_calls==1);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  reset(&b);b.bsp.irq_session.ready=true;b.bsp.irq_session.owner.masked=true;b.interrupts.active=true;failure=5;
  assert(vm_clock_sync(&b)&&route_calls==1);
  reset(&b);b.bsp.irq_session.ready=true;b.bsp.irq_session.owner.masked=true;a.interrupts.active=true;failure=5;

@@ -15,7 +15,7 @@ a=s.index('static bool firmware_hpet_access(');b=s.index('static bool firmware_h
 PY
 for profile in base irq; do
     define=
-    if [ "$profile" = irq ]; then define=-DSYLE_M2_WINDOWS; fi
+    if [ "$profile" = irq ]; then define=-DSYLE_WINDOWS_GUEST; fi
     python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $define -I"$build" "$here/hpet_owner.c" \
         "$here/../../hvpp/vm/devices/hpet.cpp" -o "$build/$profile"

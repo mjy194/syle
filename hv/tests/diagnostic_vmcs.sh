@@ -11,7 +11,7 @@ Path(sys.argv[2]).write_text(s[a:b])
 PY
 for config in serial parallel; do
  flags=''
- if [ "$config" = parallel ]; then flags='-DSYLE_M2_HOST_PARALLEL'; fi
+ if [ "$config" = parallel ]; then flags='-DSYLE_HOST_PARALLEL'; fi
  ${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined $flags -I"$tmp" \
  "$root/hv/tests/diagnostic_vmcs.c" -o "$tmp/test"
  "$tmp/test"

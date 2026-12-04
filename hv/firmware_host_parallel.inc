@@ -14,7 +14,7 @@ static uint64_t fmp_tsc(void){
  __asm__ volatile("lfence;rdtsc;lfence":"=a"(low),"=d"(high)::"memory");
  return ((uint64_t)high<<32)|low;
 }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
 /* All intervals use one owner's TSC. AP execution overlaps BSP execution
  * and mailbox wait, so their totals are intentionally reported separately. */
 static struct {
@@ -97,12 +97,12 @@ static bool fmp_close_ap(struct fmp_cpu *ap){
   ap->session.control.vmxe_changed=false;
  }
  if(!firmware_cpu_reset_closed(&ap->session))return false;
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_RUNTIME_PARALLEL
  ap->entry_write_count=0;
 #endif
  return true;
 }
-#if defined(SYLE_M2_RUNTIME_PARALLEL) && defined(SYLE_M2_NESTED)
+#if defined(SYLE_RUNTIME_PARALLEL) && defined(SYLE_NESTED_VMX)
 /* A physical owner can finish register-only KVM accesses without a
  * round trip to the device coordinator. The VMCS12 and register bank
  * belong exclusively to this vCPU until the group is joined. */
@@ -157,18 +157,18 @@ static bool fmp_run_ap(struct fmp_cpu *ap){
 
  if(!ap->b||ap->b>=FW_CPU_COUNT||fmp_owner(ap->b)!=ap->id||
     (ap->session.backend.current!=firmware_vm.aps[ap->b-1].page
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
      &&(!firmware_vm.nested_enabled||ap->session.backend.current!=firmware_vm.nested[ap->b].cpu.page)
 #endif
     ))return false;
  unsigned id=(unsigned)ap->b;
  struct firmware_ap_cpu *vcpu=&firmware_vm.aps[id-1];
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_RUNTIME_PARALLEL
  for(unsigned i=0;i<ap->entry_write_count;i++)
   if(!ap->session.ops.vmwrite(ap->session.ops.context,ap->entry_writes[i].field,ap->entry_writes[i].value))return false;
  ap->entry_write_count=0;
 #endif
-#if defined(SYLE_M2_RUNTIME_PARALLEL) && defined(SYLE_M2_NESTED)
+#if defined(SYLE_RUNTIME_PARALLEL) && defined(SYLE_NESTED_VMX)
  if(ap->a!=1&&firmware_vm.nested_enabled&&ap->session.backend.current==vcpu->page&&firmware_vcpu_events_idle(&vcpu->execution)&&
     vcpu->execution.mode.ia32e&&(vcpu->execution.mode.cr4&0x2000)&&firmware_vm.nested[id].vmcs.active){
   struct lvs_ops batch_ops=vcpu->execution.state_ops;
@@ -208,7 +208,7 @@ static bool fmp_run_ap(struct fmp_cpu *ap){
 }
 static bool fmp_dispatch(struct fmp_cpu *ap){
  switch(ap->op){
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  case FMP_READ_BATCH: case FMP_WRITE_BATCH: {
   struct nested_vmcs_batch *batch=(void*)(uintptr_t)ap->a;
   if(batch->count>LVP_MAX_FIELDS)return false;
@@ -309,7 +309,7 @@ bool firmware_managed_host_start(const struct syle_boot_info *boot){
  host_pool.apic.x2apic=top.x2apic;
  host_pool.bsp_id=top.bsp_id;
  host_pool.apic.registers=(void*)(uintptr_t)top.lapic_base;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  win_restart_host=boot->restart_host==1;
 #endif
  host_pool.count=top.enabled_count>1+HOST_AP_LIMIT?1+HOST_AP_LIMIT:top.enabled_count;
@@ -374,12 +374,12 @@ static void fmp_submit(struct fmp_cpu *ap,enum fmp_operation op,uint64_t a,uint6
  if(interrupt&&!fmp_send_ipi(ap->ap_id,0x40))fatal();
 }
 static bool fmp_wait(struct fmp_cpu *ap){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  uint64_t start=fmp_tsc();
 #endif
  for(uint64_t i=0;i<UINT64_C(100000000);i++){
   if(fmp_idle(ap)){
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
    uint64_t ticks=fmp_tsc()-start;
    win_wait[ap->op].calls++;win_wait[ap->op].ticks+=ticks;
 #endif
@@ -461,7 +461,7 @@ static bool fmp_read(uint32_t field,uint64_t *value){
 static bool fmp_write(uint32_t field,uint64_t value){
  unsigned owner=fmp_owner(host_pool.selected);
  if(!owner)return host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context,field,value);
-#ifdef SYLE_M2_RUNTIME_PARALLEL
+#ifdef SYLE_RUNTIME_PARALLEL
  if(host_pool.stage_entry){
   struct fmp_cpu *ap=&host_pool.aps[owner-1];
   unsigned i=ap->entry_write_count;
@@ -478,7 +478,7 @@ static bool fmp_write(uint32_t field,uint64_t value){
 }
 #endif
 static bool fmp_switch(uint64_t from,uint64_t to){
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
  if(firmware_vm.nested_enabled&&firmware_vm.nested_current->cpu.page&&
     (from==firmware_vm.nested_current->cpu.page||to==firmware_vm.nested_current->cpu.page)){
   unsigned id=firmware_vm.nested_current-firmware_vm.nested,owner=fmp_owner(id);
@@ -543,7 +543,7 @@ static uint64_t fmp_overlap(const struct lvn_context *local,const struct lvn_con
  if(end<=begin||end-begin<=8192||end-begin-8192<=uncertainty)return 0;
  return end-begin;
 }
-#ifndef SYLE_M2_RUNTIME_PARALLEL
+#ifndef SYLE_RUNTIME_PARALLEL
 typedef __uint128_t fmp_cpu_mask;
 static inline fmp_cpu_mask fmp_cpu_bit(unsigned id){return (fmp_cpu_mask)1<<id;}
 static void fmp_count_overlap(fmp_cpu_mask mask,bool nested){
@@ -590,7 +590,7 @@ static void fmp_l1_group_run(fmp_cpu_mask mask,enum lvs_result *bsp_result){
 
 #endif /* fixed one-to-one host profile */
 
-#ifdef SYLE_M2_NESTED
+#ifdef SYLE_NESTED_VMX
 static bool fmp_vmcs_batch(struct nested_vmcs_batch *batch,bool write){
  return fmp_call(fmp_owner(host_pool.selected),write?FMP_WRITE_BATCH:FMP_READ_BATCH,(uintptr_t)batch,0);
 }
@@ -605,12 +605,12 @@ static bool fmp_nested_invept(unsigned id,uint64_t eptp){
  }
  return true;
 }
-#ifndef SYLE_M2_RUNTIME_PARALLEL
+#ifndef SYLE_RUNTIME_PARALLEL
 static bool fmp_owner_switch(unsigned id,uint64_t from,uint64_t to){
  return id?fmp_call(id,FMP_SWITCH,from,to):lvb_switch_current(&host_pool.bsp.backend,from,to);
 }
 
-#if defined(SYLE_M2_WINDOWS) && defined(SYLE_M2_NESTED)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
 static bool nested_win_has_event(unsigned id);
 #endif
 /* Prepare suspended peers without changing the coordinator's current owner.
@@ -627,10 +627,10 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
  for(unsigned id=0;id<FW_CPU_COUNT;id++){
   struct nested_l1_context *peer=&firmware_vm.nested[id];
   if(id==owner||!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched)continue;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
   if(nested_win_has_event(id))continue;
 #endif
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
   if(peer->entry.tsc_sequence&&!m2_hv_ref_sequence_valid(peer->entry.tsc_sequence))continue;
 #endif
   uint64_t ticks;
@@ -673,7 +673,7 @@ static bool fmp_np_eligible(void *c,unsigned id){
  (void)c;
  struct nested_l1_context *peer=&firmware_vm.nested[id];
  if(!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched||(id&&peer->pause_backoff))return false;
-#ifdef SYLE_M2_L2_TSC_SCALING
+#ifdef SYLE_L2_TSC_SCALING
  if(peer->entry.tsc_sequence&&!m2_hv_ref_sequence_valid(peer->entry.tsc_sequence))return false;
 #endif
  return true;

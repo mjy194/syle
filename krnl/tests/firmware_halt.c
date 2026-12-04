@@ -101,7 +101,7 @@ int main(void){
   assert(*value(&v,0x4826)==1&&!*value(&v,0x4824)&&*value(&v,0x6820)==0x206);
   assert(trace.opcode==0xf4&&trace.available==15);
  }
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  v=initial();*value(&v,0x401e)|=1u<<25;
  rejected(m,&v);
  *value(&v,0x4002)|=(1u<<12)|(1u<<3);rejected(m,&v);
@@ -110,7 +110,7 @@ int main(void){
 #endif
  /* NXE is supported by the extended walker, not the baseline profile. */
  v=initial();*value(&v,0x2806)=0xd00;
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  s=(struct fhl_state){0};
  assert(fhl_handle(&s,m,true,true,&v,rd,wr,&trace)==FAT_COMMITTED&&s.halted);
 #else
@@ -174,7 +174,7 @@ int main(void){
  s=halted(m,&v);assert(fhl_after(&s,true,true,true,false,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
  s=halted(m,&v);assert(fhl_after(&s,true,true,false,true,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
  s=halted(m,&v);*value(&v,0x4826)=1;assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_FATAL&&!s.wakeups);
-#ifdef SYLE_M2_WINDOWS
+#ifdef SYLE_WINDOWS_GUEST
  s=halted(m,&v);*value(&v,0x4824)=8;
  assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1);
 #endif
