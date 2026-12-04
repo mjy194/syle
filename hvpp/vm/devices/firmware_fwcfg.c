@@ -36,12 +36,14 @@ static const struct {struct loader_allocate allocate;struct loader_pointer madt,
 };
 _Static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof ((struct ffc_state*)0)->smp_directory,
                "fw_cfg wire layout");
+#ifndef SYLE_M2_WINDOWS
 static void put_be32(uint8_t *p,uint32_t value){
  for(unsigned i=0;i<4;i++)p[3-i]=(uint8_t)(value>>(8*i));
 }
 static void put_le(uint8_t *p,unsigned width,uint64_t value){
  for(unsigned i=0;i<width;i++)p[i]=(uint8_t)(value>>(8*i));
 }
+#endif
 #ifndef SYLE_M2_WINDOWS
 static const uint8_t madt_header[44]={
  'A','P','I','C',0,0,0,0,5,0,'S','Y','L','E',' ',' ',
@@ -63,16 +65,13 @@ static const uint8_t directory[]={0,0,0,0};
 /* No externally supplied setup/kernel/initrd/cmdline payload in this profile. */
 static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 #endif
-#if defined(FFC_RAMFB) && defined(SYLE_M2_WINDOWS)
-#include "firmware_windows_acpi.inc"
-#endif
 static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
 #ifdef SYLE_M2_WINDOWS
  {
-  if(selector==0x19){*n=sizeof win_directory;return s->smp_directory;}
-  if(selector==0x21){*n=sizeof win_tables+sizeof s->cpu_ssdt_header+(8u+WIN_CPU_AML_BYTES)*s->cpu_count_le[0];return win_tables;}
-  if(selector==0x22){*n=sizeof win_loader;return win_loader;}
+  if(selector==0x19){*n=SYLE_ACPI_WIN_DIRECTORY_BYTES;return s->smp_directory;}
+  if(selector==0x21){*n=s->win_tables_size;return s->win_tables;}
+  if(selector==0x22){*n=SYLE_ACPI_WIN_LOADER_BYTES;return s->win_loader;}
  }
 #endif
  if(s->cpu_count_le[0]>1){
@@ -116,30 +115,9 @@ bool ffc_init(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count){
 #ifdef FFC_RAMFB
 #ifdef SYLE_M2_WINDOWS
  {
-  _Static_assert(sizeof win_tables-WIN_MADT_OFFSET==56,"MADT prefix");
-  _Static_assert(sizeof win_directory==sizeof s->smp_directory,"directory size");
-  uint8_t *madt=s->smp_tables;
-  unsigned length=56+8*cpu_count;
-  for(unsigned i=0;i<sizeof win_directory;i++)s->smp_directory[i]=win_directory[i];
-  _Static_assert(sizeof win_ssdt==36+FFC_MAX_CPUS*WIN_CPU_AML_BYTES,"SSDT capacity");
-  unsigned ssdt_length=36+cpu_count*WIN_CPU_AML_BYTES;
-  put_le(s->cpu_ssdt_pointer,4,WIN_MADT_OFFSET+length);
-  for(unsigned i=0;i<36;i++)s->cpu_ssdt_header[i]=win_ssdt[i];
-  put_le(s->cpu_ssdt_header+4,4,ssdt_length);
-  uint8_t checksum=0;
-  for(unsigned i=0;i<ssdt_length;i++)checksum+=i<36?s->cpu_ssdt_header[i]:win_ssdt[i];
-  s->cpu_ssdt_header[9]-=checksum;
-  put_be32(s->smp_directory+offsetof(__typeof__(smp_directory),files[1].size_be),WIN_MADT_OFFSET+length+ssdt_length);
-  for(unsigned i=0;i<56;i++)madt[i]=win_tables[WIN_MADT_OFFSET+i];
-  put_le(madt+4,4,length);
-  madt[46]=cpu_count;
-  for(unsigned i=0;i<cpu_count;i++){
-   uint8_t *cpu=madt+56+8*i;
-   cpu[1]=8;cpu[2]=i;cpu[3]=i;cpu[4]=1;
-  }
-  uint8_t sum=0;
-  for(unsigned i=0;i<length;i++)sum+=madt[i];
-  madt[9]-=sum;
+  if(!syle_acpi_build_windows_fwcfg(cpu_count,s->win_tables,sizeof s->win_tables,&s->win_tables_size,
+                                     s->win_loader,sizeof s->win_loader,s->smp_directory,sizeof s->smp_directory))
+   return false;
  }
 #else
  if(cpu_count>1){
@@ -175,21 +153,6 @@ bool ffc_io(struct ffc_state*s,uint16_t port,unsigned width,bool input,uint64_t*
  if(port!=0x511||!input||width!=1||s->cursor==UINT64_MAX)return false;
  const uint8_t*p=item(s,s->selector,&n);if(!p)return false;
  size_t index=s->cursor;
-#if defined(FFC_RAMFB) && defined(SYLE_M2_WINDOWS)
- if(s->selector==0x21&&index<n){
-  if(index>=12&&index<16){p=s->cpu_ssdt_pointer;index-=12;n=4;}
-  else if(index>=WIN_MADT_OFFSET){
-   size_t madt_size=56u+8u*s->cpu_count_le[0];
-   index-=WIN_MADT_OFFSET;
-   if(index<madt_size){p=s->smp_tables;n=madt_size;}
-   else{
-    index-=madt_size;
-    p=index<36?s->cpu_ssdt_header:win_ssdt;
-    n=36u+WIN_CPU_AML_BYTES*s->cpu_count_le[0];
-   }
-  }
- }
-#endif
  uint8_t value=index<n?p[index]:0;
  s->cursor++;*rax=(*rax&~UINT64_C(255))|value;return true;
 }

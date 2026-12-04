@@ -66,9 +66,6 @@ for platform_part in (repo/'m2/platform').iterdir():
     if platform_part.name not in ('efi','krnl'):
         raise RuntimeError(f'unsupported source overlay: {platform_part.name}')
     shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
-if a.windows:
-    from windows.acpi import build as build_windows_acpi
-    build_windows_acpi(out, src/'hv', vcpu_count)
 build_dir = src / 'efi/build'
 settings = {
     'SYLE_M2': 'ON',

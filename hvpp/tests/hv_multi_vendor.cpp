@@ -18,6 +18,7 @@
 #include "../boot/uefi_machine.hpp"
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
+#include "../vm/devices/acpi_tables.hpp"
 #include "../vm/exit_dispatch.hpp"
 
 namespace {
@@ -546,6 +547,52 @@ namespace {
         assert(mach.reap() && rt.releases == 1u && mach.phase() == syle::boot::machine_phase::idle);
     }
 
+
+    void test_cpp20_direct_acpi_tables() {
+        uint8_t tables[SYLE_ACPI_WIN_TABLES_CAPACITY]{};
+        uint8_t loader[SYLE_ACPI_WIN_LOADER_BYTES]{};
+        uint8_t dir[SYLE_ACPI_WIN_DIRECTORY_BYTES]{};
+        uint32_t tables_size = 0;
+
+        assert(syle_acpi_build_windows_fwcfg(4u, tables, sizeof(tables), &tables_size, loader, sizeof(loader), dir,
+                                             sizeof(dir)));
+        assert(tables_size > 500u && tables_size < sizeof(tables));
+
+        // Verify root pointer slots -> FACS, DSDT, HPET, FADT, MADT, SSDT
+        auto rd32 = [&](uint32_t off) -> uint32_t {
+            return static_cast<uint32_t>(tables[off]) | (static_cast<uint32_t>(tables[off + 1]) << 8) |
+                   (static_cast<uint32_t>(tables[off + 2]) << 16) | (static_cast<uint32_t>(tables[off + 3]) << 24);
+        };
+        const uint32_t fadt_off = rd32(0u);
+        const uint32_t madt_off = rd32(4u);
+        const uint32_t hpet_off = rd32(8u);
+        const uint32_t ssdt_off = rd32(12u);
+        const uint32_t facs_off = rd32(fadt_off + 36u);
+        const uint32_t dsdt_off = rd32(fadt_off + 40u);
+
+        assert(facs_off == 64u && std::memcmp(tables + facs_off, "FACS", 4) == 0);
+        assert(std::memcmp(tables + dsdt_off, "DSDT", 4) == 0);
+        assert(std::memcmp(tables + hpet_off, "HPET", 4) == 0);
+        assert(std::memcmp(tables + fadt_off, "FACP", 4) == 0);
+        assert(std::memcmp(tables + madt_off, "APIC", 4) == 0);
+        assert(std::memcmp(tables + ssdt_off, "SSDT", 4) == 0);
+
+        // Verify valid zero ACPI checksums on all 5 SDT tables
+        assert(syle::vm_devices::acpi_builder::checksum(tables + dsdt_off, rd32(dsdt_off + 4u)) == 0u);
+        assert(syle::vm_devices::acpi_builder::checksum(tables + hpet_off, 56u) == 0u);
+        assert(syle::vm_devices::acpi_builder::checksum(tables + fadt_off, 244u) == 0u);
+        assert(syle::vm_devices::acpi_builder::checksum(tables + madt_off, rd32(madt_off + 4u)) == 0u);
+        assert(syle::vm_devices::acpi_builder::checksum(tables + ssdt_off, rd32(ssdt_off + 4u)) == 0u);
+        assert(tables[madt_off + 46u] == 4u);  // IOAPIC ID == cpu_count
+        assert(ssdt_off + rd32(ssdt_off + 4u) == tables_size);
+
+        // Verify 128-CPU SSDT fits cleanly within static buffer capacity
+        uint32_t max_size = 0;
+        assert(syle_acpi_build_windows_fwcfg(128u, tables, sizeof(tables), &max_size, loader, sizeof(loader), dir,
+                                             sizeof(dir)));
+        assert(max_size <= sizeof(tables));
+    }
+
 int main() {
     test_backend_field_exit_and_smp_lanes();
     test_vendor_neutral_exit_dispatcher_for_vmx_and_svm();
@@ -554,6 +601,7 @@ int main() {
     test_cpp20_vmx_root_instruction_executor();
     test_cpp20_nested_vmcs_shadow_ept_and_parallel();
     test_three_phase_redesign();
+    test_cpp20_direct_acpi_tables();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;
 }

@@ -2,6 +2,7 @@
 #define SYLE_FIRMWARE_FWCFG_H
 #include <stdbool.h>
 #include <stdint.h>
+#include "acpi_tables.h"
 /* Minimal read-only legacy fw_cfg probe, NOT a complete QEMU platform.
  * Optional FFC_NO_KERNEL_BLOBS adds only LE32 zero size keys17/8/b/14,
  * declaring absent external setup/kernel/initrd/cmdline payloads, NOT a boot
@@ -18,7 +19,9 @@ struct ffc_state {
  uint8_t cpu_count_le[2];
  bool ready;
 #ifdef SYLE_M2_WINDOWS
- uint8_t cpu_ssdt_pointer[4],cpu_ssdt_header[36];
+    uint8_t win_tables[SYLE_ACPI_WIN_TABLES_CAPACITY];
+    uint8_t win_loader[SYLE_ACPI_WIN_LOADER_BYTES];
+    uint32_t win_tables_size;
 #endif
  uint8_t smp_directory[196], smp_tables[FFC_ACPI_BYTES(FFC_MAX_CPUS)];
 };
