@@ -36,6 +36,44 @@
         SYLE_VMCB_G_PAT = 0x668u
     };
 
+    /* AMD APM Vol. 2 Appendix C: SVM Intercept Exit Codes. */
+    enum syle_svm_exit_code {
+        SYLE_SVM_EXIT_CR0_READ = 0x000u,
+        SYLE_SVM_EXIT_CR15_WRITE = 0x01fu,
+        SYLE_SVM_EXIT_DR0_READ = 0x020u,
+        SYLE_SVM_EXIT_DR15_WRITE = 0x03fu,
+        SYLE_SVM_EXIT_EXCP_FIRST = 0x040u,
+        SYLE_SVM_EXIT_EXCP_LAST = 0x05fu,
+        SYLE_SVM_EXIT_INTR = 0x060u,
+        SYLE_SVM_EXIT_NMI = 0x061u,
+        SYLE_SVM_EXIT_VINTR = 0x064u,
+        SYLE_SVM_EXIT_RDTSC = 0x06eu,
+        SYLE_SVM_EXIT_RDPMC = 0x06fu,
+        SYLE_SVM_EXIT_CPUID = 0x072u,
+        SYLE_SVM_EXIT_PAUSE = 0x077u,
+        SYLE_SVM_EXIT_HLT = 0x078u,
+        SYLE_SVM_EXIT_INVLPG = 0x079u,
+        SYLE_SVM_EXIT_IOIO = 0x07bu,
+        SYLE_SVM_EXIT_MSR = 0x07cu,
+        SYLE_SVM_EXIT_SHUTDOWN = 0x07fu,
+        SYLE_SVM_EXIT_VMRUN = 0x080u,
+        SYLE_SVM_EXIT_VMMCALL = 0x081u,
+        SYLE_SVM_EXIT_VMLOAD = 0x082u,
+        SYLE_SVM_EXIT_VMSAVE = 0x083u,
+        SYLE_SVM_EXIT_STGI = 0x084u,
+        SYLE_SVM_EXIT_CLGI = 0x085u,
+        SYLE_SVM_EXIT_SKINIT = 0x086u,
+        SYLE_SVM_EXIT_INVLPGA = 0x088u,
+        SYLE_SVM_EXIT_WBINVD = 0x089u,
+        SYLE_SVM_EXIT_XSETBV = 0x08du,
+        SYLE_SVM_EXIT_NPF = 0x400u
+    };
+
+    enum syle_svm_msr {
+        SYLE_SVM_MSR_VM_CR = 0xc0010114u,
+        SYLE_SVM_MSR_VM_HSAVE_PA = 0xc0010117u
+    };
+
     struct syle_vmcb_page {
             uint8_t bytes[4096];
     };

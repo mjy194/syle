@@ -163,7 +163,56 @@ namespace syle {
         return LVS_EXIT;
     }
 
+
+    bool hvcpu::bind_nested(const syle_nested_ops &ops) noexcept {
+        if (!ops.ctx)
+            return false;
+        if (_nested_bound) {
+            return _nested.ctx == ops.ctx && _nested.is_msr_supported == ops.is_msr_supported &&
+                   _nested.handle_insn == ops.handle_insn && _nested.handle_msr == ops.handle_msr &&
+                   _nested.enter_l2_slice == ops.enter_l2_slice && _nested.quiesce == ops.quiesce &&
+                   _nested.release == ops.release;
+        }
+        _nested = ops;
+        _nested_bound = true;
+        return true;
+    }
+
+    syle_nested_status hvcpu::handle_virt_exit(uint32_t cpu_id, uint32_t reason, uint64_t rip, uint32_t insn_len,
+                                               uint64_t qualification, uint64_t rflags) noexcept {
+        if (!_nested_bound || !_nested.handle_insn)
+            return SYLE_NESTED_NOT_HANDLED;
+        return _nested.handle_insn(_nested.ctx, cpu_id, reason, rip, insn_len, qualification, rflags);
+    }
+
+    syle_nested_status hvcpu::handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write, uint64_t &value) noexcept {
+        if (!_nested_bound)
+            return SYLE_NESTED_NOT_HANDLED;
+        if (_nested.is_msr_supported && !_nested.is_msr_supported(_nested.ctx, msr))
+            return SYLE_NESTED_NOT_HANDLED;
+        if (!_nested.handle_msr)
+            return SYLE_NESTED_NOT_HANDLED;
+        return _nested.handle_msr(_nested.ctx, cpu_id, msr, write, &value);
+    }
+
+    bool hvcpu::quiesce_nested() noexcept {
+        if (!_nested_bound)
+            return true;
+        return !_nested.quiesce || _nested.quiesce(_nested.ctx);
+    }
+
+    bool hvcpu::release_nested() noexcept {
+        if (!_nested_bound)
+            return true;
+        if (_nested.release && !_nested.release(_nested.ctx))
+            return false;
+        _nested = {};
+        _nested_bound = false;
+        return true;
+    }
+
 }  // namespace syle
+
 
 extern "C" bool syle_hvcpu_init(lvs_state *data) {
     syle::hvcpu cpu(data);

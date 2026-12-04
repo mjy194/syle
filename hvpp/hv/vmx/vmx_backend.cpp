@@ -78,6 +78,52 @@ namespace syle {
             }
         }
 
+        syle_hv_exit_kind vmx_classify_exit(uint64_t raw_reason) noexcept {
+            const uint32_t basic = static_cast<uint32_t>(raw_reason & 0xffffu);
+            switch (basic) {
+                case 0u: return SYLE_HV_EXIT_EXCEPTION_NMI;
+                case 1u: return SYLE_HV_EXIT_EXTERNAL_IRQ;
+                case 2u: return SYLE_HV_EXIT_TRIPLE_FAULT;
+                case 7u: return SYLE_HV_EXIT_IRQ_WINDOW;
+                case 10u: return SYLE_HV_EXIT_CPUID;
+                case 12u: return SYLE_HV_EXIT_HLT;
+                case 14u: return SYLE_HV_EXIT_INVLPG;
+                case 15u: return SYLE_HV_EXIT_RDPMC;
+                case 16u: return SYLE_HV_EXIT_RDTSC;
+                case 18u: return SYLE_HV_EXIT_HYPERCALL;
+                case 19u:
+                case 20u:
+                case 21u:
+                case 22u:
+                case 23u:
+                case 24u:
+                case 25u:
+                case 26u:
+                case 27u:
+                case 50u:
+                case 53u:
+                    return SYLE_HV_EXIT_VIRT_INSN;
+                case 28u: return SYLE_HV_EXIT_CR_ACCESS;
+                case 29u: return SYLE_HV_EXIT_DR_ACCESS;
+                case 30u: return SYLE_HV_EXIT_IO;
+                case 31u: return SYLE_HV_EXIT_RDMSR;
+                case 32u: return SYLE_HV_EXIT_WRMSR;
+                case 37u: return SYLE_HV_EXIT_MONITOR_TRAP;
+                case 40u: return SYLE_HV_EXIT_PAUSE;
+                case 43u: return SYLE_HV_EXIT_TPR_THRESHOLD;
+                case 48u: return SYLE_HV_EXIT_STAGE2_FAULT;
+                case 49u: return SYLE_HV_EXIT_STAGE2_MISCONFIG;
+                case 52u: return SYLE_HV_EXIT_PREEMPTION_TIMER;
+                case 54u: return SYLE_HV_EXIT_WBINVD;
+                case 55u: return SYLE_HV_EXIT_XSETBV;
+                default: return SYLE_HV_EXIT_UNKNOWN;
+            }
+        }
+
+        bool vmx_is_virt_msr(uint32_t msr) noexcept {
+            return msr == 0x1d9u || msr == 0x277u || (msr >= 0x480u && msr <= 0x492u);
+        }
+
         stage2_status to_stage2_status(hv_ept_result r) noexcept {
             switch (r) {
                 case HV_EPT_OK: return stage2_status::ok;
@@ -95,6 +141,8 @@ namespace syle {
             vmx_probe_supported,
             vmx_encode_field,
             vmx_decode_field,
+            vmx_classify_exit,
+            vmx_is_virt_msr,
             nullptr,
             true,
         };

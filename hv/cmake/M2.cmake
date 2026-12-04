@@ -269,9 +269,9 @@ endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.c
         ${hvpp}/hv/vmx/nested/nested_operand.c ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_local_invept.c
-        ${hvpp}/hv/vmx/nested/vmx_nested_engine.c)
+        ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp)
     set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
-        ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.c
+        ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()
 if(KERNEL_DEBUG)

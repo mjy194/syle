@@ -3,6 +3,7 @@
 
 #include "arch_state.h"
 #include "cpu_exit.h"
+#include "nested_ops.h"
 
 struct lvn_context;
 struct fbd_bank;
@@ -52,6 +53,17 @@ namespace syle {
                                               uint64_t slice) noexcept;
             [[nodiscard]] bool restore_host(const lvs_ops *) noexcept;
 
+            /* Optional hardware-backend nested virtualization attachment (opaque to VM). */
+            [[nodiscard]] bool bind_nested(const syle_nested_ops &ops) noexcept;
+            [[nodiscard]] bool nested_enabled() const noexcept { return _nested_bound; }
+            [[nodiscard]] syle_nested_status handle_virt_exit(uint32_t cpu_id, uint32_t reason, uint64_t rip,
+                                                              uint32_t insn_len, uint64_t qualification,
+                                                              uint64_t rflags) noexcept;
+            [[nodiscard]] syle_nested_status handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write,
+                                                             uint64_t &value) noexcept;
+            [[nodiscard]] bool quiesce_nested() noexcept;
+            [[nodiscard]] bool release_nested() noexcept;
+
         private:
             class host_scope;
             [[nodiscard]] bool aligned() const noexcept;
@@ -60,6 +72,8 @@ namespace syle {
             lvn_context *_native{};
             fbd_bank *_debug{};
             cpu_arch_backend _architecture{};
+            syle_nested_ops _nested{};
+            bool _nested_bound{};
     };
 
 }  // namespace syle

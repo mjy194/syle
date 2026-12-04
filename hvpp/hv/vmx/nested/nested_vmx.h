@@ -1,6 +1,9 @@
 #ifndef SYLE_NESTED_VMX_H
 #define SYLE_NESTED_VMX_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <stdbool.h>
 #define NVMX_REVISION UINT32_C(0x53594c)
 #define NVMX_FIELDS 128
@@ -42,4 +45,7 @@ struct nvmx_result nvmx_entry_fail(struct nvmx *s,uint32_t error,uint64_t flags)
 bool nvmx_exit_snapshot(struct nvmx *s,const uint64_t *fields,const uint64_t *values,unsigned count);
 bool nvmx_exit_store(struct nvmx *s,uint64_t field,uint64_t value);
 bool nvmx_return_from_l2(struct nvmx *s);
+#ifdef __cplusplus
+}
+#endif
 #endif
