@@ -20,7 +20,7 @@ python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsani
 cc -std=c11 -Wall -Wextra -Werror "$here/firmware_windows_ps2.c" -o "$tmp/windows-ps2"
 "$tmp/windows-ps2"
 
-python3 - "$here/../../hvpp/hv/cpu_native.cpp" "$tmp/cpu_pmu.inc" <<'PYPMU'
+python3 - "$here/../../hvpp/hv/vmx/cpu_native.cpp" "$tmp/cpu_pmu.inc" <<'PYPMU'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text()

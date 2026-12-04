@@ -1,6 +1,6 @@
 #ifndef SYLE_HV_MEM_VMEM_HPP
 #define SYLE_HV_MEM_VMEM_HPP
-#include "../../hv/ept.hpp"
+#include "../../hv/vmx/ept.hpp"
 #include "mem_region.hpp"
 
 namespace syle {

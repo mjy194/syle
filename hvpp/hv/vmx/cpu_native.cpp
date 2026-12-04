@@ -4,7 +4,7 @@
 
 #ifdef SYLE_M2_HOST_PARALLEL
     extern "C" {
-    #include "../../include/syle/host_cpu.h"
+    #include "../../../include/syle/host_cpu.h"
     }
 #endif
 

@@ -20,7 +20,7 @@ cat > "$build/headers.c" <<'EOF'
 #endif
 EOF
 cat > "$build/hardware.cpp" <<'EOF'
-#include "hvpp/hv/vmx_session.hpp"
+#include "hvpp/hv/vmx/vmx_session.hpp"
 #if defined(SYLE_LINUX_VCPU_PREPARE_H) || defined(SYLE_LINUX_GUEST_MEMORY_H) || defined(SYLE_FIRMWARE_MEMORY_H) || defined(SYLE_FIRMWARE_LAYOUT_H)
 #error "VMX session must not import boot protocols or platform memory layouts"
 #endif
@@ -38,6 +38,6 @@ for profile in default windows runtime; do
         "$build/headers.c"
     ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -I"$root" $flags \
         -DMG_NATIVE_GUEST_PF -DMG_DIAGNOSTIC_GUEST_PF -fsyntax-only \
-        "$build/hardware.cpp" "$root/hvpp/hv/vmx_session.cpp"
+        "$build/hardware.cpp" "$root/hvpp/hv/vmx/vmx_session.cpp"
 done
 printf '%s\n' 'VMX headers: no Linux/prototype loader imports or loader profile dependency PASS'

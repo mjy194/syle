@@ -1,8 +1,8 @@
 #include "vmx_session.hpp"
 
 extern "C" {
-    #include "../../hv/arch/x86/vmx/host.h"
-    #include "../../hv/arch/x86/vmx/host_state.h"
+    #include "../../../hv/arch/x86/vmx/host.h"
+    #include "../../../hv/arch/x86/vmx/host_state.h"
 }
 
 static bool canon(uint64_t v) {

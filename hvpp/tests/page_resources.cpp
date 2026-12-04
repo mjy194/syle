@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../hv/ept.hpp"
+#include "../hv/vmx/ept.hpp"
 
 namespace {
     struct allocator {

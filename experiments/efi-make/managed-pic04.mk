@@ -13,9 +13,9 @@ build/m4-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | bu
 	$(CC) $(KFLAGS) $(M4_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/m4-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(M4_DEFS) -c $< -o $@
-build/m4-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
+build/m4-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(M4_DEFS) -c $< -o $@
-build/m4-native-asm.o: ../hvpp/hv/cpu_entry.S | build
+build/m4-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-pic04.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(M4_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

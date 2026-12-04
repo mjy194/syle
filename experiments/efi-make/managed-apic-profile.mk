@@ -13,9 +13,9 @@ build/mp-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | bu
 	$(CC) $(KFLAGS) $(MP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/mp-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(MP_DEFS) -c $< -o $@
-build/mp-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
+build/mp-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MP_DEFS) -c $< -o $@
-build/mp-native-asm.o: ../hvpp/hv/cpu_entry.S | build
+build/mp-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-apic-profile.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(MP_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

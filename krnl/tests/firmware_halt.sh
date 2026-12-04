@@ -9,7 +9,7 @@ for profile in default windows windows_trace; do
  if [ "$profile" != default ]; then flags=-DSYLE_M2_WINDOWS; fi
  if [ "$profile" = windows_trace ]; then flags="$flags -DSYLE_TRACE_E1_CR8"; fi
  python3 "$syle_resource_root/tools/host_cc.py" $flags -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DSYLE_FMM_DE_CONFIG \
-  "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" \
+  "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" \
   "$here/../../hv/firmware_halt.c" "$here/../../hv/linux_external_irq.c" "$here/../../hv/firmware_timer_irq_owner.c" \
   "$here/../../hv/firmware_timer_irq_session.c" "$here/../../hv/firmware_irq_receipt.c" \
   "$here/../../hv/firmware_irq_native_evidence.c" "$here/../../hv/firmware_timer_irq_delivery.c" \

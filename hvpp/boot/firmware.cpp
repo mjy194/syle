@@ -1,4 +1,4 @@
-#include "../hv/vmx_session.hpp"
+#include "../hv/vmx/vmx_session.hpp"
 
 extern "C" {
     #include "../../hv/arch/x86/vmx/host_state.h"

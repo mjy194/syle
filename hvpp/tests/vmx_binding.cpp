@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdio>
 
-#include "../hv/vmx_session.hpp"
+#include "../hv/vmx/vmx_session.hpp"
 
 namespace {
     struct machine {

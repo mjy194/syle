@@ -98,7 +98,7 @@ for n in linux_vcpu_policy linux_vcpu_event; do run "$n" "host-tests/$n.c" "hv/$
 run linux_vcpu_msr host-tests/linux_vcpu_msr.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run cr host-tests/linux_vcpu_cr.c hv/linux_vcpu_cr.c hv/linux_vcpu_policy.c
 run state krnl/host-tests/linux_vcpu_state.c hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
-run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx_native.cpp
+run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx/vmx_native.cpp
 run msr-bank krnl/host-tests/linux_msr_bank.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.c
 run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/uart/model.c hvpp/vm/devices/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c hvpp/vm/devices/uart/runtime.c
@@ -155,7 +155,7 @@ sh krnl/tests/linux_pause_dispatch.sh
 sh krnl/tests/linux_rtc_dispatch.sh
 # Native harness uses CPL3 refusal/fixup and user FX state only. Do not apply
 # sanitizer instrumentation across the intentional FX-state exchange.
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -mgeneral-regs-only -mno-red-zone -fno-pie -no-pie krnl/host-tests/linux_vcpu_native.c krnl/host-tests/linux_vcpu_native_fx.S hvpp/hv/cpu_native.cpp hvpp/hv/cpu_entry.S hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp -o "$tmp/native"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -mgeneral-regs-only -mno-red-zone -fno-pie -no-pie krnl/host-tests/linux_vcpu_native.c krnl/host-tests/linux_vcpu_native_fx.S hvpp/hv/vmx/cpu_native.cpp hvpp/hv/vmx/cpu_entry.S hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp -o "$tmp/native"
 "$tmp/native"
 python3 krnl/tests/linux_cpu_v8_budget.py
 printf '%s\n' 'PASS host contracts only; Linux boot and VM execution not tested'

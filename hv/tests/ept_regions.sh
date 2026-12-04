@@ -4,7 +4,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$root/hvpp/tests/ept_regions.cpp" "$root/hvpp/hv/ept.cpp" \
+ "$root/hvpp/tests/ept_regions.cpp" "$root/hvpp/hv/vmx/ept.cpp" \
  "$root/hvpp/vm/vmem/vmem.cpp" "$root/hvpp/vm/vmem/vmem_regions.cpp" "$root/hvpp/hv/hvmem.cpp" \
  "$root/hvpp/hv/page_resources.cpp" "$root/hv/firmware_memory.c" "$root/hv/firmware_layout.c" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"

@@ -1,6 +1,6 @@
 #include "firmware_memory.h"
 #include "../hvpp/hv/page_resources.h"
-#include "../hvpp/hv/ept_tables.h"
+#include "../hvpp/hv/vmx/ept_tables.h"
 #include "pci_mmio_window.h"
 #define PAGE UINT64_C(4096)
 _Static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_SIZE<=UINT64_C(0x40000000),"low EPT layout");

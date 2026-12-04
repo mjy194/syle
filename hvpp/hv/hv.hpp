@@ -2,6 +2,7 @@
 #define SYLE_CORE_HV_HPP
 
 #include "../../hv/core/instance.h"
+#include "backend_ops.hpp"
 #include "host_lane.hpp"
 
 namespace syle {
@@ -27,6 +28,23 @@ namespace syle {
                 return _lanes;
             }
 
+            [[nodiscard]] bool bind_backend(const hv_backend_ops *ops) noexcept {
+                if (!ops || ops->vendor == hv_vendor::unknown || !ops->encode_field)
+                    return false;
+                if (_backend)
+                    return _backend == ops;
+                _backend = ops;
+                return true;
+            }
+
+            [[nodiscard]] const hv_backend_ops *backend() const noexcept {
+                return _backend;
+            }
+
+            [[nodiscard]] hv_vendor vendor() const noexcept {
+                return _backend ? _backend->vendor : hv_vendor::unknown;
+            }
+
         private:
             friend class vmm;
             [[nodiscard]] int64_t acquire() noexcept;
@@ -45,6 +63,7 @@ namespace syle {
             void *_service_context{};
             bool _service_registered{};
             host_lane_pool _lanes{};
+            const hv_backend_ops *_backend{};
     };
 
 }  // namespace syle

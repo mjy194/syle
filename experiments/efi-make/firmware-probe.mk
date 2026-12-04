@@ -7,9 +7,9 @@ build/fp-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 build/fp-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_PROBE -c $< -o $@
-build/fp-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S firmware-probe.mk | build
+build/fp-exceptions-asm.o: ../hvpp/hv/native/host_fault.S firmware-probe.mk | build
 	$(CC) -g -fno-pie -DLINUX_GUEST_PROBE $(EXCEPTION_ASM_FLAGS) -c $< -o $@
-build/fp-native-asm.o: ../hvpp/hv/cpu_entry.S | build
+build/fp-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build
 	$(CC) -g -fno-pie $(FP_NATIVE_FLAGS) -c $< -o $@
 build/fp-rom/reset.bin: ../guest/firmware-probe/reset.S ../guest/firmware-probe/link.ld ../guest/firmware-probe/build.sh | build
 	sh ../guest/firmware-probe/build.sh "$(abspath build/fp-rom)"
@@ -23,11 +23,11 @@ build/krnl-firmware-probe.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON))
 firmware-probe: build/krnl-firmware-probe.elf
 
 # Shared VMX machinery, independent of the Guest loader.
-build/fp-vmx_host.o: ../hvpp/hv/vmx_session.cpp | build
+build/fp-vmx_host.o: ../hvpp/hv/vmx/vmx_session.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 build/fp-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
-build/fp-linux_vcpu_backend.o: ../hvpp/hv/vmx_native.cpp | build
+build/fp-linux_vcpu_backend.o: ../hvpp/hv/vmx/vmx_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 build/fp-firmware_vcpu_host.o: ../hvpp/boot/firmware.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
@@ -35,10 +35,10 @@ build/fp-firmware_vcpu_host.o: ../hvpp/boot/firmware.cpp | build
 build/fp-page_resources.o: ../hvpp/hv/page_resources.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -c $< -o $@
 
-build/fp-ept.o: ../hvpp/hv/ept.cpp | build
+build/fp-ept.o: ../hvpp/hv/vmx/ept.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -c $< -o $@
 
-build/fp-linux_vcpu_native.o: ../hvpp/hv/cpu_native.cpp | build
+build/fp-linux_vcpu_native.o: ../hvpp/hv/vmx/cpu_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -DSYLE_FIRMWARE_PROBE -c $< -o $@
 
 build/fp-linux_vcpu_state.o: ../hvpp/vm/vcpu/state.cpp | build

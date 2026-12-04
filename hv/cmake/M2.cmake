@@ -26,18 +26,17 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
-    ${hvpp}/hv/ept.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
-    ${hvpp}/hv/vmx_session.cpp
-    ${hvpp}/hv/vmx_native.cpp
+    ${hvpp}/hv/vmx/vmx_session.cpp
+    ${hvpp}/hv/vmx/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp
     ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/vm/vcpu/instructions.cpp
     ${hvpp}/vm/devices/pio_router.cpp
-    ${hvpp}/hv/cpu_native.cpp
-    ${hv}/arch/x86_64/linux_exceptions.S
-    ${hvpp}/hv/cpu_entry.S
+    ${hvpp}/hv/vmx/cpu_native.cpp
+    ${hvpp}/hv/native/host_fault.S
+    ${hvpp}/hv/vmx/cpu_entry.S
     ${hv}/firmware_lint0_quiet.c
     ${hv}/firmware_platform_id.c
     ${hv}/firmware_port92.c
@@ -151,21 +150,21 @@ set_property(SOURCE
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
-    ${hvpp}/hv/ept.cpp
+    ${hvpp}/hv/vmx/ept.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
-    ${hvpp}/hv/vmx_session.cpp
-    ${hvpp}/hv/vmx_native.cpp
+    ${hvpp}/hv/vmx/vmx_session.cpp
+    ${hvpp}/hv/vmx/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp
     ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/vm/vcpu/instructions.cpp
     ${hvpp}/vm/devices/pio_router.cpp
-    ${hvpp}/hv/cpu_native.cpp
+    ${hvpp}/hv/vmx/cpu_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)
 
 set_property(SOURCE
-    ${hv}/arch/x86_64/linux_exceptions.S
+    ${hvpp}/hv/native/host_fault.S
     APPEND PROPERTY COMPILE_DEFINITIONS
     LINUX_GUEST_PROBE)
 
@@ -257,15 +256,15 @@ set_property(SOURCE
 target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware.c")
 if(WINDOWS)
-    set_property(SOURCE ${hvpp}/hv/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
+    set_property(SOURCE ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_WINDOWS)
     target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.c)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${observer} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_DUAL_VCPU SYLE_M2_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
-    set_property(SOURCE ${observer} ${hvpp}/hv/vmx_native.cpp ${hvpp}/hv/cpu_native.cpp
-        ${hvpp}/hv/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
+    set_property(SOURCE ${observer} ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
+        ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_HOST_PARALLEL)
 endif()
 if(NESTED)
     target_sources(syle_hv PRIVATE ${hv}/nested_ept_sparse.c ${hv}/nested_ept.c
@@ -275,7 +274,7 @@ if(NESTED)
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_M2_NESTED)
 endif()
 if(KERNEL_DEBUG)
-    set_property(SOURCE ${hv}/arch/x86_64/linux_exceptions.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_KERNEL_DEBUG)
+    set_property(SOURCE ${hvpp}/hv/native/host_fault.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_KERNEL_DEBUG)
 endif()
 foreach(flag TRACE_DISPLAY TRACE_E1_CR8 TRACE_L2_CLOCK TRACE_WINDOWS_IPI TRACE_L1_LATENCY NESTED_VMX_TIMER)
     if(${flag})

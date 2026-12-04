@@ -13,9 +13,9 @@ build/ml-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | bu
 	$(CC) $(KFLAGS) $(ML_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/ml-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(ML_DEFS) -c $< -o $@
-build/ml-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
+build/ml-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(ML_DEFS) -c $< -o $@
-build/ml-native-asm.o: ../hvpp/hv/cpu_entry.S | build
+build/ml-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/krnl-managed-legacy-pic.elf: $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(ML_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

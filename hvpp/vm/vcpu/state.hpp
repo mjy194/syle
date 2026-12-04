@@ -1,7 +1,7 @@
 #ifndef SYLE_VM_VCPU_STATE_HPP
 #define SYLE_VM_VCPU_STATE_HPP
 
-#include "../../hv/cpu_native.h"
+#include "../../hv/vmx/cpu_native.h"
 #include "events.h"
 #include "ext/debug.h"
 #include "state.h"

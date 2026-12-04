@@ -1,8 +1,8 @@
 #include "vmx_native.hpp"
 
 extern "C" {
-    #include "../../hv/linux_vcpu_backend.h"
-    #include "../../include/syle/host_memory.h"
+    #include "../../../hv/linux_vcpu_backend.h"
+    #include "../../../include/syle/host_memory.h"
     #include "cpu_native.h"
 }
 

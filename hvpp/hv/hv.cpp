@@ -45,6 +45,7 @@ namespace syle {
         _service_context = nullptr;
         _service_registered = false;
         _lanes.reset();
+        _backend = nullptr;
     }
 
 }  // namespace syle

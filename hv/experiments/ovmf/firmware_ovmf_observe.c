@@ -7,7 +7,7 @@
 #include "../../linux_disabled_apic.h"
 #include "../../diagnostics/clock_cpuid.h"
 #include "../../linux_vcpu_backend.h"
-#include "../../../hvpp/hv/cpu_native.h"
+#include "../../../hvpp/hv/vmx/cpu_native.h"
 #include "../../../include/syle/host_memory.h"
 #include "../../vmx_memory.h"
 #include "../../../include/syle/host_log.h"

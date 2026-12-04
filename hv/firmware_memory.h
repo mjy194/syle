@@ -3,7 +3,7 @@
 #include "firmware_layout.h"
 #include <stddef.h>
 #include "memory/ops.h"
-#include "../hvpp/hv/ept_tables.h"
+#include "../hvpp/hv/vmx/ept_tables.h"
 #ifdef SYLE_M2_WINDOWS
 #include "firmware_windows_msr.h"
 #define FWM_RAM_MIB 1024u

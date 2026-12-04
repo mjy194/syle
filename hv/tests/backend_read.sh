@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$root/hvpp/hv/vmx_native.cpp" "$tmp/read.inc" <<'PY'
+python3 - "$root/hvpp/hv/vmx/vmx_native.cpp" "$tmp/read.inc" <<'PY'
 from pathlib import Path
 import sys, re, textwrap
 source = Path(sys.argv[1]).read_text()

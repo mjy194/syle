@@ -2,7 +2,7 @@
 
 #include "cpu_abi.h"
 #include "cpu_controls.hpp"
-#include "cpu_native.h"
+#include "vmx/cpu_native.h"
 
 namespace {
 

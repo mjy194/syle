@@ -15,9 +15,9 @@ build/lr-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
-build/lr-exceptions-asm.o: ../hv/arch/x86_64/linux_exceptions.S | build
+build/lr-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(LR_DEFS) -c $< -o $@
-build/lr-native-asm.o: ../hvpp/hv/cpu_entry.S | build
+build/lr-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build
 	$(CC) -g -fno-pie $(LR_DEFS) -c $< -o $@
 build/lr-inputs.S: $(LR_INPUTS)/bzImage $(LR_INPUTS)/initramfs.cpio | build
 	printf '%s\n' '.section .rodata,"a",@progbits' '.balign 16' '.global linux_kernel_start,linux_kernel_end,linux_initrd_start,linux_initrd_end' 'linux_kernel_start:' '.incbin "$(abspath $(LR_INPUTS)/bzImage)"' 'linux_kernel_end:' 'linux_initrd_start:' '.incbin "$(abspath $(LR_INPUTS)/initramfs.cpio)"' 'linux_initrd_end:' '.section .note.GNU-stack,"",@progbits' > $@
@@ -188,14 +188,14 @@ build/linux-uart-host-only-esp/EFI/BOOT/BOOTX64.EFI: build/linux-first-exit-reco
 linux-uart-host-only: build/linux-uart-host-only-esp/EFI/BOOT/BOOTX64.EFI build/linux-uart-host-only-esp/syle/krnl.elf
 
 # Shared VMX machinery, independent of the Guest loader.
-build/lr-vmx_host.o: ../hvpp/hv/vmx_session.cpp | build
+build/lr-vmx_host.o: ../hvpp/hv/vmx/vmx_session.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 build/lr-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
-build/lr-linux_vcpu_backend.o: ../hvpp/hv/vmx_native.cpp | build
+build/lr-linux_vcpu_backend.o: ../hvpp/hv/vmx/vmx_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 
-build/lr-linux_vcpu_native.o: ../hvpp/hv/cpu_native.cpp | build
+build/lr-linux_vcpu_native.o: ../hvpp/hv/vmx/cpu_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 
 build/lr-linux_vcpu_state.o: ../hvpp/vm/vcpu/state.cpp | build

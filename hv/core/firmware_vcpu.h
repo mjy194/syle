@@ -1,12 +1,12 @@
 #ifndef SYLE_FIRMWARE_VCPU_H
 #define SYLE_FIRMWARE_VCPU_H
-#include "../../hvpp/hv/cpu_native.h"
+#include "../../hvpp/hv/vmx/cpu_native.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../firmware_cpu_mode.h"
 #include "../firmware_platform_id.h"
 #include "../../hvpp/vm/vcpu/guest_apic.h"
 #include "../../hvpp/vm/vcpu/events.h"
-#include "../../hvpp/hv/tpr_shadow.h"
+#include "../../hvpp/hv/vmx/tpr_shadow.h"
 #include "../firmware_halt.h"
 #include "../firmware_pause.h"
 #include "../firmware_timer_irq_session.h"

@@ -4,8 +4,8 @@
     extern "C" {
 #endif
 
-    #include "arch_state.h"
-    #include "cpu_exit.h"
+    #include "../arch_state.h"
+    #include "../cpu_exit.h"
 
     struct lvn_context {
             uint64_t gpr[15]; /* AX BX CX DX SI DI BP R8..R15; RSP/RIP/RFLAGS in VMCS */

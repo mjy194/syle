@@ -4,5 +4,5 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
- "$root/hvpp/tests/vmx_binding.cpp" "$root/hvpp/hv/vmx_session.cpp" -o "$tmp/test"
+ "$root/hvpp/tests/vmx_binding.cpp" "$root/hvpp/hv/vmx/vmx_session.cpp" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
