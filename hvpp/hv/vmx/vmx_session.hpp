@@ -1,6 +1,6 @@
 #pragma once
 #include "../../../hv/arch/x86/vmx/host.h"
-#include "../../../hv/guest_memory_role.h"
+#include "../page_allocator.h"
 
 namespace syle {
     // Trusted boot/platform input; callbacks are synchronous and must not reenter.

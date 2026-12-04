@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "../../../hv/arch_state.h"
-#include "../../../../hv/arch/x86/vmx/retire.h"
+#include "../../../hv/retire.h"
 
 #ifdef __cplusplus
     extern "C" {

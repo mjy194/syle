@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <new>
 
+#include "../../hv/core/instance.h"
 #include "../support/busy_scope.hpp"
 
 namespace syle {

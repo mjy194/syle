@@ -13,15 +13,15 @@ namespace syle {
         /* A callback can acquire partially before reporting failure. Ownership is
          * recorded first and remains set until an explicit release succeeds. */
         _resources_owned = true;
-        return _resources.acquire(_resource_context) ? -SYLE_GUEST_EQUARANTINED : 0;
+        return _resources.acquire(_resource_context) ? -SYLE_HV_EQUARANTINED : 0;
     }
 
     int64_t hv::release() noexcept {
         if (_service_registered && _service.drain(_service_context))
-            return -SYLE_GUEST_EQUARANTINED;
+            return -SYLE_HV_EQUARANTINED;
         if (_resources_owned) {
             if (_resources.release(_resource_context))
-                return -SYLE_GUEST_EQUARANTINED;
+                return -SYLE_HV_EQUARANTINED;
             _resources_owned = false;
         }
         return 0;

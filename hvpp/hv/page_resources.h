@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../../hv/memory/ops.h"
+#include "page_allocator.h"
 
 #ifdef __cplusplus
     extern "C" {

@@ -2,34 +2,8 @@
 #define SYLE_HV_INSTANCE_H
 #include "../../hvpp/vm/guest_control.h"
 
-enum hv_instance_phase {
-    HV_INSTANCE_EMPTY,
-    HV_INSTANCE_DISABLED,
-    HV_INSTANCE_ENABLED,
-    HV_INSTANCE_DRAINING
-};
-/* Instance-owned host resources (for example a pinned CPU virtualization
- * pool), independent of a VM. acquire/release return zero on success and
- * restore a safe host context even on failure. A failed acquire may retain
- * partial resources: release must reconcile them. release runs only after
- * VM teardown succeeds and must support retry after partial cleanup.
- * Callbacks/context remain valid and immutable until instance release. */
-struct hv_instance_resources {
-    int (*acquire)(void *context);
-    int (*release)(void *context);
-};
-/* An instance-owned service with stable storage, currently the firmware memory
- * domain. drain returns zero only when its dependent VM resources are closed.
- * It runs after VM teardown and before the physical CPU resource release.
- * Failure retains this registration and all remaining resources for retry. */
-struct hv_instance_service {
-    int (*drain)(void *context);
-};
-/* Zero-initialize once. Keep this storage across release/reinitialization so
- * generations cannot be reused. One serialized management CPU owns an instance.
- * VM backend and instance resource callbacks must have explicit, disjoint
- * cleanup responsibilities. Legacy backends may still own CPU resources
- * with the VM when no instance resource callbacks are installed. */
+#include "../../hvpp/hv/instance.h"
+
 struct hv_instance {
     struct guest_control vm;
     struct hv_instance_resources resources;

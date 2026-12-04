@@ -14,6 +14,10 @@
 #include "../hv/vmx/nested/vmx_nested_shadow_ept.hpp"
 #include "../hv/vmx/nested/vmx_nested_vmcs_state.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
+#include "../../include/syle/guest_control.h"
+#include "../boot/uefi_machine.hpp"
+#include "../hv/page_allocator.h"
+#include "../hv/retire.h"
 #include "../vm/exit_dispatch.hpp"
 
 namespace {
@@ -466,6 +470,82 @@ namespace {
         assert(syle::vmx::cache_intercept_policy(cvmcs, 54u, UINT64_C(1) << 6) == 0);
     }
 
+
+    void test_three_phase_redesign() {
+        // Phase 1: ABI & vendor-neutral page roles + quiet retire
+        static_assert(SYLE_HV_EQUARANTINED == SYLE_GUEST_EQUARANTINED);
+        static_assert(static_cast<int>(SG_MEMORY_EPT) == static_cast<int>(SYLE_PAGE_ROLE_STAGE2_TABLE));
+        static_assert(static_cast<int>(SG_MEMORY_VMXON) == static_cast<int>(SYLE_PAGE_ROLE_HOST_VIRT_AREA));
+        static_assert(static_cast<int>(SG_MEMORY_VMCS) == static_cast<int>(SYLE_PAGE_ROLE_VCPU_CONTROL_BLOCK));
+        assert(vmx_quiet_retirement_valid(0x202u, 1u));
+        assert(!vmx_quiet_retirement_valid(0x302u, 0u));
+
+        // Phase 2 & 3: uefi_machine + platform_chipset + irq_router end-to-end
+        struct rt_mock {
+                unsigned rounds{}, quiesces{}, flushes{}, releases{};
+        } rt{};
+        syle::boot::uefi_machine_ops mops{};
+        mops.ctx = &rt;
+        mops.run_round = [](void *raw, syle::slice_outcome &out) noexcept {
+            ++static_cast<rt_mock *>(raw)->rounds;
+            out = syle::slice_outcome::continue_run;
+            return true;
+        };
+        mops.quiesce_all = [](void *raw) noexcept {
+            ++static_cast<rt_mock *>(raw)->quiesces;
+            return true;
+        };
+        mops.flush_storage = [](void *raw) noexcept {
+            ++static_cast<rt_mock *>(raw)->flushes;
+            return true;
+        };
+        mops.release_all = [](void *raw) noexcept {
+            ++static_cast<rt_mock *>(raw)->releases;
+            return true;
+        };
+
+        vm_exit_handlers h{};
+        syle::boot::uefi_machine mach;
+        assert(mach.phase() == syle::boot::machine_phase::idle);
+        assert(mach.configure(syle::vmx_backend_ops(), h, mops));
+        assert(mach.phase() == syle::boot::machine_phase::configured);
+        assert(mach.start() && mach.phase() == syle::boot::machine_phase::running);
+
+        // Platform chipset PIO: CMOS, PCI host bridge, Port 0x92
+        uint32_t v = 0;
+        assert(mach.chipset().handles_pio(0x70u) && mach.chipset().handles_pio(0x92u));
+        assert(mach.chipset().pio_write(0, 0x70u, 1, 0x10u));
+        assert(mach.chipset().pio_write(0, 0x71u, 1, 0x5au));
+        assert(mach.chipset().pio_read(0, 0x71u, 1, v) && v == 0x5au);
+        assert(mach.chipset().pio_write(0, 0xcf8u, 4, 0x80000000u));
+        assert(mach.chipset().pio_read(0, 0xcfcu, 4, v) && v == 0x12378086u);
+
+        // IRQ router: priority, TPR gating, NMI preemption, EOI
+        assert(mach.bsp_irq().raise_vector(0, 0x30u));
+        assert(mach.bsp_irq().raise_vector(0, 0x45u));
+        assert(mach.bsp_irq().set_tpr(0, 0x40u));
+        auto d0 = mach.bsp_irq().poll(0, true, false, false);
+        assert(d0.kind == syle::irq_delivery_kind::none);  // 0x45 class == 4 <= TPR class 4
+        assert(mach.bsp_irq().set_tpr(0, 0x30u));
+        auto d1 = mach.bsp_irq().poll(0, false, false, false);
+        assert(d1.kind == syle::irq_delivery_kind::need_window && d1.vector == 0x45u);
+        auto d2 = mach.bsp_irq().poll(0, true, false, false);
+        assert(d2.kind == syle::irq_delivery_kind::external_vector && d2.vector == 0x45u);
+        assert(mach.bsp_irq().accept(0, d2));
+        assert(mach.bsp_irq().raise_nmi(0));
+        auto d3 = mach.bsp_irq().poll(0, false, true, false);
+        assert(d3.kind == syle::irq_delivery_kind::nmi && d3.vector == 2u);
+        assert(mach.bsp_irq().accept(0, d3));
+        assert(mach.bsp_irq().eoi(0));
+
+        // Run round + Port 0x92 reset latch + shutdown/reap
+        assert(mach.step_round(0) == syle::slice_outcome::continue_run && rt.rounds == 1u);
+        assert(mach.chipset().pio_write(0, 0x92u, 1, 0x03u));
+        assert(mach.step_round(0) == syle::slice_outcome::reset_requested);
+        assert(mach.shutdown() && rt.quiesces == 1u && rt.flushes == 1u);
+        assert(mach.reap() && rt.releases == 1u && mach.phase() == syle::boot::machine_phase::idle);
+    }
+
 int main() {
     test_backend_field_exit_and_smp_lanes();
     test_vendor_neutral_exit_dispatcher_for_vmx_and_svm();
@@ -473,6 +553,7 @@ int main() {
     test_passthrough_and_stage2_mmu();
     test_cpp20_vmx_root_instruction_executor();
     test_cpp20_nested_vmcs_shadow_ept_and_parallel();
+    test_three_phase_redesign();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;
 }

@@ -4,7 +4,7 @@
     extern "C" {
 #endif
 
-    #include "../../hv/linux_host_clock_runtime.h"
+    #include "clock_source.h"
 
     struct firmware_reference_clock;
 

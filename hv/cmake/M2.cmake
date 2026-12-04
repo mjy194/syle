@@ -28,6 +28,9 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/page_resources.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
+    ${hvpp}/boot/uefi_machine.cpp
+    ${hvpp}/vm/devices/platform_chipset.cpp
+    ${hvpp}/vm/vcpu/irq_router.cpp
     ${hvpp}/hv/vmx/vmx_session.cpp
     ${hvpp}/hv/vmx/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp

@@ -1,7 +1,7 @@
 #ifndef SYLE_CORE_HV_HPP
 #define SYLE_CORE_HV_HPP
 
-#include "../../hv/core/instance.h"
+#include "instance.h"
 #include "backend_ops.hpp"
 #include "host_lane.hpp"
 
