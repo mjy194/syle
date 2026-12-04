@@ -105,16 +105,12 @@ static void roundtrip() {
     assert(state.stage(CPU_CR0, 0x80000001) && state.stage(CPU_CR4, 0x20) && state.stage(CPU_EFER, 0x100));
     assert(state.stage(CPU_FS_BASE, 0x123000) && state.stage(CPU_TR_SELECTOR, 0x28));
     assert(state.stage(CPU_GDTR_LIMIT, 0x7f) && state.stage(CPU_SYSENTER_EIP, 0x4000));
-#ifdef SYLE_WINDOWS_GUEST
-        f.native.extra_cr4 = 1u << 18;
-        f.native.guest_xcr0 = 1;
-        assert(state.stage(CPU_XCR0, 3) && !state.stage(CPU_XCR0, 7));
-        assert(state.stage(CPU_DR6, 0xffff0ff0) && !state.stage(CPU_DR6, 1ull << 63));
-        assert(state.stage(CPU_PMC0, 0x123) && !state.stage(CPU_PMC1, GPM_MASK + 1));
-        assert(state.stage(CPU_PERF_GLOBAL_CTRL, 3) && state.stage(CPU_PERF_PMI_PENDING, 1));
-#else
-        assert(!state.read(CPU_XCR0, out) && !state.stage(CPU_PMC0, 1));
-#endif
+    f.native.extra_cr4 = 1u << 18;
+    f.native.guest_xcr0 = 1;
+    assert(state.stage(CPU_XCR0, 3) && !state.stage(CPU_XCR0, 7));
+    assert(state.stage(CPU_DR6, 0xffff0ff0) && !state.stage(CPU_DR6, 1ull << 63));
+    assert(state.stage(CPU_PMC0, 0x123) && !state.stage(CPU_PMC1, GPM_MASK + 1));
+    assert(state.stage(CPU_PERF_GLOBAL_CTRL, 3) && state.stage(CPU_PERF_PMI_PENDING, 1));
 
     assert(state.read(CPU_RAX, out) && out == 30 && f.native.gpr[0] == 20);
     f.reject_reentry = true;
@@ -122,10 +118,8 @@ static void roundtrip() {
     assert(f.native.gpr[0] == 31 && f.fields[0x681c] == 0x9000 && f.fields[0x681e] == 0x103);
     assert(f.fields[0x6004] == 0x80000001 && f.fields[0x6804] == 0x2020);
     assert(f.fields[0x2806] == 0x500 && (f.fields[0x4012] & 0x200) && f.mode.ia32e);
-#ifdef SYLE_WINDOWS_GUEST
-        assert(f.native.guest_xcr0 == 3 && f.native.pmu.counter[0] == 0x123 && f.native.pmu.global == 3 &&
-               f.native.pmu.pmi);
-#endif
+    assert(f.native.guest_xcr0 == 3 && f.native.pmu.counter[0] == 0x123 && f.native.pmu.global == 3 &&
+           f.native.pmu.pmi);
 
     assert(f.fields[0x680e] == 0x123000 && f.fields[0x80e] == 0x28 && f.fields[0x4810] == 0x7f);
     assert(state.read(CPU_RAX, out) && out == 31 && state.read(CPU_RIP, out) && out == 0x103);

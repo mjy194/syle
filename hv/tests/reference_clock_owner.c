@@ -1,4 +1,4 @@
-#include "../../hvpp/hv/reference_clock.h"
+#include "../../hvpp/boot/host_reference_clock.h"
 #include <assert.h>
 #include <stdio.h>
 static struct {struct firmware_reference_clock reference_clock;} host_pool;
@@ -19,7 +19,24 @@ static bool pmm_free_page(uint64_t page){assert(page==0x1000);frees++;return !fa
 static const struct firmware_reference_clock_ops ops={pmm_alloc_page,paging_phys_to_virt,lvn_write_reference_tsc_page_msr,pmm_free_page,m2_hv_ref_read};
 static bool m2_hv_ref_stop(struct lhcr_source *source){return frc_stop(&host_pool.reference_clock,source,&ops);}
 static bool m2_hv_ref_page_start(struct lhcr_source *source,uint64_t last){return frc_page_start(&host_pool.reference_clock,source,last,&ops);}
+static void boot_reference_abi(void){
+ struct syle_hv_tsc_page page={.sequence=9,.scale=UINT64_C(1)<<63,.offset=7};
+ struct firmware_reference_clock clock={.view=&page,.verified_sequence=9};
+ struct firmware_reference_sample sample={0};
+ assert(!syle_hv_ref_read(0,&sample)&&!syle_hv_ref_read(&clock,0));
+ assert(syle_hv_ref_read(&clock,&sample)==9&&sample.scale==page.scale);
+ assert(sample.ticks==(sample.tsc>>1)+page.offset);
+ assert(syle_hv_ref_sequence_valid(&clock,9)&&!syle_hv_ref_sequence_valid(&clock,8));
+ clock.closing=true;
+ assert(!syle_hv_ref_sequence_valid(&clock,9));
+ clock.closing=false;page.sequence=10;
+ assert(!syle_hv_ref_sequence_valid(&clock,9));
+ page.sequence=0;
+ struct firmware_reference_sample untouched=sample;
+ assert(!syle_hv_ref_read(&clock,&sample)&&sample.tsc==untouched.tsc&&sample.ticks==untouched.ticks);
+}
 int main(void){
+ boot_reference_abi();
  a.read=b.read=m2_hv_ref_read;
  a.fallback=(struct lhcr_source){.sample=fallback,.ctx=&a};b.fallback=(struct lhcr_source){.sample=fallback,.ctx=&b};
  a.fallback.properties.cpu=b.fallback.properties.cpu=3;

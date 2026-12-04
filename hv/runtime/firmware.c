@@ -276,7 +276,28 @@ static uint64_t bsp_nested_runs;
 #define log_text observation_text
 #define log_hex observation_hex
 #ifdef SYLE_FAST_REFERENCE
-#include "../firmware_host_reference.inc"
+#include "../../hvpp/boot/host_reference_clock.h"
+extern bool lvn_read_reference_tsc_page_msr(uint64_t*);
+extern bool lvn_write_reference_tsc_page_msr(uint64_t);
+extern bool linux_host_clock_native_tsc_scale(uint64_t *scale_out);
+static void *m2_hv_ref_map(uint64_t page){return paging_phys_to_virt(page);}
+static bool m2_hv_ref_release(uint64_t page){return pmm_free_page(page)!=0;}
+static const struct firmware_reference_clock_ops reference_ops={
+ .allocate=pmm_alloc_page,.map=m2_hv_ref_map,.write=lvn_write_reference_tsc_page_msr,
+ .release=m2_hv_ref_release,.read=syle_hv_ref_read
+};
+#if defined(SYLE_L2_TSC_SCALING) || defined(SYLE_RUNTIME_SMP) || defined(SYLE_WINDOWS_GUEST)
+static bool m2_hv_ref_sequence_valid(uint32_t sequence){
+ return syle_hv_ref_sequence_valid(&host_pool.reference_clock,sequence);
+}
+#endif
+static bool m2_hv_ref_start(struct lhcr_source *source,uint64_t last){
+ return syle_hv_ref_start(&host_pool.reference_clock,source,last,&reference_ops,
+                          lvn_read_reference_tsc_page_msr,linux_host_clock_native_tsc_scale);
+}
+static bool m2_hv_ref_stop(struct lhcr_source *source){
+ return syle_hv_ref_stop(&host_pool.reference_clock,source,&reference_ops);
+}
 #endif
 static bool clock_init(struct firmware_vm *vm) {
  struct lhc_sample sample;

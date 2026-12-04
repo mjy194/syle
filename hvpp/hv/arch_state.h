@@ -24,11 +24,7 @@
     };
 
     struct lvs_image {
-#ifdef SYLE_WINDOWS_GUEST
-                SYLE_LVS_ALIGNAS(64) uint8_t fx[576];
-#else
-            SYLE_LVS_ALIGNAS(16) uint8_t fx[512];
-#endif
+            SYLE_LVS_ALIGNAS(64) uint8_t fx[576];
 
             uint64_t msr[LVS_MSR_COUNT];
     };

@@ -70,11 +70,9 @@ bool nested_decode_operand(const uint8_t *code,size_t available,uint64_t rip,
         reason=opcode==0x78?23:25;
         result.regA=rm|((rex&1)?8:0);
         result.regB=group|((rex&4)?8:0);
-#ifdef SYLE_WINDOWS_GUEST
     } else if(opcode==0x78 && !prefix && mod!=3) {
         result.op=NVMX_READ;reason=23;
         result.memory=true;result.regB=group|((rex&4)?8:0);
-#endif
     } else if(opcode==0xc7 && mod!=3) {
         if(group==6) {
             if(prefix==0xf3) {result.op=NVMX_ON;reason=27;}

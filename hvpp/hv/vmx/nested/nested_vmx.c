@@ -26,9 +26,7 @@ static const struct field fields[]={
  R(0x6400,0),R(0x640a,0),
  F(0x6800,0),F(0x6802,0),F(0x6804,0),F(0x6806,0),F(0x6808,0),F(0x680a,0),F(0x680c,0),F(0x680e,0),F(0x6810,0),F(0x6812,0),F(0x6814,0),F(0x6816,0),F(0x6818,0),F(0x681a,0),F(0x681c,0),F(0x681e,0),F(0x6820,0),F(0x6822,0),F(0x6824,0),F(0x6826,0),
  F(0x6c00,0),F(0x6c02,0),F(0x6c04,0),F(0x6c06,0),F(0x6c08,0),F(0x6c0a,0),F(0x6c0c,0),F(0x6c0e,0),F(0x6c10,0),F(0x6c12,0),F(0x6c14,0),F(0x6c16,0)
-#ifdef SYLE_WINDOWS_GUEST
  ,F(0x2808,64),F(0x2c04,64),F(0,16) /* append to preserve saved VMCS slots */
-#endif
 };
 #define COUNT (sizeof(fields)/sizeof(fields[0]))
 _Static_assert(COUNT<=NVMX_FIELDS,"VMCS12 storage");
@@ -40,7 +38,6 @@ static int find(uint64_t field,bool *high) {
     while(fields[i].encoding!=0x800&&fields[i].encoding!=encoding)i++;
     if(fields[i].encoding==0x800){
         unsigned end=COUNT;
-#ifdef SYLE_WINDOWS_GUEST
         end-=3;
         if(field==0){*high=false;return COUNT-1;}
         if(encoding==0)return -1;
@@ -48,7 +45,6 @@ static int find(uint64_t field,bool *high) {
             *high=(field&1)!=0;
             return (int)(end+(encoding==0x2c04));
         }
-#endif
         while(i<end){
             unsigned mid=i+(end-i)/2;
             if(fields[mid].encoding<encoding)i=mid+1;

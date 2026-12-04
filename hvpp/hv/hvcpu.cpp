@@ -380,7 +380,6 @@ namespace syle {
             out = _debug->address[reg - CPU_DR0];
             return true;
         }
-#ifdef SYLE_WINDOWS_GUEST
             if (reg == CPU_DR6) {
                 if (!_native)
                     return false;
@@ -409,7 +408,6 @@ namespace syle {
                     out = pmu.pmi;
                 return true;
             }
-#endif
 
         if (reg >= CPU_STAR && reg <= CPU_TSC_AUX) {
             out = _data->guest.msr[reg - CPU_STAR];
@@ -441,7 +439,6 @@ namespace syle {
             _debug->address[reg - CPU_DR0] = value;
             return true;
         }
-#ifdef SYLE_WINDOWS_GUEST
             if (reg == CPU_DR6) {
                 if (!_native)
                     return false;
@@ -470,7 +467,6 @@ namespace syle {
                     pmu.pmi = value;
                 return true;
             }
-#endif
 
         if (reg >= CPU_STAR && reg <= CPU_TSC_AUX) {
             _data->guest.msr[reg - CPU_STAR] = value;

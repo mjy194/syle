@@ -15,9 +15,7 @@ static_assert(offsetof(struct lvn_context, entry_status) == 140, "status offset"
 static_assert(offsetof(struct lvn_context, host_dr6) == 152, "dr6 offset");
 static_assert(offsetof(struct lvn_context, host_gdtr) == 160, "gdtr offset");
 static_assert(offsetof(struct lvn_context, host_idtr) == 170, "idtr offset");
-#ifdef SYLE_WINDOWS_GUEST
     static_assert(offsetof(struct lvn_context, guest_dr6) == 216, "guest DR6 offset");
-#endif
 
 volatile uint64_t lvn_armed_rip;
 static_assert(offsetof(struct lvn_context, fault_slot) == 184, "fault slot offset");
@@ -138,7 +136,6 @@ bool lvn_write_msr(void *ctx, uint32_t n, uint64_t v) {
     auto *c = static_cast<lvn_context *>(ctx);
     return c && c->enabled && listed(n) && allowed(c) && lvn_write_raw(ctx, n, v);
 }
-#ifdef SYLE_WINDOWS_GUEST
     constexpr uint32_t native_osxsave = UINT32_C(1) << 18;
     constexpr uint32_t native_fsgsbase = UINT32_C(1) << 16;
 
@@ -174,16 +171,13 @@ bool lvn_write_msr(void *ctx, uint32_t n, uint64_t v) {
         native_set_cr4(cr4);
         return true;
     }
-#endif
 
 static bool save(void *ctx, uint8_t *v) {
     auto *c = static_cast<lvn_context *>(ctx);
     if (!c || !c->enabled || !v || ((uintptr_t)v & 15) || !allowed(c))
         return false;
-#ifdef SYLE_WINDOWS_GUEST
-        if (c->extra_cr4 & native_osxsave)
-            return legacy_xstate(c, v, false);
-#endif
+    if (c->extra_cr4 & native_osxsave)
+        return legacy_xstate(c, v, false);
 
     return lvn_save_raw(ctx, v);
 }
@@ -195,16 +189,14 @@ static bool load(void *ctx, const uint8_t *v) {
     uint32_t mx = (uint32_t)v[24] | ((uint32_t)v[25] << 8) | ((uint32_t)v[26] << 16) | ((uint32_t)v[27] << 24);
     if (mx & ~c->mxcsr_mask)
         return false;
-#ifdef SYLE_WINDOWS_GUEST
-        if (c->extra_cr4 & native_osxsave) {
-            if (v[512] & ~3u)
+    if (c->extra_cr4 & native_osxsave) {
+        if (v[512] & ~3u)
+            return false;
+        for (unsigned i = 513; i < 576; i++)
+            if (v[i])
                 return false;
-            for (unsigned i = 513; i < 576; i++)
-                if (v[i])
-                    return false;
-            return legacy_xstate(c, (uint8_t *)v, true);
-        }
-#endif
+        return legacy_xstate(c, (uint8_t *)v, true);
+    }
 
     return lvn_load_raw(ctx, v);
 }
@@ -212,7 +204,6 @@ static bool load(void *ctx, const uint8_t *v) {
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(0));
 }
-#ifdef SYLE_WINDOWS_GUEST
     static bool pmu_vmread(uint64_t field, uint64_t *value) {
         unsigned char bad;
         __asm__ volatile("vmread %2,%1;setna %0" : "=qm"(bad), "=r"(*value) : "r"(field) : "cc", "memory");
@@ -300,7 +291,6 @@ static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t
         return ran;
     }
 
-#endif
 
 static bool native_exit_read(void *, uint32_t field, uint64_t *value) {
     unsigned char bad;
@@ -321,31 +311,24 @@ bool lvn_enter(void *ctx) {
         c->exit = {};
     if (!c || !c->enabled || c->resume > 1 || !allowed(c))
         return false;
-#ifdef SYLE_WINDOWS_GUEST
-        bool switch_xcr = (c->extra_cr4 & native_osxsave) && c->guest_xcr0 != c->owner_xcr0;
-        uint64_t cr4 = 0;
-        if (switch_xcr) {
-            cr4 = native_cr4();
-            native_set_cr4(cr4 | native_osxsave);
-            native_xcr0(c->guest_xcr0);
-            native_set_cr4(cr4);
-        }
-        bool ran = c->pmu_available && (gpm_event(&c->pmu, 0) || gpm_event(&c->pmu, 1)) ? lvn_enter_counted(c)
-                                                                                        : lvn_enter_raw(ctx);
-        if (switch_xcr) {
-            native_set_cr4(cr4 | native_osxsave);
-            native_xcr0(c->owner_xcr0);
-            native_set_cr4(cr4);
-        }
-        if (ran)
-            (void)cpu_exit_capture(&c->exit, c, native_exit_read, native_exit_identity);
-        return ran;
-#else
-        const bool ran = lvn_enter_raw(ctx);
-        if (ran)
-            (void)cpu_exit_capture(&c->exit, c, native_exit_read, native_exit_identity);
-        return ran;
-#endif
+    bool switch_xcr = (c->extra_cr4 & native_osxsave) && c->guest_xcr0 != c->owner_xcr0;
+    uint64_t cr4 = 0;
+    if (switch_xcr) {
+        cr4 = native_cr4();
+        native_set_cr4(cr4 | native_osxsave);
+        native_xcr0(c->guest_xcr0);
+        native_set_cr4(cr4);
+    }
+    bool ran = c->pmu_available && (gpm_event(&c->pmu, 0) || gpm_event(&c->pmu, 1)) ? lvn_enter_counted(c)
+                                                                                    : lvn_enter_raw(ctx);
+    if (switch_xcr) {
+        native_set_cr4(cr4 | native_osxsave);
+        native_xcr0(c->owner_xcr0);
+        native_set_cr4(cr4);
+    }
+    if (ran)
+        (void)cpu_exit_capture(&c->exit, c, native_exit_read, native_exit_identity);
+    return ran;
 
 }
 
@@ -382,7 +365,6 @@ static bool bind(struct lvn_context *c, struct lvs_ops *o) {
         return false;
     uint32_t mask = (uint32_t)fx[28] | ((uint32_t)fx[29] << 8) | ((uint32_t)fx[30] << 16) | ((uint32_t)fx[31] << 24);
     c->mxcsr_mask = mask ? mask : 0xffbf;
-#ifdef SYLE_WINDOWS_GUEST
         c->guest_dr6 = UINT64_C(0xffff0ff0);
         uint64_t fixed1;
         if (!lvn_read_msr(c, 0x489, &fixed1))
@@ -417,7 +399,6 @@ static bool bind(struct lvn_context *c, struct lvs_ops *o) {
         }
         c->pmu_available = lvn_pmu_probe(c);
         gpm_reset(&c->pmu);
-#endif
 
     c->enabled = true;
     *o = (struct lvs_ops){c, save, load, lvn_read_msr, lvn_write_msr, lvn_enter};

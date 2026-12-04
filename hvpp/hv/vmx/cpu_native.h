@@ -22,12 +22,10 @@
             volatile uint64_t *fault_slot;
             uint32_t mxcsr_mask;
             uint64_t entry_tsc, exit_tsc;
-#ifdef SYLE_WINDOWS_GUEST
-                uint64_t guest_dr6;
-                struct guest_pmu pmu;
-                bool pmu_available;
-                uint32_t extra_cr4, guest_xcr0, owner_xcr0;
-#endif
+            uint64_t guest_dr6;
+            struct guest_pmu pmu;
+            bool pmu_available;
+            uint32_t extra_cr4, guest_xcr0, owner_xcr0;
 
             struct cpu_exit_snapshot exit;
     };

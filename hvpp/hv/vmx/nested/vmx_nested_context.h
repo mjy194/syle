@@ -33,14 +33,14 @@
 #define NESTED_L1_CPUS 16u
 #elif defined(SYLE_RUNTIME_SMP)
 #define NESTED_L1_CPUS 8u
-#elif defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+#elif defined(SYLE_HOST_PARALLEL) && (SYLE_GUEST_VCPU_COUNT > 2)
 #define NESTED_L1_CPUS (1u + HOST_AP_LIMIT)
 #else
 #define NESTED_L1_CPUS SYLE_GUEST_VCPU_COUNT
 #endif
 
 /* KVM can initialize every L2 vCPU on the same L1 CPU before running it. */
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+#if defined(SYLE_HOST_PARALLEL) && (SYLE_GUEST_VCPU_COUNT > 2)
 #define NESTED_PARKED_VMCS (SYLE_GUEST_VCPU_COUNT - 1u)
 #else
 #define NESTED_PARKED_VMCS (NESTED_L1_CPUS > 1 ? NESTED_L1_CPUS - 1 : 1)
@@ -92,12 +92,10 @@
 
             struct nested_ept_sparse composed;
             struct nested_page_budget composed_budget;
-#ifdef SYLE_WINDOWS_GUEST
             struct {
                     uint64_t root_hpa, eptp;
                     unsigned pages;
             } win_ept;
-#endif
             uint64_t composed_source;
             /* Both physical VMCS pages stay pinned to the same CPU. A virtual
              * VMCLEAR, VMXOFF or guest teardown ends the VMCS02 lifetime. */

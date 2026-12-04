@@ -29,6 +29,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
     ${hvpp}/boot/uefi_machine.cpp
+    ${hvpp}/boot/host_reference_clock.cpp
     ${hvpp}/boot/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
     ${hvpp}/vm/devices/acpi_tables.cpp
@@ -265,7 +266,6 @@ set(observer "${hv}/runtime/firmware.c")
 # Use the same source-local layout switches as the observer.
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp)
 if(WINDOWS)
-    set_property(SOURCE ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_WINDOWS_GUEST)
     target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.c)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)

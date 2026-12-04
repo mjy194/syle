@@ -110,10 +110,8 @@ lvn_rip_fault:
  jbe lvn_early_fail
  mov %cr2,%rax
  mov %rax,128(%rdi)
-#ifdef SYLE_WINDOWS_GUEST
  mov 216(%rdi),%rax
  mov %rax,%dr6
-#endif
  mov 120(%rdi),%rax
  mov %rax,%cr2
  movl $0,140(%rdi)
@@ -195,10 +193,8 @@ lvn_entry_fail:
 #endif
  pop %rdx
  mov %rdx,0(%rax)
-#ifdef SYLE_WINDOWS_GUEST
  mov %dr6,%rdx
  mov %rdx,216(%rax)
-#endif
  mov %cr2,%rdx
  mov %rdx,120(%rax)
  mov 128(%rax),%rdx

@@ -9,13 +9,15 @@ persist=false
 nested=false
 debug_options=()
 native_debug=false
+rebuild=false
 for option in "$@"; do
   case "$option" in
     --persist) persist=true ;;
+    --rebuild) rebuild=true ;;
     --debug) native_debug=true ;;
     --gdb) debug_options=(--debug) ;;
     --nested) nested=true ;;
-    *) echo '用法: ./dev.sh [--persist] [--nested] [--debug | --gdb]' >&2; exit 2 ;;
+    *) echo '用法: ./dev.sh [--persist] [--nested] [--rebuild] [--debug | --gdb]' >&2; exit 2 ;;
   esac
 done
 if "$native_debug" && (( ${#debug_options[@]} )); then
@@ -38,14 +40,18 @@ fi
 [[ -f "$disk" ]] || { printf '磁盘不存在：%s\n' "$disk" >&2; exit 1; }
 run_dir="efi/build/win11-demo-$(date +%Y%m%d-%H%M%S)-$$"
 
-if "$native_debug"; then
+if "$native_debug" || "$rebuild"; then
+  # Build at its final path; CMake embeds absolute paths. Leave cached builds intact.
   build="$run_dir-build"
   inputs="$PWD/efi/build/win11-queue-recheck"
   profile=()
-  if "$nested"; then profile=(--nested); fi
+  if "$nested"; then profile+=(--nested); fi
+  if "$native_debug"; then profile+=(--kernel-debug); fi
   python3 m2/build.py "$build" "$inputs/deps/usr" "$inputs/code.fd" "$inputs/vars.fd" \
-    --windows --memory-mib 4096 --vcpus 4 --host-parallel --kernel-debug "${profile[@]}"
-  printf 'Syle 调试器在内核入口停住后，可在此终端输入 help 或 continue。\n'
+    --windows --memory-mib 4096 --vcpus 4 --host-parallel "${profile[@]}"
+  if "$native_debug"; then
+    printf 'Syle 调试器在内核入口停住后，可在此终端输入 help 或 continue。\n'
+  fi
 fi
 
 if "$persist"; then
