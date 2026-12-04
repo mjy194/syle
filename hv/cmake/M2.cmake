@@ -17,7 +17,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/rw_backend.c
     ${hvpp}/vm/devices/virtio_blk/rw_transport.c
     ${hvpp}/vm/devices/virtio_blk/work.c
-    ${hvpp}/vm/devices/virtio_blk/firmware_ram_adapter.c
+    ${hvpp}/boot/firmware_ram_adapter.c
     ${hvpp}/vm/guest_control.c
         ${hv}/core/instance.c
     ${hv}/vmx_memory.c
@@ -29,8 +29,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/ept.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
-    ${hv}/linux_vcpu_prepare.c
-    ${hvpp}/boot/linux.cpp
     ${hvpp}/hv/vmx_session.cpp
     ${hvpp}/hv/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp
@@ -156,8 +154,6 @@ set_property(SOURCE
     ${hvpp}/hv/ept.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
-    ${hv}/linux_vcpu_prepare.c
-    ${hvpp}/boot/linux.cpp
     ${hvpp}/hv/vmx_session.cpp
     ${hvpp}/hv/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp

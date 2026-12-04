@@ -12,7 +12,7 @@
 #include "../hvpp/vm/vcpu/msr.h"
 #include "firmware_irq_lvt.h"
 #include "firmware_disk.h"
-#include "../hvpp/vm/devices/virtio_blk/firmware_ram_adapter.h"
+#include "../hvpp/boot/firmware_ram_adapter.h"
 /* Explicit profile adapter: no token replacement of transport APIs. */
 static bool disk_transport_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *bytes,size_t size){
 #ifdef SYLE_FIRMWARE_PERSISTENT

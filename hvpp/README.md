@@ -29,7 +29,6 @@ hvpp/
 │   ├── cpu_abi.h           CPU C/汇编边界
 │   └── mem_coord.hpp       CPU/DMA 消费者释放约束
 ├── boot/                   启动装配，不属于硬件虚拟化层
-│   ├── linux.cpp           现有 direct64 加载器的初始状态及内存清单适配
 │   ├── firmware.cpp        固件复位状态及虚拟平台内存清单适配
 │   ├── firmware_memory.hpp/.cpp 固件镜像与内存生命周期适配
 │   └── firmware_memory_api.h    固件内存 C 接口
@@ -56,7 +55,7 @@ hvpp/
 这些回调由可信启动装配提供，仅在调用期间使用；硬件层不识别 OS、不解释 RAM/ROM 布局，
 也不保存加载器对象。页面归属清单覆盖 Guest RAM、ROM 和 EPT，用于分配别名隔离。
 
-`boot/linux.cpp` 保留现有直启动入口，`boot/firmware.cpp` 提供固件启动入口；
+`boot/firmware.cpp` 提供唯一的标准 UEFI 固件启动入口（Windows 与 Linux 均通过 UEFI 引导，不再保留 OS 专用直启动入口 `boot/linux.cpp`）；
 两者仅准备输入，不分配 VMXON/VMCS，也不执行 VMX 指令。初始化字段生成器仍复用
 现有 C 实现。`vmem/hvmem` 的固件内存 bank 尚未整体替换为任意虚拟平台内存模型；
 本次完成的是 VMCS 生命周期与启动布局的解耦。

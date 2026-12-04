@@ -33,8 +33,11 @@ hvpp/compat/  ──▶  hvpp/vmm  ──▶  hvpp/vm/  ──▶  hvpp/hv/  ─
    - `vm`, `vcpu`, `vmem`, `vclock`, and `vdev` MUST NEVER hold references to `vmm` or global singletons. Devices communicate upward strictly through narrow callbacks (`irq_sink`).
 4. **No Guest OS macros in core classes**:
    - Do not add new `#ifdef SYLE_M2_WINDOWS` or OS-specific branches inside `hvpp/hv/` or `hvpp/vm/`. Express platform differences via explicit configuration structs / `vm_profile` assembled in `vmm` / `boot/`.
-5. **No legacy `hv/vcpu/` resurrection**:
-   - `hv/vcpu/` has been emptied and retired. All logical vCPU code belongs in `hvpp/vm/vcpu/`, hardware VMCS/TPR resources in `hvpp/hv/`, and PIO retirement adapters in `hvpp/vm/devices/`.
+5. **No legacy `hv/vcpu/` or `hv/devices/` resurrection**:
+   - `hv/vcpu/` and `hv/devices/` have been emptied and retired. All logical vCPU code belongs in `hvpp/vm/vcpu/`, hardware VMCS/TPR resources in `hvpp/hv/`, and pure virtual devices in `hvpp/vm/devices/`.
+6. **Single UEFI Boot Boundary (No OS-Specific Direct Kernel Bootloaders in `hvpp/boot/`)**:
+   - `hvpp/boot/` owns standard UEFI firmware boot & platform memory/RAM assembly (`firmware.cpp`, `firmware_memory.*`, `firmware_memory_layout.hpp`, `firmware_ram_adapter.*`) only.
+   - All Guest OSes (Windows via `bootmgfw.efi`, Linux via `grubx64.efi`/`systemd-boot`, etc.) boot uniformly through UEFI firmware; do not reintroduce OS-specific direct kernel boot adapters (`boot/linux.cpp`) into `hvpp/` or production `M2.cmake`.
 
 ## 3. Freestanding C++20 Engineering Invariants
 

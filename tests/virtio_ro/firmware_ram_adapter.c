@@ -1,4 +1,4 @@
-#include "firmware_ram_adapter.h"
+#include "../../hvpp/boot/firmware_ram_adapter.h"
 static bool admit(void*x,uint64_t a,size_t n,bool write){
  struct vfr*s=x;(void)write;
  if(!s||!s->active||!s->memory||!s->memory->prepared||s->memory->quarantined||!n||a>=FWM_RAM_SIZE||n>FWM_RAM_SIZE-a)return false;

@@ -13,7 +13,7 @@ run() {
  python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Ikrnl -Ihv -Wall -Wextra -Werror -fsanitize=address,undefined -g "$@" -o "$tmp/$name"
  "$tmp/$name"
 }
-for n in linux_boot linux_boot_reservations linux_boot_tss linux_guest_memory linux_vcpu_host linux_vcpu_host_alias linux_vcpu_prepare; do sh "krnl/tests/$n.sh"; done
+for n in linux_boot linux_boot_reservations linux_boot_tss linux_guest_memory linux_vcpu_prepare; do sh "krnl/tests/$n.sh"; done
 sh hv/tests/active_vmcs.sh
 sh hv/tests/vmx_headers.sh
 sh hv/tests/host_debug.sh
