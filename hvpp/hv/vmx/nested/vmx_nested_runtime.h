@@ -24,6 +24,14 @@ struct vmx_nested_rdtsc_result {
     uint64_t cs;
 };
 
+struct vmx_nested_cache_io {
+    void *ctx;
+    bool (*ordering_barrier)(void *ctx);
+    bool (*cache_maintain)(void *ctx, bool *attempted);
+    bool (*wr)(void *ctx, uint32_t field, uint64_t value);
+    bool (*reentry_event)(void *ctx);
+};
+
 /* Emulate an L2 RDTSC VM-exit using VMCS12 primary controls and TSC offset. */
 bool vmx_nested_emulate_rdtsc(const struct nvmx *vmcs12, uint64_t tsc_origin, uint64_t gpr[15],
                               const struct vmx_nested_rdtsc_io *io, struct vmx_nested_rdtsc_result *out);
@@ -39,6 +47,13 @@ uint32_t vmx_nested_compute_tsc_sequence(const struct nvmx *vmcs12, uint32_t ver
 bool vmx_nested_revalidate_tsc_scaling(uint32_t *entry_tsc_sequence, bool sequence_valid, const uint32_t *plan_fields,
                                        unsigned plan_count, uint64_t *cpu_fields, void *ctx,
                                        bool (*write_field)(void *ctx, uint32_t field, uint64_t value));
+
+/* Decide whether an L2 WBINVD exit (reason 54) is intercepted by L1 secondary controls. */
+int vmx_nested_cache_intercept(uint64_t reason, uint64_t sec_ctrl, bool primary_ok, uint64_t primary_ctrl);
+
+/* Execute a two-phase L2 cache maintenance / ordering barrier + retirement transaction. */
+bool vmx_nested_cache_complete(bool *cache_failed, bool *cache_busy, uint64_t next_rip, uint64_t flags,
+                               uint64_t blocking, bool ordering_only, const struct vmx_nested_cache_io *io);
 
 #ifdef __cplusplus
 }

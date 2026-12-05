@@ -2,6 +2,21 @@
 
 namespace syle::vmx {
 
+    namespace {
+
+        bool retire_vmcs_state(uint64_t flags, uint64_t blocking, uint64_t next_rip, bool &failed, bool &busy,
+                               void *ctx, bool (*wr)(void *, uint32_t, uint64_t)) noexcept {
+            if (failed || !busy || !wr)
+                return false;
+            if ((flags & UINT64_C(0x10000)) && (!wr(ctx, 0x6820u, flags & ~UINT64_C(0x10000)) || failed || !busy))
+                return false;
+            if ((blocking & 3u) && (!wr(ctx, 0x4824u, blocking & ~UINT64_C(3)) || failed || !busy))
+                return false;
+            return wr(ctx, 0x681eu, next_rip) && !failed && busy;
+        }
+
+    }  // namespace
+
     bool nested_emulate_rdtsc(const nvmx &vmcs12, uint64_t tsc_origin, uint64_t gpr[15],
                               const vmx_nested_rdtsc_io &io, vmx_nested_rdtsc_result *out) noexcept {
         if (!gpr || !io.rd || !io.wr || !io.sample_tsc)
@@ -69,6 +84,42 @@ namespace syle::vmx {
         return true;
     }
 
+    int nested_cache_intercept(uint64_t reason, uint64_t sec_ctrl, bool primary_ok, uint64_t primary_ctrl) noexcept {
+        if (reason != 54u)
+            return 0;
+        if (!primary_ok)
+            return -1;
+        return ((primary_ctrl & (UINT64_C(1) << 31)) && (sec_ctrl & (UINT64_C(1) << 6))) ? 1 : 0;
+    }
+
+    bool nested_cache_complete(bool &cache_failed, bool &cache_busy, uint64_t next_rip, uint64_t flags,
+                               uint64_t blocking, bool ordering_only, const vmx_nested_cache_io &io) noexcept {
+        if (cache_busy) {
+            cache_failed = true;
+            return false;
+        }
+        if (cache_failed || !io.wr)
+            return false;
+        cache_busy = true;
+        bool attempted = false;
+        bool ok = false;
+        if (ordering_only) {
+            ok = io.ordering_barrier && io.ordering_barrier(io.ctx) && !cache_failed && cache_busy;
+            if (ok)
+                ok = retire_vmcs_state(flags, blocking, next_rip, cache_failed, cache_busy, io.ctx, io.wr) &&
+                     io.reentry_event && io.reentry_event(io.ctx) && !cache_failed && cache_busy;
+        } else {
+            ok = io.cache_maintain && io.cache_maintain(io.ctx, &attempted) && !cache_failed && cache_busy;
+            if (ok)
+                ok = io.wr(io.ctx, 0x681eu, next_rip) && !cache_failed && cache_busy &&
+                     io.wr(io.ctx, 0x4016u, 0u) && !cache_failed && cache_busy;
+        }
+        cache_busy = false;
+        if (!ok)
+            cache_failed = true;
+        return ok;
+    }
+
 }  // namespace syle::vmx
 
 extern "C" bool vmx_nested_emulate_rdtsc(const struct nvmx *vmcs12, uint64_t tsc_origin, uint64_t gpr[15],
@@ -95,4 +146,16 @@ extern "C" bool vmx_nested_revalidate_tsc_scaling(uint32_t *entry_tsc_sequence, 
                                                                          plan_fields, plan_count, cpu_fields, ctx,
                                                                          write_field)
                               : false;
+}
+
+extern "C" int vmx_nested_cache_intercept(uint64_t reason, uint64_t sec_ctrl, bool primary_ok, uint64_t primary_ctrl) {
+    return syle::vmx::nested_cache_intercept(reason, sec_ctrl, primary_ok, primary_ctrl);
+}
+
+extern "C" bool vmx_nested_cache_complete(bool *cache_failed, bool *cache_busy, uint64_t next_rip, uint64_t flags,
+                                          uint64_t blocking, bool ordering_only, const struct vmx_nested_cache_io *io) {
+    return (cache_failed && cache_busy && io)
+               ? syle::vmx::nested_cache_complete(*cache_failed, *cache_busy, next_rip, flags, blocking, ordering_only,
+                                                  *io)
+               : false;
 }

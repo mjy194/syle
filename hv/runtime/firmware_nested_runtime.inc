@@ -332,10 +332,9 @@ static bool win_msr_list_info(unsigned id,uint64_t *guest_pa,uint64_t *host_pa);
  * Secondary controls are effective only when primary bit 31 enables them.
  * Return -1 on unavailable control evidence, 1 for L1, 0 for local handling. */
 static int nested_cache_intercept(struct nested_l1_context *ctx){
- if(ctx->entry.reason!=54)return 0;
- uint64_t primary;
- if(!nvmx_peek(&ctx->vmcs,0x4002,&primary))return -1;
- return !!((primary&(UINT64_C(1)<<31))&&(ctx->entry.sec&(UINT64_C(1)<<6)));
+ uint64_t primary=0;
+ bool ok=ctx->entry.reason==54?nvmx_peek(&ctx->vmcs,0x4002,&primary):true;
+ return vmx_nested_cache_intercept(ctx->entry.reason,ctx->entry.sec,ok,primary);
 }
 static bool nested_run_entry(void){
  if(!fwm_cpp_can_enter(&firmware_vm.memory))return false;
@@ -666,29 +665,26 @@ static bool nested_device_access(struct nested_l1_context *ctx,uint64_t base){
 }
 #endif
 
-struct nested_cache_effect {
- struct nested_l1_context *cpu;
- uint64_t next,flags,blocking;
- bool ordering_only,attempted;
-};
-static bool nested_cache_maintain(void *opaque){
- struct nested_cache_effect *c=opaque;
+static bool nested_cache_barrier_cb(void *c){
+ (void)c;
 #ifdef SYLE_WINDOWS_GUEST
- if(c->ordering_only)return guest_cache_barrier(0);
+ return guest_cache_barrier(0);
+#else
+ return false;
 #endif
- return cache_maintain(&c->attempted);
 }
-static bool nested_cache_retire(void *opaque){
- struct nested_cache_effect *c=opaque;
-#ifdef SYLE_WINDOWS_GUEST
- if(c->ordering_only)return vmx_retire(c->flags,c->blocking,c->next,
-     &c->cpu->cache.failed,&c->cpu->cache.busy,0,pic_write)&&nested_reentry_event(c->cpu);
-#endif
- return wr(0x681e,c->next)&&wr(0x4016,0);
-}
+static bool nested_cache_maintain_cb(void *c,bool *attempted){(void)c;return cache_maintain(attempted);}
+static bool nested_cache_wr_cb(void *c,uint32_t f,uint64_t v){(void)c;return pic_write(0,f,v);}
+static bool nested_cache_reentry_cb(void *c){return nested_reentry_event((struct nested_l1_context*)c);}
 static bool nested_cache_complete(struct nested_l1_context *ctx,uint64_t next,uint64_t flags,uint64_t blocking,bool ordering_only){
- struct nested_cache_effect c={.cpu=ctx,.next=next,.flags=flags,.blocking=blocking,.ordering_only=ordering_only};
- return fwb_effect(&ctx->cache,true,&c,nested_cache_maintain,nested_cache_retire);
+ struct vmx_nested_cache_io io={ctx,nested_cache_barrier_cb,nested_cache_maintain_cb,nested_cache_wr_cb,nested_cache_reentry_cb};
+ bool use_ordering=false;
+#ifdef SYLE_WINDOWS_GUEST
+ use_ordering=ordering_only;
+#else
+ (void)ordering_only;
+#endif
+ return vmx_nested_cache_complete(&ctx->cache.failed,&ctx->cache.busy,next,flags,blocking,use_ordering,&io);
 }
 
 #ifdef SYLE_KERNEL_DEBUG_NESTED

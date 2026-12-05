@@ -19,7 +19,13 @@ static bool wr(uint32_t field,uint64_t value){
 }
 static bool pic_write(void *unused,uint32_t f,uint64_t v){(void)unused;return wr(f,v);}
 static bool nested_reentry_event(struct nested_l1_context *c){assert(c==&cpu);events++;return ++step!=fail;}
-#include "commit.inc"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_runtime.h"
+static bool ncc_maintain(void *c,bool *attempted){(void)c;return cache_maintain(attempted);}
+static bool ncc_reentry(void *c){return nested_reentry_event((struct nested_l1_context*)c);}
+static bool nested_cache_complete(struct nested_l1_context *ctx,uint64_t next,uint64_t flags,uint64_t blocking,bool ordering_only){
+ struct vmx_nested_cache_io io={ctx,guest_cache_barrier,ncc_maintain,pic_write,ncc_reentry};
+ return vmx_nested_cache_complete(&ctx->cache.failed,&ctx->cache.busy,next,flags,blocking,ordering_only,&io);
+}
 static void reset(void){cpu=(struct nested_l1_context){0};effects=writes=events=step=fail=reenter=0;}
 int main(void){
  for(unsigned ordering=0;ordering<2;ordering++){

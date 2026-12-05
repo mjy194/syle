@@ -5,12 +5,17 @@
 struct vmcs {uint64_t primary;bool readable;};
 struct nested_l1_context {struct vmcs vmcs;struct {uint64_t reason,sec;} entry;};
 static unsigned reads;
-static bool nvmx_peek(struct vmcs *v,uint32_t field,uint64_t *out){
+static bool fake_nvmx_peek(struct vmcs *v,uint32_t field,uint64_t *out){
  assert(field==0x4002);reads++;
  if(!v->readable)return false;
  *out=v->primary;return true;
 }
-#include "intercept.inc"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_runtime.h"
+static int nested_cache_intercept(struct nested_l1_context *ctx){
+ uint64_t primary=0;
+ bool ok=ctx->entry.reason==54?fake_nvmx_peek(&ctx->vmcs,0x4002,&primary):true;
+ return vmx_nested_cache_intercept(ctx->entry.reason,ctx->entry.sec,ok,primary);
+}
 int main(void){
  struct nested_l1_context ctx={0};
  assert(nested_cache_intercept(&ctx)==0&&!reads);

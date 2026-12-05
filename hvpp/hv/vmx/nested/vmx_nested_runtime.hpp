@@ -21,6 +21,11 @@ namespace syle::vmx {
                                        unsigned plan_count, uint64_t *cpu_fields, void *ctx,
                                        bool (*write_field)(void *ctx, uint32_t field, uint64_t value)) noexcept;
 
+    int nested_cache_intercept(uint64_t reason, uint64_t sec_ctrl, bool primary_ok, uint64_t primary_ctrl) noexcept;
+
+    bool nested_cache_complete(bool &cache_failed, bool &cache_busy, uint64_t next_rip, uint64_t flags,
+                               uint64_t blocking, bool ordering_only, const vmx_nested_cache_io &io) noexcept;
+
 }  // namespace syle::vmx
 
 #endif /* SYLE_HV_VMX_NESTED_RUNTIME_HPP */
