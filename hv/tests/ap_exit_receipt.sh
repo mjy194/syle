@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$here/../firmware_ap_start.inc" "$tmp/collect.inc" <<'PY'
+python3 - "$here/../runtime/firmware.c" "$tmp/collect.inc" <<'PY'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text()

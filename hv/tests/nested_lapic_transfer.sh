@@ -3,12 +3,12 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
-python3 - "$here/../firmware_ap_start.inc" "$build/nested_lapic_runtime.inc" <<'PY'
+python3 - "$here/../runtime/firmware.c" "$build/nested_lapic_runtime.inc" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path(sys.argv[1]).read_text()
 functions = []
 for name in ('nested_win_l2_interrupt', 'nested_win_l2_stage'):
-    match = re.search(r'^static (?:int|bool) ' + name + r'\(.*?^\}', source, re.M | re.S)
+    match = re.search(r'^static (?:int|bool) ' + name + r'\([^;]*?\{.*?^\}', source, re.M | re.S)
     if not match:
         raise SystemExit('missing production function: ' + name)
     functions.append(match.group())

@@ -1,0 +1,23 @@
+#ifndef SYLE_BOOT_AP_RUNTIME_HPP
+#define SYLE_BOOT_AP_RUNTIME_HPP
+
+#include "ap_runtime.h"
+
+namespace syle::boot {
+
+bool ap_imcr_io(uint64_t g[15], uint64_t rip, uint64_t qualification, unsigned len, uint8_t &imcr_index, uint8_t &imcr,
+                void *ctx, size_t (*io_fetch)(void *ctx, uint64_t rip, uint8_t bytes[15]),
+                bool (*vmwrite)(void *ctx, uint32_t field, uint64_t value)) noexcept;
+
+void ap_cpu_identity(uint32_t leaf, uint32_t sub, unsigned id, unsigned vcpu_count, bool advertise_topology,
+                     fcp_result &r) noexcept;
+
+bool ap_clock_read_exit(uint64_t reason, void *ctx,
+                        bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept;
+
+bool ap_nested_register_exit(uint64_t reason, void *ctx,
+                             bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept;
+
+}  // namespace syle::boot
+
+#endif /* SYLE_BOOT_AP_RUNTIME_HPP */

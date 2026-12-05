@@ -7,7 +7,7 @@ python3 - "$root" "$tmp" <<'PY'
 from pathlib import Path
 import sys
 root, tmp = map(Path, sys.argv[1:])
-ap = (root/'hv/firmware_ap_start.inc').read_text()
+ap = (root/'hv/runtime/firmware.c').read_text()
 timer_start = ap.index('static bool firmware_ap_timer_exit')
 timer = ap[timer_start:ap.index('\n}', timer_start)+3]
 ap = ap[ap.index('static enum vm_exit_action firmware_ap_dispatch_cb'):ap.index('struct firmware_ap_continuation')]

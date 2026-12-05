@@ -151,5 +151,5 @@ INVEPT 的硬件所有权仍由原 session/EPT 实现维护，lane 访问绑定�
 
 `vm/devices/pio_router.*` 负责 PIO 准入和设备选择，实际设备处理器负责指令提交。
 PCI 地址到设备处理器的映射由装配层提供；通用路由中没有 Guest OS 宏或特定 VM 的 PCI 布局。
-`hv/firmware_ap_start.inc` 中的平台适配器继续连接当前设备模型和 CPU profile。
+`hv/runtime/firmware.c` 中的平台适配器继续连接当前设备模型和 CPU profile；AP 的独立策略实现在 `hvpp/boot/ap_runtime.cpp`。
 验证入口为 `hv/tests/cpu_instructions.sh`、`hv/tests/ap_instruction_dispatch.sh`。
