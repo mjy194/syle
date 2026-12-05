@@ -5,6 +5,14 @@
 
 namespace syle::vm_devices {
 
+    [[nodiscard]] uint32_t pci_pt_vcfg_read_dword(const syle_pci_pt_vcfg_view &view, unsigned reg, void *ctx,
+                                                  syle_pci_pt_cfg_read_fn read_phys_dword,
+                                                  syle_pci_pt_cfg_read_fn read_bar_dword) noexcept;
+    [[nodiscard]] bool pci_pt_cfg_access_valid(unsigned off, unsigned width) noexcept;
+    void pci_pt_cfg_apply_read(uint32_t current, unsigned off, unsigned width, uint64_t &rax) noexcept;
+    [[nodiscard]] uint32_t pci_pt_cfg_merge_write(uint32_t current, unsigned off, unsigned width,
+                                                  uint64_t rax) noexcept;
+
     [[nodiscard]] bool pci_pt_bar_range_valid(const syle_pci_pt_bar_view &bar,
                                               bool (*mmio64_valid)(uint64_t, uint64_t)) noexcept;
     [[nodiscard]] bool pci_pt_bars_overlap(const syle_pci_pt_bar_view &a,

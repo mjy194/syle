@@ -13,8 +13,6 @@ extern bool fwb_kvm_environment(void);
 #define PCI_PT_MAX_DEVS 16u
 #define PCI_PT_IRQS 48u
 #define PCI_PT_HOST_VEC0 0x50u
-#define PCI_PT_VMSI_CAP 0x80u
-#define PCI_PT_VMSIX_CAP 0x90u
 #define PCI_PT_MSIX_MAX 8u
 struct pci_pt_dev {
     bool active, is_xhci;
@@ -629,27 +627,30 @@ static bool update_all_bars(struct firmware_memory *mem,bool *flush) {
     }
     return true;
 }
-static uint32_t vcfg_read_dword(struct pci_pt_dev *d,unsigned reg) {
-    if(reg==0 || reg==8 || reg==0x2c) return pci_r32(d->bus,d->dev,d->fn,reg);
-    if(reg==4) return 0x00100000u | d->guest_cmd;
-    if(reg==0xc) return pci_r32(d->bus,d->dev,d->fn,reg)&~0x00ff0000u;
-    if(reg>=0x10 && reg<=0x24) return pci_pt_bar_read(d->bars,(reg-0x10)/4);
-    if(reg==0x34) return d->phys_msi_cap?PCI_PT_VMSI_CAP:PCI_PT_VMSIX_CAP;
-    if(reg==0x3c) return d->guest_int_line;
-    if(d->phys_msi_cap) {
-        if(reg==PCI_PT_VMSI_CAP) return 5u | (d->phys_msix_cap?PCI_PT_VMSIX_CAP<<8:0) |
-            ((uint32_t)(0x80u | d->guest_msi_en)<<16);
-        if(reg==PCI_PT_VMSI_CAP+4) return d->guest_msi_addr_lo;
-        if(reg==PCI_PT_VMSI_CAP+8) return d->guest_msi_addr_hi;
-        if(reg==PCI_PT_VMSI_CAP+12) return d->guest_msi_data;
-    }
-    if(d->phys_msix_cap) {
-        if(reg==PCI_PT_VMSIX_CAP) return 0x11u | ((uint32_t)((d->irq_count-1)|d->guest_msix_control)<<16);
-        if(reg==PCI_PT_VMSIX_CAP+4) return d->msix_table;
-        if(reg==PCI_PT_VMSIX_CAP+8) return d->msix_pba;
-    }
-    /* Other physical capabilities are deliberately not exposed. */
-    return 0;
+static uint32_t vcfg_phys_read_cb(void *ctx, unsigned reg) {
+    const struct pci_pt_dev *d = ctx;
+    return pci_r32(d->bus, d->dev, d->fn, reg);
+}
+static uint32_t vcfg_bar_read_cb(void *ctx, unsigned index) {
+    const struct pci_pt_dev *d = ctx;
+    return pci_pt_bar_read(d->bars, index);
+}
+static uint32_t vcfg_read_dword(struct pci_pt_dev *d, unsigned reg) {
+    const struct syle_pci_pt_vcfg_view view = {
+        .guest_cmd = d->guest_cmd,
+        .guest_int_line = d->guest_int_line,
+        .has_msi = d->phys_msi_cap != 0,
+        .has_msix = d->phys_msix_cap != 0,
+        .guest_msi_en = d->guest_msi_en,
+        .guest_msi_addr_lo = d->guest_msi_addr_lo,
+        .guest_msi_addr_hi = d->guest_msi_addr_hi,
+        .guest_msi_data = d->guest_msi_data,
+        .irq_count = d->irq_count,
+        .guest_msix_control = d->guest_msix_control,
+        .msix_table = d->msix_table,
+        .msix_pba = d->msix_pba,
+    };
+    return syle_pci_pt_vcfg_read_dword(&view, reg, d, vcfg_phys_read_cb, vcfg_bar_read_cb);
 }
 static bool vcfg_write_dword(struct pci_pt_dev *d,unsigned reg,uint32_t val,
                              struct firmware_memory *mem,bool *flush) {
@@ -669,8 +670,8 @@ static bool vcfg_write_dword(struct pci_pt_dev *d,unsigned reg,uint32_t val,
         }
         if(!update_all_bars(mem,flush)) return false;
     } else if(reg==0x3c) d->guest_int_line=val;
-    else if(d->phys_msi_cap && reg>=PCI_PT_VMSI_CAP && reg<=PCI_PT_VMSI_CAP+12) {
-        if(reg==PCI_PT_VMSI_CAP) {
+    else if(d->phys_msi_cap && reg>=SYLE_PCI_PT_VMSI_CAP && reg<=SYLE_PCI_PT_VMSI_CAP+12) {
+        if(reg==SYLE_PCI_PT_VMSI_CAP) {
             bool was_msix=!!(d->guest_msix_control&0x8000), was_msi=d->guest_msi_en;
             d->guest_msi_en=!!(val&0x10000);
             if(was_msi!=d->guest_msi_en || (d->guest_msi_en && was_msix)) {
@@ -679,11 +680,11 @@ static bool vcfg_write_dword(struct pci_pt_dev *d,unsigned reg,uint32_t val,
             }
             if(d->guest_msi_en) d->guest_msix_control &= ~0x8000u;
         }
-        if(reg==PCI_PT_VMSI_CAP+4) d->guest_msi_addr_lo=val;
-        if(reg==PCI_PT_VMSI_CAP+8) d->guest_msi_addr_hi=val;
-        if(reg==PCI_PT_VMSI_CAP+12) d->guest_msi_data=val;
+        if(reg==SYLE_PCI_PT_VMSI_CAP+4) d->guest_msi_addr_lo=val;
+        if(reg==SYLE_PCI_PT_VMSI_CAP+8) d->guest_msi_addr_hi=val;
+        if(reg==SYLE_PCI_PT_VMSI_CAP+12) d->guest_msi_data=val;
         sync_interrupts(d);
-    } else if(d->phys_msix_cap && reg==PCI_PT_VMSIX_CAP) {
+    } else if(d->phys_msix_cap && reg==SYLE_PCI_PT_VMSIX_CAP) {
         bool was_msix=!!(d->guest_msix_control&0x8000);
         d->guest_msix_control=(val>>16)&0xc000;
         if(was_msix != !!(d->guest_msix_control&0x8000)) {
@@ -703,18 +704,17 @@ static void unlock_pt(void) { __atomic_store_n(&pci_pt_lock,0,__ATOMIC_RELEASE);
 bool pci_pt_config(unsigned guest_dev,uint64_t *rax,unsigned off,unsigned width,bool write,
                    struct firmware_memory *mem,bool *need_invept) {
     if(need_invept) *need_invept=false;
-    if(!rax || (width!=1 && width!=2 && width!=4) || off>=256 || (off&(width-1))) return false;
+    if (!rax || !syle_pci_pt_cfg_access_valid(off, width))
+        return false;
     lock_pt();
     struct pci_pt_dev *d=find_by_guest_dev(guest_dev);
-    unsigned reg=off&~3u,shift=(off&3)*8;
-    uint32_t mask=width==4?UINT32_MAX:(1u<<(width*8))-1;
+    unsigned reg=off&~3u;
     uint32_t current=d?vcfg_read_dword(d,reg):UINT32_MAX;
     bool ok=true;
     if(!write) {
-        uint32_t value=(current>>shift)&mask;
-        *rax=width==4?value:(*rax&~(uint64_t)mask)|value;
+        syle_pci_pt_cfg_apply_read(current, off, width, rax);
     } else if(d) {
-        uint32_t merged=(current&~(mask<<shift))|(((uint32_t)*rax&mask)<<shift);
+        uint32_t merged = syle_pci_pt_cfg_merge_write(current, off, width, *rax);
         ok=vcfg_write_dword(d,reg,merged,mem,need_invept);
     }
     unlock_pt();

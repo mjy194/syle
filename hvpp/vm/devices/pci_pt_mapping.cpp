@@ -12,6 +12,81 @@ namespace syle::vm_devices {
         constexpr unsigned msix_bar_index(uint32_t location) noexcept {
             return location & 7u;
         }
+
+        constexpr unsigned cfg_shift(unsigned off) noexcept {
+            return (off & 3u) * 8u;
+        }
+
+        constexpr uint32_t cfg_mask(unsigned width) noexcept {
+            return UINT32_MAX >> ((4u - width) * 8u);
+        }
+    }
+
+    uint32_t pci_pt_vcfg_read_dword(const syle_pci_pt_vcfg_view &view, unsigned reg, void *ctx,
+                                    syle_pci_pt_cfg_read_fn read_phys_dword,
+                                    syle_pci_pt_cfg_read_fn read_bar_dword) noexcept {
+        if (!pci_pt_cfg_access_valid(reg, 4))
+            return 0;
+        if (reg == 0 || reg == 8 || reg == 0x2c || reg == 0xc) {
+            const uint32_t value = read_phys_dword ? read_phys_dword(ctx, reg) : 0;
+            return reg == 0xc ? value & ~0x00ff0000u : value;
+        }
+        if (reg == 4)
+            return (view.has_msi || view.has_msix ? 0x00100000u : 0u) | view.guest_cmd;
+        if (reg >= 0x10 && reg <= 0x24)
+            return read_bar_dword ? read_bar_dword(ctx, (reg - 0x10u) / 4u) : 0;
+        if (reg == 0x34) {
+            if (view.has_msi)
+                return SYLE_PCI_PT_VMSI_CAP;
+            if (view.has_msix)
+                return SYLE_PCI_PT_VMSIX_CAP;
+            return 0;
+        }
+        if (reg == 0x3c)
+            return view.guest_int_line;
+        if (view.has_msi) {
+            if (reg == SYLE_PCI_PT_VMSI_CAP)
+                return 5u | (view.has_msix ? SYLE_PCI_PT_VMSIX_CAP << 8 : 0u) |
+                       ((0x80u | static_cast<unsigned>(view.guest_msi_en)) << 16u);
+            if (reg == SYLE_PCI_PT_VMSI_CAP + 4)
+                return view.guest_msi_addr_lo;
+            if (reg == SYLE_PCI_PT_VMSI_CAP + 8)
+                return view.guest_msi_addr_hi;
+            if (reg == SYLE_PCI_PT_VMSI_CAP + 12)
+                return view.guest_msi_data;
+        }
+        if (view.has_msix) {
+            if (reg == SYLE_PCI_PT_VMSIX_CAP) {
+                // Active devices have at least one vector; clamp empty synthetic views to one.
+                const uint32_t count_bits = view.irq_count ? (view.irq_count - 1u) & 0x7ffu : 0u;
+                return 0x11u | ((count_bits | (view.guest_msix_control & 0xc000u)) << 16u);
+            }
+            if (reg == SYLE_PCI_PT_VMSIX_CAP + 4)
+                return view.msix_table;
+            if (reg == SYLE_PCI_PT_VMSIX_CAP + 8)
+                return view.msix_pba;
+        }
+        return 0;
+    }
+
+    bool pci_pt_cfg_access_valid(unsigned off, unsigned width) noexcept {
+        return off < 256u && (width == 1u || width == 2u || width == 4u) && !(off & (width - 1u));
+    }
+
+    void pci_pt_cfg_apply_read(uint32_t current, unsigned off, unsigned width, uint64_t &rax) noexcept {
+        if (!pci_pt_cfg_access_valid(off, width))
+            return;
+        const uint32_t mask = cfg_mask(width);
+        const uint32_t value = (current >> cfg_shift(off)) & mask;
+        rax = width == 4 ? value : (rax & ~static_cast<uint64_t>(mask)) | value;
+    }
+
+    uint32_t pci_pt_cfg_merge_write(uint32_t current, unsigned off, unsigned width, uint64_t rax) noexcept {
+        if (!pci_pt_cfg_access_valid(off, width))
+            return current;
+        const uint32_t mask = cfg_mask(width);
+        const unsigned shift = cfg_shift(off);
+        return (current & ~(mask << shift)) | ((static_cast<uint32_t>(rax) & mask) << shift);
     }
 
     bool pci_pt_bar_range_valid(const syle_pci_pt_bar_view &bar,
@@ -83,4 +158,23 @@ void syle_pci_pt_msix_holes(unsigned index, bool has_msix, uint32_t msix_table, 
 
 uint16_t syle_pci_pt_host_command(uint16_t guest_cmd, bool all_bars_valid) {
     return syle::vm_devices::pci_pt_host_command(guest_cmd, all_bars_valid);
+}
+
+uint32_t syle_pci_pt_vcfg_read_dword(const syle_pci_pt_vcfg_view *view, unsigned reg, void *ctx,
+                                    syle_pci_pt_cfg_read_fn read_phys_dword,
+                                    syle_pci_pt_cfg_read_fn read_bar_dword) {
+    return view ? syle::vm_devices::pci_pt_vcfg_read_dword(*view, reg, ctx, read_phys_dword, read_bar_dword) : UINT32_MAX;
+}
+
+bool syle_pci_pt_cfg_access_valid(unsigned off, unsigned width) {
+    return syle::vm_devices::pci_pt_cfg_access_valid(off, width);
+}
+
+void syle_pci_pt_cfg_apply_read(uint32_t current, unsigned off, unsigned width, uint64_t *rax) {
+    if (rax)
+        syle::vm_devices::pci_pt_cfg_apply_read(current, off, width, *rax);
+}
+
+uint32_t syle_pci_pt_cfg_merge_write(uint32_t current, unsigned off, unsigned width, uint64_t rax) {
+    return syle::vm_devices::pci_pt_cfg_merge_write(current, off, width, rax);
 }

@@ -23,6 +23,38 @@ struct syle_pci_pt_mmio_hole {
     size_t size;
 };
 
+enum {
+    SYLE_PCI_PT_VMSI_CAP = 0x80u,
+    SYLE_PCI_PT_VMSIX_CAP = 0x90u,
+};
+
+struct syle_pci_pt_vcfg_view {
+    uint16_t guest_cmd;
+    uint8_t guest_int_line;
+    bool has_msi;
+    bool has_msix;
+    bool guest_msi_en;
+    uint32_t guest_msi_addr_lo;
+    uint32_t guest_msi_addr_hi;
+    uint16_t guest_msi_data;
+    unsigned irq_count;
+    uint16_t guest_msix_control;
+    uint32_t msix_table;
+    uint32_t msix_pba;
+};
+
+typedef uint32_t (*syle_pci_pt_cfg_read_fn)(void *ctx, unsigned index_or_reg);
+
+/* Callbacks receive an aligned physical register offset or a BAR index, respectively.
+ * A null view represents an absent device; missing callbacks return zero for their registers. */
+uint32_t syle_pci_pt_vcfg_read_dword(const struct syle_pci_pt_vcfg_view *view, unsigned reg, void *ctx,
+                                    syle_pci_pt_cfg_read_fn read_phys_dword,
+                                    syle_pci_pt_cfg_read_fn read_bar_dword);
+bool syle_pci_pt_cfg_access_valid(unsigned off, unsigned width);
+/* Invalid accesses leave the destination/current dword unchanged. */
+void syle_pci_pt_cfg_apply_read(uint32_t current, unsigned off, unsigned width, uint64_t *rax);
+uint32_t syle_pci_pt_cfg_merge_write(uint32_t current, unsigned off, unsigned width, uint64_t rax);
+
 /* The callback validates the platform's high MMIO aperture. */
 bool syle_pci_pt_bar_range_valid(const struct syle_pci_pt_bar_view *bar,
                                 bool (*mmio64_valid)(uint64_t base, uint64_t size));
