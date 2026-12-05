@@ -52,6 +52,15 @@ int main(void){
  assert(controller.bus==1&&controller.device==2&&controller.function==3);
  controller_ready=true;assert(host_block_boot_controller(&controller));
  assert(controller.bus==7&&controller.device==31&&controller.function==6);
+ const struct host_block_controller boot={9,8,1};
+ unsigned queries=controller_queries;
+ host_block_register_boot_controller(&boot);
+ host_block_register_boot_controller(0);
+ assert(host_block_boot_controller(&controller)&&controller_queries==queries);
+ assert(controller.bus==9&&controller.device==8&&controller.function==1);
+ host_block_clear_boot_controller();
+ assert(host_block_boot_controller(&controller)&&controller_queries==queries+1);
+ assert(controller.bus==7&&controller.device==31&&controller.function==6);
  struct host_block_binding binding={0};
  assert(!host_block_bind(0)&&!host_block_close(0));
  assert(host_block_close(&binding)&&!closes);
@@ -69,7 +78,12 @@ int main(void){
  close_ok=true;assert(host_block_close(&binding)&&closes==2&&!binding.close&&!binding.store.sectors);
  assert(host_block_close(&binding)&&closes==2);
  assert(ata_closes==2&&!usb_closes);
- ata_ok=false;usb_ok=true;assert(host_block_bind(&binding)&&binding.usb&&binding.store.sectors==22);
+ ata_ok=false;usb_ok=true;queries=controller_queries;
+ assert(host_block_bind(&binding)&&binding.usb&&binding.store.sectors==22&&controller_queries==queries+1);
+ controller_ready=false; /* Closing the native driver may invalidate the live BDF. */
+ queries=controller_queries;
+ assert(host_block_boot_controller(&controller)&&controller_queries==queries);
+ assert(controller.bus==7&&controller.device==31&&controller.function==6);
  /* Early binding transfers as a unit, with no reopened device. */
  struct host_block_binding moved={0};
  struct host_block_binding original=binding;
@@ -112,6 +126,11 @@ int main(void){
  close_ok=false;assert(!host_block_close(&moved)&&moved.usb&&moved.store.sectors==22);
  close_ok=true;assert(host_block_close(&moved)&&!moved.usb&&!moved.close);
  assert(ata_closes==2&&usb_closes==2);
+ assert(host_block_boot_controller(&controller)&&controller_queries==queries);
+ assert(controller.bus==7&&controller.device==31&&controller.function==6);
+ host_block_clear_boot_controller();
+ assert(!host_block_boot_controller(&controller)&&controller_queries==queries+1);
+ assert(controller.bus==7&&controller.device==31&&controller.function==6);
  assert(host_block_service(active,work,active)==HOST_BLOCK_REJECTED);
  host_block_report_cost(active,9,10);
  assert(samples==USB_BOT_OPERATIONS&&!host_block_write_commands(active,&count));

@@ -3,6 +3,19 @@
 #include "virtio_blk/ata_pio.h"
 #include "virtio_blk/xhci_bot.h"
 
+static bool boot_controller_latched;
+static struct host_block_controller boot_controller_snapshot;
+
+void host_block_register_boot_controller(const struct host_block_controller *controller){
+ if(!controller)return;
+ boot_controller_snapshot=*controller;
+ boot_controller_latched=true;
+}
+void host_block_clear_boot_controller(void){
+ boot_controller_latched=false;
+ boot_controller_snapshot=(struct host_block_controller){0};
+}
+
 bool host_block_bind(struct host_block_binding *binding){
  if(!binding||binding->close||binding->store.sectors)return false;
  struct host_block_binding next={0};
@@ -10,6 +23,9 @@ bool host_block_bind(struct host_block_binding *binding){
  else{
   next.store=(struct vrw_store){0};
   if(!syle_xhci_bind(&next.store))return false;
+  struct host_block_controller controller;
+  if(syle_xhci_bound_bdf(&controller.bus,&controller.device,&controller.function))
+   host_block_register_boot_controller(&controller);
   next.close=syle_xhci_close;next.usb=true;next.service=syle_xhci_service;
  }
  *binding=next;return true;
@@ -80,6 +96,8 @@ bool host_log_checkpoint(void){return syle_xhci_dump_log();}
 bool host_log_failure_checkpoint(void){return syle_xhci_dump_failure_log();}
 bool host_block_boot_controller(struct host_block_controller *out){
  struct host_block_controller next;
- if(!out||!syle_xhci_bound_bdf(&next.bus,&next.device,&next.function))return false;
+ if(!out)return false;
+ if(boot_controller_latched){*out=boot_controller_snapshot;return true;}
+ if(!syle_xhci_bound_bdf(&next.bus,&next.device,&next.function))return false;
  *out=next;return true;
 }

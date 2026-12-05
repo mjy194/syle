@@ -2,6 +2,7 @@
 #include "pci_discovery.h"
 #include "pci_pt_model.h"
 #include "pci_mmio_window.h"
+#include "../hvpp/hv/pci_pt_hw.h"
 #include "../hvpp/pci_pt_policy.h"
 #include "../hvpp/vm/devices/pci_pt_mapping.h"
 #include "../include/syle/host_dma.h"
@@ -17,12 +18,8 @@ extern bool fwb_kvm_environment(void);
 #define PCI_PT_MSIX_MAX 8u
 struct pci_pt_dev {
     bool active, is_xhci;
-    bool is_nvme;
     uint16_t host_command;
-    uint64_t mmio_reads,mmio_writes,last_offset,last_value;
-    unsigned last_bar,last_width;
-    bool last_write;
-    uint32_t nvme_seen,nvme_values[10];
+    struct syle_pci_pt_mmio_obs obs;
     unsigned slot, guest_dev, irq_base, irq_count;
     uint8_t bus, dev, fn, phys_msi_cap, phys_msix_cap;
     bool phys_msi_64bit, guest_msi_en;
@@ -193,71 +190,22 @@ static uint64_t rdmsr(uint32_t msr) {
     return ((uint64_t)hi << 32) | lo;
 }
 
+static uint32_t cfg_read32(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
+    (void)ctx;
+    return pci_r32(bus, dev, fn, off);
+}
+static void cfg_write32(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t value) {
+    (void)ctx;
+    pci_w32(bus, dev, fn, off, value);
+}
+static void cfg_write16(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t value) {
+    (void)ctx;
+    pci_w16(bus, dev, fn, off, value);
+}
+static const struct syle_pci_pt_cfg_ops cfg_ops = {cfg_read32, cfg_write32, cfg_write16};
 static uint8_t find_cap(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t cap_id) {
-    uint16_t status = pci_r16(bus, dev, fn, 0x06u);
-    if (!(status & 0x10u)) return 0;
-    uint8_t ptr = (uint8_t)(pci_r32(bus, dev, fn, 0x34u) & 0xfcu);
-    for (unsigned n = 0; ptr >= 0x40u && n < 48u; n++) {
-        uint32_t hdr = pci_r32(bus, dev, fn, ptr);
-        if ((hdr & 0xffu) == cap_id) return ptr;
-        ptr = (uint8_t)((hdr >> 8) & 0xfcu);
-    }
-    return 0;
+    return syle_pci_pt_find_cap(&cfg_ops, NULL, bus, dev, fn, cap_id);
 }
-
-static void wake_to_d0(uint8_t bus, uint8_t dev, uint8_t fn) {
-    uint8_t pm = find_cap(bus, dev, fn, 0x01u);
-    if (!pm) return;
-    uint16_t pmcsr = pci_r16(bus, dev, fn, (uint8_t)(pm + 4u));
-    if ((pmcsr & 3u) != 0u) {
-        pci_w16(bus, dev, fn, (uint8_t)(pm + 4u), (uint16_t)(pmcsr & ~3u));
-        for (unsigned i = 0; i < 200000u; i++) __asm__ volatile("pause" ::: "memory");
-    }
-}
-
-static bool xhci_clean_reset(volatile uint8_t *base, uint32_t bar_size) {
-    if (!base || bar_size < 0x20u) return false;
-    uint8_t caplen = base[0];
-    uint32_t hccparams1 = *(volatile uint32_t *)(base + 0x10u);
-    uint32_t xecp = (hccparams1 >> 16) * 4u;
-    for (unsigned n = 0; xecp && xecp + 8u <= bar_size && n < 64u; n++) {
-        uint32_t v = *(volatile uint32_t *)(base + xecp);
-        if ((v & 0xffu) == 1u) {
-            if (v & (1u << 16)) {
-                *(volatile uint32_t *)(base + xecp) = v | (1u << 24);
-                for (unsigned i = 0; i < 2000000u; i++) {
-                    if (!(*(volatile uint32_t *)(base + xecp) & (1u << 16))) break;
-                    __asm__ volatile("pause" ::: "memory");
-                }
-            }
-            if (*(volatile uint32_t *)(base + xecp) & (1u << 16)) return false;
-            *(volatile uint32_t *)(base + xecp + 4u) = 0u;
-            break;
-        }
-        uint32_t next = ((v >> 8) & 0xffu) * 4u;
-        if (!next) break;
-        xecp += next;
-    }
-    if (caplen >= 0x20u && caplen + 0x20u <= bar_size) {
-        volatile uint32_t *usbcmd = (volatile uint32_t *)(base + caplen + 0x00u);
-        volatile uint32_t *usbsts = (volatile uint32_t *)(base + caplen + 0x04u);
-        *usbcmd = *usbcmd & ~1u;
-        for (unsigned i = 0; i < 2000000u; i++) {
-            if (*usbsts & 1u) break;
-            __asm__ volatile("pause" ::: "memory");
-        }
-        if (!(*usbsts & 1u)) return false;
-        *usbcmd = *usbcmd | 2u; /* HCRST */
-        for (unsigned i = 0; i < 5000000u; i++) {
-            if (!(*usbcmd & 2u) && !(*usbsts & (1u << 11))) break;
-            __asm__ volatile("pause" ::: "memory");
-        }
-    }
-    return caplen >= 0x20u && caplen + 0x20u <= bar_size &&
-           !(*(volatile uint32_t *)(base + caplen) & 2u) &&
-           !(*(volatile uint32_t *)(base + caplen + 4u) & (1u << 11));
-}
-
 
 static volatile uint32_t *msix_table(struct pci_pt_dev *d) {
     return (volatile uint32_t *)(d->bars[d->msix_table & 7].va + (d->msix_table & ~7u));
@@ -354,20 +302,24 @@ static bool probe_bars(struct pci_pt_dev *d) {
     return present != 0;
 }
 static bool validate_msix(struct pci_pt_dev *d) {
-    uint8_t cap = d->phys_msix_cap;
-    d->phys_msix_count = (pci_r16(d->bus,d->dev,d->fn,cap+2) & 0x7ff) + 1;
-    d->msix_table = pci_r32(d->bus,d->dev,d->fn,cap+4);
-    d->msix_pba = pci_r32(d->bus,d->dev,d->fn,cap+8);
-    unsigned t = d->msix_table & 7, p = d->msix_pba & 7;
-    uint64_t to = d->msix_table & ~7u, po = d->msix_pba & ~7u;
-    uint64_t ts = d->phys_msix_count*16, ps = ((d->phys_msix_count+63)/64)*8;
-    if (t>=6 || p>=6 || !d->bars[t].va || !d->bars[p].va ||
-        !pci_pt_range(to,ts,0,d->bars[t].size) || !pci_pt_range(po,ps,0,d->bars[p].size) ||
-        (t==p && to<po+ps && po<to+ts)) return false;
-    d->irq_count = d->phys_msix_count;
-    if (d->irq_count>PCI_PT_MSIX_MAX) d->irq_count=PCI_PT_MSIX_MAX;
-    if (d->irq_count>PCI_PT_IRQS-pt.irqs_used) d->irq_count=PCI_PT_IRQS-pt.irqs_used;
-    if (!d->irq_count) return false;
+    const uint8_t cap = d->phys_msix_cap;
+    const uint16_t ctrl = pci_r16(d->bus, d->dev, d->fn, cap + 2u);
+    const uint32_t table = pci_r32(d->bus, d->dev, d->fn, cap + 4u);
+    const uint32_t pba = pci_r32(d->bus, d->dev, d->fn, cap + 8u);
+    uint64_t sizes[6];
+    bool has_va[6];
+    for (unsigned i = 0; i < 6; ++i) {
+        sizes[i] = d->bars[i].size;
+        has_va[i] = d->bars[i].va != NULL;
+    }
+    struct syle_pci_pt_msix_layout result;
+    const unsigned remaining = pt.irqs_used < PCI_PT_IRQS ? PCI_PT_IRQS - pt.irqs_used : 0;
+    if (!syle_pci_pt_validate_msix(ctrl, table, pba, sizes, has_va, PCI_PT_MSIX_MAX, remaining, &result))
+        return false;
+    d->phys_msix_count = result.phys_count;
+    d->msix_table = result.table_reg;
+    d->msix_pba = result.pba_reg;
+    d->irq_count = result.irq_count;
     return true;
 }
 static void prepare_msix(struct pci_pt_dev *d) {
@@ -389,7 +341,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     struct pci_pt_dev *d=&pt.devs[slot];
     *d=(struct pci_pt_dev){.slot=slot,.guest_dev=guest_dev,.bus=bus,.dev=dev,.fn=fn,
                           .is_xhci=is_xhci,.irq_base=pt.irqs_used,.irq_count=1};
-    d->is_nvme=syle_pci_pt_is_nvme(pci_r32(bus,dev,fn,8)>>8);
+    d->obs.is_nvme=syle_pci_pt_is_nvme(pci_r32(bus,dev,fn,8)>>8);
     d->phys_msi_cap=find_cap(bus,dev,fn,5);
     d->phys_msix_cap=find_cap(bus,dev,fn,0x11);
     if ((!d->phys_msi_cap && !d->phys_msix_cap) || pt.irqs_used==PCI_PT_IRQS ||
@@ -400,7 +352,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     uint16_t msix=d->phys_msix_cap?pci_r16(bus,dev,fn,d->phys_msix_cap+2):0;
     uint8_t pm=find_cap(bus,dev,fn,1);
     uint16_t power=pm?pci_r16(bus,dev,fn,pm+4):0;
-    wake_to_d0(bus,dev,fn);
+    syle_pci_pt_wake_to_d0(&cfg_ops,NULL,bus,dev,fn);
     mask_interrupts(d);
     pci_w16(bus,dev,fn,4,(command|0x400u)&~7u);
     if (!probe_bars(d) || (d->phys_msix_cap && !validate_msix(d))) goto restore;
@@ -409,7 +361,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     pci_w16(bus,dev,fn,4,0x402);
     if (is_xhci) {
         if(!d->bars[0].va || d->bars[0].size<0x20u)goto restore;
-        if(!xhci_clean_reset(d->bars[0].va,d->bars[0].size)){
+        if(!syle_pci_pt_xhci_clean_reset(d->bars[0].va,d->bars[0].size)){
             mask_interrupts(d);
             pci_w16(bus,dev,fn,4,0x400);
             reset_failed_bdfs[reset_failed_count++]=bdf;
@@ -565,7 +517,7 @@ bool pci_pt_has_nvme(void) {
     if (!pt.any_active)
         return false;
     for (unsigned i = 0; i < PCI_PT_MAX_DEVS; ++i) {
-        if (pt.devs[i].active && pt.devs[i].is_nvme)
+        if (pt.devs[i].active && pt.devs[i].obs.is_nvme)
             return true;
     }
     return false;
@@ -810,24 +762,6 @@ static bool msix_access(struct pci_pt_dev *d,unsigned bar,uint64_t offset,unsign
     }
     return true;
 }
-/* Observe only completed guest accesses. Never read device registers just
- * for diagnostics: some devices have read-to-clear or FIFO semantics. */
-static const uint32_t nvme_offsets[]={0,4,8,0x14,0x1c,0x24,0x28,0x2c,0x30,0x34};
-static void observe_mmio(struct pci_pt_dev *d,unsigned bar,uint64_t offset,
-                         unsigned width,bool write,uint64_t value) {
-    if(write)d->mmio_writes++;else d->mmio_reads++;
-    d->last_bar=bar;d->last_offset=offset;d->last_width=width;
-    d->last_write=write;d->last_value=value;
-    if(!d->is_nvme || bar || (width!=4 && width!=8))return;
-    for(unsigned i=0;i<sizeof nvme_offsets/sizeof nvme_offsets[0];i++) {
-        uint32_t reg=nvme_offsets[i];
-        if(reg<offset || reg+4>offset+width)continue;
-        /* CC and queue configuration are writes; CAP/VS/CSTS are reads. */
-        if(write!=(reg>=0x14 && reg!=0x1c))continue;
-        d->nvme_seen|=1u<<i;
-        d->nvme_values[i]=(uint32_t)(value>>((reg-offset)*8));
-    }
-}
 bool pci_pt_access(uint64_t address,unsigned width,bool io,bool write,uint64_t *value) {
     if(!value || (width!=1 && width!=2 && width!=4 && width!=8) ||
        (address&(width-1)) || (io && width==8)) return false;
@@ -856,7 +790,7 @@ bool pci_pt_access(uint64_t address,unsigned width,bool io,bool write,uint64_t *
             if(write) mmio_write(b->va+offset,width,*value);
             else *value=mmio_read(b->va+offset,width);
         }
-        if(ok)observe_mmio(d,index,offset,width,write,*value);
+        if(ok)syle_pci_pt_observe_mmio(&d->obs,index,offset,width,write,*value);
     }
 out:
     unlock_pt();return ok;
@@ -911,14 +845,16 @@ void pci_pt_log_status(void) {
         uint64_t native_bars=0;
         for(unsigned j=0;j<6;j++)if(d->bars[j].mapped)native_bars|=1u<<j;
         log_text(" native_bar_mask=");log_hex(native_bars);
-        log_text(" trapped_reads=");log_hex(d->mmio_reads);log_text(" trapped_writes=");log_hex(d->mmio_writes);
-        log_text(" last_bar=");log_hex(d->last_bar);log_text(" last_offset=");log_hex(d->last_offset);
-        log_text(" last_width=");log_hex(d->last_width);log_text(" last_write=");log_hex(d->last_write);
-        log_text(" last_value=");log_hex(d->last_value);
-        if(d->is_nvme)for(unsigned j=0;j<sizeof nvme_offsets/sizeof nvme_offsets[0];j++){
-            if(!(d->nvme_seen&(1u<<j)))continue;
+        log_text(" trapped_reads=");log_hex(d->obs.mmio_reads);log_text(" trapped_writes=");log_hex(d->obs.mmio_writes);
+        log_text(" last_bar=");log_hex(d->obs.last_bar);log_text(" last_offset=");log_hex(d->obs.last_offset);
+        log_text(" last_width=");log_hex(d->obs.last_width);log_text(" last_write=");log_hex(d->obs.last_write);
+        log_text(" last_value=");log_hex(d->obs.last_value);
+        unsigned nvme_count;
+        const uint32_t *nvme_offsets = syle_pci_pt_nvme_observed_offsets(&nvme_count);
+        if(d->obs.is_nvme)for(unsigned j=0;j<nvme_count;j++){
+            if(!(d->obs.nvme_seen&(1u<<j)))continue;
             log_text("PCI_PT.NVME_OBSERVED bdf=");log_hex((d->bus<<8)|(d->dev<<3)|d->fn);
-            log_text(" offset=");log_hex(nvme_offsets[j]);log_text(" value=");log_hex(d->nvme_values[j]);
+            log_text(" offset=");log_hex(nvme_offsets[j]);log_text(" value=");log_hex(d->obs.nvme_values[j]);
         }
     }
     host_dma_log_status();

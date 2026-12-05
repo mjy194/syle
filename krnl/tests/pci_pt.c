@@ -65,7 +65,7 @@ static void test_admission(void) {
     probing=1;discover_inventory(&inventory,&disc,discover_device);probing=0;
     assert(disc.count==1 && disc.bdfs[0].dev==4);
     assert(dma_checks==1 && dma_dev==4 && pt.irqs_used==PCI_PT_IRQS);
-    assert(pt.devs[0].active && pt.devs[0].guest_dev==4 && pt.devs[0].is_nvme);
+    assert(pt.devs[0].active && pt.devs[0].guest_dev==4 && pt.devs[0].obs.is_nvme);
     assert(!pci_pt_has_nvme()); /* Probe not yet published. */
     pt.any_active=true;
     assert(pci_pt_has_nvme());
@@ -144,17 +144,17 @@ static uint64_t get(uint64_t addr,unsigned width) {
 }
 int main(void) {
     bar_tests();probe_tests();probe_failure_tests();test_admission();
-    struct pci_pt_dev trace={.is_nvme=true};
-    observe_mmio(&trace,0,0x28,8,true,UINT64_C(0x123456789abcdef0));
+    struct syle_pci_pt_mmio_obs trace={.is_nvme=true};
+    syle_pci_pt_observe_mmio(&trace,0,0x28,8,true,UINT64_C(0x123456789abcdef0));
     assert(trace.nvme_seen==((1u<<6)|(1u<<7)));
     assert(trace.nvme_values[6]==0x9abcdef0 && trace.nvme_values[7]==0x12345678);
-    observe_mmio(&trace,0,0x1c,4,false,1);
+    syle_pci_pt_observe_mmio(&trace,0,0x1c,4,false,1);
     assert(trace.nvme_values[4]==1 && trace.mmio_reads==1 && trace.mmio_writes==1);
-    observe_mmio(&trace,0,0x1c,4,true,0); /* A write is not a CSTS observation. */
+    syle_pci_pt_observe_mmio(&trace,0,0x1c,4,true,0); /* A write is not a CSTS observation. */
     assert(trace.nvme_values[4]==1 && trace.last_write && trace.last_offset==0x1c);
     unsigned seen=trace.nvme_seen;
-    observe_mmio(&trace,2,0,8,false,0); /* MSI-X BAR is not NVMe BAR0. */
-    observe_mmio(&trace,0,0x1000,4,true,7);
+    syle_pci_pt_observe_mmio(&trace,2,0,8,false,0); /* MSI-X BAR is not NVMe BAR0. */
+    syle_pci_pt_observe_mmio(&trace,0,0x1000,4,true,7);
     assert(trace.nvme_seen==seen && trace.last_value==7 && trace.last_offset==0x1000);
     static uint32_t table[64],pba[2],ordinary[1024];
     memset(table,0xcc,sizeof(table));

@@ -55,8 +55,12 @@ bool host_block_write_commands(const struct host_block_binding *,uint64_t *out);
 /* Append driver failure details; no I/O, close or task cancellation. */
 void host_block_report_failure(const struct host_block_binding *);
 struct host_block_controller { uint8_t bus,device,function; };
-/* Snapshot of the current native boot-storage controller in PCI segment 0.
- * Serialized with driver binding/close. False leaves output unchanged.
+/* Serialized with driver operations and passthrough discovery. A null
+ * registration is a no-op; only an explicit clear drops the snapshot. */
+void host_block_register_boot_controller(const struct host_block_controller *);
+void host_block_clear_boot_controller(void);
+/* Snapshot of the native boot-storage controller in PCI segment 0, retained
+ * across binding transfers and close. False leaves output unchanged.
  * Currently reports the native USB backend; the KVM-only legacy ATA backend
  * is outside native passthrough. This is not a complete PCI ownership map. */
 bool host_block_boot_controller(struct host_block_controller *);
