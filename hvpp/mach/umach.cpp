@@ -1,246 +1,249 @@
 #include "umach.hpp"
+#include "umach.h"
 
+#include <cstddef>
 #include <new>
-#include <stddef.h>
+#include <type_traits>
 
+#include "../hv/hv.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
-
-namespace {
-    constexpr syle_uefi_machine_config default_machine_config{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u,
-                                                               false, false, false, SYLE_STORAGE_LEGACY_VIRTIO};
-}
+#include "../vm/devices/platform_chipset.hpp"
+#include "../vm/exit_dispatch.hpp"
+#include "../vm/vcpu/irq_router.hpp"
 
 namespace syle::mach {
 
-    bool umach::conf(const hv_backend_ops &backend, const vm_exit_handlers &handlers,
-                                 const umach_ops &ops) noexcept {
-        return conf(default_machine_config, backend, handlers, ops);
-    }
+    // Only the legacy host adapter injects operations. Standalone C++ objects own
+    // the configuration/assembly state and do not touch global firmware state.
+    struct umach::bridge {
+        void *ctx{};
+        bool (*quiesce_all)(void *){};
+        bool (*flush_storage)(void *){};
+        bool (*release_all)(void *){};
+        bool (*init_profile)(ffc_state *, uint64_t, unsigned, syle_acpi_profile){};
+        ffc_state *fwcfg{};
 
-    bool umach::conf(const syle_uefi_machine_config &cfg, const hv_backend_ops &backend,
-                                 const vm_exit_handlers &handlers, const umach_ops &ops) noexcept {
-        if (_configured || faulted() || _tx.is_busy() || !valid_config(cfg))
-            return false;
-        if (!_hv.bind_backend(&backend))
-            return false;
-        if (!_dispatcher.bind(handlers, &backend))
-            return false;
+        hv backend{};
+        exit_dispatcher dispatcher{};
+        vm_devices::platform_chipset chipset{};
+        irq_router bsp_irq{};
+        bool reset_latched{};
+        bool poweroff_latched{};
 
-        if (!_chipset.bind(platform_signals()))
-            return false;
+        bool bind() noexcept {
+            const auto &ops = vmx_backend_ops();
+            vm_devices::irq_sink sink{};
+            sink.ctx = this;
+            sink.raise_irq = [](void *raw, uint32_t gsi, bool level) noexcept {
+                if (level && gsi < 240u)
+                    (void)static_cast<bridge *>(raw)->bsp_irq.raise_vector(0u, static_cast<uint8_t>(0x20u + gsi));
+            };
+            sink.request_reset = [](void *raw) noexcept { static_cast<bridge *>(raw)->reset_latched = true; };
+            sink.request_poweroff = [](void *raw) noexcept { static_cast<bridge *>(raw)->poweroff_latched = true; };
+            return backend.bind_backend(&ops) && dispatcher.bind({}, &ops) && chipset.bind(sink);
+        }
+    };
 
-        _ops = ops;
-        _config = cfg;
-        _reset_latched = false;
-        _poweroff_latched = false;
-        _platform_assembled = false;
+    bool umach::conf(const uconf &c) noexcept {
+        if (_configured || faulted() || _tx.is_busy() || !c.valid())
+            return false;
+        _conf = c;
         _configured = true;
         return true;
     }
 
-    bool umach::conf(const umach_conf &cfg, void *ctx, bool (*quiesce)(void *) noexcept,
-                     bool (*flush)(void *) noexcept, bool (*release)(void *) noexcept) noexcept {
-        const vm_exit_handlers handlers{};
-        return conf(cfg, vmx_backend_ops(), handlers, {ctx, quiesce, flush, release});
+    bool umach::set_stor(stor s) noexcept {
+        if (!_configured || faulted() || _tx.is_busy() || (s != stor::virtio && s != stor::nvme))
+            return false;
+        _conf.stor_mode = s;
+        return true;
     }
 
-    vm_devices::irq_sink umach::platform_signals() noexcept {
-        vm_devices::irq_sink sink{};
-        sink.ctx = this;
-        sink.raise_irq = [](void *raw, uint32_t gsi, bool level) noexcept {
-            if (level && gsi < 240u)
-                (void)static_cast<umach *>(raw)->_bsp_irq.raise_vector(0u, static_cast<uint8_t>(0x20u + gsi));
-        };
-        sink.request_reset = [](void *raw) noexcept { static_cast<umach *>(raw)->_reset_latched = true; };
-        sink.request_poweroff = [](void *raw) noexcept {
-            static_cast<umach *>(raw)->_poweroff_latched = true;
-        };
-        return sink;
+    bool umach::setup() noexcept {
+        return setup_ram(_conf.ram_sz);
     }
 
-    bool umach::setup(ffc_state *fwcfg, uint64_t ram_size,
-                                         bool (*init_profile)(ffc_state *, uint64_t, unsigned,
-                                                              syle_acpi_profile)) noexcept {
-        if (!_configured || _platform_assembled || faulted() || _tx.is_busy() || !fwcfg || !ram_size || !init_profile)
+    bool umach::setup_ram(uint64_t bytes) noexcept {
+        if (!_configured || _assembled || faulted() || _tx.is_busy() || !bytes)
             return false;
         detail::atomic_tx_guard guard(_tx);
-        if (!guard.admitted() || !init_profile(fwcfg, ram_size, _config.vcpu_count, _config.profile.acpi_profile) ||
-            faulted())
-            return fault();
-        _platform_assembled = true;
+        if (!guard.admitted())
+            return false;
+        if (_bridge) {
+            const auto profile = _conf.acpi_mode == acpi::full ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL;
+            if (!_bridge->init_profile || !_bridge->fwcfg ||
+                !_bridge->init_profile(_bridge->fwcfg, bytes, _conf.vcpus, profile) || faulted())
+                return false;
+        }
+        _conf.ram_sz = bytes;
+        _assembled = true;
         guard.commit();
         return true;
     }
 
-    bool umach::fault() noexcept {
-        _faulted = true;
-        _tx.latch_failed();
-        return false;
-    }
-
-    bool umach::perform(bool (*action)(void *) noexcept) noexcept {
+    bool umach::perform(op action) noexcept {
         if (!_configured || faulted() || _tx.is_busy())
             return false;
-        if (!action)
+        if (!_bridge)
+            return true;
+        const auto fn = action == op::quiesce ? _bridge->quiesce_all : _bridge->flush_storage;
+        if (!fn)
             return true;
         detail::atomic_tx_guard guard(_tx);
-        if (!guard.admitted() || !action(_ops.ctx) || faulted())
-            return fault();
+        if (!guard.admitted() || !fn(_bridge->ctx) || faulted())
+            return false;
         guard.commit();
         return true;
     }
 
-    bool umach::select_storage(syle_storage_backend backend) noexcept {
-        if (!_configured || faulted() || _tx.is_busy() || !valid_storage_backend(backend))
-            return false;
-        _config.storage_backend = backend;
-        return true;
-    }
-
-    bool umach::quiesce() noexcept {
-        return perform(_ops.quiesce_all);
-    }
-
-    bool umach::flush() noexcept {
-        return perform(_ops.flush_storage);
-    }
+    bool umach::quiesce() noexcept { return perform(op::quiesce); }
+    bool umach::flush() noexcept { return perform(op::flush); }
 
     bool umach::reap() noexcept {
-        // Recovery may start with a latched fault. Still exclude callback reentry.
         uint32_t expected = detail::atomic_tx_state::unlocked;
         if (!__atomic_compare_exchange_n(&_tx.owner_cpu, &expected, 0u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             return false;
-        if (_ops.release_all && !_ops.release_all(_ops.ctx)) {
-            (void)fault();
+        if (_bridge && _bridge->release_all && !_bridge->release_all(_bridge->ctx)) {
+            _tx.latch_failed();
             __atomic_store_n(&_tx.owner_cpu, detail::atomic_tx_state::unlocked, __ATOMIC_RELEASE);
             return false;
         }
-        _dispatcher.reset();
-        _chipset.reset();
-        _bsp_irq.reset();
-        _ops = {};
-        _config = {};
-        _platform_assembled = false;
-        _reset_latched = false;
-        _poweroff_latched = false;
-        _configured = false;
-        _faulted = false;
+        if (_bridge) {
+            _bridge->dispatcher.reset();
+            _bridge->chipset.reset();
+            _bridge->bsp_irq.reset();
+            _bridge = nullptr;
+        }
+        _configured = _assembled = false;
+        _conf = {};
         _tx.reset();
         return true;
     }
 
+    bool umach::ready() const noexcept { return _assembled && !faulted(); }
+    bool umach::faulted() const noexcept { return _tx.is_failed(); }
+    const uconf &umach::cur_conf() const noexcept { return _conf; }
+
+#if !defined(SYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE)
+    struct umach_c_access {
+        using bridge = umach::bridge;
+
+        static bool conf(umach &machine, bridge &state, const uconf &cfg) noexcept {
+            if (!cfg.valid() || !state.bind() || !machine.conf(cfg))
+                return false;
+            machine._bridge = &state;
+            return true;
+        }
+
+        static bool configured(const umach &machine) noexcept { return machine._configured; }
+        // The legacy ABI reports the historical assembly receipt even after a later fault.
+        static bool assembled(const umach &machine) noexcept { return machine._assembled; }
+
+        static bool setup(umach &machine, ffc_state *fwcfg, uint64_t ram,
+                          bool (*init)(ffc_state *, uint64_t, unsigned, syle_acpi_profile)) noexcept {
+            if (!machine._bridge || !machine._configured || machine._assembled || machine.faulted() ||
+                machine._tx.is_busy() || !fwcfg || !ram || !init)
+                return false;
+            auto &state = *machine._bridge;
+            state.fwcfg = fwcfg;
+            state.init_profile = init;
+            const bool ok = machine.setup_ram(ram);
+            state.fwcfg = nullptr;
+            state.init_profile = nullptr;
+            return ok;
+        }
+    };
+#endif
+
 }  // namespace syle::mach
 
-// Host lifecycle fixtures can provide the C bridge while testing the real control path.
+// Host lifecycle fixtures can provide the legacy C bridge to the real control path.
 #if !defined(SYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE)
 namespace {
+    using namespace syle::mach;
+    constinit umach machine;
+    using legacy_bridge = umach_c_access::bridge;
+    alignas(legacy_bridge) constinit unsigned char legacy_storage[sizeof(legacy_bridge)]{};
+    constinit legacy_bridge *legacy{};
 
-    struct c_bridge_state {
-            void *ctx{};
-            bool (*quiesce_all)(void *){};
-            bool (*flush_storage)(void *){};
-            bool (*release_all)(void *){};
-    };
-
-    using syle::mach::umach;
-    alignas(umach) constinit unsigned char uefi_machine_storage[sizeof(umach)]{};
-    constinit umach *g_uefi_machine{};
-    constinit c_bridge_state g_c_bridge{};
-
-    // The management owner serializes construction and explicit teardown.
-    umach &uefi_machine_singleton() noexcept {
-        if (!g_uefi_machine)
-            g_uefi_machine = ::new (uefi_machine_storage) umach();
-        return *g_uefi_machine;
+    void destroy_legacy() noexcept {
+        legacy->~legacy_bridge();
+        legacy = nullptr;
     }
 
-    bool bridge_quiesce(void *raw) noexcept {
-        auto *st = static_cast<c_bridge_state *>(raw);
-        return !st || !st->quiesce_all || st->quiesce_all(st->ctx);
+    bool translate(const syle_uefi_machine_config &cfg, uconf &out) noexcept {
+        using raw_acpi = std::underlying_type_t<syle_acpi_profile>;
+        raw_acpi profile{};
+        __builtin_memcpy(&profile, &cfg.profile.acpi_profile, sizeof profile);
+        if ((profile != SYLE_ACPI_PROFILE_MINIMAL && profile != SYLE_ACPI_PROFILE_FULL_PC) ||
+            (cfg.storage_backend != SYLE_STORAGE_LEGACY_VIRTIO && cfg.storage_backend != SYLE_STORAGE_PASSTHROUGH_NVME))
+            return false;
+        out = {profile == SYLE_ACPI_PROFILE_FULL_PC ? acpi::full : acpi::min,
+               cfg.storage_backend == SYLE_STORAGE_PASSTHROUGH_NVME ? stor::nvme : stor::virtio,
+               cfg.vcpu_count, 0, cfg.generation, cfg.nested_enabled, cfg.passthrough_enabled, cfg.allow_warm_reset};
+        return out.valid();
     }
-
-    bool bridge_flush(void *raw) noexcept {
-        auto *st = static_cast<c_bridge_state *>(raw);
-        return !st || !st->flush_storage || st->flush_storage(st->ctx);
-    }
-
-    bool bridge_release(void *raw) noexcept {
-        auto *st = static_cast<c_bridge_state *>(raw);
-        return !st || !st->release_all || st->release_all(st->ctx);
-    }
-
-}  // namespace
+}
 
 extern "C" {
 
 bool syle_uefi_machine_configure(const syle_uefi_machine_config *cfg, void *ctx,
                                  bool (*quiesce_all)(void *), bool (*flush_storage)(void *),
                                  bool (*release_all)(void *)) {
-    if (!cfg || g_uefi_machine || !umach::valid_config(*cfg))
+    uconf translated{};
+    if (!cfg || legacy || !translate(*cfg, translated))
         return false;
-    auto &machine = uefi_machine_singleton();
-    g_c_bridge = c_bridge_state{ctx, quiesce_all, flush_storage, release_all};
-    const vm_exit_handlers empty_handlers{};
-    const syle::mach::umach_ops ops{
-        &g_c_bridge, bridge_quiesce, bridge_flush, bridge_release,
-    };
-    if (machine.conf(*cfg, syle::vmx_backend_ops(), empty_handlers, ops))
+    legacy = ::new (legacy_storage) legacy_bridge();
+    legacy->ctx = ctx;
+    legacy->quiesce_all = quiesce_all;
+    legacy->flush_storage = flush_storage;
+    legacy->release_all = release_all;
+    if (umach_c_access::conf(machine, *legacy, translated))
         return true;
-    // Failed configure has not installed the callbacks or acquired resources.
-    g_uefi_machine->~umach();
-    g_uefi_machine = nullptr;
-    g_c_bridge = {};
+    destroy_legacy();
     return false;
 }
 
 bool syle_uefi_machine_get_config(syle_uefi_machine_config *out) {
-    if (!out || !g_uefi_machine || !g_uefi_machine->configured())
+    if (!out || !syle_uefi_machine_is_configured())
         return false;
-    *out = g_uefi_machine->config();
+    const auto &c = machine.cur_conf();
+    *out = {{c.acpi_mode == acpi::full ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL},
+            c.vcpus, c.gen, c.nested, c.pt, c.warm_rst, syle_uefi_machine_storage_backend()};
     return true;
 }
 
-bool syle_uefi_machine_is_configured(void) {
-    return g_uefi_machine && g_uefi_machine->configured();
-}
-
-bool syle_uefi_machine_is_faulted(void) {
-    return g_uefi_machine && g_uefi_machine->faulted();
-}
-
-bool syle_uefi_machine_flush_storage(void) {
-    return g_uefi_machine && g_uefi_machine->flush();
-}
+bool syle_uefi_machine_is_configured(void) { return umach_c_access::configured(machine); }
+bool syle_uefi_machine_is_faulted(void) { return machine.faulted(); }
+bool syle_uefi_machine_flush_storage(void) { return machine.flush(); }
 
 bool syle_uefi_machine_assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
                                          bool (*init_profile)(ffc_state *, uint64_t, unsigned, syle_acpi_profile)) {
-    return g_uefi_machine && g_uefi_machine->setup(fwcfg, ram_size, init_profile);
+    return umach_c_access::setup(machine, fwcfg, ram_size, init_profile);
 }
 
-bool syle_uefi_machine_is_platform_assembled(void) {
-    return g_uefi_machine && g_uefi_machine->assembled();
+bool syle_uefi_machine_is_platform_assembled(void) { return umach_c_access::assembled(machine); }
+
+bool syle_uefi_machine_select_storage(syle_storage_backend backend) {
+    if (backend == SYLE_STORAGE_LEGACY_VIRTIO)
+        return machine.set_stor(stor::virtio);
+    if (backend == SYLE_STORAGE_PASSTHROUGH_NVME)
+        return machine.set_stor(stor::nvme);
+    return false;
 }
 
-bool syle_uefi_machine_select_storage(enum syle_storage_backend backend) {
-    return g_uefi_machine && g_uefi_machine->select_storage(backend);
+syle_storage_backend syle_uefi_machine_storage_backend(void) {
+    return machine.cur_conf().stor_mode == stor::nvme ? SYLE_STORAGE_PASSTHROUGH_NVME : SYLE_STORAGE_LEGACY_VIRTIO;
 }
 
-enum syle_storage_backend syle_uefi_machine_storage_backend(void) {
-    return g_uefi_machine ? g_uefi_machine->storage() : SYLE_STORAGE_LEGACY_VIRTIO;
-}
-
-bool syle_uefi_machine_quiesce(void) {
-    return g_uefi_machine && g_uefi_machine->quiesce();
-}
+bool syle_uefi_machine_quiesce(void) { return machine.quiesce(); }
 
 bool syle_uefi_machine_reap(void) {
-    if (!g_uefi_machine)
+    if (!syle_uefi_machine_is_configured())
         return true;
-    if (!g_uefi_machine->reap())
+    if (!machine.reap())
         return false;
-    g_uefi_machine->~umach();
-    g_uefi_machine = nullptr;
-    g_c_bridge = {};
+    destroy_legacy();
     return true;
 }
 
@@ -296,7 +299,7 @@ namespace {
     constexpr guest_backend backend{prepare, start, stop, release, send, recv, space};
 }
 
-bool syle::mach::install() {
+bool syle_umach_install() {
     auto *io = syle_uefi_control_provider();
     if (!io || !io->ctx || !io->state || io->state->installed || !io->ready || !io->ready(io->ctx) ||
         !io->prepare || !io->start || !io->stop_in_host || !io->release || !io->installed ||
@@ -316,7 +319,6 @@ bool syle::mach::install() {
     return true;
 }
 
-bool syle_umach_install() { return syle::mach::install(); }
 bool syle_uefi_machine_install() { return syle_umach_install(); }
 
 bool syle_uefi_control_configure(syle_uefi_control_io *io) {

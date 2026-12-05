@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <type_traits>
 
 #include "../hv/hv.hpp"
 #include "../hv/hvcpu.hpp"
@@ -16,7 +17,6 @@
 #include "../hv/vmx/nested/vmx_nested_vmcs_state.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../../include/syle/guest_control.h"
-#include "../mach/umach.hpp"
 #include "../mach/umach.h"
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
@@ -26,6 +26,10 @@
 #include "../vm/vcpu/lapic_register.h"
 #include "../vm/l1_latency_monitor.hpp"
 #include "../vm/exit_dispatch.hpp"
+#include "../vm/devices/platform_chipset.hpp"
+#include "../vm/vcpu/irq_router.hpp"
+
+void test_umach_api();
 
 namespace {
 
@@ -509,9 +513,6 @@ namespace {
     }
 
     void test_uefi_machine_config_and_flush() {
-        using machine = syle::mach::umach;
-        static_assert(machine::valid_config({{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false, SYLE_STORAGE_LEGACY_VIRTIO}));
-        static_assert(!machine::valid_config({}));
         struct state {
             unsigned flushes{}, quiesces{}, releases{};
             bool fail{};
@@ -577,14 +578,12 @@ namespace {
     }
 
     void test_uefi_machine_storage() {
-        using machine = syle::mach::umach;
         auto invalid = static_cast<syle_storage_backend>(0xffffffffu);
         auto cfg = syle_uefi_machine_config{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u,
                                             false, true, false, SYLE_STORAGE_LEGACY_VIRTIO};
         assert(syle_uefi_machine_storage_backend() == SYLE_STORAGE_LEGACY_VIRTIO);
         assert(!syle_uefi_machine_select_storage(SYLE_STORAGE_PASSTHROUGH_NVME));
         cfg.storage_backend = invalid;
-        assert(!machine::valid_config(cfg));
         assert(!syle_uefi_machine_configure(&cfg, nullptr, nullptr, nullptr, nullptr));
         cfg.storage_backend = SYLE_STORAGE_LEGACY_VIRTIO;
         const auto fail_flush = [](void *) -> bool {
@@ -656,85 +655,46 @@ namespace {
         assert(vmx_quiet_retirement_valid(0x202u, 1u));
         assert(!vmx_quiet_retirement_valid(0x302u, 0u));
 
-        // Phase 2 & 3: uefi_machine + platform_chipset + irq_router end-to-end
-        struct rt_mock {
-                unsigned quiesces{}, flushes{}, releases{};
-        } rt{};
-        syle::mach::umach_ops mops{};
-        mops.ctx = &rt;
-        mops.quiesce_all = [](void *raw) noexcept {
-            ++static_cast<rt_mock *>(raw)->quiesces;
-            return true;
-        };
-        mops.flush_storage = [](void *raw) noexcept {
-            ++static_cast<rt_mock *>(raw)->flushes;
-            return true;
-        };
-        mops.release_all = [](void *raw) noexcept {
-            ++static_cast<rt_mock *>(raw)->releases;
-            return true;
-        };
-
-        vm_exit_handlers h{};
-        syle::mach::umach mach;
-        assert(!mach.configured() && !mach.faulted());
-        const syle::mach::umach_conf cfg{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 7u, false, false, false,
-                                          SYLE_STORAGE_LEGACY_VIRTIO};
-        assert(mach.conf(cfg, syle::vmx_backend_ops(), h, mops));
-        assert(mach.config().generation == 7u && !mach.assembled());
-        ffc_state fwcfg{};
-        const auto init = +[](ffc_state *state, uint64_t size, unsigned count, syle_acpi_profile profile) {
-            state->cursor++;
-            return size == 0x200000u && count == 1u && profile == SYLE_ACPI_PROFILE_MINIMAL;
-        };
-        assert(mach.setup(&fwcfg, 0x200000u, init));
-        assert(mach.assembled() && fwcfg.cursor == 1u && !mach.setup(&fwcfg, 0x200000u, init));
-        assert(mach.storage() == SYLE_STORAGE_LEGACY_VIRTIO);
-        assert(mach.select_storage(SYLE_STORAGE_PASSTHROUGH_NVME));
-        assert(mach.storage() == SYLE_STORAGE_PASSTHROUGH_NVME);
-        assert(mach.configured() && !mach.faulted());
+        // Platform chipset and router are VM components, no longer exposed by umach.
+        bool reset_latched = false;
+        syle::vm_devices::irq_sink sink{};
+        sink.ctx = &reset_latched;
+        sink.request_reset = [](void *ctx) noexcept { *static_cast<bool *>(ctx) = true; };
+        syle::vm_devices::platform_chipset chipset;
+        assert(chipset.bind(sink));
+        syle::irq_router router;
 
         // Platform chipset PIO: CMOS, PCI host bridge, Port 0x92
         uint32_t v = 0;
-        assert(mach.chipset().handles_pio(0x70u) && mach.chipset().handles_pio(0x92u));
-        assert(mach.chipset().pio_write(0, 0x70u, 1, 0x10u));
-        assert(mach.chipset().pio_write(0, 0x71u, 1, 0x5au));
-        assert(mach.chipset().pio_read(0, 0x71u, 1, v) && v == 0x5au);
-        assert(mach.chipset().pio_write(0, 0xcf8u, 4, 0x80000000u));
-        assert(mach.chipset().pio_read(0, 0xcfcu, 4, v) && v == 0x12378086u);
+        assert(chipset.handles_pio(0x70u) && chipset.handles_pio(0x92u));
+        assert(chipset.pio_write(0, 0x70u, 1, 0x10u));
+        assert(chipset.pio_write(0, 0x71u, 1, 0x5au));
+        assert(chipset.pio_read(0, 0x71u, 1, v) && v == 0x5au);
+        assert(chipset.pio_write(0, 0xcf8u, 4, 0x80000000u));
+        assert(chipset.pio_read(0, 0xcfcu, 4, v) && v == 0x12378086u);
 
         // IRQ router: priority, TPR gating, NMI preemption, EOI
-        assert(mach.bsp_irq().raise_vector(0, 0x30u));
-        assert(mach.bsp_irq().raise_vector(0, 0x45u));
-        assert(mach.bsp_irq().set_tpr(0, 0x40u));
-        auto d0 = mach.bsp_irq().poll(0, true, false, false);
+        assert(router.raise_vector(0, 0x30u));
+        assert(router.raise_vector(0, 0x45u));
+        assert(router.set_tpr(0, 0x40u));
+        auto d0 = router.poll(0, true, false, false);
         assert(d0.kind == syle::irq_delivery_kind::none);  // 0x45 class == 4 <= TPR class 4
-        assert(mach.bsp_irq().set_tpr(0, 0x30u));
-        auto d1 = mach.bsp_irq().poll(0, false, false, false);
+        assert(router.set_tpr(0, 0x30u));
+        auto d1 = router.poll(0, false, false, false);
         assert(d1.kind == syle::irq_delivery_kind::need_window && d1.vector == 0x45u);
-        auto d2 = mach.bsp_irq().poll(0, true, false, false);
+        auto d2 = router.poll(0, true, false, false);
         assert(d2.kind == syle::irq_delivery_kind::external_vector && d2.vector == 0x45u);
-        assert(mach.bsp_irq().accept(0, d2));
-        assert(mach.bsp_irq().raise_nmi(0));
-        auto d3 = mach.bsp_irq().poll(0, false, true, false);
+        assert(router.accept(0, d2));
+        assert(router.raise_nmi(0));
+        auto d3 = router.poll(0, false, true, false);
         assert(d3.kind == syle::irq_delivery_kind::nmi && d3.vector == 2u);
-        assert(mach.bsp_irq().accept(0, d3));
-        assert(mach.bsp_irq().eoi(0));
+        assert(router.accept(0, d3));
+        assert(router.eoi(0));
 
-        // Platform requests are receipts, not VM phase changes.
-        assert(!mach.reset_latched() && !mach.poweroff_latched());
-        assert(mach.chipset().pio_write(0, 0x92u, 1, 0x03u));
-        const auto signals = mach.platform_signals();
-        signals.request_poweroff(signals.ctx);
-        assert(mach.reset_latched() && mach.poweroff_latched() && mach.configured() && !mach.faulted());
-        assert(mach.quiesce() && mach.flush() && rt.quiesces == 1u && rt.flushes == 1u);
-        assert(mach.reap() && rt.releases == 1u && !mach.configured());
-        assert(!mach.reset_latched() && !mach.poweroff_latched() && !mach.assembled());
-        assert(mach.conf(cfg, mops.ctx, mops.quiesce_all, mops.flush_storage, mops.release_all));
-        assert(mach.configured() && mach.quiesce() && mach.flush() && mach.reap());
-        assert(rt.quiesces == 2u && rt.flushes == 2u && rt.releases == 2u);
+        assert(!reset_latched);
+        assert(chipset.pio_write(0, 0x92u, 1, 0x03u));
+        assert(reset_latched);
     }
-
 
     void test_cpp20_direct_acpi_tables() {
         uint8_t tables[SYLE_ACPI_WIN_TABLES_CAPACITY]{};
@@ -877,6 +837,7 @@ int main() {
     test_cpp20_vmx_root_instruction_executor();
     test_cpp20_nested_vmcs_shadow_ept_and_parallel();
     test_three_phase_redesign();
+    test_umach_api();
     test_uefi_machine_c_bridge();
     test_uefi_machine_config_and_flush();
     test_uefi_machine_storage();
