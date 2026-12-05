@@ -8023,6 +8023,18 @@ static bool fmg_uefi_run_round(void *ctx,int *out_status){
  *out_status=SYLE_UEFI_STEP_CONTINUE;
  return true;
 }
+static bool fmg_uefi_quiesce_all(void *ctx){
+ struct firmware_vm *vm=ctx;
+ if(!vm)return false;
+#ifdef SYLE_NESTED_VMX
+ nested_drop_all(true);
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+ if(vm->devices.state&&!firmware_display_present(&vm->memory,&vm->devices.state->firmware_config.graphics,
+                                                 vm->bsp.firmware_apic.reference,true))return false;
+#endif
+ return true;
+}
 static bool fmg_uefi_flush_storage(void *ctx){
  struct firmware_vm *vm=ctx;
  const struct vrw_store *store=&vm->devices.backing.store;
@@ -8048,7 +8060,7 @@ static int fmg_run_vm(struct firmware_vm *vm,bool resuming){
    .allow_warm_reset=true,
 #endif
   };
-  if(!syle_uefi_machine_configure_ex(&cfg,vm,fmg_uefi_run_round,NULL,fmg_uefi_flush_storage,NULL)||
+  if(!syle_uefi_machine_configure_ex(&cfg,vm,fmg_uefi_run_round,fmg_uefi_quiesce_all,fmg_uefi_flush_storage,NULL)||
      !syle_uefi_machine_start())
    return fmg_failed_step(vm,__LINE__);
  }
@@ -8216,16 +8228,9 @@ static int fmg_stop(void*ctx){
 #ifdef SYLE_BOOT_PERF
   if(!persistent_drain(vm)){result=1;vm->control.failed=true;goto done;}
 #endif
-#ifdef SYLE_NESTED_VMX
-  nested_drop_all(true);
-#endif
-  if(
-#ifdef SYLE_FIRMWARE_GRAPHICS
-   !firmware_display_present(&vm->memory,&vm->devices.state->firmware_config.graphics,vm->bsp.firmware_apic.reference,true)||
-#endif
-   !(vm->control.running?syle_uefi_machine_flush_storage():fmg_uefi_flush_storage(vm))||
-   !fmg_snapshot(vm,&vm->control.stop_hash)||
-   (vm->control.running&&!syle_uefi_machine_quiesce())){result=1;vm->control.failed=true;goto done;}
+  const bool quiesced=vm->control.running?syle_uefi_machine_quiesce():fmg_uefi_quiesce_all(vm);
+  if(!quiesced||!(vm->control.running?syle_uefi_machine_flush_storage():fmg_uefi_flush_storage(vm))||
+     !fmg_snapshot(vm,&vm->control.stop_hash)){result=1;vm->control.failed=true;goto done;}
   vm->control.entries_at_stop=fmg_observed;vm->control.paused=true;
   vm->control.running=false;
   log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");

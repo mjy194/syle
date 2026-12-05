@@ -43,7 +43,26 @@ namespace syle::boot {
         _config = cfg;
         _reset_latched = false;
         _poweroff_latched = false;
+        _platform_assembled = false;
         _phase = machine_phase::configured;
+        return true;
+    }
+
+    bool uefi_machine::assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
+                                         bool (*init_profile)(ffc_state *, uint64_t, unsigned,
+                                                              syle_acpi_profile)) noexcept {
+        if (_phase != machine_phase::configured || _platform_assembled || _tx.is_busy() || _tx.is_failed() ||
+            !fwcfg || !ram_size || !init_profile)
+            return false;
+        detail::atomic_tx_guard guard(_tx);
+        if (!guard.admitted() || !init_profile(fwcfg, ram_size, _config.vcpu_count, _config.profile.acpi_profile) ||
+            _tx.is_failed()) {
+            _tx.latch_failed();
+            _phase = machine_phase::faulted;
+            return false;
+        }
+        _platform_assembled = true;
+        guard.commit();
         return true;
     }
 
@@ -94,12 +113,14 @@ namespace syle::boot {
         }
         if (!is_configured() || _phase == machine_phase::faulted || _tx.is_failed())
             return false;
-        if (_ops.quiesce_all && !_ops.quiesce_all(_ops.ctx)) {
+        detail::atomic_tx_guard guard(_tx);
+        if (!guard.admitted() || (_ops.quiesce_all && !_ops.quiesce_all(_ops.ctx)) || _tx.is_failed()) {
             _tx.latch_failed();
             _phase = machine_phase::faulted;
             return false;
         }
         _phase = machine_phase::quiesced;
+        guard.commit();
         return true;
     }
 
@@ -140,6 +161,7 @@ namespace syle::boot {
         _bsp_irq.reset();
         _ops = {};
         _config = {};
+        _platform_assembled = false;
         _reset_latched = false;
         _poweroff_latched = false;
         _tx.reset();
@@ -251,6 +273,15 @@ syle_uefi_machine_phase syle_uefi_machine_get_phase(void) {
 
 bool syle_uefi_machine_flush_storage(void) {
     return g_uefi_machine && g_uefi_machine->flush_storage();
+}
+
+bool syle_uefi_machine_assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
+                                         bool (*init_profile)(ffc_state *, uint64_t, unsigned, syle_acpi_profile)) {
+    return g_uefi_machine && g_uefi_machine->assemble_platform(fwcfg, ram_size, init_profile);
+}
+
+bool syle_uefi_machine_is_platform_assembled(void) {
+    return g_uefi_machine && g_uefi_machine->is_platform_assembled();
 }
 
 bool syle_uefi_machine_start(void) {

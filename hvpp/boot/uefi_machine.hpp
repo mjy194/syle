@@ -61,6 +61,9 @@ namespace syle::boot {
 
             [[nodiscard]] bool configure(const syle_uefi_machine_config &cfg, const hv_backend_ops &backend,
                                          const vm_exit_handlers &handlers, const uefi_machine_ops &ops) noexcept;
+            [[nodiscard]] bool assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
+                                                 bool (*init_profile)(ffc_state *, uint64_t, unsigned,
+                                                                      syle_acpi_profile)) noexcept;
             [[nodiscard]] bool start() noexcept;
             [[nodiscard]] slice_outcome step_round(uint32_t owner_cpu) noexcept;
             [[nodiscard]] bool quiesce() noexcept;
@@ -69,6 +72,7 @@ namespace syle::boot {
             [[nodiscard]] bool reap() noexcept;
 
             [[nodiscard]] bool is_configured() const noexcept { return _phase != machine_phase::idle; }
+            [[nodiscard]] bool is_platform_assembled() const noexcept { return _platform_assembled; }
             [[nodiscard]] const syle_uefi_machine_config &config() const noexcept { return _config; }
             [[nodiscard]] machine_phase phase() const noexcept { return _phase; }
             [[nodiscard]] hv &hypervisor() noexcept { return _hv; }
@@ -87,6 +91,7 @@ namespace syle::boot {
             machine_phase _phase{machine_phase::idle};
             bool _reset_latched{};
             bool _poweroff_latched{};
+            bool _platform_assembled{};
     };
 
 }  // namespace syle::boot

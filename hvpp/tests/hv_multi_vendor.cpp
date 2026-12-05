@@ -21,6 +21,7 @@
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
 #include "../vm/devices/acpi_tables.hpp"
+#include "../vm/devices/firmware_fwcfg.h"
 #include "../vm/vm_profile.hpp"
 #include "../vm/vcpu/lapic_register.h"
 #include "../boot/l1_latency_monitor.hpp"
@@ -593,6 +594,54 @@ namespace {
         assert(syle_uefi_machine_reap() && probe.releases == 2u);
     }
 
+    void test_uefi_machine_platform_assembly() {
+        constexpr uint64_t ram_size = 0x100000000u;
+        ffc_state fwcfg{};
+        const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 6u, 103u, true, false, false};
+        const auto run = [](void *, int *out) {
+            *out = SYLE_UEFI_STEP_CONTINUE;
+            return true;
+        };
+        const auto init = [](ffc_state *fw, uint64_t ram, unsigned cpus, syle_acpi_profile profile) {
+            assert(ram == ram_size && cpus == 6 && profile == SYLE_ACPI_PROFILE_FULL_PC);
+            assert(!syle_uefi_machine_is_platform_assembled());
+            assert(!syle_uefi_machine_start());  // Publishing START in the callback is too early.
+            ++fw->cursor;
+            return !fw->ready;
+        };
+        const auto quiesce = [](void *) {
+            assert(!syle_uefi_machine_flush_storage());  // Quiesce owns the transaction.
+            return false;
+        };
+        assert(!syle_uefi_machine_is_platform_assembled());
+        assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 0u);
+        assert(syle_uefi_machine_configure_ex(&cfg, nullptr, run, quiesce, nullptr, nullptr));
+        assert(!syle_uefi_machine_assemble_platform(nullptr, ram_size, init));
+        assert(!syle_uefi_machine_assemble_platform(&fwcfg, 0, init));
+        assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, nullptr));
+        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_CONFIGURED && fwcfg.cursor == 0u);
+        assert(syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init));
+        assert(syle_uefi_machine_is_platform_assembled() && !syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init));
+        assert(syle_uefi_machine_start());
+        assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 1u);
+        assert(!syle_uefi_machine_quiesce());
+        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_FAULTED && !syle_uefi_machine_flush_storage());
+        assert(syle_uefi_machine_reap() && !syle_uefi_machine_is_platform_assembled());
+
+        assert(syle_uefi_machine_configure_ex(&cfg, nullptr, run, nullptr, nullptr, nullptr));
+        fwcfg.ready = true;
+        assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 2u);
+        assert(!syle_uefi_machine_is_platform_assembled() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_FAULTED);
+        assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 2u);
+        assert(!syle_uefi_machine_start() && !syle_uefi_machine_flush_storage());
+        assert(syle_uefi_machine_reap() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_IDLE);
+
+        fwcfg.ready = false;
+        assert(syle_uefi_machine_configure_ex(&cfg, nullptr, run, nullptr, nullptr, nullptr));
+        assert(syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 3u);
+        assert(syle_uefi_machine_reap() && !syle_uefi_machine_is_platform_assembled());
+    }
+
     void test_three_phase_redesign() {
         // Phase 1: ABI & vendor-neutral page roles + quiet retire
         static_assert(SYLE_HV_EQUARANTINED == SYLE_GUEST_EQUARANTINED);
@@ -812,6 +861,7 @@ int main() {
     test_three_phase_redesign();
     test_uefi_machine_c_bridge();
     test_uefi_machine_config_and_flush();
+    test_uefi_machine_platform_assembly();
     test_cpp20_direct_acpi_tables();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;

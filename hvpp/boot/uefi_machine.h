@@ -10,6 +10,8 @@
     extern "C" {
 #endif
 
+    struct ffc_state;
+
     enum syle_uefi_step_status {
         SYLE_UEFI_STEP_CONTINUE = 0,
         SYLE_UEFI_STEP_PAUSE_SPIN,
@@ -57,6 +59,11 @@
     enum syle_uefi_machine_phase syle_uefi_machine_get_phase(void);
     /* Call between execution rounds. A failed flush faults the current machine. */
     bool syle_uefi_machine_flush_storage(void);
+    /* Optional one-shot fw_cfg initialization before START; callback failure faults the machine. */
+    bool syle_uefi_machine_assemble_platform(struct ffc_state *fwcfg, uint64_t ram_size,
+                                             bool (*init_profile)(struct ffc_state *, uint64_t, unsigned,
+                                                                  enum syle_acpi_profile));
+    bool syle_uefi_machine_is_platform_assembled(void);
 
 #ifdef __cplusplus
     }
