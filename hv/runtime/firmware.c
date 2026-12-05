@@ -2811,7 +2811,27 @@ static bool win_tpr_bind(struct vcpu_tpr_shadow *tpr,uint8_t priority){
  return vmx_tpr_bind(tpr,host_pool.bsp.host.caps.primary,priority,&ops);
 }
 #ifdef SYLE_HOST_PARALLEL
-#include "../firmware_windows_msr_switch.inc"
+#include "../../hvpp/hv/msr_list.h"
+/* firmware_msr_list_begin */
+static uint64_t win_slice;
+static struct syle_msr_list win_lists[FW_CPU_CAPACITY];
+#ifdef SYLE_NESTED_VMX
+static bool win_msr_list_info(unsigned id,uint64_t *guest_pa,uint64_t *host_pa){
+ return id<FW_CPU_COUNT&&syle_msr_list_info(&win_lists[id],guest_pa,host_pa);
+}
+#endif
+static uint64_t win_msr_page_alloc(void *ctx){(void)ctx;return pmm_alloc_page();}
+static void *win_msr_page_map(void *ctx,uint64_t page){(void)ctx;return paging_phys_to_virt(page);}
+static bool win_bind_lists(unsigned id){
+ const struct syle_msr_list_ops ops={0,win_msr_page_alloc,win_msr_page_map,irq_write};
+ return id<FW_CPU_COUNT&&syle_msr_list_bind(&win_lists[id],&ops);
+}
+static enum lvs_result win_switch_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
+ if(id>=FW_CPU_COUNT)return LVS_BAD_STATE;
+ if(!win_lists[id].active)return syle_hvcpu_run_raw(s,o);
+ return syle_hvcpu_run_list(s,o,win_lists[id].active,&win_lists[id].slice,win_slice);
+}
+/* firmware_msr_list_end */
 static bool win_enable_msr_bitmap(void){
  const uint32_t control=1u<<28;
  if(!(host_pool.bsp.host.caps.primary&((uint64_t)control<<32)))return true;
@@ -2904,7 +2924,50 @@ static bool win_ps2_out(uint16_t port,uint8_t value){
  if(port==0x64)return host_i8042_write_command(value);
  return host_i8042_write_data(value);
 }
-#include "../firmware_windows_ps2.inc"
+#include "../../include/syle/host_pointer.h"
+#include "../../hvpp/vm/devices/ps2_controller.h"
+/* firmware_ps2_begin */
+static void win_ps2_reset(void){ps2_controller_reset(&firmware_vm.devices.state->ps2);}
+static uint8_t ps2_read_host(void *ctx,uint16_t port){(void)ctx;return win_ps2_in(port);}
+static bool ps2_write_host(void *ctx,uint16_t port,uint8_t value){(void)ctx;return win_ps2_out(port,value);}
+static bool ps2_pointer_present(void *ctx){(void)ctx;return host_pointer_present();}
+static bool ps2_pointer_read(void *ctx,struct ps2_motion *motion){
+ (void)ctx;struct host_pointer_sample sample;
+ if(!host_pointer_read(&sample))return false;
+ *motion=(struct ps2_motion){sample.buttons,sample.dx,-(int)sample.dy};return true;
+}
+static bool ps2_clear_irqs(void *ctx){
+ (void)ctx;return !firmware_vm.interrupts.active||(firmware_irq_line(&firmware_vm,1,false)&&firmware_irq_line(&firmware_vm,12,false));
+}
+static const struct ps2_controller_ops ps2_ops={0,ps2_read_host,ps2_write_host,ps2_pointer_present,ps2_pointer_read,ps2_clear_irqs};
+static bool win_ps2_poll(void){
+ bool observe=false;
+#ifdef SYLE_BOOT_PERF
+ observe=true;
+#endif
+ uint8_t levels;
+ if(!ps2_controller_poll(&firmware_vm.devices.state->ps2,&ps2_ops,firmware_vm.bsp.firmware_apic.reference,
+                         10000,observe,&levels))return true;
+ for(unsigned device=0;device<2;device++){
+  unsigned pin=device?12:1;
+  bool ready=(levels&(1u<<device))&&!(firmware_vm.devices.state->ioapic.io.pins[pin].low&0x10000);
+  if(!firmware_irq_line(&firmware_vm,pin,ready))return false;
+ }
+ return true;
+}
+static bool win_ps2_io(uint64_t *g,uint64_t ip,uint64_t q,unsigned len){
+ unsigned port=q>>16;uint8_t value=g[0];
+ if((port!=0x60&&port!=0x64)||(q&0xffb7)||!len||len>3||ip>UINT64_MAX-len)return false;
+ bool observe=false;
+#ifdef SYLE_BOOT_PERF
+ observe=true;
+#endif
+ if(!ps2_controller_access(&firmware_vm.devices.state->ps2,&ps2_ops,port,(q&8)!=0,&value,
+                           firmware_vm.bsp.firmware_apic.reference,observe))return false;
+ if(q&8)g[0]=(g[0]&~UINT64_C(255))|value;
+ return wr(0x681e,ip+len);
+}
+/* firmware_ps2_end */
 static bool win_lapic_time(uint64_t *now){
  uint64_t origin=firmware_vm.bsp.firmware_apic.clock.timer.origin;
  if(firmware_vm.bsp.firmware_apic.reference<origin||firmware_vm.bsp.firmware_apic.reference-origin>UINT64_MAX/(10*LAPIC_TIMER_BASE_TICKS))return false;
@@ -3167,7 +3230,103 @@ static struct {
 } win_round[FW_CPU_CAPACITY];
 static struct {uint64_t calls,ticks;} win_wait[FMP_RUN+1];
 #ifdef SYLE_TRACE_E1_CR8
-#include "../firmware_e1_trace.inc"
+/* Opt-in BSP-only diagnostic. Step native instructions so the hardware
+ * performs MOV CR8 and updates the virtual APIC page exactly as usual. */
+static struct {
+ bool active,high_halt_reported;
+ unsigned sequence,steps,count,lost,calls,entry_tpr,reported_classes;
+ struct {uint64_t ip,target;} last_calls[16];
+ uint64_t interrupted_ip,interrupted_sp,handler_ip,iret_ip;
+ struct {uint64_t ip,value; unsigned before,after;} writes[128];
+} e1_trace;
+
+static void e1_report(const char *boundary,uint64_t ip,uint64_t sp){
+ log_text("PERF.E1 boundary=");log_text(boundary);
+ log_text(" sequence=");log_hex(e1_trace.sequence);
+ log_text(" entry_tpr=");log_hex(e1_trace.entry_tpr);
+ log_text(" interrupted_ip=");log_hex(e1_trace.interrupted_ip);
+ log_text(" handler_ip=");log_hex(e1_trace.handler_ip);
+ log_text(" iret_ip=");log_hex(e1_trace.iret_ip);
+ log_text(" interrupted_sp=");log_hex(e1_trace.interrupted_sp);
+ log_text(" ip=");log_hex(ip);log_text(" sp=");log_hex(sp);
+ log_text(" tpr=");log_hex(*firmware_vm.bsp.tpr.value);
+ log_text(" steps=");log_hex(e1_trace.steps);
+ log_text(" lost=");log_hex(e1_trace.lost);log_text("\n");
+ if(boundary[0]=='h'){
+  unsigned first=e1_trace.calls>16?e1_trace.calls-16:0;
+  for(unsigned i=first;i<e1_trace.calls;i++){
+   log_text("PERF.E1_CALL ip=");log_hex(e1_trace.last_calls[i%16].ip);
+   log_text(" target=");log_hex(e1_trace.last_calls[i%16].target);log_text("\n");
+  }
+ }
+ for(unsigned i=0;i<e1_trace.count;i++){
+  log_text("PERF.E1_CR8 rip=");log_hex(e1_trace.writes[i].ip);
+  log_text(" value=");log_hex(e1_trace.writes[i].value);
+  log_text(" before=");log_hex(e1_trace.writes[i].before);
+  log_text(" readback=");log_hex(e1_trace.writes[i].after);log_text("\n");
+ }
+}
+
+static enum lvs_result e1_run(struct lvs_state *s,const struct lvs_ops *o){
+ uint64_t entry,primary,ip,sp;
+ if(!rd(0x4016,&entry))return LVS_BAD_STATE;
+ bool start=entry==UINT64_C(0x800000e1)&&firmware_vm.bsp.tpr.value;
+ if(!start&&!e1_trace.active)return win_switch_run(0,s,o);
+ if(!rd(0x681e,&ip)||!rd(0x681c,&sp)||!rd(0x4002,&primary)||
+    !(host_pool.bsp.host.caps.primary&(UINT64_C(1)<<59))||(primary&(1u<<27)))return LVS_BAD_STATE;
+ if(start){
+  if(e1_trace.active)e1_report("superseded",ip,sp);
+  e1_trace.active=true;e1_trace.sequence++;e1_trace.count=0;e1_trace.calls=0;e1_trace.high_halt_reported=false;
+  e1_trace.entry_tpr=*firmware_vm.bsp.tpr.value;
+  e1_trace.handler_ip=e1_trace.iret_ip=0;
+  e1_trace.steps=e1_trace.lost=0;e1_trace.interrupted_ip=ip;e1_trace.interrupted_sp=sp;
+ }
+ if(!wr(0x4002,primary|(1u<<27)))return LVS_BAD_STATE;
+ enum lvs_result result=LVS_BAD_STATE;
+ /* Yield periodically so APs and virtual time continue to progress. */
+ for(unsigned burst=0;burst<32;burst++){
+  uint8_t bytes[15]={0};
+  unsigned n=entry?0:io_instruction_fetch(ip,bytes);
+  bool mov=n>=4&&(bytes[0]&0xf4)==0x44&&bytes[1]==0x0f&&bytes[2]==0x22&&
+           (bytes[3]&0xf8)==0xc0;
+  bool iret=n&&(bytes[0]==0xcf||(n>=2&&bytes[0]==0x48&&bytes[1]==0xcf));
+  uint64_t value=0,next=0,next_sp=0,reason;
+  unsigned before=*firmware_vm.bsp.tpr.value;
+  if(!entry&&!n)e1_trace.lost++;
+  if(mov&&!vcpu_reg_read(firmware_vm.bsp.native.gpr,(bytes[3]&7)|((bytes[0]&1)<<3),&value)){result=LVS_BAD_STATE;break;}
+  result=win_switch_run(0,s,o);
+  if(result!=LVS_EXIT||firmware_vm.bsp.native.entry_status!=1)break;
+  if(!rd(0x4402,&reason)||!rd(0x681e,&next)||!rd(0x681c,&next_sp)){result=LVS_BAD_STATE;break;}
+  e1_trace.steps++;
+  if(start&&entry&&reason==37)e1_trace.handler_ip=next;
+  if(n>=5&&bytes[0]==0xe8&&reason==37){
+   unsigned slot=e1_trace.calls++%16;
+   e1_trace.last_calls[slot].ip=ip;e1_trace.last_calls[slot].target=next;
+  }
+  if(mov&&next==ip+4){
+   if(e1_trace.count<128){
+    unsigned i=e1_trace.count++;
+    e1_trace.writes[i].ip=ip;e1_trace.writes[i].value=value;
+    e1_trace.writes[i].before=before;e1_trace.writes[i].after=*firmware_vm.bsp.tpr.value;
+   }else e1_trace.lost++;
+  }
+  if(iret&&next==e1_trace.interrupted_ip&&next_sp==e1_trace.interrupted_sp){
+   e1_trace.iret_ip=ip;
+   unsigned class_bit=1u<<(e1_trace.entry_tpr>>4);
+   if(!(e1_trace.reported_classes&class_bit)||*firmware_vm.bsp.tpr.value!=e1_trace.entry_tpr){
+    e1_report("iret",next,next_sp);
+    e1_trace.reported_classes|=class_bit;
+   }
+   e1_trace.active=false;
+  }else if(reason==12&&*firmware_vm.bsp.tpr.value>=0xe0&&!e1_trace.high_halt_reported){
+   e1_report("hlt_before_return",next,next_sp);e1_trace.high_halt_reported=true;
+  }
+  if(reason!=37||entry||!e1_trace.active||burst==31)break;
+  ip=next;firmware_vm.bsp.native.resume=1;firmware_vm.bsp.native.entry_status=UINT32_MAX;
+ }
+ if(!wr(0x4002,primary))return LVS_BAD_STATE;
+ return result;
+}
 #endif
 static enum lvs_result win_run_backend(void *context,struct lvs_state *s,const struct lvs_ops *o){
  unsigned id=(unsigned)(uintptr_t)context;
@@ -6497,7 +6656,7 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
  if(!lvs_init(&vm->bsp.state)){log_text("OVMF.CLOCK_APIC fail=state_init\n");return false;}
  if(!syle_vm_bind_cpu(0,&vm->bsp.state)||!firmware_vcpu_bind_state(&vm->bsp)||
     !bind_vcpu_architecture(&vm->bsp,&host_pool.bsp.host.vmcs.page))return false;
- if(!host_pool.resources_ready||!lvb_is_owner(&host_pool.bsp.backend)||!safe())return false;
+ if(!host_pool.resources.resources_ready||!lvb_is_owner(&host_pool.bsp.backend)||!safe())return false;
  if(!cpu_init()){log_text("OVMF.CLOCK_APIC fail=cpu_profile_host\n");return false;}
  /* Preparing guest RAM can exceed the maximum gap between clock samples.
   * Start device clocks after allocation, before exposing them to the guest. */
@@ -7389,7 +7548,459 @@ static void persistent_job(void *context){
  };
  firmware_block_work_run(&vm->devices.state->block_work,vm->devices.disk,&vm->devices.backing.store,&ops);
 }
-#include "../firmware_boot_perf.inc"
+/* firmware_boot_perf_begin */
+/* BSP management context. A reference-clock/TSC pair lets offline readers
+ * convert even early host setup to milliseconds on the same boot. */
+static uint64_t perf_ref_origin;
+static unsigned perf_checkpoint;
+/* All counters are sampled by the BSP after returning from the guest slice. */
+static struct {
+ uint64_t start,last_sample,last_dump,last_poll,max_gap,polls,post_until;
+ unsigned edges;
+ bool visible,black;
+} screen_trace;
+static bool perf_irq_seen,perf_frame_seen,perf_user_seen;
+
+static void perf_number(const char *key,uint64_t n){
+ char buf[21];
+ char *p=buf+sizeof buf;
+ *--p=0;
+ do{*--p=(char)('0'+n%10);n/=10;}while(n);
+ log_text(key);log_text(p);
+}
+static void perf_header(const char *kind,uint64_t ticks){
+ log_text("PERF.");log_text(kind);
+ perf_number(" gen=",firmware_vm.control.generation);
+ perf_number(" tsc=",ticks);
+}
+static void perf_mark(const char *stage){
+ perf_header("BOOT",fmp_tsc());
+ log_text(" stage=");log_text(stage);log_text("\n");
+}
+/* Only synchronous host initialization stages use this checkpoint. */
+static void perf_early_mark(const char *stage){
+ perf_mark(stage);
+ if(firmware_vm.devices.backing.usb)host_log_checkpoint();
+}
+/* Sample completed BOT commands. Yield time overlaps the three wire phases. */
+static void perf_usb_commands(void){
+ host_block_report_cost(&firmware_vm.devices.backing,firmware_vm.control.generation,fmp_tsc());
+}
+/* One snapshot per guest generation. Keep its original text available if
+ * the rolling USB log outlives the first copy. */
+extern uint64_t krnl_log_base(void);
+extern const char *krnl_log_buffer(size_t *);
+static struct {
+ uint64_t exits,nested_runs,since,log_position;
+ char record[49152];
+} bsp_watch;
+
+/* All writers are on the management BSP, after remote vCPUs have stopped.
+ * Keep a bounded history in RAM. A parked CPU can see the same vector
+ * asserted thousands of times before its priority becomes eligible. */
+struct bsp_event {
+ const char *kind;
+ uint64_t tsc,rip;
+ unsigned vector,source,tpr;
+};
+enum { BSP_HISTORY=16 };
+static struct {
+ struct bsp_event recent[BSP_HISTORY],before[BSP_HISTORY],after[BSP_HISTORY];
+ struct bsp_event priority,at_hlt_priority,hlt,wake,wake_origin,priority_after_wake,origin[256];
+ unsigned next,count,before_count,after_count,published;
+ unsigned d1_wake_samples;
+ bool parked,reported,wake_published,priority_published;
+} irq_trace;
+
+static struct bsp_event bsp_event(const char *kind,unsigned vector,unsigned source,uint64_t rip){
+ return (struct bsp_event){kind,fmp_tsc(),rip,vector,source,firmware_vm.bsp.firmware_apic.device.apic.irq.tpr};
+}
+static void perf_remember(struct bsp_event e){
+ irq_trace.recent[irq_trace.next]=e;
+ irq_trace.next=(irq_trace.next+1)%BSP_HISTORY;
+ if(irq_trace.count<BSP_HISTORY)irq_trace.count++;
+ if(irq_trace.parked&&irq_trace.after_count<BSP_HISTORY)
+  irq_trace.after[irq_trace.after_count++]=e;
+}
+static void perf_irq_event(const char *kind,unsigned vector,unsigned source,uint64_t rip){
+ struct bsp_event e=bsp_event(kind,vector,source,rip);
+ perf_remember(e);
+}
+static void perf_wake(unsigned vector){
+ if(!irq_trace.parked)return;
+ irq_trace.wake_origin=irq_trace.origin[vector];
+ irq_trace.wake=bsp_event("wake",vector,0,firmware_vm.bsp.halt.resume_rip);
+ /* Distinguish D1 already queued at HLT from a later arrival. Record the priority
+  * saved at HLT rather than the priority inside the interrupt handler. */
+ const struct bsp_event *priority=&irq_trace.at_hlt_priority;
+ if(vector==0xd1&&irq_trace.wake_origin.kind&&priority->source>=0xd0&&priority->tpr==0&&irq_trace.hlt.tpr==0){
+  unsigned sample=priority->kind==bsp_clock_readback?2u:1u;
+  if(irq_trace.wake_origin.tsc<=irq_trace.hlt.tsc)sample<<=2;
+  if(!(irq_trace.d1_wake_samples&sample)){
+   irq_trace.d1_wake_samples|=sample;
+   perf_header("D1_WAKE",irq_trace.wake.tsc);
+   log_text(" readback=");log_text(priority->kind);
+   perf_number(" old_tpr=",priority->source);perf_number(" hlt_tpr=",irq_trace.hlt.tpr);
+   perf_number(" priority_tsc=",priority->tsc);perf_number(" hlt_tsc=",irq_trace.hlt.tsc);
+   perf_number(" queued_tsc=",irq_trace.wake_origin.tsc);perf_number(" vector=",vector);
+   log_text("\n");
+  }
+ }
+ irq_trace.parked=false;
+}
+static void perf_queue(const char *kind,unsigned vector,unsigned source){
+ struct bsp_event e=bsp_event(kind,vector,source,0);
+ const struct bsp_event *prev=&irq_trace.origin[vector];
+ bool repeated=irq_trace.parked&&prev->tsc>=irq_trace.hlt.tsc&&
+               prev->kind==kind&&prev->source==source&&prev->tpr==e.tpr;
+ irq_trace.origin[vector]=e;
+ if(!repeated)perf_remember(e);
+}
+static void perf_priority(const char *kind,unsigned before,unsigned after,uint64_t rip){
+ if(before==after)return;
+ if(!rip&&!rd(0x681e,&rip))rip=0;
+ struct bsp_event e=bsp_event(kind,0,before,rip);
+ e.tpr=after;
+ if(irq_trace.reported&&irq_trace.wake.kind&&!irq_trace.priority_after_wake.kind)
+  irq_trace.priority_after_wake=e;
+ irq_trace.priority=e;
+ perf_remember(e);
+}
+static void perf_hlt(uint64_t rip,uint64_t flags){
+ if(irq_trace.reported)return;
+ irq_trace.hlt=bsp_event("hlt",0,flags,rip);
+ irq_trace.at_hlt_priority=irq_trace.priority;
+ irq_trace.before_count=irq_trace.count;
+ for(unsigned i=0;i<irq_trace.count;i++)
+  irq_trace.before[i]=irq_trace.recent[(irq_trace.next+BSP_HISTORY-irq_trace.count+i)%BSP_HISTORY];
+ irq_trace.after_count=0;
+ irq_trace.wake=(struct bsp_event){0};
+ irq_trace.parked=true;
+}
+
+static void perf_print_event(const char *phase,const struct bsp_event *e){
+ if(!e->kind)return;
+ perf_header("BSP_IRQ",e->tsc);
+ log_text(" phase=");log_text(phase);log_text(" event=");log_text(e->kind);
+ perf_number(" vector=",e->vector);
+ perf_number(" detail=",e->source); /* sender CPU, pin, old TPR, or HLT RFLAGS */
+ perf_number(" tpr=",e->tpr);perf_number(" cr8=",e->tpr>>4);
+ perf_number(" rip=",e->rip);log_text("\n");
+}
+static bool perf_irq_followup(void){
+ bool changed=false;
+ while(irq_trace.published<irq_trace.after_count){
+  perf_print_event("after",&irq_trace.after[irq_trace.published++]);
+  changed=true;
+ }
+ if(irq_trace.wake.kind&&!irq_trace.wake_published){
+  perf_print_event("wake_source",&irq_trace.wake_origin);
+  perf_print_event("wake",&irq_trace.wake);
+  irq_trace.wake_published=true;
+  changed=true;
+ }
+ if(irq_trace.priority_after_wake.kind&&!irq_trace.priority_published){
+  perf_print_event("after_wake",&irq_trace.priority_after_wake);
+  irq_trace.priority_published=true;
+  changed=true;
+ }
+ return changed;
+}
+static void perf_vmcs_field(const char *key,uint32_t field){
+ uint64_t value;
+ if(rd(field,&value))perf_number(key,value);
+ else{log_text(key);log_text("unavailable");}
+}
+static bool perf_bsp_watch(uint64_t ref){
+ if(bsp_watch.record[0]){
+  if(krnl_log_base()<=bsp_watch.log_position)return irq_trace.reported&&perf_irq_followup();
+  size_t len;
+  krnl_log_buffer(&len);
+  bsp_watch.log_position=krnl_log_base()+len;
+  log_text(bsp_watch.record);
+  return true;
+ }
+ if(!bsp_watch.since||fmg_observed!=bsp_watch.exits||bsp_nested_runs!=bsp_watch.nested_runs){
+  bsp_watch.exits=fmg_observed;
+  bsp_watch.nested_runs=bsp_nested_runs;
+  bsp_watch.since=ref;
+  return false;
+ }
+ /* Use host time even when a scheduler branch skips the virtual clock. */
+ struct lhc_sample now;
+ if(!clock_source.sample(clock_source.ctx,&now)||now.epoch!=firmware_vm.bsp.firmware_apic.epoch||
+    now.tsc<bsp_watch.since||now.tsc-bsp_watch.since<UINT64_C(50000000))return false;
+ size_t len;
+ krnl_log_buffer(&len);
+ bsp_watch.log_position=krnl_log_base()+len;
+ perf_header("BSP_STALL",fmp_tsc());
+ perf_number(" idle100ns=",now.tsc-bsp_watch.since);
+ log_text(" branch=");log_text(bsp_branch);
+ perf_number(" exits=",fmg_observed);perf_number(" last_exit=",fmg_reason);
+ perf_number(" halted=",firmware_vm.bsp.halt.halted);
+#ifdef SYLE_RUNTIME_SMP
+ perf_number(" parked=",firmware_vm.bsp_halted);
+#endif
+ perf_vmcs_field(" rip=",0x681e);perf_vmcs_field(" rflags=",0x6820);
+ perf_vmcs_field(" activity=",0x4826);perf_vmcs_field(" blocking=",0x4824);
+ perf_vmcs_field(" entry_event=",0x4016);
+#ifdef SYLE_NESTED_VMX
+ if(firmware_vm.nested_enabled&&firmware_vm.nested[0].entry.suspended){
+  perf_number(" nested_halted=",firmware_vm.nested[0].entry.halted);
+  perf_number(" nested_if=",firmware_vm.nested[0].entry.halt_if);
+  /* The normal VMCS is L1's. Read the parked L2 RIP separately. */
+  if(FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_vm.nested[0].cpu.page)){
+   perf_vmcs_field(" l2_rip=",0x681e);
+   if(!FW_SWITCH(firmware_vm.nested[0].cpu.page,host_pool.bsp.host.vmcs.page))fatal();
+  }else log_text(" l2_rip=unavailable");
+ }
+#endif
+ const struct guest_apic *apic=&firmware_vm.bsp.firmware_apic.device.apic;
+#ifdef SYLE_GUEST_SMP
+ if(firmware_vm.smp.handoff)apic=&firmware_vm.bsp.lapic;
+#endif
+ if(firmware_vm.interrupts.active)apic=&firmware_vm.bsp.lapic;
+ uint8_t vector=0;
+ bool eligible=guest_apic_select(apic,&vector);
+ perf_number(" lapic_eligible=",eligible);perf_number(" vector=",vector);
+ perf_number(" nmi=",apic->nmi_pending);perf_number(" tpr=",apic->irq.tpr);
+ perf_number(" ppr=",lapic_ppr(&apic->irq));perf_number(" svr=",apic->irq.svr);
+ for(unsigned i=0;i<8;i++)perf_number(i?",":" irr_lo_to_hi=",apic->irq.irr[i]);
+ for(unsigned i=0;i<8;i++)perf_number(i?",":" isr_lo_to_hi=",apic->irq.isr[i]);
+ perf_number(" timer_armed=",apic->timer.armed);perf_number(" timer_lvt=",apic->timer.lvt);
+ perf_number(" pic_irr=",firmware_vm.devices.state->legacy.master.irr);perf_number(" pic_imr=",firmware_vm.devices.state->legacy.master.imr);
+ perf_number(" pic_window=",firmware_vm.bsp.legacy_pic.window);
+ log_text("\n");
+ if(irq_trace.hlt.kind&&irq_trace.parked){
+  irq_trace.reported=true;
+#ifdef SYLE_TRACE_E1_CR8
+  uint64_t e1_sp;
+  if(e1_trace.sequence&&rd(0x681c,&e1_sp))
+   e1_report(e1_trace.active?"stall_before_return":"stall_after_return",irq_trace.hlt.rip,e1_sp);
+#endif
+  perf_print_event("last_priority",&irq_trace.at_hlt_priority);
+  for(unsigned i=0;i<irq_trace.before_count;i++)perf_print_event("before",&irq_trace.before[i]);
+  perf_print_event("halt",&irq_trace.hlt);
+  /* Fetch once, while the BSP still owns the halted address space. */
+  if(irq_trace.hlt.rip>=14){
+   uint8_t bytes[15];
+   unsigned count=io_instruction_fetch(irq_trace.hlt.rip-14,bytes);
+   perf_header("HLT_CODE",fmp_tsc());perf_number(" start=",irq_trace.hlt.rip-14);
+   perf_vmcs_field(" cr3=",0x6802);perf_vmcs_field(" rsp=",0x681c);
+   log_text(" bytes=");
+   for(unsigned i=0;i<count;i++){
+    const char *digits="0123456789abcdef";
+    char pair[]={digits[bytes[i]>>4],digits[bytes[i]&15],0};log_text(pair);
+   }
+   log_text("\n");
+  }
+  for(unsigned v=16;v<256;v++)
+   if(apic->irq.irr[v/32]&(UINT32_C(1)<<(v%32)))perf_print_event("pending",&irq_trace.origin[v]);
+  perf_irq_followup();
+ }
+ const char *buf=krnl_log_buffer(&len);
+ size_t offset=bsp_watch.log_position-krnl_log_base();
+ if(offset<len&&len-offset<sizeof bsp_watch.record){
+  __builtin_memcpy(bsp_watch.record,buf+offset,len-offset);
+  bsp_watch.record[len-offset]=0;
+ }
+ return true;
+}
+#ifdef SYLE_TRACE_DISPLAY
+/* Read-only symbol profile for nt 26100.7462 and BasicDisplay 26100.4202.
+ * All addresses are guest addresses. Use the kernel address space even when
+ * sampled at a user exit. Never substitute the firmware RAMFB for a missing
+ * Windows blit destination. */
+static uint64_t display_system_root,display_pdo;
+
+static bool display_read(struct fmm_memory *m,uint64_t va,void *dst,unsigned size){
+ if(va<UINT64_C(0xffff800000000000)||va>UINT64_MAX-size)return false;
+ while(size){
+  uint64_t gpa;
+  unsigned chunk=4096-(unsigned)(va&4095);
+  if(chunk>size)chunk=size;
+  if(!fmm_translate(m,va,FMM_READ,&gpa)||!fwm_read_ram(&firmware_vm.memory,gpa,dst,chunk))return false;
+  va+=chunk;dst=(uint8_t *)dst+chunk;size-=chunk;
+ }
+ return true;
+}
+static bool display_image(struct fmm_memory *m,uint64_t base,uint32_t stamp,uint32_t size){
+ uint16_t mz;uint32_t off,signature,time,image_size;
+ return display_read(m,base,&mz,2)&&mz==0x5a4d&&
+        display_read(m,base+0x3c,&off,4)&&off<4096&&
+        display_read(m,base+off,&signature,4)&&signature==0x4550&&
+        display_read(m,base+off+8,&time,4)&&time==stamp&&
+        display_read(m,base+off+0x50,&image_size,4)&&image_size==size;
+}
+/* Find the FDO attached to a started BasicDisplay PDO. DriverStart and the
+ * miniport context's PDO back-pointer validate the chain at each sample. */
+static uint64_t display_adapter(struct fmm_memory *m,uint64_t pdo){
+ uint64_t dev,driver,image,ext,ctx,owner;
+ if(!display_read(m,pdo+0x18,&dev,8))return 0;
+ for(unsigned i=0;dev&&i<8;i++){
+  if(display_read(m,dev+8,&driver,8)&&display_read(m,driver+0x18,&image,8)&&
+     display_image(m,image,0x9c875403,0x1a000)&&display_read(m,dev+0x40,&ext,8)&&
+     display_read(m,ext+0x30,&ctx,8)&&display_read(m,ctx,&owner,8)&&owner==pdo)return ctx;
+  if(!display_read(m,dev+0x18,&dev,8))break;
+ }
+ return 0;
+}
+static uint64_t display_find_adapter(struct fmm_memory *m,uint64_t nt){
+ uint64_t ctx=display_pdo?display_adapter(m,display_pdo):0;
+ if(ctx)return ctx;
+ uint64_t node,stack[32];unsigned depth=0;
+ if(!display_read(m,nt+0xf8b400,&node,8))return 0; /* IopRootDeviceNode */
+ for(unsigned seen=0;node&&seen<256;seen++){
+  uint64_t pdo,child,sibling;
+  if(display_read(m,node+32,&pdo,8)&&(ctx=display_adapter(m,pdo))){
+   display_pdo=pdo;return ctx;
+  }
+  if(!display_read(m,node,&sibling,8)||!display_read(m,node+8,&child,8))break;
+  if(child&&sibling){if(depth==32)break;stack[depth++]=sibling;}
+  node=child?child:sibling?sibling:depth?stack[--depth]:0;
+ }
+ return 0;
+}
+static void perf_windows_display(void){
+ uint64_t nt=firmware_vm.bsp.state.guest.msr[1]-0xbb3200; /* KiSystemCall64Shadow */
+ struct fmm_memory m={.memory=&firmware_vm.memory,.cr0=0x80050033,.cr4=0x620,.efer=0xd01,
+                      .cs_selector=0x10,.cs_ar=0xa09b,.cr3=display_system_root};
+ if(!display_image(&m,nt,0x9ab641ba,0x1450000)){
+  if(!rd(0x6802,&m.cr3)||!display_image(&m,nt,0x9ab641ba,0x1450000)){
+   log_text(" win_display=kernel_unavailable");return;
+  }
+  uint64_t system,root;
+  if(display_read(&m,nt+0xfc5ab0,&system,8)&&display_read(&m,system+40,&root,8))
+   display_system_root=root;
+ }
+ uint64_t boot;
+ if(display_read(&m,nt+0xeeff30,&boot,8))perf_number(" win_boot_gpa=",boot);
+ uint64_t ctx=display_find_adapter(&m,nt),mapped,physical,gpa;uint32_t flags;
+ if(!ctx||!display_read(&m,ctx+0x300,&physical,8)||!display_read(&m,ctx+0x314,&flags,4)||
+    !display_read(&m,ctx+0x328,&mapped,8)){log_text(" win_display=adapter_unavailable");return;}
+ perf_number(" win_mode_gpa=",physical);perf_number(" win_blit_va=",mapped);
+ perf_number(" win_mode_flags=",flags);
+ if(!mapped){log_text(" win_display=unmapped");return;}
+ if(!fmm_translate(&m,mapped,FMM_READ,&gpa)){log_text(" win_display=translation_unavailable");return;}
+ perf_number(" win_blit_gpa=",gpa);log_text(" win_display=mapped");
+}
+#endif
+static void perf_begin(void){
+#ifdef SYLE_TRACE_DISPLAY
+ display_system_root=display_pdo=0;
+#endif
+ bsp_watch=(__typeof__(bsp_watch)){0};
+#ifdef SYLE_TRACE_E1_CR8
+ e1_trace=(__typeof__(e1_trace)){0};
+#endif
+ irq_trace=(__typeof__(irq_trace)){0};
+ bsp_branch="start";bsp_nested_runs=0;
+ screen_trace=(__typeof__(screen_trace)){0};
+ perf_checkpoint=0;
+ perf_irq_seen=false;perf_frame_seen=false;perf_user_seen=false;
+ firmware_vm.devices.state->block_work.ticks=0;firmware_vm.devices.state->block_work.max_ticks=0;
+ perf_early_mark("vm_create");
+}
+/* Emit a five-second history; persist promptly at screen edges, then take
+ * one-second samples for ten seconds. Count lit pixels in the guest source
+ * image, not the border added by the host or the physical panel output. */
+static bool perf_screen(const struct fdp_stats *d,uint64_t ref){
+ const uint64_t second=10000000;
+ if(!screen_trace.polls)screen_trace.start=ref;
+ bool long_session=ref-screen_trace.start>1800*second;
+ if(screen_trace.polls&&ref-screen_trace.last_poll>screen_trace.max_gap)
+  screen_trace.max_gap=ref-screen_trace.last_poll;
+ screen_trace.polls++;
+ screen_trace.last_poll=ref;
+ bool black=d->frames&&d->lit_pixels<=d->frame_pixels/1000;
+ const char *event="heartbeat";
+ bool edge=d->frames&&screen_trace.visible&&black!=screen_trace.black&&screen_trace.edges<24;
+ if(d->frames&&!black)screen_trace.visible=true;
+ screen_trace.black=black;
+ if(edge){
+  event=black?"black":"visible";
+  screen_trace.edges++;
+  screen_trace.post_until=ref+10*second;
+ }
+ bool post=ref<screen_trace.post_until;
+ unsigned interval=post?1:(long_session?60:5);
+ if(!edge&&screen_trace.last_sample&&ref-screen_trace.last_sample<interval*second)return false;
+ screen_trace.last_sample=ref;
+ perf_header("SCREEN",fmp_tsc());
+ log_text(" event=");log_text(event);
+ perf_number(" ref100ns=",ref);
+ perf_number(" polls=",screen_trace.polls);perf_number(" gap100ns=",screen_trace.max_gap);
+ perf_number(" frames=",d->frames);perf_number(" lit=",d->lit_pixels);perf_number(" pixels=",d->frame_pixels);
+ perf_number(" ramfb_gpa=",firmware_vm.devices.state->firmware_config.graphics.config.address);
+ perf_number(" ramfb_gen=",firmware_vm.devices.state->firmware_config.graphics.configurations);
+ perf_number(" sampled_gpa=",d->source_gpa);
+ perf_number(" sampled_gen=",d->source_generation);
+ perf_number(" rgb_hash=",d->last_hash);
+#ifdef SYLE_TRACE_DISPLAY
+ perf_windows_display();
+#endif
+ perf_number(" exits=",fmg_observed);
+ perf_number(" key_ready=",firmware_vm.devices.state->ps2.key_ready);perf_number(" key_reads=",firmware_vm.devices.state->ps2.key_reads);
+ perf_number(" last_key_ref=",firmware_vm.devices.state->ps2.last_key_ref);
+ perf_number(" read_ticks=",firmware_vm.devices.disk->read_ticks);perf_number(" write_ticks=",firmware_vm.devices.disk->write_ticks);
+ perf_number(" flush_ticks=",firmware_vm.devices.disk->flush_ticks);
+ uint64_t host_writes;
+ if(host_block_write_commands(&firmware_vm.devices.backing,&host_writes))perf_number(" usb_writes=",host_writes);
+ log_text("\n");
+ perf_usb_commands();
+ screen_trace.max_gap=0;
+ /* Limit USB log writes on rapidly flickering or recovering screens. */
+ return !screen_trace.last_dump || ref-screen_trace.last_dump>=30*second ||
+        ((edge||post)&&ref-screen_trace.last_dump>=2*second);
+}
+static void perf_poll(void){
+ static const unsigned seconds[]={0,1,5,15,30,60,120,300,600,1200};
+
+ struct fdp_stats display=firmware_display_stats();
+ if(!perf_irq_seen&&firmware_vm.interrupts.active){perf_irq_seen=true;perf_mark("firmware_vm.interrupts");}
+ if(!perf_frame_seen&&display.frames){perf_frame_seen=true;perf_mark("first_scanout");}
+ if(!perf_user_seen&&(win_user_cpuid_seen||win_user_pause_seen)){perf_user_seen=true;perf_mark("user_mode_exit");}
+ uint64_t ref=firmware_vm.bsp.firmware_apic.reference;
+ bool dump=perf_screen(&display,ref);
+ if(perf_bsp_watch(ref))dump=true;
+ if(firmware_vm.devices.state->block_work.checkpoint_failed){screen_trace.last_dump=0;firmware_vm.devices.state->block_work.checkpoint_failed=false;}
+ if(!perf_checkpoint)perf_ref_origin=ref;
+ if(perf_checkpoint>=sizeof seconds/sizeof seconds[0]||
+    ref-perf_ref_origin<(uint64_t)seconds[perf_checkpoint]*10000000)goto persist;
+ perf_checkpoint++;
+ struct lhc_sample sample;
+ if(clock_source.sample(clock_source.ctx,&sample)&&sample.epoch==firmware_vm.bsp.firmware_apic.epoch)ref=sample.tsc;
+ uint64_t ticks=fmp_tsc();
+ uint64_t wait_ticks=0;
+ for(unsigned i=0;i<=FMP_RUN;i++)wait_ticks+=win_wait[i].ticks;
+ perf_header("SAMPLE",ticks);
+ perf_number(" ref100ns=",ref);
+ perf_number(" vcpus=",FW_CPU_COUNT);
+ perf_number(" bsp_exits=",fmg_observed);
+#ifdef SYLE_TRACE_E1_CR8
+ perf_vmcs_field(" bsp_ip=",0x681e);
+ perf_number(" e1_sequence=",e1_trace.sequence);
+ perf_number(" e1_active=",e1_trace.active);
+ perf_number(" e1_steps=",e1_trace.steps);
+#endif
+ perf_number(" bsp_guest_ticks=",win_round[0].guest);
+ perf_number(" ap_wait_ticks=",wait_ticks);
+ perf_number(" reads=",firmware_vm.devices.disk->reads);
+ perf_number(" writes=",firmware_vm.devices.disk->writes);
+ perf_number(" writeback=",firmware_vm.devices.disk->backend.writeback);
+ perf_number(" flushes=",firmware_vm.devices.disk->flushes);
+ perf_number(" disk_ticks=",firmware_vm.devices.state->block_work.ticks);
+ perf_number(" max_notify_ticks=",firmware_vm.devices.state->block_work.max_ticks);
+ perf_number(" frames=",display.frames);
+ perf_number(" draw_ticks=",display.present_ticks);
+ log_text("\n");
+ dump=true;
+persist:
+ if(dump){
+  if(firmware_vm.devices.backing.usb)firmware_vm.devices.state->block_work.checkpoint_pending=true;
+  screen_trace.last_dump=firmware_vm.bsp.firmware_apic.reference;
+ }
+}
 #endif
 static void fmg_emit(uint8_t b){
  if(!firmware_control_emit(&firmware_vm.control,b))fmg_io_failed=true;
@@ -7415,7 +8026,62 @@ static struct host_context fmg_enter(void){
  return s;
 }
 static void fmg_leave(struct host_context*s){if(!host_context_leave(s))fatal();}
-#include "../firmware_host_resources.inc"
+/* firmware_host_pool_begin */
+static void fmg_hp_enter(void *ctx){*(struct host_context *)ctx=fmg_enter();}
+static void fmg_hp_leave(void *ctx){fmg_leave(ctx);}
+static uint64_t fmg_hp_allocated_pages(void *ctx){(void)ctx;return pmm_get_stats().allocated_pages;}
+static bool fmg_hp_reset_bsp_closed(void *ctx){(void)ctx;return firmware_cpu_reset_closed(&host_pool.bsp);}
+static bool fmg_hp_bind_and_open_bsp(void *ctx){
+ (void)ctx;
+#ifdef SYLE_HOST_PARALLEL
+ if(!host_pool.count||!lvb_bind_owned(&host_pool.bsp.backend,&memory_ops,&host_pool.bsp.ops,false)||
+    !lvb_is_owner(&host_pool.bsp.backend)||host_pool.bsp.backend.apic_id!=host_pool.bsp_id)return false;
+#else
+ if(!lvb_bind(&host_pool.bsp.backend,&memory_ops,&host_pool.bsp.ops))return false;
+#endif
+ return enable()&&lvh_open_cpu(&host_pool.bsp.host,&host_pool.bsp.ops);
+}
+#ifdef SYLE_HOST_PARALLEL
+static bool fmg_hp_acquire_ap(void *ctx,unsigned id){(void)ctx;return fmp_call(id,FMP_ACQUIRE,0,0);}
+static bool fmg_hp_ap_needs_close(void *ctx,unsigned id){
+ (void)ctx;
+ const struct firmware_cpu_session *s=&host_pool.aps[id-1].session;
+ return s->backend.bound||s->control.vmxe_changed;
+}
+static bool fmg_hp_close_ap(void *ctx,unsigned id){(void)ctx;return fmp_call(id,FMP_CLOSE,0,0);}
+#endif
+static bool fmg_hp_close_bsp(void *ctx){(void)ctx;return close_bsp_cpu();}
+static struct syle_host_pool_ops fmg_hp_ops(struct host_context *saved){
+ return (struct syle_host_pool_ops){
+  .ctx=saved,.enter=fmg_hp_enter,.leave=fmg_hp_leave,.allocated_pages=fmg_hp_allocated_pages,
+  .reset_bsp_closed=fmg_hp_reset_bsp_closed,.bind_and_open_bsp=fmg_hp_bind_and_open_bsp,
+#ifdef SYLE_HOST_PARALLEL
+  .acquire_ap=fmg_hp_acquire_ap,.ap_needs_close=fmg_hp_ap_needs_close,.close_ap=fmg_hp_close_ap,
+#endif
+  .close_bsp=fmg_hp_close_bsp,
+ };
+}
+static unsigned fmg_hp_cpu_count(void){
+#ifdef SYLE_HOST_PARALLEL
+ return FMP_HOST_CPUS;
+#else
+ return 1;
+#endif
+}
+static int fmg_acquire_cpus(void *ctx){
+ if(ctx!=&host_pool||firmware_vm.control.owned)return 1;
+ struct host_context saved;
+ const struct syle_host_pool_ops ops=fmg_hp_ops(&saved);
+ return syle_host_pool_acquire_cpus(&host_pool.resources,&ops,fmg_hp_cpu_count());
+}
+static int fmg_release_cpus(void *ctx){
+ if(ctx!=&host_pool||firmware_vm.control.owned||firmware_vm.bsp.state.host_dirty)return 1;
+ struct host_context saved;
+ const struct syle_host_pool_ops ops=fmg_hp_ops(&saved);
+ return syle_host_pool_release_cpus(&host_pool.resources,&ops,fmg_hp_cpu_count());
+}
+static const struct hv_instance_resources fmg_resources={fmg_acquire_cpus,fmg_release_cpus};
+/* firmware_host_pool_end */
 /* Diagnostics follow the selected execution owner, including an AP or L2.
  * A retained VMXON session alone does not provide readable VMCS fields. */
 static bool fmg_vmcs_selected(void){
@@ -7943,7 +8609,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
  vm->vcpu_count=(unsigned)requested;
  vm->bsp_halted=vm->reported_halt=false;
 #endif
- if(!host_pool.resources_ready)goto done;
+ if(!host_pool.resources.resources_ready)goto done;
  const struct fwm_cpp_lifecycle_ops memory_lifecycle={vm,fmg_memory_can_release,fmg_memory_can_retain,fmg_memory_quiescent,fmg_memory_invalidate};
  bool retain_memory=false;
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)

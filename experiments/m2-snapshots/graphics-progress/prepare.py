@@ -20,8 +20,12 @@ for name in files:
      text = text.replace('#include "../../../include/', '#include "../include/')
      t.write_text(text.replace('#include "../../', '#include "'))
 managed_make = dest/'efi/firmware-managed.mk'
-managed_make.write_text(managed_make.read_text().replace('../hv/experiments/quiet/firmware_managed.inc',
-                                                         '../hv/firmware_managed.inc'))
+# Restore the frozen include layout; leave verified baseline fragments intact.
+managed_make.write_text(managed_make.read_text().replace('../hv/experiments/quiet/', '../hv/'))
+for fragment in ('firmware_boot_perf.inc', 'firmware_display_trace.inc', 'firmware_host_resources.inc'):
+    t = dest / 'hv' / fragment
+    if not t.exists():
+        shutil.copy2(repo / 'hv' / 'experiments' / 'quiet' / fragment, t)
 shutil.copy2(Path(__file__).with_name('firmware_lifecycle.h'),dest/'user/mgmt/firmware_lifecycle.h')
 (a.output/'source.sha256').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(dest))+'\n' for f in sorted(dest.rglob('*')) if f.is_file()))
 (a.output/'preparation.json').write_text(json.dumps({'base':str(base),'profile':'Ring3 + ramfb DMA/GOP + bounded host scanout + writable disk'},indent=2))

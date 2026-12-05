@@ -25,8 +25,12 @@ for name in files:
      text = text.replace('#include "../../../include/', '#include "../include/')
      t.write_text(text.replace('#include "../../', '#include "'))
 managed_make = dest/'efi/firmware-managed.mk'
-managed_make.write_text(managed_make.read_text().replace('../hv/experiments/quiet/firmware_managed.inc',
-                                                         '../hv/firmware_managed.inc'))
+# Restore the frozen include layout; leave verified baseline fragments intact.
+managed_make.write_text(managed_make.read_text().replace('../hv/experiments/quiet/', '../hv/'))
+for fragment in ('firmware_boot_perf.inc', 'firmware_display_trace.inc', 'firmware_host_resources.inc'):
+    t = dest / 'hv' / fragment
+    if not t.exists():
+        shutil.copy2(repo / 'hv' / 'experiments' / 'quiet' / fragment, t)
 f=dest/'hv/firmware_ovmf_quiet_observe.c';s=f.read_text()
 s=once(s,'static bool observation_deferred,observation_finished;', 'static bool observation_deferred,observation_finished;\nstatic void fmg_emit(uint8_t);\nstatic bool fmg_input(void);')
 s=once(s,'static void console_live_byte(uint8_t b){char text[2]={(char)b,0};log_text(text);}', 'static void console_live_byte(uint8_t b){fmg_emit(b);}')

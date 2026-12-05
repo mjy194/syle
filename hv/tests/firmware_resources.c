@@ -41,7 +41,7 @@ static bool fmp_call(unsigned id,enum fmp_operation op,uint64_t a,uint64_t b){
  assert(op==FMP_CLOSE);return close_session(s);
 }
 #endif
-#include "../firmware_host_resources.inc"
+#include "firmware_host_pool_test.inc"
 static void setup(void){
  assert(!depth&&pages==100);
  host_pool=(struct firmware_host_pool){0};firmware_vm.control.owned=false;
@@ -52,27 +52,27 @@ static void setup(void){
 }
 int main(void){
  setup();assert(!fmg_resources.acquire(&host_pool));unsigned steps=calls;
- assert(!depth&&host_pool.resources_started&&host_pool.resources_ready&&pages>100);
+ assert(!depth&&host_pool.resources.resources_started&&host_pool.resources.resources_ready&&pages>100);
  unsigned before=calls;assert(fmg_resources.acquire(&host_pool)&&calls==before);
  firmware_vm.control.owned=true;assert(fmg_resources.release(&host_pool)&&calls==before);
  firmware_vm.control.owned=false;firmware_vm.bsp.state.host_dirty=true;
  assert(fmg_resources.release(&host_pool)&&calls==before);
  firmware_vm.bsp.state.host_dirty=false;
- assert(!fmg_resources.release(&host_pool)&&pages==100&&!host_pool.resources_started);
+ assert(!fmg_resources.release(&host_pool)&&pages==100&&!host_pool.resources.resources_started);
  unsigned release_steps=calls-before;
  assert(!fmg_resources.release(&host_pool)&&calls==before+release_steps);
  for(unsigned f=1;f<=steps;f++){
   setup();fail=f;assert(fmg_resources.acquire(&host_pool));
-  assert(!depth&&host_pool.resources_started&&!host_pool.resources_ready);
+  assert(!depth&&host_pool.resources.resources_started&&!host_pool.resources.resources_ready);
   fail=0;assert(!fmg_resources.release(&host_pool)&&pages==100);
  }
  for(unsigned f=1;f<=release_steps;f++){
   setup();assert(!fmg_resources.acquire(&host_pool));fail=calls+f;
-  assert(fmg_resources.release(&host_pool)&&host_pool.resources_started&&!host_pool.resources_ready&&!depth);
+  assert(fmg_resources.release(&host_pool)&&host_pool.resources.resources_started&&!host_pool.resources.resources_ready&&!depth);
   fail=0;assert(!fmg_resources.release(&host_pool)&&pages==100);
  }
  setup();assert(!fmg_resources.acquire(&host_pool));pages++;
- assert(fmg_resources.release(&host_pool)&&host_pool.resources_started);
- pages--;assert(!fmg_resources.release(&host_pool)&&!host_pool.resources_started);
+ assert(fmg_resources.release(&host_pool)&&host_pool.resources.resources_started);
+ pages--;assert(!fmg_resources.release(&host_pool)&&!host_pool.resources.resources_started);
  puts("firmware instance resources: acquire/close ordering, partial failure retention, VM exclusion, page balance and retry PASS");
 }

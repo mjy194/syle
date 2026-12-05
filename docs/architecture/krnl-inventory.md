@@ -96,7 +96,7 @@
 | [hv/runtime/firmware_gp_policy.h](../../hv/runtime/firmware_gp_policy.h) | 15 | firmware | 未见显式文件名 | 3 | — | 待语义审查 |
 | [hv/firmware_boot_invlpg.c](../../hv/firmware_boot_invlpg.c) | 10 | firmware | [cmake/M2.cmake](../../cmake/M2.cmake)、[experiments/efi-make/firmware-disk.mk](../../experiments/efi-make/firmware-disk.mk) | 0 | — | 待语义审查 |
 | [hv/firmware_boot_invlpg.h](../../hv/firmware_boot_invlpg.h) | 7 | firmware | 未见显式文件名 | 3 | — | 待语义审查 |
-| [hv/firmware_boot_perf.inc](../../hv/firmware_boot_perf.inc) | 396 | firmware | [experiments/efi-make/firmware-managed.mk](../../experiments/efi-make/firmware-managed.mk) | 1 | — | 文本组合 |
+| [hv/firmware_boot_perf.inc](../../hv/experiments/quiet/firmware_boot_perf.inc) | 396 | firmware | [experiments/efi-make/firmware-managed.mk](../../experiments/efi-make/firmware-managed.mk) | 1 | — | 文本组合 |
 | [hv/firmware_cache_kvm_native.c](../../hv/firmware_cache_kvm_native.c) | 40 | firmware | [cmake/M2.cmake](../../cmake/M2.cmake)、[experiments/efi-make/firmware-ovmf-cache-kvm.mk](../../experiments/efi-make/firmware-ovmf-cache-kvm.mk) | 0 | — | 待语义审查 |
 | [hv/firmware_clock_apic_transaction.c](../../hv/firmware_clock_apic_transaction.c) | 60 | firmware | [cmake/M2.cmake](../../cmake/M2.cmake)、[experiments/efi-make/firmware-ovmf-cache-kvm.mk](../../experiments/efi-make/firmware-ovmf-cache-kvm.mk) | 0 | — | 待语义审查 |
 | [hv/firmware_clock_apic_transaction.h](../../hv/firmware_clock_apic_transaction.h) | 10 | firmware | 未见显式文件名 | 9 | — | 待语义审查 |

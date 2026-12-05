@@ -165,7 +165,7 @@ static void setup(void) {
     fresh_domains = runtime_prepares = machine_reaps = 0;
     machine_configs = device_unbinds = 0;
     fail_device_unbind = false;
-    host_pool.resources_ready = true;
+    host_pool.resources.resources_ready = true;
     host_pool.bsp.host.cpu.active = true;
     host_pool.bsp.host.vmcs.detached = true;
     host_pool.count = 1;

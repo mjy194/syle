@@ -9,7 +9,7 @@ import sys
 root=Path(sys.argv[1])
 s=(root/'runtime/firmware.c').read_text()
 a=s.index('static bool persistent_checkpoint(')
-b=s.index('#include "../firmware_boot_perf.inc"',a)
+b=s.index('/* firmware_boot_perf_begin */',a)
 Path(sys.argv[2]).write_text(s[a:b])
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -DSYLE_FIRMWARE_PERSISTENT \

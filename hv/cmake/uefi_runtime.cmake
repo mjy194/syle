@@ -28,6 +28,8 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
+    ${hvpp}/hv/host_pool_resources.cpp
+    ${hvpp}/hv/msr_list.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
     ${hvpp}/boot/uefi_machine.cpp
@@ -161,6 +163,8 @@ set_property(SOURCE
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
+    ${hvpp}/hv/host_pool_resources.cpp
+    ${hvpp}/hv/msr_list.cpp
     ${hvpp}/hv/vmx/ept.cpp
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp

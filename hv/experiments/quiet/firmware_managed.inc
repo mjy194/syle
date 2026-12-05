@@ -34,7 +34,7 @@ static void persistent_job(void *context){
  };
  firmware_block_work_run(&vm->devices.state->block_work,vm->devices.disk,&vm->devices.backing.store,&ops);
 }
-#include "../../firmware_boot_perf.inc"
+#include "firmware_boot_perf.inc"
 #endif
 static void fmg_emit(uint8_t b){
  if(!firmware_control_emit(&firmware_vm.control,b))fmg_io_failed=true;
@@ -60,7 +60,7 @@ static struct host_context fmg_enter(void){
  return s;
 }
 static void fmg_leave(struct host_context*s){if(!host_context_leave(s))fatal();}
-#include "../../firmware_host_resources.inc"
+#include "firmware_host_resources.inc"
 /* Diagnostics follow the selected execution owner, including an AP or L2.
  * A retained VMXON session alone does not provide readable VMCS fields. */
 static bool fmg_vmcs_selected(void){

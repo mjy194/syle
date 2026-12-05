@@ -1,6 +1,7 @@
 #include "../../hv/core/firmware_interrupts.h"
 #include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../../hvpp/vm/devices/ps2.h"
+#include "../../hvpp/vm/devices/ps2_controller.h"
 #include "../../include/syle/host_pointer.h"
 #include <assert.h>
 #include <stdbool.h>
@@ -30,7 +31,7 @@ bool host_pointer_read(struct host_pointer_sample *r){
  usb_ready=false;*r=(struct host_pointer_sample){1,-2,5};return true;
 }
 #define SYLE_BOOT_PERF
-#include "../../hv/firmware_windows_ps2.inc"
+#include "firmware_ps2_test.inc"
 static uint8_t io(unsigned port,bool input,uint8_t byte){
  uint64_t regs[]={UINT64_C(0x123400)|byte};
  assert(win_ps2_io(regs,0,((uint64_t)port<<16)|0x40|(input?8:0),2));

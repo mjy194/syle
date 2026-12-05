@@ -1,6 +1,7 @@
 #ifndef SYLE_FIRMWARE_HOST_POOL_H
 #define SYLE_FIRMWARE_HOST_POOL_H
 #include "firmware_cpu.h"
+#include "../../hvpp/hv/host_pool_resources.h"
 #include "../../hvpp/hv/reference_clock.h"
 #ifdef SYLE_HOST_PARALLEL
 #include "../../hvpp/vm/vcpu/state.h"
@@ -42,8 +43,7 @@ struct firmware_host_pool {
  struct firmware_reference_clock reference_clock;
 #endif
  struct firmware_cpu_session bsp;
- uint64_t baseline_pages;
- bool resources_started,resources_ready;
+ struct syle_host_pool_state resources;
 #ifdef SYLE_HOST_PARALLEL
  struct fmp_cpu aps[HOST_AP_LIMIT];
  struct host_apic apic;
