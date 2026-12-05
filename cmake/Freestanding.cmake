@@ -14,7 +14,7 @@ set(CMAKE_CXX_LINK_EXECUTABLE "<CMAKE_LINKER> <LINK_FLAGS> <OBJECTS> -o <TARGET>
 add_library(freestanding_cxx INTERFACE)
 target_compile_features(freestanding_cxx INTERFACE cxx_std_20)
 target_compile_options(freestanding_cxx INTERFACE
-    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>")
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-use-cxa-atexit>")
 
 add_library(freestanding INTERFACE)
 target_link_libraries(freestanding INTERFACE freestanding_cxx)

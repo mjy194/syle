@@ -672,8 +672,8 @@ namespace {
         // Verify explicit vm_profile presets and C ABI round-trip
         constexpr auto min_p = syle::vm_profile::minimal();
         constexpr auto pc_p = syle::vm_profile::full_pc();
-        assert(min_p.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !min_p.hpet_irq_routing);
-        assert(pc_p.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && pc_p.hpet_irq_routing);
+        assert(min_p.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL);
+        assert(pc_p.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC);
         assert(pc_p.to_c().acpi_profile == SYLE_ACPI_PROFILE_FULL_PC);
 
         // Verify C++20 l1_latency_monitor (retired from hv/firmware_l1_latency.inc)

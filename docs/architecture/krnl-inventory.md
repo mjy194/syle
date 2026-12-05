@@ -1076,7 +1076,7 @@
 | [krnl/tests/linux_invlpg_dispatch.sh](../../krnl/tests/linux_invlpg_dispatch.sh) | 19 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
 | [krnl/tests/linux_ioapic_mmio.c](../../krnl/tests/linux_ioapic_mmio.c) | 18 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
 | [krnl/tests/linux_irq_adapter.c](../../krnl/tests/linux_irq_adapter.c) | 19 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
-| [krnl/tests/linux_irq_glue.sh](../../krnl/tests/linux_irq_glue.sh) | 11 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
+| `krnl/tests/linux_irq_glue.sh`（已退役） | 0 | 测试 | 已随 `hv/linux_irq_glue.c` 退役 | 0 | — | 已退役 |
 | [krnl/tests/linux_legacy_dispatch.sh](../../krnl/tests/linux_legacy_dispatch.sh) | 7 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
 | [krnl/tests/linux_microcode_model.sh](../../krnl/tests/linux_microcode_model.sh) | 8 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
 | [krnl/tests/linux_misc_features_dispatch.sh](../../krnl/tests/linux_misc_features_dispatch.sh) | 7 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |

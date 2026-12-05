@@ -1,8 +1,6 @@
 #ifndef SYLE_VM_PROFILE_H
 #define SYLE_VM_PROFILE_H
 
-#include <stdbool.h>
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,9 +13,6 @@ enum syle_acpi_profile {
 
 struct syle_vm_profile {
     enum syle_acpi_profile acpi_profile;
-    bool hpet_irq_routing;
-    bool io_latency_telemetry;
-    bool dr6_single_step;
 };
 
 #ifdef __cplusplus

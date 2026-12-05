@@ -12,5 +12,12 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/scheduler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/exit_dispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/vdev.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_isa.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/masked.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/master.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pit/channel0.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pit/channel2.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/model.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/legacy_bridge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/device_bridge.cpp)

@@ -18,7 +18,6 @@ sh krnl/tests/guest_control.sh
 sh krnl/tests/linux_guest_session.sh
 sh krnl/tests/linux_guest_dispatch.sh
 sh krnl/tests/linux_microcode_model.sh
-sh krnl/tests/linux_irq_glue.sh
 make -B -C efi managed-guest MG_INPUTS=/path/to/fixed-linux-inputs
 ```
 

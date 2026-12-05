@@ -36,7 +36,8 @@ namespace syle::boot {
     }
 
     bool uefi_machine::start() noexcept {
-        if (_phase != machine_phase::configured || _tx.is_busy() || _tx.is_failed())
+        if ((_phase != machine_phase::configured && _phase != machine_phase::quiesced) || _tx.is_busy() ||
+            _tx.is_failed())
             return false;
         _phase = machine_phase::running;
         return true;

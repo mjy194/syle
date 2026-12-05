@@ -671,9 +671,11 @@ static bool fmg_uefi_run_round(void *ctx,int *out_status){
  *out_status=SYLE_UEFI_STEP_CONTINUE;
  return true;
 }
-static int fmg_run_vm(struct firmware_vm *vm){
- if(!syle_uefi_machine_configure(vm,fmg_uefi_run_round,NULL,NULL,NULL)||!syle_uefi_machine_start())
-  return fmg_failed_step(vm,__LINE__);
+static int fmg_run_vm(struct firmware_vm *vm,bool resuming){
+ if(!resuming&&!vm->control.running){
+  if(!syle_uefi_machine_configure(vm,fmg_uefi_run_round,NULL,NULL,NULL)||!syle_uefi_machine_start())
+   return fmg_failed_step(vm,__LINE__);
+ }
  const int st=syle_uefi_machine_step(0);
  return st==SYLE_UEFI_STEP_CONTINUE?0:fmg_failed_step(vm,__LINE__);
 }
@@ -683,19 +685,22 @@ static int fmg_start(void*ctx){
  struct host_context saved=fmg_enter();int result=1;
  if(!vm->control.prepared||vm->control.failed||!safe())goto done;
  if(!fwm_cpp_synchronize(&vm->memory)||!fwm_cpp_can_enter(&vm->memory))goto done;
- if(vm->control.paused){
-  uint64_t hash;if(fmg_observed!=vm->control.entries_at_stop||!fmg_snapshot(vm,&hash)||hash!=vm->control.stop_hash){fmg_failed_step(vm,__LINE__);goto done;}
-  log_text("FMG.RESUME same_guest=1 generation=");log_hex(vm->control.generation);log_text(" entries_unchanged=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(hash);log_text("\n");vm->control.paused=false;
+ bool resuming=vm->control.paused;
+ uint64_t resume_hash=0;
+ if(resuming){
+  if(fmg_observed!=vm->control.entries_at_stop||!fmg_snapshot(vm,&resume_hash)||resume_hash!=vm->control.stop_hash||!syle_uefi_machine_start()){fmg_failed_step(vm,__LINE__);goto done;}
  }
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
  /* Only an explicit START can enter here again after S5. */
 #ifdef SYLE_BOOT_PERF
- static bool closing_s5,logging_poweroff;
+ static bool closing_s5,logging_poweroff,resume_pending_s5;
+ static uint64_t s5_gen,resume_pending_hash;
+ if(s5_gen!=vm->control.generation){closing_s5=false;logging_poweroff=false;resume_pending_s5=false;s5_gen=vm->control.generation;}
  bool power_on=vm->devices.state->pci.pm.poweroff&&!closing_s5;
 #else
  bool power_on=vm->devices.state->pci.pm.poweroff;
 #endif
- result=vm->devices.state->pci.pm.poweroff?0:fmg_run_vm(vm);
+ result=vm->devices.state->pci.pm.poweroff?0:fmg_run_vm(vm,resuming);
  if(!result&&!power_on&&vm->devices.state->pci.pm.poweroff){
 #ifdef SYLE_BOOT_PERF
   if(firmware_vm.devices.backing.usb){
@@ -705,8 +710,11 @@ static int fmg_start(void*ctx){
     vm->devices.state->block_work.checkpoint_pending=true;
     vm->devices.state->block_work.shutdown_barrier=true;
    }
-   if(!persistent_service(vm)){result=fmg_failed_step(vm,__LINE__);goto done;}
-   if(persistent_busy(vm))goto done;
+   if(!persistent_service(vm)){resume_pending_s5=false;result=fmg_failed_step(vm,__LINE__);goto done;}
+   if(persistent_busy(vm)){
+    if(resuming){resume_pending_s5=true;resume_pending_hash=resume_hash;vm->control.paused=false;}
+    vm->control.running=true;goto done;
+   }
   }else
 #endif
   {
@@ -718,7 +726,11 @@ static int fmg_start(void*ctx){
   if(!logging_poweroff)
 #endif
   {
-   if(!pci_pt_quiesce_restart()){result=fmg_failed_step(vm,__LINE__);goto done;}
+   if(!pci_pt_quiesce_restart()){
+#ifdef SYLE_BOOT_PERF
+    resume_pending_s5=false;
+#endif
+    result=fmg_failed_step(vm,__LINE__);goto done;}
    firmware_display_revoke();
    extern void log_output_mode(unsigned);
    log_output_mode(0);
@@ -728,7 +740,8 @@ static int fmg_start(void*ctx){
    log_text("FMG.POWER_OFF generation=");log_hex(vm->control.generation);log_text("\n");
 #ifdef SYLE_BOOT_PERF
    if(firmware_vm.devices.backing.usb){
-    vm->devices.state->block_work.checkpoint_pending=true;logging_poweroff=true;goto done;
+    if(resuming){resume_pending_s5=true;resume_pending_hash=resume_hash;vm->control.paused=false;}
+    vm->devices.state->block_work.checkpoint_pending=true;logging_poweroff=true;vm->control.running=true;goto done;
    }
 #endif
   }
@@ -739,14 +752,34 @@ static int fmg_start(void*ctx){
   menu_mouse_down=(firmware_vm.devices.state->ps2.buttons&1)!=0;
   /* Enable the translated keyboard in polling mode, with IRQs masked. */
   if(win_ps2_in(0x64)!=0xff){
-   if(!win_ps2_out(0x64,0x60)||!win_ps2_out(0x60,0x64)){result=fmg_failed_step(vm,__LINE__);goto done;}
+   if(!win_ps2_out(0x64,0x60)||!win_ps2_out(0x60,0x64)){
+#ifdef SYLE_BOOT_PERF
+    resume_pending_s5=false;
+#endif
+    result=fmg_failed_step(vm,__LINE__);goto done;}
    for(unsigned i=0;i<64&&(win_ps2_in(0x64)&1);i++)(void)win_ps2_in(0x60);
-   if(!win_ps2_out(0x60,0xf4)){result=fmg_failed_step(vm,__LINE__);goto done;}
+   if(!win_ps2_out(0x60,0xf4)){
+#ifdef SYLE_BOOT_PERF
+    resume_pending_s5=false;
+#endif
+    result=fmg_failed_step(vm,__LINE__);goto done;}
   }
+#ifdef SYLE_BOOT_PERF
+  if(resuming||resume_pending_s5){
+   const uint64_t final_hash=resuming?resume_hash:resume_pending_hash;
+   log_text("FMG.RESUME same_guest=1 generation=");log_hex(vm->control.generation);log_text(" entries_unchanged=");log_hex(vm->control.entries_at_stop);log_text(" state_hash=");log_hex(final_hash);log_text("\n");
+   resume_pending_s5=false;vm->control.paused=false;
+  }
+#else
+  if(resuming){
+   log_text("FMG.RESUME same_guest=1 generation=");log_hex(vm->control.generation);log_text(" entries_unchanged=");log_hex(vm->control.entries_at_stop);log_text(" state_hash=");log_hex(resume_hash);log_text("\n");
+   vm->control.paused=false;
+  }
+#endif
   result=SYLE_GUEST_POWERED_OFF;goto done;
  }
 #else
- result=fmg_run_vm(vm);
+ result=fmg_run_vm(vm,resuming);
 #endif
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
  if(!result && (vm->platform_control.reboot||power_on)){
@@ -791,6 +824,10 @@ static int fmg_start(void*ctx){
 #ifdef SYLE_BOOT_PERF
  if(!result)perf_poll();
 #endif
+ if(!result&&resuming){
+  log_text("FMG.RESUME same_guest=1 generation=");log_hex(vm->control.generation);log_text(" entries_unchanged=");log_hex(vm->control.entries_at_stop);log_text(" state_hash=");log_hex(resume_hash);log_text("\n");
+  vm->control.paused=false;
+ }
  vm->control.running=result==0;
  done:if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();fmg_leave(&saved);return result;
 }
@@ -810,12 +847,15 @@ static int fmg_stop(void*ctx){
 #ifdef SYLE_FIRMWARE_GRAPHICS
    !firmware_display_present(&vm->memory,&vm->devices.state->firmware_config.graphics,vm->bsp.firmware_apic.reference,true)||
 #endif
-   !firmware_vm.devices.backing.store.flush(firmware_vm.devices.backing.store.ctx)||!fmg_snapshot(vm,&vm->control.stop_hash)){result=1;vm->control.failed=true;goto done;}
+   !firmware_vm.devices.backing.store.flush(firmware_vm.devices.backing.store.ctx)||!fmg_snapshot(vm,&vm->control.stop_hash)||
+   (vm->control.running&&!syle_uefi_machine_quiesce())){result=1;vm->control.failed=true;goto done;}
   vm->control.entries_at_stop=fmg_observed;vm->control.paused=true;
+  vm->control.running=false;
   log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");
+ }else if(vm->control.running){
+  if(!syle_uefi_machine_quiesce()){result=1;vm->control.failed=true;goto done;}
+  vm->control.running=false;
  }
- (void)syle_uefi_machine_quiesce();
- vm->control.running=false;
  done:fmg_leave(&saved);return result;
 }
 static int fmg_release(void*ctx){
@@ -937,19 +977,23 @@ static int fmg_release(void*ctx){
  uint64_t disk_writes=vm->devices.disk?vm->devices.disk->writes:0;
  uint64_t disk_flushes=vm->devices.disk?vm->devices.disk->flushes:0;
 #endif
+ struct fwm_cpp_info mem_info={0};
+ const bool mem_queried=fwm_cpp_query(&vm->memory,&mem_info);
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
  if(win_warm_restart){
-  if(!fwm_cpp_retain(&vm->memory))goto done;
+  if((!mem_queried||mem_info.phase!=fwm_cpp_retained)&&!fwm_cpp_retain(&vm->memory))goto done;
   vm->vm_handle=(struct syle_vm_handle){0};
   if(!syle_vm_unbind_devices())goto done;
   firmware_vm_bind_devices(vm,0);
+  if(!syle_uefi_machine_reap())goto done;
   vm->control.owned=vm->control.prepared=vm->control.running=vm->control.paused=false;result=0;goto done;
  }
 #endif
- if(!fwm_cpp_release(&vm->memory))goto done;
+ if((!mem_queried||mem_info.phase!=fwm_cpp_closed)&&!fwm_cpp_release(&vm->memory))goto done;
  if(pmm_get_stats().allocated_pages!=vm->control.baseline_pages){log_text("FMG.RELEASE page_balance_failed\n");goto done;}
  if(!syle_vm_unbind_devices())goto done;
  firmware_vm_bind_devices(vm,0);
+ if(!syle_uefi_machine_reap())goto done;
 #ifdef SYLE_HOST_PARALLEL
  fmp_report();
 #endif
@@ -971,7 +1015,6 @@ static int fmg_release(void*ctx){
  log_text(" reads=");log_hex(disk_reads);log_text(" writes=");log_hex(disk_writes);log_text(" flushes=");log_hex(disk_flushes);log_text(" irq5=");log_hex(vm->bsp.legacy_pic.irq5_receipts);
  log_text(" rx_sent=");log_hex(vm->control.rx_sent);log_text(" rx_delivered=");log_hex(vm->control.rx_delivered);log_text(" tx_produced=");log_hex(vm->control.tx_produced);log_text(" tx_received=");log_hex(vm->control.tx_received);
  log_text(" trace_failed=");log_hex(observation_trace.failed);log_text(" trace_dropped=");log_hex(observation_trace.dropped_bytes);log_text(" trace_encoded=");log_hex(observation_trace.encoded_bytes);log_text(" trace_summary_only1\n");
- (void)syle_uefi_machine_reap();
  vm->control.owned=vm->control.prepared=vm->control.running=vm->control.paused=false;result=0;
  done:fmg_leave(&saved);return result;
 }

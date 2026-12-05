@@ -43,7 +43,7 @@ success means ownership of the logical level, not guest delivery. No implicit
 UART time passage. No interrupt-window control programming; a blocked candidate
 is deferred to the next bounded entry opportunity.
 
-Tests: tests/linux_irq_glue.sh (fault adapter fixture + actual LAPIC/IOAPIC model),
+Tests: (historical tests/linux_irq_glue.sh retired with hv/linux_irq_glue.c),
 tests/linux_guest_dispatch.sh (paired hooks, failure, budget, hidden-APIC gate).
 Use DEVICE_API_DIR and SESSION_API_DIR for the verified dependency trees when
 not integrated. No test in this package starts a VM.
