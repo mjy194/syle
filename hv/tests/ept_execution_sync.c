@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "../../hvpp/boot/host_parallel.h"
 #define SYLE_HOST_PARALLEL
 #define SYLE_GUEST_SMP
 #define FMP_HOST_CPUS 3
@@ -28,19 +29,30 @@ static struct {
 } host_pool;
 static uint64_t lvn_armed_rip;
 static unsigned controller_id,bsp_flushes;
-static bool bsp_failure;
+static bool bsp_failure,deactivate_on_submit;
 static bool fmp_idle(const struct fmp_cpu *ap){return ap->idle;}
 static bool fmp_faulted(const struct fmp_cpu *ap){return ap->fault;}
 static unsigned fmp_lapic_id(void){return controller_id;}
 static void fmp_submit(struct fmp_cpu *ap,unsigned op,uint64_t root,uint64_t extra){
  assert(op==FMP_SHOOTDOWN&&root==firmware_vm.memory.eptp&&!extra&&ap->idle);
  ap->idle=false;++ap->submitted;
+ if(deactivate_on_submit)ap->session.host.cpu.active=false;
 }
 static bool fmp_wait(struct fmp_cpu *ap){
  assert(!ap->idle);ap->idle=true;++ap->waited;return !ap->fail;
 }
 static bool bsp_invept(void *context,uint64_t root){
  assert(!context&&root==firmware_vm.memory.eptp);++bsp_flushes;return !bsp_failure;
+}
+static bool test_ap_idle(void *c,unsigned i){(void)c;return fmp_idle(&host_pool.aps[i]);}
+static bool test_ap_active(void *c,unsigned i){(void)c;return host_pool.aps[i].session.host.cpu.active;}
+static bool test_bsp_invept(void *c,uint64_t root){(void)c;return host_pool.bsp.ops.invept(host_pool.bsp.ops.context,root);}
+static void test_submit(void *c,unsigned i,uint64_t root){(void)c;fmp_submit(&host_pool.aps[i],FMP_SHOOTDOWN,root,0);}
+static bool test_wait(void *c,unsigned i){(void)c;return fmp_wait(&host_pool.aps[i]);}
+static void test_ack(void *c,unsigned i){(void)c;++host_pool.aps[i].shootdowns;}
+static bool fmp_shared_invept(void){
+ const struct syle_hp_invept_ops ops={0,test_ap_idle,test_ap_active,test_bsp_invept,test_submit,test_wait,test_ack};
+ return syle_hp_shared_invept(FMP_HOST_CPUS-1,host_pool.bsp.host.cpu.active,firmware_vm.memory.eptp,&ops);
 }
 #include "ept_execution_callbacks.inc"
 int main(void){
@@ -69,5 +81,9 @@ int main(void){
  unsigned before=bsp_flushes;
  assert(fmg_memory_invalidate(&firmware_vm,&firmware_vm.memory,firmware_vm.memory.eptp));
  assert(bsp_flushes==before&&host_pool.aps[0].waited==4&&host_pool.aps[1].waited==3);
+ /* A lane remains owed an acknowledgement even if its state changes after submit. */
+ deactivate_on_submit=true;
+ assert(fmg_memory_invalidate(&firmware_vm,&firmware_vm.memory,firmware_vm.memory.eptp));
+ assert(host_pool.aps[0].idle&&host_pool.aps[0].waited==5&&!host_pool.aps[0].session.host.cpu.active);
  puts("EPT execution sync: controller exclusion, all-CPU acknowledgements, failure drain and VMXOFF lanes PASS");
 }

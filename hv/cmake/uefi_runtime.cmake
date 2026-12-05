@@ -272,6 +272,7 @@ if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
+    target_sources(syle_hv PRIVATE ${hvpp}/boot/host_parallel.cpp)
     set_property(SOURCE ${nested_context_users} ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()

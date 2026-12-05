@@ -1,4 +1,5 @@
 #include "../core/firmware_cpu.h"
+#include "../../hvpp/boot/host_parallel.h"
 #include <assert.h>
 #include <stdio.h>
 struct fmp_cpu {struct firmware_cpu_session session;};
@@ -12,7 +13,16 @@ bool lvh_close(struct lvh_context *h){
  return true;
 }
 static uint64_t restore_cr4(uint64_t saved){restores++;return restore_ok?saved:saved^1;}
-#include "close.inc"
+static bool test_owner(void *c){return lvb_is_owner(&((struct fmp_cpu *)c)->session.backend);}
+static bool test_release(void *c){return fmp_release_primary(c);}
+static bool test_close(void *c){return lvh_close(&((struct fmp_cpu *)c)->session.host);}
+static bool test_reset(void *c){return firmware_cpu_reset_closed(&((struct fmp_cpu *)c)->session);}
+static uint64_t test_restore(void *c,uint64_t saved){(void)c;return restore_cr4(saved);}
+static bool fmp_close_ap(struct fmp_cpu *ap){
+ const struct syle_hp_close_ops ops={ap,test_owner,test_release,test_close,test_restore,test_reset};
+ return syle_hp_close_ap(ap->session.backend.bound,ap->session.host.cpu.active,
+   &ap->session.control.vmxe_changed,ap->session.control.cr4,0,&ops);
+}
 static struct fmp_cpu ap;
 static void setup(void){
  ap=(struct fmp_cpu){0};ap.session.backend.bound=true;
