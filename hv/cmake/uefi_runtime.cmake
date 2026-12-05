@@ -48,7 +48,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/boot/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
     ${hvpp}/vm/devices/acpi_tables.cpp
-    ${hvpp}/vm/vcpu/lapic_register.cpp
     ${hvpp}/vm/vcpu/irq_router.cpp
     ${hvpp}/hv/vmx/vmx_session.cpp
     ${hvpp}/hv/vmx/vmx_native.cpp
@@ -74,7 +73,6 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
     ${hvpp}/vm/vcpu/events.cpp
-    ${hvpp}/vm/vcpu/lapic_handoff.cpp
     ${hv}/firmware_cpu_profile.c
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
@@ -202,7 +200,6 @@ set_property(SOURCE
     ${hv}/firmware_timer_100m_mmio.c
     ${hvpp}/vm/vmem/guest_mmio_mov.cpp
     ${hvpp}/vm/vcpu/events.cpp
-    ${hvpp}/vm/vcpu/lapic_handoff.cpp
     ${hv}/firmware_cpu_profile.c
     ${hvpp}/vm/devices/pic/masked.c
     ${hvpp}/vm/devices/pio_adapters.cpp

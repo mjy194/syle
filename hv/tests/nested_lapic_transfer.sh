@@ -16,6 +16,5 @@ pathlib.Path(sys.argv[2]).write_text('\n'.join(functions) + '\n')
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=undefined -I"$build" "$here/nested_lapic_transfer.c" \
-    "$here/../../hvpp/vm/vcpu/lapic_transfer.cpp" "$here/../../hvpp/vm/vcpu/guest_apic.cpp" \
-    "$here/../../hvpp/vm/vcpu/lapic.cpp" "$here/../../hvpp/vm/vcpu/lapic_timer.cpp" -o "$build/test"
+    "$here/../../hvpp/vm/vcpu/lapic.cpp" -o "$build/test"
 "$build/test"

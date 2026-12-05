@@ -6,7 +6,7 @@ build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
 for test in lapic_timer guest_timer; do
     python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-        "$root/hvpp/vm/vcpu/lapic_timer.cpp" "$root/krnl/tests/$test.c" -o "$build/$test"
+        "$root/hvpp/vm/vcpu/lapic.cpp" "$root/krnl/tests/$test.c" -o "$build/$test"
     "$build/$test"
 done
 for test in ioapic guest_ioapic; do

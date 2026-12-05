@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-python3 ../tools/host_cc.py -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic_timer.c ../hvpp/vm/vcpu/lapic_timer.cpp -o build/timer-policy-test
+python3 ../tools/host_cc.py -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/lapic_timer.c ../hvpp/vm/vcpu/lapic.cpp -o build/timer-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/timer-policy-test
 make -f ../experiments/efi-make/Makefile vmx-periodic
 set +e

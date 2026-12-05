@@ -8,9 +8,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/svm/svm_backend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/lapic.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/lapic_timer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/guest_apic.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/lapic_transfer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu_interrupts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vclock.cpp

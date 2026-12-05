@@ -417,7 +417,7 @@ build/k-timer-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) -DVMX_APIC_TEST -DVMX_TIMER_TEST -c $< -o $@
 build/k-timer-payload.o: ../hv/ept_payload.S | build
 	$(CC) -g -fno-pie -DVMX_APIC_TEST -DVMX_TIMER_TEST -c $< -o $@
-build/krnl-vmx-timer.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) build/k-ept-probe.o build/k-timer-guest.o build/k-timer-ept.o build/k-timer-payload.o build/k-lapic.o build/k-lapic-timer.o build/k-vmx-guest-entry.o build/k-smoke.o ../krnl/link.ld
+build/krnl-vmx-timer.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) build/k-ept-probe.o build/k-timer-guest.o build/k-timer-ept.o build/k-timer-payload.o build/k-lapic.o build/k-vmx-guest-entry.o build/k-smoke.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/vmx-timer-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 	mkdir -p $(@D)
@@ -426,16 +426,13 @@ build/vmx-timer-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-timer: build/vmx-timer-esp/EFI/BOOT/BOOTX64.EFI build/vmx-timer-esp/syle/krnl.elf
 
 
-build/k-lapic-timer.o: ../hvpp/vm/vcpu/lapic_timer.cpp | build
-	$(CXX) $(KCXXFLAGS) -c $< -o $@
-
 build/k-periodic-guest.o: ../hv/vmx_guest.c | build
 	$(CC) $(KFLAGS) -DVMX_EPT_TEST -DVMX_APIC_TEST -DVMX_TIMER_TEST -DVMX_PERIODIC_TEST -c $< -o $@
 build/k-periodic-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) -DVMX_APIC_TEST -DVMX_TIMER_TEST -DVMX_PERIODIC_TEST -c $< -o $@
 build/k-periodic-payload.o: ../hv/ept_payload.S | build
 	$(CC) -g -fno-pie -DVMX_APIC_TEST -DVMX_TIMER_TEST -DVMX_PERIODIC_TEST -c $< -o $@
-build/krnl-vmx-periodic.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) build/k-ept-probe.o build/k-periodic-guest.o build/k-periodic-ept.o build/k-periodic-payload.o build/k-lapic.o build/k-lapic-timer.o build/k-vmx-guest-entry.o build/k-smoke.o ../krnl/link.ld
+build/krnl-vmx-periodic.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) build/k-ept-probe.o build/k-periodic-guest.o build/k-periodic-ept.o build/k-periodic-payload.o build/k-lapic.o build/k-vmx-guest-entry.o build/k-smoke.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/vmx-periodic-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 	mkdir -p $(@D)
