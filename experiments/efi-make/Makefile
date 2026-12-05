@@ -313,8 +313,8 @@ build/k-apic-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) -DVMX_APIC_TEST -c $< -o $@
 build/k-apic-payload.o: ../hv/ept_payload.S | build
 	$(CC) -g -fno-pie -DVMX_APIC_TEST -c $< -o $@
-build/k-lapic.o: ../hv/lapic.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
+build/k-lapic.o: ../hvpp/vm/vcpu/lapic.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/krnl-vmx-apic.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) build/k-ept-probe.o build/k-apic-guest.o build/k-apic-ept.o build/k-apic-payload.o build/k-lapic.o build/k-vmx-guest-entry.o build/k-smoke.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/vmx-apic-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
@@ -426,8 +426,8 @@ build/vmx-timer-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-timer: build/vmx-timer-esp/EFI/BOOT/BOOTX64.EFI build/vmx-timer-esp/syle/krnl.elf
 
 
-build/k-lapic-timer.o: ../hv/lapic_timer.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
+build/k-lapic-timer.o: ../hvpp/vm/vcpu/lapic_timer.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
 
 build/k-periodic-guest.o: ../hv/vmx_guest.c | build
 	$(CC) $(KFLAGS) -DVMX_EPT_TEST -DVMX_APIC_TEST -DVMX_TIMER_TEST -DVMX_PERIODIC_TEST -c $< -o $@

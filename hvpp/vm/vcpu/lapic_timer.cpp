@@ -1,4 +1,6 @@
-#include "lapic_timer.h"
+extern "C" {
+    #include "../../../hv/lapic_timer.h"
+}
 
 static unsigned divisor(uint32_t config) {
     /* Encoding bits [3,1,0]; bit2 is reserved. */
@@ -23,8 +25,10 @@ static bool next_phase(const struct lapic_timer *t, uint64_t now,
 }
 void lapic_timer_init_mode(struct lapic_timer *t, uint64_t now,
                            bool periodic_supported) {
-    *t=(struct lapic_timer){.lvt=1u<<16,.last_now=now,
-                            .periodic_supported=periodic_supported};
+    *t = {};
+    t->lvt = 1u << 16;
+    t->last_now = now;
+    t->periodic_supported = periodic_supported;
 }
 void lapic_timer_init(struct lapic_timer *t, uint64_t now) {
     lapic_timer_init_mode(t,now,false);

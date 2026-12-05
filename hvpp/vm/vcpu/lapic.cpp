@@ -1,4 +1,6 @@
-#include "lapic.h"
+extern "C" {
+    #include "../../../hv/lapic.h"
+}
 
 #define APIC_BASE_XAPIC UINT64_C(0xfee00900)
 #define APIC_BASE_X2APIC UINT64_C(0xfee00d00)
@@ -13,7 +15,9 @@ static bool enabled(const struct lapic *a) {
     return a->base == APIC_BASE_X2APIC && (a->svr & 0x100) != 0;
 }
 void lapic_init(struct lapic *a) {
-    *a = (struct lapic){.base = APIC_BASE_XAPIC, .svr = 0xff};
+    *a = {};
+    a->base = APIC_BASE_XAPIC;
+    a->svr = 0xff;
 }
 bool lapic_enqueue_fixed(struct lapic *a, unsigned vector) {
     if(!a || !enabled(a) || vector<16 || vector>255) return false;

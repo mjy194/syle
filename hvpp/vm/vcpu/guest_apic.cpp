@@ -1,4 +1,6 @@
-#include "guest_apic.h"
+extern "C" {
+    #include "guest_apic.h"
+}
 #define MASK (1u<<16)
 static int slot(uint32_t msr) {
     switch(msr) {
@@ -8,7 +10,9 @@ static int slot(uint32_t msr) {
     }
 }
 void guest_apic_init_mode(struct guest_apic *a,uint64_t now,bool x2apic) {
-    *a=(struct guest_apic){.x2apic=x2apic,.dfr=UINT32_MAX};
+    *a = {};
+    a->x2apic = x2apic;
+    a->dfr = UINT32_MAX;
     lapic_init(&a->irq);
     /* Priority core uses MSR numbering in either exposed register mode. */
     (void)lapic_write(&a->irq,0x1b,UINT64_C(0xfee00d00));
@@ -125,7 +129,7 @@ static bool write_register(struct guest_apic *a,uint32_t msr,uint64_t value,
                        uint64_t now,struct guest_apic_effect *effect) {
     if(!a || !effect || now<a->timer.last_now) return false;
     struct guest_apic n=*a;
-    struct guest_apic_effect result={0};
+    guest_apic_effect result{};
     if(!write_inner(&n,msr,value,now,&result)) return false;
     n.timer.last_now=now;*a=n;*effect=result;return true;
 }
@@ -145,7 +149,7 @@ bool guest_apic_mmio(struct guest_apic *a,uint64_t offset,unsigned width,
     if(!a || !value || !effect || a->x2apic || width!=4 || (offset&15) ||
        offset>=0x400 || offset==0x3f0 || now<a->timer.last_now) return false;
     struct guest_apic n=*a;
-    struct guest_apic_effect e={0};uint64_t out=*value;
+    guest_apic_effect e{};uint64_t out=*value;
     if(offset==0xd0 || offset==0xe0) {
         if(write) {
             if(offset==0xd0) {

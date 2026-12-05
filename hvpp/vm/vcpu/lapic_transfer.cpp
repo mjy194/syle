@@ -1,5 +1,7 @@
 #include "../../hv/hw_field.h"
-#include "lapic_transfer.h"
+extern "C" {
+    #include "lapic_transfer.h"
+}
 
 bool nested_lapic_transfer(struct guest_apic *apic, uint64_t event,
     void *context, bool (*write)(void *, uint32_t, uint64_t)) {

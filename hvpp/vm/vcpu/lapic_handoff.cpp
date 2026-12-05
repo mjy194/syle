@@ -1,3 +1,6 @@
+extern "C" {
+    #include "../../../hv/lapic_timer.h"
+}
 #include "lapic_handoff.h"
 
 bool firmware_lapic_prepare_handoff(struct guest_apic *target, const struct guest_apic *source,

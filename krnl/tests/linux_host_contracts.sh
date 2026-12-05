@@ -163,6 +163,7 @@ sh guest/linux-baseline/test.sh
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_managed_run.py
 
 sh hv/tests/vcpu_binding.sh
+sh hv/tests/vcpu_interrupts.sh
 sh hv/tests/pio_retire.sh
 sh hv/tests/cpu_state.sh
 

@@ -73,12 +73,8 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_apic_guard.c
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
-    ${hvpp}/vm/vcpu/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
-    ${hvpp}/vm/vcpu/guest_apic.c
-    ${hv}/lapic.c
-    ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
@@ -205,12 +201,8 @@ set_property(SOURCE
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
     ${hvpp}/vm/vmem/guest_mmio_mov.cpp
-    ${hvpp}/vm/vcpu/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
-    ${hvpp}/vm/vcpu/guest_apic.c
-    ${hv}/lapic.c
-    ${hv}/lapic_timer.c
     ${hv}/firmware_cpu_profile.c
     ${hvpp}/vm/devices/pic/masked.c
     ${hvpp}/vm/devices/pio_adapters.cpp

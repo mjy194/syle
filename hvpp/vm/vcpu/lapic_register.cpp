@@ -1,6 +1,6 @@
 #include "lapic_register.h"
 
-namespace syle::vcpu {
+namespace {
 
     bool lapic_register_mmio(guest_apic *apic, uint32_t off, bool write, uint32_t *value, uint64_t now,
                              guest_apic_effect *effect) noexcept {
@@ -33,9 +33,9 @@ namespace syle::vcpu {
         return true;
     }
 
-}  // namespace syle::vcpu
+}  // namespace
 
 extern "C" bool syle_lapic_register_mmio(struct guest_apic *apic, uint32_t off, bool write, uint32_t *value,
                                          uint64_t now, struct guest_apic_effect *effect) {
-    return syle::vcpu::lapic_register_mmio(apic, off, write, value, now, effect);
+    return lapic_register_mmio(apic, off, write, value, now, effect);
 }

@@ -5,6 +5,8 @@
 #include "../vmem/vmem.hpp"
 #include "state.hpp"
 
+struct guest_apic;
+
 namespace syle {
     /* One logical CPU bound to one stable hardware bank. Management binds/closes
      * only with execution excluded. stop requests may arrive while run is active;
@@ -47,6 +49,31 @@ namespace syle {
                 return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty ? &_state
                                                                                                           : nullptr;
             }
+
+            /* Borrowed controller. Its owner must outlive the binding, and serialize
+             * interrupt operations with guest entry/exit. nullptr unbinds it. */
+            bool bind_interrupt_controller(guest_apic *apic) noexcept;
+            bool has_interrupt_controller() const noexcept;
+
+            /* Reset the existing local-controller profile at a sampled clock time.
+             * enabled controls SVR software enable, not APIC-base relocation. */
+            bool configure_interrupts(uint64_t now, bool x2apic, bool enabled = false) noexcept;
+            bool deliver_irq(uint8_t vector, bool level = false) noexcept;
+            bool service_interrupt_timer(uint64_t now) noexcept;
+            bool poll_pending_irq(uint8_t *vector_out) const noexcept;
+            bool acknowledge_irq(uint8_t vector) noexcept;
+
+            struct irq_effect {
+                    bool eoi, level;
+                    uint8_t vector;
+            };
+
+            /* Uses the last sampled time. Advance it with service_interrupt_timer.
+             * Level EOI needs an effect receiver; otherwise writes fail without mutation. */
+            bool access_apic_mmio(uint32_t offset, unsigned width, bool write, uint64_t *value,
+                                   irq_effect *effect = nullptr) noexcept;
+            bool access_apic_msr(uint32_t msr, bool write, uint64_t *value,
+                                  irq_effect *effect = nullptr) noexcept;
 
             unsigned id() const noexcept {
                 return _id;
@@ -185,11 +212,14 @@ namespace syle {
                 }
                 _state.exited(false);
                 _bank->execution = nullptr;
+                _apic = nullptr;
                 _bank = nullptr;
                 return true;
             }
 
         private:
+            bool interrupt_accessible() const noexcept;
+
             exec_state load_state() const noexcept {
                 return static_cast<exec_state>(__atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE));
             }
@@ -216,6 +246,7 @@ namespace syle {
             cpu_entry_state _entry_state;
             cpu_state _state;
             const vmem *_memory;
+            guest_apic *_apic{};
             uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
     };
 }  // namespace syle
