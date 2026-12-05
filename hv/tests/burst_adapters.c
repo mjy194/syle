@@ -23,11 +23,19 @@ static void fatal(void){assert(false);}
 static enum lvs_result firmware_run_cpu(unsigned id,unsigned owner,struct lvs_state *state,const struct lvs_ops *ops,void *exec,void *ctx){
  assert(!id&&!owner&&state&&ops&&!exec&&!ctx);entries++;return next_result;
 }
-static enum vm_round_outcome fmg_round_failure(struct firmware_vm *vm,unsigned line){assert(vm&&line);return VM_ROUND_FAILED;}
 bool syle_vm_ctx_burst(struct syle_vm_handle handle,const struct vm_burst_ops *ops,uint32_t limit,uint64_t *observed,uint64_t *consumed){
  assert(handle.owner&&ops&&limit==3&&observed==&fmg_observed&&consumed);burst_calls++;return dispatch_ok;
 }
+#include "uefi_stage_fixture.h"
 #include "burst_adapters.inc"
+static enum vm_round_outcome clock_stage(struct firmware_vm *vm,uint64_t *used){
+ struct syle_uefi_round_io io=stage_fixture(vm);
+ struct vm_run_ops ops;
+ io.clock_burst=fmg_clock_burst;
+ io.has_pending_exit=fmg_has_pending_exit;
+ assert(syle_uefi_round_build(&io,&ops));
+ return ops.stages[3](ops.context,1,used);
+}
 int main(void){
  struct firmware_vm vm={0};vm.vm_handle.owner=&vm;vm.bsp.native.entry_status=1;
  uint64_t consumed=1;enum lvs_result result=LVS_EXIT;
@@ -43,10 +51,10 @@ int main(void){
  vm.smp.cycle_exit_reason=16;assert(fmg_clock_burst_eligible(&vm));
  assert(fmg_clock_burst_dispatch(&vm)&&dispatches==2);
  assert(!fmg_clock_burst_enter(&vm));
- assert(fmg_clock_burst(&vm,1,&consumed)==VM_ROUND_CONTINUE&&!burst_calls);
+ assert(clock_stage(&vm,&consumed)==VM_ROUND_CONTINUE&&!burst_calls);
  vm.smp.cycle_exit_pending=vm.smp.cycle_clock_burst=true;
- assert(fmg_clock_burst(&vm,1,&consumed)==VM_ROUND_CONTINUE&&burst_calls==1);
+ assert(clock_stage(&vm,&consumed)==VM_ROUND_CONTINUE&&burst_calls==1);
  dispatch_ok=false;
- assert(fmg_clock_burst(&vm,1,&consumed)==VM_ROUND_FAILED&&burst_calls==2);
+ assert(clock_stage(&vm,&consumed)==VM_ROUND_FAILED&&burst_calls==2);
  puts("burst adapters: budget, non-exit receipt continuation and clock-stage admission PASS");
 }

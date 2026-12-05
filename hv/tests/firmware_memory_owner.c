@@ -1,3 +1,4 @@
+#include "../../hvpp/boot/uefi_machine_control.h"
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/boot/firmware_memory_api.h"
@@ -14,7 +15,6 @@
 static struct firmware_vm firmware_vm;
 static struct firmware_host_pool host_pool;
 static bool fmg_bind_dispatch(struct firmware_vm *vm) { return vm == &firmware_vm; }
-static bool fmg_uefi_configure_machine(struct firmware_vm *vm);
 static bool fmg_uefi_release_all(void *ctx);
 static struct lhcr_source clock_source;
 bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
@@ -71,7 +71,10 @@ static bool fmg_memory_invalidate(void *context,const struct firmware_memory *me
 static void fmg_fresh_domain(struct firmware_vm *vm) {
     assert(vm == &firmware_vm); ++fresh_domains;
 }
-static bool fmg_uefi_configure_machine(struct firmware_vm *vm) {
+bool syle_uefi_machine_configure(const struct syle_uefi_machine_config *cfg, void *ctx,
+                                 bool (*q)(void *), bool (*f)(void *), bool (*r)(void *)) {
+    (void)cfg; (void)q; (void)f; (void)r;
+    struct firmware_vm *vm = ctx;
     assert(vm == &firmware_vm && vm->control.owned && vm->devices.state == &owned_devices);
     assert(vm->control.generation && !vm->control.prepared);
     ++machine_configs;
@@ -153,6 +156,19 @@ bool syle_uefi_machine_reap(void) {
 }
 
 #include "managed_memory.inc"
+
+static void control_profile(void *ctx, struct syle_uefi_control_profile *profile) {
+    assert(ctx == &firmware_vm);
+    profile->machine.vcpu_count = 1;
+}
+struct syle_uefi_control_io *syle_uefi_control_provider(void) {
+    static struct syle_uefi_control_io io = {
+        .ctx = &firmware_vm, .state = &firmware_vm.control, .release_devices = fmg_uefi_release_all,
+        .profile = control_profile, .reserve = fmg_reserve, .prepare_started = fmg_prepare_started, .activate = fmg_activate,
+        .prepare_failed = fmg_prepare_failed, .prepare_complete = fmg_prepare_complete,
+    };
+    return &io;
+}
 
 static void setup(void) {
     assert(!depth);

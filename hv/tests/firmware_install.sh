@@ -3,12 +3,6 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
-python3 - "$here/../runtime/firmware.c" "$build/install.inc" <<'PY'
-from pathlib import Path
-import sys
-s = Path(sys.argv[1]).read_text()
-Path(sys.argv[2]).write_text(s[s.index('bool firmware_managed_install(void){'):])
-PY
 for config in default windows runtime; do
     flags=''
     case "$config" in
@@ -16,11 +10,11 @@ for config in default windows runtime; do
       runtime) flags='-DSYLE_RUNTIME_SMP -DSYLE_GUEST_SMP -DSYLE_GUEST_VCPU_COUNT=4 -DSYLE_HOST_PARALLEL -DSYLE_NESTED_VMX';;
     esac
     python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
-        -fno-sanitize-recover=undefined $flags -I"$build" "$here/firmware_install.c" -o "$build/test"
+        -fno-sanitize-recover=undefined $flags -I"$build" "$here/firmware_install.c" "$here/uefi_machine_control_stub.c" "$here/../../hvpp/boot/uefi_machine_control.cpp" "$here/../../hvpp/vm/uefi_round_driver.cpp" -o "$build/test"
     "$build/test"
     python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $flags -I"$build" \
-        "$here/firmware_registration.c" "$here/../core/instance.c" \
+        "$here/firmware_registration.c" "$here/uefi_machine_control_stub.c" "$here/../../hvpp/boot/uefi_machine_control.cpp" "$here/../../hvpp/vm/uefi_round_driver.cpp" "$here/../core/instance.c" \
         "$here/../../hvpp/vm/guest_control.c" "$here/../../hvpp/hv/hv.cpp" \
         "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vm/vclock.cpp" "$here/../../hvpp/vm/scheduler.cpp" "$here/../../hvpp/vm/exit_dispatch.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/vmm_cpu.cpp" "$here/../../hvpp/compat/cpu_bridge.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" "$here/../../hvpp/compat/legacy_bridge.cpp" \
         "$here/../../hvpp/compat/device_bridge.cpp" \

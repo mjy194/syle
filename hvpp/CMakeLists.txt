@@ -23,6 +23,11 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/device_bridge.cpp)
 
 
+if(SYLE_UEFI_RUNTIME)
+    target_sources(syle_hv PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp)
+endif()
+
 # The pure MOV planner is shared by both the base and full UEFI runtime.
 target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/guest_mmio_mov.cpp)
 

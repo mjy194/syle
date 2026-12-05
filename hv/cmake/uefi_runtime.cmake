@@ -35,6 +35,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_vcpu_plan.c
     ${hvpp}/boot/firmware.cpp
     ${hvpp}/boot/uefi_machine.cpp
+    ${hvpp}/boot/uefi_machine_control.cpp
     ${hvpp}/boot/exception_handler.cpp
     ${hvpp}/boot/host_reference_clock.cpp
     ${hvpp}/boot/hpet_runtime.cpp

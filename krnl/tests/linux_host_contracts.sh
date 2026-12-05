@@ -37,6 +37,7 @@ sh hv/tests/host_pool.sh
 sh krnl/tests/firmware_vcpu_host.sh
 sh hv/tests/firmware_control.sh
 sh hv/tests/firmware_install.sh
+sh hv/tests/uefi_round_driver.sh
 sh hv/tests/hpet.sh
 sh hv/tests/ioapic_context.sh
 sh hv/tests/tpr_shadow.sh

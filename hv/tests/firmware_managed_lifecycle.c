@@ -1,7 +1,7 @@
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/boot/firmware_memory_api.h"
-#include "../../hvpp/boot/uefi_machine.h"
+#include "../../hvpp/boot/uefi_machine_control.h"
 #include "../../hvpp/vm/run.h"
 
 #include <assert.h>
@@ -154,7 +154,7 @@ static bool flush(void *context) {
 }
 
 bool syle_vm_run(void *vm, struct vm_run_result *result) {
-    assert(vm == &firmware_vm && result && machine_configured && !machine_faulted);
+    assert(vm == &syle_uefi_control_provider()->round && result && machine_configured && !machine_faulted);
     ++rounds;
     if (fail_round)
         return false;
@@ -199,6 +199,17 @@ static int fmg_prepare(void *ctx, uint64_t profile) {
 
 #include "managed_start_stop.inc"
 
+static void report_failure(void *ctx, unsigned line) { (void)fmg_failed_step(ctx, line); }
+struct syle_uefi_control_io *syle_uefi_control_provider(void) {
+    static struct syle_uefi_control_io io = {
+        .ctx = &firmware_vm, .state = &firmware_vm.control,
+        .profile = fmg_uefi_profile, .quiesce = fmg_uefi_quiesce_all, .flush = fmg_uefi_flush_storage,
+        .release_devices = fmg_uefi_release_all, .drain = fmg_stop_drain, .snapshot = fmg_stop_snapshot,
+        .entries = fmg_exit_count, .stopped = fmg_stopped, .failure = report_failure,
+    };
+    return &io;
+}
+
 static void start_and_stop(void) {
     assert(!fmg_start(&firmware_vm));
     assert(!fmg_stop(&firmware_vm));
@@ -225,7 +236,7 @@ static void test_serial(const char *name) {
         return;
     }
     if (!strcmp(name, "start-after-create")) {
-        assert(fmg_uefi_configure_machine(&firmware_vm));
+        assert(syle_uefi_control_configure(syle_uefi_control_provider()));
         assert(machine_configured && !machine_faulted && configurations == 1 && !rounds);
         assert(!fmg_start(&firmware_vm) && configurations == 1 && rounds == 1);
         assert(!fmg_stop(&firmware_vm) && machine_configured && !machine_faulted && quiesces == 1);

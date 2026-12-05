@@ -18,7 +18,7 @@
 
 公开 `hv_enable / hv_disable / hv_management_*` ABI 不变。正式调用链现在是：
 
-1. `firmware_managed_install()` 注册原生后端。
+1. `syle_uefi_machine_install()` 注册原生后端。
 2. `hv_management_*` 进入真正拥有状态的 C++ `vmm`。
 3. `vmm` 通过 `vm` 执行原后端的 prepare/start/stop/release。
 4. `fmg_prepare_runtime()` 的内存准备进入 `vmem / hvmem`；现有 `lvs_run()`
@@ -283,3 +283,17 @@ GPR 访问与 CR/EFER 硬件提交由 C++ 处理。没有新增第二份 Guest �
 
 详见 [vCPU 状态管理](vcpu-state.md)；该文档明确区分现有能力迁移与扩展 CPU 能力、
 运行中迁移或整机快照。旧固定平台策略和 Nested 状态机未混入通用实现。
+
+### UEFI control and round seams
+
+The kernel installs the UEFI backend through `syle_uefi_machine_install`.
+The boot coordinator registers the management backend, CPU lanes, and bounded
+VM run stages. VMM remains the sole public lifecycle owner; the boot coordinator
+uses the legacy runtime's per-VM receipts for generation, pause and cleanup.
+The runtime provider enters the legacy host context and supplies device and
+hardware operations. Failed quiesce, flush or reap never discards ownership.
+
+The VM round driver owns the stage order, AP budget and candidate mask, primary
+routing, clock-burst budget, and exit completion. VMCS operations, AP entry,
+physical IRQ/device work and diagnostics still execute through the C provider.
+Neither seam depends on the legacy firmware VM layout or guest-OS macros.
