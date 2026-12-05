@@ -36,7 +36,7 @@ static bool irq_write(void *ctx,uint32_t field,uint64_t value){
  return failure!=3;
 }
 static void log_text(const char *text){(void)text;}
-#include "boot/legacy_disk_runtime.h"
+#include "vm/legacy_disk_runtime.h"
 #include "adapter.inc"
 static void reset(struct firmware_vm *vm){
  *vm=(struct firmware_vm){.devices={.state=vm==&a?&a_devices:&b_devices}};*vm->devices.state=(struct vm_device_state){0};selected=vm;writes=failure=0;recurse=false;intercept_db=true;bitmap=0x500a;reads=0;

@@ -1,5 +1,5 @@
-#include "../../hvpp/boot/uefi_machine.h"
-#include "../../hvpp/boot/uefi_machine_control.h"
+#include "../../hvpp/mach/umach.h"
+#include "../../hvpp/mach/umach.h"
 #include "../../hvpp/hv/host_lane.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/exit_dispatch.h"
@@ -132,7 +132,7 @@ extern bool fwb_kvm_maintain(void);
 #include "../../include/syle/host_log.h"
 extern const unsigned char firmware_probe_start[],firmware_probe_end[];
 #include "../core/firmware_vm.h"
-#include "../../hvpp/boot/firmware_memory_api.h"
+#include "../../hvpp/mach/mach_mem_api.h"
 #include "../core/firmware_vcpu.h"
 #include "../../hvpp/vm/vcpu/state.h"
 #include "../../hvpp/vm/vcpu/lapic_handoff.h"
@@ -277,7 +277,7 @@ static uint64_t bsp_nested_runs;
 #define log_text observation_text
 #define log_hex observation_hex
 #ifdef SYLE_FAST_REFERENCE
-#include "../../hvpp/boot/host_reference_clock.h"
+#include "../../hvpp/hv/host_reference_clock.h"
 extern bool lvn_read_reference_tsc_page_msr(uint64_t*);
 extern bool lvn_write_reference_tsc_page_msr(uint64_t);
 extern bool linux_host_clock_native_tsc_scale(uint64_t *scale_out);
@@ -909,7 +909,7 @@ static bool pause_dispatch(void){
 }
 #endif
 #if defined(SYLE_FIRMWARE_HALT) || defined(SYLE_FIRMWARE_CONSOLE)
-#include "../../hvpp/boot/firmware_observe.h"
+#include "../../hvpp/vm/firmware_observe.h"
 #endif
 #ifdef SYLE_FIRMWARE_HALT
 static bool halt_read(void*x,uint32_t f,uint64_t*v){(void)x;return traced_rd(f,v);}
@@ -961,8 +961,8 @@ static bool console_config(uint64_t rip,uint64_t q,unsigned len){return console_
 static bool console_poll(void){return syle_console_poll(&firmware_vm.devices.state->console,0,0);}
 #endif
 #ifdef SYLE_FIRMWARE_DISK
-#include "../../hvpp/boot/persistent_runtime.h"
-#include "../../hvpp/boot/firmware_ram_adapter.h"
+#include "../../hvpp/vm/persistent_runtime.h"
+#include "../../hvpp/mach/mach_ram_adapter.h"
 #include "../../include/syle/host_log.h"
 
 #ifdef SYLE_WINDOWS_GUEST
@@ -992,7 +992,7 @@ static bool persistent_store_close(struct firmware_vm *vm){
  const struct syle_persistent_block_ops ops={.close=host_block_close};
  return syle_persistent_store_close(&vm->devices.backing,&ops);
 }
-#include "../../hvpp/boot/legacy_disk_runtime.h"
+#include "../../hvpp/vm/legacy_disk_runtime.h"
 #ifdef SYLE_WINDOWS_GUEST
 #include "../arch/x86/code_segment.h"
 #endif
@@ -1010,7 +1010,7 @@ static bool persistent_store_close(struct firmware_vm *vm){
 #include "../../hvpp/vm/vcpu/msr.h"
 #include "../firmware_irq_lvt.h"
 #include "../firmware_disk.h"
-#include "../../hvpp/boot/firmware_ram_adapter.h"
+#include "../../hvpp/mach/mach_ram_adapter.h"
 /* Explicit profile adapter: no token replacement of transport APIs. */
 static bool disk_transport_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *bytes,size_t size){
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -1462,7 +1462,7 @@ static bool persistent_config_probe(uint64_t rip,uint64_t q,unsigned len){
  return irq_identity()&&persistent_cpu_config_probe(&firmware_vm,firmware_vm.bsp.native.gpr,rip,q,len);
 }
 #include "firmware_gp_policy.h"
-#include "../../hvpp/boot/exception_handler.h"
+#include "../../hvpp/vm/exception_handler.h"
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){
  (void)ctx;return rd(field,value);
 }
@@ -1797,7 +1797,7 @@ static bool nested_ram_address(uint64_t gpa,unsigned access,uint64_t *l1){
  if(r.status!=NESTED_EPT_OK||!r.leaf_resolved)return false;
  *l1=r.l1_gpa;return true;
 }
-#include "../../hvpp/boot/hpet_runtime.h"
+#include "../../hvpp/vm/hpet_runtime.h"
 static bool nested_hpet_reentry(void *context){return nested_reentry_event(context);}
 static bool nested_device_access(struct nested_l1_context *ctx,uint64_t base){
  uint64_t cs,ar,rip,gla,flags,block,vector,ds,es,ss,regs[16];
@@ -2096,7 +2096,7 @@ static void win_profile_end(uint64_t reason,uint64_t start){
 }
 #endif
 #include "../../hvpp/vm/vcpu/lapic_register.h"
-#include "../../hvpp/boot/hpet_runtime.h"
+#include "../../hvpp/vm/hpet_runtime.h"
 static size_t fw_dev_mov_fetch(void *c,uint64_t rip,uint8_t bytes[15]){return fmm_fetch((const struct fmm_memory*)c,rip,bytes);}
 static bool fw_dev_mov_validate(void *c,uint64_t va,unsigned w,bool wr_op,uint32_t r,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vec,uint64_t base){
  return fmm_device_access((const struct fmm_memory*)c,va,w,wr_op,r,q,gla,gpa,vec,base);
@@ -2109,7 +2109,7 @@ static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit
  return syle_device_mov_decode_and_validate(host_pool.bsp.host.vmcs.page!=0,&ex,g,mov,base,max_width,&io);
 }
 #ifdef SYLE_WINDOWS_GUEST
-#include "../../hvpp/boot/guest_irq_runtime.h"
+#include "../../hvpp/vm/guest_irq_runtime.h"
 #include "../../hvpp/vm/devices/ioapic.h"
 #include "../arch/x86/vmx/tpr_shadow.h"
 #include "../arch/x86/vmx/paging_controls.h"
@@ -2553,7 +2553,7 @@ _Static_assert(FW_CPU_CAPACITY>1 && FW_CPU_CAPACITY<=FFC_MAX_CPUS,"L1 CPU capaci
 #define firmware_ap firmware_vm.aps[firmware_vm.selected_ap-1]
 
 #ifdef SYLE_TRACE_L1_LATENCY
-#include "../../hvpp/boot/l1_latency_monitor.h"
+#include "../../hvpp/vm/l1_latency_monitor.h"
 static struct l1_latency l1_latency[FW_CPU_CAPACITY];
 static void l1_latency_slot(unsigned id,bool entering,bool runnable,uint64_t now){
  syle_l1_latency_slot(&l1_latency[id],entering,runnable,now);
@@ -2571,7 +2571,7 @@ static bool l1_latency_cpuid(unsigned id,uint32_t leaf,uint32_t sub,struct fcp_r
 #ifdef SYLE_HOST_PARALLEL
 #undef log_text
 #undef log_hex
-#include "../../hvpp/boot/host_parallel.h"
+#include "../../hvpp/hv/host_parallel.h"
 #include "../../include/syle/boot.h"
 #include "../../include/syle/host_ap.h"
 #include "../../include/syle/host_smp_boot.h"
@@ -3429,7 +3429,7 @@ static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_
  uint64_t cs,uint64_t flags,uint64_t blocking,uint64_t pending_debug,uint64_t vector,bool bsp);
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../arch/x86/vmx/io_instruction.h"
-#include "../../hvpp/boot/ap_runtime.h"
+#include "../../hvpp/vm/ap_runtime.h"
 static bool firmware_apic_mov(const struct fmm_memory *m,const struct fat_exit *e,
                               const uint64_t *g,struct guest_mmio_mov *mov){
  return firmware_device_mov(m,e,g,mov,0xfee00000,4);
@@ -4692,7 +4692,7 @@ static bool firmware_ap_group(fmp_cpu_mask mask,enum lvs_result *bsp_outcome){
 #ifdef SYLE_HOST_PARALLEL
 #undef log_text
 #undef log_hex
-#include "../../hvpp/boot/runtime_parallel.h"
+#include "../../hvpp/vm/runtime_parallel.h"
 _Static_assert(1+HOST_AP_LIMIT<=SYLE_RP_MAX_OWNERS,"runtime parallel owner capacity");
 
 static struct syle_rp_lane_info rp_lane_info(const struct lvh_context *lane){
@@ -6911,7 +6911,7 @@ static enum vm_round_outcome fmg_after_exit(void *context){
  return VM_ROUND_CONTINUE;
 }
 
-#include "../../hvpp/boot/managed_runtime.h"
+#include "../../hvpp/mach/umach.h"
 /* End-of-translation-unit lifecycle adapter for the frozen firmware engine. */
 #undef log_text
 #undef log_hex

@@ -25,7 +25,7 @@ static bool wr(uint32_t field,uint64_t value){
       100,0xf0,4,true,999,0,unused_commit));
  return calls!=fail_at;
 }
-#include "../../hvpp/boot/hpet_runtime.h"
+#include "../../hvpp/vm/hpet_runtime.h"
 static bool hc_wr(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
 static bool nested_reentry_event(void *context){
  struct nested_l1_context *cpu=context;

@@ -63,7 +63,7 @@ namespace syle {
                                 {this, stopped, invalidate, detached, release_pages}))
             return false;
 
-        boot::memory_region_slice plan[max_static_regions]{};
+        mach::detail::memory_region_slice plan[max_static_regions]{};
         const size_t count = _platform.build_regions(_platform_ctx, plan, max_static_regions);
         if (!count || count > max_static_regions)
             return false;
@@ -215,7 +215,7 @@ namespace syle {
             for (auto &cpu : _vm._cpus)
                 if (cpu.get())
                     return false;
-            if (!boot::firmware_memory_owner::accepts(*memory))
+            if (!mach::detail::mach_mem::accepts(*memory))
                 return false;
             binding = &_memory.construct(*memory, *ops);
         }

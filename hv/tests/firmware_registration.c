@@ -3,7 +3,7 @@
 #include "../../include/syle/host_ap.h"
 #include "../core/firmware_vm.h"
 #include "../core/instance.h"
-#include "../../hvpp/boot/uefi_machine_control.h"
+#include "../../hvpp/mach/umach.h"
 #include <assert.h>
 #include <stdio.h>
 static struct firmware_vm firmware_vm;

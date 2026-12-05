@@ -27,7 +27,7 @@ interrupt, device and IOMMU services without owning a guest lifecycle.
 | Role | Directory | Ownership & Responsibilities |
 | :--- | :--- | :--- |
 | **VMM** | `hvpp/vmm.{hpp,cpp}`, `hvpp/vmm_*.cpp` | Sole owner of VM power and externally observable lifecycle state. Serializes `CREATE/START/STEP/STOP/DESTROY/REAP`, selects profiles and arbitrates host resources. |
-| **Machine** | `hvpp/boot/`, under VMM | Assembles and tears down a UEFI machine from its explicit profile, including fw_cfg and backing adapters. Reports operation readiness and failure to VMM; internal phase/receipts are not a second guest power or management state machine. |
+| **Machine** | `hvpp/mach/` (`syle::mach::umach`), under VMM | Assembles and tears down a UEFI machine from its explicit profile, including fw_cfg and backing adapters. Reports operation readiness and failure to VMM; internal phase/receipts are not a second guest power or management state machine. |
 | **VM** | `hvpp/vm/` | Owns guest execution state, vCPUs, guest memory, clock and devices. Schedules its own execution rounds within VMM admission; owns exit routing and two-phase instruction retirement, not public lifecycle transitions. |
 | **HV** | `hvpp/hv/` | Hardware root executor. Owns native CPU sessions, VMCS/VMCB, second-stage translation, architectural entry/exit and cache/TLB maintenance; does not select device or guest policies. |
 | **Compat** | `hvpp/compat/` | Temporary C ABI bridge for legacy clients. It does not own a lifecycle or host resources. |
@@ -58,12 +58,12 @@ hvpp/compat/  ──▶  hvpp/vmm (Machine) ──▶  hvpp/vm/  ──▶  hvpp
 3. **No `VM` → `VMM` back-references**:
    - `vm`, `vcpu`, `vmem`, `vclock`, and `vdev` MUST NEVER hold references to `vmm` or global singletons. Devices communicate upward strictly through narrow callbacks (`irq_sink`).
 4. **Zero guest OS macros in production `hvpp/`**:
-   - All production source and headers in `hvpp/` must be guest-OS agnostic, including `boot/` and `compat/`. Do not compile against `SYLE_WINDOWS_GUEST`, `SYLE_M2_WINDOWS` or equivalent OS selectors. Pass explicit machine and device configuration from the composition boundary; host-platform and capability switches are distinct from guest identity.
+   - All production source and headers in `hvpp/` must be guest-OS agnostic, including `mach/` and `compat/`. Do not compile against `SYLE_WINDOWS_GUEST`, `SYLE_M2_WINDOWS` or equivalent OS selectors. Pass explicit machine and device configuration from the composition boundary; host-platform and capability switches are distinct from guest identity.
 5. **No legacy `hv/vcpu/` or `hv/devices/` resurrection**:
    - `hv/vcpu/` and `hv/devices/` have been emptied and retired. All logical vCPU code belongs in `hvpp/vm/vcpu/`, hardware VMCS/TPR resources in `hvpp/hv/`, and pure virtual devices in `hvpp/vm/devices/`.
-6. **Single UEFI Boot Boundary (No OS-Specific Direct Kernel Bootloaders in `hvpp/boot/`)**:
-   - `hvpp/boot/` owns standard UEFI firmware boot & platform memory/RAM assembly (`firmware.cpp`, `firmware_memory.*`, `firmware_memory_layout.hpp`, `firmware_ram_adapter.*`) only.
-   - All Guest OSes (Windows via `bootmgfw.efi`, Linux via `grubx64.efi`/`systemd-boot`, etc.) boot uniformly through UEFI firmware; do not reintroduce OS-specific direct kernel boot adapters (`boot/linux.cpp`) into `hvpp/` or production `M2.cmake`.
+6. **Single UEFI Boot Boundary (No OS-Specific Direct Kernel Bootloaders in `hvpp/mach/`)**:
+   - `hvpp/mach/` owns standard UEFI firmware boot & platform memory/RAM assembly (`umach`, private `mach_mem`, and RAM backing adapters) only. VM runtime stays in `hvpp/vm/`; host execution services stay in `hvpp/hv/`.
+   - All Guest OSes (Windows via `bootmgfw.efi`, Linux via `grubx64.efi`/`systemd-boot`, etc.) boot uniformly through UEFI firmware; do not reintroduce OS-specific direct kernel boot adapters into `hvpp/` or production `M2.cmake`.
 
 ## 3. Freestanding C++20 Engineering Invariants
 

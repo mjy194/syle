@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200112L
-#include "../../../../hvpp/boot/firmware_ram_adapter.h"
+#include "../../../../hvpp/mach/mach_ram_adapter.h"
 #include "firmware_pci_bus.h"
 #include <assert.h>
 #include <stdlib.h>

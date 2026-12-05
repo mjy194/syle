@@ -13,6 +13,6 @@ Path(sys.argv[2]).write_text(s[a:b])
 PY
 for flags in "" "-DSYLE_WINDOWS_GUEST"; do
 python3 "$here/../../tools/host_cc.py" $flags -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
- -fno-sanitize-recover=undefined -I"$build" -I"$here/../../hvpp" "$here/uart_outs_owner.c" "$here/../../hvpp/boot/legacy_disk_runtime.cpp" -o "$build/test"
+ -fno-sanitize-recover=undefined -I"$build" -I"$here/../../hvpp" "$here/uart_outs_owner.c" "$here/../../hvpp/vm/legacy_disk_runtime.cpp" -o "$build/test"
 "$build/test"
 done

@@ -21,7 +21,7 @@ bool fmm_device_access(const struct fmm_memory *m,uint64_t va,unsigned width,boo
     (void)m;(void)write;(void)q;assert(reason==48&&!vector);
     return validate(width,va,gla,gpa,base);
 }
-#include "../../hvpp/boot/hpet_runtime.h"
+#include "../../hvpp/vm/hpet_runtime.h"
 static size_t dm_fetch(void *c,uint64_t rip,uint8_t bytes[15]){return fmm_fetch((const struct fmm_memory*)c,rip,bytes);}
 static bool dm_validate(void *c,uint64_t va,unsigned w,bool wr_op,uint32_t r,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vec,uint64_t base){
  return fmm_device_access((const struct fmm_memory*)c,va,w,wr_op,r,q,gla,gpa,vec,base);

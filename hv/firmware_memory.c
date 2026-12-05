@@ -1,5 +1,5 @@
 #include "firmware_memory.h"
-#include "../hvpp/boot/firmware_memory_backing.h"
+#include "../hvpp/mach/mach_mem_backing.h"
 
 /* Build profile stays outside the common storage/backing implementation. */
 bool fwm_warm_reset_supported(void){

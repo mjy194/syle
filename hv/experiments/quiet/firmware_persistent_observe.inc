@@ -3,7 +3,7 @@
  * admission only; every sector comes from the independently attached backing
  * file through the guarded PIO store. There is no RAM-image fallback. */
 #include "../../../hvpp/vm/devices/virtio_blk/rw_transport.h"
-#include "../../../hvpp/boot/firmware_ram_adapter.h"
+#include "../../../hvpp/mach/mach_ram_adapter.h"
 #include "../../../include/syle/host_log.h"
 #ifdef SYLE_M2_WINDOWS
 static bool win_irq_line(unsigned,bool);

@@ -1,4 +1,4 @@
-#include "../../hvpp/boot/guest_irq_runtime.h"
+#include "../../hvpp/vm/guest_irq_runtime.h"
 #include "../core/firmware_interrupts.h"
 #include "../core/firmware_vcpu.h"
 #include <assert.h>

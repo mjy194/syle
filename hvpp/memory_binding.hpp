@@ -1,8 +1,8 @@
 #ifndef SYLE_MEM_FIRMWARE_BINDING_HPP
 #define SYLE_MEM_FIRMWARE_BINDING_HPP
-#include "boot/firmware_memory.hpp"
+#include "mach/mach_mem.hpp"
 #include "hv/vmx/vmx_backend.hpp"
-#include "boot/firmware_memory_layout.hpp"
+#include "mach/mach_mem_layout.hpp"
 #include "vm/vmem/vmem.hpp"
 
 struct fwm_mmio_hole;
@@ -11,20 +11,20 @@ namespace syle {
     /* VMM composition over platform-supplied memory layout hooks. The VM borrows
      * only vmem; platform layout constants stay in boot/firmware_memory_layout.hpp. */
     struct memory_binding final {
-            static constexpr unsigned max_static_regions = boot::firmware_static_region_count;
-            static constexpr unsigned max_mmio_bars = boot::firmware_mmio_bar_limit;
+            static constexpr unsigned max_static_regions = mach::detail::firmware_static_region_count;
+            static constexpr unsigned max_mmio_bars = mach::detail::firmware_mmio_bar_limit;
 
-            boot::firmware_memory_owner _physical;
+            mach::detail::mach_mem _physical;
             ept _tables;
             region_slot _regions[512]{};
             vmem _logical;
             void *_platform_ctx;
-            const boot::platform_memory_ops &_platform;
+            const mach::detail::platform_memory_ops &_platform;
             fwm_cpp_lifecycle_ops _ops;
 
             struct pages {
                     const void *platform_ctx{};
-                    const boot::platform_memory_ops *platform{};
+                    const mach::detail::platform_memory_ops *platform{};
                     const uint64_t *tokens{};
                     uint64_t gpa{}, size{};
             } _backends[max_static_regions]{};
@@ -34,7 +34,7 @@ namespace syle {
             bool _busy{}, _setup_failed{};
 
             memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
-                           const boot::platform_memory_ops &platform = boot::firmware_memory_ops()) noexcept
+                           const mach::detail::platform_memory_ops &platform = mach::detail::firmware_memory_ops()) noexcept
                 : _physical(memory, ops),
                   _logical(make_ept_stage2_mmu(_tables), _regions, 512, ops.context),
                   _platform_ctx(&memory),

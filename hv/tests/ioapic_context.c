@@ -1,4 +1,4 @@
-#include "../../hvpp/boot/guest_irq_runtime.h"
+#include "../../hvpp/vm/guest_irq_runtime.h"
 #include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../../hvpp/vm/vcpu/guest_apic.h"
 #include <assert.h>

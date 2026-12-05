@@ -29,7 +29,7 @@ build/fp-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 build/fp-linux_vcpu_backend.o: ../hvpp/hv/vmx/vmx_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
-build/fp-firmware_vcpu_host.o: ../hvpp/boot/firmware.cpp | build
+build/fp-firmware_vcpu_host.o: ../hvpp/mach/firmware.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 
 build/fp-page_resources.o: ../hvpp/hv/page_resources.cpp | build

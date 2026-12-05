@@ -1,11 +1,11 @@
-#include "../../hvpp/boot/uefi_machine_control.h"
+#include "../../hvpp/mach/umach.h"
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
-#include "../../hvpp/boot/firmware_memory_api.h"
-#include "../../hvpp/boot/uefi_machine.h"
+#include "../../hvpp/mach/mach_mem_api.h"
+#include "../../hvpp/mach/umach.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../linux_host_clock_runtime.h"
-#include "../../hvpp/boot/managed_runtime.h"
+#include "../../hvpp/mach/umach.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

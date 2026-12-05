@@ -1,5 +1,5 @@
 #include "../core/firmware_vm.h"
-#include "../../hvpp/boot/uefi_machine.h"
+#include "../../hvpp/mach/umach.h"
 #include <assert.h>
 #include <stdio.h>
 static struct vm_device_state devices;

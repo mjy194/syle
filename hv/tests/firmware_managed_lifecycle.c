@@ -1,7 +1,7 @@
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
-#include "../../hvpp/boot/firmware_memory_api.h"
-#include "../../hvpp/boot/uefi_machine_control.h"
+#include "../../hvpp/mach/mach_mem_api.h"
+#include "../../hvpp/mach/umach.h"
 #include "../../hvpp/vm/run.h"
 
 #include <assert.h>

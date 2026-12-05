@@ -24,7 +24,7 @@ static bool disk_pic_route(struct firmware_vm *vm,uint64_t caps,bool intercept_d
 bool lpd_ports(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t flags,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
  assert(d==&selected->devices.state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x20&&len==1&&flags==2&&!ctx&&write==irq_write);operation=6;return true;
 }
-#include "boot/legacy_disk_runtime.h"
+#include "vm/legacy_disk_runtime.h"
 #include "adapter.inc"
 static bool run(unsigned port,unsigned bits){return disk_legacy_io(selected,123,db,0x1000,((uint64_t)port<<16)|bits,1,2);}
 static void reset(struct firmware_vm *vm){selected=vm;*vm=(struct firmware_vm){.devices={.state=vm==&a?&a_devices:&b_devices}};*vm->devices.state=(struct vm_device_state){0};vm->devices.state->legacy.timer.tick=77;operation=fail=fetches=ticks=writes=0;}

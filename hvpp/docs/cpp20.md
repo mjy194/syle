@@ -229,7 +229,7 @@ Windows C++ 编译要求补全 PMU 聚合初始化；所有字段值保持不变
 通用分配、初次绑定、保留 CPU 后重绑定、别名隔离及失败清理统一在
 `hv/vmx_session.cpp`，不再包含 Linux 或固件内存/布局头文件。
 
-`boot/linux.cpp` 与 `boot/firmware.cpp` 承担启动装配：提供 EPT 和页面归属查询，
+`boot/linux.cpp` 与 `mach/firmware.cpp` 承担启动装配：提供 EPT 和页面归属查询，
 在能力读取后生成初始字段计划。Linux 固定地址假设仅属于现有 direct64 加载器；
 固件复位状态及 RAM/ROM 布局属于启动/虚拟平台输入。
 硬件代码仅通过 `vmx_guest_binding` 接收这些输入，没有操作系统类型或布局分支。

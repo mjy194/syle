@@ -41,7 +41,7 @@
 
 - `hv/hvmem` 与 `hv/mem_coord` 改为通用物理 backing/消费者生命周期，移除 `firmware_memory`、固件函数及 OS 条件分支。
 - 新增 `boot/firmware_memory_owner`，负责 CODE/VARS 准备、暖重启、旧库存检查和 ABI 状态转换；持有通用 `hvmem`。
-- 固件 C 接口从 `hv/memory_api.h` 迁到 `boot/firmware_memory_api.h`，没有保留转发头。
+- 固件 C 接口从 `hv/memory_api.h` 迁到 `mach/mach_mem_api.h`，没有保留转发头。
 - `memory_binding` 负责将物理 backing、EPT、逻辑区域与平台规划组合，查询失败合并逻辑从 compat 收回对象。
 - 新增独立 `hvmem` 测试，无须链接固件代码；覆盖准备部分失败、释放重试、消费者拒绝、保留重初始化与失败后的发布义务。
 

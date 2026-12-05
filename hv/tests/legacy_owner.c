@@ -11,7 +11,7 @@ static struct firmware_vm *hpet_vm;
 static uint64_t hpet_time;
 static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){hpet_vm=vm;hpet_time=now;return true;}
 #endif
-#include "boot/legacy_disk_runtime.h"
+#include "vm/legacy_disk_runtime.h"
 #include "adapter.inc"
 static bool write_vmcs(void *ctx,uint32_t field,uint64_t value){
  (void)ctx;(void)value;assert(field==0x681e);return true;

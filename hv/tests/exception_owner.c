@@ -26,7 +26,7 @@ static bool fbg_after(struct vcpu_gp_event *event,uint32_t reason,uint32_t vecto
 }
 #endif
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
-#include "../../hvpp/boot/exception_handler.h"
+#include "../../hvpp/vm/exception_handler.h"
 static bool firmware_exception_pending(const struct firmware_vm *vm){
 #ifdef SYLE_DEBUG_L1_PF
  return syle_exception_pending(&vm->bsp.gp,&vm->bsp.debug_pf);

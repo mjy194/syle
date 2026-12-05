@@ -26,6 +26,7 @@ target_sources(syle_hv PRIVATE
 
 
 if(SYLE_UEFI_RUNTIME)
+    # Machine assembly and its source-local profile settings are in hv/cmake/uefi_runtime.cmake.
     target_sources(syle_hv PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp)
 endif()

@@ -14,5 +14,5 @@ Path(sys.argv[2]).write_text(s[a:b])
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -DSYLE_FIRMWARE_PERSISTENT \
  -fsanitize=undefined -fno-sanitize-recover=undefined -I"$build" \
- "$here/block_work_owner.c" "$here/../../hvpp/boot/persistent_runtime.cpp" "$here/../../hvpp/vm/devices/virtio_blk/work.c" -o "$build/test"
+ "$here/block_work_owner.c" "$here/../../hvpp/vm/persistent_runtime.cpp" "$here/../../hvpp/vm/devices/virtio_blk/work.c" -o "$build/test"
 "$build/test"

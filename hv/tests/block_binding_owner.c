@@ -1,4 +1,4 @@
-#include "../../hvpp/boot/persistent_runtime.h"
+#include "../../hvpp/vm/persistent_runtime.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>

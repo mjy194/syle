@@ -1,5 +1,5 @@
-#include "../../hvpp/boot/persistent_runtime.h"
-#include "../../hvpp/boot/guest_irq_runtime.h"
+#include "../../hvpp/vm/persistent_runtime.h"
+#include "../../hvpp/vm/guest_irq_runtime.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>

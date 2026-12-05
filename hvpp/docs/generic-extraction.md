@@ -44,7 +44,7 @@
 | 文件或文件族 | 实际内容和处理结论 |
 |---|---|
 | `firmware_layout.*`、`firmware_memory.c` 剩余部分 | 固定 RAM/ROM 地址、flash 复制、PCI MMIO 窗口、镜像重置；归平台/启动，不能当作通用 EPT 布局 |
-| `firmware_vcpu_plan.*`、`hvpp/boot/*` | 复位或 direct64 启动状态；归加载器，不是 VMX 能力 |
+| `firmware_vcpu_plan.*`、`hvpp/mach/*` | 复位或 direct64 启动状态；归加载器，不是 VMX 能力 |
 | `core/firmware_rom.h`、`firmware_code_rom.*`、`firmware_vars_*` | 镜像、flash 命令、变量存储和一次性写入策略；目标主线不需要 Guest 固件，但仍须先解除旧运行器引用 |
 | `firmware_fwcfg*`、`firmware_ramfb*`、`firmware_display*` | fw_cfg、RAM framebuffer 与显示设备；设备模型，不迁入 HV |
 | `firmware_cmos*`、`firmware_piix_pm*`、`firmware_pmtimer*`、`firmware_port92*`、`firmware_cpuhp_absent*`、`firmware_tpm*` | PC 平台设备或缺席设备响应；不属于 CPU/EPT 内核 |

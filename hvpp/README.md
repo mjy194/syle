@@ -28,10 +28,10 @@ hvpp/
 │   ├── hvmem.hpp / .cpp    内存资源持有、发布、失败保留和释放
 │   ├── cpu_abi.h           CPU C/汇编边界
 │   └── mem_coord.hpp       CPU/DMA 消费者释放约束
-├── boot/                   启动装配，不属于硬件虚拟化层
+├── mach/                   UEFI 机器装配，不属于硬件虚拟化层
 │   ├── firmware.cpp        固件复位状态及虚拟平台内存清单适配
-│   ├── firmware_memory.hpp/.cpp 固件镜像与内存生命周期适配
-│   └── firmware_memory_api.h    固件内存 C 接口
+│   ├── umach.hpp/.cpp 公开的 UEFI 机器接口
+│   └── mach_mem.hpp/.cpp 私有内存生命周期适配（保留既有 C ABI）
 ├── support/                busy_scope、稳定对象存储
 ├── tests/                  C++ 测试源码
 └── docs/                   方案和目标接口
@@ -55,7 +55,7 @@ hvpp/
 这些回调由可信启动装配提供，仅在调用期间使用；硬件层不识别 OS、不解释 RAM/ROM 布局，
 也不保存加载器对象。页面归属清单覆盖 Guest RAM、ROM 和 EPT，用于分配别名隔离。
 
-`boot/firmware.cpp` 提供唯一的标准 UEFI 固件启动入口（Windows 与 Linux 均通过 UEFI 引导，不再保留 OS 专用直启动入口 `boot/linux.cpp`）；
+`mach/firmware.cpp` 提供唯一的标准 UEFI 固件启动入口（Windows 与 Linux 均通过 UEFI 引导，不再保留 OS 专用直启动入口 `boot/linux.cpp`）；
 两者仅准备输入，不分配 VMXON/VMCS，也不执行 VMX 指令。初始化字段生成器仍复用
 现有 C 实现。`vmem/hvmem` 的固件内存 bank 尚未整体替换为任意虚拟平台内存模型；
 本次完成的是 VMCS 生命周期与启动布局的解耦。
@@ -140,7 +140,7 @@ INVEPT 的硬件所有权仍由原 session/EPT 实现维护，lane 访问绑定�
 
 ### 通用物理内存生命周期
 
-`hv/hvmem` 只接受物理 backing 和消费者回调，管理准备、发布、保留与显式关闭，不包含固件记录或 OS 宏。固件镜像准备、暖重启和旧内存记录由 `boot/firmware_memory` 适配；对应 C 接口位于 `boot/firmware_memory_api.h`。`compat/memory_bridge` 仅做接口转发。
+`hv/hvmem` 只接受物理 backing 和消费者回调，管理准备、发布、保留与显式关闭，不包含固件记录或 OS 宏。固件镜像准备、暖重启和旧内存记录由 `mach/mach_mem` 适配；对应 C 接口位于 `mach/mach_mem_api.h`。`compat/memory_bridge` 仅做接口转发。
 
 ## AP 指令执行边界
 
@@ -151,5 +151,5 @@ INVEPT 的硬件所有权仍由原 session/EPT 实现维护，lane 访问绑定�
 
 `vm/devices/pio_router.*` 负责 PIO 准入和设备选择，实际设备处理器负责指令提交。
 PCI 地址到设备处理器的映射由装配层提供；通用路由中没有 Guest OS 宏或特定 VM 的 PCI 布局。
-`hv/runtime/firmware.c` 中的平台适配器继续连接当前设备模型和 CPU profile；AP 的独立策略实现在 `hvpp/boot/ap_runtime.cpp`。
+`hv/runtime/firmware.c` 中的平台适配器继续连接当前设备模型和 CPU profile；AP 的独立策略实现在 `hvpp/vm/ap_runtime.cpp`。
 验证入口为 `hv/tests/cpu_instructions.sh`、`hv/tests/ap_instruction_dispatch.sh`。

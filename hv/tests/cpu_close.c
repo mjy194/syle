@@ -1,5 +1,5 @@
 #include "../core/firmware_cpu.h"
-#include "../../hvpp/boot/host_parallel.h"
+#include "../../hvpp/hv/host_parallel.h"
 #include <assert.h>
 #include <stdio.h>
 struct fmp_cpu {struct firmware_cpu_session session;};

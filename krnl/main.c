@@ -8,7 +8,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "../hv/vmx.h"
-#include "../hvpp/boot/uefi_machine_control.h"
+#include "../hvpp/mach/umach.h"
 #ifdef SIMPLE_GUEST_PROTOTYPE
 #include "../hv/simple_guest.h"
 #endif
@@ -66,7 +66,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     log_text(" stride=");log_hex(mapped_fb.stride);
     if (boot->uart_present) log_output_mode(1);
 #endif
-    if(!syle_uefi_machine_install())panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
+    if(!syle_umach_install())panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
     ring3_start(boot);
 #else
     extern bool firmware_probe_run(void);

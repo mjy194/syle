@@ -22,7 +22,7 @@ bool lpd_uart_io(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,uns
 }
 bool lpd_recv(struct lpd_domain *d,bool *available,uint8_t *value){assert(d==&selected->devices.state->legacy);*available=true;*value=0x41;return true;}
 static void console_live_byte(uint8_t value){assert(value==0x41);outputs++;}
-#include "boot/legacy_disk_runtime.h"
+#include "vm/legacy_disk_runtime.h"
 #include "adapter.inc"
 static void reset(struct firmware_vm *vm){selected=vm;flags=next_rip=0;translates=loads=ios=writes=outputs=0;bad_encoding=fail_map=fail_load=fail_write=false;}
 int main(void){

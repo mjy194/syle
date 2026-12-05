@@ -6,7 +6,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
-    ${hvpp}/boot/firmware_memory.cpp
+    ${hvpp}/mach/mach_mem.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
@@ -19,7 +19,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/rw_backend.c
     ${hvpp}/vm/devices/virtio_blk/rw_transport.c
     ${hvpp}/vm/devices/virtio_blk/work.c
-    ${hvpp}/boot/firmware_ram_adapter.c
+    ${hvpp}/mach/mach_ram_adapter.c
     ${hvpp}/vm/guest_control.c
         ${hv}/core/instance.c
     ${hv}/vmx_memory.c
@@ -27,25 +27,22 @@ target_sources(syle_hv PRIVATE
     ${hv}/vmx_policy.c
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
-    ${hvpp}/boot/firmware_memory_backing.cpp
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
     ${hvpp}/hv/msr_list.cpp
     ${hv}/firmware_vcpu_plan.c
-    ${hvpp}/boot/firmware.cpp
-    ${hvpp}/boot/uefi_machine.cpp
-    ${hvpp}/boot/uefi_machine_control.cpp
-    ${hvpp}/boot/exception_handler.cpp
-    ${hvpp}/boot/host_reference_clock.cpp
-    ${hvpp}/boot/hpet_runtime.cpp
-    ${hvpp}/boot/firmware_observe.cpp
-    ${hvpp}/boot/runtime_parallel.cpp
-    ${hvpp}/boot/persistent_runtime.cpp
-    ${hvpp}/boot/legacy_disk_runtime.cpp
-    ${hvpp}/boot/ap_runtime.cpp
-    ${hvpp}/boot/managed_runtime.cpp
-    ${hvpp}/boot/l1_latency_monitor.cpp
+    ${hvpp}/mach/firmware.cpp
+    ${hvpp}/vm/exception_handler.cpp
+    ${hvpp}/hv/host_reference_clock.cpp
+    ${hvpp}/vm/hpet_runtime.cpp
+    ${hvpp}/vm/firmware_observe.cpp
+    ${hvpp}/vm/runtime_parallel.cpp
+    ${hvpp}/vm/persistent_runtime.cpp
+    ${hvpp}/vm/legacy_disk_runtime.cpp
+    ${hvpp}/vm/ap_runtime.cpp
+    ${hvpp}/mach/umach.cpp
+    ${hvpp}/vm/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
     ${hvpp}/vm/devices/acpi_tables.cpp
     ${hvpp}/vm/vcpu/irq_router.cpp
@@ -154,21 +151,20 @@ set_property(SOURCE
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
-    ${hvpp}/boot/firmware_memory.cpp
+    ${hvpp}/mach/mach_mem.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/compat/memory_bridge.cpp
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
-    ${hvpp}/boot/firmware_memory_backing.cpp
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
     ${hvpp}/hv/msr_list.cpp
     ${hvpp}/hv/vmx/ept.cpp
     ${hv}/firmware_vcpu_plan.c
-    ${hvpp}/boot/firmware.cpp
+    ${hvpp}/mach/firmware.cpp
     ${hvpp}/hv/vmx/vmx_session.cpp
     ${hvpp}/hv/vmx/vmx_native.cpp
     ${hvpp}/vm/vcpu/state.cpp
@@ -277,13 +273,13 @@ endif()
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
     ${hvpp}/hv/vmx/nested/vmx_nested_glue.cpp)
 if(WINDOWS)
-    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/boot/guest_irq_runtime.cpp)
+    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/vm/guest_irq_runtime.cpp)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
-    target_sources(syle_hv PRIVATE ${hvpp}/boot/host_parallel.cpp)
+    target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp)
     set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()

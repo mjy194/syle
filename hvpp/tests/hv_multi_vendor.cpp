@@ -16,15 +16,15 @@
 #include "../hv/vmx/nested/vmx_nested_vmcs_state.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../../include/syle/guest_control.h"
-#include "../boot/uefi_machine.hpp"
-#include "../boot/uefi_machine.h"
+#include "../mach/umach.hpp"
+#include "../mach/umach.h"
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
 #include "../vm/devices/acpi_tables.hpp"
 #include "../vm/devices/firmware_fwcfg.h"
 #include "../vm/vm_profile.hpp"
 #include "../vm/vcpu/lapic_register.h"
-#include "../boot/l1_latency_monitor.hpp"
+#include "../vm/l1_latency_monitor.hpp"
 #include "../vm/exit_dispatch.hpp"
 
 namespace {
@@ -509,7 +509,7 @@ namespace {
     }
 
     void test_uefi_machine_config_and_flush() {
-        using machine = syle::boot::uefi_machine;
+        using machine = syle::mach::umach;
         static_assert(machine::valid_config({{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false, SYLE_STORAGE_LEGACY_VIRTIO}));
         static_assert(!machine::valid_config({}));
         struct state {
@@ -577,7 +577,7 @@ namespace {
     }
 
     void test_uefi_machine_storage() {
-        using machine = syle::boot::uefi_machine;
+        using machine = syle::mach::umach;
         auto invalid = static_cast<syle_storage_backend>(0xffffffffu);
         auto cfg = syle_uefi_machine_config{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u,
                                             false, true, false, SYLE_STORAGE_LEGACY_VIRTIO};
@@ -660,7 +660,7 @@ namespace {
         struct rt_mock {
                 unsigned quiesces{}, flushes{}, releases{};
         } rt{};
-        syle::boot::uefi_machine_ops mops{};
+        syle::mach::umach_ops mops{};
         mops.ctx = &rt;
         mops.quiesce_all = [](void *raw) noexcept {
             ++static_cast<rt_mock *>(raw)->quiesces;
@@ -676,10 +676,23 @@ namespace {
         };
 
         vm_exit_handlers h{};
-        syle::boot::uefi_machine mach;
-        assert(!mach.is_configured() && !mach.is_faulted());
-        assert(mach.configure(syle::vmx_backend_ops(), h, mops));
-        assert(mach.is_configured() && !mach.is_faulted());
+        syle::mach::umach mach;
+        assert(!mach.configured() && !mach.faulted());
+        const syle::mach::umach_conf cfg{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 7u, false, false, false,
+                                          SYLE_STORAGE_LEGACY_VIRTIO};
+        assert(mach.conf(cfg, syle::vmx_backend_ops(), h, mops));
+        assert(mach.config().generation == 7u && !mach.assembled());
+        ffc_state fwcfg{};
+        const auto init = +[](ffc_state *state, uint64_t size, unsigned count, syle_acpi_profile profile) {
+            state->cursor++;
+            return size == 0x200000u && count == 1u && profile == SYLE_ACPI_PROFILE_MINIMAL;
+        };
+        assert(mach.setup(&fwcfg, 0x200000u, init));
+        assert(mach.assembled() && fwcfg.cursor == 1u && !mach.setup(&fwcfg, 0x200000u, init));
+        assert(mach.storage() == SYLE_STORAGE_LEGACY_VIRTIO);
+        assert(mach.select_storage(SYLE_STORAGE_PASSTHROUGH_NVME));
+        assert(mach.storage() == SYLE_STORAGE_PASSTHROUGH_NVME);
+        assert(mach.configured() && !mach.faulted());
 
         // Platform chipset PIO: CMOS, PCI host bridge, Port 0x92
         uint32_t v = 0;
@@ -713,10 +726,13 @@ namespace {
         assert(mach.chipset().pio_write(0, 0x92u, 1, 0x03u));
         const auto signals = mach.platform_signals();
         signals.request_poweroff(signals.ctx);
-        assert(mach.reset_latched() && mach.poweroff_latched() && mach.is_configured() && !mach.is_faulted());
-        assert(mach.quiesce() && mach.flush_storage() && rt.quiesces == 1u && rt.flushes == 1u);
-        assert(mach.reap() && rt.releases == 1u && !mach.is_configured());
-        assert(!mach.reset_latched() && !mach.poweroff_latched());
+        assert(mach.reset_latched() && mach.poweroff_latched() && mach.configured() && !mach.faulted());
+        assert(mach.quiesce() && mach.flush() && rt.quiesces == 1u && rt.flushes == 1u);
+        assert(mach.reap() && rt.releases == 1u && !mach.configured());
+        assert(!mach.reset_latched() && !mach.poweroff_latched() && !mach.assembled());
+        assert(mach.conf(cfg, mops.ctx, mops.quiesce_all, mops.flush_storage, mops.release_all));
+        assert(mach.configured() && mach.quiesce() && mach.flush() && mach.reap());
+        assert(rt.quiesces == 2u && rt.flushes == 2u && rt.releases == 2u);
     }
 
 

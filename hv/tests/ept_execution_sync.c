@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include "../../hvpp/boot/host_parallel.h"
+#include "../../hvpp/hv/host_parallel.h"
 #define SYLE_HOST_PARALLEL
 #define SYLE_GUEST_SMP
 #define FMP_HOST_CPUS 3

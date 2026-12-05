@@ -1,4 +1,4 @@
-#include "../boot/firmware_memory_api.h"
+#include "../mach/mach_mem_api.h"
 #include "../compat/legacy_bridge.hpp"
 #include "../hv/cpu_abi.h"
 #include "../vmm.hpp"
