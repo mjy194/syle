@@ -1292,7 +1292,39 @@ static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit 
 }
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
-#include "../firmware_pci_pt_access.inc"
+#include "../../hvpp/hv/pci_pt_access.h"
+static struct syle_pci_pt_failure pci_pt_failure;
+static bool firmware_pci_pt_validate(void *ctx,const struct fmm_memory *m,uint64_t linear,unsigned width,bool write,const struct fat_exit *e,uint64_t page){
+ (void)ctx;
+#ifdef SYLE_WINDOWS_GUEST
+ return fmm_device_access(m,linear,width,write,e->reason,e->qualification,e->linear,e->physical,e->vectoring,page);
+#else
+ return fmm_validate(m,linear,width,write,e->reason,e->qualification,e->linear,e->physical,e->vectoring,page,4096);
+#endif
+}
+#ifdef SYLE_WINDOWS_GUEST
+static bool firmware_pci_pt_prepare_ram(void *ctx,const struct fmm_memory *m,uint64_t va,unsigned width,bool write,uint8_t **out){(void)ctx;return fmm_prepare_ram_operand(m,va,width,write,out);}
+#endif
+static bool firmware_pci_pt_device_access(void *ctx,uint64_t a,unsigned w,bool io,bool wr,uint64_t *v){(void)ctx;return pci_pt_access(a,w,io,wr,v);}
+static size_t firmware_pci_pt_io_fetch(void *ctx,uint64_t rip,uint8_t b[15]){(void)ctx;return io_instruction_fetch(rip,b);}
+static void firmware_pci_pt_log_text(void *ctx,const char *t){(void)ctx;log_text(t);}
+static void firmware_pci_pt_log_hex(void *ctx,uint64_t v){(void)ctx;log_hex(v);}
+static void firmware_pci_pt_on_fail(void *ctx){(void)ctx;console_sample_quiet=false;observation_deferred=false;}
+static struct syle_pci_pt_access_io firmware_pci_pt_io(void){
+ return (struct syle_pci_pt_access_io){0,
+#ifdef SYLE_WINDOWS_GUEST
+  WIN_PHYS_PAGE_MASK,true,firmware_pci_pt_validate,firmware_pci_pt_prepare_ram,
+#else
+  0,false,firmware_pci_pt_validate,0,
+#endif
+  firmware_pci_pt_device_access,pic_write,firmware_pci_pt_io_fetch,firmware_pci_pt_log_text,firmware_pci_pt_log_hex,firmware_pci_pt_on_fail};
+}
+#ifdef SYLE_WINDOWS_GUEST
+static void pci_pt_failure_tail(void){struct syle_pci_pt_access_io io=firmware_pci_pt_io();syle_pci_pt_failure_tail(&pci_pt_failure,&io);}
+#endif
+static bool pci_pt_mmio_failed(unsigned stage,const struct fmm_memory *m,const struct fat_exit *e){struct syle_pci_pt_access_io io=firmware_pci_pt_io();return syle_pci_pt_mmio_failed(&pci_pt_failure,stage,m,e,&io);}
+static bool pci_pt_cpu_mmio(const struct fmm_memory *m,const struct fat_exit *e,uint64_t g[15],unsigned cpu){struct syle_pci_pt_access_io io=firmware_pci_pt_io();return syle_pci_pt_cpu_mmio(&pci_pt_failure,m,e,g,cpu,&io);}
+static bool pci_pt_cpu_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){struct syle_pci_pt_access_io io=firmware_pci_pt_io();return syle_pci_pt_cpu_io(g,rip,q,len,&io);}
 #endif
 #ifdef SYLE_GUEST_SMP
 #ifdef SYLE_HOST_PARALLEL
