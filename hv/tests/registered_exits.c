@@ -1,4 +1,4 @@
-#include "../../hvpp/vm/vcpu/instructions.h"
+#include "../../hvpp/vm/bsp_exits.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include <assert.h>
@@ -45,12 +45,7 @@ static bool halt_dispatch(void){halts++;return handler_ok;}
 static void perf_hlt(uint64_t ip,uint64_t f){assert(ip==rip&&f==flags);}
 static bool pause_dispatch(void){pauses++;return handler_ok;}
 #ifdef SYLE_WINDOWS_GUEST
-static bool win_user_pause_seen,win_user_cpuid_seen;
-static int win_identity;
-struct fcp_result;
-static void win_report_cpu_identity(int *,uint32_t,struct fcp_result *);
-static void win_xstate_cpuid(uint32_t,uint32_t,uint64_t,uint64_t,struct fcp_result *);
-static uint64_t x86_flat_user_next_ip(uint64_t c,uint64_t a,uint64_t ip){(void)c;(void)a;return ip;}
+static bool win_user_pause_seen;
 static bool win_irq_active(void){return true;}
 static bool x86_flat_user32_cs(uint64_t c,uint64_t a){(void)c;(void)a;return false;}
 static void win_first_exit(bool *seen,const char *text,uint64_t ip){assert(ip==rip&&text);*seen=true;}
@@ -87,37 +82,22 @@ static bool debug_pf_exit(unsigned id,void *cpu,uint64_t qualification){
  assert(!id&&cpu==&firmware_vm.bsp&&!qualification);debug_exits++;return true;
 }
 #endif
-struct firmware_exit_frame;
-static bool firmware_exception_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
-static bool firmware_dr_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
-static bool firmware_invlpg_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
-static bool firmware_rdtsc_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
-static bool firmware_rdpmc_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
-static bool firmware_xsetbv_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
 static bool firmware_wbinvd_exit(const struct firmware_exit_frame *f){assert(f);return handler_ok;}
-static bool firmware_vmx_exit(const struct firmware_exit_frame *f);
 
 static unsigned ios,mmios,cpuid_exits,commit_failures,cr_exits,msr_reads,msr_writes;
 static bool firmware_rdmsr_exit(const struct firmware_exit_frame *f){assert(f);msr_reads++;return handler_ok;}
 static bool firmware_wrmsr_exit(const struct firmware_exit_frame *f){assert(f);msr_writes++;return handler_ok;}
 static bool firmware_cr_exit(const struct firmware_exit_frame *f){assert(f);cr_exits++;return handler_ok;}
-static int cpu;
-struct fcp_result {uint32_t a,b,c,d;};
-static bool tsc_source_ready(void){return true;}
-static bool fcats_query(int *host,bool ready,uint32_t leaf,uint32_t subleaf,struct fcp_result *out){
- assert(host==&cpu&&ready&&leaf==1&&subleaf==0);cpuid_exits++;
- *out=(struct fcp_result){1,2,3,4};return handler_ok;
+/* This fixture checks routing; the migrated instructions are linked and tested separately. */
+static bool firmware_bsp_route(const struct firmware_exit_frame *f){
+ assert(f);
+ if(f->reason!=10)return handler_ok;
+ if(!syle_bsp_instruction_state(f->reason,f)||f->len!=2)return false;
+ ++cpuid_exits;
+ if(!wr(0x681e,f->rip+f->len)){++commit_failures;return false;}
+ firmware_vm.bsp.native.gpr[0]=1;firmware_vm.bsp.native.gpr[1]=7;firmware_vm.bsp.native.gpr[3]=4;
+ return handler_ok;
 }
-static void firmware_cpu_identity(uint32_t leaf,uint32_t subleaf,unsigned id,struct fcp_result *out){
- assert(leaf==1&&!subleaf&&!id);out->b=7;
-}
-static bool mode_commit_failed(void){commit_failures++;return false;}
-#ifdef SYLE_WINDOWS_GUEST
-static void win_report_cpu_identity(int *identity,uint32_t leaf,struct fcp_result *out){assert(identity==&win_identity&&leaf==1&&out->b==7);}
-static void win_xstate_cpuid(uint32_t leaf,uint32_t subleaf,uint64_t extra,uint64_t cr4,struct fcp_result *out){
- assert(leaf==1&&!subleaf&&!extra&&!cr4);out->c=8;
-}
-#endif
 static bool firmware_io_exit(const struct firmware_exit_frame *f){assert(f);ios++;return handler_ok;}
 static bool firmware_mmio_exit(const struct firmware_exit_frame *f){assert(f);mmios++;return handler_ok;}
 static enum vm_exit_action firmware_irq_window_cb(void *ctx,const struct vm_exit_info *info){assert(ctx==&firmware_vm&&info);return VM_EXIT_CONTINUE;}
@@ -127,7 +107,6 @@ static enum vm_exit_action firmware_monitor_trap_cb(void *ctx,const struct vm_ex
 static bool syle_vm_ctx_bind_exits(struct handle handle,const struct vm_exit_handlers *handlers);
 #include "registered.inc"
 
-static bool firmware_vmx_exit(const struct firmware_exit_frame *f){assert((f->reason>=19&&f->reason<=27)||f->reason==50||f->reason==53);return handler_ok;}
 
 static bool syle_vm_ctx_bind_exits(struct handle handle,const struct vm_exit_handlers *handlers){
  assert(handle.owner==17);installed=*handlers;return true;

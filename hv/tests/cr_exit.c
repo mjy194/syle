@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
-struct firmware_exit_frame {uint64_t rip,len,q,vector,cs,flags,blocking,pending_debug,user_ar;};
+#include "../../hvpp/vm/bsp_exits.h"
 static struct {
  struct {struct cpu_control_state mode;bool native_paging;
   struct {bool ready;struct {bool in_service,pending;} owner;} irq_session;

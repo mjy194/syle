@@ -170,6 +170,7 @@ set_property(SOURCE
     ${hvpp}/vm/vcpu/state.cpp
     ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/vm/vcpu/instructions.cpp
+    ${hvpp}/vm/bsp_exits.cpp
     ${hvpp}/vm/devices/pio_router.cpp
     ${hvpp}/hv/vmx/cpu_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS

@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text()
 a=s.index('static bool dispatch_retiring_io(')
-b=s.index('\n#endif\nstruct firmware_exit_frame',a)
+b=s.index('\n#endif\n/* Platform admission shared',a)
 Path(sys.argv[2]).write_text(s[a:b])
 c=s.index('static bool fmg_select_storage(')
 d=s.index('\n#endif\nstatic bool fmg_prepare_runtime(',c)

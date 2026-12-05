@@ -7,14 +7,14 @@
  * EFER.LMA and VM-entry IA32e together, and fail-stop on partial commit.
  */
 #include "../hvpp/vm/vcpu/state.h"
-#ifdef SYLE_WINDOWS_GUEST
 #define FCM_FSGSBASE (UINT64_C(1)<<16)
 #define FCM_OSXSAVE (UINT64_C(1)<<18)
-#define FCM_EXTRA (FCM_FSGSBASE|FCM_OSXSAVE)
 static inline bool fcm_xcr0_write(uint32_t *bank,uint32_t index,uint64_t value){
  if(index||(value!=1&&value!=3))return false;
  *bank=(uint32_t)value;return true;
 }
+#ifdef SYLE_WINDOWS_GUEST
+#define FCM_EXTRA (FCM_FSGSBASE|FCM_OSXSAVE)
 #define FCM_PCE (UINT64_C(1)<<8)
 #else
 #define FCM_EXTRA UINT64_C(0)

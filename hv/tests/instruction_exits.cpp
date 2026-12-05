@@ -1,0 +1,243 @@
+#include "../../hvpp/vm/bsp_exits.hpp"
+#include "../../hvpp/vm/vcpu/ext/pmu.h"
+#include "../../hvpp/hv/nested_ops.h"
+
+extern "C" {
+#include "../core/firmware_vcpu.h"
+#include "../firmware_boot_cpu.h"
+#include "../firmware_memory.h"
+#include "../firmware_tsc_read.h"
+#include "../mach_profile.h"
+}
+
+#include <cassert>
+#include <cstdio>
+
+namespace {
+    syle_mach_profile profile{};
+    unsigned writes, fail_write, commits, queries, observed, invalidations, nested_calls, gpes, tsc_calls;
+    uint64_t last_write, reject_field, event;
+    bool invlpg_ok, cpu_query_ok, identity_ok, debug_gate_ok, tsc_fatal, nested_ok;
+    struct firmware_memory memory{};
+    ftsc_state tsc{};
+
+    bool yes() { return true; }
+    void discard_text(const char *) {}
+    void discard_hex(uint64_t) {}
+    bool write(uint32_t field, uint64_t value) {
+        assert(field == 0x681e || field == 0x6820 || field == 0x681c);
+        last_write = value;
+        return ++writes != fail_write;
+    }
+    bool irq_write(void *, uint32_t field, uint64_t value) { return write(field, value); }
+    bool read(uint32_t field, uint64_t *value) {
+        if (field == reject_field)
+            return false;
+        switch (field) {
+            case 0x0802:
+                *value = 0;
+                break;
+            case 0x4002:
+                *value = 1u << 12;
+                break;
+            case 0x4016:
+                *value = event;
+                break;
+            case 0x681a:
+                *value = 0x400;
+                break;
+            default:
+                *value = 0;
+                break;
+        }
+        return true;
+    }
+    size_t fetch(uint64_t rip, uint8_t out[15]) {
+        assert(rip == 0x1000);
+        out[0] = 0x0f;
+        out[1] = 0x21;
+        out[2] = 0xf0;  // MOV RAX, DR6.
+        return 3;
+    }
+    bool query(uint32_t leaf, uint32_t sub, fcp_result *r) {
+        assert(sub == 0 && (leaf == 1 || leaf == 10));
+        ++queries;
+        *r = {1, 2, 3, 4};
+        return cpu_query_ok;
+    }
+    bool identity() { return identity_ok; }
+    bool debug_gate(fcmd_gate *) { return debug_gate_ok; }
+    bool invlpg(const uint64_t *, uint64_t rip, uint64_t addr, unsigned len, bool scaled) {
+        assert(rip == 0x1000 && addr == 0x555 && len == 3 && scaled);
+        ++invalidations;
+        return invlpg_ok;
+    }
+    bool inject_gp(firmware_vcpu_execution *, uint64_t flags) {
+        assert(flags == 0x202);
+        ++gpes;
+        return true;
+    }
+    bool commit_fail() {
+        ++commits;
+        return false;
+    }
+    void observe(syle_bsp_observation what, uint64_t rip) {
+        assert((what == SYLE_BSP_USER_CPUID && rip == 0xfffffffe) || (what == SYLE_BSP_DR6_STEP && rip == 0x1000));
+        ++observed;
+    }
+    syle_nested_status nested(void *, uint32_t id, uint32_t reason, uint64_t rip, uint32_t len, uint64_t q,
+                              uint64_t flags) {
+        assert(!id && reason == 23 && rip == 0x1000 && len == 3 && q == 0x555 && flags == 0x202);
+        ++nested_calls;
+        return nested_ok ? SYLE_NESTED_CONTINUE : SYLE_NESTED_FAULT;
+    }
+}  // namespace
+extern "C" {
+const syle_mach_profile *syle_mach_active_profile() { return &profile; }
+size_t fmm_fetch(const fmm_memory *m, uint64_t rip, uint8_t out[15]) {
+    assert(m->memory == &memory && rip == 0x1000);
+    out[0] = 0x0f;
+    out[1] = 0x31;
+    return 2;
+}
+fat_result ftsc_read(ftsc_state *state, const struct ftsc_sample *sample, uint64_t gpr[15], const fmm_memory *m,
+                     const fat_exit *exit, unsigned len, bool exclusive, void *opaque, lei_write write_next) {
+    ++tsc_calls;
+    assert(state == &tsc && m->memory == &memory && exit->rip == 0x1000 && exit->reason == 16 && len == 2);
+    assert(sample->domain == 0x9000 && sample->epoch == 3 && sample->reference == 8 && sample->cpu == 2);
+    assert(sample->source_admitted && exclusive && exit->blocking == 1);
+    if (tsc_fatal)
+        return FAT_FATAL;
+    assert(write_next(opaque, 0x681e, exit->rip + len));
+    gpr[0] = 7;
+    return FAT_COMMITTED;
+}
+}
+
+int main() {
+    firmware_vcpu_execution cpu{};
+    cpu.firmware_apic.epoch = 3;
+    cpu.firmware_apic.reference = 8;
+    syle_bsp_exit_ops o{};
+    o.memory = &memory;
+    o.tsc = &tsc;
+    o.domain = 0x9000;
+    o.clock_cpu = 2;
+    o.cpu_count = 4;
+    o.read = read;
+    o.write = write;
+    o.irq_write = irq_write;
+    o.fetch = fetch;
+    o.query_cpuid = query;
+    o.clock_sync = yes;
+    o.irq_identity = identity;
+    o.observation_ok = yes;
+    o.tsc_ready = yes;
+    o.debug_gate = debug_gate;
+    o.invlpg = invlpg;
+    o.scaled_tsc = true;
+    o.inject_gp = inject_gp;
+    o.commit_failed = commit_fail;
+    o.trace_text = discard_text;
+    o.trace_hex = discard_hex;
+    o.observe = observe;
+    firmware_exit_frame f{};
+    f.rip = 0x1000;
+    f.len = 2;
+    f.flags = 0x202;
+    f.reason = 10;
+    cpu.native.gpr[0] = 1;
+    assert(!syle_bsp_exit(nullptr, &f, &o));
+    assert(!syle_bsp_exit(&cpu, &f, &o) && queries == 1 && !writes);
+    cpu_query_ok = true;
+    f.flags = 0x302;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && queries == 1);
+    f.flags = 0x202;
+    f.len = 1;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && queries == 1);
+    f.len = 2;
+    fail_write = 1;
+    cpu.native.gpr[1] = 0x55;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && commits == 1 && cpu.native.gpr[1] == 2);
+    profile.guest_smp = profile.runtime_smp = true;
+    cpu.native.gpr[0] = 1;
+    cpu.native.gpr[2] = 0;
+    syle_nested_ops nested_ops{};
+    nested_ops.handle_insn = nested;
+    o.nested = &nested_ops;
+    assert(syle_bsp_exit(&cpu, &f, &o) && ((cpu.native.gpr[1] >> 16) & 255) == 4 && (cpu.native.gpr[2] & 32));
+    win_cpu_identity brand{};
+    brand.signature = 0xaabbccdd;
+    profile.win_guest_policy = true;
+    o.identity = &brand;
+    cpu.native.gpr[0] = 1;
+    cpu.native.gpr[2] = 0;
+    f.rip = 0xfffffffe;
+    f.cs = 3;
+    f.user_ar = 0xc0fa;
+    assert(syle_bsp_exit(&cpu, &f, &o) && last_write == 0 && observed == 1 && cpu.native.gpr[0] == brand.signature);
+    cpu.native.gpr[0] = 10;
+    cpu.native.gpr[2] = 0;
+    cpu.native.pmu_available = true;
+    assert(syle_bsp_exit(&cpu, &f, &o) && cpu.native.gpr[0] == GPM_CPUID_EAX);
+
+    f.rip = 0x1000;
+    f.cs = 0;
+    f.len = 3;
+    f.q = 0x555;
+    f.reason = 14;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !invalidations);
+    identity_ok = true;
+    invlpg_ok = true;
+    assert(syle_bsp_exit(&cpu, &f, &o) && invalidations == 1);
+    f.reason = 23;
+    o.nested = nullptr;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !nested_calls);
+    o.nested = &nested_ops;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && nested_calls == 1);
+    nested_ok = true;
+    assert(syle_bsp_exit(&cpu, &f, &o) && nested_calls == 2);
+
+    f.reason = 16;
+    f.len = 2;
+    f.q = 0;
+    f.blocking = 2;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !tsc_calls);
+    f.blocking = 1;
+    reject_field = 0x4002;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !tsc_calls);
+    reject_field = 0;
+    assert(syle_bsp_exit(&cpu, &f, &o) && tsc_calls == 1 && cpu.native.gpr[0] == 7);
+    tsc_fatal = true;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && tsc_calls == 2 && commits == 2);
+
+    f.blocking = 0;
+    f.reason = 29;
+    f.q = 0x16;
+    f.len = 3;
+    cpu.debug_read.ready = true;
+    cpu.native.guest_dr6 = 1u << 14;
+    debug_gate_ok = true;
+    event = 1;
+    assert(!syle_bsp_exit(&cpu, &f, &o));
+    event = 0;
+    assert(syle_bsp_exit(&cpu, &f, &o) && last_write == 0x1003 && (cpu.native.gpr[0] & (1u << 14)) && observed == 3);
+    fail_write = writes + 1;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && cpu.debug.failed && cpu.debug_read.failed);
+    cpu.debug_read.failed = false;
+    f.reason = 0;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && cpu.debug_read.failed);
+
+    f.reason = 55;
+    cpu.native.gpr[0] = 3;
+    cpu.native.gpr[2] = 0;
+    cpu.native.gpr[3] = 0;
+    assert(!syle_bsp_exit(&cpu, &f, &o));
+    cpu.mode.cr4 = FCM_OSXSAVE;
+    assert(syle_bsp_exit(&cpu, &f, &o) && cpu.native.guest_xcr0 == 3);
+    cpu.native.gpr[2] = 1;
+    assert(syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
+    profile.win_guest_policy = false;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
+    std::puts("BSP exits: real CPUID/DR/XSETBV handlers, nested and TSC dispatch gates and failure propagation PASS");
+}

@@ -32,7 +32,7 @@ static bool firmware_ap_cpuid_route(const char **step) { ++ap_calls; *step="inje
 static bool firmware_ap_failure(const char *step,bool entered) { assert(step&&entered); ++failures; return false; }
 struct firmware_exit_frame {unsigned reason;};
 static bool firmware_exit_admit(unsigned reason,struct firmware_exit_frame *out,bool *handled){out->reason=reason;*handled=false;return true;}
-static bool firmware_cpuid_exit(const struct firmware_exit_frame *f){assert(f->reason==10);++bsp_calls;return true;}
+static bool firmware_bsp_route(const struct firmware_exit_frame *f){assert(f->reason==10);++bsp_calls;return true;}
 static bool firmware_timer_exit(const struct firmware_exit_frame *f){assert(f->reason==52);return true;}
 static enum vm_exit_action syle_vm_ctx_dispatch_exit(uintptr_t,const struct vm_exit_info *);
 ''' + timer + '\nstatic bool firmware_ap_timer_route(const char **step){(void)step;return firmware_ap_timer_exit();}\n' + ap + bsp + entry + '''

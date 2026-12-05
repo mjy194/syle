@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #define SYLE_FIRMWARE_DISK
-struct firmware_exit_frame {uint64_t rip,len,q,vector,cs,flags,blocking,pending_debug,user_ar;};
+#include "../../hvpp/vm/bsp_exits.h"
 struct fcp_result {uint32_t a,b,c,d;};
 struct fag_state {uint64_t base;};
 struct ftsc_state {bool adjustable;};

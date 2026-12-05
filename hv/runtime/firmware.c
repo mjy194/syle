@@ -3,6 +3,7 @@
 #include "../../hvpp/hv/host_lane.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/exit_dispatch.h"
+#include "../../hvpp/vm/bsp_exits.h"
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include "../../hvpp/vm/vcpu/instructions.h"
@@ -810,30 +811,6 @@ static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
  log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text("\n");
  return result==FAT_COMMITTED;
 }
-/* Software clean bank only: NEVER source guest values from physical DRs. */
-static bool debug_read_dispatch(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
- uint64_t blocking,uint64_t pending_debug,uint32_t vector){
- struct fmm_memory m={.memory=&firmware_vm.memory};struct fcmd_gate controls;
- struct fat_exit e={.rip=rip,.reason=29,.qualification=q,.rflags=flags,
- .blocking=blocking,.pending_debug=pending_debug,.vectoring=vector};
- uint64_t ar,selector,event;
- io_instruction_diag(rip);
- if(!firmware_vm.bsp.debug_read.ready||firmware_vm.bsp.debug_read.failed||!clock_sync()||!irq_identity()||!de_gate(&controls)||
- !traced_rd(0x6800,&m.cr0)||!traced_rd(0x6802,&m.cr3)||!traced_rd(0x6804,&m.cr4)||
- !traced_rd(0x2806,&m.efer)||!traced_rd(0x6808,&m.cs_base)||!traced_rd(0x4816,&ar)||
- !traced_rd(0x0802,&selector)||!traced_rd(0x4016,&event)||ar>UINT32_MAX||selector>UINT16_MAX||event>UINT32_MAX)return false;
- m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;e.dr7=controls.dr7;
- /* No exception exit has been resumed: reason0 is a permanent stop below. */
- struct fdr_gate gate={.domain=host_pool.bsp.host.vmcs.page,.vmcs=host_pool.bsp.host.vmcs.page,
- .primary_controls=controls.primary_controls,.debugctl=controls.debugctl,.debug_events_absent=true};
- enum fat_result r=fdr_read(&firmware_vm.bsp.debug_read,&gate,firmware_vm.bsp.native.gpr,&m,&e,len,true,0,irq_write);
- log_text("OVMF.IRQ virtual_debug_read q=");log_hex(q);log_text(" result=");log_hex((uint64_t)(int64_t)r);
- log_text(" rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" actual_dr7=");log_hex(controls.dr7);
- log_text(" primary=");log_hex(controls.primary_controls);log_text(" failed=");log_hex(firmware_vm.bsp.debug_read.failed);
- log_text(" software_values_only_no_host_DR_source\n");
- if(r==FAT_FATAL)mode_commit_failed();
- return r==FAT_COMMITTED;
-}
 static bool fwcfg_ram_write(void*ctx,uint8_t*target,const uint8_t*bytes,unsigned count){
  (void)ctx;if(!target||!bytes||count>64)return false;
  for(unsigned i=0;i<count;i++)((volatile uint8_t*)target)[i]=bytes[i];
@@ -1168,14 +1145,6 @@ static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,un
  return pic_write(0,0x681e,rip+len);
 }
 
-static bool disk_invlpg(uint64_t rip,uint64_t linear,unsigned len){
- bool scaled=false;
-#ifdef SYLE_WINDOWS_GUEST
- scaled=win_bsp_tsc.sequence!=0;
-#endif
- return irq_identity()&&disk_cpu_invlpg(firmware_vm.bsp.native.gpr,rip,linear,len,scaled);
-}
-
 static bool disk_cpu_pit2_io(struct firmware_vm *vm,uint64_t *g,uint64_t rip,uint64_t q,unsigned len){
  uint64_t tick;
  if(!syle_ldr_pit_tick(vm->bsp.firmware_apic.reference,vm->bsp.firmware_apic.clock.timer.origin,LPIT_HZ,&tick))return false;
@@ -1186,26 +1155,6 @@ static bool disk_pit2_io(uint64_t rip,uint64_t q,unsigned len){
  uint8_t bytes[15];unsigned n=(unsigned)io_instruction_fetch(rip,bytes);
  if(!vmx_scalar_io_encoding(q,len,bytes,n)||!clock_sync()||!irq_identity())return false;
  return disk_cpu_pit2_io(&firmware_vm,firmware_vm.bsp.native.gpr,rip,q,len);
-}
-
-static bool disk_debug(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,uint64_t block,uint64_t pending,uint32_t vector){
- (void)debug_read_dispatch;
- struct fcmd_gate gate;uint64_t event,r[16];uint8_t b[15];size_t n=io_instruction_fetch(rip,b);
- if(!clock_sync()||!irq_identity()||!observation_ok()||!de_gate(&gate)||!firmware_vm.bsp.debug_read.ready||firmware_vm.bsp.debug_read.failed||
- block||pending||vector||!rd(0x4016,&event)||event)return false;
- static const unsigned map[16]={0,2,3,1,0,6,4,5,7,8,9,10,11,12,13,14};
- for(unsigned i=0;i<16;i++){if(i==4){if(!rd(0x681c,&r[i]))return false;}else r[i]=firmware_vm.bsp.native.gpr[map[i]];}
-#ifdef SYLE_WINDOWS_GUEST
- firmware_vm.bsp.debug.single_step=(firmware_vm.bsp.native.guest_dr6&(1u<<14))!=0;
-#endif
- if(!fbd_apply(&firmware_vm.bsp.debug,r,rip,flags,q,len,b,n,0,irq_write)){if(firmware_vm.bsp.debug.failed)firmware_vm.bsp.debug_read.failed=true;return false;}
-#ifdef SYLE_WINDOWS_GUEST
- if((q&0x17)==0x16&&firmware_vm.bsp.debug.single_step)
-  win_first_exit(&win_step_read_seen,"WIN.DR6 guest_read_BS_rip=",rip);
- if((q&0x17)==6)firmware_vm.bsp.native.guest_dr6=UINT64_C(0xffff0ff0)|((uint64_t)firmware_vm.bsp.debug.single_step<<14);
-#endif
- for(unsigned i=0;i<16;i++)if(i!=4)firmware_vm.bsp.native.gpr[map[i]]=r[i];
- return true;
 }
 
 #include "../../hvpp/vm/devices/legacy_isa.h"
@@ -4522,9 +4471,6 @@ static bool dispatch_retiring_io(uint64_t rip,uint64_t q,uint64_t len,bool *hand
  *handled=false;return false;
 }
 #endif
-struct firmware_exit_frame {
- uint64_t rip,len,q,vector,cs,flags,blocking,pending_debug,user_ar,reason;
-};
 /* Platform admission shared by registered handlers and the remaining fallback. */
 static bool firmware_exit_admit(uint64_t reason,struct firmware_exit_frame *out,bool *handled){
  *handled=false;
@@ -4619,42 +4565,13 @@ static bool firmware_pause_exit(const struct firmware_exit_frame *f){
 #endif
 }
 static inline bool firmware_instruction_admit(uint64_t reason,const struct firmware_exit_frame *f){
- const uint64_t flags=f->flags,blocking=f->blocking,pending_debug=f->pending_debug;
- if((flags&(UINT64_C(1)<<8))||((flags&(UINT64_C(1)<<16))&&reason!=48)||
-    (blocking&&!(reason==16&&blocking==1&&(flags&0x200)))||pending_debug){log_text("OVMF.CLOCK_APIC reject=instruction_state\n");return false;}
+ if(!syle_bsp_instruction_state(reason,f)){log_text("OVMF.CLOCK_APIC reject=instruction_state\n");return false;}
  return true;
 }
+static struct syle_bsp_exit_ops firmware_bsp_ops(void);
 static bool firmware_tsc_exit(uint64_t reason,const struct firmware_exit_frame *f){
- const uint64_t rip=f->rip,len=f->len,q=f->q,vector=f->vector;
- const uint64_t flags=f->flags,blocking=f->blocking,pending_debug=f->pending_debug;
-  if(!clock_sync()||!irq_identity()||!tsc_source_ready())return false;
-  struct fmm_memory m={.memory=&firmware_vm.memory};struct fat_exit e={.rip=rip,.qualification=q,.reason=reason,
-   .rflags=flags,.blocking=blocking,.pending_debug=pending_debug,.vectoring=(uint32_t)vector};
-  uint64_t ar,selector,event,primary;
-  if(!rd(0x6800,&m.cr0)||!rd(0x6802,&m.cr3)||!rd(0x6804,&m.cr4)||!rd(0x2806,&m.efer)||
-     !rd(0x6808,&m.cs_base)||!rd(0x4816,&ar)||!rd(0x0802,&selector)||
-     !rd(0x681a,&e.dr7)||!rd(0x4016,&event)||event>UINT32_MAX||
-     !rd(0x4002,&primary)||(reason==16&&!(primary&(1u<<12))))return false;
-  m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
-  log_text("OVMF.CLOCK_APIC ept_snapshot_ready cr0=");log_hex(m.cr0);log_text(" cr3=");log_hex(m.cr3);log_text(" cr4=");log_hex(m.cr4);log_text(" cs_ar=");log_hex(ar);log_text(" ept_caps=");log_hex(host_pool.bsp.host.caps.ept);log_text("\n");
-  uint8_t bytes[15];size_t available=fmm_fetch(&m,rip,bytes);
-  log_text("OVMF.TSC actual_bytes available=");log_hex(available);
-  for(size_t i=0;i<available;i++){log_text(" byte=");log_hex(bytes[i]);}
-  log_text(" len=");log_hex(len);log_text(" primary=");log_hex(primary);
-  log_text(" cr4=");log_hex(m.cr4);log_text(" cs=");log_hex(selector);
-  log_text(" flags=");log_hex(flags);log_text(" reference=");log_hex(firmware_vm.bsp.firmware_apic.reference);
-  log_text(" origin=");log_hex(firmware_vm.tsc.origin);log_text(" last=");log_hex(firmware_vm.tsc.last);
-  log_text(" epoch=");log_hex(firmware_vm.tsc.epoch);log_text(" cpu=");log_hex(firmware_vm.tsc.cpu);log_text("\n");
-  if(!observation_ok())return false;
-  struct ftsc_sample sample={.domain=host_pool.bsp.host.vmcs.page,.epoch=firmware_vm.bsp.firmware_apic.epoch,
-   .reference=firmware_vm.bsp.firmware_apic.reference,.cpu=clock_source.properties.cpu,.source_admitted=tsc_source_ready()};
-  enum fat_result result=ftsc_read(&firmware_vm.tsc,&sample,firmware_vm.bsp.native.gpr,&m,&e,(unsigned)len,true,0,pic_write);
-  log_text("OVMF.TSC result=");log_hex((uint64_t)(int64_t)result);
-  log_text(" eax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" edx=");log_hex(firmware_vm.bsp.native.gpr[3]);
-  log_text(" terminal=");log_hex(firmware_vm.tsc.failed);log_text("\n");
-  if(result==FAT_FATAL)mode_commit_failed();
-  return result==FAT_COMMITTED;
-
+ const struct syle_bsp_exit_ops ops=firmware_bsp_ops();
+ return syle_bsp_tsc_exit(&firmware_vm.bsp,reason,f,&ops);
 }
 struct firmware_bsp_msr_ctx {
  const struct firmware_exit_frame *f;
@@ -5143,103 +5060,46 @@ static bool firmware_mmio_exit(const struct firmware_exit_frame *f){
   return result==FAT_COMMITTED;
 
 }
-static bool firmware_bsp_cpuid_query(void *ctx,uint32_t leaf,uint32_t subleaf,struct cpu_cpuid_result *out){
- (void)ctx;
- struct fcp_result r;
- if(!fcats_query(&cpu,tsc_source_ready(),leaf,subleaf,&r))return false;
-#ifdef SYLE_GUEST_SMP
-#ifdef SYLE_TRACE_L1_LATENCY
- if(!l1_latency_cpuid(0,leaf,subleaf,&r))
-#endif
- firmware_cpu_identity(leaf,subleaf,0,&r);
-#endif
-#ifdef SYLE_NESTED_VMX
- if(firmware_vm.nested_enabled&&leaf==1)r.c|=1u<<5;
+static bool bsp_query_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *r){
+ return fcats_query(&cpu,tsc_source_ready(),leaf,sub,r);
+}
+#if defined(SYLE_GUEST_SMP) && defined(SYLE_TRACE_L1_LATENCY)
+static bool bsp_trace_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *r){return l1_latency_cpuid(0,leaf,sub,r);}
 #endif
 #ifdef SYLE_WINDOWS_GUEST
- win_report_cpu_identity(&win_identity,leaf,&r);
- win_xstate_cpuid(leaf,subleaf,firmware_vm.bsp.native.extra_cr4,firmware_vm.bsp.mode.cr4,&r);
- if(leaf==10&&firmware_vm.bsp.native.pmu_available)
-  r=(struct fcp_result){GPM_CPUID_EAX,GPM_CPUID_EBX,0,0};
+static void bsp_observe(enum syle_bsp_observation event,uint64_t rip){
+ if(event==SYLE_BSP_USER_CPUID)win_first_exit(&win_user_cpuid_seen,"WIN.USER_CPUID retired_rip=",rip);
+ else if(event==SYLE_BSP_DR6_STEP)win_first_exit(&win_step_read_seen,"WIN.DR6 guest_read_BS_rip=",rip);
+}
 #endif
- *out=(struct cpu_cpuid_result){r.a,r.b,r.c,r.d};
- log_text("OVMF.CLOCK_APIC CPUID minimal startup profile\n");
- return true;
-}
-static bool firmware_bsp_cpuid_write(void *ctx,uint32_t field,uint64_t value){
- const struct firmware_exit_frame *f=ctx;
-#ifdef SYLE_WINDOWS_GUEST
- if(field==0x681e)value=x86_flat_user_next_ip(f->cs,f->user_ar,value);
-#else
- (void)f;
-#endif
- return wr(field,value)?true:mode_commit_failed();
-}
-static bool firmware_cpuid_exit(const struct firmware_exit_frame *f){
- const uint64_t rip=f->rip,len=f->len;
- if(!firmware_instruction_admit(10,f)||len!=2||rip>UINT64_MAX-len)return false;
- const struct cpu_instruction insn={firmware_vm.bsp.native.gpr,rip,len,f->q,10,firmware_vm.bsp.mode.cr4};
- const struct cpu_instruction_io io={(void *)f,0,firmware_bsp_cpuid_write,0};
- if(!cpu_instruction_cpuid(&insn,&io,firmware_bsp_cpuid_query))return false;
-#ifdef SYLE_WINDOWS_GUEST
- if((f->cs&3)==3)win_first_exit(&win_user_cpuid_seen,"WIN.USER_CPUID retired_rip=",rip);
-#endif
- return true;
-}
-static bool firmware_exception_exit(const struct firmware_exit_frame *f){
- (void)f;
- firmware_vm.bsp.debug_read.failed=true;
- log_text("OVMF.IRQ exception_exit_no_debug_state_resume\n");
- return false;
-}
-static bool firmware_dr_exit(const struct firmware_exit_frame *f){
- return f->len<=15&&disk_debug(f->rip,f->q,(unsigned)f->len,f->flags,f->blocking,f->pending_debug,(uint32_t)f->vector);
-}
-static bool firmware_invlpg_exit(const struct firmware_exit_frame *f){
- if(!firmware_instruction_admit(14,f))return false;
+static struct syle_bsp_exit_ops firmware_bsp_ops(void){
+ return (struct syle_bsp_exit_ops){
+  .memory=&firmware_vm.memory,.tsc=&firmware_vm.tsc,
+  .domain=host_pool.bsp.host.vmcs.page,.ept_caps=host_pool.bsp.host.caps.ept,
+  .clock_cpu=clock_source.properties.cpu,.cpu_count=FW_CPU_COUNT,
+  .read=rd,.write=wr,.irq_write=irq_write,.fetch=io_instruction_fetch,.query_cpuid=bsp_query_cpuid,
+  .clock_sync=clock_sync,.irq_identity=irq_identity,.observation_ok=observation_ok,.tsc_ready=tsc_source_ready,
+  .debug_gate=de_gate,.commit_failed=mode_commit_failed,.trace_text=log_text,.trace_hex=log_hex,
 #ifdef SYLE_FIRMWARE_DISK
- return disk_invlpg(f->rip,f->q,(unsigned)f->len);
-#else
- return false;
+  .invlpg=disk_cpu_invlpg,
 #endif
-}
-static bool firmware_rdtsc_exit(const struct firmware_exit_frame *f){
- return firmware_instruction_admit(16,f)&&firmware_tsc_exit(16,f);
-}
-static bool firmware_vmx_exit(const struct firmware_exit_frame *f){
- if(!firmware_instruction_admit(f->reason,f))return false;
 #if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_NESTED_VMX)
- return firmware_vm.nested_enabled&&firmware_vm.nested_ops.handle_insn&&
-        firmware_vm.nested_ops.handle_insn(firmware_vm.nested_ops.ctx,0,(uint32_t)f->reason,f->rip,(uint32_t)f->len,f->q,f->flags)==SYLE_NESTED_CONTINUE;
-#else
- return false;
+  .nested=firmware_vm.nested_enabled?&firmware_vm.nested_ops:0,
 #endif
+#if defined(SYLE_GUEST_SMP) && defined(SYLE_TRACE_L1_LATENCY)
+  .trace_cpuid=bsp_trace_cpuid,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+  .identity=&win_identity,.scaled_tsc=win_bsp_tsc.sequence!=0,.observe=bsp_observe,
+#ifdef SYLE_FIRMWARE_DISK
+  .inject_gp=firmware_inject_gp,
+#endif
+#endif
+ };
 }
-static bool firmware_xsetbv_exit(const struct firmware_exit_frame *f){
- if(!firmware_instruction_admit(55,f))return false;
-#if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_WINDOWS_GUEST)
- const uint64_t rip=f->rip,len=f->len,flags=f->flags;
-  if(len!=3||!(firmware_vm.bsp.mode.cr4&FCM_OSXSAVE))return false;
-  uint64_t value=((uint64_t)(uint32_t)firmware_vm.bsp.native.gpr[3]<<32)|(uint32_t)firmware_vm.bsp.native.gpr[0];
-  if(!fcm_xcr0_write(&firmware_vm.bsp.native.guest_xcr0,firmware_vm.bsp.native.gpr[2],value))return firmware_inject_gp(&firmware_vm.bsp,flags);
-  return wr(0x681e,rip+len);
-
-#else
- return false;
-#endif
-}
-static bool firmware_rdpmc_exit(const struct firmware_exit_frame *f){
- if(!firmware_instruction_admit(15,f))return false;
-#if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_WINDOWS_GUEST)
- const uint64_t rip=f->rip,len=f->len,flags=f->flags,cs=f->cs;
-  enum gpm_instruction_result result=gpm_retire_rdpmc(&firmware_vm.bsp.native.pmu,firmware_vm.bsp.native.pmu_available,
-   firmware_vm.bsp.native.gpr,cs&3,firmware_vm.bsp.mode.cr4,rip,len,flags,false,0,pic_write);
-  if(result==GPM_INSTRUCTION_GP)return firmware_inject_gp(&firmware_vm.bsp,flags);
-  return result==GPM_INSTRUCTION_COMMITTED;
-
-#else
- return false;
-#endif
+static bool firmware_bsp_route(const struct firmware_exit_frame *f){
+ const struct syle_bsp_exit_ops ops=firmware_bsp_ops();
+ return syle_bsp_exit(&firmware_vm.bsp,f,&ops);
 }
 static bool firmware_wbinvd_exit(const struct firmware_exit_frame *f){
  if(!firmware_instruction_admit(54,f))return false;
@@ -5354,7 +5214,7 @@ static enum vm_exit_action firmware_mmio_cb(void *ctx,const struct vm_exit_info 
  return firmware_registered_exit(ctx,info,48,firmware_mmio_exit,SYLE_AP_ROUTE(mmio));
 }
 static enum vm_exit_action firmware_cpuid_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,10,firmware_cpuid_exit,SYLE_AP_ROUTE(cpuid));
+ return firmware_registered_exit(ctx,info,10,firmware_bsp_route,SYLE_AP_ROUTE(cpuid));
 }
 static enum vm_exit_action firmware_cr_cb(void *ctx,const struct vm_exit_info *info){
  return firmware_registered_exit(ctx,info,28,firmware_cr_exit,SYLE_AP_ROUTE(cr));
@@ -5366,29 +5226,29 @@ static enum vm_exit_action firmware_wrmsr_cb(void *ctx,const struct vm_exit_info
  return firmware_registered_exit(ctx,info,32,firmware_wrmsr_exit,SYLE_AP_ROUTE(msr));
 }
 static enum vm_exit_action firmware_exception_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,0,firmware_exception_exit,SYLE_AP_ROUTE(exception));
+ return firmware_registered_exit(ctx,info,0,firmware_bsp_route,SYLE_AP_ROUTE(exception));
 }
 static enum vm_exit_action firmware_dr_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,29,firmware_dr_exit,SYLE_AP_ROUTE(dr));
+ return firmware_registered_exit(ctx,info,29,firmware_bsp_route,SYLE_AP_ROUTE(dr));
 }
 static enum vm_exit_action firmware_invlpg_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,14,firmware_invlpg_exit,SYLE_AP_ROUTE(invlpg));
+ return firmware_registered_exit(ctx,info,14,firmware_bsp_route,SYLE_AP_ROUTE(invlpg));
 }
 static enum vm_exit_action firmware_rdtsc_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,16,firmware_rdtsc_exit,SYLE_AP_ROUTE(rdtsc));
+ return firmware_registered_exit(ctx,info,16,firmware_bsp_route,SYLE_AP_ROUTE(rdtsc));
 }
 static enum vm_exit_action firmware_rdpmc_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,15,firmware_rdpmc_exit,SYLE_AP_ROUTE(rdpmc));
+ return firmware_registered_exit(ctx,info,15,firmware_bsp_route,SYLE_AP_ROUTE(rdpmc));
 }
 static enum vm_exit_action firmware_xsetbv_cb(void *ctx,const struct vm_exit_info *info){
- return firmware_registered_exit(ctx,info,55,firmware_xsetbv_exit,SYLE_AP_ROUTE(xsetbv));
+ return firmware_registered_exit(ctx,info,55,firmware_bsp_route,SYLE_AP_ROUTE(xsetbv));
 }
 static enum vm_exit_action firmware_wbinvd_cb(void *ctx,const struct vm_exit_info *info){
  return firmware_registered_exit(ctx,info,54,firmware_wbinvd_exit,SYLE_AP_ROUTE(wbinvd));
 }
 static enum vm_exit_action firmware_vmx_cb(void *ctx,const struct vm_exit_info *info){
  if(!info||!((info->reason>=19&&info->reason<=27)||info->reason==50||info->reason==53))return VM_EXIT_FAULT;
- return firmware_registered_exit(ctx,info,info->reason,firmware_vmx_exit,SYLE_AP_ROUTE(vmx));
+ return firmware_registered_exit(ctx,info,info->reason,firmware_bsp_route,SYLE_AP_ROUTE(vmx));
 }
 #undef SYLE_AP_ROUTE
 static bool fmg_bind_dispatch(struct firmware_vm *vm){

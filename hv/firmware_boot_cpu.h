@@ -2,7 +2,6 @@
 #define SYLE_FIRMWARE_BOOT_CPU_H
 #include "firmware_active_cpu_tsc.h"
 #include <stddef.h>
-#ifdef SYLE_WINDOWS_GUEST
 #include "firmware_cpu_mode.h"
 /* Capture once on the boot processor so every guest CPU reports the same model.
  * Feature bits, topology and model-specific registers use the virtual profile. */
@@ -24,7 +23,6 @@ static inline void win_xstate_cpuid(uint32_t leaf,uint32_t sub,uint32_t caps,uin
  }
  if(leaf==13&&!sub)*r=(struct fcp_result){3,576,576,0};
 }
-#endif
 #ifdef SYLE_WINDOWS_RAM_4G
 #define FBOOT_PHYSICAL_BITS 36u
 #else

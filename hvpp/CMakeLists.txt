@@ -30,6 +30,7 @@ if(SYLE_UEFI_RUNTIME)
     target_sources(syle_hv PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/ap_runtime.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/bsp_exits.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hv/host_mp.cpp)
 endif()
 
