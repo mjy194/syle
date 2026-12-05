@@ -1,31 +1,14 @@
+#include "../../hvpp/boot/guest_irq_runtime.h"
 #include "../core/firmware_interrupts.h"
 #include "../core/firmware_vcpu.h"
 #include <assert.h>
 #include <stdio.h>
 
-static struct test_device_state {
- struct {struct {int uart;} uart;} legacy;
- struct {struct {bool sci_enabled,timer_irq_enabled,timer_status;} pm;} pci;
-} device_state;
-static struct {struct firmware_interrupt_runtime interrupts;struct firmware_vcpu_execution bsp;
- struct {struct test_device_state *state;} devices;} firmware_vm={.devices={.state=&device_state}};
+static struct {struct firmware_interrupt_runtime interrupts;struct firmware_vcpu_execution bsp;} firmware_vm;
 static uint64_t event;
 static uint64_t blocking;
 static bool write_ok = true;
-#define perf_priority(...) ((void)0)
-#define perf_irq_event(...) ((void)0)
-static void win_pmu_interrupt(void *cpu, struct guest_apic *apic) {
-    (void)cpu; (void)apic;
-}
-static bool win_ps2_poll(void) { return true; }
-static bool linux_uart_irq_level(void *uart) { (void)uart; return false; }
-static bool firmware_irq_line(void *vm,unsigned pin, bool level) {
-    assert(vm==&firmware_vm);
-    (void)pin; (void)level; return true;
-}
-static bool win_lapic_time(uint64_t *now) { *now = 0; return true; }
-static bool win_bsp_timer_poll(uint64_t now) { (void)now; return true; }
-static bool win_tpr_threshold(void) { return true; }
+static bool poll_ok(void *ctx){assert(ctx==&firmware_vm);return true;}
 static bool rd(uint32_t field, uint64_t *value) {
     switch (field) {
     case 0x6820: *value = 0x202; return true;
@@ -43,9 +26,17 @@ static bool wr(uint32_t field, uint64_t value) {
 static bool pic_write(void *context, uint32_t field, uint64_t value) {
     (void)context; return wr(field, value);
 }
-/* Extracted production functions, not copies maintained by this fixture. */
-#include "runtime_priority.inc"
-
+static bool test_read(void *ctx,uint32_t field,uint64_t *value){
+ (void)ctx;return rd(field,value);
+}
+static bool win_irq_before(unsigned *injected){
+ const struct syle_girq_before_ops ops={
+  .ctx=&firmware_vm,.bsp_apic=&firmware_vm.bsp.lapic,.bsp_commit=&firmware_vm.bsp.event_commit,
+  .staged_counter=&firmware_vm.interrupts.staged,.poll_ps2=poll_ok,.update_uart_and_sci=poll_ok,
+  .poll_bsp_timer=poll_ok,.update_tpr_threshold=poll_ok,.vmread=test_read,.vmwrite=pic_write,
+ };
+ return syle_girq_before(&ops,injected);
+}
 int main(void) {
     guest_apic_init_mode(&firmware_vm.bsp.lapic, 0, false);
     firmware_vm.bsp.lapic.irq.svr = 0x1ff;
@@ -58,10 +49,10 @@ int main(void) {
     assert(firmware_vm.bsp.lapic.irq.tpr == 0x80);
 
     /* Hardware readback updates only the active vCPU bank. */
-    uint8_t shadow = 0;
+    volatile uint8_t shadow = 0;
     firmware_vm.bsp.tpr.value = &shadow;
     firmware_vm.bsp.firmware_apic.device.apic.irq.tpr = 0xf0;
-    win_tpr_readback("test");
+    syle_girq_tpr_readback(&firmware_vm.bsp.lapic,firmware_vm.bsp.tpr.value,"test",0,0);
     assert(!firmware_vm.bsp.lapic.irq.tpr);
     assert(firmware_vm.bsp.firmware_apic.device.apic.irq.tpr == 0xf0);
     write_ok = false;

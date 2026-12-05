@@ -1,8 +1,19 @@
+#include "../../hvpp/boot/guest_irq_runtime.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>
 static struct vm_device_state a_devices,b_devices;
 static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
+static struct guest_apic *test_apic(void *context,unsigned id){
+ struct firmware_vm *vm=context;return id?0:&vm->bsp.lapic;
+}
+static bool win_io_enqueue(void *context,uint8_t vector){
+ struct firmware_vm *vm=context;
+ return syle_girq_ioapic_enqueue(&vm->devices.state->ioapic,vector,1,false,vm,test_apic,0);
+}
+static bool firmware_irq_line(struct firmware_vm *vm,unsigned pin,bool level){
+ return ioapic_set_irq(&vm->devices.state->ioapic.io,pin,level);
+}
 #include "adapter.inc"
 static void prepare(struct firmware_vm *vm,unsigned vector){
  guest_apic_init(&vm->bsp.lapic,0);

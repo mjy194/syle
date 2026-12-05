@@ -1,9 +1,8 @@
+#include "../../hvpp/boot/guest_irq_runtime.h"
 #include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../../hvpp/vm/vcpu/guest_apic.h"
 #include <assert.h>
 #include <stdio.h>
-#define SYLE_GUEST_SMP
-#define SYLE_RUNTIME_SMP
 struct test_device_state {struct routed_ioapic_state ioapic;};
 struct firmware_vm {
  unsigned vcpu_count;
@@ -12,8 +11,14 @@ struct firmware_vm {
  struct {struct guest_apic lapic;} bsp;
  struct {struct {struct guest_apic lapic;} execution;} aps[1];
 };
-static void perf_queue(const char *kind,unsigned vector,unsigned pin){(void)kind;(void)vector;(void)pin;}
-#include "route_impl.h"
+static struct guest_apic *test_apic(void *context,unsigned id){
+ struct firmware_vm *vm=context;
+ return id?&vm->aps[id-1].execution.lapic:&vm->bsp.lapic;
+}
+static bool win_io_enqueue(void *context,uint8_t vector){
+ struct firmware_vm *vm=context;
+ return syle_girq_ioapic_enqueue(&vm->devices.state->ioapic,vector,vm->vcpu_count,true,vm,test_apic,0);
+}
 static void init(struct firmware_vm *vm){
  *vm=(struct firmware_vm){.vcpu_count=2};vm->devices.state=&vm->owned;
  guest_apic_init(&vm->bsp.lapic,0);vm->bsp.lapic.irq.svr=0x1ff;
@@ -44,5 +49,9 @@ int main(void){
  init(&first);first.bsp.lapic.irq.svr=0xff;
  assert(!ioapic_set_irq(&first.devices.state->ioapic.io,5,true));
  assert(!first.devices.state->ioapic.io.pins[5].remote_irr);
+ /* A runtime-SMP domain with one vCPU retains the SMP no-target contract. */
+ init(&first);first.vcpu_count=1;first.devices.state->ioapic.destination[5]=1;
+ assert(ioapic_set_irq(&first.devices.state->ioapic.io,5,true)&&!pending(&first.bsp.lapic));
+ assert(!syle_girq_ioapic_enqueue(&first.devices.state->ioapic,0x51,1,false,&first,test_apic,0));
  puts("IOAPIC context: distinct VMs, physical/logical targets, broadcast, lowest priority and failed enqueue PASS");
 }
