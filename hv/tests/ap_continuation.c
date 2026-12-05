@@ -1,3 +1,5 @@
+#include "../../hvpp/vm/ap_runtime.h"
+#include "../mach_profile.h"
 #include "../../hvpp/vm/run.h"
 #include <assert.h>
 #include <stdio.h>
@@ -23,12 +25,13 @@ static bool linux_clock_read_exit(uint64_t reason){(void)reason;return clock_rea
 #ifdef SYLE_NESTED_VMX
 static bool linux_nested_register_exit(uint64_t reason){return reason==23;}
 #endif
+static bool fail_prepare;
+static bool firmware_ap_failure(const char *step,bool entered){(void)step;(void)entered;++failures;return false;}
+static bool firmware_ap_prepare_entry(unsigned *vector){++prepares;*vector=33;return !fail_prepare;}
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
 struct lhc_sample {uint64_t tsc;};
-static bool fail_prepare,fail_sample;
-static bool firmware_ap_failure(const char *step,bool entered){(void)step;(void)entered;++failures;return false;}
+static bool fail_sample;
 static bool ap_reference(struct lhc_sample *out){out->tsc=firmware_vm.bsp.firmware_apic.reference+1000;return !fail_sample;}
-static bool firmware_ap_prepare_entry(unsigned *vector){++prepares;*vector=33;return !fail_prepare;}
 #endif
 #ifdef SYLE_RUNTIME_SMP
 static bool firmware_ap_tsc_update(void){return true;}

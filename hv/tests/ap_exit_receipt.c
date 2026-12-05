@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/ap_runtime.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>

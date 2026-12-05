@@ -6,111 +6,660 @@ extern "C" {
 
 namespace syle::vm_runtime {
 
-bool ap_imcr_io(uint64_t g[15], uint64_t rip, uint64_t qualification, unsigned len, uint8_t &imcr_index, uint8_t &imcr,
-                void *ctx, size_t (*io_fetch)(void *ctx, uint64_t rip, uint8_t bytes[15]),
-                bool (*vmwrite)(void *ctx, uint32_t field, uint64_t value)) noexcept {
-    if (!io_fetch || !vmwrite) {
-        return false;
-    }
-    uint8_t bytes[15]{};
-    const size_t n = io_fetch(ctx, rip, bytes);
-    const unsigned port = static_cast<unsigned>(qualification >> 16);
-    if ((qualification & 7u) || !vmx_scalar_io_encoding(qualification, len, bytes, n) ||
-        (!(qualification & 64u) && static_cast<uint16_t>(g[3]) != port)) {
-        return false;
-    }
-    if (port == 0x22u && (qualification & 8u)) {
-        return false;
-    }
-    if (port == 0x23u && imcr_index != 0x70u) {
-        return false;
-    }
-    if (!vmwrite(ctx, 0x681e, rip + len)) {
-        return false;
-    }
-    if (port == 0x22u) {
-        imcr_index = static_cast<uint8_t>(g[0]);
-    } else if (qualification & 8u) {
-        g[0] = (g[0] & ~UINT64_C(255)) | imcr;
-    } else {
-        imcr = static_cast<uint8_t>(g[0] & 1u);
-    }
-    return true;
-}
-
-void ap_cpu_identity(uint32_t leaf, uint32_t sub, unsigned id, unsigned vcpu_count, bool advertise_topology,
-                     fcp_result &r) noexcept {
-    if (advertise_topology) {
-        if (leaf == 0x80000007u) {
-            r.d |= 1u << 8;
+    bool ap_imcr_io(uint64_t g[15], uint64_t rip, uint64_t qualification, unsigned len, uint8_t &imcr_index,
+                    uint8_t &imcr, void *ctx, size_t (*io_fetch)(void *ctx, uint64_t rip, uint8_t bytes[15]),
+                    bool (*vmwrite)(void *ctx, uint32_t field, uint64_t value)) noexcept {
+        if (!io_fetch || !vmwrite) {
+            return false;
         }
-        if (leaf == 0x0bu) {
-            const unsigned shift = vcpu_count > 1u ? static_cast<unsigned>(32 - __builtin_clz(vcpu_count - 1u)) : 0u;
-            r = fcp_result{0, 0, sub & 255u, id};
-            if (!sub) {
-                r = fcp_result{0, 1, 0x100u, id};
+        uint8_t bytes[15]{};
+        const size_t n = io_fetch(ctx, rip, bytes);
+        const unsigned port = static_cast<unsigned>(qualification >> 16);
+        if ((qualification & 7u) || !vmx_scalar_io_encoding(qualification, len, bytes, n) ||
+            (!(qualification & 64u) && static_cast<uint16_t>(g[3]) != port)) {
+            return false;
+        }
+        if (port == 0x22u && (qualification & 8u)) {
+            return false;
+        }
+        if (port == 0x23u && imcr_index != 0x70u) {
+            return false;
+        }
+        if (!vmwrite(ctx, 0x681e, rip + len)) {
+            return false;
+        }
+        if (port == 0x22u) {
+            imcr_index = static_cast<uint8_t>(g[0]);
+        } else if (qualification & 8u) {
+            g[0] = (g[0] & ~UINT64_C(255)) | imcr;
+        } else {
+            imcr = static_cast<uint8_t>(g[0] & 1u);
+        }
+        return true;
+    }
+
+    void ap_cpu_identity(uint32_t leaf, uint32_t sub, unsigned id, unsigned vcpu_count, bool advertise_topology,
+                         fcp_result &r) noexcept {
+        if (advertise_topology) {
+            if (leaf == 0x80000007u) {
+                r.d |= 1u << 8;
             }
-            if (sub == 1u) {
-                r = fcp_result{shift, vcpu_count, 0x201u, id};
+            if (leaf == 0x0bu) {
+                const unsigned shift =
+                    vcpu_count > 1u ? static_cast<unsigned>(32 - __builtin_clz(vcpu_count - 1u)) : 0u;
+                r = fcp_result{0, 0, sub & 255u, id};
+                if (!sub) {
+                    r = fcp_result{0, 1, 0x100u, id};
+                }
+                if (sub == 1u) {
+                    r = fcp_result{shift, vcpu_count, 0x201u, id};
+                }
+                return;
             }
-            return;
+        }
+        if (leaf == 0x15u || (leaf > 0x15u && leaf < 0x80000000u) || leaf > 0x80000008u) {
+            r = fcp_result{10, 1, 100000000, 0};
+        }
+        if (leaf == 1u) {
+            r.b = (r.b & 0xffffu) | (vcpu_count << 16) | (id << 24);
+            r.d |= 1u << 28;
         }
     }
-    if (leaf == 0x15u || (leaf > 0x15u && leaf < 0x80000000u) || leaf > 0x80000008u) {
-        r = fcp_result{10, 1, 100000000, 0};
-    }
-    if (leaf == 1u) {
-        r.b = (r.b & 0xffffu) | (vcpu_count << 16) | (id << 24);
-        r.d |= 1u << 28;
-    }
-}
 
-bool ap_clock_read_exit(uint64_t reason, void *ctx,
-                        bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept {
-    if (!vmread) {
-        return false;
+    bool ap_clock_read_exit(uint64_t reason, void *ctx,
+                            bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept {
+        if (!vmread) {
+            return false;
+        }
+        uint64_t flags = 0, gpa = 0, q = 0;
+        return vmread(ctx, 0x6820, &flags) && !(flags & 0x200u) &&
+               (reason == 16u || (reason == 48u && vmread(ctx, 0x2400, &gpa) && gpa == 0xfed000f0u &&
+                                  vmread(ctx, 0x6400, &q) && (q & 7u) == 1u));
     }
-    uint64_t flags = 0, gpa = 0, q = 0;
-    return vmread(ctx, 0x6820, &flags) && !(flags & 0x200u) &&
-           (reason == 16u ||
-            (reason == 48u && vmread(ctx, 0x2400, &gpa) && gpa == 0xfed000f0u && vmread(ctx, 0x6400, &q) &&
-             (q & 7u) == 1u));
-}
 
-bool ap_nested_register_exit(uint64_t reason, void *ctx,
-                             bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept {
-    if (!vmread) {
-        return false;
+    bool ap_nested_register_exit(uint64_t reason, void *ctx,
+                                 bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept {
+        if (!vmread) {
+            return false;
+        }
+        uint64_t info = 0, flags = 0;
+        return (reason == 23u || reason == 25u) && vmread(ctx, 0x440e, &info) && (info & (1u << 10)) &&
+               vmread(ctx, 0x6820, &flags) && !(flags & 0x200u);
     }
-    uint64_t info = 0, flags = 0;
-    return (reason == 23u || reason == 25u) && vmread(ctx, 0x440e, &info) && (info & (1u << 10)) &&
-           vmread(ctx, 0x6820, &flags) && !(flags & 0x200u);
-}
 
 }  // namespace syle::vm_runtime
 
 extern "C" {
 
-bool syle_ap_imcr_io(uint64_t g[15], uint64_t rip, uint64_t qualification, unsigned len, uint8_t *imcr_index,
-                     uint8_t *imcr, void *ctx, size_t (*io_fetch)(void *, uint64_t, uint8_t[15]),
-                     bool (*vmwrite)(void *, uint32_t, uint64_t)) {
-    return g && imcr_index && imcr &&
-           syle::vm_runtime::ap_imcr_io(g, rip, qualification, len, *imcr_index, *imcr, ctx, io_fetch, vmwrite);
-}
-
-void syle_ap_cpu_identity(uint32_t leaf, uint32_t sub, unsigned id, unsigned vcpu_count, bool advertise_topology,
-                          struct fcp_result *r) {
-    if (r) {
-        syle::vm_runtime::ap_cpu_identity(leaf, sub, id, vcpu_count, advertise_topology, *r);
+    bool syle_ap_imcr_io(uint64_t g[15], uint64_t rip, uint64_t qualification, unsigned len, uint8_t *imcr_index,
+                         uint8_t *imcr, void *ctx, size_t (*io_fetch)(void *, uint64_t, uint8_t[15]),
+                         bool (*vmwrite)(void *, uint32_t, uint64_t)) {
+        return g && imcr_index && imcr &&
+               syle::vm_runtime::ap_imcr_io(g, rip, qualification, len, *imcr_index, *imcr, ctx, io_fetch, vmwrite);
     }
-}
 
-bool syle_ap_clock_read_exit(uint64_t reason, void *ctx, bool (*vmread)(void *, uint32_t, uint64_t *)) {
-    return syle::vm_runtime::ap_clock_read_exit(reason, ctx, vmread);
-}
+    void syle_ap_cpu_identity(uint32_t leaf, uint32_t sub, unsigned id, unsigned vcpu_count, bool advertise_topology,
+                              struct fcp_result *r) {
+        if (r) {
+            syle::vm_runtime::ap_cpu_identity(leaf, sub, id, vcpu_count, advertise_topology, *r);
+        }
+    }
 
-bool syle_ap_nested_register_exit(uint64_t reason, void *ctx, bool (*vmread)(void *, uint32_t, uint64_t *)) {
-    return syle::vm_runtime::ap_nested_register_exit(reason, ctx, vmread);
-}
+    bool syle_ap_clock_read_exit(uint64_t reason, void *ctx, bool (*vmread)(void *, uint32_t, uint64_t *)) {
+        return syle::vm_runtime::ap_clock_read_exit(reason, ctx, vmread);
+    }
+
+    bool syle_ap_nested_register_exit(uint64_t reason, void *ctx, bool (*vmread)(void *, uint32_t, uint64_t *)) {
+        return syle::vm_runtime::ap_nested_register_exit(reason, ctx, vmread);
+    }
 
 }  // extern "C"
+
+extern "C" {
+#include "../../hv/core/firmware_ap.h"
+#include "../../hv/firmware_apic_exit.h"
+#include "../../hv/firmware_mmio_memory.h"
+#include "../../hv/firmware_timer_100m_mmio.h"
+#include "../../hv/guest_mmio_mov.h"
+#include "vcpu/guest_apic.h"
+#include "vcpu/events.h"
+#include "vcpu/lapic_register.h"
+}
+
+extern "C" bool syle_ap_lapic_poll(guest_apic *apic, uint64_t reference, uint64_t origin, uint64_t *backlog,
+                                   unsigned id, uint64_t *now,
+                                   void (*trace)(unsigned, const guest_apic *, uint64_t, uint64_t)) {
+    constexpr unsigned scale = 10 * LAPIC_TIMER_BASE_TICKS;
+    if (reference < origin || reference - origin > UINT64_MAX / scale)
+        return false;
+    *now = (reference - origin) * scale;
+
+    // A periodic timer may expire with its vector already in IRR.
+    const unsigned vector = apic->timer.lvt & 255u;
+    const bool pending = (apic->irq.irr[vector / 32u] & (UINT32_C(1) << (vector % 32u))) != 0;
+    const uint64_t deadline = apic->timer.deadline;
+    if (!guest_apic_poll(apic, *now))
+        return false;
+    if (trace)
+        trace(id, apic, *now, deadline);
+    if (!(apic->irq.svr & 0x100u) || (apic->timer.lvt & 0x30000u) != 0x20000u) {
+        *backlog = 0;
+        return true;
+    }
+    const uint64_t expired = apic->timer.last_expirations;
+    if (expired) {
+        const uint64_t excess = expired - !pending;
+        if (excess > UINT64_MAX - *backlog)
+            return false;
+        *backlog += excess;
+    } else if (*backlog && !pending) {
+        if (!guest_apic_enqueue(apic, vector, false))
+            return false;
+        --*backlog;
+    }
+    return true;
+}
+
+extern "C" bool syle_ap_lapic_stage(guest_apic *apic, struct vcpu_event_commit *commit, unsigned id, unsigned *injected,
+                                    bool (*rd)(uint32_t, uint64_t *), bool (*wr)(void *, uint32_t, uint64_t),
+                                    void (*blocked)(unsigned, bool, uint64_t, uint64_t)) {
+    uint8_t vector;
+    uint64_t flags = 0, block = 0, event = 0;
+    const bool selected = guest_apic_select(apic, &vector);
+    if (selected && (!rd(0x6820, &flags) || !rd(0x4824, &block) || !rd(0x4016, &event)))
+        return false;
+    if (!selected || !(flags & 512u) || (block & 3u) || event) {
+        if (blocked)
+            blocked(id, selected, flags, block);
+        return true;
+    }
+    if (!vcpu_event_stage_irq(commit, apic, vector, nullptr, wr))
+        return false;
+    *injected = vector;
+    return true;
+}
+
+extern "C" bool syle_ap_lapic_access(guest_apic *apic, unsigned id, uint32_t off, bool write, uint32_t *value,
+                                     uint64_t now, unsigned *svr_changes, uint64_t *backlog,
+                                     volatile uint8_t *tpr_shadow, bool (*eoi)(unsigned)) {
+    const uint32_t old_lvt = apic->timer.lvt;
+    guest_apic_effect effect{};
+    if (!syle_lapic_register_mmio(apic, off, write, value, now, &effect))
+        return false;
+    if (id && write && off == 0x80 && tpr_shadow)
+        *tpr_shadow = apic->irq.tpr;
+    if (effect.level && eoi && !eoi(effect.vector))
+        return false;
+    if (write && off == 0xf0 && !id)
+        ++*svr_changes;
+    if (write && (off == 0x380 || apic->timer.lvt != old_lvt))
+        *backlog = 0;
+    return true;
+}
+
+extern "C" bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
+                                  guest_apic *(*lookup)(unsigned),
+                                  void (*delivered)(unsigned, unsigned, unsigned, bool, bool)) {
+    const bool nmi = ((command >> 8) & 7) == 4;
+    const unsigned vector = command & 255u;
+    if (nmi ? (!allow_nmi || (command & ~UINT32_C(0xc4cff))) : ((command & ~UINT32_C(0xc48ff)) || vector < 16))
+        return false;
+    const unsigned shorthand = (command >> 18) & 3u, dest = high >> 24;
+    const bool logical = (command & 0x800) != 0;
+    unsigned first = 0, end = count;
+    if (shorthand == 1 || (!shorthand && !logical && dest != 255)) {
+        first = shorthand ? sender : dest;
+        if (first >= end)
+            return true;
+        end = first + 1;
+    }
+    for (unsigned id = first; id < end; ++id) {
+        guest_apic *target = lookup(id);
+        if (!guest_apic_target(sender, id, target->dfr, target->ldr, dest, command))
+            continue;
+        if (nmi) {
+            if (delivered)
+                delivered(sender, id, 2, true, false);
+            target->nmi_pending = true;
+            continue;
+        }
+        const bool fresh = !(target->irq.irr[vector / 32u] & (UINT32_C(1) << (vector % 32u)));
+        if (!(vector < 32 ? lapic_enqueue_fixed(&target->irq, vector) : guest_apic_enqueue(target, vector, false)))
+            return false;
+        if (delivered)
+            delivered(sender, id, vector, false, fresh);
+    }
+    return true;
+}
+
+namespace {
+    struct ap_continuation {
+            const syle_ap_continue_ops &ops;
+            syle_ap_continue_state ap{};
+            uint64_t slot_start, continuation_start{};
+            bool collected;
+    };
+
+    vm_round_outcome ap_fail(ap_continuation &s, const char *phase, bool current_exit) noexcept {
+        s.ap.failure = phase;
+        s.ap.current_exit = current_exit;
+        (void)s.ops.call(s.ops.ctx, SYLE_AP_REPORT_FAILURE, &s.ap);
+        return VM_ROUND_FAILED;
+    }
+
+    vm_round_outcome ap_continue(void *context, uint32_t burst) {
+        auto &s = *static_cast<ap_continuation *>(context);
+        const auto call = [&](syle_ap_continue_action action) {
+            return s.ops.call(s.ops.ctx, action, &s.ap);
+        };
+        if (s.ops.runtime_smp && !call(SYLE_AP_UPDATE_TSC))
+            return ap_fail(s, "burst.update_tsc", false);
+
+        const bool ok = (s.collected || call(SYLE_AP_COLLECT)) && call(SYLE_AP_DISPATCH);
+        s.collected = false;
+        s.ap.vector = 0;
+        if (!ok || !call(SYLE_AP_READ_STATE))
+            return VM_ROUND_FAILED;
+        if (s.ap.stop || !s.ap.handoff || !s.ap.runnable)
+            return VM_ROUND_YIELD;
+        if (s.ap.nested && call(SYLE_AP_NESTED_REGISTER))
+            return VM_ROUND_CONTINUE;
+
+        const bool ordinary = s.ap.reason != 40 && s.ap.reason != 52;
+        const bool hpet = s.ap.reason == 48 && (s.ap.operand >> 12) == 0xfed00;
+        const bool high_priority = s.ap.tpr >= 0xd0 && ordinary;
+        if (s.ops.windows_policy && burst < 7 && (hpet || high_priority)) {
+            if (!call(SYLE_AP_SAMPLE_CLOCK))
+                return ap_fail(s, "burst.clock_sample", true);
+            *s.ops.reference = s.ap.reference;
+            if (!s.continuation_start)
+                s.continuation_start = s.ap.reference;
+            if (s.ap.reference - s.continuation_start >= 2500)
+                return VM_ROUND_YIELD;
+            return call(SYLE_AP_PREPARE_ENTRY) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
+        }
+        if (burst < 3 && call(SYLE_AP_READ_CLOCK))
+            return VM_ROUND_CONTINUE;
+        if (s.ops.runtime_smp && s.ap.vcpu_count > 8 && burst < 15 && ordinary) {
+            if (!call(SYLE_AP_SAMPLE_CLOCK))
+                return ap_fail(s, "burst.clock_sample", true);
+            if (s.ap.reference - s.slot_start < 1500) {
+                *s.ops.reference = s.ap.reference;
+                return call(SYLE_AP_PREPARE_ENTRY) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
+            }
+        }
+        return VM_ROUND_YIELD;
+    }
+}  // namespace
+
+extern "C" bool syle_ap_dispatch_burst(syle_vm_handle vm, const syle_ap_continue_ops *ops, bool collected,
+                                       unsigned vector) {
+    if (!ops || !ops->call || !ops->reference)
+        return false;
+    ap_continuation state{*ops, {}, *ops->reference, 0, collected};
+    state.ap.vector = vector;
+    return syle_vm_ctx_repeat(vm, 16, ap_continue, &state);
+}
+
+extern "C" syle_ap_exit_check syle_ap_check_exit(const vm_exit_info *exit, unsigned id, uint64_t page,
+                                                 vm_exit_receipt *receipt) {
+    if (!vm_exit_receipt_read(exit, id, page, receipt) || receipt->reason >> 16)
+        return SYLE_AP_EXIT_SNAPSHOT;
+    switch (receipt->reason) {
+        case 0:
+        case 14:
+        case 28:
+        case 29:
+        case 30:
+        case 48:
+        case 54:
+            if (!(exit->valid & CPU_EXIT_QUALIFICATION))
+                return SYLE_AP_EXIT_QUALIFICATION;
+            break;
+    }
+    return SYLE_AP_EXIT_VALID;
+}
+
+namespace {
+    struct ap_entry {
+            const syle_ap_entry_ops &ops;
+            syle_ap_entry_state state{};
+
+            bool call(syle_ap_entry_operation op) {
+                return ops.call(ops.ctx, op, &state);
+            }
+
+            bool fail(const char *phase) {
+                state.failure = phase;
+                (void)call(SYLE_AP_FAIL_ENTRY);
+                return false;
+            }
+
+            bool in_lane(syle_ap_entry_operation op, const char *phase) {
+                if (!call(SYLE_AP_SWITCH_IN))
+                    return fail(phase);
+                const bool ok = call(op);
+                return call(SYLE_AP_SWITCH_OUT) && ok;
+            }
+    };
+}  // namespace
+
+extern "C" bool syle_ap_step(unsigned id, const syle_ap_entry_ops *ops) {
+    if (!id || !ops || !ops->call)
+        return false;
+    ap_entry a{*ops};
+    a.state.id = id;
+    if (!a.call(SYLE_AP_SYNC_CLOCK) || !a.call(SYLE_AP_SAMPLE_TIMER) || !a.call(SYLE_AP_SWITCH_IN))
+        return false;
+    const bool ok = a.call(SYLE_AP_TRACE_ENTER) && a.call(SYLE_AP_RESUME_NESTED) &&
+                    (a.state.nested || (a.call(SYLE_AP_PRIME) && a.call(SYLE_AP_DRAIN)));
+    const bool left = a.call(SYLE_AP_SWITCH_OUT);
+    return a.call(SYLE_AP_TRACE_LEAVE) && left && ok;
+}
+
+extern "C" bool syle_ap_group(unsigned count, uint64_t low_mask, uint64_t high_mask, lvs_result *bsp_outcome,
+                              const syle_ap_entry_ops *ops) {
+    constexpr unsigned capacity = 128;
+    if (!count || count > capacity || !ops || !ops->call)
+        return false;
+    ap_entry a{*ops};
+    a.state.low_mask = low_mask;
+    a.state.high_mask = high_mask;
+    a.state.bsp_outcome = bsp_outcome;
+    unsigned vectors[capacity]{};
+    const auto in_mask = [&](unsigned id) {
+        return (id < 64 ? low_mask : high_mask) & (UINT64_C(1) << (id % 64u));
+    };
+
+    for (unsigned id = 1; id < count; ++id) {
+        if (!in_mask(id))
+            continue;
+        a.state.id = id;
+        if (!a.call(SYLE_AP_SAMPLE_TIMER))
+            return a.fail("prepare.clock_sample");
+        if (!a.in_lane(SYLE_AP_PRIME, "prepare.switch_vmcs"))
+            return false;
+        vectors[id] = a.state.vector;
+    }
+    if (!a.call(SYLE_AP_RUN_GROUP))
+        return false;
+
+    // Settle every entry receipt before dispatch can deliver an IPI to another lane.
+    for (unsigned id = 1; id < count; ++id) {
+        if (!in_mask(id))
+            continue;
+        a.state.id = id;
+        a.state.vector = vectors[id];
+        if (!a.in_lane(SYLE_AP_SETTLE, "collect.switch_vmcs"))
+            return false;
+    }
+    a.state.vectors = vectors;
+    if (!a.call(SYLE_AP_GROUP_TRACE))
+        return false;
+
+    a.state.collected = true;
+    a.state.vector = 0;
+    for (unsigned id = 1; id < count; ++id) {
+        if (!in_mask(id))
+            continue;
+        a.state.id = id;
+        if (!a.in_lane(SYLE_AP_DRAIN, "dispatch.switch_vmcs"))
+            return false;
+    }
+    return true;
+}
+
+extern "C" bool syle_ap_cr_exit(const syle_ap_cpu_exit *a, uint64_t len, uint64_t q) {
+    constexpr unsigned indices[]{0, 2, 3, 1, 15, 6, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14};
+    const unsigned cr = q & 15u, access = (q >> 4) & 3u, index = (q >> 8) & 15u;
+    if ((q & ~UINT64_C(0xf3f)) || access > 1)
+        return false;
+    auto &mode = *a->mode;
+    const auto get_reg = [&](uint64_t &out) {
+        if (index == 4)
+            return a->read(0x681c, &out);
+        out = a->gpr[indices[index]];
+        return true;
+    };
+    const auto put_reg = [&](uint64_t value) {
+        if (index == 4)
+            return a->write(0x681c, value);
+        a->gpr[indices[index]] = value;
+        return true;
+    };
+    if (cr == 8 && a->windows_policy && mode.ia32e && a->handoff) {
+        uint64_t cs, flags;
+        if (!a->read(0x0802, &cs) || (cs & 3) || !a->read(0x6820, &flags))
+            return false;
+        if (!access) {
+            uint64_t value;
+            if (!get_reg(value) || value > 15)
+                return false;
+            *a->tpr = static_cast<uint8_t>(value << 4);
+        } else if (!put_reg(*a->tpr >> 4)) {
+            return false;
+        }
+        return (!(flags & 0x10000) || a->write(0x6820, flags & ~UINT64_C(0x10000))) && a->write(0x681e, a->rip + len);
+    }
+    if (cr != 0 && cr != 3 && cr != 4)
+        return false;
+    const fcm_register reg = cr == 0 ? FCM_CR0 : cr == 3 ? FCM_CR3 : FCM_CR4;
+    if (!access) {
+        uint64_t value;
+        cpu_control_state next;
+        if (!get_reg(value))
+            return false;
+        *a->last_operand = value;
+        if (!a->mode_write(&mode, reg, value, &next))
+            return false;
+        if (a->windows_policy && cr == 3 && mode.ia32e) {
+            if (!a->write(0x6802, next.cr3))
+                return false;
+            mode.cr3 = next.cr3;
+        } else if (!a->mode_commit(&mode, &next)) {
+            return false;
+        }
+    } else if (!put_reg(cr == 0 ? mode.cr0 : cr == 3 ? mode.cr3 : mode.cr4)) {
+        return false;
+    }
+    return a->write(0x681e, a->rip + len);
+}
+
+extern "C" bool syle_ap_halt_exit(const syle_ap_cpu_exit *cpu, uint64_t len) {
+    uint64_t flags, block;
+    if (len != 1 || !cpu->read(0x6820, &flags) || !cpu->read(0x4824, &block) || (block & ~UINT64_C(0xb)) ||
+        (block & 3) == 3 || ((block & 3) && !cpu->write(0x4824, block & ~UINT64_C(3))))
+        return false;
+    *cpu->halt_if = (flags & 512) != 0;
+    *cpu->runnable = false;
+    return cpu->write(0x681e, cpu->rip + len);
+}
+
+extern "C" bool syle_ap_mmio_exit(const syle_ap_mmio *ap) {
+    static const unsigned indices[] = {0, 2, 3, 1, 15, 6, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14};
+    fat_exit e{};
+    e.reason = 48;
+    e.rip = ap->rip;
+    e.qualification = ap->qualification;
+    fmm_memory m{};
+    m.memory = ap->memory;
+    m.ap_startup_cache_state = true;
+    m.advanced_ept_info = ap->advanced_ept;
+    uint64_t ar, cs, vector, event;
+    if (!ap->read(0x2400, &e.physical) || !ap->read(0x640a, &e.linear) || !ap->read(0x681c, &e.rsp) ||
+        !ap->read(0x6820, &e.rflags) || !ap->read(0x4824, &e.blocking) || !ap->read(0x6822, &e.pending_debug) ||
+        !ap->read(0x681a, &e.dr7) || !ap->read(0x4016, &event) || !ap->read(0x4408, &vector) ||
+        !ap->read(0x680c, &e.ds_base) || !ap->read(0x6806, &e.es_base) || !ap->read(0x680a, &e.ss_base) ||
+        !ap->read(0x6800, &m.cr0) || !ap->read(0x6802, &m.cr3) || !ap->read(0x6804, &m.cr4) ||
+        !ap->read(0x2806, &m.efer) || !ap->read(0x6808, &m.cs_base) || !ap->read(0x4816, &ar) || !ap->read(0x0802, &cs))
+        return false;
+    m.cs_ar = ar;
+    m.cs_selector = cs;
+    e.vectoring = vector & 0x80000000;
+    e.entry_event = event;
+    *ap->operand = e.physical;
+    const int status = ap->device(&m, &e, ap->gpr, ap->id);
+    if (status >= 0)
+        return status == 1;
+    struct guest_mmio_mov mov;
+    if (!ap->decode(&m, &e, ap->gpr, &mov))
+        return false;
+    uint32_t offset = e.physical - 0xfee00000, value = mov.store_value;
+    *ap->value = value;
+    struct guest_apic_effect effect{};
+    if (!mov.write && offset == 0x20)
+        value = ap->id << 24;
+    /* The AP has no wired LINT pins in this topology. The legacy PIC is
+     * connected exclusively to BSP LINT0. Preserve the programmed LVTs. */
+    else if (ap->handoff) {
+        if (offset == 0x310) {
+            if (mov.write)
+                ap->lapic->icr = ((uint64_t)(value & 0xff000000) << 32) | (uint32_t)ap->lapic->icr;
+            else
+                value = ap->lapic->icr >> 32;
+        } else if (offset == 0x300) {
+            if (mov.write) {
+                if (!ap->ipi(ap->id, ap->lapic->icr >> 32, value))
+                    return false;
+                ap->lapic->icr = (ap->lapic->icr & ~UINT64_C(0xffffffff)) | value;
+            } else
+                value = (uint32_t)ap->lapic->icr;
+        } else if (!ap->lapic_io(ap->id, offset, mov.write, &value))
+            return false;
+    } else if (mov.write && offset == 0x350 && value == 0x700)
+        ap->lapic->lvt[3] = value;
+    else if (mov.write && offset == 0x360 && value == 0x400)
+        ap->lapic->lvt[4] = value;
+    else if (mov.write && offset == 0xf0 && !(value & ~0x1ffu))
+        ap->lapic->irq.svr = value | 15;
+    else if (offset == 0x320 || offset == 0x380 || offset == 0x390 || offset == 0x3e0) {
+        if (ft100_mmio_access(ap->timer, ap->epoch, ap->reference, !!(ap->lapic->irq.svr & 0x100), offset, 4, mov.write,
+                              &value) != FT100_OK)
+            return false;
+    } else if ((mov.write && offset == 0x300) || !guest_apic_mmio(ap->lapic, offset, 4, mov.write, &value, 0, &effect))
+        return false;
+    if ((e.rflags & 0x10000) && !ap->write(0x6820, e.rflags & ~UINT64_C(0x10000)))
+        return false;
+    if (!mov.write) {
+        if (mov.reg == 4) {
+            if (!ap->write(0x681c, value))
+                return false;
+        } else
+            ap->gpr[indices[mov.reg]] = value;
+    }
+    return ap->write(0x681e, mov.next_rip);
+}
+
+extern "C" bool syle_ap_start(const syle_ap_start_ops *ops, uint32_t high, uint32_t command) {
+    if (!ops || !ops->selected || !ops->aps || !ops->switch_page ||
+        !ops->write || !ops->reset || !ops->restore_failed) {
+        return false;
+    }
+    const unsigned shorthand = (command >> 18) & 3u;
+    const unsigned delivery = (command >> 8) & 7u;
+    const unsigned dest = high >> 24;
+    const unsigned vector = command & 255u;
+    if ((command & ~UINT32_C(0xcc7ff)) || (delivery != 5u && delivery != 6u) || (delivery == 5u && vector) ||
+        (shorthand != 3u && (shorthand || !dest || dest >= ops->count))) {
+        return false;
+    }
+    const unsigned previous = *ops->selected;
+    for (unsigned id = 1; id < ops->count; ++id) {
+        if (shorthand != 3u && id != dest) {
+            continue;
+        }
+        *ops->selected = id;
+        bool ok = true;
+        if (delivery == 5u) {
+            if (!(command & 0x8000u) || (command & 0x4000u)) {
+                ok = ops->reset(ops->ctx, id);
+            }
+        } else {
+            auto &ap = ops->aps[id - 1u];
+            if (ap.initialized) {
+                const auto page = ap.page;
+                if (!page || !ops->switch_page(ops->ctx, ops->bsp_page, page)) {
+                    *ops->selected = previous;
+                    return false;
+                }
+                ok = ops->write(ops->ctx, 0x0802, vector << 8) && ops->write(ops->ctx, 0x6808, vector << 12) &&
+                     ops->write(ops->ctx, 0x681e, 0);
+                if (!ops->switch_page(ops->ctx, page, ops->bsp_page)) {
+                    ops->restore_failed(ops->ctx);
+                    ok = false;
+                }
+                if (ok) {
+                    ap.initialized = false;
+                    ap.runnable = true;
+                }
+            }
+        }
+        *ops->selected = previous;
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+extern "C" bool syle_ap_reset_cpu(const syle_ap_reset *reset) {
+    if (!reset || !reset->ap || !reset->reset_gpr || !reset->backlog || !reset->switch_page || !reset->read ||
+        !reset->write || !reset->program_reset || !reset->mode_commit || !reset->restore_failed) {
+        return false;
+    }
+    auto *ctx = reset->ctx;
+    auto &ap = *reset->ap;
+    if (!ap.page || !reset->switch_page(ctx, reset->bsp_page, ap.page)) {
+        return false;
+    }
+    auto &cpu = ap.execution;
+    // INIT is not a cold reset: retain the FP image, MSR bank, cache bits and PAT.
+    cpu_control_state mode{};
+    mode.cr0 = (cpu.mode.cr0 & UINT64_C(0x60000000)) | 16;
+    uint64_t pat;
+    const bool ok = reset->read(ctx, 0x2804, &pat) && reset->program_reset(ctx) && reset->write(ctx, 0x2804, pat) &&
+                    reset->mode_commit(&cpu.mode, &mode) &&
+                    (!reset->handoff || reset->write(ctx, 0x4004, reset->exception_bitmap)) &&
+                    (!reset->bind_irq || reset->bind_irq(ctx));
+    if (!reset->switch_page(ctx, ap.page, reset->bsp_page)) {
+        reset->restore_failed(ctx);
+        return false;
+    }
+    if (!ok) {
+        return false;
+    }
+    for (unsigned i = 0; i < 15; ++i) {
+        cpu.native.gpr[i] = reset->reset_gpr[i];
+    }
+    cpu.native.cr2 = 0;
+    if (reset->debug_pf) {
+        cpu.debug_pf = {};
+    }
+    if (reset->vmx_tsc_policy) {
+        ap.win_tsc = {};
+        cpu.native_paging = false;
+        ap.spin_rip = ap.spin_retry = 0;
+    }
+    cpu.debug = {};
+    *reset->backlog = 0;
+    if (reset->pending_ipi) {
+        for (unsigned i = 0; i < 256; ++i) {
+            reset->pending_ipi[i] = 0;
+        }
+    }
+    guest_apic_init_mode(&cpu.lapic, 0, false);
+    ap.timer = {};
+    if (!ft100_mmio_init(&ap.timer, reset->epoch, reset->reference, reset->max_gap)) {
+        return false;
+    }
+    cpu.gp = {};
+    ap.initialized = true;
+    ap.runnable = false;
+    ap.halt_if = false;
+    if (reset->runtime_smp) {
+        ap.pause_until = 0;
+        ap.tsc_sequence = 0;
+    }
+    ++ap.starts;
+    return true;
+}

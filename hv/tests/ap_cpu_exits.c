@@ -1,15 +1,18 @@
-#include "../firmware_cpu_mode.h"
+#include "../mach_profile.h"
+#include "../../hvpp/vm/ap_runtime.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 static struct {
  struct {uint64_t gpr[15];} native;
  struct cpu_control_state mode;
+ struct {struct {uint8_t tpr;} irq;} lapic;
 } execution;
 static struct {
  uint64_t last_rip,last_operand;
  bool halt_if,runnable;
 } firmware_ap;
+static struct {struct {bool handoff;} smp;} firmware_vm;
 static uint64_t flags,blocking,rsp;
 static unsigned reads,writes,fail_read,fail_write;
 static uint32_t fields[3];

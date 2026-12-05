@@ -10,6 +10,6 @@ s=Path(sys.argv[1]).read_text()
 Path(sys.argv[2]).write_text(s[s.index('static bool firmware_ap_collect_exit'):s.index('static enum vm_exit_action firmware_ap_dispatch_cb')])
 PY
 for flags in "" "-DSYLE_WINDOWS_GUEST"; do
- cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined $flags -I"$tmp" "$here/ap_exit_receipt.c" -o "$tmp/test"
+ python3 "$here/../../tools/host_cc.py" -std=c11 -ffunction-sections -Wl,--gc-sections -Wall -Wextra -Werror -fsanitize=address,undefined $flags -I"$tmp" "$here/ap_exit_receipt.c" "$here/../../hvpp/vm/ap_runtime.cpp" -o "$tmp/test"
  ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 done

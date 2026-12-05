@@ -40,7 +40,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/runtime_parallel.cpp
     ${hvpp}/vm/persistent_runtime.cpp
     ${hvpp}/vm/legacy_disk_runtime.cpp
-    ${hvpp}/vm/ap_runtime.cpp
     ${hvpp}/mach/umach.cpp
     ${hvpp}/vm/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
