@@ -25,3 +25,7 @@ target_sources(syle_hv PRIVATE
 
 # The pure MOV planner is shared by both the base and full UEFI runtime.
 target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/guest_mmio_mov.cpp)
+
+if(NESTED AND SYLE_UEFI_RUNTIME)
+    target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_glue.cpp)
+endif()

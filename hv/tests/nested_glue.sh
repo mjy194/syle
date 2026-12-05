@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+n="$root/hvpp/hv/vmx/nested"
+python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g \
+ -ffunction-sections -fdata-sections -Wl,--gc-sections -fsanitize=address,undefined -fno-sanitize-recover=all \
+ "$root/hvpp/tests/nested_glue.cpp" "$n/vmx_nested_glue.cpp" "$n/vmx_nested_vmcs_state.cpp" \
+ "$n/vmx_nested_shadow_ept.cpp" "$n/nested_ept_sparse.c" "$n/nested_ept.c" -o "$tmp/test"
+ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
+echo 'Nested glue: explicit timer profile, clear-before-release, retained suspended CPU and idempotence PASS'

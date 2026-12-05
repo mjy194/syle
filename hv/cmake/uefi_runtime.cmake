@@ -284,7 +284,8 @@ if(WINDOWS OR RUNTIME_VCPUS OR NESTED_VMX_TIMER)
 endif()
 # This C++ translation unit reads the firmware-owned nested_l1_context.
 # Use the same source-local layout switches as the observer.
-set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp)
+set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
+    ${hvpp}/hv/vmx/nested/vmx_nested_glue.cpp)
 if(WINDOWS)
     target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/boot/guest_irq_runtime.cpp)
 endif()
@@ -304,6 +305,7 @@ if(NESTED)
     set_property(SOURCE ${host_pool_users} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
         ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp
+        ${hvpp}/hv/vmx/nested/vmx_nested_glue.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)
 endif()
 if(KERNEL_DEBUG)
