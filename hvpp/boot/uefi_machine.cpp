@@ -1,14 +1,25 @@
 #include "uefi_machine.hpp"
-#include "uefi_machine.h"
 
 #include <new>
+
 #include "../hv/vmx/vmx_backend.hpp"
+
+namespace {
+    constexpr syle_uefi_machine_config default_machine_config{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u,
+                                                               false, false, false};
+}
 
 namespace syle::boot {
 
     bool uefi_machine::configure(const hv_backend_ops &backend, const vm_exit_handlers &handlers,
                                  const uefi_machine_ops &ops) noexcept {
-        if (_phase != machine_phase::idle || _tx.is_busy() || _tx.is_failed() || !ops.run_round)
+        return configure(default_machine_config, backend, handlers, ops);
+    }
+
+    bool uefi_machine::configure(const syle_uefi_machine_config &cfg, const hv_backend_ops &backend,
+                                 const vm_exit_handlers &handlers, const uefi_machine_ops &ops) noexcept {
+        if (_phase != machine_phase::idle || _tx.is_busy() || _tx.is_failed() || !ops.run_round ||
+            !valid_config(cfg))
             return false;
         if (!_hv.bind_backend(&backend))
             return false;
@@ -29,6 +40,7 @@ namespace syle::boot {
             return false;
 
         _ops = ops;
+        _config = cfg;
         _reset_latched = false;
         _poweroff_latched = false;
         _phase = machine_phase::configured;
@@ -80,6 +92,8 @@ namespace syle::boot {
             _phase = machine_phase::faulted;
             return false;
         }
+        if (!is_configured() || _phase == machine_phase::faulted || _tx.is_failed())
+            return false;
         if (_ops.quiesce_all && !_ops.quiesce_all(_ops.ctx)) {
             _tx.latch_failed();
             _phase = machine_phase::faulted;
@@ -89,14 +103,24 @@ namespace syle::boot {
         return true;
     }
 
-    bool uefi_machine::shutdown() noexcept {
-        if (!quiesce())
+    bool uefi_machine::flush_storage() noexcept {
+        if (!is_configured() || _phase == machine_phase::faulted || _tx.is_busy() || _tx.is_failed())
             return false;
-        if (_ops.flush_storage && !_ops.flush_storage(_ops.ctx)) {
+        if (!_ops.flush_storage)
+            return true;
+        detail::atomic_tx_guard guard(_tx, 0u);
+        if (!guard.admitted() || !_ops.flush_storage(_ops.ctx) || _tx.is_failed()) {
             _tx.latch_failed();
             _phase = machine_phase::faulted;
             return false;
         }
+        guard.commit();
+        return true;
+    }
+
+    bool uefi_machine::shutdown() noexcept {
+        if (!quiesce() || !flush_storage())
+            return false;
         _phase = machine_phase::powered_off;
         return true;
     }
@@ -115,6 +139,7 @@ namespace syle::boot {
         _chipset.reset();
         _bsp_irq.reset();
         _ops = {};
+        _config = {};
         _reset_latched = false;
         _poweroff_latched = false;
         _tx.reset();
@@ -138,6 +163,13 @@ namespace {
     alignas(uefi_machine) constinit unsigned char uefi_machine_storage[sizeof(uefi_machine)]{};
     constinit uefi_machine *g_uefi_machine{};
     constinit c_bridge_state g_c_bridge{};
+
+    // The management owner serializes construction and explicit teardown.
+    uefi_machine &uefi_machine_singleton() noexcept {
+        if (!g_uefi_machine)
+            g_uefi_machine = ::new (uefi_machine_storage) uefi_machine();
+        return *g_uefi_machine;
+    }
 
     bool bridge_run_round(void *raw, syle::slice_outcome &out) noexcept {
         auto *st = static_cast<c_bridge_state *>(raw);
@@ -178,23 +210,47 @@ extern "C" {
 bool syle_uefi_machine_configure(void *ctx, bool (*run_round)(void *ctx, int *out_status),
                                  bool (*quiesce_all)(void *ctx), bool (*flush_storage)(void *ctx),
                                  bool (*release_all)(void *ctx)) {
-    if (!run_round)
+    return syle_uefi_machine_configure_ex(&default_machine_config, ctx, run_round, quiesce_all,
+                                          flush_storage, release_all);
+}
+
+bool syle_uefi_machine_configure_ex(const syle_uefi_machine_config *cfg,
+                                    void *ctx, bool (*run_round)(void *, int *),
+                                    bool (*quiesce_all)(void *), bool (*flush_storage)(void *),
+                                    bool (*release_all)(void *)) {
+    if (!cfg || !run_round || !uefi_machine::valid_config(*cfg))
         return false;
+    const auto config = *cfg;
     if (!syle_uefi_machine_reap())
         return false;
-    g_uefi_machine = ::new (uefi_machine_storage) uefi_machine();
+    auto &machine = uefi_machine_singleton();
     g_c_bridge = c_bridge_state{ctx, run_round, quiesce_all, flush_storage, release_all};
     const vm_exit_handlers empty_handlers{};
     const syle::boot::uefi_machine_ops ops{
         &g_c_bridge, bridge_run_round, bridge_quiesce, bridge_flush, bridge_release,
     };
-    if (g_uefi_machine->configure(syle::vmx_backend_ops(), empty_handlers, ops))
+    if (machine.configure(config, syle::vmx_backend_ops(), empty_handlers, ops))
         return true;
     // Failed configure has not installed the callbacks or acquired resources.
     g_uefi_machine->~uefi_machine();
     g_uefi_machine = nullptr;
     g_c_bridge = {};
     return false;
+}
+
+bool syle_uefi_machine_get_config(syle_uefi_machine_config *out) {
+    if (!out || !g_uefi_machine || !g_uefi_machine->is_configured())
+        return false;
+    *out = g_uefi_machine->config();
+    return true;
+}
+
+syle_uefi_machine_phase syle_uefi_machine_get_phase(void) {
+    return g_uefi_machine ? static_cast<syle_uefi_machine_phase>(g_uefi_machine->phase()) : SYLE_UEFI_PHASE_IDLE;
+}
+
+bool syle_uefi_machine_flush_storage(void) {
+    return g_uefi_machine && g_uefi_machine->flush_storage();
 }
 
 bool syle_uefi_machine_start(void) {

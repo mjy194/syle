@@ -18,7 +18,9 @@ struct host_context { bool entered; };
 enum machine_phase { machine_empty, machine_configured, machine_running, machine_quiesced };
 static enum machine_phase phase;
 static unsigned configurations, rounds, quiesces, resume_logs, fmg_observed;
-static bool fail_start, fail_round;
+static bool fail_start, fail_round, fail_stop_flush;
+static unsigned machine_flushes, backing_flushes;
+static bool (*machine_flush)(void *);
 static bool (*run_round)(void *, int *);
 
 static bool safe(void) { return true; }
@@ -47,14 +49,30 @@ static bool fmg_snapshot(struct firmware_vm *vm, uint64_t *out) {
 bool fwm_cpp_synchronize(struct firmware_memory *memory) { return memory == &firmware_vm.memory; }
 bool fwm_cpp_can_enter(const struct firmware_memory *memory) { return memory == &firmware_vm.memory; }
 
-bool syle_uefi_machine_configure(void *ctx, bool (*run)(void *, int *), bool (*quiesce)(void *),
-                                bool (*flush_storage)(void *), bool (*release)(void *)) {
-    assert(ctx == &firmware_vm && run && !quiesce && !flush_storage && !release);
+bool syle_uefi_machine_configure_ex(const struct syle_uefi_machine_config *cfg,
+                                    void *ctx, bool (*run)(void *, int *), bool (*quiesce)(void *),
+                                    bool (*flush_storage)(void *), bool (*release)(void *)) {
+    assert(ctx == &firmware_vm && run && !quiesce && flush_storage && !release);
+    assert(cfg && cfg->generation == firmware_vm.control.generation);
+    assert(cfg->vcpu_count == (firmware_vm.vcpu_count ? firmware_vm.vcpu_count : 1u));
+#ifdef SYLE_WINDOWS_GUEST
+    assert(cfg->profile.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && cfg->allow_warm_reset);
+#else
+    assert(cfg->profile.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !cfg->allow_warm_reset);
+#endif
+    assert(!cfg->nested_enabled && !cfg->passthrough_enabled);
     assert(phase == machine_empty);
     run_round = run;
+    machine_flush = flush_storage;
     ++configurations;
     phase = machine_configured;
     return true;
+}
+
+bool syle_uefi_machine_flush_storage(void) {
+    assert(phase == machine_running && machine_flush);
+    ++machine_flushes;
+    return machine_flush(&firmware_vm);
 }
 
 bool syle_uefi_machine_start(void) {
@@ -122,6 +140,9 @@ static bool firmware_display_present(struct firmware_memory *memory, const struc
 
 static bool flush(void *context) {
     assert(context == &firmware_vm);
+    ++backing_flushes;
+    if (fail_stop_flush)
+        return false;
 #ifdef SYLE_BOOT_PERF
     return !fail_flush;
 #else
@@ -148,6 +169,7 @@ static void fresh_generation(uint64_t generation, bool usb) {
     memset(&devices, 0, sizeof devices);
     phase = machine_empty;
     run_round = NULL;
+    machine_flush = NULL;
     firmware_vm.control.generation = generation;
     firmware_vm.control.prepared = true;
     firmware_vm.devices.state = &devices;
@@ -176,6 +198,7 @@ static int fmg_prepare(void *ctx, uint64_t profile) {
 static void start_and_stop(void) {
     assert(!fmg_start(&firmware_vm));
     assert(!fmg_stop(&firmware_vm));
+    assert(machine_flushes == 1 && backing_flushes == 1);
     assert(firmware_vm.control.paused && !firmware_vm.control.running &&
            phase == machine_quiesced && quiesces == 1);
 }
@@ -183,6 +206,19 @@ static void start_and_stop(void) {
 #ifndef SYLE_BOOT_PERF
 static void test_serial(const char *name) {
     fresh_generation(1, false);
+    if (!strcmp(name, "stop-before-start")) {
+        assert(!fmg_stop(&firmware_vm));
+        assert(phase == machine_empty && !machine_flushes && backing_flushes == 1 && !quiesces);
+        return;
+    }
+    if (!strcmp(name, "stop-flush-failed")) {
+        firmware_vm.vcpu_count = 2;
+        assert(!fmg_start(&firmware_vm));
+        fail_stop_flush = true;
+        assert(fmg_stop(&firmware_vm) && firmware_vm.control.failed && !firmware_vm.control.paused);
+        assert(machine_flushes == 1 && backing_flushes == 1 && !quiesces);
+        return;
+    }
     start_and_stop();
     fail_start = !strcmp(name, "start-failed");
     fail_round = !strcmp(name, "round-failed");

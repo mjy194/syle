@@ -8023,9 +8023,33 @@ static bool fmg_uefi_run_round(void *ctx,int *out_status){
  *out_status=SYLE_UEFI_STEP_CONTINUE;
  return true;
 }
+static bool fmg_uefi_flush_storage(void *ctx){
+ struct firmware_vm *vm=ctx;
+ const struct vrw_store *store=&vm->devices.backing.store;
+ return store->flush&&store->flush(store->ctx);
+}
 static int fmg_run_vm(struct firmware_vm *vm,bool resuming){
  if(!resuming&&!vm->control.running){
-  if(!syle_uefi_machine_configure(vm,fmg_uefi_run_round,NULL,NULL,NULL)||!syle_uefi_machine_start())
+  const struct syle_uefi_machine_config cfg={
+#ifdef SYLE_WINDOWS_GUEST
+   .profile={.acpi_profile=SYLE_ACPI_PROFILE_FULL_PC},
+#else
+   .profile={.acpi_profile=SYLE_ACPI_PROFILE_MINIMAL},
+#endif
+   .vcpu_count=vm->vcpu_count?vm->vcpu_count:1u,
+   .generation=vm->control.generation,
+#ifdef SYLE_NESTED_VMX
+   .nested_enabled=vm->nested_enabled,
+#endif
+#ifdef SYLE_PCI_PASSTHROUGH
+   .passthrough_enabled=true,
+#endif
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+   .allow_warm_reset=true,
+#endif
+  };
+  if(!syle_uefi_machine_configure_ex(&cfg,vm,fmg_uefi_run_round,NULL,fmg_uefi_flush_storage,NULL)||
+     !syle_uefi_machine_start())
    return fmg_failed_step(vm,__LINE__);
  }
  const int st=syle_uefi_machine_step(0);
@@ -8199,7 +8223,8 @@ static int fmg_stop(void*ctx){
 #ifdef SYLE_FIRMWARE_GRAPHICS
    !firmware_display_present(&vm->memory,&vm->devices.state->firmware_config.graphics,vm->bsp.firmware_apic.reference,true)||
 #endif
-   !firmware_vm.devices.backing.store.flush(firmware_vm.devices.backing.store.ctx)||!fmg_snapshot(vm,&vm->control.stop_hash)||
+   !(vm->control.running?syle_uefi_machine_flush_storage():fmg_uefi_flush_storage(vm))||
+   !fmg_snapshot(vm,&vm->control.stop_hash)||
    (vm->control.running&&!syle_uefi_machine_quiesce())){result=1;vm->control.failed=true;goto done;}
   vm->control.entries_at_stop=fmg_observed;vm->control.paused=true;
   vm->control.running=false;

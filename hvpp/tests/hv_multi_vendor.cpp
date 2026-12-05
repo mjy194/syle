@@ -517,6 +517,82 @@ namespace {
         assert(syle_uefi_machine_reap() && second.releases == 1u);
     }
 
+    void test_uefi_machine_config_and_flush() {
+        using machine = syle::boot::uefi_machine;
+        static_assert(machine::valid_config({{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false}));
+        static_assert(!machine::valid_config({}));
+        struct state {
+            unsigned rounds{}, flushes{}, quiesces{}, releases{};
+            bool fail{};
+        } probe{};
+        const auto run = [](void *raw, int *out) -> bool {
+            auto &st = *static_cast<state *>(raw);
+            ++st.rounds;
+            assert(!syle_uefi_machine_flush_storage() && st.flushes == 0u);
+            *out = SYLE_UEFI_STEP_CONTINUE;
+            return true;
+        };
+        const auto quiesce = [](void *raw) -> bool {
+            ++static_cast<state *>(raw)->quiesces;
+            return true;
+        };
+        const auto flush = [](void *raw) -> bool {
+            auto &st = *static_cast<state *>(raw);
+            ++st.flushes;
+            assert(!syle_uefi_machine_flush_storage());  // No recursive backing call.
+            return !st.fail;
+        };
+        const auto release = [](void *raw) -> bool {
+            ++static_cast<state *>(raw)->releases;
+            return true;
+        };
+
+        syle_uefi_machine_config out{};
+        out.generation = 7u;
+        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_IDLE);
+        assert(!syle_uefi_machine_get_config(&out) && out.generation == 7u);
+        assert(!syle_uefi_machine_flush_storage());
+        assert(!syle_uefi_machine_configure_ex(nullptr, &probe, run, quiesce, flush, release));
+        syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 128u, 45u, true, true, true};
+        assert(syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        cfg.vcpu_count = 0u;
+        assert(!syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        cfg.vcpu_count = 129u;
+        assert(!syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        cfg.vcpu_count = 1u;
+        using profile_value = std::underlying_type_t<syle_acpi_profile>;
+        const profile_value invalid_profile = 99;
+        std::memcpy(&cfg.profile.acpi_profile, &invalid_profile, sizeof invalid_profile);
+        assert(!syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        assert(probe.releases == 0u);
+        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_CONFIGURED);
+        assert(!syle_uefi_machine_get_config(nullptr));
+        assert(syle_uefi_machine_get_config(&out) && out.generation == 45u && out.vcpu_count == 128u &&
+               out.profile.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && out.nested_enabled &&
+               out.passthrough_enabled && out.allow_warm_reset);
+        assert(syle_uefi_machine_start() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_RUNNING);
+        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && probe.rounds == 1u);
+        assert(syle_uefi_machine_flush_storage() && probe.flushes == 1u);
+        assert(syle_uefi_machine_quiesce() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_QUIESCED);
+        probe.fail = true;
+        assert(!syle_uefi_machine_flush_storage() && probe.flushes == 2u);
+        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_FAULTED);
+        assert(!syle_uefi_machine_start() && !syle_uefi_machine_shutdown() && !syle_uefi_machine_flush_storage());
+        assert(probe.flushes == 2u && probe.quiesces == 1u);
+        assert(syle_uefi_machine_get_config(&out) && out.generation == 45u);  // Evidence retained.
+        assert(syle_uefi_machine_reap() && probe.releases == 1u);
+        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_IDLE && !syle_uefi_machine_get_config(&out));
+
+        probe.fail = false;
+        assert(syle_uefi_machine_configure(&probe, run, quiesce, flush, release));
+        assert(syle_uefi_machine_get_config(&out) && out.vcpu_count == 1u && out.generation == 0u &&
+               out.profile.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !out.nested_enabled &&
+               !out.passthrough_enabled && !out.allow_warm_reset);
+        assert(syle_uefi_machine_shutdown() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_POWERED_OFF);
+        assert(probe.flushes == 3u && probe.quiesces == 2u);
+        assert(syle_uefi_machine_reap() && probe.releases == 2u);
+    }
+
     void test_three_phase_redesign() {
         // Phase 1: ABI & vendor-neutral page roles + quiet retire
         static_assert(SYLE_HV_EQUARANTINED == SYLE_GUEST_EQUARANTINED);
@@ -735,6 +811,7 @@ int main() {
     test_cpp20_nested_vmcs_shadow_ept_and_parallel();
     test_three_phase_redesign();
     test_uefi_machine_c_bridge();
+    test_uefi_machine_config_and_flush();
     test_cpp20_direct_acpi_tables();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;
