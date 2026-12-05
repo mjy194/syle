@@ -321,6 +321,7 @@ int main() {
     assert(fwm_cpp_can_reset(&memory, true) && !fwm_cpp_can_reset(&memory, false));
     assert(memory.ram[0] == first_page && pages._live == full_count);
 #ifdef SYLE_WINDOWS_GUEST
+        assert(fwm_warm_reset_supported());
         static_cast<unsigned char *>(map(&pages, first_page))[0] = 0xa5;
         checks._retain = false;
         assert(!fwm_cpp_warm_reset(&memory, code, sizeof code));
@@ -346,8 +347,14 @@ int main() {
         assert(!static_cast<unsigned char *>(map(&pages, first_page))[0]);
         assert(static_cast<unsigned char *>(map(&pages, memory.ram[1]))[0] == 0x5a);
 #else
+        assert(!fwm_warm_reset_supported());
+        static_cast<unsigned char *>(map(&pages, first_page))[0] = 0xa5;
+        const auto maps_before_reset = pages._maps;
+        assert(!fwm_warm_reset(&memory, code, sizeof code));
         assert(!fwm_cpp_warm_reset(&memory, code, sizeof code));
+        assert(pages._maps == maps_before_reset);
         assert(info().phase == fwm_cpp_retained && info().generation == 2);
+        assert(static_cast<unsigned char *>(map(&pages, first_page))[0] == 0xa5);
 #endif
 
     checks._release = true;

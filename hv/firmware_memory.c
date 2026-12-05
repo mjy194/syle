@@ -163,6 +163,8 @@ fail:
 }
 
 #ifdef SYLE_WINDOWS_GUEST
+bool fwm_warm_reset_supported(void){return true;}
+
 /* All guest vCPUs must be stopped. Keep identity and permissions exact and
  * require single-context INVEPT before the next entry. */
 bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){
@@ -196,6 +198,11 @@ bool fwm_update_types(struct firmware_memory*m){
  }
 
  return true;
+}
+#else
+bool fwm_warm_reset_supported(void){return false;}
+bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){
+ (void)m;(void)code;(void)size;return false;
 }
 #endif
 

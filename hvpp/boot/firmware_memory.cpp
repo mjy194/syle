@@ -97,25 +97,21 @@ namespace syle::boot {
     }
 
     bool firmware_memory_owner::warm_reset(const uint8_t *code, size_t bytes) noexcept {
-#ifdef SYLE_WINDOWS_GUEST
-            struct request {
-                    firmware_memory *record;
-                    const uint8_t *code;
-                    size_t bytes;
-            } req{&_record, code, bytes};
-
-            return _physical.reinitialize(
-                [](void *ctx) {
-                    auto &r = *static_cast<request *>(ctx);
-                    return fwm_warm_reset(r.record, r.code, r.bytes);
-                },
-                &req);
-#else
-            (void)code;
-            (void)bytes;
+        if (!fwm_warm_reset_supported()) {
             return false;
-#endif
+        }
+        struct request {
+            firmware_memory *record;
+            const uint8_t *code;
+            size_t bytes;
+        } req{&_record, code, bytes};
 
+        return _physical.reinitialize(
+            [](void *ctx) {
+                auto &r = *static_cast<request *>(ctx);
+                return fwm_warm_reset(r.record, r.code, r.bytes);
+            },
+            &req);
     }
 
     fwm_cpp_info firmware_memory_owner::query() const noexcept {

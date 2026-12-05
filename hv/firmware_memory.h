@@ -100,8 +100,10 @@ static inline uint64_t fwm_leaf_type(const struct firmware_memory*m,uint64_t gpa
  (void)m;(void)gpa;return 6u<<3;
 #endif
 }
-#ifdef SYLE_WINDOWS_GUEST
+/* Check build support before starting a warm reset transaction. */
+bool fwm_warm_reset_supported(void);
 bool fwm_warm_reset(struct firmware_memory *,const uint8_t *code,size_t size);
+#ifdef SYLE_WINDOWS_GUEST
 bool fwm_update_types(struct firmware_memory*);
 #endif
 bool fwm_unmap_mmio_bar(struct firmware_memory*,unsigned slot);
