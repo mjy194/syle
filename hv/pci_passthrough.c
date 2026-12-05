@@ -2,6 +2,7 @@
 #include "pci_discovery.h"
 #include "pci_pt_model.h"
 #include "pci_mmio_window.h"
+#include "../hvpp/vm/devices/pci_pt_mapping.h"
 #include "../include/syle/host_dma.h"
 #include "../include/syle/host_memory.h"
 #include "../include/syle/host_block.h"
@@ -555,31 +556,30 @@ static struct pci_pt_dev *find_by_guest_dev(unsigned guest_dev) {
         if(pt.devs[i].active && pt.devs[i].guest_dev==guest_dev) return &pt.devs[i];
     return NULL;
 }
+static struct syle_pci_pt_bar_view bar_view(const struct pci_pt_bar *b) {
+    return (struct syle_pci_pt_bar_view){b->host,b->size,b->guest,b->io,b->wide,b->high};
+}
+static bool bar_mmio64_cb(uint64_t base,uint64_t size) {
+    return pci_mmio64_range(base,size);
+}
 static bool bar_valid(const struct pci_pt_dev *d,unsigned index) {
     const struct pci_pt_bar *b=&d->bars[index];
-    if(!b->size || b->high || !b->guest) return false;
-    uint64_t low=b->io?0xc000:UINT64_C(0x80000000);
-    uint64_t end=b->io?0xe000:UINT64_C(0xfeb00000);
-    bool low_range=b->guest>=low && b->size<=end-low && b->guest<=end-b->size;
-    if(!low_range && (b->io || !b->wide || !pci_mmio64_range(b->guest,b->size))) return false;
+    const struct syle_pci_pt_bar_view candidate=bar_view(b);
+    if(!syle_pci_pt_bar_range_valid(&candidate,bar_mmio64_cb)) return false;
     for(unsigned i=0;i<PCI_PT_MAX_DEVS;i++) {
         const struct pci_pt_dev *other=&pt.devs[i];
         if(!other->active) continue;
         for(unsigned j=0;j<6;j++) {
-            const struct pci_pt_bar *o=&other->bars[j];
-            if(o==b || !o->size || o->high || !o->guest || o->io!=b->io) continue;
-            if(b->guest<o->guest+o->size && o->guest<b->guest+b->size) return false;
+            if(&other->bars[j]==b) continue;
+            const struct syle_pci_pt_bar_view existing=bar_view(&other->bars[j]);
+            if(syle_pci_pt_bars_overlap(&candidate,&existing)) return false;
         }
     }
     return true;
 }
 static bool trapped_bar(const struct pci_pt_dev *d,unsigned i) {
-    const struct pci_pt_bar *b=&d->bars[i];
-    bool msix=d->phys_msix_cap && (i==(d->msix_table&7) || i==(d->msix_pba&7));
-    /* Sub-page BARs cannot expose unrelated registers in the same host page.
-     * Large MSI-X BARs retain forwarding until they support mixed leaf sizes. */
-    return b->size<4096 || (b->host&4095) ||
-           (b->size>0x200000 && (!pt.large_ept || msix || (b->host&0x1fffff)));
+    const struct syle_pci_pt_bar_view bar=bar_view(&d->bars[i]);
+    return syle_pci_pt_bar_trapped(&bar,i,d->phys_msix_cap!=0,d->msix_table,d->msix_pba,pt.large_ept);
 }
 static bool update_bars(struct pci_pt_dev *d,struct firmware_memory *mem,bool *flush) {
     for(unsigned i=0;i<6;i++) {
@@ -593,11 +593,10 @@ static bool update_bars(struct pci_pt_dev *d,struct firmware_memory *mem,bool *f
             if(flush) *flush=true;
         }
         if(target) {
-            struct fwm_mmio_hole holes[2]={0};
-            if(d->phys_msix_cap){
-                if(i==(d->msix_table&7))holes[0]=(struct fwm_mmio_hole){d->msix_table&~7u,d->phys_msix_count*16u};
-                if(i==(d->msix_pba&7))holes[1]=(struct fwm_mmio_hole){d->msix_pba&~7u,((d->phys_msix_count+63u)/64u)*8u};
-            }
+            struct syle_pci_pt_mmio_hole layout[2];
+            syle_pci_pt_msix_holes(i,d->phys_msix_cap!=0,d->msix_table,d->msix_pba,d->phys_msix_count,layout);
+            const struct fwm_mmio_hole holes[2]={{layout[0].offset,layout[0].size},
+                                               {layout[1].offset,layout[1].size}};
             bool ok=b->size>0x200000?
                 fwm_map_mmio_bar_large(mem,d->slot*6+i,target,b->host,b->size,false):
                 fwm_map_mmio_bar_filtered(mem,d->slot*6+i,target,b->host,b->size,holes);
@@ -619,9 +618,7 @@ static void sync_command(struct pci_pt_dev *d) {
     bool ready=true;
     for(unsigned i=0;i<6;i++)
         if(d->bars[i].size && !d->bars[i].high && !bar_valid(d,i)) ready=false;
-    /* Keep host MMIO access decoded; expose guest decode only through EPT/IO. */
-    uint16_t command=0x402 | (d->guest_cmd&1);
-    if(ready) command |= d->guest_cmd&4;
+    uint16_t command=syle_pci_pt_host_command(d->guest_cmd,ready);
     pci_w16(d->bus,d->dev,d->fn,4,command);
     d->host_command=command;
 }

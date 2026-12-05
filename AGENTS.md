@@ -2,23 +2,48 @@
 
 This document defines the mandatory architectural boundaries, dependency rules, and engineering invariants for Syle's bare-metal x86-64 hypervisor (`hvpp/` and legacy `hv/`).
 
-## 1. Core Three-Tier Object Model
+## 1. Bare-Metal System and Ownership
 
-The virtualization subsystem is organized around three strictly separated roles:
+The hierarchy is an ownership model, not a directory-move plan:
+
+```text
+boot (efi/)
+└── hvos
+    ├── user (ring 3 management)
+    └── krnl (ring 0)
+        ├── control_gate
+        ├── VMM
+        │   └── Machine
+        ├── VM
+        ├── HV
+        └── host_base
+```
+
+EFI boots the host system; it is not the guest UEFI boot implementation.
+The user management client crosses a narrow `control_gate` for validated
+management requests. `host_base` provides the kernel's physical memory, CPU,
+interrupt, device and IOMMU services without owning a guest lifecycle.
 
 | Role | Directory | Ownership & Responsibilities |
 | :--- | :--- | :--- |
-| **`VMM`** | `hvpp/vmm.{hpp,cpp}`, `hvpp/vmm_*.cpp`, `hvpp/boot/` | Management root & machine assembly. Owns `hv` and `vm` lifetimes, serializes external control operations (`CREATE/START/STEP/STOP/DESTROY/REAP`), selects machine profiles, and arbitrates shared physical peripherals. |
-| **`VM`** | `hvpp/vm/` (`vm.*`, `vclock.*`, `vcpu/`, `vmem/`, `devices/`) | Logical virtual machine. Composes `vcpu`, `vmem`, `vclock`, and `vm_devices::vdev`. Handles `vm_exit` routing, two-phase instruction retirement (`pio_retire.hpp`), and deterministic teardown. |
-| **`HV`** | `hvpp/hv/` (`hv.*`, `hvcpu.*`, `hvmem.*`, `ept.*`, `vmx_*`, `arch_state.h`, `tpr_shadow.h`) | Hardware virtualization capability provider. Owns physical CPU VMXON/VMCS sessions, EPT tables, physical page resources, native assembly entry, and cross-CPU cache/TLB maintenance. |
-| **`Compat`** | `hvpp/compat/` | Isolated C ABI bridge (`legacy_bridge.*`, `cpu_bridge.cpp`, `memory_bridge.cpp`) for `hv_instance`, `guest_control`, and `syle::management()`. Temporary migration cage to be shrunk and removed. |
+| **VMM** | `hvpp/vmm.{hpp,cpp}`, `hvpp/vmm_*.cpp` | Sole owner of VM power and externally observable lifecycle state. Serializes `CREATE/START/STEP/STOP/DESTROY/REAP`, selects profiles and arbitrates host resources. |
+| **Machine** | `hvpp/boot/`, under VMM | Assembles and tears down a UEFI machine from its explicit profile, including fw_cfg and backing adapters. Reports operation readiness and failure to VMM; internal phase/receipts are not a second guest power or management state machine. |
+| **VM** | `hvpp/vm/` | Owns guest execution state, vCPUs, guest memory, clock and devices. Schedules its own execution rounds within VMM admission; owns exit routing and two-phase instruction retirement, not public lifecycle transitions. |
+| **HV** | `hvpp/hv/` | Hardware root executor. Owns native CPU sessions, VMCS/VMCB, second-stage translation, architectural entry/exit and cache/TLB maintenance; does not select device or guest policies. |
+| **Compat** | `hvpp/compat/` | Temporary C ABI bridge for legacy clients. It does not own a lifecycle or host resources. |
+
+### PCIe passthrough responsibilities
+
+- **Kernel physical ownership (`krnl`, `host_base`)**: enumerates and owns physical device assignments and host IRQs; owns VT-d domains, DMA pinning, isolation and teardown. Expose narrowly scoped host services.
+- **VM guest mapping (`hvpp/vm/devices/`)**: owns the host-to-guest BAR range, overlap, guest decode and trap policy, MSI-X mapping holes and host command intent. These decisions are pure data/operations; use an explicit platform aperture validator, not a legacy global or physical I/O.
+- **HV execution (`hvpp/hv/` with legacy adapters in `hv/`)**: performs the trapped runtime access and second-stage mapping operations under VM policy and kernel authority. It does not decide physical ownership or guest address policy.
 
 ## 2. Strict Unidirectional Dependency Rules
 
 All new and refactored code in `hvpp/` MUST obey the following directed acyclic dependency graph:
 
 ```text
-hvpp/compat/  ──▶  hvpp/vmm  ──▶  hvpp/vm/  ──▶  hvpp/hv/  ──▶  include/syle/host_*.h
+hvpp/compat/  ──▶  hvpp/vmm (Machine) ──▶  hvpp/vm/  ──▶  hvpp/hv/  ──▶  include/syle/host_*.h
                       │                              ▲
                       └──────────────────────────────┘
 ```
@@ -31,8 +56,8 @@ hvpp/compat/  ──▶  hvpp/vmm  ──▶  hvpp/vm/  ──▶  hvpp/hv/  ─
    - No file outside `hvpp/compat/` (excluding legacy host tests) may `#include "compat/..."` or call `syle::management()`.
 3. **No `VM` → `VMM` back-references**:
    - `vm`, `vcpu`, `vmem`, `vclock`, and `vdev` MUST NEVER hold references to `vmm` or global singletons. Devices communicate upward strictly through narrow callbacks (`irq_sink`).
-4. **No Guest OS macros in core classes**:
-   - Do not add new `#ifdef SYLE_M2_WINDOWS` or OS-specific branches inside `hvpp/hv/` or `hvpp/vm/`. Express platform differences via explicit configuration structs / `vm_profile` assembled in `vmm` / `boot/`.
+4. **Zero guest OS macros in production `hvpp/`**:
+   - All production source and headers in `hvpp/` must be guest-OS agnostic, including `boot/` and `compat/`. Do not compile against `SYLE_WINDOWS_GUEST`, `SYLE_M2_WINDOWS` or equivalent OS selectors. Pass explicit machine and device configuration from the composition boundary; host-platform and capability switches are distinct from guest identity.
 5. **No legacy `hv/vcpu/` or `hv/devices/` resurrection**:
    - `hv/vcpu/` and `hv/devices/` have been emptied and retired. All logical vCPU code belongs in `hvpp/vm/vcpu/`, hardware VMCS/TPR resources in `hvpp/hv/`, and pure virtual devices in `hvpp/vm/devices/`.
 6. **Single UEFI Boot Boundary (No OS-Specific Direct Kernel Bootloaders in `hvpp/boot/`)**:
@@ -50,16 +75,17 @@ hvpp/compat/  ──▶  hvpp/vmm  ──▶  hvpp/vm/  ──▶  hvpp/hv/  ─
 
 ## 4. Verification Before Submitting Changes
 
-1. **Static dependency audit** (must report `0` violations for `hv -> vm` and `compat` leakage):
+1. **Static dependency audit** (must report `0` violations for `hv -> vm`, `compat` leakage and guest OS macros):
    ```sh
    python3 -c '
    import os, re
    for dp, _, fns in os.walk("hvpp"):
        for fn in fns:
-           if not fn.endswith((".h",".hpp",".c",".cpp")): continue
+           if not fn.endswith((".h",".hpp",".c",".cpp",".inc",".S")): continue
            rel = os.path.relpath(os.path.join(dp, fn), "hvpp")
            if rel.startswith(("tests/","docs/")): continue
            for i, l in enumerate(open(os.path.join(dp, fn)), 1):
+               assert not re.search(r"\bSYLE_(WINDOWS_GUEST|LINUX_GUEST|M2_WINDOWS|M2_LINUX)\b", l), f"GUEST OS MACRO: {rel}:{i}"
                m = re.match(r"\s*#include\s+\"([^\"]+)\"", l)
                if not m: continue
                inc = m.group(1)
