@@ -908,11 +908,57 @@ static bool pause_dispatch(void){
  return result==FAT_COMMITTED;
 }
 #endif
+#if defined(SYLE_FIRMWARE_HALT) || defined(SYLE_FIRMWARE_CONSOLE)
+#include "../../hvpp/boot/firmware_observe.h"
+#endif
 #ifdef SYLE_FIRMWARE_HALT
-#include "../firmware_halt_observe.inc"
+static bool halt_read(void*x,uint32_t f,uint64_t*v){(void)x;return traced_rd(f,v);}
+static bool halt_raw_read(void*x,uint32_t f,uint64_t*v){(void)x;return rd(f,v);}
+static void halt_log_text(void*x,const char*t){(void)x;log_text(t);}
+static void halt_log_hex(void*x,uint64_t v){(void)x;log_hex(v);}
+static void halt_on_fatal(void*x){(void)x;mode_commit_failed();}
+static struct syle_halt_io firmware_halt_io(void){
+ return (struct syle_halt_io){0,halt_supported,halt_read,irq_write,halt_log_text,halt_log_hex,halt_on_fatal};
+}
+static bool halt_dispatch(void){
+ if(!firmware_vm.bsp.irq_session.ready||!irq_identity()||!observation_ok())return false;
+ struct syle_halt_io io=firmware_halt_io();
+ return syle_halt_dispatch(&firmware_vm.bsp.halt,&firmware_vm.memory,&io,
+  firmware_vm.bsp.firmware_apic.reference,firmware_vm.bsp.irq_session.owner.pending,
+  firmware_vm.bsp.irq_session.owner.in_service,firmware_vm.bsp.irq_session.owner.deadline_bus);
+}
+static bool halt_entry_check(void){return syle_halt_entry_check(&firmware_vm.bsp.halt,0,halt_raw_read);}
+static bool halt_after_entry(bool proven,bool staged,bool accounted){
+ struct syle_halt_io io=firmware_halt_io();
+ return syle_halt_after_entry(&firmware_vm.bsp.halt,proven,staged,accounted,&io);
+}
 #endif
 #ifdef SYLE_FIRMWARE_CONSOLE
-#include "../firmware_console_observe.inc"
+#if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)
+static bool console_probe_complete;
+#endif
+static size_t console_io_fetch(void*x,uint64_t rip,uint8_t b[15]){(void)x;return io_instruction_fetch(rip,b);}
+static struct syle_console_io firmware_console_io(void){return (struct syle_console_io){0,console_io_fetch,pic_write};}
+static bool console_dispatch(uint64_t rip,uint64_t q,unsigned len){
+ if(!irq_identity()||!observation_ok())return false;
+ struct syle_console_io io=firmware_console_io();bool emitted=false;uint8_t byte=0;
+ if(!syle_console_dispatch(&firmware_vm.devices.state->console,firmware_vm.bsp.native.gpr,rip,q,len,&io,&emitted,&byte))return false;
+ if(emitted){
+  console_live_byte(byte);
+#if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)
+  if(firmware_vm.devices.state->console.received>=32 &&
+     syle_console_matches(console_output,console_count,"\nSYLE_CONSOLE_OK_20261117\r")>=1 &&
+     syle_console_matches(console_output,console_count,"Shell>")>=3)console_probe_complete=true;
+#endif
+ }
+ return true;
+}
+static bool console_cpu_config(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ struct syle_console_io io=firmware_console_io();
+ return syle_console_cpu_config(&firmware_vm.devices.state->console,firmware_vm.devices.state->pci.pci.address,g,rip,q,len,&io);
+}
+static bool console_config(uint64_t rip,uint64_t q,unsigned len){return console_cpu_config(firmware_vm.bsp.native.gpr,rip,q,len);}
+static bool console_poll(void){return syle_console_poll(&firmware_vm.devices.state->console,0,0);}
 #endif
 #ifdef SYLE_FIRMWARE_DISK
 #include "../firmware_persistent_observe.inc"

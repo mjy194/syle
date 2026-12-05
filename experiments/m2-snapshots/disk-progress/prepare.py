@@ -88,6 +88,8 @@ if __name__=='__main__':
   if source.suffix == ".mk":
       source = repo / "experiments/efi-make" / source.name
   shutil.copy2(source, f)
+ dmk = dest / 'efi/firmware-disk.mk'
+ dmk.write_text(dmk.read_text().replace('../hv/experiments/quiet/firmware_halt_observe.inc', '../hv/firmware_halt_observe.inc'))
  with (dest/'efi/Makefile').open('a') as makefile:
   makefile.write('\nbuild/fdisk-loader.so: build/boot-firmware-io.o build/boot-menu.o\n'
                  'build/boot-menu.o: src/menu.c | build\n'

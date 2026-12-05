@@ -2,7 +2,7 @@
 FQ_KERNEL := build/krnl-firmware-console.elf
 FQ_OBSERVER := build/fconsole-observer.o
 build/fconsole-observer.o: KFLAGS += -DSYLE_FIRMWARE_CODE_ROM -DSYLE_FIRMWARE_PAUSE -DSYLE_FIRMWARE_HALT -DSYLE_FIRMWARE_CONSOLE
-build/fconsole-observer.o: ../hv/experiments/quiet/firmware_console_observe.inc ../hv/firmware_halt_observe.inc
+build/fconsole-observer.o: ../hv/experiments/quiet/firmware_console_observe.inc ../hv/experiments/quiet/firmware_halt_observe.inc
 build/fconsole-model.o: ../hv/devices/pci_serial.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fconsole-uart.o: ../hv/devices/uart/model.c | build

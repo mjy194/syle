@@ -123,7 +123,11 @@ def main():
         source = repo / name
         if source.suffix == ".mk":
             source = repo / "experiments/efi-make" / source.name
+        elif name == "hv/firmware_halt_observe.inc":
+            source = repo / "hv/experiments/quiet/firmware_halt_observe.inc"
         shutil.copy2(source, dest / name)
+    halt_mk = dest / 'efi/firmware-halt.mk'
+    halt_mk.write_text(halt_mk.read_text().replace('../hv/experiments/quiet/firmware_halt_observe.inc', '../hv/firmware_halt_observe.inc'))
     (dest / 'hv/firmware_ovmf_quiet_observe.c').write_text(patch_observer(observer.read_text()))
     (dest / 'efi/firmware-halt-runtime.mk').write_text('''# Native PM-countdown baseline; include after firmware-halt.mk.
 build/fhalt-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_HALT_PROBE

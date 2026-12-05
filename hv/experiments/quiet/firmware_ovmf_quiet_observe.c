@@ -493,7 +493,7 @@ static bool pause_dispatch(void){
 }
 #endif
 #ifdef SYLE_FIRMWARE_HALT
-#include "../../firmware_halt_observe.inc"
+#include "firmware_halt_observe.inc"
 #endif
 #ifdef SYLE_FIRMWARE_CONSOLE
 #include "firmware_console_observe.inc"

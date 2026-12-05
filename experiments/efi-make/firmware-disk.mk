@@ -2,7 +2,7 @@
 FQ_KERNEL := build/krnl-firmware-disk.elf
 FQ_OBSERVER := build/fdisk-observer.o
 build/fdisk-observer.o: KFLAGS += -DSYLE_FIRMWARE_CODE_ROM -DSYLE_FIRMWARE_PAUSE -DSYLE_FIRMWARE_HALT -DSYLE_FIRMWARE_CONSOLE -DSYLE_FIRMWARE_DISK
-build/fdisk-observer.o: ../hv/experiments/quiet/firmware_disk_observe.inc ../hv/experiments/quiet/firmware_console_observe.inc ../hv/firmware_halt_observe.inc
+build/fdisk-observer.o: ../hv/experiments/quiet/firmware_disk_observe.inc ../hv/experiments/quiet/firmware_console_observe.inc ../hv/experiments/quiet/firmware_halt_observe.inc
 build/fdisk-%.o: ../krnl/virtio_blk/%.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fdisk-main.o: ../krnl/main.c | build

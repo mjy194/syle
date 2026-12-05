@@ -67,7 +67,13 @@ if __name__=='__main__':
         source = repo / rel
         if source.suffix == ".mk":
             source = repo / "experiments/efi-make" / source.name
+        elif rel == "hv/firmware_console_observe.inc":
+            source = repo / "hv/experiments/quiet/firmware_console_observe.inc"
         shutil.copy2(source, dest/rel)
+    cmk = dest / 'efi/firmware-console.mk'
+    cmk.write_text(cmk.read_text().replace('../hv/experiments/quiet/firmware_halt_observe.inc', '../hv/firmware_halt_observe.inc').replace('../hv/experiments/quiet/firmware_console_observe.inc', '../hv/firmware_console_observe.inc'))
+    cinc = dest / 'hv/firmware_console_observe.inc'
+    cinc.write_text(cinc.read_text().replace('#include "../../arch/x86/vmx/io_instruction.h"', '#include "arch/x86/vmx/io_instruction.h"'))
     (dest/'hv/firmware_ovmf_quiet_observe.c').write_text(patch(observer.read_text()))
     (dest/'efi/firmware-console-runtime.mk').write_text('build/fconsole-observer.o: KFLAGS += -DFPM_DELAY_EXIT_CAP=131072 -DSYLE_FIRMWARE_CONSOLE_PROBE\n')
     (a.output/'source.sha256').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(dest))+'\n' for f in sorted(dest.rglob('*')) if f.is_file()))

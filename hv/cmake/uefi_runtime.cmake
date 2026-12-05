@@ -12,6 +12,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/compat/memory_bridge.cpp
     ${hvpp}/hv/reference_clock.cpp
+    # Frozen optional legacy storage fallback (pending default PCIe NVMe passthrough):
     ${hvpp}/vm/devices/virtio_blk/backend.c
     ${hvpp}/vm/devices/virtio_blk/transport.c
     ${hvpp}/vm/devices/virtio_blk/rw_backend.c
@@ -32,6 +33,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/boot/exception_handler.cpp
     ${hvpp}/boot/host_reference_clock.cpp
     ${hvpp}/boot/hpet_runtime.cpp
+    ${hvpp}/boot/firmware_observe.cpp
     ${hvpp}/boot/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
     ${hvpp}/vm/devices/acpi_tables.cpp
