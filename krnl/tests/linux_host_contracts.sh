@@ -85,6 +85,8 @@ sh hv/tests/hvmem.sh
 sh hv/tests/memory_lifecycle.sh
 SYLE_MEMORY_TEST_PROFILE=windows sh hv/tests/memory_lifecycle.sh
 sh hv/tests/firmware_memory_owner.sh
+sh hv/tests/firmware_managed_lifecycle.sh
+sh hv/tests/hv_multi_vendor.sh
 for n in firmware_memory firmware_mmio_memory firmware_pause firmware_tsc_read firmware_disk virtio_rw; do sh "krnl/tests/$n.sh"; done
 run cpu krnl/tests/linux_cpu_commit.c hv/linux_cpu_commit.c hv/linux_vcpu_policy.c
 run gs krnl/tests/linux_gs_commit.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp

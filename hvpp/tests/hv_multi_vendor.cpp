@@ -501,6 +501,10 @@ namespace {
         assert(syle_uefi_machine_start());
         assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && first.rounds == 1u);
         assert(syle_uefi_machine_quiesce());
+        assert(syle_uefi_machine_start());
+        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && first.rounds == 2u);
+        assert(first.releases == 0u);
+        assert(syle_uefi_machine_quiesce());
         assert(!syle_uefi_machine_configure(&second, run, nullptr, nullptr, release));
         assert(first.releases == 1u && second.releases == 0u);
         first.can_release = true;
