@@ -110,11 +110,11 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_debug_read.c
     ${hv}/firmware_observer_compact.c
     ${hv}/firmware_irq_lvt.c
-    ${hvpp}/vm/devices/firmware_cmos_access.c
-    ${hvpp}/vm/devices/firmware_fwcfg.c
+    ${hvpp}/vm/devices/firmware_cmos_access.cpp
+    ${hvpp}/vm/devices/firmware_fwcfg.cpp
     ${hv}/firmware_tsc_read.c
     ${hv}/firmware_pci_probe.c
-    ${hvpp}/vm/devices/pci_serial.c
+    ${hvpp}/vm/devices/pci_serial.cpp
     ${hv}/firmware_halt.c
     ${hv}/firmware_pause.c
     ${hv}/firmware_code_rom.c
@@ -128,14 +128,14 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_vcpu_policy.c
     ${hv}/firmware_boot_invlpg.c
     ${hvpp}/vm/vcpu/ext/debug.cpp
-    ${hvpp}/vm/devices/linux_port80.c
+    ${hvpp}/vm/devices/linux_port80.cpp
     ${hv}/linux_pic04_runtime.c
     ${hv}/pic_master_04_glue.c
     ${hv}/guest_wait.c
     ${hv}/runtime/firmware_gp_policy.c
     ${hv}/pci_passthrough.c
     ${hv}/firmware_ramfb.c
-    ${hvpp}/vm/devices/ramfb_config.c
+    ${hvpp}/vm/devices/ramfb_config.cpp
     ${hv}/firmware_display.c
 )
 
@@ -235,7 +235,7 @@ set_property(SOURCE
     SYLE_EXPERIMENTAL_DIV2_TO_1)
 
 set_property(SOURCE
-    ${hvpp}/vm/devices/firmware_fwcfg.c
+    ${hvpp}/vm/devices/firmware_fwcfg.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     FFC_RAMFB
     FFC_NO_KERNEL_BLOBS

@@ -1,40 +1,48 @@
+#include <cstddef>
+
+extern "C" {
 #include "firmware_fwcfg.h"
 #include "../../../hv/firmware_memory.h"
-#include <stddef.h>
+}
+
+namespace {
+
 /* Explicit wire bytes, independent of host endianness. File directory is a
  * BE32 zero count, not an invented empty e820 memory map. */
-static const uint8_t signature[]={0x51,0x45,0x4d,0x55};
+constexpr uint8_t signature[]={0x51,0x45,0x4d,0x55};
 #ifdef FFC_RAMFB
-static const uint8_t revision[]={3,0,0,0};
+constexpr uint8_t revision[]={3,0,0,0};
 #else
-static const uint8_t revision[]={1,0,0,0}; /* DMA bit1 absent */
+constexpr uint8_t revision[]={1,0,0,0}; /* DMA bit1 absent */
 #endif
-static const uint8_t ram_size[]={0,0,(uint8_t)(FWM_TOTAL_BYTES>>16),(uint8_t)(FWM_TOTAL_BYTES>>24),(uint8_t)(FWM_TOTAL_BYTES>>32),0,0,0};
+constexpr uint8_t ram_size[]={0,0,(uint8_t)(FWM_TOTAL_BYTES>>16),(uint8_t)(FWM_TOTAL_BYTES>>24),(uint8_t)(FWM_TOTAL_BYTES>>32),0,0,0};
 #ifdef FFC_BOOT_MENU_DEFAULT
-static const uint8_t boot_menu_default[]={0,0};
+constexpr uint8_t boot_menu_default[]={0,0};
 #endif
 #ifdef FFC_RAMFB
-static const uint8_t directory[68]={0,0,0,1,0,0,0,28,0,0x20,0,0,'e','t','c','/','r','a','m','f','b'};
+constexpr uint8_t directory[68]={0,0,0,1,0,0,0,28,0,0x20,0,0,'e','t','c','/','r','a','m','f','b'};
 /* OVMF installs checksum-valid ACPI tables referenced by table-loader's
  * ADD_POINTER records. The leading LE64 entries are blob-relative MADT and HPET pointers.
  * The legacy PIC remains the external interrupt controller. */
 struct fw_file { uint8_t size_be[4],selector_be[2],reserved[2]; char name[56]; };
-static const struct {
+struct fw_directory {
  uint8_t count[4];
- struct fw_file files[3];
-} smp_directory={{0,0,0,3},{
+ fw_file files[3];
+};
+constexpr fw_directory smp_directory={{0,0,0,3},{
  {{0,0,0,28},{0,0x20},{0},"etc/ramfb"},
  {{0,0,0,0},{0,0x21},{0},"etc/acpi/tables"},
  {{0,0,1,128},{0,0x22},{0},"etc/table-loader"}
 }};
 struct loader_allocate { uint8_t type[4];char file[56];uint8_t alignment[4],zone,pad[63]; };
 struct loader_pointer { uint8_t type[4];char file[56],target[56];uint8_t offset[4],width,pad[7]; };
-static const struct {struct loader_allocate allocate;struct loader_pointer madt,hpet;} smp_loader={
+struct fw_smp_loader {loader_allocate allocate;loader_pointer madt,hpet;};
+constexpr fw_smp_loader smp_loader={
  {{1},"etc/acpi/tables",{16},1,{0}},
  {{2},"etc/acpi/tables","etc/acpi/tables",{0},8,{0}},
  {{2},"etc/acpi/tables","etc/acpi/tables",{8},8,{0}}
 };
-_Static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof ((struct ffc_state*)0)->smp_directory,
+static_assert(sizeof smp_loader==384 && sizeof smp_directory==sizeof(ffc_state::smp_directory),
                "fw_cfg wire layout");
 static void put_be32(uint8_t *p,uint32_t value){
  for(unsigned i=0;i<4;i++)p[3-i]=(uint8_t)(value>>(8*i));
@@ -42,26 +50,26 @@ static void put_be32(uint8_t *p,uint32_t value){
 static void put_le(uint8_t *p,unsigned width,uint64_t value){
  for(unsigned i=0;i<width;i++)p[i]=(uint8_t)(value>>(8*i));
 }
-static const uint8_t madt_header[44]={
+constexpr uint8_t madt_header[44]={
  'A','P','I','C',0,0,0,0,5,0,'S','Y','L','E',' ',' ',
  'S','Y','L','E',' ','S','M','P',1,0,0,0,'S','Y','L','E',1,0,0,0,
  0,0,0xe0,0xfe,1,0,0,0
 };
-static const uint8_t hpet_table[56]={
+constexpr uint8_t hpet_table[56]={
  'H','P','E','T',56,0,0,0,1,21,'S','Y','L','E',' ',' ',
  'S','Y','L','E','H','P','E','T',1,0,0,0,'S','Y','L','E',1,0,0,0,
  1,2,0x86,0x80,0,0,0,0,0,0,0xd0,0xfe,0,0,0,0,0,128,0,0
 };
-static const uint8_t ramfb[28]={0};
+constexpr uint8_t ramfb[28]={0};
 #endif
 #ifndef FFC_RAMFB
-static const uint8_t directory[]={0,0,0,0};
+constexpr uint8_t directory[]={0,0,0,0};
 #endif
 #ifdef FFC_NO_KERNEL_BLOBS
 /* No externally supplied setup/kernel/initrd/cmdline payload in this profile. */
-static const uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
+constexpr uint8_t no_blob_size[]={0,0,0,0}; /* LE32 */
 #endif
-static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
+const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
 #ifdef FFC_RAMFB
  if(s->acpi_profile==SYLE_ACPI_PROFILE_FULL_PC){
   if(selector==0x19){*n=SYLE_ACPI_WIN_DIRECTORY_BYTES;return s->smp_directory;}
@@ -71,7 +79,7 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  if(s->cpu_count_le[0]>1){
   if(selector==0x19){*n=sizeof s->smp_directory;return s->smp_directory;}
   if(selector==0x21){*n=FFC_ACPI_BYTES(s->cpu_count_le[0]);return s->smp_tables;}
-  if(selector==0x22){*n=sizeof smp_loader;return (const uint8_t*)&smp_loader;}
+  if(selector==0x22){*n=sizeof smp_loader;return reinterpret_cast<const uint8_t*>(&smp_loader);}
  }
 #endif
  switch(selector){
@@ -92,6 +100,11 @@ static const uint8_t*item(const struct ffc_state *s,uint16_t selector,size_t*n){
  default:return 0;
  }
 }
+
+}  // namespace
+
+extern "C" {
+
 unsigned ffc_windows_table_limit(const struct ffc_state*s){
  if(!s||!s->ready||s->acpi_profile!=SYLE_ACPI_PROFILE_FULL_PC)return 0;
  size_t n=0;
@@ -106,7 +119,7 @@ bool ffc_init_profile(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count,en
  if(cpu_count>2||profile!=SYLE_ACPI_PROFILE_MINIMAL)return false; /* The legacy probe has no ACPI file service. */
 #endif
  /* Clear in place; the full-profile buffers exceed the usual kernel stack budget. */
- for(size_t i=0;i<sizeof *s;i++)((unsigned char *)s)[i]=0;
+ for(size_t i=0;i<sizeof *s;i++)reinterpret_cast<unsigned char*>(s)[i]=0;
  s->cpu_count_le[0]=(uint8_t)cpu_count;
  s->acpi_profile=profile;
 #ifdef FFC_RAMFB
@@ -115,9 +128,9 @@ bool ffc_init_profile(struct ffc_state*s,uint64_t ram_size,unsigned cpu_count,en
                                      s->win_loader,sizeof s->win_loader,s->smp_directory,sizeof s->smp_directory))
    return false;
  }else if(cpu_count>1){
-  const size_t size_offset=offsetof(__typeof__(smp_directory),files[1].size_be);
+  const size_t size_offset=offsetof(fw_directory,files[1].size_be);
   const unsigned bytes=FFC_ACPI_BYTES(cpu_count),madt_size=sizeof madt_header+8*cpu_count;
-  for(unsigned i=0;i<sizeof smp_directory;i++)s->smp_directory[i]=((const uint8_t*)&smp_directory)[i];
+  for(unsigned i=0;i<sizeof smp_directory;i++)s->smp_directory[i]=reinterpret_cast<const uint8_t*>(&smp_directory)[i];
   put_be32(s->smp_directory+size_offset,bytes);
   uint8_t *madt=s->smp_tables+16;
   put_le(s->smp_tables,8,16);put_le(s->smp_tables+8,8,16+madt_size);
@@ -158,3 +171,5 @@ bool ffc_exit(struct ffc_state*s,uint64_t q,uint64_t*rax){
  if(!width||(q&UINT64_C(0xffffffff0000ffb0)))return false;
  return ffc_io(s,(uint16_t)(q>>16),width,!!(q&8),rax);
 }
+
+}  // extern "C"

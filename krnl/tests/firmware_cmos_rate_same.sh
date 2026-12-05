@@ -4,8 +4,8 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 for flags in "" "-DLRTC_FIRMWARE_COLD_BOOT"; do
- ${CC:-cc} $flags -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_cmos_memory.c" "$here/../../hv/linux_rtc.c" "$here/../../hv/firmware_cmos.c" "$here/../../hvpp/vm/devices/firmware_cmos_access.c" "$here/firmware_cmos_rate_same.c" -o "$tmp/test"
+ python3 "$here/../../tools/host_cc.py" $flags -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+ "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_cmos_memory.c" "$here/../../hv/linux_rtc.c" "$here/../../hv/firmware_cmos.c" "$here/../../hvpp/vm/devices/firmware_cmos_access.cpp" "$here/firmware_cmos_rate_same.c" -o "$tmp/test"
  ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 done
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin -c "$here/../../hvpp/vm/devices/firmware_cmos_access.c" -o "$tmp/model.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -c "$here/../../hvpp/vm/devices/firmware_cmos_access.cpp" -o "$tmp/model.o"

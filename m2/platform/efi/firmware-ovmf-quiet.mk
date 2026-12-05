@@ -14,21 +14,21 @@ firmware-ovmf-quiet: $(FQ_KERNEL)
 build/fq-firmware_irq_lvt_same.o: ../hv/firmware_irq_lvt.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_index_read.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_cmos_index_read.o: ../hvpp/vm/devices/firmware_cmos_access.cpp | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_rate_same.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_cmos_rate_same.o: ../hvpp/vm/devices/firmware_cmos_access.cpp | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_valid_write.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_cmos_valid_write.o: ../hvpp/vm/devices/firmware_cmos_access.cpp | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
 
-build/fq-firmware_cmos_alarm_read.o: ../hvpp/vm/devices/firmware_cmos_access.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_cmos_alarm_read.o: ../hvpp/vm/devices/firmware_cmos_access.cpp | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
 
 # Explicit absence of fw_cfg kernel blobs; default firmware model unchanged.
-build/fq-firmware_fwcfg_bootmenu.o: ../hvpp/vm/devices/firmware_fwcfg.c | build
-	$(CC) $(KFLAGS) -I../krnl -DFFC_NO_KERNEL_BLOBS -DFFC_BOOT_MENU_DEFAULT -c $< -o $@
+build/fq-firmware_fwcfg_bootmenu.o: ../hvpp/vm/devices/firmware_fwcfg.cpp | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DFFC_NO_KERNEL_BLOBS -DFFC_BOOT_MENU_DEFAULT -c $< -o $@
 
 build/fq-firmware_tsc_read.o: ../hv/firmware_tsc_read.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
