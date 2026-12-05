@@ -85,11 +85,16 @@ if __name__=='__main__':
   f=dest/rel
   f.parent.mkdir(parents=True,exist_ok=True)
   source = repo / rel
+  if rel == "hv/firmware_disk_observe.inc":
+      source = repo / "hv/experiments/quiet/firmware_disk_observe.inc"
   if source.suffix == ".mk":
       source = repo / "experiments/efi-make" / source.name
   shutil.copy2(source, f)
+  if rel == "hv/firmware_disk_observe.inc":
+      disk = f.read_text().replace('#include "../../../hvpp/', '#include "../hvpp/')
+      f.write_text(disk.replace('#include "../../', '#include "'))
  dmk = dest / 'efi/firmware-disk.mk'
- dmk.write_text(dmk.read_text().replace('../hv/experiments/quiet/firmware_halt_observe.inc', '../hv/firmware_halt_observe.inc'))
+ dmk.write_text(dmk.read_text().replace('../hv/experiments/quiet/firmware_', '../hv/firmware_'))
  with (dest/'efi/Makefile').open('a') as makefile:
   makefile.write('\nbuild/fdisk-loader.so: build/boot-firmware-io.o build/boot-menu.o\n'
                  'build/boot-menu.o: src/menu.c | build\n'

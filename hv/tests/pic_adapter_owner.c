@@ -25,6 +25,7 @@ bool lpr_after(struct lpr_runtime *r,struct pic_master_04 *p,enum pmg_outcome ou
  if(fail_after||outcome!=PMG_EXIT)return false;
  r->irq.event.phase=LEI_IDLE;return true;
 }
+#include "boot/legacy_disk_runtime.h"
 #include "adapter.inc"
 int main(void){
  for(unsigned which=0;which<2;which++){

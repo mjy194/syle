@@ -9,6 +9,7 @@ static bool fail_write;
 static bool pic_write(void *context,uint32_t field,uint64_t value){
  (void)context;assert(field==0x681e&&value==0x1001);writes++;return !fail_write;
 }
+#include "boot/legacy_disk_runtime.h"
 #include "adapter.inc"
 static bool access(struct firmware_vm *vm,uint8_t value){
  uint64_t g[15]={value};g[3]=0x61;

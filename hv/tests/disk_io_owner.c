@@ -53,6 +53,7 @@ static bool disk_transport_io(firmware_disk_device *disk,uint16_t port,unsigned 
 static bool read_ram(void *ctx,uint64_t address,void *out,size_t size){
  (void)ctx;(void)address;assert(size==2);reads++;((uint8_t*)out)[0]=((uint8_t*)out)[1]=0;reenter(2);return true;
 }
+#include "boot/legacy_disk_runtime.h"
 #include "adapter.inc"
 static bool access(struct firmware_vm *vm,unsigned port,bool read,bool config,uint64_t *value){
  uint64_t g[15]={*value};g[3]=port;input=read;
