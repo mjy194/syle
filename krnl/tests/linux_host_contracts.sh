@@ -33,6 +33,7 @@ sh hv/tests/cpu_session.sh
 sh hv/tests/cpu_close.sh
 sh hv/tests/management_enable.sh
 sh hv/tests/firmware_resources.sh
+sh hv/tests/host_pool.sh
 sh krnl/tests/firmware_vcpu_host.sh
 sh hv/tests/firmware_control.sh
 sh hv/tests/firmware_install.sh

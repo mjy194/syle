@@ -1,0 +1,50 @@
+#include "host_pool.hpp"
+
+#include "../../hv/core/firmware_host_pool.h"
+
+namespace {
+    constinit firmware_host_pool g_host_pool{};
+}
+
+firmware_host_pool &syle::host_pool() noexcept {
+    return g_host_pool;
+}
+
+bool syle::host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr3, uint64_t cr4) noexcept {
+    const auto &control = host_pool().bsp.control;
+    constexpr uint64_t vmxe = 1u << 13;
+    return !host_dirty && cr0 == control.cr0 && cr3 == control.cr3 &&
+           cr4 == (control.cr4 | (control.vmxe_changed ? vmxe : 0));
+}
+
+bool syle::host_pool_planned_field(uint32_t encoding, uint64_t &out) noexcept {
+    const auto &plan = host_pool().bsp.host.plan;
+    if (plan.count > sizeof(plan.fields) / sizeof(plan.fields[0]))
+        return false;
+    for (unsigned i = 0; i < plan.count; ++i) {
+        if (plan.fields[i].encoding == encoding) {
+            out = plan.fields[i].value;
+            return true;
+        }
+    }
+    return false;
+}
+
+firmware_host_pool *syle_hv_host_pool(void) {
+    return &syle::host_pool();
+}
+
+firmware_host_pool *syle_hv_host_pool_checked(size_t bytes, size_t alignment, unsigned profile) {
+    if (bytes != sizeof(firmware_host_pool) || alignment != alignof(firmware_host_pool) ||
+        profile != SYLE_HOST_POOL_LAYOUT)
+        __builtin_trap();
+    return syle_hv_host_pool();
+}
+
+bool syle_hv_host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr3, uint64_t cr4) {
+    return syle::host_pool_control_intact(host_dirty, cr0, cr3, cr4);
+}
+
+bool syle_hv_host_pool_planned_field(uint32_t encoding, uint64_t *out) {
+    return out && syle::host_pool_planned_field(encoding, *out);
+}

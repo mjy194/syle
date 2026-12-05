@@ -4,7 +4,7 @@
 #include "../../hvpp/hv/host_pool_resources.h"
 #include "../../hvpp/hv/reference_clock.h"
 #ifdef SYLE_HOST_PARALLEL
-#include "../../hvpp/vm/vcpu/state.h"
+#include "../../hvpp/hv/arch_state.h"
 #include "../../include/syle/host_ap.h"
 /* Mailbox addresses must remain stable while
  * kernel AP entry callbacks or remote requests retain pointers into the pool. */
@@ -17,7 +17,11 @@ enum fmp_operation { FMP_ACQUIRE, FMP_OPEN, FMP_CLOSE, FMP_READ, FMP_WRITE, FMP_
                      FMP_RELEASE_VMCS, FMP_RUN
 };
 struct fmp_cpu {
+#ifdef __cplusplus
+ alignas(64) uint64_t request,done;
+#else
  _Alignas(64) uint64_t request,done;
+#endif
  unsigned id,ap_id,host_ipis,previous_ipis;
  struct host_ap *cpu;
  struct firmware_cpu_session session;
@@ -51,6 +55,22 @@ struct firmware_host_pool {
  uint64_t cross_ipis,bsp_flushes,all_l1_overlaps,all_nested_overlaps;
 #if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
  bool stage_entry;
+#endif
+#endif
+};
+/* Include the mode bits even when two modes happen to use the same size. */
+enum {
+ SYLE_HOST_POOL_LAYOUT = 0
+#ifdef SYLE_FAST_REFERENCE
+ | 1u
+#endif
+#ifdef SYLE_HOST_PARALLEL
+ | 2u
+#ifdef SYLE_RUNTIME_SMP
+ | 4u
+#endif
+#ifdef SYLE_NESTED_VMX
+ | 8u
 #endif
 #endif
 };

@@ -52,9 +52,6 @@ static bool win_restart_host,win_warm_restart;
 #else
 #define FW_CPU_COUNT SYLE_GUEST_VCPU_COUNT
 #endif
-#if defined(SYLE_RUNTIME_SMP) || defined(SYLE_NESTED_VMX_TIMER) || defined(SYLE_WINDOWS_GUEST)
-#define SYLE_FAST_REFERENCE
-#endif
 #if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
 #define SYLE_RUNTIME_PARALLEL
 #endif
@@ -158,7 +155,9 @@ static enum lvs_result firmware_run_cpu(unsigned id,unsigned owner,struct lvs_st
 }
 
 #include "../core/firmware_host_pool.h"
-static struct firmware_host_pool host_pool;
+#include "../../hvpp/hv/host_pool.h"
+#define host_pool (*syle_hv_host_pool_checked(sizeof(struct firmware_host_pool), \
+    _Alignof(struct firmware_host_pool), SYLE_HOST_POOL_LAYOUT))
 static struct fcp_host cpu;
 #ifdef SYLE_WINDOWS_GUEST
 static struct win_cpu_identity win_identity;
@@ -505,14 +504,13 @@ static bool traced_rd(uint32_t f,uint64_t*v){
 static bool wr(uint32_t f,uint64_t v){return syle_hv_write_lane(fmg_selected_lane(),f,v);}
 static bool pic_write(void*x,uint32_t f,uint64_t v){(void)x;return wr(f,v);}
 static bool fmg_commit_rip(void*x,uint64_t next_rip){(void)x;return wr(0x681e,next_rip);}
-static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));__asm__ volatile("mov %%cr3,%0":"=r"(b));__asm__ volatile("mov %%cr4,%0":"=r"(c));return !firmware_vm.bsp.state.host_dirty&&a==host_pool.bsp.control.cr0&&b==host_pool.bsp.control.cr3&&c==(host_pool.bsp.control.cr4|(host_pool.bsp.control.vmxe_changed?0x2000:0));}
+static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));__asm__ volatile("mov %%cr3,%0":"=r"(b));__asm__ volatile("mov %%cr4,%0":"=r"(c));return syle_hv_host_pool_control_intact(firmware_vm.bsp.state.host_dirty,a,b,c);}
 static bool irq_write(void*ctx,uint32_t field,uint64_t value){
  (void)ctx;uint64_t readback;
  return wr(field,value)&&rd(field,&readback)&&readback==value;
 }
 static bool irq_planned(uint32_t encoding,uint64_t*out){
- for(unsigned i=0;i<host_pool.bsp.host.plan.count;i++)if(host_pool.bsp.host.plan.fields[i].encoding==encoding){*out=host_pool.bsp.host.plan.fields[i].value;return true;}
- return false;
+ return syle_hv_host_pool_planned_field(encoding,out);
 }
 /* Keep MOV DR exiting enabled. Its exit takes priority over the DR4/5 #UD,
  * so the dispatcher must validate the encoding even when VMX delivers #DB. */

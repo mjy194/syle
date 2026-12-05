@@ -29,7 +29,11 @@ static inline bool firmware_cpu_reset_closed(struct firmware_cpu_session *s){
        s->backend.current||!vmx_active_vmcs_empty(&s->backend.active_vmcs)||
        s->host.cpu.active||s->host.cpu.page||s->host.vmcs.page||
        s->host.ready||s->host.quarantined)return false;
+#ifdef __cplusplus
+    *s=firmware_cpu_session{};
+#else
     *s=(struct firmware_cpu_session){0};
+#endif
     return true;
 }
 #endif

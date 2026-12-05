@@ -28,6 +28,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
+    ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
     ${hvpp}/hv/msr_list.cpp
     ${hv}/firmware_vcpu_plan.c
@@ -163,6 +164,7 @@ set_property(SOURCE
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
+    ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
     ${hvpp}/hv/msr_list.cpp
     ${hvpp}/hv/vmx/ept.cpp
@@ -270,6 +272,12 @@ set_property(SOURCE
 
 target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware.c")
+# Both language views must select the same physical-pool layout. Runtime SMP
+# is already target-wide; project the guest/profile decision here, not in HV.
+set(host_pool_users ${observer} ${hvpp}/hv/host_pool.cpp)
+if(WINDOWS OR RUNTIME_VCPUS OR NESTED_VMX_TIMER)
+    set_property(SOURCE ${host_pool_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_FAST_REFERENCE)
+endif()
 # This C++ translation unit reads the firmware-owned nested_l1_context.
 # Use the same source-local layout switches as the observer.
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp)
@@ -281,7 +289,7 @@ if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
 endif()
 if(HOST_PARALLEL)
     target_sources(syle_hv PRIVATE ${hvpp}/boot/host_parallel.cpp)
-    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
+    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()
 if(NESTED)
@@ -289,7 +297,7 @@ if(NESTED)
         ${hvpp}/hv/vmx/nested/nested_operand.c ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_local_invept.c
         ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp)
-    set_property(SOURCE ${observer} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
+    set_property(SOURCE ${host_pool_users} ${hvpp}/vm/guest_control.c ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
         ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_ept.c ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)

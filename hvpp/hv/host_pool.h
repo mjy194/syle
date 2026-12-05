@@ -1,0 +1,25 @@
+#ifndef SYLE_HV_HOST_POOL_H
+#define SYLE_HV_HOST_POOL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct firmware_host_pool;
+
+/* Instance-lifetime storage; views must match the compiled layout. */
+struct firmware_host_pool *syle_hv_host_pool(void);
+struct firmware_host_pool *syle_hv_host_pool_checked(size_t bytes, size_t alignment, unsigned profile)
+    __attribute__((const));
+bool syle_hv_host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr3, uint64_t cr4);
+/* On failure, leave the caller's output unchanged. */
+bool syle_hv_host_pool_planned_field(uint32_t encoding, uint64_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
