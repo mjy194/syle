@@ -24,6 +24,18 @@ static bool (*machine_flush)(void *);
 static bool (*machine_quiesce_all)(void *);
 static bool (*run_round)(void *, int *);
 
+bool syle_vm_unbind_devices(void) { return true; }
+
+enum syle_uefi_machine_phase syle_uefi_machine_get_phase(void) {
+    switch (phase) {
+        case machine_configured: return SYLE_UEFI_PHASE_CONFIGURED;
+        case machine_running: return SYLE_UEFI_PHASE_RUNNING;
+        case machine_quiesced: return SYLE_UEFI_PHASE_QUIESCED;
+        case machine_faulted: return SYLE_UEFI_PHASE_FAULTED;
+        default: return SYLE_UEFI_PHASE_IDLE;
+    }
+}
+
 static bool safe(void) { return true; }
 static void fatal(void) { assert(!"unexpected hardware failure"); }
 static struct host_context fmg_enter(void) { return (struct host_context){true}; }
@@ -53,9 +65,13 @@ bool fwm_cpp_can_enter(const struct firmware_memory *memory) { return memory == 
 bool syle_uefi_machine_configure_ex(const struct syle_uefi_machine_config *cfg,
                                     void *ctx, bool (*run)(void *, int *), bool (*quiesce)(void *),
                                     bool (*flush_storage)(void *), bool (*release)(void *)) {
-    assert(ctx == &firmware_vm && run && quiesce && flush_storage && !release);
+    assert(ctx == &firmware_vm && run && quiesce && flush_storage && release);
     assert(cfg && cfg->generation == firmware_vm.control.generation);
-    assert(cfg->vcpu_count == (firmware_vm.vcpu_count ? firmware_vm.vcpu_count : 1u));
+#ifdef SYLE_GUEST_SMP
+    assert(cfg->vcpu_count == FW_CPU_COUNT);
+#else
+    assert(cfg->vcpu_count == 1u);
+#endif
 #ifdef SYLE_WINDOWS_GUEST
     assert(cfg->profile.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && cfg->allow_warm_reset);
 #else
@@ -233,6 +249,13 @@ static void test_serial(const char *name) {
         assert(fmg_stop(&firmware_vm) && firmware_vm.control.failed && !firmware_vm.control.paused);
         assert(machine_flushes == 1 && backing_flushes == 1 && quiesces == 1 && final_frames == 1);
         assert(phase == machine_faulted && firmware_vm.control.stop_hash == 0);
+        return;
+    }
+    if (!strcmp(name, "start-after-create")) {
+        assert(fmg_uefi_configure_machine(&firmware_vm));
+        assert(phase == machine_configured && configurations == 1 && !rounds);
+        assert(!fmg_start(&firmware_vm) && configurations == 1 && rounds == 1);
+        assert(!fmg_stop(&firmware_vm) && phase == machine_quiesced && quiesces == 1);
         return;
     }
     if (!strcmp(name, "stop-quiesce-failed")) {

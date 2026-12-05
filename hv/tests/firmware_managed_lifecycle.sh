@@ -23,7 +23,7 @@ build serial -DSYLE_FIRMWARE_GRAPHICS
 build windows -DSYLE_WINDOWS_GUEST -DSYLE_HOST_PARALLEL -DSYLE_FIRMWARE_PERSISTENT -DSYLE_BOOT_PERF
 
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
-for test in normal start-failed round-failed graphics-failed stop-before-start stop-flush-failed stop-quiesce-failed; do
+for test in normal start-failed round-failed graphics-failed stop-before-start stop-flush-failed stop-quiesce-failed start-after-create; do
     "$tmp/serial" "$test"
 done
 # Separate invocations keep the production function's static state isolated,

@@ -14,6 +14,8 @@
 static struct firmware_vm firmware_vm;
 static struct firmware_host_pool host_pool;
 static bool fmg_bind_dispatch(struct firmware_vm *vm) { return vm == &firmware_vm; }
+static bool fmg_uefi_configure_machine(struct firmware_vm *vm);
+static bool fmg_uefi_release_all(void *ctx);
 static struct lhcr_source clock_source;
 bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
     assert(ctx == &clock_source && sample); return true;
@@ -21,7 +23,13 @@ bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
 static struct vm_device_state owned_devices;
 struct vm_device_state *syle_vm_create_devices(void) { owned_devices=(struct vm_device_state){0};return &owned_devices; }
 struct syle_vm_handle syle_vm_active_handle(void) { return (struct syle_vm_handle){0}; }
-bool syle_vm_unbind_devices(void) { assert(!owned_devices.disk_attached&&!owned_devices.block_work.active);return true; }
+static bool fail_device_unbind;
+static unsigned device_unbinds, machine_configs;
+bool syle_vm_unbind_devices(void) {
+    assert(!owned_devices.disk_attached && !owned_devices.block_work.active);
+    ++device_unbinds;
+    return !fail_device_unbind;
+}
 static struct fwm_cpp_info memory_info;
 static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory, fail_machine_reap;
 static bool observation_deferred, observation_finished, console_sample_quiet;
@@ -63,8 +71,16 @@ static bool fmg_memory_invalidate(void *context,const struct firmware_memory *me
 static void fmg_fresh_domain(struct firmware_vm *vm) {
     assert(vm == &firmware_vm); ++fresh_domains;
 }
+static bool fmg_uefi_configure_machine(struct firmware_vm *vm) {
+    assert(vm == &firmware_vm && vm->control.owned && vm->devices.state == &owned_devices);
+    assert(vm->control.generation && !vm->control.prepared);
+    ++machine_configs;
+    return true;
+}
 static bool fmg_prepare_runtime(struct firmware_vm *vm) {
-    assert(vm == &firmware_vm); ++runtime_prepares; return true;
+    assert(vm == &firmware_vm && machine_configs == runtime_prepares + 1);
+    ++runtime_prepares;
+    return true;
 }
 static bool pci_pt_active(void) { return false; }
 static bool host_dma_active(void) { return dma_active; }
@@ -129,10 +145,11 @@ bool fwm_cpp_release(struct firmware_memory *memory) {
 }
 
 bool syle_uefi_machine_reap(void) {
-    assert(depth == 1 && firmware_vm.control.owned && !firmware_vm.devices.state);
+    assert(depth == 1 && firmware_vm.control.owned);
     assert(memory_info.phase == (win_warm_restart ? fwm_cpp_retained : fwm_cpp_closed));
     ++machine_reaps;
-    return !fail_machine_reap;
+    // Configured path runs the real callback, idle path leaves cleanup to RELEASE.
+    return !fail_machine_reap && (!machine_configs || fmg_uefi_release_all(&firmware_vm));
 }
 
 #include "managed_memory.inc"
@@ -146,6 +163,8 @@ static void setup(void) {
     observation_deferred = observation_finished = console_sample_quiet = false;
     dma_closes = store_closes = memory_closes = memory_retains = 0;
     fresh_domains = runtime_prepares = machine_reaps = 0;
+    machine_configs = device_unbinds = 0;
+    fail_device_unbind = false;
     host_pool.resources_ready = true;
     host_pool.bsp.host.cpu.active = true;
     host_pool.bsp.host.vmcs.detached = true;
@@ -265,6 +284,21 @@ int main(void) {
     assert(!fmg_release(&firmware_vm));
     assert(!firmware_vm.control.owned && machine_reaps == 2 && memory_retains == 1 && !memory_closes);
     assert(dma_active && firmware_vm.devices.backing.store.sectors == 1 && allocated_pages == 101);
+
+    // A configured machine retains the device binding when its reap callback fails.
+    setup();
+    memory_bound = true;
+    memory_info.phase = fwm_cpp_closed;
+    assert(!fmg_prepare(&firmware_vm, SYLE_GUEST_BOOT_PROFILE));
+    assert(machine_configs == 1 && runtime_prepares == 1);
+    fail_device_unbind = true;
+    assert(fmg_release(&firmware_vm));
+    assert(firmware_vm.control.owned && firmware_vm.devices.state == &owned_devices);
+    assert(machine_reaps == 1 && device_unbinds == 1 && !memory_closes);
+    fail_device_unbind = false;
+    assert(!fmg_release(&firmware_vm));
+    assert(!firmware_vm.control.owned && !firmware_vm.devices.state);
+    assert(machine_reaps == 2 && device_unbinds == 2 && !memory_closes);
 
     puts("firmware memory owner: actual prepare/release, retained handoff, cold fallback and failed close retry PASS");
 }

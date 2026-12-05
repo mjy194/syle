@@ -1,3 +1,4 @@
+#include "../../hvpp/boot/uefi_machine.h"
 #include "../../hvpp/hv/host_lane.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/exit_dispatch.h"
@@ -6470,6 +6471,7 @@ static bool prepare_parked_ap(struct firmware_vm *vm){
  return ok;
 }
 #endif
+static bool fmg_uefi_configure_machine(struct firmware_vm *vm);
 static bool fmg_prepare_runtime(struct firmware_vm *vm){
 #ifdef SYLE_NESTED_VMX
  for(unsigned i=0;vm->nested_enabled&&i<FW_CPU_COUNT;i++){
@@ -6567,7 +6569,6 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
 #ifdef SYLE_HOST_PARALLEL
  if(!fmp_open_lanes())return false;
 #endif
- unsigned cpu_count=1;
 #ifdef SYLE_GUEST_SMP
  for(unsigned id=1;id<FW_CPU_COUNT;id++){
   vm->selected_ap=id;
@@ -6588,18 +6589,12 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
   vm->aps[id-1].execution.native.extra_cr4=vm->bsp.native.extra_cr4;
  }
 #endif
- cpu_count=FW_CPU_COUNT;
 #endif
 #ifdef SYLE_WINDOWS_GUEST
  log_text("WIN.CPU extra_cr4=");log_hex(vm->bsp.native.extra_cr4);log_text("\n");
 #endif
-#ifdef SYLE_WINDOWS_GUEST
- const enum syle_acpi_profile acpi_profile=SYLE_ACPI_PROFILE_FULL_PC;
-#else
- const enum syle_acpi_profile acpi_profile=SYLE_ACPI_PROFILE_MINIMAL;
-#endif
- if(!ffc_init_profile(&vm->devices.state->firmware_config.stream,vm->memory.layout.ram.size,cpu_count,
-                      acpi_profile))return false;
+ if(!syle_uefi_machine_assemble_platform(&vm->devices.state->firmware_config.stream,
+                                         vm->memory.layout.ram.size,ffc_init_profile))return false;
 #ifdef SYLE_FIRMWARE_HALT
  uint64_t halt_misc;
  if(!host_pool.bsp.ops.read_msr(host_pool.bsp.ops.context,0x485,&halt_misc))return false;
@@ -7374,7 +7369,6 @@ static void nested_irq0_report(void){
  log_text(" l1_vmx_ops=");log_hex(firmware_vm.nested_current->irq0_cost.ops_total);log_text("\n");
 }
 #endif
-#include "../../hvpp/boot/uefi_machine.h"
 #include "../../hvpp/vm/guest_control.h"
 #include "../core/instance.h"
 #include "../../include/syle/host_context.h"
@@ -7971,7 +7965,7 @@ static int fmg_prepare(void*ctx,uint64_t profile){
 #ifdef SYLE_BOOT_PERF
  perf_begin();
 #endif
- if(!fmg_prepare_runtime(vm)){
+ if(!fmg_uefi_configure_machine(vm)||!fmg_prepare_runtime(vm)){
   vm->control.failed=true;log_text("FMG.CREATE_FAILED stage=");log_hex(host_pool.bsp.host.open_stage);log_text("\n");
   fmg_dump_failure_log();goto done;
  }
@@ -8040,27 +8034,45 @@ static bool fmg_uefi_flush_storage(void *ctx){
  const struct vrw_store *store=&vm->devices.backing.store;
  return store->flush&&store->flush(store->ctx);
 }
-static int fmg_run_vm(struct firmware_vm *vm,bool resuming){
- if(!resuming&&!vm->control.running){
-  const struct syle_uefi_machine_config cfg={
+static bool fmg_uefi_release_all(void *ctx){
+ struct firmware_vm *vm=ctx;
+ if(!vm)return false;
+ if(vm->devices.state){
+  if(!syle_vm_unbind_devices())return false;
+  firmware_vm_bind_devices(vm,0);
+ }
+ return true;
+}
+static bool fmg_uefi_configure_machine(struct firmware_vm *vm){
+ const struct syle_uefi_machine_config cfg={
 #ifdef SYLE_WINDOWS_GUEST
-   .profile={.acpi_profile=SYLE_ACPI_PROFILE_FULL_PC},
+  .profile={.acpi_profile=SYLE_ACPI_PROFILE_FULL_PC},
 #else
-   .profile={.acpi_profile=SYLE_ACPI_PROFILE_MINIMAL},
+  .profile={.acpi_profile=SYLE_ACPI_PROFILE_MINIMAL},
 #endif
-   .vcpu_count=vm->vcpu_count?vm->vcpu_count:1u,
-   .generation=vm->control.generation,
+  /* Match the previous fw_cfg count: UP is 1, SMP follows the active profile. */
+#ifdef SYLE_GUEST_SMP
+  .vcpu_count=FW_CPU_COUNT,
+#else
+  .vcpu_count=1u,
+#endif
+  .generation=vm->control.generation,
 #ifdef SYLE_NESTED_VMX
-   .nested_enabled=vm->nested_enabled,
+  .nested_enabled=vm->nested_enabled,
 #endif
 #ifdef SYLE_PCI_PASSTHROUGH
-   .passthrough_enabled=true,
+  .passthrough_enabled=true,
 #endif
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
-   .allow_warm_reset=true,
+  .allow_warm_reset=true,
 #endif
-  };
-  if(!syle_uefi_machine_configure_ex(&cfg,vm,fmg_uefi_run_round,fmg_uefi_quiesce_all,fmg_uefi_flush_storage,NULL)||
+ };
+ return syle_uefi_machine_configure_ex(&cfg,vm,fmg_uefi_run_round,fmg_uefi_quiesce_all,
+                                        fmg_uefi_flush_storage,fmg_uefi_release_all);
+}
+static int fmg_run_vm(struct firmware_vm *vm,bool resuming){
+ if(!resuming&&!vm->control.running){
+  if((syle_uefi_machine_get_phase()==SYLE_UEFI_PHASE_IDLE&&!fmg_uefi_configure_machine(vm))||
      !syle_uefi_machine_start())
    return fmg_failed_step(vm,__LINE__);
  }
@@ -8365,17 +8377,14 @@ static int fmg_release(void*ctx){
  if(win_warm_restart){
   if((!mem_queried||mem_info.phase!=fwm_cpp_retained)&&!fwm_cpp_retain(&vm->memory))goto done;
   vm->vm_handle=(struct syle_vm_handle){0};
-  if(!syle_vm_unbind_devices())goto done;
-  firmware_vm_bind_devices(vm,0);
-  if(!syle_uefi_machine_reap())goto done;
+  if(!syle_uefi_machine_reap()||!fmg_uefi_release_all(vm))goto done;
   vm->control.owned=vm->control.prepared=vm->control.running=vm->control.paused=false;result=0;goto done;
  }
 #endif
  if((!mem_queried||mem_info.phase!=fwm_cpp_closed)&&!fwm_cpp_release(&vm->memory))goto done;
  if(pmm_get_stats().allocated_pages!=vm->control.baseline_pages){log_text("FMG.RELEASE page_balance_failed\n");goto done;}
- if(!syle_vm_unbind_devices())goto done;
- firmware_vm_bind_devices(vm,0);
- if(!syle_uefi_machine_reap())goto done;
+ /* An early CREATE failure may not have installed the coordinator callback. */
+ if(!syle_uefi_machine_reap()||!fmg_uefi_release_all(vm))goto done;
 #ifdef SYLE_HOST_PARALLEL
  fmp_report();
 #endif

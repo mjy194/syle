@@ -9,7 +9,9 @@ import sys
 source = Path(sys.argv[1]).read_text()
 prepare = source[source.index('static bool fmg_clock_sample_ns('):source.index('static int fmg_release(void *ctx);')]
 release = source[source.index('static int fmg_release(void*ctx){'):source.index('static int fmg_send(void*ctx,')]
-Path(sys.argv[2]).write_text(prepare + release)
+cb = source[source.index('static bool fmg_uefi_release_all('):
+            source.index('static bool fmg_uefi_configure_machine(struct firmware_vm *vm){')]
+Path(sys.argv[2]).write_text(cb + prepare + release)
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
  -DSYLE_WINDOWS_GUEST -DSYLE_HOST_PARALLEL -DSYLE_FIRMWARE_PERSISTENT \
