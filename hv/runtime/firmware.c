@@ -1373,7 +1373,212 @@ static bool firmware_cmos_port(uint64_t g[15],unsigned port,uint64_t rip,uint64_
 #ifdef SYLE_HOST_PARALLEL
 #undef log_text
 #undef log_hex
-#include "../firmware_runtime_parallel.inc"
+#include "../../hvpp/boot/runtime_parallel.h"
+_Static_assert(1+HOST_AP_LIMIT<=SYLE_RP_MAX_OWNERS,"runtime parallel owner capacity");
+
+static struct syle_rp_lane_info rp_lane_info(const struct lvh_context *lane){
+ return (struct syle_rp_lane_info){lane->cpu.page,lane->vmcs.page,lane->host.tr_base,lane->host.idt_base};
+}
+static bool rp_open_lane(void *ctx,unsigned owner,uint64_t *stage,struct syle_rp_lane_info *info){
+ (void)ctx;
+ struct fmp_cpu *ap=&host_pool.aps[owner-1];
+ if(!fmp_call(owner,FMP_OPEN,0,0)){
+  *stage=ap->session.host.open_stage;
+  return false;
+ }
+ *info=rp_lane_info(&ap->session.host);
+ return true;
+}
+static void rp_calibrate(void *ctx,unsigned owner){(void)ctx;fmp_calibrate_tsc(owner);}
+static void rp_log_text(void *ctx,const char *s){(void)ctx;log_text(s);}
+static void rp_log_hex(void *ctx,uint64_t v){(void)ctx;log_hex(v);}
+static void rp_fatal(void *ctx){(void)ctx;fatal();}
+static bool fmp_open_lanes(void){
+ const struct syle_rp_lane_ops ops={
+  .host_cpus=FMP_HOST_CPUS,.guest_vcpus=FW_CPU_COUNT,.bsp_info=rp_lane_info(&host_pool.bsp.host),
+  .open_lane=rp_open_lane,.calibrate_tsc=rp_calibrate,.log_text=rp_log_text,.log_hex=rp_log_hex,.fatal=rp_fatal,
+ };
+ return syle_rp_open_lanes(&ops);
+}
+static bool rp_release_vcpu(void *ctx,unsigned id,bool *released,unsigned *owner,uint64_t *entries){
+ (void)ctx;
+ struct firmware_ap_cpu *vcpu=&firmware_vm.aps[id-1];
+ if(!vcpu->page)return true;
+ *owner=fmp_owner(id);
+ if(!(*owner?fmp_call(*owner,FMP_CLEAR,vcpu->page,0):host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,vcpu->page)))return false;
+ if(!release(0,vcpu->page))return false;
+ vcpu->page=0;
+ *released=true;
+ *entries=vcpu->entries;
+ return true;
+}
+static bool fmp_release_vcpus(void){
+ const struct syle_rp_release_ops ops={
+  .guest_vcpus=FW_CPU_COUNT,.release_vcpu=rp_release_vcpu,.log_text=rp_log_text,.log_hex=rp_log_hex,
+ };
+ return syle_rp_release_vcpus(&ops);
+}
+
+#ifdef SYLE_RUNTIME_PARALLEL
+static bool rp_clock_sync(void *ctx){(void)ctx;return clock_sync();}
+static uint64_t rp_reference_now(void *ctx){(void)ctx;return firmware_vm.bsp.firmware_apic.reference;}
+static bool rp_check_candidate(void *ctx,unsigned id,bool *runnable){
+ (void)ctx;
+ *runnable=false;
+ struct firmware_ap_cpu *ap=&firmware_vm.aps[id-1];
+#ifdef SYLE_NESTED_VMX
+ if(firmware_vm.nested_enabled&&firmware_vm.nested[id].pause_backoff){
+  firmware_vm.nested[id].pause_backoff--;
+  return true;
+ }
+#endif
+ if(ap->pause_until>firmware_vm.bsp.firmware_apic.reference)return true;
+ if(!ap->initialized&&!ap->runnable&&ap->halt_if){
+  uint64_t now;uint8_t vector;
+  if(!linux_lapic_poll(id,&now))return false;
+  ap->runnable=guest_apic_select(&ap->execution.lapic,&vector);
+ }
+ *runnable=ap->runnable;
+ return true;
+}
+#ifdef SYLE_NESTED_VMX
+static bool rp_step_nested(void *ctx,unsigned id,bool *keep){
+ (void)ctx;
+ if(firmware_vm.nested_enabled&&firmware_vm.nested[id].entry.suspended){
+  firmware_vm.selected_ap=id;
+  if(!firmware_ap_step())return false;
+  *keep=!firmware_vm.nested[id].entry.suspended&&firmware_ap.runnable;
+  firmware_vm.selected_ap=1;
+ }
+ return true;
+}
+#endif
+#ifdef SYLE_TRACE_L1_LATENCY
+static void rp_latency_slot(void *ctx,unsigned id,bool entering,bool runnable,uint64_t now){
+ (void)ctx;l1_latency_slot(id,entering,runnable,now);
+}
+static bool rp_sample_tsc(void *ctx,uint64_t *tsc){
+ (void)ctx;
+ struct lhc_sample sample;
+ if(!clock_source.sample(clock_source.ctx,&sample))return false;
+ *tsc=sample.tsc;
+ return true;
+}
+static bool rp_is_runnable(void *ctx,unsigned id){(void)ctx;return firmware_vm.aps[id-1].runnable;}
+#endif
+static bool rp_prepare_ap(void *ctx,unsigned owner,unsigned id,unsigned *vector){
+ (void)ctx;
+ firmware_vm.selected_ap=id;
+ if(!firmware_ap_sample()||!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))return false;
+ if(owner&&host_pool.aps[owner-1].entry_write_count)fatal();
+ host_pool.stage_entry=owner!=0;
+ bool ok=firmware_ap_prepare_entry(vector)&&firmware_ap_tsc_update();
+ host_pool.stage_entry=false;
+ if(!FW_SWITCH(firmware_ap.page,host_pool.bsp.host.vmcs.page))fatal();
+ if(!ok)return false;
+ if(firmware_ap.tsc_sequence)firmware_vm.smp.scaled_ap_slots++;
+ return true;
+}
+static void rp_submit_remote(void *ctx,unsigned owner,unsigned id,unsigned vector){
+ (void)ctx;fmp_submit(&host_pool.aps[owner-1],FMP_RUN,vector?1:2,id);
+}
+static enum lvs_result rp_run_bsp(void *ctx){
+ (void)ctx;return firmware_run_cpu(0,0,&firmware_vm.bsp.state,&firmware_vm.bsp.state_ops,0,0);
+}
+static bool rp_run_local_ap(void *ctx,unsigned id,enum lvs_result *outcome){
+ (void)ctx;
+ firmware_vm.selected_ap=id;
+ if(!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))fatal();
+ *outcome=firmware_run_cpu(id,0,&firmware_ap.execution.state,&firmware_ap.execution.state_ops,0,0);
+ if(!FW_SWITCH(firmware_ap.page,host_pool.bsp.host.vmcs.page))fatal();
+ return true;
+}
+static enum lvs_result rp_wait_remote(void *ctx,unsigned owner){
+ (void)ctx;
+ struct fmp_cpu *ap=&host_pool.aps[owner-1];
+ if(!fmp_wait(ap))fatal();
+ if(ap->run==LVS_EXIT)ap->entries++;
+ return ap->run;
+}
+static bool rp_host_safe(void *ctx){(void)ctx;return safe();}
+static bool rp_collect_ap_exit(void *ctx,unsigned id,enum lvs_result outcome,unsigned vector){
+ (void)ctx;
+ firmware_vm.selected_ap=id;
+ if(!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))return false;
+ bool ok=firmware_ap_collect_exit(outcome,vector);
+ if(!FW_SWITCH(firmware_ap.page,host_pool.bsp.host.vmcs.page))fatal();
+ return ok;
+}
+static void rp_get_tsc_span(void *ctx,unsigned owner,unsigned id,bool bsp,struct syle_rp_tsc_span *span){
+ (void)ctx;
+ const struct lvn_context *entry=bsp?&firmware_vm.bsp.native:&firmware_vm.aps[id-1].execution.native;
+ if(entry->entry_status!=1)return;
+ *span=(struct syle_rp_tsc_span){true,entry->entry_tsc,entry->exit_tsc,
+                                owner?host_pool.aps[owner-1].tsc_uncertainty:0};
+}
+static void rp_record_pair(void *ctx,unsigned owner){(void)ctx;host_pool.aps[owner-1].l1_pairs++;}
+static void rp_record_all(void *ctx){(void)ctx;host_pool.all_l1_overlaps++;}
+static bool rp_dispatch_burst(void *ctx,unsigned id){
+ (void)ctx;
+ firmware_vm.selected_ap=id;
+ if(!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))return false;
+  bool ok=firmware_ap_dispatch_entry();
+#ifdef SYLE_NESTED_VMX
+  /* A register-only KVM VMCS access with IF clear can continue on its
+   * owner without waiting for the next rotation through the other vCPUs. */
+  for(unsigned i=1;i<16&&ok&&firmware_vm.nested_enabled&&firmware_ap.runnable&&
+      linux_nested_register_exit(firmware_ap.last_reason);i++)
+   ok=firmware_ap_collect_exit(FW_AP_RUN(),0)&&firmware_ap_dispatch_entry();
+#endif
+  /* The watchdog reads HPET around a TSC sample with interrupts off.
+   * Keep the read sequence on this AP before rotating the group. */
+  for(unsigned i=0;i<3&&ok&&firmware_ap.runnable&&linux_clock_read_exit(firmware_ap.last_reason);i++)
+   ok=firmware_ap_tsc_update()&&firmware_ap_collect_exit(FW_AP_RUN(),0)&&firmware_ap_dispatch_entry();
+  /* Linux sends a physical IPI through multiple xAPIC accesses with
+   * interrupts disabled. Finish a bounded sequence on the sender before
+   * rotating it out, committing every destination before the next entry. */
+  for(unsigned i=0;i<16&&ok&&FW_CPU_COUNT>32&&firmware_ap.runnable&&
+      firmware_ap.last_reason==48&&(firmware_ap.last_operand==0xfee00300||
+                                     firmware_ap.last_operand==0xfee00310);i++){
+   uint64_t flags;
+   if(!rd(0x6820,&flags)){ok=false;break;}
+   if(flags&512)break;
+   unsigned vector=0;
+   ok=firmware_ap_prepare_entry(&vector)&&firmware_ap_tsc_update();
+   if(ok)ok=firmware_ap_collect_exit(FW_AP_RUN(),vector)&&firmware_ap_dispatch_entry();
+  }
+  if(!FW_SWITCH(firmware_ap.page,host_pool.bsp.host.vmcs.page))fatal();
+ return ok;
+}
+static void rp_reset_selected_ap(void *ctx){(void)ctx;firmware_vm.selected_ap=1;}
+static bool rp_should_drop(void *ctx,unsigned id){
+ (void)ctx;
+ const struct firmware_ap_cpu *ap=&firmware_vm.aps[id-1];
+ return
+#ifdef SYLE_NESTED_VMX
+  (firmware_vm.nested_enabled&&firmware_vm.nested[id].entry.suspended)||
+#endif
+  !ap->runnable||ap->last_reason==40||ap->last_reason==52;
+}
+static bool fmp_runtime_group(enum lvs_result *outcome){
+ const struct syle_rp_group_ops ops={
+  .host_cpus=FMP_HOST_CPUS,.guest_vcpus=FW_CPU_COUNT,.host_cursors=firmware_vm.smp.host_cursor,
+  .clock_sync=rp_clock_sync,.reference_now=rp_reference_now,.check_candidate=rp_check_candidate,
+#ifdef SYLE_NESTED_VMX
+  .step_nested_suspended=rp_step_nested,
+#endif
+#ifdef SYLE_TRACE_L1_LATENCY
+  .latency_slot=rp_latency_slot,.sample_tsc=rp_sample_tsc,.is_runnable=rp_is_runnable,
+#endif
+  .prepare_ap=rp_prepare_ap,.submit_remote=rp_submit_remote,.run_bsp=rp_run_bsp,
+  .run_local_ap=rp_run_local_ap,.wait_remote=rp_wait_remote,.host_safe=rp_host_safe,.fatal=rp_fatal,
+  .collect_ap_exit=rp_collect_ap_exit,.get_tsc_span=rp_get_tsc_span,.record_pair_overlap=rp_record_pair,
+  .record_all_overlap=rp_record_all,.dispatch_ap_burst=rp_dispatch_burst,.reset_selected_ap=rp_reset_selected_ap,
+  .should_drop_ap=rp_should_drop,
+ };
+ return syle_rp_runtime_group(&ops,outcome);
+}
+#endif
 #define log_text observation_text
 #define log_hex observation_hex
 #endif
