@@ -45,6 +45,27 @@ bool syle_hv_host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr
     return syle::host_pool_control_intact(host_dirty, cr0, cr3, cr4);
 }
 
+unsigned syle_hv_host_pool_owner(unsigned guest_cpu, unsigned host_count) {
+    return guest_cpu % host_count;
+}
+
+bool syle_hv_host_pool_vmcs_selected(const firmware_host_pool *pool, unsigned guest_cpus) {
+    if (!pool)
+        return false;
+    const auto *session = &pool->bsp;
+#ifdef SYLE_HOST_PARALLEL
+    if (!pool->count || pool->count > sizeof(pool->aps) / sizeof(pool->aps[0]) + 1 ||
+        pool->selected >= guest_cpus)
+        return false;
+    const unsigned owner = syle_hv_host_pool_owner(pool->selected, pool->count);
+    if (owner)
+        session = &pool->aps[owner - 1].session;
+#else
+    (void)guest_cpus;
+#endif
+    return session->host.cpu.active && session->backend.bound && session->backend.active && session->backend.current;
+}
+
 bool syle_hv_host_pool_planned_field(uint32_t encoding, uint64_t *out) {
     return out && syle::host_pool_planned_field(encoding, *out);
 }

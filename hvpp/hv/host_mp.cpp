@@ -33,7 +33,7 @@ namespace {
 }  // namespace
 
 unsigned fmp_owner(unsigned id) {
-    return id % host_pool.count;
+    return syle_hv_host_pool_owner(id, host_pool.count);
 }
 
 static constinit const char *fmp_fail_reason = "FIRMWARE MANAGEMENT HOST AP UNAVAILABLE";

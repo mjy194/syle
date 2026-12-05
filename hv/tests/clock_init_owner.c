@@ -14,7 +14,14 @@ static bool linux_host_clock_native_source(struct lhcr_source *s){
 #define FW_CPU_COUNT 12
 static bool m2_hv_ref_start(struct lhcr_source *s,uint64_t ref){assert(s==&clock_source&&ref==100);starts++;return failure!=8;}
 #endif
-#include "adapter.inc"
+#include "../../hvpp/vm/bsp_clock.h"
+static bool clock_init(struct firmware_vm *vm){
+ bool (*start)(struct lhcr_source *,uint64_t)=0;
+#ifdef SYLE_FAST_REFERENCE
+ if(FW_CPU_COUNT>8)start=m2_hv_ref_start;
+#endif
+ return syle_bsp_clock_init(&vm->bsp.firmware_apic,&clock_source,linux_host_clock_native_source,start);
+}
 static void reset(struct firmware_vm *vm){vm_test_reset(vm,0);vm->bsp.firmware_apic.epoch=91;vm->bsp.firmware_apic.reference=92;samples=starts=0;failure=0;}
 int main(void){
  for(unsigned which=0;which<2;which++){

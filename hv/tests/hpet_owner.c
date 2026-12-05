@@ -2,6 +2,7 @@
 #include "../../hvpp/vm/devices/ioapic.h"
 #include "../../hvpp/vm/devices/pic/master.h"
 #include "../linux_host_clock_runtime.h"
+#include "../../hvpp/vm/hpet_runtime.h"
 #include <assert.h>
 #include <stdio.h>
 struct test_backing {struct vm_device_state *state;struct {struct ioapic io;} ioapic;};
@@ -18,9 +19,23 @@ static bool sample_clock(void *context,struct lhc_sample *out){
 #ifdef SYLE_WINDOWS_GUEST
 static bool win_profile_hpet;
 static bool firmware_hpet_pulse(void *context){(void)context;assert(0);return false;}
-#include "tick.inc"
+static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){
+ struct vm_device_state *d=vm->devices->state;
+ return syle_hpet_tick(&d->hpet,&d->hpet_access,&d->hpet_delivery,now,d,firmware_hpet_pulse);
+}
+static bool tick(void *ctx,uint64_t now){return firmware_hpet_tick(ctx,now);}
 #endif
-#include "access.inc"
+static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned width,bool write,uint64_t value,
+                                 void *context,bool (*commit)(void*,uint64_t)){
+ struct vm_device_state *d=vm->devices->state;
+ const struct syle_hpet_clock_io io={
+  .source=&clock_source,.epoch=vm->bsp.firmware_apic.epoch,.reference=vm->bsp.firmware_apic.reference,
+#ifdef SYLE_WINDOWS_GUEST
+  .ctx=vm,.tick=tick,.observed=&win_profile_hpet,
+#endif
+ };
+ return syle_hpet_timed_access(&d->hpet,&d->hpet_access,&io,off,width,write,value,context,commit);
+}
 static bool commit(void *context,uint64_t value){commits++;*(uint64_t *)context=value;return true;}
 int main(void){
  struct vm_device_state da={0},db={0};

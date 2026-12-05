@@ -13,7 +13,17 @@ static uint64_t registers[LVS_MSR_COUNT];
 static uint64_t pmm_alloc_page(void){return (uintptr_t)pages[pages_used++];}
 static void *paging_phys_to_virt(uint64_t p){return (void*)(uintptr_t)p;}
 static bool irq_write(void *x,uint32_t f,uint64_t v){(void)x;(void)f;(void)v;return true;}
-#include "firmware_msr_list_test.inc"
+static uint64_t win_slice;
+static struct syle_msr_list win_lists[FW_CPU_CAPACITY];
+static uint64_t page_alloc(void *ctx){(void)ctx;return pmm_alloc_page();}
+static void *page_map(void *ctx,uint64_t page){(void)ctx;return paging_phys_to_virt(page);}
+static bool win_bind_lists(unsigned id){
+ const struct syle_msr_list_ops ops={0,page_alloc,page_map,irq_write};
+ return syle_msr_list_bind_cpu(win_lists,FW_CPU_COUNT,id,&ops);
+}
+static enum lvs_result win_switch_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
+ return syle_msr_list_run_cpu(win_lists,FW_CPU_COUNT,id,win_slice,s,o);
+}
 static unsigned index_of(uint32_t n){
  for(unsigned i=0;i<LVS_MSR_COUNT;i++)if(lvs_msr_ids[i]==n)return i;
  assert(0);return 0;

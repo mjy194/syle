@@ -302,6 +302,55 @@ extern "C" bool syle_ap_dispatch_burst(syle_vm_handle vm, const syle_ap_continue
     return syle_vm_ctx_repeat(vm, 16, ap_continue, &state);
 }
 
+namespace {
+    bool ap_burst_call(void *ctx, syle_ap_continue_action action, syle_ap_continue_state *s) {
+        const auto &runtime = **static_cast<const syle_ap_burst_runtime **>(ctx);
+        const auto &ap = *runtime.ap;
+        switch (action) {
+            case SYLE_AP_UPDATE_TSC:
+                if (runtime.update_tsc) {
+                    if (!runtime.update_tsc())
+                        return false;
+                    if (ap.tsc_sequence)
+                        ++*runtime.scaled_ap_slots;
+                }
+                return true;
+            case SYLE_AP_COLLECT:
+                return runtime.collect(s->vector);
+            case SYLE_AP_DISPATCH:
+                return runtime.dispatch();
+            case SYLE_AP_READ_STATE:
+                s->reason = ap.last_reason;
+                s->operand = ap.last_operand;
+                s->tpr = ap.execution.lapic.irq.tpr;
+                s->vcpu_count = runtime.cpu_count;
+                s->handoff = *runtime.handoff;
+                s->runnable = ap.runnable;
+                s->stop = runtime.stopping && runtime.stopping();
+                s->nested = runtime.nested && runtime.nested();
+                return true;
+            case SYLE_AP_NESTED_REGISTER:
+                return runtime.nested_register && runtime.nested_register(s->reason);
+            case SYLE_AP_READ_CLOCK:
+                return runtime.clock_read(s->reason);
+            case SYLE_AP_SAMPLE_CLOCK:
+                return runtime.sample_clock && runtime.sample_clock(&s->reference);
+            case SYLE_AP_PREPARE_ENTRY:
+                return runtime.prepare(&s->vector);
+            case SYLE_AP_REPORT_FAILURE:
+                return runtime.failure(s->failure, s->current_exit);
+        }
+        return false;
+    }
+}
+
+extern "C" bool syle_ap_run_burst(syle_vm_handle vm, const syle_ap_burst_runtime *runtime, bool collected,
+                                  unsigned vector) {
+    const syle_ap_continue_ops ops{&runtime, runtime->reference,
+                                   runtime->windows_policy, runtime->runtime_smp, ap_burst_call};
+    return syle_ap_dispatch_burst(vm, &ops, collected, vector);
+}
+
 extern "C" syle_ap_exit_check syle_ap_check_exit(const vm_exit_info *exit, unsigned id, uint64_t page,
                                                  vm_exit_receipt *receipt) {
     if (!vm_exit_receipt_read(exit, id, page, receipt) || receipt->reason >> 16)
@@ -408,6 +457,50 @@ extern "C" bool syle_ap_group(unsigned count, uint64_t low_mask, uint64_t high_m
             return false;
     }
     return true;
+}
+
+extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_result run, unsigned vector,
+                                     const syle_ap_collect_ops *o) {
+    auto &cpu = ap->execution;
+    if (cpu.state.host_dirty || !o->safe()) {
+        o->fatal();
+        return false;
+    }
+    if (run != LVS_EXIT || cpu.native.entry_status != 1) {
+        o->bad_run(run, cpu.native.entry_status);
+        return o->failure("collect.run", false);
+    }
+    vm_exit_receipt receipt;
+    const auto check = syle_ap_check_exit(&cpu.exit, id, ap->page, &receipt);
+    if (check != SYLE_AP_EXIT_VALID)
+        return o->failure(check == SYLE_AP_EXIT_SNAPSHOT ? "collect.exit_snapshot" : "collect.qualification", true);
+    ap->last_reason = receipt.reason;
+    ap->last_qual = cpu.exit.qualification;
+    ap->last_rip = cpu.exit.rip;
+    if (o->debug_receipt && cpu.debug_pf.pending && !o->debug_receipt(ap, receipt.vectoring))
+        return o->failure("collect.debug_pf", true);
+    if (cpu.gp.pending && !o->gp_receipt())
+        return o->failure("collect.gp_receipt", true);
+    if (vector && !o->lapic_receipt(id, vector, receipt.reason, receipt.vectoring, true))
+        return o->failure("collect.lapic_receipt", true);
+    if (o->windows_policy) {
+        // Accept the injected vector before sampling handler priority changes.
+        if (cpu.native_paging && !o->sync_paging(&cpu.mode))
+            return o->failure("collect.sync_paging", true);
+        if (cpu.tpr.value)
+            cpu.lapic.irq.tpr = *cpu.tpr.value;
+    }
+    return true;
+}
+
+extern "C" syle_ap_cpu_exit syle_ap_cpu_exit_view(
+    firmware_ap_cpu *ap, bool windows_policy, bool handoff,
+    bool (*read)(uint32_t, uint64_t *), bool (*write)(uint32_t, uint64_t),
+    bool (*mode_write)(const cpu_control_state *, fcm_register, uint64_t, cpu_control_state *),
+    bool (*mode_commit)(cpu_control_state *, const cpu_control_state *)) {
+    return {&ap->execution.mode, ap->execution.native.gpr, ap->last_rip,
+            &ap->last_operand, &ap->execution.lapic.irq.tpr, &ap->halt_if,
+            &ap->runnable, windows_policy, handoff, read, write, mode_write, mode_commit};
 }
 
 extern "C" bool syle_ap_cr_exit(const syle_ap_cpu_exit *a, uint64_t len, uint64_t q) {

@@ -3,16 +3,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static struct {
- struct {uint64_t gpr[15];} native;
- struct cpu_control_state mode;
- struct {struct {uint8_t tpr;} irq;} lapic;
-} execution;
-static struct {
- uint64_t last_rip,last_operand;
- bool halt_if,runnable;
-} firmware_ap;
-static struct {struct {bool handoff;} smp;} firmware_vm;
+#include "../core/firmware_ap.h"
+static struct firmware_ap_cpu firmware_ap;
+#define execution firmware_ap.execution
 static uint64_t flags,blocking,rsp;
 static unsigned reads,writes,fail_read,fail_write;
 static uint32_t fields[3];
@@ -36,9 +29,20 @@ static bool de_mode_write(const struct cpu_control_state *s,enum fcm_register r,
  return true;
 }
 static bool commit_vcpu_mode(struct cpu_control_state *s,const struct cpu_control_state *next){*s=*next;return true;}
-#include "ap_cpu_exits.inc"
+static struct syle_ap_cpu_exit view(void){
+ return syle_ap_cpu_exit_view(&firmware_ap,syle_mach_active_profile()->win_guest_policy,false,
+  rd,wr,de_mode_write,commit_vcpu_mode);
+}
+static bool firmware_ap_cr_exit(uint64_t len,uint64_t q){
+ const struct syle_ap_cpu_exit cpu=view();
+ return syle_ap_cr_exit(&cpu,len,q);
+}
+static bool firmware_ap_halt_exit(uint64_t len){
+ const struct syle_ap_cpu_exit cpu=view();
+ return syle_ap_halt_exit(&cpu,len);
+}
 static void reset(void){
- memset(&execution,0,sizeof(execution));memset(&firmware_ap,0,sizeof(firmware_ap));
+ memset(&firmware_ap,0,sizeof(firmware_ap));
  reads=writes=fail_read=fail_write=0;flags=0x202;blocking=0;rsp=0x4000;
  firmware_ap.last_rip=0x1000;firmware_ap.runnable=true;
 }

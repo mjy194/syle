@@ -66,7 +66,7 @@ static bool fmp_close(void *ctx,unsigned id){(void)ctx;return fmp_call(id,FMP_CL
 #endif
 static bool close_bsp(void *ctx){(void)ctx;return close_bsp_cpu();}
 /* Model privileged CPU leaf operations, keeping the real generic lifecycle and
- * the actual C composition gate. No mock executes VMX instructions. */
+ * the actual production admission gate. No mock executes VMX instructions. */
 int syle_host_mp_cpus(bool acquire,const struct sg_memory_ops *mem,struct lvn_context *bsp,
                      bool dirty,void (*on_fatal)(void)){
  assert(mem==&memory_ops&&bsp==&firmware_vm.bsp.native&&!dirty&&on_fatal==fatal);
@@ -86,7 +86,16 @@ int syle_host_mp_cpus(bool acquire,const struct sg_memory_ops *mem,struct lvn_co
  return acquire?syle_host_pool_acquire_cpus(&host_pool.resources,&ops,count):
                 syle_host_pool_release_cpus(&host_pool.resources,&ops,count);
 }
-#include "firmware_host_pool_test.inc"
+static int change_cpus(void *ctx,bool acquire){
+ const struct syle_host_pool_admission admission={
+  &host_pool,firmware_vm.control.owned,firmware_vm.bsp.state.host_dirty,&memory_ops,&firmware_vm.bsp.native,
+  fatal,syle_host_mp_cpus,
+ };
+ return syle_host_pool_change_resources(&admission,ctx,acquire);
+}
+static int fmg_acquire_cpus(void *ctx){return change_cpus(ctx,true);}
+static int fmg_release_cpus(void *ctx){return change_cpus(ctx,false);}
+static const struct hv_instance_resources fmg_resources={fmg_acquire_cpus,fmg_release_cpus};
 static void setup(void){
  assert(!depth&&pages==100);
  host_pool=(struct firmware_host_pool){0};firmware_vm.control.owned=false;

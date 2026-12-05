@@ -274,7 +274,8 @@ endif()
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
     ${hvpp}/hv/vmx/nested/vmx_nested_glue.cpp)
 if(WINDOWS)
-    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/vm/guest_irq_runtime.cpp)
+    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/vm/guest_irq_runtime.cpp
+        ${hvpp}/vm/devices/ps2_runtime.cpp)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})

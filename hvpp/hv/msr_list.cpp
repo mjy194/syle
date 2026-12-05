@@ -39,3 +39,7 @@ bool syle_msr_list_info(const syle_msr_list *state, uint64_t *guest_pa, uint64_t
 bool syle_msr_list_bind(syle_msr_list *state, const syle_msr_list_ops *ops) {
     return state && ops && syle::msr_list_bind(*state, *ops);
 }
+
+bool syle_msr_list_bind_cpu(syle_msr_list *lists, unsigned count, unsigned id, const syle_msr_list_ops *ops) {
+    return id < count && syle_msr_list_bind(&lists[id], ops);
+}

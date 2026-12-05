@@ -22,6 +22,9 @@ struct syle_msr_list_ops {
 bool syle_msr_list_info(const struct syle_msr_list *, uint64_t *guest_pa, uint64_t *host_pa);
 /* Bind on the current VMCS. Retain any allocated page on failure; retry or retire it explicitly. */
 bool syle_msr_list_bind(struct syle_msr_list *, const struct syle_msr_list_ops *);
+bool syle_msr_list_bind_cpu(struct syle_msr_list *, unsigned count, unsigned id, const struct syle_msr_list_ops *);
+enum lvs_result syle_msr_list_run_cpu(struct syle_msr_list *, unsigned count, unsigned id, uint64_t slice,
+                                     struct lvs_state *, const struct lvs_ops *);
 
 #ifdef __cplusplus
 }

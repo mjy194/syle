@@ -10,8 +10,7 @@ static unsigned gp_calls,lapic_calls,failures;
 static bool fail_gp,fail_lapic;
 static bool safe(void){return true;}
 static void fatal(void){abort();}
-static void log_text(const char *s){(void)s;}
-static void log_hex(uint64_t n){(void)n;}
+static void bad_run(enum lvs_result run,unsigned entry_status){(void)run;(void)entry_status;}
 static bool firmware_ap_failure(const char *s,bool current){(void)current;assert(s);++failures;return false;}
 static bool firmware_ap_gp_complete(void){++gp_calls;assert(!lapic_calls);return !fail_gp;}
 static bool linux_lapic_after(unsigned cpu,unsigned vector,uint64_t reason,uint64_t vectoring,bool entered){
@@ -21,7 +20,16 @@ static bool linux_lapic_after(unsigned cpu,unsigned vector,uint64_t reason,uint6
 #ifdef SYLE_WINDOWS_GUEST
 static bool win_sync_paging(struct cpu_control_state *state){(void)state;assert(lapic_calls);return true;}
 #endif
-#include "collect.inc"
+static bool firmware_ap_collect_exit(enum lvs_result run,unsigned vector){
+ const struct syle_ap_collect_ops ops={
+  .safe=safe,.fatal=fatal,.bad_run=bad_run,.failure=firmware_ap_failure,
+  .gp_receipt=firmware_ap_gp_complete,.lapic_receipt=linux_lapic_after,
+#ifdef SYLE_WINDOWS_GUEST
+  .sync_paging=win_sync_paging,.windows_policy=true,
+#endif
+ };
+ return syle_ap_collect_exit(&firmware_ap,firmware_vm.selected_ap,run,vector,&ops);
+}
 static void reset(void){
  vm_test_reset(&firmware_vm,0);memset(&firmware_ap,0,sizeof firmware_ap);
  gp_calls=lapic_calls=failures=0;fail_gp=fail_lapic=false;

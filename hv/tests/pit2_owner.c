@@ -10,10 +10,11 @@ static bool pic_write(void *context,uint32_t field,uint64_t value){
  (void)context;assert(field==0x681e&&value==0x1001);writes++;return !fail_write;
 }
 #include "vm/legacy_disk_runtime.h"
-#include "adapter.inc"
+#include "vm/devices/legacy_runtime.h"
 static bool access(struct firmware_vm *vm,uint8_t value){
  uint64_t g[15]={value};g[3]=0x61;
- return disk_cpu_pit2_io(vm,g,0x1000,UINT64_C(0x61)<<16,1);
+ return syle_legacy_pit2_io(&vm->devices->state->pit2,&vm->devices->state->pit2_ready,
+  vm->bsp.firmware_apic.reference,vm->bsp.firmware_apic.clock.timer.origin,g,0x1000,UINT64_C(0x61)<<16,1,pic_write);
 }
 int main(void){
  a.bsp.firmware_apic.reference=10000000;b.bsp.firmware_apic.reference=20000000;

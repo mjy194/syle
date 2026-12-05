@@ -31,8 +31,30 @@ bool host_pointer_read(struct host_pointer_sample *r){
  if(!usb_ready)return false;
  usb_ready=false;*r=(struct host_pointer_sample){1,-2,5};return true;
 }
-#define SYLE_BOOT_PERF
-#include "firmware_ps2_test.inc"
+#include "../../hvpp/vm/devices/ps2_runtime.h"
+static void win_ps2_reset(void){ps2_controller_reset(&device_state.ps2);}
+static uint8_t read_host(void *ctx,uint16_t port){assert(ctx==&firmware_vm);return win_ps2_in(port);}
+static bool write_host(void *ctx,uint16_t port,uint8_t value){assert(ctx==&firmware_vm);return win_ps2_out(port,value);}
+static bool pointer_present(void *ctx){assert(ctx==&firmware_vm);return host_pointer_present();}
+static bool pointer_read(void *ctx,struct ps2_motion *motion){
+ assert(ctx==&firmware_vm);return syle_ps2_pointer_motion(motion,host_pointer_read);
+}
+static bool clear_irqs(void *ctx){
+ assert(ctx==&firmware_vm);
+ return !firmware_vm.interrupts.active||(firmware_irq_line(ctx,1,false)&&firmware_irq_line(ctx,12,false));
+}
+static bool irq_masked(void *ctx,unsigned pin){
+ assert(ctx==&firmware_vm);
+ return (device_state.ioapic.io.pins[pin].low&0x10000)!=0;
+}
+static const struct ps2_controller_ops ops={&firmware_vm,read_host,write_host,pointer_present,pointer_read,clear_irqs};
+static bool win_ps2_poll(void){
+ return syle_ps2_runtime_poll(&device_state.ps2,&ops,firmware_vm.bsp.firmware_apic.reference,
+  true,&firmware_vm,irq_masked,firmware_irq_line);
+}
+static bool win_ps2_io(uint64_t *g,uint64_t ip,uint64_t q,unsigned len){
+ return syle_ps2_runtime_io(&device_state.ps2,&ops,firmware_vm.bsp.firmware_apic.reference,true,g,ip,q,len,wr);
+}
 static uint8_t io(unsigned port,bool input,uint8_t byte){
  uint64_t regs[]={UINT64_C(0x123400)|byte};
  assert(win_ps2_io(regs,0,((uint64_t)port<<16)|0x40|(input?8:0),2));

@@ -1,6 +1,7 @@
 #include "hvcpu.hpp"
 
 #include "cpu_abi.h"
+#include "msr_list.h"
 #include "cpu_controls.hpp"
 #include "vmx/cpu_native.h"
 
@@ -515,3 +516,13 @@ namespace syle {
         return true;
     }
 }  // namespace syle
+
+lvs_result syle_msr_list_run_cpu(syle_msr_list *lists, unsigned count, unsigned id, uint64_t slice,
+                                lvs_state *state, const lvs_ops *ops) {
+    if (id >= count)
+        return LVS_BAD_STATE;
+    auto &list = lists[id];
+    if (!list.active)
+        return syle_hvcpu_run_raw(state, ops);
+    return syle_hvcpu_run_list(state, ops, list.active, &list.slice, slice);
+}

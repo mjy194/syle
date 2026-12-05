@@ -20,7 +20,18 @@ bool ftis_import(struct ftis_session *s,struct ftirt_route *r,struct ft100 *t,ui
 enum ft100_result ft100_sample(struct ft100 *s,uint64_t epoch,uint64_t ref,uint32_t *current){assert(s==&selected->bsp.firmware_apic.clock.timer&&epoch==7&&ref==100&&!current);timer_calls++;return failure==7?FT100_BAD:FT100_OK;}
 bool fpm_sample(struct fpm_state *s,uint64_t epoch,uint64_t ref){assert(s==&selected->devices->state->pci.pm&&epoch==7&&ref==100);pm_calls++;return failure!=8;}
 void fti_quarantine(struct fti_owner *s){assert(s==&selected->bsp.irq_session.owner);}
-#include "adapter.inc"
+#include "../../hvpp/vm/bsp_clock.h"
+static bool vm_clock_sync(struct firmware_vm *vm){
+ const struct syle_bsp_clock_sync_ops ops={
+  .source=&clock_source,.domain=host_pool.bsp.host.vmcs.page,
+#ifdef SYLE_WINDOWS_GUEST
+  .irq_runtime_active=vm->interrupts.active,
+#endif
+  .irq_identity=irq_identity,.observation_start=observation_start,.observation_finish=observation_finish,
+  .trace_text=log_text,.trace_hex=log_hex,
+ };
+ return syle_bsp_clock_sync(&vm->bsp,&vm->tsc,&vm->devices->state->pci.pm,&ops);
+}
 static void reset(struct firmware_vm *vm){selected=vm;vm_test_reset(vm,vm==&a?&a_devices:&b_devices);*vm->devices->state=(struct vm_device_state){0};samples=timer_calls=route_calls=pm_calls=stops=0;failure=0;
  clock_source=(struct lhcr_source){.ctx=vm,.sample=sample};clock_source.properties.cpu=3;clock_source.properties.epoch=7;clock_source.properties.hz=10000000;clock_source.properties.verified=clock_source.properties.invariant=true;
  vm->tsc.ready=true;vm->tsc.cpu=3;vm->tsc.epoch=7;vm->devices->state->pci.pm.ready=true;host_pool.bsp.host.vmcs.page=123;

@@ -9,10 +9,30 @@ VM_TEST_FIXTURE(a,&a_devices); VM_TEST_FIXTURE(b,&b_devices);
 #ifdef SYLE_WINDOWS_GUEST
 static struct firmware_vm *hpet_vm;
 static uint64_t hpet_time;
-static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){hpet_vm=vm;hpet_time=now;return true;}
+static bool tick_hpet(void *ctx,uint64_t now){hpet_vm=ctx;hpet_time=now;return true;}
 #endif
 #include "vm/legacy_disk_runtime.h"
-#include "adapter.inc"
+#include "vm/devices/legacy_runtime.h"
+static struct syle_legacy_clock clock_for(struct firmware_vm *vm){
+ return (struct syle_legacy_clock){.reference=vm->bsp.firmware_apic.reference,.origin=vm->bsp.firmware_apic.clock.timer.origin,
+#ifdef SYLE_WINDOWS_GUEST
+  .ctx=vm,.tick_peer=tick_hpet,
+#endif
+ };
+}
+static bool disk_tick(struct firmware_vm *vm){
+ const struct syle_legacy_clock clock=clock_for(vm);
+ return syle_legacy_tick(&vm->devices->state->legacy,vm->devices->state->legacy_ready,&clock);
+}
+static bool disk_legacy_init(struct firmware_vm *vm){
+ const struct syle_legacy_clock clock=clock_for(vm);
+#ifdef SYLE_WINDOWS_GUEST
+ const uint8_t sources=57;
+#else
+ const uint8_t sources=49;
+#endif
+ return syle_legacy_init(&vm->devices->state->legacy,&vm->devices->state->legacy_ready,sources,false,&clock);
+}
 static bool write_vmcs(void *ctx,uint32_t field,uint64_t value){
  (void)ctx;(void)value;assert(field==0x681e);return true;
 }

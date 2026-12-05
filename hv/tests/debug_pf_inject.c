@@ -3,13 +3,10 @@
 #include <stdio.h>
 static struct firmware_vcpu_execution a,b;
 static unsigned reads,writes,fail;
-static struct {unsigned id;uint64_t address,error;const struct lvn_context *cpu;} pf_stop;
+#include "../../hvpp/vm/vcpu/ext/debug_pf.h"
 static bool host_debug_pf_armed(void){return false;}
-static void host_debug_pf_hit(void){assert(false);}
-static void fmg_debug_pf_snapshot(void){}
-static void fmg_debug_read_entry(void){}
-static void host_debug_stop(const char *text,void(*snapshot)(void),void(*read)(void)){
- (void)text;(void)snapshot;(void)read;assert(false);
+static void stop(unsigned id,struct firmware_vcpu_execution *vcpu,uint64_t address,uint64_t error){
+ (void)id;(void)vcpu;(void)address;(void)error;assert(false);
 }
 static bool rd(uint32_t field,uint64_t *value){
  reads++;
@@ -30,7 +27,10 @@ static bool pic_write(void *ctx,uint32_t field,uint64_t value){
  assert(b.native.cr2==0x1234&&!b.debug_pf.pending&&b.debug_pf.error==7);
  return ++writes!=fail;
 }
-#include "adapter.inc"
+static bool debug_pf_exit(unsigned id,struct firmware_vcpu_execution *vcpu,uint64_t address){
+ const struct syle_debug_pf_ops ops={rd,pic_write,host_debug_pf_armed,stop};
+ return syle_debug_pf_exit(id,vcpu,address,&ops);
+}
 static void reset(void){
  a=(struct firmware_vcpu_execution){0};b=a;b.native.cr2=0x1234;b.debug_pf.error=7;
  reads=writes=fail=0;

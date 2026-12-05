@@ -3,10 +3,8 @@
 #include <stdio.h>
 #define FW_CPU_COUNT 4u
 static struct firmware_host_pool host_pool;
-#ifdef SYLE_HOST_PARALLEL
-static unsigned fmp_owner(unsigned id){return id%host_pool.count;}
-#endif
-#include "selected.inc"
+#include "../../hvpp/hv/host_pool.h"
+static bool fmg_vmcs_selected(void){return syle_hv_host_pool_vmcs_selected(&host_pool,FW_CPU_COUNT);}
 static void select_vmcs(struct firmware_cpu_session *s,uint64_t page){
  s->host.cpu.active=true;s->backend.bound=true;s->backend.active=true;s->backend.current=page;
 }

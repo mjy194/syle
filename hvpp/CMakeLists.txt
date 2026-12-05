@@ -31,6 +31,13 @@ if(SYLE_UEFI_RUNTIME)
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/ap_runtime.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/bsp_exits.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/bsp_clock.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/hpet_clock.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/instruction_fetch.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/execution_sync.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/ext/debug_pf.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_runtime.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_dispatch.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hv/host_mp.cpp)
 endif()
 

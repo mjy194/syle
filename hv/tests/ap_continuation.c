@@ -5,13 +5,13 @@
 #include <stdio.h>
 #include <string.h>
 #define FW_CPU_COUNT 16
-static struct {bool runnable;uint64_t last_reason,last_operand;unsigned tsc_sequence;
- struct {struct {struct {unsigned tpr;} irq;} lapic;} execution;} firmware_ap;
+#include "../core/firmware_ap.h"
+static struct firmware_ap_cpu firmware_ap;
 struct test_devices {struct {struct {bool poweroff;} pm;} pci;};
 static struct test_devices devices;
 struct test_backing {struct test_devices *state;};
 static struct {struct syle_vm_handle vm_handle;unsigned selected_ap;bool nested_enabled;
- struct {bool handoff;unsigned scaled_ap_slots;} smp;
+ struct {bool handoff;uint64_t scaled_ap_slots;} smp;
  struct {struct {uint64_t reference;} firmware_apic;} bsp;
  struct {bool reboot;} platform_control;
  struct test_backing *devices;
@@ -45,7 +45,42 @@ bool syle_vm_ctx_repeat(struct syle_vm_handle handle,uint32_t limit,vm_run_slice
  }
  return true;
 }
-#include "continuation.inc"
+static bool collect(unsigned vector){return firmware_ap_collect_exit(FW_AP_RUN(),vector);}
+#ifdef SYLE_NESTED_VMX
+static bool nested(void){return firmware_vm.nested_enabled&&firmware_vm.nested[firmware_vm.selected_ap].vmcs.active;}
+#endif
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+static bool stopping(void){return firmware_vm.platform_control.reboot||firmware_vm.devices->state->pci.pm.poweroff;}
+#endif
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
+static bool sample_clock(uint64_t *value){
+ struct lhc_sample sample;
+ if(!ap_reference(&sample))return false;
+ *value=sample.tsc;return true;
+}
+#endif
+static bool firmware_ap_dispatch_burst(bool collected,unsigned vector){
+ const struct syle_mach_profile *profile=syle_mach_active_profile();
+ const struct syle_ap_burst_runtime ops={
+  .ap=&firmware_ap,.handoff=&firmware_vm.smp.handoff,.cpu_count=FW_CPU_COUNT,
+  .reference=&firmware_vm.bsp.firmware_apic.reference,.windows_policy=profile->win_guest_policy,
+  .runtime_smp=profile->runtime_smp,.collect=collect,.dispatch=firmware_ap_dispatch_entry,
+  .clock_read=linux_clock_read_exit,.prepare=firmware_ap_prepare_entry,.failure=firmware_ap_failure,
+#ifdef SYLE_RUNTIME_SMP
+  .update_tsc=firmware_ap_tsc_update,.scaled_ap_slots=&firmware_vm.smp.scaled_ap_slots,
+#endif
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+  .stopping=stopping,
+#endif
+#ifdef SYLE_NESTED_VMX
+  .nested=nested,.nested_register=linux_nested_register_exit,
+#endif
+#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
+  .sample_clock=sample_clock,
+#endif
+ };
+ return syle_ap_run_burst(firmware_vm.vm_handle,&ops,collected,vector);
+}
 static void reset(void){
  memset(&firmware_vm,0,sizeof firmware_vm);memset(&firmware_ap,0,sizeof firmware_ap);memset(&devices,0,sizeof devices);
  firmware_vm.vm_handle.owner=&firmware_vm;static struct test_backing device_backing;

@@ -1,4 +1,4 @@
-/* Compile the production controller callbacks with deterministic CPU lanes. */
+/* Exercise the production synchronization policy with deterministic CPU lanes. */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -55,7 +55,33 @@ static bool fmp_shared_invept(void){
  const struct syle_hp_invept_ops ops={0,test_ap_idle,test_ap_active,test_bsp_invept,test_submit,test_wait,test_ack};
  return syle_hp_shared_invept(FMP_HOST_CPUS-1,host_pool.bsp.host.cpu.active,firmware_vm.memory->eptp,&ops);
 }
-#include "ept_execution_callbacks.inc"
+#include "../../hvpp/vm/vmem/execution_sync.h"
+static bool controller_ready(void *ctx){(void)ctx;return host_pool.bsp_id==fmp_lapic_id();}
+static bool host_ap_ready(void *ctx,unsigned i){(void)ctx;return fmp_idle(&host_pool.aps[i])&&!fmp_faulted(&host_pool.aps[i]);}
+static bool guest_ap_dirty(void *ctx,unsigned i){
+ return ((const struct firmware_vm *)ctx)->aps[i].execution.state.host_dirty;
+}
+static bool invalidate(void *ctx,uint64_t root){
+ assert(ctx==&firmware_vm&&root==firmware_vm.memory->eptp);
+ return fmp_shared_invept();
+}
+static struct syle_execution_sync sync_state(void){
+ return (struct syle_execution_sync){
+  .ctx=&firmware_vm,.vm=&firmware_vm,.memory=firmware_vm.memory,.eptp=firmware_vm.memory->eptp,
+  .armed_rip=lvn_armed_rip,.bsp_dirty=firmware_vm.bsp.state.host_dirty,
+  .guest_aps=FW_CPU_COUNT-1,.host_aps=FMP_HOST_CPUS-1,
+  .controller_ready=controller_ready,.host_ap_ready=host_ap_ready,.guest_ap_dirty=guest_ap_dirty,
+  .invalidate=invalidate,
+ };
+}
+static bool fmg_memory_quiescent(void *ctx,const struct firmware_memory *memory){
+ const struct syle_execution_sync sync=sync_state();
+ return syle_execution_quiescent(&sync,ctx,memory);
+}
+static bool fmg_memory_invalidate(void *ctx,const struct firmware_memory *memory,uint64_t root){
+ const struct syle_execution_sync sync=sync_state();
+ return syle_execution_invalidate(&sync,ctx,memory,root);
+}
 int main(void){
  firmware_vm.memory=&memory_backing;
  firmware_vm.memory->eptp=0x10001e;
