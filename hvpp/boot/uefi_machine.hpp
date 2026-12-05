@@ -34,6 +34,10 @@ namespace syle::boot {
                                          const uefi_machine_ops &ops) noexcept;
             static constexpr uint32_t max_vcpus = 128u;
 
+            [[nodiscard]] static constexpr bool valid_storage_backend(syle_storage_backend backend) noexcept {
+                return backend == SYLE_STORAGE_LEGACY_VIRTIO || backend == SYLE_STORAGE_PASSTHROUGH_NVME;
+            }
+
             [[nodiscard]] static constexpr bool valid_config(const syle_uefi_machine_config &cfg) noexcept {
                 if (!cfg.vcpu_count || cfg.vcpu_count > max_vcpus)
                     return false;
@@ -45,7 +49,8 @@ namespace syle::boot {
                     // Validate the C input before loading it as a C++ enum.
                     __builtin_memcpy(&profile, &cfg.profile.acpi_profile, sizeof profile);
                 }
-                return profile == SYLE_ACPI_PROFILE_MINIMAL || profile == SYLE_ACPI_PROFILE_FULL_PC;
+                return (profile == SYLE_ACPI_PROFILE_MINIMAL || profile == SYLE_ACPI_PROFILE_FULL_PC) &&
+                       valid_storage_backend(cfg.storage_backend);
             }
 
             [[nodiscard]] bool configure(const syle_uefi_machine_config &cfg, const hv_backend_ops &backend,
@@ -53,6 +58,8 @@ namespace syle::boot {
             [[nodiscard]] bool assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
                                                  bool (*init_profile)(ffc_state *, uint64_t, unsigned,
                                                                       syle_acpi_profile)) noexcept;
+            [[nodiscard]] bool select_storage(syle_storage_backend backend) noexcept;
+            [[nodiscard]] syle_storage_backend storage_backend() const noexcept { return _config.storage_backend; }
             [[nodiscard]] bool quiesce() noexcept;
             [[nodiscard]] bool flush_storage() noexcept;
             [[nodiscard]] bool reap() noexcept;

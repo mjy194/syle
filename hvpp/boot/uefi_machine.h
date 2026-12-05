@@ -12,6 +12,15 @@
 
     struct ffc_state;
 
+    enum syle_storage_backend
+#ifdef __cplusplus
+        : unsigned
+#endif
+    {
+        SYLE_STORAGE_LEGACY_VIRTIO = 0,
+        SYLE_STORAGE_PASSTHROUGH_NVME = 1,
+    };
+
     struct syle_uefi_machine_config {
         struct syle_vm_profile profile;
         uint32_t vcpu_count;
@@ -19,6 +28,7 @@
         bool nested_enabled;
         bool passthrough_enabled;
         bool allow_warm_reset;
+        enum syle_storage_backend storage_backend;
     };
 
     /* Management-owner calls are serialized; callbacks must not reenter Machine operations. */
@@ -34,6 +44,9 @@
     bool syle_uefi_machine_is_faulted(void);
     /* False before configuration or after reap; out is left unchanged. */
     bool syle_uefi_machine_get_config(struct syle_uefi_machine_config *out);
+    /* Assembly-time selection by the serialized management owner, before guest entry. */
+    bool syle_uefi_machine_select_storage(enum syle_storage_backend backend);
+    enum syle_storage_backend syle_uefi_machine_storage_backend(void);
     bool syle_uefi_machine_quiesce(void);
     bool syle_uefi_machine_flush_storage(void);
     /* Failure retains ownership for an explicit retry. */

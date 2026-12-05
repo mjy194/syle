@@ -83,6 +83,11 @@ int main(void){reentry_test();const uint8_t ed[]={0xed};struct fpp_state s={0};u
  assert(!io(&s,g,0xcfc,0,false,10000000)&&s.failed&&s.pm.enable==saved.pm.enable&&g[0]==0&&calls==1);fail=false;
  struct fpp_state x={0};assert(fpp_init(&x,1,0,UINT64_MAX));addr(&x,g,0x80000b00);g[0]=123;calls=0;assert(!io(&x,g,0xcfc,3,true,0)&&x.failed&&g[0]==123&&!calls);
  struct fpp_state absent={0};assert(fpp_init(&absent,1,0,UINT64_MAX));addr(&absent,g,0x80001000);assert(io(&absent,g,0xcfc,3,true,0)&&g[0]==0xffffffff);
+ /* PCI slot 3 when its legacy virtio transport has been detached. */
+ addr(&absent,g,0x80001800);g[0]=UINT64_MAX;
+ assert(io(&absent,g,0xcfc,3,true,0)&&g[0]==UINT32_MAX);
+ g[0]=0x123456789abc0000ull;
+ assert(io(&absent,g,0xcfe,1,true,0)&&g[0]==0x123456789abcffffull);
  struct fpp_state busy={0};assert(fpp_init(&busy,1,0,UINT64_MAX));saved=busy;calls=0;
  assert(!fpp_io(&busy,g,0x1000,0,0xcf80003,1,1,100000000,ed,1,false,0,wr)&&!memcmp(&busy,&saved,sizeof busy)&&!calls);
  struct fpp_state wrong={0};assert(fpp_init(&wrong,1,0,UINT64_MAX));calls=0;assert(!io(&wrong,g,6,3,true,0)&&wrong.failed&&!calls);

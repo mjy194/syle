@@ -6,7 +6,7 @@
 
 namespace {
     constexpr syle_uefi_machine_config default_machine_config{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u,
-                                                               false, false, false};
+                                                               false, false, false, SYLE_STORAGE_LEGACY_VIRTIO};
 }
 
 namespace syle::boot {
@@ -80,6 +80,13 @@ namespace syle::boot {
         if (!guard.admitted() || !action(_ops.ctx) || is_faulted())
             return fault();
         guard.commit();
+        return true;
+    }
+
+    bool uefi_machine::select_storage(syle_storage_backend backend) noexcept {
+        if (!_configured || is_faulted() || _tx.is_busy() || !valid_storage_backend(backend))
+            return false;
+        _config.storage_backend = backend;
         return true;
     }
 
@@ -203,6 +210,14 @@ bool syle_uefi_machine_assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
 
 bool syle_uefi_machine_is_platform_assembled(void) {
     return g_uefi_machine && g_uefi_machine->is_platform_assembled();
+}
+
+bool syle_uefi_machine_select_storage(enum syle_storage_backend backend) {
+    return g_uefi_machine && g_uefi_machine->select_storage(backend);
+}
+
+enum syle_storage_backend syle_uefi_machine_storage_backend(void) {
+    return g_uefi_machine ? g_uefi_machine->storage_backend() : SYLE_STORAGE_LEGACY_VIRTIO;
 }
 
 bool syle_uefi_machine_quiesce(void) {

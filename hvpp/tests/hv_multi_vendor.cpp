@@ -483,7 +483,7 @@ namespace {
             unsigned releases{};
             bool can_release{};
         } first{}, second{};
-        const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false};
+        const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false, SYLE_STORAGE_LEGACY_VIRTIO};
         const auto release = [](void *raw) {
             auto &st = *static_cast<state *>(raw);
             ++st.releases;
@@ -510,7 +510,7 @@ namespace {
 
     void test_uefi_machine_config_and_flush() {
         using machine = syle::boot::uefi_machine;
-        static_assert(machine::valid_config({{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false}));
+        static_assert(machine::valid_config({{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false, SYLE_STORAGE_LEGACY_VIRTIO}));
         static_assert(!machine::valid_config({}));
         struct state {
             unsigned flushes{}, quiesces{}, releases{};
@@ -537,7 +537,7 @@ namespace {
         assert(!syle_uefi_machine_get_config(&out) && out.generation == 7u);
         assert(!syle_uefi_machine_flush_storage());
         assert(!syle_uefi_machine_configure(nullptr, &probe, quiesce, flush, release));
-        syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 128u, 45u, true, true, true};
+        syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 128u, 45u, true, true, true, SYLE_STORAGE_LEGACY_VIRTIO};
         assert(syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
         cfg.vcpu_count = 0u;
         assert(!syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
@@ -566,7 +566,7 @@ namespace {
         assert(!syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted() && !syle_uefi_machine_get_config(&out));
 
         probe.fail = false;
-        const syle_uefi_machine_config fresh{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false};
+        const syle_uefi_machine_config fresh{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false, SYLE_STORAGE_LEGACY_VIRTIO};
         assert(syle_uefi_machine_configure(&fresh, &probe, quiesce, flush, release));
         assert(syle_uefi_machine_get_config(&out) && out.vcpu_count == 1u && out.generation == 0u &&
                out.profile.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !out.nested_enabled &&
@@ -576,10 +576,37 @@ namespace {
         assert(syle_uefi_machine_reap() && probe.releases == 2u);
     }
 
+    void test_uefi_machine_storage() {
+        using machine = syle::boot::uefi_machine;
+        auto invalid = static_cast<syle_storage_backend>(0xffffffffu);
+        auto cfg = syle_uefi_machine_config{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u,
+                                            false, true, false, SYLE_STORAGE_LEGACY_VIRTIO};
+        assert(syle_uefi_machine_storage_backend() == SYLE_STORAGE_LEGACY_VIRTIO);
+        assert(!syle_uefi_machine_select_storage(SYLE_STORAGE_PASSTHROUGH_NVME));
+        cfg.storage_backend = invalid;
+        assert(!machine::valid_config(cfg));
+        assert(!syle_uefi_machine_configure(&cfg, nullptr, nullptr, nullptr, nullptr));
+        cfg.storage_backend = SYLE_STORAGE_LEGACY_VIRTIO;
+        const auto fail_flush = [](void *) -> bool {
+            assert(!syle_uefi_machine_select_storage(SYLE_STORAGE_LEGACY_VIRTIO));
+            return false;
+        };
+        assert(syle_uefi_machine_configure(&cfg, nullptr, nullptr, fail_flush, nullptr));
+        assert(!syle_uefi_machine_select_storage(invalid));
+        assert(syle_uefi_machine_storage_backend() == SYLE_STORAGE_LEGACY_VIRTIO);
+        assert(syle_uefi_machine_select_storage(SYLE_STORAGE_PASSTHROUGH_NVME));
+        assert(syle_uefi_machine_get_config(&cfg) && cfg.storage_backend == SYLE_STORAGE_PASSTHROUGH_NVME);
+        assert(!syle_uefi_machine_flush_storage() && syle_uefi_machine_is_faulted());
+        assert(!syle_uefi_machine_select_storage(SYLE_STORAGE_LEGACY_VIRTIO));
+        assert(syle_uefi_machine_storage_backend() == SYLE_STORAGE_PASSTHROUGH_NVME);
+        assert(syle_uefi_machine_reap());
+        assert(syle_uefi_machine_storage_backend() == SYLE_STORAGE_LEGACY_VIRTIO);
+    }
+
     void test_uefi_machine_platform_assembly() {
         constexpr uint64_t ram_size = 0x100000000u;
         ffc_state fwcfg{};
-        const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 6u, 103u, true, false, false};
+        const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 6u, 103u, true, false, false, SYLE_STORAGE_LEGACY_VIRTIO};
         const auto init = [](ffc_state *fw, uint64_t ram, unsigned cpus, syle_acpi_profile profile) {
             assert(ram == ram_size && cpus == 6 && profile == SYLE_ACPI_PROFILE_FULL_PC);
             assert(!syle_uefi_machine_is_platform_assembled());
@@ -836,6 +863,7 @@ int main() {
     test_three_phase_redesign();
     test_uefi_machine_c_bridge();
     test_uefi_machine_config_and_flush();
+    test_uefi_machine_storage();
     test_uefi_machine_platform_assembly();
     test_cpp20_direct_acpi_tables();
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");

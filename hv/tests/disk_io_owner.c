@@ -63,12 +63,16 @@ static bool access(struct firmware_vm *vm,unsigned port,bool read,bool config,ui
 }
 int main(void){
  firmware_vm_bind_devices(&a,&a_devices);firmware_vm_bind_devices(&b,&b_devices);
+ a_devices.disk_attached=b_devices.disk_attached=true;
  a.devices.disk->bar=0xc000;b.devices.disk->bar=0xd000;
  a.devices.disk->command=b.devices.disk->command=1;
  a.devices.state->console.bar=0xc080;b.devices.state->console.bar=0xd080;
  a.devices.state->pci.pci.address=b.devices.state->pci.pci.address=16;
  assert(disk_port(&a,0xc010)&&!disk_port(&b,0xc010));
  assert(disk_port(&b,0xd010)&&!disk_port(&a,0xd010));
+ a_devices.disk_attached=false;
+ assert(!disk_port(&a,0xc010)&&disk_port(&b,0xd010));
+ a_devices.disk_attached=true;
  uint64_t value=0xc081;unsigned before=writes;
  assert(!access(&a,0xcfc,false,true,&value)&&writes==before);
  assert(access(&b,0xcfc,false,true,&value)&&b.devices.disk->bar==0xc080&&irq_vm==&b);

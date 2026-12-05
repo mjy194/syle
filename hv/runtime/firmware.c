@@ -1042,7 +1042,8 @@ bool firmware_disk_bind(const void*p,size_t n){
  disk_bytes=p;disk_size=n;return true;
 }
 static bool disk_port(const struct firmware_vm *vm,uint16_t p){
- return syle_ldr_disk_port(vm->devices.disk->bar,vm->devices.disk->probe,vm->devices.disk->command,p);
+ return vm->devices.state->disk_attached && vm->devices.disk &&
+        syle_ldr_disk_port(vm->devices.disk->bar,vm->devices.disk->probe,vm->devices.disk->command,p);
 }
 static bool disk_read_field(void*x,uint32_t field,uint64_t*out){(void)x;return rd(field,out);}
 static bool disk_cpu_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,bool config){
@@ -4857,8 +4858,10 @@ static bool firmware_ap_pio_device(void *ctx,enum vm_pio_device device,const str
 #endif
  case VM_PIO_CONFIG_PROBE:return persistent_cpu_config_probe(&firmware_vm,g,ip,q,len);
  case VM_PIO_DISK:return disk_cpu_io(&firmware_vm,g,ip,q,len,false);
- case VM_PIO_DISK_CONFIG:return disk_cpu_io(&firmware_vm,g,ip,q,len,true);
  case VM_PIO_CONSOLE_CONFIG:return console_cpu_config(g,ip,q,len);
+ case VM_PIO_DISK_CONFIG:
+  if(firmware_vm.devices.state->disk_attached)return disk_cpu_io(&firmware_vm,g,ip,q,len,true);
+  __attribute__((fallthrough));
  case VM_PIO_PCI_PM:{
   bool ok=fpp_io(&firmware_vm.devices.state->pci,g,ip,0,q,len,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,r->bytes,r->count,true,0,pic_write);
 #ifdef SYLE_WINDOWS_GUEST
@@ -5664,7 +5667,8 @@ static bool dispatch_retiring_io(uint64_t rip,uint64_t q,uint64_t len,bool *hand
    return persistent_reset(rip,q,(unsigned)len);
  }
  if(disk_port(&firmware_vm,(uint16_t)port))return disk_dispatch(rip,q,(unsigned)len,false);
- if(port>=0xcfc&&port<=0xcff&&(firmware_vm.devices.state->pci.pci.address&0x80ffff00)==0x80001800)
+ if(firmware_vm.devices.state->disk_attached && port>=0xcfc&&port<=0xcff&&
+    (firmware_vm.devices.state->pci.pci.address&0x80ffff00)==0x80001800)
   return disk_dispatch(rip,q,(unsigned)len,true);
  *handled=false;return false;
 }
@@ -6629,6 +6633,19 @@ static bool prepare_parked_ap(struct firmware_vm *vm){
 }
 #endif
 static bool fmg_uefi_configure_machine(struct firmware_vm *vm);
+#if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_FIRMWARE_PERSISTENT)
+static bool fmg_select_storage(struct firmware_vm *vm){
+ if(!pci_pt_has_nvme())return true;
+ if(!syle_uefi_machine_select_storage(SYLE_STORAGE_PASSTHROUGH_NVME))return false;
+ /* Hide only the guest transport. The host store still owns its boot controller
+  * and must remain available for flush/reap and retained warm restart. */
+ vfr_abort(&vm->devices.disk_ram);
+ if(vm->devices.disk){vm->devices.disk->bar=0;vm->devices.disk->command=0;}
+ vm->devices.state->disk_attached=false;
+ log_text("[5/6] STORAGE: Default PCIe NVMe passthrough active (legacy virtio_blk detached)\n");
+ return true;
+}
+#endif
 static bool fmg_prepare_runtime(struct firmware_vm *vm){
 #ifdef SYLE_NESTED_VMX
  for(unsigned i=0;vm->nested_enabled&&i<FW_CPU_COUNT;i++){
@@ -6704,6 +6721,7 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
  }
 #endif
+ if(!fmg_select_storage(vm))return false;
 #endif
 #endif
  perf_mark("passthrough_setup_done");
@@ -8723,6 +8741,7 @@ static bool fmg_uefi_configure_machine(struct firmware_vm *vm){
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .allow_warm_reset=true,
 #endif
+  .storage_backend=SYLE_STORAGE_LEGACY_VIRTIO,
  };
  return syle_uefi_machine_configure(&cfg,vm,fmg_uefi_quiesce_all,
                                         fmg_uefi_flush_storage,fmg_uefi_release_all);
