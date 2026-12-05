@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
-python3 - "$here/../firmware_managed.inc" "$build/callbacks.inc" <<'PY'
+python3 - "$here/../runtime/firmware.c" "$build/callbacks.inc" <<'PY'
 from pathlib import Path
 import sys
 s = Path(sys.argv[1]).read_text()

@@ -2,7 +2,7 @@
 # prevent reuse of readonly/persistent standalone observer or Ring3 builds.
 FQ_OBSERVER := build/fmg-observer.o
 build/fmg-observer.o: KFLAGS += -DSYLE_FIRMWARE_CODE_ROM -DSYLE_FIRMWARE_PAUSE -DSYLE_FIRMWARE_HALT -DSYLE_FIRMWARE_CONSOLE -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_PERSISTENT -DSYLE_FIRMWARE_MANAGED
-build/fmg-observer.o: ../hv/firmware_managed.inc ../hv/firmware_boot_perf.inc ../hv/experiments/quiet/firmware_persistent_observe.inc ../hv/experiments/quiet/firmware_disk_observe.inc
+build/fmg-observer.o: ../hv/experiments/quiet/firmware_managed.inc ../hv/firmware_boot_perf.inc ../hv/experiments/quiet/firmware_persistent_observe.inc ../hv/experiments/quiet/firmware_disk_observe.inc
 FQ_LINK_EXCLUDE += build/fdisk-main.o build/k-ring3.o
 build/fmg-main.o: ../krnl/main.c | build
 	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_PROBE -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_MANAGED -c $< -o $@

@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 # Compile the real START/STOP handlers, not a copy of the state machine.
-python3 - "$here/../firmware_managed.inc" "$tmp/managed_start_stop.inc" <<'PY'
+python3 - "$here/../runtime/firmware.c" "$tmp/managed_start_stop.inc" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()

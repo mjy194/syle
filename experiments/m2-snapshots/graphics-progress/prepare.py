@@ -10,9 +10,18 @@ for name in files:
  t=dest/name
  t.parent.mkdir(parents=True,exist_ok=True)
  source = repo / name
+ if name == "hv/firmware_managed.inc":
+     source = repo / "hv/experiments/quiet/firmware_managed.inc"
  if source.suffix == ".mk":
      source = repo / "experiments/efi-make" / source.name
  shutil.copy2(source, t)
+ if name == "hv/firmware_managed.inc":
+     text = t.read_text().replace('#include "../../../hvpp/', '#include "../hvpp/')
+     text = text.replace('#include "../../../include/', '#include "../include/')
+     t.write_text(text.replace('#include "../../', '#include "'))
+managed_make = dest/'efi/firmware-managed.mk'
+managed_make.write_text(managed_make.read_text().replace('../hv/experiments/quiet/firmware_managed.inc',
+                                                         '../hv/firmware_managed.inc'))
 shutil.copy2(Path(__file__).with_name('firmware_lifecycle.h'),dest/'user/mgmt/firmware_lifecycle.h')
 (a.output/'source.sha256').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+str(f.relative_to(dest))+'\n' for f in sorted(dest.rglob('*')) if f.is_file()))
 (a.output/'preparation.json').write_text(json.dumps({'base':str(base),'profile':'Ring3 + ramfb DMA/GOP + bounded host scanout + writable disk'},indent=2))

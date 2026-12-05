@@ -7,7 +7,7 @@ python3 - "$root" "$tmp/ept_execution_callbacks.inc" <<'PY'
 from pathlib import Path
 import sys
 root=Path(sys.argv[1])
-managed=(root/'hv/firmware_managed.inc').read_text()
+managed=(root/'hv/runtime/firmware.c').read_text()
 control=managed[managed.index('static bool fmg_memory_quiescent('):managed.index('static bool fmg_memory_detached(')]
 Path(sys.argv[2]).write_text(control)
 PY

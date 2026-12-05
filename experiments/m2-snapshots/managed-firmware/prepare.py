@@ -15,9 +15,18 @@ for name in files:
  t=dest/name
  t.parent.mkdir(parents=True,exist_ok=True)
  source = repo / name
+ if name == "hv/firmware_managed.inc":
+     source = repo / "hv/experiments/quiet/firmware_managed.inc"
  if source.suffix == ".mk":
      source = repo / "experiments/efi-make" / source.name
  shutil.copy2(source, t)
+ if name == "hv/firmware_managed.inc":
+     text = t.read_text().replace('#include "../../../hvpp/', '#include "../hvpp/')
+     text = text.replace('#include "../../../include/', '#include "../include/')
+     t.write_text(text.replace('#include "../../', '#include "'))
+managed_make = dest/'efi/firmware-managed.mk'
+managed_make.write_text(managed_make.read_text().replace('../hv/experiments/quiet/firmware_managed.inc',
+                                                         '../hv/firmware_managed.inc'))
 f=dest/'hv/firmware_ovmf_quiet_observe.c';s=f.read_text()
 s=once(s,'static bool observation_deferred,observation_finished;', 'static bool observation_deferred,observation_finished;\nstatic void fmg_emit(uint8_t);\nstatic bool fmg_input(void);')
 s=once(s,'static void console_live_byte(uint8_t b){char text[2]={(char)b,0};log_text(text);}', 'static void console_live_byte(uint8_t b){fmg_emit(b);}')

@@ -1,9 +1,9 @@
 /* End-of-translation-unit lifecycle adapter for the frozen firmware engine. */
 #undef log_text
 #undef log_hex
-#include "firmware_managed.h"
+#include "../../firmware_managed.h"
 #ifdef SYLE_FIRMWARE_GRAPHICS
-#include "firmware_display.h"
+#include "../../firmware_display.h"
 #endif
 #ifdef SYLE_NESTED_VMX
 static void nested_irq0_report(void){
@@ -13,12 +13,12 @@ static void nested_irq0_report(void){
  log_text(" l1_vmx_ops=");log_hex(firmware_vm.nested_current->irq0_cost.ops_total);log_text("\n");
 }
 #endif
-#include "../hvpp/boot/uefi_machine.h"
-#include "../hvpp/vm/guest_control.h"
-#include "core/instance.h"
-#include "../include/syle/host_context.h"
+#include "../../../hvpp/boot/uefi_machine.h"
+#include "../../../hvpp/vm/guest_control.h"
+#include "../../core/instance.h"
+#include "../../../include/syle/host_context.h"
 #ifdef SYLE_FIRMWARE_PERSISTENT
-#include "../include/syle/host_dma.h"
+#include "../../../include/syle/host_dma.h"
 #endif
 
 #ifdef SYLE_BOOT_PERF
@@ -34,7 +34,7 @@ static void persistent_job(void *context){
  };
  firmware_block_work_run(&vm->devices.state->block_work,vm->devices.disk,&vm->devices.backing.store,&ops);
 }
-#include "firmware_boot_perf.inc"
+#include "../../firmware_boot_perf.inc"
 #endif
 static void fmg_emit(uint8_t b){
  if(!firmware_control_emit(&firmware_vm.control,b))fmg_io_failed=true;
@@ -60,7 +60,7 @@ static struct host_context fmg_enter(void){
  return s;
 }
 static void fmg_leave(struct host_context*s){if(!host_context_leave(s))fatal();}
-#include "firmware_host_resources.inc"
+#include "../../firmware_host_resources.inc"
 /* Diagnostics follow the selected execution owner, including an AP or L2.
  * A retained VMXON session alone does not provide readable VMCS fields. */
 static bool fmg_vmcs_selected(void){

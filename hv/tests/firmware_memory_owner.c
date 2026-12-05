@@ -4,6 +4,7 @@
 #include "../../hvpp/boot/uefi_machine.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../linux_host_clock_runtime.h"
+#include "../../hvpp/boot/managed_runtime.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

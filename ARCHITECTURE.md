@@ -33,7 +33,7 @@ UEFI → Syle EFI 启动器 → ExitBootServices → Syle 内核（Ring 0）
 | 2. 内核接管 | [汇编入口](krnl/entry.S)、[x86-64 异常初始化](krnl/arch/x86_64/exceptions.c)、[syle_main](krnl/main.c) | 校验交接数据，初始化物理页分配器和页表。managed 固件配置还会绑定磁盘映像，按配置绑定显示，注册 Guest 后端，最后进入 Ring 3。 |
 | 3. 创建与驱动 Guest | [交互管理程序](user/mgmt/firmware_manual.c)、[公共 ABI](include/syle/guest_control.h) | 从菜单的 create 开始跟踪句柄。start 后，管理循环反复发出 STEP，同时处理控制台。暂停、继续和销毁都通过这个边界。 |
 | 4. 校验并分发请求 | [Ring 3 分发](krnl/ring3.c)、[控制状态机](hv/guest_control.c)、[后端接口](hv/guest_control.h) | 对照 START 和 STEP 的前置状态，再看 owner 退出时的资源释放。这里区分管理请求的合法性与底层执行机制。 |
-| 5. 跟进后端 | [注册和生命周期实现](hv/firmware_managed.inc)、[M2 固件执行代码](m2/platform/hv/firmware_ovmf_quiet_observe.c)、[vCPU 实现](m2/platform/hv/linux_vcpu_native.c) | 从 firmware_managed_install 找到 fmg_ops，再沿具体回调追踪。文件名含 observe，但该翻译单元也包含 managed 后端和按配置启用的执行逻辑。 |
+| 5. 跟进后端 | [注册和生命周期实现](hv/runtime/firmware.c)、[M2 固件执行代码](m2/platform/hv/firmware_ovmf_quiet_observe.c)、[vCPU 实现](m2/platform/hv/linux_vcpu_native.c) | 从 firmware_managed_install 找到 fmg_ops，再沿具体回调追踪。文件名含 observe，但该翻译单元也包含 managed 后端和按配置启用的执行逻辑。 |
 
 EFI 加载器与 boot 层通过 [boot_loader.h](include/syle/boot_loader.h) 协作。EFI 提供文件读取、内存分配和退出固件的回调；boot 层负责限长读取、ELF 校验装载以及最终内存图的重试与清理。内核接收的数据布局由 [boot.h](include/syle/boot.h) 定义。
 

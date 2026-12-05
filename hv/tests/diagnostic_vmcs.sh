@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$root/hv/firmware_managed.inc" "$tmp/selected.inc" <<'PY'
+python3 - "$root/hv/runtime/firmware.c" "$tmp/selected.inc" <<'PY'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text();a=s.index('static bool fmg_vmcs_selected(');b=s.index('\n}',a)+2
