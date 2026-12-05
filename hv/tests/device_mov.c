@@ -21,7 +21,17 @@ bool fmm_device_access(const struct fmm_memory *m,uint64_t va,unsigned width,boo
     (void)m;(void)write;(void)q;assert(reason==48&&!vector);
     return validate(width,va,gla,gpa,base);
 }
-#include "device_mov.inc"
+#include "../../hvpp/boot/hpet_runtime.h"
+static size_t dm_fetch(void *c,uint64_t rip,uint8_t bytes[15]){return fmm_fetch((const struct fmm_memory*)c,rip,bytes);}
+static bool dm_validate(void *c,uint64_t va,unsigned w,bool wr_op,uint32_t r,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vec,uint64_t base){
+ return fmm_device_access((const struct fmm_memory*)c,va,w,wr_op,r,q,gla,gpa,vec,base);
+}
+static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit *e,
+                              const uint64_t *g,struct guest_mmio_mov *mov,uint64_t base,unsigned max_width){
+ struct syle_device_mov_exit ex={e->rip,e->rsp,e->linear,e->physical,e->qualification,e->blocking,e->pending_debug,e->dr7,e->ds_base,e->es_base,e->ss_base,e->reason,e->entry_event,e->vectoring};
+ struct syle_device_mov_io io={(void*)m,dm_fetch,dm_validate};
+ return syle_device_mov_decode_and_validate(host_pool.bsp.host.vmcs.page!=0,&ex,g,mov,base,max_width,&io);
+}
 int main(void) {
     const uint64_t base=0xfed00000;
     struct fmm_memory memory={0};

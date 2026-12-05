@@ -7,9 +7,7 @@ python3 - "$here/.." "$build" <<'PY'
 from pathlib import Path
 import sys
 root,out=map(Path,sys.argv[1:])
-s=(root/'firmware_hpet.inc').read_text()
-a=s.index('static bool firmware_hpet_commit_write(');b=s.index('static bool firmware_hpet_mmio(',a)
-(out/'native.inc').write_text(s[a:b])
+
 s=(root.resolve().parent/'hv/runtime/firmware_nested_runtime.inc').read_text()
 a=s.index('struct nested_hpet_instruction {');b=s.index('static bool nested_device_access(',a)
 (out/'nested.inc').write_text(s[a:b])
@@ -19,5 +17,5 @@ a=s.index('static bool vcpu_reg_write(');b=s.index('\n',a)
 PY
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=undefined -I"$build" "$here/hpet_commit.c" \
-    "$here/../../hvpp/vm/devices/hpet.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$build/test"
+    "$here/../../hvpp/boot/hpet_runtime.cpp" "$here/../guest_mmio_mov.c" "$here/../../hvpp/vm/devices/hpet.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$build/test"
 "$build/test"

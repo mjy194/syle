@@ -23,7 +23,15 @@ static bool ioapic_set_irq(struct ioapic *controller,unsigned pin,bool high){
 static bool pm04_pulse3(struct pic_master_04 *controller,unsigned domain){
  assert(controller==&pic&&domain==7&&calls==2);return step();
 }
-#include "pulse.inc"
+#include "../../hvpp/boot/hpet_runtime.h"
+struct firmware_hpet_route { struct ioapic *ioapic; struct pic_master_04 *pic; struct hpet_delivery *delivery; };
+static bool hd_ioapic(void *c,unsigned pin,bool high){return ioapic_set_irq(((struct firmware_hpet_route*)c)->ioapic,pin,high);}
+static bool hd_pic(void *c){struct pic_master_04 *p=((struct firmware_hpet_route*)c)->pic;return pm04_pulse3(p,p->domain);}
+static bool firmware_hpet_pulse(void *context){
+ struct firmware_hpet_route *route=context;
+ struct syle_hpet_pulse_io io={route,hd_ioapic,hd_pic};
+ return syle_hpet_pulse(route->delivery,&io);
+}
 static bool pulse(void *context){
  struct firmware_hpet_route route={&io,&pic,context?context:&delivery};
  return firmware_hpet_pulse(&route);

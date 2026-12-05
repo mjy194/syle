@@ -1160,7 +1160,90 @@ static void win_profile_end(uint64_t reason,uint64_t start){
 }
 #endif
 #include "../../hvpp/vm/vcpu/lapic_register.h"
-#include "../firmware_hpet.inc"
+#include "../../hvpp/boot/hpet_runtime.h"
+static size_t fw_dev_mov_fetch(void *c,uint64_t rip,uint8_t bytes[15]){return fmm_fetch((const struct fmm_memory*)c,rip,bytes);}
+static bool fw_dev_mov_validate(void *c,uint64_t va,unsigned w,bool wr_op,uint32_t r,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vec,uint64_t base){
+ return fmm_device_access((const struct fmm_memory*)c,va,w,wr_op,r,q,gla,gpa,vec,base);
+}
+static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit *e,
+                              const uint64_t *g,struct guest_mmio_mov *mov,uint64_t base,
+                              unsigned max_width){
+ struct syle_device_mov_exit ex={e->rip,e->rsp,e->linear,e->physical,e->qualification,e->blocking,e->pending_debug,e->dr7,e->ds_base,e->es_base,e->ss_base,e->reason,e->entry_event,e->vectoring};
+ struct syle_device_mov_io io={(void*)m,fw_dev_mov_fetch,fw_dev_mov_validate};
+ return syle_device_mov_decode_and_validate(host_pool.bsp.host.vmcs.page!=0,&ex,g,mov,base,max_width,&io);
+}
+#ifdef SYLE_WINDOWS_GUEST
+#include "../firmware_windows_irq.inc"
+struct firmware_hpet_route {
+ struct ioapic *ioapic;
+ struct pic_master_04 *pic;
+ struct hpet_delivery *delivery;
+};
+static bool fw_hpet_ioapic_irq(void *c,unsigned pin,bool high){return ioapic_set_irq(((struct firmware_hpet_route*)c)->ioapic,pin,high);}
+static bool fw_hpet_pic_pulse3(void *c){struct pic_master_04 *p=((struct firmware_hpet_route*)c)->pic;return pm04_pulse3(p,p->domain);}
+static bool firmware_hpet_pulse(void *context){
+ struct firmware_hpet_route *route=context;
+ struct syle_hpet_pulse_io io={route,fw_hpet_ioapic_irq,fw_hpet_pic_pulse3};
+ return syle_hpet_pulse(route->delivery,&io);
+}
+static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){
+ if(vm->devices.state->hpet_access.busy||vm->devices.state->hpet_access.failed){
+  vm->devices.state->hpet_access.failed=true;return false;
+ }
+ struct firmware_hpet_route route={&vm->devices.state->ioapic.io,&vm->devices.state->legacy.master,
+                                   &vm->devices.state->hpet_delivery};
+ return hpet_poll_deliver(&vm->devices.state->hpet,&vm->devices.state->hpet_delivery,
+                          now,&route,firmware_hpet_pulse);
+}
+#endif
+static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned width,bool write,uint64_t value,
+                                 void *context,bool (*commit)(void*,uint64_t)){
+ if(vm->devices.state->hpet_access.busy||vm->devices.state->hpet_access.failed){
+  vm->devices.state->hpet_access.failed=true;return false;
+ }
+#ifdef SYLE_WINDOWS_GUEST
+ win_profile_hpet=true;
+#endif
+ if((width!=4&&width!=8)||(off&(width-1))||off>4096-width)return false;
+ struct lhc_sample sample;
+ if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=vm->bsp.firmware_apic.epoch||
+    sample.cpu!=clock_source.properties.cpu||sample.tsc<vm->bsp.firmware_apic.reference||
+    sample.tsc-vm->bsp.firmware_apic.reference>clock_source.max_gap)return false;
+#ifdef SYLE_WINDOWS_GUEST
+ if(!firmware_hpet_tick(vm,sample.tsc))return false;
+#endif
+ return hpet_access_commit(&vm->devices.state->hpet,&vm->devices.state->hpet_access,
+                           sample.tsc,off,width,write,value,context,commit);
+}
+static bool fw_hpet_wr(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
+#if defined(SYLE_NESTED_VMX) && defined(SYLE_WINDOWS_GUEST) && defined(SYLE_GUEST_SMP)
+static bool firmware_hpet_commit_write(void *context,uint32_t field,uint64_t value){
+ struct hpet_access_guard *guard=context;
+ return guard&&!guard->failed&&guard->busy&&wr(field,value)&&!guard->failed&&guard->busy;
+}
+#endif
+static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit *e,uint64_t g[15]){
+ struct guest_mmio_mov mov;
+ if(!firmware_device_mov(m,e,g,&mov,0xfed00000,8))return false;
+ struct syle_hpet_native_commit context={&mov,e->rflags,e->blocking,g,&firmware_vm.devices.state->hpet_access,NULL,fw_hpet_wr};
+ const unsigned off=(unsigned)(e->physical-0xfed00000);
+ if(off<0x400){
+  struct lhc_sample sample;
+  if(!clock_source.sample(clock_source.ctx,&sample)||sample.epoch!=firmware_vm.bsp.firmware_apic.epoch||
+     sample.cpu!=clock_source.properties.cpu||sample.tsc<firmware_vm.bsp.firmware_apic.reference||
+     sample.tsc-firmware_vm.bsp.firmware_apic.reference>clock_source.max_gap)return false;
+#ifdef SYLE_WINDOWS_GUEST
+  win_profile_hpet=true;
+  if(!firmware_hpet_tick(&firmware_vm,sample.tsc))return false;
+#endif
+  uint64_t io_val=mov.store_value;
+  return syle_vm_ctx_handle_mmio(firmware_vm.vm_handle,0,e->physical,
+                                 mov.width,mov.write,&io_val,sample.tsc,
+                                 &context,syle_hpet_commit_native);
+ }
+ return firmware_hpet_access(&firmware_vm,off,mov.width,mov.write,mov.store_value,
+                             &context,syle_hpet_commit_native);
+}
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
 #include "../firmware_pci_pt_access.inc"

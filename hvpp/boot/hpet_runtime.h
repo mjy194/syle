@@ -1,0 +1,55 @@
+#ifndef SYLE_BOOT_HPET_RUNTIME_H
+#define SYLE_BOOT_HPET_RUNTIME_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "../vm/devices/hpet.h"
+#include "../../hv/guest_mmio_mov.h"
+
+struct syle_device_mov_io {
+    void *ctx;
+    size_t (*fetch)(void *ctx, uint64_t rip, uint8_t bytes[15]);
+    bool (*validate)(void *ctx, uint64_t linear, unsigned width, bool write, uint32_t reason, uint64_t qualification,
+                     uint64_t exit_linear, uint64_t exit_physical, uint32_t vectoring, uint64_t base);
+};
+
+struct syle_device_mov_exit {
+    uint64_t rip, rsp, linear, physical, qualification, blocking, pending_debug, dr7;
+    uint64_t ds_base, es_base, ss_base;
+    uint32_t reason, entry_event, vectoring;
+};
+
+struct syle_hpet_pulse_io {
+    void *ctx;
+    bool (*ioapic_set_irq)(void *ctx, unsigned pin, bool high);
+    bool (*pic_pulse3)(void *ctx);
+};
+
+struct syle_hpet_native_commit {
+    const struct guest_mmio_mov *mov;
+    uint64_t rflags;
+    uint64_t blocking;
+    uint64_t *gpr;
+    struct hpet_access_guard *guard;
+    void *wr_ctx;
+    bool (*wr)(void *ctx, uint32_t field, uint64_t value);
+};
+
+bool syle_device_mov_decode_and_validate(bool vmcs_active, const struct syle_device_mov_exit *e, const uint64_t *g,
+                                         struct guest_mmio_mov *mov, uint64_t base, unsigned max_width,
+                                         const struct syle_device_mov_io *io);
+
+bool syle_hpet_pulse(struct hpet_delivery *d, const struct syle_hpet_pulse_io *io);
+
+bool syle_hpet_commit_native(void *context, uint64_t value);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* SYLE_BOOT_HPET_RUNTIME_H */

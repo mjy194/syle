@@ -29,7 +29,12 @@ static bool wr(uint32_t field,uint64_t value){
 static bool cpu_state_write(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
 #include "register.inc"
 static bool nested_reentry_event(struct nested_l1_context *cpu){assert(cpu->l1_native==&native);return wr(0x4016,0);}
-#include "native.inc"
+#include "../../hvpp/boot/hpet_runtime.h"
+static bool hc_wr(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
+static bool firmware_hpet_commit_write(void *context,uint32_t field,uint64_t value){
+ struct hpet_access_guard *guard=context;
+ return guard&&!guard->failed&&guard->busy&&wr(field,value)&&!guard->failed&&guard->busy;
+}
 #include "nested.inc"
 static void setup(void){
  hpet_init(&firmware_vm.devices.state->hpet,true);firmware_vm.devices.state->hpet.count=9;
@@ -41,12 +46,12 @@ static bool run_on(struct hpet_device *device,struct hpet_access_guard *guard,
                    bool nested,bool write,unsigned reg,bool rf){
  struct guest_mmio_mov mov={.next_rip=0x1003,.width=4,.reg=reg,.write=write};
  struct fat_exit exit={.rflags=0x202|(rf?0x10000:0),.blocking=8};
- struct firmware_hpet_instruction normal={&mov,&exit,native.gpr,guard};
+ struct syle_hpet_native_commit normal={&mov,exit.rflags,exit.blocking,native.gpr,guard,NULL,hc_wr};
  struct nested_l1_context cpu={.l1_native=&native};
  struct nested_hpet_instruction l2={&cpu,&mov,exit.rflags,9,guard};
  return hpet_access_commit(device,guard,
      100,0xf0,4,write,123,nested?(void*)&l2:(void*)&normal,
-     nested?nested_hpet_commit:firmware_hpet_commit_native);
+     nested?nested_hpet_commit:syle_hpet_commit_native);
 }
 static bool run(bool nested,bool write,unsigned reg,bool rf){
  return run_on(&firmware_vm.devices.state->hpet,&firmware_vm.devices.state->hpet_access,nested,write,reg,rf);
