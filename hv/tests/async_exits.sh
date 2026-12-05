@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text()
 a=s[s.index('static bool firmware_async_identity'):s.index('static enum vm_exit_action firmware_registered_exit')]
-b=s[s.index('static enum lvs_result firmware_run_cpu'):s.index('#include "../core/firmware_host_pool.h"')]
+b=s[s.index('static enum lvs_result firmware_run_cpu'):s.index('#include "../../hvpp/hv/host_mp.h"')]
 Path(sys.argv[2]).write_text(a+b)
 PY
 for flags in "" "-DSYLE_FIRMWARE_PERSISTENT" "-DSYLE_WINDOWS_GUEST" "-DSYLE_WINDOWS_GUEST -DSYLE_FIRMWARE_PERSISTENT -DSYLE_TRACE_E1_CR8"; do

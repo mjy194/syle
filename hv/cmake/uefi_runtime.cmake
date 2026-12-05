@@ -76,6 +76,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c
     ${hv}/runtime/firmware.c
+    ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
     ${hv}/firmware_pmtimer.c
     ${hv}/firmware_cache_kvm_native.c
@@ -264,7 +265,7 @@ target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware.c")
 # Both language views must select the same physical-pool layout. Runtime SMP
 # is already target-wide; project the guest/profile decision here, not in HV.
-set(host_pool_users ${observer} ${hvpp}/hv/host_pool.cpp)
+set(host_pool_users ${observer} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp)
 if(WINDOWS OR RUNTIME_VCPUS OR NESTED_VMX_TIMER)
     set_property(SOURCE ${host_pool_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_FAST_REFERENCE)
 endif()
@@ -280,7 +281,7 @@ if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
 endif()
 if(HOST_PARALLEL)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp)
-    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
+    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()
 if(NESTED)
@@ -313,3 +314,7 @@ endif()
 if(NESTED_VMX_TIMER)
     set_property(SOURCE ${hvpp}/hv/vmx/nested/nested_vmx.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX_TIMER)
 endif()
+
+# The C descriptor sees the same build policy as the legacy composition unit.
+get_source_file_property(observer_profile ${observer} COMPILE_DEFINITIONS)
+set_property(SOURCE ${hv}/mach_profile.c APPEND PROPERTY COMPILE_DEFINITIONS ${observer_profile})

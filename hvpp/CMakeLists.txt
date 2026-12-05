@@ -28,7 +28,8 @@ target_sources(syle_hv PRIVATE
 if(SYLE_UEFI_RUNTIME)
     # Machine assembly and its source-local profile settings are in hv/cmake/uefi_runtime.cmake.
     target_sources(syle_hv PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/hv/host_mp.cpp)
 endif()
 
 # The pure MOV planner is shared by both the base and full UEFI runtime.

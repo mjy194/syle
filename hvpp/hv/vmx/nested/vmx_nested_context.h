@@ -9,16 +9,13 @@
 #include "nested_ept.h"
 #include "nested_ept_sparse.h"
 #include "nested_vmx.h"
+#include "vmx_nested_batch.h"
 
 #ifdef __cplusplus
     extern "C" {
 #endif
 
     struct lvn_context;
-
-#ifndef SYLE_VMX_NESTED_MAX_FIELDS
-#define SYLE_VMX_NESTED_MAX_FIELDS 96u
-#endif
 
 #ifndef SYLE_GUEST_VCPU_COUNT
 #define SYLE_GUEST_VCPU_COUNT 1

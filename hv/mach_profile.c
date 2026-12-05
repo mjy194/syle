@@ -1,0 +1,38 @@
+#include "mach_profile.h"
+
+const struct syle_mach_profile *syle_mach_active_profile(void) {
+    static const struct syle_mach_profile profile = {
+#ifdef SYLE_HOST_PARALLEL
+        .host_parallel = true,
+#else
+        .host_parallel = false,
+#endif
+#ifdef SYLE_RUNTIME_SMP
+        .runtime_smp = true,
+#endif
+#ifdef SYLE_GUEST_SMP
+        .guest_smp = true,
+#endif
+#ifdef SYLE_NESTED_VMX
+        .nested_vmx = true,
+#endif
+#ifdef SYLE_PCI_PASSTHROUGH
+        .passthrough_default = true,
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+        .pci_passthrough = true,
+        .persistent = true,
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+        .graphics = true,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+        .full_pc_acpi = true,
+        .win_guest_policy = true,
+#ifdef SYLE_HOST_PARALLEL
+        .warm_restart = true,
+#endif
+#endif
+    };
+    return &profile;
+}

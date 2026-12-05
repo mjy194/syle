@@ -10,14 +10,6 @@
     extern "C" {
 #endif
 
-    struct nested_vmcs_batch {
-            struct {
-                    uint32_t field;
-                    uint64_t value;
-            } entry[SYLE_VMX_NESTED_MAX_FIELDS];
-            unsigned count;
-    };
-
     /* Narrow callback table for VMCS02<->VMCS12 reflection, exit save, and event reentry. */
     struct vmx_nested_vmcs_io {
             void *ctx;

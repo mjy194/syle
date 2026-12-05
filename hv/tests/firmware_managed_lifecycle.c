@@ -1,3 +1,4 @@
+#include "../mach_profile.h"
 #include "../core/firmware_vm.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/mach/mach_mem_api.h"

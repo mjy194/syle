@@ -1,0 +1,762 @@
+#ifdef SYLE_HOST_PARALLEL
+extern "C" {
+#include "../../include/syle/host_ap.h"
+#include "../../include/syle/host_smp_boot.h"
+}
+#endif
+#include "host_mp.hpp"
+#include "host_parallel.h"
+#include "host_pool.hpp"
+#include "vmx/cpu_native.h"
+#ifdef SYLE_NESTED_VMX
+#include "vmx/nested/vmx_nested_batch.h"
+#endif
+#include "../../hv/mach_profile.h"
+extern "C" {
+#include "../../include/syle/host_context.h"
+#include "../../include/syle/host_log.h"
+#include "../../include/syle/host_memory.h"
+}
+
+#define host_pool (syle::host_pool())
+#ifdef SYLE_HOST_PARALLEL
+#define FMP_HOST_CPUS host_pool.count
+
+namespace {
+    constinit syle_host_mp_ops mp_ops{};
+
+    struct wait_stat {
+            uint64_t ticks;
+    };
+
+    constinit wait_stat mp_wait[FMP_RUN + 1]{};
+}  // namespace
+
+unsigned fmp_owner(unsigned id) {
+    return id % host_pool.count;
+}
+
+static constinit const char *fmp_fail_reason = "FIRMWARE MANAGEMENT HOST AP UNAVAILABLE";
+
+const char *firmware_managed_host_error(void) {
+    return fmp_fail_reason;
+}
+
+uint32_t fmp_lapic_id(void) {
+    return host_apic_id(&host_pool.apic);
+}
+
+static void fmp_lapic_eoi(void) {
+    host_apic_eoi(&host_pool.apic);
+}
+
+static bool fmp_send_ipi(uint32_t target, uint32_t command) {
+    return host_apic_send(&host_pool.apic, target, command);
+}
+
+uint64_t fmp_tsc(void) {
+    uint32_t low, high;
+    __asm__ volatile("lfence;rdtsc;lfence" : "=a"(low), "=d"(high)::"memory");
+    return ((uint64_t)high << 32) | low;
+}
+
+static bool fmp_acquire_ap(struct fmp_cpu *ap) {
+    uint64_t cr0, cr4, low, high;
+    if (!firmware_cpu_reset_closed(&ap->session) ||
+        !lvb_bind_owned(&ap->session.backend, mp_ops.memory, &ap->session.ops, true) ||
+        ap->session.backend.apic_id != ap->ap_id || !lvb_is_owner(&ap->session.backend) ||
+        !ap->session.ops.read_msr(ap->session.ops.context, 0x488, &low) ||
+        !ap->session.ops.read_msr(ap->session.ops.context, 0x489, &high))
+        return false;
+    __asm__ volatile("mov %%cr4,%0" : "=r"(ap->session.control.cr4));
+    cr4 = ap->session.control.cr4 | 0x2000;
+    if ((cr4 & low) != low || (cr4 & ~high) || (ap->session.control.cr4 & 0x2000))
+        return false;
+    __asm__ volatile("mov %0,%%cr4" ::"r"(cr4) : "memory");
+    ap->session.control.vmxe_changed = true;
+    if (!lvh_open_cpu(&ap->session.host, &ap->session.ops))
+        return false;
+    __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
+    const struct lvp_caps *bsp = &host_pool.bsp.host.caps, *caps = &ap->session.host.caps;
+    return cr0 == ap->session.host.host.cr0 && ap->session.host.basic == host_pool.bsp.host.basic &&
+           caps->pin == bsp->pin && caps->primary == bsp->primary && caps->secondary == bsp->secondary &&
+           caps->entry == bsp->entry && caps->exit == bsp->exit && caps->ept == bsp->ept &&
+           caps->cr0_fixed0 == bsp->cr0_fixed0 && caps->cr0_fixed1 == bsp->cr0_fixed1 &&
+           caps->cr4_fixed0 == bsp->cr4_fixed0 && caps->cr4_fixed1 == bsp->cr4_fixed1 &&
+           caps->physical_bits == bsp->physical_bits && caps->timer_shift == bsp->timer_shift;
+}
+
+/* Owning AP only, after its Guest/nested VMCS users have been joined and
+ * cleared. Release the primary VMCS without VMXOFF or restoring CR4. */
+static bool fmp_release_primary(struct fmp_cpu *ap) {
+    if (!ap->session.backend.bound || !lvb_is_owner(&ap->session.backend) || !ap->session.host.cpu.active)
+        return false;
+    return lvh_release_vmcs(&ap->session.host);
+}
+
+static bool fmp_hp_owner(void *c) {
+    return lvb_is_owner(&((struct fmp_cpu *)c)->session.backend);
+}
+
+static bool fmp_hp_release(void *c) {
+    return fmp_release_primary(static_cast<fmp_cpu *>(c));
+}
+
+static bool fmp_hp_close(void *c) {
+    return lvh_close(&((struct fmp_cpu *)c)->session.host);
+}
+
+static bool fmp_hp_reset(void *c) {
+    return firmware_cpu_reset_closed(&((struct fmp_cpu *)c)->session);
+}
+
+static uint64_t fmp_hp_restore_cr4(void *c, uint64_t saved) {
+    (void)c;
+    uint64_t cr4;
+    __asm__ volatile("mov %1,%%cr4;mov %%cr4,%0" : "=r"(cr4) : "r"(saved) : "memory");
+    return cr4;
+}
+
+static bool fmp_close_ap(struct fmp_cpu *ap) {
+    const struct syle_hp_close_ops ops = {ap,           fmp_hp_owner,       fmp_hp_release,
+                                          fmp_hp_close, fmp_hp_restore_cr4, fmp_hp_reset};
+    return syle_hp_close_ap(ap->session.backend.bound, ap->session.host.cpu.active, &ap->session.control.vmxe_changed,
+                            ap->session.control.cr4,
+#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
+                            &ap->entry_write_count,
+#else
+                            0,
+#endif
+                            &ops);
+}
+
+static bool fmp_dispatch(struct fmp_cpu *ap) {
+    switch (ap->op) {
+#ifdef SYLE_NESTED_VMX
+        case FMP_READ_BATCH:
+        case FMP_WRITE_BATCH: {
+            struct nested_vmcs_batch *batch = reinterpret_cast<nested_vmcs_batch *>(static_cast<uintptr_t>(ap->a));
+            if (batch->count > LVP_MAX_FIELDS)
+                return false;
+            for (unsigned i = 0; i < batch->count; i++) {
+                uint32_t f = batch->entry[i].field;
+                if (ap->op == FMP_WRITE_BATCH
+                        ? !ap->session.ops.vmwrite(ap->session.ops.context, f, batch->entry[i].value)
+                        : !lvb_read(&ap->session.backend, f, &batch->entry[i].value))
+                    return false;
+            }
+            return true;
+        }
+#endif
+        case FMP_ACQUIRE:
+            return fmp_acquire_ap(ap);
+        case FMP_CLOSE:
+            return fmp_close_ap(ap);
+        case FMP_RELEASE_VMCS:
+            return fmp_release_primary(ap);
+        case FMP_READ:
+            return lvb_read(&ap->session.backend, ap->a, &ap->value);
+        case FMP_WRITE:
+            return ap->session.ops.vmwrite(ap->session.ops.context, ap->a, ap->b);
+        case FMP_SWITCH:
+            return lvb_switch_current(&ap->session.backend, ap->a, ap->b);
+        case FMP_CLEAR:
+            return ap->session.ops.vmclear(ap->session.ops.context, ap->a);
+        case FMP_SHOOTDOWN:
+            if (!lvb_is_owner(&ap->session.backend))
+                return false;
+            /* fall through */
+        case FMP_INVEPT:
+            return ap->session.ops.invept(ap->session.ops.context, ap->a);
+        case FMP_TSC:
+            ap->value = fmp_tsc();
+            return true;
+        case FMP_OPEN:
+        case FMP_BIND_VCPU:
+        case FMP_RESET:
+        case FMP_RUN:
+            return mp_ops.vm_command(ap);
+    }
+    return false;
+}
+
+static void fmp_interrupt(void *context) {
+    auto *ap = static_cast<fmp_cpu *>(context);
+    fmp_lapic_eoi();
+    ap->host_ipis++;
+}
+
+static __attribute__((noreturn)) void fmp_ap(void *context) {
+    auto *ap = static_cast<fmp_cpu *>(context);
+    host_ap_set_ipi(fmp_interrupt, ap);
+    host_ap_publish_online(ap->cpu);
+    uint64_t last = 0;
+    for (;;) {
+        uint64_t request = __atomic_load_n(&ap->request, __ATOMIC_ACQUIRE);
+        if (request == last) {
+            if (ap->session.host.cpu.active)
+                __asm__ volatile("pause");
+            else
+                __asm__ volatile("sti;hlt;cli" ::: "memory");
+            continue;
+        }
+        /* Consume the hardware IPI before acknowledging its command. All
+         * other AP root and VM-entry paths keep host interrupts disabled. */
+        if (ap->waking || ap->op == FMP_SHOOTDOWN) {
+            while (ap->host_ipis == ap->previous_ipis)
+                __asm__ volatile("sti;hlt;cli" ::: "memory");
+            if (ap->host_ipis != ap->previous_ipis + 1)
+                break;
+        }
+        ap->ok = fmp_dispatch(ap);
+        last = request;
+        __atomic_store_n(&ap->done, last, __ATOMIC_RELEASE);
+    }
+    for (;;)
+        __asm__ volatile("cli;hlt");
+}
+
+bool fmp_faulted(struct fmp_cpu *ap) {
+    struct host_ap_fault fault;
+    if (!host_ap_read_fault(ap->cpu, &fault))
+        return false;
+    log_text("FMG.HOST_AP_FAULT vector=");
+    log_hex(fault.vector);
+    log_text(" error=");
+    log_hex(fault.error);
+    log_text(" rip=");
+    log_hex(fault.rip);
+    log_text(" operation=");
+    log_hex(ap->op);
+    log_text("\n");
+    return true;
+}
+
+bool syle_host_mp_start(const syle_boot_info *boot, const syle_host_mp_ops *ops) {
+    if (!boot || !ops || !ops->memory || !ops->vm_command || !ops->fatal || host_pool.count)
+        return false;
+    mp_ops = *ops;
+    if (mp_ops.boot_mark)
+        mp_ops.boot_mark("host_cpu_start");
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(c & (1u << 5)) || !(d & (1u << 9)))
+        return false;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000), "c"(0));
+    if (a < 0x80000001)
+        return false;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001), "c"(0));
+    if ((d & 0x20100000) != 0x20100000)
+        return false;
+    struct host_cpu_topology top;
+    enum host_topology_result topology = host_smp_discover(boot, &top);
+    if (topology == HOST_TOPOLOGY_APIC_MODE) {
+        fmp_fail_reason = "HOST AP FAIL: APIC_MODE";
+        log_text("FMG.HOST_APIC_MODE apic_base=");
+        log_hex(host_apic_base());
+        log_text("\n");
+        return false;
+    }
+    if (topology != HOST_TOPOLOGY_OK) {
+        fmp_fail_reason = "HOST AP FAIL: ACPI_MADT_TOPOLOGY";
+        log_text("FMG.HOST_APIC_TOPOLOGY_UNAVAILABLE\n");
+        return false;
+    }
+    host_pool.apic.x2apic = top.x2apic;
+    host_pool.bsp_id = top.bsp_id;
+    host_pool.apic.registers = reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(top.lapic_base));
+    host_pool.count = top.enabled_count > 1 + HOST_AP_LIMIT ? 1 + HOST_AP_LIMIT : top.enabled_count;
+    if (boot->host_cpus && boot->host_cpus < host_pool.count)
+        host_pool.count = boot->host_cpus;
+    log_text("FMG.HOST_CPU_COUNT available=");
+    log_hex(top.enabled_count);
+    log_text(" requested=");
+    log_hex(boot->host_cpus);
+    log_text(" selected=");
+    log_hex(host_pool.count);
+    log_text("\n");
+    if (host_pool.count == 1) {
+        if (!host_pool.apic.x2apic)
+            host_pool.apic.registers = static_cast<volatile uint32_t *>(paging_map_mmio(top.lapic_base, 4096));
+        return host_pool.apic.x2apic || host_pool.apic.registers;
+    }
+    if (!host_smp_trampoline_owned(boot)) {
+        fmp_fail_reason = "HOST AP FAIL: TRAMPOLINE_RANGE";
+        log_text("FMG.HOST_TRAMPOLINE_UNAVAILABLE base=");
+        log_hex(boot->ap_trampoline.base);
+        log_text("\n");
+        return false;
+    }
+    void *contexts[HOST_AP_LIMIT];
+    struct host_ap *handles[HOST_AP_LIMIT];
+    for (unsigned id = 1; id < FMP_HOST_CPUS; id++) {
+        struct fmp_cpu *ap = &host_pool.aps[id - 1];
+        ap->id = id;
+        ap->ap_id = top.ap_ids[id - 1];
+        contexts[id - 1] = ap;
+    }
+    if (!host_ap_prepare(boot, &top, fmp_ap, contexts, FMP_HOST_CPUS - 1, handles) ||
+        fmp_lapic_id() != host_pool.bsp_id) {
+        fmp_fail_reason = "HOST AP FAIL: TRAMPOLINE_SETUP";
+        log_text("FMG.HOST_TRAMPOLINE_SETUP_FAILED\n");
+        return false;
+    }
+    for (unsigned id = 1; id < FMP_HOST_CPUS; id++)
+        host_pool.aps[id - 1].cpu = handles[id - 1];
+    log_text("[1/6] SMP: Starting host AP cores...\n");
+    for (unsigned id = 1; id < FMP_HOST_CPUS; id++) {
+        struct fmp_cpu *ap = &host_pool.aps[id - 1];
+        enum host_ap_start_result started = host_ap_start(ap->cpu, &host_pool.apic);
+        if (started == HOST_AP_START_SEND || started == HOST_AP_START_INVALID) {
+            fmp_fail_reason = "HOST AP FAIL: INIT_SIPI_SEND";
+            log_text("FMG.HOST_START_IPI_FAILED ap=");
+            log_hex(ap->ap_id);
+            log_text("\n");
+            return false;
+        }
+        if (started != HOST_AP_STARTED) {
+            (void)fmp_faulted(ap);
+            fmp_fail_reason = "HOST AP FAIL: AP_NOT_ONLINE";
+            log_text("FMG.HOST_AP_NOT_ONLINE ap=");
+            log_hex(ap->ap_id);
+            log_text("\n");
+            return false;
+        }
+        log_text("FMG.HOST_CPUS bsp=");
+        log_hex(host_pool.bsp_id);
+        log_text(" ap=");
+        log_hex(ap->ap_id);
+        log_text(" l1_cpu=");
+        log_hex(id);
+        log_text("\n");
+    }
+    if (mp_ops.boot_mark)
+        mp_ops.boot_mark("host_cpus_online");
+    log_text("[1/6] SMP: All host cores online\n");
+    return true;
+}
+
+bool fmp_idle(const struct fmp_cpu *ap) {
+    return __atomic_load_n(&ap->done, __ATOMIC_ACQUIRE) == ap->request;
+}
+
+/* BSP is the only producer. Every in-flight command must acknowledge before
+ * the coordinator updates shared devices, guest RAM, or EPT. */
+void fmp_submit(struct fmp_cpu *ap, enum fmp_operation op, uint64_t a, uint64_t b) {
+    if (!fmp_idle(ap) || ap->request == UINT64_MAX || fmp_faulted(ap))
+        mp_ops.fatal();
+    ap->op = op;
+    ap->a = a;
+    ap->b = b;
+    ap->waking = !ap->session.host.cpu.active;
+    bool interrupt = ap->waking || op == FMP_SHOOTDOWN;
+    if (interrupt)
+        ap->previous_ipis = ap->host_ipis;
+    __atomic_store_n(&ap->request, ap->request + 1, __ATOMIC_RELEASE);
+    if (interrupt && !fmp_send_ipi(ap->ap_id, 0x40))
+        mp_ops.fatal();
+}
+
+struct fmp_wait_context {
+        struct fmp_cpu *ap;
+        uint64_t start;
+};
+
+static bool fmp_hp_wait_idle(void *c) {
+    return fmp_idle(((struct fmp_wait_context *)c)->ap);
+}
+
+static bool fmp_hp_wait_fault(void *c) {
+    return fmp_faulted(((struct fmp_wait_context *)c)->ap);
+}
+
+static bool fmp_hp_wait_ok(void *c) {
+    auto *w = static_cast<fmp_wait_context *>(c);
+    if (syle_mach_active_profile()->win_guest_policy) {
+        uint64_t ticks = fmp_tsc() - w->start;
+        mp_wait[w->ap->op].ticks += ticks;
+    }
+    return w->ap->ok;
+}
+
+static void fmp_hp_wait_timeout(void *c) {
+    struct fmp_cpu *ap = ((struct fmp_wait_context *)c)->ap;
+    log_text("FMG.HOST_AP_TIMEOUT resources_retained cpu=");
+    log_hex(ap->id);
+    log_text("\n");
+}
+
+static void fmp_hp_fatal(void *c) {
+    (void)c;
+    mp_ops.fatal();
+}
+
+bool fmp_wait(struct fmp_cpu *ap) {
+    fmp_wait_context w{ap, syle_mach_active_profile()->win_guest_policy ? fmp_tsc() : 0};
+    return syle_hp_wait(UINT64_C(100000000), &w, fmp_hp_wait_idle, fmp_hp_wait_fault, fmp_hp_wait_ok,
+                        fmp_hp_wait_timeout, fmp_hp_fatal, 0);
+}
+
+bool fmp_call(unsigned id, enum fmp_operation op, uint64_t a, uint64_t b) {
+    if (!id || id >= FMP_HOST_CPUS)
+        return false;
+    struct fmp_cpu *ap = &host_pool.aps[id - 1];
+    fmp_submit(ap, op, a, b);
+    return fmp_wait(ap);
+}
+
+/* Bound cross-core timestamp skew by the shortest measured round trip. */
+static uint64_t fmp_hp_clock(void *c) {
+    (void)c;
+    return fmp_tsc();
+}
+
+static bool fmp_hp_remote_clock(void *c, uint64_t *value) {
+    unsigned id = *(const unsigned *)c;
+    if (!fmp_call(id, FMP_TSC, 0, 0))
+        return false;
+    *value = host_pool.aps[id - 1].value;
+    return true;
+}
+
+void fmp_calibrate_tsc(unsigned id) {
+    syle_hp_calibrate_tsc(&host_pool.aps[id - 1].tsc_uncertainty, &id, fmp_hp_clock, fmp_hp_remote_clock, fmp_hp_fatal);
+}
+
+static void fmp_hp_report_row(void *c, unsigned id, struct syle_hp_report_row *r) {
+    (void)c;
+    struct fmp_cpu *ap = &host_pool.aps[id - 1];
+    *r = syle_hp_report_row{
+        .entries = ap->entries,
+        .l1_pairs = ap->l1_pairs,
+        .nested_pairs = ap->nested_pairs,
+        .overlap_ticks = ap->overlap_ticks,
+        .tsc_uncertainty = ap->tsc_uncertainty,
+        .cross_ipis = host_pool.cross_ipis,
+        .shootdowns = ap->shootdowns,
+        .host_ipis = ap->host_ipis,
+        .bsp_flushes = host_pool.bsp_flushes,
+        .nested_flushes = ap->nested_flushes,
+        .all_l1_overlaps = host_pool.all_l1_overlaps,
+        .all_nested_overlaps = host_pool.all_nested_overlaps,
+        .ap_vmx_active = ap->session.host.cpu.active,
+        .ap_vmxon = ap->session.host.cpu.page,
+        .ap_vmcs = ap->session.host.vmcs.page,
+    };
+    ap->entries = ap->l1_pairs = ap->nested_pairs = ap->overlap_ticks = ap->shootdowns = ap->nested_flushes = 0;
+}
+
+static void fmp_hp_reset_totals(void *c) {
+    (void)c;
+    host_pool.cross_ipis = host_pool.bsp_flushes = host_pool.all_l1_overlaps = host_pool.all_nested_overlaps = 0;
+}
+
+static void fmp_hp_log_text(void *c, const char *s) {
+    (void)c;
+    log_text(s);
+}
+
+static void fmp_hp_log_hex(void *c, uint64_t v) {
+    (void)c;
+    log_hex(v);
+}
+
+void fmp_report(void) {
+    const struct syle_hp_report_ops ops = {0, fmp_hp_report_row, fmp_hp_reset_totals, fmp_hp_log_text, fmp_hp_log_hex};
+    syle_hp_report(FMP_HOST_CPUS ? FMP_HOST_CPUS - 1 : 0, &ops);
+}
+
+static bool fmp_hp_ap_quiescent(void *c, unsigned i) {
+    (void)c;
+    struct fmp_cpu *ap = &host_pool.aps[i];
+    return fmp_idle(ap) && host_ap_online(ap->cpu) && !fmp_faulted(ap);
+}
+
+bool fmp_quiescent(void) {
+    if (host_pool.selected || !FMP_HOST_CPUS)
+        return false;
+    return syle_hp_quiescent(0, host_pool.bsp_id, fmp_lapic_id(), FMP_HOST_CPUS - 1, 0, fmp_hp_ap_quiescent);
+}
+
+bool fmp_read_lane(uint32_t field, uint64_t *value, const uint64_t *cached) {
+    unsigned owner = fmp_owner(host_pool.selected);
+    if (!owner)
+        return lvb_read(&host_pool.bsp.backend, field, value);
+    if (cached) {
+        *value = *cached;
+        return true;
+    }
+    if (!fmp_call(owner, FMP_READ, field, 0))
+        return false;
+    *value = host_pool.aps[owner - 1].value;
+    return true;
+}
+
+bool fmp_write_lane(uint32_t field, uint64_t value, uint64_t *cached) {
+    unsigned owner = fmp_owner(host_pool.selected);
+    if (!owner)
+        return host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context, field, value);
+#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
+    if (host_pool.stage_entry) {
+        struct fmp_cpu *ap = &host_pool.aps[owner - 1];
+        unsigned i = ap->entry_write_count;
+        if (i == sizeof ap->entry_writes / sizeof ap->entry_writes[0])
+            return false;
+        ap->entry_writes[i].field = field;
+        ap->entry_writes[i].value = value;
+        ap->entry_write_count++;
+    } else
+#endif
+        if (!fmp_call(owner, FMP_WRITE, field, value))
+        return false;
+    if (cached)
+        *cached = value;
+    return true;
+}
+
+static bool fmp_hp_ap_idle(void *c, unsigned i) {
+    (void)c;
+    return fmp_idle(&host_pool.aps[i]);
+}
+
+static bool fmp_hp_ap_active(void *c, unsigned i) {
+    (void)c;
+    return host_pool.aps[i].session.host.cpu.active;
+}
+
+static bool fmp_hp_bsp_invept(void *c, uint64_t root) {
+    (void)c;
+    return host_pool.bsp.ops.invept(host_pool.bsp.ops.context, root);
+}
+
+static void fmp_hp_submit_shootdown(void *c, unsigned i, uint64_t root) {
+    (void)c;
+    fmp_submit(&host_pool.aps[i], FMP_SHOOTDOWN, root, 0);
+}
+
+static bool fmp_hp_wait_ap(void *c, unsigned i) {
+    (void)c;
+    return fmp_wait(&host_pool.aps[i]);
+}
+
+static void fmp_hp_shootdown_ack(void *c, unsigned i) {
+    (void)c;
+    host_pool.aps[i].shootdowns++;
+}
+
+bool fmp_invalidate_root(uint64_t root) {
+    const struct syle_hp_invept_ops ops = {0,
+                                           fmp_hp_ap_idle,
+                                           fmp_hp_ap_active,
+                                           fmp_hp_bsp_invept,
+                                           fmp_hp_submit_shootdown,
+                                           fmp_hp_wait_ap,
+                                           fmp_hp_shootdown_ack};
+    return FMP_HOST_CPUS && syle_hp_shared_invept(FMP_HOST_CPUS - 1, host_pool.bsp.host.cpu.active, root, &ops);
+}
+
+uint64_t fmp_wait_ticks(void) {
+    uint64_t ticks = 0;
+    for (const auto &entry : mp_wait)
+        ticks += entry.ticks;
+    return ticks;
+}
+
+uint64_t fmp_overlap(const struct lvn_context *local, const struct lvn_context *remote, uint64_t uncertainty) {
+    return syle_hp_overlap_ticks(local->entry_tsc, local->exit_tsc, remote->entry_tsc, remote->exit_tsc, uncertainty);
+}
+
+void fmp_reset_wait(void) {
+    for (auto &entry : mp_wait)
+        entry = {};
+}
+
+bool fmp_switch_lane(unsigned id, uint64_t from, uint64_t to, bool nested) {
+    if (!FMP_HOST_CPUS)
+        return false;
+    const unsigned owner = fmp_owner(id);
+    if (nested)
+        return owner ? fmp_call(owner, FMP_SWITCH, from, to) : lvb_switch_current(&host_pool.bsp.backend, from, to);
+    if (host_pool.selected) {
+        if (to != host_pool.bsp.host.vmcs.page)
+            return false;
+        if (owner) {
+            if (host_pool.aps[owner - 1].session.backend.current != from || host_pool.bsp.backend.current != to)
+                return false;
+        } else if (!lvb_switch_current(&host_pool.bsp.backend, from, to))
+            return false;
+        host_pool.selected = 0;
+        return true;
+    }
+    if (from != host_pool.bsp.host.vmcs.page || host_pool.bsp.backend.current != from)
+        return false;
+    if (owner) {
+        const uint64_t current = host_pool.aps[owner - 1].session.backend.current;
+        if (current != to && !fmp_call(owner, FMP_SWITCH, current, to))
+            return false;
+    } else if (!lvb_switch_current(&host_pool.bsp.backend, from, to))
+        return false;
+    host_pool.selected = id;
+    return true;
+}
+#endif
+
+namespace {
+    bool host_quiet() noexcept {
+#ifdef SYLE_HOST_PARALLEL
+        return fmp_quiescent();
+#else
+        return !paging_ap_start_attempted();
+#endif
+    }
+
+    bool control_intact(bool dirty) noexcept {
+        uint64_t a, b, c;
+        __asm__ volatile("mov %%cr0,%0" : "=r"(a));
+        __asm__ volatile("mov %%cr3,%0" : "=r"(b));
+        __asm__ volatile("mov %%cr4,%0" : "=r"(c));
+        return syle_hv_host_pool_control_intact(dirty, a, b, c);
+    }
+
+    bool enable(lvn_context &native) noexcept {
+        uint64_t f, lo, hi, v, c0, c4;
+        __asm__ volatile("pushfq;pop %0" : "=r"(f));
+        /* Normalize UEFI-inherited BSP CR0/CR4 before capturing host_pool.bsp.control.cr0/host_pool.bsp.control.cr4
+         * so bare-metal firmware settings (CR0.NE=0, CR4.OSXSAVE/PKE/CET=1) match VMX host rules. */
+        __asm__ volatile("mov %%cr0,%0" : "=r"(c0));
+        __asm__ volatile("mov %%cr4,%0" : "=r"(c4));
+        c0 = (c0 & ~UINT64_C(0xc)) | UINT64_C(0x20);
+        c4 = (c4 & ~((UINT64_C(1) << 18) | (UINT64_C(1) << 22) | (UINT64_C(1) << 23))) | UINT64_C(0x600);
+        __asm__ volatile("mov %0,%%cr0;mov %1,%%cr4" ::"r"(c0), "r"(c4) : "memory");
+        __asm__ volatile("mov %%cr0,%0" : "=r"(host_pool.bsp.control.cr0));
+        __asm__ volatile("mov %%cr3,%0" : "=r"(host_pool.bsp.control.cr3));
+        __asm__ volatile("mov %%cr4,%0" : "=r"(host_pool.bsp.control.cr4));
+        if ((f & 0x600) || (host_pool.bsp.control.cr4 & 0x2000) || !host_quiet())
+            return false;
+        if (!lvn_read_msr(&native, 0x3a, &v) || (v & 5) != 5 || !lvn_read_msr(&native, 0x488, &lo) ||
+            !lvn_read_msr(&native, 0x489, &hi))
+            return false;
+        v = host_pool.bsp.control.cr4 | 0x2000;
+        if ((v & lo) != lo || (v & ~hi))
+            return false;
+        __asm__ volatile("mov %0,%%cr4" ::"r"(v) : "memory");
+        host_pool.bsp.control.vmxe_changed = true;
+        return true;
+    }
+
+    bool close_bsp_cpu(bool dirty) noexcept {
+        if (host_pool.bsp.backend.bound && !lvb_is_owner(&host_pool.bsp.backend))
+            return false;
+        if (host_pool.bsp.control.vmxe_changed && !control_intact(dirty))
+            return false;
+        if (!lvh_close(&host_pool.bsp.host))
+            return false;
+        if (host_pool.bsp.control.vmxe_changed) {
+            uint64_t restored;
+            __asm__ volatile("mov %1,%%cr4;mov %%cr4,%0" : "=r"(restored) : "r"(host_pool.bsp.control.cr4) : "memory");
+            if (restored != host_pool.bsp.control.cr4)
+                return false;
+            host_pool.bsp.control.vmxe_changed = false;
+        }
+        return firmware_cpu_reset_closed(&host_pool.bsp);
+    }
+
+    struct cpu_scope {
+            host_context saved;
+            const sg_memory_ops &memory;
+            lvn_context &native;
+            bool dirty;
+            void (*fatal)();
+    };
+
+    void enter(void *raw) {
+        auto &c = *static_cast<cpu_scope *>(raw);
+        if (!host_context_enter(&c.saved))
+            c.fatal();
+#ifdef SYLE_HOST_PARALLEL
+        if (!host_quiet())
+            c.fatal();
+#endif
+    }
+
+    void leave(void *raw) {
+        auto &c = *static_cast<cpu_scope *>(raw);
+        if (!host_context_leave(&c.saved))
+            c.fatal();
+    }
+
+    uint64_t allocated(void *) {
+        return pmm_get_stats().allocated_pages;
+    }
+
+    bool reset_bsp(void *) {
+        return firmware_cpu_reset_closed(&host_pool.bsp);
+    }
+
+    bool open_bsp(void *raw) {
+        auto &c = *static_cast<cpu_scope *>(raw);
+#ifdef SYLE_HOST_PARALLEL
+        if (!host_pool.count || !lvb_bind_owned(&host_pool.bsp.backend, &c.memory, &host_pool.bsp.ops, false) ||
+            !lvb_is_owner(&host_pool.bsp.backend) || host_pool.bsp.backend.apic_id != host_pool.bsp_id)
+            return false;
+#else
+        if (!lvb_bind(&host_pool.bsp.backend, &c.memory, &host_pool.bsp.ops))
+            return false;
+#endif
+        return enable(c.native) && lvh_open_cpu(&host_pool.bsp.host, &host_pool.bsp.ops);
+    }
+#ifdef SYLE_HOST_PARALLEL
+    bool acquire_ap(void *, unsigned id) {
+        return fmp_call(id, FMP_ACQUIRE, 0, 0);
+    }
+
+    bool ap_needs_close(void *, unsigned id) {
+        const auto &s = host_pool.aps[id - 1].session;
+        return s.backend.bound || s.control.vmxe_changed;
+    }
+
+    bool close_ap(void *, unsigned id) {
+        return fmp_call(id, FMP_CLOSE, 0, 0);
+    }
+#endif
+    bool close_bsp(void *raw) {
+        return close_bsp_cpu(static_cast<cpu_scope *>(raw)->dirty);
+    }
+}  // namespace
+
+int syle::hv_runtime::host_cpus(bool acquire, const sg_memory_ops &memory, lvn_context &native, bool dirty,
+                                void (*fatal)()) noexcept {
+    cpu_scope c{{}, memory, native, dirty, fatal};
+    const syle_host_pool_ops ops{
+        .ctx = &c,
+        .enter = enter,
+        .leave = leave,
+        .allocated_pages = allocated,
+        .reset_bsp_closed = reset_bsp,
+        .bind_and_open_bsp = open_bsp,
+#ifdef SYLE_HOST_PARALLEL
+        .acquire_ap = acquire_ap,
+        .ap_needs_close = ap_needs_close,
+        .close_ap = close_ap,
+#else
+        .acquire_ap = nullptr,
+        .ap_needs_close = nullptr,
+        .close_ap = nullptr,
+#endif
+        .close_bsp = close_bsp,
+    };
+#ifdef SYLE_HOST_PARALLEL
+    const unsigned count = host_pool.count;
+#else
+    constexpr unsigned count = 1;
+#endif
+    return acquire ? syle_host_pool_acquire_cpus(&host_pool.resources, &ops, count)
+                   : syle_host_pool_release_cpus(&host_pool.resources, &ops, count);
+}
+
+extern "C" int syle_host_mp_cpus(bool acquire, const sg_memory_ops *memory, lvn_context *native, bool host_dirty,
+                                 void (*fatal)()) {
+    if (!memory || !native || !fatal)
+        return 1;
+    return syle::hv_runtime::host_cpus(acquire, *memory, *native, host_dirty, fatal);
+}

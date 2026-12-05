@@ -1,9 +1,10 @@
-#include "../core/firmware_host_pool.h"
+#include "../../hvpp/hv/host_mp.h"
+#include "../../hvpp/hv/vmx/cpu_native.h"
 #include "../core/instance.h"
 #include <assert.h>
 #include <stdio.h>
 static struct firmware_host_pool host_pool;
-static struct {struct {bool owned;} control;struct {struct {bool host_dirty;} state;} bsp;} firmware_vm;
+static struct {struct {bool owned;} control;struct {struct {bool host_dirty;} state;struct lvn_context native;} bsp;} firmware_vm;
 struct host_context {unsigned token;};
 struct stats {uint64_t allocated_pages;};
 static unsigned calls,fail,depth;static uint64_t pages=100;
@@ -30,7 +31,7 @@ static bool close_session(struct firmware_cpu_session *s){
 static bool close_bsp_cpu(void){return close_session(&host_pool.bsp);}
 #ifdef SYLE_HOST_PARALLEL
 #define FMP_HOST_CPUS host_pool.count
-static bool fmp_call(unsigned id,enum fmp_operation op,uint64_t a,uint64_t b){
+bool fmp_call(unsigned id,enum fmp_operation op,uint64_t a,uint64_t b){
  (void)a;(void)b;assert(depth&&id&&id<host_pool.count);
  struct firmware_cpu_session *s=&host_pool.aps[id-1].session;
  if(op==FMP_ACQUIRE){
@@ -41,6 +42,50 @@ static bool fmp_call(unsigned id,enum fmp_operation op,uint64_t a,uint64_t b){
  assert(op==FMP_CLOSE);return close_session(s);
 }
 #endif
+static void fatal(void){assert(!"unexpected fatal");}
+static void enter(void *ctx){*(struct host_context *)ctx=fmg_enter();}
+static void leave(void *ctx){fmg_leave(ctx);}
+static uint64_t allocated(void *ctx){(void)ctx;return pmm_get_stats().allocated_pages;}
+static bool reset_bsp(void *ctx){(void)ctx;return firmware_cpu_reset_closed(&host_pool.bsp);}
+static bool open_bsp(void *ctx){
+ (void)ctx;
+#ifdef SYLE_HOST_PARALLEL
+ if(!lvb_bind_owned(&host_pool.bsp.backend,&memory_ops,&host_pool.bsp.ops,false))return false;
+#else
+ if(!lvb_bind(&host_pool.bsp.backend,&memory_ops,&host_pool.bsp.ops))return false;
+#endif
+ return enable()&&lvh_open_cpu(&host_pool.bsp.host,&host_pool.bsp.ops);
+}
+#ifdef SYLE_HOST_PARALLEL
+static bool fmp_acquire(void *ctx,unsigned id){(void)ctx;return fmp_call(id,FMP_ACQUIRE,0,0);}
+static bool needs_close(void *ctx,unsigned id){
+ (void)ctx;const struct firmware_cpu_session *s=&host_pool.aps[id-1].session;
+ return s->backend.bound||s->control.vmxe_changed;
+}
+static bool fmp_close(void *ctx,unsigned id){(void)ctx;return fmp_call(id,FMP_CLOSE,0,0);}
+#endif
+static bool close_bsp(void *ctx){(void)ctx;return close_bsp_cpu();}
+/* Model privileged CPU leaf operations, keeping the real generic lifecycle and
+ * the actual C composition gate. No mock executes VMX instructions. */
+int syle_host_mp_cpus(bool acquire,const struct sg_memory_ops *mem,struct lvn_context *bsp,
+                     bool dirty,void (*on_fatal)(void)){
+ assert(mem==&memory_ops&&bsp==&firmware_vm.bsp.native&&!dirty&&on_fatal==fatal);
+ struct host_context saved;
+ const struct syle_host_pool_ops ops={
+  .ctx=&saved,.enter=enter,.leave=leave,.allocated_pages=allocated,.reset_bsp_closed=reset_bsp,
+  .bind_and_open_bsp=open_bsp,.close_bsp=close_bsp,
+#ifdef SYLE_HOST_PARALLEL
+  .acquire_ap=fmp_acquire,.ap_needs_close=needs_close,.close_ap=fmp_close,
+#endif
+ };
+#ifdef SYLE_HOST_PARALLEL
+ const unsigned count=host_pool.count;
+#else
+ const unsigned count=1;
+#endif
+ return acquire?syle_host_pool_acquire_cpus(&host_pool.resources,&ops,count):
+                syle_host_pool_release_cpus(&host_pool.resources,&ops,count);
+}
 #include "firmware_host_pool_test.inc"
 static void setup(void){
  assert(!depth&&pages==100);

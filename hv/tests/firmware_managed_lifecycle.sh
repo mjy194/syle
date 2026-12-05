@@ -17,7 +17,7 @@ PY
 build() {
     name=$1; shift
     python3 "$here/../../tools/host_cc.py" -std=c11 -DSYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
-        -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-sanitize-recover=all -I"$tmp" "$@" "$here/firmware_managed_lifecycle.c" "$here/../../hvpp/mach/umach.cpp" -o "$tmp/$name"
+        -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-sanitize-recover=all -I"$tmp" "$@" "$here/firmware_managed_lifecycle.c" "$here/../../hvpp/mach/umach.cpp" "$here/../mach_profile.c" -o "$tmp/$name"
 }
 build serial -DSYLE_FIRMWARE_GRAPHICS
 build windows -DSYLE_WINDOWS_GUEST -DSYLE_HOST_PARALLEL -DSYLE_FIRMWARE_PERSISTENT -DSYLE_BOOT_PERF
