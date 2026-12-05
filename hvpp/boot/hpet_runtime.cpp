@@ -67,6 +67,22 @@ namespace syle::boot {
         return true;
     }
 
+    bool hpet_commit_nested(syle_hpet_nested_commit &c, uint64_t value) noexcept {
+        if (!c.mov || !c.guard || !c.gpr || !c.wr || !c.reentry_event ||
+            c.guard->failed || !c.guard->busy || (!c.mov->write && c.mov->reg >= 16u))
+            return false;
+        commit_write_ctx cw{c.guard, c.wr_ctx, c.wr};
+        if (!c.mov->write && c.mov->reg == 4u && !commit_write_trampoline(&cw, 0x681cu, value))
+            return false;
+        if (!vmx_retire(c.rflags, c.blocking, c.mov->next_rip, &c.guard->failed, &c.guard->busy, &cw,
+                        commit_write_trampoline) ||
+            !c.reentry_event(c.reentry_ctx) || c.guard->failed || !c.guard->busy)
+            return false;
+        if (!c.mov->write && c.mov->reg != 4u)
+            c.gpr[kGprIndices[c.mov->reg]] = value;
+        return true;
+    }
+
 }  // namespace syle::boot
 
 extern "C" bool syle_device_mov_decode_and_validate(bool vmcs_active, const struct syle_device_mov_exit *e,
@@ -82,4 +98,8 @@ extern "C" bool syle_hpet_pulse(struct hpet_delivery *d, const struct syle_hpet_
 
 extern "C" bool syle_hpet_commit_native(void *context, uint64_t value) {
     return context ? syle::boot::hpet_commit_native(*static_cast<syle_hpet_native_commit *>(context), value) : false;
+}
+
+extern "C" bool syle_hpet_commit_nested(void *context, uint64_t value) {
+    return context ? syle::boot::hpet_commit_nested(*static_cast<syle_hpet_nested_commit *>(context), value) : false;
 }

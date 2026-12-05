@@ -25,17 +25,12 @@ static bool wr(uint32_t field,uint64_t value){
       100,0xf0,4,true,999,0,unused_commit));
  return calls!=fail_at;
 }
-#include "../../hvpp/vm/vcpu/state.h"
-static bool cpu_state_write(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
-#include "register.inc"
-static bool nested_reentry_event(struct nested_l1_context *cpu){assert(cpu->l1_native==&native);return wr(0x4016,0);}
 #include "../../hvpp/boot/hpet_runtime.h"
 static bool hc_wr(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
-static bool firmware_hpet_commit_write(void *context,uint32_t field,uint64_t value){
- struct hpet_access_guard *guard=context;
- return guard&&!guard->failed&&guard->busy&&wr(field,value)&&!guard->failed&&guard->busy;
+static bool nested_reentry_event(void *context){
+ struct nested_l1_context *cpu=context;
+ assert(cpu->l1_native==&native);return wr(0x4016,0);
 }
-#include "nested.inc"
 static void setup(void){
  hpet_init(&firmware_vm.devices.state->hpet,true);firmware_vm.devices.state->hpet.count=9;
  firmware_vm.devices.state->hpet_access=(struct hpet_access_guard){0};
@@ -48,10 +43,10 @@ static bool run_on(struct hpet_device *device,struct hpet_access_guard *guard,
  struct fat_exit exit={.rflags=0x202|(rf?0x10000:0),.blocking=8};
  struct syle_hpet_native_commit normal={&mov,exit.rflags,exit.blocking,native.gpr,guard,NULL,hc_wr};
  struct nested_l1_context cpu={.l1_native=&native};
- struct nested_hpet_instruction l2={&cpu,&mov,exit.rflags,9,guard};
+ struct syle_hpet_nested_commit l2={&mov,exit.rflags,9,native.gpr,guard,NULL,hc_wr,&cpu,nested_reentry_event};
  return hpet_access_commit(device,guard,
      100,0xf0,4,write,123,nested?(void*)&l2:(void*)&normal,
-     nested?nested_hpet_commit:syle_hpet_commit_native);
+     nested?syle_hpet_commit_nested:syle_hpet_commit_native);
 }
 static bool run(bool nested,bool write,unsigned reg,bool rf){
  return run_on(&firmware_vm.devices.state->hpet,&firmware_vm.devices.state->hpet_access,nested,write,reg,rf);
@@ -97,5 +92,7 @@ int main(void){
   assert(run_on(&other,&guard,nested,false,rsp?4:0,true));
   assert(!guard.failed&&!guard.busy&&firmware_vm.devices.state->hpet_access.failed);
  }
+ setup();
+ assert(!run(true,false,16,true)&&!calls&&firmware_vm.devices.state->hpet_access.failed);
  puts("HPET commit: production BSP/AP and nested writes, staged registers/device, failures and reentry PASS");
 }

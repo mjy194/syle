@@ -48,6 +48,20 @@ bool syle_device_mov_decode_and_validate(bool vmcs_active, const struct syle_dev
 bool syle_hpet_pulse(struct hpet_delivery *d, const struct syle_hpet_pulse_io *io);
 
 bool syle_hpet_commit_native(void *context, uint64_t value);
+/* Called inside the supplied, active HPET guard; publish a register load
+ * only after architectural retirement and nested reentry both succeed. */
+struct syle_hpet_nested_commit {
+    const struct guest_mmio_mov *mov;
+    uint64_t rflags;
+    uint64_t blocking;
+    uint64_t *gpr;
+    struct hpet_access_guard *guard;
+    void *wr_ctx;
+    bool (*wr)(void *ctx, uint32_t field, uint64_t value);
+    void *reentry_ctx;
+    bool (*reentry_event)(void *ctx);
+};
+bool syle_hpet_commit_nested(void *context, uint64_t value);
 
 #ifdef __cplusplus
 }

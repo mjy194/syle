@@ -201,7 +201,7 @@ namespace syle::vmx {
         if (!io.vmcs_read(io.ctx, 0x4002u, &primary))
             return false;
         const bool need = want || ((vmcs12_primary & (1u << 2)) != 0u);
-        const uint64_t target = need ? (primary | (1u << 2)) : (primary & ~UINT64_C(1u << 2));
+        const uint64_t target = need ? (primary | (1u << 2)) : (primary & ~(UINT64_C(1) << 2));
         (void)ctx;
         return target == primary || io.vmcs_write(io.ctx, 0x4002u, target);
     }

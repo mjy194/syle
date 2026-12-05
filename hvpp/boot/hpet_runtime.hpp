@@ -12,6 +12,7 @@ namespace syle::boot {
     bool hpet_pulse(hpet_delivery &d, const syle_hpet_pulse_io &io) noexcept;
 
     bool hpet_commit_native(syle_hpet_native_commit &c, uint64_t value) noexcept;
+    bool hpet_commit_nested(syle_hpet_nested_commit &c, uint64_t value) noexcept;
 
 }  // namespace syle::boot
 

@@ -10,7 +10,7 @@ s=Path(sys.argv[1]).read_text();out=Path(sys.argv[2])
 a=s.index('static bool firmware_hpet_tick(');b=s.index('\n#endif',a)
 r=s.index('struct firmware_hpet_route {');e=s.index('static bool fw_hpet_ioapic_irq(',r)
 (out/'tick.inc').write_text(s[r:e]+s[a:b])
-a=s.index('static bool firmware_hpet_access(');b=s.index('static bool fw_hpet_wr(',a)
+a=s.rindex('static bool firmware_hpet_access(');b=s.index('static bool fw_hpet_wr(',a)
 (out/'access.inc').write_text(s[a:b])
 PY
 for profile in base irq; do
