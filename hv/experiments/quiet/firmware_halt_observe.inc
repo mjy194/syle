@@ -3,7 +3,7 @@ static bool halt_read(void*x,uint32_t f,uint64_t*v){(void)x;return traced_rd(f,v
 static bool halt_dispatch(void){
  struct fhl_trace t={0};
  if(!firmware_vm.bsp.irq_session.ready||!irq_identity()||!observation_ok())return false;
- enum fat_result result=fhl_handle(&firmware_vm.bsp.halt,&firmware_vm.memory,true,halt_supported,0,halt_read,irq_write,&t);
+ enum fat_result result=fhl_handle(&firmware_vm.bsp.halt,firmware_vm.memory,true,halt_supported,0,halt_read,irq_write,&t);
  log_text("OVMF.HLT completion result=");log_hex((uint64_t)(int64_t)result);
  log_text(" rip=");log_hex(t.rip);log_text(" flags=");log_hex(t.flags);
  log_text(" blocking=");log_hex(t.blocking);log_text(" activity_before=");log_hex(t.activity);

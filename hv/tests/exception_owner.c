@@ -1,9 +1,9 @@
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 static struct vm_device_state a_devices,b_devices;
-static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}};
+VM_TEST_FIXTURE(a,&a_devices); VM_TEST_FIXTURE(b,&b_devices);
 static unsigned reads,writes,fail;
 static uint32_t bad_field;
 static uint64_t entry_info=0x80000b0d,entry_error;
@@ -55,7 +55,7 @@ static bool firmware_exception_entry(struct firmware_vm *vm){
   .irq_identity_ok=irq_identity(),
   .pic_inflight=vm->bsp.legacy_pic.runtime.inflight,
   .pic_event_active=vm->bsp.legacy_pic.runtime.irq.event.phase!=LEI_IDLE,
-  .pic_reserved_serial=vm->devices.state->legacy.master.reserved.serial!=0,
+  .pic_reserved_serial=vm->devices->state->legacy.master.reserved.serial!=0,
   .pic_window=vm->bsp.legacy_pic.window,
   .irq_window_armed=vm->bsp.irq_window.armed,
  };
@@ -75,12 +75,10 @@ static bool firmware_exception_after(struct firmware_vm *vm,bool proven,uint32_t
 }
 static void reset(void){
  /* Reset the static fixtures in place: the Windows VM is too large for stack temporaries. */
- memset(&a,0,sizeof a);
- memset(&b,0,sizeof b);
+ vm_test_reset(&a,&a_devices);
+ vm_test_reset(&b,&b_devices);
  memset(&a_devices,0,sizeof a_devices);
  memset(&b_devices,0,sizeof b_devices);
- a.devices.state=&a_devices;
- b.devices.state=&b_devices;
  reads=writes=fail=bad_field=0;identity=true;
  b.bsp.gp.pending=true;entry_info=0x80000b0d;entry_error=0;
 }
@@ -95,7 +93,7 @@ int main(void){
    case 1:b.bsp.legacy_pic.runtime.inflight=true;break;
    case 2:b.bsp.legacy_pic.window=true;break;
    case 3:b.bsp.irq_window.armed=true;break;
-   case 4:b.devices.state->legacy.master.reserved.serial=1;break;
+   case 4:b.devices->state->legacy.master.reserved.serial=1;break;
    case 5:identity=false;break;
   }
   assert(!firmware_exception_entry(&b)&&!reads);

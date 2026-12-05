@@ -1,10 +1,10 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include "../firmware_mmio_memory.h"
 #include <assert.h>
 #include <stdio.h>
 static struct vm_device_state a_devices,b_devices;
-static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}},*selected;
+VM_TEST_FIXTURE(a,&a_devices); VM_TEST_FIXTURE(b,&b_devices); static struct firmware_vm *selected;
 static uint64_t flags,next_rip;
 static unsigned translates,loads,ios,writes,outputs;
 static bool bad_encoding,fail_map,fail_load,fail_write;
@@ -14,13 +14,13 @@ static bool rd(uint32_t field,uint64_t *value){
 }
 static bool irq_write(void *ctx,uint32_t field,uint64_t value){(void)ctx;assert(field==0x681e);writes++;next_rip=value;return !fail_write;}
 bool fmm_translate(const struct fmm_memory *m,uint64_t linear,enum fmm_access access,uint64_t *gpa){
- assert(m->memory==&selected->memory&&access==FMM_READ&&linear==0x2000);translates++;*gpa=0x3000;return !fail_map;
+ assert(m->memory==selected->memory&&access==FMM_READ&&linear==0x2000);translates++;*gpa=0x3000;return !fail_map;
 }
-bool fwm_read_ram(struct firmware_memory *m,uint64_t gpa,void *out,size_t size){assert(m==&selected->memory&&gpa==0x3000&&size==1);loads++;*(uint8_t*)out=0x41;return !fail_load;}
+bool fwm_read_ram(struct firmware_memory *m,uint64_t gpa,void *out,size_t size){assert(m==selected->memory&&gpa==0x3000&&size==1);loads++;*(uint8_t*)out=0x41;return !fail_load;}
 bool lpd_uart_io(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
- assert(d==&selected->devices.state->legacy&&g[0]==0x41&&rip==0x1000&&q==0x3f80000&&len==1);ios++;return write(ctx,0x681e,rip+1);
+ assert(d==&selected->devices->state->legacy&&g[0]==0x41&&rip==0x1000&&q==0x3f80000&&len==1);ios++;return write(ctx,0x681e,rip+1);
 }
-bool lpd_recv(struct lpd_domain *d,bool *available,uint8_t *value){assert(d==&selected->devices.state->legacy);*available=true;*value=0x41;return true;}
+bool lpd_recv(struct lpd_domain *d,bool *available,uint8_t *value){assert(d==&selected->devices->state->legacy);*available=true;*value=0x41;return true;}
 static void console_live_byte(uint8_t value){assert(value==0x41);outputs++;}
 #include "vm/legacy_disk_runtime.h"
 #include "adapter.inc"

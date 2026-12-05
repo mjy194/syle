@@ -41,14 +41,9 @@ static bool fboot_preemption_resume(uint64_t reason,uint64_t selector,uint64_t f
  timers++;assert(reason==52&&selector==cs&&f==flags&&p==pending&&d==dr7&&e==event&&v==0);
  return !b&&!p&&d==0x400&&!e&&handler_ok;
 }
-static bool halt_dispatch(void){halts++;return handler_ok;}
-static void perf_hlt(uint64_t ip,uint64_t f){assert(ip==rip&&f==flags);}
-static bool pause_dispatch(void){pauses++;return handler_ok;}
 #ifdef SYLE_WINDOWS_GUEST
-static bool win_user_pause_seen;
 static bool win_irq_active(void){return true;}
 static bool x86_flat_user32_cs(uint64_t c,uint64_t a){(void)c;(void)a;return false;}
-static void win_first_exit(bool *seen,const char *text,uint64_t ip){assert(ip==rip&&text);*seen=true;}
 #endif
 static unsigned ap_route_selected;
 static bool firmware_ap_timer_route(const char **step){(void)step;ap_route_selected=52;return true;}
@@ -91,6 +86,14 @@ static bool firmware_cr_exit(const struct firmware_exit_frame *f){assert(f);cr_e
 /* This fixture checks routing; the migrated instructions are linked and tested separately. */
 static bool firmware_bsp_route(const struct firmware_exit_frame *f){
  assert(f);
+ if(f->reason==12){
+  if(firmware_vm.smp.handoff&&firmware_vm.bsp.legacy_pic.active&&!(f->flags&0x200)){
+   if(!wr(0x681e,f->rip+f->len))return false;
+   firmware_vm.bsp_halted=true;return true;
+  }
+  ++halts;return handler_ok;
+ }
+ if(f->reason==40){++pauses;return handler_ok;}
  if(f->reason!=10)return handler_ok;
  if(!syle_bsp_instruction_state(f->reason,f)||f->len!=2)return false;
  ++cpuid_exits;

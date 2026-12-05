@@ -26,10 +26,12 @@ struct ftsc_state;
 struct fcmd_gate;
 struct syle_nested_ops;
 struct win_cpu_identity;
+struct syle_halt_io;
 
 enum syle_bsp_observation {
     SYLE_BSP_USER_CPUID,
     SYLE_BSP_DR6_STEP,
+    SYLE_BSP_USER_PAUSE,
 };
 
 struct syle_bsp_exit_ops {
@@ -38,11 +40,14 @@ struct syle_bsp_exit_ops {
     struct ftsc_state *tsc;
     const struct syle_nested_ops *nested;
     const struct win_cpu_identity *identity;
+    const struct syle_halt_io *halt_io;
+    bool *bsp_halted;
     uint64_t domain, ept_caps;
     uint32_t clock_cpu;
     unsigned cpu_count;
-    bool scaled_tsc;
+    bool scaled_tsc, handoff, trace_quiet;
     bool (*read)(uint32_t, uint64_t *);
+    bool (*pause_read)(void *, uint32_t, uint64_t *);
     bool (*write)(uint32_t, uint64_t);
     bool (*irq_write)(void *, uint32_t, uint64_t);
     size_t (*fetch)(uint64_t, uint8_t[15]);
@@ -51,6 +56,7 @@ struct syle_bsp_exit_ops {
     bool (*clock_sync)(void);
     bool (*irq_identity)(void);
     bool (*observation_ok)(void);
+    bool (*quiescent_gate)(void);
     bool (*tsc_ready)(void);
     bool (*debug_gate)(struct fcmd_gate *);
     bool (*invlpg)(const uint64_t[15], uint64_t, uint64_t, unsigned, bool);
@@ -59,6 +65,7 @@ struct syle_bsp_exit_ops {
     void (*trace_text)(const char *);
     void (*trace_hex)(uint64_t);
     void (*observe)(enum syle_bsp_observation, uint64_t);
+    void (*observe_halt)(uint64_t, uint64_t);
 };
 
 bool syle_bsp_exit(struct firmware_vcpu_execution *, const struct firmware_exit_frame *,

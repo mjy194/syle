@@ -1,12 +1,12 @@
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/hv/host_lane.h"
 #include "../../include/syle/host_ap.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include "../core/instance.h"
 #include "../../hvpp/mach/umach.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm firmware_vm;
+VM_TEST_FIXTURE(firmware_vm,0);
 static unsigned disk_bytes = 1, prepares, releases, acquires, closes;
 static int host_pool;
 static int acquire_cpus(void *ctx){assert(ctx==&host_pool);acquires++;return 0;}

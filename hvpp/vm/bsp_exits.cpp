@@ -1,4 +1,5 @@
 #include "bsp_exits.hpp"
+#include "firmware_observe.h"
 
 #include "ap_runtime.h"
 #include "vcpu/instructions.h"
@@ -110,6 +111,72 @@ namespace syle::vm_runtime {
         bool write_vmcs(void *raw, uint32_t field, uint64_t value) {
             return static_cast<const syle_bsp_exit_ops *>(raw)->write(field, value);
         }
+
+        bool halt_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
+            if (!o.halt_io)
+                return false;
+            if (syle_mach_active_profile()->runtime_smp && o.handoff && cpu.legacy_pic.active && !(f.flags & 0x200)) {
+                if (!o.bsp_halted || f.len != 1 || f.blocking || f.pending_debug || !o.write(0x681e, f.rip + f.len))
+                    return false;
+                *o.bsp_halted = true;
+                return true;
+            }
+            if (!o.memory || !cpu.irq_session.ready || !o.irq_identity || !o.irq_identity() || !o.observation_ok ||
+                !o.observation_ok())
+                return false;
+            const auto &owner = cpu.irq_session.owner;
+            const bool ok = syle_halt_dispatch(&cpu.halt, o.memory, o.halt_io, cpu.firmware_apic.reference,
+                                               owner.pending, owner.in_service, owner.deadline_bus);
+            if (ok && o.observe_halt)
+                o.observe_halt(f.rip, f.flags);
+            return ok;
+        }
+
+        bool pause_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
+            if (!o.pause_read || !o.memory || !o.observation_ok || !o.trace_hex || !o.commit_failed)
+                return false;
+            const auto &profile = *syle_mach_active_profile();
+            if (profile.guest_smp && !cpu.irq_session.ready) {
+                if (!o.quiescent_gate || !o.quiescent_gate())
+                    return false;
+            } else if (!cpu.irq_session.ready || !o.irq_identity || !o.irq_identity())
+                return false;
+            if (!o.observation_ok())
+                return false;
+            fpa_trace trace{};
+            const auto result = fpa_handle(&cpu.pause, o.memory, true, const_cast<syle_bsp_exit_ops *>(&o),
+                                           o.pause_read, write_vmcs, &trace);
+            if (!o.trace_quiet || result != FAT_COMMITTED) {
+                o.trace_text("OVMF.PAUSE result=");
+                o.trace_hex(static_cast<uint64_t>(static_cast<int64_t>(result)));
+                o.trace_text(" rip=");
+                o.trace_hex(trace.rip);
+                o.trace_text(" length=");
+                o.trace_hex(trace.length);
+                o.trace_text(" flags=");
+                o.trace_hex(trace.flags);
+                o.trace_text(" primary=");
+                o.trace_hex(trace.primary);
+                o.trace_text(" secondary=");
+                o.trace_hex(trace.secondary);
+                o.trace_text(" available=");
+                o.trace_hex(trace.available);
+                o.trace_text(" byte0=");
+                o.trace_hex(trace.bytes[0]);
+                o.trace_text(" byte1=");
+                o.trace_hex(trace.bytes[1]);
+                o.trace_text(" completed=");
+                o.trace_hex(cpu.pause.completed);
+                o.trace_text(" terminal=");
+                o.trace_hex(cpu.pause.failed);
+                o.trace_text(" same_instruction_and_clock_semantics\n");
+            }
+            if (result == FAT_FATAL)
+                o.commit_failed();
+            if (result == FAT_COMMITTED && profile.win_guest_policy && (f.cs & 3) == 3 && o.observe)
+                o.observe(SYLE_BSP_USER_PAUSE, f.rip);
+            return result == FAT_COMMITTED;
+        }
     }  // namespace
 
     bool bsp_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) noexcept {
@@ -120,6 +187,10 @@ namespace syle::vm_runtime {
             o.trace_text("OVMF.IRQ exception_exit_no_debug_state_resume\n");
             return false;
         }
+        if (f.reason == 12)
+            return halt_exit(cpu, f, o);
+        if (f.reason == 40)
+            return pause_exit(cpu, f, o);
         if (f.reason == 29)
             return dr_exit(cpu, f, o);
         if (!syle_bsp_instruction_state(f.reason, &f)) {

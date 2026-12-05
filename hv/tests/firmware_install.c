@@ -1,12 +1,12 @@
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/hv/host_lane.h"
 #include "../../include/syle/host_ap.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include "../core/instance.h"
 #include "../../hvpp/mach/umach.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm firmware_vm;
+VM_TEST_FIXTURE(firmware_vm,0);
 static const struct hv_instance_resources fmg_resources;
 static int host_pool;
 static unsigned disk_bytes, bind_calls;

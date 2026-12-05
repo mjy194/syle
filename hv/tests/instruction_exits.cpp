@@ -1,9 +1,11 @@
 #include "../../hvpp/vm/bsp_exits.hpp"
+#include "../../hvpp/vm/ap_runtime.h"
+#include "../../hvpp/vm/firmware_observe.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
 #include "../../hvpp/hv/nested_ops.h"
 
 extern "C" {
-#include "../core/firmware_vcpu.h"
+#include "../core/firmware_ap.h"
 #include "../firmware_boot_cpu.h"
 #include "../firmware_memory.h"
 #include "../firmware_tsc_read.h"
@@ -15,6 +17,12 @@ extern "C" {
 
 namespace {
     syle_mach_profile profile{};
+    bool halted, quiet_admit, model_halt_ok;
+    unsigned hlt_calls, pauses, real_pauses, idle_observed;
+    fat_result pause_result = FAT_COMMITTED;
+    uint64_t pause_flags = 0x202;
+    const syle_halt_io halt_io{};
+
     unsigned writes, fail_write, commits, queries, observed, invalidations, nested_calls, gpes, tsc_calls;
     uint64_t last_write, reject_field, event;
     bool invlpg_ok, cpu_query_ok, identity_ok, debug_gate_ok, tsc_fatal, nested_ok;
@@ -22,6 +30,12 @@ namespace {
     ftsc_state tsc{};
 
     bool yes() { return true; }
+    bool quiet_gate() { return quiet_admit; }
+    void halt_observation(uint64_t rip, uint64_t flags) {
+        assert(rip == 0x1000 && flags == 0x202);
+        ++idle_observed;
+    }
+
     void discard_text(const char *) {}
     void discard_hex(uint64_t) {}
     bool write(uint32_t field, uint64_t value) {
@@ -93,6 +107,31 @@ namespace {
     }
 }  // namespace
 extern "C" {
+bool syle_halt_dispatch(fhl_state *, struct firmware_memory *m, const syle_halt_io *io, uint64_t reference,
+                        uint64_t pending, uint64_t in_service, uint64_t deadline) {
+    assert(m == &memory && io == &halt_io && reference == 8 && pending == 1 && in_service == 1 && deadline == 5);
+    ++hlt_calls;
+    return model_halt_ok;
+}
+fat_result fpa_handle(fpa_state *s, struct firmware_memory *m, bool exclusive, void *,
+                      bool (*rd)(void *, uint32_t, uint64_t *), bool (*wr)(void *, uint32_t, uint64_t),
+                      fpa_trace *trace) {
+    assert(m == &memory && exclusive && rd && wr);
+    ++pauses;
+    trace->flags = pause_flags;
+    if (pause_result == FAT_COMMITTED)
+        ++s->completed;
+    return pause_result;
+}
+fat_result fpa_real_handle(fpa_state *s, struct firmware_memory *m, bool exclusive, uint64_t rip, unsigned len, void *,
+                           bool (*rd)(void *, uint32_t, uint64_t *), bool (*wr)(void *, uint32_t, uint64_t)) {
+    assert(m == &memory && exclusive && rip == 0x1000 && len == 2 && rd && wr);
+    ++real_pauses;
+    if (pause_result == FAT_COMMITTED)
+        ++s->completed;
+    return pause_result;
+}
+
 const syle_mach_profile *syle_mach_active_profile() { return &profile; }
 size_t fmm_fetch(const fmm_memory *m, uint64_t rip, uint8_t out[15]) {
     assert(m->memory == &memory && rip == 0x1000);
@@ -239,5 +278,52 @@ int main() {
     assert(syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
     profile.win_guest_policy = false;
     assert(!syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
-    std::puts("BSP exits: real CPUID/DR/XSETBV handlers, nested and TSC dispatch gates and failure propagation PASS");
+    auto traced_read = [](void *, uint32_t k, uint64_t *v) { return read(k, v); };
+    o.halt_io = &halt_io;
+    o.bsp_halted = &halted;
+    o.observe_halt = halt_observation;
+    o.pause_read = traced_read;
+    o.quiescent_gate = quiet_gate;
+    o.handoff = true;
+    f.reason = 12;
+    f.len = 1;
+    f.flags = 2;
+    cpu.legacy_pic.active = true;
+    fail_write = writes + 1;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !halted && !hlt_calls);
+    assert(syle_bsp_exit(&cpu, &f, &o) && halted && !hlt_calls && last_write == 0x1001);
+    f.flags = 0x202;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !hlt_calls);
+    cpu.irq_session.ready = true;
+    cpu.irq_session.owner.pending = true;
+    cpu.irq_session.owner.in_service = true;
+    cpu.irq_session.owner.deadline_bus = 5;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && hlt_calls == 1 && !idle_observed);
+    model_halt_ok = true;
+    assert(syle_bsp_exit(&cpu, &f, &o) && hlt_calls == 2 && idle_observed == 1);
+    f.reason = 40;
+    f.len = 2;
+    cpu.irq_session.ready = false;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && !pauses);
+    quiet_admit = true;
+    assert(syle_bsp_exit(&cpu, &f, &o) && pauses == 1 && cpu.pause.completed == 1);
+    pause_result = FAT_FATAL;
+    assert(!syle_bsp_exit(&cpu, &f, &o) && pauses == 2 && commits == 3);
+    pause_result = FAT_COMMITTED;
+    firmware_ap_cpu ap{};
+    ap.last_rip = 0x1000;
+    const syle_ap_pause_ops p{&memory, 5000, 16, true, traced_read, irq_write};
+    assert(syle_ap_pause_exit(&ap, 2, &p) && real_pauses == 1 && ap.pause_until == 8000);
+    ap.execution.mode.cr0 = 1;
+    ap.pause_until = 0;
+    profile.win_guest_policy = true;
+    assert(syle_ap_pause_exit(&ap, 2, &p) && pauses == 3 && !ap.pause_until && !ap.spin_retry);
+    pause_flags = 2;
+    assert(syle_ap_pause_exit(&ap, 2, &p) && ap.pause_until == 6000 && ap.spin_retry == 5500);
+    pause_result = FAT_REJECTED;
+    ap.pause_until = 0;
+    assert(!syle_ap_pause_exit(&ap, 2, &p) && !ap.pause_until);
+    std::puts(
+        "BSP exits: real CPUID/DR/XSETBV handlers, nested/TSC gates, BSP wait-mode retirement, and AP PAUSE pacing "
+        "PASS");
 }

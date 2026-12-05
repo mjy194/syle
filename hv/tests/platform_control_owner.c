@@ -1,10 +1,10 @@
 #include "../../hvpp/vm/persistent_runtime.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include "../arch/x86/vmx/io_instruction.h"
 #include "../arch/x86/vmx/retire.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm a,b;
+VM_TEST_FIXTURE(a,0); VM_TEST_FIXTURE(b,0);
 static bool input,fail_write,fail_flush;
 static unsigned flush_a,flush_b,writes;
 static uint64_t guest_flags=2,guest_blocking,guest_pending,guest_dr7=0x400,guest_event,guest_vector,guest_cs;
@@ -69,11 +69,11 @@ static struct syle_persistent_platform_io test_io(struct firmware_vm *vm){
 }
 static bool persistent_cpu_reset(struct firmware_vm *vm,uint64_t regs[15],uint64_t rip,uint64_t q,unsigned len){
  const struct syle_persistent_platform_io io=test_io(vm);
- return syle_persistent_cpu_reset(&vm->platform_control,&vm->devices.backing,regs,rip,q,len,&io);
+ return syle_persistent_cpu_reset(&vm->platform_control,&vm->devices->backing,regs,rip,q,len,&io);
 }
 static bool persistent_cpu_config_probe(struct firmware_vm *vm,uint64_t regs[15],uint64_t rip,uint64_t q,unsigned len){
  const struct syle_persistent_platform_io io=test_io(vm);
- return syle_persistent_cpu_config_probe(&vm->platform_control,&vm->devices.backing,regs,rip,q,len,&io);
+ return syle_persistent_cpu_config_probe(&vm->platform_control,&vm->devices->backing,regs,rip,q,len,&io);
 }
 static bool access(struct firmware_vm *vm,unsigned port,bool read,uint64_t *value){
  uint64_t g[15]={*value};g[3]=port;input=read;
@@ -83,8 +83,8 @@ static bool access(struct firmware_vm *vm,unsigned port,bool read,uint64_t *valu
  *value=g[0];return ok;
 }
 int main(void){
- a.devices.backing.store.ctx=&flush_a;a.devices.backing.store.flush=flush;
- b.devices.backing.store.ctx=&flush_b;b.devices.backing.store.flush=flush;
+ a.devices->backing.store.ctx=&flush_a;a.devices->backing.store.flush=flush;
+ b.devices->backing.store.ctx=&flush_b;b.devices->backing.store.flush=flush;
  uint64_t value=1;assert(access(&a,0xcfb,false,&value));
  value=0xab00;assert(access(&a,0xcfb,true,&value)&&value==0xab01);
  value=0xab00;assert(access(&b,0xcfb,true,&value)&&value==0xab00);

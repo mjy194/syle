@@ -10,7 +10,7 @@ static bool display_read(struct fmm_memory *m,uint64_t va,void *dst,unsigned siz
   uint64_t gpa;
   unsigned chunk=4096-(unsigned)(va&4095);
   if(chunk>size)chunk=size;
-  if(!fmm_translate(m,va,FMM_READ,&gpa)||!fwm_read_ram(&firmware_vm.memory,gpa,dst,chunk))return false;
+  if(!fmm_translate(m,va,FMM_READ,&gpa)||!fwm_read_ram(firmware_vm.memory,gpa,dst,chunk))return false;
   va+=chunk;dst=(uint8_t *)dst+chunk;size-=chunk;
  }
  return true;
@@ -54,7 +54,7 @@ static uint64_t display_find_adapter(struct fmm_memory *m,uint64_t nt){
 }
 static void perf_windows_display(void){
  uint64_t nt=firmware_vm.bsp.state.guest.msr[1]-0xbb3200; /* KiSystemCall64Shadow */
- struct fmm_memory m={.memory=&firmware_vm.memory,.cr0=0x80050033,.cr4=0x620,.efer=0xd01,
+ struct fmm_memory m={.memory=firmware_vm.memory,.cr0=0x80050033,.cr4=0x620,.efer=0xd01,
                       .cs_selector=0x10,.cs_ar=0xa09b,.cr3=display_system_root};
  if(!display_image(&m,nt,0x9ab641ba,0x1450000)){
   if(!rd(0x6802,&m.cr3)||!display_image(&m,nt,0x9ab641ba,0x1450000)){

@@ -25,7 +25,7 @@ static bool console_config(uint64_t rip,uint64_t q,unsigned len){
  if(!vmx_scalar_io_encoding(q,len,b,available)||((q&64)==0&&(uint16_t)firmware_vm.bsp.native.gpr[3]!=(uint16_t)(q>>16)))return false;
  unsigned size=q&7,width=size==3?4:size==1?2:1;
  struct fcon_state next=console_state;uint64_t value=firmware_vm.bsp.native.gpr[0];
- unsigned off=(firmware_vm.devices.state->pci.pci.address&252)+((q>>16)&3);
+ unsigned off=(firmware_vm.devices->state->pci.pci.address&252)+((q>>16)&3);
  if(!fcon_config(&next,off,width,(q&8)!=0,&value))return false;
  if(!pic_write(0,0x681e,rip+len)){console_state.failed=true;return false;}
  console_state=next;firmware_vm.bsp.native.gpr[0]=value;return true;

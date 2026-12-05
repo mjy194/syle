@@ -187,6 +187,16 @@ extern "C" {
             bool (*lapic_io)(unsigned, uint32_t, bool, uint32_t *);
     };
 
+    struct syle_ap_pause_ops {
+            struct firmware_memory *memory;
+            uint64_t reference;
+            unsigned cpu_count;
+            bool handoff;
+            bool (*read)(void *, uint32_t, uint64_t *);
+            bool (*write)(void *, uint32_t, uint64_t);
+    };
+    bool syle_ap_pause_exit(struct firmware_ap_cpu *, uint64_t len, const struct syle_ap_pause_ops *);
+
     bool syle_ap_mmio_exit(const struct syle_ap_mmio *);
 
 #ifdef __cplusplus

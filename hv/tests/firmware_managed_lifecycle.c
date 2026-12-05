@@ -1,5 +1,5 @@
 #include "../mach_profile.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/mach/mach_mem_api.h"
 #include "../../hvpp/mach/umach.h"
@@ -11,7 +11,7 @@
 
 /* The firmware handlers are production code. The C coordinator API and
  * hardware I/O below are boundary doubles: no guest, VMX, or native I/O. */
-static struct firmware_vm firmware_vm;
+VM_TEST_FIXTURE(firmware_vm,0);
 static struct firmware_host_pool host_pool;
 static struct vm_device_state devices;
 
@@ -50,8 +50,8 @@ static bool fmg_snapshot(struct firmware_vm *vm, uint64_t *out) {
     return true;
 }
 
-bool fwm_cpp_synchronize(struct firmware_memory *memory) { return memory == &firmware_vm.memory; }
-bool fwm_cpp_can_enter(const struct firmware_memory *memory) { return memory == &firmware_vm.memory; }
+bool fwm_cpp_synchronize(struct firmware_memory *memory) { return memory == firmware_vm.memory; }
+bool fwm_cpp_can_enter(const struct firmware_memory *memory) { return memory == firmware_vm.memory; }
 
 bool syle_uefi_machine_configure(const struct syle_uefi_machine_config *cfg,
                                  void *ctx, bool (*quiesce)(void *),
@@ -113,7 +113,7 @@ static bool win_ps2_out(unsigned port, unsigned value) {
 }
 
 static bool persistent_service(struct firmware_vm *vm) {
-    assert(vm == &firmware_vm && vm->devices.state == &devices);
+    assert(vm == &firmware_vm && vm->devices->state == &devices);
     return ++services != fail_service_at;
 }
 
@@ -132,7 +132,7 @@ static unsigned final_frames;
 
 static bool firmware_display_present(struct firmware_memory *memory, const struct frfb_state *state,
                                      uint64_t reference, bool force) {
-    assert(memory == &firmware_vm.memory && state == &devices.firmware_config.graphics);
+    assert(memory == firmware_vm.memory && state == &devices.firmware_config.graphics);
     (void)reference;
     if (force) {
         ++final_frames;
@@ -170,17 +170,17 @@ bool syle_vm_run(void *vm, struct vm_run_result *result) {
 
 static void fresh_generation(uint64_t generation, bool usb) {
     /* Do not reset the extracted handler's statics here. */
-    memset(&firmware_vm, 0, sizeof firmware_vm);
+    vm_test_reset(&firmware_vm,0);
     memset(&devices, 0, sizeof devices);
     machine_configured = machine_faulted = false;
     machine_flush = NULL;
     machine_quiesce_all = NULL;
     firmware_vm.control.generation = generation;
     firmware_vm.control.prepared = true;
-    firmware_vm.devices.state = &devices;
-    firmware_vm.devices.backing.usb = usb;
-    firmware_vm.devices.backing.store.ctx = &firmware_vm;
-    firmware_vm.devices.backing.store.flush = flush;
+    firmware_vm.devices->state = &devices;
+    firmware_vm.devices->backing.usb = usb;
+    firmware_vm.devices->backing.store.ctx = &firmware_vm;
+    firmware_vm.devices->backing.store.flush = flush;
 }
 
 #ifdef SYLE_BOOT_PERF
@@ -193,7 +193,7 @@ static int fmg_release(void *ctx) {
 static int fmg_prepare(void *ctx, uint64_t profile) {
     assert(ctx == &firmware_vm && win_warm_restart && profile == SYLE_GUEST_BOOT_PROFILE);
     ++warm_prepares;
-    fresh_generation(firmware_vm.control.generation + 1, firmware_vm.devices.backing.usb);
+    fresh_generation(firmware_vm.control.generation + 1, firmware_vm.devices->backing.usb);
     return 0;
 }
 #endif

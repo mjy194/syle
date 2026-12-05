@@ -1,7 +1,7 @@
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm firmware_vm;
+VM_TEST_FIXTURE(firmware_vm,0);
 static struct firmware_ap_cpu firmware_ap;
 static unsigned reads,writes,fail;
 static uint32_t bad_field;
@@ -39,7 +39,7 @@ static bool linux_lapic_before(unsigned id,unsigned *value){(void)id;lapic_calls
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
 #include "adapter.inc"
 static void reset(void){
- firmware_ap=(struct firmware_ap_cpu){0};firmware_vm=(struct firmware_vm){0};
+ firmware_ap=(struct firmware_ap_cpu){0};vm_test_reset(&firmware_vm,0);
  firmware_vm.smp.handoff=true;firmware_ap.execution.mode.ia32e=true;
  firmware_vm.selected_ap=1;firmware_ap.page=0x1000;
  firmware_ap.execution.exit=(struct vm_exit_info){.cpu_id=1,.vmcs=0x1000,.valid=CPU_EXIT_BASIC|CPU_EXIT_EVENTS};

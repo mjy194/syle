@@ -1,9 +1,9 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
 static struct vm_device_state a_devices,b_devices;
-static struct firmware_vm a={.devices={.state=&a_devices}},b={.devices={.state=&b_devices}},*selected;
+VM_TEST_FIXTURE(a,&a_devices); VM_TEST_FIXTURE(b,&b_devices); static struct firmware_vm *selected;
 static unsigned operation,fail,fetches,ticks,writes;
 static bool db;
 static size_t vm_instruction_fetch(struct firmware_vm *vm,uint64_t rip,uint8_t bytes[15]){assert(vm==selected&&rip==0x1000);fetches++;bytes[0]=0xec;return 1;}
@@ -15,19 +15,19 @@ static bool irq_write(void *ctx,uint32_t field,uint64_t value){assert(!ctx&&fiel
 static bool disk_uart_outs(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){assert(vm==selected&&g==vm->bsp.native.gpr&&rip==0x1000&&(q&16)&&len==1);operation=1;return true;}
 static bool disk_uart_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){assert(vm==selected&&g==vm->bsp.native.gpr&&rip==0x1000&&q>>16==0x3f8&&len==1);operation=2;return true;}
 bool lp80_io(struct lp80_state *s,const uint64_t g[15],uint64_t rip,unsigned cpl,uint64_t reason,uint64_t q,unsigned len,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
- assert(s==&selected->devices.state->post&&g==selected->bsp.native.gpr&&rip==0x1000&&!cpl&&reason==30&&q>>16==0x80&&len==1&&!ctx&&write==irq_write);operation=3;return true;
+ assert(s==&selected->devices->state->post&&g==selected->bsp.native.gpr&&rip==0x1000&&!cpl&&reason==30&&q>>16==0x80&&len==1&&!ctx&&write==irq_write);operation=3;return true;
 }
 bool lpd_pit_io(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t tick,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
- assert(d==&selected->devices.state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x40&&len==1&&tick==77&&!ctx&&write==irq_write);operation=4;return true;
+ assert(d==&selected->devices->state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x40&&len==1&&tick==77&&!ctx&&write==irq_write);operation=4;return true;
 }
 static bool disk_pic_route(struct firmware_vm *vm,uint64_t caps,bool intercept_db){assert(vm==selected&&caps==123&&intercept_db==db);operation=5;if(fail==6)return false;vm->bsp.legacy_pic.active=true;return true;}
 bool lpd_ports(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t flags,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
- assert(d==&selected->devices.state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x20&&len==1&&flags==2&&!ctx&&write==irq_write);operation=6;return true;
+ assert(d==&selected->devices->state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x20&&len==1&&flags==2&&!ctx&&write==irq_write);operation=6;return true;
 }
 #include "vm/legacy_disk_runtime.h"
 #include "adapter.inc"
 static bool run(unsigned port,unsigned bits){return disk_legacy_io(selected,123,db,0x1000,((uint64_t)port<<16)|bits,1,2);}
-static void reset(struct firmware_vm *vm){selected=vm;*vm=(struct firmware_vm){.devices={.state=vm==&a?&a_devices:&b_devices}};*vm->devices.state=(struct vm_device_state){0};vm->devices.state->legacy.timer.tick=77;operation=fail=fetches=ticks=writes=0;}
+static void reset(struct firmware_vm *vm){selected=vm;vm_test_reset(vm,vm==&a?&a_devices:&b_devices);*vm->devices->state=(struct vm_device_state){0};vm->devices->state->legacy.timer.tick=77;operation=fail=fetches=ticks=writes=0;}
 int main(void){
  for(unsigned which=0;which<2;which++)for(unsigned policy=0;policy<2;policy++){
   reset(which?&b:&a);db=policy;

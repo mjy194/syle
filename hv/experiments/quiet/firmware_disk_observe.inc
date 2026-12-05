@@ -40,17 +40,17 @@ bool firmware_disk_bind(const void*p,size_t n){
  if(disk_bytes||!p||n!=64u*1024u*1024u)return false;
  disk_bytes=p;disk_size=n;return true;
 }
-static bool disk_port(uint16_t p){return firmware_vm.devices.disk->bar&&!firmware_vm.devices.disk->probe&&(firmware_vm.devices.disk->command&1)&&p>=firmware_vm.devices.disk->bar&&(uint32_t)p-firmware_vm.devices.disk->bar<64;}
+static bool disk_port(uint16_t p){return firmware_vm.devices->disk->bar&&!firmware_vm.devices->disk->probe&&(firmware_vm.devices->disk->command&1)&&p>=firmware_vm.devices->disk->bar&&(uint32_t)p-firmware_vm.devices->disk->bar<64;}
 static bool disk_dispatch(uint64_t rip,uint64_t q,unsigned len,bool config){
  uint8_t b[15];unsigned available=(unsigned)io_instruction_fetch(rip,b);
  unsigned size=q&7,width=size==3?4:size==1?2:1,port=(q>>16)&65535;
  bool input=(q&8)!=0;
- if(firmware_vm.devices.disk->failed||!irq_identity()||!observation_ok()||!vmx_scalar_io_encoding(q,len,b,available)||
+ if(firmware_vm.devices->disk->failed||!irq_identity()||!observation_ok()||!vmx_scalar_io_encoding(q,len,b,available)||
     (!(q&64)&&(uint16_t)firmware_vm.bsp.native.gpr[3]!=port))return false;
- struct vrt next=*firmware_vm.devices.disk;uint32_t value=(uint32_t)firmware_vm.bsp.native.gpr[0];bool ok;
+ struct vrt next=*firmware_vm.devices->disk;uint32_t value=(uint32_t)firmware_vm.bsp.native.gpr[0];bool ok;
  if(width<4)value&=(1u<<(width*8))-1;
  if(config){
-  unsigned off=(firmware_vm.devices.state->pci.pci.address&252)+(port-0xcfc);
+  unsigned off=(firmware_vm.devices->state->pci.pci.address&252)+(port-0xcfc);
   if(!input&&off==16&&width==4&&value!=UINT32_MAX){
    uint32_t base=value&0xffffffc0u;
    if(base&&(base<0xc000||base>0xdfc0||(base<console_state.bar+8&&console_state.bar<base+64)))return false;
@@ -64,11 +64,11 @@ static bool disk_dispatch(uint64_t rip,uint64_t q,unsigned len,bool config){
   }
   ok=disk_transport_io(&next,(uint16_t)port,width,!input,&value);
  }
- if(!ok||!pic_write(0,0x681e,rip+len)){firmware_vm.devices.disk->failed=true;firmware_vm.devices.disk->backend.failed=true;vfr_abort(&firmware_vm.devices.disk_ram);return false;}
- if(!config&&!input&&port-next.bar==16){disk_notifies++;disk_completions=firmware_vm.devices.disk_ram.publications;}
- *firmware_vm.devices.disk=next;
+ if(!ok||!pic_write(0,0x681e,rip+len)){firmware_vm.devices->disk->failed=true;firmware_vm.devices->disk->backend.failed=true;vfr_abort(&firmware_vm.devices->disk_ram);return false;}
+ if(!config&&!input&&port-next.bar==16){disk_notifies++;disk_completions=firmware_vm.devices->disk_ram.publications;}
+ *firmware_vm.devices->disk=next;
 #ifdef SYLE_FIRMWARE_PERSISTENT
- if(!persistent_irq(vrwt_irq(firmware_vm.devices.disk))){firmware_vm.devices.disk->failed=true;return false;}
+ if(!persistent_irq(vrwt_irq(firmware_vm.devices->disk))){firmware_vm.devices->disk->failed=true;return false;}
 #endif
  if(input){uint64_t mask=width==4?UINT32_MAX:(UINT64_C(1)<<(width*8))-1;firmware_vm.bsp.native.gpr[0]=width==4?value:(firmware_vm.bsp.native.gpr[0]&~mask)|value;}
  return true;
@@ -106,9 +106,9 @@ static bool disk_invlpg(uint64_t rip,uint64_t linear,unsigned len){
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t regs[16],primary,secondary,rsp,eptp;
  static const unsigned rm[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
  if(!irq_identity()||!rd(0x681c,&rsp)||!rd(0x4002,&primary)||!(primary&0x200)||
-    !rd(0x401e,&secondary)||secondary!=0xc2||!rd(0x201a,&eptp)||eptp!=firmware_vm.memory.eptp)return false;
+    !rd(0x401e,&secondary)||secondary!=0xc2||!rd(0x201a,&eptp)||eptp!=firmware_vm.memory->eptp)return false;
  for(unsigned i=0;i<16;i++)regs[i]=i==4?rsp:firmware_vm.bsp.native.gpr[rm[i]];
- if(!fbinv_decode(bytes,n,len,regs,linear)||!host_pool.bsp.ops.invept(host_pool.bsp.ops.context,firmware_vm.memory.eptp))return false;
+ if(!fbinv_decode(bytes,n,len,regs,linear)||!host_pool.bsp.ops.invept(host_pool.bsp.ops.context,firmware_vm.memory->eptp))return false;
  /* VPID disabled: next entry invalidates guest linear/combined caches. Never
   * issue native INVLPG against the operand in the host address space. */
  return pic_write(0,0x681e,rip+len);
@@ -165,14 +165,14 @@ static bool disk_legacy_init(void){
 }
 static bool disk_pic_route(void){
  if(disk_pic_active)return true;
- if(!disk_legacy_ready||!irq_identity()||!flq_pic_quiet(&firmware_vm.devices.state->pic)||!firmware_vm.bsp.irq_session.ready||
+ if(!disk_legacy_ready||!irq_identity()||!flq_pic_quiet(&firmware_vm.devices->state->pic)||!firmware_vm.bsp.irq_session.ready||
  firmware_vm.bsp.irq_session.failed||firmware_vm.bsp.irq_session.busy||firmware_vm.bsp.irq_session.active_attempt||firmware_vm.bsp.irq_session.event.phase!=LEI_IDLE||
  !firmware_vm.bsp.irq_session.owner.masked||firmware_vm.bsp.irq_session.owner.pending||firmware_vm.bsp.irq_session.owner.in_service||firmware_vm.bsp.irq_session.owner.reserved||
  firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.halt.halted||!lpd_valid(&disk_legacy)||disk_legacy.master.initialized||
  disk_legacy.master.irr||disk_legacy.master.isr||disk_legacy.master.reserved.serial)return false;
  /* ICW1 reinitializes the cold source-free master. Preserve the slave's live
   * masks/configuration; PIT and UART state remain in this same device domain. */
- disk_legacy.slave=firmware_vm.devices.state->pic;disk_legacy.slave.master=255;
+ disk_legacy.slave=firmware_vm.devices->state->pic;disk_legacy.slave.master=255;
  if(!lpr_init(&disk_pic_run,&disk_legacy.master,host_pool.bsp.host.caps.primary)||!fag_lint0_route_enable(&firmware_vm.bsp.firmware_apic.device)||
  !irq_write(0,0x4004,0x42))return false;
  /* Normal guest exceptions, including Linux's INT3 alternatives self-test,
@@ -246,7 +246,7 @@ static struct vcpu_gp_event disk_gp;
 static struct fbg_history disk_gp_history;
 static bool disk_gp_pending(void){return disk_gp.pending;}
 static bool disk_inject_gp(uint64_t rip,unsigned len){
- struct fbg_exit e={.rip=rip};struct fmm_memory m={.memory=&firmware_vm.memory};uint64_t ar,cs,v;
+ struct fbg_exit e={.rip=rip};struct fmm_memory m={.memory=firmware_vm.memory};uint64_t ar,cs,v;
  const uint32_t zero[]={0x4016,0x4018,0x401a,0x4824,0x4826,0x6822};
  if(len!=2||(uint32_t)firmware_vm.bsp.native.gpr[2]!=0xce||!irq_identity()||!disk_pic_active||
  disk_pic_run.inflight||disk_pic_run.irq.event.phase!=LEI_IDLE||disk_legacy.master.reserved.serial||

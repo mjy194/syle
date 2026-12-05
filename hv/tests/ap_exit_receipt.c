@@ -1,10 +1,10 @@
 #include "../../hvpp/vm/ap_runtime.h"
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static struct firmware_vm firmware_vm;
+VM_TEST_FIXTURE(firmware_vm,0);
 static struct firmware_ap_cpu firmware_ap;
 static unsigned gp_calls,lapic_calls,failures;
 static bool fail_gp,fail_lapic;
@@ -23,7 +23,7 @@ static bool win_sync_paging(struct cpu_control_state *state){(void)state;assert(
 #endif
 #include "collect.inc"
 static void reset(void){
- memset(&firmware_vm,0,sizeof firmware_vm);memset(&firmware_ap,0,sizeof firmware_ap);
+ vm_test_reset(&firmware_vm,0);memset(&firmware_ap,0,sizeof firmware_ap);
  gp_calls=lapic_calls=failures=0;fail_gp=fail_lapic=false;
  firmware_vm.selected_ap=2;firmware_ap.page=0x2000;
  firmware_ap.execution.native.entry_status=1;

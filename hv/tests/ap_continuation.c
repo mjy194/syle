@@ -9,11 +9,12 @@ static struct {bool runnable;uint64_t last_reason,last_operand;unsigned tsc_sequ
  struct {struct {struct {unsigned tpr;} irq;} lapic;} execution;} firmware_ap;
 struct test_devices {struct {struct {bool poweroff;} pm;} pci;};
 static struct test_devices devices;
+struct test_backing {struct test_devices *state;};
 static struct {struct syle_vm_handle vm_handle;unsigned selected_ap;bool nested_enabled;
  struct {bool handoff;unsigned scaled_ap_slots;} smp;
  struct {struct {uint64_t reference;} firmware_apic;} bsp;
  struct {bool reboot;} platform_control;
- struct {struct test_devices *state;} devices;
+ struct test_backing *devices;
  struct {struct {bool active;} vmcs;} nested[2];} firmware_vm;
 static unsigned runs,collects,dispatches,prepares,failures;
 static unsigned received_vector;
@@ -47,7 +48,8 @@ bool syle_vm_ctx_repeat(struct syle_vm_handle handle,uint32_t limit,vm_run_slice
 #include "continuation.inc"
 static void reset(void){
  memset(&firmware_vm,0,sizeof firmware_vm);memset(&firmware_ap,0,sizeof firmware_ap);memset(&devices,0,sizeof devices);
- firmware_vm.vm_handle.owner=&firmware_vm;firmware_vm.devices.state=&devices;
+ firmware_vm.vm_handle.owner=&firmware_vm;static struct test_backing device_backing;
+ device_backing.state=&devices;firmware_vm.devices=&device_backing;
  firmware_vm.smp.handoff=true;firmware_ap.runnable=true;firmware_ap.last_reason=52;
  runs=collects=dispatches=prepares=failures=received_vector=0;fail_collect=fail_dispatch=clock_read=false;
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)

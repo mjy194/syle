@@ -29,22 +29,22 @@ static bool persistent_init(struct vrwt*s,struct vro_io io,const uint8_t*seed,si
 #endif
 #ifdef SYLE_BOOT_PERF
  if(boot_store.store.sectors){
-  firmware_vm.devices.backing=boot_store;
+  firmware_vm.devices->backing=boot_store;
   boot_store=(struct host_block_binding){0};
  }else
 #endif
- if(!host_block_bind(&firmware_vm.devices.backing))return false;
+ if(!host_block_bind(&firmware_vm.devices->backing))return false;
 #if defined(SYLE_M2_HOST_PARALLEL) && defined(SYLE_M2_WINDOWS)
  }
 #endif
- if(!vrwt_init(s,io,firmware_vm.devices.backing.store))return false;
+ if(!vrwt_init(s,io,firmware_vm.devices->backing.store))return false;
 #ifdef SYLE_BOOT_PERF
- s->deferred=firmware_vm.devices.backing.service!=0;
+ s->deferred=firmware_vm.devices->backing.service!=0;
 #endif
  return true;
 }
 static bool persistent_store_close(void){
- return host_block_close(&firmware_vm.devices.backing);
+ return host_block_close(&firmware_vm.devices->backing);
 }
 #include "firmware_disk_observe.inc"
 static bool persistent_irq(bool level){
@@ -59,15 +59,15 @@ static bool usb_checkpoint_failed;
 static void persistent_job(void*);
 static bool persistent_busy(void){
  return usb_job_active||usb_checkpoint_pending||usb_shutdown_barrier||
-        (firmware_vm.devices.disk->deferred&&firmware_vm.devices.disk->pending);
+        (firmware_vm.devices->disk->deferred&&firmware_vm.devices->disk->pending);
 }
 static bool persistent_service(void){
- if(firmware_vm.devices.disk->deferred&&persistent_busy()){
-  enum host_block_progress progress=host_block_service(&firmware_vm.devices.backing,usb_job_active?0:persistent_job,usb_job_active?0:&firmware_vm);
+ if(firmware_vm.devices->disk->deferred&&persistent_busy()){
+  enum host_block_progress progress=host_block_service(&firmware_vm.devices->backing,usb_job_active?0:persistent_job,usb_job_active?0:&firmware_vm);
   if(progress==HOST_BLOCK_REJECTED)return false;
   usb_job_active=progress==HOST_BLOCK_PENDING;
  }
- return !firmware_vm.devices.disk->failed;
+ return !firmware_vm.devices->disk->failed;
 }
 /* Destructive queue/lifecycle transitions own the stopped guest until its
  * last request has published used.idx. Never reuse its PFN or release RAM early. */
@@ -95,7 +95,7 @@ static bool persistent_cpu_reset(uint64_t *regs,uint64_t rip,uint64_t q,unsigned
 #ifdef SYLE_BOOT_PERF
    if(!persistent_drain())return false;
 #endif
-   if(!firmware_vm.devices.backing.store.flush(firmware_vm.devices.backing.store.ctx))return false;
+   if(!firmware_vm.devices->backing.store.flush(firmware_vm.devices->backing.store.ctx))return false;
    persistent_reboot=true;
   }
  }

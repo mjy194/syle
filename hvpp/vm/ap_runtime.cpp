@@ -117,6 +117,7 @@ extern "C" {
 
 extern "C" {
 #include "../../hv/core/firmware_ap.h"
+#include "../../hv/mach_profile.h"
 #include "../../hv/firmware_apic_exit.h"
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/firmware_timer_100m_mmio.h"
@@ -661,5 +662,30 @@ extern "C" bool syle_ap_reset_cpu(const syle_ap_reset *reset) {
         ap.tsc_sequence = 0;
     }
     ++ap.starts;
+    return true;
+}
+
+extern "C" bool syle_ap_pause_exit(firmware_ap_cpu *ap, uint64_t len, const syle_ap_pause_ops *o) {
+    if (!ap || !o || !o->memory || !o->read || !o->write)
+        return false;
+    const bool real = !(ap->execution.mode.cr0 & 1);
+    fpa_trace trace{};
+    auto &pause = ap->execution.pause;
+    const auto result = real ? fpa_real_handle(&pause, o->memory, true, ap->last_rip, static_cast<unsigned>(len),
+                                               nullptr, o->read, o->write)
+                             : fpa_handle(&pause, o->memory, true, nullptr, o->read, o->write, &trace);
+    if (result != FAT_COMMITTED)
+        return false;
+    if (!o->handoff)
+        return true;
+    const auto &profile = *syle_mach_active_profile();
+    if (profile.win_guest_policy) {
+        // Give another vCPU 50 us to release a repeated lock.
+        if (ap->spin_rip == ap->last_rip)
+            ap->spin_retry = o->reference + 500;
+        ap->spin_rip = ap->last_rip;
+    }
+    if (profile.runtime_smp && o->cpu_count > 8 && (real || !(trace.flags & 0x200)))
+        ap->pause_until = o->reference + (real ? 3000u : 1000u);
     return true;
 }

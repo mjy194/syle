@@ -8,7 +8,8 @@
 #include <stdint.h>
 #include <stdio.h>
 static struct test_device_state {struct ps2_controller_state ps2;struct routed_ioapic_state ioapic;} device_state;
-static struct {struct firmware_interrupt_runtime interrupts;struct {struct {uint64_t reference;} firmware_apic;} bsp;struct {struct test_device_state *state;} devices;} firmware_vm={.devices={.state=&device_state}};
+static struct test_devices_backing {struct test_device_state *state;} devices_backing={.state=&device_state};
+static struct {struct firmware_interrupt_runtime interrupts;struct {struct {uint64_t reference;} firmware_apic;} bsp;struct test_devices_backing *devices;} firmware_vm={.devices=&devices_backing};
 static uint8_t status,data,last_byte;
 static uint16_t last_port;
 static unsigned writes,fail_write;
@@ -50,13 +51,13 @@ int main(void){
  status=0x21;data=0xfa;firmware_vm.bsp.firmware_apic.reference=10000;
  assert(win_ps2_poll()&&line[12]&&!line[1]);
  assert(io(0x60,true,0)==0xfa&&!line[12]);
- assert(firmware_vm.devices.state->ps2.key_reads==0&&firmware_vm.devices.state->ps2.key_ready==0);
+ assert(firmware_vm.devices->state->ps2.key_reads==0&&firmware_vm.devices->state->ps2.key_ready==0);
  status=1;data=0x1c;assert(win_ps2_poll()&&line[1]&&!line[12]);
  assert(io(0x60,true,0)==0x1c&&!line[1]);
- assert(firmware_vm.devices.state->ps2.key_ready==1&&firmware_vm.devices.state->ps2.key_reads==1&&firmware_vm.devices.state->ps2.last_key_ref==10000);
- firmware_vm.devices.state->ioapic.io.pins[1].low=0x10000;status=1;
+ assert(firmware_vm.devices->state->ps2.key_ready==1&&firmware_vm.devices->state->ps2.key_reads==1&&firmware_vm.devices->state->ps2.last_key_ref==10000);
+ firmware_vm.devices->state->ioapic.io.pins[1].low=0x10000;status=1;
  assert(win_ps2_poll()&&!line[1]);
- firmware_vm.devices.state->ioapic.io.pins[1].low=0;firmware_vm.bsp.firmware_apic.reference+=10000;
+ firmware_vm.devices->state->ioapic.io.pins[1].low=0;firmware_vm.bsp.firmware_apic.reference+=10000;
  assert(win_ps2_poll()&&line[1]);
  uint64_t g[]={0};before=writes;
  assert(!win_ps2_io(g,0,0x640011,2)&&writes==before);
@@ -68,36 +69,36 @@ int main(void){
  usb_ready=true;assert(win_ps2_poll() && line[12]);
  assert((io(0x64,true,0)&0x21)==0x21);
  assert(io(0x60,true,0)==0x39 && io(0x60,true,0)==254 && io(0x60,true,0)==251);
- struct ps2_controller_state other=firmware_vm.devices.state->ps2;
+ struct ps2_controller_state other=firmware_vm.devices->state->ps2;
  ps2_controller_reset(&other);
  assert(other.mode==0x30&&other.output==3&&other.rate==100&&other.resolution==2);
  assert(!other.buttons&&!other.aux_count&&!other.streaming&&!other.key_reads);
- assert(firmware_vm.devices.state->ps2.buttons==1&&firmware_vm.devices.state->ps2.streaming);
+ assert(firmware_vm.devices->state->ps2.buttons==1&&firmware_vm.devices->state->ps2.streaming);
  win_ps2_reset();
- assert(!firmware_vm.devices.state->ps2.buttons&&!firmware_vm.devices.state->ps2.aux_count);
- assert(!firmware_vm.devices.state->ps2.streaming&&!firmware_vm.devices.state->ps2.key_pending);
+ assert(!firmware_vm.devices->state->ps2.buttons&&!firmware_vm.devices->state->ps2.aux_count);
+ assert(!firmware_vm.devices->state->ps2.streaming&&!firmware_vm.devices->state->ps2.key_pending);
  io(0x64,false,0xd2);io(0x60,false,0x5a);
  unsigned retired=retirements;uint64_t failed_g[]={0x123400};
  fail_pin=12;
  assert(!win_ps2_io(failed_g,0,((uint64_t)0x60<<16)|0x48,2));
- assert(retirements==retired&&failed_g[0]==0x123400&&!firmware_vm.devices.state->ps2.reply_status);
+ assert(retirements==retired&&failed_g[0]==0x123400&&!firmware_vm.devices->state->ps2.reply_status);
  fail_pin=0;win_ps2_reset();
  io(0x64,false,0xd2);io(0x60,false,0x6b);
  fail_retirement=true;
  assert(!win_ps2_io(failed_g,0,((uint64_t)0x60<<16)|0x48,2));
- assert(failed_g[0]==0x12346b&&!firmware_vm.devices.state->ps2.reply_status);
+ assert(failed_g[0]==0x12346b&&!firmware_vm.devices->state->ps2.reply_status);
  fail_retirement=false;win_ps2_reset();
  for(unsigned point=1;point<=2;point++){
   win_ps2_reset();status=0;fail_write=writes+point;retired=retirements;
   assert(!win_ps2_io(failed_g,0,((uint64_t)0x64<<16)|0x48,2));
-  assert(writes==fail_write&&retirements==retired&&!firmware_vm.devices.state->ps2.initialized);
+  assert(writes==fail_write&&retirements==retired&&!firmware_vm.devices->state->ps2.initialized);
   fail_write=0;
  }
  for(unsigned point=1;point<=2;point++){
   win_ps2_reset();usb_present=false;
   io(0x64,false,0xd4);failed_g[0]=0xf4;retired=retirements;fail_write=writes+point;
   assert(!win_ps2_io(failed_g,0,((uint64_t)0x60<<16)|0x40,2));
-  assert(writes==fail_write&&retirements==retired&&firmware_vm.devices.state->ps2.pending==0xd4);
+  assert(writes==fail_write&&retirements==retired&&firmware_vm.devices->state->ps2.pending==0xd4);
   fail_write=0;
  }
  puts("Windows PS/2 controller replies, data routing, IRQ masking, reset isolation PASS");

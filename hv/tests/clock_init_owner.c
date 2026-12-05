@@ -1,8 +1,8 @@
-#include "../core/firmware_vm.h"
+#include "firmware_vm_fixture.h"
 #include "../linux_host_clock_runtime.h"
 #include <assert.h>
 #include <stdio.h>
-static struct firmware_vm a,b;
+VM_TEST_FIXTURE(a,0); VM_TEST_FIXTURE(b,0);
 static struct lhcr_source clock_source;
 static unsigned failure,samples,starts;
 static bool sample(void *ctx,struct lhc_sample *s){assert(ctx==&clock_source);samples++;*s=(struct lhc_sample){.tsc=100,.epoch=failure==6?8:7,.cpu=failure==5?4:3};return failure!=4;}
@@ -15,7 +15,7 @@ static bool linux_host_clock_native_source(struct lhcr_source *s){
 static bool m2_hv_ref_start(struct lhcr_source *s,uint64_t ref){assert(s==&clock_source&&ref==100);starts++;return failure!=8;}
 #endif
 #include "adapter.inc"
-static void reset(struct firmware_vm *vm){*vm=(struct firmware_vm){0};vm->bsp.firmware_apic.epoch=91;vm->bsp.firmware_apic.reference=92;samples=starts=0;failure=0;}
+static void reset(struct firmware_vm *vm){vm_test_reset(vm,0);vm->bsp.firmware_apic.epoch=91;vm->bsp.firmware_apic.reference=92;samples=starts=0;failure=0;}
 int main(void){
  for(unsigned which=0;which<2;which++){
   struct firmware_vm *vm=which?&b:&a;reset(vm);assert(clock_init(vm));
