@@ -57,7 +57,7 @@ adjacent `efi-hv-stage0.tar.gz` remains an unchanged historical archive.
 
 ## EFI → krnl handoff v1 (2026-11-07)
 
-Implementation: `../krnl/main.c`, `../include/syle/boot.h`.
+Implementation: `../krnl/main.cpp`, `../include/syle/boot.h`.
 The final successful-EBS memory map and observed firmware metadata are passed
 through a static, versioned boot-info structure. No EFI service table is passed.
 

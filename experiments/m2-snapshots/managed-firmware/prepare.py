@@ -10,7 +10,7 @@ p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);a
 for line in (base/'source.sha256').read_text().splitlines():
  h,name=line.split(None,1);f=base/'source'/name.strip();assert hashlib.sha256(f.read_bytes()).hexdigest()==h
  t=dest/name.strip();t.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(f,t)
-files=['krnl/arch/x86_64/exceptions.h','krnl/main.c','krnl/ring3.c','hv/firmware_managed.h','hv/firmware_managed.inc','hv/managed_host_context.h','krnl/virtio_blk/ata_pio.c','krnl/virtio_blk/ata_pio.h','efi/firmware-managed.mk','user/mgmt/firmware_lifecycle.c','user/mgmt/firmware_lifecycle.h','user/mgmt/firmware_lifecycle_entry.S']
+files=['krnl/arch/x86_64/exceptions.h','krnl/ring3.c','hv/firmware_managed.h','hv/firmware_managed.inc','hv/managed_host_context.h','krnl/virtio_blk/ata_pio.c','krnl/virtio_blk/ata_pio.h','efi/firmware-managed.mk','user/mgmt/firmware_lifecycle.c','user/mgmt/firmware_lifecycle.h','user/mgmt/firmware_lifecycle_entry.S']
 for name in files:
  t=dest/name
  t.parent.mkdir(parents=True,exist_ok=True)
@@ -20,6 +20,10 @@ for name in files:
  if source.suffix == ".mk":
      source = repo / "experiments/efi-make" / source.name
  shutil.copy2(source, t)
+ # Keep the verified snapshot's archived C entry and Make rule.
+ if source.suffix == '.mk':
+     t.write_text((t).read_text().replace('../krnl/main.cpp | build\n\t$(CXX) $(KCXXFLAGS)',
+         '../krnl/main.c | build\n\t$(CC) $(KFLAGS)'))
  if name == "hv/firmware_managed.inc":
      text = t.read_text().replace('#include "../../../hvpp/', '#include "../hvpp/')
      text = text.replace('#include "../../../include/', '#include "../include/')

@@ -898,11 +898,11 @@ CPU 会话测试覆盖十一种未清理状态下的无修改拒绝、成功清�
 
 完整宿主回归随后退出码 0，日志 `/tmp/syle-hv-cpu-reset-20261201f-full.log`，覆盖此前 TPM/cache、CPU-only 获取、空闲 capture 及本轮会话清零。回归结束后将单独通过的 AP 关闭测试加入统一入口，未再次执行整套入口。
 
-进一步确认启动顺序：krnl/main.c 在 ring3_start 前调用 hv_enable，而物理 AP 当前在 ring3.c 准备用户地址空间时才由 firmware_managed_host_start 启动。实例获取 CPU 池前必须处理这项顺序依赖，同时保留 AP 启动与用户页表建立的约束。
+进一步确认启动顺序：krnl/main.cpp 在 ring3_start 前调用 hv_enable，而物理 AP 当前在 ring3.c 准备用户地址空间时才由 firmware_managed_host_start 启动。实例获取 CPU 池前必须处理这项顺序依赖，同时保留 AP 启动与用户页表建立的约束。
 
 ## HV 启用移至管理运行环境准备完成后
 
-从 krnl/main.c 的注册后立即启用，改为 krnl/ring3.c 的 runtime 在进入用户管理程序前启用。此时物理 AP 已在 ring3_start 中上线，代码别名封印、管理页表/栈切换、CR0/CR4 设置以及用户异常入口安装均已完成。初始安装仍只注册后端；启用失败继续 panic，禁止进入用户态。仅 SYLE_FIRMWARE_MANAGED 配置调用此入口，普通 Ring 3 诊断不额外启用 HV。
+从 krnl/main.cpp 的注册后立即启用，改为 krnl/ring3.c 的 runtime 在进入用户管理程序前启用。此时物理 AP 已在 ring3_start 中上线，代码别名封印、管理页表/栈切换、CR0/CR4 设置以及用户异常入口安装均已完成。初始安装仍只注册后端；启用失败继续 panic，禁止进入用户态。仅 SYLE_FIRMWARE_MANAGED 配置调用此入口，普通 Ring 3 诊断不额外启用 HV。
 
 新增测试提取正式 runtime 函数，模拟异常设置、页分配与用户入口，验证管理配置的启用位置、失败不进入用户态，以及非管理配置不调用启用；安装/注册测试与三种 M2 构建通过。测试接入统一宿主入口，语法检查通过；本轮未重跑完整套件或真实启动。资源回调仍未注册，后续需接入 CPU 获取/释放并调整 VM 页数核算和 AP 会话保留。
 

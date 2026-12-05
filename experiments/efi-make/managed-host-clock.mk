@@ -21,8 +21,8 @@ build/$(HC_PREFIX)-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(HC_DEFS) -c $< -o $@
 build/$(HC_PREFIX)-linux_guest_startup.o: ../hv/linux_guest_startup.c mb-check-inputs | build
 	$(CC) $(KFLAGS) $(HC_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/$(HC_PREFIX)-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(HC_DEFS) -c $< -o $@
+build/$(HC_PREFIX)-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(HC_DEFS) -c $< -o $@
 build/krnl-managed-$(HC_OUTPUT_TAG)-$(HC_BITS)$(HC_SUFFIX).elf: $(filter-out build/k-exceptions-asm.o build/k-runtime.o,$(KCOMMON)) $(filter-out build/k-ring3.o,$(KRUNTIME)) $(HC_OBJS) build/mt-runtime.o build/mt-ring3.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 .PHONY: managed-host-clock

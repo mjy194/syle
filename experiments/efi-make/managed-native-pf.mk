@@ -11,8 +11,8 @@ build/mnp-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MNP_DEFS) -c $< -o $@
 build/mnp-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MNP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/mnp-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(MNP_DEFS) -c $< -o $@
+build/mnp-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(MNP_DEFS) -c $< -o $@
 build/mnp-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MNP_DEFS) -c $< -o $@
 build/mnp-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build

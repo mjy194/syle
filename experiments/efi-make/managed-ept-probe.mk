@@ -9,8 +9,8 @@ build/lep-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(LEP_DEFS) -c $< -o $@
 build/lep-startup.o: ../hv/linux_ept_probe_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(LEP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/lep-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(LEP_DEFS) -c $< -o $@
+build/lep-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(LEP_DEFS) -c $< -o $@
 build/lep-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
 build/lep-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build

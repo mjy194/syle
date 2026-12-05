@@ -4,8 +4,8 @@ FQ_OBSERVER := build/fmg-observer.o
 build/fmg-observer.o: KFLAGS += -DSYLE_FIRMWARE_CODE_ROM -DSYLE_FIRMWARE_PAUSE -DSYLE_FIRMWARE_HALT -DSYLE_FIRMWARE_CONSOLE -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_PERSISTENT -DSYLE_FIRMWARE_MANAGED
 build/fmg-observer.o: ../hv/experiments/quiet/firmware_managed.inc ../hv/experiments/quiet/firmware_boot_perf.inc ../hv/experiments/quiet/firmware_display_trace.inc ../hv/experiments/quiet/firmware_host_resources.inc ../hv/experiments/quiet/firmware_persistent_observe.inc ../hv/experiments/quiet/firmware_disk_observe.inc
 FQ_LINK_EXCLUDE += build/fdisk-main.o build/k-ring3.o
-build/fmg-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_PROBE -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_MANAGED -c $< -o $@
+build/fmg-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSYLE_FIRMWARE_PROBE -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_MANAGED -c $< -o $@
 build/fmg-ring3.o: ../krnl/ring3.c | build
 	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_MANAGED -c $< -o $@
 FMG_USER_FLAGS := -std=c11 -Os -Wall -Wextra -Werror -ffreestanding -fpie -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables

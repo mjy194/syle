@@ -27,7 +27,7 @@ reinit behavior without that runtime dependency. Tests include dirty-slot/serial
 init rejection. The corrected actual full link succeeds.
 
 The authority is included but no device session/virtio DMA is started by this
-standard kernel entry. `krnl/main.c:syle_main` disables interrupts before PMM
+standard kernel entry. `krnl/main.cpp:syle_main` disables interrupts before PMM
 initialization; runtime behavior of the privileged BSP check, subsequent APIs and
 changed failure modes remains unexecuted. Static symbol closure is not protection
 against kernel direct writes/calls by address, NMI, other CPUs or external DMA.

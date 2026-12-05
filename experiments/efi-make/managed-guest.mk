@@ -14,8 +14,8 @@ build/mg-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build
 	$(CXX) $(KCXXFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/mg-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
+build/mg-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MG_DEFS) -c $< -o $@
 build/mg-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build

@@ -5,8 +5,8 @@ build/fdisk-observer.o: KFLAGS += -DSYLE_FIRMWARE_CODE_ROM -DSYLE_FIRMWARE_PAUSE
 build/fdisk-observer.o: ../hv/experiments/quiet/firmware_disk_observe.inc ../hv/experiments/quiet/firmware_console_observe.inc ../hv/experiments/quiet/firmware_halt_observe.inc
 build/fdisk-%.o: ../krnl/virtio_blk/%.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
-build/fdisk-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_PROBE -DSYLE_FIRMWARE_DISK -c $< -o $@
+build/fdisk-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSYLE_FIRMWARE_PROBE -DSYLE_FIRMWARE_DISK -c $< -o $@
 build/fdisk-loader.o: src/main.c | build
 	$(CC) $(CFLAGS) -DSYLE_FIRMWARE_DISK -c $< -o $@
 build/fdisk-loader.so: build/fdisk-loader.o $(BOOT_OBJS)

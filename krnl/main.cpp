@@ -1,3 +1,6 @@
+#include "../hvpp/mach/umach.hpp"
+
+extern "C" {
 #include <stdbool.h>
 #include "../include/syle/boot.h"
 #include "../include/syle/boot_validate.h"
@@ -8,23 +11,40 @@
 #include "memory.h"
 #include "paging.h"
 #include "../hv/vmx.h"
-#include "../hvpp/mach/umach.h"
-#ifdef SIMPLE_GUEST_PROTOTYPE
-#include "../hv/simple_guest.h"
-#endif
 #ifdef SMP_TEST
 #include "smp.h"
 #endif
 
+#ifdef SIMPLE_GUEST_PROTOTYPE
+// The retired experiment supplies these two entry points when linked.
+bool simple_guest_bind(const void *, size_t);
+bool simple_guest_succeeded(void);
+#endif
+void firmware_early_storage(void);
+bool firmware_disk_bind(const void*,size_t);
+bool firmware_display_bind(const struct syle_framebuffer*);
+void log_output_mode(unsigned);
+bool firmware_probe_run(void);
+bool linux_recovery_pf_probe(void);
+bool linux_recovery_cr_probe(void);
+bool linux_recovery_first_exit(void);
+bool cache_registered_platform_type(const struct syle_boot_info *,uint8_t);
+bool cache_registered_platform(const struct syle_boot_info *);
+void cache_uc_probe(const struct syle_boot_info *);
+extern char __rodata_start[];
+}
+
 static uint64_t krnl_acpi_rsdp_addr;
-uint64_t krnl_boot_acpi_rsdp(void) { return krnl_acpi_rsdp_addr; }
+extern "C" uint64_t krnl_boot_acpi_rsdp(void) { return krnl_acpi_rsdp_addr; }
 
 #ifdef SYLE_EARLY_STORAGE_LOG
+extern "C" {
 #include "firmware_crash_log.inc"
+}
 #endif
 
 /* First kernel entry, loaded from its own ELF image. No firmware calls. */
-__attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
+extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("cli" ::: "memory");
     if (!syle_boot_info_valid(boot))
         panic("INVALID BOOT INFO");
@@ -44,19 +64,15 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     paging_init(boot);
 #ifdef SYLE_EARLY_STORAGE_LOG
-    extern void firmware_early_storage(void);
     crash_boot=boot;
     firmware_early_storage();
 #endif
 #ifdef SYLE_FIRMWARE_PROBE
 #ifdef SYLE_FIRMWARE_DISK
-    extern bool firmware_disk_bind(const void*,size_t);
     if(!firmware_disk_bind(paging_phys_to_virt(boot->user_image.base),(size_t)boot->user_image.size))panic("INVALID FIRMWARE DISK");
 #endif
 #ifdef SYLE_FIRMWARE_MANAGED
 #ifdef SYLE_FIRMWARE_GRAPHICS
-    extern bool firmware_display_bind(const struct syle_framebuffer*);
-    extern void log_output_mode(unsigned);
     struct syle_framebuffer mapped_fb = boot->framebuffer;
     if (mapped_fb.valid && paging_framebuffer_virt())
         mapped_fb.base = (uint64_t)(uintptr_t)paging_framebuffer_virt();
@@ -66,10 +82,9 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     log_text(" stride=");log_hex(mapped_fb.stride);
     if (boot->uart_present) log_output_mode(1);
 #endif
-    if(!syle_umach_install())panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
+    if(!syle::mach::install())panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
     ring3_start(boot);
 #else
-    extern bool firmware_probe_run(void);
     bool firmware_ok = firmware_probe_run();
     __asm__ volatile("outl %0,%1" : : "a"(firmware_ok ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));
     for (;;) __asm__ volatile("cli; hlt");
@@ -77,13 +92,10 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
 #endif
 #if defined(LINUX_FIRST_EXIT_RECOVERY) || defined(LINUX_CR_RECOVERY) || defined(LINUX_PF_RECOVERY)
 #if defined(LINUX_PF_RECOVERY)
-    extern bool linux_recovery_pf_probe(void);
     bool observed = linux_recovery_pf_probe();
 #elif defined(LINUX_CR_RECOVERY)
-    extern bool linux_recovery_cr_probe(void);
     bool observed = linux_recovery_cr_probe();
 #else
-    extern bool linux_recovery_first_exit(void);
     bool observed = linux_recovery_first_exit();
 #endif
     __asm__ volatile("outl %0,%1" : : "a"(observed ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));
@@ -92,7 +104,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
 #ifdef SIMPLE_GUEST_PROTOTYPE
     /* The loader-owned file stays reserved by the existing V4 payload ranges.
      * A separate opt-in target is the only consumer of this provisional ABI. */
-    if (boot->user_image.size > SG_MAX_IMAGE ||
+    if (boot->user_image.size > SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES ||
         !simple_guest_bind(paging_phys_to_virt(boot->user_image.base),
                            (size_t)boot->user_image.size)) {
         log_text("SIMPLE_GUEST.IMAGE_REJECTED no_vmx_attempt\n");
@@ -109,15 +121,12 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     for (;;) __asm__ volatile("cli; hlt");
 #endif
 #ifdef NESTED_WT_PLATFORM_TEST
-    extern bool cache_registered_platform_type(const struct syle_boot_info *,uint8_t);
     if(cache_registered_platform_type(boot,4))vmx_probe();
     else log_text("NESTED.WT_PLATFORM_BLOCKED no_transition\n");
 #elif defined(NESTED_UC_PLATFORM_TEST)
-    extern bool cache_registered_platform(const struct syle_boot_info *);
     if(cache_registered_platform(boot))vmx_probe();
     else log_text("NESTED.UC_PLATFORM_BLOCKED no_transition\n");
 #elif defined(CACHE_UC_TEST)
-    extern void cache_uc_probe(const struct syle_boot_info *);
     cache_uc_probe(boot);
 #elif defined(SMP_TEST)
     smp_probe(boot);
@@ -128,7 +137,7 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
      * not merely counted by the allocator. No requirement on small machines. */
     uint64_t high=pmm_alloc_page_above(UINT64_C(0x100000000));
     if (high) {
-        volatile uint64_t *v=paging_phys_to_virt(high);
+        auto *v=static_cast<volatile uint64_t *>(paging_phys_to_virt(high));
         for (unsigned i=0;i<512;++i) v[i]=high^i^UINT64_C(0x5a6bd38ef091c247);
         for (unsigned i=0;i<512;++i)
             if (v[i]!=(high^i^UINT64_C(0x5a6bd38ef091c247))) panic("HIGH RAM SELFTEST FAILED");
@@ -151,7 +160,6 @@ __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot) {
     uint64_t zero = 0;
     __asm__ volatile("mov (%0),%%rax"::"r"(zero):"rax","memory");
 #elif MEMORY_CASE == 4
-    extern char __rodata_start[];
     *(volatile unsigned char *)__rodata_start = 0x90;
 #elif MEMORY_CASE == 5
     static unsigned char nx_data[4096] __attribute__((aligned(4096))) = {0xc3};

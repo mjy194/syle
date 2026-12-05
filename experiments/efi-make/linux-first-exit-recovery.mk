@@ -11,8 +11,8 @@ build/lr-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build
 	$(CXX) $(KCXXFLAGS) $(LR_DEFS) -c $< -o $@
-build/lr-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
+build/lr-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
@@ -40,8 +40,8 @@ build/lr-inputs.o: lr-check-inputs
 
 # Separate bounded CR-only image; retained first-exit runner is untouched.
 LC_DEFS = -DLINUX_CR_RECOVERY -DLINUX_GUEST_PROBE -DSMOKE_TEST
-build/lc-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(LC_DEFS) -c $< -o $@
+build/lc-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(LC_DEFS) -c $< -o $@
 build/lc-runner.o: ../hv/linux_cr_recovery.c | build
 	$(CC) $(KFLAGS) $(LC_DEFS) -c $< -o $@
 build/krnl-linux-cr-recovery.elf: $(filter-out build/k-exceptions.o build/k-exceptions-asm.o,$(KCOMMON)) $(filter-out build/lr-main.o build/lr-linux_first_exit_recovery.o,$(LR_OBJS)) build/lc-main.o build/lc-runner.o build/lr-linux_vcpu_cr.o build/lr-linux_vcpu_policy.o ../krnl/link.ld
@@ -54,8 +54,8 @@ linux-cr-recovery: build/linux-cr-recovery-esp/EFI/BOOT/BOOTX64.EFI build/linux-
 
 # Strict fixed-image compressed-phase PF injection; separate diagnostic target.
 LP_DEFS = -DLINUX_PF_RECOVERY -DLINUX_GUEST_PROBE -DSMOKE_TEST
-build/lp-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(LP_DEFS) -c $< -o $@
+build/lp-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(LP_DEFS) -c $< -o $@
 build/lp-runner.o: ../hv/linux_pf_recovery.c | build
 	$(CC) $(KFLAGS) $(LP_DEFS) -c $< -o $@
 build/krnl-linux-pf-recovery.elf: $(filter-out build/k-exceptions.o build/k-exceptions-asm.o,$(KCOMMON)) $(filter-out build/lr-main.o build/lr-linux_first_exit_recovery.o,$(LR_OBJS)) build/lp-main.o build/lp-runner.o build/lr-linux_vcpu_cr.o build/lr-linux_vcpu_policy.o build/lr-linux_vcpu_event.o build/lr-linux_pf_guard.o ../krnl/link.ld

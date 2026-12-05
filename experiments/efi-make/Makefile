@@ -8,7 +8,7 @@ LD = ld
 OBJCOPY = objcopy
 CFLAGS = -I$(EFI_INC) -I$(EFI_INC)/x86_64 -I$(EFI_INC)/protocol -ffreestanding -fpic -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -MMD -MP -Wall -Wextra -Werror -g -O1
 KFLAGS = $(filter-out -fpic,$(CFLAGS)) -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL
-KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti
+KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
 BOOT_OBJS = build/console.o build/boot-policy.o build/boot-menu.o build/boot-config.o build/kernel-loader.o build/boot-firmware-io.o
@@ -74,16 +74,16 @@ build/k-host-context.o: ../krnl/host_context.c ../krnl/host_context_model.h ../i
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-host-smp-boot.o: ../krnl/host_smp_boot.c ../krnl/smp_boot_platform.inc ../include/syle/host_smp_boot.h | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smoke.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSMOKE_TEST -c $< -o $@
-build/k-ud.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DFAULT_TEST=6 -c $< -o $@
-build/k-pf.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DFAULT_TEST=14 -c $< -o $@
-build/k-ring3-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DRING3_TEST -c $< -o $@
+build/k-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-smoke.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -c $< -o $@
+build/k-ud.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DFAULT_TEST=6 -c $< -o $@
+build/k-pf.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DFAULT_TEST=14 -c $< -o $@
+build/k-ring3-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DRING3_TEST -c $< -o $@
 build/k-console.o: src/console.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build
@@ -154,8 +154,8 @@ build/k-paging.o: ../krnl/paging.c | build
 
 .PHONY: memory-checks
 memory-checks: $(foreach n,1 2 3,build/krnl-memory-$(n).elf)
-build/k-memory-main-%.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DMEMORY_CASE=$* -DSMOKE_TEST -c $< -o $@
+build/k-memory-main-%.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DMEMORY_CASE=$* -DSMOKE_TEST -c $< -o $@
 build/krnl-memory-%.elf: $(KCOMMON) build/k-memory-main-%.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 
@@ -840,8 +840,8 @@ build/main-smp.o: src/main.c | build
 	$(CC) $(CFLAGS) -DSMOKE_TEST -DSMP_TEST -c $< -o $@
 build/stage0-smp.so: build/main-smp.o $(BOOT_OBJS)
 	$(LD) $(LDFLAGS) $(EFI_LIB)/crt0-efi-x86_64.o $^ -L$(EFI_LIB) -lefi -lgnuefi -o $@
-build/k-smp-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSMOKE_TEST -DSMP_TEST -c $< -o $@
+build/k-smp-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DSMP_TEST -c $< -o $@
 build/k-smp.o: ../krnl/smp.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-smp-acpi.o: ../krnl/smp_acpi.c | build
@@ -952,8 +952,8 @@ build/vmx-nested-ept-misconfig-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-nested-ept-misconfig: build/vmx-nested-ept-misconfig-esp/EFI/BOOT/BOOTX64.EFI build/vmx-nested-ept-misconfig-esp/syle/krnl.elf
 
 # N26 dedicated single-CPU cache-type transition and real UC guest data.
-build/k-cache-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSMOKE_TEST -DCACHE_UC_TEST -c $< -o $@
+build/k-cache-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DCACHE_UC_TEST -c $< -o $@
 build/k-cache-page.o: ../hv/cache_page.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-cache-uc.o: ../hv/experiments/cache/cache_uc_probe.c | build
@@ -966,8 +966,8 @@ build/cache-uc-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 .PHONY: cache-uc
 cache-uc: build/cache-uc-esp/EFI/BOOT/BOOTX64.EFI build/cache-uc-esp/syle/krnl.elf
 
-build/k-nested-uc-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSMOKE_TEST -DNESTED_UC_PLATFORM_TEST -c $< -o $@
+build/k-nested-uc-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DNESTED_UC_PLATFORM_TEST -c $< -o $@
 build/k-cache-registered.o: ../hv/experiments/cache/cache_registered.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -DVMX_NESTED_EPT_SPARSE_TEST -DVMX_NESTED_MEMORY_TEST -c $< -o $@
 build/k-nested27-guest.o: ../hv/vmx_guest.c | build
@@ -1021,8 +1021,8 @@ build/vmx-nested-uc-pat-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-nested-uc-pat: build/vmx-nested-uc-pat-esp/EFI/BOOT/BOOTX64.EFI build/vmx-nested-uc-pat-esp/syle/krnl.elf
 
 
-build/k-nested-wt-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSMOKE_TEST -DNESTED_WT_PLATFORM_TEST -c $< -o $@
+build/k-nested-wt-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DNESTED_WT_PLATFORM_TEST -c $< -o $@
 build/k-nested30-guest.o: ../hv/vmx_guest.c | build
 	$(CC) $(KFLAGS) -DVMX_EPT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -DVMX_NESTED_EPT_SPARSE_TEST -DVMX_NESTED_MEMORY_TEST -DVMX_NESTED_UC_TEST -DVMX_NESTED_WT_TEST -c $< -o $@
 build/k-nested30-ept.o: ../hv/ept.c | build

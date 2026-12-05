@@ -26,6 +26,8 @@ namespace syle::mach {
         }
     };
 
+    [[nodiscard]] bool install() noexcept;
+
     // Serialized by the VMM. Readiness is a platform receipt, not guest power state.
     class umach final {
         public:

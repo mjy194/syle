@@ -5,8 +5,8 @@ build/fp-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
 build/fp-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) -I../krnl -DSYLE_FIRMWARE_PROBE -c $< -o $@
-build/fp-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_PROBE -c $< -o $@
+build/fp-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -DSYLE_FIRMWARE_PROBE -c $< -o $@
 build/fp-exceptions-asm.o: ../hvpp/hv/native/host_fault.S firmware-probe.mk | build
 	$(CC) -g -fno-pie -DLINUX_GUEST_PROBE $(EXCEPTION_ASM_FLAGS) -c $< -o $@
 build/fp-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build

@@ -11,8 +11,8 @@ build/mp-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MP_DEFS) -c $< -o $@
 build/mp-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MP_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/mp-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(MP_DEFS) -c $< -o $@
+build/mp-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(MP_DEFS) -c $< -o $@
 build/mp-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MP_DEFS) -c $< -o $@
 build/mp-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build

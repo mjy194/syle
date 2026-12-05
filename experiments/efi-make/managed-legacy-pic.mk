@@ -11,8 +11,8 @@ build/ml-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(ML_DEFS) -c $< -o $@
 build/ml-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(ML_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/ml-main.o: ../krnl/main.c | build
-	$(CC) $(KFLAGS) $(ML_DEFS) -c $< -o $@
+build/ml-main.o: ../krnl/main.cpp | build
+	$(CXX) $(KCXXFLAGS) $(ML_DEFS) -c $< -o $@
 build/ml-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(ML_DEFS) -c $< -o $@
 build/ml-native-asm.o: ../hvpp/hv/vmx/cpu_entry.S | build

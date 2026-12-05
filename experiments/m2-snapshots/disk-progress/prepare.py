@@ -76,7 +76,7 @@ if __name__=='__main__':
  a.output.mkdir(parents=True,exist_ok=False);dest=a.output/'source'
  for rel in paths:
   f=dest/rel;f.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(a.base/'source'/rel,f)
- files=['krnl/arch/x86_64/exceptions.h','hv/firmware_boot_debug.c','hv/firmware_boot_debug.h','hv/firmware_apic_guard.c','hv/firmware_apic_guard.h','hv/runtime/firmware_gp_policy.c','hv/runtime/firmware_gp_policy.h','hv/vcpu/gp_event.c','hv/vcpu/gp_event.h','hv/arch/x86/vmx/event_fields.h','hv/runtime/firmware_gp_history.h','hv/firmware_disk.h','hv/firmware_disk_observe.inc','efi/firmware-disk.mk','efi/src/main.c','krnl/main.c','krnl/runtime.c','hv/firmware_irq_lvt_mask.c','hv/firmware_irq_lvt.h','hv/firmware_timer_irq_owner.c','hv/firmware_timer_irq_owner.h','hv/firmware_timer_irq_import.c','hv/firmware_timer_irq_session_import.c','hv/firmware_irq_apic.c','hv/firmware_boot_cpu.c','hv/firmware_boot_cpu.h','hv/firmware_cpu_mode.c','hv/firmware_boot_invlpg.c','hv/firmware_boot_invlpg.h']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir()]
+ files=['krnl/arch/x86_64/exceptions.h','hv/firmware_boot_debug.c','hv/firmware_boot_debug.h','hv/firmware_apic_guard.c','hv/firmware_apic_guard.h','hv/runtime/firmware_gp_policy.c','hv/runtime/firmware_gp_policy.h','hv/vcpu/gp_event.c','hv/vcpu/gp_event.h','hv/arch/x86/vmx/event_fields.h','hv/runtime/firmware_gp_history.h','hv/firmware_disk.h','hv/firmware_disk_observe.inc','efi/firmware-disk.mk','efi/src/main.c','krnl/runtime.c','hv/firmware_irq_lvt_mask.c','hv/firmware_irq_lvt.h','hv/firmware_timer_irq_owner.c','hv/firmware_timer_irq_owner.h','hv/firmware_timer_irq_import.c','hv/firmware_timer_irq_session_import.c','hv/firmware_irq_apic.c','hv/firmware_boot_cpu.c','hv/firmware_boot_cpu.h','hv/firmware_cpu_mode.c','hv/firmware_boot_invlpg.c','hv/firmware_boot_invlpg.h']+[str(f.relative_to(repo)) for f in (repo/'krnl/virtio_blk').iterdir()]
  # The current EFI adapter uses the public boot loader API in the staged tree.
  files += ['include/syle/boot_loader.h', 'include/syle/kernel_limits.h',
            'boot/kernel_elf.c', 'boot/kernel_elf.h', 'boot/firmware_io.c', 'include/syle/boot_platform.h',
@@ -90,6 +90,10 @@ if __name__=='__main__':
   if source.suffix == ".mk":
       source = repo / "experiments/efi-make" / source.name
   shutil.copy2(source, f)
+  # Keep the verified snapshot's archived C entry and Make rule.
+  if source.suffix == '.mk':
+      f.write_text((f).read_text().replace('../krnl/main.cpp | build\n\t$(CXX) $(KCXXFLAGS)',
+          '../krnl/main.c | build\n\t$(CC) $(KFLAGS)'))
   if rel == "hv/firmware_disk_observe.inc":
       disk = f.read_text().replace('#include "../../../hvpp/', '#include "../hvpp/')
       f.write_text(disk.replace('#include "../../', '#include "'))

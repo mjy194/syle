@@ -299,7 +299,7 @@ namespace {
     constexpr guest_backend backend{prepare, start, stop, release, send, recv, space};
 }
 
-bool syle_umach_install() {
+bool syle::mach::install() noexcept {
     auto *io = syle_uefi_control_provider();
     if (!io || !io->ctx || !io->state || io->state->installed || !io->ready || !io->ready(io->ctx) ||
         !io->prepare || !io->start || !io->stop_in_host || !io->release || !io->installed ||
@@ -319,6 +319,7 @@ bool syle_umach_install() {
     return true;
 }
 
+bool syle_umach_install() { return syle::mach::install(); }
 bool syle_uefi_machine_install() { return syle_umach_install(); }
 
 bool syle_uefi_control_configure(syle_uefi_control_io *io) {

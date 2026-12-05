@@ -16,7 +16,7 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/virtio_blk/ata_pio.c
     ${kernel}/virtio_blk/xhci_bot.c
     ${kernel}/vtd_iommu.c
-    ${kernel}/main.c
+    ${kernel}/main.cpp
     ${kernel}/ring3.c
     ${PROJECT_BINARY_DIR}/fmg-image.S
 )
@@ -60,7 +60,7 @@ set_property(SOURCE
     SYLE_PERSISTENT_KVM_FIXTURE)
 
 set_property(SOURCE
-    ${kernel}/main.c
+    ${kernel}/main.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_GRAPHICS
     SYLE_FIRMWARE_PROBE
@@ -104,7 +104,7 @@ if(HOST_PARALLEL)
     set_property(SOURCE ${efi}/main.c ${kernel}/ring3.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
     target_sources(syle_kernel PRIVATE ${kernel}/smp_acpi.c ${kernel}/smp_cpu.c ${kernel}/smp_entry.S ${kernel}/host_smp_boot.c ${kernel}/host_smp_topology.c ${kernel}/host_smp_start.c ${kernel}/host_ap.c ${kernel}/host_ap_native.c)
     if(WINDOWS)
-        set_property(SOURCE ${kernel}/main.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
+        set_property(SOURCE ${kernel}/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
     endif()
 endif()
 if(RUNTIME_VCPUS)

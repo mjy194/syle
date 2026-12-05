@@ -6,14 +6,15 @@ static struct {
     uint32_t length, sequence;
     char payload[2032];
 } crash_record;
-static uint16_t crash_name[]=L"SyleLastFailure";
+static char16_t crash_name[]=u"SyleLastFailure";
 static uint8_t crash_guid[16] __attribute__((aligned(8)));
-static uint8_t crash_stack[32768] __attribute__((aligned(16),used));
+static uint8_t crash_stack[32768] asm("crash_stack") __attribute__((aligned(16),used));
 static uint64_t crash_entry;
 
 typedef uint64_t (__attribute__((ms_abi)) *efi_set_variable)(
-    uint16_t *, void *, uint32_t, uint64_t, void *);
+    char16_t *, void *, uint32_t, uint64_t, void *);
 
+static uint64_t crash_write_physical(void) asm("crash_write_physical");
 __attribute__((used,noinline)) static uint64_t crash_write_physical(void){
     return ((efi_set_variable)(uintptr_t)crash_entry)(crash_name,crash_guid,7,
                                                        sizeof crash_record,&crash_record);
