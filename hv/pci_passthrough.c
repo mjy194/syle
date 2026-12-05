@@ -2,6 +2,7 @@
 #include "pci_discovery.h"
 #include "pci_pt_model.h"
 #include "pci_mmio_window.h"
+#include "../hvpp/pci_pt_policy.h"
 #include "../hvpp/vm/devices/pci_pt_mapping.h"
 #include "../include/syle/host_dma.h"
 #include "../include/syle/host_memory.h"
@@ -388,7 +389,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     struct pci_pt_dev *d=&pt.devs[slot];
     *d=(struct pci_pt_dev){.slot=slot,.guest_dev=guest_dev,.bus=bus,.dev=dev,.fn=fn,
                           .is_xhci=is_xhci,.irq_base=pt.irqs_used,.irq_count=1};
-    d->is_nvme=(pci_r32(bus,dev,fn,8)>>8)==0x010802;
+    d->is_nvme=syle_pci_pt_is_nvme(pci_r32(bus,dev,fn,8)>>8);
     d->phys_msi_cap=find_cap(bus,dev,fn,5);
     d->phys_msix_cap=find_cap(bus,dev,fn,0x11);
     if ((!d->phys_msi_cap && !d->phys_msix_cap) || pt.irqs_used==PCI_PT_IRQS ||
@@ -443,36 +444,51 @@ struct discovery_context {
     struct host_block_controller boot_controller;
 };
 
-static void discover_device(uint8_t bus, uint8_t dev, uint8_t fn, void *opaque) {
+static bool is_boot_controller(const struct discovery_context *c, const struct syle_pci_device *v) {
+    return c->has_boot_controller && (v->bdf >> 8) == c->boot_controller.bus &&
+           ((v->bdf >> 3) & 31u) == c->boot_controller.device && (v->bdf & 7u) == c->boot_controller.function;
+}
+
+static void discover_device(const struct syle_pci_device *v, bool host_boot, void *opaque) {
     struct discovery_context *c = opaque;
-    uint32_t cls = pci_r32(bus, dev, fn, 8) >> 8;
-    const char *reason = 0;
-    if (c->has_boot_controller && bus == c->boot_controller.bus &&
-        dev == c->boot_controller.device && fn == c->boot_controller.function)
-        reason = "host-storage";
-    else if (((pci_r32(bus, dev, fn, 0x0c) >> 16) & 0x7fu) != 0 || (cls >> 16) == 6)
-        reason = "host-bridge";
-    else if ((cls >> 16) == 3)
-        reason = "display-backend-required";
-    else if ((cls >> 16) == 8 || (cls >> 16) == 5 || (cls >> 16) == 11)
-        reason = "host-platform";
-    else if (!find_cap(bus, dev, fn, 5) && !find_cap(bus, dev, fn, 0x11))
-        reason = "MSI-or-MSIX-required";
-    if (!reason && c->count == PCI_PT_MAX_DEVS) reason = "capacity";
-    if (!reason && pt.irqs_used == PCI_PT_IRQS) reason = "irq-capacity";
-    if (!reason && !host_dma_device_supported(c->acpi_rsdp, bus, dev, fn))
-        reason = "DMA-domain-unavailable";
-    if (!reason) {
-        static const unsigned guest_slots[] = {4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
-        unsigned n = c->count;
-        if (probe_one_device(n, guest_slots[n],bus,dev,fn,cls == 0x0c0330u)) {
+    const uint8_t bus = v->bdf >> 8, dev = (v->bdf >> 3) & 31u, fn = v->bdf & 7u;
+    const uint32_t cls = v->class_revision >> 8;
+    const struct syle_pci_pt_candidate candidate = {
+        .bus = bus, .dev = dev, .fn = fn,
+        .header_type = v->header_type, .class_code = cls,
+        .is_host_boot_controller = host_boot, .has_msi_or_msix = v->msi || v->msix,
+        .dma_supported = true, /* Check support only after pure admission, before probing. */
+    };
+    enum syle_pci_pt_owner owner = syle_pci_pt_classify_device(&candidate, c->count, PCI_PT_MAX_DEVS,
+                                                               pt.irqs_used, PCI_PT_IRQS);
+    if (owner == SYLE_PCI_OWNER_GUEST && !host_dma_device_supported(c->acpi_rsdp, bus, dev, fn))
+        owner = SYLE_PCI_OWNER_NO_DMA;
+    const char *reason = syle_pci_pt_owner_reason(owner);
+    if (owner == SYLE_PCI_OWNER_GUEST) {
+        const unsigned n = c->count;
+        if (probe_one_device(n, syle_pci_pt_guest_slot(n), bus, dev, fn, syle_pci_pt_is_xhci(cls))) {
             c->bdfs[c->count++] = (struct host_dma_device){bus, dev, fn};
-            reason = "guest";
-        } else reason = "backend-probe-failed";
+        } else {
+            reason = "backend-probe-failed";
+        }
     }
-    log_text("PCI_PT.POLICY bdf="); log_hex(((unsigned)bus << 8) | (dev << 3) | fn);
+    log_text("PCI_PT.POLICY bdf="); log_hex(v->bdf);
     log_text(" class="); log_hex(cls);
     log_text(" owner="); log_text(reason); log_text("\n");
+}
+
+static void discover_inventory(const struct syle_pci_inventory *inventory, struct discovery_context *c,
+                               void (*visit)(const struct syle_pci_device *, bool, void *)) {
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned i = 0; i < inventory->count; ++i) {
+            const struct syle_pci_device *v = &inventory->devices[i];
+            if (v->flags & (SYLE_PCI_BAD_CAPS | SYLE_PCI_AMBIGUOUS_PARENT))
+                continue;
+            const bool host_boot = is_boot_controller(c, v);
+            if (syle_pci_pt_scan_pass(v->class_revision >> 8, host_boot) == pass)
+                visit(v, host_boot, c);
+        }
+    }
 }
 
 bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_bsp_apic_id) {
@@ -506,11 +522,7 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
         log_text("PCI_PT.SKIP incomplete PCI inventory\n");
         return false;
     }
-    for (unsigned i = 0; i < host_pci_inventory.count; i++) {
-        const struct syle_pci_device *v = &host_pci_inventory.devices[i];
-        if (v->flags & (SYLE_PCI_BAD_CAPS | SYLE_PCI_AMBIGUOUS_PARENT)) continue;
-        discover_device(v->bdf >> 8, (v->bdf >> 3) & 31, v->bdf & 7, &discovery);
-    }
+    discover_inventory(&host_pci_inventory, &discovery, discover_device);
     unsigned count = discovery.count;
 
     if (!count) {
@@ -549,6 +561,15 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
     return true;
 }
 bool pci_pt_active(void) { return pt.any_active; }
+bool pci_pt_has_nvme(void) {
+    if (!pt.any_active)
+        return false;
+    for (unsigned i = 0; i < PCI_PT_MAX_DEVS; ++i) {
+        if (pt.devs[i].active && pt.devs[i].is_nvme)
+            return true;
+    }
+    return false;
+}
 static struct pci_pt_dev *find_by_guest_dev(unsigned guest_dev) {
     for(unsigned i=0;i<PCI_PT_MAX_DEVS;i++)
         if(pt.devs[i].active && pt.devs[i].guest_dev==guest_dev) return &pt.devs[i];

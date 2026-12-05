@@ -38,6 +38,42 @@ bool fwm_unmap_mmio_bar(struct firmware_memory *m,unsigned s) { (void)m;(void)s;
 void *paging_map_mmio(uint64_t physical,size_t size) {
     static uint32_t dummy[4096];assert(physical && size<=sizeof(dummy));return dummy;
 }
+static unsigned dma_checks, dma_dev;
+bool host_dma_device_supported(uint64_t rsdp,uint8_t bus,uint8_t dev,uint8_t fn) {
+    assert(rsdp==1 && bus==0 && fn==0);
+    ++dma_checks;
+    dma_dev=dev;
+    return true;
+}
+static void test_admission(void) {
+    const struct syle_pci_inventory inventory={.count=5,.devices={
+        {.bdf=8, .class_revision=0x02000000u, .msi=0x80},
+        {.bdf=16, .class_revision=0x01080200u, .msi=0x80}, /* Host boot controller. */
+        {.bdf=24, .class_revision=0x01080200u, .msi=0x80, .flags=SYLE_PCI_BAD_CAPS},
+        {.bdf=32, .class_revision=0x01080200u, .msi=0x80}, /* Eligible guest NVMe. */
+        {.bdf=40, .class_revision=0x01080200u, .msi=0x80, .flags=SYLE_PCI_AMBIGUOUS_PARENT},
+    }};
+    struct discovery_context disc={.acpi_rsdp=1,.has_boot_controller=true,.boot_controller={0,2,0}};
+    memset(&pt,0,sizeof(pt));
+    memset(config,0,sizeof(config));memset(probe_masks,0,sizeof(probe_masks));
+    dma_checks=0;
+    config[1]=0x00100000;
+    config[2]=0x01080200;
+    config[4]=0x90000000;probe_masks[0]=0xfffff000;
+    config[0x34/4]=0x80;config[0x80/4]=0x00800005;
+    pt.irqs_used=PCI_PT_IRQS-1;
+    probing=1;discover_inventory(&inventory,&disc,discover_device);probing=0;
+    assert(disc.count==1 && disc.bdfs[0].dev==4);
+    assert(dma_checks==1 && dma_dev==4 && pt.irqs_used==PCI_PT_IRQS);
+    assert(pt.devs[0].active && pt.devs[0].guest_dev==4 && pt.devs[0].is_nvme);
+    assert(!pci_pt_has_nvme()); /* Probe not yet published. */
+    pt.any_active=true;
+    assert(pci_pt_has_nvme());
+    pt.devs[0].active=false;
+    assert(!pci_pt_has_nvme());
+    memset(&pt,0,sizeof(pt));memset(config,0,sizeof(config));memset(probe_masks,0,sizeof(probe_masks));
+    assert(!pci_pt_has_nvme());
+}
 static void probe_tests(void) {
     struct pci_pt_dev d={0};
     memset(config,0,sizeof(config));memset(probe_masks,0,sizeof(probe_masks));
@@ -107,7 +143,7 @@ static uint64_t get(uint64_t addr,unsigned width) {
     uint64_t v=0;assert(pci_pt_access(addr,width,false,false,&v));return v;
 }
 int main(void) {
-    bar_tests();probe_tests();probe_failure_tests();
+    bar_tests();probe_tests();probe_failure_tests();test_admission();
     struct pci_pt_dev trace={.is_nvme=true};
     observe_mmio(&trace,0,0x28,8,true,UINT64_C(0x123456789abcdef0));
     assert(trace.nvme_seen==((1u<<6)|(1u<<7)));

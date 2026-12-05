@@ -35,6 +35,7 @@ interrupt, device and IOMMU services without owning a guest lifecycle.
 ### PCIe passthrough responsibilities
 
 - **Kernel physical ownership (`krnl`, `host_base`)**: enumerates and owns physical device assignments and host IRQs; owns VT-d domains, DMA pinning, isolation and teardown. Expose narrowly scoped host services.
+- **VMM admission (`hvpp/pci_pt_policy.*`)**: classifies inventoried devices, reserves host-owned functions and defines guest slot and discovery priority. Admission is pure policy; the adapter still checks host DMA support and probes the device before committing a slot.
 - **VM guest mapping (`hvpp/vm/devices/`)**: owns the host-to-guest BAR range, overlap, guest decode and trap policy, MSI-X mapping holes and host command intent. These decisions are pure data/operations; use an explicit platform aperture validator, not a legacy global or physical I/O.
 - **HV execution (`hvpp/hv/` with legacy adapters in `hv/`)**: performs the trapped runtime access and second-stage mapping operations under VM policy and kernel authority. It does not decide physical ownership or guest address policy.
 

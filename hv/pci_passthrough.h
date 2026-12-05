@@ -8,6 +8,8 @@
  * unsupported functions remain on host with a PCI_PT.POLICY reason. */
 bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_bsp_apic_id);
 bool pci_pt_active(void);
+/* Query on the same serialized lifecycle path as pci_pt_active. */
+bool pci_pt_has_nvme(void);
 bool pci_pt_config(unsigned guest_dev, uint64_t *rax, unsigned off, unsigned width, bool write,
                    struct firmware_memory *mem, bool *need_invept);
 /* MMIO and port I/O belonging to currently decoded guest BARs. The caller
