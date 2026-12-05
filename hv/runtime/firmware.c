@@ -8010,13 +8010,6 @@ int firmware_power_menu_key(void){
  return -1;
 }
 #endif
-static bool fmg_uefi_run_round(void *ctx,int *out_status){
- struct firmware_vm *vm=(struct firmware_vm *)ctx;
- struct vm_run_result result;
- if(!syle_vm_run(vm,&result)){*out_status=SYLE_UEFI_STEP_FAULTED;return false;}
- *out_status=SYLE_UEFI_STEP_CONTINUE;
- return true;
-}
 static bool fmg_uefi_quiesce_all(void *ctx){
  struct firmware_vm *vm=ctx;
  if(!vm)return false;
@@ -8067,17 +8060,16 @@ static bool fmg_uefi_configure_machine(struct firmware_vm *vm){
   .allow_warm_reset=true,
 #endif
  };
- return syle_uefi_machine_configure_ex(&cfg,vm,fmg_uefi_run_round,fmg_uefi_quiesce_all,
+ return syle_uefi_machine_configure(&cfg,vm,fmg_uefi_quiesce_all,
                                         fmg_uefi_flush_storage,fmg_uefi_release_all);
 }
 static int fmg_run_vm(struct firmware_vm *vm,bool resuming){
- if(!resuming&&!vm->control.running){
-  if((syle_uefi_machine_get_phase()==SYLE_UEFI_PHASE_IDLE&&!fmg_uefi_configure_machine(vm))||
-     !syle_uefi_machine_start())
-   return fmg_failed_step(vm,__LINE__);
+ if(!syle_uefi_machine_is_configured()){
+  if(resuming||vm->control.running||!fmg_uefi_configure_machine(vm))return fmg_failed_step(vm,__LINE__);
  }
- const int st=syle_uefi_machine_step(0);
- return st==SYLE_UEFI_STEP_CONTINUE?0:fmg_failed_step(vm,__LINE__);
+ if(syle_uefi_machine_is_faulted())return fmg_failed_step(vm,__LINE__);
+ struct vm_run_result result;
+ return syle_vm_run(vm,&result)?0:fmg_failed_step(vm,__LINE__);
 }
 static int fmg_start(void*ctx){
  if(ctx!=&firmware_vm)return 1;
@@ -8088,7 +8080,8 @@ static int fmg_start(void*ctx){
  bool resuming=vm->control.paused;
  uint64_t resume_hash=0;
  if(resuming){
-  if(fmg_observed!=vm->control.entries_at_stop||!fmg_snapshot(vm,&resume_hash)||resume_hash!=vm->control.stop_hash||!syle_uefi_machine_start()){fmg_failed_step(vm,__LINE__);goto done;}
+  if(fmg_observed!=vm->control.entries_at_stop||!fmg_snapshot(vm,&resume_hash)||resume_hash!=vm->control.stop_hash||
+     !syle_uefi_machine_is_configured()||syle_uefi_machine_is_faulted()){fmg_failed_step(vm,__LINE__);goto done;}
  }
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
  /* Only an explicit START can enter here again after S5. */

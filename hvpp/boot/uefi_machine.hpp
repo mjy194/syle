@@ -14,25 +14,14 @@
 
 namespace syle::boot {
 
-    enum class machine_phase : uint8_t {
-        idle = SYLE_UEFI_PHASE_IDLE,
-        configured = SYLE_UEFI_PHASE_CONFIGURED,
-        running = SYLE_UEFI_PHASE_RUNNING,
-        quiesced = SYLE_UEFI_PHASE_QUIESCED,
-        powered_off = SYLE_UEFI_PHASE_POWERED_OFF,
-        reset_requested = SYLE_UEFI_PHASE_RESET_REQUESTED,
-        faulted = SYLE_UEFI_PHASE_FAULTED
-    };
-
     struct uefi_machine_ops {
             void *ctx{};
-            bool (*run_round)(void *ctx, slice_outcome &out) noexcept {};
             bool (*quiesce_all)(void *ctx) noexcept {};
             bool (*flush_storage)(void *ctx) noexcept {};
             bool (*release_all)(void *ctx) noexcept {};
     };
 
-    /* Top-level freestanding C++20 UEFI machine lifecycle & execution-round coordinator. */
+    /* UEFI platform assembly and resource teardown. VMM owns power and execution admission. */
     class uefi_machine final {
         public:
             uefi_machine() noexcept = default;
@@ -64,23 +53,28 @@ namespace syle::boot {
             [[nodiscard]] bool assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
                                                  bool (*init_profile)(ffc_state *, uint64_t, unsigned,
                                                                       syle_acpi_profile)) noexcept;
-            [[nodiscard]] bool start() noexcept;
-            [[nodiscard]] slice_outcome step_round(uint32_t owner_cpu) noexcept;
             [[nodiscard]] bool quiesce() noexcept;
             [[nodiscard]] bool flush_storage() noexcept;
-            [[nodiscard]] bool shutdown() noexcept;
             [[nodiscard]] bool reap() noexcept;
 
-            [[nodiscard]] bool is_configured() const noexcept { return _phase != machine_phase::idle; }
+            [[nodiscard]] bool is_configured() const noexcept { return _configured; }
+            [[nodiscard]] bool is_faulted() const noexcept { return _faulted || _tx.is_failed(); }
             [[nodiscard]] bool is_platform_assembled() const noexcept { return _platform_assembled; }
             [[nodiscard]] const syle_uefi_machine_config &config() const noexcept { return _config; }
-            [[nodiscard]] machine_phase phase() const noexcept { return _phase; }
+            // Platform request latches are receipts, not management phase transitions.
+            [[nodiscard]] bool reset_latched() const noexcept { return _reset_latched; }
+            [[nodiscard]] bool poweroff_latched() const noexcept { return _poweroff_latched; }
+            // The assembly owner may pass this borrowed sink to platform devices.
+            [[nodiscard]] vm_devices::irq_sink platform_signals() noexcept;
             [[nodiscard]] hv &hypervisor() noexcept { return _hv; }
             [[nodiscard]] exit_dispatcher &dispatcher() noexcept { return _dispatcher; }
             [[nodiscard]] vm_devices::platform_chipset &chipset() noexcept { return _chipset; }
             [[nodiscard]] irq_router &bsp_irq() noexcept { return _bsp_irq; }
 
         private:
+            [[nodiscard]] bool perform(bool (*action)(void *) noexcept) noexcept;
+            bool fault() noexcept;
+
             hv _hv{};
             exit_dispatcher _dispatcher{};
             vm_devices::platform_chipset _chipset{};
@@ -88,7 +82,8 @@ namespace syle::boot {
             uefi_machine_ops _ops{};
             syle_uefi_machine_config _config{};
             detail::atomic_tx_state _tx{};
-            machine_phase _phase{machine_phase::idle};
+            bool _configured{};
+            bool _faulted{};
             bool _reset_latched{};
             bool _poweroff_latched{};
             bool _platform_assembled{};

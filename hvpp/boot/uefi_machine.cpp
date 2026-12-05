@@ -18,14 +18,26 @@ namespace syle::boot {
 
     bool uefi_machine::configure(const syle_uefi_machine_config &cfg, const hv_backend_ops &backend,
                                  const vm_exit_handlers &handlers, const uefi_machine_ops &ops) noexcept {
-        if (_phase != machine_phase::idle || _tx.is_busy() || _tx.is_failed() || !ops.run_round ||
-            !valid_config(cfg))
+        if (_configured || is_faulted() || _tx.is_busy() || !valid_config(cfg))
             return false;
         if (!_hv.bind_backend(&backend))
             return false;
         if (!_dispatcher.bind(handlers, &backend))
             return false;
 
+        if (!_chipset.bind(platform_signals()))
+            return false;
+
+        _ops = ops;
+        _config = cfg;
+        _reset_latched = false;
+        _poweroff_latched = false;
+        _platform_assembled = false;
+        _configured = true;
+        return true;
+    }
+
+    vm_devices::irq_sink uefi_machine::platform_signals() noexcept {
         vm_devices::irq_sink sink{};
         sink.ctx = this;
         sink.raise_irq = [](void *raw, uint32_t gsi, bool level) noexcept {
@@ -36,124 +48,57 @@ namespace syle::boot {
         sink.request_poweroff = [](void *raw) noexcept {
             static_cast<uefi_machine *>(raw)->_poweroff_latched = true;
         };
-        if (!_chipset.bind(sink))
-            return false;
-
-        _ops = ops;
-        _config = cfg;
-        _reset_latched = false;
-        _poweroff_latched = false;
-        _platform_assembled = false;
-        _phase = machine_phase::configured;
-        return true;
+        return sink;
     }
 
     bool uefi_machine::assemble_platform(ffc_state *fwcfg, uint64_t ram_size,
                                          bool (*init_profile)(ffc_state *, uint64_t, unsigned,
                                                               syle_acpi_profile)) noexcept {
-        if (_phase != machine_phase::configured || _platform_assembled || _tx.is_busy() || _tx.is_failed() ||
-            !fwcfg || !ram_size || !init_profile)
+        if (!_configured || _platform_assembled || is_faulted() || _tx.is_busy() || !fwcfg || !ram_size || !init_profile)
             return false;
         detail::atomic_tx_guard guard(_tx);
         if (!guard.admitted() || !init_profile(fwcfg, ram_size, _config.vcpu_count, _config.profile.acpi_profile) ||
-            _tx.is_failed()) {
-            _tx.latch_failed();
-            _phase = machine_phase::faulted;
-            return false;
-        }
+            is_faulted())
+            return fault();
         _platform_assembled = true;
         guard.commit();
         return true;
     }
 
-    bool uefi_machine::start() noexcept {
-        if ((_phase != machine_phase::configured && _phase != machine_phase::quiesced) || _tx.is_busy() ||
-            _tx.is_failed())
-            return false;
-        _phase = machine_phase::running;
-        return true;
+    bool uefi_machine::fault() noexcept {
+        _faulted = true;
+        _tx.latch_failed();
+        return false;
     }
 
-    slice_outcome uefi_machine::step_round(uint32_t owner_cpu) noexcept {
-        if (_phase != machine_phase::running || _tx.is_failed())
-            return slice_outcome::faulted;
-        detail::atomic_tx_guard guard(_tx, owner_cpu);
-        if (!guard.admitted()) {
-            _phase = machine_phase::faulted;
-            return slice_outcome::faulted;
-        }
-        slice_outcome out = slice_outcome::faulted;
-        if (!_ops.run_round(_ops.ctx, out)) {
-            _phase = machine_phase::faulted;
-            return slice_outcome::faulted;
-        }
-        if (_poweroff_latched || out == slice_outcome::powered_off) {
-            _phase = machine_phase::powered_off;
-            guard.commit();
-            return slice_outcome::powered_off;
-        }
-        if (_reset_latched || out == slice_outcome::reset_requested) {
-            _phase = machine_phase::reset_requested;
-            guard.commit();
-            return slice_outcome::reset_requested;
-        }
-        if (out == slice_outcome::faulted) {
-            _phase = machine_phase::faulted;
-            return slice_outcome::faulted;
-        }
+    bool uefi_machine::perform(bool (*action)(void *) noexcept) noexcept {
+        if (!_configured || is_faulted() || _tx.is_busy())
+            return false;
+        if (!action)
+            return true;
+        detail::atomic_tx_guard guard(_tx);
+        if (!guard.admitted() || !action(_ops.ctx) || is_faulted())
+            return fault();
         guard.commit();
-        return out;
+        return true;
     }
 
     bool uefi_machine::quiesce() noexcept {
-        if (_tx.is_busy()) {
-            _tx.latch_failed();
-            _phase = machine_phase::faulted;
-            return false;
-        }
-        if (!is_configured() || _phase == machine_phase::faulted || _tx.is_failed())
-            return false;
-        detail::atomic_tx_guard guard(_tx);
-        if (!guard.admitted() || (_ops.quiesce_all && !_ops.quiesce_all(_ops.ctx)) || _tx.is_failed()) {
-            _tx.latch_failed();
-            _phase = machine_phase::faulted;
-            return false;
-        }
-        _phase = machine_phase::quiesced;
-        guard.commit();
-        return true;
+        return perform(_ops.quiesce_all);
     }
 
     bool uefi_machine::flush_storage() noexcept {
-        if (!is_configured() || _phase == machine_phase::faulted || _tx.is_busy() || _tx.is_failed())
-            return false;
-        if (!_ops.flush_storage)
-            return true;
-        detail::atomic_tx_guard guard(_tx, 0u);
-        if (!guard.admitted() || !_ops.flush_storage(_ops.ctx) || _tx.is_failed()) {
-            _tx.latch_failed();
-            _phase = machine_phase::faulted;
-            return false;
-        }
-        guard.commit();
-        return true;
-    }
-
-    bool uefi_machine::shutdown() noexcept {
-        if (!quiesce() || !flush_storage())
-            return false;
-        _phase = machine_phase::powered_off;
-        return true;
+        return perform(_ops.flush_storage);
     }
 
     bool uefi_machine::reap() noexcept {
-        if (_tx.is_busy()) {
-            _tx.latch_failed();
+        // Recovery may start with a latched fault. Still exclude callback reentry.
+        uint32_t expected = detail::atomic_tx_state::unlocked;
+        if (!__atomic_compare_exchange_n(&_tx.owner_cpu, &expected, 0u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             return false;
-        }
         if (_ops.release_all && !_ops.release_all(_ops.ctx)) {
-            _tx.latch_failed();
-            _phase = machine_phase::faulted;
+            (void)fault();
+            __atomic_store_n(&_tx.owner_cpu, detail::atomic_tx_state::unlocked, __ATOMIC_RELEASE);
             return false;
         }
         _dispatcher.reset();
@@ -164,8 +109,9 @@ namespace syle::boot {
         _platform_assembled = false;
         _reset_latched = false;
         _poweroff_latched = false;
+        _configured = false;
+        _faulted = false;
         _tx.reset();
-        _phase = machine_phase::idle;
         return true;
     }
 
@@ -175,7 +121,6 @@ namespace {
 
     struct c_bridge_state {
             void *ctx{};
-            bool (*run_round)(void *, int *){};
             bool (*quiesce_all)(void *){};
             bool (*flush_storage)(void *){};
             bool (*release_all)(void *){};
@@ -191,23 +136,6 @@ namespace {
         if (!g_uefi_machine)
             g_uefi_machine = ::new (uefi_machine_storage) uefi_machine();
         return *g_uefi_machine;
-    }
-
-    bool bridge_run_round(void *raw, syle::slice_outcome &out) noexcept {
-        auto *st = static_cast<c_bridge_state *>(raw);
-        if (!st || !st->run_round)
-            return false;
-        int code = SYLE_UEFI_STEP_FAULTED;
-        if (!st->run_round(st->ctx, &code))
-            return false;
-        switch (code) {
-            case SYLE_UEFI_STEP_CONTINUE: out = syle::slice_outcome::continue_run; return true;
-            case SYLE_UEFI_STEP_PAUSE_SPIN: out = syle::slice_outcome::pause_spin; return true;
-            case SYLE_UEFI_STEP_POWERED_OFF: out = syle::slice_outcome::powered_off; return true;
-            case SYLE_UEFI_STEP_RESET_REQUESTED: out = syle::slice_outcome::reset_requested; return true;
-            case SYLE_UEFI_STEP_YIELDED: out = syle::slice_outcome::yielded; return true;
-            default: out = syle::slice_outcome::faulted; return true;
-        }
     }
 
     bool bridge_quiesce(void *raw) noexcept {
@@ -229,29 +157,18 @@ namespace {
 
 extern "C" {
 
-bool syle_uefi_machine_configure(void *ctx, bool (*run_round)(void *ctx, int *out_status),
-                                 bool (*quiesce_all)(void *ctx), bool (*flush_storage)(void *ctx),
-                                 bool (*release_all)(void *ctx)) {
-    return syle_uefi_machine_configure_ex(&default_machine_config, ctx, run_round, quiesce_all,
-                                          flush_storage, release_all);
-}
-
-bool syle_uefi_machine_configure_ex(const syle_uefi_machine_config *cfg,
-                                    void *ctx, bool (*run_round)(void *, int *),
-                                    bool (*quiesce_all)(void *), bool (*flush_storage)(void *),
-                                    bool (*release_all)(void *)) {
-    if (!cfg || !run_round || !uefi_machine::valid_config(*cfg))
-        return false;
-    const auto config = *cfg;
-    if (!syle_uefi_machine_reap())
+bool syle_uefi_machine_configure(const syle_uefi_machine_config *cfg, void *ctx,
+                                 bool (*quiesce_all)(void *), bool (*flush_storage)(void *),
+                                 bool (*release_all)(void *)) {
+    if (!cfg || g_uefi_machine || !uefi_machine::valid_config(*cfg))
         return false;
     auto &machine = uefi_machine_singleton();
-    g_c_bridge = c_bridge_state{ctx, run_round, quiesce_all, flush_storage, release_all};
+    g_c_bridge = c_bridge_state{ctx, quiesce_all, flush_storage, release_all};
     const vm_exit_handlers empty_handlers{};
     const syle::boot::uefi_machine_ops ops{
-        &g_c_bridge, bridge_run_round, bridge_quiesce, bridge_flush, bridge_release,
+        &g_c_bridge, bridge_quiesce, bridge_flush, bridge_release,
     };
-    if (machine.configure(config, syle::vmx_backend_ops(), empty_handlers, ops))
+    if (machine.configure(*cfg, syle::vmx_backend_ops(), empty_handlers, ops))
         return true;
     // Failed configure has not installed the callbacks or acquired resources.
     g_uefi_machine->~uefi_machine();
@@ -267,8 +184,12 @@ bool syle_uefi_machine_get_config(syle_uefi_machine_config *out) {
     return true;
 }
 
-syle_uefi_machine_phase syle_uefi_machine_get_phase(void) {
-    return g_uefi_machine ? static_cast<syle_uefi_machine_phase>(g_uefi_machine->phase()) : SYLE_UEFI_PHASE_IDLE;
+bool syle_uefi_machine_is_configured(void) {
+    return g_uefi_machine && g_uefi_machine->is_configured();
+}
+
+bool syle_uefi_machine_is_faulted(void) {
+    return g_uefi_machine && g_uefi_machine->is_faulted();
 }
 
 bool syle_uefi_machine_flush_storage(void) {
@@ -284,29 +205,8 @@ bool syle_uefi_machine_is_platform_assembled(void) {
     return g_uefi_machine && g_uefi_machine->is_platform_assembled();
 }
 
-bool syle_uefi_machine_start(void) {
-    return g_uefi_machine && g_uefi_machine->start();
-}
-
-int syle_uefi_machine_step(uint32_t owner_cpu) {
-    if (!g_uefi_machine)
-        return SYLE_UEFI_STEP_FAULTED;
-    switch (g_uefi_machine->step_round(owner_cpu)) {
-        case syle::slice_outcome::continue_run: return SYLE_UEFI_STEP_CONTINUE;
-        case syle::slice_outcome::pause_spin: return SYLE_UEFI_STEP_PAUSE_SPIN;
-        case syle::slice_outcome::powered_off: return SYLE_UEFI_STEP_POWERED_OFF;
-        case syle::slice_outcome::reset_requested: return SYLE_UEFI_STEP_RESET_REQUESTED;
-        case syle::slice_outcome::yielded: return SYLE_UEFI_STEP_YIELDED;
-        default: return SYLE_UEFI_STEP_FAULTED;
-    }
-}
-
 bool syle_uefi_machine_quiesce(void) {
-    return !g_uefi_machine || g_uefi_machine->quiesce();
-}
-
-bool syle_uefi_machine_shutdown(void) {
-    return !g_uefi_machine || g_uefi_machine->shutdown();
+    return g_uefi_machine && g_uefi_machine->quiesce();
 }
 
 bool syle_uefi_machine_reap(void) {

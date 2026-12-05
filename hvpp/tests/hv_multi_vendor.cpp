@@ -480,41 +480,31 @@ namespace {
 
     void test_uefi_machine_c_bridge() {
         struct state {
-                unsigned rounds{};
-                unsigned releases{};
-                bool can_release{};
+            unsigned releases{};
+            bool can_release{};
         } first{}, second{};
-        auto run = [](void *raw, int *out) -> bool {
-            ++static_cast<state *>(raw)->rounds;
-            *out = SYLE_UEFI_STEP_CONTINUE;
-            return true;
-        };
-        auto release = [](void *raw) -> bool {
+        const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false};
+        const auto release = [](void *raw) {
             auto &st = *static_cast<state *>(raw);
             ++st.releases;
+            assert(!syle_uefi_machine_reap());  // Never reenter a release callback.
             return st.can_release;
         };
 
-        assert(!syle_uefi_machine_start());
-        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_FAULTED);
-        assert(syle_uefi_machine_reap());
-        assert(syle_uefi_machine_configure(&first, run, nullptr, nullptr, release));
-        assert(syle_uefi_machine_start());
-        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && first.rounds == 1u);
-        assert(syle_uefi_machine_quiesce());
-        assert(syle_uefi_machine_start());
-        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && first.rounds == 2u);
-        assert(first.releases == 0u);
-        assert(syle_uefi_machine_quiesce());
-        assert(!syle_uefi_machine_configure(&second, run, nullptr, nullptr, release));
-        assert(first.releases == 1u && second.releases == 0u);
+        assert(!syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted() && syle_uefi_machine_reap());
+        assert(syle_uefi_machine_configure(&cfg, &first, nullptr, nullptr, release));
+        assert(syle_uefi_machine_quiesce() && syle_uefi_machine_flush_storage());
+        assert(!syle_uefi_machine_configure(&cfg, &second, nullptr, nullptr, release));
+        assert(!first.releases && !second.releases);
+        assert(!syle_uefi_machine_reap() && first.releases == 1u);
+        assert(syle_uefi_machine_is_configured() && syle_uefi_machine_is_faulted());
+        assert(!syle_uefi_machine_configure(&cfg, &second, nullptr, nullptr, release));
         first.can_release = true;
+        assert(syle_uefi_machine_reap() && first.releases == 2u);
+        assert(!syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted());
         second.can_release = true;
-        assert(syle_uefi_machine_configure(&second, run, nullptr, nullptr, release));
-        assert(syle_uefi_machine_start());
-        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && second.rounds == 1u);
-        assert(syle_uefi_machine_reap());
-        assert(first.releases == 2u && second.releases == 1u);
+        assert(syle_uefi_machine_configure(&cfg, &second, nullptr, nullptr, release));
+        assert(syle_uefi_machine_reap() && second.releases == 1u);
         assert(syle_uefi_machine_reap() && second.releases == 1u);
     }
 
@@ -523,16 +513,9 @@ namespace {
         static_assert(machine::valid_config({{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false}));
         static_assert(!machine::valid_config({}));
         struct state {
-            unsigned rounds{}, flushes{}, quiesces{}, releases{};
+            unsigned flushes{}, quiesces{}, releases{};
             bool fail{};
         } probe{};
-        const auto run = [](void *raw, int *out) -> bool {
-            auto &st = *static_cast<state *>(raw);
-            ++st.rounds;
-            assert(!syle_uefi_machine_flush_storage() && st.flushes == 0u);
-            *out = SYLE_UEFI_STEP_CONTINUE;
-            return true;
-        };
         const auto quiesce = [](void *raw) -> bool {
             ++static_cast<state *>(raw)->quiesces;
             return true;
@@ -550,46 +533,45 @@ namespace {
 
         syle_uefi_machine_config out{};
         out.generation = 7u;
-        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_IDLE);
+        assert(!syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted());
         assert(!syle_uefi_machine_get_config(&out) && out.generation == 7u);
         assert(!syle_uefi_machine_flush_storage());
-        assert(!syle_uefi_machine_configure_ex(nullptr, &probe, run, quiesce, flush, release));
+        assert(!syle_uefi_machine_configure(nullptr, &probe, quiesce, flush, release));
         syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 128u, 45u, true, true, true};
-        assert(syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        assert(syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
         cfg.vcpu_count = 0u;
-        assert(!syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        assert(!syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
         cfg.vcpu_count = 129u;
-        assert(!syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        assert(!syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
         cfg.vcpu_count = 1u;
         using profile_value = std::underlying_type_t<syle_acpi_profile>;
         const profile_value invalid_profile = 99;
         std::memcpy(&cfg.profile.acpi_profile, &invalid_profile, sizeof invalid_profile);
-        assert(!syle_uefi_machine_configure_ex(&cfg, &probe, run, quiesce, flush, release));
+        assert(!syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
         assert(probe.releases == 0u);
-        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_CONFIGURED);
+        assert(syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted());
         assert(!syle_uefi_machine_get_config(nullptr));
         assert(syle_uefi_machine_get_config(&out) && out.generation == 45u && out.vcpu_count == 128u &&
                out.profile.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && out.nested_enabled &&
                out.passthrough_enabled && out.allow_warm_reset);
-        assert(syle_uefi_machine_start() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_RUNNING);
-        assert(syle_uefi_machine_step(0) == SYLE_UEFI_STEP_CONTINUE && probe.rounds == 1u);
         assert(syle_uefi_machine_flush_storage() && probe.flushes == 1u);
-        assert(syle_uefi_machine_quiesce() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_QUIESCED);
+        assert(syle_uefi_machine_quiesce() && !syle_uefi_machine_is_faulted());
         probe.fail = true;
         assert(!syle_uefi_machine_flush_storage() && probe.flushes == 2u);
-        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_FAULTED);
-        assert(!syle_uefi_machine_start() && !syle_uefi_machine_shutdown() && !syle_uefi_machine_flush_storage());
+        assert(syle_uefi_machine_is_faulted());
+        assert(!syle_uefi_machine_quiesce() && !syle_uefi_machine_flush_storage());
         assert(probe.flushes == 2u && probe.quiesces == 1u);
         assert(syle_uefi_machine_get_config(&out) && out.generation == 45u);  // Evidence retained.
         assert(syle_uefi_machine_reap() && probe.releases == 1u);
-        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_IDLE && !syle_uefi_machine_get_config(&out));
+        assert(!syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted() && !syle_uefi_machine_get_config(&out));
 
         probe.fail = false;
-        assert(syle_uefi_machine_configure(&probe, run, quiesce, flush, release));
+        const syle_uefi_machine_config fresh{{SYLE_ACPI_PROFILE_MINIMAL}, 1u, 0u, false, false, false};
+        assert(syle_uefi_machine_configure(&fresh, &probe, quiesce, flush, release));
         assert(syle_uefi_machine_get_config(&out) && out.vcpu_count == 1u && out.generation == 0u &&
                out.profile.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !out.nested_enabled &&
                !out.passthrough_enabled && !out.allow_warm_reset);
-        assert(syle_uefi_machine_shutdown() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_POWERED_OFF);
+        assert(syle_uefi_machine_quiesce() && syle_uefi_machine_flush_storage());
         assert(probe.flushes == 3u && probe.quiesces == 2u);
         assert(syle_uefi_machine_reap() && probe.releases == 2u);
     }
@@ -598,14 +580,11 @@ namespace {
         constexpr uint64_t ram_size = 0x100000000u;
         ffc_state fwcfg{};
         const syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 6u, 103u, true, false, false};
-        const auto run = [](void *, int *out) {
-            *out = SYLE_UEFI_STEP_CONTINUE;
-            return true;
-        };
         const auto init = [](ffc_state *fw, uint64_t ram, unsigned cpus, syle_acpi_profile profile) {
             assert(ram == ram_size && cpus == 6 && profile == SYLE_ACPI_PROFILE_FULL_PC);
             assert(!syle_uefi_machine_is_platform_assembled());
-            assert(!syle_uefi_machine_start());  // Publishing START in the callback is too early.
+            assert(!syle_uefi_machine_flush_storage());  // The assembly owns the transaction.
+            assert(!syle_uefi_machine_reap());
             ++fw->cursor;
             return !fw->ready;
         };
@@ -615,29 +594,28 @@ namespace {
         };
         assert(!syle_uefi_machine_is_platform_assembled());
         assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 0u);
-        assert(syle_uefi_machine_configure_ex(&cfg, nullptr, run, quiesce, nullptr, nullptr));
+        assert(syle_uefi_machine_configure(&cfg, nullptr, quiesce, nullptr, nullptr));
         assert(!syle_uefi_machine_assemble_platform(nullptr, ram_size, init));
         assert(!syle_uefi_machine_assemble_platform(&fwcfg, 0, init));
         assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, nullptr));
-        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_CONFIGURED && fwcfg.cursor == 0u);
+        assert(syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted() && fwcfg.cursor == 0u);
         assert(syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init));
         assert(syle_uefi_machine_is_platform_assembled() && !syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init));
-        assert(syle_uefi_machine_start());
         assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 1u);
         assert(!syle_uefi_machine_quiesce());
-        assert(syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_FAULTED && !syle_uefi_machine_flush_storage());
+        assert(syle_uefi_machine_is_faulted() && !syle_uefi_machine_flush_storage());
         assert(syle_uefi_machine_reap() && !syle_uefi_machine_is_platform_assembled());
 
-        assert(syle_uefi_machine_configure_ex(&cfg, nullptr, run, nullptr, nullptr, nullptr));
+        assert(syle_uefi_machine_configure(&cfg, nullptr, nullptr, nullptr, nullptr));
         fwcfg.ready = true;
         assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 2u);
-        assert(!syle_uefi_machine_is_platform_assembled() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_FAULTED);
+        assert(!syle_uefi_machine_is_platform_assembled() && syle_uefi_machine_is_faulted());
         assert(!syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 2u);
-        assert(!syle_uefi_machine_start() && !syle_uefi_machine_flush_storage());
-        assert(syle_uefi_machine_reap() && syle_uefi_machine_get_phase() == SYLE_UEFI_PHASE_IDLE);
+        assert(!syle_uefi_machine_quiesce() && !syle_uefi_machine_flush_storage());
+        assert(syle_uefi_machine_reap() && !syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted());
 
         fwcfg.ready = false;
-        assert(syle_uefi_machine_configure_ex(&cfg, nullptr, run, nullptr, nullptr, nullptr));
+        assert(syle_uefi_machine_configure(&cfg, nullptr, nullptr, nullptr, nullptr));
         assert(syle_uefi_machine_assemble_platform(&fwcfg, ram_size, init) && fwcfg.cursor == 3u);
         assert(syle_uefi_machine_reap() && !syle_uefi_machine_is_platform_assembled());
     }
@@ -653,15 +631,10 @@ namespace {
 
         // Phase 2 & 3: uefi_machine + platform_chipset + irq_router end-to-end
         struct rt_mock {
-                unsigned rounds{}, quiesces{}, flushes{}, releases{};
+                unsigned quiesces{}, flushes{}, releases{};
         } rt{};
         syle::boot::uefi_machine_ops mops{};
         mops.ctx = &rt;
-        mops.run_round = [](void *raw, syle::slice_outcome &out) noexcept {
-            ++static_cast<rt_mock *>(raw)->rounds;
-            out = syle::slice_outcome::continue_run;
-            return true;
-        };
         mops.quiesce_all = [](void *raw) noexcept {
             ++static_cast<rt_mock *>(raw)->quiesces;
             return true;
@@ -677,10 +650,9 @@ namespace {
 
         vm_exit_handlers h{};
         syle::boot::uefi_machine mach;
-        assert(mach.phase() == syle::boot::machine_phase::idle);
+        assert(!mach.is_configured() && !mach.is_faulted());
         assert(mach.configure(syle::vmx_backend_ops(), h, mops));
-        assert(mach.phase() == syle::boot::machine_phase::configured);
-        assert(mach.start() && mach.phase() == syle::boot::machine_phase::running);
+        assert(mach.is_configured() && !mach.is_faulted());
 
         // Platform chipset PIO: CMOS, PCI host bridge, Port 0x92
         uint32_t v = 0;
@@ -709,12 +681,15 @@ namespace {
         assert(mach.bsp_irq().accept(0, d3));
         assert(mach.bsp_irq().eoi(0));
 
-        // Run round + Port 0x92 reset latch + shutdown/reap
-        assert(mach.step_round(0) == syle::slice_outcome::continue_run && rt.rounds == 1u);
+        // Platform requests are receipts, not VM phase changes.
+        assert(!mach.reset_latched() && !mach.poweroff_latched());
         assert(mach.chipset().pio_write(0, 0x92u, 1, 0x03u));
-        assert(mach.step_round(0) == syle::slice_outcome::reset_requested);
-        assert(mach.shutdown() && rt.quiesces == 1u && rt.flushes == 1u);
-        assert(mach.reap() && rt.releases == 1u && mach.phase() == syle::boot::machine_phase::idle);
+        const auto signals = mach.platform_signals();
+        signals.request_poweroff(signals.ctx);
+        assert(mach.reset_latched() && mach.poweroff_latched() && mach.is_configured() && !mach.is_faulted());
+        assert(mach.quiesce() && mach.flush_storage() && rt.quiesces == 1u && rt.flushes == 1u);
+        assert(mach.reap() && rt.releases == 1u && !mach.is_configured());
+        assert(!mach.reset_latched() && !mach.poweroff_latched());
     }
 
 

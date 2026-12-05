@@ -9,7 +9,7 @@ python3 - "$here/../runtime/firmware.c" "$tmp/managed_start_stop.inc" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
-begin = source.index('static bool fmg_uefi_run_round(')
+begin = source.index('static bool fmg_uefi_quiesce_all(')
 end = source.index('static int fmg_release(void*ctx){', begin)
 Path(sys.argv[2]).write_text(source[begin:end])
 PY
@@ -23,7 +23,7 @@ build serial -DSYLE_FIRMWARE_GRAPHICS
 build windows -DSYLE_WINDOWS_GUEST -DSYLE_HOST_PARALLEL -DSYLE_FIRMWARE_PERSISTENT -DSYLE_BOOT_PERF
 
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
-for test in normal start-failed round-failed graphics-failed stop-before-start stop-flush-failed stop-quiesce-failed start-after-create; do
+for test in normal resume-machine-fault round-failed graphics-failed stop-before-start stop-flush-failed stop-quiesce-failed start-after-create; do
     "$tmp/serial" "$test"
 done
 # Separate invocations keep the production function's static state isolated,

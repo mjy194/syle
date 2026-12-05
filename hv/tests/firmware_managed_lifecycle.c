@@ -15,26 +15,16 @@ static struct firmware_host_pool host_pool;
 static struct vm_device_state devices;
 
 struct host_context { bool entered; };
-enum machine_phase { machine_empty, machine_configured, machine_running, machine_quiesced, machine_faulted };
-static enum machine_phase phase;
+static bool machine_configured, machine_faulted;
 static unsigned configurations, rounds, quiesces, resume_logs, fmg_observed;
-static bool fail_start, fail_round, fail_stop_flush;
+static bool fail_round, fail_stop_flush;
 static unsigned machine_flushes, backing_flushes;
 static bool (*machine_flush)(void *);
 static bool (*machine_quiesce_all)(void *);
-static bool (*run_round)(void *, int *);
 
 bool syle_vm_unbind_devices(void) { return true; }
-
-enum syle_uefi_machine_phase syle_uefi_machine_get_phase(void) {
-    switch (phase) {
-        case machine_configured: return SYLE_UEFI_PHASE_CONFIGURED;
-        case machine_running: return SYLE_UEFI_PHASE_RUNNING;
-        case machine_quiesced: return SYLE_UEFI_PHASE_QUIESCED;
-        case machine_faulted: return SYLE_UEFI_PHASE_FAULTED;
-        default: return SYLE_UEFI_PHASE_IDLE;
-    }
-}
+bool syle_uefi_machine_is_configured(void) { return machine_configured; }
+bool syle_uefi_machine_is_faulted(void) { return machine_faulted; }
 
 static bool safe(void) { return true; }
 static void fatal(void) { assert(!"unexpected hardware failure"); }
@@ -62,10 +52,10 @@ static bool fmg_snapshot(struct firmware_vm *vm, uint64_t *out) {
 bool fwm_cpp_synchronize(struct firmware_memory *memory) { return memory == &firmware_vm.memory; }
 bool fwm_cpp_can_enter(const struct firmware_memory *memory) { return memory == &firmware_vm.memory; }
 
-bool syle_uefi_machine_configure_ex(const struct syle_uefi_machine_config *cfg,
-                                    void *ctx, bool (*run)(void *, int *), bool (*quiesce)(void *),
-                                    bool (*flush_storage)(void *), bool (*release)(void *)) {
-    assert(ctx == &firmware_vm && run && quiesce && flush_storage && release);
+bool syle_uefi_machine_configure(const struct syle_uefi_machine_config *cfg,
+                                 void *ctx, bool (*quiesce)(void *),
+                                 bool (*flush_storage)(void *), bool (*release)(void *)) {
+    assert(ctx == &firmware_vm && quiesce && flush_storage && release);
     assert(cfg && cfg->generation == firmware_vm.control.generation);
 #ifdef SYLE_GUEST_SMP
     assert(cfg->vcpu_count == FW_CPU_COUNT);
@@ -78,47 +68,30 @@ bool syle_uefi_machine_configure_ex(const struct syle_uefi_machine_config *cfg,
     assert(cfg->profile.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !cfg->allow_warm_reset);
 #endif
     assert(!cfg->nested_enabled && !cfg->passthrough_enabled);
-    assert(phase == machine_empty);
-    run_round = run;
+    assert(!machine_configured && !machine_faulted);
     machine_flush = flush_storage;
     machine_quiesce_all = quiesce;
     ++configurations;
-    phase = machine_configured;
+    machine_configured = true;
     return true;
 }
 
 bool syle_uefi_machine_flush_storage(void) {
-    assert(phase == machine_quiesced && machine_flush);
+    assert(machine_configured && !machine_faulted && machine_flush);
     ++machine_flushes;
     if (machine_flush(&firmware_vm))
         return true;
-    phase = machine_faulted;
+    machine_faulted = true;
     return false;
 }
 
-bool syle_uefi_machine_start(void) {
-    if (fail_start || (phase != machine_configured && phase != machine_quiesced))
-        return false;
-    phase = machine_running;
-    return true;
-}
-
 bool syle_uefi_machine_quiesce(void) {
-    assert(phase == machine_running && machine_quiesce_all);
+    assert(machine_configured && !machine_faulted && machine_quiesce_all);
     ++quiesces;
-    if (!machine_quiesce_all(&firmware_vm)) {
-        phase = machine_faulted;
-        return false;
-    }
-    phase = machine_quiesced;
-    return true;
-}
-
-int syle_uefi_machine_step(uint32_t cpu) {
-    assert(cpu == 0 && phase == machine_running && run_round);
-    ++rounds;
-    int status = SYLE_UEFI_STEP_FAULTED;
-    return run_round(&firmware_vm, &status) ? status : SYLE_UEFI_STEP_FAULTED;
+    if (machine_quiesce_all(&firmware_vm))
+        return true;
+    machine_faulted = true;
+    return false;
 }
 
 #ifdef SYLE_BOOT_PERF
@@ -181,7 +154,8 @@ static bool flush(void *context) {
 }
 
 bool syle_vm_run(void *vm, struct vm_run_result *result) {
-    assert(vm == &firmware_vm && result);
+    assert(vm == &firmware_vm && result && machine_configured && !machine_faulted);
+    ++rounds;
     if (fail_round)
         return false;
     ++fmg_observed;
@@ -197,8 +171,7 @@ static void fresh_generation(uint64_t generation, bool usb) {
     /* Do not reset the extracted handler's statics here. */
     memset(&firmware_vm, 0, sizeof firmware_vm);
     memset(&devices, 0, sizeof devices);
-    phase = machine_empty;
-    run_round = NULL;
+    machine_configured = machine_faulted = false;
     machine_flush = NULL;
     machine_quiesce_all = NULL;
     firmware_vm.control.generation = generation;
@@ -231,7 +204,7 @@ static void start_and_stop(void) {
     assert(!fmg_stop(&firmware_vm));
     assert(machine_flushes == 1 && backing_flushes == 1);
     assert(firmware_vm.control.paused && !firmware_vm.control.running &&
-           phase == machine_quiesced && quiesces == 1);
+           machine_configured && !machine_faulted && quiesces == 1);
 }
 
 #ifndef SYLE_BOOT_PERF
@@ -239,7 +212,7 @@ static void test_serial(const char *name) {
     fresh_generation(1, false);
     if (!strcmp(name, "stop-before-start")) {
         assert(!fmg_stop(&firmware_vm));
-        assert(phase == machine_empty && !machine_flushes && backing_flushes == 1 && !quiesces && final_frames == 1);
+        assert(!machine_configured && !machine_flushes && backing_flushes == 1 && !quiesces && final_frames == 1);
         return;
     }
     if (!strcmp(name, "stop-flush-failed")) {
@@ -248,32 +221,32 @@ static void test_serial(const char *name) {
         fail_stop_flush = true;
         assert(fmg_stop(&firmware_vm) && firmware_vm.control.failed && !firmware_vm.control.paused);
         assert(machine_flushes == 1 && backing_flushes == 1 && quiesces == 1 && final_frames == 1);
-        assert(phase == machine_faulted && firmware_vm.control.stop_hash == 0);
+        assert(machine_faulted && firmware_vm.control.stop_hash == 0);
         return;
     }
     if (!strcmp(name, "start-after-create")) {
         assert(fmg_uefi_configure_machine(&firmware_vm));
-        assert(phase == machine_configured && configurations == 1 && !rounds);
+        assert(machine_configured && !machine_faulted && configurations == 1 && !rounds);
         assert(!fmg_start(&firmware_vm) && configurations == 1 && rounds == 1);
-        assert(!fmg_stop(&firmware_vm) && phase == machine_quiesced && quiesces == 1);
+        assert(!fmg_stop(&firmware_vm) && machine_configured && !machine_faulted && quiesces == 1);
         return;
     }
     if (!strcmp(name, "stop-quiesce-failed")) {
         assert(!fmg_start(&firmware_vm));
         fail_final_display = true;
         assert(fmg_stop(&firmware_vm) && firmware_vm.control.failed && !firmware_vm.control.paused);
-        assert(phase == machine_faulted && quiesces == 1 && final_frames == 1);
+        assert(machine_faulted && quiesces == 1 && final_frames == 1);
         assert(!machine_flushes && !backing_flushes && firmware_vm.control.stop_hash == 0);
         return;
     }
     start_and_stop();
     assert(final_frames == 1);
-    fail_start = !strcmp(name, "start-failed");
+    machine_faulted = !strcmp(name, "resume-machine-fault");
     fail_round = !strcmp(name, "round-failed");
     fail_display = !strcmp(name, "graphics-failed");
-    if (fail_start || fail_round || fail_display) {
+    if (machine_faulted || fail_round || fail_display) {
         assert(fmg_start(&firmware_vm) && firmware_vm.control.failed && firmware_vm.control.paused);
-        assert(resume_logs == 0 && rounds == (fail_start ? 1u : 2u));
+        assert(resume_logs == 0 && rounds == (machine_faulted ? 1u : 2u));
         return;
     }
     assert(!strcmp(name, "normal"));
@@ -304,9 +277,9 @@ static void test_windows(const char *name) {
     } else {
         first_checkpoint_busy = strcmp(name, "stop-checkpoint") && strcmp(name, "checkpoint");
         assert(!fmg_start(&firmware_vm) && services == 1 && resume_logs == 0);
-        assert(!firmware_vm.control.paused && phase == machine_running);
+        assert(!firmware_vm.control.paused && firmware_vm.control.running && machine_configured && !machine_faulted);
         if (stop_mid) {
-            assert(!fmg_stop(&firmware_vm) && quiesces == 2 && phase == machine_quiesced);
+            assert(!fmg_stop(&firmware_vm) && quiesces == 2 && machine_configured && !machine_faulted);
             assert(firmware_vm.control.paused && !firmware_vm.control.running && resume_logs == 0);
         }
         if (service_failed) {
