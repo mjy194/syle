@@ -1,3 +1,4 @@
+#include "../../hvpp/boot/persistent_runtime.h"
 #include "../../hvpp/boot/guest_irq_runtime.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
@@ -14,7 +15,11 @@ static bool win_io_enqueue(void *context,uint8_t vector){
 static bool firmware_irq_line(struct firmware_vm *vm,unsigned pin,bool level){
  return ioapic_set_irq(&vm->devices.state->ioapic.io,pin,level);
 }
-#include "adapter.inc"
+static bool persistent_ioapic_irq5(void *ctx,bool level){return firmware_irq_line(ctx,5,level);}
+static bool persistent_irq(struct firmware_vm *vm,bool level){
+ return syle_persistent_irq(vm->devices.state->legacy_ready,&vm->devices.state->legacy.master,level,vm,
+                            persistent_ioapic_irq5,pm04_level5);
+}
 static void prepare(struct firmware_vm *vm,unsigned vector){
  guest_apic_init(&vm->bsp.lapic,0);
  assert(lapic_write(&vm->bsp.lapic.irq,0x80f,0x1ff));

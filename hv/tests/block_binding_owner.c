@@ -1,3 +1,4 @@
+#include "../../hvpp/boot/persistent_runtime.h"
 #include "../core/firmware_vm.h"
 #include <assert.h>
 #include <stdio.h>
@@ -30,7 +31,18 @@ bool vrwt_init(struct vrwt *disk,struct vro_io io,struct vrw_store store){
  assert(store.sectors==100&&store.ctx==(disk==a.devices.disk?(void*)&a.devices.backing:(void*)&b.devices.backing));
  return init_ok;
 }
-#include "adapter.inc"
+static bool persistent_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *seed,size_t size,bool retain){
+ const struct syle_persistent_block_ops ops={host_block_bind,host_block_take,host_block_close,vrwt_init};
+#ifdef SYLE_BOOT_PERF
+ return syle_persistent_init(&vm->devices.backing,vm->devices.disk,io,seed,size,retain,&boot_store,true,&ops);
+#else
+ return syle_persistent_init(&vm->devices.backing,vm->devices.disk,io,seed,size,retain,0,false,&ops);
+#endif
+}
+static bool persistent_store_close(struct firmware_vm *vm){
+ const struct syle_persistent_block_ops ops={.close=host_block_close};
+ return syle_persistent_store_close(&vm->devices.backing,&ops);
+}
 static bool prepare(struct firmware_vm *vm,bool retain){
  static const uint8_t seed=0;
  return persistent_init(vm,(struct vro_io){0},&seed,64u*1024u*1024u,retain);

@@ -1,3 +1,4 @@
+#include "../../hvpp/boot/persistent_runtime.h"
 #include "../core/firmware_vm.h"
 #include "../arch/x86/vmx/io_instruction.h"
 #include "../arch/x86/vmx/retire.h"
@@ -50,7 +51,30 @@ static bool flush(void *context){
 static bool fail_drain;
 static bool persistent_drain(struct firmware_vm *vm){assert(vm==&a||vm==&b);reenter(3);return !fail_drain;}
 #endif
-#include "adapter.inc"
+static size_t test_fetch(void *ctx,uint64_t rip,uint8_t bytes[15]){
+ (void)ctx;return io_instruction_fetch(rip,bytes);
+}
+static bool test_read(void *ctx,uint32_t field,uint64_t *value){
+ (void)ctx;return rd(field,value);
+}
+#ifdef SYLE_BOOT_PERF
+static bool test_drain(void *ctx){return persistent_drain(ctx);}
+#endif
+static struct syle_persistent_platform_io test_io(struct firmware_vm *vm){
+ return (struct syle_persistent_platform_io){.ctx=vm,.io_fetch=test_fetch,.vmread=test_read,.vmwrite=irq_write,
+#ifdef SYLE_BOOT_PERF
+ .drain=test_drain,
+#endif
+ };
+}
+static bool persistent_cpu_reset(struct firmware_vm *vm,uint64_t regs[15],uint64_t rip,uint64_t q,unsigned len){
+ const struct syle_persistent_platform_io io=test_io(vm);
+ return syle_persistent_cpu_reset(&vm->platform_control,&vm->devices.backing,regs,rip,q,len,&io);
+}
+static bool persistent_cpu_config_probe(struct firmware_vm *vm,uint64_t regs[15],uint64_t rip,uint64_t q,unsigned len){
+ const struct syle_persistent_platform_io io=test_io(vm);
+ return syle_persistent_cpu_config_probe(&vm->platform_control,&vm->devices.backing,regs,rip,q,len,&io);
+}
 static bool access(struct firmware_vm *vm,unsigned port,bool read,uint64_t *value){
  uint64_t g[15]={*value};g[3]=port;input=read;
  uint64_t q=((uint64_t)port<<16)|(read?8:0);

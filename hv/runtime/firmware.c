@@ -961,7 +961,98 @@ static bool console_config(uint64_t rip,uint64_t q,unsigned len){return console_
 static bool console_poll(void){return syle_console_poll(&firmware_vm.devices.state->console,0,0);}
 #endif
 #ifdef SYLE_FIRMWARE_DISK
-#include "../firmware_persistent_observe.inc"
+#include "../../hvpp/boot/persistent_runtime.h"
+#include "../../hvpp/boot/firmware_ram_adapter.h"
+#include "../../include/syle/host_log.h"
+
+#ifdef SYLE_WINDOWS_GUEST
+static bool firmware_irq_line(struct firmware_vm*,unsigned,bool);
+static bool win_irq_active(void);
+#endif
+static bool persistent_irq(struct firmware_vm*,bool);
+#ifdef SYLE_BOOT_PERF
+static bool persistent_drain(struct firmware_vm*);
+/* Transfer the early binding once, retaining driver and DMA ownership. */
+static struct host_block_binding boot_store;
+void firmware_early_storage(void){
+ log_text("EARLY.PAGING_READY storage_probe_begin\n");
+ if(!host_block_bind(&boot_store))log_text("EARLY.STORAGE_PROBE_FAILED\n");
+}
+#endif
+
+static bool persistent_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *seed,size_t n,bool retain){
+ const struct syle_persistent_block_ops ops={host_block_bind,host_block_take,host_block_close,vrwt_init};
+#ifdef SYLE_BOOT_PERF
+ return syle_persistent_init(&vm->devices.backing,vm->devices.disk,io,seed,n,retain,&boot_store,true,&ops);
+#else
+ return syle_persistent_init(&vm->devices.backing,vm->devices.disk,io,seed,n,retain,0,false,&ops);
+#endif
+}
+static bool persistent_store_close(struct firmware_vm *vm){
+ const struct syle_persistent_block_ops ops={.close=host_block_close};
+ return syle_persistent_store_close(&vm->devices.backing,&ops);
+}
+#include "../firmware_disk_observe.inc"
+#ifdef SYLE_WINDOWS_GUEST
+static bool persistent_ioapic_irq5(void *ctx,bool level){
+ return firmware_irq_line(ctx,5,level);
+}
+#endif
+static bool persistent_irq(struct firmware_vm *vm,bool level){
+ return syle_persistent_irq(vm->devices.state->legacy_ready,&vm->devices.state->legacy.master,level,vm,
+#ifdef SYLE_WINDOWS_GUEST
+                           persistent_ioapic_irq5,
+#else
+                           0,
+#endif
+                           pm04_level5);
+}
+#ifdef SYLE_BOOT_PERF
+static void persistent_job(void*);
+static bool persistent_busy(const struct firmware_vm *vm){
+ const struct syle_persistent_work_ops ops={.busy=firmware_block_work_busy};
+ return syle_persistent_busy(&vm->devices.backing,vm->devices.state?&vm->devices.state->block_work:0,vm->devices.disk,&ops);
+}
+static bool persistent_service(struct firmware_vm *vm){
+ const struct syle_persistent_work_ops ops={.service=firmware_block_work_service};
+ return syle_persistent_service(&vm->devices.backing,vm->devices.state?&vm->devices.state->block_work:0,
+                                vm->devices.disk,persistent_job,vm,&ops);
+}
+static bool persistent_drain(struct firmware_vm *vm){
+ const struct syle_persistent_work_ops ops={firmware_block_work_busy,firmware_block_work_service};
+ return syle_persistent_drain(&vm->devices.backing,vm->devices.state?&vm->devices.state->block_work:0,
+                              vm->devices.disk,persistent_job,vm,&ops);
+}
+static bool persistent_drain_adapter(void *context){return persistent_drain(context);}
+#endif
+static bool persistent_platform_read(void *context,uint32_t field,uint64_t *value){
+ (void)context;return rd(field,value);
+}
+static size_t persistent_platform_fetch(void *context,uint64_t rip,uint8_t bytes[15]){
+ (void)context;return io_instruction_fetch(rip,bytes);
+}
+static struct syle_persistent_platform_io persistent_platform_callbacks(struct firmware_vm *vm){
+ return (struct syle_persistent_platform_io){.ctx=vm,.io_fetch=persistent_platform_fetch,
+     .vmread=persistent_platform_read,.vmwrite=irq_write,
+#ifdef SYLE_BOOT_PERF
+     .drain=persistent_drain_adapter,
+#endif
+ };
+}
+static bool persistent_cpu_reset(struct firmware_vm *vm,uint64_t *regs,uint64_t rip,uint64_t q,unsigned len){
+ const struct syle_persistent_platform_io io=persistent_platform_callbacks(vm);
+ return syle_persistent_cpu_reset(&vm->platform_control,&vm->devices.backing,regs,rip,q,len,&io);
+}
+static bool persistent_reset(uint64_t rip,uint64_t q,unsigned len){
+ return persistent_cpu_reset(&firmware_vm,firmware_vm.bsp.native.gpr,rip,q,len);
+}
+static bool persistent_cpu_config_probe(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ const struct syle_persistent_platform_io io=persistent_platform_callbacks(vm);
+ return syle_persistent_cpu_config_probe(&vm->platform_control,&vm->devices.backing,g,rip,q,len,&io);
+}
+static bool persistent_config_probe(uint64_t rip,uint64_t q,unsigned len){
+ return irq_identity()&&persistent_cpu_config_probe(&firmware_vm,firmware_vm.bsp.native.gpr,rip,q,len);
+}
 #include "firmware_gp_policy.h"
 #include "../../hvpp/boot/exception_handler.h"
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){

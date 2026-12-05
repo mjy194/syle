@@ -36,6 +36,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/boot/hpet_runtime.cpp
     ${hvpp}/boot/firmware_observe.cpp
     ${hvpp}/boot/runtime_parallel.cpp
+    ${hvpp}/boot/persistent_runtime.cpp
     ${hvpp}/boot/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
     ${hvpp}/vm/devices/acpi_tables.cpp

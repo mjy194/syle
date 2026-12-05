@@ -17,7 +17,18 @@ for name in files:
  source = repo / name
  if source.suffix == ".mk":
      source = repo / "experiments/efi-make" / source.name
+ elif name in {"hv/firmware_persistent_observe.inc", "hv/firmware_disk_observe.inc"}:
+     # The frozen persistent adapter and its disk caller share the old ABI.
+     source = repo / "hv/experiments/quiet" / source.name
  shutil.copy2(source, target)
+for name in ("firmware_persistent_observe.inc", "firmware_disk_observe.inc"):
+ observer=dest/'hv'/name
+ text=observer.read_text().replace('#include "../../../hvpp/', '#include "../hvpp/')
+ text=text.replace('#include "../../../include/', '#include "../include/')
+ observer.write_text(text.replace('#include "../../', '#include "'))
+makefile=dest/'efi/firmware-persistent.mk'
+makefile.write_text(makefile.read_text().replace('../hv/experiments/quiet/firmware_persistent_observe.inc',
+                                              '../hv/firmware_persistent_observe.inc'))
 f=dest/'hv/firmware_ovmf_quiet_observe.c';s=f.read_text().replace('#include "firmware_disk_observe.inc"','#include "firmware_persistent_observe.inc"')
 s=once(s,'if(console_matches("\\nSYLE_LINUX_DISK_COMMAND_OK_20261118\\r\\n") && console_matches("\\nLinux\\r\\n") && console_matches("\\n6.12.0-syle-efi1\\r\\n") && console_matches("\\n# ")>=4)', 'if(persistent_reboot)')
 s=once(s,'  if(port>=0x3f8', '  if(port==0x64||port==0xcf9)return persistent_reset(rip,q,(unsigned)len);\n  if(port>=0x3f8') if '  if(port>=0x3f8' in s else once(s,'  if(port==0x80||','  if(port==0x64||port==0xcf9)return persistent_reset(rip,q,(unsigned)len);\n  if(port==0x80||')

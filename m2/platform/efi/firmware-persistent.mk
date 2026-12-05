@@ -1,6 +1,6 @@
 # After firmware-disk.mk. Explicit native PIO backing + guest IRQ5.
 build/fdisk-observer.o: KFLAGS += -DSYLE_FIRMWARE_PERSISTENT
-build/fdisk-observer.o: ../hv/firmware_persistent_observe.inc
+build/fdisk-observer.o: ../hv/experiments/quiet/firmware_persistent_observe.inc
 build/fdisk-rw-backend.o: ../hv/devices/virtio_blk/rw_backend.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/fdisk-rw-transport.o: ../hv/devices/virtio_blk/rw_transport.c | build
