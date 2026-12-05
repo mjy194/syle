@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include "firmware_memory.h"
 #include "arch/x86/paging_mode.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct fmm_paging_policy {
  struct x86_paging_mode_policy mode;
  uint64_t reserved_entry_bits;
@@ -26,11 +29,9 @@ struct fmm_memory {
  bool (*nested_ram)(uint64_t,unsigned,uint64_t *);
  bool ap_startup_cache_state; /* Permit reset CD/NW while walking the AP startup mappings. */
 };
-#ifdef SYLE_WINDOWS_GUEST
 /* Pinned single-page RAM operand; permissions and A/D updates validated first.
  * Caller keeps guest execution serialized until consuming the returned pointer. */
 bool fmm_prepare_ram_operand(const struct fmm_memory*,uint64_t,unsigned,bool,uint8_t **);
-#endif
 bool fmm_nested_device_access(const struct fmm_memory*,uint64_t,unsigned,bool,uint64_t,uint64_t,uint64_t);
 /* Native address space only (nested_ram must be NULL).
  * Validate the full device access, then commit missing page-table A/D bits.
@@ -97,4 +98,7 @@ bool fmm_diagnose_vars_write(const struct fmm_memory*,uint64_t linear,uint64_t e
 struct fmm_code_diagnostic {struct fmm_vars_diagnostic walk;bool code_backing_ok,byte_ok;uint8_t original;};
 bool fmm_diagnose_code_write(const struct fmm_memory*,uint64_t linear,uint64_t expected_gpa,
  struct fmm_code_diagnostic*);
+#ifdef __cplusplus
+}
+#endif
 #endif

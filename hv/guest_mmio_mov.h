@@ -20,6 +20,9 @@ struct guest_mmio_mov {
     bool write, immediate, address32, zero_extend;
     uint8_t destination_width; /* MOVZX destination; width remains the device access size. */
 };
+#ifdef __cplusplus
+extern "C" {
+#endif
 bool guest_mmio_mov_decode(const uint8_t *,size_t available,uint64_t rip,
                           const uint64_t gpr[16],struct guest_mmio_mov *);
 /* Build the destination GPR value for a validated load. Caller commits only
@@ -27,4 +30,7 @@ bool guest_mmio_mov_decode(const uint8_t *,size_t available,uint64_t rip,
  * 32-bit writes zero extend. False leaves output unchanged. */
 bool guest_mmio_mov_load_value(const struct guest_mmio_mov *,uint64_t old_reg,
                               uint64_t loaded,uint64_t *new_reg);
+#ifdef __cplusplus
+}
+#endif
 #endif

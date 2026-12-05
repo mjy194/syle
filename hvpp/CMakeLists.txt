@@ -21,3 +21,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/legacy_bridge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/compat/device_bridge.cpp)
+
+
+# The pure MOV planner is shared by both the base and full UEFI runtime.
+target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/guest_mmio_mov.cpp)

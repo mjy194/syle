@@ -5,8 +5,8 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" \
- "$here/../../hv/guest_mmio_mov.c" "$here/../../hv/firmware_apic_guard.c" "$here/../../hvpp/vm/vcpu/guest_apic.c" "$here/../../hv/lapic.c" "$here/../../hv/lapic_timer.c" \
+ "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/boot/firmware_memory_backing.cpp" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" "$here/../../hvpp/vm/vmem/mmio_memory.cpp" \
+ "$here/../../hvpp/vm/vmem/guest_mmio_mov.cpp" "$here/../../hv/firmware_apic_guard.c" "$here/../../hvpp/vm/vcpu/guest_apic.c" "$here/../../hv/lapic.c" "$here/../../hv/lapic_timer.c" \
  "$here/../../hv/firmware_timer_100m.c" "$here/../../hv/firmware_timer_100m_mmio.c" "$here/../../hv/firmware_accessed_cas.c" \
  "$here/../../hv/firmware_apic_accessed.c" "$here/../../hv/firmware_apic_accessed_transaction.c" "$here/firmware_apic_accessed.c" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"

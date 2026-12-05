@@ -27,6 +27,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/vmx_policy.c
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
+    ${hvpp}/boot/firmware_memory_backing.cpp
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
@@ -71,7 +72,6 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_apic_guard.c
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
-    ${hv}/guest_mmio_mov.c
     ${hvpp}/vm/vcpu/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
@@ -133,6 +133,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_boot_cpu.c
     ${hv}/firmware_cpu_mode.c
     ${hv}/firmware_mmio_memory.c
+    ${hvpp}/vm/vmem/mmio_memory.cpp
     ${hv}/firmware_active_cpu_tsc.c
     ${hv}/linux_microcode_model.c
     ${hv}/linux_cpu_commit.c
@@ -165,6 +166,7 @@ set_property(SOURCE
     ${hvpp}/compat/memory_bridge.cpp
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
+    ${hvpp}/boot/firmware_memory_backing.cpp
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
@@ -201,7 +203,7 @@ set_property(SOURCE
     ${hv}/firmware_apic_guard.c
     ${hv}/firmware_timer_100m.c
     ${hv}/firmware_timer_100m_mmio.c
-    ${hv}/guest_mmio_mov.c
+    ${hvpp}/vm/vmem/guest_mmio_mov.cpp
     ${hvpp}/vm/vcpu/lapic_transfer.c
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/lapic_handoff.cpp
