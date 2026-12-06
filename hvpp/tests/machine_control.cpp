@@ -1,4 +1,5 @@
 #include "../mach/firmware_machine.h"
+#include "../mach/mach_mem_api.h"
 #include "../mach/umach.hpp"
 #include "../hv/host_mp.hpp"
 
@@ -90,6 +91,23 @@ bool host_pointer_read(host_pointer_sample *v) {
     return true;
 }
 
+volatile uint64_t lvn_armed_rip = 0;
+static fwm_cpp_lifecycle_ops captured_memory{};
+static firmware_disk_device fake_disk{};
+static bool pt_busy = false, dma_busy = false, quiesce_ok = true;
+static bool stub_pt_active() { return pt_busy; }
+static bool stub_dma_active() { return dma_busy; }
+static bool stub_quiesce_dma() { return quiesce_ok; }
+
+extern "C" {
+vm_device_state *syle_vm_create_devices() { return &devices; }
+bool syle_firmware_reserve(firmware_vm *v, uint64_t, bool *, uint64_t *, const syle_firmware_reserve_ops *o) {
+    assert(v == &vm && o && o->memory);
+    captured_memory = *o->memory;
+    return true;
+}
+}
+
 bool syle::hv_runtime::invalidate_root(uint64_t root) noexcept {
     assert(root == mem.eptp);
     ++shootdowns;
@@ -147,5 +165,55 @@ int main() {
     restart = false;
     deny_detach = true;
     assert(syle_machine_release(&controller) == 1 && stage == 3 && !active && enters == leaves + 1);
+    // Verify syle_machine_reserve_runtime owns fwm_cpp_lifecycle_ops directly and reads live lvn_armed_rip / vcpu_count.
+    static firmware_ap_cpu aps[3]{};
+    vm.aps = aps;
+    backing.disk = &fake_disk;
+    lvh_context bsp_host{};
+    bsp_host.vmcs.detached = true;
+    bool res_ready = true;
+    syle_machine_host reserve_host{};
+    reserve_host.bsp = &bsp_host;
+    reserve_host.cpus = 1;
+    const syle_machine_reserve reserve{
+        .host = reserve_host,
+        .sync = {.vm = &vm, .host_aps = 0, .guest_aps = 0, .armed_rip = 0,
+                 .controller = [](void *v) { return v == &vm; }, .host_ap_ready = nullptr},
+        .host_vcpus = 0, .vcpu_default = 1, .vcpu_capacity = 4, .nested_capacity = 0,
+        .memory_layout_size = sizeof(firmware_memory), .disk_layout_size = sizeof(firmware_disk_device),
+        .resources_ready = &res_ready, .retain = false,
+        .pt_active = stub_pt_active, .dma_active = stub_dma_active, .quiesce_dma = stub_quiesce_dma,
+        .fresh = nullptr, .display_reset = nullptr,
+    };
+    stage = 3; // syle_firmware_work_idle returns true when stage == 3
+    bool retain_out = false;
+    uint64_t baseline_out = 0;
+    assert(syle_machine_reserve_runtime(&vm, SYLE_GUEST_BOOT_PROFILE, &retain_out, &baseline_out, &reserve));
+    assert(captured_memory.context == &vm && captured_memory.can_release && captured_memory.can_retain &&
+           captured_memory.quiescent && captured_memory.invalidate);
+    // Live lvn_armed_rip blocks quiescent & invalidate even though sync.armed_rip was 0 at reserve.
+    lvn_armed_rip = 0x1000;
+    assert(!captured_memory.quiescent(&vm, &mem));
+    assert(!captured_memory.invalidate(&vm, &mem, mem.eptp));
+    lvn_armed_rip = 0;
+    assert(captured_memory.quiescent(&vm, &mem));
+    assert(captured_memory.invalidate(&vm, &mem, mem.eptp) && shootdowns == 2);
+    // Live vcpu_count update after reserve is honored by can_release/can_retain.
+    build.guest_smp = true;
+    vm.vcpu_count = 3;
+    vm.aps[1].page = 0x5000;
+    assert(!captured_memory.can_release(&vm, &mem));
+    assert(!captured_memory.can_retain(&vm, &mem));
+    vm.aps[1].page = 0;
+    pt_busy = true;
+    assert(!captured_memory.can_release(&vm, &mem));
+    pt_busy = false;
+    assert(captured_memory.can_release(&vm, &mem));
+    quiesce_ok = false;
+    assert(!captured_memory.can_retain(&vm, &mem));
+    quiesce_ok = true;
+    assert(captured_memory.can_retain(&vm, &mem));
+
     std::puts("Machine scope: capability menu, CREATE/STOP, S5 warm release/create and failed detach PASS");
+    return 0;
 }

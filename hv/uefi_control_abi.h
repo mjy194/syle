@@ -46,8 +46,6 @@ struct syle_uefi_control_io {
     bool (*present_final)(struct firmware_memory *, const struct frfb_state *, uint64_t, bool);
     void (*block_job)(void *);
     bool (*snapshot)(void *, uint64_t *);
-    void (*stopped)(void *);
-    void (*failure)(void *, unsigned);
     bool (*reserve)(void *, uint64_t, bool *retain_baseline, uint64_t *baseline);
     void (*prepare_started)(void *);
     bool (*activate)(void *);

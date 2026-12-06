@@ -16,7 +16,8 @@
  * The separate memory_lifecycle test exercises the real C++/page allocator. */
 VM_TEST_FIXTURE(firmware_vm,0);
 static struct firmware_host_pool host_pool;
-static bool fmg_bind_dispatch(struct firmware_vm *vm) { return vm == &firmware_vm; }
+bool syle_firmware_bind_dispatch(struct firmware_vm *vm) { return vm == &firmware_vm; }
+void syle_round_failure(struct firmware_vm *vm, unsigned line) { (void)vm; (void)line; }
 static struct lhcr_source clock_source;
 bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
     assert(ctx == &clock_source && sample); return true;
@@ -205,20 +206,9 @@ static void fmg_prepare_started(void *ctx){
  perf_begin();
 #endif
 }
-#ifdef SYLE_GUEST_SMP
-static void fmg_report_ap_create(const struct firmware_vm *vm){
- for(unsigned id=1;id<FW_CPU_COUNT;id++){
-  log_text("FMG.AP parked vmcs=");log_hex(vm->aps[id-1].page);
-  log_text(" ept=");log_hex(vm->memory->eptp);log_text(" cpu=");log_hex(id);log_text("\n");
- }
-}
-#endif
 static bool fmg_activate(void *ctx){
  const struct syle_firmware_activate_ops ops={
-  .prepare=fmg_prepare_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,.bind_dispatch=fmg_bind_dispatch,
-#ifdef SYLE_GUEST_SMP
-  .report_aps=fmg_report_ap_create,
-#endif
+  .prepare=fmg_prepare_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,
  };
  return syle_firmware_activate(ctx,&ops);
 }

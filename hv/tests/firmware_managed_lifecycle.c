@@ -36,16 +36,15 @@ static void fatal(void) { assert(!"unexpected hardware failure"); }
 static struct host_context fmg_enter(void) { return (struct host_context){true}; }
 static void fmg_leave(struct host_context *saved) { assert(saved->entered); }
 
-static void log_text(const char *text) {
+void log_text(const char *text) {
     if (!strncmp(text, "FMG.RESUME ", sizeof("FMG.RESUME ") - 1))
         ++resume_logs;
 }
 
-static void log_hex(uint64_t value) { (void)value; }
-static int fmg_failed_step(struct firmware_vm *vm, unsigned line) {
+void log_hex(uint64_t value) { (void)value; }
+void syle_round_failure(struct firmware_vm *vm, unsigned line) {
     (void)line;
     vm->control.failed = true;
-    return 1;
 }
 
 static bool fmg_snapshot(struct firmware_vm *vm, uint64_t *out) {
@@ -219,23 +218,13 @@ static void fmg_reboot_host(void){
  fatal();
 }
 #endif
-#ifdef SYLE_RUNTIME_SMP
-static unsigned fmg_halted_aps(const struct firmware_vm *vm,unsigned count){
- unsigned halted=0;
- for(unsigned i=0;i+1<count;i++){
-  const struct firmware_ap_cpu *ap=&vm->aps[i];
-  if(ap->starts&&ap->last_reason==12&&!ap->initialized&&!ap->runnable&&!ap->halt_if)halted++;
- }
- return halted;
-}
-#endif
 static int fmg_start(void *ctx){
  if(ctx!=&firmware_vm)return 1;
  struct firmware_vm *vm=ctx;
  struct host_context saved=fmg_enter();
  static struct syle_firmware_start_state state;
  const struct syle_firmware_start_io ops={
-  .safe=safe,.log=log_text,.hex=log_hex,.failed=fmg_failed_step,
+  .safe=safe,.log=log_text,.hex=log_hex,
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .power_menu=true,.restart_host=win_restart_host,.mouse_down=&menu_mouse_down,
   .quiesce_restart=pci_pt_quiesce_restart,.display_revoke=firmware_display_revoke,
@@ -245,7 +234,7 @@ static int fmg_start(void *ctx){
 #endif
 #endif
 #ifdef SYLE_RUNTIME_SMP
-  .runtime_smp=true,.vcpu_count=FW_CPU_COUNT,.halted_aps=fmg_halted_aps,
+  .runtime_smp=true,.vcpu_count=FW_CPU_COUNT,
 #endif
 #ifdef SYLE_FIRMWARE_GRAPHICS
   .display=firmware_display_present,
@@ -274,10 +263,6 @@ static int fmg_start(void *ctx){
  return result;
 }
 static bool fmg_stop_snapshot(void *ctx,uint64_t *out){return fmg_snapshot(ctx,out);}
-static void fmg_stopped(void *ctx){
- const struct firmware_vm *vm=ctx;
- log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");
-}
 static int fmg_stop(void*ctx){
  if(ctx!=&firmware_vm)return 1;
  struct firmware_vm *vm=ctx;
@@ -288,7 +273,6 @@ static int fmg_stop(void*ctx){
 }
 
 
-static void report_failure(void *ctx, unsigned line) { (void)fmg_failed_step(ctx, line); }
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
         .ctx = &firmware_vm, .state = &firmware_vm.control,
@@ -299,7 +283,7 @@ struct syle_uefi_control_io *syle_uefi_control_provider(void) {
 #ifdef SYLE_FIRMWARE_GRAPHICS
         .present_final = firmware_display_present,
 #endif
-        .entry_observed = &fmg_observed, .stopped = fmg_stopped, .failure = report_failure,
+        .entry_observed = &fmg_observed,
     };
     return &io;
 }

@@ -20,9 +20,7 @@ bool syle_firmware_reserve(struct firmware_vm *,uint64_t,bool *,uint64_t *,const
 struct syle_firmware_activate_ops {
  bool (*prepare)(struct firmware_vm *);
  void (*failed)(void *);
- void (*report_aps)(const struct firmware_vm *);
  struct lhcr_source *clock;
- bool (*bind_dispatch)(struct firmware_vm *);
 };
 bool syle_firmware_activate(struct firmware_vm *,const struct syle_firmware_activate_ops *);
 bool syle_firmware_clock_sample(void *,uint64_t *);

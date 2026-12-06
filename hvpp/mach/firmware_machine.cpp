@@ -169,14 +169,129 @@ bool attach_boot_storage(firmware_vm &vm, const syle_machine_assembly &o) {
 
 }  // namespace
 
+namespace {
+
+struct memory_lifecycle_binding {
+    firmware_vm *vm{};
+    syle_machine_host host{};
+    syle_machine_sync sync{};
+    bool (*pt_active)(void){};
+    bool (*dma_active)(void){};
+    bool (*quiesce_dma)(void){};
+};
+
+constinit memory_lifecycle_binding memory_binding{};
+
+bool vcpu_detached(const lvh_context &host) {
+    return !host.quarantined && !host.ready && !host.vmcs.page &&
+           (!host.cpu.active || !host.vmcs.eptp || host.vmcs.detached);
+}
+
+bool guest_dirty(void *ptr, unsigned i) {
+    return static_cast<const firmware_vm *>(ptr)->aps[i].execution.state.host_dirty;
+}
+
+syle_execution_sync memory_sync(const syle_machine_sync &s) {
+    syle_execution_sync projected{};
+    projected.ctx = s.vm;
+    projected.vm = s.vm;
+    projected.memory = s.vm->memory;
+    projected.eptp = s.vm->memory->eptp;
+    projected.armed_rip = s.armed_rip;
+    projected.bsp_dirty = s.vm->bsp.state.host_dirty;
+    projected.controller_ready = s.controller;
+    projected.host_aps = s.host_aps;
+    projected.host_ap_ready = s.host_ap_ready;
+    projected.guest_aps = s.guest_aps;
+    projected.guest_ap_dirty = guest_dirty;
+    return projected;
+}
+
+syle_machine_host live_host(const firmware_vm &vm) {
+    auto h = memory_binding.host;
+    if (syle_mach_active_profile()->guest_smp && vm.vcpu_count)
+        h.cpus = vm.vcpu_count;
+    return h;
+}
+
+syle_machine_sync live_sync(const firmware_vm &vm) {
+    auto s = memory_binding.sync;
+    s.armed_rip = lvn_armed_rip;
+    if (syle_mach_active_profile()->guest_smp && vm.vcpu_count)
+        s.guest_aps = vm.vcpu_count - 1;
+    return s;
+}
+
+bool memory_detached(const syle_machine_host &h, const firmware_vm &vm, const firmware_memory *mem) {
+    if (mem != vm.memory || vm.bsp.state.host_dirty || vm.devices->disk_ram.active ||
+        !syle_firmware_work_idle(&vm) || !vcpu_detached(*h.bsp))
+        return false;
+    if (h.ap_host) {
+        if (!h.quiescent())
+            return false;
+        for (unsigned id = 1; id < h.lanes; ++id)
+            if (!vcpu_detached(*h.ap_host(id)))
+                return false;
+    }
+    for (unsigned id = 1; id < h.cpus; ++id)
+        if (vm.aps[id - 1].page || vm.aps[id - 1].execution.state.host_dirty)
+            return false;
+#ifdef SYLE_NESTED_VMX
+    for (unsigned id = 0; vm.nested_enabled && id < h.cpus; ++id) {
+        const auto &n = vm.nested[id];
+        if (n.cpu.page || n.composed.root || n.composed_budget.pages || n.win_ept.root_hpa || n.win_ept.pages)
+            return false;
+    }
+#endif
+    return true;
+}
+
+bool bound_can_release(void *ctx, const firmware_memory *mem) {
+    if (!ctx || ctx != memory_binding.vm)
+        return false;
+    const auto &vm = *static_cast<const firmware_vm *>(ctx);
+    const auto h = live_host(vm);
+    return memory_detached(h, vm, mem) && !vm.devices->backing.store.sectors &&
+           (!memory_binding.pt_active || !memory_binding.pt_active()) &&
+           (!memory_binding.dma_active || !memory_binding.dma_active());
+}
+
+bool bound_can_retain(void *ctx, const firmware_memory *mem) {
+    if (!ctx || ctx != memory_binding.vm)
+        return false;
+    const auto &vm = *static_cast<const firmware_vm *>(ctx);
+    const auto h = live_host(vm);
+    return syle_mach_active_profile()->warm_restart && memory_detached(h, vm, mem) &&
+           (!memory_binding.quiesce_dma || memory_binding.quiesce_dma());
+}
+
+bool bound_quiescent(void *ctx, const firmware_memory *mem) {
+    if (!ctx || ctx != memory_binding.vm)
+        return false;
+    const auto s = live_sync(*static_cast<const firmware_vm *>(ctx));
+    const auto io = memory_sync(s);
+    return syle_execution_quiescent(&io, ctx, mem);
+}
+
+bool bound_invalidate(void *ctx, const firmware_memory *mem, uint64_t root) {
+    if (!ctx || ctx != memory_binding.vm)
+        return false;
+    const auto s = live_sync(*static_cast<const firmware_vm *>(ctx));
+    return syle_machine_memory_invalidate(&s, ctx, mem, root);
+}
+
+}  // namespace
+
 bool syle_machine_reserve_runtime(firmware_vm *vm, uint64_t profile, bool *retain, uint64_t *baseline,
                                   const syle_machine_reserve *o) {
     const auto &build = *syle_mach_active_profile();
-    if (o->memory_layout_size != sizeof *vm->memory || o->disk_layout_size != sizeof *vm->devices->disk ||
+    if (!vm || !o || o->memory_layout_size != sizeof *vm->memory || o->disk_layout_size != sizeof *vm->devices->disk ||
         !syle_firmware_work_idle(vm))
         return false;
     if (o->host_vcpus)
         vm->vcpu_count = o->host_vcpus;
+    memory_binding = {vm, o->host, o->sync, o->pt_active, o->dma_active, o->quiesce_dma};
+    const fwm_cpp_lifecycle_ops memory{vm, bound_can_release, bound_can_retain, bound_quiescent, bound_invalidate};
     const syle_firmware_reserve_ops projected{
         .runtime_smp = build.runtime_smp,
         .nested = build.nested_vmx,
@@ -185,7 +300,7 @@ bool syle_machine_reserve_runtime(firmware_vm *vm, uint64_t profile, bool *retai
         .capacity = o->vcpu_capacity,
         .nested_capacity = o->nested_capacity,
         .resources_ready = o->resources_ready,
-        .memory = o->memory,
+        .memory = &memory,
         .create_devices = [](firmware_vm *target) {
             firmware_vm_bind_devices(target, syle_vm_create_devices());
             return target->devices->state != nullptr;
@@ -361,6 +476,13 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     syle::diag::on_stage("vm_ready");
     *o.observed = 0;
     log("M2 continuous runtime, 64 entries per management call\n");
+    if (syle_mach_active_profile()->guest_smp) {
+        for (unsigned id = 1; id < h.cpus; ++id) {
+            log("FMG.AP parked vmcs="); number(vm.aps[id - 1].page);
+            log(" ept="); number(vm.memory->eptp);
+            log(" cpu="); number(id); log("\n");
+        }
+    }
     return true;
 }
 
@@ -389,31 +511,6 @@ struct digest {
         return true;
     }
 };
-
-bool vcpu_detached(const lvh_context &host) {
-    return !host.quarantined && !host.ready && !host.vmcs.page &&
-           (!host.cpu.active || !host.vmcs.eptp || host.vmcs.detached);
-}
-
-bool guest_dirty(void *ptr, unsigned i) {
-    return static_cast<const firmware_vm *>(ptr)->aps[i].execution.state.host_dirty;
-}
-
-syle_execution_sync memory_sync(const syle_machine_sync &s) {
-    syle_execution_sync projected{};
-    projected.ctx = s.vm;
-    projected.vm = s.vm;
-    projected.memory = s.vm->memory;
-    projected.eptp = s.vm->memory->eptp;
-    projected.armed_rip = s.armed_rip;
-    projected.bsp_dirty = s.vm->bsp.state.host_dirty;
-    projected.controller_ready = s.controller;
-    projected.host_aps = s.host_aps;
-    projected.host_ap_ready = s.host_ap_ready;
-    projected.guest_aps = s.guest_aps;
-    projected.guest_ap_dirty = guest_dirty;
-    return projected;
-}
 
 }  // namespace
 
@@ -550,48 +647,6 @@ void syle_machine_fresh_domain(firmware_vm *vm, bool retain) {
     s.block_work = {};
     s.disk_access = {};
     firmware_control_reset_io(&vm->control);
-}
-
-bool syle_machine_memory_detached(const syle_machine_host *h, const firmware_vm *vm,
-                                  const firmware_memory *mem) {
-    if (!vm || mem != vm->memory || vm->bsp.state.host_dirty || vm->devices->disk_ram.active ||
-        !syle_firmware_work_idle(vm) || !vcpu_detached(*h->bsp))
-        return false;
-    if (h->ap_host) {
-        if (!h->quiescent())
-            return false;
-        for (unsigned id = 1; id < h->lanes; ++id)
-            if (!vcpu_detached(*h->ap_host(id)))
-                return false;
-    }
-    for (unsigned id = 1; id < h->cpus; ++id)
-        if (vm->aps[id - 1].page || vm->aps[id - 1].execution.state.host_dirty)
-            return false;
-#ifdef SYLE_NESTED_VMX
-    for (unsigned id = 0; vm->nested_enabled && id < h->cpus; ++id) {
-        const auto &n = vm->nested[id];
-        if (n.cpu.page || n.composed.root || n.composed_budget.pages || n.win_ept.root_hpa || n.win_ept.pages)
-            return false;
-    }
-#endif
-    return true;
-}
-
-bool syle_machine_memory_can_release(const syle_machine_host *h, const firmware_vm *vm,
-                                     const firmware_memory *mem, bool (*pt)(void), bool (*dma)(void)) {
-    return syle_machine_memory_detached(h, vm, mem) && !vm->devices->backing.store.sectors &&
-           (!pt || !pt()) && (!dma || !dma());
-}
-
-bool syle_machine_memory_can_retain(const syle_machine_host *h, const firmware_vm *vm,
-                                    const firmware_memory *mem, bool (*quiesce_dma)(void)) {
-    return syle_mach_active_profile()->warm_restart && syle_machine_memory_detached(h, vm, mem) &&
-           (!quiesce_dma || quiesce_dma());
-}
-
-bool syle_machine_memory_quiescent(const syle_machine_sync *s, void *ctx, const firmware_memory *mem) {
-    const auto io = memory_sync(*s);
-    return syle_execution_quiescent(&io, ctx, mem);
 }
 
 bool syle_machine_memory_invalidate(const syle_machine_sync *s, void *ctx, const firmware_memory *mem, uint64_t root) {

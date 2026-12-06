@@ -43,8 +43,9 @@ bool syle_uefi_round_bind(struct firmware_vm *vm, struct vm_run_ops *ops) {
     return true;
 }
 static bool snapshot(void *ctx, uint64_t *hash) { assert(ctx == &firmware_vm); *hash = 42; return true; }
-static void stopped(void *ctx) { assert(ctx == &firmware_vm); }
-static void failure(void *ctx, unsigned line) { assert(ctx == &firmware_vm && line != 0); }
+void syle_round_failure(struct firmware_vm *vm, unsigned line) { assert(vm == &firmware_vm && line != 0); }
+void log_text(const char *s) { (void)s; }
+void log_hex(uint64_t v) { (void)v; }
 
 static struct syle_uefi_control_io fixture_io;
 static const struct syle_machine_control fixture_machine = {.vm = &firmware_vm, .io = &fixture_io};
@@ -65,6 +66,6 @@ static struct syle_uefi_control_io fixture_io = {
         .memory_ops = &fixture_memory, .bsp_native = &firmware_vm.bsp.native,
         .bsp_host_dirty = &firmware_vm.bsp.state.host_dirty, .fatal = fixture_fatal,
         .disk_seed = &disk_bytes, .installed = installed, .machine = &fixture_machine, .start = fake_start,
-        .snapshot = snapshot, .stopped = stopped, .failure = failure,
+        .snapshot = snapshot,
 };
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {return &fixture_io;}

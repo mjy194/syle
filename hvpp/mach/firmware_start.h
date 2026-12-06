@@ -15,7 +15,6 @@ struct syle_firmware_start_io {
  bool (*safe)(void);
  void (*log)(const char *);
  void (*hex)(uint64_t);
- int (*failed)(struct firmware_vm *,unsigned);
  void (*block_job)(void *);
  bool (*quiesce_restart)(void);
  void (*display_revoke)(void);
@@ -25,7 +24,6 @@ struct syle_firmware_start_io {
  uint8_t (*ps2_in)(uint16_t);
  bool (*ps2_out)(uint16_t,uint8_t);
  void (*reboot_host)(void);
- unsigned (*halted_aps)(const struct firmware_vm *,unsigned);
  bool (*display)(struct firmware_memory *,const struct frfb_state *,uint64_t,bool);
 };
 struct syle_firmware_start_state {

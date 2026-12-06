@@ -8,6 +8,7 @@ extern "C" {
 #include "../../include/syle/host_memory.h"
 #include "../../hv/linux_host_clock_runtime.h"
 #include "../../include/syle/guest_control.h"
+bool syle_firmware_bind_dispatch(struct firmware_vm *);
 }
 bool syle_firmware_work_idle(const struct firmware_vm *vm){
  return !vm->devices->backing.pending&&!vm->devices->backing.servicing&&
@@ -39,10 +40,9 @@ bool syle_firmware_clock_sample(void *ctx,uint64_t *out){
 }
 bool syle_firmware_activate(struct firmware_vm *vm,const struct syle_firmware_activate_ops *o){
  if(!o->prepare(vm)){vm->control.failed=true;o->failed(vm);return false;}
- if(o->report_aps)o->report_aps(vm);
  if(o->clock->sample&&!syle_vm_bind_clock(o->clock,syle_firmware_clock_sample))return false;
  vm->vm_handle=syle_vm_active_handle();
- return o->bind_dispatch(vm);
+ return syle_firmware_bind_dispatch(vm);
 }
 enum syle_firmware_release_phase syle_firmware_release_prepare(struct firmware_vm *vm,const struct syle_firmware_release_io *o){
  if(!vm->control.owned){

@@ -6,6 +6,20 @@
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
 #include "../../include/syle/guest_control.h"
+void syle_round_failure(struct firmware_vm *, unsigned);
+}
+static int fail_step(firmware_vm *vm, unsigned line) {
+ syle_round_failure(vm, line);
+ return 1;
+}
+static unsigned halted_aps(const firmware_vm *vm, unsigned count) {
+ unsigned halted = 0;
+ for (unsigned i = 0; i + 1 < count; ++i) {
+  const auto &ap = vm->aps[i];
+  if (ap.starts && ap.last_reason == 12 && !ap.initialized && !ap.runnable && !ap.halt_if)
+   ++halted;
+ }
+ return halted;
 }
 static void resume_log(const firmware_vm *vm,uint64_t hash,const syle_firmware_start_io *o){
  o->log("FMG.RESUME same_guest=1 generation=");o->hex(vm->control.generation);
@@ -35,18 +49,18 @@ int syle_firmware_start(struct firmware_vm *vm,struct syle_firmware_start_state 
      vm->devices->state->block_work.checkpoint_pending=true;
      vm->devices->state->block_work.shutdown_barrier=true;
     }
-    if(!o->block_job||!syle_persistent_service(vm,o->block_job)){s->resume_pending_s5=false;return o->failed(vm,__LINE__);}
+    if(!o->block_job||!syle_persistent_service(vm,o->block_job)){s->resume_pending_s5=false;return fail_step(vm,__LINE__);}
     if(syle_persistent_busy(vm)){
      if(resuming){s->resume_pending_s5=true;s->resume_pending_hash=resume_hash;vm->control.paused=false;}
      vm->control.running=true;return result;
     }
    }else{
     o->log("FMG.S5_RECEIVED generation=");o->hex(vm->control.generation);o->log("\n");
-    if(!vm->devices->backing.store.flush(vm->devices->backing.store.ctx))return o->failed(vm,__LINE__);
+    if(!vm->devices->backing.store.flush(vm->devices->backing.store.ctx))return fail_step(vm,__LINE__);
     o->log("FMG.S5_DISK_FLUSHED\n");
    }
    if(!o->boot_perf||!s->logging_poweroff){
-    if(!o->quiesce_restart()){s->resume_pending_s5=false;return o->failed(vm,__LINE__);}
+    if(!o->quiesce_restart()){s->resume_pending_s5=false;return fail_step(vm,__LINE__);}
     o->display_revoke();
     o->output_mode(0);
     if(o->boot_perf)o->usb_commands();
@@ -61,10 +75,10 @@ int syle_firmware_start(struct firmware_vm *vm,struct syle_firmware_start_state 
    *o->mouse_down=(vm->devices->state->ps2.buttons&1)!=0;
    if(o->ps2_in(0x64)!=0xff){
     if(!o->ps2_out(0x64,0x60)||!o->ps2_out(0x60,0x64)){
-     s->resume_pending_s5=false;return o->failed(vm,__LINE__);
+     s->resume_pending_s5=false;return fail_step(vm,__LINE__);
     }
     for(unsigned i=0;i<64&&(o->ps2_in(0x64)&1);i++)(void)o->ps2_in(0x60);
-    if(!o->ps2_out(0x60,0xf4)){s->resume_pending_s5=false;return o->failed(vm,__LINE__);}
+    if(!o->ps2_out(0x60,0xf4)){s->resume_pending_s5=false;return fail_step(vm,__LINE__);}
    }
    if(resuming||(o->boot_perf&&s->resume_pending_s5)){
     resume_log(vm,resuming?resume_hash:s->resume_pending_hash,o);
@@ -73,7 +87,7 @@ int syle_firmware_start(struct firmware_vm *vm,struct syle_firmware_start_state 
    return SYLE_GUEST_POWERED_OFF;
   }
   if(!result&&(vm->platform_control.reboot||power_on)){
-   if(!o->quiesce_restart())return o->failed(vm,__LINE__);
+   if(!o->quiesce_restart())return fail_step(vm,__LINE__);
    if(o->boot_perf)o->usb_commands();
    o->log(power_on?"FMG.POWER_ON previous_generation=":"FMG.RESTART requested generation=");o->hex(vm->control.generation);
    if(!power_on&&o->restart_host){o->log(" target=host\n");o->reboot_host();}
@@ -84,12 +98,12 @@ int syle_firmware_start(struct firmware_vm *vm,struct syle_firmware_start_state 
   result=syle_uefi_control_run(syle_uefi_control_provider(),resuming);
  }
  if(o->runtime_smp&&!result&&vm->bsp_halted&&!vm->reported_halt&&
-    1+o->halted_aps(vm,o->vcpu_count)==o->vcpu_count){
+    1+halted_aps(vm,o->vcpu_count)==o->vcpu_count){
   vm->reported_halt=true;
   o->log("FMG.L1_HALTED cpus=");o->hex(o->vcpu_count);o->log("\n");
  }
  if(o->display&&!result&&!o->display(vm->memory,&vm->devices->state->firmware_config.graphics,
-                                      vm->bsp.firmware_apic.reference,false))result=o->failed(vm,__LINE__);
+                                      vm->bsp.firmware_apic.reference,false))result=fail_step(vm,__LINE__);
  if(o->poll&&!result)o->poll();
  if(!result&&resuming){resume_log(vm,resume_hash,o);vm->control.paused=false;}
  vm->control.running=result==0;

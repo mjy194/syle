@@ -4971,43 +4971,19 @@ static struct syle_machine_sync fmg_sync(void){
 #endif
  };
 }
-static bool fmg_memory_quiescent(void *context,const struct firmware_memory *memory){
- const struct syle_machine_sync sync=fmg_sync();
- return syle_machine_memory_quiescent(&sync,context,memory);
-}
-static bool fmg_memory_invalidate(void *context,const struct firmware_memory *memory,uint64_t root){
- const struct syle_machine_sync sync=fmg_sync();
- return syle_machine_memory_invalidate(&sync,context,memory,root);
-}
-static bool fmg_memory_can_release(void *context,const struct firmware_memory *memory){
- if(context!=&firmware_vm)return false;
- const struct syle_machine_host host=fmg_machine_host();
- return syle_machine_memory_can_release(&host,context,memory,
-#ifdef SYLE_FIRMWARE_PERSISTENT
-  pci_pt_active,host_dma_active
-#else
-  NULL,NULL
-#endif
- );
-}
-static bool fmg_memory_can_retain(void *context,const struct firmware_memory *memory){
- if(context!=&firmware_vm)return false;
- const struct syle_machine_host host=fmg_machine_host();
- return syle_machine_memory_can_retain(&host,context,memory,
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_PERSISTENT)
-  pci_pt_quiesce_restart
-#else
-  NULL
-#endif
- );
-}
 static bool fmg_reserve(void *ctx,uint64_t profile,bool *retain,uint64_t *baseline){
  struct firmware_vm *vm=ctx;
- const struct fwm_cpp_lifecycle_ops memory={vm,fmg_memory_can_release,fmg_memory_can_retain,fmg_memory_quiescent,fmg_memory_invalidate};
  const struct syle_machine_reserve ops={
-  .resources_ready=&host_pool.resources.resources_ready,.memory=&memory,
+  .host=fmg_machine_host(),.sync=fmg_sync(),
+  .resources_ready=&host_pool.resources.resources_ready,
   .memory_layout_size=sizeof(struct firmware_memory),.disk_layout_size=sizeof(firmware_disk_device),
   .fresh=fmg_fresh_domain,.vcpu_default=SYLE_GUEST_VCPU_COUNT,.vcpu_capacity=FW_CPU_CAPACITY,
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  .pt_active=pci_pt_active,.dma_active=host_dma_active,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+  .quiesce_dma=pci_pt_quiesce_restart,
+#endif
+#endif
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .host_vcpus=FMP_HOST_CPUS,
 #endif
@@ -5028,26 +5004,15 @@ static void fmg_prepare_failed(void *ctx){
  log_text("FMG.CREATE_FAILED stage=");log_hex(host_pool.bsp.host.open_stage);log_text("\n");
  fmg_dump_failure_log();
 }
+#ifdef SYLE_BOOT_PERF
 static void fmg_prepare_started(void *ctx){
  (void)ctx;
-#ifdef SYLE_BOOT_PERF
  perf_begin();
-#endif
-}
-#ifdef SYLE_GUEST_SMP
-static void fmg_report_ap_create(const struct firmware_vm *vm){
- for(unsigned id=1;id<FW_CPU_COUNT;id++){
-  log_text("FMG.AP parked vmcs=");log_hex(vm->aps[id-1].page);
-  log_text(" ept=");log_hex(vm->memory->eptp);log_text(" cpu=");log_hex(id);log_text("\n");
- }
 }
 #endif
 static bool fmg_activate(void *ctx){
  const struct syle_firmware_activate_ops ops={
-  .prepare=fmg_build_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,.bind_dispatch=syle_firmware_bind_dispatch,
-#ifdef SYLE_GUEST_SMP
-  .report_aps=fmg_report_ap_create,
-#endif
+  .prepare=fmg_build_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,
  };
  return syle_firmware_activate(ctx,&ops);
 }
@@ -5072,21 +5037,11 @@ static void fmg_reboot_host(void){
  for(;;)__asm__ volatile("cli;hlt");
 }
 #endif
-#ifdef SYLE_RUNTIME_SMP
-static unsigned fmg_halted_aps(const struct firmware_vm *vm,unsigned count){
- unsigned halted=0;
- for(unsigned i=0;i+1<count;i++){
-  const struct firmware_ap_cpu *ap=&vm->aps[i];
-  if(ap->starts&&ap->last_reason==12&&!ap->initialized&&!ap->runnable&&!ap->halt_if)halted++;
- }
- return halted;
-}
-#endif
 static int fmg_start(void *ctx){
  if(ctx!=&firmware_vm)return 1;
  static struct syle_firmware_start_state state;
  const struct syle_firmware_start_io ops={
-  .safe=safe,.log=log_text,.hex=log_hex,.failed=fmg_failed_step,
+  .safe=safe,.log=log_text,.hex=log_hex,
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .power_menu=syle_mach_active_profile()->s5_menu,.restart_host=win_restart_host,.mouse_down=&menu_mouse_down,
   .quiesce_restart=pci_pt_quiesce_restart,.display_revoke=firmware_display_revoke,
@@ -5096,7 +5051,7 @@ static int fmg_start(void *ctx){
 #endif
 #endif
 #ifdef SYLE_RUNTIME_SMP
-  .runtime_smp=true,.vcpu_count=FW_CPU_COUNT,.halted_aps=fmg_halted_aps,
+  .runtime_smp=true,.vcpu_count=FW_CPU_COUNT,
 #endif
 #ifdef SYLE_FIRMWARE_GRAPHICS
   .display=firmware_display_present,
@@ -5106,10 +5061,6 @@ static int fmg_start(void *ctx){
 #endif
  };
  return syle_machine_start(&machine_control,&state,&ops);
-}
-static void fmg_stopped(void *ctx){
- const struct firmware_vm *vm=ctx;
- log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");
 }
 #ifdef SYLE_FAST_REFERENCE
 static uint64_t fmg_release_ref_reads;
@@ -5231,8 +5182,7 @@ static const struct syle_machine_control machine_control={
   .warm=&win_warm_restart,
 #endif
 };
-static void fmg_note_failure(void *ctx,unsigned line){(void)fmg_failed_step(ctx,line);}
-void syle_round_failure(struct firmware_vm *vm,unsigned line){fmg_note_failure(vm,line);}
+void syle_round_failure(struct firmware_vm *vm,unsigned line){(void)fmg_failed_step(vm,line);}
 static void fmg_installed(void *ctx){
  (void)ctx;diag_bind_sink();
 #ifdef SYLE_BOOT_PERF
@@ -5274,7 +5224,10 @@ static struct syle_uefi_control_io control_io={
 #ifdef SYLE_FIRMWARE_GRAPHICS
   .present_final=firmware_display_present,
 #endif
-  .stopped=fmg_stopped,.failure=fmg_note_failure,
-  .reserve=fmg_reserve,.prepare_started=fmg_prepare_started,.activate=fmg_activate,.prepare_failed=fmg_prepare_failed,.prepare_complete=fmg_prepare_complete,
+  .reserve=fmg_reserve,
+#ifdef SYLE_BOOT_PERF
+  .prepare_started=fmg_prepare_started,
+#endif
+  .activate=fmg_activate,.prepare_failed=fmg_prepare_failed,.prepare_complete=fmg_prepare_complete,
 };
 struct syle_uefi_control_io *syle_uefi_control_provider(void){return &control_io;}

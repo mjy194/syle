@@ -63,12 +63,24 @@ struct syle_machine_assembly {
     uint64_t *observed;
 };
 
+struct syle_machine_sync {
+    struct firmware_vm *vm;
+    unsigned host_aps, guest_aps;
+    uint64_t armed_rip;
+    bool (*controller)(void *);
+    bool (*host_ap_ready)(void *, unsigned);
+};
+
 struct syle_machine_reserve {
+    struct syle_machine_host host;
+    struct syle_machine_sync sync;
     unsigned host_vcpus, vcpu_default, vcpu_capacity, nested_capacity;
     size_t memory_layout_size, disk_layout_size;
     const bool *resources_ready;
-    const struct fwm_cpp_lifecycle_ops *memory;
     bool retain;
+    bool (*pt_active)(void);
+    bool (*dma_active)(void);
+    bool (*quiesce_dma)(void);
     void (*fresh)(struct firmware_vm *);
     void (*display_reset)(void);
 };
@@ -77,20 +89,6 @@ bool syle_machine_reserve_runtime(struct firmware_vm *, uint64_t, bool *, uint64
 bool syle_machine_prepare_runtime(struct firmware_vm *, const struct syle_machine_assembly *);
 bool syle_machine_snapshot(const struct syle_machine_host *, struct firmware_vm *, uint64_t *);
 void syle_machine_fresh_domain(struct firmware_vm *, bool retain);
-bool syle_machine_memory_detached(const struct syle_machine_host *, const struct firmware_vm *, const struct firmware_memory *);
-bool syle_machine_memory_can_release(const struct syle_machine_host *, const struct firmware_vm *,
-                                     const struct firmware_memory *, bool (*pt_active)(void), bool (*dma_active)(void));
-bool syle_machine_memory_can_retain(const struct syle_machine_host *, const struct firmware_vm *,
-                                    const struct firmware_memory *, bool (*quiesce_dma)(void));
-
-struct syle_machine_sync {
-    struct firmware_vm *vm;
-    unsigned host_aps, guest_aps;
-    uint64_t armed_rip;
-    bool (*controller)(void *);
-    bool (*host_ap_ready)(void *, unsigned);
-};
-bool syle_machine_memory_quiescent(const struct syle_machine_sync *, void *, const struct firmware_memory *);
 bool syle_machine_memory_invalidate(const struct syle_machine_sync *, void *, const struct firmware_memory *, uint64_t);
 
 struct syle_machine_control {
