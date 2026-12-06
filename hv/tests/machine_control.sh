@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined     -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-sanitize-recover=all     "$root/hvpp/tests/machine_control.cpp" "$root/hvpp/mach/firmware_machine.cpp" -o "$tmp/test"
+python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined     -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-sanitize-recover=all     "$root/hvpp/tests/machine_control.cpp" "$root/hvpp/mach/firmware_machine.cpp" "$root/hvpp/vm/vmem/execution_sync.cpp" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 for shape in base host-only wide serial; do
     set --

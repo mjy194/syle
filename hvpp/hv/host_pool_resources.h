@@ -31,18 +31,6 @@ int syle_host_pool_acquire_cpus(struct syle_host_pool_state *, const struct syle
 /* A failed release retains the baseline and started state for retry. */
 int syle_host_pool_release_cpus(struct syle_host_pool_state *, const struct syle_host_pool_ops *, unsigned cpu_count);
 
-struct sg_memory_ops;
-struct lvn_context;
-struct syle_host_pool_admission {
-    const void *owner;
-    bool owned, host_dirty;
-    const struct sg_memory_ops *memory;
-    struct lvn_context *native;
-    void (*fatal)(void);
-    int (*cpu_resources)(bool, const struct sg_memory_ops *, struct lvn_context *, bool, void (*)(void));
-};
-/* The instance may only acquire or release its own host pool outside VM ownership. */
-int syle_host_pool_change_resources(const struct syle_host_pool_admission *, const void *, bool acquire);
 
 #ifdef __cplusplus
 }

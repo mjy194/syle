@@ -1,3 +1,5 @@
+#include "../../hvpp/support/diag.hpp"
+#include <cstring>
 #include "../../hvpp/vm/bsp_exits.hpp"
 #include "../../hvpp/vm/ap_runtime.h"
 #include "../../hvpp/vm/firmware_observe.h"
@@ -95,9 +97,9 @@ namespace {
         ++commits;
         return false;
     }
-    void observe(syle_bsp_observation what, uint64_t rip) {
-        assert((what == SYLE_BSP_USER_CPUID && rip == 0xfffffffe) || (what == SYLE_BSP_DR6_STEP && rip == 0x1000));
-        ++observed;
+    void diag_text(const char *text) {
+        if (std::strstr(text, "retired_rip=") || std::strstr(text, "guest_read_BS_rip="))
+            ++observed;
     }
     syle_nested_status nested(void *, uint32_t id, uint32_t reason, uint64_t rip, uint32_t len, uint64_t q,
                               uint64_t flags) {
@@ -170,7 +172,6 @@ int main() {
     o.query_cpuid = query;
     o.clock_sync = yes;
     o.irq_identity = identity;
-    o.observation_ok = yes;
     o.tsc_ready = yes;
     o.debug_gate = debug_gate;
     o.invlpg = invlpg;
@@ -179,7 +180,11 @@ int main() {
     o.commit_failed = commit_fail;
     o.trace_text = discard_text;
     o.trace_hex = discard_hex;
-    o.observe = observe;
+    syle_diag_sink sink{};
+    sink.text = diag_text;
+    sink.hex = discard_hex;
+    syle::diag::bind(sink, false);
+    assert(syle::diag::start());
     firmware_exit_frame f{};
     f.rip = 0x1000;
     f.len = 2;
@@ -260,7 +265,7 @@ int main() {
     event = 1;
     assert(!syle_bsp_exit(&cpu, &f, &o));
     event = 0;
-    assert(syle_bsp_exit(&cpu, &f, &o) && last_write == 0x1003 && (cpu.native.gpr[0] & (1u << 14)) && observed == 3);
+    assert(syle_bsp_exit(&cpu, &f, &o) && last_write == 0x1003 && (cpu.native.gpr[0] & (1u << 14)) && observed == 2);
     fail_write = writes + 1;
     assert(!syle_bsp_exit(&cpu, &f, &o) && cpu.debug.failed && cpu.debug_read.failed);
     cpu.debug_read.failed = false;

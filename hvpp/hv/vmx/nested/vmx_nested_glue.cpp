@@ -693,7 +693,17 @@ bool vmx_nested_glue_preempt_ticks(const vmx_nested_glue *g,const nested_l1_cont
  return nested_preempt_ticks(g,ctx,ticks);
 }
 bool vmx_nested_glue_run_entry(const vmx_nested_glue *g){return nested_run_entry(g);}
-bool vmx_nested_glue_resume_slice(const vmx_nested_glue *g){return nested_resume_slice(g);}
+bool vmx_nested_glue_resume_cpu(const vmx_nested_glue *g,unsigned id,bool *resumed){
+ *resumed=false;
+ if(!g->enabled)return true;
+ if(id>=g->cpu_count||!g->cpus||!g->current)return false;
+ if(!g->cpus[id].entry.suspended)return true;
+ auto *previous=*g->current;
+ *resumed=true;*g->current=&g->cpus[id];
+ const bool ok=nested_resume_slice(g);
+ *g->current=previous;
+ return ok;
+}
 syle_nested_status vmx_nested_glue_handle_insn(const vmx_nested_insn_io *io,uint32_t reason,uint64_t rip,
                                              uint32_t len,uint64_t q,uint64_t flags){
  return vmx_nested_execute_root_insn(io,reason,rip,len,q,flags)?SYLE_NESTED_CONTINUE:SYLE_NESTED_FAULT;

@@ -500,7 +500,7 @@ bool syle_bus_pt_cfg_exit(const syle_bus_pt_cfg *ops, unsigned dev, uint64_t g[1
     uint64_t value = g[0];
     if (dev >= 32 || !device_bus.pci_cfg(dev, off, width, !(q & 8u), value))
         return false;
-    if (need_invept && !ops->invalidate())
+    if (need_invept && !ops->synchronize(ops->mem))
         return false;
     if (!ops->commit(nullptr, syle_hw_field_id(SYLE_HW_GUEST_RIP), rip + len))
         return false;

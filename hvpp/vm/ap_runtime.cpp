@@ -1,4 +1,8 @@
 #include "ap_runtime.hpp"
+#include "bus_legacy.h"
+#ifdef SYLE_NESTED_VMX
+#include "../hv/vmx/nested/vmx_nested_glue.h"
+#endif
 
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
@@ -413,8 +417,12 @@ extern "C" bool syle_ap_step(unsigned id, const syle_ap_entry_ops *ops) {
     a.state.id = id;
     if (!a.call(SYLE_AP_SYNC_CLOCK) || !a.call(SYLE_AP_SAMPLE_TIMER) || !a.call(SYLE_AP_SWITCH_IN))
         return false;
-    const bool ok = a.call(SYLE_AP_TRACE_ENTER) && a.call(SYLE_AP_RESUME_NESTED) &&
-                    (a.state.nested || (a.call(SYLE_AP_PRIME) && a.call(SYLE_AP_DRAIN)));
+    bool ok = a.call(SYLE_AP_TRACE_ENTER);
+#ifdef SYLE_NESTED_VMX
+    if (ok && ops->nested)
+        ok = vmx_nested_glue_resume_cpu(ops->nested, id, &a.state.nested);
+#endif
+    ok = ok && (a.state.nested || (a.call(SYLE_AP_PRIME) && a.call(SYLE_AP_DRAIN)));
     const bool left = a.call(SYLE_AP_SWITCH_OUT);
     return a.call(SYLE_AP_TRACE_LEAVE) && left && ok;
 }
@@ -582,6 +590,8 @@ extern "C" bool syle_ap_halt_exit(const syle_ap_cpu_exit *cpu, uint64_t len) {
 }
 
 extern "C" bool syle_ap_mmio_exit(const syle_ap_mmio *ap) {
+    if (!ap || !ap->device)
+        return false;
     static const unsigned indices[] = {0, 2, 3, 1, 15, 6, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14};
     fat_exit e{};
     e.reason = 48;
@@ -604,7 +614,7 @@ extern "C" bool syle_ap_mmio_exit(const syle_ap_mmio *ap) {
     e.vectoring = vector & 0x80000000;
     e.entry_event = event;
     *ap->operand = e.physical;
-    const int status = ap->device(&m, &e, ap->gpr, ap->id);
+    const int status = syle_bus_ap_mmio(ap->device, &m, &e, ap->gpr, ap->id);
     if (status >= 0)
         return status == 1;
     struct guest_mmio_mov mov;

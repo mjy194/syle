@@ -38,7 +38,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/host_reference_clock.cpp
     ${hvpp}/vm/hpet_runtime.cpp
     ${hvpp}/vm/firmware_observe.cpp
-    ${hvpp}/vm/runtime_parallel.cpp
     ${hvpp}/vm/persistent_runtime.cpp
     ${hvpp}/vm/legacy_disk_runtime.cpp
     ${hvpp}/vm/ap_entry_adapter.cpp
@@ -296,11 +295,14 @@ if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
 endif()
 if(HOST_PARALLEL)
-    target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp)
+    target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp ${hvpp}/vm/runtime_parallel.cpp)
+    set_property(SOURCE ${hvpp}/vm/runtime_parallel.cpp ${hvpp}/mach/firmware_machine.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
     set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()
 if(NESTED)
+    set_property(SOURCE ${hvpp}/vm/ap_runtime.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.c
         ${hvpp}/hv/vmx/nested/nested_operand.c ${hvpp}/hv/vmx/nested/nested_vmx.c ${hvpp}/hv/vmx/nested/nested_local_invept.c
         ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp

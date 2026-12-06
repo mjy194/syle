@@ -253,7 +253,7 @@ int main() {
     assert(!syle_ap_lapic_poll(&lapics[0], UINT64_MAX, 0, &backlog, 0, &now, nullptr) && now == 11);
 
     group_fixture f{};
-    const syle_ap_entry_ops ops{&f, group_call};
+    const syle_ap_entry_ops ops{&f, group_call, nullptr};
     assert(syle_ap_group(66, 2, 2, nullptr, &ops) && f.drains == 2 && !f.owner);
     f = {};
     f.reject_receipt = true;

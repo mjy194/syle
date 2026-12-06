@@ -1,10 +1,7 @@
 #include "runtime_parallel.hpp"
-#include "../hv/host_mp.h"
+#include "../hv/host_mp.hpp"
 namespace syle::vm_runtime {
 namespace {
-inline bool lane_collides(const syle_rp_lane_info &a, const syle_rp_lane_info &b) noexcept {
- return a.cpu_page == b.cpu_page || a.vmcs_page == b.vmcs_page || a.tr_base == b.tr_base || a.idt_base == b.idt_base;
-}
 inline uint64_t tsc_overlap_ticks(uint64_t e0, uint64_t x0, uint64_t e1, uint64_t x1, uint64_t unc) noexcept {
  const uint64_t begin = e0 > e1 ? e0 : e1, end = x0 < x1 ? x0 : x1;
  return (end <= begin || end - begin <= 8192u || end - begin - 8192u <= unc) ? 0 : (end - begin);
@@ -56,23 +53,21 @@ bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNE
   jobs[o].active = true; jobs[o].vcpu = ids[o]; jobs[o].tag = vectors[o];
  }
  if (bsp_outcome) { jobs[0].active = true; jobs[0].vcpu = 0; }
- struct batch { const syle_rp_group_ops &ops; bool bsp; } context{ops, bsp_outcome != nullptr};
+ struct batch { const syle_rp_group_ops &ops; bool bsp, remote_failed{}; } context{ops, bsp_outcome != nullptr};
  const syle_hmp_group_ops physical{
   .ctx = &context,
-  .submit = [](void *raw, unsigned owner, unsigned id, unsigned vector) {
-   const auto &r = static_cast<batch *>(raw)->ops;
-   r.submit_remote(r.ctx, owner, id, vector);
-  },
+  .submit = [](void *, unsigned owner, unsigned id, unsigned vector) { syle_hmp_submit_entry(owner, id, vector ? 1 : 2); },
   .local = [](void *raw, unsigned id, lvs_result *out, bool *) {
    const auto &c = *static_cast<batch *>(raw);
    if (!c.bsp) return c.ops.run_local_ap(c.ops.ctx, id, out);
    *out = c.ops.run_bsp(c.ops.ctx);
    return true;
   },
-  .join = [](void *raw, unsigned owner, lvs_result *out, bool *) {
-   const auto &r = static_cast<batch *>(raw)->ops;
-   *out = r.wait_remote(r.ctx, owner);
-   return true;
+  .join = [](void *raw, unsigned owner, lvs_result *out, bool *valid) {
+   if (syle_hmp_wait_entry(owner, out, valid))
+    return true;
+   static_cast<batch *>(raw)->remote_failed = true;
+   return false;
   },
   .safe = [](void *raw) {
    const auto &r = static_cast<batch *>(raw)->ops;
@@ -81,7 +76,10 @@ bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNE
    return false;
   },
  };
- if (!syle_hmp_run_group(jobs, ops.host_cpus, &physical)) return false;
+ if (!syle::hv_runtime::run_group(jobs, ops.host_cpus, physical)) {
+  if (context.remote_failed) ops.fatal(ops.ctx);
+  return false;
+ }
  if (bsp_outcome) *bsp_outcome = jobs[0].result;
  for (unsigned o = 0; o < ops.host_cpus; o++)
   if (ids[o] && !ops.collect_ap_exit(ops.ctx, ids[o], jobs[o].result, vectors[o])) return false;
@@ -89,25 +87,6 @@ bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNE
  for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o] && !ops.dispatch_ap_burst(ops.ctx, ids[o])) return false;
  ops.reset_selected_ap(ops.ctx); return true;
 }
-}
-bool rp_open_lanes(const syle_rp_lane_ops &ops) noexcept {
- if (!ops.open_lane || !ops.calibrate_tsc || !ops.fatal || ops.host_cpus > SYLE_RP_MAX_OWNERS) return false;
- syle_rp_lane_info lanes[SYLE_RP_MAX_OWNERS]{};
- for (unsigned o = 1; o < ops.host_cpus && o < ops.guest_vcpus; o++) {
-  uint64_t stage = 0;
-  if (!ops.open_lane(ops.ctx, o, &stage, &lanes[o])) {
-   if (ops.log_text) ops.log_text(ops.ctx, "FMG.HOST_AP_OPEN_FAILED stage=");
-   if (ops.log_hex) ops.log_hex(ops.ctx, stage);
-   if (ops.log_text) ops.log_text(ops.ctx, "\n");
-   return false;
-  }
-  if (lane_collides(lanes[o], ops.bsp_info)) { ops.fatal(ops.ctx); return false; }
-  for (unsigned p = 1; p < o; p++) {
-   if (lane_collides(lanes[o], lanes[p])) { ops.fatal(ops.ctx); return false; }
-  }
-  ops.calibrate_tsc(ops.ctx, o);
- }
- return true;
 }
 bool rp_release_vcpus(const syle_rp_release_ops &ops) noexcept {
  if (!ops.release_vcpu) return false;
@@ -128,7 +107,7 @@ bool rp_release_vcpus(const syle_rp_release_ops &ops) noexcept {
 bool rp_runtime_group(const syle_rp_group_ops &ops, lvs_result *bsp_outcome) noexcept {
  if (!ops.host_cpus || ops.host_cpus > SYLE_RP_MAX_OWNERS ||
      (ops.latency_slot && (!ops.sample_tsc || !ops.is_runnable)) || !ops.host_cursors || !ops.clock_sync || !ops.reference_now ||
-     !ops.check_candidate || !ops.prepare_ap || !ops.submit_remote || !ops.run_bsp || !ops.run_local_ap || !ops.wait_remote ||
+     !ops.check_candidate || !ops.prepare_ap || !ops.run_bsp || !ops.run_local_ap ||
      !ops.host_safe || !ops.fatal || !ops.collect_ap_exit || !ops.get_tsc_span || !ops.record_pair_overlap ||
      !ops.record_all_overlap || !ops.dispatch_ap_burst || !ops.reset_selected_ap || !ops.should_drop_ap) return false;
  unsigned ids[SYLE_RP_MAX_OWNERS]{}; const unsigned first = bsp_outcome ? 1u : 0u;
@@ -159,7 +138,6 @@ bool rp_runtime_group(const syle_rp_group_ops &ops, lvs_result *bsp_outcome) noe
 }
 }
 extern "C" {
-bool syle_rp_open_lanes(const struct syle_rp_lane_ops *ops) { return ops && syle::vm_runtime::rp_open_lanes(*ops); }
 bool syle_rp_release_vcpus(const struct syle_rp_release_ops *ops) { return ops && syle::vm_runtime::rp_release_vcpus(*ops); }
 bool syle_rp_runtime_group(const struct syle_rp_group_ops *ops, enum lvs_result *bsp_outcome) { return ops && syle::vm_runtime::rp_runtime_group(*ops, bsp_outcome); }
 }

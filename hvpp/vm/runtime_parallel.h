@@ -8,16 +8,6 @@ extern "C" {
 #endif
 #include "../hv/arch_state.h"
 enum { SYLE_RP_MAX_OWNERS = 128 };
-struct syle_rp_lane_info { uint64_t cpu_page, vmcs_page, tr_base, idt_base; };
-struct syle_rp_lane_ops {
- void *ctx; unsigned host_cpus, guest_vcpus; struct syle_rp_lane_info bsp_info;
- /* The host owns lane resources; a failed open leaves cleanup to the caller. */
- bool (*open_lane)(void *, unsigned, uint64_t *, struct syle_rp_lane_info *);
- void (*calibrate_tsc)(void *, unsigned);
- void (*log_text)(void *, const char *);
- void (*log_hex)(void *, uint64_t);
- void (*fatal)(void *);
-};
 struct syle_rp_release_ops {
  void *ctx; unsigned guest_vcpus;
  bool (*release_vcpu)(void *, unsigned, bool *, unsigned *, uint64_t *);
@@ -36,10 +26,8 @@ struct syle_rp_group_ops {
  bool (*is_runnable)(void *, unsigned);
  bool (*prepare_ap)(void *, unsigned, unsigned, unsigned *);
  /* Once submitted, every remote owner must be joined before returning. */
- void (*submit_remote)(void *, unsigned, unsigned, unsigned);
  enum lvs_result (*run_bsp)(void *);
  bool (*run_local_ap)(void *, unsigned, enum lvs_result *);
- enum lvs_result (*wait_remote)(void *, unsigned);
  bool (*host_safe)(void *);
  void (*fatal)(void *);
  bool (*collect_ap_exit)(void *, unsigned, enum lvs_result, unsigned);
@@ -50,7 +38,6 @@ struct syle_rp_group_ops {
  void (*reset_selected_ap)(void *);
  bool (*should_drop_ap)(void *, unsigned);
 };
-bool syle_rp_open_lanes(const struct syle_rp_lane_ops *ops);
 bool syle_rp_release_vcpus(const struct syle_rp_release_ops *ops);
 bool syle_rp_runtime_group(const struct syle_rp_group_ops *ops, enum lvs_result *bsp_outcome);
 #ifdef __cplusplus

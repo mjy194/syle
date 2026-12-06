@@ -4,6 +4,7 @@
 #include "mach_mem_api.h"
 #include "managed_telemetry.h"
 #include "../support/diag_abi.h"
+#include "../hv/host_mp.hpp"
 #include "../vm/vm_cpu_legacy.h"
 
 extern "C" {
@@ -92,7 +93,11 @@ bool prepare_parked_ap(firmware_vm &vm, unsigned id, const syle_machine_assembly
     const auto &memory = *o.memory_ops;
     if (ap.page || !lvs_init(&cpu.state) || !bind_cpu(cpu, id, ap.page, o))
         return false;
-    const unsigned owner = o.cpu_owner ? o.cpu_owner(id) : 0;
+#ifdef SYLE_HOST_PARALLEL
+    const unsigned owner = fmp_owner(id);
+#else
+    constexpr unsigned owner = 0;
+#endif
     if (!owner && !lvn_bind(&cpu.native, &cpu.state_ops))
         return false;
     const uint64_t page = memory.allocate(memory.context);
@@ -113,10 +118,11 @@ bool prepare_parked_ap(firmware_vm &vm, unsigned id, const syle_machine_assembly
         region[i] = 0;
     region[0] = h.bsp->basic & 0x7fffffffu;
     ap.page = page;
-    if (owner) {
-        if (!o.bind_remote || !o.bind_remote(owner, id, page))
-            return false;
-    } else if (!h.bsp_ops->vmclear(h.bsp_ops->context, page)) {
+#ifdef SYLE_HOST_PARALLEL
+    if (owner && !fmp_call(owner, FMP_BIND_VCPU, id, page))
+        return false;
+#endif
+    if (!owner && !h.bsp_ops->vmclear(h.bsp_ops->context, page)) {
         h.fatal();
         return false;
     }
@@ -296,8 +302,13 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
         log(" dr7="); number(h.bsp->host.dr7); log(" dbg="); number(h.bsp->host.debugctl); log("\n");
         return false;
     }
-    if (o.open_lanes && !o.open_lanes())
+#ifdef SYLE_HOST_PARALLEL
+    if (o.open_lanes && !syle_hmp_open_lanes(h.cpus, h.log, h.number))
         return false;
+#else
+    if (o.open_lanes)
+        return false;
+#endif
     for (unsigned id = 1; id < h.cpus; ++id) {
         vm.selected_ap = id;
         const bool prepared = prepare_parked_ap(vm, id, o);
@@ -396,7 +407,6 @@ syle_execution_sync memory_sync(const syle_machine_sync &s) {
     projected.armed_rip = s.armed_rip;
     projected.bsp_dirty = s.vm->bsp.state.host_dirty;
     projected.controller_ready = s.controller;
-    projected.invalidate = s.invalidate;
     projected.host_aps = s.host_aps;
     projected.host_ap_ready = s.host_ap_ready;
     projected.guest_aps = s.guest_aps;
@@ -585,7 +595,7 @@ bool syle_machine_memory_quiescent(const syle_machine_sync *s, void *ctx, const 
 
 bool syle_machine_memory_invalidate(const syle_machine_sync *s, void *ctx, const firmware_memory *mem, uint64_t root) {
     const auto io = memory_sync(*s);
-    return syle_execution_invalidate(&io, ctx, mem, root);
+    return syle_execution_quiescent(&io, ctx, mem) && root == io.eptp && syle::hv_runtime::invalidate_root(root);
 }
 
 namespace {

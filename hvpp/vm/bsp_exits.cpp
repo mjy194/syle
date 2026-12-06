@@ -1,5 +1,6 @@
 #include "bsp_exits.hpp"
 #include "firmware_observe.h"
+#include "../support/diag.hpp"
 
 #include "ap_runtime.h"
 #include "vcpu/instructions.h"
@@ -62,20 +63,20 @@ namespace syle::vm_runtime {
             const cpu_instruction_io io{&c, nullptr, cpuid_write, nullptr};
             if (!cpu_instruction_cpuid(&insn, &io, cpuid_query))
                 return false;
-            if (o.observe && syle_mach_active_profile()->win_guest_policy && (f.cs & 3) == 3)
-                o.observe(SYLE_BSP_USER_CPUID, f.rip);
+            if (syle_mach_active_profile()->win_guest_policy && (f.cs & 3) == 3)
+                syle::diag::on_exit(SYLE_DIAG_FIRST_CPUID, f.rip);
             return true;
         }
 
         bool dr_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
-            if (f.len > 15 || !o.fetch || !o.clock_sync || !o.irq_identity || !o.observation_ok || !o.debug_gate ||
+            if (f.len > 15 || !o.fetch || !o.clock_sync || !o.irq_identity || !o.debug_gate ||
                 !o.irq_write)
                 return false;
             uint8_t bytes[15];
             const size_t n = o.fetch(f.rip, bytes);
             fcmd_gate gate;
             uint64_t event, regs[16];
-            if (!o.clock_sync() || !o.irq_identity() || !o.observation_ok() || !o.debug_gate(&gate) ||
+            if (!o.clock_sync() || !o.irq_identity() || !syle::diag::ok() || !o.debug_gate(&gate) ||
                 !cpu.debug_read.ready || cpu.debug_read.failed || f.blocking || f.pending_debug ||
                 static_cast<uint32_t>(f.vector) || !o.read(0x4016, &event) || event)
                 return false;
@@ -97,8 +98,8 @@ namespace syle::vm_runtime {
                 return false;
             }
             if (virtual_dr6) {
-                if (o.observe && (f.q & 0x17) == 0x16 && cpu.debug.single_step)
-                    o.observe(SYLE_BSP_DR6_STEP, f.rip);
+                if (syle_mach_active_profile()->win_guest_policy && (f.q & 0x17) == 0x16 && cpu.debug.single_step)
+                    syle::diag::on_exit(SYLE_DIAG_FIRST_STEP, f.rip);
                 if ((f.q & 0x17) == 6)
                     cpu.native.guest_dr6 = UINT64_C(0xffff0ff0) | (uint64_t{cpu.debug.single_step} << 14);
             }
@@ -121,8 +122,8 @@ namespace syle::vm_runtime {
                 *o.bsp_halted = true;
                 return true;
             }
-            if (!o.memory || !cpu.irq_session.ready || !o.irq_identity || !o.irq_identity() || !o.observation_ok ||
-                !o.observation_ok())
+            if (!o.memory || !cpu.irq_session.ready || !o.irq_identity || !o.irq_identity() ||
+                !syle::diag::ok())
                 return false;
             const auto &owner = cpu.irq_session.owner;
             const bool ok = syle_halt_dispatch(&cpu.halt, o.memory, o.halt_io, cpu.firmware_apic.reference,
@@ -133,7 +134,7 @@ namespace syle::vm_runtime {
         }
 
         bool pause_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
-            if (!o.pause_read || !o.memory || !o.observation_ok || !o.trace_hex || !o.commit_failed)
+            if (!o.pause_read || !o.memory || !o.trace_hex || !o.commit_failed)
                 return false;
             const auto &profile = *syle_mach_active_profile();
             if (profile.guest_smp && !cpu.irq_session.ready) {
@@ -141,7 +142,7 @@ namespace syle::vm_runtime {
                     return false;
             } else if (!cpu.irq_session.ready || !o.irq_identity || !o.irq_identity())
                 return false;
-            if (!o.observation_ok())
+            if (!syle::diag::ok())
                 return false;
             fpa_trace trace{};
             const auto result = fpa_handle(&cpu.pause, o.memory, true, const_cast<syle_bsp_exit_ops *>(&o),
@@ -173,8 +174,8 @@ namespace syle::vm_runtime {
             }
             if (result == FAT_FATAL)
                 o.commit_failed();
-            if (result == FAT_COMMITTED && profile.win_guest_policy && (f.cs & 3) == 3 && o.observe)
-                o.observe(SYLE_BSP_USER_PAUSE, f.rip);
+            if (result == FAT_COMMITTED && profile.win_guest_policy && (f.cs & 3) == 3)
+                syle::diag::on_exit(SYLE_DIAG_FIRST_PAUSE, f.rip);
             return result == FAT_COMMITTED;
         }
     }  // namespace
@@ -246,7 +247,7 @@ extern "C" bool syle_bsp_tsc_exit(firmware_vcpu_execution *cpu, uint64_t reason,
 bool syle::vm_runtime::bsp_tsc_exit(firmware_vcpu_execution &cpu, uint64_t reason, const firmware_exit_frame &f,
                                     const syle_bsp_exit_ops &o) noexcept {
     if (!o.memory || !o.tsc || !o.read || !o.write || !o.trace_text || !o.trace_hex || !o.clock_sync ||
-        !o.irq_identity || !o.tsc_ready || !o.observation_ok || !o.commit_failed)
+        !o.irq_identity || !o.tsc_ready || !o.commit_failed)
         return false;
 
     const uint64_t rip = f.rip, len = f.len, q = f.q, vector = f.vector;
@@ -312,7 +313,7 @@ bool syle::vm_runtime::bsp_tsc_exit(firmware_vcpu_execution &cpu, uint64_t reaso
     o.trace_text(" cpu=");
     o.trace_hex(o.tsc->cpu);
     o.trace_text("\n");
-    if (!o.observation_ok())
+    if (!syle::diag::ok())
         return false;
     struct ftsc_sample sample = {.domain = o.domain,
                                  .epoch = cpu.firmware_apic.epoch,

@@ -839,11 +839,41 @@ int syle::hv_runtime::host_cpus(bool acquire, const sg_memory_ops &memory, lvn_c
                    : syle_host_pool_release_cpus(&host_pool.resources, &ops, count);
 }
 
-extern "C" int syle_host_mp_cpus(bool acquire, const sg_memory_ops *memory, lvn_context *native, bool host_dirty,
-                                 void (*fatal)()) {
-    if (!memory || !native || !fatal)
-        return 1;
-    return syle::hv_runtime::host_cpus(acquire, *memory, *native, host_dirty, fatal);
+#ifdef SYLE_HOST_PARALLEL
+static uint64_t *selected_exit_cache(unsigned owner, uint32_t field) {
+    syle_hmp_guest_view v{};
+    const auto current = host_pool.aps[owner - 1].session.backend.current;
+    if (!mp_ops.describe || !mp_ops.describe(host_pool.selected, current, false, &v) ||
+        !v.cached_fields || !v.cached_count)
+        return nullptr;
+    return syle_hmp_cached_field(v.l1_page, current, v.cached_fields, *v.cached_count, field);
+}
+#endif
+
+bool syle::hv_runtime::invalidate_root(uint64_t root) noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    return fmp_invalidate_root(root);
+#else
+    return !host_pool.bsp.host.cpu.active || host_pool.bsp.ops.invept(host_pool.bsp.ops.context, root);
+#endif
+}
+
+bool syle::hv_runtime::read_lane(unsigned lane, uint32_t field, uint64_t &value) noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    return lane == fmp_owner(host_pool.selected) &&
+           fmp_read_lane(field, &value, lane ? selected_exit_cache(lane, field) : nullptr);
+#else
+    return !lane && lvb_read(&host_pool.bsp.backend, field, &value);
+#endif
+}
+
+bool syle::hv_runtime::write_lane(unsigned lane, uint32_t field, uint64_t value) noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    return lane == fmp_owner(host_pool.selected) &&
+           fmp_write_lane(field, value, lane ? selected_exit_cache(lane, field) : nullptr);
+#else
+    return !lane && host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context, field, value);
+#endif
 }
 
 namespace {

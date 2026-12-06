@@ -90,15 +90,11 @@ static bool fmg_clock_burst(void *context,struct syle_vm_handle *handle,struct v
  return false;
 #endif
 }
-static bool fmg_has_pending_exit(void *ctx){
- return ((struct firmware_vm *)ctx)->smp.cycle_exit_pending;
-}
 
 static enum vm_round_outcome clock_stage(struct firmware_vm *vm,uint64_t *used){
  struct syle_uefi_round_io io=stage_fixture(vm);
  struct vm_run_ops ops;
  io.clock_burst=fmg_clock_burst;
- io.has_pending_exit=fmg_has_pending_exit;
  assert(syle_uefi_round_build(&io,&ops));
  return ops.stages[3](ops.context,1,used);
 }

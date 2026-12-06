@@ -62,9 +62,3 @@ int syle_host_pool_acquire_cpus(syle_host_pool_state *state, const syle_host_poo
 int syle_host_pool_release_cpus(syle_host_pool_state *state, const syle_host_pool_ops *ops, unsigned count) {
     return state && ops ? syle::host_pool_release_cpus(*state, *ops, count) : 1;
 }
-
-int syle_host_pool_change_resources(const syle_host_pool_admission *admission, const void *ctx, bool acquire) {
-    if (ctx != admission->owner || admission->owned || (!acquire && admission->host_dirty))
-        return 1;
-    return admission->cpu_resources(acquire, admission->memory, admission->native, false, admission->fatal);
-}

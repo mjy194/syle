@@ -84,8 +84,6 @@ extern "C" {
     bool syle_hmp_wait_entry(unsigned owner, enum lvs_result *, bool *);
     void syle_hmp_submit_entry(unsigned owner, unsigned vcpu, unsigned tag);
 #endif
-    int syle_host_mp_cpus(bool acquire, const struct sg_memory_ops *, struct lvn_context *, bool host_dirty,
-                          void (*fatal)(void));
 #ifdef __cplusplus
 }
 #endif

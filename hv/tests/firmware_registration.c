@@ -8,10 +8,6 @@
 #include <stdio.h>
 VM_TEST_FIXTURE(firmware_vm,0);
 static unsigned disk_bytes = 1, prepares, releases, acquires, closes;
-static int host_pool;
-static int acquire_cpus(void *ctx){assert(ctx==&host_pool);acquires++;return 0;}
-static int release_cpus(void *ctx){assert(ctx==&host_pool);closes++;return 0;}
-static const struct hv_instance_resources fmg_resources={acquire_cpus,release_cpus};
 static int fake_prepare(void *context, uint64_t profile) {
     assert(context == &firmware_vm && profile == 1);
     assert(firmware_vm.control.installed && firmware_vm.selected_ap == 1);
@@ -31,13 +27,14 @@ static int fake_start(void *context){
  assert(hv_disable()==-SYLE_GUEST_EBUSY);return 0;
 }
 static int fake_release(void *context) { assert(context == &firmware_vm); assert(syle_vm_unbind_devices()); releases++; return 0; }
-static bool fmg_lane_read(void *ctx,uint32_t lane,uint32_t field,uint64_t *out){
- assert(ctx==&host_pool&&lane==0&&field==0x681e);*out=0x1234;return true;
+bool test_lane_read(uint32_t lane,uint32_t field,uint64_t *out){
+ assert(lane==0&&field==0x681e);*out=0x1234;return true;
 }
-static bool fmg_lane_write(void *ctx,uint32_t lane,uint32_t field,uint64_t value){
- assert(ctx==&host_pool&&lane==0&&field==0x681e&&value==0x1234);return true;
+bool test_lane_write(uint32_t lane,uint32_t field,uint64_t value){
+ assert(lane==0&&field==0x681e&&value==0x1234);return true;
 }
 #include "uefi_provider_fixture.h"
+void test_host_cpus(bool acquire) { if (acquire) acquires++; else closes++; }
 int main(void) {
     assert(syle_uefi_machine_install());
     uint64_t value=0;

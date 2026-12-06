@@ -1,5 +1,6 @@
 #include "../mach/firmware_machine.h"
 #include "../mach/umach.hpp"
+#include "../hv/host_mp.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -20,7 +21,7 @@ namespace {
     firmware_vm vm{};
     syle_uefi_control_io ctl{};
     syle_mach_profile build{};
-    unsigned enters, leaves, stage, present;
+    unsigned enters, leaves, stage, present, shootdowns;
     bool active, warm, restart, deny_entry, deny_detach;
 
     bool enter(host_context *) {
@@ -89,10 +90,25 @@ bool host_pointer_read(host_pointer_sample *v) {
     return true;
 }
 
+bool syle::hv_runtime::invalidate_root(uint64_t root) noexcept {
+    assert(root == mem.eptp);
+    ++shootdowns;
+    return true;
+}
+
 int main() {
     backing.state = &devices;
     vm.devices = &backing;
     vm.memory = &mem;
+    mem.eptp = 0x201e;
+    syle_machine_sync sync{.vm = &vm, .host_aps = 0, .guest_aps = 0, .armed_rip = 0, .controller = [](void *v) { return v == &vm; },
+                           .host_ap_ready = nullptr};
+    assert(!syle_machine_memory_invalidate(&sync, nullptr, &mem, mem.eptp));
+    assert(!syle_machine_memory_invalidate(&sync, &vm, &mem, mem.eptp + 1));
+    vm.bsp.state.host_dirty = true;
+    assert(!syle_machine_memory_invalidate(&sync, &vm, &mem, mem.eptp) && !shootdowns);
+    vm.bsp.state.host_dirty = false;
+    assert(syle_machine_memory_invalidate(&sync, &vm, &mem, mem.eptp) && shootdowns == 1);
     const syle_firmware_release_io release{};
     const syle_machine_control controller{
         .vm = &vm,

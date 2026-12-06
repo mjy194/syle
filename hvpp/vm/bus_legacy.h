@@ -42,7 +42,7 @@ struct syle_bus_pt_cfg {
     uint32_t address;
     size_t (*fetch)(uint64_t, uint8_t *);
     bool (*config)(unsigned, uint64_t *, unsigned, unsigned, bool, struct firmware_memory *, bool *);
-    bool (*invalidate)(void);
+    bool (*synchronize)(struct firmware_memory *);
     bool (*commit)(void *, uint32_t, uint64_t);
 };
 bool syle_bus_pt_cfg_exit(const struct syle_bus_pt_cfg *, unsigned dev, uint64_t gpr[15], uint64_t rip,

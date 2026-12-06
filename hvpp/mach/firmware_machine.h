@@ -54,9 +54,7 @@ struct syle_machine_assembly {
     bool (*cpu_init)(void);
     bool (*clock_init)(struct firmware_vm *);
     bool (*bind_arch)(struct firmware_vcpu_execution *, uint64_t *);
-    unsigned (*cpu_owner)(unsigned);
-    bool (*bind_remote)(unsigned, unsigned, uint64_t);
-    bool (*open_lanes)(void);
+    bool open_lanes;
     bool (*nested_bind)(struct vmx_nested_engine *, struct syle_nested_ops *);
     bool (*legacy_init)(struct firmware_vm *);
     bool (*disk_init)(struct firmware_vm *, struct vro_io, const uint8_t *, size_t);
@@ -95,7 +93,6 @@ struct syle_machine_sync {
     uint64_t armed_rip;
     bool (*controller)(void *);
     bool (*host_ap_ready)(void *, unsigned);
-    bool (*invalidate)(void *, uint64_t);
 };
 bool syle_machine_memory_quiescent(const struct syle_machine_sync *, void *, const struct firmware_memory *);
 bool syle_machine_memory_invalidate(const struct syle_machine_sync *, void *, const struct firmware_memory *, uint64_t);

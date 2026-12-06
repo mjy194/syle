@@ -111,7 +111,7 @@ bool vmx_nested_glue_reflect_host(const struct vmx_nested_glue *);
 bool vmx_nested_glue_reentry_event(const struct vmx_nested_glue *, struct nested_l1_context *);
 bool vmx_nested_glue_preempt_ticks(const struct vmx_nested_glue *, const struct nested_l1_context *, uint64_t *);
 bool vmx_nested_glue_run_entry(const struct vmx_nested_glue *);
-bool vmx_nested_glue_resume_slice(const struct vmx_nested_glue *);
+bool vmx_nested_glue_resume_cpu(const struct vmx_nested_glue *, unsigned id, bool *resumed);
 enum syle_nested_status vmx_nested_glue_handle_insn(const struct vmx_nested_insn_io *, uint32_t, uint64_t,
                                                    uint32_t, uint64_t, uint64_t);
 enum syle_nested_status vmx_nested_glue_handle_msr(const struct vmx_nested_insn_io *, uint32_t, bool, uint64_t *);

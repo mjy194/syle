@@ -8,26 +8,24 @@
 #include <assert.h>
 #include <stdio.h>
 VM_TEST_FIXTURE(firmware_vm,0);
-static const struct hv_instance_resources fmg_resources;
-static int host_pool;
 static unsigned disk_bytes, bind_calls;
 static bool bind_ok;
 bool hv_management_register(const struct guest_backend *backend, void *context,
     const struct hv_instance_resources *resources, void *resource_context) {
-    assert(resources == &syle_uefi_control_provider()->resources && resource_context == &host_pool);
+    assert(resources && resources->acquire && resources->release && resource_context == context);
     assert(backend && context == &syle_uefi_control_provider()->round);
     assert(!firmware_vm.control.installed);
     bind_calls++;
     return bind_ok;
 }
-static bool fmg_lane_read(void *ctx,uint32_t lane,uint32_t field,uint64_t *out){
- assert(ctx==&host_pool&&lane==0&&field==0x681e);*out=0x1234;return true;
+bool test_lane_read(uint32_t lane,uint32_t field,uint64_t *out){
+ assert(lane==0&&field==0x681e);*out=0x1234;return true;
 }
-static bool fmg_lane_write(void *ctx,uint32_t lane,uint32_t field,uint64_t value){
- assert(ctx==&host_pool&&lane==0&&field==0x681e&&value==0x1234);return true;
+bool test_lane_write(uint32_t lane,uint32_t field,uint64_t value){
+ assert(lane==0&&field==0x681e&&value==0x1234);return true;
 }
 bool syle_hv_bind_lane_access(uint32_t count,const struct syle_host_lane_access *access){
- assert(count&&access->context==&host_pool&&access->read==fmg_lane_read&&access->write==fmg_lane_write);
+ assert(count&&!access->context && access->read && access->write);
  return true;
 }
 static int fake_prepare(void *ctx, uint64_t profile) { (void)ctx; (void)profile; return 0; }
@@ -35,6 +33,7 @@ static int fake_start(void *ctx) { (void)ctx; return 0; }
 static int fake_stop(void *ctx) { (void)ctx; return 0; }
 static int fake_release(void *ctx) { (void)ctx; return 0; }
 #include "uefi_provider_fixture.h"
+void test_host_cpus(bool acquire) { (void)acquire; assert(false); }
 bool syle_vm_ctx_burst(struct syle_vm_handle vm, const struct vm_burst_ops *ops, uint32_t limit,
                        uint64_t *observed, uint64_t *consumed) {
     (void)vm; (void)ops; (void)limit; (void)observed; (void)consumed;
@@ -52,7 +51,7 @@ bool syle_vm_bind_execution(const struct vm_run_ops *ops, uint64_t budget) {
     assert(ops->completion_allowance == 3);
     for (unsigned i = 0; i < 6; ++i)
         assert(ops->stages[i](ops->context, budget, &used) == VM_ROUND_CONTINUE);
-    assert(used == 1 && !pending && !ops->stages[6]);
+    assert(used == 1 && !firmware_vm.smp.cycle_exit_pending && observed == 1 && !ops->stages[6]);
     return true;
 }
 int main(void) {

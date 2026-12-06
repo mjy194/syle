@@ -65,14 +65,12 @@ static void fmg_peer_completion(void *ctx,struct syle_uefi_peer_completion *plan
 
 
 
-static bool pending_exit(void *ctx) { return ((struct firmware_vm *)ctx)->smp.cycle_exit_pending; }
 bool syle_vm_ctx_burst(struct syle_vm_handle h,const struct vm_burst_ops *o,uint32_t limit,uint64_t *n,uint64_t *used){
  (void)h;(void)o;(void)limit;(void)n;(void)used;assert(false);return false;
 }
 static enum vm_round_outcome dispatch_stage(struct firmware_vm *vm,uint64_t *used){
  struct syle_uefi_round_io io=stage_fixture(vm);
  struct vm_run_ops ops;
- io.has_pending_exit=pending_exit;
  io.peer_completion=fmg_peer_completion;
  assert(syle_uefi_round_build(&io,&ops));
  return ops.stages[4](ops.context,10,used);

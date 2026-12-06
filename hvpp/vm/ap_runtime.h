@@ -136,7 +136,6 @@ extern "C" {
         SYLE_AP_SWITCH_OUT,
         SYLE_AP_TRACE_ENTER,
         SYLE_AP_TRACE_LEAVE,
-        SYLE_AP_RESUME_NESTED,
         SYLE_AP_PRIME,
         SYLE_AP_SETTLE,
         SYLE_AP_DRAIN,
@@ -154,9 +153,11 @@ extern "C" {
             bool nested, collected;
     };
 
+    struct vmx_nested_glue;
     struct syle_ap_entry_ops {
             void *ctx;
             bool (*call)(void *, enum syle_ap_entry_operation, struct syle_ap_entry_state *);
+            const struct vmx_nested_glue *nested;
     };
 
     bool syle_ap_step(unsigned id, const struct syle_ap_entry_ops *);
@@ -211,6 +212,7 @@ extern "C" {
     struct guest_mmio_mov;
     struct ft100_mmio;
 
+    struct syle_bus_ap_mmio;
     struct syle_ap_mmio {
             struct firmware_memory *memory;
             struct ft100_mmio *timer;
@@ -224,7 +226,7 @@ extern "C" {
             bool (*read)(uint32_t, uint64_t *);
             bool (*write)(uint32_t, uint64_t);
             /* Returns -1 for an unclaimed target, 0 for error, 1 for committed. */
-            int (*device)(const struct fmm_memory *, const struct fat_exit *, uint64_t *, unsigned);
+            const struct syle_bus_ap_mmio *device;
             bool (*decode)(const struct fmm_memory *, const struct fat_exit *, const uint64_t *,
                            struct guest_mmio_mov *);
             bool (*ipi)(unsigned, uint32_t, uint32_t);

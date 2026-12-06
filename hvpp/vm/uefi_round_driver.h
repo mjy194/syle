@@ -51,8 +51,10 @@ void syle_plan_peer_completion(struct firmware_smp_state *,struct syle_uefi_peer
 
 struct syle_uefi_round_io {
     void *ctx;
+    struct firmware_smp_state *smp;
+    uint32_t *resume;
+    uint64_t *observed;
     bool (*begin)(void *);
-    void (*clear_pending_exit)(void *);
     bool (*service_devices)(void *);
     enum vm_round_outcome (*before_entry)(void *);
     void (*peer_plan)(void *, struct syle_uefi_peer_plan *);
@@ -61,11 +63,8 @@ struct syle_uefi_round_io {
     bool (*resume_nested)(void *);
     vm_run_stage_fn enter_native;
     bool (*clock_burst)(void *, struct syle_vm_handle *, struct vm_burst_ops *, uint64_t **);
-    bool (*has_pending_exit)(void *);
     void (*peer_completion)(void *, struct syle_uefi_peer_completion *);
     bool (*dispatch_exit)(void *, uint64_t);
-    uint64_t (*exit_reason)(void *);
-    void (*retire_exit)(void *);
     enum vm_round_outcome (*after_exit)(void *);
     void (*failure)(void *, unsigned);
 };

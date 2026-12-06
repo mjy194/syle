@@ -18,7 +18,8 @@ static struct vm_device_state devices;
 
 struct host_context { bool entered; };
 static bool machine_configured, machine_faulted;
-static unsigned configurations, rounds, quiesces, resume_logs, fmg_observed;
+static unsigned configurations, rounds, quiesces, resume_logs;
+static uint64_t fmg_observed;
 static bool fail_round, fail_stop_flush;
 static unsigned machine_flushes, backing_flushes;
 static bool (*machine_flush)(void *);
@@ -301,7 +302,6 @@ static bool fmg_stop_drain(void *ctx){
 #endif
 }
 static bool fmg_stop_snapshot(void *ctx,uint64_t *out){return fmg_snapshot(ctx,out);}
-static uint64_t fmg_exit_count(void *ctx){(void)ctx;return fmg_observed;}
 static void fmg_stopped(void *ctx){
  const struct firmware_vm *vm=ctx;
  log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");
@@ -322,7 +322,7 @@ struct syle_uefi_control_io *syle_uefi_control_provider(void) {
         .ctx = &firmware_vm, .state = &firmware_vm.control,
         .profile = fmg_uefi_profile, .quiesce = fmg_uefi_quiesce_all, .flush = fmg_uefi_flush_storage,
         .release_devices = fmg_uefi_release_all, .drain = fmg_stop_drain, .snapshot = fmg_stop_snapshot,
-        .entries = fmg_exit_count, .stopped = fmg_stopped, .failure = report_failure,
+        .round = {.observed = &fmg_observed}, .stopped = fmg_stopped, .failure = report_failure,
     };
     return &io;
 }

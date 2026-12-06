@@ -27,9 +27,10 @@ struct syle_uefi_control_io {
     struct syle_uefi_round_io round;
     void *ctx;
     struct firmware_control *state;
-    struct syle_host_lane_access lane;
-    struct hv_instance_resources resources;
-    void *resource_context;
+    const struct sg_memory_ops *memory_ops;
+    struct lvn_context *bsp_native;
+    const bool *bsp_host_dirty;
+    void (*fatal)(void);
     bool (*ready)(void *);
     void (*installed)(void *);
     int (*prepare)(void *, uint64_t);
@@ -42,7 +43,6 @@ struct syle_uefi_control_io {
     bool (*release_devices)(void *);
     bool (*drain)(void *);
     bool (*snapshot)(void *, uint64_t *);
-    uint64_t (*entries)(void *);
     void (*stopped)(void *);
     void (*failure)(void *, unsigned);
     bool (*reserve)(void *, uint64_t, bool *retain_baseline, uint64_t *baseline);

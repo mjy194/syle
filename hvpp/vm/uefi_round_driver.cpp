@@ -1,4 +1,5 @@
 #include "uefi_round_driver.hpp"
+#include "../../hv/core/firmware_smp.h"
 
 namespace {
     vm_round_outcome fail(syle_uefi_round_io &io, unsigned line) {
@@ -16,7 +17,7 @@ namespace {
 
     vm_round_outcome service_cycle(void *context, uint64_t, uint64_t *consumed) {
         auto &io = *static_cast<syle_uefi_round_io *>(context);
-        io.clear_pending_exit(io.ctx);
+        io.smp->cycle_exit_pending = false;
         *consumed = 1;
         if (!io.service_devices(io.ctx))
             return fail(io, __LINE__);
@@ -100,7 +101,7 @@ namespace {
 
     vm_round_outcome complete_peers(void *context, uint64_t, uint64_t *) {
         auto &io = *static_cast<syle_uefi_round_io *>(context);
-        if (!io.has_pending_exit(io.ctx))
+        if (!io.smp->cycle_exit_pending)
             return VM_ROUND_CONTINUE;
         syle_uefi_peer_completion peers{};
         io.peer_completion(io.ctx, &peers);
@@ -147,28 +148,28 @@ namespace {
 
     vm_round_outcome dispatch_primary(void *context, uint64_t, uint64_t *) {
         auto &io = *static_cast<syle_uefi_round_io *>(context);
-        if (!io.has_pending_exit(io.ctx))
+        if (!io.smp->cycle_exit_pending)
             return VM_ROUND_CONTINUE;
-        if (!io.dispatch_exit(io.ctx, io.exit_reason(io.ctx)))
+        if (!io.dispatch_exit(io.ctx, io.smp->cycle_exit_reason))
             return fail(io, __LINE__);
-        io.retire_exit(io.ctx);
+        *io.resume = 1;
+        ++*io.observed;
+        io.smp->cycle_exit_pending = false;
         return io.after_exit(io.ctx);
     }
 }
 
 bool syle_uefi_round_build(syle_uefi_round_io *io, vm_run_ops *out) {
-    if (!io || !out || !io->ctx || !io->begin || !io->clear_pending_exit ||
+    if (!io || !out || !io->ctx || !io->smp || !io->resume || !io->observed || !io->begin ||
         !io->service_devices || !io->before_entry || !io->peer_plan || !io->primary_route ||
         !io->service_parked || !io->resume_nested || !io->enter_native ||
-        !io->clock_burst || !io->has_pending_exit || !io->peer_completion ||
-        !io->dispatch_exit || !io->exit_reason || !io->retire_exit || !io->after_exit || !io->failure)
+        !io->clock_burst || !io->peer_completion ||
+        !io->dispatch_exit || !io->after_exit || !io->failure)
         return false;
     *out = {io, begin_run, {service_cycle, schedule_peers, run_primary, clock_burst, complete_peers, dispatch_primary},
             syle::uefi_round::completion_allowance};
     return true;
 }
-
-#include "../../hv/core/firmware_smp.h"
 
 extern "C" void syle_plan_peer_completion(struct firmware_smp_state *smp,struct syle_uefi_peer_completion *plan,
                                           const struct syle_peer_completion_ops *ops){

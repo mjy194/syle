@@ -28,12 +28,6 @@ struct syle_nested_ops;
 struct win_cpu_identity;
 struct syle_halt_io;
 
-enum syle_bsp_observation {
-    SYLE_BSP_USER_CPUID,
-    SYLE_BSP_DR6_STEP,
-    SYLE_BSP_USER_PAUSE,
-};
-
 struct syle_bsp_exit_ops {
     /* Borrowed from the currently selected BSP. */
     struct firmware_memory *memory;
@@ -55,7 +49,6 @@ struct syle_bsp_exit_ops {
     bool (*trace_cpuid)(uint32_t, uint32_t, struct fcp_result *);
     bool (*clock_sync)(void);
     bool (*irq_identity)(void);
-    bool (*observation_ok)(void);
     bool (*quiescent_gate)(void);
     bool (*tsc_ready)(void);
     bool (*debug_gate)(struct fcmd_gate *);
@@ -64,7 +57,6 @@ struct syle_bsp_exit_ops {
     bool (*commit_failed)(void);
     void (*trace_text)(const char *);
     void (*trace_hex)(uint64_t);
-    void (*observe)(enum syle_bsp_observation, uint64_t);
     void (*observe_halt)(uint64_t, uint64_t);
 };
 

@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "../hv/hv.hpp"
+#include "../hv/host_mp.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../vm/devices/platform_chipset.hpp"
 #include "../vm/exit_dispatch.hpp"
@@ -300,6 +301,13 @@ namespace {
         return ctx ? firmware_control_space(io_for(ctx).state) : -SYLE_GUEST_EBACKEND;
     }
 
+    int change_cpus(void *ctx, bool acquire) {
+        auto &io = io_for(ctx);
+        if (io.state->owned || (!acquire && *io.bsp_host_dirty))
+            return 1;
+        return syle::hv_runtime::host_cpus(acquire, *io.memory_ops, *io.bsp_native, false, io.fatal);
+    }
+
     constexpr uint64_t run_budget = 64;
     constexpr guest_backend backend{prepare, start, stop, release, send, recv, space};
 }
@@ -308,15 +316,28 @@ bool syle::mach::install() noexcept {
     auto *io = syle_uefi_control_provider();
     if (!io || !io->ctx || !io->state || io->state->installed || !io->ready || !io->ready(io->ctx) ||
         !io->prepare || !io->start || !io->stop_in_host || !io->release || !io->installed ||
+        !io->memory_ops || !io->bsp_native || !io->bsp_host_dirty || !io->fatal ||
         !io->profile || !io->quiesce || !io->flush || !io->release_devices || !io->drain ||
-        !io->snapshot || !io->entries || !io->stopped || !io->failure)
+        !io->snapshot || !io->stopped || !io->failure)
         return false;
+    constexpr hv_instance_resources resources{
+        [](void *ctx) { return change_cpus(ctx, true); },
+        [](void *ctx) { return change_cpus(ctx, false); },
+    };
+    constexpr syle_host_lane_access lanes{nullptr,
+        [](void *, uint32_t lane, uint32_t field, uint64_t *value) {
+            return value && syle::hv_runtime::read_lane(lane, field, *value);
+        },
+        [](void *, uint32_t lane, uint32_t field, uint64_t value) {
+            return syle::hv_runtime::write_lane(lane, field, value);
+        },
+    };
     syle_uefi_control_profile profile{};
     io->profile(io->ctx, &profile);
     vm_run_ops execution{};
     if (!profile.lane_count || !syle_uefi_round_build(&io->round, &execution) ||
-        !hv_management_register(&backend, &io->round, &io->resources, io->resource_context) ||
-        !syle_hv_bind_lane_access(profile.lane_count, &io->lane) ||
+        !hv_management_register(&backend, &io->round, &resources, &io->round) ||
+        !syle_hv_bind_lane_access(profile.lane_count, &lanes) ||
         !syle_vm_bind_execution(&execution, run_budget))
         return false;
     io->installed(io->ctx);
@@ -358,7 +379,7 @@ int syle_uefi_control_stop(syle_uefi_control_io *io) {
             s.failed = true;
             return 1;
         }
-        s.entries_at_stop = io->entries(io->ctx);
+        s.entries_at_stop = *io->round.observed;
         s.paused = true;
         s.running = false;
         io->stopped(io->ctx);
@@ -381,7 +402,7 @@ bool syle_uefi_control_resume(syle_uefi_control_io *io, uint64_t *resume_hash) {
     const auto &s = *io->state;
     if (!s.paused)
         return true;
-    if (io->entries(io->ctx) == s.entries_at_stop && io->snapshot(io->ctx, resume_hash) &&
+    if (*io->round.observed == s.entries_at_stop && io->snapshot(io->ctx, resume_hash) &&
         *resume_hash == s.stop_hash && syle_uefi_machine_is_configured() && !syle_uefi_machine_is_faulted())
         return true;
     io->failure(io->ctx, __LINE__);

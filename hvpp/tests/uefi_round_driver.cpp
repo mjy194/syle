@@ -1,18 +1,21 @@
 #include "../vm/uefi_round_driver.h"
 
 #include <cassert>
+#include "../../hv/core/firmware_smp.h"
 
 struct fixture {
     unsigned cursor{}, turn{}, selected{}, probed{}, stepped{}, dispatches{}, failures{}, completed{};
     unsigned count{};
+    firmware_smp_state smp{};
+    uint32_t resume{};
+    uint64_t observed{};
     uint64_t low{}, high{};
-    bool local_turn{}, pending{}, defer{}, schedule{}, parallel{}, fail_dispatch{};
+    bool local_turn{}, defer{}, schedule{}, parallel{}, fail_dispatch{};
     syle_uefi_primary_route route{SYLE_UEFI_PRIMARY_NATIVE};
 };
 
 static fixture &state(void *ctx) { return *static_cast<fixture *>(ctx); }
 static bool yes(void *) { return true; }
-static void clear(void *ctx) { state(ctx).pending = false; }
 static vm_round_outcome pass(void *) { return VM_ROUND_CONTINUE; }
 static void select(void *ctx, unsigned id) { state(ctx).selected = id; }
 static syle_uefi_peer_decision probe(void *ctx, unsigned id) {
@@ -37,11 +40,11 @@ static void peers(void *ctx, syle_uefi_peer_plan *out) {
 static syle_uefi_primary_route route(void *ctx) { return state(ctx).route; }
 static vm_round_outcome enter(void *ctx, uint64_t, uint64_t *used) {
     assert(*used == 1);
-    state(ctx).pending = true;
+    state(ctx).smp.cycle_exit_pending = true;
+    state(ctx).smp.cycle_exit_reason = 42;
     return VM_ROUND_CONTINUE;
 }
 static bool no_burst(void *, syle_vm_handle *, vm_burst_ops *, uint64_t **) { return false; }
-static bool pending(void *ctx) { return state(ctx).pending; }
 static bool complete(void *ctx) { ++state(ctx).completed; return true; }
 static void completion(void *ctx, syle_uefi_peer_completion *out) {
     auto &s = state(ctx);
@@ -54,7 +57,6 @@ static bool dispatch(void *ctx, uint64_t reason) {
     ++state(ctx).dispatches;
     return !state(ctx).fail_dispatch;
 }
-static uint64_t reason(void *) { return 42; }
 static void fail(void *ctx, unsigned line) { assert(line); ++state(ctx).failures; }
 bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t *, uint64_t *) {
     assert(false);
@@ -63,8 +65,8 @@ bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t 
 
 int main() {
     fixture s;
-    syle_uefi_round_io io{&s, yes, clear, yes, pass, peers, route, yes, yes, enter, no_burst,
-                         pending, completion, dispatch, reason, clear, pass, fail};
+    syle_uefi_round_io io{&s, &s.smp, &s.resume, &s.observed, yes, yes, pass, peers, route, yes, yes, enter,
+                         no_burst, completion, dispatch, pass, fail};
     vm_run_ops ops{};
     assert(syle_uefi_round_build(&io, &ops) && ops.begin(ops.context));
     uint64_t used = 0;
@@ -82,14 +84,14 @@ int main() {
     assert(stage(4) == VM_ROUND_CONTINUE && s.completed == 0);
     assert(stage(5) == VM_ROUND_CONTINUE && s.dispatches == 0);
     s.route = SYLE_UEFI_PRIMARY_PARKED;
-    assert(stage(2) == VM_ROUND_YIELD && !s.pending);
+    assert(stage(2) == VM_ROUND_YIELD && !s.smp.cycle_exit_pending);
     s.route = SYLE_UEFI_PRIMARY_NESTED;
-    assert(stage(2) == VM_ROUND_CONTINUE && !s.pending);
+    assert(stage(2) == VM_ROUND_CONTINUE && !s.smp.cycle_exit_pending);
     s.route = SYLE_UEFI_PRIMARY_NATIVE;
-    assert(stage(2) == VM_ROUND_CONTINUE && s.pending);
+    assert(stage(2) == VM_ROUND_CONTINUE && s.smp.cycle_exit_pending);
     assert(stage(4) == VM_ROUND_CONTINUE && s.completed == 1);
     s.fail_dispatch = true;
-    assert(stage(5) == VM_ROUND_FAILED && s.failures == 1 && s.pending);
+    assert(stage(5) == VM_ROUND_FAILED && s.failures == 1 && s.smp.cycle_exit_pending && !s.resume && !s.observed);
     s.fail_dispatch = false;
-    assert(stage(5) == VM_ROUND_CONTINUE && !s.pending && s.dispatches == 2);
+    assert(stage(5) == VM_ROUND_CONTINUE && !s.smp.cycle_exit_pending && s.dispatches == 2 && s.resume == 1 && s.observed == 1);
 }
