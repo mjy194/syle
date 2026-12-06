@@ -6,13 +6,14 @@ extern "C" {
 namespace syle::vm_runtime {
 namespace {
 struct platform_access_ctx { firmware_platform_control *control; host_block_binding *backing; uint64_t next_rip; vmx_retirement retirement; const syle_persistent_platform_io *io; };
-bool platform_drain_cb(void *c) noexcept { auto *a = static_cast<platform_access_ctx *>(c); return a->io->drain(a->io->ctx); }
+bool platform_drain_cb(void *c) noexcept { auto *a = static_cast<platform_access_ctx *>(c); return a->io->drain(a->io->vm); }
+bool platform_read_cb(void *c, uint32_t field, uint64_t *value) noexcept { return static_cast<platform_access_ctx *>(c)->io->vmread(field, value); }
 bool platform_flush_cb(void *c) noexcept { auto *a = static_cast<platform_access_ctx *>(c); return a->backing->store.flush && a->backing->store.flush(a->backing->store.ctx); }
-bool platform_retire_cb(void *c) noexcept { auto *a = static_cast<platform_access_ctx *>(c); return vmx_retire(a->retirement.flags, a->retirement.blocking, a->next_rip, &a->control->failed, &a->control->busy, a->io->ctx, a->io->vmwrite); }
+bool platform_retire_cb(void *c) noexcept { auto *a = static_cast<platform_access_ctx *>(c); return vmx_retire(a->retirement.flags, a->retirement.blocking, a->next_rip, &a->control->failed, &a->control->busy, a->io->vm, a->io->vmwrite); }
 bool platform_io(firmware_platform_control &control, host_block_binding &backing, uint64_t *rax, uint16_t port, bool input, uint64_t next_rip, const syle_persistent_platform_io &io) noexcept {
  if (!io.vmread || !io.vmwrite) return false;
  platform_access_ctx access{&control, &backing, next_rip, {}, &io};
- if (!vmx_capture_quiet_retirement(&access.retirement, io.ctx, io.vmread)) return false;
+ if (!vmx_capture_quiet_retirement(&access.retirement, &access, platform_read_cb)) return false;
  platform_control_ops ops{}; ops.context = &access; ops.flush = platform_flush_cb; ops.retire = platform_retire_cb; ops.drain = io.drain ? platform_drain_cb : nullptr;
  return platform_control_io(&control, port, input, rax, &ops);
 }
@@ -45,15 +46,15 @@ bool persistent_drain(host_block_binding &backing, firmware_block_work *work, vr
 }
 bool persistent_cpu_reset(firmware_platform_control &control, host_block_binding &backing, uint64_t *regs, uint64_t rip, uint64_t q, unsigned len, const syle_persistent_platform_io &io) noexcept {
  if (!platform_control_available(&control) || !len || len > 15u || rip > UINT64_MAX - len || !io.io_fetch || !io.vmread) return false;
- uint8_t b[15]{}; const size_t n = io.io_fetch(io.ctx, rip, b); const unsigned port = static_cast<unsigned>(q >> 16); uint64_t cs = 0;
- if (!io.vmread(io.ctx, 0x0802, &cs) || (cs & 3u) || !vmx_scalar_io_encoding(q, len, b, n) || (q & 7u) || (!(q & 64u) && static_cast<uint16_t>(regs[3]) != port)) return false;
+ uint8_t b[15]{}; const size_t n = io.io_fetch(rip, b); const unsigned port = static_cast<unsigned>(q >> 16); uint64_t cs = 0;
+ if (!io.vmread(0x0802, &cs) || (cs & 3u) || !vmx_scalar_io_encoding(q, len, b, n) || (q & 7u) || (!(q & 64u) && static_cast<uint16_t>(regs[3]) != port)) return false;
  if (port != 0x64u && port != 0xcf9u) return false;
  return platform_io(control, backing, &regs[0], static_cast<uint16_t>(port), (q & 8u) != 0, rip + len, io);
 }
 bool persistent_cpu_config_probe(firmware_platform_control &control, host_block_binding &backing, uint64_t g[15], uint64_t rip, uint64_t q, unsigned len, const syle_persistent_platform_io &io) noexcept {
  if (!platform_control_available(&control) || !len || len > 15u || rip > UINT64_MAX - len || !io.io_fetch || !io.vmread) return false;
- uint8_t b[15]{}; const size_t n = io.io_fetch(io.ctx, rip, b); uint64_t cs = 0;
- if (!io.vmread(io.ctx, 0x0802, &cs) || (cs & 3u) || !vmx_scalar_io_encoding(q, len, b, n) || (q & 7u) || (q >> 16) != 0xcfbu || (!(q & 64u) && static_cast<uint16_t>(g[3]) != 0xcfbu)) return false;
+ uint8_t b[15]{}; const size_t n = io.io_fetch(rip, b); uint64_t cs = 0;
+ if (!io.vmread(0x0802, &cs) || (cs & 3u) || !vmx_scalar_io_encoding(q, len, b, n) || (q & 7u) || (q >> 16) != 0xcfbu || (!(q & 64u) && static_cast<uint16_t>(g[3]) != 0xcfbu)) return false;
  return platform_io(control, backing, &g[0], 0xcfbu, (q & 8u) != 0, rip + len, io);
 }
 }

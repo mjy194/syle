@@ -1,6 +1,8 @@
 #include "legacy_dispatch.h"
 
 #include "../legacy_disk_runtime.h"
+#include "../bsp_clock.h"
+#include "../../../hv/arch/x86/vmx/io_instruction.h"
 #include "legacy_adapters.h"
 #include "pio_adapters.h"
 #include "state.h"
@@ -18,11 +20,14 @@ bool syle_legacy_dispatch_io(const syle_legacy_dispatch *io, uint64_t primary_ca
     const auto write = io->pic->write;
     const size_t n = io->uart->fetch(io->uart->ctx, rip, bytes);
     const auto port = static_cast<unsigned>(q >> 16);
+    const auto tick = [&] {
+        return syle_bsp_clock_sync(&cpu, io->tsc, &dev.pci.pm, io->clock) &&
+               syle_legacy_tick(&dev, &cpu.firmware_apic, io->irq_line);
+    };
     if (port == 0x3f8 && (q & 16))
-        return io->pic->identity() && io->clock_sync(io->ctx) && io->tick(io->ctx) &&
+        return io->pic->identity() && tick() &&
                syle_uart_outs(io->memory, &dev.legacy, io->uart, gpr, rip, q, len);
-    if (!io->scalar(q, len, bytes, static_cast<unsigned>(n)) || !io->pic->identity() || !io->clock_sync(io->ctx) ||
-        !io->tick(io->ctx))
+    if (!vmx_scalar_io_encoding(q, len, bytes, static_cast<unsigned>(n)) || !io->pic->identity() || !tick())
         return false;
     if (port == 0x80)
         return lp80_io(&dev.post, gpr, rip, 0, 30, q, len, nullptr, write);

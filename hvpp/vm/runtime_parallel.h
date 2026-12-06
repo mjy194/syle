@@ -8,7 +8,7 @@ extern "C" {
 #endif
 #include "../hv/arch_state.h"
 enum { SYLE_RP_MAX_OWNERS = 128 };
-struct syle_rp_tsc_span { bool valid; uint64_t entry_tsc, exit_tsc, uncertainty; };
+struct firmware_ap_cpu;
 struct syle_rp_group_ops {
  void *ctx; unsigned host_cpus, guest_vcpus; unsigned *host_cursors;
  bool (*clock_sync)(void);
@@ -25,14 +25,12 @@ struct syle_rp_group_ops {
  bool (*host_safe)(void);
  void (*fatal)(void);
  bool (*collect_ap_exit)(void *, unsigned, enum lvs_result, unsigned);
- void (*get_tsc_span)(void *, unsigned, unsigned, bool, struct syle_rp_tsc_span *);
- void (*record_pair_overlap)(void *, unsigned);
- void (*record_all_overlap)(void *);
+ const struct lvn_context *bsp;
+ const struct firmware_ap_cpu *aps;
  bool (*dispatch_ap_burst)(void *, unsigned);
  unsigned *selected_ap;
  bool (*should_drop_ap)(void *, unsigned);
 };
-struct firmware_ap_cpu;
 void syle_rp_fixed_overlap(const struct lvn_context *, const struct firmware_ap_cpu *, unsigned count,
                            __uint128_t entered, bool nested);
 bool syle_rp_release_vcpus(struct firmware_ap_cpu *, unsigned guest_vcpus);

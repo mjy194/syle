@@ -13,7 +13,6 @@ extern "C" {
 struct fmm_memory;
 struct fat_exit;
 struct vm_device_state;
-struct syle_legacy_clock;
 struct routed_ioapic_state;
 struct ioapic;
 typedef bool (*syle_bus_irq_line)(struct ioapic *, unsigned, bool);
@@ -41,7 +40,6 @@ int syle_bus_ap_mmio(const struct syle_bus_ap_mmio *, const struct fmm_memory *,
 bool syle_bus_hpet_mmio(const struct syle_bus_ap_mmio *, const struct fmm_memory *, const struct fat_exit *, uint64_t *);
 
 bool syle_bus_ioapic(struct routed_ioapic_state *, syle_bus_ioapic_reg, unsigned, unsigned, bool, uint32_t *);
-bool syle_bus_tick_legacy(struct vm_device_state *, const struct syle_legacy_clock *);
 bool syle_bus_tick_hpet(struct vm_device_state *, uint64_t, syle_bus_irq_line);
 bool syle_bus_poll_lines(struct vm_device_state *, syle_bus_irq_line);
 

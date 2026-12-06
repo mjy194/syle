@@ -14,11 +14,11 @@ extern "C" {
 struct firmware_vm;
 void syle_persistent_job(struct firmware_vm *, const struct firmware_block_work_ops *);
 struct syle_persistent_platform_io {
- void *ctx;
- size_t (*io_fetch)(void *, uint64_t, uint8_t[15]);
- bool (*vmread)(void *, uint32_t, uint64_t *);
+ struct firmware_vm *vm;
+ size_t (*io_fetch)(uint64_t, uint8_t[15]);
+ bool (*vmread)(uint32_t, uint64_t *);
  bool (*vmwrite)(void *, uint32_t, uint64_t);
- bool (*drain)(void *);
+ bool (*drain)(struct firmware_vm *);
 };
 bool syle_persistent_init(struct host_block_binding *, struct vrwt *, struct vro_io, const uint8_t *, size_t, bool, struct host_block_binding *, bool);
 bool syle_persistent_irq(bool, struct pic_master_04 *, bool, void *, bool (*)(void *, bool), bool (*)(struct pic_master_04 *, uintptr_t, bool));

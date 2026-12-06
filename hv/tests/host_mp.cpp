@@ -4,7 +4,7 @@ extern "C" {
 }
 #include "../../hvpp/hv/host_mp.h"
 #include "../../hvpp/hv/host_pool.hpp"
-#include "../../hvpp/vm/runtime_parallel.h"
+#include "../../hvpp/vm/runtime_parallel.hpp"
 #include "../core/firmware_ap.h"
 #include "../../hv/mach_profile.h"
 
@@ -199,6 +199,17 @@ int main() {
     assert(!pool.aps[0].entries && !pool.aps[0].l1_pairs && !pool.aps[0].nested_pairs &&
            !pool.aps[0].overlap_ticks && !pool.all_l1_overlaps && pool.aps[0].host_ipis == 5);
     pool.aps[0].host_ipis = 0;
+    const unsigned ids[]{0, 2, 1};  // Physical lane and guest ID are independent.
+    timing.entry_status = spans[1].execution.native.entry_status = 1;
+    spans[0].execution.native.entry_status = 0;
+    syle::vm_runtime::record_runtime_overlap(timing, spans, 3, ids, true);
+    assert(pool.aps[0].l1_pairs == 1 && !pool.aps[1].l1_pairs && !pool.all_l1_overlaps);
+    spans[0].execution.native.entry_status = 1;
+    syle::vm_runtime::record_runtime_overlap(timing, spans, 3, ids, true);
+    assert(pool.aps[0].l1_pairs == 2 && pool.aps[1].l1_pairs == 2 && pool.all_l1_overlaps == 1);
+    const unsigned local_ap[]{1, 2, 0};  // Slot zero can run a guest AP, not the BSP.
+    syle::vm_runtime::record_runtime_overlap(timing, spans, 3, local_ap, false);
+    assert(pool.aps[0].l1_pairs == 3 && pool.aps[1].l1_pairs == 2 && pool.all_l1_overlaps == 1);
     assert(fmp_owner(4) == 1 && !fmp_call(0, FMP_TSC, 0, 0) && !fmp_call(3, FMP_TSC, 0, 0));
     assert(fmp_quiescent());
     pool.selected = 1;

@@ -2,6 +2,9 @@
 #include "../vm/devices/legacy_adapters.h"
 #include "../vm/devices/state.h"
 #include "../vm/uefi_exits.h"
+extern "C" {
+#include "../../hv/core/firmware_vcpu.h"
+}
 
 #include <cassert>
 #include <cstdio>
@@ -9,8 +12,8 @@
 
 struct fixture {
         uint64_t g[15]{}, cs{}, vector{};
-        unsigned reads{}, fail_read{}, fetches{}, polls{}, deliveries{}, scalars{};
-        bool good{true}, scalar_ok{true}, poll_ok{true}, pass{}, disk{};
+        unsigned reads{}, fail_read{}, fetches{}, deliveries{}, scalars{};
+        bool good{true}, scalar_ok{true}, pass{}, disk{};
         vm_pio_device delivered{VM_PIO_PCI_PM};
 
         static bool read(void *raw, uint32_t field, uint64_t *v) {
@@ -34,12 +37,6 @@ struct fixture {
             ++f.scalars;
             assert(bytes[0] == 0xec && n == 1);
             return f.scalar_ok;
-        }
-
-        static bool poll(void *raw) {
-            auto &f = *static_cast<fixture *>(raw);
-            ++f.polls;
-            return f.poll_ok;
         }
 
         static bool passthrough(void *raw, unsigned) {
@@ -72,7 +69,6 @@ struct fixture {
             b.reset = b.ps2 = b.pit2 = b.rtc = b.passthrough = b.legacy_pic = true;
             b.fetch = fetch;
             b.scalar = scalar;
-            b.poll = poll;
             b.passthrough_port = passthrough;
             b.disk_port = disk_port;
             b.device = device;
@@ -83,9 +79,19 @@ struct fixture {
 bool syle_uart_io(firmware_memory *, lpd_domain *isa, const struct syle_uart_io *uart,
                   uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len) {
     auto &f = *static_cast<fixture *>(uart->ctx);
-    assert(isa && q == 0x3f80000 && rip == 0x1000 && len == 1 && gpr == f.g && f.polls == 1);
+    assert(isa && q == 0x3f80000 && rip == 0x1000 && len == 1 && gpr == f.g);
     ++f.deliveries;
     return false;  // A device failure must not fall back to a second dispatch.
+}
+
+static const vm_device_state *tick_dev;
+static const fct_state *tick_clock;
+static unsigned ticks;
+static bool irq(ioapic *, unsigned, bool) { return true; }
+bool syle_legacy_tick(vm_device_state *dev, const fct_state *clock, syle_legacy_irq_line line) {
+    assert(dev == tick_dev && clock == tick_clock && line == irq);
+    ++ticks;
+    return false;
 }
 
 int main() {
@@ -112,8 +118,7 @@ int main() {
         auto io = f.io();
         auto b = f.binding();
         b.reset = enabled;
-        assert(vm_pio_route(&i, &io, &b) && f.delivered == (enabled ? VM_PIO_RESET : VM_PIO_PS2) && !f.fetches &&
-               !f.polls);
+        assert(vm_pio_route(&i, &io, &b) && f.delivered == (enabled ? VM_PIO_RESET : VM_PIO_PS2) && !f.fetches);
     }
     {
         fixture f;
@@ -121,7 +126,7 @@ int main() {
         i.qualification |= 16;
         auto io = f.io();
         auto b = f.binding();
-        assert(vm_pio_route(&i, &io, &b) && f.delivered == VM_PIO_UART_STRING && !f.scalars && f.polls == 1);
+        assert(vm_pio_route(&i, &io, &b) && f.delivered == VM_PIO_UART_STRING && !f.scalars);
     }
     for (bool pass : {false, true}) {
         fixture f;
@@ -158,7 +163,8 @@ int main() {
         auto b = f.binding();
         f.cs = failure == 0 ? 3 : 0;
         f.scalar_ok = failure != 1;
-        f.poll_ok = failure != 2;
+        if (failure == 2)
+            b.tick_legacy = true;
         f.vector = failure == 3 ? 0x80000000 : 0;
         f.good = failure != 4;
         assert(!vm_pio_route(&i, &io, &b));
@@ -184,6 +190,29 @@ int main() {
         auto b = f.binding();
         b.native = &native;
         assert(!vm_pio_route(&i, &io, &b) && f.deliveries == 1 && f.delivered == VM_PIO_PCI_PM);
+    }
+    {
+        fixture f;
+        static vm_device_state dev{};
+        firmware_vcpu_execution bsp{};
+        syle_uefi_pio native{};
+        native.devices = &dev;
+        native.bsp = &bsp;
+        tick_dev = &dev;
+        tick_clock = &bsp.firmware_apic;
+        auto io = f.io();
+        auto b = f.binding();
+        b.native = &native;
+        b.tick_legacy = true;
+        b.irq_line = irq;
+        auto i = f.instruction(0x3f8);
+        i.qualification |= 16;
+        assert(!vm_pio_route(&i, &io, &b) && ticks == 1 && !f.scalars && !f.deliveries);
+        i = f.instruction(0x80);
+        f.scalar_ok = false;
+        assert(!vm_pio_route(&i, &io, &b) && ticks == 1 && !f.deliveries);
+        f.scalar_ok = true;
+        assert(!vm_pio_route(&i, &io, &b) && ticks == 2 && !f.deliveries);
     }
     puts("PIO router: device precedence, configurable PCI mapping, admission and device failures PASS");
 }

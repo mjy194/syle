@@ -3,6 +3,7 @@
 #include <stddef.h>
 
 #include "../vcpu/instructions.h"
+#include "legacy_runtime.h"
 
 #ifdef __cplusplus
     extern "C" {
@@ -50,7 +51,8 @@
             size_t pci_route_count;
             size_t (*fetch)(void *, uint64_t, uint8_t *);
             bool (*scalar)(void *, uint64_t, uint64_t, const uint8_t *, size_t);
-            bool (*poll)(void *);
+            bool tick_legacy;
+            syle_legacy_irq_line irq_line;
             bool (*passthrough_port)(void *, unsigned);
             bool (*disk_port)(void *, unsigned);
             bool (*device)(void *, enum vm_pio_device, const struct vm_pio_request *);

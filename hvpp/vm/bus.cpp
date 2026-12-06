@@ -272,7 +272,7 @@ bool syle_uefi_mmio_exit(const firmware_exit_frame *f,const syle_uefi_mmio *o) {
 
 bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const vm_pio_binding *b) {
     if (!i || !i->gpr || i->reason != 30 || !i->length || i->length > 15 || !io || !io->read || !b || !b->fetch ||
-        !b->scalar || !b->poll || !b->device)
+        !b->scalar || !b->device)
         return false;
     vm_pio_request r{};
     r.instruction = i;
@@ -312,6 +312,11 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
         }
         return b->device(b->context, device, &r);
     };
+    const auto tick = [&] {
+        const auto *native = b->native;
+        return !b->tick_legacy || (native && native->devices && native->bsp &&
+            syle_legacy_tick(native->devices, &native->bsp->firmware_apic, b->irq_line));
+    };
     unsigned port = r.port;
     if (b->reset && (port == 0xcf9 || (port == 0x64 && !(i->qualification & 8) && uint8_t(i->gpr[0]) == 0xfe)))
         return send(VM_PIO_RESET);
@@ -319,9 +324,9 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
         return io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) && !(r.cs & 3) && send(VM_PIO_PS2);
     r.count = b->fetch(b->context, i->rip, r.bytes);
     if (port == 0x3f8 && (i->qualification & 16))
-        return io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) && !(r.cs & 3) && b->poll(b->context) && send(VM_PIO_UART_STRING);
+        return io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) && !(r.cs & 3) && tick() && send(VM_PIO_UART_STRING);
     if (!io->read(io->context, syle_hw_field_id(SYLE_HW_GUEST_CS_SELECTOR), &r.cs) || (r.cs & 3) ||
-        !b->scalar(b->context, i->qualification, i->length, r.bytes, r.count) || !b->poll(b->context))
+        !b->scalar(b->context, i->qualification, i->length, r.bytes, r.count) || !tick())
         return false;
     if (port >= 0x3f8 && port <= 0x3ff)
         return send(VM_PIO_UART);
@@ -405,10 +410,6 @@ bool syle_bus_ioapic(routed_ioapic_state *state, syle_bus_ioapic_reg access, uns
         return false;
     *value = static_cast<uint32_t>(v);
     return true;
-}
-
-bool syle_bus_tick_legacy(vm_device_state *dev, const syle_legacy_clock *clock) {
-    return syle_legacy_tick(&dev->legacy, dev->legacy_ready, clock);
 }
 
 bool syle_bus_poll_lines(vm_device_state *dev, syle_bus_irq_line set_irq) {

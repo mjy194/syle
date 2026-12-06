@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "legacy_runtime.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,17 +15,18 @@ extern "C" {
     struct vm_device_state;
     struct syle_uart_io;
     struct syle_pic_io;
+    struct ftsc_state;
+    struct syle_bsp_clock_sync_ops;
 
     struct syle_legacy_dispatch {
-            void *ctx;
             struct firmware_memory *memory;
             struct firmware_vcpu_execution *cpu;
             struct vm_device_state *devices;
             const struct syle_uart_io *uart;
             const struct syle_pic_io *pic;
-            bool (*scalar)(uint64_t, unsigned, const uint8_t *, unsigned);
-            bool (*clock_sync)(void *);
-            bool (*tick)(void *);
+            struct ftsc_state *tsc;
+            const struct syle_bsp_clock_sync_ops *clock;
+            syle_legacy_irq_line irq_line;
     };
 
     bool syle_legacy_dispatch_io(const struct syle_legacy_dispatch *, uint64_t primary_caps, bool intercept_db,

@@ -49,21 +49,13 @@ static bool flush(void *context){
 }
 #ifdef SYLE_BOOT_PERF
 static bool fail_drain;
-static bool persistent_drain(struct firmware_vm *vm){assert(vm==&a||vm==&b);reenter(3);return !fail_drain;}
-#endif
-static size_t test_fetch(void *ctx,uint64_t rip,uint8_t bytes[15]){
- (void)ctx;return io_instruction_fetch(rip,bytes);
-}
-static bool test_read(void *ctx,uint32_t field,uint64_t *value){
- (void)ctx;return rd(field,value);
-}
-#ifdef SYLE_BOOT_PERF
-static bool test_drain(void *ctx){return persistent_drain(ctx);}
+static struct firmware_vm *drained_vm;
+static bool persistent_drain(struct firmware_vm *vm){drained_vm=vm;reenter(3);return !fail_drain;}
 #endif
 static struct syle_persistent_platform_io test_io(struct firmware_vm *vm){
- return (struct syle_persistent_platform_io){.ctx=vm,.io_fetch=test_fetch,.vmread=test_read,.vmwrite=irq_write,
+ return (struct syle_persistent_platform_io){.vm=vm,.io_fetch=io_instruction_fetch,.vmread=rd,.vmwrite=irq_write,
 #ifdef SYLE_BOOT_PERF
- .drain=test_drain,
+ .drain=persistent_drain,
 #endif
  };
 }
@@ -96,8 +88,14 @@ int main(void){
  assert(!a.platform_control.reboot&&!b.platform_control.cf9);
  value=6;assert(access(&a,0xcf9,false,&value));
  assert(a.platform_control.reboot&&flush_a==1&&flush_b==0);
+#ifdef SYLE_BOOT_PERF
+ assert(drained_vm==&a);
+#endif
  fail_flush=true;value=0xfe;assert(!access(&b,0x64,false,&value));
  assert(!b.platform_control.reboot&&flush_b==1);
+#ifdef SYLE_BOOT_PERF
+ assert(drained_vm==&b);
+#endif
  fail_flush=false;assert(!access(&b,0x64,false,&value)&&flush_b==1);
  b.platform_control=(struct firmware_platform_control){0};
  assert(access(&b,0x64,false,&value));

@@ -22,28 +22,6 @@ bool pick_vcpu(const syle_rp_group_ops &ops, unsigned owner, unsigned &selected)
  }
  return true;
 }
-void compute_overlap(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNERS], bool bsp_exited) noexcept {
- syle_rp_tsc_span spans[SYLE_RP_MAX_OWNERS]{};
- if (bsp_exited) ops.get_tsc_span(ops.ctx, 0, 0, true, &spans[0]);
- for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o]) ops.get_tsc_span(ops.ctx, o, ids[o], false, &spans[o]);
- uint64_t begin = 0, end = UINT64_MAX, unc = 0; unsigned count = 0;
- for (unsigned o = 0; o < ops.host_cpus; o++) {
-  if (!spans[o].valid) continue;
-  count++; const uint64_t skew = o ? spans[o].uncertainty : 0;
-  if (skew > unc) unc = skew;
-  if (spans[o].entry_tsc > begin) begin = spans[o].entry_tsc;
-  if (spans[o].exit_tsc < end) end = spans[o].exit_tsc;
-  for (unsigned p = 0; p < o; p++) {
-   if (!spans[p].valid) continue;
-   const uint64_t other = p ? spans[p].uncertainty : 0;
-   if (skew != UINT64_MAX && other < UINT64_MAX - skew &&
-       syle::hv_runtime::hp_overlap_ticks(spans[p].entry_tsc, spans[p].exit_tsc, spans[o].entry_tsc, spans[o].exit_tsc, skew + other))
-    ops.record_pair_overlap(ops.ctx, o);
-  }
- }
- if (count == ops.host_cpus && end > begin && end - begin > 8192u && (end - begin - 8192u) / 2u > unc)
-  ops.record_all_overlap(ops.ctx);
-}
 bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNERS], lvs_result *bsp_outcome) noexcept {
  unsigned vectors[SYLE_RP_MAX_OWNERS]{};
  syle_hmp_job jobs[SYLE_RP_MAX_OWNERS]{};
@@ -84,17 +62,42 @@ bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNE
  if (bsp_outcome) *bsp_outcome = jobs[0].result;
  for (unsigned o = 0; o < ops.host_cpus; o++)
   if (ids[o] && !ops.collect_ap_exit(ops.ctx, ids[o], jobs[o].result, vectors[o])) return false;
- compute_overlap(ops, ids, bsp_outcome && *bsp_outcome == LVS_EXIT);
+ record_runtime_overlap(*ops.bsp, ops.aps, ops.host_cpus, ids, bsp_outcome && *bsp_outcome == LVS_EXIT);
  for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o] && !ops.dispatch_ap_burst(ops.ctx, ids[o])) return false;
  *ops.selected_ap = 1; return true;
 }
+}
+void record_runtime_overlap(const lvn_context &bsp, const firmware_ap_cpu *aps, unsigned count,
+                            const unsigned *ids, bool bsp_exited) noexcept {
+ const lvn_context *spans[SYLE_RP_MAX_OWNERS]{};
+ if (bsp_exited && bsp.entry_status == 1) spans[0] = &bsp;
+ for (unsigned lane = 0; lane < count; ++lane)
+  if (ids[lane] && aps[ids[lane] - 1].execution.native.entry_status == 1)
+   spans[lane] = &aps[ids[lane] - 1].execution.native;
+ uint64_t begin = 0, end = UINT64_MAX, unc = 0; unsigned participating = 0;
+ for (unsigned o = 0; o < count; o++) {
+  if (!spans[o]) continue;
+  ++participating; const uint64_t skew = o ? syle::hv_runtime::lane_uncertainty(o) : 0;
+  if (skew > unc) unc = skew;
+  if (spans[o]->entry_tsc > begin) begin = spans[o]->entry_tsc;
+  if (spans[o]->exit_tsc < end) end = spans[o]->exit_tsc;
+  for (unsigned p = 0; p < o; p++) {
+   if (!spans[p]) continue;
+   const uint64_t other = p ? syle::hv_runtime::lane_uncertainty(p) : 0;
+   if (skew != UINT64_MAX && other < UINT64_MAX - skew &&
+       syle::hv_runtime::hp_overlap_ticks(spans[p]->entry_tsc, spans[p]->exit_tsc, spans[o]->entry_tsc, spans[o]->exit_tsc, skew + other))
+    syle::hv_runtime::record_lane_overlap(o, 0, false);
+  }
+ }
+ if (participating == count && end > begin && end - begin > 8192u && (end - begin - 8192u) / 2u > unc)
+  syle::hv_runtime::record_group_overlap(false);
 }
 bool rp_runtime_group(const syle_rp_group_ops &ops, lvs_result *bsp_outcome) noexcept {
  if (!ops.host_cpus || ops.host_cpus > SYLE_RP_MAX_OWNERS ||
      (ops.latency_slot && (!ops.sample_tsc || !ops.is_runnable)) || !ops.host_cursors || !ops.clock_sync || !ops.reference ||
      !ops.check_candidate || !ops.prepare_ap || !ops.run_bsp || !ops.run_local_ap ||
-     !ops.host_safe || !ops.fatal || !ops.collect_ap_exit || !ops.get_tsc_span || !ops.record_pair_overlap ||
-     !ops.record_all_overlap || !ops.dispatch_ap_burst || !ops.selected_ap || !ops.should_drop_ap) return false;
+     !ops.host_safe || !ops.fatal || !ops.collect_ap_exit || !ops.bsp || !ops.aps ||
+     !ops.dispatch_ap_burst || !ops.selected_ap || !ops.should_drop_ap) return false;
  unsigned ids[SYLE_RP_MAX_OWNERS]{}; const unsigned first = bsp_outcome ? 1u : 0u;
  if (!bsp_outcome && !ops.clock_sync()) return false;
  for (unsigned o = first; o < ops.host_cpus; o++) {

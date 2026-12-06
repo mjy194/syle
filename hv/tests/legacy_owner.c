@@ -21,25 +21,21 @@ bool syle_bus_tick_hpet(struct vm_device_state *dev,uint64_t now,syle_bus_irq_li
 }
 #include "vm/legacy_disk_runtime.h"
 #include "vm/devices/legacy_runtime.h"
-static struct syle_legacy_clock clock_for(struct firmware_vm *vm){
- return (struct syle_legacy_clock){.reference=vm->bsp.firmware_apic.reference,.origin=vm->bsp.firmware_apic.clock.timer.origin,
 #ifdef SYLE_WINDOWS_GUEST
-  .hpet_device=vm->devices->state,.irq_line=irq_line,
+#define TEST_HPET_LINE irq_line
+#else
+#define TEST_HPET_LINE NULL
 #endif
- };
-}
 static bool disk_tick(struct firmware_vm *vm){
- const struct syle_legacy_clock clock=clock_for(vm);
- return syle_legacy_tick(&vm->devices->state->legacy,vm->devices->state->legacy_ready,&clock);
+ return syle_legacy_tick(vm->devices->state,&vm->bsp.firmware_apic,TEST_HPET_LINE);
 }
 static bool disk_legacy_init(struct firmware_vm *vm){
- const struct syle_legacy_clock clock=clock_for(vm);
 #ifdef SYLE_WINDOWS_GUEST
  const uint8_t sources=57;
 #else
  const uint8_t sources=49;
 #endif
- return syle_legacy_init(&vm->devices->state->legacy,&vm->devices->state->legacy_ready,sources,false,&clock);
+ return syle_legacy_init(vm->devices->state,sources,false,&vm->bsp.firmware_apic,TEST_HPET_LINE);
 }
 static bool write_vmcs(void *ctx,uint32_t field,uint64_t value){
  (void)ctx;(void)value;assert(field==0x681e);return true;
