@@ -1,6 +1,7 @@
 #include "vmx_nested_glue.hpp"
 #include "../../../support/diag.hpp"
 #include "vmx_nested_runtime.h"
+#include "nested_vmx.h"
 #include "../cpu_native.h"
 #include "../../../../hv/arch/x86/vmx/field_plan.h"
 extern "C" {
@@ -854,4 +855,59 @@ bool vmx_nested_glue_device_retire(const vmx_nested_glue *g,nested_l1_context *c
  return (!(s->flags&0x10000)||wr(0x6820,s->flags&~UINT64_C(0x10000)))&&
         (!(s->block&3)||wr(0x4824,s->block&~UINT64_C(3)))&&
         wr(0x681e,next_rip)&&vmx_nested_glue_reentry_event(g,ctx);
+}
+
+bool vmx_nested_glue_register_burst(nested_l1_context *ctx, const vmx_nested_register_burst_ops *ops) {
+    if (!ctx || !ops || !ops->gpr || !ops->entry_status || !ops->resume || !ops->events_idle ||
+        !ops->read_field || !ops->write_field || !ops->read_reg || !ops->write_reg ||
+        !ops->can_enter || !ops->enter)
+        return false;
+    for (unsigned burst = 0; burst < 32u && *ops->entry_status == 1u; ++burst) {
+        if (!ops->events_idle(ops->ctx))
+            return false;
+        uint64_t reason = 0, info = 0, flags = 0, rip = 0, len = 0, cs = 0, ar = 0, base = 0, block = 0, vector = 0, event = 0;
+        if (!ops->read_field(ops->ctx, 0x4402u, &reason))
+            return false;
+        if (reason != 23u && reason != 25u)
+            break;
+        if (!ops->read_field(ops->ctx, 0x440eu, &info) || !ops->read_field(ops->ctx, 0x6820u, &flags))
+            return false;
+        const unsigned data = static_cast<unsigned>((info >> 3u) & 15u);
+        const unsigned field = static_cast<unsigned>((info >> 28u) & 15u);
+        if (!(info & (1u << 10u)) || (flags & (512u | 256u)) || field == 4u || data == 4u)
+            break;
+        if (!ops->read_field(ops->ctx, 0x0802u, &cs) || !ops->read_field(ops->ctx, 0x4816u, &ar) ||
+            !ops->read_field(ops->ctx, 0x6808u, &base) || !ops->read_field(ops->ctx, 0x4824u, &block) ||
+            !ops->read_field(ops->ctx, 0x4408u, &vector) || !ops->read_field(ops->ctx, 0x4016u, &event) ||
+            !ops->read_field(ops->ctx, 0x440cu, &len) || !ops->read_field(ops->ctx, 0x681eu, &rip))
+            return false;
+        if ((cs & 3u) || (ar & ~UINT64_C(1)) != 0xa09au || base || block || (vector >> 31u) || event ||
+            (len != 3u && len != 4u) || rip > UINT64_MAX - len ||
+            (((rip + len) >> 47u) != 0u && ((rip + len) >> 47u) != 0x1ffffu))
+            break;
+        nvmx_request request{};
+        request.op = (reason == 23u) ? NVMX_READ : NVMX_WRITE;
+        request.flags = flags;
+        if (!ops->read_reg(ops->gpr, field, &request.field) ||
+            !ops->read_reg(ops->gpr, data, &request.value))
+            return false;
+        const nvmx_result result = nvmx_execute(&ctx->vmcs, request);
+        if (result.status != NVMX_SUCCESS && result.status != NVMX_FAIL_VALID && result.status != NVMX_FAIL_INVALID)
+            return false;
+        if (result.status == NVMX_SUCCESS && reason == 23u && !ops->write_reg(ops->gpr, data, result.value))
+            return false;
+        if (!ops->write_field(ops->ctx, 0x6820u, result.flags) ||
+            !ops->write_field(ops->ctx, 0x681eu, rip + len))
+            return false;
+        ctx->last_field = request.field;
+        ctx->irq0_cost.vmx_ops++;
+        if (ops->vcpu_entries)
+            (*ops->vcpu_entries)++;
+        if (ops->ap_entries)
+            (*ops->ap_entries)++;
+        *ops->resume = 1u;
+        if (!ops->can_enter(ops->ctx) || !ops->enter(ops->ctx))
+            return false;
+    }
+    return true;
 }

@@ -112,6 +112,24 @@ enum syle_nested_status vmx_nested_glue_handle_insn(const struct vmx_nested_insn
                                                    uint32_t, uint64_t, uint64_t);
 enum syle_nested_status vmx_nested_glue_handle_msr(const struct vmx_nested_insn_io *, uint32_t, bool, uint64_t *);
 enum syle_nested_status vmx_nested_glue_enter_l2_slice(const struct vmx_nested_glue *, uint64_t *);
+
+struct vmx_nested_register_burst_ops {
+    void *ctx;
+    uint64_t *gpr;
+    uint32_t *entry_status;
+    uint32_t *resume;
+    uint64_t *vcpu_entries;
+    uint64_t *ap_entries;
+    bool (*events_idle)(void *);
+    bool (*read_field)(void *, uint32_t, uint64_t *);
+    bool (*write_field)(void *, uint32_t, uint64_t);
+    bool (*read_reg)(uint64_t *, unsigned, uint64_t *);
+    bool (*write_reg)(uint64_t *, unsigned, uint64_t);
+    bool (*can_enter)(void *);
+    bool (*enter)(void *);
+};
+bool vmx_nested_glue_register_burst(struct nested_l1_context *ctx,
+                                    const struct vmx_nested_register_burst_ops *ops);
 #ifdef __cplusplus
 }
 #endif

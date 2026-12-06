@@ -577,7 +577,7 @@ static void irq_lvt_diagnose(const struct fmm_memory*m,const struct fat_exit*e){
   for(unsigned i=0;i<d.count;i++){log_text("OVMF.IRQ LVT_PTE gpa=");log_hex(d.entries[i].entry_gpa);log_text(" value=");log_hex(d.entries[i].value);}
  }
 }
-#ifdef SYLE_WINDOWS_GUEST
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
 /* Legacy profile-selected ordering-only policy. This does not flush caches
  * or establish coherency for assigned DMA devices; an explicit VM/host cache
  * domain contract is still required to replace the profile assumption. */
@@ -1977,38 +1977,21 @@ static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_
 /* A physical owner can finish register-only KVM accesses without a
  * round trip to the device coordinator. The VMCS12 and register bank
  * belong exclusively to this vCPU until the group is joined. */
+struct fmp_burst_ctx { struct fmp_cpu *ap; struct firmware_ap_cpu *vcpu; };
+static bool fmp_burst_idle(void *c){return firmware_vcpu_events_idle(&((struct fmp_burst_ctx*)c)->vcpu->execution);}
+static bool fmp_burst_read(void *c,uint32_t f,uint64_t *v){return lvb_read(&((struct fmp_burst_ctx*)c)->ap->session.backend,f,v);}
+static bool fmp_burst_write(void *c,uint32_t f,uint64_t v){struct fmp_cpu *a=((struct fmp_burst_ctx*)c)->ap;return a->session.ops.vmwrite(&a->session.backend,f,v);}
+static bool fmp_burst_can_enter(void *c){(void)c;return fwm_cpp_can_enter(firmware_vm.memory);}
+static bool fmp_burst_enter(void *c){return lvn_enter(&((struct fmp_burst_ctx*)c)->vcpu->execution.native);}
 static bool fmp_nested_register_burst(struct fmp_cpu *ap,struct firmware_ap_cpu *vcpu,unsigned id){
- struct nested_l1_context *ctx=&firmware_vm.nested[id];
- for(unsigned burst=0;burst<32&&vcpu->execution.native.entry_status==1;burst++){
-  if(!firmware_vcpu_events_idle(&vcpu->execution))return false;
-  uint64_t reason,info,flags,rip,len,cs,ar,base,block,vector,event;
-  if(!lvb_read(&ap->session.backend,0x4402,&reason))return false;
-  if(reason!=23&&reason!=25)break;
-  if(!lvb_read(&ap->session.backend,0x440e,&info)||!lvb_read(&ap->session.backend,0x6820,&flags))return false;
-  unsigned data=(info>>3)&15,field=(info>>28)&15;
-  if(!(info&(1u<<10))||(flags&(512|256))||field==4||data==4)break;
-  if(!lvb_read(&ap->session.backend,0x0802,&cs)||!lvb_read(&ap->session.backend,0x4816,&ar)||
-     !lvb_read(&ap->session.backend,0x6808,&base)||!lvb_read(&ap->session.backend,0x4824,&block)||
-     !lvb_read(&ap->session.backend,0x4408,&vector)||!lvb_read(&ap->session.backend,0x4016,&event)||
-     !lvb_read(&ap->session.backend,0x440c,&len)||!lvb_read(&ap->session.backend,0x681e,&rip))return false;
-  if((cs&3)||(ar&~UINT64_C(1))!=0xa09a||base||block||(vector>>31)||event||
-     (len!=3&&len!=4)||rip>UINT64_MAX-len||((rip+len)>>47!=0&&(rip+len)>>47!=0x1ffff))break;
-  struct nvmx_request request={.op=reason==23?NVMX_READ:NVMX_WRITE,.flags=flags};
-  if(!vcpu_reg_read(vcpu->execution.native.gpr,field,&request.field)||
-     !vcpu_reg_read(vcpu->execution.native.gpr,data,&request.value))return false;
-  struct nvmx_result result=nvmx_execute(&ctx->vmcs,request);
-  if(result.status!=NVMX_SUCCESS&&result.status!=NVMX_FAIL_VALID&&result.status!=NVMX_FAIL_INVALID)
-   return false;
-  if(result.status==NVMX_SUCCESS&&reason==23&&!vcpu_reg_write(vcpu->execution.native.gpr,data,result.value))return false;
-  if(!ap->session.ops.vmwrite(&ap->session.backend,0x6820,result.flags)||
-     !ap->session.ops.vmwrite(&ap->session.backend,0x681e,rip+len))return false;
-  ctx->last_field=request.field;
-  ctx->irq0_cost.vmx_ops++;
-  vcpu->entries++;ap->entries++;
-  vcpu->execution.native.resume=1;
-  if(!fwm_cpp_can_enter(firmware_vm.memory)||!lvn_enter(&vcpu->execution.native))return false;
- }
- return true;
+ struct fmp_burst_ctx bctx={ap,vcpu};
+ const struct vmx_nested_register_burst_ops ops={
+  .ctx=&bctx,.gpr=vcpu->execution.native.gpr,.entry_status=&vcpu->execution.native.entry_status,
+  .resume=&vcpu->execution.native.resume,.vcpu_entries=&vcpu->entries,.ap_entries=&ap->entries,
+  .events_idle=fmp_burst_idle,.read_field=fmp_burst_read,.write_field=fmp_burst_write,
+  .read_reg=vcpu_reg_read,.write_reg=vcpu_reg_write,.can_enter=fmp_burst_can_enter,.enter=fmp_burst_enter,
+ };
+ return vmx_nested_glue_register_burst(&firmware_vm.nested[id],&ops);
 }
 
 /* Called with this guest's FX/MSR bank installed and host IRQs disabled.
@@ -2480,46 +2463,22 @@ static bool firmware_lapic_ipi(unsigned sender,uint32_t high,uint32_t command){
                              syle_mach_active_profile()->win_guest_policy,firmware_lapic,ap_ipi_delivered);
 }
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
+static bool nested_bsp_lapic_cb(void *c,unsigned off,bool w,uint32_t *v){(void)c;return win_bsp_lapic_register(off,w,v);}
+static bool nested_ap_lapic_cb(void *c,unsigned id,unsigned off,bool w,uint32_t *v){(void)c;return linux_lapic_register(id,off,w,v);}
+static bool nested_ipi_cb(void *c,unsigned id,uint32_t h,uint32_t l){(void)c;return firmware_lapic_ipi(id,h,l);}
+static void nested_priority_cb(void *c,const char *tag,uint8_t old_tpr,uint8_t new_tpr){(void)c;perf_priority(tag,old_tpr,new_tpr,0);}
 static bool nested_lapic_register(unsigned id,unsigned off,bool write,uint32_t *value){
- if(!firmware_vm.smp.handoff||id>=FW_CPU_COUNT)return false;
- if(off==0x20&&!write){*value=id<<24;return true;}
- if(off!=0x300&&off!=0x310){
-  if(!id)return win_bsp_lapic_register(off,write,value);
-  return linux_lapic_register(id,off,write,value);
- }
- struct guest_apic *apic=firmware_lapic(id);
- uint32_t high=id?(uint32_t)(apic->icr>>32):firmware_vm.smp.icr_high;
- uint32_t low=id?(uint32_t)apic->icr:firmware_vm.smp.icr_low;
- if(!write){*value=off==0x310?high:low;return true;}
- if(off==0x310)high=*value&0xff000000;
- else{
-  if(!firmware_lapic_ipi(id,high,*value))return false;
-  low=*value;
- }
- if(id)apic->icr=((uint64_t)high<<32)|low;
- else{firmware_vm.smp.icr_low=low;firmware_vm.smp.icr_high=high;}
- return true;
+ return syle_girq_nested_lapic_register(firmware_vm.smp.handoff,id,FW_CPU_COUNT,off,write,value,
+  id<FW_CPU_COUNT?firmware_lapic(id):NULL,&firmware_vm.smp.icr_low,&firmware_vm.smp.icr_high,
+  0,nested_bsp_lapic_cb,nested_ap_lapic_cb,nested_ipi_cb);
 }
 static bool nested_win_cr8(unsigned id,bool write,uint64_t *value){
- if(!win_irq_active()||id>=FW_CPU_COUNT)return false;
- struct guest_apic *apic=firmware_lapic(id);
- if(!write){*value=apic->irq.tpr>>4;return true;}
- if(*value>15)return false;
- uint8_t tpr=(uint8_t)(*value<<4);
- if(!id)perf_priority("nested_cr8",apic->irq.tpr,tpr,0);
- apic->irq.tpr=tpr;
- if(!id){
-  if(firmware_vm.bsp.tpr.value)*firmware_vm.bsp.tpr.value=tpr;
- }else if(firmware_vm.aps[id-1].execution.tpr.value){
-  *firmware_vm.aps[id-1].execution.tpr.value=tpr;
- }
- return true;
+ volatile uint8_t *shadow=id>=FW_CPU_COUNT?NULL:(!id?firmware_vm.bsp.tpr.value:firmware_vm.aps[id-1].execution.tpr.value);
+ return syle_girq_nested_cr8(win_irq_active(),id,FW_CPU_COUNT,write,value,
+  id<FW_CPU_COUNT?firmware_lapic(id):NULL,shadow,0,nested_priority_cb);
 }
 static bool nested_win_has_event(unsigned id){
- if(!win_irq_active()||id>=FW_CPU_COUNT)return false;
- struct guest_apic *apic=firmware_lapic(id);
- uint8_t vector=0;
- return apic->nmi_pending||guest_apic_select(apic,&vector);
+ return syle_girq_nested_has_event(win_irq_active(),id,FW_CPU_COUNT,id<FW_CPU_COUNT?firmware_lapic(id):NULL);
 }
 static int nested_win_l2_interrupt(unsigned id,uint32_t pin,uint64_t block,
                                    uint64_t rflags,uint64_t *entry_event,
@@ -3617,9 +3576,10 @@ bool syle_bsp_native_bsp_route(const struct firmware_exit_frame *f){
 }
 bool syle_bsp_native_wbinvd_exit(const struct firmware_exit_frame *f){
  if(!firmware_instruction_admit(54,f))return false;
+ const bool direct_fast_path=syle_mach_active_profile()->win_guest_policy;
  const struct syle_bsp_wbinvd_ops ops={
-  .direct_fast_path=syle_mach_active_profile()->win_guest_policy,
-  .cache_allowed=fwb_cache_allowed(),
+  .direct_fast_path=direct_fast_path,
+  .cache_allowed=!direct_fast_path&&fwb_cache_allowed(),
   .host_secondary_caps=host_pool.bsp.host.caps.secondary,
   .read_field=rd,.read_ctx=rd_ctx,.write_ctx=pic_write,
   .diag_rip=io_instruction_diag,.fetch=io_instruction_fetch,

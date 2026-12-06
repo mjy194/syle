@@ -182,5 +182,58 @@ int main() {
     const uint64_t ordinary = ticks;
     glue.shadow_large = true;
     assert(vmx_nested_glue_preempt_ticks(&glue, &cpus[0], &ticks) && ticks > ordinary);
+
+    // Register-only VMREAD/VMWRITE burst contract.
+    struct burst_mock {
+        uint64_t gpr[15]{};
+        uint32_t entry_status{1};
+        uint32_t resume{0};
+        uint64_t vcpu_entries{0}, ap_entries{0};
+        uint64_t rip{0x1000}, flags{0x2};
+        unsigned step{0};
+    } bm{};
+    bm.gpr[0] = 0x681eu; // RAX: field = GUEST_RIP
+    bm.gpr[1] = 0x12345678u; // RCX: value
+    nested_l1_context bctx{};
+    assert(nvmx_init(&bctx.vmcs, 0x2000u, 0x4000u, 36u));
+    bctx.vmcs.root = true;
+    bctx.vmcs.active = true;
+    bctx.vmcs.current = 0x4000u;
+    const vmx_nested_register_burst_ops bops{
+        &bm, bm.gpr, &bm.entry_status, &bm.resume, &bm.vcpu_entries, &bm.ap_entries,
+        [](void *) { return true; },
+        [](void *c, uint32_t f, uint64_t *v) -> bool {
+            const auto *m = static_cast<const burst_mock *>(c);
+            if (f == 0x4402u) { *v = (m->step == 0u) ? 25u : (m->step == 1u) ? 23u : 10u; return true; }
+            if (f == 0x440eu) { *v = (1u << 10u) | (0u << 28u) | (1u << 3u); return true; } // field=reg0, data=reg1
+            if (f == 0x6820u) { *v = m->flags; return true; }
+            if (f == 0x0802u) { *v = 0x10u; return true; }
+            if (f == 0x4816u) { *v = 0xa09bu; return true; }
+            if (f == 0x6808u || f == 0x4824u || f == 0x4408u || f == 0x4016u) { *v = 0u; return true; }
+            if (f == 0x440cu) { *v = 3u; return true; }
+            if (f == 0x681eu) { *v = m->rip; return true; }
+            return false;
+        },
+        [](void *c, uint32_t f, uint64_t v) -> bool {
+            auto *m = static_cast<burst_mock *>(c);
+            if (f == 0x6820u) { m->flags = v; return true; }
+            if (f == 0x681eu) { m->rip = v; return true; }
+            return false;
+        },
+        [](uint64_t *g, unsigned idx, uint64_t *v) -> bool { *v = g[idx]; return true; },
+        [](uint64_t *g, unsigned idx, uint64_t v) -> bool { g[idx] = v; return true; },
+        [](void *) { return true; },
+        [](void *c) -> bool {
+            auto *m = static_cast<burst_mock *>(c);
+            ++m->step;
+            if (m->step == 1u) m->gpr[1] = 0u;
+            return true;
+        },
+    };
+    assert(!vmx_nested_glue_register_burst(nullptr, &bops));
+    assert(!vmx_nested_glue_register_burst(&bctx, nullptr));
+    assert(vmx_nested_glue_register_burst(&bctx, &bops));
+    assert(bm.step == 2u && bm.vcpu_entries == 2u && bm.ap_entries == 2u && bm.rip == 0x1006u);
+    assert(bm.gpr[1] == 0x12345678u && bctx.last_field == 0x681eu && bctx.irq0_cost.vmx_ops == 2u);
     return 0;
 }

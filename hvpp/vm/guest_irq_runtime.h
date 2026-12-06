@@ -44,6 +44,20 @@ bool syle_girq_irq_mmio(bool vmcs_active, const struct fmm_memory *, const struc
                         void *ctx, bool (*handoff)(void *),
                         bool (*lapic_reg)(void *, unsigned, bool, uint32_t *),
                         bool (*wr)(void *, uint32_t, uint64_t));
+
+bool syle_girq_nested_lapic_register(bool handoff, unsigned id, unsigned cpu_count,
+                                     unsigned off, bool write, uint32_t *value,
+                                     struct guest_apic *apic, uint32_t *bsp_icr_low, uint32_t *bsp_icr_high,
+                                     void *ctx,
+                                     bool (*bsp_reg)(void *, unsigned, bool, uint32_t *),
+                                     bool (*ap_reg)(void *, unsigned, unsigned, bool, uint32_t *),
+                                     bool (*send_ipi)(void *, unsigned, uint32_t, uint32_t));
+bool syle_girq_nested_cr8(bool irq_active, unsigned id, unsigned cpu_count,
+                          bool write, uint64_t *value,
+                          struct guest_apic *apic, volatile uint8_t *tpr_shadow,
+                          void *ctx, void (*on_priority)(void *, const char *, uint8_t, uint8_t));
+bool syle_girq_nested_has_event(bool irq_active, unsigned id, unsigned cpu_count,
+                                struct guest_apic *apic);
 #ifdef __cplusplus
 }
 #endif

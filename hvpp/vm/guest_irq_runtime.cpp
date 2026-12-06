@@ -170,6 +170,52 @@ bool girq_irq_mmio(bool vmcs_active, const fmm_memory *m, const syle_device_mov_
  if (!mov.write && !cpu_gpr_write(g, mov.reg, value, ctx, wr)) return false;
  return (!(rflags & 0x10000u) || wr(ctx, 0x6820u, rflags & ~UINT64_C(0x10000))) && wr(ctx, 0x681eu, mov.next_rip);
 }
+bool girq_nested_lapic_register(bool handoff,unsigned id,unsigned cpu_count,
+                                unsigned off,bool write,uint32_t &value,
+                                guest_apic *apic,uint32_t *bsp_icr_low,uint32_t *bsp_icr_high,
+                                void *ctx,
+                                bool (*bsp_reg)(void *,unsigned,bool,uint32_t *),
+                                bool (*ap_reg)(void *,unsigned,unsigned,bool,uint32_t *),
+                                bool (*send_ipi)(void *,unsigned,uint32_t,uint32_t)) noexcept{
+ if(!handoff||id>=cpu_count)return false;
+ if(off==0x20u&&!write){value=id<<24u;return true;}
+ if(off!=0x300u&&off!=0x310u){
+  if(!id)return bsp_reg&&bsp_reg(ctx,off,write,&value);
+  return ap_reg&&ap_reg(ctx,id,off,write,&value);
+ }
+ if(!apic||(!id&&(!bsp_icr_low||!bsp_icr_high)))return false;
+ uint32_t high=id?static_cast<uint32_t>(apic->icr>>32u):*bsp_icr_high;
+ uint32_t low=id?static_cast<uint32_t>(apic->icr):*bsp_icr_low;
+ if(!write){value=(off==0x310u)?high:low;return true;}
+ if(off==0x310u){
+  high=value&0xff000000u;
+ }else{
+  if(!send_ipi||!send_ipi(ctx,id,high,value))return false;
+  low=value;
+ }
+ if(id)apic->icr=(static_cast<uint64_t>(high)<<32u)|low;
+ else{*bsp_icr_low=low;*bsp_icr_high=high;}
+ return true;
+}
+bool girq_nested_cr8(bool irq_active,unsigned id,unsigned cpu_count,
+                     bool write,uint64_t &value,
+                     guest_apic *apic,volatile uint8_t *tpr_shadow,
+                     void *ctx,void (*on_priority)(void *,const char *,uint8_t,uint8_t)) noexcept{
+ if(!irq_active||id>=cpu_count||!apic)return false;
+ if(!write){value=apic->irq.tpr>>4u;return true;}
+ if(value>15u)return false;
+ const uint8_t tpr=static_cast<uint8_t>(value<<4u);
+ if(!id&&on_priority)on_priority(ctx,"nested_cr8",apic->irq.tpr,tpr);
+ apic->irq.tpr=tpr;
+ if(tpr_shadow)*tpr_shadow=tpr;
+ return true;
+}
+bool girq_nested_has_event(bool irq_active,unsigned id,unsigned cpu_count,
+                           guest_apic *apic) noexcept{
+ if(!irq_active||id>=cpu_count||!apic)return false;
+ uint8_t vector=0;
+ return apic->nmi_pending||guest_apic_select(apic,&vector);
+}
 }
 extern "C" {
 uint64_t syle_girq_primary_controls(uint64_t p,uint64_t cp,uint64_t npc,bool msr,bool np,bool tsc,bool pause,bool tpr){
@@ -217,5 +263,25 @@ bool syle_girq_irq_mmio(bool vmcs_active,const struct fmm_memory *m,const struct
                         bool (*lapic_reg)(void *,unsigned,bool,uint32_t *),
                         bool (*wr)(void *,uint32_t,uint64_t)){
  return e&&ioapic&&syle::vm_runtime::girq_irq_mmio(vmcs_active,m,*e,base,g,rflags,*ioapic,ctx,handoff,lapic_reg,wr);
+}
+bool syle_girq_nested_lapic_register(bool handoff,unsigned id,unsigned cpu_count,
+                                     unsigned off,bool write,uint32_t *value,
+                                     guest_apic *apic,uint32_t *bsp_icr_low,uint32_t *bsp_icr_high,
+                                     void *ctx,
+                                     bool (*bsp_reg)(void *,unsigned,bool,uint32_t *),
+                                     bool (*ap_reg)(void *,unsigned,unsigned,bool,uint32_t *),
+                                     bool (*send_ipi)(void *,unsigned,uint32_t,uint32_t)){
+ return value&&syle::vm_runtime::girq_nested_lapic_register(handoff,id,cpu_count,off,write,*value,
+  apic,bsp_icr_low,bsp_icr_high,ctx,bsp_reg,ap_reg,send_ipi);
+}
+bool syle_girq_nested_cr8(bool irq_active,unsigned id,unsigned cpu_count,
+                          bool write,uint64_t *value,
+                          guest_apic *apic,volatile uint8_t *tpr_shadow,
+                          void *ctx,void (*on_priority)(void *,const char *,uint8_t,uint8_t)){
+ return value&&syle::vm_runtime::girq_nested_cr8(irq_active,id,cpu_count,write,*value,
+  apic,tpr_shadow,ctx,on_priority);
+}
+bool syle_girq_nested_has_event(bool irq_active,unsigned id,unsigned cpu_count,guest_apic *apic){
+ return syle::vm_runtime::girq_nested_has_event(irq_active,id,cpu_count,apic);
 }
 }
