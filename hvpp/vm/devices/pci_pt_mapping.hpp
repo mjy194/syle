@@ -23,5 +23,17 @@ namespace syle::vm_devices {
                            uint16_t msix_count, syle_pci_pt_mmio_hole (&out_holes)[2]) noexcept;
     [[nodiscard]] uint16_t pci_pt_host_command(uint16_t guest_cmd, bool all_bars_valid) noexcept;
 
+    [[nodiscard]] bool pci_pt_msix_entry_unmasked(const syle_pci_pt_irq_state &state, unsigned index) noexcept;
+    [[nodiscard]] uint64_t pci_pt_msix_unmasked_mask(const syle_pci_pt_irq_state &state) noexcept;
+    [[nodiscard]] bool pci_pt_msi_active(const syle_pci_pt_irq_state &state) noexcept;
+    [[nodiscard]] bool pci_pt_vcfg_write_irq(syle_pci_pt_irq_state &state, unsigned reg, uint32_t val,
+                                             bool &clear_host_pending) noexcept;
+    [[nodiscard]] bool pci_pt_msix_mmio_access(syle_pci_pt_irq_state &state, unsigned bar, uint64_t offset,
+                                               unsigned width, bool write, uint64_t &value,
+                                               void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
+                                               uint64_t host_irq_bits, bool &handled, bool &sync_needed) noexcept;
+    [[nodiscard]] bool pci_pt_take_pending_irq(syle_pci_pt_irq_state &state, uint64_t newly_latched_bits,
+                                               uint8_t *guest_vec, uint8_t *guest_dest) noexcept;
+
 }  // namespace syle::vm_devices
 #endif /* SYLE_VM_DEVICES_PCI_PT_MAPPING_HPP */

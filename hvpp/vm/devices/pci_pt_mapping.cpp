@@ -131,6 +131,165 @@ namespace syle::vm_devices {
         return static_cast<uint16_t>(0x402u | (guest_cmd & 1u) | (all_bars_valid ? guest_cmd & 4u : 0u));
     }
 
+    namespace {
+        bool valid_msi_message(uint32_t lo, uint32_t hi, uint32_t data) noexcept {
+            return !hi && (lo & 0xfff00fffu) == 0xfee00000u &&
+                   !(data & ~0x40ffu) && (data & 255u) >= 32u && (data & 255u) != 255u;
+        }
+
+        bool in_range(uint64_t offset, uint64_t size, uint64_t start, uint64_t length) noexcept {
+            return offset >= start && offset - start < length && size <= length - (offset - start);
+        }
+    }
+
+    bool pci_pt_msix_entry_unmasked(const syle_pci_pt_irq_state &state, unsigned index) noexcept {
+        if (!state.msix || index >= state.irq_count)
+            return false;
+        const auto &e = state.msix[index];
+        return (state.guest_msix_control & 0xc000u) == 0x8000u && !(e.control & 1u) &&
+               valid_msi_message(e.address_lo, e.address_hi, e.data);
+    }
+
+    uint64_t pci_pt_msix_unmasked_mask(const syle_pci_pt_irq_state &state) noexcept {
+        uint64_t mask = 0;
+        const unsigned limit = state.irq_count < 64u ? state.irq_count : 64u;
+        for (unsigned i = 0; i < limit; ++i) {
+            if (pci_pt_msix_entry_unmasked(state, i))
+                mask |= UINT64_C(1) << i;
+        }
+        return mask;
+    }
+
+    bool pci_pt_msi_active(const syle_pci_pt_irq_state &state) noexcept {
+        return state.has_msi && state.guest_msi_en && !(state.guest_msix_control & 0x8000u) &&
+               valid_msi_message(state.guest_msi_addr_lo, state.guest_msi_addr_hi, state.guest_msi_data);
+    }
+
+    bool pci_pt_vcfg_write_irq(syle_pci_pt_irq_state &state, unsigned reg, uint32_t val,
+                               bool &clear_host_pending) noexcept {
+        clear_host_pending = false;
+        if (state.has_msi && reg >= SYLE_PCI_PT_VMSI_CAP && reg <= SYLE_PCI_PT_VMSI_CAP + 12u) {
+            if (reg == SYLE_PCI_PT_VMSI_CAP) {
+                const bool was_msix = (state.guest_msix_control & 0x8000u) != 0;
+                const bool was_msi = state.guest_msi_en;
+                state.guest_msi_en = (val & 0x10000u) != 0;
+                if (was_msi != state.guest_msi_en || (state.guest_msi_en && was_msix)) {
+                    state.pending = 0;
+                    clear_host_pending = true;
+                }
+                if (state.guest_msi_en)
+                    state.guest_msix_control &= ~0x8000u;
+            }
+            if (reg == SYLE_PCI_PT_VMSI_CAP + 4u)
+                state.guest_msi_addr_lo = val;
+            if (reg == SYLE_PCI_PT_VMSI_CAP + 8u)
+                state.guest_msi_addr_hi = val;
+            if (reg == SYLE_PCI_PT_VMSI_CAP + 12u)
+                state.guest_msi_data = static_cast<uint16_t>(val);
+            return true;
+        }
+        if (state.has_msix && reg == SYLE_PCI_PT_VMSIX_CAP) {
+            const bool was_msix = (state.guest_msix_control & 0x8000u) != 0;
+            state.guest_msix_control = static_cast<uint16_t>((val >> 16u) & 0xc000u);
+            if (was_msix != ((state.guest_msix_control & 0x8000u) != 0)) {
+                state.pending = 0;
+                clear_host_pending = true;
+            }
+            if (state.guest_msix_control & 0x8000u)
+                state.guest_msi_en = false;
+            return true;
+        }
+        return false;
+    }
+
+    bool pci_pt_msix_mmio_access(syle_pci_pt_irq_state &state, unsigned bar, uint64_t offset,
+                                 unsigned width, bool write, uint64_t &value,
+                                 void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
+                                 uint64_t host_irq_bits, bool &handled, bool &sync_needed) noexcept {
+        handled = false;
+        sync_needed = false;
+        if (!state.has_msix)
+            return true;
+        uint64_t start = state.msix_table & ~7u;
+        uint64_t length = static_cast<uint64_t>(state.phys_msix_count) * 16u;
+        if (bar == (state.msix_table & 7u) && offset < start + length && offset + width > start) {
+            handled = true;
+            if ((width != 4u && width != 8u) || !in_range(offset, width, start, length))
+                return false;
+            const unsigned index = static_cast<unsigned>((offset - start) / 16u);
+            const unsigned word = static_cast<unsigned>(((offset - start) % 16u) / 4u);
+            if (word + width / 4u > 4u)
+                return false;
+            if (index >= state.irq_count) {
+                if (!write)
+                    value = 0;
+                return true;
+            }
+            if (!state.msix)
+                return false;
+            auto &shadow = state.msix[index];
+            uint32_t entry[4] = {shadow.address_lo, shadow.address_hi, shadow.data, shadow.control};
+            if (write) {
+                for (unsigned i = 0; i < width / 4u; ++i)
+                    entry[word + i] = static_cast<uint32_t>(value >> (32u * i));
+                shadow = syle_pci_pt_msix_entry{entry[0], entry[1], entry[2], entry[3] & 1u};
+                sync_needed = true;
+            } else {
+                value = entry[word];
+                if (width == 8u)
+                    value |= static_cast<uint64_t>(entry[word + 1u]) << 32u;
+            }
+            return true;
+        }
+        start = state.msix_pba & ~7u;
+        length = ((static_cast<uint64_t>(state.phys_msix_count) + 63u) / 64u) * 8u;
+        if (bar == (state.msix_pba & 7u) && offset < start + length && offset + width > start) {
+            handled = true;
+            if ((width != 4u && width != 8u) || !in_range(offset, width, start, length))
+                return false;
+            if (!write) {
+                const uint64_t hw_bits = read_hw_pba ? read_hw_pba(pba_ctx, bar, start) : 0;
+                uint64_t bits = hw_bits | state.pending | host_irq_bits;
+                if (state.irq_count < 64u)
+                    bits &= (UINT64_C(1) << state.irq_count) - 1u;
+                const unsigned shift = static_cast<unsigned>((offset - start) * 8u);
+                value = shift >= 64u ? 0u : bits >> shift;
+            }
+            return true; /* PBA is read-only. */
+        }
+        return true;
+    }
+
+    bool pci_pt_take_pending_irq(syle_pci_pt_irq_state &state, uint64_t newly_latched_bits,
+                                 uint8_t *guest_vec, uint8_t *guest_dest) noexcept {
+        state.pending |= newly_latched_bits;
+        const unsigned limit = state.irq_count < 64u ? state.irq_count : 64u;
+        for (unsigned j = 0; j < limit; ++j) {
+            if (!(state.pending & (UINT64_C(1) << j)))
+                continue;
+            uint32_t lo = 0;
+            uint32_t data = 0;
+            if (state.guest_msix_control & 0x8000u) {
+                if (!pci_pt_msix_entry_unmasked(state, j))
+                    continue;
+                lo = state.msix[j].address_lo;
+                data = state.msix[j].data;
+            } else {
+                if (j || !state.guest_msi_en ||
+                    !valid_msi_message(state.guest_msi_addr_lo, state.guest_msi_addr_hi, state.guest_msi_data))
+                    continue;
+                lo = state.guest_msi_addr_lo;
+                data = state.guest_msi_data;
+            }
+            state.pending &= ~(UINT64_C(1) << j);
+            if (guest_vec)
+                *guest_vec = static_cast<uint8_t>(data & 255u);
+            if (guest_dest)
+                *guest_dest = static_cast<uint8_t>((lo >> 12u) & 255u);
+            return true;
+        }
+        return false;
+    }
 }  // namespace syle::vm_devices
 
 bool syle_pci_pt_bar_range_valid(const syle_pci_pt_bar_view *bar, bool (*mmio64_valid)(uint64_t, uint64_t)) {
@@ -177,4 +336,49 @@ void syle_pci_pt_cfg_apply_read(uint32_t current, unsigned off, unsigned width, 
 
 uint32_t syle_pci_pt_cfg_merge_write(uint32_t current, unsigned off, unsigned width, uint64_t rax) {
     return syle::vm_devices::pci_pt_cfg_merge_write(current, off, width, rax);
+}
+
+bool syle_pci_pt_msix_entry_unmasked(const syle_pci_pt_irq_state *state, unsigned index) {
+    return state && syle::vm_devices::pci_pt_msix_entry_unmasked(*state, index);
+}
+
+uint64_t syle_pci_pt_msix_unmasked_mask(const syle_pci_pt_irq_state *state) {
+    return state ? syle::vm_devices::pci_pt_msix_unmasked_mask(*state) : 0;
+}
+
+bool syle_pci_pt_msi_active(const syle_pci_pt_irq_state *state) {
+    return state && syle::vm_devices::pci_pt_msi_active(*state);
+}
+
+bool syle_pci_pt_vcfg_write_irq(syle_pci_pt_irq_state *state, unsigned reg, uint32_t val,
+                                bool *clear_host_pending) {
+    bool clear = false;
+    const bool handled = state && syle::vm_devices::pci_pt_vcfg_write_irq(*state, reg, val, clear);
+    if (clear_host_pending)
+        *clear_host_pending = clear;
+    return handled;
+}
+
+bool syle_pci_pt_msix_mmio_access(syle_pci_pt_irq_state *state, unsigned bar, uint64_t offset,
+                                  unsigned width, bool write, uint64_t *value,
+                                  void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
+                                  uint64_t host_irq_bits, bool *handled, bool *sync_needed) {
+    bool h = false;
+    bool s = false;
+    uint64_t v = value ? *value : 0;
+    const bool ok = state && value &&
+                    syle::vm_devices::pci_pt_msix_mmio_access(*state, bar, offset, width, write, v,
+                                                              pba_ctx, read_hw_pba, host_irq_bits, h, s);
+    if (value && !write)
+        *value = v;
+    if (handled)
+        *handled = h;
+    if (sync_needed)
+        *sync_needed = s;
+    return ok;
+}
+
+bool syle_pci_pt_take_pending_irq(syle_pci_pt_irq_state *state, uint64_t newly_latched_bits,
+                                  uint8_t *guest_vec, uint8_t *guest_dest) {
+    return state && syle::vm_devices::pci_pt_take_pending_irq(*state, newly_latched_bits, guest_vec, guest_dest);
 }

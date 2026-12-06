@@ -127,6 +127,108 @@ namespace syle::pci_pt_hw {
             *out_count = SYLE_PCI_PT_NVME_OBS_COUNT;
         return nvme_offsets;
     }
+
+    namespace {
+        uint16_t read16(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                        uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {
+            const uint32_t v = ops.read32(ctx, bus, dev, fn, static_cast<uint8_t>(off & 0xfcu));
+            return static_cast<uint16_t>(v >> ((off & 2u) * 8u));
+        }
+    }
+
+    void mask_interrupts(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                         uint8_t bus, uint8_t dev, uint8_t fn,
+                         uint8_t msi_cap, uint8_t msix_cap) noexcept {
+        if (!ops.read32 || !ops.write16)
+            return;
+        if (msi_cap) {
+            const uint8_t off = static_cast<uint8_t>(msi_cap + 2u);
+            ops.write16(ctx, bus, dev, fn, off, static_cast<uint16_t>(read16(ops, ctx, bus, dev, fn, off) & ~1u));
+        }
+        if (msix_cap) {
+            const uint8_t off = static_cast<uint8_t>(msix_cap + 2u);
+            const uint16_t ctl = read16(ops, ctx, bus, dev, fn, off);
+            ops.write16(ctx, bus, dev, fn, off, static_cast<uint16_t>((ctl | 0x4000u) & ~0x8000u));
+        }
+    }
+
+    void prepare_msix(volatile uint32_t *table, unsigned phys_msix_count) noexcept {
+        if (!table || !phys_msix_count)
+            return;
+        for (unsigned i = 0; i < phys_msix_count; ++i)
+            table[4u * i + 3u] = 1u;
+        (void)table[4u * (phys_msix_count - 1u) + 3u];
+    }
+
+    void sync_interrupts(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                         uint8_t bus, uint8_t dev, uint8_t fn,
+                         uint8_t msi_cap, bool msi_64bit,
+                         uint8_t msix_cap, unsigned phys_msix_count,
+                         volatile uint32_t *table,
+                         uint32_t host_bsp_apic_id, uint32_t host_vec_base,
+                         unsigned irq_count, uint64_t msix_unmasked_mask,
+                         uint16_t guest_msix_control, bool msi_active) noexcept {
+        if (!ops.read32 || !ops.write32 || !ops.write16)
+            return;
+        if (msi_cap) {
+            const uint8_t off = static_cast<uint8_t>(msi_cap + 2u);
+            ops.write16(ctx, bus, dev, fn, off, static_cast<uint16_t>(read16(ops, ctx, bus, dev, fn, off) & ~1u));
+        }
+        if (msix_cap) {
+            const uint8_t off = static_cast<uint8_t>(msix_cap + 2u);
+            /* Mask without disabling: preserve hardware pending interrupts. */
+            ops.write16(ctx, bus, dev, fn, off, static_cast<uint16_t>(read16(ops, ctx, bus, dev, fn, off) | 0x4000u));
+        }
+        const uint32_t host_address = 0xfee00000u | (host_bsp_apic_id << 12u);
+        if (msix_cap && table) {
+            for (unsigned i = 0; i < irq_count; ++i) {
+                table[4u * i + 3u] = 1u;
+                (void)table[4u * i + 3u];
+                table[4u * i] = host_address;
+                table[4u * i + 1u] = 0u;
+                table[4u * i + 2u] = host_vec_base + i;
+                __asm__ volatile("mfence" ::: "memory");
+                table[4u * i + 3u] = (i < 64u && ((msix_unmasked_mask >> i) & 1u)) ? 0u : 1u;
+                (void)table[4u * i + 3u];
+            }
+            const uint16_t ctl = static_cast<uint16_t>((phys_msix_count - 1u) | (guest_msix_control & 0xc000u));
+            ops.write16(ctx, bus, dev, fn, static_cast<uint8_t>(msix_cap + 2u), ctl);
+        }
+        if (msi_cap && msi_active) {
+            ops.write32(ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + 4u), host_address);
+            if (msi_64bit)
+                ops.write32(ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + 8u), 0u);
+            ops.write16(ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + (msi_64bit ? 12u : 8u)),
+                        static_cast<uint16_t>(host_vec_base));
+            const uint16_t ctl = read16(ops, ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + 2u));
+            if (ctl & 0x100u)
+                ops.write32(ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + (msi_64bit ? 16u : 12u)), 0u);
+            ops.write16(ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + 2u),
+                        static_cast<uint16_t>((ctl & ~0x71u) | 1u));
+        }
+    }
+
+    bool quiesce_device(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                        uint8_t bus, uint8_t dev, uint8_t fn,
+                        uint8_t msi_cap, uint8_t msix_cap,
+                        unsigned max_polls) noexcept {
+        if (!ops.read32 || !ops.write16)
+            return false;
+        mask_interrupts(ops, ctx, bus, dev, fn, msi_cap, msix_cap);
+        ops.write16(ctx, bus, dev, fn, 4u, 0x402u);
+        if (read16(ops, ctx, bus, dev, fn, 4u) & 4u)
+            return false;
+        const uint8_t cap = find_cap(ops, ctx, bus, dev, fn, 0x10u);
+        if (cap) {
+            unsigned poll = 0;
+            while (read16(ops, ctx, bus, dev, fn, static_cast<uint8_t>(cap + 10u)) & 0x20u) {
+                if (++poll >= max_polls)
+                    return false;
+                __asm__ volatile("pause" ::: "memory");
+            }
+        }
+        return true;
+    }
 }
 
 extern "C" {
@@ -160,5 +262,39 @@ extern "C" {
 
     const uint32_t *syle_pci_pt_nvme_observed_offsets(unsigned *out_count) {
         return syle::pci_pt_hw::nvme_observed_offsets(out_count);
+    }
+
+    void syle_pci_pt_hw_mask_interrupts(const syle_pci_pt_cfg_ops *ops, void *ctx,
+                                        uint8_t bus, uint8_t dev, uint8_t fn,
+                                        uint8_t msi_cap, uint8_t msix_cap) {
+        if (ops)
+            syle::pci_pt_hw::mask_interrupts(*ops, ctx, bus, dev, fn, msi_cap, msix_cap);
+    }
+
+    void syle_pci_pt_hw_prepare_msix(volatile uint32_t *table, unsigned phys_msix_count) {
+        syle::pci_pt_hw::prepare_msix(table, phys_msix_count);
+    }
+
+    void syle_pci_pt_hw_sync_interrupts(const syle_pci_pt_cfg_ops *ops, void *ctx,
+                                        uint8_t bus, uint8_t dev, uint8_t fn,
+                                        uint8_t msi_cap, bool msi_64bit,
+                                        uint8_t msix_cap, unsigned phys_msix_count,
+                                        volatile uint32_t *table,
+                                        uint32_t host_bsp_apic_id, uint32_t host_vec_base,
+                                        unsigned irq_count, uint64_t msix_unmasked_mask,
+                                        uint16_t guest_msix_control, bool msi_active) {
+        if (ops) {
+            syle::pci_pt_hw::sync_interrupts(*ops, ctx, bus, dev, fn, msi_cap, msi_64bit,
+                                             msix_cap, phys_msix_count, table,
+                                             host_bsp_apic_id, host_vec_base, irq_count,
+                                             msix_unmasked_mask, guest_msix_control, msi_active);
+        }
+    }
+
+    bool syle_pci_pt_hw_quiesce_device(const syle_pci_pt_cfg_ops *ops, void *ctx,
+                                       uint8_t bus, uint8_t dev, uint8_t fn,
+                                       uint8_t msi_cap, uint8_t msix_cap,
+                                       unsigned max_polls) {
+        return ops && syle::pci_pt_hw::quiesce_device(*ops, ctx, bus, dev, fn, msi_cap, msix_cap, max_polls);
     }
 }

@@ -29,7 +29,7 @@ struct pci_pt_dev {
     struct pci_pt_bar bars[6];
     uint32_t msix_table, msix_pba;
     unsigned phys_msix_count;
-    struct pci_pt_msix_entry msix[PCI_PT_MSIX_MAX];
+    struct syle_pci_pt_msix_entry msix[PCI_PT_MSIX_MAX];
     uint64_t pending, delivered_irqs;
 };
 static struct {
@@ -207,60 +207,47 @@ static uint8_t find_cap(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t cap_id) {
     return syle_pci_pt_find_cap(&cfg_ops, NULL, bus, dev, fn, cap_id);
 }
 
+static struct syle_pci_pt_irq_state irq_state_of(struct pci_pt_dev *d) {
+    return (struct syle_pci_pt_irq_state){
+        .has_msi = d->phys_msi_cap != 0,
+        .has_msix = d->phys_msix_cap != 0,
+        .guest_msi_en = d->guest_msi_en,
+        .guest_msi_data = d->guest_msi_data,
+        .guest_msix_control = d->guest_msix_control,
+        .guest_msi_addr_lo = d->guest_msi_addr_lo,
+        .guest_msi_addr_hi = d->guest_msi_addr_hi,
+        .msix_table = d->msix_table,
+        .msix_pba = d->msix_pba,
+        .phys_msix_count = d->phys_msix_count,
+        .irq_count = d->irq_count,
+        .pending = d->pending,
+        .msix = d->msix,
+    };
+}
+static void irq_state_store(struct pci_pt_dev *d, const struct syle_pci_pt_irq_state *s) {
+    d->guest_msi_en = s->guest_msi_en;
+    d->guest_msi_data = s->guest_msi_data;
+    d->guest_msix_control = s->guest_msix_control;
+    d->guest_msi_addr_lo = s->guest_msi_addr_lo;
+    d->guest_msi_addr_hi = s->guest_msi_addr_hi;
+    d->pending = s->pending;
+}
 static volatile uint32_t *msix_table(struct pci_pt_dev *d) {
     return (volatile uint32_t *)(d->bars[d->msix_table & 7].va + (d->msix_table & ~7u));
 }
 static void mask_interrupts(struct pci_pt_dev *d) {
-    if (d->phys_msi_cap) {
-        uint8_t off = d->phys_msi_cap + 2;
-        pci_w16(d->bus,d->dev,d->fn,off,pci_r16(d->bus,d->dev,d->fn,off)&~1u);
-    }
-    if (d->phys_msix_cap) {
-        uint8_t off = d->phys_msix_cap + 2;
-        uint16_t ctl = pci_r16(d->bus,d->dev,d->fn,off);
-        pci_w16(d->bus,d->dev,d->fn,off,(ctl | 0x4000u) & ~0x8000u);
-    }
-}
-static bool msix_unmasked(const struct pci_pt_dev *d, unsigned i) {
-    return (d->guest_msix_control & 0xc000u) == 0x8000u && !(d->msix[i].control & 1) &&
-           pci_pt_message(d->msix[i].address_lo,d->msix[i].address_hi,d->msix[i].data);
+    syle_pci_pt_hw_mask_interrupts(&cfg_ops, NULL, d->bus, d->dev, d->fn,
+                                   d->phys_msi_cap, d->phys_msix_cap);
 }
 static void sync_interrupts(struct pci_pt_dev *d) {
-    if(d->phys_msi_cap) {
-        uint8_t cap=d->phys_msi_cap;
-        pci_w16(d->bus,d->dev,d->fn,cap+2,pci_r16(d->bus,d->dev,d->fn,cap+2)&~1u);
-    }
-    if(d->phys_msix_cap) {
-        uint8_t cap=d->phys_msix_cap;
-        /* Mask without disabling: preserve hardware pending interrupts. */
-        pci_w16(d->bus,d->dev,d->fn,cap+2,pci_r16(d->bus,d->dev,d->fn,cap+2)|0x4000u);
-    }
-    uint32_t host_address = 0xfee00000u | (pt.host_bsp_apic_id << 12);
-    if (d->phys_msix_cap) {
-        volatile uint32_t *table = msix_table(d);
-        for (unsigned i=0;i<d->irq_count;i++) {
-            table[4*i+3] = 1;
-            (void)table[4*i+3];
-            table[4*i] = host_address;
-            table[4*i+1] = 0;
-            table[4*i+2] = PCI_PT_HOST_VEC0 + d->irq_base + i;
-            __asm__ volatile("mfence" ::: "memory");
-            table[4*i+3] = msix_unmasked(d,i) ? 0 : 1;
-            (void)table[4*i+3];
-        }
-        uint16_t ctl = (d->phys_msix_count-1) | (d->guest_msix_control & 0xc000u);
-        pci_w16(d->bus,d->dev,d->fn,d->phys_msix_cap+2,ctl);
-    }
-    if (d->phys_msi_cap && d->guest_msi_en && !(d->guest_msix_control & 0x8000) &&
-        pci_pt_message(d->guest_msi_addr_lo,d->guest_msi_addr_hi,d->guest_msi_data)) {
-        uint8_t cap = d->phys_msi_cap;
-        pci_w32(d->bus,d->dev,d->fn,cap+4,host_address);
-        if (d->phys_msi_64bit) pci_w32(d->bus,d->dev,d->fn,cap+8,0);
-        pci_w16(d->bus,d->dev,d->fn,cap+(d->phys_msi_64bit?12:8),PCI_PT_HOST_VEC0+d->irq_base);
-        uint16_t ctl = pci_r16(d->bus,d->dev,d->fn,cap+2);
-        if(ctl&0x100) pci_w32(d->bus,d->dev,d->fn,cap+(d->phys_msi_64bit?16:12),0);
-        pci_w16(d->bus,d->dev,d->fn,cap+2,(ctl & ~0x71u) | 1u);
-    }
+    const struct syle_pci_pt_irq_state s = irq_state_of(d);
+    syle_pci_pt_hw_sync_interrupts(&cfg_ops, NULL, d->bus, d->dev, d->fn,
+                                   d->phys_msi_cap, d->phys_msi_64bit,
+                                   d->phys_msix_cap, d->phys_msix_count,
+                                   d->phys_msix_cap ? msix_table(d) : NULL,
+                                   pt.host_bsp_apic_id, PCI_PT_HOST_VEC0 + d->irq_base,
+                                   d->irq_count, syle_pci_pt_msix_unmasked_mask(&s),
+                                   d->guest_msix_control, syle_pci_pt_msi_active(&s));
 }
 static bool probe_bars(struct pci_pt_dev *d) {
     unsigned present = 0;
@@ -323,9 +310,7 @@ static bool validate_msix(struct pci_pt_dev *d) {
     return true;
 }
 static void prepare_msix(struct pci_pt_dev *d) {
-    volatile uint32_t *table=msix_table(d);
-    for (unsigned i=0;i<d->phys_msix_count;i++) table[4*i+3]=1;
-    (void)table[4*(d->phys_msix_count-1)+3];
+    syle_pci_pt_hw_prepare_msix(msix_table(d), d->phys_msix_count);
     for (unsigned i=0;i<d->irq_count;i++) d->msix[i].control=1;
 }
 /* A failed reset cannot be rolled back by restoring PCI config registers.
@@ -643,29 +628,18 @@ static bool vcfg_write_dword(struct pci_pt_dev *d,unsigned reg,uint32_t val,
         }
         if(!update_all_bars(mem,flush)) return false;
     } else if(reg==0x3c) d->guest_int_line=val;
-    else if(d->phys_msi_cap && reg>=SYLE_PCI_PT_VMSI_CAP && reg<=SYLE_PCI_PT_VMSI_CAP+12) {
-        if(reg==SYLE_PCI_PT_VMSI_CAP) {
-            bool was_msix=!!(d->guest_msix_control&0x8000), was_msi=d->guest_msi_en;
-            d->guest_msi_en=!!(val&0x10000);
-            if(was_msi!=d->guest_msi_en || (d->guest_msi_en && was_msix)) {
-                d->pending=0;
-                __atomic_fetch_and(&pci_pt_irq_mask,~(((UINT64_C(1)<<d->irq_count)-1)<<d->irq_base),__ATOMIC_ACQ_REL);
+    else {
+        struct syle_pci_pt_irq_state s = irq_state_of(d);
+        bool clear_host_pending = false;
+        if (syle_pci_pt_vcfg_write_irq(&s, reg, val, &clear_host_pending)) {
+            irq_state_store(d, &s);
+            if (clear_host_pending) {
+                __atomic_fetch_and(&pci_pt_irq_mask,
+                                   ~(((UINT64_C(1) << d->irq_count) - 1u) << d->irq_base),
+                                   __ATOMIC_ACQ_REL);
             }
-            if(d->guest_msi_en) d->guest_msix_control &= ~0x8000u;
+            sync_interrupts(d);
         }
-        if(reg==SYLE_PCI_PT_VMSI_CAP+4) d->guest_msi_addr_lo=val;
-        if(reg==SYLE_PCI_PT_VMSI_CAP+8) d->guest_msi_addr_hi=val;
-        if(reg==SYLE_PCI_PT_VMSI_CAP+12) d->guest_msi_data=val;
-        sync_interrupts(d);
-    } else if(d->phys_msix_cap && reg==SYLE_PCI_PT_VMSIX_CAP) {
-        bool was_msix=!!(d->guest_msix_control&0x8000);
-        d->guest_msix_control=(val>>16)&0xc000;
-        if(was_msix != !!(d->guest_msix_control&0x8000)) {
-            d->pending=0;
-            __atomic_fetch_and(&pci_pt_irq_mask,~(((UINT64_C(1)<<d->irq_count)-1)<<d->irq_base),__ATOMIC_ACQ_REL);
-        }
-        if(d->guest_msix_control&0x8000) d->guest_msi_en=false;
-        sync_interrupts(d);
     }
     return true;
 }
@@ -724,43 +698,20 @@ static void mmio_write(volatile uint8_t *p,unsigned width,uint64_t value) {
     else if(width==4) *(volatile uint32_t *)p=value;
     else *(volatile uint64_t *)p=value;
 }
+static uint64_t read_hw_pba_cb(void *ctx, unsigned bar, uint64_t pba_offset) {
+    struct pci_pt_dev *d = ctx;
+    return mmio_read(d->bars[bar].va + pba_offset, 8);
+}
 static bool msix_access(struct pci_pt_dev *d,unsigned bar,uint64_t offset,unsigned width,
                         bool write,uint64_t *value,bool *handled) {
-    *handled=false;
-    if(!d->phys_msix_cap) return true;
-    uint64_t start=d->msix_table&~7u,length=d->phys_msix_count*16;
-    if(bar==(d->msix_table&7) && offset<start+length && offset+width>start) {
-        *handled=true;
-        if((width!=4 && width!=8) || !pci_pt_range(offset,width,start,length)) return false;
-        unsigned index=(offset-start)/16,word=((offset-start)%16)/4;
-        if(word+width/4>4) return false;
-        if(index>=d->irq_count) { if(!write) *value=0;return true; }
-        struct pci_pt_msix_entry *shadow=&d->msix[index];
-        uint32_t entry[4]={shadow->address_lo,shadow->address_hi,shadow->data,shadow->control};
-        if(write) {
-            for(unsigned i=0;i<width/4;i++) entry[word+i]=(uint32_t)(*value>>(32*i));
-            *shadow=(struct pci_pt_msix_entry){entry[0],entry[1],entry[2],entry[3]&1};
-            sync_interrupts(d);
-        } else {
-            *value=entry[word];
-            if(width==8) *value|=(uint64_t)entry[word+1]<<32;
-        }
-        return true;
-    }
-    start=d->msix_pba&~7u;length=((d->phys_msix_count+63)/64)*8;
-    if(bar==(d->msix_pba&7) && offset<start+length && offset+width>start) {
-        *handled=true;
-        if((width!=4 && width!=8) || !pci_pt_range(offset,width,start,length)) return false;
-        if(!write) {
-            uint64_t bits=mmio_read(d->bars[bar].va+start,8)|d->pending|
-                (__atomic_load_n(&pci_pt_irq_mask,__ATOMIC_ACQUIRE)>>d->irq_base);
-            bits &= (UINT64_C(1)<<d->irq_count)-1;
-            unsigned shift=(offset-start)*8;
-            *value=shift>=64?0:bits>>shift;
-        }
-        return true; /* PBA is read-only. */
-    }
-    return true;
+    struct syle_pci_pt_irq_state s = irq_state_of(d);
+    const uint64_t host_bits = __atomic_load_n(&pci_pt_irq_mask, __ATOMIC_ACQUIRE) >> d->irq_base;
+    bool sync_needed = false;
+    const bool ok = syle_pci_pt_msix_mmio_access(&s, bar, offset, width, write, value,
+                                                  d, read_hw_pba_cb, host_bits, handled, &sync_needed);
+    if (sync_needed)
+        sync_interrupts(d);
+    return ok;
 }
 bool pci_pt_access(uint64_t address,unsigned width,bool io,bool write,uint64_t *value) {
     if(!value || (width!=1 && width!=2 && width!=4 && width!=8) ||
@@ -803,20 +754,11 @@ bool pci_pt_take_irq(uint8_t *guest_vec,uint8_t *guest_dest) {
         if(!d->active) continue;
         uint64_t bits=((UINT64_C(1)<<d->irq_count)-1)<<d->irq_base;
         uint64_t pending=__atomic_fetch_and(&pci_pt_irq_mask,~bits,__ATOMIC_ACQ_REL);
-        d->pending |= (pending&bits)>>d->irq_base;
-        for(unsigned j=0;j<d->irq_count;j++) {
-            if(!(d->pending&(UINT64_C(1)<<j))) continue;
-            uint32_t lo,data;
-            if(d->guest_msix_control&0x8000) {
-                if(!msix_unmasked(d,j)) continue;
-                lo=d->msix[j].address_lo;data=d->msix[j].data;
-            } else {
-                if(j || !d->guest_msi_en || !pci_pt_message(d->guest_msi_addr_lo,d->guest_msi_addr_hi,d->guest_msi_data)) continue;
-                lo=d->guest_msi_addr_lo;data=d->guest_msi_data;
-            }
-            d->pending &= ~(UINT64_C(1)<<j);
-            if(guest_vec) *guest_vec=data&255;
-            if(guest_dest) *guest_dest=(lo>>12)&255;
+        struct syle_pci_pt_irq_state s = irq_state_of(d);
+        const bool took = syle_pci_pt_take_pending_irq(&s, (pending & bits) >> d->irq_base,
+                                                       guest_vec, guest_dest);
+        irq_state_store(d, &s);
+        if (took) {
             d->delivered_irqs++;
             unlock_pt();return true;
         }
@@ -828,12 +770,12 @@ void pci_pt_log_status(void) {
         log_text("PCI_PT.STATUS slot=");log_hex(i);
         log_text(" delivered=");log_hex(pt.devs[i].delivered_irqs);
         log_text(" vectors=");log_hex(pt.devs[i].irq_count);log_text("\n");
-        const struct pci_pt_dev *d=&pt.devs[i];
-        uint64_t received=0,unmasked=0;
-        for(unsigned j=0;j<d->irq_count;j++){
+        struct pci_pt_dev *d=&pt.devs[i];
+        uint64_t received=0;
+        for(unsigned j=0;j<d->irq_count;j++)
             received+=__atomic_load_n(&pci_pt_irq_counts[d->irq_base+j],__ATOMIC_RELAXED);
-            if(msix_unmasked(d,j))unmasked|=UINT64_C(1)<<j;
-        }
+        const struct syle_pci_pt_irq_state s = irq_state_of(d);
+        const uint64_t unmasked = syle_pci_pt_msix_unmasked_mask(&s);
         log_text("PCI_PT.PROGRESS bdf=");log_hex((d->bus<<8)|(d->dev<<3)|d->fn);
         log_text(" guest_command=");log_hex(d->guest_cmd);
         log_text(" host_command_written=");log_hex(d->host_command);
@@ -863,22 +805,14 @@ bool pci_pt_quiesce_restart(void) {
     for(unsigned i=0;i<PCI_PT_MAX_DEVS;i++) {
         struct pci_pt_dev *d=&pt.devs[i];
         if(!d->active) continue;
-        mask_interrupts(d);
-        pci_w16(d->bus,d->dev,d->fn,4,0x402);
-        if(pci_r16(d->bus,d->dev,d->fn,4)&4) return false;
-        uint8_t cap=find_cap(d->bus,d->dev,d->fn,0x10);
-        if(cap) {
-            unsigned poll=0;
-            while(pci_r16(d->bus,d->dev,d->fn,cap+10)&0x20) {
-                if(++poll==5000000) return false;
-                __asm__ volatile("pause");
-            }
-        }
+        if (!syle_pci_pt_hw_quiesce_device(&cfg_ops, NULL, d->bus, d->dev, d->fn,
+                                           d->phys_msi_cap, d->phys_msix_cap, 5000000u))
+            return false;
         d->guest_cmd &= ~4u;
         d->guest_msi_en=false;d->guest_msix_control=0;d->pending=0;
         d->guest_msi_addr_lo=d->guest_msi_addr_hi=d->guest_msi_data=0;
         for(unsigned j=0;j<6;j++) d->bars[j].probe=false;
-        for(unsigned j=0;j<d->irq_count;j++) d->msix[j]=(struct pci_pt_msix_entry){.control=1};
+        for(unsigned j=0;j<d->irq_count;j++) d->msix[j]=(struct syle_pci_pt_msix_entry){.control=1};
     }
     __atomic_store_n(&pci_pt_irq_mask,0,__ATOMIC_RELEASE);
     return true;

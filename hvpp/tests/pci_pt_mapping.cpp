@@ -165,4 +165,53 @@ int main() {
     assert(pci_pt_host_command(0xffff, false) == 0x403);
     assert(syle_pci_pt_host_command(0xffff, true) == 0x407);
     assert(pci_pt_host_command(0, true) == 0x402);
+
+    // Virtual MSI / MSI-X state transitions, shadow table/PBA MMIO, and IRQ routing.
+    syle_pci_pt_msix_entry msix_entries[4]{};
+    for (auto &e : msix_entries)
+        e.control = 1u;
+    syle_pci_pt_irq_state irq{};
+    irq.has_msi = true;
+    irq.has_msix = true;
+    irq.msix_table = 0x100u | 2u; // BAR 2, offset 0x100
+    irq.msix_pba = 0x200u | 2u;   // BAR 2, offset 0x200
+    irq.phys_msix_count = 4u;
+    irq.irq_count = 2u;
+    irq.msix = msix_entries;
+
+    bool clear_pending = false;
+    assert(pci_pt_vcfg_write_irq(irq, SYLE_PCI_PT_VMSI_CAP + 4u, 0xfee02000u, clear_pending) && !clear_pending);
+    assert(pci_pt_vcfg_write_irq(irq, SYLE_PCI_PT_VMSI_CAP + 8u, 0u, clear_pending) && !clear_pending);
+    assert(pci_pt_vcfg_write_irq(irq, SYLE_PCI_PT_VMSI_CAP + 12u, 0x41u, clear_pending) && !clear_pending);
+    assert(pci_pt_vcfg_write_irq(irq, SYLE_PCI_PT_VMSI_CAP, 0x00010000u, clear_pending) && clear_pending);
+    assert(pci_pt_msi_active(irq));
+    uint8_t vec = 0, dest = 0;
+    assert(pci_pt_take_pending_irq(irq, 1u, &vec, &dest) && vec == 0x41u && dest == 2u && !irq.pending);
+
+    // Switch to MSI-X: disables MSI and clears pending.
+    irq.pending = 3u;
+    assert(syle_pci_pt_vcfg_write_irq(&irq, SYLE_PCI_PT_VMSIX_CAP, 0x80000000u, &clear_pending) && clear_pending);
+    assert(!irq.guest_msi_en && irq.guest_msix_control == 0x8000u && irq.pending == 0u);
+
+    // Program MSI-X entry 1 via 8-byte MMIO writes and read back.
+    bool handled = false, sync_needed = false;
+    uint64_t val = 0xfee07000ull;
+    assert(pci_pt_msix_mmio_access(irq, 2u, 0x110u, 8u, true, val, nullptr, nullptr, 0u, handled, sync_needed));
+    assert(handled && sync_needed && msix_entries[1].address_lo == 0xfee07000u && msix_entries[1].address_hi == 0u);
+    val = 0x0000000000000062ull; // data=0x62, control=0 (unmasked)
+    assert(pci_pt_msix_mmio_access(irq, 2u, 0x118u, 8u, true, val, nullptr, nullptr, 0u, handled, sync_needed));
+    assert(handled && sync_needed && pci_pt_msix_unmasked_mask(irq) == 2u);
+
+    // PBA read merges HW PBA + pending + host_irq_bits masked to irq_count.
+    auto fake_pba = [](void *, unsigned bar, uint64_t off) -> uint64_t {
+        assert(bar == 2u && off == 0x200u);
+        return 0x1u;
+    };
+    val = 0;
+    assert(pci_pt_msix_mmio_access(irq, 2u, 0x200u, 4u, false, val, nullptr, fake_pba, 0x6u, handled, sync_needed));
+    assert(handled && !sync_needed && val == 0x3u);
+
+    // Entry 0 is masked, entry 1 is unmasked -> delivers entry 1 while retaining bit 0.
+    assert(syle_pci_pt_take_pending_irq(&irq, 0x3u, &vec, &dest) && vec == 0x62u && dest == 7u && irq.pending == 1u);
+    return 0;
 }

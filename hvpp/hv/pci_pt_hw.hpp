@@ -14,5 +14,21 @@ namespace syle::pci_pt_hw {
     void observe_mmio(syle_pci_pt_mmio_obs &obs, unsigned bar, uint64_t offset, unsigned width, bool write,
                       uint64_t value) noexcept;
     [[nodiscard]] const uint32_t *nvme_observed_offsets(unsigned *out_count) noexcept;
+    void mask_interrupts(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                         uint8_t bus, uint8_t dev, uint8_t fn,
+                         uint8_t msi_cap, uint8_t msix_cap) noexcept;
+    void prepare_msix(volatile uint32_t *table, unsigned phys_msix_count) noexcept;
+    void sync_interrupts(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                         uint8_t bus, uint8_t dev, uint8_t fn,
+                         uint8_t msi_cap, bool msi_64bit,
+                         uint8_t msix_cap, unsigned phys_msix_count,
+                         volatile uint32_t *table,
+                         uint32_t host_bsp_apic_id, uint32_t host_vec_base,
+                         unsigned irq_count, uint64_t msix_unmasked_mask,
+                         uint16_t guest_msix_control, bool msi_active) noexcept;
+    [[nodiscard]] bool quiesce_device(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                                      uint8_t bus, uint8_t dev, uint8_t fn,
+                                      uint8_t msi_cap, uint8_t msix_cap,
+                                      unsigned max_polls) noexcept;
 }
 #endif

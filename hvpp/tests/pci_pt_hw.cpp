@@ -68,4 +68,52 @@ int main() {
     unsigned count = 0;
     const auto *offsets = syle_pci_pt_nvme_observed_offsets(&count);
     assert(count == SYLE_PCI_PT_NVME_OBS_COUNT && offsets[0] == 0u && offsets[count - 1] == 0x34u);
+
+    // Mask, prepare, sync (MSI-X & MSI), and quiesce contracts.
+    struct qdevice {
+        uint32_t dwords[64]{};
+    } qcfg{};
+    const syle_pci_pt_cfg_ops qops{
+        [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off) -> uint32_t {
+            return static_cast<qdevice *>(ctx)->dwords[off / 4u];
+        },
+        [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint32_t v) {
+            static_cast<qdevice *>(ctx)->dwords[off / 4u] = v;
+        },
+        [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint16_t v) {
+            auto &w = static_cast<qdevice *>(ctx)->dwords[off / 4u];
+            const unsigned shift = (off & 2u) * 8u;
+            w = (w & ~(0xffffu << shift)) | (static_cast<uint32_t>(v) << shift);
+        },
+    };
+    qcfg.dwords[1] = 0x00100007u; // cap list + BME/MEM/IO
+    qcfg.dwords[0x34 / 4] = 0x50u;
+    qcfg.dwords[0x50 / 4] = 0x00816005u; // MSI cap (64-bit, enabled), next=0x60
+    qcfg.dwords[0x60 / 4] = 0x80037011u; // MSI-X cap (4 entries, enabled), next=0x70
+    qcfg.dwords[0x70 / 4] = 0x00000010u; // PCIe cap at 0x70, next=0
+    qcfg.dwords[0x78 / 4] = 0x00000000u; // Device Status: TP=0
+    mask_interrupts(qops, &qcfg, 0, 1, 0, 0x50u, 0x60u);
+    assert((qcfg.dwords[0x50 / 4] & (1u << 16)) == 0);
+    assert((qcfg.dwords[0x60 / 4] & (0xc000u << 16)) == (0x4000u << 16));
+
+    uint32_t msix_tbl[16]{};
+    prepare_msix(msix_tbl, 4u);
+    for (unsigned i = 0; i < 4u; ++i)
+        assert(msix_tbl[4u * i + 3u] == 1u);
+
+    sync_interrupts(qops, &qcfg, 0, 1, 0, 0x50u, true, 0x60u, 4u, msix_tbl, 3u, 0x50u, 2u, 0x2u, 0x8000u, false);
+    assert(msix_tbl[0] == 0xfee03000u && msix_tbl[2] == 0x50u && msix_tbl[3] == 1u);
+    assert(msix_tbl[4] == 0xfee03000u && msix_tbl[6] == 0x51u && msix_tbl[7] == 0u);
+    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0xffffu) == 0x8003u);
+
+    sync_interrupts(qops, &qcfg, 0, 1, 0, 0x50u, true, 0u, 0u, nullptr, 5u, 0x54u, 1u, 0u, 0u, true);
+    assert(qcfg.dwords[0x54 / 4] == 0xfee05000u && qcfg.dwords[0x58 / 4] == 0u);
+    assert((qcfg.dwords[0x5c / 4] & 0xffffu) == 0x54u);
+    assert((qcfg.dwords[0x50 / 4] & (1u << 16)) != 0);
+
+    assert(quiesce_device(qops, &qcfg, 0, 1, 0, 0x50u, 0x60u, 8u));
+    assert((qcfg.dwords[1] & 0xffffu) == 0x402u);
+    qcfg.dwords[0x78 / 4] = 0x00200000u; // Device Status at 0x70+10: TP=1
+    assert(!syle_pci_pt_hw_quiesce_device(&qops, &qcfg, 0, 1, 0, 0x50u, 0x60u, 4u));
+    return 0;
 }

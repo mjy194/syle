@@ -53,6 +53,24 @@ void syle_pci_pt_observe_mmio(struct syle_pci_pt_mmio_obs *obs, unsigned bar, ui
                              unsigned width, bool write, uint64_t value);
 const uint32_t *syle_pci_pt_nvme_observed_offsets(unsigned *out_count);
 
+/* Physical MSI/MSI-X masking, programming, and PCIe bus-master quiesce. */
+void syle_pci_pt_hw_mask_interrupts(const struct syle_pci_pt_cfg_ops *ops, void *ctx,
+                                    uint8_t bus, uint8_t dev, uint8_t fn,
+                                    uint8_t msi_cap, uint8_t msix_cap);
+void syle_pci_pt_hw_prepare_msix(volatile uint32_t *table, unsigned phys_msix_count);
+void syle_pci_pt_hw_sync_interrupts(const struct syle_pci_pt_cfg_ops *ops, void *ctx,
+                                    uint8_t bus, uint8_t dev, uint8_t fn,
+                                    uint8_t msi_cap, bool msi_64bit,
+                                    uint8_t msix_cap, unsigned phys_msix_count,
+                                    volatile uint32_t *table,
+                                    uint32_t host_bsp_apic_id, uint32_t host_vec_base,
+                                    unsigned irq_count, uint64_t msix_unmasked_mask,
+                                    uint16_t guest_msix_control, bool msi_active);
+bool syle_pci_pt_hw_quiesce_device(const struct syle_pci_pt_cfg_ops *ops, void *ctx,
+                                   uint8_t bus, uint8_t dev, uint8_t fn,
+                                   uint8_t msi_cap, uint8_t msix_cap,
+                                   unsigned max_polls);
+
 #ifdef __cplusplus
 }
 #endif
