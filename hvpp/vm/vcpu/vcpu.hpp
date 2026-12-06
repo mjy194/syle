@@ -8,6 +8,11 @@
 struct guest_apic;
 
 namespace syle {
+    class bus;
+    class vm;
+
+    enum class cpu_role : uint8_t { bsp, ap };
+    enum class exit_act : uint8_t { cont, halt, stop, fault };
     /* One logical CPU bound to one stable hardware bank. Management binds/closes
      * only with execution excluded. stop requests may arrive while run is active;
      * they prevent the next entry, but do not synthesize a hardware VM exit. */
@@ -30,7 +35,8 @@ namespace syle {
             using executor = hvcpu::executor;
 
             vcpu(unsigned id, lvs_state &bank, const vmem *memory = nullptr) noexcept
-                : _id(id), _bank(&bank), _hardware(&bank), _state(_hardware), _memory(memory) {
+                : _id(id), _bank(&bank), _hardware(&bank), _state(_hardware), _memory(memory),
+                  _role(id ? cpu_role::ap : cpu_role::bsp) {
                 if (!bank.ready || bank.host_dirty || bank.execution)
                     __builtin_trap();
                 bank.execution = this;
@@ -43,6 +49,16 @@ namespace syle {
 
             vcpu(const vcpu &) = delete;
             vcpu &operator=(const vcpu &) = delete;
+
+            // Unified logical startup; machine adapters still own hardware reset/retirement.
+            [[nodiscard]] bool init(uint32_t id, cpu_role role) noexcept;
+            [[nodiscard]] bool rst_init() noexcept;
+            [[nodiscard]] bool sipi(uint8_t vec) noexcept;
+            [[nodiscard]] bool prep_entry() noexcept;
+            [[nodiscard]] exit_act on_exit(const vm_exit_info &ex, bus &b) noexcept;
+            void tick_timer(uint64_t now) noexcept;
+            cpu_role role() const noexcept { return _role; }
+            bool halted() const noexcept { return _halted || _wait_sipi; }
 
             cpu_state *state() noexcept {
                 const auto s = load_state();
@@ -118,7 +134,11 @@ namespace syle {
                     finish_execution(false);
                     return LVS_BAD_STATE;
                 }
-                if (!_entry_state.ready() || (_memory && !_memory->ready())) {
+                if (!entry_ready()) {
+                    finish_execution(false);
+                    return LVS_BAD_STATE;
+                }
+                if (!stage_startup()) {
                     finish_execution(false);
                     return LVS_BAD_STATE;
                 }
@@ -126,6 +146,7 @@ namespace syle {
                     finish_execution(true);
                     return LVS_BAD_STATE;
                 }
+                _startup_staged = false;
                 _hardware.invalidate_exit();
                 auto result = _hardware.run_with(ops, execute, context);
                 vm_exit_info snapshot{};
@@ -218,7 +239,27 @@ namespace syle {
             }
 
         private:
+            friend class vm;
+
             bool interrupt_accessible() const noexcept;
+            bool can_ipi(uint8_t mode, uint8_t vector) const noexcept;
+            bool receive_ipi(uint8_t mode, uint8_t vector) noexcept;
+            vm_exit_action dispatch(const vm_exit_info &, bus &, bool *halt_exit = nullptr) noexcept;
+            bool stage_startup() noexcept {
+                if (!_startup_pending)
+                    return true;
+                if (!_state.stage_sipi(_startup_vec))
+                    return false;
+                _startup_pending = false;
+                _startup_staged = true;
+                return true;
+            }
+            bool entry_ready() const noexcept {
+                if (!_bank || !_bank->ready || !_bank->guest_valid || _bank->host_dirty || !_entry_state.ready() ||
+                    (_memory && !_memory->ready()) || _timer_failed)
+                    return false;
+                return !_logical_startup || (!_wait_sipi && !_halted);
+            }
 
             exec_state load_state() const noexcept {
                 return static_cast<exec_state>(__atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE));
@@ -247,6 +288,10 @@ namespace syle {
             cpu_state _state;
             const vmem *_memory;
             guest_apic *_apic{};
+            cpu_role _role;
+            bool _logical_startup{}, _wait_sipi{}, _halted{}, _halt_if{}, _timer_failed{};
+            bool _startup_pending{}, _startup_staged{};
+            uint8_t _startup_vec{};
             uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
     };
 }  // namespace syle

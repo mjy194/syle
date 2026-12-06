@@ -93,6 +93,7 @@ namespace syle {
         }
         _scheduler.reset();
         _dispatcher.reset();
+        _bus._exit_dispatch = nullptr;
         _step_tx.reset();
         _clock.reset();
         _clock_adapter = {};
@@ -292,7 +293,7 @@ namespace syle {
     }
 
     vm_run_result vm::drive(const vm_run_ops &operations, uint64_t budget,
-                            const detail::runtime_gate *admission) noexcept {
+                            const detail::runtime_gate *admission, bool single_round) noexcept {
         vm_run_result result{VM_ROUND_FAILED, 0};
         if (_step_tx.is_busy()) {
             _step_tx.latch_failed();
@@ -333,7 +334,7 @@ namespace syle {
                 outcome >= VM_ROUND_FAILED)
                 return result;
             result.consumed += used;
-            if (outcome != VM_ROUND_CONTINUE) {
+            if (outcome != VM_ROUND_CONTINUE || single_round) {
                 result.outcome = outcome;
                 execution.commit();
                 return result;
@@ -342,6 +343,22 @@ namespace syle {
         result.outcome = VM_ROUND_YIELD;
         execution.commit();
         return result;
+    }
+
+    bool vm::running() const noexcept {
+        return _runtime.accepting() && _state.state == SYLE_GUEST_RUNNING && !_step_tx.is_failed();
+    }
+
+    bool vm::run_round() noexcept {
+        detail::runtime_reference reference(_runtime);
+        return reference && (running() || _backend_active) &&
+               drive(_run_ops, _run_budget, &_runtime, true).outcome != VM_ROUND_FAILED;
+    }
+
+    bool vm::stop() noexcept {
+        if (_state.state == SYLE_GUEST_STOPPED)
+            return true;
+        return _state.state == SYLE_GUEST_RUNNING && call(_state.manager, SYLE_GUEST_STOP, _state.handle, 0) == 0;
     }
 
     bool vm::repeat(uint64_t generation, uint32_t limit, vm_run_slice_fn slice, void *context) noexcept {

@@ -39,6 +39,10 @@ extern "C" {
     bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
                            struct guest_apic *(*lookup)(unsigned),
                            void (*delivered)(unsigned sender, unsigned target, unsigned vector, bool nmi, bool fresh));
+    bool syle_ap_route_ipi_with(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
+                               struct guest_apic *(*lookup)(unsigned),
+                               void (*delivered)(unsigned, unsigned, unsigned, bool, bool),
+                               bool (*send)(unsigned, unsigned, unsigned, bool));
 
     struct firmware_ap_cpu;
     struct syle_ap_start_ops {

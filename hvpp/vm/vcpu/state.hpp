@@ -78,6 +78,22 @@ namespace syle {
         private:
             friend class vcpu;
             bool prepare() noexcept;
+            bool stage_sipi(uint8_t vec) noexcept {
+                if (pending())
+                    return false;
+                uint64_t before;
+                if (!read(CPU_CS_SELECTOR, before) || !read(CPU_CS_BASE, before) || !read(CPU_RIP, before))
+                    return false;
+                _registers[CPU_CS_SELECTOR] = uint64_t{vec} << 8;
+                _registers[CPU_CS_BASE] = uint64_t{vec} << 12;
+                _registers[CPU_RIP] = 0;
+                _dirty[CPU_CS_SELECTOR] = _dirty[CPU_CS_BASE] = _dirty[CPU_RIP] = true;
+                return true;
+            }
+            void cancel_sipi() noexcept {
+                _dirty[CPU_CS_SELECTOR] = _dirty[CPU_CS_BASE] = _dirty[CPU_RIP] = false;
+            }
+
             void exited(bool captured) noexcept;
             bool select() noexcept;
             hvcpu &_hardware;

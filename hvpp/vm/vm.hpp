@@ -2,6 +2,7 @@
 #define SYLE_CORE_VM_HPP
 
 #include "guest_control.h"
+#include "bus.hpp"
 #include "../support/object_slot.hpp"
 #include "../support/runtime_gate.hpp"
 #include "devices/vdev.hpp"
@@ -32,6 +33,13 @@ namespace syle {
             vcpu::executor execute{};
             void *context{};
             uint32_t owner_cpu{UINT32_MAX};
+    };
+
+    struct ipi_req {
+            uint32_t dst{0};
+            uint8_t vec{0};
+            uint8_t mode{0};
+            bool broadcast{false};
     };
 
     class vm final {
@@ -91,6 +99,15 @@ namespace syle {
                 _runtime.release();
             }
 
+            bus &dev_bus() noexcept { return _bus; }
+            [[nodiscard]] bool run_round() noexcept;
+            [[nodiscard]] bool send_ipi(uint32_t src, const ipi_req &req) noexcept;
+            [[nodiscard]] bool stop() noexcept;
+            bool running() const noexcept;
+
+            // Native/BSP/AP adapters supply the retired exit receipt, not raw decoded guesses.
+            [[nodiscard]] vm_exit_action dispatch_cpu_exit(uint64_t generation, const vm_exit_info &) noexcept;
+
             [[nodiscard]] vm_scheduler &scheduler() noexcept {
                 return _scheduler;
             }
@@ -110,7 +127,10 @@ namespace syle {
             }
 
             [[nodiscard]] bool bind_exit_handlers(const vm_exit_handlers &handlers) noexcept {
-                return _dispatcher.bind(handlers);
+                if (!_dispatcher.bind(handlers))
+                    return false;
+                _bus._exit_dispatch = &_dispatcher;
+                return true;
             }
 
             [[nodiscard]] vm_exit_action dispatch_exit(const vm_exit_info &info) noexcept {
@@ -244,7 +264,7 @@ namespace syle {
             }
 
             vm_run_result drive(const vm_run_ops &, uint64_t budget,
-                                const detail::runtime_gate *admission = nullptr) noexcept;
+                                const detail::runtime_gate *admission = nullptr, bool single_round = false) noexcept;
             void stop_cpus() noexcept;
             void initialize(uint64_t manager, const guest_backend *, void *) noexcept;
             [[nodiscard]] int64_t dispose() noexcept;
@@ -264,6 +284,7 @@ namespace syle {
             vm_devices::vdev *_devices{};
             vm_scheduler _scheduler{};
             exit_dispatcher _dispatcher{};
+            bus _bus{};
             detail::atomic_tx_state _step_tx{};
             bool _backend_active{};
             vm_run_ops _run_ops{};

@@ -5,6 +5,10 @@
 
 namespace syle {
 
+    class exit_dispatcher;
+    class vcpu;
+    class vm;
+
     namespace vm_detail {
         struct bus_binding;
     }
@@ -26,6 +30,11 @@ namespace syle {
 
         private:
             friend struct vm_detail::bus_binding;
+            friend class vcpu;
+            friend class vm;
+            struct exit_request;
+            void retire_device_exit(exit_request &) noexcept;
+            exit_dispatcher *_exit_dispatch{};
             const vm_detail::bus_binding *_binding{};
     };
 

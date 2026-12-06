@@ -28,6 +28,7 @@
 #include "../../hvpp/vm/vcpu/instructions.h"
 #include "../../hvpp/vm/devices/pio_router.h"
 #include "../../hvpp/vm/bus_legacy.h"
+#include "../../hvpp/vm/vm_cpu_legacy.h"
 #include "../../hvpp/hv/cpu_abi.h"
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hvpp/vm/devices/legacy_runtime.h"
@@ -2991,9 +2992,12 @@ static void ap_ipi_delivered(unsigned sender,unsigned id,unsigned vector,bool nm
 #endif
 #endif
 }
+static bool route_vm_ipi(unsigned src,unsigned dst,unsigned vec,bool nmi){
+ return syle_vm_ctx_send_ipi(firmware_vm.vm_handle,src,dst,(uint8_t)vec,nmi?4:0);
+}
 static bool firmware_lapic_ipi(unsigned sender,uint32_t high,uint32_t command){
- return syle_ap_route_ipi(FW_CPU_COUNT,sender,high,command,syle_mach_active_profile()->win_guest_policy,
-                          firmware_lapic,ap_ipi_delivered);
+ return syle_ap_route_ipi_with(FW_CPU_COUNT,sender,high,command,syle_mach_active_profile()->win_guest_policy,
+                               firmware_lapic,ap_ipi_delivered,route_vm_ipi);
 }
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
 static bool nested_lapic_register(unsigned id,unsigned off,bool write,uint32_t *value){
@@ -3514,7 +3518,7 @@ static bool firmware_ap_dispatch_entry(void){
  struct vm_exit_info info=firmware_ap.execution.exit;
  if(!syle_firmware_dispatch_receipt(&info,firmware_vm.selected_ap,firmware_ap.last_reason))
   return firmware_ap_failure("dispatch.snapshot",true);
- bool ok=syle_vm_ctx_dispatch_exit(firmware_vm.vm_handle,&info)==VM_EXIT_CONTINUE;
+ bool ok=syle_vm_ctx_dispatch_cpu_exit(firmware_vm.vm_handle,&info)==VM_EXIT_CONTINUE;
 #ifdef SYLE_WINDOWS_GUEST
  win_profile_end(firmware_ap.last_reason,start);
 #endif
@@ -4398,7 +4402,7 @@ static bool dispatch(uint64_t reason){
 #endif
  struct vm_exit_info exit_info=firmware_vm.bsp.exit;
  if(!syle_firmware_dispatch_receipt(&exit_info,0,reason))return false;
- bool ok=syle_vm_ctx_dispatch_exit(firmware_vm.vm_handle,&exit_info)==VM_EXIT_CONTINUE;
+ bool ok=syle_vm_ctx_dispatch_cpu_exit(firmware_vm.vm_handle,&exit_info)==VM_EXIT_CONTINUE;
 #ifdef SYLE_FIRMWARE_PERSISTENT
  if(!ok&&reason==48){
   struct fmm_memory m={.memory=firmware_vm.memory};struct fat_exit e={.reason=48};
@@ -4428,6 +4432,7 @@ static bool prepare_parked_ap(struct firmware_vm *vm){
  if((vm->aps[vm->selected_ap-1]).page||!lvs_init(&(vm->aps[vm->selected_ap-1]).execution.state)||
     !syle_vm_bind_cpu(vm->selected_ap,&vm->aps[vm->selected_ap-1].execution.state)||
     !firmware_vcpu_bind_state(&vm->aps[vm->selected_ap-1].execution)||
+    !syle_vcpu_bind_lapic(&vm->aps[vm->selected_ap-1].execution.state,&vm->aps[vm->selected_ap-1].execution.lapic)||
     !bind_vcpu_architecture(&vm->aps[vm->selected_ap-1].execution,&vm->aps[vm->selected_ap-1].page))return false;
 #ifdef SYLE_HOST_PARALLEL
  unsigned owner=fmp_owner(vm->selected_ap);
@@ -4500,6 +4505,7 @@ static bool fmg_prepare_runtime(struct firmware_vm *vm){
  if(!lvn_bind(&vm->bsp.native,&vm->bsp.state_ops)){log_text("OVMF.CLOCK_APIC fail=native_bind\n");return false;}
  if(!lvs_init(&vm->bsp.state)){log_text("OVMF.CLOCK_APIC fail=state_init\n");return false;}
  if(!syle_vm_bind_cpu(0,&vm->bsp.state)||!firmware_vcpu_bind_state(&vm->bsp)||
+    !syle_vcpu_bind_lapic(&vm->bsp.state,&vm->bsp.lapic)||
     !bind_vcpu_architecture(&vm->bsp,&host_pool.bsp.host.vmcs.page))return false;
  if(!host_pool.resources.resources_ready||!lvb_is_owner(&host_pool.bsp.backend)||!safe())return false;
  if(!cpu_init()){log_text("OVMF.CLOCK_APIC fail=cpu_profile_host\n");return false;}

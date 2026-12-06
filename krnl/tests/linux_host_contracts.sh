@@ -184,6 +184,7 @@ sh hv/tests/firmware_dispatch.sh
 sh hv/tests/registered_exits.sh
 sh hv/tests/uefi_exit_routes.sh
 sh hv/tests/bus.sh
+sh hv/tests/vm_cpu.sh
 sh hv/tests/diag.sh
 sh hv/tests/cr_exit.sh
 sh hv/tests/msr_exit.sh

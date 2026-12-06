@@ -198,9 +198,10 @@ extern "C" bool syle_ap_lapic_access(guest_apic *apic, unsigned id, uint32_t off
     return true;
 }
 
-extern "C" bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
-                                  guest_apic *(*lookup)(unsigned),
-                                  void (*delivered)(unsigned, unsigned, unsigned, bool, bool)) {
+extern "C" bool syle_ap_route_ipi_with(unsigned count, unsigned sender, uint32_t high, uint32_t command,
+                                       bool allow_nmi, guest_apic *(*lookup)(unsigned),
+                                       void (*delivered)(unsigned, unsigned, unsigned, bool, bool),
+                                       bool (*send)(unsigned, unsigned, unsigned, bool)) {
     const bool nmi = ((command >> 8) & 7) == 4;
     const unsigned vector = command & 255u;
     if (nmi ? (!allow_nmi || (command & ~UINT32_C(0xc4cff))) : ((command & ~UINT32_C(0xc48ff)) || vector < 16))
@@ -221,16 +222,27 @@ extern "C" bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high
         if (nmi) {
             if (delivered)
                 delivered(sender, id, 2, true, false);
-            target->nmi_pending = true;
+            if (send) {
+                if (!send(sender, id, 2, true))
+                    return false;
+            } else
+                target->nmi_pending = true;
             continue;
         }
         const bool fresh = !(target->irq.irr[vector / 32u] & (UINT32_C(1) << (vector % 32u)));
-        if (!(vector < 32 ? lapic_enqueue_fixed(&target->irq, vector) : guest_apic_enqueue(target, vector, false)))
+        if (!(send ? send(sender, id, vector, false) :
+                     (vector < 32 ? lapic_enqueue_fixed(&target->irq, vector) : guest_apic_enqueue(target, vector, false))))
             return false;
         if (delivered)
             delivered(sender, id, vector, false, fresh);
     }
     return true;
+}
+
+extern "C" bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
+                                  guest_apic *(*lookup)(unsigned),
+                                  void (*delivered)(unsigned, unsigned, unsigned, bool, bool)) {
+    return syle_ap_route_ipi_with(count, sender, high, command, allow_nmi, lookup, delivered, nullptr);
 }
 
 namespace {

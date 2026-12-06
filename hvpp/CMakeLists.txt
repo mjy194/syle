@@ -32,6 +32,8 @@ if(SYLE_UEFI_RUNTIME)
     target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support/diag.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.c)
     target_sources(syle_hv PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_cpu.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/mach/umach_runtime.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_exits.cpp
