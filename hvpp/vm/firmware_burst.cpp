@@ -28,11 +28,3 @@ bool syle_clock_burst_enter(struct firmware_vm *vm,uint64_t page,const struct sy
  if(ops->readback)ops->readback();
  return true;
 }
-bool syle_clock_burst_build(struct firmware_vm *vm,struct syle_vm_handle *handle,struct vm_burst_ops *ops,uint64_t **observed,
-                             uint64_t *counter,const struct vm_burst_ops *binding){
- if(!vm->smp.cycle_exit_pending||!vm->smp.cycle_clock_burst)return false;
- *handle=vm->vm_handle;
- *ops=*binding;
- *observed=counter;
- return true;
-}

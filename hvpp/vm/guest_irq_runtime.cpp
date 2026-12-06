@@ -1,4 +1,5 @@
 #include "guest_irq_runtime.hpp"
+#include "bus_legacy.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/paging_controls.h"
 #include "vcpu/lapic_register.h"
@@ -115,15 +116,22 @@ bool girq_before(const syle_girq_before_ops &ops, unsigned &inj) noexcept {
  if (!ops.bsp_apic || !ops.bsp_commit || !ops.staged_counter || !ops.vmread || !ops.vmwrite) return false;
  if (ops.deliver_pci_pt) ops.deliver_pci_pt(ops.ctx);
  if (ops.pmi_flag) girq_pmu_interrupt(*ops.pmi_flag, *ops.bsp_apic, true, ops.ctx, ops.on_pmu_queue);
- if ((ops.poll_ps2 && !ops.poll_ps2(ops.ctx)) || (ops.update_uart_and_sci && !ops.update_uart_and_sci(ops.ctx)) ||
-     (ops.poll_bsp_timer && !ops.poll_bsp_timer(ops.ctx)) || (ops.update_tpr_threshold && !ops.update_tpr_threshold(ops.ctx))) return false;
+ if ((ops.poll_ps2 && !ops.poll_ps2(ops.ctx)) ||
+     (ops.devices && (!ops.irq_line || !syle_bus_poll_lines(ops.devices, ops.irq_line)))) return false;
+ if (ops.sample_bsp_timer) {
+  uint64_t now;
+  auto &apic = *ops.bsp_apic;
+  if (!ops.sample_bsp_timer(&now) || !guest_apic_poll(&apic, now)) return false;
+  if (ops.on_timer_queue && apic.timer.last_expirations && !(apic.timer.lvt & (1u << 16)) && (apic.irq.svr & 256))
+   ops.on_timer_queue(ops.ctx, apic.timer.lvt & 255);
+ }
+ if (ops.update_tpr_threshold && !ops.update_tpr_threshold(ops.ctx)) return false;
  if (ops.bsp_apic->nmi_pending) {
   if (!girq_nmi_before(*ops.bsp_commit, *ops.bsp_apic, inj, ops.ctx, ops.vmread, ops.vmwrite)) return false;
   if (inj) return true;
  }
  uint8_t vec = 0;
- const bool pending = ops.peek_irq ? ops.peek_irq(ops.bsp_apic, 0, &vec) : guest_apic_select(ops.bsp_apic, &vec);
- if (!pending) return true;
+ if (!guest_apic_select(ops.bsp_apic, &vec)) return true;
  uint64_t fl = 0, blk = 0, ent = 0;
  if (!ops.vmread(ops.ctx, 0x6820, &fl) || !ops.vmread(ops.ctx, 0x4824, &blk) || !ops.vmread(ops.ctx, 0x4016, &ent)) return false;
  if (ent || !(fl & 512u) || (blk & 3u)) return true;

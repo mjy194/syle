@@ -41,11 +41,6 @@ static enum vm_round_outcome run_primary(void *ctx, uint64_t remaining, uint64_t
     firmware_vm.smp.cycle_exit_reason = 12;
     return VM_ROUND_CONTINUE;
 }
-static bool clock_burst(void *ctx, struct syle_vm_handle *vm, struct vm_burst_ops *ops, uint64_t **count) {
-    assert(ctx == &firmware_vm);
-    (void)vm; (void)ops; (void)count;
-    return false;
-}
 static void peer_completion(void *ctx, struct syle_uefi_peer_completion *out) { assert(ctx == &firmware_vm); (void)out; }
 static bool dispatch_exit(void *ctx, uint64_t reason) { assert(ctx == &firmware_vm && firmware_vm.smp.cycle_exit_pending && reason == 12); return true; }
 static bool snapshot(void *ctx, uint64_t *hash) { assert(ctx == &firmware_vm); *hash = 42; return true; }
@@ -56,13 +51,13 @@ struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
         .round = {&firmware_vm, &firmware_vm.smp, &firmware_vm.bsp.native.resume, &observed,
                   begin, succeeds, before_entry, peer_plan, primary_route, succeeds, succeeds, run_primary,
-                  clock_burst, peer_completion, dispatch_exit, before_entry, failure},
+                  NULL, NULL, peer_completion, dispatch_exit, before_entry, failure},
         .ctx = &firmware_vm, .state = &firmware_vm.control,
         .memory_ops = &fixture_memory, .bsp_native = &firmware_vm.bsp.native,
         .bsp_host_dirty = &firmware_vm.bsp.state.host_dirty, .fatal = fixture_fatal,
         .ready = ready, .installed = installed, .prepare = fake_prepare, .start = fake_start,
         .release = fake_release, .stop_in_host = fake_stop, .profile = profile,
-        .quiesce = succeeds, .flush = succeeds, .release_devices = succeeds, .drain = succeeds,
+        .drain = succeeds,
         .snapshot = snapshot, .stopped = stopped, .failure = failure,
     };
     return &io;

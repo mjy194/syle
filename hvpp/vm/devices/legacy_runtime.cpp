@@ -1,4 +1,5 @@
 #include "legacy_runtime.h"
+#include "../bus_legacy.h"
 
 #include "../legacy_disk_runtime.h"
 #include "pio_adapters.h"
@@ -9,7 +10,7 @@ bool syle_legacy_tick(lpd_domain *domain, bool ready, const syle_legacy_clock *c
     uint64_t tick;
     if (!syle_ldr_pit_tick(clock->reference, clock->origin, LPIT_HZ, &tick))
         return false;
-    if (clock->tick_peer && !clock->tick_peer(clock->ctx, clock->reference))
+    if (clock->hpet_device && (!clock->irq_line || !syle_bus_tick_hpet(clock->hpet_device, clock->reference, clock->irq_line)))
         return false;
     return lpd_tick(domain, tick);
 }

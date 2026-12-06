@@ -81,20 +81,12 @@ static bool fmg_clock_burst_enter(void *context){
  return syle_clock_burst_enter(context,host_pool.bsp.host.vmcs.page,&ops);
 }
 #endif
-static bool fmg_clock_burst(void *context,struct syle_vm_handle *handle,struct vm_burst_ops *ops,uint64_t **observed){
-#ifdef SYLE_GUEST_SMP
- const struct vm_burst_ops binding={context,fmg_clock_burst_eligible,fmg_clock_burst_dispatch,fmg_clock_burst_enter};
- return syle_clock_burst_build(context,handle,ops,observed,&fmg_observed,&binding);
-#else
- (void)context;(void)handle;(void)ops;(void)observed;
- return false;
-#endif
-}
 
 static enum vm_round_outcome clock_stage(struct firmware_vm *vm,uint64_t *used){
  struct syle_uefi_round_io io=stage_fixture(vm);
  struct vm_run_ops ops;
- io.clock_burst=fmg_clock_burst;
+ const struct vm_burst_ops burst={vm,fmg_clock_burst_eligible,fmg_clock_burst_dispatch,fmg_clock_burst_enter};
+ io.clock_burst=&burst;io.vm_handle=&vm->vm_handle;io.observed=&fmg_observed;
  assert(syle_uefi_round_build(&io,&ops));
  return ops.stages[3](ops.context,1,used);
 }

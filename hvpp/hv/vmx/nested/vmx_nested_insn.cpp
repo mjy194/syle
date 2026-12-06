@@ -1,4 +1,5 @@
 #include "vmx_nested_insn.hpp"
+#include "vmx_nested_glue.h"
 
 #include "../../arch_state.h"
 #include "nested_local_invept.h"
@@ -42,10 +43,10 @@ namespace syle::vmx {
                 }
             }
             *parked = previous;
-            if (io.drop_cpu)
-                io.drop_cpu(io.ctx);
-            if (io.drop_ept)
-                io.drop_ept(io.ctx);
+            if (io.execution) {
+                vmx_nested_glue_drop_cpu(io.execution);
+                vmx_nested_glue_drop_ept(io.execution);
+            }
             return true;
         }
 
@@ -243,12 +244,12 @@ namespace syle::vmx {
                      ((exit_ctrl & (1u << 12)) && !gpm_valid_global(host_ctrl)))
                 result = nvmx_entry_fail(io.vmcs, 8u, flags);
             else if ((entry & (1u << 13)) && !gpm_valid_global(guest))
-                return nvmx_failed_entry_finish(io.vmcs, 0x80000021u, 0u) && io.reflect_host &&
-                       io.reflect_host(io.ctx);
+                return nvmx_failed_entry_finish(io.vmcs, 0x80000021u, 0u) && io.execution &&
+                       vmx_nested_glue_reflect_host(io.execution);
         }
 
         if (result.status == NVMX_ENTRY_REQUEST)
-            return io.run_entry && io.run_entry(io.ctx);
+            return io.execution && vmx_nested_glue_run_entry(io.execution);
 
         if (result.status != NVMX_SUCCESS && result.status != NVMX_FAIL_VALID && result.status != NVMX_FAIL_INVALID)
             return false;
@@ -257,10 +258,10 @@ namespace syle::vmx {
             if (op.op == NVMX_CLEAR &&
                 !nested_engine::save_cleared_region(request.operand, io.vmcs->fields, io.ctx, io.write_ram))
                 return false;
-            if ((op.op == NVMX_OFF || op.op == NVMX_CLEAR) && io.drop_cpu)
-                io.drop_cpu(io.ctx);
-            if ((op.op == NVMX_INVEPT || op.op == NVMX_OFF || op.op == NVMX_CLEAR) && io.drop_ept)
-                io.drop_ept(io.ctx);
+            if ((op.op == NVMX_OFF || op.op == NVMX_CLEAR) && io.execution)
+                vmx_nested_glue_drop_cpu(io.execution);
+            if ((op.op == NVMX_INVEPT || op.op == NVMX_OFF || op.op == NVMX_CLEAR) && io.execution)
+                vmx_nested_glue_drop_ept(io.execution);
             if (op.op == NVMX_PTRST && !io.write_ram(io.ctx, gpa, &result.value, 8u))
                 return false;
             if (op.op == NVMX_READ) {

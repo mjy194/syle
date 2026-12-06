@@ -90,11 +90,8 @@ namespace {
 
     vm_round_outcome clock_burst(void *context, uint64_t, uint64_t *consumed) {
         auto &io = *static_cast<syle_uefi_round_io *>(context);
-        syle_vm_handle vm{};
-        vm_burst_ops burst{};
-        uint64_t *observed{};
-        if (io.clock_burst(io.ctx, &vm, &burst, &observed) &&
-            !syle_vm_ctx_burst(vm, &burst, syle::uefi_round::clock_burst_limit, observed, consumed))
+        if (io.clock_burst && io.smp->cycle_exit_pending && io.smp->cycle_clock_burst &&
+            !syle_vm_ctx_burst(*io.vm_handle, io.clock_burst, syle::uefi_round::clock_burst_limit, io.observed, consumed))
             return fail(io, __LINE__);
         return VM_ROUND_CONTINUE;
     }
@@ -163,7 +160,7 @@ bool syle_uefi_round_build(syle_uefi_round_io *io, vm_run_ops *out) {
     if (!io || !out || !io->ctx || !io->smp || !io->resume || !io->observed || !io->begin ||
         !io->service_devices || !io->before_entry || !io->peer_plan || !io->primary_route ||
         !io->service_parked || !io->resume_nested || !io->enter_native ||
-        !io->clock_burst || !io->peer_completion ||
+        (io->clock_burst && !io->vm_handle) || !io->peer_completion ||
         !io->dispatch_exit || !io->after_exit || !io->failure)
         return false;
     *out = {io, begin_run, {service_cycle, schedule_peers, run_primary, clock_burst, complete_peers, dispatch_primary},

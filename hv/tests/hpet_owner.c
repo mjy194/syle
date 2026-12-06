@@ -3,6 +3,7 @@
 #include "../../hvpp/vm/devices/pic/master.h"
 #include "../linux_host_clock_runtime.h"
 #include "../../hvpp/vm/hpet_runtime.h"
+#include "../../hvpp/vm/bus_legacy.h"
 #include <assert.h>
 #include <stdio.h>
 struct test_backing {struct vm_device_state *state;struct {struct ioapic io;} ioapic;};
@@ -10,6 +11,7 @@ struct firmware_vm {
  struct {struct {uint64_t epoch,reference;} firmware_apic;} bsp;
  struct test_backing *devices;
 };
+bool pm04_pulse3(struct pic_master_04 *s,uint64_t domain){(void)s;(void)domain;assert(false);return false;}
 static struct lhcr_source clock_source;
 static struct lhc_sample sample;
 static unsigned samples,commits;
@@ -18,12 +20,7 @@ static bool sample_clock(void *context,struct lhc_sample *out){
 }
 #ifdef SYLE_WINDOWS_GUEST
 static bool win_profile_hpet;
-static bool firmware_hpet_pulse(void *context){(void)context;assert(0);return false;}
-static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){
- struct vm_device_state *d=vm->devices->state;
- return syle_hpet_tick(&d->hpet,&d->hpet_access,&d->hpet_delivery,now,d,firmware_hpet_pulse);
-}
-static bool tick(void *ctx,uint64_t now){return firmware_hpet_tick(ctx,now);}
+static bool irq_line(struct ioapic *io,unsigned pin,bool high){(void)io;(void)pin;(void)high;assert(false);return false;}
 #endif
 static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned width,bool write,uint64_t value,
                                  void *context,bool (*commit)(void*,uint64_t)){
@@ -31,10 +28,10 @@ static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned wi
  const struct syle_hpet_clock_io io={
   .source=&clock_source,.epoch=vm->bsp.firmware_apic.epoch,.reference=vm->bsp.firmware_apic.reference,
 #ifdef SYLE_WINDOWS_GUEST
-  .ctx=vm,.tick=tick,.observed=&win_profile_hpet,
+  .irq_line=irq_line,.observed=&win_profile_hpet,
 #endif
  };
- return syle_hpet_timed_access(&d->hpet,&d->hpet_access,&io,off,width,write,value,context,commit);
+ return syle_hpet_timed_access(d,&io,off,width,write,value,context,commit);
 }
 static bool commit(void *context,uint64_t value){commits++;*(uint64_t *)context=value;return true;}
 int main(void){
@@ -59,8 +56,8 @@ int main(void){
  assert(a.devices->state->hpet.count==77&&b.devices->state->hpet.count==88);
 #ifdef SYLE_WINDOWS_GUEST
  a.devices->state->hpet_access.busy=true;
- assert(!firmware_hpet_tick(&a,102)&&a.devices->state->hpet_access.failed);
- assert(firmware_hpet_tick(&b,102)&&!b.devices->state->hpet_access.failed);
+ assert(!syle_bus_tick_hpet(a.devices->state,102,irq_line)&&a.devices->state->hpet_access.failed);
+ assert(syle_bus_tick_hpet(b.devices->state,102,irq_line)&&!b.devices->state->hpet_access.failed);
  assert(win_profile_hpet);
 #endif
  puts("HPET adapter: explicit VM device/guard/time ownership PASS");

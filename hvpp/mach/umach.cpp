@@ -2,6 +2,7 @@
 #include "managed_telemetry.h"
 #include "../../hv/linux_host_clock_runtime.h"
 #include "umach.hpp"
+#include "firmware_start.h"
 #include "../../hv/uefi_control_abi.h"
 
 #include <cstddef>
@@ -308,6 +309,18 @@ namespace {
         return syle::hv_runtime::host_cpus(acquire, *io.memory_ops, *io.bsp_native, false, io.fatal);
     }
 
+    bool quiesce_firmware(syle_uefi_control_io &io) {
+        return syle_firmware_quiesce(static_cast<firmware_vm *>(io.ctx), io.drop_nested, io.present_final);
+    }
+
+    bool flush_firmware(syle_uefi_control_io &io) {
+        return syle_firmware_flush(static_cast<firmware_vm *>(io.ctx));
+    }
+
+    bool release_firmware(syle_uefi_control_io &io) {
+        return syle_firmware_unbind_devices(static_cast<firmware_vm *>(io.ctx));
+    }
+
     constexpr uint64_t run_budget = 64;
     constexpr guest_backend backend{prepare, start, stop, release, send, recv, space};
 }
@@ -317,7 +330,7 @@ bool syle::mach::install() noexcept {
     if (!io || !io->ctx || !io->state || io->state->installed || !io->ready || !io->ready(io->ctx) ||
         !io->prepare || !io->start || !io->stop_in_host || !io->release || !io->installed ||
         !io->memory_ops || !io->bsp_native || !io->bsp_host_dirty || !io->fatal ||
-        !io->profile || !io->quiesce || !io->flush || !io->release_devices || !io->drain ||
+        !io->profile || !io->drain ||
         !io->snapshot || !io->stopped || !io->failure)
         return false;
     constexpr hv_instance_resources resources{
@@ -352,7 +365,12 @@ bool syle_uefi_control_configure(syle_uefi_control_io *io) {
     syle_uefi_control_profile profile{};
     io->profile(io->ctx, &profile);
     profile.machine.generation = io->state->generation;
-    return syle_uefi_machine_configure(&profile.machine, io->ctx, io->quiesce, io->flush, io->release_devices);
+    // The legacy coordinator borrows this control binding for its transaction
+    // lifetime. Device work stays in Machine/VM, not in the C provider.
+    return syle_uefi_machine_configure(&profile.machine, io,
+        [](void *p) { return quiesce_firmware(*static_cast<syle_uefi_control_io *>(p)); },
+        [](void *p) { return flush_firmware(*static_cast<syle_uefi_control_io *>(p)); },
+        [](void *p) { return release_firmware(*static_cast<syle_uefi_control_io *>(p)); });
 }
 
 int syle_uefi_control_run(syle_uefi_control_io *io, bool resuming) {
@@ -373,8 +391,8 @@ int syle_uefi_control_stop(syle_uefi_control_io *io) {
     auto &s = *io->state;
     if (s.prepared && !s.failed && !s.paused) {
         if (!io->drain(io->ctx) ||
-            !(s.running ? syle_uefi_machine_quiesce() : io->quiesce(io->ctx)) ||
-            !(s.running ? syle_uefi_machine_flush_storage() : io->flush(io->ctx)) ||
+            !(s.running ? syle_uefi_machine_quiesce() : quiesce_firmware(*io)) ||
+            !(s.running ? syle_uefi_machine_flush_storage() : flush_firmware(*io)) ||
             !io->snapshot(io->ctx, &s.stop_hash)) {
             s.failed = true;
             return 1;
@@ -395,7 +413,7 @@ int syle_uefi_control_stop(syle_uefi_control_io *io) {
 
 bool syle_uefi_control_reap(syle_uefi_control_io *io) {
     /* Early preparation failure may precede coordinator registration. */
-    return syle_uefi_machine_reap() && io->release_devices(io->ctx);
+    return syle_uefi_machine_reap() && release_firmware(*io);
 }
 
 bool syle_uefi_control_resume(syle_uefi_control_io *io, uint64_t *resume_hash) {

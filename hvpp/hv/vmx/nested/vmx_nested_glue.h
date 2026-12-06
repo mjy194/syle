@@ -55,9 +55,8 @@ struct vmx_nested_glue_io {
     bool (*l1_irq_accept)(uint8_t);
     void (*irq0_report)(void);
     bool (*ordering_barrier)(void);
-    bool (*cache_maintain)(bool *);
+    bool (*cache_maintain)(void *);
     bool (*device_access)(struct nested_l1_context *, uint64_t);
-    void (*verbose)(void);
     struct vmx_nested_shadow_ept_io (*shadow_io)(struct nested_l1_context *);
     bool (*ram_page)(void *, uint64_t, uint8_t, uint64_t *, const uint64_t **, uint8_t *);
     struct nested_sparse_ops sparse;

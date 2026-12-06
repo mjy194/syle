@@ -10,11 +10,13 @@ extern "C" {
 
     struct lpd_domain;
     struct lpit2;
+    struct vm_device_state;
+    struct ioapic;
 
     struct syle_legacy_clock {
             uint64_t reference, origin;
-            void *ctx;
-            bool (*tick_peer)(void *, uint64_t);
+            struct vm_device_state *hpet_device;
+            bool (*irq_line)(struct ioapic *, unsigned, bool);
     };
 
     bool syle_legacy_tick(struct lpd_domain *, bool ready, const struct syle_legacy_clock *);

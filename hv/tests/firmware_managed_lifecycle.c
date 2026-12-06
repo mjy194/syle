@@ -58,7 +58,7 @@ bool fwm_cpp_can_enter(const struct firmware_memory *memory) { return memory == 
 bool syle_uefi_machine_configure(const struct syle_uefi_machine_config *cfg,
                                  void *ctx, bool (*quiesce)(void *),
                                  bool (*flush_storage)(void *), bool (*release)(void *)) {
-    assert(ctx == &firmware_vm && quiesce && flush_storage && release);
+    assert(ctx == syle_uefi_control_provider() && quiesce && flush_storage && release);
     assert(cfg && cfg->generation == firmware_vm.control.generation);
 #ifdef SYLE_GUEST_SMP
     assert(cfg->vcpu_count == FW_CPU_COUNT);
@@ -82,7 +82,7 @@ bool syle_uefi_machine_configure(const struct syle_uefi_machine_config *cfg,
 bool syle_uefi_machine_flush_storage(void) {
     assert(machine_configured && !machine_faulted && machine_flush);
     ++machine_flushes;
-    if (machine_flush(&firmware_vm))
+    if (machine_flush(syle_uefi_control_provider()))
         return true;
     machine_faulted = true;
     return false;
@@ -91,7 +91,7 @@ bool syle_uefi_machine_flush_storage(void) {
 bool syle_uefi_machine_quiesce(void) {
     assert(machine_configured && !machine_faulted && machine_quiesce_all);
     ++quiesces;
-    if (machine_quiesce_all(&firmware_vm))
+    if (machine_quiesce_all(syle_uefi_control_provider()))
         return true;
     machine_faulted = true;
     return false;
@@ -200,25 +200,6 @@ static int fmg_prepare(void *ctx, uint64_t profile) {
 }
 #endif
 
-static bool fmg_uefi_quiesce_all(void *ctx){
- return syle_firmware_quiesce(ctx,
-#ifdef SYLE_NESTED_VMX
-  nested_drop_all,
-#else
-  NULL,
-#endif
-#ifdef SYLE_FIRMWARE_GRAPHICS
-  firmware_display_present
-#else
-  NULL
-#endif
- );
-}
-static bool fmg_uefi_flush_storage(void *ctx){return syle_firmware_flush(ctx);}
-static void fmg_uefi_clear_devices(struct firmware_vm *vm){firmware_vm_bind_devices(vm,NULL);}
-static bool fmg_uefi_release_all(void *ctx){
- return syle_firmware_unbind_devices(ctx,syle_vm_unbind_devices,fmg_uefi_clear_devices);
-}
 static void fmg_uefi_profile(void *ctx,struct syle_uefi_control_profile *profile){
  const struct firmware_vm *vm=ctx;
  const struct syle_mach_profile *build=syle_mach_active_profile();
@@ -320,8 +301,10 @@ static void report_failure(void *ctx, unsigned line) { (void)fmg_failed_step(ctx
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
         .ctx = &firmware_vm, .state = &firmware_vm.control,
-        .profile = fmg_uefi_profile, .quiesce = fmg_uefi_quiesce_all, .flush = fmg_uefi_flush_storage,
-        .release_devices = fmg_uefi_release_all, .drain = fmg_stop_drain, .snapshot = fmg_stop_snapshot,
+        .profile = fmg_uefi_profile, .drain = fmg_stop_drain, .snapshot = fmg_stop_snapshot,
+#ifdef SYLE_FIRMWARE_GRAPHICS
+        .present_final = firmware_display_present,
+#endif
         .round = {.observed = &fmg_observed}, .stopped = fmg_stopped, .failure = report_failure,
     };
     return &io;

@@ -1,10 +1,18 @@
 #include "../../hvpp/vm/guest_irq_runtime.h"
+#include "../../hvpp/vm/devices/state.h"
 #include "../core/firmware_interrupts.h"
 #include "../core/firmware_vcpu.h"
 #include <assert.h>
 #include <stdio.h>
 
 static struct {struct firmware_interrupt_runtime interrupts;struct firmware_vcpu_execution bsp;} firmware_vm;
+static struct vm_device_state devices;
+static unsigned poll_order;
+static bool line(struct ioapic *io,unsigned pin,bool level){
+ assert(io==&devices.ioapic.io&&!level);
+ assert(pin==(poll_order % 3 == 0 ? 4 : 9));++poll_order;return true;
+}
+static bool sample_timer(uint64_t *now){assert(poll_order%3==2);++poll_order;*now=0;return true;}
 static uint64_t event;
 static uint64_t blocking;
 static bool write_ok = true;
@@ -32,8 +40,8 @@ static bool test_read(void *ctx,uint32_t field,uint64_t *value){
 static bool win_irq_before(unsigned *injected){
  const struct syle_girq_before_ops ops={
   .ctx=&firmware_vm,.bsp_apic=&firmware_vm.bsp.lapic,.bsp_commit=&firmware_vm.bsp.event_commit,
-  .staged_counter=&firmware_vm.interrupts.staged,.poll_ps2=poll_ok,.update_uart_and_sci=poll_ok,
-  .poll_bsp_timer=poll_ok,.update_tpr_threshold=poll_ok,.vmread=test_read,.vmwrite=pic_write,
+  .staged_counter=&firmware_vm.interrupts.staged,.poll_ps2=poll_ok,.devices=&devices,.irq_line=line,
+  .sample_bsp_timer=sample_timer,.update_tpr_threshold=poll_ok,.vmread=test_read,.vmwrite=pic_write,
  };
  return syle_girq_before(&ops,injected);
 }

@@ -48,17 +48,18 @@ bool syle_device_mov_decode_and_validate(bool vmcs_active, const struct syle_dev
 bool syle_hpet_pulse(struct hpet_delivery *d, const struct syle_hpet_pulse_io *io);
 
 struct lhcr_source;
+struct ioapic;
+struct vm_device_state;
 struct syle_hpet_clock_io {
     const struct lhcr_source *source;
     uint64_t epoch, reference;
-    void *ctx;
-    bool (*tick)(void *, uint64_t);
+    bool (*irq_line)(struct ioapic *, unsigned, bool);
     bool *observed;
 };
 
 bool syle_hpet_tick(struct hpet_device *, struct hpet_access_guard *, struct hpet_delivery *,
                     uint64_t now, void *ctx, bool (*pulse)(void *));
-bool syle_hpet_timed_access(struct hpet_device *, struct hpet_access_guard *, const struct syle_hpet_clock_io *,
+bool syle_hpet_timed_access(struct vm_device_state *, const struct syle_hpet_clock_io *,
                             unsigned off, unsigned width, bool write, uint64_t value,
                             void *ctx, bool (*commit)(void *, uint64_t));
 

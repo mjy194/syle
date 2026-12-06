@@ -9,18 +9,20 @@ extern "C" {
 #include "devices/ioapic_state.h"
 #include "vcpu/events.h"
 #include "vcpu/guest_apic.h"
+struct vm_device_state;
 struct syle_girq_before_ops {
  void *ctx; struct guest_apic *bsp_apic; struct vcpu_event_commit *bsp_commit; uint64_t *staged_counter; bool *pmi_flag;
  void (*deliver_pci_pt)(void *);
  void (*on_pmu_queue)(void *, uint8_t);
  bool (*poll_ps2)(void *);
- bool (*update_uart_and_sci)(void *);
- bool (*poll_bsp_timer)(void *);
+ struct vm_device_state *devices;
+ bool (*irq_line)(struct ioapic *, unsigned, bool);
+ bool (*sample_bsp_timer)(uint64_t *);
+ void (*on_timer_queue)(void *, uint8_t);
  bool (*update_tpr_threshold)(void *);
  bool (*vmread)(void *, uint32_t, uint64_t *);
  bool (*vmwrite)(void *, uint32_t, uint64_t);
  void (*on_staged)(void *, uint8_t);
- bool (*peek_irq)(const struct guest_apic *, uint8_t, uint8_t *);
 };
 uint64_t syle_girq_primary_controls(uint64_t, uint64_t, uint64_t, bool, bool, bool, bool, bool);
 bool syle_girq_sync_paging(uint64_t *, uint64_t *, bool, void *, bool (*)(void *, uint32_t, uint64_t *), bool (*)(void *, uint64_t));

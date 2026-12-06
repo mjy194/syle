@@ -1,4 +1,5 @@
 #include "vmx_nested_glue.hpp"
+#include "../../../support/diag.hpp"
 #include "vmx_nested_runtime.h"
 #include "../cpu_native.h"
 #include "../../../../hv/arch/x86/vmx/field_plan.h"
@@ -595,7 +596,7 @@ static bool nested_execute_slice(const vmx_nested_glue *g){
   if(resolved.status!=NESTED_EPT_OK)break;
   if(g->shadow_large){
    if(!nested_win_ept_fill_2m(g,ctx,base,&resolved)){
-   g->io->verbose();
+   syle::diag::direct();
    log_text("NESTED.fill l1_gpa=");log_hex(resolved.l1_gpa);log_text(" leaf_type=");log_hex(resolved.leaf_type);
    log_text(" ignore_pat=");log_hex(resolved.ignore_pat);log_text(" walk_type=");log_hex(resolved.walk_type);
    log_text(" perms12=");log_hex(resolved.effective12);log_text(" perms02=");log_hex(resolved.effective02);
@@ -611,7 +612,7 @@ static bool nested_execute_slice(const vmx_nested_glue *g){
    ctx->entry.fill_status=nested_ept_sparse_fill(&ctx->composed,base,&resolved);
   }
   if(ctx->entry.fill_status!=NESTED_SPARSE_OK){
-   g->io->verbose();
+   syle::diag::direct();
    log_text("NESTED.fill l1_gpa=");log_hex(resolved.l1_gpa);log_text(" leaf_type=");log_hex(resolved.leaf_type);
    log_text(" ignore_pat=");log_hex(resolved.ignore_pat);log_text(" walk_type=");log_hex(resolved.walk_type);
    log_text(" perms12=");log_hex(resolved.effective12);log_text(" perms02=");log_hex(resolved.effective02);

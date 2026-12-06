@@ -62,7 +62,8 @@ struct syle_uefi_round_io {
     bool (*service_parked)(void *);
     bool (*resume_nested)(void *);
     vm_run_stage_fn enter_native;
-    bool (*clock_burst)(void *, struct syle_vm_handle *, struct vm_burst_ops *, uint64_t **);
+    const struct vm_burst_ops *clock_burst;
+    const struct syle_vm_handle *vm_handle;
     void (*peer_completion)(void *, struct syle_uefi_peer_completion *);
     bool (*dispatch_exit)(void *, uint64_t);
     enum vm_round_outcome (*after_exit)(void *);

@@ -50,7 +50,6 @@ struct syle_machine_assembly {
     const uint8_t *rom, *vars, *seed;
     size_t rom_size, vars_size, seed_size;
     bool retain, *halt_supported;
-    bool (*writeback)(uint64_t);
     bool (*cpu_init)(void);
     bool (*clock_init)(struct firmware_vm *);
     bool (*bind_arch)(struct firmware_vcpu_execution *, uint64_t *);
@@ -60,9 +59,7 @@ struct syle_machine_assembly {
     bool (*disk_init)(struct firmware_vm *, struct vro_io, const uint8_t *, size_t);
     bool (*pt_init)(struct firmware_vm *);
     bool (*has_nvme)(void);
-    bool (*fwcfg_init)(struct ffc_state *, uint64_t, unsigned, enum syle_acpi_profile);
     void (*mark_early)(const char *);
-    void (*mark)(const char *);
     uint64_t *observed;
 };
 

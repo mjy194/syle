@@ -1,6 +1,7 @@
 #include "../../hv/uefi_control_abi.h"
 #include "firmware_start.h"
 #include "mach_mem_api.h"
+#include "../vm/runtime_abi.h"
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
 #include "../../include/syle/guest_control.h"
@@ -104,11 +105,11 @@ bool syle_firmware_flush(struct firmware_vm *vm){
  const auto &store=vm->devices->backing.store;
  return store.flush&&store.flush(store.ctx);
 }
-bool syle_firmware_unbind_devices(struct firmware_vm *vm,bool (*unbind)(void),void (*clear)(struct firmware_vm *)){
+bool syle_firmware_unbind_devices(struct firmware_vm *vm){
  if(!vm)return false;
  if(vm->devices->state){
-  if(!unbind())return false;
-  clear(vm);
+  if(!syle_vm_unbind_devices())return false;
+  firmware_vm_bind_devices(vm,nullptr);
  }
  return true;
 }

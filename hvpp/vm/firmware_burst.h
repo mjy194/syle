@@ -19,8 +19,6 @@ bool syle_nested_burst_eligible(enum lvs_result,uint32_t,uint64_t,uint64_t,uint6
                                 bool (*)(uint32_t,uint64_t *),bool (*)(uint64_t));
 bool syle_nested_burst_enter(struct firmware_vcpu_execution *,enum lvs_result *,const struct syle_burst_entry_ops *);
 bool syle_clock_burst_enter(struct firmware_vm *,uint64_t,const struct syle_burst_entry_ops *);
-bool syle_clock_burst_build(struct firmware_vm *,struct syle_vm_handle *,struct vm_burst_ops *,uint64_t **,
-                             uint64_t *,const struct vm_burst_ops *);
 #ifdef __cplusplus
 }
 #endif

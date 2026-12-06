@@ -12,6 +12,7 @@
 #include "../hv/svm/svm_nested_engine.hpp"
 #include "../hv/vmx/nested/vmx_nested_engine.hpp"
 #include "../hv/vmx/nested/vmx_nested_insn.hpp"
+#include "../hv/vmx/nested/vmx_nested_glue.h"
 #include "../hv/vmx/nested/vmx_nested_parallel.hpp"
 #include "../hv/vmx/nested/vmx_nested_shadow_ept.hpp"
 #include "../hv/vmx/nested/vmx_nested_vmcs_state.hpp"
@@ -30,6 +31,22 @@
 #include "../vm/vcpu/irq_router.hpp"
 
 void test_umach_api();
+
+struct mock_nested_execution : vmx_nested_glue {
+    unsigned *steps{};
+    const nvmx *vmcs{};
+    const uint64_t *rip{};
+};
+void vmx_nested_glue_drop_cpu(const vmx_nested_glue *g) {
+    const auto &m = *static_cast<const mock_nested_execution *>(g);
+    assert(!m.vmcs->root && *m.rip == 0x4006u && (*m.steps)++ == 0u);
+}
+void vmx_nested_glue_drop_ept(const vmx_nested_glue *g) {
+    const auto &m = *static_cast<const mock_nested_execution *>(g);
+    assert(!m.vmcs->root && *m.rip == 0x4006u && (*m.steps)++ == 1u);
+}
+bool vmx_nested_glue_reflect_host(const vmx_nested_glue *) { assert(false); return false; }
+bool vmx_nested_glue_run_entry(const vmx_nested_glue *) { assert(false); return false; }
 
 namespace {
 
@@ -288,7 +305,6 @@ namespace {
                 uint64_t gpr[16]{};
                 uint64_t last_rip{}, last_flags{}, last_field{}, ops{};
                 uint64_t vmcs_info{}, pat{0x0007040600070406ULL};
-                unsigned drops_cpu{}, drops_ept{};
                 uint8_t ram[4096 * 4]{};
         } host{};
 
@@ -352,8 +368,6 @@ namespace {
             std::memcpy(h.ram + gpa, src, len);
             return true;
         };
-        io.drop_cpu = [](void *raw) { ++static_cast<mock_vmx_host *>(raw)->drops_cpu; };
-        io.drop_ept = [](void *raw) { ++static_cast<mock_vmx_host *>(raw)->drops_ept; };
 
         // Fast-path register VMWRITE (reason=25): regB=RAX(0) holds field 0x681e (GUEST_RIP), regA=RCX(1) holds value
         host.vmcs_info = (1u << 10) | (1u << 3) | (0u << 28);
@@ -373,6 +387,20 @@ namespace {
         assert(syle::vmx::read_nested_msr(io, 0x277u, msr_val) && msr_val == host.pat);
         assert(syle::vmx::read_nested_msr(io, 0x1d9u, msr_val) && msr_val == 0u);
         assert(syle::vmx::read_nested_msr(io, 0x480u, msr_val) && (msr_val & 0xffffffffULL) == NVMX_REVISION);
+
+        // The owner must retire the CPU then EPT state before advancing RIP.
+        unsigned steps = 0;
+        mock_nested_execution exec{};
+        exec.steps = &steps;
+        exec.vmcs = &vmcs;
+        exec.rip = &host.last_rip;
+        io.execution = &exec;
+        io.fetch_insn = [](void *, uint64_t, uint8_t out[15]) -> size_t {
+            out[0] = 0x0f; out[1] = 0x01; out[2] = 0xc4;  // VMXOFF
+            return 3;
+        };
+        assert(syle::vmx::execute_root_instruction(io, 26u, 0x4006u, 3u, 0u, 0x202u));
+        assert(steps == 2u && !vmcs.root && host.last_rip == 0x4009u);
     }
 
 

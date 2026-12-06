@@ -15,6 +15,7 @@
     /* Narrow vendor-local host I/O table for the compiled C++20 L1 VMX instruction executor.
      * Isolates all L1 VMX instruction semantics (VMXON..INVVPID, VMCS12 parking, Windows PMU/VPID
      * entry checks) from firmware.c globals. */
+    struct vmx_nested_glue;
     struct vmx_nested_insn_io {
             void *ctx;
             struct nvmx *vmcs;
@@ -38,10 +39,8 @@
             bool (*read_ram)(void *ctx, uint64_t gpa, void *out, size_t len);
             bool (*write_ram)(void *ctx, uint64_t gpa, const void *src, size_t len);
             bool (*other_cpu_owns_region)(void *ctx, uint64_t page);
-            void (*drop_cpu)(void *ctx);
-            void (*drop_ept)(void *ctx);
-            bool (*run_entry)(void *ctx);
-            bool (*reflect_host)(void *ctx);
+            // Borrowed for a synchronous instruction; pure MSR queries do not use it.
+            const struct vmx_nested_glue *execution;
     };
 
     /* Execute an intercepted L1 VMX instruction (reasons 19..27, 50, 53). */

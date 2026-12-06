@@ -44,7 +44,6 @@ static vm_round_outcome enter(void *ctx, uint64_t, uint64_t *used) {
     state(ctx).smp.cycle_exit_reason = 42;
     return VM_ROUND_CONTINUE;
 }
-static bool no_burst(void *, syle_vm_handle *, vm_burst_ops *, uint64_t **) { return false; }
 static bool complete(void *ctx) { ++state(ctx).completed; return true; }
 static void completion(void *ctx, syle_uefi_peer_completion *out) {
     auto &s = state(ctx);
@@ -66,7 +65,7 @@ bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t 
 int main() {
     fixture s;
     syle_uefi_round_io io{&s, &s.smp, &s.resume, &s.observed, yes, yes, pass, peers, route, yes, yes, enter,
-                         no_burst, completion, dispatch, pass, fail};
+                         nullptr, nullptr, completion, dispatch, pass, fail};
     vm_run_ops ops{};
     assert(syle_uefi_round_build(&io, &ops) && ops.begin(ops.context));
     uint64_t used = 0;

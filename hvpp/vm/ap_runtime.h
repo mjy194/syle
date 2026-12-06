@@ -39,10 +39,9 @@ extern "C" {
     bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
                            struct guest_apic *(*lookup)(unsigned),
                            void (*delivered)(unsigned sender, unsigned target, unsigned vector, bool nmi, bool fresh));
-    bool syle_ap_route_ipi_with(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
+    bool syle_ap_route_vm_ipi(struct syle_vm_handle, unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
                                struct guest_apic *(*lookup)(unsigned),
-                               void (*delivered)(unsigned, unsigned, unsigned, bool, bool),
-                               bool (*send)(unsigned, unsigned, unsigned, bool));
+                               void (*delivered)(unsigned, unsigned, unsigned, bool, bool));
 
     struct firmware_ap_cpu;
     struct syle_ap_start_ops {
@@ -229,8 +228,16 @@ extern "C" {
             const struct syle_bus_ap_mmio *device;
             bool (*decode)(const struct fmm_memory *, const struct fat_exit *, const uint64_t *,
                            struct guest_mmio_mov *);
-            bool (*ipi)(unsigned, uint32_t, uint32_t);
-            bool (*lapic_io)(unsigned, uint32_t, bool, uint32_t *);
+            struct syle_vm_handle vm;
+            unsigned cpu_count;
+            bool allow_nmi;
+            struct guest_apic *(*lookup)(unsigned);
+            void (*delivered)(unsigned, unsigned, unsigned, bool, bool);
+            uint64_t origin, *backlog;
+            unsigned *svr_changes;
+            volatile uint8_t *tpr_shadow;
+            bool (*eoi)(unsigned);
+            void (*timer_trace)(unsigned, const struct guest_apic *, uint64_t, uint64_t);
     };
 
     struct syle_ap_pause_ops {

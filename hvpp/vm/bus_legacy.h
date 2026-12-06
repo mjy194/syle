@@ -34,7 +34,6 @@ bool syle_bus_ioapic(struct routed_ioapic_state *, syle_bus_ioapic_reg, unsigned
 bool syle_bus_tick_legacy(struct vm_device_state *, const struct syle_legacy_clock *);
 bool syle_bus_tick_hpet(struct vm_device_state *, uint64_t, syle_bus_irq_line);
 bool syle_bus_poll_lines(struct vm_device_state *, syle_bus_irq_line);
-bool syle_bus_peek_irq(const struct guest_apic *, uint8_t target, uint8_t *vector);
 
 struct firmware_memory;
 struct syle_bus_pt_cfg {

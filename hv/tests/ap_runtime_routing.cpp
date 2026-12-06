@@ -232,6 +232,11 @@ namespace {
     }
 }  // namespace
 
+extern "C" bool syle_vm_ctx_send_ipi(syle_vm_handle h, uint32_t src, uint32_t dst, uint8_t vec, uint8_t mode) {
+    assert(h.owner && src == 0 && dst == 1 && vec == 0x41 && mode == 0);
+    return guest_apic_enqueue(lookup(dst), vec, false);
+}
+
 int main() {
     verify_startup();
     verify_init_reset();
@@ -253,6 +258,7 @@ int main() {
     assert(!syle_ap_lapic_poll(&lapics[0], UINT64_MAX, 0, &backlog, 0, &now, nullptr) && now == 11);
 
     group_fixture f{};
+    assert(syle_ap_route_vm_ipi({&f, 1}, 4, 0, 1u << 24, 0x41, false, lookup, nullptr));
     const syle_ap_entry_ops ops{&f, group_call, nullptr};
     assert(syle_ap_group(66, 2, 2, nullptr, &ops) && f.drains == 2 && !f.owner);
     f = {};

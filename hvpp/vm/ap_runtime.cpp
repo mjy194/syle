@@ -1,5 +1,6 @@
 #include "ap_runtime.hpp"
 #include "bus_legacy.h"
+#include "vm_cpu_legacy.h"
 #ifdef SYLE_NESTED_VMX
 #include "../hv/vmx/nested/vmx_nested_glue.h"
 #endif
@@ -202,10 +203,9 @@ extern "C" bool syle_ap_lapic_access(guest_apic *apic, unsigned id, uint32_t off
     return true;
 }
 
-extern "C" bool syle_ap_route_ipi_with(unsigned count, unsigned sender, uint32_t high, uint32_t command,
+static bool route_ipi(syle_vm_handle vm, unsigned count, unsigned sender, uint32_t high, uint32_t command,
                                        bool allow_nmi, guest_apic *(*lookup)(unsigned),
-                                       void (*delivered)(unsigned, unsigned, unsigned, bool, bool),
-                                       bool (*send)(unsigned, unsigned, unsigned, bool)) {
+                                       void (*delivered)(unsigned, unsigned, unsigned, bool, bool)) {
     const bool nmi = ((command >> 8) & 7) == 4;
     const unsigned vector = command & 255u;
     if (nmi ? (!allow_nmi || (command & ~UINT32_C(0xc4cff))) : ((command & ~UINT32_C(0xc48ff)) || vector < 16))
@@ -226,15 +226,15 @@ extern "C" bool syle_ap_route_ipi_with(unsigned count, unsigned sender, uint32_t
         if (nmi) {
             if (delivered)
                 delivered(sender, id, 2, true, false);
-            if (send) {
-                if (!send(sender, id, 2, true))
+            if (vm.owner) {
+                if (!syle_vm_ctx_send_ipi(vm, sender, id, 2, 4))
                     return false;
             } else
                 target->nmi_pending = true;
             continue;
         }
         const bool fresh = !(target->irq.irr[vector / 32u] & (UINT32_C(1) << (vector % 32u)));
-        if (!(send ? send(sender, id, vector, false) :
+        if (!(vm.owner ? syle_vm_ctx_send_ipi(vm, sender, id, vector, 0) :
                      (vector < 32 ? lapic_enqueue_fixed(&target->irq, vector) : guest_apic_enqueue(target, vector, false))))
             return false;
         if (delivered)
@@ -246,7 +246,13 @@ extern "C" bool syle_ap_route_ipi_with(unsigned count, unsigned sender, uint32_t
 extern "C" bool syle_ap_route_ipi(unsigned count, unsigned sender, uint32_t high, uint32_t command, bool allow_nmi,
                                   guest_apic *(*lookup)(unsigned),
                                   void (*delivered)(unsigned, unsigned, unsigned, bool, bool)) {
-    return syle_ap_route_ipi_with(count, sender, high, command, allow_nmi, lookup, delivered, nullptr);
+    return route_ipi({}, count, sender, high, command, allow_nmi, lookup, delivered);
+}
+
+extern "C" bool syle_ap_route_vm_ipi(syle_vm_handle vm, unsigned count, unsigned sender, uint32_t high, uint32_t command,
+                                     bool allow_nmi, guest_apic *(*lookup)(unsigned),
+                                     void (*delivered)(unsigned, unsigned, unsigned, bool, bool)) {
+    return vm.owner && route_ipi(vm, count, sender, high, command, allow_nmi, lookup, delivered);
 }
 
 namespace {
@@ -635,13 +641,20 @@ extern "C" bool syle_ap_mmio_exit(const syle_ap_mmio *ap) {
                 value = ap->lapic->icr >> 32;
         } else if (offset == 0x300) {
             if (mov.write) {
-                if (!ap->ipi(ap->id, ap->lapic->icr >> 32, value))
+                if (!syle_ap_route_vm_ipi(ap->vm, ap->cpu_count, ap->id, ap->lapic->icr >> 32, value,
+                                           ap->allow_nmi, ap->lookup, ap->delivered))
                     return false;
                 ap->lapic->icr = (ap->lapic->icr & ~UINT64_C(0xffffffff)) | value;
             } else
                 value = (uint32_t)ap->lapic->icr;
-        } else if (!ap->lapic_io(ap->id, offset, mov.write, &value))
-            return false;
+        } else {
+            uint64_t now;
+            if (!syle_ap_lapic_poll(ap->lapic, ap->reference, ap->origin, ap->backlog, ap->id, &now,
+                                   ap->timer_trace) ||
+                !syle_ap_lapic_access(ap->lapic, ap->id, offset, mov.write, &value, now, ap->svr_changes,
+                                      ap->backlog, ap->tpr_shadow, ap->eoi))
+                return false;
+        }
     } else if (mov.write && offset == 0x350 && value == 0x700)
         ap->lapic->lvt[3] = value;
     else if (mov.write && offset == 0x360 && value == 0x400)

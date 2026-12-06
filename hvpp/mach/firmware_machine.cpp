@@ -3,7 +3,7 @@
 #include "boot_storage.h"
 #include "mach_mem_api.h"
 #include "managed_telemetry.h"
-#include "../support/diag_abi.h"
+#include "../support/diag.hpp"
 #include "../hv/host_mp.hpp"
 #include "../vm/vm_cpu_legacy.h"
 
@@ -22,6 +22,7 @@ extern "C" {
 #include "../../include/syle/guest_control.h"
 #include "../../include/syle/host_context.h"
 #include "../../include/syle/host_pointer.h"
+#include "../../include/syle/host_memory.h"
 #include "../hv/cpu_abi.h"
 #include "../hv/vmx/cpu_native.h"
 #include "../vm/vcpu/guest_apic.h"
@@ -36,7 +37,7 @@ struct wb_probe {
 
 bool check_wb(void *ctx, uint64_t physical) {
     const auto &p = *static_cast<wb_probe *>(ctx);
-    return p.ops.writeback(physical) && vmx_memory_snapshot_region_wb(&p.snapshot, physical);
+    return paging_page_rw_wb(physical) && vmx_memory_snapshot_region_wb(&p.snapshot, physical);
 }
 
 bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_uefi_machine_config &c) {
@@ -50,7 +51,7 @@ bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_
     wb_probe probe{o, snapshot};
     auto owner = *o.memory_ops;
     if (c.high_ram) {
-        if (!o.writeback || !vmx_memory_capture_snapshot(&snapshot))
+        if (!vmx_memory_capture_snapshot(&snapshot))
             return false;
         owner.context = &probe;
         owner.allocate = [](void *ctx) {
@@ -155,7 +156,7 @@ bool attach_boot_storage(firmware_vm &vm, const syle_machine_assembly &o) {
         log("[ERROR] DISK backend init failed\n");
         return false;
     }
-    o.mark("storage_ready");
+    syle::diag::on_stage("storage_ready");
     log("[5/6] DISK: Storage bound\n");
     if (!o.retain && o.pt_init && !o.pt_init(&vm))
         return false;
@@ -224,7 +225,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     if (vm.nested_enabled && (!o.nested_bind || !o.nested_bind(vm.nested_engine, &vm.nested_ops)))
         return false;
 #endif
-    if (!syle_diag_start())
+    if (!syle::diag::start())
         return false;
     log("OVMF.CACHE_KVM nondefault_single_maintenance_fixture\n");
     log("OVMF.CLOCK_APIC begin NONDEFAULT timer32 IRQ experiment; host-tested ownership, native delivery unverified\n");
@@ -254,7 +255,8 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     }
     if (!fwm_cpp_publish(vm.memory))
         return false;
-    o.mark_early("ram_ready");
+    if (o.mark_early)
+        o.mark_early("ram_ready");
     lpic_init(&vm.devices->state->pic);
     auto &apic = vm.bsp.firmware_apic;
     if (!fag_init(&apic.device) || !o.clock_init(&vm)) {
@@ -277,7 +279,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     log("OVMF.CLOCK_APIC bindings ready\n");
     if (!attach_boot_storage(vm, o))
         return false;
-    o.mark("passthrough_setup_done");
+    syle::diag::on_stage("passthrough_setup_done");
     if (!fvr_init(&vm.rom.vars, vm.memory)) {
         log("OVMF.CACHE_KVM fail=vars_ROM_contract\n");
         return false;
@@ -328,7 +330,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
         log("WIN.CPU extra_cr4="); number(vm.bsp.native.extra_cr4); log("\n");
     }
     if (!syle_uefi_machine_assemble_platform(&vm.devices->state->firmware_config.stream, vm.memory->layout.ram.size,
-                                              o.fwcfg_init))
+                                              ffc_init_profile))
         return false;
     if (o.halt_supported) {
         uint64_t misc;
@@ -357,7 +359,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     vm.tsc.adjustable = config.tsc_sync;
     log("OVMF.TSC virtual_hz=10MHz boot_origin="); number(vm.tsc.origin);
     log(" epoch="); number(vm.tsc.epoch); log(" cpu="); number(vm.tsc.cpu); log("\n");
-    o.mark("vm_ready");
+    syle::diag::on_stage("vm_ready");
     *o.observed = 0;
     log("M2 continuous runtime, 64 entries per management call\n");
     return true;

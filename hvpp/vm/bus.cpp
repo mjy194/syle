@@ -123,29 +123,21 @@ bool syle_uefi_pio_exit(const firmware_exit_frame *f, const syle_uefi_pio *o) {
     const auto al = static_cast<uint8_t>(o->gpr[0]);
     const bool configuration = port >= 0xcfc && port <= 0xcff;
     const auto handle = [&](syle_uefi_port route) {
-        const auto size = q & 7u;
-        const unsigned width = size == 3 ? 4 : size == 1 ? 2 : size == 0 ? 1 : 0;
-        if ((q & 16u) || !width || width > 0x10000u - port)
-            return o->handle(route, f, port);
-        struct request {
-                const syle_uefi_pio &ops;
-                const firmware_exit_frame &frame;
-                syle_uefi_port route;
-        } ctx{*o, *f, route};
-        const bus_binding binding{
-            .context = &ctx,
-            .port_access = [](const bus_binding &b, uint64_t p, uint8_t, bool, uint64_t &v) noexcept {
-                const auto &r = *static_cast<const request *>(b.context);
-                if (!r.ops.handle(r.route, &r.frame, p))
-                    return false;
-                v = r.ops.gpr[0];
-                return true;
-            },
-        };
-        syle::bus device_bus;
-        binding.bind(device_bus);
-        uint64_t v = o->gpr[0];
-        return device_bus.pio(port, width, !input, v);
+        if (route == SYLE_UEFI_PCI_PM)
+            return o->piix && syle_bus_bsp_piix_exit(o->piix, f, port);
+        if (route == SYLE_UEFI_PT_CFG)
+            return o->pt_cfg && syle_bus_pt_cfg_exit(o->pt_cfg, (o->pci_address >> 11) & 31u,
+                                                     o->gpr, f->rip, q, static_cast<unsigned>(f->len));
+        if (route == SYLE_UEFI_PIC) {
+            uint64_t flags;
+            return o->read && o->read(0x6820, &flags) &&
+                   syle_vm_ctx_handle_pio(o->vm, 0, f->rip, q, f->len, f->cs & 3u, 30, &o->gpr[0],
+                                          o->gpr[3], 0, flags, const_cast<syle_uefi_pio *>(o),
+                                          [](void *ctx, uint64_t rip) {
+                                              return static_cast<const syle_uefi_pio *>(ctx)->write(0x681e, rip);
+                                          });
+        }
+        return o->handle && o->handle(route, f, port);
     };
     if (o->console && o->disk) {
         if (o->smp) {
@@ -253,7 +245,7 @@ bool syle_uefi_mmio_exit(const firmware_exit_frame *f,const syle_uefi_mmio *o) {
         return o->icr(&m, &e);
     if (o->lapic && ((*o->handoff) || ((e.rip >> 63) && e.physical == 0xfee000f0)) && page == 0xfee00000)
         return o->lapic(&m, &e);
-    return o->fallback(&m, &e, ecx, edx);
+    return o->legacy && syle_uefi_legacy_mmio(&m, &e, ecx, edx, o->legacy);
 }
 
 bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const vm_pio_binding *b) {
@@ -328,36 +320,6 @@ namespace {
             syle_bus_access access;
     };
 
-    struct irq_target {
-            const guest_apic *apic;
-            uint8_t id;
-    };
-
-    struct legacy_tick_request {
-            vm_device_state *devices;
-            syle_legacy_clock clock;
-    };
-
-    struct hpet_route {
-            vm_device_state &device;
-            syle_bus_irq_line set_irq;
-    };
-
-    bool pulse_hpet(void *raw) {
-        auto &r = *static_cast<hpet_route *>(raw);
-        const syle_hpet_pulse_io io{
-            .ctx = &r,
-            .ioapic_set_irq = [](void *ctx, unsigned pin, bool high) {
-                auto &route = *static_cast<hpet_route *>(ctx);
-                return route.set_irq(&route.device.ioapic.io, pin, high);
-            },
-            .pic_pulse3 = [](void *ctx) {
-                auto &pic = static_cast<hpet_route *>(ctx)->device.legacy.master;
-                return pm04_pulse3(&pic, pic.domain);
-            },
-        };
-        return syle_hpet_pulse(&r.device.hpet_delivery, &io);
-    }
 
 }  // namespace
 
@@ -424,53 +386,14 @@ bool syle_bus_ioapic(routed_ioapic_state *state, syle_bus_ioapic_reg access, uns
     return true;
 }
 
-bool syle_bus_tick_hpet(vm_device_state *dev, uint64_t now, syle_bus_irq_line set_irq) {
-    hpet_route route{*dev, set_irq};
-    return syle_hpet_tick(&dev->hpet, &dev->hpet_access, &dev->hpet_delivery, now, &route, pulse_hpet);
-}
-
 bool syle_bus_tick_legacy(vm_device_state *dev, const syle_legacy_clock *clock) {
-    bool failed = false;
-    legacy_tick_request request{dev, *clock};
-    const bus_binding binding{
-        .context = &request,
-        .advance = [](const bus_binding &b, uint64_t now) noexcept {
-            auto &r = *static_cast<legacy_tick_request *>(b.context);
-            r.clock.reference = now;
-            return syle_legacy_tick(&r.devices->legacy, r.devices->legacy_ready, &r.clock);
-        },
-        .tick_failed = &failed,
-    };
-    syle::bus device_bus;
-    binding.bind(device_bus);
-    device_bus.tick(clock->reference);
-    return !failed;
+    return syle_legacy_tick(&dev->legacy, dev->legacy_ready, clock);
 }
 
 bool syle_bus_poll_lines(vm_device_state *dev, syle_bus_irq_line set_irq) {
     const auto &pm = dev->pci.pm;
     return set_irq(&dev->ioapic.io, 4, linux_uart_irq_level(&dev->legacy.uart.uart)) &&
            set_irq(&dev->ioapic.io, 9, pm.sci_enabled && pm.timer_irq_enabled && pm.timer_status);
-}
-
-bool syle_bus_peek_irq(const guest_apic *apic, uint8_t target, uint8_t *vector) {
-    if (!apic || !vector)
-        return false;
-    irq_target request{apic, target};
-    const bus_binding binding{
-        .context = &request,
-        .peek_irq = [](const bus_binding &b, uint8_t &vec, uint8_t &dest) noexcept {
-            const auto &r = *static_cast<const irq_target *>(b.context);
-            if (!guest_apic_select(r.apic, &vec))
-                return false;
-            dest = r.id;
-            return true;
-        },
-    };
-    syle::bus device_bus;
-    binding.bind(device_bus);
-    uint8_t destination{};
-    return device_bus.poll_irq(*vector, destination);
 }
 
 bool syle_bus_pt_cfg_exit(const syle_bus_pt_cfg *ops, unsigned dev, uint64_t g[15], uint64_t rip, uint64_t q,
@@ -581,7 +504,7 @@ bool syle_bus_hpet_timed(vm_device_state *d, const syle_hpet_clock_io *io, unsig
     } r{*d, *io, ctx, commit};
     return syle_bus_hpet(&r, [](void *arg, unsigned o, unsigned width, bool write, uint64_t val) {
         auto &r = *static_cast<request *>(arg);
-        return syle_hpet_timed_access(&r.d.hpet, &r.d.hpet_access, &r.io, o, width, write, val, r.ctx, r.commit);
+        return syle_hpet_timed_access(&r.d, &r.io, o, width, write, val, r.ctx, r.commit);
     }, off, w, wr, value);
 }
 

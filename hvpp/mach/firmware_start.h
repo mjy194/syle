@@ -38,8 +38,7 @@ int syle_firmware_start(struct firmware_vm *,struct syle_firmware_start_state *,
 bool syle_firmware_quiesce(struct firmware_vm *,void (*)(bool),
                           bool (*)(struct firmware_memory *,const struct frfb_state *,uint64_t,bool));
 bool syle_firmware_flush(struct firmware_vm *);
-bool syle_firmware_unbind_devices(struct firmware_vm *,bool (*)(void),
-                                  void (*)(struct firmware_vm *));
+bool syle_firmware_unbind_devices(struct firmware_vm *);
 #ifdef __cplusplus
 }
 #endif

@@ -1,6 +1,7 @@
 #ifndef SYLE_VM_UEFI_EXITS_H
 #define SYLE_VM_UEFI_EXITS_H
 #include "bsp_exits.h"
+#include "runtime_abi.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,7 +14,13 @@ enum syle_uefi_port {
     SYLE_UEFI_PT_PORT, SYLE_UEFI_PT_CFG, SYLE_UEFI_CONSOLE, SYLE_UEFI_CONSOLE_CFG,
     SYLE_UEFI_FWCFG, SYLE_UEFI_CMOS, SYLE_UEFI_PIC, SYLE_UEFI_PCI_PM,
 };
+struct syle_bus_bsp_piix;
+struct syle_bus_pt_cfg;
 struct syle_uefi_pio {
+    struct syle_vm_handle vm;
+    const struct syle_bus_bsp_piix *piix;
+    const struct syle_bus_pt_cfg *pt_cfg;
+    bool (*read)(uint32_t,uint64_t *);
     uint64_t *gpr;
     uint8_t *elcr;
     uint32_t pci_address;
@@ -41,7 +48,7 @@ struct syle_uefi_mmio {
     bool (*icr)(const struct fmm_memory *,const struct fat_exit *);
     bool (*hpet)(const struct fmm_memory *,const struct fat_exit *,uint64_t *);
     bool (*lapic)(const struct fmm_memory *,const struct fat_exit *);
-    bool (*fallback)(const struct fmm_memory *,const struct fat_exit *,uint32_t,uint32_t);
+    const struct syle_uefi_legacy_mmio *legacy;
     void (*trace)(const char *);
     void (*number)(uint64_t);
 };
@@ -49,7 +56,7 @@ bool syle_uefi_mmio_exit(const struct firmware_exit_frame *, const struct syle_u
 struct firmware_vcpu_execution;
 struct firmware_rom_observation;
 struct lpic_state;
-enum syle_uefi_rom { SYLE_UEFI_CODE, SYLE_UEFI_VARS };
+struct fwl_region;
 struct syle_uefi_legacy_mmio {
     struct firmware_vcpu_execution *cpu;
     struct firmware_rom_observation *rom;
@@ -57,7 +64,7 @@ struct syle_uefi_legacy_mmio {
     uint64_t caps;
     bool halt_observation;
     bool (*clock_sync)(void);
-    bool (*rom_contains)(enum syle_uefi_rom,uint64_t);
+    const struct fwl_region *code_region, *vars_region;
     void (*instruction_diag)(uint64_t);
     void (*id_diag)(const struct fmm_memory *,const struct fat_exit *);
     void (*lvt_diag)(const struct fmm_memory *,const struct fat_exit *);

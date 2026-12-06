@@ -21,6 +21,9 @@ struct syle_mach_profile;
 bool syle_uefi_project_profile(struct syle_uefi_control_profile *, const struct syle_mach_profile *,
                                unsigned vcpus, unsigned lanes, bool nested);
 
+struct firmware_memory;
+struct frfb_state;
+
 /* All storage is VM-owner serialized. Provider/context outlive the binding. */
 struct syle_uefi_control_io {
     /* First member: management and execution share one context identity. */
@@ -38,9 +41,8 @@ struct syle_uefi_control_io {
     int (*release)(void *);
     int (*stop_in_host)(void *);
     void (*profile)(void *, struct syle_uefi_control_profile *);
-    bool (*quiesce)(void *);
-    bool (*flush)(void *);
-    bool (*release_devices)(void *);
+    void (*drop_nested)(bool keep_suspended);
+    bool (*present_final)(struct firmware_memory *, const struct frfb_state *, uint64_t, bool);
     bool (*drain)(void *);
     bool (*snapshot)(void *, uint64_t *);
     void (*stopped)(void *);

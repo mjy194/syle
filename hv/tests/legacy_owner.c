@@ -7,16 +7,24 @@
 static struct vm_device_state a_devices,b_devices;
 VM_TEST_FIXTURE(a,&a_devices); VM_TEST_FIXTURE(b,&b_devices);
 #ifdef SYLE_WINDOWS_GUEST
-static struct firmware_vm *hpet_vm;
+static struct vm_device_state *hpet_device;
 static uint64_t hpet_time;
-static bool tick_hpet(void *ctx,uint64_t now){hpet_vm=ctx;hpet_time=now;return true;}
+static bool irq_line(struct ioapic *io,unsigned pin,bool high){(void)io;(void)pin;(void)high;assert(false);return false;}
 #endif
+#include "../../hvpp/vm/bus_legacy.h"
+bool syle_bus_tick_hpet(struct vm_device_state *dev,uint64_t now,syle_bus_irq_line line){
+#ifdef SYLE_WINDOWS_GUEST
+ assert(line==irq_line);hpet_device=dev;hpet_time=now;return true;
+#else
+ (void)dev;(void)now;(void)line;assert(false);return false;
+#endif
+}
 #include "vm/legacy_disk_runtime.h"
 #include "vm/devices/legacy_runtime.h"
 static struct syle_legacy_clock clock_for(struct firmware_vm *vm){
  return (struct syle_legacy_clock){.reference=vm->bsp.firmware_apic.reference,.origin=vm->bsp.firmware_apic.clock.timer.origin,
 #ifdef SYLE_WINDOWS_GUEST
-  .ctx=vm,.tick_peer=tick_hpet,
+  .hpet_device=vm->devices->state,.irq_line=irq_line,
 #endif
  };
 }
@@ -67,7 +75,7 @@ int main(void){
  assert(disk_legacy_init(&a)&&disk_legacy_init(&b));
  assert(a.devices->state->legacy.uart.irq_context==&a.devices->state->legacy&&b.devices->state->legacy.uart.irq_context==&b.devices->state->legacy);
 #ifdef SYLE_WINDOWS_GUEST
- assert(a.devices->state->legacy.master.sources==57&&hpet_vm==&b&&hpet_time==200);
+ assert(a.devices->state->legacy.master.sources==57&&hpet_device==b.devices->state&&hpet_time==200);
 #else
  assert(a.devices->state->legacy.master.sources==49);
 #endif
@@ -75,7 +83,7 @@ int main(void){
  a.bsp.firmware_apic.reference+=10000000;
  assert(disk_tick(&a)&&a.devices->state->legacy.timer.tick==LPIT_HZ&&!b.devices->state->legacy.timer.tick);
 #ifdef SYLE_WINDOWS_GUEST
- assert(hpet_vm==&a&&hpet_time==10000100);
+ assert(hpet_device==a.devices->state&&hpet_time==10000100);
 #endif
  a.bsp.firmware_apic.reference=99;
  assert(!disk_tick(&a)&&disk_tick(&b));

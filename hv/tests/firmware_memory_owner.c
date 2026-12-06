@@ -15,7 +15,6 @@
 VM_TEST_FIXTURE(firmware_vm,0);
 static struct firmware_host_pool host_pool;
 static bool fmg_bind_dispatch(struct firmware_vm *vm) { return vm == &firmware_vm; }
-static bool fmg_uefi_release_all(void *ctx);
 static struct lhcr_source clock_source;
 bool syle_vm_bind_clock(void *ctx, bool (*sample)(void *, uint64_t *)) {
     assert(ctx == &clock_source && sample); return true;
@@ -74,7 +73,8 @@ static void fmg_fresh_domain(struct firmware_vm *vm) {
 bool syle_uefi_machine_configure(const struct syle_uefi_machine_config *cfg, void *ctx,
                                  bool (*q)(void *), bool (*f)(void *), bool (*r)(void *)) {
     (void)cfg; (void)q; (void)f; (void)r;
-    struct firmware_vm *vm = ctx;
+    assert(ctx == syle_uefi_control_provider());
+    struct firmware_vm *vm = syle_uefi_control_provider()->ctx;
     assert(vm == &firmware_vm && vm->control.owned && vm->devices->state == &owned_devices);
     assert(vm->control.generation && !vm->control.prepared);
     ++machine_configs;
@@ -152,13 +152,9 @@ bool syle_uefi_machine_reap(void) {
     assert(memory_info.phase == (win_warm_restart ? fwm_cpp_retained : fwm_cpp_closed));
     ++machine_reaps;
     // Configured path runs the real callback, idle path leaves cleanup to RELEASE.
-    return !fail_machine_reap && (!machine_configs || fmg_uefi_release_all(&firmware_vm));
+    return !fail_machine_reap && (!machine_configs || syle_firmware_unbind_devices(&firmware_vm));
 }
 
-static void fmg_uefi_clear_devices(struct firmware_vm *vm){firmware_vm_bind_devices(vm,NULL);}
-static bool fmg_uefi_release_all(void *ctx){
- return syle_firmware_unbind_devices(ctx,syle_vm_unbind_devices,fmg_uefi_clear_devices);
-}
 static uint64_t fmg_pages(void){return pmm_get_stats().allocated_pages;}
 static bool fmg_create_devices(struct firmware_vm *vm){
  firmware_vm_bind_devices(vm,syle_vm_create_devices());
@@ -360,7 +356,7 @@ static void control_profile(void *ctx, struct syle_uefi_control_profile *profile
 }
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
-        .ctx = &firmware_vm, .state = &firmware_vm.control, .release_devices = fmg_uefi_release_all,
+        .ctx = &firmware_vm, .state = &firmware_vm.control,
         .profile = control_profile, .reserve = fmg_reserve, .prepare_started = fmg_prepare_started, .activate = fmg_activate,
         .prepare_failed = fmg_prepare_failed, .prepare_complete = fmg_prepare_complete,
     };

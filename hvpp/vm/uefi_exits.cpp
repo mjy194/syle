@@ -2,6 +2,7 @@
 #include "firmware_dispatch.h"
 extern "C" {
 #include "../../hv/firmware_mmio_memory.h"
+#include "../../hv/firmware_layout.h"
 #include "../../hv/firmware_irq_apic.h"
 #include "../../hv/core/firmware_vcpu.h"
 #include "../../hv/core/firmware_rom.h"
@@ -24,7 +25,7 @@ bool syle_uefi_legacy_mmio(const struct fmm_memory *mem,const struct fat_exit *e
   o->trace(" lint1_nmi_quiet_profile=");o->number(o->cpu->firmware_apic.device.lint1_nmi_deasserted);
   o->trace(" pic_master=");o->number(o->pic->master);o->trace(" slave=");o->number(o->pic->slave);
   o->trace(" master_phase=");o->number(o->pic->chip[0].phase);o->trace(" slave_phase=");o->number(o->pic->chip[1].phase);o->trace("\n");
-  if(o->rom_contains(SYLE_UEFI_CODE,e.physical)){
+  if(o->code_region&&fwl_contains(o->code_region,e.physical,1)){
    o->instruction_diag(rip);
    enum fat_result result=fcode_mmio(&o->rom->code,o->cpu->native.gpr,&m,&e,true,0,o->pic_write);
    o->trace("OVMF.CODE_ROM result=");o->number((uint64_t)(int64_t)result);
@@ -57,7 +58,7 @@ bool syle_uefi_legacy_mmio(const struct fmm_memory *mem,const struct fat_exit *e
    o->trace("OVMF.CODE_DIAG stop_only_no_store_no_commit\n");
    return false;
   }
-  if(o->rom_contains(SYLE_UEFI_VARS,e.physical)){
+  if(o->vars_region&&fwl_contains(o->vars_region,e.physical,1)){
    o->instruction_diag(rip);
    struct fvr_trace rom_trace;
    enum fat_result rom_result=fvr_mmio_traced(&o->rom->vars,o->cpu->native.gpr,&m,&e,true,0,o->pic_write,&rom_trace);
