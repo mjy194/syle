@@ -12,6 +12,7 @@ extern "C" {
 #include "vmx/nested/vmx_nested_batch.h"
 #endif
 #include "../../hv/mach_profile.h"
+#include "../../hv/firmware_vcpu_host.h"
 extern "C" {
 #include "../../include/syle/host_context.h"
 #include "../../include/syle/host_log.h"
@@ -130,6 +131,90 @@ static bool fmp_close_ap(struct fmp_cpu *ap) {
                             &ops);
 }
 
+namespace {
+    bool read_exit_field(void *raw, uint32_t field, uint64_t *value) {
+        return lvb_read(static_cast<lvb_context *>(raw), field, value);
+    }
+
+    bool restored(const fmp_cpu &ap, const lvs_state &state) {
+        uint64_t cr0, cr3, cr4;
+        __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
+        __asm__ volatile("mov %%cr3,%0" : "=r"(cr3));
+        __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+        const auto &host = ap.session.host.host;
+        return !state.host_dirty && cr0 == host.cr0 && cr3 == host.cr3 && cr4 == host.cr4;
+    }
+
+    bool run_guest(fmp_cpu &ap, const syle_hmp_guest_view &v) {
+        const uint64_t current = ap.session.backend.current;
+        if (!ap.session.host.ready || !current || !v.ops || !v.state || !v.native ||
+            (current != v.l1_page && current != v.l2_page))
+            return false;
+#if defined(SYLE_RUNTIME_SMP)
+        if (ap.entry_write_count > sizeof ap.entry_writes / sizeof *ap.entry_writes)
+            return false;
+        for (unsigned i = 0; i < ap.entry_write_count; ++i) {
+            const auto &write = ap.entry_writes[i];
+            if (!ap.session.ops.vmwrite(ap.session.ops.context, write.field, write.value))
+                return false;
+        }
+        ap.entry_write_count = 0;
+#endif
+#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_NESTED_VMX)
+        if (v.fast_enter) {
+            auto ops = *v.ops;
+            ops.enter = v.fast_enter;
+            ap.register_burst_ok = true;
+            ap.run = mp_ops.run_guest(static_cast<unsigned>(ap.b), v.state, &ops);
+            if (!ap.register_burst_ok)
+                return false;
+        } else
+#endif
+            ap.run = mp_ops.run_guest(static_cast<unsigned>(ap.b), v.state, v.ops);
+
+        ap.run_reason = UINT64_MAX;
+        if (v.cached_count && v.cached_fields) {
+            if (!syle_hmp_capture_exit(v.l1_page, ap.session.backend.current,
+                                       ap.run == LVS_EXIT && v.native->entry_status == 1,
+                                       &ap.session.backend, read_exit_field, &ap.run_reason, v.cached_fields,
+                                       v.cached_count))
+                return false;
+        } else if (ap.a && ap.run == LVS_EXIT && !lvb_read(&ap.session.backend, 0x4402, &ap.run_reason))
+            return false;
+        return restored(ap, *v.state);
+    }
+
+    bool guest_command(fmp_cpu &ap) {
+        if (!mp_ops.describe)
+            return mp_ops.vm_command && mp_ops.vm_command(&ap);
+        const unsigned id = ap.op == FMP_RUN ? static_cast<unsigned>(ap.b)
+                          : ap.op == FMP_BIND_VCPU ? static_cast<unsigned>(ap.a) : 0u;
+        if ((ap.op == FMP_RUN || ap.op == FMP_BIND_VCPU) &&
+            (!id || fmp_owner(id) != ap.id || (ap.op == FMP_RUN ? ap.b : ap.a) != id))
+            return false;
+        syle_hmp_guest_view view{};
+        if (!mp_ops.describe(id, ap.session.backend.current, ap.op == FMP_RUN && ap.a != 1, &view))
+            return false;
+        const auto rsp = host_ap_stack_top(ap.cpu);
+        switch (ap.op) {
+            case FMP_BIND_VCPU:
+                return view.l1_page && view.l1_page == ap.b && view.native && view.ops &&
+                       ap.session.ops.vmclear(ap.session.ops.context, view.l1_page) &&
+                       lvb_switch_current(&ap.session.backend, ap.session.backend.current, view.l1_page) &&
+                       lvn_bind_ap(view.native, view.ops) && fwh_program_reset(&ap.session.host, rsp, view.reset_rip);
+            case FMP_OPEN:
+                return view.memory && lvb_is_owner(&ap.session.backend) &&
+                       fwh_rebind_vmcs(&ap.session.host, view.memory, rsp, view.reset_rip);
+            case FMP_RESET:
+                return fwh_program_reset(&ap.session.host, rsp, view.reset_rip);
+            case FMP_RUN:
+                return run_guest(ap, view);
+            default:
+                return false;
+        }
+    }
+}
+
 static bool fmp_dispatch(struct fmp_cpu *ap) {
     switch (ap->op) {
 #ifdef SYLE_NESTED_VMX
@@ -175,7 +260,7 @@ static bool fmp_dispatch(struct fmp_cpu *ap) {
         case FMP_BIND_VCPU:
         case FMP_RESET:
         case FMP_RUN:
-            return mp_ops.vm_command(ap);
+            return guest_command(*ap);
     }
     return false;
 }
@@ -233,7 +318,7 @@ bool fmp_faulted(struct fmp_cpu *ap) {
 }
 
 bool syle_host_mp_start(const syle_boot_info *boot, const syle_host_mp_ops *ops) {
-    if (!boot || !ops || !ops->memory || !ops->vm_command || !ops->fatal || host_pool.count)
+    if (!boot || !ops || !ops->memory || (ops->describe ? !ops->run_guest : !ops->vm_command) || !ops->fatal || host_pool.count)
         return false;
     mp_ops = *ops;
     if (mp_ops.boot_mark)
@@ -760,3 +845,203 @@ extern "C" int syle_host_mp_cpus(bool acquire, const sg_memory_ops *memory, lvn_
         return 1;
     return syle::hv_runtime::host_cpus(acquire, *memory, *native, host_dirty, fatal);
 }
+
+namespace {
+    constexpr uint32_t exit_fields[] = {
+        0x4402, 0x6400, 0x681e, 0x440c, 0x4408, 0x4016, 0x6820, 0x4824, 0x6822, 0x681a,
+        0x2400, 0x640a, 0x681c, 0x680c, 0x6806, 0x680a, 0x6800, 0x6802, 0x6804, 0x2806,
+        0x6808, 0x4816, 0x0802, 0x401e, 0x4002, 0x201a,
+    };
+    static_assert(sizeof exit_fields / sizeof *exit_fields == SYLE_HMP_EXIT_FIELDS);
+
+    unsigned exit_field_count(uint64_t reason) noexcept {
+        switch (reason) {
+            case 14: case 29: case 30: case 31: case 32: case 40: case 48:
+                return SYLE_HMP_EXIT_FIELDS;
+            default:
+                return 10;
+        }
+    }
+}
+
+bool syle_hmp_capture_exit(uint64_t page, uint64_t current, bool entered, void *ctx,
+                           bool (*read)(void *, uint32_t, uint64_t *), uint64_t *reason, uint64_t *fields,
+                           unsigned *cached) {
+    if (!cached)
+        return false;
+    *cached = 0;
+    if (!reason || !fields || !read)
+        return false;
+    *reason = UINT64_MAX;
+    if (!entered)
+        return true;
+    if (!read(ctx, exit_fields[0], reason))
+        return false;
+    fields[0] = *reason;
+    if (!page || page != current)
+        return true;  // VMCS02: its snapshot is not a VMCS01 cache.
+    const auto count = exit_field_count(*reason);
+    for (unsigned i = 1; i < count; ++i)
+        if (!read(ctx, exit_fields[i], &fields[i]))
+            return false;
+    *cached = count;
+    return true;
+}
+
+uint64_t *syle_hmp_cached_field(uint64_t page, uint64_t current, uint64_t *fields, unsigned cached, uint32_t field) {
+    if (!fields || !page || page != current || cached > SYLE_HMP_EXIT_FIELDS)
+        return nullptr;
+    for (unsigned i = 0; i < cached; ++i)
+        if (exit_fields[i] == field)
+            return &fields[i];
+    return nullptr;
+}
+
+bool syle::hv_runtime::run_group(syle_hmp_job *jobs, unsigned count, const syle_hmp_group_ops &ops) noexcept {
+    if (!jobs || !count || count > SYLE_HMP_MAX_LANES || !ops.submit || !ops.local || !ops.join)
+        return false;
+    // Preflight uniqueness before exposing any vCPU bank to multiple owners.
+    for (unsigned i = 0; i < count; ++i) {
+        if (!jobs[i].active)
+            continue;
+        for (unsigned j = 0; j < i; ++j)
+            if (jobs[j].active && jobs[j].vcpu == jobs[i].vcpu)
+                return false;
+        jobs[i].valid_exit = false;
+        jobs[i].result = LVS_BAD_STATE;
+    }
+    for (unsigned i = 1; i < count; ++i)
+        if (jobs[i].active)
+            ops.submit(ops.ctx, i, jobs[i].vcpu, jobs[i].tag);
+
+    bool ok = !jobs[0].active || ops.local(ops.ctx, jobs[0].vcpu, &jobs[0].result, &jobs[0].valid_exit);
+    for (unsigned i = 1; i < count; ++i)
+        if (jobs[i].active && !ops.join(ops.ctx, i, &jobs[i].result, &jobs[i].valid_exit))
+            ok = false;
+
+    const bool safe = !ops.safe || ops.safe(ops.ctx);
+    return ok && safe;
+}
+
+bool syle_hmp_run_group(syle_hmp_job *jobs, unsigned count, const syle_hmp_group_ops *ops) {
+    return ops && syle::hv_runtime::run_group(jobs, count, *ops);
+}
+
+#ifdef SYLE_HOST_PARALLEL
+bool syle_hmp_owner_switch(unsigned owner, uint64_t from, uint64_t to) {
+    return owner ? fmp_call(owner, FMP_SWITCH, from, to)
+                 : lvb_switch_current(&host_pool.bsp.backend, from, to);
+}
+
+bool syle_hmp_owner_write(unsigned owner, uint32_t field, uint64_t value) {
+    return owner ? fmp_call(owner, FMP_WRITE, field, value)
+                 : host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context, field, value);
+}
+
+bool syle_hmp_owner_invept(unsigned owner, uint64_t eptp) {
+    if (owner) {
+        if (!fmp_call(owner, FMP_INVEPT, eptp, 0))
+            return false;
+        ++host_pool.aps[owner - 1].nested_flushes;
+    } else {
+        if (!host_pool.bsp.ops.invept(host_pool.bsp.ops.context, eptp))
+            return false;
+        ++host_pool.bsp_flushes;
+    }
+    return true;
+}
+
+bool syle_hmp_open_lanes(unsigned guest_cpus, void (*log)(const char *), void (*number)(uint64_t)) {
+    if (!FMP_HOST_CPUS || FMP_HOST_CPUS > HOST_AP_LIMIT + 1u)
+        return false;
+    const auto collide = [](const lvh_context &a, const lvh_context &b) {
+        return a.cpu.page == b.cpu.page || a.vmcs.page == b.vmcs.page ||
+               a.host.tr_base == b.host.tr_base || a.host.idt_base == b.host.idt_base;
+    };
+    for (unsigned id = 1; id < FMP_HOST_CPUS && id < guest_cpus; ++id) {
+        auto &lane = host_pool.aps[id - 1].session.host;
+        if (!fmp_call(id, FMP_OPEN, 0, 0)) {
+            if (log) log("FMG.HOST_AP_OPEN_FAILED stage=");
+            if (number) number(lane.open_stage);
+            if (log) log("\n");
+            return false;
+        }
+        if (collide(lane, host_pool.bsp.host)) {
+            mp_ops.fatal();
+            return false;
+        }
+        for (unsigned prev = 1; prev < id; ++prev)
+            if (collide(lane, host_pool.aps[prev - 1].session.host)) {
+                mp_ops.fatal();
+                return false;
+            }
+        fmp_calibrate_tsc(id);
+    }
+    return true;
+}
+
+bool syle_hmp_release_page(unsigned id, uint64_t *page, unsigned *owner) {
+    if (!id || !page || !owner || !*page || !mp_ops.memory)
+        return false;
+    const unsigned cpu = fmp_owner(id);
+    const bool detached = cpu ? fmp_call(cpu, FMP_CLEAR, *page, 0)
+                              : host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context, *page);
+    if (!detached || !mp_ops.memory->release(mp_ops.memory->context, *page))
+        return false;
+    *page = 0;
+    *owner = cpu;
+    return true;
+}
+
+void syle_hmp_submit_entry(unsigned owner, unsigned vcpu, unsigned tag) {
+    if (!owner || owner >= FMP_HOST_CPUS) {
+        mp_ops.fatal();
+        return;
+    }
+    fmp_submit(&host_pool.aps[owner - 1], FMP_RUN, tag, vcpu);
+}
+
+bool syle_hmp_wait_entry(unsigned owner, lvs_result *outcome, bool *valid) {
+    if (!owner || owner >= FMP_HOST_CPUS || !outcome || !valid)
+        return false;
+    auto &ap = host_pool.aps[owner - 1];
+    if (!fmp_wait(&ap))
+        return false;
+    *outcome = ap.run;
+    *valid = ap.run == LVS_EXIT && !(ap.run_reason >> 16);
+    if (ap.run == LVS_EXIT)
+        ++ap.entries;
+    return true;
+}
+
+bool syle_hmp_native_group(syle_hmp_job *jobs, unsigned count, lvs_result (*local)(unsigned), bool (*safe)(void)) {
+    if (!jobs || !local || !safe || !count || count > SYLE_HMP_MAX_LANES || !FMP_HOST_CPUS)
+        return false;
+    for (unsigned i = FMP_HOST_CPUS; i < count; ++i)
+        if (jobs[i].active)
+            return false;
+    struct callback {
+        lvs_result (*run)(unsigned);
+        bool (*safe)(void);
+    } c{local, safe};
+    const syle_hmp_group_ops ops{
+        .ctx = &c,
+        .submit = [](void *, unsigned owner, unsigned id, unsigned tag) { syle_hmp_submit_entry(owner, id, tag); },
+        .local = [](void *ctx, unsigned id, lvs_result *result, bool *valid) {
+            *result = static_cast<callback *>(ctx)->run(id);
+            *valid = false;
+            return true;
+        },
+        .join = [](void *, unsigned owner, lvs_result *result, bool *valid) {
+            return syle_hmp_wait_entry(owner, result, valid);
+        },
+        .safe = [](void *ctx) { return static_cast<callback *>(ctx)->safe(); },
+    };
+    if (!syle_hmp_run_group(jobs, count, &ops))
+        return false;
+    uint64_t reason;
+    if (jobs[0].active && jobs[0].result == LVS_EXIT && lvb_read(&host_pool.bsp.backend, 0x4402, &reason))
+        jobs[0].valid_exit = !(reason >> 16);
+    return true;
+}
+#endif

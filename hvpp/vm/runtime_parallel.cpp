@@ -1,4 +1,5 @@
 #include "runtime_parallel.hpp"
+#include "../hv/host_mp.h"
 namespace syle::vm_runtime {
 namespace {
 inline bool lane_collides(const syle_rp_lane_info &a, const syle_rp_lane_info &b) noexcept {
@@ -46,16 +47,44 @@ void compute_overlap(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MA
   ops.record_all_overlap(ops.ctx);
 }
 bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNERS], lvs_result *bsp_outcome) noexcept {
- unsigned vectors[SYLE_RP_MAX_OWNERS]{}; lvs_result outcomes[SYLE_RP_MAX_OWNERS]{};
- for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o] && !ops.prepare_ap(ops.ctx, o, ids[o], &vectors[o])) return false;
- for (unsigned o = 1; o < ops.host_cpus; o++) if (ids[o]) ops.submit_remote(ops.ctx, o, ids[o], vectors[o]);
- bool local_ok = true;
- if (bsp_outcome) *bsp_outcome = ops.run_bsp(ops.ctx);
- else if (ids[0]) local_ok = ops.run_local_ap(ops.ctx, ids[0], &outcomes[0]);
- for (unsigned o = 1; o < ops.host_cpus; o++) if (ids[o]) outcomes[o] = ops.wait_remote(ops.ctx, o);
- if (!ops.host_safe(ops.ctx)) { ops.fatal(ops.ctx); return false; }
- if (!local_ok) return false;
- for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o] && !ops.collect_ap_exit(ops.ctx, ids[o], outcomes[o], vectors[o])) return false;
+ unsigned vectors[SYLE_RP_MAX_OWNERS]{};
+ syle_hmp_job jobs[SYLE_RP_MAX_OWNERS]{};
+ static_assert(unsigned(SYLE_RP_MAX_OWNERS) <= unsigned(SYLE_HMP_MAX_LANES));
+ for (unsigned o = 0; o < ops.host_cpus; o++) {
+  if (!ids[o]) continue;
+  if (!ops.prepare_ap(ops.ctx, o, ids[o], &vectors[o])) return false;
+  jobs[o].active = true; jobs[o].vcpu = ids[o]; jobs[o].tag = vectors[o];
+ }
+ if (bsp_outcome) { jobs[0].active = true; jobs[0].vcpu = 0; }
+ struct batch { const syle_rp_group_ops &ops; bool bsp; } context{ops, bsp_outcome != nullptr};
+ const syle_hmp_group_ops physical{
+  .ctx = &context,
+  .submit = [](void *raw, unsigned owner, unsigned id, unsigned vector) {
+   const auto &r = static_cast<batch *>(raw)->ops;
+   r.submit_remote(r.ctx, owner, id, vector);
+  },
+  .local = [](void *raw, unsigned id, lvs_result *out, bool *) {
+   const auto &c = *static_cast<batch *>(raw);
+   if (!c.bsp) return c.ops.run_local_ap(c.ops.ctx, id, out);
+   *out = c.ops.run_bsp(c.ops.ctx);
+   return true;
+  },
+  .join = [](void *raw, unsigned owner, lvs_result *out, bool *) {
+   const auto &r = static_cast<batch *>(raw)->ops;
+   *out = r.wait_remote(r.ctx, owner);
+   return true;
+  },
+  .safe = [](void *raw) {
+   const auto &r = static_cast<batch *>(raw)->ops;
+   if (r.host_safe(r.ctx)) return true;
+   r.fatal(r.ctx);
+   return false;
+  },
+ };
+ if (!syle_hmp_run_group(jobs, ops.host_cpus, &physical)) return false;
+ if (bsp_outcome) *bsp_outcome = jobs[0].result;
+ for (unsigned o = 0; o < ops.host_cpus; o++)
+  if (ids[o] && !ops.collect_ap_exit(ops.ctx, ids[o], jobs[o].result, vectors[o])) return false;
  compute_overlap(ops, ids, bsp_outcome && *bsp_outcome == LVS_EXIT);
  for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o] && !ops.dispatch_ap_burst(ops.ctx, ids[o])) return false;
  ops.reset_selected_ap(ops.ctx); return true;

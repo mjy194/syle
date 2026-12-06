@@ -63,7 +63,94 @@ extern "C" bool host_apic_send(const host_apic *, uint32_t target, uint32_t comm
     return false;
 }
 
+namespace {
+    struct vmcs_reads {
+        uint64_t reason{};
+        unsigned calls{}, fail_at{};
+    };
+    bool read_vmcs(void *raw, uint32_t field, uint64_t *value) {
+        auto &f = *static_cast<vmcs_reads *>(raw);
+        if (++f.calls == f.fail_at)
+            return false;
+        *value = field == 0x4402 ? f.reason : field;
+        return true;
+    }
+
+    void test_exit_snapshots() {
+        uint64_t fields[SYLE_HMP_EXIT_FIELDS]{}, reason;
+        unsigned cached = 99;
+        vmcs_reads f{52, 0, 0};
+        assert(syle_hmp_capture_exit(0x1000, 0x1000, false, &f, read_vmcs, &reason, fields, &cached));
+        assert(!f.calls && !cached && reason == UINT64_MAX);
+        assert(syle_hmp_capture_exit(0x1000, 0x1000, true, &f, read_vmcs, &reason, fields, &cached));
+        assert(f.calls == 10 && cached == 10 && reason == 52);
+        assert(!syle_hmp_cached_field(0x1000, 0x1000, fields, cached, 0x2400));
+        assert(!syle_hmp_cached_field(0x1000, 0x2000, fields, cached, 0x681e));
+
+        f = {48, 0, 5};
+        assert(!syle_hmp_capture_exit(0x1000, 0x1000, true, &f, read_vmcs, &reason, fields, &cached));
+        assert(f.calls == 5 && !cached);
+        f = {48, 0, 0};
+        assert(syle_hmp_capture_exit(0x1000, 0x1000, true, &f, read_vmcs, &reason, fields, &cached));
+        assert(f.calls == SYLE_HMP_EXIT_FIELDS && cached == SYLE_HMP_EXIT_FIELDS);
+        const auto *gpa = syle_hmp_cached_field(0x1000, 0x1000, fields, cached, 0x2400);
+        assert(gpa && *gpa == 0x2400);
+        f = {48, 0, 0};
+        assert(syle_hmp_capture_exit(0x1000, 0x2000, true, &f, read_vmcs, &reason, fields, &cached));
+        assert(f.calls == 1 && !cached && reason == 48);
+    }
+
+    struct group_test {
+        unsigned stage, joined;
+        bool fail_local, fail_first_remote, unsafe;
+    };
+
+    void test_group_drain() {
+        group_test check{};
+        const syle_hmp_group_ops ops{
+            .ctx = &check,
+            .submit = [](void *raw, unsigned owner, unsigned id, unsigned tag) {
+                auto &f = *static_cast<group_test *>(raw);
+                assert(f.stage++ + 1 == owner && id == 8 + owner && tag == owner + 3);
+            },
+            .local = [](void *raw, unsigned id, lvs_result *out, bool *valid) {
+                auto &f = *static_cast<group_test *>(raw);
+                assert(f.stage++ == 2 && id == 3);
+                *out = LVS_EXIT;
+                *valid = !f.fail_local;
+                return !f.fail_local;
+            },
+            .join = [](void *raw, unsigned owner, lvs_result *out, bool *valid) {
+                auto &f = *static_cast<group_test *>(raw);
+                assert(f.stage++ == owner + 2 && ++f.joined == owner);
+                *out = LVS_EXIT;
+                *valid = owner == 2 || !f.fail_first_remote;
+                return *valid;
+            },
+            .safe = [](void *raw) {
+                auto &f = *static_cast<group_test *>(raw);
+                assert(f.stage++ == 5 && f.joined == 2);
+                return !f.unsafe;
+            },
+        };
+        syle_hmp_job jobs[]{{true,false,3,0,LVS_BAD_STATE}, {true,false,9,4,LVS_BAD_STATE},
+                            {true,false,10,5,LVS_BAD_STATE}};
+        for (unsigned scenario = 0; scenario < 4; ++scenario) {
+            check = {.stage = 0, .joined = 0, .fail_local = scenario == 1, .fail_first_remote = scenario == 2,
+                     .unsafe = scenario == 3};
+            assert(syle_hmp_run_group(jobs, 3, &ops) == (scenario == 0));
+            assert(check.stage == 6 && jobs[2].valid_exit && jobs[2].result == LVS_EXIT);
+        }
+        check = {};
+        jobs[2].vcpu = jobs[1].vcpu;
+        assert(!syle_hmp_run_group(jobs, 3, &ops) && check.stage == 0);
+        assert(!syle_hmp_run_group(jobs, SYLE_HMP_MAX_LANES + 1, &ops) && check.stage == 0);
+    }
+}
+
 int main() {
+    test_exit_snapshots();
+    test_group_drain();
     const auto *profile = syle_mach_active_profile();
     assert(profile->host_parallel && profile->guest_smp && profile->runtime_smp);
     assert(!profile->win_guest_policy && !profile->warm_restart && !profile->full_pc_acpi);
@@ -103,5 +190,5 @@ int main() {
     assert(fmp_invalidate_root(current_root) && bsp_flushes == 3 && ipis == 5);
     assert(!fmp_wait_ticks());
     std::puts(
-        "host_mp: mailbox publication, controller quiescence, all-lane failure drainage, and root invalidation PASS");
+        "host_mp: mailbox publication, controller quiescence, root invalidation, exit snapshots and all-lane failure drainage PASS");
 }

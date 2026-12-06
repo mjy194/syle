@@ -707,3 +707,74 @@ syle_nested_status vmx_nested_glue_enter_l2_slice(const vmx_nested_glue *g,uint6
  if(consumed)*consumed=1;
  return SYLE_NESTED_CONTINUE;
 }
+
+vmx_nested_caps_config vmx_nested_glue_caps(bool extended,bool pmu,uint64_t extra_cr4,
+                                          bool smp,uint64_t secondary,bool timer,unsigned timer_shift){
+ vmx_nested_caps_config caps{};
+ caps.windows_profile=extended;
+ caps.pmu_available=extended&&pmu;
+ caps.extra_cr4=extended?extra_cr4:0;
+ caps.secondary_tsc_scaling=smp&&(secondary&(UINT64_C(1)<<39));
+ caps.vmx_timer_enabled=timer;
+ caps.timer_shift=timer?timer_shift:0;
+ return caps;
+}
+
+bool vmx_nested_glue_bind(vmx_nested_engine *engine,const vmx_nested_host_hooks *hooks,
+                         bool smp,syle_nested_ops *ops){
+ if(!hooks)return false;
+ auto bound=*hooks;
+ if(!smp)bound.enter_l2_slice=nullptr;
+ return vmx_nested_engine_bind(engine,&bound,ops);
+}
+
+bool vmx_nested_glue_ram_page(const vmx_nested_ept01_page *p,uint64_t *hpa,const uint64_t **view,uint8_t *perms){
+ if(!p||!hpa||!view||!perms||!p->map_page||!p->owns_page)return false;
+ for(auto index:p->indices)if(index>=512)return false;
+ for(unsigned i=0;i<3;i++){
+  const auto *parent=static_cast<const uint64_t *>(p->map_page(p->ctx,p->tables[i]));
+  if(!parent||parent[p->indices[i]]!=(p->tables[i+1]|7))return false;
+ }
+ const auto *pt=static_cast<const uint64_t *>(p->map_page(p->ctx,p->tables[3]));
+ // EPT02 currently maps WB RAM only. Reject other EPT01 cache types.
+ if(!pt||pt[p->indices[3]]!=(p->ram|0x37)||!p->owns_page(p->ctx,p->ram))return false;
+ const auto *ram=static_cast<const uint64_t *>(p->map_page(p->ctx,p->ram));
+ if(!ram)return false;
+ *perms=7;*hpa=p->ram;*view=ram;return true;
+}
+
+bool vmx_nested_glue_ram_address(const nested_l1_context *ctx,uint64_t gpa,unsigned access,
+                                bool (*ram_page)(void *,uint64_t,uint8_t,uint64_t *,const uint64_t **,uint8_t *),
+                                void *ram_ctx,uint64_t *l1){
+ if(!ctx||!ram_page||!l1)return false;
+ const nested_ept_policy policy{ctx->vmcs.physical_bits,true,true};
+ const auto r=nested_ept_walk_memory_classified(ctx->entry.eptp12,gpa,access,ram_page,ram_ctx,&policy);
+ if(r.status!=NESTED_EPT_OK||!r.leaf_resolved)return false;
+ *l1=r.l1_gpa;return true;
+}
+
+bool vmx_nested_glue_device_state(const vmx_nested_glue *g,nested_l1_context *ctx,vmx_nested_device_state *out){
+ if(!g||!g->io||!ctx||!ctx->l1_native||!out||!g->io->rd||!g->io->read_reg)return false;
+ vmx_nested_device_state next{};
+ auto *s=&next;
+ const auto rd=g->io->rd;
+ uint64_t ss,ds,es,vector;
+ if(!rd(0x0802,&s->cs)||(s->cs&3)||!rd(0x4816,&s->ar)||!(s->ar&(1u<<13))||
+    !rd(0x6808,&s->cs_base)||!rd(0x680a,&ss)||!rd(0x680c,&ds)||!rd(0x6806,&es)||ss||ds||es||
+    !rd(0x6800,&s->cr0)||!rd(0x6802,&s->cr3)||!rd(0x6804,&s->cr4)||!rd(0x2806,&s->efer)||
+    !rd(0x4408,&vector)||(vector&(1u<<31))||!rd(0x640a,&s->gla)||!rd(0x681e,&s->rip)||
+    !rd(0x6820,&s->flags)||(s->flags&(1u<<8))||!rd(0x4824,&s->block)||(s->block&~UINT64_C(0xb)))return false;
+ for(unsigned i=0;i<16;i++)if(!g->io->read_reg(ctx->l1_native->gpr,i,&s->regs[i]))return false;
+ *out=next;
+ return true;
+}
+
+bool vmx_nested_glue_device_retire(const vmx_nested_glue *g,nested_l1_context *ctx,const vmx_nested_device_state *s,
+                                  bool store,unsigned reg,uint64_t value,uint64_t next_rip){
+ if(!g||!g->io||!ctx||!ctx->l1_native||!s||!g->io->wr)return false;
+ if(!store&&(reg>=16||!g->io->write_reg||!g->io->write_reg(ctx->l1_native->gpr,reg,value)))return false;
+ const auto wr=g->io->wr;
+ return (!(s->flags&0x10000)||wr(0x6820,s->flags&~UINT64_C(0x10000)))&&
+        (!(s->block&3)||wr(0x4824,s->block&~UINT64_C(3)))&&
+        wr(0x681e,next_rip)&&vmx_nested_glue_reentry_event(g,ctx);
+}

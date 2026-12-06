@@ -75,6 +75,33 @@ struct vmx_nested_glue {
     bool virtual_timer, yield_on_pause;
 };
 
+/* Firmware projects profile choices and physical backing; the VMX adapter
+ * validates the resulting EPT01 mapping without knowing the guest RAM layout. */
+struct vmx_nested_caps_config vmx_nested_glue_caps(bool extended, bool pmu, uint64_t extra_cr4,
+                                                  bool smp, uint64_t secondary, bool timer, unsigned timer_shift);
+bool vmx_nested_glue_bind(struct vmx_nested_engine *, const struct vmx_nested_host_hooks *,
+                          bool smp, struct syle_nested_ops *);
+struct vmx_nested_ept01_page {
+    void *ctx;
+    uint64_t tables[4], ram;
+    unsigned indices[4];
+    void *(*map_page)(void *, uint64_t);
+    bool (*owns_page)(void *, uint64_t);
+};
+bool vmx_nested_glue_ram_page(const struct vmx_nested_ept01_page *, uint64_t *, const uint64_t **, uint8_t *);
+bool vmx_nested_glue_ram_address(const struct nested_l1_context *, uint64_t gpa, unsigned access,
+                               bool (*ram_page)(void *, uint64_t, uint8_t, uint64_t *, const uint64_t **, uint8_t *),
+                               void *, uint64_t *);
+
+struct vmx_nested_device_state {
+    uint64_t cs, ar, cs_base, cr0, cr3, cr4, efer, rip, gla, flags, block, regs[16];
+};
+bool vmx_nested_glue_device_state(const struct vmx_nested_glue *, struct nested_l1_context *,
+                                  struct vmx_nested_device_state *);
+bool vmx_nested_glue_device_retire(const struct vmx_nested_glue *, struct nested_l1_context *,
+                                   const struct vmx_nested_device_state *, bool store, unsigned reg,
+                                   uint64_t value, uint64_t next_rip);
+
 enum { VMX_GLUE_TIMER_SUBMIT, VMX_GLUE_TIMER_DELIVER, VMX_GLUE_TIMER_EXPIRED };
 void vmx_nested_glue_drop_cpu(const struct vmx_nested_glue *);
 void vmx_nested_glue_drop_ept(const struct vmx_nested_glue *);

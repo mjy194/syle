@@ -1,5 +1,7 @@
 #include "../hv/vmx/nested/vmx_nested_glue.h"
 
+#include "../hv/vmx/cpu_native.h"
+
 #include <cassert>
 
 namespace {
@@ -23,7 +25,125 @@ namespace {
     }
 }
 
+namespace {
+    void check_caps_and_bind() {
+        const auto minimal = vmx_nested_glue_caps(false, true, 0x100, false, UINT64_C(1) << 39, false, 9);
+        assert(!minimal.windows_profile && !minimal.pmu_available && !minimal.extra_cr4);
+        assert(!minimal.secondary_tsc_scaling && !minimal.vmx_timer_enabled && !minimal.timer_shift);
+        const auto enabled = vmx_nested_glue_caps(true, true, 0x100, true, UINT64_C(1) << 39, true, 9);
+        assert(enabled.windows_profile && enabled.pmu_available && enabled.extra_cr4 == 0x100);
+        assert(enabled.secondary_tsc_scaling && enabled.vmx_timer_enabled && enabled.timer_shift == 9);
+
+        vmx_nested_engine engine{};
+        syle_nested_ops ops{};
+        unsigned called = 0;
+        vmx_nested_host_hooks hooks{};
+        hooks.ctx = &called;
+        hooks.enter_l2_slice = [](void *context, uint32_t id, uint64_t budget, uint64_t *consumed) {
+            assert(id == 7 && budget == 13);
+            ++*static_cast<unsigned *>(context);
+            *consumed = 11;
+            return SYLE_NESTED_CONTINUE;
+        };
+        assert(vmx_nested_glue_bind(&engine, &hooks, false, &ops));
+        uint64_t consumed = 0;
+        assert(ops.enter_l2_slice(ops.ctx, 7, 13, &consumed) == SYLE_NESTED_NOT_HANDLED && !called && !consumed);
+        assert(vmx_nested_glue_bind(&engine, &hooks, true, &ops));
+        assert(ops.enter_l2_slice(ops.ctx, 7, 13, &consumed) == SYLE_NESTED_CONTINUE && called == 1 && consumed == 11);
+    }
+
+    void check_pinned_ram_page() {
+        struct backing {
+            uint64_t pages[5][512]{};
+            bool owned{true};
+        } data;
+        vmx_nested_ept01_page page{&data, {0x1000, 0x2000, 0x3000, 0x4000}, 0x5000, {0, 1, 2, 3},
+            [](void *ctx, uint64_t p) -> void * {
+                assert(p >= 0x1000 && p <= 0x5000 && !(p & 4095));
+                return static_cast<backing *>(ctx)->pages[(p >> 12) - 1];
+            },
+            [](void *ctx, uint64_t p) {
+                assert(p == 0x5000);
+                return static_cast<backing *>(ctx)->owned;
+            }};
+        data.pages[0][0] = 0x2007;
+        data.pages[1][1] = 0x3007;
+        data.pages[2][2] = 0x4007;
+        data.pages[3][3] = 0x5037;
+        const uint64_t *view{};
+        uint64_t hpa{};
+        uint8_t perms{};
+        assert(vmx_nested_glue_ram_page(&page, &hpa, &view, &perms));
+        assert(hpa == 0x5000 && view == data.pages[4] && perms == 7);
+        data.owned = false;
+        assert(!vmx_nested_glue_ram_page(&page, &hpa, &view, &perms));
+        data.owned = true;
+        data.pages[3][3] = 0x5007;
+        assert(!vmx_nested_glue_ram_page(&page, &hpa, &view, &perms));
+        data.pages[3][3] = 0x5037;
+        data.pages[1][1] = 0x3005;
+        assert(!vmx_nested_glue_ram_page(&page, &hpa, &view, &perms));
+    }
+
+    lvn_context native{};
+    uint64_t vector, flags = 0x10002;
+    unsigned operation{};
+    uint32_t failed_field{};
+    void check_device_retire() {
+        nested_l1_context cpu{};
+        cpu.l1_native = &native;
+        vmx_nested_glue_io io{};
+        io.rd = [](uint32_t field, uint64_t *value) {
+            switch (field) {
+                case 0x4816: *value = 1u << 13; break;
+                case 0x4408: *value = vector; break;
+                case 0x681e: *value = 0x1000; break;
+                case 0x6820: *value = flags; break;
+                case 0x4824: *value = 0xb; break;
+                default: *value = 0; break;
+            }
+            return true;
+        };
+        io.wr = [](uint32_t field, uint64_t value) {
+            constexpr uint32_t fields[] = {0x6820, 0x4824, 0x681e, 0x4016};
+            constexpr uint64_t values[] = {2, 8, 0x1003, 0};
+            assert(operation < 4 && field == fields[operation] && value == values[operation]);
+            ++operation;
+            return field != failed_field;
+        };
+        io.read_reg = [](uint64_t *regs, unsigned i, uint64_t *value) {
+            assert(regs == native.gpr && i < 16);
+            *value = i;
+            return true;
+        };
+        io.write_reg = [](uint64_t *regs, unsigned i, uint64_t value) {
+            assert(regs == native.gpr && i == 2 && value == 0xabcdef && !operation);
+            return true;
+        };
+        vmx_nested_glue glue{};
+        glue.io = &io;
+        vmx_nested_device_state state{};
+        vector = UINT64_C(1) << 31;
+        assert(!vmx_nested_glue_device_state(&glue, &cpu, &state));
+        vector = 0;
+        flags |= 1u << 8;
+        assert(!vmx_nested_glue_device_state(&glue, &cpu, &state));
+        flags &= ~(1u << 8);
+        assert(vmx_nested_glue_device_state(&glue, &cpu, &state));
+        assert(state.block == 0xb && state.regs[15] == 15 && state.rip == 0x1000);
+        assert(vmx_nested_glue_device_retire(&glue, &cpu, &state, false, 2, 0xabcdef, 0x1003));
+        assert(operation == 4);
+        failed_field = 0x4824;
+        operation = 0;
+        assert(!vmx_nested_glue_device_retire(&glue, &cpu, &state, true, 0, 0, 0x1003));
+        assert(operation == 2);  // Failed shadow write must not advance RIP or stage reentry.
+    }
+}
+
 int main() {
+    check_caps_and_bind();
+    check_pinned_ram_page();
+    check_device_retire();
     vmx_nested_glue_io io{};
     io.clear_vmcs = clear;
     io.release_page = release;
