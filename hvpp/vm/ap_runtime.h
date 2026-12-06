@@ -120,8 +120,7 @@ extern "C" {
             bool (*dispatch)(void);
             bool (*stopping)(void);
             bool (*nested)(void);
-            bool (*nested_register)(uint64_t reason);
-            bool (*clock_read)(uint64_t reason);
+            bool (*read_field)(void *, uint32_t, uint64_t *);
             bool (*sample_clock)(uint64_t *);
             bool (*prepare)(unsigned *vector);
             bool (*failure)(const char *, bool current_exit);
@@ -170,11 +169,10 @@ extern "C" {
     struct syle_ap_collect_ops {
             bool (*safe)(void);
             void (*fatal)(void);
-            void (*bad_run)(enum lvs_result, unsigned entry_status);
             bool (*failure)(const char *, bool current_exit);
-            bool (*debug_receipt)(struct firmware_ap_cpu *, uint32_t vectoring);
-            bool (*gp_receipt)(void);
-            bool (*lapic_receipt)(unsigned, unsigned, uint64_t, uint64_t, bool);
+            bool debug_pf;
+            bool (*write_field)(void *, uint32_t, uint64_t);
+            bool (*lapic_accepted)(unsigned, unsigned);
             bool (*sync_paging)(struct cpu_control_state *);
             bool windows_policy;
     };

@@ -2,6 +2,9 @@
 #include "hpet_runtime.h"
 #include "bus_legacy.h"
 #include "devices/state.h"
+extern "C" {
+#include "../../hv/firmware_mmio_memory.h"
+}
 
 namespace {
     bool hpet_guard_available(hpet_access_guard &guard) noexcept {
@@ -60,4 +63,32 @@ bool syle_hpet_timed_access(vm_device_state *dev, const syle_hpet_clock_io *io, 
     if (io->irq_line && !syle_bus_tick_hpet(dev, sample.tsc, io->irq_line))
         return false;
     return hpet_access_commit(&dev->hpet, &dev->hpet_access, sample.tsc, off, width, write, value, ctx, commit);
+}
+
+bool syle_bus_hpet_mmio(const struct syle_bus_ap_mmio *o,const fmm_memory *m,const fat_exit *e,uint64_t *g) {
+    if (!o->devices || !o->clock || !o->decode_mov || !o->write)
+        return false;
+    guest_mmio_mov mov{};
+    if (!o->decode_mov(m,e,g,&mov,0xfed00000,8))
+        return false;
+    auto &dev=*o->devices;
+    const auto &io=*o->clock;
+    syle_hpet_native_commit commit{&mov,e->rflags,e->blocking,g,&dev.hpet_access,nullptr,o->write};
+    const auto off=static_cast<unsigned>(e->physical-0xfed00000);
+    if (off>=0x400)
+        return syle_bus_hpet_timed(&dev,&io,off,mov.width,mov.write,mov.store_value,&commit,syle_hpet_commit_native);
+    const auto &source=*io.source;
+    lhc_sample sample{};
+    if (!source.sample(source.ctx,&sample) || sample.epoch!=io.epoch || sample.cpu!=source.properties.cpu ||
+        sample.tsc<io.reference || sample.tsc-io.reference>source.max_gap)
+        return false;
+    if (io.observed)
+        *io.observed=true;
+    if (io.irq_line && !syle_bus_tick_hpet(&dev,sample.tsc,io.irq_line))
+        return false;
+    uint64_t value=mov.store_value;
+    // Native BSP and AP exits both settle the shared HPET through CPU 0's
+    // resident device view; the commit still writes the selected native VMCS.
+    return syle_vm_ctx_handle_mmio(o->vm,0,e->physical,mov.width,mov.write,&value,sample.tsc,
+                                   &commit,syle_hpet_commit_native);
 }

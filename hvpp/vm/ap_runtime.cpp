@@ -1,6 +1,7 @@
 #include "ap_runtime.hpp"
 #include "bus_legacy.h"
 #include "vm_cpu_legacy.h"
+#include "../support/diag.hpp"
 #ifdef SYLE_NESTED_VMX
 #include "../hv/vmx/nested/vmx_nested_glue.h"
 #endif
@@ -352,9 +353,9 @@ namespace {
                 s->nested = runtime.nested && runtime.nested();
                 return true;
             case SYLE_AP_NESTED_REGISTER:
-                return runtime.nested_register && runtime.nested_register(s->reason);
+                return syle::vm_runtime::ap_nested_register_exit(s->reason, nullptr, runtime.read_field);
             case SYLE_AP_READ_CLOCK:
-                return runtime.clock_read(s->reason);
+                return syle::vm_runtime::ap_clock_read_exit(s->reason, nullptr, runtime.read_field);
             case SYLE_AP_SAMPLE_CLOCK:
                 return runtime.sample_clock && runtime.sample_clock(&s->reference);
             case SYLE_AP_PREPARE_ENTRY:
@@ -493,7 +494,8 @@ extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_resul
         return false;
     }
     if (run != LVS_EXIT || cpu.native.entry_status != 1) {
-        o->bad_run(run, cpu.native.entry_status);
+        syle::diag::text("FMG.AP_RUN result="); syle::diag::hex(run);
+        syle::diag::text(" entry_status="); syle::diag::hex(cpu.native.entry_status); syle::diag::text("\n");
         return o->failure("collect.run", false);
     }
     vm_exit_receipt receipt;
@@ -503,11 +505,15 @@ extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_resul
     ap->last_reason = receipt.reason;
     ap->last_qual = cpu.exit.qualification;
     ap->last_rip = cpu.exit.rip;
-    if (o->debug_receipt && cpu.debug_pf.pending && !o->debug_receipt(ap, receipt.vectoring))
+    if (o->debug_pf && cpu.debug_pf.pending &&
+        !vcpu_debug_pf_complete(&cpu.debug_pf, true, receipt.vectoring, nullptr, o->write_field))
         return o->failure("collect.debug_pf", true);
-    if (cpu.gp.pending && !o->gp_receipt())
+    if (cpu.gp.pending &&
+        !vcpu_gp_complete(&cpu.gp, true, receipt.vectoring, receipt.interruption, nullptr, o->write_field))
         return o->failure("collect.gp_receipt", true);
-    if (vector && !o->lapic_receipt(id, vector, receipt.reason, receipt.vectoring, true))
+    if (vector && (!vcpu_event_commit(&cpu.event_commit, &cpu.lapic, vector, true, receipt.reason,
+                                     receipt.vectoring, nullptr, o->write_field) ||
+                   (o->lapic_accepted && !o->lapic_accepted(id, vector))))
         return o->failure("collect.lapic_receipt", true);
     if (o->windows_policy) {
         // Accept the injected vector before sampling handler priority changes.

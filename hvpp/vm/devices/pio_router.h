@@ -40,7 +40,9 @@
             enum vm_pio_device device;
     };
 
+    struct syle_uefi_pio;
     struct vm_pio_binding {
+            const struct syle_uefi_pio *native;
             void *context;
             bool reset, ps2, pit2, rtc, passthrough, legacy_pic, default_pci_routes;
             uint32_t pci_address;

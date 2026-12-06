@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime_abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,17 +20,26 @@ typedef bool (*syle_bus_irq_line)(struct ioapic *, unsigned, bool);
 typedef bool (*syle_bus_ioapic_reg)(struct routed_ioapic_state *, unsigned, bool, uint32_t *);
 struct guest_apic;
 
+struct syle_pci_pt_failure;
+struct syle_pci_pt_access_io;
+struct syle_hpet_clock_io;
+struct guest_mmio_mov;
 struct syle_bus_ap_mmio {
+    struct syle_pci_pt_failure *pt_failure;
+    const struct syle_pci_pt_access_io *pt_io;
+    struct vm_device_state *devices;
+    const struct syle_hpet_clock_io *clock;
+    struct syle_vm_handle vm;
+    bool (*decode_mov)(const struct fmm_memory *, const struct fat_exit *, const uint64_t *,
+                       struct guest_mmio_mov *, uint64_t, unsigned);
+    bool (*write)(void *, uint32_t, uint64_t);
     bool (*pt_address)(uint64_t, bool);
-    bool (*pt)(const struct fmm_memory *, const struct fat_exit *, uint64_t *, unsigned);
     bool (*ioapic)(const struct fmm_memory *, const struct fat_exit *, uint64_t, uint64_t *);
-    bool (*hpet)(const struct fmm_memory *, const struct fat_exit *, uint64_t *);
 };
 int syle_bus_ap_mmio(const struct syle_bus_ap_mmio *, const struct fmm_memory *, const struct fat_exit *, uint64_t *,
                      unsigned);
+bool syle_bus_hpet_mmio(const struct syle_bus_ap_mmio *, const struct fmm_memory *, const struct fat_exit *, uint64_t *);
 
-typedef bool (*syle_bus_access)(void *, uint64_t, unsigned, bool, bool, uint64_t *);
-bool syle_bus_passthrough(void *, syle_bus_access, uint64_t, unsigned, bool, bool, uint64_t *);
 bool syle_bus_ioapic(struct routed_ioapic_state *, syle_bus_ioapic_reg, unsigned, unsigned, bool, uint32_t *);
 bool syle_bus_tick_legacy(struct vm_device_state *, const struct syle_legacy_clock *);
 bool syle_bus_tick_hpet(struct vm_device_state *, uint64_t, syle_bus_irq_line);
@@ -49,8 +59,6 @@ bool syle_bus_pt_cfg_exit(const struct syle_bus_pt_cfg *, unsigned dev, uint64_t
 
 /* Transfer an already decoded HPET operation through the bus, maintaining
  * the caller's existing native/nested retirement transaction. */
-typedef bool (*syle_bus_hpet_access)(void *, unsigned, unsigned, bool, uint64_t);
-bool syle_bus_hpet(void *, syle_bus_hpet_access, unsigned off, unsigned w, bool wr, uint64_t);
 
 struct syle_hpet_clock_io;
 bool syle_bus_hpet_timed(struct vm_device_state *, const struct syle_hpet_clock_io *, unsigned off, unsigned w,

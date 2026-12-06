@@ -19,7 +19,6 @@ struct syle_ap_event_ops {
     bool (*debug_control)(struct firmware_vcpu_execution *);
 };
 bool syle_ap_msr_gp(struct firmware_vcpu_execution *, bool, const struct syle_ap_event_ops *);
-bool syle_ap_gp_receipt(struct firmware_vcpu_execution *, unsigned, uint64_t, const struct syle_ap_event_ops *);
 bool syle_ap_prepare_event(struct firmware_vcpu_execution *, unsigned, bool, unsigned *, const struct syle_ap_event_ops *);
 struct syle_l2_event_ops {
     void (*pmu)(struct lvn_context *, struct guest_apic *);

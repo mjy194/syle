@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/ap_runtime.h"
 #include "../../hvpp/vm/entry_adapters.h"
 #include "firmware_vm_fixture.h"
 #include <assert.h>
@@ -42,9 +43,13 @@ static bool firmware_ap_msr_gp(void){
  const struct syle_ap_event_ops ops={.read=firmware_exception_read,.write=pic_write};
  return syle_ap_msr_gp(&firmware_ap.execution,firmware_vm.smp.handoff,&ops);
 }
+static bool receipt_safe(void){return true;}
+static void receipt_fatal(void){assert(false);}
+static bool receipt_failure(const char *step,bool current){assert(step&&current);return false;}
 static bool firmware_ap_gp_complete(void){
- const struct syle_ap_event_ops ops={.write=pic_write};
- return syle_ap_gp_receipt(&firmware_ap.execution,firmware_vm.selected_ap,firmware_ap.page,&ops);
+ const struct syle_ap_collect_ops ops={.safe=receipt_safe,.fatal=receipt_fatal,
+ .failure=receipt_failure,.write_field=pic_write};
+ return syle_ap_collect_exit(&firmware_ap,firmware_vm.selected_ap,LVS_EXIT,0,&ops);
 }
 static bool firmware_ap_prepare_entry(unsigned *vector){
  const struct syle_ap_event_ops ops={
@@ -60,7 +65,8 @@ static void reset(void){
  firmware_ap=(struct firmware_ap_cpu){0};vm_test_reset(&firmware_vm,0);
  firmware_vm.smp.handoff=true;firmware_ap.execution.mode.ia32e=true;
  firmware_vm.selected_ap=1;firmware_ap.page=0x1000;
- firmware_ap.execution.exit=(struct vm_exit_info){.cpu_id=1,.vmcs=0x1000,.valid=CPU_EXIT_BASIC|CPU_EXIT_EVENTS};
+ firmware_ap.execution.native.entry_status=1;
+ firmware_ap.execution.exit=(struct vm_exit_info){.cpu_id=1,.vmcs=0x1000,.reason=52,.valid=CPU_EXIT_BASIC|CPU_EXIT_EVENTS};
  lapic_calls=0;reads=writes=fail=bad_field=0;vector=interruption=entry=entry_error=0;clearing=false;
 }
 int main(void){

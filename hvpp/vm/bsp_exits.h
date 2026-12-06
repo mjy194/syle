@@ -53,7 +53,7 @@ struct syle_bsp_exit_ops {
     bool (*tsc_ready)(void);
     bool (*debug_gate)(struct fcmd_gate *);
     bool (*invlpg)(const uint64_t[15], uint64_t, uint64_t, unsigned, bool);
-    bool (*inject_gp)(struct firmware_vcpu_execution *, uint64_t);
+    bool inject_gp;
     bool (*commit_failed)(void);
     void (*trace_text)(const char *);
     void (*trace_hex)(uint64_t);

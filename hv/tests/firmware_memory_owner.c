@@ -33,6 +33,7 @@ static struct fwm_cpp_info memory_info;
 static bool memory_bound, win_warm_restart, dma_active, fail_dma, fail_memory, fail_machine_reap;
 static bool observation_deferred, observation_finished, console_sample_quiet;
 static struct { bool failed; unsigned dropped_bytes, encoded_bytes; } observation_trace;
+bool syle_persistent_drain(struct firmware_vm *vm, void (*job)(void *)){(void)vm;(void)job;assert(false);return false;}
 static unsigned depth, dma_closes, store_closes, memory_closes, memory_retains;
 static unsigned fresh_domains, runtime_prepares, machine_reaps;
 static uint64_t allocated_pages;
@@ -94,8 +95,9 @@ static bool pci_pt_shutdown(void) {
     dma_active = false;
     return true;
 }
-static bool persistent_store_close(struct firmware_vm *vm) {
-    assert(vm == &firmware_vm && vm->control.owned && !dma_active && !win_warm_restart);
+bool host_block_close(struct host_block_binding *backing) {
+    struct firmware_vm *vm = &firmware_vm;
+    assert(backing == &vm->devices->backing && vm->control.owned && !dma_active && !win_warm_restart);
     ++store_closes;
     vm->devices->backing.store.sectors = 0;
     return true;
@@ -234,12 +236,12 @@ static int fmg_release(void*ctx){
  struct host_context saved=fmg_enter();int result=1;
  if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
  const struct syle_firmware_release_io ops={
-  .pages=fmg_pages,.log=log_text,.store_close=persistent_store_close,
+  .pages=fmg_pages,.log=log_text,
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .warm=&win_warm_restart,
 #endif
 #ifdef SYLE_BOOT_PERF
-  .drain=persistent_drain,
+  .block_job=0,
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
   .pt_active=pci_pt_active,.dma_active=host_dma_active,.shutdown_pt=pci_pt_shutdown,

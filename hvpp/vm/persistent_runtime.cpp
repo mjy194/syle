@@ -17,31 +17,30 @@ bool platform_io(firmware_platform_control &control, host_block_binding &backing
  return platform_control_io(&control, port, input, rax, &ops);
 }
 }
-bool persistent_init(host_block_binding &backing, vrwt &disk, vro_io io, const uint8_t *seed, size_t n, bool retain_backing, host_block_binding *boot_store, bool enable_deferred, const syle_persistent_block_ops &ops) noexcept {
- if (!seed || n != 64u * 1024u * 1024u || backing.pending || backing.servicing || !ops.init_disk) return false;
+bool persistent_init(host_block_binding &backing, vrwt &disk, vro_io io, const uint8_t *seed, size_t n, bool retain_backing, host_block_binding *boot_store, bool enable_deferred) noexcept {
+ if (!seed || n != 64u * 1024u * 1024u || backing.pending || backing.servicing) return false;
  if (!retain_backing) {
-  if (boot_store && boot_store->store.sectors) { if (!ops.take || !ops.take(&backing, boot_store)) return false; }
-  else { if (!ops.bind || !ops.bind(&backing)) return false; }
+  if (boot_store && boot_store->store.sectors) { if (!host_block_take(&backing, boot_store)) return false; }
+  else { if (!host_block_bind(&backing)) return false; }
  }
- if (!ops.init_disk(&disk, io, backing.store)) return false;
+ if (!vrwt_init(&disk, io, backing.store)) return false;
  if (enable_deferred) disk.deferred = backing.service != nullptr;
  return true;
 }
-bool persistent_store_close(host_block_binding &backing, const syle_persistent_block_ops &ops) noexcept { return ops.close && ops.close(&backing); }
 bool persistent_irq(bool legacy_ready, pic_master_04 *master, bool level, void *ioapic_ctx, bool (*ioapic_irq5)(void *, bool), bool (*pic_level5)(pic_master_04 *, uintptr_t, bool)) noexcept {
  if (ioapic_irq5 && !ioapic_irq5(ioapic_ctx, level)) return false;
  return legacy_ready && master && pic_level5 && pic_level5(master, master->domain, level);
 }
-bool persistent_busy(const host_block_binding &backing, const firmware_block_work *work, const vrwt *disk, const syle_persistent_work_ops &ops) noexcept {
+bool persistent_busy(const host_block_binding &backing, const firmware_block_work *work, const vrwt *disk) noexcept {
  if (!work) return backing.pending || backing.servicing;
- return ops.busy && ops.busy(work, disk);
+ return firmware_block_work_busy(work, disk);
 }
-bool persistent_service(host_block_binding &backing, firmware_block_work *work, vrwt *disk, void (*job)(void *), void *job_ctx, const syle_persistent_work_ops &ops) noexcept {
- if (!work || !disk || !ops.service) return false;
- return ops.service(work, disk, &backing, job, job_ctx);
+bool persistent_service(host_block_binding &backing, firmware_block_work *work, vrwt *disk, void (*job)(void *), void *job_ctx) noexcept {
+ if (!work || !disk) return false;
+ return firmware_block_work_service(work, disk, &backing, job, job_ctx);
 }
-bool persistent_drain(host_block_binding &backing, firmware_block_work *work, vrwt *disk, void (*job)(void *), void *job_ctx, const syle_persistent_work_ops &ops) noexcept {
- while (persistent_busy(backing, work, disk, ops)) if (!persistent_service(backing, work, disk, job, job_ctx, ops)) return false;
+bool persistent_drain(host_block_binding &backing, firmware_block_work *work, vrwt *disk, void (*job)(void *), void *job_ctx) noexcept {
+ while (persistent_busy(backing, work, disk)) if (!persistent_service(backing, work, disk, job, job_ctx)) return false;
  return true;
 }
 bool persistent_cpu_reset(firmware_platform_control &control, host_block_binding &backing, uint64_t *regs, uint64_t rip, uint64_t q, unsigned len, const syle_persistent_platform_io &io) noexcept {
@@ -59,23 +58,11 @@ bool persistent_cpu_config_probe(firmware_platform_control &control, host_block_
 }
 }
 extern "C" {
-bool syle_persistent_init(host_block_binding *backing,vrwt *disk,vro_io io,const uint8_t *seed,size_t n,bool retain,host_block_binding *boot_store,bool deferred,const syle_persistent_block_ops *ops){
- return backing&&disk&&ops&&syle::vm_runtime::persistent_init(*backing,*disk,io,seed,n,retain,boot_store,deferred,*ops);
-}
-bool syle_persistent_store_close(host_block_binding *backing,const syle_persistent_block_ops *ops){
- return backing&&ops&&syle::vm_runtime::persistent_store_close(*backing,*ops);
+bool syle_persistent_init(host_block_binding *backing,vrwt *disk,vro_io io,const uint8_t *seed,size_t n,bool retain,host_block_binding *boot_store,bool deferred){
+ return backing&&disk&&syle::vm_runtime::persistent_init(*backing,*disk,io,seed,n,retain,boot_store,deferred);
 }
 bool syle_persistent_irq(bool ready,pic_master_04 *master,bool level,void *ctx,bool (*ioapic)(void *,bool),bool (*pic)(pic_master_04 *,uintptr_t,bool)){
  return syle::vm_runtime::persistent_irq(ready,master,level,ctx,ioapic,pic);
-}
-bool syle_persistent_busy(const host_block_binding *backing,const firmware_block_work *work,const vrwt *disk,const syle_persistent_work_ops *ops){
- return backing&&ops&&syle::vm_runtime::persistent_busy(*backing,work,disk,*ops);
-}
-bool syle_persistent_service(host_block_binding *backing,firmware_block_work *work,vrwt *disk,void (*job)(void *),void *ctx,const syle_persistent_work_ops *ops){
- return backing&&ops&&syle::vm_runtime::persistent_service(*backing,work,disk,job,ctx,*ops);
-}
-bool syle_persistent_drain(host_block_binding *backing,firmware_block_work *work,vrwt *disk,void (*job)(void *),void *ctx,const syle_persistent_work_ops *ops){
- return backing&&ops&&syle::vm_runtime::persistent_drain(*backing,work,disk,job,ctx,*ops);
 }
 bool syle_persistent_cpu_reset(firmware_platform_control *control,host_block_binding *backing,uint64_t *regs,uint64_t rip,uint64_t q,unsigned len,const syle_persistent_platform_io *io){
  return control&&backing&&regs&&io&&syle::vm_runtime::persistent_cpu_reset(*control,*backing,regs,rip,q,len,*io);

@@ -16,8 +16,7 @@ struct syle_firmware_start_io {
  void (*log)(const char *);
  void (*hex)(uint64_t);
  int (*failed)(struct firmware_vm *,unsigned);
- bool (*service)(struct firmware_vm *);
- bool (*busy)(const struct firmware_vm *);
+ void (*block_job)(void *);
  bool (*quiesce_restart)(void);
  void (*display_revoke)(void);
  void (*output_mode)(unsigned);

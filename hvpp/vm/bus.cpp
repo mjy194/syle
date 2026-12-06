@@ -7,6 +7,8 @@
 #include "vcpu/guest_apic.h"
 #include "hpet_runtime.h"
 #include "devices/legacy_runtime.h"
+#include "firmware_observe.hpp"
+#include "../hv/pci_pt_access.h"
 #include "devices/state.h"
 #include "../hv/hw_field.h"
 extern "C" {
@@ -123,6 +125,14 @@ bool syle_uefi_pio_exit(const firmware_exit_frame *f, const syle_uefi_pio *o) {
     const auto al = static_cast<uint8_t>(o->gpr[0]);
     const bool configuration = port >= 0xcfc && port <= 0xcff;
     const auto handle = [&](syle_uefi_port route) {
+        if (route == SYLE_UEFI_FWCFG && o->devices)
+            return syle_uefi_fwcfg(o,f);
+        if (route == SYLE_UEFI_CMOS && o->devices)
+            return syle_uefi_cmos(o,o->gpr,f,true);
+        if (route == SYLE_UEFI_CONSOLE_CFG && o->console_io)
+            return syle::vm_runtime::console_cpu_config(o->devices->console,o->pci_address,o->gpr,f->rip,q,f->len,*o->console_io);
+        if (route == SYLE_UEFI_PT_PORT && o->pt_io)
+            return syle_pci_pt_cpu_io(o->gpr,f->rip,q,f->len,o->pt_io);
         if (route == SYLE_UEFI_PCI_PM)
             return o->piix && syle_bus_bsp_piix_exit(o->piix, f, port);
         if (route == SYLE_UEFI_PT_CFG)
@@ -176,7 +186,7 @@ bool syle_uefi_pio_exit(const firmware_exit_frame *f, const syle_uefi_pio *o) {
         }
     }
     if (o->console) {
-        if (o->console_port(static_cast<uint16_t>(port)))
+        if (o->devices && fcon_port(&o->devices->console,static_cast<uint16_t>(port)))
             return handle(SYLE_UEFI_CONSOLE);
         if (configuration && (o->pci_address & 0x80ffff00u) == 0x80003800u)
             return handle(SYLE_UEFI_CONSOLE_CFG);
@@ -221,8 +231,8 @@ bool syle_uefi_mmio_exit(const firmware_exit_frame *f,const syle_uefi_mmio *o) {
     m.cs_ar = static_cast<uint32_t>(ar);
     m.cs_selector = static_cast<uint16_t>(selector);
     e.entry_event = static_cast<uint32_t>(event);
-    if (o->pt_address && o->pt_address(e.physical, false))
-        return o->pt(&m, &e, o->gpr, 0);
+    if (o->devices && o->devices->pt_address && o->devices->pt_address(e.physical,false))
+        return syle_pci_pt_cpu_mmio(o->devices->pt_failure,&m,&e,o->gpr,0,o->devices->pt_io);
     o->trace("OVMF.CLOCK_APIC ept_snapshot_ready cr0="); o->number(m.cr0);
     o->trace(" cr3="); o->number(m.cr3); o->trace(" cr4="); o->number(m.cr4);
     o->trace(" cs_ar="); o->number(ar); o->trace(" ept_caps="); o->number(o->caps); o->trace("\n");
@@ -239,8 +249,8 @@ bool syle_uefi_mmio_exit(const firmware_exit_frame *f,const syle_uefi_mmio *o) {
             return o->icr(&m, &e);
         return o->irq(&m, &e, page, o->gpr);
     }
-    if (o->hpet && page == hpet_base)
-        return o->hpet(&m, &e, o->gpr);
+    if (o->devices && o->devices->clock && page == hpet_base)
+        return syle_bus_hpet_mmio(o->devices,&m,&e,o->gpr);
     if (o->icr && ipi)
         return o->icr(&m, &e);
     if (o->lapic && ((*o->handoff) || ((e.rip >> 63) && e.physical == 0xfee000f0)) && page == 0xfee00000)
@@ -256,6 +266,24 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
     r.instruction = i;
     r.port = unsigned(i->qualification >> 16);
     auto send = [&](vm_pio_device device) {
+        if (const auto *o=b->native) {
+            switch(device) {
+            case VM_PIO_RTC: {
+                const firmware_exit_frame f{.rip=i->rip,.len=i->length,.q=i->qualification,.vector=0,.cs=r.cs,
+                    .flags=r.flags,.blocking=r.blocking,.pending_debug=r.pending,.user_ar=0,.reason=30};
+                return syle_uefi_cmos(o,i->gpr,&f,false);
+            }
+            case VM_PIO_PASSTHROUGH:
+                return o->pt_io && syle_pci_pt_cpu_io(i->gpr,i->rip,i->qualification,i->length,o->pt_io);
+            case VM_PIO_PASSTHROUGH_CONFIG:
+                return o->pt_cfg && syle_bus_pt_cfg_exit(o->pt_cfg,(o->pci_address>>11)&31u,
+                    i->gpr,i->rip,i->qualification,i->length);
+            case VM_PIO_CONSOLE_CONFIG:
+                return o->console_io && syle::vm_runtime::console_cpu_config(o->devices->console,o->pci_address,
+                    i->gpr,i->rip,i->qualification,i->length,*o->console_io);
+            default: break;
+            }
+        }
         return b->device(b->context, device, &r);
     };
     unsigned port = r.port;
@@ -315,10 +343,6 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
 
 namespace {
 
-    struct passthrough_request {
-            void *ctx;
-            syle_bus_access access;
-    };
 
 
 }  // namespace
@@ -327,35 +351,12 @@ int syle_bus_ap_mmio(const struct syle_bus_ap_mmio *ops, const fmm_memory *m, co
                      unsigned id) {
     const auto page = e->physical & page_mask;
     if (ops->pt_address && ops->pt_address(e->physical, false))
-        return ops->pt(m, e, g, id);
+        return syle_pci_pt_cpu_mmio(ops->pt_failure,m,e,g,id,ops->pt_io);
     if (ops->ioapic && page == ioapic_base)
         return ops->ioapic(m, e, page, g);
-    if (page == hpet_base)
-        return ops->hpet(m, e, g);
+    if (page == hpet_base && ops->clock)
+        return syle_bus_hpet_mmio(ops,m,e,g);
     return -1;
-}
-
-bool syle_bus_passthrough(void *ctx, syle_bus_access fn, uint64_t addr, unsigned w, bool io, bool wr, uint64_t *value) {
-    if (!fn || !value || w > 8 || (io && addr > UINT16_MAX))
-        return false;
-    passthrough_request request{ctx, fn};
-    const bus_binding binding{
-        .context = &request,
-        .port_access = [](const bus_binding &b, uint64_t a, uint8_t n, bool write, uint64_t &v) noexcept {
-            auto &r = *static_cast<passthrough_request *>(b.context);
-            return r.access(r.ctx, a, n, true, write, &v);
-        },
-        .passthrough = [](const bus_binding &b, uint64_t a, uint8_t n, bool write, uint64_t &v) noexcept {
-            auto &r = *static_cast<passthrough_request *>(b.context);
-            return r.access(r.ctx, a, n, false, write, &v);
-        },
-        // The VM's trap owner already matched this operation to a BAR.
-        .claims_mmio = [](const bus_binding &, uint64_t) noexcept { return true; },
-    };
-    syle::bus device_bus;
-    binding.bind(device_bus);
-    return io ? device_bus.pio(static_cast<uint16_t>(addr), static_cast<uint8_t>(w), wr, *value)
-              : device_bus.mmio(addr, static_cast<uint8_t>(w), wr, *value);
 }
 
 bool syle_bus_ioapic(routed_ioapic_state *state, syle_bus_ioapic_reg access, unsigned off, unsigned w, bool wr,
@@ -431,81 +432,17 @@ bool syle_bus_pt_cfg_exit(const syle_bus_pt_cfg *ops, unsigned dev, uint64_t g[1
     return true;
 }
 
-bool syle_bus_hpet(void *ctx, syle_bus_hpet_access access, unsigned off, unsigned w, bool wr, uint64_t value) {
-    if (!access || off > 4095 || w > 8)
-        return false;
-    struct request {
-            void *ctx;
-            syle_bus_hpet_access access;
-    } r{ctx, access};
-    const bus_binding binding{
-        .context = &r,
-        .hpet = [](const bus_binding &b, uint64_t gpa, uint8_t width, bool write, uint64_t &v) noexcept {
-            auto &request = *static_cast<struct request *>(b.context);
-            return request.access(request.ctx, gpa - hpet_base, width, write, v);
-        },
-    };
-    syle::bus device_bus;
-    binding.bind(device_bus);
-    return device_bus.mmio(hpet_base + off, w, wr, value);
-}
-
 bool syle_bus_piix_exit(fpp_state *state, uint64_t g[15], uint64_t rip, unsigned cpl, uint64_t q, unsigned len,
                         uint64_t epoch, uint64_t ref, const uint8_t *bytes, unsigned n,
                         bool (*commit)(void *, uint32_t, uint64_t)) {
-    const auto port = static_cast<uint16_t>(q >> 16);
-    const auto size = q & 7u;
-    const unsigned w = size == 3 ? 4 : size == 1 ? 2 : size == 0 ? 1 : 0;
-    const bool wr = !(q & 8u);
-    const auto access = [&]() {
-        return fpp_io(state, g, rip, cpl, q, len, epoch, ref, bytes, n, true, nullptr, commit);
-    };
-    // Invalid width/port combinations must still pass through fpp_io's
-    // original fail-closed admission; do not turn its failure into a miss.
-    if (!w || w > 0x10000u - port)
-        return access();
-    struct request {
-            const decltype(access) &perform;
-            uint64_t *g;
-    } r{access, g};
-    const bus_binding binding{
-        .context = &r,
-        .port_access = [](const bus_binding &b, uint64_t, uint8_t, bool, uint64_t &v) noexcept {
-            auto &ctx = *static_cast<request *>(b.context);
-            if (!ctx.perform())
-                return false;
-            v = ctx.g[0];
-            return true;
-        },
-        .virtual_cfg = [](const bus_binding &b, uint8_t, uint16_t, uint8_t, bool, uint64_t &v) noexcept {
-            auto &ctx = *static_cast<request *>(b.context);
-            if (!ctx.perform())
-                return false;
-            v = ctx.g[0];
-            return true;
-        },
-    };
-    syle::bus device_bus;
-    binding.bind(device_bus);
-    uint64_t val = g[0];
-    const auto addr = state->pci.address;
-    if ((addr & 0x80000000u) && port >= 0xcfc && port <= 0xcff && !(port & (w - 1u)))
-        return device_bus.pci_cfg((addr >> 11) & 31u, (addr & 0xfcu) + (port - 0xcfcu), w, wr, val);
-    return device_bus.pio(port, w, wr, val);
+    return fpp_io(state,g,rip,cpl,q,len,epoch,ref,bytes,n,true,nullptr,commit);
 }
 
 bool syle_bus_hpet_timed(vm_device_state *d, const syle_hpet_clock_io *io, unsigned off, unsigned w, bool wr,
                         uint64_t value, void *ctx, bool (*commit)(void *, uint64_t)) {
-    struct request {
-            vm_device_state &d;
-            const syle_hpet_clock_io &io;
-            void *ctx;
-            bool (*commit)(void *, uint64_t);
-    } r{*d, *io, ctx, commit};
-    return syle_bus_hpet(&r, [](void *arg, unsigned o, unsigned width, bool write, uint64_t val) {
-        auto &r = *static_cast<request *>(arg);
-        return syle_hpet_timed_access(&r.d, &r.io, o, width, write, val, r.ctx, r.commit);
-    }, off, w, wr, value);
+    if (off > 4095 || (!port_width(w) && w != 8))
+        return false;
+    return syle_hpet_timed_access(d,io,off,w,wr,value,ctx,commit);
 }
 
 bool syle_bus_bsp_piix_exit(const syle_bus_bsp_piix *ops, const firmware_exit_frame *f, unsigned port) {

@@ -10,20 +10,27 @@ static unsigned gp_calls,lapic_calls,failures;
 static bool fail_gp,fail_lapic;
 static bool safe(void){return true;}
 static void fatal(void){abort();}
-static void bad_run(enum lvs_result run,unsigned entry_status){(void)run;(void)entry_status;}
 static bool firmware_ap_failure(const char *s,bool current){(void)current;assert(s);++failures;return false;}
-static bool firmware_ap_gp_complete(void){++gp_calls;assert(!lapic_calls);return !fail_gp;}
-static bool linux_lapic_after(unsigned cpu,unsigned vector,uint64_t reason,uint64_t vectoring,bool entered){
- assert(cpu==2&&vector==32&&reason==48&&vectoring==0x80000020&&entered);
+static bool write_field(void *ctx,uint32_t field,uint64_t value){
+ static const uint32_t order[]={0x4016,0x4018,0x401a};
+ if(firmware_ap.execution.event_commit.vector){
+  assert(!ctx&&!value&&field==0x4016u&&!lapic_calls&&!gp_calls);
+  return true;
+ }
+ assert(!ctx&&!value&&!lapic_calls&&gp_calls<3&&field==order[gp_calls]);
+ ++gp_calls;return !fail_gp;
+}
+static bool lapic_accepted(unsigned cpu,unsigned vector){
+ assert(cpu==2&&vector==2&&!firmware_ap.execution.event_commit.vector);
  ++lapic_calls;return !fail_lapic;
 }
 #ifdef SYLE_WINDOWS_GUEST
-static bool win_sync_paging(struct cpu_control_state *state){(void)state;assert(lapic_calls);return true;}
+static bool win_sync_paging(struct cpu_control_state *state){(void)state;assert(lapic_calls||gp_calls==3);return true;}
 #endif
 static bool firmware_ap_collect_exit(enum lvs_result run,unsigned vector){
  const struct syle_ap_collect_ops ops={
-  .safe=safe,.fatal=fatal,.bad_run=bad_run,.failure=firmware_ap_failure,
-  .gp_receipt=firmware_ap_gp_complete,.lapic_receipt=linux_lapic_after,
+  .safe=safe,.fatal=fatal,.failure=firmware_ap_failure,
+  .write_field=write_field,.lapic_accepted=lapic_accepted,
 #ifdef SYLE_WINDOWS_GUEST
   .sync_paging=win_sync_paging,.windows_policy=true,
 #endif
@@ -44,7 +51,9 @@ int main(void){
 #ifdef SYLE_WINDOWS_GUEST
  firmware_ap.execution.native_paging=true;
 #endif
- assert(firmware_ap_collect_exit(LVS_EXIT,32)&&!failures&&gp_calls==1&&lapic_calls==1);
+ firmware_ap.execution.exit.vectoring=0;
+ assert(firmware_ap_collect_exit(LVS_EXIT,0)&&!failures&&gp_calls==3&&!lapic_calls);
+ assert(!firmware_ap.execution.gp.pending);
  assert(firmware_ap.last_reason==48&&firmware_ap.last_qual==0x81&&firmware_ap.last_rip==0x1234);
  for(unsigned n=0;n<8;n++){
   reset();
@@ -61,9 +70,14 @@ int main(void){
   assert(!firmware_ap_collect_exit(LVS_EXIT,32)&&failures==1&&!gp_calls&&!lapic_calls);
   assert(firmware_ap.last_reason==99&&firmware_ap.last_qual==99&&firmware_ap.last_rip==99);
  }
- reset();fail_gp=true;firmware_ap.execution.gp.pending=true;
+ reset();fail_gp=true;firmware_ap.execution.gp.pending=true;firmware_ap.execution.exit.vectoring=0;
  assert(!firmware_ap_collect_exit(LVS_EXIT,32)&&gp_calls==1&&!lapic_calls);
- reset();fail_lapic=true;assert(!firmware_ap_collect_exit(LVS_EXIT,32)&&lapic_calls==1);
+ reset();firmware_ap.execution.event_commit.vector=2;
+ assert(!firmware_ap_collect_exit(LVS_EXIT,2)&&!lapic_calls&&firmware_ap.execution.event_commit.failed);
+ reset();firmware_ap.execution.event_commit.vector=2;firmware_ap.execution.exit.vectoring=0;
+ assert(firmware_ap_collect_exit(LVS_EXIT,2)&&lapic_calls==1);
+ reset();fail_lapic=true;firmware_ap.execution.event_commit.vector=2;firmware_ap.execution.exit.vectoring=0;
+ assert(!firmware_ap_collect_exit(LVS_EXIT,2)&&lapic_calls==1&&!firmware_ap.execution.event_commit.vector);
  reset();assert(!firmware_ap_collect_exit(LVS_BAD_STATE,32)&&!lapic_calls);
  puts("AP receipt: snapshot identity/validity, no VMREAD, ordered settlement and failures PASS");
 }

@@ -5,6 +5,7 @@
 #include "../../hvpp/mach/mach_mem_api.h"
 #include "../uefi_control_abi.h"
 #include "../../hvpp/vm/run.h"
+#include "../../hvpp/vm/persistent_runtime.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -114,21 +115,31 @@ static bool win_ps2_out(uint16_t port, uint8_t value) {
     return !(fail_ps2 && port == 0x60 && value == 0xf4);
 }
 
-static bool persistent_service(struct firmware_vm *vm) {
+void fixture_job(void *p) { assert(p == &firmware_vm); }
+bool syle_persistent_service(struct firmware_vm *vm, void (*job)(void *)) {
+    assert(job == fixture_job);
     assert(vm == &firmware_vm && vm->devices->state == &devices);
     return ++services != fail_service_at;
 }
 
-static bool persistent_busy(const struct firmware_vm *vm) {
+bool syle_persistent_busy(const struct firmware_vm *vm) {
     assert(vm == &firmware_vm);
     return first_checkpoint_busy && services == 1;
 }
 
-static bool persistent_drain(struct firmware_vm *vm) {
+#endif
+bool syle_persistent_drain(struct firmware_vm *vm, void (*job)(void *)) {
+#ifdef SYLE_BOOT_PERF
+    assert(job == fixture_job);
+#else
+    (void)job;
+#endif
     assert(vm == &firmware_vm);
     return true;
 }
-#else
+#ifndef SYLE_BOOT_PERF
+bool syle_persistent_busy(const struct firmware_vm *vm){(void)vm;assert(false);return false;}
+bool syle_persistent_service(struct firmware_vm *vm, void (*job)(void *)){(void)vm;(void)job;assert(false);return false;}
 static bool fail_display, fail_final_display;
 static unsigned final_frames;
 
@@ -243,7 +254,7 @@ static int fmg_start(void *ctx){
   .quiesce_restart=pci_pt_quiesce_restart,.display_revoke=firmware_display_revoke,
   .output_mode=log_output_mode,.ps2_in=win_ps2_in,.ps2_out=win_ps2_out,.reboot_host=fmg_reboot_host,
 #ifdef SYLE_BOOT_PERF
-  .boot_perf=true,.service=persistent_service,.busy=persistent_busy,.usb_commands=perf_usb_commands,
+  .boot_perf=true,.block_job=fixture_job,.usb_commands=perf_usb_commands,
 #endif
 #endif
 #ifdef SYLE_RUNTIME_SMP
@@ -275,13 +286,6 @@ static int fmg_start(void *ctx){
  fmg_leave(&saved);
  return result;
 }
-static bool fmg_stop_drain(void *ctx){
-#ifdef SYLE_BOOT_PERF
- return persistent_drain(ctx);
-#else
- (void)ctx;return true;
-#endif
-}
 static bool fmg_stop_snapshot(void *ctx,uint64_t *out){return fmg_snapshot(ctx,out);}
 static void fmg_stopped(void *ctx){
  const struct firmware_vm *vm=ctx;
@@ -301,7 +305,10 @@ static void report_failure(void *ctx, unsigned line) { (void)fmg_failed_step(ctx
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
         .ctx = &firmware_vm, .state = &firmware_vm.control,
-        .profile = fmg_uefi_profile, .drain = fmg_stop_drain, .snapshot = fmg_stop_snapshot,
+        .profile = fmg_uefi_profile, .snapshot = fmg_stop_snapshot,
+#ifdef SYLE_BOOT_PERF
+        .block_job = fixture_job,
+#endif
 #ifdef SYLE_FIRMWARE_GRAPHICS
         .present_final = firmware_display_present,
 #endif

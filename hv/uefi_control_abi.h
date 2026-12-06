@@ -43,7 +43,7 @@ struct syle_uefi_control_io {
     void (*profile)(void *, struct syle_uefi_control_profile *);
     void (*drop_nested)(bool keep_suspended);
     bool (*present_final)(struct firmware_memory *, const struct frfb_state *, uint64_t, bool);
-    bool (*drain)(void *);
+    void (*block_job)(void *);
     bool (*snapshot)(void *, uint64_t *);
     void (*stopped)(void *);
     void (*failure)(void *, unsigned);

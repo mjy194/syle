@@ -1,4 +1,13 @@
 #include "uefi_exits.h"
+#include "bus_legacy.h"
+#include "devices/state.h"
+#include "../support/diag.hpp"
+extern "C" {
+#include "../../hv/arch/x86/vmx/io_instruction.h"
+#include "../../hv/core/firmware_smp.h"
+#include "../../hv/firmware_fwcfg_transaction.h"
+}
+
 #include "firmware_dispatch.h"
 extern "C" {
 #include "../../hv/firmware_mmio_memory.h"
@@ -187,4 +196,86 @@ bool syle_uefi_legacy_mmio(const struct fmm_memory *mem,const struct fat_exit *e
   }
   return result==FAT_COMMITTED;
 
+}
+static bool fwcfg_ram_write(void*ctx,uint8_t*target,const uint8_t*bytes,unsigned count){
+ (void)ctx;if(!target||!bytes||count>64)return false;
+ for(unsigned i=0;i<count;i++)((volatile uint8_t*)target)[i]=bytes[i];
+ return true;
+}
+bool syle_uefi_fwcfg(const syle_uefi_pio *o,const firmware_exit_frame *f){
+ if(!o||!o->devices||!o->memory||!o->piix||!o->gpr)return false;
+ const auto &p=*o->piix;
+ const auto rip=f->rip;
+ const auto length=static_cast<unsigned>(f->len);
+ auto &d=o->devices->firmware_config;
+ fmm_memory m{};m.memory=o->memory;
+ fwc_exit e{};e.rip=rip;e.qualification=f->q;e.length=length;e.flags=f->flags;
+ e.blocking=f->blocking;e.pending_debug=f->pending_debug;e.vectoring=f->vector;e.info_supported=o->fwcfg_info;
+ uint64_t ar,selector,info,es_ar;
+ if(!p.read(0x6800,&m.cr0)||!p.read(0x6802,&m.cr3)||!p.read(0x6804,&m.cr4)||!p.read(0x2806,&m.efer)||
+ !p.read(0x6808,&m.cs_base)||!p.read(0x4816,&ar)||!p.read(0x0802,&selector)||
+ !p.read(0x681a,&e.dr7)||!p.read(0x4016,&e.entry_event)||!p.read(0x6806,&e.es_base)||
+ !p.read(0x4814,&es_ar)||!p.read(0x640a,&e.linear)||!p.read(0x440e,&info))return false;
+ m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.info=(uint32_t)info;e.es_ar=(uint32_t)es_ar;
+ if(!p.sync())return false;
+ bool ok=fwc_apply(&d,o->gpr,&m,&e,true,0,fwcfg_ram_write,p.commit);
+ p.trace("OVMF.CLOCK_APIC fwcfg ok=");p.number(ok);p.trace(" stage=");p.number(d.stage);p.trace(" info_supported=");p.number(e.info_supported);p.trace(" selector=");p.number(d.stream.selector);p.trace(" cursor=");p.number(d.stream.cursor);p.trace(" rcx=");p.number(o->gpr[2]);p.trace(" rdi=");p.number(o->gpr[5]);p.trace(" info=");p.number(info);p.trace(" es_ar=");p.number(es_ar);p.trace("\n");
+ if(!ok)p.diagnose(rip);
+ return ok;
+}
+bool syle_uefi_cmos(const syle_uefi_pio *o,uint64_t g[15],const firmware_exit_frame *f,bool bsp){
+ if(!o||!o->devices||!o->bsp||!o->piix||!o->read||!o->write||!o->irq_identity)return false;
+ auto &d=*o->devices;
+ const auto &p=*o->piix;
+ const uint64_t rip=f->rip,q=f->q,cs=f->cs,flags=f->flags,blocking=f->blocking,pending_debug=f->pending_debug,vector=f->vector;
+ const unsigned len=static_cast<unsigned>(f->len),port=static_cast<unsigned>(q>>16);
+   if(o->smp_state&&port==0x71&&d.rtc.rtc.index==15&&o->smp_state->handoff){
+    uint8_t op[15];size_t count=p.fetch(rip,op);
+    if((q&7)||!vmx_scalar_io_encoding(q,len,op,count)||(!(q&64)&&(uint16_t)g[3]!=port))return false;
+    if(!o->write(0x681e,rip+len))return false;
+    if(q&8)g[0]=(g[0]&~UINT64_C(255))|o->smp_state->shutdown_code;
+    else o->smp_state->shutdown_code=(uint8_t)g[0];
+    return true;
+   }
+   if(bsp&&!p.sync())return false;
+   if(o->rtc_calendar&&q==UINT64_C(0x710000)&&
+      (lrtc_calendar_register(d.rtc.rtc.index)||d.rtc.rtc.index==11)){
+    uint8_t bytes[15];size_t count=p.fetch(rip,bytes);
+    if(!vmx_scalar_io_encoding(q,len,bytes,count))return false;
+    return fcr_io(&d.rtc,g,rip,(unsigned)(cs&3),30,q,(unsigned)len,
+                  *p.epoch,*p.reference,0,p.commit);
+   }
+   const auto index=d.rtc.rtc.index;
+   fcr_access_kind kind;
+   const char *before,*after;
+   if(q==UINT64_C(0x700008)){
+    kind=FCR_READ_INDEX;before="OVMF.CMOS_INDEX actual_bytes available=";after="OVMF.CMOS_INDEX result=";
+   }else if(q==UINT64_C(0x710008)&&(index==1||index==3||index==5)){
+    kind=FCR_READ_ALARM;before="OVMF.CMOS_ALARM_READ actual_bytes available=";after="OVMF.CMOS_ALARM_READ result=";
+   }else if(q==UINT64_C(0x710000)&&index!=15){
+    kind=index==13?FCR_WRITE_VALID:FCR_WRITE_RATE;
+    before="OVMF.CMOS_FIXED_WRITE actual_bytes available=";after="OVMF.CMOS_FIXED_WRITE result=";
+   }else{
+    return fcr_io(&d.rtc,g,rip,(unsigned)(cs&3),30,q,len,*p.epoch,*p.reference,0,p.commit);
+   }
+    fat_exit e{};e.rip=rip;e.qualification=q;e.reason=30;e.rflags=flags;
+    e.blocking=blocking;e.pending_debug=pending_debug;e.vectoring=static_cast<uint32_t>(vector);
+    uint64_t dr7,event;uint8_t bytes[15];size_t available=p.fetch(rip,bytes);
+    p.trace(before);p.number(available);
+    for(size_t i=0;i<available;i++){p.trace(" byte=");p.number(bytes[i]);}
+    p.trace(" len=");p.number(len);p.trace(" actual_dx=");p.number(g[3]&0xffff);
+    p.trace(" index=");p.number(d.rtc.rtc.index);p.trace(" private_nmi_mask=");p.number(d.rtc.rtc.nmi_mask);
+    p.trace(" flags=");p.number(flags);p.trace(" blocking=");p.number(blocking);
+    p.trace(" pending_debug=");p.number(pending_debug);p.trace(" before_rax=");p.number(g[0]);p.trace("\n");
+    if(!o->bsp->irq_session.ready||(bsp&&!o->irq_identity())||!syle::diag::ok()||
+       !o->read(0x681a,&dr7)||!o->read(0x4016,&event))return false;
+    e.dr7=dr7;e.entry_event=(uint32_t)event;
+    const auto result=fcr_access(kind,&d.rtc_access,&d.rtc,g,&e,len,(unsigned)(cs&3),bytes,available,true,0,p.commit);
+    p.trace(after);p.number((uint64_t)(int64_t)result);
+    p.trace(" after_rax=");p.number(g[0]);p.trace(" index=");p.number(d.rtc.rtc.index);
+    p.trace(" private_nmi_mask=");p.number(d.rtc.rtc.nmi_mask);
+    p.trace(" owner_pending=");p.number(o->bsp->irq_session.owner.pending);
+    p.trace(" owner_ISR=");p.number(o->bsp->irq_session.owner.in_service);p.trace("\n");
+    if(result==FAT_FATAL){o->bsp->irq_session.failed=true;fti_quarantine(&o->bsp->irq_session.owner);}
+    return result==FAT_COMMITTED;
 }

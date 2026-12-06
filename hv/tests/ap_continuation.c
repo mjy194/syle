@@ -22,10 +22,16 @@ static bool fail_collect,fail_dispatch,clock_read;
 #define FW_AP_RUN() (++runs, LVS_EXIT)
 static bool firmware_ap_collect_exit(enum lvs_result result,unsigned vector){assert(result==LVS_EXIT);++collects;received_vector=vector;return !fail_collect;}
 static bool firmware_ap_dispatch_entry(void){++dispatches;return !fail_dispatch;}
-static bool linux_clock_read_exit(uint64_t reason){(void)reason;return clock_read;}
-#ifdef SYLE_NESTED_VMX
-static bool linux_nested_register_exit(uint64_t reason){return reason==23;}
-#endif
+static bool read_field(void *ctx,uint32_t field,uint64_t *out){
+ assert(!ctx);
+ switch(field){
+ case 0x6820:*out=clock_read?0:0x200;return true;
+ case 0x2400:*out=0xfed000f0;return true;
+ case 0x6400:*out=1;return true;
+ case 0x440e:*out=1u<<10;return true;
+ default:return false;
+ }
+}
 static bool fail_prepare;
 static bool firmware_ap_failure(const char *step,bool entered){(void)step;(void)entered;++failures;return false;}
 static bool firmware_ap_prepare_entry(unsigned *vector){++prepares;*vector=33;return !fail_prepare;}
@@ -65,7 +71,7 @@ static bool firmware_ap_dispatch_burst(bool collected,unsigned vector){
   .ap=&firmware_ap,.handoff=&firmware_vm.smp.handoff,.cpu_count=FW_CPU_COUNT,
   .reference=&firmware_vm.bsp.firmware_apic.reference,.windows_policy=profile->win_guest_policy,
   .runtime_smp=profile->runtime_smp,.collect=collect,.dispatch=firmware_ap_dispatch_entry,
-  .clock_read=linux_clock_read_exit,.prepare=firmware_ap_prepare_entry,.failure=firmware_ap_failure,
+  .read_field=read_field,.prepare=firmware_ap_prepare_entry,.failure=firmware_ap_failure,
 #ifdef SYLE_RUNTIME_SMP
   .update_tsc=firmware_ap_tsc_update,.scaled_ap_slots=&firmware_vm.smp.scaled_ap_slots,
 #endif
@@ -73,7 +79,7 @@ static bool firmware_ap_dispatch_burst(bool collected,unsigned vector){
   .stopping=stopping,
 #endif
 #ifdef SYLE_NESTED_VMX
-  .nested=nested,.nested_register=linux_nested_register_exit,
+  .nested=nested,
 #endif
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
   .sample_clock=sample_clock,
@@ -94,11 +100,17 @@ static void reset(void){
 int main(void){
  reset();assert(firmware_ap_dispatch_burst(false,32)&&runs==1&&collects==1&&dispatches==1&&received_vector==32);
  reset();assert(firmware_ap_dispatch_burst(true,32)&&!runs&&!collects&&dispatches==1);
- reset();clock_read=true;assert(firmware_ap_dispatch_burst(false,32)&&runs==4&&dispatches==4&&received_vector==0);
+ reset();clock_read=true;firmware_ap.last_reason=16;
+ assert(firmware_ap_dispatch_burst(false,32));
+#ifdef SYLE_RUNTIME_SMP
+ assert(runs==5&&dispatches==5&&received_vector==33);
+#else
+ assert(runs==4&&dispatches==4&&received_vector==0);
+#endif
  reset();fail_collect=true;assert(!firmware_ap_dispatch_burst(false,32)&&runs==1&&!dispatches);
  reset();fail_dispatch=true;assert(!firmware_ap_dispatch_burst(true,32)&&!runs&&dispatches==1);
 #ifdef SYLE_NESTED_VMX
- reset();firmware_vm.nested_enabled=true;firmware_vm.nested[0].vmcs.active=true;firmware_ap.last_reason=23;
+ reset();clock_read=true;firmware_vm.nested_enabled=true;firmware_vm.nested[0].vmcs.active=true;firmware_ap.last_reason=23;
  assert(firmware_ap_dispatch_burst(false,0)&&runs==16&&dispatches==16);
 #endif
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)

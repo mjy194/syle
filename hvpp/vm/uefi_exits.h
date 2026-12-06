@@ -16,7 +16,19 @@ enum syle_uefi_port {
 };
 struct syle_bus_bsp_piix;
 struct syle_bus_pt_cfg;
+struct firmware_smp_state;
+struct firmware_vcpu_execution;
+struct syle_console_io;
+struct syle_pci_pt_access_io;
 struct syle_uefi_pio {
+    struct vm_device_state *devices;
+    struct firmware_memory *memory;
+    struct firmware_smp_state *smp_state;
+    struct firmware_vcpu_execution *bsp;
+    const struct syle_console_io *console_io;
+    const struct syle_pci_pt_access_io *pt_io;
+    bool fwcfg_info, rtc_calendar;
+    bool (*irq_identity)(void);
     struct syle_vm_handle vm;
     const struct syle_bus_bsp_piix *piix;
     const struct syle_bus_pt_cfg *pt_cfg;
@@ -27,13 +39,16 @@ struct syle_uefi_pio {
     bool disk, console, smp, ps2, pic_active, irq_ready, irq_masked;
     bool (*retiring)(uint64_t,uint64_t,uint64_t,bool *);
     bool (*pt_port)(uint64_t,bool);
-    bool (*console_port)(uint16_t);
     bool (*write)(uint32_t,uint64_t);
     bool (*handle)(enum syle_uefi_port,const struct firmware_exit_frame *,unsigned);
     void (*trace)(const char *);
 };
 bool syle_uefi_pio_exit(const struct firmware_exit_frame *, const struct syle_uefi_pio *);
+bool syle_uefi_cmos(const struct syle_uefi_pio *, uint64_t gpr[15], const struct firmware_exit_frame *, bool bsp);
+bool syle_uefi_fwcfg(const struct syle_uefi_pio *, const struct firmware_exit_frame *);
+struct syle_bus_ap_mmio;
 struct syle_uefi_mmio {
+    const struct syle_bus_ap_mmio *devices;
     struct firmware_memory *memory;
     uint64_t caps;
     bool legacy_pic_quiet;
@@ -41,12 +56,9 @@ struct syle_uefi_mmio {
     uint64_t *gpr;
     bool (*read)(uint32_t,uint64_t *);
     bool (*cpu_query)(uint32_t *,uint32_t *);
-    bool (*pt_address)(uint64_t,bool);
-    bool (*pt)(const struct fmm_memory *,const struct fat_exit *,uint64_t *,unsigned);
     bool (*irq_handoff)(void);
     bool (*irq)(const struct fmm_memory *,const struct fat_exit *,uint64_t,uint64_t *);
     bool (*icr)(const struct fmm_memory *,const struct fat_exit *);
-    bool (*hpet)(const struct fmm_memory *,const struct fat_exit *,uint64_t *);
     bool (*lapic)(const struct fmm_memory *,const struct fat_exit *);
     const struct syle_uefi_legacy_mmio *legacy;
     void (*trace)(const char *);

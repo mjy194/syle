@@ -41,7 +41,10 @@ namespace {
     void discard_text(const char *) {}
     void discard_hex(uint64_t) {}
     bool write(uint32_t field, uint64_t value) {
-        assert(field == 0x681e || field == 0x6820 || field == 0x681c);
+        assert(field == 0x681e || field == 0x6820 || field == 0x681c ||
+               field == 0x4016 || field == 0x4018 || field == 0x401a);
+        if (field == 0x4016 && value == 0x80000b0d)
+            ++gpes;
         last_write = value;
         return ++writes != fail_write;
     }
@@ -87,11 +90,6 @@ namespace {
         assert(rip == 0x1000 && addr == 0x555 && len == 3 && scaled);
         ++invalidations;
         return invlpg_ok;
-    }
-    bool inject_gp(firmware_vcpu_execution *, uint64_t flags) {
-        assert(flags == 0x202);
-        ++gpes;
-        return true;
     }
     bool commit_fail() {
         ++commits;
@@ -176,7 +174,7 @@ int main() {
     o.debug_gate = debug_gate;
     o.invlpg = invlpg;
     o.scaled_tsc = true;
-    o.inject_gp = inject_gp;
+    o.inject_gp = true;
     o.commit_failed = commit_fail;
     o.trace_text = discard_text;
     o.trace_hex = discard_hex;
@@ -280,7 +278,7 @@ int main() {
     cpu.mode.cr4 = FCM_OSXSAVE;
     assert(syle_bsp_exit(&cpu, &f, &o) && cpu.native.guest_xcr0 == 3);
     cpu.native.gpr[2] = 1;
-    assert(syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
+    assert(syle_bsp_exit(&cpu, &f, &o) && gpes == 1 && cpu.gp.pending);
     profile.win_guest_policy = false;
     assert(!syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
     auto traced_read = [](void *, uint32_t k, uint64_t *v) { return read(k, v); };

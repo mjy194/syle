@@ -3,6 +3,7 @@
 #include "../../hv/linux_host_clock_runtime.h"
 #include "umach.hpp"
 #include "firmware_start.h"
+#include "../vm/persistent_runtime.h"
 #include "../../hv/uefi_control_abi.h"
 
 #include <cstddef>
@@ -330,7 +331,7 @@ bool syle::mach::install() noexcept {
     if (!io || !io->ctx || !io->state || io->state->installed || !io->ready || !io->ready(io->ctx) ||
         !io->prepare || !io->start || !io->stop_in_host || !io->release || !io->installed ||
         !io->memory_ops || !io->bsp_native || !io->bsp_host_dirty || !io->fatal ||
-        !io->profile || !io->drain ||
+        !io->profile ||
         !io->snapshot || !io->stopped || !io->failure)
         return false;
     constexpr hv_instance_resources resources{
@@ -390,7 +391,7 @@ int syle_uefi_control_run(syle_uefi_control_io *io, bool resuming) {
 int syle_uefi_control_stop(syle_uefi_control_io *io) {
     auto &s = *io->state;
     if (s.prepared && !s.failed && !s.paused) {
-        if (!io->drain(io->ctx) ||
+        if ((io->block_job && !syle_persistent_drain(static_cast<firmware_vm *>(io->ctx), io->block_job)) ||
             !(s.running ? syle_uefi_machine_quiesce() : quiesce_firmware(*io)) ||
             !(s.running ? syle_uefi_machine_flush_storage() : flush_firmware(*io)) ||
             !io->snapshot(io->ctx, &s.stop_hash)) {

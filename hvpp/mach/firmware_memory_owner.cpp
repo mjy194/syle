@@ -1,6 +1,7 @@
 #include "managed_telemetry.h"
 #include "../../hv/uefi_control_abi.h"
 #include "firmware_memory_owner.h"
+#include "../vm/persistent_runtime.h"
 #include "mach_mem_api.h"
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
@@ -55,11 +56,11 @@ enum syle_firmware_release_phase syle_firmware_release_prepare(struct firmware_v
   if(!fwm_cpp_query(vm->memory,&info))return SYLE_FIRMWARE_RELEASE_BLOCKED;
   if(info.phase==fwm_cpp_failed||info.phase==fwm_cpp_closing||info.phase==fwm_cpp_quarantined)*o->warm=false;
  }
- if(o->drain&&!o->drain(vm))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+ if(o->block_job&&!syle_persistent_drain(vm,o->block_job))return SYLE_FIRMWARE_RELEASE_BLOCKED;
  if(!syle_firmware_work_idle(vm))return SYLE_FIRMWARE_RELEASE_BLOCKED;
  if(!o->warm||!*o->warm){
   if(o->shutdown_pt&&(o->pt_active()||o->dma_active())&&!o->shutdown_pt())return SYLE_FIRMWARE_RELEASE_BLOCKED;
-  if(vm->devices->backing.store.sectors&&!o->store_close(vm))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+  if(vm->devices->backing.store.sectors&&!host_block_close(&vm->devices->backing))return SYLE_FIRMWARE_RELEASE_BLOCKED;
  }
  return SYLE_FIRMWARE_RELEASE_READY;
 }

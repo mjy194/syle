@@ -57,7 +57,6 @@ struct syle_uefi_control_io *syle_uefi_control_provider(void) {
         .bsp_host_dirty = &firmware_vm.bsp.state.host_dirty, .fatal = fixture_fatal,
         .ready = ready, .installed = installed, .prepare = fake_prepare, .start = fake_start,
         .release = fake_release, .stop_in_host = fake_stop, .profile = profile,
-        .drain = succeeds,
         .snapshot = snapshot, .stopped = stopped, .failure = failure,
     };
     return &io;

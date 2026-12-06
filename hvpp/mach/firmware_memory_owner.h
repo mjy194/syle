@@ -32,11 +32,10 @@ enum syle_firmware_release_phase {
 };
 struct syle_firmware_release_io {
  bool *warm;
- bool (*drain)(struct firmware_vm *);
+ void (*block_job)(void *);
  bool (*pt_active)(void);
  bool (*dma_active)(void);
  bool (*shutdown_pt)(void);
- bool (*store_close)(struct firmware_vm *);
  uint64_t (*pages)(void);
  void (*log)(const char *);
 };

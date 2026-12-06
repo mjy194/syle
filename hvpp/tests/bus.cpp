@@ -121,22 +121,4 @@ int main() {
     f.reject = false;
     b.tick(200);
     assert(!b.poll_irq(vec, dest) && f.calls == fault_calls && f.now == 150);
-
-    // Exercise the bridge used by trapped PCI BAR operations, with writes and reads.
-    const auto pt = [](void *ctx, uint64_t addr, unsigned w, bool io, bool write, uint64_t *v) {
-        auto &out = *static_cast<fixture *>(ctx);
-        ++out.calls;
-        out.address = addr;
-        out.width = w;
-        out.last = io ? port : bar;
-        out.write = write;
-        *v = 0x9abc;
-        return !out.reject;
-    };
-    assert(syle_bus_passthrough(&f, pt, 0x200, 2, true, false, &val));
-    assert(f.address == 0x200 && f.width == 2 && f.last == port && val == 0x9abc);
-    assert(syle_bus_passthrough(&f, pt, 0x90000000, 8, false, true, &val) && f.last == bar && f.write);
-    f.reject = true;
-    val = 0x1234;
-    assert(!syle_bus_passthrough(&f, pt, 0x90000000, 8, false, false, &val) && val == 0x1234);
 }

@@ -48,20 +48,9 @@ static void persistent_job(void *context){
  syle_persistent_job(context,&ops);
 }
 
-static bool persistent_busy(const struct firmware_vm *vm){
- const struct syle_persistent_work_ops ops={.busy=firmware_block_work_busy};
- return syle_persistent_busy(&vm->devices->backing,vm->devices->state?&vm->devices->state->block_work:0,vm->devices->disk,&ops);
-}
-static bool persistent_service(struct firmware_vm *vm){
- const struct syle_persistent_work_ops ops={.service=firmware_block_work_service};
- return syle_persistent_service(&vm->devices->backing,vm->devices->state?&vm->devices->state->block_work:0,
-                                vm->devices->disk,persistent_job,vm,&ops);
-}
-static bool persistent_drain(struct firmware_vm *vm){
- const struct syle_persistent_work_ops ops={firmware_block_work_busy,firmware_block_work_service};
- return syle_persistent_drain(&vm->devices->backing,vm->devices->state?&vm->devices->state->block_work:0,
-                              vm->devices->disk,persistent_job,vm,&ops);
-}
+static bool persistent_busy(const struct firmware_vm *vm){return syle_persistent_busy(vm);}
+static bool persistent_service(struct firmware_vm *vm){return syle_persistent_service(vm,persistent_job);}
+static bool persistent_drain(struct firmware_vm *vm){return syle_persistent_drain(vm,persistent_job);}
 int main(void){
  /* Retained host storage can outlive the retired VM bank between warm starts. */
  assert(persistent_drain(&a));

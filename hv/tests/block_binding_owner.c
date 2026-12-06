@@ -32,16 +32,14 @@ bool vrwt_init(struct vrwt *disk,struct vro_io io,struct vrw_store store){
  return init_ok;
 }
 static bool persistent_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *seed,size_t size,bool retain){
- const struct syle_persistent_block_ops ops={host_block_bind,host_block_take,host_block_close,vrwt_init};
 #ifdef SYLE_BOOT_PERF
- return syle_persistent_init(&vm->devices->backing,vm->devices->disk,io,seed,size,retain,&boot_store,true,&ops);
+ return syle_persistent_init(&vm->devices->backing,vm->devices->disk,io,seed,size,retain,&boot_store,true);
 #else
- return syle_persistent_init(&vm->devices->backing,vm->devices->disk,io,seed,size,retain,0,false,&ops);
+ return syle_persistent_init(&vm->devices->backing,vm->devices->disk,io,seed,size,retain,0,false);
 #endif
 }
 static bool persistent_store_close(struct firmware_vm *vm){
- const struct syle_persistent_block_ops ops={.close=host_block_close};
- return syle_persistent_store_close(&vm->devices->backing,&ops);
+ return host_block_close(&vm->devices->backing);
 }
 static bool prepare(struct firmware_vm *vm,bool retain){
  static const uint8_t seed=0;

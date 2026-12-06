@@ -1,4 +1,5 @@
 #include "bsp_exits.hpp"
+#include "exception_handler.hpp"
 #include "firmware_observe.h"
 #include "../support/diag.hpp"
 
@@ -24,6 +25,19 @@ namespace syle::vm_runtime {
             const firmware_exit_frame &frame;
             const syle_bsp_exit_ops &ops;
         };
+
+        bool inject_gp(firmware_vcpu_execution &cpu, uint64_t flags, const syle_bsp_exit_ops &o) {
+            if (!o.inject_gp || !o.read || !o.write)
+                return false;
+            return exception_inject_gp(cpu.gp, cpu.legacy_pic.runtime.inflight, cpu.irq_window.armed,
+                                       cpu.legacy_pic.window, flags, const_cast<syle_bsp_exit_ops *>(&o),
+                [](void *raw, uint32_t field, uint64_t *out) {
+                    return static_cast<const syle_bsp_exit_ops *>(raw)->read(field, out);
+                },
+                [](void *raw, uint32_t field, uint64_t value) {
+                    return static_cast<const syle_bsp_exit_ops *>(raw)->write(field, value);
+                });
+        }
 
         bool cpuid_query(void *ctx, uint32_t leaf, uint32_t sub, cpu_cpuid_result *out) {
             auto &c = *static_cast<cpuid_call *>(ctx);
@@ -212,7 +226,7 @@ namespace syle::vm_runtime {
                 const auto value = (uint64_t{static_cast<uint32_t>(cpu.native.gpr[3])} << 32) |
                                    static_cast<uint32_t>(cpu.native.gpr[0]);
                 if (!fcm_xcr0_write(&cpu.native.guest_xcr0, cpu.native.gpr[2], value))
-                    return o.inject_gp && o.inject_gp(&cpu, f.flags);
+                    return inject_gp(cpu, f.flags, o);
                 return o.write(0x681e, f.rip + f.len);
             }
             case 15: {
@@ -222,7 +236,7 @@ namespace syle::vm_runtime {
                     gpm_retire_rdpmc(&cpu.native.pmu, cpu.native.pmu_available, cpu.native.gpr, f.cs & 3, cpu.mode.cr4,
                                      f.rip, f.len, f.flags, false, const_cast<syle_bsp_exit_ops *>(&o), write_vmcs);
                 if (result == GPM_INSTRUCTION_GP)
-                    return o.inject_gp && o.inject_gp(&cpu, f.flags);
+                    return inject_gp(cpu, f.flags, o);
                 return result == GPM_INSTRUCTION_COMMITTED;
             }
             default:

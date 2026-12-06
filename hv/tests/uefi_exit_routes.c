@@ -1,5 +1,7 @@
 #include "../../hvpp/vm/uefi_exits.h"
 #include "../../hvpp/vm/bus_legacy.h"
+#include "../../hvpp/vm/devices/state.h"
+#include "../../hvpp/vm/hpet_runtime.h"
 #include "../../hvpp/vm/devices/firmware_piix_pm.h"
 #include "../firmware_mmio_memory.h"
 #include "../firmware_irq_apic.h"
@@ -13,12 +15,19 @@ static bool allowed=true, claim_port, claim_mmio, handoff;
 static uint64_t gpr[15];
 static void trace(const char *s){assert(s);}
 static void number(uint64_t n){(void)n;}
-static bool pci_port(uint16_t port){return port==0x300;}
+static struct vm_device_state devices;
+bool fcon_port(const struct fcon_state *state,uint16_t port){assert(state==&devices.console);return port==0x300;}
 static bool pt(uint64_t addr,bool port){return port?addr==0xe0:claim_mmio;}
 static bool write(uint32_t field,uint64_t value){assert(field==0x681e&&value==0x1001);++writes;return allowed;}
 static bool exec_port(enum syle_uefi_port route,const struct firmware_exit_frame *frame,unsigned port){
  assert(frame->rip==0x1000&&frame->len==1&&port==frame->q>>16);
  ++calls;kind=(unsigned)route;return allowed;
+}
+bool syle_uefi_cmos(const struct syle_uefi_pio *o,uint64_t g[15],const struct firmware_exit_frame *f,bool bsp){
+ assert(o->devices==&devices&&g==gpr&&bsp);return exec_port(SYLE_UEFI_CMOS,f,f->q>>16);
+}
+bool syle_uefi_fwcfg(const struct syle_uefi_pio *o,const struct firmware_exit_frame *f){
+ assert(o->devices==&devices);return exec_port(SYLE_UEFI_FWCFG,f,f->q>>16);
 }
 static bool retiring(uint64_t rip,uint64_t q,uint64_t len,bool *handled){
  assert(rip==0x1000);*handled=claim_port;if(*handled){assert(len==1);++calls;kind=100;assert(q);}return allowed;
@@ -42,14 +51,16 @@ static bool effect(unsigned tag,const struct fmm_memory *m,const struct fat_exit
  ++calls;kind=tag;return allowed;
 }
 static bool irq_handoff(void){++writes;return allowed;}
-static bool mmio_pt(const struct fmm_memory *m,const struct fat_exit *e,uint64_t *g,unsigned cpu){
+bool syle_pci_pt_cpu_mmio(struct syle_pci_pt_failure *failure,const struct fmm_memory *m,const struct fat_exit *e,uint64_t *g,unsigned cpu,const struct syle_pci_pt_access_io *ops){
+ (void)failure;(void)ops;
  assert(g==gpr&&!cpu);return effect(200,m,e);
 }
 static bool irq(const struct fmm_memory *m,const struct fat_exit *e,uint64_t page,uint64_t *g){
  assert(g==gpr&&page==(address&~UINT64_C(4095)));return effect(201,m,e);
 }
 static bool icr(const struct fmm_memory *m,const struct fat_exit *e){return effect(202,m,e);}
-static bool hpet(const struct fmm_memory *m,const struct fat_exit *e,uint64_t *g){
+bool syle_bus_hpet_mmio(const struct syle_bus_ap_mmio *ops,const struct fmm_memory *m,const struct fat_exit *e,uint64_t *g){
+ assert(ops->clock && ops->pt_address==pt);
  assert(g==gpr);return effect(203,m,e);
 }
 static bool lapic(const struct fmm_memory *m,const struct fat_exit *e){return effect(204,m,e);}
@@ -90,7 +101,7 @@ int main(void){
  const struct syle_bus_pt_cfg pci={.address=0x80002810,.fetch=fetch,.config=pci_cfg,.commit=commit};
  struct syle_uefi_pio p={
   .vm={.owner=gpr},.piix=&piix,.pt_cfg=&pci,.read=read,.gpr=gpr,.elcr=elcr,.disk=true,.console=true,.smp=true,.ps2=true,.irq_ready=true,.irq_masked=true,
-  .retiring=retiring,.pt_port=pt,.console_port=pci_port,.write=write,.handle=exec_port,.trace=trace,
+  .retiring=retiring,.pt_port=pt,.devices=&devices,.write=write,.handle=exec_port,.trace=trace,
  };
  claim_port=true;check_port(&p,0x64,100);claim_port=false;
  check_port(&p,0x64,SYLE_UEFI_PS2);check_port(&p,0x3f8,SYLE_UEFI_ISA);check_port(&p,0x70,SYLE_UEFI_CMOS);
@@ -107,10 +118,12 @@ int main(void){
  assert(!syle_uefi_pio_exit(&f,&p)&&elcr[0]==0&&!writes);
  gpr[0]=0x80;assert(syle_uefi_pio_exit(&f,&p)&&elcr[0]==0x80&&writes==1);
  f.len=16;calls=0;assert(!syle_uefi_pio_exit(&f,&p)&&!calls);
- struct syle_uefi_mmio m={
+ const struct syle_hpet_clock_io clock={0};
+ const struct syle_bus_ap_mmio mmio={.pt_address=pt,.clock=&clock};
+ struct syle_uefi_mmio m={.devices=&mmio,
    .caps=UINT64_C(1)<<22,.legacy_pic_quiet=true,.handoff=&handoff,.gpr=gpr,
-   .read=read,.cpu_query=cpu_query,.pt_address=pt,.pt=mmio_pt,.irq_handoff=irq_handoff,
-   .irq=irq,.icr=icr,.hpet=hpet,.lapic=lapic,.legacy=&legacy,.trace=trace,.number=number,
+   .read=read,.cpu_query=cpu_query,.irq_handoff=irq_handoff,
+   .irq=irq,.icr=icr,.lapic=lapic,.legacy=&legacy,.trace=trace,.number=number,
  };
  f=(struct firmware_exit_frame){.rip=0x1000,.len=2};
  for(unsigned i=1;i<=18;++i){

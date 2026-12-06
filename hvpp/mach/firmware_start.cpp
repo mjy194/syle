@@ -2,6 +2,7 @@
 #include "firmware_start.h"
 #include "mach_mem_api.h"
 #include "../vm/runtime_abi.h"
+#include "../vm/persistent_runtime.h"
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
 #include "../../include/syle/guest_control.h"
@@ -34,8 +35,8 @@ int syle_firmware_start(struct firmware_vm *vm,struct syle_firmware_start_state 
      vm->devices->state->block_work.checkpoint_pending=true;
      vm->devices->state->block_work.shutdown_barrier=true;
     }
-    if(!o->service(vm)){s->resume_pending_s5=false;return o->failed(vm,__LINE__);}
-    if(o->busy(vm)){
+    if(!o->block_job||!syle_persistent_service(vm,o->block_job)){s->resume_pending_s5=false;return o->failed(vm,__LINE__);}
+    if(syle_persistent_busy(vm)){
      if(resuming){s->resume_pending_s5=true;s->resume_pending_hash=resume_hash;vm->control.paused=false;}
      vm->control.running=true;return result;
     }
