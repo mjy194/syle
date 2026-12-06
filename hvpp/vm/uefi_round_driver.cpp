@@ -167,3 +167,26 @@ bool syle_uefi_round_build(syle_uefi_round_io *io, vm_run_ops *out) {
             syle::uefi_round::completion_allowance};
     return true;
 }
+
+#include "../../hv/core/firmware_smp.h"
+
+extern "C" void syle_plan_peer_completion(struct firmware_smp_state *smp,struct syle_uefi_peer_completion *plan,
+                                          const struct syle_peer_completion_ops *ops){
+    plan->count=ops->count;
+    if(ops->run_runtime_group){
+        plan->runtime_parallel=smp->cycle_parallel_l1;
+        plan->scheduled=smp->cycle_schedule_peers;
+        plan->after_receipt=plan->runtime_parallel&&smp->cycle_run_peers_after_receipt;
+        plan->local_turn=&smp->local_ap_turn;
+        plan->host_cpus=ops->host_cpus;
+        plan->run_runtime_group=ops->run_runtime_group;
+        return;
+    }
+    plan->after_receipt=smp->cycle_run_peers_after_receipt;
+    plan->candidates[0]=static_cast<uint64_t>(smp->cycle_parallel_aps);
+    plan->candidates[1]=static_cast<uint64_t>(smp->cycle_parallel_aps>>64);
+    plan->select=ops->select;
+    plan->runnable=ops->runnable;
+    plan->step=ops->step;
+    plan->group=ops->group;
+}

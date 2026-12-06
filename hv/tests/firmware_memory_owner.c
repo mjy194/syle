@@ -1,3 +1,4 @@
+#include "../../hvpp/mach/firmware_memory_owner.h"
 #include "../../hvpp/mach/umach.h"
 #include "firmware_vm_fixture.h"
 #include "../core/firmware_host_pool.h"
@@ -155,7 +156,204 @@ bool syle_uefi_machine_reap(void) {
     return !fail_machine_reap && (!machine_configs || fmg_uefi_release_all(&firmware_vm));
 }
 
-#include "managed_memory.inc"
+static void fmg_uefi_clear_devices(struct firmware_vm *vm){firmware_vm_bind_devices(vm,NULL);}
+static bool fmg_uefi_release_all(void *ctx){
+ return syle_firmware_unbind_devices(ctx,syle_vm_unbind_devices,fmg_uefi_clear_devices);
+}
+static uint64_t fmg_pages(void){return pmm_get_stats().allocated_pages;}
+static bool fmg_create_devices(struct firmware_vm *vm){
+ firmware_vm_bind_devices(vm,syle_vm_create_devices());
+ return vm->devices->state!=NULL;
+}
+static bool fmg_reserve(void *ctx,uint64_t profile,bool *retain,uint64_t *baseline){
+ struct firmware_vm *vm=ctx;
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+ if(!syle_firmware_work_idle(vm))return false;
+ vm->vcpu_count=host_pool.count;
+#endif
+ const struct fwm_cpp_lifecycle_ops memory={vm,fmg_memory_can_release,fmg_memory_can_retain,fmg_memory_quiescent,fmg_memory_invalidate};
+ const struct syle_firmware_reserve_ops ops={
+  .resources_ready=&host_pool.resources.resources_ready,.memory=&memory,
+  .create_devices=fmg_create_devices,.fresh=fmg_fresh_domain,.pages=fmg_pages,
+#ifdef SYLE_RUNTIME_SMP
+  .runtime_smp=true,.vcpu_default=SYLE_GUEST_VCPU_COUNT,.capacity=FW_CPU_CAPACITY,
+#endif
+#ifdef SYLE_NESTED_VMX
+  .nested=true,
+#ifdef SYLE_RUNTIME_SMP
+  .nested_capacity=NESTED_L1_CPUS,
+#endif
+#endif
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+  .retain=win_warm_restart,
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+  .display_reset=firmware_display_reset,
+#endif
+ };
+ return syle_firmware_reserve(vm,profile,retain,baseline,&ops);
+}
+static void fmg_prepare_failed(void *ctx){
+ (void)ctx;
+ log_text("FMG.CREATE_FAILED stage=");log_hex(host_pool.bsp.host.open_stage);log_text("\n");
+ fmg_dump_failure_log();
+}
+static void fmg_prepare_started(void *ctx){
+ (void)ctx;
+#ifdef SYLE_BOOT_PERF
+ perf_begin();
+#endif
+}
+#ifdef SYLE_GUEST_SMP
+static void fmg_report_ap_create(const struct firmware_vm *vm){
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+  log_text("FMG.AP parked vmcs=");log_hex(vm->aps[id-1].page);
+  log_text(" ept=");log_hex(vm->memory->eptp);log_text(" cpu=");log_hex(id);log_text("\n");
+ }
+}
+#endif
+static bool fmg_activate(void *ctx){
+ const struct syle_firmware_activate_ops ops={
+  .prepare=fmg_prepare_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,.bind_dispatch=fmg_bind_dispatch,
+#ifdef SYLE_GUEST_SMP
+  .report_aps=fmg_report_ap_create,
+#endif
+ };
+ return syle_firmware_activate(ctx,&ops);
+}
+static void fmg_prepare_complete(void *ctx){
+ const struct firmware_vm *vm=ctx;
+ log_text("FMG.CREATE generation=");log_hex(vm->control.generation);log_text(" vmcs=");log_hex(host_pool.bsp.host.vmcs.page);log_text(" ept=");log_hex(vm->memory->eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-vm->control.baseline_pages);log_text("\n");
+ host_log_checkpoint();
+}
+static int fmg_prepare(void *ctx,uint64_t profile){
+ if(ctx!=&firmware_vm)return 1;
+ struct host_context saved=fmg_enter();
+ int result=syle_uefi_control_prepare(syle_uefi_control_provider(),profile);
+ fmg_leave(&saved);
+ return result;
+}
+static int fmg_release(void*ctx){
+ if(ctx!=&firmware_vm)return 1;
+ struct firmware_vm *vm=ctx;
+ struct host_context saved=fmg_enter();int result=1;
+ if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
+ const struct syle_firmware_release_io ops={
+  .pages=fmg_pages,.log=log_text,.store_close=persistent_store_close,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+  .warm=&win_warm_restart,
+#endif
+#ifdef SYLE_BOOT_PERF
+  .drain=persistent_drain,
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  .pt_active=pci_pt_active,.dma_active=host_dma_active,.shutdown_pt=pci_pt_shutdown,
+#endif
+ };
+ enum syle_firmware_release_phase phase=syle_firmware_release_prepare(vm,&ops);
+ if(phase!=SYLE_FIRMWARE_RELEASE_READY){result=phase==SYLE_FIRMWARE_RELEASE_IDLE?0:1;goto done;}
+#ifdef SYLE_RUNTIME_SMP
+ log_text("FMG.SMP_CLOCK scaled_ap_slots=");log_hex(vm->smp.scaled_ap_slots);
+ log_text(" idle_bsp_skips=");log_hex(vm->smp.idle_bsp_skips);log_text("\n");
+#endif
+#ifdef SYLE_TRACE_L1_LATENCY
+ for(unsigned id=0;id<FW_CPU_COUNT;id++){
+  const struct l1_latency *t=&l1_latency[id];
+  if(!t->end)continue;
+  log_text("L1.LAT cpu=");log_hex(id);log_text(" span=");log_hex(t->end-t->begin);
+  log_text(" ready_wait=");log_hex(t->wait);log_text(" ready_max=");log_hex(t->wait_max);
+  log_text(" slots=");log_hex(t->slots);log_text(" pauses=");log_hex(t->pauses);
+  log_text(" poll_max=");log_hex(t->poll_delay_max);log_text(" inject_max=");log_hex(t->inject_delay_max);
+  log_text(" irqs=");log_hex(t->irqs);log_text(" irq_tail=");log_hex(t->last_irq?t->end-t->last_irq:0);
+  log_text(" periodic=");log_hex(t->timer_periodic);log_text(" oneshot=");log_hex(t->timer_oneshot);
+  log_text(" blocked_age=");log_hex(t->blocked_age);log_text(" blocked_gate=");log_hex(t->blocked_gate);
+  log_text(" blocked_rip=");log_hex(t->blocked_rip);log_text(" blocked_exit=");log_hex(t->blocked_exit);
+  log_text(" blocked_mmio=");log_hex(t->blocked_operand);
+  log_text("\n");
+ }
+#endif
+#ifdef SYLE_NESTED_VMX
+ nested_drop_all(false);
+#endif
+#ifdef SYLE_GUEST_SMP
+#ifdef SYLE_HOST_PARALLEL
+ if(!fmp_release_vcpus())goto done;
+ for(unsigned id=1;id<FMP_HOST_CPUS;id++)
+  if(host_pool.aps[id-1].session.host.cpu.active&&!fmp_call(id,FMP_RELEASE_VMCS,0,0))goto done;
+
+#else
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+  uint64_t page=vm->aps[id-1].page;
+  if(page&&(!host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,page)||!release(0,page)))fatal();
+  vm->aps[id-1].page=0;
+ }
+#endif
+ for(unsigned id=1;id<FW_CPU_COUNT;id++){
+#ifdef SYLE_WINDOWS_GUEST
+  if(!vcpu_tpr_release(&vm->aps[id-1].execution.tpr,pmm_free_page))goto done;
+#endif
+  if(!syle_vm_close_cpu(id,&vm->aps[id-1].execution.state))goto done;
+  vm->aps[id-1]=(struct firmware_ap_cpu){0};
+ }
+ vm->smp=(__typeof__(vm->smp)){0};
+ vm->selected_ap=1;
+#endif
+#ifdef SYLE_FAST_REFERENCE
+ uint64_t ref_reads=host_pool.reference_clock.fast_reads;
+ if(!m2_hv_ref_stop(&clock_source))goto done;
+#endif
+ if(host_pool.bsp.host.cpu.active&&!lvh_release_vmcs(&host_pool.bsp.host))goto done;
+ if(!syle_vm_close_cpu(0,&vm->bsp.state))goto done;
+#ifdef SYLE_WINDOWS_GUEST
+#ifdef SYLE_WINDOWS_EXIT_PROFILE
+#ifdef SYLE_HOST_PARALLEL
+ for(unsigned id=0;id<FW_CPU_COUNT;id++){
+  if(win_lists[id].page&&!pmm_free_page(win_lists[id].page))goto done;
+  win_lists[id].page=0;win_lists[id].active=NULL;
+ }
+#endif
+#endif
+ if(!vcpu_tpr_release(&vm->bsp.tpr,pmm_free_page))goto done;
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+ struct fdp_stats display=firmware_display_stats();firmware_display_revoke();
+ log_text("GFX.RELEASE generation=");log_hex(vm->control.generation);log_text(" configs=");log_hex(vm->devices->state?vm->devices->state->firmware_config.graphics.configurations:0);log_text(" dma=");log_hex(vm->devices->state?vm->devices->state->firmware_config.graphics.transfers:0);log_text(" frames=");log_hex(display.frames);log_text(" pixels=");log_hex(display.pixels);log_text(" last_hash=");log_hex(display.last_hash);log_text(" scanout_revoked=");log_hex(!firmware_display_stats().active);log_text("\n");
+#endif
+ if(!syle_firmware_work_idle(vm))goto done;
+ vfr_abort(&firmware_vm.devices->disk_ram);
+ if(vm->devices->state)vm->devices->state->disk_attached=false;
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ uint64_t disk_reads=vm->devices->disk?vm->devices->disk->reads:0;
+ uint64_t disk_writes=vm->devices->disk?vm->devices->disk->writes:0;
+ uint64_t disk_flushes=vm->devices->disk?vm->devices->disk->flushes:0;
+#endif
+ phase=syle_firmware_release_finish(vm,&ops);
+ if(phase!=SYLE_FIRMWARE_RELEASE_READY){result=phase==SYLE_FIRMWARE_RELEASE_IDLE?0:1;goto done;}
+#ifdef SYLE_HOST_PARALLEL
+ fmp_report();
+#endif
+ observation_deferred=false;observation_finished=true;console_sample_quiet=false;
+#ifdef SYLE_FAST_REFERENCE
+ log_text("FMG.HOST_REFERENCE fast_reads=");log_hex(ref_reads);log_text("\n");
+#endif
+#ifdef SYLE_TRACE_L2_CLOCK
+ nested_clock_report();
+#endif
+#ifdef SYLE_WINDOWS_EXIT_PROFILE
+ log_text("FMG.WINDOWS_PROFILE hpet_exits=");log_hex(win_exit_profile[0].count);
+ log_text(" hpet_100ns=");log_hex(win_exit_profile[0].ticks);
+ log_text(" pause_exits=");log_hex(win_exit_profile[1].count);
+ log_text(" pause_100ns=");log_hex(win_exit_profile[1].ticks);log_text("\n");
+#endif
+ log_text("FMG.RELEASE generation=");log_hex(vm->control.generation);log_text(" pages_baseline=");log_hex(vm->control.baseline_pages);log_text(" pages_after=");log_hex(pmm_get_stats().allocated_pages);
+ log_text(" vmx_active=");log_hex(host_pool.bsp.host.cpu.active);log_text(" vmxon=");log_hex(host_pool.bsp.host.cpu.page);log_text(" vmcs=");log_hex(host_pool.bsp.host.vmcs.page);log_text(" ept_released=");log_hex(!vm->memory->prepared);log_text(" adapter_revoked=");log_hex(!firmware_vm.devices->disk_ram.active);
+ log_text(" reads=");log_hex(disk_reads);log_text(" writes=");log_hex(disk_writes);log_text(" flushes=");log_hex(disk_flushes);log_text(" irq5=");log_hex(vm->bsp.legacy_pic.irq5_receipts);
+ log_text(" rx_sent=");log_hex(vm->control.rx_sent);log_text(" rx_delivered=");log_hex(vm->control.rx_delivered);log_text(" tx_produced=");log_hex(vm->control.tx_produced);log_text(" tx_received=");log_hex(vm->control.tx_received);
+ log_text(" trace_failed=");log_hex(observation_trace.failed);log_text(" trace_dropped=");log_hex(observation_trace.dropped_bytes);log_text(" trace_encoded=");log_hex(observation_trace.encoded_bytes);log_text(" trace_summary_only1\n");
+ syle_uefi_control_retire(syle_uefi_control_provider());result=0;
+ done:fmg_leave(&saved);return result;
+}
+
 
 static void control_profile(void *ctx, struct syle_uefi_control_profile *profile) {
     assert(ctx == &firmware_vm);
@@ -205,13 +403,13 @@ static void clock_units(void) {
     struct lhcr_source source = {.properties = {10000000, 7, 2, true, true},
                                  .ctx = &sample, .sample = clock_sample};
     uint64_t ns = 42;
-    assert(fmg_clock_sample_ns(&source, &ns) && ns == 1500000100);
+    assert(syle_firmware_clock_sample(&source, &ns) && ns == 1500000100);
     sample.epoch = 8;
-    assert(!fmg_clock_sample_ns(&source, &ns) && ns == 1500000100);
+    assert(!syle_firmware_clock_sample(&source, &ns) && ns == 1500000100);
     sample.epoch = 7; sample.cpu = 3;
-    assert(!fmg_clock_sample_ns(&source, &ns));
+    assert(!syle_firmware_clock_sample(&source, &ns));
     sample.cpu = 2; sample.tsc = UINT64_MAX;
-    assert(!fmg_clock_sample_ns(&source, &ns));
+    assert(!syle_firmware_clock_sample(&source, &ns));
 }
 
 int main(void) {

@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/entry_adapters.h"
 #include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
@@ -37,7 +38,24 @@ static unsigned lapic_calls;
 static bool firmware_ap_failure(const char *step,bool current){(void)step;assert(!current);return false;}
 static bool linux_lapic_before(unsigned id,unsigned *value){(void)id;lapic_calls++;*value=32;return true;}
 static bool firmware_exception_read(void *ctx,uint32_t field,uint64_t *value){(void)ctx;return rd(field,value);}
-#include "adapter.inc"
+static bool firmware_ap_msr_gp(void){
+ const struct syle_ap_event_ops ops={.read=firmware_exception_read,.write=pic_write};
+ return syle_ap_msr_gp(&firmware_ap.execution,firmware_vm.smp.handoff,&ops);
+}
+static bool firmware_ap_gp_complete(void){
+ const struct syle_ap_event_ops ops={.write=pic_write};
+ return syle_ap_gp_receipt(&firmware_ap.execution,firmware_vm.selected_ap,firmware_ap.page,&ops);
+}
+static bool firmware_ap_prepare_entry(unsigned *vector){
+ const struct syle_ap_event_ops ops={
+  .read=firmware_exception_read,.failure=firmware_ap_failure,.lapic_before=linux_lapic_before,
+#ifdef SYLE_DEBUG_L1_PF
+  .debug_control=debug_pf_control,
+#endif
+ };
+ if(!syle_ap_prepare_event(&firmware_ap.execution,firmware_vm.selected_ap,firmware_vm.smp.handoff,vector,&ops))return false;
+ return true;
+}
 static void reset(void){
  firmware_ap=(struct firmware_ap_cpu){0};vm_test_reset(&firmware_vm,0);
  firmware_vm.smp.handoff=true;firmware_ap.execution.mode.ia32e=true;

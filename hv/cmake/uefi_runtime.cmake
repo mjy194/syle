@@ -40,6 +40,22 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/runtime_parallel.cpp
     ${hvpp}/vm/persistent_runtime.cpp
     ${hvpp}/vm/legacy_disk_runtime.cpp
+    ${hvpp}/vm/ap_entry_adapter.cpp
+    ${hvpp}/vm/ap_instruction_route.cpp
+    ${hvpp}/vm/async_exits.cpp
+    ${hvpp}/vm/cr_exit.cpp
+    ${hvpp}/vm/msr_exit.cpp
+    ${hvpp}/vm/block_job_adapter.cpp
+    ${hvpp}/vm/firmware_burst.cpp
+    ${hvpp}/vm/firmware_dispatch.cpp
+    ${hvpp}/vm/devices/disk_exit_adapter.cpp
+    ${hvpp}/mach/boot_storage.cpp
+    ${hvpp}/mach/firmware_start.cpp
+    ${hvpp}/mach/firmware_memory_owner.cpp
+    ${hvpp}/vm/devices/retiring_io.cpp
+    ${hvpp}/vm/l2_event_adapter.cpp
+    ${hvpp}/vm/devices/legacy_pic_adapter.cpp
+    ${hvpp}/vm/devices/uart_exit_adapter.cpp
     ${hvpp}/mach/umach.cpp
     ${hvpp}/vm/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp

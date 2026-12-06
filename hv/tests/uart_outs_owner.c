@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/devices/legacy_adapters.h"
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "firmware_vm_fixture.h"
 #include "../firmware_mmio_memory.h"
@@ -23,7 +24,15 @@ bool lpd_uart_io(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,uns
 bool lpd_recv(struct lpd_domain *d,bool *available,uint8_t *value){assert(d==&selected->devices->state->legacy);*available=true;*value=0x41;return true;}
 static void console_live_byte(uint8_t value){assert(value==0x41);outputs++;}
 #include "vm/legacy_disk_runtime.h"
-#include "adapter.inc"
+static size_t disk_uart_fetch(void *ctx,uint64_t rip,uint8_t *bytes){return vm_instruction_fetch(ctx,rip,bytes);}
+static bool disk_uart_outs(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ const struct syle_uart_io io={.ctx=vm,.fetch=disk_uart_fetch,.rd=rd,.write=irq_write,.output=console_live_byte};
+ return syle_uart_outs(vm->memory,&vm->devices->state->legacy,&io,g,rip,q,len);
+}
+static bool disk_uart_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
+ const struct syle_uart_io io={.ctx=vm,.fetch=disk_uart_fetch,.rd=rd,.write=irq_write,.output=console_live_byte};
+ return syle_uart_io(vm->memory,&vm->devices->state->legacy,&io,g,rip,q,len);
+}
 static void reset(struct firmware_vm *vm){selected=vm;flags=next_rip=0;translates=loads=ios=writes=outputs=0;bad_encoding=fail_map=fail_load=fail_write=false;}
 int main(void){
  for(unsigned vm=0;vm<2;vm++)for(unsigned backward=0;backward<2;backward++)for(unsigned count=0;count<3;count++){

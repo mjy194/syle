@@ -1,0 +1,79 @@
+#include "firmware_memory_owner.h"
+#include "mach_mem_api.h"
+extern "C" {
+#include "../../hv/core/firmware_vm_backing.h"
+#include "../../hv/linux_host_clock_runtime.h"
+#include "../../include/syle/guest_control.h"
+}
+bool syle_firmware_work_idle(const struct firmware_vm *vm){
+ return !vm->devices->backing.pending&&!vm->devices->backing.servicing&&
+        (!vm->devices->state||!vm->devices->state->block_work.active);
+}
+bool syle_firmware_reserve(struct firmware_vm *vm,uint64_t profile,bool *retain,uint64_t *baseline,
+                            const struct syle_firmware_reserve_ops *o){
+ if(!syle_firmware_work_idle(vm))return false;
+ uint64_t requested=0;
+ if(o->runtime_smp){
+  requested=profile>>SYLE_GUEST_CREATE_VCPU_SHIFT;
+  profile&=SYLE_GUEST_CREATE_PROFILE_MASK;
+  if(!requested)requested=o->vcpu_default;
+  if(requested>o->capacity||(o->nested&&profile==SYLE_GUEST_NESTED_BOOT_PROFILE&&requested>o->nested_capacity))return false;
+ }
+ if(profile!=SYLE_GUEST_BOOT_PROFILE&&(!o->nested||profile!=SYLE_GUEST_NESTED_BOOT_PROFILE))return false;
+ if(o->nested)vm->nested_enabled=profile==SYLE_GUEST_NESTED_BOOT_PROFILE;
+ if(o->runtime_smp){vm->vcpu_count=static_cast<unsigned>(requested);vm->bsp_halted=vm->reported_halt=false;}
+ if(!*o->resources_ready||!fwm_cpp_bind(vm->memory,o->memory)||!fwm_cpp_can_reset(vm->memory,o->retain))return false;
+ if(!o->create_devices(vm))return false;
+ o->fresh(vm);
+ if(o->display_reset)o->display_reset();
+ *retain=o->retain;
+ *baseline=o->retain?0:o->pages();
+ return true;
+}
+bool syle_firmware_clock_sample(void *ctx,uint64_t *out){
+ return syle_managed_clock_sample_ns(static_cast<const struct lhcr_source *>(ctx),out);
+}
+bool syle_firmware_activate(struct firmware_vm *vm,const struct syle_firmware_activate_ops *o){
+ if(!o->prepare(vm)){vm->control.failed=true;o->failed(vm);return false;}
+ if(o->report_aps)o->report_aps(vm);
+ if(o->clock->sample&&!syle_vm_bind_clock(o->clock,syle_firmware_clock_sample))return false;
+ vm->vm_handle=syle_vm_active_handle();
+ return o->bind_dispatch(vm);
+}
+enum syle_firmware_release_phase syle_firmware_release_prepare(struct firmware_vm *vm,const struct syle_firmware_release_io *o){
+ if(!vm->control.owned){
+  struct fwm_cpp_info info;
+  if(!fwm_cpp_query(vm->memory,&info)||fwm_cpp_can_reset(vm->memory,false))return SYLE_FIRMWARE_RELEASE_IDLE;
+  // Retained memory can outlive a prepare that failed before reacquiring ownership.
+  vm->control.owned=true;vm->control.failed=true;
+  if(o->warm)*o->warm=false;
+ }
+ if(o->warm&&*o->warm){
+  struct fwm_cpp_info info;
+  if(!fwm_cpp_query(vm->memory,&info))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+  if(info.phase==fwm_cpp_failed||info.phase==fwm_cpp_closing||info.phase==fwm_cpp_quarantined)*o->warm=false;
+ }
+ if(o->drain&&!o->drain(vm))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+ if(!syle_firmware_work_idle(vm))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+ if(!o->warm||!*o->warm){
+  if(o->shutdown_pt&&(o->pt_active()||o->dma_active())&&!o->shutdown_pt())return SYLE_FIRMWARE_RELEASE_BLOCKED;
+  if(vm->devices->backing.store.sectors&&!o->store_close(vm))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+ }
+ return SYLE_FIRMWARE_RELEASE_READY;
+}
+enum syle_firmware_release_phase syle_firmware_release_finish(struct firmware_vm *vm,const struct syle_firmware_release_io *o){
+ struct fwm_cpp_info info{};
+ const bool queried=fwm_cpp_query(vm->memory,&info);
+ if(o->warm&&*o->warm){
+  if((!queried||info.phase!=fwm_cpp_retained)&&!fwm_cpp_retain(vm->memory))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+  vm->vm_handle={};
+  if(!syle_uefi_control_reap(syle_uefi_control_provider()))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+  syle_uefi_control_retire(syle_uefi_control_provider());
+  return SYLE_FIRMWARE_RELEASE_IDLE;
+ }
+ if((!queried||info.phase!=fwm_cpp_closed)&&!fwm_cpp_release(vm->memory))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+ if(o->pages()!=vm->control.baseline_pages){o->log("FMG.RELEASE page_balance_failed\n");return SYLE_FIRMWARE_RELEASE_BLOCKED;}
+ // Early CREATE failure may not have installed the coordinator callback.
+ if(!syle_uefi_control_reap(syle_uefi_control_provider()))return SYLE_FIRMWARE_RELEASE_BLOCKED;
+ return SYLE_FIRMWARE_RELEASE_READY;
+}

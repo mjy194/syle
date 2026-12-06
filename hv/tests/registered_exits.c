@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/firmware_dispatch.h"
 #include "../../hvpp/vm/bsp_exits.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
@@ -108,7 +109,71 @@ static enum vm_exit_action firmware_external_irq_cb(void *ctx,const struct vm_ex
 static enum vm_exit_action firmware_tpr_threshold_cb(void *ctx,const struct vm_exit_info *info){assert(ctx==&firmware_vm&&info);return VM_EXIT_CONTINUE;}
 static enum vm_exit_action firmware_monitor_trap_cb(void *ctx,const struct vm_exit_info *info){assert(ctx==&firmware_vm&&info);return VM_EXIT_CONTINUE;}
 static bool syle_vm_ctx_bind_exits(struct handle handle,const struct vm_exit_handlers *handlers);
-#include "registered.inc"
+#ifdef SYLE_DEBUG_L1_PF
+static bool bsp_debug_pf_admit(uint64_t q){return debug_pf_exit(0,&firmware_vm.bsp,q);}
+#endif
+static bool firmware_exit_admit(uint64_t reason,struct firmware_exit_frame *out,bool *handled){
+ const struct syle_exit_admission ops={
+  .irq_ready=firmware_vm.bsp.irq_session.ready,.read=traced_rd,.raw_read=rd,.trace_text=log_text,.trace_hex=log_hex,
+#ifdef SYLE_FIRMWARE_DISK
+  .disk=true,.user_identity=disk_cs_identity,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+  .windows=true,.user32=x86_flat_user32_cs,.win_irq=win_irq_active,
+#endif
+#ifdef SYLE_DEBUG_L1_PF
+  .debug_pf=firmware_vm.bsp.debug_pf.armed?bsp_debug_pf_admit:NULL,
+#endif
+ };
+ return syle_firmware_exit_admit(reason,out,handled,&ops);
+}
+static bool firmware_timer_exit(const struct firmware_exit_frame *f){
+ return syle_firmware_timer(f,traced_rd,
+#ifdef SYLE_FIRMWARE_DISK
+ fboot_preemption_resume,
+#else
+ fpr_resume,
+#endif
+ log_text,log_hex);
+}
+static inline bool firmware_instruction_admit(uint64_t reason,const struct firmware_exit_frame *f){
+ return syle_firmware_instruction_admit(reason,f,log_text);
+}
+#define SYLE_AP_ROUTE(name) firmware_ap_##name##_route
+static enum vm_exit_action firmware_registered_exit(void *ctx,const struct vm_exit_info *info,
+ uint32_t expected,bool (*handler)(const struct firmware_exit_frame*),bool (*ap_handler)(const char **)){
+ return syle_firmware_registered(&firmware_vm,ctx,info,expected,handler,ap_handler,
+#ifdef SYLE_GUEST_SMP
+                                 firmware_ap_dispatch_cb,
+#else
+                                 NULL,
+#endif
+                                 firmware_exit_admit);
+}
+#define SYLE_FIRMWARE_ROUTE(slot, name, reason, bsp, ap) \
+static enum vm_exit_action firmware_##name##_cb(void *ctx,const struct vm_exit_info *info){ \
+ return firmware_registered_exit(ctx,info,reason,firmware_##bsp,SYLE_AP_ROUTE(ap)); \
+}
+#include "../../hvpp/vm/firmware_routes.def"
+#undef SYLE_FIRMWARE_ROUTE
+static enum vm_exit_action firmware_vmx_cb(void *ctx,const struct vm_exit_info *info){
+ if(!info||!((info->reason>=19&&info->reason<=27)||info->reason==50||info->reason==53))return VM_EXIT_FAULT;
+ return firmware_registered_exit(ctx,info,info->reason,firmware_bsp_route,SYLE_AP_ROUTE(vmx));
+}
+#undef SYLE_AP_ROUTE
+static bool fmg_bind_dispatch(struct firmware_vm *vm){
+ const struct vm_exit_handlers binding={
+#define SYLE_FIRMWARE_ROUTE(slot, name, reason, bsp, ap) .on_##slot=firmware_##name##_cb,
+#include "../../hvpp/vm/firmware_routes.def"
+#undef SYLE_FIRMWARE_ROUTE
+  .on_vmx_instruction=firmware_vmx_cb,
+  .on_irq_window=firmware_irq_window_cb,.on_external_irq=firmware_external_irq_cb,
+  .on_tpr_threshold=firmware_tpr_threshold_cb,.on_monitor_trap=firmware_monitor_trap_cb};
+ struct vm_exit_handlers handlers;
+ syle_firmware_exit_table(&handlers,vm,&binding);
+ return vm->vm_handle.owner&&syle_vm_ctx_bind_exits(vm->vm_handle,&handlers);
+}
+
 
 
 static bool syle_vm_ctx_bind_exits(struct handle handle,const struct vm_exit_handlers *handlers){

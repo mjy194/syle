@@ -37,6 +37,18 @@ enum syle_uefi_primary_route {
 };
 
 /* Borrowed for the lifetime of the execution binding, on the VM owner. */
+struct firmware_smp_state;
+struct syle_peer_completion_ops {
+    unsigned host_cpus,count;
+    bool (*run_runtime_group)(void *);
+    void (*select)(void *,unsigned);
+    bool (*runnable)(void *,unsigned);
+    bool (*step)(void *);
+    bool (*group)(void *,uint64_t,uint64_t);
+};
+void syle_plan_peer_completion(struct firmware_smp_state *,struct syle_uefi_peer_completion *,
+                               const struct syle_peer_completion_ops *);
+
 struct syle_uefi_round_io {
     void *ctx;
     bool (*begin)(void *);

@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/entry_adapters.h"
 #include "../core/firmware_interrupts.h"
 #include "../core/firmware_vcpu.h"
 #include "../../hvpp/vm/vcpu/lapic_transfer.h"
@@ -14,7 +15,7 @@ static struct guest_apic *firmware_lapic(unsigned id) {
     return id ? &firmware_vm.aps[id-1].execution.lapic : &firmware_vm.bsp.lapic;
 }
 static bool win_irq_active(void) { return true; }
-static void win_pmu_interrupt(void *native, struct guest_apic *apic) {
+static void win_pmu_interrupt(struct lvn_context *native, struct guest_apic *apic) {
     (void)native; (void)apic;
 }
 static bool linux_lapic_poll(unsigned id, uint64_t *now) {
@@ -35,7 +36,18 @@ static bool pic_write(void *context, uint32_t field, uint64_t value) {
     calls++;
     return !fail_write;
 }
-#include "nested_lapic_runtime.inc"
+static int nested_win_l2_interrupt(unsigned id,uint32_t pin,uint64_t block,
+                                   uint64_t rflags,uint64_t *entry_event,
+                                   bool *halted,bool *want_window){
+ *want_window=false;
+ if(!win_irq_active()||id>=FW_CPU_COUNT)return 0;
+ const struct syle_l2_event_ops ops={win_pmu_interrupt,linux_lapic_poll};
+ return syle_l2_interrupt(firmware_lapic(id),id?&firmware_vm.aps[id-1].execution.native:&firmware_vm.bsp.native,
+                          id,&ops,pin,block,rflags,entry_event,halted,want_window);
+}
+static bool nested_win_l2_stage(unsigned id,uint64_t event){
+ return syle_l2_stage(firmware_lapic(id),&firmware_vm.interrupts,id,event,pic_write);
+}
 
 int main(void) {
     for (unsigned id = 0; id < 2; id++)

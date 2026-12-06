@@ -36,7 +36,18 @@ enum host_block_progress host_block_service(struct host_block_binding *binding,
 static bool flush(void *context){
  struct task *task=context;task->flushes++;return !task->fail_flush;
 }
-#include "adapter.inc"
+static bool persistent_checkpoint(void *context){(void)context;return host_log_checkpoint();}
+static bool persistent_job_irq(void *context,bool level){return persistent_irq(context,level);}
+static uint64_t persistent_job_clock(void *context){(void)context;return fmp_tsc();}
+static void persistent_shutdown_flushed(void *context){(void)context;log_text("FMG.S5_DISK_FLUSHED\n");}
+static void persistent_job(void *context){
+ const struct firmware_block_work_ops ops={
+  .context=context,.checkpoint=persistent_checkpoint,.irq=persistent_job_irq,
+  .clock=persistent_job_clock,.shutdown_flushed=persistent_shutdown_flushed,
+ };
+ syle_persistent_job(context,&ops);
+}
+
 static bool persistent_busy(const struct firmware_vm *vm){
  const struct syle_persistent_work_ops ops={.busy=firmware_block_work_busy};
  return syle_persistent_busy(&vm->devices->backing,vm->devices->state?&vm->devices->state->block_work:0,vm->devices->disk,&ops);

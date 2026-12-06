@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/devices/legacy_adapters.h"
 #include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
@@ -26,7 +27,14 @@ bool lpr_after(struct lpr_runtime *r,struct pic_master_04 *p,enum pmg_outcome ou
  r->irq.event.phase=LEI_IDLE;return true;
 }
 #include "vm/legacy_disk_runtime.h"
-#include "adapter.inc"
+static bool disk_pic_before(struct firmware_vm *vm,bool *staged){
+ const struct syle_pic_io io={.snapshot=irq_snapshot,.rd=rd,.read_field=disk_read_field,.write=irq_write};
+ return syle_pic_before(&vm->bsp,vm->devices->state,&io,staged,disk_pic_entry_ok(vm,0));
+}
+static bool disk_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,bool *receipt){
+ const struct syle_pic_io io={.write=irq_write};
+ return syle_pic_after(&vm->bsp,vm->devices->state,&io,proven,reason,vector,receipt,true);
+}
 int main(void){
  for(unsigned which=0;which<2;which++){
   selected=which?&b:&a;struct firmware_vm *peer=which?&a:&b;

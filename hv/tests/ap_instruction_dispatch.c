@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/ap_instruction_route.h"
 #include "../../hvpp/vm/vcpu/instructions.h"
 #include <assert.h>
 #include <stdio.h>
@@ -24,10 +25,10 @@ static bool firmware_ap_halt_exit(uint64_t len){(void)len;hit=12;return good;}
 static bool firmware_ap_pause_exit(uint64_t len){(void)len;hit=40;return good;}
 #define REQUEST(name,code) static bool firmware_ap_##name##_exit(const struct cpu_instruction *i){assert(i->length==length);hit=code;return good;}
 REQUEST(pio,30) REQUEST(tsc,16) REQUEST(msr,31)
-static bool disk_cpu_invlpg(uint64_t *g,uint64_t rip,uint64_t q,uint64_t len,bool scaled){(void)g;(void)rip;(void)q;(void)len;(void)scaled;hit=14;return good;}
+static bool disk_cpu_invlpg(const uint64_t *g,uint64_t rip,uint64_t q,unsigned len,bool scaled){(void)g;(void)rip;(void)q;(void)len;(void)scaled;hit=14;return good;}
 static bool ftsc_handles(const int *state,uint64_t reason,uint32_t msr){(void)state;return reason==16||((reason==31||reason==32)&&msr==0x10);}
 #ifdef SYLE_NESTED_VMX
-static bool nested_msr_supported(uint64_t msr){return msr==0x10;}
+static bool nested_msr_supported(uint32_t msr){return msr==0x10;}
 REQUEST(nested,23)
 #endif
 #ifdef SYLE_WINDOWS_GUEST
@@ -36,28 +37,36 @@ static bool fcm_xcr0_write(uint32_t *state,uint32_t index,uint64_t value){(void)
 static bool firmware_ap_msr_gp(void){hit=55;return good;}
 static bool firmware_ap_rdpmc_exit(uint64_t len){(void)len;hit=15;return good;}
 #endif
-#include "ap_instruction_dispatch.inc"
+static bool ap_tsc_handles(uint64_t reason,uint32_t msr){return ftsc_handles(&firmware_vm.tsc,reason,msr);}
+#ifdef SYLE_DEBUG_L1_PF
+static bool ap_debug_pf(void){return debug_pf_exit(firmware_vm.selected_ap,&firmware_ap.execution,firmware_ap.last_qual);}
+#endif
 static bool firmware_ap_exit(const char **step){
- switch(firmware_ap.last_reason){
- case 0:return firmware_ap_exception_route(step);
- case 10:return firmware_ap_cpuid_route(step);
- case 12:return firmware_ap_halt_route(step);
- case 14:return firmware_ap_invlpg_route(step);
- case 15:return firmware_ap_rdpmc_route(step);
- case 16:return firmware_ap_rdtsc_route(step);
- case 23:return firmware_ap_vmx_route(step);
- case 28:return firmware_ap_cr_route(step);
- case 29:return firmware_ap_dr_route(step);
- case 30:return firmware_ap_io_route(step);
- case 31:case 32:return firmware_ap_msr_route(step);
- case 40:return firmware_ap_pause_route(step);
- case 48:return firmware_ap_mmio_route(step);
- case 52:return firmware_ap_timer_route(step);
- case 54:return firmware_ap_wbinvd_route(step);
- case 55:return firmware_ap_xsetbv_route(step);
- default:return false;
- }
+ const struct syle_ap_instruction_route ops={
+  .gpr=firmware_ap.execution.native.gpr,.reason=firmware_ap.last_reason,.rip=firmware_ap.last_rip,
+  .qualification=firmware_ap.last_qual,.cr4=firmware_ap.execution.mode.cr4,
+  .handoff=firmware_vm.smp.handoff,.ia32e=firmware_ap.execution.mode.ia32e,
+  .io=&firmware_ap_instruction_io,.instruction=firmware_ap_instruction,.read=rd,.write=wr,
+  .timer=firmware_ap_timer_exit,.mmio=firmware_ap_mmio,.cr=firmware_ap_cr_exit,.cache=firmware_ap_cache_exit,
+  .dr=firmware_ap_debug_exit,.halt=firmware_ap_halt_exit,.pause=firmware_ap_pause_exit,.pio=firmware_ap_pio_exit,
+  .cpuid=firmware_ap_cpuid_query,.tsc_handles=ap_tsc_handles,.tsc=firmware_ap_tsc_exit,.msr=firmware_ap_msr_exit,
+  .invlpg=disk_cpu_invlpg,
+#ifdef SYLE_DEBUG_L1_PF
+  .debug_pf=firmware_ap.execution.debug_pf.armed?ap_debug_pf:NULL,
+#endif
+#ifdef SYLE_NESTED_VMX
+  .nested_enabled=firmware_vm.nested_enabled,.nested_msr=nested_msr_supported,.nested=firmware_ap_nested_exit,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+  .scaled_tsc=firmware_ap.win_tsc.sequence!=0,.xcr0=&firmware_ap.execution.native.guest_xcr0,
+  .rdpmc=firmware_ap_rdpmc_exit,.xcr0_write=fcm_xcr0_write,.gp=firmware_ap_msr_gp,
+#elif defined(SYLE_RUNTIME_SMP)
+  .scaled_tsc=firmware_ap.tsc_sequence!=0,
+#endif
+ };
+ return syle_route_ap_instruction(&ops,step);
 }
+
 int main(void){
  firmware_vm.smp.handoff=true;firmware_ap.execution.mode.ia32e=true;firmware_ap.last_rip=0x1000;
  const unsigned reasons[]={10,16,31,32,30,28,54,29,12,40,14,48};

@@ -1,3 +1,4 @@
+#include "../../hvpp/mach/firmware_start.h"
 #include "../mach_profile.h"
 #include "firmware_vm_fixture.h"
 #include "../core/firmware_host_pool.h"
@@ -106,8 +107,8 @@ void log_output_mode(unsigned mode) { (void)mode; }
 static void host_log_checkpoint(void) {}
 static void perf_usb_commands(void) {}
 static void perf_poll(void) {}
-static unsigned win_ps2_in(unsigned port) { assert(port == 0x64); return fail_ps2 ? 0 : 0xff; }
-static bool win_ps2_out(unsigned port, unsigned value) {
+static uint8_t win_ps2_in(uint16_t port) { assert(port == 0x64); return fail_ps2 ? 0 : 0xff; }
+static bool win_ps2_out(uint16_t port, uint8_t value) {
     assert(port == 0x60 || port == 0x64);
     return !(fail_ps2 && port == 0x60 && value == 0xf4);
 }
@@ -198,7 +199,132 @@ static int fmg_prepare(void *ctx, uint64_t profile) {
 }
 #endif
 
-#include "managed_start_stop.inc"
+static bool fmg_uefi_quiesce_all(void *ctx){
+ return syle_firmware_quiesce(ctx,
+#ifdef SYLE_NESTED_VMX
+  nested_drop_all,
+#else
+  NULL,
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+  firmware_display_present
+#else
+  NULL
+#endif
+ );
+}
+static bool fmg_uefi_flush_storage(void *ctx){return syle_firmware_flush(ctx);}
+static void fmg_uefi_clear_devices(struct firmware_vm *vm){firmware_vm_bind_devices(vm,NULL);}
+static bool fmg_uefi_release_all(void *ctx){
+ return syle_firmware_unbind_devices(ctx,syle_vm_unbind_devices,fmg_uefi_clear_devices);
+}
+static void fmg_uefi_profile(void *ctx,struct syle_uefi_control_profile *profile){
+ struct firmware_vm *vm=ctx;
+ (void)vm;
+ const struct syle_mach_profile *build=syle_mach_active_profile();
+ const struct syle_uefi_machine_config cfg={
+  .profile={.acpi_profile=build->full_pc_acpi?SYLE_ACPI_PROFILE_FULL_PC:SYLE_ACPI_PROFILE_MINIMAL},
+  /* Match the previous fw_cfg count: UP is 1, SMP follows the active profile. */
+#ifdef SYLE_GUEST_SMP
+  .vcpu_count=FW_CPU_COUNT,
+#else
+  .vcpu_count=1u,
+#endif
+#ifdef SYLE_NESTED_VMX
+  .nested_enabled=vm->nested_enabled,
+#endif
+  .passthrough_enabled=build->passthrough_default,.allow_warm_reset=build->warm_restart,
+  .storage_backend=SYLE_STORAGE_LEGACY_VIRTIO,
+ };
+ profile->machine=cfg;
+#ifdef SYLE_HOST_PARALLEL
+ profile->lane_count=1+HOST_AP_LIMIT;
+#else
+ profile->lane_count=1;
+#endif
+}
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+static void fmg_reboot_host(void){
+ host_log_checkpoint();
+ fatal();
+}
+#endif
+#ifdef SYLE_RUNTIME_SMP
+static unsigned fmg_halted_aps(const struct firmware_vm *vm,unsigned count){
+ unsigned halted=0;
+ for(unsigned i=0;i+1<count;i++){
+  const struct firmware_ap_cpu *ap=&vm->aps[i];
+  if(ap->starts&&ap->last_reason==12&&!ap->initialized&&!ap->runnable&&!ap->halt_if)halted++;
+ }
+ return halted;
+}
+#endif
+static int fmg_start(void *ctx){
+ if(ctx!=&firmware_vm)return 1;
+ struct firmware_vm *vm=ctx;
+ struct host_context saved=fmg_enter();
+ static struct syle_firmware_start_state state;
+ const struct syle_firmware_start_io ops={
+  .safe=safe,.log=log_text,.hex=log_hex,.failed=fmg_failed_step,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+  .power_menu=true,.restart_host=win_restart_host,.mouse_down=&menu_mouse_down,
+  .quiesce_restart=pci_pt_quiesce_restart,.display_revoke=firmware_display_revoke,
+  .output_mode=log_output_mode,.ps2_in=win_ps2_in,.ps2_out=win_ps2_out,.reboot_host=fmg_reboot_host,
+#ifdef SYLE_BOOT_PERF
+  .boot_perf=true,.service=persistent_service,.busy=persistent_busy,.usb_commands=perf_usb_commands,
+#endif
+#endif
+#ifdef SYLE_RUNTIME_SMP
+  .runtime_smp=true,.vcpu_count=FW_CPU_COUNT,.halted_aps=fmg_halted_aps,
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+  .display=firmware_display_present,
+#endif
+#ifdef SYLE_BOOT_PERF
+  .poll=perf_poll,
+#endif
+ };
+ bool restart;
+ int result=syle_firmware_start(vm,&state,&ops,&restart);
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+ if(restart){
+  uint64_t profile=SYLE_GUEST_BOOT_PROFILE;
+#ifdef SYLE_NESTED_VMX
+  if(vm->nested_enabled)profile=SYLE_GUEST_NESTED_BOOT_PROFILE;
+#endif
+  fmg_leave(&saved);
+  win_warm_restart=true;
+  result=fmg_release(ctx)||fmg_prepare(ctx,profile);
+  win_warm_restart=false;
+  return result;
+ }
+#endif
+ if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
+ fmg_leave(&saved);
+ return result;
+}
+static bool fmg_stop_drain(void *ctx){
+#ifdef SYLE_BOOT_PERF
+ return persistent_drain(ctx);
+#else
+ (void)ctx;return true;
+#endif
+}
+static bool fmg_stop_snapshot(void *ctx,uint64_t *out){return fmg_snapshot(ctx,out);}
+static uint64_t fmg_exit_count(void *ctx){(void)ctx;return fmg_observed;}
+static void fmg_stopped(void *ctx){
+ const struct firmware_vm *vm=ctx;
+ log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");
+}
+static int fmg_stop(void*ctx){
+ if(ctx!=&firmware_vm)return 1;
+ struct firmware_vm *vm=ctx;
+ struct host_context saved=fmg_enter();
+ if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
+ int result=syle_uefi_control_stop(syle_uefi_control_provider());
+ fmg_leave(&saved);return result;
+}
+
 
 static void report_failure(void *ctx, unsigned line) { (void)fmg_failed_step(ctx, line); }
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {

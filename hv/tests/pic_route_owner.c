@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/devices/legacy_adapters.h"
 #include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ static bool rd(uint32_t field,uint64_t *value){
  return failure!=5;
 }
 static bool irq_identity(void){return true;}
-static bool flq_pic_quiet(const struct lpic_state *s){assert(s==&selected->devices->state->pic);return true;}
+bool flq_pic_quiet(const struct lpic_state *s){assert(s==&selected->devices->state->pic);return true;}
 bool lpd_valid(const struct lpd_domain *d){assert(d==&selected->devices->state->legacy);return true;}
 bool lpd_entry_ok(const struct lpd_domain *d,uint64_t flags){assert(d==&selected->devices->state->legacy);return flags==0;}
 bool lpr_init(struct lpr_runtime *r,const struct pic_master_04 *p,uint64_t cap){
@@ -37,7 +38,13 @@ static bool irq_write(void *ctx,uint32_t field,uint64_t value){
 }
 static void log_text(const char *text){(void)text;}
 #include "vm/legacy_disk_runtime.h"
-#include "adapter.inc"
+static bool disk_pic_route(struct firmware_vm *vm,uint64_t primary_caps,bool intercept_db){
+ const struct syle_pic_io io={.identity=irq_identity,.rd=rd,.write=irq_write,.log=log_text};
+ return syle_pic_route(&vm->bsp,vm->devices->state,&io,primary_caps,intercept_db);
+}
+static bool disk_pic_entry_ok(const struct firmware_vm *vm,uint64_t flags){
+ return syle_pic_entry_ok(&vm->bsp,vm->devices->state,flags);
+}
 static void reset(struct firmware_vm *vm){
  vm_test_reset(vm,vm==&a?&a_devices:&b_devices);*vm->devices->state=(struct vm_device_state){0};selected=vm;writes=failure=0;recurse=false;intercept_db=true;bitmap=0x500a;reads=0;
  vm->devices->state->legacy_ready=true;vm->bsp.irq_session.ready=true;vm->bsp.irq_session.owner.masked=true;

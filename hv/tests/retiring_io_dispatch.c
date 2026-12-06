@@ -1,3 +1,5 @@
+#include "../../hvpp/vm/devices/retiring_io.h"
+#include "../../hvpp/mach/boot_storage.h"
 #include "firmware_vm_fixture.h"
 #include "../../hvpp/mach/umach.h"
 #include <assert.h>
@@ -13,7 +15,15 @@ static bool persistent_config_probe(uint64_t rip,uint64_t q,unsigned len){return
 static bool persistent_reset(uint64_t rip,uint64_t q,unsigned len){return record(2,rip,q,len);}
 static bool disk_port(const struct firmware_vm *vm,uint16_t port){assert(vm==&firmware_vm);return vm->devices->state->disk_attached&&port>=0xc000&&port<0xc040;}
 static bool disk_dispatch(uint64_t rip,uint64_t q,unsigned len,bool config){return record(config?4:3,rip,q,len);}
-#include "adapter.inc"
+static bool dispatch_retiring_io(uint64_t rip,uint64_t q,uint64_t len,bool *handled){
+ const struct syle_retiring_io_ops ops={
+  .probe=persistent_config_probe,.reset=persistent_reset,.port=disk_port,.disk=disk_dispatch,
+#ifdef SYLE_WINDOWS_GUEST
+  .ps2=true,
+#endif
+ };
+ return syle_retiring_io(&firmware_vm,rip,q,len,handled,&ops);
+}
 static void check(unsigned port,bool input,unsigned expected){
  for(unsigned failure=0;failure<2;failure++){
   bool handled=false;calls=target=0;accept=!failure;
@@ -35,15 +45,28 @@ void vfr_abort(struct vfr *ram){
  ++abort_calls;ram->active=false;
 }
 void log_text(const char *s){assert(s);}
-#include "storage.inc"
+static bool fmg_select_storage(struct firmware_vm *vm){
+ return syle_uefi_select_boot_storage(pci_pt_has_nvme(),&vm->devices->disk_ram,
+          vm->devices->disk?&vm->devices->disk->bar:NULL,vm->devices->disk?&vm->devices->disk->command:NULL,
+          &vm->devices->state->disk_attached,log_text);
+}
 
 enum { VM_PIO_DISK_CONFIG, VM_PIO_PCI_PM };
 static bool disk_cpu_io(struct firmware_vm *vm,uint64_t *g,uint64_t ip,uint64_t q,unsigned len,bool config){
  (void)g;assert(vm==&firmware_vm&&config);return record(4,ip,q,len);
 }
+struct test_pm { uint64_t ip,q; unsigned len; };
+static bool test_pm_cb(void *ctx,const void *request){
+ assert(ctx==&firmware_vm);
+ const struct test_pm *r=request;
+ return record(5,r->ip,r->q,r->len);
+}
 static bool ap_disk_config(int device,uint64_t *g,uint64_t ip,uint64_t q,unsigned len){
  switch(device){
-#include "ap_disk.inc"
+ case VM_PIO_DISK_CONFIG:{
+  const struct test_pm pm={ip,q,len};
+  return syle_ap_disk_config(&firmware_vm,g,ip,q,len,disk_cpu_io,test_pm_cb,&pm);
+ }
  case VM_PIO_PCI_PM:return record(5,ip,q,len);
  default:return false;
  }

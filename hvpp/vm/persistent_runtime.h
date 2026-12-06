@@ -17,6 +17,8 @@ struct syle_persistent_block_ops {
  bool (*close)(struct host_block_binding *);
  bool (*init_disk)(struct vrwt *, struct vro_io, struct vrw_store);
 };
+struct firmware_vm;
+void syle_persistent_job(struct firmware_vm *, const struct firmware_block_work_ops *);
 struct syle_persistent_work_ops {
  bool (*busy)(const struct firmware_block_work *, const struct vrwt *);
  bool (*service)(struct firmware_block_work *, struct vrwt *, struct host_block_binding *, void (*)(void *), void *);

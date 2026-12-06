@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/devices/disk_exit_adapter.h"
 #include "firmware_vm_fixture.h"
 #include "../arch/x86/vmx/io_instruction.h"
 #include <assert.h>
@@ -54,7 +55,30 @@ static bool read_ram(void *ctx,uint64_t address,void *out,size_t size){
  (void)ctx;(void)address;assert(size==2);reads++;((uint8_t*)out)[0]=((uint8_t*)out)[1]=0;reenter(2);return true;
 }
 #include "vm/legacy_disk_runtime.h"
-#include "adapter.inc"
+static bool disk_port(const struct firmware_vm *vm,uint16_t p){
+ return syle_disk_port(vm,p,true);
+}
+static bool disk_read_field(void*x,uint32_t field,uint64_t*out){(void)x;return rd(field,out);}
+static bool disk_config_cb(void *disk,unsigned off,unsigned width,bool write,uint32_t *value){
+ return disk_transport_config(disk,off,width,write,value);
+}
+static bool disk_pio_cb(void *disk,uint16_t port,unsigned width,bool write,uint32_t *value){
+ return disk_transport_io(disk,port,width,write,value);
+}
+static bool disk_cpu_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,bool config){
+ const struct syle_disk_exit_ops ops={
+  .writable=true,
+  .fetch=vm_instruction_fetch,.observe=observation_ok,.read=disk_read_field,.write=pic_write,
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  .irq=persistent_irq,
+#endif
+#ifdef SYLE_BOOT_PERF
+  .perf=true,.drain=persistent_drain,.clock=fmp_tsc,
+#endif
+  .config=disk_config_cb,.pio=disk_pio_cb,
+ };
+ return syle_disk_cpu_io(vm,g,rip,q,len,config,&ops);
+}
 static bool access(struct firmware_vm *vm,unsigned port,bool read,bool config,uint64_t *value){
  uint64_t g[15]={*value};g[3]=port;input=read;
  bool ok=disk_cpu_io(vm,g,0x1000,((uint64_t)port<<16)|3|(read?8:0),1,config);

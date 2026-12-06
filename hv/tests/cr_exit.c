@@ -1,3 +1,4 @@
+#include "../../hvpp/vm/cr_exit.h"
 #include "../firmware_cpu_mode.h"
 #include <assert.h>
 #include <stddef.h>
@@ -54,7 +55,21 @@ static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,u
 #ifdef SYLE_WINDOWS_GUEST
 static uint64_t x86_flat_user_next_ip(uint64_t cs,uint64_t ar,uint64_t ip){(void)cs;(void)ar;return ip;}
 #endif
-#include "cr_exit.inc"
+static bool firmware_cr_exit(const struct firmware_exit_frame *f){
+ const struct syle_cr_ops ops={
+#ifdef SYLE_WINDOWS_GUEST
+  .windows=true,.next_ip=x86_flat_user_next_ip,
+#endif
+  .native_paging=firmware_vm.bsp.native_paging,.irq_ready=firmware_vm.bsp.irq_session.ready,
+  .irq_in_service=firmware_vm.bsp.irq_session.owner.in_service,.irq_pending=firmware_vm.bsp.irq_session.owner.pending,
+  .cr0_fixed0=host_pool.bsp.host.caps.cr0_fixed0,.cr4_fixed1=host_pool.bsp.host.caps.cr4_fixed1,.host_edx=cpu.basic_edx,
+  .cr8=irq_cr8_access,.encoding=disk_cr_encoding,.reg_read=reg_read,.reg_write=reg_write,
+  .identity=irq_identity,.boot_encoding=fboot_cr_encoding,.fetch=io_instruction_fetch,.diag=io_instruction_diag,
+  .read=rd,.write=wr,.commit_failed=mode_commit_failed,.mode_write=de_mode_write,.commit=commit_mode,
+  .trace_text=log_text,.trace_hex=log_hex,
+ };
+ return syle_cr_exit(&firmware_vm.bsp.mode,f,&ops);
+}
 static struct firmware_exit_frame reset(void){
  memset(&firmware_vm,0,sizeof firmware_vm);memset(regs,0,sizeof regs);
  firmware_vm.bsp.mode.ia32e=true;firmware_vm.bsp.mode.cr0=0x11;firmware_vm.bsp.mode.cr3=0x2000;

@@ -1,3 +1,4 @@
+#include "../core/firmware_smp.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -7,10 +8,7 @@
 #define FMP_HOST_CPUS 2
 typedef __uint128_t fmp_cpu_mask;
 struct firmware_vm {
- struct {
-  bool cycle_exit_pending,cycle_parallel_l1,cycle_schedule_peers,cycle_run_peers_after_receipt,local_ap_turn;
-  fmp_cpu_mask cycle_parallel_aps;
- } smp;
+ struct firmware_smp_state smp;
  struct {bool runnable;} aps[FW_CPU_COUNT-1];
  unsigned selected_ap;
 };
@@ -29,7 +27,43 @@ static bool firmware_ap_group(fmp_cpu_mask mask,void *result){assert(mask==6&&!r
 #endif
 #endif
 #include "uefi_stage_fixture.h"
-#include "peer_stage.inc"
+#ifdef SYLE_RUNTIME_PARALLEL
+static bool fmg_run_runtime_group(void *ctx){(void)ctx;return fmp_runtime_group(NULL);}
+#elif defined(SYLE_HOST_PARALLEL) && defined(SYLE_GUEST_SMP)
+static bool fmg_peer_runnable(void *ctx,unsigned id){return ((struct firmware_vm *)ctx)->aps[id-1].runnable;}
+#ifdef SYLE_WINDOWS_GUEST
+static bool fmg_run_receipt_group(void *ctx,uint64_t low,uint64_t high){
+#ifdef SYLE_TRACE_WINDOWS_IPI
+ win_post_receipt_group=true;
+#endif
+ if(!vm_clock_sync(ctx)||!firmware_ap_group(((fmp_cpu_mask)high<<64)|low,NULL))return false;
+#ifdef SYLE_TRACE_WINDOWS_IPI
+ win_post_receipt_group=false;
+#endif
+ return true;
+}
+#endif
+#endif
+static void fmg_peer_completion(void *ctx,struct syle_uefi_peer_completion *plan){
+ struct firmware_vm *vm=ctx;
+ (void)vm;(void)plan;
+#ifdef SYLE_RUNTIME_PARALLEL
+ const struct syle_peer_completion_ops ops={
+  .host_cpus=FMP_HOST_CPUS,.count=FW_CPU_COUNT,.run_runtime_group=fmg_run_runtime_group,
+ };
+ syle_plan_peer_completion(&vm->smp,plan,&ops);
+#elif defined(SYLE_HOST_PARALLEL) && defined(SYLE_GUEST_SMP)
+ const struct syle_peer_completion_ops ops={
+  .count=FW_CPU_COUNT,.select=fmg_select_peer,.runnable=fmg_peer_runnable,.step=fmg_step_peer,
+#ifdef SYLE_WINDOWS_GUEST
+  .group=fmg_run_receipt_group,
+#endif
+ };
+ syle_plan_peer_completion(&vm->smp,plan,&ops);
+#endif
+}
+
+
 
 static bool pending_exit(void *ctx) { return ((struct firmware_vm *)ctx)->smp.cycle_exit_pending; }
 bool syle_vm_ctx_burst(struct syle_vm_handle h,const struct vm_burst_ops *o,uint32_t limit,uint64_t *n,uint64_t *used){
