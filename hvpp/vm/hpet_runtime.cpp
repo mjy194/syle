@@ -1,6 +1,7 @@
 #include "hpet_runtime.hpp"
 extern "C" {
 #include "../../hv/arch/x86/vmx/retire.h"
+#include "../../hv/firmware_mmio_memory.h"
 }
 
 namespace syle::vm_runtime {
@@ -25,22 +26,22 @@ namespace syle::vm_runtime {
 
     bool device_mov_decode_and_validate(bool vmcs_active, const syle_device_mov_exit &e, const uint64_t *g,
                                         guest_mmio_mov &mov, uint64_t base, unsigned max_width,
-                                        const syle_device_mov_io &io) noexcept {
-        if (!vmcs_active || !g || !io.fetch || !io.validate || e.ds_base || e.es_base || e.ss_base || e.entry_event ||
+                                        const fmm_memory *m) noexcept {
+        if (!vmcs_active || !g || !m || e.ds_base || e.es_base || e.ss_base || e.entry_event ||
             e.vectoring || (e.blocking & ~UINT64_C(8)) || e.pending_debug || e.dr7 != 0x400u)
             return false;
         uint64_t regs[16]{};
         for (unsigned i = 0; i < 16u; ++i)
             regs[i] = (i == 4u) ? e.rsp : g[kGprIndices[i]];
         uint8_t bytes[15]{};
-        const size_t n = io.fetch(io.ctx, e.rip, bytes);
+        const size_t n = fmm_fetch(m, e.rip, bytes);
         if (!guest_mmio_mov_decode(bytes, n, e.rip, regs, &mov))
             return false;
         if ((max_width != 4u && max_width != 8u) || (mov.width != 4u && mov.width != 8u) || mov.width > max_width ||
             (e.physical & (mov.width - 1u)))
             return false;
-        return io.validate(io.ctx, mov.linear, mov.width, mov.write, e.reason, e.qualification, e.linear, e.physical,
-                           e.vectoring, base);
+        return fmm_device_access(m, mov.linear, mov.width, mov.write, e.reason, e.qualification, e.linear, e.physical,
+                                 e.vectoring, base);
     }
 
     bool hpet_pulse(hpet_delivery &d, const syle_hpet_pulse_io &io) noexcept {
@@ -87,9 +88,9 @@ namespace syle::vm_runtime {
 
 extern "C" bool syle_device_mov_decode_and_validate(bool vmcs_active, const struct syle_device_mov_exit *e,
                                                     const uint64_t *g, struct guest_mmio_mov *mov, uint64_t base,
-                                                    unsigned max_width, const struct syle_device_mov_io *io) {
-    return (e && mov && io) ? syle::vm_runtime::device_mov_decode_and_validate(vmcs_active, *e, g, *mov, base, max_width, *io)
-                            : false;
+                                                    unsigned max_width, const struct fmm_memory *m) {
+    return (e && mov) ? syle::vm_runtime::device_mov_decode_and_validate(vmcs_active, *e, g, *mov, base, max_width, m)
+                      : false;
 }
 
 extern "C" bool syle_hpet_pulse(struct hpet_delivery *d, const struct syle_hpet_pulse_io *io) {

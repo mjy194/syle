@@ -21,6 +21,9 @@ extern "C" {
     bool syle_ps2_runtime_io(struct ps2_controller_state *, const struct ps2_controller_ops *, uint64_t reference,
                              bool observe, uint64_t *, uint64_t rip, uint64_t qualification, unsigned length,
                              bool (*write)(unsigned, uint64_t));
+    uint8_t syle_ps2_host_in(uint16_t port);
+    bool syle_ps2_host_out(uint16_t port, uint8_t value);
+    struct ps2_controller_ops syle_ps2_host_ops(void *clear_ctx, bool (*clear_irqs)(void *));
 #ifdef __cplusplus
 }
 #endif

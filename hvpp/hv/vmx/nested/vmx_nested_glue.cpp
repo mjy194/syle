@@ -20,12 +20,43 @@ static void nested_drop_cpu(const vmx_nested_glue *g){
  ctx->cpu={};
  ctx->composed_budget.vmcs=0;
 }
+struct shadow_ctx {
+ const vmx_nested_glue *g;
+ nested_l1_context *cpu;
+};
+static uint64_t shadow_alloc_cb(void *c){return static_cast<const shadow_ctx *>(c)->g->io->alloc_page(nullptr);}
+static bool shadow_forbid_cb(void *c,uint64_t p,uint64_t vmcs_page){
+ const auto *g=static_cast<const shadow_ctx *>(c)->g;
+ return p==vmcs_page||p==g->vmxon_page||p==g->host_vmcs||g->io->owns_page(p);
+}
+static uint64_t *shadow_map_cb(void *c,uint64_t hpa){
+ return static_cast<uint64_t *>(static_cast<const shadow_ctx *>(c)->g->io->map_page(nullptr,hpa));
+}
+static bool shadow_wb_cb(void *c,uint64_t hpa){return static_cast<const shadow_ctx *>(c)->g->io->writeback_page(nullptr,hpa);}
+static bool shadow_release_cb(void *c,uint64_t hpa){return static_cast<const shadow_ctx *>(c)->g->io->release_page(nullptr,hpa);}
+static bool shadow_flush_cb(void *c,uint64_t eptp){
+ const auto *s=static_cast<const shadow_ctx *>(c);
+ return s->g->io->sparse.flush(&s->cpu->composed_budget,eptp);
+}
+static bool shadow_ram_cb(void *c,uint64_t gpa,uint8_t access,uint64_t *hpa,const uint64_t **view,uint8_t *perms){
+ return static_cast<const shadow_ctx *>(c)->g->io->ram_page(nullptr,gpa,access,hpa,view,perms);
+}
+static void shadow_fatal_cb(void *c){glue_fatal(static_cast<const shadow_ctx *>(c)->g);}
+static vmx_nested_shadow_ept_io make_shadow_io(shadow_ctx *s){
+ vmx_nested_shadow_ept_io io{};
+ io.ctx=s;io.vmcs_page=s->cpu?s->cpu->cpu.page:0;
+ io.alloc_page=shadow_alloc_cb;io.is_forbidden_page=shadow_forbid_cb;
+ io.map_page=shadow_map_cb;io.wb_page=shadow_wb_cb;io.release_page=shadow_release_cb;
+ io.flush_ept=shadow_flush_cb;io.ram_page=shadow_ram_cb;io.fatal_abort=shadow_fatal_cb;
+ return io;
+}
 static void publish_shadow(nested_l1_context *ctx,const vmx_nested_win_ept_state &st){
  ctx->win_ept.root_hpa=st.root_hpa;ctx->win_ept.eptp=st.eptp;ctx->win_ept.pages=st.pages;
 }
 static bool nested_win_ept_init(const vmx_nested_glue *g,nested_l1_context *ctx){
  vmx_nested_win_ept_state st{ctx->win_ept.root_hpa,ctx->win_ept.eptp,ctx->win_ept.pages};
- const auto io=g->io->shadow_io(ctx);
+ shadow_ctx s{g,ctx};
+ const auto io=make_shadow_io(&s);
  const bool ok=vmx_nested_win_ept_init(&st,&io);
  publish_shadow(ctx,st);
  return ok;
@@ -33,7 +64,8 @@ static bool nested_win_ept_init(const vmx_nested_glue *g,nested_l1_context *ctx)
 static bool nested_win_ept_fill_2m(const vmx_nested_glue *g,nested_l1_context *ctx,uint64_t base,
                                    const nested_ept_result *r){
  vmx_nested_win_ept_state st{ctx->win_ept.root_hpa,ctx->win_ept.eptp,ctx->win_ept.pages};
- const auto io=g->io->shadow_io(ctx);
+ shadow_ctx s{g,ctx};
+ const auto io=make_shadow_io(&s);
  const bool ok=vmx_nested_win_ept_fill_2m(&st,&io,ctx->entry.eptp12,ctx->vmcs.physical_bits,base,r);
  publish_shadow(ctx,st);
  return ok;
@@ -43,7 +75,8 @@ static void nested_drop_ept(const vmx_nested_glue *g){
  if(g->shadow_large){
   if(ctx->win_ept.root_hpa){
    vmx_nested_win_ept_state st{ctx->win_ept.root_hpa,ctx->win_ept.eptp,ctx->win_ept.pages};
-   const auto io=g->io->shadow_io(ctx);
+   shadow_ctx s{g,ctx};
+   const auto io=make_shadow_io(&s);
    vmx_nested_win_ept_drop(&st,&io);
    publish_shadow(ctx,st);
   }
@@ -54,13 +87,45 @@ static void nested_drop_ept(const vmx_nested_glue *g){
  ctx->composed_source=0;
 }
 
+static void cr_mismatch_cb(void *,uint64_t cr0,uint64_t cr3,uint64_t cr4,
+                           uint64_t cur0,uint64_t cur3,uint64_t cur4){
+ syle::diag::direct();
+ log_text("NESTED.host_cr_mismatch cr0=");log_hex(cr0);log_text(" cr3=");log_hex(cr3);
+ log_text(" cr4=");log_hex(cr4);log_text(" current_cr0=");log_hex(cur0);
+ log_text(" current_cr3=");log_hex(cur3);log_text(" current_cr4=");log_hex(cur4);
+ log_text("\n");
+}
+static uint64_t *plan_slot(const shadow_ctx *s,uint32_t field){
+ for(unsigned i=0;i<s->g->plan->count;++i)
+  if(s->g->plan->fields[i].encoding==field)return &s->cpu->cpu.fields[i];
+ return nullptr;
+}
+static bool irq_win_read_cb(void *c,uint32_t field,uint64_t *out){
+ auto *slot=plan_slot(static_cast<const shadow_ctx *>(c),field);
+ if(!slot)return false;
+ *out=*slot;return true;
+}
+static bool irq_win_write_cb(void *c,uint32_t field,uint64_t value){
+ const auto *s=static_cast<const shadow_ctx *>(c);
+ auto *slot=plan_slot(s,field);
+ if(!slot||!s->g->io->wr(field,value))return false;
+ *slot=value;return true;
+}
+static bool nested_sync_irq_window_direct(const vmx_nested_glue *g,nested_l1_context *ctx,
+                                          uint64_t vmcs12_primary,bool want){
+ shadow_ctx s{g,ctx};
+ vmx_nested_vmcs_io io{};
+ io.ctx=&s;io.vmcs_read=irq_win_read_cb;io.vmcs_write=irq_win_write_cb;
+ return vmx_nested_sync_irq_window(ctx,&io,vmcs12_primary,want);
+}
+
 static bool rd_cb(void *c,uint32_t f,uint64_t *v){return static_cast<const vmx_nested_glue *>(c)->io->rd(f,v);}
 static bool wr_cb(void *c,uint32_t f,uint64_t v){return static_cast<const vmx_nested_glue *>(c)->io->wr(f,v);}
 static bool batch_cb(void *c,nested_vmcs_batch *b,bool w){return static_cast<const vmx_nested_glue *>(c)->io->batch(b,w);}
 static vmx_nested_vmcs_io vmcs_io(vmx_nested_glue const *g,nested_l1_context *ctx){
  vmx_nested_vmcs_io io{};
  io.ctx=const_cast<vmx_nested_glue *>(g);
- io.vmcs_read=rd_cb;io.vmcs_write=wr_cb;io.batch_exec=batch_cb;io.on_cr_mismatch=g->io->cr_mismatch;
+ io.vmcs_read=rd_cb;io.vmcs_write=wr_cb;io.batch_exec=batch_cb;io.on_cr_mismatch=cr_mismatch_cb;
  if(g->switched_pmu){
   io.windows_profile=true;
   io.switchable_cr4=ctx->l1_native->extra_cr4;
@@ -396,7 +461,7 @@ static bool nested_execute_slice(const vmx_nested_glue *g){
     if(irq_state<0)break;
     if(irq_state==2){attempt=limit;break;}
     if(irq_state==1&&!g->io->l2_stage(ctx-g->cpus,entry_event))break;
-    if(!g->io->sync_irq_window(ctx,primary,want_window))break;
+    if(!nested_sync_irq_window_direct(g,ctx,primary,want_window))break;
    }
 #ifdef SYLE_L2_TSC_SCALING
    if(g->io->sequence_valid&&!nested_tsc_revalidate(g,ctx))break;
@@ -683,7 +748,8 @@ void vmx_nested_glue_drop_ept(const vmx_nested_glue *g){nested_drop_ept(g);}
 void vmx_nested_glue_drop_all(const vmx_nested_glue *g,bool keep){nested_drop_all(g,keep);}
 bool vmx_nested_glue_reset_shadow(const vmx_nested_glue *g,nested_l1_context *ctx){
  vmx_nested_win_ept_state st{ctx->win_ept.root_hpa,ctx->win_ept.eptp,ctx->win_ept.pages};
- const auto io=g->io->shadow_io(ctx);
+ shadow_ctx s{g,ctx};
+ const auto io=make_shadow_io(&s);
  const bool ok=vmx_nested_win_ept_reset(&st,&io);
  publish_shadow(ctx,st);
  return ok;

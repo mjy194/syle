@@ -1,8 +1,10 @@
 #include "guest_irq_runtime.hpp"
 #include "bus_legacy.h"
+#include "hpet_runtime.hpp"
 extern "C" {
 #include "../../hv/arch/x86/vmx/paging_controls.h"
 #include "vcpu/lapic_register.h"
+#include "vcpu/state.h"
 }
 namespace syle::vm_runtime {
 uint64_t girq_primary_controls(uint64_t planned, uint64_t cp, uint64_t npc, bool msr, bool np, bool tsc, bool pause, bool tpr) noexcept {
@@ -139,6 +141,35 @@ bool girq_before(const syle_girq_before_ops &ops, unsigned &inj) noexcept {
  if (ops.on_staged) ops.on_staged(ops.ctx, vec);
  (*ops.staged_counter)++; inj = vec; return true;
 }
+uint64_t girq_native_paging_controls(bool host_parallel) noexcept {
+ uint64_t native = (1u << 9) | (1u << 16);
+ if (host_parallel) native |= 1u << 15;
+ return native;
+}
+bool girq_lapic_time(uint64_t reference, uint64_t origin, uint64_t &now) noexcept {
+ constexpr uint64_t scale = 10u * LAPIC_TIMER_BASE_TICKS;
+ if (reference < origin || reference - origin > UINT64_MAX / scale) return false;
+ now = (reference - origin) * scale;
+ return true;
+}
+bool girq_irq_mmio(bool vmcs_active, const fmm_memory *m, const syle_device_mov_exit &e, uint64_t base,
+                   uint64_t g[15], uint64_t rflags, routed_ioapic_state &ioapic, void *ctx,
+                   bool (*handoff)(void *), bool (*lapic_reg)(void *, unsigned, bool, uint32_t *),
+                   bool (*wr)(void *, uint32_t, uint64_t)) noexcept {
+ if (!m || !g || !wr) return false;
+ guest_mmio_mov mov{};
+ if (!device_mov_decode_and_validate(vmcs_active, e, g, mov, base, 4u, m)) return false;
+ uint32_t value = static_cast<uint32_t>(mov.store_value);
+ const unsigned off = static_cast<unsigned>(e.physical - base);
+ if (base == UINT64_C(0xfec00000)) {
+  if ((e.rip >> 63) && (!handoff || !handoff(ctx))) return false;
+  if (!syle_bus_ioapic(&ioapic, syle_girq_ioapic_register, off, 4u, mov.write, &value)) return false;
+ } else {
+  if (!lapic_reg || !lapic_reg(ctx, off, mov.write, &value)) return false;
+ }
+ if (!mov.write && !cpu_gpr_write(g, mov.reg, value, ctx, wr)) return false;
+ return (!(rflags & 0x10000u) || wr(ctx, 0x6820u, rflags & ~UINT64_C(0x10000))) && wr(ctx, 0x681eu, mov.next_rip);
+}
 }
 extern "C" {
 uint64_t syle_girq_primary_controls(uint64_t p,uint64_t cp,uint64_t npc,bool msr,bool np,bool tsc,bool pause,bool tpr){
@@ -173,5 +204,18 @@ bool syle_girq_nmi_before(struct vcpu_event_commit *c,guest_apic *a,unsigned *in
 }
 bool syle_girq_before(const syle_girq_before_ops *ops,unsigned *inj){
  return ops&&inj&&syle::vm_runtime::girq_before(*ops,*inj);
+}
+uint64_t syle_girq_native_paging_controls(bool host_parallel){
+ return syle::vm_runtime::girq_native_paging_controls(host_parallel);
+}
+bool syle_girq_lapic_time(uint64_t reference,uint64_t origin,uint64_t *now){
+ return now&&syle::vm_runtime::girq_lapic_time(reference,origin,*now);
+}
+bool syle_girq_irq_mmio(bool vmcs_active,const struct fmm_memory *m,const struct syle_device_mov_exit *e,
+                        uint64_t base,uint64_t g[15],uint64_t rflags,struct routed_ioapic_state *ioapic,
+                        void *ctx,bool (*handoff)(void *),
+                        bool (*lapic_reg)(void *,unsigned,bool,uint32_t *),
+                        bool (*wr)(void *,uint32_t,uint64_t)){
+ return e&&ioapic&&syle::vm_runtime::girq_irq_mmio(vmcs_active,m,*e,base,g,rflags,*ioapic,ctx,handoff,lapic_reg,wr);
 }
 }

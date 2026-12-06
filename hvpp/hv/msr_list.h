@@ -25,6 +25,12 @@ bool syle_msr_list_bind(struct syle_msr_list *, const struct syle_msr_list_ops *
 bool syle_msr_list_bind_cpu(struct syle_msr_list *, unsigned count, unsigned id, const struct syle_msr_list_ops *);
 enum lvs_result syle_msr_list_run_cpu(struct syle_msr_list *, unsigned count, unsigned id, uint64_t slice,
                                      struct lvs_state *, const struct lvs_ops *);
+void syle_msr_bitmap_reset(void);
+bool syle_msr_bitmap_ready(void);
+bool syle_msr_bitmap_enable(uint64_t primary_caps, void *ctx, bool (*rd)(void *, uint32_t, uint64_t *),
+                            bool (*wr)(void *, uint32_t, uint64_t));
+bool syle_allow_native_pause(void *ctx, bool (*rd)(void *, uint32_t, uint64_t *),
+                             bool (*wr)(void *, uint32_t, uint64_t));
 
 #ifdef __cplusplus
 }

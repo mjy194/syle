@@ -14,10 +14,10 @@ python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsani
 ASAN_OPTIONS=detect_leaks=0 "$tmp/gs"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr.c" -o "$tmp/windows-msr"
 "$tmp/windows-msr"
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$syle_test_root/hvpp/hv/msr_list.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$tmp/windows-msr-switch"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -fsanitize=undefined "$here/firmware_windows_msr_switch.c" "$syle_test_root/hvpp/hv/msr_list.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" -o "$tmp/windows-msr-switch"
 "$tmp/windows-msr-switch"
 
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror \
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror \
  "$here/firmware_windows_ps2.c" "$syle_test_root/hvpp/vm/devices/ps2_runtime.cpp" -o "$tmp/windows-ps2"
 "$tmp/windows-ps2"
 

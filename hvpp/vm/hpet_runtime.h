@@ -12,12 +12,7 @@ extern "C" {
 #include "devices/hpet.h"
 #include "../../hv/guest_mmio_mov.h"
 
-struct syle_device_mov_io {
-    void *ctx;
-    size_t (*fetch)(void *ctx, uint64_t rip, uint8_t bytes[15]);
-    bool (*validate)(void *ctx, uint64_t linear, unsigned width, bool write, uint32_t reason, uint64_t qualification,
-                     uint64_t exit_linear, uint64_t exit_physical, uint32_t vectoring, uint64_t base);
-};
+struct fmm_memory;
 
 struct syle_device_mov_exit {
     uint64_t rip, rsp, linear, physical, qualification, blocking, pending_debug, dr7;
@@ -43,7 +38,7 @@ struct syle_hpet_native_commit {
 
 bool syle_device_mov_decode_and_validate(bool vmcs_active, const struct syle_device_mov_exit *e, const uint64_t *g,
                                          struct guest_mmio_mov *mov, uint64_t base, unsigned max_width,
-                                         const struct syle_device_mov_io *io);
+                                         const struct fmm_memory *m);
 
 bool syle_hpet_pulse(struct hpet_delivery *d, const struct syle_hpet_pulse_io *io);
 

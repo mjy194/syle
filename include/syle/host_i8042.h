@@ -9,8 +9,14 @@
  * emitted by that call; earlier command bytes may already have been emitted.
  * True confirms port output only, not a device response. Do not replay a
  * partially emitted command/data sequence after failure. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 uint8_t host_i8042_status(void);
 uint8_t host_i8042_read_data(void);
 bool host_i8042_write_command(uint8_t);
 bool host_i8042_write_data(uint8_t);
+#ifdef __cplusplus
+}
+#endif
 #endif

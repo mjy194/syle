@@ -4,6 +4,12 @@
 
 #include <cassert>
 
+namespace syle::diag { void direct() noexcept {} }
+extern "C" {
+void log_text(const char *) {}
+void log_hex(uint64_t) {}
+}
+
 namespace {
     nested_l1_context cpus[2]{};
     nested_l1_context *current = &cpus[0];
@@ -176,4 +182,5 @@ int main() {
     const uint64_t ordinary = ticks;
     glue.shadow_large = true;
     assert(vmx_nested_glue_preempt_ticks(&glue, &cpus[0], &ticks) && ticks > ordinary);
+    return 0;
 }

@@ -7,7 +7,7 @@ namespace syle::vm_runtime {
 
     bool device_mov_decode_and_validate(bool vmcs_active, const syle_device_mov_exit &e, const uint64_t *g,
                                         guest_mmio_mov &mov, uint64_t base, unsigned max_width,
-                                        const syle_device_mov_io &io) noexcept;
+                                        const fmm_memory *m) noexcept;
 
     bool hpet_pulse(hpet_delivery &d, const syle_hpet_pulse_io &io) noexcept;
 

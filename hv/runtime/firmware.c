@@ -1171,32 +1171,7 @@ static bool nested_clear(uint64_t page){
  return host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,page);
 }
 static struct vmx_nested_glue nested_glue(void);
-#ifdef SYLE_WINDOWS_GUEST
-static bool nested_ram_page(void *ctx,uint64_t gpa,uint8_t access,uint64_t *hpa,
-                            const uint64_t **view,uint8_t *perms);
-static uint64_t nested_sept_alloc(void *c){(void)c;return alloc(0);}
-static bool nested_sept_forbid(void *c,uint64_t p,uint64_t vmcs_page){
- (void)c;
- return p==vmcs_page||p==host_pool.bsp.host.cpu.page||p==host_pool.bsp.host.vmcs.page||
-        fwm_owned_page(firmware_vm.memory,p);
-}
-static uint64_t *nested_sept_map(void *c,uint64_t hpa){(void)c;return map(0,hpa);}
-static bool nested_sept_wb(void *c,uint64_t hpa){(void)c;return wb(0,hpa);}
-static bool nested_sept_release(void *c,uint64_t hpa){(void)c;return release(0,hpa);}
-static bool nested_sept_flush(void *c,uint64_t eptp){
- struct nested_l1_context *ctx=(struct nested_l1_context *)c;
- return nested_flush(&ctx->composed_budget,eptp);
-}
-static void nested_sept_fatal(void *c){(void)c;fatal();}
-static struct vmx_nested_shadow_ept_io nested_sept_io(struct nested_l1_context *ctx){
- return (struct vmx_nested_shadow_ept_io){
-  .ctx=ctx,.vmcs_page=ctx?ctx->cpu.page:0,.alloc_page=nested_sept_alloc,
-  .is_forbidden_page=nested_sept_forbid,.map_page=nested_sept_map,.wb_page=nested_sept_wb,
-  .release_page=nested_sept_release,.flush_ept=nested_sept_flush,.ram_page=nested_ram_page,
-  .fatal_abort=nested_sept_fatal,
- };
-}
-#endif
+
 static void *nested_ram_map(void *ctx,uint64_t page){(void)ctx;return map(0,page);}
 static bool nested_ram_owned(void *ctx,uint64_t page){return fwm_owned_page(ctx,page);}
 static bool nested_ram_page(void *ctx,uint64_t gpa,uint8_t access,uint64_t *hpa,
@@ -1223,14 +1198,7 @@ static bool nested_reset_ram_types(void){
  return true;
 }
 #endif
-static void nested_vmcs_io_cr_mismatch(void *c,uint64_t cr0,uint64_t cr3,uint64_t cr4,
-                                       uint64_t cur0,uint64_t cur3,uint64_t cur4){
- (void)c;
- syle_diag_direct();
- log_text("NESTED.host_cr_mismatch cr0=");log_hex(cr0);log_text(" cr3=");log_hex(cr3);
- log_text(" cr4=");log_hex(cr4);log_text(" current_cr0=");log_hex(cur0);
- log_text(" current_cr3=");log_hex(cur3);log_text(" current_cr4=");log_hex(cur4);log_text("\n");
-}
+
 #ifdef SYLE_TRACE_L2_CLOCK
 /* The fixture sets R10/R11 explicitly before its userspace RDTSC. */
 static struct nested_clock_trace {
@@ -1297,27 +1265,7 @@ static int nested_win_l2_interrupt(unsigned id,uint32_t pin,uint64_t block,
                                    uint64_t rflags,uint64_t *entry_event,
                                    bool *halted,bool *want_window);
 static bool nested_win_l2_stage(unsigned id,uint64_t event);
-/* The field plan is authoritative across the VMCS02 switch. Update its
- * cached primary controls only after the hardware write has succeeded. */
-static uint64_t *nested_irq_window_slot(struct nested_l1_context *ctx,uint32_t field){
- for(unsigned i=0;i<host_pool.bsp.host.plan.count;i++)
-  if(host_pool.bsp.host.plan.fields[i].encoding==field)return &ctx->cpu.fields[i];
- return 0;
-}
-static bool nested_irq_window_read(void *c,uint32_t field,uint64_t *out){
- uint64_t *slot=nested_irq_window_slot(c,field);
- if(!slot)return false;
- *out=*slot;return true;
-}
-static bool nested_irq_window_write(void *c,uint32_t field,uint64_t value){
- uint64_t *slot=nested_irq_window_slot(c,field);
- if(!slot||!wr(field,value))return false;
- *slot=value;return true;
-}
-static bool nested_sync_irq_window(struct nested_l1_context *ctx,uint64_t vmcs12_primary,bool want){
- const struct vmx_nested_vmcs_io io={.ctx=ctx,.vmcs_read=nested_irq_window_read,.vmcs_write=nested_irq_window_write};
- return vmx_nested_sync_irq_window(ctx,&io,vmcs12_primary,want);
-}
+
 static bool nested_ram_address(uint64_t gpa,unsigned access,uint64_t *l1){
  return vmx_nested_glue_ram_address(firmware_vm.nested_current,gpa,access,nested_ram_page,0,l1);
 }
@@ -1427,7 +1375,7 @@ static uint32_t nested_tsc_parameters(uint64_t *multiplier,uint64_t *offset){
 #endif
 static void nested_irq0_report(void);
 static const struct vmx_nested_glue_io nested_glue_io={
- .rd=rd,.wr=wr,.batch=nested_batch_exec,.cr_mismatch=nested_vmcs_io_cr_mismatch,
+ .rd=rd,.wr=wr,.batch=nested_batch_exec,
  .alloc_page=alloc,.map_page=map,.writeback_page=wb,.release_page=release,.owns_page=nested_page_owned,
  .clear_vmcs=nested_clear,.switch_vmcs=nested_vmcs_switch,.can_enter=nested_can_enter,.host_safe=safe,.fatal=fatal,
  .enter=nested_native_enter,.rdtsc_sample=nested_rdtsc_sample,
@@ -1451,10 +1399,10 @@ static const struct vmx_nested_glue_io nested_glue_io={
 #endif
 #ifdef SYLE_GUEST_SMP
  .irq_active=win_irq_active,.l2_interrupt=nested_win_l2_interrupt,.l2_stage=nested_win_l2_stage,
- .sync_irq_window=nested_sync_irq_window,.has_event=nested_win_has_event,.cr8=nested_win_cr8,
+ .has_event=nested_win_has_event,.cr8=nested_win_cr8,
  .device_access=nested_device_access,
 #endif
- .shadow_io=nested_sept_io,
+ .sparse={0,0,nested_flush},
 #else
  .sparse={nested_page_alloc,nested_page_free,nested_flush},
 #endif
@@ -1600,16 +1548,11 @@ static void win_profile_end(uint64_t reason,uint64_t start){
 #endif
 #include "../../hvpp/vm/vcpu/lapic_register.h"
 #include "../../hvpp/vm/hpet_runtime.h"
-static size_t fw_dev_mov_fetch(void *c,uint64_t rip,uint8_t bytes[15]){return fmm_fetch((const struct fmm_memory*)c,rip,bytes);}
-static bool fw_dev_mov_validate(void *c,uint64_t va,unsigned w,bool wr_op,uint32_t r,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t vec,uint64_t base){
- return fmm_device_access((const struct fmm_memory*)c,va,w,wr_op,r,q,gla,gpa,vec,base);
-}
 static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit *e,
                               const uint64_t *g,struct guest_mmio_mov *mov,uint64_t base,
                               unsigned max_width){
  struct syle_device_mov_exit ex={e->rip,e->rsp,e->linear,e->physical,e->qualification,e->blocking,e->pending_debug,e->dr7,e->ds_base,e->es_base,e->ss_base,e->reason,e->entry_event,e->vectoring};
- struct syle_device_mov_io io={(void*)m,fw_dev_mov_fetch,fw_dev_mov_validate};
- return syle_device_mov_decode_and_validate(host_pool.bsp.host.vmcs.page!=0,&ex,g,mov,base,max_width,&io);
+ return syle_device_mov_decode_and_validate(host_pool.bsp.host.vmcs.page!=0,&ex,g,mov,base,max_width,m);
 }
 #ifdef SYLE_WINDOWS_GUEST
 #include "../../hvpp/vm/devices/ioapic.h"
@@ -1617,19 +1560,17 @@ static bool firmware_device_mov(const struct fmm_memory *m,const struct fat_exit
 #include "../arch/x86/vmx/paging_controls.h"
 /* The dispatcher serializes MMIO and IRQ changes while the vCPUs are stopped. */
 #ifdef SYLE_HOST_PARALLEL
-static _Alignas(4096) uint8_t win_msr_bitmap[4096];
-static bool win_bitmap_ready;
+#include "../../hvpp/hv/msr_list.h"
 #endif
 static bool win_irq_active(void){return firmware_vm.interrupts.active;}
 /* VMX updates the priority byte on MOV CR8. MMIO accesses still exit
  * and use the same value. Interrupt selection and EOI stay in software. */
-/* Run guest paging operations locally when the VMX controls permit. */
 static uint64_t win_native_paging_controls(void){
- uint64_t native=(1u<<9)|(1u<<16);
 #ifdef SYLE_HOST_PARALLEL
- native|=1u<<15;
+ return syle_girq_native_paging_controls(true);
+#else
+ return syle_girq_native_paging_controls(false);
 #endif
- return native;
 }
 static bool win_enable_paging(bool *enabled){
  return vmx_enable_paging(enabled,host_pool.bsp.host.caps.cr4_fixed0,host_pool.bsp.host.caps.cr4_fixed1,
@@ -1650,7 +1591,7 @@ static bool win_sync_paging(struct cpu_control_state *current){
 static uint64_t win_primary_controls(uint64_t planned){
  bool msr=false;
 #ifdef SYLE_HOST_PARALLEL
- msr=win_bitmap_ready;
+ msr=syle_msr_bitmap_ready();
 #endif
  return syle_girq_primary_controls(planned,host_pool.bsp.host.caps.primary,win_native_paging_controls(),
   msr,firmware_vm.bsp.native_paging,win_bsp_tsc.sequence!=0,firmware_vm.interrupts.native_pause,
@@ -1677,7 +1618,6 @@ static bool win_tpr_bind(struct vcpu_tpr_shadow *tpr,uint8_t priority){
  return vmx_tpr_bind(tpr,host_pool.bsp.host.caps.primary,priority,&ops);
 }
 #ifdef SYLE_HOST_PARALLEL
-#include "../../hvpp/hv/msr_list.h"
 static uint64_t win_slice;
 static struct syle_msr_list win_lists[FW_CPU_CAPACITY];
 #ifdef SYLE_NESTED_VMX
@@ -1695,27 +1635,10 @@ static enum lvs_result win_switch_run(unsigned id,struct lvs_state *s,const stru
  return syle_msr_list_run_cpu(win_lists,FW_CPU_COUNT,id,win_slice,s,o);
 }
 static bool win_enable_msr_bitmap(void){
- const uint32_t control=1u<<28;
- if(!(host_pool.bsp.host.caps.primary&((uint64_t)control<<32)))return true;
- uintptr_t page=(uintptr_t)win_msr_bitmap;
- if(!win_bitmap_ready){
-  if(paging_phys_to_virt(page)!=win_msr_bitmap||!paging_page_rw_wb(page))return false;
-  for(unsigned i=0;i<sizeof win_msr_bitmap;i++)win_msr_bitmap[i]=255;
-  /* FS/GS bases are switched by the VMCS, KERNEL_GS_BASE by the MSR
-   * lists. All other MSRs continue to use the existing dispatch policy. */
-  for(unsigned bit=0x100;bit<=0x102;bit++){
-   win_msr_bitmap[1024+bit/8]&=~(1u<<(bit%8));
-   win_msr_bitmap[3072+bit/8]&=~(1u<<(bit%8));
-  }
- }
- uint64_t primary;
- if(!rd(0x4002,&primary)||!irq_write(0,0x2004,page)||!irq_write(0,0x4002,primary|control))return false;
- win_bitmap_ready=true;
- return true;
+ return syle_msr_bitmap_enable(host_pool.bsp.host.caps.primary,0,rd_ctx,irq_write);
 }
 static bool win_allow_native_pause(void){
- uint64_t primary;
- return rd(0x4002,&primary)&&irq_write(0,0x4002,primary&~(UINT64_C(1)<<30));
+ return syle_allow_native_pause(0,rd_ctx,irq_write);
 }
 #endif
 static void win_girq_priority(void *ctx,const char *source,uint8_t old,uint8_t next){
@@ -1778,28 +1701,12 @@ static void win_irq_reset(void){
 static bool firmware_irq_line(struct firmware_vm *vm,unsigned pin,bool asserted){
  return ioapic_set_irq(&vm->devices->state->ioapic.io,pin,asserted);
 }
-#include "../../include/syle/host_i8042.h"
-static uint8_t win_ps2_in(uint16_t port){
- return port==0x64?host_i8042_status():host_i8042_read_data();
-}
-static bool win_ps2_out(uint16_t port,uint8_t value){
- if(port==0x64)return host_i8042_write_command(value);
- return host_i8042_write_data(value);
-}
-#include "../../include/syle/host_pointer.h"
 #include "../../hvpp/vm/devices/ps2_controller.h"
 #include "../../hvpp/vm/devices/ps2_runtime.h"
 static void win_ps2_reset(void){ps2_controller_reset(&firmware_vm.devices->state->ps2);}
-static uint8_t ps2_read_host(void *ctx,uint16_t port){(void)ctx;return win_ps2_in(port);}
-static bool ps2_write_host(void *ctx,uint16_t port,uint8_t value){(void)ctx;return win_ps2_out(port,value);}
-static bool ps2_pointer_present(void *ctx){(void)ctx;return host_pointer_present();}
-static bool ps2_pointer_read(void *ctx,struct ps2_motion *motion){
- (void)ctx;return syle_ps2_pointer_motion(motion,host_pointer_read);
-}
 static bool ps2_clear_irqs(void *ctx){
  (void)ctx;return !firmware_vm.interrupts.active||(firmware_irq_line(&firmware_vm,1,false)&&firmware_irq_line(&firmware_vm,12,false));
 }
-static const struct ps2_controller_ops ps2_ops={0,ps2_read_host,ps2_write_host,ps2_pointer_present,ps2_pointer_read,ps2_clear_irqs};
 static bool ps2_set_irq(void *ctx,unsigned pin,bool high){return firmware_irq_line(ctx,pin,high);}
 static bool ps2_observe(void){
 #ifdef SYLE_BOOT_PERF
@@ -1809,14 +1716,13 @@ static bool ps2_observe(void){
 #endif
 }
 static bool win_ps2_poll(void){
- return syle_ps2_runtime_poll(&firmware_vm.devices->state->ps2,&ps2_ops,firmware_vm.bsp.firmware_apic.reference,
+ const struct ps2_controller_ops ops=syle_ps2_host_ops(0,ps2_clear_irqs);
+ return syle_ps2_runtime_poll(&firmware_vm.devices->state->ps2,&ops,firmware_vm.bsp.firmware_apic.reference,
   ps2_observe(),&firmware_vm.devices->state->ioapic,&firmware_vm,ps2_set_irq);
 }
 static bool win_lapic_time(uint64_t *now){
- uint64_t origin=firmware_vm.bsp.firmware_apic.clock.timer.origin;
- if(firmware_vm.bsp.firmware_apic.reference<origin||firmware_vm.bsp.firmware_apic.reference-origin>UINT64_MAX/(10*LAPIC_TIMER_BASE_TICKS))return false;
- *now=(firmware_vm.bsp.firmware_apic.reference-origin)*(10*LAPIC_TIMER_BASE_TICKS);
- return true;
+ return syle_girq_lapic_time(firmware_vm.bsp.firmware_apic.reference,
+                             firmware_vm.bsp.firmware_apic.clock.timer.origin,now);
 }
 static bool win_irq_handoff(void){
  if(firmware_vm.interrupts.active)return true;
@@ -1849,19 +1755,14 @@ static bool win_bsp_lapic_register(unsigned off,bool write,uint32_t *value){
  return syle_girq_bsp_lapic_register(&firmware_vm.bsp.lapic,&firmware_vm.devices->state->ioapic,
   firmware_vm.bsp.tpr.value,&firmware_vm.interrupts.eois,now,off,write,value,0,win_girq_timer,win_girq_priority);
 }
+static bool win_irq_handoff_cb(void *ctx){(void)ctx;return win_irq_handoff();}
+static bool win_bsp_lapic_reg_cb(void *ctx,unsigned off,bool write,uint32_t *val){
+ (void)ctx;return win_bsp_lapic_register(off,write,val);
+}
 static bool win_irq_mmio(const struct fmm_memory *m,const struct fat_exit *e,uint64_t base,uint64_t g[15]){
- struct guest_mmio_mov mov;
- if(!firmware_device_mov(m,e,g,&mov,base,4))return false;
- uint32_t value=mov.store_value;
- unsigned off=e->physical-base;
- if(base==0xfec00000){
-  if((e->rip>>63)&&!win_irq_handoff())return false;
-  if(!syle_bus_ioapic(&firmware_vm.devices->state->ioapic,syle_girq_ioapic_register,off,4,mov.write,&value))return false;
- }else{
-  if(!win_bsp_lapic_register(off,mov.write,&value))return false;
- }
- if(!mov.write&&!vcpu_reg_write(g,mov.reg,value))return false;
- return (!(e->rflags&0x10000)||wr(0x6820,e->rflags&~UINT64_C(0x10000)))&&wr(0x681e,mov.next_rip);
+ const struct syle_device_mov_exit ex={e->rip,e->rsp,e->linear,e->physical,e->qualification,e->blocking,e->pending_debug,e->dr7,e->ds_base,e->es_base,e->ss_base,e->reason,e->entry_event,e->vectoring};
+ return syle_girq_irq_mmio(host_pool.bsp.host.vmcs.page!=0,m,&ex,base,g,e->rflags,
+                           &firmware_vm.devices->state->ioapic,0,win_irq_handoff_cb,win_bsp_lapic_reg_cb,pic_write);
 }
 #ifdef SYLE_GUEST_SMP
 static bool win_nmi_before(struct firmware_vcpu_execution *execution,unsigned *injected){
@@ -2979,6 +2880,9 @@ bool firmware_ap_pio_exit(const struct cpu_instruction *i){
  const struct syle_pci_pt_access_io access=firmware_pci_pt_io();
 #endif
  const struct syle_uart_io uart={&firmware_vm,isa_fetch,rd,irq_write,console_live_byte};
+#ifdef SYLE_WINDOWS_GUEST
+ const struct ps2_controller_ops ps2_ops=syle_ps2_host_ops(0,ps2_clear_irqs);
+#endif
  const struct syle_uefi_pio native={.devices=firmware_vm.devices->state,.memory=firmware_vm.memory,.bsp=&firmware_vm.bsp,.uart=&uart,.legacy_write=irq_write,
   .smp_state=&firmware_vm.smp,.gpr=i->gpr,.piix=&piix,.read=rd,.write=wr,.irq_identity=irq_identity,
   .console_io=&console,.pci_address=firmware_vm.devices->state->pci.pci.address,
@@ -3625,6 +3529,9 @@ bool syle_bsp_native_io_exit(const struct firmware_exit_frame *f){
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
  const struct syle_pci_pt_access_io access=firmware_pci_pt_io();
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+ const struct ps2_controller_ops ps2_ops=syle_ps2_host_ops(0,ps2_clear_irqs);
 #endif
  const struct syle_uefi_pio ops={
    .vm=firmware_vm.vm_handle,.piix=&piix,.read=rd,
@@ -4890,7 +4797,7 @@ static void fmg_fresh_domain(struct firmware_vm *vm){
  for(unsigned id=0;id<FW_CPU_CAPACITY;id++)
   for(unsigned v=0;v<256;v++)win_pending_ipi[id][v]=0;
 #endif
- win_bitmap_ready=false;win_slice=0;
+ syle_msr_bitmap_reset();win_slice=0;
  for(unsigned i=0;i<FW_CPU_CAPACITY;i++)ZERO(win_round[i]);
  fmp_reset_wait();
 #endif
@@ -5006,7 +4913,7 @@ static const struct syle_machine_control machine_control;
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
 static bool menu_mouse_down;
 int firmware_power_menu_key(void){
- return syle_machine_power_menu_key(&machine_control,win_ps2_in,&menu_mouse_down);
+ return syle_machine_power_menu_key(&machine_control,syle_ps2_host_in,&menu_mouse_down);
 }
 #endif
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
@@ -5025,7 +4932,7 @@ static int fmg_start(void *ctx){
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .power_menu=syle_mach_active_profile()->s5_menu,.restart_host=win_restart_host,.mouse_down=&menu_mouse_down,
   .quiesce_restart=pci_pt_quiesce_restart,.display_revoke=firmware_display_revoke,
-  .output_mode=log_output_mode,.ps2_in=win_ps2_in,.ps2_out=win_ps2_out,.reboot_host=fmg_reboot_host,
+  .output_mode=log_output_mode,.ps2_in=syle_ps2_host_in,.ps2_out=syle_ps2_host_out,.reboot_host=fmg_reboot_host,
 #ifdef SYLE_BOOT_PERF
   .boot_perf=true,.block_job=persistent_job,.usb_commands=perf_usb_commands,
 #endif

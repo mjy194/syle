@@ -19,7 +19,6 @@ struct vmx_nested_glue_io {
     bool (*rd)(uint32_t, uint64_t *);
     bool (*wr)(uint32_t, uint64_t);
     bool (*batch)(struct nested_vmcs_batch *, bool);
-    void (*cr_mismatch)(void *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     uint64_t (*alloc_page)(void *);
     void *(*map_page)(void *, uint64_t);
     bool (*writeback_page)(void *, uint64_t);
@@ -48,7 +47,6 @@ struct vmx_nested_glue_io {
     bool (*irq_active)(void);
     int (*l2_interrupt)(unsigned, uint32_t, uint64_t, uint64_t, uint64_t *, bool *, bool *);
     bool (*l2_stage)(unsigned, uint64_t);
-    bool (*sync_irq_window)(struct nested_l1_context *, uint64_t, bool);
     bool (*has_event)(unsigned);
     bool (*cr8)(unsigned, bool, uint64_t *);
     bool (*l1_irq_poll)(uint8_t *);
@@ -57,7 +55,6 @@ struct vmx_nested_glue_io {
     bool (*ordering_barrier)(void);
     bool (*cache_maintain)(void *);
     bool (*device_access)(struct nested_l1_context *, uint64_t);
-    struct vmx_nested_shadow_ept_io (*shadow_io)(struct nested_l1_context *);
     bool (*ram_page)(void *, uint64_t, uint8_t, uint64_t *, const uint64_t **, uint8_t *);
     struct nested_sparse_ops sparse;
 };

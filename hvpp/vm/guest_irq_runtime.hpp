@@ -13,5 +13,11 @@ bool girq_bsp_lapic_register(guest_apic &a, routed_ioapic_state &r, volatile uin
 void girq_pmu_interrupt(bool &pmi, guest_apic &a, bool is_bsp, void *ctx, void (*on_pmu)(void *, uint8_t)) noexcept;
 bool girq_nmi_before(struct vcpu_event_commit &c, guest_apic &a, unsigned &inj, void *ctx, bool (*rd)(void *, uint32_t, uint64_t *), bool (*wr)(void *, uint32_t, uint64_t)) noexcept;
 bool girq_before(const syle_girq_before_ops &ops, unsigned &inj) noexcept;
+uint64_t girq_native_paging_controls(bool host_parallel) noexcept;
+bool girq_lapic_time(uint64_t reference, uint64_t origin, uint64_t &now) noexcept;
+bool girq_irq_mmio(bool vmcs_active, const fmm_memory *m, const syle_device_mov_exit &e, uint64_t base,
+                   uint64_t g[15], uint64_t rflags, routed_ioapic_state &ioapic, void *ctx,
+                   bool (*handoff)(void *), bool (*lapic_reg)(void *, unsigned, bool, uint32_t *),
+                   bool (*wr)(void *, uint32_t, uint64_t)) noexcept;
 }
 #endif

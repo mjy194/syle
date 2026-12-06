@@ -10,6 +10,8 @@ extern "C" {
 #include "vcpu/events.h"
 #include "vcpu/guest_apic.h"
 struct vm_device_state;
+struct fmm_memory;
+struct syle_device_mov_exit;
 struct syle_girq_before_ops {
  void *ctx; struct guest_apic *bsp_apic; struct vcpu_event_commit *bsp_commit; uint64_t *staged_counter; bool *pmi_flag;
  void (*deliver_pci_pt)(void *);
@@ -35,6 +37,13 @@ bool syle_girq_bsp_lapic_register(struct guest_apic *, struct routed_ioapic_stat
 void syle_girq_pmu_interrupt(bool *, struct guest_apic *, bool, void *, void (*)(void *, uint8_t));
 bool syle_girq_nmi_before(struct vcpu_event_commit *, struct guest_apic *, unsigned *, void *, bool (*)(void *, uint32_t, uint64_t *), bool (*)(void *, uint32_t, uint64_t));
 bool syle_girq_before(const struct syle_girq_before_ops *, unsigned *);
+uint64_t syle_girq_native_paging_controls(bool host_parallel);
+bool syle_girq_lapic_time(uint64_t reference, uint64_t origin, uint64_t *now);
+bool syle_girq_irq_mmio(bool vmcs_active, const struct fmm_memory *, const struct syle_device_mov_exit *,
+                        uint64_t base, uint64_t g[15], uint64_t rflags, struct routed_ioapic_state *,
+                        void *ctx, bool (*handoff)(void *),
+                        bool (*lapic_reg)(void *, unsigned, bool, uint32_t *),
+                        bool (*wr)(void *, uint32_t, uint64_t));
 #ifdef __cplusplus
 }
 #endif

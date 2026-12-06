@@ -7,7 +7,13 @@
  * address space. Read consumes one sample, does not wait, and leaves output
  * unchanged when unavailable. Availability can change between calls.
  * This does not configure physical interrupts or grant Guest device access. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct host_pointer_sample { uint8_t buttons; int8_t dx,dy; };
 bool host_pointer_present(void);
 bool host_pointer_read(struct host_pointer_sample *);
+#ifdef __cplusplus
+}
+#endif
 #endif
