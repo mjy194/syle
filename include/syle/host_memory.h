@@ -2,6 +2,10 @@
 #define SYLE_HOST_MEMORY_H
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 
 /* Kernel-owned memory services. Initialization stays in the kernel.
  * Current allocator calls require the bootstrap CPU with interrupts disabled.
@@ -53,4 +57,7 @@ int paging_page_rw_wb(uint64_t physical);
  * Caller must not recreate writable aliases or recycle the sealed page. This
  * is not a runtime JIT, writable remapping API, or multicore shootdown. */
 int paging_seal_code_page(uint64_t physical);
+#ifdef __cplusplus
+}
+#endif
 #endif

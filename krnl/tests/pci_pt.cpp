@@ -20,7 +20,7 @@ static void pci_w16(uint8_t b,uint8_t d,uint8_t f,uint8_t off,uint16_t v) {
     uint32_t shift=(off&2)*8,old=pci_r32(b,d,f,off);
     pci_w32(b,d,f,off,(old&~(0xffffu<<shift))|((uint32_t)v<<shift));
 }
-#include "../../hv/pci_passthrough.c"
+#include "../../hvpp/mach/pci_passthrough.cpp"
 void log_text(const char *s) {(void)s;}
 void log_hex(uint64_t v) {(void)v;}
 bool fwm_map_mmio_bar(struct firmware_memory *m,unsigned s,uint64_t g,uint64_t h,size_t n) {
@@ -46,14 +46,15 @@ bool host_dma_device_supported(uint64_t rsdp,uint8_t bus,uint8_t dev,uint8_t fn)
     return true;
 }
 static void test_admission(void) {
-    const struct syle_pci_inventory inventory={.count=5,.devices={
-        {.bdf=8, .class_revision=0x02000000u, .msi=0x80},
-        {.bdf=16, .class_revision=0x01080200u, .msi=0x80}, /* Host boot controller. */
-        {.bdf=24, .class_revision=0x01080200u, .msi=0x80, .flags=SYLE_PCI_BAD_CAPS},
-        {.bdf=32, .class_revision=0x01080200u, .msi=0x80}, /* Eligible guest NVMe. */
-        {.bdf=40, .class_revision=0x01080200u, .msi=0x80, .flags=SYLE_PCI_AMBIGUOUS_PARENT},
-    }};
-    struct discovery_context disc={.acpi_rsdp=1,.has_boot_controller=true,.boot_controller={0,2,0}};
+    syle_pci_inventory inventory{};
+    inventory.count = 5;
+    inventory.devices[0].bdf = 8;  inventory.devices[0].class_revision = 0x02000000u; inventory.devices[0].msi = 0x80;
+    inventory.devices[1].bdf = 16; inventory.devices[1].class_revision = 0x01080200u; inventory.devices[1].msi = 0x80; /* Host boot controller. */
+    inventory.devices[2].bdf = 24; inventory.devices[2].class_revision = 0x01080200u; inventory.devices[2].msi = 0x80; inventory.devices[2].flags = SYLE_PCI_BAD_CAPS;
+    inventory.devices[3].bdf = 32; inventory.devices[3].class_revision = 0x01080200u; inventory.devices[3].msi = 0x80; /* Eligible guest NVMe. */
+    inventory.devices[4].bdf = 40; inventory.devices[4].class_revision = 0x01080200u; inventory.devices[4].msi = 0x80; inventory.devices[4].flags = SYLE_PCI_AMBIGUOUS_PARENT;
+    discovery_context disc{};
+    disc.acpi_rsdp = 1; disc.has_boot_controller = true; disc.boot_controller = host_block_controller{0, 2, 0};
     memset(&pt,0,sizeof(pt));
     memset(config,0,sizeof(config));memset(probe_masks,0,sizeof(probe_masks));
     dma_checks=0;
@@ -75,7 +76,7 @@ static void test_admission(void) {
     assert(!pci_pt_has_nvme());
 }
 static void probe_tests(void) {
-    struct pci_pt_dev d={0};
+    pci_pt_dev d{};
     memset(config,0,sizeof(config));memset(probe_masks,0,sizeof(probe_masks));
     config[4]=4;config[5]=0x48;probe_masks[0]=0xffffc004;probe_masks[1]=UINT32_MAX;
     config[6]=0x90000000;probe_masks[2]=0xfffff000;
@@ -115,7 +116,7 @@ static void probe_failure_tests(void) {
     probing=0;memset(&pt,0,sizeof(pt));memset(config,0,sizeof(config));
 }
 static void bar_tests(void) {
-    struct pci_pt_bar b[6]={0};
+    pci_pt_bar b[6]{};
     assert(pci_pt_bar_decode(0x90000008,0,0xfffff008,0,&b[0]));
     assert(b[0].size==4096 && b[0].flags==8);
     pci_pt_bar_write(b,0,UINT32_MAX);assert(pci_pt_bar_read(b,0)==0xfffff008);
@@ -144,7 +145,7 @@ static uint64_t get(uint64_t addr,unsigned width) {
 }
 int main(void) {
     bar_tests();probe_tests();probe_failure_tests();test_admission();
-    struct syle_pci_pt_mmio_obs trace={.is_nvme=true};
+    syle_pci_pt_mmio_obs trace{}; trace.is_nvme = true;
     syle_pci_pt_observe_mmio(&trace,0,0x28,8,true,UINT64_C(0x123456789abcdef0));
     assert(trace.nvme_seen==((1u<<6)|(1u<<7)));
     assert(trace.nvme_values[6]==0x9abcdef0 && trace.nvme_values[7]==0x12345678);
@@ -159,10 +160,10 @@ int main(void) {
     static uint32_t table[64],pba[2],ordinary[1024];
     memset(table,0xcc,sizeof(table));
     struct pci_pt_dev *d=&pt.devs[0];
-    *d=(struct pci_pt_dev){.active=true,.guest_dev=4,.phys_msix_cap=0xa0};
-    d->bars[0]=(struct pci_pt_bar){.size=4096,.host=0x90000000,.guest=0x80000000,.va=(volatile uint8_t *)ordinary};
-    d->bars[2]=(struct pci_pt_bar){.size=sizeof(table),.host=0x91000000,.guest=0x80002000,.va=(volatile uint8_t *)table};
-    d->bars[4]=(struct pci_pt_bar){.size=8,.host=0x92000000,.guest=0x80004000,.va=(volatile uint8_t *)pba};
+    *d=pci_pt_dev{};d->active=true;d->guest_dev=4;d->phys_msix_cap=0xa0;
+    d->bars[0]=pci_pt_bar{};d->bars[0].size=4096;d->bars[0].host=0x90000000;d->bars[0].guest=0x80000000;d->bars[0].va=(volatile uint8_t *)ordinary;
+    d->bars[2]=pci_pt_bar{};d->bars[2].size=sizeof(table);d->bars[2].host=0x91000000;d->bars[2].guest=0x80002000;d->bars[2].va=(volatile uint8_t *)table;
+    d->bars[4]=pci_pt_bar{};d->bars[4].size=8;d->bars[4].host=0x92000000;d->bars[4].guest=0x80004000;d->bars[4].va=(volatile uint8_t *)pba;
     config[0xa0/4]=0x000f0011;config[0xa4/4]=2;config[0xa8/4]=4;
     pt.host_bsp_apic_id=3;pt.any_active=true;
     config[0xa4/4]=6;assert(!validate_msix(d));config[0xa4/4]=2;
@@ -193,8 +194,8 @@ int main(void) {
     assert(vcfg_write_dword(d,0x90,0x80000000,NULL,&flush));
     assert(pci_pt_take_irq(&vector,&dest) && vector==0x62);
     struct pci_pt_dev *other=&pt.devs[1];
-    *other=(struct pci_pt_dev){.active=true,.irq_base=8,.irq_count=1,.guest_msi_en=true,
-                              .guest_msi_addr_lo=0xfee01000,.guest_msi_data=0x70};
+    *other=pci_pt_dev{};other->active=true;other->irq_base=8;other->irq_count=1;other->guest_msi_en=true;
+    other->guest_msi_addr_lo=0xfee01000;other->guest_msi_data=0x70;
     pci_pt_irq_mask=(1u<<8)|2;
     assert(pci_pt_take_irq(&vector,&dest) && vector==0x62);
     assert(pci_pt_take_irq(&vector,&dest) && vector==0x70 && dest==1);

@@ -1,17 +1,17 @@
-#include "pci_passthrough.h"
-#include "pci_discovery.h"
-#include "pci_pt_model.h"
-#include "pci_mmio_window.h"
-#include "../hvpp/hv/pci_pt_hw.h"
-#include "../hvpp/pci_pt_policy.h"
-#include "../hvpp/vm/devices/pci_pt_mapping.h"
-#include "../include/syle/host_dma.h"
-#include "../include/syle/host_memory.h"
-#include "../include/syle/host_block.h"
-#include "../include/syle/host_log.h"
-#include "../include/syle/host_interrupt.h"
+#include "../../hv/pci_passthrough.h"
+#include "../../hv/pci_discovery.h"
+#include "../../hv/pci_pt_model.h"
+#include "../../hv/pci_mmio_window.h"
+#include "../hv/pci_pt_hw.h"
+#include "../pci_pt_policy.h"
+#include "../vm/devices/pci_pt_mapping.h"
+#include "../../include/syle/host_dma.h"
+#include "../../include/syle/host_memory.h"
+#include "../../include/syle/host_block.h"
+#include "../../include/syle/host_log.h"
+#include "../../include/syle/host_interrupt.h"
 #include <stddef.h>
-extern bool fwb_kvm_environment(void);
+extern "C" bool fwb_kvm_environment(void);
 #define PCI_PT_MAX_DEVS 16u
 #define PCI_PT_IRQS 48u
 #define PCI_PT_HOST_VEC0 0x50u
@@ -39,10 +39,12 @@ static struct {
     unsigned irqs_used;
     struct pci_pt_dev devs[PCI_PT_MAX_DEVS];
 } pt;
+extern "C" {
 volatile uint64_t pci_pt_irq_mask;
 volatile uint32_t pci_pt_irq_counts[PCI_PT_IRQS];
 volatile uint32_t pci_pt_use_x2apic;
 volatile uint32_t *pci_pt_lapic_eoi_va;
+}
 #define DEFINE_IRQ_STUB(N) \
 __attribute__((naked)) static void pci_pt_irq_stub_##N(void) { \
     __asm__ volatile( \
@@ -207,22 +209,22 @@ static uint8_t find_cap(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t cap_id) {
     return syle_pci_pt_find_cap(&cfg_ops, NULL, bus, dev, fn, cap_id);
 }
 
-static struct syle_pci_pt_irq_state irq_state_of(struct pci_pt_dev *d) {
-    return (struct syle_pci_pt_irq_state){
-        .has_msi = d->phys_msi_cap != 0,
-        .has_msix = d->phys_msix_cap != 0,
-        .guest_msi_en = d->guest_msi_en,
-        .guest_msi_data = d->guest_msi_data,
-        .guest_msix_control = d->guest_msix_control,
-        .guest_msi_addr_lo = d->guest_msi_addr_lo,
-        .guest_msi_addr_hi = d->guest_msi_addr_hi,
-        .msix_table = d->msix_table,
-        .msix_pba = d->msix_pba,
-        .phys_msix_count = d->phys_msix_count,
-        .irq_count = d->irq_count,
-        .pending = d->pending,
-        .msix = d->msix,
-    };
+static syle_pci_pt_irq_state irq_state_of(pci_pt_dev *d) {
+    syle_pci_pt_irq_state s{};
+    s.has_msi = d->phys_msi_cap != 0;
+    s.has_msix = d->phys_msix_cap != 0;
+    s.guest_msi_en = d->guest_msi_en;
+    s.guest_msi_data = d->guest_msi_data;
+    s.guest_msix_control = d->guest_msix_control;
+    s.guest_msi_addr_lo = d->guest_msi_addr_lo;
+    s.guest_msi_addr_hi = d->guest_msi_addr_hi;
+    s.msix_table = d->msix_table;
+    s.msix_pba = d->msix_pba;
+    s.phys_msix_count = d->phys_msix_count;
+    s.irq_count = d->irq_count;
+    s.pending = d->pending;
+    s.msix = d->msix;
+    return s;
 }
 static void irq_state_store(struct pci_pt_dev *d, const struct syle_pci_pt_irq_state *s) {
     d->guest_msi_en = s->guest_msi_en;
@@ -267,12 +269,15 @@ static bool probe_bars(struct pci_pt_dev *d) {
                                    probed, existing_bar_overlap_cb, NULL))
         return false;
     for (unsigned i = 0; i < 6; i++) {
-        d->bars[i] = (struct pci_pt_bar){
-            .host = probed[i].host, .size = probed[i].size, .flags = probed[i].flags,
-            .io = probed[i].io, .wide = probed[i].wide, .high = probed[i].high,
-        };
+        d->bars[i] = pci_pt_bar{};
+        d->bars[i].host = probed[i].host;
+        d->bars[i].size = probed[i].size;
+        d->bars[i].flags = probed[i].flags;
+        d->bars[i].io = probed[i].io;
+        d->bars[i].wide = probed[i].wide;
+        d->bars[i].high = probed[i].high;
         if (d->bars[i].size && !d->bars[i].high && !d->bars[i].io) {
-            d->bars[i].va = paging_map_mmio(d->bars[i].host, d->bars[i].size);
+            d->bars[i].va = static_cast<volatile uint8_t *>(paging_map_mmio(d->bars[i].host, d->bars[i].size));
             if (!d->bars[i].va)
                 return false;
         }
@@ -315,8 +320,9 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
         if(reset_failed_bdfs[i]==bdf)return false;
     if(reset_failed_count==SYLE_PCI_MAX_DEVICES)return false;
     struct pci_pt_dev *d=&pt.devs[slot];
-    *d=(struct pci_pt_dev){.slot=slot,.guest_dev=guest_dev,.bus=bus,.dev=dev,.fn=fn,
-                          .is_xhci=is_xhci,.irq_base=pt.irqs_used,.irq_count=1};
+    *d=pci_pt_dev{};
+    d->slot=slot;d->guest_dev=guest_dev;d->bus=bus;d->dev=dev;d->fn=fn;
+    d->is_xhci=is_xhci;d->irq_base=pt.irqs_used;d->irq_count=1;
     d->obs.is_nvme=syle_pci_pt_is_nvme(pci_r32(bus,dev,fn,8)>>8);
     d->phys_msi_cap=find_cap(bus,dev,fn,5);
     d->phys_msix_cap=find_cap(bus,dev,fn,0x11);
@@ -372,12 +378,12 @@ struct discover_pass_ctx {
 };
 
 static void discover_pass_visit(unsigned index, bool host_boot, void *opaque) {
-    struct discover_pass_ctx *p = opaque;
+    auto *p = static_cast<discover_pass_ctx *>(opaque);
     p->visit(&p->inventory->devices[index], host_boot, p->discovery);
 }
 
 static void discover_device(const struct syle_pci_device *v, bool host_boot, void *opaque) {
-    struct discovery_context *c = opaque;
+    auto *c = static_cast<discovery_context *>(opaque);
     const uint8_t bus = v->bdf >> 8, dev = (v->bdf >> 3) & 31u, fn = v->bdf & 7u;
     const uint32_t cls = v->class_revision >> 8;
     const struct syle_pci_pt_candidate candidate = {
@@ -394,7 +400,7 @@ static void discover_device(const struct syle_pci_device *v, bool host_boot, voi
     if (owner == SYLE_PCI_OWNER_GUEST) {
         const unsigned n = c->count;
         if (probe_one_device(n, syle_pci_pt_guest_slot(n), bus, dev, fn, syle_pci_pt_is_xhci(cls))) {
-            c->bdfs[c->count++] = (struct host_dma_device){bus, dev, fn};
+            c->bdfs[c->count++] = host_dma_device{bus, dev, fn};
         } else {
             reason = "backend-probe-failed";
         }
@@ -409,10 +415,10 @@ static void discover_inventory(const struct syle_pci_inventory *inventory, struc
     struct syle_pci_pt_inv_entry entries[SYLE_PCI_MAX_DEVICES];
     const unsigned count = inventory->count < SYLE_PCI_MAX_DEVICES ? inventory->count : SYLE_PCI_MAX_DEVICES;
     for (unsigned i = 0; i < count; ++i) {
-        entries[i] = (struct syle_pci_pt_inv_entry){
-            .bdf = inventory->devices[i].bdf,
-            .class_revision = inventory->devices[i].class_revision,
-            .flags = inventory->devices[i].flags,
+        entries[i] = syle_pci_pt_inv_entry{
+            inventory->devices[i].bdf,
+            inventory->devices[i].class_revision,
+            inventory->devices[i].flags,
         };
     }
     struct discover_pass_ctx ctx = {inventory, c, visit};
@@ -431,9 +437,11 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
     pt.host_bsp_apic_id = host_bsp_apic_id;
     pt.any_active = false;
     pt.irqs_used = 0;
-    for (unsigned i = 0; i < PCI_PT_MAX_DEVS; i++) pt.devs[i] = (struct pci_pt_dev){0};
+    for (unsigned i = 0; i < PCI_PT_MAX_DEVS; i++) pt.devs[i] = pci_pt_dev{};
 
-    struct discovery_context discovery = {.mem = mem, .acpi_rsdp = acpi_rsdp};
+    discovery_context discovery{};
+    discovery.acpi_rsdp = acpi_rsdp;
+    discovery.mem = mem;
     discovery.has_boot_controller = host_block_boot_controller(&discovery.boot_controller);
     /* Complete the read-only snapshot before any reset/BAR probing. */
     pci_inventory_build(pci_r32, &host_pci_inventory);
@@ -477,7 +485,7 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
     uint64_t apic_base=rdmsr(0x1b);
     pci_pt_use_x2apic=!!(apic_base & (1u<<10));
     if (!pci_pt_use_x2apic) {
-        volatile uint8_t *va=paging_map_mmio(apic_base & ~UINT64_C(0xfff),4096);
+        auto *va=static_cast<volatile uint8_t *>(paging_map_mmio(apic_base & ~UINT64_C(0xfff),4096));
         if (!va) { pci_pt_shutdown(); return false; }
         pci_pt_lapic_eoi_va=(volatile uint32_t *)(va+0xb0);
     }
@@ -506,8 +514,8 @@ static struct pci_pt_dev *find_by_guest_dev(unsigned guest_dev) {
         if(pt.devs[i].active && pt.devs[i].guest_dev==guest_dev) return &pt.devs[i];
     return NULL;
 }
-static struct syle_pci_pt_bar_view bar_view(const struct pci_pt_bar *b) {
-    return (struct syle_pci_pt_bar_view){b->host,b->size,b->guest,b->io,b->wide,b->high};
+static syle_pci_pt_bar_view bar_view(const pci_pt_bar *b) {
+    return syle_pci_pt_bar_view{b->host,b->size,b->guest,b->io,b->wide,b->high};
 }
 static bool bar_mmio64_cb(uint64_t base,uint64_t size) {
     return pci_mmio64_range(base,size);
@@ -580,11 +588,11 @@ static bool update_all_bars(struct firmware_memory *mem,bool *flush) {
     return true;
 }
 static uint32_t vcfg_phys_read_cb(void *ctx, unsigned reg) {
-    const struct pci_pt_dev *d = ctx;
-    return pci_r32(d->bus, d->dev, d->fn, reg);
+    const auto *d = static_cast<const pci_pt_dev *>(ctx);
+    return pci_r32(d->bus, d->dev, d->fn, static_cast<uint8_t>(reg));
 }
 static uint32_t vcfg_bar_read_cb(void *ctx, unsigned index) {
-    const struct pci_pt_dev *d = ctx;
+    const auto *d = static_cast<const pci_pt_dev *>(ctx);
     return pci_pt_bar_read(d->bars, index);
 }
 static uint32_t vcfg_read_dword(struct pci_pt_dev *d, unsigned reg) {
@@ -693,7 +701,7 @@ static void mmio_write(volatile uint8_t *p,unsigned width,uint64_t value) {
     else *(volatile uint64_t *)p=value;
 }
 static uint64_t read_hw_pba_cb(void *ctx, unsigned bar, uint64_t pba_offset) {
-    struct pci_pt_dev *d = ctx;
+    auto *d = static_cast<pci_pt_dev *>(ctx);
     return mmio_read(d->bars[bar].va + pba_offset, 8);
 }
 static bool msix_access(struct pci_pt_dev *d,unsigned bar,uint64_t offset,unsigned width,
@@ -714,30 +722,30 @@ bool pci_pt_access(uint64_t address,unsigned width,bool io,bool write,uint64_t *
     struct pci_pt_dev *d;unsigned index;
     struct pci_pt_bar *b=find_bar(address,io,&d,&index);
     bool ok=false;
-    if(!b || !pci_pt_range(address,width,b->guest,b->size)) goto out;
-    uint64_t offset=address-b->guest;
-    if(io) {
-        uint16_t port=b->host+offset;
-        if(write) {
-            if(width==1) __asm__ volatile("outb %0,%1"::"a"((uint8_t)*value),"Nd"(port));
-            else if(width==2) __asm__ volatile("outw %0,%1"::"a"((uint16_t)*value),"Nd"(port));
-            else __asm__ volatile("outl %0,%1"::"a"((uint32_t)*value),"Nd"(port));
+    if(b && pci_pt_range(address,width,b->guest,b->size)) {
+        uint64_t offset=address-b->guest;
+        if(io) {
+            uint16_t port=static_cast<uint16_t>(b->host+offset);
+            if(write) {
+                if(width==1) __asm__ volatile("outb %0,%1"::"a"((uint8_t)*value),"Nd"(port));
+                else if(width==2) __asm__ volatile("outw %0,%1"::"a"((uint16_t)*value),"Nd"(port));
+                else __asm__ volatile("outl %0,%1"::"a"((uint32_t)*value),"Nd"(port));
+            } else {
+                if(width==1) {uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(port));*value=v;}
+                else if(width==2) {uint16_t v;__asm__ volatile("inw %1,%0":"=a"(v):"Nd"(port));*value=v;}
+                else {uint32_t v;__asm__ volatile("inl %1,%0":"=a"(v):"Nd"(port));*value=v;}
+            }
+            ok=true;
         } else {
-            if(width==1) {uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(port));*value=v;}
-            else if(width==2) {uint16_t v;__asm__ volatile("inw %1,%0":"=a"(v):"Nd"(port));*value=v;}
-            else {uint32_t v;__asm__ volatile("inl %1,%0":"=a"(v):"Nd"(port));*value=v;}
+            bool handled;
+            ok=msix_access(d,index,offset,width,write,value,&handled);
+            if(ok && !handled) {
+                if(write) mmio_write(b->va+offset,width,*value);
+                else *value=mmio_read(b->va+offset,width);
+            }
+            if(ok)syle_pci_pt_observe_mmio(&d->obs,index,offset,width,write,*value);
         }
-        ok=true;
-    } else {
-        bool handled;
-        ok=msix_access(d,index,offset,width,write,value,&handled);
-        if(ok && !handled) {
-            if(write) mmio_write(b->va+offset,width,*value);
-            else *value=mmio_read(b->va+offset,width);
-        }
-        if(ok)syle_pci_pt_observe_mmio(&d->obs,index,offset,width,write,*value);
     }
-out:
     unlock_pt();return ok;
 }
 bool pci_pt_take_irq(uint8_t *guest_vec,uint8_t *guest_dest) {
@@ -798,7 +806,7 @@ bool pci_pt_quiesce_restart(void) {
         d->guest_msi_en=false;d->guest_msix_control=0;d->pending=0;
         d->guest_msi_addr_lo=d->guest_msi_addr_hi=d->guest_msi_data=0;
         for(unsigned j=0;j<6;j++) d->bars[j].probe=false;
-        for(unsigned j=0;j<d->irq_count;j++) d->msix[j]=(struct syle_pci_pt_msix_entry){.control=1};
+        for(unsigned j=0;j<d->irq_count;j++) d->msix[j]=syle_pci_pt_msix_entry{0,0,0,1};
     }
     __atomic_store_n(&pci_pt_irq_mask,0,__ATOMIC_RELEASE);
     return true;

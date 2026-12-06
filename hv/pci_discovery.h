@@ -17,7 +17,11 @@ static inline void pci_discover(pci_discovery_read read, pci_discovery_visit vis
 }
 static inline struct syle_pci_device pci_describe(pci_discovery_read read,
                                                  uint8_t b, uint8_t d, uint8_t f) {
+#ifdef __cplusplus
+    struct syle_pci_device v{};
+#else
     struct syle_pci_device v = {0};
+#endif
     v.bdf = ((unsigned)b << 8) | (d << 3) | f;
     v.id = read(b, d, f, 0);
     v.class_revision = read(b, d, f, 8);
@@ -46,7 +50,7 @@ static inline struct syle_pci_device pci_describe(pci_discovery_read read,
 }
 struct pci_inventory_scan { pci_discovery_read read; struct syle_pci_inventory *out; };
 static inline void pci_inventory_visit(uint8_t b, uint8_t d, uint8_t f, void *opaque) {
-    struct pci_inventory_scan *scan = opaque;
+    struct pci_inventory_scan *scan = (struct pci_inventory_scan *)opaque;
     struct syle_pci_inventory *out = scan->out;
     out->total++;
     if (out->count == SYLE_PCI_MAX_DEVICES) { out->flags |= SYLE_PCI_TRUNCATED; return; }

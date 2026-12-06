@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$here/../vtd_iommu.c" "$here/../../hv/pci_passthrough.c" "$tmp" <<'PY'
+python3 - "$here/../vtd_iommu.c" "$here/../../hvpp/mach/pci_passthrough.cpp" "$tmp" <<'PY'
 import sys
 from pathlib import Path
 s=Path(sys.argv[1]).read_text()

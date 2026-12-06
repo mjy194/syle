@@ -4,9 +4,9 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
+${CXX:-c++} -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -ffunction-sections -fdata-sections -Wl,--gc-sections -fsanitize=address,undefined \
- "$here/pci_pt.c" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" "$root/hvpp/pci_pt_policy.cpp" "$root/hvpp/hv/pci_pt_hw.cpp" -o "$tmp/test"
+ "$here/pci_pt.cpp" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" "$root/hvpp/pci_pt_policy.cpp" "$root/hvpp/hv/pci_pt_hw.cpp" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \

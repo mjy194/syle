@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "firmware_memory.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 
 /* OS-independent discovery and default guest assignment. Host-owned and
  * unsupported functions remain on host with a PCI_PT.POLICY reason. */
@@ -21,4 +25,7 @@ void pci_pt_log_status(void);
 bool pci_pt_quiesce_restart(void);
 /* False retains ownership; caller must retain Guest memory and retry. */
 bool pci_pt_shutdown(void);
+#ifdef __cplusplus
+}
+#endif
 #endif

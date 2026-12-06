@@ -1,5 +1,9 @@
 #ifndef SYLE_HOST_INTERRUPT_H
 #define SYLE_HOST_INTERRUPT_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 
 /* Install a raw x86-64 interrupt ENTRY STUB in the kernel's BSP IDT after
  * exception initialization. This is not an ordinary C callback: the stub
@@ -12,4 +16,7 @@
  * Existing implementation ignores invalid vectors and null handlers.
  * Any called C code obeys the kernel general-register-only/no-red-zone ABI. */
 void exceptions_set_irq(unsigned vector, void (*handler)(void));
+#ifdef __cplusplus
+}
+#endif
 #endif

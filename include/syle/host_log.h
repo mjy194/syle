@@ -2,6 +2,10 @@
 #define SYLE_HOST_LOG_H
 #include <stdint.h>
 #include <stdbool.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 
 /* Kernel-owned diagnostic sinks. Normal logging and output-mode changes use
  * shared state: callers must serialize them. These synchronous calls do not
@@ -23,4 +27,7 @@ bool host_log_checkpoint(void);
 bool host_log_failure_checkpoint(void);
 /* Stops the calling CPU; does not release caller-owned resources. */
 __attribute__((noreturn)) void panic(const char *message);
+#ifdef __cplusplus
+}
+#endif
 #endif

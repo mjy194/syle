@@ -11,7 +11,8 @@ struct pci_pt_bar {
 /* Decode a BAR only after probing both halves with decoding disabled. */
 static inline bool pci_pt_bar_decode(uint32_t lo, uint32_t hi, uint32_t ml,
                                      uint32_t mh, struct pci_pt_bar *b) {
-    *b = (struct pci_pt_bar){0};
+    b->host = 0; b->size = 0; b->guest = 0; b->mapped = 0;
+    b->flags = 0; b->io = false; b->wide = false; b->high = false; b->probe = false; b->va = 0;
     bool io = lo & 1u, wide = !io && (lo & 6u) == 4u;
     if (!io && (lo & 6u) && !wide) return false;
     uint64_t mask = ml & (io ? ~3u : ~15u);
@@ -22,7 +23,7 @@ static inline bool pci_pt_bar_decode(uint32_t lo, uint32_t hi, uint32_t ml,
     if (!size || (size & (size - 1)) || !host || (host & (size - 1))) return false;
     if (io && (size > 0x10000 || host > 0x10000 - size)) return false;
     if (!io && (size > 0x20000000 || host > UINT64_MAX - size)) return false;
-    *b = (struct pci_pt_bar){.host=host,.size=size,.flags=lo & (io?3u:15u),.io=io,.wide=wide};
+    b->host = host; b->size = size; b->flags = lo & (io ? 3u : 15u); b->io = io; b->wide = wide;
     return true;
 }
 static inline uint32_t pci_pt_bar_read(const struct pci_pt_bar bars[6], unsigned i) {

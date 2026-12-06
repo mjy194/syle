@@ -154,7 +154,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/pic_master_04_glue.c
     ${hv}/guest_wait.c
     ${hv}/runtime/firmware_gp_policy.c
-    ${hv}/pci_passthrough.c
+    ${hvpp}/mach/pci_passthrough.cpp
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
     ${hvpp}/pci_pt_policy.cpp
     ${hvpp}/hv/pci_pt_hw.cpp

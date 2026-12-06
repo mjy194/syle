@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Trusted, sorted non-overlapping 2 MiB-aligned IOVA ranges below 8 GiB.
  * Each page array supplies nonzero aligned host physical addresses in order.
  * Arrays are borrowed synchronously during setup; backing pages must stay
@@ -28,4 +32,7 @@ bool host_dma_disable(void);
 /* True also covers partial setup or pages pending release, not just enabled DMA. */
 bool host_dma_active(void);
 void host_dma_log_status(void);
+#ifdef __cplusplus
+}
+#endif
 #endif
