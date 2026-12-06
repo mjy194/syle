@@ -35,6 +35,7 @@ if(SYLE_UEFI_RUNTIME)
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_cpu.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/mach/umach_runtime.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/mach/firmware_reports.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_round_driver.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/uefi_exits.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/ap_runtime.cpp

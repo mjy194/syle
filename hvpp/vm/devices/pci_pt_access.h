@@ -19,6 +19,14 @@ void syle_pci_pt_failure_tail(const struct syle_pci_pt_failure *, const struct s
 bool syle_pci_pt_mmio_failed(struct syle_pci_pt_failure *, unsigned, const struct fmm_memory *, const struct fat_exit *, const struct syle_pci_pt_access_io *);
 bool syle_pci_pt_cpu_mmio(struct syle_pci_pt_failure *, const struct fmm_memory *, const struct fat_exit *, uint64_t[15], unsigned, const struct syle_pci_pt_access_io *);
 bool syle_pci_pt_cpu_io(uint64_t[15], uint64_t, uint64_t, unsigned, const struct syle_pci_pt_access_io *);
+bool syle_pci_pt_checked_access(uint64_t addr, unsigned width, bool io, bool write, uint64_t *value,
+                                bool (*raw_access)(uint64_t, unsigned, bool, bool, uint64_t *));
+struct syle_pci_pt_dump_state {
+    uint64_t next_dump;
+    unsigned dumps;
+};
+void syle_pci_pt_periodic_dump(struct syle_pci_pt_dump_state *, uint64_t reference, bool do_checkpoint,
+                               void (*log_status)(void), bool (*checkpoint)(void));
 #ifdef __cplusplus
 }
 #endif

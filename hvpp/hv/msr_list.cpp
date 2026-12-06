@@ -99,7 +99,23 @@ bool syle_msr_bitmap_enable(uint64_t primary_caps, void *ctx, bool (*rd)(void *,
     return syle::msr_bitmap_enable(primary_caps, ctx, rd, wr);
 }
 
+bool syle::msr_list_release_all(syle_msr_list *lists, unsigned count, int (*free_page)(uint64_t)) noexcept {
+    if (!lists || !free_page)
+        return false;
+    for (unsigned id = 0; id < count; ++id) {
+        if (lists[id].page && !free_page(lists[id].page))
+            return false;
+        lists[id].page = 0;
+        lists[id].active = nullptr;
+    }
+    return true;
+}
+
 bool syle_allow_native_pause(void *ctx, bool (*rd)(void *, uint32_t, uint64_t *),
                              bool (*wr)(void *, uint32_t, uint64_t)) {
     return syle::allow_native_pause(ctx, rd, wr);
+}
+
+bool syle_msr_list_release_all(syle_msr_list *lists, unsigned count, int (*free_page)(uint64_t)) {
+    return syle::msr_list_release_all(lists, count, free_page);
 }

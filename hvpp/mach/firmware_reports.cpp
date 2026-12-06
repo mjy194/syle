@@ -1,0 +1,313 @@
+#include "firmware_reports.h"
+#include "../support/diag.hpp"
+#include "../vm/l1_latency_monitor.h"
+extern "C" {
+#include "../../hv/firmware_memory.h"
+#include "../../include/syle/host_log.h"
+}
+
+namespace syle::mach_report {
+
+void report_disk_queue_failure(firmware_memory *mem, uint32_t pfn, uint16_t bar,
+                               bool disk_failed, uint64_t failure_line, bool adapter_active,
+                               uint64_t last_index, bool vmcs_selected,
+                               bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    uint64_t qualification = 0;
+    if (!mem || !pfn) return;
+    if (!disk_failed && (!vmcs_selected || !rd || !rd(0x6400u, &qualification) ||
+        qualification != ((static_cast<uint64_t>(bar) + 16u) << 16 | 1u)))
+        return;
+    const uint64_t base = static_cast<uint64_t>(pfn) << 12;
+    uint16_t avail = 0, used = 0, head = 0;
+    log_text("FMG.DISK_NOTIFY device_failed="); log_hex(disk_failed);
+    log_text(" backend_failure_line="); log_hex(failure_line);
+    log_text(" adapter_active="); log_hex(adapter_active);
+    log_text(" last_index="); log_hex(last_index);
+    if (!fwm_read_ram(mem, base + 2050u, &avail, 2u) || !fwm_read_ram(mem, base + 4098u, &used, 2u))
+        return;
+    log_text(" avail="); log_hex(avail); log_text(" used="); log_hex(used); log_text("\n");
+    if (avail == used || !fwm_read_ram(mem, base + 2052u + 2u * (used % 128u), &head, 2u))
+        return;
+    bool seen[128]{};
+    for (unsigned i = 0; head < 128u && !seen[head]; ++i) {
+        struct { uint64_t addr; uint32_t length; uint16_t flags, next; } desc{};
+        if (!fwm_read_ram(mem, base + 16u * head, &desc, sizeof(desc))) return;
+        seen[head] = true;
+        log_text(" desc="); log_hex(head); log_text(" addr="); log_hex(desc.addr);
+        log_text(" length="); log_hex(desc.length); log_text(" flags="); log_hex(desc.flags);
+        if (!i && desc.length == 16u && !(desc.flags & 2u)) {
+            struct { uint32_t kind, reserved; uint64_t sector; } header{};
+            if (fwm_read_ram(mem, desc.addr, &header, sizeof(header))) {
+                log_text(" kind="); log_hex(header.kind); log_text(" sector="); log_hex(header.sector);
+            }
+        }
+        log_text("\n");
+        if (!(desc.flags & 1u)) return;
+        head = desc.next;
+    }
+}
+
+void report_l1_latency(const l1_latency *samples, unsigned cpu_count) noexcept {
+    if (!samples) return;
+    for (unsigned id = 0; id < cpu_count; ++id) {
+        const l1_latency &t = samples[id];
+        if (!t.end) continue;
+        log_text("L1.LAT cpu="); log_hex(id); log_text(" span="); log_hex(t.end - t.begin);
+        log_text(" ready_wait="); log_hex(t.wait); log_text(" ready_max="); log_hex(t.wait_max);
+        log_text(" slots="); log_hex(t.slots); log_text(" pauses="); log_hex(t.pauses);
+        log_text(" poll_max="); log_hex(t.poll_delay_max); log_text(" inject_max="); log_hex(t.inject_delay_max);
+        log_text(" irqs="); log_hex(t.irqs); log_text(" irq_tail="); log_hex(t.last_irq ? t.end - t.last_irq : 0);
+        log_text(" periodic="); log_hex(t.timer_periodic); log_text(" oneshot="); log_hex(t.timer_oneshot);
+        log_text(" blocked_age="); log_hex(t.blocked_age); log_text(" blocked_gate="); log_hex(t.blocked_gate);
+        log_text(" blocked_rip="); log_hex(t.blocked_rip); log_text(" blocked_exit="); log_hex(t.blocked_exit);
+        log_text(" blocked_mmio="); log_hex(t.blocked_operand);
+        log_text("\n");
+    }
+}
+
+void report_nested_irq0(uint64_t samples, uint64_t elapsed, uint64_t over_period, uint64_t ops_total) noexcept {
+    log_text("NESTED.irq0 samples="); log_hex(samples);
+    log_text(" ticks_100ns="); log_hex(elapsed);
+    log_text(" at_least_4ms="); log_hex(over_period);
+    log_text(" l1_vmx_ops="); log_hex(ops_total); log_text("\n");
+}
+
+void report_nested_failure_cpu(const syle_nested_failure_view &v) noexcept {
+    log_text("NESTED.l1_cpu="); log_hex(v.cpu);
+    log_text("NESTED.walk="); log_hex(v.walk_status); log_text(" fill="); log_hex(v.fill_status);
+    log_text(" attempt="); log_hex(v.attempt); log_text(" vectoring="); log_hex(v.vectoring);
+    log_text(" exit_rip="); log_hex(v.exit_rip);
+    log_text("NESTED.stage="); log_hex(v.stage); log_text(" field="); log_hex(v.field);
+    log_text(" en="); log_hex(v.en); log_text(" sec="); log_hex(v.sec);
+    log_text(" event="); log_hex(v.event); log_text(" rip="); log_hex(v.rip); log_text(" link="); log_hex(v.link);
+    log_text("NESTED.entry eptp12="); log_hex(v.eptp12);
+    log_text(" entry_loads="); log_hex(v.entry_count); log_text(" exit_loads="); log_hex(v.exit_count);
+    log_text(" exit_stores="); log_hex(v.store_count); log_text(" cr0="); log_hex(v.guest_cr0);
+    log_text(" cr3="); log_hex(v.guest_cr3); log_text(" cr4="); log_hex(v.guest_cr4);
+    log_text(" entered="); log_hex(v.entered); log_text(" exit02="); log_hex(v.reason);
+    log_text(" qualification="); log_hex(v.qualification); log_text(" l2_gpa="); log_hex(v.gpa);
+    log_text(" instruction_error="); log_hex(v.vm_instruction_error); log_text("\n");
+}
+
+void report_ap_failure_tail(const char *step, unsigned cpu, bool current_exit, uint64_t reason,
+                            uint64_t rip, uint64_t qual, const uint64_t gpr[15]) noexcept {
+    if (!step || !gpr) return;
+    log_text("FMG.AP_FAILURE_TAIL step="); log_text(step);
+    log_text(" cpu="); log_hex(cpu);
+    log_text(" current_exit="); log_hex(current_exit);
+    log_text(" reason="); log_hex(reason);
+    log_text(" rip="); log_hex(rip);
+    log_text(" qual="); log_hex(qual);
+    log_text(" rax="); log_hex(gpr[0]);
+    log_text(" rcx="); log_hex(gpr[2]);
+    log_text(" rdx="); log_hex(gpr[3]); log_text("\n");
+}
+
+void report_step_failure_core(uint64_t generation, unsigned line, uint64_t exits, uint64_t reason,
+                              const uint64_t gpr[15], bool vmcs_selected, bool show_rsi,
+                              bool extended_vmcs, uint64_t guest_cr4,
+                              bool (*rd)(uint32_t, uint64_t *),
+                              size_t (*fetch)(uint64_t, uint8_t[15]),
+                              bool (*reg_rd)(uint64_t *, unsigned, uint64_t *)) noexcept {
+    log_text("FMG.STEP_FAILED generation="); log_hex(generation); log_text(" line="); log_hex(line);
+    log_text(" exits="); log_hex(exits); log_text(" reason="); log_hex(reason);
+    if (gpr && (reason == 31u || reason == 32u)) {
+        log_text(" guest_msr="); log_hex(static_cast<uint32_t>(gpr[2]));
+        if (reason == 32u) {
+            log_text(" guest_value=");
+            log_hex((static_cast<uint64_t>(static_cast<uint32_t>(gpr[3])) << 32) | static_cast<uint32_t>(gpr[0]));
+        }
+    }
+    if (vmcs_selected && rd) {
+        uint64_t v = 0;
+        rd(0x681eu, &v); log_text(" rip="); log_hex(v);
+        rd(0x6400u, &v); log_text(" qual="); log_hex(v);
+        if (reason == 48u && rd(0x2400u, &v)) {
+            log_text(" gpa="); log_hex(v);
+            if (show_rsi && gpr) { log_text(" rsi="); log_hex(gpr[4]); }
+        }
+        if (extended_vmcs) {
+            uint64_t rip = 0, qual = 0, value = 0;
+            if (fetch && rd(0x681eu, &rip)) {
+                uint8_t bytes[15]{};
+                const size_t count = fetch(rip, bytes);
+                log_text(" instruction_bytes="); log_hex(count);
+                for (size_t i = 0; i < count && i < 6u; ++i) {
+                    log_text(" byte="); log_hex(bytes[i]);
+                }
+            }
+            if (reason == 28u && gpr && reg_rd && rd(0x6400u, &qual) &&
+                reg_rd(const_cast<uint64_t *>(gpr), static_cast<unsigned>((qual >> 8) & 15u), &value)) {
+                log_text(" cr_operand="); log_hex(value);
+                if ((qual & 15u) == 4u) {
+                    log_text(" guest_cr4="); log_hex(guest_cr4);
+                    if (rd(0x6002u, &value)) { log_text(" cr4_mask="); log_hex(value); }
+                    if (rd(0x6006u, &value)) { log_text(" cr4_shadow="); log_hex(value); }
+                }
+            }
+            if (reason == 0u && rd(0x4404u, &value)) { log_text(" interruption="); log_hex(value); }
+            if (rd(0x6800u, &value)) { log_text(" cr0="); log_hex(value); }
+            if (rd(0x6804u, &value)) { log_text(" cr4="); log_hex(value); }
+            if (rd(0x6820u, &value)) { log_text(" rflags="); log_hex(value); }
+        }
+    }
+    log_text("\n");
+}
+
+void report_release_summary(const syle_release_summary &s) noexcept {
+    if (s.has_win_profile) {
+        log_text("FMG.WINDOWS_PROFILE hpet_exits="); log_hex(s.hpet_exits);
+        log_text(" hpet_100ns="); log_hex(s.hpet_ticks);
+        log_text(" pause_exits="); log_hex(s.pause_exits);
+        log_text(" pause_100ns="); log_hex(s.pause_ticks); log_text("\n");
+    }
+    log_text("FMG.RELEASE generation="); log_hex(s.generation);
+    log_text(" pages_baseline="); log_hex(s.baseline_pages);
+    log_text(" pages_after="); log_hex(s.after_pages);
+    log_text(" vmx_active="); log_hex(s.vmx_active);
+    log_text(" vmxon="); log_hex(s.vmxon_page);
+    log_text(" vmcs="); log_hex(s.vmcs_page);
+    log_text(" ept_released="); log_hex(s.ept_released);
+    log_text(" adapter_revoked="); log_hex(s.adapter_revoked);
+    log_text(" reads="); log_hex(s.disk_reads);
+    log_text(" writes="); log_hex(s.disk_writes);
+    log_text(" flushes="); log_hex(s.disk_flushes);
+    log_text(" irq5="); log_hex(s.irq5_receipts);
+    log_text(" rx_sent="); log_hex(s.rx_sent);
+    log_text(" rx_delivered="); log_hex(s.rx_delivered);
+    log_text(" tx_produced="); log_hex(s.tx_produced);
+    log_text(" tx_received="); log_hex(s.tx_received);
+    const syle_diag_receipt trace = syle::diag::receipt();
+    log_text(" trace_failed="); log_hex(trace.failed);
+    log_text(" trace_dropped="); log_hex(trace.dropped);
+    log_text(" trace_encoded="); log_hex(trace.encoded);
+    log_text(" trace_summary_only1\n");
+}
+
+void report_round_primary_exit(uint64_t reason, uint64_t rip, uint64_t qual, uint64_t cr0,
+                               uint64_t cr4, uint64_t efer, uint64_t rax, uint64_t rcx,
+                               bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    log_text("OVMF.CLOCK_APIC exit reason="); log_hex(reason);
+    log_text(" rip="); log_hex(rip); log_text(" qual="); log_hex(qual);
+    log_text(" cr0="); log_hex(cr0); log_text(" cr4="); log_hex(cr4);
+    log_text(" efer="); log_hex(efer); log_text(" rax="); log_hex(rax);
+    log_text(" rcx="); log_hex(rcx);
+    if (reason == 48u && rd) {
+        uint64_t gpa = 0;
+        rd(0x2400u, &gpa);
+        log_text(" gpa="); log_hex(gpa);
+    }
+    log_text("\n");
+}
+
+void report_round_dispatch_reject(uint64_t reason, uint64_t rip, uint64_t qual,
+                                  const uint64_t gpr[15], void (*diag_insn)(uint64_t)) noexcept {
+    syle::diag::quiet(false);
+    if (diag_insn) diag_insn(rip);
+    if (gpr) {
+        log_text("OVMF.DISK rejected_rax="); log_hex(gpr[0]);
+        log_text(" rcx="); log_hex(gpr[2]); log_text(" rdx="); log_hex(gpr[3]); log_text("\n");
+    }
+    log_text("OVMF.PM_DELAY dispatch_rejected reason="); log_hex(reason);
+    log_text(" rip="); log_hex(rip); log_text(" qual="); log_hex(qual); log_text("\n");
+}
+
+void report_e1_trace(const syle_e1_report_view &v) noexcept {
+    if (!v.boundary) return;
+    log_text("PERF.E1 boundary="); log_text(v.boundary);
+    log_text(" sequence="); log_hex(v.sequence);
+    log_text(" entry_tpr="); log_hex(v.entry_tpr);
+    log_text(" interrupted_ip="); log_hex(v.interrupted_ip);
+    log_text(" handler_ip="); log_hex(v.handler_ip);
+    log_text(" iret_ip="); log_hex(v.iret_ip);
+    log_text(" interrupted_sp="); log_hex(v.interrupted_sp);
+    log_text(" ip="); log_hex(v.ip); log_text(" sp="); log_hex(v.sp);
+    log_text(" tpr="); log_hex(v.tpr);
+    log_text(" steps="); log_hex(v.steps);
+    log_text(" lost="); log_hex(v.lost); log_text("\n");
+    if (v.boundary[0] == 'h' && v.last_calls) {
+        const unsigned first = v.calls > 16u ? v.calls - 16u : 0u;
+        for (unsigned i = first; i < v.calls; ++i) {
+            log_text("PERF.E1_CALL ip="); log_hex(v.last_calls[i % 16u].ip);
+            log_text(" target="); log_hex(v.last_calls[i % 16u].target); log_text("\n");
+        }
+    }
+    if (v.writes) {
+        for (unsigned i = 0; i < v.count; ++i) {
+            log_text("PERF.E1_CR8 rip="); log_hex(v.writes[i].ip);
+            log_text(" value="); log_hex(v.writes[i].value);
+            log_text(" before="); log_hex(v.writes[i].before);
+            log_text(" readback="); log_hex(v.writes[i].after); log_text("\n");
+        }
+    }
+}
+
+[[noreturn]] void reboot_host_cf9(bool checkpoint) noexcept {
+    if (checkpoint) host_log_checkpoint();
+    __asm__ volatile("outb %0,%1" : : "a"(static_cast<uint8_t>(6u)), "Nd"(static_cast<uint16_t>(0xcf9u)) : "memory");
+    for (;;) __asm__ volatile("cli;hlt");
+}
+
+}  // namespace syle::mach_report
+
+extern "C" {
+
+void syle_report_disk_queue_failure(struct firmware_memory *mem, uint32_t pfn, uint16_t bar,
+                                    bool disk_failed, uint64_t failure_line, bool adapter_active,
+                                    uint64_t last_index, bool vmcs_selected,
+                                    bool (*rd)(uint32_t, uint64_t *)) {
+    syle::mach_report::report_disk_queue_failure(mem, pfn, bar, disk_failed, failure_line,
+                                                 adapter_active, last_index, vmcs_selected, rd);
+}
+
+void syle_report_l1_latency(const struct l1_latency *samples, unsigned cpu_count) {
+    syle::mach_report::report_l1_latency(samples, cpu_count);
+}
+
+void syle_report_nested_irq0(uint64_t samples, uint64_t elapsed, uint64_t over_period, uint64_t ops_total) {
+    syle::mach_report::report_nested_irq0(samples, elapsed, over_period, ops_total);
+}
+
+void syle_report_nested_failure_cpu(const struct syle_nested_failure_view *v) {
+    if (v) syle::mach_report::report_nested_failure_cpu(*v);
+}
+
+void syle_report_ap_failure_tail(const char *step, unsigned cpu, bool current_exit, uint64_t reason,
+                                 uint64_t rip, uint64_t qual, const uint64_t gpr[15]) {
+    syle::mach_report::report_ap_failure_tail(step, cpu, current_exit, reason, rip, qual, gpr);
+}
+
+void syle_report_step_failure_core(uint64_t generation, unsigned line, uint64_t exits, uint64_t reason,
+                                   const uint64_t gpr[15], bool vmcs_selected, bool show_rsi,
+                                   bool extended_vmcs, uint64_t guest_cr4,
+                                   bool (*rd)(uint32_t, uint64_t *),
+                                   size_t (*fetch)(uint64_t, uint8_t[15]),
+                                   bool (*reg_rd)(uint64_t *, unsigned, uint64_t *)) {
+    syle::mach_report::report_step_failure_core(generation, line, exits, reason, gpr, vmcs_selected,
+                                                show_rsi, extended_vmcs, guest_cr4, rd, fetch, reg_rd);
+}
+
+void syle_report_release_summary(const struct syle_release_summary *s) {
+    if (s) syle::mach_report::report_release_summary(*s);
+}
+
+void syle_report_round_primary_exit(uint64_t reason, uint64_t rip, uint64_t qual, uint64_t cr0,
+                                    uint64_t cr4, uint64_t efer, uint64_t rax, uint64_t rcx,
+                                    bool (*rd)(uint32_t, uint64_t *)) {
+    syle::mach_report::report_round_primary_exit(reason, rip, qual, cr0, cr4, efer, rax, rcx, rd);
+}
+
+void syle_report_round_dispatch_reject(uint64_t reason, uint64_t rip, uint64_t qual,
+                                       const uint64_t gpr[15], void (*diag_insn)(uint64_t)) {
+    syle::mach_report::report_round_dispatch_reject(reason, rip, qual, gpr, diag_insn);
+}
+
+void syle_report_e1_trace(const struct syle_e1_report_view *v) {
+    if (v) syle::mach_report::report_e1_trace(*v);
+}
+
+void syle_machine_reboot_host_cf9(bool checkpoint) {
+    syle::mach_report::reboot_host_cf9(checkpoint);
+}
+
+}  // extern "C"

@@ -113,10 +113,31 @@ bool pci_pt_cpu_io(uint64_t g[15], uint64_t rip, uint64_t q, unsigned len, const
  if (q & 8u) { const uint64_t mask = w == 4u ? UINT32_MAX : (UINT64_C(1) << (w * 8u)) - 1u; g[0] = w == 4u ? val : (g[0] & ~mask) | (val & mask); }
  return true;
 }
+bool pci_pt_checked_access(uint64_t a, unsigned w, bool io, bool wr, uint64_t *v,
+                           bool (*raw_access)(uint64_t, unsigned, bool, bool, uint64_t *)) noexcept {
+ if (!v || !raw_access || (w != 1u && w != 2u && w != 4u && (io || w != 8u))) return false;
+ if (io ? a > UINT64_C(0x10000) - w : a > UINT64_MAX - (w - 1u)) return false;
+ uint64_t staged = *v;
+ if (!raw_access(a, w, io, wr, &staged)) return false;
+ *v = staged;
+ return true;
+}
+void pci_pt_periodic_dump(syle_pci_pt_dump_state &s, uint64_t reference, bool do_checkpoint,
+                          void (*log_status)(void), bool (*checkpoint)(void)) noexcept {
+ if (reference < s.next_dump) return;
+ if (s.next_dump) {
+  if (log_status) log_status();
+  if (do_checkpoint && checkpoint) checkpoint();
+  if (s.dumps < 4u) s.dumps++;
+ }
+ s.next_dump = reference + (s.dumps < 4u ? UINT64_C(150000000) : UINT64_C(600000000));
+}
 }
 extern "C" {
 void syle_pci_pt_failure_tail(const struct syle_pci_pt_failure *f, const struct syle_pci_pt_access_io *io) { if (f && io) syle::pci_pt::pci_pt_failure_tail(*f, *io); }
 bool syle_pci_pt_mmio_failed(struct syle_pci_pt_failure *f, unsigned s, const struct fmm_memory *m, const struct fat_exit *e, const struct syle_pci_pt_access_io *io) { return f && m && e && io && syle::pci_pt::pci_pt_mmio_failed(*f, s, *m, *e, *io); }
 bool syle_pci_pt_cpu_mmio(struct syle_pci_pt_failure *f, const struct fmm_memory *m, const struct fat_exit *e, uint64_t g[15], unsigned cpu, const struct syle_pci_pt_access_io *io) { return f && m && e && g && io && syle::pci_pt::pci_pt_cpu_mmio(*f, *m, *e, g, cpu, *io); }
 bool syle_pci_pt_cpu_io(uint64_t g[15], uint64_t rip, uint64_t q, unsigned len, const struct syle_pci_pt_access_io *io) { return g && io && syle::pci_pt::pci_pt_cpu_io(g, rip, q, len, *io); }
+bool syle_pci_pt_checked_access(uint64_t a, unsigned w, bool io, bool wr, uint64_t *v, bool (*raw_access)(uint64_t, unsigned, bool, bool, uint64_t *)) { return syle::pci_pt::pci_pt_checked_access(a, w, io, wr, v, raw_access); }
+void syle_pci_pt_periodic_dump(struct syle_pci_pt_dump_state *s, uint64_t reference, bool do_checkpoint, void (*log_status)(void), bool (*checkpoint)(void)) { if (s) syle::pci_pt::pci_pt_periodic_dump(*s, reference, do_checkpoint, log_status, checkpoint); }
 }

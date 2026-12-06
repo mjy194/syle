@@ -10,4 +10,5 @@ namespace syle {
                            bool (*wr)(void *, uint32_t, uint64_t)) noexcept;
     bool allow_native_pause(void *ctx, bool (*rd)(void *, uint32_t, uint64_t *),
                             bool (*wr)(void *, uint32_t, uint64_t)) noexcept;
+    bool msr_list_release_all(syle_msr_list *, unsigned count, int (*free_page)(uint64_t)) noexcept;
 }

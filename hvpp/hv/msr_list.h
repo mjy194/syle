@@ -31,6 +31,7 @@ bool syle_msr_bitmap_enable(uint64_t primary_caps, void *ctx, bool (*rd)(void *,
                             bool (*wr)(void *, uint32_t, uint64_t));
 bool syle_allow_native_pause(void *ctx, bool (*rd)(void *, uint32_t, uint64_t *),
                              bool (*wr)(void *, uint32_t, uint64_t));
+bool syle_msr_list_release_all(struct syle_msr_list *, unsigned count, int (*free_page)(uint64_t));
 
 #ifdef __cplusplus
 }
