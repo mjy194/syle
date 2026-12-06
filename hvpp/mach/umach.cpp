@@ -1,5 +1,8 @@
+#include "../../hv/mach_profile.h"
+#include "managed_telemetry.h"
+#include "../../hv/linux_host_clock_runtime.h"
 #include "umach.hpp"
-#include "umach.h"
+#include "../../hv/uefi_control_abi.h"
 
 #include <cstddef>
 #include <new>
@@ -480,3 +483,19 @@ bool syle_managed_clock_sample_ns(const struct lhcr_source *src, uint64_t *out) 
 }
 
 }  // extern "C"
+
+extern "C" bool syle_uefi_project_profile(syle_uefi_control_profile *out, const syle_mach_profile *build,
+                                            unsigned vcpus, unsigned lanes, bool nested) {
+    // Installation consumes lane_count before reserve determines a dynamic vCPU count.
+    if (!out || !build || !lanes)
+        return false;
+    *out = {};
+    out->machine.profile.acpi_profile = build->full_pc_acpi ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL;
+    out->machine.vcpu_count = vcpus;
+    out->machine.nested_enabled = nested && build->nested_vmx;
+    out->machine.passthrough_enabled = build->passthrough_default;
+    out->machine.allow_warm_reset = build->warm_restart;
+    out->machine.storage_backend = SYLE_STORAGE_LEGACY_VIRTIO;
+    out->lane_count = lanes;
+    return true;
+}

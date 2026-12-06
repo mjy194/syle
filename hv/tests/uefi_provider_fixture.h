@@ -1,5 +1,5 @@
 #pragma once
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_control_abi.h"
 
 static int fake_prepare(void *, uint64_t);
 static int fake_start(void *);

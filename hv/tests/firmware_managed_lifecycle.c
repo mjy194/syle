@@ -3,7 +3,7 @@
 #include "firmware_vm_fixture.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/mach/mach_mem_api.h"
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_control_abi.h"
 #include "../../hvpp/vm/run.h"
 
 #include <assert.h>
@@ -219,29 +219,19 @@ static bool fmg_uefi_release_all(void *ctx){
  return syle_firmware_unbind_devices(ctx,syle_vm_unbind_devices,fmg_uefi_clear_devices);
 }
 static void fmg_uefi_profile(void *ctx,struct syle_uefi_control_profile *profile){
- struct firmware_vm *vm=ctx;
- (void)vm;
+ const struct firmware_vm *vm=ctx;
  const struct syle_mach_profile *build=syle_mach_active_profile();
- const struct syle_uefi_machine_config cfg={
-  .profile={.acpi_profile=build->full_pc_acpi?SYLE_ACPI_PROFILE_FULL_PC:SYLE_ACPI_PROFILE_MINIMAL},
-  /* Match the previous fw_cfg count: UP is 1, SMP follows the active profile. */
 #ifdef SYLE_GUEST_SMP
-  .vcpu_count=FW_CPU_COUNT,
+ const unsigned vcpus=build->guest_smp?FW_CPU_COUNT:1;
 #else
-  .vcpu_count=1u,
+ const unsigned vcpus=1;
 #endif
-#ifdef SYLE_NESTED_VMX
-  .nested_enabled=vm->nested_enabled,
-#endif
-  .passthrough_enabled=build->passthrough_default,.allow_warm_reset=build->warm_restart,
-  .storage_backend=SYLE_STORAGE_LEGACY_VIRTIO,
- };
- profile->machine=cfg;
 #ifdef SYLE_HOST_PARALLEL
- profile->lane_count=1+HOST_AP_LIMIT;
+ const unsigned lanes=build->host_parallel?1+HOST_AP_LIMIT:1;
 #else
- profile->lane_count=1;
+ const unsigned lanes=1;
 #endif
+ (void)syle_uefi_project_profile(profile,build,vcpus,lanes,vm->nested_enabled);
 }
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
 static void fmg_reboot_host(void){

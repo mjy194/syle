@@ -1,7 +1,7 @@
 #include "../../hvpp/vm/devices/retiring_io.h"
 #include "../../hvpp/mach/boot_storage.h"
 #include "firmware_vm_fixture.h"
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_platform_abi.h"
 #include <assert.h>
 #include <stdio.h>
 static struct vm_device_state devices;

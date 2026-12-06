@@ -1,9 +1,10 @@
+#include "../mach_profile.h"
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/hv/host_lane.h"
 #include "../../include/syle/host_ap.h"
 #include "firmware_vm_fixture.h"
 #include "../core/instance.h"
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_control_abi.h"
 #include <assert.h>
 #include <stdio.h>
 VM_TEST_FIXTURE(firmware_vm,0);
@@ -55,6 +56,18 @@ bool syle_vm_bind_execution(const struct vm_run_ops *ops, uint64_t budget) {
     return true;
 }
 int main(void) {
+    /* Before reserve, a dynamic guest count may still be zero. Install must
+     * nevertheless project the valid lane count, and reserve will fill vCPUs. */
+    const struct syle_mach_profile build = {.host_parallel=true,.guest_smp=true,.nested_vmx=true,
+        .full_pc_acpi=true,.passthrough_default=true,.warm_restart=true};
+    struct syle_uefi_control_profile dynamic = {0};
+    assert(syle_uefi_project_profile(&dynamic,&build,0,5,true));
+    assert(dynamic.lane_count==5 && !dynamic.machine.vcpu_count);
+    assert(dynamic.machine.profile.acpi_profile==SYLE_ACPI_PROFILE_FULL_PC && dynamic.machine.nested_enabled &&
+           dynamic.machine.passthrough_enabled && dynamic.machine.allow_warm_reset);
+    assert(syle_uefi_project_profile(&dynamic,&build,4,5,false) && dynamic.machine.vcpu_count==4 &&
+           !dynamic.machine.nested_enabled);
+
     assert(!syle_uefi_machine_install() && !bind_calls);
     disk_bytes = 1;
     firmware_vm.selected_ap = 77; firmware_vm.vcpu_count = 88;

@@ -20,6 +20,14 @@ boot (efi/)
 ```
 
 EFI boots the host system; it is not the guest UEFI boot implementation.
+Public Machine clients include `hvpp/mach/umach.hpp`. The legacy boot composition
+uses private platform and control ABIs under `hv/`; neither ABI belongs in the
+public Machine header. The fixed VM root and AP/nested backing live in
+`hvpp/mach/umach_runtime.cpp`. The remaining profile-shaped memory and device
+banks are compiled alongside the C build-profile descriptor. Do not duplicate
+these banks in C++, import their guest-specific layout decisions into a VM
+router, or publish a second VM lifecycle owner.
+
 The user management client crosses a narrow `control_gate` for validated
 management requests. `host_base` provides the kernel's physical memory, CPU,
 interrupt, device and IOMMU services without owning a guest lifecycle.

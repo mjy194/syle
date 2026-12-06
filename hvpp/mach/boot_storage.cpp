@@ -1,5 +1,5 @@
 #include "boot_storage.h"
-#include "umach.h"
+#include "../../hv/uefi_platform_abi.h"
 extern "C" {
 #include "mach_ram_adapter.h"
 }

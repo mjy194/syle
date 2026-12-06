@@ -1,3 +1,4 @@
+#include "../../hv/uefi_control_abi.h"
 #include "firmware_start.h"
 #include "mach_mem_api.h"
 extern "C" {

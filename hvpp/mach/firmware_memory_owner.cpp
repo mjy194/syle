@@ -1,3 +1,5 @@
+#include "managed_telemetry.h"
+#include "../../hv/uefi_control_abi.h"
 #include "firmware_memory_owner.h"
 #include "mach_mem_api.h"
 extern "C" {

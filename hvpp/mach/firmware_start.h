@@ -1,6 +1,7 @@
 #ifndef SYLE_MACH_FIRMWARE_START_H
 #define SYLE_MACH_FIRMWARE_START_H
-#include "umach.h"
+#include <stdbool.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

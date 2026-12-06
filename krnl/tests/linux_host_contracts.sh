@@ -182,6 +182,7 @@ sh hv/tests/vm_step_scheduler.sh
 sh hv/tests/exit_dispatch.sh
 sh hv/tests/firmware_dispatch.sh
 sh hv/tests/registered_exits.sh
+sh hv/tests/uefi_exit_routes.sh
 sh hv/tests/cr_exit.sh
 sh hv/tests/msr_exit.sh
 sh hv/tests/instruction_exits.sh

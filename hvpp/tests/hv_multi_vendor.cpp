@@ -17,7 +17,7 @@
 #include "../hv/vmx/nested/vmx_nested_vmcs_state.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../../include/syle/guest_control.h"
-#include "../mach/umach.h"
+#include "../../hv/uefi_platform_abi.h"
 #include "../hv/page_allocator.h"
 #include "../hv/retire.h"
 #include "../vm/devices/acpi_tables.hpp"

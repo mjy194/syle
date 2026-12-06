@@ -1,12 +1,11 @@
+#include "../../hvpp/mach/managed_telemetry.h"
 #include "../../hvpp/mach/firmware_memory_owner.h"
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_control_abi.h"
 #include "firmware_vm_fixture.h"
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/mach/mach_mem_api.h"
-#include "../../hvpp/mach/umach.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../linux_host_clock_runtime.h"
-#include "../../hvpp/mach/umach.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

@@ -90,6 +90,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_host_clock_hv.c
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c
+    ${hv}/mach_profile_backing.c
     ${hv}/runtime/firmware.c
     ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
@@ -334,4 +335,9 @@ endif()
 
 # The C descriptor sees the same build policy as the legacy composition unit.
 get_source_file_property(observer_profile ${observer} COMPILE_DEFINITIONS)
-set_property(SOURCE ${hv}/mach_profile.c APPEND PROPERTY COMPILE_DEFINITIONS ${observer_profile})
+set_property(SOURCE ${hv}/mach_profile.c ${hv}/mach_profile_backing.c ${hvpp}/mach/umach_runtime.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS ${observer_profile})
+# The root and AP/nested banks have fixed C++ layouts; the C backing
+# translation unit alone retains the profile-shaped memory/device banks.
+set_property(SOURCE ${hvpp}/mach/umach_runtime.cpp APPEND PROPERTY COMPILE_OPTIONS
+    -USYLE_WINDOWS_GUEST -USYLE_WINDOWS_RAM_4G)

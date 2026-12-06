@@ -1,4 +1,4 @@
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_control_abi.h"
 #include <assert.h>
 
 static void *ctx;

@@ -3,7 +3,7 @@
 #include "../../include/syle/host_ap.h"
 #include "firmware_vm_fixture.h"
 #include "../core/instance.h"
-#include "../../hvpp/mach/umach.h"
+#include "../uefi_control_abi.h"
 #include <assert.h>
 #include <stdio.h>
 VM_TEST_FIXTURE(firmware_vm,0);

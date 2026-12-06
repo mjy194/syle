@@ -1,0 +1,81 @@
+#ifndef SYLE_VM_UEFI_EXITS_H
+#define SYLE_VM_UEFI_EXITS_H
+#include "bsp_exits.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include "../../hv/firmware_dirty_transaction.h"
+struct fmm_memory;
+struct fat_exit;
+struct firmware_memory;
+enum syle_uefi_port {
+    SYLE_UEFI_IMCR, SYLE_UEFI_PS2, SYLE_UEFI_ISA, SYLE_UEFI_PIT2,
+    SYLE_UEFI_PT_PORT, SYLE_UEFI_PT_CFG, SYLE_UEFI_CONSOLE, SYLE_UEFI_CONSOLE_CFG,
+    SYLE_UEFI_FWCFG, SYLE_UEFI_CMOS, SYLE_UEFI_PIC, SYLE_UEFI_PCI_PM,
+};
+struct syle_uefi_pio {
+    uint64_t *gpr;
+    uint8_t *elcr;
+    uint32_t pci_address;
+    bool disk, console, smp, ps2, pic_active, irq_ready, irq_masked;
+    bool (*retiring)(uint64_t,uint64_t,uint64_t,bool *);
+    bool (*pt_port)(uint64_t,bool);
+    bool (*console_port)(uint16_t);
+    bool (*write)(uint32_t,uint64_t);
+    bool (*handle)(enum syle_uefi_port,const struct firmware_exit_frame *,unsigned);
+    void (*trace)(const char *);
+};
+bool syle_uefi_pio_exit(const struct firmware_exit_frame *, const struct syle_uefi_pio *);
+struct syle_uefi_mmio {
+    struct firmware_memory *memory;
+    uint64_t caps;
+    bool legacy_pic_quiet;
+    bool *handoff;
+    uint64_t *gpr;
+    bool (*read)(uint32_t,uint64_t *);
+    bool (*cpu_query)(uint32_t *,uint32_t *);
+    bool (*pt_address)(uint64_t,bool);
+    bool (*pt)(const struct fmm_memory *,const struct fat_exit *,uint64_t *,unsigned);
+    bool (*irq_handoff)(void);
+    bool (*irq)(const struct fmm_memory *,const struct fat_exit *,uint64_t,uint64_t *);
+    bool (*icr)(const struct fmm_memory *,const struct fat_exit *);
+    bool (*hpet)(const struct fmm_memory *,const struct fat_exit *,uint64_t *);
+    bool (*lapic)(const struct fmm_memory *,const struct fat_exit *);
+    bool (*fallback)(const struct fmm_memory *,const struct fat_exit *,uint32_t,uint32_t);
+    void (*trace)(const char *);
+    void (*number)(uint64_t);
+};
+bool syle_uefi_mmio_exit(const struct firmware_exit_frame *, const struct syle_uefi_mmio *);
+struct firmware_vcpu_execution;
+struct firmware_rom_observation;
+struct lpic_state;
+enum syle_uefi_rom { SYLE_UEFI_CODE, SYLE_UEFI_VARS };
+struct syle_uefi_legacy_mmio {
+    struct firmware_vcpu_execution *cpu;
+    struct firmware_rom_observation *rom;
+    const struct lpic_state *pic;
+    uint64_t caps;
+    bool halt_observation;
+    bool (*clock_sync)(void);
+    bool (*rom_contains)(enum syle_uefi_rom,uint64_t);
+    void (*instruction_diag)(uint64_t);
+    void (*id_diag)(const struct fmm_memory *,const struct fat_exit *);
+    void (*lvt_diag)(const struct fmm_memory *,const struct fat_exit *);
+    bool (*commit_failed)(void);
+    bool (*dirty_admit)(void);
+    bool (*sample)(void *);
+    enum fwd_cas_result (*dirty_cas)(void *,uint64_t *,uint64_t,uint64_t);
+    enum fwd_cas_result (*accessed_cas)(void *,uint64_t *,uint64_t,uint64_t);
+    bool (*pic_write)(void *,uint32_t,uint64_t);
+    bool (*irq_write)(void *,uint32_t,uint64_t);
+    bool (*irq_identity)(void);
+    bool (*observation_ok)(void);
+    void (*trace)(const char *);
+    void (*number)(uint64_t);
+};
+bool syle_uefi_legacy_mmio(const struct fmm_memory *,const struct fat_exit *,uint32_t,uint32_t,
+                            const struct syle_uefi_legacy_mmio *);
+#ifdef __cplusplus
+}
+#endif
+#endif
