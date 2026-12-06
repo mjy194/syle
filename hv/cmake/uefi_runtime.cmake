@@ -128,7 +128,6 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_cpu_mode_de.c
     ${hv}/firmware_active_cpu_de.c
     ${hv}/firmware_debug_read.c
-    ${hv}/firmware_observer_compact.c
     ${hv}/firmware_irq_lvt.c
     ${hvpp}/vm/devices/firmware_cmos_access.cpp
     ${hvpp}/vm/devices/firmware_fwcfg.cpp
@@ -341,3 +340,11 @@ set_property(SOURCE ${hv}/mach_profile.c ${hv}/mach_profile_backing.c ${hvpp}/ma
 # translation unit alone retains the profile-shaped memory/device banks.
 set_property(SOURCE ${hvpp}/mach/umach_runtime.cpp APPEND PROPERTY COMPILE_OPTIONS
     -USYLE_WINDOWS_GUEST -USYLE_WINDOWS_RAM_4G)
+
+# Preserve the BSP trace reserve for profiles with runtime-parallel host APs.
+if(RUNTIME_VCPUS AND HOST_PARALLEL)
+    set_property(SOURCE ${hvpp}/support/diag.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_DIAG_SMALL_BUFFER)
+endif()
+if("SYLE_FIRMWARE_CONSOLE_PROBE" IN_LIST observer_profile OR "SYLE_FIRMWARE_DISK_PROBE" IN_LIST observer_profile)
+    set_property(SOURCE ${hvpp}/support/diag.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_DIAG_CAPTURE)
+endif()

@@ -1,4 +1,4 @@
-#include "firmware_observer_compact.h"
+#include "compact_trace.h"
 enum {DEF=1,REF=2,RAW=3,HEX=4};
 static bool fail(struct foc_trace*t){if(t){t->failed=true;t->incomplete=true;}return false;}
 static bool add(struct foc_trace*t,uint64_t*n,uint64_t v){if(v>UINT64_MAX-*n){*n=UINT64_MAX;return fail(t);}*n+=v;return true;}
