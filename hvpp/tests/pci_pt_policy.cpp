@@ -55,4 +55,30 @@ int main() {
     c.dma_supported = false;
     expect(SYLE_PCI_OWNER_NO_DMA, "DMA-domain-unavailable");
     assert(syle_pci_pt_classify_device(nullptr, 0, 16, 0, 48) == SYLE_PCI_OWNER_HOST_PLATFORM);
+
+    // Two-pass discovery ordering: non-boot NVMe first, bad/ambiguous skipped, boot NVMe second pass.
+    assert(syle_pci_pt_is_boot_bdf(true, 1, 2, 3, (1u << 8) | (2u << 3) | 3u));
+    assert(!syle_pci_pt_is_boot_bdf(false, 1, 2, 3, (1u << 8) | (2u << 3) | 3u));
+    const syle_pci_pt_inv_entry entries[4] = {
+        {0x0100u, 0x0c033000u, 0u}, // 0: xHCI (pass 1)
+        {0x0200u, 0x01080200u, 0u}, // 1: boot NVMe (pass 1)
+        {0x0300u, 0x01080200u, 1u}, // 2: bad flag (skipped)
+        {0x0400u, 0x01080200u, 0u}, // 3: non-boot NVMe (pass 0)
+    };
+    struct rec {
+        unsigned order[4]{};
+        bool boot[4]{};
+        unsigned n{};
+    } r{};
+    syle_pci_pt_run_discovery_passes(
+        entries, 4u, 1u, true, 2u, 0u, 0u,
+        [](unsigned idx, bool is_boot, void *ctx) {
+            auto &out = *static_cast<rec *>(ctx);
+            out.order[out.n] = idx;
+            out.boot[out.n] = is_boot;
+            ++out.n;
+        },
+        &r);
+    assert(r.n == 3u && r.order[0] == 3u && !r.boot[0] && r.order[1] == 0u && !r.boot[1] && r.order[2] == 1u && r.boot[2]);
+    return 0;
 }

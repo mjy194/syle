@@ -41,6 +41,20 @@ enum syle_pci_pt_owner syle_pci_pt_classify_device(const struct syle_pci_pt_cand
 const char *syle_pci_pt_owner_reason(enum syle_pci_pt_owner owner);
 unsigned syle_pci_pt_guest_slot(unsigned index);
 
+struct syle_pci_pt_inv_entry {
+    uint16_t bdf;
+    uint32_t class_revision;
+    uint32_t flags;
+};
+
+typedef void (*syle_pci_pt_discover_visit_fn)(unsigned index, bool is_host_boot, void *ctx);
+
+bool syle_pci_pt_is_boot_bdf(bool has_boot, uint8_t boot_bus, uint8_t boot_dev, uint8_t boot_fn, uint16_t bdf);
+void syle_pci_pt_run_discovery_passes(const struct syle_pci_pt_inv_entry *entries, unsigned count,
+                                      uint32_t skip_flags_mask,
+                                      bool has_boot, uint8_t boot_bus, uint8_t boot_dev, uint8_t boot_fn,
+                                      syle_pci_pt_discover_visit_fn visit, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

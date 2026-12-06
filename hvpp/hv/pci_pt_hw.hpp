@@ -30,5 +30,19 @@ namespace syle::pci_pt_hw {
                                       uint8_t bus, uint8_t dev, uint8_t fn,
                                       uint8_t msi_cap, uint8_t msix_cap,
                                       unsigned max_polls) noexcept;
+    [[nodiscard]] bool probe_bars(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                                  uint8_t bus, uint8_t dev, uint8_t fn,
+                                  syle_pci_pt_probed_bar (&out_bars)[6],
+                                  syle_pci_pt_overlap_fn existing_overlap, void *overlap_ctx) noexcept;
+    void save_cfg(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                  uint8_t bus, uint8_t dev, uint8_t fn,
+                  uint8_t msi_cap, uint8_t msix_cap,
+                  syle_pci_pt_saved_cfg &out) noexcept;
+    void restore_cfg(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                     uint8_t bus, uint8_t dev, uint8_t fn,
+                     const syle_pci_pt_saved_cfg &saved) noexcept;
+    void format_device_status(const syle_pci_pt_status_snapshot &snap,
+                              void (*log_text_fn)(const char *),
+                              void (*log_hex_fn)(uint64_t)) noexcept;
 }
 #endif

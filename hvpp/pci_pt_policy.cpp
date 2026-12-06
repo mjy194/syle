@@ -43,6 +43,24 @@ namespace syle {
         constexpr unsigned slots[] = {4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
         return index < sizeof(slots) / sizeof(slots[0]) ? slots[index] : 0;
     }
+
+    void pci_pt_run_discovery_passes(const syle_pci_pt_inv_entry *entries, unsigned count,
+                                     uint32_t skip_flags_mask,
+                                     bool has_boot, uint8_t boot_bus, uint8_t boot_dev, uint8_t boot_fn,
+                                     syle_pci_pt_discover_visit_fn visit, void *ctx) noexcept {
+        if (!entries || !visit)
+            return;
+        for (unsigned pass = 0; pass < 2u; ++pass) {
+            for (unsigned i = 0; i < count; ++i) {
+                const auto &e = entries[i];
+                if (e.flags & skip_flags_mask)
+                    continue;
+                const bool host_boot = pci_pt_is_boot_bdf(has_boot, boot_bus, boot_dev, boot_fn, e.bdf);
+                if (pci_pt_scan_pass(e.class_revision >> 8u, host_boot) == pass)
+                    visit(i, host_boot, ctx);
+            }
+        }
+    }
 }
 
 extern "C" {
@@ -71,5 +89,16 @@ extern "C" {
 
     unsigned syle_pci_pt_guest_slot(unsigned index) {
         return syle::pci_pt_guest_slot(index);
+    }
+
+    bool syle_pci_pt_is_boot_bdf(bool has_boot, uint8_t boot_bus, uint8_t boot_dev, uint8_t boot_fn, uint16_t bdf) {
+        return syle::pci_pt_is_boot_bdf(has_boot, boot_bus, boot_dev, boot_fn, bdf);
+    }
+
+    void syle_pci_pt_run_discovery_passes(const syle_pci_pt_inv_entry *entries, unsigned count,
+                                          uint32_t skip_flags_mask,
+                                          bool has_boot, uint8_t boot_bus, uint8_t boot_dev, uint8_t boot_fn,
+                                          syle_pci_pt_discover_visit_fn visit, void *ctx) {
+        syle::pci_pt_run_discovery_passes(entries, count, skip_flags_mask, has_boot, boot_bus, boot_dev, boot_fn, visit, ctx);
     }
 }

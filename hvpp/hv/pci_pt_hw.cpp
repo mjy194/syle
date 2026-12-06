@@ -229,6 +229,156 @@ namespace syle::pci_pt_hw {
         }
         return true;
     }
+
+    namespace {
+        bool decode_probed_bar(uint32_t lo, uint32_t hi, uint32_t ml, uint32_t mh,
+                               syle_pci_pt_probed_bar &b) noexcept {
+            b = syle_pci_pt_probed_bar{};
+            const bool io = (lo & 1u) != 0u;
+            const bool wide = !io && (lo & 6u) == 4u;
+            if (!io && (lo & 6u) && !wide)
+                return false;
+            uint64_t mask = ml & (io ? ~3u : ~15u);
+            if (!mask && (!wide || !mh))
+                return true;
+            if (wide)
+                mask |= static_cast<uint64_t>(mh) << 32u;
+            const uint64_t size = wide ? (~mask + 1u) : static_cast<uint32_t>(~static_cast<uint32_t>(mask) + 1u);
+            const uint64_t host = (lo & (io ? ~3u : ~15u)) | (wide ? (static_cast<uint64_t>(hi) << 32u) : 0u);
+            if (!size || (size & (size - 1u)) || !host || (host & (size - 1u)))
+                return false;
+            if (io && (size > 0x10000u || host > 0x10000u - size))
+                return false;
+            if (!io && (size > 0x20000000u || host > UINT64_MAX - size))
+                return false;
+            b.host = host;
+            b.size = size;
+            b.flags = lo & (io ? 3u : 15u);
+            b.io = io;
+            b.wide = wide;
+            return true;
+        }
+    }
+
+    bool probe_bars(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                    uint8_t bus, uint8_t dev, uint8_t fn,
+                    syle_pci_pt_probed_bar (&out_bars)[6],
+                    syle_pci_pt_overlap_fn existing_overlap, void *overlap_ctx) noexcept {
+        if (!ops.read32 || !ops.write32)
+            return false;
+        syle_pci_pt_probed_bar tmp[6]{};
+        unsigned present = 0;
+        for (unsigned i = 0; i < 6u; ++i) {
+            const uint8_t reg = static_cast<uint8_t>(0x10u + 4u * i);
+            const uint32_t lo = ops.read32(ctx, bus, dev, fn, reg);
+            uint32_t hi = 0;
+            const bool wide = !(lo & 1u) && (lo & 6u) == 4u;
+            if (wide && i == 5u)
+                return false;
+            if (wide)
+                hi = ops.read32(ctx, bus, dev, fn, static_cast<uint8_t>(reg + 4u));
+            ops.write32(ctx, bus, dev, fn, reg, UINT32_MAX);
+            if (wide)
+                ops.write32(ctx, bus, dev, fn, static_cast<uint8_t>(reg + 4u), UINT32_MAX);
+            const uint32_t ml = ops.read32(ctx, bus, dev, fn, reg);
+            const uint32_t mh = wide ? ops.read32(ctx, bus, dev, fn, static_cast<uint8_t>(reg + 4u)) : 0u;
+            ops.write32(ctx, bus, dev, fn, reg, lo);
+            if (wide)
+                ops.write32(ctx, bus, dev, fn, static_cast<uint8_t>(reg + 4u), hi);
+            auto &b = tmp[i];
+            if (!decode_probed_bar(lo, hi, ml, mh, b))
+                return false;
+            if (b.size) {
+                ++present;
+                for (unsigned j = 0; j < i; ++j) {
+                    const auto &other = tmp[j];
+                    if (other.size && !other.high && other.io == b.io &&
+                        other.host < b.host + b.size && b.host < other.host + other.size)
+                        return false;
+                }
+                if (existing_overlap && existing_overlap(overlap_ctx, b.io, b.host, b.size))
+                    return false;
+            }
+            if (wide)
+                tmp[++i].high = true;
+        }
+        if (present == 0u)
+            return false;
+        for (unsigned i = 0; i < 6u; ++i)
+            out_bars[i] = tmp[i];
+        return true;
+    }
+
+    void save_cfg(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                  uint8_t bus, uint8_t dev, uint8_t fn,
+                  uint8_t msi_cap, uint8_t msix_cap,
+                  syle_pci_pt_saved_cfg &out) noexcept {
+        out = syle_pci_pt_saved_cfg{};
+        if (!ops.read32)
+            return;
+        out.msi_cap = msi_cap;
+        out.msix_cap = msix_cap;
+        out.command = read16(ops, ctx, bus, dev, fn, 4u);
+        out.msi_ctl = msi_cap ? read16(ops, ctx, bus, dev, fn, static_cast<uint8_t>(msi_cap + 2u)) : 0u;
+        out.msix_ctl = msix_cap ? read16(ops, ctx, bus, dev, fn, static_cast<uint8_t>(msix_cap + 2u)) : 0u;
+        out.pm_cap = find_cap(ops, ctx, bus, dev, fn, 1u);
+        out.pm_csr = out.pm_cap ? read16(ops, ctx, bus, dev, fn, static_cast<uint8_t>(out.pm_cap + 4u)) : 0u;
+    }
+
+    void restore_cfg(const syle_pci_pt_cfg_ops &ops, void *ctx,
+                     uint8_t bus, uint8_t dev, uint8_t fn,
+                     const syle_pci_pt_saved_cfg &saved) noexcept {
+        if (!ops.write16)
+            return;
+        if (saved.msi_cap)
+            ops.write16(ctx, bus, dev, fn, static_cast<uint8_t>(saved.msi_cap + 2u), saved.msi_ctl);
+        if (saved.msix_cap)
+            ops.write16(ctx, bus, dev, fn, static_cast<uint8_t>(saved.msix_cap + 2u), saved.msix_ctl);
+        ops.write16(ctx, bus, dev, fn, 4u, saved.command);
+        /* PME status is W1C; preserve a pending event when restoring controls. */
+        if (saved.pm_cap)
+            ops.write16(ctx, bus, dev, fn, static_cast<uint8_t>(saved.pm_cap + 4u),
+                        static_cast<uint16_t>(saved.pm_csr & ~0x8000u));
+    }
+
+    void format_device_status(const syle_pci_pt_status_snapshot &snap,
+                              void (*log_text_fn)(const char *),
+                              void (*log_hex_fn)(uint64_t)) noexcept {
+        if (!log_text_fn || !log_hex_fn)
+            return;
+        log_text_fn("PCI_PT.STATUS slot="); log_hex_fn(snap.slot);
+        log_text_fn(" delivered="); log_hex_fn(snap.delivered_irqs);
+        log_text_fn(" vectors="); log_hex_fn(snap.irq_count); log_text_fn("\n");
+        log_text_fn("PCI_PT.PROGRESS bdf="); log_hex_fn(snap.bdf);
+        log_text_fn(" guest_command="); log_hex_fn(snap.guest_cmd);
+        log_text_fn(" host_command_written="); log_hex_fn(snap.host_command);
+        log_text_fn(" msi_enabled="); log_hex_fn(snap.guest_msi_en);
+        log_text_fn(" msix_control="); log_hex_fn(snap.guest_msix_control);
+        log_text_fn(" msix_valid_unmasked="); log_hex_fn(snap.msix_valid_unmasked);
+        log_text_fn(" host_received="); log_hex_fn(snap.host_received);
+        log_text_fn(" pending="); log_hex_fn(snap.pending);
+        log_text_fn(" native_bar_mask="); log_hex_fn(snap.native_bar_mask);
+        if (snap.obs) {
+            log_text_fn(" trapped_reads="); log_hex_fn(snap.obs->mmio_reads);
+            log_text_fn(" trapped_writes="); log_hex_fn(snap.obs->mmio_writes);
+            log_text_fn(" last_bar="); log_hex_fn(snap.obs->last_bar);
+            log_text_fn(" last_offset="); log_hex_fn(snap.obs->last_offset);
+            log_text_fn(" last_width="); log_hex_fn(snap.obs->last_width);
+            log_text_fn(" last_write="); log_hex_fn(snap.obs->last_write);
+            log_text_fn(" last_value="); log_hex_fn(snap.obs->last_value);
+            unsigned nvme_count = 0;
+            const uint32_t *offsets = nvme_observed_offsets(&nvme_count);
+            if (snap.obs->is_nvme) {
+                for (unsigned j = 0; j < nvme_count; ++j) {
+                    if (!(snap.obs->nvme_seen & (1u << j)))
+                        continue;
+                    log_text_fn("PCI_PT.NVME_OBSERVED bdf="); log_hex_fn(snap.bdf);
+                    log_text_fn(" offset="); log_hex_fn(offsets[j]);
+                    log_text_fn(" value="); log_hex_fn(snap.obs->nvme_values[j]);
+                }
+            }
+        }
+    }
 }
 
 extern "C" {
@@ -296,5 +446,41 @@ extern "C" {
                                        uint8_t msi_cap, uint8_t msix_cap,
                                        unsigned max_polls) {
         return ops && syle::pci_pt_hw::quiesce_device(*ops, ctx, bus, dev, fn, msi_cap, msix_cap, max_polls);
+    }
+
+    bool syle_pci_pt_hw_probe_bars(const syle_pci_pt_cfg_ops *ops, void *ctx,
+                                   uint8_t bus, uint8_t dev, uint8_t fn,
+                                   syle_pci_pt_probed_bar out_bars[6],
+                                   syle_pci_pt_overlap_fn existing_overlap, void *overlap_ctx) {
+        if (!ops || !out_bars)
+            return false;
+        syle_pci_pt_probed_bar local[6]{};
+        if (!syle::pci_pt_hw::probe_bars(*ops, ctx, bus, dev, fn, local, existing_overlap, overlap_ctx))
+            return false;
+        for (unsigned i = 0; i < 6u; ++i)
+            out_bars[i] = local[i];
+        return true;
+    }
+
+    void syle_pci_pt_hw_save_cfg(const syle_pci_pt_cfg_ops *ops, void *ctx,
+                                 uint8_t bus, uint8_t dev, uint8_t fn,
+                                 uint8_t msi_cap, uint8_t msix_cap,
+                                 syle_pci_pt_saved_cfg *out) {
+        if (ops && out)
+            syle::pci_pt_hw::save_cfg(*ops, ctx, bus, dev, fn, msi_cap, msix_cap, *out);
+    }
+
+    void syle_pci_pt_hw_restore_cfg(const syle_pci_pt_cfg_ops *ops, void *ctx,
+                                    uint8_t bus, uint8_t dev, uint8_t fn,
+                                    const syle_pci_pt_saved_cfg *saved) {
+        if (ops && saved)
+            syle::pci_pt_hw::restore_cfg(*ops, ctx, bus, dev, fn, *saved);
+    }
+
+    void syle_pci_pt_format_device_status(const syle_pci_pt_status_snapshot *snap,
+                                          void (*log_text_fn)(const char *),
+                                          void (*log_hex_fn)(uint64_t)) {
+        if (snap)
+            syle::pci_pt_hw::format_device_status(*snap, log_text_fn, log_hex_fn);
     }
 }

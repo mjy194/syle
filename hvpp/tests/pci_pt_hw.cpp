@@ -115,5 +115,72 @@ int main() {
     assert((qcfg.dwords[1] & 0xffffu) == 0x402u);
     qcfg.dwords[0x78 / 4] = 0x00200000u; // Device Status at 0x70+10: TP=1
     assert(!syle_pci_pt_hw_quiesce_device(&qops, &qcfg, 0, 1, 0, 0x50u, 0x60u, 4u));
+
+    // BAR probing + save/restore + status formatting contracts.
+    struct bdevice {
+        uint32_t dwords[64]{};
+        uint32_t masks[6]{};
+    } bcfg{};
+    bcfg.dwords[0x10 / 4] = 0x80000004u; // 64-bit MMIO BAR0
+    bcfg.dwords[0x14 / 4] = 0x00000001u;
+    bcfg.masks[0] = 0xffffc004u; // 16 KiB
+    bcfg.masks[1] = 0xffffffffu;
+    bcfg.dwords[0x18 / 4] = 0x0000c001u; // IO BAR2
+    bcfg.masks[2] = 0xffffffe1u; // 32 bytes
+    const syle_pci_pt_cfg_ops bops{
+        [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off) -> uint32_t {
+            auto &b = *static_cast<bdevice *>(ctx);
+            if (off >= 0x10u && off <= 0x24u && b.dwords[off / 4u] == UINT32_MAX)
+                return b.masks[(off - 0x10u) / 4u];
+            return b.dwords[off / 4u];
+        },
+        [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint32_t v) {
+            static_cast<bdevice *>(ctx)->dwords[off / 4u] = v;
+        },
+        [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint16_t v) {
+            auto &w = static_cast<bdevice *>(ctx)->dwords[off / 4u];
+            const unsigned shift = (off & 2u) * 8u;
+            w = (w & ~(0xffffu << shift)) | (static_cast<uint32_t>(v) << shift);
+        },
+    };
+    syle_pci_pt_probed_bar probed[6]{};
+    assert(syle_pci_pt_hw_probe_bars(&bops, &bcfg, 0, 2, 0, probed, nullptr, nullptr));
+    assert(probed[0].host == 0x180000000ull && probed[0].size == 0x4000u && probed[0].wide && !probed[0].io);
+    assert(probed[1].high);
+    assert(probed[2].host == 0xc000u && probed[2].size == 0x20u && probed[2].io);
+    assert(bcfg.dwords[0x10 / 4] == 0x80000004u && bcfg.dwords[0x14 / 4] == 0x00000001u);
+
+    // Cross-device overlap callback and incomplete ops table reject while preserving out_bars.
+    auto always_overlap = [](void *, bool, uint64_t, uint64_t) -> bool { return true; };
+    assert(!probe_bars(bops, &bcfg, 0, 2, 0, probed, always_overlap, nullptr));
+    assert(probed[0].host == 0x180000000ull && probed[2].host == 0xc000u);
+    const syle_pci_pt_cfg_ops no_read{nullptr, bops.write32, bops.write16};
+    const syle_pci_pt_cfg_ops no_write{bops.read32, nullptr, bops.write16};
+    assert(!syle_pci_pt_hw_probe_bars(&no_read, &bcfg, 0, 2, 0, probed, nullptr, nullptr));
+    assert(!syle_pci_pt_hw_probe_bars(&no_write, &bcfg, 0, 2, 0, probed, nullptr, nullptr));
+    assert(probed[0].host == 0x180000000ull && probed[0].size == 0x4000u && probed[2].host == 0xc000u);
+
+    // Save/restore preserves W1C PME status bit.
+    qcfg.dwords[1] = 0x00100007u;
+    qcfg.dwords[0x34 / 4] = 0x50u;
+    qcfg.dwords[0x50 / 4] = 0x00816005u;
+    qcfg.dwords[0x60 / 4] = 0x80037011u;
+    qcfg.dwords[0x70 / 4] = 0x00000001u; // PM cap at 0x70
+    qcfg.dwords[0x74 / 4] = 0x00008103u; // PME status bit 15 set
+    syle_pci_pt_saved_cfg saved{};
+    syle_pci_pt_hw_save_cfg(&qops, &qcfg, 0, 1, 0, 0x50u, 0x60u, &saved);
+    qcfg.dwords[1] = 0x00100400u;
+    qcfg.dwords[0x74 / 4] = 0u;
+    syle_pci_pt_hw_restore_cfg(&qops, &qcfg, 0, 1, 0, &saved);
+    assert((qcfg.dwords[1] & 0xffffu) == 0x0007u);
+    assert((qcfg.dwords[0x74 / 4] & 0xffffu) == 0x0103u); // bit 15 cleared (W1C preserved)
+
+    // Status formatting invokes callbacks cleanly.
+    static unsigned text_calls = 0, hex_calls = 0;
+    text_calls = 0; hex_calls = 0;
+    syle_pci_pt_status_snapshot snap{};
+    snap.slot = 1u; snap.bdf = 0x0100u; snap.irq_count = 2u; snap.obs = &obs;
+    syle_pci_pt_format_device_status(&snap, [](const char *) { ++text_calls; }, [](uint64_t) { ++hex_calls; });
+    assert(text_calls > 15u && hex_calls > 15u);
     return 0;
 }

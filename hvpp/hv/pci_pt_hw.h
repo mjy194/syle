@@ -71,6 +71,61 @@ bool syle_pci_pt_hw_quiesce_device(const struct syle_pci_pt_cfg_ops *ops, void *
                                    uint8_t msi_cap, uint8_t msix_cap,
                                    unsigned max_polls);
 
+struct syle_pci_pt_probed_bar {
+    uint64_t host;
+    uint64_t size;
+    uint32_t flags;
+    bool io;
+    bool wide;
+    bool high;
+};
+
+typedef bool (*syle_pci_pt_overlap_fn)(void *ctx, bool io, uint64_t host, uint64_t size);
+
+/* Probes all 6 BARs with decoding disabled by caller, checks intra- and cross-device overlap; failure preserves out_bars. */
+bool syle_pci_pt_hw_probe_bars(const struct syle_pci_pt_cfg_ops *ops, void *ctx,
+                               uint8_t bus, uint8_t dev, uint8_t fn,
+                               struct syle_pci_pt_probed_bar out_bars[6],
+                               syle_pci_pt_overlap_fn existing_overlap, void *overlap_ctx);
+
+struct syle_pci_pt_saved_cfg {
+    uint16_t command;
+    uint16_t msi_ctl;
+    uint16_t msix_ctl;
+    uint16_t pm_csr;
+    uint8_t msi_cap;
+    uint8_t msix_cap;
+    uint8_t pm_cap;
+};
+
+void syle_pci_pt_hw_save_cfg(const struct syle_pci_pt_cfg_ops *ops, void *ctx,
+                             uint8_t bus, uint8_t dev, uint8_t fn,
+                             uint8_t msi_cap, uint8_t msix_cap,
+                             struct syle_pci_pt_saved_cfg *out);
+void syle_pci_pt_hw_restore_cfg(const struct syle_pci_pt_cfg_ops *ops, void *ctx,
+                                uint8_t bus, uint8_t dev, uint8_t fn,
+                                const struct syle_pci_pt_saved_cfg *saved);
+
+struct syle_pci_pt_status_snapshot {
+    unsigned slot;
+    uint16_t bdf;
+    unsigned irq_count;
+    uint16_t guest_cmd;
+    uint16_t host_command;
+    bool guest_msi_en;
+    uint16_t guest_msix_control;
+    uint64_t msix_valid_unmasked;
+    uint64_t host_received;
+    uint64_t pending;
+    uint64_t delivered_irqs;
+    uint64_t native_bar_mask;
+    const struct syle_pci_pt_mmio_obs *obs;
+};
+
+void syle_pci_pt_format_device_status(const struct syle_pci_pt_status_snapshot *snap,
+                                      void (*log_text_fn)(const char *),
+                                      void (*log_hex_fn)(uint64_t));
+
 #ifdef __cplusplus
 }
 #endif
