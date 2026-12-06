@@ -17,7 +17,7 @@ static bool uart_clock(struct lpd_domain*d,uint64_t delta){
  else {uint64_t units=delta*230400+d->uart_fraction;chars=(unsigned)(units/period);d->uart_fraction=units%period;}
  return lurt_tick(&d->uart,chars)==LURT_COMMITTED;
 }
-static bool irq4(void*p,unsigned irq,bool level){struct lpd_domain*d=p;return d&&irq==4&&pm04_level4(&d->master,d->master.domain,level);}
+static bool irq4(void*p,unsigned irq,bool level){auto*d=static_cast<lpd_domain*>(p);return d&&irq==4&&pm04_level4(&d->master,d->master.domain,level);}
 void lpd_bind(struct lpd_domain*d){if(d){d->uart.irq_context=d;d->uart.sync_irq=irq4;}}
 bool lpd_valid(const struct lpd_domain*d){
  if(!d||d->failed||d->master.quarantined||d->slave.failed||!d->uart.ready||d->uart.busy||d->uart.irq_context!=d||d->uart.sync_irq!=irq4||(d->replay_periodic?d->master.seen0>d->timer.edges:d->master.seen0!=d->timer.edges)||d->slave.master!=255)return false;
@@ -31,7 +31,7 @@ bool lpd_valid(const struct lpd_domain*d){
  return pm04_edges0(&m,m.domain,m.seen0)&&pit0_advance(&t,t.tick)&&linux_uart_access(&u,3,false,&v);
 }
 bool lpd_init_sources(struct lpd_domain*d,uint64_t domain,uint8_t sources){if(!d||!domain)return false;
- *d=(struct lpd_domain){0};pit0_init(&d->timer);lpic_init(&d->slave);if(!pm04_init_sources(&d->master,domain,0,false,sources)||!lurt_init(&d->uart,d,irq4))return false;
+ *d=lpd_domain{};pit0_init(&d->timer);lpic_init(&d->slave);if(!pm04_init_sources(&d->master,domain,0,false,sources)||!lurt_init(&d->uart,d,irq4))return false;
  return lpd_valid(d);}
 bool lpd_init(struct lpd_domain*d,uint64_t domain){return lpd_init_sources(d,domain,17);}
 static bool idle(const struct lpd_domain*d){return lpd_valid(d)&&!d->master.reserved.serial;}

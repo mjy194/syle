@@ -4,20 +4,20 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/pic/masked.c" -o "$tmp/masked.o"
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/pit/channel2.c" -o "$tmp/channel2.o"
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/uart/model.c" -o "$tmp/uart_model.o"
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/uart/runtime.c" -o "$tmp/uart_rt.o"
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/pic/master.c" -o "$tmp/pic_master.o"
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/pit/channel0.c" -o "$tmp/pit0.o"
-cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -c "$root/hvpp/vm/devices/legacy_isa.c" -o "$tmp/legacy_isa.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/pic/masked.cpp" -o "$tmp/masked.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/pit/channel2.cpp" -o "$tmp/channel2.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/uart/model.cpp" -o "$tmp/uart_model.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/uart/runtime.cpp" -o "$tmp/uart_rt.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/pic/master.cpp" -o "$tmp/pic_master.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/pit/channel0.cpp" -o "$tmp/pit0.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -c "$root/hvpp/vm/devices/legacy_isa.cpp" -o "$tmp/legacy_isa.o"
 c++ -std=c++20 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vclock.cpp" \

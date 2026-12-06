@@ -14,7 +14,7 @@ static void modem_update(struct linux_uart*u,uint8_t now){
 static uint8_t loop_modem(uint8_t m){return ((m&2)?0x10:0)|((m&1)?0x20:0)|((m&4)?0x40:0)|((m&8)?0x80:0);}
 bool linux_uart_modem_input(struct linux_uart*u,uint8_t v){if(!valid(u)||(v&15))return false;u->modem_external=v;if(!(u->mcr&16))modem_update(u,v);return true;}
 bool linux_uart_tick(struct linux_uart*u,unsigned n){if(!valid(u))return false;if(u->rc){unsigned room=4-u->rx_idle;u->rx_idle+=n<room?n:room;}else u->rx_idle=0;return true;}
-void linux_uart_init(struct linux_uart*u){if(u)*u=(struct linux_uart){0};}
+void linux_uart_init(struct linux_uart*u){if(u)*u=linux_uart{};}
 bool linux_uart_irq_level(const struct linux_uart*u){return valid(u)&&(u->mcr&8)&&irq_id(u)!=1;}
 bool linux_uart_publish_irq(const struct linux_uart*u,void*x,bool(*set)(void*,bool)){return valid(u)&&set&&set(x,linux_uart_irq_level(u));}
 bool linux_uart_receive(struct linux_uart*u,uint8_t b,bool*accepted){

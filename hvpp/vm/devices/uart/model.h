@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 #define LUART_CAPACITY 16u
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Independent bounded polling/IRQ-level model, not a complete 16550.
  * Byte registers accept non-break LCR configuration; TX requires effective 8N1.
@@ -38,4 +41,7 @@ bool linux_uart_irq_level(const struct linux_uart *);
  * belong to the sink. IOAPIC bridge uses ioapic_set_irq(pin4, asserted), not
  * electrical-level ioapic_set_level and no active-low inversion. */
 bool linux_uart_publish_irq(const struct linux_uart *, void *, bool (*set_level)(void *, bool));
+#ifdef __cplusplus
+}
+#endif
 #endif

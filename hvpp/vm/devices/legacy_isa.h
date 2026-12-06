@@ -4,6 +4,9 @@
 #include "pic/master.h"
 #include "pic/masked.h"
 #include "uart/runtime.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* ISA platform composition: PIC master/slave mask state, PIT0 and COM1.
  * Device sources are configured per instance; no Guest OS policy belongs here.
  * All mutable device data is committed together. After any value copy call
@@ -26,4 +29,7 @@ bool lpd_uart_access(struct lpd_domain*,unsigned port,bool write,uint8_t*);
 bool lpd_pit_access(struct lpd_domain*,uint64_t tick,unsigned port,bool write,uint8_t*);
 bool lpd_send(struct lpd_domain*,uint8_t,bool*);
 bool lpd_recv(struct lpd_domain*,bool*,uint8_t*);
+#ifdef __cplusplus
+}
+#endif
 #endif

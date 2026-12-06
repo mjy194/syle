@@ -2,6 +2,9 @@
 #define SYLE_DEVICES_PIC_MASTER_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 struct pm04_ticket {
         uint64_t domain, serial, generation;
@@ -34,4 +37,7 @@ bool pm04_reserve(struct pic_master_04 *, struct pm04_ticket *);
 bool pm04_accept(struct pic_master_04 *, const struct pm04_ticket *);
 bool pm04_cancel(struct pic_master_04 *, const struct pm04_ticket *);
 bool pm04_quarantine(struct pic_master_04 *, const struct pm04_ticket *);
+#ifdef __cplusplus
+}
+#endif
 #endif

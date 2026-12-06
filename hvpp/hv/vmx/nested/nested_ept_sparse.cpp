@@ -12,8 +12,8 @@ struct nested_sparse_leaf {
     bool committed,tracked;
     uint8_t installedperm;
 };
-_Static_assert(sizeof(struct nested_sparse_node)<=4096,"node metadata page");
-_Static_assert(sizeof(struct nested_sparse_leaf)<=4096,"leaf metadata page");
+static_assert(sizeof(struct nested_sparse_node)<=4096,"node metadata page");
+static_assert(sizeof(struct nested_sparse_leaf)<=4096,"leaf metadata page");
 static bool address_ok(const struct nested_ept_sparse *t,uint64_t p) {
     return !(p&4095) && p<(UINT64_C(1)<<t->maxphys);
 }
@@ -29,15 +29,15 @@ static bool alloc_page(struct nested_ept_sparse *t,struct nested_sparse_page *p)
     return true;
 }
 static void zero_table(struct nested_sparse_node *n) {
-    uint64_t *p=n->table.view;
+    uint64_t *p=static_cast<uint64_t *>(n->table.view);
     for(unsigned i=0;i<512;i++) p[i]=0;
 }
 static struct nested_sparse_node *new_node(struct nested_ept_sparse *t) {
     struct nested_sparse_page table,meta;
     if(!alloc_page(t,&table)) return NULL;
     if(!alloc_page(t,&meta)) {t->ops.free(t->context,table);return NULL;}
-    struct nested_sparse_node *n=meta.view;
-    *n=(struct nested_sparse_node){.self=meta,.table=table};
+    auto *n=static_cast<nested_sparse_node *>(meta.view);
+    *n=nested_sparse_node{};n->self=meta;n->table=table;
     zero_table(n);
     return n;
 }
@@ -72,7 +72,7 @@ bool nested_ept_sparse_init(struct nested_ept_sparse *t,
 bool nested_ept_sparse_init_mode(struct nested_ept_sparse *t,
     const struct nested_sparse_ops *ops,void *context,unsigned maxphys,bool hardware_ad) {
     if(!t) return false;
-    *t=(struct nested_ept_sparse){0};
+    *t=nested_ept_sparse{};
     if(!ops||!ops->alloc||!ops->free||!ops->flush||maxphys<12||maxphys>48) return false;
     t->ops=*ops;t->context=context;t->maxphys=maxphys;t->hardware_ad=hardware_ad;
     t->root=new_node(t);
@@ -156,9 +156,9 @@ enum nested_sparse_fill nested_ept_sparse_fill_tracked(struct nested_ept_sparse 
     }
     struct nested_sparse_page meta;
     if(!alloc_page(t,&meta)) {free_nodes(t,staged);return NESTED_SPARSE_OOM;}
-    struct nested_sparse_leaf *leaf=meta.view;
-    *leaf=(struct nested_sparse_leaf){.self=meta,.gpa=gpa,.resolved=*r,.next=t->leaves,
-        .tracked=trap_write,.installedperm=(uint8_t)(r->effective02&~(trap_write?2u:0u))};
+    auto *leaf=static_cast<nested_sparse_leaf *>(meta.view);
+    *leaf=nested_sparse_leaf{};leaf->self=meta;leaf->gpa=gpa;leaf->resolved=*r;leaf->next=t->leaves;
+    leaf->tracked=trap_write;leaf->installedperm=(uint8_t)(r->effective02&~(trap_write?2u:0u));
     /* Everything has validated/allocated. Own every page BEFORE publication.
      * Cache stays uncommitted until the flush succeeds. */
     t->leaves=leaf;
@@ -268,7 +268,7 @@ bool nested_ept_sparse_destroy_guarded(struct nested_ept_sparse *t,
     if(!t->ops.flush(t->context,t->eptp)) {t->poisoned=true;return false;}
     if(receipt&&!receipt(context,t)) {t->poisoned=true;return false;}
     free_leaves(t);free_nodes(t,t->nodes);
-    *t=(struct nested_ept_sparse){0};
+    *t=nested_ept_sparse{};
     return true;
 }
 

@@ -8,7 +8,7 @@ static bool valid(const struct pit0*s){return s&&(!s->mode0||(s->mode&&!s->mode4
  (!s->strobe_done||((s->mode4||s->mode0)&&s->running))&&(!s->load_low||(s->mode4&&s->running))&&
  (!s->mode4||!s->running||s->start<=UINT64_MAX-s->reload-1);}
 
-void pit0_init(struct pit0*s){if(s)*s=(struct pit0){0};}
+void pit0_init(struct pit0*s){if(s)*s=pit0{};}
 bool pit0_output(const struct pit0*s,bool*v){
  if(!valid(s)||!v)return false;
  if(s->mode0)*v=s->strobe_done;

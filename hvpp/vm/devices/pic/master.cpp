@@ -26,7 +26,7 @@ static bool valid(const struct pic_master_04*s){
 }
 bool pm04_init_sources(struct pic_master_04*s,uint64_t d,uint64_t n,bool level,uint8_t sources){
  if(!s||!d||!sources_valid(sources))return false;
- *s=(struct pic_master_04){.domain=d,.sources=sources,.seen0=n,.level4=level,.imr=255};return true;
+ *s=pic_master_04{};s->domain=d;s->sources=sources;s->seen0=n;s->level4=level;s->imr=255;return true;
 }
 bool pm04_init(struct pic_master_04*s,uint64_t d,uint64_t n,bool level){
  return pm04_init_sources(s,d,n,level,17);
@@ -57,7 +57,7 @@ bool pm04_access(struct pic_master_04*s,uint16_t port,bool write,uint8_t*v,bool 
  struct pic_master_04 n=*s;uint8_t b=*v;
  if(!write)b=port==0x21?n.imr:n.read_isr?n.isr:n.irr;
  else if(port==0x20){
-  if(b==17){n.phase=1;n.initialized=n.aeoi=n.read_isr=false;n.irr=n.isr=n.vector=n.imr=0;n.mask_pending=true;n.completed=(struct pm04_ticket){0};}
+  if(b==17){n.phase=1;n.initialized=n.aeoi=n.read_isr=false;n.irr=n.isr=n.vector=n.imr=0;n.mask_pending=true;n.completed=pm04_ticket{};}
   else if(n.phase)return false;
   else if(b==10||b==11)n.read_isr=b==11;
   else if(n.initialized&&b==32)n.isr&=(uint8_t)(n.isr-1);
@@ -83,7 +83,7 @@ bool pm04_peek(const struct pic_master_04*s,uint8_t*src,uint8_t*vec){
 }
 bool pm04_reserve(struct pic_master_04*s,struct pm04_ticket*t){
  uint8_t n,v;if(!t||!pm04_peek(s,&n,&v)||s->serial==UINT64_MAX)return false;
- s->reserved=(struct pm04_ticket){s->domain,++s->serial,seen(s,n),n,v};*t=s->reserved;return true;
+ s->reserved=pm04_ticket{s->domain,++s->serial,seen(s,n),n,v};*t=s->reserved;return true;
 }
 bool pm04_accept(struct pic_master_04*s,const struct pm04_ticket*t){
  if(!valid(s)||s->quarantined||!t||!t->serial)return false;
@@ -91,11 +91,11 @@ bool pm04_accept(struct pic_master_04*s,const struct pm04_ticket*t){
  if(!eq(t,&s->reserved))return false;
  uint8_t bit=1u<<t->source;if(seen(s,t->source)==t->generation)s->irr&=~bit;
  if(!s->aeoi)s->isr|=bit;
- s->completed=*t;s->reserved=(struct pm04_ticket){0};return true;
+ s->completed=*t;s->reserved=pm04_ticket{};return true;
 }
 bool pm04_cancel(struct pic_master_04*s,const struct pm04_ticket*t){
  if(!valid(s)||s->quarantined||!t||!t->serial||!eq(t,&s->reserved))return false;
- s->reserved=(struct pm04_ticket){0};return true;
+ s->reserved=pm04_ticket{};return true;
 }
 bool pm04_quarantine(struct pic_master_04*s,const struct pm04_ticket*t){
  if(!valid(s)||!t||!t->serial||!eq(t,&s->reserved))return false;

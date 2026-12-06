@@ -1,6 +1,9 @@
 #ifndef SYLE_DEVICE_UART_RUNTIME_H
 #define SYLE_DEVICE_UART_RUNTIME_H
 #include "model.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 enum lurt_result { LURT_REJECTED = -1, LURT_COMMITTED = 0, LURT_IRQ_PENDING = 1 };
 
@@ -29,4 +32,7 @@ enum lurt_result lurt_receive(struct linux_uart_runtime *, uint8_t, bool *accept
 enum lurt_result lurt_tick(struct linux_uart_runtime *, unsigned character_times);
 enum lurt_result lurt_modem(struct linux_uart_runtime *, uint8_t high_nibble);
 enum lurt_result lurt_pop_tx(struct linux_uart_runtime *, bool *available, uint8_t *byte);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -11,13 +11,13 @@ python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=addre
     "$root/hvpp/vm/exit_dispatch.cpp" \
     "$root/hvpp/vm/devices/vdev.cpp" \
     "$root/hvpp/vm/devices/hpet.cpp" \
-    "$root/hvpp/vm/devices/pit/channel2.c" \
-    "$root/hvpp/vm/devices/uart/model.c" \
-    "$root/hvpp/vm/devices/pic/masked.c" \
-    "$root/hvpp/vm/devices/legacy_isa.c" \
-    "$root/hvpp/vm/devices/pit/channel0.c" \
-    "$root/hvpp/vm/devices/pic/master.c" \
-    "$root/hvpp/vm/devices/uart/runtime.c" \
+    "$root/hvpp/vm/devices/pit/channel2.cpp" \
+    "$root/hvpp/vm/devices/uart/model.cpp" \
+    "$root/hvpp/vm/devices/pic/masked.cpp" \
+    "$root/hvpp/vm/devices/legacy_isa.cpp" \
+    "$root/hvpp/vm/devices/pit/channel0.cpp" \
+    "$root/hvpp/vm/devices/pic/master.cpp" \
+    "$root/hvpp/vm/devices/uart/runtime.cpp" \
     "$root/hvpp/tests/exit_dispatch.cpp" \
     -o "$tmp/test"
 "$tmp/test"

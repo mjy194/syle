@@ -196,4 +196,5 @@ namespace {
 int main() {
     run_tests();
     std::puts("vm/cpu: BSP/AP INIT/SIPI, staged startup, device exits, IPI, HLT, timer, one round and stop PASS");
+    return 0;
 }

@@ -2,7 +2,7 @@
 #include "runtime_internal.h"
 bool lurt_init(struct linux_uart_runtime*c,void*x,bool(*fn)(void*,unsigned,bool)){
  if(!c||!fn)return false;
- *c=(struct linux_uart_runtime){.irq_context=x,.sync_irq=fn,.irq_dirty=true,.ready=true};linux_uart_init(&c->uart);return true;
+ *c=linux_uart_runtime{};c->irq_context=x;c->sync_irq=fn;c->irq_dirty=true;c->ready=true;linux_uart_init(&c->uart);return true;
 }
 enum lurt_result lurt_retry_irq(struct linux_uart_runtime*c){if(!lurt_begin(c))return LURT_REJECTED;return lurt_sync(c);}
 enum lurt_result lurt_receive(struct linux_uart_runtime*c,uint8_t b,bool*accepted){

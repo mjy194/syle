@@ -21,12 +21,12 @@ for config in default windows runtime; do
         "$here/../../hvpp/vm/devices/vdev.cpp" \
         "$here/../../hvpp/vm/devices/pio_adapters.cpp" \
         "$here/../../hvpp/vm/devices/hpet.cpp" \
-        "$here/../../hvpp/vm/devices/pit/channel2.c" \
-        "$here/../../hvpp/vm/devices/pit/channel0.c" \
-        "$here/../../hvpp/vm/devices/pic/masked.c" \
-        "$here/../../hvpp/vm/devices/pic/master.c" \
-        "$here/../../hvpp/vm/devices/uart/model.c" \
-        "$here/../../hvpp/vm/devices/uart/runtime.c" \
-        "$here/../../hvpp/vm/devices/legacy_isa.c" -o "$build/registration"
+        "$here/../../hvpp/vm/devices/pit/channel2.cpp" \
+        "$here/../../hvpp/vm/devices/pit/channel0.cpp" \
+        "$here/../../hvpp/vm/devices/pic/masked.cpp" \
+        "$here/../../hvpp/vm/devices/pic/master.cpp" \
+        "$here/../../hvpp/vm/devices/uart/model.cpp" \
+        "$here/../../hvpp/vm/devices/uart/runtime.cpp" \
+        "$here/../../hvpp/vm/devices/legacy_isa.cpp" -o "$build/registration"
     "$build/registration"
 done

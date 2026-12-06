@@ -10,7 +10,7 @@ static bool advance(struct lpit2*p,uint64_t tick){
   }
  }return true;
 }
-bool lpit2_init(struct lpit2*p,uint64_t tick){if(!p)return false;*p=(struct lpit2){.ticks=tick};return true;}
+bool lpit2_init(struct lpit2*p,uint64_t tick){if(!p)return false;*p=lpit2{};p->ticks=tick;return true;}
 bool lpit2_advance(struct lpit2*p,uint64_t tick){
  if(!p)return false;
  struct lpit2 next=*p;if(!advance(&next,tick))return false;

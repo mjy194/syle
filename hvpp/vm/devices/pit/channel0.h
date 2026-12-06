@@ -2,6 +2,9 @@
 #define SYLE_DEVICE_PIT_CHANNEL0_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 struct pit0 {
         uint64_t tick, start, edges;
@@ -19,4 +22,7 @@ bool pit0_count(const struct pit0 *, uint16_t *);
 /* Next rising OUT edge; false when disabled/completed or no representable
  * deadline. Gate is fixed high; mode2 repeats, mode4 strobes only once. */
 bool pit0_next_edge(const struct pit0 *, uint64_t *);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -99,9 +99,9 @@ run linux_vcpu_msr host-tests/linux_vcpu_msr.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu
 run state krnl/host-tests/linux_vcpu_state.c hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx/vmx_native.cpp
 run msr-bank krnl/host-tests/linux_msr_bank.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
-run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.c
-run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/uart/model.c hvpp/vm/devices/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c hvpp/vm/devices/uart/runtime.c
-run uart-runtime krnl/tests/linux_uart_runtime.c hvpp/vm/devices/uart/runtime.c hvpp/vm/devices/pio_adapters.cpp  hvpp/vm/devices/uart/model.c hvpp/vm/devices/legacy_isa.c hvpp/vm/devices/pit/channel2.c hvpp/vm/devices/pit/channel0.c hvpp/vm/devices/pic/master.c hvpp/vm/devices/pic/masked.c
+run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.cpp
+run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/uart/model.cpp hvpp/vm/devices/legacy_isa.cpp hvpp/vm/devices/pit/channel2.cpp hvpp/vm/devices/pit/channel0.cpp hvpp/vm/devices/pic/master.cpp hvpp/vm/devices/pic/masked.cpp hvpp/vm/devices/uart/runtime.cpp
+run uart-runtime krnl/tests/linux_uart_runtime.c hvpp/vm/devices/uart/runtime.cpp hvpp/vm/devices/pio_adapters.cpp  hvpp/vm/devices/uart/model.cpp hvpp/vm/devices/legacy_isa.cpp hvpp/vm/devices/pit/channel2.cpp hvpp/vm/devices/pit/channel0.cpp hvpp/vm/devices/pic/master.cpp hvpp/vm/devices/pic/masked.cpp
 run external-irq krnl/tests/linux_external_irq.c hv/linux_external_irq.c
 sh krnl/tests/guest_apic.sh
 sh hv/tests/runtime_priority.sh

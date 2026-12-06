@@ -214,7 +214,7 @@ set_property(SOURCE
     ${hvpp}/vm/vmem/guest_mmio_mov.cpp
     ${hvpp}/vm/vcpu/events.cpp
     ${hv}/firmware_cpu_profile.c
-    ${hvpp}/vm/devices/pic/masked.c
+    ${hvpp}/vm/devices/pic/masked.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hv}/linux_host_clock_hv.c
     ${hv}/linux_host_clock_native.c
@@ -312,7 +312,7 @@ if(HOST_PARALLEL)
 endif()
 if(NESTED)
     set_property(SOURCE ${hvpp}/vm/ap_runtime.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)
-    target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.c ${hvpp}/hv/vmx/nested/nested_ept.cpp
+    target_sources(syle_hv PRIVATE ${hvpp}/hv/vmx/nested/nested_ept_sparse.cpp ${hvpp}/hv/vmx/nested/nested_ept.cpp
         ${hvpp}/hv/vmx/nested/nested_operand.cpp ${hvpp}/hv/vmx/nested/nested_vmx.cpp ${hvpp}/hv/vmx/nested/nested_local_invept.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp)
