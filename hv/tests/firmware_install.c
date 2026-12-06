@@ -59,12 +59,14 @@ int main(void) {
     /* Before reserve, a dynamic guest count may still be zero. Install must
      * nevertheless project the valid lane count, and reserve will fill vCPUs. */
     const struct syle_mach_profile build = {.host_parallel=true,.guest_smp=true,.nested_vmx=true,
-        .full_pc_acpi=true,.passthrough_default=true,.warm_restart=true};
+        .full_pc_acpi=true,.passthrough_default=true,.warm_restart=true,.msr_bmp=true,.tsc_sync=true,.s5_menu=true};
     struct syle_uefi_control_profile dynamic = {0};
     assert(syle_uefi_project_profile(&dynamic,&build,0,5,true));
     assert(dynamic.lane_count==5 && !dynamic.machine.vcpu_count);
     assert(dynamic.machine.profile.acpi_profile==SYLE_ACPI_PROFILE_FULL_PC && dynamic.machine.nested_enabled &&
            dynamic.machine.passthrough_enabled && dynamic.machine.allow_warm_reset);
+    assert(dynamic.machine.msr_bmp && !dynamic.machine.high_ram &&
+           dynamic.machine.tsc_sync && dynamic.machine.s5_menu);
     assert(syle_uefi_project_profile(&dynamic,&build,4,5,false) && dynamic.machine.vcpu_count==4 &&
            !dynamic.machine.nested_enabled);
 

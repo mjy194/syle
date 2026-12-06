@@ -17,6 +17,10 @@ namespace syle::mach {
         bool nested{false};
         bool pt{false};
         bool warm_rst{false};
+        bool msr_bmp{false};
+        bool high_ram{false};
+        bool tsc_sync{false};
+        bool s5_menu{false};
 
         // Zero RAM is unspecified until setup; the legacy host supplies it at assembly.
         constexpr bool valid() const noexcept {

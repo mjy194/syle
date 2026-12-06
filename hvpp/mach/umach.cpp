@@ -183,7 +183,8 @@ namespace {
             return false;
         out = {profile == SYLE_ACPI_PROFILE_FULL_PC ? acpi::full : acpi::min,
                cfg.storage_backend == SYLE_STORAGE_PASSTHROUGH_NVME ? stor::nvme : stor::virtio,
-               cfg.vcpu_count, 0, cfg.generation, cfg.nested_enabled, cfg.passthrough_enabled, cfg.allow_warm_reset};
+               cfg.vcpu_count, 0, cfg.generation, cfg.nested_enabled, cfg.passthrough_enabled, cfg.allow_warm_reset,
+               cfg.msr_bmp, cfg.high_ram, cfg.tsc_sync, cfg.s5_menu};
         return out.valid();
     }
 }
@@ -212,7 +213,8 @@ bool syle_uefi_machine_get_config(syle_uefi_machine_config *out) {
         return false;
     const auto &c = machine.cur_conf();
     *out = {{c.acpi_mode == acpi::full ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL},
-            c.vcpus, c.gen, c.nested, c.pt, c.warm_rst, syle_uefi_machine_storage_backend()};
+            c.vcpus, c.gen, c.nested, c.pt, c.warm_rst, syle_uefi_machine_storage_backend(),
+            c.msr_bmp, c.high_ram, c.tsc_sync, c.s5_menu};
     return true;
 }
 
@@ -495,6 +497,10 @@ extern "C" bool syle_uefi_project_profile(syle_uefi_control_profile *out, const 
     out->machine.nested_enabled = nested && build->nested_vmx;
     out->machine.passthrough_enabled = build->passthrough_default;
     out->machine.allow_warm_reset = build->warm_restart;
+    out->machine.msr_bmp = build->msr_bmp;
+    out->machine.high_ram = build->high_ram;
+    out->machine.tsc_sync = build->tsc_sync;
+    out->machine.s5_menu = build->s5_menu;
     out->machine.storage_backend = SYLE_STORAGE_LEGACY_VIRTIO;
     out->lane_count = lanes;
     return true;

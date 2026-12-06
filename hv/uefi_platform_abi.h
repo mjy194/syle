@@ -30,6 +30,11 @@ extern "C" {
         bool passthrough_enabled;
         bool allow_warm_reset;
         enum syle_storage_backend storage_backend;
+#ifdef __cplusplus
+        bool msr_bmp{}, high_ram{}, tsc_sync{}, s5_menu{};
+#else
+        bool msr_bmp, high_ram, tsc_sync, s5_menu;
+#endif
     };
 
     /* Management-owner calls are serialized; callbacks must not reenter Machine operations. */

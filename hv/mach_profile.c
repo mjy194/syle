@@ -29,8 +29,14 @@ const struct syle_mach_profile *syle_mach_active_profile(void) {
 #ifdef SYLE_WINDOWS_GUEST
         .full_pc_acpi = true,
         .win_guest_policy = true,
+        .tsc_sync = true,
+#ifdef SYLE_WINDOWS_RAM_4G
+        .high_ram = true,
+#endif
 #ifdef SYLE_HOST_PARALLEL
         .warm_restart = true,
+        .msr_bmp = true,
+        .s5_menu = true,
 #endif
 #endif
     };

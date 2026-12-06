@@ -1,6 +1,7 @@
 #include "../../hvpp/vm/uefi_exits.h"
 #include "../../hvpp/mach/managed_telemetry.h"
 #include "../../hvpp/mach/firmware_memory_owner.h"
+#include "../../hvpp/mach/firmware_machine.h"
 #include "../../hvpp/mach/firmware_start.h"
 #include "../../hvpp/vm/msr_exit.h"
 #include "../../hvpp/vm/firmware_dispatch.h"
@@ -354,33 +355,6 @@ static bool wb(void*x,uint64_t p){
  return vmx_memory_snapshot_region_wb(&wb_snapshot,p);
 }
 static const struct sg_memory_ops memory_ops={0,alloc,release,map,wb};
-#ifdef SYLE_WINDOWS_RAM_4G
-static bool prepare_wb(void *snapshot,uint64_t physical){
- return paging_page_rw_wb(physical)&&vmx_memory_snapshot_region_wb(snapshot,physical);
-}
-#endif
-static bool prepare_firmware_memory(struct firmware_vm *vm,unsigned bits){
- struct sg_memory_ops owner=memory_ops;
-#ifdef SYLE_WINDOWS_RAM_4G
- /* No guest or AP owner is running during synchronous allocation. Each
-  * page still receives its own page-table and MTRR range checks. */
- static struct vmx_memory_snapshot snapshot;
- if(!vmx_memory_capture_snapshot(&snapshot))return false;
- owner.context=&snapshot;owner.writeback=prepare_wb;
-#endif
- bool ok=fwm_cpp_prepare(vm->memory,&owner,firmware_probe_start,(size_t)(firmware_probe_end-firmware_probe_start),
-                     firmware_vars_start,(size_t)(firmware_vars_end-firmware_vars_start),bits);
-#ifdef SYLE_WINDOWS_RAM_4G
- if(vm->memory->owner.context==&snapshot&&vm->memory->owner.writeback==prepare_wb)vm->memory->owner=memory_ops;
-#endif
- if(ok){
-  vm->paging_policy=fmm_profile_policy(false);
-  vm->startup_paging_policy=fmm_profile_policy(true);
-  vm->memory->paging_policy=&vm->paging_policy;
-  vm->memory->startup_paging_policy=&vm->startup_paging_policy;
- }
- return ok;
-}
 #ifdef SYLE_HOST_PARALLEL
 static bool fmp_read(uint32_t,uint64_t *);
 static bool fmp_write(uint32_t,uint64_t);
@@ -2026,7 +2000,7 @@ static bool win_irq_handoff(void){
  if(!rd(0x4004,&bitmap)||!(bitmap&2)||!irq_write(0,0x4004,bitmap&~UINT64_C(2)))return false;
  if(!win_tpr_bind(&firmware_vm.bsp.tpr,firmware_vm.bsp.lapic.irq.tpr))return false;
 #ifdef SYLE_HOST_PARALLEL
- if(!win_bind_lists(0)||!win_enable_msr_bitmap())return false;
+ if(!win_bind_lists(0)||(syle_mach_active_profile()->msr_bmp&&!win_enable_msr_bitmap()))return false;
  if(!(host_pool.bsp.host.caps.primary&(1u<<30))){
   if(!win_allow_native_pause())return false;
   firmware_vm.interrupts.native_pause=true;
@@ -2947,7 +2921,7 @@ static bool ap_reset_irq(void *ctx){
  (void)ctx;
  bool ok=win_tpr_bind(&firmware_ap.execution.tpr,0);
 #ifdef SYLE_HOST_PARALLEL
- if(ok)ok=win_bind_lists(firmware_vm.selected_ap)&&win_enable_msr_bitmap();
+ if(ok)ok=win_bind_lists(firmware_vm.selected_ap)&&(!syle_mach_active_profile()->msr_bmp||win_enable_msr_bitmap());
  if(ok&&firmware_vm.interrupts.native_pause)ok=win_allow_native_pause();
 #endif
  return ok;
@@ -4427,207 +4401,73 @@ static bool dispatch(uint64_t reason){
 static uint64_t fmg_observed,fmg_reason;
 static bool fmg_io_failed;
 static int fmg_failed_step(struct firmware_vm *,unsigned);
-#ifdef SYLE_GUEST_SMP
-static bool prepare_parked_ap(struct firmware_vm *vm){
- if((vm->aps[vm->selected_ap-1]).page||!lvs_init(&(vm->aps[vm->selected_ap-1]).execution.state)||
-    !syle_vm_bind_cpu(vm->selected_ap,&vm->aps[vm->selected_ap-1].execution.state)||
-    !firmware_vcpu_bind_state(&vm->aps[vm->selected_ap-1].execution)||
-    !syle_vcpu_bind_lapic(&vm->aps[vm->selected_ap-1].execution.state,&vm->aps[vm->selected_ap-1].execution.lapic)||
-    !bind_vcpu_architecture(&vm->aps[vm->selected_ap-1].execution,&vm->aps[vm->selected_ap-1].page))return false;
-#ifdef SYLE_HOST_PARALLEL
- unsigned owner=fmp_owner(vm->selected_ap);
- if(!owner&&!lvn_bind(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.state_ops))return false;
-#else
- if(!lvn_bind(&(vm->aps[vm->selected_ap-1]).execution.native,&(vm->aps[vm->selected_ap-1]).execution.state_ops))return false;
-#endif
- uint64_t page=alloc(0);
- if(!page)return false;
- if(page==host_pool.bsp.host.cpu.page||page==host_pool.bsp.host.vmcs.page||fwm_owned_page(vm->memory,page))fatal();
- uint32_t *region=map(0,page);
- unsigned bits=(host_pool.bsp.host.basic&(1ull<<48))?32:host_pool.bsp.host.caps.physical_bits;
- if(!region||(page&4095)||(page>>bits)||!wb(0,page)){
-  if(!release(0,page))fatal();
-  return false;
- }
- for(unsigned i=0;i<1024;i++)region[i]=0;
- region[0]=host_pool.bsp.host.basic&0x7fffffff;
- (vm->aps[vm->selected_ap-1]).page=page;
-#ifdef SYLE_HOST_PARALLEL
- if(owner){
-  if(!fmp_call(owner,FMP_BIND_VCPU,vm->selected_ap,page))return false;
- }else
-#endif
- if(!host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,page))fatal();
- (vm->aps[vm->selected_ap-1]).execution.mode.cr0=0x60000010;
- guest_apic_init_mode(&(vm->aps[vm->selected_ap-1]).execution.lapic,0,false);
- if(!ft100_mmio_init(&(vm->aps[vm->selected_ap-1]).timer,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,clock_source.max_gap))return false;
-#ifdef SYLE_HOST_PARALLEL
- if(owner){
-  for(unsigned i=0;i<15;i++)(vm->aps[vm->selected_ap-1]).execution.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
-  return true;
- }
-#endif
- if(!lvb_switch_current(&host_pool.bsp.backend,host_pool.bsp.host.vmcs.page,page))return false;
- bool ok=fwh_program_reset(&host_pool.bsp.host,(uintptr_t)(fallback_stack+sizeof fallback_stack),(uintptr_t)fallback);
- for(unsigned i=0;i<15;i++)(vm->aps[vm->selected_ap-1]).execution.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
- if(!lvb_switch_current(&host_pool.bsp.backend,page,host_pool.bsp.host.vmcs.page))fatal();
- return ok;
+static bool fmg_read_current_vmcs(uint64_t *current){
+ unsigned char bad;
+ __asm__ volatile("vmptrst %1;setna %0":"=qm"(bad),"=m"(*current)::"cc","memory");
+ return !bad;
 }
-#endif
-#if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_FIRMWARE_PERSISTENT)
-static bool fmg_select_storage(struct firmware_vm *vm){
- return syle_uefi_select_boot_storage(pci_pt_has_nvme(),&vm->devices->disk_ram,
-          vm->devices->disk?&vm->devices->disk->bar:NULL,vm->devices->disk?&vm->devices->disk->command:NULL,
-          &vm->devices->state->disk_attached,log_text);
-}
-#endif
-static bool fmg_prepare_runtime(struct firmware_vm *vm){
-#ifdef SYLE_NESTED_VMX
- for(unsigned i=0;vm->nested_enabled&&i<FW_CPU_COUNT;i++){
-  struct nested_l1_context *ctx=&vm->nested[i];
-  *ctx=(struct nested_l1_context){.vmcs={.vmcs_region=NVMX_NONE,.current=NVMX_NONE,.physical_bits=FBOOT_PHYSICAL_BITS},
-   .last_field=NVMX_NONE,.l1_mode=&vm->bsp.mode,.l1_native=&vm->bsp.native,.l1_state=&vm->bsp.state,.l1_ops=&vm->bsp.state_ops,
-   .l1_page=&host_pool.bsp.host.vmcs.page,.debug=&firmware_vm.bsp.debug};
+static bool fmg_switch_vmcs(uint64_t from,uint64_t to){return FW_SWITCH(from,to);}
+static bool fmg_writeback_page(uint64_t physical){return paging_page_rw_wb(physical);}
+static bool fmg_quiescent(void){return FW_QUIESCENT();}
+#if defined(SYLE_HOST_PARALLEL)
+static const struct lvh_context *fmg_ap_host(unsigned id){return &host_pool.aps[id-1].session.host;}
 #ifdef SYLE_GUEST_SMP
-  if(i){
-   struct firmware_ap_cpu *ap=&vm->aps[i-1];
-   ctx->l1_mode=&ap->execution.mode;ctx->l1_native=&ap->execution.native;
-   ctx->l1_state=&ap->execution.state;ctx->l1_ops=&ap->execution.state_ops;ctx->l1_page=&ap->page;ctx->debug=&ap->execution.debug;
-  }
+static bool fmg_bind_remote_ap(unsigned owner,unsigned id,uint64_t page){return fmp_call(owner,FMP_BIND_VCPU,id,page);}
 #endif
- }
- vm->nested_current=vm->nested;
- if(vm->nested_enabled&&!nested_firmware_bind_ops(vm->nested_engine,&vm->nested_ops))return false;
 #endif
- if(!syle_diag_start())return false;
- log_text("OVMF.CACHE_KVM nondefault_single_maintenance_fixture\n");
- log_text("OVMF.CLOCK_APIC begin NONDEFAULT timer32 IRQ experiment; host-tested ownership, native delivery unverified\n");
- if(!lvn_bind(&vm->bsp.native,&vm->bsp.state_ops)){log_text("OVMF.CLOCK_APIC fail=native_bind\n");return false;}
- if(!lvs_init(&vm->bsp.state)){log_text("OVMF.CLOCK_APIC fail=state_init\n");return false;}
- if(!syle_vm_bind_cpu(0,&vm->bsp.state)||!firmware_vcpu_bind_state(&vm->bsp)||
-    !syle_vcpu_bind_lapic(&vm->bsp.state,&vm->bsp.lapic)||
-    !bind_vcpu_architecture(&vm->bsp,&host_pool.bsp.host.vmcs.page))return false;
- if(!host_pool.resources.resources_ready||!lvb_is_owner(&host_pool.bsp.backend)||!safe())return false;
- if(!cpu_init()){log_text("OVMF.CLOCK_APIC fail=cpu_profile_host\n");return false;}
- /* Preparing guest RAM can exceed the maximum gap between clock samples.
-  * Start device clocks after allocation, before exposing them to the guest. */
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
- if(win_warm_restart){
-  if(!fwm_cpp_warm_reset(vm->memory,firmware_probe_start,firmware_probe_end-firmware_probe_start))return false;
- }else
-#endif
- if(!prepare_firmware_memory(vm,host_pool.bsp.ops.physical_bits)){log_text("OVMF.CLOCK_APIC fail=memory_prepare\n");if(!fwm_cpp_release(vm->memory))fatal();return false;}
- /* Every following device/VMCS adapter may retain the original C bank. Mark
-  * that obligation before exposing any borrower, including DMA setup. */
- if(!fwm_cpp_publish(vm->memory))return false;
- perf_early_mark("ram_ready");
- lpic_init(&vm->devices->state->pic);
- if(!fag_init(&vm->bsp.firmware_apic.device)||!clock_init(vm)){log_text("OVMF.CLOCK_APIC source_admission_failed\n");return false;}
- /* This target has no PIC/PIT/UART IRQ producer, LINT signal source or
-  * router. Enabling this contract is NOT an interrupt-delivery feature. */
- if(!flq_pic_quiet(&vm->devices->state->pic)||!fag_lint0_quiet_enable(&firmware_vm.bsp.firmware_apic.device)||
- !fag_lint1_quiet_enable(&firmware_vm.bsp.firmware_apic.device))return false;
- const struct fpp_features pm_features={.pm={.sci_control=true,
-#ifdef SYLE_WINDOWS_GUEST
- .timer_irq=true,.s5=true,.s5_type=0
-#endif
- },
-#ifdef SYLE_WINDOWS_GUEST
- .absent_dword_port=0x5658
+static struct syle_machine_host fmg_machine_host(void){
+ return (struct syle_machine_host){
+  .bsp=&host_pool.bsp.host,.bsp_ops=&host_pool.bsp.ops,.bsp_backend=&host_pool.bsp.backend,
+  .cpus=syle_mach_active_profile()->guest_smp?FW_CPU_COUNT:1,
+  .memory_layout_size=sizeof(struct firmware_memory),.disk_layout_size=sizeof(firmware_disk_device),.rsp=(uintptr_t)(fallback_stack+sizeof fallback_stack),.rip=(uintptr_t)fallback,
+  .resources_ready=host_pool.resources.resources_ready,.safe=safe,.switch_vmcs=fmg_switch_vmcs,
+  .read=rd,.current_vmcs=fmg_read_current_vmcs,.quiescent=fmg_quiescent,.fatal=fatal,.log=log_text,.number=log_hex,
+#ifdef SYLE_HOST_PARALLEL
+  .lanes=FMP_HOST_CPUS,.ap_host=fmg_ap_host,
 #endif
  };
- if(!fpp_init_features(&vm->devices->state->pci,vm->bsp.firmware_apic.epoch,vm->bsp.firmware_apic.reference,clock_source.max_gap,&pm_features))return false;
- log_text("[3/6] CLOCK: Host clock ready\n");
- log_text("[4/6] RAM: Allocating guest memory...\n");
- log_text("OVMF.CLOCK_APIC bindings ready\n");
-#ifdef SYLE_FIRMWARE_DISK
- struct vro_io disk_io;
- log_text("[5/6] DISK: Probing ATA / USB xHCI storage...\n");
- vm->devices->state->disk_attached=true;
- if(!disk_legacy_init(vm)||!disk_bytes||!vfr_bind(&vm->devices->disk_ram,vm->memory,&disk_io)||!disk_transport_init(vm,disk_io,disk_bytes,disk_size)){log_text("[ERROR] DISK backend init failed\n");return false;}
- perf_mark("storage_ready");
- log_text("[5/6] DISK: Storage bound\n");
+}
 #ifdef SYLE_FIRMWARE_PERSISTENT
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
- if(!win_warm_restart){
-#endif
- if(pci_pt_init(krnl_boot_acpi_rsdp(),vm->memory,host_pool.bsp.backend.apic_id))
+static bool fmg_attach_passthrough(struct firmware_vm *vm){
+ if(pci_pt_init(krnl_boot_acpi_rsdp(),vm->memory,host_pool.bsp.backend.apic_id)){
   log_text("[5/6] VTD: PCIe passthrough enabled for devices listed above\n");
- else if(pci_pt_active())return false;
+  return true;
+ }
+ return !pci_pt_active();
+}
+#endif
+static void fmg_mark_early(const char *name){(void)name;perf_early_mark(name);}
+static void fmg_mark(const char *name){(void)name;perf_mark(name);}
+static bool fmg_build_runtime(struct firmware_vm *vm){
+ const struct syle_machine_assembly machine={
+  .host=fmg_machine_host(),.clock=&clock_source,.memory_ops=&memory_ops,
+  .rom=firmware_probe_start,.vars=firmware_vars_start,
+  .rom_size=(size_t)(firmware_probe_end-firmware_probe_start),.vars_size=(size_t)(firmware_vars_end-firmware_vars_start),
+  .writeback=fmg_writeback_page,.cpu_init=cpu_init,.clock_init=clock_init,.bind_arch=bind_vcpu_architecture,
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
- }
+  .retain=win_warm_restart,
 #endif
- if(!fmg_select_storage(vm))return false;
-#endif
-#endif
- perf_mark("passthrough_setup_done");
- if(!fvr_init(&firmware_vm.rom.vars,vm->memory)){log_text("OVMF.CACHE_KVM fail=vars_ROM_contract\n");return false;}
- log_text("OVMF.CACHE_KVM vars_ROM_candidate=");log_hex(firmware_vm.rom.vars.address);log_text(" original=");log_hex(firmware_vm.rom.vars.original);log_text("\n");
-#ifdef SYLE_FIRMWARE_CODE_ROM
- if(!fcode_init(&firmware_vm.rom.code,vm->memory)){log_text("OVMF.CODE_ROM fail=contract\n");return false;}
- log_text("OVMF.CODE_ROM candidate=");log_hex(firmware_vm.rom.code.address);
- log_text(" original=");log_hex(firmware_vm.rom.code.original);log_text("\n");
-#endif
- if(!fcr_init(&vm->devices->state->rtc,&vm->memory->layout,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference)){log_text("OVMF.CLOCK_APIC fail=cmos_memory_layout\n");return false;}
- if(!fwh_rebind_vmcs(&host_pool.bsp.host,vm->memory,(uint64_t)(uintptr_t)(fallback_stack+sizeof fallback_stack),(uint64_t)(uintptr_t)fallback)){
-  log_text("FWH.OPEN_FAIL cr0=");log_hex(host_pool.bsp.host.host.cr0);
-  log_text(" cr4=");log_hex(host_pool.bsp.host.host.cr4);
-  log_text(" efer=");log_hex(host_pool.bsp.host.host.efer);
-  log_text(" dr7=");log_hex(host_pool.bsp.host.host.dr7);
-  log_text(" dbg=");log_hex(host_pool.bsp.host.host.debugctl);
-  return false;
- }
 #ifdef SYLE_HOST_PARALLEL
- if(!fmp_open_lanes())return false;
-#endif
+  .open_lanes=fmp_open_lanes,
 #ifdef SYLE_GUEST_SMP
- for(unsigned id=1;id<FW_CPU_COUNT;id++){
-  vm->selected_ap=id;
-  bool ok=prepare_parked_ap(vm);
-  vm->selected_ap=1;
-  if(!ok)return false;
- }
-#ifdef SYLE_WINDOWS_GUEST
- /* The guest can schedule a thread on any vCPU after querying CPUID. */
- for(unsigned id=1;id<FW_CPU_COUNT;id++)
- {
-  vm->bsp.native.pmu_available &= vm->aps[id-1].execution.native.pmu_available;
-  vm->bsp.native.extra_cr4 &= vm->aps[id-1].execution.native.extra_cr4;
- }
- for(unsigned id=1;id<FW_CPU_COUNT;id++)
- {
-  vm->aps[id-1].execution.native.pmu_available=vm->bsp.native.pmu_available;
-  vm->aps[id-1].execution.native.extra_cr4=vm->bsp.native.extra_cr4;
- }
+  .cpu_owner=fmp_owner,.bind_remote=fmg_bind_remote_ap,
 #endif
 #endif
-#ifdef SYLE_WINDOWS_GUEST
- log_text("WIN.CPU extra_cr4=");log_hex(vm->bsp.native.extra_cr4);log_text("\n");
+#ifdef SYLE_NESTED_VMX
+  .nested_bind=nested_firmware_bind_ops,
 #endif
- if(!syle_uefi_machine_assemble_platform(&vm->devices->state->firmware_config.stream,
-                                         vm->memory->layout.ram.size,ffc_init_profile))return false;
+#ifdef SYLE_FIRMWARE_DISK
+  .seed=disk_bytes,.seed_size=disk_size,.legacy_init=disk_legacy_init,.disk_init=disk_transport_init,
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  .pt_init=fmg_attach_passthrough,.has_nvme=pci_pt_has_nvme,
+#endif
 #ifdef SYLE_FIRMWARE_HALT
- uint64_t halt_misc;
- if(!host_pool.bsp.ops.read_msr(host_pool.bsp.ops.context,0x485,&halt_misc))return false;
- halt_supported=(halt_misc&0x40)!=0;
- log_text("OVMF.HLT capability misc=");log_hex(halt_misc);log_text(" supported=");log_hex(halt_supported);log_text("\n");
- if(!halt_supported)return false;
+  .halt_supported=&halt_supported,
 #endif
- uint64_t pin_controls;if(!rd(0x4000,&pin_controls)||!fag_host_events_exit(pin_controls))return false;
- log_text("OVMF.CLOCK_APIC host_external_nmi_exiting pin=");log_hex(pin_controls);log_text("\n");
- if(!FW_SHARED_INVEPT()||host_pool.bsp.host.caps.timer_shift>24)return false;
- for(unsigned i=0;i<15;i++)vm->bsp.native.gpr[i]=host_pool.bsp.host.plan.gpr[i];
- vm->bsp.mode=(struct cpu_control_state){.cr0=0x60000010};
- if(!fdr_init(&firmware_vm.bsp.debug_read,host_pool.bsp.host.vmcs.page,host_pool.bsp.host.vmcs.page)||
-    !ftsc_init(&vm->tsc,host_pool.bsp.host.vmcs.page,vm->bsp.firmware_apic.epoch,vm->bsp.firmware_apic.clock.timer.origin,clock_source.max_gap,clock_source.properties.cpu))return false;
-#ifdef SYLE_WINDOWS_GUEST
- firmware_vm.tsc.adjustable=true;
-#endif
- log_text("OVMF.TSC virtual_hz=10MHz boot_origin=");log_hex(firmware_vm.tsc.origin);log_text(" epoch=");log_hex(firmware_vm.tsc.epoch);log_text(" cpu=");log_hex(firmware_vm.tsc.cpu);log_text("\n");
- perf_mark("vm_ready");
- fmg_observed=0;
- log_text("M2 continuous runtime, 64 entries per management call\n");
- return true;
+  .fwcfg_init=ffc_init_profile,.mark_early=fmg_mark_early,.mark=fmg_mark,.observed=&fmg_observed,
+ };
+ return syle_machine_prepare_runtime(vm,&machine);
 }
 static bool fmg_begin_run(void *context){
  if(context!=&firmware_vm)return false;
@@ -5541,13 +5381,12 @@ static bool fmg_input(struct firmware_vm *vm){
  }
  firmware_control_consume(&vm->control);return true;
 }
-static struct host_context fmg_enter(void){
- struct host_context s={0};
- if(!host_context_enter(&s))fatal();
+static bool fmg_enter(struct host_context *s){
+ if(!host_context_enter(s))fatal();
 #ifdef SYLE_HOST_PARALLEL
  if(!FW_QUIESCENT())fatal();
 #endif
- return s;
+ return true;
 }
 static void fmg_leave(struct host_context*s){if(!host_context_leave(s))fatal();}
 static int fmg_change_cpus(void *ctx,bool acquire){
@@ -5821,97 +5660,16 @@ static int fmg_failed_step(struct firmware_vm *vm,unsigned line){
 #endif
  return 1;
 }
-static uint64_t fmg_hash(uint64_t h,const void*p,size_t n){return syle_managed_hash(h,p,n);}
-static bool fmg_rt_vmread(void *x,uint32_t field,uint64_t *value){(void)x;return rd(field,value);}
-/* A diagnostic integrity digest, not a cryptographic security claim. Includes
- * all owned guest RAM, exact current VMCS fields, GPRs and saved guest FX/MSRs.
- * No sampling, dispatch, clock advancement or event mutation occurs here. */
-static bool fmg_snapshot(struct firmware_vm *vm,uint64_t*out){
- if(!out||!host_pool.bsp.host.ready||!host_pool.bsp.host.cpu.active||!vm->memory->prepared||!safe()||lvn_armed_rip||
- (vm->bsp.legacy_pic.active&&vm->bsp.legacy_pic.runtime.inflight)||vm->bsp.irq_session.active_attempt)return false;
- uint64_t current=UINT64_MAX;unsigned char bad;
- __asm__ volatile("vmptrst %1;setna %0":"=qm"(bad),"=m"(current)::"cc","memory");
- if(bad||current!=host_pool.bsp.host.vmcs.page)return false;
- uint64_t h=UINT64_C(1469598103934665603);
- h=fmg_hash(h,&current,sizeof current);h=fmg_hash(h,&vm->memory->eptp,sizeof vm->memory->eptp);
- const uint32_t fields[]={0x681e,0x681c,0x6820,0x6800,0x6802,0x6804,0x2806,0x680e,0x6810,0x0802,0x0804,0x4816,0x4818,0x4016,0x4018,0x401a,0x4824,0x4826,0x4002,0x401e,0x201a};
- if(!syle_managed_hash_vmcs_fields(h,fields,sizeof fields/sizeof*fields,0,fmg_rt_vmread,&h))return false;
- h=fmg_hash(h,vm->bsp.native.gpr,sizeof vm->bsp.native.gpr);h=fmg_hash(h,&vm->bsp.native.resume,sizeof vm->bsp.native.resume);h=fmg_hash(h,&vm->bsp.state.guest,sizeof vm->bsp.state.guest);
- for(unsigned p=0;p<FWM_RAM_PAGES;p++){
-  if(!fwm_owned_page(vm->memory,vm->memory->ram[p]))return false;
-  const void*v=vm->memory->owner.map(vm->memory->owner.context,vm->memory->ram[p]);if(!v)return false;
-  h=fmg_hash(h,v,4096);
- }
- for(unsigned p=0;p<vm->memory->flash_pages;p++){
-  if(!fwm_owned_page(vm->memory,vm->memory->flash[p]))return false;
-  const void*v=vm->memory->owner.map(vm->memory->owner.context,vm->memory->flash[p]);if(!v)return false;h=fmg_hash(h,v,4096);
- }
- for(unsigned p=0;p<FWM_TABLE_PAGES;p++)if(vm->memory->tables[p]){
-  if(!fwm_owned_page(vm->memory,vm->memory->tables[p]))return false;
-  const void*v=vm->memory->owner.map(vm->memory->owner.context,vm->memory->tables[p]);if(!v)return false;h=fmg_hash(h,v,4096);
- }
-#define HASH(x) h=fmg_hash(h,&x,sizeof x)
-#ifdef SYLE_WINDOWS_GUEST
- uint64_t pat;if(!rd(0x2804,&pat))return false;
- HASH(vm->bsp.native_paging);HASH(vm->bsp.tpr);HASH(vm->devices->state->ioapic);HASH(vm->devices->state->ps2);HASH(pat);HASH(vm->memory->win_msrs);HASH(vm->interrupts);HASH(vm->bsp.native.guest_dr6);
-#endif
-#ifdef SYLE_NESTED_VMX
- HASH(vm->nested_enabled);
- if(vm->nested_enabled)for(unsigned i=0;i<FW_CPU_COUNT;i++){
-  HASH(vm->nested[i].vmcs);HASH(vm->nested[i].parked_vmcs);HASH(vm->nested[i].entry);HASH(vm->nested[i].cache);
-#if NESTED_L1_CPUS > 2
-  HASH(vm->nested[i].pause_backoff);
-#endif
- }
-#endif
-#ifdef SYLE_GUEST_SMP
- HASH(vm->smp);HASH(vm->aps);
-#ifdef SYLE_RUNTIME_SMP
- HASH(vm->bsp_halted);
-#endif
- for(unsigned id=1;id<FW_CPU_COUNT;id++){
-  vm->selected_ap=id;
-  bool ap_ok=(vm->aps[vm->selected_ap-1]).page&&FW_SWITCH(host_pool.bsp.host.vmcs.page,(vm->aps[vm->selected_ap-1]).page);
-  if(ap_ok){
-   for(unsigned i=0;i<host_pool.bsp.host.plan.count;i++){
-    uint64_t value;
-    if(!rd(host_pool.bsp.host.plan.fields[i].encoding,&value)){ap_ok=false;break;}
-    h=fmg_hash(h,&value,sizeof value);
-   }
-   if(!FW_SWITCH((vm->aps[vm->selected_ap-1]).page,host_pool.bsp.host.vmcs.page))fatal();
-  }
-  vm->selected_ap=1;
-  if(!ap_ok)return false;
- }
-#endif
-#if defined(SYLE_GUEST_SMP) || defined(SYLE_WINDOWS_GUEST)
- HASH(vm->devices->state->hpet);HASH(vm->devices->state->hpet_delivery);HASH(vm->devices->state->hpet_access);
-#endif
- HASH(vm->rom);HASH(vm->bsp.apic_accessed);HASH(vm->bsp.apic_svr_dirty);HASH(vm->bsp.tpm_absent);HASH(vm->bsp.cache);HASH(vm->bsp.cache_attempted);
- HASH(vm->devices->state->disk_access);HASH(vm->devices->state->block_work);HASH(vm->platform_control);HASH(vm->devices->state->console);HASH(vm->devices->state->post);HASH(vm->bsp.microcode);
- HASH(vm->paging_policy);HASH(vm->startup_paging_policy);
- HASH(vm->bsp.mode);HASH(vm->bsp.lapic);HASH(vm->bsp.event_commit);HASH(vm->bsp.irq_session);HASH(vm->bsp.irq_window);HASH(vm->bsp.halt);HASH(vm->bsp.pause);HASH(vm->bsp.firmware_apic);HASH(vm->tsc);HASH(vm->devices->state->pci);HASH(vm->devices->state->rtc);HASH(vm->devices->state->firmware_config);HASH(vm->bsp.debug_read);HASH(*firmware_vm.devices->disk);HASH(vm->devices->state->legacy);HASH(vm->devices->state->legacy_ready);HASH(vm->bsp.legacy_pic);HASH(vm->bsp.gp);HASH(vm->bsp.gp_history);HASH(vm->bsp.debug_pf);HASH(vm->devices->state->pit2);HASH(vm->devices->state->pit2_ready);HASH(vm->bsp.debug);
-#undef HASH
- *out=h;return true;
+static bool fmg_snapshot(void *ctx,uint64_t *out){
+ const struct syle_machine_host host=fmg_machine_host();
+ return syle_machine_snapshot(&host,ctx,out);
 }
-/* Legal only after all VMCS/EPT users detach, store close and complete RAM
- * release (or the explicit warm-reset path). Instance VMXON remains live.
- * This is fresh-domain initialization, never a reset of live IRQ/VMCS owners. */
 static void fmg_fresh_domain(struct firmware_vm *vm){
 #define ZERO(x) x=(__typeof__(x)){0}
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_PERSISTENT)
  ZERO(pci_pt_failure);
 #endif
 #if defined(SYLE_GUEST_SMP) || defined(SYLE_WINDOWS_GUEST)
- ZERO(vm->devices->state->hpet_delivery);
- ZERO(vm->devices->state->hpet_access);
- hpet_init(&vm->devices->state->hpet,
-#ifdef SYLE_WINDOWS_GUEST
- true
-#else
- false
-#endif
- );
 #ifdef SYLE_WINDOWS_GUEST
 #ifdef SYLE_WINDOWS_EXIT_PROFILE
 #ifdef SYLE_HOST_PARALLEL
@@ -5939,24 +5697,14 @@ static void fmg_fresh_domain(struct firmware_vm *vm){
  nested_clock_count=0;
  ZERO(nested_timer_counters[0]);ZERO(nested_timer_counters[1]);
 #endif
- ZERO(vm->bsp.debug_read);ZERO(vm->bsp.irq_session);ZERO(vm->bsp.irq_route);ZERO(vm->bsp.irq_window);ZERO(vm->bsp.pause);ZERO(vm->bsp.halt);halt_supported=false;vm->bsp.halt_eois=vm->bsp.halt_last_eoi_wake=0;
- vm->trace_quiet=false;
- ZERO(vm->rom);
+ bool retain=false;
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
- if(!win_warm_restart)
+ retain=win_warm_restart;
 #endif
- {ZERO(*vm->memory);}
- ZERO(vm->bsp);ZERO(cpu);ZERO(vm->devices->state->pci);ZERO(vm->devices->state->rtc);ZERO(vm->devices->state->rtc_access);ZERO(vm->devices->state->firmware_config);ZERO(vm->devices->state->pic);ZERO(vm->bsp.firmware_apic);ZERO(clock_source);ZERO(vm->tsc);
+ syle_machine_fresh_domain(vm,retain);
+ halt_supported=false;ZERO(cpu);ZERO(clock_source);
  syle_diag_reset();
- ZERO(vm->devices->state->console);ZERO(*firmware_vm.devices->disk);ZERO(firmware_vm.devices->disk_ram);ZERO(vm->bsp.microcode);ZERO(vm->devices->state->pit2);vm->devices->state->pit2_ready=false;ZERO(vm->bsp.debug);ZERO(vm->devices->state->legacy);ZERO(vm->bsp.legacy_pic.runtime);vm->devices->state->legacy_ready=vm->bsp.legacy_pic.active=vm->bsp.legacy_pic.window=false;vm->bsp.legacy_pic.irq5_receipts=0;
- ZERO(vm->devices->state->post);ZERO(vm->bsp.gp);ZERO(vm->bsp.gp_history);
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
- if(!win_warm_restart)
-#endif
- {ZERO(firmware_vm.devices->backing.store);}
- ZERO(vm->platform_control);ZERO(vm->devices->state->block_work);ZERO(vm->devices->state->disk_access);
  fmg_observed=fmg_reason=0;fmg_io_failed=false;
- firmware_control_reset_io(&vm->control);
 #undef ZERO
 }
 /* These checks consume the existing native teardown state. The C++ owner
@@ -5979,12 +5727,6 @@ static bool fmg_sync_host_ap(void *ctx,unsigned i){
  return fmp_idle(&host_pool.aps[i])&&!fmp_faulted(&host_pool.aps[i]);
 }
 #endif
-#ifdef SYLE_GUEST_SMP
-static bool fmg_sync_guest_ap(void *ctx,unsigned i){
- const struct firmware_vm *vm=ctx;
- return vm->aps[i].execution.state.host_dirty;
-}
-#endif
 static bool fmg_sync_invalidate(void *ctx,uint64_t root){
  (void)ctx;
 #ifdef SYLE_HOST_PARALLEL
@@ -5994,101 +5736,61 @@ static bool fmg_sync_invalidate(void *ctx,uint64_t root){
  return !host_pool.bsp.host.cpu.active||host_pool.bsp.ops.invept(host_pool.bsp.ops.context,root);
 #endif
 }
-static struct syle_execution_sync fmg_sync(void){
- return (struct syle_execution_sync){
-  .ctx=&firmware_vm,.vm=&firmware_vm,.memory=firmware_vm.memory,.eptp=firmware_vm.memory->eptp,
-  .armed_rip=lvn_armed_rip,.bsp_dirty=firmware_vm.bsp.state.host_dirty,
-  .controller_ready=fmg_sync_controller,.invalidate=fmg_sync_invalidate,
+static struct syle_machine_sync fmg_sync(void){
+ return (struct syle_machine_sync){
+  .vm=&firmware_vm,.armed_rip=lvn_armed_rip,
+  .controller=fmg_sync_controller,.invalidate=fmg_sync_invalidate,
 #ifdef SYLE_HOST_PARALLEL
   .host_aps=FMP_HOST_CPUS-1,.host_ap_ready=fmg_sync_host_ap,
 #endif
 #ifdef SYLE_GUEST_SMP
-  .guest_aps=FW_CPU_COUNT-1,.guest_ap_dirty=fmg_sync_guest_ap,
+  .guest_aps=FW_CPU_COUNT-1,
 #endif
  };
 }
 static bool fmg_memory_quiescent(void *context,const struct firmware_memory *memory){
- const struct syle_execution_sync sync=fmg_sync();
- return syle_execution_quiescent(&sync,context,memory);
+ const struct syle_machine_sync sync=fmg_sync();
+ return syle_machine_memory_quiescent(&sync,context,memory);
 }
 static bool fmg_memory_invalidate(void *context,const struct firmware_memory *memory,uint64_t root){
- const struct syle_execution_sync sync=fmg_sync();
- return syle_execution_invalidate(&sync,context,memory,root);
-}
-static bool fmg_memory_detached(void *context,const struct firmware_memory *memory){
- struct firmware_vm *vm=context;
- if(vm!=&firmware_vm||memory!=vm->memory||vm->bsp.state.host_dirty||
-    vm->devices->disk_ram.active||vm->devices->backing.pending||
-    vm->devices->backing.servicing||(vm->devices->state&&vm->devices->state->block_work.active)||
-    host_pool.bsp.host.quarantined||host_pool.bsp.host.ready||host_pool.bsp.host.vmcs.page)return false;
- if(host_pool.bsp.host.cpu.active&&host_pool.bsp.host.vmcs.eptp&&!host_pool.bsp.host.vmcs.detached)return false;
-#ifdef SYLE_HOST_PARALLEL
- if(!FW_QUIESCENT())return false;
- for(unsigned id=1;id<FMP_HOST_CPUS;id++){
-  const struct lvh_context *host=&host_pool.aps[id-1].session.host;
-  if(host->quarantined||host->ready||host->vmcs.page||
-     (host->cpu.active&&host->vmcs.eptp&&!host->vmcs.detached))return false;
- }
-#endif
-#ifdef SYLE_GUEST_SMP
- for(unsigned id=1;id<FW_CPU_COUNT;id++)if(vm->aps[id-1].page||vm->aps[id-1].execution.state.host_dirty)return false;
-#endif
-#ifdef SYLE_NESTED_VMX
- if(vm->nested_enabled)for(unsigned id=0;id<FW_CPU_COUNT;id++){
-  const struct nested_l1_context *nested=&vm->nested[id];
-  if(nested->cpu.page||nested->composed.root||nested->composed_budget.pages)return false;
-#ifdef SYLE_WINDOWS_GUEST
-  if(nested->win_ept.root_hpa||nested->win_ept.pages)return false;
-#endif
- }
-#endif
- return true;
+ const struct syle_machine_sync sync=fmg_sync();
+ return syle_machine_memory_invalidate(&sync,context,memory,root);
 }
 static bool fmg_memory_can_release(void *context,const struct firmware_memory *memory){
- struct firmware_vm *vm=context;
- if(!fmg_memory_detached(context,memory))return false;
- if(vm->devices->backing.store.sectors)return false;
+ if(context!=&firmware_vm)return false;
+ const struct syle_machine_host host=fmg_machine_host();
+ return syle_machine_memory_can_release(&host,context,memory,
 #ifdef SYLE_FIRMWARE_PERSISTENT
- if(pci_pt_active()||host_dma_active())return false;
+  pci_pt_active,host_dma_active
+#else
+  NULL,NULL
 #endif
- return true;
+ );
 }
 static bool fmg_memory_can_retain(void *context,const struct firmware_memory *memory){
- if(!fmg_memory_detached(context,memory))return false;
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
-#ifdef SYLE_FIRMWARE_PERSISTENT
- /* The warm profile retains the IOMMU domain. Recheck real device quiescence
-  * before clearing RAM; an active mapping alone is never a stop receipt. */
- if(!pci_pt_quiesce_restart())return false;
-#endif
- return true;
+ if(context!=&firmware_vm)return false;
+ const struct syle_machine_host host=fmg_machine_host();
+ return syle_machine_memory_can_retain(&host,context,memory,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_PERSISTENT)
+  pci_pt_quiesce_restart
 #else
- return false;
+  NULL
 #endif
+ );
 }
 static uint64_t fmg_pages(void){return pmm_get_stats().allocated_pages;}
-static bool fmg_create_devices(struct firmware_vm *vm){
- firmware_vm_bind_devices(vm,syle_vm_create_devices());
- return vm->devices->state!=NULL;
-}
 static bool fmg_reserve(void *ctx,uint64_t profile,bool *retain,uint64_t *baseline){
  struct firmware_vm *vm=ctx;
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
- if(!syle_firmware_work_idle(vm))return false;
- vm->vcpu_count=host_pool.count;
-#endif
  const struct fwm_cpp_lifecycle_ops memory={vm,fmg_memory_can_release,fmg_memory_can_retain,fmg_memory_quiescent,fmg_memory_invalidate};
- const struct syle_firmware_reserve_ops ops={
+ const struct syle_machine_reserve ops={
   .resources_ready=&host_pool.resources.resources_ready,.memory=&memory,
-  .create_devices=fmg_create_devices,.fresh=fmg_fresh_domain,.pages=fmg_pages,
-#ifdef SYLE_RUNTIME_SMP
-  .runtime_smp=true,.vcpu_default=SYLE_GUEST_VCPU_COUNT,.capacity=FW_CPU_CAPACITY,
+  .memory_layout_size=sizeof(struct firmware_memory),.disk_layout_size=sizeof(firmware_disk_device),
+  .fresh=fmg_fresh_domain,.pages=fmg_pages,.vcpu_default=SYLE_GUEST_VCPU_COUNT,.vcpu_capacity=FW_CPU_CAPACITY,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+  .host_vcpus=FMP_HOST_CPUS,
 #endif
 #ifdef SYLE_NESTED_VMX
-  .nested=true,
-#ifdef SYLE_RUNTIME_SMP
   .nested_capacity=NESTED_L1_CPUS,
-#endif
 #endif
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
   .retain=win_warm_restart,
@@ -6097,7 +5799,7 @@ static bool fmg_reserve(void *ctx,uint64_t profile,bool *retain,uint64_t *baseli
   .display_reset=firmware_display_reset,
 #endif
  };
- return syle_firmware_reserve(vm,profile,retain,baseline,&ops);
+ return syle_machine_reserve_runtime(vm,profile,retain,baseline,&ops);
 }
 static void fmg_prepare_failed(void *ctx){
  (void)ctx;
@@ -6120,7 +5822,7 @@ static void fmg_report_ap_create(const struct firmware_vm *vm){
 #endif
 static bool fmg_activate(void *ctx){
  const struct syle_firmware_activate_ops ops={
-  .prepare=fmg_prepare_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,.bind_dispatch=fmg_bind_dispatch,
+  .prepare=fmg_build_runtime,.failed=fmg_prepare_failed,.clock=&clock_source,.bind_dispatch=fmg_bind_dispatch,
 #ifdef SYLE_GUEST_SMP
   .report_aps=fmg_report_ap_create,
 #endif
@@ -6132,34 +5834,17 @@ static void fmg_prepare_complete(void *ctx){
  log_text("FMG.CREATE generation=");log_hex(vm->control.generation);log_text(" vmcs=");log_hex(host_pool.bsp.host.vmcs.page);log_text(" ept=");log_hex(vm->memory->eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-vm->control.baseline_pages);log_text("\n");
  host_log_checkpoint();
 }
+static struct syle_machine_control fmg_machine_control(void);
 static int fmg_prepare(void *ctx,uint64_t profile){
  if(ctx!=&firmware_vm)return 1;
- struct host_context saved=fmg_enter();
- int result=syle_uefi_control_prepare(syle_uefi_control_provider(),profile);
- fmg_leave(&saved);
- return result;
+ const struct syle_machine_control machine=fmg_machine_control();
+ return syle_machine_create(&machine,profile);
 }
-static int fmg_release(void *ctx);
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
 static bool menu_mouse_down;
 int firmware_power_menu_key(void){
- uint8_t status=win_ps2_in(0x64);
- if(status!=0xff&&(status&1)){
-  uint8_t code=win_ps2_in(0x60);
-  if(!(status&0xe0)&&(code==0x1c||code==0x02))return '1';
- }
- if(!host_pointer_present())return -1;
- /* Host pointer polling requires the kernel address space. */
- struct host_context saved=fmg_enter();
- struct host_pointer_sample report;
- bool received=host_pointer_read(&report);
- fmg_leave(&saved);
- if(received){
-  bool down=(report.buttons&1)!=0,pressed=down&&!menu_mouse_down;
-  menu_mouse_down=down;
-  if(pressed)return '1';
- }
- return -1;
+ const struct syle_machine_control machine=fmg_machine_control();
+ return syle_machine_power_menu_key(&machine,win_ps2_in,&menu_mouse_down);
 }
 #endif
 static bool fmg_uefi_quiesce_all(void *ctx){
@@ -6212,13 +5897,12 @@ static unsigned fmg_halted_aps(const struct firmware_vm *vm,unsigned count){
 #endif
 static int fmg_start(void *ctx){
  if(ctx!=&firmware_vm)return 1;
- struct firmware_vm *vm=ctx;
- struct host_context saved=fmg_enter();
+ const struct syle_machine_control machine=fmg_machine_control();
  static struct syle_firmware_start_state state;
  const struct syle_firmware_start_io ops={
   .safe=safe,.log=log_text,.hex=log_hex,.failed=fmg_failed_step,
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
-  .power_menu=true,.restart_host=win_restart_host,.mouse_down=&menu_mouse_down,
+  .power_menu=syle_mach_active_profile()->s5_menu,.restart_host=win_restart_host,.mouse_down=&menu_mouse_down,
   .quiesce_restart=pci_pt_quiesce_restart,.display_revoke=firmware_display_revoke,
   .output_mode=log_output_mode,.ps2_in=win_ps2_in,.ps2_out=win_ps2_out,.reboot_host=fmg_reboot_host,
 #ifdef SYLE_BOOT_PERF
@@ -6235,24 +5919,7 @@ static int fmg_start(void *ctx){
   .poll=perf_poll,
 #endif
  };
- bool restart;
- int result=syle_firmware_start(vm,&state,&ops,&restart);
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
- if(restart){
-  uint64_t profile=SYLE_GUEST_BOOT_PROFILE;
-#ifdef SYLE_NESTED_VMX
-  if(vm->nested_enabled)profile=SYLE_GUEST_NESTED_BOOT_PROFILE;
-#endif
-  fmg_leave(&saved);
-  win_warm_restart=true;
-  result=fmg_release(ctx)||fmg_prepare(ctx,profile);
-  win_warm_restart=false;
-  return result;
- }
-#endif
- if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
- fmg_leave(&saved);
- return result;
+ return syle_machine_start(&machine,&state,&ops);
 }
 static bool fmg_stop_drain(void *ctx){
 #ifdef SYLE_BOOT_PERF
@@ -6261,39 +5928,15 @@ static bool fmg_stop_drain(void *ctx){
  (void)ctx;return true;
 #endif
 }
-static bool fmg_stop_snapshot(void *ctx,uint64_t *out){return fmg_snapshot(ctx,out);}
 static uint64_t fmg_exit_count(void *ctx){(void)ctx;return fmg_observed;}
 static void fmg_stopped(void *ctx){
  const struct firmware_vm *vm=ctx;
  log_text("FMG.STOP generation=");log_hex(vm->control.generation);log_text(" entries=");log_hex(fmg_observed);log_text(" state_hash=");log_hex(vm->control.stop_hash);log_text(" running=0 retained=1\n");
 }
-static int fmg_stop(void*ctx){
- if(ctx!=&firmware_vm)return 1;
- struct firmware_vm *vm=ctx;
- struct host_context saved=fmg_enter();
- if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
- int result=syle_uefi_control_stop(syle_uefi_control_provider());
- fmg_leave(&saved);return result;
-}
-static int fmg_release(void*ctx){
- if(ctx!=&firmware_vm)return 1;
- struct firmware_vm *vm=ctx;
- struct host_context saved=fmg_enter();int result=1;
- if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
- const struct syle_firmware_release_io ops={
-  .pages=fmg_pages,.log=log_text,.store_close=persistent_store_close,
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
-  .warm=&win_warm_restart,
+#ifdef SYLE_FAST_REFERENCE
+static uint64_t fmg_release_ref_reads;
 #endif
-#ifdef SYLE_BOOT_PERF
-  .drain=persistent_drain,
-#endif
-#ifdef SYLE_FIRMWARE_PERSISTENT
-  .pt_active=pci_pt_active,.dma_active=host_dma_active,.shutdown_pt=pci_pt_shutdown,
-#endif
- };
- enum syle_firmware_release_phase phase=syle_firmware_release_prepare(vm,&ops);
- if(phase!=SYLE_FIRMWARE_RELEASE_READY){result=phase==SYLE_FIRMWARE_RELEASE_IDLE?0:1;goto done;}
+static bool fmg_detach_execution(struct firmware_vm *vm){
 #ifdef SYLE_RUNTIME_SMP
  log_text("FMG.SMP_CLOCK scaled_ap_slots=");log_hex(vm->smp.scaled_ap_slots);
  log_text(" idle_bsp_skips=");log_hex(vm->smp.idle_bsp_skips);log_text("\n");
@@ -6341,7 +5984,7 @@ static int fmg_release(void*ctx){
  vm->selected_ap=1;
 #endif
 #ifdef SYLE_FAST_REFERENCE
- uint64_t ref_reads=host_pool.reference_clock.fast_reads;
+ fmg_release_ref_reads=host_pool.reference_clock.fast_reads;
  if(!m2_hv_ref_stop(&clock_source))goto done;
 #endif
  if(host_pool.bsp.host.cpu.active&&!lvh_release_vmcs(&host_pool.bsp.host))goto done;
@@ -6361,22 +6004,16 @@ static int fmg_release(void*ctx){
  struct fdp_stats display=firmware_display_stats();firmware_display_revoke();
  log_text("GFX.RELEASE generation=");log_hex(vm->control.generation);log_text(" configs=");log_hex(vm->devices->state?vm->devices->state->firmware_config.graphics.configurations:0);log_text(" dma=");log_hex(vm->devices->state?vm->devices->state->firmware_config.graphics.transfers:0);log_text(" frames=");log_hex(display.frames);log_text(" pixels=");log_hex(display.pixels);log_text(" last_hash=");log_hex(display.last_hash);log_text(" scanout_revoked=");log_hex(!firmware_display_stats().active);log_text("\n");
 #endif
- if(!syle_firmware_work_idle(vm))goto done;
- vfr_abort(&firmware_vm.devices->disk_ram);
- if(vm->devices->state)vm->devices->state->disk_attached=false;
-#ifdef SYLE_FIRMWARE_PERSISTENT
- uint64_t disk_reads=vm->devices->disk?vm->devices->disk->reads:0;
- uint64_t disk_writes=vm->devices->disk?vm->devices->disk->writes:0;
- uint64_t disk_flushes=vm->devices->disk?vm->devices->disk->flushes:0;
-#endif
- phase=syle_firmware_release_finish(vm,&ops);
- if(phase!=SYLE_FIRMWARE_RELEASE_READY){result=phase==SYLE_FIRMWARE_RELEASE_IDLE?0:1;goto done;}
+ return true;
+ done:return false;
+}
+static void fmg_released(struct firmware_vm *vm,uint64_t disk_reads,uint64_t disk_writes,uint64_t disk_flushes){
 #ifdef SYLE_HOST_PARALLEL
  fmp_report();
 #endif
  syle_diag_retire();
 #ifdef SYLE_FAST_REFERENCE
- log_text("FMG.HOST_REFERENCE fast_reads=");log_hex(ref_reads);log_text("\n");
+ log_text("FMG.HOST_REFERENCE fast_reads=");log_hex(fmg_release_ref_reads);log_text("\n");
 #endif
 #ifdef SYLE_TRACE_L2_CLOCK
  nested_clock_report();
@@ -6393,8 +6030,40 @@ static int fmg_release(void*ctx){
  log_text(" rx_sent=");log_hex(vm->control.rx_sent);log_text(" rx_delivered=");log_hex(vm->control.rx_delivered);log_text(" tx_produced=");log_hex(vm->control.tx_produced);log_text(" tx_received=");log_hex(vm->control.tx_received);
  const struct syle_diag_receipt trace=syle_diag_receipt_get();
  log_text(" trace_failed=");log_hex(trace.failed);log_text(" trace_dropped=");log_hex(trace.dropped);log_text(" trace_encoded=");log_hex(trace.encoded);log_text(" trace_summary_only1\n");
- syle_uefi_control_retire(syle_uefi_control_provider());result=0;
- done:fmg_leave(&saved);return result;
+ }
+static bool fmg_host_clean(const struct firmware_vm *vm){
+ return !vm->bsp.state.host_dirty&&(!host_pool.bsp.control.vmxe_changed||safe());
+}
+static struct syle_machine_control fmg_machine_control(void){
+ static const struct syle_firmware_release_io release_ops={
+  .pages=fmg_pages,.log=log_text,.store_close=persistent_store_close,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+  .warm=&win_warm_restart,
+#endif
+#ifdef SYLE_BOOT_PERF
+  .drain=persistent_drain,
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  .pt_active=pci_pt_active,.dma_active=host_dma_active,.shutdown_pt=pci_pt_shutdown,
+#endif
+ };
+ return (struct syle_machine_control){
+  .vm=&firmware_vm,.io=syle_uefi_control_provider(),.enter=fmg_enter,.leave=fmg_leave,
+  .clean=fmg_host_clean,.fatal=fatal,.release=&release_ops,.detach_execution=fmg_detach_execution,.released=fmg_released,
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
+  .warm=&win_warm_restart,
+#endif
+ };
+}
+static int fmg_stop(void *ctx){
+ if(ctx!=&firmware_vm)return 1;
+ const struct syle_machine_control machine=fmg_machine_control();
+ return syle_machine_stop(&machine);
+}
+static int fmg_release(void *ctx){
+ if(ctx!=&firmware_vm)return 1;
+ const struct syle_machine_control machine=fmg_machine_control();
+ return syle_machine_release(&machine);
 }
 static bool fmg_disk_ready(void *ctx){return ctx==&firmware_vm&&disk_bytes;}
 static void fmg_note_failure(void *ctx,unsigned line){(void)fmg_failed_step(ctx,line);}
@@ -6428,7 +6097,7 @@ struct syle_uefi_control_io *syle_uefi_control_provider(void){
   .ready=fmg_disk_ready,.installed=fmg_installed,
   .prepare=fmg_prepare,.start=fmg_start,.release=fmg_release,.stop_in_host=fmg_stop,
   .profile=fmg_uefi_profile,.quiesce=fmg_uefi_quiesce_all,.flush=fmg_uefi_flush_storage,
-  .release_devices=fmg_uefi_release_all,.drain=fmg_stop_drain,.snapshot=fmg_stop_snapshot,
+  .release_devices=fmg_uefi_release_all,.drain=fmg_stop_drain,.snapshot=fmg_snapshot,
   .entries=fmg_exit_count,.stopped=fmg_stopped,.failure=fmg_note_failure,
   .reserve=fmg_reserve,.prepare_started=fmg_prepare_started,.activate=fmg_activate,.prepare_failed=fmg_prepare_failed,.prepare_complete=fmg_prepare_complete,
  };
