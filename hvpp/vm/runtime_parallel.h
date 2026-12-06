@@ -33,6 +33,8 @@ struct syle_rp_group_ops {
  bool (*should_drop_ap)(void *, unsigned);
 };
 struct firmware_ap_cpu;
+void syle_rp_fixed_overlap(const struct lvn_context *, const struct firmware_ap_cpu *, unsigned count,
+                           __uint128_t entered, bool nested);
 bool syle_rp_release_vcpus(struct firmware_ap_cpu *, unsigned guest_vcpus);
 bool syle_rp_runtime_group(const struct syle_rp_group_ops *ops, enum lvs_result *bsp_outcome);
 #ifdef __cplusplus

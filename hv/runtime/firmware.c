@@ -2246,28 +2246,10 @@ static enum lvs_result fmp_run_remote(void){
  return result;
 }
 
+#include "../../hvpp/vm/runtime_parallel.h"
 #ifndef SYLE_RUNTIME_PARALLEL
 typedef __uint128_t fmp_cpu_mask;
 static inline fmp_cpu_mask fmp_cpu_bit(unsigned id){return (fmp_cpu_mask)1<<id;}
-static bool fmp_hp_in_mask(void *c,unsigned id){return (*(const fmp_cpu_mask*)c&fmp_cpu_bit(id))!=0;}
-static void fmp_hp_ap_span(void *c,unsigned id,uint64_t *entry,uint64_t *exit,uint64_t *skew){
- (void)c;
- const struct lvn_context *remote=&firmware_vm.aps[id-1].execution.native;
- *entry=remote->entry_tsc;*exit=remote->exit_tsc;*skew=host_pool.aps[id-1].tsc_uncertainty;
-}
-static void fmp_hp_pair(void *c,unsigned id,uint64_t overlap,bool nested){
- (void)c;struct fmp_cpu *ap=&host_pool.aps[id-1];
- if(nested){ap->nested_pairs++;ap->overlap_ticks+=overlap;}
- else ap->l1_pairs++;
-}
-static void fmp_hp_all(void *c,bool nested){
- (void)c;if(nested)host_pool.all_nested_overlaps++;else host_pool.all_l1_overlaps++;
-}
-static void fmp_count_overlap(fmp_cpu_mask mask,bool nested){
- const struct syle_hp_overlap_ops ops={&mask,fmp_hp_in_mask,fmp_hp_ap_span,fmp_hp_pair,fmp_hp_all};
- const bool all=mask==(~(fmp_cpu_mask)0>>(128-FW_CPU_COUNT));
- syle_hp_count_overlap(firmware_vm.bsp.native.entry_tsc,firmware_vm.bsp.native.exit_tsc,FW_CPU_COUNT,all,nested,&ops);
-}
 static enum lvs_result fmp_run_group_local(unsigned id){
  return FMP_RUN_STATE(id,&firmware_vm.bsp.state,&firmware_vm.bsp.state_ops);
 }
@@ -2280,7 +2262,7 @@ static void fmp_l1_group_run(fmp_cpu_mask mask,enum lvs_result *bsp_result){
  fmp_cpu_mask entered=1;
  for(unsigned id=1;id<FW_CPU_COUNT;id++)if(jobs[id].valid_exit)entered|=fmp_cpu_bit(id);
  if(bsp_result)*bsp_result=jobs[0].result;
- if(jobs[0].valid_exit)fmp_count_overlap(entered,false);
+ if(jobs[0].valid_exit)syle_rp_fixed_overlap(&firmware_vm.bsp.native,firmware_vm.aps,FW_CPU_COUNT,entered,false);
 }
 
 #endif /* fixed one-to-one host profile */
@@ -2334,7 +2316,7 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair)
   outcomes[id]=jobs[id].result;
   if(jobs[id].valid_exit)entered|=fmp_cpu_bit(id);
  }
- if(jobs[0].valid_exit)fmp_count_overlap(entered|1u,true);
+ if(jobs[0].valid_exit)syle_rp_fixed_overlap(&firmware_vm.bsp.native,firmware_vm.aps,FW_CPU_COUNT,entered|1u,true);
  for(unsigned id=0;id<FW_CPU_COUNT;id++){
   if(!run[id]||id==owner)continue;
   struct nested_l1_context *peer=&firmware_vm.nested[id];
@@ -3307,7 +3289,6 @@ static bool firmware_ap_group(fmp_cpu_mask mask,enum lvs_result *bsp_outcome){
 #ifdef SYLE_HOST_PARALLEL
 #undef log_text
 #undef log_hex
-#include "../../hvpp/vm/runtime_parallel.h"
 _Static_assert(1+HOST_AP_LIMIT<=SYLE_RP_MAX_OWNERS,"runtime parallel owner capacity");
 
 

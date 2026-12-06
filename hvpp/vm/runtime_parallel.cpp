@@ -1,15 +1,12 @@
 #include "runtime_parallel.hpp"
 #include "../hv/host_mp.hpp"
+#include "../hv/host_parallel.hpp"
 #include "../../hv/core/firmware_ap.h"
 extern "C" {
 #include "../../include/syle/host_log.h"
 }
 namespace syle::vm_runtime {
 namespace {
-inline uint64_t tsc_overlap_ticks(uint64_t e0, uint64_t x0, uint64_t e1, uint64_t x1, uint64_t unc) noexcept {
- const uint64_t begin = e0 > e1 ? e0 : e1, end = x0 < x1 ? x0 : x1;
- return (end <= begin || end - begin <= 8192u || end - begin - 8192u <= unc) ? 0 : (end - begin);
-}
 bool pick_vcpu(const syle_rp_group_ops &ops, unsigned owner, unsigned &selected) noexcept {
  const unsigned first = owner ? owner : ops.host_cpus; selected = 0;
  if (first >= ops.guest_vcpus) return true;
@@ -40,7 +37,7 @@ void compute_overlap(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MA
    if (!spans[p].valid) continue;
    const uint64_t other = p ? spans[p].uncertainty : 0;
    if (skew != UINT64_MAX && other < UINT64_MAX - skew &&
-       tsc_overlap_ticks(spans[p].entry_tsc, spans[p].exit_tsc, spans[o].entry_tsc, spans[o].exit_tsc, skew + other))
+       syle::hv_runtime::hp_overlap_ticks(spans[p].entry_tsc, spans[p].exit_tsc, spans[o].entry_tsc, spans[o].exit_tsc, skew + other))
     ops.record_pair_overlap(ops.ctx, o);
   }
  }
@@ -126,6 +123,24 @@ bool rp_runtime_group(const syle_rp_group_ops &ops, lvs_result *bsp_outcome) noe
 }
 }
 extern "C" {
+void syle_rp_fixed_overlap(const lvn_context *bsp, const firmware_ap_cpu *aps, unsigned count,
+                           __uint128_t entered, bool nested) {
+ if (!bsp || !aps || !count || count > SYLE_RP_MAX_OWNERS) return;
+ uint64_t begin = bsp->entry_tsc, end = bsp->exit_tsc, uncertainty = 0;
+ for (unsigned lane = 1; lane < count; ++lane) {
+  if (!(entered & (static_cast<__uint128_t>(1) << lane))) continue;
+  const auto &ap = aps[lane - 1].execution.native;
+  const auto skew = syle::hv_runtime::lane_uncertainty(lane);
+  const auto ticks = syle::hv_runtime::hp_overlap_ticks(bsp->entry_tsc, bsp->exit_tsc, ap.entry_tsc, ap.exit_tsc, skew);
+  if (ticks) syle::hv_runtime::record_lane_overlap(lane, ticks, nested);
+  if (ap.entry_tsc > begin) begin = ap.entry_tsc;
+  if (ap.exit_tsc < end) end = ap.exit_tsc;
+  if (skew > uncertainty) uncertainty = skew;
+ }
+ if (entered == (~static_cast<__uint128_t>(0) >> (128 - count)) && end > begin &&
+     end - begin > 8192u && (end - begin - 8192u) / 2u > uncertainty)
+  syle::hv_runtime::record_group_overlap(nested);
+}
 bool syle_rp_release_vcpus(firmware_ap_cpu *aps, unsigned count) {
  if (count <= 1) return true;
  if (!aps || count > SYLE_RP_MAX_OWNERS) return false;

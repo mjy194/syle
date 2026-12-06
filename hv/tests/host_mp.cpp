@@ -4,6 +4,8 @@ extern "C" {
 }
 #include "../../hvpp/hv/host_mp.h"
 #include "../../hvpp/hv/host_pool.hpp"
+#include "../../hvpp/vm/runtime_parallel.h"
+#include "../core/firmware_ap.h"
 #include "../../hv/mach_profile.h"
 
 #include <cassert>
@@ -14,7 +16,9 @@ struct host_ap {
 };
 
 namespace {
-    unsigned ipis, bsp_flushes;
+    unsigned ipis, bsp_flushes, log_count;
+    uint64_t log_values[32];
+    bool capture_log;
     uint32_t local_id = 7;
     bool refuse_ack;
     uint64_t current_root = 0x10001e;
@@ -40,7 +44,7 @@ extern "C" uint32_t host_apic_id(const host_apic *) {
 
 extern "C" void log_text(const char *) {}
 
-extern "C" void log_hex(uint64_t) {}
+extern "C" void log_hex(uint64_t v) { if (capture_log) log_values[log_count++] = v; }
 
 extern "C" bool host_apic_send(const host_apic *, uint32_t target, uint32_t command) {
     auto &pool = syle::host_pool();
@@ -167,6 +171,34 @@ int main() {
         ap.cpu = &handles[i];
         ap.session.host.cpu.active = true;
     }
+    lvn_context timing{};
+    firmware_ap_cpu spans[2]{};
+    timing.entry_tsc = 0;
+    timing.exit_tsc = 20000;
+    spans[0].execution.native.entry_tsc = 2000;
+    spans[0].execution.native.exit_tsc = 17000;
+    spans[1].execution.native.entry_tsc = 2000;
+    spans[1].execution.native.exit_tsc = 18000;
+    pool.aps[1].tsc_uncertainty = 8000;
+    syle_rp_fixed_overlap(&timing, spans, 3, 7, true);
+    assert(pool.aps[0].nested_pairs == 1 && pool.aps[0].overlap_ticks == 15000);
+    assert(!pool.aps[1].nested_pairs && !pool.all_nested_overlaps);
+    syle_rp_fixed_overlap(&timing, spans, 3, 3, false);
+    assert(pool.aps[0].l1_pairs == 1 && !pool.all_l1_overlaps);
+    pool.aps[1].tsc_uncertainty = 0;
+    syle_rp_fixed_overlap(&timing, spans, 3, 7, false);
+    assert(pool.aps[1].l1_pairs == 1 && pool.all_l1_overlaps == 1);
+    pool.aps[0].entries = 31;
+    pool.aps[0].host_ipis = 5;
+    capture_log = true;
+    fmp_report();
+    capture_log = false;
+    assert(log_count == 32 && log_values[0] == 31 && log_values[1] == 1 && log_values[2] == 2 &&
+           log_values[3] == 1 && log_values[4] == 15000 && log_values[8] == 5 && log_values[11] == 1 &&
+           log_values[17] == 2 && log_values[18] == 1 && log_values[27] == 1);
+    assert(!pool.aps[0].entries && !pool.aps[0].l1_pairs && !pool.aps[0].nested_pairs &&
+           !pool.aps[0].overlap_ticks && !pool.all_l1_overlaps && pool.aps[0].host_ipis == 5);
+    pool.aps[0].host_ipis = 0;
     assert(fmp_owner(4) == 1 && !fmp_call(0, FMP_TSC, 0, 0) && !fmp_call(3, FMP_TSC, 0, 0));
     assert(fmp_quiescent());
     pool.selected = 1;
@@ -190,5 +222,5 @@ int main() {
     assert(fmp_invalidate_root(current_root) && bsp_flushes == 3 && ipis == 5);
     assert(!fmp_wait_ticks());
     std::puts(
-        "host_mp: mailbox publication, controller quiescence, root invalidation, exit snapshots and all-lane failure drainage PASS");
+        "host_mp: mailbox publication, quiescence, root invalidation, exit snapshots, all-lane drainage and overlap/report reset PASS");
 }

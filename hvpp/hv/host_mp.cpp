@@ -442,44 +442,26 @@ void fmp_submit(struct fmp_cpu *ap, enum fmp_operation op, uint64_t a, uint64_t 
         mp_ops.fatal();
 }
 
-struct fmp_wait_context {
-        struct fmp_cpu *ap;
-        uint64_t start;
-};
-
-static bool fmp_hp_wait_idle(void *c) {
-    return fmp_idle(((struct fmp_wait_context *)c)->ap);
-}
-
-static bool fmp_hp_wait_fault(void *c) {
-    return fmp_faulted(((struct fmp_wait_context *)c)->ap);
-}
-
-static bool fmp_hp_wait_ok(void *c) {
-    auto *w = static_cast<fmp_wait_context *>(c);
-    if (syle_mach_active_profile()->win_guest_policy) {
-        uint64_t ticks = fmp_tsc() - w->start;
-        mp_wait[w->ap->op].ticks += ticks;
+bool fmp_wait(struct fmp_cpu *ap) {
+    const bool measure = syle_mach_active_profile()->win_guest_policy;
+    const uint64_t start = measure ? fmp_tsc() : 0;
+    for (uint64_t spin = 0; spin < UINT64_C(100000000); ++spin) {
+        if (fmp_idle(ap)) {
+            if (measure)
+                mp_wait[ap->op].ticks += fmp_tsc() - start;
+            return ap->ok;
+        }
+        if (fmp_faulted(ap)) {
+            mp_ops.fatal();
+            return false;
+        }
+        __asm__ volatile("pause");
     }
-    return w->ap->ok;
-}
-
-static void fmp_hp_wait_timeout(void *c) {
-    struct fmp_cpu *ap = ((struct fmp_wait_context *)c)->ap;
     log_text("FMG.HOST_AP_TIMEOUT resources_retained cpu=");
     log_hex(ap->id);
     log_text("\n");
-}
-
-static void fmp_hp_fatal(void *c) {
-    (void)c;
     mp_ops.fatal();
-}
-
-bool fmp_wait(struct fmp_cpu *ap) {
-    fmp_wait_context w{ap, syle_mach_active_profile()->win_guest_policy ? fmp_tsc() : 0};
-    return syle_hp_wait(UINT64_C(100000000), &w, fmp_hp_wait_idle, fmp_hp_wait_fault, fmp_hp_wait_ok,
-                        fmp_hp_wait_timeout, fmp_hp_fatal, 0);
+    return false;
 }
 
 bool fmp_call(unsigned id, enum fmp_operation op, uint64_t a, uint64_t b) {
@@ -491,76 +473,56 @@ bool fmp_call(unsigned id, enum fmp_operation op, uint64_t a, uint64_t b) {
 }
 
 /* Bound cross-core timestamp skew by the shortest measured round trip. */
-static uint64_t fmp_hp_clock(void *c) {
-    (void)c;
-    return fmp_tsc();
-}
-
-static bool fmp_hp_remote_clock(void *c, uint64_t *value) {
-    unsigned id = *(const unsigned *)c;
-    if (!fmp_call(id, FMP_TSC, 0, 0))
-        return false;
-    *value = host_pool.aps[id - 1].value;
-    return true;
-}
-
 void fmp_calibrate_tsc(unsigned id) {
-    syle_hp_calibrate_tsc(&host_pool.aps[id - 1].tsc_uncertainty, &id, fmp_hp_clock, fmp_hp_remote_clock, fmp_hp_fatal);
-}
-
-static void fmp_hp_report_row(void *c, unsigned id, struct syle_hp_report_row *r) {
-    (void)c;
-    struct fmp_cpu *ap = &host_pool.aps[id - 1];
-    *r = syle_hp_report_row{
-        .entries = ap->entries,
-        .l1_pairs = ap->l1_pairs,
-        .nested_pairs = ap->nested_pairs,
-        .overlap_ticks = ap->overlap_ticks,
-        .tsc_uncertainty = ap->tsc_uncertainty,
-        .cross_ipis = host_pool.cross_ipis,
-        .shootdowns = ap->shootdowns,
-        .host_ipis = ap->host_ipis,
-        .bsp_flushes = host_pool.bsp_flushes,
-        .nested_flushes = ap->nested_flushes,
-        .all_l1_overlaps = host_pool.all_l1_overlaps,
-        .all_nested_overlaps = host_pool.all_nested_overlaps,
-        .ap_vmx_active = ap->session.host.cpu.active,
-        .ap_vmxon = ap->session.host.cpu.page,
-        .ap_vmcs = ap->session.host.vmcs.page,
-    };
-    ap->entries = ap->l1_pairs = ap->nested_pairs = ap->overlap_ticks = ap->shootdowns = ap->nested_flushes = 0;
-}
-
-static void fmp_hp_reset_totals(void *c) {
-    (void)c;
-    host_pool.cross_ipis = host_pool.bsp_flushes = host_pool.all_l1_overlaps = host_pool.all_nested_overlaps = 0;
-}
-
-static void fmp_hp_log_text(void *c, const char *s) {
-    (void)c;
-    log_text(s);
-}
-
-static void fmp_hp_log_hex(void *c, uint64_t v) {
-    (void)c;
-    log_hex(v);
+    auto &ap = host_pool.aps[id - 1];
+    ap.tsc_uncertainty = UINT64_MAX;
+    for (unsigned i = 0; i < 16; ++i) {
+        const uint64_t before = fmp_tsc();
+        if (!fmp_call(id, FMP_TSC, 0, 0)) {
+            mp_ops.fatal();
+            return;
+        }
+        const uint64_t sample = ap.value;
+        const uint64_t after = fmp_tsc();
+        if (before <= sample && sample <= after && after - before < ap.tsc_uncertainty)
+            ap.tsc_uncertainty = after - before;
+    }
 }
 
 void fmp_report(void) {
-    const struct syle_hp_report_ops ops = {0, fmp_hp_report_row, fmp_hp_reset_totals, fmp_hp_log_text, fmp_hp_log_hex};
-    syle_hp_report(FMP_HOST_CPUS ? FMP_HOST_CPUS - 1 : 0, &ops);
-}
-
-static bool fmp_hp_ap_quiescent(void *c, unsigned i) {
-    (void)c;
-    struct fmp_cpu *ap = &host_pool.aps[i];
-    return fmp_idle(ap) && host_ap_online(ap->cpu) && !fmp_faulted(ap);
+    const unsigned count = FMP_HOST_CPUS;
+    for (unsigned id = 1; id < count; ++id) {
+        auto &ap = host_pool.aps[id - 1];
+        // Snapshot and reset this lane before emitting the row.
+        const uint64_t entries = ap.entries, l1 = ap.l1_pairs, l2 = ap.nested_pairs,
+                       overlap = ap.overlap_ticks, uncertainty = ap.tsc_uncertainty, acks = ap.shootdowns,
+                       ipis = ap.host_ipis, nested_flushes = ap.nested_flushes,
+                       active = ap.session.host.cpu.active, vmxon = ap.session.host.cpu.page,
+                       vmcs = ap.session.host.vmcs.page, cross_ipis = host_pool.cross_ipis,
+                       bsp_flushes = host_pool.bsp_flushes, all_l1 = host_pool.all_l1_overlaps,
+                       all_l2 = host_pool.all_nested_overlaps;
+        ap.entries = ap.l1_pairs = ap.nested_pairs = ap.overlap_ticks = ap.shootdowns = ap.nested_flushes = 0;
+        log_text("FMG.HOST_PARALLEL ap_entries="); log_hex(entries); log_text(" l1_cpu="); log_hex(id);
+        log_text(" l1_overlap_pairs="); log_hex(l1); log_text(" l2_overlap_pairs="); log_hex(l2);
+        log_text(" l2_overlap_tsc="); log_hex(overlap); log_text(" host_tsc_uncertainty="); log_hex(uncertainty);
+        log_text(" cross_ipis="); log_hex(cross_ipis); log_text(" shared_ept_ack="); log_hex(acks);
+        log_text(" host_ipi_ack="); log_hex(ipis); log_text(" bsp_l2_invept="); log_hex(bsp_flushes);
+        log_text(" ap_l2_invept="); log_hex(nested_flushes); log_text(" all_l1_overlap_groups="); log_hex(all_l1);
+        log_text(" all_l2_overlap_groups="); log_hex(all_l2); log_text(" ap_vmx_active="); log_hex(active);
+        log_text(" ap_vmxon="); log_hex(vmxon); log_text(" ap_vmcs="); log_hex(vmcs); log_text("\n");
+    }
+    host_pool.cross_ipis = host_pool.bsp_flushes = host_pool.all_l1_overlaps = host_pool.all_nested_overlaps = 0;
 }
 
 bool fmp_quiescent(void) {
-    if (host_pool.selected || !FMP_HOST_CPUS)
+    if (host_pool.selected || !FMP_HOST_CPUS || fmp_lapic_id() != host_pool.bsp_id)
         return false;
-    return syle_hp_quiescent(0, host_pool.bsp_id, fmp_lapic_id(), FMP_HOST_CPUS - 1, 0, fmp_hp_ap_quiescent);
+    for (unsigned id = 1; id < FMP_HOST_CPUS; ++id) {
+        auto &ap = host_pool.aps[id - 1];
+        if (!fmp_idle(&ap) || !host_ap_online(ap.cpu) || fmp_faulted(&ap))
+            return false;
+    }
+    return true;
 }
 
 bool fmp_read_lane(uint32_t field, uint64_t *value, const uint64_t *cached) {
@@ -847,6 +809,26 @@ static uint64_t *selected_exit_cache(unsigned owner, uint32_t field) {
         !v.cached_fields || !v.cached_count)
         return nullptr;
     return syle_hmp_cached_field(v.l1_page, current, v.cached_fields, *v.cached_count, field);
+}
+#endif
+
+#ifdef SYLE_HOST_PARALLEL
+uint64_t syle::hv_runtime::lane_uncertainty(unsigned lane) noexcept {
+    return host_pool.aps[lane - 1].tsc_uncertainty;
+}
+
+void syle::hv_runtime::record_lane_overlap(unsigned lane, uint64_t ticks, bool nested) noexcept {
+    auto &ap = host_pool.aps[lane - 1];
+    if (nested) {
+        ++ap.nested_pairs;
+        ap.overlap_ticks += ticks;
+    } else {
+        ++ap.l1_pairs;
+    }
+}
+
+void syle::hv_runtime::record_group_overlap(bool nested) noexcept {
+    ++(nested ? host_pool.all_nested_overlaps : host_pool.all_l1_overlaps);
 }
 #endif
 
