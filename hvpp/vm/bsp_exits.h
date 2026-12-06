@@ -65,6 +65,23 @@ bool syle_bsp_exit(struct firmware_vcpu_execution *, const struct firmware_exit_
 bool syle_bsp_tsc_exit(struct firmware_vcpu_execution *, uint64_t reason, const struct firmware_exit_frame *,
                        const struct syle_bsp_exit_ops *);
 
+struct fwb_state;
+struct syle_bsp_wbinvd_ops {
+    bool direct_fast_path;
+    bool cache_allowed;
+    uint64_t host_secondary_caps;
+    bool (*read_field)(uint32_t, uint64_t *);
+    bool (*read_ctx)(void *, uint32_t, uint64_t *);
+    bool (*write_ctx)(void *, uint32_t, uint64_t);
+    void (*diag_rip)(uint64_t);
+    size_t (*fetch)(uint64_t, uint8_t[15]);
+    bool (*sample)(void *);
+    bool (*maintain)(void *);
+};
+bool syle_bsp_wbinvd_exit(struct fwb_state *cache, bool *cache_attempted,
+                          const struct firmware_exit_frame *frame,
+                          const struct syle_bsp_wbinvd_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif

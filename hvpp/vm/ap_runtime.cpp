@@ -3,6 +3,10 @@
 #include "bus_legacy.h"
 #include "vm_cpu_legacy.h"
 #include "../support/diag.hpp"
+#include "vcpu/ext/pmu.h"
+#include "vcpu/ext/cache.h"
+#include "vcpu/ext/debug.h"
+#include "../hv/retire.h"
 
 #ifdef SYLE_NESTED_VMX
 #include "../hv/vmx/nested/vmx_nested_glue.h"
@@ -853,5 +857,167 @@ extern "C" bool syle_ap_pause_exit(firmware_ap_cpu *ap, uint64_t len, const syle
     }
     if (profile.runtime_smp && o->cpu_count > 8 && (real || !(trace.flags & 0x200)))
         ap->pause_until = o->reference + (real ? 3000u : 1000u);
+    return true;
+}
+
+extern "C" bool syle_ap_failure_report(firmware_ap_cpu *ap, unsigned cpu_id, const char *step, bool current_exit,
+                                       bool (*read_field)(uint32_t, uint64_t *)) {
+    if (ap) {
+        ap->failure_step = step;
+        ap->failure_current_exit = current_exit;
+    }
+    syle::diag::direct();
+    syle::diag::text("FMG.AP_FAILURE step=");
+    syle::diag::text(step ? step : "unknown");
+    syle::diag::text(" cpu=");
+    syle::diag::hex(cpu_id);
+    if (!current_exit || !read_field) {
+        syle::diag::text(" exit_context=unavailable\n");
+        return false;
+    }
+    uint64_t reason = 0, info = 0, error = 0, rip = 0;
+    if (read_field(0x681eu, &rip)) {
+        syle::diag::text(" ap_rip=");
+        syle::diag::hex(rip);
+    }
+    if (!read_field(0x4402u, &reason)) {
+        syle::diag::text(" exit_reason=unreadable\n");
+        return false;
+    }
+    syle::diag::text(" ap_exit_reason=");
+    syle::diag::hex(reason);
+    if (reason != 0u)
+        return false;
+    if (!read_field(0x4404u, &info)) {
+        syle::diag::text(" exit_intr_info=unreadable\n");
+        return false;
+    }
+    syle::diag::text(" exit_intr_info=");
+    syle::diag::hex(info);
+    if (!(info & (UINT64_C(1) << 31u))) {
+        syle::diag::text(" vector=invalid\n");
+        return false;
+    }
+    syle::diag::text(" vector=");
+    syle::diag::hex(info & 255u);
+    syle::diag::text(" event_type=");
+    syle::diag::hex((info >> 8u) & 7u);
+    if (!(info & (1u << 11u))) {
+        syle::diag::text(" error_code=absent\n");
+    } else if (read_field(0x4406u, &error)) {
+        syle::diag::text(" error_code=");
+        syle::diag::hex(error);
+    } else {
+        syle::diag::text(" error_code=unreadable\n");
+    }
+    return false;
+}
+
+extern "C" bool syle_ap_rdpmc_exit(firmware_ap_cpu *ap, uint64_t len,
+                                   bool (*read_field)(uint32_t, uint64_t *),
+                                   bool (*write_ctx)(void *, uint32_t, uint64_t),
+                                   bool (*inject_gp)(void)) {
+    if (!ap || !read_field || !write_ctx || len != 2u)
+        return false;
+    uint64_t cs = 0, flags = 0;
+    if (!read_field(0x0802u, &cs) || !read_field(0x6820u, &flags))
+        return false;
+    const auto result = gpm_retire_rdpmc(
+        &ap->execution.native.pmu, ap->execution.native.pmu_available,
+        ap->execution.native.gpr, static_cast<unsigned>(cs & 3u), ap->execution.mode.cr4,
+        ap->last_rip, static_cast<unsigned>(len), flags, true, nullptr, write_ctx);
+    if (result == GPM_INSTRUCTION_GP)
+        return inject_gp && inject_gp();
+    return result == GPM_INSTRUCTION_COMMITTED;
+}
+
+extern "C" bool syle_ap_cache_exit(firmware_ap_cpu *ap, uint64_t len, uint64_t qualification,
+                                   const syle_ap_cache_ops *ops) {
+    if (!ap || !ops || !ops->fetch || !ops->read_field || !ops->read_ctx || !ops->write_ctx ||
+        !ops->sample || !ops->maintain)
+        return false;
+    const uint32_t reason = 54u;
+    const auto &current = ap->execution.mode;
+    uint64_t cs = 0, secondary = 0;
+    vmx_retirement retirement{};
+    uint8_t bytes[15]{};
+    size_t available = ops->fetch(ap->last_rip, bytes);
+    if (!(current.cr0 & 1u)) {
+        uint64_t base = 0, limit = 0;
+        if (!ops->memory || !ops->read_field(0x6808u, &base) || !ops->read_field(0x4802u, &limit) ||
+            ap->last_rip >= limit || base > FWM_RAM_SIZE - 2u || ap->last_rip > FWM_RAM_SIZE - base - 2u ||
+            !fwm_read_ram(ops->memory, base + ap->last_rip, bytes, 2u))
+            return false;
+        available = 2u;
+    }
+    bool attempted = false;
+    if (!ops->read_field(0x0802u, &cs) || !ops->read_field(0x401eu, &secondary) || !(secondary & 64u) ||
+        !ops->cache_allowed || !vmx_capture_quiet_retirement(&retirement, nullptr, ops->read_ctx))
+        return false;
+    return fwb_apply_retire(&ap->execution.cache, reason, qualification, ap->last_rip, static_cast<unsigned>(len),
+                            static_cast<unsigned>(cs & 3u), bytes, available, &retirement, true, true,
+                            &attempted, ops->sample, ops->maintain, ops->write_ctx);
+}
+
+extern "C" bool syle_ap_debug_exit(firmware_ap_cpu *ap, uint64_t len, uint64_t qualification,
+                                   const syle_ap_debug_ops *ops) {
+    if (!ap || !ops || !ops->fetch || !ops->gate_ok || !ops->read_field || !ops->write_ctx)
+        return false;
+    static constexpr unsigned indices[16] = {0, 2, 3, 1, 15, 6, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14};
+    uint64_t *g = ap->execution.native.gpr;
+    const auto &current = ap->execution.mode;
+    uint64_t flags = 0, cs = 0, event = 0, vector = 0, blocking = 0, regs[16]{};
+    uint8_t bytes[15]{};
+    const size_t count = ops->fetch(ap->last_rip, bytes);
+    if (!ops->gate_ok() || !ops->read_field(0x0802u, &cs) || (cs & 3u) || !current.ia32e ||
+        !ops->read_field(0x4016u, &event) || event || !ops->read_field(0x4408u, &vector) ||
+        (vector & 0x80000000u) || !ops->read_field(0x4824u, &blocking) || (blocking & ~UINT64_C(8)) ||
+        !ops->read_field(0x6820u, &flags) || !ops->read_field(0x681cu, &regs[4]))
+        return false;
+    for (unsigned i = 0; i < 16u; ++i) {
+        if (i != 4u)
+            regs[i] = g[indices[i]];
+    }
+    if (!fbd_apply(&ap->execution.debug, regs, ap->last_rip, flags, qualification, static_cast<unsigned>(len),
+                   bytes, count, nullptr, ops->write_ctx))
+        return false;
+    for (unsigned i = 0; i < 16u; ++i) {
+        if (i != 4u)
+            g[indices[i]] = regs[i];
+    }
+    return true;
+}
+
+extern "C" bool syle_ap_tsc_update(firmware_ap_cpu *ap, const syle_ap_tsc_update_cfg *cfg) {
+    if (!ap || !cfg || !cfg->read_field || !cfg->write_field)
+        return false;
+    constexpr uint32_t offset_bit = 1u << 3u;
+    constexpr uint32_t exit_bit = 1u << 12u;
+    constexpr uint32_t scale_bit = 1u << 25u;
+    uint32_t seq = 0;
+    if (cfg->tsc_uncertain_ok && cfg->handoff && ap->execution.mode.ia32e && cfg->cpu_count > 8u &&
+        !(cfg->primary_caps & exit_bit) && (cfg->primary_caps & (static_cast<uint64_t>(offset_bit) << 32u)) &&
+        (cfg->secondary_caps & (static_cast<uint64_t>(scale_bit) << 32u)) && cfg->vmx_multiplier &&
+        cfg->verified_sequence_valid) {
+        seq = cfg->verified_sequence;
+    }
+    if (seq == ap->tsc_sequence)
+        return true;
+    uint64_t primary = 0, secondary = 0;
+    if (!cfg->read_field(0x4002u, &primary) || !cfg->read_field(0x401eu, &secondary))
+        return false;
+    if (cfg->parallel_invlpg_opt && cfg->cpu_count > 32u && !(cfg->primary_caps & (1u << 9u)))
+        primary &= ~(UINT64_C(1) << 9u);
+    if (seq) {
+        if (!cfg->write_field(0x2032u, cfg->vmx_multiplier) ||
+            !cfg->write_field(0x2010u, cfg->vmx_offset - cfg->tsc_origin) ||
+            !cfg->write_field(0x4002u, (primary & ~exit_bit) | offset_bit) ||
+            !cfg->write_field(0x401eu, secondary | scale_bit))
+            return false;
+    } else if (!cfg->write_field(0x4002u, (primary & ~offset_bit) | exit_bit) ||
+               !cfg->write_field(0x401eu, secondary & ~scale_bit)) {
+        return false;
+    }
+    ap->tsc_sequence = seq;
     return true;
 }

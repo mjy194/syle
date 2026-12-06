@@ -6,6 +6,8 @@
 #include "ap_runtime.h"
 #include "vcpu/instructions.h"
 #include "vcpu/ext/pmu.h"
+#include "vcpu/ext/cache.h"
+#include "../hv/retire.h"
 #include "../hv/nested_ops.h"
 
 extern "C" {
@@ -514,6 +516,75 @@ extern "C" bool syle_bsp_exit(firmware_vcpu_execution *cpu, const firmware_exit_
 extern "C" bool syle_bsp_tsc_exit(firmware_vcpu_execution *cpu, uint64_t reason, const firmware_exit_frame *f,
                                   const syle_bsp_exit_ops *o) {
     return cpu && f && o && syle::vm_runtime::bsp_tsc_exit(*cpu, reason, *f, *o);
+}
+
+extern "C" bool syle_bsp_wbinvd_exit(fwb_state *cache, bool *cache_attempted,
+                                     const firmware_exit_frame *f,
+                                     const syle_bsp_wbinvd_ops *ops) {
+    if (!cache || !f || !ops || !ops->read_ctx || !ops->write_ctx)
+        return false;
+    const uint64_t rip = f->rip, len = f->len, q = f->q, cs = f->cs, flags = f->flags;
+    if (ops->direct_fast_path) {
+        if (q || len != 2u || (cs & 3u) || rip > UINT64_MAX - len)
+            return false;
+        struct fast_ctx {
+            fwb_state *state;
+            vmx_retirement retirement;
+            uint64_t next;
+            bool (*write_ctx)(void *, uint32_t, uint64_t);
+        } c{cache, {}, rip + len, ops->write_ctx};
+        if (!vmx_capture_quiet_retirement(&c.retirement, nullptr, ops->read_ctx))
+            return false;
+        auto barrier = [](void *) -> bool {
+            __asm__ volatile("mfence" ::: "memory");
+            return true;
+        };
+        auto retire = [](void *ctx) -> bool {
+            const auto *fc = static_cast<const fast_ctx *>(ctx);
+            return vmx_retire(fc->retirement.flags, fc->retirement.blocking, fc->next,
+                              &fc->state->failed, &fc->state->busy, nullptr, fc->write_ctx);
+        };
+        return fwb_effect(c.state, true, &c, barrier, retire);
+    }
+    if (!cache_attempted || !ops->read_field || !ops->fetch || !ops->sample || !ops->maintain)
+        return false;
+    uint64_t secondary = 0, cr0 = 0, cr3 = 0, cr4 = 0, efer = 0;
+    if (!ops->read_field(0x401eu, &secondary) || !ops->read_field(0x6800u, &cr0) ||
+        !ops->read_field(0x6802u, &cr3) || !ops->read_field(0x6804u, &cr4) ||
+        !ops->read_field(0x2806u, &efer))
+        return false;
+    syle::diag::text("OVMF.CLOCK_APIC cache_exit reason54 q="); syle::diag::hex(q);
+    syle::diag::text(" len="); syle::diag::hex(len);
+    syle::diag::text(" secondary="); syle::diag::hex(secondary);
+    syle::diag::text(" cr0="); syle::diag::hex(cr0);
+    syle::diag::text(" cr3="); syle::diag::hex(cr3);
+    syle::diag::text(" cr4="); syle::diag::hex(cr4);
+    syle::diag::text(" efer="); syle::diag::hex(efer);
+    syle::diag::text(" flags="); syle::diag::hex(flags);
+    syle::diag::text("\n");
+    if (ops->diag_rip)
+        ops->diag_rip(rip);
+    vmx_retirement retirement{};
+    uint8_t bytes[15]{};
+    const size_t available = ops->fetch(rip, bytes);
+    if (!vmx_capture_quiet_retirement(&retirement, nullptr, ops->read_ctx) ||
+        !(secondary & (UINT64_C(1) << 6u)) ||
+        !(ops->host_secondary_caps & (UINT64_C(1) << 38u)) || !ops->cache_allowed)
+        return false;
+    if (*cache_attempted)
+        return false;
+    syle::diag::text("OVMF.CACHE_KVM exported_secondary_caps=");
+    syle::diag::hex(ops->host_secondary_caps);
+    syle::diag::text("\n");
+    const bool result = fwb_apply_retire(cache, 54u, q, rip, static_cast<unsigned>(len),
+                                         static_cast<unsigned>(cs & 3u), bytes, available,
+                                         &retirement, true, true, cache_attempted,
+                                         ops->sample, ops->maintain, ops->write_ctx);
+    syle::diag::text("OVMF.CACHE_KVM transaction_result="); syle::diag::hex(result);
+    syle::diag::text(" attempted="); syle::diag::hex(*cache_attempted);
+    syle::diag::text(" terminal="); syle::diag::hex(cache->failed);
+    syle::diag::text("\n");
+    return result;
 }
 
 #ifdef SYLE_UEFI_BSP_PROVIDER

@@ -176,6 +176,53 @@ extern "C" {
 
     bool syle_ap_mmio_exit(const struct syle_ap_mmio *);
 
+    bool syle_ap_failure_report(struct firmware_ap_cpu *ap, unsigned cpu_id, const char *step, bool current_exit,
+                                bool (*read_field)(uint32_t, uint64_t *));
+
+    bool syle_ap_rdpmc_exit(struct firmware_ap_cpu *ap, uint64_t len,
+                            bool (*read_field)(uint32_t, uint64_t *),
+                            bool (*write_ctx)(void *, uint32_t, uint64_t),
+                            bool (*inject_gp)(void));
+
+    struct syle_ap_cache_ops {
+            struct firmware_memory *memory;
+            bool cache_allowed;
+            size_t (*fetch)(uint64_t, uint8_t[15]);
+            bool (*read_field)(uint32_t, uint64_t *);
+            bool (*read_ctx)(void *, uint32_t, uint64_t *);
+            bool (*write_ctx)(void *, uint32_t, uint64_t);
+            bool (*sample)(void *);
+            bool (*maintain)(void *);
+    };
+    bool syle_ap_cache_exit(struct firmware_ap_cpu *ap, uint64_t len, uint64_t qualification,
+                            const struct syle_ap_cache_ops *ops);
+
+    struct syle_ap_debug_ops {
+            size_t (*fetch)(uint64_t, uint8_t[15]);
+            bool (*gate_ok)(void);
+            bool (*read_field)(uint32_t, uint64_t *);
+            bool (*write_ctx)(void *, uint32_t, uint64_t);
+    };
+    bool syle_ap_debug_exit(struct firmware_ap_cpu *ap, uint64_t len, uint64_t qualification,
+                            const struct syle_ap_debug_ops *ops);
+
+    struct syle_ap_tsc_update_cfg {
+            bool handoff;
+            unsigned cpu_count;
+            bool tsc_uncertain_ok;
+            bool parallel_invlpg_opt;
+            uint64_t primary_caps;
+            uint64_t secondary_caps;
+            uint64_t vmx_multiplier;
+            uint64_t vmx_offset;
+            uint64_t tsc_origin;
+            uint32_t verified_sequence;
+            bool verified_sequence_valid;
+            bool (*read_field)(uint32_t, uint64_t *);
+            bool (*write_field)(uint32_t, uint64_t);
+    };
+    bool syle_ap_tsc_update(struct firmware_ap_cpu *ap, const struct syle_ap_tsc_update_cfg *cfg);
+
 #ifdef __cplusplus
 }
 #endif
