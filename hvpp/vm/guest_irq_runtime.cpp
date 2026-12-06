@@ -121,7 +121,9 @@ bool girq_before(const syle_girq_before_ops &ops, unsigned &inj) noexcept {
   if (!girq_nmi_before(*ops.bsp_commit, *ops.bsp_apic, inj, ops.ctx, ops.vmread, ops.vmwrite)) return false;
   if (inj) return true;
  }
- uint8_t vec = 0; if (!guest_apic_select(ops.bsp_apic, &vec)) return true;
+ uint8_t vec = 0;
+ const bool pending = ops.peek_irq ? ops.peek_irq(ops.bsp_apic, 0, &vec) : guest_apic_select(ops.bsp_apic, &vec);
+ if (!pending) return true;
  uint64_t fl = 0, blk = 0, ent = 0;
  if (!ops.vmread(ops.ctx, 0x6820, &fl) || !ops.vmread(ops.ctx, 0x4824, &blk) || !ops.vmread(ops.ctx, 0x4016, &ent)) return false;
  if (ent || !(fl & 512u) || (blk & 3u)) return true;

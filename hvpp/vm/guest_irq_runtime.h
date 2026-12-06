@@ -20,6 +20,7 @@ struct syle_girq_before_ops {
  bool (*vmread)(void *, uint32_t, uint64_t *);
  bool (*vmwrite)(void *, uint32_t, uint64_t);
  void (*on_staged)(void *, uint8_t);
+ bool (*peek_irq)(const struct guest_apic *, uint8_t, uint8_t *);
 };
 uint64_t syle_girq_primary_controls(uint64_t, uint64_t, uint64_t, bool, bool, bool, bool, bool);
 bool syle_girq_sync_paging(uint64_t *, uint64_t *, bool, void *, bool (*)(void *, uint32_t, uint64_t *), bool (*)(void *, uint64_t));

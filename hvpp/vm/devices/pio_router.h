@@ -42,7 +42,7 @@
 
     struct vm_pio_binding {
             void *context;
-            bool reset, ps2, pit2, rtc, passthrough, legacy_pic;
+            bool reset, ps2, pit2, rtc, passthrough, legacy_pic, default_pci_routes;
             uint32_t pci_address;
             const struct vm_pio_pci_route *pci_routes;
             size_t pci_route_count;

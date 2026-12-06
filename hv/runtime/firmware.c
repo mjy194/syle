@@ -27,6 +27,7 @@
 #include "../../hvpp/vm/vcpu/ext/debug_pf.h"
 #include "../../hvpp/vm/vcpu/instructions.h"
 #include "../../hvpp/vm/devices/pio_router.h"
+#include "../../hvpp/vm/bus_legacy.h"
 #include "../../hvpp/hv/cpu_abi.h"
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hvpp/vm/devices/legacy_runtime.h"
@@ -1027,7 +1028,7 @@ static struct syle_legacy_clock disk_clock(struct firmware_vm *vm){
 }
 static bool disk_tick(struct firmware_vm *vm){
  const struct syle_legacy_clock clock=disk_clock(vm);
- return syle_legacy_tick(&vm->devices->state->legacy,vm->devices->state->legacy_ready,&clock);
+ return syle_bus_tick_legacy(vm->devices->state,&clock);
 }
 static bool disk_legacy_init(struct firmware_vm *vm){
 #ifdef SYLE_WINDOWS_GUEST
@@ -1234,18 +1235,11 @@ static bool firmware_exception_after(struct firmware_vm *vm,bool proven,uint32_t
 #include "../pci_passthrough.h"
 extern uint64_t krnl_boot_acpi_rsdp(void);
 static void pci_pt_deliver_pending(void);
+static bool bus_invalidate(void){return FW_SHARED_INVEPT();}
 static bool pci_pt_cpu_config(unsigned guest_dev,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
- uint8_t b[15];unsigned available=(unsigned)io_instruction_fetch(rip,b);
- if(!vmx_scalar_io_encoding(q,len,b,available)||((q&64)==0&&(uint16_t)g[3]!=(uint16_t)(q>>16)))return false;
- unsigned size=q&7,width=size==3?4:size==1?2:1;
- unsigned off=(firmware_vm.devices->state->pci.pci.address&252)+((q>>16)&3);
- uint64_t value=g[0];
- bool need_invept=false;
- if(!pci_pt_config(guest_dev,&value,off,width,(q&8)==0,firmware_vm.memory,&need_invept))return false;
- if(need_invept&&!FW_SHARED_INVEPT())return false;
- if(!pic_write(0,0x681e,rip+len))return false;
- g[0]=value;
- return true;
+ const struct syle_bus_pt_cfg ops={firmware_vm.memory,firmware_vm.devices->state->pci.pci.address,
+  io_instruction_fetch,pci_pt_config,bus_invalidate,pic_write};
+ return syle_bus_pt_cfg_exit(&ops,guest_dev,g,rip,q,len);
 }
 #endif
 #ifdef SYLE_NESTED_VMX
@@ -2058,7 +2052,7 @@ static bool win_bsp_lapic_register(unsigned off,bool write,uint32_t *value){
   firmware_vm.bsp.tpr.value,&firmware_vm.interrupts.eois,now,off,write,value,0,win_girq_timer,win_girq_priority);
 }
 static bool win_ioapic_register(unsigned off,bool write,uint32_t *value){
- return syle_girq_ioapic_register(&firmware_vm.devices->state->ioapic,off,write,value);
+ return syle_bus_ioapic(&firmware_vm.devices->state->ioapic,syle_girq_ioapic_register,off,4,write,value);
 }
 static bool win_irq_mmio(const struct fmm_memory *m,const struct fat_exit *e,uint64_t base,uint64_t g[15]){
  struct guest_mmio_mov mov;
@@ -2090,10 +2084,7 @@ static void win_girq_pci(void *ctx){(void)ctx;pci_pt_deliver_pending();}
 #endif
 static bool win_girq_ps2(void *ctx){(void)ctx;return win_ps2_poll();}
 static bool win_girq_lines(void *ctx){
- (void)ctx;
- return firmware_irq_line(&firmware_vm,4,linux_uart_irq_level(&firmware_vm.devices->state->legacy.uart.uart))&&
-  firmware_irq_line(&firmware_vm,9,firmware_vm.devices->state->pci.pm.sci_enabled&&
-   firmware_vm.devices->state->pci.pm.timer_irq_enabled&&firmware_vm.devices->state->pci.pm.timer_status);
+ (void)ctx;return syle_bus_poll_lines(firmware_vm.devices->state,ioapic_set_irq);
 }
 static bool win_girq_poll_timer(void *ctx){
  (void)ctx;uint64_t now;return win_lapic_time(&now)&&win_bsp_timer_poll(now);
@@ -2109,26 +2100,12 @@ static bool win_irq_before(unsigned *injected){
 #endif
   .on_pmu_queue=win_girq_pmu,.poll_ps2=win_girq_ps2,.update_uart_and_sci=win_girq_lines,
   .poll_bsp_timer=win_girq_poll_timer,.update_tpr_threshold=win_girq_threshold,
-  .vmread=win_paging_read,.vmwrite=pic_write,.on_staged=win_girq_staged,
+  .vmread=win_paging_read,.vmwrite=pic_write,.on_staged=win_girq_staged,.peek_irq=syle_bus_peek_irq,
  };
  return syle_girq_before(&ops,injected);
 }
-struct firmware_hpet_route {
- struct ioapic *ioapic;
- struct pic_master_04 *pic;
- struct hpet_delivery *delivery;
-};
-static bool fw_hpet_ioapic_irq(void *c,unsigned pin,bool high){return ioapic_set_irq(((struct firmware_hpet_route*)c)->ioapic,pin,high);}
-static bool fw_hpet_pic_pulse3(void *c){struct pic_master_04 *p=((struct firmware_hpet_route*)c)->pic;return pm04_pulse3(p,p->domain);}
-static bool firmware_hpet_pulse(void *context){
- struct firmware_hpet_route *route=context;
- struct syle_hpet_pulse_io io={route,fw_hpet_ioapic_irq,fw_hpet_pic_pulse3};
- return syle_hpet_pulse(route->delivery,&io);
-}
 static bool firmware_hpet_tick(struct firmware_vm *vm,uint64_t now){
- struct vm_device_state *d=vm->devices->state;
- struct firmware_hpet_route route={&d->ioapic.io,&d->legacy.master,&d->hpet_delivery};
- return syle_hpet_tick(&d->hpet,&d->hpet_access,&d->hpet_delivery,now,&route,firmware_hpet_pulse);
+ return syle_bus_tick_hpet(vm->devices->state,now,ioapic_set_irq);
 }
 static bool hpet_sample_tick(void *ctx,uint64_t now){return firmware_hpet_tick(ctx,now);}
 #endif
@@ -2141,7 +2118,7 @@ static bool firmware_hpet_access(struct firmware_vm *vm,unsigned off,unsigned wi
 #endif
  };
  struct vm_device_state *d=vm->devices->state;
- return syle_hpet_timed_access(&d->hpet,&d->hpet_access,&io,off,width,write,value,context,commit);
+ return syle_bus_hpet_timed(d,&io,off,width,write,value,context,commit);
 }
 static bool fw_hpet_wr(void *c,uint32_t field,uint64_t value){(void)c;return wr(field,value);}
 static bool firmware_hpet_mmio(const struct fmm_memory *m,const struct fat_exit *e,uint64_t g[15]){
@@ -2181,7 +2158,10 @@ static bool firmware_pci_pt_validate(void *ctx,const struct fmm_memory *m,uint64
 #ifdef SYLE_WINDOWS_GUEST
 static bool firmware_pci_pt_prepare_ram(void *ctx,const struct fmm_memory *m,uint64_t va,unsigned width,bool write,uint8_t **out){(void)ctx;return fmm_prepare_ram_operand(m,va,width,write,out);}
 #endif
-static bool firmware_pci_pt_device_access(void *ctx,uint64_t a,unsigned w,bool io,bool wr,uint64_t *v){(void)ctx;return pci_pt_access(a,w,io,wr,v);}
+static bool native_pci_pt_access(void *ctx,uint64_t a,unsigned w,bool io,bool wr,uint64_t *v){(void)ctx;return pci_pt_access(a,w,io,wr,v);}
+static bool firmware_pci_pt_device_access(void *ctx,uint64_t a,unsigned w,bool io,bool wr,uint64_t *v){
+ return syle_bus_passthrough(ctx,native_pci_pt_access,a,w,io,wr,v);
+}
 static size_t firmware_pci_pt_io_fetch(void *ctx,uint64_t rip,uint8_t b[15]){(void)ctx;return io_instruction_fetch(rip,b);}
 static void firmware_pci_pt_log_text(void *ctx,const char *t){(void)ctx;log_text(t);}
 static void firmware_pci_pt_log_hex(void *ctx,uint64_t v){(void)ctx;log_hex(v);}
@@ -3107,16 +3087,15 @@ static void firmware_cpu_identity(uint32_t leaf,uint32_t sub,unsigned id,struct 
  syle_ap_cpu_identity(leaf,sub,id,FW_CPU_COUNT,advertise_topology,r);
 }
 static int ap_mmio_device(const struct fmm_memory *m,const struct fat_exit *e,uint64_t *g,unsigned id){
- (void)id;
+ const struct syle_bus_ap_mmio ops={
 #ifdef SYLE_FIRMWARE_PERSISTENT
- if(pci_pt_address(e->physical,false))return pci_pt_cpu_mmio(m,e,g,id);
+  .pt_address=pci_pt_address,.pt=pci_pt_cpu_mmio,
 #endif
 #ifdef SYLE_WINDOWS_GUEST
- if((e->physical&~UINT64_C(4095))==0xfec00000&&win_irq_active())
-  return win_irq_mmio(m,e,0xfec00000,g);
+  .ioapic=win_irq_active()?win_irq_mmio:NULL,
 #endif
- if((e->physical&~UINT64_C(4095))==0xfed00000)return firmware_hpet_mmio(m,e,g);
- return -1;
+  .hpet=firmware_hpet_mmio};
+ return syle_bus_ap_mmio(&ops,m,e,g,id);
 }
 static bool firmware_ap_mmio(void){
  const struct syle_ap_mmio ap={
@@ -3352,7 +3331,7 @@ static bool firmware_ap_passthrough_port(void *ctx,unsigned port){(void)ctx;retu
 #endif
 static bool firmware_ap_pio_pm(const struct vm_pio_request *r){
  uint64_t *g=r->instruction->gpr,ip=r->instruction->rip,q=r->instruction->qualification,len=r->instruction->length;
- bool ok=fpp_io(&firmware_vm.devices->state->pci,g,ip,0,q,len,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,r->bytes,r->count,true,0,pic_write);
+ bool ok=syle_bus_piix_exit(&firmware_vm.devices->state->pci,g,ip,0,q,len,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,r->bytes,r->count,pic_write);
 #ifdef SYLE_WINDOWS_GUEST
  if(ok&&q==0xb0040009)win_first_exit(&firmware_ap.pm1_read_seen,"WIN.AP_PM1_READ cpu=",firmware_vm.selected_ap);
 #endif
@@ -3391,20 +3370,6 @@ static bool firmware_ap_pio_device(void *ctx,enum vm_pio_device device,const str
  }
 }
 static bool firmware_ap_pio_exit(const struct cpu_instruction *i){
- static const struct vm_pio_pci_route pci_routes[]={
-  {0x80001800,VM_PIO_DISK_CONFIG},{0x80003800,VM_PIO_CONSOLE_CONFIG},
-#ifdef SYLE_FIRMWARE_PERSISTENT
-  {0x80001000,VM_PIO_PASSTHROUGH_CONFIG},{0x80002000,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80002800,VM_PIO_PASSTHROUGH_CONFIG},{0x80003000,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80004000,VM_PIO_PASSTHROUGH_CONFIG},{0x80004800,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80005000,VM_PIO_PASSTHROUGH_CONFIG},{0x80005800,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80006000,VM_PIO_PASSTHROUGH_CONFIG},{0x80006800,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80007000,VM_PIO_PASSTHROUGH_CONFIG},{0x80007800,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80008000,VM_PIO_PASSTHROUGH_CONFIG},{0x80008800,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x80009000,VM_PIO_PASSTHROUGH_CONFIG},{0x80009800,VM_PIO_PASSTHROUGH_CONFIG},
-  {0x8000a000,VM_PIO_PASSTHROUGH_CONFIG},{0x8000f800,VM_PIO_PASSTHROUGH_CONFIG},
-#endif
- };
  const struct vm_pio_binding binding={
 #ifdef SYLE_WINDOWS_GUEST
  .reset=true,.ps2=true,.pit2=true,.rtc=true,
@@ -3413,7 +3378,7 @@ static bool firmware_ap_pio_exit(const struct cpu_instruction *i){
  .passthrough=true,.passthrough_port=firmware_ap_passthrough_port,
 #endif
  .legacy_pic=firmware_vm.bsp.legacy_pic.active,.pci_address=firmware_vm.devices->state->pci.pci.address,
- .pci_routes=pci_routes,.pci_route_count=sizeof(pci_routes)/sizeof(pci_routes[0]),
+ .default_pci_routes=true,
  .fetch=firmware_ap_pio_fetch,.scalar=firmware_ap_pio_scalar,.poll=firmware_ap_pio_poll,
  .disk_port=firmware_ap_disk_port,.device=firmware_ap_pio_device};
  return vm_pio_route(i,&firmware_ap_instruction_io,&binding);
@@ -4199,24 +4164,12 @@ static bool bsp_pio_handle(enum syle_uefi_port route,const struct firmware_exit_
  case SYLE_UEFI_PCI_PM:break;
  default:return false;
  }
-  if(!clock_sync())return false;
-  uint64_t io_ar;if(!traced_rd(0x4816,&io_ar)||
-   (io_ar&0x6000)!=0x2000){
-   log_text("OVMF.CLOCK_APIC reject=io_operand_default\n");return false;
-  }
-  uint8_t io_bytes[15];unsigned io_available=(unsigned)io_instruction_fetch(rip,io_bytes);
-  uint64_t before=firmware_vm.bsp.native.gpr[0];bool accepted=fpp_io(&firmware_vm.devices->state->pci,firmware_vm.bsp.native.gpr,rip,(unsigned)(cs&3),q,(unsigned)len,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,io_bytes,io_available,true,0,pic_write);
-if(!firmware_vm.trace_quiet || !accepted){
-  log_text("OVMF.CLOCK_APIC pci_cycle port=");log_hex(port);log_text(" q=");log_hex(q);
-  log_text(" config_address=");log_hex(firmware_vm.devices->state->pci.pci.address);log_text(" before_rax=");log_hex(before);
-  log_text(" after_rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" accepted=");log_hex(accepted);log_text("\n");
- }
-  if(!accepted){io_instruction_diag(rip);return false;}
-if(!firmware_vm.trace_quiet){
-  log_text("OVMF.CLOCK_APIC pm_state base=");log_hex(firmware_vm.devices->state->pci.pm.pmba);log_text(" enabled=");log_hex(firmware_vm.devices->state->pci.pm.enable);log_text(" ticks=");log_hex(firmware_vm.devices->state->pci.pm.ticks);log_text(" status=");log_hex(firmware_vm.devices->state->pci.pm.timer_status);log_text("\n");
- }
-  return true; /* fpp committed RIP exactly once. */
-
+ const struct syle_bus_bsp_piix ops={
+  .state=&firmware_vm.devices->state->pci,.gpr=g,.epoch=&firmware_vm.bsp.firmware_apic.epoch,
+  .reference=&firmware_vm.bsp.firmware_apic.reference,.quiet=firmware_vm.trace_quiet,
+  .sync=clock_sync,.read=traced_rd,.fetch=io_instruction_fetch,.commit=pic_write,
+  .trace=log_text,.number=log_hex,.diagnose=io_instruction_diag};
+ return syle_bus_bsp_piix_exit(&ops,f,port);
 }
 static bool firmware_io_exit(const struct firmware_exit_frame *f){
  const struct syle_mach_profile *profile=syle_mach_active_profile();
@@ -5051,7 +5004,7 @@ static bool fmg_resume_nested(void *ctx){
      win_pmu_interrupt(&vm->bsp.native,&vm->bsp.lapic);
      if(!linux_lapic_poll(0,&now))return false;
      if(!vm->bsp.lapic.nmi_pending&&
-        (!vm->nested_current->entry.halt_if||!guest_apic_select(&vm->bsp.lapic,&v))){
+        (!vm->nested_current->entry.halt_if||!syle_bus_peek_irq(&vm->bsp.lapic,0,&v))){
       BSP_BRANCH("nested_wait_irq");
       return true;
      }

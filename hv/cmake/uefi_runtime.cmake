@@ -12,6 +12,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/compat/memory_bridge.cpp
     ${hvpp}/hv/reference_clock.cpp
+    ${hvpp}/vm/bus.cpp
     ${hvpp}/hv/pci_pt_access.cpp
     # Frozen optional legacy storage fallback (pending default PCIe NVMe passthrough):
     ${hvpp}/vm/devices/virtio_blk/backend.c
@@ -66,7 +67,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vcpu/state.cpp
     ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/vm/vcpu/instructions.cpp
-    ${hvpp}/vm/devices/pio_router.cpp
     ${hvpp}/hv/vmx/cpu_native.cpp
     ${hvpp}/hv/native/host_fault.S
     ${hvpp}/hv/vmx/cpu_entry.S
@@ -187,7 +187,6 @@ set_property(SOURCE
     ${hvpp}/vm/vcpu/ext/pmu.cpp
     ${hvpp}/vm/vcpu/instructions.cpp
     ${hvpp}/vm/bsp_exits.cpp
-    ${hvpp}/vm/devices/pio_router.cpp
     ${hvpp}/hv/vmx/cpu_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)
