@@ -1,96 +1,99 @@
 #include "../vm/uefi_round_driver.h"
-
 #include <cassert>
-#include "../../hv/core/firmware_smp.h"
+extern "C" {
+#include "../../hv/core/firmware_vm.h"
+#include "../../hv/core/firmware_ap.h"
+}
 
-struct fixture {
-    unsigned cursor{}, turn{}, selected{}, probed{}, stepped{}, dispatches{}, failures{}, completed{};
-    unsigned count{};
-    firmware_smp_state smp{};
-    uint32_t resume{};
-    uint64_t observed{};
-    uint64_t low{}, high{};
-    bool local_turn{}, defer{}, schedule{}, parallel{}, fail_dispatch{};
-    syle_uefi_primary_route route{SYLE_UEFI_PRIMARY_NATIVE};
-};
+namespace {
+    struct fixture {
+        firmware_vm vm{};
+        firmware_ap_cpu aps[SYLE_GUEST_MAX_VCPUS - 1]{};
+        unsigned probed{}, stepped{}, dispatches{}, failures{}, completed{}, count{};
+        bool defer{}, parallel{}, fail_dispatch{};
+        bool parked{}, nested{};
+    } s;
+    void check(firmware_vm *vm) { assert(vm == &s.vm); }
+}
 
-static fixture &state(void *ctx) { return *static_cast<fixture *>(ctx); }
-static bool yes(void *) { return true; }
-static vm_round_outcome pass(void *) { return VM_ROUND_CONTINUE; }
-static void select(void *ctx, unsigned id) { state(ctx).selected = id; }
-static syle_uefi_peer_decision probe(void *ctx, unsigned id) {
-    auto &s = state(ctx);
-    ++s.probed;
-    s.selected = id;
-    return s.defer ? SYLE_UEFI_PEER_GROUP : SYLE_UEFI_PEER_RUN;
+extern "C" {
+bool syle_round_begin(firmware_vm *vm) { check(vm); return true; }
+bool syle_round_service_devices(firmware_vm *vm) { check(vm); return true; }
+syle_uefi_round_caps syle_round_capabilities(const firmware_vm *vm) {
+    assert(vm == &s.vm);
+    return {.count = s.count, .host_cpus = s.defer && !s.parallel ? 128u : 4u, .rotate = true, .runtime_parallel = s.parallel,
+            .fixed_parallel = s.defer && !s.parallel, .group_deferred = false, .nested_first = s.parallel,
+            .nested_second = false, .nested_last = false, .runtime_smp = s.parked,
+            .nested_suspended = s.nested, .immediate_power = false, .poweroff = false, .io_failed = false, .native_irq_policy = false};
 }
-static bool step(void *ctx) { ++state(ctx).stepped; return true; }
-static void publish(void *ctx, bool parallel, bool schedule, uint64_t low, uint64_t high) {
-    auto &s = state(ctx);
-    assert(s.parallel == parallel);
-    s.schedule = schedule;
-    s.low = low;
-    s.high = high;
-}
-static void peers(void *ctx, syle_uefi_peer_plan *out) {
-    auto &s = state(ctx);
-    *out = {s.count, 4, true, true, s.parallel, s.parallel, false, false, &s.cursor, &s.turn,
-            select, probe, step, publish};
-}
-static syle_uefi_primary_route route(void *ctx) { return state(ctx).route; }
-static vm_round_outcome enter(void *ctx, uint64_t, uint64_t *used) {
-    assert(*used == 1);
-    state(ctx).smp.cycle_exit_pending = true;
-    state(ctx).smp.cycle_exit_reason = 42;
+bool syle_round_peer_backoff(firmware_vm *vm, unsigned) { check(vm); return false; }
+syle_uefi_peer_state syle_round_peer_state(const firmware_vm *vm, unsigned) { assert(vm == &s.vm); return {}; }
+bool syle_round_peer_poll(unsigned) { assert(false); return false; }
+void syle_round_peer_pmu(firmware_ap_cpu *) { assert(false); }
+bool guest_apic_select(const guest_apic *, uint8_t *) { assert(false); return false; }
+bool syle_round_step_peer(firmware_vm *vm) { check(vm); ++s.stepped; return true; }
+bool syle_round_run_runtime_group(firmware_vm *vm) { check(vm); ++s.completed; return true; }
+bool syle_round_run_fixed_group(firmware_vm *, uint64_t, uint64_t) { assert(false); return false; }
+void syle_round_note_parked(firmware_vm *vm) { check(vm); }
+bool syle_round_prepare_nested(firmware_vm *vm, bool *idle) { check(vm); *idle = true; return true; }
+void syle_round_note_nested_entry(firmware_vm *) { assert(false); }
+vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t, uint64_t *used) {
+    check(vm); assert(*used == 1);
+    vm->smp.cycle_exit_pending = true;
+    vm->smp.cycle_exit_reason = 42;
     return VM_ROUND_CONTINUE;
 }
-static bool complete(void *ctx) { ++state(ctx).completed; return true; }
-static void completion(void *ctx, syle_uefi_peer_completion *out) {
-    auto &s = state(ctx);
-    out->runtime_parallel = out->scheduled = out->after_receipt = true;
-    out->local_turn = &s.local_turn;
-    out->run_runtime_group = complete;
+bool syle_round_clock_eligible(const firmware_vm *) { return false; }
+bool syle_round_clock_enter(firmware_vm *) { return false; }
+bool firmware_bsp_dispatch(uint64_t) { return false; }
+bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t *, uint64_t *) { assert(false); return false; }
+bool syle_round_dispatch_primary(firmware_vm *vm, uint64_t reason) {
+    check(vm); assert(reason == 42);
+    ++s.dispatches;
+    return !s.fail_dispatch;
 }
-static bool dispatch(void *ctx, uint64_t reason) {
-    assert(reason == 42);
-    ++state(ctx).dispatches;
-    return !state(ctx).fail_dispatch;
-}
-static void fail(void *ctx, unsigned line) { assert(line); ++state(ctx).failures; }
-bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t *, uint64_t *) {
-    assert(false);
-    return false;
+void syle_round_after_exit_diagnostics(firmware_vm *vm) { check(vm); }
+bool syle_round_platform_poweroff(firmware_vm *) { assert(false); return false; }
+void syle_round_failure(firmware_vm *vm, unsigned line) { check(vm); assert(line); ++s.failures; }
 }
 
 int main() {
-    fixture s;
-    syle_uefi_round_io io{&s, &s.smp, &s.resume, &s.observed, yes, yes, pass, peers, route, yes, yes, enter,
-                         nullptr, nullptr, completion, dispatch, pass, fail};
+    s.vm.aps = s.aps;
+    for (auto &ap : s.aps)
+        ap.runnable = true;
+    s.vm.smp.handoff = true;
+    s.vm.bsp.legacy_pic.active = true;
     vm_run_ops ops{};
-    assert(syle_uefi_round_build(&io, &ops) && ops.begin(ops.context));
+    assert(syle_uefi_round_bind(&s.vm, &ops) && ops.begin(ops.context));
     uint64_t used = 0;
     const auto stage = [&](unsigned i) { return ops.stages[i](ops.context, 64, &used); };
     s.count = 16;
     assert(stage(0) == VM_ROUND_CONTINUE && used == 1);
-    assert(stage(1) == VM_ROUND_CONTINUE && s.stepped == 8 && s.cursor == 8 && s.selected == 1);
+    assert(stage(1) == VM_ROUND_CONTINUE && s.stepped == 8 && s.vm.smp.ap_cursor == 8 && s.vm.selected_ap == 1);
     s.defer = true;
     s.count = 128;
-    assert(stage(1) == VM_ROUND_CONTINUE && s.low == UINT64_MAX - 1 && s.high == UINT64_MAX);
+    assert(stage(1) == VM_ROUND_CONTINUE && static_cast<uint64_t>(s.vm.smp.cycle_parallel_aps) == UINT64_MAX - 1 && static_cast<uint64_t>(s.vm.smp.cycle_parallel_aps >> 64) == UINT64_MAX);
     s.parallel = true;
     s.count = 6;
-    assert(stage(1) == VM_ROUND_CONTINUE && s.schedule && s.turn == 1);
-    assert(stage(1) == VM_ROUND_CONTINUE && !s.schedule && s.turn == 2);
+    assert(stage(1) == VM_ROUND_CONTINUE && s.vm.smp.cycle_schedule_peers && s.vm.smp.nested_bsp_turn == 1);
+    assert(stage(1) == VM_ROUND_CONTINUE && !s.vm.smp.cycle_schedule_peers && s.vm.smp.nested_bsp_turn == 2);
     assert(stage(4) == VM_ROUND_CONTINUE && s.completed == 0);
     assert(stage(5) == VM_ROUND_CONTINUE && s.dispatches == 0);
-    s.route = SYLE_UEFI_PRIMARY_PARKED;
-    assert(stage(2) == VM_ROUND_YIELD && !s.smp.cycle_exit_pending);
-    s.route = SYLE_UEFI_PRIMARY_NESTED;
-    assert(stage(2) == VM_ROUND_CONTINUE && !s.smp.cycle_exit_pending);
-    s.route = SYLE_UEFI_PRIMARY_NATIVE;
-    assert(stage(2) == VM_ROUND_CONTINUE && s.smp.cycle_exit_pending);
+    s.defer = s.parallel = false;
+    s.parked = s.vm.bsp_halted = true;
+    assert(stage(2) == VM_ROUND_YIELD && !s.vm.smp.cycle_exit_pending);
+    s.parked = s.vm.bsp_halted = false;
+    s.nested = true;
+    assert(stage(2) == VM_ROUND_CONTINUE && !s.vm.smp.cycle_exit_pending);
+    s.nested = false;
+    s.parallel = true;
+    assert(stage(2) == VM_ROUND_CONTINUE && s.vm.smp.cycle_exit_pending);
+    s.vm.smp.cycle_schedule_peers = s.vm.smp.cycle_run_peers_after_receipt = true;
     assert(stage(4) == VM_ROUND_CONTINUE && s.completed == 1);
     s.fail_dispatch = true;
-    assert(stage(5) == VM_ROUND_FAILED && s.failures == 1 && s.smp.cycle_exit_pending && !s.resume && !s.observed);
+    assert(stage(5) == VM_ROUND_FAILED && s.failures == 1 && s.vm.smp.cycle_exit_pending && !s.vm.bsp.native.resume && !s.vm.observed_exits);
     s.fail_dispatch = false;
-    assert(stage(5) == VM_ROUND_CONTINUE && !s.smp.cycle_exit_pending && s.dispatches == 2 && s.resume == 1 && s.observed == 1);
+    assert(stage(5) == VM_ROUND_CONTINUE && !s.vm.smp.cycle_exit_pending && s.dispatches == 2 && s.vm.bsp.native.resume == 1 && s.vm.observed_exits == 1);
+    s.vm.smp = {};
+    assert(s.vm.observed_exits == 1);
 }

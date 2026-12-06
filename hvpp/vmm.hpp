@@ -117,11 +117,11 @@ namespace syle {
 
             [[nodiscard]] bool bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
                 return !_manager_closed && (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       ops.context == _vm._state.context && _vm.bind_execution(ops, budget);
+                       _vm._state.context && ops.context && _vm.bind_execution(ops, budget);
             }
 
             [[nodiscard]] bool run(void *context, vm_run_result &result) noexcept {
-                if (!vm_operational() || context != _vm._state.context)
+                if (!vm_operational() || !_vm._run_budget || context != _vm._run_ops.context)
                     return false;
                 result = _vm.run();
                 return result.outcome != VM_ROUND_FAILED;

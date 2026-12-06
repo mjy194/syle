@@ -21,6 +21,7 @@ struct host_context { bool entered; };
 static bool machine_configured, machine_faulted;
 static unsigned configurations, rounds, quiesces, resume_logs;
 static uint64_t fmg_observed;
+static unsigned snapshots;
 static bool fail_round, fail_stop_flush;
 static unsigned machine_flushes, backing_flushes;
 static bool (*machine_flush)(void *);
@@ -49,6 +50,7 @@ static int fmg_failed_step(struct firmware_vm *vm, unsigned line) {
 
 static bool fmg_snapshot(struct firmware_vm *vm, uint64_t *out) {
     assert(vm == &firmware_vm);
+    ++snapshots;
     *out = vm->control.generation * UINT64_C(0x100000000) + fmg_observed;
     return true;
 }
@@ -168,7 +170,7 @@ static bool flush(void *context) {
 }
 
 bool syle_vm_run(void *vm, struct vm_run_result *result) {
-    assert(vm == &syle_uefi_control_provider()->round && result && machine_configured && !machine_faulted);
+    assert(vm == &firmware_vm && result && machine_configured && !machine_faulted);
     ++rounds;
     if (fail_round)
         return false;
@@ -297,7 +299,7 @@ struct syle_uefi_control_io *syle_uefi_control_provider(void) {
 #ifdef SYLE_FIRMWARE_GRAPHICS
         .present_final = firmware_display_present,
 #endif
-        .round = {.observed = &fmg_observed}, .stopped = fmg_stopped, .failure = report_failure,
+        .entry_observed = &fmg_observed, .stopped = fmg_stopped, .failure = report_failure,
     };
     return &io;
 }
@@ -343,7 +345,14 @@ static void test_serial(const char *name) {
         return;
     }
     start_and_stop();
-    assert(final_frames == 1);
+    assert(final_frames == 1 && firmware_vm.control.entries_at_stop == fmg_observed);
+    if (!strcmp(name, "resume-entry-changed")) {
+        const unsigned prior_snapshots = snapshots;
+        ++fmg_observed;
+        assert(fmg_start(&firmware_vm) && firmware_vm.control.failed && firmware_vm.control.paused);
+        assert(snapshots == prior_snapshots && rounds == 1 && resume_logs == 0);
+        return;
+    }
     machine_faulted = !strcmp(name, "resume-machine-fault");
     fail_round = !strcmp(name, "round-failed");
     fail_display = !strcmp(name, "graphics-failed");

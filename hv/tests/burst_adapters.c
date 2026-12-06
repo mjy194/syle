@@ -6,7 +6,7 @@
 #define SYLE_NESTED_VMX
 #define SYLE_GUEST_SMP
 static struct {struct {struct {struct {uint64_t page;} vmcs;} host;} bsp;} host_pool;
-static uint64_t fmg_observed,reason=23;
+static uint64_t *observed_count,reason=23;
 static bool events=true,read_ok=true,dispatch_ok=true;
 static unsigned entries,dispatches,burst_calls;
 static enum lvs_result next_result=LVS_EXIT;
@@ -21,8 +21,9 @@ static enum lvs_result firmware_run_cpu(unsigned id,unsigned owner,struct lvs_st
  assert(!id&&!owner&&state&&ops&&!exec&&!ctx);entries++;return next_result;
 }
 bool syle_vm_ctx_burst(struct syle_vm_handle handle,const struct vm_burst_ops *ops,uint32_t limit,uint64_t *observed,uint64_t *consumed){
- assert(handle.owner&&ops&&limit==3&&observed==&fmg_observed&&consumed);burst_calls++;return dispatch_ok;
+ assert(handle.owner&&ops&&limit==3&&observed==observed_count&&consumed);burst_calls++;return dispatch_ok;
 }
+#define STAGE_TEST_BURST
 #include "uefi_stage_fixture.h"
 static enum lvs_result fmg_burst_enter_cpu(struct lvs_state *bank,const struct lvs_ops *ops){
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
@@ -82,12 +83,13 @@ static bool fmg_clock_burst_enter(void *context){
 }
 #endif
 
+bool syle_round_clock_eligible(const struct firmware_vm *vm){return linux_clock_read_exit(vm->smp.cycle_exit_reason);}
+bool syle_round_clock_enter(struct firmware_vm *vm){return fmg_clock_burst_enter(vm);}
+bool firmware_bsp_dispatch(uint64_t reason){return dispatch(reason);}
 static enum vm_round_outcome clock_stage(struct firmware_vm *vm,uint64_t *used){
- struct syle_uefi_round_io io=stage_fixture(vm);
  struct vm_run_ops ops;
- const struct vm_burst_ops burst={vm,fmg_clock_burst_eligible,fmg_clock_burst_dispatch,fmg_clock_burst_enter};
- io.clock_burst=&burst;io.vm_handle=&vm->vm_handle;io.observed=&fmg_observed;
- assert(syle_uefi_round_build(&io,&ops));
+ observed_count=&vm->observed_exits;
+ assert(syle_uefi_round_bind(vm,&ops));
  return ops.stages[3](ops.context,1,used);
 }
 int main(void){

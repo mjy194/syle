@@ -1,0 +1,424 @@
+#include "bsp_runtime.hpp"
+#include "firmware_burst.h"
+#include "../support/diag.hpp"
+
+extern "C" {
+#include "../../hv/core/firmware_smp.h"
+#include "../../hv/core/firmware_vcpu.h"
+#include "../../hv/firmware_timer_irq_delivery.h"
+
+bool firmware_bsp_failure(firmware_vm *, unsigned);
+bool firmware_bsp_safe(void);
+void firmware_bsp_fatal(void);
+bool firmware_bsp_read(uint32_t, uint64_t *);
+bool firmware_bsp_irq_identity(void);
+bool firmware_bsp_irq_write(void *, uint32_t, uint64_t);
+bool firmware_bsp_pic_write(void *, uint32_t, uint64_t);
+bool firmware_bsp_group(syle_bsp_schedule, __uint128_t, lvs_result *);
+lvs_result firmware_bsp_enter(lvs_state *, const lvs_ops *);
+bool firmware_bsp_nested_register(uint64_t);
+bool firmware_bsp_nested_ready(const firmware_vm *);
+bool firmware_bsp_dispatch(uint64_t);
+bool firmware_bsp_exception_pending(const firmware_vm *);
+bool firmware_bsp_exception_after(firmware_vm *, bool, uint32_t, uint32_t, uint32_t);
+bool firmware_bsp_sync_paging(cpu_control_state *);
+void firmware_bsp_irq_accepted(unsigned);
+void firmware_bsp_tpr_readback(void);
+bool firmware_bsp_lapic_accepted(unsigned);
+bool firmware_bsp_pic_after(firmware_vm *, bool, uint32_t, uint32_t, bool *);
+bool firmware_bsp_halt_after(bool, bool, bool);
+void firmware_bsp_wake(uint64_t);
+}
+
+namespace {
+using syle::diag::text;
+using syle::diag::hex;
+
+struct transaction {
+    const syle_bsp_entry &in;
+    lvs_result result{LVS_BAD_STATE};
+    bool defer_peers{};
+    uint64_t burst_reason{};
+};
+
+bool burst_eligible(void *context) {
+    auto &tx = *static_cast<transaction *>(context);
+    const auto &in = tx.in;
+    return syle_nested_burst_eligible(tx.result, in.cpu->native.entry_status, *in.consumed, in.remaining,
+        &tx.burst_reason, firmware_bsp_read, in.classify_nested_register ? firmware_bsp_nested_register : nullptr);
+}
+
+bool burst_dispatch(void *context) {
+    return firmware_bsp_dispatch(static_cast<transaction *>(context)->burst_reason);
+}
+
+bool burst_enter(void *context) {
+    auto &tx = *static_cast<transaction *>(context);
+    const syle_burst_entry_ops ops{
+        firmware_vcpu_entry_events_valid, firmware_bsp_enter, firmware_bsp_safe, firmware_bsp_fatal, nullptr, nullptr
+    };
+    return syle_nested_burst_enter(tx.in.cpu, &tx.result, &ops);
+}
+
+bool execute(void *context) {
+    auto &tx = *static_cast<transaction *>(context);
+    const auto &in = tx.in;
+    auto &cpu = *in.cpu;
+    const bool receipt = in.staged || in.windowed || in.lapic_vector || cpu.legacy_pic.window ||
+        firmware_bsp_exception_pending(in.platform) || in.entered_halted;
+    const bool parallel = (in.schedule == SYLE_BSP_RUNTIME_GROUP && in.parallel_l1) ||
+        (in.schedule == SYLE_BSP_FIXED_GROUP && in.peer_mask);
+    tx.defer_peers = parallel && (receipt || in.force_serial);
+    if (parallel && in.schedule_peers && !tx.defer_peers) {
+        // Do not infer a BSP result from successful peer completion.
+        if (!firmware_bsp_group(in.schedule, in.peer_mask, &tx.result))
+            return firmware_bsp_failure(in.platform, __LINE__);
+    } else {
+        tx.result = firmware_bsp_enter(&cpu.state, &cpu.state_ops);
+    }
+    if (!firmware_bsp_safe())
+        firmware_bsp_fatal();
+
+    if (firmware_bsp_nested_ready(in.platform) && cpu.legacy_pic.active && !in.lapic_vector && !in.staged && !in.windowed &&
+        !cpu.legacy_pic.window && !firmware_bsp_exception_pending(in.platform) && !in.entered_halted) {
+        const vm_burst_ops ops{&tx, burst_eligible, burst_dispatch, burst_enter};
+        if (!syle_vm_ctx_burst(in.handle, &ops, 16, in.observed, in.consumed))
+            return firmware_bsp_failure(in.platform, __LINE__);
+    }
+    return true;
+}
+
+bool settle(void *context) {
+    auto &tx = *static_cast<transaction *>(context);
+    const auto &in = tx.in;
+    auto &cpu = *in.cpu;
+    const auto result = tx.result;
+    bool staged = in.staged, halt_receipt = in.halt_receipt;
+    uint32_t raw_reason = 0, raw_vector = 0, raw_interrupt = 0;
+    bool exit_fields = false;
+    if (cpu.native.entry_status == 1 && result == LVS_EXIT) {
+        if (in.native_paging && cpu.native_paging && !firmware_bsp_sync_paging(&cpu.mode))
+            return firmware_bsp_failure(in.platform, __LINE__);
+        vm_exit_receipt receipt;
+        exit_fields = vm_exit_receipt_read(&cpu.exit, 0, in.vmcs, &receipt);
+        if (exit_fields) {
+            raw_reason = receipt.reason;
+            raw_vector = receipt.vectoring;
+            raw_interrupt = receipt.interruption;
+        }
+    }
+    const bool exit = cpu.native.entry_status == 1 && result == LVS_EXIT && exit_fields;
+    if (in.disk && firmware_bsp_exception_pending(in.platform)) {
+        if (!firmware_bsp_exception_after(in.platform, exit && firmware_bsp_safe(), raw_reason, raw_vector, raw_interrupt))
+            return firmware_bsp_failure(in.platform, __LINE__);
+    } else if (in.disk && in.native_irq && *in.native_irq) {
+        if (in.lapic_vector) {
+            if (!vcpu_event_commit(&cpu.event_commit, &cpu.lapic, in.lapic_vector,
+                exit_fields && !cpu.state.host_dirty, raw_reason, raw_vector, nullptr, firmware_bsp_pic_write))
+                return firmware_bsp_failure(in.platform, __LINE__);
+            firmware_bsp_irq_accepted(in.lapic_vector);
+            staged = halt_receipt = true;
+        }
+        firmware_bsp_tpr_readback();
+    } else if (in.disk && cpu.legacy_pic.active) {
+        if (in.smp_enabled && in.lapic_vector) {
+            if (!exit_fields || result != LVS_EXIT ||
+                !vcpu_event_commit(&cpu.event_commit, &cpu.lapic, in.lapic_vector, !cpu.state.host_dirty,
+                    raw_reason, raw_vector, nullptr, firmware_bsp_pic_write) ||
+                !firmware_bsp_lapic_accepted(in.lapic_vector))
+                return firmware_bsp_failure(in.platform, __LINE__);
+            staged = halt_receipt = true;
+        } else if (in.pic_connected && !firmware_bsp_pic_after(in.platform,
+            exit && firmware_bsp_safe() && firmware_bsp_irq_identity(), raw_reason,
+            raw_vector & UINT32_C(0x80000000) ? raw_vector : 0, &halt_receipt)) {
+            *in.diagnostic_reason = raw_reason;
+            return firmware_bsp_failure(in.platform, __LINE__);
+        }
+    } else if (staged) {
+        const fine_outcome evidence{.evidence = {
+            .observed = {in.vmcs, in.vmcs, in.irq_attempt}, .staged_info = 0x80000020,
+            .native_status = cpu.native.entry_status, .reason = raw_reason, .vectoring = raw_vector,
+            .exit_interruption = raw_interrupt, .run_reported_exit = result == LVS_EXIT,
+            .host_restored = !cpu.state.host_dirty && firmware_bsp_safe(), .profile_admitted = firmware_bsp_irq_identity()},
+            .run_result = result, .status_sentinel_set = true, .exit_fields_read = exit_fields};
+        const auto receipt = ftid_after(&cpu.irq_session, &evidence, nullptr, firmware_bsp_irq_write);
+        text("OVMF.IRQ receipt="); hex(static_cast<uint64_t>(static_cast<int64_t>(receipt)));
+        text(" attempt="); hex(in.irq_attempt); text(" native_status="); hex(cpu.native.entry_status);
+        text(" reason="); hex(raw_reason); text(" vectoring="); hex(raw_vector); text("\n");
+        text("OVMF.IRQ receipt_owner pending="); hex(cpu.irq_session.owner.pending);
+        text(" ISR="); hex(cpu.irq_session.owner.in_service); text(" reserved="); hex(cpu.irq_session.owner.reserved);
+        text(" terminal="); hex(cpu.irq_session.owner.terminal); text("\n");
+        if (receipt != FTIS_ACCOUNTED)
+            return firmware_bsp_failure(in.platform, __LINE__);
+        if (in.halt_enabled)
+            halt_receipt = true;
+    }
+    if (in.windowed) {
+        uint64_t actual_primary;
+        if (!exit_fields || !firmware_bsp_irq_identity() || !firmware_bsp_read(0x4002, &actual_primary) ||
+            actual_primary > UINT32_MAX || fiw_after(&cpu.irq_window, in.vmcs, in.vmcs, in.window_attempt,
+                static_cast<uint32_t>(actual_primary), raw_reason, true, nullptr, firmware_bsp_irq_write) != FIW_RECHECK)
+            return firmware_bsp_failure(in.platform, __LINE__);
+        cpu.irq_window_rechecked = raw_reason == 7;
+    }
+    if (result != LVS_EXIT || !exit_fields) {
+        syle::diag::direct();
+        text("OVMF.IRQ unproven_exit result="); hex(result); text(" status="); hex(cpu.native.entry_status);
+        uint64_t error = 0;
+        if (firmware_bsp_read(0x4400, &error)) { text(" vm_instruction_error="); hex(error); }
+        text(" raw_reason="); hex(raw_reason); text("\n");
+        return firmware_bsp_failure(in.platform, __LINE__);
+    }
+    if (in.halt_enabled && in.entered_halted) {
+        if (!firmware_bsp_halt_after(cpu.native.entry_status == 1 && !cpu.state.host_dirty &&
+            firmware_bsp_safe() && firmware_bsp_irq_identity(), staged, halt_receipt))
+            return firmware_bsp_failure(in.platform, __LINE__);
+        if (halt_receipt && !cpu.halt.halted)
+            firmware_bsp_wake(in.halt_entry_event & 255);
+    }
+    auto &smp = *in.smp;
+    if (in.smp_enabled)
+        smp.cycle_clock_burst = smp.handoff && cpu.legacy_pic.active && !in.windowed &&
+            !cpu.legacy_pic.window && !firmware_bsp_exception_pending(in.platform);
+    if (in.schedule == SYLE_BSP_FIXED_GROUP)
+        smp.cycle_parallel_aps = in.peer_mask;
+    if (in.schedule != SYLE_BSP_SOLO)
+        smp.cycle_run_peers_after_receipt = tx.defer_peers;
+    smp.cycle_exit_reason = raw_reason;
+    smp.cycle_exit_pending = true;
+    return true;
+}
+}  // namespace
+
+bool syle_bsp_execute_entry(const syle_bsp_entry *in) {
+    transaction tx{*in};
+    const vm_entry_ops ops{&tx, execute, settle};
+    return syle_vm_ctx_entry(in->handle, &ops);
+}
+
+
+#ifdef SYLE_UEFI_BSP_PROVIDER
+extern "C" {
+#include "../../hv/core/firmware_vm.h"
+#include "../../hv/firmware_irq_apic.h"
+#include "bsp_provider.h"
+#include "../support/diag_abi.h"
+
+syle_bsp_prepare_caps firmware_bsp_prepare_caps(void);
+bool firmware_bsp_sync_devices(firmware_vm *);
+bool firmware_bsp_tick_disk(firmware_vm *);
+bool firmware_bsp_debug_admit(firmware_vcpu_execution *);
+bool firmware_bsp_pic_ready(firmware_vm *, uint64_t);
+bool firmware_bsp_lint_quiet(const firmware_vm *);
+uint64_t firmware_bsp_expected_exception(const firmware_vm *);
+bool firmware_bsp_input(firmware_vm *);
+bool firmware_bsp_exception_prepare(firmware_vm *);
+bool firmware_bsp_native_irq_prepare(unsigned *);
+bool firmware_bsp_lapic_prepare(unsigned *);
+bool firmware_bsp_pic_prepare(firmware_vm *, bool *);
+bool firmware_bsp_irq_snapshot(lei_snapshot *, uint32_t *);
+bool firmware_bsp_tsc_prepare(firmware_vm *);
+bool firmware_bsp_halt_check(void);
+bool firmware_bsp_idle_pic(firmware_vm *);
+bool firmware_bsp_console_poll(void);
+void firmware_bsp_branch(const char *);
+}
+
+namespace {
+    bool prepare_irq(firmware_vm &vm, const syle_bsp_prepare_caps &caps, syle_bsp_entry &entry) noexcept {
+        auto &cpu = vm.bsp;
+        if (caps.disk) {
+            if (firmware_bsp_exception_pending(&vm))
+                return firmware_bsp_exception_prepare(&vm);
+            if (caps.native_profile && vm.interrupts.active)
+                return firmware_bsp_native_irq_prepare(&entry.lapic_vector);
+            if (cpu.legacy_pic.active) {
+                if (caps.smp && vm.smp.handoff && !cpu.legacy_pic.window &&
+                    !firmware_bsp_lapic_prepare(&entry.lapic_vector))
+                    return false;
+                return firmware_bsp_tick_disk(&vm) &&
+                    (entry.lapic_vector || !entry.pic_connected || firmware_bsp_pic_prepare(&vm, &entry.staged));
+            }
+        }
+        if (!cpu.irq_session.ready)
+            return true;
+
+        lei_snapshot snapshot;
+        uint32_t primary;
+        bool priority;
+        if (!firmware_bsp_irq_snapshot(&snapshot, &primary) ||
+            !fiap_select(&cpu.firmware_apic.device, &cpu.irq_session, &priority))
+            return false;
+        if (!cpu.irq_window.ready && !fiw_init(&cpu.irq_window, caps.vmcs, caps.vmcs, primary, caps.primary))
+            return false;
+        const auto gate = fiw_before(&cpu.irq_window, caps.vmcs, caps.vmcs, primary,
+            cpu.irq_session.owner.pending, priority, &snapshot, nullptr, firmware_bsp_irq_write,
+            &entry.window_attempt);
+        if (!vm.trace_quiet || gate != FIW_WAIT || cpu.irq_session.owner.pending || cpu.irq_session.owner.in_service) {
+            text("OVMF.IRQ window_gate="); hex(static_cast<uint64_t>(static_cast<int64_t>(gate)));
+            text(" pending="); hex(cpu.irq_session.owner.pending); text(" priority_ready="); hex(priority);
+            text(" actual_primary="); hex(primary); text("\n");
+        }
+        if (gate == FIW_FATAL)
+            return false;
+        entry.windowed = gate == FIW_ARMED;
+        if (gate == FIW_READY) {
+            if (ftis_before(&cpu.irq_session, caps.vmcs, caps.vmcs, &snapshot, nullptr,
+                            firmware_bsp_irq_write, &entry.irq_attempt) != FTIS_STAGED)
+                return false;
+            entry.staged = true;
+        }
+        return true;
+    }
+}
+
+enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remaining, uint64_t *consumed) {
+    auto &cpu = vm->bsp;
+    auto &smp = vm->smp;
+    const auto caps = firmware_bsp_prepare_caps();
+    auto fail = [vm](unsigned line) {
+        firmware_bsp_failure(vm, line);
+        return VM_ROUND_FAILED;
+    };
+    if (vm->observed_exits == UINT64_MAX)
+        return fail(__LINE__);
+    vm->trace_quiet = vm->observed_exits >= 16 && (vm->observed_exits & 255) != 0;
+    syle_diag_set_quiet(cpu.irq_session.ready);
+    if (caps.native_profile && caps.schedule != SYLE_BSP_SOLO && vm->trace_quiet)
+        syle_diag_set_quiet(true);
+    if (!syle::diag::ok() || !firmware_bsp_sync_devices(vm) || cpu.firmware_apic.failed ||
+        !fag_valid(&cpu.firmware_apic.device))
+        return fail(__LINE__);
+
+    uint64_t flags;
+    if (!firmware_bsp_debug_admit(&cpu) || !firmware_bsp_read(0x6820, &flags) ||
+        (flags & 0x100) || !firmware_bsp_pic_ready(vm, flags))
+        return fail(__LINE__);
+    uint64_t entry_event, vectoring, pending;
+    if (cpu.firmware_apic.device.lint0_extint_deasserted &&
+        (!firmware_bsp_lint_quiet(vm) || !firmware_bsp_read(0x4016, &entry_event) ||
+         entry_event != firmware_bsp_expected_exception(vm) ||
+         (cpu.native.resume && (!firmware_bsp_read(0x4408, &vectoring) ||
+            (vectoring & (cpu.irq_session.ready ? UINT64_C(0x80000000) : UINT64_MAX)))) ||
+         !firmware_bsp_read(0x6822, &pending) || pending)) {
+        text("OVMF.CLOCK_APIC reject=lint0_entry_contract\n");
+        return fail(__LINE__);
+    }
+    if (caps.disk && cpu.legacy_pic.active && !firmware_bsp_input(vm)) {
+        text("OVMF.DISK input_before_reservation_failed\n");
+        return fail(__LINE__);
+    }
+
+    syle_bsp_entry entry{};
+    entry.handle = vm->vm_handle;
+    entry.platform = vm;
+    entry.cpu = &cpu;
+    entry.smp = &smp;
+    entry.vmcs = caps.vmcs;
+    entry.remaining = remaining;
+    entry.consumed = consumed;
+    entry.observed = &vm->observed_exits;
+    entry.diagnostic_reason = caps.reason;
+    entry.schedule = caps.schedule;
+    entry.parallel_l1 = smp.cycle_parallel_l1;
+    entry.schedule_peers = caps.schedule == SYLE_BSP_FIXED_GROUP || smp.cycle_schedule_peers;
+    entry.force_serial = caps.force_serial;
+    entry.classify_nested_register = caps.nested_register;
+    entry.native_irq = caps.native_profile ? &vm->interrupts.active : nullptr;
+    entry.disk = caps.disk;
+    entry.native_paging = caps.native_profile;
+    entry.smp_enabled = caps.smp;
+    entry.halt_enabled = caps.halt;
+    entry.peer_mask = caps.schedule == SYLE_BSP_FIXED_GROUP ? smp.cycle_parallel_aps : 0;
+    if (caps.park_for_peers) {
+        const auto current = cpu.firmware_apic.reference;
+        if (vm->interrupts.active && entry.peer_mask && cpu.lapic.irq.tpr >= 0xd0 && !cpu.halt.halted &&
+            *caps.reason != 40 && *caps.reason != 52) {
+            if (!smp.priority_slots)
+                smp.priority_start = current;
+            if (smp.priority_slots < 7 && current - smp.priority_start < 2500) {
+                ++smp.priority_slots;
+                entry.peer_mask = 0;
+            } else {
+                smp.priority_slots = 0;
+            }
+        } else {
+            smp.priority_slots = 0;
+        }
+    }
+
+    entry.pic_connected = !(caps.smp && smp.handoff && smp.imcr) ||
+        ((cpu.lapic.irq.svr & 0x100) && (cpu.lapic.lvt[3] & 0x10700) == 0x700);
+    if (!prepare_irq(*vm, caps, entry) || !firmware_bsp_tsc_prepare(vm))
+        return fail(__LINE__);
+    uint64_t quantum = UINT64_C(1) << 24;
+    if (caps.smp && smp.handoff)
+        quantum = UINT64_C(1) << 20;
+    if (caps.smp && caps.native_profile && vm->interrupts.native_pause)
+        quantum = UINT64_C(1) << 17;
+    const auto ticks = quantum >> caps.timer_shift;
+    if (!syle_bsp_native_write(0x482e, ticks ? ticks : 1))
+        return fail(__LINE__);
+
+    if (!cpu.legacy_pic.active && cpu.irq_session.ready) {
+        uint64_t read_info, error, length;
+        uint64_t expected = entry.staged ? UINT64_C(0x80000020) : 0;
+        if (caps.native_profile) {
+            if (firmware_bsp_exception_pending(vm))
+                expected = firmware_bsp_expected_exception(vm);
+            else if (entry.lapic_vector == 2)
+                expected = UINT64_C(0x80000202);
+            else if (entry.lapic_vector)
+                expected = UINT64_C(0x80000000) | entry.lapic_vector;
+        }
+        if (!firmware_bsp_irq_identity() || !firmware_bsp_read(0x4016, &read_info) ||
+            !firmware_bsp_read(0x4018, &error) || !firmware_bsp_read(0x401a, &length) ||
+            read_info != expected || error || length)
+            return fail(__LINE__);
+        if (entry.staged) {
+            text("OVMF.IRQ staged_entry_readback="); hex(read_info);
+            text(" error_length_zero1 VMCS_profile_verified1\n");
+        }
+    }
+    if (!syle::diag::ok()) {
+        syle_bsp_native_commit_failed();
+        return fail(__LINE__);
+    }
+    if (caps.halt) {
+        if (!firmware_bsp_halt_check()) {
+            text("OVMF.HLT entry_state_rejected\n");
+            syle_bsp_native_commit_failed();
+            return fail(__LINE__);
+        }
+        entry.entered_halted = cpu.halt.halted;
+        if (caps.park_for_peers && entry.entered_halted && entry.peer_mask && vm->interrupts.active &&
+            !entry.lapic_vector && !firmware_bsp_exception_pending(vm) && !entry.staged && !entry.windowed &&
+            !cpu.legacy_pic.window) {
+            firmware_bsp_branch("halt_run_peers");
+            return firmware_bsp_group(entry.schedule, entry.peer_mask, nullptr) ? VM_ROUND_CONTINUE : fail(__LINE__);
+        }
+        if (caps.runtime_smp && caps.cpu_count > 8 && entry.entered_halted && smp.handoff && cpu.legacy_pic.active &&
+            !entry.staged && !entry.lapic_vector && !cpu.legacy_pic.window && !firmware_bsp_exception_pending(vm)) {
+            if (entry.pic_connected && !firmware_bsp_idle_pic(vm))
+                return fail(__LINE__);
+            firmware_bsp_branch("skip_idle_bsp");
+            ++smp.idle_bsp_skips;
+            if (entry.schedule == SYLE_BSP_RUNTIME_GROUP && !firmware_bsp_group(entry.schedule, 0, nullptr))
+                return fail(__LINE__);
+            return VM_ROUND_CONTINUE;
+        }
+    }
+    if (caps.console && (caps.disk ? !cpu.legacy_pic.active && !firmware_bsp_input(vm) : !firmware_bsp_console_poll())) {
+        text("OVMF.CONSOLE input_error\n");
+        return fail(__LINE__);
+    }
+    if (caps.observe_halt && entry.entered_halted)
+        (void)firmware_bsp_read(0x4016, &entry.halt_entry_event);
+
+    if (!firmware_vcpu_entry_events_valid(&cpu))
+        return fail(__LINE__);
+    firmware_bsp_branch("run_bsp");
+    cpu.native.entry_status = UINT32_MAX;
+    return syle_bsp_execute_entry(&entry) ? VM_ROUND_CONTINUE : fail(__LINE__);
+}
+#endif

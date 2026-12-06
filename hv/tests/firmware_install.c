@@ -15,8 +15,8 @@ static bool bind_ok;
 bool hv_management_register(const struct guest_backend *backend, void *context,
     const struct hv_instance_resources *resources, void *resource_context) {
     assert(resources && resources->acquire && resources->release && resource_context == context);
-    assert(backend && context == &syle_uefi_control_provider()->round);
-    assert(!firmware_vm.control.installed);
+    assert(backend && context == syle_uefi_control_provider());
+    assert(context != &firmware_vm && !firmware_vm.control.installed);
     bind_calls++;
     return bind_ok;
 }
@@ -36,24 +36,17 @@ static int fake_stop(void *ctx) { (void)ctx; return 0; }
 static int fake_release(void *ctx) { (void)ctx; return 0; }
 #include "uefi_provider_fixture.h"
 void test_host_cpus(bool acquire) { (void)acquire; assert(false); }
-bool syle_vm_ctx_burst(struct syle_vm_handle vm, const struct vm_burst_ops *ops, uint32_t limit,
-                       uint64_t *observed, uint64_t *consumed) {
-    (void)vm; (void)ops; (void)limit; (void)observed; (void)consumed;
-    assert(0); return false;
-}
 bool syle_vm_run(void *context, struct vm_run_result *out) {
-    assert(context == &syle_uefi_control_provider()->round);
+    assert(context == &firmware_vm);
     *out = (struct vm_run_result){VM_ROUND_YIELD, 64};
     return true;
 }
 bool syle_vm_bind_execution(const struct vm_run_ops *ops, uint64_t budget) {
-    assert(ops->context == &syle_uefi_control_provider()->round && budget == 64);
+    assert(ops->context == &firmware_vm && budget == 64);
     assert(ops->begin(ops->context));
     uint64_t used = 0;
-    assert(ops->completion_allowance == 3);
-    for (unsigned i = 0; i < 6; ++i)
-        assert(ops->stages[i](ops->context, budget, &used) == VM_ROUND_CONTINUE);
-    assert(used == 1 && !firmware_vm.smp.cycle_exit_pending && observed == 1 && !ops->stages[6]);
+    assert(ops->stages[0](ops->context, budget, &used) == VM_ROUND_CONTINUE);
+    assert(used == 1 && observed == 1 && !ops->stages[1]);
     return true;
 }
 int main(void) {

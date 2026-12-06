@@ -1,9 +1,97 @@
 #include "ap_runtime.hpp"
+#include "entry_adapters.h"
 #include "bus_legacy.h"
 #include "vm_cpu_legacy.h"
 #include "../support/diag.hpp"
+
 #ifdef SYLE_NESTED_VMX
 #include "../hv/vmx/nested/vmx_nested_glue.h"
+#endif
+
+#ifdef SYLE_AP_NATIVE_ENTRY
+extern "C" {
+bool firmware_ap_sync(void);
+bool firmware_ap_sample(void);
+bool firmware_ap_select_entry(unsigned);
+void firmware_ap_restore_bsp(void);
+bool firmware_ap_prepare_entry(unsigned *);
+bool firmware_ap_dispatch_burst(bool, unsigned);
+void firmware_ap_trace_enter(unsigned);
+bool firmware_ap_trace_leave(unsigned);
+#ifdef SYLE_AP_FIXED_GROUP
+void firmware_ap_group_set_id(unsigned);
+bool firmware_ap_group_fail(const char *);
+void firmware_ap_group_run(uint64_t, uint64_t, lvs_result *);
+bool firmware_ap_group_collect(unsigned, unsigned);
+void firmware_ap_group_trace(const unsigned *);
+#endif
+}
+
+bool syle_ap_step_native(unsigned id, const vmx_nested_glue *nested) {
+    if (!id || !firmware_ap_sync() || !firmware_ap_sample() || !firmware_ap_select_entry(id))
+        return false;
+    firmware_ap_trace_enter(id);
+    bool resumed = false;
+#ifdef SYLE_NESTED_VMX
+    const bool ready = !nested || vmx_nested_glue_resume_cpu(nested, id, &resumed);
+#else
+    (void)nested;
+    const bool ready = true;
+#endif
+    unsigned vector = 0;
+    const bool ok = ready && (resumed || (firmware_ap_prepare_entry(&vector) &&
+                                          firmware_ap_dispatch_burst(false, vector)));
+    firmware_ap_restore_bsp();
+    return firmware_ap_trace_leave(id) && ok;
+}
+
+#ifdef SYLE_AP_FIXED_GROUP
+bool syle_ap_group_native(unsigned count, uint64_t low, uint64_t high, lvs_result *bsp) {
+    unsigned vectors[128]{};
+    if (!count || count > sizeof(vectors) / sizeof(vectors[0]))
+        return false;
+    const auto selected = [&](unsigned id) { return (id < 64 ? low : high) & (UINT64_C(1) << (id % 64)); };
+    for (unsigned id = 1; id < count; ++id) {
+        if (!selected(id))
+            continue;
+        firmware_ap_group_set_id(id);
+        if (!firmware_ap_sample())
+            return firmware_ap_group_fail("prepare.clock_sample");
+        if (!firmware_ap_select_entry(id))
+            return firmware_ap_group_fail("prepare.switch_vmcs");
+        const bool ok = firmware_ap_prepare_entry(&vectors[id]);
+        firmware_ap_restore_bsp();
+        if (!ok)
+            return false;
+    }
+    // The native group joins every submitted job before exit collection.
+    firmware_ap_group_run(low, high, bsp);
+    for (unsigned id = 1; id < count; ++id) {
+        if (!selected(id))
+            continue;
+        if (!firmware_ap_select_entry(id))
+            return firmware_ap_group_fail("collect.switch_vmcs");
+        const bool ok = firmware_ap_group_collect(id, vectors[id]);
+        firmware_ap_restore_bsp();
+        if (!ok)
+            return false;
+    }
+    firmware_ap_group_trace(vectors);
+    // Publish only after all selected receipts have settled successfully.
+    for (unsigned id = 1; id < count; ++id) {
+        if (!selected(id))
+            continue;
+        if (!firmware_ap_select_entry(id))
+            return firmware_ap_group_fail("dispatch.switch_vmcs");
+        const bool ok = firmware_ap_dispatch_burst(true, 0);
+        firmware_ap_restore_bsp();
+        if (!ok)
+            return false;
+    }
+    firmware_ap_group_set_id(1);
+    return true;
+}
+#endif
 #endif
 
 extern "C" {
@@ -256,123 +344,97 @@ extern "C" bool syle_ap_route_vm_ipi(syle_vm_handle vm, unsigned count, unsigned
     return vm.owner && route_ipi(vm, count, sender, high, command, allow_nmi, lookup, delivered);
 }
 
+#if defined(SYLE_AP_NATIVE_ENTRY) || defined(SYLE_AP_CONTINUATION_TEST)
+extern "C" {
+bool firmware_ap_prepare_entry(unsigned *);
+bool firmware_ap_burst_collect(unsigned);
+bool firmware_ap_burst_dispatch(void);
+bool firmware_ap_burst_update(void);
+bool firmware_ap_burst_stopping(void);
+bool firmware_ap_burst_nested(void);
+bool firmware_ap_burst_read(uint32_t, uint64_t *);
+bool firmware_ap_burst_clock(uint64_t *);
+bool firmware_ap_burst_failure(const char *, bool);
+}
+
 namespace {
     struct ap_continuation {
-            const syle_ap_continue_ops &ops;
-            syle_ap_continue_state ap{};
+            firmware_ap_cpu &ap;
+            const bool &handoff;
+            uint64_t &reference;
+            uint64_t *scaled_slots;
+            unsigned cpu_count, vector;
+            bool windows_policy, runtime_smp, collected;
             uint64_t slot_start, continuation_start{};
-            bool collected;
     };
 
-    vm_round_outcome ap_fail(ap_continuation &s, const char *phase, bool current_exit) noexcept {
-        s.ap.failure = phase;
-        s.ap.current_exit = current_exit;
-        (void)s.ops.call(s.ops.ctx, SYLE_AP_REPORT_FAILURE, &s.ap);
+    vm_round_outcome ap_fail(const char *phase, bool current_exit) noexcept {
+        (void)firmware_ap_burst_failure(phase, current_exit);
         return VM_ROUND_FAILED;
     }
 
     vm_round_outcome ap_continue(void *context, uint32_t burst) {
         auto &s = *static_cast<ap_continuation *>(context);
-        const auto call = [&](syle_ap_continue_action action) {
-            return s.ops.call(s.ops.ctx, action, &s.ap);
+        const auto read = [](void *, uint32_t field, uint64_t *value) {
+            return firmware_ap_burst_read(field, value);
         };
-        if (s.ops.runtime_smp && !call(SYLE_AP_UPDATE_TSC))
-            return ap_fail(s, "burst.update_tsc", false);
-
-        const bool ok = (s.collected || call(SYLE_AP_COLLECT)) && call(SYLE_AP_DISPATCH);
-        s.collected = false;
-        s.ap.vector = 0;
-        if (!ok || !call(SYLE_AP_READ_STATE))
-            return VM_ROUND_FAILED;
-        if (s.ap.stop || !s.ap.handoff || !s.ap.runnable)
-            return VM_ROUND_YIELD;
-        if (s.ap.nested && call(SYLE_AP_NESTED_REGISTER))
-            return VM_ROUND_CONTINUE;
-
-        const bool ordinary = s.ap.reason != 40 && s.ap.reason != 52;
-        const bool hpet = s.ap.reason == 48 && (s.ap.operand >> 12) == 0xfed00;
-        const bool high_priority = s.ap.tpr >= 0xd0 && ordinary;
-        if (s.ops.windows_policy && burst < 7 && (hpet || high_priority)) {
-            if (!call(SYLE_AP_SAMPLE_CLOCK))
-                return ap_fail(s, "burst.clock_sample", true);
-            *s.ops.reference = s.ap.reference;
-            if (!s.continuation_start)
-                s.continuation_start = s.ap.reference;
-            if (s.ap.reference - s.continuation_start >= 2500)
-                return VM_ROUND_YIELD;
-            return call(SYLE_AP_PREPARE_ENTRY) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
+        if (s.runtime_smp && s.scaled_slots) {
+            if (!firmware_ap_burst_update())
+                return ap_fail("burst.update_tsc", false);
+            if (s.ap.tsc_sequence)
+                ++*s.scaled_slots;
         }
-        if (burst < 3 && call(SYLE_AP_READ_CLOCK))
+        const bool ok = (s.collected || firmware_ap_burst_collect(s.vector)) && firmware_ap_burst_dispatch();
+        s.collected = false;
+        s.vector = 0;
+        if (!ok)
+            return VM_ROUND_FAILED;
+        const bool stop = firmware_ap_burst_stopping();
+        const bool nested = firmware_ap_burst_nested();
+        if (stop || !s.handoff || !s.ap.runnable)
+            return VM_ROUND_YIELD;
+        const auto reason = s.ap.last_reason;
+        if (nested && syle::vm_runtime::ap_nested_register_exit(reason, nullptr, read))
             return VM_ROUND_CONTINUE;
-        if (s.ops.runtime_smp && s.ap.vcpu_count > 8 && burst < 15 && ordinary) {
-            if (!call(SYLE_AP_SAMPLE_CLOCK))
-                return ap_fail(s, "burst.clock_sample", true);
-            if (s.ap.reference - s.slot_start < 1500) {
-                *s.ops.reference = s.ap.reference;
-                return call(SYLE_AP_PREPARE_ENTRY) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
+
+        const bool ordinary = reason != 40 && reason != 52;
+        const bool hpet = reason == 48 && (s.ap.last_operand >> 12) == 0xfed00;
+        const bool high_priority = s.ap.execution.lapic.irq.tpr >= 0xd0 && ordinary;
+        uint64_t now;
+        if (s.windows_policy && burst < 7 && (hpet || high_priority)) {
+            if (!firmware_ap_burst_clock(&now))
+                return ap_fail("burst.clock_sample", true);
+            s.reference = now;
+            if (!s.continuation_start)
+                s.continuation_start = now;
+            if (now - s.continuation_start >= 2500)
+                return VM_ROUND_YIELD;
+            return firmware_ap_prepare_entry(&s.vector) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
+        }
+        if (burst < 3 && syle::vm_runtime::ap_clock_read_exit(reason, nullptr, read))
+            return VM_ROUND_CONTINUE;
+        if (s.runtime_smp && s.cpu_count > 8 && burst < 15 && ordinary) {
+            if (!firmware_ap_burst_clock(&now))
+                return ap_fail("burst.clock_sample", true);
+            if (now - s.slot_start < 1500) {
+                s.reference = now;
+                return firmware_ap_prepare_entry(&s.vector) ? VM_ROUND_CONTINUE : VM_ROUND_FAILED;
             }
         }
         return VM_ROUND_YIELD;
     }
 }  // namespace
 
-extern "C" bool syle_ap_dispatch_burst(syle_vm_handle vm, const syle_ap_continue_ops *ops, bool collected,
-                                       unsigned vector) {
-    if (!ops || !ops->call || !ops->reference)
+extern "C" bool syle_ap_run_burst(syle_vm_handle vm, firmware_ap_cpu *ap, const bool *handoff, unsigned cpu_count,
+                                  uint64_t *reference, uint64_t *scaled_slots, bool windows_policy, bool runtime_smp,
+                                  bool collected, unsigned vector) {
+    if (!ap || !handoff || !reference)
         return false;
-    ap_continuation state{*ops, {}, *ops->reference, 0, collected};
-    state.ap.vector = vector;
+    ap_continuation state{*ap, *handoff, *reference, scaled_slots, cpu_count, vector,
+                          windows_policy, runtime_smp, collected, *reference};
     return syle_vm_ctx_repeat(vm, 16, ap_continue, &state);
 }
-
-namespace {
-    bool ap_burst_call(void *ctx, syle_ap_continue_action action, syle_ap_continue_state *s) {
-        const auto &runtime = **static_cast<const syle_ap_burst_runtime **>(ctx);
-        const auto &ap = *runtime.ap;
-        switch (action) {
-            case SYLE_AP_UPDATE_TSC:
-                if (runtime.update_tsc) {
-                    if (!runtime.update_tsc())
-                        return false;
-                    if (ap.tsc_sequence)
-                        ++*runtime.scaled_ap_slots;
-                }
-                return true;
-            case SYLE_AP_COLLECT:
-                return runtime.collect(s->vector);
-            case SYLE_AP_DISPATCH:
-                return runtime.dispatch();
-            case SYLE_AP_READ_STATE:
-                s->reason = ap.last_reason;
-                s->operand = ap.last_operand;
-                s->tpr = ap.execution.lapic.irq.tpr;
-                s->vcpu_count = runtime.cpu_count;
-                s->handoff = *runtime.handoff;
-                s->runnable = ap.runnable;
-                s->stop = runtime.stopping && runtime.stopping();
-                s->nested = runtime.nested && runtime.nested();
-                return true;
-            case SYLE_AP_NESTED_REGISTER:
-                return syle::vm_runtime::ap_nested_register_exit(s->reason, nullptr, runtime.read_field);
-            case SYLE_AP_READ_CLOCK:
-                return syle::vm_runtime::ap_clock_read_exit(s->reason, nullptr, runtime.read_field);
-            case SYLE_AP_SAMPLE_CLOCK:
-                return runtime.sample_clock && runtime.sample_clock(&s->reference);
-            case SYLE_AP_PREPARE_ENTRY:
-                return runtime.prepare(&s->vector);
-            case SYLE_AP_REPORT_FAILURE:
-                return runtime.failure(s->failure, s->current_exit);
-        }
-        return false;
-    }
-}
-
-extern "C" bool syle_ap_run_burst(syle_vm_handle vm, const syle_ap_burst_runtime *runtime, bool collected,
-                                  unsigned vector) {
-    const syle_ap_continue_ops ops{&runtime, runtime->reference,
-                                   runtime->windows_policy, runtime->runtime_smp, ap_burst_call};
-    return syle_ap_dispatch_burst(vm, &ops, collected, vector);
-}
+#endif
 
 extern "C" syle_ap_exit_check syle_ap_check_exit(const vm_exit_info *exit, unsigned id, uint64_t page,
                                                  vm_exit_receipt *receipt) {
@@ -394,136 +456,106 @@ extern "C" syle_ap_exit_check syle_ap_check_exit(const vm_exit_info *exit, unsig
 }
 
 namespace {
-    struct ap_entry {
-            const syle_ap_entry_ops &ops;
-            syle_ap_entry_state state{};
-
-            bool call(syle_ap_entry_operation op) {
-                return ops.call(ops.ctx, op, &state);
-            }
-
-            bool fail(const char *phase) {
-                state.failure = phase;
-                (void)call(SYLE_AP_FAIL_ENTRY);
-                return false;
-            }
-
-            bool in_lane(syle_ap_entry_operation op, const char *phase) {
-                if (!call(SYLE_AP_SWITCH_IN))
-                    return fail(phase);
-                const bool ok = call(op);
-                return call(SYLE_AP_SWITCH_OUT) && ok;
-            }
-    };
-}  // namespace
-
-extern "C" bool syle_ap_step(unsigned id, const syle_ap_entry_ops *ops) {
-    if (!id || !ops || !ops->call)
-        return false;
-    ap_entry a{*ops};
-    a.state.id = id;
-    if (!a.call(SYLE_AP_SYNC_CLOCK) || !a.call(SYLE_AP_SAMPLE_TIMER) || !a.call(SYLE_AP_SWITCH_IN))
-        return false;
-    bool ok = a.call(SYLE_AP_TRACE_ENTER);
-#ifdef SYLE_NESTED_VMX
-    if (ok && ops->nested)
-        ok = vmx_nested_glue_resume_cpu(ops->nested, id, &a.state.nested);
-#endif
-    ok = ok && (a.state.nested || (a.call(SYLE_AP_PRIME) && a.call(SYLE_AP_DRAIN)));
-    const bool left = a.call(SYLE_AP_SWITCH_OUT);
-    return a.call(SYLE_AP_TRACE_LEAVE) && left && ok;
-}
-
-extern "C" bool syle_ap_group(unsigned count, uint64_t low_mask, uint64_t high_mask, lvs_result *bsp_outcome,
-                              const syle_ap_entry_ops *ops) {
-    constexpr unsigned capacity = 128;
-    if (!count || count > capacity || !ops || !ops->call)
-        return false;
-    ap_entry a{*ops};
-    a.state.low_mask = low_mask;
-    a.state.high_mask = high_mask;
-    a.state.bsp_outcome = bsp_outcome;
-    unsigned vectors[capacity]{};
-    const auto in_mask = [&](unsigned id) {
-        return (id < 64 ? low_mask : high_mask) & (UINT64_C(1) << (id % 64u));
-    };
-
-    for (unsigned id = 1; id < count; ++id) {
-        if (!in_mask(id))
-            continue;
-        a.state.id = id;
-        if (!a.call(SYLE_AP_SAMPLE_TIMER))
-            return a.fail("prepare.clock_sample");
-        if (!a.in_lane(SYLE_AP_PRIME, "prepare.switch_vmcs"))
-            return false;
-        vectors[id] = a.state.vector;
-    }
-    if (!a.call(SYLE_AP_RUN_GROUP))
-        return false;
-
-    // Settle every entry receipt before dispatch can deliver an IPI to another lane.
-    for (unsigned id = 1; id < count; ++id) {
-        if (!in_mask(id))
-            continue;
-        a.state.id = id;
-        a.state.vector = vectors[id];
-        if (!a.in_lane(SYLE_AP_SETTLE, "collect.switch_vmcs"))
-            return false;
-    }
-    a.state.vectors = vectors;
-    if (!a.call(SYLE_AP_GROUP_TRACE))
-        return false;
-
-    a.state.collected = true;
-    a.state.vector = 0;
-    for (unsigned id = 1; id < count; ++id) {
-        if (!in_mask(id))
-            continue;
-        a.state.id = id;
-        if (!a.in_lane(SYLE_AP_DRAIN, "dispatch.switch_vmcs"))
-            return false;
-    }
-    return true;
-}
-
-extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_result run, unsigned vector,
-                                     const syle_ap_collect_ops *o) {
+template<class Ops>
+bool collect_ap_exit(firmware_ap_cpu *ap, unsigned id, lvs_result run, unsigned vector, const Ops &o) {
     auto &cpu = ap->execution;
-    if (cpu.state.host_dirty || !o->safe()) {
-        o->fatal();
+    if (cpu.state.host_dirty || !o.safe()) {
+        o.fatal();
         return false;
     }
     if (run != LVS_EXIT || cpu.native.entry_status != 1) {
         syle::diag::text("FMG.AP_RUN result="); syle::diag::hex(run);
         syle::diag::text(" entry_status="); syle::diag::hex(cpu.native.entry_status); syle::diag::text("\n");
-        return o->failure("collect.run", false);
+        return o.failure("collect.run", false);
     }
     vm_exit_receipt receipt;
     const auto check = syle_ap_check_exit(&cpu.exit, id, ap->page, &receipt);
     if (check != SYLE_AP_EXIT_VALID)
-        return o->failure(check == SYLE_AP_EXIT_SNAPSHOT ? "collect.exit_snapshot" : "collect.qualification", true);
+        return o.failure(check == SYLE_AP_EXIT_SNAPSHOT ? "collect.exit_snapshot" : "collect.qualification", true);
     ap->last_reason = receipt.reason;
     ap->last_qual = cpu.exit.qualification;
     ap->last_rip = cpu.exit.rip;
-    if (o->debug_pf && cpu.debug_pf.pending &&
-        !vcpu_debug_pf_complete(&cpu.debug_pf, true, receipt.vectoring, nullptr, o->write_field))
-        return o->failure("collect.debug_pf", true);
+    if (o.debug_pf && cpu.debug_pf.pending &&
+        !vcpu_debug_pf_complete(&cpu.debug_pf, true, receipt.vectoring, nullptr, o.write_field))
+        return o.failure("collect.debug_pf", true);
     if (cpu.gp.pending &&
-        !vcpu_gp_complete(&cpu.gp, true, receipt.vectoring, receipt.interruption, nullptr, o->write_field))
-        return o->failure("collect.gp_receipt", true);
+        !vcpu_gp_complete(&cpu.gp, true, receipt.vectoring, receipt.interruption, nullptr, o.write_field))
+        return o.failure("collect.gp_receipt", true);
     if (vector && (!vcpu_event_commit(&cpu.event_commit, &cpu.lapic, vector, true, receipt.reason,
-                                     receipt.vectoring, nullptr, o->write_field) ||
-                   (o->lapic_accepted && !o->lapic_accepted(id, vector))))
-        return o->failure("collect.lapic_receipt", true);
-    if (o->windows_policy) {
+                                     receipt.vectoring, nullptr, o.write_field) ||
+                   !o.accept(id, vector)))
+        return o.failure("collect.lapic_receipt", true);
+    if (o.windows_policy) {
         // Accept the injected vector before sampling handler priority changes.
-        if (cpu.native_paging && !o->sync_paging(&cpu.mode))
-            return o->failure("collect.sync_paging", true);
+        if (cpu.native_paging && !o.sync_paging(&cpu.mode))
+            return o.failure("collect.sync_paging", true);
         if (cpu.tpr.value)
             cpu.lapic.irq.tpr = *cpu.tpr.value;
     }
     return true;
 }
+
+struct fixture_collect : syle_ap_collect_ops {
+    bool accept(unsigned id, unsigned vector) const {
+        return !lapic_accepted || lapic_accepted(id, vector);
+    }
+};
+}
+
+extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_result run, unsigned vector,
+                                     const syle_ap_collect_ops *o) {
+    return collect_ap_exit(ap, id, run, vector, fixture_collect{*o});
+}
+
+#ifdef SYLE_AP_NATIVE_ENTRY
+extern "C" {
+bool firmware_ap_entry_lapic_before(unsigned, unsigned *);
+bool firmware_ap_entry_debug_control(firmware_vcpu_execution *);
+bool firmware_ap_entry_safe(void);
+void firmware_ap_entry_fatal(void);
+bool firmware_ap_entry_write(uint32_t, uint64_t);
+bool firmware_ap_entry_lapic_accepted(unsigned, unsigned);
+bool firmware_ap_entry_sync_paging(cpu_control_state *);
+}
+
+namespace {
+struct native_collect {
+    bool debug_pf, windows_policy;
+    static bool safe() { return firmware_ap_entry_safe(); }
+    static void fatal() { firmware_ap_entry_fatal(); }
+    static bool failure(const char *step, bool current_exit) { return firmware_ap_burst_failure(step, current_exit); }
+    static bool write_field(void *, uint32_t field, uint64_t value) { return firmware_ap_entry_write(field, value); }
+    static bool accept(unsigned id, unsigned vector) { return firmware_ap_entry_lapic_accepted(id, vector); }
+    static bool sync_paging(cpu_control_state *mode) { return firmware_ap_entry_sync_paging(mode); }
+};
+}
+
+extern "C" bool syle_ap_prepare_event_native(firmware_vcpu_execution *cpu, unsigned id, bool handoff, bool debug_pf,
+                                              unsigned *vector) {
+    constexpr auto read = [](void *, uint32_t field, uint64_t *value) {
+        return firmware_ap_burst_read(field, value);
+    };
+    *vector = 0;
+    if (!firmware_vcpu_entry_events_valid(cpu))
+        return firmware_ap_burst_failure("prepare.event_owner", false);
+    if (!vcpu_gp_entry(&cpu->gp, nullptr, read))
+        return firmware_ap_burst_failure("prepare.gp", false);
+    if (debug_pf &&
+        (!firmware_ap_entry_debug_control(cpu) || !vcpu_debug_pf_entry(&cpu->debug_pf, nullptr, read)))
+        return firmware_ap_burst_failure("prepare.debug_pf", false);
+    if ((!debug_pf || !cpu->debug_pf.pending) && !cpu->gp.pending && handoff &&
+        !firmware_ap_entry_lapic_before(id, vector))
+        return firmware_ap_burst_failure("prepare.lapic_before", false);
+    if (!firmware_vcpu_entry_events_valid(cpu))
+        return firmware_ap_burst_failure("prepare.event_owner", false);
+    return true;
+}
+
+extern "C" bool syle_ap_collect_exit_native(firmware_ap_cpu *ap, unsigned id, lvs_result run, unsigned vector,
+                                             bool debug_pf, bool windows_policy) {
+    return collect_ap_exit(ap, id, run, vector, native_collect{debug_pf, windows_policy});
+}
+#endif
 
 extern "C" syle_ap_cpu_exit syle_ap_cpu_exit_view(
     firmware_ap_cpu *ap, bool windows_policy, bool handoff,

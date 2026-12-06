@@ -2,71 +2,133 @@
 #include "../hv/host_mp.hpp"
 #include "../hv/host_parallel.hpp"
 #include "../../hv/core/firmware_ap.h"
+#include "../../hv/core/firmware_vm.h"
 extern "C" {
 #include "../../include/syle/host_log.h"
 }
+#ifdef SYLE_RUNTIME_SMP
+extern "C" {
+bool syle_ap_discard_backoff(unsigned);
+bool syle_ap_is_suspended(unsigned);
+bool syle_ap_resume_suspended(unsigned, bool *);
+bool syle_ap_sample_lapic(unsigned);
+void syle_ap_trace_group_slot(unsigned, bool, bool, uint64_t);
+bool syle_ap_reference_sample(uint64_t *);
+bool syle_ap_sync_group_clock();
+bool syle_ap_group_host_safe();
+void syle_ap_group_host_failed();
+bool syle_ap_prime_lane(unsigned, unsigned, unsigned *);
+lvs_result syle_ap_enter_group_bsp();
+bool syle_ap_enter_lane_zero(unsigned, lvs_result *);
+bool syle_ap_settle_lane(unsigned, lvs_result, unsigned);
+bool syle_ap_publish_lane(unsigned);
+}
+#endif
+
 namespace syle::vm_runtime {
+#ifdef SYLE_RUNTIME_SMP
 namespace {
-bool pick_vcpu(const syle_rp_group_ops &ops, unsigned owner, unsigned &selected) noexcept {
- const unsigned first = owner ? owner : ops.host_cpus; selected = 0;
- if (first >= ops.guest_vcpus) return true;
- const unsigned count = 1u + (ops.guest_vcpus - 1u - first) / ops.host_cpus;
- unsigned cursor = ops.host_cursors[owner];
- if (cursor >= count) return false;
- for (unsigned scanned = 0; scanned < count; scanned++) {
-  const unsigned id = first + cursor * ops.host_cpus;
-  if (++cursor == count) cursor = 0;
-  bool runnable = false;
-  if (!ops.check_candidate(ops.ctx, id, &runnable)) return false;
-  if (runnable) { selected = id; ops.host_cursors[owner] = cursor; return true; }
- }
- return true;
+struct ap_group {
+    firmware_vm &vm;
+    unsigned physical_count, guest_count;
+
+    uint64_t reference() const noexcept { return vm.bsp.firmware_apic.reference; }
+    firmware_ap_cpu &ap(unsigned id) const noexcept { return vm.aps[id - 1]; }
+
+    bool pick(unsigned owner, unsigned &selected) const noexcept {
+        const unsigned first = owner ? owner : physical_count;
+        selected = 0;
+        if (first >= guest_count)
+            return true;
+        const unsigned count = 1 + (guest_count - 1 - first) / physical_count;
+        unsigned cursor = vm.smp.host_cursor[owner];
+        if (cursor >= count)
+            return false;
+        for (unsigned scanned = 0; scanned < count; ++scanned) {
+            const unsigned id = first + cursor * physical_count;
+            if (++cursor == count)
+                cursor = 0;
+            auto &cpu = ap(id);
+            if (syle_ap_discard_backoff(id) || cpu.pause_until > reference())
+                continue;
+            if (!cpu.initialized && !cpu.runnable && cpu.halt_if) {
+                uint8_t vector;
+                if (!syle_ap_sample_lapic(id))
+                    return false;
+                cpu.runnable = guest_apic_select(&cpu.execution.lapic, &vector);
+            }
+            if (!cpu.runnable)
+                continue;
+            selected = id;
+            vm.smp.host_cursor[owner] = cursor;
+            break;
+        }
+        return true;
+    }
+
+    bool run(const unsigned (&ids)[SYLE_RP_MAX_OWNERS], lvs_result *bsp_outcome) const noexcept {
+        unsigned vectors[SYLE_RP_MAX_OWNERS]{};
+        syle_hmp_job jobs[SYLE_RP_MAX_OWNERS]{};
+        static_assert(unsigned(SYLE_RP_MAX_OWNERS) <= unsigned(SYLE_HMP_MAX_LANES));
+        for (unsigned lane = 0; lane < physical_count; ++lane) {
+            if (!ids[lane])
+                continue;
+            if (!syle_ap_prime_lane(lane, ids[lane], &vectors[lane]))
+                return false;
+            jobs[lane].active = true;
+            jobs[lane].vcpu = ids[lane];
+            jobs[lane].tag = vectors[lane];
+        }
+        if (bsp_outcome) {
+            jobs[0].active = true;
+            jobs[0].vcpu = 0;
+        }
+        struct batch { bool bsp, remote_failed{}; } context{bsp_outcome != nullptr};
+        const syle_hmp_group_ops physical{
+            .ctx = &context,
+            .submit = [](void *, unsigned lane, unsigned id, unsigned vector) {
+                syle_hmp_submit_entry(lane, id, vector ? 1 : 2);
+            },
+            .local = [](void *raw, unsigned id, lvs_result *out, bool *) {
+                if (!static_cast<const batch *>(raw)->bsp)
+                    return syle_ap_enter_lane_zero(id, out);
+                *out = syle_ap_enter_group_bsp();
+                return true;
+            },
+            .join = [](void *raw, unsigned lane, lvs_result *out, bool *valid) {
+                if (syle_hmp_wait_entry(lane, out, valid))
+                    return true;
+                static_cast<batch *>(raw)->remote_failed = true;
+                return false;
+            },
+            .safe = [](void *) {
+                if (syle_ap_group_host_safe())
+                    return true;
+                syle_ap_group_host_failed();
+                return false;
+            },
+        };
+        if (!hv_runtime::run_group(jobs, physical_count, physical)) {
+            if (context.remote_failed)
+                syle_ap_group_host_failed();
+            return false;
+        }
+        if (bsp_outcome)
+            *bsp_outcome = jobs[0].result;
+        for (unsigned lane = 0; lane < physical_count; ++lane)
+            if (ids[lane] && !syle_ap_settle_lane(ids[lane], jobs[lane].result, vectors[lane]))
+                return false;
+        record_runtime_overlap(vm.bsp.native, vm.aps, physical_count, ids, bsp_outcome && *bsp_outcome == LVS_EXIT);
+        for (unsigned lane = 0; lane < physical_count; ++lane)
+            if (ids[lane] && !syle_ap_publish_lane(ids[lane]))
+                return false;
+        vm.selected_ap = 1;
+        return true;
+    }
+};
 }
-bool run_round(const syle_rp_group_ops &ops, const unsigned ids[SYLE_RP_MAX_OWNERS], lvs_result *bsp_outcome) noexcept {
- unsigned vectors[SYLE_RP_MAX_OWNERS]{};
- syle_hmp_job jobs[SYLE_RP_MAX_OWNERS]{};
- static_assert(unsigned(SYLE_RP_MAX_OWNERS) <= unsigned(SYLE_HMP_MAX_LANES));
- for (unsigned o = 0; o < ops.host_cpus; o++) {
-  if (!ids[o]) continue;
-  if (!ops.prepare_ap(ops.ctx, o, ids[o], &vectors[o])) return false;
-  jobs[o].active = true; jobs[o].vcpu = ids[o]; jobs[o].tag = vectors[o];
- }
- if (bsp_outcome) { jobs[0].active = true; jobs[0].vcpu = 0; }
- struct batch { const syle_rp_group_ops &ops; bool bsp, remote_failed{}; } context{ops, bsp_outcome != nullptr};
- const syle_hmp_group_ops physical{
-  .ctx = &context,
-  .submit = [](void *, unsigned owner, unsigned id, unsigned vector) { syle_hmp_submit_entry(owner, id, vector ? 1 : 2); },
-  .local = [](void *raw, unsigned id, lvs_result *out, bool *) {
-   const auto &c = *static_cast<batch *>(raw);
-   if (!c.bsp) return c.ops.run_local_ap(c.ops.ctx, id, out);
-   *out = c.ops.run_bsp(c.ops.ctx);
-   return true;
-  },
-  .join = [](void *raw, unsigned owner, lvs_result *out, bool *valid) {
-   if (syle_hmp_wait_entry(owner, out, valid))
-    return true;
-   static_cast<batch *>(raw)->remote_failed = true;
-   return false;
-  },
-  .safe = [](void *raw) {
-   const auto &r = static_cast<batch *>(raw)->ops;
-   if (r.host_safe()) return true;
-   r.fatal();
-   return false;
-  },
- };
- if (!syle::hv_runtime::run_group(jobs, ops.host_cpus, physical)) {
-  if (context.remote_failed) ops.fatal();
-  return false;
- }
- if (bsp_outcome) *bsp_outcome = jobs[0].result;
- for (unsigned o = 0; o < ops.host_cpus; o++)
-  if (ids[o] && !ops.collect_ap_exit(ops.ctx, ids[o], jobs[o].result, vectors[o])) return false;
- record_runtime_overlap(*ops.bsp, ops.aps, ops.host_cpus, ids, bsp_outcome && *bsp_outcome == LVS_EXIT);
- for (unsigned o = 0; o < ops.host_cpus; o++) if (ids[o] && !ops.dispatch_ap_burst(ops.ctx, ids[o])) return false;
- *ops.selected_ap = 1; return true;
-}
-}
+#endif
+
 void record_runtime_overlap(const lvn_context &bsp, const firmware_ap_cpu *aps, unsigned count,
                             const unsigned *ids, bool bsp_exited) noexcept {
  const lvn_context *spans[SYLE_RP_MAX_OWNERS]{};
@@ -92,38 +154,70 @@ void record_runtime_overlap(const lvn_context &bsp, const firmware_ap_cpu *aps, 
  if (participating == count && end > begin && end - begin > 8192u && (end - begin - 8192u) / 2u > unc)
   syle::hv_runtime::record_group_overlap(false);
 }
-bool rp_runtime_group(const syle_rp_group_ops &ops, lvs_result *bsp_outcome) noexcept {
- if (!ops.host_cpus || ops.host_cpus > SYLE_RP_MAX_OWNERS ||
-     (ops.latency_slot && (!ops.sample_tsc || !ops.is_runnable)) || !ops.host_cursors || !ops.clock_sync || !ops.reference ||
-     !ops.check_candidate || !ops.prepare_ap || !ops.run_bsp || !ops.run_local_ap ||
-     !ops.host_safe || !ops.fatal || !ops.collect_ap_exit || !ops.bsp || !ops.aps ||
-     !ops.dispatch_ap_burst || !ops.selected_ap || !ops.should_drop_ap) return false;
- unsigned ids[SYLE_RP_MAX_OWNERS]{}; const unsigned first = bsp_outcome ? 1u : 0u;
- if (!bsp_outcome && !ops.clock_sync()) return false;
- for (unsigned o = first; o < ops.host_cpus; o++) {
-  if (!pick_vcpu(ops, o, ids[o])) return false;
-  if (ids[o] && ops.step_nested_suspended) { bool keep = true; if (!ops.step_nested_suspended(ops.ctx, ids[o], &keep)) return false; if (!keep) ids[o] = 0; }
-  if (ids[o] && ops.latency_slot) ops.latency_slot(ops.ctx, ids[o], true, false, *ops.reference);
- }
- unsigned entered[SYLE_RP_MAX_OWNERS]{};
- if (ops.latency_slot) for (unsigned o = 0; o < ops.host_cpus; o++) entered[o] = ids[o];
- const uint64_t start = *ops.reference, window = ops.guest_vcpus > 32u ? 3500u : 1500u;
- const unsigned budget = ops.guest_vcpus > 32u ? 16u : 4u;
- for (unsigned r = 0; r < budget; r++) {
-  unsigned pend = 0; for (unsigned o = first; o < ops.host_cpus; o++) pend |= ids[o];
-  if (!pend && !bsp_outcome) break;
-  if (!run_round(ops, ids, bsp_outcome)) return false;
-  if (bsp_outcome) break;
-  if (!ops.clock_sync()) return false;
-  if (*ops.reference - start >= window) break;
-  for (unsigned o = first; o < ops.host_cpus; o++) if (ids[o] && ops.should_drop_ap(ops.ctx, ids[o])) ids[o] = 0;
- }
- if (ops.latency_slot && ops.sample_tsc && ops.is_runnable) {
-  uint64_t tsc = 0; if (!ops.sample_tsc(ops.ctx, &tsc)) return false;
-  for (unsigned o = first; o < ops.host_cpus; o++) if (entered[o]) ops.latency_slot(ops.ctx, entered[o], false, ops.is_runnable(ops.ctx, entered[o]), tsc);
- }
- return true;
+#ifdef SYLE_RUNTIME_SMP
+bool run_ap_group(firmware_vm &vm, unsigned physical_count, unsigned guest_count, bool trace_latency,
+                  lvs_result *bsp_outcome) noexcept {
+    if (!physical_count || physical_count > SYLE_RP_MAX_OWNERS ||
+        guest_count > SYLE_GUEST_MAX_VCPUS || !vm.aps)
+        return false;
+    const ap_group group{vm, physical_count, guest_count};
+    unsigned ids[SYLE_RP_MAX_OWNERS]{}, entered[SYLE_RP_MAX_OWNERS]{};
+    const unsigned first = bsp_outcome ? 1 : 0;
+    if (!bsp_outcome && !syle_ap_sync_group_clock())
+        return false;
+    for (unsigned lane = first; lane < physical_count; ++lane) {
+        if (!group.pick(lane, ids[lane]))
+            return false;
+        if (!ids[lane])
+            continue;
+        bool keep = true;
+        if (!syle_ap_resume_suspended(ids[lane], &keep))
+            return false;
+        if (!keep) {
+            ids[lane] = 0;
+            continue;
+        }
+        if (trace_latency) {
+            syle_ap_trace_group_slot(ids[lane], true, false, group.reference());
+            entered[lane] = ids[lane];
+        }
+    }
+    const uint64_t start = group.reference(), window = guest_count > 32 ? 3500 : 1500;
+    const unsigned budget = guest_count > 32 ? 16 : 4;
+    for (unsigned i = 0; i < budget; ++i) {
+        unsigned pending = 0;
+        for (unsigned lane = first; lane < physical_count; ++lane)
+            pending |= ids[lane];
+        if (!pending && !bsp_outcome)
+            break;
+        if (!group.run(ids, bsp_outcome))
+            return false;
+        if (bsp_outcome)
+            break;
+        if (!syle_ap_sync_group_clock())
+            return false;
+        if (group.reference() - start >= window)
+            break;
+        for (unsigned lane = first; lane < physical_count; ++lane) {
+            const unsigned id = ids[lane];
+            if (!id)
+                continue;
+            const auto &ap = group.ap(id);
+            if (syle_ap_is_suspended(id) || !ap.runnable || ap.last_reason == 40 || ap.last_reason == 52)
+                ids[lane] = 0;
+        }
+    }
+    if (trace_latency) {
+        uint64_t tsc{};
+        if (!syle_ap_reference_sample(&tsc))
+            return false;
+        for (unsigned lane = first; lane < physical_count; ++lane)
+            if (const auto id = entered[lane])
+                syle_ap_trace_group_slot(id, false, group.ap(id).runnable, tsc);
+    }
+    return true;
 }
+#endif
 }
 extern "C" {
 void syle_rp_fixed_overlap(const lvn_context *bsp, const firmware_ap_cpu *aps, unsigned count,
@@ -158,5 +252,10 @@ bool syle_rp_release_vcpus(firmware_ap_cpu *aps, unsigned count) {
  }
  return true;
 }
-bool syle_rp_runtime_group(const struct syle_rp_group_ops *ops, enum lvs_result *bsp_outcome) { return ops && syle::vm_runtime::rp_runtime_group(*ops, bsp_outcome); }
+#ifdef SYLE_RUNTIME_SMP
+bool syle_vm_run_ap_group(firmware_vm *vm, unsigned physical_count, unsigned guest_count, bool trace_latency,
+                         lvs_result *bsp_outcome) {
+    return vm && syle::vm_runtime::run_ap_group(*vm, physical_count, guest_count, trace_latency, bsp_outcome);
+}
+#endif
 }

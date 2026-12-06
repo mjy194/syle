@@ -14,12 +14,9 @@ typedef bool (*syle_entry_write)(void *, uint32_t, uint64_t);
 struct syle_ap_event_ops {
     syle_entry_read read;
     syle_entry_write write;
-    bool (*failure)(const char *, bool);
-    bool (*lapic_before)(unsigned, unsigned *);
-    bool (*debug_control)(struct firmware_vcpu_execution *);
 };
 bool syle_ap_msr_gp(struct firmware_vcpu_execution *, bool, const struct syle_ap_event_ops *);
-bool syle_ap_prepare_event(struct firmware_vcpu_execution *, unsigned, bool, unsigned *, const struct syle_ap_event_ops *);
+bool syle_ap_prepare_event_native(struct firmware_vcpu_execution *, unsigned, bool handoff, bool debug_pf, unsigned *);
 struct syle_l2_event_ops {
     void (*pmu)(struct lvn_context *, struct guest_apic *);
     bool (*poll)(unsigned, uint64_t *);

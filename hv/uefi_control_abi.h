@@ -4,7 +4,6 @@
 #include "uefi_platform_abi.h"
 #include "../hvpp/hv/host_lane.h"
 #include "../hvpp/hv/instance.h"
-#include "../hvpp/vm/uefi_round_driver.h"
 #include "../hvpp/mach/uefi_control_state.h"
 
 #ifdef __cplusplus
@@ -27,8 +26,6 @@ struct frfb_state;
 
 /* All storage is VM-owner serialized. Provider/context outlive the binding. */
 struct syle_uefi_control_io {
-    /* First member: management and execution share one context identity. */
-    struct syle_uefi_round_io round;
     void *ctx;
     struct firmware_control *state;
     const struct sg_memory_ops *memory_ops;
@@ -37,6 +34,8 @@ struct syle_uefi_control_io {
     void (*fatal)(void);
     /* Borrowed live data (active_vcpus is null for a fixed-count profile). */
     const uint8_t *const *disk_seed;
+    /* Same live entry counter used by the VM execution path. */
+    const uint64_t *entry_observed;
     const unsigned *active_vcpus;
     const bool *nested_enabled;
     unsigned lane_capacity, default_vcpus;

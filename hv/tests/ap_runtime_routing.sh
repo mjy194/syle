@@ -9,6 +9,7 @@ for c in firmware_timer_100m_mmio firmware_timer_100m; do
         -c "$here/../$c.c" -o "$tmp/$c.o"
 done
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
+    -DSYLE_AP_NATIVE_ENTRY -DSYLE_AP_FIXED_GROUP -DSYLE_NESTED_VMX \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$here/ap_runtime_routing.cpp" "$vm/ap_runtime.cpp" "$vm/vcpu/lapic.cpp" "$tmp/firmware_timer_100m_mmio.o" "$tmp/firmware_timer_100m.o" -o "$tmp/test"
 "$tmp/test"

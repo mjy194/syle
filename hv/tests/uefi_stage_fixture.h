@@ -1,24 +1,41 @@
 #pragma once
 #include "../../hvpp/vm/uefi_round_driver.h"
 
-static bool stage_yes(void *ctx) { (void)ctx; return true; }
-static enum vm_round_outcome stage_pass(void *ctx) { (void)ctx; return VM_ROUND_CONTINUE; }
-static void stage_plan(void *ctx, struct syle_uefi_peer_plan *p) { (void)ctx; (void)p; }
-static enum syle_uefi_primary_route stage_route(void *ctx) { (void)ctx; return SYLE_UEFI_PRIMARY_NATIVE; }
-static enum vm_round_outcome stage_enter(void *ctx, uint64_t budget, uint64_t *used) {
-    (void)ctx; (void)budget; (void)used;
-    return VM_ROUND_CONTINUE;
+bool syle_round_begin(struct firmware_vm *vm) { return vm != NULL; }
+bool syle_round_service_devices(struct firmware_vm *vm) { return vm != NULL; }
+bool syle_round_peer_backoff(struct firmware_vm *vm,unsigned id) { (void)vm; (void)id; return false; }
+struct syle_uefi_peer_state syle_round_peer_state(const struct firmware_vm *vm,unsigned id) {
+    (void)vm; (void)id; return (struct syle_uefi_peer_state){0};
 }
-static void stage_completion(void *ctx, struct syle_uefi_peer_completion *p) { (void)ctx; (void)p; }
-static bool stage_dispatch(void *ctx, uint64_t reason) { (void)ctx; (void)reason; return true; }
-static void stage_fail(void *ctx, unsigned line) { assert(ctx && line); }
+bool syle_round_peer_poll(unsigned id) { (void)id; return false; }
+void syle_round_peer_pmu(struct firmware_ap_cpu *ap) { (void)ap; }
+bool guest_apic_select(const struct guest_apic *apic,uint8_t *v) { (void)apic; (void)v; assert(false); return false; }
+void syle_round_note_parked(struct firmware_vm *vm) { (void)vm; }
+bool syle_round_prepare_nested(struct firmware_vm *vm, bool *idle) { (void)vm; (void)idle; return false; }
+void syle_round_note_nested_entry(struct firmware_vm *vm) { (void)vm; }
+enum vm_round_outcome syle_round_enter_native(struct firmware_vm *vm, uint64_t budget, uint64_t *used) {
+    (void)vm; (void)budget; (void)used; return VM_ROUND_CONTINUE;
+}
+bool syle_round_dispatch_primary(struct firmware_vm *vm, uint64_t reason) { (void)vm; (void)reason; return true; }
+void syle_round_after_exit_diagnostics(struct firmware_vm *vm) { (void)vm; }
+bool syle_round_platform_poweroff(struct firmware_vm *vm) { (void)vm; return false; }
+void syle_round_failure(struct firmware_vm *vm, unsigned line) { assert(vm && line); }
 
-static struct syle_uefi_round_io stage_fixture(struct firmware_vm *vm) {
-    static uint64_t observed;
-    static uint32_t resume;
-    return (struct syle_uefi_round_io){
-        vm, &vm->smp, &resume, &observed, stage_yes, stage_yes, stage_pass, stage_plan, stage_route,
-        stage_yes, stage_yes, stage_enter, NULL, NULL, stage_completion,
-        stage_dispatch, stage_pass, stage_fail,
-    };
+#ifndef STAGE_TEST_PEER
+struct syle_uefi_round_caps syle_round_capabilities(const struct firmware_vm *vm) {
+    (void)vm; return (struct syle_uefi_round_caps){0};
 }
+bool syle_round_step_peer(struct firmware_vm *vm) { (void)vm; return false; }
+bool syle_round_run_runtime_group(struct firmware_vm *vm) { (void)vm; return false; }
+bool syle_round_run_fixed_group(struct firmware_vm *vm, uint64_t low, uint64_t high) {
+    (void)vm; (void)low; (void)high; return false;
+}
+#endif
+#ifndef STAGE_TEST_BURST
+bool syle_round_clock_eligible(const struct firmware_vm *vm) { (void)vm; return false; }
+bool syle_round_clock_enter(struct firmware_vm *vm) { (void)vm; return false; }
+bool firmware_bsp_dispatch(uint64_t reason) { (void)reason; return false; }
+bool syle_vm_ctx_burst(struct syle_vm_handle h,const struct vm_burst_ops *o,uint32_t limit,uint64_t *n,uint64_t *used){
+    (void)h; (void)o; (void)limit; (void)n; (void)used; assert(false); return false;
+}
+#endif

@@ -1,4 +1,5 @@
 #include "../../hvpp/vm/ap_runtime.h"
+#include "../../hvpp/hv/vmx/nested/vmx_nested_glue.h"
 extern "C" {
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/firmware_timer_100m_mmio.h"
@@ -25,52 +26,89 @@ namespace {
     }
 
     struct group_fixture {
-            unsigned primes{}, settles{}, drains{}, failures{}, owner{};
-            bool launched{}, traced{}, reject_receipt{}, reject_restore{};
-    };
+            unsigned primes{}, settles{}, drains{}, failures{}, owner{}, syncs{}, samples{}, nested_calls{};
+            bool launched{}, reject_receipt{}, reject_restore{}, nested{}, nested_fail{};
+    } group;
 
-    bool group_call(void *raw, syle_ap_entry_operation op, syle_ap_entry_state *s) {
-        auto &f = *static_cast<group_fixture *>(raw);
-        switch (op) {
-            case SYLE_AP_SAMPLE_TIMER:
-                assert(!f.launched);
-                return true;
-            case SYLE_AP_SWITCH_IN:
-                assert(!f.owner);
-                f.owner = s->id;
-                return true;
-            case SYLE_AP_SWITCH_OUT:
-                assert(f.owner == s->id);
-                f.owner = 0;
-                return !f.reject_restore;
-            case SYLE_AP_PRIME:
-                assert(!f.launched && f.owner == s->id);
-                ++f.primes;
-                s->vector = 0x30 + s->id;
-                return true;
-            case SYLE_AP_RUN_GROUP:
-                assert(!f.owner && f.primes == 2);
-                f.launched = true;
-                return true;
-            case SYLE_AP_SETTLE:
-                assert(f.launched && f.owner == s->id && s->vector == 0x30 + s->id && !f.drains);
-                ++f.settles;
-                return !(f.reject_receipt && s->id == 65);
-            case SYLE_AP_GROUP_TRACE:
-                assert(f.settles == 2 && !f.owner && s->vectors[1] == 0x31 && s->vectors[65] == 0x71);
-                f.traced = true;
-                return true;
-            case SYLE_AP_DRAIN:
-                assert(f.traced && s->collected && !s->vector && f.owner == s->id);
-                ++f.drains;
-                return true;
-            case SYLE_AP_FAIL_ENTRY:
-                ++f.failures;
-                return false;
-            default:
-                assert(false);
-                return false;
+    using fmp_cpu_mask = __uint128_t;
+    constexpr unsigned FW_CPU_COUNT = 66;
+    constexpr auto fmp_cpu_bit(unsigned id) { return fmp_cpu_mask{1} << id; }
+    struct { unsigned selected_ap{}; } firmware_vm;
+    struct {
+            struct { lvs_result run{LVS_EXIT}; } aps[FW_CPU_COUNT - 1];
+    } host_pool;
+    vmx_nested_glue nested_glue() { return {}; }
+    bool clock_sync() { ++group.syncs; return true; }
+    extern "C" bool firmware_ap_sample() { assert(!group.launched); ++group.samples; return true; }
+    extern "C" bool vmx_nested_glue_resume_cpu(const vmx_nested_glue *, unsigned id, bool *nested) {
+        assert(id == group.owner && group.syncs == 1 && group.samples == 1);
+        ++group.nested_calls;
+        *nested = group.nested;
+        return !group.nested_fail;
+    }
+    bool switch_vmcs(uint64_t from, uint64_t to) {
+        const auto id = firmware_vm.selected_ap;
+        if (from == 1 && to == 2) {
+            assert(!group.owner);
+            group.owner = id;
+            return true;
         }
+        assert(from == 2 && to == 1 && group.owner == id);
+        group.owner = 0;
+        return !group.reject_restore;
+    }
+    struct fatal_restore {};
+    [[noreturn]] void fatal() { throw fatal_restore{}; }
+    bool firmware_ap_failure(const char *, bool current_exit) {
+        assert(!current_exit);
+        ++group.failures;
+        return false;
+    }
+    extern "C" bool firmware_ap_prepare_entry(unsigned *vector) {
+        assert(!group.launched && group.owner == firmware_vm.selected_ap);
+        ++group.primes;
+        *vector = 0x30 + group.owner;
+        return true;
+    }
+    void fmp_l1_group_run(fmp_cpu_mask mask, lvs_result *bsp_outcome) {
+        assert(mask == (fmp_cpu_bit(1) | fmp_cpu_bit(65)) && !group.owner && group.primes == 2);
+        group.launched = true;
+        if (bsp_outcome)
+            *bsp_outcome = LVS_EXIT;
+    }
+    bool firmware_ap_collect_exit(lvs_result run, unsigned vector) {
+        assert(run == LVS_EXIT && group.launched && group.owner == firmware_vm.selected_ap &&
+               vector == 0x30 + group.owner && !group.drains);
+        ++group.settles;
+        return !(group.reject_receipt && group.owner == 65);
+    }
+    extern "C" bool firmware_ap_dispatch_burst(bool collected, unsigned vector) {
+        assert(group.owner == firmware_vm.selected_ap);
+        if (collected)
+            assert(group.settles == 2 && !vector);
+        else
+            assert(group.nested_calls == 1 && vector == 0x30 + group.owner);
+        ++group.drains;
+        return true;
+    }
+    extern "C" bool firmware_ap_sync() { return clock_sync(); }
+    extern "C" void firmware_ap_group_set_id(unsigned id) { firmware_vm.selected_ap = id; }
+    extern "C" bool firmware_ap_select_entry(unsigned id) {
+        firmware_ap_group_set_id(id);
+        return switch_vmcs(1, 2);
+    }
+    extern "C" void firmware_ap_restore_bsp() { if (!switch_vmcs(2, 1)) fatal(); }
+    extern "C" void firmware_ap_trace_enter(unsigned) {}
+    extern "C" bool firmware_ap_trace_leave(unsigned) { return true; }
+    extern "C" bool firmware_ap_group_fail(const char *where) { return firmware_ap_failure(where, false); }
+    extern "C" void firmware_ap_group_run(uint64_t low, uint64_t high, lvs_result *bsp) {
+        fmp_l1_group_run((fmp_cpu_mask{high} << 64) | low, bsp);
+    }
+    extern "C" bool firmware_ap_group_collect(unsigned id, unsigned v) {
+        return firmware_ap_collect_exit(host_pool.aps[id - 1].run, v);
+    }
+    extern "C" void firmware_ap_group_trace(const unsigned *vectors) {
+        assert(vectors[1] == 0x31 && vectors[65] == 0x71 && !group.owner);
     }
     struct startup_fixture {
             unsigned selected{3}, resets{}, writes{}, restore_failed{}, fail_write{};
@@ -257,15 +295,31 @@ int main() {
     assert(!syle_ap_lapic_poll(&lapics[0], 9, 10, &backlog, 0, &now, nullptr) && now == 11);
     assert(!syle_ap_lapic_poll(&lapics[0], UINT64_MAX, 0, &backlog, 0, &now, nullptr) && now == 11);
 
-    group_fixture f{};
-    assert(syle_ap_route_vm_ipi({&f, 1}, 4, 0, 1u << 24, 0x41, false, lookup, nullptr));
-    const syle_ap_entry_ops ops{&f, group_call, nullptr};
-    assert(syle_ap_group(66, 2, 2, nullptr, &ops) && f.drains == 2 && !f.owner);
-    f = {};
-    f.reject_receipt = true;
-    assert(!syle_ap_group(66, 2, 2, nullptr, &ops) && f.settles == 2 && !f.drains && !f.owner);
-    f = {};
-    f.reject_restore = true;
-    assert(!syle_ap_group(66, 2, 2, nullptr, &ops) && !f.launched && !f.owner);
+    assert(syle_ap_route_vm_ipi({&group, 1}, 4, 0, 1u << 24, 0x41, false, lookup, nullptr));
+
+    lvs_result outcome{};
+    assert(syle_ap_group_native(FW_CPU_COUNT, 2, 2, &outcome) && outcome == LVS_EXIT && group.drains == 2 && !group.owner &&
+           firmware_vm.selected_ap == 1);
+    group = {};
+    group.reject_receipt = true;
+    assert(!syle_ap_group_native(FW_CPU_COUNT, 2, 2, nullptr) && group.settles == 2 && !group.drains && !group.owner);
+    group = {};
+    group.reject_restore = true;
+    try {
+        (void)syle_ap_group_native(FW_CPU_COUNT, 2, 2, nullptr);
+        assert(false);
+    } catch (const fatal_restore &) {
+        assert(!group.launched && !group.owner);
+    }
+    for (unsigned variant = 0; variant < 3; ++variant) {
+        group = {};
+        group.nested = variant == 1;
+        group.nested_fail = variant == 2;
+        firmware_vm.selected_ap = 1;
+        const auto glue = nested_glue();
+        assert(syle_ap_step_native(firmware_vm.selected_ap, &glue) == !group.nested_fail);
+        assert(group.nested_calls == 1 && group.primes == unsigned(variant == 0) &&
+               group.drains == group.primes && !group.owner);
+    }
     std::puts("AP runtime: targeted IPI and NMI policy, clock bounds, all-group receipt barriers, and INIT/SIPI receipt publication PASS");
 }

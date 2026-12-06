@@ -1,43 +1,112 @@
 #include "ap_instruction_route.h"
+
+#ifdef SYLE_AP_NATIVE_ENTRY
+extern "C" {
+#include "../../hv/core/firmware_ap.h"
 #include "../../hv/firmware_cpu_mode.h"
 
-bool syle_route_ap_instruction(const struct syle_ap_instruction_route *o,const char **step){
- if(o->reason==52)return o->timer();
- if(o->reason==48)return o->mmio();
- if(o->reason==0&&o->debug_pf)return o->debug_pf();
- uint64_t length;
- if(!o->read(0x440c,&length)){*step="dispatch.read_length";return false;}
- if(!length||length>15){*step="dispatch.invalid_length";return false;}
- auto instruction=o->instruction(length);
- const auto index=static_cast<uint32_t>(o->gpr[2]);
- switch(o->reason){
- case 10:return cpu_instruction_cpuid(&instruction,o->io,o->cpuid);
- case 12:return o->halt(length);
- case 14:return o->handoff&&o->ia32e&&o->invlpg(o->gpr,o->rip,o->qualification,length,o->scaled_tsc);
- case 15:if(o->rdpmc)return o->rdpmc(length);break;
- case 16:return o->tsc_handles(o->reason,index)&&o->tsc(&instruction);
- case 28:return o->cr(length,o->qualification);
- case 29:return o->dr(length,o->qualification);
- case 30:if(o->handoff)return o->pio(&instruction);break;
- case 31:case 32:
-  if(o->nested_enabled&&o->reason==31&&o->nested_msr(o->gpr[2]))return o->nested(&instruction);
-  if(o->tsc_handles(o->reason,index))return o->tsc(&instruction);
-  return o->msr(&instruction);
- case 40:return o->pause(length);
- case 54:return o->cache(length,o->qualification);
- case 55:
-  if(o->xcr0_write){
-   uint64_t flags;
-   if(length!=3||!(o->cr4&FCM_OSXSAVE)||!o->read(0x6820,&flags))return false;
-   const uint64_t value=(uint64_t(static_cast<uint32_t>(o->gpr[3]))<<32)|static_cast<uint32_t>(o->gpr[0]);
-   if(!o->xcr0_write(o->xcr0,index,value))return o->gp();
-   return (!(flags&0x10000)||o->write(0x6820,flags&~UINT64_C(0x10000)))&&o->write(0x681e,o->rip+length);
-  }
-  break;
- default:
-  if(o->nested_enabled&&((o->reason>=19&&o->reason<=27)||o->reason==50||o->reason==53))
-   return o->nested(&instruction);
-  break;
- }
- *step="dispatch.unhandled_exit";return false;
+extern const cpu_instruction_io firmware_ap_instruction_io;
+cpu_instruction firmware_ap_instruction(uint64_t length);
+bool firmware_ap_burst_read(uint32_t field, uint64_t *value);
+bool firmware_ap_entry_write(uint32_t field, uint64_t value);
+bool firmware_ap_timer_exit(void);
+bool firmware_ap_mmio(void);
+bool firmware_ap_route_debug_pf(void);
+bool firmware_ap_cr_exit(uint64_t length, uint64_t qualification);
+bool firmware_ap_cache_exit(uint64_t length, uint64_t qualification);
+bool firmware_ap_debug_exit(uint64_t length, uint64_t qualification);
+bool firmware_ap_halt_exit(uint64_t length);
+bool firmware_ap_pause_exit(uint64_t length);
+bool firmware_ap_pio_exit(const cpu_instruction *);
+bool firmware_ap_cpuid_query(void *, uint32_t, uint32_t, cpu_cpuid_result *);
+bool firmware_ap_route_tsc(uint64_t reason, uint32_t msr);
+bool firmware_ap_tsc_exit(const cpu_instruction *);
+bool firmware_ap_msr_exit(const cpu_instruction *);
+bool firmware_ap_route_nested_msr(uint32_t index);
+bool firmware_ap_route_nested(const cpu_instruction *);
+bool firmware_ap_route_invlpg(const uint64_t *, uint64_t rip, uint64_t qualification, unsigned length, bool scaled);
+bool firmware_ap_route_rdpmc(uint64_t length);
+bool firmware_ap_msr_gp(void);
 }
+
+bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_enabled, bool debug_pf,
+                               bool windows_policy, bool runtime_smp, const char **step) {
+    const auto reason = ap->last_reason;
+    const auto rip = ap->last_rip;
+    const auto qualification = ap->last_qual;
+    const auto cr4 = ap->execution.mode.cr4;
+    const bool ia32e = ap->execution.mode.ia32e;
+    auto *gpr = ap->execution.native.gpr;
+
+    if (reason == 52)
+        return firmware_ap_timer_exit();
+    if (reason == 48)
+        return firmware_ap_mmio();
+    if (!reason && debug_pf)
+        return firmware_ap_route_debug_pf();
+    uint64_t length;
+    if (!firmware_ap_burst_read(0x440c, &length)) {
+        *step = "dispatch.read_length";
+        return false;
+    }
+    if (!length || length > 15) {
+        *step = "dispatch.invalid_length";
+        return false;
+    }
+    auto instruction = firmware_ap_instruction(length);
+    const auto index = static_cast<uint32_t>(gpr[2]);
+    switch (reason) {
+        case 10:
+            return cpu_instruction_cpuid(&instruction, &firmware_ap_instruction_io, firmware_ap_cpuid_query);
+        case 12:
+            return firmware_ap_halt_exit(length);
+        case 14:
+            return handoff && ia32e && firmware_ap_route_invlpg(gpr, rip, qualification, length,
+                windows_policy ? ap->win_tsc.sequence != 0 : runtime_smp && ap->tsc_sequence != 0);
+        case 15:
+            if (windows_policy)
+                return firmware_ap_route_rdpmc(length);
+            break;
+        case 16:
+            return firmware_ap_route_tsc(reason, index) && firmware_ap_tsc_exit(&instruction);
+        case 28:
+            return firmware_ap_cr_exit(length, qualification);
+        case 29:
+            return firmware_ap_debug_exit(length, qualification);
+        case 30:
+            if (handoff)
+                return firmware_ap_pio_exit(&instruction);
+            break;
+        case 31:
+        case 32:
+            if (nested_enabled && reason == 31 && firmware_ap_route_nested_msr(index))
+                return firmware_ap_route_nested(&instruction);
+            if (firmware_ap_route_tsc(reason, index))
+                return firmware_ap_tsc_exit(&instruction);
+            return firmware_ap_msr_exit(&instruction);
+        case 40:
+            return firmware_ap_pause_exit(length);
+        case 54:
+            return firmware_ap_cache_exit(length, qualification);
+        case 55:
+            if (windows_policy) {
+                uint64_t flags;
+                if (length != 3 || !(cr4 & FCM_OSXSAVE) || !firmware_ap_burst_read(0x6820, &flags))
+                    return false;
+                const uint64_t value = (uint64_t(static_cast<uint32_t>(gpr[3])) << 32) |
+                                       static_cast<uint32_t>(gpr[0]);
+                if (!fcm_xcr0_write(&ap->execution.native.guest_xcr0, index, value))
+                    return firmware_ap_msr_gp();
+                return (!(flags & 0x10000) || firmware_ap_entry_write(0x6820, flags & ~UINT64_C(0x10000))) &&
+                       firmware_ap_entry_write(0x681e, rip + length);
+            }
+            break;
+        default:
+            if (nested_enabled && ((reason >= 19 && reason <= 27) || reason == 50 || reason == 53))
+                return firmware_ap_route_nested(&instruction);
+            break;
+    }
+    *step = "dispatch.unhandled_exit";
+    return false;
+}
+#endif

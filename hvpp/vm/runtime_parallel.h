@@ -9,32 +9,12 @@ extern "C" {
 #include "../hv/arch_state.h"
 enum { SYLE_RP_MAX_OWNERS = 128 };
 struct firmware_ap_cpu;
-struct syle_rp_group_ops {
- void *ctx; unsigned host_cpus, guest_vcpus; unsigned *host_cursors;
- bool (*clock_sync)(void);
- const uint64_t *reference;
- bool (*check_candidate)(void *, unsigned, bool *);
- bool (*step_nested_suspended)(void *, unsigned, bool *);
- void (*latency_slot)(void *, unsigned, bool, bool, uint64_t);
- bool (*sample_tsc)(void *, uint64_t *);
- bool (*is_runnable)(void *, unsigned);
- bool (*prepare_ap)(void *, unsigned, unsigned, unsigned *);
- /* Once submitted, every remote owner must be joined before returning. */
- enum lvs_result (*run_bsp)(void *);
- bool (*run_local_ap)(void *, unsigned, enum lvs_result *);
- bool (*host_safe)(void);
- void (*fatal)(void);
- bool (*collect_ap_exit)(void *, unsigned, enum lvs_result, unsigned);
- const struct lvn_context *bsp;
- const struct firmware_ap_cpu *aps;
- bool (*dispatch_ap_burst)(void *, unsigned);
- unsigned *selected_ap;
- bool (*should_drop_ap)(void *, unsigned);
-};
+struct firmware_vm;
 void syle_rp_fixed_overlap(const struct lvn_context *, const struct firmware_ap_cpu *, unsigned count,
                            __uint128_t entered, bool nested);
 bool syle_rp_release_vcpus(struct firmware_ap_cpu *, unsigned guest_vcpus);
-bool syle_rp_runtime_group(const struct syle_rp_group_ops *ops, enum lvs_result *bsp_outcome);
+bool syle_vm_run_ap_group(struct firmware_vm *, unsigned physical_count, unsigned guest_count,
+                         bool trace_latency, enum lvs_result *bsp_outcome);
 #ifdef __cplusplus
 }
 #endif

@@ -10,6 +10,7 @@ VM_TEST_FIXTURE(firmware_vm,0);
 static const uint8_t disk_data[] = {0};
 static const uint8_t *disk_bytes = disk_data;
 static unsigned prepares, releases, acquires, closes;
+static uint64_t observed;
 static int fake_prepare(void *context, uint64_t profile) {
     assert(context == &firmware_vm && profile == 1);
     assert(firmware_vm.control.installed && firmware_vm.selected_ap == 1);
@@ -25,7 +26,9 @@ static int fake_stop(void *context) { assert(context == &firmware_vm); return 0;
 static int fake_start(void *context){
  assert(context == &firmware_vm);
  struct vm_run_result result;
- assert(syle_vm_run(&syle_uefi_control_provider()->round,&result)&&result.consumed==64&&result.outcome==VM_ROUND_YIELD);
+ assert(!syle_vm_run(syle_uefi_control_provider(),&result)&&result.outcome==VM_ROUND_FAILED);
+ assert(syle_vm_run(&firmware_vm,&result)&&result.consumed==64&&result.outcome==VM_ROUND_YIELD);
+ assert(observed == 64);
  assert(hv_disable()==-SYLE_GUEST_EBUSY);return 0;
 }
 static int fake_release(void *context) { assert(context == &firmware_vm); assert(syle_vm_unbind_devices()); releases++; return 0; }
@@ -47,14 +50,14 @@ int main(void) {
     assert(!syle_uefi_machine_install());
     assert(hv_enable() == 0 && hv_enable() == 0 && acquires == 1);
     struct vm_run_result rejected;
-    assert(!syle_vm_run(&syle_uefi_control_provider()->round,&rejected)&&rejected.outcome==VM_ROUND_FAILED);
+    assert(!syle_vm_run(&firmware_vm,&rejected)&&rejected.outcome==VM_ROUND_FAILED);
     int64_t handle = hv_management_call(SYLE_GUEST_CREATE, 0, 1);
     assert(handle > 0 && prepares == 1);
     assert(hv_management_call(SYLE_GUEST_START,handle,0)==0);
     assert(hv_management_call(SYLE_GUEST_STOP,handle,0)==0);
     assert(hv_management_call(SYLE_GUEST_DESTROY, handle, 0) == 0);
     assert(releases == 1 && acquires == 1 && closes == 0);
-    assert(!syle_vm_run(&syle_uefi_control_provider()->round,&rejected)&&rejected.outcome==VM_ROUND_FAILED);
+    assert(!syle_vm_run(&firmware_vm,&rejected)&&rejected.outcome==VM_ROUND_FAILED);
     handle = hv_management_call(SYLE_GUEST_CREATE, 0, 1);
     assert(handle > 0 && prepares == 2 && acquires == 1 && closes == 0);
     assert(hv_disable() == 0 && releases == 2 && closes == 1);

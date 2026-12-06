@@ -10,11 +10,11 @@ for config in default windows runtime; do
       runtime) flags='-DSYLE_RUNTIME_SMP -DSYLE_GUEST_SMP -DSYLE_GUEST_VCPU_COUNT=4 -DSYLE_HOST_PARALLEL -DSYLE_NESTED_VMX';;
     esac
     python3 "$here/../../tools/host_cc.py" -std=c11 -DSYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -fsanitize=undefined \
-        -fno-sanitize-recover=undefined $flags -I"$build" "$here/firmware_install.c" "$here/uefi_machine_control_stub.c" "$here/uefi_host_mp_stub.cpp" "$here/../../hvpp/mach/umach.cpp" "$here/../../hvpp/vm/uefi_round_driver.cpp" -o "$build/test"
+        -fno-sanitize-recover=undefined $flags -I"$build" "$here/firmware_install.c" "$here/uefi_machine_control_stub.c" "$here/uefi_host_mp_stub.cpp" "$here/../../hvpp/mach/umach.cpp" -o "$build/test"
     "$build/test"
     python3 "$here/../../tools/host_cc.py" -std=c11 -DSYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $flags -I"$build" \
-        "$here/firmware_registration.c" "$here/uefi_machine_control_stub.c" "$here/uefi_host_mp_stub.cpp" "$here/../../hvpp/mach/umach.cpp" "$here/../../hvpp/vm/uefi_round_driver.cpp" "$here/../core/instance.c" \
+        "$here/firmware_registration.c" "$here/uefi_machine_control_stub.c" "$here/uefi_host_mp_stub.cpp" "$here/../../hvpp/mach/umach.cpp" "$here/../core/instance.c" \
         "$here/../../hvpp/vm/guest_control.c" "$here/../../hvpp/hv/hv.cpp" \
         "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vm/vclock.cpp" "$here/../../hvpp/vm/scheduler.cpp" "$here/../../hvpp/vm/exit_dispatch.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/vmm_cpu.cpp" "$here/../../hvpp/compat/cpu_bridge.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" "$here/../../hvpp/compat/legacy_bridge.cpp" \
         "$here/../../hvpp/compat/device_bridge.cpp" \

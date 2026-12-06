@@ -78,89 +78,13 @@ extern "C" {
     };
     bool syle_ap_reset_cpu(const struct syle_ap_reset *);
 
-    enum syle_ap_continue_action {
-        SYLE_AP_UPDATE_TSC,
-        SYLE_AP_COLLECT,
-        SYLE_AP_DISPATCH,
-        SYLE_AP_READ_STATE,
-        SYLE_AP_NESTED_REGISTER,
-        SYLE_AP_READ_CLOCK,
-        SYLE_AP_SAMPLE_CLOCK,
-        SYLE_AP_PREPARE_ENTRY,
-        SYLE_AP_REPORT_FAILURE
-    };
-
-    struct syle_ap_continue_state {
-            uint64_t reason, operand, reference;
-            unsigned tpr, vcpu_count, vector;
-            bool handoff, runnable, stop, nested, scaled;
-            const char *failure;
-            bool current_exit;
-    };
-
-    struct syle_ap_continue_ops {
-            void *ctx;
-            uint64_t *reference;
-            bool windows_policy, runtime_smp;
-            bool (*call)(void *, enum syle_ap_continue_action, struct syle_ap_continue_state *);
-    };
-
-    bool syle_ap_dispatch_burst(struct syle_vm_handle, const struct syle_ap_continue_ops *, bool collected,
-                                unsigned vector);
-
-    struct syle_ap_burst_runtime {
-            struct firmware_ap_cpu *ap;
-            const bool *handoff;
-            unsigned cpu_count;
-            uint64_t *reference;
-            uint64_t *scaled_ap_slots;
-            bool windows_policy, runtime_smp;
-            bool (*update_tsc)(void);
-            bool (*collect)(unsigned vector);
-            bool (*dispatch)(void);
-            bool (*stopping)(void);
-            bool (*nested)(void);
-            bool (*read_field)(void *, uint32_t, uint64_t *);
-            bool (*sample_clock)(uint64_t *);
-            bool (*prepare)(unsigned *vector);
-            bool (*failure)(const char *, bool current_exit);
-    };
-    bool syle_ap_run_burst(struct syle_vm_handle, const struct syle_ap_burst_runtime *, bool collected, unsigned vector);
-
-    enum syle_ap_entry_operation {
-        SYLE_AP_SYNC_CLOCK,
-        SYLE_AP_SAMPLE_TIMER,
-        SYLE_AP_SWITCH_IN,
-        SYLE_AP_SWITCH_OUT,
-        SYLE_AP_TRACE_ENTER,
-        SYLE_AP_TRACE_LEAVE,
-        SYLE_AP_PRIME,
-        SYLE_AP_SETTLE,
-        SYLE_AP_DRAIN,
-        SYLE_AP_RUN_GROUP,
-        SYLE_AP_GROUP_TRACE,
-        SYLE_AP_FAIL_ENTRY
-    };
-
-    struct syle_ap_entry_state {
-            unsigned id, vector;
-            uint64_t low_mask, high_mask;
-            enum lvs_result *bsp_outcome;
-            const unsigned *vectors;
-            const char *failure;
-            bool nested, collected;
-    };
+    bool syle_ap_run_burst(struct syle_vm_handle, struct firmware_ap_cpu *, const bool *handoff, unsigned cpu_count,
+                           uint64_t *reference, uint64_t *scaled_slots, bool windows_policy, bool runtime_smp,
+                           bool collected, unsigned vector);
 
     struct vmx_nested_glue;
-    struct syle_ap_entry_ops {
-            void *ctx;
-            bool (*call)(void *, enum syle_ap_entry_operation, struct syle_ap_entry_state *);
-            const struct vmx_nested_glue *nested;
-    };
-
-    bool syle_ap_step(unsigned id, const struct syle_ap_entry_ops *);
-    bool syle_ap_group(unsigned count, uint64_t low_mask, uint64_t high_mask, enum lvs_result *bsp_outcome,
-                       const struct syle_ap_entry_ops *);
+    bool syle_ap_step_native(unsigned id, const struct vmx_nested_glue *);
+    bool syle_ap_group_native(unsigned count, uint64_t low, uint64_t high, enum lvs_result *bsp);
 
     enum syle_ap_exit_check { SYLE_AP_EXIT_VALID, SYLE_AP_EXIT_SNAPSHOT, SYLE_AP_EXIT_QUALIFICATION };
     enum syle_ap_exit_check syle_ap_check_exit(const struct vm_exit_info *, unsigned id, uint64_t page,
@@ -178,6 +102,8 @@ extern "C" {
     };
     bool syle_ap_collect_exit(struct firmware_ap_cpu *, unsigned id, enum lvs_result, unsigned vector,
                               const struct syle_ap_collect_ops *);
+    bool syle_ap_collect_exit_native(struct firmware_ap_cpu *, unsigned id, enum lvs_result, unsigned vector,
+                                     bool debug_pf, bool windows_policy);
 
     struct syle_ap_cpu_exit {
             struct cpu_control_state *mode;

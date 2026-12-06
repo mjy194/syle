@@ -24,6 +24,7 @@ struct firmware_vm {
     struct firmware_vcpu_execution bsp;
     struct ftsc_state tsc;
     struct firmware_smp_state smp;
+    uint64_t observed_exits; /* One counter for execution, STOP and resume. */
     struct firmware_interrupt_runtime interrupts;
     struct firmware_rom_observation rom;
     struct syle_vm_handle vm_handle;

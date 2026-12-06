@@ -5,6 +5,7 @@ namespace syle::vm_runtime {
 // Called only after all submitted lanes are joined and the exits collected.
 void record_runtime_overlap(const lvn_context &bsp, const firmware_ap_cpu *aps, unsigned count,
                             const unsigned *ids, bool bsp_exited) noexcept;
-bool rp_runtime_group(const syle_rp_group_ops &ops, lvs_result *bsp_outcome) noexcept;
+bool run_ap_group(firmware_vm &, unsigned physical_count, unsigned guest_count, bool trace_latency,
+                  lvs_result *bsp_outcome) noexcept;
 }
 #endif

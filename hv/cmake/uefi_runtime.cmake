@@ -91,6 +91,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/linux_host_clock_native.c
     ${hv}/firmware_clock_reference_native.c
     ${hv}/mach_profile_backing.c
+    ${hvpp}/vm/bsp_runtime.cpp
     ${hv}/runtime/firmware.c
     ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
@@ -293,6 +294,11 @@ if(WINDOWS)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
+    set_property(SOURCE ${hvpp}/vm/ap_runtime.cpp ${hvpp}/vm/ap_instruction_route.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS SYLE_AP_NATIVE_ENTRY)
+    if(HOST_PARALLEL AND NOT RUNTIME_VCPUS)
+        set_property(SOURCE ${hvpp}/vm/ap_runtime.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_AP_FIXED_GROUP)
+    endif()
 endif()
 if(HOST_PARALLEL)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp ${hvpp}/vm/runtime_parallel.cpp)
@@ -363,3 +369,6 @@ if(WINDOWS)
         set_property(SOURCE ${machine_runtime} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_FWM_HIGH_MEMORY)
     endif()
 endif()
+
+set_property(SOURCE ${hvpp}/vm/firmware_dispatch.cpp ${hvpp}/vm/bsp_exits.cpp ${hvpp}/vm/bsp_runtime.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS SYLE_UEFI_BSP_PROVIDER)

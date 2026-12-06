@@ -9,69 +9,20 @@ enum syle_uefi_peer_decision {
     SYLE_UEFI_PEER_SKIP, SYLE_UEFI_PEER_RUN, SYLE_UEFI_PEER_GROUP, SYLE_UEFI_PEER_ERROR
 };
 
-struct syle_uefi_peer_plan {
+/* Capabilities of the existing borrowed execution banks, not callbacks. */
+struct syle_uefi_round_caps {
     unsigned count, host_cpus;
-    bool rotate, post_handoff, runtime_parallel, nested_l1_launched;
-    bool nested_second_launched, nested_last_launched;
-    unsigned *cursor, *nested_turn;
-    void (*select)(void *, unsigned);
-    enum syle_uefi_peer_decision (*probe)(void *, unsigned);
-    bool (*step)(void *);
-    void (*publish)(void *, bool, bool, uint64_t, uint64_t);
+    bool rotate, runtime_parallel, fixed_parallel, group_deferred;
+    bool nested_first, nested_second, nested_last;
+    bool runtime_smp, nested_suspended, immediate_power, poweroff, io_failed;
+    bool native_irq_policy;
 };
 
-struct syle_uefi_peer_completion {
-    unsigned count, host_cpus;
-    bool runtime_parallel, scheduled, after_receipt;
-    bool *local_turn;
-    uint64_t candidates[2];
-    void (*select)(void *, unsigned);
-    bool (*runnable)(void *, unsigned);
-    bool (*step)(void *);
-    bool (*group)(void *, uint64_t low, uint64_t high);
-    bool (*run_runtime_group)(void *);
+struct syle_uefi_peer_state {
+    bool suspended, halted, halt_if, primary_suspended;
 };
-
-enum syle_uefi_primary_route {
-    SYLE_UEFI_PRIMARY_NATIVE, SYLE_UEFI_PRIMARY_PARKED, SYLE_UEFI_PRIMARY_NESTED
-};
-
-/* Borrowed for the lifetime of the execution binding, on the VM owner. */
-struct firmware_smp_state;
-struct syle_peer_completion_ops {
-    unsigned host_cpus,count;
-    bool (*run_runtime_group)(void *);
-    void (*select)(void *,unsigned);
-    bool (*runnable)(void *,unsigned);
-    bool (*step)(void *);
-    bool (*group)(void *,uint64_t,uint64_t);
-};
-void syle_plan_peer_completion(struct firmware_smp_state *,struct syle_uefi_peer_completion *,
-                               const struct syle_peer_completion_ops *);
-
-struct syle_uefi_round_io {
-    void *ctx;
-    struct firmware_smp_state *smp;
-    uint32_t *resume;
-    uint64_t *observed;
-    bool (*begin)(void *);
-    bool (*service_devices)(void *);
-    enum vm_round_outcome (*before_entry)(void *);
-    void (*peer_plan)(void *, struct syle_uefi_peer_plan *);
-    enum syle_uefi_primary_route (*primary_route)(void *);
-    bool (*service_parked)(void *);
-    bool (*resume_nested)(void *);
-    vm_run_stage_fn enter_native;
-    const struct vm_burst_ops *clock_burst;
-    const struct syle_vm_handle *vm_handle;
-    void (*peer_completion)(void *, struct syle_uefi_peer_completion *);
-    bool (*dispatch_exit)(void *, uint64_t);
-    enum vm_round_outcome (*after_exit)(void *);
-    void (*failure)(void *, unsigned);
-};
-
-bool syle_uefi_round_build(struct syle_uefi_round_io *, struct vm_run_ops *);
-
+struct firmware_vm;
+bool syle_uefi_round_bind(struct firmware_vm *, struct vm_run_ops *);
 #ifdef __cplusplus
 }
 #endif

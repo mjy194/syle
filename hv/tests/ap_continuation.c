@@ -22,8 +22,7 @@ static bool fail_collect,fail_dispatch,clock_read;
 #define FW_AP_RUN() (++runs, LVS_EXIT)
 static bool firmware_ap_collect_exit(enum lvs_result result,unsigned vector){assert(result==LVS_EXIT);++collects;received_vector=vector;return !fail_collect;}
 static bool firmware_ap_dispatch_entry(void){++dispatches;return !fail_dispatch;}
-static bool read_field(void *ctx,uint32_t field,uint64_t *out){
- assert(!ctx);
+bool firmware_ap_burst_read(uint32_t field,uint64_t *out){
  switch(field){
  case 0x6820:*out=clock_read?0:0x200;return true;
  case 0x2400:*out=0xfed000f0;return true;
@@ -33,15 +32,16 @@ static bool read_field(void *ctx,uint32_t field,uint64_t *out){
  }
 }
 static bool fail_prepare;
-static bool firmware_ap_failure(const char *step,bool entered){(void)step;(void)entered;++failures;return false;}
-static bool firmware_ap_prepare_entry(unsigned *vector){++prepares;*vector=33;return !fail_prepare;}
+bool firmware_ap_burst_failure(const char *step,bool entered){(void)step;(void)entered;++failures;return false;}
+bool firmware_ap_prepare_entry(unsigned *vector){++prepares;*vector=33;return !fail_prepare;}
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
 struct lhc_sample {uint64_t tsc;};
 static bool fail_sample;
 static bool ap_reference(struct lhc_sample *out){out->tsc=firmware_vm.bsp.firmware_apic.reference+1000;return !fail_sample;}
 #endif
 #ifdef SYLE_RUNTIME_SMP
-static bool firmware_ap_tsc_update(void){return true;}
+static bool fail_update;
+static bool firmware_ap_tsc_update(void){return !fail_update;}
 #endif
 bool syle_vm_ctx_repeat(struct syle_vm_handle handle,uint32_t limit,vm_run_slice_fn slice,void *context){
  assert(handle.owner==&firmware_vm&&limit==16);
@@ -51,41 +51,49 @@ bool syle_vm_ctx_repeat(struct syle_vm_handle handle,uint32_t limit,vm_run_slice
  }
  return true;
 }
-static bool collect(unsigned vector){return firmware_ap_collect_exit(FW_AP_RUN(),vector);}
+bool firmware_ap_burst_collect(unsigned vector){return firmware_ap_collect_exit(FW_AP_RUN(),vector);}
+bool firmware_ap_burst_dispatch(void){return firmware_ap_dispatch_entry();}
+bool firmware_ap_burst_update(void){
+#ifdef SYLE_RUNTIME_SMP
+ return firmware_ap_tsc_update();
+#else
+ return true;
+#endif
+}
+bool firmware_ap_burst_nested(void){
 #ifdef SYLE_NESTED_VMX
-static bool nested(void){return firmware_vm.nested_enabled&&firmware_vm.nested[firmware_vm.selected_ap].vmcs.active;}
+ return firmware_vm.nested_enabled&&firmware_vm.nested[firmware_vm.selected_ap].vmcs.active;
+#else
+ return false;
 #endif
+}
+bool firmware_ap_burst_stopping(void){
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
-static bool stopping(void){return firmware_vm.platform_control.reboot||firmware_vm.devices->state->pci.pm.poweroff;}
+ return firmware_vm.platform_control.reboot||firmware_vm.devices->state->pci.pm.poweroff;
+#else
+ return false;
 #endif
+}
+bool firmware_ap_burst_clock(uint64_t *value){
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
-static bool sample_clock(uint64_t *value){
  struct lhc_sample sample;
  if(!ap_reference(&sample))return false;
  *value=sample.tsc;return true;
-}
+#else
+ (void)value;
+ return false;
 #endif
+}
 static bool firmware_ap_dispatch_burst(bool collected,unsigned vector){
  const struct syle_mach_profile *profile=syle_mach_active_profile();
- const struct syle_ap_burst_runtime ops={
-  .ap=&firmware_ap,.handoff=&firmware_vm.smp.handoff,.cpu_count=FW_CPU_COUNT,
-  .reference=&firmware_vm.bsp.firmware_apic.reference,.windows_policy=profile->win_guest_policy,
-  .runtime_smp=profile->runtime_smp,.collect=collect,.dispatch=firmware_ap_dispatch_entry,
-  .read_field=read_field,.prepare=firmware_ap_prepare_entry,.failure=firmware_ap_failure,
+ return syle_ap_run_burst(firmware_vm.vm_handle,&firmware_ap,&firmware_vm.smp.handoff,FW_CPU_COUNT,
+   &firmware_vm.bsp.firmware_apic.reference,
 #ifdef SYLE_RUNTIME_SMP
-  .update_tsc=firmware_ap_tsc_update,.scaled_ap_slots=&firmware_vm.smp.scaled_ap_slots,
+   &firmware_vm.smp.scaled_ap_slots,
+#else
+   NULL,
 #endif
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
-  .stopping=stopping,
-#endif
-#ifdef SYLE_NESTED_VMX
-  .nested=nested,
-#endif
-#if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
-  .sample_clock=sample_clock,
-#endif
- };
- return syle_ap_run_burst(firmware_vm.vm_handle,&ops,collected,vector);
+   profile->win_guest_policy,profile->runtime_smp,collected,vector);
 }
 static void reset(void){
  memset(&firmware_vm,0,sizeof firmware_vm);memset(&firmware_ap,0,sizeof firmware_ap);memset(&devices,0,sizeof devices);
@@ -95,6 +103,9 @@ static void reset(void){
  runs=collects=dispatches=prepares=failures=received_vector=0;fail_collect=fail_dispatch=clock_read=false;
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_RUNTIME_SMP)
  fail_prepare=fail_sample=false;
+#endif
+#ifdef SYLE_RUNTIME_SMP
+ fail_update=false;
 #endif
 }
 int main(void){
@@ -109,6 +120,15 @@ int main(void){
 #endif
  reset();fail_collect=true;assert(!firmware_ap_dispatch_burst(false,32)&&runs==1&&!dispatches);
  reset();fail_dispatch=true;assert(!firmware_ap_dispatch_burst(true,32)&&!runs&&dispatches==1);
+#ifdef SYLE_RUNTIME_SMP
+ reset();fail_update=true;assert(!firmware_ap_dispatch_burst(false,32)&&failures==1&&!runs&&!dispatches);
+ reset();firmware_ap.tsc_sequence=1;
+ assert(firmware_ap_dispatch_burst(false,32)&&firmware_vm.smp.scaled_ap_slots==1);
+#endif
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+ reset();devices.pci.pm.poweroff=true;firmware_ap.last_reason=48;firmware_ap.last_operand=0xfed00000;
+ assert(firmware_ap_dispatch_burst(true,0)&&dispatches==1&&!runs&&!prepares);
+#endif
 #ifdef SYLE_NESTED_VMX
  reset();clock_read=true;firmware_vm.nested_enabled=true;firmware_vm.nested[0].vmcs.active=true;firmware_ap.last_reason=23;
  assert(firmware_ap_dispatch_burst(false,0)&&runs==16&&dispatches==16);

@@ -1,190 +1,261 @@
 #include "uefi_round_driver.hpp"
-#include "../../hv/core/firmware_smp.h"
+extern "C" {
+#include "../../hv/core/firmware_vm.h"
+#include "../../hv/core/firmware_ap.h"
+
+bool syle_round_begin(firmware_vm *);
+bool syle_round_service_devices(firmware_vm *);
+syle_uefi_round_caps syle_round_capabilities(const firmware_vm *);
+bool syle_round_peer_backoff(firmware_vm *, unsigned);
+syle_uefi_peer_state syle_round_peer_state(const firmware_vm *, unsigned);
+bool syle_round_peer_poll(unsigned);
+void syle_round_peer_pmu(firmware_ap_cpu *);
+bool syle_round_step_peer(firmware_vm *);
+bool syle_round_run_runtime_group(firmware_vm *);
+bool syle_round_run_fixed_group(firmware_vm *, uint64_t, uint64_t);
+void syle_round_note_parked(firmware_vm *);
+bool syle_round_prepare_nested(firmware_vm *, bool *idle);
+void syle_round_note_nested_entry(firmware_vm *);
+vm_round_outcome syle_round_enter_native(firmware_vm *, uint64_t, uint64_t *);
+bool syle_round_clock_eligible(const firmware_vm *);
+bool syle_round_clock_enter(firmware_vm *);
+bool firmware_bsp_dispatch(uint64_t);
+bool syle_round_dispatch_primary(firmware_vm *, uint64_t);
+void syle_round_after_exit_diagnostics(firmware_vm *);
+bool syle_round_platform_poweroff(firmware_vm *);
+void syle_round_failure(firmware_vm *, unsigned);
+}
 
 namespace {
-    vm_round_outcome fail(syle_uefi_round_io &io, unsigned line) {
-        io.failure(io.ctx, line);
+    vm_round_outcome fail(firmware_vm &vm, unsigned line) {
+        syle_round_failure(&vm, line);
         return VM_ROUND_FAILED;
     }
 
     bool begin_run(void *context) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        if (io.begin(io.ctx))
+        auto &vm = *static_cast<firmware_vm *>(context);
+        if (syle_round_begin(&vm))
             return true;
-        fail(io, __LINE__);
+        fail(vm, __LINE__);
         return false;
     }
 
     vm_round_outcome service_cycle(void *context, uint64_t, uint64_t *consumed) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        io.smp->cycle_exit_pending = false;
+        auto &vm = *static_cast<firmware_vm *>(context);
+        vm.smp.cycle_exit_pending = false;
         *consumed = 1;
-        if (!io.service_devices(io.ctx))
-            return fail(io, __LINE__);
-        return io.before_entry(io.ctx);
+        if (!syle_round_service_devices(&vm))
+            return fail(vm, __LINE__);
+        const auto caps = syle_round_capabilities(&vm);
+        if (caps.immediate_power && (vm.platform_control.reboot || caps.poweroff))
+            return vm.platform_control.reboot ? VM_ROUND_RESET : VM_ROUND_POWER_OFF;
+        return VM_ROUND_CONTINUE;
+    }
+
+    syle_uefi_peer_decision probe_peer(firmware_vm &vm, const syle_uefi_round_caps &caps, unsigned id) {
+        if (syle_round_peer_backoff(&vm, id))
+            return SYLE_UEFI_PEER_SKIP;
+        vm.selected_ap = id;
+        auto &ap = vm.aps[id - 1];
+        auto &lapic = ap.execution.lapic;
+        const auto nested = syle_round_peer_state(&vm, id);
+        uint8_t vector;
+        if (caps.native_irq_policy) {
+            if (nested.suspended && nested.halted) {
+                syle_round_peer_pmu(&ap);
+                if (!syle_round_peer_poll(id))
+                    return SYLE_UEFI_PEER_ERROR;
+                if (!lapic.nmi_pending && (!nested.halt_if || !guest_apic_select(&lapic, &vector)))
+                    return SYLE_UEFI_PEER_SKIP;
+            }
+            if (ap.spin_retry > vm.bsp.firmware_apic.reference && !lapic.nmi_pending &&
+                !guest_apic_select(&lapic, &vector))
+                return SYLE_UEFI_PEER_SKIP;
+        }
+        if (caps.runtime_smp && ap.pause_until > vm.bsp.firmware_apic.reference)
+            return SYLE_UEFI_PEER_SKIP;
+
+        if (vm.smp.handoff && !ap.initialized && !ap.runnable && (ap.halt_if || lapic.nmi_pending)) {
+            if (!syle_round_peer_poll(id))
+                return SYLE_UEFI_PEER_ERROR;
+            ap.runnable = lapic.nmi_pending || guest_apic_select(&lapic, &vector);
+        }
+        if (!ap.runnable)
+            return SYLE_UEFI_PEER_SKIP;
+        return caps.fixed_parallel && id < caps.host_cpus && vm.smp.handoff && vm.bsp.legacy_pic.active &&
+                   !nested.primary_suspended && !nested.suspended ? SYLE_UEFI_PEER_GROUP : SYLE_UEFI_PEER_RUN;
     }
 
     vm_round_outcome schedule_peers(void *context, uint64_t, uint64_t *) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        syle_uefi_peer_plan plan{};
-        io.peer_plan(io.ctx, &plan);
+        auto &vm = *static_cast<firmware_vm *>(context);
+        auto &smp = vm.smp;
+        const auto plan = syle_round_capabilities(&vm);
         if (!plan.count)
             return VM_ROUND_CONTINUE;
-
+        const bool runtime = plan.runtime_parallel && smp.handoff && vm.bsp.legacy_pic.active;
+        if (plan.count > SYLE_GUEST_MAX_VCPUS || (plan.count > 1 && !vm.aps) || (plan.rotate && !runtime && smp.ap_cursor >= plan.count))
+            return fail(vm, __LINE__);
         bool schedule = true;
-        if (plan.count > 128 || !plan.publish ||
-            (!plan.runtime_parallel && (!plan.select || !plan.probe || !plan.step)) ||
-            (plan.rotate && !plan.runtime_parallel && (!plan.cursor || *plan.cursor >= plan.count)))
-            return fail(io, __LINE__);
-        if (plan.nested_l1_launched && plan.count > 4) {
-            if (!plan.nested_turn)
-                return fail(io, __LINE__);
-            unsigned interval = plan.nested_second_launched ? 1 : 8;
+        if (plan.nested_first && plan.count > 4) {
+            unsigned interval = plan.nested_second ? 1 : 8;
             if (plan.host_cpus > 4)
-                interval = plan.nested_last_launched ? (plan.host_cpus + 3) / 4 : 8;
-            schedule = ((*plan.nested_turn)++ % interval) == 0;
+                interval = plan.nested_last ? (plan.host_cpus + 3) / 4 : 8;
+            schedule = (smp.nested_bsp_turn++ % interval) == 0;
         }
-        uint64_t grouped[2]{};
-        if (!plan.runtime_parallel) {
-            const unsigned first = plan.rotate ? *plan.cursor : 0;
-            const unsigned budget = plan.rotate && plan.post_handoff && plan.count > 8 ? 8 : plan.count;
+        __uint128_t grouped{};
+        if (!runtime) {
+            const unsigned first = plan.rotate ? smp.ap_cursor : 0;
+            const unsigned budget = plan.rotate && smp.handoff && plan.count > 8 ? 8 : plan.count;
             unsigned runs = 0;
             for (unsigned offset = 0; offset + 1 < plan.count; ++offset) {
                 unsigned id = 1 + first + offset;
                 if (id >= plan.count)
                     id -= plan.count - 1;
-                const auto decision = plan.probe(io.ctx, id);
+                const auto decision = probe_peer(vm, plan, id);
                 if (decision == SYLE_UEFI_PEER_ERROR)
-                    return fail(io, __LINE__);
+                    return fail(vm, __LINE__);
                 if (decision == SYLE_UEFI_PEER_GROUP) {
-                    grouped[id / 64] |= UINT64_C(1) << (id % 64);
+                    grouped |= static_cast<__uint128_t>(1) << id;
                     continue;
                 }
                 if (decision != SYLE_UEFI_PEER_RUN)
                     continue;
-                if (!plan.step(io.ctx))
-                    return fail(io, __LINE__);
+                if (!syle_round_step_peer(&vm))
+                    return fail(vm, __LINE__);
                 if (plan.rotate && ++runs == budget) {
-                    *plan.cursor = id == plan.count - 1 ? 0 : id;
+                    smp.ap_cursor = id == plan.count - 1 ? 0 : id;
                     break;
                 }
             }
-            plan.select(io.ctx, 1);
+            vm.selected_ap = 1;
         }
-        plan.publish(io.ctx, plan.runtime_parallel, schedule, grouped[0], grouped[1]);
+        if (plan.runtime_parallel) {
+            smp.cycle_parallel_l1 = runtime;
+            smp.cycle_schedule_peers = schedule;
+        } else if (plan.fixed_parallel) {
+            smp.cycle_parallel_aps = grouped;
+        }
         return VM_ROUND_CONTINUE;
     }
 
     vm_round_outcome run_primary(void *context, uint64_t remaining, uint64_t *consumed) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        switch (io.primary_route(io.ctx)) {
-        case SYLE_UEFI_PRIMARY_PARKED:
-            return io.service_parked(io.ctx) ? VM_ROUND_YIELD : fail(io, __LINE__);
-        case SYLE_UEFI_PRIMARY_NESTED:
-            return io.resume_nested(io.ctx) ? VM_ROUND_CONTINUE : fail(io, __LINE__);
-        case SYLE_UEFI_PRIMARY_NATIVE:
-            return io.enter_native(io.ctx, remaining, consumed);
+        auto &vm = *static_cast<firmware_vm *>(context);
+        const auto caps = syle_round_capabilities(&vm);
+        if (caps.runtime_smp && vm.bsp_halted) {
+            syle_round_note_parked(&vm);
+            return !caps.runtime_parallel || syle_round_run_runtime_group(&vm) ?
+                       VM_ROUND_YIELD : fail(vm, __LINE__);
         }
-        return fail(io, __LINE__);
+        if (!caps.nested_suspended)
+            return syle_round_enter_native(&vm, remaining, consumed);
+
+        if (caps.runtime_parallel && vm.smp.cycle_schedule_peers && !syle_round_run_runtime_group(&vm))
+            return fail(vm, __LINE__);
+        bool idle{};
+        if (!syle_round_prepare_nested(&vm, &idle))
+            return fail(vm, __LINE__);
+        if (!idle) {
+            syle_round_note_nested_entry(&vm);
+            if (!vm.nested_ops.enter_l2_slice ||
+                vm.nested_ops.enter_l2_slice(vm.nested_ops.ctx, 0, 1, nullptr) != SYLE_NESTED_CONTINUE)
+                return fail(vm, __LINE__);
+        }
+        return VM_ROUND_CONTINUE;
     }
 
     vm_round_outcome clock_burst(void *context, uint64_t, uint64_t *consumed) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        if (io.clock_burst && io.smp->cycle_exit_pending && io.smp->cycle_clock_burst &&
-            !syle_vm_ctx_burst(*io.vm_handle, io.clock_burst, syle::uefi_round::clock_burst_limit, io.observed, consumed))
-            return fail(io, __LINE__);
+        auto &vm = *static_cast<firmware_vm *>(context);
+        if (vm.smp.cycle_exit_pending && vm.smp.cycle_clock_burst) {
+            const vm_burst_ops burst{
+                &vm,
+                [](void *raw) { return syle_round_clock_eligible(static_cast<const firmware_vm *>(raw)); },
+                [](void *raw) { return firmware_bsp_dispatch(static_cast<firmware_vm *>(raw)->smp.cycle_exit_reason); },
+                [](void *raw) { return syle_round_clock_enter(static_cast<firmware_vm *>(raw)); },
+            };
+            if (!syle_vm_ctx_burst(vm.vm_handle, &burst, syle::uefi_round::clock_burst_limit,
+                                   &vm.observed_exits, consumed))
+                return fail(vm, __LINE__);
+        }
         return VM_ROUND_CONTINUE;
     }
 
     vm_round_outcome complete_peers(void *context, uint64_t, uint64_t *) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        if (!io.smp->cycle_exit_pending)
+        auto &vm = *static_cast<firmware_vm *>(context);
+        auto &smp = vm.smp;
+        if (!smp.cycle_exit_pending)
             return VM_ROUND_CONTINUE;
-        syle_uefi_peer_completion peers{};
-        io.peer_completion(io.ctx, &peers);
-        if (peers.runtime_parallel) {
-            if (peers.scheduled) {
-                if (!peers.local_turn || !peers.run_runtime_group)
-                    return fail(io, __LINE__);
-                if ((peers.after_receipt || (*peers.local_turn && peers.count > peers.host_cpus)) &&
-                    !peers.run_runtime_group(io.ctx))
-                    return fail(io, __LINE__);
-                *peers.local_turn = !*peers.local_turn;
+        const auto caps = syle_round_capabilities(&vm);
+        if (caps.runtime_parallel) {
+            if (smp.cycle_parallel_l1 && smp.cycle_schedule_peers) {
+                if ((smp.cycle_run_peers_after_receipt || (smp.local_ap_turn && caps.count > caps.host_cpus)) &&
+                    !syle_round_run_runtime_group(&vm))
+                    return fail(vm, __LINE__);
+                smp.local_ap_turn = !smp.local_ap_turn;
             }
             return VM_ROUND_CONTINUE;
         }
-        if (!peers.after_receipt)
+        if (!caps.fixed_parallel || !smp.cycle_run_peers_after_receipt)
             return VM_ROUND_CONTINUE;
-        if (peers.count > 128 || !peers.runnable || !peers.select || !peers.step)
-            return fail(io, __LINE__);
+        if (caps.count > SYLE_GUEST_MAX_VCPUS || !vm.aps)
+            return fail(vm, __LINE__);
+        auto candidates = smp.cycle_parallel_aps;
         unsigned ready = 0;
-        if (peers.group) {
-            for (unsigned id = 1; id < peers.count; ++id) {
-                const auto bit = UINT64_C(1) << (id % 64);
-                if (peers.candidates[id / 64] & bit) {
-                    if (peers.runnable(io.ctx, id))
-                        ++ready;
-                    else
-                        peers.candidates[id / 64] &= ~bit;
-                }
+        if (caps.group_deferred) {
+            for (unsigned id = 1; id < caps.count; ++id) {
+                const auto bit = static_cast<__uint128_t>(1) << id;
+                if (!(candidates & bit))
+                    continue;
+                if (vm.aps[id - 1].runnable)
+                    ++ready;
+                else
+                    candidates &= ~bit;
             }
         }
         if (ready > 1)
-            return peers.group(io.ctx, peers.candidates[0], peers.candidates[1]) ?
-                VM_ROUND_CONTINUE : fail(io, __LINE__);
-        for (unsigned id = 1; id < peers.count; ++id) {
-            if (!(peers.candidates[id / 64] & (UINT64_C(1) << (id % 64))))
+            return syle_round_run_fixed_group(&vm, static_cast<uint64_t>(candidates),
+                                              static_cast<uint64_t>(candidates >> 64)) ?
+                       VM_ROUND_CONTINUE : fail(vm, __LINE__);
+        for (unsigned id = 1; id < caps.count; ++id) {
+            if (!(candidates & (static_cast<__uint128_t>(1) << id)))
                 continue;
-            peers.select(io.ctx, id);
-            if (peers.runnable(io.ctx, id) && !peers.step(io.ctx))
-                return fail(io, __LINE__);
+            vm.selected_ap = id;
+            if (vm.aps[id - 1].runnable && !syle_round_step_peer(&vm))
+                return fail(vm, __LINE__);
         }
-        peers.select(io.ctx, 1);
+        vm.selected_ap = 1;
         return VM_ROUND_CONTINUE;
     }
 
     vm_round_outcome dispatch_primary(void *context, uint64_t, uint64_t *) {
-        auto &io = *static_cast<syle_uefi_round_io *>(context);
-        if (!io.smp->cycle_exit_pending)
+        auto &vm = *static_cast<firmware_vm *>(context);
+        auto &smp = vm.smp;
+        if (!smp.cycle_exit_pending)
             return VM_ROUND_CONTINUE;
-        if (!io.dispatch_exit(io.ctx, io.smp->cycle_exit_reason))
-            return fail(io, __LINE__);
-        *io.resume = 1;
-        ++*io.observed;
-        io.smp->cycle_exit_pending = false;
-        return io.after_exit(io.ctx);
+        if (!syle_round_dispatch_primary(&vm, smp.cycle_exit_reason))
+            return fail(vm, __LINE__);
+        vm.bsp.native.resume = 1;
+        ++vm.observed_exits;
+        smp.cycle_exit_pending = false;
+        syle_round_after_exit_diagnostics(&vm);
+        const auto caps = syle_round_capabilities(&vm);
+        if (caps.poweroff) {
+            if (caps.immediate_power)
+                return VM_ROUND_POWER_OFF;
+            if (!syle_round_platform_poweroff(&vm))
+                return fail(vm, __LINE__);
+        }
+        if (caps.io_failed)
+            return fail(vm, __LINE__);
+        if (vm.platform_control.reboot)
+            return caps.immediate_power ? VM_ROUND_RESET : fail(vm, __LINE__);
+        return VM_ROUND_CONTINUE;
     }
 }
 
-bool syle_uefi_round_build(syle_uefi_round_io *io, vm_run_ops *out) {
-    if (!io || !out || !io->ctx || !io->smp || !io->resume || !io->observed || !io->begin ||
-        !io->service_devices || !io->before_entry || !io->peer_plan || !io->primary_route ||
-        !io->service_parked || !io->resume_nested || !io->enter_native ||
-        (io->clock_burst && !io->vm_handle) || !io->peer_completion ||
-        !io->dispatch_exit || !io->after_exit || !io->failure)
+bool syle_uefi_round_bind(firmware_vm *vm, vm_run_ops *out) {
+    if (!vm || !out)
         return false;
-    *out = {io, begin_run, {service_cycle, schedule_peers, run_primary, clock_burst, complete_peers, dispatch_primary},
+    *out = {vm, begin_run, {service_cycle, schedule_peers, run_primary, clock_burst, complete_peers, dispatch_primary},
             syle::uefi_round::completion_allowance};
     return true;
-}
-
-extern "C" void syle_plan_peer_completion(struct firmware_smp_state *smp,struct syle_uefi_peer_completion *plan,
-                                          const struct syle_peer_completion_ops *ops){
-    plan->count=ops->count;
-    if(ops->run_runtime_group){
-        plan->runtime_parallel=smp->cycle_parallel_l1;
-        plan->scheduled=smp->cycle_schedule_peers;
-        plan->after_receipt=plan->runtime_parallel&&smp->cycle_run_peers_after_receipt;
-        plan->local_turn=&smp->local_ap_turn;
-        plan->host_cpus=ops->host_cpus;
-        plan->run_runtime_group=ops->run_runtime_group;
-        return;
-    }
-    plan->after_receipt=smp->cycle_run_peers_after_receipt;
-    plan->candidates[0]=static_cast<uint64_t>(smp->cycle_parallel_aps);
-    plan->candidates[1]=static_cast<uint64_t>(smp->cycle_parallel_aps>>64);
-    plan->select=ops->select;
-    plan->runnable=ops->runnable;
-    plan->step=ops->step;
-    plan->group=ops->group;
 }

@@ -16,36 +16,179 @@ extern "C" {
 #include "../../hv/firmware_memory.h"
 #include "../../hv/firmware_tsc_read.h"
 #include "../../hv/mach_profile.h"
+#ifdef SYLE_UEFI_BSP_PROVIDER
+#include "../../hv/core/firmware_vm.h"
+#include "bsp_provider.h"
+#endif
 }
 
 namespace syle::vm_runtime {
     namespace {
+        struct fixture_bsp : syle_bsp_exit_ops {
+            explicit fixture_bsp(const syle_bsp_exit_ops &ops) noexcept : syle_bsp_exit_ops(ops) {}
+            bool pause_value(uint32_t field, uint64_t *value) const {
+                return pause_read(const_cast<fixture_bsp *>(this), field, value);
+            }
+        };
+
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        struct native_bsp {
+            firmware_vm &vm;
+            const syle_bsp_native_state state;
+            firmware_memory *memory = vm.memory;
+            ftsc_state *tsc = &vm.tsc;
+            const syle_nested_ops *nested = state.nested ? &vm.nested_ops : nullptr;
+            const win_cpu_identity *identity = state.identity;
+            const syle_halt_io halt_binding = state.halt ? syle_bsp_native_halt_io() : syle_halt_io{};
+            const syle_halt_io *halt_io = state.halt ? &halt_binding : nullptr;
+            bool *bsp_halted = &vm.bsp_halted;
+            uint64_t domain = state.domain, ept_caps = state.ept_caps;
+            uint32_t clock_cpu = state.clock_cpu;
+            unsigned cpu_count = state.cpu_count;
+            bool scaled_tsc = state.scaled_tsc, handoff = vm.smp.handoff,
+                 trace_quiet = vm.trace_quiet, inject_gp = state.inject_gp;
+
+            explicit native_bsp(firmware_vm &owner) noexcept
+                : vm(owner), state(syle_bsp_get_native_state(&owner)) {}
+
+            bool pause_value(uint32_t field, uint64_t *value) const {
+                return syle_bsp_native_pause_read(field, value);
+            }
+        };
+#endif
+
+        bool has_read(const fixture_bsp &b) { return b.read; }
+        bool call_read(const fixture_bsp &b, uint32_t field, uint64_t *value) { return b.read(field, value); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_read(const native_bsp &b) { (void)b; return true; }
+        bool call_read(const native_bsp &b, uint32_t field, uint64_t *value) { (void)b; return syle_bsp_native_read(field, value); }
+#endif
+        bool has_write(const fixture_bsp &b) { return b.write; }
+        bool call_write(const fixture_bsp &b, uint32_t field, uint64_t value) { return b.write(field, value); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_write(const native_bsp &b) { (void)b; return true; }
+        bool call_write(const native_bsp &b, uint32_t field, uint64_t value) { (void)b; return syle_bsp_native_write(field, value); }
+#endif
+        bool call_irq_write(const fixture_bsp &b, void *ctx, uint32_t field, uint64_t value) { return b.irq_write(ctx, field, value); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool call_irq_write(const native_bsp &b, void *ctx, uint32_t field, uint64_t value) { (void)b; return syle_bsp_native_irq_write(ctx, field, value); }
+#endif
+        bool has_fetch(const fixture_bsp &b) { return b.fetch; }
+        size_t call_fetch(const fixture_bsp &b, uint64_t rip, uint8_t *bytes) { return b.fetch(rip, bytes); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_fetch(const native_bsp &b) { (void)b; return true; }
+        size_t call_fetch(const native_bsp &b, uint64_t rip, uint8_t *bytes) { (void)b; return syle_bsp_native_fetch(rip, bytes); }
+#endif
+        bool has_query_cpuid(const fixture_bsp &b) { return b.query_cpuid; }
+        bool call_query_cpuid(const fixture_bsp &b, uint32_t leaf, uint32_t sub, fcp_result *out) { return b.query_cpuid(leaf, sub, out); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_query_cpuid(const native_bsp &b) { (void)b; return true; }
+        bool call_query_cpuid(const native_bsp &b, uint32_t leaf, uint32_t sub, fcp_result *out) { (void)b; return syle_bsp_native_cpuid(leaf, sub, out); }
+#endif
+        bool has_trace_cpuid(const fixture_bsp &b) { return b.trace_cpuid; }
+        bool call_trace_cpuid(const fixture_bsp &b, uint32_t leaf, uint32_t sub, fcp_result *out) { return b.trace_cpuid(leaf, sub, out); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_trace_cpuid(const native_bsp &b) { (void)b; return b.state.trace_cpuid; }
+        bool call_trace_cpuid(const native_bsp &b, uint32_t leaf, uint32_t sub, fcp_result *out) { (void)b; return syle_bsp_native_trace_cpuid(leaf, sub, out); }
+#endif
+        bool has_clock_sync(const fixture_bsp &b) { return b.clock_sync; }
+        bool call_clock_sync(const fixture_bsp &b) { return b.clock_sync(); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_clock_sync(const native_bsp &b) { (void)b; return true; }
+        bool call_clock_sync(const native_bsp &b) { (void)b; return syle_bsp_native_clock_sync(); }
+#endif
+        bool has_irq_identity(const fixture_bsp &b) { return b.irq_identity; }
+        bool call_irq_identity(const fixture_bsp &b) { return b.irq_identity(); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_irq_identity(const native_bsp &b) { (void)b; return true; }
+        bool call_irq_identity(const native_bsp &b) { (void)b; return syle_bsp_native_irq_identity(); }
+#endif
+        bool has_quiescent_gate(const fixture_bsp &b) { return b.quiescent_gate; }
+        bool call_quiescent_gate(const fixture_bsp &b) { return b.quiescent_gate(); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_quiescent_gate(const native_bsp &b) { (void)b; return b.state.pause; }
+        bool call_quiescent_gate(const native_bsp &b) { (void)b; return syle_bsp_native_quiescent(); }
+#endif
+        bool has_tsc_ready(const fixture_bsp &b) { return b.tsc_ready; }
+        bool call_tsc_ready(const fixture_bsp &b) { return b.tsc_ready(); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_tsc_ready(const native_bsp &b) { (void)b; return true; }
+        bool call_tsc_ready(const native_bsp &b) { (void)b; return syle_bsp_native_tsc_ready(); }
+#endif
+        bool has_debug_gate(const fixture_bsp &b) { return b.debug_gate; }
+        bool call_debug_gate(const fixture_bsp &b, fcmd_gate *gate) { return b.debug_gate(gate); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_debug_gate(const native_bsp &b) { (void)b; return true; }
+        bool call_debug_gate(const native_bsp &b, fcmd_gate *gate) { (void)b; return syle_bsp_native_debug_gate(gate); }
+#endif
+        bool has_invlpg(const fixture_bsp &b) { return b.invlpg; }
+        bool call_invlpg(const fixture_bsp &b, const uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len, bool scaled) { return b.invlpg(gpr, rip, q, len, scaled); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_invlpg(const native_bsp &b) { (void)b; return b.state.disk; }
+        bool call_invlpg(const native_bsp &b, const uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len, bool scaled) { (void)b; return syle_bsp_native_invlpg(gpr, rip, q, len, scaled); }
+#endif
+        bool has_commit_failed(const fixture_bsp &b) { return b.commit_failed; }
+        bool call_commit_failed(const fixture_bsp &b) { return b.commit_failed(); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_commit_failed(const native_bsp &b) { (void)b; return true; }
+        bool call_commit_failed(const native_bsp &b) { (void)b; return syle_bsp_native_commit_failed(); }
+#endif
+        bool has_trace_text(const fixture_bsp &b) { return b.trace_text; }
+        void call_trace_text(const fixture_bsp &b, const char *str) { return b.trace_text(str); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_trace_text(const native_bsp &b) { (void)b; return true; }
+        void call_trace_text(const native_bsp &b, const char *str) { (void)b; return syle_bsp_native_trace_text(str); }
+#endif
+        bool has_trace_hex(const fixture_bsp &b) { return b.trace_hex; }
+        void call_trace_hex(const fixture_bsp &b, uint64_t value) { return b.trace_hex(value); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_trace_hex(const native_bsp &b) { (void)b; return true; }
+        void call_trace_hex(const native_bsp &b, uint64_t value) { (void)b; return syle_bsp_native_trace_hex(value); }
+#endif
+        bool has_observe_halt(const fixture_bsp &b) { return b.observe_halt; }
+        void call_observe_halt(const fixture_bsp &b, uint64_t rip, uint64_t flags) { return b.observe_halt(rip, flags); }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_observe_halt(const native_bsp &b) { (void)b; return b.state.observe_halt; }
+        void call_observe_halt(const native_bsp &b, uint64_t rip, uint64_t flags) { (void)b; return syle_bsp_native_observe_halt(rip, flags); }
+#endif
+        bool has_irq_write(const fixture_bsp &b) { return b.irq_write; }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_irq_write(const native_bsp &) { return true; }
+#endif
+        bool has_pause(const fixture_bsp &b) { return b.pause_read; }
+#ifdef SYLE_UEFI_BSP_PROVIDER
+        bool has_pause(const native_bsp &b) { return b.state.pause; }
+#endif
+
+        template <class B>
         struct cpuid_call {
             firmware_vcpu_execution &cpu;
             const firmware_exit_frame &frame;
-            const syle_bsp_exit_ops &ops;
+            const B &ops;
         };
 
-        bool inject_gp(firmware_vcpu_execution &cpu, uint64_t flags, const syle_bsp_exit_ops &o) {
-            if (!o.inject_gp || !o.read || !o.write)
+        template <class B>
+        bool inject_gp(firmware_vcpu_execution &cpu, uint64_t flags, const B &o) {
+            if (!o.inject_gp || !has_read(o) || !has_write(o))
                 return false;
             return exception_inject_gp(cpu.gp, cpu.legacy_pic.runtime.inflight, cpu.irq_window.armed,
-                                       cpu.legacy_pic.window, flags, const_cast<syle_bsp_exit_ops *>(&o),
+                                       cpu.legacy_pic.window, flags, const_cast<B *>(&o),
                 [](void *raw, uint32_t field, uint64_t *out) {
-                    return static_cast<const syle_bsp_exit_ops *>(raw)->read(field, out);
+                    return call_read(*static_cast<const B *>(raw), field, out);
                 },
                 [](void *raw, uint32_t field, uint64_t value) {
-                    return static_cast<const syle_bsp_exit_ops *>(raw)->write(field, value);
+                    return call_write(*static_cast<const B *>(raw), field, value);
                 });
         }
 
+        template <class B>
         bool cpuid_query(void *ctx, uint32_t leaf, uint32_t sub, cpu_cpuid_result *out) {
-            auto &c = *static_cast<cpuid_call *>(ctx);
+            auto &c = *static_cast<cpuid_call<B> *>(ctx);
             const auto &profile = *syle_mach_active_profile();
             fcp_result r{};
-            if (!c.ops.query_cpuid || !c.ops.query_cpuid(leaf, sub, &r))
+            if (!has_query_cpuid(c.ops) || !call_query_cpuid(c.ops, leaf, sub, &r))
                 return false;
-            if (profile.guest_smp && (!c.ops.trace_cpuid || !c.ops.trace_cpuid(leaf, sub, &r)))
+            if (profile.guest_smp && (!has_trace_cpuid(c.ops) || !call_trace_cpuid(c.ops, leaf, sub, &r)))
                 syle_ap_cpu_identity(leaf, sub, 0, c.ops.cpu_count, profile.runtime_smp || profile.win_guest_policy,
                                      &r);
             if (c.ops.nested && leaf == 1)
@@ -58,46 +201,49 @@ namespace syle::vm_runtime {
                     r = {GPM_CPUID_EAX, GPM_CPUID_EBX, 0, 0};
             }
             *out = {r.a, r.b, r.c, r.d};
-            c.ops.trace_text("OVMF.CLOCK_APIC CPUID minimal startup profile\n");
+            call_trace_text(c.ops, "OVMF.CLOCK_APIC CPUID minimal startup profile\n");
             return true;
         }
 
+        template <class B>
         bool cpuid_write(void *ctx, uint32_t field, uint64_t value) {
-            auto &c = *static_cast<cpuid_call *>(ctx);
+            auto &c = *static_cast<cpuid_call<B> *>(ctx);
             if (field == 0x681e && syle_mach_active_profile()->win_guest_policy)
                 value = x86_flat_user_next_ip(c.frame.cs, c.frame.user_ar, value);
-            return c.ops.write(field, value) || c.ops.commit_failed();
+            return call_write(c.ops, field, value) || call_commit_failed(c.ops);
         }
 
-        bool cpuid_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
-            if (f.len != 2 || f.rip > UINT64_MAX - f.len || !o.commit_failed)
+        template <class B>
+        bool cpuid_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) {
+            if (f.len != 2 || f.rip > UINT64_MAX - f.len || !has_commit_failed(o))
                 return false;
             cpuid_call c{cpu, f, o};
             const cpu_instruction insn{cpu.native.gpr, f.rip, f.len, f.q, 10, cpu.mode.cr4};
-            const cpu_instruction_io io{&c, nullptr, cpuid_write, nullptr};
-            if (!cpu_instruction_cpuid(&insn, &io, cpuid_query))
+            const cpu_instruction_io io{&c, nullptr, cpuid_write<B>, nullptr};
+            if (!cpu_instruction_cpuid(&insn, &io, cpuid_query<B>))
                 return false;
             if (syle_mach_active_profile()->win_guest_policy && (f.cs & 3) == 3)
                 syle::diag::on_exit(SYLE_DIAG_FIRST_CPUID, f.rip);
             return true;
         }
 
-        bool dr_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
-            if (f.len > 15 || !o.fetch || !o.clock_sync || !o.irq_identity || !o.debug_gate ||
-                !o.irq_write)
+        template <class B>
+        bool dr_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) {
+            if (f.len > 15 || !has_fetch(o) || !has_clock_sync(o) || !has_irq_identity(o) || !has_debug_gate(o) ||
+                !has_irq_write(o))
                 return false;
             uint8_t bytes[15];
-            const size_t n = o.fetch(f.rip, bytes);
+            const size_t n = call_fetch(o, f.rip, bytes);
             fcmd_gate gate;
             uint64_t event, regs[16];
-            if (!o.clock_sync() || !o.irq_identity() || !syle::diag::ok() || !o.debug_gate(&gate) ||
+            if (!call_clock_sync(o) || !call_irq_identity(o) || !syle::diag::ok() || !call_debug_gate(o, &gate) ||
                 !cpu.debug_read.ready || cpu.debug_read.failed || f.blocking || f.pending_debug ||
-                static_cast<uint32_t>(f.vector) || !o.read(0x4016, &event) || event)
+                static_cast<uint32_t>(f.vector) || !call_read(o, 0x4016, &event) || event)
                 return false;
             constexpr unsigned map[]{0, 2, 3, 1, 0, 6, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14};
             for (unsigned i = 0; i < 16; ++i) {
                 if (i == 4) {
-                    if (!o.read(0x681c, &regs[i]))
+                    if (!call_read(o, 0x681c, &regs[i]))
                         return false;
                 } else
                     regs[i] = cpu.native.gpr[map[i]];
@@ -105,8 +251,10 @@ namespace syle::vm_runtime {
             const bool virtual_dr6 = syle_mach_active_profile()->win_guest_policy;
             if (virtual_dr6)
                 cpu.debug.single_step = (cpu.native.guest_dr6 & (1u << 14)) != 0;
-            if (!fbd_apply(&cpu.debug, regs, f.rip, f.flags, f.q, static_cast<unsigned>(f.len), bytes, n, nullptr,
-                           o.irq_write)) {
+            if (!fbd_apply(&cpu.debug, regs, f.rip, f.flags, f.q, static_cast<unsigned>(f.len), bytes, n, const_cast<B *>(&o),
+                           [](void *raw, uint32_t field, uint64_t value) {
+                               return call_irq_write(*static_cast<const B *>(raw), nullptr, field, value);
+                           })) {
                 if (cpu.debug.failed)
                     cpu.debug_read.failed = true;
                 return false;
@@ -123,83 +271,92 @@ namespace syle::vm_runtime {
             return true;
         }
 
+        template <class B>
         bool write_vmcs(void *raw, uint32_t field, uint64_t value) {
-            return static_cast<const syle_bsp_exit_ops *>(raw)->write(field, value);
+            return call_write(*static_cast<const B *>(raw), field, value);
         }
 
-        bool halt_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
+        template <class B>
+        bool halt_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) {
             if (!o.halt_io)
                 return false;
             if (syle_mach_active_profile()->runtime_smp && o.handoff && cpu.legacy_pic.active && !(f.flags & 0x200)) {
-                if (!o.bsp_halted || f.len != 1 || f.blocking || f.pending_debug || !o.write(0x681e, f.rip + f.len))
+                if (!o.bsp_halted || f.len != 1 || f.blocking || f.pending_debug || !call_write(o, 0x681e, f.rip + f.len))
                     return false;
                 *o.bsp_halted = true;
                 return true;
             }
-            if (!o.memory || !cpu.irq_session.ready || !o.irq_identity || !o.irq_identity() ||
+            if (!o.memory || !cpu.irq_session.ready || !has_irq_identity(o) || !call_irq_identity(o) ||
                 !syle::diag::ok())
                 return false;
             const auto &owner = cpu.irq_session.owner;
             const bool ok = syle_halt_dispatch(&cpu.halt, o.memory, o.halt_io, cpu.firmware_apic.reference,
                                                owner.pending, owner.in_service, owner.deadline_bus);
-            if (ok && o.observe_halt)
-                o.observe_halt(f.rip, f.flags);
+            if (ok && has_observe_halt(o))
+                call_observe_halt(o, f.rip, f.flags);
             return ok;
         }
 
-        bool pause_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) {
-            if (!o.pause_read || !o.memory || !o.trace_hex || !o.commit_failed)
+        template <class B>
+        bool pause_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) {
+            if (!has_pause(o) || !o.memory || !has_trace_hex(o) || !has_commit_failed(o))
                 return false;
             const auto &profile = *syle_mach_active_profile();
             if (profile.guest_smp && !cpu.irq_session.ready) {
-                if (!o.quiescent_gate || !o.quiescent_gate())
+                if (!has_quiescent_gate(o) || !call_quiescent_gate(o))
                     return false;
-            } else if (!cpu.irq_session.ready || !o.irq_identity || !o.irq_identity())
+            } else if (!cpu.irq_session.ready || !has_irq_identity(o) || !call_irq_identity(o))
                 return false;
             if (!syle::diag::ok())
                 return false;
             fpa_trace trace{};
-            const auto result = fpa_handle(&cpu.pause, o.memory, true, const_cast<syle_bsp_exit_ops *>(&o),
-                                           o.pause_read, write_vmcs, &trace);
+            const auto result = fpa_handle(&cpu.pause, o.memory, true, const_cast<B *>(&o),
+                                           [](void *raw, uint32_t field, uint64_t *value) {
+                                               return static_cast<const B *>(raw)->pause_value(field, value);
+                                           }, write_vmcs<B>, &trace);
             if (!o.trace_quiet || result != FAT_COMMITTED) {
-                o.trace_text("OVMF.PAUSE result=");
-                o.trace_hex(static_cast<uint64_t>(static_cast<int64_t>(result)));
-                o.trace_text(" rip=");
-                o.trace_hex(trace.rip);
-                o.trace_text(" length=");
-                o.trace_hex(trace.length);
-                o.trace_text(" flags=");
-                o.trace_hex(trace.flags);
-                o.trace_text(" primary=");
-                o.trace_hex(trace.primary);
-                o.trace_text(" secondary=");
-                o.trace_hex(trace.secondary);
-                o.trace_text(" available=");
-                o.trace_hex(trace.available);
-                o.trace_text(" byte0=");
-                o.trace_hex(trace.bytes[0]);
-                o.trace_text(" byte1=");
-                o.trace_hex(trace.bytes[1]);
-                o.trace_text(" completed=");
-                o.trace_hex(cpu.pause.completed);
-                o.trace_text(" terminal=");
-                o.trace_hex(cpu.pause.failed);
-                o.trace_text(" same_instruction_and_clock_semantics\n");
+                call_trace_text(o, "OVMF.PAUSE result=");
+                call_trace_hex(o, static_cast<uint64_t>(static_cast<int64_t>(result)));
+                call_trace_text(o, " rip=");
+                call_trace_hex(o, trace.rip);
+                call_trace_text(o, " length=");
+                call_trace_hex(o, trace.length);
+                call_trace_text(o, " flags=");
+                call_trace_hex(o, trace.flags);
+                call_trace_text(o, " primary=");
+                call_trace_hex(o, trace.primary);
+                call_trace_text(o, " secondary=");
+                call_trace_hex(o, trace.secondary);
+                call_trace_text(o, " available=");
+                call_trace_hex(o, trace.available);
+                call_trace_text(o, " byte0=");
+                call_trace_hex(o, trace.bytes[0]);
+                call_trace_text(o, " byte1=");
+                call_trace_hex(o, trace.bytes[1]);
+                call_trace_text(o, " completed=");
+                call_trace_hex(o, cpu.pause.completed);
+                call_trace_text(o, " terminal=");
+                call_trace_hex(o, cpu.pause.failed);
+                call_trace_text(o, " same_instruction_and_clock_semantics\n");
             }
             if (result == FAT_FATAL)
-                o.commit_failed();
+                call_commit_failed(o);
             if (result == FAT_COMMITTED && profile.win_guest_policy && (f.cs & 3) == 3)
                 syle::diag::on_exit(SYLE_DIAG_FIRST_PAUSE, f.rip);
             return result == FAT_COMMITTED;
         }
     }  // namespace
 
-    bool bsp_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) noexcept {
-        if (!o.read || !o.write || !o.trace_text)
+    template <class B>
+    bool tsc_exit(firmware_vcpu_execution &, uint64_t, const firmware_exit_frame &, const B &) noexcept;
+
+    template <class B>
+    bool dispatch_bsp(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) noexcept {
+        if (!has_read(o) || !has_write(o) || !has_trace_text(o))
             return false;
         if (f.reason == 0) {
             cpu.debug_read.failed = true;
-            o.trace_text("OVMF.IRQ exception_exit_no_debug_state_resume\n");
+            call_trace_text(o, "OVMF.IRQ exception_exit_no_debug_state_resume\n");
             return false;
         }
         if (f.reason == 12)
@@ -209,17 +366,17 @@ namespace syle::vm_runtime {
         if (f.reason == 29)
             return dr_exit(cpu, f, o);
         if (!syle_bsp_instruction_state(f.reason, &f)) {
-            o.trace_text("OVMF.CLOCK_APIC reject=instruction_state\n");
+            call_trace_text(o, "OVMF.CLOCK_APIC reject=instruction_state\n");
             return false;
         }
         switch (f.reason) {
             case 10:
                 return cpuid_exit(cpu, f, o);
             case 14:
-                return o.invlpg && o.irq_identity && o.irq_identity() &&
-                       o.invlpg(cpu.native.gpr, f.rip, f.q, static_cast<unsigned>(f.len), o.scaled_tsc);
+                return has_invlpg(o) && has_irq_identity(o) && call_irq_identity(o) &&
+                       call_invlpg(o, cpu.native.gpr, f.rip, f.q, static_cast<unsigned>(f.len), o.scaled_tsc);
             case 16:
-                return bsp_tsc_exit(cpu, 16, f, o);
+                return tsc_exit(cpu, 16, f, o);
             case 55: {
                 if (!syle_mach_active_profile()->win_guest_policy || f.len != 3 || !(cpu.mode.cr4 & FCM_OSXSAVE))
                     return false;
@@ -227,14 +384,14 @@ namespace syle::vm_runtime {
                                    static_cast<uint32_t>(cpu.native.gpr[0]);
                 if (!fcm_xcr0_write(&cpu.native.guest_xcr0, cpu.native.gpr[2], value))
                     return inject_gp(cpu, f.flags, o);
-                return o.write(0x681e, f.rip + f.len);
+                return call_write(o, 0x681e, f.rip + f.len);
             }
             case 15: {
                 if (!syle_mach_active_profile()->win_guest_policy)
                     return false;
                 const auto result =
                     gpm_retire_rdpmc(&cpu.native.pmu, cpu.native.pmu_available, cpu.native.gpr, f.cs & 3, cpu.mode.cr4,
-                                     f.rip, f.len, f.flags, false, const_cast<syle_bsp_exit_ops *>(&o), write_vmcs);
+                                     f.rip, f.len, f.flags, false, const_cast<B *>(&o), write_vmcs<B>);
                 if (result == GPM_INSTRUCTION_GP)
                     return inject_gp(cpu, f.flags, o);
                 return result == GPM_INSTRUCTION_COMMITTED;
@@ -247,26 +404,16 @@ namespace syle::vm_runtime {
                                              static_cast<uint32_t>(f.len), f.q, f.flags) == SYLE_NESTED_CONTINUE;
         }
     }
-}  // namespace syle::vm_runtime
-
-extern "C" bool syle_bsp_exit(firmware_vcpu_execution *cpu, const firmware_exit_frame *f, const syle_bsp_exit_ops *o) {
-    return cpu && f && o && syle::vm_runtime::bsp_exit(*cpu, *f, *o);
-}
-
-extern "C" bool syle_bsp_tsc_exit(firmware_vcpu_execution *cpu, uint64_t reason, const firmware_exit_frame *f,
-                                  const syle_bsp_exit_ops *o) {
-    return cpu && f && o && syle::vm_runtime::bsp_tsc_exit(*cpu, reason, *f, *o);
-}
-
-bool syle::vm_runtime::bsp_tsc_exit(firmware_vcpu_execution &cpu, uint64_t reason, const firmware_exit_frame &f,
-                                    const syle_bsp_exit_ops &o) noexcept {
-    if (!o.memory || !o.tsc || !o.read || !o.write || !o.trace_text || !o.trace_hex || !o.clock_sync ||
-        !o.irq_identity || !o.tsc_ready || !o.commit_failed)
+    template <class B>
+    bool tsc_exit(firmware_vcpu_execution &cpu, uint64_t reason, const firmware_exit_frame &f,
+                  const B &o) noexcept {
+    if (!o.memory || !o.tsc || !has_read(o) || !has_write(o) || !has_trace_text(o) || !has_trace_hex(o) || !has_clock_sync(o) ||
+        !has_irq_identity(o) || !has_tsc_ready(o) || !has_commit_failed(o))
         return false;
 
     const uint64_t rip = f.rip, len = f.len, q = f.q, vector = f.vector;
     const uint64_t flags = f.flags, blocking = f.blocking, pending_debug = f.pending_debug;
-    if (!o.clock_sync() || !o.irq_identity() || !o.tsc_ready())
+    if (!call_clock_sync(o) || !call_irq_identity(o) || !call_tsc_ready(o))
         return false;
     fmm_memory m{};
     m.memory = o.memory;
@@ -279,73 +426,101 @@ bool syle::vm_runtime::bsp_tsc_exit(firmware_vcpu_execution &cpu, uint64_t reaso
     e.pending_debug = pending_debug;
     e.vectoring = static_cast<uint32_t>(vector);
     uint64_t ar, selector, event, primary;
-    if (!o.read(0x6800, &m.cr0) || !o.read(0x6802, &m.cr3) || !o.read(0x6804, &m.cr4) || !o.read(0x2806, &m.efer) ||
-        !o.read(0x6808, &m.cs_base) || !o.read(0x4816, &ar) || !o.read(0x0802, &selector) || !o.read(0x681a, &e.dr7) ||
-        !o.read(0x4016, &event) || event > UINT32_MAX || !o.read(0x4002, &primary) ||
+    if (!call_read(o, 0x6800, &m.cr0) || !call_read(o, 0x6802, &m.cr3) || !call_read(o, 0x6804, &m.cr4) || !call_read(o, 0x2806, &m.efer) ||
+        !call_read(o, 0x6808, &m.cs_base) || !call_read(o, 0x4816, &ar) || !call_read(o, 0x0802, &selector) || !call_read(o, 0x681a, &e.dr7) ||
+        !call_read(o, 0x4016, &event) || event > UINT32_MAX || !call_read(o, 0x4002, &primary) ||
         (reason == 16 && !(primary & (1u << 12))))
         return false;
     m.cs_ar = (uint32_t)ar;
     m.cs_selector = (uint16_t)selector;
     e.entry_event = (uint32_t)event;
-    o.trace_text("OVMF.CLOCK_APIC ept_snapshot_ready cr0=");
-    o.trace_hex(m.cr0);
-    o.trace_text(" cr3=");
-    o.trace_hex(m.cr3);
-    o.trace_text(" cr4=");
-    o.trace_hex(m.cr4);
-    o.trace_text(" cs_ar=");
-    o.trace_hex(ar);
-    o.trace_text(" ept_caps=");
-    o.trace_hex(o.ept_caps);
-    o.trace_text("\n");
+    call_trace_text(o, "OVMF.CLOCK_APIC ept_snapshot_ready cr0=");
+    call_trace_hex(o, m.cr0);
+    call_trace_text(o, " cr3=");
+    call_trace_hex(o, m.cr3);
+    call_trace_text(o, " cr4=");
+    call_trace_hex(o, m.cr4);
+    call_trace_text(o, " cs_ar=");
+    call_trace_hex(o, ar);
+    call_trace_text(o, " ept_caps=");
+    call_trace_hex(o, o.ept_caps);
+    call_trace_text(o, "\n");
     uint8_t bytes[15];
     size_t available = fmm_fetch(&m, rip, bytes);
-    o.trace_text("OVMF.TSC actual_bytes available=");
-    o.trace_hex(available);
+    call_trace_text(o, "OVMF.TSC actual_bytes available=");
+    call_trace_hex(o, available);
     for (size_t i = 0; i < available; i++) {
-        o.trace_text(" byte=");
-        o.trace_hex(bytes[i]);
+        call_trace_text(o, " byte=");
+        call_trace_hex(o, bytes[i]);
     }
-    o.trace_text(" len=");
-    o.trace_hex(len);
-    o.trace_text(" primary=");
-    o.trace_hex(primary);
-    o.trace_text(" cr4=");
-    o.trace_hex(m.cr4);
-    o.trace_text(" cs=");
-    o.trace_hex(selector);
-    o.trace_text(" flags=");
-    o.trace_hex(flags);
-    o.trace_text(" reference=");
-    o.trace_hex(cpu.firmware_apic.reference);
-    o.trace_text(" origin=");
-    o.trace_hex(o.tsc->origin);
-    o.trace_text(" last=");
-    o.trace_hex(o.tsc->last);
-    o.trace_text(" epoch=");
-    o.trace_hex(o.tsc->epoch);
-    o.trace_text(" cpu=");
-    o.trace_hex(o.tsc->cpu);
-    o.trace_text("\n");
+    call_trace_text(o, " len=");
+    call_trace_hex(o, len);
+    call_trace_text(o, " primary=");
+    call_trace_hex(o, primary);
+    call_trace_text(o, " cr4=");
+    call_trace_hex(o, m.cr4);
+    call_trace_text(o, " cs=");
+    call_trace_hex(o, selector);
+    call_trace_text(o, " flags=");
+    call_trace_hex(o, flags);
+    call_trace_text(o, " reference=");
+    call_trace_hex(o, cpu.firmware_apic.reference);
+    call_trace_text(o, " origin=");
+    call_trace_hex(o, o.tsc->origin);
+    call_trace_text(o, " last=");
+    call_trace_hex(o, o.tsc->last);
+    call_trace_text(o, " epoch=");
+    call_trace_hex(o, o.tsc->epoch);
+    call_trace_text(o, " cpu=");
+    call_trace_hex(o, o.tsc->cpu);
+    call_trace_text(o, "\n");
     if (!syle::diag::ok())
         return false;
     struct ftsc_sample sample = {.domain = o.domain,
                                  .epoch = cpu.firmware_apic.epoch,
                                  .reference = cpu.firmware_apic.reference,
                                  .cpu = o.clock_cpu,
-                                 .source_admitted = o.tsc_ready()};
+                                 .source_admitted = call_tsc_ready(o)};
     enum fat_result result = ftsc_read(o.tsc, &sample, cpu.native.gpr, &m, &e, (unsigned)len, true,
-                                       const_cast<syle_bsp_exit_ops *>(&o), write_vmcs);
-    o.trace_text("OVMF.TSC result=");
-    o.trace_hex((uint64_t)(int64_t)result);
-    o.trace_text(" eax=");
-    o.trace_hex(cpu.native.gpr[0]);
-    o.trace_text(" edx=");
-    o.trace_hex(cpu.native.gpr[3]);
-    o.trace_text(" terminal=");
-    o.trace_hex(o.tsc->failed);
-    o.trace_text("\n");
+                                       const_cast<B *>(&o), write_vmcs<B>);
+    call_trace_text(o, "OVMF.TSC result=");
+    call_trace_hex(o, (uint64_t)(int64_t)result);
+    call_trace_text(o, " eax=");
+    call_trace_hex(o, cpu.native.gpr[0]);
+    call_trace_text(o, " edx=");
+    call_trace_hex(o, cpu.native.gpr[3]);
+    call_trace_text(o, " terminal=");
+    call_trace_hex(o, o.tsc->failed);
+    call_trace_text(o, "\n");
     if (result == FAT_FATAL)
-        o.commit_failed();
+        call_commit_failed(o);
     return result == FAT_COMMITTED;
 }
+
+
+    bool bsp_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const syle_bsp_exit_ops &o) noexcept {
+        return dispatch_bsp(cpu, f, fixture_bsp(o));
+    }
+
+    bool bsp_tsc_exit(firmware_vcpu_execution &cpu, uint64_t reason, const firmware_exit_frame &f,
+                      const syle_bsp_exit_ops &o) noexcept {
+        return tsc_exit(cpu, reason, f, fixture_bsp(o));
+    }
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_bsp_exit(firmware_vcpu_execution *cpu, const firmware_exit_frame *f, const syle_bsp_exit_ops *o) {
+    return cpu && f && o && syle::vm_runtime::bsp_exit(*cpu, *f, *o);
+}
+extern "C" bool syle_bsp_tsc_exit(firmware_vcpu_execution *cpu, uint64_t reason, const firmware_exit_frame *f,
+                                  const syle_bsp_exit_ops *o) {
+    return cpu && f && o && syle::vm_runtime::bsp_tsc_exit(*cpu, reason, *f, *o);
+}
+
+#ifdef SYLE_UEFI_BSP_PROVIDER
+extern "C" bool syle_bsp_native_instructions(firmware_vm *vm, const firmware_exit_frame *frame) {
+    return vm && frame && syle::vm_runtime::dispatch_bsp(vm->bsp, *frame, syle::vm_runtime::native_bsp(*vm));
+}
+extern "C" bool syle_bsp_native_tsc(firmware_vm *vm, uint64_t reason, const firmware_exit_frame *frame) {
+    return vm && frame && syle::vm_runtime::tsc_exit(vm->bsp, reason, *frame, syle::vm_runtime::native_bsp(*vm));
+}
+#endif

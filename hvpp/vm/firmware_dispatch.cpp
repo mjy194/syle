@@ -1,4 +1,5 @@
 #include "firmware_dispatch.h"
+#include "vm_cpu_legacy.h"
 #include "../hv/cpu_exit.h"
 bool syle_firmware_exit_admit(uint64_t reason,struct firmware_exit_frame *out,bool *handled,const struct syle_exit_admission *o){
  *handled=false;
@@ -77,3 +78,84 @@ enum vm_exit_action syle_firmware_ap_registered(void *owner,void *ctx,const stru
  (void)failed(step,true);
  return VM_EXIT_FAULT;
 }
+
+
+#ifdef SYLE_UEFI_BSP_PROVIDER
+extern "C" {
+#include "../../hv/core/firmware_vm.h"
+#include "../mach/umach_runtime.h"
+
+uint64_t syle_bsp_dispatch_trace_begin(uint64_t reason);
+void syle_bsp_dispatch_trace_finish(uint64_t reason, uint64_t start, bool ok);
+bool syle_bsp_native_exit_admit(uint64_t, firmware_exit_frame *, bool *);
+bool syle_bsp_native_timer_exit(const firmware_exit_frame *);
+bool syle_bsp_native_bsp_route(const firmware_exit_frame *);
+bool syle_bsp_native_io_exit(const firmware_exit_frame *);
+bool syle_bsp_native_mmio_exit(const firmware_exit_frame *);
+bool syle_bsp_native_cr_exit(const firmware_exit_frame *);
+bool syle_bsp_native_rdmsr_exit(const firmware_exit_frame *);
+bool syle_bsp_native_wrmsr_exit(const firmware_exit_frame *);
+bool syle_bsp_native_wbinvd_exit(const firmware_exit_frame *);
+vm_exit_action syle_bsp_native_async(void *, const vm_exit_info *, uint32_t);
+vm_exit_action syle_ap_native_dispatch(void *, const vm_exit_info *);
+}
+
+namespace {
+    vm_exit_action registered(void *ctx, const vm_exit_info *info, uint32_t expected, syle_bsp_exit_fn handler) {
+        if (ctx != &firmware_vm || !info || info->reason != expected)
+            return VM_EXIT_FAULT;
+        if (info->cpu_id)
+            return syle_ap_native_dispatch(ctx, info);
+        firmware_exit_frame frame;
+        bool handled;
+        if (!syle_bsp_native_exit_admit(expected, &frame, &handled))
+            return VM_EXIT_FAULT;
+        return handled || handler(&frame) ? VM_EXIT_CONTINUE : VM_EXIT_FAULT;
+    }
+
+#define SYLE_FIRMWARE_ROUTE(slot, name, reason, bsp, ap) \
+    vm_exit_action deliver_##name(void *ctx, const vm_exit_info *info) { \
+        return registered(ctx, info, reason, syle_bsp_native_##bsp); \
+    }
+#include "firmware_routes.def"
+#undef SYLE_FIRMWARE_ROUTE
+
+    vm_exit_action deliver_vmx(void *ctx, const vm_exit_info *info) {
+        if (!info || !((info->reason >= 19 && info->reason <= 27) || info->reason == 50 || info->reason == 53))
+            return VM_EXIT_FAULT;
+        return registered(ctx, info, info->reason, syle_bsp_native_bsp_route);
+    }
+
+    template <uint32_t reason>
+    vm_exit_action deliver_async(void *ctx, const vm_exit_info *info) {
+        return syle_bsp_native_async(ctx, info, reason);
+    }
+}
+
+extern "C" bool syle_firmware_bind_dispatch(struct firmware_vm *vm) {
+    if (!vm || !vm->vm_handle.owner)
+        return false;
+    vm_exit_handlers handlers{};
+    handlers.ctx = vm;
+#define SYLE_FIRMWARE_ROUTE(slot, name, reason, bsp, ap) handlers.on_##slot = deliver_##name;
+#include "firmware_routes.def"
+#undef SYLE_FIRMWARE_ROUTE
+    handlers.on_vmx_instruction = deliver_vmx;
+    handlers.on_irq_window = deliver_async<7>;
+    handlers.on_external_irq = deliver_async<1>;
+    handlers.on_tpr_threshold = deliver_async<43>;
+    handlers.on_monitor_trap = deliver_async<37>;
+    return syle_vm_ctx_bind_exits(vm->vm_handle, &handlers);
+}
+extern "C" bool syle_bsp_dispatch_receipt(struct firmware_vm *vm, uint64_t reason) {
+    if (vm != &firmware_vm)
+        return false;
+    const uint64_t start = syle_bsp_dispatch_trace_begin(reason);
+    auto receipt = vm->bsp.exit;
+    if (!syle_firmware_dispatch_receipt(&receipt, 0, reason))
+        return false;
+    const bool ok = syle_vm_ctx_dispatch_cpu_exit(vm->vm_handle, &receipt) == VM_EXIT_CONTINUE;
+    syle_bsp_dispatch_trace_finish(reason, start, ok);
+    return ok;
+}
+#endif

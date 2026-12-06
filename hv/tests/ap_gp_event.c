@@ -43,23 +43,35 @@ static bool firmware_ap_msr_gp(void){
  const struct syle_ap_event_ops ops={.read=firmware_exception_read,.write=pic_write};
  return syle_ap_msr_gp(&firmware_ap.execution,firmware_vm.smp.handoff,&ops);
 }
-static bool receipt_safe(void){return true;}
-static void receipt_fatal(void){assert(false);}
-static bool receipt_failure(const char *step,bool current){assert(step&&current);return false;}
+bool firmware_ap_entry_safe(void){return true;}
+void firmware_ap_entry_fatal(void){assert(false);}
+bool firmware_ap_burst_failure(const char *step,bool current){
+ if(current){assert(step);return false;}
+ return firmware_ap_failure(step,current);
+}
+bool firmware_ap_burst_read(uint32_t field,uint64_t *value){return rd(field,value);}
+bool firmware_ap_entry_write(uint32_t field,uint64_t value){return pic_write(NULL,field,value);}
+bool firmware_ap_entry_lapic_accepted(unsigned id,unsigned vector){(void)id;(void)vector;assert(false);return false;}
+bool firmware_ap_entry_sync_paging(struct cpu_control_state *mode){(void)mode;assert(false);return false;}
+bool firmware_ap_entry_lapic_before(unsigned id,unsigned *value){return linux_lapic_before(id,value);}
+bool firmware_ap_entry_debug_control(struct firmware_vcpu_execution *cpu){
+#ifdef SYLE_DEBUG_L1_PF
+ return debug_pf_control(cpu);
+#else
+ (void)cpu;assert(false);return false;
+#endif
+}
 static bool firmware_ap_gp_complete(void){
- const struct syle_ap_collect_ops ops={.safe=receipt_safe,.fatal=receipt_fatal,
- .failure=receipt_failure,.write_field=pic_write};
- return syle_ap_collect_exit(&firmware_ap,firmware_vm.selected_ap,LVS_EXIT,0,&ops);
+ return syle_ap_collect_exit_native(&firmware_ap,firmware_vm.selected_ap,LVS_EXIT,0,false,false);
 }
 static bool firmware_ap_prepare_entry(unsigned *vector){
- const struct syle_ap_event_ops ops={
-  .read=firmware_exception_read,.failure=firmware_ap_failure,.lapic_before=linux_lapic_before,
+ return syle_ap_prepare_event_native(&firmware_ap.execution,firmware_vm.selected_ap,firmware_vm.smp.handoff,
 #ifdef SYLE_DEBUG_L1_PF
-  .debug_control=debug_pf_control,
+    true,
+#else
+    false,
 #endif
- };
- if(!syle_ap_prepare_event(&firmware_ap.execution,firmware_vm.selected_ap,firmware_vm.smp.handoff,vector,&ops))return false;
- return true;
+    vector);
 }
 static void reset(void){
  firmware_ap=(struct firmware_ap_cpu){0};vm_test_reset(&firmware_vm,0);
