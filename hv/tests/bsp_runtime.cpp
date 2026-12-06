@@ -3,7 +3,10 @@
 #include "../../hvpp/support/diag.hpp"
 
 extern "C" {
+#include "../core/firmware_vm.h"
 #include "../core/firmware_smp.h"
+#include "../firmware_irq_apic.h"
+#include "../../hvpp/support/diag_abi.h"
 #include "../core/firmware_vcpu.h"
 #include "../firmware_timer_irq_delivery.h"
 }
@@ -18,6 +21,13 @@ firmware_smp_state smp{};
 uint64_t consumed, observed, diagnostic_reason;
 unsigned calls, enters, groups, failures, commits, acknowledgments, burst_calls;
 bool report_exit, broken_receipt, fail_commit, nested;
+firmware_vm round_vm{};
+uint64_t primary_caps;
+unsigned timer_writes, tsc_prepares;
+bool native_prepare;
+
+firmware_vcpu_execution &active_cpu() { return native_prepare ? round_vm.bsp : cpu; }
+firmware_smp_state &active_smp() { return native_prepare ? round_vm.smp : smp; }
 
 syle_bsp_entry reset() {
     cpu = {};
@@ -36,6 +46,7 @@ syle_bsp_entry reset() {
 }
 
 void snapshot() {
+    auto &cpu = active_cpu();
     cpu.native.entry_status = 1;
     cpu.exit.reason = 17;
     cpu.exit.vmcs = broken_receipt ? 13 : 12;
@@ -44,19 +55,27 @@ void snapshot() {
 }
 
 bool syle_vm_ctx_entry(syle_vm_handle handle, const vm_entry_ops *ops) {
-    assert(handle.owner == &cpu && handle.generation == 1 && calls++ == 0 && !smp.cycle_exit_pending);
+    assert(handle.owner == &active_cpu() && handle.generation == 1 && calls++ == 0 && !active_smp().cycle_exit_pending);
     const bool executed = ops->execute(ops->context);
-    assert(!smp.cycle_exit_pending);
+    assert(!active_smp().cycle_exit_pending);
     return executed && ops->settle(ops->context);
 }
 extern "C" bool firmware_bsp_failure(firmware_vm *, unsigned) {
-    assert(!smp.cycle_exit_pending);
+    assert(!active_smp().cycle_exit_pending);
     ++failures;
     return false;
 }
 extern "C" bool firmware_bsp_safe() { return true; }
 extern "C" void firmware_bsp_fatal() { assert(false); }
-extern "C" bool firmware_bsp_read(uint32_t field, uint64_t *) { assert(field == 0x4400); return false; }
+extern "C" bool firmware_bsp_read(uint32_t field, uint64_t *value) {
+    if (!native_prepare) {
+        assert(field == 0x4400);
+        return false;
+    }
+    assert(field == 0x6820 || field == 0x4016 || field == 0x4018 || field == 0x401a);
+    *value = field == 0x6820 ? 0x202 : 0;
+    return true;
+}
 extern "C" bool firmware_bsp_irq_identity() { return true; }
 extern "C" bool firmware_bsp_irq_write(void *, uint32_t, uint64_t) { assert(false); return false; }
 extern "C" bool firmware_bsp_pic_write(void *, uint32_t, uint64_t) { assert(false); return false; }
@@ -69,7 +88,7 @@ extern "C" bool firmware_bsp_group(syle_bsp_schedule mode, __uint128_t peers, lv
     return true;
 }
 extern "C" lvs_result firmware_bsp_enter(lvs_state *state, const lvs_ops *ops) {
-    assert(state == &cpu.state && ops == &cpu.state_ops && !smp.cycle_exit_pending);
+    assert(state == &active_cpu().state && ops == &active_cpu().state_ops && !active_smp().cycle_exit_pending);
     ++enters;
     snapshot();
     return LVS_EXIT;
@@ -99,9 +118,6 @@ bool vcpu_event_commit(struct vcpu_event_commit *, guest_apic *, unsigned vector
 extern "C" enum ftis_result ftid_after(ftis_session *, const fine_outcome *, void *, lei_write) {
     assert(false); return FTIS_ACCOUNTED;
 }
-extern "C" enum fiw_result fiw_after(fiw_state *, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, bool, void *, lei_write) {
-    assert(false); return FIW_RECHECK;
-}
 bool syle_nested_burst_eligible(lvs_result result, uint32_t status, uint64_t, uint64_t, uint64_t *reason,
     bool (*)(uint32_t, uint64_t *), bool (*)(uint64_t)) {
     assert(result == LVS_EXIT && status == 1);
@@ -118,10 +134,76 @@ bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *ops, uint32_t limit, 
     ++burst_calls;
     return ops->eligible(ops->context) && ops->dispatch(ops->context) && ops->enter(ops->context);
 }
+extern "C" {
+syle_bsp_prepare_caps firmware_bsp_prepare_caps() {
+    syle_bsp_prepare_caps caps{};
+    caps.vmcs = 12;
+    caps.reason = &diagnostic_reason;
+    caps.primary = primary_caps;
+    caps.cpu_count = 4;
+    // This is still the firmware IRQ path even in a Windows profile.
+    caps.disk = caps.smp = caps.native_profile = true;
+    return caps;
+}
+bool firmware_bsp_sync_devices(firmware_vm *) { return true; }
+bool firmware_bsp_tick_disk(firmware_vm *) { assert(false); return false; }
+bool firmware_bsp_debug_admit(firmware_vcpu_execution *) { return true; }
+bool firmware_bsp_pic_ready(firmware_vm *, uint64_t) { return true; }
+bool firmware_bsp_lint_quiet(const firmware_vm *) { assert(false); return false; }
+uint64_t firmware_bsp_expected_exception(const firmware_vm *) { assert(false); return 0; }
+bool firmware_bsp_input(firmware_vm *) { assert(false); return false; }
+bool firmware_bsp_exception_prepare(firmware_vm *) { assert(false); return false; }
+bool firmware_bsp_native_irq_prepare(unsigned *) { assert(false); return false; }
+bool firmware_bsp_lapic_prepare(unsigned *) { assert(false); return false; }
+bool firmware_bsp_pic_prepare(firmware_vm *, bool *) { assert(false); return false; }
+bool firmware_bsp_irq_snapshot(lei_snapshot *snapshot, uint32_t *primary) {
+    snapshot->rflags = 0x202;
+    *primary = 0;
+    return true;
+}
+bool firmware_bsp_tsc_prepare(firmware_vm *) { ++tsc_prepares; return true; }
+bool firmware_bsp_halt_check() { assert(false); return false; }
+bool firmware_bsp_idle_pic(firmware_vm *) { assert(false); return false; }
+bool firmware_bsp_console_poll() { assert(false); return false; }
+void firmware_bsp_branch(const char *) {}
+void syle_diag_set_quiet(bool) {}
+bool syle_bsp_native_write(uint32_t field, uint64_t value) {
+    assert(field == 0x482e && value && native_prepare);
+    ++timer_writes;
+    return true;
+}
+bool syle_bsp_native_commit_failed() { assert(false); return false; }
+bool fag_valid(const fag_state *) { return true; }
+bool fiap_select(const fag_state *, const ftis_session *, bool *ready) { *ready = false; return true; }
+enum ftis_result ftis_before(ftis_session *, uint64_t, uint64_t, const lei_snapshot *, void *, lei_write, uint64_t *) {
+    assert(false); // No vector is pending during the first window initialization.
+    return FTIS_ACCOUNTED;
+}
+}
+
+static void test_primary_capability_word(uint64_t capability_msr, bool admitted) {
+    reset();
+    round_vm = {};
+    native_prepare = true;
+    primary_caps = capability_msr;
+    timer_writes = tsc_prepares = 0;
+    round_vm.vm_handle = {&round_vm.bsp, 1};
+    round_vm.bsp.irq_session.ready = true;
+    uint64_t used = 1;
+
+    const auto result = syle_round_enter_native(&round_vm, 4, &used);
+    assert(result == (admitted ? VM_ROUND_CONTINUE : VM_ROUND_FAILED));
+    assert(round_vm.bsp.irq_window.ready == admitted && round_vm.smp.cycle_exit_pending == admitted);
+    assert(tsc_prepares == unsigned(admitted) && timer_writes == unsigned(admitted) && enters == unsigned(admitted));
+    assert(failures == unsigned(!admitted));
+    native_prepare = false;
+}
+
 namespace syle::diag {
 void text(const char *) noexcept {}
 void hex(uint64_t) noexcept {}
 void direct() noexcept {}
+bool ok() noexcept { return true; }
 }
 
 int main() {
@@ -155,5 +237,11 @@ int main() {
     in = reset();
     nested = cpu.legacy_pic.active = true;
     assert(syle_bsp_execute_entry(&in) && enters == 2 && burst_calls == 1 && smp.cycle_exit_pending);
+    // Interrupt-window exiting is allowed by the upper half of the VMX MSR.
+    constexpr uint64_t window_allowed = UINT64_C(4) << 32;
+    test_primary_capability_word(window_allowed, true);
+    test_primary_capability_word(0, false);
+    test_primary_capability_word(window_allowed | 4, false); // Always-on is not switchable.
+    std::puts("BSP prepare: 64-bit VMX primary capability, first IRQ-window initialization and fail-closed rejection PASS");
     std::puts("BSP runtime: guarded phases, entry result proof, peer deferral, LAPIC receipt, nested burst PASS");
 }

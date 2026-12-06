@@ -249,8 +249,14 @@ namespace {
         if (!firmware_bsp_irq_snapshot(&snapshot, &primary) ||
             !fiap_select(&cpu.firmware_apic.device, &cpu.irq_session, &priority))
             return false;
-        if (!cpu.irq_window.ready && !fiw_init(&cpu.irq_window, caps.vmcs, caps.vmcs, primary, caps.primary))
+        if (!cpu.irq_window.ready && !fiw_init(&cpu.irq_window, caps.vmcs, caps.vmcs, primary, caps.primary)) {
+            text("OVMF.IRQ prepare=window_init_rejected primary=");
+            hex(primary);
+            text(" caps=");
+            hex(caps.primary);
+            text("\n");
             return false;
+        }
         const auto gate = fiw_before(&cpu.irq_window, caps.vmcs, caps.vmcs, primary,
             cpu.irq_session.owner.pending, priority, &snapshot, nullptr, firmware_bsp_irq_write,
             &entry.window_attempt);
@@ -349,8 +355,14 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
 
     entry.pic_connected = !(caps.smp && smp.handoff && smp.imcr) ||
         ((cpu.lapic.irq.svr & 0x100) && (cpu.lapic.lvt[3] & 0x10700) == 0x700);
-    if (!prepare_irq(*vm, caps, entry) || !firmware_bsp_tsc_prepare(vm))
+    if (!prepare_irq(*vm, caps, entry)) {
+        text("OVMF.IRQ BSP admission failed\n");
         return fail(__LINE__);
+    }
+    if (!firmware_bsp_tsc_prepare(vm)) {
+        text("OVMF.TSC BSP admission failed\n");
+        return fail(__LINE__);
+    }
     uint64_t quantum = UINT64_C(1) << 24;
     if (caps.smp && smp.handoff)
         quantum = UINT64_C(1) << 20;

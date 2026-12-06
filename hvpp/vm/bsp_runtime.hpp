@@ -37,7 +37,7 @@ struct syle_bsp_entry {
 struct syle_bsp_prepare_caps {
     uint64_t vmcs;
     uint64_t *reason;
-    uint32_t primary;
+    uint64_t primary; // Low required-1 and high allowed-1 bits of the VMX capability MSR.
     unsigned timer_shift, cpu_count;
     enum syle_bsp_schedule schedule;
     bool disk, halt, observe_halt, console, smp, runtime_smp;

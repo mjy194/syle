@@ -196,6 +196,7 @@ sh hv/tests/burst_adapters.sh
 sh hv/tests/ap_continuation.sh
 sh hv/tests/ap_runtime_routing.sh
 sh hv/tests/runtime_parallel.sh
+sh hv/tests/bsp_runtime.sh
 sh hv/tests/ap_layout.sh
 sh hv/tests/machine_vm_layout.sh
 sh hv/tests/ap_exit_receipt.sh
