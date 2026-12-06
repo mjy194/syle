@@ -43,14 +43,10 @@ static bool clear_irqs(void *ctx){
  assert(ctx==&firmware_vm);
  return !firmware_vm.interrupts.active||(firmware_irq_line(ctx,1,false)&&firmware_irq_line(ctx,12,false));
 }
-static bool irq_masked(void *ctx,unsigned pin){
- assert(ctx==&firmware_vm);
- return (device_state.ioapic.io.pins[pin].low&0x10000)!=0;
-}
 static const struct ps2_controller_ops ops={&firmware_vm,read_host,write_host,pointer_present,pointer_read,clear_irqs};
 static bool win_ps2_poll(void){
  return syle_ps2_runtime_poll(&device_state.ps2,&ops,firmware_vm.bsp.firmware_apic.reference,
-  true,&firmware_vm,irq_masked,firmware_irq_line);
+  true,&device_state.ioapic,&firmware_vm,firmware_irq_line);
 }
 static bool win_ps2_io(uint64_t *g,uint64_t ip,uint64_t q,unsigned len){
  return syle_ps2_runtime_io(&device_state.ps2,&ops,firmware_vm.bsp.firmware_apic.reference,true,g,ip,q,len,wr);

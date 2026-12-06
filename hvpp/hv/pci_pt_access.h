@@ -16,9 +16,6 @@ struct syle_pci_pt_access_io {
  bool (*device_access)(void *, uint64_t, unsigned, bool, bool, uint64_t *);
  bool (*vmwrite)(void *, uint32_t, uint64_t);
  size_t (*io_fetch)(void *, uint64_t, uint8_t[15]);
- void (*log_text)(void *, const char *);
- void (*log_hex)(void *, uint64_t);
- void (*on_mmio_fail)(void *);
 };
 void syle_pci_pt_failure_tail(const struct syle_pci_pt_failure *, const struct syle_pci_pt_access_io *);
 bool syle_pci_pt_mmio_failed(struct syle_pci_pt_failure *, unsigned, const struct fmm_memory *, const struct fat_exit *, const struct syle_pci_pt_access_io *);

@@ -9,6 +9,9 @@ static bool ram_ok=true;
 static unsigned reads,writes,last_width;static uint64_t ip,flags;
 static uint8_t ram[64],device[64],insn[15]={0xf3,0xa5};
 static const uint64_t src=UINT64_C(0xfffff98898feb000),dst=UINT64_C(0xffff828b4fb1e698),pa=UINT64_C(0x80011a000);
+void log_text(const char *s){(void)s;}
+void log_hex(uint64_t v){(void)v;}
+void syle_diag_direct(void){}
 bool fwm_owned_page(const struct firmware_memory *m,uint64_t p){(void)m;(void)p;return false;}
 bool fwm_read_ram(struct firmware_memory *m,uint64_t a,void *b,size_t n){(void)m;(void)a;(void)b;(void)n;return false;}
 size_t fmm_fetch(const struct fmm_memory *m,uint64_t a,uint8_t b[15]){(void)m;(void)a;memcpy(b,insn,15);return 15;}

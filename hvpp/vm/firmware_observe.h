@@ -13,8 +13,6 @@ struct syle_halt_io {
     bool hlt_supported;
     bool (*vmread)(void *ctx, uint32_t field, uint64_t *value);
     bool (*vmwrite)(void *ctx, uint32_t field, uint64_t value);
-    void (*log_text)(void *ctx, const char *text);
-    void (*log_hex)(void *ctx, uint64_t value);
     void (*on_fatal)(void *ctx);
 };
 struct syle_console_io {

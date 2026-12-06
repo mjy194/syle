@@ -1,15 +1,17 @@
 #include "pci_pt_access.hpp"
+#include "../support/diag_abi.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
 #include "../../hv/firmware_apic_exit.h"
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/guest_mmio_mov.h"
 #include "../../hv/guest_mmio_string.h"
+#include "../../include/syle/host_log.h"
 }
 namespace syle::pci_pt {
 namespace {
-inline void lt(const syle_pci_pt_access_io &io, const char *t) noexcept { if (io.log_text) io.log_text(io.ctx, t); }
-inline void lh(const syle_pci_pt_access_io &io, uint64_t v) noexcept { if (io.log_hex) io.log_hex(io.ctx, v); }
+inline void lt(const syle_pci_pt_access_io &, const char *t) noexcept { log_text(t); }
+inline void lh(const syle_pci_pt_access_io &, uint64_t v) noexcept { log_hex(v); }
 void log_walk(const fmm_memory &m, uint64_t addr, const char *path, const syle_pci_pt_access_io &io) noexcept {
  if (!io.walk_phys_page_mask || !m.memory) return;
  uint64_t tbl = m.cr3 & io.walk_phys_page_mask;
@@ -64,7 +66,7 @@ void pci_pt_failure_tail(const syle_pci_pt_failure &f, const syle_pci_pt_access_
 }
 bool pci_pt_mmio_failed(syle_pci_pt_failure &f, unsigned stage, const fmm_memory &m, const fat_exit &e, const syle_pci_pt_access_io &io) noexcept {
  if (stage) { f.stage = stage; f.rip = e.rip; f.gpa = e.physical; }
- if (io.on_mmio_fail) io.on_mmio_fail(io.ctx);
+ syle_diag_direct();
  lt(io, "PCI_PT.MMIO_FAILED stage="); lh(io, stage); lt(io, " rip="); lh(io, e.rip); lt(io, " gla="); lh(io, e.linear);
  lt(io, " gpa="); lh(io, e.physical); lt(io, " qual="); lh(io, e.qualification); lt(io, " cr3="); lh(io, m.cr3);
  lt(io, " cs_ar="); lh(io, m.cs_ar); lt(io, " dr7="); lh(io, e.dr7); lt(io, " event="); lh(io, e.entry_event);

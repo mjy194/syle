@@ -1,6 +1,7 @@
 #include "firmware_observe.hpp"
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
+#include "../../include/syle/host_log.h"
 }
 namespace syle::vm_runtime {
 namespace {
@@ -13,8 +14,8 @@ inline uint8_t native_inb(uint16_t port) noexcept {
 #endif
     return value;
 }
-inline void emit_text(const syle_halt_io &io, const char *t) noexcept { if (io.log_text) io.log_text(io.ctx, t); }
-inline void emit_hex(const syle_halt_io &io, uint64_t v) noexcept { if (io.log_hex) io.log_hex(io.ctx, v); }
+inline void emit_text(const syle_halt_io &, const char *t) noexcept { log_text(t); }
+inline void emit_hex(const syle_halt_io &, uint64_t v) noexcept { log_hex(v); }
 }  // namespace
 bool halt_dispatch(fhl_state &halt, firmware_memory &memory, const syle_halt_io &io, uint64_t apic_reference,
                    uint64_t pending, uint64_t in_service, uint64_t deadline_bus) noexcept {

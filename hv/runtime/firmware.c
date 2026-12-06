@@ -707,11 +707,9 @@ static bool pause_read(void*x,uint32_t field,uint64_t*value){(void)x;return trac
 #ifdef SYLE_FIRMWARE_HALT
 static bool halt_read(void*x,uint32_t f,uint64_t*v){(void)x;return traced_rd(f,v);}
 static bool halt_raw_read(void*x,uint32_t f,uint64_t*v){(void)x;return rd(f,v);}
-static void halt_log_text(void*x,const char*t){(void)x;log_text(t);}
-static void halt_log_hex(void*x,uint64_t v){(void)x;log_hex(v);}
 static void halt_on_fatal(void*x){(void)x;mode_commit_failed();}
 static struct syle_halt_io firmware_halt_io(void){
- return (struct syle_halt_io){0,halt_supported,halt_read,irq_write,halt_log_text,halt_log_hex,halt_on_fatal};
+ return (struct syle_halt_io){0,halt_supported,halt_read,irq_write,halt_on_fatal};
 }
 static bool halt_entry_check(void){return syle_halt_entry_check(&firmware_vm.bsp.halt,0,halt_raw_read);}
 static bool halt_after_entry(bool proven,bool staged,bool accounted){
@@ -1802,10 +1800,6 @@ static bool ps2_clear_irqs(void *ctx){
  (void)ctx;return !firmware_vm.interrupts.active||(firmware_irq_line(&firmware_vm,1,false)&&firmware_irq_line(&firmware_vm,12,false));
 }
 static const struct ps2_controller_ops ps2_ops={0,ps2_read_host,ps2_write_host,ps2_pointer_present,ps2_pointer_read,ps2_clear_irqs};
-static bool ps2_irq_masked(void *ctx,unsigned pin){
- const struct firmware_vm *vm=ctx;
- return (vm->devices->state->ioapic.io.pins[pin].low&0x10000)!=0;
-}
 static bool ps2_set_irq(void *ctx,unsigned pin,bool high){return firmware_irq_line(ctx,pin,high);}
 static bool ps2_observe(void){
 #ifdef SYLE_BOOT_PERF
@@ -1816,7 +1810,7 @@ static bool ps2_observe(void){
 }
 static bool win_ps2_poll(void){
  return syle_ps2_runtime_poll(&firmware_vm.devices->state->ps2,&ps2_ops,firmware_vm.bsp.firmware_apic.reference,
-  ps2_observe(),&firmware_vm,ps2_irq_masked,ps2_set_irq);
+  ps2_observe(),&firmware_vm.devices->state->ioapic,&firmware_vm,ps2_set_irq);
 }
 static bool win_lapic_time(uint64_t *now){
  uint64_t origin=firmware_vm.bsp.firmware_apic.clock.timer.origin;
@@ -1933,9 +1927,6 @@ static bool native_pci_pt_access(void *ctx,uint64_t a,unsigned w,bool io,bool wr
  return true;
 }
 static size_t firmware_pci_pt_io_fetch(void *ctx,uint64_t rip,uint8_t b[15]){(void)ctx;return io_instruction_fetch(rip,b);}
-static void firmware_pci_pt_log_text(void *ctx,const char *t){(void)ctx;log_text(t);}
-static void firmware_pci_pt_log_hex(void *ctx,uint64_t v){(void)ctx;log_hex(v);}
-static void firmware_pci_pt_on_fail(void *ctx){(void)ctx;syle_diag_direct();}
 static struct syle_pci_pt_access_io firmware_pci_pt_io(void){
  return (struct syle_pci_pt_access_io){0,
 #ifdef SYLE_WINDOWS_GUEST
@@ -1943,7 +1934,7 @@ static struct syle_pci_pt_access_io firmware_pci_pt_io(void){
 #else
   0,false,firmware_pci_pt_validate,0,
 #endif
-  native_pci_pt_access,pic_write,firmware_pci_pt_io_fetch,firmware_pci_pt_log_text,firmware_pci_pt_log_hex,firmware_pci_pt_on_fail};
+  native_pci_pt_access,pic_write,firmware_pci_pt_io_fetch};
 }
 #ifdef SYLE_WINDOWS_GUEST
 static void pci_pt_failure_tail(void){struct syle_pci_pt_access_io io=firmware_pci_pt_io();syle_pci_pt_failure_tail(&pci_pt_failure,&io);}
