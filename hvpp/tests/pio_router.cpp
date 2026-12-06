@@ -1,4 +1,7 @@
 #include "../vm/devices/pio_router.h"
+#include "../vm/devices/legacy_adapters.h"
+#include "../vm/devices/state.h"
+#include "../vm/uefi_exits.h"
 
 #include <cassert>
 #include <cstdio>
@@ -76,6 +79,14 @@ struct fixture {
             return b;
         }
 };
+
+bool syle_uart_io(firmware_memory *, lpd_domain *isa, const struct syle_uart_io *uart,
+                  uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len) {
+    auto &f = *static_cast<fixture *>(uart->ctx);
+    assert(isa && q == 0x3f80000 && rip == 0x1000 && len == 1 && gpr == f.g && f.polls == 1);
+    ++f.deliveries;
+    return false;  // A device failure must not fall back to a second dispatch.
+}
 
 int main() {
     struct route {
@@ -160,6 +171,19 @@ int main() {
         auto b = f.binding();
         b.legacy_pic = false;
         assert(!vm_pio_route(&i, &io, &b) && !f.deliveries);
+    }
+    {
+        fixture f;
+        vm_device_state dev{};
+        struct syle_uart_io uart{.ctx = &f, .fetch = nullptr, .rd = nullptr, .write = nullptr, .output = nullptr};
+        syle_uefi_pio native{};
+        native.devices = &dev;
+        native.uart = &uart;
+        auto i = f.instruction(0x3f8);
+        auto io = f.io();
+        auto b = f.binding();
+        b.native = &native;
+        assert(!vm_pio_route(&i, &io, &b) && f.deliveries == 1 && f.delivered == VM_PIO_PCI_PM);
     }
     puts("PIO router: device precedence, configurable PCI mapping, admission and device failures PASS");
 }

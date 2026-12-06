@@ -211,21 +211,6 @@ static int fmg_prepare(void *ctx, uint64_t profile) {
 }
 #endif
 
-static void fmg_uefi_profile(void *ctx,struct syle_uefi_control_profile *profile){
- const struct firmware_vm *vm=ctx;
- const struct syle_mach_profile *build=syle_mach_active_profile();
-#ifdef SYLE_GUEST_SMP
- const unsigned vcpus=build->guest_smp?FW_CPU_COUNT:1;
-#else
- const unsigned vcpus=1;
-#endif
-#ifdef SYLE_HOST_PARALLEL
- const unsigned lanes=build->host_parallel?1+HOST_AP_LIMIT:1;
-#else
- const unsigned lanes=1;
-#endif
- (void)syle_uefi_project_profile(profile,build,vcpus,lanes,vm->nested_enabled);
-}
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
 static void fmg_reboot_host(void){
  host_log_checkpoint();
@@ -305,7 +290,7 @@ static void report_failure(void *ctx, unsigned line) { (void)fmg_failed_step(ctx
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
         .ctx = &firmware_vm, .state = &firmware_vm.control,
-        .profile = fmg_uefi_profile, .snapshot = fmg_stop_snapshot,
+        .default_vcpus = SYLE_GUEST_VCPU_COUNT, .lane_capacity = 1, .snapshot = fmg_stop_snapshot,
 #ifdef SYLE_BOOT_PERF
         .block_job = fixture_job,
 #endif

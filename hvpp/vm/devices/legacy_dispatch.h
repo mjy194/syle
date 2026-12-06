@@ -9,24 +9,22 @@
 extern "C" {
 #endif
 
-    struct lpd_domain;
-    struct lp80_state;
+    struct firmware_memory;
+    struct firmware_vcpu_execution;
+    struct vm_device_state;
+    struct syle_uart_io;
+    struct syle_pic_io;
 
     struct syle_legacy_dispatch {
             void *ctx;
-            struct lpd_domain *isa;
-            struct lp80_state *post;
-            uint64_t *gpr;
-            const bool *pic_active;
-            size_t (*fetch)(void *, uint64_t, uint8_t[15]);
+            struct firmware_memory *memory;
+            struct firmware_vcpu_execution *cpu;
+            struct vm_device_state *devices;
+            const struct syle_uart_io *uart;
+            const struct syle_pic_io *pic;
             bool (*scalar)(uint64_t, unsigned, const uint8_t *, unsigned);
-            bool (*irq_identity)(void);
             bool (*clock_sync)(void *);
             bool (*tick)(void *);
-            bool (*write)(void *, uint32_t, uint64_t);
-            bool (*uart_outs)(void *, uint64_t *, uint64_t, uint64_t, unsigned);
-            bool (*uart_io)(void *, uint64_t *, uint64_t, uint64_t, unsigned);
-            bool (*pic_route)(void *, uint64_t, bool);
     };
 
     bool syle_legacy_dispatch_io(const struct syle_legacy_dispatch *, uint64_t primary_caps, bool intercept_db,

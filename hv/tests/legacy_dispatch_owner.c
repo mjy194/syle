@@ -1,4 +1,5 @@
 #include "../../hvpp/vm/devices/pio_adapters.h"
+#include "../../hvpp/vm/devices/legacy_adapters.h"
 #include "firmware_vm_fixture.h"
 #include <assert.h>
 #include <stdio.h>
@@ -6,39 +7,31 @@ static struct vm_device_state a_devices,b_devices;
 VM_TEST_FIXTURE(a,&a_devices); VM_TEST_FIXTURE(b,&b_devices); static struct firmware_vm *selected;
 static unsigned operation,fail,fetches,ticks,writes;
 static bool db;
-static size_t vm_instruction_fetch(struct firmware_vm *vm,uint64_t rip,uint8_t bytes[15]){assert(vm==selected&&rip==0x1000);fetches++;bytes[0]=0xec;return 1;}
+static size_t isa_fetch(void *ctx,uint64_t rip,uint8_t bytes[15]){assert(ctx==selected&&rip==0x1000);fetches++;bytes[0]=0xec;return 1;}
 static bool vmx_scalar_io_encoding(uint64_t q,unsigned len,const uint8_t *b,unsigned n){(void)q;assert(len==1&&n==1&&b[0]==0xec);return fail!=1;}
 static bool irq_identity(void){return fail!=2;}
-static bool vm_clock_sync(struct firmware_vm *vm){assert(vm==selected);return fail!=3;}
-static bool disk_tick(struct firmware_vm *vm){assert(vm==selected);ticks++;return fail!=4;}
+static bool isa_clock_sync(void *ctx){assert(ctx==selected);return fail!=3;}
+static bool isa_tick(void *ctx){assert(ctx==selected);ticks++;return fail!=4;}
 static bool irq_write(void *ctx,uint32_t field,uint64_t value){assert(!ctx&&field==0x681e&&value==0x1001);writes++;return fail!=5;}
-static bool disk_uart_outs(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){assert(vm==selected&&g==vm->bsp.native.gpr&&rip==0x1000&&(q&16)&&len==1);operation=1;return true;}
-static bool disk_uart_io(struct firmware_vm *vm,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){assert(vm==selected&&g==vm->bsp.native.gpr&&rip==0x1000&&q>>16==0x3f8&&len==1);operation=2;return true;}
+bool syle_uart_outs(struct firmware_memory *mem,struct lpd_domain *isa,const struct syle_uart_io *io,uint64_t *g,uint64_t rip,uint64_t q,unsigned len){assert(mem==selected->memory&&isa==&selected->devices->state->legacy&&io->ctx==selected&&io->write==irq_write&&g==selected->bsp.native.gpr&&rip==0x1000&&(q&16)&&len==1);operation=1;return true;}
+bool syle_uart_io(struct firmware_memory *mem,struct lpd_domain *isa,const struct syle_uart_io *io,uint64_t *g,uint64_t rip,uint64_t q,unsigned len){assert(mem==selected->memory&&isa==&selected->devices->state->legacy&&io->ctx==selected&&io->write==irq_write&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x3f8&&len==1);operation=2;return true;}
 bool lp80_io(struct lp80_state *s,const uint64_t g[15],uint64_t rip,unsigned cpl,uint64_t reason,uint64_t q,unsigned len,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
  assert(s==&selected->devices->state->post&&g==selected->bsp.native.gpr&&rip==0x1000&&!cpl&&reason==30&&q>>16==0x80&&len==1&&!ctx&&write==irq_write);operation=3;return true;
 }
 bool lpd_pit_io(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t tick,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
  assert(d==&selected->devices->state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x40&&len==1&&tick==77&&!ctx&&write==irq_write);operation=4;return true;
 }
-static bool disk_pic_route(struct firmware_vm *vm,uint64_t caps,bool intercept_db){assert(vm==selected&&caps==123&&intercept_db==db);operation=5;if(fail==6)return false;vm->bsp.legacy_pic.active=true;return true;}
+bool syle_pic_route(struct firmware_vcpu_execution *cpu,struct vm_device_state *dev,const struct syle_pic_io *io,uint64_t caps,bool intercept_db){assert(cpu==&selected->bsp&&dev==selected->devices->state&&io->identity==irq_identity&&caps==123&&intercept_db==db);operation=5;if(fail==6)return false;cpu->legacy_pic.active=true;return true;}
 bool lpd_ports(struct lpd_domain *d,uint64_t g[15],uint64_t rip,uint64_t q,unsigned len,uint64_t flags,void *ctx,bool(*write)(void*,uint32_t,uint64_t)){
  assert(d==&selected->devices->state->legacy&&g==selected->bsp.native.gpr&&rip==0x1000&&q>>16==0x20&&len==1&&flags==2&&!ctx&&write==irq_write);operation=6;return true;
 }
 #include "vm/legacy_disk_runtime.h"
 #include "vm/devices/legacy_dispatch.h"
-static size_t isa_fetch(void *ctx,uint64_t rip,uint8_t bytes[15]){return vm_instruction_fetch(ctx,rip,bytes);}
-static bool isa_clock_sync(void *ctx){return vm_clock_sync(ctx);}
-static bool isa_tick(void *ctx){return disk_tick(ctx);}
-static bool isa_uart_outs(void *ctx,uint64_t *g,uint64_t rip,uint64_t q,unsigned len){return disk_uart_outs(ctx,g,rip,q,len);}
-static bool isa_uart_io(void *ctx,uint64_t *g,uint64_t rip,uint64_t q,unsigned len){return disk_uart_io(ctx,g,rip,q,len);}
-static bool isa_pic_route(void *ctx,uint64_t caps,bool intercept_db){return disk_pic_route(ctx,caps,intercept_db);}
 static bool disk_legacy_io(struct firmware_vm *vm,uint64_t primary_caps,bool intercept_db,uint64_t rip,uint64_t q,unsigned len,uint64_t flags){
- const struct syle_legacy_dispatch io={
-  .ctx=vm,.isa=&vm->devices->state->legacy,.post=&vm->devices->state->post,
-  .gpr=vm->bsp.native.gpr,.pic_active=&vm->bsp.legacy_pic.active,
-  .fetch=isa_fetch,.scalar=vmx_scalar_io_encoding,.irq_identity=irq_identity,.clock_sync=isa_clock_sync,
-  .tick=isa_tick,.write=irq_write,.uart_outs=isa_uart_outs,.uart_io=isa_uart_io,.pic_route=isa_pic_route,
- };
+ const struct syle_uart_io uart={.ctx=vm,.fetch=isa_fetch,.write=irq_write};
+ const struct syle_pic_io pic={.identity=irq_identity,.write=irq_write};
+ const struct syle_legacy_dispatch io={vm,vm->memory,&vm->bsp,vm->devices->state,&uart,&pic,
+  vmx_scalar_io_encoding,isa_clock_sync,isa_tick};
  return syle_legacy_dispatch_io(&io,primary_caps,intercept_db,rip,q,len,flags);
 }
 static bool run(unsigned port,unsigned bits){return disk_legacy_io(selected,123,db,0x1000,((uint64_t)port<<16)|bits,1,2);}

@@ -456,25 +456,32 @@ namespace {
         pio.vcpu_count = 2u;
         pio.host_cpu_count = 2u;
         pio.local_vcpu_id = 0u;
-        pio.local_owner = 0u;
         pio.pair = true;
-        pio.owner_of = [](void *, unsigned id) { return id; };
         pio.peer_eligible = [](void *, unsigned) { return true; };
         pio.prepare_peer = [](void *, unsigned, unsigned, uint64_t *pp, unsigned *pr) {
             *pp = 0x10000ULL;
             *pr = 1u;
             return true;
         };
-        pio.submit_ap = [](void *raw, unsigned, unsigned) { ++static_cast<par_mock *>(raw)->submitted; };
-        pio.run_bsp = [](void *raw, unsigned, bool *valid) {
-            ++static_cast<par_mock *>(raw)->bsp_runs;
-            *valid = true;
-            return LVS_EXIT;
-        };
-        pio.wait_ap = [](void *raw, unsigned, bool *valid) {
-            ++static_cast<par_mock *>(raw)->ap_waits;
-            *valid = true;
-            return LVS_EXIT;
+        const syle_hmp_group_ops group{
+            .ctx = &pm,
+            .submit = [](void *raw, unsigned owner, unsigned id, unsigned) {
+                assert(owner == 1 && id == 1);
+                ++static_cast<par_mock *>(raw)->submitted;
+            },
+            .local = [](void *raw, unsigned id, lvs_result *out, bool *valid) {
+                assert(id == 0);
+                ++static_cast<par_mock *>(raw)->bsp_runs;
+                *out = LVS_EXIT; *valid = true;
+                return true;
+            },
+            .join = [](void *raw, unsigned owner, lvs_result *out, bool *valid) {
+                assert(owner == 1);
+                ++static_cast<par_mock *>(raw)->ap_waits;
+                *out = LVS_EXIT; *valid = true;
+                return true;
+            },
+            .safe = nullptr,
         };
         pio.account_overlap = [](void *, unsigned, unsigned, bool, uint64_t *en, uint64_t *ex, uint64_t *sk) {
             *en = 1000u;
@@ -488,7 +495,7 @@ namespace {
         pio.restore_peer = [](void *raw, unsigned, unsigned, uint64_t, unsigned, lvs_result) {
             ++static_cast<par_mock *>(raw)->restored;
         };
-        assert(syle::vmx::run_parallel_l2_group(pio) == LVS_EXIT);
+        assert(syle::vmx::run_parallel_l2_group(pio, group) == LVS_EXIT);
         assert(pm.submitted == 1u && pm.bsp_runs == 1u && pm.ap_waits == 1u && pm.restored == 1u);
         assert(pm.pair_overlaps == 1u && pm.all_overlaps == 1u);
 

@@ -1,13 +1,14 @@
 #include "vmx_nested_parallel.hpp"
-#include "../../host_mp.h"
+#include "../../host_pool.hpp"
 
 namespace syle::vmx {
 
-    lvs_result run_parallel_l2_group(const vmx_nested_parallel_io &io) noexcept {
-        if (!io.owner_of || !io.peer_eligible || !io.prepare_peer || !io.submit_ap || !io.run_bsp || !io.wait_ap ||
-            !io.restore_peer || io.host_cpu_count == 0u || io.host_cpu_count > SYLE_VMX_PARALLEL_MAX_HOSTS ||
-            io.local_owner >= io.host_cpu_count || !io.vcpu_count || io.local_vcpu_id >= io.vcpu_count)
+    lvs_result run_parallel_l2_group(const vmx_nested_parallel_io &io, const syle_hmp_group_ops &group) noexcept {
+        if (!io.peer_eligible || !io.prepare_peer || !io.restore_peer ||
+            !group.submit || !group.local || !group.join || !io.host_cpu_count ||
+            io.host_cpu_count > SYLE_VMX_PARALLEL_MAX_HOSTS || !io.vcpu_count || io.local_vcpu_id >= io.vcpu_count)
             return LVS_BAD_STATE;
+        const unsigned local_owner = syle::lane_owner(io.local_vcpu_id, io.host_cpu_count);
 
         bool has_peer[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
         unsigned vcpu_id[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
@@ -16,12 +17,12 @@ namespace syle::vmx {
         syle_hmp_job jobs[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
         static_assert(SYLE_VMX_PARALLEL_MAX_HOSTS <= SYLE_HMP_MAX_LANES);
 
-        has_peer[io.local_owner] = true;
-        vcpu_id[io.local_owner] = io.local_vcpu_id;
+        has_peer[local_owner] = true;
+        vcpu_id[local_owner] = io.local_vcpu_id;
 
         for (unsigned offset = 1u; io.pair && offset < io.vcpu_count; ++offset) {
             const unsigned id = (io.local_vcpu_id + offset) % io.vcpu_count;
-            const unsigned owner = io.owner_of(io.ctx, id);
+            const unsigned owner = syle::lane_owner(id, io.host_cpu_count);
             if (owner >= io.host_cpu_count || has_peer[owner] || !io.peer_eligible(io.ctx, id))
                 continue;
             if (!io.prepare_peer(io.ctx, owner, id, &previous_page[owner], &previous_resume[owner]))
@@ -34,26 +35,7 @@ namespace syle::vmx {
             jobs[owner].active = has_peer[owner];
             jobs[owner].vcpu = vcpu_id[owner];
         }
-        const auto *view = &io;
-        const syle_hmp_group_ops group{
-            .ctx = &view,
-            .submit = [](void *raw, unsigned owner, unsigned id, unsigned) {
-                const auto &r = **static_cast<const vmx_nested_parallel_io **>(raw);
-                r.submit_ap(r.ctx, owner, id);
-            },
-            .local = [](void *raw, unsigned id, lvs_result *out, bool *valid) {
-                const auto &r = **static_cast<const vmx_nested_parallel_io **>(raw);
-                *out = r.run_bsp(r.ctx, id, valid);
-                return true;
-            },
-            .join = [](void *raw, unsigned owner, lvs_result *out, bool *valid) {
-                const auto &r = **static_cast<const vmx_nested_parallel_io **>(raw);
-                *out = r.wait_ap(r.ctx, owner, valid);
-                return true;
-            },
-            .safe = nullptr,
-        };
-        if (!syle_hmp_run_group(jobs, io.host_cpu_count, &group))
+        if (!syle::hv_runtime::run_group(jobs, io.host_cpu_count, group))
             return LVS_BAD_STATE;
 
         uint64_t begin = 0, end = UINT64_MAX, max_skew = 0;
@@ -84,7 +66,7 @@ namespace syle::vmx {
                     }
                 }
             }
-            if (owner != io.local_owner)
+            if (owner != local_owner)
                 io.restore_peer(io.ctx, owner, vcpu_id[owner], previous_page[owner], previous_resume[owner],
                                 jobs[owner].result);
         }
@@ -93,11 +75,34 @@ namespace syle::vmx {
             (end - begin - 8192u) / 2u > max_skew && io.record_all_overlap)
             io.record_all_overlap(io.ctx);
 
-        return jobs[io.local_owner].result;
+        return jobs[local_owner].result;
     }
 
 }  // namespace syle::vmx
 
 extern "C" enum lvs_result vmx_nested_run_parallel_group(const struct vmx_nested_parallel_io *io) {
-    return io ? syle::vmx::run_parallel_l2_group(*io) : LVS_BAD_STATE;
+#ifdef SYLE_HOST_PARALLEL
+    if (!io || !io->run_bsp || !io->fatal)
+        return LVS_BAD_STATE;
+    const syle_hmp_group_ops group{
+        .ctx = &io,
+        .submit = [](void *, unsigned owner, unsigned id, unsigned) { syle_hmp_submit_entry(owner, id, 1); },
+        .local = [](void *raw, unsigned id, lvs_result *out, bool *valid) {
+            const auto &r = **static_cast<const vmx_nested_parallel_io **>(raw);
+            *out = r.run_bsp(r.ctx, id, valid);
+            return true;
+        },
+        .join = [](void *raw, unsigned owner, lvs_result *out, bool *valid) {
+            if (syle_hmp_wait_entry(owner, out, valid))
+                return true;
+            (**static_cast<const vmx_nested_parallel_io **>(raw)).fatal();
+            return false;
+        },
+        .safe = nullptr,
+    };
+    return syle::vmx::run_parallel_l2_group(*io, group);
+#else
+    (void)io;
+    return LVS_BAD_STATE;
+#endif
 }

@@ -71,7 +71,6 @@ struct syle_machine_reserve {
     bool retain;
     void (*fresh)(struct firmware_vm *);
     void (*display_reset)(void);
-    uint64_t (*pages)(void);
 };
 bool syle_machine_reserve_runtime(struct firmware_vm *, uint64_t, bool *, uint64_t *, const struct syle_machine_reserve *);
 

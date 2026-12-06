@@ -7,6 +7,9 @@
 #include "vcpu/guest_apic.h"
 #include "hpet_runtime.h"
 #include "devices/legacy_runtime.h"
+#include "devices/legacy_adapters.h"
+#include "devices/pio_adapters.h"
+#include "devices/ps2_runtime.h"
 #include "firmware_observe.hpp"
 #include "../hv/pci_pt_access.h"
 #include "devices/state.h"
@@ -14,6 +17,7 @@
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
 #include "../../hv/firmware_mmio_memory.h"
+#include "../../hv/core/firmware_vcpu.h"
 }
 
 namespace {
@@ -103,6 +107,12 @@ namespace {
                (port >= 0x3e8 && port <= 0x3ef) || (port >= 0x2e8 && port <= 0x2ef);
     }
 
+    bool ps2_exit(const syle_uefi_pio *o, uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len) {
+        return o->devices && o->bsp && o->ps2_ops && o->write &&
+               syle_ps2_runtime_io(&o->devices->ps2, o->ps2_ops, o->bsp->firmware_apic.reference, o->ps2_observe,
+                                   gpr, rip, q, len, o->write);
+    }
+
     bool pic_port(unsigned port) {
         return port == 0x20 || port == 0x21 || port == 0xa0 || port == 0xa1;
     }
@@ -127,6 +137,8 @@ bool syle_uefi_pio_exit(const firmware_exit_frame *f, const syle_uefi_pio *o) {
     const auto handle = [&](syle_uefi_port route) {
         if (route == SYLE_UEFI_FWCFG && o->devices)
             return syle_uefi_fwcfg(o,f);
+        if (route == SYLE_UEFI_PS2 && o->ps2_ops)
+            return ps2_exit(o, o->gpr, f->rip, q, static_cast<unsigned>(f->len));
         if (route == SYLE_UEFI_CMOS && o->devices)
             return syle_uefi_cmos(o,o->gpr,f,true);
         if (route == SYLE_UEFI_CONSOLE_CFG && o->console_io)
@@ -273,6 +285,20 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
                     .flags=r.flags,.blocking=r.blocking,.pending_debug=r.pending,.user_ar=0,.reason=30};
                 return syle_uefi_cmos(o,i->gpr,&f,false);
             }
+            case VM_PIO_PS2:
+                return ps2_exit(o, i->gpr, i->rip, i->qualification, i->length);
+            case VM_PIO_PIT2:
+                return o->devices && o->bsp && io->write &&
+                       syle_legacy_pit2_io(&o->devices->pit2, &o->devices->pit2_ready,
+                          o->bsp->firmware_apic.reference, o->bsp->firmware_apic.clock.timer.origin,
+                          i->gpr, i->rip, i->qualification, i->length, io->write);
+            case VM_PIO_UART_STRING:
+            case VM_PIO_UART:
+                return o->devices && o->uart && syle_uart_io(o->memory,&o->devices->legacy,o->uart,i->gpr,i->rip,i->qualification,i->length);
+            case VM_PIO_POST:
+                return o->devices && o->legacy_write && lp80_io(&o->devices->post,i->gpr,i->rip,0,30,i->qualification,i->length,nullptr,o->legacy_write);
+            case VM_PIO_PIC:
+                return o->devices && o->legacy_write && lpd_ports(&o->devices->legacy,i->gpr,i->rip,i->qualification,i->length,r.flags,nullptr,o->legacy_write);
             case VM_PIO_PASSTHROUGH:
                 return o->pt_io && syle_pci_pt_cpu_io(i->gpr,i->rip,i->qualification,i->length,o->pt_io);
             case VM_PIO_PASSTHROUGH_CONFIG:
@@ -340,12 +366,6 @@ bool vm_pio_route(const cpu_instruction *i, const cpu_instruction_io *io, const 
     }
     return send(VM_PIO_PCI_PM);
 }
-
-namespace {
-
-
-
-}  // namespace
 
 int syle_bus_ap_mmio(const struct syle_bus_ap_mmio *ops, const fmm_memory *m, const fat_exit *e, uint64_t *g,
                      unsigned id) {

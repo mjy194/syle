@@ -46,7 +46,7 @@ bool syle_hv_host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr
 }
 
 unsigned syle_hv_host_pool_owner(unsigned guest_cpu, unsigned host_count) {
-    return guest_cpu % host_count;
+    return syle::lane_owner(guest_cpu, host_count);
 }
 
 bool syle_hv_host_pool_vmcs_selected(const firmware_host_pool *pool, unsigned guest_cpus) {

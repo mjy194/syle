@@ -19,6 +19,8 @@ struct syle_bus_pt_cfg;
 struct firmware_smp_state;
 struct firmware_vcpu_execution;
 struct syle_console_io;
+struct syle_uart_io;
+struct ps2_controller_ops;
 struct syle_pci_pt_access_io;
 struct syle_uefi_pio {
     struct vm_device_state *devices;
@@ -26,6 +28,10 @@ struct syle_uefi_pio {
     struct firmware_smp_state *smp_state;
     struct firmware_vcpu_execution *bsp;
     const struct syle_console_io *console_io;
+    const struct syle_uart_io *uart;
+    bool (*legacy_write)(void *,uint32_t,uint64_t);
+    const struct ps2_controller_ops *ps2_ops;
+    bool ps2_observe;
     const struct syle_pci_pt_access_io *pt_io;
     bool fwcfg_info, rtc_calendar;
     bool (*irq_identity)(void);

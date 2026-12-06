@@ -5,6 +5,8 @@
 #include "../core/firmware_host_pool.h"
 #include "../../hvpp/mach/mach_mem_api.h"
 #include "../../hvpp/vm/runtime_abi.h"
+#include "../../include/syle/host_memory.h"
+#include "../mach_profile.h"
 #include "../linux_host_clock_runtime.h"
 #include <assert.h>
 #include <stdio.h>
@@ -38,15 +40,18 @@ static unsigned depth, dma_closes, store_closes, memory_closes, memory_retains;
 static unsigned fresh_domains, runtime_prepares, machine_reaps;
 static uint64_t allocated_pages;
 struct host_context { unsigned token; };
-struct page_stats { uint64_t allocated_pages; };
-
 static struct host_context fmg_enter(void) {
     assert(!depth); depth = 1; return (struct host_context){7};
 }
 static void fmg_leave(struct host_context *context) {
     assert(depth == 1 && context->token == 7); depth = 0;
 }
-static struct page_stats pmm_get_stats(void) { return (struct page_stats){allocated_pages}; }
+
+struct pmm_stats pmm_get_stats(void) { return (struct pmm_stats){.allocated_pages=allocated_pages}; }
+const struct syle_mach_profile *syle_mach_active_profile(void) {
+    static const struct syle_mach_profile fixture = {0};
+    return &fixture;
+}
 static bool syle_vm_close_cpu(unsigned id,struct lvs_state *state) { (void)id; return !state->host_dirty && !state->execution; }
 static bool safe(void) { return true; }
 static void fatal(void) { assert(!"unexpected fatal path"); }
@@ -55,7 +60,7 @@ static void log_hex(uint64_t value) { (void)value; }
 static void host_log_checkpoint(void) {}
 static void fmg_dump_failure_log(void) {}
 static void fmp_report(void) {}
-static int pmm_free_page(uint64_t page) { (void)page; assert(!"unexpected TPR page"); return 0; }
+int pmm_free_page(uint64_t page) { (void)page; assert(!"unexpected TPR page"); return 0; }
 static bool fmg_memory_can_release(void *context, const struct firmware_memory *memory) {
     return context == &firmware_vm && memory == firmware_vm.memory;
 }
@@ -157,7 +162,6 @@ bool syle_uefi_machine_reap(void) {
     return !fail_machine_reap && (!machine_configs || syle_firmware_unbind_devices(&firmware_vm));
 }
 
-static uint64_t fmg_pages(void){return pmm_get_stats().allocated_pages;}
 static bool fmg_create_devices(struct firmware_vm *vm){
  firmware_vm_bind_devices(vm,syle_vm_create_devices());
  return vm->devices->state!=NULL;
@@ -171,7 +175,7 @@ static bool fmg_reserve(void *ctx,uint64_t profile,bool *retain,uint64_t *baseli
  const struct fwm_cpp_lifecycle_ops memory={vm,fmg_memory_can_release,fmg_memory_can_retain,fmg_memory_quiescent,fmg_memory_invalidate};
  const struct syle_firmware_reserve_ops ops={
   .resources_ready=&host_pool.resources.resources_ready,.memory=&memory,
-  .create_devices=fmg_create_devices,.fresh=fmg_fresh_domain,.pages=fmg_pages,
+  .create_devices=fmg_create_devices,.fresh=fmg_fresh_domain,
 #ifdef SYLE_RUNTIME_SMP
   .runtime_smp=true,.vcpu_default=SYLE_GUEST_VCPU_COUNT,.capacity=FW_CPU_CAPACITY,
 #endif
@@ -236,7 +240,7 @@ static int fmg_release(void*ctx){
  struct host_context saved=fmg_enter();int result=1;
  if(vm->bsp.state.host_dirty||(host_pool.bsp.control.vmxe_changed&&!safe()))fatal();
  const struct syle_firmware_release_io ops={
-  .pages=fmg_pages,.log=log_text,
+  .log=log_text,
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_WINDOWS_GUEST)
   .warm=&win_warm_restart,
 #endif
@@ -352,14 +356,10 @@ static int fmg_release(void*ctx){
 }
 
 
-static void control_profile(void *ctx, struct syle_uefi_control_profile *profile) {
-    assert(ctx == &firmware_vm);
-    profile->machine.vcpu_count = 1;
-}
 struct syle_uefi_control_io *syle_uefi_control_provider(void) {
     static struct syle_uefi_control_io io = {
         .ctx = &firmware_vm, .state = &firmware_vm.control,
-        .profile = control_profile, .reserve = fmg_reserve, .prepare_started = fmg_prepare_started, .activate = fmg_activate,
+        .reserve = fmg_reserve, .prepare_started = fmg_prepare_started, .activate = fmg_activate,
         .prepare_failed = fmg_prepare_failed, .prepare_complete = fmg_prepare_complete,
     };
     return &io;

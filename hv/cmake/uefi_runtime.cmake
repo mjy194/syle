@@ -13,6 +13,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/compat/memory_bridge.cpp
     ${hvpp}/hv/reference_clock.cpp
     ${hvpp}/vm/bus.cpp
+    ${hvpp}/vm/devices/ps2_runtime.cpp
     ${hvpp}/hv/pci_pt_access.cpp
     # Frozen optional legacy storage fallback (pending default PCIe NVMe passthrough):
     ${hvpp}/vm/devices/virtio_blk/backend.c
@@ -288,8 +289,7 @@ endif()
 set(nested_context_users ${observer} ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
     ${hvpp}/hv/vmx/nested/vmx_nested_glue.cpp)
 if(WINDOWS)
-    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/vm/guest_irq_runtime.cpp
-        ${hvpp}/vm/devices/ps2_runtime.cpp)
+    target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/ioapic.cpp ${hvpp}/vm/guest_irq_runtime.cpp)
 endif()
 if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     set_property(SOURCE ${nested_context_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_GUEST_SMP SYLE_GUEST_VCPU_COUNT=${VCPUS})
@@ -298,6 +298,9 @@ if(HOST_PARALLEL)
     target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp ${hvpp}/vm/runtime_parallel.cpp)
     set_property(SOURCE ${hvpp}/vm/runtime_parallel.cpp ${hvpp}/mach/firmware_machine.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
+    if(NESTED)
+        set_property(SOURCE ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
+    endif()
     set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()

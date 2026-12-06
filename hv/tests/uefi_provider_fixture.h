@@ -1,5 +1,7 @@
 #pragma once
 #include "../uefi_control_abi.h"
+#include "../mach_profile.h"
+#include "../../hvpp/mach/firmware_machine.h"
 
 static int fake_prepare(void *, uint64_t);
 static int fake_start(void *);
@@ -11,7 +13,6 @@ static const struct sg_memory_ops fixture_memory;
 static void fixture_fatal(void) { assert(false); }
 static bool begin(void *ctx) { return ctx == &firmware_vm; }
 static bool succeeds(void *ctx) { assert(ctx == &firmware_vm); return true; }
-static bool ready(void *ctx) { assert(ctx == &firmware_vm); return disk_bytes != 0; }
 static void installed(void *ctx) {
     assert(ctx == &firmware_vm);
     firmware_vm.selected_ap = 1;
@@ -24,10 +25,9 @@ static void installed(void *ctx) {
     firmware_vm.nested_current = firmware_vm.nested;
 #endif
 }
-static void profile(void *ctx, struct syle_uefi_control_profile *out) {
-    assert(ctx == &firmware_vm);
-    out->lane_count = 1;
-    out->machine.vcpu_count = 1;
+const struct syle_mach_profile *syle_mach_active_profile(void) {
+    static const struct syle_mach_profile fixture = {0};
+    return &fixture;
 }
 static enum vm_round_outcome before_entry(void *ctx) {
     assert(ctx == &firmware_vm);
@@ -47,17 +47,28 @@ static bool snapshot(void *ctx, uint64_t *hash) { assert(ctx == &firmware_vm); *
 static void stopped(void *ctx) { assert(ctx == &firmware_vm); }
 static void failure(void *ctx, unsigned line) { assert(ctx == &firmware_vm && line != 0); }
 
-struct syle_uefi_control_io *syle_uefi_control_provider(void) {
-    static struct syle_uefi_control_io io = {
+static struct syle_uefi_control_io fixture_io;
+static const struct syle_machine_control fixture_machine = {.vm = &firmware_vm, .io = &fixture_io};
+int syle_machine_create(const struct syle_machine_control *m, uint64_t config) {
+    assert(m == &fixture_machine);
+    return fake_prepare(m->vm, config);
+}
+int syle_machine_stop(const struct syle_machine_control *m) {
+    assert(m == &fixture_machine);
+    return fake_stop(m->vm);
+}
+int syle_machine_release(const struct syle_machine_control *m) {
+    assert(m == &fixture_machine);
+    return fake_release(m->vm);
+}
+static struct syle_uefi_control_io fixture_io = {
         .round = {&firmware_vm, &firmware_vm.smp, &firmware_vm.bsp.native.resume, &observed,
                   begin, succeeds, before_entry, peer_plan, primary_route, succeeds, succeeds, run_primary,
                   NULL, NULL, peer_completion, dispatch_exit, before_entry, failure},
         .ctx = &firmware_vm, .state = &firmware_vm.control,
         .memory_ops = &fixture_memory, .bsp_native = &firmware_vm.bsp.native,
         .bsp_host_dirty = &firmware_vm.bsp.state.host_dirty, .fatal = fixture_fatal,
-        .ready = ready, .installed = installed, .prepare = fake_prepare, .start = fake_start,
-        .release = fake_release, .stop_in_host = fake_stop, .profile = profile,
+        .disk_seed = &disk_bytes, .installed = installed, .machine = &fixture_machine, .start = fake_start,
         .snapshot = snapshot, .stopped = stopped, .failure = failure,
-    };
-    return &io;
-}
+};
+struct syle_uefi_control_io *syle_uefi_control_provider(void) {return &fixture_io;}

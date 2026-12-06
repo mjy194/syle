@@ -15,7 +15,6 @@ struct syle_firmware_reserve_ops {
  bool (*create_devices)(struct firmware_vm *);
  void (*fresh)(struct firmware_vm *);
  void (*display_reset)(void);
- uint64_t (*pages)(void);
 };
 bool syle_firmware_reserve(struct firmware_vm *,uint64_t,bool *,uint64_t *,const struct syle_firmware_reserve_ops *);
 struct syle_firmware_activate_ops {
@@ -36,7 +35,6 @@ struct syle_firmware_release_io {
  bool (*pt_active)(void);
  bool (*dma_active)(void);
  bool (*shutdown_pt)(void);
- uint64_t (*pages)(void);
  void (*log)(const char *);
 };
 enum syle_firmware_release_phase syle_firmware_release_prepare(struct firmware_vm *,const struct syle_firmware_release_io *);

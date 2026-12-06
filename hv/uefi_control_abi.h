@@ -21,6 +21,7 @@ struct syle_mach_profile;
 bool syle_uefi_project_profile(struct syle_uefi_control_profile *, const struct syle_mach_profile *,
                                unsigned vcpus, unsigned lanes, bool nested);
 
+struct syle_machine_control;
 struct firmware_memory;
 struct frfb_state;
 
@@ -34,13 +35,14 @@ struct syle_uefi_control_io {
     struct lvn_context *bsp_native;
     const bool *bsp_host_dirty;
     void (*fatal)(void);
-    bool (*ready)(void *);
+    /* Borrowed live data (active_vcpus is null for a fixed-count profile). */
+    const uint8_t *const *disk_seed;
+    const unsigned *active_vcpus;
+    const bool *nested_enabled;
+    unsigned lane_capacity, default_vcpus;
     void (*installed)(void *);
-    int (*prepare)(void *, uint64_t);
+    const struct syle_machine_control *machine;
     int (*start)(void *);
-    int (*release)(void *);
-    int (*stop_in_host)(void *);
-    void (*profile)(void *, struct syle_uefi_control_profile *);
     void (*drop_nested)(bool keep_suspended);
     bool (*present_final)(struct firmware_memory *, const struct frfb_state *, uint64_t, bool);
     void (*block_job)(void *);

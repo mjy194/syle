@@ -5,6 +5,7 @@
 #include "mach_mem_api.h"
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
+#include "../../include/syle/host_memory.h"
 #include "../../hv/linux_host_clock_runtime.h"
 #include "../../include/syle/guest_control.h"
 }
@@ -30,7 +31,7 @@ bool syle_firmware_reserve(struct firmware_vm *vm,uint64_t profile,bool *retain,
  o->fresh(vm);
  if(o->display_reset)o->display_reset();
  *retain=o->retain;
- *baseline=o->retain?0:o->pages();
+ *baseline=o->retain?0:pmm_get_stats().allocated_pages;
  return true;
 }
 bool syle_firmware_clock_sample(void *ctx,uint64_t *out){
@@ -75,7 +76,7 @@ enum syle_firmware_release_phase syle_firmware_release_finish(struct firmware_vm
   return SYLE_FIRMWARE_RELEASE_IDLE;
  }
  if((!queried||info.phase!=fwm_cpp_closed)&&!fwm_cpp_release(vm->memory))return SYLE_FIRMWARE_RELEASE_BLOCKED;
- if(o->pages()!=vm->control.baseline_pages){o->log("FMG.RELEASE page_balance_failed\n");return SYLE_FIRMWARE_RELEASE_BLOCKED;}
+ if(pmm_get_stats().allocated_pages!=vm->control.baseline_pages){o->log("FMG.RELEASE page_balance_failed\n");return SYLE_FIRMWARE_RELEASE_BLOCKED;}
  // Early CREATE failure may not have installed the coordinator callback.
  if(!syle_uefi_control_reap(syle_uefi_control_provider()))return SYLE_FIRMWARE_RELEASE_BLOCKED;
  return SYLE_FIRMWARE_RELEASE_READY;

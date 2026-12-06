@@ -8,7 +8,9 @@
 #include <assert.h>
 #include <stdio.h>
 VM_TEST_FIXTURE(firmware_vm,0);
-static unsigned disk_bytes, bind_calls;
+static const uint8_t disk_data[] = {0};
+static const uint8_t *disk_bytes;
+static unsigned bind_calls;
 static bool bind_ok;
 bool hv_management_register(const struct guest_backend *backend, void *context,
     const struct hv_instance_resources *resources, void *resource_context) {
@@ -70,7 +72,7 @@ int main(void) {
            !dynamic.machine.nested_enabled);
 
     assert(!syle_uefi_machine_install() && !bind_calls);
-    disk_bytes = 1;
+    disk_bytes = disk_data;
     firmware_vm.selected_ap = 77; firmware_vm.vcpu_count = 88;
     assert(!syle_uefi_machine_install() && bind_calls == 1);
     assert(firmware_vm.selected_ap == 77 && firmware_vm.vcpu_count == 88);

@@ -7,7 +7,9 @@
 #include <assert.h>
 #include <stdio.h>
 VM_TEST_FIXTURE(firmware_vm,0);
-static unsigned disk_bytes = 1, prepares, releases, acquires, closes;
+static const uint8_t disk_data[] = {0};
+static const uint8_t *disk_bytes = disk_data;
+static unsigned prepares, releases, acquires, closes;
 static int fake_prepare(void *context, uint64_t profile) {
     assert(context == &firmware_vm && profile == 1);
     assert(firmware_vm.control.installed && firmware_vm.selected_ap == 1);

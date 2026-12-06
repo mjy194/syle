@@ -3,6 +3,7 @@
 #include "../../hv/linux_host_clock_runtime.h"
 #include "umach.hpp"
 #include "firmware_start.h"
+#include "firmware_machine.h"
 #include "../vm/persistent_runtime.h"
 #include "../../hv/uefi_control_abi.h"
 
@@ -271,7 +272,7 @@ namespace {
         auto &io = io_for(ctx);
         if (io.state->owned || io.state->generation == UINT64_MAX)
             return 1;
-        return io.prepare(io.ctx, profile);
+        return syle_machine_create(io.machine, profile);
     }
 
     int start(void *ctx) {
@@ -283,12 +284,12 @@ namespace {
 
     int stop(void *ctx) {
         auto &io = io_for(ctx);
-        return io.stop_in_host(io.ctx);
+        return syle_machine_stop(io.machine);
     }
 
     int release(void *ctx) {
         auto &io = io_for(ctx);
-        return io.release(io.ctx);
+        return syle_machine_release(io.machine);
     }
 
     int send(void *ctx, uint8_t value) {
@@ -322,18 +323,26 @@ namespace {
         return syle_firmware_unbind_devices(static_cast<firmware_vm *>(io.ctx));
     }
 
+    bool project_firmware_profile(const syle_uefi_control_io &io, syle_uefi_control_profile &out) {
+        const auto *build = syle_mach_active_profile();
+        if (!build)
+            return false;
+        const unsigned cpus = !build->guest_smp ? 1 : io.active_vcpus ? *io.active_vcpus : io.default_vcpus;
+        const unsigned lanes = build->host_parallel ? io.lane_capacity : 1;
+        return syle_uefi_project_profile(&out, build, cpus, lanes, io.nested_enabled && *io.nested_enabled);
+    }
+
     constexpr uint64_t run_budget = 64;
-    constexpr guest_backend backend{prepare, start, stop, release, send, recv, space};
 }
 
 bool syle::mach::install() noexcept {
     auto *io = syle_uefi_control_provider();
-    if (!io || !io->ctx || !io->state || io->state->installed || !io->ready || !io->ready(io->ctx) ||
-        !io->prepare || !io->start || !io->stop_in_host || !io->release || !io->installed ||
+    if (!io || !io->ctx || !io->state || io->state->installed || !io->disk_seed || !*io->disk_seed ||
+        !io->machine || io->machine->io != io || io->machine->vm != io->ctx || !io->start || !io->installed ||
         !io->memory_ops || !io->bsp_native || !io->bsp_host_dirty || !io->fatal ||
-        !io->profile ||
         !io->snapshot || !io->stopped || !io->failure)
         return false;
+    constexpr guest_backend backend{prepare, start, stop, release, send, recv, space};
     constexpr hv_instance_resources resources{
         [](void *ctx) { return change_cpus(ctx, true); },
         [](void *ctx) { return change_cpus(ctx, false); },
@@ -347,7 +356,8 @@ bool syle::mach::install() noexcept {
         },
     };
     syle_uefi_control_profile profile{};
-    io->profile(io->ctx, &profile);
+    if (!project_firmware_profile(*io, profile))
+        return false;
     vm_run_ops execution{};
     if (!profile.lane_count || !syle_uefi_round_build(&io->round, &execution) ||
         !hv_management_register(&backend, &io->round, &resources, &io->round) ||
@@ -364,7 +374,8 @@ bool syle_uefi_machine_install() { return syle_umach_install(); }
 
 bool syle_uefi_control_configure(syle_uefi_control_io *io) {
     syle_uefi_control_profile profile{};
-    io->profile(io->ctx, &profile);
+    if (!project_firmware_profile(*io, profile))
+        return false;
     profile.machine.generation = io->state->generation;
     // The legacy coordinator borrows this control binding for its transaction
     // lifetime. Device work stays in Machine/VM, not in the C provider.

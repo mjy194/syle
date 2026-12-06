@@ -192,7 +192,6 @@ bool syle_machine_reserve_runtime(firmware_vm *vm, uint64_t profile, bool *retai
         },
         .fresh = o->fresh,
         .display_reset = o->display_reset,
-        .pages = o->pages,
     };
     return syle_firmware_reserve(vm, profile, retain, baseline, &projected);
 }
