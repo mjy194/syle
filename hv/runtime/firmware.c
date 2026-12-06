@@ -1904,19 +1904,8 @@ static struct syle_hpet_clock_io firmware_hpet_clock(const struct firmware_vm *v
 }
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
-#include "../../hvpp/hv/pci_pt_access.h"
+#include "../../hvpp/vm/devices/pci_pt_access.h"
 static struct syle_pci_pt_failure pci_pt_failure;
-static bool firmware_pci_pt_validate(void *ctx,const struct fmm_memory *m,uint64_t linear,unsigned width,bool write,const struct fat_exit *e,uint64_t page){
- (void)ctx;
-#ifdef SYLE_WINDOWS_GUEST
- return fmm_device_access(m,linear,width,write,e->reason,e->qualification,e->linear,e->physical,e->vectoring,page);
-#else
- return fmm_validate(m,linear,width,write,e->reason,e->qualification,e->linear,e->physical,e->vectoring,page,4096);
-#endif
-}
-#ifdef SYLE_WINDOWS_GUEST
-static bool firmware_pci_pt_prepare_ram(void *ctx,const struct fmm_memory *m,uint64_t va,unsigned width,bool write,uint8_t **out){(void)ctx;return fmm_prepare_ram_operand(m,va,width,write,out);}
-#endif
 static bool native_pci_pt_access(void *ctx,uint64_t a,unsigned w,bool io,bool wr,uint64_t *v){
  (void)ctx;
  if(!v||(w!=1&&w!=2&&w!=4&&(io||w!=8)))return false;
@@ -1930,9 +1919,9 @@ static size_t firmware_pci_pt_io_fetch(void *ctx,uint64_t rip,uint8_t b[15]){(vo
 static struct syle_pci_pt_access_io firmware_pci_pt_io(void){
  return (struct syle_pci_pt_access_io){0,
 #ifdef SYLE_WINDOWS_GUEST
-  WIN_PHYS_PAGE_MASK,true,firmware_pci_pt_validate,firmware_pci_pt_prepare_ram,
+  WIN_PHYS_PAGE_MASK,true,
 #else
-  0,false,firmware_pci_pt_validate,0,
+  0,false,
 #endif
   native_pci_pt_access,pic_write,firmware_pci_pt_io_fetch};
 }

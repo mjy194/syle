@@ -1,7 +1,7 @@
 // Transaction endpoints are covered separately. This fixture permits the
 // routing-only tests to replace just the endpoints they exercise.
 #include "../../hvpp/vm/uefi_exits.h"
-#include "../../hvpp/hv/pci_pt_access.h"
+#include "../../hvpp/vm/devices/pci_pt_access.h"
 #include "../../hvpp/vm/firmware_observe.hpp"
 #include "../../hvpp/vm/devices/state.h"
 #include "../../hvpp/vm/devices/legacy_adapters.h"

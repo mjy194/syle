@@ -1,17 +1,23 @@
 #include "pci_pt_access.hpp"
-#include "../support/diag_abi.h"
+#include "../../support/diag_abi.h"
 extern "C" {
-#include "../../hv/arch/x86/vmx/io_instruction.h"
-#include "../../hv/firmware_apic_exit.h"
-#include "../../hv/firmware_mmio_memory.h"
-#include "../../hv/guest_mmio_mov.h"
-#include "../../hv/guest_mmio_string.h"
-#include "../../include/syle/host_log.h"
+#include "../../../hv/arch/x86/vmx/io_instruction.h"
+#include "../../../hv/firmware_apic_exit.h"
+#include "../../../hv/firmware_mmio_memory.h"
+#include "../../../hv/guest_mmio_mov.h"
+#include "../../../hv/guest_mmio_string.h"
+#include "../../../include/syle/host_log.h"
 }
 namespace syle::pci_pt {
 namespace {
 inline void lt(const syle_pci_pt_access_io &, const char *t) noexcept { log_text(t); }
 inline void lh(const syle_pci_pt_access_io &, uint64_t v) noexcept { log_hex(v); }
+inline bool validate_mmio(const syle_pci_pt_access_io &io, const fmm_memory &m, uint64_t linear, unsigned width,
+                          bool write, const fat_exit &e, uint64_t page) noexcept {
+ if (io.allow_string_mmio)
+  return fmm_device_access(&m, linear, width, write, e.reason, e.qualification, e.linear, e.physical, e.vectoring, page);
+ return fmm_validate(&m, linear, width, write, e.reason, e.qualification, e.linear, e.physical, e.vectoring, page, 4096);
+}
 void log_walk(const fmm_memory &m, uint64_t addr, const char *path, const syle_pci_pt_access_io &io) noexcept {
  if (!io.walk_phys_page_mask || !m.memory) return;
  uint64_t tbl = m.cr3 & io.walk_phys_page_mask;
@@ -46,9 +52,9 @@ bool insn_failed(syle_pci_pt_failure &f, const char *reason, unsigned cpu, const
 bool string_mmio(syle_pci_pt_failure &f, const fmm_memory &m, const fat_exit &e, uint64_t g[15], const guest_mmio_string &s, const syle_pci_pt_access_io &io) noexcept {
  const bool wr = (e.qualification & 2u) != 0;
  const uint64_t dev = wr ? s.dest : s.source, ram = wr ? s.source : s.dest, pg = e.physical & ~UINT64_C(4095);
- if (!(m.cs_ar & (1u << 13)) || (e.physical & (s.width - 1u)) || !io.validate_mmio || !io.validate_mmio(io.ctx, &m, dev, s.width, wr, &e, pg)) return pci_pt_mmio_failed(f, 3u, m, e, io);
+ if (!(m.cs_ar & (1u << 13)) || (e.physical & (s.width - 1u)) || !validate_mmio(io, m, dev, s.width, wr, e, pg)) return pci_pt_mmio_failed(f, 3u, m, e, io);
  uint8_t *bytes = nullptr;
- if (!io.prepare_ram_operand || !io.prepare_ram_operand(io.ctx, &m, ram, s.width, !wr, &bytes)) return pci_pt_mmio_failed(f, 5u, m, e, io);
+ if (!fmm_prepare_ram_operand(&m, ram, s.width, !wr, &bytes)) return pci_pt_mmio_failed(f, 5u, m, e, io);
  uint64_t val = 0;
  if (wr) for (unsigned i = 0; i < s.width; i++) val |= static_cast<uint64_t>(bytes[i]) << (i * 8u);
  if (!io.device_access || !io.device_access(io.ctx, e.physical, s.width, false, wr, &val)) return pci_pt_mmio_failed(f, 4u, m, e, io);
@@ -75,7 +81,7 @@ bool pci_pt_mmio_failed(syle_pci_pt_failure &f, unsigned stage, const fmm_memory
  log_walk(m, e.linear, "data", io); return false;
 }
 bool pci_pt_cpu_mmio(syle_pci_pt_failure &f, const fmm_memory &m, const fat_exit &e, uint64_t g[15], unsigned cpu, const syle_pci_pt_access_io &io) noexcept {
- if (!io.validate_mmio || !io.device_access || !io.vmwrite) return false;
+ if (!io.device_access || !io.vmwrite) return false;
  f = {}; f.cpu = cpu;
  static constexpr unsigned kIdx[16] = {0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
  if (e.ds_base || e.es_base || e.ss_base || e.entry_event || e.vectoring || (e.blocking & ~UINT64_C(8)) || e.pending_debug || e.dr7 != 0x400u)
@@ -88,7 +94,7 @@ bool pci_pt_cpu_mmio(syle_pci_pt_failure &f, const fmm_memory &m, const fat_exit
  if (!guest_mmio_mov_decode(bytes, n, e.rip, regs, &mov)) return insn_failed(f, "decode", cpu, m, e, regs, bytes, n, nullptr, io);
  if (e.physical & (mov.width - 1u)) return insn_failed(f, "alignment", cpu, m, e, regs, bytes, n, &mov, io);
  const uint64_t pg = e.physical & ~UINT64_C(4095);
- if (!io.validate_mmio(io.ctx, &m, mov.linear, mov.width, mov.write, &e, pg)) return pci_pt_mmio_failed(f, 3u, m, e, io);
+ if (!validate_mmio(io, m, mov.linear, mov.width, mov.write, e, pg)) return pci_pt_mmio_failed(f, 3u, m, e, io);
  uint64_t val = mov.store_value;
  if (!io.device_access(io.ctx, e.physical, mov.width, false, mov.write, &val)) return pci_pt_mmio_failed(f, 4u, m, e, io);
  if (!mov.write) {

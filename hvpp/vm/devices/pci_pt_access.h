@@ -1,5 +1,5 @@
-#ifndef SYLE_HV_PCI_PT_ACCESS_H
-#define SYLE_HV_PCI_PT_ACCESS_H
+#ifndef SYLE_VM_DEVICES_PCI_PT_ACCESS_H
+#define SYLE_VM_DEVICES_PCI_PT_ACCESS_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -11,8 +11,6 @@ struct fat_exit;
 struct syle_pci_pt_failure { unsigned stage, cpu; const char *reason; uint64_t rip, gpa; uint8_t bytes[15]; size_t count; };
 struct syle_pci_pt_access_io {
  void *ctx; uint64_t walk_phys_page_mask; bool allow_string_mmio;
- bool (*validate_mmio)(void *, const struct fmm_memory *, uint64_t, unsigned, bool, const struct fat_exit *, uint64_t);
- bool (*prepare_ram_operand)(void *, const struct fmm_memory *, uint64_t, unsigned, bool, uint8_t **);
  bool (*device_access)(void *, uint64_t, unsigned, bool, bool, uint64_t *);
  bool (*vmwrite)(void *, uint32_t, uint64_t);
  size_t (*io_fetch)(void *, uint64_t, uint8_t[15]);

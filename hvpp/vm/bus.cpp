@@ -11,7 +11,7 @@
 #include "devices/pio_adapters.h"
 #include "devices/ps2_runtime.h"
 #include "firmware_observe.hpp"
-#include "../hv/pci_pt_access.h"
+#include "devices/pci_pt_access.h"
 #include "devices/state.h"
 #include "../hv/hw_field.h"
 extern "C" {

@@ -14,7 +14,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/reference_clock.cpp
     ${hvpp}/vm/bus.cpp
     ${hvpp}/vm/devices/ps2_runtime.cpp
-    ${hvpp}/hv/pci_pt_access.cpp
+    ${hvpp}/vm/devices/pci_pt_access.cpp
     # Frozen optional legacy storage fallback (pending default PCIe NVMe passthrough):
     ${hvpp}/vm/devices/virtio_blk/backend.c
     ${hvpp}/vm/devices/virtio_blk/transport.c

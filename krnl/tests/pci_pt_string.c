@@ -1,4 +1,4 @@
-#include "../../hvpp/hv/pci_pt_access.h"
+#include "../../hvpp/vm/devices/pci_pt_access.h"
 #include "../../hv/firmware_apic_exit.h"
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/guest_mmio_string.h"
@@ -27,20 +27,13 @@ static bool test_device_access(void *ctx,uint64_t a,unsigned w,bool io,bool writ
  assert(!io&&a>=pa&&a-pa+w<=64);if(write){writes++;for(unsigned i=0;i<w;i++)device[a-pa+i]=*v>>(8*i);}
  else {reads++;*v=0;for(unsigned i=0;i<w;i++)*v|=(uint64_t)device[a-pa+i]<<(8*i);}return true;
 }
+bool fmm_validate(const struct fmm_memory *m,uint64_t va,unsigned w,bool write,uint32_t reason,uint64_t q,uint64_t gla,uint64_t gpa,uint32_t v,uint64_t page,uint64_t size){
+ (void)m;(void)va;(void)w;(void)write;(void)reason;(void)q;(void)gla;(void)gpa;(void)v;(void)page;(void)size;return false;
+}
 static bool pic_write(void *ctx,uint32_t field,uint64_t value){(void)ctx;if(field==0x681e)ip=value;else if(field==0x6820)flags=value;else assert(0);return true;}
-static bool test_validate(void *ctx,const struct fmm_memory *m,uint64_t va,unsigned w,bool write,
-                          const struct fat_exit *e,uint64_t page){
- (void)ctx;
- return fmm_device_access(m,va,w,write,e->reason,e->qualification,e->linear,e->physical,e->vectoring,page);
-}
-static bool test_prepare_ram(void *ctx,const struct fmm_memory *m,uint64_t va,unsigned w,bool wr,uint8_t **out){
- (void)ctx;
- return fmm_prepare_ram_operand(m,va,w,wr,out);
-}
 static struct syle_pci_pt_failure pci_pt_failure;
 static const struct syle_pci_pt_access_io test_io={
- .allow_string_mmio=true,.validate_mmio=test_validate,.prepare_ram_operand=test_prepare_ram,
- .device_access=test_device_access,.vmwrite=pic_write,
+ .allow_string_mmio=true,.device_access=test_device_access,.vmwrite=pic_write,
 };
 int main(void){
  static struct firmware_memory memory;struct fmm_memory m={.memory=&memory,.cs_ar=0x209b};
