@@ -85,6 +85,82 @@ static bool access(struct firmware_vm *vm,unsigned port,bool read,bool config,ui
  if(ok)assert(fetch_vm==vm);
  *value=g[0];return ok;
 }
+static uint64_t t_ldr_rip,t_ldr_cs,t_ldr_eptp,t_ldr_sec,t_ldr_rsp;
+static uint8_t t_ldr_op;
+static unsigned t_ldr_mask;
+static size_t t_ldr_fetch(uint64_t rip,uint8_t b[15]){
+ (void)rip;b[0]=0x0f;b[1]=t_ldr_op;return 2;
+}
+static bool t_ldr_rd(uint32_t f,uint64_t *v){
+ if(f==0x6810||f==0x680e){*v=0x100;return true;}
+ if(f==0x0802){*v=t_ldr_cs;return true;}
+ if(f==0x681c){*v=t_ldr_rsp;return true;}
+ if(f==0x4002){*v=0x200;return true;}
+ if(f==0x401e){*v=t_ldr_sec;return true;}
+ if(f==0x201a){*v=t_ldr_eptp;return true;}
+ return false;
+}
+static bool t_ldr_wr(void *c,uint32_t f,uint64_t v){
+ (void)c;if(f!=0x681e)return false;t_ldr_rip=v;return true;
+}
+static bool t_ldr_cpuid(void *c,uint32_t leaf,uint32_t *a,uint32_t *b,uint32_t *cc,uint32_t *d){
+ (void)c;(void)leaf;*a=0x600;*b=0;*cc=0;*d=0;return true;
+}
+static bool t_ldr_gs(void *c,uint64_t g[15],uint64_t rip,uint64_t gs,unsigned r,unsigned l){
+ (void)c;(void)g;(void)rip;(void)gs;(void)r;(void)l;t_ldr_mask|=1u;return true;
+}
+static bool t_ldr_ucode(void *c,uint64_t g[15],uint64_t rip,unsigned r,unsigned l){
+ (void)c;(void)g;(void)rip;(void)r;(void)l;t_ldr_mask|=2u;return true;
+}
+static bool t_ldr_sysenter(void *c,uint64_t g[15],uint64_t rip,unsigned r,unsigned l,uint32_t bd,uint32_t ed){
+ (void)c;(void)g;(void)rip;(void)r;(void)l;(void)bd;(void)ed;t_ldr_mask|=4u;return true;
+}
+static bool t_ldr_bank(void *c,uint64_t g[15],uint64_t rip,unsigned r,unsigned l,uint32_t bd,uint32_t ed,uint64_t fs){
+ (void)c;(void)g;(void)rip;(void)r;(void)l;(void)bd;(void)ed;(void)fs;t_ldr_mask|=8u;return true;
+}
+static bool t_ldr_dec(const uint8_t *b,size_t n,unsigned l,const uint64_t regs[16],uint64_t lin){
+ (void)b;(void)n;(void)l;return regs[4]==t_ldr_rsp&&lin==0xdead0000u;
+}
+static bool t_ldr_invept(void *c){(void)c;t_ldr_mask|=16u;return true;}
+static void test_ldr_cpu_helpers(void){
+ uint64_t g[15]={0};
+ struct syle_ldr_msr_ops mops={
+  .nested_enabled=false,.fetch=t_ldr_fetch,.rd=t_ldr_rd,.wr=t_ldr_wr,
+  .apply_gs=t_ldr_gs,.apply_microcode=t_ldr_ucode,.query_cpuid=t_ldr_cpuid,
+  .apply_sysenter=t_ldr_sysenter,.apply_msr_bank=t_ldr_bank,
+ };
+ t_ldr_cs=0;t_ldr_op=0x32;g[2]=0x1a0;
+ assert(syle_ldr_cpu_msr(g,0x2000,31,2,&mops)&&g[0]==0x1801&&g[3]==0&&t_ldr_rip==0x2002);
+ t_ldr_cs=3;assert(!syle_ldr_cpu_msr(g,0x2000,31,2,&mops));
+ t_ldr_cs=0;t_ldr_op=0x30;g[0]=0x1801;g[3]=0;
+ assert(syle_ldr_cpu_msr(g,0x2000,32,2,&mops));
+ g[0]=0x1800;assert(!syle_ldr_cpu_msr(g,0x2000,32,2,&mops));
+ t_ldr_op=0x32;g[2]=0x3a;
+ assert(syle_ldr_cpu_msr(g,0x3000,31,2,&mops)&&g[0]==1&&g[3]==0&&t_ldr_rip==0x3002);
+ mops.nested_enabled=true;
+ assert(syle_ldr_cpu_msr(g,0x3000,31,2,&mops)&&g[0]==5&&g[3]==0);
+ t_ldr_op=0x30;assert(!syle_ldr_cpu_msr(g,0x3000,32,2,&mops));
+ t_ldr_op=0x32;g[2]=0x140;
+ assert(syle_ldr_cpu_msr(g,0x4000,31,2,&mops)&&g[0]==0&&g[3]==0);
+ t_ldr_mask=0;
+ g[2]=0xc0000101u;assert(syle_ldr_cpu_msr(g,0x4000,31,2,&mops));
+ g[2]=0x8bu;assert(syle_ldr_cpu_msr(g,0x4000,31,2,&mops));
+ g[2]=0x174u;assert(syle_ldr_cpu_msr(g,0x4000,31,2,&mops));
+ g[2]=0x277u;assert(syle_ldr_cpu_msr(g,0x4000,31,2,&mops));
+ assert(t_ldr_mask==0xfu);
+ t_ldr_eptp=0x9000;t_ldr_sec=0xc2;t_ldr_rsp=0x7777;t_ldr_cs=0;t_ldr_rip=0;
+ struct syle_ldr_invlpg_ops iops={
+  .expected_eptp=0x9000,.fast_cpl0_only=true,.rd=t_ldr_rd,.wr=t_ldr_wr,
+ };
+ assert(syle_ldr_cpu_invlpg(g,0x5000,0xdead0000u,3,false,&iops)&&t_ldr_rip==0x5003);
+ t_ldr_cs=3;assert(!syle_ldr_cpu_invlpg(g,0x5000,0xdead0000u,3,false,&iops));
+ t_ldr_cs=0;t_ldr_sec=0xc2u|(1u<<25);
+ assert(syle_ldr_cpu_invlpg(g,0x5000,0xdead0000u,3,true,&iops));
+ iops.fast_cpl0_only=false;iops.need_invept=true;
+ iops.fetch=t_ldr_fetch;iops.decode_invlpg=t_ldr_dec;iops.invept=t_ldr_invept;
+ t_ldr_mask=0;t_ldr_rip=0;
+ assert(syle_ldr_cpu_invlpg(g,0x6000,0xdead0000u,4,true,&iops)&&t_ldr_rip==0x6004&&t_ldr_mask==16u);
+}
 int main(void){
  firmware_vm_bind_devices(&a,&a_devices);firmware_vm_bind_devices(&b,&b_devices);
  a_devices.disk_attached=b_devices.disk_attached=true;
@@ -170,5 +246,6 @@ int main(void){
  }
  uint64_t g[15]={0};g[3]=0xc008;
  assert(!disk_cpu_io(&a,g,UINT64_MAX,UINT64_C(0xc008)<<16|3,1,false));
+ test_ldr_cpu_helpers();
  puts("disk I/O: real transport, VM-local BAR decoding/collision, config selection, drain, IRQ and failed commit, RF/shadow retirement and pre-effect admission PASS");
 }

@@ -74,6 +74,34 @@ void syle_report_round_dispatch_reject(uint64_t reason, uint64_t rip, uint64_t q
 void syle_report_e1_trace(const struct syle_e1_report_view *v);
 void syle_machine_reboot_host_cf9(bool checkpoint);
 
+void syle_report_io_instruction_diag(uint64_t rip, size_t (*fetch)(uint64_t, uint8_t[15]));
+
+struct syle_smp_failure_view {
+    uint64_t svr_changes;
+    uint32_t bsp_svr;
+    bool legacy_pic_active;
+    bool log_ap_msr;
+    unsigned selected_ap;
+    uint32_t ap_msr;
+    uint64_t ap_entries, ap_starts, ap_reason, ap_rip, ap_qual;
+    uint64_t ap_cr0, ap_cr4, ap_efer;
+    uint64_t ap_operand, ap_mmio_value;
+    uint32_t icr_low;
+};
+void syle_report_smp_failure(const struct syle_smp_failure_view *v);
+
+struct syle_guest_failure_view {
+    uint64_t reason;
+    bool irq_handoff;
+    uint32_t disk_bar, disk_pfn;
+    uint16_t disk_command;
+    uint8_t disk_status, cmos_index, ioapic_selector;
+    bool timer_masked, timer_pending, timer_isr, hpet_irq_enabled;
+    uint64_t irq_staged, irq_accepted, lapic_eois, rax, rdx;
+    bool (*rd)(uint32_t, uint64_t *);
+};
+void syle_report_guest_failure(const struct syle_guest_failure_view *v);
+
 #ifdef __cplusplus
 }
 #endif

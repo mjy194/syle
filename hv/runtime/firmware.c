@@ -637,11 +637,7 @@ static size_t io_instruction_fetch(uint64_t rip,uint8_t bytes[15]) {
  return vm_instruction_fetch(&firmware_vm,rip,bytes);
 }
 static void io_instruction_diag(uint64_t rip) {
- if(syle_diag_quiet())return;
- uint8_t bytes[15];size_t count=io_instruction_fetch(rip,bytes);
- log_text("OVMF.CLOCK_APIC io_bytes rip=");log_hex(rip);log_text(" available=");log_hex(count);
- for(size_t i=0;i<count;i++){log_text(" byte=");log_hex(bytes[i]);}
- log_text("\n");
+ syle_report_io_instruction_diag(rip,io_instruction_fetch);
 }
 /* CR8 is the virtual task-priority class, not host CR8 or current PPR.
  * This isolated access cannot retire ISR or alter any timer ownership. */
@@ -841,40 +837,35 @@ static bool disk_clock_ready(void){return clock_source.sample&&clock_source.prop
 static bool disk_linux_msr_supported(uint32_t id){
  return syle_ldr_linux_msr_supported(id);
 }
+struct disk_msr_ctx { struct lvs_state *saved; struct lmc_state *microcode; };
+static bool disk_msr_gs_cb(void *c,uint64_t g[15],uint64_t rip,uint64_t gs,unsigned reason,unsigned len){
+ (void)c;return lgsc_apply(g,rip,gs,0,reason,len,0,pic_write);
+}
+static bool disk_msr_ucode_cb(void *c,uint64_t g[15],uint64_t rip,unsigned reason,unsigned len){
+ return lmc_msr(((struct disk_msr_ctx*)c)->microcode,g,rip,0,reason,len,0,pic_write);
+}
+static bool disk_msr_cpuid_cb(void *c,uint32_t leaf,uint32_t *a,uint32_t *b,uint32_t *cc,uint32_t *d){
+ (void)c;struct fcp_result r;if(!fboot_query(&cpu,disk_clock_ready(),leaf,0,&r))return false;
+ *a=r.a;*b=r.b;*cc=r.c;*d=r.d;return true;
+}
+static bool disk_msr_sysenter_cb(void *c,uint64_t g[15],uint64_t rip,unsigned reason,unsigned len,uint32_t bd,uint32_t ed){
+ (void)c;return lse_apply(g,rip,0,reason,len,bd,ed,0,disk_read_field,0,pic_write);
+}
+static bool disk_msr_bank_cb(void *c,uint64_t g[15],uint64_t rip,unsigned reason,unsigned len,uint32_t bd,uint32_t ed,uint64_t fs){
+ return lmbr_apply(g,rip,0,reason,len,bd,ed,fs,((struct disk_msr_ctx*)c)->saved,0,pic_write);
+}
 static bool disk_cpu_msr(uint64_t g[15],struct lvs_state *saved,struct lmc_state *microcode,uint64_t rip,unsigned reason,unsigned len){
- uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t gs;
- if(len!=2||n<2||bytes[0]!=0x0f||bytes[1]!=(reason==31?0x32:0x30)||!rd(0x6810,&gs))return false;
- uint32_t id=(uint32_t)g[2];
- if(id==0x1a0){
-  /* IA32_MISC_ENABLE: fast strings enabled, PEBS and BTS unavailable.
-   * Neither CPUID limiting nor execute-disable suppression is enabled. */
-  const uint32_t misc_enable=0x1801;
-  uint64_t cs;
-  if(!rd(0x0802,&cs)||(cs&3))return false;
-  if(reason==32&&((uint32_t)g[0]!=misc_enable||(uint32_t)g[3]))return false;
-  if(!pic_write(0,0x681e,rip+len))return false;
-  if(reason==31){g[0]=misc_enable;g[3]=0;}
-  return true;
- }
- if(id==0xc0000101)return lgsc_apply(g,rip,gs,0,reason,len,0,pic_write);
- if(id==0x8b)return lmc_msr(microcode,g,rip,0,reason,len,0,pic_write);
- struct fcp_result basic,ext;uint64_t fs;
- if(!fboot_query(&cpu,disk_clock_ready(),1,0,&basic)||!fboot_query(&cpu,disk_clock_ready(),0x80000001,0,&ext)||!rd(0x680e,&fs))return false;
- if(id>=0x174&&id<=0x176)return lse_apply(g,rip,0,reason,len,basic.d,ext.d,0,disk_read_field,0,pic_write);
- if(id==0x3a||id==0x140){
-  /* Feature-control is locked for the lifetime of this guest. */
-  if((basic.c&((1u<<5)|(1u<<6)))||basic.a!=0x600||(id==0x3a&&reason!=31)||(reason==32&&((uint32_t)g[0]||(uint32_t)g[3])))return false;
-  if(!pic_write(0,0x681e,rip+len))return false;
-  if(reason==31){
-   g[0]=id==0x3a?1:0;
+ struct disk_msr_ctx mctx={saved,microcode};
+ const struct syle_ldr_msr_ops ops={
+  .ctx=&mctx,
 #ifdef SYLE_NESTED_VMX
-   if(id==0x3a&&firmware_vm.nested_enabled)g[0]|=4; /* Locked, VMX permitted outside SMX. */
+  .nested_enabled=firmware_vm.nested_enabled,
 #endif
-   g[3]=0;
-  }
-  return true;
- }
- return lmbr_apply(g,rip,0,reason,len,basic.d,ext.d,fs,saved,0,pic_write);
+  .fetch=io_instruction_fetch,.rd=rd,.wr=pic_write,
+  .apply_gs=disk_msr_gs_cb,.apply_microcode=disk_msr_ucode_cb,
+  .query_cpuid=disk_msr_cpuid_cb,.apply_sysenter=disk_msr_sysenter_cb,.apply_msr_bank=disk_msr_bank_cb,
+ };
+ return syle_ldr_cpu_msr(g,rip,reason,len,&ops);
 }
 static bool disk_gs_msr(uint64_t rip,unsigned reason,unsigned len){
  return disk_cpu_msr(firmware_vm.bsp.native.gpr,&firmware_vm.bsp.state,&firmware_vm.bsp.microcode,rip,reason,len);
@@ -882,38 +873,26 @@ static bool disk_gs_msr(uint64_t rip,unsigned reason,unsigned len){
 static bool disk_cr_encoding(uint64_t rip,uint64_t q,unsigned len){
  uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);return fboot_cr_encoding(q,len,bytes,n);
 }
-static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,unsigned len,bool scaled_tsc){
- if(rip>UINT64_MAX-len||(((rip+len)>>47)!=0&&((rip+len)>>47)!=0x1ffff))return false;
- uint64_t primary,secondary,eptp;
 #ifndef SYLE_WINDOWS_GUEST
- uint8_t bytes[15];size_t n=io_instruction_fetch(rip,bytes);uint64_t regs[16],rsp;
- static const unsigned rm[16]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
- if(!rd(0x681c,&rsp))return false;
+static bool disk_invlpg_invept_cb(void *c){(void)c;return FW_SHARED_INVEPT();}
 #endif
- if(!rd(0x4002,&primary)||!(primary&0x200)||
-    !rd(0x401e,&secondary)||secondary!=(0xc2|(scaled_tsc?1u<<25:0))||
-    !rd(0x201a,&eptp)||eptp!=firmware_vm.memory->eptp)return false;
+static bool disk_cpu_invlpg(const uint64_t g[15],uint64_t rip,uint64_t linear,unsigned len,bool scaled_tsc){
+ const struct syle_ldr_invlpg_ops ops={
+  .expected_eptp=firmware_vm.memory->eptp,
 #ifdef SYLE_WINDOWS_GUEST
- /* VMX supplies both the decoded instruction length and linear address.
-  * VPID is disabled by the checked secondary controls, so the next entry
-  * invalidates the guest translations on this vCPU. */
- uint64_t cs;
- (void)g;(void)linear;
- if(!len||len>15||!rd(0x0802,&cs)||(cs&3))return false;
+  .fast_cpl0_only=true,
 #else
- for(unsigned i=0;i<16;i++)regs[i]=i==4?rsp:g[rm[i]];
- if(!fbinv_decode(bytes,n,len,regs,linear))return false;
+  .need_invept=
 #ifdef SYLE_RUNTIME_PARALLEL
- /* INVLPG targets this guest CPU. With VPID disabled VM entry already
-  * flushes its guest translations. The EPT mappings did not change. */
- if(FW_CPU_COUNT<=32&&!FW_SHARED_INVEPT())return false;
+   FW_CPU_COUNT<=32,
 #else
- if(!FW_SHARED_INVEPT())return false;
+   true,
 #endif
+  .fetch=io_instruction_fetch,.decode_invlpg=fbinv_decode,.invept=disk_invlpg_invept_cb,
 #endif
- /* VPID disabled: next entry invalidates guest linear/combined caches. Never
-  * issue native INVLPG against the operand in the host address space. */
- return pic_write(0,0x681e,rip+len);
+  .rd=rd,.wr=pic_write,
+ };
+ return syle_ldr_cpu_invlpg(g,rip,linear,len,scaled_tsc,&ops);
 }
 
 static bool disk_pit2_io(uint64_t rip,uint64_t q,unsigned len){
@@ -4493,42 +4472,38 @@ static int fmg_failed_step(struct firmware_vm *vm,unsigned line){
  if(vm->nested_enabled){log_text("NESTED.last_field=");log_hex(vm->nested_current->last_field);log_text("\n");}
 #endif
 #ifdef SYLE_GUEST_SMP
- log_text("FMG.LAPIC svr_writes=");log_hex(firmware_vm.smp.svr_changes);log_text(" svr=");log_hex(vm->bsp.lapic.irq.svr);log_text(" pic=");log_hex(vm->bsp.legacy_pic.active);log_text("\n");
-#ifdef SYLE_WINDOWS_GUEST
- if(firmware_ap.last_reason==31||firmware_ap.last_reason==32){
-  log_text("FMG.AP_MSR cpu=");log_hex(firmware_vm.selected_ap);
-  log_text(" msr=");log_hex((uint32_t)firmware_ap.execution.native.gpr[2]);log_text("\n");
+ {
+  const struct syle_smp_failure_view sv={
+   .svr_changes=firmware_vm.smp.svr_changes,.bsp_svr=vm->bsp.lapic.irq.svr,
+   .legacy_pic_active=vm->bsp.legacy_pic.active,
+   .log_ap_msr=syle_mach_active_profile()->win_guest_policy,
+   .selected_ap=firmware_vm.selected_ap,.ap_msr=(uint32_t)firmware_ap.execution.native.gpr[2],
+   .ap_entries=firmware_ap.entries,.ap_starts=firmware_ap.starts,
+   .ap_reason=firmware_ap.last_reason,.ap_rip=firmware_ap.last_rip,.ap_qual=firmware_ap.last_qual,
+   .ap_cr0=firmware_ap.execution.mode.cr0,.ap_cr4=firmware_ap.execution.mode.cr4,
+   .ap_efer=firmware_ap.execution.mode.efer,.ap_operand=firmware_ap.last_operand,
+   .ap_mmio_value=firmware_ap.mmio_value,.icr_low=firmware_vm.smp.icr_low,
+  };
+  syle_report_smp_failure(&sv);
  }
-#endif
- log_text("FMG.AP id=");log_hex(firmware_vm.selected_ap);log_text(" entries=");log_hex(firmware_ap.entries);log_text(" init_count=");log_hex(firmware_ap.starts);log_text(" reason=");log_hex(firmware_ap.last_reason);log_text(" rip=");log_hex(firmware_ap.last_rip);log_text(" qual=");log_hex(firmware_ap.last_qual);log_text(" cr0=");log_hex(firmware_ap.execution.mode.cr0);log_text(" cr4=");log_hex(firmware_ap.execution.mode.cr4);log_text(" efer=");log_hex(firmware_ap.execution.mode.efer);log_text(" operand=");log_hex(firmware_ap.last_operand);log_text(" mmio_value=");log_hex(firmware_ap.mmio_value);log_text(" icr=");log_hex(firmware_vm.smp.icr_low);log_text("\n");
 #endif
 #ifdef SYLE_WINDOWS_GUEST
  if(firmware_vm.devices->disk->failed||fmg_reason==30)fmg_windows_queue_failure();
- log_text("FMG.WINDOWS irq_handoff=");log_hex(firmware_vm.interrupts.active);
- if(fmg_reason==10||fmg_reason==16||fmg_reason==30||fmg_reason==52){
-  uint64_t field;
-  if(rd(0x0802,&field)){log_text(" cs=");log_hex(field);}
-  if(rd(0x4816,&field)){log_text(" cs_ar=");log_hex(field);}
-  if(rd(0x0804,&field)){log_text(" ss=");log_hex(field);}
-  if(rd(0x4818,&field)){log_text(" ss_ar=");log_hex(field);}
-  if(rd(0x4824,&field)){log_text(" interruptibility=");log_hex(field);}
-  if(rd(0x6822,&field)){log_text(" pending_debug=");log_hex(field);}
-  if(rd(0x681a,&field)){log_text(" dr7=");log_hex(field);}
-  if(rd(0x4016,&field)){log_text(" entry_event=");log_hex(field);}
+ {
+  const struct syle_guest_failure_view gv={
+   .reason=fmg_reason,.irq_handoff=firmware_vm.interrupts.active,
+   .disk_bar=firmware_vm.devices->disk->bar,.disk_pfn=firmware_vm.devices->disk->pfn,
+   .disk_command=firmware_vm.devices->disk->command,.disk_status=firmware_vm.devices->disk->status,
+   .cmos_index=vm->devices->state->rtc.rtc.index,
+   .ioapic_selector=firmware_vm.devices->state->ioapic.io.selector,
+   .timer_masked=vm->bsp.irq_session.owner.masked,.timer_pending=vm->bsp.irq_session.owner.pending,
+   .timer_isr=vm->bsp.irq_session.owner.in_service,.hpet_irq_enabled=vm->devices->state->hpet.irq.enabled,
+   .irq_staged=firmware_vm.interrupts.staged,.irq_accepted=firmware_vm.interrupts.accepted,
+   .lapic_eois=firmware_vm.interrupts.eois,.rax=vm->bsp.native.gpr[0],.rdx=vm->bsp.native.gpr[3],
+   .rd=rd,
+  };
+  syle_report_guest_failure(&gv);
  }
- log_text(" disk_bar=");log_hex(firmware_vm.devices->disk->bar);
- log_text(" disk_command=");log_hex(firmware_vm.devices->disk->command);
- log_text(" disk_status=");log_hex(firmware_vm.devices->disk->status);
- log_text(" disk_pfn=");log_hex(firmware_vm.devices->disk->pfn);
- log_text(" cmos_index=");log_hex(vm->devices->state->rtc.rtc.index);
- log_text(" ioapic_selector=");log_hex(firmware_vm.devices->state->ioapic.io.selector);
- log_text(" firmware_timer_masked=");log_hex(vm->bsp.irq_session.owner.masked);
- log_text(" firmware_timer_pending=");log_hex(vm->bsp.irq_session.owner.pending);
- log_text(" firmware_timer_isr=");log_hex(vm->bsp.irq_session.owner.in_service);
- log_text(" irq_staged=");log_hex(firmware_vm.interrupts.staged);log_text(" irq_accepted=");log_hex(firmware_vm.interrupts.accepted);
- log_text(" lapic_eois=");log_hex(firmware_vm.interrupts.eois);
- log_text(" hpet_irq_enabled=");log_hex(vm->devices->state->hpet.irq.enabled);
- log_text(" rax=");log_hex(vm->bsp.native.gpr[0]);log_text(" rdx=");log_hex(vm->bsp.native.gpr[3]);log_text("\n");
 #endif
  {
 #ifdef SYLE_GUEST_SMP

@@ -1,4 +1,5 @@
 #include "../support/diag.hpp"
+#include "../mach/firmware_reports.h"
 
 #include <cassert>
 #include <cstring>
@@ -28,6 +29,14 @@ bool has(const char *s){return std::strstr(log_buffer,s)!=nullptr;}
 unsigned occurrences(const char *s){unsigned n=0;for(const char *p=log_buffer;(p=std::strstr(p,s));p+=std::strlen(s))++n;return n;}
 void clear(){used=0;log_buffer[0]=0;}
 }
+static unsigned raw_log_calls = 0;
+extern "C" {
+void log_text(const char *) { ++raw_log_calls; }
+void log_hex(uint64_t) { ++raw_log_calls; }
+void host_log_checkpoint(void) {}
+bool fwm_read_ram(struct firmware_memory *, uint64_t, void *, size_t) { return false; }
+}
+static size_t fake_io_fetch(uint64_t, uint8_t bytes[15]) { bytes[0] = 0xec; return 1; }
 int main(){
     bool first=false;
     syle_diag_poll_view view{};
@@ -64,5 +73,13 @@ int main(){
     const auto before=used;
     d::set_perf(ops,false);d::on_stage("ignore");d::on_irq(SYLE_DIAG_IRQ_EVENT,"ignore",1,0,0,0);
     assert(!d::on_disp(view)&&!d::poll(view,snapshot)&&used==before);
+    clear();raw_log_calls=0;d::reset();d::quiet(false);assert(d::start()&&d::defer());
+    syle_report_io_instruction_diag(0x1234,fake_io_fetch);
+    assert(raw_log_calls==0&&used==0);
+    d::finish();
+    assert(raw_log_calls==0&&has("OVMF.CLOCK_APIC io_bytes rip=")&&has("available=")&&has("byte="));
+    clear();d::reset();d::quiet(true);
+    syle_report_io_instruction_diag(0x1234,fake_io_fetch);
+    assert(raw_log_calls==0&&used==0);
     return 0;
 }

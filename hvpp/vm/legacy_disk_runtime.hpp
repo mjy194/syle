@@ -13,6 +13,10 @@ bool ldr_pic_after_check(bool staged, unsigned source, bool allow_irq5, uint64_t
 bool ldr_cs_identity(uint64_t cs, uint64_t ar, bool win_active, bool legacy_pic_active, void *ctx,
                      bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept;
 bool ldr_is_unpopulated_serial(unsigned port) noexcept;
+bool ldr_cpu_msr(uint64_t g[15], uint64_t rip, unsigned reason, unsigned len,
+                 const syle_ldr_msr_ops &ops) noexcept;
+bool ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
+                    bool scaled_tsc, const syle_ldr_invlpg_ops &ops) noexcept;
 }
 
 #endif

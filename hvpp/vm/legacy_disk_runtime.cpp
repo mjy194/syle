@@ -64,6 +64,96 @@ bool ldr_cs_identity(uint64_t cs, uint64_t ar, bool win_active, bool legacy_pic_
 bool ldr_is_unpopulated_serial(unsigned port) noexcept {
  return (port >= 0x2f8u && port <= 0x2ffu) || (port >= 0x3e8u && port <= 0x3efu) || (port >= 0x2e8u && port <= 0x2efu);
 }
+
+bool ldr_cpu_msr(uint64_t g[15], uint64_t rip, unsigned reason, unsigned len,
+                 const syle_ldr_msr_ops &ops) noexcept {
+ if (!g || !ops.fetch || !ops.rd || !ops.wr)
+  return false;
+ uint8_t bytes[15]{};
+ const size_t n = ops.fetch(rip, bytes);
+ uint64_t gs = 0;
+ if (len != 2u || n < 2u || bytes[0] != 0x0fu || bytes[1] != (reason == 31u ? 0x32u : 0x30u) ||
+     !ops.rd(0x6810u, &gs))
+  return false;
+ const uint32_t id = static_cast<uint32_t>(g[2]);
+ if (id == 0x1a0u) {
+  constexpr uint32_t misc_enable = 0x1801u;
+  uint64_t cs = 0;
+  if (!ops.rd(0x0802u, &cs) || (cs & 3u))
+   return false;
+  if (reason == 32u && (static_cast<uint32_t>(g[0]) != misc_enable || static_cast<uint32_t>(g[3])))
+   return false;
+  if (!ops.wr(ops.ctx, 0x681eu, rip + len))
+   return false;
+  if (reason == 31u) {
+   g[0] = misc_enable;
+   g[3] = 0;
+  }
+  return true;
+ }
+ if (id == 0xc0000101u)
+  return ops.apply_gs && ops.apply_gs(ops.ctx, g, rip, gs, reason, len);
+ if (id == 0x8bu)
+  return ops.apply_microcode && ops.apply_microcode(ops.ctx, g, rip, reason, len);
+ uint32_t ba = 0, bb = 0, bc = 0, bd = 0, ea = 0, eb = 0, ec = 0, ed = 0;
+ uint64_t fs = 0;
+ if (!ops.query_cpuid || !ops.query_cpuid(ops.ctx, 1u, &ba, &bb, &bc, &bd) ||
+     !ops.query_cpuid(ops.ctx, 0x80000001u, &ea, &eb, &ec, &ed) || !ops.rd(0x680eu, &fs))
+  return false;
+ if (id >= 0x174u && id <= 0x176u)
+  return ops.apply_sysenter && ops.apply_sysenter(ops.ctx, g, rip, reason, len, bd, ed);
+ if (id == 0x3au || id == 0x140u) {
+  if ((bc & ((1u << 5u) | (1u << 6u))) || ba != 0x600u || (id == 0x3au && reason != 31u) ||
+      (reason == 32u && (static_cast<uint32_t>(g[0]) || static_cast<uint32_t>(g[3]))))
+   return false;
+  if (!ops.wr(ops.ctx, 0x681eu, rip + len))
+   return false;
+  if (reason == 31u) {
+   g[0] = (id == 0x3au) ? (ops.nested_enabled ? 5u : 1u) : 0u;
+   g[3] = 0;
+  }
+  return true;
+ }
+ return ops.apply_msr_bank && ops.apply_msr_bank(ops.ctx, g, rip, reason, len, bd, ed, fs);
+}
+
+bool ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
+                    bool scaled_tsc, const syle_ldr_invlpg_ops &ops) noexcept {
+ if (!ops.rd || !ops.wr)
+  return false;
+ if (rip > UINT64_MAX - len || (((rip + len) >> 47u) != 0u && ((rip + len) >> 47u) != 0x1ffffu))
+  return false;
+ uint64_t primary = 0, secondary = 0, eptp = 0;
+ uint8_t bytes[15]{};
+ size_t n = 0;
+ uint64_t rsp = 0;
+ if (!ops.fast_cpl0_only) {
+  if (!g || !ops.fetch || !ops.decode_invlpg)
+   return false;
+  n = ops.fetch(rip, bytes);
+  if (!ops.rd(0x681cu, &rsp))
+   return false;
+ }
+ if (!ops.rd(0x4002u, &primary) || !(primary & 0x200u) ||
+     !ops.rd(0x401eu, &secondary) || secondary != (0xc2u | (scaled_tsc ? (1u << 25u) : 0u)) ||
+     !ops.rd(0x201au, &eptp) || eptp != ops.expected_eptp)
+  return false;
+ if (ops.fast_cpl0_only) {
+  uint64_t cs = 0;
+  if (!len || len > 15u || !ops.rd(0x0802u, &cs) || (cs & 3u))
+   return false;
+ } else {
+  static constexpr unsigned rm[16] = {0, 2, 3, 1, 15, 6, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14};
+  uint64_t regs[16]{};
+  for (unsigned i = 0; i < 16u; ++i)
+   regs[i] = (i == 4u) ? rsp : g[rm[i]];
+  if (!ops.decode_invlpg(bytes, n, len, regs, linear))
+   return false;
+  if (ops.need_invept && (!ops.invept || !ops.invept(ops.ctx)))
+   return false;
+ }
+ return ops.wr(ops.ctx, 0x681eu, rip + len);
+}
 }
 
 extern "C" bool syle_ldr_disk_port(uint32_t bar, bool probe, uint8_t command, uint16_t port) {
@@ -90,4 +180,12 @@ extern "C" bool syle_ldr_cs_identity(uint64_t cs, uint64_t ar, bool win_active, 
 }
 extern "C" bool syle_ldr_is_unpopulated_serial(unsigned port) {
  return syle::vm_runtime::ldr_is_unpopulated_serial(port);
+}
+extern "C" bool syle_ldr_cpu_msr(uint64_t g[15], uint64_t rip, unsigned reason, unsigned len,
+                                 const syle_ldr_msr_ops *ops) {
+ return ops && syle::vm_runtime::ldr_cpu_msr(g, rip, reason, len, *ops);
+}
+extern "C" bool syle_ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
+                                    bool scaled_tsc, const syle_ldr_invlpg_ops *ops) {
+ return ops && syle::vm_runtime::ldr_cpu_invlpg(g, rip, linear, len, scaled_tsc, *ops);
 }

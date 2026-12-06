@@ -15,6 +15,35 @@ bool syle_ldr_pic_after_check(bool staged, unsigned source, bool allow_irq5, uin
 bool syle_ldr_cs_identity(uint64_t cs, uint64_t ar, bool win_active, bool legacy_pic_active, void *ctx,
                           bool (*vmread)(void *ctx, uint32_t field, uint64_t *value));
 bool syle_ldr_is_unpopulated_serial(unsigned port);
+
+struct syle_ldr_msr_ops {
+    void *ctx;
+    bool nested_enabled;
+    size_t (*fetch)(uint64_t, uint8_t[15]);
+    bool (*rd)(uint32_t, uint64_t *);
+    bool (*wr)(void *, uint32_t, uint64_t);
+    bool (*apply_gs)(void *, uint64_t[15], uint64_t, uint64_t, unsigned, unsigned);
+    bool (*apply_microcode)(void *, uint64_t[15], uint64_t, unsigned, unsigned);
+    bool (*query_cpuid)(void *, uint32_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
+    bool (*apply_sysenter)(void *, uint64_t[15], uint64_t, unsigned, unsigned, uint32_t, uint32_t);
+    bool (*apply_msr_bank)(void *, uint64_t[15], uint64_t, unsigned, unsigned, uint32_t, uint32_t, uint64_t);
+};
+bool syle_ldr_cpu_msr(uint64_t g[15], uint64_t rip, unsigned reason, unsigned len,
+                      const struct syle_ldr_msr_ops *ops);
+
+struct syle_ldr_invlpg_ops {
+    void *ctx;
+    uint64_t expected_eptp;
+    bool fast_cpl0_only;
+    bool need_invept;
+    size_t (*fetch)(uint64_t, uint8_t[15]);
+    bool (*rd)(uint32_t, uint64_t *);
+    bool (*wr)(void *, uint32_t, uint64_t);
+    bool (*decode_invlpg)(const uint8_t *, size_t, unsigned, const uint64_t[16], uint64_t);
+    bool (*invept)(void *);
+};
+bool syle_ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
+                         bool scaled_tsc, const struct syle_ldr_invlpg_ops *ops);
 #ifdef __cplusplus
 }
 #endif

@@ -248,6 +248,71 @@ void report_e1_trace(const syle_e1_report_view &v) noexcept {
     for (;;) __asm__ volatile("cli;hlt");
 }
 
+void report_io_instruction_diag(uint64_t rip, size_t (*fetch)(uint64_t, uint8_t[15])) noexcept {
+    if (syle::diag::quiet() || !fetch)
+        return;
+    uint8_t bytes[15]{};
+    const size_t count = fetch(rip, bytes);
+    syle::diag::text("OVMF.CLOCK_APIC io_bytes rip="); syle::diag::hex(rip);
+    syle::diag::text(" available="); syle::diag::hex(count);
+    for (size_t i = 0; i < count; ++i) {
+        syle::diag::text(" byte="); syle::diag::hex(bytes[i]);
+    }
+    syle::diag::text("\n");
+}
+
+void report_smp_failure(const syle_smp_failure_view &v) noexcept {
+    log_text("FMG.LAPIC svr_writes="); log_hex(v.svr_changes);
+    log_text(" svr="); log_hex(v.bsp_svr);
+    log_text(" pic="); log_hex(v.legacy_pic_active); log_text("\n");
+    if (v.log_ap_msr && (v.ap_reason == 31u || v.ap_reason == 32u)) {
+        log_text("FMG.AP_MSR cpu="); log_hex(v.selected_ap);
+        log_text(" msr="); log_hex(v.ap_msr); log_text("\n");
+    }
+    log_text("FMG.AP id="); log_hex(v.selected_ap);
+    log_text(" entries="); log_hex(v.ap_entries);
+    log_text(" init_count="); log_hex(v.ap_starts);
+    log_text(" reason="); log_hex(v.ap_reason);
+    log_text(" rip="); log_hex(v.ap_rip);
+    log_text(" qual="); log_hex(v.ap_qual);
+    log_text(" cr0="); log_hex(v.ap_cr0);
+    log_text(" cr4="); log_hex(v.ap_cr4);
+    log_text(" efer="); log_hex(v.ap_efer);
+    log_text(" operand="); log_hex(v.ap_operand);
+    log_text(" mmio_value="); log_hex(v.ap_mmio_value);
+    log_text(" icr="); log_hex(v.icr_low); log_text("\n");
+}
+
+void report_guest_failure(const syle_guest_failure_view &v) noexcept {
+    log_text("FMG.WINDOWS irq_handoff="); log_hex(v.irq_handoff);
+    if (v.rd && (v.reason == 10u || v.reason == 16u || v.reason == 30u || v.reason == 52u)) {
+        uint64_t field = 0;
+        if (v.rd(0x0802u, &field)) { log_text(" cs="); log_hex(field); }
+        if (v.rd(0x4816u, &field)) { log_text(" cs_ar="); log_hex(field); }
+        if (v.rd(0x0804u, &field)) { log_text(" ss="); log_hex(field); }
+        if (v.rd(0x4818u, &field)) { log_text(" ss_ar="); log_hex(field); }
+        if (v.rd(0x4824u, &field)) { log_text(" interruptibility="); log_hex(field); }
+        if (v.rd(0x6822u, &field)) { log_text(" pending_debug="); log_hex(field); }
+        if (v.rd(0x681au, &field)) { log_text(" dr7="); log_hex(field); }
+        if (v.rd(0x4016u, &field)) { log_text(" entry_event="); log_hex(field); }
+    }
+    log_text(" disk_bar="); log_hex(v.disk_bar);
+    log_text(" disk_command="); log_hex(v.disk_command);
+    log_text(" disk_status="); log_hex(v.disk_status);
+    log_text(" disk_pfn="); log_hex(v.disk_pfn);
+    log_text(" cmos_index="); log_hex(v.cmos_index);
+    log_text(" ioapic_selector="); log_hex(v.ioapic_selector);
+    log_text(" firmware_timer_masked="); log_hex(v.timer_masked);
+    log_text(" firmware_timer_pending="); log_hex(v.timer_pending);
+    log_text(" firmware_timer_isr="); log_hex(v.timer_isr);
+    log_text(" irq_staged="); log_hex(v.irq_staged);
+    log_text(" irq_accepted="); log_hex(v.irq_accepted);
+    log_text(" lapic_eois="); log_hex(v.lapic_eois);
+    log_text(" hpet_irq_enabled="); log_hex(v.hpet_irq_enabled);
+    log_text(" rax="); log_hex(v.rax);
+    log_text(" rdx="); log_hex(v.rdx); log_text("\n");
+}
+
 }  // namespace syle::mach_report
 
 extern "C" {
@@ -308,6 +373,18 @@ void syle_report_e1_trace(const struct syle_e1_report_view *v) {
 
 void syle_machine_reboot_host_cf9(bool checkpoint) {
     syle::mach_report::reboot_host_cf9(checkpoint);
+}
+
+void syle_report_io_instruction_diag(uint64_t rip, size_t (*fetch)(uint64_t, uint8_t[15])) {
+    syle::mach_report::report_io_instruction_diag(rip, fetch);
+}
+
+void syle_report_smp_failure(const struct syle_smp_failure_view *v) {
+    if (v) syle::mach_report::report_smp_failure(*v);
+}
+
+void syle_report_guest_failure(const struct syle_guest_failure_view *v) {
+    if (v) syle::mach_report::report_guest_failure(*v);
 }
 
 }  // extern "C"
