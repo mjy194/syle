@@ -8,7 +8,7 @@ static bool span(struct vro *s,uint64_t a,size_t n,bool w){return n && a<=UINT64
 static int fail(struct vro *s){s->failed=true;s->busy=false;return -1;}
 bool vro_init(struct vro *s,struct vro_io io,const uint8_t *disk,size_t size,uint32_t pfn){
  if(!s)return false;
- *s=(struct vro){.io=io,.disk=disk,.disk_size=size,.base=(uint64_t)pfn<<12,.failed=true};
+ *s=vro{};s->io=io;s->disk=disk;s->disk_size=size;s->base=(uint64_t)pfn<<12;s->failed=true;
  if(!io.admit||!io.read||!io.write||!io.release||!disk||!size||size%512||!pfn)return false;
  if(!span(s,s->base,8192,false)||!span(s,s->base,8192,true))return false;
  s->failed=false;return true;

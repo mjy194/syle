@@ -30,7 +30,7 @@ if(SYLE_UEFI_RUNTIME)
     target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp)
     # Machine assembly and its source-local profile settings are in hv/cmake/uefi_runtime.cmake.
     target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support/diag.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.c)
+        ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.cpp)
     target_sources(syle_hv PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_cpu.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu.cpp

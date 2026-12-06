@@ -53,7 +53,8 @@ bool nested_decode_operand(const uint8_t *code,size_t available,uint64_t rip,
             return false;
     }
     if(!byte(code,available,&p,&modrm)) return false;
-    struct nested_operand result={.regA=0xff,.regB=0xff};
+    struct nested_operand result{};
+    result.regA=0xff;result.regB=0xff;
     unsigned reason=0,mod=modrm>>6,rm=modrm&7,group=(modrm>>3)&7;
     if(invept && mod!=3) {
         result.op=third==0x80?NVMX_INVEPT:NVMX_INVVPID;

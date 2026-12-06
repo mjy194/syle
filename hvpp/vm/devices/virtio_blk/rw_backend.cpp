@@ -8,7 +8,7 @@ static bool span(struct vrw *s,uint64_t a,size_t n,bool w){return n && a<=UINT64
 static int fail_at(struct vrw *s,unsigned line){if(!s->failed)s->failure_line=line;s->failed=true;s->busy=false;return -1;}
 bool vrw_init(struct vrw*s,struct vro_io io,struct vrw_store disk,uint32_t pfn){
  if(!s)return false;
- *s=(struct vrw){.io=io,.store=disk,.base=(uint64_t)pfn<<12,.failed=true};
+ *s=vrw{};s->io=io;s->store=disk;s->base=(uint64_t)pfn<<12;s->failed=true;
  if(!io.admit||!io.read||!io.write||!io.release||!disk.sectors||disk.sectors>UINT64_MAX/512||!disk.read||!disk.write||!disk.flush||!pfn)return false;
  if(disk.batch&&(!disk.batch->transfer||disk.batch->sectors<2||disk.batch->sectors>VRW_BATCH_SECTORS))return false;
  if(!span(s,s->base,8192,false)||!span(s,s->base,8192,true))return false;

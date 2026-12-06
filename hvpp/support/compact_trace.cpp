@@ -19,7 +19,7 @@ static uint64_t get(const uint8_t*p,unsigned n){uint64_t v=0;for(unsigned i=0;i<
 static void hexbytes(uint8_t*b,uint64_t v){const char*d="0123456789abcdef";b[0]='0';b[1]='x';for(unsigned i=0;i<16;i++)b[2+i]=d[(v>>(60-4*i))&15];b[18]='\n';}
 bool foc_init(struct foc_trace*t,void*b,size_t n,void*c,bool(*s)(void*,const char*,size_t)){
  if(!t||t->ready||t->failed||!b||!n||n>FOC_MAX_CAPACITY||!s||overlap(t,sizeof*t,b,n))return false;
- *t=(struct foc_trace){.buffer=b,.capacity=n,.context=c,.sink=s,.ready=true};return true;
+ *t=foc_trace{};t->buffer=static_cast<uint8_t*>(b);t->capacity=n;t->context=c;t->sink=s;t->ready=true;return true;
 }
 bool foc_defer(struct foc_trace*t){if(!enter(t)||t->failed||t->deferred||t->flushed)return false;t->deferred=true;return true;}
 static bool room(struct foc_trace*t,size_t n,size_t logical){
@@ -70,7 +70,7 @@ bool foc_hex(struct foc_trace*t,uint64_t v){
 }
 static bool decode(struct foc_trace*t,bool output){
  struct foc_entry *dict=t->decode_dictionary;
- for(unsigned i=0;i<FOC_DICT_MAX;i++)dict[i]=(struct foc_entry){0};
+ for(unsigned i=0;i<FOC_DICT_MAX;i++)dict[i]=foc_entry{};
  unsigned defined=0;size_t at=0;uint64_t events=0,logical=0;
  while(at<t->used){
   const uint8_t*b=t->buffer+at,*data=0;size_t left=t->used-at,n=0,step=0;uint8_t hex[19];

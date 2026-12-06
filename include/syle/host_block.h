@@ -2,6 +2,9 @@
 #define SYLE_HOST_BLOCK_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Exclusive synchronous storage. Success of flush means stable backing;
  * failure may follow partial I/O and poisons the entire device. No callback
  * may reenter, mutate queue metadata, or resume the guest. */
@@ -64,4 +67,7 @@ void host_block_clear_boot_controller(void);
  * Currently reports the native USB backend; the KVM-only legacy ATA backend
  * is outside native passthrough. This is not a complete PCI ownership map. */
 bool host_block_boot_controller(struct host_block_controller *);
+#ifdef __cplusplus
+}
+#endif
 #endif

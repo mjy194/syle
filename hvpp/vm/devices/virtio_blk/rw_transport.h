@@ -1,6 +1,9 @@
 #ifndef SYLE_VIRTIO_RW_TRANSPORT_H
 #define SYLE_VIRTIO_RW_TRANSPORT_H
 #include "rw_backend.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Legacy PCI function with explicit INTx IRQ5 and flushable backing. Does NOT allocate/route a
  * platform BAR/IRQ, implement CF8/CFC decode or bind any real guest driver. */
 struct vrwt {
@@ -24,4 +27,7 @@ bool vrwt_config(struct vrwt *,unsigned offset,unsigned width,bool write,uint32_
 bool vrwt_io(struct vrwt *,uint16_t port,unsigned width,bool write,uint32_t *);
 int vrwt_service_one(struct vrwt *);
 bool vrwt_irq(const struct vrwt*);
+#ifdef __cplusplus
+}
+#endif
 #endif

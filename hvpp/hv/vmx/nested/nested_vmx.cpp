@@ -29,7 +29,7 @@ static const struct field fields[]={
  ,F(0x2808,64),F(0x2c04,64),F(0,16) /* append to preserve saved VMCS slots */
 };
 #define COUNT (sizeof(fields)/sizeof(fields[0]))
-_Static_assert(COUNT<=NVMX_FIELDS,"VMCS12 storage");
+static_assert(COUNT<=NVMX_FIELDS,"VMCS12 storage");
 static int find(uint64_t field,bool *high) {
     /* Keep the existing saved-image slot numbers. Optional fields precede
      * the main table, whose VMCS encodings are in increasing order. */
@@ -74,7 +74,8 @@ static struct nvmx_result result(struct nvmx *s,enum nvmx_status status,uint32_t
 }
 bool nvmx_init(struct nvmx *s,uint64_t on,uint64_t vmcs,unsigned bits) {
     if(!s||bits<32||bits>52||on==vmcs||!address(on,bits)||!address(vmcs,bits)) return false;
-    *s=(struct nvmx){.on_region=on,.vmcs_region=vmcs,.current=NVMX_NONE,.physical_bits=bits};
+    *s=nvmx{};
+    s->on_region=on;s->vmcs_region=vmcs;s->current=NVMX_NONE;s->physical_bits=bits;
     return true;
 }
 bool nvmx_bind_cleared(struct nvmx *s,uint64_t region,const uint64_t *saved) {

@@ -11,8 +11,9 @@ static bool host_page_valid(uint64_t hpa,uint64_t limit) {
 static struct nested_ept_result walk_core(uint64_t eptp12,uint64_t l2_gpa,
     uint8_t access,nested_ept_resolve_fn resolve,void *context,
     const struct nested_ept_policy *policy,bool ad,struct nested_ept_ad_trace *trace,bool prefix,bool ignore_ad0,bool memory,bool classified) {
-    struct nested_ept_result r={.status=classified?NESTED_EPT_UNSUPPORTED:NESTED_EPT_MALFORMED_UNSUPPORTED};
-    struct nested_ept_ad_trace staged={0};
+    struct nested_ept_result r{};
+    r.status=classified?NESTED_EPT_UNSUPPORTED:NESTED_EPT_MALFORMED_UNSUPPORTED;
+    struct nested_ept_ad_trace staged{};
     if(!policy||policy->maxphys<12||policy->maxphys>48) return r;
     uint64_t limit=UINT64_C(1)<<policy->maxphys;
     staged.maxphys=policy->maxphys;
@@ -136,15 +137,15 @@ struct nested_ept_result nested_ept_walk_policy(uint64_t eptp12,uint64_t l2_gpa,
 struct nested_ept_result nested_ept_ad_walk(uint64_t eptp12,uint64_t l2_gpa,
     uint8_t access,nested_ept_resolve_fn resolve,void *context,
     const struct nested_ept_policy *policy,struct nested_ept_ad_trace *trace) {
-    if(!trace) return (struct nested_ept_result){.status=NESTED_EPT_MALFORMED_UNSUPPORTED};
-    *trace=(struct nested_ept_ad_trace){0};
+    if(!trace) { struct nested_ept_result err{}; err.status=NESTED_EPT_MALFORMED_UNSUPPORTED; return err; }
+    *trace=nested_ept_ad_trace{};
     return walk_core(eptp12,l2_gpa,access,resolve,context,policy,true,trace,false,false,false,false);
 }
 struct nested_ept_result nested_ept_ad_walk_prefix(uint64_t eptp12,uint64_t l2_gpa,
     uint8_t access,nested_ept_resolve_fn resolve,void *context,
     const struct nested_ept_policy *policy,struct nested_ept_ad_trace *trace) {
-    if(!trace) return (struct nested_ept_result){.status=NESTED_EPT_MALFORMED_UNSUPPORTED};
-    *trace=(struct nested_ept_ad_trace){0};
+    if(!trace) { struct nested_ept_result err{}; err.status=NESTED_EPT_MALFORMED_UNSUPPORTED; return err; }
+    *trace=nested_ept_ad_trace{};
     return walk_core(eptp12,l2_gpa,access,resolve,context,policy,true,trace,true,false,false,false);
 }
 struct nested_ept_result nested_ept_walk_ad0_ignored(uint64_t eptp12,uint64_t l2_gpa,

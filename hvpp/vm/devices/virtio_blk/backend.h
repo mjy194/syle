@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Bounded read-only block engine. All callbacks are trusted:
  * admit must prove owned writable/readable guest RAM for the entire span;
  * read/write return false even after a partial operation. No callback may
@@ -33,4 +36,7 @@ bool vro_init(struct vro *,struct vro_io,const uint8_t *,size_t,uint32_t);
  * OUT always fails even if the driver did not accept RO.
  * transport admission is caller responsibility and NOT implemented here. */
 int vro_poll(struct vro *);
+#ifdef __cplusplus
+}
+#endif
 #endif

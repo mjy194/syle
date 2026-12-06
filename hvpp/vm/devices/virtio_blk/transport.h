@@ -1,6 +1,9 @@
 #ifndef SYLE_HOST_VIRTIO_TRANSPORT_H
 #define SYLE_HOST_VIRTIO_TRANSPORT_H
 #include "backend.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Polling-only legacy PCI function model. Does NOT allocate/route a
  * platform BAR/IRQ, implement CF8/CFC decode or bind any real guest driver. */
 struct vrt {
@@ -21,4 +24,7 @@ bool vrt_config(struct vrt *,unsigned offset,unsigned width,bool write,uint32_t 
  * device/guest ownership through completion of enclosing IO instruction.
  * An instruction-commit failure must terminally stop even after success here. */
 bool vrt_io(struct vrt *,uint16_t port,unsigned width,bool write,uint32_t *);
+#ifdef __cplusplus
+}
+#endif
 #endif

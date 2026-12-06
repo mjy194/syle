@@ -1,6 +1,9 @@
 #ifndef SYLE_VIRTIO_BLOCK_WORK_H
 #define SYLE_VIRTIO_BLOCK_WORK_H
 #include "rw_transport.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* VM-owned work, retained until the host task finishes. Never reset while
  * its binding owns pending work. Counters are diagnostic elapsed TSC ticks,
  * not device timing or queue admission state. */
@@ -26,4 +29,7 @@ void firmware_block_work_run(struct firmware_block_work *,struct vrwt *,
 bool firmware_block_work_busy(const struct firmware_block_work *,const struct vrwt *);
 bool firmware_block_work_service(struct firmware_block_work *,struct vrwt *,
                                 struct host_block_binding *,void (*job)(void*),void *context);
+#ifdef __cplusplus
+}
+#endif
 #endif

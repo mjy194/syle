@@ -16,7 +16,7 @@ static uint8_t cfg(struct vrt *s,unsigned o){
 }
 bool vrt_init(struct vrt *s,struct vro_io io,const uint8_t *disk,size_t size){
  if(!s)return false;
- *s=(struct vrt){.io=io,.disk=disk,.disk_size=size};
+ *s=vrt{};s->io=io;s->disk=disk;s->disk_size=size;
  if(!disk||!size||size%512||!io.admit||!io.read||!io.write||!io.release)return bad(s);
  return true;
 }
@@ -43,7 +43,7 @@ bool vrt_config(struct vrt *s,unsigned off,unsigned n,bool write,uint32_t *v){
 }
 static void reset(struct vrt *s){
  s->features=0;s->pfn=0;s->select=0;s->status=0;s->started=false;
- s->backend=(struct vro){0};
+ s->backend=vro{};
 }
 bool vrt_io(struct vrt *s,uint16_t port,unsigned n,bool write,uint32_t *v){
  if(!s||s->failed)return false;

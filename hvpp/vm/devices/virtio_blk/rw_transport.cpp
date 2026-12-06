@@ -21,7 +21,7 @@ static uint8_t cfg(struct vrwt *s,unsigned o){
 }
 bool vrwt_init(struct vrwt*s,struct vro_io io,struct vrw_store disk){
  if(!s)return false;
- *s=(struct vrwt){.io=io,.disk=disk};
+ *s=vrwt{};s->io=io;s->disk=disk;
  if(!disk.sectors||disk.sectors>UINT64_MAX/512||!disk.read||!disk.write||!disk.flush||!io.admit||!io.read||!io.write||!io.release)return bad(s);
  return true;
 }
@@ -49,7 +49,7 @@ bool vrwt_config(struct vrwt *s,unsigned off,unsigned n,bool write,uint32_t *v){
 }
 static void reset(struct vrwt *s){
  s->features=0;s->pfn=0;s->select=0;s->status=0;s->started=false;s->pending=false;
- s->backend=(struct vrw){0};
+ s->backend=vrw{};
 }
 int vrwt_service_one(struct vrwt *s){
    uint64_t r0=s->backend.reads,w0=s->backend.writes,f0=s->backend.flushes,c0=s->backend.completions;

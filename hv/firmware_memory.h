@@ -4,6 +4,9 @@
 #include <stddef.h>
 #include "memory/ops.h"
 #include "../hvpp/hv/vmx/ept_tables.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_FWM_EXTENDED_MEMORY)
 #include "firmware_windows_msr.h"
 #define FWM_RAM_MIB 1024u
@@ -127,4 +130,7 @@ bool fwm_write_ram(struct firmware_memory*,uint64_t,const void*,size_t);
  * vCPU/device references remain. Physical VMX sessions may remain owned. Partial release retains exact tokens for
  * retry. No automatic reclamation of quarantined allocator violations. */
 bool fwm_release(struct firmware_memory*);
+#ifdef __cplusplus
+}
+#endif
 #endif

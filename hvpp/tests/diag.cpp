@@ -64,4 +64,5 @@ int main(){
     const auto before=used;
     d::set_perf(ops,false);d::on_stage("ignore");d::on_irq(SYLE_DIAG_IRQ_EVENT,"ignore",1,0,0,0);
     assert(!d::on_disp(view)&&!d::poll(view,snapshot)&&used==before);
+    return 0;
 }

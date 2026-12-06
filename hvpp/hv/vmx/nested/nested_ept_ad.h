@@ -1,6 +1,9 @@
 #ifndef SYLE_NESTED_EPT_AD_H
 #define SYLE_NESTED_EPT_AD_H
 #include "nested_ept.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct nested_ept_ad_entry {
     uint64_t entry_gpa,raw,table_hpa;
     bool leaf;
@@ -43,4 +46,7 @@ struct nested_ept_result nested_ept_ad_walk_prefix(uint64_t eptp12,uint64_t l2_g
  * and full prevalidation/no partial writes contract as the full updater. */
 bool nested_ept_ad_update_prefix(const struct nested_ept_ad_trace *trace,
     nested_ept_mutable_resolve_fn resolve,void *context);
+#ifdef __cplusplus
+}
+#endif
 #endif

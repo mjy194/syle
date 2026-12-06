@@ -7,6 +7,9 @@
 #define FOC_DICT_MAX 512u
 #define FOC_TEXT_MAX 512u
 #define FOC_OVERFLOW_MARKER "[compact trace overflow: incomplete; decoded retained prefix follows]\n"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct foc_entry {uint32_t offset;uint16_t length;};
 /* No heap/time/source sampling. Private serialized stable state/buffer, bounded
  * disjoint readable text input copied on first definition. Sink must not mutate
@@ -32,4 +35,7 @@ bool foc_defer(struct foc_trace*);
 bool foc_text(struct foc_trace*,const char*,size_t);
 bool foc_hex(struct foc_trace*,uint64_t);
 bool foc_flush(struct foc_trace*);
+#ifdef __cplusplus
+}
+#endif
 #endif
