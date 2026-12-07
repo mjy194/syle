@@ -4,6 +4,7 @@
 #include "firmware_observe.h"
 #include "ap_runtime.h"
 #include "bsp_provider.h"
+#include "exception_handler.h"
 #include "firmware_burst.h"
 #include "../support/diag.hpp"
 
@@ -11,22 +12,25 @@ extern "C" {
 #include "../../hv/core/firmware_smp.h"
 #include "../../hv/core/firmware_vcpu.h"
 #include "../../hv/firmware_timer_irq_delivery.h"
+#include "../support/diag_abi.h"
 
 void syle_round_failure(firmware_vm *, unsigned);
 bool firmware_bsp_group(syle_bsp_schedule, __uint128_t, lvs_result *);
 lvs_result firmware_bsp_enter(lvs_state *, const lvs_ops *);
 bool firmware_bsp_nested_ready(const firmware_vm *);
-bool firmware_bsp_exception_pending(const firmware_vm *);
 bool firmware_bsp_exception_after(firmware_vm *, bool, uint32_t, uint32_t, uint32_t);
 void firmware_bsp_irq_accepted(unsigned);
 void firmware_bsp_tpr_readback(void);
 bool firmware_bsp_pic_after(firmware_vm *, bool, uint32_t, uint32_t, bool *);
-void firmware_bsp_wake(uint64_t);
 }
 
 namespace {
 using syle::diag::text;
 using syle::diag::hex;
+
+const vcpu_debug_pf *active_debug_pf(const firmware_vcpu_execution &cpu, bool enabled) noexcept {
+    return enabled ? &cpu.debug_pf : nullptr;
+}
 
 struct transaction {
     const syle_bsp_entry &in;
@@ -70,8 +74,9 @@ bool execute(void *context) {
     auto &tx = *static_cast<transaction *>(context);
     const auto &in = tx.in;
     auto &cpu = *in.cpu;
+    const auto *debug_pf = active_debug_pf(cpu, in.debug_pf);
     const bool receipt = in.staged || in.windowed || in.lapic_vector || cpu.legacy_pic.window ||
-        firmware_bsp_exception_pending(in.platform) || in.entered_halted;
+        syle_exception_pending(&cpu.gp, debug_pf) || in.entered_halted;
     const bool parallel = (in.schedule == SYLE_BSP_RUNTIME_GROUP && in.parallel_l1) ||
         (in.schedule == SYLE_BSP_FIXED_GROUP && in.peer_mask);
     tx.defer_peers = parallel && (receipt || in.force_serial);
@@ -86,7 +91,7 @@ bool execute(void *context) {
         syle_vm_host_fatal();
 
     if (firmware_bsp_nested_ready(in.platform) && cpu.legacy_pic.active && !in.lapic_vector && !in.staged && !in.windowed &&
-        !cpu.legacy_pic.window && !firmware_bsp_exception_pending(in.platform) && !in.entered_halted) {
+        !cpu.legacy_pic.window && !syle_exception_pending(&cpu.gp, debug_pf) && !in.entered_halted) {
         const vm_burst_ops ops{&tx, burst_eligible, burst_dispatch, burst_enter};
         if (!syle_vm_ctx_burst(in.handle, &ops, 16, in.observed, in.consumed))
             return bsp_fail(in.platform, __LINE__);
@@ -113,8 +118,9 @@ bool settle(void *context) {
             raw_interrupt = receipt.interruption;
         }
     }
+    const auto *debug_pf = active_debug_pf(cpu, in.debug_pf);
     const bool exit = cpu.native.entry_status == 1 && result == LVS_EXIT && exit_fields;
-    if (in.disk && firmware_bsp_exception_pending(in.platform)) {
+    if (in.disk && syle_exception_pending(&cpu.gp, debug_pf)) {
         if (!firmware_bsp_exception_after(in.platform, exit && syle_vm_host_safe(), raw_reason, raw_vector, raw_interrupt))
             return bsp_fail(in.platform, __LINE__);
     } else if (in.disk && in.native_irq && *in.native_irq) {
@@ -185,13 +191,14 @@ bool settle(void *context) {
         if (!syle_halt_after_entry(&cpu.halt, cpu.native.entry_status == 1 && !cpu.state.host_dirty &&
             syle_vm_host_safe() && syle_vm_irq_identity(), staged, halt_receipt, &halt_io))
             return bsp_fail(in.platform, __LINE__);
-        if (halt_receipt && !cpu.halt.halted)
-            firmware_bsp_wake(in.halt_entry_event & 255);
+        if (halt_receipt && !cpu.halt.halted && in.observe_halt)
+            syle_diag_irq(SYLE_DIAG_IRQ_WAKE, nullptr, static_cast<unsigned>(in.halt_entry_event & 255),
+                          0, cpu.halt.resume_rip, cpu.firmware_apic.device.apic.irq.tpr);
     }
     auto &smp = *in.smp;
     if (in.smp_enabled)
         smp.cycle_clock_burst = smp.handoff && cpu.legacy_pic.active && !in.windowed &&
-            !cpu.legacy_pic.window && !firmware_bsp_exception_pending(in.platform);
+            !cpu.legacy_pic.window && !syle_exception_pending(&cpu.gp, debug_pf);
     if (in.schedule == SYLE_BSP_FIXED_GROUP)
         smp.cycle_parallel_aps = in.peer_mask;
     if (in.schedule != SYLE_BSP_SOLO)
@@ -213,14 +220,12 @@ bool syle_bsp_execute_entry(const syle_bsp_entry *in) {
 extern "C" {
 #include "../../hv/core/firmware_vm.h"
 #include "../../hv/firmware_irq_apic.h"
-#include "../support/diag_abi.h"
 
 syle_bsp_prepare_caps firmware_bsp_prepare_caps(void);
 bool firmware_bsp_tick_disk(firmware_vm *);
 bool firmware_bsp_debug_admit(firmware_vcpu_execution *);
 bool firmware_bsp_pic_ready(firmware_vm *, uint64_t);
 bool firmware_bsp_lint_quiet(const firmware_vm *);
-uint64_t firmware_bsp_expected_exception(const firmware_vm *);
 bool firmware_bsp_input(firmware_vm *);
 bool firmware_bsp_exception_prepare(firmware_vm *);
 bool firmware_bsp_native_irq_prepare(unsigned *);
@@ -236,7 +241,7 @@ namespace {
     bool prepare_irq(firmware_vm &vm, const syle_bsp_prepare_caps &caps, syle_bsp_entry &entry) noexcept {
         auto &cpu = vm.bsp;
         if (caps.disk) {
-            if (firmware_bsp_exception_pending(&vm))
+            if (syle_exception_pending(&cpu.gp, active_debug_pf(cpu, caps.debug_pf)))
                 return firmware_bsp_exception_prepare(&vm);
             if (caps.native_profile && vm.interrupts.active)
                 return firmware_bsp_native_irq_prepare(&entry.lapic_vector);
@@ -309,9 +314,14 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
         (flags & 0x100) || !firmware_bsp_pic_ready(vm, flags))
         return fail(__LINE__);
     uint64_t entry_event, vectoring, pending;
+    const auto *debug_pf = active_debug_pf(cpu, caps.debug_pf);
+    const uint64_t expected_exception =
+        caps.native_profile && syle_exception_pending(&cpu.gp, debug_pf)
+            ? syle_exception_info(debug_pf)
+            : 0;
     if (cpu.firmware_apic.device.lint0_extint_deasserted &&
         (!firmware_bsp_lint_quiet(vm) || !syle::vm::vmcs_read(0x4016, &entry_event) ||
-         entry_event != firmware_bsp_expected_exception(vm) ||
+         entry_event != expected_exception ||
          (cpu.native.resume && (!syle::vm::vmcs_read(0x4408, &vectoring) ||
             (vectoring & (cpu.irq_session.ready ? UINT64_C(0x80000000) : UINT64_MAX)))) ||
          !syle::vm::vmcs_read(0x6822, &pending) || pending)) {
@@ -343,6 +353,8 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
     entry.native_paging = caps.native_profile;
     entry.smp_enabled = caps.smp;
     entry.halt_enabled = caps.halt;
+    entry.observe_halt = caps.observe_halt;
+    entry.debug_pf = caps.debug_pf;
     entry.peer_mask = caps.schedule == SYLE_BSP_FIXED_GROUP ? smp.cycle_parallel_aps : 0;
     if (caps.park_for_peers) {
         const auto current = cpu.firmware_apic.reference;
@@ -384,8 +396,8 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
         uint64_t read_info, error, length;
         uint64_t expected = entry.staged ? UINT64_C(0x80000020) : 0;
         if (caps.native_profile) {
-            if (firmware_bsp_exception_pending(vm))
-                expected = firmware_bsp_expected_exception(vm);
+            if (syle_exception_pending(&cpu.gp, debug_pf))
+                expected = syle_exception_info(debug_pf);
             else if (entry.lapic_vector == 2)
                 expected = UINT64_C(0x80000202);
             else if (entry.lapic_vector)
@@ -415,13 +427,13 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
         }
         entry.entered_halted = cpu.halt.halted;
         if (caps.park_for_peers && entry.entered_halted && entry.peer_mask && vm->interrupts.active &&
-            !entry.lapic_vector && !firmware_bsp_exception_pending(vm) && !entry.staged && !entry.windowed &&
+            !entry.lapic_vector && !syle_exception_pending(&cpu.gp, debug_pf) && !entry.staged && !entry.windowed &&
             !cpu.legacy_pic.window) {
             firmware_bsp_branch("halt_run_peers");
             return firmware_bsp_group(entry.schedule, entry.peer_mask, nullptr) ? VM_ROUND_CONTINUE : fail(__LINE__);
         }
         if (caps.runtime_smp && caps.cpu_count > 8 && entry.entered_halted && smp.handoff && cpu.legacy_pic.active &&
-            !entry.staged && !entry.lapic_vector && !cpu.legacy_pic.window && !firmware_bsp_exception_pending(vm)) {
+            !entry.staged && !entry.lapic_vector && !cpu.legacy_pic.window && !syle_exception_pending(&cpu.gp, debug_pf)) {
             if (entry.pic_connected && !firmware_bsp_idle_pic(vm))
                 return fail(__LINE__);
             firmware_bsp_branch("skip_idle_bsp");

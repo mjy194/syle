@@ -43,7 +43,9 @@ vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t, uint64_t *us
     vm->smp.cycle_exit_reason = 42;
     return VM_ROUND_CONTINUE;
 }
-bool syle_round_clock_eligible(const firmware_vm *) { return false; }
+uint32_t syle_hv_selected_lane() { return 0; }
+bool syle_hv_read_lane(uint32_t, uint32_t, uint64_t *) { assert(false); return false; }
+bool syle_ap_clock_read_exit(uint64_t, void *, bool (*)(void *, uint32_t, uint64_t *)) { return false; }
 bool syle_round_clock_enter(firmware_vm *) { return false; }
 bool syle_bsp_dispatch_receipt(firmware_vm *, uint64_t) { return false; }
 bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t *, uint64_t *) { assert(false); return false; }

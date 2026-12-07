@@ -31,8 +31,14 @@ bool syle_round_run_fixed_group(struct firmware_vm *vm, uint64_t low, uint64_t h
     (void)vm; (void)low; (void)high; return false;
 }
 #endif
+uint32_t syle_hv_selected_lane(void) { return 0; }
+bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *value) {
+    (void)lane; (void)field; (void)value; assert(false); return false;
+}
 #ifndef STAGE_TEST_BURST
-bool syle_round_clock_eligible(const struct firmware_vm *vm) { (void)vm; return false; }
+bool syle_ap_clock_read_exit(uint64_t reason, void *ctx, bool (*vmread)(void *, uint32_t, uint64_t *)) {
+    (void)reason; (void)ctx; (void)vmread; return false;
+}
 bool syle_round_clock_enter(struct firmware_vm *vm) { (void)vm; return false; }
 bool syle_bsp_dispatch_receipt(struct firmware_vm *vm, uint64_t reason) { (void)vm; (void)reason; return false; }
 bool syle_vm_ctx_burst(struct syle_vm_handle h,const struct vm_burst_ops *o,uint32_t limit,uint64_t *n,uint64_t *used){

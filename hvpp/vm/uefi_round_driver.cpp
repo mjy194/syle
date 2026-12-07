@@ -1,4 +1,5 @@
 #include "uefi_round_driver.hpp"
+#include "ap_runtime.h"
 #include "firmware_dispatch.h"
 #include "hv_access.h"
 extern "C" {
@@ -18,7 +19,6 @@ void firmware_bsp_branch(const char *);
 bool syle_round_prepare_nested(firmware_vm *, bool *idle);
 void syle_round_note_nested_entry(firmware_vm *);
 vm_round_outcome syle_round_enter_native(firmware_vm *, uint64_t, uint64_t *);
-bool syle_round_clock_eligible(const firmware_vm *);
 bool syle_round_clock_enter(firmware_vm *);
 bool syle_round_dispatch_primary(firmware_vm *, uint64_t);
 void syle_round_after_exit_diagnostics(firmware_vm *);
@@ -168,7 +168,13 @@ namespace {
         if (vm.smp.cycle_exit_pending && vm.smp.cycle_clock_burst) {
             const vm_burst_ops burst{
                 &vm,
-                [](void *raw) { return syle_round_clock_eligible(static_cast<const firmware_vm *>(raw)); },
+                [](void *raw) {
+                    const auto *vm = static_cast<const firmware_vm *>(raw);
+                    const auto read_ctx = [](void *, uint32_t field, uint64_t *value) {
+                        return syle::vm::vmcs_read(field, value);
+                    };
+                    return syle_ap_clock_read_exit(vm->smp.cycle_exit_reason, nullptr, read_ctx);
+                },
                 [](void *raw) {
                     auto *vm = static_cast<firmware_vm *>(raw);
                     return syle_bsp_dispatch_receipt(vm, vm->smp.cycle_exit_reason);

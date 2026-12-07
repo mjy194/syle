@@ -30,7 +30,7 @@ struct syle_bsp_entry {
     enum syle_bsp_schedule schedule;
     bool parallel_l1, schedule_peers, force_serial, classify_nested_register;
     const bool *native_irq;
-    bool disk, native_paging, smp_enabled, halt_enabled;
+    bool disk, native_paging, smp_enabled, halt_enabled, observe_halt, debug_pf;
     bool pic_connected, staged, windowed, halt_receipt, entered_halted;
 };
 
@@ -41,7 +41,7 @@ struct syle_bsp_prepare_caps {
     unsigned timer_shift, cpu_count;
     enum syle_bsp_schedule schedule;
     bool disk, halt, observe_halt, console, smp, runtime_smp;
-    bool native_profile, park_for_peers, force_serial, nested_register;
+    bool native_profile, park_for_peers, force_serial, nested_register, debug_pf;
 };
 
 enum vm_round_outcome syle_round_enter_native(struct firmware_vm *, uint64_t, uint64_t *);

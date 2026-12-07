@@ -248,9 +248,6 @@ static void perf_irq_event(const char *event,unsigned vector,unsigned source,uin
 static void perf_priority(const char *event,unsigned before,unsigned after,uint64_t rip){
  syle_diag_irq(SYLE_DIAG_IRQ_PRIORITY,event,0,before,rip,after);
 }
-static void perf_wake(unsigned vector){
- syle_diag_irq(SYLE_DIAG_IRQ_WAKE,0,vector,0,firmware_vm.bsp.halt.resume_rip,diag_tpr());
-}
 static void perf_queue(const char *event,unsigned vector,unsigned source){
  syle_diag_irq(SYLE_DIAG_IRQ_QUEUE,event,vector,source,0,diag_tpr());
 }
@@ -260,7 +257,6 @@ static void perf_early_mark(const char *stage);
 #else
 #define perf_irq_event(...) ((void)0)
 #define perf_priority(...) ((void)0)
-#define perf_wake(...) ((void)0)
 #define perf_queue(...) ((void)0)
 #define perf_mark(stage) ((void)0)
 #define perf_early_mark(stage) ((void)0)
@@ -975,23 +971,6 @@ static bool persistent_config_probe(uint64_t rip,uint64_t q,unsigned len){
 }
 #include "firmware_gp_policy.h"
 #include "../../hvpp/vm/exception_handler.h"
-static bool firmware_exception_pending(const struct firmware_vm *vm){
-#ifdef SYLE_DEBUG_L1_PF
- return syle_exception_pending(&vm->bsp.gp,&vm->bsp.debug_pf);
-#else
- return syle_exception_pending(&vm->bsp.gp,NULL);
-#endif
-}
-#ifdef SYLE_WINDOWS_GUEST
-static uint64_t firmware_exception_info(const struct firmware_vm *vm){
-#ifdef SYLE_DEBUG_L1_PF
- return syle_exception_info(&vm->bsp.debug_pf);
-#else
- (void)vm;
- return syle_exception_info(NULL);
-#endif
-}
-#endif
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_NESTED_VMX)
 static bool firmware_inject_gp(struct firmware_vcpu_execution *vcpu,uint64_t flags){
  return syle_exception_inject_gp(&vcpu->gp,vcpu->legacy_pic.runtime.inflight,vcpu->irq_window.armed,
@@ -2807,9 +2786,11 @@ static bool firmware_ap_instruction_route(const char **step){
    build->win_guest_policy,build->runtime_smp,step);
 }
 
+#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_RUNTIME_PARALLEL)
 static bool linux_clock_read_exit(uint64_t reason){
  return syle_ap_clock_read_exit(reason,0,rd_ctx);
 }
+#endif
 #if defined(SYLE_NESTED_VMX) && defined(SYLE_RUNTIME_PARALLEL)
 static bool linux_nested_register_exit(uint64_t reason){
  return syle_ap_nested_register_exit(reason,0,rd_ctx);
@@ -3741,7 +3722,6 @@ bool firmware_bsp_nested_ready(const struct firmware_vm *vm){
  (void)vm;return false;
 #endif
 }
-bool firmware_bsp_exception_pending(const struct firmware_vm *vm){return firmware_exception_pending(vm);}
 bool firmware_bsp_exception_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
 #ifdef SYLE_FIRMWARE_DISK
  return firmware_exception_after(vm,proven,reason,vector,interruption);
@@ -3768,7 +3748,6 @@ bool firmware_bsp_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,u
  (void)vm;(void)proven;(void)reason;(void)vector;(void)receipt;return false;
 #endif
 }
-void firmware_bsp_wake(uint64_t vector){(void)vector;perf_wake(vector);}
 #if defined(SYLE_GUEST_SMP) && defined(SYLE_NESTED_VMX)
 static bool round_nested_clock_cb(void *c){return vm_clock_sync(c);}
 #ifdef SYLE_WINDOWS_GUEST
@@ -3843,6 +3822,9 @@ struct syle_bsp_prepare_caps firmware_bsp_prepare_caps(void){
 #ifdef SYLE_WINDOWS_GUEST
   .native_profile=true,
 #endif
+#ifdef SYLE_DEBUG_L1_PF
+  .debug_pf=true,
+#endif
 #ifdef SYLE_RUNTIME_PARALLEL
   .schedule=SYLE_BSP_RUNTIME_GROUP,
 #elif defined(SYLE_HOST_PARALLEL)
@@ -3871,13 +3853,6 @@ bool firmware_bsp_pic_ready(struct firmware_vm *vm,uint64_t flags){
  return lpic_entry_ok(&vm->devices->state->pic,flags);
 }
 bool firmware_bsp_lint_quiet(const struct firmware_vm *vm){return flq_pic_quiet(&vm->devices->state->pic);}
-uint64_t firmware_bsp_expected_exception(const struct firmware_vm *vm){
-#ifdef SYLE_WINDOWS_GUEST
- return firmware_exception_pending(vm)?firmware_exception_info(vm):0;
-#else
- (void)vm;return 0;
-#endif
-}
 bool firmware_bsp_input(struct firmware_vm *vm){return fmg_input(vm);}
 bool firmware_bsp_exception_prepare(struct firmware_vm *vm){
 #ifdef SYLE_FIRMWARE_DISK
@@ -3924,13 +3899,6 @@ bool firmware_bsp_console_poll(void){
 }
 void firmware_bsp_branch(const char *name){(void)name;BSP_BRANCH(name);}
 
-bool syle_round_clock_eligible(const struct firmware_vm *vm){
-#ifdef SYLE_GUEST_SMP
- return linux_clock_read_exit(vm->smp.cycle_exit_reason);
-#else
- (void)vm;return false;
-#endif
-}
 #ifdef SYLE_GUEST_SMP
 #ifdef SYLE_WINDOWS_GUEST
 static void fmg_burst_readback(void){
