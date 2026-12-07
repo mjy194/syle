@@ -111,6 +111,7 @@ sh hv/tests/nested_lapic_transfer.sh
 sh hv/tests/nested_cache_intercept.sh
 sh hv/tests/nested_cache_commit.sh
 sh hv/tests/nested_glue.sh
+sh hv/tests/nested_orchestrator.sh
 sh krnl/tests/guest_mmio_mov.sh
 sh krnl/tests/managed_host_context.sh
 sh krnl/tests/host_smp_boot.sh
