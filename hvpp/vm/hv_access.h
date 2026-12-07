@@ -6,6 +6,7 @@
 
 #include "../hv/host_lane.h"
 #include "../hv/host_pool.h"
+#include "../support/diag_abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,16 @@ namespace syle::vm {
 
 inline bool vmcs_read(uint32_t field, uint64_t *value) {
     return syle_hv_read_lane(syle_hv_selected_lane(), field, value);
+}
+
+inline bool vmcs_read_traced(uint32_t field, uint64_t *value) {
+    if (vmcs_read(field, value))
+        return true;
+    syle_diag_finish();
+    syle_diag_text("OVMF.CLOCK_APIC vmread_failed field=");
+    syle_diag_hex(field);
+    syle_diag_text("\n");
+    return false;
 }
 
 inline bool vmcs_write(uint32_t field, uint64_t value) {

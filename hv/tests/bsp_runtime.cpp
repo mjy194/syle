@@ -171,7 +171,7 @@ bool firmware_bsp_irq_snapshot(lei_snapshot *snapshot, uint32_t *primary) {
     return true;
 }
 bool firmware_bsp_tsc_prepare(firmware_vm *) { ++tsc_prepares; return true; }
-bool firmware_bsp_halt_check() { assert(false); return false; }
+bool syle_halt_entry_check(const fhl_state *, void *, bool (*)(void *, uint32_t, uint64_t *)) { assert(false); return false; }
 bool firmware_bsp_idle_pic(firmware_vm *) { assert(false); return false; }
 bool firmware_bsp_console_poll() { assert(false); return false; }
 void firmware_bsp_branch(const char *) {}

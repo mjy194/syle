@@ -47,7 +47,15 @@ namespace syle::vm_runtime {
             ftsc_state *tsc = &vm.tsc;
             const syle_nested_ops *nested = state.nested ? &vm.nested_ops : nullptr;
             const win_cpu_identity *identity = state.identity;
-            const syle_halt_io halt_binding = state.halt ? syle_bsp_native_halt_io() : syle_halt_io{};
+            static bool native_halt_read(void *, uint32_t field, uint64_t *value) {
+                return syle::vm::vmcs_read_traced(field, value);
+            }
+            static void native_halt_fatal(void *) {
+                (void)syle_bsp_native_commit_failed();
+            }
+            const syle_halt_io halt_binding = state.halt
+                ? syle_halt_io{nullptr, state.halt_supported, native_halt_read, syle::vm::vmcs_irq_write, native_halt_fatal}
+                : syle_halt_io{};
             const syle_halt_io *halt_io = state.halt ? &halt_binding : nullptr;
             bool *bsp_halted = &vm.bsp_halted;
             uint64_t domain = state.domain, ept_caps = state.ept_caps;
@@ -60,7 +68,7 @@ namespace syle::vm_runtime {
                 : vm(owner), state(syle_bsp_get_native_state(&owner)) {}
 
             bool pause_value(uint32_t field, uint64_t *value) const {
-                return syle_bsp_native_pause_read(field, value);
+                return state.pause && syle::vm::vmcs_read_traced(field, value);
             }
         };
 #endif
@@ -145,13 +153,13 @@ namespace syle::vm_runtime {
         void call_trace_text(const fixture_bsp &b, const char *str) { return b.trace_text(str); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_trace_text(const native_bsp &b) { (void)b; return true; }
-        void call_trace_text(const native_bsp &b, const char *str) { (void)b; return syle_bsp_native_trace_text(str); }
+        void call_trace_text(const native_bsp &b, const char *str) { (void)b; syle::diag::text(str); }
 #endif
         bool has_trace_hex(const fixture_bsp &b) { return b.trace_hex; }
         void call_trace_hex(const fixture_bsp &b, uint64_t value) { return b.trace_hex(value); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_trace_hex(const native_bsp &b) { (void)b; return true; }
-        void call_trace_hex(const native_bsp &b, uint64_t value) { (void)b; return syle_bsp_native_trace_hex(value); }
+        void call_trace_hex(const native_bsp &b, uint64_t value) { (void)b; syle::diag::hex(value); }
 #endif
         bool has_observe_halt(const fixture_bsp &b) { return b.observe_halt; }
         void call_observe_halt(const fixture_bsp &b, uint64_t rip, uint64_t flags) { return b.observe_halt(rip, flags); }

@@ -1,6 +1,7 @@
 #include "bsp_runtime.hpp"
 #include "hv_access.h"
 #include "firmware_dispatch.h"
+#include "firmware_observe.h"
 #include "firmware_burst.h"
 #include "../support/diag.hpp"
 
@@ -215,7 +216,6 @@ bool firmware_bsp_native_irq_prepare(unsigned *);
 bool firmware_bsp_pic_prepare(firmware_vm *, bool *);
 bool firmware_bsp_irq_snapshot(lei_snapshot *, uint32_t *);
 bool firmware_bsp_tsc_prepare(firmware_vm *);
-bool firmware_bsp_halt_check(void);
 bool firmware_bsp_idle_pic(firmware_vm *);
 bool firmware_bsp_console_poll(void);
 void firmware_bsp_branch(const char *);
@@ -394,7 +394,10 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
         return fail(__LINE__);
     }
     if (caps.halt) {
-        if (!firmware_bsp_halt_check()) {
+        const auto raw_read = [](void *, uint32_t field, uint64_t *value) {
+            return syle::vm::vmcs_read(field, value);
+        };
+        if (!syle_halt_entry_check(&cpu.halt, nullptr, raw_read)) {
             text("OVMF.HLT entry_state_rejected\n");
             syle_bsp_native_commit_failed();
             return fail(__LINE__);

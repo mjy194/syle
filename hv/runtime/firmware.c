@@ -690,7 +690,7 @@ static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
  };
  return syle_bsp_cr8_access(rip,q,len,flags,blocking,pending_debug,vector,&ops);
 }
-#ifdef SYLE_FIRMWARE_PAUSE
+#if defined(SYLE_FIRMWARE_PAUSE) && defined(SYLE_GUEST_SMP)
 static bool pause_read(void*x,uint32_t field,uint64_t*value){(void)x;return traced_rd(field,value);}
 #endif
 #if defined(SYLE_FIRMWARE_HALT) || defined(SYLE_FIRMWARE_CONSOLE)
@@ -698,12 +698,10 @@ static bool pause_read(void*x,uint32_t field,uint64_t*value){(void)x;return trac
 #endif
 #ifdef SYLE_FIRMWARE_HALT
 static bool halt_read(void*x,uint32_t f,uint64_t*v){(void)x;return traced_rd(f,v);}
-static bool halt_raw_read(void*x,uint32_t f,uint64_t*v){(void)x;return rd(f,v);}
 static void halt_on_fatal(void*x){(void)x;mode_commit_failed();}
 static struct syle_halt_io firmware_halt_io(void){
  return (struct syle_halt_io){0,halt_supported,halt_read,irq_write,halt_on_fatal};
 }
-static bool halt_entry_check(void){return syle_halt_entry_check(&firmware_vm.bsp.halt,0,halt_raw_read);}
 static bool halt_after_entry(bool proven,bool staged,bool accounted){
  struct syle_halt_io io=firmware_halt_io();
  return syle_halt_after_entry(&firmware_vm.bsp.halt,proven,staged,accounted,&io);
@@ -3453,7 +3451,7 @@ struct syle_bsp_native_state syle_bsp_get_native_state(const struct firmware_vm 
   .pause=true,
 #endif
 #ifdef SYLE_FIRMWARE_HALT
-  .halt=true,
+  .halt=true,.halt_supported=halt_supported,
 #ifdef SYLE_BOOT_PERF
   .observe_halt=true,
 #endif
@@ -3475,13 +3473,6 @@ struct syle_bsp_native_state syle_bsp_get_native_state(const struct firmware_vm 
 #endif
  };
 }
-struct syle_halt_io syle_bsp_native_halt_io(void){
-#ifdef SYLE_FIRMWARE_HALT
- return firmware_halt_io();
-#else
- return (struct syle_halt_io){0};
-#endif
-}
 size_t syle_bsp_native_fetch(uint64_t rip,uint8_t *bytes){return io_instruction_fetch(rip,bytes);}
 bool syle_bsp_native_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *out){return bsp_query_cpuid(leaf,sub,out);}
 bool syle_bsp_native_trace_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *out){
@@ -3495,15 +3486,6 @@ bool syle_bsp_native_quiescent(void){return dirty_admit();}
 bool syle_bsp_native_tsc_ready(void){return tsc_source_ready();}
 bool syle_bsp_native_debug_gate(struct fcmd_gate *gate){return de_gate(gate);}
 bool syle_bsp_native_commit_failed(void){return mode_commit_failed();}
-bool syle_bsp_native_pause_read(uint32_t field,uint64_t *value){
-#ifdef SYLE_FIRMWARE_PAUSE
- return pause_read(0,field,value);
-#else
- (void)field;(void)value;return false;
-#endif
-}
-void syle_bsp_native_trace_text(const char *text){log_text(text);}
-void syle_bsp_native_trace_hex(uint64_t value){log_hex(value);}
 void syle_bsp_native_observe_halt(uint64_t rip,uint64_t flags){
 #if defined(SYLE_FIRMWARE_HALT) && defined(SYLE_BOOT_PERF)
  perf_hlt(rip,flags);
@@ -3960,13 +3942,6 @@ bool firmware_bsp_tsc_prepare(struct firmware_vm *vm){
  return win_tsc_update(&win_bsp_tsc,vm->tsc.adjustment,vm->bsp.mode.ia32e);
 #else
  (void)vm;return true;
-#endif
-}
-bool firmware_bsp_halt_check(void){
-#ifdef SYLE_FIRMWARE_HALT
- return halt_entry_check();
-#else
- return true;
 #endif
 }
 bool firmware_bsp_idle_pic(struct firmware_vm *vm){
