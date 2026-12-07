@@ -260,6 +260,41 @@ int main() {
         up.close_bsp_cpu = [](void *) -> bool { return true; };
         assert(syle_machine_detach_execution(&up));
     }
+    {
+        /* syle_machine_platform_poweroff: fail-closed preflight, persistent storage errors, KVM vs bare-metal CF9. */
+        struct pw_mock {
+            unsigned out_calls{0}, log_calls{0}, pt_status{0}, flush_calls{0}, quiesce_calls{0}, ckpt_calls{0}, pt_shut{0}, cf9_calls{0};
+            bool fail_flush{false}, fail_quiesce{false}, fail_shut{false}, is_kvm{false};
+        } pm{};
+        static pw_mock *g_pw = nullptr;
+        g_pw = &pm;
+        syle_machine_poweroff_ops po{};
+        po.ctx = &pm; po.persistent_storage = true;
+        po.output_mode = [](unsigned m) { assert(m == 0u); ++g_pw->out_calls; };
+        po.log = [](const char *) { ++g_pw->log_calls; };
+        po.log_pci_pt_status = []() { ++g_pw->pt_status; };
+        po.flush_backing = [](void *c) -> bool { auto &m = *static_cast<pw_mock *>(c); ++m.flush_calls; return !m.fail_flush; };
+        po.quiesce_restart = []() -> bool { ++g_pw->quiesce_calls; return !g_pw->fail_quiesce; };
+        po.log_checkpoint = []() { ++g_pw->ckpt_calls; };
+        po.pci_pt_shutdown = []() -> bool { ++g_pw->pt_shut; return !g_pw->fail_shut; };
+        po.is_kvm_env = []() -> bool { return g_pw->is_kvm; };
+        po.reboot_cf9 = []() { ++g_pw->cf9_calls; };
+        /* Missing persistent callback fails closed with zero side effects. */
+        {
+            auto bad = po; bad.pci_pt_shutdown = nullptr;
+            assert(!syle_machine_platform_poweroff(&bad) && pm.out_calls == 0u && pm.log_calls == 0u);
+        }
+        /* Bare-metal success flushes, quiesces, checkpoints, shuts down PT, and calls CF9. */
+        assert(!syle_machine_platform_poweroff(&po));
+        assert(pm.out_calls == 1u && pm.pt_status == 1u && pm.flush_calls == 1u &&
+               pm.quiesce_calls == 1u && pm.ckpt_calls == 1u && pm.pt_shut == 1u && pm.cf9_calls == 1u);
+        /* KVM environment skips CF9 reboot. */
+        pm = {}; pm.is_kvm = true;
+        assert(!syle_machine_platform_poweroff(&po) && pm.pt_shut == 1u && pm.cf9_calls == 0u);
+        /* Flush failure stops before quiesce/checkpoint/CF9. */
+        pm = {}; pm.fail_flush = true;
+        assert(!syle_machine_platform_poweroff(&po) && pm.flush_calls == 1u && pm.quiesce_calls == 0u && pm.cf9_calls == 0u);
+    }
     std::puts("Machine scope: capability menu, CREATE/STOP, S5 warm release/create and failed detach PASS");
     return 0;
 }

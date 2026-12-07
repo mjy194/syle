@@ -950,6 +950,63 @@ extern "C" bool syle_bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint
     return ops && syle::vm_runtime::bsp_cr8_access(rip, q, len, flags, blocking, pending_debug, vector, *ops);
 }
 
+namespace syle::vm_runtime {
+bool bsp_round_prepare_nested(bool &idle, const syle_bsp_round_nested_ops &ops) noexcept {
+    idle = false;
+    if (!ops.clock_sync)
+        return false;
+    if (ops.poll_guest_devices) {
+        if (!ops.disk_tick)
+            return false;
+        if (ops.legacy_pic_active && !ops.managed_input)
+            return false;
+        if (ops.interrupts_active) {
+            if (!ops.poll_ps2 || !ops.poll_bus_lines)
+                return false;
+            if (ops.nested_halted) {
+                if (!ops.nmi_pending || !ops.poll_pmu || !ops.poll_lapic)
+                    return false;
+                if (ops.nested_halt_if && !ops.select_apic)
+                    return false;
+            }
+        }
+    }
+    if (!ops.clock_sync(ops.ctx))
+        return false;
+    if (ops.poll_guest_devices) {
+        if (!ops.disk_tick(ops.ctx) ||
+            (ops.legacy_pic_active && !ops.managed_input(ops.ctx)))
+            return false;
+        if (ops.interrupts_active) {
+            if (!ops.poll_ps2(ops.ctx) || !ops.poll_bus_lines(ops.ctx))
+                return false;
+            if (ops.nested_halted) {
+                uint64_t now = 0;
+                uint8_t v = 0;
+                ops.poll_pmu(ops.ctx);
+                if (!ops.poll_lapic(ops.ctx, &now))
+                    return false;
+                if (!*ops.nmi_pending &&
+                    (!ops.nested_halt_if || !ops.select_apic(ops.ctx, &v))) {
+                    if (ops.on_wait_irq)
+                        ops.on_wait_irq(ops.ctx);
+                    idle = true;
+                    return true;
+                }
+            }
+        }
+    }
+    return true;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_bsp_round_prepare_nested(bool *idle,
+                                              const struct syle_bsp_round_nested_ops *ops) {
+    if (idle)
+        *idle = false;
+    return idle && ops && syle::vm_runtime::bsp_round_prepare_nested(*idle, *ops);
+}
+
 #ifdef SYLE_UEFI_BSP_PROVIDER
 extern "C" bool syle_bsp_native_instructions(firmware_vm *vm, const firmware_exit_frame *frame) {
     return vm && frame && syle::vm_runtime::dispatch_bsp(vm->bsp, *frame, syle::vm_runtime::native_bsp(*vm));

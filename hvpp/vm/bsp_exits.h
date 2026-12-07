@@ -220,6 +220,26 @@ bool syle_bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,
                          uint64_t blocking, uint64_t pending_debug, uint32_t vector,
                          const struct syle_bsp_cr8_ops *ops);
 
+struct syle_bsp_round_nested_ops {
+    void *ctx;
+    bool poll_guest_devices;
+    bool legacy_pic_active;
+    bool interrupts_active;
+    bool nested_halted;
+    bool nested_halt_if;
+    const bool *nmi_pending;
+    bool (*clock_sync)(void *ctx);
+    bool (*disk_tick)(void *ctx);
+    bool (*managed_input)(void *ctx);
+    bool (*poll_ps2)(void *ctx);
+    bool (*poll_bus_lines)(void *ctx);
+    void (*poll_pmu)(void *ctx);
+    bool (*poll_lapic)(void *ctx, uint64_t *now);
+    bool (*select_apic)(void *ctx, uint8_t *vec);
+    void (*on_wait_irq)(void *ctx);
+};
+bool syle_bsp_round_prepare_nested(bool *idle, const struct syle_bsp_round_nested_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif

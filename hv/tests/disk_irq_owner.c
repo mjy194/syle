@@ -85,6 +85,44 @@ static void test_girq_handoff_and_watch(void){
  g_ho_active=false;g_ho_bmp=0u;
  assert(!syle_girq_handoff(&base)&&!g_ho_active);
 }
+static unsigned g_pt_idx, g_pt_len, g_pt_msi_logs, g_pt_ap_wakes;
+static uint8_t g_pt_vecs[4], g_pt_dests[4];
+static struct guest_apic g_pt_bsp, g_pt_ap1;
+static bool pt_take_cb(uint8_t *v, uint8_t *d){
+ if(g_pt_idx>=g_pt_len)return false;
+ *v=g_pt_vecs[g_pt_idx];*d=g_pt_dests[g_pt_idx];g_pt_idx++;return true;
+}
+static void pt_msi_cb(void *c,const char *src,uint8_t v,uint8_t d){(void)c;(void)src;(void)v;(void)d;g_pt_msi_logs++;}
+static struct guest_apic *pt_ap_cb(void *c,unsigned dest){(void)c;return dest==1u?&g_pt_ap1:0;}
+static void pt_wake_cb(void *c,unsigned dest){(void)c;if(dest==1u)g_pt_ap_wakes++;}
+static void test_girq_deliver_pci_pt(void){
+ guest_apic_init(&g_pt_bsp,0);guest_apic_init(&g_pt_ap1,1);
+ assert(lapic_write(&g_pt_bsp.irq,0x80f,0x1ff)&&lapic_write(&g_pt_ap1.irq,0x80f,0x1ff));
+ g_pt_vecs[0]=0x52u;g_pt_dests[0]=0u;
+ g_pt_vecs[1]=0x53u;g_pt_dests[1]=1u;
+ g_pt_vecs[2]=0x54u;g_pt_dests[2]=7u;
+ g_pt_idx=0;g_pt_len=3;g_pt_msi_logs=0;g_pt_ap_wakes=0;
+ struct syle_girq_pci_pt_ops pops={
+  .interrupts_active=true,.cpu_count=2u,.has_smp_aps=true,
+  .bsp_apic=&g_pt_bsp,.take_irq=pt_take_cb,.on_bsp_msi=pt_msi_cb,
+  .ap_apic=pt_ap_cb,.mark_ap_runnable=pt_wake_cb,
+ };
+ /* Incomplete SMP callbacks must fail closed without draining take_irq. */
+ struct syle_girq_pci_pt_ops bad=pops;bad.mark_ap_runnable=0;
+ syle_girq_deliver_pci_pt(&bad);
+ assert(g_pt_idx==0&&g_pt_msi_logs==0&&g_pt_ap_wakes==0);
+ /* Inactive interrupts must not drain take_irq. */
+ pops.interrupts_active=false;
+ syle_girq_deliver_pci_pt(&pops);
+ assert(g_pt_idx==0);
+ /* Active drain routes dest=0 & out-of-range dest=7 to BSP, dest=1 to AP1 + marks runnable. */
+ pops.interrupts_active=true;
+ syle_girq_deliver_pci_pt(&pops);
+ assert(g_pt_idx==3&&g_pt_msi_logs==2&&g_pt_ap_wakes==1);
+ assert((g_pt_bsp.irq.irr[0x52u/32u]&(1u<<(0x52u%32u)))!=0);
+ assert((g_pt_bsp.irq.irr[0x54u/32u]&(1u<<(0x54u%32u)))!=0);
+ assert((g_pt_ap1.irq.irr[0x53u/32u]&(1u<<(0x53u%32u)))!=0);
+}
 int main(void){
  prepare(&a,0x51);prepare(&b,0x61);
  assert(persistent_irq(&a,true));
@@ -103,5 +141,6 @@ int main(void){
  assert(!a.devices->state->legacy.master.level5&&b.devices->state->legacy.master.level5&&pending(&b,0x61));
  assert(a.devices->state->ioapic.io.context==&a&&b.devices->state->ioapic.io.context==&b);
  test_girq_handoff_and_watch();
+ test_girq_deliver_pci_pt();
  puts("disk IRQ: actual VM-local PIC/IOAPIC/LAPIC route, deassertion and failed destination isolation PASS");
 }

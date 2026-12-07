@@ -808,3 +808,27 @@ bool syle_machine_detach_execution(const syle_machine_detach_ops *ops) {
         ops->revoke_graphics(ops->ctx);
     return true;
 }
+
+bool syle_machine_platform_poweroff(const syle_machine_poweroff_ops *ops) {
+    if (!ops || !ops->output_mode || !ops->log || !ops->is_kvm_env || !ops->reboot_cf9)
+        return false;
+    if (ops->persistent_storage &&
+        (!ops->log_pci_pt_status || !ops->flush_backing || !ops->quiesce_restart ||
+         !ops->log_checkpoint || !ops->pci_pt_shutdown))
+        return false;
+    ops->output_mode(0u);
+    ops->log("\nWIN.ACPI_S5_SHUTDOWN flushing storage and logs...\n");
+    if (ops->persistent_storage) {
+        ops->log_pci_pt_status();
+        if (!ops->flush_backing(ops->ctx) || !ops->quiesce_restart())
+            return false;
+        ops->log_checkpoint();
+        if (!ops->pci_pt_shutdown())
+            return false;
+    }
+    if (!ops->is_kvm_env()) {
+        ops->log("WIN.ACPI_S5_SHUTDOWN bare-metal reboot via 0xCF9...\n");
+        ops->reboot_cf9();
+    }
+    return false;
+}

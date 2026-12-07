@@ -257,6 +257,29 @@ extern "C" {
     bool syle_ap_bsp_icr_mmio(const struct fmm_memory *m, const struct fat_exit *e,
                               const struct syle_ap_bsp_icr_mmio_ops *ops);
 
+    struct syle_ap_publish_lane_ops {
+            void *ctx;
+            unsigned *selected_ap;
+            uint64_t bsp_page;
+            uint64_t ap_page;
+            unsigned cpu_count;
+            bool nested_enabled;
+            const bool *ap_runnable;
+            const uint64_t *ap_last_reason;
+            const uint64_t *ap_last_operand;
+            bool (*switch_page)(void *ctx, uint64_t from, uint64_t to);
+            bool (*dispatch_entry)(void *ctx);
+            bool (*is_nested_register_exit)(uint64_t reason);
+            bool (*is_clock_read_exit)(uint64_t reason);
+            bool (*tsc_update)(void *ctx);
+            bool (*prepare_entry)(void *ctx, unsigned *vector);
+            enum lvs_result (*run_ap)(void *ctx);
+            bool (*collect_exit)(void *ctx, enum lvs_result run, unsigned vector);
+            bool (*rd)(uint32_t field, uint64_t *value);
+            void (*fatal)(void *ctx);
+    };
+    bool syle_ap_publish_lane_run(unsigned id, const struct syle_ap_publish_lane_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif

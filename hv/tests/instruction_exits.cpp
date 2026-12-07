@@ -609,6 +609,48 @@ int main() {
         cm.fw_rc = -1;
         assert(!syle_bsp_cr8_access(0x5000u, 8u, 4u, 0x202u, 0u, 0u, 0u, &fo) && cm.sample_calls == 4u && cm.fw_calls == 2u);
     }
+    {
+        /* syle_bsp_round_prepare_nested: fail-closed preflight, halted idle vs IRQ/NMI wakeup. */
+        struct rn_mock {
+            unsigned clock_calls{0}, disk_calls{0}, pmu_calls{0}, wait_calls{0};
+            bool nmi{false}, irq_ready{false}, pmu_sets_nmi{false};
+        } rm{};
+        bool idle = true;
+        syle_bsp_round_nested_ops ro{};
+        ro.ctx = &rm; ro.poll_guest_devices = true; ro.legacy_pic_active = true;
+        ro.interrupts_active = true; ro.nested_halted = true; ro.nested_halt_if = true;
+        ro.nmi_pending = &rm.nmi;
+        ro.clock_sync = [](void *c) -> bool { ++static_cast<rn_mock *>(c)->clock_calls; return true; };
+        ro.disk_tick = [](void *c) -> bool { ++static_cast<rn_mock *>(c)->disk_calls; return true; };
+        ro.managed_input = [](void *) -> bool { return true; };
+        ro.poll_ps2 = [](void *) -> bool { return true; };
+        ro.poll_bus_lines = [](void *) -> bool { return true; };
+        ro.poll_pmu = [](void *c) {
+            auto &m = *static_cast<rn_mock *>(c);
+            ++m.pmu_calls;
+            if (m.pmu_sets_nmi) m.nmi = true;
+        };
+        ro.poll_lapic = [](void *, uint64_t *now) -> bool { *now = 100u; return true; };
+        ro.select_apic = [](void *c, uint8_t *v) -> bool { *v = 0x55u; return static_cast<rn_mock *>(c)->irq_ready; };
+        ro.on_wait_irq = [](void *c) { ++static_cast<rn_mock *>(c)->wait_calls; };
+        /* Missing select_apic when nested_halted && nested_halt_if -> zero callbacks, idle=false. */
+        {
+            auto bad = ro; bad.select_apic = nullptr;
+            idle = true;
+            assert(!syle_bsp_round_prepare_nested(&idle, &bad) && !idle && rm.clock_calls == 0u);
+            bad = ro; bad.poll_pmu = nullptr;
+            idle = true;
+            assert(!syle_bsp_round_prepare_nested(&idle, &bad) && !idle && rm.clock_calls == 0u);
+        }
+        /* Halted with no NMI and no eligible IRQ -> idle=true, wait_calls=1. */
+        assert(syle_bsp_round_prepare_nested(&idle, &ro) && idle && rm.pmu_calls == 1u && rm.wait_calls == 1u);
+        /* Halted with eligible IRQ -> idle=false. */
+        rm.irq_ready = true;
+        assert(syle_bsp_round_prepare_nested(&idle, &ro) && !idle && rm.wait_calls == 1u);
+        /* Halted with PMU raising NMI dynamically -> idle=false even when irq_ready=false. */
+        rm.irq_ready = false; rm.pmu_sets_nmi = true;
+        assert(syle_bsp_round_prepare_nested(&idle, &ro) && !idle && rm.nmi);
+    }
     std::puts(
         "BSP exits: real CPUID/DR/XSETBV handlers, nested/TSC gates, BSP wait-mode retirement, and AP PAUSE pacing "
         "PASS");

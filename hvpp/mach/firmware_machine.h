@@ -129,6 +129,21 @@ struct syle_machine_detach_ops {
 };
 bool syle_machine_detach_execution(const struct syle_machine_detach_ops *ops);
 
+struct syle_machine_poweroff_ops {
+    void *ctx;
+    bool persistent_storage;
+    void (*output_mode)(unsigned mode);
+    void (*log)(const char *text);
+    void (*log_pci_pt_status)(void);
+    bool (*flush_backing)(void *ctx);
+    bool (*quiesce_restart)(void);
+    void (*log_checkpoint)(void);
+    bool (*pci_pt_shutdown)(void);
+    bool (*is_kvm_env)(void);
+    void (*reboot_cf9)(void);
+};
+bool syle_machine_platform_poweroff(const struct syle_machine_poweroff_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif

@@ -434,5 +434,64 @@ int main() {
         bm.want_write = false; bm.want_reg = 16u;
         assert(!syle_ap_bsp_icr_mmio(&mem, &ex, &io) && g_icr_wr_calls == 0u);
     }
+    {
+        /* syle_ap_publish_lane_run: fail-closed preflight, nested/clock/IPI bursts, restore fatal. */
+        struct pub_mock {
+            unsigned selected{99u}, sw_calls{0}, disp_calls{0}, tsc_calls{0}, prep_calls{0}, run_calls{0}, col_calls{0}, fatal_calls{0};
+            bool runnable{true}, fail_restore{false};
+            uint64_t reason{0}, operand{0}, rflags{0};
+            unsigned budget{0};
+            static bool sw(void *c, uint64_t from, uint64_t to) {
+                auto &m = *static_cast<pub_mock *>(c);
+                ++m.sw_calls;
+                if (m.fail_restore && from == 0x2000u && to == 0x1000u) return false;
+                return true;
+            }
+            static bool disp(void *c) {
+                auto &m = *static_cast<pub_mock *>(c);
+                ++m.disp_calls;
+                if (m.budget) --m.budget;
+                if (!m.budget) m.reason = 0u;
+                return true;
+            }
+            static bool tsc(void *c) { ++static_cast<pub_mock *>(c)->tsc_calls; return true; }
+            static bool prep(void *c, unsigned *v) { ++static_cast<pub_mock *>(c)->prep_calls; *v = 0x44u; return true; }
+            static lvs_result run(void *c) { ++static_cast<pub_mock *>(c)->run_calls; return LVS_EXIT; }
+            static bool col(void *c, lvs_result, unsigned) { ++static_cast<pub_mock *>(c)->col_calls; return true; }
+            static void fat(void *c) { ++static_cast<pub_mock *>(c)->fatal_calls; }
+        };
+        pub_mock pm{};
+        static pub_mock *g_pm = nullptr;
+        g_pm = &pm;
+        syle_ap_publish_lane_ops po{};
+        po.ctx = &pm; po.selected_ap = &pm.selected; po.bsp_page = 0x1000u; po.ap_page = 0x2000u;
+        po.cpu_count = 64u; po.nested_enabled = true;
+        po.ap_runnable = &pm.runnable; po.ap_last_reason = &pm.reason; po.ap_last_operand = &pm.operand;
+        po.switch_page = pub_mock::sw; po.dispatch_entry = pub_mock::disp;
+        po.is_nested_register_exit = [](uint64_t r) -> bool { return r == 25u; };
+        po.is_clock_read_exit = [](uint64_t r) -> bool { return r == 16u; };
+        po.tsc_update = pub_mock::tsc; po.prepare_entry = pub_mock::prep;
+        po.run_ap = pub_mock::run; po.collect_exit = pub_mock::col;
+        po.rd = [](uint32_t f, uint64_t *v) -> bool { if (f != 0x6820u) return false; *v = g_pm->rflags; return true; };
+        po.fatal = pub_mock::fat;
+        /* Fail-closed preflight: missing nested or cpu>32 callbacks -> zero switches, selected_ap untouched. */
+        {
+            auto bad = po; bad.is_nested_register_exit = nullptr;
+            assert(!syle_ap_publish_lane_run(2u, &bad) && pm.sw_calls == 0u && pm.selected == 99u);
+            bad = po; bad.prepare_entry = nullptr;
+            assert(!syle_ap_publish_lane_run(2u, &bad) && pm.sw_calls == 0u && pm.selected == 99u);
+        }
+        /* Nested register burst (2 extra iterations) + clean restore. */
+        pm.reason = 25u; pm.budget = 3u;
+        assert(syle_ap_publish_lane_run(2u, &po) && pm.selected == 2u && pm.sw_calls == 2u && pm.run_calls == 2u && pm.disp_calls == 3u);
+        /* >32-vCPU xAPIC IPI burst with IF clear stops when budget expires; IF set breaks immediately. */
+        pm = {}; pm.reason = 48u; pm.operand = UINT64_C(0xfee00300); pm.rflags = 0u; pm.budget = 3u;
+        assert(syle_ap_publish_lane_run(3u, &po) && pm.prep_calls == 2u && pm.tsc_calls == 2u && pm.run_calls == 2u);
+        pm = {}; pm.reason = 48u; pm.operand = UINT64_C(0xfee00310); pm.rflags = 512u; pm.budget = 5u;
+        assert(syle_ap_publish_lane_run(3u, &po) && pm.prep_calls == 0u && pm.run_calls == 0u);
+        /* Restore failure invokes fatal and returns false. */
+        pm = {}; pm.fail_restore = true;
+        assert(!syle_ap_publish_lane_run(2u, &po) && pm.fatal_calls == 1u);
+    }
     std::puts("AP runtime: targeted IPI and NMI policy, clock bounds, all-group receipt barriers, and INIT/SIPI receipt publication PASS");
 }

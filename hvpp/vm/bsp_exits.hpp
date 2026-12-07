@@ -20,4 +20,5 @@ namespace syle::vm_runtime {
     bool bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,
                         uint64_t blocking, uint64_t pending_debug, uint32_t vector,
                         const syle_bsp_cr8_ops &ops) noexcept;
+    bool bsp_round_prepare_nested(bool &idle, const syle_bsp_round_nested_ops &ops) noexcept;
 }  // namespace syle::vm_runtime

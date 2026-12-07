@@ -83,6 +83,19 @@ void syle_girq_watch_snapshot(const struct guest_apic *apic, uint8_t pic_irr, ui
                               bool halted, bool pic_window, bool has_parked, bool parked,
                               bool has_nested, bool nested_halted, bool nested_if,
                               struct syle_diag_watch_view *out);
+
+struct syle_girq_pci_pt_ops {
+    void *ctx;
+    bool interrupts_active;
+    unsigned cpu_count;
+    bool has_smp_aps;
+    struct guest_apic *bsp_apic;
+    bool (*take_irq)(uint8_t *vec, uint8_t *dest);
+    void (*on_bsp_msi)(void *ctx, const char *src, uint8_t vec, uint8_t dest);
+    struct guest_apic *(*ap_apic)(void *ctx, unsigned dest);
+    void (*mark_ap_runnable)(void *ctx, unsigned dest);
+};
+void syle_girq_deliver_pci_pt(const struct syle_girq_pci_pt_ops *ops);
 #ifdef __cplusplus
 }
 #endif

@@ -37,5 +37,6 @@ void girq_watch_snapshot(const guest_apic &apic, uint8_t pic_irr, uint8_t pic_im
                          bool halted, bool pic_window, bool has_parked, bool parked,
                          bool has_nested, bool nested_halted, bool nested_if,
                          syle_diag_watch_view &out) noexcept;
+void girq_deliver_pci_pt(const syle_girq_pci_pt_ops &ops) noexcept;
 }
 #endif

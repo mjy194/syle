@@ -289,6 +289,26 @@ void girq_watch_snapshot(const guest_apic &apic, uint8_t pic_irr, uint8_t pic_im
   out.isr[i] = apic.irq.isr[i];
  }
 }
+
+void girq_deliver_pci_pt(const syle_girq_pci_pt_ops &ops) noexcept {
+ if (!ops.interrupts_active || !ops.bsp_apic || !ops.take_irq)
+  return;
+ if (ops.has_smp_aps && ops.cpu_count > 1u && (!ops.ap_apic || !ops.mark_ap_runnable))
+  return;
+ uint8_t vec = 0, dest = 0;
+ while (ops.take_irq(&vec, &dest)) {
+  if (dest == 0u || dest >= ops.cpu_count || !ops.has_smp_aps) {
+   if (guest_apic_enqueue(ops.bsp_apic, vec, false) && ops.on_bsp_msi)
+    ops.on_bsp_msi(ops.ctx, "msi", vec, dest);
+  } else {
+   guest_apic *ap = ops.ap_apic(ops.ctx, dest);
+   if (ap) {
+    (void)guest_apic_enqueue(ap, vec, false);
+    ops.mark_ap_runnable(ops.ctx, dest);
+   }
+  }
+ }
+}
 }
 extern "C" {
 uint64_t syle_girq_primary_controls(uint64_t p,uint64_t cp,uint64_t npc,bool msr,bool np,bool tsc,bool pause,bool tpr){
@@ -366,5 +386,8 @@ void syle_girq_watch_snapshot(const struct guest_apic *apic,uint8_t pic_irr,uint
                               struct syle_diag_watch_view *out){
  if(apic&&out)syle::vm_runtime::girq_watch_snapshot(*apic,pic_irr,pic_imr,halted,pic_window,
   has_parked,parked,has_nested,nested_halted,nested_if,*out);
+}
+void syle_girq_deliver_pci_pt(const struct syle_girq_pci_pt_ops *ops){
+ if(ops)syle::vm_runtime::girq_deliver_pci_pt(*ops);
 }
 }

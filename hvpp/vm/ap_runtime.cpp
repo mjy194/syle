@@ -1105,3 +1105,54 @@ extern "C" bool syle_ap_bsp_icr_mmio(const struct fmm_memory *m, const struct fa
                                      const struct syle_ap_bsp_icr_mmio_ops *ops) {
     return m && e && ops && syle::vm_runtime::ap_bsp_icr_mmio(*m, *e, *ops);
 }
+
+namespace syle::vm_runtime {
+bool ap_publish_lane_run(unsigned id, const syle_ap_publish_lane_ops &ops) noexcept {
+    if (!ops.selected_ap || !ops.ap_runnable || !ops.ap_last_reason || !ops.ap_last_operand ||
+        !ops.switch_page || !ops.dispatch_entry || !ops.is_clock_read_exit ||
+        !ops.tsc_update || !ops.run_ap || !ops.collect_exit || !ops.fatal)
+        return false;
+    if (ops.nested_enabled && !ops.is_nested_register_exit)
+        return false;
+    if (ops.cpu_count > 32u && (!ops.rd || !ops.prepare_entry))
+        return false;
+    *ops.selected_ap = id;
+    if (!ops.switch_page(ops.ctx, ops.bsp_page, ops.ap_page))
+        return false;
+    bool ok = ops.dispatch_entry(ops.ctx);
+    if (ops.nested_enabled) {
+        for (unsigned i = 1u; i < 16u && ok && *ops.ap_runnable &&
+             ops.is_nested_register_exit(*ops.ap_last_reason); ++i)
+            ok = ops.collect_exit(ops.ctx, ops.run_ap(ops.ctx), 0u) && ops.dispatch_entry(ops.ctx);
+    }
+    for (unsigned i = 0u; i < 3u && ok && *ops.ap_runnable &&
+         ops.is_clock_read_exit(*ops.ap_last_reason); ++i)
+        ok = ops.tsc_update(ops.ctx) && ops.collect_exit(ops.ctx, ops.run_ap(ops.ctx), 0u) &&
+             ops.dispatch_entry(ops.ctx);
+    for (unsigned i = 0u; i < 16u && ok && ops.cpu_count > 32u && *ops.ap_runnable &&
+         *ops.ap_last_reason == 48u &&
+         (*ops.ap_last_operand == UINT64_C(0xfee00300) ||
+          *ops.ap_last_operand == UINT64_C(0xfee00310)); ++i) {
+        uint64_t flags = 0;
+        if (!ops.rd(0x6820u, &flags)) {
+            ok = false;
+            break;
+        }
+        if (flags & 512u)
+            break;
+        unsigned vector = 0;
+        ok = ops.prepare_entry(ops.ctx, &vector) && ops.tsc_update(ops.ctx);
+        if (ok)
+            ok = ops.collect_exit(ops.ctx, ops.run_ap(ops.ctx), vector) && ops.dispatch_entry(ops.ctx);
+    }
+    if (!ops.switch_page(ops.ctx, ops.ap_page, ops.bsp_page)) {
+        ops.fatal(ops.ctx);
+        return false;
+    }
+    return ok;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_ap_publish_lane_run(unsigned id, const struct syle_ap_publish_lane_ops *ops) {
+    return ops && syle::vm_runtime::ap_publish_lane_run(id, *ops);
+}
