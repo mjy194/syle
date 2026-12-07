@@ -3,6 +3,31 @@
 #include "../hv/host_parallel.hpp"
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/core/firmware_vm.h"
+namespace syle::vm_runtime {
+bool rp_switch_vmcs(uint64_t from, uint64_t to, const syle_rp_switch_ops &ops) noexcept {
+    if (!ops.switch_lane)
+        return false;
+    if (ops.nested_enabled && ops.nested_page &&
+        (from == ops.nested_page || to == ops.nested_page)) {
+        if (ops.host_selected != ops.nested_id || ops.nested_id >= ops.cpu_count)
+            return false;
+        if (ops.nested_id) {
+            if (!ops.clear_exit_cached)
+                return false;
+            ops.clear_exit_cached(ops.ctx, ops.nested_id);
+        }
+        return ops.switch_lane(ops.ctx, ops.nested_id, from, to, true);
+    }
+    if (!ops.ap_page_at)
+        return false;
+    const bool returning = ops.host_selected != 0u;
+    const unsigned id = returning ? ops.host_selected : ops.selected_ap;
+    if (!id || id >= ops.cpu_count || ops.ap_page_at(ops.ctx, id) != (returning ? from : to))
+        return false;
+    return ops.switch_lane(ops.ctx, id, from, to, false);
+}
+}  // namespace syle::vm_runtime
+
 extern "C" {
 #include "../../include/syle/host_log.h"
 }
@@ -258,4 +283,7 @@ bool syle_vm_run_ap_group(firmware_vm *vm, unsigned physical_count, unsigned gue
     return vm && syle::vm_runtime::run_ap_group(*vm, physical_count, guest_count, trace_latency, bsp_outcome);
 }
 #endif
+bool syle_rp_switch_vmcs(uint64_t from, uint64_t to, const syle_rp_switch_ops *ops) {
+    return ops && syle::vm_runtime::rp_switch_vmcs(from, to, *ops);
+}
 }

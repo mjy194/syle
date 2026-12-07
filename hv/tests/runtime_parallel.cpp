@@ -107,5 +107,56 @@ int main() {
     assert(syle_vm_run_ap_group(&vm, 2, 4, false, &bsp) && bsp == LVS_EXIT && pos == 7);
     expect(0, prime, 1); expect(2, enter, 0); expect(3, join, 1);
     expect(5, settle, 1); expect(6, publish, 1);
+    {
+        /* syle_rp_switch_vmcs: nested L2 lane routing + cache clear, L1 AP bounds/page check. */
+        struct sw_mock {
+            unsigned clears{0}, switches{0}, last_id{0};
+            bool last_nested{false};
+        } sm{};
+        syle_rp_switch_ops so{};
+        so.ctx = &sm; so.nested_enabled = true; so.nested_page = 0x9000u; so.nested_id = 2u;
+        so.host_selected = 2u; so.selected_ap = 1u; so.cpu_count = 4u;
+        so.ap_page_at = [](void *, unsigned id) -> uint64_t { return 0x1000u * id; };
+        so.clear_exit_cached = [](void *c, unsigned) { ++static_cast<sw_mock *>(c)->clears; };
+        so.switch_lane = [](void *c, unsigned id, uint64_t, uint64_t, bool n) -> bool {
+            auto &m = *static_cast<sw_mock *>(c); ++m.switches; m.last_id = id; m.last_nested = n; return true;
+        };
+        /* Missing clear_exit_cached for nested_id > 0 fails closed before switch_lane. */
+        {
+            auto bad = so; bad.clear_exit_cached = nullptr;
+            assert(!syle_rp_switch_vmcs(0x2000u, 0x9000u, &bad) && sm.switches == 0u);
+        }
+        /* Valid nested switch clears exit cache and passes nested=true. */
+        assert(syle_rp_switch_vmcs(0x2000u, 0x9000u, &so) && sm.clears == 1u && sm.switches == 1u && sm.last_id == 2u && sm.last_nested);
+        /* Nested mismatch on host_selected rejects without clearing cache. */
+        so.host_selected = 1u;
+        assert(!syle_rp_switch_vmcs(0x2000u, 0x9000u, &so) && sm.clears == 1u && sm.switches == 1u);
+        /* L1 AP switch entering AP 1 (host_selected=0, to=0x1000). */
+        so.host_selected = 0u; so.selected_ap = 1u;
+        assert(syle_rp_switch_vmcs(0x500u, 0x1000u, &so) && sm.switches == 2u && sm.last_id == 1u && !sm.last_nested);
+        /* L1 AP switch returning from AP 2 (host_selected=2, from=0x2000). */
+        so.host_selected = 2u;
+        assert(syle_rp_switch_vmcs(0x2000u, 0x500u, &so) && sm.switches == 3u && sm.last_id == 2u && !sm.last_nested);
+        /* Wrong page rejects. */
+        assert(!syle_rp_switch_vmcs(0x3000u, 0x500u, &so) && sm.switches == 3u);
+        /* Out-of-range nested_id (>= cpu_count) fails closed before clear_exit_cached or switch_lane. */
+        {
+            auto oob = so; oob.nested_id = 4u; oob.host_selected = 4u;
+            unsigned before_c = sm.clears, before_s = sm.switches;
+            assert(!syle_rp_switch_vmcs(0x2000u, 0x9000u, &oob) && sm.clears == before_c && sm.switches == before_s);
+        }
+        /* Valid BSP nested_id == 0 succeeds without requiring clear_exit_cached. */
+        {
+            auto bsp = so; bsp.nested_id = 0u; bsp.host_selected = 0u; bsp.clear_exit_cached = nullptr;
+            unsigned before_c = sm.clears, before_s = sm.switches;
+            assert(syle_rp_switch_vmcs(0x500u, 0x9000u, &bsp) && sm.clears == before_c &&
+                   sm.switches == before_s + 1u && sm.last_id == 0u && sm.last_nested);
+        }
+        /* Disabled nested falls through to normal L1 routing without dereferencing nested fields. */
+        {
+            auto dis = so; dis.nested_enabled = false; dis.nested_page = 0u; dis.host_selected = 0u; dis.selected_ap = 1u;
+            assert(syle_rp_switch_vmcs(0x500u, 0x1000u, &dis) && sm.last_id == 1u && !sm.last_nested);
+        }
+    }
     std::puts("Runtime AP group: production lane join, settle-all barrier, failed receipts and nested/normal exclusivity PASS");
 }

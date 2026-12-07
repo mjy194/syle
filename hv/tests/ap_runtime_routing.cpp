@@ -493,5 +493,81 @@ int main() {
         pm = {}; pm.fail_restore = true;
         assert(!syle_ap_publish_lane_run(2u, &po) && pm.fatal_calls == 1u);
     }
+    {
+        /* syle_ap_prepare_entry_run: fail-closed preflight, timer shift/ticks, extended entry paging/TSC. */
+        struct pe_mock {
+            unsigned ev_calls{0}, pg_calls{0}, tsc_calls{0}, fail_calls{0};
+            bool seen_eligible{false};
+            uint64_t last_timer{0};
+            bool fail_pg{false}, fail_tsc{false};
+        } pem{};
+        static pe_mock *g_pem = nullptr;
+        g_pem = &pem;
+        unsigned vec = 0u;
+        syle_ap_prepare_entry_ops peo{};
+        peo.ctx = &pem; peo.handoff = true; peo.extended_entry = true;
+        peo.ia32e = true; peo.irq_active = true; peo.check_host_tsc_uncertainty = true;
+        peo.host_tsc_uncertain_ok = false; peo.native_pause = true; peo.cpu_count = 4u; peo.timer_shift = 5u;
+        peo.prepare_event = [](void *c, unsigned *v) -> bool { ++static_cast<pe_mock *>(c)->ev_calls; *v = 0x55u; return true; };
+        peo.enable_paging = [](void *c) -> bool { auto &m = *static_cast<pe_mock *>(c); ++m.pg_calls; return !m.fail_pg; };
+        peo.update_tsc = [](void *c, bool el) -> bool { auto &m = *static_cast<pe_mock *>(c); ++m.tsc_calls; m.seen_eligible = el; return !m.fail_tsc; };
+        peo.wr = [](uint32_t f, uint64_t v) -> bool { if (f != 0x482eu) return false; g_pem->last_timer = v; return true; };
+        peo.report_failure = [](void *c, const char *, bool) -> bool { ++static_cast<pe_mock *>(c)->fail_calls; return false; };
+        /* Missing enable_paging when ia32e && irq_active, or timer_shift >= 64 -> zero callbacks. */
+        {
+            auto bad = peo; bad.enable_paging = nullptr;
+            assert(!syle_ap_prepare_entry_run(&vec, &bad) && pem.ev_calls == 0u);
+            bad = peo; bad.timer_shift = 64u;
+            assert(!syle_ap_prepare_entry_run(&vec, &bad) && pem.ev_calls == 0u);
+        }
+        /* Valid run: shift=17 (native_pause), timer_shift=5 -> ticks = (1<<17)>>5 = 4096, eligible=false. */
+        assert(syle_ap_prepare_entry_run(&vec, &peo) && vec == 0x55u && pem.pg_calls == 1u &&
+               pem.tsc_calls == 1u && !pem.seen_eligible && pem.last_timer == 4096u);
+        /* Paging failure invokes report_failure and stops before update_tsc. */
+        pem = {}; pem.fail_pg = true;
+        assert(!syle_ap_prepare_entry_run(&vec, &peo) && pem.fail_calls == 1u && pem.tsc_calls == 0u);
+
+        /* syle_ap_cpuid_query: fail-closed preflight, nested VMX bit 5, PMU leaf 10 override. */
+        cpu_cpuid_result cout{9u, 9u, 9u, 9u};
+        syle_ap_cpuid_ops co{};
+        co.cpu_id = 1u; co.vcpu_count = 4u; co.advertise_topology = true;
+        co.nested_enabled = true; co.extended_identity = true; co.pmu_available = true;
+        co.pmu_cpuid_eax = 0x1111u; co.pmu_cpuid_ebx = 0x2222u;
+        co.query_base = [](void *, uint32_t, uint32_t, fcp_result *r) -> bool { *r = {1u, 2u, 0u, 4u}; return true; };
+        co.apply_identity = [](void *, uint32_t, fcp_result *) {};
+        co.apply_xstate = [](void *, uint32_t, uint32_t, fcp_result *) {};
+        {
+            auto bad = co; bad.apply_xstate = nullptr;
+            assert(!syle_ap_cpuid_query(1u, 0u, &cout, &bad) && cout.a == 9u);
+        }
+        assert(syle_ap_cpuid_query(1u, 0u, &cout, &co) && (cout.c & (1u << 5u)) != 0u);
+        assert(syle_ap_cpuid_query(10u, 0u, &cout, &co) && cout.a == 0x1111u && cout.b == 0x2222u && cout.c == 0u);
+
+        /* syle_ap_msr_model_access: fail-closed preflight, PMU/model routing, PAT 0x277 validation. */
+        static uint64_t g_pat_val = 0x0007040600070406ull;
+        syle_ap_msr_model_ops mo{};
+        mo.pmu_msr = [](void *, uint32_t m, bool, uint64_t *) -> cpu_msr_model_result {
+            return m == 0x38du ? CPU_MSR_VALID : CPU_MSR_UNKNOWN;
+        };
+        mo.model_msr = [](void *, uint32_t m, bool, uint64_t *) -> cpu_msr_model_result {
+            return m == 0x1bu ? CPU_MSR_GP : CPU_MSR_UNKNOWN;
+        };
+        mo.pat_types_valid = [](uint64_t v) -> bool { return v != 0xdeadull; };
+        mo.rd = [](uint32_t f, uint64_t *v) -> bool { if (f != 0x2804u) return false; *v = g_pat_val; return true; };
+        mo.wr = [](uint32_t f, uint64_t v) -> bool { if (f != 0x2804u) return false; g_pat_val = v; return true; };
+        uint64_t op = 0u;
+        {
+            auto bad = mo; bad.wr = nullptr;
+            assert(syle_ap_msr_model_access(0x38du, false, &op, &bad) == CPU_MSR_FAILED);
+        }
+        assert(syle_ap_msr_model_access(0x38du, false, &op, &mo) == CPU_MSR_VALID);
+        assert(syle_ap_msr_model_access(0x1bu, false, &op, &mo) == CPU_MSR_GP);
+        op = 0xdeadull;
+        assert(syle_ap_msr_model_access(0x277u, true, &op, &mo) == CPU_MSR_GP);
+        op = 0x06060606ull;
+        assert(syle_ap_msr_model_access(0x277u, true, &op, &mo) == CPU_MSR_VALID && g_pat_val == 0x06060606ull);
+        op = 0u;
+        assert(syle_ap_msr_model_access(0x277u, false, &op, &mo) == CPU_MSR_VALID && op == 0x06060606ull);
+    }
     std::puts("AP runtime: targeted IPI and NMI policy, clock bounds, all-group receipt barriers, and INIT/SIPI receipt publication PASS");
 }

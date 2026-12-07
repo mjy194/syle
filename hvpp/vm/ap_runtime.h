@@ -12,6 +12,7 @@ extern "C" {
 #include "../../hv/firmware_cpu_profile.h"
 #include "../../hv/firmware_cpu_mode.h"
 #include "run.h"
+#include "vcpu/instructions.h"
 
     bool syle_ap_imcr_io(uint64_t g[15], uint64_t rip, uint64_t qualification, unsigned len, uint8_t *imcr_index,
                          uint8_t *imcr, void *ctx, size_t (*io_fetch)(void *ctx, uint64_t rip, uint8_t bytes[15]),
@@ -279,6 +280,55 @@ extern "C" {
             void (*fatal)(void *ctx);
     };
     bool syle_ap_publish_lane_run(unsigned id, const struct syle_ap_publish_lane_ops *ops);
+
+    struct syle_ap_prepare_entry_ops {
+            void *ctx;
+            bool handoff;
+            bool extended_entry;
+            bool ia32e;
+            bool irq_active;
+            bool check_host_tsc_uncertainty;
+            bool host_tsc_uncertain_ok;
+            bool native_pause;
+            bool runtime_smp;
+            unsigned cpu_count;
+            unsigned timer_shift;
+            bool (*prepare_event)(void *ctx, unsigned *vector);
+            bool (*enable_paging)(void *ctx);
+            bool (*update_tsc)(void *ctx, bool eligible);
+            bool (*wr)(uint32_t field, uint64_t value);
+            bool (*report_failure)(void *ctx, const char *step, bool current_exit);
+    };
+    bool syle_ap_prepare_entry_run(unsigned *vector, const struct syle_ap_prepare_entry_ops *ops);
+
+    struct syle_ap_cpuid_ops {
+            void *ctx;
+            unsigned cpu_id;
+            unsigned vcpu_count;
+            bool advertise_topology;
+            bool nested_enabled;
+            bool extended_identity;
+            bool pmu_available;
+            uint32_t pmu_cpuid_eax;
+            uint32_t pmu_cpuid_ebx;
+            bool (*query_base)(void *ctx, uint32_t leaf, uint32_t sub, struct fcp_result *r);
+            bool (*l1_latency_override)(void *ctx, unsigned id, uint32_t leaf, uint32_t sub, struct fcp_result *r);
+            void (*apply_identity)(void *ctx, uint32_t leaf, struct fcp_result *r);
+            void (*apply_xstate)(void *ctx, uint32_t leaf, uint32_t sub, struct fcp_result *r);
+    };
+    bool syle_ap_cpuid_query(uint32_t leaf, uint32_t sub, struct cpu_cpuid_result *out,
+                             const struct syle_ap_cpuid_ops *ops);
+
+    struct syle_ap_msr_model_ops {
+            void *ctx;
+            enum cpu_msr_model_result (*pmu_msr)(void *ctx, uint32_t msr, bool write, uint64_t *operand);
+            enum cpu_msr_model_result (*model_msr)(void *ctx, uint32_t msr, bool write, uint64_t *operand);
+            bool (*pat_types_valid)(uint64_t value);
+            bool (*rd)(uint32_t field, uint64_t *value);
+            bool (*wr)(uint32_t field, uint64_t value);
+    };
+    enum cpu_msr_model_result syle_ap_msr_model_access(uint32_t msr, bool write, uint64_t *operand,
+                                                       const struct syle_ap_msr_model_ops *ops);
 
 #ifdef __cplusplus
 }

@@ -651,6 +651,36 @@ int main() {
         rm.irq_ready = false; rm.pmu_sets_nmi = true;
         assert(syle_bsp_round_prepare_nested(&idle, &ro) && !idle && rm.nmi);
     }
+    {
+        /* syle_bsp_round_dispatch_primary: fail-closed preflight, fast-path skip, reject report. */
+        struct dp_mock {
+            unsigned clock_calls{0}, exit_calls{0}, disp_calls{0}, reject_calls{0};
+            uint64_t reason_slot{999u}, last_rip{0}, last_q{0};
+            bool disp_ok{true};
+        } dm{};
+        syle_bsp_round_dispatch_ops dpo{};
+        dpo.ctx = &dm; dpo.out_reason = &dm.reason_slot; dpo.trace_quiet = false;
+        dpo.clock_sync = [](void *c) -> bool { ++static_cast<dp_mock *>(c)->clock_calls; return true; };
+        dpo.rd = [](uint32_t f, uint64_t *v) -> bool { *v = (f == 0x681eu) ? 0x1234u : 0x5678u; return true; };
+        dpo.report_exit = [](void *c, uint64_t, uint64_t r, uint64_t q) {
+            auto &m = *static_cast<dp_mock *>(c); ++m.exit_calls; m.last_rip = r; m.last_q = q;
+        };
+        dpo.dispatch_bsp = [](void *c, uint64_t) -> bool {
+            auto &m = *static_cast<dp_mock *>(c); ++m.disp_calls; return m.disp_ok;
+        };
+        dpo.report_reject = [](void *c, uint64_t, uint64_t, uint64_t) { ++static_cast<dp_mock *>(c)->reject_calls; };
+        /* Missing report_exit when !trace_quiet fails closed with zero callbacks and reason_slot untouched. */
+        {
+            auto bad = dpo; bad.report_exit = nullptr;
+            assert(!syle_bsp_round_dispatch_primary(10u, &bad) && dm.reason_slot == 999u && dm.clock_calls == 0u);
+        }
+        /* Fast-path reason 1 skips rd/report_exit and dispatches cleanly. */
+        assert(syle_bsp_round_dispatch_primary(1u, &dpo) && dm.reason_slot == 1u && dm.exit_calls == 0u && dm.disp_calls == 1u);
+        /* Non-fast-path reason 10 reads rip/q, reports exit, and dispatches. */
+        assert(syle_bsp_round_dispatch_primary(10u, &dpo) && dm.exit_calls == 1u && dm.last_rip == 0x1234u && dm.last_q == 0x5678u);
+        /* Reason > UINT16_MAX skips dispatch_bsp and reports reject. */
+        assert(!syle_bsp_round_dispatch_primary(UINT64_C(0x10000), &dpo) && dm.reject_calls == 1u && dm.disp_calls == 2u);
+    }
     std::puts(
         "BSP exits: real CPUID/DR/XSETBV handlers, nested/TSC gates, BSP wait-mode retirement, and AP PAUSE pacing "
         "PASS");

@@ -1156,3 +1156,90 @@ bool ap_publish_lane_run(unsigned id, const syle_ap_publish_lane_ops &ops) noexc
 extern "C" bool syle_ap_publish_lane_run(unsigned id, const struct syle_ap_publish_lane_ops *ops) {
     return ops && syle::vm_runtime::ap_publish_lane_run(id, *ops);
 }
+
+namespace syle::vm_runtime {
+bool ap_prepare_entry_run(unsigned &vector, const syle_ap_prepare_entry_ops &ops) noexcept {
+    if (!ops.prepare_event || !ops.wr || !ops.report_failure || ops.timer_shift >= 64u)
+        return false;
+    if (ops.extended_entry) {
+        if (!ops.update_tsc)
+            return false;
+        if (ops.ia32e && ops.irq_active && !ops.enable_paging)
+            return false;
+    }
+    if (!ops.prepare_event(ops.ctx, &vector))
+        return false;
+    unsigned shift = 20u;
+    if (ops.extended_entry) {
+        bool eligible = ops.ia32e;
+        if (eligible && ops.irq_active && !ops.enable_paging(ops.ctx))
+            return ops.report_failure(ops.ctx, "prepare.enable_paging", false);
+        if (ops.check_host_tsc_uncertainty)
+            eligible = eligible && ops.host_tsc_uncertain_ok;
+        if (!ops.update_tsc(ops.ctx, eligible))
+            return ops.report_failure(ops.ctx, "prepare.update_tsc", false);
+        if (ops.native_pause)
+            shift = 17u;
+    }
+    if (ops.runtime_smp && ops.cpu_count > 8u)
+        shift = 17u;
+    const uint64_t ticks = (UINT64_C(1) << shift) >> ops.timer_shift;
+    return !ops.handoff || ops.wr(0x482eu, ticks ? ticks : 1u) ||
+           ops.report_failure(ops.ctx, "prepare.timer", false);
+}
+
+bool ap_cpuid_query(uint32_t leaf, uint32_t sub, cpu_cpuid_result &out,
+                    const syle_ap_cpuid_ops &ops) noexcept {
+    if (!ops.query_base)
+        return false;
+    if (ops.extended_identity && (!ops.apply_identity || !ops.apply_xstate))
+        return false;
+    fcp_result r{};
+    if (!ops.query_base(ops.ctx, leaf, sub, &r))
+        return false;
+    if (!ops.l1_latency_override || !ops.l1_latency_override(ops.ctx, ops.cpu_id, leaf, sub, &r))
+        ap_cpu_identity(leaf, sub, ops.cpu_id, ops.vcpu_count, ops.advertise_topology, r);
+    if (ops.nested_enabled && leaf == 1u)
+        r.c |= 1u << 5u;
+    if (ops.extended_identity) {
+        ops.apply_identity(ops.ctx, leaf, &r);
+        ops.apply_xstate(ops.ctx, leaf, sub, &r);
+        if (leaf == 10u && ops.pmu_available)
+            r = {ops.pmu_cpuid_eax, ops.pmu_cpuid_ebx, 0u, 0u};
+    }
+    out = {r.a, r.b, r.c, r.d};
+    return true;
+}
+
+cpu_msr_model_result ap_msr_model_access(uint32_t msr, bool write, uint64_t &operand,
+                                         const syle_ap_msr_model_ops &ops) noexcept {
+    if (!ops.pmu_msr || !ops.model_msr || !ops.pat_types_valid || !ops.rd || !ops.wr)
+        return CPU_MSR_FAILED;
+    const cpu_msr_model_result pmu = ops.pmu_msr(ops.ctx, msr, write, &operand);
+    cpu_msr_model_result modeled = (pmu == CPU_MSR_UNKNOWN)
+                                       ? ops.model_msr(ops.ctx, msr, write, &operand)
+                                       : pmu;
+    if (msr == 0x277u) {
+        if (write && !ops.pat_types_valid(operand))
+            return CPU_MSR_GP;
+        if (write ? !ops.wr(0x2804u, operand) : !ops.rd(0x2804u, &operand))
+            return CPU_MSR_FAILED;
+        modeled = CPU_MSR_VALID;
+    }
+    return modeled;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_ap_prepare_entry_run(unsigned *vector, const struct syle_ap_prepare_entry_ops *ops) {
+    return vector && ops && syle::vm_runtime::ap_prepare_entry_run(*vector, *ops);
+}
+
+extern "C" bool syle_ap_cpuid_query(uint32_t leaf, uint32_t sub, struct cpu_cpuid_result *out,
+                                    const struct syle_ap_cpuid_ops *ops) {
+    return out && ops && syle::vm_runtime::ap_cpuid_query(leaf, sub, *out, *ops);
+}
+
+extern "C" enum cpu_msr_model_result syle_ap_msr_model_access(uint32_t msr, bool write, uint64_t *operand,
+                                                              const struct syle_ap_msr_model_ops *ops) {
+    return (operand && ops) ? syle::vm_runtime::ap_msr_model_access(msr, write, *operand, *ops) : CPU_MSR_FAILED;
+}

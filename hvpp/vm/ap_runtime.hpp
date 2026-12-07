@@ -26,6 +26,12 @@ bool ap_bsp_icr_mmio(const fmm_memory &m, const fat_exit &e,
 
 bool ap_publish_lane_run(unsigned id, const syle_ap_publish_lane_ops &ops) noexcept;
 
+bool ap_prepare_entry_run(unsigned &vector, const syle_ap_prepare_entry_ops &ops) noexcept;
+bool ap_cpuid_query(uint32_t leaf, uint32_t sub, cpu_cpuid_result &out,
+                    const syle_ap_cpuid_ops &ops) noexcept;
+cpu_msr_model_result ap_msr_model_access(uint32_t msr, bool write, uint64_t &operand,
+                                         const syle_ap_msr_model_ops &ops) noexcept;
+
 }  // namespace syle::vm_runtime
 
 #endif /* SYLE_VM_AP_RUNTIME_HPP */

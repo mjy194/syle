@@ -240,6 +240,18 @@ struct syle_bsp_round_nested_ops {
 };
 bool syle_bsp_round_prepare_nested(bool *idle, const struct syle_bsp_round_nested_ops *ops);
 
+struct syle_bsp_round_dispatch_ops {
+    void *ctx;
+    uint64_t *out_reason;
+    bool trace_quiet;
+    bool (*clock_sync)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+    void (*report_exit)(void *ctx, uint64_t reason, uint64_t rip, uint64_t q);
+    bool (*dispatch_bsp)(void *ctx, uint64_t reason);
+    void (*report_reject)(void *ctx, uint64_t reason, uint64_t rip, uint64_t q);
+};
+bool syle_bsp_round_dispatch_primary(uint64_t reason, const struct syle_bsp_round_dispatch_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif

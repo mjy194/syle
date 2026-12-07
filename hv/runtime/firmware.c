@@ -2004,20 +2004,29 @@ bool firmware_managed_host_start(const struct syle_boot_info *boot){
 #endif
  return true;
 }
+#include "../../hvpp/vm/runtime_parallel.h"
+static uint64_t fmp_sw_ap_page_cb(void *c,unsigned id){(void)c;return firmware_vm.aps[id-1].page;}
+#ifdef SYLE_NESTED_VMX
+static void fmp_sw_clear_cache_cb(void *c,unsigned id){(void)c;firmware_vm.aps[id-1].exit_cached=0;}
+#endif
+static bool fmp_sw_lane_cb(void *c,unsigned id,uint64_t from,uint64_t to,bool nested){
+ (void)c;return fmp_switch_lane(id,from,to,nested);
+}
 static bool fmp_switch(uint64_t from,uint64_t to){
 #ifdef SYLE_NESTED_VMX
- if(firmware_vm.nested_enabled&&firmware_vm.nested_current->cpu.page&&
-    (from==firmware_vm.nested_current->cpu.page||to==firmware_vm.nested_current->cpu.page)){
-  unsigned id=firmware_vm.nested_current-firmware_vm.nested;
-  if(host_pool.selected!=id)return false;
-  if(id)firmware_vm.aps[id-1].exit_cached=0;
-  return fmp_switch_lane(id,from,to,true);
- }
+ if(firmware_vm.nested_enabled&&!firmware_vm.nested_current)return false;
 #endif
- const bool returning=host_pool.selected!=0;
- unsigned id=returning?host_pool.selected:firmware_vm.selected_ap;
- if(!id||id>=FW_CPU_COUNT||firmware_vm.aps[id-1].page!=(returning?from:to))return false;
- return fmp_switch_lane(id,from,to,false);
+ const struct syle_rp_switch_ops ops={
+#ifdef SYLE_NESTED_VMX
+  .nested_enabled=firmware_vm.nested_enabled,
+  .nested_page=firmware_vm.nested_enabled?firmware_vm.nested_current->cpu.page:0,
+  .nested_id=firmware_vm.nested_enabled?(unsigned)(firmware_vm.nested_current-firmware_vm.nested):0,
+  .clear_exit_cached=fmp_sw_clear_cache_cb,
+#endif
+  .host_selected=host_pool.selected,.selected_ap=firmware_vm.selected_ap,
+  .cpu_count=FW_CPU_COUNT,.ap_page_at=fmp_sw_ap_page_cb,.switch_lane=fmp_sw_lane_cb,
+ };
+ return syle_rp_switch_vmcs(from,to,&ops);
 }
 static bool fmp_reset_vcpu(unsigned id){
  unsigned owner=fmp_owner(id);
@@ -2034,7 +2043,6 @@ static enum lvs_result fmp_run_remote(void){
  return result;
 }
 
-#include "../../hvpp/vm/runtime_parallel.h"
 #ifndef SYLE_RUNTIME_PARALLEL
 typedef __uint128_t fmp_cpu_mask;
 static inline fmp_cpu_mask fmp_cpu_bit(unsigned id){return (fmp_cpu_mask)1<<id;}
@@ -2489,15 +2497,6 @@ static bool firmware_icr(const struct fmm_memory *m,const struct fat_exit *e){
  return syle_ap_bsp_icr_mmio(m,e,&ops);
 }
 
-static void firmware_cpu_identity(uint32_t leaf,uint32_t sub,unsigned id,struct fcp_result *r){
-#if defined(SYLE_RUNTIME_SMP) || defined(SYLE_WINDOWS_GUEST)
- /* All vCPUs read one continuous 10 MHz clock, including while parked. */
- const bool advertise_topology=true;
-#else
- const bool advertise_topology=false;
-#endif
- syle_ap_cpu_identity(leaf,sub,id,FW_CPU_COUNT,advertise_topology,r);
-}
 bool firmware_ap_mmio(void){
  const struct syle_hpet_clock_io clock=firmware_hpet_clock(&firmware_vm);
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -2599,22 +2598,43 @@ struct cpu_instruction firmware_ap_instruction(uint64_t len){
   firmware_ap.last_qual,firmware_ap.last_reason,firmware_ap.execution.mode.cr4};
 }
 const struct cpu_instruction_io firmware_ap_instruction_io={0,rd_ctx,pic_write,firmware_ap_instruction_gp};
-bool firmware_ap_cpuid_query(void *ctx,uint32_t leaf,uint32_t sub,struct cpu_cpuid_result *out){
- (void)ctx;struct fcp_result r;
- if(!fcats_query(&cpu,tsc_source_ready(),leaf,sub,&r))return false;
+static bool ap_cpuid_base_cb(void *c,uint32_t leaf,uint32_t sub,struct fcp_result *r){
+ (void)c;return fcats_query(&cpu,tsc_source_ready(),leaf,sub,r);
+}
 #ifdef SYLE_TRACE_L1_LATENCY
- if(!l1_latency_cpuid(firmware_vm.selected_ap,leaf,sub,&r))
-#endif
- firmware_cpu_identity(leaf,sub,firmware_vm.selected_ap,&r);
-#ifdef SYLE_NESTED_VMX
- if(firmware_vm.nested_enabled&&leaf==1)r.c|=1u<<5;
+static bool ap_cpuid_l1_cb(void *c,unsigned id,uint32_t leaf,uint32_t sub,struct fcp_result *r){
+ (void)c;return l1_latency_cpuid(id,leaf,sub,r);
+}
 #endif
 #ifdef SYLE_WINDOWS_GUEST
- win_report_cpu_identity(&win_identity,leaf,&r);
- win_xstate_cpuid(leaf,sub,firmware_ap.execution.native.extra_cr4,firmware_ap.execution.mode.cr4,&r);
- if(leaf==10&&firmware_ap.execution.native.pmu_available)r=(struct fcp_result){GPM_CPUID_EAX,GPM_CPUID_EBX,0,0};
+static void ap_cpuid_id_cb(void *c,uint32_t leaf,struct fcp_result *r){
+ (void)c;win_report_cpu_identity(&win_identity,leaf,r);
+}
+static void ap_cpuid_xstate_cb(void *c,uint32_t leaf,uint32_t sub,struct fcp_result *r){
+ (void)c;win_xstate_cpuid(leaf,sub,firmware_ap.execution.native.extra_cr4,firmware_ap.execution.mode.cr4,r);
+}
 #endif
- *out=(struct cpu_cpuid_result){r.a,r.b,r.c,r.d};return true;
+bool firmware_ap_cpuid_query(void *ctx,uint32_t leaf,uint32_t sub,struct cpu_cpuid_result *out){
+ (void)ctx;
+ const struct syle_ap_cpuid_ops ops={
+  .cpu_id=firmware_vm.selected_ap,.vcpu_count=FW_CPU_COUNT,
+#if defined(SYLE_RUNTIME_SMP) || defined(SYLE_WINDOWS_GUEST)
+  .advertise_topology=true,
+#endif
+#ifdef SYLE_NESTED_VMX
+  .nested_enabled=firmware_vm.nested_enabled,
+#endif
+  .query_base=ap_cpuid_base_cb,
+#ifdef SYLE_TRACE_L1_LATENCY
+  .l1_latency_override=ap_cpuid_l1_cb,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+  .extended_identity=true,.pmu_available=firmware_ap.execution.native.pmu_available,
+  .pmu_cpuid_eax=GPM_CPUID_EAX,.pmu_cpuid_ebx=GPM_CPUID_EBX,
+  .apply_identity=ap_cpuid_id_cb,.apply_xstate=ap_cpuid_xstate_cb,
+#endif
+ };
+ return syle_ap_cpuid_query(leaf,sub,out,&ops);
 }
 static bool firmware_ap_tsc_sample(void *ctx,uint64_t *value){
  (void)ctx;struct lhc_sample sample;if(!ap_reference(&sample))return false;*value=sample.tsc;return true;
@@ -2630,17 +2650,23 @@ bool firmware_ap_tsc_exit(const struct cpu_instruction *i){
  return cpu_instruction_tsc(i,&firmware_ap_instruction_io,&binding);
 }
 #ifdef SYLE_WINDOWS_GUEST
+static enum cpu_msr_model_result ap_msr_pmu_cb(void *c,uint32_t msr,bool write,uint64_t *operand){
+ (void)c;
+ enum gpm_result r=gpm_guest_msr(&firmware_ap.execution.native.pmu,firmware_ap.execution.native.pmu_available,msr,write,operand);
+ return r==GPM_UNKNOWN?CPU_MSR_UNKNOWN:r==GPM_OK?CPU_MSR_VALID:CPU_MSR_GP;
+}
+static enum cpu_msr_model_result ap_msr_win_cb(void *c,uint32_t msr,bool write,uint64_t *operand){
+ (void)c;
+ enum win_msr_result r=win_model_msr(&firmware_ap.win_msrs,msr,write,operand);
+ return r==WIN_MSR_INVALID?CPU_MSR_GP:r==WIN_MSR_VALID?CPU_MSR_VALID:CPU_MSR_UNKNOWN;
+}
+static bool ap_msr_pat_cb(uint64_t value){return win_types(value,true);}
 static enum cpu_msr_model_result firmware_ap_msr_model(void *ctx,uint32_t msr,bool write,uint64_t *operand){
  (void)ctx;
- enum gpm_result pmu=gpm_guest_msr(&firmware_ap.execution.native.pmu,firmware_ap.execution.native.pmu_available,msr,write,operand);
- enum win_msr_result modeled=pmu==GPM_UNKNOWN?win_model_msr(&firmware_ap.win_msrs,msr,write,operand):
-  pmu==GPM_OK?WIN_MSR_VALID:WIN_MSR_INVALID;
- if(msr==0x277){
-  if(write&&!win_types(*operand,true))return CPU_MSR_GP;
-  if(write?!wr(0x2804,*operand):!rd(0x2804,operand))return CPU_MSR_FAILED;
-  modeled=WIN_MSR_VALID;
- }
- return modeled==WIN_MSR_INVALID?CPU_MSR_GP:modeled==WIN_MSR_VALID?CPU_MSR_VALID:CPU_MSR_UNKNOWN;
+ const struct syle_ap_msr_model_ops ops={
+  .pmu_msr=ap_msr_pmu_cb,.model_msr=ap_msr_win_cb,.pat_types_valid=ap_msr_pat_cb,.rd=rd,.wr=wr,
+ };
+ return syle_ap_msr_model_access(msr,write,operand,&ops);
 }
 #endif
 static bool firmware_ap_extended_supported(void *ctx,uint32_t msr){(void)ctx;return disk_linux_msr_supported(msr);}
@@ -2867,24 +2893,36 @@ bool firmware_ap_entry_sync_paging(struct cpu_control_state *mode){
 #else
 #define AP_ENTRY_DEBUG false
 #endif
-bool firmware_ap_prepare_entry(unsigned *vector){
- if(!syle_ap_prepare_event_native(&firmware_ap.execution,firmware_vm.selected_ap,firmware_vm.smp.handoff,AP_ENTRY_DEBUG,vector))return false;
- unsigned shift=20;
+static bool ap_pe_event_cb(void *c,unsigned *vector){
+ (void)c;return syle_ap_prepare_event_native(&firmware_ap.execution,firmware_vm.selected_ap,firmware_vm.smp.handoff,AP_ENTRY_DEBUG,vector);
+}
 #ifdef SYLE_WINDOWS_GUEST
- bool eligible=firmware_ap.execution.mode.ia32e;
- if(eligible&&win_irq_active()&&!win_enable_paging(&firmware_ap.execution.native_paging))return firmware_ap_failure("prepare.enable_paging",false);
-#ifdef SYLE_HOST_PARALLEL
- unsigned owner=fmp_owner(firmware_vm.selected_ap);
- eligible=eligible&&(!owner||host_pool.aps[owner-1].tsc_uncertainty<=16384);
+static bool ap_pe_paging_cb(void *c){(void)c;return win_enable_paging(&firmware_ap.execution.native_paging);}
+static bool ap_pe_tsc_cb(void *c,bool eligible){(void)c;return win_tsc_update(&firmware_ap.win_tsc,firmware_ap.tsc_adjustment,eligible);}
 #endif
- if(!win_tsc_update(&firmware_ap.win_tsc,firmware_ap.tsc_adjustment,eligible))return firmware_ap_failure("prepare.update_tsc",false);
- if(firmware_vm.interrupts.native_pause)shift=17;
+static bool ap_pe_fail_cb(void *c,const char *step,bool current_exit){(void)c;return firmware_ap_failure(step,current_exit);}
+bool firmware_ap_prepare_entry(unsigned *vector){
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+ const unsigned owner=fmp_owner(firmware_vm.selected_ap);
+ const bool tsc_ok=!owner||host_pool.aps[owner-1].tsc_uncertainty<=16384;
+#endif
+ const struct syle_ap_prepare_entry_ops ops={
+  .handoff=firmware_vm.smp.handoff,.cpu_count=FW_CPU_COUNT,
+  .timer_shift=host_pool.bsp.host.caps.timer_shift,
+#ifdef SYLE_WINDOWS_GUEST
+  .extended_entry=true,.ia32e=firmware_ap.execution.mode.ia32e,.irq_active=win_irq_active(),
+#ifdef SYLE_HOST_PARALLEL
+  .check_host_tsc_uncertainty=true,.host_tsc_uncertain_ok=tsc_ok,
+#endif
+  .native_pause=firmware_vm.interrupts.native_pause,
+  .enable_paging=ap_pe_paging_cb,.update_tsc=ap_pe_tsc_cb,
 #endif
 #ifdef SYLE_RUNTIME_SMP
- if(FW_CPU_COUNT>8)shift=17;
+  .runtime_smp=true,
 #endif
- uint64_t ticks=(UINT64_C(1)<<shift)>>host_pool.bsp.host.caps.timer_shift;
- return !firmware_vm.smp.handoff||wr(0x482e,ticks?ticks:1)||firmware_ap_failure("prepare.timer",false);
+  .prepare_event=ap_pe_event_cb,.wr=wr,.report_failure=ap_pe_fail_cb,
+ };
+ return syle_ap_prepare_entry_run(vector,&ops);
 }
 static bool firmware_ap_collect_exit(enum lvs_result run,unsigned vector){
  return syle_ap_collect_exit_native(&firmware_ap,firmware_vm.selected_ap,run,vector,
@@ -4105,24 +4143,24 @@ bool syle_round_run_fixed_group(struct firmware_vm *vm,uint64_t low,uint64_t hig
 #endif
 }
 
+static bool round_dp_clock_cb(void *c){return vm_clock_sync(c);}
+static void round_dp_exit_cb(void *c,uint64_t reason,uint64_t rip,uint64_t q){
+ struct firmware_vm *vm=c;
+ syle_report_round_primary_exit(reason,rip,q,vm->bsp.mode.cr0,vm->bsp.mode.cr4,
+  vm->bsp.mode.efer,vm->bsp.native.gpr[0],vm->bsp.native.gpr[2],rd);
+}
+static bool round_dp_bsp_cb(void *c,uint64_t reason){(void)c;return firmware_bsp_dispatch(reason);}
+static void round_dp_reject_cb(void *c,uint64_t reason,uint64_t rip,uint64_t q){
+ struct firmware_vm *vm=c;
+ syle_report_round_dispatch_reject(reason,rip,q,vm->bsp.native.gpr,io_instruction_diag);
+}
 bool syle_round_dispatch_primary(struct firmware_vm *context,uint64_t reason){
- struct firmware_vm *vm=context;
-  fmg_reason=reason;
-  if(!vm_clock_sync(vm))return false;
-  uint64_t rip=0,q=0;
-  if(fmg_reason!=1&&fmg_reason!=7&&fmg_reason!=37&&fmg_reason!=43){
-  rd(0x681e,&rip);rd(0x6400,&q);
-  if(!firmware_vm.trace_quiet){
-   syle_report_round_primary_exit(fmg_reason,rip,q,vm->bsp.mode.cr0,vm->bsp.mode.cr4,
-    vm->bsp.mode.efer,vm->bsp.native.gpr[0],vm->bsp.native.gpr[2],rd);
-  }
-  }
-  if(fmg_reason>UINT16_MAX||!firmware_bsp_dispatch(fmg_reason)){
-   syle_report_round_dispatch_reject(fmg_reason,rip,q,vm->bsp.native.gpr,io_instruction_diag);
-   return false;
-  }
-
- return true;
+ const struct syle_bsp_round_dispatch_ops ops={
+  .ctx=context,.out_reason=&fmg_reason,.trace_quiet=firmware_vm.trace_quiet,
+  .clock_sync=round_dp_clock_cb,.rd=rd,.report_exit=round_dp_exit_cb,
+  .dispatch_bsp=round_dp_bsp_cb,.report_reject=round_dp_reject_cb,
+ };
+ return syle_bsp_round_dispatch_primary(reason,&ops);
 }
 
 void syle_round_after_exit_diagnostics(struct firmware_vm *vm){

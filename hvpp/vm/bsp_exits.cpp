@@ -1007,6 +1007,35 @@ extern "C" bool syle_bsp_round_prepare_nested(bool *idle,
     return idle && ops && syle::vm_runtime::bsp_round_prepare_nested(*idle, *ops);
 }
 
+namespace syle::vm_runtime {
+bool bsp_round_dispatch_primary(uint64_t reason, const syle_bsp_round_dispatch_ops &ops) noexcept {
+    if (!ops.out_reason || !ops.clock_sync || !ops.rd || !ops.dispatch_bsp || !ops.report_reject)
+        return false;
+    if (!ops.trace_quiet && !ops.report_exit)
+        return false;
+    *ops.out_reason = reason;
+    if (!ops.clock_sync(ops.ctx))
+        return false;
+    uint64_t rip = 0, q = 0;
+    if (reason != 1u && reason != 7u && reason != 37u && reason != 43u) {
+        (void)ops.rd(0x681eu, &rip);
+        (void)ops.rd(0x6400u, &q);
+        if (!ops.trace_quiet)
+            ops.report_exit(ops.ctx, reason, rip, q);
+    }
+    if (reason > UINT16_MAX || !ops.dispatch_bsp(ops.ctx, reason)) {
+        ops.report_reject(ops.ctx, reason, rip, q);
+        return false;
+    }
+    return true;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_bsp_round_dispatch_primary(uint64_t reason,
+                                                const struct syle_bsp_round_dispatch_ops *ops) {
+    return ops && syle::vm_runtime::bsp_round_dispatch_primary(reason, *ops);
+}
+
 #ifdef SYLE_UEFI_BSP_PROVIDER
 extern "C" bool syle_bsp_native_instructions(firmware_vm *vm, const firmware_exit_frame *frame) {
     return vm && frame && syle::vm_runtime::dispatch_bsp(vm->bsp, *frame, syle::vm_runtime::native_bsp(*vm));

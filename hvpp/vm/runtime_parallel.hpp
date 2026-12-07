@@ -7,5 +7,6 @@ void record_runtime_overlap(const lvn_context &bsp, const firmware_ap_cpu *aps, 
                             const unsigned *ids, bool bsp_exited) noexcept;
 bool run_ap_group(firmware_vm &, unsigned physical_count, unsigned guest_count, bool trace_latency,
                   lvs_result *bsp_outcome) noexcept;
+bool rp_switch_vmcs(uint64_t from, uint64_t to, const syle_rp_switch_ops &ops) noexcept;
 }
 #endif
