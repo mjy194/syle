@@ -22,6 +22,7 @@
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/bsp_provider.h"
+#include "../../hvpp/vm/hv_access.h"
 #include "../../hvpp/vm/bsp_clock.h"
 #include "../../hvpp/vm/vmem/instruction_fetch.h"
 #include "../../hvpp/vm/vmem/execution_sync.h"
@@ -383,23 +384,19 @@ static enum lvs_result fmp_run_remote(void);
 #define FW_AP_RUN() firmware_run_cpu(firmware_vm.selected_ap,0,&firmware_ap.execution.state,&firmware_ap.execution.state_ops,0,0)
 #define FW_QUIESCENT() (!paging_ap_start_attempted())
 #endif
-static uint32_t fmg_selected_lane(void){
-#ifdef SYLE_HOST_PARALLEL
- return fmp_owner(host_pool.selected);
-#else
- return 0;
-#endif
-}
-static bool rd(uint32_t f,uint64_t*v){return syle_hv_read_lane(fmg_selected_lane(),f,v);}
+static bool rd(uint32_t f,uint64_t*v){return syle_hv_read_lane(syle_hv_selected_lane(),f,v);}
 static bool traced_rd(uint32_t f,uint64_t*v){
  if(rd(f,v))return true;
  syle_diag_finish();
  log_text("OVMF.CLOCK_APIC vmread_failed field=");log_hex(f);log_text("\n");return false;
 }
 static bool rd_ctx(void *ctx,uint32_t f,uint64_t *v){(void)ctx;return rd(f,v);}
-static bool wr(uint32_t f,uint64_t v){return syle_hv_write_lane(fmg_selected_lane(),f,v);}
+static bool wr(uint32_t f,uint64_t v){return syle_hv_write_lane(syle_hv_selected_lane(),f,v);}
 static bool pic_write(void*x,uint32_t f,uint64_t v){(void)x;return wr(f,v);}
 static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));__asm__ volatile("mov %%cr3,%0":"=r"(b));__asm__ volatile("mov %%cr4,%0":"=r"(c));return syle_hv_host_pool_control_intact(firmware_vm.bsp.state.host_dirty,a,b,c);}
+bool syle_vm_host_safe(void){return safe();}
+void syle_vm_host_fatal(void){fatal();}
+bool syle_vm_clock_sync(void){return clock_sync();}
 static bool irq_write(void*ctx,uint32_t field,uint64_t value){
  (void)ctx;uint64_t readback;
  return wr(field,value)&&rd(field,&readback)&&readback==value;
@@ -2876,9 +2873,6 @@ bool firmware_ap_entry_debug_control(struct firmware_vcpu_execution *cpu){
  return false;
 #endif
 }
-bool firmware_ap_entry_safe(void){return safe();}
-void firmware_ap_entry_fatal(void){fatal();}
-bool firmware_ap_entry_write(uint32_t field,uint64_t value){return wr(field,value);}
 bool firmware_ap_entry_lapic_accepted(unsigned id,unsigned vector){return record_lapic_accept(id,vector);}
 bool firmware_ap_entry_sync_paging(struct cpu_control_state *mode){
 #ifdef SYLE_WINDOWS_GUEST
@@ -2956,7 +2950,6 @@ static bool firmware_ap_dispatch_entry(void){
 }
 bool firmware_ap_burst_collect(unsigned vector){return firmware_ap_collect_exit(FW_AP_RUN(),vector);}
 bool firmware_ap_burst_dispatch(void){return firmware_ap_dispatch_entry();}
-bool firmware_ap_burst_read(uint32_t field,uint64_t *value){return rd(field,value);}
 bool firmware_ap_burst_failure(const char *step,bool current_exit){return firmware_ap_failure(step,current_exit);}
 bool firmware_ap_burst_update(void){
 #ifdef SYLE_RUNTIME_SMP
@@ -3004,7 +2997,6 @@ bool firmware_ap_dispatch_burst(bool collected,unsigned vector){
 bool firmware_ap_sample(void){
  return ft100_sample(&firmware_ap.timer.timer,firmware_vm.bsp.firmware_apic.epoch,firmware_vm.bsp.firmware_apic.reference,0)==FT100_OK;
 }
-bool firmware_ap_sync(void){return clock_sync();}
 bool firmware_ap_select_entry(unsigned id){
  firmware_vm.selected_ap=id;
  return FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page);
@@ -3125,9 +3117,6 @@ bool syle_ap_reference_sample(uint64_t *tsc){
  *tsc=sample.tsc;
  return true;
 }
-bool syle_ap_sync_group_clock(void){return clock_sync();}
-bool syle_ap_group_host_safe(void){return safe();}
-void syle_ap_group_host_failed(void){fatal();}
 bool syle_ap_prime_lane(unsigned owner,unsigned id,unsigned *vector){
  firmware_vm.selected_ap=id;
  if(!firmware_ap_sample()||!FW_SWITCH(host_pool.bsp.host.vmcs.page,firmware_ap.page))return false;
@@ -3532,9 +3521,6 @@ struct syle_halt_io syle_bsp_native_halt_io(void){
  return (struct syle_halt_io){0};
 #endif
 }
-bool syle_bsp_native_read(uint32_t field,uint64_t *value){return rd(field,value);}
-bool syle_bsp_native_write(uint32_t field,uint64_t value){return wr(field,value);}
-bool syle_bsp_native_irq_write(void *ctx,uint32_t field,uint64_t value){return irq_write(ctx,field,value);}
 size_t syle_bsp_native_fetch(uint64_t rip,uint8_t *bytes){return io_instruction_fetch(rip,bytes);}
 bool syle_bsp_native_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *out){return bsp_query_cpuid(leaf,sub,out);}
 bool syle_bsp_native_trace_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *out){
@@ -3544,7 +3530,6 @@ bool syle_bsp_native_trace_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *o
  (void)leaf;(void)sub;(void)out;return false;
 #endif
 }
-bool syle_bsp_native_clock_sync(void){return clock_sync();}
 bool syle_bsp_native_irq_identity(void){return irq_identity();}
 bool syle_bsp_native_quiescent(void){return dirty_admit();}
 bool syle_bsp_native_tsc_ready(void){return tsc_source_ready();}
@@ -3836,12 +3821,7 @@ static enum lvs_result fmg_burst_enter_cpu(struct lvs_state *bank,const struct l
 bool firmware_bsp_failure(struct firmware_vm *vm,unsigned line){
  (void)fmg_round_failure(vm,line);return false;
 }
-bool firmware_bsp_safe(void){return safe();}
-void firmware_bsp_fatal(void){fatal();}
-bool firmware_bsp_read(uint32_t field,uint64_t *value){return rd(field,value);}
 bool firmware_bsp_irq_identity(void){return irq_identity();}
-bool firmware_bsp_irq_write(void *ctx,uint32_t field,uint64_t value){return irq_write(ctx,field,value);}
-bool firmware_bsp_pic_write(void *ctx,uint32_t field,uint64_t value){return pic_write(ctx,field,value);}
 bool firmware_bsp_group(enum syle_bsp_schedule mode,__uint128_t peers,enum lvs_result *result){
  (void)mode;(void)peers;(void)result;
 #ifdef SYLE_RUNTIME_PARALLEL

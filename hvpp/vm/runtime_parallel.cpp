@@ -1,4 +1,5 @@
 #include "runtime_parallel.hpp"
+#include "hv_access.h"
 #include "../hv/host_mp.hpp"
 #include "../hv/host_parallel.hpp"
 #include "../../hv/core/firmware_ap.h"
@@ -39,9 +40,6 @@ bool syle_ap_resume_suspended(unsigned, bool *);
 bool syle_ap_sample_lapic(unsigned);
 void syle_ap_trace_group_slot(unsigned, bool, bool, uint64_t);
 bool syle_ap_reference_sample(uint64_t *);
-bool syle_ap_sync_group_clock();
-bool syle_ap_group_host_safe();
-void syle_ap_group_host_failed();
 bool syle_ap_prime_lane(unsigned, unsigned, unsigned *);
 lvs_result syle_ap_enter_group_bsp();
 bool syle_ap_enter_lane_zero(unsigned, lvs_result *);
@@ -127,15 +125,15 @@ struct ap_group {
                 return false;
             },
             .safe = [](void *) {
-                if (syle_ap_group_host_safe())
+                if (syle_vm_host_safe())
                     return true;
-                syle_ap_group_host_failed();
+                syle_vm_host_fatal();
                 return false;
             },
         };
         if (!hv_runtime::run_group(jobs, physical_count, physical)) {
             if (context.remote_failed)
-                syle_ap_group_host_failed();
+                syle_vm_host_fatal();
             return false;
         }
         if (bsp_outcome)
@@ -188,7 +186,7 @@ bool run_ap_group(firmware_vm &vm, unsigned physical_count, unsigned guest_count
     const ap_group group{vm, physical_count, guest_count};
     unsigned ids[SYLE_RP_MAX_OWNERS]{}, entered[SYLE_RP_MAX_OWNERS]{};
     const unsigned first = bsp_outcome ? 1 : 0;
-    if (!bsp_outcome && !syle_ap_sync_group_clock())
+    if (!bsp_outcome && !syle_vm_clock_sync())
         return false;
     for (unsigned lane = first; lane < physical_count; ++lane) {
         if (!group.pick(lane, ids[lane]))
@@ -219,7 +217,7 @@ bool run_ap_group(firmware_vm &vm, unsigned physical_count, unsigned guest_count
             return false;
         if (bsp_outcome)
             break;
-        if (!syle_ap_sync_group_clock())
+        if (!syle_vm_clock_sync())
             return false;
         if (group.reference() - start >= window)
             break;

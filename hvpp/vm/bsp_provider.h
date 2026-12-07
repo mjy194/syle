@@ -19,13 +19,9 @@ struct syle_bsp_native_state {
 
 struct syle_bsp_native_state syle_bsp_get_native_state(const struct firmware_vm *);
 struct syle_halt_io syle_bsp_native_halt_io(void);
-bool syle_bsp_native_read(uint32_t, uint64_t *);
-bool syle_bsp_native_write(uint32_t, uint64_t);
-bool syle_bsp_native_irq_write(void *, uint32_t, uint64_t);
 size_t syle_bsp_native_fetch(uint64_t, uint8_t *);
 bool syle_bsp_native_cpuid(uint32_t, uint32_t, struct fcp_result *);
 bool syle_bsp_native_trace_cpuid(uint32_t, uint32_t, struct fcp_result *);
-bool syle_bsp_native_clock_sync(void);
 bool syle_bsp_native_irq_identity(void);
 bool syle_bsp_native_quiescent(void);
 bool syle_bsp_native_tsc_ready(void);

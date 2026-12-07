@@ -65,9 +65,11 @@ extern "C" bool firmware_bsp_failure(firmware_vm *, unsigned) {
     ++failures;
     return false;
 }
-extern "C" bool firmware_bsp_safe() { return true; }
-extern "C" void firmware_bsp_fatal() { assert(false); }
-extern "C" bool firmware_bsp_read(uint32_t field, uint64_t *value) {
+extern "C" bool syle_vm_host_safe() { return true; }
+extern "C" void syle_vm_host_fatal() { assert(false); }
+extern "C" uint32_t syle_hv_selected_lane() { return 0; }
+extern "C" bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *value) {
+    assert(lane == 0);
     if (!native_prepare) {
         assert(field == 0x4400);
         return false;
@@ -77,8 +79,6 @@ extern "C" bool firmware_bsp_read(uint32_t field, uint64_t *value) {
     return true;
 }
 extern "C" bool firmware_bsp_irq_identity() { return true; }
-extern "C" bool firmware_bsp_irq_write(void *, uint32_t, uint64_t) { assert(false); return false; }
-extern "C" bool firmware_bsp_pic_write(void *, uint32_t, uint64_t) { assert(false); return false; }
 extern "C" bool firmware_bsp_group(syle_bsp_schedule mode, __uint128_t peers, lvs_result *result) {
     assert(mode != SYLE_BSP_SOLO && (mode != SYLE_BSP_FIXED_GROUP || peers == 2) && *result == LVS_BAD_STATE);
     ++groups;
@@ -157,6 +157,7 @@ bool firmware_bsp_native_irq_prepare(unsigned *) { assert(false); return false; 
 bool firmware_bsp_lapic_prepare(unsigned *) { assert(false); return false; }
 bool firmware_bsp_pic_prepare(firmware_vm *, bool *) { assert(false); return false; }
 bool firmware_bsp_irq_snapshot(lei_snapshot *snapshot, uint32_t *primary) {
+    *snapshot = {};
     snapshot->rflags = 0x202;
     *primary = 0;
     return true;
@@ -167,8 +168,8 @@ bool firmware_bsp_idle_pic(firmware_vm *) { assert(false); return false; }
 bool firmware_bsp_console_poll() { assert(false); return false; }
 void firmware_bsp_branch(const char *) {}
 void syle_diag_set_quiet(bool) {}
-bool syle_bsp_native_write(uint32_t field, uint64_t value) {
-    assert(field == 0x482e && value && native_prepare);
+bool syle_hv_write_lane(uint32_t lane, uint32_t field, uint64_t value) {
+    assert(lane == 0 && field == 0x482e && value && native_prepare);
     ++timer_writes;
     return true;
 }

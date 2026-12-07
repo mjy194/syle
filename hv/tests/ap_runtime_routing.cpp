@@ -94,7 +94,7 @@ namespace {
         ++group.drains;
         return true;
     }
-    extern "C" bool firmware_ap_sync() { return clock_sync(); }
+    extern "C" bool syle_vm_clock_sync() { return clock_sync(); }
     extern "C" void firmware_ap_group_set_id(unsigned id) { firmware_vm.selected_ap = id; }
     extern "C" bool firmware_ap_select_entry(unsigned id) {
         firmware_ap_group_set_id(id);

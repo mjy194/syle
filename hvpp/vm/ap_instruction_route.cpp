@@ -1,4 +1,5 @@
 #include "ap_instruction_route.h"
+#include "hv_access.h"
 
 #ifdef SYLE_AP_NATIVE_ENTRY
 extern "C" {
@@ -7,8 +8,6 @@ extern "C" {
 
 extern const cpu_instruction_io firmware_ap_instruction_io;
 cpu_instruction firmware_ap_instruction(uint64_t length);
-bool firmware_ap_burst_read(uint32_t field, uint64_t *value);
-bool firmware_ap_entry_write(uint32_t field, uint64_t value);
 bool firmware_ap_timer_exit(void);
 bool firmware_ap_mmio(void);
 bool firmware_ap_route_debug_pf(void);
@@ -45,7 +44,7 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
     if (!reason && debug_pf)
         return firmware_ap_route_debug_pf();
     uint64_t length;
-    if (!firmware_ap_burst_read(0x440c, &length)) {
+    if (!syle::vm::vmcs_read(0x440c, &length)) {
         *step = "dispatch.read_length";
         return false;
     }
@@ -91,14 +90,14 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
         case 55:
             if (windows_policy) {
                 uint64_t flags;
-                if (length != 3 || !(cr4 & FCM_OSXSAVE) || !firmware_ap_burst_read(0x6820, &flags))
+                if (length != 3 || !(cr4 & FCM_OSXSAVE) || !syle::vm::vmcs_read(0x6820, &flags))
                     return false;
                 const uint64_t value = (uint64_t(static_cast<uint32_t>(gpr[3])) << 32) |
                                        static_cast<uint32_t>(gpr[0]);
                 if (!fcm_xcr0_write(&ap->execution.native.guest_xcr0, index, value))
                     return firmware_ap_msr_gp();
-                return (!(flags & 0x10000) || firmware_ap_entry_write(0x6820, flags & ~UINT64_C(0x10000))) &&
-                       firmware_ap_entry_write(0x681e, rip + length);
+                return (!(flags & 0x10000) || syle::vm::vmcs_write(0x6820, flags & ~UINT64_C(0x10000))) &&
+                       syle::vm::vmcs_write(0x681e, rip + length);
             }
             break;
         default:

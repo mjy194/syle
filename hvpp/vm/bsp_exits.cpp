@@ -26,6 +26,10 @@ extern "C" {
 #endif
 }
 
+#ifdef SYLE_UEFI_BSP_PROVIDER
+#include "hv_access.h"
+#endif
+
 namespace syle::vm_runtime {
     namespace {
         struct fixture_bsp : syle_bsp_exit_ops {
@@ -65,17 +69,17 @@ namespace syle::vm_runtime {
         bool call_read(const fixture_bsp &b, uint32_t field, uint64_t *value) { return b.read(field, value); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_read(const native_bsp &b) { (void)b; return true; }
-        bool call_read(const native_bsp &b, uint32_t field, uint64_t *value) { (void)b; return syle_bsp_native_read(field, value); }
+        bool call_read(const native_bsp &b, uint32_t field, uint64_t *value) { (void)b; return syle::vm::vmcs_read(field, value); }
 #endif
         bool has_write(const fixture_bsp &b) { return b.write; }
         bool call_write(const fixture_bsp &b, uint32_t field, uint64_t value) { return b.write(field, value); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_write(const native_bsp &b) { (void)b; return true; }
-        bool call_write(const native_bsp &b, uint32_t field, uint64_t value) { (void)b; return syle_bsp_native_write(field, value); }
+        bool call_write(const native_bsp &b, uint32_t field, uint64_t value) { (void)b; return syle::vm::vmcs_write(field, value); }
 #endif
         bool call_irq_write(const fixture_bsp &b, void *ctx, uint32_t field, uint64_t value) { return b.irq_write(ctx, field, value); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
-        bool call_irq_write(const native_bsp &b, void *ctx, uint32_t field, uint64_t value) { (void)b; return syle_bsp_native_irq_write(ctx, field, value); }
+        bool call_irq_write(const native_bsp &b, void *ctx, uint32_t field, uint64_t value) { (void)b; return syle::vm::vmcs_irq_write(ctx, field, value); }
 #endif
         bool has_fetch(const fixture_bsp &b) { return b.fetch; }
         size_t call_fetch(const fixture_bsp &b, uint64_t rip, uint8_t *bytes) { return b.fetch(rip, bytes); }
@@ -99,7 +103,7 @@ namespace syle::vm_runtime {
         bool call_clock_sync(const fixture_bsp &b) { return b.clock_sync(); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_clock_sync(const native_bsp &b) { (void)b; return true; }
-        bool call_clock_sync(const native_bsp &b) { (void)b; return syle_bsp_native_clock_sync(); }
+        bool call_clock_sync(const native_bsp &b) { (void)b; return syle_vm_clock_sync(); }
 #endif
         bool has_irq_identity(const fixture_bsp &b) { return b.irq_identity; }
         bool call_irq_identity(const fixture_bsp &b) { return b.irq_identity(); }

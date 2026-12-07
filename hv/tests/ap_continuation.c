@@ -22,7 +22,9 @@ static bool fail_collect,fail_dispatch,clock_read;
 #define FW_AP_RUN() (++runs, LVS_EXIT)
 static bool firmware_ap_collect_exit(enum lvs_result result,unsigned vector){assert(result==LVS_EXIT);++collects;received_vector=vector;return !fail_collect;}
 static bool firmware_ap_dispatch_entry(void){++dispatches;return !fail_dispatch;}
-bool firmware_ap_burst_read(uint32_t field,uint64_t *out){
+uint32_t syle_hv_selected_lane(void){return 0;}
+bool syle_hv_read_lane(uint32_t lane,uint32_t field,uint64_t *out){
+ (void)lane;
  switch(field){
  case 0x6820:*out=clock_read?0:0x200;return true;
  case 0x2400:*out=0xfed000f0;return true;

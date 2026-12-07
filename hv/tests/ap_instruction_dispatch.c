@@ -8,9 +8,10 @@
 static struct firmware_ap_cpu firmware_ap;
 static struct {bool nested_enabled;struct {bool handoff;} smp;int tsc;} firmware_vm;
 static unsigned hit;static bool good=true;static uint64_t length=2;
-bool firmware_ap_burst_read(unsigned field,uint64_t *value){assert(field==0x440c||field==0x6820);*value=field==0x440c?length:0x202;return good;}
-bool firmware_ap_entry_write(unsigned field,uint64_t value){assert(field==0x681e&&value==0x1000+length);return good;}
-static bool write_field(void *ctx,uint32_t field,uint64_t value){(void)ctx;return firmware_ap_entry_write(field,value);}
+uint32_t syle_hv_selected_lane(void){return 0;}
+bool syle_hv_read_lane(uint32_t lane,uint32_t field,uint64_t *value){(void)lane;assert(field==0x440c||field==0x6820);*value=field==0x440c?length:0x202;return good;}
+bool syle_hv_write_lane(uint32_t lane,uint32_t field,uint64_t value){(void)lane;assert(field==0x681e&&value==0x1000+length);return good;}
+static bool write_field(void *ctx,uint32_t field,uint64_t value){(void)ctx;return syle_hv_write_lane(0,field,value);}
 const struct cpu_instruction_io firmware_ap_instruction_io={0,0,write_field,0};
 struct cpu_instruction firmware_ap_instruction(uint64_t len){return (struct cpu_instruction){firmware_ap.execution.native.gpr,0x1000,len,0,firmware_ap.last_reason,0};}
 bool firmware_ap_cpuid_query(void *ctx,uint32_t leaf,uint32_t sub,struct cpu_cpuid_result *out){(void)ctx;(void)leaf;(void)sub;hit=10;*out=(struct cpu_cpuid_result){1,2,3,4};return good;}

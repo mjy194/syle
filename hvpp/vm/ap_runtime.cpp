@@ -1,4 +1,5 @@
 #include "ap_runtime.hpp"
+#include "hv_access.h"
 #include "entry_adapters.h"
 #include "bus_legacy.h"
 #include "vm_cpu_legacy.h"
@@ -14,7 +15,6 @@
 
 #ifdef SYLE_AP_NATIVE_ENTRY
 extern "C" {
-bool firmware_ap_sync(void);
 bool firmware_ap_sample(void);
 bool firmware_ap_select_entry(unsigned);
 void firmware_ap_restore_bsp(void);
@@ -32,7 +32,7 @@ void firmware_ap_group_trace(const unsigned *);
 }
 
 bool syle_ap_step_native(unsigned id, const vmx_nested_glue *nested) {
-    if (!id || !firmware_ap_sync() || !firmware_ap_sample() || !firmware_ap_select_entry(id))
+    if (!id || !syle_vm_clock_sync() || !firmware_ap_sample() || !firmware_ap_select_entry(id))
         return false;
     firmware_ap_trace_enter(id);
     bool resumed = false;
@@ -356,7 +356,6 @@ bool firmware_ap_burst_dispatch(void);
 bool firmware_ap_burst_update(void);
 bool firmware_ap_burst_stopping(void);
 bool firmware_ap_burst_nested(void);
-bool firmware_ap_burst_read(uint32_t, uint64_t *);
 bool firmware_ap_burst_clock(uint64_t *);
 bool firmware_ap_burst_failure(const char *, bool);
 }
@@ -380,7 +379,7 @@ namespace {
     vm_round_outcome ap_continue(void *context, uint32_t burst) {
         auto &s = *static_cast<ap_continuation *>(context);
         const auto read = [](void *, uint32_t field, uint64_t *value) {
-            return firmware_ap_burst_read(field, value);
+            return syle::vm::vmcs_read(field, value);
         };
         if (s.runtime_smp && s.scaled_slots) {
             if (!firmware_ap_burst_update())
@@ -515,9 +514,6 @@ extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_resul
 extern "C" {
 bool firmware_ap_entry_lapic_before(unsigned, unsigned *);
 bool firmware_ap_entry_debug_control(firmware_vcpu_execution *);
-bool firmware_ap_entry_safe(void);
-void firmware_ap_entry_fatal(void);
-bool firmware_ap_entry_write(uint32_t, uint64_t);
 bool firmware_ap_entry_lapic_accepted(unsigned, unsigned);
 bool firmware_ap_entry_sync_paging(cpu_control_state *);
 }
@@ -525,10 +521,10 @@ bool firmware_ap_entry_sync_paging(cpu_control_state *);
 namespace {
 struct native_collect {
     bool debug_pf, windows_policy;
-    static bool safe() { return firmware_ap_entry_safe(); }
-    static void fatal() { firmware_ap_entry_fatal(); }
+    static bool safe() { return syle_vm_host_safe(); }
+    static void fatal() { syle_vm_host_fatal(); }
     static bool failure(const char *step, bool current_exit) { return firmware_ap_burst_failure(step, current_exit); }
-    static bool write_field(void *, uint32_t field, uint64_t value) { return firmware_ap_entry_write(field, value); }
+    static bool write_field(void *, uint32_t field, uint64_t value) { return syle::vm::vmcs_write(field, value); }
     static bool accept(unsigned id, unsigned vector) { return firmware_ap_entry_lapic_accepted(id, vector); }
     static bool sync_paging(cpu_control_state *mode) { return firmware_ap_entry_sync_paging(mode); }
 };
@@ -537,7 +533,7 @@ struct native_collect {
 extern "C" bool syle_ap_prepare_event_native(firmware_vcpu_execution *cpu, unsigned id, bool handoff, bool debug_pf,
                                               unsigned *vector) {
     constexpr auto read = [](void *, uint32_t field, uint64_t *value) {
-        return firmware_ap_burst_read(field, value);
+        return syle::vm::vmcs_read(field, value);
     };
     *vector = 0;
     if (!firmware_vcpu_entry_events_valid(cpu))

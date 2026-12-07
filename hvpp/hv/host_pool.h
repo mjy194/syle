@@ -19,6 +19,7 @@ bool syle_hv_host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr
 /* Test the current execution owner's VMCS, not merely a retained VMX session. */
 bool syle_hv_host_pool_vmcs_selected(const struct firmware_host_pool *, unsigned guest_cpus);
 unsigned syle_hv_host_pool_owner(unsigned guest_cpu, unsigned host_count);
+uint32_t syle_hv_selected_lane(void);
 /* On failure, leave the caller's output unchanged. */
 bool syle_hv_host_pool_planned_field(uint32_t encoding, uint64_t *out);
 

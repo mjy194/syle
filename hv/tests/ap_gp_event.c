@@ -43,14 +43,15 @@ static bool firmware_ap_msr_gp(void){
  const struct syle_ap_event_ops ops={.read=firmware_exception_read,.write=pic_write};
  return syle_ap_msr_gp(&firmware_ap.execution,firmware_vm.smp.handoff,&ops);
 }
-bool firmware_ap_entry_safe(void){return true;}
-void firmware_ap_entry_fatal(void){assert(false);}
+bool syle_vm_host_safe(void){return true;}
+void syle_vm_host_fatal(void){assert(false);}
 bool firmware_ap_burst_failure(const char *step,bool current){
  if(current){assert(step);return false;}
  return firmware_ap_failure(step,current);
 }
-bool firmware_ap_burst_read(uint32_t field,uint64_t *value){return rd(field,value);}
-bool firmware_ap_entry_write(uint32_t field,uint64_t value){return pic_write(NULL,field,value);}
+uint32_t syle_hv_selected_lane(void){return 0;}
+bool syle_hv_read_lane(uint32_t lane,uint32_t field,uint64_t *value){(void)lane;return rd(field,value);}
+bool syle_hv_write_lane(uint32_t lane,uint32_t field,uint64_t value){(void)lane;return pic_write(NULL,field,value);}
 bool firmware_ap_entry_lapic_accepted(unsigned id,unsigned vector){(void)id;(void)vector;assert(false);return false;}
 bool firmware_ap_entry_sync_paging(struct cpu_control_state *mode){(void)mode;assert(false);return false;}
 bool firmware_ap_entry_lapic_before(unsigned id,unsigned *value){return linux_lapic_before(id,value);}

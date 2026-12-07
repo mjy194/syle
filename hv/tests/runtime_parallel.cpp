@@ -1,4 +1,6 @@
 #include "../../hvpp/vm/runtime_parallel.hpp"
+#include "../../hvpp/hv/host_pool.h"
+#include "../core/firmware_host_pool.h"
 extern "C" {
 #include "../core/firmware_vm.h"
 #include "../core/firmware_ap.h"
@@ -58,9 +60,9 @@ bool syle_ap_sample_lapic(unsigned) { assert(false); return false; }
 bool guest_apic_select(const guest_apic *, uint8_t *) { assert(false); return false; }
 void syle_ap_trace_group_slot(unsigned, bool, bool, uint64_t) { assert(false); }
 bool syle_ap_reference_sample(uint64_t *) { assert(false); return false; }
-bool syle_ap_sync_group_clock() { return true; }
-bool syle_ap_group_host_safe() { note(safe); return true; }
-void syle_ap_group_host_failed() { note(fail); fatal = true; }
+bool syle_vm_clock_sync() { return true; }
+bool syle_vm_host_safe() { note(safe); return true; }
+void syle_vm_host_fatal() { note(fail); fatal = true; }
 bool syle_ap_prime_lane(unsigned lane, unsigned id, unsigned *vector) {
     assert((lane == 0 && id == 2) || (lane == 1 && id == 1));
     note(prime, id);
@@ -157,6 +159,17 @@ int main() {
             auto dis = so; dis.nested_enabled = false; dis.nested_page = 0u; dis.host_selected = 0u; dis.selected_ap = 1u;
             assert(syle_rp_switch_vmcs(0x500u, 0x1000u, &dis) && sm.last_id == 1u && !sm.last_nested);
         }
+    }
+    {
+        auto &pool = *syle_hv_host_pool();
+        const unsigned saved_count = pool.count, saved_selected = pool.selected;
+        pool.count = 0; pool.selected = 3;
+        assert(syle_hv_selected_lane() == 0u);
+        pool.count = 2; pool.selected = 3;
+        assert(syle_hv_selected_lane() == 1u);
+        pool.selected = 2;
+        assert(syle_hv_selected_lane() == 0u);
+        pool.count = saved_count; pool.selected = saved_selected;
     }
     std::puts("Runtime AP group: production lane join, settle-all barrier, failed receipts and nested/normal exclusivity PASS");
 }
