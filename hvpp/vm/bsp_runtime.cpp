@@ -2,6 +2,8 @@
 #include "hv_access.h"
 #include "firmware_dispatch.h"
 #include "firmware_observe.h"
+#include "ap_runtime.h"
+#include "bsp_provider.h"
 #include "firmware_burst.h"
 #include "../support/diag.hpp"
 
@@ -13,14 +15,12 @@ extern "C" {
 void syle_round_failure(firmware_vm *, unsigned);
 bool firmware_bsp_group(syle_bsp_schedule, __uint128_t, lvs_result *);
 lvs_result firmware_bsp_enter(lvs_state *, const lvs_ops *);
-bool firmware_bsp_nested_register(uint64_t);
 bool firmware_bsp_nested_ready(const firmware_vm *);
 bool firmware_bsp_exception_pending(const firmware_vm *);
 bool firmware_bsp_exception_after(firmware_vm *, bool, uint32_t, uint32_t, uint32_t);
 void firmware_bsp_irq_accepted(unsigned);
 void firmware_bsp_tpr_readback(void);
 bool firmware_bsp_pic_after(firmware_vm *, bool, uint32_t, uint32_t, bool *);
-bool firmware_bsp_halt_after(bool, bool, bool);
 void firmware_bsp_wake(uint64_t);
 }
 
@@ -38,8 +38,14 @@ struct transaction {
 bool burst_eligible(void *context) {
     auto &tx = *static_cast<transaction *>(context);
     const auto &in = tx.in;
+    const auto nested_register = [](uint64_t reason) {
+        const auto read_ctx = [](void *, uint32_t field, uint64_t *value) {
+            return syle::vm::vmcs_read(field, value);
+        };
+        return syle_ap_nested_register_exit(reason, nullptr, read_ctx);
+    };
     return syle_nested_burst_eligible(tx.result, in.cpu->native.entry_status, *in.consumed, in.remaining,
-        &tx.burst_reason, syle::vm::vmcs_read, in.classify_nested_register ? firmware_bsp_nested_register : nullptr);
+        &tx.burst_reason, syle::vm::vmcs_read, in.classify_nested_register ? +nested_register : nullptr);
 }
 
 bool bsp_fail(firmware_vm *vm, unsigned line) {
@@ -170,8 +176,14 @@ bool settle(void *context) {
         return bsp_fail(in.platform, __LINE__);
     }
     if (in.halt_enabled && in.entered_halted) {
-        if (!firmware_bsp_halt_after(cpu.native.entry_status == 1 && !cpu.state.host_dirty &&
-            syle_vm_host_safe() && syle_vm_irq_identity(), staged, halt_receipt))
+        const syle_halt_io halt_io{
+            nullptr, false,
+            [](void *, uint32_t field, uint64_t *value) { return syle::vm::vmcs_read_traced(field, value); },
+            syle::vm::vmcs_irq_write,
+            [](void *) { (void)syle_bsp_native_commit_failed(); }
+        };
+        if (!syle_halt_after_entry(&cpu.halt, cpu.native.entry_status == 1 && !cpu.state.host_dirty &&
+            syle_vm_host_safe() && syle_vm_irq_identity(), staged, halt_receipt, &halt_io))
             return bsp_fail(in.platform, __LINE__);
         if (halt_receipt && !cpu.halt.halted)
             firmware_bsp_wake(in.halt_entry_event & 255);
@@ -201,7 +213,6 @@ bool syle_bsp_execute_entry(const syle_bsp_entry *in) {
 extern "C" {
 #include "../../hv/core/firmware_vm.h"
 #include "../../hv/firmware_irq_apic.h"
-#include "bsp_provider.h"
 #include "../support/diag_abi.h"
 
 syle_bsp_prepare_caps firmware_bsp_prepare_caps(void);

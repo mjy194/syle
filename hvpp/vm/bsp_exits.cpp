@@ -165,7 +165,11 @@ namespace syle::vm_runtime {
         void call_observe_halt(const fixture_bsp &b, uint64_t rip, uint64_t flags) { return b.observe_halt(rip, flags); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_observe_halt(const native_bsp &b) { (void)b; return b.state.observe_halt; }
-        void call_observe_halt(const native_bsp &b, uint64_t rip, uint64_t flags) { (void)b; return syle_bsp_native_observe_halt(rip, flags); }
+        void call_observe_halt(const native_bsp &b, uint64_t rip, uint64_t flags) {
+            if (b.state.observe_halt)
+                syle_diag_irq(SYLE_DIAG_IRQ_HALT, nullptr, 0, static_cast<unsigned>(flags), rip,
+                              b.vm.bsp.firmware_apic.device.apic.irq.tpr);
+        }
 #endif
         bool has_irq_write(const fixture_bsp &b) { return b.irq_write; }
 #ifdef SYLE_UEFI_BSP_PROVIDER

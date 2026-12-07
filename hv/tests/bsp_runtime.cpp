@@ -93,7 +93,7 @@ extern "C" lvs_result firmware_bsp_enter(lvs_state *state, const lvs_ops *ops) {
     snapshot();
     return LVS_EXIT;
 }
-extern "C" bool firmware_bsp_nested_register(uint64_t) { return false; }
+extern "C" bool syle_ap_nested_register_exit(uint64_t, void *, bool (*)(void *, uint32_t, uint64_t *)) { return false; }
 extern "C" bool firmware_bsp_nested_ready(const firmware_vm *) { return nested; }
 extern "C" bool syle_bsp_dispatch_receipt(firmware_vm *, uint64_t reason) { return reason == 17; }
 extern "C" bool firmware_bsp_exception_pending(const firmware_vm *) { return false; }
@@ -106,7 +106,7 @@ extern "C" void firmware_bsp_irq_accepted(unsigned vector) {
 extern "C" void firmware_bsp_tpr_readback() { assert(acknowledgments == 1 && !smp.cycle_exit_pending); }
 extern "C" bool syle_vm_lapic_accepted(unsigned, unsigned) { assert(false); return false; }
 extern "C" bool firmware_bsp_pic_after(firmware_vm *, bool, uint32_t, uint32_t, bool *) { assert(false); return false; }
-extern "C" bool firmware_bsp_halt_after(bool, bool, bool) { assert(false); return false; }
+extern "C" bool syle_halt_after_entry(fhl_state *, bool, bool, bool, const struct syle_halt_io *) { assert(false); return false; }
 extern "C" void firmware_bsp_wake(uint64_t) { assert(false); }
 bool cpu_local_events_valid(const vcpu_gp_event *, const vcpu_debug_pf *, const struct vcpu_event_commit *) { return true; }
 bool vcpu_event_commit(struct vcpu_event_commit *, guest_apic *, unsigned vector, bool proven, uint64_t reason,
@@ -176,6 +176,9 @@ bool firmware_bsp_idle_pic(firmware_vm *) { assert(false); return false; }
 bool firmware_bsp_console_poll() { assert(false); return false; }
 void firmware_bsp_branch(const char *) {}
 void syle_diag_set_quiet(bool) {}
+void syle_diag_finish() {}
+void syle_diag_text(const char *) {}
+void syle_diag_hex(uint64_t) {}
 bool syle_hv_write_lane(uint32_t lane, uint32_t field, uint64_t value) {
     assert(lane == 0 && field == 0x482e && value && native_prepare);
     ++timer_writes;

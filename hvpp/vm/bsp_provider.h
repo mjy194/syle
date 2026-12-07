@@ -25,7 +25,6 @@ bool syle_bsp_native_quiescent(void);
 bool syle_bsp_native_tsc_ready(void);
 bool syle_bsp_native_debug_gate(struct fcmd_gate *);
 bool syle_bsp_native_commit_failed(void);
-void syle_bsp_native_observe_halt(uint64_t, uint64_t);
 bool syle_bsp_native_instructions(struct firmware_vm *, const struct firmware_exit_frame *);
 bool syle_bsp_native_tsc(struct firmware_vm *, uint64_t, const struct firmware_exit_frame *);
 #ifdef __cplusplus

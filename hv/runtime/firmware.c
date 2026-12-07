@@ -248,9 +248,6 @@ static void perf_irq_event(const char *event,unsigned vector,unsigned source,uin
 static void perf_priority(const char *event,unsigned before,unsigned after,uint64_t rip){
  syle_diag_irq(SYLE_DIAG_IRQ_PRIORITY,event,0,before,rip,after);
 }
-static void perf_hlt(uint64_t rip,uint64_t flags){
- syle_diag_irq(SYLE_DIAG_IRQ_HALT,0,0,(unsigned)flags,rip,diag_tpr());
-}
 static void perf_wake(unsigned vector){
  syle_diag_irq(SYLE_DIAG_IRQ_WAKE,0,vector,0,firmware_vm.bsp.halt.resume_rip,diag_tpr());
 }
@@ -263,7 +260,6 @@ static void perf_early_mark(const char *stage);
 #else
 #define perf_irq_event(...) ((void)0)
 #define perf_priority(...) ((void)0)
-#define perf_hlt(...) ((void)0)
 #define perf_wake(...) ((void)0)
 #define perf_queue(...) ((void)0)
 #define perf_mark(stage) ((void)0)
@@ -695,17 +691,6 @@ static bool pause_read(void*x,uint32_t field,uint64_t*value){(void)x;return trac
 #endif
 #if defined(SYLE_FIRMWARE_HALT) || defined(SYLE_FIRMWARE_CONSOLE)
 #include "../../hvpp/vm/firmware_observe.h"
-#endif
-#ifdef SYLE_FIRMWARE_HALT
-static bool halt_read(void*x,uint32_t f,uint64_t*v){(void)x;return traced_rd(f,v);}
-static void halt_on_fatal(void*x){(void)x;mode_commit_failed();}
-static struct syle_halt_io firmware_halt_io(void){
- return (struct syle_halt_io){0,halt_supported,halt_read,irq_write,halt_on_fatal};
-}
-static bool halt_after_entry(bool proven,bool staged,bool accounted){
- struct syle_halt_io io=firmware_halt_io();
- return syle_halt_after_entry(&firmware_vm.bsp.halt,proven,staged,accounted,&io);
-}
 #endif
 #ifdef SYLE_FIRMWARE_CONSOLE
 #if defined(SYLE_FIRMWARE_CONSOLE_PROBE) || defined(SYLE_FIRMWARE_DISK_PROBE)
@@ -2825,7 +2810,7 @@ static bool firmware_ap_instruction_route(const char **step){
 static bool linux_clock_read_exit(uint64_t reason){
  return syle_ap_clock_read_exit(reason,0,rd_ctx);
 }
-#ifdef SYLE_NESTED_VMX
+#if defined(SYLE_NESTED_VMX) && defined(SYLE_RUNTIME_PARALLEL)
 static bool linux_nested_register_exit(uint64_t reason){
  return syle_ap_nested_register_exit(reason,0,rd_ctx);
 }
@@ -3486,13 +3471,6 @@ bool syle_bsp_native_quiescent(void){return dirty_admit();}
 bool syle_bsp_native_tsc_ready(void){return tsc_source_ready();}
 bool syle_bsp_native_debug_gate(struct fcmd_gate *gate){return de_gate(gate);}
 bool syle_bsp_native_commit_failed(void){return mode_commit_failed();}
-void syle_bsp_native_observe_halt(uint64_t rip,uint64_t flags){
-#if defined(SYLE_FIRMWARE_HALT) && defined(SYLE_BOOT_PERF)
- perf_hlt(rip,flags);
-#else
- (void)rip;(void)flags;
-#endif
-}
 bool syle_bsp_native_wbinvd_exit(const struct firmware_exit_frame *f){
  if(!firmware_instruction_admit(54,f))return false;
  const bool direct_fast_path=syle_mach_active_profile()->win_guest_policy;
@@ -3763,13 +3741,6 @@ bool firmware_bsp_nested_ready(const struct firmware_vm *vm){
  (void)vm;return false;
 #endif
 }
-bool firmware_bsp_nested_register(uint64_t reason){
-#if defined(SYLE_NESTED_VMX) && defined(SYLE_GUEST_SMP)
- return linux_nested_register_exit(reason);
-#else
- (void)reason;return false;
-#endif
-}
 bool firmware_bsp_exception_pending(const struct firmware_vm *vm){return firmware_exception_pending(vm);}
 bool firmware_bsp_exception_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
 #ifdef SYLE_FIRMWARE_DISK
@@ -3795,13 +3766,6 @@ bool firmware_bsp_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,u
  return disk_pic_after(vm,proven,reason,vector,receipt);
 #else
  (void)vm;(void)proven;(void)reason;(void)vector;(void)receipt;return false;
-#endif
-}
-bool firmware_bsp_halt_after(bool proven,bool staged,bool accounted){
-#ifdef SYLE_FIRMWARE_HALT
- return halt_after_entry(proven,staged,accounted);
-#else
- (void)proven;(void)staged;(void)accounted;return false;
 #endif
 }
 void firmware_bsp_wake(uint64_t vector){(void)vector;perf_wake(vector);}
