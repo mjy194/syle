@@ -177,6 +177,7 @@ namespace {
     using legacy_bridge = umach_c_access::bridge;
     alignas(legacy_bridge) constinit unsigned char legacy_storage[sizeof(legacy_bridge)]{};
     constinit legacy_bridge *legacy{};
+    constinit syle_vm_profile configured_profile{};
 
     void destroy_legacy() noexcept {
         legacy->~legacy_bridge();
@@ -211,8 +212,11 @@ bool syle_uefi_machine_configure(const syle_uefi_machine_config *cfg, void *ctx,
     legacy->quiesce_all = quiesce_all;
     legacy->flush_storage = flush_storage;
     legacy->release_all = release_all;
-    if (umach_c_access::conf(machine, *legacy, translated))
+    if (umach_c_access::conf(machine, *legacy, translated)) {
+        configured_profile = cfg->profile;
         return true;
+    }
+    configured_profile = {};
     destroy_legacy();
     return false;
 }
@@ -221,7 +225,18 @@ bool syle_uefi_machine_get_config(syle_uefi_machine_config *out) {
     if (!out || !syle_uefi_machine_is_configured())
         return false;
     const auto &c = machine.cur_conf();
-    *out = {{c.acpi_mode == acpi::full ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL},
+    syle_vm_profile profile = configured_profile;
+    profile.acpi_profile = c.acpi_mode == acpi::full ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL;
+    profile.cpu_count = c.vcpus;
+    profile.smp = c.vcpus > 1;
+    profile.nested = c.nested;
+    profile.pci_passthrough = c.pt;
+    profile.warm_restart = c.warm_rst;
+    profile.msr_bitmap = c.msr_bmp;
+    profile.high_ram = c.high_ram;
+    profile.tsc_sync = c.tsc_sync;
+    profile.s5_menu = c.s5_menu;
+    *out = {profile,
             c.vcpus, c.gen, c.nested, c.pt, c.warm_rst, syle_uefi_machine_storage_backend(),
             c.msr_bmp, c.high_ram, c.tsc_sync, c.s5_menu};
     return true;
@@ -550,9 +565,10 @@ extern "C" bool syle_uefi_project_profile(syle_uefi_control_profile *out, const 
     if (!out || !build || !lanes)
         return false;
     *out = {};
-    out->machine.profile.acpi_profile = build->full_pc_acpi ? SYLE_ACPI_PROFILE_FULL_PC : SYLE_ACPI_PROFILE_MINIMAL;
+    const syle_vm_profile projected = SYLE_VM_PROFILE_INIT_FROM_MACH(build, vcpus, nested);
+    out->machine.profile = projected;
     out->machine.vcpu_count = vcpus;
-    out->machine.nested_enabled = nested && build->nested_vmx;
+    out->machine.nested_enabled = projected.nested;
     out->machine.passthrough_enabled = build->passthrough_default;
     out->machine.allow_warm_reset = build->warm_restart;
     out->machine.msr_bmp = build->msr_bmp;

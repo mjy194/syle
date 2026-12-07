@@ -2,6 +2,8 @@
 
 #include "bsp_exits.h"
 #include "firmware_observe.h"
+#include "vm_profile.h"
+#include "vm_profile.h"
 
 /* Private assembly boundary for the scoped native provider. This record
  * contains no operations: native instructions call the named services. */
@@ -10,6 +12,7 @@ extern "C" {
 #endif
 struct firmware_vm;
 struct syle_bsp_native_state {
+    struct syle_vm_profile profile;
     uint64_t domain, ept_caps;
     uint32_t clock_cpu;
     unsigned cpu_count;

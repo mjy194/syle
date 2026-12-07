@@ -574,7 +574,12 @@ namespace {
         assert(!syle_uefi_machine_flush_storage());
         assert(!syle_uefi_machine_configure(nullptr, &probe, quiesce, flush, release));
         syle_uefi_machine_config cfg{{SYLE_ACPI_PROFILE_FULL_PC}, 128u, 45u, true, true, true, SYLE_STORAGE_LEGACY_VIRTIO};
+        cfg.profile.host_parallel = cfg.profile.runtime_smp = cfg.profile.native_irq_policy = true;
+        cfg.profile.graphics = cfg.profile.disk_writable = cfg.profile.halt = true;
         assert(syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
+        assert(syle_uefi_machine_get_config(&out) && out.profile.host_parallel && out.profile.runtime_smp &&
+               out.profile.native_irq_policy && out.profile.graphics && out.profile.disk_writable &&
+               out.profile.halt && out.profile.cpu_count == 128u && out.profile.nested);
         cfg.vcpu_count = 0u;
         assert(!syle_uefi_machine_configure(&cfg, &probe, quiesce, flush, release));
         cfg.vcpu_count = 129u;
@@ -811,12 +816,25 @@ namespace {
                                              sizeof(dir)));
         assert(max_size <= sizeof(tables));
 
-        // Verify explicit vm_profile presets and C ABI round-trip
+        // Verify explicit vm_profile presets, from_mach conversion, and C ABI round-trip
         constexpr auto min_p = syle::vm_profile::minimal();
         constexpr auto pc_p = syle::vm_profile::full_pc();
-        assert(min_p.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL);
-        assert(pc_p.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC);
-        assert(pc_p.to_c().acpi_profile == SYLE_ACPI_PROFILE_FULL_PC);
+        assert(min_p.acpi_profile == SYLE_ACPI_PROFILE_MINIMAL && !min_p.native_irq_policy);
+        assert(pc_p.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && pc_p.native_irq_policy && pc_p.tsc_sync);
+        constexpr auto pc_c = pc_p.to_c();
+        constexpr auto pc_rt = syle::vm_profile::from_c(pc_c);
+        assert(pc_rt.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && pc_rt.native_irq_policy && pc_rt.tsc_sync);
+        struct mock_mach {
+            bool host_parallel, runtime_smp, guest_smp, nested_vmx;
+            bool pci_passthrough, passthrough_default, graphics, persistent, full_pc_acpi;
+            bool warm_restart, win_guest_policy, msr_bmp, high_ram, tsc_sync, s5_menu;
+        };
+        constexpr mock_mach mm{true, true, true, true, true, false, true, true, true, true, true, true, true, true, true};
+        constexpr auto mp = syle::vm_profile::from_mach(mm);
+        assert(mp.acpi_profile == SYLE_ACPI_PROFILE_FULL_PC && mp.host_parallel && mp.runtime_smp &&
+               mp.smp && mp.nested && mp.pci_passthrough && mp.graphics && mp.disk_writable &&
+               mp.warm_restart && mp.native_irq_policy && mp.msr_bitmap && mp.high_ram &&
+               mp.tsc_sync && mp.s5_menu);
 
         // Verify C++20 l1_latency_monitor (retired from hv/firmware_l1_latency.inc)
         l1_latency lat{};

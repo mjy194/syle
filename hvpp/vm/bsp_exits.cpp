@@ -2,6 +2,7 @@
 #include "exception_handler.hpp"
 #include "firmware_observe.h"
 #include "hv_access.h"
+#include "vm_profile.hpp"
 #include "../support/diag.hpp"
 
 #include "ap_runtime.h"
@@ -21,7 +22,6 @@ extern "C" {
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/firmware_tsc_read.h"
 #include "../../hv/linux_external_irq.h"
-#include "../../hv/mach_profile.h"
 #ifdef SYLE_UEFI_BSP_PROVIDER
 #include "../../hv/core/firmware_vm.h"
 #include "bsp_provider.h"
@@ -33,7 +33,10 @@ extern "C" {
 namespace syle::vm_runtime {
     namespace {
         struct fixture_bsp : syle_bsp_exit_ops {
-            explicit fixture_bsp(const syle_bsp_exit_ops &ops) noexcept : syle_bsp_exit_ops(ops) {}
+            const syle::vm_profile profile;
+            explicit fixture_bsp(const syle_bsp_exit_ops &ops) noexcept
+                : syle_bsp_exit_ops(ops),
+                  profile(syle::vm_profile::from_c(ops.profile)) {}
             bool pause_value(uint32_t field, uint64_t *value) const {
                 return pause_read(const_cast<fixture_bsp *>(this), field, value);
             }
@@ -43,6 +46,7 @@ namespace syle::vm_runtime {
         struct native_bsp {
             firmware_vm &vm;
             const syle_bsp_native_state state;
+            const syle::vm_profile profile = syle::vm_profile::from_c(state.profile);
             firmware_memory *memory = vm.memory;
             ftsc_state *tsc = &vm.tsc;
             const syle_nested_ops *nested = state.nested ? &vm.nested_ops : nullptr;
@@ -204,16 +208,16 @@ namespace syle::vm_runtime {
         template <class B>
         bool cpuid_query(void *ctx, uint32_t leaf, uint32_t sub, cpu_cpuid_result *out) {
             auto &c = *static_cast<cpuid_call<B> *>(ctx);
-            const auto &profile = *syle_mach_active_profile();
+            const auto &profile = c.ops.profile;
             fcp_result r{};
             if (!has_query_cpuid(c.ops) || !call_query_cpuid(c.ops, leaf, sub, &r))
                 return false;
-            if (profile.guest_smp && (!has_trace_cpuid(c.ops) || !call_trace_cpuid(c.ops, leaf, sub, &r)))
-                syle_ap_cpu_identity(leaf, sub, 0, c.ops.cpu_count, profile.runtime_smp || profile.win_guest_policy,
+            if (profile.smp && (!has_trace_cpuid(c.ops) || !call_trace_cpuid(c.ops, leaf, sub, &r)))
+                syle_ap_cpu_identity(leaf, sub, 0, c.ops.cpu_count, profile.runtime_smp || profile.native_irq_policy,
                                      &r);
             if (c.ops.nested && leaf == 1)
                 r.c |= 1u << 5;
-            if (profile.win_guest_policy) {
+            if (profile.native_irq_policy) {
                 if (c.ops.identity)
                     win_report_cpu_identity(c.ops.identity, leaf, &r);
                 win_xstate_cpuid(leaf, sub, c.cpu.native.extra_cr4, c.cpu.mode.cr4, &r);
@@ -228,7 +232,7 @@ namespace syle::vm_runtime {
         template <class B>
         bool cpuid_write(void *ctx, uint32_t field, uint64_t value) {
             auto &c = *static_cast<cpuid_call<B> *>(ctx);
-            if (field == 0x681e && syle_mach_active_profile()->win_guest_policy)
+            if (field == 0x681e && c.ops.profile.native_irq_policy)
                 value = x86_flat_user_next_ip(c.frame.cs, c.frame.user_ar, value);
             return call_write(c.ops, field, value) || call_commit_failed(c.ops);
         }
@@ -242,7 +246,7 @@ namespace syle::vm_runtime {
             const cpu_instruction_io io{&c, nullptr, cpuid_write<B>, nullptr};
             if (!cpu_instruction_cpuid(&insn, &io, cpuid_query<B>))
                 return false;
-            if (syle_mach_active_profile()->win_guest_policy && (f.cs & 3) == 3)
+            if (o.profile.native_irq_policy && (f.cs & 3) == 3)
                 syle::diag::on_exit(SYLE_DIAG_FIRST_CPUID, f.rip);
             return true;
         }
@@ -268,7 +272,7 @@ namespace syle::vm_runtime {
                 } else
                     regs[i] = cpu.native.gpr[map[i]];
             }
-            const bool virtual_dr6 = syle_mach_active_profile()->win_guest_policy;
+            const bool virtual_dr6 = o.profile.native_irq_policy;
             if (virtual_dr6)
                 cpu.debug.single_step = (cpu.native.guest_dr6 & (1u << 14)) != 0;
             if (!fbd_apply(&cpu.debug, regs, f.rip, f.flags, f.q, static_cast<unsigned>(f.len), bytes, n, const_cast<B *>(&o),
@@ -280,7 +284,7 @@ namespace syle::vm_runtime {
                 return false;
             }
             if (virtual_dr6) {
-                if (syle_mach_active_profile()->win_guest_policy && (f.q & 0x17) == 0x16 && cpu.debug.single_step)
+                if (virtual_dr6 && (f.q & 0x17) == 0x16 && cpu.debug.single_step)
                     syle::diag::on_exit(SYLE_DIAG_FIRST_STEP, f.rip);
                 if ((f.q & 0x17) == 6)
                     cpu.native.guest_dr6 = UINT64_C(0xffff0ff0) | (uint64_t{cpu.debug.single_step} << 14);
@@ -300,7 +304,7 @@ namespace syle::vm_runtime {
         bool halt_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) {
             if (!o.halt_io)
                 return false;
-            if (syle_mach_active_profile()->runtime_smp && o.handoff && cpu.legacy_pic.active && !(f.flags & 0x200)) {
+            if (o.profile.runtime_smp && o.handoff && cpu.legacy_pic.active && !(f.flags & 0x200)) {
                 if (!o.bsp_halted || f.len != 1 || f.blocking || f.pending_debug || !call_write(o, 0x681e, f.rip + f.len))
                     return false;
                 *o.bsp_halted = true;
@@ -321,8 +325,8 @@ namespace syle::vm_runtime {
         bool pause_exit(firmware_vcpu_execution &cpu, const firmware_exit_frame &f, const B &o) {
             if (!has_pause(o) || !o.memory || !has_trace_hex(o) || !has_commit_failed(o))
                 return false;
-            const auto &profile = *syle_mach_active_profile();
-            if (profile.guest_smp && !cpu.irq_session.ready) {
+            const auto &profile = o.profile;
+            if (profile.smp && !cpu.irq_session.ready) {
                 if (!has_quiescent_gate(o) || !call_quiescent_gate(o))
                     return false;
             } else if (!cpu.irq_session.ready || !has_irq_identity(o) || !call_irq_identity(o))
@@ -361,7 +365,7 @@ namespace syle::vm_runtime {
             }
             if (result == FAT_FATAL)
                 call_commit_failed(o);
-            if (result == FAT_COMMITTED && profile.win_guest_policy && (f.cs & 3) == 3)
+            if (result == FAT_COMMITTED && profile.native_irq_policy && (f.cs & 3) == 3)
                 syle::diag::on_exit(SYLE_DIAG_FIRST_PAUSE, f.rip);
             return result == FAT_COMMITTED;
         }
@@ -398,7 +402,7 @@ namespace syle::vm_runtime {
             case 16:
                 return tsc_exit(cpu, 16, f, o);
             case 55: {
-                if (!syle_mach_active_profile()->win_guest_policy || f.len != 3 || !(cpu.mode.cr4 & FCM_OSXSAVE))
+                if (!o.profile.native_irq_policy || f.len != 3 || !(cpu.mode.cr4 & FCM_OSXSAVE))
                     return false;
                 const auto value = (uint64_t{static_cast<uint32_t>(cpu.native.gpr[3])} << 32) |
                                    static_cast<uint32_t>(cpu.native.gpr[0]);
@@ -407,7 +411,7 @@ namespace syle::vm_runtime {
                 return call_write(o, 0x681e, f.rip + f.len);
             }
             case 15: {
-                if (!syle_mach_active_profile()->win_guest_policy)
+                if (!o.profile.native_irq_policy)
                     return false;
                 const auto result =
                     gpm_retire_rdpmc(&cpu.native.pmu, cpu.native.pmu_available, cpu.native.gpr, f.cs & 3, cpu.mode.cr4,

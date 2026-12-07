@@ -841,14 +841,13 @@ extern "C" bool syle_ap_pause_exit(firmware_ap_cpu *ap, uint64_t len, const syle
         return false;
     if (!o->handoff)
         return true;
-    const auto &profile = *syle_mach_active_profile();
-    if (profile.win_guest_policy) {
+    if (o->native_irq_policy) {
         // Give another vCPU 50 us to release a repeated lock.
         if (ap->spin_rip == ap->last_rip)
             ap->spin_retry = o->reference + 500;
         ap->spin_rip = ap->last_rip;
     }
-    if (profile.runtime_smp && o->cpu_count > 8 && (real || !(trace.flags & 0x200)))
+    if (o->runtime_smp && o->cpu_count > 8 && (real || !(trace.flags & 0x200)))
         ap->pause_until = o->reference + (real ? 3000u : 1000u);
     return true;
 }

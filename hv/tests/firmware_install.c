@@ -61,8 +61,13 @@ int main(void) {
            dynamic.machine.passthrough_enabled && dynamic.machine.allow_warm_reset);
     assert(dynamic.machine.msr_bmp && !dynamic.machine.high_ram &&
            dynamic.machine.tsc_sync && dynamic.machine.s5_menu);
+    assert(syle_uefi_project_profile(&dynamic,&build,4,5,true) && dynamic.machine.vcpu_count==4 &&
+           dynamic.machine.nested_enabled && dynamic.machine.profile.cpu_count==4 &&
+           dynamic.machine.profile.smp && dynamic.machine.profile.nested &&
+           dynamic.machine.profile.tsc_sync && dynamic.machine.profile.host_parallel);
     assert(syle_uefi_project_profile(&dynamic,&build,4,5,false) && dynamic.machine.vcpu_count==4 &&
-           !dynamic.machine.nested_enabled);
+           !dynamic.machine.nested_enabled && !dynamic.machine.profile.nested &&
+           dynamic.machine.profile.cpu_count==4);
 
     assert(!syle_uefi_machine_install() && !bind_calls);
     disk_bytes = disk_data;

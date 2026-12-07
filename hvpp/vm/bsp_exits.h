@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include "../hv/arch_state.h"
 #include "../../hv/firmware_cpu_mode.h"
+#include "vm_profile.h"
+#include "vm_profile.h"
 
 
 #ifdef __cplusplus
@@ -34,6 +36,7 @@ struct syle_halt_io;
 
 struct syle_bsp_exit_ops {
     /* Borrowed from the currently selected BSP. */
+    struct syle_vm_profile profile;
     struct firmware_memory *memory;
     struct ftsc_state *tsc;
     const struct syle_nested_ops *nested;

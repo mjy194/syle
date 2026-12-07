@@ -172,6 +172,8 @@ extern "C" {
             bool handoff;
             bool (*read)(void *, uint32_t, uint64_t *);
             bool (*write)(void *, uint32_t, uint64_t);
+            bool runtime_smp;
+            bool native_irq_policy;
     };
     bool syle_ap_pause_exit(struct firmware_ap_cpu *, uint64_t len, const struct syle_ap_pause_ops *);
 

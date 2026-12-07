@@ -2454,8 +2454,9 @@ bool firmware_ap_pause_exit(uint64_t len){
 #ifdef SYLE_TRACE_L1_LATENCY
  if(l1_latency[firmware_vm.selected_ap].active)l1_latency[firmware_vm.selected_ap].pauses++;
 #endif
+ const struct syle_mach_profile *build=syle_mach_active_profile();
  const struct syle_ap_pause_ops ops={firmware_vm.memory,firmware_vm.bsp.firmware_apic.reference,
-     FW_CPU_COUNT,firmware_vm.smp.handoff,pause_read,pic_write};
+     FW_CPU_COUNT,firmware_vm.smp.handoff,pause_read,pic_write,build->runtime_smp,build->win_guest_policy};
  return syle_ap_pause_exit(&firmware_ap,len,&ops);
 }
 static bool firmware_ap_instruction_gp(void *ctx){(void)ctx;return firmware_ap_msr_gp();}
@@ -3318,9 +3319,17 @@ static bool bsp_query_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *r){
 static bool bsp_trace_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *r){return l1_latency_cpuid(0,leaf,sub,r);}
 #endif
 struct syle_bsp_native_state syle_bsp_get_native_state(const struct firmware_vm *vm){
+ const struct syle_mach_profile *build=syle_mach_active_profile();
  (void)vm;
+ const bool nested=
+#if defined(SYLE_FIRMWARE_DISK) && defined(SYLE_NESTED_VMX)
+  vm->nested_enabled;
+#else
+  false;
+#endif
+ const struct syle_vm_profile profile=SYLE_VM_PROFILE_INIT_FROM_MACH(build,FW_CPU_COUNT,nested);
  return (struct syle_bsp_native_state){
-  .domain=host_pool.bsp.host.vmcs.page,.ept_caps=host_pool.bsp.host.caps.ept,
+  .profile=profile,.domain=host_pool.bsp.host.vmcs.page,.ept_caps=host_pool.bsp.host.caps.ept,
   .clock_cpu=clock_source.properties.cpu,.cpu_count=FW_CPU_COUNT,
 #ifdef SYLE_FIRMWARE_PAUSE
   .pause=true,

@@ -204,7 +204,7 @@ int main() {
     fail_write = 1;
     cpu.native.gpr[1] = 0x55;
     assert(!syle_bsp_exit(&cpu, &f, &o) && commits == 1 && cpu.native.gpr[1] == 2);
-    profile.guest_smp = profile.runtime_smp = true;
+    o.profile.smp = o.profile.runtime_smp = true;
     cpu.native.gpr[0] = 1;
     cpu.native.gpr[2] = 0;
     syle_nested_ops nested_ops{};
@@ -213,7 +213,7 @@ int main() {
     assert(syle_bsp_exit(&cpu, &f, &o) && ((cpu.native.gpr[1] >> 16) & 255) == 4 && (cpu.native.gpr[2] & 32));
     win_cpu_identity brand{};
     brand.signature = 0xaabbccdd;
-    profile.win_guest_policy = true;
+    o.profile.native_irq_policy = true;
     o.identity = &brand;
     cpu.native.gpr[0] = 1;
     cpu.native.gpr[2] = 0;
@@ -282,7 +282,7 @@ int main() {
     assert(syle_bsp_exit(&cpu, &f, &o) && cpu.native.guest_xcr0 == 3);
     cpu.native.gpr[2] = 1;
     assert(syle_bsp_exit(&cpu, &f, &o) && gpes == 1 && cpu.gp.pending);
-    profile.win_guest_policy = false;
+    o.profile.native_irq_policy = false;
     assert(!syle_bsp_exit(&cpu, &f, &o) && gpes == 1);
     auto traced_read = [](void *, uint32_t k, uint64_t *v) { return read(k, v); };
     o.halt_io = &halt_io;
@@ -318,11 +318,11 @@ int main() {
     pause_result = FAT_COMMITTED;
     firmware_ap_cpu ap{};
     ap.last_rip = 0x1000;
-    const syle_ap_pause_ops p{&memory, 5000, 16, true, traced_read, irq_write};
+    syle_ap_pause_ops p{&memory, 5000, 16, true, traced_read, irq_write, true, false};
     assert(syle_ap_pause_exit(&ap, 2, &p) && real_pauses == 1 && ap.pause_until == 8000);
     ap.execution.mode.cr0 = 1;
     ap.pause_until = 0;
-    profile.win_guest_policy = true;
+    p.native_irq_policy = true;
     assert(syle_ap_pause_exit(&ap, 2, &p) && pauses == 3 && !ap.pause_until && !ap.spin_retry);
     pause_flags = 2;
     assert(syle_ap_pause_exit(&ap, 2, &p) && ap.pause_until == 6000 && ap.spin_retry == 5500);
