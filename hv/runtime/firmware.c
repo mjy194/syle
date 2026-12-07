@@ -2003,9 +2003,6 @@ static size_t ap_rt_io_fetch(void *ctx,uint64_t rip,uint8_t bytes[15]){
 static bool ap_rt_vmwrite(void *ctx,uint32_t field,uint64_t value){
  (void)ctx;return wr(field,value);
 }
-static bool linux_imcr_io(uint64_t g[15],uint64_t rip,uint64_t q,unsigned len){
- return syle_ap_imcr_io(g,rip,q,len,&firmware_vm.smp.imcr_index,&firmware_vm.smp.imcr,0,ap_rt_io_fetch,ap_rt_vmwrite);
-}
 static struct guest_apic *firmware_lapic(unsigned id){
  return id?&firmware_vm.aps[id-1].execution.lapic:&firmware_vm.bsp.lapic;
 }
@@ -2281,31 +2278,25 @@ static bool firmware_icr(const struct fmm_memory *m,const struct fat_exit *e){
 
 bool firmware_ap_mmio(void){
  const struct syle_hpet_clock_io clock=firmware_hpet_clock(&firmware_vm);
- const struct syle_dev_exit_dynamic dyn={
-  .vm=firmware_vm.vm_handle,.clock=&clock,
+ const struct syle_dev_exit_ap_mmio_dynamic dyn={
+  .shared={
+   .vm=firmware_vm.vm_handle,.clock=&clock,
 #ifdef SYLE_WINDOWS_GUEST
-  .ioapic_active=win_irq_active(),
+   .ioapic_active=win_irq_active(),
 #endif
- };
- const struct syle_bus_ap_mmio device=syle_dev_exit_ap_mmio_view(&firmware_dev_ctx,&dyn);
- const struct syle_ap_mmio ap={
-  .memory=firmware_vm.memory,.timer=&firmware_ap.timer,.lapic=&firmware_ap.execution.lapic,
+  },
+  .timer=&firmware_ap.timer,.lapic=&firmware_ap.execution.lapic,
   .gpr=firmware_ap.execution.native.gpr,.rip=firmware_ap.last_rip,.qualification=firmware_ap.last_qual,
   .epoch=firmware_vm.bsp.firmware_apic.epoch,.reference=firmware_vm.bsp.firmware_apic.reference,
-  .operand=&firmware_ap.last_operand,.value=&firmware_ap.mmio_value,.id=firmware_vm.selected_ap,
-  .advanced_ept=!!(host_pool.bsp.host.caps.ept&(UINT64_C(1)<<22)),.handoff=firmware_vm.smp.handoff,
-  .read=rd,.write=wr,.device=&device,.decode=firmware_apic_mov,
-  .vm=firmware_vm.vm_handle,.cpu_count=FW_CPU_COUNT,.allow_nmi=syle_mach_active_profile()->win_guest_policy,
-  .lookup=firmware_lapic,.delivered=ap_ipi_delivered,.origin=firmware_vm.bsp.firmware_apic.clock.timer.origin,
-  .backlog=&firmware_vm.smp.timer_backlog[firmware_vm.selected_ap],.svr_changes=&firmware_vm.smp.svr_changes,
+  .origin=firmware_vm.bsp.firmware_apic.clock.timer.origin,
+  .operand=&firmware_ap.last_operand,.value=&firmware_ap.mmio_value,
+  .backlog=&firmware_vm.smp.timer_backlog[firmware_vm.selected_ap],
 #ifdef SYLE_WINDOWS_GUEST
-  .tpr_shadow=firmware_ap.execution.tpr.value,.eoi=ap_lapic_eoi,
+  .tpr_shadow=firmware_ap.execution.tpr.value,
 #endif
-#if defined(SYLE_TRACE_L2_CLOCK) || defined(SYLE_TRACE_L1_LATENCY)
-  .timer_trace=ap_lapic_trace,
-#endif
+  .id=firmware_vm.selected_ap,.handoff=firmware_vm.smp.handoff,
  };
- return syle_ap_mmio_exit(&ap);
+ return syle_dev_exit_ap_mmio(&firmware_dev_ctx,&dyn);
 }
 static bool ap_reference(struct lhc_sample *s){
  return safe()&&clock_source.sample(clock_source.ctx,s)&&s->cpu==clock_source.properties.cpu&&
@@ -2493,7 +2484,6 @@ static bool firmware_ap_pio_device(void *ctx,enum vm_pio_device device,const str
 #ifdef SYLE_WINDOWS_GUEST
  case VM_PIO_RESET:return persistent_cpu_reset(&firmware_vm,g,ip,q,len);
 #endif
- case VM_PIO_IMCR:return linux_imcr_io(g,ip,q,len);
  case VM_PIO_CONFIG_PROBE:return persistent_cpu_config_probe(&firmware_vm,g,ip,q,len);
  case VM_PIO_DISK:return disk_cpu_io(&firmware_vm,g,ip,q,len,false);
  case VM_PIO_DISK_CONFIG:
@@ -3049,13 +3039,9 @@ static bool bsp_pio_handle(enum syle_uefi_port route,const struct firmware_exit_
  const uint64_t rip=f->rip,q=f->q,flags=f->flags;
  (void)port;
  const unsigned len=(unsigned)f->len;
- uint64_t *g=firmware_vm.bsp.native.gpr;
- (void)flags;(void)g;
+ (void)flags;
  switch(route){
 #if defined(SYLE_FIRMWARE_CONSOLE) && defined(SYLE_FIRMWARE_DISK)
-#ifdef SYLE_GUEST_SMP
- case SYLE_UEFI_IMCR:return linux_imcr_io(g,rip,q,len);
-#endif
  case SYLE_UEFI_ISA:{
   bool intercept_db=true;
 #ifdef SYLE_WINDOWS_GUEST
@@ -3138,6 +3124,18 @@ static void firmware_init_dev_context(void){
   .ap_fetch=firmware_ap_pio_fetch,.ap_scalar=firmware_ap_pio_scalar,
   .ap_disk_port=firmware_ap_disk_port,.ap_device=firmware_ap_pio_device,
   .icr_mmio=firmware_icr,.lapic_mmio=linux_bsp_mmio,
+  .imcr={&firmware_vm.smp.imcr_index,&firmware_vm.smp.imcr,0,ap_rt_io_fetch,ap_rt_vmwrite},
+  .ap_mmio={
+   .decode_apic=firmware_apic_mov,.lookup=firmware_lapic,.delivered=ap_ipi_delivered,
+   .svr_changes=&firmware_vm.smp.svr_changes,.cpu_count=FW_CPU_COUNT,
+   .allow_nmi=profile->win_guest_policy,.advanced_ept=!!(host_pool.bsp.host.caps.ept&(UINT64_C(1)<<22)),
+#ifdef SYLE_WINDOWS_GUEST
+   .eoi=ap_lapic_eoi,
+#endif
+#if defined(SYLE_TRACE_L2_CLOCK) || defined(SYLE_TRACE_L1_LATENCY)
+   .timer_trace=ap_lapic_trace,
+#endif
+  },
 #endif
 #ifdef SYLE_FIRMWARE_CONSOLE
   .console=true,.console_io=&console_store,

@@ -135,6 +135,8 @@ bool syle_uefi_pio_exit(const firmware_exit_frame *f, const syle_uefi_pio *o) {
     const auto al = static_cast<uint8_t>(o->gpr[0]);
     const bool configuration = port >= 0xcfc && port <= 0xcff;
     const auto handle = [&](syle_uefi_port route) {
+        if (route == SYLE_UEFI_IMCR && o->imcr_io)
+            return o->imcr_io(o->imcr_ctx, o->gpr, f->rip, q, static_cast<unsigned>(f->len));
         if (route == SYLE_UEFI_FWCFG && o->devices)
             return syle_uefi_fwcfg(o,f);
         if (route == SYLE_UEFI_PS2 && o->ps2_ops)

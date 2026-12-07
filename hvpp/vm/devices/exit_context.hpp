@@ -14,6 +14,7 @@ namespace syle::vm_devices {
         cfg.pit2 = profile.native_irq_policy;
         cfg.rtc = profile.native_irq_policy;
         cfg.passthrough = profile.pci_passthrough;
+        cfg.ap_mmio.allow_nmi = profile.native_irq_policy;
     }
 
     /* Non-copyable, non-movable per-VM device exit routing context.
@@ -40,6 +41,12 @@ namespace syle::vm_devices {
                 return _ctx.initialized;
             }
 
+            [[nodiscard]] bool handle_imcr(uint64_t g[15], uint64_t rip, uint64_t qualification,
+                                           unsigned len) const & noexcept {
+                return syle_dev_exit_handle_imcr(&_ctx, g, rip, qualification, len);
+            }
+            bool handle_imcr(uint64_t[15], uint64_t, uint64_t, unsigned) const && = delete;
+
             [[nodiscard]] bool bsp_pio(const firmware_exit_frame &f, const syle_dev_exit_dynamic &dyn) const & noexcept {
                 return syle_dev_exit_bsp_pio(&_ctx, &f, &dyn);
             }
@@ -64,6 +71,11 @@ namespace syle::vm_devices {
             }
             struct syle_bus_ap_mmio ap_mmio_view(const syle_dev_exit_dynamic &) const && = delete;
             struct syle_bus_ap_mmio ap_mmio_view(const syle_dev_exit_dynamic &&) const & = delete;
+
+            [[nodiscard]] bool ap_mmio(const syle_dev_exit_ap_mmio_dynamic &dyn) const & noexcept {
+                return syle_dev_exit_ap_mmio(&_ctx, &dyn);
+            }
+            bool ap_mmio(const syle_dev_exit_ap_mmio_dynamic &) const && = delete;
 
             const syle_dev_exit_context &raw() const & noexcept {
                 return _ctx;

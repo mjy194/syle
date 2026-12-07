@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../ap_runtime.h"
 #include "../bus_legacy.h"
 #include "../uefi_exits.h"
 #include "pio_router.h"
@@ -12,6 +13,29 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Mainboard IMCR (0x22/0x23) control port wiring shared by BSP and AP exits. */
+struct syle_dev_exit_imcr {
+    uint8_t *index;
+    uint8_t *value;
+    void *ctx;
+    size_t (*fetch)(void *, uint64_t, uint8_t[15]);
+    bool (*write)(void *, uint32_t, uint64_t);
+};
+
+/* Per-VM static AP vCPU-private LAPIC/ICR MMIO wiring. */
+struct syle_dev_exit_ap_mmio_static {
+    bool (*decode_apic)(const struct fmm_memory *, const struct fat_exit *, const uint64_t *,
+                        struct guest_mmio_mov *);
+    struct guest_apic *(*lookup)(unsigned);
+    void (*delivered)(unsigned, unsigned, unsigned, bool, bool);
+    unsigned *svr_changes;
+    bool (*eoi)(unsigned);
+    void (*timer_trace)(unsigned, const struct guest_apic *, uint64_t, uint64_t);
+    unsigned cpu_count;
+    bool allow_nmi;
+    bool advanced_ept;
+};
 
 /* Per-VM static device exit wiring initialized once during runtime assembly.
  * Contains zero compile-time guest OS macros; all capabilities and routes are data. */
@@ -60,6 +84,9 @@ struct syle_dev_exit_static {
     void (*trace)(const char *);
     void (*number)(uint64_t);
 
+    struct syle_dev_exit_imcr imcr;
+    struct syle_dev_exit_ap_mmio_static ap_mmio;
+
     uint64_t ept_caps;
     bool smp;
     bool ps2;
@@ -91,6 +118,21 @@ struct syle_dev_exit_dynamic {
     bool ioapic_active;
 };
 
+/* Per-exit AP MMIO dynamic snapshot separating shared device state from vCPU-private LAPIC state. */
+struct syle_dev_exit_ap_mmio_dynamic {
+    struct syle_dev_exit_dynamic shared;
+    struct ft100_mmio *timer;
+    struct guest_apic *lapic;
+    uint64_t *gpr;
+    uint64_t rip, qualification, epoch, reference, origin;
+    uint64_t *operand;
+    uint32_t *value;
+    uint64_t *backlog;
+    volatile uint8_t *tpr_shadow;
+    unsigned id;
+    bool handoff;
+};
+
 struct syle_dev_exit_context {
     struct syle_dev_exit_static cfg;
     bool initialized;
@@ -100,6 +142,8 @@ struct syle_dev_exit_context {
 bool syle_dev_exit_context_init(struct syle_dev_exit_context *ctx, const struct syle_dev_exit_static *cfg);
 void syle_dev_exit_context_reset(struct syle_dev_exit_context *ctx);
 
+bool syle_dev_exit_handle_imcr(const struct syle_dev_exit_context *ctx, uint64_t g[15], uint64_t rip,
+                               uint64_t qualification, unsigned len);
 bool syle_dev_exit_bsp_pio(const struct syle_dev_exit_context *ctx, const struct firmware_exit_frame *f,
                            const struct syle_dev_exit_dynamic *dyn);
 bool syle_dev_exit_ap_pio(const struct syle_dev_exit_context *ctx, const struct cpu_instruction *i,
@@ -108,6 +152,8 @@ bool syle_dev_exit_bsp_mmio(const struct syle_dev_exit_context *ctx, const struc
                             const struct syle_dev_exit_dynamic *dyn);
 struct syle_bus_ap_mmio syle_dev_exit_ap_mmio_view(const struct syle_dev_exit_context *ctx,
                                                    const struct syle_dev_exit_dynamic *dyn);
+bool syle_dev_exit_ap_mmio(const struct syle_dev_exit_context *ctx,
+                           const struct syle_dev_exit_ap_mmio_dynamic *dyn);
 
 #ifdef __cplusplus
 }

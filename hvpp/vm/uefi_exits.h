@@ -46,6 +46,8 @@ struct syle_uefi_pio {
     bool (*retiring)(uint64_t,uint64_t,uint64_t,bool *);
     bool (*pt_port)(uint64_t,bool);
     bool (*write)(uint32_t,uint64_t);
+    void *imcr_ctx;
+    bool (*imcr_io)(void *,uint64_t *,uint64_t,uint64_t,unsigned);
     bool (*handle)(enum syle_uefi_port,const struct firmware_exit_frame *,unsigned);
     void (*trace)(const char *);
 };
