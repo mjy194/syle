@@ -102,6 +102,45 @@ struct syle_guest_failure_view {
 };
 void syle_report_guest_failure(const struct syle_guest_failure_view *v);
 
+struct syle_pte_walk_view {
+    bool valid;
+    bool mode_ok, canonical, read_ok, write_ok;
+    uint64_t read_gpa, read_attributes, write_gpa, write_attributes;
+    unsigned stop;
+    unsigned count;
+    uint64_t entry_gpa[4];
+    uint64_t entry_value[4];
+};
+
+struct syle_apic_id_diag_view {
+    uint64_t rip;
+    size_t (*io_fetch)(uint64_t, uint8_t[15]);
+    bool decoded;
+    uint64_t decoded_linear, next_rip;
+    uint64_t observed_gla, observed_gpa;
+    uint64_t cr0, cr3, cr4, efer;
+    bool advanced_ept_info;
+    struct syle_pte_walk_view walk;
+};
+void syle_report_apic_id_diag(const struct syle_apic_id_diag_view *v);
+
+struct syle_irq_lvt_diag_view {
+    uint64_t rip;
+    size_t (*io_fetch)(uint64_t, uint8_t[15]);
+    bool decoded;
+    unsigned width, reg;
+    bool write;
+    uint64_t store_value, linear, next_rip;
+    uint64_t observed_gla, observed_gpa;
+    uint64_t rflags, blocking, pending_debug, entry_event;
+    uint64_t regs[16];
+    uint64_t timer_last, timer_origin, timer_deadline, timer_period, timer_expirations;
+    bool timer_pending, timer_isr, timer_reserved, timer_terminal;
+    uint64_t active_attempt, source_epoch;
+    struct syle_pte_walk_view walk;
+};
+void syle_report_irq_lvt_diag(const struct syle_irq_lvt_diag_view *v);
+
 #ifdef __cplusplus
 }
 #endif

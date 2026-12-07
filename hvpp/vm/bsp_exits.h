@@ -82,6 +82,19 @@ bool syle_bsp_wbinvd_exit(struct fwb_state *cache, bool *cache_attempted,
                           const struct firmware_exit_frame *frame,
                           const struct syle_bsp_wbinvd_ops *ops);
 
+struct syle_bsp_profile_msr_ops {
+    void *ctx;
+    int (*pmu_msr)(void *ctx, uint32_t id, bool write, uint64_t *value);
+    bool (*pat_types_valid)(uint64_t value);
+    int (*model_msr)(void *ctx, uint32_t id, bool write, uint64_t *value, bool *mtrr_dirty);
+    bool (*refresh_mtrr_types)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+    bool (*wr)(uint32_t field, uint64_t value);
+    bool (*inject_gp)(void *ctx, uint64_t flags);
+};
+int syle_bsp_profile_msr(uint64_t reason, const struct firmware_exit_frame *frame,
+                         uint64_t gpr[15], const struct syle_bsp_profile_msr_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif

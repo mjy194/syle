@@ -587,6 +587,56 @@ extern "C" bool syle_bsp_wbinvd_exit(fwb_state *cache, bool *cache_attempted,
     return result;
 }
 
+namespace syle::vm_runtime {
+int bsp_profile_msr(uint64_t reason, const firmware_exit_frame &frame, uint64_t gpr[15],
+                    const syle_bsp_profile_msr_ops &ops) noexcept {
+    if (!gpr || !ops.rd || !ops.wr || !ops.inject_gp)
+        return -1;
+    if ((reason != 31u && reason != 32u) || frame.len != 2u || frame.q != 0u)
+        return 0;
+    const uint32_t id = static_cast<uint32_t>(gpr[2]);
+    const bool write = (reason == 32u);
+    uint64_t value = (static_cast<uint64_t>(static_cast<uint32_t>(gpr[3])) << 32u) |
+                     static_cast<uint32_t>(gpr[0]);
+    int result = 0;
+    if (ops.pmu_msr)
+        result = ops.pmu_msr(ops.ctx, id, write, &value);
+    if (result == 0) {
+        if (id == 0x277u) {
+            if (write && (!ops.pat_types_valid || !ops.pat_types_valid(value)))
+                return ops.inject_gp(ops.ctx, frame.flags) ? 1 : -1;
+            if (write ? !ops.wr(0x2804u, value) : !ops.rd(0x2804u, &value))
+                return -1;
+            result = 1;
+        } else if (ops.model_msr) {
+            bool mtrr_dirty = false;
+            result = ops.model_msr(ops.ctx, id, write, &value, &mtrr_dirty);
+            if (result > 0 && write && id >= 0x200u && id <= 0x2ffu && mtrr_dirty) {
+                if (!ops.refresh_mtrr_types || !ops.refresh_mtrr_types(ops.ctx))
+                    return -1;
+            }
+        }
+    }
+    if (result < 0)
+        return ops.inject_gp(ops.ctx, frame.flags) ? 1 : -1;
+    if (result > 0) {
+        if (!ops.wr(0x681eu, frame.rip + frame.len))
+            return -1;
+        if (!write) {
+            gpr[0] = static_cast<uint32_t>(value);
+            gpr[3] = static_cast<uint32_t>(value >> 32u);
+        }
+        return 1;
+    }
+    return 0;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" int syle_bsp_profile_msr(uint64_t reason, const struct firmware_exit_frame *frame,
+                                    uint64_t gpr[15], const struct syle_bsp_profile_msr_ops *ops) {
+    return (frame && ops) ? syle::vm_runtime::bsp_profile_msr(reason, *frame, gpr, *ops) : -1;
+}
+
 #ifdef SYLE_UEFI_BSP_PROVIDER
 extern "C" bool syle_bsp_native_instructions(firmware_vm *vm, const firmware_exit_frame *frame) {
     return vm && frame && syle::vm_runtime::dispatch_bsp(vm->bsp, *frame, syle::vm_runtime::native_bsp(*vm));

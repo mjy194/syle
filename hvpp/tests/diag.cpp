@@ -16,7 +16,7 @@ void log(const char *s){
     std::memcpy(log_buffer+used,s,n+1);
     used+=n;
 }
-void hex(uint64_t v){assert(v<=128);log(v==16?"0x10":"[hex]");}
+void hex(uint64_t v){assert(v<=4096);log(v==16?"0x10":"[hex]");}
 void drain(){++drains;}
 void emit(uint8_t b){assert(b==42);++bytes;}
 uint64_t tsc(){return tick;}
@@ -81,5 +81,18 @@ int main(){
     clear();d::reset();d::quiet(true);
     syle_report_io_instruction_diag(0x1234,fake_io_fetch);
     assert(raw_log_calls==0&&used==0);
+    clear();raw_log_calls=0;d::reset();d::quiet(false);assert(d::start()&&d::defer());
+    syle_apic_id_diag_view av{};
+    av.rip=0x20;av.io_fetch=fake_io_fetch;av.decoded=true;av.walk.valid=true;av.walk.count=1;
+    av.walk.entry_gpa[0]=0x30;av.walk.entry_value[0]=0x7;
+    syle_report_apic_id_diag(&av);
+    syle_irq_lvt_diag_view lv{};
+    lv.rip=0x24;lv.io_fetch=fake_io_fetch;lv.decoded=true;lv.walk.valid=true;lv.walk.count=1;
+    lv.active_attempt=9;lv.walk.entry_gpa[0]=0x40;lv.walk.entry_value[0]=0x5;
+    syle_report_irq_lvt_diag(&lv);
+    assert(raw_log_calls==0&&used==0);
+    d::finish();
+    assert(raw_log_calls==0&&has("APIC_ID_diag")&&has("APIC_ID_walk")&&has("APIC_ID_PTE")&&
+           has("LVT_same_diag")&&has("LVT_gpr")&&has("LVT_live")&&has("active_attempt=0x0000000000000009")&&has("LVT_walk")&&has("LVT_PTE"));
     return 0;
 }

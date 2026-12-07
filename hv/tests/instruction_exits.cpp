@@ -326,6 +326,54 @@ int main() {
     pause_result = FAT_REJECTED;
     ap.pause_until = 0;
     assert(!syle_ap_pause_exit(&ap, 2, &p) && !ap.pause_until);
+    {
+        uint64_t gpr[15]{};
+        firmware_exit_frame mf{};
+        mf.rip = 0x8000; mf.len = 2; mf.q = 0; mf.flags = 0x202;
+        struct { uint64_t pat = 0x1122334455667788ULL; uint64_t rip = 0; unsigned gps = 0, refreshes = 0; bool refresh_ok = true; } st{};
+        static decltype(&st) g_st = nullptr;
+        g_st = &st;
+        syle_bsp_profile_msr_ops mops{};
+        mops.ctx = &st;
+        mops.pmu_msr = [](void *, uint32_t id, bool write, uint64_t *v) -> int {
+            if (id == 0x186u) { if (!write) *v = 0xabcdu; return 1; }
+            if (id == 0x187u) return -1;
+            return 0;
+        };
+        mops.pat_types_valid = [](uint64_t v) -> bool { return v != 0xbadu; };
+        mops.model_msr = [](void *, uint32_t id, bool write, uint64_t *v, bool *dirty) -> int {
+            if (id == 0x200u) { *dirty = true; if (!write) *v = 0x42u; return 1; }
+            return 0;
+        };
+        mops.refresh_mtrr_types = [](void *c) -> bool {
+            auto *s = static_cast<decltype(&st)>(c); ++s->refreshes; return s->refresh_ok;
+        };
+        mops.rd = [](uint32_t f, uint64_t *v) -> bool { if (f == 0x2804u) { *v = g_st->pat; return true; } return false; };
+        mops.wr = [](uint32_t f, uint64_t v) -> bool {
+            if (f == 0x2804u) { g_st->pat = v; return true; }
+            if (f == 0x681eu) { g_st->rip = v; return true; }
+            return false;
+        };
+        mops.inject_gp = [](void *c, uint64_t) -> bool { ++static_cast<decltype(&st)>(c)->gps; return true; };
+
+        assert(syle_bsp_profile_msr(10, &mf, gpr, &mops) == 0);
+        gpr[2] = 0x186u;
+        assert(syle_bsp_profile_msr(31, &mf, gpr, &mops) == 1 && gpr[0] == 0xabcdu && gpr[3] == 0 && st.rip == 0x8002);
+        gpr[2] = 0x187u;
+        assert(syle_bsp_profile_msr(31, &mf, gpr, &mops) == 1 && st.gps == 1);
+        gpr[2] = 0x277u;
+        assert(syle_bsp_profile_msr(31, &mf, gpr, &mops) == 1 && gpr[0] == 0x55667788u && gpr[3] == 0x11223344u);
+        gpr[0] = 0xbadu; gpr[3] = 0;
+        assert(syle_bsp_profile_msr(32, &mf, gpr, &mops) == 1 && st.gps == 2);
+        gpr[0] = 0x06060606u; gpr[3] = 0x06060606u;
+        assert(syle_bsp_profile_msr(32, &mf, gpr, &mops) == 1 && st.pat == 0x0606060606060606ULL);
+        gpr[2] = 0x200u;
+        assert(syle_bsp_profile_msr(32, &mf, gpr, &mops) == 1 && st.refreshes == 1);
+        st.refresh_ok = false;
+        assert(syle_bsp_profile_msr(32, &mf, gpr, &mops) == -1 && st.refreshes == 2);
+        gpr[2] = 0x9999u;
+        assert(syle_bsp_profile_msr(31, &mf, gpr, &mops) == 0);
+    }
     std::puts(
         "BSP exits: real CPUID/DR/XSETBV handlers, nested/TSC gates, BSP wait-mode retirement, and AP PAUSE pacing "
         "PASS");

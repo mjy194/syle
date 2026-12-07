@@ -313,6 +313,92 @@ void report_guest_failure(const syle_guest_failure_view &v) noexcept {
     log_text(" rdx="); log_hex(v.rdx); log_text("\n");
 }
 
+void report_apic_id_diag(const syle_apic_id_diag_view &v) noexcept {
+    report_io_instruction_diag(v.rip, v.io_fetch);
+    syle::diag::text("OVMF.CACHE_KVM APIC_ID_diag decoded="); syle::diag::hex(v.decoded);
+    if (v.decoded) {
+        syle::diag::text(" decoded_linear="); syle::diag::hex(v.decoded_linear);
+        syle::diag::text(" next_rip="); syle::diag::hex(v.next_rip);
+    }
+    syle::diag::text(" observed_gla="); syle::diag::hex(v.observed_gla);
+    syle::diag::text(" observed_gpa="); syle::diag::hex(v.observed_gpa);
+    syle::diag::text(" cr0="); syle::diag::hex(v.cr0);
+    syle::diag::text(" cr3="); syle::diag::hex(v.cr3);
+    syle::diag::text(" cr4="); syle::diag::hex(v.cr4);
+    syle::diag::text(" efer="); syle::diag::hex(v.efer);
+    syle::diag::text(" advanced="); syle::diag::hex(v.advanced_ept_info);
+    syle::diag::text("\n");
+    if (v.walk.valid) {
+        syle::diag::text("OVMF.CACHE_KVM APIC_ID_walk mode="); syle::diag::hex(v.walk.mode_ok);
+        syle::diag::text(" canonical="); syle::diag::hex(v.walk.canonical);
+        syle::diag::text(" read_ok="); syle::diag::hex(v.walk.read_ok);
+        syle::diag::text(" read_gpa="); syle::diag::hex(v.walk.read_gpa);
+        syle::diag::text(" attrs="); syle::diag::hex(v.walk.read_attributes);
+        syle::diag::text(" write_ok="); syle::diag::hex(v.walk.write_ok);
+        syle::diag::text(" write_gpa="); syle::diag::hex(v.walk.write_gpa);
+        syle::diag::text(" write_attrs="); syle::diag::hex(v.walk.write_attributes);
+        syle::diag::text(" stop="); syle::diag::hex(v.walk.stop);
+        syle::diag::text("\n");
+        const unsigned limit = v.walk.count < 4u ? v.walk.count : 4u;
+        for (unsigned i = 0; i < limit; ++i) {
+            syle::diag::text("OVMF.CACHE_KVM APIC_ID_PTE level="); syle::diag::hex(i);
+            syle::diag::text(" entry_gpa="); syle::diag::hex(v.walk.entry_gpa[i]);
+            syle::diag::text(" value="); syle::diag::hex(v.walk.entry_value[i]);
+            syle::diag::text("\n");
+        }
+    }
+}
+
+void report_irq_lvt_diag(const syle_irq_lvt_diag_view &v) noexcept {
+    report_io_instruction_diag(v.rip, v.io_fetch);
+    syle::diag::text("OVMF.IRQ LVT_same_diag decoded="); syle::diag::hex(v.decoded);
+    if (v.decoded) {
+        syle::diag::text(" width="); syle::diag::hex(v.width);
+        syle::diag::text(" write="); syle::diag::hex(v.write);
+        syle::diag::text(" reg="); syle::diag::hex(v.reg);
+        syle::diag::text(" value="); syle::diag::hex(v.store_value);
+        syle::diag::text(" linear="); syle::diag::hex(v.linear);
+        syle::diag::text(" next_rip="); syle::diag::hex(v.next_rip);
+    }
+    syle::diag::text(" observed_gla="); syle::diag::hex(v.observed_gla);
+    syle::diag::text(" observed_gpa="); syle::diag::hex(v.observed_gpa);
+    syle::diag::text(" flags="); syle::diag::hex(v.rflags);
+    syle::diag::text(" blocking="); syle::diag::hex(v.blocking);
+    syle::diag::text(" debug="); syle::diag::hex(v.pending_debug);
+    syle::diag::text(" entry="); syle::diag::hex(v.entry_event);
+    syle::diag::text("\n");
+    for (unsigned i = 0; i < 16u; ++i) {
+        syle::diag::text("OVMF.IRQ LVT_gpr index="); syle::diag::hex(i);
+        syle::diag::text(" value="); syle::diag::hex(v.regs[i]);
+    }
+    syle::diag::text("OVMF.IRQ LVT_live fixed_value20020 last="); syle::diag::hex(v.timer_last);
+    syle::diag::text(" origin="); syle::diag::hex(v.timer_origin);
+    syle::diag::text(" deadline="); syle::diag::hex(v.timer_deadline);
+    syle::diag::text(" period="); syle::diag::hex(v.timer_period);
+    syle::diag::text(" expirations="); syle::diag::hex(v.timer_expirations);
+    syle::diag::text(" pending="); syle::diag::hex(v.timer_pending);
+    syle::diag::text(" ISR="); syle::diag::hex(v.timer_isr);
+    syle::diag::text(" reserved="); syle::diag::hex(v.timer_reserved);
+    syle::diag::text(" active_attempt="); syle::diag::hex(v.active_attempt);
+    syle::diag::text(" terminal="); syle::diag::hex(v.timer_terminal);
+    syle::diag::text(" source_epoch="); syle::diag::hex(v.source_epoch);
+    syle::diag::text("\n");
+    if (v.walk.valid) {
+        syle::diag::text("OVMF.IRQ LVT_walk mode="); syle::diag::hex(v.walk.mode_ok);
+        syle::diag::text(" read_ok="); syle::diag::hex(v.walk.read_ok);
+        syle::diag::text(" write_ok="); syle::diag::hex(v.walk.write_ok);
+        syle::diag::text(" write_gpa="); syle::diag::hex(v.walk.write_gpa);
+        syle::diag::text(" write_attrs="); syle::diag::hex(v.walk.write_attributes);
+        syle::diag::text(" stop="); syle::diag::hex(v.walk.stop);
+        syle::diag::text(" VARS_backing_inapplicable\n");
+        const unsigned limit = v.walk.count < 4u ? v.walk.count : 4u;
+        for (unsigned i = 0; i < limit; ++i) {
+            syle::diag::text("OVMF.IRQ LVT_PTE gpa="); syle::diag::hex(v.walk.entry_gpa[i]);
+            syle::diag::text(" value="); syle::diag::hex(v.walk.entry_value[i]);
+        }
+    }
+}
+
 }  // namespace syle::mach_report
 
 extern "C" {
@@ -385,6 +471,14 @@ void syle_report_smp_failure(const struct syle_smp_failure_view *v) {
 
 void syle_report_guest_failure(const struct syle_guest_failure_view *v) {
     if (v) syle::mach_report::report_guest_failure(*v);
+}
+
+void syle_report_apic_id_diag(const struct syle_apic_id_diag_view *v) {
+    if (v) syle::mach_report::report_apic_id_diag(*v);
+}
+
+void syle_report_irq_lvt_diag(const struct syle_irq_lvt_diag_view *v) {
+    if (v) syle::mach_report::report_irq_lvt_diag(*v);
 }
 
 }  // extern "C"
