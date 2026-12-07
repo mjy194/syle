@@ -3,6 +3,13 @@
 
 #include "bus.hpp"
 
+namespace syle {
+    class vclock;
+    namespace vm_devices {
+        class vdev;
+    }
+}  // namespace syle
+
 namespace syle::vm_detail {
 
     /* Private adapter for existing device and retirement services. The bus
@@ -19,8 +26,20 @@ namespace syle::vm_detail {
             bool (*advance)(const bus_binding &, uint64_t) noexcept {};
             bool *tick_failed{};
 
+            struct vdev_adapter {
+                    vm_devices::vdev *dev{};
+                    const vclock *clock{};
+                    uint64_t now_ns{};
+                    bool tick_failed{};
+            };
+            vdev_adapter vdev_ctx{};
+
             void bind(bus &b) const & noexcept {
                 b._binding = this;
+            }
+            void unbind(bus &b) const noexcept {
+                if (b._binding == this)
+                    b._binding = nullptr;
             }
             void bind(bus &) const && = delete;
     };

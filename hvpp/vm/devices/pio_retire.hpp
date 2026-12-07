@@ -28,6 +28,13 @@ namespace syle::vm_devices {
             bool immediate;
     };
 
+    struct pio_scalar_decoded {
+            uint16_t port;
+            uint8_t width;
+            bool write;
+            bool immediate;
+    };
+
     constexpr bool is_canonical(uint64_t x) noexcept {
         return (x >> 47) == 0 || (x >> 47) == 0x1ffff;
     }
@@ -56,6 +63,27 @@ namespace syle::vm_devices {
             return false;
 
         out = {port, write, immediate};
+        return true;
+    }
+
+    /* Decode a CPL0 scalar IN/OUT exit (1/2/4 bytes, reason 30). */
+    inline bool decode_pio_scalar(const pio_exit &ex, uint64_t rdx, pio_scalar_decoded &out) noexcept {
+        if (ex.cpl != 0 || ex.reason != 30 || (ex.qualification & ~UINT64_C(0xffff004f)))
+            return false;
+        const unsigned size = static_cast<unsigned>(ex.qualification & 7u);
+        if (size != 0u && size != 1u && size != 3u)
+            return false;
+        const uint8_t width = static_cast<uint8_t>(size + 1u);
+        const bool immediate = (ex.qualification & 64u) != 0;
+        const bool write = (ex.qualification & 8u) == 0;
+        const uint16_t port = static_cast<uint16_t>(ex.qualification >> 16);
+        if (!ex.len || ex.len > 15u || !valid_rip_span(ex.rip, ex.len))
+            return false;
+        if (!immediate && static_cast<uint16_t>(rdx) != port)
+            return false;
+        if (immediate && port > 255u)
+            return false;
+        out = {port, width, write, immediate};
         return true;
     }
 

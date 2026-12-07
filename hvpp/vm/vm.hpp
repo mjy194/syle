@@ -2,7 +2,7 @@
 #define SYLE_CORE_VM_HPP
 
 #include "guest_control.h"
-#include "bus.hpp"
+#include "bus_binding.hpp"
 #include "../support/object_slot.hpp"
 #include "../support/runtime_gate.hpp"
 #include "devices/vdev.hpp"
@@ -240,12 +240,34 @@ namespace syle {
                         s.request_poweroff(s.ctx);
                     };
                 auto &device = _owned_devices.construct();
-                vm_devices::device_bindings bindings{devs.pit2, devs.uart,       devs.pic,       devs.legacy,
-                                                     devs.hpet, devs.hpet_deliv, devs.hpet_guard};
+                vm_devices::device_bindings bindings{
+                    devs.pit2,         devs.uart,          devs.pic,          devs.legacy,
+                    devs.hpet,         devs.hpet_deliv,    devs.hpet_guard,   devs.post,
+                    devs.rtc,          devs.rtc_guard,     devs.fwcfg,        devs.ps2,
+                    devs.pci,          devs.console,       devs.ioapic,       devs.disk_readonly,
+                    devs.disk_writable, devs.disk_access,  devs.block_work,   {}};
                 if (owned) {
                     auto &bank = device.state();
-                    bindings = {nullptr,          nullptr, &bank.pic, &bank.legacy, &bank.hpet, &bank.hpet_delivery,
-                                &bank.hpet_access};
+                    bindings = {&bank.pit2,
+                                nullptr,
+                                &bank.pic,
+                                &bank.legacy,
+                                &bank.hpet,
+                                &bank.hpet_delivery,
+                                &bank.hpet_access,
+                                &bank.post,
+                                &bank.rtc,
+                                &bank.rtc_access,
+                                &bank.firmware_config,
+                                &bank.ps2,
+                                &bank.pci,
+                                &bank.console,
+                                &bank.ioapic,
+                                &bank.disk_readonly,
+                                &bank.disk_writable,
+                                &bank.disk_access,
+                                &bank.block_work,
+                                {}};
                 }
                 if (!device.bind(bindings, callbacks)) {
                     _owned_devices.reset();
@@ -260,6 +282,7 @@ namespace syle {
                     _irq_sink = {};
                     return false;
                 }
+                device.attach_bus(_bus, _bus_binding, &_clock);
                 return true;
             }
 
@@ -285,6 +308,7 @@ namespace syle {
             vm_scheduler _scheduler{};
             exit_dispatcher _dispatcher{};
             bus _bus{};
+            vm_detail::bus_binding _bus_binding{};
             detail::atomic_tx_state _step_tx{};
             bool _backend_active{};
             vm_run_ops _run_ops{};

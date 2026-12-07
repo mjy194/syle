@@ -37,6 +37,8 @@ namespace syle {
     bool vm::teardown_owned_devices() noexcept {
         if (auto *dev = _owned_devices.get(); dev && !dev->retire())
             return false;
+        _bus_binding.unbind(_bus);
+        _bus_binding = {};
         _owned_devices.reset();
         _devices = nullptr;
         _irq_sink = {};

@@ -23,7 +23,7 @@ c++ -std=c++20 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/exit_dispatch.cpp" \
-    "$root/hvpp/vm/devices/vdev.cpp" \
+    "$root/hvpp/vm/devices/vdev.cpp" "$root/hvpp/vm/devices/ioapic.cpp" "$root/hvpp/vm/devices/pci_serial.cpp" "$root/hvpp/vm/devices/firmware_fwcfg.cpp" "$root/hvpp/vm/devices/acpi_tables.cpp" "$root/hvpp/vm/devices/virtio_blk/backend.cpp" "$root/hvpp/vm/devices/virtio_blk/transport.cpp" "$root/hvpp/vm/devices/virtio_blk/rw_backend.cpp" "$root/hvpp/vm/devices/virtio_blk/rw_transport.cpp" \
     "$root/hvpp/vm/devices/pio_adapters.cpp" \
     "$root/hvpp/vm/devices/hpet.cpp" \
     "$root/hvpp/tests/smp_concurrency.cpp" \

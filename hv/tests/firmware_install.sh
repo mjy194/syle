@@ -18,7 +18,7 @@ for config in default windows runtime; do
         "$here/../../hvpp/vm/guest_control.cpp" "$here/../../hvpp/hv/hv.cpp" \
         "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vm/vclock.cpp" "$here/../../hvpp/vm/scheduler.cpp" "$here/../../hvpp/vm/exit_dispatch.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/vmm_cpu.cpp" "$here/../../hvpp/compat/cpu_bridge.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" "$here/../../hvpp/compat/legacy_bridge.cpp" \
         "$here/../../hvpp/compat/device_bridge.cpp" \
-        "$here/../../hvpp/vm/devices/vdev.cpp" \
+        "$here/../../hvpp/vm/devices/vdev.cpp" "$here/../../hvpp/vm/devices/ioapic.cpp" "$here/../../hvpp/vm/devices/pci_serial.cpp" "$here/../../hvpp/vm/devices/firmware_fwcfg.cpp" "$here/../../hvpp/vm/devices/acpi_tables.cpp" "$here/../../hvpp/vm/devices/virtio_blk/backend.cpp" "$here/../../hvpp/vm/devices/virtio_blk/transport.cpp" "$here/../../hvpp/vm/devices/virtio_blk/rw_backend.cpp" "$here/../../hvpp/vm/devices/virtio_blk/rw_transport.cpp" \
         "$here/../../hvpp/vm/devices/pio_adapters.cpp" \
         "$here/../../hvpp/vm/devices/hpet.cpp" \
         "$here/../../hvpp/vm/devices/pit/channel2.cpp" \

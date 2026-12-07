@@ -14,6 +14,14 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/scheduler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/exit_dispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/vdev.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/ioapic.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pci_serial.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/firmware_fwcfg.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/acpi_tables.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/backend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/transport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/rw_backend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/rw_transport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_isa.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/masked.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/master.cpp

@@ -18,6 +18,18 @@
     struct hpet_device;
     struct hpet_delivery;
     struct hpet_access_guard;
+    struct lp80_state;
+    struct fcr_state;
+    struct fcr_access_guard;
+    struct fwc_state;
+    struct ps2_controller_state;
+    struct fpp_state;
+    struct fcon_state;
+    struct routed_ioapic_state;
+    struct vrt;
+    struct vrwt;
+    struct firmware_block_access;
+    struct firmware_block_work;
 
     struct syle_vm_device_bindings {
             struct lpit2 *pit2;
@@ -27,6 +39,18 @@
             struct hpet_device *hpet;
             struct hpet_delivery *hpet_deliv;
             struct hpet_access_guard *hpet_guard;
+            struct lp80_state *post;
+            struct fcr_state *rtc;
+            struct fcr_access_guard *rtc_guard;
+            struct fwc_state *fwcfg;
+            struct ps2_controller_state *ps2;
+            struct fpp_state *pci;
+            struct fcon_state *console;
+            struct routed_ioapic_state *ioapic;
+            struct vrt *disk_readonly;
+            struct vrwt *disk_writable;
+            struct firmware_block_access *disk_access;
+            struct firmware_block_work *block_work;
     };
 
     struct syle_vm_irq_sink {
