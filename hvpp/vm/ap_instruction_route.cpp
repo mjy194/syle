@@ -22,7 +22,6 @@ bool firmware_ap_tsc_exit(const cpu_instruction *);
 bool firmware_ap_msr_exit(const cpu_instruction *);
 bool firmware_ap_route_nested_msr(uint32_t index);
 bool firmware_ap_route_nested(const cpu_instruction *);
-bool firmware_ap_route_invlpg(const uint64_t *, uint64_t rip, uint64_t qualification, unsigned length, bool scaled);
 bool firmware_ap_route_rdpmc(uint64_t length);
 }
 
@@ -78,7 +77,7 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
         case 12:
             return firmware_ap_halt_exit(length);
         case 14:
-            return handoff && ia32e && firmware_ap_route_invlpg(gpr, rip, qualification, length,
+            return handoff && ia32e && syle_vm_invlpg(gpr, rip, qualification, length,
                 windows_policy ? ap->win_tsc.sequence != 0 : runtime_smp && ap->tsc_sequence != 0);
         case 15:
             if (windows_policy)

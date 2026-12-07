@@ -14,8 +14,15 @@ extern "C" {
 bool syle_vm_host_safe(void);
 void syle_vm_host_fatal(void);
 struct firmware_vm;
+struct cpu_control_state;
 bool syle_vm_clock_sync(void);
 bool syle_vm_clock_sync_vm(struct firmware_vm *);
+bool syle_vm_irq_identity(void);
+bool syle_vm_sync_paging(struct cpu_control_state *);
+bool syle_vm_poll_lapic(unsigned);
+bool syle_vm_lapic_before(unsigned, unsigned *);
+bool syle_vm_lapic_accepted(unsigned, unsigned);
+bool syle_vm_invlpg(const uint64_t *, uint64_t, uint64_t, unsigned, bool);
 
 #ifdef __cplusplus
 }

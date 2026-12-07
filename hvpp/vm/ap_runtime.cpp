@@ -24,7 +24,7 @@ void firmware_ap_trace_enter(unsigned);
 bool firmware_ap_trace_leave(unsigned);
 #ifdef SYLE_AP_FIXED_GROUP
 void firmware_ap_group_set_id(unsigned);
-bool firmware_ap_group_fail(const char *);
+bool firmware_ap_burst_failure(const char *, bool);
 void firmware_ap_group_run(uint64_t, uint64_t, lvs_result *);
 bool firmware_ap_group_collect(unsigned, unsigned);
 void firmware_ap_group_trace(const unsigned *);
@@ -60,9 +60,9 @@ bool syle_ap_group_native(unsigned count, uint64_t low, uint64_t high, lvs_resul
             continue;
         firmware_ap_group_set_id(id);
         if (!firmware_ap_sample())
-            return firmware_ap_group_fail("prepare.clock_sample");
+            return firmware_ap_burst_failure("prepare.clock_sample", false);
         if (!firmware_ap_select_entry(id))
-            return firmware_ap_group_fail("prepare.switch_vmcs");
+            return firmware_ap_burst_failure("prepare.switch_vmcs", false);
         const bool ok = firmware_ap_prepare_entry(&vectors[id]);
         firmware_ap_restore_bsp();
         if (!ok)
@@ -74,7 +74,7 @@ bool syle_ap_group_native(unsigned count, uint64_t low, uint64_t high, lvs_resul
         if (!selected(id))
             continue;
         if (!firmware_ap_select_entry(id))
-            return firmware_ap_group_fail("collect.switch_vmcs");
+            return firmware_ap_burst_failure("collect.switch_vmcs", false);
         const bool ok = firmware_ap_group_collect(id, vectors[id]);
         firmware_ap_restore_bsp();
         if (!ok)
@@ -86,7 +86,7 @@ bool syle_ap_group_native(unsigned count, uint64_t low, uint64_t high, lvs_resul
         if (!selected(id))
             continue;
         if (!firmware_ap_select_entry(id))
-            return firmware_ap_group_fail("dispatch.switch_vmcs");
+            return firmware_ap_burst_failure("dispatch.switch_vmcs", false);
         const bool ok = firmware_ap_dispatch_burst(true, 0);
         firmware_ap_restore_bsp();
         if (!ok)
@@ -512,10 +512,7 @@ extern "C" bool syle_ap_collect_exit(firmware_ap_cpu *ap, unsigned id, lvs_resul
 
 #ifdef SYLE_AP_NATIVE_ENTRY
 extern "C" {
-bool firmware_ap_entry_lapic_before(unsigned, unsigned *);
 bool firmware_ap_entry_debug_control(firmware_vcpu_execution *);
-bool firmware_ap_entry_lapic_accepted(unsigned, unsigned);
-bool firmware_ap_entry_sync_paging(cpu_control_state *);
 }
 
 namespace {
@@ -525,8 +522,8 @@ struct native_collect {
     static void fatal() { syle_vm_host_fatal(); }
     static bool failure(const char *step, bool current_exit) { return firmware_ap_burst_failure(step, current_exit); }
     static bool write_field(void *, uint32_t field, uint64_t value) { return syle::vm::vmcs_write(field, value); }
-    static bool accept(unsigned id, unsigned vector) { return firmware_ap_entry_lapic_accepted(id, vector); }
-    static bool sync_paging(cpu_control_state *mode) { return firmware_ap_entry_sync_paging(mode); }
+    static bool accept(unsigned id, unsigned vector) { return syle_vm_lapic_accepted(id, vector); }
+    static bool sync_paging(cpu_control_state *mode) { return syle_vm_sync_paging(mode); }
 };
 }
 
@@ -544,7 +541,7 @@ extern "C" bool syle_ap_prepare_event_native(firmware_vcpu_execution *cpu, unsig
         (!firmware_ap_entry_debug_control(cpu) || !vcpu_debug_pf_entry(&cpu->debug_pf, nullptr, read)))
         return firmware_ap_burst_failure("prepare.debug_pf", false);
     if ((!debug_pf || !cpu->debug_pf.pending) && !cpu->gp.pending && handoff &&
-        !firmware_ap_entry_lapic_before(id, vector))
+        !syle_vm_lapic_before(id, vector))
         return firmware_ap_burst_failure("prepare.lapic_before", false);
     if (!firmware_vcpu_entry_events_valid(cpu))
         return firmware_ap_burst_failure("prepare.event_owner", false);

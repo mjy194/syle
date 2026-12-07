@@ -10,17 +10,14 @@ extern "C" {
 #include "../../hv/firmware_timer_irq_delivery.h"
 
 void syle_round_failure(firmware_vm *, unsigned);
-bool firmware_bsp_irq_identity(void);
 bool firmware_bsp_group(syle_bsp_schedule, __uint128_t, lvs_result *);
 lvs_result firmware_bsp_enter(lvs_state *, const lvs_ops *);
 bool firmware_bsp_nested_register(uint64_t);
 bool firmware_bsp_nested_ready(const firmware_vm *);
 bool firmware_bsp_exception_pending(const firmware_vm *);
 bool firmware_bsp_exception_after(firmware_vm *, bool, uint32_t, uint32_t, uint32_t);
-bool firmware_bsp_sync_paging(cpu_control_state *);
 void firmware_bsp_irq_accepted(unsigned);
 void firmware_bsp_tpr_readback(void);
-bool firmware_bsp_lapic_accepted(unsigned);
 bool firmware_bsp_pic_after(firmware_vm *, bool, uint32_t, uint32_t, bool *);
 bool firmware_bsp_halt_after(bool, bool, bool);
 void firmware_bsp_wake(uint64_t);
@@ -99,7 +96,7 @@ bool settle(void *context) {
     uint32_t raw_reason = 0, raw_vector = 0, raw_interrupt = 0;
     bool exit_fields = false;
     if (cpu.native.entry_status == 1 && result == LVS_EXIT) {
-        if (in.native_paging && cpu.native_paging && !firmware_bsp_sync_paging(&cpu.mode))
+        if (in.native_paging && cpu.native_paging && !syle_vm_sync_paging(&cpu.mode))
             return bsp_fail(in.platform, __LINE__);
         vm_exit_receipt receipt;
         exit_fields = vm_exit_receipt_read(&cpu.exit, 0, in.vmcs, &receipt);
@@ -127,11 +124,11 @@ bool settle(void *context) {
             if (!exit_fields || result != LVS_EXIT ||
                 !vcpu_event_commit(&cpu.event_commit, &cpu.lapic, in.lapic_vector, !cpu.state.host_dirty,
                     raw_reason, raw_vector, nullptr, syle::vm::vmcs_pic_write) ||
-                !firmware_bsp_lapic_accepted(in.lapic_vector))
+                !syle_vm_lapic_accepted(0, in.lapic_vector))
                 return bsp_fail(in.platform, __LINE__);
             staged = halt_receipt = true;
         } else if (in.pic_connected && !firmware_bsp_pic_after(in.platform,
-            exit && syle_vm_host_safe() && firmware_bsp_irq_identity(), raw_reason,
+            exit && syle_vm_host_safe() && syle_vm_irq_identity(), raw_reason,
             raw_vector & UINT32_C(0x80000000) ? raw_vector : 0, &halt_receipt)) {
             *in.diagnostic_reason = raw_reason;
             return bsp_fail(in.platform, __LINE__);
@@ -141,7 +138,7 @@ bool settle(void *context) {
             .observed = {in.vmcs, in.vmcs, in.irq_attempt}, .staged_info = 0x80000020,
             .native_status = cpu.native.entry_status, .reason = raw_reason, .vectoring = raw_vector,
             .exit_interruption = raw_interrupt, .run_reported_exit = result == LVS_EXIT,
-            .host_restored = !cpu.state.host_dirty && syle_vm_host_safe(), .profile_admitted = firmware_bsp_irq_identity()},
+            .host_restored = !cpu.state.host_dirty && syle_vm_host_safe(), .profile_admitted = syle_vm_irq_identity()},
             .run_result = result, .status_sentinel_set = true, .exit_fields_read = exit_fields};
         const auto receipt = ftid_after(&cpu.irq_session, &evidence, nullptr, syle::vm::vmcs_irq_write);
         text("OVMF.IRQ receipt="); hex(static_cast<uint64_t>(static_cast<int64_t>(receipt)));
@@ -157,7 +154,7 @@ bool settle(void *context) {
     }
     if (in.windowed) {
         uint64_t actual_primary;
-        if (!exit_fields || !firmware_bsp_irq_identity() || !syle::vm::vmcs_read(0x4002, &actual_primary) ||
+        if (!exit_fields || !syle_vm_irq_identity() || !syle::vm::vmcs_read(0x4002, &actual_primary) ||
             actual_primary > UINT32_MAX || fiw_after(&cpu.irq_window, in.vmcs, in.vmcs, in.window_attempt,
                 static_cast<uint32_t>(actual_primary), raw_reason, true, nullptr, syle::vm::vmcs_irq_write) != FIW_RECHECK)
             return bsp_fail(in.platform, __LINE__);
@@ -173,7 +170,7 @@ bool settle(void *context) {
     }
     if (in.halt_enabled && in.entered_halted) {
         if (!firmware_bsp_halt_after(cpu.native.entry_status == 1 && !cpu.state.host_dirty &&
-            syle_vm_host_safe() && firmware_bsp_irq_identity(), staged, halt_receipt))
+            syle_vm_host_safe() && syle_vm_irq_identity(), staged, halt_receipt))
             return bsp_fail(in.platform, __LINE__);
         if (halt_receipt && !cpu.halt.halted)
             firmware_bsp_wake(in.halt_entry_event & 255);
@@ -215,7 +212,6 @@ uint64_t firmware_bsp_expected_exception(const firmware_vm *);
 bool firmware_bsp_input(firmware_vm *);
 bool firmware_bsp_exception_prepare(firmware_vm *);
 bool firmware_bsp_native_irq_prepare(unsigned *);
-bool firmware_bsp_lapic_prepare(unsigned *);
 bool firmware_bsp_pic_prepare(firmware_vm *, bool *);
 bool firmware_bsp_irq_snapshot(lei_snapshot *, uint32_t *);
 bool firmware_bsp_tsc_prepare(firmware_vm *);
@@ -235,7 +231,7 @@ namespace {
                 return firmware_bsp_native_irq_prepare(&entry.lapic_vector);
             if (cpu.legacy_pic.active) {
                 if (caps.smp && vm.smp.handoff && !cpu.legacy_pic.window &&
-                    !firmware_bsp_lapic_prepare(&entry.lapic_vector))
+                    !syle_vm_lapic_before(0, &entry.lapic_vector))
                     return false;
                 return firmware_bsp_tick_disk(&vm) &&
                     (entry.lapic_vector || !entry.pic_connected || firmware_bsp_pic_prepare(&vm, &entry.staged));
@@ -384,7 +380,7 @@ enum vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t remainin
             else if (entry.lapic_vector)
                 expected = UINT64_C(0x80000000) | entry.lapic_vector;
         }
-        if (!firmware_bsp_irq_identity() || !syle::vm::vmcs_read(0x4016, &read_info) ||
+        if (!syle_vm_irq_identity() || !syle::vm::vmcs_read(0x4016, &read_info) ||
             !syle::vm::vmcs_read(0x4018, &error) || !syle::vm::vmcs_read(0x401a, &length) ||
             read_info != expected || error || length)
             return fail(__LINE__);

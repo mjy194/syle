@@ -38,7 +38,6 @@ extern "C" {
 #ifdef SYLE_RUNTIME_SMP
 extern "C" {
 bool syle_ap_resume_suspended(unsigned, bool *);
-bool syle_ap_sample_lapic(unsigned);
 void syle_ap_trace_group_slot(unsigned, bool, bool, uint64_t);
 bool syle_ap_reference_sample(uint64_t *);
 bool syle_ap_prime_lane(unsigned, unsigned, unsigned *);
@@ -98,7 +97,7 @@ struct ap_group {
                 continue;
             if (!cpu.initialized && !cpu.runnable && cpu.halt_if) {
                 uint8_t vector;
-                if (!syle_ap_sample_lapic(id))
+                if (!syle_vm_poll_lapic(id))
                     return false;
                 cpu.runnable = guest_apic_select(&cpu.execution.lapic, &vector);
             }

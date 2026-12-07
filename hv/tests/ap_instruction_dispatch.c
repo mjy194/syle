@@ -21,7 +21,7 @@ bool firmware_ap_halt_exit(uint64_t len){(void)len;hit=12;return good;}
 bool firmware_ap_pause_exit(uint64_t len){(void)len;hit=40;return good;}
 #define REQUEST(name,code) bool firmware_ap_##name##_exit(const struct cpu_instruction *i){assert(i->length==length);hit=code;return good;}
 REQUEST(pio,30) REQUEST(tsc,16) REQUEST(msr,31)
-bool firmware_ap_route_invlpg(const uint64_t *g,uint64_t rip,uint64_t q,unsigned len,bool scaled){(void)g;(void)rip;(void)q;(void)len;(void)scaled;hit=14;return good;}
+bool syle_vm_invlpg(const uint64_t *g,uint64_t rip,uint64_t q,unsigned len,bool scaled){(void)g;(void)rip;(void)q;(void)len;(void)scaled;hit=14;return good;}
 bool firmware_ap_route_tsc(uint64_t reason,uint32_t msr){return reason==16||((reason==31||reason==32)&&msr==0x10);}
 bool firmware_ap_route_nested_msr(uint32_t msr){return msr==0x10;}
 bool firmware_ap_route_nested(const struct cpu_instruction *i){assert(i->length==length);hit=23;return good;}

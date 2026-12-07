@@ -103,7 +103,7 @@ namespace {
     extern "C" void firmware_ap_restore_bsp() { if (!switch_vmcs(2, 1)) fatal(); }
     extern "C" void firmware_ap_trace_enter(unsigned) {}
     extern "C" bool firmware_ap_trace_leave(unsigned) { return true; }
-    extern "C" bool firmware_ap_group_fail(const char *where) { return firmware_ap_failure(where, false); }
+    extern "C" bool firmware_ap_burst_failure(const char *where, bool current) { return firmware_ap_failure(where, current); }
     extern "C" void firmware_ap_group_run(uint64_t low, uint64_t high, lvs_result *bsp) {
         fmp_l1_group_run((fmp_cpu_mask{high} << 64) | low, bsp);
     }

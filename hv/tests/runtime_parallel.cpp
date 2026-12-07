@@ -57,7 +57,7 @@ bool syle_ap_resume_suspended(unsigned id, bool *keep) {
     }
     return true;
 }
-bool syle_ap_sample_lapic(unsigned) { assert(false); return false; }
+bool syle_vm_poll_lapic(unsigned) { assert(false); return false; }
 bool guest_apic_select(const guest_apic *, uint8_t *) { assert(false); return false; }
 void syle_ap_trace_group_slot(unsigned, bool, bool, uint64_t) { assert(false); }
 bool syle_ap_reference_sample(uint64_t *) { assert(false); return false; }

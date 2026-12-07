@@ -28,7 +28,7 @@ syle_uefi_round_caps syle_round_capabilities(const firmware_vm *vm) {
 }
 bool syle_round_peer_backoff(firmware_vm *vm, unsigned) { check(vm); return false; }
 syle_uefi_peer_state syle_round_peer_state(const firmware_vm *vm, unsigned) { assert(vm == &s.vm); return {}; }
-bool syle_round_peer_poll(unsigned) { assert(false); return false; }
+bool syle_vm_poll_lapic(unsigned) { assert(false); return false; }
 void syle_round_peer_pmu(firmware_ap_cpu *) { assert(false); }
 bool guest_apic_select(const guest_apic *, uint8_t *) { assert(false); return false; }
 bool syle_round_step_peer(firmware_vm *vm) { check(vm); ++s.stepped; return true; }

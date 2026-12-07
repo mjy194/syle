@@ -7,7 +7,7 @@ bool syle_round_peer_backoff(struct firmware_vm *vm,unsigned id) { (void)vm; (vo
 struct syle_uefi_peer_state syle_round_peer_state(const struct firmware_vm *vm,unsigned id) {
     (void)vm; (void)id; return (struct syle_uefi_peer_state){0};
 }
-bool syle_round_peer_poll(unsigned id) { (void)id; return false; }
+bool syle_vm_poll_lapic(unsigned id) { (void)id; return false; }
 void syle_round_peer_pmu(struct firmware_ap_cpu *ap) { (void)ap; }
 bool guest_apic_select(const struct guest_apic *apic,uint8_t *v) { (void)apic; (void)v; assert(false); return false; }
 void firmware_bsp_branch(const char *name) { (void)name; }

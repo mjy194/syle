@@ -109,7 +109,7 @@ namespace syle::vm_runtime {
         bool call_irq_identity(const fixture_bsp &b) { return b.irq_identity(); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_irq_identity(const native_bsp &b) { (void)b; return true; }
-        bool call_irq_identity(const native_bsp &b) { (void)b; return syle_bsp_native_irq_identity(); }
+        bool call_irq_identity(const native_bsp &b) { (void)b; return syle_vm_irq_identity(); }
 #endif
         bool has_quiescent_gate(const fixture_bsp &b) { return b.quiescent_gate; }
         bool call_quiescent_gate(const fixture_bsp &b) { return b.quiescent_gate(); }
@@ -133,7 +133,7 @@ namespace syle::vm_runtime {
         bool call_invlpg(const fixture_bsp &b, const uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len, bool scaled) { return b.invlpg(gpr, rip, q, len, scaled); }
 #ifdef SYLE_UEFI_BSP_PROVIDER
         bool has_invlpg(const native_bsp &b) { (void)b; return b.state.disk; }
-        bool call_invlpg(const native_bsp &b, const uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len, bool scaled) { (void)b; return syle_bsp_native_invlpg(gpr, rip, q, len, scaled); }
+        bool call_invlpg(const native_bsp &b, const uint64_t *gpr, uint64_t rip, uint64_t q, unsigned len, bool scaled) { (void)b; return syle_vm_invlpg(gpr, rip, q, len, scaled); }
 #endif
         bool has_commit_failed(const fixture_bsp &b) { return b.commit_failed; }
         bool call_commit_failed(const fixture_bsp &b) { return b.commit_failed(); }

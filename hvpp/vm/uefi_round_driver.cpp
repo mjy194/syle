@@ -1,5 +1,6 @@
 #include "uefi_round_driver.hpp"
 #include "firmware_dispatch.h"
+#include "hv_access.h"
 extern "C" {
 #include "../../hv/core/firmware_vm.h"
 #include "../../hv/core/firmware_ap.h"
@@ -9,7 +10,6 @@ bool syle_round_service_devices(firmware_vm *);
 syle_uefi_round_caps syle_round_capabilities(const firmware_vm *);
 bool syle_round_peer_backoff(firmware_vm *, unsigned);
 syle_uefi_peer_state syle_round_peer_state(const firmware_vm *, unsigned);
-bool syle_round_peer_poll(unsigned);
 void syle_round_peer_pmu(firmware_ap_cpu *);
 bool syle_round_step_peer(firmware_vm *);
 bool syle_round_run_runtime_group(firmware_vm *);
@@ -63,7 +63,7 @@ namespace {
         if (caps.native_irq_policy) {
             if (nested.suspended && nested.halted) {
                 syle_round_peer_pmu(&ap);
-                if (!syle_round_peer_poll(id))
+                if (!syle_vm_poll_lapic(id))
                     return SYLE_UEFI_PEER_ERROR;
                 if (!lapic.nmi_pending && (!nested.halt_if || !guest_apic_select(&lapic, &vector)))
                     return SYLE_UEFI_PEER_SKIP;
@@ -76,7 +76,7 @@ namespace {
             return SYLE_UEFI_PEER_SKIP;
 
         if (vm.smp.handoff && !ap.initialized && !ap.runnable && (ap.halt_if || lapic.nmi_pending)) {
-            if (!syle_round_peer_poll(id))
+            if (!syle_vm_poll_lapic(id))
                 return SYLE_UEFI_PEER_ERROR;
             ap.runnable = lapic.nmi_pending || guest_apic_select(&lapic, &vector);
         }

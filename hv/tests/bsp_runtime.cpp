@@ -78,7 +78,7 @@ extern "C" bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *value
     *value = field == 0x6820 ? 0x202 : 0;
     return true;
 }
-extern "C" bool firmware_bsp_irq_identity() { return true; }
+extern "C" bool syle_vm_irq_identity() { return true; }
 extern "C" bool firmware_bsp_group(syle_bsp_schedule mode, __uint128_t peers, lvs_result *result) {
     assert(mode != SYLE_BSP_SOLO && (mode != SYLE_BSP_FIXED_GROUP || peers == 2) && *result == LVS_BAD_STATE);
     ++groups;
@@ -98,13 +98,13 @@ extern "C" bool firmware_bsp_nested_ready(const firmware_vm *) { return nested; 
 extern "C" bool syle_bsp_dispatch_receipt(firmware_vm *, uint64_t reason) { return reason == 17; }
 extern "C" bool firmware_bsp_exception_pending(const firmware_vm *) { return false; }
 extern "C" bool firmware_bsp_exception_after(firmware_vm *, bool, uint32_t, uint32_t, uint32_t) { assert(false); return false; }
-extern "C" bool firmware_bsp_sync_paging(cpu_control_state *) { assert(false); return false; }
+extern "C" bool syle_vm_sync_paging(cpu_control_state *) { assert(false); return false; }
 extern "C" void firmware_bsp_irq_accepted(unsigned vector) {
     assert(vector == 64 && commits == 1 && !smp.cycle_exit_pending);
     ++acknowledgments;
 }
 extern "C" void firmware_bsp_tpr_readback() { assert(acknowledgments == 1 && !smp.cycle_exit_pending); }
-extern "C" bool firmware_bsp_lapic_accepted(unsigned) { assert(false); return false; }
+extern "C" bool syle_vm_lapic_accepted(unsigned, unsigned) { assert(false); return false; }
 extern "C" bool firmware_bsp_pic_after(firmware_vm *, bool, uint32_t, uint32_t, bool *) { assert(false); return false; }
 extern "C" bool firmware_bsp_halt_after(bool, bool, bool) { assert(false); return false; }
 extern "C" void firmware_bsp_wake(uint64_t) { assert(false); }
@@ -162,7 +162,7 @@ uint64_t firmware_bsp_expected_exception(const firmware_vm *) { assert(false); r
 bool firmware_bsp_input(firmware_vm *) { assert(false); return false; }
 bool firmware_bsp_exception_prepare(firmware_vm *) { assert(false); return false; }
 bool firmware_bsp_native_irq_prepare(unsigned *) { assert(false); return false; }
-bool firmware_bsp_lapic_prepare(unsigned *) { assert(false); return false; }
+bool syle_vm_lapic_before(unsigned, unsigned *) { assert(false); return false; }
 bool firmware_bsp_pic_prepare(firmware_vm *, bool *) { assert(false); return false; }
 bool firmware_bsp_irq_snapshot(lei_snapshot *snapshot, uint32_t *primary) {
     *snapshot = {};

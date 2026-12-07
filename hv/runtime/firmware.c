@@ -2808,9 +2808,6 @@ bool firmware_ap_route_nested(const struct cpu_instruction *i){
  return false;
 #endif
 }
-bool firmware_ap_route_invlpg(const uint64_t *g,uint64_t rip,uint64_t qualification,unsigned len,bool scaled){
- return disk_cpu_invlpg(g,rip,qualification,len,scaled);
-}
 static bool firmware_ap_instruction_route(const char **step){
  const struct syle_mach_profile *build=syle_mach_active_profile();
  return syle_route_ap_instruction(&firmware_ap,firmware_vm.smp.handoff,
@@ -2858,21 +2855,11 @@ static bool firmware_ap_tsc_update(void){
  return syle_ap_tsc_update(&firmware_ap,&cfg);
 }
 #endif
-bool firmware_ap_entry_lapic_before(unsigned id,unsigned *vector){return linux_lapic_before(id,vector);}
 bool firmware_ap_entry_debug_control(struct firmware_vcpu_execution *cpu){
 #ifdef SYLE_DEBUG_L1_PF
  return debug_pf_control(cpu);
 #else
  (void)cpu;
- return false;
-#endif
-}
-bool firmware_ap_entry_lapic_accepted(unsigned id,unsigned vector){return record_lapic_accept(id,vector);}
-bool firmware_ap_entry_sync_paging(struct cpu_control_state *mode){
-#ifdef SYLE_WINDOWS_GUEST
- return win_sync_paging(mode);
-#else
- (void)mode;
  return false;
 #endif
 }
@@ -3025,7 +3012,6 @@ static bool firmware_ap_step(void){
 }
 #if defined(SYLE_HOST_PARALLEL) && !defined(SYLE_RUNTIME_PARALLEL)
 void firmware_ap_group_set_id(unsigned id){firmware_vm.selected_ap=id;}
-bool firmware_ap_group_fail(const char *phase){return firmware_ap_failure(phase,false);}
 void firmware_ap_group_run(uint64_t low,uint64_t high,enum lvs_result *bsp){
  fmp_l1_group_run(((fmp_cpu_mask)high<<64)|low,bsp);
 }
@@ -3078,10 +3064,6 @@ bool syle_ap_resume_suspended(unsigned id,bool *keep){
  (void)id;(void)keep;
 #endif
  return true;
-}
-bool syle_ap_sample_lapic(unsigned id){
- uint64_t now;
- return linux_lapic_poll(id,&now);
 }
 void syle_ap_trace_group_slot(unsigned id,bool entering,bool runnable,uint64_t now){
 #ifdef SYLE_TRACE_L1_LATENCY
@@ -3509,17 +3491,9 @@ bool syle_bsp_native_trace_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *o
  (void)leaf;(void)sub;(void)out;return false;
 #endif
 }
-bool syle_bsp_native_irq_identity(void){return irq_identity();}
 bool syle_bsp_native_quiescent(void){return dirty_admit();}
 bool syle_bsp_native_tsc_ready(void){return tsc_source_ready();}
 bool syle_bsp_native_debug_gate(struct fcmd_gate *gate){return de_gate(gate);}
-bool syle_bsp_native_invlpg(const uint64_t *gpr,uint64_t rip,uint64_t q,unsigned len,bool scaled){
-#ifdef SYLE_FIRMWARE_DISK
- return disk_cpu_invlpg(gpr,rip,q,len,scaled);
-#else
- (void)gpr;(void)rip;(void)q;(void)len;(void)scaled;return false;
-#endif
-}
 bool syle_bsp_native_commit_failed(void){return mode_commit_failed();}
 bool syle_bsp_native_pause_read(uint32_t field,uint64_t *value){
 #ifdef SYLE_FIRMWARE_PAUSE
@@ -3716,14 +3690,6 @@ struct syle_uefi_peer_state syle_round_peer_state(const struct firmware_vm *vm,u
 #endif
  return state;
 }
-bool syle_round_peer_poll(unsigned id){
-#ifdef SYLE_GUEST_SMP
- uint64_t now;
- return linux_lapic_poll(id,&now);
-#else
- (void)id;return false;
-#endif
-}
 void syle_round_peer_pmu(struct firmware_ap_cpu *ap){
 #if defined(SYLE_GUEST_SMP) && defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
  win_pmu_interrupt(&ap->execution.native,&ap->execution.lapic);
@@ -3791,7 +3757,6 @@ static enum lvs_result fmg_burst_enter_cpu(struct lvs_state *bank,const struct l
 }
 #endif
 #include "../../hvpp/vm/bsp_runtime.hpp"
-bool firmware_bsp_irq_identity(void){return irq_identity();}
 bool firmware_bsp_group(enum syle_bsp_schedule mode,__uint128_t peers,enum lvs_result *result){
  (void)mode;(void)peers;(void)result;
 #ifdef SYLE_RUNTIME_PARALLEL
@@ -3831,13 +3796,6 @@ bool firmware_bsp_exception_after(struct firmware_vm *vm,bool proven,uint32_t re
  (void)vm;(void)proven;(void)reason;(void)vector;(void)interruption;return false;
 #endif
 }
-bool firmware_bsp_sync_paging(struct cpu_control_state *mode){
-#ifdef SYLE_WINDOWS_GUEST
- return win_sync_paging(mode);
-#else
- (void)mode;return false;
-#endif
-}
 void firmware_bsp_irq_accepted(unsigned vector){
  (void)vector;
 #ifdef SYLE_WINDOWS_GUEST
@@ -3848,13 +3806,6 @@ void firmware_bsp_irq_accepted(unsigned vector){
 void firmware_bsp_tpr_readback(void){
 #ifdef SYLE_WINDOWS_GUEST
  win_tpr_readback("shadow_readback");
-#endif
-}
-bool firmware_bsp_lapic_accepted(unsigned vector){
-#ifdef SYLE_GUEST_SMP
- return record_lapic_accept(0,vector);
-#else
- (void)vector;return false;
 #endif
 }
 bool firmware_bsp_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,bool *receipt){
@@ -3992,13 +3943,6 @@ bool firmware_bsp_exception_prepare(struct firmware_vm *vm){
 bool firmware_bsp_native_irq_prepare(unsigned *vector){
 #ifdef SYLE_WINDOWS_GUEST
  return win_irq_before(vector);
-#else
- (void)vector;return false;
-#endif
-}
-bool firmware_bsp_lapic_prepare(unsigned *vector){
-#ifdef SYLE_GUEST_SMP
- return linux_lapic_before(0,vector);
 #else
  (void)vector;return false;
 #endif
@@ -4836,6 +4780,42 @@ static const struct syle_machine_control machine_control={
 #endif
 };
 void syle_round_failure(struct firmware_vm *vm,unsigned line){(void)fmg_failed_step(vm,line);}
+bool syle_vm_irq_identity(void){return irq_identity();}
+bool syle_vm_sync_paging(struct cpu_control_state *mode){
+#ifdef SYLE_WINDOWS_GUEST
+ return win_sync_paging(mode);
+#else
+ (void)mode;return false;
+#endif
+}
+bool syle_vm_poll_lapic(unsigned id){
+#ifdef SYLE_GUEST_SMP
+ uint64_t now;return linux_lapic_poll(id,&now);
+#else
+ (void)id;return false;
+#endif
+}
+bool syle_vm_lapic_before(unsigned id,unsigned *vector){
+#ifdef SYLE_GUEST_SMP
+ return linux_lapic_before(id,vector);
+#else
+ (void)id;(void)vector;return false;
+#endif
+}
+bool syle_vm_lapic_accepted(unsigned id,unsigned vector){
+#ifdef SYLE_GUEST_SMP
+ return record_lapic_accept(id,vector);
+#else
+ (void)id;(void)vector;return false;
+#endif
+}
+bool syle_vm_invlpg(const uint64_t *gpr,uint64_t rip,uint64_t q,unsigned len,bool scaled){
+#ifdef SYLE_FIRMWARE_DISK
+ return disk_cpu_invlpg(gpr,rip,q,len,scaled);
+#else
+ (void)gpr;(void)rip;(void)q;(void)len;(void)scaled;return false;
+#endif
+}
 static void fmg_installed(void *ctx){
  (void)ctx;diag_bind_sink();
 #ifdef SYLE_BOOT_PERF

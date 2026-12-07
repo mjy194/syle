@@ -52,9 +52,9 @@ bool firmware_ap_burst_failure(const char *step,bool current){
 uint32_t syle_hv_selected_lane(void){return 0;}
 bool syle_hv_read_lane(uint32_t lane,uint32_t field,uint64_t *value){(void)lane;return rd(field,value);}
 bool syle_hv_write_lane(uint32_t lane,uint32_t field,uint64_t value){(void)lane;return pic_write(NULL,field,value);}
-bool firmware_ap_entry_lapic_accepted(unsigned id,unsigned vector){(void)id;(void)vector;assert(false);return false;}
-bool firmware_ap_entry_sync_paging(struct cpu_control_state *mode){(void)mode;assert(false);return false;}
-bool firmware_ap_entry_lapic_before(unsigned id,unsigned *value){return linux_lapic_before(id,value);}
+bool syle_vm_lapic_accepted(unsigned id,unsigned vector){(void)id;(void)vector;assert(false);return false;}
+bool syle_vm_sync_paging(struct cpu_control_state *mode){(void)mode;assert(false);return false;}
+bool syle_vm_lapic_before(unsigned id,unsigned *value){return linux_lapic_before(id,value);}
 bool firmware_ap_entry_debug_control(struct firmware_vcpu_execution *cpu){
 #ifdef SYLE_DEBUG_L1_PF
  return debug_pf_control(cpu);
