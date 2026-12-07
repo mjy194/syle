@@ -141,6 +141,16 @@ struct syle_irq_lvt_diag_view {
 };
 void syle_report_irq_lvt_diag(const struct syle_irq_lvt_diag_view *v);
 
+void syle_report_disk_failed(const char *stage, uint64_t backend_line, uint64_t index,
+                             void (*report_backing)(void *), void *ctx);
+void syle_report_create_failed(uint64_t stage);
+void syle_report_create_complete(uint64_t generation, uint64_t vmcs, uint64_t ept,
+                                 uint64_t allocated_delta);
+void syle_report_smp_clock(uint64_t scaled_ap_slots, uint64_t idle_bsp_skips);
+void syle_report_gfx_release(uint64_t generation, uint64_t configs, uint64_t dma,
+                             uint64_t frames, uint64_t pixels, uint64_t last_hash,
+                             bool scanout_revoked);
+
 #ifdef __cplusplus
 }
 #endif

@@ -4436,6 +4436,9 @@ static void fmg_dump_failure_log(void){
  firmware_save_crash_log();
 #endif
 }
+#ifdef SYLE_BOOT_PERF
+static void fmg_disk_backing_report_cb(void *c){host_block_report_failure(c);}
+#endif
 static int fmg_failed_step(struct firmware_vm *vm,unsigned line){
  extern void log_output_mode(unsigned);
  log_output_mode(0);
@@ -4509,11 +4512,10 @@ static int fmg_failed_step(struct firmware_vm *vm,unsigned line){
  }
 #ifdef SYLE_BOOT_PERF
  if(firmware_vm.devices->disk->failed){
-  log_text("FMG.DISK_FAILED stage=");log_text(vm->devices->state->block_work.failure?vm->devices->state->block_work.failure:"transport");
-  log_text(" backend_line=");log_hex(firmware_vm.devices->disk->backend.failure_line);
-  log_text(" index=");log_hex(firmware_vm.devices->disk->backend.index);
-  host_block_report_failure(&firmware_vm.devices->backing);
-  log_text("\n");
+  syle_report_disk_failed(vm->devices->state->block_work.failure,
+   firmware_vm.devices->disk->backend.failure_line,
+   firmware_vm.devices->disk->backend.index,
+   fmg_disk_backing_report_cb,&firmware_vm.devices->backing);
  }
 #endif
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -4646,7 +4648,7 @@ static bool fmg_reserve(void *ctx,uint64_t profile,bool *retain,uint64_t *baseli
 }
 static void fmg_prepare_failed(void *ctx){
  (void)ctx;
- log_text("FMG.CREATE_FAILED stage=");log_hex(host_pool.bsp.host.open_stage);log_text("\n");
+ syle_report_create_failed(host_pool.bsp.host.open_stage);
  fmg_dump_failure_log();
 }
 #ifdef SYLE_BOOT_PERF
@@ -4663,7 +4665,8 @@ static bool fmg_activate(void *ctx){
 }
 static void fmg_prepare_complete(void *ctx){
  const struct firmware_vm *vm=ctx;
- log_text("FMG.CREATE generation=");log_hex(vm->control.generation);log_text(" vmcs=");log_hex(host_pool.bsp.host.vmcs.page);log_text(" ept=");log_hex(vm->memory->eptp);log_text(" allocated_delta=");log_hex(pmm_get_stats().allocated_pages-vm->control.baseline_pages);log_text("\n");
+ syle_report_create_complete(vm->control.generation,host_pool.bsp.host.vmcs.page,
+  vm->memory->eptp,pmm_get_stats().allocated_pages-vm->control.baseline_pages);
  host_log_checkpoint();
 }
 static struct syle_uefi_control_io control_io;
@@ -4706,23 +4709,25 @@ static int fmg_start(void *ctx){
 #ifdef SYLE_FAST_REFERENCE
 static uint64_t fmg_release_ref_reads;
 #endif
-static bool fmg_detach_execution(struct firmware_vm *vm){
 #ifdef SYLE_RUNTIME_SMP
- log_text("FMG.SMP_CLOCK scaled_ap_slots=");log_hex(vm->smp.scaled_ap_slots);
- log_text(" idle_bsp_skips=");log_hex(vm->smp.idle_bsp_skips);log_text("\n");
+static void fmg_detach_smp_clock_cb(void *c){
+ struct firmware_vm *vm=c;
+ syle_report_smp_clock(vm->smp.scaled_ap_slots,vm->smp.idle_bsp_skips);
+}
 #endif
 #ifdef SYLE_TRACE_L1_LATENCY
- syle_report_l1_latency(l1_latency,FW_CPU_COUNT);
+static void fmg_detach_l1_latency_cb(void *c){(void)c;syle_report_l1_latency(l1_latency,FW_CPU_COUNT);}
 #endif
 #ifdef SYLE_NESTED_VMX
- nested_drop_all(false);
+static void fmg_detach_nested_cb(void *c){(void)c;nested_drop_all(false);}
 #endif
 #ifdef SYLE_GUEST_SMP
+static bool fmg_detach_aps_host_cb(void *c){
+ struct firmware_vm *vm=c;
 #ifdef SYLE_HOST_PARALLEL
- if(!syle_rp_release_vcpus(vm->aps,FW_CPU_COUNT))goto done;
+ if(!syle_rp_release_vcpus(vm->aps,FW_CPU_COUNT))return false;
  for(unsigned id=1;id<FMP_HOST_CPUS;id++)
-  if(host_pool.aps[id-1].session.host.cpu.active&&!fmp_call(id,FMP_RELEASE_VMCS,0,0))goto done;
-
+  if(host_pool.aps[id-1].session.host.cpu.active&&!fmp_call(id,FMP_RELEASE_VMCS,0,0))return false;
 #else
  for(unsigned id=1;id<FW_CPU_COUNT;id++){
   uint64_t page=vm->aps[id-1].page;
@@ -4730,36 +4735,92 @@ static bool fmg_detach_execution(struct firmware_vm *vm){
   vm->aps[id-1].page=0;
  }
 #endif
- for(unsigned id=1;id<FW_CPU_COUNT;id++){
+ return true;
+}
 #ifdef SYLE_WINDOWS_GUEST
-  if(!vcpu_tpr_release(&vm->aps[id-1].execution.tpr,pmm_free_page))goto done;
+static bool fmg_detach_ap_tpr_cb(void *c,unsigned id){
+ struct firmware_vm *vm=c;return vcpu_tpr_release(&vm->aps[id-1].execution.tpr,pmm_free_page);
+}
 #endif
-  if(!syle_vm_close_cpu(id,&vm->aps[id-1].execution.state))goto done;
-  vm->aps[id-1]=(struct firmware_ap_cpu){0};
- }
- vm->smp=(__typeof__(vm->smp)){0};
- vm->selected_ap=1;
+static bool fmg_detach_ap_cpu_cb(void *c,unsigned id){
+ struct firmware_vm *vm=c;
+ if(!syle_vm_close_cpu(id,&vm->aps[id-1].execution.state))return false;
+ vm->aps[id-1]=(struct firmware_ap_cpu){0};
+ return true;
+}
+static void fmg_detach_smp_reset_cb(void *c){
+ struct firmware_vm *vm=c;vm->smp=(__typeof__(vm->smp)){0};vm->selected_ap=1;
+}
 #endif
 #ifdef SYLE_FAST_REFERENCE
- fmg_release_ref_reads=host_pool.reference_clock.fast_reads;
- if(!m2_hv_ref_stop(&clock_source))goto done;
+static bool fmg_detach_fast_ref_cb(void *c){
+ (void)c;fmg_release_ref_reads=host_pool.reference_clock.fast_reads;
+ return m2_hv_ref_stop(&clock_source);
+}
 #endif
- if(host_pool.bsp.host.cpu.active&&!lvh_release_vmcs(&host_pool.bsp.host))goto done;
- if(!syle_vm_close_cpu(0,&vm->bsp.state))goto done;
+static bool fmg_detach_bsp_vmcs_cb(void *c){
+ (void)c;return !host_pool.bsp.host.cpu.active||lvh_release_vmcs(&host_pool.bsp.host);
+}
+static bool fmg_detach_bsp_cpu_cb(void *c){
+ struct firmware_vm *vm=c;return syle_vm_close_cpu(0,&vm->bsp.state);
+}
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_WINDOWS_EXIT_PROFILE) && defined(SYLE_HOST_PARALLEL)
+static bool fmg_detach_msr_lists_cb(void *c){
+ (void)c;return syle_msr_list_release_all(win_lists,FW_CPU_COUNT,pmm_free_page);
+}
+#endif
 #ifdef SYLE_WINDOWS_GUEST
-#ifdef SYLE_WINDOWS_EXIT_PROFILE
-#ifdef SYLE_HOST_PARALLEL
- if(!syle_msr_list_release_all(win_lists,FW_CPU_COUNT,pmm_free_page))goto done;
-#endif
-#endif
- if(!vcpu_tpr_release(&vm->bsp.tpr,pmm_free_page))goto done;
+static bool fmg_detach_bsp_tpr_cb(void *c){
+ struct firmware_vm *vm=c;return vcpu_tpr_release(&vm->bsp.tpr,pmm_free_page);
+}
 #endif
 #ifdef SYLE_FIRMWARE_GRAPHICS
+static void fmg_detach_gfx_cb(void *c){
+ struct firmware_vm *vm=c;
  struct fdp_stats display=firmware_display_stats();firmware_display_revoke();
- log_text("GFX.RELEASE generation=");log_hex(vm->control.generation);log_text(" configs=");log_hex(vm->devices->state?vm->devices->state->firmware_config.graphics.configurations:0);log_text(" dma=");log_hex(vm->devices->state?vm->devices->state->firmware_config.graphics.transfers:0);log_text(" frames=");log_hex(display.frames);log_text(" pixels=");log_hex(display.pixels);log_text(" last_hash=");log_hex(display.last_hash);log_text(" scanout_revoked=");log_hex(!firmware_display_stats().active);log_text("\n");
+ syle_report_gfx_release(vm->control.generation,
+  vm->devices->state?vm->devices->state->firmware_config.graphics.configurations:0,
+  vm->devices->state?vm->devices->state->firmware_config.graphics.transfers:0,
+  display.frames,display.pixels,display.last_hash,!firmware_display_stats().active);
+}
 #endif
- return true;
- done:return false;
+static bool fmg_detach_execution(struct firmware_vm *vm){
+ const struct syle_machine_detach_ops ops={
+  .ctx=vm,
+#ifdef SYLE_GUEST_SMP
+  .vcpu_count=FW_CPU_COUNT,
+#endif
+#ifdef SYLE_RUNTIME_SMP
+  .report_smp_clock=fmg_detach_smp_clock_cb,
+#endif
+#ifdef SYLE_TRACE_L1_LATENCY
+  .report_l1_latency=fmg_detach_l1_latency_cb,
+#endif
+#ifdef SYLE_NESTED_VMX
+  .drop_nested=fmg_detach_nested_cb,
+#endif
+#ifdef SYLE_GUEST_SMP
+  .release_aps_host=fmg_detach_aps_host_cb,
+#ifdef SYLE_WINDOWS_GUEST
+  .release_ap_tpr=fmg_detach_ap_tpr_cb,
+#endif
+  .close_ap_cpu=fmg_detach_ap_cpu_cb,.reset_smp_state=fmg_detach_smp_reset_cb,
+#endif
+#ifdef SYLE_FAST_REFERENCE
+  .stop_fast_reference=fmg_detach_fast_ref_cb,
+#endif
+  .release_bsp_vmcs=fmg_detach_bsp_vmcs_cb,.close_bsp_cpu=fmg_detach_bsp_cpu_cb,
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_WINDOWS_EXIT_PROFILE) && defined(SYLE_HOST_PARALLEL)
+  .release_msr_lists=fmg_detach_msr_lists_cb,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+  .release_bsp_tpr=fmg_detach_bsp_tpr_cb,
+#endif
+#ifdef SYLE_FIRMWARE_GRAPHICS
+  .revoke_graphics=fmg_detach_gfx_cb,
+#endif
+ };
+ return syle_machine_detach_execution(&ops);
 }
 static void fmg_released(struct firmware_vm *vm,uint64_t disk_reads,uint64_t disk_writes,uint64_t disk_flushes){
 #ifdef SYLE_HOST_PARALLEL

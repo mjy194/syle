@@ -94,5 +94,12 @@ int main(){
     d::finish();
     assert(raw_log_calls==0&&has("APIC_ID_diag")&&has("APIC_ID_walk")&&has("APIC_ID_PTE")&&
            has("LVT_same_diag")&&has("LVT_gpr")&&has("LVT_live")&&has("active_attempt=0x0000000000000009")&&has("LVT_walk")&&has("LVT_PTE"));
+    raw_log_calls=0;
+    syle_report_disk_failed(nullptr,1,2,nullptr,nullptr);
+    syle_report_create_failed(3);
+    syle_report_create_complete(1,2,3,4);
+    syle_report_smp_clock(5,6);
+    syle_report_gfx_release(1,2,3,4,5,6,true);
+    assert(raw_log_calls>0);
     return 0;
 }

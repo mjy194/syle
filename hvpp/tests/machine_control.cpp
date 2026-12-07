@@ -214,6 +214,52 @@ int main() {
     quiesce_ok = true;
     assert(captured_memory.can_retain(&vm, &mem));
 
+    {
+        struct detach_mock {
+            unsigned seq = 0, ap_tprs = 0, ap_cpus = 0, smp_resets = 0, gfx = 0;
+            bool fail_ap_cpu = false, fail_bsp_vmcs = false;
+        } dm{};
+        syle_machine_detach_ops dops{};
+        dops.ctx = &dm; dops.vcpu_count = 3u;
+        dops.report_smp_clock = [](void *c) { assert(static_cast<detach_mock *>(c)->seq++ == 0u); };
+        dops.report_l1_latency = [](void *c) { assert(static_cast<detach_mock *>(c)->seq++ == 1u); };
+        dops.drop_nested = [](void *c) { assert(static_cast<detach_mock *>(c)->seq++ == 2u); };
+        dops.release_aps_host = [](void *c) -> bool { assert(static_cast<detach_mock *>(c)->seq++ == 3u); return true; };
+        dops.release_ap_tpr = [](void *c, unsigned) -> bool { ++static_cast<detach_mock *>(c)->ap_tprs; return true; };
+        dops.close_ap_cpu = [](void *c, unsigned) -> bool {
+            auto *m = static_cast<detach_mock *>(c);
+            ++m->ap_cpus;
+            return !m->fail_ap_cpu;
+        };
+        dops.reset_smp_state = [](void *c) { ++static_cast<detach_mock *>(c)->smp_resets; };
+        dops.stop_fast_reference = [](void *) -> bool { return true; };
+        dops.release_bsp_vmcs = [](void *c) -> bool { return !static_cast<detach_mock *>(c)->fail_bsp_vmcs; };
+        dops.close_bsp_cpu = [](void *) -> bool { return true; };
+        dops.release_msr_lists = [](void *) -> bool { return true; };
+        dops.release_bsp_tpr = [](void *) -> bool { return true; };
+        dops.revoke_graphics = [](void *c) { ++static_cast<detach_mock *>(c)->gfx; };
+        assert(!syle_machine_detach_execution(nullptr));
+        assert(syle_machine_detach_execution(&dops));
+        assert(dm.seq == 4u && dm.ap_tprs == 2u && dm.ap_cpus == 2u && dm.smp_resets == 1u && dm.gfx == 1u);
+        dm = {}; dm.fail_ap_cpu = true;
+        assert(!syle_machine_detach_execution(&dops) && dm.ap_cpus == 1u && dm.smp_resets == 0u && dm.gfx == 0u);
+        dm = {}; dm.fail_bsp_vmcs = true;
+        assert(!syle_machine_detach_execution(&dops) && dm.smp_resets == 1u && dm.gfx == 0u);
+        // Incomplete SMP detach table must fail closed with zero callbacks invoked.
+        dm = {};
+        auto bad_smp = dops; bad_smp.close_ap_cpu = nullptr;
+        assert(!syle_machine_detach_execution(&bad_smp) && dm.seq == 0u && dm.ap_tprs == 0u && dm.smp_resets == 0u && dm.gfx == 0u);
+        bad_smp = dops; bad_smp.release_aps_host = nullptr;
+        assert(!syle_machine_detach_execution(&bad_smp) && dm.seq == 0u && dm.gfx == 0u);
+        bad_smp = dops; bad_smp.reset_smp_state = nullptr;
+        assert(!syle_machine_detach_execution(&bad_smp) && dm.seq == 0u && dm.gfx == 0u);
+        // Single-vCPU path without AP callbacks succeeds cleanly.
+        syle_machine_detach_ops up{};
+        up.ctx = &dm; up.vcpu_count = 1u;
+        up.release_bsp_vmcs = [](void *) -> bool { return true; };
+        up.close_bsp_cpu = [](void *) -> bool { return true; };
+        assert(syle_machine_detach_execution(&up));
+    }
     std::puts("Machine scope: capability menu, CREATE/STOP, S5 warm release/create and failed detach PASS");
     return 0;
 }

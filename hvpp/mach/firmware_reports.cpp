@@ -399,6 +399,49 @@ void report_irq_lvt_diag(const syle_irq_lvt_diag_view &v) noexcept {
     }
 }
 
+void report_disk_failed(const char *stage, uint64_t backend_line, uint64_t index,
+                        void (*report_backing)(void *), void *ctx) noexcept {
+    log_text("FMG.DISK_FAILED stage=");
+    log_text(stage ? stage : "transport");
+    log_text(" backend_line="); log_hex(backend_line);
+    log_text(" index="); log_hex(index);
+    if (report_backing)
+        report_backing(ctx);
+    log_text("\n");
+}
+
+void report_create_failed(uint64_t stage) noexcept {
+    log_text("FMG.CREATE_FAILED stage="); log_hex(stage); log_text("\n");
+}
+
+void report_create_complete(uint64_t generation, uint64_t vmcs, uint64_t ept,
+                            uint64_t allocated_delta) noexcept {
+    log_text("FMG.CREATE generation="); log_hex(generation);
+    log_text(" vmcs="); log_hex(vmcs);
+    log_text(" ept="); log_hex(ept);
+    log_text(" allocated_delta="); log_hex(allocated_delta);
+    log_text("\n");
+}
+
+void report_smp_clock(uint64_t scaled_ap_slots, uint64_t idle_bsp_skips) noexcept {
+    log_text("FMG.SMP_CLOCK scaled_ap_slots="); log_hex(scaled_ap_slots);
+    log_text(" idle_bsp_skips="); log_hex(idle_bsp_skips);
+    log_text("\n");
+}
+
+void report_gfx_release(uint64_t generation, uint64_t configs, uint64_t dma,
+                        uint64_t frames, uint64_t pixels, uint64_t last_hash,
+                        bool scanout_revoked) noexcept {
+    log_text("GFX.RELEASE generation="); log_hex(generation);
+    log_text(" configs="); log_hex(configs);
+    log_text(" dma="); log_hex(dma);
+    log_text(" frames="); log_hex(frames);
+    log_text(" pixels="); log_hex(pixels);
+    log_text(" last_hash="); log_hex(last_hash);
+    log_text(" scanout_revoked="); log_hex(scanout_revoked);
+    log_text("\n");
+}
+
 }  // namespace syle::mach_report
 
 extern "C" {
@@ -479,6 +522,30 @@ void syle_report_apic_id_diag(const struct syle_apic_id_diag_view *v) {
 
 void syle_report_irq_lvt_diag(const struct syle_irq_lvt_diag_view *v) {
     if (v) syle::mach_report::report_irq_lvt_diag(*v);
+}
+
+void syle_report_disk_failed(const char *stage, uint64_t backend_line, uint64_t index,
+                             void (*report_backing)(void *), void *ctx) {
+    syle::mach_report::report_disk_failed(stage, backend_line, index, report_backing, ctx);
+}
+
+void syle_report_create_failed(uint64_t stage) {
+    syle::mach_report::report_create_failed(stage);
+}
+
+void syle_report_create_complete(uint64_t generation, uint64_t vmcs, uint64_t ept,
+                                 uint64_t allocated_delta) {
+    syle::mach_report::report_create_complete(generation, vmcs, ept, allocated_delta);
+}
+
+void syle_report_smp_clock(uint64_t scaled_ap_slots, uint64_t idle_bsp_skips) {
+    syle::mach_report::report_smp_clock(scaled_ap_slots, idle_bsp_skips);
+}
+
+void syle_report_gfx_release(uint64_t generation, uint64_t configs, uint64_t dma,
+                             uint64_t frames, uint64_t pixels, uint64_t last_hash,
+                             bool scanout_revoked) {
+    syle::mach_report::report_gfx_release(generation, configs, dma, frames, pixels, last_hash, scanout_revoked);
 }
 
 }  // extern "C"

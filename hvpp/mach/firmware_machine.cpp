@@ -769,3 +769,42 @@ int syle_machine_power_menu_key(const syle_machine_control *o, uint8_t (*ps2_in)
     *mouse_down = down;
     return pressed ? '1' : -1;
 }
+
+bool syle_machine_detach_execution(const syle_machine_detach_ops *ops) {
+    if (!ops || !ops->release_bsp_vmcs || !ops->close_bsp_cpu)
+        return false;
+    if (ops->vcpu_count > 1u &&
+        (!ops->release_aps_host || !ops->close_ap_cpu || !ops->reset_smp_state))
+        return false;
+    if (ops->report_smp_clock)
+        ops->report_smp_clock(ops->ctx);
+    if (ops->report_l1_latency)
+        ops->report_l1_latency(ops->ctx);
+    if (ops->drop_nested)
+        ops->drop_nested(ops->ctx);
+    if (ops->release_aps_host && !ops->release_aps_host(ops->ctx))
+        return false;
+    if (ops->close_ap_cpu) {
+        for (unsigned id = 1u; id < ops->vcpu_count; ++id) {
+            if (ops->release_ap_tpr && !ops->release_ap_tpr(ops->ctx, id))
+                return false;
+            if (!ops->close_ap_cpu(ops->ctx, id))
+                return false;
+        }
+    }
+    if (ops->reset_smp_state)
+        ops->reset_smp_state(ops->ctx);
+    if (ops->stop_fast_reference && !ops->stop_fast_reference(ops->ctx))
+        return false;
+    if (!ops->release_bsp_vmcs(ops->ctx))
+        return false;
+    if (!ops->close_bsp_cpu(ops->ctx))
+        return false;
+    if (ops->release_msr_lists && !ops->release_msr_lists(ops->ctx))
+        return false;
+    if (ops->release_bsp_tpr && !ops->release_bsp_tpr(ops->ctx))
+        return false;
+    if (ops->revoke_graphics)
+        ops->revoke_graphics(ops->ctx);
+    return true;
+}
