@@ -1021,3 +1021,87 @@ extern "C" bool syle_ap_tsc_update(firmware_ap_cpu *ap, const syle_ap_tsc_update
     ap->tsc_sequence = seq;
     return true;
 }
+
+namespace syle::vm_runtime {
+bool ap_bsp_lapic_mmio(const fmm_memory &m, const fat_exit &e,
+                       const syle_ap_bsp_lapic_mmio_ops &ops) noexcept {
+    if (!ops.gpr || !ops.handoff || !ops.decode_mov || !ops.lapic_reg ||
+        !ops.reg_write || !ops.wr)
+        return false;
+    if (!*ops.handoff && (!ops.fiap_mmio_read || !ops.prepare_handoff))
+        return false;
+    guest_mmio_mov mov{};
+    if (!ops.decode_mov(&m, &e, ops.gpr, &mov))
+        return false;
+    const uint32_t off = static_cast<uint32_t>(e.physical - UINT64_C(0xfee00000));
+    uint32_t value = static_cast<uint32_t>(mov.store_value);
+    if (!*ops.handoff) {
+        if (!mov.write)
+            return ops.fiap_mmio_read(ops.ctx, &m, &e);
+        if (off != 0xf0u || (value & 0x100u) || !ops.prepare_handoff(ops.ctx))
+            return false;
+        *ops.handoff = true;
+    }
+    if (!ops.lapic_reg(ops.ctx, 0u, off, mov.write, &value))
+        return false;
+    if (!mov.write && !ops.reg_write(ops.ctx, mov.reg, value))
+        return false;
+    return (!(e.rflags & 0x10000u) || ops.wr(0x6820u, e.rflags & ~UINT64_C(0x10000))) &&
+           ops.wr(0x681eu, mov.next_rip);
+}
+
+bool ap_bsp_icr_mmio(const fmm_memory &m, const fat_exit &e,
+                     const syle_ap_bsp_icr_mmio_ops &ops) noexcept {
+    static constexpr unsigned indices[16] = {
+        0u, 2u, 3u, 1u, 15u, 6u, 4u, 5u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u
+    };
+    if (!ops.gpr || !ops.icr_high || !ops.icr_low || !ops.start_ops ||
+        !ops.decode_mov || !ops.wr)
+        return false;
+    if (ops.handoff && !ops.send_ipi)
+        return false;
+    guest_mmio_mov mov{};
+    if (!ops.decode_mov(&m, &e, ops.gpr, &mov))
+        return false;
+    if (!mov.write && mov.reg >= 16u)
+        return false;
+    const bool high = (e.physical == UINT64_C(0xfee00310));
+    const uint32_t value = static_cast<uint32_t>(mov.store_value);
+    if (mov.write && !high) {
+        const unsigned delivery = (value >> 8u) & 7u;
+        if ((!delivery || delivery == 4u) && ops.handoff) {
+            if (!ops.send_ipi(ops.ctx, 0u, *ops.icr_high, value))
+                return false;
+        } else {
+            if (!syle_ap_start(ops.start_ops, *ops.icr_high, value))
+                return false;
+        }
+    }
+    if ((e.rflags & 0x10000u) && !ops.wr(0x6820u, e.rflags & ~UINT64_C(0x10000)))
+        return false;
+    if (!mov.write) {
+        const uint32_t loaded = high ? *ops.icr_high : *ops.icr_low;
+        if (mov.reg == 4u) {
+            if (!ops.wr(0x681cu, loaded))
+                return false;
+        } else {
+            ops.gpr[indices[mov.reg]] = loaded;
+        }
+    } else if (high) {
+        *ops.icr_high = value & 0xff000000u;
+    } else {
+        *ops.icr_low = value;
+    }
+    return ops.wr(0x681eu, mov.next_rip);
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_ap_bsp_lapic_mmio(const struct fmm_memory *m, const struct fat_exit *e,
+                                       const struct syle_ap_bsp_lapic_mmio_ops *ops) {
+    return m && e && ops && syle::vm_runtime::ap_bsp_lapic_mmio(*m, *e, *ops);
+}
+
+extern "C" bool syle_ap_bsp_icr_mmio(const struct fmm_memory *m, const struct fat_exit *e,
+                                     const struct syle_ap_bsp_icr_mmio_ops *ops) {
+    return m && e && ops && syle::vm_runtime::ap_bsp_icr_mmio(*m, *e, *ops);
+}

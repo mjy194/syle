@@ -15,4 +15,9 @@ namespace syle::vm_runtime {
                           uint32_t &blocking_out, uint32_t &activity_out,
                           uint32_t &primary_out) noexcept;
     bool bsp_dirty_admit(const syle_bsp_dirty_admit_ops &ops) noexcept;
+    bool bsp_mode_write(const cpu_control_state &current, fcm_register reg, uint64_t value,
+                        cpu_control_state &out, const syle_bsp_mode_write_ops &ops) noexcept;
+    bool bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,
+                        uint64_t blocking, uint64_t pending_debug, uint32_t vector,
+                        const syle_bsp_cr8_ops &ops) noexcept;
 }  // namespace syle::vm_runtime

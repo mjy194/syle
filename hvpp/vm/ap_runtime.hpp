@@ -18,6 +18,12 @@ bool ap_clock_read_exit(uint64_t reason, void *ctx,
 bool ap_nested_register_exit(uint64_t reason, void *ctx,
                              bool (*vmread)(void *ctx, uint32_t field, uint64_t *value)) noexcept;
 
+bool ap_bsp_lapic_mmio(const fmm_memory &m, const fat_exit &e,
+                       const syle_ap_bsp_lapic_mmio_ops &ops) noexcept;
+
+bool ap_bsp_icr_mmio(const fmm_memory &m, const fat_exit &e,
+                     const syle_ap_bsp_icr_mmio_ops &ops) noexcept;
+
 }  // namespace syle::vm_runtime
 
 #endif /* SYLE_VM_AP_RUNTIME_HPP */

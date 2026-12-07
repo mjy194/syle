@@ -3,6 +3,9 @@
 extern "C" {
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/firmware_timer_100m_mmio.h"
+#include "../../hv/firmware_apic_exit.h"
+#include "../../hv/firmware_mmio_memory.h"
+#include "../../hv/guest_mmio_mov.h"
 #include "../../hvpp/vm/vcpu/guest_apic.h"
 }
 
@@ -320,6 +323,116 @@ int main() {
         assert(syle_ap_step_native(firmware_vm.selected_ap, &glue) == !group.nested_fail);
         assert(group.nested_calls == 1 && group.primes == unsigned(variant == 0) &&
                group.drains == group.primes && !group.owner);
+    }
+    {
+        /* syle_ap_bsp_lapic_mmio + syle_ap_bsp_icr_mmio fail-closed preflight & routing. */
+        struct bsp_mmio_mock {
+            unsigned decode_calls{0}, fiap_calls{0}, prep_calls{0}, reg_calls{0}, gpr_wr_calls{0}, ipi_calls{0};
+            uint32_t last_off{0}, last_val{0}, last_ipi_low{0};
+            uint64_t last_gpr_val{0};
+            bool want_write{false};
+            uint8_t want_reg{0};
+            uint64_t want_store{0}, want_next_rip{0x2004u};
+        };
+        static bsp_mmio_mock *g_bm = nullptr;
+        bsp_mmio_mock bm{};
+        g_bm = &bm;
+        auto decode_cb = [](const fmm_memory *, const fat_exit *, const uint64_t[15], guest_mmio_mov *mov) -> bool {
+            ++g_bm->decode_calls;
+            *mov = {};
+            mov->write = g_bm->want_write;
+            mov->reg = g_bm->want_reg;
+            mov->store_value = g_bm->want_store;
+            mov->next_rip = g_bm->want_next_rip;
+            return true;
+        };
+        fmm_memory mem{};
+        fat_exit ex{};
+        ex.physical = UINT64_C(0xfee000f0);
+        ex.rflags = 0x10202u;
+        uint64_t gpr[15]{};
+        bool handoff = false;
+        syle_ap_bsp_lapic_mmio_ops lo{};
+        lo.ctx = &bm; lo.gpr = gpr; lo.handoff = &handoff;
+        lo.decode_mov = decode_cb;
+        lo.fiap_mmio_read = [](void *c, const fmm_memory *, const fat_exit *) -> bool {
+            ++static_cast<bsp_mmio_mock *>(c)->fiap_calls; return true;
+        };
+        lo.prepare_handoff = [](void *c) -> bool {
+            ++static_cast<bsp_mmio_mock *>(c)->prep_calls; return true;
+        };
+        lo.lapic_reg = [](void *c, unsigned id, uint32_t off, bool w, uint32_t *v) -> bool {
+            auto &m = *static_cast<bsp_mmio_mock *>(c);
+            assert(id == 0u);
+            ++m.reg_calls; m.last_off = off;
+            if (w) m.last_val = *v; else *v = 0x1ffu;
+            return true;
+        };
+        lo.reg_write = [](void *c, unsigned, uint64_t v) -> bool {
+            auto &m = *static_cast<bsp_mmio_mock *>(c);
+            ++m.gpr_wr_calls; m.last_gpr_val = v; return true;
+        };
+        lo.wr = [](uint32_t f, uint64_t v) -> bool {
+            if (f == 0x681eu) g_bm->want_next_rip = v;
+            else if (f == 0x6820u) assert(v == 0x202u);
+            return true;
+        };
+        {
+            auto bad = lo; bad.prepare_handoff = nullptr;
+            assert(!syle_ap_bsp_lapic_mmio(&mem, &ex, &bad) && bm.decode_calls == 0u && !handoff);
+        }
+        bm.want_write = false;
+        assert(syle_ap_bsp_lapic_mmio(&mem, &ex, &lo) && bm.fiap_calls == 1u && !handoff);
+        bm.want_write = true; bm.want_store = 0x1ffu;
+        assert(!syle_ap_bsp_lapic_mmio(&mem, &ex, &lo) && bm.prep_calls == 0u && !handoff);
+        bm.want_store = 0x0ffu;
+        assert(syle_ap_bsp_lapic_mmio(&mem, &ex, &lo) && bm.prep_calls == 1u && handoff && bm.reg_calls == 1u);
+        lo.fiap_mmio_read = nullptr; lo.prepare_handoff = nullptr;
+        bm.want_write = false;
+        assert(syle_ap_bsp_lapic_mmio(&mem, &ex, &lo) && bm.gpr_wr_calls == 1u && bm.last_gpr_val == 0x1ffu);
+
+        startup_fixture sf{};
+        const auto sops = sf.bind();
+        uint32_t icr_high = 2u << 24u, icr_low = 0u;
+        syle_ap_bsp_icr_mmio_ops io{};
+        io.ctx = &bm; io.gpr = gpr; io.handoff = true;
+        io.icr_high = &icr_high; io.icr_low = &icr_low;
+        io.start_ops = &sops; io.decode_mov = decode_cb;
+        io.send_ipi = [](void *c, unsigned sender, uint32_t, uint32_t low) -> bool {
+            auto &m = *static_cast<bsp_mmio_mock *>(c);
+            assert(sender == 0u);
+            ++m.ipi_calls; m.last_ipi_low = low; return true;
+        };
+        static unsigned g_icr_wr_calls = 0;
+        g_icr_wr_calls = 0;
+        io.wr = [](uint32_t f, uint64_t v) -> bool {
+            ++g_icr_wr_calls;
+            if (f == 0x681cu) g_bm->last_gpr_val = v;
+            else if (f == 0x6820u) assert(v == 0x202u);
+            return true;
+        };
+        bm.decode_calls = 0u;
+        {
+            auto bad = io; bad.send_ipi = nullptr;
+            assert(!syle_ap_bsp_icr_mmio(&mem, &ex, &bad) && bm.decode_calls == 0u);
+        }
+        ex.physical = UINT64_C(0xfee00310);
+        bm.want_write = true; bm.want_store = 0x02abcdefu;
+        assert(syle_ap_bsp_icr_mmio(&mem, &ex, &io) && icr_high == 0x02000000u);
+        ex.physical = UINT64_C(0xfee00300);
+        bm.want_store = 0x00000045u;
+        assert(syle_ap_bsp_icr_mmio(&mem, &ex, &io) && bm.ipi_calls == 1u && icr_low == 0x45u);
+        bm.want_store = (5u << 8u) | (1u << 14u) | (1u << 15u);
+        assert(syle_ap_bsp_icr_mmio(&mem, &ex, &io) && sf.resets == 1u && icr_low == bm.want_store);
+        ex.physical = UINT64_C(0xfee00310);
+        bm.want_write = false; bm.want_reg = 4u;
+        assert(syle_ap_bsp_icr_mmio(&mem, &ex, &io) && bm.last_gpr_val == 0x02000000u);
+        bm.want_reg = 0u; gpr[0] = 0u;
+        assert(syle_ap_bsp_icr_mmio(&mem, &ex, &io) && gpr[0] == 0x02000000u);
+        /* Invalid decoded register (>=16) on read must fail closed with zero VMCS writes (RF untouched). */
+        g_icr_wr_calls = 0u;
+        bm.want_write = false; bm.want_reg = 16u;
+        assert(!syle_ap_bsp_icr_mmio(&mem, &ex, &io) && g_icr_wr_calls == 0u);
     }
     std::puts("AP runtime: targeted IPI and NMI policy, clock bounds, all-group receipt barriers, and INIT/SIPI receipt publication PASS");
 }

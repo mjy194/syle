@@ -16,6 +16,8 @@ extern "C" {
 #include "../../hv/firmware_boot_cpu.h"
 #include "../../hv/firmware_cpu_mode_de.h"
 #include "../../hv/firmware_memory.h"
+#include "../../hv/firmware_apic_exit.h"
+#include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/firmware_tsc_read.h"
 #include "../../hv/mach_profile.h"
 #ifdef SYLE_UEFI_BSP_PROVIDER
@@ -804,6 +806,148 @@ extern "C" bool syle_bsp_irq_snapshot(const struct syle_bsp_irq_snapshot_ops *op
 }
 extern "C" bool syle_bsp_dirty_admit(const struct syle_bsp_dirty_admit_ops *ops) {
     return ops && syle::vm_runtime::bsp_dirty_admit(*ops);
+}
+
+namespace syle::vm_runtime {
+bool bsp_mode_write(const cpu_control_state &current, fcm_register reg, uint64_t value,
+                    cpu_control_state &out, const syle_bsp_mode_write_ops &ops) noexcept {
+    if (!ops.read_gate || !ops.dispatch_write)
+        return false;
+    fcmd_gate gate{};
+    cpu_control_state base = current;
+    if (ops.extra_cr4_mask && reg == FCM_CR4 &&
+        (value & ops.extra_cr4_mask & ~ops.allowed_extra_cr4))
+        return false;
+    uint64_t vmxe = 0;
+    if (ops.nested_policy) {
+        vmxe = (reg == FCM_CR4 ? value : base.cr4) & UINT64_C(0x2000);
+        if (vmxe && !ops.nested_enabled)
+            return false;
+        if (!vmxe && ops.nested_vmcs_root_active)
+            return false;
+        base.cr4 &= ~UINT64_C(0x2000);
+        if (reg == FCM_CR4)
+            value &= ~UINT64_C(0x2000);
+    }
+    cpu_control_state next{};
+    if (!ops.read_gate(ops.ctx, &gate) ||
+        !ops.dispatch_write(&base, ops.ram_size, reg, value, &gate, &next))
+        return false;
+    if (ops.nested_policy)
+        next.cr4 |= vmxe;
+    out = next;
+    return true;
+}
+
+bool bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,
+                    uint64_t blocking, uint64_t pending_debug, uint32_t vector,
+                    const syle_bsp_cr8_ops &ops) noexcept {
+    if (!ops.memory || !ops.gpr || !ops.clock_sync || !ops.irq_identity || !ops.rd)
+        return false;
+    if (ops.direct_tpr_mode) {
+        if (!ops.priority_tpr || !ops.fetch_mem || !ops.boot_cr_encoding ||
+            !ops.reg_read || !ops.reg_write || !ops.irq_write)
+            return false;
+        if (!ops.direct_irq_active && !ops.select_firmware_apic)
+            return false;
+    } else {
+        if (!ops.sample_log || !ops.firmware_cr8)
+            return false;
+    }
+    fmm_memory m{};
+    m.memory = ops.memory;
+    fat_exit e{};
+    e.rip = rip;
+    e.reason = 28u;
+    e.qualification = q;
+    e.rflags = flags;
+    e.blocking = blocking;
+    e.pending_debug = pending_debug;
+    e.vectoring = vector;
+    uint64_t ar = 0, selector = 0, event = 0, primary = 0;
+    const bool write = (q & 0x30u) == 0u;
+    if (ops.diag_rip)
+        ops.diag_rip(rip);
+    if (!ops.irq_session_ready || !ops.clock_sync(ops.ctx) || !ops.irq_identity(ops.ctx) ||
+        !ops.rd(0x4002u, &primary) || !(primary & (UINT64_C(1) << (write ? 19u : 20u))) ||
+        (primary & (UINT64_C(1) << 21u)) ||
+        !ops.rd(0x6800u, &m.cr0) || !ops.rd(0x6802u, &m.cr3) ||
+        !ops.rd(0x6804u, &m.cr4) || !ops.rd(0x2806u, &m.efer) ||
+        !ops.rd(0x6808u, &m.cs_base) || !ops.rd(0x4816u, &ar) ||
+        !ops.rd(0x0802u, &selector) || !ops.rd(0x681au, &e.dr7) ||
+        !ops.rd(0x4016u, &event) || ar > UINT32_MAX || selector > UINT16_MAX ||
+        event > UINT32_MAX)
+        return false;
+    m.cs_ar = static_cast<uint32_t>(ar);
+    m.cs_selector = static_cast<uint16_t>(selector);
+    e.entry_event = static_cast<uint32_t>(event);
+    if (ops.direct_tpr_mode) {
+        bool ready = false;
+        uint8_t bytes[15]{};
+        uint64_t value = 0;
+        const unsigned reg = static_cast<unsigned>((q >> 8u) & 15u);
+        if ((!ops.direct_irq_active && !ops.select_firmware_apic(ops.ctx, &ready)) ||
+            (selector & 3u) || event || vector || blocking || pending_debug ||
+            e.dr7 != 0x400u || !(flags & 2u) || (flags & ~UINT64_C(0x250ed7)) ||
+            !ops.boot_cr_encoding(q, len, bytes, ops.fetch_mem(&m, rip, bytes)) ||
+            rip > UINT64_MAX - len)
+            return false;
+        if (write && (!ops.reg_read(ops.gpr, reg, &value) || value > 15u))
+            return false;
+        if ((flags & 0x10000u) && !ops.irq_write(ops.ctx, 0x6820u, flags & ~UINT64_C(0x10000)))
+            return false;
+        if (!ops.irq_write(ops.ctx, 0x681eu, rip + len))
+            return false;
+        if (write) {
+            const uint8_t next_tpr = static_cast<uint8_t>(value << 4u);
+            if (ops.on_priority)
+                ops.on_priority(ops.ctx, "cr8_write", *ops.priority_tpr, next_tpr, rip);
+            *ops.priority_tpr = next_tpr;
+            return true;
+        }
+        return ops.reg_write(ops.gpr, reg, *ops.priority_tpr >> 4u);
+    }
+    syle_bsp_cr8_log_state before{};
+    ops.sample_log(ops.ctx, &before);
+    syle::diag::text("OVMF.IRQ CR8_live value64="); syle::diag::hex(ops.gpr[0]);
+    syle::diag::text(" reserved="); syle::diag::hex(before.reserved);
+    syle::diag::text(" attempt="); syle::diag::hex(before.active_attempt);
+    syle::diag::text(" phase="); syle::diag::hex(before.phase);
+    syle::diag::text(" last="); syle::diag::hex(before.last);
+    syle::diag::text(" deadline="); syle::diag::hex(before.deadline_bus);
+    syle::diag::text(" period="); syle::diag::hex(before.period_bus);
+    syle::diag::text(" fixed_live_timer_LVT20020_unmasked_no_reconfiguration\n");
+    syle::diag::text("OVMF.IRQ CR8_access write="); syle::diag::hex(write);
+    syle::diag::text(" primary="); syle::diag::hex(primary);
+    syle::diag::text(" flags="); syle::diag::hex(flags);
+    syle::diag::text(" tpr="); syle::diag::hex(before.tpr);
+    syle::diag::text(" ISR="); syle::diag::hex(before.in_service);
+    syle::diag::text(" pending="); syle::diag::hex(before.pending);
+    syle::diag::text("\n");
+    const int result = ops.firmware_cr8(ops.ctx, write, &m, &e, len);
+    syle_bsp_cr8_log_state after{};
+    ops.sample_log(ops.ctx, &after);
+    syle::diag::text("OVMF.IRQ CR8_access result="); syle::diag::hex(static_cast<uint64_t>(static_cast<int64_t>(result)));
+    syle::diag::text(" rax="); syle::diag::hex(ops.gpr[0]);
+    syle::diag::text(" tpr="); syle::diag::hex(after.tpr);
+    syle::diag::text(" ISR="); syle::diag::hex(after.in_service);
+    syle::diag::text(" pending="); syle::diag::hex(after.pending);
+    syle::diag::text(" terminal="); syle::diag::hex(after.terminal);
+    syle::diag::text("\n");
+    return result == 0;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_bsp_mode_write(const struct cpu_control_state *current, enum fcm_register reg,
+                                    uint64_t value, struct cpu_control_state *out,
+                                    const struct syle_bsp_mode_write_ops *ops) {
+    return current && out && ops && syle::vm_runtime::bsp_mode_write(*current, reg, value, *out, *ops);
+}
+
+extern "C" bool syle_bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,
+                                    uint64_t blocking, uint64_t pending_debug, uint32_t vector,
+                                    const struct syle_bsp_cr8_ops *ops) {
+    return ops && syle::vm_runtime::bsp_cr8_access(rip, q, len, flags, blocking, pending_debug, vector, *ops);
 }
 
 #ifdef SYLE_UEFI_BSP_PROVIDER

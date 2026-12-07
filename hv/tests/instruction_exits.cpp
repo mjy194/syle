@@ -10,6 +10,9 @@ extern "C" {
 #include "../core/firmware_ap.h"
 #include "../firmware_boot_cpu.h"
 #include "../firmware_memory.h"
+#include "../firmware_apic_exit.h"
+#include "../firmware_cpu_mode_de.h"
+#include "../firmware_mmio_memory.h"
 #include "../firmware_tsc_read.h"
 #include "../mach_profile.h"
 }
@@ -483,6 +486,128 @@ int main() {
         assert(!syle_bsp_irq_snapshot(&so, &rf, &bl, &ac, &pr) && rf == 0xaau && bl == 0xbbu && ac == 0xccu && pr == 0xddu && gm.log_calls == 0u);
         gm.id_ok = true;
         assert(syle_bsp_irq_snapshot(&so, &rf, &bl, &ac, &pr) && rf == 0x202u && bl == 0u && ac == 0u && pr == ((1u << 31u) | 0x200u) && gm.log_calls == 1u);
+    }
+    {
+        /* syle_bsp_mode_write: fail-closed preflight, extra CR4 mask, nested VMXE preservation. */
+        struct mode_mock {
+            unsigned gate_calls{0};
+        } mm{};
+        auto gate_cb = [](void *c, fcmd_gate *g) -> bool {
+            ++static_cast<mode_mock *>(c)->gate_calls;
+            *g = {};
+            return true;
+        };
+        auto disp_cb = [](const cpu_control_state *base, uint64_t, fcm_register reg, uint64_t val,
+                          const fcmd_gate *, cpu_control_state *out) -> bool {
+            *out = *base;
+            if (reg == FCM_CR4) out->cr4 = val;
+            return val != 0xdeadbeefu;
+        };
+        cpu_control_state cur{}, out{};
+        cur.cr4 = 0x2020u;
+        out.cr4 = 0x7777u;
+        syle_bsp_mode_write_ops mo{};
+        mo.ctx = &mm; mo.ram_size = 0x1000000u;
+        mo.extra_cr4_mask = (UINT64_C(1) << 16u) | (UINT64_C(1) << 18u);
+        mo.allowed_extra_cr4 = (UINT64_C(1) << 16u);
+        mo.nested_policy = true; mo.nested_enabled = true; mo.nested_vmcs_root_active = true;
+        mo.read_gate = gate_cb; mo.dispatch_write = disp_cb;
+        {
+            auto bad = mo; bad.dispatch_write = nullptr;
+            assert(!syle_bsp_mode_write(&cur, FCM_CR4, 0x2020u, &out, &bad) && mm.gate_calls == 0u && out.cr4 == 0x7777u);
+        }
+        assert(!syle_bsp_mode_write(&cur, FCM_CR4, 0x2020u | (UINT64_C(1) << 18u), &out, &mo) &&
+               mm.gate_calls == 0u && out.cr4 == 0x7777u);
+        assert(!syle_bsp_mode_write(&cur, FCM_CR4, 0x20u, &out, &mo) && mm.gate_calls == 0u && out.cr4 == 0x7777u);
+        mo.nested_enabled = false;
+        assert(!syle_bsp_mode_write(&cur, FCM_CR4, 0x2020u, &out, &mo) && mm.gate_calls == 0u && out.cr4 == 0x7777u);
+        mo.nested_enabled = true;
+        assert(syle_bsp_mode_write(&cur, FCM_CR4, 0x2020u | (UINT64_C(1) << 16u), &out, &mo) &&
+               mm.gate_calls == 1u && out.cr4 == (0x2020u | (UINT64_C(1) << 16u)));
+        out.cr4 = 0x5555u;
+        assert(!syle_bsp_mode_write(&cur, FCM_CR4, 0xdeadbeefu | 0x2000u, &out, &mo) && out.cr4 == 0x5555u);
+    }
+    {
+        /* syle_bsp_cr8_access: fail-closed preflight, direct-TPR mode, and firmware-APIC deferred log mode. */
+        struct cr8_mock {
+            unsigned wr_calls{0}, prio_calls{0}, sample_calls{0}, fw_calls{0};
+            uint64_t last_rip{0}, last_rflags{0};
+            int fw_rc{0};
+            static bool rd_cb(uint32_t f, uint64_t *v) {
+                switch (f) {
+                    case 0x4002u: *v = (UINT64_C(1) << 19u) | (UINT64_C(1) << 20u); return true;
+                    case 0x6800u: *v = 0x80050033u; return true;
+                    case 0x6802u: *v = 0x1000u; return true;
+                    case 0x6804u: *v = 0x20u; return true;
+                    case 0x2806u: *v = 0x501u; return true;
+                    case 0x6808u: *v = 0u; return true;
+                    case 0x4816u: *v = 0xa09bu; return true;
+                    case 0x0802u: *v = 0x10u; return true;
+                    case 0x681au: *v = 0x400u; return true;
+                    case 0x4016u: *v = 0u; return true;
+                    default: return false;
+                }
+            }
+        } cm{};
+        static unsigned g_cr8_diag_calls = 0;
+        g_cr8_diag_calls = 0;
+        firmware_memory *dummy_mem = reinterpret_cast<firmware_memory *>(uintptr_t(0x1000u));
+        uint64_t gpr[15]{};
+        uint8_t tpr = 0x20u;
+        syle_bsp_cr8_ops co{};
+        co.ctx = &cm; co.memory = dummy_mem; co.gpr = gpr;
+        co.irq_session_ready = true; co.direct_tpr_mode = true; co.direct_irq_active = false;
+        co.priority_tpr = &tpr;
+        co.diag_rip = [](uint64_t) { ++g_cr8_diag_calls; };
+        co.clock_sync = [](void *) -> bool { return true; };
+        co.irq_identity = [](void *) -> bool { return true; };
+        co.rd = cr8_mock::rd_cb;
+        co.select_firmware_apic = [](void *, bool *r) -> bool { *r = true; return true; };
+        co.fetch_mem = [](const fmm_memory *, uint64_t, uint8_t b[15]) -> size_t { b[0] = 0x44u; return 4u; };
+        co.boot_cr_encoding = [](uint64_t, unsigned, const uint8_t[15], size_t avail) -> bool { return avail == 4u; };
+        co.reg_read = [](uint64_t g[15], unsigned, uint64_t *v) -> bool { *v = g[0]; return true; };
+        co.reg_write = [](uint64_t g[15], unsigned, uint64_t v) -> bool { g[0] = v; return true; };
+        co.irq_write = [](void *c, uint32_t f, uint64_t v) -> bool {
+            auto &m = *static_cast<cr8_mock *>(c);
+            ++m.wr_calls;
+            if (f == 0x681eu) m.last_rip = v;
+            if (f == 0x6820u) m.last_rflags = v;
+            return true;
+        };
+        co.on_priority = [](void *c, const char *, uint8_t, uint8_t, uint64_t) { ++static_cast<cr8_mock *>(c)->prio_calls; };
+        {
+            auto bad = co; bad.select_firmware_apic = nullptr;
+            assert(!syle_bsp_cr8_access(0x4000u, 8u, 4u, 0x10202u, 0u, 0u, 0u, &bad) && g_cr8_diag_calls == 0u);
+        }
+        gpr[0] = 0xdu;
+        assert(syle_bsp_cr8_access(0x4000u, 8u, 4u, 0x10202u, 0u, 0u, 0u, &co));
+        assert(tpr == 0xd0u && cm.last_rip == 0x4004u && cm.last_rflags == 0x202u && cm.prio_calls == 1u);
+        gpr[0] = 0u;
+        assert(syle_bsp_cr8_access(0x4004u, 0x18u, 4u, 0x202u, 0u, 0u, 0u, &co));
+        assert(gpr[0] == 0xdu && cm.last_rip == 0x4008u);
+        syle_bsp_cr8_ops fo{};
+        fo.ctx = &cm; fo.memory = dummy_mem; fo.gpr = gpr;
+        fo.irq_session_ready = true; fo.direct_tpr_mode = false;
+        fo.diag_rip = [](uint64_t) { ++g_cr8_diag_calls; };
+        fo.clock_sync = [](void *) -> bool { return true; };
+        fo.irq_identity = [](void *) -> bool { return true; };
+        fo.rd = cr8_mock::rd_cb;
+        fo.sample_log = [](void *c, syle_bsp_cr8_log_state *st) {
+            ++static_cast<cr8_mock *>(c)->sample_calls;
+            *st = {};
+            st->tpr = 0x30u;
+        };
+        g_cr8_diag_calls = 0;
+        assert(!syle_bsp_cr8_access(0x5000u, 8u, 4u, 0x202u, 0u, 0u, 0u, &fo) && g_cr8_diag_calls == 0u);
+        fo.firmware_cr8 = [](void *c, bool, const fmm_memory *, const fat_exit *, unsigned) -> int {
+            auto &m = *static_cast<cr8_mock *>(c);
+            ++m.fw_calls;
+            return m.fw_rc;
+        };
+        cm.fw_rc = 0;
+        assert(syle_bsp_cr8_access(0x5000u, 8u, 4u, 0x202u, 0u, 0u, 0u, &fo) && cm.sample_calls == 2u && cm.fw_calls == 1u);
+        cm.fw_rc = -1;
+        assert(!syle_bsp_cr8_access(0x5000u, 8u, 4u, 0x202u, 0u, 0u, 0u, &fo) && cm.sample_calls == 4u && cm.fw_calls == 2u);
     }
     std::puts(
         "BSP exits: real CPUID/DR/XSETBV handlers, nested/TSC gates, BSP wait-mode retirement, and AP PAUSE pacing "

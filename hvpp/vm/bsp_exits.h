@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../hv/arch_state.h"
+#include "../../hv/firmware_cpu_mode.h"
 
 
 #ifdef __cplusplus
@@ -165,6 +166,59 @@ struct syle_bsp_dirty_admit_ops {
     bool (*rd)(uint32_t field, uint64_t *value);
 };
 bool syle_bsp_dirty_admit(const struct syle_bsp_dirty_admit_ops *ops);
+
+struct fmm_memory;
+struct fat_exit;
+
+struct syle_bsp_mode_write_ops {
+    void *ctx;
+    uint64_t ram_size;
+    uint64_t extra_cr4_mask;
+    uint64_t allowed_extra_cr4;
+    bool nested_policy;
+    bool nested_enabled;
+    bool nested_vmcs_root_active;
+    bool (*read_gate)(void *ctx, struct fcmd_gate *gate);
+    bool (*dispatch_write)(const struct cpu_control_state *base, uint64_t ram_size,
+                           enum fcm_register reg, uint64_t value,
+                           const struct fcmd_gate *gate, struct cpu_control_state *out);
+};
+bool syle_bsp_mode_write(const struct cpu_control_state *current, enum fcm_register reg,
+                         uint64_t value, struct cpu_control_state *out,
+                         const struct syle_bsp_mode_write_ops *ops);
+
+struct syle_bsp_cr8_log_state {
+    uint64_t reserved, active_attempt, phase, last, deadline_bus, period_bus;
+    uint8_t tpr;
+    bool in_service, pending, terminal;
+};
+
+struct syle_bsp_cr8_ops {
+    void *ctx;
+    struct firmware_memory *memory;
+    uint64_t *gpr;
+    bool irq_session_ready;
+    bool direct_tpr_mode;
+    bool direct_irq_active;
+    uint8_t *priority_tpr;
+    void (*diag_rip)(uint64_t rip);
+    bool (*clock_sync)(void *ctx);
+    bool (*irq_identity)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+    bool (*select_firmware_apic)(void *ctx, bool *ready);
+    size_t (*fetch_mem)(const struct fmm_memory *m, uint64_t rip, uint8_t bytes[15]);
+    bool (*boot_cr_encoding)(uint64_t q, unsigned len, const uint8_t bytes[15], size_t available);
+    bool (*reg_read)(uint64_t gpr[15], unsigned reg, uint64_t *value);
+    bool (*reg_write)(uint64_t gpr[15], unsigned reg, uint64_t value);
+    bool (*irq_write)(void *ctx, uint32_t field, uint64_t value);
+    void (*on_priority)(void *ctx, const char *src, uint8_t before, uint8_t after, uint64_t rip);
+    void (*sample_log)(void *ctx, struct syle_bsp_cr8_log_state *out);
+    int (*firmware_cr8)(void *ctx, bool write, const struct fmm_memory *m,
+                        const struct fat_exit *e, unsigned len);
+};
+bool syle_bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,
+                         uint64_t blocking, uint64_t pending_debug, uint32_t vector,
+                         const struct syle_bsp_cr8_ops *ops);
 
 #ifdef __cplusplus
 }

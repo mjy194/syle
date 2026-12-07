@@ -437,24 +437,20 @@ static bool de_gate(struct fcmd_gate*g){
 #endif
  ));
 }
+static bool de_mode_gate_cb(void *c,struct fcmd_gate *gate){(void)c;return de_gate(gate);}
 static bool de_mode_write(const struct cpu_control_state *current,enum fcm_register reg,uint64_t value,struct cpu_control_state*out){
- struct fcmd_gate gate;
- struct cpu_control_state base=*current;
+ const struct syle_bsp_mode_write_ops ops={
+  .ram_size=firmware_vm.memory->layout.ram.size,
 #ifdef SYLE_WINDOWS_GUEST
- if(reg==FCM_CR4&&(value&FCM_EXTRA&~(uint64_t)firmware_vm.bsp.native.extra_cr4))return false;
+  .extra_cr4_mask=FCM_EXTRA,.allowed_extra_cr4=firmware_vm.bsp.native.extra_cr4,
 #endif
 #ifdef SYLE_NESTED_VMX
- uint64_t vmxe=(reg==FCM_CR4?value:base.cr4)&0x2000;
- if(vmxe&&!firmware_vm.nested_enabled)return false;
- if(!vmxe&&firmware_vm.nested_current->vmcs.root)return false;
- base.cr4&=~UINT64_C(0x2000);
- if(reg==FCM_CR4)value&=~UINT64_C(0x2000);
+  .nested_policy=true,.nested_enabled=firmware_vm.nested_enabled,
+  .nested_vmcs_root_active=firmware_vm.nested_current->vmcs.root!=0,
 #endif
- if(!de_gate(&gate)||!fcmd_write(&base,firmware_vm.memory->layout.ram.size,reg,value,&gate,out))return false;
-#ifdef SYLE_NESTED_VMX
- out->cr4|=vmxe;
-#endif
- return true;
+  .read_gate=de_mode_gate_cb,.dispatch_write=fcmd_write,
+ };
+ return syle_bsp_mode_write(current,reg,value,out,&ops);
 }
 static bool bsp_quiescent_cb(void *c){(void)c;return FW_QUIESCENT();}
 static bool irq_identity_cs_cb(void *c,uint64_t cs,uint64_t cs_ar){
@@ -645,54 +641,56 @@ static void io_instruction_diag(uint64_t rip) {
 }
 /* CR8 is the virtual task-priority class, not host CR8 or current PPR.
  * This isolated access cannot retire ISR or alter any timer ownership. */
+static bool cr8_clock_sync_cb(void *c){(void)c;return clock_sync();}
+static bool cr8_irq_identity_cb(void *c){(void)c;return irq_identity();}
+#ifdef SYLE_WINDOWS_GUEST
+static bool cr8_select_fiap_cb(void *c,bool *ready){
+ (void)c;return fiap_select(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,ready);
+}
+static void cr8_priority_cb(void *c,const char *src,uint8_t before,uint8_t after,uint64_t rip){
+ (void)c;(void)src;(void)before;(void)after;(void)rip;
+ perf_priority(src,before,after,rip);
+}
+#else
+static void cr8_sample_log_cb(void *c,struct syle_bsp_cr8_log_state *out){
+ (void)c;
+ *out=(struct syle_bsp_cr8_log_state){
+  .reserved=firmware_vm.bsp.irq_session.owner.reserved,
+  .active_attempt=firmware_vm.bsp.irq_session.active_attempt,
+  .phase=firmware_vm.bsp.irq_session.event.phase,
+  .last=firmware_vm.bsp.irq_session.owner.last,
+  .deadline_bus=firmware_vm.bsp.irq_session.owner.deadline_bus,
+  .period_bus=FTI_PERIOD_BUS,
+  .tpr=firmware_vm.bsp.firmware_apic.device.apic.irq.tpr,
+  .in_service=firmware_vm.bsp.irq_session.owner.in_service,
+  .pending=firmware_vm.bsp.irq_session.owner.pending,
+  .terminal=firmware_vm.bsp.irq_session.owner.terminal,
+ };
+}
+static int cr8_firmware_cb(void *c,bool write,const struct fmm_memory *m,const struct fat_exit *e,unsigned len){
+ (void)c;
+ return (int)(write
+  ?fir8_write(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,m,e,len,true,0,irq_write)
+  :fir8_read(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,m,e,len,true,0,irq_write));
+}
+#endif
 static bool irq_cr8_access(uint64_t rip,uint64_t q,unsigned len,uint64_t flags,
  uint64_t blocking,uint64_t pending_debug,uint32_t vector){
- struct fmm_memory m={.memory=firmware_vm.memory};
- struct fat_exit e={.rip=rip,.reason=28,.qualification=q,.rflags=flags,
- .blocking=blocking,.pending_debug=pending_debug,.vectoring=vector};
- uint64_t ar,selector,event,primary;bool write=(q&0x30)==0;
- io_instruction_diag(rip);
- if(!firmware_vm.bsp.irq_session.ready||!clock_sync()||!irq_identity()||
- !traced_rd(0x4002,&primary)||!(primary&(UINT64_C(1)<<(write?19:20)))||
- (primary&(UINT64_C(1)<<21))||
- !traced_rd(0x6800,&m.cr0)||!traced_rd(0x6802,&m.cr3)||
- !traced_rd(0x6804,&m.cr4)||!traced_rd(0x2806,&m.efer)||
- !traced_rd(0x6808,&m.cs_base)||!traced_rd(0x4816,&ar)||
- !traced_rd(0x0802,&selector)||!traced_rd(0x681a,&e.dr7)||
- !traced_rd(0x4016,&event)||ar>UINT32_MAX||selector>UINT16_MAX||event>UINT32_MAX)return false;
- m.cs_ar=(uint32_t)ar;m.cs_selector=(uint16_t)selector;e.entry_event=(uint32_t)event;
+ const struct syle_bsp_cr8_ops ops={
+  .memory=firmware_vm.memory,.gpr=firmware_vm.bsp.native.gpr,
+  .irq_session_ready=firmware_vm.bsp.irq_session.ready,
+  .diag_rip=io_instruction_diag,.clock_sync=cr8_clock_sync_cb,
+  .irq_identity=cr8_irq_identity_cb,.rd=traced_rd,
 #ifdef SYLE_WINDOWS_GUEST
- /* Windows raises IRQL using several GPRs. Decode the actual instruction
-  * against the VM exit and publish the new TPR only after retiring the MOV. */
- struct lapic *priority=win_irq_active()?&firmware_vm.bsp.lapic.irq:&firmware_vm.bsp.firmware_apic.device.apic.irq;
- bool ready;uint8_t bytes[15];uint64_t value=0;
- unsigned reg=(q>>8)&15;
- if((!win_irq_active()&&!fiap_select(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,&ready))||(selector&3)||event||vector||
-    blocking||pending_debug||e.dr7!=0x400||!(flags&2)||(flags&~UINT64_C(0x250ed7))||
-    !fboot_cr_encoding(q,len,bytes,fmm_fetch(&m,rip,bytes))||rip>UINT64_MAX-len)return false;
- if(write&&(!vcpu_reg_read(firmware_vm.bsp.native.gpr,reg,&value)||value>15))return false;
- if((flags&0x10000)&&!irq_write(0,0x6820,flags&~UINT64_C(0x10000)))return false;
- if(!irq_write(0,0x681e,rip+len))return false;
- if(write){
-  perf_priority("cr8_write",priority->tpr,value<<4,rip);
-  priority->tpr=(uint8_t)(value<<4);
-  return true;
- }
- return vcpu_reg_write(firmware_vm.bsp.native.gpr,reg,priority->tpr>>4);
+  .direct_tpr_mode=true,.direct_irq_active=win_irq_active(),
+  .priority_tpr=win_irq_active()?&firmware_vm.bsp.lapic.irq.tpr:&firmware_vm.bsp.firmware_apic.device.apic.irq.tpr,
+  .select_firmware_apic=cr8_select_fiap_cb,.fetch_mem=fmm_fetch,.boot_cr_encoding=fboot_cr_encoding,
+  .reg_read=vcpu_reg_read,.reg_write=vcpu_reg_write,.irq_write=irq_write,.on_priority=cr8_priority_cb,
+#else
+  .sample_log=cr8_sample_log_cb,.firmware_cr8=cr8_firmware_cb,
 #endif
- log_text("OVMF.IRQ CR8_live value64=");log_hex(firmware_vm.bsp.native.gpr[0]);
- log_text(" reserved=");log_hex(firmware_vm.bsp.irq_session.owner.reserved);log_text(" attempt=");log_hex(firmware_vm.bsp.irq_session.active_attempt);
- log_text(" phase=");log_hex(firmware_vm.bsp.irq_session.event.phase);log_text(" last=");log_hex(firmware_vm.bsp.irq_session.owner.last);
- log_text(" deadline=");log_hex(firmware_vm.bsp.irq_session.owner.deadline_bus);log_text(" period=");log_hex(FTI_PERIOD_BUS);
- log_text(" fixed_live_timer_LVT20020_unmasked_no_reconfiguration\n");
- log_text("OVMF.IRQ CR8_access write=");log_hex(write);log_text(" primary=");log_hex(primary);
- log_text(" flags=");log_hex(flags);log_text(" tpr=");log_hex(firmware_vm.bsp.firmware_apic.device.apic.irq.tpr);
- log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text("\n");
- enum fat_result result=write?fir8_write(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,&m,&e,len,true,0,irq_write):fir8_read(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,&m,&e,len,true,0,irq_write);
- log_text("OVMF.IRQ CR8_access result=");log_hex((uint64_t)(int64_t)result);
- log_text(" rax=");log_hex(firmware_vm.bsp.native.gpr[0]);log_text(" tpr=");log_hex(firmware_vm.bsp.firmware_apic.device.apic.irq.tpr);log_text(" ISR=");log_hex(firmware_vm.bsp.irq_session.owner.in_service);
- log_text(" pending=");log_hex(firmware_vm.bsp.irq_session.owner.pending);log_text(" terminal=");log_hex(firmware_vm.bsp.irq_session.owner.terminal);log_text("\n");
- return result==FAT_COMMITTED;
+ };
+ return syle_bsp_cr8_access(rip,q,len,flags,blocking,pending_debug,vector,&ops);
 }
 #ifdef SYLE_FIRMWARE_PAUSE
 static bool pause_read(void*x,uint32_t field,uint64_t*value){(void)x;return traced_rd(field,value);}
@@ -2358,21 +2356,29 @@ static bool linux_lapic_register(unsigned id,uint32_t off,bool write,uint32_t *v
 #endif
  );
 }
+static bool bsp_mmio_fiap_read_cb(void *c,const struct fmm_memory *m,const struct fat_exit *e){
+ (void)c;return fiap_mmio(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,m,e,0,pic_write)==FAT_COMMITTED;
+}
+static bool bsp_mmio_prepare_handoff_cb(void *c){
+ (void)c;
+ return firmware_lapic_prepare_handoff(&firmware_vm.bsp.lapic,&firmware_vm.bsp.firmware_apic.device.apic,
+  &firmware_vm.bsp.irq_session,firmware_vm.bsp.firmware_apic.clock.timer.origin,
+  firmware_vm.bsp.legacy_pic.runtime.inflight||firmware_vm.bsp.legacy_pic.window||firmware_vm.bsp.irq_window.armed);
+}
+static bool bsp_mmio_lapic_reg_cb(void *c,unsigned id,uint32_t off,bool write,uint32_t *value){
+ (void)c;return linux_lapic_register(id,off,write,value);
+}
+static bool bsp_mmio_reg_write_cb(void *c,unsigned reg,uint64_t value){
+ (void)c;return reg_write(reg,value);
+}
 static bool linux_bsp_mmio(const struct fmm_memory *m,const struct fat_exit *e){
- struct guest_mmio_mov mov;
- if(!firmware_apic_mov(m,e,firmware_vm.bsp.native.gpr,&mov))return false;
- uint32_t off=e->physical-0xfee00000,value=mov.store_value;
- if(!firmware_vm.smp.handoff){
-  if(!mov.write)return fiap_mmio(&firmware_vm.bsp.firmware_apic.device,&firmware_vm.bsp.irq_session,firmware_vm.bsp.native.gpr,m,e,0,pic_write)==FAT_COMMITTED;
-  if(off!=0xf0||(value&0x100)||
-     !firmware_lapic_prepare_handoff(&firmware_vm.bsp.lapic,&firmware_vm.bsp.firmware_apic.device.apic,
-      &firmware_vm.bsp.irq_session,firmware_vm.bsp.firmware_apic.clock.timer.origin,
-      firmware_vm.bsp.legacy_pic.runtime.inflight||firmware_vm.bsp.legacy_pic.window||firmware_vm.bsp.irq_window.armed))return false;
-  firmware_vm.smp.handoff=true;
- }
- if(!linux_lapic_register(0,off,mov.write,&value))return false;
- if(!mov.write&&!reg_write(mov.reg,value))return false;
- return (!(e->rflags&0x10000)||wr(0x6820,e->rflags&~UINT64_C(0x10000)))&&wr(0x681e,mov.next_rip);
+ const struct syle_ap_bsp_lapic_mmio_ops ops={
+  .gpr=firmware_vm.bsp.native.gpr,.handoff=&firmware_vm.smp.handoff,
+  .decode_mov=firmware_apic_mov,.fiap_mmio_read=bsp_mmio_fiap_read_cb,
+  .prepare_handoff=bsp_mmio_prepare_handoff_cb,.lapic_reg=bsp_mmio_lapic_reg_cb,
+  .reg_write=bsp_mmio_reg_write_cb,.wr=wr,
+ };
+ return syle_ap_bsp_lapic_mmio(m,e,&ops);
 }
 static bool ap_start_switch(void *ctx,uint64_t from,uint64_t to){
  (void)ctx;return FW_SWITCH(from,to);
@@ -2469,30 +2475,18 @@ static bool nested_win_l2_stage(unsigned id,uint64_t event){
 }
 
 #endif
+static bool bsp_icr_send_ipi_cb(void *c,unsigned sender,uint32_t high,uint32_t low){
+ (void)c;return firmware_lapic_ipi(sender,high,low);
+}
 static bool firmware_icr(const struct fmm_memory *m,const struct fat_exit *e){
- static const unsigned indices[]={0,2,3,1,15,6,4,5,7,8,9,10,11,12,13,14};
- struct guest_mmio_mov mov;
- if(!firmware_apic_mov(m,e,firmware_vm.bsp.native.gpr,&mov))return false;
- bool high=e->physical==0xfee00310;
- uint32_t value=mov.store_value;
- if(mov.write&&!high){
-  unsigned delivery=(value>>8)&7;
-  if((!delivery||delivery==4)&&firmware_vm.smp.handoff){
-   if(!firmware_lapic_ipi(0,firmware_vm.smp.icr_high,value))return false;
-  }else{
-   const struct syle_ap_start_ops ops={&firmware_vm,FW_CPU_COUNT,&firmware_vm.selected_ap,host_pool.bsp.host.vmcs.page,
-     firmware_vm.aps,ap_start_switch,pic_write,ap_start_reset,ap_start_restore_failed};
-   if(!syle_ap_start(&ops,firmware_vm.smp.icr_high,value))return false;
-  }
- }
- if((e->rflags&0x10000)&&!wr(0x6820,e->rflags&~UINT64_C(0x10000)))return false;
- if(!mov.write){
-  uint32_t loaded=high?firmware_vm.smp.icr_high:firmware_vm.smp.icr_low;
-  if(mov.reg==4){if(!wr(0x681c,loaded))return false;}
-  else firmware_vm.bsp.native.gpr[indices[mov.reg]]=loaded;
- }else if(high)firmware_vm.smp.icr_high=value&0xff000000;
- else firmware_vm.smp.icr_low=value;
- return wr(0x681e,mov.next_rip);
+ const struct syle_ap_start_ops start_ops={&firmware_vm,FW_CPU_COUNT,&firmware_vm.selected_ap,host_pool.bsp.host.vmcs.page,
+  firmware_vm.aps,ap_start_switch,pic_write,ap_start_reset,ap_start_restore_failed};
+ const struct syle_ap_bsp_icr_mmio_ops ops={
+  .gpr=firmware_vm.bsp.native.gpr,.handoff=firmware_vm.smp.handoff,
+  .icr_high=&firmware_vm.smp.icr_high,.icr_low=&firmware_vm.smp.icr_low,
+  .start_ops=&start_ops,.decode_mov=firmware_apic_mov,.send_ipi=bsp_icr_send_ipi_cb,.wr=wr,
+ };
+ return syle_ap_bsp_icr_mmio(m,e,&ops);
 }
 
 static void firmware_cpu_identity(uint32_t leaf,uint32_t sub,unsigned id,struct fcp_result *r){

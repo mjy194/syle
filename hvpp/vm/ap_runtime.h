@@ -223,6 +223,40 @@ extern "C" {
     };
     bool syle_ap_tsc_update(struct firmware_ap_cpu *ap, const struct syle_ap_tsc_update_cfg *cfg);
 
+    struct fmm_memory;
+    struct fat_exit;
+    struct guest_mmio_mov;
+
+    struct syle_ap_bsp_lapic_mmio_ops {
+            void *ctx;
+            uint64_t *gpr;
+            bool *handoff;
+            bool (*decode_mov)(const struct fmm_memory *m, const struct fat_exit *e,
+                               const uint64_t gpr[15], struct guest_mmio_mov *mov);
+            bool (*fiap_mmio_read)(void *ctx, const struct fmm_memory *m, const struct fat_exit *e);
+            bool (*prepare_handoff)(void *ctx);
+            bool (*lapic_reg)(void *ctx, unsigned id, uint32_t off, bool write, uint32_t *value);
+            bool (*reg_write)(void *ctx, unsigned reg, uint64_t value);
+            bool (*wr)(uint32_t field, uint64_t value);
+    };
+    bool syle_ap_bsp_lapic_mmio(const struct fmm_memory *m, const struct fat_exit *e,
+                                const struct syle_ap_bsp_lapic_mmio_ops *ops);
+
+    struct syle_ap_bsp_icr_mmio_ops {
+            void *ctx;
+            uint64_t *gpr;
+            bool handoff;
+            uint32_t *icr_high;
+            uint32_t *icr_low;
+            const struct syle_ap_start_ops *start_ops;
+            bool (*decode_mov)(const struct fmm_memory *m, const struct fat_exit *e,
+                               const uint64_t gpr[15], struct guest_mmio_mov *mov);
+            bool (*send_ipi)(void *ctx, unsigned sender, uint32_t high, uint32_t low);
+            bool (*wr)(uint32_t field, uint64_t value);
+    };
+    bool syle_ap_bsp_icr_mmio(const struct fmm_memory *m, const struct fat_exit *e,
+                              const struct syle_ap_bsp_icr_mmio_ops *ops);
+
 #ifdef __cplusplus
 }
 #endif
