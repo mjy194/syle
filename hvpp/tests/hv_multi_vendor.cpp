@@ -878,6 +878,33 @@ int main() {
     test_uefi_machine_storage();
     test_uefi_machine_platform_assembly();
     test_cpp20_direct_acpi_tables();
+    {
+        struct fg_mock {
+            unsigned solos = 0, preps = 0, restores = 0;
+            uint64_t overlap = 0;
+        } fm{};
+        vmx_nested_fixed_group_io fio{
+            &fm, 0u, 3u, 3u, false,
+            [](void *c, unsigned) -> lvs_result { ++static_cast<fg_mock *>(c)->solos; return LVS_EXIT; },
+            [](void *, unsigned id) -> bool { return id == 1u; },
+            [](void *c, unsigned, uint32_t *sr) -> bool { ++static_cast<fg_mock *>(c)->preps; *sr = 7u; return true; },
+            [](void *, const bool *run, unsigned n, lvs_result *out, bool *ve) -> bool {
+                assert(n == 3u && run[0] && run[1] && !run[2]);
+                out[0] = LVS_EXIT; ve[0] = true;
+                out[1] = LVS_EXIT; ve[1] = true;
+                return true;
+            },
+            [](void *c, uint64_t mask) { static_cast<fg_mock *>(c)->overlap = mask; },
+            [](void *c, unsigned id, uint32_t sr, lvs_result o) -> bool {
+                assert(id == 1u && sr == 7u && o == LVS_EXIT);
+                ++static_cast<fg_mock *>(c)->restores; return true;
+            },
+            []() { assert(false); },
+        };
+        assert(vmx_nested_run_fixed_group(&fio) == LVS_EXIT && fm.solos == 1u);
+        fio.pair = true;
+        assert(vmx_nested_run_fixed_group(&fio) == LVS_EXIT && fm.preps == 1u && fm.restores == 1u && fm.overlap == 3u);
+    }
     std::puts("Unified VMX/SVM backend, nested-opaque hvcpu, C++20 VMX/SVM nested engines, and exit_dispatcher PASS");
     return 0;
 }

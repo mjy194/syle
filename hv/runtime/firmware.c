@@ -456,50 +456,59 @@ static bool de_mode_write(const struct cpu_control_state *current,enum fcm_regis
 #endif
  return true;
 }
+static bool bsp_quiescent_cb(void *c){(void)c;return FW_QUIESCENT();}
+static bool irq_identity_cs_cb(void *c,uint64_t cs,uint64_t cs_ar){
+ (void)c;
+#ifdef SYLE_FIRMWARE_DISK
+ return disk_cs_identity(cs,cs_ar);
+#else
+ return !(cs&7)&&(cs_ar&~UINT64_C(1))==0xa09a;
+#endif
+}
 static bool irq_identity(void){
  struct fcmd_gate gate;if(!de_gate(&gate))return false;
- uint64_t current=UINT64_MAX,secondary,eptp,pin,cr4,flags,expected_primary,expected_pin,expected_entry,efer,cs,cs_ar;unsigned char bad;
+ uint64_t current=UINT64_MAX,flags,expected_primary,expected_pin,expected_entry;unsigned char bad;
  __asm__ volatile("pushfq;pop %0":"=r"(flags));
  __asm__ volatile("vmptrst %1;setna %0":"=qm"(bad),"=m"(current)::"cc","memory");
  if(!irq_planned(0x4002,&expected_primary))return false;
 #ifdef SYLE_WINDOWS_GUEST
  expected_primary=win_primary_controls(expected_primary);
 #endif
- return irq_planned(0x4000,&expected_pin)&&
- irq_planned(0x4012,&expected_entry)&&!(expected_primary&4)&&
- !bad&&current==host_pool.bsp.host.vmcs.page&&host_pool.bsp.host.ready&&!host_pool.bsp.host.quarantined&&safe()&&
- !(flags&0x200)&&!lvn_armed_rip&&FW_QUIESCENT()&&
- gate.primary_controls==(expected_primary|((firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.legacy_pic.window)?4:0))&&(gate.primary_controls&(1u<<31))&&
- rd(0x401e,&secondary)&&secondary==bsp_secondary_controls()&&rd(0x201a,&eptp)&&eptp==firmware_vm.memory->eptp&&
- rd(0x4000,&pin)&&pin==expected_pin&&!(pin&0x80)&&fag_host_events_exit(pin)&&
- gate.entry_controls==(expected_entry|0x200)&&!(gate.entry_controls&~UINT64_C(0xd3ff))&&
- rd(0x2806,&efer)&&
+ if(!irq_planned(0x4000,&expected_pin)||!irq_planned(0x4012,&expected_entry))return false;
+ const struct syle_bsp_irq_identity_ops v={
+  .vmptrst_bad=bad!=0,.current_vmcs=current,.bsp_vmcs_page=host_pool.bsp.host.vmcs.page,
+  .host_ready=host_pool.bsp.host.ready,.host_quarantined=host_pool.bsp.host.quarantined,.host_safe=safe(),
+  .host_flags=flags,.lvn_armed_rip=lvn_armed_rip!=0,
+  .gate_primary=gate.primary_controls,.expected_primary=expected_primary,
+  .irq_window_armed=firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.legacy_pic.window,
+  .expected_secondary=bsp_secondary_controls(),.expected_eptp=firmware_vm.memory->eptp,
+  .expected_pin=expected_pin,.gate_entry=gate.entry_controls,.expected_entry=expected_entry,
 #ifdef SYLE_WINDOWS_GUEST
- (efer&~UINT64_C(0x801))==0x500&&
+  .efer_allowed_mask=UINT64_C(0x801),
 #else
- (efer&~UINT64_C(1))==0x500&&
+  .efer_allowed_mask=UINT64_C(1),
 #endif
- rd(0x0802,&cs)&&cs&&cs<=UINT16_MAX&&
- rd(0x4816,&cs_ar)&&
-#ifdef SYLE_FIRMWARE_DISK
- disk_cs_identity(cs,cs_ar)
-#else
- !(cs&7)&&(cs_ar&~UINT64_C(1))==0xa09a
-#endif
-&&rd(0x6804,&cr4)&&!(cr4&~(UINT64_C(0x26f8)|FCM_PCE|FCM_EXTRA));
+  .cr4_allowed_mask=UINT64_C(0x26f8)|FCM_PCE|FCM_EXTRA,
+  .quiescent=bsp_quiescent_cb,.rd=rd,.host_events_exit=fag_host_events_exit,.cs_identity_ok=irq_identity_cs_cb,
+ };
+ return syle_bsp_irq_identity(&v);
 }
-static bool irq_snapshot(struct lei_snapshot*out,uint32_t*primary){
- uint64_t flags,block,activity,event,vector=0,debug,dr7,p;
- if(!irq_identity()||!rd(0x6820,&flags)||!rd(0x4824,&block)||!rd(0x4826,&activity)||
- !rd(0x4016,&event)||!rd(0x6822,&debug)||!rd(0x681a,&dr7)||!rd(0x4002,&p)||
- (firmware_vm.bsp.native.resume&&!rd(0x4408,&vector))||debug||dr7!=0x400||!(flags&2)||(flags&~UINT64_C(0x250ed7))||(flags&0x100)||
- (vector&0x80000000)||block>2||activity>1||event||p>UINT32_MAX)return false;
- *out=(struct lei_snapshot){.rflags=flags,.blocking=(uint32_t)block,.activity=(uint32_t)activity};
- *primary=(uint32_t)p;
-if(!firmware_vm.trace_quiet || firmware_vm.bsp.irq_session.owner.pending || firmware_vm.bsp.irq_session.owner.in_service){
+static bool irq_snapshot_id_cb(void *c){(void)c;return irq_identity();}
+static void irq_snapshot_log_cb(void *c,uint64_t flags,uint64_t block,uint64_t activity,uint64_t vector){
+ (void)c;
  log_text("OVMF.IRQ fresh_gate flags=");log_hex(flags);log_text(" blocking=");log_hex(block);
  log_text(" activity=");log_hex(activity);log_text(" vectoring_raw=");log_hex(vector);log_text("\n");
- }
+}
+static bool irq_snapshot(struct lei_snapshot*out,uint32_t*primary){
+ uint64_t rf=0;uint32_t bl=0,ac=0,pr=0;
+ const struct syle_bsp_irq_snapshot_ops ops={
+  .resume=firmware_vm.bsp.native.resume!=0,
+  .log_fresh_gate=!firmware_vm.trace_quiet||firmware_vm.bsp.irq_session.owner.pending||firmware_vm.bsp.irq_session.owner.in_service,
+  .identity=irq_snapshot_id_cb,.rd=rd,.log_gate=irq_snapshot_log_cb,
+ };
+ if(!syle_bsp_irq_snapshot(&ops,&rf,&bl,&ac,&pr))return false;
+ *out=(struct lei_snapshot){.rflags=rf,.blocking=bl,.activity=ac};
+ *primary=pr;
  return true;
 }
 static bool cache_sample(void*ctx){(void)ctx;return safe()&&clock_sync();}
@@ -507,12 +516,14 @@ static bool cache_sample(void*ctx){(void)ctx;return safe()&&clock_sync();}
  * must bind the owned EPT and disable VPID before guest-page-table mutation.
  * VM entry then invalidates VPID0 linear/combined translations. */
 static bool dirty_admit(void){
- uint64_t secondary,eptp,primary,flags;
+ uint64_t flags;
  __asm__ volatile("pushfq;pop %0":"=r"(flags));
- return safe()&&!(flags&0x200)&&!lvn_armed_rip&&FW_QUIESCENT()&&
-  traced_rd(0x4002,&primary)&&(primary&(UINT64_C(1)<<31))&&
-  traced_rd(0x401e,&secondary)&&secondary==bsp_secondary_controls()&&
-  traced_rd(0x201a,&eptp)&&eptp==firmware_vm.memory->eptp&&(eptp&4095)==0x1e;
+ const struct syle_bsp_dirty_admit_ops v={
+  .host_safe=safe(),.host_flags=flags,.lvn_armed_rip=lvn_armed_rip!=0,
+  .expected_secondary=bsp_secondary_controls(),.expected_eptp=firmware_vm.memory->eptp,
+  .quiescent=bsp_quiescent_cb,.rd=traced_rd,
+ };
+ return syle_bsp_dirty_admit(&v);
 }
 static enum fwd_cas_result dirty_cas(void*ctx,uint64_t*p,uint64_t old,uint64_t value){
  (void)ctx;return fwd_atomic_cas(p,old,value);
@@ -1242,43 +1253,55 @@ static bool nested_hpet_reentry(void *context){
  const struct vmx_nested_glue g=nested_glue();
  return vmx_nested_glue_reentry_event(&g,context);
 }
-static bool nested_device_access(struct nested_l1_context *ctx,uint64_t base){
- const struct vmx_nested_glue g=nested_glue();
- struct vmx_nested_device_state state;
- if(!vmx_nested_glue_device_state(&g,ctx,&state))return false;
+struct nested_dev_ctx { struct nested_l1_context *l1; struct guest_mmio_mov mov; };
+static bool nested_dev_decode_cb(void *c,const struct vmx_nested_device_state *state,
+                                 uint64_t qual,uint64_t gpa,uint8_t bytes_out[15],size_t *size_out,
+                                 bool *decoded_out,uint64_t *linear_out,uint64_t *next_rip_out,
+                                 unsigned *width_out,bool *write_out,unsigned *reg_out,uint64_t *store_out){
+ struct nested_dev_ctx *dc=(struct nested_dev_ctx*)c;
  const struct fmm_memory m={.memory=firmware_vm.memory,.nested_ram=nested_ram_address,
   .advanced_ept_info=!!(host_pool.bsp.host.caps.ept&(UINT64_C(1)<<22)),
-  .cs_base=state.cs_base,.cs_ar=state.ar,.cs_selector=state.cs,.cr0=state.cr0,
-  .cr3=state.cr3,.cr4=state.cr4,.efer=state.efer};
- uint8_t bytes[15];struct guest_mmio_mov mov;
- size_t size=fmm_fetch(&m,state.rip,bytes);
- bool decoded=guest_mmio_mov_decode(bytes,size,state.rip,state.regs,&mov);
- if(!decoded||!fmm_nested_device_access(&m,mov.linear,mov.width,mov.write,ctx->entry.qualification,state.gla,ctx->entry.gpa)){
-  syle_diag_direct();
-  log_text("NESTED.lapic_decode bytes=");log_hex(size);
-  uint64_t opcode=0;
-  for(unsigned i=0;i<4&&i<size;i++)opcode|=(uint64_t)bytes[i]<<(8*i);
-  log_text(" opcode_le=");log_hex(opcode);log_text(" gla=");log_hex(state.gla);
-  if(decoded){log_text(" decoded_linear=");log_hex(mov.linear);log_text(" width=");log_hex(mov.width);}
-  log_text("\n");return false;
+  .cs_base=state->cs_base,.cs_ar=state->ar,.cs_selector=state->cs,.cr0=state->cr0,
+  .cr3=state->cr3,.cr4=state->cr4,.efer=state->efer};
+ *size_out=fmm_fetch(&m,state->rip,bytes_out);
+ *decoded_out=guest_mmio_mov_decode(bytes_out,*size_out,state->rip,state->regs,&dc->mov);
+ if(*decoded_out){
+  *linear_out=dc->mov.linear;*next_rip_out=dc->mov.next_rip;*width_out=dc->mov.width;
+  *write_out=dc->mov.write;*reg_out=dc->mov.reg;*store_out=dc->mov.store_value;
  }
- unsigned off=ctx->entry.gpa&4095;
- uint64_t value64=mov.store_value;
- if(base==UINT64_C(0xfee00000)){
-  uint32_t value32=(uint32_t)value64;
-  if(mov.width!=4||!nested_lapic_register(ctx-firmware_vm.nested,off,mov.write,&value32))return false;
-  value64=value32;
- }else if(base==UINT64_C(0xfec00000)){
-  uint32_t value32=(uint32_t)value64;
-  if(mov.width!=4||!win_irq_active()||!syle_bus_ioapic(&firmware_vm.devices->state->ioapic,syle_girq_ioapic_register,off,4,mov.write,&value32))return false;
-  value64=value32;
- }else if(base==UINT64_C(0xfed00000)){
-  struct syle_hpet_nested_commit commit={&mov,state.flags,state.block,ctx->l1_native->gpr,
-   &firmware_vm.devices->state->hpet_access,0,pic_write,ctx,nested_hpet_reentry};
-  const struct syle_hpet_clock_io clock=firmware_hpet_clock(&firmware_vm);
-  return syle_bus_hpet_timed(firmware_vm.devices->state,&clock,off,mov.width,mov.write,value64,&commit,syle_hpet_commit_nested);
- }else return false;
- return vmx_nested_glue_device_retire(&g,ctx,&state,mov.write,mov.reg,value64,mov.next_rip);
+ return *decoded_out&&fmm_nested_device_access(&m,dc->mov.linear,dc->mov.width,dc->mov.write,qual,state->gla,gpa);
+}
+static void nested_dev_fail_cb(void *c,size_t size,uint64_t opcode,uint64_t gla,
+                               bool decoded,uint64_t linear,unsigned width){
+ (void)c;syle_diag_direct();
+ log_text("NESTED.lapic_decode bytes=");log_hex(size);
+ log_text(" opcode_le=");log_hex(opcode);log_text(" gla=");log_hex(gla);
+ if(decoded){log_text(" decoded_linear=");log_hex(linear);log_text(" width=");log_hex(width);}
+ log_text("\n");
+}
+static bool nested_dev_lapic_cb(void *c,unsigned off,bool write,uint32_t *val){
+ struct nested_dev_ctx *dc=(struct nested_dev_ctx*)c;
+ return nested_lapic_register((unsigned)(dc->l1-firmware_vm.nested),off,write,val);
+}
+static bool nested_dev_ioapic_cb(void *c,unsigned off,bool write,uint32_t *val){
+ (void)c;return win_irq_active()&&syle_bus_ioapic(&firmware_vm.devices->state->ioapic,syle_girq_ioapic_register,off,4,write,val);
+}
+static bool nested_dev_hpet_cb(void *c,const struct vmx_nested_device_state *state,
+                               unsigned off,unsigned width,bool write,uint64_t val64){
+ struct nested_dev_ctx *dc=(struct nested_dev_ctx*)c;
+ struct syle_hpet_nested_commit commit={&dc->mov,state->flags,state->block,dc->l1->l1_native->gpr,
+  &firmware_vm.devices->state->hpet_access,0,pic_write,dc->l1,nested_hpet_reentry};
+ const struct syle_hpet_clock_io clock=firmware_hpet_clock(&firmware_vm);
+ return syle_bus_hpet_timed(firmware_vm.devices->state,&clock,off,width,write,val64,&commit,syle_hpet_commit_nested);
+}
+static bool nested_device_access(struct nested_l1_context *ctx,uint64_t base){
+ const struct vmx_nested_glue g=nested_glue();
+ struct nested_dev_ctx dc={.l1=ctx};
+ const struct vmx_nested_device_access_ops ops={
+  .ctx=&dc,.decode_validate=nested_dev_decode_cb,.log_decode_fail=nested_dev_fail_cb,
+  .access_lapic=nested_dev_lapic_cb,.access_ioapic=nested_dev_ioapic_cb,.access_hpet=nested_dev_hpet_cb,
+ };
+ return vmx_nested_glue_device_access(&g,ctx,base,&ops);
 }
 #endif
 
@@ -1841,82 +1864,45 @@ static struct {
 /* Opt-in BSP-only diagnostic. Step native instructions so the hardware
  * performs MOV CR8 and updates the virtual APIC page exactly as usual. */
 static struct {
- bool active,high_halt_reported;
- unsigned sequence,steps,count,lost,calls,entry_tpr,reported_classes;
+ struct syle_e1_trace_state core;
  struct syle_e1_call_entry last_calls[16];
- uint64_t interrupted_ip,interrupted_sp,handler_ip,iret_ip;
  struct syle_e1_write_entry writes[128];
 } e1_trace;
 
 static void e1_report(const char *boundary,uint64_t ip,uint64_t sp){
  const struct syle_e1_report_view view={
-  boundary,e1_trace.sequence,e1_trace.entry_tpr,e1_trace.steps,e1_trace.lost,
-  e1_trace.calls,e1_trace.count,e1_trace.interrupted_ip,e1_trace.handler_ip,
-  e1_trace.iret_ip,e1_trace.interrupted_sp,ip,sp,*firmware_vm.bsp.tpr.value,
+  boundary,e1_trace.core.sequence,e1_trace.core.entry_tpr,e1_trace.core.steps,e1_trace.core.lost,
+  e1_trace.core.calls,e1_trace.core.count,e1_trace.core.interrupted_ip,e1_trace.core.handler_ip,
+  e1_trace.core.iret_ip,e1_trace.core.interrupted_sp,ip,sp,*firmware_vm.bsp.tpr.value,
   e1_trace.last_calls,e1_trace.writes,
  };
  syle_report_e1_trace(&view);
 }
-
+static void e1_report_cb(void *c,const char *boundary,uint64_t ip,uint64_t sp){
+ (void)c;e1_report(boundary,ip,sp);
+}
+static void e1_call_cb(void *c,unsigned slot,uint64_t ip,uint64_t target){
+ (void)c;e1_trace.last_calls[slot].ip=ip;e1_trace.last_calls[slot].target=target;
+}
+static void e1_write_cb(void *c,unsigned idx,uint64_t ip,uint64_t val,unsigned before,unsigned after){
+ (void)c;e1_trace.writes[idx].ip=ip;e1_trace.writes[idx].value=val;
+ e1_trace.writes[idx].before=before;e1_trace.writes[idx].after=after;
+}
+struct e1_run_ctx { struct lvs_state *s; const struct lvs_ops *o; };
+static enum lvs_result e1_run_once_cb(void *c){
+ struct e1_run_ctx *rc=(struct e1_run_ctx*)c;
+ return win_switch_run(0,rc->s,rc->o);
+}
 static enum lvs_result e1_run(struct lvs_state *s,const struct lvs_ops *o){
- uint64_t entry,primary,ip,sp;
- if(!rd(0x4016,&entry))return LVS_BAD_STATE;
- bool start=entry==UINT64_C(0x800000e1)&&firmware_vm.bsp.tpr.value;
- if(!start&&!e1_trace.active)return win_switch_run(0,s,o);
- if(!rd(0x681e,&ip)||!rd(0x681c,&sp)||!rd(0x4002,&primary)||
-    !(host_pool.bsp.host.caps.primary&(UINT64_C(1)<<59))||(primary&(1u<<27)))return LVS_BAD_STATE;
- if(start){
-  if(e1_trace.active)e1_report("superseded",ip,sp);
-  e1_trace.active=true;e1_trace.sequence++;e1_trace.count=0;e1_trace.calls=0;e1_trace.high_halt_reported=false;
-  e1_trace.entry_tpr=*firmware_vm.bsp.tpr.value;
-  e1_trace.handler_ip=e1_trace.iret_ip=0;
-  e1_trace.steps=e1_trace.lost=0;e1_trace.interrupted_ip=ip;e1_trace.interrupted_sp=sp;
- }
- if(!wr(0x4002,primary|(1u<<27)))return LVS_BAD_STATE;
- enum lvs_result result=LVS_BAD_STATE;
- /* Yield periodically so APs and virtual time continue to progress. */
- for(unsigned burst=0;burst<32;burst++){
-  uint8_t bytes[15]={0};
-  unsigned n=entry?0:io_instruction_fetch(ip,bytes);
-  bool mov=n>=4&&(bytes[0]&0xf4)==0x44&&bytes[1]==0x0f&&bytes[2]==0x22&&
-           (bytes[3]&0xf8)==0xc0;
-  bool iret=n&&(bytes[0]==0xcf||(n>=2&&bytes[0]==0x48&&bytes[1]==0xcf));
-  uint64_t value=0,next=0,next_sp=0,reason;
-  unsigned before=*firmware_vm.bsp.tpr.value;
-  if(!entry&&!n)e1_trace.lost++;
-  if(mov&&!vcpu_reg_read(firmware_vm.bsp.native.gpr,(bytes[3]&7)|((bytes[0]&1)<<3),&value)){result=LVS_BAD_STATE;break;}
-  result=win_switch_run(0,s,o);
-  if(result!=LVS_EXIT||firmware_vm.bsp.native.entry_status!=1)break;
-  if(!rd(0x4402,&reason)||!rd(0x681e,&next)||!rd(0x681c,&next_sp)){result=LVS_BAD_STATE;break;}
-  e1_trace.steps++;
-  if(start&&entry&&reason==37)e1_trace.handler_ip=next;
-  if(n>=5&&bytes[0]==0xe8&&reason==37){
-   unsigned slot=e1_trace.calls++%16;
-   e1_trace.last_calls[slot].ip=ip;e1_trace.last_calls[slot].target=next;
-  }
-  if(mov&&next==ip+4){
-   if(e1_trace.count<128){
-    unsigned i=e1_trace.count++;
-    e1_trace.writes[i].ip=ip;e1_trace.writes[i].value=value;
-    e1_trace.writes[i].before=before;e1_trace.writes[i].after=*firmware_vm.bsp.tpr.value;
-   }else e1_trace.lost++;
-  }
-  if(iret&&next==e1_trace.interrupted_ip&&next_sp==e1_trace.interrupted_sp){
-   e1_trace.iret_ip=ip;
-   unsigned class_bit=1u<<(e1_trace.entry_tpr>>4);
-   if(!(e1_trace.reported_classes&class_bit)||*firmware_vm.bsp.tpr.value!=e1_trace.entry_tpr){
-    e1_report("iret",next,next_sp);
-    e1_trace.reported_classes|=class_bit;
-   }
-   e1_trace.active=false;
-  }else if(reason==12&&*firmware_vm.bsp.tpr.value>=0xe0&&!e1_trace.high_halt_reported){
-   e1_report("hlt_before_return",next,next_sp);e1_trace.high_halt_reported=true;
-  }
-  if(reason!=37||entry||!e1_trace.active||burst==31)break;
-  ip=next;firmware_vm.bsp.native.resume=1;firmware_vm.bsp.native.entry_status=UINT32_MAX;
- }
- if(!wr(0x4002,primary))return LVS_BAD_STATE;
- return result;
+ struct e1_run_ctx rc={s,o};
+ const struct syle_e1_run_ops ops={
+  .ctx=&rc,.host_primary_caps=host_pool.bsp.host.caps.primary,
+  .tpr_value=firmware_vm.bsp.tpr.value,.gpr=firmware_vm.bsp.native.gpr,
+  .entry_status=&firmware_vm.bsp.native.entry_status,.resume=&firmware_vm.bsp.native.resume,
+  .rd=rd,.wr=wr,.fetch=io_instruction_fetch,.read_reg=vcpu_reg_read,
+  .run_once=e1_run_once_cb,.record_call=e1_call_cb,.record_write=e1_write_cb,.report=e1_report_cb,
+ };
+ return syle_bsp_e1_run(&e1_trace.core,&ops);
 }
 #endif
 static enum lvs_result win_run_backend(void *context,struct lvs_state *s,const struct lvs_ops *o){
@@ -2077,54 +2063,66 @@ static bool fmp_nested_invept(unsigned id,uint64_t eptp){
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
 static bool nested_win_has_event(unsigned id);
 #endif
+#include "../../hvpp/hv/vmx/nested/vmx_nested_parallel.h"
+static enum lvs_result fmp_fixed_solo_cb(void *c,unsigned owner){
+ (void)c;return owner?fmp_run_remote():FMP_RUN_STATE(0,&firmware_vm.bsp.state,&firmware_vm.bsp.state_ops);
+}
+static bool fmp_fixed_eligible_cb(void *c,unsigned id){
+ (void)c;struct nested_l1_context *peer=&firmware_vm.nested[id];
+ if(!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched)return false;
+#ifdef SYLE_WINDOWS_GUEST
+ if(nested_win_has_event(id))return false;
+#endif
+#ifdef SYLE_L2_TSC_SCALING
+ if(peer->entry.tsc_sequence&&!m2_hv_ref_sequence_valid(peer->entry.tsc_sequence))return false;
+#endif
+ return true;
+}
+static bool fmp_fixed_prepare_cb(void *c,unsigned id,uint32_t *saved_resume){
+ const struct vmx_nested_glue *glue=(const struct vmx_nested_glue*)c;
+ struct nested_l1_context *peer=&firmware_vm.nested[id];
+ uint64_t ticks;
+ if(!vmx_nested_glue_preempt_ticks(glue,peer,&ticks)||
+    !syle_hmp_owner_switch(id,*peer->l1_page,peer->cpu.page)||
+    !syle_hmp_owner_write(id,0x482e,ticks))return false;
+ *saved_resume=peer->l1_native->resume;
+ peer->l1_native->resume=peer->cpu.launched;
+ return true;
+}
+static bool fmp_fixed_group_cb(void *c,const bool *run,unsigned count,enum lvs_result *outcomes,bool *valid_exits){
+ (void)c;struct syle_hmp_job jobs[SYLE_HMP_MAX_LANES]={0};
+ for(unsigned id=0;id<count;id++)
+  if(run[id])jobs[id]=(struct syle_hmp_job){.active=true,.vcpu=id,.tag=1};
+ if(!syle_hmp_native_group(jobs,count,fmp_run_group_local,safe))return false;
+ for(unsigned id=0;id<count;id++){
+  outcomes[id]=jobs[id].result;
+  valid_exits[id]=jobs[id].valid_exit;
+ }
+ return true;
+}
+static void fmp_fixed_overlap_cb(void *c,uint64_t entered){
+ (void)c;syle_rp_fixed_overlap(&firmware_vm.bsp.native,firmware_vm.aps,FW_CPU_COUNT,(fmp_cpu_mask)entered,true);
+}
+static bool fmp_fixed_restore_cb(void *c,unsigned id,uint32_t saved_resume,enum lvs_result outcome){
+ (void)c;struct nested_l1_context *peer=&firmware_vm.nested[id];
+ peer->l1_native->resume=saved_resume;
+ peer->entry.outcome=outcome;
+ peer->entry.prefetched=true;
+ return syle_hmp_owner_switch(id,peer->cpu.page,*peer->l1_page);
+}
 /* Prepare suspended peers without changing the coordinator's current owner.
  * Each submitted VM-entry finishes before any of these exits is emulated.
  * A prefetched exit is consumed once, in that vCPU's normal dispatch slot. */
 static enum lvs_result fmp_nested_run(struct nested_l1_context *local,bool pair){
- const unsigned owner=local-firmware_vm.nested;
- if(!pair||host_pool.count<FW_CPU_COUNT)return owner?fmp_run_remote():FMP_RUN_STATE(0,&firmware_vm.bsp.state,&firmware_vm.bsp.state_ops);
- const struct vmx_nested_glue glue=nested_glue();
- bool run[NESTED_L1_CPUS]={0};
- fmp_cpu_mask entered=0;
- uint32_t resume[NESTED_L1_CPUS];
- enum lvs_result outcomes[NESTED_L1_CPUS];
- run[owner]=true;
- for(unsigned id=0;id<FW_CPU_COUNT;id++){
-  struct nested_l1_context *peer=&firmware_vm.nested[id];
-  if(id==owner||!peer->entry.suspended||peer->entry.halted||peer->entry.prefetched)continue;
-#ifdef SYLE_WINDOWS_GUEST
-  if(nested_win_has_event(id))continue;
-#endif
-#ifdef SYLE_L2_TSC_SCALING
-  if(peer->entry.tsc_sequence&&!m2_hv_ref_sequence_valid(peer->entry.tsc_sequence))continue;
-#endif
-  uint64_t ticks;
-  if(!vmx_nested_glue_preempt_ticks(&glue,peer,&ticks))fatal();
-  if(!syle_hmp_owner_switch(id,*peer->l1_page,peer->cpu.page))fatal();
-  if(!syle_hmp_owner_write(id,0x482e,ticks))fatal();
-  resume[id]=peer->l1_native->resume;
-  peer->l1_native->resume=peer->cpu.launched;
-  run[id]=true;
- }
- struct syle_hmp_job jobs[SYLE_HMP_MAX_LANES]={0};
- for(unsigned id=0;id<FW_CPU_COUNT;id++)
-  if(run[id])jobs[id]=(struct syle_hmp_job){.active=true,.vcpu=id,.tag=1};
- if(!syle_hmp_native_group(jobs,FW_CPU_COUNT,fmp_run_group_local,safe))fatal();
- for(unsigned id=0;id<FW_CPU_COUNT;id++){
-  if(!run[id])continue;
-  outcomes[id]=jobs[id].result;
-  if(jobs[id].valid_exit)entered|=fmp_cpu_bit(id);
- }
- if(jobs[0].valid_exit)syle_rp_fixed_overlap(&firmware_vm.bsp.native,firmware_vm.aps,FW_CPU_COUNT,entered|1u,true);
- for(unsigned id=0;id<FW_CPU_COUNT;id++){
-  if(!run[id]||id==owner)continue;
-  struct nested_l1_context *peer=&firmware_vm.nested[id];
-  peer->l1_native->resume=resume[id];
-  peer->entry.outcome=outcomes[id];
-  peer->entry.prefetched=true;
-  if(!syle_hmp_owner_switch(id,peer->cpu.page,*peer->l1_page))fatal();
- }
- return outcomes[owner];
+ struct vmx_nested_glue glue=nested_glue();
+ const struct vmx_nested_fixed_group_io io={
+  .ctx=&glue,.owner=(unsigned)(local-firmware_vm.nested),
+  .vcpu_count=FW_CPU_COUNT,.host_cpu_count=host_pool.count,.pair=pair,
+  .run_solo=fmp_fixed_solo_cb,.peer_eligible=fmp_fixed_eligible_cb,
+  .prepare_peer=fmp_fixed_prepare_cb,.run_group=fmp_fixed_group_cb,
+  .record_overlap=fmp_fixed_overlap_cb,.restore_peer=fmp_fixed_restore_cb,.fatal=fatal,
+ };
+ return vmx_nested_run_fixed_group(&io);
 }
 #else
 #include "../../hvpp/hv/vmx/nested/vmx_nested_parallel.h"
@@ -3960,7 +3958,7 @@ struct syle_bsp_prepare_caps firmware_bsp_prepare_caps(void){
   .park_for_peers=true,
 #endif
 #ifdef SYLE_TRACE_E1_CR8
-  .force_serial=e1_trace.active,
+  .force_serial=e1_trace.core.active,
 #endif
 #endif
  };
@@ -4217,8 +4215,8 @@ static bool diag_nested_rip(uint64_t *rip){
 #ifdef SYLE_TRACE_E1_CR8
 static void diag_trace_stall(uint64_t rip){
  uint64_t sp;
- if(e1_trace.sequence&&rd(0x681c,&sp))
-  e1_report(e1_trace.active?"stall_before_return":"stall_after_return",rip,sp);
+ if(e1_trace.core.sequence&&rd(0x681c,&sp))
+  e1_report(e1_trace.core.active?"stall_before_return":"stall_after_return",rip,sp);
 }
 #endif
 #ifdef SYLE_TRACE_DISPLAY
@@ -4306,7 +4304,7 @@ static void perf_poll(void){
   .trace_display=true,.lstar=firmware_vm.bsp.state.guest.msr[1],
 #endif
 #ifdef SYLE_TRACE_E1_CR8
-  .e1_enabled=true,.e1_active=e1_trace.active,.e1_sequence=e1_trace.sequence,
+  .e1_enabled=true,.e1_active=e1_trace.core.active,.e1_sequence=e1_trace.core.sequence,
 #endif
  };
  bool dump=syle_diag_poll(&v,diag_watch_snapshot);

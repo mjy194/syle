@@ -637,6 +637,175 @@ extern "C" int syle_bsp_profile_msr(uint64_t reason, const struct firmware_exit_
     return (frame && ops) ? syle::vm_runtime::bsp_profile_msr(reason, *frame, gpr, *ops) : -1;
 }
 
+namespace syle::vm_runtime {
+lvs_result bsp_e1_run(syle_e1_trace_state &state, const syle_e1_run_ops &ops) noexcept {
+    if (!ops.rd || !ops.wr || !ops.run_once)
+        return LVS_BAD_STATE;
+    uint64_t entry = 0, primary = 0, ip = 0, sp = 0;
+    if (!ops.rd(0x4016u, &entry))
+        return LVS_BAD_STATE;
+    const bool start = (entry == UINT64_C(0x800000e1)) && ops.tpr_value;
+    if (!start && !state.active)
+        return ops.run_once(ops.ctx);
+    if (!ops.tpr_value || !ops.gpr || !ops.entry_status || !ops.resume || !ops.fetch || !ops.read_reg)
+        return LVS_BAD_STATE;
+    if (!ops.rd(0x681eu, &ip) || !ops.rd(0x681cu, &sp) || !ops.rd(0x4002u, &primary) ||
+        !(ops.host_primary_caps & (UINT64_C(1) << 59u)) || (primary & (1u << 27u)))
+        return LVS_BAD_STATE;
+    if (start) {
+        if (state.active && ops.report)
+            ops.report(ops.ctx, "superseded", ip, sp);
+        state.active = true;
+        state.sequence++;
+        state.count = 0;
+        state.calls = 0;
+        state.high_halt_reported = false;
+        state.entry_tpr = *ops.tpr_value;
+        state.handler_ip = 0;
+        state.iret_ip = 0;
+        state.steps = 0;
+        state.lost = 0;
+        state.interrupted_ip = ip;
+        state.interrupted_sp = sp;
+    }
+    if (!ops.wr(0x4002u, primary | (1u << 27u)))
+        return LVS_BAD_STATE;
+    lvs_result result = LVS_BAD_STATE;
+    for (unsigned burst = 0; burst < 32u; ++burst) {
+        uint8_t bytes[15]{};
+        const unsigned n = entry ? 0u : static_cast<unsigned>(ops.fetch(ip, bytes));
+        const bool mov = n >= 4u && (bytes[0] & 0xf4u) == 0x44u && bytes[1] == 0x0fu &&
+                         bytes[2] == 0x22u && (bytes[3] & 0xf8u) == 0xc0u;
+        const bool iret = n && (bytes[0] == 0xcfu || (n >= 2u && bytes[0] == 0x48u && bytes[1] == 0xcfu));
+        uint64_t value = 0, next = 0, next_sp = 0, reason = 0;
+        const unsigned before = *ops.tpr_value;
+        if (!entry && !n)
+            state.lost++;
+        if (mov && !ops.read_reg(ops.gpr, (bytes[3] & 7u) | ((bytes[0] & 1u) << 3u), &value)) {
+            result = LVS_BAD_STATE;
+            break;
+        }
+        result = ops.run_once(ops.ctx);
+        if (result != LVS_EXIT || *ops.entry_status != 1u)
+            break;
+        if (!ops.rd(0x4402u, &reason) || !ops.rd(0x681eu, &next) || !ops.rd(0x681cu, &next_sp)) {
+            result = LVS_BAD_STATE;
+            break;
+        }
+        state.steps++;
+        if (start && entry && reason == 37u)
+            state.handler_ip = next;
+        if (n >= 5u && bytes[0] == 0xe8u && reason == 37u) {
+            const unsigned slot = state.calls++ % 16u;
+            if (ops.record_call)
+                ops.record_call(ops.ctx, slot, ip, next);
+        }
+        if (mov && next == ip + 4u) {
+            if (state.count < 128u) {
+                const unsigned idx = state.count++;
+                if (ops.record_write)
+                    ops.record_write(ops.ctx, idx, ip, value, before, *ops.tpr_value);
+            } else {
+                state.lost++;
+            }
+        }
+        if (iret && next == state.interrupted_ip && next_sp == state.interrupted_sp) {
+            state.iret_ip = ip;
+            const unsigned class_bit = 1u << (state.entry_tpr >> 4u);
+            if (!(state.reported_classes & class_bit) || *ops.tpr_value != state.entry_tpr) {
+                if (ops.report)
+                    ops.report(ops.ctx, "iret", next, next_sp);
+                state.reported_classes |= class_bit;
+            }
+            state.active = false;
+        } else if (reason == 12u && *ops.tpr_value >= 0xe0u && !state.high_halt_reported) {
+            if (ops.report)
+                ops.report(ops.ctx, "hlt_before_return", next, next_sp);
+            state.high_halt_reported = true;
+        }
+        if (reason != 37u || entry || !state.active || burst == 31u)
+            break;
+        ip = next;
+        *ops.resume = 1u;
+        *ops.entry_status = UINT32_MAX;
+    }
+    if (!ops.wr(0x4002u, primary))
+        return LVS_BAD_STATE;
+    return result;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" enum lvs_result syle_bsp_e1_run(struct syle_e1_trace_state *state,
+                                           const struct syle_e1_run_ops *ops) {
+    return (state && ops) ? syle::vm_runtime::bsp_e1_run(*state, *ops) : LVS_BAD_STATE;
+}
+
+namespace syle::vm_runtime {
+bool bsp_irq_identity(const syle_bsp_irq_identity_ops &v) noexcept {
+    if (!v.quiescent || !v.rd || !v.host_events_exit || !v.cs_identity_ok)
+        return false;
+    if ((v.expected_primary & 4u) ||
+        v.vmptrst_bad || v.current_vmcs != v.bsp_vmcs_page || !v.host_ready || v.host_quarantined ||
+        !v.host_safe || (v.host_flags & 0x200u) || v.lvn_armed_rip || !v.quiescent(v.ctx) ||
+        v.gate_primary != (v.expected_primary | (v.irq_window_armed ? 4u : 0u)) ||
+        !(v.gate_primary & (1u << 31u)))
+        return false;
+    uint64_t secondary = 0, eptp = 0, pin = 0, efer = 0, cs = 0, cs_ar = 0, cr4 = 0;
+    return v.rd(0x401eu, &secondary) && secondary == v.expected_secondary &&
+        v.rd(0x201au, &eptp) && eptp == v.expected_eptp &&
+        v.rd(0x4000u, &pin) && pin == v.expected_pin && !(pin & 0x80u) && v.host_events_exit(pin) &&
+        v.gate_entry == (v.expected_entry | 0x200u) && !(v.gate_entry & ~UINT64_C(0xd3ff)) &&
+        v.rd(0x2806u, &efer) && (efer & ~v.efer_allowed_mask) == 0x500u &&
+        v.rd(0x0802u, &cs) && cs != 0u && cs <= UINT16_MAX &&
+        v.rd(0x4816u, &cs_ar) && v.cs_identity_ok(v.ctx, cs, cs_ar) &&
+        v.rd(0x6804u, &cr4) && !(cr4 & ~v.cr4_allowed_mask);
+}
+
+bool bsp_irq_snapshot(const syle_bsp_irq_snapshot_ops &ops, uint64_t &rflags_out,
+                      uint32_t &blocking_out, uint32_t &activity_out,
+                      uint32_t &primary_out) noexcept {
+    if (!ops.identity || !ops.rd || !ops.identity(ops.ctx))
+        return false;
+    uint64_t flags = 0, block = 0, activity = 0, event = 0, vector = 0, debug = 0, dr7 = 0, p = 0;
+    if (!ops.rd(0x6820u, &flags) || !ops.rd(0x4824u, &block) || !ops.rd(0x4826u, &activity) ||
+        !ops.rd(0x4016u, &event) || !ops.rd(0x6822u, &debug) || !ops.rd(0x681au, &dr7) ||
+        !ops.rd(0x4002u, &p) || (ops.resume && !ops.rd(0x4408u, &vector)) ||
+        debug || dr7 != 0x400u || !(flags & 2u) || (flags & ~UINT64_C(0x250ed7)) || (flags & 0x100u) ||
+        (vector & 0x80000000u) || block > 2u || activity > 1u || event || p > UINT32_MAX)
+        return false;
+    rflags_out = flags;
+    blocking_out = static_cast<uint32_t>(block);
+    activity_out = static_cast<uint32_t>(activity);
+    primary_out = static_cast<uint32_t>(p);
+    if (ops.log_fresh_gate && ops.log_gate)
+        ops.log_gate(ops.ctx, flags, block, activity, vector);
+    return true;
+}
+
+bool bsp_dirty_admit(const syle_bsp_dirty_admit_ops &v) noexcept {
+    if (!v.quiescent || !v.rd || !v.host_safe || (v.host_flags & 0x200u) || v.lvn_armed_rip ||
+        !v.quiescent(v.ctx))
+        return false;
+    uint64_t primary = 0, secondary = 0, eptp = 0;
+    return v.rd(0x4002u, &primary) && (primary & (UINT64_C(1) << 31u)) &&
+        v.rd(0x401eu, &secondary) && secondary == v.expected_secondary &&
+        v.rd(0x201au, &eptp) && eptp == v.expected_eptp && (eptp & 4095u) == 0x1eu;
+}
+}  // namespace syle::vm_runtime
+
+extern "C" bool syle_bsp_irq_identity(const struct syle_bsp_irq_identity_ops *ops) {
+    return ops && syle::vm_runtime::bsp_irq_identity(*ops);
+}
+extern "C" bool syle_bsp_irq_snapshot(const struct syle_bsp_irq_snapshot_ops *ops,
+                                      uint64_t *rflags_out, uint32_t *blocking_out,
+                                      uint32_t *activity_out, uint32_t *primary_out) {
+    return ops && rflags_out && blocking_out && activity_out && primary_out &&
+        syle::vm_runtime::bsp_irq_snapshot(*ops, *rflags_out, *blocking_out, *activity_out, *primary_out);
+}
+extern "C" bool syle_bsp_dirty_admit(const struct syle_bsp_dirty_admit_ops *ops) {
+    return ops && syle::vm_runtime::bsp_dirty_admit(*ops);
+}
+
 #ifdef SYLE_UEFI_BSP_PROVIDER
 extern "C" bool syle_bsp_native_instructions(firmware_vm *vm, const firmware_exit_frame *frame) {
     return vm && frame && syle::vm_runtime::dispatch_bsp(vm->bsp, *frame, syle::vm_runtime::native_bsp(*vm));

@@ -235,5 +235,53 @@ int main() {
     assert(vmx_nested_glue_register_burst(&bctx, &bops));
     assert(bm.step == 2u && bm.vcpu_entries == 2u && bm.ap_entries == 2u && bm.rip == 0x1006u);
     assert(bm.gpr[1] == 0x12345678u && bctx.last_field == 0x681eu && bctx.irq0_cost.vmx_ops == 2u);
+    {
+        struct dev_mock {
+            bool decode_ok = false;
+            unsigned width = 4u, reg = 0u;
+            bool write = false;
+            uint64_t fail_opcode = 0;
+            unsigned fail_calls = 0, lapic_calls = 0, ioapic_calls = 0, hpet_calls = 0;
+        } dm{};
+        nested_l1_context dctx{};
+        dctx.entry.gpa = UINT64_C(0xfee00020);
+        dctx.l1_native = &native;
+        vmx_nested_glue dg{};
+        vmx_nested_glue_io dio{};
+        dio.rd = [](uint32_t f, uint64_t *v) -> bool { *v = (f == 0x681eu) ? 0x2000u : (f == 0x4816u ? (1u << 13) : (f == 0x6820u ? 2u : 0u)); return true; };
+        dio.wr = [](uint32_t, uint64_t) -> bool { return true; };
+        dio.read_reg = [](uint64_t *, unsigned, uint64_t *v) -> bool { *v = 0u; return true; };
+        dio.write_reg = [](uint64_t *, unsigned, uint64_t) -> bool { return true; };
+        dg.io = &dio;
+        vmx_nested_device_access_ops dops{
+            &dm,
+            [](void *c, const vmx_nested_device_state *, uint64_t, uint64_t,
+               uint8_t bytes[15], size_t *sz, bool *dec, uint64_t *lin, uint64_t *nrip,
+               unsigned *w, bool *wr, unsigned *rg, uint64_t *sv) -> bool {
+                auto *m = static_cast<dev_mock *>(c);
+                bytes[0] = 0x89; bytes[1] = 0x05; bytes[2] = 0x11; bytes[3] = 0x22;
+                *sz = 4; *dec = m->decode_ok; *lin = 0xfee00020u; *nrip = 0x2004u;
+                *w = m->width; *wr = m->write; *rg = m->reg; *sv = 0x55u;
+                return m->decode_ok;
+            },
+            [](void *c, size_t, uint64_t op, uint64_t, bool, uint64_t, unsigned) {
+                auto *m = static_cast<dev_mock *>(c);
+                m->fail_opcode = op; ++m->fail_calls;
+            },
+            [](void *c, unsigned off, bool wr, uint32_t *v) -> bool {
+                auto *m = static_cast<dev_mock *>(c);
+                ++m->lapic_calls; assert(off == 0x20u); if (!wr) *v = 0x77u; return true;
+            },
+            [](void *c, unsigned, bool, uint32_t *) -> bool { ++static_cast<dev_mock *>(c)->ioapic_calls; return true; },
+            [](void *c, const vmx_nested_device_state *, unsigned, unsigned, bool, uint64_t) -> bool {
+                ++static_cast<dev_mock *>(c)->hpet_calls; return true;
+            },
+        };
+        assert(!vmx_nested_glue_device_access(&dg, &dctx, UINT64_C(0xfee00000), &dops));
+        assert(dm.fail_calls == 1u && dm.fail_opcode == 0x22110589u);
+        dm.decode_ok = true;
+        assert(vmx_nested_glue_device_access(&dg, &dctx, UINT64_C(0xfed00000), &dops) && dm.hpet_calls == 1u);
+        assert(!vmx_nested_glue_device_access(&dg, &dctx, UINT64_C(0xdead0000), &dops));
+    }
     return 0;
 }

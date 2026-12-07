@@ -36,6 +36,24 @@
 
     enum lvs_result vmx_nested_run_parallel_group(const struct vmx_nested_parallel_io *io);
 
+    struct vmx_nested_fixed_group_io {
+            void *ctx;
+            unsigned owner;
+            unsigned vcpu_count;
+            unsigned host_cpu_count;
+            bool pair;
+            enum lvs_result (*run_solo)(void *ctx, unsigned owner);
+            bool (*peer_eligible)(void *ctx, unsigned vcpu_id);
+            bool (*prepare_peer)(void *ctx, unsigned vcpu_id, uint32_t *saved_resume);
+            bool (*run_group)(void *ctx, const bool *run, unsigned count,
+                              enum lvs_result *outcomes, bool *valid_exits);
+            void (*record_overlap)(void *ctx, uint64_t entered_mask);
+            bool (*restore_peer)(void *ctx, unsigned vcpu_id, uint32_t saved_resume,
+                                 enum lvs_result outcome);
+            void (*fatal)(void);
+    };
+    enum lvs_result vmx_nested_run_fixed_group(const struct vmx_nested_fixed_group_io *io);
+
 #ifdef __cplusplus
     }
 #endif

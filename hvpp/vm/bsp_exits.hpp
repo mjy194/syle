@@ -9,4 +9,10 @@ namespace syle::vm_runtime {
                       const syle_bsp_exit_ops &) noexcept;
     int bsp_profile_msr(uint64_t reason, const firmware_exit_frame &frame, uint64_t gpr[15],
                         const syle_bsp_profile_msr_ops &ops) noexcept;
+    lvs_result bsp_e1_run(syle_e1_trace_state &state, const syle_e1_run_ops &ops) noexcept;
+    bool bsp_irq_identity(const syle_bsp_irq_identity_ops &ops) noexcept;
+    bool bsp_irq_snapshot(const syle_bsp_irq_snapshot_ops &ops, uint64_t &rflags_out,
+                          uint32_t &blocking_out, uint32_t &activity_out,
+                          uint32_t &primary_out) noexcept;
+    bool bsp_dirty_admit(const syle_bsp_dirty_admit_ops &ops) noexcept;
 }  // namespace syle::vm_runtime

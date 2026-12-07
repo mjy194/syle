@@ -911,3 +911,49 @@ bool vmx_nested_glue_register_burst(nested_l1_context *ctx, const vmx_nested_reg
     }
     return true;
 }
+
+extern "C" bool vmx_nested_glue_device_access(const vmx_nested_glue *g,
+                                              nested_l1_context *ctx,
+                                              uint64_t base,
+                                              const vmx_nested_device_access_ops *ops) {
+    if (!g || !ctx || !ops || !ops->decode_validate)
+        return false;
+    vmx_nested_device_state state{};
+    if (!vmx_nested_glue_device_state(g, ctx, &state))
+        return false;
+    uint8_t bytes[15]{};
+    size_t size = 0;
+    bool decoded = false;
+    uint64_t linear = 0, next_rip = 0, store_value = 0;
+    unsigned width = 0, reg = 0;
+    bool write = false;
+    if (!ops->decode_validate(ops->ctx, &state, ctx->entry.qualification, ctx->entry.gpa,
+                              bytes, &size, &decoded, &linear, &next_rip,
+                              &width, &write, &reg, &store_value)) {
+        uint64_t opcode = 0;
+        const size_t lim = size < 4u ? size : 4u;
+        for (size_t i = 0; i < lim; ++i)
+            opcode |= static_cast<uint64_t>(bytes[i]) << (8u * i);
+        if (ops->log_decode_fail)
+            ops->log_decode_fail(ops->ctx, size, opcode, state.gla, decoded, linear, width);
+        return false;
+    }
+    const unsigned off = static_cast<unsigned>(ctx->entry.gpa & 4095u);
+    uint64_t value64 = store_value;
+    if (base == UINT64_C(0xfee00000)) {
+        uint32_t value32 = static_cast<uint32_t>(value64);
+        if (width != 4u || !ops->access_lapic || !ops->access_lapic(ops->ctx, off, write, &value32))
+            return false;
+        value64 = value32;
+    } else if (base == UINT64_C(0xfec00000)) {
+        uint32_t value32 = static_cast<uint32_t>(value64);
+        if (width != 4u || !ops->access_ioapic || !ops->access_ioapic(ops->ctx, off, write, &value32))
+            return false;
+        value64 = value32;
+    } else if (base == UINT64_C(0xfed00000)) {
+        return ops->access_hpet && ops->access_hpet(ops->ctx, &state, off, width, write, value64);
+    } else {
+        return false;
+    }
+    return vmx_nested_glue_device_retire(g, ctx, &state, write, reg, value64, next_rip);
+}

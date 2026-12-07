@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../hv/arch_state.h"
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -94,6 +96,75 @@ struct syle_bsp_profile_msr_ops {
 };
 int syle_bsp_profile_msr(uint64_t reason, const struct firmware_exit_frame *frame,
                          uint64_t gpr[15], const struct syle_bsp_profile_msr_ops *ops);
+
+struct syle_e1_trace_state {
+    bool active, high_halt_reported;
+    unsigned sequence, steps, count, lost, calls, entry_tpr, reported_classes;
+    uint64_t interrupted_ip, interrupted_sp, handler_ip, iret_ip;
+};
+
+struct syle_e1_run_ops {
+    void *ctx;
+    uint64_t host_primary_caps;
+    const volatile uint8_t *tpr_value;
+    uint64_t *gpr;
+    uint32_t *entry_status;
+    uint32_t *resume;
+    bool (*rd)(uint32_t, uint64_t *);
+    bool (*wr)(uint32_t, uint64_t);
+    size_t (*fetch)(uint64_t, uint8_t[15]);
+    bool (*read_reg)(uint64_t *, unsigned, uint64_t *);
+    enum lvs_result (*run_once)(void *ctx);
+    void (*record_call)(void *ctx, unsigned slot, uint64_t ip, uint64_t target);
+    void (*record_write)(void *ctx, unsigned idx, uint64_t ip, uint64_t value,
+                         unsigned before, unsigned after);
+    void (*report)(void *ctx, const char *boundary, uint64_t ip, uint64_t sp);
+};
+
+enum lvs_result syle_bsp_e1_run(struct syle_e1_trace_state *state,
+                                const struct syle_e1_run_ops *ops);
+
+struct syle_bsp_irq_identity_ops {
+    void *ctx;
+    bool vmptrst_bad;
+    uint64_t current_vmcs, bsp_vmcs_page;
+    bool host_ready, host_quarantined, host_safe;
+    uint64_t host_flags;
+    bool lvn_armed_rip;
+    uint64_t gate_primary, expected_primary;
+    bool irq_window_armed;
+    uint64_t expected_secondary, expected_eptp, expected_pin, gate_entry, expected_entry;
+    uint64_t efer_allowed_mask, cr4_allowed_mask;
+    bool (*quiescent)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+    bool (*host_events_exit)(uint64_t pin);
+    bool (*cs_identity_ok)(void *ctx, uint64_t cs, uint64_t cs_ar);
+};
+bool syle_bsp_irq_identity(const struct syle_bsp_irq_identity_ops *ops);
+
+struct syle_bsp_irq_snapshot_ops {
+    void *ctx;
+    bool resume;
+    bool log_fresh_gate;
+    bool (*identity)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+    void (*log_gate)(void *ctx, uint64_t flags, uint64_t blocking,
+                     uint64_t activity, uint64_t vector);
+};
+bool syle_bsp_irq_snapshot(const struct syle_bsp_irq_snapshot_ops *ops,
+                           uint64_t *rflags_out, uint32_t *blocking_out,
+                           uint32_t *activity_out, uint32_t *primary_out);
+
+struct syle_bsp_dirty_admit_ops {
+    void *ctx;
+    bool host_safe;
+    uint64_t host_flags;
+    bool lvn_armed_rip;
+    uint64_t expected_secondary, expected_eptp;
+    bool (*quiescent)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+};
+bool syle_bsp_dirty_admit(const struct syle_bsp_dirty_admit_ops *ops);
 
 #ifdef __cplusplus
 }

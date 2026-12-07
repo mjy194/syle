@@ -106,3 +106,57 @@ extern "C" enum lvs_result vmx_nested_run_parallel_group(const struct vmx_nested
     return LVS_BAD_STATE;
 #endif
 }
+
+namespace syle::vmx {
+lvs_result run_fixed_l2_group(const vmx_nested_fixed_group_io &io) noexcept {
+    if (!io.run_solo || !io.fatal)
+        return LVS_BAD_STATE;
+    if (!io.pair || io.host_cpu_count < io.vcpu_count)
+        return io.run_solo(io.ctx, io.owner);
+    if (io.vcpu_count == 0u || io.vcpu_count > SYLE_VMX_PARALLEL_MAX_HOSTS ||
+        io.owner >= io.vcpu_count || !io.prepare_peer || !io.run_group || !io.restore_peer) {
+        io.fatal();
+        return LVS_BAD_STATE;
+    }
+    bool run[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
+    uint32_t saved_resume[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
+    lvs_result outcomes[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
+    bool valid_exits[SYLE_VMX_PARALLEL_MAX_HOSTS]{};
+    run[io.owner] = true;
+    for (unsigned id = 0; id < io.vcpu_count; ++id) {
+        if (id == io.owner)
+            continue;
+        if (io.peer_eligible && !io.peer_eligible(io.ctx, id))
+            continue;
+        if (!io.prepare_peer(io.ctx, id, &saved_resume[id])) {
+            io.fatal();
+            return LVS_BAD_STATE;
+        }
+        run[id] = true;
+    }
+    if (!io.run_group(io.ctx, run, io.vcpu_count, outcomes, valid_exits)) {
+        io.fatal();
+        return LVS_BAD_STATE;
+    }
+    uint64_t entered = 0;
+    for (unsigned id = 0; id < io.vcpu_count; ++id) {
+        if (run[id] && valid_exits[id])
+            entered |= (UINT64_C(1) << id);
+    }
+    if (valid_exits[0] && io.record_overlap)
+        io.record_overlap(io.ctx, entered | UINT64_C(1));
+    for (unsigned id = 0; id < io.vcpu_count; ++id) {
+        if (!run[id] || id == io.owner)
+            continue;
+        if (!io.restore_peer(io.ctx, id, saved_resume[id], outcomes[id])) {
+            io.fatal();
+            return LVS_BAD_STATE;
+        }
+    }
+    return outcomes[io.owner];
+}
+}  // namespace syle::vmx
+
+extern "C" enum lvs_result vmx_nested_run_fixed_group(const struct vmx_nested_fixed_group_io *io) {
+    return io ? syle::vmx::run_fixed_l2_group(*io) : LVS_BAD_STATE;
+}

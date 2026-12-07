@@ -374,6 +374,116 @@ int main() {
         gpr[2] = 0x9999u;
         assert(syle_bsp_profile_msr(31, &mf, gpr, &mops) == 0);
     }
+    {
+        struct e1_mock {
+            uint64_t entry = UINT64_C(0x800000e1), primary = 0x100u, ip = 0x5000u, sp = 0x9000u;
+            volatile uint8_t tpr = 0x20u;
+            uint64_t gpr[15]{};
+            uint32_t entry_status = 1u, resume = 0u;
+            unsigned step = 0, calls = 0, writes = 0, reports = 0;
+        } em{};
+        em.gpr[0] = 0x0du;
+        static e1_mock *g_em = nullptr;
+        g_em = &em;
+        syle_e1_trace_state st{};
+        syle_e1_run_ops eops{
+            &em, UINT64_C(1) << 59u, &em.tpr, em.gpr, &em.entry_status, &em.resume,
+            [](uint32_t f, uint64_t *v) -> bool {
+                if (f == 0x4016u) { *v = g_em->entry; return true; }
+                if (f == 0x4002u) { *v = g_em->primary; return true; }
+                if (f == 0x681eu) { *v = g_em->ip; return true; }
+                if (f == 0x681cu) { *v = g_em->sp; return true; }
+                if (f == 0x4402u) { *v = 37u; return true; }
+                return false;
+            },
+            [](uint32_t f, uint64_t v) -> bool { if (f == 0x4002u) { g_em->primary = v; return true; } return false; },
+            [](uint64_t rip, uint8_t b[15]) -> size_t {
+                if (rip == 0x6000u) { b[0] = 0x44; b[1] = 0x0f; b[2] = 0x22; b[3] = 0xc0; return 4; }
+                if (rip == 0x6004u) { b[0] = 0x48; b[1] = 0xcf; return 2; }
+                return 0;
+            },
+            [](uint64_t *g, unsigned idx, uint64_t *v) -> bool { *v = g[idx]; return true; },
+            [](void *c) -> lvs_result {
+                auto *m = static_cast<e1_mock *>(c);
+                m->entry_status = 1u;
+                if (m->step == 0u) { m->ip = 0x6000u; m->sp = 0x8fc0u; }
+                else if (m->step == 1u) { m->ip = 0x6004u; m->tpr = 0xd0u; }
+                else { m->ip = 0x5000u; m->sp = 0x9000u; m->tpr = 0x20u; }
+                ++m->step;
+                return LVS_EXIT;
+            },
+            [](void *c, unsigned, uint64_t, uint64_t) { ++static_cast<e1_mock *>(c)->calls; },
+            [](void *c, unsigned, uint64_t, uint64_t val, unsigned bef, unsigned aft) {
+                assert(val == 0x0du && bef == 0x20u && aft == 0xd0u);
+                ++static_cast<e1_mock *>(c)->writes;
+            },
+            [](void *c, const char *, uint64_t, uint64_t) { ++static_cast<e1_mock *>(c)->reports; },
+        };
+        assert(syle_bsp_e1_run(&st, &eops) == LVS_EXIT && st.active && st.handler_ip == 0x6000u && em.primary == 0x100u);
+        em.entry = 0u;
+        assert(syle_bsp_e1_run(&st, &eops) == LVS_EXIT && !st.active && em.writes == 1u && em.reports == 1u && em.primary == 0x100u);
+    }
+    {
+        struct gate_mock {
+            unsigned q_calls = 0, rd_calls = 0, log_calls = 0;
+            bool id_ok = true;
+        } gm{};
+        static gate_mock *g_gm = nullptr;
+        g_gm = &gm;
+        auto q_cb = [](void *c) -> bool { ++static_cast<gate_mock *>(c)->q_calls; return true; };
+        auto rd_cb = [](uint32_t f, uint64_t *v) -> bool {
+            ++g_gm->rd_calls;
+            switch (f) {
+                case 0x401eu: *v = 0xc2u; return true;
+                case 0x201au: *v = 0x101eu; return true;
+                case 0x4000u: *v = 0x1fu; return true;
+                case 0x2806u: *v = 0x501u; return true;
+                case 0x0802u: *v = 0x10u; return true;
+                case 0x4816u: *v = 0xa09bu; return true;
+                case 0x6804u: *v = 0x20u; return true;
+                case 0x6820u: *v = 0x202u; return true;
+                case 0x4824u: *v = 0u; return true;
+                case 0x4826u: *v = 0u; return true;
+                case 0x4016u: *v = 0u; return true;
+                case 0x6822u: *v = 0u; return true;
+                case 0x681au: *v = 0x400u; return true;
+                case 0x4002u: *v = (UINT64_C(1) << 31u) | 0x200u; return true;
+                case 0x4408u: *v = 0u; return true;
+                default: return false;
+            }
+        };
+        syle_bsp_irq_identity_ops iv{};
+        iv.ctx = &gm; iv.current_vmcs = 0x1000u; iv.bsp_vmcs_page = 0x1000u;
+        iv.host_ready = true; iv.host_safe = false;
+        iv.gate_primary = (UINT64_C(1) << 31u) | 0x200u; iv.expected_primary = iv.gate_primary;
+        iv.expected_secondary = 0xc2u; iv.expected_eptp = 0x101eu; iv.expected_pin = 0x1fu;
+        iv.gate_entry = 0x200u; iv.efer_allowed_mask = 1u; iv.cr4_allowed_mask = 0x26f8u;
+        iv.quiescent = q_cb; iv.rd = rd_cb;
+        iv.host_events_exit = [](uint64_t p) -> bool { return p == 0x1fu; };
+        iv.cs_identity_ok = [](void *, uint64_t cs, uint64_t ar) -> bool { return cs == 0x10u && (ar & ~UINT64_C(1)) == 0xa09au; };
+        assert(!syle_bsp_irq_identity(&iv) && gm.q_calls == 0u && gm.rd_calls == 0u);
+        iv.host_safe = true;
+        assert(syle_bsp_irq_identity(&iv) && gm.q_calls == 1u && gm.rd_calls == 7u);
+
+        syle_bsp_dirty_admit_ops dv{};
+        dv.ctx = &gm; dv.host_safe = false; dv.expected_secondary = 0xc2u; dv.expected_eptp = 0x101eu;
+        dv.quiescent = q_cb; dv.rd = rd_cb;
+        gm.q_calls = gm.rd_calls = 0u;
+        assert(!syle_bsp_dirty_admit(&dv) && gm.q_calls == 0u && gm.rd_calls == 0u);
+        dv.host_safe = true;
+        assert(syle_bsp_dirty_admit(&dv) && gm.q_calls == 1u && gm.rd_calls == 3u);
+
+        uint64_t rf = 0xaau; uint32_t bl = 0xbbu, ac = 0xccu, pr = 0xddu;
+        syle_bsp_irq_snapshot_ops so{};
+        so.ctx = &gm; so.resume = true; so.log_fresh_gate = true;
+        so.identity = [](void *c) -> bool { return static_cast<gate_mock *>(c)->id_ok; };
+        so.rd = rd_cb;
+        so.log_gate = [](void *c, uint64_t, uint64_t, uint64_t, uint64_t) { ++static_cast<gate_mock *>(c)->log_calls; };
+        gm.id_ok = false;
+        assert(!syle_bsp_irq_snapshot(&so, &rf, &bl, &ac, &pr) && rf == 0xaau && bl == 0xbbu && ac == 0xccu && pr == 0xddu && gm.log_calls == 0u);
+        gm.id_ok = true;
+        assert(syle_bsp_irq_snapshot(&so, &rf, &bl, &ac, &pr) && rf == 0x202u && bl == 0u && ac == 0u && pr == ((1u << 31u) | 0x200u) && gm.log_calls == 1u);
+    }
     std::puts(
         "BSP exits: real CPUID/DR/XSETBV handlers, nested/TSC gates, BSP wait-mode retirement, and AP PAUSE pacing "
         "PASS");

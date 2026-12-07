@@ -1,6 +1,7 @@
 #ifndef SYLE_VMX_NESTED_GLUE_H
 #define SYLE_VMX_NESTED_GLUE_H
 
+#include <stddef.h>
 #include "vmx_nested_insn.h"
 #include "vmx_nested_vmcs_state.h"
 #include "vmx_nested_shadow_ept.h"
@@ -130,6 +131,26 @@ struct vmx_nested_register_burst_ops {
 };
 bool vmx_nested_glue_register_burst(struct nested_l1_context *ctx,
                                     const struct vmx_nested_register_burst_ops *ops);
+
+struct vmx_nested_device_access_ops {
+    void *ctx;
+    bool (*decode_validate)(void *ctx, const struct vmx_nested_device_state *state,
+                            uint64_t qual, uint64_t gpa,
+                            uint8_t bytes_out[15], size_t *size_out, bool *decoded_out,
+                            uint64_t *linear_out, uint64_t *next_rip_out,
+                            unsigned *width_out, bool *write_out,
+                            unsigned *reg_out, uint64_t *store_value_out);
+    void (*log_decode_fail)(void *ctx, size_t size, uint64_t opcode_le, uint64_t gla,
+                            bool decoded, uint64_t decoded_linear, unsigned width);
+    bool (*access_lapic)(void *ctx, unsigned off, bool write, uint32_t *value);
+    bool (*access_ioapic)(void *ctx, unsigned off, bool write, uint32_t *value);
+    bool (*access_hpet)(void *ctx, const struct vmx_nested_device_state *state,
+                        unsigned off, unsigned width, bool write, uint64_t value64);
+};
+bool vmx_nested_glue_device_access(const struct vmx_nested_glue *g,
+                                   struct nested_l1_context *ctx,
+                                   uint64_t base,
+                                   const struct vmx_nested_device_access_ops *ops);
 #ifdef __cplusplus
 }
 #endif
