@@ -442,6 +442,85 @@ void report_gfx_release(uint64_t generation, uint64_t configs, uint64_t dma,
     log_text("\n");
 }
 
+static void report_debug_vm_field(const char *name, uint32_t encoding,
+                                  bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    uint64_t value = 0;
+    log_text(name);
+    if (rd && rd(encoding, &value))
+        log_hex(value);
+    else
+        log_text("unavailable\n");
+}
+
+void report_debug_pf_snapshot(unsigned id, uint64_t address, uint64_t error,
+                              const uint64_t gpr[15],
+                              bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    static constexpr const char *names[15] = {
+        "rax=", "rbx=", "rcx=", "rdx=", "rsi=", "rdi=", "rbp=",
+        "r8=", "r9=", "r10=", "r11=", "r12=", "r13=", "r14=", "r15=",
+    };
+    log_text("L1 vCPU="); log_hex(id);
+    log_text("fault VA="); log_hex(address);
+    log_text("PF error="); log_hex(error);
+    report_debug_vm_field("L1 RIP=", 0x681eu, rd);
+    report_debug_vm_field("L1 RSP=", 0x681cu, rd);
+    report_debug_vm_field("L1 CR3=", 0x6802u, rd);
+    report_debug_vm_field("L1 RFLAGS=", 0x6820u, rd);
+    if (gpr) {
+        for (unsigned i = 0; i < 15u; ++i) {
+            log_text(names[i]); log_hex(gpr[i]);
+        }
+    }
+}
+
+void report_debug_failed_step(unsigned line, uint64_t reason, bool vmcs_selected,
+                              bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    log_text("source line="); log_hex(line);
+    log_text("managed exit reason="); log_hex(reason);
+    if (vmcs_selected) {
+        report_debug_vm_field("guest RIP=", 0x681eu, rd);
+        report_debug_vm_field("guest CR3=", 0x6802u, rd);
+        report_debug_vm_field("exit qualification=", 0x6400u, rd);
+    }
+}
+
+void report_debug_trace_cr0(unsigned cpu, bool entering, uint64_t prev_or_cur_reason,
+                            uint64_t qualification, uint64_t rax, uint64_t rcx, uint64_t rdx,
+                            bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    log_text(entering ? "KDB.CR0 ENTER cpu=" : "KDB.CR0 EXIT cpu="); log_hex(cpu);
+    log_text("previous_or_current_reason="); log_hex(prev_or_cur_reason);
+    report_debug_vm_field("rip=", 0x681eu, rd);
+    report_debug_vm_field("rsp=", 0x681cu, rd);
+    report_debug_vm_field("cs=", 0x0802u, rd);
+    report_debug_vm_field("cr0=", 0x6800u, rd);
+    report_debug_vm_field("cr0_mask=", 0x6000u, rd);
+    report_debug_vm_field("cr0_shadow=", 0x6004u, rd);
+    report_debug_vm_field(entering ? "entry_event=" : "exit_interruption=",
+                          entering ? 0x4016u : 0x4404u, rd);
+    if (!entering) {
+        log_text("qualification="); log_hex(qualification);
+    }
+    log_text("rax="); log_hex(rax);
+    log_text("rcx="); log_hex(rcx);
+    log_text("rdx="); log_hex(rdx);
+}
+
+void report_debug_nested_exit(unsigned cpu, uint64_t reason, uint64_t qualification,
+                              uint32_t msr, bool (*rd)(uint32_t, uint64_t *)) noexcept {
+    log_text("L1 vCPU="); log_hex(cpu);
+    log_text("L2 exit reason="); log_hex(reason);
+    log_text("L2 exit qualification="); log_hex(qualification);
+    report_debug_vm_field("L2 RIP=", 0x681eu, rd);
+    if (reason == 48u)
+        report_debug_vm_field("L2 guest physical address=", 0x2400u, rd);
+    if (reason == 31u || reason == 32u) {
+        log_text("L2 MSR="); log_hex(msr);
+        report_debug_vm_field("L2 CS=", 0x0802u, rd);
+    }
+    if (reason == 0u)
+        report_debug_vm_field("L2 exit interruption=", 0x4404u, rd);
+}
+
 }  // namespace syle::mach_report
 
 extern "C" {
@@ -546,6 +625,27 @@ void syle_report_gfx_release(uint64_t generation, uint64_t configs, uint64_t dma
                              uint64_t frames, uint64_t pixels, uint64_t last_hash,
                              bool scanout_revoked) {
     syle::mach_report::report_gfx_release(generation, configs, dma, frames, pixels, last_hash, scanout_revoked);
+}
+
+void syle_report_debug_pf_snapshot(unsigned id, uint64_t address, uint64_t error,
+                                   const uint64_t gpr[15], bool (*rd)(uint32_t, uint64_t *)) {
+    syle::mach_report::report_debug_pf_snapshot(id, address, error, gpr, rd);
+}
+
+void syle_report_debug_failed_step(unsigned line, uint64_t reason, bool vmcs_selected,
+                                   bool (*rd)(uint32_t, uint64_t *)) {
+    syle::mach_report::report_debug_failed_step(line, reason, vmcs_selected, rd);
+}
+
+void syle_report_debug_trace_cr0(unsigned cpu, bool entering, uint64_t prev_or_cur_reason,
+                                 uint64_t qualification, uint64_t rax, uint64_t rcx, uint64_t rdx,
+                                 bool (*rd)(uint32_t, uint64_t *)) {
+    syle::mach_report::report_debug_trace_cr0(cpu, entering, prev_or_cur_reason, qualification, rax, rcx, rdx, rd);
+}
+
+void syle_report_debug_nested_exit(unsigned cpu, uint64_t reason, uint64_t qualification,
+                                   uint32_t msr, bool (*rd)(uint32_t, uint64_t *)) {
+    syle::mach_report::report_debug_nested_exit(cpu, reason, qualification, msr, rd);
 }
 
 }  // extern "C"

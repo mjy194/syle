@@ -1,4 +1,5 @@
 #include "guest_irq_runtime.hpp"
+#include "../support/diag_types.h"
 #include "bus_legacy.h"
 #include "hpet_runtime.hpp"
 extern "C" {
@@ -216,6 +217,78 @@ bool girq_nested_has_event(bool irq_active,unsigned id,unsigned cpu_count,
  uint8_t vector=0;
  return apic->nmi_pending||guest_apic_select(apic,&vector);
 }
+
+bool girq_handoff(const syle_girq_handoff_ops &ops) noexcept {
+ if (!ops.active)
+  return false;
+ if (*ops.active)
+  return true;
+ if (!ops.prepare_lapic || !ops.rd || !ops.irq_wr || !ops.bind_tpr || !ops.enable_paging ||
+     !ops.rtc_calendar_writable)
+  return false;
+ if (ops.host_parallel) {
+  if (!ops.bind_msr_lists)
+   return false;
+  if (ops.msr_bitmap_enabled && !ops.enable_msr_bitmap)
+   return false;
+  if (!ops.host_pause_exit_cap && (!ops.allow_native_pause || !ops.native_pause))
+   return false;
+ }
+ if (!ops.prepare_lapic(ops.ctx))
+  return false;
+ *ops.rtc_calendar_writable = true;
+ uint64_t bitmap = 0;
+ if (!ops.rd(0x4004u, &bitmap) || !(bitmap & 2u) ||
+     !ops.irq_wr(ops.ctx, 0x4004u, bitmap & ~UINT64_C(2)))
+  return false;
+ if (!ops.bind_tpr(ops.ctx))
+  return false;
+ if (ops.host_parallel) {
+  if (!ops.bind_msr_lists(ops.ctx))
+   return false;
+  if (ops.msr_bitmap_enabled && !ops.enable_msr_bitmap(ops.ctx))
+   return false;
+  if (!ops.host_pause_exit_cap) {
+   if (!ops.allow_native_pause(ops.ctx))
+    return false;
+   *ops.native_pause = true;
+  }
+ }
+ if (!ops.enable_paging(ops.ctx))
+  return false;
+ *ops.active = true;
+ return true;
+}
+
+void girq_watch_snapshot(const guest_apic &apic, uint8_t pic_irr, uint8_t pic_imr,
+                         bool halted, bool pic_window, bool has_parked, bool parked,
+                         bool has_nested, bool nested_halted, bool nested_if,
+                         syle_diag_watch_view &out) noexcept {
+ uint8_t vector = 0;
+ const bool eligible = guest_apic_select(&apic, &vector);
+ out = {};
+ out.svr = apic.irq.svr;
+ out.timer_lvt = apic.timer.lvt;
+ out.vector = vector;
+ out.tpr = apic.irq.tpr;
+ out.ppr = lapic_ppr(&apic.irq);
+ out.pic_irr = pic_irr;
+ out.pic_imr = pic_imr;
+ out.halted = halted;
+ out.eligible = eligible;
+ out.nmi = apic.nmi_pending;
+ out.timer_armed = apic.timer.armed;
+ out.pic_window = pic_window;
+ out.has_parked = has_parked;
+ out.parked = parked;
+ out.has_nested = has_nested;
+ out.nested_halted = nested_halted;
+ out.nested_if = nested_if;
+ for (unsigned i = 0; i < 8u; ++i) {
+  out.irr[i] = apic.irq.irr[i];
+  out.isr[i] = apic.irq.isr[i];
+ }
+}
 }
 extern "C" {
 uint64_t syle_girq_primary_controls(uint64_t p,uint64_t cp,uint64_t npc,bool msr,bool np,bool tsc,bool pause,bool tpr){
@@ -283,5 +356,15 @@ bool syle_girq_nested_cr8(bool irq_active,unsigned id,unsigned cpu_count,
 }
 bool syle_girq_nested_has_event(bool irq_active,unsigned id,unsigned cpu_count,guest_apic *apic){
  return syle::vm_runtime::girq_nested_has_event(irq_active,id,cpu_count,apic);
+}
+bool syle_girq_handoff(const struct syle_girq_handoff_ops *ops){
+ return ops&&syle::vm_runtime::girq_handoff(*ops);
+}
+void syle_girq_watch_snapshot(const struct guest_apic *apic,uint8_t pic_irr,uint8_t pic_imr,
+                              bool halted,bool pic_window,bool has_parked,bool parked,
+                              bool has_nested,bool nested_halted,bool nested_if,
+                              struct syle_diag_watch_view *out){
+ if(apic&&out)syle::vm_runtime::girq_watch_snapshot(*apic,pic_irr,pic_imr,halted,pic_window,
+  has_parked,parked,has_nested,nested_halted,nested_if,*out);
 }
 }

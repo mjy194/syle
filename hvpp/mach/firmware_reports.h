@@ -150,6 +150,15 @@ void syle_report_smp_clock(uint64_t scaled_ap_slots, uint64_t idle_bsp_skips);
 void syle_report_gfx_release(uint64_t generation, uint64_t configs, uint64_t dma,
                              uint64_t frames, uint64_t pixels, uint64_t last_hash,
                              bool scanout_revoked);
+void syle_report_debug_pf_snapshot(unsigned id, uint64_t address, uint64_t error,
+                                   const uint64_t gpr[15], bool (*rd)(uint32_t, uint64_t *));
+void syle_report_debug_failed_step(unsigned line, uint64_t reason, bool vmcs_selected,
+                                   bool (*rd)(uint32_t, uint64_t *));
+void syle_report_debug_trace_cr0(unsigned cpu, bool entering, uint64_t prev_or_cur_reason,
+                                 uint64_t qualification, uint64_t rax, uint64_t rcx, uint64_t rdx,
+                                 bool (*rd)(uint32_t, uint64_t *));
+void syle_report_debug_nested_exit(unsigned cpu, uint64_t reason, uint64_t qualification,
+                                   uint32_t msr, bool (*rd)(uint32_t, uint64_t *));
 
 #ifdef __cplusplus
 }

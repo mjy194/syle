@@ -122,6 +122,12 @@ static bool t_ldr_dec(const uint8_t *b,size_t n,unsigned l,const uint64_t regs[1
  (void)b;(void)n;(void)l;return regs[4]==t_ldr_rsp&&lin==0xdead0000u;
 }
 static bool t_ldr_invept(void *c){(void)c;t_ldr_mask|=16u;return true;}
+static bool t_inp_has,t_inp_acc;
+static unsigned t_inp_cons_n;
+static bool t_inp_peek(void *c,uint8_t *b){(void)c;if(!t_inp_has)return false;*b='A';return true;}
+static bool t_inp_leg(void *c,uint8_t b,bool *a){(void)c;assert(b=='A');*a=t_inp_acc;return true;}
+static bool t_inp_con(void *c,uint8_t b){(void)c;return b=='A';}
+static void t_inp_cons(void *c){(void)c;t_inp_cons_n++;}
 static void test_ldr_cpu_helpers(void){
  uint64_t g[15]={0};
  struct syle_ldr_msr_ops mops={
@@ -247,5 +253,23 @@ int main(void){
  uint64_t g[15]={0};g[3]=0xc008;
  assert(!disk_cpu_io(&a,g,UINT64_MAX,UINT64_C(0xc008)<<16|3,1,false));
  test_ldr_cpu_helpers();
+ {
+  static unsigned inp_consumed=0;
+  struct syle_ldr_input_ops iops={0};
+  iops.peek=t_inp_peek;iops.send_legacy=t_inp_leg;iops.send_console=t_inp_con;iops.consume=t_inp_cons;
+  t_inp_has=false;t_inp_cons_n=0;
+  assert(syle_ldr_managed_input(&iops)&&t_inp_cons_n==0);
+  t_inp_has=true;iops.legacy_pic_active=true;iops.legacy_uart_busy=true;
+  assert(syle_ldr_managed_input(&iops)&&t_inp_cons_n==0);
+  iops.legacy_uart_busy=false;t_inp_acc=false;
+  assert(!syle_ldr_managed_input(&iops)&&t_inp_cons_n==0);
+  t_inp_acc=true;
+  assert(syle_ldr_managed_input(&iops)&&t_inp_cons_n==1);
+  iops.legacy_pic_active=false;iops.console_ready=false;
+  assert(syle_ldr_managed_input(&iops)&&t_inp_cons_n==1);
+  iops.console_ready=true;
+  assert(syle_ldr_managed_input(&iops)&&t_inp_cons_n==2);
+  (void)inp_consumed;
+ }
  puts("disk I/O: real transport, VM-local BAR decoding/collision, config selection, drain, IRQ and failed commit, RF/shadow retirement and pre-effect admission PASS");
 }

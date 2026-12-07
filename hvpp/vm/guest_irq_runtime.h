@@ -58,6 +58,31 @@ bool syle_girq_nested_cr8(bool irq_active, unsigned id, unsigned cpu_count,
                           void *ctx, void (*on_priority)(void *, const char *, uint8_t, uint8_t));
 bool syle_girq_nested_has_event(bool irq_active, unsigned id, unsigned cpu_count,
                                 struct guest_apic *apic);
+
+struct syle_girq_handoff_ops {
+    void *ctx;
+    bool *active;
+    bool *rtc_calendar_writable;
+    bool *native_pause;
+    bool host_parallel;
+    bool msr_bitmap_enabled;
+    bool host_pause_exit_cap;
+    bool (*prepare_lapic)(void *ctx);
+    bool (*rd)(uint32_t field, uint64_t *value);
+    bool (*irq_wr)(void *ctx, uint32_t field, uint64_t value);
+    bool (*bind_tpr)(void *ctx);
+    bool (*bind_msr_lists)(void *ctx);
+    bool (*enable_msr_bitmap)(void *ctx);
+    bool (*allow_native_pause)(void *ctx);
+    bool (*enable_paging)(void *ctx);
+};
+bool syle_girq_handoff(const struct syle_girq_handoff_ops *ops);
+
+struct syle_diag_watch_view;
+void syle_girq_watch_snapshot(const struct guest_apic *apic, uint8_t pic_irr, uint8_t pic_imr,
+                              bool halted, bool pic_window, bool has_parked, bool parked,
+                              bool has_nested, bool nested_halted, bool nested_if,
+                              struct syle_diag_watch_view *out);
 #ifdef __cplusplus
 }
 #endif

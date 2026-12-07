@@ -17,6 +17,7 @@ bool ldr_cpu_msr(uint64_t g[15], uint64_t rip, unsigned reason, unsigned len,
                  const syle_ldr_msr_ops &ops) noexcept;
 bool ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
                     bool scaled_tsc, const syle_ldr_invlpg_ops &ops) noexcept;
+bool ldr_managed_input(const syle_ldr_input_ops &ops) noexcept;
 }
 
 #endif

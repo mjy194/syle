@@ -100,6 +100,11 @@ int main(){
     syle_report_create_complete(1,2,3,4);
     syle_report_smp_clock(5,6);
     syle_report_gfx_release(1,2,3,4,5,6,true);
+    uint64_t dbg_gpr[15]{};
+    syle_report_debug_pf_snapshot(0,0x1000,2,dbg_gpr,nullptr);
+    syle_report_debug_failed_step(42,30,true,nullptr);
+    syle_report_debug_trace_cr0(0,false,28,0,1,2,3,nullptr);
+    syle_report_debug_nested_exit(0,31,0,0x1a0,nullptr);
     assert(raw_log_calls>0);
     return 0;
 }

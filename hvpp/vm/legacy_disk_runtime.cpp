@@ -154,6 +154,28 @@ bool ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigne
  }
  return ops.wr(ops.ctx, 0x681eu, rip + len);
 }
+
+bool ldr_managed_input(const syle_ldr_input_ops &ops) noexcept {
+ if (!ops.peek || !ops.consume)
+  return false;
+ uint8_t byte = 0;
+ if (!ops.peek(ops.ctx, &byte))
+  return true;
+ if (ops.legacy_pic_active) {
+  if (ops.legacy_uart_busy)
+   return true;
+  bool accepted = false;
+  if (!ops.send_legacy || !ops.send_legacy(ops.ctx, byte, &accepted) || !accepted)
+   return false;
+ } else {
+  if (!ops.console_ready)
+   return true;
+  if (!ops.send_console || !ops.send_console(ops.ctx, byte))
+   return false;
+ }
+ ops.consume(ops.ctx);
+ return true;
+}
 }
 
 extern "C" bool syle_ldr_disk_port(uint32_t bar, bool probe, uint8_t command, uint16_t port) {
@@ -188,4 +210,7 @@ extern "C" bool syle_ldr_cpu_msr(uint64_t g[15], uint64_t rip, unsigned reason, 
 extern "C" bool syle_ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
                                     bool scaled_tsc, const syle_ldr_invlpg_ops *ops) {
  return ops && syle::vm_runtime::ldr_cpu_invlpg(g, rip, linear, len, scaled_tsc, *ops);
+}
+extern "C" bool syle_ldr_managed_input(const syle_ldr_input_ops *ops) {
+ return ops && syle::vm_runtime::ldr_managed_input(*ops);
 }

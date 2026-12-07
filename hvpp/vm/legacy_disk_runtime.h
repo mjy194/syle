@@ -44,6 +44,18 @@ struct syle_ldr_invlpg_ops {
 };
 bool syle_ldr_cpu_invlpg(const uint64_t g[15], uint64_t rip, uint64_t linear, unsigned len,
                          bool scaled_tsc, const struct syle_ldr_invlpg_ops *ops);
+
+struct syle_ldr_input_ops {
+    void *ctx;
+    bool legacy_pic_active;
+    bool legacy_uart_busy;
+    bool console_ready;
+    bool (*peek)(void *ctx, uint8_t *byte_out);
+    bool (*send_legacy)(void *ctx, uint8_t byte, bool *accepted);
+    bool (*send_console)(void *ctx, uint8_t byte);
+    void (*consume)(void *ctx);
+};
+bool syle_ldr_managed_input(const struct syle_ldr_input_ops *ops);
 #ifdef __cplusplus
 }
 #endif

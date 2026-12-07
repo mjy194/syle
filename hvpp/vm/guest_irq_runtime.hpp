@@ -32,5 +32,10 @@ bool girq_nested_cr8(bool irq_active, unsigned id, unsigned cpu_count,
                      void *ctx, void (*on_priority)(void *, const char *, uint8_t, uint8_t)) noexcept;
 bool girq_nested_has_event(bool irq_active, unsigned id, unsigned cpu_count,
                            guest_apic *apic) noexcept;
+bool girq_handoff(const syle_girq_handoff_ops &ops) noexcept;
+void girq_watch_snapshot(const guest_apic &apic, uint8_t pic_irr, uint8_t pic_imr,
+                         bool halted, bool pic_window, bool has_parked, bool parked,
+                         bool has_nested, bool nested_halted, bool nested_if,
+                         syle_diag_watch_view &out) noexcept;
 }
 #endif

@@ -1715,27 +1715,32 @@ static bool win_lapic_time(uint64_t *now){
  return syle_girq_lapic_time(firmware_vm.bsp.firmware_apic.reference,
                              firmware_vm.bsp.firmware_apic.clock.timer.origin,now);
 }
-static bool win_irq_handoff(void){
- if(firmware_vm.interrupts.active)return true;
- if(!firmware_lapic_prepare_handoff(&firmware_vm.bsp.lapic,&firmware_vm.bsp.firmware_apic.device.apic,
-    &firmware_vm.bsp.irq_session,firmware_vm.bsp.firmware_apic.clock.timer.origin,
-    firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.legacy_pic.runtime.inflight||firmware_vm.bsp.legacy_pic.window))return false;
- firmware_vm.devices->state->rtc.rtc.calendar_writable=true;
- /* The processor delivers debug traps through the guest IDT. MOV DR
-  * remains intercepted and each VM entry/exit switches the DR6 bank. */
- uint64_t bitmap;
- if(!rd(0x4004,&bitmap)||!(bitmap&2)||!irq_write(0,0x4004,bitmap&~UINT64_C(2)))return false;
- if(!win_tpr_bind(&firmware_vm.bsp.tpr,firmware_vm.bsp.lapic.irq.tpr))return false;
+static bool win_handoff_lapic_cb(void *c){
+ (void)c;return firmware_lapic_prepare_handoff(&firmware_vm.bsp.lapic,&firmware_vm.bsp.firmware_apic.device.apic,
+  &firmware_vm.bsp.irq_session,firmware_vm.bsp.firmware_apic.clock.timer.origin,
+  firmware_vm.bsp.irq_window.armed||firmware_vm.bsp.legacy_pic.runtime.inflight||firmware_vm.bsp.legacy_pic.window);
+}
+static bool win_handoff_tpr_cb(void *c){(void)c;return win_tpr_bind(&firmware_vm.bsp.tpr,firmware_vm.bsp.lapic.irq.tpr);}
 #ifdef SYLE_HOST_PARALLEL
- if(!win_bind_lists(0)||(syle_mach_active_profile()->msr_bmp&&!win_enable_msr_bitmap()))return false;
- if(!(host_pool.bsp.host.caps.primary&(1u<<30))){
-  if(!win_allow_native_pause())return false;
-  firmware_vm.interrupts.native_pause=true;
- }
+static bool win_handoff_lists_cb(void *c){(void)c;return win_bind_lists(0);}
+static bool win_handoff_msrbmp_cb(void *c){(void)c;return win_enable_msr_bitmap();}
+static bool win_handoff_pause_cb(void *c){(void)c;return win_allow_native_pause();}
 #endif
- if(!win_enable_paging(&firmware_vm.bsp.native_paging))return false;
- firmware_vm.interrupts.active=true;
- return true;
+static bool win_handoff_paging_cb(void *c){(void)c;return win_enable_paging(&firmware_vm.bsp.native_paging);}
+static bool win_irq_handoff(void){
+ const struct syle_girq_handoff_ops ops={
+  .active=&firmware_vm.interrupts.active,
+  .rtc_calendar_writable=&firmware_vm.devices->state->rtc.rtc.calendar_writable,
+  .native_pause=&firmware_vm.interrupts.native_pause,
+#ifdef SYLE_HOST_PARALLEL
+  .host_parallel=true,.msr_bitmap_enabled=syle_mach_active_profile()->msr_bmp,
+  .host_pause_exit_cap=(host_pool.bsp.host.caps.primary&(1u<<30))!=0,
+  .bind_msr_lists=win_handoff_lists_cb,.enable_msr_bitmap=win_handoff_msrbmp_cb,.allow_native_pause=win_handoff_pause_cb,
+#endif
+  .prepare_lapic=win_handoff_lapic_cb,.rd=rd,.irq_wr=irq_write,.bind_tpr=win_handoff_tpr_cb,
+  .enable_paging=win_handoff_paging_cb,
+ };
+ return syle_girq_handoff(&ops);
 }
 static void win_girq_timer(void *ctx,uint8_t vector){
  (void)ctx;(void)vector;perf_queue("lapic_timer",vector,0);
@@ -4244,22 +4249,20 @@ static void diag_watch_snapshot(struct syle_diag_watch_view *out){
  if(firmware_vm.smp.handoff)apic=&firmware_vm.bsp.lapic;
 #endif
  if(firmware_vm.interrupts.active)apic=&firmware_vm.bsp.lapic;
- uint8_t vector=0;
- const bool eligible=guest_apic_select(apic,&vector);
  const struct pic_master_04 *pic=&firmware_vm.devices->state->legacy.master;
- *out=(struct syle_diag_watch_view){.svr=apic->irq.svr,.timer_lvt=apic->timer.lvt,.vector=vector,
-  .tpr=apic->irq.tpr,.ppr=lapic_ppr(&apic->irq),.pic_irr=pic->irr,.pic_imr=pic->imr,
-  .halted=firmware_vm.bsp.halt.halted,.eligible=eligible,.nmi=apic->nmi_pending,
-  .timer_armed=apic->timer.armed,.pic_window=firmware_vm.bsp.legacy_pic.window,
+ syle_girq_watch_snapshot(apic,pic->irr,pic->imr,firmware_vm.bsp.halt.halted,firmware_vm.bsp.legacy_pic.window,
 #ifdef SYLE_RUNTIME_SMP
-  .has_parked=true,.parked=firmware_vm.bsp_halted,
+  true,firmware_vm.bsp_halted,
+#else
+  false,false,
 #endif
 #ifdef SYLE_NESTED_VMX
-  .has_nested=firmware_vm.nested_enabled&&firmware_vm.nested[0].entry.suspended,
-  .nested_halted=firmware_vm.nested[0].entry.halted,.nested_if=firmware_vm.nested[0].entry.halt_if,
+  firmware_vm.nested_enabled&&firmware_vm.nested[0].entry.suspended,
+  firmware_vm.nested[0].entry.halted,firmware_vm.nested[0].entry.halt_if,
+#else
+  false,false,false,
 #endif
- };
- for(unsigned i=0;i<8;i++){out->irr[i]=apic->irq.irr[i];out->isr[i]=apic->irq.isr[i];}
+  out);
 }
 static void diag_bind_perf(void){
  const struct syle_diag_perf_ops ops={
@@ -4316,17 +4319,19 @@ static void perf_poll(void){
 static void fmg_emit(uint8_t b){
  if(!firmware_control_emit(&firmware_vm.control,b))fmg_io_failed=true;
 }
+static bool fmg_input_peek_cb(void *c,uint8_t *b){return firmware_control_peek(&((struct firmware_vm*)c)->control,b);}
+static bool fmg_input_legacy_cb(void *c,uint8_t b,bool *acc){return lpd_send(&((struct firmware_vm*)c)->devices->state->legacy,b,acc);}
+static bool fmg_input_console_cb(void *c,uint8_t b){return fcon_receive(&((struct firmware_vm*)c)->devices->state->console,b);}
+static void fmg_input_consume_cb(void *c){firmware_control_consume(&((struct firmware_vm*)c)->control);}
 static bool fmg_input(struct firmware_vm *vm){
  (void)disk_input; /* The managed profile never consumes the host serial port. */
- uint8_t b;if(!firmware_control_peek(&vm->control,&b))return true;
- if(vm->bsp.legacy_pic.active){
-  if(vm->devices->state->legacy.uart.uart.rc)return true;
-  bool accepted=false;if(!lpd_send(&vm->devices->state->legacy,b,&accepted)||!accepted)return false;
- }else{
-  if(!vm->devices->state->console.command||vm->devices->state->console.uart.rc||(vm->devices->state->console.uart.mcr&16))return true;
-  if(!fcon_receive(&vm->devices->state->console,b))return false;
- }
- firmware_control_consume(&vm->control);return true;
+ const struct syle_ldr_input_ops ops={
+  .ctx=vm,.legacy_pic_active=vm->bsp.legacy_pic.active,
+  .legacy_uart_busy=vm->devices->state->legacy.uart.uart.rc!=0,
+  .console_ready=vm->devices->state->console.command!=0&&!vm->devices->state->console.uart.rc&&!(vm->devices->state->console.uart.mcr&16),
+  .peek=fmg_input_peek_cb,.send_legacy=fmg_input_legacy_cb,.send_console=fmg_input_console_cb,.consume=fmg_input_consume_cb,
+ };
+ return syle_ldr_managed_input(&ops);
 }
 static bool fmg_enter(struct host_context *s){
  if(!host_context_enter(s))fatal();
@@ -4352,12 +4357,6 @@ static void fmg_windows_queue_failure(void){
 }
 #endif
 #ifdef SYLE_KERNEL_DEBUG
-static void fmg_debug_vm_field(const char *name,uint32_t encoding){
- uint64_t value;
- log_text(name);
- if(rd(encoding,&value))log_hex(value);
- else log_text("unavailable\n");
-}
 static bool fmg_debug_read_entry(uint64_t gpa,uint64_t *entry){
  return fwm_read_ram(firmware_vm.memory,gpa,entry,sizeof *entry);
 }
@@ -4368,14 +4367,7 @@ static struct {
  const struct lvn_context *cpu;
 } pf_stop;
 static void fmg_debug_pf_snapshot(void){
- static const char *const names[]={"rax=","rbx=","rcx=","rdx=","rsi=","rdi=","rbp=",
-  "r8=","r9=","r10=","r11=","r12=","r13=","r14=","r15="};
- log_text("L1 vCPU=");log_hex(pf_stop.id);
- log_text("fault VA=");log_hex(pf_stop.address);
- log_text("PF error=");log_hex(pf_stop.error);
- fmg_debug_vm_field("L1 RIP=",0x681e);fmg_debug_vm_field("L1 RSP=",0x681c);
- fmg_debug_vm_field("L1 CR3=",0x6802);fmg_debug_vm_field("L1 RFLAGS=",0x6820);
- for(unsigned i=0;i<15;i++){log_text(names[i]);log_hex(pf_stop.cpu->gpr[i]);}
+ syle_report_debug_pf_snapshot(pf_stop.id,pf_stop.address,pf_stop.error,pf_stop.cpu->gpr,rd);
 }
 static void fmg_debug_pf_stop(unsigned id,struct firmware_vcpu_execution *vcpu,uint64_t address,uint64_t error){
  host_debug_pf_hit();
@@ -4390,42 +4382,17 @@ static bool debug_pf_exit(unsigned id,struct firmware_vcpu_execution *vcpu,uint6
 #endif
 static unsigned fmg_debug_failure_line;
 static void fmg_debug_failed_step(void){
- log_text("source line=");log_hex(fmg_debug_failure_line);
- log_text("managed exit reason=");log_hex(fmg_reason);
- if(fmg_vmcs_selected()){
-  fmg_debug_vm_field("guest RIP=",0x681e);
-  fmg_debug_vm_field("guest CR3=",0x6802);
-  fmg_debug_vm_field("exit qualification=",0x6400);
- }
+ syle_report_debug_failed_step(fmg_debug_failure_line,fmg_reason,fmg_vmcs_selected(),rd);
 }
 #ifdef SYLE_KERNEL_DEBUG_NESTED
 static void fmg_debug_trace_cr0(struct nested_l1_context *ctx,bool entering){
- log_text(entering?"KDB.CR0 ENTER cpu=":"KDB.CR0 EXIT cpu=");log_hex(ctx-firmware_vm.nested);
- log_text("previous_or_current_reason=");log_hex(ctx->debug_cr0_exit-1);
- fmg_debug_vm_field("rip=",0x681e);
- fmg_debug_vm_field("rsp=",0x681c);
- fmg_debug_vm_field("cs=",0x0802);
- fmg_debug_vm_field("cr0=",0x6800);
- fmg_debug_vm_field("cr0_mask=",0x6000);
- fmg_debug_vm_field("cr0_shadow=",0x6004);
- fmg_debug_vm_field(entering?"entry_event=":"exit_interruption=",entering?0x4016:0x4404);
- if(!entering){log_text("qualification=");log_hex(ctx->entry.qualification);}
- log_text("rax=");log_hex(ctx->l1_native->gpr[0]);
- log_text("rcx=");log_hex(ctx->l1_native->gpr[2]);
- log_text("rdx=");log_hex(ctx->l1_native->gpr[3]);
+ syle_report_debug_trace_cr0((unsigned)(ctx-firmware_vm.nested),entering,ctx->debug_cr0_exit-1,
+  ctx->entry.qualification,ctx->l1_native->gpr[0],ctx->l1_native->gpr[2],ctx->l1_native->gpr[3],rd);
 }
 static void fmg_debug_nested_exit(void){
  const struct nested_l1_context *ctx=firmware_vm.nested_current;
- log_text("L1 vCPU=");log_hex(ctx-firmware_vm.nested);
- log_text("L2 exit reason=");log_hex(ctx->entry.reason);
- log_text("L2 exit qualification=");log_hex(ctx->entry.qualification);
- fmg_debug_vm_field("L2 RIP=",0x681e);
- if(ctx->entry.reason==48)fmg_debug_vm_field("L2 guest physical address=",0x2400);
- if(ctx->entry.reason==31||ctx->entry.reason==32){
-  log_text("L2 MSR=");log_hex((uint32_t)ctx->l1_native->gpr[2]);
-  fmg_debug_vm_field("L2 CS=",0x0802);
- }
- if(ctx->entry.reason==0)fmg_debug_vm_field("L2 exit interruption=",0x4404);
+ syle_report_debug_nested_exit((unsigned)(ctx-firmware_vm.nested),ctx->entry.reason,
+  ctx->entry.qualification,(uint32_t)ctx->l1_native->gpr[2],rd);
 }
 #endif
 #endif
