@@ -22,6 +22,7 @@ unsigned syle_hv_host_pool_owner(unsigned guest_cpu, unsigned host_count);
 unsigned syle_hv_selected_vcpu(void);
 uint32_t syle_hv_selected_lane(void);
 uint8_t syle_hv_timer_shift(void);
+void syle_hv_cr4_fixed(uint64_t *fixed0, uint64_t *fixed1);
 /* On failure, leave the caller's output unchanged. */
 bool syle_hv_host_pool_planned_field(uint32_t encoding, uint64_t *out);
 

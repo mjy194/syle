@@ -404,24 +404,14 @@ static bool debug_pf_control(struct firmware_vcpu_execution *vcpu){
 static bool debug_pf_exit(unsigned,struct firmware_vcpu_execution*,uint64_t);
 #endif
 static bool de_gate(struct fcmd_gate*g){
- uint64_t bitmap,required=0x42;
+ bool allow_guest_db=false,debug_pf_armed=false;
 #ifdef SYLE_WINDOWS_GUEST
- if(win_irq_active())required=0x40;
+ allow_guest_db=win_irq_active();
 #endif
- *g=(struct fcmd_gate){.host_leaf1_edx=cpu.basic_edx,
- .cr4_fixed0=host_pool.bsp.host.caps.cr4_fixed0,.cr4_fixed1=host_pool.bsp.host.caps.cr4_fixed1};
- return (cpu.basic_edx&4)&&
- rd(0x4002,&g->primary_controls)&&(g->primary_controls&(UINT64_C(1)<<23))&&
- rd(0x2802,&g->debugctl)&&!g->debugctl&&rd(0x681a,&g->dr7)&&g->dr7==0x400&&
- rd(0x6822,&g->pending_debug)&&!g->pending_debug&&
- rd(0x4012,&g->entry_controls)&&(g->entry_controls&4)&&
- rd(0x400c,&g->exit_controls)&&(g->exit_controls&4)&&
- rd(0x4004,&bitmap)&&(bitmap&0x42)==required&&(host_pool.bsp.host.caps.cr4_fixed1&8)&&
- g->primary_controls<=UINT32_MAX&&g->entry_controls<=UINT32_MAX&&g->exit_controls<=UINT32_MAX&&bitmap<=UINT32_MAX&&(!firmware_vm.bsp.legacy_pic.active||bitmap==(required
 #ifdef SYLE_DEBUG_L1_PF
- |(firmware_vm.bsp.debug_pf.armed?0x4000u:0u)
+ debug_pf_armed=firmware_vm.bsp.debug_pf.armed;
 #endif
- ));
+ return syle_vcpu_debug_gate(cpu.basic_edx,allow_guest_db,firmware_vm.bsp.legacy_pic.active,debug_pf_armed,g);
 }
 static bool de_mode_gate_cb(void *c,struct fcmd_gate *gate){(void)c;return de_gate(gate);}
 static bool de_mode_write(const struct cpu_control_state *current,enum fcm_register reg,uint64_t value,struct cpu_control_state*out){
@@ -474,24 +464,6 @@ static bool irq_identity(void){
   .quiescent=bsp_quiescent_cb,.rd=rd,.host_events_exit=fag_host_events_exit,.cs_identity_ok=irq_identity_cs_cb,
  };
  return syle_bsp_irq_identity(&v);
-}
-static bool irq_snapshot_id_cb(void *c){(void)c;return irq_identity();}
-static void irq_snapshot_log_cb(void *c,uint64_t flags,uint64_t block,uint64_t activity,uint64_t vector){
- (void)c;
- log_text("OVMF.IRQ fresh_gate flags=");log_hex(flags);log_text(" blocking=");log_hex(block);
- log_text(" activity=");log_hex(activity);log_text(" vectoring_raw=");log_hex(vector);log_text("\n");
-}
-static bool irq_snapshot(struct lei_snapshot*out,uint32_t*primary){
- uint64_t rf=0;uint32_t bl=0,ac=0,pr=0;
- const struct syle_bsp_irq_snapshot_ops ops={
-  .resume=firmware_vm.bsp.native.resume!=0,
-  .log_fresh_gate=!firmware_vm.trace_quiet||firmware_vm.bsp.irq_session.owner.pending||firmware_vm.bsp.irq_session.owner.in_service,
-  .identity=irq_snapshot_id_cb,.rd=rd,.log_gate=irq_snapshot_log_cb,
- };
- if(!syle_bsp_irq_snapshot(&ops,&rf,&bl,&ac,&pr))return false;
- *out=(struct lei_snapshot){.rflags=rf,.blocking=bl,.activity=ac};
- *primary=pr;
- return true;
 }
 static bool cache_sample(void*ctx){(void)ctx;return safe()&&clock_sync();}
 /* Fixed single stopped-vCPU fixture. Current VMCS, not just the planner,
@@ -575,14 +547,7 @@ static bool guest_cache_barrier(void*ctx){
 
 #endif
 static bool cache_maintain(void*ctx){
- bool *attempted=ctx;
- if(!attempted)return false;
- if(*attempted||!safe()||lvn_armed_rip||!fwb_cache_allowed())return false;
- *attempted=true; /* Irreversible operation may start; never retry. */
- log_text("OVMF.CACHE_KVM attempting_L1_WBINVD outer_KVM_owns_physical_effect\n");
- bool maintained=fwb_kvm_maintain();
- log_text("OVMF.CACHE_KVM maintenance_returned=");log_hex(maintained);log_text("\n");
- return maintained&&safe();
+ return syle_vcpu_cache_maintain(ctx,lvn_armed_rip!=0,fwb_cache_allowed,fwb_kvm_maintain);
 }
 static bool cpu_state_read(void*c,uint32_t f,uint64_t*v){(void)c;return rd(f,v);}
 static bool cpu_state_write(void*c,uint32_t f,uint64_t v){(void)c;return wr(f,v);}
@@ -901,8 +866,13 @@ static bool disk_legacy_io(struct firmware_vm *vm,uint64_t primary_caps,bool int
   &vm->tsc,&clock,ISA_HPET_LINE};
  return syle_legacy_dispatch_io(&io,primary_caps,intercept_db,rip,q,len,flags);
 }
+static bool disk_irq_snapshot(struct lei_snapshot *out,uint32_t *primary){
+ return syle_vcpu_irq_snapshot(firmware_vm.bsp.native.resume!=0,
+  !firmware_vm.trace_quiet||firmware_vm.bsp.irq_session.owner.pending||firmware_vm.bsp.irq_session.owner.in_service,
+  out,primary);
+}
 static bool disk_pic_before(struct firmware_vm *vm,bool *staged){
- const struct syle_pic_io io={.snapshot=irq_snapshot,.rd=rd,.read_field=disk_read_field,.write=irq_write};
+ const struct syle_pic_io io={.snapshot=disk_irq_snapshot,.rd=rd,.read_field=disk_read_field,.write=irq_write};
  return syle_pic_before(&vm->bsp,vm->devices->state,&io,staged,syle_pic_entry_ok(&vm->bsp,vm->devices->state,0));
 }
 static bool disk_pic_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,bool *receipt){
@@ -3814,7 +3784,6 @@ bool firmware_bsp_pic_prepare(struct firmware_vm *vm,bool *staged){
  (void)vm;(void)staged;return false;
 #endif
 }
-bool firmware_bsp_irq_snapshot(struct lei_snapshot *snapshot,uint32_t *primary){return irq_snapshot(snapshot,primary);}
 bool firmware_bsp_tsc_prepare(struct firmware_vm *vm){
 #ifdef SYLE_WINDOWS_GUEST
  return win_tsc_update(&win_bsp_tsc,vm->tsc.adjustment,vm->bsp.mode.ia32e);

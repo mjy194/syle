@@ -1,6 +1,7 @@
 #include "bsp_exits.hpp"
 #include "exception_handler.hpp"
 #include "firmware_observe.h"
+#include "hv_access.h"
 #include "../support/diag.hpp"
 
 #include "ap_runtime.h"
@@ -19,6 +20,7 @@ extern "C" {
 #include "../../hv/firmware_apic_exit.h"
 #include "../../hv/firmware_mmio_memory.h"
 #include "../../hv/firmware_tsc_read.h"
+#include "../../hv/linux_external_irq.h"
 #include "../../hv/mach_profile.h"
 #ifdef SYLE_UEFI_BSP_PROVIDER
 #include "../../hv/core/firmware_vm.h"
@@ -26,9 +28,7 @@ extern "C" {
 #endif
 }
 
-#ifdef SYLE_UEFI_BSP_PROVIDER
-#include "hv_access.h"
-#endif
+
 
 namespace syle::vm_runtime {
     namespace {
@@ -820,8 +820,84 @@ extern "C" bool syle_bsp_irq_snapshot(const struct syle_bsp_irq_snapshot_ops *op
     return ops && rflags_out && blocking_out && activity_out && primary_out &&
         syle::vm_runtime::bsp_irq_snapshot(*ops, *rflags_out, *blocking_out, *activity_out, *primary_out);
 }
+namespace syle::vm_runtime {
+bool read_debug_gate(uint32_t host_leaf1_edx, bool allow_guest_db, bool legacy_pic_active,
+                     bool debug_pf_armed, fcmd_gate &g) noexcept {
+    uint64_t cr4_fixed0 = 0, cr4_fixed1 = 0, bitmap = 0;
+    syle_hv_cr4_fixed(&cr4_fixed0, &cr4_fixed1);
+    const uint64_t required = allow_guest_db ? 0x40u : 0x42u;
+    g = {};
+    g.host_leaf1_edx = host_leaf1_edx;
+    g.cr4_fixed0 = cr4_fixed0;
+    g.cr4_fixed1 = cr4_fixed1;
+    return (host_leaf1_edx & 4u) &&
+        syle::vm::vmcs_read(0x4002u, &g.primary_controls) && (g.primary_controls & (UINT64_C(1) << 23)) &&
+        syle::vm::vmcs_read(0x2802u, &g.debugctl) && !g.debugctl &&
+        syle::vm::vmcs_read(0x681au, &g.dr7) && g.dr7 == 0x400u &&
+        syle::vm::vmcs_read(0x6822u, &g.pending_debug) && !g.pending_debug &&
+        syle::vm::vmcs_read(0x4012u, &g.entry_controls) && (g.entry_controls & 4u) &&
+        syle::vm::vmcs_read(0x400cu, &g.exit_controls) && (g.exit_controls & 4u) &&
+        syle::vm::vmcs_read(0x4004u, &bitmap) && (bitmap & 0x42u) == required && (cr4_fixed1 & 8u) &&
+        g.primary_controls <= UINT32_MAX && g.entry_controls <= UINT32_MAX &&
+        g.exit_controls <= UINT32_MAX && bitmap <= UINT32_MAX &&
+        (!legacy_pic_active || bitmap == (required | (debug_pf_armed ? 0x4000u : 0u)));
+}
+
+bool irq_snapshot(bool resume, bool log_fresh_gate, lei_snapshot &out, uint32_t &primary_out) noexcept {
+    uint64_t rf = 0;
+    uint32_t bl = 0, ac = 0, pr = 0;
+    const syle_bsp_irq_snapshot_ops ops{
+        .ctx = nullptr,
+        .resume = resume,
+        .log_fresh_gate = log_fresh_gate,
+        .identity = [](void *) { return syle_vm_irq_identity(); },
+        .rd = syle::vm::vmcs_read,
+        .log_gate = [](void *, uint64_t flags, uint64_t block, uint64_t activity, uint64_t vector) {
+            syle::diag::text("OVMF.IRQ fresh_gate flags="); syle::diag::hex(flags);
+            syle::diag::text(" blocking="); syle::diag::hex(block);
+            syle::diag::text(" activity="); syle::diag::hex(activity);
+            syle::diag::text(" vectoring_raw="); syle::diag::hex(vector);
+            syle::diag::text("\n");
+        },
+    };
+    if (!bsp_irq_snapshot(ops, rf, bl, ac, pr))
+        return false;
+    out = {};
+    out.rflags = rf;
+    out.blocking = bl;
+    out.activity = ac;
+    primary_out = pr;
+    return true;
+}
+
+bool cache_maintain(bool &attempted, bool armed_rip, bool (*cache_allowed_fn)(), bool (*maintain_fn)()) noexcept {
+    if (attempted || !syle_vm_host_safe() || armed_rip || !cache_allowed_fn || !cache_allowed_fn() || !maintain_fn)
+        return false;
+    attempted = true; /* Irreversible operation may start; never retry. */
+    syle::diag::text("OVMF.CACHE_KVM attempting_L1_WBINVD outer_KVM_owns_physical_effect\n");
+    const bool maintained = maintain_fn();
+    syle::diag::text("OVMF.CACHE_KVM maintenance_returned=");
+    syle::diag::hex(maintained);
+    syle::diag::text("\n");
+    return maintained && syle_vm_host_safe();
+}
+}  // namespace syle::vm_runtime
+
 extern "C" bool syle_bsp_dirty_admit(const struct syle_bsp_dirty_admit_ops *ops) {
     return ops && syle::vm_runtime::bsp_dirty_admit(*ops);
+}
+extern "C" bool syle_vcpu_debug_gate(uint32_t host_leaf1_edx, bool allow_guest_db, bool legacy_pic_active,
+                                     bool debug_pf_armed, struct fcmd_gate *out) {
+    return out && syle::vm_runtime::read_debug_gate(host_leaf1_edx, allow_guest_db, legacy_pic_active,
+                                                    debug_pf_armed, *out);
+}
+extern "C" bool syle_vcpu_irq_snapshot(bool resume, bool log_fresh_gate, struct lei_snapshot *out,
+                                       uint32_t *primary_out) {
+    return out && primary_out && syle::vm_runtime::irq_snapshot(resume, log_fresh_gate, *out, *primary_out);
+}
+extern "C" bool syle_vcpu_cache_maintain(bool *attempted, bool armed_rip, bool (*cache_allowed_fn)(void),
+                                         bool (*maintain_fn)(void)) {
+    return attempted && syle::vm_runtime::cache_maintain(*attempted, armed_rip, cache_allowed_fn, maintain_fn);
 }
 
 namespace syle::vm_runtime {

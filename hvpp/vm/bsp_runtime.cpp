@@ -230,7 +230,6 @@ bool firmware_bsp_input(firmware_vm *);
 bool firmware_bsp_exception_prepare(firmware_vm *);
 bool firmware_bsp_native_irq_prepare(unsigned *);
 bool firmware_bsp_pic_prepare(firmware_vm *, bool *);
-bool firmware_bsp_irq_snapshot(lei_snapshot *, uint32_t *);
 bool firmware_bsp_tsc_prepare(firmware_vm *);
 bool firmware_bsp_idle_pic(firmware_vm *);
 bool firmware_bsp_console_poll(void);
@@ -259,7 +258,9 @@ namespace {
         lei_snapshot snapshot{};
         uint32_t primary;
         bool priority;
-        if (!firmware_bsp_irq_snapshot(&snapshot, &primary) ||
+        const bool log_fresh_gate = !vm.trace_quiet || cpu.irq_session.owner.pending ||
+            cpu.irq_session.owner.in_service;
+        if (!syle_vcpu_irq_snapshot(cpu.native.resume != 0, log_fresh_gate, &snapshot, &primary) ||
             !fiap_select(&cpu.firmware_apic.device, &cpu.irq_session, &priority))
             return false;
         if (!cpu.irq_window.ready && !fiw_init(&cpu.irq_window, caps.vmcs, caps.vmcs, primary, caps.primary)) {

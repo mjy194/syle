@@ -27,6 +27,7 @@ struct firmware_vcpu_execution;
 struct firmware_memory;
 struct ftsc_state;
 struct fcmd_gate;
+struct lei_snapshot;
 struct syle_nested_ops;
 struct win_cpu_identity;
 struct syle_halt_io;
@@ -251,6 +252,13 @@ struct syle_bsp_round_dispatch_ops {
     void (*report_reject)(void *ctx, uint64_t reason, uint64_t rip, uint64_t q);
 };
 bool syle_bsp_round_dispatch_primary(uint64_t reason, const struct syle_bsp_round_dispatch_ops *ops);
+
+bool syle_vcpu_debug_gate(uint32_t host_leaf1_edx, bool allow_guest_db, bool legacy_pic_active,
+                          bool debug_pf_armed, struct fcmd_gate *out);
+bool syle_vcpu_irq_snapshot(bool resume, bool log_fresh_gate, struct lei_snapshot *out,
+                            uint32_t *primary_out);
+bool syle_vcpu_cache_maintain(bool *attempted, bool armed_rip, bool (*cache_allowed_fn)(void),
+                              bool (*maintain_fn)(void));
 
 #ifdef __cplusplus
 }

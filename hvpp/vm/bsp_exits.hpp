@@ -15,6 +15,10 @@ namespace syle::vm_runtime {
                           uint32_t &blocking_out, uint32_t &activity_out,
                           uint32_t &primary_out) noexcept;
     bool bsp_dirty_admit(const syle_bsp_dirty_admit_ops &ops) noexcept;
+    bool read_debug_gate(uint32_t host_leaf1_edx, bool allow_guest_db, bool legacy_pic_active,
+                         bool debug_pf_armed, fcmd_gate &out) noexcept;
+    bool irq_snapshot(bool resume, bool log_fresh_gate, lei_snapshot &out, uint32_t &primary_out) noexcept;
+    bool cache_maintain(bool &attempted, bool armed_rip, bool (*cache_allowed_fn)(), bool (*maintain_fn)()) noexcept;
     bool bsp_mode_write(const cpu_control_state &current, fcm_register reg, uint64_t value,
                         cpu_control_state &out, const syle_bsp_mode_write_ops &ops) noexcept;
     bool bsp_cr8_access(uint64_t rip, uint64_t q, unsigned len, uint64_t flags,

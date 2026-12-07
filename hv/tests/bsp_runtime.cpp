@@ -171,7 +171,7 @@ bool firmware_bsp_exception_prepare(firmware_vm *) { assert(false); return false
 bool firmware_bsp_native_irq_prepare(unsigned *) { assert(false); return false; }
 bool syle_vm_lapic_before(unsigned, unsigned *) { assert(false); return false; }
 bool firmware_bsp_pic_prepare(firmware_vm *, bool *) { assert(false); return false; }
-bool firmware_bsp_irq_snapshot(lei_snapshot *snapshot, uint32_t *primary) {
+bool syle_vcpu_irq_snapshot(bool, bool, lei_snapshot *snapshot, uint32_t *primary) {
     *snapshot = {};
     snapshot->rflags = 0x202;
     *primary = 0;
