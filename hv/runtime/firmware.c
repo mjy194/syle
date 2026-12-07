@@ -1,4 +1,7 @@
 #include "../../hvpp/vm/uefi_exits.h"
+#include "../../hvpp/vm/devices/exit_context.h"
+static struct syle_dev_exit_context firmware_dev_ctx;
+static void firmware_init_dev_context(void);
 #include "../../hvpp/vm/uefi_round_driver.h"
 #include "../../hvpp/mach/managed_telemetry.h"
 #include "../../hvpp/mach/firmware_memory_owner.h"
@@ -2278,19 +2281,13 @@ static bool firmware_icr(const struct fmm_memory *m,const struct fat_exit *e){
 
 bool firmware_ap_mmio(void){
  const struct syle_hpet_clock_io clock=firmware_hpet_clock(&firmware_vm);
-#ifdef SYLE_FIRMWARE_PERSISTENT
- const struct syle_pci_pt_access_io pt=firmware_pci_pt_io();
-#endif
- const struct syle_bus_ap_mmio device={
-  .devices=firmware_vm.devices->state,.clock=&clock,.vm=firmware_vm.vm_handle,
-  .decode_mov=firmware_device_mov,.write=pic_write,
-#ifdef SYLE_FIRMWARE_PERSISTENT
-  .pt_address=pci_pt_address,.pt_failure=&pci_pt_failure,.pt_io=&pt,
-#endif
+ const struct syle_dev_exit_dynamic dyn={
+  .vm=firmware_vm.vm_handle,.clock=&clock,
 #ifdef SYLE_WINDOWS_GUEST
-  .ioapic=win_irq_active()?win_irq_mmio:NULL,
+  .ioapic_active=win_irq_active(),
 #endif
  };
+ const struct syle_bus_ap_mmio device=syle_dev_exit_ap_mmio_view(&firmware_dev_ctx,&dyn);
  const struct syle_ap_mmio ap={
   .memory=firmware_vm.memory,.timer=&firmware_ap.timer,.lapic=&firmware_ap.execution.lapic,
   .gpr=firmware_ap.execution.native.gpr,.rip=firmware_ap.last_rip,.qualification=firmware_ap.last_qual,
@@ -2507,41 +2504,15 @@ static bool firmware_ap_pio_device(void *ctx,enum vm_pio_device device,const str
 }
 bool firmware_ap_pio_exit(const struct cpu_instruction *i){
  const struct syle_bus_bsp_piix piix=firmware_piix(i->gpr);
- const struct syle_console_io console=firmware_console_io();
-#ifdef SYLE_FIRMWARE_PERSISTENT
- const struct syle_bus_pt_cfg pt={firmware_vm.memory,firmware_vm.devices->state->pci.pci.address,
-  io_instruction_fetch,pci_pt_config,fwm_cpp_synchronize,pic_write};
- const struct syle_pci_pt_access_io access=firmware_pci_pt_io();
-#endif
- const struct syle_uart_io uart={&firmware_vm,isa_fetch,rd,irq_write,console_live_byte};
+ const struct syle_dev_exit_dynamic dyn={
+  .vm=firmware_vm.vm_handle,.gpr=i->gpr,.piix=&piix,
+  .pci_address=firmware_vm.devices->state->pci.pci.address,
+  .pic_active=firmware_vm.bsp.legacy_pic.active,
 #ifdef SYLE_WINDOWS_GUEST
- const struct ps2_controller_ops ps2_ops=syle_ps2_host_ops(0,ps2_clear_irqs);
-#endif
- const struct syle_uefi_pio native={.devices=firmware_vm.devices->state,.memory=firmware_vm.memory,.bsp=&firmware_vm.bsp,.uart=&uart,.legacy_write=irq_write,
-  .smp_state=&firmware_vm.smp,.gpr=i->gpr,.piix=&piix,.read=rd,.write=wr,.irq_identity=irq_identity,
-  .console_io=&console,.pci_address=firmware_vm.devices->state->pci.pci.address,
-#ifdef SYLE_WINDOWS_GUEST
-  .rtc_calendar=firmware_vm.interrupts.active,.ps2_ops=&ps2_ops,.ps2_observe=ps2_observe(),
-#endif
-#ifdef SYLE_FIRMWARE_PERSISTENT
-  .pt_cfg=&pt,.pt_io=&access,
+  .ps2_observe=ps2_observe(),.rtc_calendar=firmware_vm.interrupts.active,
 #endif
  };
- const struct vm_pio_binding binding={.native=&native,
-#ifdef SYLE_WINDOWS_GUEST
- .reset=true,.ps2=true,.pit2=true,.rtc=true,
-#endif
-#ifdef SYLE_FIRMWARE_PERSISTENT
- .passthrough=true,.passthrough_port=firmware_ap_passthrough_port,
-#endif
- .legacy_pic=firmware_vm.bsp.legacy_pic.active,.pci_address=firmware_vm.devices->state->pci.pci.address,
- .default_pci_routes=true,
- #ifdef SYLE_FIRMWARE_DISK
- .tick_legacy=true,.irq_line=ISA_HPET_LINE,
-#endif
- .fetch=firmware_ap_pio_fetch,.scalar=firmware_ap_pio_scalar,
- .disk_port=firmware_ap_disk_port,.device=firmware_ap_pio_device};
- return vm_pio_route(i,&firmware_ap_instruction_io,&binding);
+ return syle_dev_exit_ap_pio(&firmware_dev_ctx,i,&firmware_ap_instruction_io,&dyn);
 }
 bool firmware_ap_route_debug_pf(void){
 #ifdef SYLE_DEBUG_L1_PF
@@ -3101,46 +3072,18 @@ static bool bsp_pio_handle(enum syle_uefi_port route,const struct firmware_exit_
  }
 }
 bool syle_bsp_native_io_exit(const struct firmware_exit_frame *f){
- const struct syle_mach_profile *profile=syle_mach_active_profile();
  const struct syle_bus_bsp_piix piix=firmware_piix(firmware_vm.bsp.native.gpr);
-#ifdef SYLE_FIRMWARE_PERSISTENT
- const struct syle_bus_pt_cfg pt={firmware_vm.memory,firmware_vm.devices->state->pci.pci.address,
-  io_instruction_fetch,pci_pt_config,fwm_cpp_synchronize,pic_write};
-#endif
-#ifdef SYLE_FIRMWARE_CONSOLE
- const struct syle_console_io console=firmware_console_io();
-#endif
-#ifdef SYLE_FIRMWARE_PERSISTENT
- const struct syle_pci_pt_access_io access=firmware_pci_pt_io();
-#endif
+ const struct syle_dev_exit_dynamic dyn={
+  .vm=firmware_vm.vm_handle,.gpr=firmware_vm.bsp.native.gpr,.piix=&piix,
+  .pci_address=firmware_vm.devices->state->pci.pci.address,
+  .pic_active=firmware_vm.bsp.legacy_pic.active,
+  .irq_ready=firmware_vm.bsp.irq_session.ready,
+  .irq_masked=firmware_vm.bsp.irq_session.owner.masked,
 #ifdef SYLE_WINDOWS_GUEST
- const struct ps2_controller_ops ps2_ops=syle_ps2_host_ops(0,ps2_clear_irqs);
+  .ps2_observe=ps2_observe(),.rtc_calendar=firmware_vm.interrupts.active,
 #endif
- const struct syle_uefi_pio ops={
-   .vm=firmware_vm.vm_handle,.piix=&piix,.read=rd,
-   .devices=firmware_vm.devices->state,.memory=firmware_vm.memory,.bsp=&firmware_vm.bsp,
-   .fwcfg_info=!!(host_pool.bsp.host.basic&(UINT64_C(1)<<54)),.irq_identity=irq_identity,
-#ifdef SYLE_GUEST_SMP
-   .smp_state=&firmware_vm.smp,
-#endif
-#ifdef SYLE_WINDOWS_GUEST
-   .rtc_calendar=firmware_vm.interrupts.active,.ps2_ops=&ps2_ops,.ps2_observe=ps2_observe(),
-#endif
-   .gpr=firmware_vm.bsp.native.gpr,.elcr=firmware_vm.smp.elcr,.pci_address=firmware_vm.devices->state->pci.pci.address,
-   .smp=profile->guest_smp,.ps2=profile->win_guest_policy,.pic_active=firmware_vm.bsp.legacy_pic.active,
-   .irq_ready=firmware_vm.bsp.irq_session.ready,.irq_masked=firmware_vm.bsp.irq_session.owner.masked,
-#if defined(SYLE_FIRMWARE_CONSOLE) && defined(SYLE_FIRMWARE_DISK)
-   .retiring=dispatch_retiring_io,.disk=true,
-#endif
-#ifdef SYLE_FIRMWARE_CONSOLE
-   .console=true,.console_io=&console,
-#endif
-#ifdef SYLE_FIRMWARE_PERSISTENT
-   .pt_port=pci_pt_address,.pt_cfg=&pt,.pt_io=&access,
-#endif
-   .write=wr,.handle=bsp_pio_handle,.trace=log_text,
  };
- return syle_uefi_pio_exit(f,&ops);
+ return syle_dev_exit_bsp_pio(&firmware_dev_ctx,f,&dyn);
 }
 static struct syle_uefi_legacy_mmio bsp_legacy_mmio(void){
  return (struct syle_uefi_legacy_mmio){
@@ -3165,36 +3108,83 @@ static bool bsp_mmio_query(uint32_t *ecx,uint32_t *edx){
  *ecx=r.c;*edx=r.d;
  return true;
 }
-bool syle_bsp_native_mmio_exit(const struct firmware_exit_frame *f){
- const struct syle_uefi_legacy_mmio legacy=bsp_legacy_mmio();
-#ifdef SYLE_FIRMWARE_PERSISTENT
- const struct syle_pci_pt_access_io pt=firmware_pci_pt_io();
+static void firmware_init_dev_context(void){
+ const struct syle_mach_profile *profile=syle_mach_active_profile();
+ static struct syle_uefi_legacy_mmio legacy_store;
+ legacy_store=bsp_legacy_mmio();
+#ifdef SYLE_FIRMWARE_CONSOLE
+ static struct syle_console_io console_store;
+ console_store=firmware_console_io();
 #endif
+#ifdef SYLE_GUEST_SMP
+ static struct syle_uart_io uart_store;
+ uart_store=(struct syle_uart_io){&firmware_vm,isa_fetch,rd,irq_write,console_live_byte};
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+ static struct ps2_controller_ops ps2_store;
+ ps2_store=syle_ps2_host_ops(0,ps2_clear_irqs);
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+ static struct syle_pci_pt_access_io pt_io_store;
+ pt_io_store=firmware_pci_pt_io();
+ static struct syle_bus_pt_cfg pt_cfg_store;
+ pt_cfg_store=(struct syle_bus_pt_cfg){firmware_vm.memory,0,io_instruction_fetch,pci_pt_config,fwm_cpp_synchronize,pic_write};
+#endif
+ const struct syle_dev_exit_static cfg={
+  .devices=firmware_vm.devices->state,.memory=firmware_vm.memory,.bsp=&firmware_vm.bsp,
+  .elcr=firmware_vm.smp.elcr,.legacy_mmio=&legacy_store,
+#ifdef SYLE_GUEST_SMP
+  .smp_state=&firmware_vm.smp,.uart=&uart_store,.legacy_write=irq_write,
+  .ap_fetch=firmware_ap_pio_fetch,.ap_scalar=firmware_ap_pio_scalar,
+  .ap_disk_port=firmware_ap_disk_port,.ap_device=firmware_ap_pio_device,
+  .icr_mmio=firmware_icr,.lapic_mmio=linux_bsp_mmio,
+#endif
+#ifdef SYLE_FIRMWARE_CONSOLE
+  .console=true,.console_io=&console_store,
+#endif
+#if defined(SYLE_FIRMWARE_CONSOLE) && defined(SYLE_FIRMWARE_DISK)
+  .retiring=dispatch_retiring_io,.disk=true,
+#endif
+#ifdef SYLE_FIRMWARE_DISK
+  .tick_legacy=true,.irq_line=ISA_HPET_LINE,
+#endif
+#ifdef SYLE_WINDOWS_GUEST
+  .ps2_ops=&ps2_store,.reset=true,.pit2=true,.rtc=true,
+  .irq_handoff=win_irq_handoff,.irq_mmio=win_irq_mmio,
+#endif
+#ifdef SYLE_FIRMWARE_PERSISTENT
+  .passthrough=true,.pt_io=&pt_io_store,.pt_cfg_template=&pt_cfg_store,
+  .pt_failure=&pci_pt_failure,.pt_address=pci_pt_address,
+#ifdef SYLE_GUEST_SMP
+  .ap_pt_port=firmware_ap_passthrough_port,
+#endif
+#endif
+#if defined(SYLE_GUEST_SMP) || defined(SYLE_WINDOWS_GUEST)
+  .decode_mov=firmware_device_mov,.pic_write=pic_write,.has_hpet_clock=true,
+#endif
+  .read=rd,.traced_rd=traced_rd,.write=wr,.irq_identity=irq_identity,
+  .bsp_handle=bsp_pio_handle,.cpu_query=bsp_mmio_query,.trace=log_text,.number=log_hex,
+  .ept_caps=host_pool.bsp.host.caps.ept,.smp=profile->guest_smp,.ps2=profile->win_guest_policy,
+  .fwcfg_info=!!(host_pool.bsp.host.basic&(UINT64_C(1)<<54)),
+ };
+ syle_dev_exit_context_reset(&firmware_dev_ctx);
+ if(!syle_dev_exit_context_init(&firmware_dev_ctx,&cfg))fatal();
+}
+bool syle_bsp_native_mmio_exit(const struct firmware_exit_frame *f){
 #if defined(SYLE_GUEST_SMP) || defined(SYLE_WINDOWS_GUEST)
  const struct syle_hpet_clock_io clock=firmware_hpet_clock(&firmware_vm);
 #endif
- const struct syle_bus_ap_mmio devices={
-  .devices=firmware_vm.devices->state,.vm=firmware_vm.vm_handle,
-#ifdef SYLE_FIRMWARE_PERSISTENT
-  .pt_address=pci_pt_address,.pt_failure=&pci_pt_failure,.pt_io=&pt,
-#endif
+ const struct syle_dev_exit_dynamic dyn={
+  .vm=firmware_vm.vm_handle,.gpr=firmware_vm.bsp.native.gpr,
+  .legacy_pic_quiet=!firmware_vm.bsp.firmware_apic.device.lint0_extint_deasserted||flq_pic_quiet(&firmware_vm.devices->state->pic),
 #if defined(SYLE_GUEST_SMP) || defined(SYLE_WINDOWS_GUEST)
-  .clock=&clock,.decode_mov=firmware_device_mov,.write=pic_write,
-#endif
- };
- const struct syle_uefi_mmio ops={.devices=&devices,
- .memory=firmware_vm.memory,.caps=host_pool.bsp.host.caps.ept,
- .legacy_pic_quiet=!firmware_vm.bsp.firmware_apic.device.lint0_extint_deasserted||flq_pic_quiet(&firmware_vm.devices->state->pic),
- .gpr=firmware_vm.bsp.native.gpr,.read=traced_rd,.cpu_query=bsp_mmio_query,
-#ifdef SYLE_WINDOWS_GUEST
- .irq_handoff=win_irq_handoff,.irq=win_irq_mmio,
+  .clock=&clock,
 #endif
 #ifdef SYLE_GUEST_SMP
- .handoff=&firmware_vm.smp.handoff,.icr=firmware_icr,.lapic=linux_bsp_mmio,
+  .handoff=&firmware_vm.smp.handoff,
 #endif
- .legacy=&legacy,.trace=log_text,.number=log_hex,
  };
- return syle_uefi_mmio_exit(f,&ops);
+ return syle_dev_exit_bsp_mmio(&firmware_dev_ctx,f,&dyn);
 }
 static bool bsp_query_cpuid(uint32_t leaf,uint32_t sub,struct fcp_result *r){
  return fcats_query(&cpu,tsc_source_ready(),leaf,sub,r);
@@ -3392,7 +3382,9 @@ static bool fmg_build_runtime(struct firmware_vm *vm){
 #endif
   .observed=&fmg_observed,
  };
- return syle_machine_prepare_runtime(vm,&machine);
+ if(!syle_machine_prepare_runtime(vm,&machine))return false;
+ firmware_init_dev_context();
+ return true;
 }
 bool syle_round_begin(struct firmware_vm *context){
  if(context!=&firmware_vm)return false;
@@ -4463,6 +4455,7 @@ static void fmg_released(struct firmware_vm *vm,uint64_t disk_reads,uint64_t dis
   .rx_delivered=vm->control.rx_delivered,.tx_produced=vm->control.tx_produced,
   .tx_received=vm->control.tx_received,
  };
+ syle_dev_exit_context_reset(&firmware_dev_ctx);
  syle_report_release_summary(&summary);
  }
 static bool fmg_host_clean(const struct firmware_vm *vm){

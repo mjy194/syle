@@ -35,7 +35,7 @@ target_sources(syle_hv PRIVATE
 
 if(SYLE_UEFI_RUNTIME)
     # The UEFI source list also registers the unified bus for its standalone image.
-    target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp)
+    target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/exit_context.cpp)
     # Machine assembly and its source-local profile settings are in hv/cmake/uefi_runtime.cmake.
     target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support/diag.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.cpp)
