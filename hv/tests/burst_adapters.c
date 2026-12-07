@@ -85,7 +85,7 @@ static bool fmg_clock_burst_enter(void *context){
 
 bool syle_round_clock_eligible(const struct firmware_vm *vm){return linux_clock_read_exit(vm->smp.cycle_exit_reason);}
 bool syle_round_clock_enter(struct firmware_vm *vm){return fmg_clock_burst_enter(vm);}
-bool firmware_bsp_dispatch(uint64_t reason){return dispatch(reason);}
+bool syle_bsp_dispatch_receipt(struct firmware_vm *vm,uint64_t reason){(void)vm;return dispatch(reason);}
 static enum vm_round_outcome clock_stage(struct firmware_vm *vm,uint64_t *used){
  struct vm_run_ops ops;
  observed_count=&vm->observed_exits;

@@ -23,8 +23,9 @@ unsigned calls, enters, groups, failures, commits, acknowledgments, burst_calls;
 bool report_exit, broken_receipt, fail_commit, nested;
 firmware_vm round_vm{};
 uint64_t primary_caps;
-unsigned timer_writes, tsc_prepares;
-bool native_prepare;
+unsigned timer_writes, tsc_prepares, clock_syncs, disk_ticks;
+bool native_prepare, fail_clock_sync;
+firmware_vm *clock_sync_vm, *disk_tick_vm;
 
 firmware_vcpu_execution &active_cpu() { return native_prepare ? round_vm.bsp : cpu; }
 firmware_smp_state &active_smp() { return native_prepare ? round_vm.smp : smp; }
@@ -60,10 +61,9 @@ bool syle_vm_ctx_entry(syle_vm_handle handle, const vm_entry_ops *ops) {
     assert(!active_smp().cycle_exit_pending);
     return executed && ops->settle(ops->context);
 }
-extern "C" bool firmware_bsp_failure(firmware_vm *, unsigned) {
+extern "C" void syle_round_failure(firmware_vm *, unsigned) {
     assert(!active_smp().cycle_exit_pending);
     ++failures;
-    return false;
 }
 extern "C" bool syle_vm_host_safe() { return true; }
 extern "C" void syle_vm_host_fatal() { assert(false); }
@@ -95,7 +95,7 @@ extern "C" lvs_result firmware_bsp_enter(lvs_state *state, const lvs_ops *ops) {
 }
 extern "C" bool firmware_bsp_nested_register(uint64_t) { return false; }
 extern "C" bool firmware_bsp_nested_ready(const firmware_vm *) { return nested; }
-extern "C" bool firmware_bsp_dispatch(uint64_t reason) { return reason == 17; }
+extern "C" bool syle_bsp_dispatch_receipt(firmware_vm *, uint64_t reason) { return reason == 17; }
 extern "C" bool firmware_bsp_exception_pending(const firmware_vm *) { return false; }
 extern "C" bool firmware_bsp_exception_after(firmware_vm *, bool, uint32_t, uint32_t, uint32_t) { assert(false); return false; }
 extern "C" bool firmware_bsp_sync_paging(cpu_control_state *) { assert(false); return false; }
@@ -145,8 +145,16 @@ syle_bsp_prepare_caps firmware_bsp_prepare_caps() {
     caps.disk = caps.smp = caps.native_profile = true;
     return caps;
 }
-bool firmware_bsp_sync_devices(firmware_vm *) { return true; }
-bool firmware_bsp_tick_disk(firmware_vm *) { assert(false); return false; }
+bool syle_vm_clock_sync_vm(firmware_vm *vm) {
+    ++clock_syncs;
+    clock_sync_vm = vm;
+    return !fail_clock_sync;
+}
+bool firmware_bsp_tick_disk(firmware_vm *vm) {
+    ++disk_ticks;
+    disk_tick_vm = vm;
+    return true;
+}
 bool firmware_bsp_debug_admit(firmware_vcpu_execution *) { return true; }
 bool firmware_bsp_pic_ready(firmware_vm *, uint64_t) { return true; }
 bool firmware_bsp_lint_quiet(const firmware_vm *) { assert(false); return false; }
@@ -187,7 +195,9 @@ static void test_primary_capability_word(uint64_t capability_msr, bool admitted)
     round_vm = {};
     native_prepare = true;
     primary_caps = capability_msr;
-    timer_writes = tsc_prepares = 0;
+    timer_writes = tsc_prepares = clock_syncs = disk_ticks = 0;
+    fail_clock_sync = false;
+    clock_sync_vm = disk_tick_vm = nullptr;
     round_vm.vm_handle = {&round_vm.bsp, 1};
     round_vm.bsp.irq_session.ready = true;
     uint64_t used = 1;
@@ -197,6 +207,7 @@ static void test_primary_capability_word(uint64_t capability_msr, bool admitted)
     assert(round_vm.bsp.irq_window.ready == admitted && round_vm.smp.cycle_exit_pending == admitted);
     assert(tsc_prepares == unsigned(admitted) && timer_writes == unsigned(admitted) && enters == unsigned(admitted));
     assert(failures == unsigned(!admitted));
+    assert(clock_syncs == 1 && disk_ticks == 1 && clock_sync_vm == &round_vm && disk_tick_vm == &round_vm);
     native_prepare = false;
 }
 
@@ -243,6 +254,20 @@ int main() {
     test_primary_capability_word(window_allowed, true);
     test_primary_capability_word(0, false);
     test_primary_capability_word(window_allowed | 4, false); // Always-on is not switchable.
+    {
+        reset();
+        round_vm = {};
+        native_prepare = true;
+        fail_clock_sync = true;
+        clock_syncs = disk_ticks = 0;
+        clock_sync_vm = disk_tick_vm = nullptr;
+        round_vm.vm_handle = {&round_vm.bsp, 1};
+        uint64_t used = 1;
+        assert(syle_round_enter_native(&round_vm, 4, &used) == VM_ROUND_FAILED);
+        assert(clock_syncs == 1 && clock_sync_vm == &round_vm && disk_ticks == 0 && disk_tick_vm == nullptr);
+        fail_clock_sync = false;
+        native_prepare = false;
+    }
     std::puts("BSP prepare: 64-bit VMX primary capability, first IRQ-window initialization and fail-closed rejection PASS");
     std::puts("BSP runtime: guarded phases, entry result proof, peer deferral, LAPIC receipt, nested burst PASS");
 }

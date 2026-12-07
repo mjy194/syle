@@ -397,6 +397,7 @@ static bool safe(void){uint64_t a,b,c;__asm__ volatile("mov %%cr0,%0":"=r"(a));_
 bool syle_vm_host_safe(void){return safe();}
 void syle_vm_host_fatal(void){fatal();}
 bool syle_vm_clock_sync(void){return clock_sync();}
+bool syle_vm_clock_sync_vm(struct firmware_vm *vm){return vm&&vm_clock_sync(vm);}
 static bool irq_write(void*ctx,uint32_t field,uint64_t value){
  (void)ctx;uint64_t readback;
  return wr(field,value)&&rd(field,&readback)&&readback==value;
@@ -3536,9 +3537,6 @@ void syle_bsp_native_observe_halt(uint64_t rip,uint64_t flags){
  (void)rip;(void)flags;
 #endif
 }
-bool syle_bsp_native_bsp_route(const struct firmware_exit_frame *f){
- return syle_bsp_native_instructions(&firmware_vm,f);
-}
 bool syle_bsp_native_wbinvd_exit(const struct firmware_exit_frame *f){
  if(!firmware_instruction_admit(54,f))return false;
  const bool direct_fast_path=syle_mach_active_profile()->win_guest_policy;
@@ -3686,9 +3684,6 @@ bool syle_round_begin(struct firmware_vm *context){
 #endif
  return true;
 }
-static enum vm_round_outcome fmg_round_failure(struct firmware_vm *vm,unsigned line){
- fmg_failed_step(vm,line);return VM_ROUND_FAILED;
-}
 bool syle_round_service_devices(struct firmware_vm *ctx){
 #ifdef SYLE_BOOT_PERF
  return syle_persistent_service(ctx,persistent_job);
@@ -3796,9 +3791,6 @@ static enum lvs_result fmg_burst_enter_cpu(struct lvs_state *bank,const struct l
 }
 #endif
 #include "../../hvpp/vm/bsp_runtime.hpp"
-bool firmware_bsp_failure(struct firmware_vm *vm,unsigned line){
- (void)fmg_round_failure(vm,line);return false;
-}
 bool firmware_bsp_irq_identity(void){return irq_identity();}
 bool firmware_bsp_group(enum syle_bsp_schedule mode,__uint128_t peers,enum lvs_result *result){
  (void)mode;(void)peers;(void)result;
@@ -3831,7 +3823,6 @@ bool firmware_bsp_nested_register(uint64_t reason){
  (void)reason;return false;
 #endif
 }
-bool firmware_bsp_dispatch(uint64_t reason){return syle_bsp_dispatch_receipt(&firmware_vm,reason);}
 bool firmware_bsp_exception_pending(const struct firmware_vm *vm){return firmware_exception_pending(vm);}
 bool firmware_bsp_exception_after(struct firmware_vm *vm,bool proven,uint32_t reason,uint32_t vector,uint32_t interruption){
 #ifdef SYLE_FIRMWARE_DISK
@@ -3881,7 +3872,6 @@ bool firmware_bsp_halt_after(bool proven,bool staged,bool accounted){
 #endif
 }
 void firmware_bsp_wake(uint64_t vector){(void)vector;perf_wake(vector);}
-void syle_round_note_parked(struct firmware_vm *vm){(void)vm;BSP_BRANCH("bsp_parked");}
 #if defined(SYLE_GUEST_SMP) && defined(SYLE_NESTED_VMX)
 static bool round_nested_clock_cb(void *c){return vm_clock_sync(c);}
 #ifdef SYLE_WINDOWS_GUEST
@@ -3969,7 +3959,6 @@ struct syle_bsp_prepare_caps firmware_bsp_prepare_caps(void){
 #endif
  };
 }
-bool firmware_bsp_sync_devices(struct firmware_vm *vm){(void)vm;return vm_clock_sync(vm)&&disk_tick(vm);}
 bool firmware_bsp_tick_disk(struct firmware_vm *vm){(void)vm;return disk_tick(vm);}
 bool firmware_bsp_debug_admit(struct firmware_vcpu_execution *cpu){
 #ifdef SYLE_DEBUG_L1_PF
@@ -4107,7 +4096,7 @@ static void round_dp_exit_cb(void *c,uint64_t reason,uint64_t rip,uint64_t q){
  syle_report_round_primary_exit(reason,rip,q,vm->bsp.mode.cr0,vm->bsp.mode.cr4,
   vm->bsp.mode.efer,vm->bsp.native.gpr[0],vm->bsp.native.gpr[2],rd);
 }
-static bool round_dp_bsp_cb(void *c,uint64_t reason){(void)c;return firmware_bsp_dispatch(reason);}
+static bool round_dp_bsp_cb(void *c,uint64_t reason){return syle_bsp_dispatch_receipt(c,reason);}
 static void round_dp_reject_cb(void *c,uint64_t reason,uint64_t rip,uint64_t q){
  struct firmware_vm *vm=c;
  syle_report_round_dispatch_reject(reason,rip,q,vm->bsp.native.gpr,io_instruction_diag);

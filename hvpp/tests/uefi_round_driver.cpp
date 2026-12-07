@@ -34,7 +34,7 @@ bool guest_apic_select(const guest_apic *, uint8_t *) { assert(false); return fa
 bool syle_round_step_peer(firmware_vm *vm) { check(vm); ++s.stepped; return true; }
 bool syle_round_run_runtime_group(firmware_vm *vm) { check(vm); ++s.completed; return true; }
 bool syle_round_run_fixed_group(firmware_vm *, uint64_t, uint64_t) { assert(false); return false; }
-void syle_round_note_parked(firmware_vm *vm) { check(vm); }
+void firmware_bsp_branch(const char *name) { assert(name); }
 bool syle_round_prepare_nested(firmware_vm *vm, bool *idle) { check(vm); *idle = true; return true; }
 void syle_round_note_nested_entry(firmware_vm *) { assert(false); }
 vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t, uint64_t *used) {
@@ -45,7 +45,7 @@ vm_round_outcome syle_round_enter_native(firmware_vm *vm, uint64_t, uint64_t *us
 }
 bool syle_round_clock_eligible(const firmware_vm *) { return false; }
 bool syle_round_clock_enter(firmware_vm *) { return false; }
-bool firmware_bsp_dispatch(uint64_t) { return false; }
+bool syle_bsp_dispatch_receipt(firmware_vm *, uint64_t) { return false; }
 bool syle_vm_ctx_burst(syle_vm_handle, const vm_burst_ops *, uint32_t, uint64_t *, uint64_t *) { assert(false); return false; }
 bool syle_round_dispatch_primary(firmware_vm *vm, uint64_t reason) {
     check(vm); assert(reason == 42);

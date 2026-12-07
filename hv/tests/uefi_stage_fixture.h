@@ -10,7 +10,7 @@ struct syle_uefi_peer_state syle_round_peer_state(const struct firmware_vm *vm,u
 bool syle_round_peer_poll(unsigned id) { (void)id; return false; }
 void syle_round_peer_pmu(struct firmware_ap_cpu *ap) { (void)ap; }
 bool guest_apic_select(const struct guest_apic *apic,uint8_t *v) { (void)apic; (void)v; assert(false); return false; }
-void syle_round_note_parked(struct firmware_vm *vm) { (void)vm; }
+void firmware_bsp_branch(const char *name) { (void)name; }
 bool syle_round_prepare_nested(struct firmware_vm *vm, bool *idle) { (void)vm; (void)idle; return false; }
 void syle_round_note_nested_entry(struct firmware_vm *vm) { (void)vm; }
 enum vm_round_outcome syle_round_enter_native(struct firmware_vm *vm, uint64_t budget, uint64_t *used) {
@@ -34,7 +34,7 @@ bool syle_round_run_fixed_group(struct firmware_vm *vm, uint64_t low, uint64_t h
 #ifndef STAGE_TEST_BURST
 bool syle_round_clock_eligible(const struct firmware_vm *vm) { (void)vm; return false; }
 bool syle_round_clock_enter(struct firmware_vm *vm) { (void)vm; return false; }
-bool firmware_bsp_dispatch(uint64_t reason) { (void)reason; return false; }
+bool syle_bsp_dispatch_receipt(struct firmware_vm *vm, uint64_t reason) { (void)vm; (void)reason; return false; }
 bool syle_vm_ctx_burst(struct syle_vm_handle h,const struct vm_burst_ops *o,uint32_t limit,uint64_t *n,uint64_t *used){
     (void)h; (void)o; (void)limit; (void)n; (void)used; assert(false); return false;
 }

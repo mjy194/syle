@@ -1,4 +1,5 @@
 #include "uefi_round_driver.hpp"
+#include "firmware_dispatch.h"
 extern "C" {
 #include "../../hv/core/firmware_vm.h"
 #include "../../hv/core/firmware_ap.h"
@@ -13,13 +14,12 @@ void syle_round_peer_pmu(firmware_ap_cpu *);
 bool syle_round_step_peer(firmware_vm *);
 bool syle_round_run_runtime_group(firmware_vm *);
 bool syle_round_run_fixed_group(firmware_vm *, uint64_t, uint64_t);
-void syle_round_note_parked(firmware_vm *);
+void firmware_bsp_branch(const char *);
 bool syle_round_prepare_nested(firmware_vm *, bool *idle);
 void syle_round_note_nested_entry(firmware_vm *);
 vm_round_outcome syle_round_enter_native(firmware_vm *, uint64_t, uint64_t *);
 bool syle_round_clock_eligible(const firmware_vm *);
 bool syle_round_clock_enter(firmware_vm *);
-bool firmware_bsp_dispatch(uint64_t);
 bool syle_round_dispatch_primary(firmware_vm *, uint64_t);
 void syle_round_after_exit_diagnostics(firmware_vm *);
 bool syle_round_platform_poweroff(firmware_vm *);
@@ -142,7 +142,7 @@ namespace {
         auto &vm = *static_cast<firmware_vm *>(context);
         const auto caps = syle_round_capabilities(&vm);
         if (caps.runtime_smp && vm.bsp_halted) {
-            syle_round_note_parked(&vm);
+            firmware_bsp_branch("bsp_parked");
             return !caps.runtime_parallel || syle_round_run_runtime_group(&vm) ?
                        VM_ROUND_YIELD : fail(vm, __LINE__);
         }
@@ -169,7 +169,10 @@ namespace {
             const vm_burst_ops burst{
                 &vm,
                 [](void *raw) { return syle_round_clock_eligible(static_cast<const firmware_vm *>(raw)); },
-                [](void *raw) { return firmware_bsp_dispatch(static_cast<firmware_vm *>(raw)->smp.cycle_exit_reason); },
+                [](void *raw) {
+                    auto *vm = static_cast<firmware_vm *>(raw);
+                    return syle_bsp_dispatch_receipt(vm, vm->smp.cycle_exit_reason);
+                },
                 [](void *raw) { return syle_round_clock_enter(static_cast<firmware_vm *>(raw)); },
             };
             if (!syle_vm_ctx_burst(vm.vm_handle, &burst, syle::uefi_round::clock_burst_limit,

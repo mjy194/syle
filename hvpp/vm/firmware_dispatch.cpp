@@ -89,7 +89,7 @@ uint64_t syle_bsp_dispatch_trace_begin(uint64_t reason);
 void syle_bsp_dispatch_trace_finish(uint64_t reason, uint64_t start, bool ok);
 bool syle_bsp_native_exit_admit(uint64_t, firmware_exit_frame *, bool *);
 bool syle_bsp_native_timer_exit(const firmware_exit_frame *);
-bool syle_bsp_native_bsp_route(const firmware_exit_frame *);
+bool syle_bsp_native_instructions(struct firmware_vm *, const firmware_exit_frame *);
 bool syle_bsp_native_io_exit(const firmware_exit_frame *);
 bool syle_bsp_native_mmio_exit(const firmware_exit_frame *);
 bool syle_bsp_native_cr_exit(const firmware_exit_frame *);
@@ -101,6 +101,10 @@ vm_exit_action syle_ap_native_dispatch(void *, const vm_exit_info *);
 }
 
 namespace {
+    bool syle_bsp_native_bsp_route(const firmware_exit_frame *frame) {
+        return syle_bsp_native_instructions(&firmware_vm, frame);
+    }
+
     vm_exit_action registered(void *ctx, const vm_exit_info *info, uint32_t expected, syle_bsp_exit_fn handler) {
         if (ctx != &firmware_vm || !info || info->reason != expected)
             return VM_EXIT_FAULT;

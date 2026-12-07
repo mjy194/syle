@@ -57,7 +57,8 @@ bool syle_bsp_native_rdmsr_exit(const struct firmware_exit_frame *f){assert(f);m
 bool syle_bsp_native_wrmsr_exit(const struct firmware_exit_frame *f){assert(f);msr_writes++;return handler_ok;}
 bool syle_bsp_native_cr_exit(const struct firmware_exit_frame *f){assert(f);cr_exits++;return handler_ok;}
 /* This fixture checks routing; the migrated instructions are linked and tested separately. */
-bool syle_bsp_native_bsp_route(const struct firmware_exit_frame *f){
+bool syle_bsp_native_instructions(struct firmware_vm *vm,const struct firmware_exit_frame *f){
+ assert(vm==&firmware_vm);
  assert(f);
  if(f->reason==12){
   if(firmware_vm.smp.handoff&&firmware_vm.bsp.legacy_pic.active&&!(f->flags&0x200)){

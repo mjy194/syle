@@ -13,7 +13,9 @@ extern "C" {
 
 bool syle_vm_host_safe(void);
 void syle_vm_host_fatal(void);
+struct firmware_vm;
 bool syle_vm_clock_sync(void);
+bool syle_vm_clock_sync_vm(struct firmware_vm *);
 
 #ifdef __cplusplus
 }
