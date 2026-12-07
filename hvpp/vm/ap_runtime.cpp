@@ -908,7 +908,7 @@ extern "C" bool syle_ap_failure_report(firmware_ap_cpu *ap, unsigned cpu_id, con
 extern "C" bool syle_ap_rdpmc_exit(firmware_ap_cpu *ap, uint64_t len,
                                    bool (*read_field)(uint32_t, uint64_t *),
                                    bool (*write_ctx)(void *, uint32_t, uint64_t),
-                                   bool (*inject_gp)(void)) {
+                                   void *gp_ctx, bool (*inject_gp)(void *)) {
     if (!ap || !read_field || !write_ctx || len != 2u)
         return false;
     uint64_t cs = 0, flags = 0;
@@ -919,7 +919,7 @@ extern "C" bool syle_ap_rdpmc_exit(firmware_ap_cpu *ap, uint64_t len,
         ap->execution.native.gpr, static_cast<unsigned>(cs & 3u), ap->execution.mode.cr4,
         ap->last_rip, static_cast<unsigned>(len), flags, true, nullptr, write_ctx);
     if (result == GPM_INSTRUCTION_GP)
-        return inject_gp && inject_gp();
+        return inject_gp && inject_gp(gp_ctx);
     return result == GPM_INSTRUCTION_COMMITTED;
 }
 

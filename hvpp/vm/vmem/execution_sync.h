@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "../../../hv/firmware_dirty_cas.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +29,9 @@ extern "C" {
     bool syle_execution_quiescent(const struct syle_execution_sync *, const void *, const struct firmware_memory *);
     bool syle_execution_invalidate(const struct syle_execution_sync *, const void *, const struct firmware_memory *,
                                    uint64_t);
+    enum fwd_cas_result syle_vmem_dirty_cas(void *ctx, uint64_t *entry, uint64_t expected, uint64_t desired);
+    enum fwd_cas_result syle_vmem_accessed_cas(void *ctx, uint64_t *entry, uint64_t expected, uint64_t desired);
+    bool syle_vmem_cache_barrier(void *ctx);
 #ifdef __cplusplus
 }
 #endif

@@ -9,5 +9,7 @@ namespace syle {
     unsigned selected_vcpu() noexcept;
     uint32_t selected_lane() noexcept;
     uint8_t timer_shift() noexcept;
+    void cr0_fixed(uint64_t &fixed0, uint64_t &fixed1) noexcept;
     void cr4_fixed(uint64_t &fixed0, uint64_t &fixed1) noexcept;
+    bool tsc_uncertain_ok(unsigned owner, uint64_t limit) noexcept;
 }

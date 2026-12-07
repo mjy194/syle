@@ -1,4 +1,5 @@
 #include "ap_instruction_route.h"
+#include "ap_runtime.h"
 #include "entry_adapters.h"
 #include "firmware_dispatch.h"
 #include "hv_access.h"
@@ -7,6 +8,7 @@
 extern "C" {
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/firmware_cpu_mode.h"
+#include "../../hv/firmware_tsc_read.h"
 
 bool firmware_ap_mmio(void);
 bool firmware_ap_route_debug_pf(void);
@@ -17,12 +19,10 @@ bool firmware_ap_halt_exit(uint64_t length);
 bool firmware_ap_pause_exit(uint64_t length);
 bool firmware_ap_pio_exit(const cpu_instruction *);
 bool firmware_ap_cpuid_query(void *, uint32_t, uint32_t, cpu_cpuid_result *);
-bool firmware_ap_route_tsc(uint64_t reason, uint32_t msr);
-bool firmware_ap_tsc_exit(const cpu_instruction *);
+bool firmware_ap_tsc_sample(void *, uint64_t *);
 bool firmware_ap_msr_exit(const cpu_instruction *);
 bool firmware_ap_route_nested_msr(uint32_t index);
 bool firmware_ap_route_nested(const cpu_instruction *);
-bool firmware_ap_route_rdpmc(uint64_t length);
 }
 
 namespace {
@@ -43,7 +43,7 @@ bool ap_inject_gp(void *raw) {
 }  // namespace
 
 bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_enabled, bool debug_pf,
-                               bool windows_policy, bool runtime_smp, const char **step) {
+                               bool windows_policy, bool runtime_smp, const ftsc_state *tsc, const char **step) {
     const auto reason = ap->last_reason;
     const auto rip = ap->last_rip;
     const auto qualification = ap->last_qual;
@@ -80,11 +80,21 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
             return handoff && ia32e && syle_vm_invlpg(gpr, rip, qualification, length,
                 windows_policy ? ap->win_tsc.sequence != 0 : runtime_smp && ap->tsc_sequence != 0);
         case 15:
-            if (windows_policy)
-                return firmware_ap_route_rdpmc(length);
+            if (windows_policy) {
+                ap_gp_ctx gp_ctx{ap, handoff};
+                return syle_ap_rdpmc_exit(ap, length, syle::vm::vmcs_read, syle::vm::vmcs_pic_write,
+                                          &gp_ctx, ap_inject_gp);
+            }
             break;
-        case 16:
-            return firmware_ap_route_tsc(reason, index) && firmware_ap_tsc_exit(&instruction);
+        case 16: {
+            if (!tsc || !ftsc_handles(tsc, reason, index))
+                return false;
+            ap_gp_ctx gp_ctx{ap, handoff};
+            const cpu_instruction_io io{&gp_ctx, ap_read_ctx, syle::vm::vmcs_pic_write, ap_inject_gp};
+            const cpu_tsc_binding binding{tsc->origin, windows_policy ? &ap->tsc_adjustment : nullptr,
+                                          firmware_ap_tsc_sample};
+            return cpu_instruction_tsc(&instruction, &io, &binding);
+        }
         case 28:
             return firmware_ap_cr_exit(length, qualification);
         case 29:
@@ -97,8 +107,13 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
         case 32:
             if (nested_enabled && reason == 31 && firmware_ap_route_nested_msr(index))
                 return firmware_ap_route_nested(&instruction);
-            if (firmware_ap_route_tsc(reason, index))
-                return firmware_ap_tsc_exit(&instruction);
+            if (tsc && ftsc_handles(tsc, reason, index)) {
+                ap_gp_ctx gp_ctx{ap, handoff};
+                const cpu_instruction_io io{&gp_ctx, ap_read_ctx, syle::vm::vmcs_pic_write, ap_inject_gp};
+                const cpu_tsc_binding binding{tsc->origin, windows_policy ? &ap->tsc_adjustment : nullptr,
+                                              firmware_ap_tsc_sample};
+                return cpu_instruction_tsc(&instruction, &io, &binding);
+            }
             return firmware_ap_msr_exit(&instruction);
         case 40:
             return firmware_ap_pause_exit(length);

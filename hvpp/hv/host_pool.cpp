@@ -72,10 +72,31 @@ uint8_t syle::timer_shift() noexcept {
     return host_pool().bsp.host.caps.timer_shift;
 }
 
+void syle::cr0_fixed(uint64_t &fixed0, uint64_t &fixed1) noexcept {
+    const auto &caps = host_pool().bsp.host.caps;
+    fixed0 = caps.cr0_fixed0;
+    fixed1 = caps.cr0_fixed1;
+}
+
 void syle::cr4_fixed(uint64_t &fixed0, uint64_t &fixed1) noexcept {
     const auto &caps = host_pool().bsp.host.caps;
     fixed0 = caps.cr4_fixed0;
     fixed1 = caps.cr4_fixed1;
+}
+
+bool syle::tsc_uncertain_ok(unsigned owner, uint64_t limit) noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    const auto &pool = host_pool();
+    if (!owner)
+        return true;
+    if (owner > sizeof(pool.aps) / sizeof(pool.aps[0]))
+        return false;
+    return pool.aps[owner - 1].tsc_uncertainty <= limit;
+#else
+    (void)owner;
+    (void)limit;
+    return true;
+#endif
 }
 
 unsigned syle_hv_selected_vcpu(void) {
@@ -90,6 +111,15 @@ uint8_t syle_hv_timer_shift(void) {
     return syle::timer_shift();
 }
 
+void syle_hv_cr0_fixed(uint64_t *fixed0, uint64_t *fixed1) {
+    uint64_t f0 = 0, f1 = 0;
+    syle::cr0_fixed(f0, f1);
+    if (fixed0)
+        *fixed0 = f0;
+    if (fixed1)
+        *fixed1 = f1;
+}
+
 void syle_hv_cr4_fixed(uint64_t *fixed0, uint64_t *fixed1) {
     uint64_t f0 = 0, f1 = 0;
     syle::cr4_fixed(f0, f1);
@@ -97,6 +127,10 @@ void syle_hv_cr4_fixed(uint64_t *fixed0, uint64_t *fixed1) {
         *fixed0 = f0;
     if (fixed1)
         *fixed1 = f1;
+}
+
+bool syle_hv_tsc_uncertain_ok(unsigned owner, uint64_t limit) {
+    return syle::tsc_uncertain_ok(owner, limit);
 }
 
 bool syle_hv_host_pool_vmcs_selected(const firmware_host_pool *pool, unsigned guest_cpus) {

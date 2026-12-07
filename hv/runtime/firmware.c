@@ -136,8 +136,6 @@ static bool halt_supported;
 #endif
 #include "../guest_mmio_mov.h"
 #include "../firmware_vars_dirty_transaction.h"
-#include "../firmware_dirty_cas.h"
-#include "../firmware_accessed_cas.h"
 #include "../firmware_apic_accessed_transaction.h"
 #include "../firmware_apic_svr_dirty_transaction.h"
 extern bool fwb_kvm_environment(void);
@@ -479,12 +477,6 @@ static bool dirty_admit(void){
  };
  return syle_bsp_dirty_admit(&v);
 }
-static enum fwd_cas_result dirty_cas(void*ctx,uint64_t*p,uint64_t old,uint64_t value){
- (void)ctx;return fwd_atomic_cas(p,old,value);
-}
-static enum fwd_cas_result accessed_cas(void*ctx,uint64_t*p,uint64_t old,uint64_t value){
- (void)ctx;return faa_atomic_cas(p,old,value);
-}
 static bool reg_read(unsigned,uint64_t*);
 static void io_instruction_diag(uint64_t rip);
 static size_t io_instruction_fetch(uint64_t rip,uint8_t bytes[15]);
@@ -535,17 +527,6 @@ static void irq_lvt_diagnose(const struct fmm_memory*m,const struct fat_exit*e){
  fill_pte_walk_view(m,e->linear,e->physical,&v.walk);
  syle_report_irq_lvt_diag(&v);
 }
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_NESTED_VMX)
-/* Legacy profile-selected ordering-only policy. This does not flush caches
- * or establish coherency for assigned DMA devices; an explicit VM/host cache
- * domain contract is still required to replace the profile assumption. */
-static bool guest_cache_barrier(void*ctx){
- (void)ctx;
- __asm__ volatile("mfence":::"memory");
- return true;
-}
-
-#endif
 static bool cache_maintain(void*ctx){
  return syle_vcpu_cache_maintain(ctx,lvn_armed_rip!=0,fwb_cache_allowed,fwb_kvm_maintain);
 }
@@ -561,10 +542,12 @@ static uint64_t cpu_state_identity(void *context){
  return !bad&&current==expected?current:0;
 }
 static bool bind_vcpu_architecture(struct firmware_vcpu_execution *vcpu,uint64_t *page){
+ uint64_t cr0_0=0,cr0_1=0,cr4_0=0,cr4_1=0;
+ syle_hv_cr0_fixed(&cr0_0,&cr0_1);
+ syle_hv_cr4_fixed(&cr4_0,&cr4_1);
  const struct cpu_arch_backend backend={
   .vmcs={page,cpu_state_read,cpu_state_write},.identity=cpu_state_identity,
-  .fixed={host_pool.bsp.host.caps.cr0_fixed0,host_pool.bsp.host.caps.cr0_fixed1,
-   host_pool.bsp.host.caps.cr4_fixed0,host_pool.bsp.host.caps.cr4_fixed1},.controls=&vcpu->mode};
+  .fixed={cr0_0,cr0_1,cr4_0,cr4_1},.controls=&vcpu->mode};
  return syle_vcpu_bind_architecture(&vcpu->state,&backend);
 }
 static bool vcpu_reg_read(uint64_t g[15],unsigned n,uint64_t*v){return cpu_gpr_read(g,n,v,0,cpu_state_read);}
@@ -573,8 +556,10 @@ static bool vcpu_reg_write(uint64_t g[15],unsigned n,uint64_t v){return cpu_gpr_
 static bool reg_write(unsigned n,uint64_t v){return vcpu_reg_write(firmware_vm.bsp.native.gpr,n,v);}
 static bool mode_commit_failed(void){log_text("OVMF.IRQ mode_commit_failed_effects_not_rolled_back_no_reentry\n");if(firmware_vm.bsp.irq_session.ready){firmware_vm.bsp.irq_session.failed=true;fti_quarantine(&firmware_vm.bsp.irq_session.owner);}return false;}
 static bool commit_vcpu_mode(struct cpu_control_state *current,const struct cpu_control_state*n){
- const struct cpu_fixed_bits caps={host_pool.bsp.host.caps.cr0_fixed0,host_pool.bsp.host.caps.cr0_fixed1,
-  host_pool.bsp.host.caps.cr4_fixed0,host_pool.bsp.host.caps.cr4_fixed1};
+ uint64_t cr0_0=0,cr0_1=0,cr4_0=0,cr4_1=0;
+ syle_hv_cr0_fixed(&cr0_0,&cr0_1);
+ syle_hv_cr4_fixed(&cr4_0,&cr4_1);
+ const struct cpu_fixed_bits caps={cr0_0,cr0_1,cr4_0,cr4_1};
  const struct cpu_vmcs_io io={0,cpu_state_read,cpu_state_write};
  const enum cpu_control_result result=cpu_control_commit(current,n,&caps,&io);
  return result==CPU_CONTROL_COMMITTED||(result==CPU_CONTROL_PARTIAL&&mode_commit_failed());
@@ -1247,7 +1232,7 @@ static enum lvs_result nested_native_enter(struct nested_l1_context *ctx,bool fi
 }
 #ifdef SYLE_WINDOWS_GUEST
 static bool nested_pat_valid(uint64_t pat){return win_types(pat,true);}
-static bool nested_ordering_barrier(void){return guest_cache_barrier(0);}
+static bool nested_ordering_barrier(void){return syle_vmem_cache_barrier(0);}
 static bool nested_pmu_rdpmc(struct nested_l1_context *ctx,unsigned cpl,uint64_t *value){
  return gpm_rdpmc(&ctx->l1_native->pmu,ctx->l1_native->pmu_available,ctx->l1_native->gpr[2],
                   cpl,ctx->entry.guest_cr4,value);
@@ -2418,11 +2403,6 @@ static bool firmware_ap_msr_gp(void){
 static bool firmware_ap_failure(const char *step,bool current_exit){
  return syle_ap_failure_report(&firmware_ap,firmware_vm.selected_ap,step,current_exit,rd);
 }
-#ifdef SYLE_WINDOWS_GUEST
-static bool firmware_ap_rdpmc_exit(uint64_t len){
- return syle_ap_rdpmc_exit(&firmware_ap,len,rd,pic_write,firmware_ap_msr_gp);
-}
-#endif
 static struct syle_ap_cpu_exit ap_cpu_exit_view(void){
  return syle_ap_cpu_exit_view(&firmware_ap,syle_mach_active_profile()->win_guest_policy,firmware_vm.smp.handoff,
   rd,wr,de_mode_write,commit_vcpu_mode);
@@ -2499,18 +2479,8 @@ bool firmware_ap_cpuid_query(void *ctx,uint32_t leaf,uint32_t sub,struct cpu_cpu
  };
  return syle_ap_cpuid_query(leaf,sub,out,&ops);
 }
-static bool firmware_ap_tsc_sample(void *ctx,uint64_t *value){
+bool firmware_ap_tsc_sample(void *ctx,uint64_t *value){
  (void)ctx;struct lhc_sample sample;if(!ap_reference(&sample))return false;*value=sample.tsc;return true;
-}
-bool firmware_ap_tsc_exit(const struct cpu_instruction *i){
- const struct cpu_tsc_binding binding={firmware_vm.tsc.origin,
-#ifdef SYLE_WINDOWS_GUEST
- &firmware_ap.tsc_adjustment,
-#else
- 0,
-#endif
- firmware_ap_tsc_sample};
- return cpu_instruction_tsc(i,&firmware_ap_instruction_io,&binding);
 }
 #ifdef SYLE_WINDOWS_GUEST
 static enum cpu_msr_model_result ap_msr_pmu_cb(void *c,uint32_t msr,bool write,uint64_t *operand){
@@ -2648,19 +2618,10 @@ bool firmware_ap_pio_exit(const struct cpu_instruction *i){
  .disk_port=firmware_ap_disk_port,.device=firmware_ap_pio_device};
  return vm_pio_route(i,&firmware_ap_instruction_io,&binding);
 }
-bool firmware_ap_route_tsc(uint64_t reason,uint32_t msr){return ftsc_handles(&firmware_vm.tsc,reason,msr);}
 bool firmware_ap_route_debug_pf(void){
 #ifdef SYLE_DEBUG_L1_PF
  return debug_pf_exit(firmware_vm.selected_ap,&firmware_ap.execution,firmware_ap.last_qual);
 #else
- return false;
-#endif
-}
-bool firmware_ap_route_rdpmc(uint64_t length){
-#ifdef SYLE_WINDOWS_GUEST
- return firmware_ap_rdpmc_exit(length);
-#else
- (void)length;
  return false;
 #endif
 }
@@ -2693,7 +2654,7 @@ static bool firmware_ap_instruction_route(const char **step){
 #else
    false,
 #endif
-   build->win_guest_policy,build->runtime_smp,step);
+   build->win_guest_policy,build->runtime_smp,&firmware_vm.tsc,step);
 }
 
 #if defined(SYLE_HOST_PARALLEL) && defined(SYLE_RUNTIME_PARALLEL)
@@ -2713,8 +2674,7 @@ static bool firmware_ap_tsc_update(void){
  bool uncertain_ok=true;
  bool parallel_invlpg=false;
 #ifdef SYLE_RUNTIME_PARALLEL
- const unsigned owner=fmp_owner(firmware_vm.selected_ap);
- uncertain_ok=!owner||host_pool.aps[owner-1].tsc_uncertainty<=16384;
+ uncertain_ok=syle_hv_tsc_uncertain_ok(fmp_owner(firmware_vm.selected_ap),16384);
  parallel_invlpg=true;
 #endif
  const struct syle_ap_tsc_update_cfg cfg={
@@ -2752,8 +2712,7 @@ static bool ap_pe_tsc_cb(void *c,bool eligible){(void)c;return win_tsc_update(&f
 static bool ap_pe_fail_cb(void *c,const char *step,bool current_exit){(void)c;return firmware_ap_failure(step,current_exit);}
 bool firmware_ap_prepare_entry(unsigned *vector){
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
- const unsigned owner=fmp_owner(firmware_vm.selected_ap);
- const bool tsc_ok=!owner||host_pool.aps[owner-1].tsc_uncertainty<=16384;
+ const bool tsc_ok=syle_hv_tsc_uncertain_ok(fmp_owner(firmware_vm.selected_ap),16384);
 #endif
  const struct syle_ap_prepare_entry_ops ops={
   .handoff=firmware_vm.smp.handoff,.cpu_count=FW_CPU_COUNT,
@@ -3270,7 +3229,7 @@ static struct syle_uefi_legacy_mmio bsp_legacy_mmio(void){
   .vars_region=&firmware_vm.memory->layout.vars,
   .clock_sync=clock_sync,.instruction_diag=io_instruction_diag,
   .id_diag=apic_id_diagnose,.lvt_diag=irq_lvt_diagnose,.commit_failed=mode_commit_failed,
-  .dirty_admit=dirty_admit,.sample=cache_sample,.dirty_cas=dirty_cas,.accessed_cas=accessed_cas,
+  .dirty_admit=dirty_admit,.sample=cache_sample,.dirty_cas=syle_vmem_dirty_cas,.accessed_cas=syle_vmem_accessed_cas,
   .pic_write=pic_write,.irq_write=irq_write,.irq_identity=irq_identity,.observation_ok=syle_diag_ok,
   .trace=log_text,.number=log_hex,
  };

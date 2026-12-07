@@ -21,3 +21,26 @@ bool syle_execution_invalidate(const syle_execution_sync *sync, const void *vm, 
     return syle_execution_quiescent(sync, vm, memory) && root == sync->eptp && sync->invalidate &&
            sync->invalidate(sync->ctx, root);
 }
+
+enum fwd_cas_result syle_vmem_dirty_cas(void *, uint64_t *entry, uint64_t expected, uint64_t desired) {
+    if (!entry || (reinterpret_cast<uintptr_t>(entry) & 7u) || (expected & 0x40u) ||
+        desired != (expected | UINT64_C(0x40)))
+        return FWD_CAS_CONFLICT;
+    return __atomic_compare_exchange_n(entry, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+               ? FWD_CAS_OK
+               : FWD_CAS_CONFLICT;
+}
+
+enum fwd_cas_result syle_vmem_accessed_cas(void *, uint64_t *entry, uint64_t expected, uint64_t desired) {
+    if (!entry || (reinterpret_cast<uintptr_t>(entry) & 7u) || (expected & 0x20u) ||
+        desired != (expected | UINT64_C(0x20)))
+        return FWD_CAS_CONFLICT;
+    return __atomic_compare_exchange_n(entry, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+               ? FWD_CAS_OK
+               : FWD_CAS_CONFLICT;
+}
+
+bool syle_vmem_cache_barrier(void *) {
+    __asm__ volatile("mfence" ::: "memory");
+    return true;
+}

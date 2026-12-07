@@ -185,7 +185,7 @@ extern "C" {
     bool syle_ap_rdpmc_exit(struct firmware_ap_cpu *ap, uint64_t len,
                             bool (*read_field)(uint32_t, uint64_t *),
                             bool (*write_ctx)(void *, uint32_t, uint64_t),
-                            bool (*inject_gp)(void));
+                            void *gp_ctx, bool (*inject_gp)(void *));
 
     struct syle_ap_cache_ops {
             struct firmware_memory *memory;
