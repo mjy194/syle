@@ -11,11 +11,9 @@ static unsigned hit;static bool good=true;static uint64_t length=2;
 uint32_t syle_hv_selected_lane(void){return 0;}
 bool syle_hv_read_lane(uint32_t lane,uint32_t field,uint64_t *value){(void)lane;assert(field==0x440c||field==0x6820);*value=field==0x440c?length:0x202;return good;}
 bool syle_hv_write_lane(uint32_t lane,uint32_t field,uint64_t value){(void)lane;assert(field==0x681e&&value==0x1000+length);return good;}
-static bool write_field(void *ctx,uint32_t field,uint64_t value){(void)ctx;return syle_hv_write_lane(0,field,value);}
-const struct cpu_instruction_io firmware_ap_instruction_io={0,0,write_field,0};
-struct cpu_instruction firmware_ap_instruction(uint64_t len){return (struct cpu_instruction){firmware_ap.execution.native.gpr,0x1000,len,0,firmware_ap.last_reason,0};}
+uint8_t syle_hv_timer_shift(void){return 5;}
+bool syle_firmware_ap_timer(unsigned shift,bool (*write)(uint32_t,uint64_t)){assert(shift==5&&write);hit=52;return good;}
 bool firmware_ap_cpuid_query(void *ctx,uint32_t leaf,uint32_t sub,struct cpu_cpuid_result *out){(void)ctx;(void)leaf;(void)sub;hit=10;*out=(struct cpu_cpuid_result){1,2,3,4};return good;}
-bool firmware_ap_timer_exit(void){hit=52;return good;}
 bool firmware_ap_mmio(void){hit=48;return good;}
 #define SIMPLE(name,code) bool firmware_ap_##name##_exit(uint64_t len,uint64_t q){(void)len;(void)q;hit=code;return good;}
 SIMPLE(cr,28) SIMPLE(cache,54) SIMPLE(debug,29)
@@ -28,7 +26,8 @@ bool firmware_ap_route_tsc(uint64_t reason,uint32_t msr){return reason==16||((re
 bool firmware_ap_route_nested_msr(uint32_t msr){return msr==0x10;}
 bool firmware_ap_route_nested(const struct cpu_instruction *i){assert(i->length==length);hit=23;return good;}
 bool firmware_ap_route_debug_pf(void){hit=100;return good;}
-bool firmware_ap_msr_gp(void){hit=55;return good;}
+struct syle_ap_event_ops;
+bool syle_ap_msr_gp(struct firmware_vcpu_execution *cpu,bool handoff,const struct syle_ap_event_ops *ops){assert(cpu==&firmware_ap.execution&&handoff&&ops);hit=55;return good;}
 bool firmware_ap_route_rdpmc(uint64_t len){assert(len==length);hit=15;return good;}
 static bool firmware_ap_exit(const char **step){
  return syle_route_ap_instruction(&firmware_ap,firmware_vm.smp.handoff,firmware_vm.nested_enabled,false,
@@ -42,7 +41,7 @@ static bool firmware_ap_exit(const char **step){
 
 int main(void){
  firmware_vm.smp.handoff=true;firmware_ap.execution.mode.ia32e=true;firmware_ap.last_rip=0x1000;
- const unsigned reasons[]={10,16,31,32,30,28,54,29,12,40,14,48};
+ const unsigned reasons[]={10,16,31,32,30,28,54,29,12,40,14,48,52};
  const char *step="dispatch.exit_handler";
  for(unsigned n=0;n<sizeof(reasons)/sizeof(reasons[0]);++n){
   firmware_ap.last_reason=reasons[n];hit=0;firmware_ap.execution.native.gpr[2]=0x999;

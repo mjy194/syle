@@ -1,6 +1,9 @@
 #include "../../hvpp/vm/runtime_parallel.hpp"
 #include "../../hvpp/hv/host_pool.h"
 #include "../core/firmware_host_pool.h"
+#ifdef SYLE_NESTED_VMX
+#include "../../hvpp/hv/vmx/nested/vmx_nested_context.h"
+#endif
 extern "C" {
 #include "../core/firmware_vm.h"
 #include "../core/firmware_ap.h"
@@ -47,8 +50,6 @@ bool __wrap_syle_hmp_wait_entry(unsigned lane, lvs_result *out, bool *valid) {
     *valid = true;
     return fault != 2;
 }
-bool syle_ap_discard_backoff(unsigned) { return false; }
-bool syle_ap_is_suspended(unsigned) { return false; }
 bool syle_ap_resume_suspended(unsigned id, bool *keep) {
     if (fault == 3 && id == 2) {
         *keep = false;
@@ -170,6 +171,35 @@ int main() {
         pool.selected = 2;
         assert(syle_hv_selected_lane() == 0u);
         pool.count = saved_count; pool.selected = saved_selected;
+        const uint8_t saved_shift = pool.bsp.host.caps.timer_shift;
+        pool.bsp.host.caps.timer_shift = 7u;
+        assert(syle_hv_timer_shift() == 7u);
+        pool.bsp.host.caps.timer_shift = saved_shift;
     }
+#ifdef SYLE_NESTED_VMX
+    {
+        nested_l1_context nested_slots[3]{};
+        firmware_ap_cpu nested_aps[2]{};
+        nested_aps[0].runnable = true; nested_aps[0].last_reason = 1;
+        nested_aps[1].runnable = true; nested_aps[1].last_reason = 1;
+        firmware_vm nvm{};
+        nvm.aps = nested_aps;
+        nvm.nested = nested_slots;
+        nvm.nested_enabled = true;
+        /* AP 1 has pause_backoff=1: decremented to 0 and skipped this round (not entered). */
+        nested_slots[1].pause_backoff = 1;
+        /* AP 2 becomes suspended after first iteration: removed from continuation batch. */
+        nested_slots[2].entry.suspended = true;
+        pos = 0; fatal = false; fault = 0;
+        assert(syle_vm_run_ap_group(&nvm, 2, 3, false, nullptr));
+        assert(nested_slots[1].pause_backoff == 0);
+        unsigned ap1_enters = 0, ap2_enters = 0;
+        for (unsigned i = 0; i < pos; ++i) {
+            if (trace[i].type == enter && trace[i].id == 1) ++ap1_enters;
+            if (trace[i].type == enter && trace[i].id == 2) ++ap2_enters;
+        }
+        assert(ap1_enters == 0 && ap2_enters == 1);
+    }
+#endif
     std::puts("Runtime AP group: production lane join, settle-all barrier, failed receipts and nested/normal exclusivity PASS");
 }

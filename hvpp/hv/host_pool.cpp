@@ -60,8 +60,16 @@ unsigned syle_hv_host_pool_owner(unsigned guest_cpu, unsigned host_count) {
     return syle::lane_owner(guest_cpu, host_count);
 }
 
+uint8_t syle::timer_shift() noexcept {
+    return host_pool().bsp.host.caps.timer_shift;
+}
+
 uint32_t syle_hv_selected_lane(void) {
     return syle::selected_lane();
+}
+
+uint8_t syle_hv_timer_shift(void) {
+    return syle::timer_shift();
 }
 
 bool syle_hv_host_pool_vmcs_selected(const firmware_host_pool *pool, unsigned guest_cpus) {

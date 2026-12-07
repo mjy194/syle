@@ -4,6 +4,9 @@
 #include "../hv/host_parallel.hpp"
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/core/firmware_vm.h"
+#ifdef SYLE_NESTED_VMX
+#include "../hv/vmx/nested/vmx_nested_context.h"
+#endif
 namespace syle::vm_runtime {
 bool rp_switch_vmcs(uint64_t from, uint64_t to, const syle_rp_switch_ops &ops) noexcept {
     if (!ops.switch_lane)
@@ -34,8 +37,6 @@ extern "C" {
 }
 #ifdef SYLE_RUNTIME_SMP
 extern "C" {
-bool syle_ap_discard_backoff(unsigned);
-bool syle_ap_is_suspended(unsigned);
 bool syle_ap_resume_suspended(unsigned, bool *);
 bool syle_ap_sample_lapic(unsigned);
 void syle_ap_trace_group_slot(unsigned, bool, bool, uint64_t);
@@ -58,6 +59,27 @@ struct ap_group {
     uint64_t reference() const noexcept { return vm.bsp.firmware_apic.reference; }
     firmware_ap_cpu &ap(unsigned id) const noexcept { return vm.aps[id - 1]; }
 
+    bool discard_backoff(unsigned id) const noexcept {
+#ifdef SYLE_NESTED_VMX
+        if (vm.nested_enabled && vm.nested && id < guest_count && vm.nested[id].pause_backoff) {
+            --vm.nested[id].pause_backoff;
+            return true;
+        }
+#else
+        (void)id;
+#endif
+        return false;
+    }
+
+    bool is_suspended(unsigned id) const noexcept {
+#ifdef SYLE_NESTED_VMX
+        return vm.nested_enabled && vm.nested && id < guest_count && vm.nested[id].entry.suspended;
+#else
+        (void)id;
+        return false;
+#endif
+    }
+
     bool pick(unsigned owner, unsigned &selected) const noexcept {
         const unsigned first = owner ? owner : physical_count;
         selected = 0;
@@ -72,7 +94,7 @@ struct ap_group {
             if (++cursor == count)
                 cursor = 0;
             auto &cpu = ap(id);
-            if (syle_ap_discard_backoff(id) || cpu.pause_until > reference())
+            if (discard_backoff(id) || cpu.pause_until > reference())
                 continue;
             if (!cpu.initialized && !cpu.runnable && cpu.halt_if) {
                 uint8_t vector;
@@ -226,7 +248,7 @@ bool run_ap_group(firmware_vm &vm, unsigned physical_count, unsigned guest_count
             if (!id)
                 continue;
             const auto &ap = group.ap(id);
-            if (syle_ap_is_suspended(id) || !ap.runnable || ap.last_reason == 40 || ap.last_reason == 52)
+            if (group.is_suspended(id) || !ap.runnable || ap.last_reason == 40 || ap.last_reason == 52)
                 ids[lane] = 0;
         }
     }

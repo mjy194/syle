@@ -1,4 +1,6 @@
 #include "ap_instruction_route.h"
+#include "entry_adapters.h"
+#include "firmware_dispatch.h"
 #include "hv_access.h"
 
 #ifdef SYLE_AP_NATIVE_ENTRY
@@ -6,9 +8,6 @@ extern "C" {
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/firmware_cpu_mode.h"
 
-extern const cpu_instruction_io firmware_ap_instruction_io;
-cpu_instruction firmware_ap_instruction(uint64_t length);
-bool firmware_ap_timer_exit(void);
 bool firmware_ap_mmio(void);
 bool firmware_ap_route_debug_pf(void);
 bool firmware_ap_cr_exit(uint64_t length, uint64_t qualification);
@@ -25,8 +24,24 @@ bool firmware_ap_route_nested_msr(uint32_t index);
 bool firmware_ap_route_nested(const cpu_instruction *);
 bool firmware_ap_route_invlpg(const uint64_t *, uint64_t rip, uint64_t qualification, unsigned length, bool scaled);
 bool firmware_ap_route_rdpmc(uint64_t length);
-bool firmware_ap_msr_gp(void);
 }
+
+namespace {
+struct ap_gp_ctx {
+    firmware_ap_cpu *ap;
+    bool handoff;
+};
+
+bool ap_read_ctx(void *, uint32_t field, uint64_t *value) {
+    return syle::vm::vmcs_read(field, value);
+}
+
+bool ap_inject_gp(void *raw) {
+    auto &c = *static_cast<ap_gp_ctx *>(raw);
+    const syle_ap_event_ops ops{ap_read_ctx, syle::vm::vmcs_pic_write};
+    return syle_ap_msr_gp(&c.ap->execution, c.handoff, &ops);
+}
+}  // namespace
 
 bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_enabled, bool debug_pf,
                                bool windows_policy, bool runtime_smp, const char **step) {
@@ -38,7 +53,7 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
     auto *gpr = ap->execution.native.gpr;
 
     if (reason == 52)
-        return firmware_ap_timer_exit();
+        return syle_firmware_ap_timer(syle_hv_timer_shift(), syle::vm::vmcs_write);
     if (reason == 48)
         return firmware_ap_mmio();
     if (!reason && debug_pf)
@@ -52,11 +67,14 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
         *step = "dispatch.invalid_length";
         return false;
     }
-    auto instruction = firmware_ap_instruction(length);
+    cpu_instruction instruction{gpr, rip, length, qualification, reason, cr4};
     const auto index = static_cast<uint32_t>(gpr[2]);
     switch (reason) {
-        case 10:
-            return cpu_instruction_cpuid(&instruction, &firmware_ap_instruction_io, firmware_ap_cpuid_query);
+        case 10: {
+            ap_gp_ctx gp_ctx{ap, handoff};
+            const cpu_instruction_io io{&gp_ctx, ap_read_ctx, syle::vm::vmcs_pic_write, ap_inject_gp};
+            return cpu_instruction_cpuid(&instruction, &io, firmware_ap_cpuid_query);
+        }
         case 12:
             return firmware_ap_halt_exit(length);
         case 14:
@@ -94,8 +112,10 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
                     return false;
                 const uint64_t value = (uint64_t(static_cast<uint32_t>(gpr[3])) << 32) |
                                        static_cast<uint32_t>(gpr[0]);
-                if (!fcm_xcr0_write(&ap->execution.native.guest_xcr0, index, value))
-                    return firmware_ap_msr_gp();
+                if (!fcm_xcr0_write(&ap->execution.native.guest_xcr0, index, value)) {
+                    ap_gp_ctx gp_ctx{ap, handoff};
+                    return ap_inject_gp(&gp_ctx);
+                }
                 return (!(flags & 0x10000) || syle::vm::vmcs_write(0x6820, flags & ~UINT64_C(0x10000))) &&
                        syle::vm::vmcs_write(0x681e, rip + length);
             }

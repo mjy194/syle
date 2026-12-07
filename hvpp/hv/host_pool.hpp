@@ -7,4 +7,5 @@ namespace syle {
     bool host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr3, uint64_t cr4) noexcept;
     bool host_pool_planned_field(uint32_t encoding, uint64_t &out) noexcept;
     uint32_t selected_lane() noexcept;
+    uint8_t timer_shift() noexcept;
 }

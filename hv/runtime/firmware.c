@@ -2537,7 +2537,7 @@ static bool ap_cache_sample(void *unused){
  (void)unused;struct lhc_sample sample;return ap_reference(&sample);
 }
 /* Faulting MSR instructions resume at their original RIP. */
-bool firmware_ap_msr_gp(void){
+static bool firmware_ap_msr_gp(void){
  const struct syle_ap_event_ops ops={.read=rd_ctx,.write=pic_write};
  return syle_ap_msr_gp(&firmware_ap.execution,firmware_vm.smp.handoff,&ops);
 }
@@ -2545,9 +2545,6 @@ bool firmware_ap_msr_gp(void){
  * Preparation and switch failures have no current exit to diagnose. */
 static bool firmware_ap_failure(const char *step,bool current_exit){
  return syle_ap_failure_report(&firmware_ap,firmware_vm.selected_ap,step,current_exit,rd);
-}
-bool firmware_ap_timer_exit(void){
- return syle_firmware_ap_timer(host_pool.bsp.host.caps.timer_shift,wr);
 }
 #ifdef SYLE_WINDOWS_GUEST
 static bool firmware_ap_rdpmc_exit(uint64_t len){
@@ -2590,11 +2587,7 @@ bool firmware_ap_pause_exit(uint64_t len){
  return syle_ap_pause_exit(&firmware_ap,len,&ops);
 }
 static bool firmware_ap_instruction_gp(void *ctx){(void)ctx;return firmware_ap_msr_gp();}
-struct cpu_instruction firmware_ap_instruction(uint64_t len){
- return (struct cpu_instruction){firmware_ap.execution.native.gpr,firmware_ap.last_rip,len,
-  firmware_ap.last_qual,firmware_ap.last_reason,firmware_ap.execution.mode.cr4};
-}
-const struct cpu_instruction_io firmware_ap_instruction_io={0,rd_ctx,pic_write,firmware_ap_instruction_gp};
+static const struct cpu_instruction_io firmware_ap_instruction_io={0,rd_ctx,pic_write,firmware_ap_instruction_gp};
 static bool ap_cpuid_base_cb(void *c,uint32_t leaf,uint32_t sub,struct fcp_result *r){
  (void)c;return fcats_query(&cpu,tsc_source_ready(),leaf,sub,r);
 }
@@ -3070,27 +3063,9 @@ _Static_assert(1+HOST_AP_LIMIT<=SYLE_RP_MAX_OWNERS,"runtime parallel owner capac
 
 
 #ifdef SYLE_RUNTIME_PARALLEL
-bool syle_ap_discard_backoff(unsigned id){
-#ifdef SYLE_NESTED_VMX
- if(firmware_vm.nested_enabled&&firmware_vm.nested[id].pause_backoff){
-  firmware_vm.nested[id].pause_backoff--;
-  return true;
- }
-#else
- (void)id;
-#endif
- return false;
-}
-bool syle_ap_is_suspended(unsigned id){
-#ifdef SYLE_NESTED_VMX
- return firmware_vm.nested_enabled&&firmware_vm.nested[id].entry.suspended;
-#else
- (void)id;
- return false;
-#endif
-}
 bool syle_ap_resume_suspended(unsigned id,bool *keep){
- if(syle_ap_is_suspended(id)){
+#ifdef SYLE_NESTED_VMX
+ if(firmware_vm.nested_enabled&&firmware_vm.nested[id].entry.suspended){
   firmware_vm.selected_ap=id;
   if(!firmware_ap_step())return false;
   /* This lane already consumed a nested slice; let the next round pick
@@ -3098,6 +3073,9 @@ bool syle_ap_resume_suspended(unsigned id,bool *keep){
   *keep=false;
   firmware_vm.selected_ap=1;
  }
+#else
+ (void)id;(void)keep;
+#endif
  return true;
 }
 bool syle_ap_sample_lapic(unsigned id){
