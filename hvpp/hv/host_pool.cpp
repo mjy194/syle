@@ -45,6 +45,14 @@ bool syle_hv_host_pool_control_intact(bool host_dirty, uint64_t cr0, uint64_t cr
     return syle::host_pool_control_intact(host_dirty, cr0, cr3, cr4);
 }
 
+unsigned syle::selected_vcpu() noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    return host_pool().selected;
+#else
+    return 0;
+#endif
+}
+
 uint32_t syle::selected_lane() noexcept {
 #ifdef SYLE_HOST_PARALLEL
     const auto &pool = host_pool();
@@ -62,6 +70,10 @@ unsigned syle_hv_host_pool_owner(unsigned guest_cpu, unsigned host_count) {
 
 uint8_t syle::timer_shift() noexcept {
     return host_pool().bsp.host.caps.timer_shift;
+}
+
+unsigned syle_hv_selected_vcpu(void) {
+    return syle::selected_vcpu();
 }
 
 uint32_t syle_hv_selected_lane(void) {

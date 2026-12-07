@@ -14,4 +14,16 @@ namespace syle::hv_runtime {
 
     // Native root resource transitions; guest teardown admission stays outside HV.
     int host_cpus(bool acquire, const sg_memory_ops &, lvn_context &, bool host_dirty, void (*fatal)()) noexcept;
+#ifdef SYLE_HOST_PARALLEL
+    inline unsigned owner(unsigned vcpu_id) noexcept { return fmp_owner(vcpu_id); }
+    inline bool switch_lane(unsigned vcpu_id, uint64_t from, uint64_t to, bool nested) noexcept {
+        return fmp_switch_lane(vcpu_id, from, to, nested);
+    }
+    bool vmcs_batch(nested_vmcs_batch *batch, bool write) noexcept;
+    bool invept(unsigned vcpu_id, uint64_t eptp) noexcept;
+    bool reset_lane(unsigned vcpu_id, uint64_t stack_top, uint64_t fallback_rip) noexcept;
+    lvs_result run_remote(lvs_state &state, const lvs_ops &ops,
+                          lvs_result (*local_run)(unsigned, lvs_state *, const lvs_ops *),
+                          void (*fatal)()) noexcept;
+#endif
 }  // namespace syle::hv_runtime

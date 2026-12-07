@@ -9,6 +9,7 @@ extern "C" {
     struct fmp_cpu;
     struct lvn_context;
     struct firmware_memory;
+    struct nested_vmcs_batch;
     struct syle_hmp_guest_view {
             const struct firmware_memory *memory;
             struct lvn_context *native;
@@ -83,6 +84,13 @@ extern "C" {
                                 enum lvs_result (*local)(unsigned), bool (*safe)(void));
     bool syle_hmp_wait_entry(unsigned owner, enum lvs_result *, bool *);
     void syle_hmp_submit_entry(unsigned owner, unsigned vcpu, unsigned tag);
+    bool syle_hv_vmcs_batch(struct nested_vmcs_batch *batch, bool write);
+    bool syle_hv_invept(unsigned vcpu_id, uint64_t eptp);
+    bool syle_hv_reset_lane(unsigned vcpu_id, uint64_t stack_top, uint64_t fallback_rip);
+    enum lvs_result syle_hv_run_remote(struct lvs_state *state, const struct lvs_ops *ops,
+                                       enum lvs_result (*local_run)(unsigned, struct lvs_state *,
+                                                                    const struct lvs_ops *),
+                                       void (*fatal)(void));
 #endif
 #ifdef __cplusplus
 }

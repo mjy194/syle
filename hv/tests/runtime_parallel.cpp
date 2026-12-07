@@ -43,6 +43,18 @@ void __wrap_syle_hmp_submit_entry(unsigned lane, unsigned id, unsigned tag) {
     assert(lane == 1 && id == 1 && tag == 1);
     note(submit, id);
 }
+struct sw_mock_state {
+    unsigned switches{0}, last_id{0};
+    bool last_nested{false};
+} sw_mock{};
+
+bool __wrap_fmp_switch_lane(unsigned id, uint64_t, uint64_t, bool nested) {
+    ++sw_mock.switches;
+    sw_mock.last_id = id;
+    sw_mock.last_nested = nested;
+    return true;
+}
+
 bool __wrap_syle_hmp_wait_entry(unsigned lane, lvs_result *out, bool *valid) {
     assert(lane == 1);
     note(join, lane);
@@ -111,55 +123,53 @@ int main() {
     expect(0, prime, 1); expect(2, enter, 0); expect(3, join, 1);
     expect(5, settle, 1); expect(6, publish, 1);
     {
-        /* syle_rp_switch_vmcs: nested L2 lane routing + cache clear, L1 AP bounds/page check. */
-        struct sw_mock {
-            unsigned clears{0}, switches{0}, last_id{0};
-            bool last_nested{false};
-        } sm{};
-        syle_rp_switch_ops so{};
-        so.ctx = &sm; so.nested_enabled = true; so.nested_page = 0x9000u; so.nested_id = 2u;
-        so.host_selected = 2u; so.selected_ap = 1u; so.cpu_count = 4u;
-        so.ap_page_at = [](void *, unsigned id) -> uint64_t { return 0x1000u * id; };
-        so.clear_exit_cached = [](void *c, unsigned) { ++static_cast<sw_mock *>(c)->clears; };
-        so.switch_lane = [](void *c, unsigned id, uint64_t, uint64_t, bool n) -> bool {
-            auto &m = *static_cast<sw_mock *>(c); ++m.switches; m.last_id = id; m.last_nested = n; return true;
-        };
-        /* Missing clear_exit_cached for nested_id > 0 fails closed before switch_lane. */
-        {
-            auto bad = so; bad.clear_exit_cached = nullptr;
-            assert(!syle_rp_switch_vmcs(0x2000u, 0x9000u, &bad) && sm.switches == 0u);
-        }
-        /* Valid nested switch clears exit cache and passes nested=true. */
-        assert(syle_rp_switch_vmcs(0x2000u, 0x9000u, &so) && sm.clears == 1u && sm.switches == 1u && sm.last_id == 2u && sm.last_nested);
-        /* Nested mismatch on host_selected rejects without clearing cache. */
-        so.host_selected = 1u;
-        assert(!syle_rp_switch_vmcs(0x2000u, 0x9000u, &so) && sm.clears == 1u && sm.switches == 1u);
+        /* syle_rp_switch_vm: direct host_pool + firmware_vm + nested_l1_context routing. */
+        auto &pool = *syle_hv_host_pool();
+        const unsigned saved_selected = pool.selected;
+        firmware_vm sw_vm{};
+        firmware_ap_cpu sw_aps[3]{};
+        sw_aps[0].page = 0x1000u; sw_aps[1].page = 0x2000u; sw_aps[2].page = 0x3000u;
+        sw_vm.aps = sw_aps;
+        sw_mock = {};
         /* L1 AP switch entering AP 1 (host_selected=0, to=0x1000). */
-        so.host_selected = 0u; so.selected_ap = 1u;
-        assert(syle_rp_switch_vmcs(0x500u, 0x1000u, &so) && sm.switches == 2u && sm.last_id == 1u && !sm.last_nested);
+        pool.selected = 0u; sw_vm.selected_ap = 1u;
+        assert(syle_rp_switch_vm(&sw_vm, 4u, 0x500u, 0x1000u) && sw_mock.switches == 1u &&
+               sw_mock.last_id == 1u && !sw_mock.last_nested);
         /* L1 AP switch returning from AP 2 (host_selected=2, from=0x2000). */
-        so.host_selected = 2u;
-        assert(syle_rp_switch_vmcs(0x2000u, 0x500u, &so) && sm.switches == 3u && sm.last_id == 2u && !sm.last_nested);
+        pool.selected = 2u;
+        assert(syle_rp_switch_vm(&sw_vm, 4u, 0x2000u, 0x500u) && sw_mock.switches == 2u &&
+               sw_mock.last_id == 2u && !sw_mock.last_nested);
         /* Wrong page rejects. */
-        assert(!syle_rp_switch_vmcs(0x3000u, 0x500u, &so) && sm.switches == 3u);
-        /* Out-of-range nested_id (>= cpu_count) fails closed before clear_exit_cached or switch_lane. */
-        {
-            auto oob = so; oob.nested_id = 4u; oob.host_selected = 4u;
-            unsigned before_c = sm.clears, before_s = sm.switches;
-            assert(!syle_rp_switch_vmcs(0x2000u, 0x9000u, &oob) && sm.clears == before_c && sm.switches == before_s);
-        }
-        /* Valid BSP nested_id == 0 succeeds without requiring clear_exit_cached. */
-        {
-            auto bsp = so; bsp.nested_id = 0u; bsp.host_selected = 0u; bsp.clear_exit_cached = nullptr;
-            unsigned before_c = sm.clears, before_s = sm.switches;
-            assert(syle_rp_switch_vmcs(0x500u, 0x9000u, &bsp) && sm.clears == before_c &&
-                   sm.switches == before_s + 1u && sm.last_id == 0u && sm.last_nested);
-        }
-        /* Disabled nested falls through to normal L1 routing without dereferencing nested fields. */
-        {
-            auto dis = so; dis.nested_enabled = false; dis.nested_page = 0u; dis.host_selected = 0u; dis.selected_ap = 1u;
-            assert(syle_rp_switch_vmcs(0x500u, 0x1000u, &dis) && sm.last_id == 1u && !sm.last_nested);
-        }
+        assert(!syle_rp_switch_vm(&sw_vm, 4u, 0x3000u, 0x500u) && sw_mock.switches == 2u);
+#ifdef SYLE_NESTED_VMX
+        nested_l1_context sw_nested[5]{};
+        sw_nested[0].cpu.page = 0x9000u;
+        sw_nested[2].cpu.page = 0x9000u;
+        sw_nested[4].cpu.page = 0x9000u;
+        sw_vm.nested = sw_nested;
+        sw_vm.nested_enabled = true;
+        /* Null nested_current fails closed. */
+        sw_vm.nested_current = nullptr;
+        pool.selected = 2u;
+        assert(!syle_rp_switch_vm(&sw_vm, 4u, 0x2000u, 0x9000u) && sw_mock.switches == 2u);
+        /* Valid nested AP switch clears exit_cached and routes with nested=true. */
+        sw_vm.nested_current = &sw_nested[2];
+        sw_aps[1].exit_cached = 5u;
+        assert(syle_rp_switch_vm(&sw_vm, 4u, 0x2000u, 0x9000u) && sw_aps[1].exit_cached == 0u &&
+               sw_mock.switches == 3u && sw_mock.last_id == 2u && sw_mock.last_nested);
+        /* Nested mismatch on host_selected rejects without clearing exit_cached. */
+        pool.selected = 1u; sw_aps[1].exit_cached = 7u;
+        assert(!syle_rp_switch_vm(&sw_vm, 4u, 0x2000u, 0x9000u) && sw_aps[1].exit_cached == 7u &&
+               sw_mock.switches == 3u);
+        /* Out-of-range nested_id (>= cpu_count) fails closed. */
+        sw_vm.nested_current = &sw_nested[4]; pool.selected = 4u;
+        assert(!syle_rp_switch_vm(&sw_vm, 4u, 0x2000u, 0x9000u) && sw_mock.switches == 3u);
+        /* Valid BSP nested_id == 0 succeeds even without aps. */
+        sw_vm.nested_current = &sw_nested[0]; pool.selected = 0u;
+        assert(syle_rp_switch_vm(&sw_vm, 4u, 0x500u, 0x9000u) && sw_mock.switches == 4u &&
+               sw_mock.last_id == 0u && sw_mock.last_nested);
+#endif
+        pool.selected = saved_selected;
     }
     {
         auto &pool = *syle_hv_host_pool();

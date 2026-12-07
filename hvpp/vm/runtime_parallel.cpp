@@ -2,33 +2,59 @@
 #include "hv_access.h"
 #include "../hv/host_mp.hpp"
 #include "../hv/host_parallel.hpp"
+#include "../hv/host_pool.hpp"
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/core/firmware_vm.h"
 #ifdef SYLE_NESTED_VMX
 #include "../hv/vmx/nested/vmx_nested_context.h"
 #endif
 namespace syle::vm_runtime {
-bool rp_switch_vmcs(uint64_t from, uint64_t to, const syle_rp_switch_ops &ops) noexcept {
-    if (!ops.switch_lane)
-        return false;
-    if (ops.nested_enabled && ops.nested_page &&
-        (from == ops.nested_page || to == ops.nested_page)) {
-        if (ops.host_selected != ops.nested_id || ops.nested_id >= ops.cpu_count)
+bool switch_vmcs(firmware_vm &vm, unsigned cpu_count, uint64_t from, uint64_t to) noexcept {
+    const unsigned host_selected = syle::selected_vcpu();
+#ifdef SYLE_NESTED_VMX
+    if (vm.nested_enabled) {
+        if (!vm.nested_current || !vm.nested)
             return false;
-        if (ops.nested_id) {
-            if (!ops.clear_exit_cached)
+        const uint64_t nested_page = vm.nested_current->cpu.page;
+        if (nested_page && (from == nested_page || to == nested_page)) {
+            const unsigned nested_id = static_cast<unsigned>(vm.nested_current - vm.nested);
+            if (host_selected != nested_id || nested_id >= cpu_count)
                 return false;
-            ops.clear_exit_cached(ops.ctx, ops.nested_id);
+            if (nested_id) {
+                if (!vm.aps)
+                    return false;
+                vm.aps[nested_id - 1].exit_cached = 0;
+            }
+            return syle::hv_runtime::switch_lane(nested_id, from, to, true);
         }
-        return ops.switch_lane(ops.ctx, ops.nested_id, from, to, true);
     }
-    if (!ops.ap_page_at)
+#endif
+    if (!vm.aps)
         return false;
-    const bool returning = ops.host_selected != 0u;
-    const unsigned id = returning ? ops.host_selected : ops.selected_ap;
-    if (!id || id >= ops.cpu_count || ops.ap_page_at(ops.ctx, id) != (returning ? from : to))
+    const bool returning = host_selected != 0u;
+    const unsigned id = returning ? host_selected : vm.selected_ap;
+    if (!id || id >= cpu_count || vm.aps[id - 1].page != (returning ? from : to))
         return false;
-    return ops.switch_lane(ops.ctx, id, from, to, false);
+    return syle::hv_runtime::switch_lane(id, from, to, false);
+}
+
+void l1_group_run(firmware_vm &vm, unsigned cpu_count, __uint128_t mask, lvs_result *bsp_result,
+                  lvs_result (*local_run)(unsigned)) noexcept {
+    syle_hmp_job jobs[SYLE_HMP_MAX_LANES]{};
+    for (unsigned id = 1; id < cpu_count; ++id)
+        if (mask & (static_cast<__uint128_t>(1) << id))
+            jobs[id] = syle_hmp_job{.active = true, .valid_exit = false, .vcpu = id, .tag = 1, .result = LVS_BAD_STATE};
+    jobs[0].active = bsp_result != nullptr;
+    if (!syle_hmp_native_group(jobs, cpu_count, local_run, syle_vm_host_safe))
+        syle_vm_host_fatal();
+    __uint128_t entered = 1;
+    for (unsigned id = 1; id < cpu_count; ++id)
+        if (jobs[id].valid_exit)
+            entered |= static_cast<__uint128_t>(1) << id;
+    if (bsp_result)
+        *bsp_result = jobs[0].result;
+    if (jobs[0].valid_exit)
+        syle_rp_fixed_overlap(&vm.bsp.native, vm.aps, cpu_count, entered, false);
 }
 }  // namespace syle::vm_runtime
 
@@ -302,7 +328,16 @@ bool syle_vm_run_ap_group(firmware_vm *vm, unsigned physical_count, unsigned gue
     return vm && syle::vm_runtime::run_ap_group(*vm, physical_count, guest_count, trace_latency, bsp_outcome);
 }
 #endif
-bool syle_rp_switch_vmcs(uint64_t from, uint64_t to, const syle_rp_switch_ops *ops) {
-    return ops && syle::vm_runtime::rp_switch_vmcs(from, to, *ops);
+bool syle_rp_switch_vm(firmware_vm *vm, unsigned cpu_count, uint64_t from, uint64_t to) {
+    return vm && syle::vm_runtime::switch_vmcs(*vm, cpu_count, from, to);
+}
+
+void syle_rp_l1_group_run(firmware_vm *vm, unsigned cpu_count, __uint128_t mask,
+                          lvs_result *bsp_result, lvs_result (*local_run)(unsigned)) {
+    if (!vm) {
+        syle_vm_host_fatal();
+        return;
+    }
+    syle::vm_runtime::l1_group_run(*vm, cpu_count, mask, bsp_result, local_run);
 }
 }

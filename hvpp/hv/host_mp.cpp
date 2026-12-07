@@ -1056,4 +1056,61 @@ bool syle_hmp_native_group(syle_hmp_job *jobs, unsigned count, lvs_result (*loca
         jobs[0].valid_exit = !(reason >> 16);
     return true;
 }
+
+namespace syle::hv_runtime {
+    bool vmcs_batch(nested_vmcs_batch *batch, bool write) noexcept {
+#ifdef SYLE_NESTED_VMX
+        return fmp_call(fmp_owner(host_pool.selected), write ? FMP_WRITE_BATCH : FMP_READ_BATCH,
+                        reinterpret_cast<uintptr_t>(batch), 0);
+#else
+        (void)batch;
+        (void)write;
+        return false;
+#endif
+    }
+
+    bool invept(unsigned vcpu_id, uint64_t eptp) noexcept {
+        return syle_hmp_owner_invept(fmp_owner(vcpu_id), eptp);
+    }
+
+    bool reset_lane(unsigned vcpu_id, uint64_t stack_top, uint64_t fallback_rip) noexcept {
+        const unsigned lane = fmp_owner(vcpu_id);
+        return lane ? fmp_call(lane, FMP_RESET, 0, 0)
+                    : fwh_program_reset(&host_pool.bsp.host, stack_top, fallback_rip);
+    }
+
+    lvs_result run_remote(lvs_state &state, const lvs_ops &ops,
+                          lvs_result (*local_run)(unsigned, lvs_state *, const lvs_ops *),
+                          void (*fatal)()) noexcept {
+        const unsigned selected = host_pool.selected;
+        const unsigned lane = fmp_owner(selected);
+        if (!lane)
+            return local_run ? local_run(selected, &state, &ops) : LVS_BAD_STATE;
+        lvs_result result = LVS_BAD_STATE;
+        bool valid = false;
+        syle_hmp_submit_entry(lane, selected, 0);
+        if (!syle_hmp_wait_entry(lane, &result, &valid) && fatal)
+            fatal();
+        return result;
+    }
+}  // namespace syle::hv_runtime
+
+bool syle_hv_vmcs_batch(struct nested_vmcs_batch *batch, bool write) {
+    return syle::hv_runtime::vmcs_batch(batch, write);
+}
+
+bool syle_hv_invept(unsigned vcpu_id, uint64_t eptp) {
+    return syle::hv_runtime::invept(vcpu_id, eptp);
+}
+
+bool syle_hv_reset_lane(unsigned vcpu_id, uint64_t stack_top, uint64_t fallback_rip) {
+    return syle::hv_runtime::reset_lane(vcpu_id, stack_top, fallback_rip);
+}
+
+enum lvs_result syle_hv_run_remote(struct lvs_state *state, const struct lvs_ops *ops,
+                                   enum lvs_result (*local_run)(unsigned, struct lvs_state *,
+                                                                const struct lvs_ops *),
+                                   void (*fatal)(void)) {
+    return state && ops ? syle::hv_runtime::run_remote(*state, *ops, local_run, fatal) : LVS_BAD_STATE;
+}
 #endif
