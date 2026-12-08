@@ -73,7 +73,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_fwcfg_transaction.c
     ${hv}/firmware_preemption_resume.c
     ${hv}/firmware_cmos.c
-    ${hv}/linux_rtc.c
+    ${hvpp}/vm/devices/rtc.cpp
     ${hv}/firmware_active_cpu.c
     ${hv}/firmware_apic_guard.c
     ${hv}/firmware_timer_100m.c
@@ -81,8 +81,8 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vcpu/events.cpp
     ${hv}/firmware_cpu_profile.c
     ${hvpp}/vm/devices/pio_adapters.cpp
-    ${hv}/linux_host_clock_hv.c
-    ${hv}/linux_host_clock_native.c
+    ${hvpp}/hv/host_clock_hv.cpp
+    ${hvpp}/hv/host_clock_native.cpp
     ${hv}/firmware_clock_reference_native.c
     ${hv}/mach_profile_backing.c
     ${hvpp}/vm/bsp_runtime.cpp
@@ -107,7 +107,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_timer_div2to1.c
     ${hv}/firmware_clock_apic_transaction.c
     ${PROJECT_BINARY_DIR}/fo-rom.S
-    ${hv}/linux_external_irq.c
+    ${hvpp}/vm/external_irq.cpp
     ${hv}/firmware_timer_irq_owner.c
     ${hv}/firmware_timer_irq_import.c
     ${hv}/firmware_timer_irq_route.c
@@ -138,15 +138,15 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_mmio_memory.c
     ${hvpp}/vm/vmem/mmio_memory.cpp
     ${hv}/firmware_active_cpu_tsc.c
-    ${hv}/linux_microcode_model.c
-    ${hv}/linux_cpu_commit.c
-    ${hv}/linux_vcpu_policy.c
+    ${hvpp}/vm/vcpu/microcode_model.cpp
+    ${hvpp}/vm/vcpu/cpu_commit.cpp
+    ${hvpp}/vm/vcpu/policy.cpp
     ${hv}/firmware_boot_invlpg.c
     ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hvpp}/vm/devices/linux_port80.cpp
-    ${hv}/linux_pic04_runtime.c
-    ${hv}/pic_master_04_glue.c
-    ${hv}/guest_wait.c
+    ${hvpp}/vm/devices/pic/pic04_runtime.cpp
+    ${hvpp}/vm/devices/pic/pic_master_04_glue.cpp
+    ${hvpp}/vm/guest_wait.cpp
     ${hv}/runtime/firmware_gp_policy.c
     ${hvpp}/mach/pci_passthrough.cpp
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
@@ -198,7 +198,7 @@ set_property(SOURCE
     ${hv}/firmware_fwcfg_target.c
     ${hv}/firmware_preemption_resume.c
     ${hv}/firmware_cmos.c
-    ${hv}/linux_rtc.c
+    ${hvpp}/vm/devices/rtc.cpp
     ${hv}/firmware_active_cpu.c
     ${hv}/firmware_apic_guard.c
     ${hv}/firmware_timer_100m.c
@@ -208,8 +208,8 @@ set_property(SOURCE
     ${hv}/firmware_cpu_profile.c
     ${hvpp}/vm/devices/pic/masked.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
-    ${hv}/linux_host_clock_hv.c
-    ${hv}/linux_host_clock_native.c
+    ${hvpp}/hv/host_clock_hv.cpp
+    ${hvpp}/hv/host_clock_native.cpp
     ${hv}/firmware_clock_reference_native.c
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE

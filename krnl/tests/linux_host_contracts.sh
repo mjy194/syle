@@ -92,9 +92,9 @@ sh hv/tests/firmware_managed_lifecycle.sh
 sh hv/tests/machine_control.sh
 sh hv/tests/hv_multi_vendor.sh
 for n in firmware_memory firmware_mmio_memory firmware_pause firmware_tsc_read firmware_disk virtio_rw; do sh "krnl/tests/$n.sh"; done
-run cpu krnl/tests/linux_cpu_commit.c hv/linux_cpu_commit.c hv/linux_vcpu_policy.c
+run cpu krnl/tests/linux_cpu_commit.c hvpp/vm/vcpu/cpu_commit.cpp hvpp/vm/vcpu/policy.cpp
 run gs krnl/tests/linux_gs_commit.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
-run linux_vcpu_policy host-tests/linux_vcpu_policy.c hv/linux_vcpu_policy.c
+run linux_vcpu_policy host-tests/linux_vcpu_policy.c hvpp/vm/vcpu/policy.cpp
 run linux_vcpu_msr host-tests/linux_vcpu_msr.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run state krnl/host-tests/linux_vcpu_state.c hvpp/vm/vcpu/state.cpp hvpp/hv/hvcpu.cpp
 run backend -DLVB_HOST_TEST krnl/host-tests/linux_vcpu_backend.c hvpp/hv/vmx/vmx_native.cpp
@@ -102,7 +102,7 @@ run msr-bank krnl/host-tests/linux_msr_bank.c hvpp/vm/vcpu/msr.cpp hvpp/vm/vcpu/
 run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.cpp
 run uart-model-io krnl/tests/linux_uart_model_io.c hvpp/vm/devices/pio_adapters.cpp hvpp/vm/devices/uart/model.cpp hvpp/vm/devices/legacy_isa.cpp hvpp/vm/devices/pit/channel2.cpp hvpp/vm/devices/pit/channel0.cpp hvpp/vm/devices/pic/master.cpp hvpp/vm/devices/pic/masked.cpp hvpp/vm/devices/uart/runtime.cpp
 run uart-runtime krnl/tests/linux_uart_runtime.c hvpp/vm/devices/uart/runtime.cpp hvpp/vm/devices/pio_adapters.cpp  hvpp/vm/devices/uart/model.cpp hvpp/vm/devices/legacy_isa.cpp hvpp/vm/devices/pit/channel2.cpp hvpp/vm/devices/pit/channel0.cpp hvpp/vm/devices/pic/master.cpp hvpp/vm/devices/pic/masked.cpp
-run external-irq krnl/tests/linux_external_irq.c hv/linux_external_irq.c
+run external-irq krnl/tests/linux_external_irq.c hvpp/vm/external_irq.cpp
 sh krnl/tests/guest_apic.sh
 sh hv/tests/runtime_priority.sh
 sh hv/tests/lapic_handoff.sh

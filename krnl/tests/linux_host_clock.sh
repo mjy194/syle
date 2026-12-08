@@ -11,5 +11,5 @@ python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,add
 ASAN_OPTIONS=detect_leaks=0 "$b/domain"
 python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,address ../hv/linux_host_clock_source.c tests/linux_host_clock_source.c -o "$b/source"
 ASAN_OPTIONS=detect_leaks=0 "$b/source"
-python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,address ../hv/linux_host_clock_hv.c tests/linux_host_clock_hv.c -o "$b/hv"
+python3 tools/host_cc.py -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,address ../hvpp/hv/host_clock_hv.cpp tests/linux_host_clock_hv.c -o "$b/hv"
 ASAN_OPTIONS=detect_leaks=0 "$b/hv"

@@ -39,12 +39,12 @@ build/fdisk-active-tsc.o: ../hv/firmware_active_cpu_tsc.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-active-tsc.o
 
-build/fdisk-microcode.o: ../hv/linux_microcode_model.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
-build/fdisk-cpu-commit.o: ../hv/linux_cpu_commit.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
-build/fdisk-linux-policy.o: ../hv/linux_vcpu_policy.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fdisk-microcode.o: ../hvpp/vm/vcpu/microcode_model.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
+build/fdisk-cpu-commit.o: ../hvpp/vm/vcpu/cpu_commit.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
+build/fdisk-linux-policy.o: ../hvpp/vm/vcpu/policy.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-microcode.o build/fdisk-cpu-commit.o build/fdisk-linux-policy.o build/fdisk-linux-gs.o
 
 # Preserve loader bounds; debugging sections are not guest runtime bytes.
