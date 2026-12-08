@@ -3,6 +3,9 @@
 #include "../firmware_mmio_memory.h"
 #include "../../hvpp/vm/vcpu/events.h"
 #include "firmware_gp_history.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Restricted firmware policy, not the general #GP event interface. */
 struct fbg_exit {uint64_t rip,rsp,idtr,idt_limit,gdtr,gdt_limit,flags;};
 /* Only unsupported RDMSR CE. Caller authenticates actual CPL0 VM exit31,
@@ -14,4 +17,7 @@ bool fbg_inject(struct vcpu_gp_event*,struct fbg_history*,const struct fmm_memor
 /* Requires actual host-restored exit after the pending injection. Timer/EPT
  * and ambiguous receipts stop, rather than clearing and retrying an event. */
 bool fbg_after(struct vcpu_gp_event*,uint32_t reason,uint32_t vectoring,uint32_t interruption,void*,bool(*)(void*,uint32_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

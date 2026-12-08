@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200112L
 #ifdef SYLE_WINDOWS_GUEST
 #include "../../hv/firmware_mmio_memory.h"
@@ -10,16 +11,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #define COUNT (FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES)
 #define BASE UINT64_C(0x100000000)
-struct heap {unsigned char*bytes;bool used[COUNT];unsigned allocs,live,maps,wbs,releases;
+struct heap {unsigned char*bytes;bool used[COUNT];unsigned allocs,live,maps,wbs,releases,reclaimed_ram;
  unsigned fail_alloc,fail_map,fail_wb,fail_free,duplicate_at,bad_at,unaligned_map;
  uint64_t bad_value;};
 static unsigned idx(uint64_t p){assert(p>=BASE&&p<BASE+(uint64_t)COUNT*4096&&!(p&4095));return (unsigned)((p-BASE)/4096);}
+static void reclaim_zeroed_ram(struct heap*h,unsigned upto){
+ if(upto>FWM_RAM_PAGES)upto=FWM_RAM_PAGES;
+ if(upto>h->reclaimed_ram){
+  (void)madvise(h->bytes+(size_t)h->reclaimed_ram*4096,(size_t)(upto-h->reclaimed_ram)*4096,MADV_DONTNEED);
+  h->reclaimed_ram=upto;
+ }
+}
 static uint64_t alloc(void*x){struct heap*h=x;unsigned n=++h->allocs;
  if(n==h->fail_alloc)return 0;
  if(n==h->duplicate_at)return BASE;
  if(n==h->bad_at)return h->bad_value;
+ if(n>4096&&n<=FWM_RAM_PAGES&&((n-1)&4095u)==0)reclaim_zeroed_ram(h,n-1);
+ else if(n==FWM_RAM_PAGES+1)reclaim_zeroed_ram(h,FWM_RAM_PAGES);
  assert(n<=COUNT&&!h->used[n-1]);h->used[n-1]=true;h->live++;return BASE+(uint64_t)(n-1)*4096;
 }
 static bool release(void*x,uint64_t p){struct heap*h=x;unsigned i=idx(p);assert(h->used[i]);h->releases++;if(i+1==h->fail_free)return false;h->used[i]=false;h->live--;return true;}
@@ -122,7 +133,8 @@ static void check_paging_policy(struct firmware_memory*m,struct fmm_memory f){
 }
 int main(void){
  struct heap*h=calloc(1,sizeof*h);struct firmware_memory*m=calloc(1,sizeof*m);assert(h&&m);
- assert(!posix_memalign((void**)&h->bytes,4096,(size_t)COUNT*4096));
+ h->bytes=mmap(NULL,(size_t)COUNT*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+ assert(h->bytes!=MAP_FAILED);
  unsigned char code[65536],vars[4096];memset(code,0x90,sizeof code);memset(vars,0xcc,sizeof vars);
  struct sg_memory_ops o={h,alloc,release,map,wb};
  assert(fwm_prepare(m,&o,code,sizeof code,vars,sizeof vars,36));
@@ -246,7 +258,7 @@ int main(void){
  put(m,0x88c0,UINT64_C(0x1000000000)|0x63);
  assert(!fmm_device_access(&f,high,4,false,48,0x581,high,UINT64_C(0x1000000000),0,UINT64_C(0x1000000000)));
 #endif
- assert(fwm_release(m));free(h->bytes);free(h);free(m);
+ assert(fwm_release(m));assert(!munmap(h->bytes,(size_t)COUNT*4096));free(h);free(m);
  puts("Windows NX and high PCI MMIO EPT evidence PASS");return 0;
 #endif
  /* Decode from ROM bytes, not an exit-supplied instruction length. */
@@ -335,6 +347,6 @@ int main(void){
  f.efer=0xd00;assert(!fmm_fetch(&f,0,b));f.efer=0x500;
  f.cs_ar=0xc09b;assert(!fmm_fetch(&f,0,b));f.cs_ar=0xa09b;
  m->quarantined=true;assert(!fmm_fetch(&f,0,b));m->quarantined=false;
- assert(fwm_release(m)&&!h->live);assert(!fmm_fetch(&f,0,b));free(h->bytes);free(h);free(m);
+ assert(fwm_release(m)&&!h->live);assert(!fmm_fetch(&f,0,b));assert(!munmap(h->bytes,(size_t)COUNT*4096));free(h);free(m);
  puts("firmware MMIO memory: owned RAM/ROM fetch, strict walks, MMIO evidence PASS");return 0;
 }

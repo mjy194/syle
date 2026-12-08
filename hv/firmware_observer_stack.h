@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_OBSERVER_STACK_H
 #define SYLE_FIRMWARE_OBSERVER_STACK_H
 #include "firmware_mmio_memory.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 #ifndef FOS_MAX_FRAMES
 #define FOS_MAX_FRAMES 4u
 #endif
@@ -16,4 +19,7 @@ struct fos_result {struct fos_frame frames[FOS_MAX_FRAMES];unsigned count;
 bool fos_read_word(const struct fmm_memory*,uint64_t va,uint64_t*value);
 bool fos_observe(const struct fmm_memory*,uint64_t rbp,uint64_t rsp,bool top,
  struct fos_result*);
+#ifdef __cplusplus
+}
+#endif
 #endif

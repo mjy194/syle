@@ -147,7 +147,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/pic/pic04_runtime.cpp
     ${hvpp}/vm/devices/pic/pic_master_04_glue.cpp
     ${hvpp}/vm/guest_wait.cpp
-    ${hv}/runtime/firmware_gp_policy.c
+    ${hvpp}/vm/vcpu/firmware_gp_policy.cpp
     ${hvpp}/mach/pci_passthrough.cpp
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
     ${hvpp}/pci_pt_policy.cpp
@@ -263,7 +263,6 @@ set_property(SOURCE
 
 set_property(SOURCE
     ${hv}/mach_profile.c
-    ${hv}/runtime/firmware_gp_policy.c
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_BOOT_LINUX)
 

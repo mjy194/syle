@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Pure host-testable byte trace, no clocks/budgets/timer or guest operations.
  * Caller-owned stable disjoint buffer, capacity<=2MiB, fresh serialized state.
  * Sink false may have emitted a prefix: never retry that invocation. Native
@@ -33,4 +36,7 @@ bool fot_defer(struct fot_trace*);
 bool fot_text(struct fot_trace*,const char*,size_t);
 bool fot_hex(struct fot_trace*,uint64_t);
 bool fot_flush(struct fot_trace*);
+#ifdef __cplusplus
+}
+#endif
 #endif

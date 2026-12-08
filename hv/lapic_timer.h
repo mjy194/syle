@@ -2,6 +2,9 @@
 #define SYLE_LAPIC_TIMER_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Experimental virtual one-shot/optional periodic timer: one undivided tick = 1024 host TSC
  * ticks. This is NOT a claim about physical APIC/bus frequency or VMX ticks.
@@ -62,4 +65,7 @@ bool lapic_timer_reload(const struct lapic_timer *t, uint64_t now,
                          unsigned shift, uint32_t *ticks);
 /* pin bit6 and exit bit22 must BOTH be settable and clearable. */
 bool lapic_timer_caps(uint64_t pin_caps, uint64_t exit_caps);
+#ifdef __cplusplus
+}
+#endif
 #endif
