@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include "acpi_tables.h"
 #include "../vm_profile.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Minimal read-only legacy fw_cfg probe, NOT a complete QEMU platform.
  * Optional FFC_NO_KERNEL_BLOBS adds only LE32 zero size keys17/8/b/14,
  * declaring absent external setup/kernel/initrd/cmdline payloads, NOT a boot
@@ -42,4 +45,7 @@ bool ffc_io(struct ffc_state*,uint16_t port,unsigned width,bool input,uint64_t *
 /* Non-string scalar VMX IO only. REP/string IO must use a separately reviewed
  * guest-memory transaction; this adapter deliberately rejects both. */
 bool ffc_exit(struct ffc_state*,uint64_t qualification,uint64_t *rax);
+#ifdef __cplusplus
+}
+#endif
 #endif

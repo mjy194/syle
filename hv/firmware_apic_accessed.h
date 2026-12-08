@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_APIC_ACCESSED_H
 #include "firmware_clock_apic_transaction.h"
 #include "firmware_dirty_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct faa_entry {uint64_t gpa,value,token;};
 struct faa_plan {
  const struct fmm_memory *live_memory;const struct fat_exit *live_exit;
@@ -21,4 +24,7 @@ bool faa_capture(const struct fmm_memory*,const struct fat_exit*,const uint64_t 
 bool faa_validate(const struct faa_plan*,bool after_accessed);
 enum fwd_cas_result faa_compare_set(const struct faa_plan*,void*,
  enum fwd_cas_result(*compare_set)(void*,uint64_t*,uint64_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

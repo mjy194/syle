@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_TIMER_IRQ_ROUTE_H
 #define SYLE_FIRMWARE_TIMER_IRQ_ROUTE_H
 #include "firmware_timer_irq_import.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* HOST ONLY routing envelope, not protection against direct source access.
  * Caller must route EVERY source sample/config write through this owner before
  * enabling transfer. Snapshot checks detect, but cannot prevent, bypass writes.
@@ -21,4 +24,7 @@ bool ftirt_sample(struct ftirt_route*,uint64_t reference,void*,ftirt_legacy);
 /* Guarded legacy entry point: forbidden once retired; must be used by all old
  * call paths. Failure is permanent; source is never sampled on that rejection. */
 bool ftirt_legacy_sample(struct ftirt_route*,uint64_t reference,void*,ftirt_legacy);
+#ifdef __cplusplus
+}
+#endif
 #endif

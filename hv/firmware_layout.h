@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Pure address plan only. No allocation, mapping, VMX or firmware execution.
  * GPA permissions describe the intended backing. VARS writes must be trapped
  * for flash emulation, not silently treated as ordinary writable RAM.
@@ -25,4 +28,7 @@ struct fwl_plan {
  */
 bool fwl_plan_build(const struct fwl_request*,struct fwl_plan*);
 bool fwl_contains(const struct fwl_region*,uint64_t address,uint64_t size);
+#ifdef __cplusplus
+}
+#endif
 #endif

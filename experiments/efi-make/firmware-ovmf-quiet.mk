@@ -11,5 +11,5 @@ $(FQ_KERNEL): $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(fi
 .PHONY: firmware-ovmf-quiet
 firmware-ovmf-quiet: $(FQ_KERNEL)
 
-build/fq-firmware_irq_lvt_same.o: ../hv/firmware_irq_lvt.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_irq_lvt_same.o: ../hvpp/vm/irq/firmware_irq_lvt.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@

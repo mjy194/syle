@@ -16,8 +16,8 @@ $(FQ_KERNEL): $(filter-out build/k-exceptions-asm.o,$(KCOMMON)) $(KRUNTIME) $(fi
 .PHONY: firmware-ovmf-quiet
 firmware-ovmf-quiet: $(FQ_KERNEL)
 
-build/fq-firmware_irq_lvt_same.o: ../hv/firmware_irq_lvt.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_irq_lvt_same.o: ../hvpp/vm/irq/firmware_irq_lvt.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
 
 build/fq-firmware_cmos_index_read.o: ../hvpp/vm/devices/firmware_cmos_access.cpp | build
 	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -c $< -o $@
@@ -37,17 +37,17 @@ build/fq-firmware_fwcfg_bootmenu.o: ../hvpp/vm/devices/firmware_fwcfg.cpp | buil
 
 build/fq-firmware_tsc_read.o: ../hv/firmware_tsc_read.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
-build/fq-firmware_active_cpu_tsc.o: ../hv/firmware_active_cpu_tsc.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fq-firmware_active_cpu_tsc.o: ../hvpp/vm/vcpu/firmware_active_cpu_tsc.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
 
 build/fq-firmware_observer_stack.o: ../hv/firmware_observer_stack.c | build
 	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
 
 # Synthetic host bridge complete readonly256B view; observation profile only.
-build/fq-firmware_pci_enum.o: ../hv/firmware_pci_probe.c | build
-	$(CC) $(KFLAGS) -I../krnl -DFPI_HOSTBRIDGE_READONLY_CONFIG -DFPI_HOSTBRIDGE_ENUM_NO_RESOURCES -c $< -o $@
+build/fq-firmware_pci_enum.o: ../hvpp/vm/devices/firmware_pci_probe.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -DFPI_HOSTBRIDGE_READONLY_CONFIG -DFPI_HOSTBRIDGE_ENUM_NO_RESOURCES -c $< -o $@
 
 build/fq-firmware_piix_pm_sci.o: ../hvpp/vm/devices/firmware_piix_pm.cpp | build
 	$(CXX) $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@
-build/fq-firmware_pmtimer_sci.o: ../hv/firmware_pmtimer.c | build
-	$(CC) $(KFLAGS) -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@
+build/fq-firmware_pmtimer_sci.o: ../hvpp/vm/devices/firmware_pmtimer.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -DSYLE_FPM_SCI_CONTROL -c $< -o $@

@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_TIMER_DIV2TO1_H
 #define SYLE_FIRMWARE_TIMER_DIV2TO1_H
 #include "firmware_timer_100m_mmio.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Explicit opt-in virtual-platform experiment, not Intel/QEMU equivalence.
  * Exact observed masked periodic initialFFFFFFFF/LVT30005/DCR0/div2 -> DCRB/div1.
  * 10MHz reference yields100ns observation granularity, NOT10ns sampling.
@@ -14,4 +17,7 @@
  * Default ft100_mmio_access armed-divider rejection remains unchanged. */
 enum ft100_result ft100_mmio_redivide_2_to_1(struct ft100_mmio*,uint64_t epoch,
  uint64_t reference,bool enabled,unsigned width,uint32_t value);
+#ifdef __cplusplus
+}
+#endif
 #endif

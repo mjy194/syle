@@ -5,7 +5,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_layout.c" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/mach/mach_mem.cpp" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" "$here/../../hvpp/vm/vmem/mmio_memory.cpp" "$here/../../hv/firmware_fwcfg_target.c" "$here/firmware_fwcfg_target.c" -o "$tmp/test"
+ "$here/../../hvpp/vm/vmem/firmware_layout.cpp" "$here/../../hv/firmware_memory.c" "$here/../../hvpp/mach/mach_mem.cpp" "$here/../../hvpp/hv/page_resources.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hv/firmware_mmio_memory.c" "$here/../../hvpp/vm/vmem/mmio_memory.cpp" "$here/../../hvpp/vm/devices/firmware_fwcfg_target.cpp" "$here/firmware_fwcfg_target.c" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
- -c "$here/../../hv/firmware_fwcfg_target.c" -o "$tmp/memory.o"
+${CXX:-c++} -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -ffreestanding -fno-builtin \
+ -c "$here/../../hvpp/vm/devices/firmware_fwcfg_target.cpp" -o "$tmp/memory.o"

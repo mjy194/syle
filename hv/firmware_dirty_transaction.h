@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_DIRTY_TRANSACTION_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* HOST ONLY: callbacks are a reviewed ownership/snapshot boundary, not proof
  * supplied by this pure state machine. No native CAS, VMX or integration. */
 struct fwd_plan { uint64_t leaf_entry_gpa,leaf_value,rip,next_rip,rflags; };
@@ -27,4 +30,7 @@ struct fwd_state { bool failed,consumed,dirty_changed,complete; };
  * sample may update clock/event bookkeeping only, never guest memory/VMCS,
  * page tables or mappings; post-sample failure after CAS stays terminal. */
 bool fwd_apply(struct fwd_state*,bool exclusive,bool secondary_c2_verified,void*,const struct fwd_ops*);
+#ifdef __cplusplus
+}
+#endif
 #endif

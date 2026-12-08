@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -DLRTC_FIRMWARE_COLD_BOOT "$here/../../hv/firmware_cmos.c" "$here/../../hv/firmware_cmos_memory.c" "$here/../../hv/firmware_layout.c" "$here/../../hvpp/vm/devices/rtc.cpp" "$here/firmware_cmos.c" -o "$tmp/test"
+python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -DLRTC_FIRMWARE_COLD_BOOT "$here/../../hvpp/vm/devices/firmware_cmos.cpp" "$here/../../hvpp/vm/devices/firmware_cmos_memory.cpp" "$here/../../hvpp/vm/vmem/firmware_layout.cpp" "$here/../../hvpp/vm/devices/rtc.cpp" "$here/firmware_cmos.c" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 cat > "$tmp/default.c" <<'SRC'
 #include "linux_rtc.h"
@@ -13,4 +13,4 @@ int main(void){struct lrtc_state s={0};uint64_t g[15]={15};g[3]=0x70;assert(lrtc
 SRC
 python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -I"$here/../../hv" "$tmp/default.c" "$here/../../hvpp/vm/devices/rtc.cpp" -o "$tmp/default"
 "$tmp/default"
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin -c "$here/../../hv/firmware_cmos.c" -o "$tmp/model.o"
+${CXX:-c++} -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -ffreestanding -fno-builtin -c "$here/../../hvpp/vm/devices/firmware_cmos.cpp" -o "$tmp/model.o"

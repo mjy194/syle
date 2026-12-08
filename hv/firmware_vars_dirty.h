@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_VARS_DIRTY_H
 #include "firmware_vars_rom.h"
 #include "firmware_dirty_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct fvd_entry {uint64_t gpa,value,token;};
 struct fvd_plan {
  const struct fmm_memory *live_memory;const struct fat_exit *live_exit;
@@ -31,4 +34,7 @@ bool fvd_validate(const struct fvd_plan*,bool after_dirty);
  * Transaction owner must permanently latch on any non-OK or later failure. */
 enum fwd_cas_result fvd_compare_set(const struct fvd_plan*,void*,
  enum fwd_cas_result(*compare_set)(void*,uint64_t*,uint64_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

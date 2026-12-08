@@ -2,6 +2,9 @@
 #define SYLE_VMX_IO_INSTRUCTION_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Match a scalar IN/OUT instruction against VMX I/O exit qualification.
  * Supports byte/dword or 66-prefixed word forms in 32/64-bit operand-default
  * code. Caller proves mode, privilege, DX port (for non-immediate forms),
@@ -17,4 +20,7 @@ static inline bool vmx_scalar_io_encoding(uint64_t q,unsigned len,const uint8_t*
  if(imm){if(((q>>16)&0xffff)>255||at>=len||b[at++]!=(uint8_t)(q>>16))return false;}
  return at==len;
 }
+#ifdef __cplusplus
+}
+#endif
 #endif

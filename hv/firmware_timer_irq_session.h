@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_TIMER_IRQ_SESSION_H
 #include "firmware_timer_irq_owner.h"
 #include "linux_external_irq.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* HOST ONLY. Native caller must bind these identities to the actual selected
  * VMCS and its exact assembly entry attempt. Outcome parameters are evidence
  * inputs, NOT authenticated/proven by this model. No receipt whitelist growth.
@@ -27,4 +30,7 @@ enum ftis_result ftis_after(struct ftis_session*,uint64_t domain,uint64_t vmcs,
  void*,lei_write);
 /* Host-only retirement after independently committed EOI, not a MMIO txn. */
 bool ftis_eoi(struct ftis_session*,uint64_t domain,uint64_t vmcs);
+#ifdef __cplusplus
+}
+#endif
 #endif

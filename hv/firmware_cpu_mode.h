@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_CPU_MODE_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Pure restricted tiny-ROM mode-transition model, not a general x86 emulator.
  * Guest read shadows only; caller must apply hardware fixed bits, update VMCS
  * EFER.LMA and VM-entry IA32e together, and fail-stop on partial commit.
@@ -22,4 +25,7 @@ static inline bool fcm_xcr0_write(uint32_t *bank,uint32_t index,uint64_t value){
 #endif
 enum fcm_register { FCM_CR0,FCM_CR3,FCM_CR4,FCM_EFER };
 bool fcm_write(const struct cpu_control_state*,uint64_t ram_size,enum fcm_register,uint64_t,struct cpu_control_state*);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -3,8 +3,8 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- "$here/../../hv/firmware_timer_100m.c" "$here/../../hv/firmware_timer_100m_mmio.c" "$here/../../hv/firmware_timer_div2to1.c" "$here/firmware_timer_div2to1.c" -o "$tmp/test"
+python3 "$here/../../tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+ "$here/../../hvpp/vm/irq/firmware_timer_100m.cpp" "$here/../../hvpp/vm/irq/firmware_timer_100m_mmio.cpp" "$here/../../hvpp/vm/irq/firmware_timer_div2to1.cpp" "$here/firmware_timer_div2to1.c" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
- -c "$here/../../hv/firmware_timer_div2to1.c" -o "$tmp/mmio.o"
+${CXX:-c++} -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -ffreestanding -fno-builtin \
+ -c "$here/../../hvpp/vm/irq/firmware_timer_div2to1.cpp" -o "$tmp/mmio.o"

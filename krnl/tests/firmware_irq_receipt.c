@@ -10,7 +10,7 @@ int main(void){
  e.vectoring=0x7fffffff;assert(fir_classify(&i,&e)==FIR_ACCEPTED);
  e.vectoring|=0x80000000;assert(fir_classify(&i,&e)==FIR_UNKNOWN);e.vectoring=0;
  for(unsigned r=0;r<64;r++){
-  e.reason=r;bool accept=r==10||r==14||r==16||r==28||r==29||r==30||r==31||r==32||r==40||r==12||r==48||r==52;
+  e.reason=r;bool accept=r==10||r==14||r==15||r==55||r==16||r==28||r==29||r==30||r==31||r==32||r==40||r==12||r==48||r==52;
   assert(fir_classify(&i,&e)==(accept?FIR_ACCEPTED:FIR_UNKNOWN));
  }
  for(unsigned r=0x21;r<=0x22;r++){e.reason=0x80000000u|r;assert(fir_classify(&i,&e)==FIR_NO_ENTRY);}

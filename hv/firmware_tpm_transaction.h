@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_TPM_TRANSACTION_H
 #define SYLE_FIRMWARE_TPM_TRANSACTION_H
 #include "firmware_apic_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct ftt_state { bool failed; };
 /* Explicit Syle TPM-absent contract, NOT full QEMU TPM behavior/security.
  * Single serialized stopped vCPU; immutable owned RAM/CODE/page tables through
@@ -15,4 +18,7 @@ struct ftt_state { bool failed; };
 enum fat_result ftt_mmio(struct ftt_state*,uint64_t native_gpr[15],
  const struct fmm_memory*,const struct fat_exit*,bool exclusive,void*,
  bool(*write)(void*,uint32_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

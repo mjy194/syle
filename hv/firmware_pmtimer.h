@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_PMTIMER_H
 #include <stdint.h>
 #include <stdbool.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Immutable per-VM capabilities; platform tables must advertise the same
  * PM1 control, timer IRQ and S5 sleep type. No Guest identity is consulted. */
 struct fpm_features { bool sci_control,timer_irq,s5; uint8_t s5_type; };
@@ -20,4 +23,7 @@ bool fpm_config(struct fpm_state*,unsigned off,unsigned width,bool write,uint32_
 /* B008 timer reads; optional PM1 status/enable and SCI/S5 control are
  * admitted by the immutable features supplied at initialization. */
 bool fpm_io(struct fpm_state*,uint64_t epoch,uint64_t ref,unsigned port,unsigned width,bool input,uint32_t*);
+#ifdef __cplusplus
+}
+#endif
 #endif

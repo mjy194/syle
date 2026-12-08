@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_CPU_MODE_DE_H
 #define SYLE_FIRMWARE_CPU_MODE_DE_H
 #include "firmware_cpu_mode.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Independent opt-in DE configuration only; NOT debug virtualization.
  * Caller supplies real host CPUID leaf1 and actual VMCS guest DEBUGCTL/DR7 and
  * primary controls under exclusive ownership. All MOV-DR exits must STOP,
@@ -15,4 +18,7 @@
 struct fcmd_gate {uint32_t host_leaf1_edx;uint64_t primary_controls,debugctl,dr7,pending_debug,entry_controls,exit_controls,cr4_fixed0,cr4_fixed1;};
 bool fcmd_write(const struct cpu_control_state*,uint64_t ram_size,enum fcm_register,
  uint64_t value,const struct fcmd_gate*,struct cpu_control_state*);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -21,7 +21,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/work.cpp
     ${hvpp}/mach/mach_ram_adapter.cpp
     ${hvpp}/vm/guest_control.cpp
-    ${hv}/firmware_layout.c
+    ${hvpp}/vm/vmem/firmware_layout.cpp
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
@@ -64,84 +64,84 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/vmx/cpu_native.cpp
     ${hvpp}/hv/native/host_fault.S
     ${hvpp}/hv/vmx/cpu_entry.S
-    ${hv}/firmware_lint0_quiet.c
-    ${hv}/firmware_platform_id.c
-    ${hv}/firmware_port92.c
-    ${hv}/firmware_cpuhp_absent.c
-    ${hv}/firmware_cmos_memory.c
-    ${hv}/firmware_fwcfg_target.c
-    ${hv}/firmware_fwcfg_transaction.c
-    ${hv}/firmware_preemption_resume.c
-    ${hv}/firmware_cmos.c
+    ${hvpp}/vm/irq/firmware_lint0_quiet.cpp
+    ${hvpp}/vm/devices/firmware_platform_id.cpp
+    ${hvpp}/vm/devices/firmware_port92.cpp
+    ${hvpp}/vm/devices/firmware_cpuhp_absent.cpp
+    ${hvpp}/vm/devices/firmware_cmos_memory.cpp
+    ${hvpp}/vm/devices/firmware_fwcfg_target.cpp
+    ${hvpp}/vm/devices/firmware_fwcfg_transaction.cpp
+    ${hvpp}/vm/irq/firmware_preemption_resume.cpp
+    ${hvpp}/vm/devices/firmware_cmos.cpp
     ${hvpp}/vm/devices/rtc.cpp
-    ${hv}/firmware_active_cpu.c
-    ${hv}/firmware_apic_guard.c
-    ${hv}/firmware_timer_100m.c
-    ${hv}/firmware_timer_100m_mmio.c
+    ${hvpp}/vm/vcpu/firmware_active_cpu.cpp
+    ${hvpp}/vm/irq/firmware_apic_guard.cpp
+    ${hvpp}/vm/irq/firmware_timer_100m.cpp
+    ${hvpp}/vm/irq/firmware_timer_100m_mmio.cpp
     ${hvpp}/vm/vcpu/events.cpp
-    ${hv}/firmware_cpu_profile.c
+    ${hvpp}/vm/vcpu/firmware_cpu_profile.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hvpp}/hv/host_clock_hv.cpp
     ${hvpp}/hv/host_clock_native.cpp
-    ${hv}/firmware_clock_reference_native.c
+    ${hvpp}/hv/clock_reference_native.cpp
     ${hv}/mach_profile_backing.c
     ${hvpp}/vm/bsp_runtime.cpp
     ${hv}/runtime/firmware_runtime.cpp
     ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
-    ${hv}/firmware_pmtimer.c
-    ${hv}/firmware_cache_kvm_native.c
+    ${hvpp}/vm/devices/firmware_pmtimer.cpp
+    ${hvpp}/hv/cache_kvm_native.cpp
     ${hvpp}/vm/vcpu/ext/cache.cpp
-    ${hv}/firmware_tpm_absent.c
-    ${hv}/firmware_tpm_transaction.c
-    ${hv}/firmware_vars_rom.c
-    ${hv}/firmware_dirty_transaction.c
-    ${hv}/firmware_dirty_cas.c
-    ${hv}/firmware_vars_dirty.c
-    ${hv}/firmware_vars_dirty_transaction.c
-    ${hv}/firmware_accessed_cas.c
-    ${hv}/firmware_apic_accessed.c
-    ${hv}/firmware_apic_accessed_transaction.c
-    ${hv}/firmware_apic_svr_dirty.c
-    ${hv}/firmware_apic_svr_dirty_transaction.c
-    ${hv}/firmware_timer_div2to1.c
-    ${hv}/firmware_clock_apic_transaction.c
+    ${hvpp}/vm/devices/firmware_tpm_absent.cpp
+    ${hvpp}/vm/devices/firmware_tpm_transaction.cpp
+    ${hvpp}/vm/devices/firmware_vars_rom.cpp
+    ${hvpp}/vm/vmem/firmware_dirty_transaction.cpp
+    ${hvpp}/vm/vmem/firmware_dirty_cas.cpp
+    ${hvpp}/vm/devices/firmware_vars_dirty.cpp
+    ${hvpp}/vm/devices/firmware_vars_dirty_transaction.cpp
+    ${hvpp}/vm/vmem/firmware_accessed_cas.cpp
+    ${hvpp}/vm/irq/firmware_apic_accessed.cpp
+    ${hvpp}/vm/irq/firmware_apic_accessed_transaction.cpp
+    ${hvpp}/vm/irq/firmware_apic_svr_dirty.cpp
+    ${hvpp}/vm/irq/firmware_apic_svr_dirty_transaction.cpp
+    ${hvpp}/vm/irq/firmware_timer_div2to1.cpp
+    ${hvpp}/vm/irq/firmware_clock_apic_transaction.cpp
     ${PROJECT_BINARY_DIR}/fo-rom.S
     ${hvpp}/vm/external_irq.cpp
-    ${hv}/firmware_timer_irq_owner.c
-    ${hv}/firmware_timer_irq_import.c
-    ${hv}/firmware_timer_irq_route.c
-    ${hv}/firmware_timer_irq_session.c
-    ${hv}/firmware_timer_irq_session_import.c
-    ${hv}/firmware_irq_receipt.c
-    ${hv}/firmware_irq_native_evidence.c
-    ${hv}/firmware_timer_irq_delivery.c
-    ${hv}/firmware_irq_window.c
-    ${hv}/firmware_irq_apic.c
-    ${hv}/firmware_irq_cr8.c
-    ${hv}/firmware_irq_cr8_write.c
-    ${hv}/firmware_cpu_mode_de.c
-    ${hv}/firmware_active_cpu_de.c
-    ${hv}/firmware_debug_read.c
-    ${hv}/firmware_irq_lvt.c
+    ${hvpp}/vm/irq/firmware_timer_irq_owner.cpp
+    ${hvpp}/vm/irq/firmware_timer_irq_import.cpp
+    ${hvpp}/vm/irq/firmware_timer_irq_route.cpp
+    ${hvpp}/vm/irq/firmware_timer_irq_session.cpp
+    ${hvpp}/vm/irq/firmware_timer_irq_session_import.cpp
+    ${hvpp}/vm/irq/firmware_irq_receipt.cpp
+    ${hvpp}/vm/irq/firmware_irq_native_evidence.cpp
+    ${hvpp}/vm/irq/firmware_timer_irq_delivery.cpp
+    ${hvpp}/vm/irq/firmware_irq_window.cpp
+    ${hvpp}/vm/irq/firmware_irq_apic.cpp
+    ${hvpp}/vm/irq/firmware_irq_cr8.cpp
+    ${hvpp}/vm/irq/firmware_irq_cr8_write.cpp
+    ${hvpp}/vm/vcpu/firmware_cpu_mode_de.cpp
+    ${hvpp}/vm/vcpu/firmware_active_cpu_de.cpp
+    ${hvpp}/vm/vcpu/firmware_debug_read.cpp
+    ${hvpp}/vm/irq/firmware_irq_lvt.cpp
     ${hvpp}/vm/devices/firmware_cmos_access.cpp
     ${hvpp}/vm/devices/firmware_fwcfg.cpp
     ${hv}/firmware_tsc_read.c
-    ${hv}/firmware_pci_probe.c
+    ${hvpp}/vm/devices/firmware_pci_probe.cpp
     ${hvpp}/vm/devices/pci_serial.cpp
     ${hv}/firmware_halt.c
     ${hv}/firmware_pause.c
-    ${hv}/firmware_code_rom.c
+    ${hvpp}/vm/devices/firmware_code_rom.cpp
     ${hvpp}/vm/vcpu/msr.cpp
     ${hv}/firmware_boot_cpu.c
     ${hv}/firmware_cpu_mode.c
     ${hv}/firmware_mmio_memory.c
     ${hvpp}/vm/vmem/mmio_memory.cpp
-    ${hv}/firmware_active_cpu_tsc.c
+    ${hvpp}/vm/vcpu/firmware_active_cpu_tsc.cpp
     ${hvpp}/vm/vcpu/microcode_model.cpp
     ${hvpp}/vm/vcpu/cpu_commit.cpp
     ${hvpp}/vm/vcpu/policy.cpp
-    ${hv}/firmware_boot_invlpg.c
+    ${hvpp}/vm/vcpu/firmware_boot_invlpg.cpp
     ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hvpp}/vm/devices/linux_port80.cpp
     ${hvpp}/vm/devices/pic/pic04_runtime.cpp
@@ -152,7 +152,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
     ${hvpp}/pci_pt_policy.cpp
     ${hvpp}/hv/pci_pt_hw.cpp
-    ${hv}/firmware_ramfb.c
+    ${hvpp}/vm/devices/firmware_ramfb.cpp
     ${hvpp}/vm/devices/ramfb_config.cpp
     ${hv}/firmware_display.c
 )
@@ -165,7 +165,7 @@ set_property(SOURCE
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
-    ${hv}/firmware_layout.c
+    ${hvpp}/vm/vmem/firmware_layout.cpp
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
@@ -190,33 +190,33 @@ set_property(SOURCE
     LINUX_GUEST_PROBE)
 
 set_property(SOURCE
-    ${hv}/firmware_lint0_quiet.c
-    ${hv}/firmware_platform_id.c
-    ${hv}/firmware_port92.c
-    ${hv}/firmware_cpuhp_absent.c
-    ${hv}/firmware_cmos_memory.c
-    ${hv}/firmware_fwcfg_target.c
-    ${hv}/firmware_preemption_resume.c
-    ${hv}/firmware_cmos.c
+    ${hvpp}/vm/irq/firmware_lint0_quiet.cpp
+    ${hvpp}/vm/devices/firmware_platform_id.cpp
+    ${hvpp}/vm/devices/firmware_port92.cpp
+    ${hvpp}/vm/devices/firmware_cpuhp_absent.cpp
+    ${hvpp}/vm/devices/firmware_cmos_memory.cpp
+    ${hvpp}/vm/devices/firmware_fwcfg_target.cpp
+    ${hvpp}/vm/irq/firmware_preemption_resume.cpp
+    ${hvpp}/vm/devices/firmware_cmos.cpp
     ${hvpp}/vm/devices/rtc.cpp
-    ${hv}/firmware_active_cpu.c
-    ${hv}/firmware_apic_guard.c
-    ${hv}/firmware_timer_100m.c
-    ${hv}/firmware_timer_100m_mmio.c
+    ${hvpp}/vm/vcpu/firmware_active_cpu.cpp
+    ${hvpp}/vm/irq/firmware_apic_guard.cpp
+    ${hvpp}/vm/irq/firmware_timer_100m.cpp
+    ${hvpp}/vm/irq/firmware_timer_100m_mmio.cpp
     ${hvpp}/vm/vmem/guest_mmio_mov.cpp
     ${hvpp}/vm/vcpu/events.cpp
-    ${hv}/firmware_cpu_profile.c
+    ${hvpp}/vm/vcpu/firmware_cpu_profile.cpp
     ${hvpp}/vm/devices/pic/masked.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hvpp}/hv/host_clock_hv.cpp
     ${hvpp}/hv/host_clock_native.cpp
-    ${hv}/firmware_clock_reference_native.c
+    ${hvpp}/hv/clock_reference_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE
     LRTC_FIRMWARE_COLD_BOOT)
 
 set_property(SOURCE
-    ${hv}/firmware_fwcfg_transaction.c
+    ${hvpp}/vm/devices/firmware_fwcfg_transaction.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     FFC_RAMFB
     SYLE_FIRMWARE_PROBE
@@ -239,12 +239,12 @@ set_property(SOURCE
     SYLE_FIRMWARE_IRQ_FIXTURE)
 
 set_property(SOURCE
-    ${hv}/firmware_cache_kvm_native.c
+    ${hvpp}/hv/cache_kvm_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_CACHE_KVM_FIXTURE)
 
 set_property(SOURCE
-    ${hv}/firmware_clock_apic_transaction.c
+    ${hvpp}/vm/irq/firmware_clock_apic_transaction.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_EXPERIMENTAL_DIV2_TO_1)
 
@@ -256,7 +256,7 @@ set_property(SOURCE
     FFC_BOOT_MENU_DEFAULT)
 
 set_property(SOURCE
-    ${hv}/firmware_pci_probe.c
+    ${hvpp}/vm/devices/firmware_pci_probe.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     FPI_HOSTBRIDGE_READONLY_CONFIG
     FPI_HOSTBRIDGE_ENUM_NO_RESOURCES)

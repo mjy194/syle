@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_TIMER_100M_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* NONDEFAULT pure prototype. Explicit virtual APIC bus 100MHz, reference
  * 10MHz Hv#1 counter. This is not a physical-APIC or calibrated-TSC claim.
  * Owner must independently admit reference and epoch continuity. Fresh
@@ -22,4 +25,7 @@ enum ft100_result ft100_sample(struct ft100*,uint64_t epoch,uint64_t reference,u
  * Unknown bound must NOT call this API or enter. Permit only strictly before
  * expiry, including fractional 100ns boundaries. Invalid bounds fail closed. */
 bool ft100_entry_before(const struct ft100*,uint64_t latest_reference);
+#ifdef __cplusplus
+}
+#endif
 #endif

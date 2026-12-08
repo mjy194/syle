@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Read-only virtual IA32_PLATFORM_ID for the exact synthetic Intel signature
  * 0x0600. Platform class0 occupies bits52:50; all other bits are zero.
  * No host RDMSR, writable state or write API. Caller separately validates
@@ -21,4 +24,7 @@ bool fpid_apply(struct fpid_state*,uint32_t signature,bool intel_vendor,
  uint64_t native_gpr[15],uint64_t rip,unsigned length,unsigned cpl,uint32_t reason,
  const uint8_t *instruction,size_t available,bool exclusive,void *ctx,
  bool (*write)(void*,uint32_t field,uint64_t value));
+#ifdef __cplusplus
+}
+#endif
 #endif

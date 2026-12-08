@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_VARS_DIRTY_TRANSACTION_H
 #define SYLE_FIRMWARE_VARS_DIRTY_TRANSACTION_H
 #include "firmware_vars_dirty.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Caller-owned STATIC/heap context, zero initially; persistent one-shot, never
  * reset after fwd is entered. Only the nondefault cache fixture wires native callbacks. Plan holds host-only pointers.
  * Each successful probe command needs a distinct fresh context, not reuse. */
@@ -22,4 +25,7 @@ enum fat_result fvdt_apply(struct fvdt_state*,struct fvr_state*,uint64_t gpr[15]
  const struct fmm_memory*,const struct fat_exit*,bool exclusive,bool c2_verified,void*,
  bool(*sample)(void*),enum fwd_cas_result(*cas)(void*,uint64_t*,uint64_t,uint64_t),
  bool(*write)(void*,uint32_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

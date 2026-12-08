@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_FWCFG_TARGET_H
 #define SYLE_FIRMWARE_FWCFG_TARGET_H
 #include "firmware_mmio_memory.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Snapshot lifetime: single stopped vCPU, immutable owned mappings and page
  * tables until commit completes. Caller must not expose pointer to guest.
  * No writes occur here. Commit is irreversible: after byte copies start, any
@@ -13,4 +16,7 @@ struct fft_plan { uint8_t *bytes; uint64_t gpa; unsigned count; };
  * This is not a global check of every guest page table.
  * False leaves plan unchanged. Caller handles REP/DF/instruction admission. */
 bool fft_prepare(const struct fmm_memory*,uint64_t linear,unsigned count,uint64_t rip,struct fft_plan*);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_IRQ_CR8_H
 #define SYLE_FIRMWARE_IRQ_CR8_H
 #include "firmware_irq_apic.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* HOST-ONLY strict MOV RAX,CR8 (44 0f20 c0), fetched from owned executable
  * memory. No host CR8 access, EOI, accounting or TPR write. Snapshot/owned
  * memory stays immutable under exclusive stopped-vCPU ownership throughout.
@@ -14,4 +17,7 @@
 enum fat_result fir8_read(struct fag_state*,struct ftis_session*,uint64_t[15],
  const struct fmm_memory*,const struct fat_exit*,unsigned length,bool exclusive,
  void*,lei_write);
+#ifdef __cplusplus
+}
+#endif
 #endif

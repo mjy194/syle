@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_TIMER_IRQ_OWNER_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* HOST-ONLY, independent opt-in state machine. Fixed vector32, unmasked
  * periodic initial10000000/div1; 100MHz bus, 10MHz reference. No configuration,
  * VMCS, IRQ delivery, guest APIC or receipt proof. Single serialized owner;
@@ -34,4 +37,7 @@ bool fti_eoi(struct fti_owner*);
  * and periodic phase. Only while no entry reservation is in flight. */
 bool fti_mask(struct fti_owner*,bool);
 void fti_quarantine(struct fti_owner*);
+#ifdef __cplusplus
+}
+#endif
 #endif

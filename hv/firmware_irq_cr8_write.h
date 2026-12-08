@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_IRQ_CR8_WRITE_H
 #define SYLE_FIRMWARE_IRQ_CR8_WRITE_H
 #include "firmware_irq_apic.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Independent host-only exact MOV CR8,RAX (44 0f22 c0), reason28/q8/len4.
  * Input RAX must be <=15; unsupported #GP cases reject without effects, not
  * fake exception injection. Successful write sets TPR=RAX<<4: low nibble ZERO
@@ -13,4 +16,7 @@
 enum fat_result fir8_write(struct fag_state*,struct ftis_session*,uint64_t[15],
  const struct fmm_memory*,const struct fat_exit*,unsigned length,bool exclusive,
  void*,lei_write);
+#ifdef __cplusplus
+}
+#endif
 #endif

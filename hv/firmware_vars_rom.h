@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_VARS_ROM_H
 #define SYLE_FIRMWARE_VARS_ROM_H
 #include "firmware_apic_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct fvr_state { uint64_t address; uint8_t original,stage; bool ready,failed; };
 /* Fixed pinned4MiB layout, first64KiB VARS block, cold non-SMM/non-SEV profile
  * admitted by caller. Scan original bytes for first non00/50/70, with owned
@@ -20,4 +23,7 @@ enum fat_result fvr_mmio_traced(struct fvr_state*,uint64_t[15],const struct fmm_
  const struct fat_exit*,bool,void*,bool(*)(void*,uint32_t,uint64_t),struct fvr_trace*);
 enum fat_result fvr_mmio(struct fvr_state*,uint64_t native_gpr[15],const struct fmm_memory*,
  const struct fat_exit*,bool exclusive,void*,bool(*write)(void*,uint32_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

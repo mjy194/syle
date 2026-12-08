@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_IRQ_RECEIPT_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Pure host model, NOT a provider/authenticator of native evidence.
  * Caller binds immutable identities to selected VMCS and actual entry attempt.
  * 'accepted' means injected external IRQ crossed vector-delivery phase, NOT
@@ -19,4 +22,7 @@ enum fir_result {FIR_UNKNOWN,FIR_NO_ENTRY,FIR_ACCEPTED};
  * profile_admitted excludes unsupported UINTR/PT/TAPT and async forwarding.
  * Valid-bit-clear vectoring payload is undefined and deliberately ignored. */
 enum fir_result fir_classify(const struct fir_identity*,const struct fir_evidence*);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -9,8 +9,8 @@ defines=
 if [ "$profile" = windows ]; then defines=-DSYLE_WINDOWS_GUEST; fi
 ${CC:-cc} $defines -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
  -c "$here/../firmware_memory.c" -o "$tmp/memory.o"
-${CC:-cc} $defines -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
- -c "$here/../firmware_layout.c" -o "$tmp/layout.o"
+${CXX:-c++} $defines -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+ -c "$here/../../hvpp/vm/vmem/firmware_layout.cpp" -o "$tmp/layout.o"
 ${CXX:-c++} $defines -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
  -c "$here/../../hvpp/vm/vcpu/state.cpp" -o "$tmp/state.o"
 ${CXX:-c++} $defines -std=c++20 -fno-exceptions -fno-rtti \

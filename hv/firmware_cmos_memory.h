@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_CMOS_MEMORY_H
 #define SYLE_FIRMWARE_CMOS_MEMORY_H
 #include "firmware_memory.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define FCMI_ABOVE16_HIGH ((FWM_RAM_MIB-16u)/16u)
 /* Read-only size facts for the fixed cold-boot firmware platform. This pure
  * model validates a layout, NOT allocation/ownership or native execution.
@@ -18,4 +21,7 @@ bool fcmi_init(struct fcmi_state*,const struct fwl_plan*);
  * policy; IO layer separately admits index-port/NMI latch and read direction.
  * False leaves output unchanged. No data-write API. */
 bool fcmi_read(const struct fcmi_state*,uint8_t index,uint8_t*out);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_APIC_GUARD_H
 #define SYLE_FIRMWARE_APIC_GUARD_H
 #include "../hvpp/vm/vcpu/guest_apic.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Independent active-xAPIC guarded register profile.
  * This model has no time source, timer start, IPI or interrupt injection.
  * The explicit routed ExtINT contract delegates its PIC source and delivery
@@ -25,4 +28,7 @@ bool fag_init(struct fag_state*);
 bool fag_valid(const struct fag_state*);
 bool fag_base(struct fag_state*,bool write,uint64_t *value);
 bool fag_mmio(struct fag_state*,uint64_t offset,unsigned width,bool write,uint32_t *value);
+#ifdef __cplusplus
+}
+#endif
 #endif

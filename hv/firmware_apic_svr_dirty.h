@@ -2,6 +2,9 @@
 #define SYLE_FIRMWARE_APIC_SVR_DIRTY_H
 #include "firmware_clock_apic_transaction.h"
 #include "firmware_dirty_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct fsd_entry {uint64_t gpa,value,token;};
 struct fsd_plan {
  const struct fmm_memory *live_memory;const struct fat_exit *live_exit;
@@ -23,4 +26,7 @@ bool fsd_capture(const struct fmm_memory*,const struct fat_exit*,const uint64_t 
 bool fsd_validate(const struct fsd_plan*,bool after_dirty);
 enum fwd_cas_result fsd_compare_set(const struct fsd_plan*,void*,
  enum fwd_cas_result(*compare_set)(void*,uint64_t*,uint64_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

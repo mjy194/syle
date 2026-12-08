@@ -18,8 +18,8 @@ build/krnl-firmware-disk.elf: build/fdisk-backend.o build/fdisk-transport.o buil
 .PHONY: firmware-disk
 firmware-disk: build/krnl-firmware-disk.elf build/firmware-disk-BOOTX64.EFI
 
-build/fdisk-lvt-mask.o: ../hv/firmware_irq_lvt.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fdisk-lvt-mask.o: ../hvpp/vm/irq/firmware_irq_lvt.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-lvt-mask.o
 
 build/fdisk-linux-gs.o: ../hvpp/vm/vcpu/msr.cpp | build
@@ -35,8 +35,8 @@ build/fdisk-memory.o: ../hv/firmware_mmio_memory.c | build
 	$(CC) $(KFLAGS) -DSYLE_FIRMWARE_BOOT_LINUX -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-cpu.o build/fdisk-mode.o build/fdisk-memory.o
 
-build/fdisk-active-tsc.o: ../hv/firmware_active_cpu_tsc.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fdisk-active-tsc.o: ../hvpp/vm/vcpu/firmware_active_cpu_tsc.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-active-tsc.o
 
 build/fdisk-microcode.o: ../hvpp/vm/vcpu/microcode_model.cpp | build
@@ -50,8 +50,8 @@ build/krnl-firmware-disk.elf: build/fdisk-microcode.o build/fdisk-cpu-commit.o b
 # Preserve loader bounds; debugging sections are not guest runtime bytes.
 FQ_POST_LINK = $(OBJCOPY) --only-keep-debug $@ $@.debug && $(OBJCOPY) --strip-debug
 
-build/fdisk-invlpg.o: ../hv/firmware_boot_invlpg.c | build
-	$(CC) $(KFLAGS) -I../krnl -c $< -o $@
+build/fdisk-invlpg.o: ../hvpp/vm/vcpu/firmware_boot_invlpg.cpp | build
+	$(CXX) $(KCXXFLAGS) -I../krnl -c $< -o $@
 build/krnl-firmware-disk.elf: build/fdisk-invlpg.o
 
 build/fdisk-pit2.o: ../hv/devices/pit/channel2.c | build

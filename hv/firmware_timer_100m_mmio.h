@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_TIMER_100M_MMIO_H
 #define SYLE_FIRMWARE_TIMER_100M_MMIO_H
 #include "firmware_timer_100m.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* NONDEFAULT, NON-HARD-REALTIME profile: virtual bus 100MHz, Hv reference
  * 10MHz. Finite guest execution slices do not establish a wall-time bound.
  * Owner synchronizes at exit, before entry, and on each MMIO. No IRQ injection.
@@ -23,4 +26,7 @@ bool ft100_mmio_init(struct ft100_mmio*,uint64_t epoch,uint64_t reference,uint64
  */
 enum ft100_result ft100_mmio_access(struct ft100_mmio*,uint64_t epoch,uint64_t reference,
  bool software_enabled,uint64_t offset,unsigned width,bool write,uint32_t *value);
+#ifdef __cplusplus
+}
+#endif
 #endif
