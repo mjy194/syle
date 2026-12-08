@@ -10,7 +10,7 @@ exact PMM page balance. No host serial command is injected.
 
 ## Runtime and ownership
 
-`hv/runtime/firmware.c` contains the lifecycle adapter around the frozen,
+`hv/runtime/firmware_runtime.cpp` (composing `hv/runtime/*.hpp`) contains the lifecycle adapter around the frozen,
 previously accepted persistent firmware engine. `prepare.py` verifies and
 copies that engine's complete source manifest before splitting its continuous
 loop. It preserves the existing per-entry clock, IRQ receipt, HLT and device

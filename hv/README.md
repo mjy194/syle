@@ -1,6 +1,6 @@
 # Syle HV
 
-HV 负责 VMX、Guest 生命周期、vCPU、Guest 内存、虚拟设备和 nested VMX。`CMakeLists.txt` 与 `cmake/M2.cmake` 声明 HV 自己的源码和构建选项，生成 `syle_hv` 对象库并链接进 `krnl.elf`。正式固件入口是 `runtime/firmware.c`；M2 不再覆盖 HV 源码。历史基础/APIC/时钟/IRQ observer 位于 `experiments/ovmf`，quiet observer 位于 `experiments/quiet`；N26 UC 与 N27–N30 注册缓存实验位于 `experiments/cache`。
+HV 负责 VMX、Guest 生命周期、vCPU、Guest 内存、虚拟设备和 nested VMX。`CMakeLists.txt` 与 `cmake/M2.cmake` 声明 HV 自己的源码和构建选项，生成 `syle_hv` 对象库并链接进 `krnl.elf`。正式固件入口已迁至 `hv/runtime/firmware_runtime.cpp`（组合 `hv/runtime/*.hpp`）；M2 不再覆盖 HV 源码。历史基础/APIC/时钟/IRQ observer 位于 `experiments/ovmf`，quiet observer 位于 `experiments/quiet`；N26 UC 与 N27–N30 注册缓存实验位于 `experiments/cache`。
 
 ## 状态归属
 

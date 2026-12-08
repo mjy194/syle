@@ -4,8 +4,8 @@ FQ_OBSERVER ?= build/fq-firmware_ovmf_quiet_observe.o
 FQ_HOST_POOL := $(FQ_OBSERVER:.o=-host-pool.o)
 # Project the same storage options for the C observer and C++ pool.
 FQ_REFERENCE = $(if $(filter -DSYLE_RUNTIME_SMP% -DSYLE_NESTED_VMX_TIMER% -DSYLE_WINDOWS_GUEST%,$(KFLAGS)),-DSYLE_FAST_REFERENCE)
-$(FQ_OBSERVER): ../hv/runtime/firmware.c $(FQ_HOST_POOL) | build
-	$(CC) $(KFLAGS) $(FQ_REFERENCE) -I../krnl -DSYLE_FIRMWARE_PROBE -DLRTC_FIRMWARE_COLD_BOOT -DSYLE_CACHE_KVM_FIXTURE -DSYLE_FIRMWARE_IRQ_FIXTURE -DSYLE_FPM_SCI_CONTROL -c $< -o $@
+$(FQ_OBSERVER): ../hv/runtime/firmware_runtime.cpp $(FQ_HOST_POOL) | build
+	$(CXX) $(filter-out -std=%,$(KFLAGS)) $(FQ_REFERENCE) -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -I../krnl -DSYLE_FIRMWARE_PROBE -DLRTC_FIRMWARE_COLD_BOOT -DSYLE_CACHE_KVM_FIXTURE -DSYLE_FIRMWARE_IRQ_FIXTURE -DSYLE_FPM_SCI_CONTROL -c $< -o $@
 $(FQ_HOST_POOL): ../hvpp/hv/host_pool.cpp ../hvpp/hv/host_pool.hpp ../hvpp/hv/host_pool.h ../hv/core/firmware_host_pool.h ../hv/core/firmware_cpu.h | build
 	$(CXX) $(filter-out -std=%,$(KFLAGS)) $(FQ_REFERENCE) -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -c $< -o $@
 build/fq-firmware_observer_compact.o: ../krnl/firmware_observer_compact.c | build

@@ -92,7 +92,7 @@ target_sources(syle_hv PRIVATE
     ${hv}/firmware_clock_reference_native.c
     ${hv}/mach_profile_backing.c
     ${hvpp}/vm/bsp_runtime.cpp
-    ${hv}/runtime/firmware.c
+    ${hv}/runtime/firmware_runtime.cpp
     ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
     ${hv}/firmware_pmtimer.c
@@ -231,7 +231,7 @@ set_property(SOURCE
     LRTC_FIRMWARE_COLD_BOOT)
 
 set_property(SOURCE
-    ${hv}/runtime/firmware.c
+    ${hv}/runtime/firmware_runtime.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_CODE_ROM
     SYLE_FIRMWARE_PAUSE
@@ -278,7 +278,7 @@ set_property(SOURCE
 
 
 target_include_directories(syle_hv PRIVATE "${kernel}")
-set(observer "${hv}/runtime/firmware.c")
+set(observer "${hv}/runtime/firmware_runtime.cpp")
 # Both language views must select the same physical-pool layout. Runtime SMP
 # is already target-wide; project the guest/profile decision here, not in HV.
 set(host_pool_users ${observer} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp)
