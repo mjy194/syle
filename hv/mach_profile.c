@@ -26,6 +26,12 @@ const struct syle_mach_profile *syle_mach_active_profile(void) {
 #ifdef SYLE_FIRMWARE_GRAPHICS
         .graphics = true,
 #endif
+#ifdef SYLE_FIRMWARE_BOOT_LINUX
+        .boot_linux = true,
+#endif
+#ifdef SYLE_FMM_DE_CONFIG
+        .mmio_de_config = true,
+#endif
 #ifdef SYLE_WINDOWS_GUEST
         .full_pc_acpi = true,
         .win_guest_policy = true,

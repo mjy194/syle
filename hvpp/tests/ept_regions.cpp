@@ -221,4 +221,5 @@ int main() {
     std::puts(
         "EPT/vmem: four-level maps, large-page split, failure retention, invalidation gates, regions and independent "
         "VMs PASS");
+    return 0;
 }

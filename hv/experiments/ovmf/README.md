@@ -1,8 +1,8 @@
 # 历史 OVMF 运行器
 
-这里保存正式 `hv/runtime/firmware.c` 之外的阶段性固件实验。它们不属于正式 M2 源集，通过 `experiments/efi-make` 中对应的非默认目标构建；Make 命令仍从 `efi/` 目录执行。
+这里保存正式 `hv/runtime/firmware_runtime.cpp` 之外的阶段性固件实验。它们不属于正式 M2 源集；对应的 `experiments/efi-make/firmware-ovmf-*.mk` 历史构建片段已在 `hv_refactor`（基线 `4e66b522` 之后）退役，正式构建统一使用 CMake（`cmake/uefi_runtime.cmake`）。
 
-| 运行器 | 实验范围 | 构建片段 |
+| 运行器 | 实验范围 | 历史构建片段（已退役） |
 |---|---|---|
 | `firmware_ovmf_observe.c` | 基础固件观察 | `firmware-ovmf-observe.mk` |
 | `firmware_ovmf_apic_observe.c` | xAPIC 寄存器访问 | `firmware-ovmf-apic.mk` |

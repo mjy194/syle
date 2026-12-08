@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
-int main(void){struct fcp_host h={~0u,~0u,1,0x80000008u,48,48};struct fcp_result r,old;
+int main(void){struct fcp_host h={~0u,~0u,1,0x80000008u,48,48,0,0,0};struct fcp_result r,old;
  assert(fcp_query(&h,0,99,&r)&&r.a==1&&r.b==0x756e6547&&r.c==0x6c65746e&&r.d==0x49656e69);
  assert(fcp_query(&h,1,0,&r)&&r.a==0x600&&r.b==1u<<16&&!r.c);uint32_t basic=r.d;
  assert((basic&(1u<<7))&&!(basic&((1u<<9)|(1u<<14)|(1u<<4)|(1u<<12)|(1u<<16))));

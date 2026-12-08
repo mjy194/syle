@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_PAUSE_H
 #define SYLE_FIRMWARE_PAUSE_H
 #include "firmware_apic_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 struct fpa_state { uint64_t completed; bool busy,failed; };
 struct fpa_trace {
@@ -33,4 +36,7 @@ enum fat_result fpa_real_handle(struct fpa_state*,struct firmware_memory*,
  * Any uncertain write or reentry poisons this state; never retry it. */
 enum fat_result fpa_commit(struct fpa_state*,bool exclusive,uint64_t flags,
  uint64_t blocking,uint64_t next,void*,bool(*write)(void*,uint32_t,uint64_t));
+#ifdef __cplusplus
+}
+#endif
 #endif

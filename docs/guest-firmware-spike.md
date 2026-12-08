@@ -131,10 +131,10 @@ VMCS write failure permanently latches terminal failure, including a callback
 that writes before returning failure. Rejected transactions must also stop the
 caller. No backing, EPT, guest page-table or GPR writes are performed.
 
-The quiet observer calls this path only with `SYLE_FIRMWARE_CODE_ROM`. Include
-`experiments/efi-make/firmware-code-rom.mk` **before** `experiments/efi-make/firmware-ovmf-quiet.mk`, after the
-existing firmware-probe/observe/clock/apic/cache-kvm/irq makefile chain, and build
-`firmware-code-rom`. Its observer object and `build/krnl-code-rom.elf` are distinct
+The quiet observer calls this path only with `SYLE_FIRMWARE_CODE_ROM`.
+(Historical note: the standalone `experiments/efi-make/firmware-code-rom.mk` and
+`firmware-ovmf-quiet.mk` fragments were retired on `hv_refactor` after commit
+`4e66b522`; current firmware builds use CMake `cmake/uefi_runtime.cmake`.) Its observer object and `build/krnl-code-rom.elf` are distinct
 from the normal quiet artifacts, preventing opt-in object reuse on a subsequent
 normal build. All existing CPU, clock, input, trace and execution limits remain.
 The normal checkout's older platform profile is not the actual PM1 runtime base.

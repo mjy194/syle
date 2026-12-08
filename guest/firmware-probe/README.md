@@ -1,15 +1,21 @@
 # Reset-mode native probe (not OVMF)
 
-Build the supervisor-only diagnostic kernel:
+Historical Make note: the standalone `experiments/efi-make/firmware-probe.mk`
+fragment (`build/krnl-firmware-probe.elf`) was retired on `hv_refactor` (last
+present at commit `4e66b522`). Current firmware builds use CMake
+(`cmake/uefi_runtime.cmake` and `hv/cmake/uefi_runtime.cmake`), which produces
+`krnl-firmware-disk.elf` rather than the retired standalone probe ELF.
 
-```
-cd efi
-make -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/firmware-probe.mk firmware-probe
+To verify the 64 KiB reset ROM fixture (`reset.bin` / `reset.elf`) directly:
+
+```sh
+sh guest/firmware-probe/build.sh /tmp/firmware-probe-rom
 ```
 
-Use `build/krnl-firmware-probe.elf` in a NEW isolated ESP with the usual Syle EFI
-loader and required management ELF file (the loader still validates its inputs;
-this probe never invokes the manager). Keep the known QEMU KVM/nested VMX CPU,
+Historical launch notes (applicable only to the retired standalone
+`build/krnl-firmware-probe.elf` target at `4e66b522`): use that ELF in a NEW
+isolated ESP with the usual Syle EFI loader and required management ELF file
+(the loader still validates its inputs; this probe never invokes the manager). Keep the known QEMU KVM/nested VMX CPU,
 1 vCPU, 512 MiB, private OVMF VARS, no network, and external timeout. Include the
 existing `isa-debug-exit` at port F4. The outer QEMU OVMF remains Syle's loader;
 inside Syle the guest is this trusted 64KiB ROM, not OVMF.

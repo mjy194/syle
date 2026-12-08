@@ -4,10 +4,11 @@ This is a separate opt-in target. It does not replace or modify the validated
 disabled-APIC observer. It has not passed native KVM until an explicit run log
 shows the result. No firmware boot/IRQ/timer support is implied by host tests.
 
-Build with Makefile, firmware-probe.mk, firmware-ovmf-observe.mk and
-firmware-ovmf-apic.mk; target firmware-ovmf-apic. Supply the same pinned
-OVMF_CODE/OVMF_VARS inputs. Output is build/krnl-ovmf-apic.elf. Use the previously
-reviewed5MiB-file-cap outer loader in a fresh ESP and private outer VARS.
+Historical Make note: the standalone `firmware-probe.mk`,
+`firmware-ovmf-observe.mk`, and `firmware-ovmf-apic.mk` fragments for target
+`firmware-ovmf-apic` (`build/krnl-ovmf-apic.elf`) were retired on `hv_refactor`
+(last present at commit `4e66b522`); current firmware builds use CMake
+(`cmake/uefi_runtime.cmake` and `hv/cmake/uefi_runtime.cmake`).
 
 The CPU profile is independently gated on host APIC support and adds only
 CPUID1.EDX.APIC to the minimal profile, including Intel highest-leaf fallback.

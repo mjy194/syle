@@ -3,6 +3,9 @@
 #include "firmware_active_cpu_tsc.h"
 #include <stddef.h>
 #include "firmware_cpu_mode.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Capture once on the boot processor so every guest CPU reports the same model.
  * Feature bits, topology and model-specific registers use the virtual profile. */
 struct win_cpu_identity {
@@ -33,4 +36,7 @@ bool fboot_query(const struct fcp_host*,bool,uint32_t,uint32_t,struct fcp_result
 bool fboot_efer_allowed(uint64_t);
 bool fboot_cr_encoding(uint64_t,unsigned,const uint8_t*,size_t);
 bool fboot_preemption_resume(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
 #endif

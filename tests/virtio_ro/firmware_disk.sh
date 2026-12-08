@@ -4,5 +4,5 @@ syle_resource_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer firmware_ram_adapter.c firmware_disk_test.c backend.c transport.c ../../hv/firmware_memory.c ../../hvpp/mach/mach_mem.cpp ../../hvpp/hv/page_resources.cpp ../../hvpp/hv/vmx/ept.cpp ../../hvpp/vm/vmem/firmware_layout.cpp -o "$tmp/test"
+python3 "$syle_resource_root/tools/host_cc.py" -std=c11 -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer firmware_ram_adapter.c firmware_disk_test.c backend.c transport.c ../../hvpp/mach/firmware_memory.cpp ../../hv/mach_profile.c ../../hvpp/mach/mach_mem.cpp ../../hvpp/hv/page_resources.cpp ../../hvpp/hv/vmx/ept.cpp ../../hvpp/vm/vmem/firmware_layout.cpp -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"

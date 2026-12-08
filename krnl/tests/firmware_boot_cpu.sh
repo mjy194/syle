@@ -5,7 +5,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 check_cpu() {
-python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$@" -DSYLE_FIRMWARE_BOOT_LINUX "$here/firmware_boot_cpu.c" "$here/../../hv/firmware_boot_cpu.c" "$here/../../hv/firmware_cpu_mode.c" "$here/../../hvpp/vm/vcpu/firmware_active_cpu_tsc.cpp" "$here/../../hvpp/vm/vcpu/firmware_active_cpu_de.cpp" "$here/../../hvpp/vm/vcpu/firmware_active_cpu.cpp" "$here/../../hvpp/vm/vcpu/firmware_cpu_profile.cpp" -o "$tmp/test"
+python3 "$syle_test_root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined "$@" -DSYLE_FIRMWARE_BOOT_LINUX "$here/firmware_boot_cpu.c" "$here/../../hvpp/vm/vcpu/firmware_boot_cpu.cpp" "$here/../../hvpp/vm/vcpu/firmware_cpu_mode.cpp" "$here/../../hv/mach_profile.c" "$here/../../hvpp/vm/vcpu/firmware_active_cpu_tsc.cpp" "$here/../../hvpp/vm/vcpu/firmware_active_cpu_de.cpp" "$here/../../hvpp/vm/vcpu/firmware_active_cpu.cpp" "$here/../../hvpp/vm/vcpu/firmware_cpu_profile.cpp" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 }
 check_cpu

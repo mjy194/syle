@@ -22,12 +22,12 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/mach/mach_ram_adapter.cpp
     ${hvpp}/vm/guest_control.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
-    ${hv}/firmware_memory.c
+    ${hvpp}/mach/firmware_memory.cpp
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
     ${hvpp}/hv/msr_list.cpp
-    ${hv}/firmware_vcpu_plan.c
+    ${hvpp}/vm/vcpu/firmware_vcpu_plan.cpp
     ${hvpp}/mach/firmware.cpp
     ${hvpp}/vm/exception_handler.cpp
     ${hvpp}/hv/host_reference_clock.cpp
@@ -126,16 +126,16 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/irq/firmware_irq_lvt.cpp
     ${hvpp}/vm/devices/firmware_cmos_access.cpp
     ${hvpp}/vm/devices/firmware_fwcfg.cpp
-    ${hv}/firmware_tsc_read.c
+    ${hvpp}/vm/vcpu/firmware_tsc_read.cpp
     ${hvpp}/vm/devices/firmware_pci_probe.cpp
     ${hvpp}/vm/devices/pci_serial.cpp
-    ${hv}/firmware_halt.c
-    ${hv}/firmware_pause.c
+    ${hvpp}/vm/vcpu/firmware_halt.cpp
+    ${hvpp}/vm/vcpu/firmware_pause.cpp
     ${hvpp}/vm/devices/firmware_code_rom.cpp
     ${hvpp}/vm/vcpu/msr.cpp
-    ${hv}/firmware_boot_cpu.c
-    ${hv}/firmware_cpu_mode.c
-    ${hv}/firmware_mmio_memory.c
+    ${hvpp}/vm/vcpu/firmware_boot_cpu.cpp
+    ${hvpp}/vm/vcpu/firmware_cpu_mode.cpp
+    ${hvpp}/vm/vmem/firmware_mmio_memory.cpp
     ${hvpp}/vm/vmem/mmio_memory.cpp
     ${hvpp}/vm/vcpu/firmware_active_cpu_tsc.cpp
     ${hvpp}/vm/vcpu/microcode_model.cpp
@@ -154,7 +154,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/pci_pt_hw.cpp
     ${hvpp}/vm/devices/firmware_ramfb.cpp
     ${hvpp}/vm/devices/ramfb_config.cpp
-    ${hv}/firmware_display.c
+    ${hvpp}/vm/devices/firmware_display.cpp
 )
 
 set_property(SOURCE
@@ -166,13 +166,13 @@ set_property(SOURCE
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
-    ${hv}/firmware_memory.c
+    ${hvpp}/mach/firmware_memory.cpp
     ${hvpp}/hv/page_resources.cpp
     ${hvpp}/hv/host_pool.cpp
     ${hvpp}/hv/host_pool_resources.cpp
     ${hvpp}/hv/msr_list.cpp
     ${hvpp}/hv/vmx/ept.cpp
-    ${hv}/firmware_vcpu_plan.c
+    ${hvpp}/vm/vcpu/firmware_vcpu_plan.cpp
     ${hvpp}/mach/firmware.cpp
     ${hvpp}/hv/vmx/vmx_session.cpp
     ${hvpp}/hv/vmx/vmx_native.cpp
@@ -262,8 +262,7 @@ set_property(SOURCE
     FPI_HOSTBRIDGE_ENUM_NO_RESOURCES)
 
 set_property(SOURCE
-    ${hv}/firmware_cpu_mode.c
-    ${hv}/firmware_mmio_memory.c
+    ${hv}/mach_profile.c
     ${hv}/runtime/firmware_gp_policy.c
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_BOOT_LINUX)
@@ -330,7 +329,7 @@ foreach(flag TRACE_L2_CLOCK NESTED_VMX_TIMER)
     endif()
 endforeach()
 if(TRACE_E1_CR8)
-    set_property(SOURCE ${hv}/firmware_halt.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_TRACE_E1_CR8)
+    set_property(SOURCE ${hvpp}/vm/vcpu/firmware_halt.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_TRACE_E1_CR8)
 endif()
 if(NESTED_VMX_TIMER)
     set_property(SOURCE ${hvpp}/hv/vmx/nested/nested_vmx.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX_TIMER)

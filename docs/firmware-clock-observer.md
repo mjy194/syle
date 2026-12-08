@@ -6,11 +6,10 @@ The observer selects a 100MHz virtual APIC bus driven by Hv's specified 10MHz re
 
 A timer-MMIO transaction first persistently samples real state under exclusive ownership, then stages configuration. GPR/RIP/device configuration publish only after all hardware writes succeed. Any partial VMCS write is fatal; terminal ownership is never rolled back. The old source-free APIC model continues to own non-timer registers, while all four timer registers route to exactly one new counter model. Disabling software APIC while this timer runs stops rather than silently discarding events.
 
-Build (supply local EFI and pinned firmware paths):
-
-```
-make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/firmware-probe.mk -f ../experiments/efi-make/firmware-ovmf-observe.mk -f ../experiments/efi-make/firmware-ovmf-clock.mk firmware-ovmf-clock EFI_PREFIX=... OVMF_CODE=... OVMF_VARS=...
-```
+Historical Make note: the standalone `experiments/efi-make/firmware-ovmf-clock.mk`
+fragment (and its `firmware-probe.mk` / `firmware-ovmf-observe.mk` chain) was
+retired on `hv_refactor` (last present at commit `4e66b522`). Current firmware
+builds use CMake (`cmake/uefi_runtime.cmake` and `hv/cmake/uefi_runtime.cmake`).
 
 Run host scripts `firmware_timer_100m.sh`, `firmware_timer_100m_mmio.sh`, `firmware_clock_apic_transaction.sh`. Check `nm -u` is empty and loader ELF bounds. Then serially run tiny regression, no-Hv negative control, and Hv-time observer in fresh isolated ESP/outer VARS, single-vCPU/no-network/bounded timeout. Preserve raw serial logs and confirm no residual VM. This is an observation run, always reports STOPPED rather than firmware boot success.
 

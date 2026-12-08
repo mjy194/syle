@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_HALT_H
 #define SYLE_FIRMWARE_HALT_H
 #include "firmware_apic_transaction.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 struct fhl_state {
  uint64_t completed,idle_exits,wakeups,resume_rip,halt_flags;
@@ -28,4 +31,7 @@ enum fat_result fhl_handle(struct fhl_state*,struct firmware_memory*,bool exclus
 enum fat_result fhl_after(struct fhl_state*,bool exclusive,bool proven_exit,
  bool injected,bool receipt_verified,void*,bool(*read)(void*,uint32_t,uint64_t*),
  bool(*write)(void*,uint32_t,uint64_t),struct fhl_trace*);
+#ifdef __cplusplus
+}
+#endif
 #endif

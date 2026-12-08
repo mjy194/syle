@@ -1,6 +1,9 @@
 #ifndef SYLE_FIRMWARE_TSC_READ_H
 #define SYLE_FIRMWARE_TSC_READ_H
 #include "firmware_irq_apic.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* The counter advances at the admitted reference frequency from its boot
  * origin. Each read uses the latest sample from the same domain and CPU.
  * Profiles with adjustment enabled virtualize both IA32_TSC and
@@ -22,4 +25,7 @@ bool ftsc_sample(struct ftsc_state*,uint64_t domain,uint64_t epoch,uint32_t cpu,
 enum fat_result ftsc_read(struct ftsc_state*,const struct ftsc_sample*,uint64_t[15],
  const struct fmm_memory*,const struct fat_exit*,unsigned length,bool exclusive,
  void*,lei_write);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -8,6 +8,7 @@
 extern "C" {
 #endif
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_FWM_EXTENDED_MEMORY)
+#define SYLE_FWM_HAS_WIN_MSRS 1
 #include "firmware_windows_msr.h"
 #define FWM_RAM_MIB 1024u
 #if defined(SYLE_WINDOWS_RAM_4G) || defined(SYLE_FWM_HIGH_MEMORY)

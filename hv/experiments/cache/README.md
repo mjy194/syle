@@ -7,8 +7,9 @@ the formal M2 HV source set.
 - `cache_uc_probe.c`: N26 single-CPU UC transition and Guest access probe.
 - `cache_registered.c/.h`: private registered UC/WT fixture used by the
   N27–N30 nested experiments in `hv/nested_guest.c`.
-- `firmware_ovmf_cache_kvm_observe.c`: fixed QEMU/KVM firmware observer,
-  selected by `experiments/efi-make/firmware-ovmf-cache-kvm.mk`. The existing
+- `firmware_ovmf_cache_kvm_observe.c`: historical QEMU/KVM firmware observer
+  (formerly built by the retired `experiments/efi-make/firmware-ovmf-cache-kvm.mk`
+  fragment, last present at commit `4e66b522`). The existing
   `SYLE_CACHE_KVM_FIXTURE` build guard and runtime restrictions still apply.
 
 The registered fixture owns global state and assumes serialized execution.

@@ -41,17 +41,17 @@ sh krnl/tests/firmware_pause.sh
 sh krnl/tests/firmware_code_rom.sh
 sh krnl/tests/firmware_irq_receipt.sh
 sh krnl/tests/firmware_preemption_resume.sh
-make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/firmware-probe.mk -f ../experiments/efi-make/firmware-ovmf-observe.mk \
-  -f ../experiments/efi-make/firmware-ovmf-clock.mk -f ../experiments/efi-make/firmware-ovmf-apic.mk \
-  -f ../experiments/efi-make/firmware-ovmf-cache-kvm.mk -f ../experiments/efi-make/firmware-ovmf-irq.mk \
-  -f ../experiments/efi-make/firmware-code-rom.mk -f ../experiments/efi-make/firmware-pause.mk -f ../experiments/efi-make/firmware-ovmf-quiet.mk \
-  firmware-pause EFI_PREFIX=/path/to/gnu-efi/usr \
-  OVMF_CODE=/path/to/OVMF_CODE_4M.fd OVMF_VARS=/path/to/OVMF_VARS_4M.fd
 ```
 
-The new target produces `efi/build/krnl-firmware-pause.elf` and a distinct
-`fpause-observer.o`. Neither the normal quiet observer nor CODE-only observer
-enables the handler. Host tests cover both RF states, all VMREAD failure points,
+> Historical Make note: the standalone `experiments/efi-make/firmware-*.mk`
+> fragments used for the 2026-11-14 `firmware-pause` snapshot were retired on
+> `hv_refactor` (last present at commit `4e66b522`). Current firmware builds use
+> CMake (`cmake/uefi_runtime.cmake` and `hv/cmake/uefi_runtime.cmake`), which
+> compiles `hvpp/vm/vcpu/firmware_pause.cpp`.
+
+Historically (through commit `4e66b522`), that retired Make target produced
+`efi/build/krnl-firmware-pause.elf` and a distinct `fpause-observer.o`, leaving
+the normal quiet and CODE-only observers without the handler. Host tests cover both RF states, all VMREAD failure points,
 control/mode/debug/event rejections, every alternate opcode byte, 4KiB/2MiB
 translation, a cross-page truncated instruction, partial-write and reentry
 failure, and byte-for-byte unchanged backing. ASan/UBSan and freestanding
