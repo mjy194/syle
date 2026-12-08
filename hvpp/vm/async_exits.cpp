@@ -1,4 +1,9 @@
 #include "async_exits.h"
+#if !defined(SYLE_TEST_VM_MOCK_CTX)
+#include "vm.hpp"
+#else
+extern "C" struct vm_cpu_result syle_vm_ctx_enter_cpu(struct syle_vm_handle, uint32_t, uint32_t, struct lvs_state *, const struct lvs_ops *, enum lvs_result (*)(void *, struct lvs_state *, const struct lvs_ops *), void *);
+#endif
 extern "C" {
 #include "../../hv/core/firmware_vcpu.h"
 #include "../../hv/guest_wait.h"
@@ -38,7 +43,12 @@ enum lvs_result syle_firmware_enter_cpu(struct firmware_vcpu_execution *cpu, str
  if(!cpu||bank!=&cpu->state)return LVS_BAD_STATE;
  cpu->exit={};
  cpu->irq_window_rechecked=false;
+#if !defined(SYLE_TEST_VM_MOCK_CTX)
+ if(!handle.owner)return LVS_BAD_STATE;
+ const auto result=static_cast<syle::vm *>(handle.owner)->enter_cpu(handle.generation,id,owner,bank,ops,execute,context);
+#else
  const auto result=syle_vm_ctx_enter_cpu(handle,id,owner,bank,ops,execute,context);
+#endif
  if(result.status==LVS_EXIT)cpu->exit=result.exit;
  return result.status;
 }

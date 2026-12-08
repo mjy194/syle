@@ -35,6 +35,8 @@ struct firmware_vm {
     struct firmware_platform_control platform_control;
     struct fmm_paging_policy paging_policy, startup_paging_policy;
     struct firmware_memory *memory;
+    void *vmm_owner;
+    void *memory_binding;
     struct firmware_vm_devices *devices;
     struct firmware_ap_cpu *aps;
     struct nested_l1_context *nested, *nested_current;

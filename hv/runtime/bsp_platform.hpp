@@ -316,7 +316,7 @@ static void firmware_init_dev_context(void){
  static struct syle_pci_pt_access_io pt_io_store;
  pt_io_store=firmware_pci_pt_io();
  static struct syle_bus_pt_cfg pt_cfg_store;
- pt_cfg_store=(struct syle_bus_pt_cfg){firmware_vm.memory,0,io_instruction_fetch,pci_pt_config,fwm_cpp_synchronize,pic_write};
+ pt_cfg_store=(struct syle_bus_pt_cfg){firmware_vm.memory,0,io_instruction_fetch,pci_pt_config,fw_memory_synchronize,pic_write};
 #endif
  struct syle_dev_exit_static cfg{};
  cfg.devices=firmware_vm.devices->state;

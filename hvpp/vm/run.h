@@ -68,8 +68,6 @@
      * later stages. Completion allowance bounds the entire cycle, not each stage.
      * The resident device collection and execution bindings remain retained for
      * begin and all stages; closing admission prevents starting the next stage. */
-    bool syle_vm_bind_execution(const struct vm_run_ops *, uint64_t budget);
-    bool syle_vm_run(void *context, struct vm_run_result *);
 #ifdef __cplusplus
     }
 #endif

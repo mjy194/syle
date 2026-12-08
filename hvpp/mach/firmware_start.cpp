@@ -3,10 +3,28 @@
 #include "mach_mem_api.h"
 #include "../vm/runtime_abi.h"
 #include "../vm/persistent_runtime.h"
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+#include "../memory_binding.hpp"
+#include "../vmm.hpp"
+#else
+extern "C" {
+bool fwm_cpp_synchronize(struct firmware_memory *);
+bool fwm_cpp_can_enter(const struct firmware_memory *);
+bool syle_vm_unbind_devices(void);
+}
+#endif
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
 #include "../../include/syle/guest_control.h"
 void syle_round_failure(struct firmware_vm *, unsigned);
+}
+static bool mem_sync_and_ready(const firmware_vm *vm) noexcept {
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+ auto *binding = vm ? static_cast<syle::memory_binding *>(vm->memory_binding) : nullptr;
+ return binding && binding->synchronize() && binding->can_enter();
+#else
+ return vm && fwm_cpp_synchronize(vm->memory) && fwm_cpp_can_enter(vm->memory);
+#endif
 }
 static int fail_step(firmware_vm *vm, unsigned line) {
  syle_round_failure(vm, line);
@@ -29,7 +47,7 @@ static void resume_log(const firmware_vm *vm,uint64_t hash,const syle_firmware_s
 int syle_firmware_start(struct firmware_vm *vm,struct syle_firmware_start_state *s,
                         const struct syle_firmware_start_io *o,bool *restart){
  *restart=false;
- if(!o->safe()||!fwm_cpp_synchronize(vm->memory)||!fwm_cpp_can_enter(vm->memory))return 1;
+ if(!o->safe()||!mem_sync_and_ready(vm))return 1;
  const bool resuming=vm->control.paused;
  uint64_t resume_hash=0;
  if(!syle_uefi_control_resume(syle_uefi_control_provider(),&resume_hash))return 1;
@@ -123,7 +141,12 @@ bool syle_firmware_flush(struct firmware_vm *vm){
 bool syle_firmware_unbind_devices(struct firmware_vm *vm){
  if(!vm)return false;
  if(vm->devices->state){
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+  auto *vmm=static_cast<syle::vmm *>(vm->vmm_owner);
+  if(!vmm||!vmm->unbind_devices())return false;
+#else
   if(!syle_vm_unbind_devices())return false;
+#endif
   firmware_vm_bind_devices(vm,nullptr);
  }
  return true;

@@ -276,6 +276,14 @@ namespace {
         assert(a.exit_manager() == 0 && b.exit_manager() == 0);
     }
 
+    vm_cpu_result enter_cpu_via(syle_vm_handle h, uint32_t id, uint32_t owner_cpu, lvs_state *bank, const lvs_ops *ops,
+                                lvs_result (*exec)(void *, lvs_state *, const lvs_ops *), void *c) noexcept {
+        if (!h.owner)
+            return {LVS_BAD_STATE, {}};
+        const auto r = static_cast<syle::vm *>(h.owner)->enter_cpu(h.generation, id, owner_cpu, bank, ops, exec, c);
+        return {r.status, r.exit};
+    }
+
     void test_pinned_entry() {
         const guest_backend backend{stub_prepare, stub_start, stub_stop, stub_release, nullptr, nullptr, nullptr};
         const hv_instance_resources resources{stub_acq, stub_rel};
@@ -291,7 +299,7 @@ namespace {
         f.ops = {&f, save, load, read, write, enter};
         const auto token = owner.active_handle();
         auto *machine = static_cast<syle::vm *>(token.owner);
-        assert(syle_vm_ctx_enter_cpu(token, 0, 7, &f.bank, &f.ops, nullptr, nullptr).status == LVS_BAD_STATE);
+        assert(enter_cpu_via(token, 0, 7, &f.bank, &f.ops, nullptr, nullptr).status == LVS_BAD_STATE);
         assert(!f.entries);
 
         struct context {
@@ -304,18 +312,18 @@ namespace {
             auto &ctx = *static_cast<context *>(raw);
             auto stale = ctx.token;
             --stale.generation;
-            assert(syle_vm_ctx_enter_cpu(stale, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr).status ==
+            assert(enter_cpu_via(stale, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr).status ==
                    LVS_BAD_STATE);
             lvs_state foreign{};
-            assert(syle_vm_ctx_enter_cpu(ctx.token, 0, 7, &foreign, &ctx.cpu->ops, nullptr, nullptr).status ==
+            assert(enter_cpu_via(ctx.token, 0, 7, &foreign, &ctx.cpu->ops, nullptr, nullptr).status ==
                    LVS_BAD_STATE);
-            assert(syle_vm_ctx_enter_cpu(ctx.token, 1, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr).status ==
+            assert(enter_cpu_via(ctx.token, 1, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr).status ==
                    LVS_BAD_STATE);
-            const auto result = syle_vm_ctx_enter_cpu(ctx.token, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr);
+            const auto result = enter_cpu_via(ctx.token, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr);
             assert(result.status == LVS_EXIT && result.exit.cpu_id == 0 && result.exit.owner_cpu == 7);
             assert(result.exit.reason == SYLE_EXIT_PAUSE && result.exit.vmcs == 0x1000 && result.exit.rip == 0x2000);
             assert(!ctx.manager->close_cpu(0, &ctx.cpu->bank));
-            const auto custom = syle_vm_ctx_enter_cpu(
+            const auto custom = enter_cpu_via(
                 ctx.token, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops,
                 [](void *raw, lvs_state *bank, const lvs_ops *ops) {
                     auto *fixture = static_cast<cpu_fixture *>(raw);
@@ -326,7 +334,7 @@ namespace {
             assert(custom.status == LVS_EXIT && custom.exit.reason == SYLE_EXIT_EPT_VIOLATION);
             assert(custom.exit.guest_gpa == syle::vm_devices::vdev::hpet_mmio_base);
             ctx.cpu->publish = false;
-            const auto failed = syle_vm_ctx_enter_cpu(ctx.token, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr);
+            const auto failed = enter_cpu_via(ctx.token, 0, 7, &ctx.cpu->bank, &ctx.cpu->ops, nullptr, nullptr);
             assert(failed.status == LVS_BAD_STATE && !failed.exit.valid);
             return syle::slice_outcome::yielded;
         };
@@ -339,7 +347,7 @@ namespace {
         assert(result.outcome == VM_ROUND_YIELD && f.entries == 3);
         assert(owner.close_cpu(0, &f.bank));
         assert(owner.call(1, SYLE_GUEST_DESTROY, handle, 0) == 0);
-        assert(syle_vm_ctx_enter_cpu(token, 0, 7, &f.bank, &f.ops, nullptr, nullptr).status == LVS_BAD_STATE);
+        assert(enter_cpu_via(token, 0, 7, &f.bank, &f.ops, nullptr, nullptr).status == LVS_BAD_STATE);
         assert(owner.exit_manager() == 0);
     }
 

@@ -500,6 +500,14 @@ namespace syle {
         return drive(ops, budget_slices, &_runtime);
     }
 
+    bool vm::bind_exits_checked(uint64_t generation, const vm_exit_handlers &handlers) noexcept {
+        if (!acquire_runtime(generation))
+            return false;
+        const bool ok = bind_exit_handlers(handlers);
+        release_runtime();
+        return ok;
+    }
+
 }  // namespace syle
 
 extern "C" bool syle_vm_ctx_burst(syle_vm_handle handle, const vm_burst_ops *ops, uint32_t limit, uint64_t *observed,

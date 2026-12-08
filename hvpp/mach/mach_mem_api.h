@@ -42,27 +42,5 @@ struct fwm_cpp_info {
         const void *vm_identity;
 };
 
-#ifdef __cplusplus
-    extern "C" {
-#endif
-
-    bool fwm_cpp_bind(struct firmware_memory *, const struct fwm_cpp_lifecycle_ops *);
-    /* Fresh-domain ZERO is legal only after this check. It never clears a live or
-     * failed owner. retained=true selects the separate warm-restart path. */
-    bool fwm_cpp_can_reset(const struct firmware_memory *, bool retained);
-    bool fwm_cpp_prepare(struct firmware_memory *, const struct sg_memory_ops *, const void *code, size_t code_size,
-                         const void *vars, size_t vars_size, unsigned physical_bits);
-    /* Call before exposing even a software/DMA borrow, not just before VM entry.
-     * This is a conservative ownership marker, not hardware completion evidence. */
-    bool fwm_cpp_publish(struct firmware_memory *);
-    bool fwm_cpp_synchronize(struct firmware_memory *);
-    bool fwm_cpp_can_enter(const struct firmware_memory *);
-    bool fwm_cpp_release(struct firmware_memory *);
-    bool fwm_cpp_retain(struct firmware_memory *);
-    bool fwm_cpp_warm_reset(struct firmware_memory *, const uint8_t *, size_t);
-    bool fwm_cpp_query(const struct firmware_memory *, struct fwm_cpp_info *);
-#ifdef __cplusplus
-    }
-#endif
 
 #endif

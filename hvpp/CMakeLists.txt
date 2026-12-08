@@ -31,8 +31,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pit/channel2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/model.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/runtime.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/compat/legacy_bridge.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/compat/device_bridge.cpp)
+)
 
 
 if(SYLE_UEFI_RUNTIME)

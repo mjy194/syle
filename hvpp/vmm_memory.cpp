@@ -92,6 +92,10 @@ namespace syle {
         return _physical.publish() && _logical.publish();
     }
 
+    bool memory_binding::can_enter() const noexcept {
+        return _logical.ready();
+    }
+
     bool memory_binding::synchronize() noexcept {
         if (_busy || _setup_failed || _logical.failed())
             return false;

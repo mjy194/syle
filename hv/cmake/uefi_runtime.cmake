@@ -4,13 +4,11 @@ target_compile_definitions(syle_hv PRIVATE FOS_MAX_FRAMES=8u)
 target_sources(syle_hv PRIVATE
     ${hvpp}/hv/hvcpu.cpp
     ${hvpp}/vmm_cpu.cpp
-    ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/mach/mach_mem.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
-    ${hvpp}/compat/memory_bridge.cpp
     ${hvpp}/hv/reference_clock.cpp
     ${hvpp}/vm/bus.cpp
     ${hvpp}/vm/devices/ps2_runtime.cpp
@@ -162,13 +160,11 @@ target_sources(syle_hv PRIVATE
 set_property(SOURCE
     ${hvpp}/hv/hvcpu.cpp
     ${hvpp}/vmm_cpu.cpp
-    ${hvpp}/compat/cpu_bridge.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/mach/mach_mem.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/vmm_memory.cpp
-    ${hvpp}/compat/memory_bridge.cpp
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp

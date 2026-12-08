@@ -133,7 +133,7 @@ struct fmp_burst_ctx { struct fmp_cpu *ap; struct firmware_ap_cpu *vcpu; };
 static bool fmp_burst_idle(void *c){return firmware_vcpu_events_idle(&((struct fmp_burst_ctx*)c)->vcpu->execution);}
 static bool fmp_burst_read(void *c,uint32_t f,uint64_t *v){return lvb_read(&((struct fmp_burst_ctx*)c)->ap->session.backend,f,v);}
 static bool fmp_burst_write(void *c,uint32_t f,uint64_t v){struct fmp_cpu *a=((struct fmp_burst_ctx*)c)->ap;return a->session.ops.vmwrite(&a->session.backend,f,v);}
-static bool fmp_burst_can_enter(void *c){(void)c;return fwm_cpp_can_enter(firmware_vm.memory);}
+static bool fmp_burst_can_enter(void *c){(void)c;return fw_memory_can_enter();}
 static bool fmp_burst_enter(void *c){return lvn_enter(&((struct fmp_burst_ctx*)c)->vcpu->execution.native);}
 static bool fmp_nested_register_burst(struct fmp_cpu *ap,struct firmware_ap_cpu *vcpu,unsigned id){
  struct fmp_burst_ctx bctx={ap,vcpu};
@@ -161,7 +161,7 @@ static bool fmp_nested_enter(void *native_context){
                                       offsetof(struct firmware_ap_cpu,execution.native));
  unsigned id=(unsigned)(vcpu-firmware_vm.aps)+1;
  struct fmp_cpu *ap=&host_pool.aps[fmp_owner(id)-1];
- if(!fwm_cpp_can_enter(firmware_vm.memory)||!lvn_enter(native_context))return false;
+ if(!fw_memory_can_enter()||!lvn_enter(native_context))return false;
  ap->register_burst_ok=fmp_nested_register_burst(ap,vcpu,id);
  return true;
 }

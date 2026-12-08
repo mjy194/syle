@@ -1,4 +1,9 @@
 #include "firmware_dispatch.h"
+#if !defined(SYLE_TEST_VM_MOCK_CTX)
+#include "vm.hpp"
+#else
+extern "C" bool syle_vm_ctx_bind_exits(struct syle_vm_handle, const struct vm_exit_handlers *);
+#endif
 #include "vm_cpu_legacy.h"
 #include "../hv/cpu_exit.h"
 bool syle_firmware_exit_admit(uint64_t reason,struct firmware_exit_frame *out,bool *handled,const struct syle_exit_admission *o){
@@ -149,7 +154,12 @@ extern "C" bool syle_firmware_bind_dispatch(struct firmware_vm *vm) {
     handlers.on_external_irq = deliver_async<1>;
     handlers.on_tpr_threshold = deliver_async<43>;
     handlers.on_monitor_trap = deliver_async<37>;
+#if !defined(SYLE_TEST_VM_MOCK_CTX)
+    return vm->vm_handle.owner &&
+           static_cast<syle::vm *>(vm->vm_handle.owner)->bind_exits_checked(vm->vm_handle.generation, handlers);
+#else
     return syle_vm_ctx_bind_exits(vm->vm_handle, &handlers);
+#endif
 }
 extern "C" bool syle_bsp_dispatch_receipt(struct firmware_vm *vm, uint64_t reason) {
     if (vm != &firmware_vm)

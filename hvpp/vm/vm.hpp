@@ -126,6 +126,16 @@ namespace syle {
                 return _dispatcher;
             }
 
+            [[nodiscard]] bool bind_exits_checked(uint64_t generation, const vm_exit_handlers &handlers) noexcept;
+            [[nodiscard]] bool handle_pio_exit(uint64_t generation, uint32_t cpu_id, uint64_t rip,
+                                               uint64_t qualification, uint32_t insn_len, uint8_t cpl,
+                                               uint32_t exit_reason, uint64_t &rax, uint64_t rdx,
+                                               uint64_t vm_now_ticks, uint64_t guest_rflags, void *rip_ctx,
+                                               bool (*commit_rip)(void *, uint64_t)) noexcept;
+            [[nodiscard]] bool handle_mmio_exit(uint64_t generation, uint32_t cpu_id, uint64_t gpa, unsigned width,
+                                                bool write, uint64_t &value, uint64_t vm_now_100ns, void *commit_ctx,
+                                                bool (*commit_insn)(void *, uint64_t)) noexcept;
+
             [[nodiscard]] bool bind_exit_handlers(const vm_exit_handlers &handlers) noexcept {
                 if (!_dispatcher.bind(handlers))
                     return false;

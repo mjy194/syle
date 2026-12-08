@@ -116,10 +116,10 @@ bool lvh_release_vmcs(struct lvh_context *host) {
 }
 void vfr_abort(struct vfr *adapter) { adapter->active = false; }
 
-bool fwm_cpp_bind(struct firmware_memory *memory, const struct fwm_cpp_lifecycle_ops *ops) {
+void *fwm_cpp_bind(struct firmware_memory *memory, const struct fwm_cpp_lifecycle_ops *ops) {
     assert(memory == firmware_vm.memory && ops->context == &firmware_vm);
     memory_bound = true;
-    return true;
+    return memory;
 }
 bool fwm_cpp_query(const struct firmware_memory *memory, struct fwm_cpp_info *out) {
     assert(memory == firmware_vm.memory);

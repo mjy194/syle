@@ -1,7 +1,8 @@
 #include <cassert>
 #include <cstdio>
 
-#include "../compat/legacy_bridge.hpp"
+#include "../vmm.hpp"
+namespace syle { vmm &management() noexcept; }
 #include "../vm/devices/hpet.h"
 #include "../vm/devices/pio_adapters.h"
 #include "../vm/runtime_abi.h"
@@ -77,10 +78,10 @@ int main() {
 
     // 1. Bind vclock via C ABI and verify STOP pauses & START resumes monotonic time
     stub_clock clk{1000};
-    assert(syle_vm_bind_clock(&clk, sample_ns));
-    assert(syle_vm_bind_clock(&clk, sample_ns));  // Backend restart keeps the same clock.
+    assert(syle::management().bind_clock(&clk, sample_ns));
+    assert(syle::management().bind_clock(&clk, sample_ns));  // Backend restart keeps the same clock.
     stub_clock other_clock{1000};
-    assert(!syle_vm_bind_clock(&other_clock, sample_ns));
+    assert(!syle::management().bind_clock(&other_clock, sample_ns));
     uint64_t now = 0;
     assert(syle::management().clock_now_ns(now) && now == 0);
     clk.now = 1500;
@@ -110,7 +111,7 @@ int main() {
     assert(syle::management().bind_devices(bindings, nullptr));
     assert(!syle::management().bind_devices(bindings, nullptr));  // double-bind rejected
 
-    auto runtime_handle = syle_vm_active_handle();
+    auto runtime_handle = syle::management().active_handle();
     assert(runtime_handle.owner);
     unsigned dispatch_count = 0;
     vm_exit_handlers handlers{};
@@ -119,14 +120,14 @@ int main() {
         auto &count = *static_cast<unsigned *>(ctx);
         ++count;
         if (count == 2)
-            assert(!syle_vm_unbind_devices());  // Keep the borrowed dispatcher/device alive.
+            assert(!syle::management().unbind_devices());  // Keep the borrowed dispatcher/device alive.
         return VM_EXIT_YIELD;
     };
-    assert(syle_vm_ctx_bind_exits(runtime_handle, &handlers));
-    assert(syle_vm_ctx_bind_exits(runtime_handle, &handlers));
+    assert(static_cast<syle::vm *>(runtime_handle.owner)->bind_exits_checked(runtime_handle.generation, handlers));
+    assert(static_cast<syle::vm *>(runtime_handle.owner)->bind_exits_checked(runtime_handle.generation, handlers));
     auto replacement = handlers;
     replacement.ctx = nullptr;
-    assert(!syle_vm_ctx_bind_exits(runtime_handle, &replacement));
+    assert(!static_cast<syle::vm *>(runtime_handle.owner)->bind_exits_checked(runtime_handle.generation, replacement));
     vm_exit_info halt{};
     halt.reason = SYLE_EXIT_HLT;
     assert(dispatch_borrowed(runtime_handle, halt) == VM_EXIT_YIELD);
@@ -136,33 +137,33 @@ int main() {
     // Masked PIC IMR read (port 0x21, IN AL, 0x21 -> qual = (0x21<<16) | 8)
     uint64_t rax = 0;
     uint64_t committed_rip = 0;
-    assert(syle_vm_ctx_handle_pio(runtime_handle, 0, 0x1000, (0x21ULL << 16) | 0x48ULL, 2, 0, 30, &rax, 0x21, 0, 0x202,
-                                  &committed_rip, stub_commit_rip));
+    assert(static_cast<syle::vm *>(runtime_handle.owner)->handle_pio_exit(runtime_handle.generation, 0, 0x1000, (0x21ULL << 16) | 0x48ULL, 2, 0, 30, rax, 0x21, 0, 0x202,
+                                                                           &committed_rip, stub_commit_rip));
     assert(committed_rip == 0x1002 && (rax & 0xff) == 0xff);
 
     // HPET capabilities read (GPA 0xfed00000, 8 bytes)
     uint64_t mmio_val = 0;
     uint64_t committed_val = 0;
-    assert(syle_vm_ctx_handle_mmio(runtime_handle, 0, 0xfed00000ULL, 8, false, &mmio_val, 100, &committed_val,
-                                   stub_commit_mmio));
+    assert(static_cast<syle::vm *>(runtime_handle.owner)->handle_mmio_exit(runtime_handle.generation, 0, 0xfed00000ULL, 8, false, mmio_val, 100, &committed_val,
+                                                                            stub_commit_mmio));
     assert(mmio_val != 0 && committed_val == mmio_val);
 
     assert(dispatch_borrowed(runtime_handle, halt) == VM_EXIT_YIELD);
     assert(dispatch_count == 2);
     assert(dispatch_borrowed(runtime_handle, halt) == VM_EXIT_FAULT);
-    assert(syle_vm_unbind_devices());
+    assert(syle::management().unbind_devices());
     assert(syle::management().bind_devices(bindings, nullptr));
-    const auto next_handle = syle_vm_active_handle();
+    const auto next_handle = syle::management().active_handle();
     assert(next_handle.owner == runtime_handle.owner && next_handle.generation != runtime_handle.generation);
     assert(dispatch_borrowed(runtime_handle, halt) == VM_EXIT_FAULT);
     assert(dispatch_borrowed(next_handle, halt) == VM_EXIT_YIELD);
     assert(dispatch_count == 3);
-    assert(syle_vm_unbind_devices());
+    assert(syle::management().unbind_devices());
 
-    // 3. Re-create via owned syle_vm_create_devices() and verify vm::dev_bus() production routing
-    auto *owned = syle_vm_create_devices();
+    // 3. Re-create via owned syle::management().create_devices() and verify vm::dev_bus() production routing
+    auto *owned = syle::management().create_devices();
     assert(owned);
-    auto *vm_ptr = static_cast<syle::vm *>(syle_vm_active_handle().owner);
+    auto *vm_ptr = static_cast<syle::vm *>(syle::management().active_handle().owner);
     assert(vm_ptr);
     uint64_t post_val = 0x77;
     assert(vm_ptr->dev_bus().pio(0x80, 1, true, post_val) && owned->post.last == 0x77 && owned->post.writes == 1);
@@ -253,7 +254,7 @@ int main() {
     vm_ptr->dev_bus().tick(41700);
     assert(owned->pit2.ticks == 49u);
 
-    assert(syle_vm_unbind_devices());
+    assert(syle::management().unbind_devices());
     assert(!vm_ptr->dev_bus().pio(0x80, 1, true, post_val));
 
     assert(hv_management_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(handle), 0) == 0);

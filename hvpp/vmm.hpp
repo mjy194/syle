@@ -141,5 +141,10 @@ namespace syle {
             detail::object_slot<memory_binding> _memory;
     };
 
+    /* One-time boot registration with the host VMM; returns its non-owning
+     * pointer on success or nullptr if already registered/closed. */
+    [[nodiscard]] vmm *register_machine(const guest_backend &backend, void *context,
+                                        const hv_instance_resources &resources, void *resource_context) noexcept;
+
 }  // namespace syle
 #endif

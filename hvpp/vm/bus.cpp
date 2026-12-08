@@ -1,4 +1,9 @@
 #include "bus_binding.hpp"
+#if !defined(SYLE_TEST_VM_MOCK_CTX)
+#include "vm.hpp"
+#else
+extern "C" bool syle_vm_ctx_handle_pio(struct syle_vm_handle, uint32_t, uint64_t, uint64_t, uint32_t, uint8_t, uint32_t, uint64_t *, uint64_t, uint64_t, uint64_t, void *, bool (*)(void *, uint64_t));
+#endif
 #include "bus_legacy.h"
 
 #include "devices/pio_router.h"
@@ -155,11 +160,20 @@ bool syle_uefi_pio_exit(const firmware_exit_frame *f, const syle_uefi_pio *o) {
         if (route == SYLE_UEFI_PIC) {
             uint64_t flags;
             return o->read && o->read(0x6820, &flags) &&
+#if !defined(SYLE_TEST_VM_MOCK_CTX)
+                   (o->vm.owner &&
+                    static_cast<syle::vm *>(o->vm.owner)->handle_pio_exit(
+                        o->vm.generation, 0, f->rip, q, f->len, f->cs & 3u, 30, o->gpr[0], o->gpr[3], 0, flags,
+                        const_cast<syle_uefi_pio *>(o), [](void *ctx, uint64_t rip) {
+                            return static_cast<const syle_uefi_pio *>(ctx)->write(0x681e, rip);
+                        }));
+#else
                    syle_vm_ctx_handle_pio(o->vm, 0, f->rip, q, f->len, f->cs & 3u, 30, &o->gpr[0],
                                           o->gpr[3], 0, flags, const_cast<syle_uefi_pio *>(o),
                                           [](void *ctx, uint64_t rip) {
                                               return static_cast<const syle_uefi_pio *>(ctx)->write(0x681e, rip);
                                           });
+#endif
         }
         return o->handle && o->handle(route, f, port);
     };

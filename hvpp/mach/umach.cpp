@@ -6,6 +6,7 @@
 #include "firmware_machine.h"
 #include "../vm/persistent_runtime.h"
 #include "../vm/uefi_round_driver.h"
+#include "../../hv/core/firmware_vm.h"
 #include "../../hv/uefi_control_abi.h"
 extern "C" {
 #include "../../include/syle/host_log.h"
@@ -279,7 +280,16 @@ bool syle_uefi_machine_reap(void) {
 }  // extern "C"
 #endif
 
-extern "C" bool hv_management_register(const guest_backend *, void *, const hv_instance_resources *, void *);
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+#include "../vmm.hpp"
+#else
+extern "C" {
+bool hv_management_register(const guest_backend *, void *, const hv_instance_resources *, void *);
+bool syle_hv_bind_lane_access(uint32_t, const struct syle_host_lane_access *);
+bool syle_vm_bind_execution(const struct vm_run_ops *, uint64_t budget);
+bool syle_vm_run(void *context, struct vm_run_result *);
+}
+#endif
 
 namespace {
     auto &io_for(void *ctx) {
@@ -377,11 +387,21 @@ bool syle::mach::install() noexcept {
     if (!project_firmware_profile(*io, profile))
         return false;
     vm_run_ops execution{};
-    if (!profile.lane_count || !syle_uefi_round_bind(static_cast<firmware_vm *>(io->ctx), &execution) ||
-        !hv_management_register(&backend, io, &resources, io) ||
+    auto *vm = static_cast<firmware_vm *>(io->ctx);
+    if (!profile.lane_count || !syle_uefi_round_bind(vm, &execution))
+        return false;
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    auto *vmm = syle::register_machine(backend, io, resources, io);
+    if (!vmm || !vmm->bind_lane_access(profile.lane_count, lanes) ||
+        !vmm->bind_execution(execution, run_budget))
+        return false;
+    vm->vmm_owner = vmm;
+#else
+    if (!hv_management_register(&backend, io, &resources, io) ||
         !syle_hv_bind_lane_access(profile.lane_count, &lanes) ||
         !syle_vm_bind_execution(&execution, run_budget))
         return false;
+#endif
     io->installed(io->ctx);
     io->state->installed = true;
     return true;
@@ -411,8 +431,14 @@ int syle_uefi_control_run(syle_uefi_control_io *io, bool resuming) {
         return 1;
     }
     vm_run_result result{};
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    auto *vmm = static_cast<syle::vmm *>(static_cast<firmware_vm *>(io->ctx)->vmm_owner);
+    if (vmm && vmm->run(io->ctx, result))
+        return 0;
+#else
     if (syle_vm_run(io->ctx, &result))
         return 0;
+#endif
     syle_round_failure(static_cast<firmware_vm *>(io->ctx), __LINE__);
     return 1;
 }

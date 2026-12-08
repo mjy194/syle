@@ -23,13 +23,17 @@ check_obj() {
     echo "FAIL: $name exported C++-mangled symbol" >&2
     exit 1
   fi
-  if nm -u "$obj" | awk '{print $2}' | grep -E "^_Z" | grep -qvE "^_ZNK?4syle3vmx13mtrr_snapshot"; then
+  if nm -u "$obj" | awk '{print $2}' | grep -E "^_Z" | grep -qvE "^_ZNK?4syle(3vmx13mtrr_snapshot|14memory_binding|13close_vmm_cpu)"; then
     echo "FAIL: $name imported unexpected C++-mangled symbol" >&2
     nm -u "$obj" | awk '{print $2}' | grep -E "^_Z" >&2
     exit 1
   fi
   if nm -u "$obj" | awk '{print $2}' | grep -qE "^vmx_memory_"; then
     echo "FAIL: $name still imports legacy C vmx_memory_* symbol" >&2
+    exit 1
+  fi
+  if nm -u "$obj" | awk '{print $2}' | grep -qE "^(fwm_cpp_(synchronize|can_enter)|syle_vm_close_cpu)$"; then
+    echo "FAIL: $name still imports legacy C fwm_cpp_* shim" >&2
     exit 1
   fi
   if ! nm -u "$obj" | awk '{print $2}' | grep -qx "fpid_read"; then

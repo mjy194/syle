@@ -216,7 +216,7 @@ static bool nested_device_access(struct nested_l1_context *ctx,uint64_t base){
 
 static bool nested_page_owned(uint64_t p){return fwm_owned_page(firmware_vm.memory,p);}
 static bool nested_vmcs_switch(uint64_t from,uint64_t to){return FW_SWITCH(from,to);}
-static bool nested_can_enter(void){return fwm_cpp_can_enter(firmware_vm.memory);}
+static bool nested_can_enter(void){return fw_memory_can_enter();}
 static bool nested_debug_apply(struct nested_l1_context *ctx,uint64_t *regs,uint64_t ip,
                               uint64_t flags,uint64_t qual,uint64_t len){
  return fbd_apply_qualified(ctx->debug,regs,ip,flags,qual,len,0,irq_write);

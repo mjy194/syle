@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
     "$root/hvpp/hv/hv.cpp" "$root/hvpp/hv/hvcpu.cpp" \
-    "$root/hvpp/vmm.cpp" "$root/hvpp/vmm_cpu.cpp" "$root/hvpp/compat/legacy_bridge.cpp" \
+    "$root/hvpp/vmm.cpp" "$root/hvpp/vmm_cpu.cpp" \
     "$root/hvpp/vm/vm.cpp" "$root/hvpp/vm/vm_cpu.cpp" "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" "$root/hvpp/vm/exit_dispatch.cpp" \
     "$root/hvpp/vm/vcpu/vcpu.cpp" "$root/hvpp/vm/vcpu/vcpu_interrupts.cpp" \

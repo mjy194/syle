@@ -2,6 +2,12 @@
 
 #include "boot_storage.h"
 #include "mach_mem_api.h"
+#include "../memory_binding.hpp"
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+#include "../vmm.hpp"
+#else
+extern "C" struct vm_device_state *syle_vm_create_devices(void);
+#endif
 #include "managed_telemetry.h"
 #include "../support/diag.hpp"
 #include "../hv/host_mp.hpp"
@@ -41,8 +47,9 @@ bool check_wb(void *ctx, uint64_t physical) {
 }
 
 bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_uefi_machine_config &c) {
+    auto *binding = static_cast<syle::memory_binding *>(vm.memory_binding);
     if (o.retain)
-        return c.allow_warm_reset && fwm_cpp_warm_reset(vm.memory, o.rom, o.rom_size);
+        return c.allow_warm_reset && binding && binding->warm_reset(o.rom, o.rom_size);
 
     // Only serialized Machine assembly has access to this scratch snapshot.
     // The captured writeback proof is specific to synchronous high-RAM
@@ -68,8 +75,8 @@ bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_
         };
         owner.writeback = check_wb;
     }
-    const bool ok = fwm_cpp_prepare(vm.memory, &owner, o.rom, o.rom_size, o.vars, o.vars_size,
-                                    o.host.bsp_ops->physical_bits);
+    const bool ok = binding && binding->prepare(owner, o.rom, o.rom_size, o.vars, o.vars_size,
+                                                o.host.bsp_ops->physical_bits);
     // Also restore on partial allocation failure: teardown may retain pages.
     if (vm.memory->owner.context == &probe && vm.memory->owner.writeback == check_wb)
         vm.memory->owner = *o.memory_ops;
@@ -82,8 +89,16 @@ bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_
     return ok;
 }
 
-bool bind_cpu(firmware_vcpu_execution &cpu, unsigned id, uint64_t &page, const syle_machine_assembly &o) {
-    return syle_vm_bind_cpu(id, &cpu.state) && firmware_vcpu_bind_state(&cpu) &&
+bool bind_cpu(firmware_vm &vm, firmware_vcpu_execution &cpu, unsigned id, uint64_t &page, const syle_machine_assembly &o) {
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    auto *vmm = static_cast<syle::vmm *>(vm.vmm_owner);
+    if (!vmm || !vmm->bind_cpu(id, &cpu.state))
+        return false;
+#else
+    (void)vm;
+    (void)id;
+#endif
+    return firmware_vcpu_bind_state(&cpu) &&
            syle_vcpu_bind_lapic(&cpu.state, &cpu.lapic) && o.bind_arch(&cpu, &page);
 }
 
@@ -92,7 +107,7 @@ bool prepare_parked_ap(firmware_vm &vm, unsigned id, const syle_machine_assembly
     auto &cpu = ap.execution;
     const auto &h = o.host;
     const auto &memory = *o.memory_ops;
-    if (ap.page || !lvs_init(&cpu.state) || !bind_cpu(cpu, id, ap.page, o))
+    if (ap.page || !lvs_init(&cpu.state) || !bind_cpu(vm, cpu, id, ap.page, o))
         return false;
 #ifdef SYLE_HOST_PARALLEL
     const unsigned owner = fmp_owner(id);
@@ -302,7 +317,12 @@ bool syle_machine_reserve_runtime(firmware_vm *vm, uint64_t profile, bool *retai
         .resources_ready = o->resources_ready,
         .memory = &memory,
         .create_devices = [](firmware_vm *target) {
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+            auto *vmm = static_cast<syle::vmm *>(target->vmm_owner);
+            firmware_vm_bind_devices(target, vmm ? vmm->create_devices() : nullptr);
+#else
             firmware_vm_bind_devices(target, syle_vm_create_devices());
+#endif
             return target->devices->state != nullptr;
         },
         .fresh = o->fresh,
@@ -351,7 +371,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
         log("OVMF.CLOCK_APIC fail=state_init\n");
         return false;
     }
-    if (!bind_cpu(vm.bsp, 0, h.bsp->vmcs.page, o) || !h.resources_ready ||
+    if (!bind_cpu(vm, vm.bsp, 0, h.bsp->vmcs.page, o) || !h.resources_ready ||
         !lvb_is_owner(h.bsp_backend) || !h.safe())
         return false;
     if (!o.cpu_init()) {
@@ -362,12 +382,14 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     if (!prepare_memory(vm, o, config)) {
         if (!o.retain) {
             log("OVMF.CLOCK_APIC fail=memory_prepare\n");
-            if (!fwm_cpp_release(vm.memory))
+            auto *binding = static_cast<syle::memory_binding *>(vm.memory_binding);
+            if (!binding || !binding->close())
                 h.fatal();
         }
         return false;
     }
-    if (!fwm_cpp_publish(vm.memory))
+    auto *binding = static_cast<syle::memory_binding *>(vm.memory_binding);
+    if (!binding || !binding->publish())
         return false;
     if (o.mark_early)
         o.mark_early("ram_ready");
@@ -460,7 +482,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     if (!h.read(0x4000, &pin) || !fag_host_events_exit(pin))
         return false;
     log("OVMF.CLOCK_APIC host_external_nmi_exiting pin="); number(pin); log("\n");
-    if (!fwm_cpp_synchronize(vm.memory) || h.bsp->caps.timer_shift > 24)
+    if (!binding || !binding->synchronize() || h.bsp->caps.timer_shift > 24)
         return false;
     for (unsigned i = 0; i < 15; ++i)
         vm.bsp.native.gpr[i] = h.bsp->plan.gpr[i];

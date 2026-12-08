@@ -23,8 +23,6 @@
     enum lvs_result syle_hvcpu_run_raw(struct lvs_state *, const struct lvs_ops *);
     enum lvs_result syle_vcpu_run_with(struct lvs_state *, const struct lvs_ops *, void *,
                                        enum lvs_result (*)(void *, struct lvs_state *, const struct lvs_ops *));
-    bool syle_vm_bind_cpu(unsigned, struct lvs_state *);
-    bool syle_vm_close_cpu(unsigned, struct lvs_state *);
 #ifdef __cplusplus
     }
 #endif

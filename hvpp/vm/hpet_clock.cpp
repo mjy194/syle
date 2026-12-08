@@ -1,3 +1,4 @@
+#include "vm.hpp"
 #include "../hv/clock_source.h"
 #include "hpet_runtime.h"
 #include "bus_legacy.h"
@@ -89,6 +90,8 @@ bool syle_bus_hpet_mmio(const struct syle_bus_ap_mmio *o,const fmm_memory *m,con
     uint64_t value=mov.store_value;
     // Native BSP and AP exits both settle the shared HPET through CPU 0's
     // resident device view; the commit still writes the selected native VMCS.
-    return syle_vm_ctx_handle_mmio(o->vm,0,e->physical,mov.width,mov.write,&value,sample.tsc,
-                                   &commit,syle_hpet_commit_native);
+    return o->vm.owner &&
+           static_cast<syle::vm *>(o->vm.owner)->handle_mmio_exit(
+               o->vm.generation, 0, e->physical, mov.width, mov.write, value, sample.tsc,
+               &commit, syle_hpet_commit_native);
 }

@@ -26,8 +26,6 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/vm/exit_dispatch.cpp" \
     "$root/hvpp/vmm.cpp" \
     "$root/hvpp/vmm_cpu.cpp" \
-    "$root/hvpp/compat/cpu_bridge.cpp" \
-    "$root/hvpp/compat/legacy_bridge.cpp" \
     "$root/hvpp/hv/hvcpu.cpp" \
     "$root/hvpp/vm/vcpu/state.cpp" \
     "$root/hvpp/vm/devices/vdev.cpp" "$root/hvpp/vm/devices/ioapic.cpp" "$root/hvpp/vm/devices/pci_serial.cpp" "$root/hvpp/vm/devices/firmware_fwcfg.cpp" "$root/hvpp/vm/devices/acpi_tables.cpp" "$root/hvpp/vm/devices/virtio_blk/backend.cpp" "$root/hvpp/vm/devices/virtio_blk/transport.cpp" "$root/hvpp/vm/devices/virtio_blk/rw_backend.cpp" "$root/hvpp/vm/devices/virtio_blk/rw_transport.cpp" \

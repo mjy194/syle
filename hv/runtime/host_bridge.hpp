@@ -265,6 +265,7 @@ extern "C" {
 #include "../core/firmware_vm_backing.h"
 }
 #include "../../hvpp/mach/mach_mem_api.h"
+#include "../../hvpp/memory_binding.hpp"
 extern "C" {
 #include "../core/firmware_vcpu.h"
 }
@@ -467,15 +468,23 @@ static const struct sg_memory_ops memory_ops={0,alloc,release,map,wb};
 static enum lvs_result fmp_nested_run(struct nested_l1_context *,bool);
 #endif
 #define FW_SWITCH(from,to) syle_rp_switch_vm(&firmware_vm,FW_CPU_COUNT,from,to)
-#define FW_SHARED_INVEPT() fwm_cpp_synchronize(firmware_vm.memory)
+#define FW_SHARED_INVEPT() fw_memory_synchronize(firmware_vm.memory)
 #define FW_AP_RUN() syle_hv_run_remote(&firmware_ap.execution.state,&firmware_ap.execution.state_ops,fmp_run_guest,fatal)
 #define FW_QUIESCENT() fmp_quiescent()
 #else
 #define FW_SWITCH(from,to) lvb_switch_current(&host_pool.bsp.backend,from,to)
-#define FW_SHARED_INVEPT() fwm_cpp_synchronize(firmware_vm.memory)
+#define FW_SHARED_INVEPT() fw_memory_synchronize(firmware_vm.memory)
 #define FW_AP_RUN() firmware_run_cpu(firmware_vm.selected_ap,0,&firmware_ap.execution.state,&firmware_ap.execution.state_ops,0,0)
 #define FW_QUIESCENT() (!paging_ap_start_attempted())
 #endif
+static bool fw_memory_synchronize(struct firmware_memory *memory){
+ auto *binding=static_cast<syle::memory_binding *>(firmware_vm.memory_binding);
+ return binding&&memory==firmware_vm.memory&&binding->synchronize();
+}
+[[maybe_unused]] static bool fw_memory_can_enter(void){
+ auto *binding=static_cast<const syle::memory_binding *>(firmware_vm.memory_binding);
+ return binding&&binding->can_enter();
+}
 static bool rd(uint32_t f,uint64_t*v){return syle_hv_read_lane(syle_hv_selected_lane(),f,v);}
 static bool traced_rd(uint32_t f,uint64_t*v){
  if(rd(f,v))return true;

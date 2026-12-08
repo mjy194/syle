@@ -623,7 +623,7 @@ static bool fmg_detach_ap_tpr_cb(void *c,unsigned id){
 #endif
 static bool fmg_detach_ap_cpu_cb(void *c,unsigned id){
  auto *vm=static_cast<struct firmware_vm *>(c);
- if(!syle_vm_close_cpu(id,&vm->aps[id-1].execution.state))return false;
+ if(!syle::close_vmm_cpu(static_cast<syle::vmm *>(vm->vmm_owner),id,&vm->aps[id-1].execution.state))return false;
  vm->aps[id-1]=(struct firmware_ap_cpu){};
  return true;
 }
@@ -641,7 +641,7 @@ static bool fmg_detach_bsp_vmcs_cb(void *c){
  (void)c;return !host_pool.bsp.host.cpu.active||lvh_release_vmcs(&host_pool.bsp.host);
 }
 static bool fmg_detach_bsp_cpu_cb(void *c){
- auto *vm=static_cast<struct firmware_vm *>(c);return syle_vm_close_cpu(0,&vm->bsp.state);
+ auto *vm=static_cast<struct firmware_vm *>(c);return syle::close_vmm_cpu(static_cast<syle::vmm *>(vm->vmm_owner),0,&vm->bsp.state);
 }
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_WINDOWS_EXIT_PROFILE) && defined(SYLE_HOST_PARALLEL)
 static bool fmg_detach_msr_lists_cb(void *c){

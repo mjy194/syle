@@ -6,6 +6,7 @@
 #include "vm/vmem/vmem.hpp"
 
 struct fwm_mmio_hole;
+struct lvs_state;
 
 namespace syle {
     /* VMM composition over platform-supplied memory layout hooks. The VM borrows
@@ -53,6 +54,8 @@ namespace syle {
                        (retained || _logical.closed());
             }
 
+            bool can_enter() const noexcept;
+
             bool closed() const noexcept {
                 return !_busy && _logical.closed() && _physical.closed();
             }
@@ -68,5 +71,7 @@ namespace syle {
             bool map_bar(unsigned, uint64_t, uint64_t, size_t, const struct fwm_mmio_hole *, bool, bool) noexcept;
             bool unmap_bar(unsigned) noexcept;
     };
+    class vmm;
+    [[nodiscard]] bool close_vmm_cpu(vmm *root, unsigned id, ::lvs_state *bank) noexcept;
 }  // namespace syle
 #endif

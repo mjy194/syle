@@ -1,4 +1,5 @@
 #include "vdev.hpp"
+#include "../vm.hpp"
 #include "../bus_binding.hpp"
 #include "../vclock.hpp"
 
@@ -725,3 +726,33 @@ namespace syle::vm_devices {
     }
 
 }  // namespace syle::vm_devices
+
+namespace syle {
+
+    bool vm::handle_pio_exit(uint64_t generation, uint32_t cpu_id, uint64_t rip, uint64_t qualification,
+                             uint32_t insn_len, uint8_t cpl, uint32_t exit_reason, uint64_t &rax, uint64_t rdx,
+                             uint64_t vm_now_ticks, uint64_t guest_rflags, void *rip_ctx,
+                             bool (*commit_rip)(void *, uint64_t)) noexcept {
+        if (!commit_rip || !acquire_runtime(generation))
+            return false;
+        auto *dev = devices();
+        const vm_devices::pio_exit ex{rip, qualification, insn_len, cpl, exit_reason};
+        const bool ok = dev && dev->handle_pio(ex, rax, rdx, vm_now_ticks, guest_rflags, rip_ctx, commit_rip, cpu_id) ==
+                                   vm_devices::io_tx_status::committed;
+        release_runtime();
+        return ok;
+    }
+
+    bool vm::handle_mmio_exit(uint64_t generation, uint32_t cpu_id, uint64_t gpa, unsigned width, bool write,
+                              uint64_t &value, uint64_t vm_now_100ns, void *commit_ctx,
+                              bool (*commit_insn)(void *, uint64_t)) noexcept {
+        if (!commit_insn || !acquire_runtime(generation))
+            return false;
+        auto *dev = devices();
+        const bool ok = dev && dev->handle_mmio(gpa, width, write, value, vm_now_100ns, commit_ctx, commit_insn, cpu_id) ==
+                                   vm_devices::io_tx_status::committed;
+        release_runtime();
+        return ok;
+    }
+
+}  // namespace syle

@@ -29,4 +29,8 @@ namespace syle {
         return true;
     }
 
+    bool close_vmm_cpu(vmm *root, unsigned id, lvs_state *bank) noexcept {
+        return root && root->close_cpu(id, bank);
+    }
+
 }  // namespace syle
