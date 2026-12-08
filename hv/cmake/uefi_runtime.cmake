@@ -23,10 +23,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/work.cpp
     ${hvpp}/mach/mach_ram_adapter.cpp
     ${hvpp}/vm/guest_control.cpp
-        ${hv}/core/instance.c
-    ${hv}/vmx_memory.c
-    ${hv}/vmx.c
-    ${hv}/vmx_policy.c
     ${hv}/firmware_layout.c
     ${hv}/firmware_memory.c
     ${hvpp}/hv/page_resources.cpp
@@ -318,7 +314,7 @@ if(NESTED)
         ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp
         ${hvpp}/vm/nested/orchestrator.cpp)
-    set_property(SOURCE ${host_pool_users} ${hvpp}/vm/guest_control.cpp ${hvpp}/vm/vm.cpp ${hvpp}/compat/legacy_bridge.cpp
+    set_property(SOURCE ${host_pool_users} ${hvpp}/vm/guest_control.cpp ${hvpp}/vm/vm.cpp
         ${hvpp}/hv/vmx/nested/nested_vmx.cpp ${hvpp}/hv/vmx/nested/nested_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_engine.cpp ${hvpp}/hv/vmx/nested/vmx_nested_insn.cpp ${hvpp}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_shadow_ept.cpp ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp ${hvpp}/hv/vmx/nested/vmx_nested_runtime.cpp
         ${hvpp}/hv/vmx/nested/vmx_nested_glue.cpp ${hvpp}/vm/nested/orchestrator.cpp

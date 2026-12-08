@@ -1,4 +1,5 @@
 #include "../hvpp/mach/umach.hpp"
+#include "../hvpp/hv/vmx/vmx_probe.hpp"
 
 extern "C" {
 #include <stdbool.h>
@@ -10,7 +11,6 @@ extern "C" {
 #include "ring3.h"
 #include "memory.h"
 #include "paging.h"
-#include "../hv/vmx.h"
 #ifdef SMP_TEST
 #include "smp.h"
 #endif
@@ -109,7 +109,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
                            (size_t)boot->user_image.size)) {
         log_text("SIMPLE_GUEST.IMAGE_REJECTED no_vmx_attempt\n");
     } else {
-        vmx_probe();
+        syle::vmx::probe();
     }
     bool completed = simple_guest_succeeded();
     log_text(completed ? "SIMPLE_GUEST.PROTOTYPE_PASS\n" :
@@ -121,17 +121,17 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     for (;;) __asm__ volatile("cli; hlt");
 #endif
 #ifdef NESTED_WT_PLATFORM_TEST
-    if(cache_registered_platform_type(boot,4))vmx_probe();
+    if(cache_registered_platform_type(boot,4))syle::vmx::probe();
     else log_text("NESTED.WT_PLATFORM_BLOCKED no_transition\n");
 #elif defined(NESTED_UC_PLATFORM_TEST)
-    if(cache_registered_platform(boot))vmx_probe();
+    if(cache_registered_platform(boot))syle::vmx::probe();
     else log_text("NESTED.UC_PLATFORM_BLOCKED no_transition\n");
 #elif defined(CACHE_UC_TEST)
     cache_uc_probe(boot);
 #elif defined(SMP_TEST)
     smp_probe(boot);
 #else
-    vmx_probe();
+    syle::vmx::probe();
 #endif
     /* Verify that high frames are actually writable through the new mapping,
      * not merely counted by the allocator. No requirement on small machines. */

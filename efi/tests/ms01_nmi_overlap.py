@@ -68,7 +68,7 @@ bp.delete()
 set confirm off
 file {elf}
 target remote :12443
-hbreak vmx_probe
+hbreak _ZN4syle3vmx5probeEv
 continue
 delete breakpoints
 set $probe = $rip

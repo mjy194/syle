@@ -7,16 +7,21 @@ struct nested_vcpu_frame {
     struct vmx_guest_registers regs;
     uint64_t guest_cr2,host_cr2;
 };
-#define NESTED_VCPU_OFFSET(member,n) _Static_assert(offsetof(struct nested_vcpu_frame,regs.member)==(n)*8,"nested frame " #member)
+#ifdef __cplusplus
+#define NESTED_VCPU_STATIC_ASSERT static_assert
+#else
+#define NESTED_VCPU_STATIC_ASSERT _Static_assert
+#endif
+#define NESTED_VCPU_OFFSET(member,n) NESTED_VCPU_STATIC_ASSERT(offsetof(struct nested_vcpu_frame,regs.member)==(n)*8,"nested frame " #member)
 NESTED_VCPU_OFFSET(rax,0);NESTED_VCPU_OFFSET(rbx,1);NESTED_VCPU_OFFSET(rcx,2);
 NESTED_VCPU_OFFSET(rdx,3);NESTED_VCPU_OFFSET(rsi,4);NESTED_VCPU_OFFSET(rdi,5);
 NESTED_VCPU_OFFSET(rbp,6);NESTED_VCPU_OFFSET(r8,7);NESTED_VCPU_OFFSET(r9,8);
 NESTED_VCPU_OFFSET(r10,9);NESTED_VCPU_OFFSET(r11,10);NESTED_VCPU_OFFSET(r12,11);
 NESTED_VCPU_OFFSET(r13,12);NESTED_VCPU_OFFSET(r14,13);NESTED_VCPU_OFFSET(r15,14);
 #undef NESTED_VCPU_OFFSET
-_Static_assert(offsetof(struct nested_vcpu_frame,guest_cr2)==120,"nested guest CR2");
-_Static_assert(offsetof(struct nested_vcpu_frame,host_cr2)==128,"nested host CR2");
-_Static_assert(sizeof(struct nested_vcpu_frame)==136,"nested frame size");
+NESTED_VCPU_STATIC_ASSERT(offsetof(struct nested_vcpu_frame,guest_cr2)==120,"nested guest CR2");
+NESTED_VCPU_STATIC_ASSERT(offsetof(struct nested_vcpu_frame,host_cr2)==128,"nested host CR2");
+NESTED_VCPU_STATIC_ASSERT(sizeof(struct nested_vcpu_frame)==136,"nested frame size");
 struct nested_parallel_runtime;
 struct nested_vcpu {
     struct nested_parallel_runtime *parallel;

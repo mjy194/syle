@@ -12,7 +12,7 @@ KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti 
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
 BOOT_OBJS = build/console.o build/boot-policy.o build/boot-menu.o build/boot-config.o build/kernel-loader.o build/boot-firmware-io.o
-KCOMMON = build/k-cxx-hv.o build/k-cxx-vm.o build/k-cxx-vmm.o build/k-host-smp-boot.o build/k-host-context.o build/k-hv-instance.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-vmx-policy.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
+KCOMMON = build/k-cxx-hv.o build/k-cxx-vm.o build/k-cxx-vclock.o build/k-cxx-scheduler.o build/k-cxx-exit-dispatch.o build/k-cxx-vmm.o build/k-cxx-legacy-bridge.o build/k-host-smp-boot.o build/k-host-context.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
 KRUNTIME = build/k-ring3.o build/k-user-entry.o build/k-user-elf.o
 .PHONY: all smoke faults ring3 clean
 all: build/esp/EFI/BOOT/BOOTX64.EFI build/esp/syle/krnl.elf build/esp/syle/mgmt.elf build/esp/syle/boot.cfg
@@ -90,9 +90,21 @@ build/k-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-exceptions-asm.o: ../krnl/arch/x86_64/exceptions.S | build
 	$(CC) -g -fno-pie -c $< -o $@
-build/k-guest-control.o: ../hvpp/vm/guest_control.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-cxx-%.o: ../hv/core/%.cpp | build
+build/k-guest-control.o: ../hvpp/vm/guest_control.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-hv.o: ../hvpp/hv/hv.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-vm.o: ../hvpp/vm/vm.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-vclock.o: ../hvpp/vm/vclock.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-scheduler.o: ../hvpp/vm/scheduler.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-exit-dispatch.o: ../hvpp/vm/exit_dispatch.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-vmm.o: ../hvpp/vmm.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-legacy-bridge.o: ../hvpp/compat/legacy_bridge.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-ring3.o: ../krnl/ring3.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
@@ -105,8 +117,8 @@ build/k-user-elf.o: ../krnl/user_elf.c | build
 build/krnl.elf: $(KCOMMON) build/k-main.o $(KRUNTIME) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/k-freestanding-mem.o: ../krnl/firmware_probe_mem.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/krnl-smoke.elf: $(KCOMMON) build/k-freestanding-mem.o build/k-smoke.o ../krnl/link.ld
+	$(CC) $(KFLAGS) -fno-builtin -c $< -o $@
+build/krnl-smoke.elf: $(KCOMMON) build/k-smoke.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/krnl-ud.elf: $(KCOMMON) build/k-ud.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -161,12 +173,10 @@ build/krnl-memory-%.elf: $(KCOMMON) build/k-memory-main-%.o ../krnl/link.ld
 
 # Optional VMXON/VMXOFF diagnostic; default build is read-only capability probe.
 # Use a separate object to avoid stale compiler-flag dependent builds.
-build/k-vmx.o: ../hv/vmx.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-vmx-policy.o: ../hv/vmx_policy.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-vmx-root.o: ../hv/vmx.c | build
-	$(CC) $(KFLAGS) -DVMX_ROOT_TEST -c $< -o $@
+build/k-vmx.o: ../hvpp/hv/vmx/vmx_probe.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-vmx-root.o: ../hvpp/hv/vmx/vmx_probe.cpp | build
+	$(CXX) $(KCXXFLAGS) -DVMX_ROOT_TEST -c $< -o $@
 build/krnl-vmx.elf: $(filter-out build/k-vmx.o,$(KCOMMON)) build/k-vmx-root.o build/k-smoke.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/vmx-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
@@ -176,10 +186,10 @@ build/vmx-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx: build/vmx-esp/EFI/BOOT/BOOTX64.EFI build/vmx-esp/syle/krnl.elf
 
 # Trusted diagnostic guest: deliberately never included in default builds.
-build/k-vmx-memory.o: ../hv/vmx_memory.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-vmx-guest-probe.o: ../hv/vmx.c | build
-	$(CC) $(KFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -c $< -o $@
+build/k-vmx-memory.o: ../hvpp/hv/vmx/mtrr_memory.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-vmx-guest-probe.o: ../hvpp/hv/vmx/vmx_probe.cpp | build
+	$(CXX) $(KCXXFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -c $< -o $@
 build/k-vmx-guest.o: ../hv/vmx_guest.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-vmx-guest-entry.o: ../hv/vmx_guest.S | build
@@ -193,8 +203,8 @@ build/vmx-guest-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-guest: build/vmx-guest-esp/EFI/BOOT/BOOTX64.EFI build/vmx-guest-esp/syle/krnl.elf
 
 # Separate opt-in EPT diagnostic; normal and shared-page-table guests unchanged.
-build/k-ept-probe.o: ../hv/vmx.c | build
-	$(CC) $(KFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -c $< -o $@
+build/k-ept-probe.o: ../hvpp/hv/vmx/vmx_probe.cpp | build
+	$(CXX) $(KCXXFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -c $< -o $@
 build/k-ept-guest.o: ../hv/vmx_guest.c | build
 	$(CC) $(KFLAGS) -DVMX_EPT_TEST -c $< -o $@
 build/k-ept.o: ../hv/ept.c | build
@@ -1070,8 +1080,8 @@ build/smp-cache-transition-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 smp-cache-transition: build/smp-cache-transition-esp/EFI/BOOT/BOOTX64.EFI build/smp-cache-transition-esp/syle/krnl.elf
 
 # N32A selected nested paths use an explicit per-call vCPU frame/fixture.
-build/k-nested32-probe.o: ../hv/vmx.c | build
-	$(CC) $(KFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_VCPU_TEST -c $< -o $@
+build/k-nested32-probe.o: ../hvpp/hv/vmx/vmx_probe.cpp | build
+	$(CXX) $(KCXXFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_VCPU_TEST -c $< -o $@
 build/k-nested-vcpu-policy.o: ../hv/nested_vcpu_policy.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -c $< -o $@
 build/k-nested-vcpu-entry.o: ../experiments/efi-make/nested_vcpu_entry.S | build
@@ -1903,6 +1913,3 @@ include ../experiments/efi-make/linux-first-exit-recovery.mk
 
 # Opt-in Ring3-managed guest build; no execution by default.
 include ../experiments/efi-make/managed-guest.mk
-
-build/k-hv-instance.o: ../hv/core/instance.c | build
-	$(CC) $(KFLAGS) -c $< -o $@

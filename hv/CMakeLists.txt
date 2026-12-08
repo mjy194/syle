@@ -5,9 +5,5 @@ add_subdirectory("${hvpp}" "${CMAKE_CURRENT_BINARY_DIR}/hvpp")
 target_link_libraries(syle_hv PRIVATE syle_machine)
 if(NOT SYLE_UEFI_RUNTIME AND NOT SYLE_M2)
     target_sources(syle_hv PRIVATE
-        ${hvpp}/vm/guest_control.cpp
-        ${hv}/core/instance.c
-        ${hv}/vmx_memory.c
-        ${hv}/vmx.c
-        ${hv}/vmx_policy.c)
+        ${hvpp}/vm/guest_control.cpp)
 endif()

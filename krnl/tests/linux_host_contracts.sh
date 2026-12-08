@@ -208,6 +208,7 @@ sh hv/tests/ap_instruction_dispatch.sh
 sh hv/tests/cpu_exit.sh
 sh hv/tests/runtime_abi_bridge.sh
 sh hv/tests/firmware_runtime_bindings.sh
+sh hv/tests/vmx_mtrr_probe.sh
 
 sh hv/tests/arch_forward_chain.sh
 sh hv/tests/smp_concurrency.sh

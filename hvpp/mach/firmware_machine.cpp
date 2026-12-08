@@ -5,6 +5,7 @@
 #include "managed_telemetry.h"
 #include "../support/diag.hpp"
 #include "../hv/host_mp.hpp"
+#include "../hv/vmx/mtrr_memory.hpp"
 #include "../vm/vm_cpu_legacy.h"
 
 extern "C" {
@@ -12,7 +13,6 @@ extern "C" {
 #include "../../hv/firmware_vcpu_host.h"
 #include "../../hv/firmware_boot_cpu.h"
 #include "../../hv/firmware_lint0_quiet.h"
-#include "../../hv/vmx_memory.h"
 #include "../../hv/linux_vcpu_backend.h"
 #include "../../hv/linux_host_clock_hv.h"
 #include "../../hv/firmware_vars_rom.h"
@@ -32,12 +32,12 @@ namespace {
 
 struct wb_probe {
     const syle_machine_assembly &ops;
-    vmx_memory_snapshot &snapshot;
+    syle::vmx::mtrr_snapshot &snapshot;
 };
 
 bool check_wb(void *ctx, uint64_t physical) {
     const auto &p = *static_cast<wb_probe *>(ctx);
-    return paging_page_rw_wb(physical) && vmx_memory_snapshot_region_wb(&p.snapshot, physical);
+    return paging_page_rw_wb(physical) && p.snapshot.is_wb_page(physical);
 }
 
 bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_uefi_machine_config &c) {
@@ -47,11 +47,11 @@ bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_
     // Only serialized Machine assembly has access to this scratch snapshot.
     // The captured writeback proof is specific to synchronous high-RAM
     // allocation. Forward the base allocator's context unchanged.
-    static constinit vmx_memory_snapshot snapshot{};
+    static constinit syle::vmx::mtrr_snapshot snapshot{};
     wb_probe probe{o, snapshot};
     auto owner = *o.memory_ops;
     if (c.high_ram) {
-        if (!vmx_memory_capture_snapshot(&snapshot))
+        if (!syle::vmx::mtrr_snapshot::capture(snapshot))
             return false;
         owner.context = &probe;
         owner.allocate = [](void *ctx) {

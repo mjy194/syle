@@ -2,10 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/vmx_policy.c ../hv/vmx_policy.c -o build/vmx-policy-test
+c++ -std=c++20 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DSYLE_MTRR_POLICY_ONLY -DSYLE_VMX_PROBE_POLICY_ONLY \
+    ../hvpp/hv/vmx/vmx_probe.cpp ../hvpp/hv/vmx/mtrr_memory.cpp ../hvpp/tests/vmx_mtrr_probe.cpp -o build/vmx-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/vmx-policy-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined -DVMX_MEMORY_POLICY_ONLY ../krnl/tests/vmx_memory.c ../hv/vmx_memory.c -o build/vmx-memory-test
-ASAN_OPTIONS=detect_leaks=0 build/vmx-memory-test
 make -f ../experiments/efi-make/Makefile vmx
 set +e
 ESP_DIR=build/vmx-esp timeout 90 scripts/run.sh smoke > build/vmx-tcg.log 2>&1

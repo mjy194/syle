@@ -24,6 +24,7 @@ static void firmware_init_dev_context(void);
 #include "../../hvpp/vm/async_exits.h"
 #include "../../hvpp/vm/entry_adapters.h"
 #include "../../hvpp/vm/devices/legacy_adapters.h"
+#include "../../hvpp/hv/vmx/mtrr_memory.hpp"
 extern "C" {
 #include "../uefi_control_abi.h"
 }
@@ -255,7 +256,6 @@ extern "C" {
 #include "../../include/syle/host_memory.h"
 }
 extern "C" {
-#include "../vmx_memory.h"
 }
 extern "C" {
 #include "../../include/syle/host_log.h"
@@ -449,16 +449,16 @@ static __attribute__((noreturn)) void fallback(void){fatal();}
 static uint64_t alloc(void*x){(void)x;return pmm_alloc_page();}
 static bool release(void*x,uint64_t p){(void)x;return pmm_free_page(p)!=0;}
 static void*map(void*x,uint64_t p){(void)x;return paging_phys_to_virt(p);}
-static struct vmx_memory_snapshot wb_snapshot;
+static syle::vmx::mtrr_snapshot wb_snapshot;
 static bool wb_snapshot_ready;
 static bool wb(void*x,uint64_t p){
  (void)x;
  if(!paging_page_rw_wb(p))return false;
  if(!wb_snapshot_ready){
-  if(!vmx_memory_capture_snapshot(&wb_snapshot))return false;
+  if(!syle::vmx::mtrr_snapshot::capture(wb_snapshot))return false;
   wb_snapshot_ready=true;
  }
- return vmx_memory_snapshot_region_wb(&wb_snapshot,p);
+ return wb_snapshot.is_wb_page(p);
 }
 static const struct sg_memory_ops memory_ops={0,alloc,release,map,wb};
 #ifdef SYLE_HOST_PARALLEL

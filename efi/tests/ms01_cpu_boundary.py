@@ -10,8 +10,8 @@ shutil.copytree(root/'build/esp',esp)
 elf=out/'krnl.elf';shutil.copyfile(root/'build/krnl.elf',elf)
 cases={
  'invalid-abi': ('kernel_runtime','set ((struct syle_boot_info*)$rdi)->version = 0\n','exception_stop','INVALID BOOT INFO'),
- 'invalid-framebuffer': ('kernel_runtime','set ((struct syle_boot_info*)$rdi)->framebuffer.width = 1\n','vmx_probe','KRNL.EARLY_OWN_CR3='),
- 'normalize-wp-nxe': ('paging_init','set $cr0 = $cr0 & ~(1 << 16)\nset $efer = $efer & ~(1 << 11)\n','vmx_probe','KRNL.PAGING_RX_RO_NX_NULL_GUARD'),
+ 'invalid-framebuffer': ('kernel_runtime','set ((struct syle_boot_info*)$rdi)->framebuffer.width = 1\n','_ZN4syle3vmx5probeEv','KRNL.EARLY_OWN_CR3='),
+ 'normalize-wp-nxe': ('paging_init','set $cr0 = $cr0 & ~(1 << 16)\nset $efer = $efer & ~(1 << 11)\n','_ZN4syle3vmx5probeEv','KRNL.PAGING_RX_RO_NX_NULL_GUARD'),
  'missing-nx': ('paging_init','','exception_stop','PAGING NX REQUIRED'),
 }
 results=[]

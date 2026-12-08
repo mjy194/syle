@@ -94,7 +94,7 @@ try:
     gdb.execute('set architecture i386:x86-64', to_string=True)
     gdb.execute('file ' + json.dumps(config['elf']), to_string=True)
     gdb.execute('target remote 127.0.0.1:%d' % config['port'], to_string=True)
-    probe = value('&vmx_probe')
+    probe = value('&_ZN4syle3vmx5probeEv')
     stop_at(probe)
     require(len(gdb.selected_inferior().threads()) == 1, 'Expected one BSP only')
     expect(value('$cs'), 8, 'checkpoint CS')

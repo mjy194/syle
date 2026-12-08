@@ -43,13 +43,13 @@ for mode in ('stopped','running'):
 set confirm off
 file {elf}
 target remote 127.0.0.1:{PORT}
-hbreak vmx_probe
+hbreak _ZN4syle3vmx5probeEv
 continue
 delete breakpoints
 python
 import gdb
 from pathlib import Path
-assert int(gdb.parse_and_eval('$rip')) == int(gdb.parse_and_eval('&vmx_probe'))
+assert int(gdb.parse_and_eval('$rip')) == int(gdb.parse_and_eval('&_ZN4syle3vmx5probeEv'))
 Path({str(ready)!r}).write_text(str(int(gdb.parse_and_eval('$rip'))))
 end
 '''+('continue\n' if mode=='running' else 'python import time; time.sleep(1000)\n'))

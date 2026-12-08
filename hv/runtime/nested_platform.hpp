@@ -419,7 +419,7 @@ static struct syle_vm_nested_config nested_config(void){
  _ret.write_ram=nested_fw_write_ram;
  return _ret;
 }
-static struct vmx_nested_glue nested_glue(void){
+[[maybe_unused]] static struct vmx_nested_glue nested_glue(void){
  const struct syle_vm_nested_config cfg=nested_config();
  return syle_vm_nested_build_glue(&cfg);
 }

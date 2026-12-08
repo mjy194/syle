@@ -46,7 +46,7 @@ set confirm off
 set architecture i386:x86-64
 file {elf}
 target remote :1234
-hbreak vmx_probe
+hbreak _ZN4syle3vmx5probeEv
 continue
 delete breakpoints
 python

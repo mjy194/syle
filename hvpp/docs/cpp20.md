@@ -25,7 +25,7 @@
    进入 `hvcpu::run()`。
 5. 关闭时先完成 VM 后端清理，再由 `hv` 验证内存服务已关闭，最后归还物理 CPU 池。
 
-`hv/guest_control.c`、`hv/core/instance.c` 保留为窄 C ABI 转发层。
+`hv/guest_control.c` 保留为窄 C ABI 转发层；`hv/core/instance.c` 已移除，实例生命周期由 `hvpp/vmm.cpp` 承载。
 原 CPU 状态 C 转发源已移除，其 ABI 由 `hvpp/vm/vcpu/state.cpp` 实现。旧 C 控制记录现在由 `compat/legacy_bridge.cpp` 独立处理；`hv/vm/vmm` 的引用视图和 legacy 方法已移除。桥接实现与对象实现各自维护生命周期逻辑，后续改动需要同时验证两条路径。
 现有汇编、内核入口和设备适配继续使用原 ABI。
 
