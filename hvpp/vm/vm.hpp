@@ -115,6 +115,7 @@ namespace syle {
             }
 
             bus &dev_bus() noexcept { return _bus; }
+            [[nodiscard]] bus &devs() noexcept { return _bus; }
             [[nodiscard]] bool run_round() noexcept;
             [[nodiscard]] bool send_ipi(uint32_t src, const ipi_req &req) noexcept;
             [[nodiscard]] bool stop() noexcept;

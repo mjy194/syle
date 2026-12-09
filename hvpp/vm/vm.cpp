@@ -118,10 +118,11 @@ namespace syle {
         _irq.clear_state();
         _clock.reset();
         _clock_adapter = {};
-        if (!teardown_owned_devices()) {
+        if (!_bus.try_close_all() || !teardown_owned_devices()) {
             _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EQUARANTINED;
         }
+        _bus._tick_failed = false;
         for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
             if (auto *c = _cpus[i].get()) {
                 c->exc().reset();

@@ -1,4 +1,5 @@
 #include "../../../hv/firmware_platform_id.h"
+#include "fw_devs.hpp"
 
 namespace {
 
@@ -9,10 +10,7 @@ constexpr bool canonical(uint64_t v) noexcept {
 }  // namespace
 
 bool fpid_read(uint32_t signature, uint32_t msr, uint64_t *value) {
-    if (!value || signature != UINT32_C(0x0600) || msr != UINT32_C(0x17))
-        return false;
-    *value = 0;
-    return true;
+    return value && syle::vm_devices::fw_platform_id_read(signature, msr, *value);
 }
 
 bool fpid_apply(fpid_state *s, uint32_t signature, bool intel_vendor, uint64_t g[15], uint64_t rip, unsigned length,

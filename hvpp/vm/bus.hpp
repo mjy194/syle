@@ -1,7 +1,10 @@
 #ifndef SYLE_VM_BUS_HPP
 #define SYLE_VM_BUS_HPP
 
+#include <stddef.h>
 #include <stdint.h>
+
+#include "devices/dev_ops.hpp"
 
 namespace syle {
 
@@ -13,12 +16,76 @@ namespace syle {
         struct bus_binding;
     }
 
-    /* A non-owning, synchronously bound VM device bus. No binding means no attached devices. */
+    /* A non-owning, synchronously bound VM device bus with fixed-capacity
+     * table-driven PIO, MMIO, PCI config, and device lifecycle registration. */
     class bus final {
         public:
-            bus() noexcept = default;
+            static constexpr size_t kMaxPioRanges = 32;
+            static constexpr size_t kMaxMmioRanges = 24;
+            static constexpr size_t kMaxPciDevs = 32;
+            static constexpr size_t kMaxDevices = 32;
+
+            constexpr bus() noexcept = default;
             bus(const bus &) = delete;
             bus &operator=(const bus &) = delete;
+
+            [[nodiscard]] bool register_pio(uint16_t base, uint32_t size, void *ctx, const dev_ops *ops) noexcept;
+            [[nodiscard]] bool unregister_pio(uint16_t base, uint32_t size, const void *ctx) noexcept;
+
+            [[nodiscard]] bool register_mmio(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops) noexcept;
+            [[nodiscard]] bool unregister_mmio(uint64_t base, uint64_t size, const void *ctx) noexcept;
+
+            [[nodiscard]] bool register_pci(uint8_t dev, void *ctx, const dev_ops *ops) noexcept;
+            [[nodiscard]] bool unregister_pci(uint8_t dev, const void *ctx) noexcept;
+
+            [[nodiscard]] bool register_device(void *ctx, const dev_ops *ops) noexcept;
+            [[nodiscard]] bool unregister_device(const void *ctx, const dev_ops *ops) noexcept;
+
+            /* Attempt fail-closed teardown on all registered lifecycle devices.
+             * Devices whose try_close() returns false are retained (with their
+             * owned routes) for retry/quarantine. Closed devices have their owned
+             * PIO/MMIO/PCI routes removed; once all close, route-only entries clear. */
+            [[nodiscard]] bool try_close_all() noexcept {
+                bool all_ok = true;
+                for (size_t i = 0; i < kMaxDevices; ++i) {
+                    if (!_devs[i].active)
+                        continue;
+                    if (_devs[i].ops->try_close && !_devs[i].ops->try_close(_devs[i].ctx)) {
+                        all_ok = false;
+                        continue;
+                    }
+                    const void *const ctx = _devs[i].ctx;
+                    const dev_ops *const ops = _devs[i].ops;
+                    _devs[i] = {};
+                    for (size_t j = 0; j < kMaxPioRanges; ++j) {
+                        if (_pio[j].active && _pio[j].ctx == ctx && _pio[j].ops == ops)
+                            _pio[j] = {};
+                    }
+                    for (size_t j = 0; j < kMaxMmioRanges; ++j) {
+                        if (_mmio[j].active && _mmio[j].ctx == ctx && _mmio[j].ops == ops)
+                            _mmio[j] = {};
+                    }
+                    for (size_t j = 0; j < kMaxPciDevs; ++j) {
+                        if (_pci[j].active && _pci[j].ctx == ctx && _pci[j].ops == ops)
+                            _pci[j] = {};
+                    }
+                }
+                if (all_ok) {
+                    for (size_t j = 0; j < kMaxPioRanges; ++j)
+                        _pio[j] = {};
+                    for (size_t j = 0; j < kMaxMmioRanges; ++j)
+                        _mmio[j] = {};
+                    for (size_t j = 0; j < kMaxPciDevs; ++j)
+                        _pci[j] = {};
+                }
+                return all_ok;
+            }
+
+            [[nodiscard]] size_t pio_count() const noexcept;
+            [[nodiscard]] size_t mmio_count() const noexcept;
+            [[nodiscard]] size_t pci_count() const noexcept;
+            [[nodiscard]] size_t device_count() const noexcept;
+            [[nodiscard]] bool tick_failed() const noexcept;
 
             [[nodiscard]] bool pio(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept;
             [[nodiscard]] bool mmio(uint64_t gpa, uint8_t w, bool wr, uint64_t &val) noexcept;
@@ -29,6 +96,34 @@ namespace syle {
             void tick(uint64_t now) noexcept;
 
         private:
+            struct pio_entry {
+                    uint16_t base{};
+                    uint32_t size{};
+                    bool active{};
+                    void *ctx{};
+                    const dev_ops *ops{};
+            };
+
+            struct mmio_entry {
+                    uint64_t base{};
+                    uint64_t size{};
+                    bool active{};
+                    void *ctx{};
+                    const dev_ops *ops{};
+            };
+
+            struct pci_entry {
+                    bool active{};
+                    void *ctx{};
+                    const dev_ops *ops{};
+            };
+
+            struct dev_entry {
+                    bool active{};
+                    void *ctx{};
+                    const dev_ops *ops{};
+            };
+
             friend struct vm_detail::bus_binding;
             friend class vcpu;
             friend class vm;
@@ -36,6 +131,11 @@ namespace syle {
             void retire_device_exit(exit_request &) noexcept;
             exit_dispatcher *_exit_dispatch{};
             const vm_detail::bus_binding *_binding{};
+            pio_entry _pio[kMaxPioRanges]{};
+            mmio_entry _mmio[kMaxMmioRanges]{};
+            pci_entry _pci[kMaxPciDevs]{};
+            dev_entry _devs[kMaxDevices]{};
+            bool _tick_failed{};
     };
 
 }  // namespace syle
