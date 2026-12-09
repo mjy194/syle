@@ -1,4 +1,4 @@
-#include "ap_runtime.hpp"
+#include "ap_runtime.h"
 #include "hv_access.h"
 #include "entry_adapters.h"
 #include "bus_legacy.h"

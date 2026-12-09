@@ -1,4 +1,4 @@
-#include "acpi_tables.hpp"
+#include "acpi_tables.h"
 
 namespace syle::vm_devices {
 

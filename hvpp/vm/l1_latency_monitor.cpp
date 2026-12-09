@@ -1,4 +1,4 @@
-#include "l1_latency_monitor.hpp"
+#include "l1_latency_monitor.h"
 
 namespace syle::vm_runtime {
 

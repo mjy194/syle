@@ -15,7 +15,7 @@ extern "C" bool syle_vm_ctx_handle_pio(struct syle_vm_handle, uint32_t, uint64_t
 #include "devices/legacy_adapters.h"
 #include "devices/pio_adapters.h"
 #include "devices/ps2_runtime.h"
-#include "firmware_observe.hpp"
+#include "firmware_observe.h"
 #include "devices/pci_pt_access.h"
 #include "devices/state.h"
 #include "../hv/hw_field.h"

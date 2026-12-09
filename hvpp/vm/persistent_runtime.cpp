@@ -1,4 +1,4 @@
-#include "persistent_runtime.hpp"
+#include "persistent_runtime.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
 #include "../../hv/arch/x86/vmx/retire.h"

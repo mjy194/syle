@@ -1,7 +1,7 @@
-#include "guest_irq_runtime.hpp"
+#include "guest_irq_runtime.h"
 #include "../support/diag_types.h"
 #include "bus_legacy.h"
-#include "hpet_runtime.hpp"
+#include "hpet_runtime.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/paging_controls.h"
 #include "vcpu/lapic_register.h"

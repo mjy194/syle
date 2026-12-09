@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <type_traits>
 
-#include "../vm/devices/exit_context.hpp"
+#include "../vm/devices/exit_context.h"
 
 namespace {
 

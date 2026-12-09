@@ -6,7 +6,7 @@
 #include "cpu_model.hpp"
 #include "exc_unit.hpp"
 #include "idle_pol.hpp"
-#include "state.hpp"
+#include "state.h"
 
 struct guest_apic;
 

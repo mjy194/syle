@@ -1,4 +1,4 @@
-#include "legacy_disk_runtime.hpp"
+#include "legacy_disk_runtime.h"
 extern "C" {
 #include "../../hv/arch/x86/code_segment.h"
 }

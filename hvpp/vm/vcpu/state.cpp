@@ -1,5 +1,5 @@
 #include "../../hv/hw_field.h"
-#include "state.hpp"
+#include "state.h"
 
 #include "../../hv/cpu_abi.h"
 #include "vcpu.hpp"

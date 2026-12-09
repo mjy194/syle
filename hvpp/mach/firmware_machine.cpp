@@ -10,7 +10,7 @@ extern "C" struct vm_device_state *syle_vm_create_devices(void);
 #endif
 #include "managed_telemetry.h"
 #include "../support/diag.hpp"
-#include "../hv/host_mp.hpp"
+#include "../hv/host_mp.h"
 #include "../hv/vmx/mtrr_memory.hpp"
 #include "../vm/vm_cpu_legacy.h"
 

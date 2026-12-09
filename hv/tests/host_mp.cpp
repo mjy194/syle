@@ -3,8 +3,8 @@ extern "C" {
 #include "../../include/syle/host_log.h"
 }
 #include "../../hvpp/hv/host_mp.h"
-#include "../../hvpp/hv/host_pool.hpp"
-#include "../../hvpp/vm/runtime_parallel.hpp"
+#include "../../hvpp/hv/host_pool.h"
+#include "../../hvpp/vm/runtime_parallel.h"
 #include "../core/firmware_ap.h"
 #include "../../hv/mach_profile.h"
 

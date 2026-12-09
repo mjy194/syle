@@ -6,7 +6,7 @@
 #include "../support/object_slot.hpp"
 #include "../support/runtime_gate.hpp"
 #include "devices/vdev.hpp"
-#include "exit_dispatch.hpp"
+#include "exit_dispatch.h"
 #include "run.h"
 #include "runtime_abi.h"
 #include "scheduler.hpp"

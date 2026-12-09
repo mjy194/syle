@@ -1,4 +1,4 @@
-#include "pci_pt_policy.hpp"
+#include "pci_pt_policy.h"
 
 namespace syle {
     syle_pci_pt_owner pci_pt_classify_device(const syle_pci_pt_candidate &cand,

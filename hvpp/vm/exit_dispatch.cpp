@@ -1,4 +1,4 @@
-#include "exit_dispatch.hpp"
+#include "exit_dispatch.h"
 
 namespace {
 

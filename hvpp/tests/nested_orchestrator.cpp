@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../vm/nested/orchestrator.hpp"
+#include "../vm/nested/orchestrator.h"
 
 extern "C" void log_text(const char *) {}
 extern "C" void log_hex(uint64_t) {}

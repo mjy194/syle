@@ -6,7 +6,7 @@
 
 #include "../support/runtime_gate.hpp"
 #include "../vm/devices/vdev.hpp"
-#include "../vm/exit_dispatch.hpp"
+#include "../vm/exit_dispatch.h"
 #include "../vm/vm.hpp"
 
 namespace {

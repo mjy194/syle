@@ -5,7 +5,7 @@
 #include "../hv/cpu_abi.h"
 #include "../vm/devices/hpet.h"
 #include "../vm/devices/vdev.hpp"
-#include "../vm/exit_dispatch.hpp"
+#include "../vm/exit_dispatch.h"
 #include "../vmm.hpp"
 
 namespace {

@@ -1,4 +1,4 @@
-#include "vmx_nested_vmcs_state.hpp"
+#include "vmx_nested_vmcs_state.h"
 
 #include "../../arch_state.h"
 

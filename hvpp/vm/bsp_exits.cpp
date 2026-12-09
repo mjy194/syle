@@ -1,8 +1,8 @@
-#include "bsp_exits.hpp"
-#include "exception_handler.hpp"
+#include "bsp_exits.h"
+#include "exception_handler.h"
 #include "firmware_observe.h"
 #include "hv_access.h"
-#include "vm_profile.hpp"
+#include "vm_profile.h"
 #include "../support/diag.hpp"
 
 #include "ap_runtime.h"

@@ -4,9 +4,9 @@ extern "C" {
 #include "../../include/syle/host_smp_boot.h"
 }
 #endif
-#include "host_mp.hpp"
+#include "host_mp.h"
 #include "host_parallel.h"
-#include "host_pool.hpp"
+#include "host_pool.h"
 #include "vmx/cpu_native.h"
 #ifdef SYLE_NESTED_VMX
 #include "vmx/nested/vmx_nested_batch.h"

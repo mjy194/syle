@@ -3,7 +3,7 @@
 #include <cstring>
 
 #include "../hv/cpu_abi.h"
-#include "../vm/vcpu/state.hpp"
+#include "../vm/vcpu/state.h"
 #include "../vm/vcpu/vcpu.hpp"
 
 namespace {

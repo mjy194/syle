@@ -1,4 +1,4 @@
-#include "../../hvpp/vm/runtime_parallel.hpp"
+#include "../../hvpp/vm/runtime_parallel.h"
 #include "../../hvpp/hv/host_pool.h"
 #include "../core/firmware_host_pool.h"
 #ifdef SYLE_NESTED_VMX

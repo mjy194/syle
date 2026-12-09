@@ -1,7 +1,7 @@
 #include "vcpu.hpp"
 
 #include "../bus.hpp"
-#include "../exit_dispatch.hpp"
+#include "../exit_dispatch.h"
 
 extern "C" {
 #include "guest_apic.h"

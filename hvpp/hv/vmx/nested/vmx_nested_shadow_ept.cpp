@@ -1,4 +1,4 @@
-#include "vmx_nested_shadow_ept.hpp"
+#include "vmx_nested_shadow_ept.h"
 
 namespace syle::vmx {
 

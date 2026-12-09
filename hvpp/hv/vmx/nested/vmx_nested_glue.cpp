@@ -1,4 +1,4 @@
-#include "vmx_nested_glue.hpp"
+#include "vmx_nested_glue.h"
 #include "../../../support/diag.hpp"
 #include "vmx_nested_runtime.h"
 #include "nested_vmx.h"

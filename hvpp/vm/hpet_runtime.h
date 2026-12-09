@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+extern "C++" {
 extern "C" {
 #endif
 
@@ -77,4 +78,21 @@ bool syle_hpet_commit_nested(void *context, uint64_t value);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+namespace syle::vm_runtime {
+
+    bool device_mov_decode_and_validate(bool vmcs_active, const syle_device_mov_exit &e, const uint64_t *g,
+                                        guest_mmio_mov &mov, uint64_t base, unsigned max_width,
+                                        const fmm_memory *m) noexcept;
+
+    bool hpet_pulse(hpet_delivery &d, const syle_hpet_pulse_io &io) noexcept;
+
+    bool hpet_commit_native(syle_hpet_native_commit &c, uint64_t value) noexcept;
+    bool hpet_commit_nested(syle_hpet_nested_commit &c, uint64_t value) noexcept;
+
+}  // namespace syle::vm_runtime
+}
+#endif /* __cplusplus */
+
 #endif /* SYLE_VM_HPET_RUNTIME_H */

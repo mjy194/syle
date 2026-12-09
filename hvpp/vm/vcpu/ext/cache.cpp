@@ -1,4 +1,4 @@
-#include "cache.hpp"
+#include "cache.h"
 
 static bool canonical(uint64_t v) {
     return (v >> 47) == 0 || (v >> 47) == 0x1ffff;

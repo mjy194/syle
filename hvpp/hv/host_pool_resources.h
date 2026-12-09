@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+extern "C++" {
 extern "C" {
 #endif
 
@@ -35,4 +36,13 @@ int syle_host_pool_release_cpus(struct syle_host_pool_state *, const struct syle
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+namespace syle {
+    int host_pool_acquire_cpus(syle_host_pool_state &, const syle_host_pool_ops &, unsigned cpu_count) noexcept;
+    int host_pool_release_cpus(syle_host_pool_state &, const syle_host_pool_ops &, unsigned cpu_count) noexcept;
+}
+}
+#endif /* __cplusplus */
+
 #endif

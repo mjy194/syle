@@ -2,6 +2,7 @@
 #include "run.h"
 
 #ifdef __cplusplus
+extern "C++" {
 extern "C" {
 #endif
 
@@ -26,3 +27,11 @@ bool syle_uefi_round_bind(struct firmware_vm *, struct vm_run_ops *);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+namespace syle::uefi_round {
+    inline constexpr uint32_t clock_burst_limit = 3;
+    inline constexpr uint32_t completion_allowance = 3;
+}
+}
+#endif /* __cplusplus */

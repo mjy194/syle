@@ -1,4 +1,4 @@
-#include "uefi_round_driver.hpp"
+#include "uefi_round_driver.h"
 #include "ap_runtime.h"
 #include "firmware_dispatch.h"
 #include "hv_access.h"

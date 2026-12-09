@@ -1,4 +1,4 @@
-#include "hpet_runtime.hpp"
+#include "hpet_runtime.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/retire.h"
 #include "../../hv/firmware_mmio_memory.h"

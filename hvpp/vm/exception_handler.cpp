@@ -1,4 +1,4 @@
-#include "exception_handler.hpp"
+#include "exception_handler.h"
 
 namespace syle::vm_runtime {
 

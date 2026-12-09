@@ -77,6 +77,19 @@ for rel, full in vm_cpps:
         dep = os.path.relpath(os.path.normpath(tok), hvpp)
         assert not dep.startswith(("mach/", "vmm/", "vmm.")), \
             f"TRANSITIVE REVERSE DEP (VM->UPPER): {rel} -> {dep}"
+# Ensure zero .h/.hpp dual-header stems remain in production hvpp/
+stems = {}
+for dp, _, fns in os.walk(hvpp):
+    for fn in fns:
+        full = os.path.join(dp, fn)
+        rel = os.path.relpath(full, hvpp)
+        if rel.startswith(("tests/", "docs/")):
+            continue
+        base, ext = os.path.splitext(rel)
+        if ext in (".h", ".hpp"):
+            stems.setdefault(base, set()).add(ext)
+for base, exts in sorted(stems.items()):
+    assert not ({".h", ".hpp"} <= exts), f"DUAL HEADER (.h + .hpp): hvpp/{base}"
 EOF
 
 # 2. Freestanding C++20 header closure, bare-metal link (-O1/-O2), and M6 TU audit.

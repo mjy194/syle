@@ -1,4 +1,4 @@
-#include "pci_pt_mapping.hpp"
+#include "pci_pt_mapping.h"
 
 namespace syle::vm_devices {
     namespace {

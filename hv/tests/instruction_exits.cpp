@@ -1,6 +1,6 @@
 #include "../../hvpp/support/diag.hpp"
 #include <cstring>
-#include "../../hvpp/vm/bsp_exits.hpp"
+#include "../../hvpp/vm/bsp_exits.h"
 #include "../../hvpp/vm/ap_runtime.h"
 #include "../../hvpp/vm/firmware_observe.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"

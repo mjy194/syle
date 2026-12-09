@@ -1,4 +1,4 @@
-#include "firmware_observe.hpp"
+#include "firmware_observe.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
 #include "../../include/syle/host_log.h"

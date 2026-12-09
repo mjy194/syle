@@ -1,4 +1,4 @@
-#include "../vm/devices/pci_pt_mapping.hpp"
+#include "../vm/devices/pci_pt_mapping.h"
 
 #include <cassert>
 

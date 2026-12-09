@@ -1,4 +1,4 @@
-#include "pci_pt_access.hpp"
+#include "pci_pt_access.h"
 #include "../../support/diag_abi.h"
 extern "C" {
 #include "../../../hv/arch/x86/vmx/io_instruction.h"

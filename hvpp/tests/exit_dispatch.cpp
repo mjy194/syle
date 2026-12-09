@@ -1,4 +1,4 @@
-#include "../vm/exit_dispatch.hpp"
+#include "../vm/exit_dispatch.h"
 
 #include <cassert>
 #include <cstdio>

@@ -1,4 +1,4 @@
-#include "host_reference_clock.hpp"
+#include "host_reference_clock.h"
 
 namespace syle::hv_runtime {
 

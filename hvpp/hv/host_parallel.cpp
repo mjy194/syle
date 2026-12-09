@@ -1,4 +1,4 @@
-#include "host_parallel.hpp"
+#include "host_parallel.h"
 namespace syle::hv_runtime {
 bool hp_close_ap(bool bound, bool cpu_active, bool &vmxe_changed, uint64_t saved_cr4, unsigned *entry_write_count, const syle_hp_close_ops &ops) noexcept {
  if (!ops.reset_closed) return false;

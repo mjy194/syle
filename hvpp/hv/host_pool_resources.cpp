@@ -1,4 +1,4 @@
-#include "host_pool_resources.hpp"
+#include "host_pool_resources.h"
 
 namespace {
     class context_scope final {

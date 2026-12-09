@@ -1,10 +1,10 @@
-#include "vmx_nested_insn.hpp"
+#include "vmx_nested_insn.h"
 #include "vmx_nested_glue.h"
 
 #include "../../arch_state.h"
 #include "nested_local_invept.h"
 #include "nested_operand.h"
-#include "vmx_nested_engine.hpp"
+#include "vmx_nested_engine.h"
 
 namespace syle::vmx {
 

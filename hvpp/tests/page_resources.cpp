@@ -1,4 +1,4 @@
-#include "../hv/page_resources.hpp"
+#include "../hv/page_resources.h"
 
 #include <cassert>
 #include <cstdio>

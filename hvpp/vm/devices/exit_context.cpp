@@ -1,4 +1,4 @@
-#include "exit_context.hpp"
+#include "exit_context.h"
 
 namespace {
 

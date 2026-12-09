@@ -1,4 +1,4 @@
-#include "page_resources.hpp"
+#include "page_resources.h"
 
 #include "vmx/ept.hpp"
 

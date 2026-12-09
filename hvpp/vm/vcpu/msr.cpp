@@ -1,7 +1,7 @@
 #include "../../hv/hw_field.h"
 #include "msr.h"
 
-#include "msr.hpp"
+#include "msr.h"
 
 using syle::msr_instruction;
 

@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
+extern "C++" {
 extern "C" {
 #endif
 #include "arch_state.h"
@@ -30,4 +31,14 @@ uint64_t syle_hp_overlap_ticks(uint64_t local_entry, uint64_t local_exit, uint64
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+namespace syle::hv_runtime {
+bool hp_close_ap(bool bound, bool cpu_active, bool &vmxe_changed, uint64_t saved_cr4, unsigned *entry_write_count, const syle_hp_close_ops &ops) noexcept;
+bool hp_shared_invept(unsigned ap_count, bool bsp_active, uint64_t eptp, const syle_hp_invept_ops &ops) noexcept;
+uint64_t hp_overlap_ticks(uint64_t e0, uint64_t x0, uint64_t e1, uint64_t x1, uint64_t unc) noexcept;
+}
+}
+#endif /* __cplusplus */
+
 #endif

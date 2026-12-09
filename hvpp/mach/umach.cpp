@@ -18,10 +18,10 @@ void syle_round_failure(struct firmware_vm *, unsigned);
 #include <type_traits>
 
 #include "../hv/hv.hpp"
-#include "../hv/host_mp.hpp"
+#include "../hv/host_mp.h"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../vm/devices/platform_chipset.hpp"
-#include "../vm/exit_dispatch.hpp"
+#include "../vm/exit_dispatch.h"
 #include "../vm/vcpu/irq_router.hpp"
 
 namespace syle::mach {

@@ -1,4 +1,4 @@
-#include "persistent_runtime.hpp"
+#include "persistent_runtime.h"
 extern "C" {
 #include "../../hv/core/firmware_vm_backing.h"
 }

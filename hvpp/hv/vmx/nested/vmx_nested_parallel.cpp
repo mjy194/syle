@@ -1,5 +1,5 @@
-#include "vmx_nested_parallel.hpp"
-#include "../../host_pool.hpp"
+#include "vmx_nested_parallel.h"
+#include "../../host_pool.h"
 
 namespace syle::vmx {
 
