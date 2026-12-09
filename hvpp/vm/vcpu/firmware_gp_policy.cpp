@@ -1,4 +1,4 @@
-#include "../../../hv/runtime/firmware_gp_policy.h"
+#include "firmware_gp_policy.h"
 
 namespace {
 

@@ -23,7 +23,7 @@ namespace syle::mach::detail {
     inline constexpr unsigned firmware_static_region_count = 4;
     inline constexpr unsigned firmware_mmio_bar_limit = FWM_MAX_MMIO_BARS;
 
-    /* Platform-agnostic adapter hooks so vmm_memory.cpp never touches firmware_memory fields directly. */
+    /* Platform-agnostic adapter hooks so firmware_mem_binding.cpp never touches firmware_memory fields directly. */
     struct platform_memory_ops {
             hv_ept_pages (*table_pages)(void *platform_ctx) noexcept {};
             unsigned (*leaf_type)(const void *platform_ctx, uint64_t gpa) noexcept {};

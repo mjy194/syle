@@ -196,6 +196,8 @@ extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot){
  ops.memory=&memory_ops;
  ops.describe=fmp_guest_view;
  ops.run_guest=fmp_run_guest;
+ ops.program_reset=fwh_program_reset;
+ ops.rebind_vmcs=fwh_rebind_vmcs;
  ops.fatal=fatal;
 #ifdef SYLE_BOOT_PERF
  ops.boot_mark=perf_early_mark;

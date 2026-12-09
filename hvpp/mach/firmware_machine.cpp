@@ -2,7 +2,7 @@
 
 #include "boot_storage.h"
 #include "mach_mem_api.h"
-#include "../memory_binding.hpp"
+#include "firmware_mem_binding.hpp"
 #if !defined(SYLE_TEST_UMACH_MOCK_VMM)
 #include "../vmm.hpp"
 #else
@@ -47,7 +47,7 @@ bool check_wb(void *ctx, uint64_t physical) {
 }
 
 bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_uefi_machine_config &c) {
-    auto *binding = static_cast<syle::memory_binding *>(vm.memory_binding);
+    auto *binding = static_cast<syle::mach::firmware_mem_binding *>(vm.memory_binding);
     if (o.retain)
         return c.allow_warm_reset && binding && binding->warm_reset(o.rom, o.rom_size);
 
@@ -382,13 +382,13 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
     if (!prepare_memory(vm, o, config)) {
         if (!o.retain) {
             log("OVMF.CLOCK_APIC fail=memory_prepare\n");
-            auto *binding = static_cast<syle::memory_binding *>(vm.memory_binding);
+            auto *binding = static_cast<syle::mach::firmware_mem_binding *>(vm.memory_binding);
             if (!binding || !binding->close())
                 h.fatal();
         }
         return false;
     }
-    auto *binding = static_cast<syle::memory_binding *>(vm.memory_binding);
+    auto *binding = static_cast<syle::mach::firmware_mem_binding *>(vm.memory_binding);
     if (!binding || !binding->publish())
         return false;
     if (o.mark_early)

@@ -265,7 +265,8 @@ extern "C" {
 #include "../core/firmware_vm_backing.h"
 }
 #include "../../hvpp/mach/mach_mem_api.h"
-#include "../../hvpp/memory_binding.hpp"
+#include "../../hvpp/mach/firmware_mem_binding.hpp"
+#include "../../hvpp/vmm/cpu_close.hpp"
 extern "C" {
 #include "../core/firmware_vcpu.h"
 }
@@ -478,11 +479,11 @@ static enum lvs_result fmp_nested_run(struct nested_l1_context *,bool);
 #define FW_QUIESCENT() (!paging_ap_start_attempted())
 #endif
 static bool fw_memory_synchronize(struct firmware_memory *memory){
- auto *binding=static_cast<syle::memory_binding *>(firmware_vm.memory_binding);
+ auto *binding=static_cast<syle::mach::firmware_mem_binding *>(firmware_vm.memory_binding);
  return binding&&memory==firmware_vm.memory&&binding->synchronize();
 }
 [[maybe_unused]] static bool fw_memory_can_enter(void){
- auto *binding=static_cast<const syle::memory_binding *>(firmware_vm.memory_binding);
+ auto *binding=static_cast<const syle::mach::firmware_mem_binding *>(firmware_vm.memory_binding);
  return binding&&binding->can_enter();
 }
 static bool rd(uint32_t f,uint64_t*v){return syle_hv_read_lane(syle_hv_selected_lane(),f,v);}

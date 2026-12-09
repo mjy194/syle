@@ -4,7 +4,7 @@
 #include "../vm/persistent_runtime.h"
 #include "mach_mem_api.h"
 #if !defined(SYLE_TEST_UMACH_MOCK_VMM)
-#include "../memory_binding.hpp"
+#include "firmware_mem_binding.hpp"
 #include "../vmm.hpp"
 #else
 extern "C" {
@@ -27,8 +27,8 @@ bool syle_firmware_bind_dispatch(struct firmware_vm *);
 
 namespace {
 #if !defined(SYLE_TEST_UMACH_MOCK_VMM)
-    syle::memory_binding *mem_binding(const firmware_vm *vm) noexcept {
-        return vm ? static_cast<syle::memory_binding *>(vm->memory_binding) : nullptr;
+    syle::mach::firmware_mem_binding *mem_binding(const firmware_vm *vm) noexcept {
+        return vm ? static_cast<syle::mach::firmware_mem_binding *>(vm->memory_binding) : nullptr;
     }
     bool mem_bind(firmware_vm *vm, const fwm_cpp_lifecycle_ops *ops) noexcept {
         if (!vm)

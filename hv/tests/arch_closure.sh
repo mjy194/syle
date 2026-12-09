@@ -1,0 +1,249 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+# 1. Static 4-layer DAG, Guest-OS-agnostic, retired-glue, and real compiler -MM transitive DAG audit.
+python3 - "$root" "${CXX:-g++}" << 'EOF'
+import os, re, subprocess, sys
+
+root, cxx = sys.argv[1], sys.argv[2]
+hvpp = os.path.join(root, "hvpp")
+
+for retired in (
+    os.path.join(hvpp, "memory_binding.hpp"),
+    os.path.join(root, "hv", "runtime", "firmware_gp_history.h"),
+    os.path.join(root, "hv", "runtime", "firmware_gp_policy.h"),
+    os.path.join(hvpp, "mach", "uefi_control_state.h"),
+    os.path.join(hvpp, "mach", "mach_ram_adapter.h"),
+    os.path.join(hvpp, "mach", "mach_ram_adapter.cpp"),
+):
+    assert not os.path.exists(retired), f"RETIRED FILE RESURRECTED: {retired}"
+
+hv_cpps = []
+vm_cpps = []
+
+for dp, _, fns in os.walk(hvpp):
+    for fn in sorted(fns):
+        if not fn.endswith((".h", ".hpp", ".c", ".cpp", ".inc", ".S")):
+            continue
+        full = os.path.join(dp, fn)
+        rel = os.path.relpath(full, hvpp)
+        if rel.startswith(("tests/", "docs/")):
+            continue
+        if rel.startswith("hv/") and fn.endswith(".cpp") and rel != "hv/cache_kvm_native.cpp":
+            hv_cpps.append((rel, full))
+        elif rel.startswith("vm/") and fn.endswith(".cpp"):
+            vm_cpps.append((rel, full))
+        with open(full, encoding="utf-8") as fh:
+            for i, line in enumerate(fh, 1):
+                assert not re.search(r"\bSYLE_(WINDOWS_GUEST|LINUX_GUEST|M2_WINDOWS|M2_LINUX)\b", line), \
+                    f"GUEST OS MACRO: {rel}:{i}"
+                m = re.match(r'\s*#include\s+"([^"]+)"', line)
+                if not m:
+                    continue
+                inc = m.group(1)
+                resolved = os.path.relpath(os.path.normpath(os.path.join(os.path.dirname(full), inc)), hvpp)
+                if rel.startswith("hv/"):
+                    assert not resolved.startswith(("vm/", "mach/", "vmm/", "vmm.")), \
+                        f"REVERSE DEP (HV->UPPER): {rel}:{i} -> {inc} ({resolved})"
+                elif rel.startswith("vm/"):
+                    assert not resolved.startswith(("mach/", "vmm/", "vmm.")), \
+                        f"REVERSE DEP (VM->UPPER): {rel}:{i} -> {inc} ({resolved})"
+                assert not (not rel.startswith("compat/") and "compat/" in inc), f"COMPAT LEAK: {rel}:{i} -> {inc}"
+                assert "memory_binding.hpp" not in inc, f"RETIRED GLUE INCLUDE: {rel}:{i} -> {inc}"
+
+base_mm = [
+    cxx, "-std=c++20", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+    f"-I{os.path.join(root, 'include')}",
+    f"-I{os.path.join(root, 'hv')}",
+    f"-I{hvpp}",
+    "-MM",
+]
+
+for rel, full in hv_cpps:
+    res = subprocess.run(base_mm + [full], capture_output=True, text=True)
+    assert res.returncode == 0, f"-MM failed for {rel}: {res.stderr}"
+    for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+        dep = os.path.relpath(os.path.normpath(tok), hvpp)
+        assert not dep.startswith(("vm/", "mach/", "vmm/", "vmm.")), \
+            f"TRANSITIVE REVERSE DEP (HV->UPPER): {rel} -> {dep}"
+
+for rel, full in vm_cpps:
+    res = subprocess.run(base_mm + ["-DSYLE_UEFI_BSP_PROVIDER", full], capture_output=True, text=True)
+    assert res.returncode == 0, f"-MM failed for {rel}: {res.stderr}"
+    for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+        dep = os.path.relpath(os.path.normpath(tok), hvpp)
+        assert not dep.startswith(("mach/", "vmm/", "vmm.")), \
+            f"TRANSITIVE REVERSE DEP (VM->UPPER): {rel} -> {dep}"
+EOF
+
+# 2. Freestanding C++20 header closure, bare-metal link (-O1/-O2), and M6 TU audit.
+cat > "$tmp/closure.cpp" << EOF
+#include "$root/hvpp/hv/mmu.hpp"
+#include "$root/hvpp/vm/irq/virq.hpp"
+#include "$root/hvpp/vm/vcpu/cpu_model.hpp"
+#include "$root/hvpp/vm/vcpu/exc_unit.hpp"
+#include "$root/hvpp/vm/vcpu/idle_pol.hpp"
+#include "$root/hvpp/vm/devices/dev_ops.hpp"
+#include "$root/hvpp/vm/devices/fw_devs.hpp"
+#include "$root/hvpp/vm/bus.hpp"
+#include "$root/hvpp/vmm/cpu_close.hpp"
+#include "$root/hvpp/vmm/memmgr.hpp"
+#include "$root/hvpp/vmm/devmgr.hpp"
+#include "$root/hvpp/mach/mach.hpp"
+#include "$root/hvpp/mach/firmware_mem_binding.hpp"
+#include "$root/hvpp/vmm.hpp"
+
+constinit syle::bus g_closure_bus{};
+constinit syle::memmgr g_closure_memmgr{};
+constinit syle::devmgr g_closure_devmgr{};
+constinit syle::machine g_closure_machine{};
+
+extern "C" int closure_probe(void) {
+    return (sizeof(g_closure_bus) > 0 &&
+            g_closure_memmgr.active_count(0) == 0 &&
+            g_closure_devmgr.assigned_count(0) == 0 &&
+            !g_closure_machine.built() && !g_closure_machine.failed()) ? 0 : 1;
+}
+
+extern "C" void _start(void) {
+    volatile int rc = closure_probe();
+    (void)rc;
+    for (;;) {}
+}
+EOF
+
+FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
+
+for opt in -O1 -O2; do
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$tmp/closure.cpp" -o "$tmp/closure_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vmm/memmgr.cpp" -o "$tmp/memmgr_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/devmgr_${opt#-}.o"
+    ld -nostdlib -static -e _start \
+        "$tmp/closure_${opt#-}.o" "$tmp/memmgr_${opt#-}.o" "$tmp/devmgr_${opt#-}.o" \
+        -o "$tmp/closure_${opt#-}.elf"
+
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/mach/firmware_mem_binding.cpp" -o "$tmp/fmb_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vmm_memory.cpp" -o "$tmp/vmm_mem_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -DSYLE_UEFI_BSP_PROVIDER -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/firmware_dispatch.cpp" -o "$tmp/fd_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -DSYLE_UEFI_BSP_PROVIDER -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/mach/firmware_dispatch_bind.cpp" -o "$tmp/fdb_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/devices/virtio_blk/ram_adapter.cpp" -o "$tmp/ra_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/vmem/firmware_ram_access.cpp" -o "$tmp/fra_${opt#-}.o"
+
+    for obj in "$tmp/closure_${opt#-}.o" "$tmp/memmgr_${opt#-}.o" "$tmp/devmgr_${opt#-}.o" \
+               "$tmp/fmb_${opt#-}.o" "$tmp/vmm_mem_${opt#-}.o" "$tmp/fd_${opt#-}.o" \
+               "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o"; do
+        if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
+            echo "FAIL: $obj emitted static constructor/destructor section" >&2
+            exit 1
+        fi
+        if nm -u "$obj" | grep -qE '__cxa|_Unwind|__gxx|_Znwm'; then
+            echo "FAIL: $obj imported C++ runtime helper" >&2
+            exit 1
+        fi
+    done
+done
+
+# 3. Full 4-layer production symbol-provider DAG audit (ALL HV, VM, Machine & VMM TUs).
+python3 - "$root" "$tmp" "${CXX:-g++}" << 'EOF'
+import os, subprocess, sys
+
+root, tmp, cxx = sys.argv[1], sys.argv[2], sys.argv[3]
+hvpp = os.path.join(root, "hvpp")
+
+hv_srcs, vm_srcs, mach_srcs, vmm_srcs = [], [], [], []
+for dp, _, fns in os.walk(hvpp):
+    for fn in sorted(fns):
+        if not fn.endswith(".cpp"):
+            continue
+        rel = os.path.relpath(os.path.join(dp, fn), hvpp)
+        if rel.startswith(("tests/", "docs/")) or rel == "hv/cache_kvm_native.cpp":
+            continue
+        if rel.startswith("hv/"):
+            hv_srcs.append(rel)
+        elif rel.startswith("vm/"):
+            vm_srcs.append(rel)
+        elif rel.startswith("mach/"):
+            mach_srcs.append(rel)
+        elif rel.startswith("vmm/") or rel.startswith("vmm"):
+            vmm_srcs.append(rel)
+
+assert len(hv_srcs) >= 35 and len(vm_srcs) > 150 and len(mach_srcs) >= 10 and len(vmm_srcs) >= 5, (
+    f"Unexpected TU counts: HV={len(hv_srcs)} VM={len(vm_srcs)} Mach={len(mach_srcs)} VMM={len(vmm_srcs)}"
+)
+
+base_flags = [
+    cxx, "-std=c++20", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+    "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-mno-red-zone", "-mgeneral-regs-only",
+    "-fno-pic", "-fno-pie", "-O2",
+    f"-I{os.path.join(root, 'include')}",
+    f"-I{os.path.join(root, 'hv')}",
+    f"-I{hvpp}",
+    "-c",
+]
+extra_flags = {
+    "hv/host_mp.cpp": ["-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
+    "hv/host_pool.cpp": ["-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
+    "hv/host_parallel.cpp": ["-DSYLE_HOST_PARALLEL"],
+    "hv/vmx/vmx_native.cpp": ["-DSYLE_NESTED_VMX"],
+    "hv/vmx/cpu_native.cpp": ["-DSYLE_NESTED_VMX"],
+    "vm/firmware_dispatch.cpp": ["-DSYLE_UEFI_BSP_PROVIDER"],
+    "mach/firmware_dispatch_bind.cpp": ["-DSYLE_UEFI_BSP_PROVIDER"],
+    "vm/bsp_exits.cpp": ["-DSYLE_UEFI_BSP_PROVIDER"],
+    "vm/bsp_runtime.cpp": ["-DSYLE_UEFI_BSP_PROVIDER"],
+    "vm/runtime_parallel.cpp": ["-DSYLE_HOST_PARALLEL"],
+}
+
+def compile_nm(rel):
+    obj = os.path.join(tmp, "sym_" + rel.replace("/", "_") + ".o")
+    extra = list(extra_flags.get(rel, []))
+    if rel.startswith("hv/vmx/nested/") or rel.startswith("hv/svm/"):
+        extra.append("-DSYLE_NESTED_VMX")
+    res = subprocess.run(base_flags + extra + [os.path.join(hvpp, rel), "-o", obj], capture_output=True, text=True)
+    assert res.returncode == 0, f"Compile failed for hvpp/{rel}:\n{res.stderr}"
+    defs = {
+        l.split()[-1]
+        for l in subprocess.check_output(["nm", "--defined-only", "-g", obj], text=True).splitlines()
+        if l.strip()
+    }
+    undefs = {
+        l.split()[-1]
+        for l in subprocess.check_output(["nm", "-u", obj], text=True).splitlines()
+        if l.strip()
+    }
+    return defs, undefs
+
+upper_defs = {}
+for rel in mach_srcs + vmm_srcs:
+    defs, _ = compile_nm(rel)
+    for sym in defs:
+        upper_defs[sym] = rel
+
+vm_defs = {}
+for rel in vm_srcs:
+    defs, undefs = compile_nm(rel)
+    for sym in defs:
+        vm_defs[sym] = rel
+    bad = sorted((sym, upper_defs[sym]) for sym in undefs if sym in upper_defs)
+    assert not bad, f"VM->UPPER SYMBOL DEP in hvpp/{rel}: {bad}"
+
+hv_upper_defs = dict(vm_defs)
+hv_upper_defs.update(upper_defs)
+for rel in hv_srcs:
+    _, undefs = compile_nm(rel)
+    bad = sorted((sym, hv_upper_defs[sym]) for sym in undefs if sym in hv_upper_defs)
+    assert not bad, f"HV->UPPER SYMBOL DEP in hvpp/{rel}: {bad}"
+EOF
+
+echo "arch_closure: 4-layer transitive -MM DAG, full HV/VM-vs-upper symbol-provider DAG, zero Guest OS macros, freestanding -O1/-O2 bare link & TU audit PASS"

@@ -12,7 +12,6 @@ extern "C" {
 #include "vmx/nested/vmx_nested_batch.h"
 #endif
 #include "../../hv/mach_profile.h"
-#include "../../hv/firmware_vcpu_host.h"
 extern "C" {
 #include "../../include/syle/host_context.h"
 #include "../../include/syle/host_log.h"
@@ -201,12 +200,13 @@ namespace {
                 return view.l1_page && view.l1_page == ap.b && view.native && view.ops &&
                        ap.session.ops.vmclear(ap.session.ops.context, view.l1_page) &&
                        lvb_switch_current(&ap.session.backend, ap.session.backend.current, view.l1_page) &&
-                       lvn_bind_ap(view.native, view.ops) && fwh_program_reset(&ap.session.host, rsp, view.reset_rip);
+                       lvn_bind_ap(view.native, view.ops) &&
+                       mp_ops.program_reset && mp_ops.program_reset(&ap.session.host, rsp, view.reset_rip);
             case FMP_OPEN:
                 return view.memory && lvb_is_owner(&ap.session.backend) &&
-                       fwh_rebind_vmcs(&ap.session.host, view.memory, rsp, view.reset_rip);
+                       mp_ops.rebind_vmcs && mp_ops.rebind_vmcs(&ap.session.host, view.memory, rsp, view.reset_rip);
             case FMP_RESET:
-                return fwh_program_reset(&ap.session.host, rsp, view.reset_rip);
+                return mp_ops.program_reset && mp_ops.program_reset(&ap.session.host, rsp, view.reset_rip);
             case FMP_RUN:
                 return run_guest(ap, view);
             default:
@@ -318,7 +318,9 @@ bool fmp_faulted(struct fmp_cpu *ap) {
 }
 
 bool syle_host_mp_start(const syle_boot_info *boot, const syle_host_mp_ops *ops) {
-    if (!boot || !ops || !ops->memory || (ops->describe ? !ops->run_guest : !ops->vm_command) || !ops->fatal || host_pool.count)
+    if (!boot || !ops || !ops->memory ||
+        (ops->describe ? (!ops->run_guest || !ops->program_reset || !ops->rebind_vmcs) : !ops->vm_command) ||
+        !ops->fatal || host_pool.count)
         return false;
     mp_ops = *ops;
     if (mp_ops.boot_mark)
@@ -1076,7 +1078,7 @@ namespace syle::hv_runtime {
     bool reset_lane(unsigned vcpu_id, uint64_t stack_top, uint64_t fallback_rip) noexcept {
         const unsigned lane = fmp_owner(vcpu_id);
         return lane ? fmp_call(lane, FMP_RESET, 0, 0)
-                    : fwh_program_reset(&host_pool.bsp.host, stack_top, fallback_rip);
+                    : (mp_ops.program_reset && mp_ops.program_reset(&host_pool.bsp.host, stack_top, fallback_rip));
     }
 
     lvs_result run_remote(lvs_state &state, const lvs_ops &ops,

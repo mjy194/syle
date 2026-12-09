@@ -2,9 +2,10 @@
 #define SYLE_CORE_VMM_HPP
 
 #include "hv/hv.hpp"
-#include "memory_binding.hpp"
+#include "mach/firmware_mem_binding.hpp"
 #include "support/object_slot.hpp"
 #include "vm/vm.hpp"
+#include "vmm/cpu_close.hpp"
 #include "vmm/devmgr.hpp"
 #include "vmm/memmgr.hpp"
 
@@ -35,7 +36,7 @@ namespace syle {
             [[nodiscard]] bool bind_cpu(unsigned, lvs_state *) noexcept;
             [[nodiscard]] bool close_cpu(unsigned, lvs_state *) noexcept;
             [[nodiscard]] bool bind_memory(firmware_memory *, const fwm_cpp_lifecycle_ops *) noexcept;
-            [[nodiscard]] memory_binding *find_memory(const firmware_memory *) noexcept;
+            [[nodiscard]] mach::firmware_mem_binding *find_memory(const firmware_memory *) noexcept;
 
             /* Scoped component inspection (no raw mutable vm/hv escape hatch). */
             [[nodiscard]] vcpu *cpu(unsigned id) noexcept {
@@ -157,7 +158,7 @@ namespace syle {
             hv _hv{};
             memmgr _memmgr{};
             devmgr _devmgr{};
-            detail::object_slot<memory_binding> _memory;
+            detail::object_slot<mach::firmware_mem_binding> _memory;
             vm _vm{};
             hv_instance_phase _phase{HV_INSTANCE_EMPTY};
             bool _transitioning{};

@@ -10,6 +10,14 @@ namespace syle {
 
     class vmm;
 
+    struct hv_lane_gate {
+            void *context{};
+            bool (*read)(void *, host_lane_id, uint32_t, uint64_t *) noexcept {};
+            bool (*write)(void *, host_lane_id, uint32_t, uint64_t) noexcept {};
+    };
+
+    void register_hv_lane_gate(const hv_lane_gate &gate) noexcept;
+
     /* Instance lifetime owner. Physical CPU/VMX and memory implementations remain
      * behind stable C callbacks while their owning orchestration is migrated. */
     class hv final {

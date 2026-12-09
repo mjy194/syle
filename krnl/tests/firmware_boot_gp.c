@@ -1,4 +1,4 @@
-#include "../../hv/runtime/firmware_gp_policy.h"
+#include "../../hvpp/vm/vcpu/firmware_gp_policy.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

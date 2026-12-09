@@ -4,10 +4,10 @@
 
 ```
 hvpp/
-├── vmm.hpp / vmm.cpp        管理根：拥有 HV、VM，协调启停和回收
-├── vmm_memory.cpp          VMM 内存装配
+├── vmm.hpp / vmm.cpp        管理根：拥有 HV、VM、memmgr、devmgr，协调启停和回收
+├── vmm/                    VMM 物理内存策略（memmgr）、直通设备管理（devmgr）与窄 CPU 关闭声明（cpu_close）
+├── vmm_memory.cpp          VMM 内存服务注册
 ├── vmm_cpu.cpp             VMM CPU 绑定与解除
-├── memory_binding.hpp      VMM 持有的稳定组件组合
 ├── vm/
 │   ├── vm.hpp / vm.cpp     Guest 生命周期及已绑定组件
 │   ├── vmem/               Guest 内存区域、映射及 EPT 协调
@@ -29,9 +29,11 @@ hvpp/
 │   ├── cpu_abi.h           CPU C/汇编边界
 │   └── mem_coord.hpp       CPU/DMA 消费者释放约束
 ├── mach/                   UEFI 机器装配，不属于硬件虚拟化层
+│   ├── mach.hpp/.cpp       四层显式机器装配器（构建/复位/DMA 优先拆除）
+│   ├── firmware_mem_binding.hpp/.cpp  机器层固件内存与 EPT/vmem 装配（原 memory_binding 归位）
 │   ├── firmware.cpp        固件复位状态及虚拟平台内存清单适配
-│   ├── umach.hpp/.cpp 公开的 UEFI 机器接口
-│   └── mach_mem.hpp/.cpp 私有内存生命周期适配（保留既有 C ABI）
+│   ├── umach.hpp/.cpp      公开的 UEFI 机器接口
+│   └── mach_mem.hpp/.cpp   私有内存生命周期适配（保留既有 C ABI）
 ├── support/                busy_scope、稳定对象存储
 ├── tests/                  C++ 测试源码
 └── docs/                   方案和目标接口

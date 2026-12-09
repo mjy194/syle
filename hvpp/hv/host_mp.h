@@ -53,6 +53,8 @@ extern "C" {
             void (*boot_mark)(const char *);
             bool (*describe)(unsigned id, uint64_t current, bool allow_fast, struct syle_hmp_guest_view *);
             enum lvs_result (*run_guest)(unsigned id, struct lvs_state *, const struct lvs_ops *);
+            bool (*program_reset)(struct lvh_context *, uint64_t rsp, uint64_t rip);
+            bool (*rebind_vmcs)(struct lvh_context *, const struct firmware_memory *, uint64_t rsp, uint64_t rip);
     };
 #ifdef SYLE_HOST_PARALLEL
     bool syle_host_mp_start(const struct syle_boot_info *, const struct syle_host_mp_ops *);

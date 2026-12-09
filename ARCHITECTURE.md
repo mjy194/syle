@@ -248,7 +248,7 @@ public:
 - **Freestanding C++20**：`-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only`，零 `.init_array`、零运行期动态堆分配、大对象池驻留 `.bss`（`constinit`）。
 - **Fail-closed 与 Quarantine**：硬件拆除（`VMCLEAR`、`INVEPT`、`VMXOFF`、DMA 解绑、块设备关闭）必须通过显式 `try_close()` / `try_free()` / `try_revoke()` 执行，瞬态失败由 `reap()` 重试，不可恢复失败永久保留并转入隔离态，绝不隐藏在析构函数中。
 - **两阶段事务提交**：涉及硬件/状态跃迁的写入统一采用 `stage → hardware commit → publish`（`tx_guard`），硬件提交失败立即锁存故障并禁止重放。
-- **无胶水过渡层**：现有根目录下将 `mach_mem`、`ept`、`vmem` 捆绑在 `vmm` 中的 `memory_binding` 属于历史迁移遗留，随重构拆散并退场（物理页归 `vmm/memmgr`，装配归 `mach/`，地址空间与 `hv::mmu` 归 `vm/vmem/`）。
+- **无胶水过渡层**：原根目录下的 `hvpp/memory_binding.hpp` 已移除，物理页策略归 `hvpp/vmm/memmgr`，机器层固件内存装配归 `hvpp/mach/firmware_mem_binding.{hpp,cpp}`，地址空间与 `hv::mmu` 归 `hvpp/vm/vmem/`；`hv/runtime/` 仅保留 Guest-OS无关 `hvpp/` 之外的构建配置组合边界。
 
 ### `hvpp/` 分阶段重构收敛路线
 

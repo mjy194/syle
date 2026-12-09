@@ -1,7 +1,7 @@
 #ifndef SYLE_VIRTIO_FIRMWARE_RAM_ADAPTER_H
 #define SYLE_VIRTIO_FIRMWARE_RAM_ADAPTER_H
-#include "../vm/devices/virtio_blk/transport.h"
-#include "../../hv/firmware_memory.h"
+#include "transport.h"
+#include "../../../../hv/firmware_memory.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

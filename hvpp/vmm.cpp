@@ -222,9 +222,21 @@ namespace syle {
         constinit vmm *management_instance{};
     }  // namespace
 
+    namespace {
+        bool management_read_lane(void *ctx, host_lane_id lane, uint32_t field, uint64_t *out) noexcept {
+            return ctx && out && static_cast<const vmm *>(ctx)->read_lane(lane, field, *out);
+        }
+
+        bool management_write_lane(void *ctx, host_lane_id lane, uint32_t field, uint64_t value) noexcept {
+            return ctx && static_cast<vmm *>(ctx)->write_lane(lane, field, value);
+        }
+    }  // namespace
+
     vmm &management() noexcept {
-        if (!management_instance)
+        if (!management_instance) {
             management_instance = ::new (management_storage) vmm(1);
+            register_hv_lane_gate({management_instance, management_read_lane, management_write_lane});
+        }
         return *management_instance;
     }
 
@@ -268,12 +280,4 @@ extern "C" int64_t hv_management_exit(void) {
 
 extern "C" bool hv_management_powered_off(void) {
     return syle::management().powered_off();
-}
-
-extern "C" bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *out) {
-    return out && syle::management().read_lane(lane, field, *out);
-}
-
-extern "C" bool syle_hv_write_lane(uint32_t lane, uint32_t field, uint64_t value) {
-    return syle::management().write_lane(lane, field, value);
 }

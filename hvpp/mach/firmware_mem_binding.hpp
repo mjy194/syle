@@ -1,30 +1,31 @@
-#ifndef SYLE_MEM_FIRMWARE_BINDING_HPP
-#define SYLE_MEM_FIRMWARE_BINDING_HPP
-#include "mach/mach_mem.hpp"
-#include "hv/vmx/vmx_backend.hpp"
-#include "mach/mach_mem_layout.hpp"
-#include "vm/vmem/vmem.hpp"
+#ifndef SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
+#define SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
+
+#include "../hv/vmx/vmx_backend.hpp"
+#include "../vm/vmem/vmem.hpp"
+#include "mach_mem.hpp"
+#include "mach_mem_layout.hpp"
 
 struct fwm_mmio_hole;
-struct lvs_state;
 
-namespace syle {
-    /* Transitional VMM/Machine physical-backing adapter over platform memory hooks.
-     * VM directly owns vmem and its region_slot table; this adapter borrows vmem*. */
-    struct memory_binding final {
-            static constexpr unsigned max_static_regions = mach::detail::firmware_static_region_count;
-            static constexpr unsigned max_mmio_bars = mach::detail::firmware_mmio_bar_limit;
+namespace syle::mach {
 
-            mach::detail::mach_mem _physical;
+    /* Machine-layer UEFI firmware memory assembly binding physical page hooks
+     * (mach_mem) and stage-2 EPT tables to VM-owned vmem. */
+    struct firmware_mem_binding final {
+            static constexpr unsigned max_static_regions = detail::firmware_static_region_count;
+            static constexpr unsigned max_mmio_bars = detail::firmware_mmio_bar_limit;
+
+            detail::mach_mem _physical;
             ept _tables;
             vmem *_logical{};
             void *_platform_ctx;
-            const mach::detail::platform_memory_ops &_platform;
+            const detail::platform_memory_ops &_platform;
             fwm_cpp_lifecycle_ops _ops;
 
             struct pages {
                     const void *platform_ctx{};
-                    const mach::detail::platform_memory_ops *platform{};
+                    const detail::platform_memory_ops *platform{};
                     const uint64_t *tokens{};
                     uint64_t gpa{}, size{};
             } _backends[max_static_regions]{};
@@ -33,8 +34,8 @@ namespace syle {
             unsigned _bar_counts[max_mmio_bars]{};
             bool _busy{}, _setup_failed{};
 
-            memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
-                           const mach::detail::platform_memory_ops &platform = mach::detail::firmware_memory_ops()) noexcept
+            firmware_mem_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
+                                 const detail::platform_memory_ops &platform = detail::firmware_memory_ops()) noexcept
                 : _physical(memory, ops),
                   _logical(nullptr),
                   _platform_ctx(&memory),
@@ -70,7 +71,7 @@ namespace syle {
             bool map_bar(unsigned, uint64_t, uint64_t, size_t, const struct fwm_mmio_hole *, bool, bool) noexcept;
             bool unmap_bar(unsigned) noexcept;
     };
-    class vmm;
-    [[nodiscard]] bool close_vmm_cpu(vmm *root, unsigned id, ::lvs_state *bank) noexcept;
-}  // namespace syle
+
+}  // namespace syle::mach
+
 #endif

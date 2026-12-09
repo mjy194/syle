@@ -4,9 +4,6 @@
 #include "../../hv/cpu_abi.h"
 #include "vcpu.hpp"
 
-const uint32_t lvs_msr_ids[LVS_MSR_COUNT] = {0xc0000081u, 0xc0000082u, 0xc0000083u,
-                                             0xc0000084u, 0xc0000102u, 0xc0000103u};
-
 /* Language ABI for existing native, Windows and Nested callers. There is
  * one state machine, in hv/hvcpu.cpp; the C bank/assembly layout is unchanged. */
 bool lvs_init(struct lvs_state *state) {

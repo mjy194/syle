@@ -11,7 +11,7 @@
 #include "../../../hvpp/vm/vcpu/msr.h"
 #include "../../firmware_irq_lvt.h"
 #include "../../firmware_disk.h"
-#include "../../../hvpp/mach/mach_ram_adapter.h"
+#include "../../../hvpp/vm/devices/virtio_blk/ram_adapter.h"
 /* Explicit profile adapter: no token replacement of transport APIs. */
 static bool disk_transport_init(firmware_disk_device *s,struct vro_io io,const uint8_t *bytes,size_t size){
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -241,7 +241,7 @@ static bool disk_input(void){
  return true;
 }
 
-#include "../../runtime/firmware_gp_policy.h"
+#include "../../../hvpp/vm/vcpu/firmware_gp_policy.h"
 static struct vcpu_gp_event disk_gp;
 static struct fbg_history disk_gp_history;
 static bool disk_gp_pending(void){return disk_gp.pending;}

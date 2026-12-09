@@ -162,9 +162,6 @@ static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_SIZE<=UINT64_C(0x40000000),"low EPT
 static_assert(FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES<FWM_HASH_SLOTS,"owned set capacity");
 static void wipe(void*p,size_t n){auto *b=static_cast<unsigned char *>(p);while(n--)*b++=0;}
 static void bytes(void*d,const void*s,size_t n){auto *a=static_cast<unsigned char *>(d);const auto *b=static_cast<const unsigned char *>(s);while(n--)*a++=*b++;}
-bool fwm_owned_page(const struct firmware_memory*m,uint64_t p){
- return m&&hv_page_contains(m->owned_hash,FWM_HASH_BITS,p);
-}
 static bool record(struct firmware_memory*m,uint64_t p){
  return hv_page_record(m->owned_hash,FWM_HASH_BITS,p);
 }
@@ -263,17 +260,6 @@ bool fwm_release(struct firmware_memory*m){
  if(ok){m->address_space={};m->paging_policy=0;m->startup_paging_policy=0;wipe(&m->owner,sizeof m->owner);wipe(&m->layout,sizeof m->layout);m->flash_pages=0;m->physical_bits=0;}
  return ok;
 }
-static bool ram_copy(struct firmware_memory*m,uint64_t a,void*buffer,size_t n,bool write){
- if(!m||!m->prepared||m->quarantined||!buffer||!fwm_ram_range(a,n))return false;
- auto *b=static_cast<unsigned char *>(buffer);
- while(n){unsigned off=a&(PAGE-1);size_t k=PAGE-off;if(k>n)k=n;
-  auto *p=static_cast<unsigned char *>(map(m,m->ram[fwm_ram_index(a)]));if(!p)return false;
-  if(write)bytes(p+off,b,k);else bytes(b,p+off,k);
-  a+=k;b+=k;n-=k;
- }return true;
-}
-bool fwm_read_ram(struct firmware_memory*m,uint64_t a,void*b,size_t n){return ram_copy(m,a,b,n,false);}
-bool fwm_write_ram(struct firmware_memory*m,uint64_t a,const void*b,size_t n){return ram_copy(m,a,const_cast<void *>(b),n,true);}
 bool fwm_prepare_backing(struct firmware_memory*m,const struct sg_memory_ops*o,
  const void*code,size_t code_size,const void*vars,size_t vars_size,unsigned physical_bits){
  const struct fwl_request request={FWM_RAM_SIZE,code_size,vars_size,physical_bits};

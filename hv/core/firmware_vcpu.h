@@ -17,7 +17,7 @@
 #include "../firmware_debug_read.h"
 #include "../../hvpp/vm/vcpu/ext/debug.h"
 #include "../../hvpp/vm/vcpu/state.h"
-#include "../runtime/firmware_gp_history.h"
+#include "../../hvpp/vm/vcpu/firmware_gp_history.h"
 #include "../linux_microcode_model.h"
 #include "../firmware_tpm_transaction.h"
 #include "../../hvpp/vm/vcpu/ext/cache.h"

@@ -30,7 +30,7 @@ static bool console_poll(void){return syle_console_poll(&firmware_vm.devices->st
 #endif
 #ifdef SYLE_FIRMWARE_DISK
 #include "../../hvpp/vm/persistent_runtime.h"
-#include "../../hvpp/mach/mach_ram_adapter.h"
+#include "../../hvpp/vm/devices/virtio_blk/ram_adapter.h"
 extern "C" {
 #include "../../include/syle/host_log.h"
 }
@@ -85,7 +85,7 @@ extern "C" {
 extern "C" {
 #include "../firmware_disk.h"
 }
-#include "../../hvpp/mach/mach_ram_adapter.h"
+#include "../../hvpp/vm/devices/virtio_blk/ram_adapter.h"
 /* Explicit profile adapter: no token replacement of transport APIs. */
 static bool disk_transport_init(struct firmware_vm *vm,struct vro_io io,const uint8_t *bytes,size_t size){
 #ifdef SYLE_FIRMWARE_PERSISTENT
@@ -334,7 +334,7 @@ static bool persistent_config_probe(uint64_t rip,uint64_t q,unsigned len){
  return irq_identity()&&persistent_cpu_config_probe(&firmware_vm,firmware_vm.bsp.native.gpr,rip,q,len);
 }
 extern "C" {
-#include "firmware_gp_policy.h"
+#include "../../hvpp/vm/vcpu/firmware_gp_policy.h"
 }
 #include "../../hvpp/vm/exception_handler.h"
 #if defined(SYLE_WINDOWS_GUEST) || defined(SYLE_NESTED_VMX)

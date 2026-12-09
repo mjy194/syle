@@ -30,6 +30,7 @@ void syle_firmware_exit_table(struct vm_exit_handlers *,void *,const struct vm_e
 struct firmware_vm;
 bool syle_bsp_dispatch_receipt(struct firmware_vm *, uint64_t reason);
 bool syle_firmware_bind_dispatch(struct firmware_vm *);
+void syle_firmware_set_bsp_owner(const struct firmware_vm *);
 bool syle_firmware_dispatch_receipt(struct vm_exit_info *,unsigned,uint64_t);
 void syle_firmware_ap_begin(uint64_t *,uint32_t *);
 bool syle_firmware_ap_timer(unsigned,bool (*)(uint32_t,uint64_t));

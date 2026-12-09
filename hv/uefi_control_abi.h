@@ -4,7 +4,7 @@
 #include "uefi_platform_abi.h"
 #include "../hvpp/hv/host_lane.h"
 #include "../hvpp/hv/instance.h"
-#include "../hvpp/mach/uefi_control_state.h"
+#include "../hvpp/vm/uefi_control_state.h"
 
 #ifdef __cplusplus
 extern "C" {

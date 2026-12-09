@@ -9,8 +9,10 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/mach/mach_mem.cpp
+    ${hvpp}/vm/vmem/firmware_ram_access.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
+    ${hvpp}/mach/firmware_mem_binding.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/hv/reference_clock.cpp
     ${hvpp}/vm/bus.cpp
@@ -22,7 +24,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/rw_backend.cpp
     ${hvpp}/vm/devices/virtio_blk/rw_transport.cpp
     ${hvpp}/vm/devices/virtio_blk/work.cpp
-    ${hvpp}/mach/mach_ram_adapter.cpp
+    ${hvpp}/vm/devices/virtio_blk/ram_adapter.cpp
     ${hvpp}/vm/guest_control.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
     ${hvpp}/mach/firmware_memory.cpp
@@ -50,6 +52,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/mach/boot_storage.cpp
     ${hvpp}/mach/firmware_start.cpp
     ${hvpp}/mach/firmware_memory_owner.cpp
+    ${hvpp}/mach/firmware_dispatch_bind.cpp
     ${hvpp}/vm/devices/retiring_io.cpp
     ${hvpp}/vm/l2_event_adapter.cpp
     ${hvpp}/vm/devices/legacy_pic_adapter.cpp
@@ -175,8 +178,10 @@ set_property(SOURCE
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/mach/mach_mem.cpp
+    ${hvpp}/vm/vmem/firmware_ram_access.cpp
     ${hvpp}/vm/vmem/vmem.cpp
     ${hvpp}/vm/vmem/vmem_regions.cpp
+    ${hvpp}/mach/firmware_mem_binding.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
     ${hvpp}/mach/firmware_memory.cpp
@@ -375,5 +380,5 @@ if(WINDOWS)
     endif()
 endif()
 
-set_property(SOURCE ${hvpp}/vm/firmware_dispatch.cpp ${hvpp}/vm/bsp_exits.cpp ${hvpp}/vm/bsp_runtime.cpp
+set_property(SOURCE ${hvpp}/vm/firmware_dispatch.cpp ${hvpp}/mach/firmware_dispatch_bind.cpp ${hvpp}/vm/bsp_exits.cpp ${hvpp}/vm/bsp_runtime.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS SYLE_UEFI_BSP_PROVIDER)

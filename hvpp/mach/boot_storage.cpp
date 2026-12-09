@@ -1,7 +1,7 @@
 #include "boot_storage.h"
 #include "../../hv/uefi_platform_abi.h"
 extern "C" {
-#include "mach_ram_adapter.h"
+#include "../vm/devices/virtio_blk/ram_adapter.h"
 }
 bool syle_uefi_select_boot_storage(bool has_nvme,struct vfr *ram,uint32_t *bar,uint16_t *command,
                                    bool *disk_attached,void (*log)(const char *)){

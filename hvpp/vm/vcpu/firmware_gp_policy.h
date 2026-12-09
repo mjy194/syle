@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_GP_POLICY_H
 #define SYLE_FIRMWARE_GP_POLICY_H
-#include "../firmware_mmio_memory.h"
-#include "../../hvpp/vm/vcpu/events.h"
+#include "../../../hv/firmware_mmio_memory.h"
+#include "events.h"
 #include "firmware_gp_history.h"
 #ifdef __cplusplus
 extern "C" {

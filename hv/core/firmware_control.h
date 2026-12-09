@@ -1,2 +1,2 @@
 #pragma once
-#include "../../hvpp/mach/uefi_control_state.h"
+#include "../../hvpp/vm/uefi_control_state.h"

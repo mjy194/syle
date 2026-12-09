@@ -23,7 +23,7 @@ check_obj() {
     echo "FAIL: $name exported C++-mangled symbol" >&2
     exit 1
   fi
-  if nm -u "$obj" | awk '{print $2}' | grep -E "^_Z" | grep -qvE "^_ZNK?4syle(3vmx13mtrr_snapshot|14memory_binding|13close_vmm_cpu)"; then
+  if nm -u "$obj" | awk '{print $2}' | grep -E "^_Z" | grep -qvE "^_ZNK?4syle(3vmx13mtrr_snapshot|4mach20firmware_mem_binding|13close_vmm_cpu)"; then
     echo "FAIL: $name imported unexpected C++-mangled symbol" >&2
     nm -u "$obj" | awk '{print $2}' | grep -E "^_Z" >&2
     exit 1

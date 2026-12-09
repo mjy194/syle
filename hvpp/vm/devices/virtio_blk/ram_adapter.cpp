@@ -1,4 +1,4 @@
-#include "mach_ram_adapter.h"
+#include "ram_adapter.h"
 static bool admit(void*x,uint64_t a,size_t n,bool write){
  auto*s=static_cast<vfr*>(x);(void)write;
  if(!s||!s->active||!s->memory||!s->memory->prepared||s->memory->quarantined||!fwm_ram_range(a,n))return false;

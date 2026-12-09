@@ -5,6 +5,9 @@
 #include "cpu_controls.hpp"
 #include "vmx/cpu_native.h"
 
+const uint32_t lvs_msr_ids[LVS_MSR_COUNT] = {0xc0000081u, 0xc0000082u, 0xc0000083u,
+                                             0xc0000084u, 0xc0000102u, 0xc0000103u};
+
 namespace {
 
     bool valid(const lvs_ops *ops) noexcept {

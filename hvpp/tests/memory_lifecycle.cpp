@@ -15,7 +15,7 @@ extern "C" {
 #include <sys/mman.h>
 
 namespace {
-    syle::memory_binding *find_mem(const firmware_memory *m) noexcept {
+    syle::mach::firmware_mem_binding *find_mem(const firmware_memory *m) noexcept {
         return syle::management().find_memory(m);
     }
     bool mem_bind(firmware_memory *m, const fwm_cpp_lifecycle_ops *ops) noexcept {

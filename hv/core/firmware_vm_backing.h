@@ -24,7 +24,7 @@
 #include "../../hvpp/vm/devices/ps2.h"
 #include "../../hvpp/vm/devices/ioapic_state.h"
 #include "../../include/syle/host_block.h"
-#include "../../hvpp/mach/mach_ram_adapter.h"
+#include "../../hvpp/vm/devices/virtio_blk/ram_adapter.h"
 #include "../../hvpp/vm/devices/virtio_blk/work.h"
 #include "../../hvpp/vm/devices/virtio_blk/access.h"
 #ifdef SYLE_FIRMWARE_PERSISTENT
