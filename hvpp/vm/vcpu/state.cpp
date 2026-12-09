@@ -1,7 +1,7 @@
-#include "../../hv/hw_field.h"
+#include "../../hv/abi/hw_field.h"
 #include "state.h"
 
-#include "../../hv/cpu_abi.h"
+#include "../../hv/abi/cpu_abi.h"
 #include "vcpu.hpp"
 
 /* Language ABI for existing native, Windows and Nested callers. There is

@@ -22,7 +22,7 @@ extern "C++" {
 #ifdef __cplusplus
 #include <cstdint>
 
-#include "backend_ops.hpp"
+#include "../backend_ops.hpp"
 
 namespace syle {
 

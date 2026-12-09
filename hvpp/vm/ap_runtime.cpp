@@ -7,7 +7,7 @@
 #include "vcpu/ext/pmu.h"
 #include "vcpu/ext/cache.h"
 #include "vcpu/ext/debug.h"
-#include "../hv/retire.h"
+#include "../hv/abi/retire.h"
 
 #ifdef SYLE_NESTED_VMX
 #include "../hv/vmx/nested/vmx_nested_glue.h"

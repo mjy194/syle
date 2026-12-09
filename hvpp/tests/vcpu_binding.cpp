@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../hv/cpu_abi.h"
+#include "../hv/abi/cpu_abi.h"
 #include "../vmm.hpp"
 
 static lvs_state banks[3];

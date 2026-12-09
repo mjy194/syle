@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../../arch_state.h"
+#include "../../abi/arch_state.h"
 
 #ifdef __cplusplus
 extern "C++" {
@@ -60,7 +60,7 @@ extern "C++" {
 #endif
 
 #ifdef __cplusplus
-#include "../../host_mp.h"
+#include "../../host/host_mp.h"
 
 namespace syle::vmx {
 

@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "page_allocator.h"
+#include "../abi/page_allocator.h"
 
 #ifdef __cplusplus
 extern "C++" {

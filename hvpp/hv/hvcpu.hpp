@@ -1,9 +1,9 @@
 #ifndef SYLE_HV_CPU_HVCPU_HPP
 #define SYLE_HV_CPU_HVCPU_HPP
 
-#include "arch_state.h"
-#include "cpu_exit.h"
-#include "nested_ops.h"
+#include "abi/arch_state.h"
+#include "abi/cpu_exit.h"
+#include "abi/nested_ops.h"
 
 struct lvn_context;
 struct fbd_bank;

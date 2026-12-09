@@ -32,7 +32,7 @@ for dp, _, fns in os.walk(hvpp):
         rel = os.path.relpath(full, hvpp)
         if rel.startswith(("tests/", "docs/")):
             continue
-        if rel.startswith("hv/") and fn.endswith(".cpp") and rel != "hv/cache_kvm_native.cpp":
+        if rel.startswith("hv/") and fn.endswith(".cpp") and rel != "hv/host/cache_kvm_native.cpp":
             hv_cpps.append((rel, full))
         elif rel.startswith("vm/") and fn.endswith(".cpp"):
             vm_cpps.append((rel, full))
@@ -90,6 +90,19 @@ for dp, _, fns in os.walk(hvpp):
             stems.setdefault(base, set()).add(ext)
 for base, exts in sorted(stems.items()):
     assert not ({".h", ".hpp"} <= exts), f"DUAL HEADER (.h + .hpp): hvpp/{base}"
+
+# Ensure hvpp/hv/ top-level contains only core HV domain primitives (host/* and abi/* live in subdirs)
+hv_top_allowed = {
+    "backend_ops.hpp", "hv.cpp", "hv.hpp", "hvcpu.cpp", "hvcpu.hpp",
+    "hvmem.cpp", "hvmem.hpp", "mem_coord.hpp", "mmu.hpp",
+    "passthrough.cpp", "passthrough.hpp",
+}
+hv_top_actual = {
+    fn for fn in os.listdir(os.path.join(hvpp, "hv"))
+    if os.path.isfile(os.path.join(hvpp, "hv", fn))
+}
+extra_top = sorted(hv_top_actual - hv_top_allowed)
+assert not extra_top, f"UNEXPECTED TOP-LEVEL hvpp/hv/ FILES (place in hv/host/ or hv/abi/): {extra_top}"
 EOF
 
 # 2. Freestanding C++20 header closure, bare-metal link (-O1/-O2), and M6 TU audit.
@@ -181,7 +194,7 @@ for dp, _, fns in os.walk(hvpp):
         if not fn.endswith(".cpp"):
             continue
         rel = os.path.relpath(os.path.join(dp, fn), hvpp)
-        if rel.startswith(("tests/", "docs/")) or rel == "hv/cache_kvm_native.cpp":
+        if rel.startswith(("tests/", "docs/")) or rel == "hv/host/cache_kvm_native.cpp":
             continue
         if rel.startswith("hv/"):
             hv_srcs.append(rel)
@@ -206,9 +219,9 @@ base_flags = [
     "-c",
 ]
 extra_flags = {
-    "hv/host_mp.cpp": ["-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
-    "hv/host_pool.cpp": ["-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
-    "hv/host_parallel.cpp": ["-DSYLE_HOST_PARALLEL"],
+    "hv/host/host_mp.cpp": ["-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
+    "hv/host/host_pool.cpp": ["-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
+    "hv/host/host_parallel.cpp": ["-DSYLE_HOST_PARALLEL"],
     "hv/vmx/vmx_native.cpp": ["-DSYLE_NESTED_VMX"],
     "hv/vmx/cpu_native.cpp": ["-DSYLE_NESTED_VMX"],
     "vm/firmware_dispatch.cpp": ["-DSYLE_UEFI_BSP_PROVIDER"],

@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../hv/arch_state.h"
+#include "../hv/abi/arch_state.h"
 #include "exit_dispatch.h"
 
 #ifdef __cplusplus

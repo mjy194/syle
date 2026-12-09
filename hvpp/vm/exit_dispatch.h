@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../hv/cpu_exit.h"
+#include "../hv/abi/cpu_exit.h"
 
 #ifdef __cplusplus
 extern "C++" {

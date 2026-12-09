@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include "../../support/atomic_tx_guard.hpp"
-#include "../nested_ops.h"
+#include "../abi/nested_ops.h"
 #include "vmcb.h"
 
 namespace syle::svm {

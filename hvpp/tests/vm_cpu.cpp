@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdio>
 
-#include "../hv/cpu_abi.h"
+#include "../hv/abi/cpu_abi.h"
 #include "../vm/vm_cpu_legacy.h"
 #include "../vmm.hpp"
 

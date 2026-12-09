@@ -1,8 +1,8 @@
 #include "hvcpu.hpp"
 
-#include "cpu_abi.h"
-#include "msr_list.h"
-#include "cpu_controls.hpp"
+#include "abi/cpu_abi.h"
+#include "abi/msr_list.h"
+#include "abi/cpu_controls.hpp"
 #include "vmx/cpu_native.h"
 
 const uint32_t lvs_msr_ids[LVS_MSR_COUNT] = {0xc0000081u, 0xc0000082u, 0xc0000083u,

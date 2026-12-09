@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../../../hv/arch_state.h"
-#include "../../../hv/retire.h"
+#include "../../../hv/abi/arch_state.h"
+#include "../../../hv/abi/retire.h"
 
 #ifdef __cplusplus
 extern "C++" {

@@ -18,7 +18,7 @@ extern "C" bool syle_vm_ctx_handle_pio(struct syle_vm_handle, uint32_t, uint64_t
 #include "firmware_observe.h"
 #include "devices/pci_pt_access.h"
 #include "devices/state.h"
-#include "../hv/hw_field.h"
+#include "../hv/abi/hw_field.h"
 extern "C" {
 #include "../../hv/arch/x86/vmx/io_instruction.h"
 #include "../../hv/firmware_mmio_memory.h"

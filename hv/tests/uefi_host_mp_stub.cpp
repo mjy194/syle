@@ -1,4 +1,4 @@
-#include "../../hvpp/hv/host_mp.h"
+#include "../../hvpp/hv/host/host_mp.h"
 extern "C" void test_host_cpus(bool);
 int syle::hv_runtime::host_cpus(bool acquire, const sg_memory_ops &, lvn_context &, bool, void (*)()) noexcept {
     test_host_cpus(acquire);

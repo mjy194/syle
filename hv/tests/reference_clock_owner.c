@@ -1,4 +1,4 @@
-#include "../../hvpp/hv/host_reference_clock.h"
+#include "../../hvpp/hv/host/host_reference_clock.h"
 #include <assert.h>
 #include <stdio.h>
 static struct {struct firmware_reference_clock reference_clock;} host_pool;

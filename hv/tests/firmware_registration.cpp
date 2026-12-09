@@ -1,6 +1,6 @@
 #include "../../hvpp/vmm.hpp"
 namespace syle { vmm &management() noexcept; }
-#include "../../hvpp/hv/host_lane.h"
+#include "../../hvpp/hv/host/host_lane.h"
 #include "../../hvpp/mach/firmware_machine.h"
 #include "../../hvpp/vm/run.h"
 #include "../../hvpp/vm/uefi_round_driver.h"

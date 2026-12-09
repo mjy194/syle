@@ -1,6 +1,6 @@
 #include "page_resources.h"
 
-#include "vmx/ept.hpp"
+#include "../vmx/ept.hpp"
 
 namespace {
     constexpr uint64_t page_size = 4096;

@@ -2,8 +2,8 @@
 #define SYLE_UEFI_CONTROL_ABI_H
 
 #include "uefi_platform_abi.h"
-#include "../hvpp/hv/host_lane.h"
-#include "../hvpp/hv/instance.h"
+#include "../hvpp/hv/host/host_lane.h"
+#include "../hvpp/hv/abi/instance.h"
 #include "../hvpp/vm/uefi_control_state.h"
 
 #ifdef __cplusplus

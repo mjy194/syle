@@ -1,5 +1,5 @@
 #include "../../hvpp/vm/runtime_parallel.h"
-#include "../../hvpp/hv/host_pool.h"
+#include "../../hvpp/hv/host/host_pool.h"
 #include "../core/firmware_host_pool.h"
 #ifdef SYLE_NESTED_VMX
 #include "../../hvpp/hv/vmx/nested/vmx_nested_context.h"

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../../hv/nested_ops.h"
+#include "../../hv/abi/nested_ops.h"
 #include "../../hv/vmx/nested/vmx_nested_context.h"
 #include "../../hv/vmx/nested/vmx_nested_engine.h"
 #include "../../hv/vmx/nested/vmx_nested_glue.h"

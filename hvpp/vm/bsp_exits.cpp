@@ -9,8 +9,8 @@
 #include "vcpu/instructions.h"
 #include "vcpu/ext/pmu.h"
 #include "vcpu/ext/cache.h"
-#include "../hv/retire.h"
-#include "../hv/nested_ops.h"
+#include "../hv/abi/retire.h"
+#include "../hv/abi/nested_ops.h"
 
 extern "C" {
 #include "../../hv/arch/x86/code_segment.h"

@@ -64,7 +64,7 @@ if(SYLE_UEFI_RUNTIME)
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/ext/debug_pf.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_runtime.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_dispatch.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/hv/host_mp.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/hv/host/host_mp.cpp)
 endif()
 
 # The pure MOV planner is shared by both the base and full UEFI runtime.

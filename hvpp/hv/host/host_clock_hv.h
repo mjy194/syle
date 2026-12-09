@@ -1,7 +1,7 @@
 #ifndef SYLE_HV_HOST_CLOCK_HV_H
 #define SYLE_HV_HOST_CLOCK_HV_H
 
-#include "clock_source.h"
+#include "../abi/clock_source.h"
 
 #ifdef __cplusplus
 extern "C" {

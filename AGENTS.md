@@ -60,7 +60,7 @@ hvpp/compat/  ──▶  hvpp/vmm (Machine) ──▶  hvpp/vm/  ──▶  hvpp
 ### Hard Prohibitions (CI / Review Red Lines)
 1. **No `hvpp/hv/` → `hvpp/vm/` reverse dependencies**:
    - `hvpp/hv/` MUST NEVER `#include` any header from `hvpp/vm/`.
-   - Shared x86 architectural ABI types (`lvs_state`, `cpu_register`, `cpu_control_state`, `guest_pmu`) belong in `hvpp/hv/arch_state.h`, not in `hvpp/vm/`.
+   - Shared x86 architectural ABI types (`lvs_state`, `cpu_register`, `cpu_control_state`, `guest_pmu`) belong in `hvpp/hv/abi/arch_state.h`, not in `hvpp/vm/`.
 2. **No `compat/` leakage**:
    - No file outside `hvpp/compat/` (excluding legacy host tests) may `#include "compat/..."` or call `syle::management()`.
 3. **No `VM` → `VMM` back-references**:

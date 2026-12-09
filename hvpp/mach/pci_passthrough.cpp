@@ -2,7 +2,7 @@
 #include "../../hv/pci_discovery.h"
 #include "../../hv/pci_pt_model.h"
 #include "../../hv/pci_mmio_window.h"
-#include "../hv/pci_pt_hw.h"
+#include "../hv/host/pci_pt_hw.h"
 #include "../pci_pt_policy.h"
 #include "../vm/devices/pci_pt_mapping.h"
 #include "../../include/syle/host_dma.h"

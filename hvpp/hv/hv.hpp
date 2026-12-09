@@ -1,9 +1,9 @@
 #ifndef SYLE_CORE_HV_HPP
 #define SYLE_CORE_HV_HPP
 
-#include "instance.h"
+#include "abi/instance.h"
 #include "backend_ops.hpp"
-#include "host_lane.h"
+#include "host/host_lane.h"
 #include "mmu.hpp"
 
 namespace syle {

@@ -1,7 +1,7 @@
 #include "../mach/firmware_machine.h"
 #include "../mach/mach_mem_api.h"
 #include "../mach/umach.hpp"
-#include "../hv/host_mp.h"
+#include "../hv/host/host_mp.h"
 
 #include <cassert>
 #include <cstdio>

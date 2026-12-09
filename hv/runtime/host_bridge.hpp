@@ -31,7 +31,7 @@ extern "C" {
 extern "C" {
 #include "../mach_profile.h"
 }
-#include "../../hvpp/hv/host_lane.h"
+#include "../../hvpp/hv/host/host_lane.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/bsp_provider.h"
@@ -47,7 +47,7 @@ extern "C" {
 #include "../../hvpp/vm/bus_legacy.h"
 #include "../../hvpp/vm/guest_irq_runtime.h"
 #include "../../hvpp/vm/vm_cpu_legacy.h"
-#include "../../hvpp/hv/cpu_abi.h"
+#include "../../hvpp/hv/abi/cpu_abi.h"
 #include "../../hvpp/vm/devices/pio_adapters.h"
 #include "../../hvpp/vm/devices/legacy_runtime.h"
 #include "../../hvpp/vm/devices/legacy_dispatch.h"
@@ -286,8 +286,8 @@ static enum lvs_result firmware_run_cpu(unsigned id,unsigned owner,struct lvs_st
  return syle_firmware_enter_cpu(cpu,firmware_vm.vm_handle,id,owner,bank,ops,execute,context);
 }
 
-#include "../../hvpp/hv/host_mp.h"
-#include "../../hvpp/hv/host_pool.h"
+#include "../../hvpp/hv/host/host_mp.h"
+#include "../../hvpp/hv/host/host_pool.h"
 #define host_pool (*syle_hv_host_pool_checked(sizeof(struct firmware_host_pool), \
     alignof(struct firmware_host_pool), SYLE_HOST_POOL_LAYOUT))
 static struct fcp_host cpu;
@@ -367,7 +367,7 @@ static void perf_early_mark(const char *stage);
 #define log_text observation_text
 #define log_hex observation_hex
 #ifdef SYLE_FAST_REFERENCE
-#include "../../hvpp/hv/host_reference_clock.h"
+#include "../../hvpp/hv/host/host_reference_clock.h"
 extern "C" bool lvn_read_reference_tsc_page_msr(uint64_t*);
 extern "C" bool lvn_write_reference_tsc_page_msr(uint64_t);
 extern "C" bool linux_host_clock_native_tsc_scale(uint64_t *scale_out);

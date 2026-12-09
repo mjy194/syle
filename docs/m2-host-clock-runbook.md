@@ -12,7 +12,7 @@ Compare any overlapping local changes before applying. It includes the slice
 header/session diagnostics needed for the new compile target. Inputs remain the
 same clock-v3 bzImage/initramfs/manifest; rebuild no guest fixture for this step.
 
-Cloud validation: source/planner/domain/Hv admission tests, dispatch transaction
+Cloud validation: planner/domain/Hv admission tests (legacy `linux_host_clock_source` C test retired with `hv/linux_host_clock_source.{c,h}`), dispatch transaction
 tests, default PIC04 integration and session regression passed. Independent
 review passed. Kernel target linked. This does not authorize claiming runtime
 accuracy or changing the production/default build.

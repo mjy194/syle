@@ -1,6 +1,6 @@
 #include "host_pool.h"
 
-#include "../../hv/core/firmware_host_pool.h"
+#include "../../../hv/core/firmware_host_pool.h"
 
 namespace {
     constinit firmware_host_pool g_host_pool{};

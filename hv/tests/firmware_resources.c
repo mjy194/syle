@@ -1,4 +1,4 @@
-#include "../../hvpp/hv/host_mp.h"
+#include "../../hvpp/hv/host/host_mp.h"
 #include "../../hvpp/hv/vmx/cpu_native.h"
 #include "../core/instance.h"
 #include <assert.h>

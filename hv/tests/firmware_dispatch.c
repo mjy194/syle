@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "hvpp/vm/exit_dispatch.h"
-#include "hvpp/hv/cpu_exit.h"
+#include "hvpp/hv/abi/cpu_exit.h"
 #define SYLE_GUEST_SMP 1
 #define FW_CPU_COUNT 3
 struct ap { uint64_t entries; uint64_t last_reason; struct { struct { uint32_t resume; } native; struct vm_exit_info exit; } execution; };

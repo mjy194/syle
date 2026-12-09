@@ -1,10 +1,10 @@
 #ifndef SYLE_FIRMWARE_HOST_POOL_H
 #define SYLE_FIRMWARE_HOST_POOL_H
 #include "firmware_cpu.h"
-#include "../../hvpp/hv/host_pool_resources.h"
-#include "../../hvpp/hv/reference_clock.h"
+#include "../../hvpp/hv/host/host_pool_resources.h"
+#include "../../hvpp/hv/host/reference_clock.h"
 #ifdef SYLE_HOST_PARALLEL
-#include "../../hvpp/hv/arch_state.h"
+#include "../../hvpp/hv/abi/arch_state.h"
 #include "../../include/syle/host_ap.h"
 /* Mailbox addresses must remain stable while
  * kernel AP entry callbacks or remote requests retain pointers into the pool. */

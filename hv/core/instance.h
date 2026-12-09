@@ -1,7 +1,7 @@
 #ifndef SYLE_HV_INSTANCE_H
 #define SYLE_HV_INSTANCE_H
 #include "../../hvpp/vm/guest_control.h"
-#include "../../hvpp/hv/instance.h"
+#include "../../hvpp/hv/abi/instance.h"
 
 #ifdef __cplusplus
 extern "C" {

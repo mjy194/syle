@@ -1,7 +1,7 @@
 extern "C" {
 #include "../../../hv/firmware_memory.h"
 }
-#include "../../hv/page_resources.h"
+#include "../../hv/host/page_resources.h"
 
 namespace {
 

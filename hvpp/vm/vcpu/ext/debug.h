@@ -12,7 +12,7 @@
      * DR, VMCS identity, DEBUGCTL=0, DR7=400 and no event flow.
      * Windows switches DR6 in the native entry path for guest-delivered #DB. Active breakpoints are rejected.
      * Any partial callback failure poisons the bank and forbids another entry. */
-    #include "../../../hv/arch_state.h"
+    #include "../../../hv/abi/arch_state.h"
 
     bool fbd_apply(struct fbd_bank *, uint64_t regs[16], uint64_t rip, uint64_t flags, uint64_t qualification,
                    unsigned length, const uint8_t *, size_t, void *, bool (*write)(void *, uint32_t, uint64_t));

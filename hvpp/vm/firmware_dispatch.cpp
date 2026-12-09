@@ -1,6 +1,6 @@
 #include "firmware_dispatch.h"
 #include "vm_cpu_legacy.h"
-#include "../hv/cpu_exit.h"
+#include "../hv/abi/cpu_exit.h"
 bool syle_firmware_exit_admit(uint64_t reason,struct firmware_exit_frame *out,bool *handled,const struct syle_exit_admission *o){
  *handled=false;
  uint64_t rip,len,q,vector,cs,user_ar=0;

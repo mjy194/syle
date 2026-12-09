@@ -4,7 +4,7 @@
     extern "C" {
 #endif
 
-    #include "clock_source.h"
+    #include "../abi/clock_source.h"
 
     struct firmware_reference_clock;
 

@@ -1,7 +1,7 @@
 #ifndef SYLE_HV_HOST_MP_H
 #define SYLE_HV_HOST_MP_H
-#include "../../hv/core/firmware_host_pool.h"
-#include "arch_state.h"
+#include "../../../hv/core/firmware_host_pool.h"
+#include "../abi/arch_state.h"
 #ifdef __cplusplus
 extern "C++" {
 extern "C" {

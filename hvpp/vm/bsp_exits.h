@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "../hv/arch_state.h"
+#include "../hv/abi/arch_state.h"
 #include "../../hv/firmware_cpu_mode.h"
 #include "vm_profile.h"
 #include "vm_profile.h"

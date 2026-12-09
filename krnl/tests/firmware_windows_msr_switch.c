@@ -1,4 +1,4 @@
-#include "../../hvpp/hv/msr_list.h"
+#include "../../hvpp/hv/abi/msr_list.h"
 #include "../../hvpp/vm/vcpu/state.h"
 #include <assert.h>
 #include <stddef.h>

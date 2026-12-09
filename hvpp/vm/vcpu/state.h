@@ -1,7 +1,7 @@
 #ifndef SYLE_VM_VCPU_STATE_H
 #define SYLE_VM_VCPU_STATE_H
 
-#include "../../hv/arch_state.h"
+#include "../../hv/abi/arch_state.h"
 
 #ifdef __cplusplus
 extern "C++" {

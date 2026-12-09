@@ -1,5 +1,5 @@
 #include "../core/firmware_host_pool.h"
-#include "../../hvpp/hv/host_pool.h"
+#include "../../hvpp/hv/host/host_pool.h"
 
 #include <assert.h>
 #include <stdio.h>

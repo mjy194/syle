@@ -41,7 +41,7 @@ extern "C" {
 }
 /* The dispatcher serializes MMIO and IRQ changes while the vCPUs are stopped. */
 #ifdef SYLE_HOST_PARALLEL
-#include "../../hvpp/hv/msr_list.h"
+#include "../../hvpp/hv/abi/msr_list.h"
 #endif
 static bool win_irq_active(void){return firmware_vm.interrupts.active;}
 /* VMX updates the priority byte on MOV CR8. MMIO accesses still exit

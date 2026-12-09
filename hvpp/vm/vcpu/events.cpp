@@ -1,10 +1,10 @@
-#include "../../hv/hw_field.h"
+#include "../../hv/abi/hw_field.h"
 #include "events.h"
 
 extern "C" {
     #include "guest_apic.h"
 }
-#include "../../hv/event_fields.h"
+#include "../../hv/abi/event_fields.h"
 
 bool vcpu_event_stage_irq(struct vcpu_event_commit *commit, struct guest_apic *apic, unsigned vector, void *context,
                           bool (*write)(void *, uint32_t, uint64_t)) {

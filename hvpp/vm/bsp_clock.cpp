@@ -5,7 +5,7 @@ extern "C" {
 #include "../../hv/firmware_pmtimer.h"
 #include "../../hv/firmware_timer_irq_session_import.h"
 #include "../../hv/firmware_tsc_read.h"
-#include "../hv/clock_source.h"
+#include "../hv/abi/clock_source.h"
 }
 
 bool syle_bsp_tsc_source_ready(const ftsc_state *tsc, const lhcr_source *source) {

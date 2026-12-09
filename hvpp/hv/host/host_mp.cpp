@@ -1,21 +1,21 @@
 #ifdef SYLE_HOST_PARALLEL
 extern "C" {
-#include "../../include/syle/host_ap.h"
-#include "../../include/syle/host_smp_boot.h"
+#include "../../../include/syle/host_ap.h"
+#include "../../../include/syle/host_smp_boot.h"
 }
 #endif
 #include "host_mp.h"
 #include "host_parallel.h"
 #include "host_pool.h"
-#include "vmx/cpu_native.h"
+#include "../vmx/cpu_native.h"
 #ifdef SYLE_NESTED_VMX
-#include "vmx/nested/vmx_nested_batch.h"
+#include "../vmx/nested/vmx_nested_batch.h"
 #endif
-#include "../../hv/mach_profile.h"
+#include "../../../hv/mach_profile.h"
 extern "C" {
-#include "../../include/syle/host_context.h"
-#include "../../include/syle/host_log.h"
-#include "../../include/syle/host_memory.h"
+#include "../../../include/syle/host_context.h"
+#include "../../../include/syle/host_log.h"
+#include "../../../include/syle/host_memory.h"
 }
 
 #define host_pool (syle::host_pool())

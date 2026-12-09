@@ -557,7 +557,7 @@ bool firmware_lapic_prepare_handoff(struct guest_apic *target, const struct gues
 }
 
 // Nested LAPIC event transfer.
-#include "../../hv/hw_field.h"
+#include "../../hv/abi/hw_field.h"
 extern "C" {
     #include "lapic_transfer.h"
 }

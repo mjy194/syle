@@ -29,7 +29,7 @@ static bool l1_latency_cpuid(unsigned id,uint32_t leaf,uint32_t sub,struct fcp_r
 #ifdef SYLE_HOST_PARALLEL
 #undef log_text
 #undef log_hex
-#include "../../hvpp/hv/host_parallel.h"
+#include "../../hvpp/hv/host/host_parallel.h"
 extern "C" {
 #include "../../include/syle/boot.h"
 }

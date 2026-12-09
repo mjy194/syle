@@ -1,7 +1,7 @@
 #ifndef SYLE_FIRMWARE_VM_H
 #define SYLE_FIRMWARE_VM_H
 #include "../../hvpp/vm/runtime_abi.h"
-#include "../../hvpp/hv/nested_ops.h"
+#include "../../hvpp/hv/abi/nested_ops.h"
 #include "../firmware_tsc_read.h"
 #include "firmware_control.h"
 #include "../platform/control.h"

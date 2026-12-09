@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdint>
 
-#include "../hv/hw_field.h"
+#include "../hv/abi/hw_field.h"
 #include "../vm/irq/virq.hpp"
 #include "../vm/vcpu/cpu_model.hpp"
 #include "../vm/vcpu/exc_unit.hpp"

@@ -3,7 +3,7 @@
 #include <cstring>
 #include <initializer_list>
 
-#include "../hv/cpu_abi.h"
+#include "../hv/abi/cpu_abi.h"
 #include "../vm/vcpu/vcpu.hpp"
 
 struct fixture {

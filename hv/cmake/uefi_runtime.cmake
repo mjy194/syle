@@ -14,7 +14,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/mach/firmware_mem_binding.cpp
     ${hvpp}/vmm_memory.cpp
-    ${hvpp}/hv/reference_clock.cpp
+    ${hvpp}/hv/host/reference_clock.cpp
     ${hvpp}/vm/bus.cpp
     ${hvpp}/vm/devices/ps2_runtime.cpp
     ${hvpp}/vm/devices/pci_pt_access.cpp
@@ -28,14 +28,14 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/guest_control.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
     ${hvpp}/mach/firmware_memory.cpp
-    ${hvpp}/hv/page_resources.cpp
-    ${hvpp}/hv/host_pool.cpp
-    ${hvpp}/hv/host_pool_resources.cpp
-    ${hvpp}/hv/msr_list.cpp
+    ${hvpp}/hv/host/page_resources.cpp
+    ${hvpp}/hv/host/host_pool.cpp
+    ${hvpp}/hv/host/host_pool_resources.cpp
+    ${hvpp}/hv/abi/msr_list.cpp
     ${hvpp}/vm/vcpu/firmware_vcpu_plan.cpp
     ${hvpp}/mach/firmware.cpp
     ${hvpp}/vm/exception_handler.cpp
-    ${hvpp}/hv/host_reference_clock.cpp
+    ${hvpp}/hv/host/host_reference_clock.cpp
     ${hvpp}/vm/hpet_runtime.cpp
     ${hvpp}/vm/firmware_observe.cpp
     ${hvpp}/vm/persistent_runtime.cpp
@@ -94,16 +94,16 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vcpu/events.cpp
     ${hvpp}/vm/vcpu/firmware_cpu_profile.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
-    ${hvpp}/hv/host_clock_hv.cpp
-    ${hvpp}/hv/host_clock_native.cpp
-    ${hvpp}/hv/clock_reference_native.cpp
+    ${hvpp}/hv/host/host_clock_hv.cpp
+    ${hvpp}/hv/host/host_clock_native.cpp
+    ${hvpp}/hv/host/clock_reference_native.cpp
     ${hv}/mach_profile_backing.c
     ${hvpp}/vm/bsp_runtime.cpp
     ${hv}/runtime/firmware_runtime.cpp
     ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
     ${hvpp}/vm/devices/firmware_pmtimer.cpp
-    ${hvpp}/hv/cache_kvm_native.cpp
+    ${hvpp}/hv/host/cache_kvm_native.cpp
     ${hvpp}/vm/vcpu/ext/cache.cpp
     ${hvpp}/vm/devices/firmware_tpm_absent.cpp
     ${hvpp}/vm/devices/firmware_tpm_transaction.cpp
@@ -164,7 +164,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/mach/pci_passthrough.cpp
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
     ${hvpp}/pci_pt_policy.cpp
-    ${hvpp}/hv/pci_pt_hw.cpp
+    ${hvpp}/hv/host/pci_pt_hw.cpp
     ${hvpp}/vm/devices/firmware_ramfb.cpp
     ${hvpp}/vm/devices/ramfb_config.cpp
     ${hvpp}/vm/devices/firmware_display.cpp
@@ -185,10 +185,10 @@ set_property(SOURCE
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
     ${hvpp}/mach/firmware_memory.cpp
-    ${hvpp}/hv/page_resources.cpp
-    ${hvpp}/hv/host_pool.cpp
-    ${hvpp}/hv/host_pool_resources.cpp
-    ${hvpp}/hv/msr_list.cpp
+    ${hvpp}/hv/host/page_resources.cpp
+    ${hvpp}/hv/host/host_pool.cpp
+    ${hvpp}/hv/host/host_pool_resources.cpp
+    ${hvpp}/hv/abi/msr_list.cpp
     ${hvpp}/hv/vmx/ept.cpp
     ${hvpp}/vm/vcpu/firmware_vcpu_plan.cpp
     ${hvpp}/mach/firmware.cpp
@@ -226,9 +226,9 @@ set_property(SOURCE
     ${hvpp}/vm/vcpu/firmware_cpu_profile.cpp
     ${hvpp}/vm/devices/pic/masked.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
-    ${hvpp}/hv/host_clock_hv.cpp
-    ${hvpp}/hv/host_clock_native.cpp
-    ${hvpp}/hv/clock_reference_native.cpp
+    ${hvpp}/hv/host/host_clock_hv.cpp
+    ${hvpp}/hv/host/host_clock_native.cpp
+    ${hvpp}/hv/host/clock_reference_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE
     LRTC_FIRMWARE_COLD_BOOT)
@@ -257,7 +257,7 @@ set_property(SOURCE
     SYLE_FIRMWARE_IRQ_FIXTURE)
 
 set_property(SOURCE
-    ${hvpp}/hv/cache_kvm_native.cpp
+    ${hvpp}/hv/host/cache_kvm_native.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_CACHE_KVM_FIXTURE)
 
@@ -289,7 +289,7 @@ target_include_directories(syle_hv PRIVATE "${kernel}")
 set(observer "${hv}/runtime/firmware_runtime.cpp")
 # Both language views must select the same physical-pool layout. Runtime SMP
 # is already target-wide; project the guest/profile decision here, not in HV.
-set(host_pool_users ${observer} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp)
+set(host_pool_users ${observer} ${hvpp}/hv/host/host_pool.cpp ${hvpp}/hv/host/host_mp.cpp)
 if(WINDOWS OR RUNTIME_VCPUS OR NESTED_VMX_TIMER)
     set_property(SOURCE ${host_pool_users} APPEND PROPERTY COMPILE_DEFINITIONS SYLE_FAST_REFERENCE)
 endif()
@@ -309,13 +309,13 @@ if(VCPUS GREATER 1 OR RUNTIME_VCPUS)
     endif()
 endif()
 if(HOST_PARALLEL)
-    target_sources(syle_hv PRIVATE ${hvpp}/hv/host_parallel.cpp ${hvpp}/vm/runtime_parallel.cpp)
+    target_sources(syle_hv PRIVATE ${hvpp}/hv/host/host_parallel.cpp ${hvpp}/vm/runtime_parallel.cpp)
     set_property(SOURCE ${hvpp}/vm/runtime_parallel.cpp ${hvpp}/mach/firmware_machine.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
     if(NESTED)
         set_property(SOURCE ${hvpp}/hv/vmx/nested/vmx_nested_parallel.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
     endif()
-    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host_pool.cpp ${hvpp}/hv/host_mp.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
+    set_property(SOURCE ${nested_context_users} ${hvpp}/hv/host/host_pool.cpp ${hvpp}/hv/host/host_mp.cpp ${hvpp}/hv/vmx/vmx_native.cpp ${hvpp}/hv/vmx/cpu_native.cpp
         ${hvpp}/hv/vmx/cpu_entry.S APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
 endif()
 if(NESTED)

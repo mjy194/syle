@@ -1,6 +1,6 @@
 #include "../mach_profile.h"
 #include "../../hvpp/vm/run.h"
-#include "../../hvpp/hv/host_lane.h"
+#include "../../hvpp/hv/host/host_lane.h"
 #include "../../include/syle/host_ap.h"
 #include "firmware_vm_fixture.h"
 #include "../core/instance.h"

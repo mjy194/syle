@@ -4,7 +4,7 @@
 #include "../../hvpp/vm/ap_runtime.h"
 #include "../../hvpp/vm/firmware_observe.h"
 #include "../../hvpp/vm/vcpu/ext/pmu.h"
-#include "../../hvpp/hv/nested_ops.h"
+#include "../../hvpp/hv/abi/nested_ops.h"
 
 extern "C" {
 #include "../core/firmware_ap.h"

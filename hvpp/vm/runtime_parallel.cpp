@@ -1,8 +1,8 @@
 #include "runtime_parallel.h"
 #include "hv_access.h"
-#include "../hv/host_mp.h"
-#include "../hv/host_parallel.h"
-#include "../hv/host_pool.h"
+#include "../hv/host/host_mp.h"
+#include "../hv/host/host_parallel.h"
+#include "../hv/host/host_pool.h"
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/core/firmware_vm.h"
 #ifdef SYLE_NESTED_VMX

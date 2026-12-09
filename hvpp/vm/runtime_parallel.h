@@ -7,7 +7,7 @@
 extern "C++" {
 extern "C" {
 #endif
-#include "../hv/arch_state.h"
+#include "../hv/abi/arch_state.h"
 enum { SYLE_RP_MAX_OWNERS = 128 };
 struct lvn_context;
 struct firmware_ap_cpu;

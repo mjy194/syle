@@ -1,5 +1,5 @@
 #include "../hv/hv.hpp"
-#include "../hv/pci_pt_hw.h"
+#include "../hv/host/pci_pt_hw.h"
 
 #include <cassert>
 

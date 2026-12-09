@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "../../../../include/syle/host_cpu.h"
-#include "../../arch_state.h"
+#include "../../abi/arch_state.h"
 #include "nested_ept.h"
 #include "nested_ept_sparse.h"
 #include "nested_vmx.h"

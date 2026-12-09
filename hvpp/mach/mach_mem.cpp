@@ -156,7 +156,7 @@ extern "C" {
 #include "../../hv/firmware_memory.h"
 #include "../../hv/pci_mmio_window.h"
 }
-#include "../hv/page_resources.h"
+#include "../hv/host/page_resources.h"
 #define PAGE UINT64_C(4096)
 static_assert(FWM_RAM_PAGES%512u==0&&FWM_RAM_SIZE<=UINT64_C(0x40000000),"low EPT layout");
 static_assert(FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES<FWM_HASH_SLOTS,"owned set capacity");
