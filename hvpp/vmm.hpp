@@ -134,11 +134,11 @@ namespace syle {
             }
 
             hv _hv{};
+            detail::object_slot<memory_binding> _memory;
             vm _vm{};
             hv_instance_phase _phase{HV_INSTANCE_EMPTY};
             bool _transitioning{};
             bool _manager_closed{};
-            detail::object_slot<memory_binding> _memory;
     };
 
     /* One-time boot registration with the host VMM; returns its non-owning

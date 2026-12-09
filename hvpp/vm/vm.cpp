@@ -7,7 +7,8 @@
 namespace syle {
 
     vm::~vm() noexcept {
-        if (!_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY || _owned_devices.get())
+        if (!_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY || _owned_devices.get() ||
+            _memory.get())
             __builtin_trap();
     }
 
@@ -49,6 +50,19 @@ namespace syle {
         for (unsigned id = 0; id < SYLE_GUEST_MAX_VCPUS; ++id)
             if (auto *current = cpu(id))
                 current->request_stop();
+    }
+
+    bool vm::unbind_memory() noexcept {
+        auto *m = _memory.get();
+        if (!m)
+            return true;
+        if (_step_tx.is_busy() || _state.state == SYLE_GUEST_RUNNING || !m->closed())
+            return false;
+        stop_cpus();
+        if (!_runtime.close())
+            return false;
+        _memory.reset();
+        return true;
     }
 
     bool vm::unbind_devices() noexcept {

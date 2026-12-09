@@ -43,6 +43,31 @@ namespace {
         assert(machine.unbind_devices());
     }
 
+    void test_memory_unbind_borrow_gate() {
+        static constexpr syle::hv::mmu_ops stub_ops{
+            .ready = [](const void *) noexcept -> bool { return true; },
+            .failed = [](const void *) noexcept -> bool { return false; },
+            .closed = [](const void *) noexcept -> bool { return true; },
+            .root_pa = [](const void *) noexcept -> uint64_t { return 0x1000; },
+        };
+        syle::vm guest;
+        const syle::hv::mmu mmu{&guest, &stub_ops};
+        assert(guest.bind_memory(mmu, &guest));
+        assert(guest.memory() != nullptr && guest.memory()->closed());
+        assert(guest.create_devices() != nullptr);
+        assert(!guest.bind_memory(mmu, &guest));
+        const auto handle = guest.runtime_handle();
+        assert(guest.acquire_runtime(handle.generation));
+        // Even with vmem mappings closed, unbind_memory must fail while a runtime borrow is held.
+        assert(!guest.unbind_memory());
+        assert(guest.memory() != nullptr);
+        guest.release_runtime();
+        // Once the borrow is drained, unbind_memory succeeds.
+        assert(guest.unbind_memory());
+        assert(guest.memory() == nullptr);
+        assert(guest.unbind_devices());
+    }
+
     bool noop_mmio_commit(void *, uint64_t) {
         return true;
     }
@@ -161,6 +186,7 @@ int main() {
     observer.join();
     assert(gate.close());
     test_device_publication();
+    test_memory_unbind_borrow_gate();
     test_smp_vdev_and_dispatcher();
     std::puts("P4 #4: SMP 4-CPU atomic_tx_guard serialization (vdev + exit_dispatcher) PASS");
     return 0;

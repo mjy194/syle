@@ -84,7 +84,10 @@ namespace syle {
         _vm._state.generation = generation;
         _hv.reset();
         _phase = HV_INSTANCE_EMPTY;
-        _vm._memory = nullptr;
+        if (auto *b = _memory.get())
+            b->_logical = nullptr;
+        if (!_vm.unbind_memory())
+            __builtin_trap();
         _memory.reset();
         return 0;
     }

@@ -1,26 +1,26 @@
 #include "vmem.hpp"
 
 namespace {
-    bool range(uint64_t base, uint64_t size) {
+    bool range(uint64_t base, uint64_t size) noexcept {
         const uint64_t limit = UINT64_C(1) << 48;
         return size && !(base & 4095) && !(size & 4095) && base < limit && size <= limit - base;
     }
 
-    bool permissions(unsigned p) {
+    bool permissions(unsigned p) noexcept {
         return p && p <= 7 && (p & 1);
     }
 
-    bool type(unsigned t) {
+    bool type(unsigned t) noexcept {
         return t == 0 || t == 1 || t == 4 || t == 5 || t == 6;
     }
 
     class busy_guard {
         public:
-            explicit busy_guard(bool &b) : _busy(b) {
+            explicit busy_guard(bool &b) noexcept : _busy(b) {
                 _busy = true;
             }
 
-            ~busy_guard() {
+            ~busy_guard() noexcept {
                 _busy = false;
             }
 
@@ -30,7 +30,7 @@ namespace {
 }  // namespace
 
 namespace syle {
-    vmem::vmem(stage2_mmu mmu, region_slot *slots, size_t capacity, const void *machine) noexcept
+    vmem::vmem(hv::mmu mmu, region_slot *slots, size_t capacity, const void *machine) noexcept
         : _mmu(mmu), _regions(slots), _capacity(capacity), _machine(machine) {
         if (!mmu.bound() || !slots || !capacity || !machine)
             __builtin_trap();
@@ -88,8 +88,8 @@ namespace syle {
             return false;
         if (r.backing.kind == backing_kind::trapped) {
             for (uint64_t offset = 0; offset < r.size; offset += 4096) {
-                stage2_mapping mapping{};
-                if (_mmu.translate(r.gpa + offset, mapping) != stage2_status::missing)
+                hv::mmu_map mapping{};
+                if (_mmu.xlate(r.gpa + offset, mapping) != hv::mmu_rc::miss)
                     return false;
             }
         }
@@ -97,15 +97,16 @@ namespace syle {
         *free = {r, true, false};
         bool ok = true;
         if (r.backing.kind == backing_kind::contiguous)
-            ok = _mmu.map(r.gpa, r.backing.hpa, r.size, r.permissions, r.memory_type, r.large_pages) ==
-                 stage2_status::ok;
+            ok = _mmu.map(r.gpa, r.backing.hpa, r.size, static_cast<uint8_t>(r.permissions),
+                          static_cast<uint8_t>(r.memory_type), r.large_pages) == hv::mmu_rc::ok;
         else if (r.backing.kind == backing_kind::pages) {
             for (uint64_t offset = 0; offset < r.size; offset += 4096) {
                 uint64_t hpa = 0;
                 const unsigned cache =
                     r.backing.cache_type ? r.backing.cache_type(r.backing.context, offset) : r.memory_type;
-                if (!r.backing.resolve(r.backing.context, offset, &hpa) || _region_failed ||
-                    _mmu.map(r.gpa + offset, hpa, 4096, r.permissions, cache, false) != stage2_status::ok) {
+                if (!type(cache) || !r.backing.resolve(r.backing.context, offset, &hpa) || _region_failed ||
+                    _mmu.map(r.gpa + offset, hpa, 4096, static_cast<uint8_t>(r.permissions),
+                             static_cast<uint8_t>(cache), false) != hv::mmu_rc::ok) {
                     ok = false;
                     break;
                 }
@@ -118,6 +119,33 @@ namespace syle {
             return false;
         }
         return true;
+    }
+
+    bool vmem::map_ram(uint64_t gpa, const hv::phys_ext &ext, uint8_t perm, uint8_t mtype, bool large) noexcept {
+        if (!ext.size || (ext.size & 4095))
+            return false;
+        if (!ext.pages) {
+            const mem_region region{gpa, ext.size, region_kind::ram, perm, mtype,
+                                    {backing_kind::contiguous, ext.hpa}, large};
+            return add(region);
+        }
+        auto resolve_ext = [](void *ctx, uint64_t offset, uint64_t *hpa) noexcept -> bool {
+            const auto *pages = static_cast<const uint64_t *>(ctx);
+            if (!pages || !hpa || (offset & 4095))
+                return false;
+            *hpa = pages[offset / 4096];
+            return *hpa != 0;
+        };
+        const mem_region region{
+            gpa,
+            ext.size,
+            region_kind::ram,
+            perm,
+            mtype,
+            {backing_kind::pages, 0, const_cast<uint64_t *>(ext.pages), resolve_ext, nullptr},
+            false,
+        };
+        return add(region);
     }
 
     bool vmem::remove(uint64_t base) noexcept {
@@ -135,13 +163,13 @@ namespace syle {
             const auto &r = slot.region;
             if (!slot.occupied || r.gpa != base)
                 continue;
-            if (r.backing.kind != backing_kind::trapped && _mmu.unmap(r.gpa, r.size) != stage2_status::ok) {
+            if (r.backing.kind != backing_kind::trapped && _mmu.unmap(r.gpa, r.size) != hv::mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
             }
             // Keep the backend registered until stale translations are gone.
-            if (!_mmu.synchronize() || _region_failed) {
+            if (!_mmu.sync() || _region_failed) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
@@ -167,7 +195,8 @@ namespace syle {
             auto &r = slot.region;
             if (!slot.occupied || r.gpa != base)
                 continue;
-            if (r.backing.kind != backing_kind::trapped && _mmu.protect(r.gpa, r.size, p) != stage2_status::ok) {
+            if (r.backing.kind != backing_kind::trapped &&
+                _mmu.prot(r.gpa, r.size, static_cast<uint8_t>(p)) != hv::mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
@@ -175,6 +204,34 @@ namespace syle {
             if (_region_failed)
                 return false;
             r.permissions = p;
+            return true;
+        }
+        return false;
+    }
+
+    bool vmem::retype(uint64_t base, uint8_t mtype) noexcept {
+        if (!_mmu.bound() || _region_failed || !type(mtype))
+            return false;
+        if (_region_busy) {
+            _region_failed = true;
+            return false;
+        }
+        busy_guard guard(_region_busy);
+        if (!_mmu.can_edit())
+            return false;
+        for (size_t i = 0; i < _capacity; ++i) {
+            auto &slot = _regions[i];
+            auto &r = slot.region;
+            if (!slot.occupied || r.gpa != base)
+                continue;
+            if (r.backing.kind != backing_kind::trapped && _mmu.retype(r.gpa, r.size, mtype) != hv::mmu_rc::ok) {
+                _region_failed = true;
+                slot.failed = true;
+                return false;
+            }
+            if (_region_failed)
+                return false;
+            r.memory_type = mtype;
             return true;
         }
         return false;
@@ -190,13 +247,13 @@ namespace syle {
             if (!slot.occupied || !r.backing.cache_type)
                 continue;
             for (uint64_t off = 0; off < r.size; off += 4096) {
-                stage2_mapping current{};
+                hv::mmu_map current{};
                 uint64_t expected = 0;
                 const unsigned cache = r.backing.cache_type(r.backing.context, off);
-                if (!r.backing.resolve || !r.backing.resolve(r.backing.context, off, &expected) ||
-                    _mmu.translate(r.gpa + off, current) != stage2_status::ok || current.hpa != expected ||
-                    current.permissions != r.permissions ||
-                    _mmu.retype(r.gpa + off, 4096, cache) != stage2_status::ok || _region_failed) {
+                if (!type(cache) || !r.backing.resolve || !r.backing.resolve(r.backing.context, off, &expected) ||
+                    _mmu.xlate(r.gpa + off, current) != hv::mmu_rc::ok || current.hpa != expected ||
+                    current.perm != r.permissions ||
+                    _mmu.retype(r.gpa + off, 4096, static_cast<uint8_t>(cache)) != hv::mmu_rc::ok || _region_failed) {
                     slot.failed = true;
                     _region_failed = true;
                     return false;
@@ -207,11 +264,11 @@ namespace syle {
     }
 
     bool vmem::synchronize() noexcept {
-        return _mmu.bound() && !_region_busy && !_region_failed && _mmu.synchronize();
+        return _mmu.bound() && !_region_busy && !_region_failed && _mmu.sync();
     }
 
     bool vmem::publish() noexcept {
-        return _published = _mmu.bound() && !_region_busy && !_region_failed && _mmu.publish();
+        return _published = _mmu.bound() && !_region_busy && !_region_failed && _mmu.pub();
     }
 
     bool vmem::close_regions() noexcept {
@@ -222,7 +279,7 @@ namespace syle {
             return false;
         }
         busy_guard guard(_region_busy);
-        if (!_mmu.close())
+        if (!_mmu.try_close())
             return false;
         for (size_t i = 0; i < _capacity; ++i)
             _regions[i] = {};

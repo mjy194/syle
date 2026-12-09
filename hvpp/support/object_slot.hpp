@@ -23,6 +23,10 @@ namespace syle::detail {
                 return _object;
             }
 
+            const T *get() const noexcept {
+                return _object;
+            }
+
             template <class... Args>
             T &construct(Args &&...args) noexcept {
                 if (_object)

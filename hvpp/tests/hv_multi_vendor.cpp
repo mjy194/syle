@@ -291,10 +291,10 @@ namespace {
         assert(vcpu.release_nested() && !vcpu.nested_enabled());
     }
 
-    void test_passthrough_and_stage2_mmu() {
+    void test_passthrough_and_hv_mmu() {
         syle::ept tables;
-        syle::stage2_mmu mmu = syle::make_ept_stage2_mmu(tables);
-        assert(mmu.bound() && mmu.closed() && !mmu.ready() && mmu.root_pointer() == 0);
+        syle::hv::mmu mmu = syle::make_ept_mmu(tables);
+        assert(mmu.bound() && mmu.closed() && !mmu.ready() && mmu.root_pa() == 0);
     }
 
 }  // namespace
@@ -886,7 +886,7 @@ int main() {
     test_backend_field_exit_and_smp_lanes();
     test_vendor_neutral_exit_dispatcher_for_vmx_and_svm();
     test_hvcpu_opaque_vmx_and_svm_nested_engines();
-    test_passthrough_and_stage2_mmu();
+    test_passthrough_and_hv_mmu();
     test_cpp20_vmx_root_instruction_executor();
     test_cpp20_nested_vmcs_shadow_ept_and_parallel();
     test_three_phase_redesign();

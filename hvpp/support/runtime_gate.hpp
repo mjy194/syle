@@ -27,6 +27,10 @@ namespace syle::detail {
                 return (__atomic_load_n(&_state, __ATOMIC_ACQUIRE) & closed) == 0;
             }
 
+            bool closed_and_drained() const noexcept {
+                return __atomic_load_n(&_state, __ATOMIC_ACQUIRE) == closed;
+            }
+
             uint64_t generation() const noexcept {
                 return __atomic_load_n(&_generation, __ATOMIC_ACQUIRE);
             }

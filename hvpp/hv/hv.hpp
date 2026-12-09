@@ -4,6 +4,7 @@
 #include "instance.h"
 #include "backend_ops.hpp"
 #include "host_lane.hpp"
+#include "mmu.hpp"
 
 namespace syle {
 
@@ -13,6 +14,12 @@ namespace syle {
      * behind stable C callbacks while their owning orchestration is migrated. */
     class hv final {
         public:
+            using mmu = hv_mmu;
+            using mmu_rc = hv_mmu_rc;
+            using mmu_map = hv_mmu_map;
+            using mmu_ops = hv_mmu_ops;
+            using phys_ext = hv_phys_ext;
+
             hv() noexcept = default;
             ~hv() noexcept;
             hv(const hv &) = delete;

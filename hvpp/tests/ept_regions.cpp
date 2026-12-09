@@ -178,8 +178,8 @@ namespace {
         syle::ept e, other;
         assert(initialize(e, p) && initialize(other, q));
         syle::region_slot slots[8]{}, second[2]{};
-        syle::vmem memory(syle::make_ept_stage2_mmu(e), slots, 8, &p);
-        syle::vmem independent(syle::make_ept_stage2_mmu(other), second, 2, &q);
+        syle::vmem memory(syle::make_ept_mmu(e), slots, 8, &p);
+        syle::vmem independent(syle::make_ept_mmu(other), second, 2, &q);
         backing backing{{0x800000, 0xa00000, 0xc00000}, false};
         syle::mem_region ram{0, 12288, syle::region_kind::ram, 7, 6, {syle::backing_kind::pages, 0, &backing, resolve}};
         assert(memory.add(ram));
@@ -211,6 +211,20 @@ namespace {
         backing.fail = true;
         assert(!memory.add(ram) && slots[0].occupied && slots[0].failed && !memory.ready());
         assert(memory.try_close());
+
+        // Verify hv::phys_ext + vmem::map_ram (contiguous & discrete pages) + retype + short aliases.
+        assert(initialize(e, p));
+        const uint64_t ext_pages[2] = {0x1000000, 0x1200000};
+        const syle::hv::phys_ext disc_ext{0, 8192, ext_pages};
+        const syle::hv::phys_ext cont_ext{0x1400000, 4096, nullptr};
+        assert(memory.map_ram(0x400000, disc_ext, 7, 6));
+        assert(memory.map_ram(0x500000, cont_ext, 3, 6, false));
+        assert(query(e, 0x401000).hpa == 0x1200000 && query(e, 0x500000).hpa == 0x1400000);
+        assert(memory.retype(0x500000, 1) && query(e, 0x500000).memory_type == 1);
+        assert(memory.prot(0x500000, 1) && query(e, 0x500000).permissions == 1);
+        assert(memory.pub() && memory.ready() && memory.root_pa() != 0 && (memory.root_pa() & 0xfff) == 0 && memory.root_pa() == (e.eptp() & ~UINT64_C(0xfff)));
+        assert(memory.sync() && memory.unmap(0x500000) && !memory.find(0x500000));
+        assert(memory.try_close() && memory.closed());
     }
 }  // namespace
 

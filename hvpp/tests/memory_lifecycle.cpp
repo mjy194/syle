@@ -282,6 +282,45 @@ int main() {
         reset_allocator();
     }
 
+    // Real VMM SYLE_GUEST_CREATE -> backend.prepare() runs with vm._state.busy == true
+    // and _state.state == SYLE_GUEST_READY. Both fresh bind_memory() and its failure
+    // rollback unbind_memory() must succeed when runtime admission is closed and drained.
+    {
+        struct create_bind_ctx {
+                syle::vmm *owner{};
+                firmware_memory *mem{};
+                const fwm_cpp_lifecycle_ops *ops{};
+        };
+        auto prepare_bind = [](void *raw, uint64_t) -> int {
+            auto &c = *static_cast<create_bind_ctx *>(raw);
+            return c.owner->bind_memory(c.mem, c.ops) ? 0 : -1;
+        };
+        const guest_backend create_backend{prepare_bind, empty, empty, empty, nullptr, nullptr, nullptr};
+
+        syle::vmm created(1);
+        create_bind_ctx ctx{&created, &memory, &lifecycle};
+        assert(created.initialize(1, &create_backend, &ctx, nullptr, nullptr));
+        assert(created.enable() == 0);
+        const int64_t handle = created.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(handle > 0);
+        assert(created.memory() != nullptr);
+        assert(created.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(handle), 0) == 0);
+        assert(created.shutdown() == 0 && !created.memory());
+
+        // Rollback path inside CREATE -> prepare when HV service slot is already occupied:
+        // _vm.bind_memory() succeeds, register_service() fails, and _vm.unbind_memory() rolls back.
+        syle::vmm rollback(1);
+        create_bind_ctx rb_ctx{&rollback, &foreign_memory, &lifecycle};
+        assert(rollback.initialize(1, &create_backend, &rb_ctx, nullptr, nullptr));
+        const hv_instance_service dummy_svc{[](void *) -> int { return 0; }};
+        const void *hv_id = nullptr;
+        assert(rollback.register_service(&dummy_svc, nullptr, &hv_id));
+        assert(rollback.enable() == 0);
+        assert(rollback.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EBACKEND);
+        assert(!rollback.memory());
+        assert(rollback.shutdown() == 0);
+    }
+
     assert(!mem_bind(&memory, &lifecycle));
     assert(!mem_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
     assert(!pages._allocations);

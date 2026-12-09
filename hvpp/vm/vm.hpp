@@ -12,11 +12,11 @@
 #include "scheduler.hpp"
 #include "vclock.hpp"
 #include "vcpu/vcpu.hpp"
+#include "vmem/vmem.hpp"
 
 namespace syle {
 
     class vmm;
-    class vmem;
 
     namespace vm_devices {
         class vdev;
@@ -60,8 +60,21 @@ namespace syle {
                 return id < SYLE_GUEST_MAX_VCPUS ? _cpus[id].get() : nullptr;
             }
 
+            [[nodiscard]] bool bind_memory(hv::mmu mmu, const void *machine) noexcept {
+                if (_memory.get() || !mmu.bound() || !machine || _step_tx.is_busy() || !_runtime.closed_and_drained())
+                    return false;
+                _memory.construct(mmu, _regions, 512, machine);
+                return true;
+            }
+
+            [[nodiscard]] bool unbind_memory() noexcept;
+
             [[nodiscard]] vmem *memory() noexcept {
-                return _memory;
+                return _memory.get();
+            }
+
+            [[nodiscard]] const vmem *memory() const noexcept {
+                return _memory.get();
             }
 
             [[nodiscard]] vclock &clock() noexcept {
@@ -309,7 +322,8 @@ namespace syle {
             bool _entry_busy{};
             guest_control _state{};
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
-            vmem *_memory{};  // Bound by VMM; no management/HV back reference.
+            region_slot _regions[512]{};
+            detail::object_slot<vmem> _memory;
             vclock _clock{};
             c_clock_adapter _clock_adapter{};
             syle_vm_irq_sink _irq_sink{};

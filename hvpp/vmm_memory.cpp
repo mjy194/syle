@@ -46,7 +46,8 @@ namespace {
     }
 
     bool update_types(void *context) {
-        return static_cast<memory_binding *>(context)->_logical.refresh_types();
+        auto *logical = static_cast<memory_binding *>(context)->_logical;
+        return logical && logical->refresh_types();
     }
 }  // namespace
 
@@ -71,12 +72,12 @@ namespace syle {
             if (!plan[i].size)
                 continue;
             _backends[i] = {_platform_ctx, &_platform, plan[i].tokens, plan[i].gpa, plan[i].size};
-            if (!_logical.add({plan[i].gpa,
-                               plan[i].size,
-                               plan[i].kind,
-                               plan[i].permissions,
-                               6,
-                               {backing_kind::pages, 0, &_backends[i], resolve, cache_type}}))
+            if (!_logical->add({plan[i].gpa,
+                                plan[i].size,
+                                plan[i].kind,
+                                plan[i].permissions,
+                                6,
+                                {backing_kind::pages, 0, &_backends[i], resolve, cache_type}}))
                 return false;
         }
         _platform.publish_eptp(_platform_ctx, _tables.eptp());
@@ -86,28 +87,28 @@ namespace syle {
     }
 
     bool memory_binding::publish() noexcept {
-        if (_busy || _setup_failed || _logical.failed())
+        if (_busy || _setup_failed || !_logical || _logical->failed())
             return false;
         detail::busy_scope guard(_busy);
-        return _physical.publish() && _logical.publish();
+        return _physical.publish() && _logical->publish();
     }
 
     bool memory_binding::can_enter() const noexcept {
-        return _logical.ready();
+        return _logical && _logical->ready();
     }
 
     bool memory_binding::synchronize() noexcept {
-        if (_busy || _setup_failed || _logical.failed())
+        if (_busy || _setup_failed || !_logical || _logical->failed())
             return false;
         detail::busy_scope guard(_busy);
-        return _logical.synchronize();
+        return _logical->synchronize();
     }
 
     bool memory_binding::close() noexcept {
         if (_busy)
             return false;
         detail::busy_scope guard(_busy);
-        if (!_logical.close_regions() || !_physical.try_close())
+        if ((_logical && !_logical->close_regions()) || !_physical.try_close())
             return false;
         for (auto &n : _bar_counts)
             n = 0;
@@ -116,29 +117,29 @@ namespace syle {
     }
 
     bool memory_binding::retain() noexcept {
-        if (_busy || _setup_failed || _logical.failed())
+        if (_busy || _setup_failed || !_logical || _logical->failed())
             return false;
         detail::busy_scope guard(_busy);
         if (!_physical.retain())
             return false;
-        _logical.suspend();
+        _logical->suspend();
         return true;
     }
 
     bool memory_binding::warm_reset(const uint8_t *code, size_t bytes) noexcept {
-        if (_busy || _setup_failed || _logical.failed())
+        if (_busy || _setup_failed || !_logical || _logical->failed())
             return false;
         detail::busy_scope guard(_busy);
-        _logical.suspend();
+        _logical->suspend();
         return _physical.warm_reset(code, bytes);
     }
 
     bool memory_binding::unmap_bar(unsigned slot) noexcept {
-        if (slot >= max_mmio_bars || _setup_failed || !_tables.can_edit())
+        if (slot >= max_mmio_bars || _setup_failed || !_logical || !_tables.can_edit())
             return false;
         while (_bar_counts[slot]) {
             const unsigned i = _bar_counts[slot] - 1;
-            if (!_logical.remove(_bar_bases[slot][i]))
+            if (!_logical->remove(_bar_bases[slot][i]))
                 return false;
             --_bar_counts[slot];
         }
@@ -148,12 +149,12 @@ namespace syle {
 
     bool memory_binding::map_bar(unsigned slot, uint64_t gpa, uint64_t hpa, size_t size, const fwm_mmio_hole *holes,
                                  bool large, bool wc) noexcept {
-        if (slot >= max_mmio_bars || _setup_failed || !_tables.can_edit())
+        if (slot >= max_mmio_bars || _setup_failed || !_logical || !_tables.can_edit())
             return false;
         uint64_t old_gpa = 0, old_size = 0;
         const bool had_old = _platform.get_bar(_platform_ctx, slot, old_gpa, old_size);
         for (uint64_t offset = 0; offset < size; offset += 4096) {
-            const auto *r = _logical.find(gpa + offset);
+            const auto *r = _logical->find(gpa + offset);
             if (r && (!had_old || r->gpa < old_gpa || r->gpa + r->size > old_gpa + old_size))
                 return false;
         }
@@ -173,7 +174,7 @@ namespace syle {
             auto &count = _bar_counts[slot];
             if (count == 5) {
                 _setup_failed = true;
-                _logical.suspend();
+                _logical->suspend();
                 return false;
             }
             mem_region region{
@@ -181,9 +182,9 @@ namespace syle {
                 3,           wc ? 1u : 0u, {hole ? backing_kind::trapped : backing_kind::contiguous, hpa + start},
                 large};
             _bar_bases[slot][count++] = region.gpa;
-            if (!_logical.add(region)) {
+            if (!_logical->add(region)) {
                 _setup_failed = true;
-                _logical.suspend();
+                _logical->suspend();
                 return false;
             }
             start = end;
@@ -222,18 +223,26 @@ namespace syle {
             if (!mach::detail::mach_mem::accepts(*memory))
                 return false;
             binding = &_memory.construct(*memory, *ops);
+            if (!_vm.bind_memory(make_ept_mmu(binding->_tables), ops->context)) {
+                _memory.reset();
+                return false;
+            }
+            binding->_logical = _vm.memory();
         }
         if (!binding->_physical.owns(memory) || !binding->_physical.matches(*ops))
             return false;
         const void *provider = nullptr;
         if (!register_service(&memory_service, binding, &provider)) {
-            if (fresh)
+            if (fresh) {
+                binding->_logical = nullptr;
+                if (!_vm.unbind_memory())
+                    __builtin_trap();
                 _memory.reset();
+            }
             return false;
         }
         if (!binding->_physical.bind_provider(provider))
             __builtin_trap();
-        _vm._memory = &binding->_logical;
         return true;
     }
 }  // namespace syle

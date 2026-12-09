@@ -9,16 +9,15 @@ struct fwm_mmio_hole;
 struct lvs_state;
 
 namespace syle {
-    /* VMM composition over platform-supplied memory layout hooks. The VM borrows
-     * only vmem; platform layout constants stay in boot/firmware_memory_layout.hpp. */
+    /* Transitional VMM/Machine physical-backing adapter over platform memory hooks.
+     * VM directly owns vmem and its region_slot table; this adapter borrows vmem*. */
     struct memory_binding final {
             static constexpr unsigned max_static_regions = mach::detail::firmware_static_region_count;
             static constexpr unsigned max_mmio_bars = mach::detail::firmware_mmio_bar_limit;
 
             mach::detail::mach_mem _physical;
             ept _tables;
-            region_slot _regions[512]{};
-            vmem _logical;
+            vmem *_logical{};
             void *_platform_ctx;
             const mach::detail::platform_memory_ops &_platform;
             fwm_cpp_lifecycle_ops _ops;
@@ -37,7 +36,7 @@ namespace syle {
             memory_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
                            const mach::detail::platform_memory_ops &platform = mach::detail::firmware_memory_ops()) noexcept
                 : _physical(memory, ops),
-                  _logical(make_ept_stage2_mmu(_tables), _regions, 512, ops.context),
+                  _logical(nullptr),
                   _platform_ctx(&memory),
                   _platform(platform),
                   _ops(ops) {}
@@ -50,19 +49,19 @@ namespace syle {
             bool warm_reset(const uint8_t *, size_t) noexcept;
 
             bool can_reset(bool retained) const noexcept {
-                return !_busy && !_setup_failed && !_logical.failed() && _physical.can_reset(retained) &&
-                       (retained || _logical.closed());
+                return !_busy && !_setup_failed && _logical && !_logical->failed() && _physical.can_reset(retained) &&
+                       (retained || _logical->closed());
             }
 
             bool can_enter() const noexcept;
 
             bool closed() const noexcept {
-                return !_busy && _logical.closed() && _physical.closed();
+                return !_busy && (!_logical || _logical->closed()) && _physical.closed();
             }
 
             fwm_cpp_info query() const noexcept {
                 auto info = _physical.query();
-                if ((_setup_failed || _logical.failed()) &&
+                if ((_setup_failed || (_logical && _logical->failed())) &&
                     (info.phase == fwm_cpp_ready || info.phase == fwm_cpp_published || info.phase == fwm_cpp_retained))
                     info.phase = fwm_cpp_failed;
                 return info;

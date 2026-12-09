@@ -12,7 +12,7 @@ namespace syle {
             return existing->owns(bank) && bank->execution == existing;
         if (bank->execution)
             return false;
-        slot.construct(id, *bank, _vm._memory);
+        slot.construct(id, *bank, _vm.memory());
         return true;
     }
 

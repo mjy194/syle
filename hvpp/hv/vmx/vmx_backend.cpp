@@ -124,14 +124,14 @@ namespace syle {
             return msr == 0x1d9u || msr == 0x277u || (msr >= 0x480u && msr <= 0x492u);
         }
 
-        stage2_status to_stage2_status(hv_ept_result r) noexcept {
+        hv::mmu_rc to_mmu_rc(hv_ept_result r) noexcept {
             switch (r) {
-                case HV_EPT_OK: return stage2_status::ok;
-                case HV_EPT_INVALID: return stage2_status::invalid;
-                case HV_EPT_CONFLICT: return stage2_status::conflict;
-                case HV_EPT_ABSENT: return stage2_status::missing;
-                case HV_EPT_RESOURCE: return stage2_status::out_of_memory;
-                default: return stage2_status::failed;
+                case HV_EPT_OK: return hv::mmu_rc::ok;
+                case HV_EPT_INVALID: return hv::mmu_rc::inval;
+                case HV_EPT_CONFLICT: return hv::mmu_rc::conflict;
+                case HV_EPT_ABSENT: return hv::mmu_rc::miss;
+                case HV_EPT_RESOURCE: return hv::mmu_rc::oom;
+                default: return hv::mmu_rc::fail;
             }
         }
 
@@ -147,35 +147,36 @@ namespace syle {
             true,
         };
 
-        constinit const stage2_mmu_ops g_ept_stage2_ops{
-            [](void *impl, uint64_t gpa, uint64_t hpa, uint64_t size, unsigned perms, unsigned mem_type,
+        constinit const hv::mmu_ops g_ept_mmu_ops{
+            [](void *ctx, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype,
                bool large) noexcept {
-                return to_stage2_status(static_cast<ept *>(impl)->map(gpa, hpa, size, perms, mem_type, large));
+                return to_mmu_rc(static_cast<ept *>(ctx)->map(gpa, hpa, sz, perm, mtype, large));
             },
-            [](void *impl, uint64_t gpa, uint64_t size) noexcept {
-                return to_stage2_status(static_cast<ept *>(impl)->unmap(gpa, size));
+            [](void *ctx, uint64_t gpa, uint64_t sz) noexcept {
+                return to_mmu_rc(static_cast<ept *>(ctx)->unmap(gpa, sz));
             },
-            [](void *impl, uint64_t gpa, uint64_t size, unsigned perms) noexcept {
-                return to_stage2_status(static_cast<ept *>(impl)->protect(gpa, size, perms));
+            [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
+                return to_mmu_rc(static_cast<ept *>(ctx)->protect(gpa, sz, perm));
             },
-            [](void *impl, uint64_t gpa, uint64_t size, unsigned mem_type) noexcept {
-                return to_stage2_status(static_cast<ept *>(impl)->retype(gpa, size, mem_type));
+            [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
+                return to_mmu_rc(static_cast<ept *>(ctx)->retype(gpa, sz, mtype));
             },
-            [](const void *impl, uint64_t gpa, stage2_mapping &out) noexcept {
+            [](const void *ctx, uint64_t gpa, hv::mmu_map &out) noexcept {
                 hv_ept_mapping m{};
-                const auto r = static_cast<const ept *>(impl)->translate(gpa, m);
+                const auto r = static_cast<const ept *>(ctx)->translate(gpa, m);
                 if (r == HV_EPT_OK)
-                    out = {m.hpa, m.page_shift, m.permissions, m.memory_type};
-                return to_stage2_status(r);
+                    out = {m.hpa, static_cast<uint8_t>(m.page_shift), static_cast<uint8_t>(m.permissions),
+                           static_cast<uint8_t>(m.memory_type)};
+                return to_mmu_rc(r);
             },
-            [](void *impl) noexcept { return static_cast<ept *>(impl)->can_edit(); },
-            [](void *impl) noexcept { return static_cast<ept *>(impl)->synchronize(); },
-            [](void *impl) noexcept { return static_cast<ept *>(impl)->publish(); },
-            [](void *impl) noexcept { return static_cast<ept *>(impl)->close(); },
-            [](const void *impl) noexcept { return static_cast<const ept *>(impl)->ready(); },
-            [](const void *impl) noexcept { return static_cast<const ept *>(impl)->failed(); },
-            [](const void *impl) noexcept { return static_cast<const ept *>(impl)->closed(); },
-            [](const void *impl) noexcept { return static_cast<const ept *>(impl)->eptp(); },
+            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->can_edit(); },
+            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->synchronize(); },
+            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->publish(); },
+            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->close(); },
+            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->ready(); },
+            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->failed(); },
+            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->closed(); },
+            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->eptp() & ~UINT64_C(0xfff); },
         };
 
     }  // namespace
@@ -184,8 +185,8 @@ namespace syle {
         return g_vmx_backend;
     }
 
-    stage2_mmu make_ept_stage2_mmu(ept &tables) noexcept {
-        return stage2_mmu(&tables, &g_ept_stage2_ops);
+    hv::mmu make_ept_mmu(ept &tables) noexcept {
+        return hv::mmu(&tables, &g_ept_mmu_ops);
     }
 
 }  // namespace syle

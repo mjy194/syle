@@ -20,6 +20,8 @@ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -c "$root/hvpp/vm/devices/legacy_isa.cpp" -o "$tmp/legacy_isa.o"
 c++ -std=c++20 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/hvpp/vm/vm.cpp" \
+    "$root/hvpp/vm/vmem/vmem.cpp" \
+    "$root/hvpp/vm/vmem/vmem_regions.cpp" \
     "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/exit_dispatch.cpp" \
