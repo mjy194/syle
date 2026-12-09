@@ -235,6 +235,15 @@ namespace syle {
         private:
             friend class vmm;
 
+            enum class quarantine_stage : uint8_t {
+                none = 0,
+                stop_retry,
+                drain_retry,
+                release_retry,
+                teardown_retry,
+                terminal,
+            };
+
             struct c_clock_adapter {
                     void *ctx{};
                     bool (*sample_ns)(void *, uint64_t *){};
@@ -242,6 +251,9 @@ namespace syle {
 
             static bool sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
             bool teardown_owned_devices() noexcept;
+            [[nodiscard]] int64_t stop_locked(bool for_drain = false) noexcept;
+            [[nodiscard]] int64_t stop_for_drain() noexcept;
+            [[nodiscard]] int64_t quiesce_locked() noexcept;
 
             bool install_devices(const syle_vm_device_bindings &devs, const syle_vm_irq_sink *sink,
                                  bool owned) noexcept {
@@ -324,6 +336,7 @@ namespace syle {
             bool _repeat_busy{};
             bool _entry_busy{};
             guest_control _state{};
+            quarantine_stage _quarantine{quarantine_stage::none};
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
             region_slot _regions[512]{};
             detail::object_slot<vmem> _memory;

@@ -17,6 +17,8 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/idle_pol.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/lapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu_interrupts.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vmm/memmgr.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vmm/devmgr.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vclock.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/scheduler.cpp
@@ -42,7 +44,7 @@ target_sources(syle_hv PRIVATE
 
 if(SYLE_UEFI_RUNTIME)
     # The UEFI source list also registers the unified bus for its standalone image.
-    target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/fw_devs.cpp ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/exit_context.cpp)
+    target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/fw_devs.cpp ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/exit_context.cpp ${CMAKE_CURRENT_SOURCE_DIR}/mach/mach.cpp)
     # Machine assembly and its source-local profile settings are in hv/cmake/uefi_runtime.cmake.
     target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support/diag.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.cpp)

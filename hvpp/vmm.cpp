@@ -12,8 +12,22 @@ namespace syle {
     }
 
     vmm::~vmm() noexcept {
-        if (_phase != HV_INSTANCE_EMPTY || _transitioning)
+        if (_phase != HV_INSTANCE_EMPTY || _transitioning || _draining_devices)
             __builtin_trap();
+    }
+
+    bool vmm::drain_devices_clear() noexcept {
+        if (_devmgr.has_retained(0)) {
+            detail::busy_scope drain_busy(_draining_devices);
+            (void)_devmgr.reap(0);
+        }
+        return _devmgr.assigned_count(0) == 0 && !_devmgr.has_retained(0);
+    }
+
+    bool vmm::drain_memory_clear() noexcept {
+        if (_memmgr.has_retained(0))
+            (void)_memmgr.reap(0);
+        return _memmgr.active_count(0) == 0 && !_memmgr.has_retained(0);
     }
 
     bool vmm::initialize(uint64_t owner, const guest_backend *backend, void *context,
@@ -62,11 +76,25 @@ namespace syle {
             return 0;
         detail::busy_scope busy(_transitioning);
         _phase = HV_INSTANCE_DRAINING;
+        // Quiesce/stop any running or previously stop-failed (quarantined) guest
+        // before revoking passthrough devices so retries can always make progress.
+        if (_vm._state.configured &&
+            (_vm._state.state == SYLE_GUEST_RUNNING || _vm._state.state == SYLE_GUEST_QUARANTINED)) {
+            const int64_t stop_rc = _vm.stop_for_drain();
+            if (stop_rc)
+                return stop_rc;
+        }
+        // DMA-before-release invariant: never invoke VM dispose/backend.release or reap
+        // host memory while any passthrough device remains assigned or quarantined.
+        if (!drain_devices_clear())
+            return -SYLE_GUEST_EQUARANTINED;
         int64_t result = _vm.call(_vm._state.manager, SYLE_GUEST_REAP, 0, 0);
         if (!result) {
             for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
                 if (_vm.cpu(i))
                     return -SYLE_GUEST_EQUARANTINED;
+            if (!drain_memory_clear())
+                return -SYLE_GUEST_EQUARANTINED;
         }
         if (!result)
             result = _hv.release();
@@ -95,12 +123,70 @@ namespace syle {
     int64_t vmm::call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
         if (!owner || owner != _vm._state.manager)
             return -SYLE_GUEST_EPERM;
-        if (_transitioning)
+        if (_transitioning || _vm._state.busy)
             return -SYLE_GUEST_EBUSY;
-        if (_phase == HV_INSTANCE_DRAINING)
+        if (_phase == HV_INSTANCE_DRAINING && operation != SYLE_GUEST_STOP)
             return -SYLE_GUEST_EQUARANTINED;
-        if (_phase != HV_INSTANCE_ENABLED)
+        if (_phase != HV_INSTANCE_ENABLED && !(_phase == HV_INSTANCE_DRAINING && operation == SYLE_GUEST_STOP))
             return -SYLE_GUEST_ENOTSUP;
+
+        {
+            // Serialize re-entrant management/operational calls across pre-drain and
+            // synchronous device-reap callbacks, without blocking register_service()
+            // inside backend.prepare() during _vm.call().
+            detail::busy_scope pre_busy(_transitioning);
+
+            // Validate all parameters/preconditions before triggering any side-effecting
+            // stop or device-reap work, then enforce the shared device-ownership gate.
+            if (operation == SYLE_GUEST_CREATE) {
+            uint64_t profile = argument;
+#ifdef SYLE_RUNTIME_SMP
+            if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
+                return -SYLE_GUEST_EINVAL;
+            profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
+#endif
+            bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
+#ifdef SYLE_NESTED_VMX
+            valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
+#endif
+            if (handle || !valid_profile)
+                return -SYLE_GUEST_EINVAL;
+            if (!_vm._state.configured)
+                return -SYLE_GUEST_ENOTSUP;
+            if (_vm._state.state != SYLE_GUEST_EMPTY)
+                return -SYLE_GUEST_EBUSY;
+            if (_vm._state.generation == INT64_MAX)
+                return -SYLE_GUEST_EEXHAUSTED;
+            if (!drain_devices_clear())
+                return -SYLE_GUEST_EQUARANTINED;
+        } else if (operation == SYLE_GUEST_REAP) {
+            if (handle || argument)
+                return -SYLE_GUEST_EINVAL;
+            if (!_vm._state.configured)
+                return -SYLE_GUEST_ENOTSUP;
+            if (_vm._state.state == SYLE_GUEST_RUNNING || _vm._state.state == SYLE_GUEST_QUARANTINED) {
+                const int64_t stop_rc = _vm.stop_for_drain();
+                if (stop_rc)
+                    return stop_rc;
+            }
+            if (!drain_devices_clear())
+                return -SYLE_GUEST_EQUARANTINED;
+        } else if (operation == SYLE_GUEST_DESTROY) {
+            if (argument)
+                return -SYLE_GUEST_EINVAL;
+            if (!_vm._state.configured)
+                return -SYLE_GUEST_ENOTSUP;
+            if (!handle || handle != _vm._state.handle || _vm._state.state == SYLE_GUEST_EMPTY)
+                return -SYLE_GUEST_ENOENT;
+            if (_vm._state.state == SYLE_GUEST_RUNNING || _vm._state.state == SYLE_GUEST_QUARANTINED) {
+                const int64_t stop_rc = _vm.stop_for_drain();
+                if (stop_rc)
+                    return stop_rc;
+            }
+            if (!drain_devices_clear())
+                return -SYLE_GUEST_EQUARANTINED;
+            }
+        }
         return _vm.call(owner, operation, handle, argument);
     }
 

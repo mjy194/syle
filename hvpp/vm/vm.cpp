@@ -80,6 +80,7 @@ namespace syle {
             if (cpu(id))
                 _irq.admit_cpu(id);
         _state = {};
+        _quarantine = quarantine_stage::none;
         _state.manager = manager;
         _state.context = context;
         if (backend && backend->prepare && backend->start && backend->stop && backend->release && manager) {
@@ -88,38 +89,108 @@ namespace syle {
         }
     }
 
-    int64_t vm::dispose() noexcept {
+    int64_t vm::stop_locked(bool for_drain) noexcept {
+        if (_state.state == SYLE_GUEST_STOPPED)
+            return 0;
+        if (_state.state == SYLE_GUEST_QUARANTINED &&
+            (_quarantine == quarantine_stage::drain_retry || _quarantine == quarantine_stage::release_retry ||
+             _quarantine == quarantine_stage::teardown_retry))
+            return 0;
+        const bool was_terminal =
+            (_state.state == SYLE_GUEST_QUARANTINED && _quarantine == quarantine_stage::terminal);
+        if (_state.backend.stop(_state.context)) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            if (!was_terminal)
+                _quarantine = quarantine_stage::stop_retry;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        stop_cpus();
+        // A failed clock cannot resume or become STOPPED, but must not permanently
+        // block resource cleanup on a subsequent drain/dispose path.
+        if (_clock.failed()) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            _quarantine = quarantine_stage::drain_retry;
+            return for_drain ? 0 : -SYLE_GUEST_EQUARANTINED;
+        }
+        if (_clock.started() && !_clock.paused() && !_clock.pause()) {
+            _state.state = SYLE_GUEST_QUARANTINED;
+            if (!was_terminal)
+                _quarantine = _clock.failed() ? quarantine_stage::drain_retry : quarantine_stage::stop_retry;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        if (was_terminal) {
+            // Backend and clock are stopped, but runtime gate drain is not yet confirmed.
+            _quarantine = quarantine_stage::drain_retry;
+            return 0;
+        }
+        _quarantine = quarantine_stage::none;
+        _state.state = SYLE_GUEST_STOPPED;
+        return 0;
+    }
+
+    int64_t vm::stop_for_drain() noexcept {
+        if (_state.busy)
+            return -SYLE_GUEST_EBUSY;
+        detail::busy_scope busy(_state.busy);
+        if (!_state.configured || _state.state == SYLE_GUEST_EMPTY)
+            return 0;
+        if (_state.state == SYLE_GUEST_RUNNING || _state.state == SYLE_GUEST_QUARANTINED)
+            return stop_locked(true);
+        return 0;
+    }
+
+    int64_t vm::quiesce_locked() noexcept {
+        if (_state.state == SYLE_GUEST_QUARANTINED &&
+            (_quarantine == quarantine_stage::release_retry || _quarantine == quarantine_stage::teardown_retry))
+            return 0;
         stop_cpus();
         if (!_runtime.close()) {
             _state.state = SYLE_GUEST_QUARANTINED;
+            if (_quarantine != quarantine_stage::drain_retry)
+                _quarantine = quarantine_stage::terminal;
             return -SYLE_GUEST_EQUARANTINED;
         }
-        if (_state.state == SYLE_GUEST_RUNNING || _state.state == SYLE_GUEST_QUARANTINED) {
+        if (_state.state == SYLE_GUEST_RUNNING ||
+            (_state.state == SYLE_GUEST_QUARANTINED &&
+             (_quarantine == quarantine_stage::stop_retry || _quarantine == quarantine_stage::terminal))) {
             if (_state.backend.stop(_state.context)) {
                 _state.state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
                 return -SYLE_GUEST_EQUARANTINED;
             }
-            // A failed clock cannot resume, but must not permanently prevent
-            // resource cleanup on a subsequent dispose retry.
             if (_clock.started() && !_clock.paused() && !_clock.failed() && !_clock.pause()) {
                 _state.state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
                 return -SYLE_GUEST_EQUARANTINED;
             }
-            _state.state = SYLE_GUEST_STOPPED;
         }
-        if (_state.backend.release(_state.context)) {
-            _state.state = SYLE_GUEST_QUARANTINED;
-            return -SYLE_GUEST_EQUARANTINED;
+        // Runtime gate is now closed; never leave state as START-resumable STOPPED.
+        _state.state = SYLE_GUEST_QUARANTINED;
+        _quarantine = quarantine_stage::release_retry;
+        return 0;
+    }
+
+    int64_t vm::dispose() noexcept {
+        const int64_t q = quiesce_locked();
+        if (q)
+            return q;
+        if (_quarantine != quarantine_stage::teardown_retry) {
+            if (_state.backend.release(_state.context)) {
+                _state.state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::release_retry;
+                return -SYLE_GUEST_EQUARANTINED;
+            }
+            _scheduler.reset();
+            _dispatcher.reset();
+            _bus._exit_dispatch = nullptr;
+            _step_tx.reset();
+            _irq.clear_state();
+            _clock.reset();
+            _clock_adapter = {};
         }
-        _scheduler.reset();
-        _dispatcher.reset();
-        _bus._exit_dispatch = nullptr;
-        _step_tx.reset();
-        _irq.clear_state();
-        _clock.reset();
-        _clock_adapter = {};
         if (!_bus.try_close_all() || !teardown_owned_devices()) {
             _state.state = SYLE_GUEST_QUARANTINED;
+            _quarantine = quarantine_stage::teardown_retry;
             return -SYLE_GUEST_EQUARANTINED;
         }
         _bus._tick_failed = false;
@@ -129,6 +200,7 @@ namespace syle {
                 c->idle().reset();
             }
         }
+        _quarantine = quarantine_stage::none;
         _state.state = SYLE_GUEST_EMPTY;
         _state.handle = 0;
         return 0;
@@ -162,6 +234,7 @@ namespace syle {
             _state.state = SYLE_GUEST_READY;
             if (_state.backend.prepare(_state.context, argument)) {
                 _state.state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
                 if (dispose())
                     return -SYLE_GUEST_EQUARANTINED;
                 return -SYLE_GUEST_EBACKEND;
@@ -183,8 +256,11 @@ namespace syle {
             return _state.state;
         if (operation == SYLE_GUEST_DESTROY)
             return dispose();
-        if (_state.state == SYLE_GUEST_QUARANTINED)
+        if (_state.state == SYLE_GUEST_QUARANTINED) {
+            if (operation == SYLE_GUEST_STOP && _quarantine == quarantine_stage::stop_retry && !_clock.failed())
+                return stop_locked();
             return -SYLE_GUEST_EQUARANTINED;
+        }
         if (operation == SYLE_GUEST_CONSOLE_SPACE) {
             if (_state.state != SYLE_GUEST_RUNNING)
                 return -SYLE_GUEST_ESTATE;
@@ -218,6 +294,7 @@ namespace syle {
                             if (auto *other = cpu(j))
                                 other->request_stop();
                         _state.state = SYLE_GUEST_QUARANTINED;
+                        _quarantine = quarantine_stage::terminal;
                         return -SYLE_GUEST_EQUARANTINED;
                     }
                 }
@@ -228,6 +305,7 @@ namespace syle {
                         if (auto *c = cpu(i))
                             c->request_stop();
                     _state.state = SYLE_GUEST_QUARANTINED;
+                    _quarantine = quarantine_stage::terminal;
                     return -SYLE_GUEST_EQUARANTINED;
                 }
             }
@@ -242,6 +320,7 @@ namespace syle {
             }
             if (result) {
                 _state.state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
                 return -SYLE_GUEST_EBACKEND;
             }
             _state.state = SYLE_GUEST_RUNNING;
@@ -251,19 +330,7 @@ namespace syle {
             return 0;
         if (_state.state != SYLE_GUEST_RUNNING)
             return -SYLE_GUEST_ESTATE;
-        if (_state.backend.stop(_state.context)) {
-            _state.state = SYLE_GUEST_QUARANTINED;
-            return -SYLE_GUEST_EQUARANTINED;
-        }
-        for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
-            if (auto *c = cpu(i))
-                c->request_stop();
-        if (_clock.started() && !_clock.paused() && !_clock.pause()) {
-            _state.state = SYLE_GUEST_QUARANTINED;
-            return -SYLE_GUEST_EQUARANTINED;
-        }
-        _state.state = SYLE_GUEST_STOPPED;
-        return 0;
+        return stop_locked();
     }
 
     int64_t vm::call(uint64_t caller, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {

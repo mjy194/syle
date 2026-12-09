@@ -3,6 +3,9 @@
 target_compile_definitions(syle_hv PRIVATE FOS_MAX_FRAMES=8u)
 target_sources(syle_hv PRIVATE
     ${hvpp}/hv/hvcpu.cpp
+    ${hvpp}/vmm/memmgr.cpp
+    ${hvpp}/vmm/devmgr.cpp
+    ${hvpp}/mach/mach.cpp
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/mach/mach_mem.cpp
@@ -166,6 +169,9 @@ target_sources(syle_hv PRIVATE
 
 set_property(SOURCE
     ${hvpp}/hv/hvcpu.cpp
+    ${hvpp}/vmm/memmgr.cpp
+    ${hvpp}/vmm/devmgr.cpp
+    ${hvpp}/mach/mach.cpp
     ${hvpp}/vmm_cpu.cpp
     ${hvpp}/hv/hvmem.cpp
     ${hvpp}/mach/mach_mem.cpp

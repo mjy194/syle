@@ -378,12 +378,237 @@ namespace {
         assert(owner.call(1, SYLE_GUEST_DESTROY, handle, 0) == 0);
         assert(owner.exit_manager() == 0);
     }
+
+    void test_teardown_quarantine_retry() {
+        struct counted_backend {
+                unsigned starts{};
+                unsigned stops{};
+                unsigned releases{};
+        } cb{};
+        const guest_backend ops{
+            [](void *, uint64_t) -> int { return 0; },
+            [](void *raw) -> int {
+                ++static_cast<counted_backend *>(raw)->starts;
+                return 0;
+            },
+            [](void *raw) -> int {
+                ++static_cast<counted_backend *>(raw)->stops;
+                return 0;
+            },
+            [](void *raw) -> int {
+                ++static_cast<counted_backend *>(raw)->releases;
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        syle::vmm owner(1);
+        assert(owner.initialize(1, &ops, &cb, nullptr, nullptr));
+        assert(owner.enable() == 0);
+        const int64_t h = owner.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(h > 0 && owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == 0);
+        auto *dev_state = owner.create_devices();
+        assert(dev_state != nullptr);
+        dev_state->block_work.active = true;
+        // backend.release() succeeds (resetting clock), then device retire() fails -> teardown_retry.
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(cb.stops == 1 && cb.releases == 1);
+        // STOP and START must both be rejected while in teardown_retry (even with clock reset).
+        assert(owner.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(cb.stops == 1 && cb.starts == 1 && cb.releases == 1);
+        // Retry DESTROY resumes at device teardown with ZERO extra stop() or release() calls.
+        dev_state->block_work.active = false;
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == 0);
+        assert(cb.stops == 1 && cb.releases == 1);
+        assert(owner.exit_manager() == 0);
+    }
+
+    void test_stop_retry_preserves_runtime_for_restart() {
+        struct retry_backend {
+                bool fail_stop{true};
+                unsigned starts{};
+                unsigned stops{};
+                unsigned releases{};
+        } rb{};
+        const guest_backend ops{
+            [](void *, uint64_t) -> int { return 0; },
+            [](void *raw) -> int {
+                ++static_cast<retry_backend *>(raw)->starts;
+                return 0;
+            },
+            [](void *raw) -> int {
+                auto &b = *static_cast<retry_backend *>(raw);
+                ++b.stops;
+                return b.fail_stop ? -1 : 0;
+            },
+            [](void *raw) -> int {
+                ++static_cast<retry_backend *>(raw)->releases;
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        syle::vmm owner(1);
+        assert(owner.initialize(1, &ops, &rb, nullptr, nullptr));
+        assert(owner.enable() == 0);
+        const int64_t h = owner.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(h > 0);
+        assert(owner.create_devices() != nullptr);
+        assert(owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == 0);
+
+        // Transient STOP failure -> stop_retry; retry STOP -> STOPPED with runtime gate still open.
+        assert(owner.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        rb.fail_stop = false;
+        assert(owner.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0) == 0);
+        assert(owner.call(1, SYLE_GUEST_STATUS, static_cast<uint64_t>(h), 0) == SYLE_GUEST_STOPPED);
+        assert(owner.active_devices() != nullptr && owner.active_handle().generation != 0);
+
+        // STOPPED must remain START-able with installed devices (runtime borrow gate stays open).
+        assert(owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == 0);
+        assert(rb.starts == 2 && rb.stops == 2 && rb.releases == 0);
+        const auto run_ops = vm_run_ops{
+            &owner, nullptr,
+            {[](void *, uint64_t, uint64_t *used) -> vm_round_outcome {
+                *used = 1;
+                return VM_ROUND_YIELD;
+            }},
+            0,
+        };
+        assert(owner.bind_execution(run_ops, 1));
+        vm_run_result res{};
+        assert(owner.run(&owner, res) && res.outcome == VM_ROUND_YIELD);
+
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == 0);
+        assert(rb.stops == 3 && rb.releases == 1);
+        assert(owner.exit_manager() == 0);
+    }
+
+    void test_terminal_stop_for_drain_waits_for_runtime_drain() {
+        struct drain_backend {
+                unsigned stops{};
+                unsigned releases{};
+        } db{};
+        const guest_backend ops{
+            [](void *, uint64_t) -> int { return 0; },
+            [](void *) -> int { return -1; },
+            [](void *raw) -> int {
+                ++static_cast<drain_backend *>(raw)->stops;
+                return 0;
+            },
+            [](void *raw) -> int {
+                ++static_cast<drain_backend *>(raw)->releases;
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        syle::vmm owner(1);
+        assert(owner.initialize(1, &ops, &db, nullptr, nullptr));
+        assert(owner.enable() == 0);
+        const int64_t h = owner.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(h > 0 && owner.create_devices() != nullptr);
+        const auto rt = owner.active_handle();
+        auto *vm_ptr = static_cast<syle::vm *>(rt.owner);
+        assert(rt.generation != 0 && vm_ptr != nullptr);
+
+        // START failure enters QUARANTINED(terminal).
+        assert(owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EBACKEND);
+        assert(owner.call(1, SYLE_GUEST_STATUS, static_cast<uint64_t>(h), 0) == SYLE_GUEST_QUARANTINED);
+
+        // Hold an active runtime reference so runtime gate close/drain cannot succeed yet.
+        assert(vm_ptr->acquire_runtime(rt.generation));
+
+        // DESTROY runs stop_for_drain (1 stop -> drain_retry) then quiesce_locked;
+        // runtime drain fails, so release and device teardown must NOT run.
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(db.stops == 1 && db.releases == 0 && vm_ptr->devices() != nullptr);
+
+        // Retry while runtime ref is still held: must not repeat backend.stop() or release.
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(db.stops == 1 && db.releases == 0 && vm_ptr->devices() != nullptr);
+
+        // Release runtime reference; retry confirms drain and completes release + teardown once.
+        vm_ptr->release_runtime();
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == 0);
+        assert(db.stops == 1 && db.releases == 1 && vm_ptr->devices() == nullptr);
+        assert(owner.exit_manager() == 0);
+    }
+
+    void test_failed_clock_stop_stays_quarantined() {
+        struct clk_state {
+                uint64_t ns{1000};
+                bool fail_next{false};
+        } cs{};
+        struct be_counts {
+                unsigned starts{};
+                unsigned stops{};
+                unsigned releases{};
+        } bc{};
+        const guest_backend ops{
+            [](void *, uint64_t) -> int { return 0; },
+            [](void *raw) -> int {
+                ++static_cast<be_counts *>(raw)->starts;
+                return 0;
+            },
+            [](void *raw) -> int {
+                ++static_cast<be_counts *>(raw)->stops;
+                return 0;
+            },
+            [](void *raw) -> int {
+                ++static_cast<be_counts *>(raw)->releases;
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        syle::vmm owner(1);
+        assert(owner.initialize(1, &ops, &bc, nullptr, nullptr));
+        assert(owner.enable() == 0);
+        const int64_t h = owner.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(h > 0);
+        assert(owner.bind_clock(&cs, [](void *raw, uint64_t *out) -> bool {
+            auto &c = *static_cast<clk_state *>(raw);
+            if (c.fail_next)
+                return false;
+            *out = c.ns;
+            c.ns += 100;
+            return true;
+        }));
+        assert(owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == 0);
+
+        // Trigger clock failure while running so _clock.failed() is already latched before STOP.
+        cs.fail_next = true;
+        uint64_t now = 0;
+        assert(!owner.clock_now_ns(now) && owner.clock().failed());
+
+        // Normal STOP must quarantine (not expose STOPPED), and START must remain rejected.
+        assert(owner.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(owner.call(1, SYLE_GUEST_STATUS, static_cast<uint64_t>(h), 0) == SYLE_GUEST_QUARANTINED);
+        assert(owner.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(owner.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(bc.starts == 1 && bc.stops == 1 && bc.releases == 0);
+
+        // DESTROY/teardown still succeeds cleanly once despite the failed clock.
+        assert(owner.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == 0);
+        assert(bc.stops == 1 && bc.releases == 1);
+        assert(owner.exit_manager() == 0);
+    }
+
 }  // namespace
 
 int main() {
     test_vmm_gate_and_closed_loop_ownership();
     test_disk_retention();
     test_pinned_entry();
+    test_teardown_quarantine_retry();
+    test_stop_retry_preserves_runtime_for_restart();
+    test_terminal_stop_for_drain_waits_for_runtime_drain();
+    test_failed_clock_stop_stays_quarantined();
     std::puts("P4 Arch: closed-loop ownership, VMM gate enforcement, and owned vCPU execution chain PASS");
     return 0;
 }

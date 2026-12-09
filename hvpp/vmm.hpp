@@ -5,6 +5,8 @@
 #include "memory_binding.hpp"
 #include "support/object_slot.hpp"
 #include "vm/vm.hpp"
+#include "vmm/devmgr.hpp"
+#include "vmm/memmgr.hpp"
 
 namespace syle {
 
@@ -52,6 +54,18 @@ namespace syle {
                 return _vm._clock;
             }
 
+            [[nodiscard]] memmgr &mem() noexcept {
+                return _memmgr;
+            }
+
+            [[nodiscard]] devmgr &dev() noexcept {
+                return _devmgr;
+            }
+
+            [[nodiscard]] hv &arch() noexcept {
+                return _hv;
+            }
+
             /* Gated physical lane access (enforces VMM phase & non-transitioning). */
             [[nodiscard]] bool bind_lane_access(uint32_t count, const syle_host_lane_access &access) noexcept {
                 return !_manager_closed && !_transitioning &&
@@ -96,7 +110,7 @@ namespace syle {
             }
 
             [[nodiscard]] bool unbind_devices() noexcept {
-                return !_manager_closed && _vm.unbind_devices();
+                return !_manager_closed && !_draining_devices && _vm.unbind_devices();
             }
 
             [[nodiscard]] vm_devices::vdev *active_devices() noexcept {
@@ -137,11 +151,17 @@ namespace syle {
                        _vm._state.state != SYLE_GUEST_EMPTY && _vm._state.state != SYLE_GUEST_QUARANTINED;
             }
 
+            [[nodiscard]] bool drain_devices_clear() noexcept;
+            [[nodiscard]] bool drain_memory_clear() noexcept;
+
             hv _hv{};
+            memmgr _memmgr{};
+            devmgr _devmgr{};
             detail::object_slot<memory_binding> _memory;
             vm _vm{};
             hv_instance_phase _phase{HV_INSTANCE_EMPTY};
             bool _transitioning{};
+            bool _draining_devices{};
             bool _manager_closed{};
     };
 
