@@ -44,6 +44,10 @@ namespace syle {
                 return _vm.memory();
             }
 
+            [[nodiscard]] const virq &irq() const noexcept {
+                return _vm._irq;
+            }
+
             [[nodiscard]] const vclock &clock() const noexcept {
                 return _vm._clock;
             }

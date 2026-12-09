@@ -9,6 +9,9 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_probe.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/svm/svm_backend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vlapic.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vtimer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/virq.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/lapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu_interrupts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp

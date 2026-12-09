@@ -1,4 +1,5 @@
 #include "../../../hv/firmware_timer_100m.h"
+#include "vtimer.hpp"
 
 namespace {
 
@@ -45,12 +46,11 @@ ft100_result ft100_sample(ft100 *s, uint64_t e, uint64_t r, uint32_t *out) {
     n.last = r;
     if (n.armed && elapsed >= n.deadline_bus) {
         if (n.lvt & 0x20000u) {
-            const uint64_t k = (elapsed - n.deadline_bus) / n.period_bus + 1;
-            if (k > (UINT64_MAX - n.deadline_bus) / n.period_bus) {
+            uint64_t dummy_exp = 0;
+            if (!syle::vtimer::advance_periodic(elapsed, n.deadline_bus, n.period_bus, dummy_exp)) {
                 s->terminal = true;
                 return FT100_BAD;
             }
-            n.deadline_bus += k * n.period_bus;
         } else {
             n.armed = false;
         }

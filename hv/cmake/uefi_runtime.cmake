@@ -55,6 +55,9 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/l1_latency_monitor.cpp
     ${hvpp}/vm/devices/platform_chipset.cpp
     ${hvpp}/vm/devices/acpi_tables.cpp
+    ${hvpp}/vm/irq/vlapic.cpp
+    ${hvpp}/vm/irq/vtimer.cpp
+    ${hvpp}/vm/irq/virq.cpp
     ${hvpp}/vm/vcpu/irq_router.cpp
     ${hvpp}/hv/vmx/vmx_session.cpp
     ${hvpp}/hv/vmx/vmx_native.cpp

@@ -75,6 +75,10 @@ namespace syle {
     void vm::initialize(uint64_t manager, const guest_backend *backend, void *context) noexcept {
         _run_ops = {};
         _run_budget = 0;
+        _irq.reset();
+        for (unsigned id = 0; id < SYLE_GUEST_MAX_VCPUS; ++id)
+            if (cpu(id))
+                _irq.admit_cpu(id);
         _state = {};
         _state.manager = manager;
         _state.context = context;
@@ -111,6 +115,7 @@ namespace syle {
         _dispatcher.reset();
         _bus._exit_dispatch = nullptr;
         _step_tx.reset();
+        _irq.clear_state();
         _clock.reset();
         _clock_adapter = {};
         if (!teardown_owned_devices()) {

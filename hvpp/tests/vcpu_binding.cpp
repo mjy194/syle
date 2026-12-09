@@ -128,11 +128,12 @@ int main() {
     assert(lvs_run(&banks[0], &first.ops) == LVS_HOST_DIRTY && banks[0].host_dirty);
     assert(!a.close_cpu(0, &banks[0]));
     assert(a.shutdown() == -SYLE_GUEST_EQUARANTINED && !first.releases);
-    assert(a.cpu(0) == cpu);
+    assert(a.cpu(0) == cpu && a.irq().has_cpu(0) && a.irq().cpu_count() == 1);
     first.fail_restore = false;
     assert(lvs_restore_host(&banks[0], &first.ops));
     assert(!cpu->resume());  // Recovery permits cleanup, not replay.
     assert(a.close_cpu(0, &banks[0]) && !banks[0].execution);
+    assert(!a.irq().has_cpu(0) && a.irq().cpu_count() == 0);
     assert(a.shutdown() == 0 && first.releases == 1);
     second.recurse = true;
     assert(lvs_run(&banks[1], &second.ops) == LVS_BAD_STATE && second.entries == 2);
@@ -174,7 +175,23 @@ int main() {
     const auto stale = cpu->run_exit(7, &first.ops);
     assert(stale.status == LVS_BAD_STATE && !stale.exit.valid && !stale.exit.vmcs);
     assert(cpu->stopped() && !cpu->resume());
-    assert(a.close_cpu(0, &banks[0]) && a.shutdown() == 0);
+    // Sparse bind/close/rebind keeps vm::irq() exact membership synchronized.
+    banks[2] = {};
+    assert(lvs_init(&banks[2]));
+    assert(a.irq().has_cpu(0) && !a.irq().has_cpu(1) && !a.irq().has_cpu(2) && a.irq().cpu_count() == 1);
+    assert(a.bind_cpu(2, &banks[2]));
+    assert(a.irq().has_cpu(0) && !a.irq().has_cpu(1) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2 &&
+           a.irq().lapic(1) == nullptr && a.irq().lapic(2) != nullptr);
+    assert(a.close_cpu(2, &banks[2]) && !a.irq().has_cpu(2) && a.irq().cpu_count() == 1 &&
+           a.irq().lapic(2) == nullptr);
+    assert(a.bind_cpu(2, &banks[2]) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2);
+    // Guest destroy (vm::dispose) clears guest IRQ state without dropping bound vCPU membership.
+    handle = a.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+    assert(handle > 0 && a.call(1, SYLE_GUEST_DESTROY, handle, 0) == 0);
+    assert(a.irq().has_cpu(0) && !a.irq().has_cpu(1) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2);
+    assert(a.bind_cpu(0, &banks[0]) && a.irq().has_cpu(0) && a.irq().cpu_count() == 2);
+    assert(a.close_cpu(2, &banks[2]) && !a.irq().has_cpu(2));
+    assert(a.close_cpu(0, &banks[0]) && !a.irq().has_cpu(0) && a.irq().cpu_count() == 0 && a.shutdown() == 0);
     std::puts(
         "vcpu/hvcpu: VM ownership, direct/ABI/external execution, stop/resume, failure retention, reentry and "
         "recreation PASS");

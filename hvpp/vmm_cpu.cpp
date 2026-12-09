@@ -8,11 +8,16 @@ namespace syle {
             _phase != HV_INSTANCE_ENABLED || !bank->ready || bank->host_dirty)
             return false;
         auto &slot = _vm._cpus[id];
-        if (auto *existing = slot.get())
-            return existing->owns(bank) && bank->execution == existing;
+        if (auto *existing = slot.get()) {
+            if (!existing->owns(bank) || bank->execution != existing)
+                return false;
+            _vm.irq().admit_cpu(id);
+            return true;
+        }
         if (bank->execution)
             return false;
         slot.construct(id, *bank, _vm.memory());
+        _vm.irq().admit_cpu(id);
         return true;
     }
 
@@ -26,6 +31,7 @@ namespace syle {
         if (!cpu->owns(bank) || !cpu->close())
             return false;
         slot.reset();
+        _vm.irq().remove_cpu(id);
         return true;
     }
 

@@ -11,6 +11,7 @@
 #include "runtime_abi.h"
 #include "scheduler.hpp"
 #include "vclock.hpp"
+#include "irq/virq.hpp"
 #include "vcpu/vcpu.hpp"
 #include "vmem/vmem.hpp"
 
@@ -33,13 +34,6 @@ namespace syle {
             vcpu::executor execute{};
             void *context{};
             uint32_t owner_cpu{UINT32_MAX};
-    };
-
-    struct ipi_req {
-            uint32_t dst{0};
-            uint8_t vec{0};
-            uint8_t mode{0};
-            bool broadcast{false};
     };
 
     class vm final {
@@ -75,6 +69,14 @@ namespace syle {
 
             [[nodiscard]] const vmem *memory() const noexcept {
                 return _memory.get();
+            }
+
+            [[nodiscard]] virq &irq() noexcept {
+                return _irq;
+            }
+
+            [[nodiscard]] const virq &irq() const noexcept {
+                return _irq;
             }
 
             [[nodiscard]] vclock &clock() noexcept {
@@ -324,6 +326,7 @@ namespace syle {
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
             region_slot _regions[512]{};
             detail::object_slot<vmem> _memory;
+            virq _irq{};
             vclock _clock{};
             c_clock_adapter _clock_adapter{};
             syle_vm_irq_sink _irq_sink{};

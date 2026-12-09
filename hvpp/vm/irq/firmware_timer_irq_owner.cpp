@@ -1,4 +1,5 @@
 #include "../../../hv/firmware_timer_irq_owner.h"
+#include "vtimer.hpp"
 
 namespace {
 
@@ -42,11 +43,8 @@ bool fti_sample(fti_owner *s, uint64_t d, uint64_t r) {
         return fail(s);
     const uint64_t elapsed = (r - s->origin) * 10;
     if (elapsed >= s->deadline_bus) {
-        const uint64_t k = (elapsed - s->deadline_bus) / FTI_PERIOD_BUS + 1;
-        if (k > (UINT64_MAX - s->deadline_bus) / FTI_PERIOD_BUS || k > UINT64_MAX - s->expirations)
+        if (!syle::vtimer::advance_periodic(elapsed, s->deadline_bus, FTI_PERIOD_BUS, s->expirations))
             return fail(s);
-        s->deadline_bus += k * FTI_PERIOD_BUS;
-        s->expirations += k;
         if (!s->masked)
             s->pending = true;
     }
