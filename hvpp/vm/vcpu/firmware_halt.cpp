@@ -1,6 +1,7 @@
 #include "../../../hv/firmware_halt.h"
+#include "idle_pol.hpp"
 
-static bool canonical(uint64_t a) { return (a >> 47) == 0 || (a >> 47) == 0x1ffff; }
+static bool canonical(uint64_t a) { return syle::idle_pol::canonical(a); }
 
 static fat_result fatal(fhl_state *s) {
     s->failed = true;
@@ -8,7 +9,7 @@ static fat_result fatal(fhl_state *s) {
     return FAT_FATAL;
 }
 
-static bool flags_ok(uint64_t f) { return (f & 2) && !(f & ~UINT64_C(0x250ed7)) && !(f & 0x100); }
+static bool flags_ok(uint64_t f) { return syle::idle_pol::flags_ok(f); }
 
 static bool store(fhl_state *s, void *c, bool (*w)(void *, uint32_t, uint64_t), uint32_t f, uint64_t v) {
     return w(c, f, v) && !s->failed && s->busy;
@@ -79,30 +80,11 @@ fat_result fhl_handle(fhl_state *s, firmware_memory *memory, bool exclusive, boo
 }
 
 static bool receipt_reason(uint64_t reason) {
-    switch (reason) {
 #ifdef SYLE_TRACE_E1_CR8
-        case 37: /* Monitor trap after delivery to the traced BSP. */
+    return syle::idle_pol::receipt_reason(reason, true);
+#else
+    return syle::idle_pol::receipt_reason(reason, false);
 #endif
-        case 1:
-        case 10:
-        case 14:
-        case 15:
-        case 55:
-        case 16:
-        case 28:
-        case 29:
-        case 30:
-        case 31:
-        case 32:
-        case 40:
-        case 12:
-        case 48:
-        case 52:
-        case 54:
-            return true;
-        default:
-            return false;
-    }
 }
 
 fat_result fhl_after(fhl_state *s, bool exclusive, bool proven, bool injected, bool receipt, void *c,

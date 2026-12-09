@@ -12,6 +12,7 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/mman.h>
 
 namespace {
     syle::memory_binding *find_mem(const firmware_memory *m) noexcept {
@@ -67,7 +68,7 @@ namespace {
     struct allocator {
             unsigned char *_bytes{};
             bool _used[page_count]{};
-            unsigned _allocations{}, _releases{}, _live{}, _maps{};
+            unsigned _allocations{}, _releases{}, _live{}, _maps{}, _reclaimed_ram{};
             unsigned _fail_allocate{}, _fail_release{}, _duplicate_at{}, _fail_map{};
     };
 
@@ -154,6 +155,21 @@ namespace {
         return static_cast<unsigned>((physical - base) / 4096);
     }
 
+    void reclaim_cold_ram(allocator &pool, unsigned upto) {
+        if (upto > FWM_RAM_PAGES)
+            upto = FWM_RAM_PAGES;
+        if (upto > pool._reclaimed_ram) {
+            for (unsigned i = pool._reclaimed_ram; i < upto; ++i) {
+                const auto *q = reinterpret_cast<const uint64_t *>(pool._bytes + static_cast<size_t>(i) * 4096);
+                for (size_t j = 0; j < 4096 / sizeof(uint64_t); ++j)
+                    assert(q[j] == 0);
+            }
+            (void)madvise(pool._bytes + static_cast<size_t>(pool._reclaimed_ram) * 4096,
+                          static_cast<size_t>(upto - pool._reclaimed_ram) * 4096, MADV_DONTNEED);
+            pool._reclaimed_ram = upto;
+        }
+    }
+
     uint64_t allocate(void *context) {
         auto &pool = *static_cast<allocator *>(context);
         const unsigned request = ++pool._allocations;
@@ -161,7 +177,13 @@ namespace {
             return 0;
         if (request == pool._duplicate_at)
             return base;
+        if (request > 4096 && request <= FWM_RAM_PAGES && ((request - 1) & 4095u) == 0)
+            reclaim_cold_ram(pool, request - 1);
+        else if (request == FWM_RAM_PAGES + 1)
+            reclaim_cold_ram(pool, FWM_RAM_PAGES);
         assert(request <= page_count && !pool._used[request - 1]);
+        if (request <= FWM_RAM_PAGES)
+            std::memset(pool._bytes + static_cast<size_t>(request - 1) * 4096, 0xa5, 4096);
         pool._used[request - 1] = true;
         ++pool._live;
         return base + static_cast<uint64_t>(request - 1) * 4096;
@@ -179,12 +201,34 @@ namespace {
         return true;
     }
 
+    void reclaim_if_zeroed(allocator &pool, unsigned from, unsigned to) {
+        if (from >= to || to > FWM_RAM_PAGES)
+            return;
+        for (unsigned i = from; i < to; ++i) {
+            const auto *q = reinterpret_cast<const uint64_t *>(pool._bytes + static_cast<size_t>(i) * 4096);
+            for (size_t j = 0; j < 4096 / sizeof(uint64_t); ++j)
+                if (q[j] != 0)
+                    return;
+        }
+        (void)madvise(pool._bytes + static_cast<size_t>(from) * 4096,
+                      static_cast<size_t>(to - from) * 4096, MADV_DONTNEED);
+    }
+
     void *map(void *context, uint64_t physical) {
         auto &pool = *static_cast<allocator *>(context);
         const unsigned slot = index(physical);
         assert(pool._used[slot]);
         if (++pool._maps == pool._fail_map)
             return nullptr;
+        /* Opportunistically reclaim zeroed warm_reset RAM chunks in 16 MiB batches
+         * (after cold prepare has already hard-asserted zeroing), keeping slots 0..1 resident. */
+        if (pool._reclaimed_ram == FWM_RAM_PAGES && slot >= 4096 && slot < FWM_RAM_PAGES && (slot & 4095u) == 0) {
+            const unsigned from = (slot == 4096u) ? 2u : (slot - 4096u);
+            reclaim_if_zeroed(pool, from, slot);
+        } else if (pool._reclaimed_ram == FWM_RAM_PAGES && slot == FWM_RAM_PAGES) {
+            const unsigned from = (FWM_RAM_PAGES > 4096u) ? ((FWM_RAM_PAGES - 1u) & ~4095u) : 2u;
+            reclaim_if_zeroed(pool, from < 2u ? 2u : from, FWM_RAM_PAGES);
+        }
         return pool._bytes + static_cast<size_t>(slot) * 4096;
     }
 
@@ -225,6 +269,7 @@ namespace {
     void reset_allocator() {
         assert(!pages._live);
         auto *bytes = pages._bytes;
+        (void)madvise(bytes, static_cast<size_t>(page_count) * 4096, MADV_DONTNEED);
         pages = allocator{};
         pages._bytes = bytes;
     }
@@ -237,10 +282,10 @@ namespace {
 }  // namespace
 
 int main() {
-    void *allocation_bytes = std::malloc(static_cast<size_t>(page_count) * 4096 + 4095);
-    assert(allocation_bytes);
-    pages._bytes =
-        reinterpret_cast<unsigned char *>((reinterpret_cast<uintptr_t>(allocation_bytes) + 4095) & ~uintptr_t{4095});
+    void *allocation_bytes =
+        mmap(nullptr, static_cast<size_t>(page_count) * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(allocation_bytes != MAP_FAILED);
+    pages._bytes = static_cast<unsigned char *>(allocation_bytes);
     const sg_memory_ops allocation{&pages, allocate, release, map, writeback};
     const fwm_cpp_lifecycle_ops lifecycle{&checks, can_release, can_retain, quiescent, invalidate};
     unsigned char code[4096]{}, vars[4096]{};

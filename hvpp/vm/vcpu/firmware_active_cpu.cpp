@@ -1,17 +1,25 @@
 #include "../../../hv/firmware_active_cpu.h"
+#include "cpu_model.hpp"
+
+namespace {
+constexpr syle::cpu_model kModel{syle::cpu_model_cfg::firmware_apic()};
+syle::host_caps to_caps(const fcp_host *h) noexcept {
+    return {h->max_basic, h->max_extended, h->basic_edx, h->extended_edx,
+            static_cast<uint8_t>(h->physical_bits > 255u ? 255u : h->physical_bits),
+            static_cast<uint8_t>(h->virtual_bits > 255u ? 255u : h->virtual_bits)};
+}
+}  // namespace
 
 bool fca_supported(const fcp_host *h) {
-    return fcp_supported(h) && (h->basic_edx & (1u << 9));
+    return h && kModel.supported(to_caps(h));
 }
 
 bool fca_query(const fcp_host *h, uint32_t leaf, uint32_t sub, fcp_result *out) {
-    if (!out || !fca_supported(h))
+    if (!out || !h)
         return false;
-    fcp_result r{};
-    if (!fcp_query(h, leaf, sub, &r))
+    syle::cpuid_leaf r{};
+    if (!kModel.cpuid(to_caps(h), leaf, sub, r))
         return false;
-    if (leaf == 1 || (leaf > 1 && leaf < 0x80000000u) || leaf > 0x80000008u)
-        r.d |= 1u << 9;
-    *out = r;
+    *out = {r.eax, r.ebx, r.ecx, r.edx};
     return true;
 }

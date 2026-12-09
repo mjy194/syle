@@ -12,12 +12,14 @@ namespace syle {
             if (!existing->owns(bank) || bank->execution != existing)
                 return false;
             _vm.irq().admit_cpu(id);
+            (void)existing->bind_vlapic(_vm.irq().lapic(id));
             return true;
         }
         if (bank->execution)
             return false;
         slot.construct(id, *bank, _vm.memory());
         _vm.irq().admit_cpu(id);
+        (void)slot.get()->bind_vlapic(_vm.irq().lapic(id));
         return true;
     }
 

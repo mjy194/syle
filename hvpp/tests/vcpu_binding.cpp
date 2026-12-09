@@ -179,18 +179,53 @@ int main() {
     banks[2] = {};
     assert(lvs_init(&banks[2]));
     assert(a.irq().has_cpu(0) && !a.irq().has_cpu(1) && !a.irq().has_cpu(2) && a.irq().cpu_count() == 1);
+    assert(a.cpu(0)->lapic() == a.irq().lapic(0) && a.cpu(0)->lapic() != nullptr);
     assert(a.bind_cpu(2, &banks[2]));
     assert(a.irq().has_cpu(0) && !a.irq().has_cpu(1) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2 &&
-           a.irq().lapic(1) == nullptr && a.irq().lapic(2) != nullptr);
+           a.irq().lapic(1) == nullptr && a.irq().lapic(2) != nullptr &&
+           a.cpu(2)->lapic() == a.irq().lapic(2));
     assert(a.close_cpu(2, &banks[2]) && !a.irq().has_cpu(2) && a.irq().cpu_count() == 1 &&
-           a.irq().lapic(2) == nullptr);
-    assert(a.bind_cpu(2, &banks[2]) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2);
+           a.irq().lapic(2) == nullptr && a.cpu(2) == nullptr);
+    assert(a.bind_cpu(2, &banks[2]) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2 &&
+           a.cpu(2)->lapic() == a.irq().lapic(2));
     // Guest destroy (vm::dispose) clears guest IRQ state without dropping bound vCPU membership.
     handle = a.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
     assert(handle > 0 && a.call(1, SYLE_GUEST_DESTROY, handle, 0) == 0);
     assert(a.irq().has_cpu(0) && !a.irq().has_cpu(1) && a.irq().has_cpu(2) && a.irq().cpu_count() == 2);
     assert(a.bind_cpu(0, &banks[0]) && a.irq().has_cpu(0) && a.irq().cpu_count() == 2);
     assert(a.close_cpu(2, &banks[2]) && !a.irq().has_cpu(2));
+    assert(a.close_cpu(0, &banks[0]) && !a.irq().has_cpu(0) && a.irq().cpu_count() == 0 && a.shutdown() == 0);
+    // Reusing the same retained vCPU slot across Guests resets exc_unit/idle_pol on successful dispose.
+    banks[0] = {};
+    first = {};
+    init(first, a, banks[0]);
+    struct mock_hw {
+            unsigned writes{};
+    } hw{};
+    auto mock_write = [](void *ctx, uint32_t, uint64_t) noexcept -> bool {
+        ++static_cast<mock_hw *>(ctx)->writes;
+        return true;
+    };
+    const auto g1 = a.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+    assert(g1 > 0 && a.call(1, SYLE_GUEST_START, g1, 0) == 0);
+    auto *retained = a.cpu(0);
+    assert(retained->exc().stage_nmi(mock_write, &hw) && retained->exc().pending());
+    assert(retained->idle().enter_halt(0x1000, 0x202, 0, mock_write, &hw) == syle::idle_rc::committed &&
+           retained->idle().halted());
+    const unsigned writes_g1 = hw.writes;
+    assert(writes_g1 > 0);
+    assert(a.call(1, SYLE_GUEST_DESTROY, g1, 0) == 0);
+    assert(a.cpu(0) == retained && a.irq().has_cpu(0));
+    assert(!retained->exc().pending() && !retained->idle().halted());
+    const auto g2 = a.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+    assert(g2 > g1 && a.call(1, SYLE_GUEST_START, g2, 0) == 0);
+    assert(a.cpu(0) == retained);
+    assert(retained->exc().stage_nmi(mock_write, &hw) && retained->exc().pending());
+    assert(retained->idle().enter_halt(0x2000, 0x202, 0, mock_write, &hw) == syle::idle_rc::committed &&
+           retained->idle().halted());
+    assert(hw.writes > writes_g1);
+    assert(a.call(1, SYLE_GUEST_DESTROY, g2, 0) == 0);
+    assert(!retained->exc().pending() && !retained->idle().halted());
     assert(a.close_cpu(0, &banks[0]) && !a.irq().has_cpu(0) && a.irq().cpu_count() == 0 && a.shutdown() == 0);
     std::puts(
         "vcpu/hvcpu: VM ownership, direct/ABI/external execution, stop/resume, failure retention, reentry and "

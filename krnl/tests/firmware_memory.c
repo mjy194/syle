@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200112L
 #include "../../hv/firmware_memory.h"
 #include "../../hv/firmware_mmio_memory.h"
@@ -5,17 +6,33 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #define COUNT (FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES+FWM_MAX_MMIO_BARS+FWM_MMIO_HIGH_PDS+1u)
 #define BASE UINT64_C(0x100000000)
-struct heap {unsigned char*bytes;bool used[COUNT];unsigned allocs,live,maps,wbs,releases;
+struct heap {unsigned char*bytes;bool used[COUNT];unsigned allocs,live,maps,wbs,releases,reclaimed_ram;
  unsigned fail_alloc,fail_map,fail_wb,fail_free,duplicate_at,bad_at,unaligned_map;
  uint64_t bad_value;};
 static unsigned idx(uint64_t p){assert(p>=BASE&&p<BASE+(uint64_t)COUNT*4096&&!(p&4095));return (unsigned)((p-BASE)/4096);}
+static void reclaim_zeroed_ram(struct heap*h,unsigned upto){
+ if(upto>FWM_RAM_PAGES)upto=FWM_RAM_PAGES;
+ if(upto>h->reclaimed_ram){
+  for(unsigned i=h->reclaimed_ram;i<upto;i++){
+   const uint64_t*q=(const uint64_t*)(h->bytes+(size_t)i*4096);
+   for(size_t j=0;j<4096/sizeof(uint64_t);j++)assert(!q[j]);
+  }
+  (void)madvise(h->bytes+(size_t)h->reclaimed_ram*4096,(size_t)(upto-h->reclaimed_ram)*4096,MADV_DONTNEED);
+  h->reclaimed_ram=upto;
+ }
+}
 static uint64_t alloc(void*x){struct heap*h=x;unsigned n=++h->allocs;
  if(n==h->fail_alloc)return 0;
  if(n==h->duplicate_at)return BASE;
  if(n==h->bad_at)return h->bad_value;
- assert(n<=COUNT&&!h->used[n-1]);h->used[n-1]=true;h->live++;return BASE+(uint64_t)(n-1)*4096;
+ if(n>4096&&n<=FWM_RAM_PAGES&&((n-1)&4095u)==0)reclaim_zeroed_ram(h,n-1);
+ else if(n==FWM_RAM_PAGES+1)reclaim_zeroed_ram(h,FWM_RAM_PAGES);
+ assert(n<=COUNT&&!h->used[n-1]);
+ if(n<=FWM_RAM_PAGES)memset(h->bytes+(size_t)(n-1)*4096,0xa5,4096);
+ h->used[n-1]=true;h->live++;return BASE+(uint64_t)(n-1)*4096;
 }
 static bool release(void*x,uint64_t p){struct heap*h=x;unsigned i=idx(p);assert(h->used[i]);h->releases++;if(i+1==h->fail_free)return false;h->used[i]=false;h->live--;return true;}
 static void*map(void*x,uint64_t p){struct heap*h=x;unsigned i=idx(p);assert(h->used[i]);h->maps++;
@@ -23,7 +40,7 @@ static void*map(void*x,uint64_t p){struct heap*h=x;unsigned i=idx(p);assert(h->u
  return h->bytes+(uint64_t)i*4096+(h->maps==h->unaligned_map?1:0);
 }
 static bool wb(void*x,uint64_t p){struct heap*h=x;assert(h->used[idx(p)]);return ++h->wbs!=h->fail_wb;}
-static void reset(struct heap*h){assert(!h->live);unsigned char*b=h->bytes;memset(h,0,sizeof*h);h->bytes=b;}
+static void reset(struct heap*h){assert(!h->live);unsigned char*b=h->bytes;(void)madvise(b,(size_t)COUNT*4096,MADV_DONTNEED);memset(h,0,sizeof*h);h->bytes=b;}
 static uint64_t leaf(struct firmware_memory*m,struct heap*h,uint64_t a){
  uint64_t t=m->tables[0];unsigned shifts[]={39,30,21,12};
  for(unsigned i=0;i<4;i++){uint64_t e=((uint64_t*)(h->bytes+(t-BASE)))[(a>>shifts[i])&511];if(!(e&7))return 0;if(i==3)return e;assert(!(e&128));t=e&~UINT64_C(4095);}assert(0);return 0;
@@ -48,7 +65,7 @@ static void verify(struct firmware_memory*m,struct heap*h,const unsigned char*co
 }
 int main(void){
  struct heap*h=calloc(1,sizeof*h);struct firmware_memory*m=calloc(1,sizeof*m);assert(h&&m);
- assert(!posix_memalign((void**)&h->bytes,4096,(size_t)COUNT*4096));
+ h->bytes=mmap(NULL,(size_t)COUNT*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(h->bytes!=MAP_FAILED);
  unsigned char*code=malloc(FWM_FLASH_MAX),*vars=malloc(FWM_FLASH_MAX);assert(code&&vars);
  for(unsigned i=0;i<FWM_FLASH_MAX;i++){code[i]=(unsigned char)(i*3+17);vars[i]=(unsigned char)(i*7+9);}
  struct sg_memory_ops o={h,alloc,release,map,wb};
@@ -119,7 +136,7 @@ int main(void){
  assert(leaf(m,h,m->layout.vars.base)==(m->flash[0]|0x31));
  assert(leaf(m,h,m->layout.code.base)==(m->flash[vn/4096]|0x35));
  assert(fwm_release(m)&&!h->live&&!m->win_msrs.default_type&&!m->win_msrs.ranges[1]);
- free(h->bytes);free(h);free(m);free(code);free(vars);
+ assert(!munmap(h->bytes,(size_t)COUNT*4096));free(h);free(m);free(code);free(vars);
  puts("Windows RAM and flash EPT types, permissions and guest teardown PASS");return 0;
 #endif
  unsigned char in[32],out[32];memset(in,0x72,sizeof in);assert(fwm_write_ram(m,4090,in,sizeof in));assert(fwm_read_ram(m,4090,out,sizeof out));assert(!memcmp(in,out,sizeof in));
@@ -157,6 +174,6 @@ int main(void){
  for(unsigned j=0;j<3;j++){reset(h);h->bad_at=1;h->bad_value=invalid[j];assert(!fwm_prepare(m,&o,code,cn,vars,vn,36));assert(m->quarantined&&m->rejected_token==invalid[j]&&!h->maps&&!h->wbs&&!h->releases);memset(m,0,sizeof*m);}
  reset(h);assert(!fwm_prepare(m,&o,code,0,vars,vn,36));assert(!fwm_prepare(m,&o,code,cn+1,vars,vn,36));assert(!fwm_prepare(m,&o,code,FWM_FLASH_MAX,vars,vn,36));assert(!fwm_prepare(m,&o,code,cn,vars,vn,31));assert(!h->allocs);
  assert(!fwm_prepare(0,&o,code,cn,vars,vn,36)&&!fwm_prepare(m,0,code,cn,vars,vn,36));assert(!fwm_release(0));
- free(code);free(vars);free(h->bytes);free(h);free(m);
+ free(code);free(vars);assert(!munmap(h->bytes,(size_t)COUNT*4096));free(h);free(m);
  puts("firmware_memory: low RAM/high flash EPT, permissions, holes, fault rollback, alias quarantine PASS (host only)");
 }

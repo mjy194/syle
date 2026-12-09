@@ -1,18 +1,50 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200112L
 #include "../../hv/firmware_pause.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #define COUNT (FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES)
 #define BASE UINT64_C(0x100000000)
-struct heap { uint8_t*bytes; unsigned allocated,live,maps,fail_map; };
-static uint64_t alloc(void*x){struct heap*h=x;assert(h->allocated<COUNT);h->live++;return BASE+4096u*h->allocated++;}
+struct heap { uint8_t*bytes; unsigned allocated,live,maps,fail_map,reclaimed_ram; };
+static bool page_is_zero(const uint8_t*p){
+ const uint64_t*q=(const uint64_t*)p;
+ for(size_t i=0;i<4096/sizeof(uint64_t);i++)if(q[i])return false;
+ return true;
+}
+static void reclaim_zeroed_ram(struct heap*h,unsigned upto){
+ if(upto>FWM_RAM_PAGES)upto=FWM_RAM_PAGES;
+ if(upto>h->reclaimed_ram){
+  for(unsigned i=h->reclaimed_ram;i<upto;i++)assert(page_is_zero(h->bytes+(size_t)i*4096));
+  (void)madvise(h->bytes+(size_t)h->reclaimed_ram*4096,(size_t)(upto-h->reclaimed_ram)*4096,MADV_DONTNEED);
+  h->reclaimed_ram=upto;
+ }
+}
+static uint64_t alloc(void*x){
+ struct heap*h=x;unsigned n=++h->allocated;assert(n<=COUNT);
+ if(n>4096&&n<=FWM_RAM_PAGES&&((n-1)&4095u)==0)reclaim_zeroed_ram(h,n-1);
+ else if(n==FWM_RAM_PAGES+1)reclaim_zeroed_ram(h,FWM_RAM_PAGES);
+ if(n<=FWM_RAM_PAGES)memset(h->bytes+(size_t)(n-1)*4096,0xa5,4096);
+ h->live++;return BASE+(uint64_t)(n-1)*4096;
+}
 static bool release(void*x,uint64_t p){struct heap*h=x;assert(p>=BASE&&h->live);h->live--;return true;}
 static void*map(void*x,uint64_t p){
  struct heap*h=x;assert(p>=BASE&&p<BASE+(uint64_t)h->allocated*4096&&!(p&4095));
  return ++h->maps==h->fail_map?NULL:h->bytes+(p-BASE);
+}
+static void verify_unchanged(const struct firmware_memory*m,const struct heap*h,
+ const unsigned init_ram[4],const uint8_t ram_before[4][4096],
+ const uint8_t*non_ram_before,size_t non_ram_bytes){
+ assert(!memcmp(non_ram_before,h->bytes+(size_t)FWM_RAM_PAGES*4096,non_ram_bytes));
+ for(unsigned i=0;i<4;i++)assert(!memcmp(ram_before[i],h->bytes+(m->ram[init_ram[i]]-BASE),4096));
+ for(unsigned i=0;i<FWM_RAM_PAGES;i++){
+  bool is_init=false;
+  for(unsigned k=0;k<4;k++)if((m->ram[init_ram[k]]-BASE)/4096==i)is_init=true;
+  if(!is_init)assert(page_is_zero(h->bytes+(size_t)i*4096));
+ }
 }
 static bool wb(void*x,uint64_t p){(void)x;return p>=BASE;}
 static void put(struct firmware_memory*m,uint64_t a,uint64_t v){assert(fwm_write_ram(m,a,&v,8));}
@@ -116,25 +148,30 @@ static void windows_user_pause(struct firmware_memory *m){
 #endif
 int main(void){
  struct heap h={0};struct firmware_memory*m=calloc(1,sizeof*m);assert(m);
- size_t total=(size_t)COUNT*4096;assert(!posix_memalign((void**)&h.bytes,4096,total));
+ size_t total=(size_t)COUNT*4096;
+ h.bytes=mmap(NULL,total,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(h.bytes!=MAP_FAILED);
  uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672);assert(code&&vars);
  struct sg_memory_ops ops={&h,alloc,release,map,wb};assert(fwm_prepare(m,&ops,code,3653632,vars,540672,36));
  real_pause(m);
 #ifdef SYLE_WINDOWS_GUEST
  windows_user_pause(m);
- assert(fwm_release(m)&&!h.live);free(code);free(vars);free(h.bytes);free(m);
+ assert(fwm_release(m)&&!h.live);free(code);free(vars);assert(!munmap(h.bytes,total));free(m);
  puts("Windows CPL3 PAUSE: two-byte retirement and supervisor-page rejection PASS");
  return 0;
 #endif
- uint8_t *before=malloc(total);assert(before);
  put(m,0x1000,0x2023);put(m,0x2000,0x3023);put(m,0x3000,0xe3);
  const uint8_t pause[]={0xf3,0x90};assert(fwm_write_ram(m,0x7000,pause,2));
- memcpy(before,h.bytes,total);
+ const unsigned init_ram[4]={1,2,3,7};
+ uint8_t ram_before[4][4096];
+ for(unsigned i=0;i<4;i++)memcpy(ram_before[i],h.bytes+(m->ram[init_ram[i]]-BASE),4096);
+ size_t non_ram_bytes=(size_t)(COUNT-FWM_RAM_PAGES)*4096;
+ uint8_t*non_ram_before=malloc(non_ram_bytes);assert(non_ram_before);
+ memcpy(non_ram_before,h.bytes+(size_t)FWM_RAM_PAGES*4096,non_ram_bytes);
  struct vm v=initial();struct fpa_state s={0};struct fpa_trace t={0};
  assert(fpa_handle(&s,m,true,&v,rd,wr,&t)==FAT_COMMITTED);
  assert(s.completed==1&&!s.failed&&!s.busy&&v.writes==2&&v.written[0]==0x6820&&v.values[0]==0x206&&v.written[1]==0x681e&&v.values[1]==0x7002);
  assert(t.rip==0x7000&&t.length==2&&t.bytes[0]==0xf3&&t.bytes[1]==0x90&&t.available==15);
- assert(!memcmp(before,h.bytes,total));
+ verify_unchanged(m,&h,init_ram,ram_before,non_ram_before,non_ram_bytes);
  v=initial();*value(&v,0x6820)=0x206;
  assert(fpa_handle(&s,m,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.completed==2&&v.writes==1&&v.written[0]==0x681e);
  /* Invalid vectoring payload is ignored only when its valid bit is clear. */
@@ -210,7 +247,7 @@ int main(void){
  assert(fpa_handle(&s,m,true,&v,rd,wr,NULL)==FAT_COMMITTED&&*value(&v,0x681e)==0x8001);
  uint8_t zero[2]={0};assert(fwm_write_ram(m,0x7fff,zero,2));
  put(m,0x4000+7*8,0);put(m,0x4000+8*8,0);put(m,0x3000,0xe3);
- assert(!memcmp(before,h.bytes,total));
- assert(fwm_release(m)&&!h.live);free(before);free(code);free(vars);free(h.bytes);free(m);
+ verify_unchanged(m,&h,init_ram,ram_before,non_ram_before,non_ram_bytes);
+ assert(fwm_release(m)&&!h.live);free(non_ram_before);free(code);free(vars);assert(!munmap(h.bytes,total));free(m);
  puts("firmware PAUSE: owned F3 90, VMCS/control/mode gates, RF/RIP, no memory changes, partial failure stop PASS");
 }

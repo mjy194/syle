@@ -12,6 +12,9 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vlapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vtimer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/virq.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/cpu_model.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/exc_unit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/idle_pol.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/lapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu_interrupts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp

@@ -3,12 +3,16 @@
 #include "../../hv/hvcpu.hpp"
 #include "../exit_dispatch.h"
 #include "../vmem/vmem.hpp"
+#include "cpu_model.hpp"
+#include "exc_unit.hpp"
+#include "idle_pol.hpp"
 #include "state.hpp"
 
 struct guest_apic;
 
 namespace syle {
     class bus;
+    class vlapic;
     class vm;
 
     enum class cpu_role : uint8_t { bsp, ap };
@@ -68,6 +72,23 @@ namespace syle {
 
             /* Borrowed controller. Its owner must outlive the binding, and serialize
              * interrupt operations with guest entry/exit. nullptr unbinds it. */
+            [[nodiscard]] cpu_model &model() noexcept { return _model; }
+            [[nodiscard]] const cpu_model &model() const noexcept { return _model; }
+            [[nodiscard]] exc_unit &exc() noexcept { return _exc; }
+            [[nodiscard]] const exc_unit &exc() const noexcept { return _exc; }
+            [[nodiscard]] idle_pol &idle() noexcept { return _idle; }
+            [[nodiscard]] const idle_pol &idle() const noexcept { return _idle; }
+
+            bool bind_vlapic(vlapic *apic) noexcept {
+                const auto s = load_state();
+                if (!_bank || (s != exec_state::idle && s != exec_state::stopped) || _bank->host_dirty)
+                    return false;
+                _vlapic = apic;
+                return true;
+            }
+            [[nodiscard]] vlapic *lapic() noexcept { return _vlapic; }
+            [[nodiscard]] const vlapic *lapic() const noexcept { return _vlapic; }
+
             bool bind_interrupt_controller(guest_apic *apic) noexcept;
             bool has_interrupt_controller() const noexcept;
 
@@ -234,6 +255,9 @@ namespace syle {
                 _state.exited(false);
                 _bank->execution = nullptr;
                 _apic = nullptr;
+                _vlapic = nullptr;
+                _exc.reset();
+                _idle.reset();
                 _bank = nullptr;
                 return true;
             }
@@ -288,6 +312,10 @@ namespace syle {
             cpu_state _state;
             const vmem *_memory;
             guest_apic *_apic{};
+            vlapic *_vlapic{};
+            cpu_model _model{};
+            exc_unit _exc{};
+            idle_pol _idle{};
             cpu_role _role;
             bool _logical_startup{}, _wait_sipi{}, _halted{}, _halt_if{}, _timer_failed{};
             bool _startup_pending{}, _startup_staged{};

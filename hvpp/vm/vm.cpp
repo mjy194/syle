@@ -122,6 +122,12 @@ namespace syle {
             _state.state = SYLE_GUEST_QUARANTINED;
             return -SYLE_GUEST_EQUARANTINED;
         }
+        for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
+            if (auto *c = _cpus[i].get()) {
+                c->exc().reset();
+                c->idle().reset();
+            }
+        }
         _state.state = SYLE_GUEST_EMPTY;
         _state.handle = 0;
         return 0;

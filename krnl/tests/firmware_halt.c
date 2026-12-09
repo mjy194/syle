@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200112L
 #include "../../hv/firmware_halt.h"
 #include "../../hv/firmware_timer_irq_delivery.h"
@@ -5,15 +6,46 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #define COUNT (FWM_RAM_PAGES+FWM_FLASH_PAGES+FWM_TABLE_PAGES)
 #define BASE UINT64_C(0x100000000)
-struct heap { uint8_t*bytes; unsigned allocated,live,maps,fail_map; };
-static uint64_t alloc(void*x){struct heap*h=x;assert(h->allocated<COUNT);h->live++;return BASE+4096u*h->allocated++;}
+struct heap { uint8_t*bytes; unsigned allocated,live,maps,fail_map,reclaimed_ram; };
+static bool page_is_zero(const uint8_t*p){
+ const uint64_t*q=(const uint64_t*)p;
+ for(size_t i=0;i<4096/sizeof(uint64_t);i++)if(q[i])return false;
+ return true;
+}
+static void reclaim_zeroed_ram(struct heap*h,unsigned upto){
+ if(upto>FWM_RAM_PAGES)upto=FWM_RAM_PAGES;
+ if(upto>h->reclaimed_ram){
+  for(unsigned i=h->reclaimed_ram;i<upto;i++)assert(page_is_zero(h->bytes+(size_t)i*4096));
+  (void)madvise(h->bytes+(size_t)h->reclaimed_ram*4096,(size_t)(upto-h->reclaimed_ram)*4096,MADV_DONTNEED);
+  h->reclaimed_ram=upto;
+ }
+}
+static uint64_t alloc(void*x){
+ struct heap*h=x;unsigned n=++h->allocated;assert(n<=COUNT);
+ if(n>4096&&n<=FWM_RAM_PAGES&&((n-1)&4095u)==0)reclaim_zeroed_ram(h,n-1);
+ else if(n==FWM_RAM_PAGES+1)reclaim_zeroed_ram(h,FWM_RAM_PAGES);
+ if(n<=FWM_RAM_PAGES)memset(h->bytes+(size_t)(n-1)*4096,0xa5,4096);
+ h->live++;return BASE+(uint64_t)(n-1)*4096;
+}
 static bool release(void*x,uint64_t p){struct heap*h=x;assert(p>=BASE&&h->live);h->live--;return true;}
 static void*map(void*x,uint64_t p){
  struct heap*h=x;assert(p>=BASE&&p<BASE+(uint64_t)h->allocated*4096&&!(p&4095));
  return ++h->maps==h->fail_map?NULL:h->bytes+(p-BASE);
+}
+static void verify_unchanged(const struct firmware_memory*m,const struct heap*h,
+ const unsigned init_ram[4],const uint8_t ram_before[4][4096],
+ const uint8_t*non_ram_before,size_t non_ram_bytes){
+ assert(!memcmp(non_ram_before,h->bytes+(size_t)FWM_RAM_PAGES*4096,non_ram_bytes));
+ for(unsigned i=0;i<4;i++)assert(!memcmp(ram_before[i],h->bytes+(m->ram[init_ram[i]]-BASE),4096));
+ for(unsigned i=0;i<FWM_RAM_PAGES;i++){
+  bool is_init=false;
+  for(unsigned k=0;k<4;k++)if((m->ram[init_ram[k]]-BASE)/4096==i)is_init=true;
+  if(!is_init)assert(page_is_zero(h->bytes+(size_t)i*4096));
+ }
 }
 static bool wb(void*x,uint64_t p){(void)x;return p>=BASE;}
 static void put(struct firmware_memory*m,uint64_t a,uint64_t v){assert(fwm_write_ram(m,a,&v,8));}
@@ -87,11 +119,19 @@ static void irq_cycle(struct firmware_memory*m){
 }
 int main(void){
  struct heap h={0};struct firmware_memory*m=calloc(1,sizeof*m);assert(m);
- size_t total=(size_t)COUNT*4096;assert(!posix_memalign((void**)&h.bytes,4096,total));
- uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672),*before=malloc(total);assert(code&&vars&&before);
+ size_t total=(size_t)COUNT*4096;
+ h.bytes=mmap(NULL,total,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(h.bytes!=MAP_FAILED);
+ uint8_t*code=calloc(1,3653632),*vars=calloc(1,540672);assert(code&&vars);
  struct sg_memory_ops ops={&h,alloc,release,map,wb};assert(fwm_prepare(m,&ops,code,3653632,vars,540672,36));
  put(m,0x1000,0x2023);put(m,0x2000,0x3023);put(m,0x3000,0xe3);
- uint8_t opcode=0xf4;assert(fwm_write_ram(m,0x7000,&opcode,1));memcpy(before,h.bytes,total);
+ uint8_t opcode=0xf4;assert(fwm_write_ram(m,0x7000,&opcode,1));
+ /* Snapshot the 4 modified RAM pages plus flash/EPT pages; all other RAM pages must stay zero. */
+ const unsigned init_ram[4]={1,2,3,7};
+ uint8_t ram_before[4][4096];
+ for(unsigned i=0;i<4;i++)memcpy(ram_before[i],h.bytes+(m->ram[init_ram[i]]-BASE),4096);
+ size_t non_ram_bytes=(size_t)(COUNT-FWM_RAM_PAGES)*4096;
+ uint8_t*non_ram_before=malloc(non_ram_bytes);assert(non_ram_before);
+ memcpy(non_ram_before,h.bytes+(size_t)FWM_RAM_PAGES*4096,non_ram_bytes);
  struct vm v;struct fhl_state s;struct fhl_trace trace;
  for(unsigned block=0;block<=2;block++)for(unsigned rf=0;rf<2;rf++){
   v=initial();s=(struct fhl_state){0};*value(&v,0x4824)=block;*value(&v,0x6820)=0x206|(rf?0x10000:0);
@@ -189,7 +229,8 @@ int main(void){
  assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_COMMITTED&&s.wakeups==1&&!s.halted);
  s=halted(m,&v);*value(&v,0x4402)=7;assert(fhl_after(&s,true,true,true,true,&v,rd,wr,NULL)==FAT_FATAL);
  irq_cycle(m);
- assert(!memcmp(before,h.bytes,total));assert(fwm_release(m)&&!h.live);
- free(before);free(code);free(vars);free(h.bytes);free(m);
+ verify_unchanged(m,&h,init_ram,ram_before,non_ram_before,non_ram_bytes);
+ assert(fwm_release(m)&&!h.live);
+ free(non_ram_before);free(code);free(vars);assert(!munmap(h.bytes,total));free(m);
  puts("firmware HLT: owned F4, completion/failure gates, timer re-halt, real IRQ receipt/wake/EOI cycle PASS");
 }

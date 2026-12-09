@@ -1,8 +1,9 @@
 #include "../../../hv/firmware_pause.h"
 #include "../../../hv/arch/x86/code_segment.h"
 #include "../../../hv/arch/x86/vmx/retire.h"
+#include "idle_pol.hpp"
 
-static bool canonical(uint64_t a) { return (a >> 47) == 0 || (a >> 47) == 0x1ffff; }
+static bool canonical(uint64_t a) { return syle::idle_pol::canonical(a); }
 
 static fat_result fatal(fpa_state *s) {
     s->failed = true;

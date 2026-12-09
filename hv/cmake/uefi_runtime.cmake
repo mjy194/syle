@@ -58,6 +58,9 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/irq/vlapic.cpp
     ${hvpp}/vm/irq/vtimer.cpp
     ${hvpp}/vm/irq/virq.cpp
+    ${hvpp}/vm/vcpu/cpu_model.cpp
+    ${hvpp}/vm/vcpu/exc_unit.cpp
+    ${hvpp}/vm/vcpu/idle_pol.cpp
     ${hvpp}/vm/vcpu/irq_router.cpp
     ${hvpp}/hv/vmx/vmx_session.cpp
     ${hvpp}/hv/vmx/vmx_native.cpp
