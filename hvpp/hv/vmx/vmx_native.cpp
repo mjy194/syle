@@ -1,5 +1,3 @@
-#include "vmx_native.hpp"
-
 extern "C" {
     #include "../../../hv/linux_vcpu_backend.h"
     #include "../../../include/syle/host_memory.h"
@@ -91,7 +89,7 @@ bool lvb_descriptor(const uint8_t *g, size_t bytes, uint16_t limit, uint16_t sel
         return b >> 24;
     }
 
-    bool syle::vmx_cpu_binding::is_owner(const lvb_context *c) noexcept {
+    static bool is_owner_cpu(const lvb_context *c) noexcept {
         if (!c || !c->bound || !execution())
             return false;
         if (!c->owned)
@@ -282,8 +280,7 @@ bool lvb_descriptor(const uint8_t *g, size_t bytes, uint16_t limit, uint16_t sel
         return true;
     }
 
-    bool syle::vmx_cpu_binding::bind(const sg_memory_ops *m, lvh_ops *out, bool owned, bool ap) noexcept {
-        auto *c = &_state;
+    static bool bind_vmx_cpu(lvb_context *c, const sg_memory_ops *m, lvh_ops *out, bool owned, bool ap) noexcept {
         if (!c || !m || !out || c->bound || c->active || c->root || c->current || !vmx_active_vmcs_empty(&c->active_vmcs) ||
             !execution() || (!owned && paging_ap_start_attempted()) || !m->allocate || !m->release || !m->map ||
             !m->writeback)
@@ -323,14 +320,14 @@ bool lvb_descriptor(const uint8_t *g, size_t bytes, uint16_t limit, uint16_t sel
     }
 
     bool lvb_bind(struct lvb_context *c, const struct sg_memory_ops *m, struct lvh_ops *out) {
-        return c && syle::vmx_cpu_binding(*c).bind(m, out, false, false);
+        return bind_vmx_cpu(c, m, out, false, false);
     }
 
     bool lvb_bind_owned(struct lvb_context *c, const struct sg_memory_ops *m, struct lvh_ops *out, bool ap) {
-        return c && syle::vmx_cpu_binding(*c).bind(m, out, true, ap);
+        return bind_vmx_cpu(c, m, out, true, ap);
     }
 
     bool lvb_is_owner(const lvb_context *c) {
-        return syle::vmx_cpu_binding::is_owner(c);
+        return is_owner_cpu(c);
     }
 #endif

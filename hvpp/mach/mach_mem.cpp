@@ -41,15 +41,6 @@ namespace syle::mach::detail {
     mach_mem::mach_mem(firmware_memory &record, const fwm_cpp_lifecycle_ops &ops) noexcept
         : _record(record),
           _ops(ops),
-          _coord({this, ops.context,
-                  [](void *ctx) {
-                      auto &self = *static_cast<mach_mem *>(ctx);
-                      return self._ops.can_release(self._ops.context, &self._record);
-                  },
-                  [](void *ctx) {
-                      auto &self = *static_cast<mach_mem *>(ctx);
-                      return self._ops.can_retain(self._ops.context, &self._record);
-                  }}),
           _physical({&record,
                      [](void *ctx) {
                          return record_empty(*static_cast<firmware_memory *>(ctx));
@@ -63,7 +54,15 @@ namespace syle::mach::detail {
                      [](void *ctx) {
                          return fwm_release(static_cast<firmware_memory *>(ctx));
                      }},
-                    _coord) {}
+                    {this, ops.context,
+                     [](void *ctx) {
+                         auto &self = *static_cast<mach_mem *>(ctx);
+                         return self._ops.can_release(self._ops.context, &self._record);
+                     },
+                     [](void *ctx) {
+                         auto &self = *static_cast<mach_mem *>(ctx);
+                         return self._ops.can_retain(self._ops.context, &self._record);
+                     }}) {}
 
     bool mach_mem::accepts(const firmware_memory &record) noexcept {
         return record_empty(record);

@@ -366,7 +366,7 @@ static void perf_early_mark(const char *stage);
 #define log_text observation_text
 #define log_hex observation_hex
 #ifdef SYLE_FAST_REFERENCE
-#include "../../hvpp/hv/host/host_reference_clock.h"
+#include "../../hvpp/hv/host/reference_clock.h"
 extern "C" bool lvn_read_reference_tsc_page_msr(uint64_t*);
 extern "C" bool lvn_write_reference_tsc_page_msr(uint64_t);
 extern "C" bool linux_host_clock_native_tsc_scale(uint64_t *scale_out);

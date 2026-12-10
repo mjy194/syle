@@ -21,14 +21,6 @@ namespace {
 
 int main() {
     backing data;
-    syle::mem_coord consumers({&data, &data,
-                               [](void *ctx) {
-                                   return static_cast<backing *>(ctx)->release_allowed;
-                               },
-                               [](void *ctx) {
-                                   return static_cast<backing *>(ctx)->retain_allowed;
-                               }});
-    assert(consumers.bind_provider(&data));
     syle::hvmem memory({&data,
                         [](void *ctx) {
                             return static_cast<backing *>(ctx)->pages == 0;
@@ -50,7 +42,14 @@ int main() {
                             b.ready = false;
                             return true;
                         }},
-                       consumers);
+                       {&data, &data,
+                        [](void *ctx) {
+                            return static_cast<backing *>(ctx)->release_allowed;
+                        },
+                        [](void *ctx) {
+                            return static_cast<backing *>(ctx)->retain_allowed;
+                        }});
+    assert(memory.bind_provider(&data));
     assert(memory.closed());
     data.fail_prepare = true;
     assert(!memory.open(prepare, &data));

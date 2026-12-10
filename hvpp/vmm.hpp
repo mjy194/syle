@@ -84,19 +84,19 @@ namespace syle {
             [[nodiscard]] bool bind_lane_access(uint32_t count, const syle_host_lane_access &access) noexcept {
                 return !_manager_closed && !_transitioning &&
                        (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _hv.lanes().bind_access(count, access);
+                       _hv.bind_lane_access(count, access);
             }
 
             [[nodiscard]] bool read_lane(host_lane_id lane, uint32_t field, uint64_t &out) const noexcept {
                 return !_manager_closed && !_transitioning &&
                        (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _hv.lanes().read(lane, field, out);
+                       _hv.read_lane(lane, field, out);
             }
 
             [[nodiscard]] bool write_lane(host_lane_id lane, uint32_t field, uint64_t value) noexcept {
                 return !_manager_closed && !_transitioning &&
                        (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _hv.lanes().write(lane, field, value);
+                       _hv.write_lane(lane, field, value);
             }
 
             /* Gated VM clock, device, and forward exit-dispatch binding/routing. */

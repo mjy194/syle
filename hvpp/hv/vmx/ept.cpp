@@ -36,7 +36,7 @@ namespace {
         if (level == 1 || (level == 2 && (value & 128))) {
             if (level == 2 && !v.large_pages)
                 return false;
-            uint64_t expected;
+            uint64_t expected{};
             return syle::ept::leaf(value & address_mask, v.physical_bits, shift(level), value & 7, (value >> 3) & 7,
                                    expected) &&
                    expected == value;

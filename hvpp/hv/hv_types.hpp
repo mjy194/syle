@@ -1,0 +1,209 @@
+#ifndef SYLE_HV_TYPES_HPP
+#define SYLE_HV_TYPES_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+namespace syle {
+
+    enum class hv_status : int32_t {
+        ok = 0,
+        unsupported,
+        invalid_arg,
+        invalid_state,
+        no_memory,
+        busy,
+        not_bound,
+        hw_fault,
+    };
+
+    enum class hv_vendor : uint8_t {
+        unknown = 0,
+        intel_vmx = 1,
+        amd_svm = 2,
+    };
+
+    /* Physical page allocator hook supplied by host/krnl for VMCS/VMCB/Stage-2 tables. */
+    struct page_allocator_ops {
+            void *ctx{};
+            bool (*alloc_page)(void *ctx, uint64_t &out_hpa, void *&out_va) noexcept {};
+            void (*free_page)(void *ctx, uint64_t hpa, void *va) noexcept {};
+    };
+
+    /* Host reference clock / TSC calibration hook. */
+    struct clock_ops {
+            void *ctx{};
+            uint64_t (*now_ns)(void *ctx) noexcept {};
+            uint64_t (*tsc_khz)(void *ctx) noexcept {};
+    };
+
+    /* Host SMP identity and cross-CPU synchronization hook. */
+    struct smp_ops {
+            void *ctx{};
+            uint32_t (*current_pcpu)(void *ctx) noexcept {};
+            uint32_t (*pcpu_count)(void *ctx) noexcept {};
+            bool (*broadcast_invept)(void *ctx, uint16_t space_id, uint64_t root_token) noexcept {};
+    };
+
+    /* Hardware DMA isolation hook for Intel VT-d / AMD-Vi IOMMU backends. */
+    struct iommu_ops {
+            void *ctx{};
+            bool (*map_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size,
+                            unsigned perms) noexcept {};
+            bool (*unmap_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t size) noexcept {};
+            bool (*flush_iotlb)(void *ctx, uint16_t bdf) noexcept {};
+
+            [[nodiscard]] constexpr bool valid() const noexcept {
+                return map_dma != nullptr && unmap_dma != nullptr && flush_iotlb != nullptr;
+            }
+    };
+
+    /* Hardware host-IRQ routing primitive for device assignment. */
+    struct host_irq_ops {
+            void *ctx{};
+            bool (*bind_irq)(void *ctx, uint16_t bdf, uint32_t host_irq) noexcept {};
+            bool (*unbind_irq)(void *ctx, uint16_t bdf, uint32_t host_irq) noexcept {};
+            bool (*service_irq)(void *ctx, uint16_t bdf, uint32_t host_irq) noexcept {};
+    };
+
+    /* Physical PCI configuration space access hook supplied by host/krnl. */
+    struct pci_cfg_ops {
+            void *ctx{};
+            uint32_t (*read32)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {};
+            void (*write32)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t value) noexcept {};
+            void (*write16)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t value) noexcept {};
+    };
+
+    /* Consolidated host/platform primitive table stored by value inside hv (zero dangling ops pointers). */
+    struct host_ops {
+            page_allocator_ops pages{};
+            clock_ops clock{};
+            smp_ops smp{};
+            iommu_ops iommu{};
+            pci_cfg_ops pci_cfg{};
+    };
+
+    /* Read-only physical CPU virtualization capability snapshot. */
+    struct hv_caps {
+            hv_vendor vendor{hv_vendor::unknown};
+            uint32_t max_pcpus{};
+            uint8_t phys_addr_bits{48};
+            bool has_ept_npt{};
+            bool has_vpid_asid{};
+            bool has_unrestricted_guest{};
+            bool has_apicv_avic{};
+            bool has_nested{};
+            bool has_iommu{};
+    };
+
+    enum class mem_cache_type : uint8_t {
+        wb = 0,
+        uc = 1,
+        wc = 2,
+        wt = 3,
+    };
+
+    struct mem_perm {
+            uint8_t r : 1 {};
+            uint8_t w : 1 {};
+            uint8_t x : 1 {};
+            mem_cache_type cache{mem_cache_type::wb};
+    };
+
+    struct hv_gprs {
+            uint64_t rax{}, rbx{}, rcx{}, rdx{}, rsi{}, rdi{}, rbp{}, rsp{};
+            uint64_t r8{}, r9{}, r10{}, r11{}, r12{}, r13{}, r14{}, r15{};
+            uint64_t rip{}, rflags{};
+    };
+
+    struct hv_seg {
+            uint64_t base{};
+            uint32_t limit{};
+            uint16_t selector{};
+            uint16_t attr{};
+    };
+
+    struct hv_sregs {
+            hv_seg cs{}, ds{}, es{}, fs{}, gs{}, ss{}, tr{}, ldtr{};
+            uint64_t gdt_base{}, idt_base{};
+            uint16_t gdt_limit{}, idt_limit{};
+            uint64_t cr0{}, cr2{}, cr3{}, cr4{}, cr8{}, efer{};
+            uint64_t dr7{}, sysenter_cs{}, sysenter_esp{}, sysenter_eip{};
+    };
+
+    struct hv_cpu_controls {
+            bool intercept_io{};
+            bool intercept_hlt{};
+            bool intercept_cpuid{};
+            bool intercept_msr{};
+            bool intercept_cr3{};
+            bool enable_apicv{};
+            bool enable_nested{};
+    };
+
+    enum class event_type : uint8_t {
+        ext_irq = 0,
+        nmi = 1,
+        hw_exception = 2,
+        sw_interrupt = 3,
+    };
+
+    struct hv_event {
+            event_type type{event_type::ext_irq};
+            uint8_t vector{};
+            bool has_error_code{};
+            uint32_t error_code{};
+            uint32_t insn_len{};
+    };
+
+    enum class exit_reason : uint16_t {
+        none = 0,
+        io,
+        mmio,
+        ept_npt_violation,
+        cpuid,
+        msr_read,
+        msr_write,
+        cr_access,
+        hlt,
+        ext_irq,
+        irq_window,
+        nmi_window,
+        exception,
+        triple_fault,
+        nested,
+        unknown,
+    };
+
+    struct hv_exit {
+            exit_reason reason{exit_reason::none};
+            uint32_t insn_len{};
+            uint64_t qual{};
+            uint64_t guest_linear{};
+            uint64_t guest_phys{};
+    };
+
+    struct pci_bdf {
+            uint16_t segment{};
+            uint8_t bus{};
+            uint8_t dev{};
+            uint8_t fn{};
+
+            [[nodiscard]] constexpr uint16_t packed() const noexcept {
+                return static_cast<uint16_t>((static_cast<uint16_t>(bus) << 8) |
+                                             (static_cast<uint16_t>(dev & 0x1fu) << 3) |
+                                             static_cast<uint16_t>(fn & 0x7u));
+            }
+    };
+
+    struct pci_bar_info {
+            uint64_t hpa{};
+            uint64_t size{};
+            bool is_mmio{};
+            bool is_64bit{};
+            bool prefetchable{};
+    };
+
+}  // namespace syle
+
+#endif /* SYLE_HV_TYPES_HPP */

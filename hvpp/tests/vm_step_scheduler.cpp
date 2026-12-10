@@ -604,20 +604,20 @@ namespace {
 
     void test_hv_host_lane_pool() {
         syle::hv hypervisor;
-        assert(!hypervisor.lanes().bound());
+        assert(!hypervisor.lanes_bound());
         syle::host_lane_ops ops{};
         ops.bind_vmcs = stub_bind;
         ops.release_vmcs = stub_rel;
         ops.read = stub_rd;
         ops.write = stub_wr;
-        assert(hypervisor.lanes().bind(4, ops));
-        assert(!hypervisor.lanes().bind(2, ops));
-        assert(hypervisor.lanes().bound() && hypervisor.lanes().has_lifecycle() &&
-               hypervisor.lanes().lane_count() == 4);
+        assert(hypervisor.bind_lanes(4, ops));
+        assert(!hypervisor.bind_lanes(2, ops));
+        assert(hypervisor.lanes_bound() && hypervisor.has_lane_lifecycle() &&
+               hypervisor.lane_count() == 4);
         uint64_t v = 0;
-        assert(hypervisor.lanes().read(0, 0x681e, v) && v == 42);
-        hypervisor.lanes().reset();
-        assert(!hypervisor.lanes().bound());
+        assert(hypervisor.read_lane(0, 0x681e, v) && v == 42);
+        hypervisor.reset_lanes();
+        assert(!hypervisor.lanes_bound());
         unsigned reads = 0;
         const syle_host_lane_access access{&reads,
                                            [](void *ctx, uint32_t, uint32_t, uint64_t *out) {
@@ -628,12 +628,12 @@ namespace {
                                            [](void *, uint32_t, uint32_t, uint64_t) {
                                                return true;
                                            }};
-        assert(hypervisor.lanes().bind_access(2, access) && !hypervisor.lanes().has_lifecycle());
+        assert(hypervisor.bind_lane_access(2, access) && !hypervisor.has_lane_lifecycle());
         uint64_t value = 7;
-        assert(!hypervisor.lanes().read(0, 0x681e, value) && value == 7 && reads == 1);
-        assert(!hypervisor.lanes().read(2, 0x681e, value) && value == 7 && reads == 1);
-        assert(hypervisor.lanes().write(1, 0x681e, 123) && !hypervisor.lanes().write(2, 0x681e, 123));
-        hypervisor.lanes().reset();
+        assert(!hypervisor.read_lane(0, 0x681e, value) && value == 7 && reads == 1);
+        assert(!hypervisor.read_lane(2, 0x681e, value) && value == 7 && reads == 1);
+        assert(hypervisor.write_lane(1, 0x681e, 123) && !hypervisor.write_lane(2, 0x681e, 123));
+        hypervisor.reset_lanes();
     }
 
 }  // namespace

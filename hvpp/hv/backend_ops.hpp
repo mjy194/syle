@@ -5,14 +5,9 @@
 
 #include "abi/exit_kind.h"
 #include "abi/hw_field.h"
+#include "hv_types.hpp"
 
 namespace syle {
-
-    enum class hv_vendor : uint8_t {
-        unknown = 0,
-        intel_vmx = 1,
-        amd_svm = 2
-    };
 
     /* Static constinit hardware backend descriptor (zero RTTI, zero heap).
      * Selected once at host initialization via CPUID vendor/capability detection. */

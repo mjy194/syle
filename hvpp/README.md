@@ -16,18 +16,17 @@ hvpp/
 │   └── devices/            vdev、PIO 路由/提交事务与现有设备适配器
 ├── compat/                 管理、CPU、内存 C 入口与管理根装配
 ├── hv/
-│   ├── hv.hpp / hv.cpp     宿主虚拟化资源生命周期
-│   ├── hvcpu.hpp / .cpp    执行 bank 的保存、进入、宿主恢复
-│   ├── cpu_native.* / cpu_entry.S 原生状态切换与汇编入口
-│   ├── cpu_controls.hpp   CR/EFER 与 VMCS 控制提交
-│   ├── page_resources.*   物理页归属、分配和失败保留
-│   ├── ept.hpp / .cpp     四级 EPT、大小页映射、失效与关闭协调
-│   ├── ept_tables.h        现有 C 调用方的页表操作边界
-│   ├── vmx_session.hpp/.cpp VMXON、VMCS 生命周期与失败保留
-│   ├── vmx_native.hpp/.cpp 物理 CPU 绑定、原生 VMX 操作
-│   ├── hvmem.hpp / .cpp    内存资源持有、发布、失败保留和释放
-│   ├── cpu_abi.h           CPU C/汇编边界
-│   └── mem_coord.hpp       CPU/DMA 消费者释放约束
+│   ├── hv_types.hpp        HV 公共值类型（status/vendor/caps/host_ops/regs/exit/pci）
+│   ├── hv.hpp / hv.cpp     宿主虚拟化总控、lane 池、IOMMU 钩子与 make_cpu 工厂
+│   ├── hvcpu.hpp / .cpp    统一 vCPU 执行接口、hvcpu_slot、CR/EFER 与 MSR-list 提交（保留 cpu_control_commit 等 C ABI）
+│   ├── hvmem.hpp / .cpp    Stage-2 地址空间接口与物理内存生命周期/消费者释放协调
+│   ├── hvdev.hpp / .cpp    直通物理 PCI 设备原语与 IOMMU 绑定
+│   ├── mmu.hpp / backend_ops.hpp 厂商无关 MMU 句柄与静态后端描述符
+│   ├── detail/hv_backend.hpp 内部 hv_backend concept 与 hvcpu_impl<Backend> 模板
+│   ├── abi/                CPU/退出/事件/嵌套等 C/汇编边界头
+│   ├── host/               物理页、参考时钟、多核并发与 PCI 直通底层原语
+│   ├── vmx/                Intel VT-x/EPT/Nested（含 vmx::backend、vmx_session、vmx_native.cpp、cpu_native.* / cpu_entry.S）
+│   └── svm/                AMD SVM/NPT/Nested（含 svm::backend、vmcb.h、svm_nested_engine）
 ├── mach/                   UEFI 机器装配，不属于硬件虚拟化层
 │   ├── mach.hpp/.cpp       四层显式机器装配器（构建/复位/DMA 优先拆除）
 │   ├── firmware_mem_binding.hpp/.cpp  机器层固件内存与 EPT/vmem 装配（原 memory_binding 归位）

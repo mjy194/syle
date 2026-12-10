@@ -39,7 +39,7 @@ interruptibility 和 pending-debug。现有 XSAVE 配置下还包括 XCR0 与两
 | Guest FX/XSAVE、六个软件切换 MSR、宿主恢复记录 | `vm/vcpu/state.h`；`hv/hvcpu.cpp` 负责保存、进入、捕获和恢复 |
 | GPR、CR2、DR6、resume、入口结果、GDTR/IDTR 恢复、故障槽 | `hv/cpu_native.h/.cpp` 和 `hv/cpu_entry.S`；汇编布局由编译期偏移断言保护 |
 | Intel GPR 编号与原生数组转换、VMCS RSP 访问 | `vm/vcpu/state.h` 的 `cpu_registers`，实现在 `vm/vcpu/state.cpp` |
-| CR0/CR3/CR4/EFER 读取影子 | `vm/vcpu/state.h` 的 `cpu_control_state`；`hv/abi/cpu_controls.hpp` 提交硬件固定位、影子及 IA32e 控制 |
+| CR0/CR3/CR4/EFER 读取影子 | `vm/vcpu/state.h` 的 `cpu_control_state`；`hv/hvcpu.cpp` 提交硬件固定位、影子及 IA32e 控制（保留 `cpu_control_commit` C 入口） |
 | VMCS 中的 RIP/RFLAGS、段状态、EFER/PAT、SYSENTER、DR7 等 | `cpu_state` 暂存修改；`hvcpu` 与硬件 VMCS 同步，原初始化流程继续使用 `vmx_native`/`vmx_session` |
 | VMX MSR-list 切换 | `hvcpu::run_list()`；运行器只负责列表页分配、VMCS 列表字段绑定和宿主稳定 slice |
 | 可写调试寄存器软件 bank | `vm/vcpu/ext/debug.h/.cpp`，保留当前受限断点策略与失败锁存 |

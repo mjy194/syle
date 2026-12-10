@@ -2,10 +2,29 @@
 
 namespace syle {
 
+    namespace {
+        constinit uint64_t next_hv_backend_epoch = 0;
+    }  // namespace
+
     hv::~hv() noexcept {
-        if (_resources_owned || _service_registered)
+        if (_resources_owned || _service_registered || _active_mems != 0)
             __builtin_trap();
     }
+
+    uint64_t hv::allocate_backend_epoch() noexcept {
+        uint64_t current = __atomic_load_n(&next_hv_backend_epoch, __ATOMIC_RELAXED);
+        for (;;) {
+            if (current == UINT64_MAX)
+                return 0u;
+            const uint64_t next = current + 1u;
+            if (__atomic_compare_exchange_n(&next_hv_backend_epoch, &current, next, false, __ATOMIC_RELAXED,
+                                            __ATOMIC_RELAXED)) {
+                return next;
+            }
+        }
+    }
+
+
 
     int64_t hv::acquire() noexcept {
         if (!_resources.acquire)
@@ -44,8 +63,16 @@ namespace syle {
         _service = {};
         _service_context = nullptr;
         _service_registered = false;
-        _lanes.reset();
+        reset_lanes();
         _backend = nullptr;
+        _iommu = nullptr;
+        _ready = false;
+        _enable_pcpu = nullptr;
+        _disable_pcpu = nullptr;
+        _cpu_factory = nullptr;
+        _mmu_dispatch = {};
+        _caps = {};
+        _host_ops = {};
     }
 
     namespace {

@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+# 1. Host behavioral tests (ASan + UBSan)
+${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+    "$root/hvpp/tests/hv_core_design.cpp" \
+    "$root/hvpp/hv/hv.cpp" \
+    "$root/hvpp/hv/hvmem.cpp" \
+    "$root/hvpp/hv/hvdev.cpp" \
+    "$root/hvpp/hv/host/pci_pt_hw.cpp" \
+    "$root/hvpp/hv/vmx/ept.cpp" \
+    "$root/hvpp/hv/vmx/vmx_backend.cpp" \
+    "$root/hvpp/hv/svm/svm_backend.cpp" \
+    -o "$tmp/hv_core_design"
+"$tmp/hv_core_design"
+
+# 2. Freestanding C++20 bare-metal link check (-O1 and -O2): zero .init_array / __cxa / operator delete
+cat > "$tmp/bare_hv.cpp" << EOF
+#include "$root/hvpp/hv/hv.hpp"
+#include "$root/hvpp/hv/hvdev.hpp"
+#include "$root/hvpp/hv/vmx/vmx_backend.hpp"
+#include "$root/hvpp/hv/svm/svm_backend.hpp"
+
+extern "C" void _start(void) {
+    syle::hv host_hv{};
+    syle::hvmem mem{};
+    syle::hvcpu_slot slot{};
+    syle::hvdev dev{};
+    syle::host_ops ops{};
+    (void)host_hv.init_backend<syle::vmx::backend>(ops);
+    (void)mem.init(host_hv, 1u);
+    (void)host_hv.make_cpu(slot, 0u, mem);
+    (void)slot->bind_pcpu(0u);
+    (void)slot.destroy(mem);
+    (void)mem.destroy(host_hv);
+    host_hv.shutdown_backend();
+    (void)dev.probed();
+    for (;;) {}
+}
+EOF
+
+FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
+
+for opt in -O1 -O2; do
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$tmp/bare_hv.cpp" -o "$tmp/bare_hv_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hv.cpp" -o "$tmp/hv_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hvmem.cpp" -o "$tmp/hvmem_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hvdev.cpp" -o "$tmp/hvdev_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/host/pci_pt_hw.cpp" -o "$tmp/pci_pt_hw_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/ept.cpp" -o "$tmp/ept_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/vmx_backend.cpp" -o "$tmp/vmx_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_backend.cpp" -o "$tmp/svm_${opt#-}.o"
+
+    ld -nostdlib -static -e _start \
+        "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
+        "$tmp/hvdev_${opt#-}.o" "$tmp/pci_pt_hw_${opt#-}.o" "$tmp/ept_${opt#-}.o" \
+        "$tmp/vmx_${opt#-}.o" "$tmp/svm_${opt#-}.o" \
+        -o "$tmp/bare_hv_${opt#-}.elf"
+
+    for obj in "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
+               "$tmp/hvdev_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/svm_${opt#-}.o"; do
+        if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
+            echo "FAIL: $obj emitted static constructor/destructor section" >&2
+            exit 1
+        fi
+        if nm -u "$obj" | grep -qE '__cxa|_Unwind|__gxx|_Znwm|_ZdlP'; then
+            echo "FAIL: $obj imported C++ runtime helper" >&2
+            exit 1
+        fi
+    done
+done
+
+echo "hv_core_design (host + bare-metal O1/O2): PASS"

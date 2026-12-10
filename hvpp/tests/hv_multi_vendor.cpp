@@ -7,7 +7,6 @@
 #include "../hv/hv.hpp"
 #include "../hv/hvcpu.hpp"
 #include "../hv/native/cache_ops.hpp"
-#include "../hv/passthrough.hpp"
 #include "../hv/svm/svm_backend.hpp"
 #include "../hv/svm/svm_nested_engine.hpp"
 #include "../hv/vmx/nested/vmx_nested_engine.h"
@@ -127,16 +126,16 @@ namespace {
             return true;
         };
 
-        assert(hypervisor.lanes().bind(4, ops));
+        assert(hypervisor.bind_lanes(4, ops));
         uint64_t val = 0;
-        assert(hypervisor.lanes().read_field(1, SYLE_HW_GUEST_RIP, vmx, val));
+        assert(hypervisor.read_lane_field(1, SYLE_HW_GUEST_RIP, vmx, val));
         assert(st.last_field == 0x681eu && val == (0xdeadbeefULL ^ 0x681eu));
-        assert(hypervisor.lanes().write_field(2, SYLE_HW_GUEST_RSP, svm, 0x7000ULL));
+        assert(hypervisor.write_lane_field(2, SYLE_HW_GUEST_RSP, svm, 0x7000ULL));
         assert(st.last_field == SYLE_VMCB_RSP && st.last_written == 0x7000ULL);
-        assert(hypervisor.lanes().invalidate_stage2(0xfULL, 0x20000ULL, false));
+        assert(hypervisor.invalidate_stage2(0xfULL, 0x20000ULL, false));
         assert(st.inv_mask == 0xfULL && st.inv_root == 0x20000ULL);
-        assert(hypervisor.lanes().cache_rendezvous(0x5ULL) && st.cache_mask == 0x5ULL);
-        assert(hypervisor.lanes().enter_lane(3, nullptr) && st.entered_lane == 3u);
+        assert(hypervisor.cache_rendezvous(0x5ULL) && st.cache_mask == 0x5ULL);
+        assert(hypervisor.enter_lane(3, nullptr) && st.entered_lane == 3u);
 
         syle::hv_native::lfence();
         syle::hv_native::mfence();
@@ -295,6 +294,13 @@ namespace {
         syle::ept tables;
         syle::hv::mmu mmu = syle::make_ept_mmu(tables);
         assert(mmu.bound() && mmu.closed() && !mmu.ready() && mmu.root_pa() == 0);
+        syle::hv root;
+        syle::iommu_ops ops{};
+        assert(!root.bind_iommu(&ops));
+        ops.map_dma = [](void *, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept { return true; };
+        ops.unmap_dma = [](void *, uint16_t, uint64_t, uint64_t) noexcept { return true; };
+        ops.flush_iotlb = [](void *, uint16_t) noexcept { return true; };
+        assert(root.bind_iommu(&ops) && root.iommu() == &ops);
     }
 
 }  // namespace

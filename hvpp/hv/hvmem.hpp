@@ -1,9 +1,12 @@
 #pragma once
 #include <cstdint>
 
-#include "mem_coord.hpp"
+#include "hv_types.hpp"
 
 namespace syle {
+    class hv;
+    class hvcpu_slot;
+
     enum class memory_phase : uint8_t {
         empty,
         opening,
@@ -32,14 +35,67 @@ namespace syle {
             bool (*release)(void *);
     };
 
-    // Owns one backing resource lifecycle. Providers retain partial allocations on failure.
-    // No image format, address layout or guest policy is interpreted here.
+    // Resident callbacks prove CPU/DMA consumers have relinquished this resource.
+    struct memory_consumers {
+            void *context;
+            const void *machine;
+            bool (*can_release)(void *);
+            bool (*can_retain)(void *);
+    };
+
+    // Per-VM Stage-2 address space (EPT / NPT) and backing lifecycle owner.
+    // Value-semantic Stage-2 mode needs no make_mem factory: it snapshots the
+    // hv instance's MMU dispatch table by value (zero raw pointers, zero global state).
     class hvmem final {
         public:
-            hvmem(const physical_backing_ops &, mem_coord &) noexcept;
+            hvmem() noexcept = default;
+            hvmem(const physical_backing_ops &, const memory_consumers &) noexcept;
             ~hvmem() noexcept;
             hvmem(const hvmem &) = delete;
             hvmem &operator=(const hvmem &) = delete;
+
+            // Stage-2 address space interface (shared across all vCPUs of one VM).
+            [[nodiscard]] hv_status init(hv &host, uint16_t space_id) noexcept;
+            [[nodiscard]] hv_status destroy(hv &host) noexcept;
+            [[nodiscard]] hv_status map(uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept;
+            [[nodiscard]] hv_status unmap(uint64_t gpa, uint64_t size) noexcept;
+            [[nodiscard]] hv_status protect(uint64_t gpa, uint64_t size, mem_perm perm) noexcept;
+            [[nodiscard]] hv_status flush() noexcept;
+
+            [[nodiscard]] bool valid() const noexcept {
+                return _root_pa != 0 && !_stage2_quarantined;
+            }
+
+            [[nodiscard]] bool stage2_quarantined() const noexcept {
+                return _stage2_quarantined;
+            }
+
+            [[nodiscard]] bool bound_to(const hv &host) const noexcept;
+
+            [[nodiscard]] uint64_t root_pa() const noexcept {
+                return _root_pa;
+            }
+
+            [[nodiscard]] uint64_t root_token() const noexcept {
+                return _root_token;
+            }
+
+            [[nodiscard]] uint16_t space_id() const noexcept {
+                return _space_id;
+            }
+
+            [[nodiscard]] uint32_t stage2_generation() const noexcept {
+                return _stage2_generation;
+            }
+
+            [[nodiscard]] uint32_t active_vcpus() const noexcept {
+                return _active_vcpus;
+            }
+
+            // Legacy backing lifecycle interface (preserved during vm/mach convergence).
+            bool bind_provider(const void *) noexcept;
+            bool can_release() const noexcept;
+            bool can_retain() const noexcept;
             bool open(bool (*prepare)(void *), void *context) noexcept;
             bool publish() noexcept;
             bool try_close() noexcept;
@@ -49,9 +105,60 @@ namespace syle {
             bool closed() const noexcept;
             memory_status query() const noexcept;
 
+            bool published() const noexcept {
+                return _published;
+            }
+
+            const void *provider() const noexcept {
+                return _provider;
+            }
+
+            const void *machine() const noexcept {
+                return _consumers.machine;
+            }
+
         private:
-            physical_backing_ops _backing;
-            mem_coord &_coord;
+            friend class hv;
+            friend class hvcpu_slot;
+
+            [[nodiscard]] bool acquire_vcpu() noexcept {
+                if (_root_pa == 0 || _stage2_quarantined || _active_vcpus == UINT32_MAX)
+                    return false;
+                ++_active_vcpus;
+                return true;
+            }
+
+            void release_vcpu() noexcept {
+                if (_active_vcpus == 0)
+                    __builtin_trap();
+                --_active_vcpus;
+            }
+
+            struct stage2_ops {
+                    hv_status (*destroy)(uint64_t root_pa) noexcept {};
+                    hv_status (*map)(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size,
+                                     mem_perm perm) noexcept {};
+                    hv_status (*unmap)(uint64_t root_pa, uint64_t gpa, uint64_t size) noexcept {};
+                    hv_status (*protect)(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept {};
+                    hv_status (*flush)(uint16_t space_id, uint64_t root_token) noexcept {};
+            };
+
+            // Stage-2 MMU root state (value-snapshotted ops, no raw pointer to hv).
+            stage2_ops _stage2{};
+            uintptr_t _owner_id{};
+            uint64_t _owner_epoch{};
+            uint64_t _root_pa{};
+            uint64_t _root_token{};
+            uint16_t _space_id{};
+            uint32_t _stage2_generation{};
+            uint32_t _active_vcpus{};
+            bool _stage2_quarantined{};
+
+            // Backing lifecycle state.
+            physical_backing_ops _backing{};
+            memory_consumers _consumers{};
+            const void *_provider{};
+            bool _published{};
             memory_phase _phase{memory_phase::empty};
             uint64_t _generation{};
             bool _busy{};

@@ -2,7 +2,6 @@
 # C bridges and device/VMX implementations remain in hv during migration.
 target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/passthrough.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_backend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/mtrr_memory.cpp

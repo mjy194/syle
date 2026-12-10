@@ -2,7 +2,7 @@
 
 #include "abi/cpu_abi.h"
 #include "abi/msr_list.h"
-#include "abi/cpu_controls.hpp"
+#include "abi/arch_state.h"
 #include "vmx/cpu_native.h"
 
 const uint32_t lvs_msr_ids[LVS_MSR_COUNT] = {0xc0000081u, 0xc0000082u, 0xc0000083u,
@@ -241,9 +241,10 @@ extern "C" lvs_result syle_hvcpu_run_list(lvs_state *data, const lvs_ops *ops, h
     return cpu.run_list(ops, *lists, *cached_slice, slice);
 }
 
-namespace syle {
-    cpu_control_result cpu_controls::commit(const cpu_control_state &next, const cpu_fixed_bits &caps) noexcept {
-        if (!_io.read || !_io.write)
+namespace {
+    cpu_control_result commit_cpu_controls(cpu_control_state &state, const cpu_vmcs_io &io,
+                                           const cpu_control_state &next, const cpu_fixed_bits &caps) noexcept {
+        if (!io.read || !io.write)
             return CPU_CONTROL_REJECTED;
         // Copy inputs before invoking callbacks; current and next may alias.
         const auto wanted = next;
@@ -251,25 +252,24 @@ namespace syle {
         const uint64_t cr4 = wanted.cr4 | UINT64_C(0x2000);
         uint64_t entry;
         if ((cr0 & ~caps.cr0_fixed1) || (cr4 & caps.cr4_fixed0) != caps.cr4_fixed0 || (cr4 & ~caps.cr4_fixed1) ||
-            !_io.read(_io.context, 0x4012, &entry))
+            !io.read(io.context, 0x4012, &entry))
             return CPU_CONTROL_REJECTED;
         entry = (entry & ~UINT64_C(0x200)) | (wanted.ia32e ? 0x200 : 0);
         const uint32_t fields[] = {0x6800, 0x6004, 0x6802, 0x6804, 0x6006, 0x2806, 0x4012};
         const uint64_t values[] = {cr0, wanted.cr0, wanted.cr3, cr4, wanted.cr4, wanted.efer, entry};
         for (unsigned i = 0; i < 7; ++i)
-            if (!_io.write(_io.context, fields[i], values[i]))
+            if (!io.write(io.context, fields[i], values[i]))
                 return CPU_CONTROL_PARTIAL;
-        _state = wanted;
+        state = wanted;
         return CPU_CONTROL_COMMITTED;
     }
-}  // namespace syle
+}  // namespace
 
 extern "C" cpu_control_result cpu_control_commit(cpu_control_state *current, const cpu_control_state *next,
                                                  const cpu_fixed_bits *caps, const cpu_vmcs_io *io) {
     if (!current || !next || !caps || !io)
         return CPU_CONTROL_REJECTED;
-    syle::cpu_controls controls(*current, *io);
-    return controls.commit(*next, *caps);
+    return commit_cpu_controls(*current, *io, *next, *caps);
 }
 
 namespace {
@@ -487,8 +487,8 @@ namespace syle {
     bool hvcpu::write_controls(const cpu_control_state &state) noexcept {
         if (!state_identity() || !_architecture.controls)
             return false;
-        cpu_controls controls(*_architecture.controls, _architecture.vmcs);
-        return controls.commit(state, _architecture.fixed) == CPU_CONTROL_COMMITTED;
+        return commit_cpu_controls(*_architecture.controls, _architecture.vmcs, state, _architecture.fixed) ==
+               CPU_CONTROL_COMMITTED;
     }
 
     bool hvcpu::read_extended(lvs_image &image) const noexcept {

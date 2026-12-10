@@ -33,7 +33,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vcpu/firmware_vcpu_plan.cpp
     ${hvpp}/mach/firmware.cpp
     ${hvpp}/vm/exception_handler.cpp
-    ${hvpp}/hv/host/host_reference_clock.cpp
     ${hvpp}/vm/hpet_runtime.cpp
     ${hvpp}/vm/firmware_observe.cpp
     ${hvpp}/vm/persistent_runtime.cpp
@@ -119,6 +118,7 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/mach/pci_passthrough.cpp
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
     ${hvpp}/hv/host/pci_pt_hw.cpp
+    ${hvpp}/hv/hvdev.cpp
     ${hvpp}/vm/devices/firmware_ramfb.cpp
     ${hvpp}/vm/devices/firmware_display.cpp
 )
