@@ -51,7 +51,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/mach/firmware_start.cpp
     ${hvpp}/mach/firmware_memory_owner.cpp
     ${hvpp}/mach/firmware_dispatch_bind.cpp
-    ${hvpp}/vm/devices/retiring_io.cpp
     ${hvpp}/vm/l2_event_adapter.cpp
     ${hvpp}/vm/devices/legacy_pic_adapter.cpp
     ${hvpp}/vm/devices/uart_exit_adapter.cpp
@@ -75,12 +74,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/hv/vmx/cpu_native.cpp
     ${hvpp}/hv/native/host_fault.S
     ${hvpp}/hv/vmx/cpu_entry.S
-    ${hvpp}/vm/irq/firmware_lint0_quiet.cpp
-    ${hvpp}/vm/devices/firmware_platform_id.cpp
-    ${hvpp}/vm/devices/firmware_port92.cpp
-    ${hvpp}/vm/devices/firmware_cpuhp_absent.cpp
-    ${hvpp}/vm/devices/firmware_cmos_memory.cpp
-    ${hvpp}/vm/devices/firmware_fwcfg_target.cpp
     ${hvpp}/vm/devices/firmware_fwcfg_transaction.cpp
     ${hvpp}/vm/devices/firmware_cmos.cpp
     ${hvpp}/vm/devices/rtc.cpp
@@ -95,27 +88,22 @@ target_sources(syle_hv PRIVATE
     ${hv}/runtime/firmware_runtime.cpp
     ${hv}/mach_profile.c
     ${hvpp}/vm/devices/firmware_piix_pm.cpp
-    ${hvpp}/vm/devices/firmware_pmtimer.cpp
     ${hvpp}/hv/host/cache_kvm_native.cpp
     ${hvpp}/vm/vcpu/ext/cache.cpp
-    ${hvpp}/vm/devices/firmware_tpm_absent.cpp
     ${hvpp}/vm/devices/firmware_tpm_transaction.cpp
     ${hvpp}/vm/devices/firmware_vars_rom.cpp
     ${hvpp}/vm/vmem/vmem_ad.cpp
     ${hvpp}/vm/devices/firmware_vars_dirty.cpp
-    ${hvpp}/vm/devices/firmware_vars_dirty_transaction.cpp
     ${hvpp}/vm/irq/apic_ad.cpp
     ${hvpp}/vm/irq/firmware_clock_apic_transaction.cpp
     ${PROJECT_BINARY_DIR}/fo-rom.S
     ${hvpp}/vm/external_irq.cpp
     ${hvpp}/vm/irq/firmware_timer_irq_session.cpp
     ${hvpp}/vm/irq/firmware_irq_apic.cpp
-    ${hvpp}/vm/devices/firmware_cmos_access.cpp
     ${hvpp}/vm/devices/firmware_fwcfg.cpp
     ${hvpp}/vm/devices/firmware_pci_probe.cpp
     ${hvpp}/vm/devices/pci_serial.cpp
     ${hvpp}/vm/vcpu/firmware_vcpu_exits.cpp
-    ${hvpp}/vm/devices/firmware_code_rom.cpp
     ${hvpp}/vm/vcpu/msr.cpp
     ${hvpp}/vm/vcpu/firmware_boot_cpu.cpp
     ${hvpp}/vm/vmem/mmio_memory.cpp
@@ -132,7 +120,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
     ${hvpp}/hv/host/pci_pt_hw.cpp
     ${hvpp}/vm/devices/firmware_ramfb.cpp
-    ${hvpp}/vm/devices/ramfb_config.cpp
     ${hvpp}/vm/devices/firmware_display.cpp
 )
 
@@ -172,12 +159,6 @@ set_property(SOURCE
     LINUX_GUEST_PROBE)
 
 set_property(SOURCE
-    ${hvpp}/vm/irq/firmware_lint0_quiet.cpp
-    ${hvpp}/vm/devices/firmware_platform_id.cpp
-    ${hvpp}/vm/devices/firmware_port92.cpp
-    ${hvpp}/vm/devices/firmware_cpuhp_absent.cpp
-    ${hvpp}/vm/devices/firmware_cmos_memory.cpp
-    ${hvpp}/vm/devices/firmware_fwcfg_target.cpp
     ${hvpp}/vm/devices/firmware_cmos.cpp
     ${hvpp}/vm/devices/rtc.cpp
     ${hvpp}/vm/irq/firmware_apic_guard.cpp

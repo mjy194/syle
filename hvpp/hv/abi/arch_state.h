@@ -201,7 +201,8 @@
 
     /* Pure PMU bank operations shared with the native switch. */
     static inline void gpm_reset(struct guest_pmu *p) {
-        *p = (struct guest_pmu){.counter = {0}, .select = {0}, .global = GPM_GLOBAL_MASK, .status = 0, .pmi = false};
+        struct guest_pmu init = {{0}, {0}, GPM_GLOBAL_MASK, 0, false};
+        *p = init;
     }
 
     static inline bool gpm_valid_global(uint64_t value) {

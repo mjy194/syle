@@ -1,3 +1,11 @@
+#include "fw_devs.hpp"
+#include "../../../hv/firmware_cpuhp_absent.h"
+#include "../../../hv/firmware_port92.h"
+#include "../../../hv/firmware_tpm_absent.h"
+#include "../../../hv/firmware_platform_id.h"
+#include "../../../hv/firmware_pmtimer.h"
+#include "retiring_io.h"
+#include "../../../hv/core/firmware_vm_backing.h"
 #include "platform_chipset.hpp"
 
 namespace syle::vm_devices {
@@ -136,3 +144,190 @@ namespace syle::vm_devices {
     }
 
 }  // namespace syle::vm_devices
+
+// --- Folded from firmware_cpuhp_absent.cpp ---
+bool fcha_io(uint16_t port, unsigned width, bool input, uint64_t *rax) {
+    return rax && syle::vm_devices::fw_cpuhp_absent_io(port, width, input, *rax);
+}
+
+// --- Folded from firmware_port92.cpp ---
+bool fp92_io(uint16_t port, unsigned width, bool input, uint64_t *rax) {
+    return rax && syle::vm_devices::fw_port92_io(port, width, input, *rax);
+}
+
+// --- Folded from firmware_tpm_absent.cpp ---
+bool fta_mmio(uint64_t gpa, unsigned width, bool write, uint64_t *value) {
+    return value && syle::vm_devices::fw_tpm_absent_mmio(gpa, width, write, *value);
+}
+
+// --- Folded from firmware_platform_id.cpp ---
+namespace {
+
+constexpr bool canonical(uint64_t v) noexcept {
+    return (v >> 47) == 0 || (v >> 47) == 0x1ffffu;
+}
+
+}  // namespace
+
+bool fpid_read(uint32_t signature, uint32_t msr, uint64_t *value) {
+    return value && syle::vm_devices::fw_platform_id_read(signature, msr, *value);
+}
+
+bool fpid_apply(fpid_state *s, uint32_t signature, bool intel_vendor, uint64_t g[15], uint64_t rip, unsigned length,
+                unsigned cpl, uint32_t reason, const uint8_t *instruction, size_t available, bool exclusive, void *ctx,
+                bool (*write)(void *, uint32_t, uint64_t)) {
+    if (!exclusive || !s || s->failed)
+        return false;
+    uint64_t value = 0;
+    if (!g || !intel_vendor || !write || !instruction || available < 2 || length != 2 || cpl || reason != 31 ||
+        instruction[0] != 0x0f || instruction[1] != 0x32 || !canonical(rip) || rip > UINT64_MAX - 2 ||
+        !canonical(rip + 2) || !fpid_read(signature, static_cast<uint32_t>(g[2]), &value) || !write(ctx, 0x681e, rip + 2)) {
+        s->failed = true;
+        return false;
+    }
+    g[0] = static_cast<uint32_t>(value);
+    g[3] = static_cast<uint32_t>(value >> 32);
+    return true;
+}
+
+// --- Folded from firmware_pmtimer.cpp ---
+bool fpm_init_features(fpm_state *s, uint64_t e, uint64_t r, uint64_t gap, const fpm_features *f) {
+    if (!s || s->ready || s->failed || !e || !gap || !f || f->s5_type > 7 ||
+        ((f->timer_irq || f->s5) && !f->sci_control))
+        return false;
+    *s = fpm_state{};
+    s->origin = r;
+    s->last = r;
+    s->epoch = e;
+    s->max_gap = gap;
+    s->pmba = 1;
+    s->ready = true;
+    s->features = *f;
+    return true;
+}
+
+bool fpm_init(fpm_state *s, uint64_t e, uint64_t r, uint64_t gap) {
+    const fpm_features features{};
+    return fpm_init_features(s, e, r, gap, &features);
+}
+
+bool fpm_sample(fpm_state *s, uint64_t e, uint64_t r) {
+    if (!s || !s->ready || s->failed)
+        return false;
+    if (e != s->epoch || r < s->last || r < s->origin || r - s->last > s->max_gap) {
+        s->failed = true;
+        return false;
+    }
+    const uint64_t elapsed = r - s->origin;
+    /* Since 3579545<10000000, full result <= elapsed and cannot overflow. */
+    const uint64_t ticks = (elapsed / 10000000) * UINT64_C(3579545) +
+                           (elapsed % 10000000) * UINT64_C(3579545) / 10000000;
+    if ((ticks >> 23) != (s->ticks >> 23))
+        s->timer_status = true;
+    s->ticks = ticks;
+    s->last = r;
+    return true;
+}
+
+bool fpm_config(fpm_state *s, unsigned off, unsigned width, bool write, uint32_t *v) {
+    if (!s || !s->ready || s->failed || !v)
+        return false;
+    if (off == 0x40 && width == 4) {
+        if (write) {
+            if (*v != 1 && *v != 0xb001)
+                return false;
+            if (s->enable && *v != s->pmba)
+                return false;
+            s->pmba = *v;
+        } else {
+            *v = s->pmba;
+        }
+        return true;
+    }
+    if (off == 0x80 && width == 1) {
+        if (write) {
+            if (*v > 1 || (*v && s->pmba != 0xb001))
+                return false;
+            s->enable = static_cast<uint8_t>(*v);
+        } else {
+            *v = s->enable;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool fpm_io(fpm_state *s, uint64_t e, uint64_t r, unsigned port, unsigned width, bool input, uint32_t *v) {
+    if (!s || !s->ready || s->failed || !v || !s->enable || s->pmba != 0xb001)
+        return false;
+    if (s->features.timer_irq && port >= 0xb000 && port < 0xb004) {
+        if ((width != 1 && width != 2) || (width == 2 && (port & 1u)) || !fpm_sample(s, e, r))
+            return false;
+        const bool status = port < 0xb002;
+        if (input) {
+            *v = (port & 1u) ? 0u : (status ? s->timer_status : s->timer_irq_enabled);
+        } else if (!(port & 1u)) {
+            if (status) {
+                if (*v & 1u)
+                    s->timer_status = false;
+            } else {
+                s->timer_irq_enabled = (*v & 1u) != 0;
+            }
+        }
+        return true;
+    }
+    if (s->features.sci_control && port == 0xb004) {
+        if (width != 2)
+            return false;
+        if (!input && s->features.s5 && (*v & 0x2000u) && ((*v >> 10) & 7u) == s->features.s5_type &&
+            !(*v & ~0x3c01u)) {
+            if (!fpm_sample(s, e, r))
+                return false;
+            s->sci_enabled = (*v & 1u) != 0;
+            s->poweroff = true;
+            return true;
+        }
+        if (!input && *v > 1)
+            return false;
+        if (!fpm_sample(s, e, r))
+            return false;
+        if (input)
+            *v = s->sci_enabled ? 1u : 0u;
+        else
+            s->sci_enabled = *v != 0;
+        return true;
+    }
+    if (port != 0xb008 || width != 4 || !input)
+        return false;
+    if (!fpm_sample(s, e, r))
+        return false;
+    *v = static_cast<uint32_t>(s->ticks) & 0xffffffu;
+    return true;
+}
+
+// --- Folded from retiring_io.cpp ---
+extern "C" {
+}
+bool syle_retiring_io(struct firmware_vm *vm,uint64_t rip,uint64_t q,uint64_t len,bool *handled,const struct syle_retiring_io_ops *ops){
+ *handled=true;
+ if(!len||len>15||rip>UINT64_MAX-len)return false;
+ unsigned port=(unsigned)((q>>16)&0xffff);
+ if(port==0xcfb)return ops->probe(rip,q,(unsigned)len);
+ if(port==0xcf9)return ops->reset(rip,q,(unsigned)len);
+ if(port==0x64){
+  /* Ordinary keyboard status/commands still belong to the PS/2 controller. */
+  if(!ops->ps2||(!(q&8)&&(uint8_t)vm->bsp.native.gpr[0]==0xfe))
+   return ops->reset(rip,q,(unsigned)len);
+ }
+ if(ops->port(vm,(uint16_t)port))return ops->disk(rip,q,(unsigned)len,false);
+ if(vm->devices->state->disk_attached && port>=0xcfc&&port<=0xcff&&
+    (vm->devices->state->pci.pci.address&0x80ffff00)==0x80001800)
+  return ops->disk(rip,q,(unsigned)len,true);
+ *handled=false;return false;
+}
+bool syle_ap_disk_config(struct firmware_vm *vm,uint64_t *g,uint64_t ip,uint64_t q,unsigned len,
+                          bool (*disk)(struct firmware_vm *,uint64_t *,uint64_t,uint64_t,unsigned,bool),
+                          bool (*pm)(void *,const void *),const void *request){
+ if(vm->devices->state->disk_attached)return disk(vm,g,ip,q,len,true);
+ return pm(vm,request);
+}

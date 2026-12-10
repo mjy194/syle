@@ -60,6 +60,19 @@ for retired in (
     os.path.join(hvpp, "vm", "irq", "firmware_timer_irq_delivery.cpp"),
     os.path.join(hvpp, "vm", "irq", "firmware_timer_session.cpp"),
     os.path.join(hvpp, "vm", "irq", "firmware_apic_transaction.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_cpuhp_absent.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_port92.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_tpm_absent.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_platform_id.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_pmtimer.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_cmos_access.cpp"),
+    os.path.join(hvpp, "vm", "devices", "retiring_io.cpp"),
+    os.path.join(hvpp, "vm", "devices", "ramfb_config.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_vars_dirty_transaction.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_code_rom.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_cmos_memory.cpp"),
+    os.path.join(hvpp, "vm", "devices", "firmware_fwcfg_target.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_lint0_quiet.cpp"),
 ):
     assert not os.path.exists(retired), f"RETIRED FILE RESURRECTED: {retired}"
 
@@ -214,11 +227,13 @@ for opt in -O1 -O2; do
         -c "$root/hvpp/vm/vcpu/firmware_vcpu_exits.cpp" -o "$tmp/fve_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
         -c "$root/hvpp/vm/irq/apic_ad.cpp" -o "$tmp/aad_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/devices/platform_chipset.cpp" -o "$tmp/pc_${opt#-}.o"
 
     for obj in "$tmp/closure_${opt#-}.o" "$tmp/memmgr_${opt#-}.o" "$tmp/devmgr_${opt#-}.o" \
                "$tmp/fmb_${opt#-}.o" "$tmp/vmm_mem_${opt#-}.o" "$tmp/fd_${opt#-}.o" \
                "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o" "$tmp/vad_${opt#-}.o" \
-               "$tmp/fve_${opt#-}.o" "$tmp/aad_${opt#-}.o"; do
+               "$tmp/fve_${opt#-}.o" "$tmp/aad_${opt#-}.o" "$tmp/pc_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1
@@ -254,7 +269,7 @@ for dp, _, fns in os.walk(hvpp):
         elif rel.startswith("vmm/") or rel.startswith("vmm"):
             vmm_srcs.append(rel)
 
-assert len(hv_srcs) >= 35 and len(vm_srcs) >= 120 and len(mach_srcs) >= 10 and len(vmm_srcs) >= 5, (
+assert len(hv_srcs) >= 35 and len(vm_srcs) >= 100 and len(mach_srcs) >= 10 and len(vmm_srcs) >= 5, (
     f"Unexpected TU counts: HV={len(hv_srcs)} VM={len(vm_srcs)} Mach={len(mach_srcs)} VMM={len(vmm_srcs)}"
 )
 

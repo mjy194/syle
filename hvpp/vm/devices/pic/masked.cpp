@@ -1,3 +1,4 @@
+#include "../../../../hv/firmware_lint0_quiet.h"
 #include "masked.h"
 static bool masked(const struct lpic_state*s){return s->slave==255&&(s->master==255||s->master==251);}
 static bool valid(const struct lpic_state*s){
@@ -37,4 +38,10 @@ bool lpic_access(struct lpic_state*s,unsigned port,bool write,uint8_t *byte,uint
  }
  if(!lpic_entry_ok(&next,flags)){s->failed=true;return false;}
  *s=next;if(input)*byte=value;return true;
+}
+
+// --- Folded from firmware_lint0_quiet.cpp ---
+bool flq_pic_quiet(const lpic_state *s) {
+    return s && !s->failed && (s->master == 0xff || s->master == 0xfb) && s->slave == 0xff && !s->chip[0].phase &&
+           !s->chip[1].phase && lpic_entry_ok(s, UINT64_C(1) << 9);
 }

@@ -16,7 +16,8 @@ struct vcpu_tpr_shadow {
 static inline bool vcpu_tpr_release(struct vcpu_tpr_shadow *tpr, int (*free_page)(uint64_t)) {
     if (tpr->page && !free_page(tpr->page))
         return false;
-    *tpr = (struct vcpu_tpr_shadow){0, 0, 0};
+    struct vcpu_tpr_shadow zero = {0, 0, 0};
+    *tpr = zero;
     return true;
 }
 #endif
