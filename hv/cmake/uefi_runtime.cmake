@@ -163,7 +163,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vcpu/firmware_gp_policy.cpp
     ${hvpp}/mach/pci_passthrough.cpp
     ${hvpp}/vm/devices/pci_pt_mapping.cpp
-    ${hvpp}/pci_pt_policy.cpp
     ${hvpp}/hv/host/pci_pt_hw.cpp
     ${hvpp}/vm/devices/firmware_ramfb.cpp
     ${hvpp}/vm/devices/ramfb_config.cpp

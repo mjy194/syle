@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 ${CXX:-c++} -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -ffunction-sections -fdata-sections -Wl,--gc-sections -fsanitize=address,undefined \
- "$here/pci_pt.cpp" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" "$root/hvpp/pci_pt_policy.cpp" "$root/hvpp/hv/host/pci_pt_hw.cpp" -o "$tmp/test"
+ "$here/pci_pt.cpp" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" "$root/hvpp/vmm/devmgr.cpp" "$root/hvpp/hv/host/pci_pt_hw.cpp" -o "$tmp/test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/test"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -15,9 +15,29 @@ ASAN_OPTIONS=detect_leaks=0 "$tmp/mapping"
 printf '%s\n' 'PCI passthrough mapping: direct C++20 and C ABI contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
- "$root/hvpp/tests/pci_pt_policy.cpp" "$root/hvpp/pci_pt_policy.cpp" -o "$tmp/policy"
+ "$root/hvpp/tests/pci_pt_policy.cpp" "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/policy"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/policy"
 printf '%s\n' 'PCI passthrough policy: direct C++20 and C ABI contracts PASS'
+cat > "$tmp/policy_c11.c" << 'C11_EOF'
+#include "hvpp/pci_pt_policy.h"
+#include <assert.h>
+#include <string.h>
+int main(void) {
+    const unsigned bads[] = {9u, 255u, 256u, 257u, 264u};
+    for (unsigned i = 0; i < 5u; ++i) {
+        enum syle_pci_pt_owner v = (enum syle_pci_pt_owner)bads[i];
+        assert(strcmp(syle_pci_pt_owner_reason(v), "host-platform") == 0);
+    }
+    return 0;
+}
+C11_EOF
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -g -O1 -fno-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
+ -I"$root" -c "$tmp/policy_c11.c" -o "$tmp/policy_c11.o"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -fno-exceptions -fno-rtti \
+ -fsanitize=address,undefined -fno-sanitize-recover=all \
+ -c "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/devmgr_c11.o"
+${CXX:-c++} -fno-pie -no-pie -fsanitize=address,undefined "$tmp/policy_c11.o" "$tmp/devmgr_c11.o" -o "$tmp/policy_c11"
+ASAN_OPTIONS=detect_leaks=0 "$tmp/policy_c11"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
  "$root/hvpp/tests/pci_pt_hw.cpp" "$root/hvpp/hv/host/pci_pt_hw.cpp" -o "$tmp/hw"

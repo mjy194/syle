@@ -1,3 +1,4 @@
+#include "../vmm/devmgr.hpp"
 #include "../pci_pt_policy.h"
 
 #include <cassert>
@@ -6,9 +7,9 @@
 
 int main() {
     using namespace syle;
-    static_assert(pci_pt_is_nvme(0x010802));
-    static_assert(pci_pt_is_xhci(0x0c0330));
-    static_assert(pci_pt_scan_pass(0x010802, false) == 0);
+    static_assert(devmgr::is_nvme(0x010802) && pci_pt_is_nvme(0x010802));
+    static_assert(devmgr::is_xhci(0x0c0330) && pci_pt_is_xhci(0x0c0330));
+    static_assert(devmgr::scan_pass(0x010802, false) == 0 && pci_pt_scan_pass(0x010802, false) == 0);
     static_assert(pci_pt_scan_pass(0x010802, true) == 1);
     assert(syle_pci_pt_is_nvme(0x010802) && !syle_pci_pt_is_nvme(0x010801));
     assert(syle_pci_pt_is_xhci(0x0c0330) && !syle_pci_pt_is_xhci(0x0c0320));
@@ -24,6 +25,10 @@ int main() {
     syle_pci_pt_candidate c{.bus = 0, .dev = 1, .fn = 0, .header_type = 0x80, .class_code = 0x010802,
                              .is_host_boot_controller = false, .has_msi_or_msix = true, .dma_supported = true};
     const auto expect = [&](syle_pci_pt_owner owner, const char *reason, unsigned count = 0, unsigned irqs = 0) {
+        const devmgr::pci_candidate cpp_c{c.bus, c.dev, c.fn, c.header_type, c.class_code, c.is_host_boot_controller, c.has_msi_or_msix, c.dma_supported};
+        const auto cpp_owner = devmgr::classify_device(cpp_c, count, 16, irqs, 48);
+        assert(static_cast<unsigned>(cpp_owner) == static_cast<unsigned>(owner));
+        assert(std::strcmp(devmgr::owner_reason(cpp_owner), reason) == 0);
         assert(pci_pt_classify_device(c, count, 16, irqs, 48) == owner);
         const auto abi_owner = syle_pci_pt_classify_device(&c, count, 16, irqs, 48);
         assert(abi_owner == owner);
@@ -55,6 +60,11 @@ int main() {
     c.dma_supported = false;
     expect(SYLE_PCI_OWNER_NO_DMA, "DMA-domain-unavailable");
     assert(syle_pci_pt_classify_device(nullptr, 0, 16, 0, 48) == SYLE_PCI_OWNER_HOST_PLATFORM);
+    for (unsigned bad : {9u, 15u}) {
+        const auto bad_owner = static_cast<syle_pci_pt_owner>(bad);
+        assert(std::strcmp(pci_pt_owner_reason(bad_owner), "host-platform") == 0);
+        assert(std::strcmp(syle_pci_pt_owner_reason(bad_owner), "host-platform") == 0);
+    }
 
     // Two-pass discovery ordering: non-boot NVMe first, bad/ambiguous skipped, boot NVMe second pass.
     assert(syle_pci_pt_is_boot_bdf(true, 1, 2, 3, (1u << 8) | (2u << 3) | 3u));

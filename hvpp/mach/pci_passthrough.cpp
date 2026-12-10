@@ -3,7 +3,7 @@
 #include "../../hv/pci_pt_model.h"
 #include "../../hv/pci_mmio_window.h"
 #include "../hv/host/pci_pt_hw.h"
-#include "../pci_pt_policy.h"
+#include "../vmm/devmgr.hpp"
 #include "../vm/devices/pci_pt_mapping.h"
 #include "../../include/syle/host_dma.h"
 #include "../../include/syle/host_memory.h"
@@ -323,7 +323,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     *d=pci_pt_dev{};
     d->slot=slot;d->guest_dev=guest_dev;d->bus=bus;d->dev=dev;d->fn=fn;
     d->is_xhci=is_xhci;d->irq_base=pt.irqs_used;d->irq_count=1;
-    d->obs.is_nvme=syle_pci_pt_is_nvme(pci_r32(bus,dev,fn,8)>>8);
+    d->obs.is_nvme=syle::devmgr::is_nvme(pci_r32(bus,dev,fn,8)>>8);
     d->phys_msi_cap=find_cap(bus,dev,fn,5);
     d->phys_msix_cap=find_cap(bus,dev,fn,0x11);
     if ((!d->phys_msi_cap && !d->phys_msix_cap) || pt.irqs_used==PCI_PT_IRQS ||
@@ -386,20 +386,20 @@ static void discover_device(const struct syle_pci_device *v, bool host_boot, voi
     auto *c = static_cast<discovery_context *>(opaque);
     const uint8_t bus = v->bdf >> 8, dev = (v->bdf >> 3) & 31u, fn = v->bdf & 7u;
     const uint32_t cls = v->class_revision >> 8;
-    const struct syle_pci_pt_candidate candidate = {
+    const syle::devmgr::pci_candidate candidate = {
         .bus = bus, .dev = dev, .fn = fn,
         .header_type = v->header_type, .class_code = cls,
         .is_host_boot_controller = host_boot, .has_msi_or_msix = v->msi || v->msix,
         .dma_supported = true, /* Check support only after pure admission, before probing. */
     };
-    enum syle_pci_pt_owner owner = syle_pci_pt_classify_device(&candidate, c->count, PCI_PT_MAX_DEVS,
-                                                               pt.irqs_used, PCI_PT_IRQS);
-    if (owner == SYLE_PCI_OWNER_GUEST && !host_dma_device_supported(c->acpi_rsdp, bus, dev, fn))
-        owner = SYLE_PCI_OWNER_NO_DMA;
-    const char *reason = syle_pci_pt_owner_reason(owner);
-    if (owner == SYLE_PCI_OWNER_GUEST) {
+    syle::devmgr::pci_owner owner = syle::devmgr::classify_device(candidate, c->count, PCI_PT_MAX_DEVS,
+                                                                  pt.irqs_used, PCI_PT_IRQS);
+    if (owner == syle::devmgr::pci_owner::guest && !host_dma_device_supported(c->acpi_rsdp, bus, dev, fn))
+        owner = syle::devmgr::pci_owner::no_dma;
+    const char *reason = syle::devmgr::owner_reason(owner);
+    if (owner == syle::devmgr::pci_owner::guest) {
         const unsigned n = c->count;
-        if (probe_one_device(n, syle_pci_pt_guest_slot(n), bus, dev, fn, syle_pci_pt_is_xhci(cls))) {
+        if (probe_one_device(n, syle::devmgr::guest_slot(n), bus, dev, fn, syle::devmgr::is_xhci(cls))) {
             c->bdfs[c->count++] = host_dma_device{bus, dev, fn};
         } else {
             reason = "backend-probe-failed";
@@ -412,17 +412,17 @@ static void discover_device(const struct syle_pci_device *v, bool host_boot, voi
 
 static void discover_inventory(const struct syle_pci_inventory *inventory, struct discovery_context *c,
                                void (*visit)(const struct syle_pci_device *, bool, void *)) {
-    struct syle_pci_pt_inv_entry entries[SYLE_PCI_MAX_DEVICES];
+    syle::devmgr::pci_inv_entry entries[SYLE_PCI_MAX_DEVICES];
     const unsigned count = inventory->count < SYLE_PCI_MAX_DEVICES ? inventory->count : SYLE_PCI_MAX_DEVICES;
     for (unsigned i = 0; i < count; ++i) {
-        entries[i] = syle_pci_pt_inv_entry{
+        entries[i] = syle::devmgr::pci_inv_entry{
             inventory->devices[i].bdf,
             inventory->devices[i].class_revision,
             inventory->devices[i].flags,
         };
     }
     struct discover_pass_ctx ctx = {inventory, c, visit};
-    syle_pci_pt_run_discovery_passes(entries, count, SYLE_PCI_BAD_CAPS | SYLE_PCI_AMBIGUOUS_PARENT,
+    syle::devmgr::run_discovery_passes(entries, count, SYLE_PCI_BAD_CAPS | SYLE_PCI_AMBIGUOUS_PARENT,
                                      c->has_boot_controller, c->boot_controller.bus,
                                      c->boot_controller.device, c->boot_controller.function,
                                      discover_pass_visit, &ctx);
