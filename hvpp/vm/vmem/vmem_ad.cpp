@@ -1,3 +1,7 @@
+#include "vmem_ad.hpp"
+
+#include "../../../hv/firmware_accessed_cas.h"
+#include "../../../hv/firmware_dirty_cas.h"
 #include "../../../hv/firmware_dirty_transaction.h"
 #include "../../../hv/firmware_memory.h"
 
@@ -15,6 +19,14 @@ constexpr bool shape(const fwd_plan *p) noexcept {
 }
 
 }  // namespace
+
+fwd_cas_result faa_atomic_cas(uint64_t *p, uint64_t expected, uint64_t desired) {
+    return syle::vmem_cas_pte_bit<UINT64_C(0x20)>(p, expected, desired) ? FWD_CAS_OK : FWD_CAS_CONFLICT;
+}
+
+fwd_cas_result fwd_atomic_cas(uint64_t *p, uint64_t expected, uint64_t desired) {
+    return syle::vmem_cas_pte_bit<UINT64_C(0x40)>(p, expected, desired) ? FWD_CAS_OK : FWD_CAS_CONFLICT;
+}
 
 bool fwd_apply(fwd_state *s, bool exclusive, bool c2, void *ctx, const fwd_ops *o) {
     if (!exclusive || !s || s->failed || s->consumed)

@@ -18,6 +18,15 @@ for retired in (
     os.path.join(hvpp, "mach", "uefi_control_state.h"),
     os.path.join(hvpp, "mach", "mach_ram_adapter.h"),
     os.path.join(hvpp, "mach", "mach_ram_adapter.cpp"),
+    os.path.join(hvpp, "pci_pt_policy.cpp"),
+    os.path.join(hvpp, "vm", "vmem", "firmware_accessed_cas.cpp"),
+    os.path.join(hvpp, "vm", "vmem", "firmware_dirty_cas.cpp"),
+    os.path.join(hvpp, "vm", "vmem", "firmware_dirty_transaction.cpp"),
+    os.path.join(hvpp, "vm", "vmem", "firmware_mmio_memory.cpp"),
+    os.path.join(hvpp, "vm", "vmem", "vmem_regions.cpp"),
+    os.path.join(hvpp, "mach", "firmware_memory.cpp"),
+    os.path.join(hvpp, "mach", "mach_mem_backing.h"),
+    os.path.join(hvpp, "mach", "mach_mem_layout.hpp"),
 ):
     assert not os.path.exists(retired), f"RETIRED FILE RESURRECTED: {retired}"
 
@@ -166,10 +175,12 @@ for opt in -O1 -O2; do
         -c "$root/hvpp/vm/devices/virtio_blk/ram_adapter.cpp" -o "$tmp/ra_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
         -c "$root/hvpp/vm/vmem/firmware_ram_access.cpp" -o "$tmp/fra_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/vmem/vmem_ad.cpp" -o "$tmp/vad_${opt#-}.o"
 
     for obj in "$tmp/closure_${opt#-}.o" "$tmp/memmgr_${opt#-}.o" "$tmp/devmgr_${opt#-}.o" \
                "$tmp/fmb_${opt#-}.o" "$tmp/vmm_mem_${opt#-}.o" "$tmp/fd_${opt#-}.o" \
-               "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o"; do
+               "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o" "$tmp/vad_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1

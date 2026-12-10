@@ -11,7 +11,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/mach/mach_mem.cpp
     ${hvpp}/vm/vmem/firmware_ram_access.cpp
     ${hvpp}/vm/vmem/vmem.cpp
-    ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/mach/firmware_mem_binding.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/hv/host/reference_clock.cpp
@@ -27,7 +26,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/virtio_blk/ram_adapter.cpp
     ${hvpp}/vm/guest_control.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
-    ${hvpp}/mach/firmware_memory.cpp
     ${hvpp}/hv/host/page_resources.cpp
     ${hvpp}/hv/host/host_pool.cpp
     ${hvpp}/hv/host/host_pool_resources.cpp
@@ -108,11 +106,9 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/firmware_tpm_absent.cpp
     ${hvpp}/vm/devices/firmware_tpm_transaction.cpp
     ${hvpp}/vm/devices/firmware_vars_rom.cpp
-    ${hvpp}/vm/vmem/firmware_dirty_transaction.cpp
-    ${hvpp}/vm/vmem/firmware_dirty_cas.cpp
+    ${hvpp}/vm/vmem/vmem_ad.cpp
     ${hvpp}/vm/devices/firmware_vars_dirty.cpp
     ${hvpp}/vm/devices/firmware_vars_dirty_transaction.cpp
-    ${hvpp}/vm/vmem/firmware_accessed_cas.cpp
     ${hvpp}/vm/irq/firmware_apic_accessed.cpp
     ${hvpp}/vm/irq/firmware_apic_accessed_transaction.cpp
     ${hvpp}/vm/irq/firmware_apic_svr_dirty.cpp
@@ -148,7 +144,6 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vcpu/msr.cpp
     ${hvpp}/vm/vcpu/firmware_boot_cpu.cpp
     ${hvpp}/vm/vcpu/firmware_cpu_mode.cpp
-    ${hvpp}/vm/vmem/firmware_mmio_memory.cpp
     ${hvpp}/vm/vmem/mmio_memory.cpp
     ${hvpp}/vm/vcpu/firmware_active_cpu_tsc.cpp
     ${hvpp}/vm/vcpu/microcode_model.cpp
@@ -179,11 +174,9 @@ set_property(SOURCE
     ${hvpp}/mach/mach_mem.cpp
     ${hvpp}/vm/vmem/firmware_ram_access.cpp
     ${hvpp}/vm/vmem/vmem.cpp
-    ${hvpp}/vm/vmem/vmem_regions.cpp
     ${hvpp}/mach/firmware_mem_binding.cpp
     ${hvpp}/vmm_memory.cpp
     ${hvpp}/vm/vmem/firmware_layout.cpp
-    ${hvpp}/mach/firmware_memory.cpp
     ${hvpp}/hv/host/page_resources.cpp
     ${hvpp}/hv/host/host_pool.cpp
     ${hvpp}/hv/host/host_pool_resources.cpp

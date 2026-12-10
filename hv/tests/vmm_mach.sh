@@ -63,7 +63,6 @@ python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -g -fsanitize=ad
     "$root/hvpp/hv/hvcpu.cpp" \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vmem/vmem.cpp" \
-    "$root/hvpp/vm/vmem/vmem_regions.cpp" \
     "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/exit_dispatch.cpp" \

@@ -150,10 +150,9 @@ namespace syle::mach::detail {
     }
 }  // namespace syle::mach::detail
 
-#include "mach_mem_backing.h"
-
 extern "C" {
 #include "../../hv/firmware_memory.h"
+#include "../../hv/mach_profile.h"
 #include "../../hv/pci_mmio_window.h"
 }
 #include "../hv/host/page_resources.h"
@@ -219,6 +218,17 @@ struct hv_ept_pages fwm_table_pages(struct firmware_memory*m){
 static struct hv_ept_view ept_view(struct firmware_memory*m){
  return hv_ept_view{{m,ept_allocate_table,ept_map_page,ept_owns_page},m->tables[0],m->physical_bits,true};
 }
+bool fwm_warm_reset_supported(void) { return syle_mach_active_profile()->win_guest_policy; }
+
+static void fwm_wipe_profile_extras(firmware_memory *m) {
+#ifdef SYLE_FWM_HAS_WIN_MSRS
+    if (m && syle_mach_active_profile()->win_guest_policy)
+        m->win_msrs = {};
+#else
+    (void)m;
+#endif
+}
+
 bool fwm_release(struct firmware_memory*m){
  if(!m)return false;
  if(m->quarantined)return false;
@@ -299,23 +309,7 @@ fail:
  (void)fwm_release(m);return false;
 }
 
-/* All guest vCPUs must be stopped. Keep identity and permissions exact and
- * require single-context INVEPT before the next entry. */
-bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){
- if(!fwm_warm_reset_supported()||!m||!m->prepared||m->quarantined||!code||size!=m->layout.code.size)return false;
- for(unsigned i=0;i<FWM_RAM_PAGES;i++){
-  void *page=map(m,m->ram[i]);if(!page)return false;
-  wipe(page,PAGE);
- }
- unsigned vars_pages=m->layout.vars.size/PAGE;
- for(unsigned i=vars_pages;i<m->flash_pages;i++){
-  void *page=map(m,m->flash[i]);if(!page)return false;
-  bytes(page,code+(i-vars_pages)*PAGE,PAGE);
- }
- fwm_wipe_profile_extras(m);
- return fwm_update_ram_types(m);
-}
-bool fwm_update_ram_types(struct firmware_memory*m){
+extern "C" bool fwm_update_types(struct firmware_memory*m){
  if(!m->prepared||m->quarantined)return false;
  if(m->address_space.update_types)return m->address_space.update_types(m->address_space.context);
  struct hv_ept_view ept=ept_view(m);struct hv_ept_mapping current;
@@ -332,6 +326,23 @@ bool fwm_update_ram_types(struct firmware_memory*m){
  }
 
  return true;
+}
+
+/* All guest vCPUs must be stopped. Keep identity and permissions exact and
+ * require single-context INVEPT before the next entry. */
+bool fwm_warm_reset(struct firmware_memory *m,const uint8_t *code,size_t size){
+ if(!fwm_warm_reset_supported()||!m||!m->prepared||m->quarantined||!code||size!=m->layout.code.size)return false;
+ for(unsigned i=0;i<FWM_RAM_PAGES;i++){
+  void *page=map(m,m->ram[i]);if(!page)return false;
+  wipe(page,PAGE);
+ }
+ unsigned vars_pages=m->layout.vars.size/PAGE;
+ for(unsigned i=vars_pages;i<m->flash_pages;i++){
+  void *page=map(m,m->flash[i]);if(!page)return false;
+  bytes(page,code+(i-vars_pages)*PAGE,PAGE);
+ }
+ fwm_wipe_profile_extras(m);
+ return fwm_update_types(m);
 }
 
 /* Only dedicated PCI apertures may acquire MMIO page tables. */

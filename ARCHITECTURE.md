@@ -295,7 +295,7 @@ EFI 加载器与 boot 层通过 [boot_loader.h](include/syle/boot_loader.h) 协�
 
 | 设计问题 | 源码落点 | 阅读边界 |
 | --- | --- | --- |
-| 内存由谁管理？ | [内核物理内存](krnl/memory.c)、[内核页表](krnl/paging.c)、[VM 地址空间](hvpp/vm/vmem/vmem.hpp)、[固件内存适配](hvpp/mach/firmware_memory.cpp) | 先区分 Syle 自身的地址空间、Guest 可见的物理布局和设备窗口，再追映射关系。 |
+| 内存由谁管理？ | [内核物理内存](krnl/memory.c)、[内核页表](krnl/paging.c)、[VM 地址空间](hvpp/vm/vmem/vmem.hpp)、[固件内存适配](hvpp/mach/mach_mem.cpp) | 先区分 Syle 自身的地址空间、Guest 可见的物理布局和设备窗口，再追映射关系。 |
 | Guest 的磁盘请求落到哪里？ | [virtio-blk](krnl/virtio_blk/)、[M2 磁盘代码](m2/platform/hv/firmware_disk_observe.inc)、[运行器](m2/run.py) | 从 Guest 可见的块设备追到后端，再对照运行器传入的 seed、可写盘和快照参数。 |
 | 多核和嵌套在哪里接入？ | [宿主并行执行](hvpp/hv/host/host_parallel.h)、[AP 启动与运行时](hv/runtime/firmware_runtime.cpp)、[嵌套 VMX 模型](hv/nested_vmx.c)、[嵌套 EPT](hv/nested_ept.c) | 先在构建器确认 host-parallel、vCPU 数量和 nested 的组合，再读相应实现。宿主 CPU、普通 Guest vCPU 和嵌套 Guest 属于不同执行层级。 |
 | Windows 配置在哪里改变虚拟硬件？ | [Windows 平台输入](m2/windows/)、[构建器](m2/build.py)、[Profile 描述](hv/mach_profile.c) | 构建阶段生成 ACPI 数据、选择内核宏与对象；生产 `hvpp/` 保持 Guest OS 无关，仅接收显式配置。 |
