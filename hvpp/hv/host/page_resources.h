@@ -31,7 +31,7 @@ extern "C++" {
 
 
 #ifdef __cplusplus
-namespace syle {
+namespace syle::host {
     class owned_pages final {
         public:
             owned_pages(uint64_t *slots, unsigned bits) noexcept : _slots(slots), _bits(bits) {}
@@ -66,7 +66,7 @@ namespace syle {
             bool &_quarantined;
             uint64_t &_rejected;
     };
-}  // namespace syle
+}  // namespace syle::host
 }
 #endif /* __cplusplus */
 

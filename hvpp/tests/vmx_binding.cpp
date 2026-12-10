@@ -139,7 +139,7 @@ namespace {
         return {&m, {&m, allocate, release, map, wb}, 36, true, capture, read, on, clear, clear, write, clear, off};
     }
 
-    syle::vmx_guest_binding binding(const boot_state &b) {
+    syle::vmx::vmx_guest_binding binding(const boot_state &b) {
         return {&b, b.eptp, owns, prepare};
     }
 }  // namespace
@@ -148,7 +148,7 @@ int main() {
     // Only the hardware implementation is linked: no OS loader or RAM layout.
     machine m;
     lvh_context c{};
-    syle::vmx_session cpu(c);
+    syle::vmx::vmx_session cpu(c);
     auto o = ops(m);
     boot_state first{0x80001e, 0x123450, 0x900000};
     assert(cpu.open(&o, binding(first), 0x80000, 0x400000));
@@ -177,4 +177,5 @@ int main() {
     std::puts(
         "generic VMX binding: independent boot states/EPTs, release retry, prepare rejection and alias quarantine "
         "PASS");
+    return 0;
 }

@@ -72,7 +72,7 @@ namespace syle {
 
     hv_status hvdev::bind_iommu(const iommu_ops &iommu, uint64_t gpa, uint64_t hpa, uint64_t size,
                                 unsigned perms) noexcept {
-        if (!_probed)
+        if (!_probed || _quarantined_dma_count > 0)
             return hv_status::invalid_state;
         if (!iommu.map_dma || !iommu.unmap_dma || !iommu.flush_iotlb || size == 0 || (gpa & 0xfffu) || (hpa & 0xfffu) ||
             (size & 0xfffu) || gpa + size < gpa || hpa + size < hpa)
@@ -103,13 +103,14 @@ namespace syle {
             const bool rolled_unmap = iommu.unmap_dma(iommu.ctx, packed, gpa, size);
             const bool rolled_flush = rolled_unmap && iommu.flush_iotlb(iommu.ctx, packed);
             if (!rolled_flush) {
-                _dma_mappings[free_idx] = {gpa, hpa, size, true, rolled_unmap};
+                _dma_mappings[free_idx] = {gpa, hpa, size, true, rolled_unmap, true};
                 ++_dma_count;
+                ++_quarantined_dma_count;
                 _iommu = iommu;
             }
             return hv_status::hw_fault;
         }
-        _dma_mappings[free_idx] = {gpa, hpa, size, true, false};
+        _dma_mappings[free_idx] = {gpa, hpa, size, true, false, false};
         ++_dma_count;
         _iommu = iommu;
         return hv_status::ok;
@@ -135,12 +136,24 @@ namespace syle {
         auto &m = _dma_mappings[match_idx];
         const uint16_t packed = _bdf.packed();
         if (!m.unmapped) {
-            if (!_iommu.unmap_dma(_iommu.ctx, packed, gpa, size))
+            if (!_iommu.unmap_dma(_iommu.ctx, packed, gpa, size)) {
+                if (!m.quarantined) {
+                    m.quarantined = true;
+                    ++_quarantined_dma_count;
+                }
                 return hv_status::hw_fault;
+            }
             m.unmapped = true;
         }
-        if (!_iommu.flush_iotlb(_iommu.ctx, packed))
+        if (!_iommu.flush_iotlb(_iommu.ctx, packed)) {
+            if (!m.quarantined) {
+                m.quarantined = true;
+                ++_quarantined_dma_count;
+            }
             return hv_status::hw_fault;
+        }
+        if (m.quarantined)
+            --_quarantined_dma_count;
         m = {};
         --_dma_count;
         if (_dma_count == 0)
@@ -159,6 +172,8 @@ namespace syle {
                                     bool masked) noexcept {
         if (!_probed || !table)
             return hv_status::invalid_arg;
+        if (_quarantined_dma_count > 0)
+            return hv_status::invalid_state;
         if (_msix_cap == 0 || _msix_table_size == 0)
             return hv_status::unsupported;
         if (entry >= _msix_table_size)

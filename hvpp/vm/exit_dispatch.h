@@ -117,7 +117,7 @@ extern "C++" {
 #endif
 
 #ifdef __cplusplus
-#include "../hv/backend_ops.hpp"
+#include "../hv/abi/backend_ops.hpp"
 #include "../support/atomic_tx_guard.hpp"
 
 namespace syle {
@@ -135,7 +135,7 @@ namespace syle {
             exit_dispatcher &operator=(exit_dispatcher &&) = delete;
 
             [[nodiscard]] bool bind(const vm_exit_handlers &handlers,
-                                    const hv_backend_ops *backend = nullptr) noexcept {
+                                    const abi::hv_backend_ops *backend = nullptr) noexcept {
                 if (_tx.is_busy() || _tx.is_failed())
                     return false;
                 if (_bound)
@@ -163,7 +163,7 @@ namespace syle {
                 return _bound;
             }
 
-            [[nodiscard]] const hv_backend_ops *backend() const noexcept {
+            [[nodiscard]] const abi::hv_backend_ops *backend() const noexcept {
                 return _backend;
             }
 
@@ -208,7 +208,7 @@ namespace syle {
             }
 
             vm_exit_handlers _handlers{};
-            const hv_backend_ops *_backend{};
+            const abi::hv_backend_ops *_backend{};
             detail::atomic_tx_state _tx{};
             bool _bound{};
     };

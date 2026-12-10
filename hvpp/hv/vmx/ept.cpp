@@ -37,7 +37,7 @@ namespace {
             if (level == 2 && !v.large_pages)
                 return false;
             uint64_t expected{};
-            return syle::ept::leaf(value & address_mask, v.physical_bits, shift(level), value & 7, (value >> 3) & 7,
+            return syle::vmx::ept::leaf(value & address_mask, v.physical_bits, shift(level), value & 7, (value >> 3) & 7,
                                    expected) &&
                    expected == value;
         }
@@ -125,8 +125,8 @@ namespace {
     hv_ept_result modify(hv_ept_view *v, uint64_t gpa, uint64_t size, edit operation, unsigned value) {
         uint64_t sample;
         if (!valid(v) || !range(gpa, size) ||
-            (operation == edit::permissions && !syle::ept::leaf(0, v->physical_bits, 12, value, 6, sample)) ||
-            (operation == edit::type && !syle::ept::leaf(0, v->physical_bits, 12, 1, value, sample)))
+            (operation == edit::permissions && !syle::vmx::ept::leaf(0, v->physical_bits, 12, value, 6, sample)) ||
+            (operation == edit::type && !syle::vmx::ept::leaf(0, v->physical_bits, 12, 1, value, sample)))
             return HV_EPT_INVALID;
         // Missing mappings are rejected before the first modification.
         for (uint64_t off = 0; off < size;) {
@@ -178,7 +178,7 @@ hv_ept_result hv_ept_query(const hv_ept_view *v, uint64_t gpa, hv_ept_mapping *o
 hv_ept_result hv_ept_map(hv_ept_view *v, uint64_t gpa, uint64_t hpa, uint64_t size, unsigned permissions, unsigned type,
                          bool use_large) {
     uint64_t sample;
-    if (!valid(v) || !range(gpa, size) || !syle::ept::leaf(hpa, v->physical_bits, 12, permissions, type, sample) ||
+    if (!valid(v) || !range(gpa, size) || !syle::vmx::ept::leaf(hpa, v->physical_bits, 12, permissions, type, sample) ||
         size > (UINT64_C(1) << v->physical_bits) - hpa)
         return HV_EPT_INVALID;
     for (uint64_t off = 0; off < size;) {
@@ -206,7 +206,7 @@ hv_ept_result hv_ept_map(hv_ept_view *v, uint64_t gpa, uint64_t hpa, uint64_t si
         }
         if (r != HV_EPT_OK)
             return r;
-        if (!syle::ept::leaf(hpa + off, v->physical_bits, shift(level), permissions, type, *entry))
+        if (!syle::vmx::ept::leaf(hpa + off, v->physical_bits, shift(level), permissions, type, *entry))
             return HV_EPT_CORRUPT;
         off += UINT64_C(1) << shift(level);
     }
@@ -225,7 +225,7 @@ hv_ept_result hv_ept_retype(hv_ept_view *v, uint64_t gpa, uint64_t size, unsigne
     return modify(v, gpa, size, edit::type, t);
 }
 
-namespace syle {
+namespace syle::vmx {
     bool ept::initialize(const ept_caps &caps, const hv_ept_pages &pages, const ept_control &control) noexcept {
         if (_initialized || !pages.allocate || !pages.map || !pages.owns || !control.quiescent || !control.invalidate ||
             !control.detached || !control.release_tables || !caps.walk4 || !caps.writeback || !caps.invept ||
@@ -352,4 +352,4 @@ namespace syle {
         _initialized = _used = _dirty = _failed = _closing = _busy = _close_invalidated = false;
         return true;
     }
-}  // namespace syle
+}  // namespace syle::vmx

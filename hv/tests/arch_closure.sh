@@ -166,8 +166,8 @@ for base, exts in sorted(stems.items()):
 
 # Ensure hvpp/hv/ top-level contains only core HV domain primitives (host/* and abi/* live in subdirs)
 hv_top_allowed = {
-    "backend_ops.hpp", "hv.cpp", "hv.hpp", "hv_types.hpp", "hvcpu.cpp", "hvcpu.hpp",
-    "hvdev.cpp", "hvdev.hpp", "hvmem.cpp", "hvmem.hpp", "mmu.hpp",
+    "hv.cpp", "hv.hpp", "hv_types.hpp", "hvcpu.cpp", "hvcpu.hpp",
+    "hvdev.cpp", "hvdev.hpp", "hvmem.cpp", "hvmem.hpp",
 }
 hv_top_actual = {
     fn for fn in os.listdir(os.path.join(hvpp, "hv"))
@@ -179,7 +179,7 @@ EOF
 
 # 2. Freestanding C++20 header closure, bare-metal link (-O1/-O2), and M6 TU audit.
 cat > "$tmp/closure.cpp" << EOF
-#include "$root/hvpp/hv/mmu.hpp"
+#include "$root/hvpp/hv/abi/mmu.hpp"
 #include "$root/hvpp/vm/irq/virq.hpp"
 #include "$root/hvpp/vm/vcpu/cpu_model.hpp"
 #include "$root/hvpp/vm/vcpu/exc_unit.hpp"

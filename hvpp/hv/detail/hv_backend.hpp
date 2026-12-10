@@ -102,14 +102,16 @@ namespace syle::detail {
             }
 
             hv_status bind_pcpu(uint32_t pcpu_id) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 if (_bound_pcpu == static_cast<int32_t>(pcpu_id))
                     return hv_status::ok;
                 if (_bound_pcpu >= 0) {
                     const auto ust = Backend::cpu_unbind(_state);
-                    if (ust != hv_status::ok)
+                    if (ust != hv_status::ok) {
+                        _quarantined = true;
                         return ust;
+                    }
                     _bound_pcpu = -1;
                 }
                 const auto st = Backend::cpu_bind(_state, pcpu_id);
@@ -119,72 +121,75 @@ namespace syle::detail {
             }
 
             hv_status unbind_pcpu() noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 if (_bound_pcpu < 0)
                     return hv_status::ok;
                 const auto st = Backend::cpu_unbind(_state);
-                if (st == hv_status::ok)
-                    _bound_pcpu = -1;
-                return st;
+                if (st != hv_status::ok) {
+                    _quarantined = true;
+                    return st;
+                }
+                _bound_pcpu = -1;
+                return hv_status::ok;
             }
 
             hv_status get_regs(hv_gprs &out) const noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_get_regs(const_cast<typename Backend::cpu_state &>(_state), out);
             }
 
             hv_status set_regs(const hv_gprs &in) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_set_regs(_state, in);
             }
 
             hv_status get_sregs(hv_sregs &out) const noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_get_sregs(const_cast<typename Backend::cpu_state &>(_state), out);
             }
 
             hv_status set_sregs(const hv_sregs &in) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_set_sregs(_state, in);
             }
 
             hv_status get_msr(uint32_t msr, uint64_t &val) const noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_get_msr(const_cast<typename Backend::cpu_state &>(_state), msr, val);
             }
 
             hv_status set_msr(uint32_t msr, uint64_t val) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_set_msr(_state, msr, val);
             }
 
             hv_status set_controls(const hv_cpu_controls &ctrl) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_set_controls(_state, ctrl);
             }
 
             hv_status inject_event(const hv_event &ev) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_inject_event(_state, ev);
             }
 
             hv_status request_irq_window(bool enable) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 return Backend::cpu_request_irq_window(_state, enable);
             }
 
             hv_status run(hv_exit &out_exit) noexcept override {
-                if (!_initialized)
+                if (!_initialized || _quarantined)
                     return hv_status::invalid_state;
                 if (_bound_pcpu < 0)
                     return hv_status::not_bound;
@@ -203,6 +208,10 @@ namespace syle::detail {
                 return Backend::vendor;
             }
 
+            bool quarantined() const noexcept override {
+                return _quarantined;
+            }
+
             typename Backend::cpu_state &state() noexcept {
                 return _state;
             }
@@ -213,12 +222,17 @@ namespace syle::detail {
                     return hv_status::ok;
                 if (_bound_pcpu >= 0) {
                     const auto ust = Backend::cpu_unbind(_state);
-                    if (ust != hv_status::ok)
+                    if (ust != hv_status::ok) {
+                        // Failed unbind may have left hardware state partially torn down:
+                        // quarantine this vCPU so only destroy() retry is permitted.
+                        _quarantined = true;
                         return ust;
+                    }
                     _bound_pcpu = -1;
                 }
                 Backend::cpu_destroy(_state);
                 _initialized = false;
+                _quarantined = false;
                 using state_t = typename Backend::cpu_state;
                 _state.~state_t();
                 return hv_status::ok;
@@ -228,6 +242,7 @@ namespace syle::detail {
             uint32_t _vcpu_id{};
             int32_t _bound_pcpu{-1};
             bool _initialized{};
+            bool _quarantined{};
     };
 
 }  // namespace syle::detail

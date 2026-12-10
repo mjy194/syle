@@ -346,11 +346,18 @@ namespace {
         assert(mem.destroy(host_hv) == syle::hv_status::busy);
         assert(mem.valid() && host_hv.active_mems() == 1u);
 
-        // Failure-retention contract: if cpu_unbind fails during destroy(), retain ownership, slot occupancy,
-        // and hvmem borrow so mem.destroy() still rejects with busy!
+        // Failure-retention + quarantine contract: if cpu_unbind fails during destroy(), retain ownership,
+        // slot occupancy, and hvmem borrow, and isolate cpu0 to cleanup-only (destroy retry) state!
         g_mock.fail_next_unbind = true;
         assert(cpu0.destroy(mem) == syle::hv_status::hw_fault);
-        assert(cpu0.active() && cpu0->bound_pcpu() == 2 && mem.active_vcpus() == 2u);
+        assert(cpu0.active() && cpu0->quarantined() && cpu0->bound_pcpu() == 2 && mem.active_vcpus() == 2u);
+        assert(cpu0->run(ex) == syle::hv_status::invalid_state);
+        assert(cpu0->bind_pcpu(0u) == syle::hv_status::invalid_state);
+        assert(cpu0->unbind_pcpu() == syle::hv_status::invalid_state);
+        assert(cpu0->set_regs(gprs) == syle::hv_status::invalid_state);
+        assert(cpu0->set_controls(ctrl) == syle::hv_status::invalid_state);
+        assert(cpu0->inject_event(ev) == syle::hv_status::invalid_state);
+        assert(cpu0->request_irq_window(true) == syle::hv_status::invalid_state);
         assert(mem.destroy(host_hv) == syle::hv_status::busy);
         assert(g_mock.cpu_destroys == 0u && g_mock.cpu_state_dtors == 0u);
 
@@ -685,22 +692,27 @@ namespace {
         assert(pt.bind_iommu(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
         assert(!pt.iommu_bound() && pt.dma_mapping_count() == 0u);
 
-        // Case B: flush fails and rollback unmap also fails -> retain ownership for retry!
+        // Case B: flush fails and rollback unmap also fails -> retain ownership and quarantine device!
+        uint32_t q_msix_table[16]{};
         dev.fail_flushes = 1u;
         dev.fail_unmaps = 1u;
         assert(pt.bind_iommu(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
-        assert(pt.iommu_bound() && pt.dma_mapping_count() == 1u);
+        assert(pt.iommu_bound() && pt.iommu_quarantined() && pt.dma_mapping_count() == 1u);
+        assert(pt.bind_iommu(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
+        assert(pt.configure_msix(q_msix_table, 0u, 0xfee00000ull, 0x40u, false) == syle::hv_status::invalid_state);
+        assert(pt.quiesce_and_reset(10u) == syle::hv_status::ok);
         assert(pt.unbind_iommu(0x800000u, 0x10000u) == syle::hv_status::ok);
-        assert(!pt.iommu_bound() && pt.dma_mapping_count() == 0u);
+        assert(!pt.iommu_bound() && !pt.iommu_quarantined() && pt.dma_mapping_count() == 0u);
 
-        // Case C: flush fails, rollback unmap succeeds, rollback flush ALSO fails -> retain with unmapped=true!
+        // Case C: flush fails, rollback unmap succeeds, rollback flush ALSO fails -> quarantine with unmapped=true!
         dev.fail_flushes = 2u;
         assert(pt.bind_iommu(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
-        assert(pt.iommu_bound() && pt.dma_mapping_count() == 1u);
+        assert(pt.iommu_bound() && pt.iommu_quarantined() && pt.dma_mapping_count() == 1u);
+        assert(pt.bind_iommu(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
         const uint32_t unmaps_before = dev.iommu_unmaps;
         assert(pt.unbind_iommu(0x800000u, 0x10000u) == syle::hv_status::ok);
         assert(dev.iommu_unmaps == unmaps_before);  // Did not double-call unmap_dma!
-        assert(!pt.iommu_bound() && pt.dma_mapping_count() == 0u);
+        assert(!pt.iommu_bound() && !pt.iommu_quarantined() && pt.dma_mapping_count() == 0u);
 
         // Multi-range DMA mappings, overlap rejection, and busy re-probe guard.
         assert(pt.bind_iommu(iommu, 0x0u, 0x1000000u, 0x200000u, 0x3u) == syle::hv_status::ok);
@@ -720,14 +732,16 @@ namespace {
         assert(pt.unbind_iommu(0x0u, 0x200000u) == syle::hv_status::ok);
         assert(pt.iommu_bound() && pt.dma_mapping_count() == 1u);
 
-        // Simulate IOTLB flush failure on unbind: retry must NOT double-call unmap_dma.
+        // Simulate IOTLB flush failure on unbind: quarantine device and retry must NOT double-call unmap_dma.
         dev.fail_flushes = 1u;
         const uint32_t unmaps_before_retry = dev.iommu_unmaps;
         assert(pt.unbind_iommu(0x400000u, 0x100000u) == syle::hv_status::hw_fault);
-        assert(pt.iommu_bound() && pt.dma_mapping_count() == 1u);
+        assert(pt.iommu_bound() && pt.iommu_quarantined() && pt.dma_mapping_count() == 1u);
+        assert(pt.bind_iommu(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
+        assert(pt.configure_msix(msix_table, 0u, 0xfee00000ull, 0x40u, false) == syle::hv_status::invalid_state);
         assert(dev.iommu_unmaps == unmaps_before_retry + 1u);
         assert(pt.unbind_iommu(0x400000u, 0x100000u) == syle::hv_status::ok);
-        assert(!pt.iommu_bound() && pt.dma_mapping_count() == 0u);
+        assert(!pt.iommu_bound() && !pt.iommu_quarantined() && pt.dma_mapping_count() == 0u);
         assert(dev.iommu_unmaps == unmaps_before_retry + 1u);
 
         // Re-probe succeeds once all IOMMU mappings are unbound.

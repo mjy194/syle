@@ -18,7 +18,7 @@ static bool rd(struct lvh_context *c, uint32_t n, uint64_t *v) {
     return c->owner.read_msr(c->owner.context, n, v);
 }
 
-bool syle::vmx_session::open_cpu(const lvh_ops *o) noexcept {
+bool syle::vmx::vmx_session::open_cpu(const lvh_ops *o) noexcept {
     auto *c = &_state;
     if (!c || !o || !o->intel_vmx || o->physical_bits < 32 || o->physical_bits > 52 || !o->capture || !o->read_msr ||
         !o->vmxon || !o->vmclear || !o->vmptrld || !o->vmwrite || !o->invept || !o->vmxoff || !o->memory.allocate ||
@@ -126,7 +126,7 @@ bool vmx_region_initialize(uint64_t page, uint64_t basic, unsigned physical_bits
     return true;
 }
 
-bool syle::vmx_session::detach_vmcs() noexcept {
+bool syle::vmx::vmx_session::detach_vmcs() noexcept {
     auto *c = &_state;
     if (!c)
         return false;
@@ -145,7 +145,7 @@ bool syle::vmx_session::detach_vmcs() noexcept {
     return true;
 }
 
-bool syle::vmx_session::release_vmcs() noexcept {
+bool syle::vmx::vmx_session::release_vmcs() noexcept {
     auto *c = &_state;
     if (!detach_vmcs())
         return false;
@@ -158,7 +158,7 @@ bool syle::vmx_session::release_vmcs() noexcept {
     return true;
 }
 
-bool syle::vmx_session::quiesce() noexcept {
+bool syle::vmx::vmx_session::quiesce() noexcept {
     auto *c = &_state;
     if (!c)
         return false;
@@ -175,7 +175,7 @@ bool syle::vmx_session::quiesce() noexcept {
     return true;
 }
 
-bool syle::vmx_session::close(bool (*barrier)(void *), void *ctx) noexcept {
+bool syle::vmx::vmx_session::close(bool (*barrier)(void *), void *ctx) noexcept {
     auto *c = &_state;
     if (!quiesce())
         return false;
@@ -202,11 +202,11 @@ bool syle::vmx_session::close(bool (*barrier)(void *), void *ctx) noexcept {
 }
 
 bool lvh_close(struct lvh_context *c) {
-    return c && syle::vmx_session(*c).close();
+    return c && syle::vmx::vmx_session(*c).close();
 }
 
 bool lvh_close_with_barrier(struct lvh_context *c, bool (*barrier)(void *), void *ctx) {
-    return c && barrier && syle::vmx_session(*c).close(barrier, ctx);
+    return c && barrier && syle::vmx::vmx_session(*c).close(barrier, ctx);
 }
 
 bool vmx_vmcs_program_guest(struct lvh_context *c) {
@@ -253,19 +253,19 @@ bool vmx_host_program_return(struct lvh_context *c, uint64_t rsp, uint64_t rip) 
 
 // C callers use the same implementation and authoritative resource record.
 bool lvh_open_cpu(lvh_context *c, const lvh_ops *o) {
-    return c && syle::vmx_session(*c).open_cpu(o);
+    return c && syle::vmx::vmx_session(*c).open_cpu(o);
 }
 
 bool lvh_detach_vmcs(lvh_context *c) {
-    return c && syle::vmx_session(*c).detach_vmcs();
+    return c && syle::vmx::vmx_session(*c).detach_vmcs();
 }
 
 bool lvh_release_vmcs(lvh_context *c) {
-    return c && syle::vmx_session(*c).release_vmcs();
+    return c && syle::vmx::vmx_session(*c).release_vmcs();
 }
 
 bool lvh_quiesce(lvh_context *c) {
-    return c && syle::vmx_session(*c).quiesce();
+    return c && syle::vmx::vmx_session(*c).quiesce();
 }
 
 namespace {
@@ -275,13 +275,13 @@ namespace {
                (allocate || o->memory.allocate) && o->memory.release && o->memory.map && o->memory.writeback;
     }
 
-    bool binding_input(const syle::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip) {
+    bool binding_input(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip) {
         return guest.context && guest.owns_page && guest.prepare && rsp && rip && !(rsp & 15) && canon(rsp) &&
                canon(rip);
     }
 }  // namespace
 
-bool syle::vmx_session::allocate_region(const vmx_guest_binding &guest, uint64_t &page, sg_memory_role role,
+bool syle::vmx::vmx_session::allocate_region(const syle::vmx::vmx_guest_binding &guest, uint64_t &page, sg_memory_role role,
                                         sg_allocate_role_fn allocate) noexcept {
     auto &c = _state;
     auto &memory = c.owner.memory;
@@ -296,7 +296,7 @@ bool syle::vmx_session::allocate_region(const vmx_guest_binding &guest, uint64_t
     return vmx_region_initialize(page, c.basic, c.caps.physical_bits, &memory);
 }
 
-bool syle::vmx_session::open(const lvh_ops *ops, const vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
+bool syle::vmx::vmx_session::open(const lvh_ops *ops, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                              sg_allocate_role_fn allocate) noexcept {
     auto &c = _state;
     c.open_stage = 1;
@@ -339,7 +339,7 @@ fail:
     return false;
 }
 
-bool syle::vmx_session::rebind(const vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
+bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                                sg_allocate_role_fn allocate) noexcept {
     auto &c = _state;
     if (!binding_ops(&c.owner, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||

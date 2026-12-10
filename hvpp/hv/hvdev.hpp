@@ -43,6 +43,10 @@ namespace syle {
                 return _dma_count;
             }
 
+            [[nodiscard]] bool iommu_quarantined() const noexcept {
+                return _quarantined_dma_count > 0;
+            }
+
             [[nodiscard]] pci_bdf bdf() const noexcept {
                 return _bdf;
             }
@@ -66,6 +70,7 @@ namespace syle {
                     uint64_t size{};
                     bool active{};
                     bool unmapped{};
+                    bool quarantined{};
             };
 
             pci_bdf _bdf{};
@@ -74,6 +79,7 @@ namespace syle {
             pci_bar_info _bars[6]{};
             dma_mapping _dma_mappings[kMaxDmaMappings]{};
             size_t _dma_count{};
+            size_t _quarantined_dma_count{};
             uint16_t _msix_table_size{};
             uint8_t _msi_cap{};
             uint8_t _msix_cap{};

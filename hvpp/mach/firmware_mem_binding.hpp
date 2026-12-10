@@ -106,7 +106,7 @@ namespace syle::mach {
             static constexpr unsigned max_mmio_bars = detail::firmware_mmio_bar_limit;
 
             detail::mach_mem _physical;
-            ept _tables;
+            vmx::ept _tables;
             vmem *_logical{};
             void *_platform_ctx;
             const detail::platform_memory_ops &_platform;

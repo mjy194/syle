@@ -35,7 +35,7 @@ namespace {
 
 int main() {
     uint64_t inventory[4]{};
-    syle::owned_pages pages(inventory, 2);
+    syle::host::owned_pages pages(inventory, 2);
     assert(!pages.contains(0) && !pages.record(0) && !pages.record(1));
     // Force a collision and prove later keys remain findable.
     uint64_t collision[2]{};
@@ -63,7 +63,7 @@ int main() {
     sg_memory_ops ops{&a, allocate, nullptr, map, writeback};
     bool quarantined = false;
     uint64_t rejected = 0, slot = 0;
-    syle::page_allocator pool(ops, pages, 36, quarantined, rejected);
+    syle::host::page_allocator pool(ops, pages, 36, quarantined, rejected);
     assert(pool.allocate(slot) == a.bytes && slot == 0x1000 && pages.contains(slot));
     for (unsigned i = 0; i < 4096; ++i)
         assert(a.bytes[i] == 0);
@@ -80,8 +80,8 @@ int main() {
         b.fail_map = failure == 1;
         b.unaligned = failure == 2;
         sg_memory_ops o{&b, allocate, nullptr, map, writeback};
-        syle::owned_pages owned(other, 3);
-        syle::page_allocator independent(o, owned, 36, poison, bad);
+        syle::host::owned_pages owned(other, 3);
+        syle::host::page_allocator independent(o, owned, 36, poison, bad);
         assert(!independent.allocate(token) && token == 0x1000 && owned.contains(token) && !poison);
     }
     const uint64_t invalid_pages[] = {UINT64_C(0x1001), UINT64_C(1) << 36};
@@ -91,25 +91,26 @@ int main() {
         allocator b;
         b.next = invalid;
         sg_memory_ops o{&b, allocate, nullptr, map, writeback};
-        syle::page_allocator invalid_pool(o, syle::owned_pages(other, 2), 36, poison, bad);
+        syle::host::page_allocator invalid_pool(o, syle::host::owned_pages(other, 2), 36, poison, bad);
         assert(!invalid_pool.allocate(token) && poison && bad == invalid && !token && !b.wb && !b.maps);
     }
     uint64_t leaf = 77;
-    assert(syle::ept::leaf(0, 36, 12, 3, 0, leaf) && leaf == 3);
-    assert(syle::ept::leaf(0x200000, 36, 21, 7, 6, leaf) && leaf == 0x2000b7);
+    assert(syle::vmx::ept::leaf(0, 36, 12, 3, 0, leaf) && leaf == 3);
+    assert(syle::vmx::ept::leaf(0x200000, 36, 21, 7, 6, leaf) && leaf == 0x2000b7);
     for (unsigned type = 0; type < 8; ++type) {
         leaf = 77;
-        bool ok = syle::ept::leaf(0x1000, 36, 12, 5, type, leaf);
+        bool ok = syle::vmx::ept::leaf(0x1000, 36, 12, 5, type, leaf);
         assert(ok == (type == 0 || type == 1 || type == 4 || type == 5 || type == 6));
         if (!ok)
             assert(leaf == 77);
     }
     leaf = 77;
-    assert(!syle::ept::leaf(0x1000, 36, 21, 7, 6, leaf) && leaf == 77);
-    assert(!syle::ept::leaf(UINT64_C(1) << 36, 36, 12, 7, 6, leaf) && leaf == 77);
-    assert(!syle::ept::leaf(0x1000, 36, 12, 2, 6, leaf) && leaf == 77);
-    assert(!syle::ept::leaf(0x1000, 36, 12, 4, 6, leaf) && leaf == 77);
+    assert(!syle::vmx::ept::leaf(0x1000, 36, 21, 7, 6, leaf) && leaf == 77);
+    assert(!syle::vmx::ept::leaf(UINT64_C(1) << 36, 36, 12, 7, 6, leaf) && leaf == 77);
+    assert(!syle::vmx::ept::leaf(0x1000, 36, 12, 2, 6, leaf) && leaf == 77);
+    assert(!syle::vmx::ept::leaf(0x1000, 36, 12, 4, 6, leaf) && leaf == 77);
     std::puts(
         "generic pages/EPT: collision/full set, independent owners, retained failures, quarantine before effects, leaf "
         "encoding PASS");
+    return 0;
 }

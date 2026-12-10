@@ -149,7 +149,7 @@ namespace syle {
             }
         }
 
-        constinit const hv_backend_ops g_vmx_backend{
+        constinit const abi::hv_backend_ops g_vmx_backend{
             hv_vendor::intel_vmx,
             "intel-vmx",
             vmx_probe_supported,
@@ -164,42 +164,42 @@ namespace syle {
         constinit const hv::mmu_ops g_ept_mmu_ops{
             [](void *ctx, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype,
                bool large) noexcept {
-                return to_mmu_rc(static_cast<ept *>(ctx)->map(gpa, hpa, sz, perm, mtype, large));
+                return to_mmu_rc(static_cast<vmx::ept *>(ctx)->map(gpa, hpa, sz, perm, mtype, large));
             },
             [](void *ctx, uint64_t gpa, uint64_t sz) noexcept {
-                return to_mmu_rc(static_cast<ept *>(ctx)->unmap(gpa, sz));
+                return to_mmu_rc(static_cast<vmx::ept *>(ctx)->unmap(gpa, sz));
             },
             [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
-                return to_mmu_rc(static_cast<ept *>(ctx)->protect(gpa, sz, perm));
+                return to_mmu_rc(static_cast<vmx::ept *>(ctx)->protect(gpa, sz, perm));
             },
             [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
-                return to_mmu_rc(static_cast<ept *>(ctx)->retype(gpa, sz, mtype));
+                return to_mmu_rc(static_cast<vmx::ept *>(ctx)->retype(gpa, sz, mtype));
             },
             [](const void *ctx, uint64_t gpa, hv::mmu_map &out) noexcept {
                 hv_ept_mapping m{};
-                const auto r = static_cast<const ept *>(ctx)->translate(gpa, m);
+                const auto r = static_cast<const vmx::ept *>(ctx)->translate(gpa, m);
                 if (r == HV_EPT_OK)
                     out = {m.hpa, static_cast<uint8_t>(m.page_shift), static_cast<uint8_t>(m.permissions),
                            static_cast<uint8_t>(m.memory_type)};
                 return to_mmu_rc(r);
             },
-            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->can_edit(); },
-            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->synchronize(); },
-            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->publish(); },
-            [](void *ctx) noexcept { return static_cast<ept *>(ctx)->close(); },
-            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->ready(); },
-            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->failed(); },
-            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->closed(); },
-            [](const void *ctx) noexcept { return static_cast<const ept *>(ctx)->eptp() & ~UINT64_C(0xfff); },
+            [](void *ctx) noexcept { return static_cast<vmx::ept *>(ctx)->can_edit(); },
+            [](void *ctx) noexcept { return static_cast<vmx::ept *>(ctx)->synchronize(); },
+            [](void *ctx) noexcept { return static_cast<vmx::ept *>(ctx)->publish(); },
+            [](void *ctx) noexcept { return static_cast<vmx::ept *>(ctx)->close(); },
+            [](const void *ctx) noexcept { return static_cast<const vmx::ept *>(ctx)->ready(); },
+            [](const void *ctx) noexcept { return static_cast<const vmx::ept *>(ctx)->failed(); },
+            [](const void *ctx) noexcept { return static_cast<const vmx::ept *>(ctx)->closed(); },
+            [](const void *ctx) noexcept { return static_cast<const vmx::ept *>(ctx)->eptp() & ~UINT64_C(0xfff); },
         };
 
     }  // namespace
 
-    const hv_backend_ops &vmx_backend_ops() noexcept {
+    const abi::hv_backend_ops &vmx_backend_ops() noexcept {
         return g_vmx_backend;
     }
 
-    hv::mmu make_ept_mmu(ept &tables) noexcept {
+    hv::mmu make_ept_mmu(vmx::ept &tables) noexcept {
         return hv::mmu(&tables, &g_ept_mmu_ops);
     }
 

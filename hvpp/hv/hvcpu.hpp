@@ -82,6 +82,9 @@ namespace syle {
             [[nodiscard]] virtual hv_vendor backend_vendor() const noexcept {
                 return hv_vendor::unknown;
             }
+            [[nodiscard]] virtual bool quarantined() const noexcept {
+                return false;
+            }
 
             // Legacy C-bank execution interface (preserved during vm/vcpu migration).
             bool bind_native(lvn_context *, fbd_bank *) noexcept;

@@ -1,12 +1,12 @@
 #ifndef SYLE_CORE_HV_HPP
 #define SYLE_CORE_HV_HPP
 
+#include "abi/backend_ops.hpp"
 #include "abi/instance.h"
-#include "backend_ops.hpp"
+#include "abi/mmu.hpp"
 #include "detail/hv_backend.hpp"
 #include "host/host_lane.h"
 #include "hv_types.hpp"
-#include "mmu.hpp"
 
 namespace syle {
 
@@ -24,11 +24,11 @@ namespace syle {
      * point (make_cpu) where the concrete hv_backend template is instantiated. */
     class hv final {
         public:
-            using mmu = hv_mmu;
-            using mmu_rc = hv_mmu_rc;
-            using mmu_map = hv_mmu_map;
-            using mmu_ops = hv_mmu_ops;
-            using phys_ext = hv_phys_ext;
+            using mmu = abi::hv_mmu;
+            using mmu_rc = abi::hv_mmu_rc;
+            using mmu_map = abi::hv_mmu_map;
+            using mmu_ops = abi::hv_mmu_ops;
+            using phys_ext = abi::hv_phys_ext;
             using cpu_factory_fn = hv_status (*)(hvcpu_slot &, uint32_t, hvmem &) noexcept;
 
             hv() noexcept = default;
@@ -174,7 +174,7 @@ namespace syle {
             }
 
             /* Vendor-neutral logical field read/write translated via a backend descriptor. */
-            [[nodiscard]] bool read_lane_field(host_lane_id lane, syle_hw_field field, const hv_backend_ops &backend,
+            [[nodiscard]] bool read_lane_field(host_lane_id lane, syle_hw_field field, const abi::hv_backend_ops &backend,
                                                uint64_t &out) const noexcept {
                 uint32_t native_id = 0;
                 if (!backend.encode_field || !backend.encode_field(field, native_id))
@@ -182,7 +182,7 @@ namespace syle {
                 return read_lane(lane, native_id, out);
             }
 
-            [[nodiscard]] bool write_lane_field(host_lane_id lane, syle_hw_field field, const hv_backend_ops &backend,
+            [[nodiscard]] bool write_lane_field(host_lane_id lane, syle_hw_field field, const abi::hv_backend_ops &backend,
                                                 uint64_t value) const noexcept {
                 uint32_t native_id = 0;
                 if (!backend.encode_field || !backend.encode_field(field, native_id))
@@ -231,7 +231,7 @@ namespace syle {
                 return _lane_ops;
             }
 
-            [[nodiscard]] bool bind_backend(const hv_backend_ops *ops) noexcept {
+            [[nodiscard]] bool bind_backend(const abi::hv_backend_ops *ops) noexcept {
                 if (!ops || ops->vendor == hv_vendor::unknown || !ops->encode_field)
                     return false;
                 if (_backend)
@@ -240,7 +240,7 @@ namespace syle {
                 return true;
             }
 
-            [[nodiscard]] const hv_backend_ops *backend() const noexcept {
+            [[nodiscard]] const abi::hv_backend_ops *backend() const noexcept {
                 return _backend;
             }
 
@@ -325,7 +325,7 @@ namespace syle {
             host_lane_ops _lane_ops{};
             uint32_t _lane_count{};
             bool _lanes_bound{};
-            const hv_backend_ops *_backend{};
+            const abi::hv_backend_ops *_backend{};
             const iommu_ops *_iommu{};
             host_ops _host_ops{};
             hv_caps _caps{};

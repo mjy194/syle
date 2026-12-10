@@ -10,7 +10,7 @@ namespace {
     }
 }  // namespace
 
-namespace syle {
+namespace syle::host {
     bool owned_pages::contains(uint64_t page) const noexcept {
         if (!valid() || !page || (page & (page_size - 1)))
             return false;
@@ -70,30 +70,30 @@ namespace syle {
             bytes[i] = 0;
         return bytes;
     }
-}  // namespace syle
+}  // namespace syle::host
 
 bool hv_page_contains(const uint64_t *slots, unsigned bits, uint64_t page) {
     // Read-only operation; the shared record is also consumed by C callers.
-    return syle::owned_pages(const_cast<uint64_t *>(slots), bits).contains(page);
+    return syle::host::owned_pages(const_cast<uint64_t *>(slots), bits).contains(page);
 }
 
 bool hv_page_record(uint64_t *slots, unsigned bits, uint64_t page) {
-    return syle::owned_pages(slots, bits).record(page);
+    return syle::host::owned_pages(slots, bits).record(page);
 }
 
 void *hv_page_map(const sg_memory_ops *ops, uint64_t page) {
-    return ops ? syle::page_allocator::map(*ops, page) : nullptr;
+    return ops ? syle::host::page_allocator::map(*ops, page) : nullptr;
 }
 
 void *hv_page_allocate(const sg_memory_ops *ops, unsigned bits, uint64_t *slots, unsigned hash_bits, bool *quarantined,
                        uint64_t *rejected, uint64_t *slot) {
     if (!ops || !quarantined || !rejected || !slot)
         return nullptr;
-    return syle::page_allocator(*ops, syle::owned_pages(slots, hash_bits), bits, *quarantined, *rejected)
+    return syle::host::page_allocator(*ops, syle::host::owned_pages(slots, hash_bits), bits, *quarantined, *rejected)
         .allocate(*slot);
 }
 
 bool hv_ept_leaf(uint64_t address, unsigned bits, unsigned shift, unsigned permissions, unsigned memory_type,
                  uint64_t *entry) {
-    return entry && syle::ept::leaf(address, bits, shift, permissions, memory_type, *entry);
+    return entry && syle::vmx::ept::leaf(address, bits, shift, permissions, memory_type, *entry);
 }

@@ -71,12 +71,12 @@ namespace {
         return !p.fail_release;
     }
 
-    bool initialize(syle::ept &e, provider &p, bool large = true) {
+    bool initialize(syle::vmx::ept &e, provider &p, bool large = true) {
         return e.initialize({36, true, true, large, true}, {&p, allocate, map, owns},
                             {&p, stopped, invalidate, detached, release});
     }
 
-    hv_ept_mapping query(syle::ept &e, uint64_t gpa) {
+    hv_ept_mapping query(syle::vmx::ept &e, uint64_t gpa) {
         hv_ept_mapping m{};
         assert(e.translate(gpa, m) == HV_EPT_OK);
         return m;
@@ -84,7 +84,7 @@ namespace {
 
     void tables() {
         provider p;
-        syle::ept e;
+        syle::vmx::ept e;
         assert(initialize(e, p) && !e.ready());
         assert(e.synchronize() && !e.ready());  // Only publish authorizes the first entry.
         assert(e.map(0, 0x400000, 0x400000, 7, 6) == HV_EPT_OK);
@@ -128,7 +128,7 @@ namespace {
     void failures() {
         for (unsigned fail = 1; fail <= 4; ++fail) {
             provider p;
-            syle::ept e;
+            syle::vmx::ept e;
             p.fail_allocate = fail;
             bool opened = initialize(e, p);
             if (fail == 1)
@@ -143,7 +143,7 @@ namespace {
                 assert(!live);
         }
         provider p;
-        syle::ept e;
+        syle::vmx::ept e;
         assert(initialize(e, p));
         assert(e.map(0, 0x400000, 0x200000, 7, 6) == HV_EPT_OK);
         assert(e.publish());
@@ -153,7 +153,7 @@ namespace {
         p.fail_allocate = 0;
         assert(e.close());
         provider bad;
-        syle::ept b;
+        syle::vmx::ept b;
         bad.fail_map = 1;
         assert(!initialize(b, bad));
         bad.fail_map = 0;
@@ -175,7 +175,7 @@ namespace {
 
     void regions() {
         provider p, q;
-        syle::ept e, other;
+        syle::vmx::ept e, other;
         assert(initialize(e, p) && initialize(other, q));
         syle::region_slot slots[8]{}, second[2]{};
         syle::vmem memory(syle::make_ept_mmu(e), slots, 8, &p);

@@ -3,7 +3,7 @@
 
 #include "ept_tables.h"
 
-namespace syle {
+namespace syle::vmx {
     // Four-level EPT and explicit lifetime/synchronization over resident providers.
     // No GPA layout, Guest OS or device policy. Callbacks must not reenter.
     struct ept_control {
@@ -78,4 +78,4 @@ namespace syle {
             ept_control _control{};
             bool _initialized{}, _used{}, _dirty{}, _failed{}, _closing{}, _busy{}, _close_invalidated{};
     };
-}  // namespace syle
+}  // namespace syle::vmx

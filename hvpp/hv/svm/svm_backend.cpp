@@ -116,7 +116,7 @@ namespace syle {
             return msr == SYLE_SVM_MSR_VM_CR || msr == SYLE_SVM_MSR_VM_HSAVE_PA;
         }
 
-        constinit const hv_backend_ops g_svm_backend{
+        constinit const abi::hv_backend_ops g_svm_backend{
             hv_vendor::amd_svm,
             "amd-svm",
             svm_probe_supported,
@@ -130,7 +130,7 @@ namespace syle {
 
     }  // namespace
 
-    const hv_backend_ops &svm_backend_ops() noexcept {
+    const abi::hv_backend_ops &svm_backend_ops() noexcept {
         return g_svm_backend;
     }
 

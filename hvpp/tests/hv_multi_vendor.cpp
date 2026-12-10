@@ -291,7 +291,7 @@ namespace {
     }
 
     void test_passthrough_and_hv_mmu() {
-        syle::ept tables;
+        syle::vmx::ept tables;
         syle::hv::mmu mmu = syle::make_ept_mmu(tables);
         assert(mmu.bound() && mmu.closed() && !mmu.ready() && mmu.root_pa() == 0);
         syle::hv root;

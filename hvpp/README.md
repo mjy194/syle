@@ -21,12 +21,11 @@ hvpp/
 │   ├── hvcpu.hpp / .cpp    统一 vCPU 执行接口、hvcpu_slot、CR/EFER 与 MSR-list 提交（保留 cpu_control_commit 等 C ABI）
 │   ├── hvmem.hpp / .cpp    Stage-2 地址空间接口与物理内存生命周期/消费者释放协调
 │   ├── hvdev.hpp / .cpp    直通物理 PCI 设备原语与 IOMMU 绑定
-│   ├── mmu.hpp / backend_ops.hpp 厂商无关 MMU 句柄与静态后端描述符
 │   ├── detail/hv_backend.hpp 内部 hv_backend concept 与 hvcpu_impl<Backend> 模板
-│   ├── abi/                CPU/退出/事件/嵌套等 C/汇编边界头
-│   ├── host/               物理页、参考时钟、多核并发与 PCI 直通底层原语
-│   ├── vmx/                Intel VT-x/EPT/Nested（含 vmx::backend、vmx_session、vmx_native.cpp、cpu_native.* / cpu_entry.S）
-│   └── svm/                AMD SVM/NPT/Nested（含 svm::backend、vmcb.h、svm_nested_engine）
+│   ├── abi/                CPU/退出/事件/嵌套等 C/汇编边界头，以及 syle::abi 下的 mmu.hpp / backend_ops.hpp
+│   ├── host/               物理页（syle::host）、参考时钟、多核并发与 PCI 直通底层原语
+│   ├── vmx/                Intel VT-x/EPT/Nested（syle::vmx::backend/ept/vmx_session、vmx_native.cpp、cpu_native.* / cpu_entry.S）
+│   └── svm/                AMD SVM/NPT/Nested（syle::svm::backend/nested_engine、vmcb.h）
 ├── mach/                   UEFI 机器装配，不属于硬件虚拟化层
 │   ├── mach.hpp/.cpp       四层显式机器装配器（构建/复位/DMA 优先拆除）
 │   ├── firmware_mem_binding.hpp/.cpp  机器层固件内存与 EPT/vmem 装配（原 memory_binding 归位）

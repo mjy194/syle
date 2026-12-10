@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace syle {
+namespace syle::abi {
 
     enum class hv_mmu_rc : uint8_t {
         ok = 0,
@@ -117,5 +117,5 @@ namespace syle {
             const hv_mmu_ops *_ops{};
     };
 
-}  // namespace syle
+}  // namespace syle::abi
 #endif /* SYLE_HV_MMU_HPP */

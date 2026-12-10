@@ -2,7 +2,7 @@
 #include "../../../hv/arch/x86/vmx/host.h"
 #include "../abi/page_allocator.h"
 
-namespace syle {
+namespace syle::vmx {
     // Trusted boot/platform input; callbacks are synchronous and must not reenter.
     // The backing inventory includes RAM, ROM and translation pages. It remains
     // immutable for this operation. No OS identity or memory layout reaches VMX.
@@ -35,4 +35,4 @@ namespace syle {
             bool allocate_region(const vmx_guest_binding &, uint64_t &, sg_memory_role, sg_allocate_role_fn) noexcept;
             lvh_context &_state;
     };
-}  // namespace syle
+}  // namespace syle::vmx
