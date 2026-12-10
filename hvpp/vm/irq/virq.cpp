@@ -1,4 +1,7 @@
 #include "virq.hpp"
+#include "../../../hv/firmware_irq_receipt.h"
+#include "../../../hv/firmware_irq_native_evidence.h"
+#include "../../../hv/firmware_preemption_resume.h"
 
 namespace syle {
 
@@ -118,3 +121,69 @@ namespace syle {
     }
 
 }  // namespace syle
+
+// --- Folded from firmware_irq_receipt.cpp ---
+fir_result fir_classify(const fir_identity *i, const fir_evidence *e) {
+    if (!i || !e || !i->domain || !i->vmcs || !i->attempt || i->domain != e->observed.domain ||
+        i->vmcs != e->observed.vmcs || i->attempt != e->observed.attempt || e->staged_info != UINT32_C(0x80000020) ||
+        e->native_status != 1 || !e->run_reported_exit || !e->host_restored || !e->profile_admitted ||
+        (e->vectoring & UINT32_C(0x80000000)) || (e->exit_interruption & UINT32_C(0x80000000)))
+        return FIR_UNKNOWN;
+    if (e->reason == UINT32_C(0x80000021) || e->reason == UINT32_C(0x80000022))
+        return FIR_NO_ENTRY;
+    if (e->reason & ~UINT32_C(0xffff))
+        return FIR_UNKNOWN;
+    switch (e->reason) {
+        case 10:
+        case 12:
+        case 14:
+        case 15:
+        case 16:
+        case 28:
+        case 29:
+        case 30:
+        case 31:
+        case 32:
+        case 40:
+        case 55:
+            return FIR_ACCEPTED; /* Instruction exit, after injected event. */
+        case 48:
+            /* SDM28.2.4: EPT during event delivery reports vectoring-valid. Handler
+             * first-instruction fetch is not delivery; nested handlers are possible. */
+            return FIR_ACCEPTED;
+        case 52:
+            /* SDM27.7.4: entry-time expiration exits AFTER event injection, potentially
+             * BEFORE the first guest instruction. Do not reinject for zero execution. */
+            return FIR_ACCEPTED;
+        default:
+            return FIR_UNKNOWN; /* Includes external IRQ, exception/NMI, window7. */
+    }
+}
+
+// --- Folded from firmware_irq_native_evidence.cpp ---
+fir_result fine_classify(const fir_identity *i, const fine_outcome *o) {
+    if (!i || !o || !o->status_sentinel_set)
+        return FIR_UNKNOWN;
+    const fir_evidence *e = &o->evidence;
+    if (!i->domain || !i->vmcs || !i->attempt || i->domain != e->observed.domain || i->vmcs != e->observed.vmcs ||
+        i->attempt != e->observed.attempt || e->staged_info != UINT32_C(0x80000020) || !e->host_restored ||
+        !e->profile_admitted)
+        return FIR_UNKNOWN;
+    if (e->native_status == 0 || e->native_status == 2) {
+        /* Definite native no-entry and restored host, not a delivery receipt. */
+        return o->run_result == LVS_ENTRY_FAILED && !o->exit_fields_read && !e->run_reported_exit && !e->reason &&
+                       !e->vectoring && !e->exit_interruption
+                   ? FIR_NO_ENTRY
+                   : FIR_UNKNOWN;
+    }
+    if (e->native_status != 1 || o->run_result != LVS_EXIT || !o->exit_fields_read)
+        return FIR_UNKNOWN;
+    return fir_classify(i, e);
+}
+
+// --- Folded from firmware_preemption_resume.cpp ---
+bool fpr_resume(uint64_t reason, uint64_t cs, uint64_t flags, uint64_t blocking, uint64_t pending_debug, uint64_t dr7,
+                uint64_t entry_event, uint64_t vectoring) {
+    return (flags & 2u) && !(flags & ~UINT64_C(0x3d7fd7)) && reason == 52 && !(cs & 3u) &&
+           !(flags & (UINT64_C(1) << 8)) && !blocking && !pending_debug && dr7 == 0x400 && !entry_event && !vectoring;
+}

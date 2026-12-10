@@ -47,7 +47,7 @@ sh krnl/tests/firmware_preemption_resume.sh
 > fragments used for the 2026-11-14 `firmware-pause` snapshot were retired on
 > `hv_refactor` (last present at commit `4e66b522`). Current firmware builds use
 > CMake (`cmake/uefi_runtime.cmake` and `hv/cmake/uefi_runtime.cmake`), which
-> compiles `hvpp/vm/vcpu/firmware_pause.cpp`.
+> compiles `hvpp/vm/vcpu/firmware_vcpu_exits.cpp`.
 
 Historically (through commit `4e66b522`), that retired Make target produced
 `efi/build/krnl-firmware-pause.elf` and a distinct `fpause-observer.o`, leaving

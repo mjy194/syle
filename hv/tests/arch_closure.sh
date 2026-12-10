@@ -27,6 +27,39 @@ for retired in (
     os.path.join(hvpp, "mach", "firmware_memory.cpp"),
     os.path.join(hvpp, "mach", "mach_mem_backing.h"),
     os.path.join(hvpp, "mach", "mach_mem_layout.hpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_cpu_profile.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_active_cpu.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_active_cpu_de.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_active_cpu_tsc.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_boot_invlpg.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_cpu_mode.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_cpu_mode_de.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_debug_read.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_tsc_read.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_halt.cpp"),
+    os.path.join(hvpp, "vm", "vcpu", "firmware_pause.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_100m.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_100m_mmio.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_div2to1.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_irq_owner.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_irq_import.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_irq_route.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_irq_session_import.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_irq_receipt.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_irq_native_evidence.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_preemption_resume.cpp"),
+    os.path.join(hvpp, "vm", "irq", "apic_ad_common.hpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_apic_accessed.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_apic_accessed_transaction.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_apic_svr_dirty.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_apic_svr_dirty_transaction.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_irq_cr8.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_irq_cr8_write.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_irq_lvt.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_irq_window.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_irq_delivery.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_timer_session.cpp"),
+    os.path.join(hvpp, "vm", "irq", "firmware_apic_transaction.cpp"),
 ):
     assert not os.path.exists(retired), f"RETIRED FILE RESURRECTED: {retired}"
 
@@ -177,10 +210,15 @@ for opt in -O1 -O2; do
         -c "$root/hvpp/vm/vmem/firmware_ram_access.cpp" -o "$tmp/fra_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
         -c "$root/hvpp/vm/vmem/vmem_ad.cpp" -o "$tmp/vad_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/vcpu/firmware_vcpu_exits.cpp" -o "$tmp/fve_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/vm/irq/apic_ad.cpp" -o "$tmp/aad_${opt#-}.o"
 
     for obj in "$tmp/closure_${opt#-}.o" "$tmp/memmgr_${opt#-}.o" "$tmp/devmgr_${opt#-}.o" \
                "$tmp/fmb_${opt#-}.o" "$tmp/vmm_mem_${opt#-}.o" "$tmp/fd_${opt#-}.o" \
-               "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o" "$tmp/vad_${opt#-}.o"; do
+               "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o" "$tmp/vad_${opt#-}.o" \
+               "$tmp/fve_${opt#-}.o" "$tmp/aad_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1
@@ -216,7 +254,7 @@ for dp, _, fns in os.walk(hvpp):
         elif rel.startswith("vmm/") or rel.startswith("vmm"):
             vmm_srcs.append(rel)
 
-assert len(hv_srcs) >= 35 and len(vm_srcs) > 150 and len(mach_srcs) >= 10 and len(vmm_srcs) >= 5, (
+assert len(hv_srcs) >= 35 and len(vm_srcs) >= 120 and len(mach_srcs) >= 10 and len(vmm_srcs) >= 5, (
     f"Unexpected TU counts: HV={len(hv_srcs)} VM={len(vm_srcs)} Mach={len(mach_srcs)} VMM={len(vmm_srcs)}"
 )
 

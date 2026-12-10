@@ -82,15 +82,10 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/devices/firmware_cmos_memory.cpp
     ${hvpp}/vm/devices/firmware_fwcfg_target.cpp
     ${hvpp}/vm/devices/firmware_fwcfg_transaction.cpp
-    ${hvpp}/vm/irq/firmware_preemption_resume.cpp
     ${hvpp}/vm/devices/firmware_cmos.cpp
     ${hvpp}/vm/devices/rtc.cpp
-    ${hvpp}/vm/vcpu/firmware_active_cpu.cpp
     ${hvpp}/vm/irq/firmware_apic_guard.cpp
-    ${hvpp}/vm/irq/firmware_timer_100m.cpp
-    ${hvpp}/vm/irq/firmware_timer_100m_mmio.cpp
     ${hvpp}/vm/vcpu/events.cpp
-    ${hvpp}/vm/vcpu/firmware_cpu_profile.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hvpp}/hv/host/host_clock_hv.cpp
     ${hvpp}/hv/host/host_clock_native.cpp
@@ -109,47 +104,24 @@ target_sources(syle_hv PRIVATE
     ${hvpp}/vm/vmem/vmem_ad.cpp
     ${hvpp}/vm/devices/firmware_vars_dirty.cpp
     ${hvpp}/vm/devices/firmware_vars_dirty_transaction.cpp
-    ${hvpp}/vm/irq/firmware_apic_accessed.cpp
-    ${hvpp}/vm/irq/firmware_apic_accessed_transaction.cpp
-    ${hvpp}/vm/irq/firmware_apic_svr_dirty.cpp
-    ${hvpp}/vm/irq/firmware_apic_svr_dirty_transaction.cpp
-    ${hvpp}/vm/irq/firmware_timer_div2to1.cpp
+    ${hvpp}/vm/irq/apic_ad.cpp
     ${hvpp}/vm/irq/firmware_clock_apic_transaction.cpp
     ${PROJECT_BINARY_DIR}/fo-rom.S
     ${hvpp}/vm/external_irq.cpp
-    ${hvpp}/vm/irq/firmware_timer_irq_owner.cpp
-    ${hvpp}/vm/irq/firmware_timer_irq_import.cpp
-    ${hvpp}/vm/irq/firmware_timer_irq_route.cpp
     ${hvpp}/vm/irq/firmware_timer_irq_session.cpp
-    ${hvpp}/vm/irq/firmware_timer_irq_session_import.cpp
-    ${hvpp}/vm/irq/firmware_irq_receipt.cpp
-    ${hvpp}/vm/irq/firmware_irq_native_evidence.cpp
-    ${hvpp}/vm/irq/firmware_timer_irq_delivery.cpp
-    ${hvpp}/vm/irq/firmware_irq_window.cpp
     ${hvpp}/vm/irq/firmware_irq_apic.cpp
-    ${hvpp}/vm/irq/firmware_irq_cr8.cpp
-    ${hvpp}/vm/irq/firmware_irq_cr8_write.cpp
-    ${hvpp}/vm/vcpu/firmware_cpu_mode_de.cpp
-    ${hvpp}/vm/vcpu/firmware_active_cpu_de.cpp
-    ${hvpp}/vm/vcpu/firmware_debug_read.cpp
-    ${hvpp}/vm/irq/firmware_irq_lvt.cpp
     ${hvpp}/vm/devices/firmware_cmos_access.cpp
     ${hvpp}/vm/devices/firmware_fwcfg.cpp
-    ${hvpp}/vm/vcpu/firmware_tsc_read.cpp
     ${hvpp}/vm/devices/firmware_pci_probe.cpp
     ${hvpp}/vm/devices/pci_serial.cpp
-    ${hvpp}/vm/vcpu/firmware_halt.cpp
-    ${hvpp}/vm/vcpu/firmware_pause.cpp
+    ${hvpp}/vm/vcpu/firmware_vcpu_exits.cpp
     ${hvpp}/vm/devices/firmware_code_rom.cpp
     ${hvpp}/vm/vcpu/msr.cpp
     ${hvpp}/vm/vcpu/firmware_boot_cpu.cpp
-    ${hvpp}/vm/vcpu/firmware_cpu_mode.cpp
     ${hvpp}/vm/vmem/mmio_memory.cpp
-    ${hvpp}/vm/vcpu/firmware_active_cpu_tsc.cpp
     ${hvpp}/vm/vcpu/microcode_model.cpp
     ${hvpp}/vm/vcpu/cpu_commit.cpp
     ${hvpp}/vm/vcpu/policy.cpp
-    ${hvpp}/vm/vcpu/firmware_boot_invlpg.cpp
     ${hvpp}/vm/vcpu/ext/debug.cpp
     ${hvpp}/vm/devices/linux_port80.cpp
     ${hvpp}/vm/devices/pic/pic04_runtime.cpp
@@ -206,16 +178,11 @@ set_property(SOURCE
     ${hvpp}/vm/devices/firmware_cpuhp_absent.cpp
     ${hvpp}/vm/devices/firmware_cmos_memory.cpp
     ${hvpp}/vm/devices/firmware_fwcfg_target.cpp
-    ${hvpp}/vm/irq/firmware_preemption_resume.cpp
     ${hvpp}/vm/devices/firmware_cmos.cpp
     ${hvpp}/vm/devices/rtc.cpp
-    ${hvpp}/vm/vcpu/firmware_active_cpu.cpp
     ${hvpp}/vm/irq/firmware_apic_guard.cpp
-    ${hvpp}/vm/irq/firmware_timer_100m.cpp
-    ${hvpp}/vm/irq/firmware_timer_100m_mmio.cpp
     ${hvpp}/vm/vmem/guest_mmio_mov.cpp
     ${hvpp}/vm/vcpu/events.cpp
-    ${hvpp}/vm/vcpu/firmware_cpu_profile.cpp
     ${hvpp}/vm/devices/pic/masked.cpp
     ${hvpp}/vm/devices/pio_adapters.cpp
     ${hvpp}/hv/host/host_clock_hv.cpp
@@ -338,7 +305,7 @@ foreach(flag TRACE_L2_CLOCK NESTED_VMX_TIMER)
     endif()
 endforeach()
 if(TRACE_E1_CR8)
-    set_property(SOURCE ${hvpp}/vm/vcpu/firmware_halt.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_TRACE_E1_CR8)
+    set_property(SOURCE ${hvpp}/vm/vcpu/firmware_vcpu_exits.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_TRACE_E1_CR8)
 endif()
 if(NESTED_VMX_TIMER)
     set_property(SOURCE ${hvpp}/hv/vmx/nested/nested_vmx.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX_TIMER)

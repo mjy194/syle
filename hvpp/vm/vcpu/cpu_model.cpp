@@ -1,4 +1,9 @@
 #include "cpu_model.hpp"
+#include "../../../hv/firmware_cpu_profile.h"
+#include "../../../hv/firmware_active_cpu.h"
+#include "../../../hv/firmware_active_cpu_de.h"
+#include "../../../hv/firmware_active_cpu_tsc.h"
+#include "../../../hv/firmware_boot_invlpg.h"
 
 namespace syle {
 
@@ -55,3 +60,76 @@ namespace syle {
     }
 
 }  // namespace syle
+
+
+// --- Firmware CPU profile / active-CPU / boot-INVLPG C bridges ---
+namespace {
+
+constexpr syle::cpu_model kBaseModel{syle::cpu_model_cfg::firmware_base()};
+constexpr syle::cpu_model kApicModel{syle::cpu_model_cfg::firmware_apic()};
+constexpr syle::cpu_model kApicDeModel{syle::cpu_model_cfg::firmware_apic_de()};
+constexpr syle::cpu_model kApicDeTscModel{syle::cpu_model_cfg::firmware_apic_de_tsc()};
+
+syle::host_caps to_caps(const fcp_host *h) noexcept {
+    return {
+        h->max_basic,
+        h->max_extended,
+        h->basic_edx,
+        h->extended_edx,
+        static_cast<uint8_t>(h->physical_bits > 255u ? 255u : h->physical_bits),
+        static_cast<uint8_t>(h->virtual_bits > 255u ? 255u : h->virtual_bits),
+    };
+}
+
+bool query_model(const syle::cpu_model &m, const fcp_host *h, uint32_t leaf, uint32_t sub, fcp_result *out) noexcept {
+    if (!out || !h)
+        return false;
+    syle::cpuid_leaf r{};
+    if (!m.cpuid(to_caps(h), leaf, sub, r))
+        return false;
+    *out = {r.eax, r.ebx, r.ecx, r.edx};
+    return true;
+}
+
+}  // namespace
+
+bool fcp_efer_allowed(uint64_t v) { return kBaseModel.efer_ok(v); }
+bool fcp_supported(const fcp_host *h) { return h && kBaseModel.supported(to_caps(h)); }
+bool fcp_query(const fcp_host *h, uint32_t leaf, uint32_t sub, fcp_result *out) {
+    return query_model(kBaseModel, h, leaf, sub, out);
+}
+
+bool fca_supported(const fcp_host *h) { return h && kApicModel.supported(to_caps(h)); }
+bool fca_query(const fcp_host *h, uint32_t leaf, uint32_t sub, fcp_result *out) {
+    return query_model(kApicModel, h, leaf, sub, out);
+}
+
+bool fcad_supported(const fcp_host *h) { return h && kApicDeModel.supported(to_caps(h)); }
+bool fcad_query(const fcp_host *h, uint32_t leaf, uint32_t sub, fcp_result *out) {
+    return query_model(kApicDeModel, h, leaf, sub, out);
+}
+
+bool fcats_supported(const fcp_host *h) { return h && kApicDeTscModel.supported(to_caps(h)); }
+bool fcats_query(const fcp_host *h, bool source, uint32_t leaf, uint32_t sub, fcp_result *out) {
+    return source && query_model(kApicDeTscModel, h, leaf, sub, out);
+}
+
+bool fbinv_decode(const uint8_t *b, size_t n, unsigned len, const uint64_t regs[16], uint64_t linear) {
+    if (!b || !regs || n < len || ((linear >> 47) != 0 && (linear >> 47) != 0x1ffffu))
+        return false;
+    unsigned at = 0, rex = 0;
+    if (len == 4) {
+        rex = b[at++];
+        if ((rex & 0xf0u) != 0x40u || (rex & 6u))
+            return false;
+    } else if (len != 3) {
+        return false;
+    }
+    if (b[at++] != 0x0f || b[at++] != 1)
+        return false;
+    const uint8_t mod = b[at];
+    const unsigned base = (mod & 7u) + ((rex & 1u) ? 8u : 0u);
+    if ((mod & 0xf8u) != 0x38u || (mod & 7u) == 4u || (mod & 7u) == 5u)
+        return false;
+    return regs[base] == linear;
+}
