@@ -27,6 +27,15 @@ bool syle_firmware_bind_dispatch(struct firmware_vm *);
 
 namespace {
 #if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    alignas(syle::mach::firmware_mem_slot) unsigned char g_firmware_mem_slot_storage[sizeof(syle::mach::firmware_mem_slot)]{};
+    syle::mach::firmware_mem_slot *g_firmware_mem_slot{};
+
+    syle::mach::firmware_mem_slot &firmware_mem_storage() noexcept {
+        if (!g_firmware_mem_slot)
+            g_firmware_mem_slot =
+                ::new (static_cast<void *>(g_firmware_mem_slot_storage)) syle::mach::firmware_mem_slot();
+        return *g_firmware_mem_slot;
+    }
     syle::mach::firmware_mem_binding *mem_binding(const firmware_vm *vm) noexcept {
         return vm ? static_cast<syle::mach::firmware_mem_binding *>(vm->memory_binding) : nullptr;
     }
@@ -34,9 +43,9 @@ namespace {
         if (!vm)
             return false;
         auto *vmm = static_cast<syle::vmm *>(vm->vmm_owner);
-        if (!vmm || !vmm->bind_memory(vm->memory, ops))
+        if (!vmm || !firmware_mem_storage().bind(*vmm, vm->memory, ops))
             return false;
-        vm->memory_binding = vmm->find_memory(vm->memory);
+        vm->memory_binding = syle::mach::find_firmware_memory(*vmm, vm->memory);
         return vm->memory_binding != nullptr;
     }
     bool mem_can_reset(const firmware_vm *vm, bool retained) noexcept {

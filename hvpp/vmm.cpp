@@ -69,12 +69,9 @@ namespace syle {
         return 0;
     }
 
-    int64_t vmm::disable() noexcept {
-        if (_transitioning || _vm._state.busy)
-            return -SYLE_GUEST_EBUSY;
+    int64_t vmm::disable_locked() noexcept {
         if (_phase == HV_INSTANCE_EMPTY || (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
             return 0;
-        detail::busy_scope busy(_transitioning);
         _phase = HV_INSTANCE_DRAINING;
         // Quiesce/stop any running or previously stop-failed (quarantined) guest
         // before revoking passthrough devices so retries can always make progress.
@@ -103,20 +100,35 @@ namespace syle {
         return result;
     }
 
+    int64_t vmm::disable() noexcept {
+        if (_transitioning || _vm._state.busy)
+            return -SYLE_GUEST_EBUSY;
+        if (_phase == HV_INSTANCE_EMPTY || (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
+            return 0;
+        detail::busy_scope busy(_transitioning);
+        return disable_locked();
+    }
+
     int64_t vmm::shutdown() noexcept {
-        const auto result = disable();
+        if (_transitioning || _vm._state.busy)
+            return -SYLE_GUEST_EBUSY;
+        detail::busy_scope busy(_transitioning);
+        const auto result = disable_locked();
         if (result)
             return result;
         uint64_t generation = _vm._state.generation;
         _vm._state = {};
         _vm._state.generation = generation;
         _hv.reset();
-        _phase = HV_INSTANCE_EMPTY;
-        if (auto *b = _memory.get())
-            b->_logical = nullptr;
+        const auto hooks = _memory_hooks;
+        _memory_hooks = {};
+        if (hooks.on_unbind)
+            hooks.on_unbind(hooks.context);
         if (!_vm.unbind_memory())
             __builtin_trap();
-        _memory.reset();
+        if (hooks.on_destroy)
+            hooks.on_destroy(hooks.context);
+        _phase = HV_INSTANCE_EMPTY;
         return 0;
     }
 

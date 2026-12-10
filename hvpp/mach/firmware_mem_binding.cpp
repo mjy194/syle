@@ -1,9 +1,14 @@
 #include "firmware_mem_binding.hpp"
 
 #include "../support/busy_scope.hpp"
+#include "../vmm.hpp"
 
 namespace {
     using syle::mach::firmware_mem_binding;
+    using syle::mach::firmware_mem_slot;
+
+    int drain_firmware_memory(void *context);
+    constinit const hv_instance_service firmware_memory_service{drain_firmware_memory};
 
     bool stopped(void *context) {
         auto &b = *static_cast<firmware_mem_binding *>(context);
@@ -52,7 +57,73 @@ namespace {
     }
 }  // namespace
 
+namespace {
+    int drain_firmware_memory(void *context) {
+        const auto *slot = static_cast<const firmware_mem_slot *>(context);
+        const auto *binding = slot ? slot->get() : nullptr;
+        return binding && binding->closed() ? 0 : 1;
+    }
+}  // namespace
+
 namespace syle::mach {
+
+    int firmware_mem_slot::drain(void *context) {
+        return drain_firmware_memory(context);
+    }
+
+    void firmware_mem_slot::on_unbind(void *context) noexcept {
+        if (auto *slot = static_cast<firmware_mem_slot *>(context))
+            if (auto *binding = slot->_slot.get())
+                binding->_logical = nullptr;
+    }
+
+    void firmware_mem_slot::on_destroy(void *context) noexcept {
+        if (auto *slot = static_cast<firmware_mem_slot *>(context)) {
+            slot->_bound = false;
+            slot->_slot.reset();
+        }
+    }
+
+    bool firmware_mem_slot::bind(vmm &root, firmware_memory *memory,
+                                 const fwm_cpp_lifecycle_ops *ops) noexcept {
+        if (!memory || !ops || !ops->context || !ops->can_release || !ops->can_retain || !ops->quiescent ||
+            !ops->invalidate)
+            return false;
+        auto *binding = _slot.get();
+        const bool fresh = !binding;
+        if (!root.can_bind_memory(fresh))
+            return false;
+        const void *provider = nullptr;
+        if (fresh) {
+            if (_bound || !detail::mach_mem::accepts(*memory))
+                return false;
+            binding = &_slot.construct(*memory, *ops);
+            auto *logical = root.attach_memory(
+                make_ept_mmu(binding->_tables), ops->context, &firmware_memory_service,
+                {&firmware_memory_service, this, &firmware_mem_slot::on_unbind, &firmware_mem_slot::on_destroy},
+                &provider);
+            if (!logical) {
+                _slot.reset();
+                return false;
+            }
+            _bound = true;
+            binding->_logical = logical;
+        } else {
+            if (!_bound || root.memory_owner(&firmware_memory_service) != this || !binding->_physical.owns(memory) ||
+                !binding->_physical.matches(*ops))
+                return false;
+            if (!root.rebind_memory_service(&firmware_memory_service, &firmware_memory_service, this, &provider))
+                return false;
+        }
+        if (!binding->_physical.bind_provider(provider))
+            __builtin_trap();
+        return true;
+    }
+
+    firmware_mem_binding *find_firmware_memory(const vmm &root, const firmware_memory *memory) noexcept {
+        auto *slot = static_cast<firmware_mem_slot *>(root.memory_owner(&firmware_memory_service));
+        return slot ? slot->find(memory) : nullptr;
+    }
 
     bool firmware_mem_binding::prepare(const sg_memory_ops &ops, const void *code, size_t code_size, const void *vars,
                                        size_t vars_size, unsigned bits) noexcept {

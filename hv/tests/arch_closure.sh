@@ -73,11 +73,13 @@ for retired in (
     os.path.join(hvpp, "vm", "devices", "firmware_cmos_memory.cpp"),
     os.path.join(hvpp, "vm", "devices", "firmware_fwcfg_target.cpp"),
     os.path.join(hvpp, "vm", "irq", "firmware_lint0_quiet.cpp"),
+    os.path.join(hvpp, "vmm", "cpu_close.hpp"),
 ):
     assert not os.path.exists(retired), f"RETIRED FILE RESURRECTED: {retired}"
 
 hv_cpps = []
 vm_cpps = []
+vmm_cpps = []
 
 for dp, _, fns in os.walk(hvpp):
     for fn in sorted(fns):
@@ -91,6 +93,8 @@ for dp, _, fns in os.walk(hvpp):
             hv_cpps.append((rel, full))
         elif rel.startswith("vm/") and fn.endswith(".cpp"):
             vm_cpps.append((rel, full))
+        elif rel.startswith(("vmm/", "vmm.", "vmm_")) and fn.endswith(".cpp"):
+            vmm_cpps.append((rel, full))
         with open(full, encoding="utf-8") as fh:
             for i, line in enumerate(fh, 1):
                 assert not re.search(r"\bSYLE_(WINDOWS_GUEST|LINUX_GUEST|M2_WINDOWS|M2_LINUX)\b", line), \
@@ -106,6 +110,9 @@ for dp, _, fns in os.walk(hvpp):
                 elif rel.startswith("vm/"):
                     assert not resolved.startswith(("mach/", "vmm/", "vmm.")), \
                         f"REVERSE DEP (VM->UPPER): {rel}:{i} -> {inc} ({resolved})"
+                elif rel.startswith(("vmm/", "vmm.", "vmm_")):
+                    assert not resolved.startswith("mach/"), \
+                        f"REVERSE DEP (VMM->MACH): {rel}:{i} -> {inc} ({resolved})"
                 assert not (not rel.startswith("compat/") and "compat/" in inc), f"COMPAT LEAK: {rel}:{i} -> {inc}"
                 assert "memory_binding.hpp" not in inc, f"RETIRED GLUE INCLUDE: {rel}:{i} -> {inc}"
 
@@ -132,6 +139,14 @@ for rel, full in vm_cpps:
         dep = os.path.relpath(os.path.normpath(tok), hvpp)
         assert not dep.startswith(("mach/", "vmm/", "vmm.")), \
             f"TRANSITIVE REVERSE DEP (VM->UPPER): {rel} -> {dep}"
+
+for rel, full in vmm_cpps:
+    res = subprocess.run(base_mm + [full], capture_output=True, text=True)
+    assert res.returncode == 0, f"-MM failed for {rel}: {res.stderr}"
+    for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+        dep = os.path.relpath(os.path.normpath(tok), hvpp)
+        assert not dep.startswith("mach/"), \
+            f"TRANSITIVE REVERSE DEP (VMM->MACH): {rel} -> {dep}"
 # Ensure zero .h/.hpp dual-header stems remain in production hvpp/
 stems = {}
 for dp, _, fns in os.walk(hvpp):
@@ -170,7 +185,6 @@ cat > "$tmp/closure.cpp" << EOF
 #include "$root/hvpp/vm/devices/dev_ops.hpp"
 #include "$root/hvpp/vm/devices/fw_devs.hpp"
 #include "$root/hvpp/vm/bus.hpp"
-#include "$root/hvpp/vmm/cpu_close.hpp"
 #include "$root/hvpp/vmm/memmgr.hpp"
 #include "$root/hvpp/vmm/devmgr.hpp"
 #include "$root/hvpp/mach/mach.hpp"

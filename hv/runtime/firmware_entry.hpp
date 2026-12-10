@@ -621,12 +621,6 @@ static bool fmg_detach_ap_tpr_cb(void *c,unsigned id){
  auto *vm=static_cast<struct firmware_vm *>(c);return vcpu_tpr_release(&vm->aps[id-1].execution.tpr,pmm_free_page);
 }
 #endif
-static bool fmg_detach_ap_cpu_cb(void *c,unsigned id){
- auto *vm=static_cast<struct firmware_vm *>(c);
- if(!syle::close_vmm_cpu(static_cast<syle::vmm *>(vm->vmm_owner),id,&vm->aps[id-1].execution.state))return false;
- vm->aps[id-1]=(struct firmware_ap_cpu){};
- return true;
-}
 static void fmg_detach_smp_reset_cb(void *c){
  auto *vm=static_cast<struct firmware_vm *>(c);vm->smp=(__typeof__(vm->smp)){};vm->selected_ap=1;
 }
@@ -639,9 +633,6 @@ static bool fmg_detach_fast_ref_cb(void *c){
 #endif
 static bool fmg_detach_bsp_vmcs_cb(void *c){
  (void)c;return !host_pool.bsp.host.cpu.active||lvh_release_vmcs(&host_pool.bsp.host);
-}
-static bool fmg_detach_bsp_cpu_cb(void *c){
- auto *vm=static_cast<struct firmware_vm *>(c);return syle::close_vmm_cpu(static_cast<syle::vmm *>(vm->vmm_owner),0,&vm->bsp.state);
 }
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_WINDOWS_EXIT_PROFILE) && defined(SYLE_HOST_PARALLEL)
 static bool fmg_detach_msr_lists_cb(void *c){
@@ -665,6 +656,7 @@ static void fmg_detach_gfx_cb(void *c){
 #endif
 static bool fmg_detach_execution(struct firmware_vm *vm){
  struct syle_machine_detach_ops ops{};
+ ops.vm=vm;
  ops.ctx=vm;
 #ifdef SYLE_GUEST_SMP
  ops.vcpu_count=FW_CPU_COUNT;
@@ -683,14 +675,12 @@ static bool fmg_detach_execution(struct firmware_vm *vm){
 #ifdef SYLE_WINDOWS_GUEST
  ops.release_ap_tpr=fmg_detach_ap_tpr_cb;
 #endif
- ops.close_ap_cpu=fmg_detach_ap_cpu_cb;
  ops.reset_smp_state=fmg_detach_smp_reset_cb;
 #endif
 #ifdef SYLE_FAST_REFERENCE
  ops.stop_fast_reference=fmg_detach_fast_ref_cb;
 #endif
  ops.release_bsp_vmcs=fmg_detach_bsp_vmcs_cb;
- ops.close_bsp_cpu=fmg_detach_bsp_cpu_cb;
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_WINDOWS_EXIT_PROFILE) && defined(SYLE_HOST_PARALLEL)
  ops.release_msr_lists=fmg_detach_msr_lists_cb;
 #endif

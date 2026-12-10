@@ -111,6 +111,7 @@ int syle_machine_release(const struct syle_machine_control *);
 int syle_machine_power_menu_key(const struct syle_machine_control *, uint8_t (*ps2_in)(uint16_t), bool *mouse_down);
 
 struct syle_machine_detach_ops {
+    struct firmware_vm *vm;
     void *ctx;
     unsigned vcpu_count;
     void (*report_smp_clock)(void *ctx);
@@ -118,11 +119,9 @@ struct syle_machine_detach_ops {
     void (*drop_nested)(void *ctx);
     bool (*release_aps_host)(void *ctx);
     bool (*release_ap_tpr)(void *ctx, unsigned id);
-    bool (*close_ap_cpu)(void *ctx, unsigned id);
     void (*reset_smp_state)(void *ctx);
     bool (*stop_fast_reference)(void *ctx);
     bool (*release_bsp_vmcs)(void *ctx);
-    bool (*close_bsp_cpu)(void *ctx);
     bool (*release_msr_lists)(void *ctx);
     bool (*release_bsp_tpr)(void *ctx);
     void (*revoke_graphics)(void *ctx);

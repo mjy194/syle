@@ -7,6 +7,7 @@
 #include "../vmm.hpp"
 #else
 extern "C" struct vm_device_state *syle_vm_create_devices(void);
+extern "C" bool syle_test_vmm_close_cpu(void *vmm_owner, unsigned id, struct lvs_state *state);
 #endif
 #include "managed_telemetry.h"
 #include "../support/diag.hpp"
@@ -100,6 +101,15 @@ bool bind_cpu(firmware_vm &vm, firmware_vcpu_execution &cpu, unsigned id, uint64
 #endif
     return firmware_vcpu_bind_state(&cpu) &&
            syle_vcpu_bind_lapic(&cpu.state, &cpu.lapic) && o.bind_arch(&cpu, &page);
+}
+
+bool close_vcpu(firmware_vm &vm, unsigned id, lvs_state *state) {
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    auto *vmm = static_cast<syle::vmm *>(vm.vmm_owner);
+    return vmm && vmm->close_cpu(id, state);
+#else
+    return syle_test_vmm_close_cpu(vm.vmm_owner, id, state);
+#endif
 }
 
 bool prepare_parked_ap(firmware_vm &vm, unsigned id, const syle_machine_assembly &o) {
@@ -793,10 +803,10 @@ int syle_machine_power_menu_key(const syle_machine_control *o, uint8_t (*ps2_in)
 }
 
 bool syle_machine_detach_execution(const syle_machine_detach_ops *ops) {
-    if (!ops || !ops->release_bsp_vmcs || !ops->close_bsp_cpu)
+    if (!ops || !ops->vm || !ops->release_bsp_vmcs)
         return false;
     if (ops->vcpu_count > 1u &&
-        (!ops->release_aps_host || !ops->close_ap_cpu || !ops->reset_smp_state))
+        (!ops->vm->aps || !ops->release_aps_host || !ops->reset_smp_state))
         return false;
     if (ops->report_smp_clock)
         ops->report_smp_clock(ops->ctx);
@@ -806,13 +816,12 @@ bool syle_machine_detach_execution(const syle_machine_detach_ops *ops) {
         ops->drop_nested(ops->ctx);
     if (ops->release_aps_host && !ops->release_aps_host(ops->ctx))
         return false;
-    if (ops->close_ap_cpu) {
-        for (unsigned id = 1u; id < ops->vcpu_count; ++id) {
-            if (ops->release_ap_tpr && !ops->release_ap_tpr(ops->ctx, id))
-                return false;
-            if (!ops->close_ap_cpu(ops->ctx, id))
-                return false;
-        }
+    for (unsigned id = 1u; id < ops->vcpu_count; ++id) {
+        if (ops->release_ap_tpr && !ops->release_ap_tpr(ops->ctx, id))
+            return false;
+        if (!close_vcpu(*ops->vm, id, &ops->vm->aps[id - 1].execution.state))
+            return false;
+        ops->vm->aps[id - 1] = {};
     }
     if (ops->reset_smp_state)
         ops->reset_smp_state(ops->ctx);
@@ -820,7 +829,7 @@ bool syle_machine_detach_execution(const syle_machine_detach_ops *ops) {
         return false;
     if (!ops->release_bsp_vmcs(ops->ctx))
         return false;
-    if (!ops->close_bsp_cpu(ops->ctx))
+    if (!close_vcpu(*ops->vm, 0u, &ops->vm->bsp.state))
         return false;
     if (ops->release_msr_lists && !ops->release_msr_lists(ops->ctx))
         return false;

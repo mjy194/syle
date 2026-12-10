@@ -1,8 +1,8 @@
+#include "../mach/firmware_mem_binding.hpp"
 #include "../mach/mach_mem_api.h"
 #include "../vmm.hpp"
 namespace syle { vmm &management() noexcept; }
 #include "../hv/abi/cpu_abi.h"
-#include "../vmm.hpp"
 
 extern "C" {
     #include "../../hv/core/instance.h"
@@ -15,11 +15,19 @@ extern "C" {
 #include <sys/mman.h>
 
 namespace {
+    alignas(syle::mach::firmware_mem_slot) unsigned char global_slot_storage[sizeof(syle::mach::firmware_mem_slot)]{};
+    syle::mach::firmware_mem_slot *global_slot{};
+
+    syle::mach::firmware_mem_slot &management_slot() noexcept {
+        if (!global_slot)
+            global_slot = ::new (static_cast<void *>(global_slot_storage)) syle::mach::firmware_mem_slot();
+        return *global_slot;
+    }
     syle::mach::firmware_mem_binding *find_mem(const firmware_memory *m) noexcept {
-        return syle::management().find_memory(m);
+        return syle::mach::find_firmware_memory(syle::management(), m);
     }
     bool mem_bind(firmware_memory *m, const fwm_cpp_lifecycle_ops *ops) noexcept {
-        return syle::management().bind_memory(m, ops);
+        return management_slot().bind(syle::management(), m, ops);
     }
     bool mem_can_reset(const firmware_memory *m, bool retained) noexcept {
         auto *b = find_mem(m);
@@ -115,7 +123,7 @@ namespace {
     guards checks{&memory};
 
     int memory_drained() {
-        auto *binding = syle::management().find_memory(&memory);
+        auto *binding = syle::mach::find_firmware_memory(syle::management(), &memory);
         return binding && binding->closed() ? 0 : 1;
     }
 
@@ -297,32 +305,33 @@ int main() {
     // Independent VMMs own independent bindings. VM calls its bound memory
     // directly; a failed close must retain only that root's resources.
     {
+        syle::mach::firmware_mem_slot first_slot, second_slot;
         syle::vmm first(1), second(1);
         guards second_checks{&foreign_memory};
         const fwm_cpp_lifecycle_ops second_ops{&second_checks, can_release, can_retain, quiescent, invalidate};
         assert(first.initialize(1, &backend, &checks, nullptr, nullptr));
         assert(second.initialize(1, &backend, &second_checks, nullptr, nullptr));
-        assert(first.bind_memory(&memory, &lifecycle));
-        assert(second.bind_memory(&foreign_memory, &second_ops));
+        assert(first_slot.bind(first, &memory, &lifecycle));
+        assert(second_slot.bind(second, &foreign_memory, &second_ops));
         auto *first_mem = first.memory();
         auto *second_mem = second.memory();
         assert(first_mem && second_mem && first_mem != second_mem);
-        assert(first.find_memory(&memory)->_physical.query().hv_identity !=
-               second.find_memory(&foreign_memory)->_physical.query().hv_identity);
-        assert(!first.bind_memory(&foreign_memory, &second_ops));
+        assert(syle::mach::find_firmware_memory(first, &memory)->_physical.query().hv_identity !=
+               syle::mach::find_firmware_memory(second, &foreign_memory)->_physical.query().hv_identity);
+        assert(!first_slot.bind(first, &foreign_memory, &second_ops));
         pages._fail_allocate = 2;
         pages._fail_release = 1;
-        assert(!first.find_memory(&memory)->prepare(allocation, code, sizeof code, vars, sizeof vars, 36));
+        assert(!syle::mach::find_firmware_memory(first, &memory)->prepare(allocation, code, sizeof code, vars, sizeof vars, 36));
         assert(pages._live == 1);
         assert(first.shutdown() == -SYLE_GUEST_EQUARANTINED);
         assert(first.memory() == first_mem && pages._live == 1);
         assert(second.shutdown() == 0 && !second.memory());
-        assert(!second.find_memory(&foreign_memory));
+        assert(!syle::mach::find_firmware_memory(second, &foreign_memory));
         pages._fail_release = 0;
-        assert(first.find_memory(&memory)->close() && !pages._live);
+        assert(syle::mach::find_firmware_memory(first, &memory)->close() && !pages._live);
         assert(first.shutdown() == 0 && !first.memory());
         assert(first.initialize(1, &backend, &second_checks, nullptr, nullptr));
-        assert(first.bind_memory(&foreign_memory, &second_ops));
+        assert(first_slot.bind(first, &foreign_memory, &second_ops));
         assert(first.shutdown() == 0);
         reset_allocator();
     }
@@ -332,18 +341,20 @@ int main() {
     // rollback unbind_memory() must succeed when runtime admission is closed and drained.
     {
         struct create_bind_ctx {
+                syle::mach::firmware_mem_slot *slot{};
                 syle::vmm *owner{};
                 firmware_memory *mem{};
                 const fwm_cpp_lifecycle_ops *ops{};
         };
         auto prepare_bind = [](void *raw, uint64_t) -> int {
             auto &c = *static_cast<create_bind_ctx *>(raw);
-            return c.owner->bind_memory(c.mem, c.ops) ? 0 : -1;
+            return c.slot->bind(*c.owner, c.mem, c.ops) ? 0 : -1;
         };
         const guest_backend create_backend{prepare_bind, empty, empty, empty, nullptr, nullptr, nullptr};
 
+        syle::mach::firmware_mem_slot created_slot;
         syle::vmm created(1);
-        create_bind_ctx ctx{&created, &memory, &lifecycle};
+        create_bind_ctx ctx{&created_slot, &created, &memory, &lifecycle};
         assert(created.initialize(1, &create_backend, &ctx, nullptr, nullptr));
         assert(created.enable() == 0);
         const int64_t handle = created.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
@@ -354,8 +365,9 @@ int main() {
 
         // Rollback path inside CREATE -> prepare when HV service slot is already occupied:
         // _vm.bind_memory() succeeds, register_service() fails, and _vm.unbind_memory() rolls back.
+        syle::mach::firmware_mem_slot rollback_slot;
         syle::vmm rollback(1);
-        create_bind_ctx rb_ctx{&rollback, &foreign_memory, &lifecycle};
+        create_bind_ctx rb_ctx{&rollback_slot, &rollback, &foreign_memory, &lifecycle};
         assert(rollback.initialize(1, &create_backend, &rb_ctx, nullptr, nullptr));
         const hv_instance_service dummy_svc{[](void *) -> int { return 0; }};
         const void *hv_id = nullptr;
@@ -403,7 +415,7 @@ int main() {
     checks._reenter = true;
     auto &root = syle::management();
     auto *logical = root.memory();
-    auto *binding = root.find_memory(&memory);
+    auto *binding = syle::mach::find_firmware_memory(root, &memory);
     assert(logical->find(0)->kind == syle::region_kind::ram);
     assert(logical->find(memory.layout.code.base)->permissions == 5);
     assert(logical->find(memory.layout.vars.base)->permissions == 1);

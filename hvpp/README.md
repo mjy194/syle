@@ -5,7 +5,7 @@
 ```
 hvpp/
 ├── vmm.hpp / vmm.cpp        管理根：拥有 HV、VM、memmgr、devmgr，协调启停和回收
-├── vmm/                    VMM 物理内存策略（memmgr）、直通设备管理（devmgr）与窄 CPU 关闭声明（cpu_close）
+├── vmm/                    VMM 物理内存策略（memmgr）与直通设备管理（devmgr）
 ├── vmm_memory.cpp          VMM 内存服务注册
 ├── vmm_cpu.cpp             VMM CPU 绑定与解除
 ├── vm/

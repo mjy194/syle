@@ -2,6 +2,7 @@
 #define SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
 
 #include "../hv/vmx/vmx_backend.hpp"
+#include "../support/object_slot.hpp"
 #include "../vm/vmem/vmem.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,10 @@
 
 extern "C" {
 #include "../../hv/firmware_memory.h"
+}
+
+namespace syle {
+    class vmm;
 }
 
 namespace syle::mach::detail {
@@ -155,6 +160,48 @@ namespace syle::mach {
             bool map_bar(unsigned, uint64_t, uint64_t, size_t, const struct fwm_mmio_hole *, bool, bool) noexcept;
             bool unmap_bar(unsigned) noexcept;
     };
+
+    /* Machine-owned slot binding firmware_mem_binding to a VMM root via generic hooks.
+     * Storage and teardown are private; destruction while borrowed by a VMM traps. */
+    class firmware_mem_slot final {
+        public:
+            firmware_mem_slot() noexcept = default;
+            ~firmware_mem_slot() noexcept {
+                if (_bound)
+                    __builtin_trap();
+            }
+            firmware_mem_slot(const firmware_mem_slot &) = delete;
+            firmware_mem_slot &operator=(const firmware_mem_slot &) = delete;
+            firmware_mem_slot(firmware_mem_slot &&) = delete;
+            firmware_mem_slot &operator=(firmware_mem_slot &&) = delete;
+
+            [[nodiscard]] bool bind(vmm &root, firmware_memory *memory,
+                                    const fwm_cpp_lifecycle_ops *ops) noexcept;
+
+            [[nodiscard]] firmware_mem_binding *find(const firmware_memory *memory) noexcept {
+                auto *binding = _slot.get();
+                return binding && binding->_physical.owns(memory) ? binding : nullptr;
+            }
+
+            [[nodiscard]] firmware_mem_binding *get() noexcept {
+                return _slot.get();
+            }
+
+            [[nodiscard]] const firmware_mem_binding *get() const noexcept {
+                return _slot.get();
+            }
+
+        private:
+            static int drain(void *context);
+            static void on_unbind(void *context) noexcept;
+            static void on_destroy(void *context) noexcept;
+
+            syle::detail::object_slot<firmware_mem_binding> _slot;
+            bool _bound{};
+    };
+
+    [[nodiscard]] firmware_mem_binding *find_firmware_memory(const vmm &root,
+                                                             const firmware_memory *memory) noexcept;
 
 }  // namespace syle::mach
 

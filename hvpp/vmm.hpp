@@ -2,14 +2,20 @@
 #define SYLE_CORE_VMM_HPP
 
 #include "hv/hv.hpp"
-#include "mach/firmware_mem_binding.hpp"
-#include "support/object_slot.hpp"
 #include "vm/vm.hpp"
-#include "vmm/cpu_close.hpp"
 #include "vmm/devmgr.hpp"
 #include "vmm/memmgr.hpp"
 
 namespace syle {
+
+    /* Non-reentrant synchronous teardown hooks invoked strictly inside vmm::shutdown()
+     * under the VMM transition guard before EMPTY is published. */
+    struct memory_binding_hooks {
+            const void *tag{};
+            void *context{};
+            void (*on_unbind)(void *) noexcept {};
+            void (*on_destroy)(void *) noexcept {};
+    };
 
     /* Stable single-VM management root. shutdown must succeed before destruction;
      * a failed close cannot be hidden by a destructor or forgotten C++ handle.
@@ -35,8 +41,15 @@ namespace syle {
 
             [[nodiscard]] bool bind_cpu(unsigned, lvs_state *) noexcept;
             [[nodiscard]] bool close_cpu(unsigned, lvs_state *) noexcept;
-            [[nodiscard]] bool bind_memory(firmware_memory *, const fwm_cpp_lifecycle_ops *) noexcept;
-            [[nodiscard]] mach::firmware_mem_binding *find_memory(const firmware_memory *) noexcept;
+
+            [[nodiscard]] bool can_bind_memory(bool fresh) const noexcept;
+            [[nodiscard]] void *memory_owner(const void *expected_tag) const noexcept {
+                return expected_tag && _memory_hooks.tag == expected_tag ? _memory_hooks.context : nullptr;
+            }
+            [[nodiscard]] vmem *attach_memory(hv::mmu, const void *machine, const hv_instance_service *,
+                                              memory_binding_hooks, const void **provider) noexcept;
+            [[nodiscard]] bool rebind_memory_service(const hv_instance_service *, const void *tag, void *context,
+                                                     const void **provider) noexcept;
 
             /* Scoped component inspection (no raw mutable vm/hv escape hatch). */
             [[nodiscard]] vcpu *cpu(unsigned id) noexcept {
@@ -152,13 +165,14 @@ namespace syle {
                        _vm._state.state != SYLE_GUEST_EMPTY && _vm._state.state != SYLE_GUEST_QUARANTINED;
             }
 
+            [[nodiscard]] int64_t disable_locked() noexcept;
             [[nodiscard]] bool drain_devices_clear() noexcept;
             [[nodiscard]] bool drain_memory_clear() noexcept;
 
             hv _hv{};
             memmgr _memmgr{};
             devmgr _devmgr{};
-            detail::object_slot<mach::firmware_mem_binding> _memory;
+            memory_binding_hooks _memory_hooks{};
             vm _vm{};
             hv_instance_phase _phase{HV_INSTANCE_EMPTY};
             bool _transitioning{};

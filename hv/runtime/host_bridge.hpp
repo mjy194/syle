@@ -266,7 +266,6 @@ extern "C" {
 }
 #include "../../hvpp/mach/mach_mem_api.h"
 #include "../../hvpp/mach/firmware_mem_binding.hpp"
-#include "../../hvpp/vmm/cpu_close.hpp"
 extern "C" {
 #include "../core/firmware_vcpu.h"
 }
