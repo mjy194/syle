@@ -1,5 +1,4 @@
 #include <new>
-#include <stdlib.h>
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
@@ -15,16 +14,23 @@ constinit syle::machine g_constinit_mach;
 
 namespace {
 
+    alignas(syle::vmm) unsigned char g_vmm_pool[2][sizeof(syle::vmm)];
+    bool g_vmm_used[2]{};
+
     struct vmm_box {
-            void *raw{};
+            unsigned slot{2u};
             syle::vmm *ptr{};
 
             explicit vmm_box(uint32_t max_cpus) noexcept {
-                constexpr size_t align = alignof(syle::vmm);
-                constexpr size_t size = ((sizeof(syle::vmm) + align - 1u) / align) * align;
-                raw = ::aligned_alloc(align, size);
-                assert(raw != nullptr);
-                ptr = new (raw) syle::vmm(max_cpus);
+                for (unsigned i = 0; i < 2u; ++i) {
+                    if (!g_vmm_used[i]) {
+                        g_vmm_used[i] = true;
+                        slot = i;
+                        ptr = new (static_cast<void *>(g_vmm_pool[i])) syle::vmm(max_cpus);
+                        return;
+                    }
+                }
+                assert(false && "vmm_box pool exhausted");
             }
 
             ~vmm_box() noexcept {
@@ -32,8 +38,10 @@ namespace {
                     ptr->~vmm();
                     ptr = nullptr;
                 }
-                ::free(raw);
-                raw = nullptr;
+                if (slot < 2u) {
+                    g_vmm_used[slot] = false;
+                    slot = 2u;
+                }
             }
 
             vmm_box(const vmm_box &) = delete;
