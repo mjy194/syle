@@ -4,6 +4,9 @@
 #include <cstring>
 
 #include "../vm/nested/orchestrator.h"
+#include "../hv/vmx/nested/vmx_nested_engine.h"
+#include "../hv/vmx/nested/vmx_nested_glue.h"
+#include "../hv/vmx/nested/vmx_nested_runtime.h"
 
 extern "C" void log_text(const char *) {}
 extern "C" void log_hex(uint64_t) {}
@@ -95,14 +98,14 @@ namespace {
         env.mode[0].ia32e = true;
 
         const syle_vm_nested_config cfg = snapshot_env(&env);
-        const vmx_nested_glue g = syle::vm_nested::orchestrator::build_glue(cfg);
+        const vmx_nested_glue g = syle_vm_nested_build_glue(&cfg);
         assert(g.enabled && g.smp && g.shadow_large && g.virtual_vpid && g.switched_pmu && g.ordering_cache);
         assert(g.virtual_timer && g.cpu_count == 2u && g.physical_bits == 39u);
 
-        const vmx_nested_caps_config caps = syle::vm_nested::orchestrator::build_caps(cfg);
+        const vmx_nested_caps_config caps = syle_vm_nested_build_caps(&cfg);
         assert(caps.windows_profile && caps.vmx_timer_enabled && caps.timer_shift == 5u);
 
-        const vmx_nested_insn_io io = syle::vm_nested::orchestrator::build_insn_io(cfg);
+        const vmx_nested_insn_io io = syle_vm_nested_build_insn_io(&cfg);
         assert(io.l1_vmxe_active && io.l1_ia32e && io.l1_pic_active);
         uint64_t val = 0;
         assert(io.vmcs_read && io.vmcs_read(io.ctx, 0x681eu, &val) && val == 0x681eu);
@@ -209,12 +212,7 @@ template <class T>
 concept can_bind_rvalue = requires(T &&t, vmx_nested_engine &e, syle_nested_ops &o) {
     static_cast<T &&>(t).bind(e, nullptr, nullptr, false, o);
 };
-template <class T>
-concept can_build_insn_io_rvalue = requires(T &&c) {
-    syle::vm_nested::orchestrator::build_insn_io(static_cast<T &&>(c));
-};
 static_assert(!can_bind_rvalue<syle::vm_nested::orchestrator>);
-static_assert(!can_build_insn_io_rvalue<syle_vm_nested_config>);
 
 int main() {
     test_profile_projection_and_caps();

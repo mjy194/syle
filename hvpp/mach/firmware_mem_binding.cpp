@@ -80,6 +80,12 @@ namespace syle::mach {
     void firmware_mem_slot::on_destroy(void *context) noexcept {
         if (auto *slot = static_cast<firmware_mem_slot *>(context)) {
             slot->_bound = false;
+            if (auto *binding = slot->_slot.get()) {
+                // Invoked strictly after vmm::shutdown() unbinds vmem, draining the sole borrowed view.
+                binding->_stage2.revoke_mmu();
+                if (binding->_stage2.release() != hv_status::ok)
+                    __builtin_trap();
+            }
             slot->_slot.reset();
         }
     }
@@ -98,11 +104,25 @@ namespace syle::mach {
             if (_bound || !detail::mach_mem::accepts(*memory))
                 return false;
             binding = &_slot.construct(*memory, *ops);
+            if (binding->_stage2.acquire() != hv_status::ok) {
+                _slot.reset();
+                return false;
+            }
+            hv::mmu mmu{};
+            if (binding->_stage2.borrow_mmu(mmu) != hv_status::ok) {
+                if (binding->_stage2.release() != hv_status::ok)
+                    __builtin_trap();
+                _slot.reset();
+                return false;
+            }
             auto *logical = root.attach_memory(
-                make_ept_mmu(binding->_tables), ops->context, &firmware_memory_service,
+                mmu, ops->context, &firmware_memory_service,
                 {&firmware_memory_service, this, &firmware_mem_slot::on_unbind, &firmware_mem_slot::on_destroy},
                 &provider);
             if (!logical) {
+                binding->_stage2.revoke_mmu();
+                if (binding->_stage2.release() != hv_status::ok)
+                    __builtin_trap();
                 _slot.reset();
                 return false;
             }
@@ -133,8 +153,9 @@ namespace syle::mach {
         if (!_physical.open(ops, code, code_size, vars, vars_size, bits))
             return false;
         _setup_failed = true;
-        if (!_tables.initialize({bits, true, true, true, true}, _platform.table_pages(_platform_ctx),
-                                {this, stopped, invalidate, detached, release_pages}))
+        uint64_t eptp = 0;
+        if (_stage2.init({bits, true, true, true, true}, _platform.table_pages(_platform_ctx),
+                         {this, stopped, invalidate, detached, release_pages}, eptp) != hv_status::ok)
             return false;
 
         detail::memory_region_slice plan[max_static_regions]{};
@@ -153,7 +174,7 @@ namespace syle::mach {
                                 {backing_kind::pages, 0, &_backends[i], resolve, cache_type}}))
                 return false;
         }
-        _platform.publish_eptp(_platform_ctx, _tables.eptp());
+        _platform.publish_eptp(_platform_ctx, eptp);
         _platform.bind_address_space(_platform_ctx, this, ::map_bar, ::unmap_bar, update_types);
         _setup_failed = false;
         return true;
@@ -207,8 +228,12 @@ namespace syle::mach {
         return _physical.warm_reset(code, bytes);
     }
 
+    hv::mmu_rc firmware_mem_binding::translate(uint64_t gpa, hv::mmu_map &out) const noexcept {
+        return _stage2.translate(gpa, out);
+    }
+
     bool firmware_mem_binding::unmap_bar(unsigned slot) noexcept {
-        if (slot >= max_mmio_bars || _setup_failed || !_logical || !_tables.can_edit())
+        if (slot >= max_mmio_bars || _setup_failed || !_logical || !_stage2.can_edit())
             return false;
         while (_bar_counts[slot]) {
             const unsigned i = _bar_counts[slot] - 1;
@@ -222,7 +247,7 @@ namespace syle::mach {
 
     bool firmware_mem_binding::map_bar(unsigned slot, uint64_t gpa, uint64_t hpa, size_t size,
                                        const fwm_mmio_hole *holes, bool large, bool wc) noexcept {
-        if (slot >= max_mmio_bars || _setup_failed || !_logical || !_tables.can_edit())
+        if (slot >= max_mmio_bars || _setup_failed || !_logical || !_stage2.can_edit())
             return false;
         uint64_t old_gpa = 0, old_size = 0;
         const bool had_old = _platform.get_bar(_platform_ctx, slot, old_gpa, old_size);

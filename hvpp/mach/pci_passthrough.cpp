@@ -2,7 +2,8 @@
 #include "../../hv/pci_discovery.h"
 #include "../../hv/pci_pt_model.h"
 #include "../../hv/pci_mmio_window.h"
-#include "../hv/host/pci_pt_hw.h"
+#include <new>
+#include "../hv/hvdev.hpp"
 #include "../vmm/devmgr.hpp"
 #include "../vm/devices/pci_pt_mapping.h"
 #include "../../include/syle/host_dma.h"
@@ -19,7 +20,7 @@ extern "C" bool fwb_kvm_environment(void);
 struct pci_pt_dev {
     bool active, is_xhci;
     uint16_t host_command;
-    struct syle_pci_pt_mmio_obs obs;
+    syle::hvdev::mmio_obs obs;
     unsigned slot, guest_dev, irq_base, irq_count;
     uint8_t bus, dev, fn, phys_msi_cap, phys_msix_cap;
     bool phys_msi_64bit, guest_msi_en;
@@ -39,6 +40,19 @@ static struct {
     unsigned irqs_used;
     struct pci_pt_dev devs[PCI_PT_MAX_DEVS];
 } pt;
+struct pt_hvdev_slot {
+    alignas(syle::hvdev) unsigned char storage[sizeof(syle::hvdev)];
+    bool constructed;
+
+    syle::hvdev &get() noexcept {
+        if (!constructed) {
+            new (storage) syle::hvdev();
+            constructed = true;
+        }
+        return *__builtin_launder(reinterpret_cast<syle::hvdev *>(storage));
+    }
+};
+static constinit pt_hvdev_slot pt_hw[PCI_PT_MAX_DEVS]{};
 extern "C" {
 volatile uint64_t pci_pt_irq_mask;
 volatile uint32_t pci_pt_irq_counts[PCI_PT_IRQS];
@@ -192,21 +206,64 @@ static uint64_t rdmsr(uint32_t msr) {
     return ((uint64_t)hi << 32) | lo;
 }
 
-static uint32_t cfg_read32(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
+static uint32_t cfg_read32(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {
     (void)ctx;
     return pci_r32(bus, dev, fn, off);
 }
-static void cfg_write32(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t value) {
+static void cfg_write32(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t value) noexcept {
     (void)ctx;
     pci_w32(bus, dev, fn, off, value);
 }
-static void cfg_write16(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t value) {
+static void cfg_write16(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t value) noexcept {
     (void)ctx;
     pci_w16(bus, dev, fn, off, value);
 }
-static const struct syle_pci_pt_cfg_ops cfg_ops = {cfg_read32, cfg_write32, cfg_write16};
-static uint8_t find_cap(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t cap_id) {
-    return syle_pci_pt_find_cap(&cfg_ops, NULL, bus, dev, fn, cap_id);
+static const syle::pci_cfg_ops hv_cfg_ops = {nullptr, cfg_read32, cfg_write32, cfg_write16};
+static struct {
+    uint64_t acpi_rsdp;
+    const struct host_dma_device *bdfs;
+    unsigned count;
+    const struct host_dma_range *ranges;
+    unsigned range_count;
+    bool enabled;
+    unsigned bound_count;
+} pt_iommu;
+static bool pt_iommu_map_dma(void *ctx, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept {
+    auto *c = static_cast<decltype(&pt_iommu)>(ctx);
+    if (!c)
+        return false;
+    if (!c->enabled) {
+        if (!host_dma_enable(c->acpi_rsdp, c->bdfs, c->count, c->ranges, c->range_count))
+            return false;
+        c->enabled = true;
+    }
+    ++c->bound_count;
+    return true;
+}
+static bool pt_iommu_unmap_dma(void *ctx, uint16_t, uint64_t, uint64_t) noexcept {
+    auto *c = static_cast<decltype(&pt_iommu)>(ctx);
+    if (!c)
+        return false;
+    if (c->bound_count > 0)
+        --c->bound_count;
+    if (c->bound_count == 0 && c->enabled) {
+        if (!host_dma_disable()) {
+            c->bound_count = 1;
+            return false;
+        }
+        c->enabled = false;
+    }
+    return true;
+}
+static bool pt_iommu_flush_iotlb(void *, uint16_t) noexcept {
+    return true;
+}
+static syle::hvdev &hvdev_for(struct pci_pt_dev *d) noexcept {
+    syle::hvdev &hw = pt_hw[d->slot < PCI_PT_MAX_DEVS ? d->slot : 0u].get();
+    const syle::pci_bdf bdf{0u, d->bus, d->dev, d->fn};
+    if (!hw.attached() || hw.bdf().packed() != bdf.packed() || hw.msi_cap() != d->phys_msi_cap || hw.msix_cap() != d->phys_msix_cap)
+        (void)hw.attach(bdf, hv_cfg_ops, d->phys_msi_cap, d->phys_msix_cap);
+    return hw;
 }
 
 static syle_pci_pt_irq_state irq_state_of(pci_pt_dev *d) {
@@ -238,20 +295,17 @@ static volatile uint32_t *msix_table(struct pci_pt_dev *d) {
     return (volatile uint32_t *)(d->bars[d->msix_table & 7].va + (d->msix_table & ~7u));
 }
 static void mask_interrupts(struct pci_pt_dev *d) {
-    syle_pci_pt_hw_mask_interrupts(&cfg_ops, NULL, d->bus, d->dev, d->fn,
-                                   d->phys_msi_cap, d->phys_msix_cap);
+    hvdev_for(d).mask_interrupts();
 }
 static void sync_interrupts(struct pci_pt_dev *d) {
     const struct syle_pci_pt_irq_state s = irq_state_of(d);
-    syle_pci_pt_hw_sync_interrupts(&cfg_ops, NULL, d->bus, d->dev, d->fn,
-                                   d->phys_msi_cap, d->phys_msi_64bit,
-                                   d->phys_msix_cap, d->phys_msix_count,
-                                   d->phys_msix_cap ? msix_table(d) : NULL,
-                                   pt.host_bsp_apic_id, PCI_PT_HOST_VEC0 + d->irq_base,
-                                   d->irq_count, syle_pci_pt_msix_unmasked_mask(&s),
-                                   d->guest_msix_control, syle_pci_pt_msi_active(&s));
+    hvdev_for(d).sync_interrupts(d->phys_msi_64bit, d->phys_msix_count,
+                                 d->phys_msix_cap ? msix_table(d) : nullptr,
+                                 pt.host_bsp_apic_id, PCI_PT_HOST_VEC0 + d->irq_base,
+                                 d->irq_count, syle_pci_pt_msix_unmasked_mask(&s),
+                                 d->guest_msix_control, syle_pci_pt_msi_active(&s));
 }
-static bool existing_bar_overlap_cb(void *ctx, bool io, uint64_t host, uint64_t size) {
+static bool existing_bar_overlap_cb(void *ctx, bool io, uint64_t host, uint64_t size) noexcept {
     (void)ctx;
     for (unsigned n = 0; n < PCI_PT_MAX_DEVS; n++) if (pt.devs[n].active) {
         for (unsigned j = 0; j < 6; j++) {
@@ -264,9 +318,8 @@ static bool existing_bar_overlap_cb(void *ctx, bool io, uint64_t host, uint64_t 
     return false;
 }
 static bool probe_bars(struct pci_pt_dev *d) {
-    struct syle_pci_pt_probed_bar probed[6];
-    if (!syle_pci_pt_hw_probe_bars(&cfg_ops, NULL, d->bus, d->dev, d->fn,
-                                   probed, existing_bar_overlap_cb, NULL))
+    syle::hvdev::probed_bar probed[6]{};
+    if (hvdev_for(d).probe_bars(probed, existing_bar_overlap_cb, nullptr) != syle::hv_status::ok)
         return false;
     for (unsigned i = 0; i < 6; i++) {
         d->bars[i] = pci_pt_bar{};
@@ -295,9 +348,9 @@ static bool validate_msix(struct pci_pt_dev *d) {
         sizes[i] = d->bars[i].size;
         has_va[i] = d->bars[i].va != NULL;
     }
-    struct syle_pci_pt_msix_layout result;
+    syle::hvdev::msix_layout result{};
     const unsigned remaining = pt.irqs_used < PCI_PT_IRQS ? PCI_PT_IRQS - pt.irqs_used : 0;
-    if (!syle_pci_pt_validate_msix(ctrl, table, pba, sizes, has_va, PCI_PT_MSIX_MAX, remaining, &result))
+    if (!syle::hvdev::validate_msix(ctrl, table, pba, sizes, has_va, PCI_PT_MSIX_MAX, remaining, result))
         return false;
     d->phys_msix_count = result.phys_count;
     d->msix_table = result.table_reg;
@@ -306,7 +359,7 @@ static bool validate_msix(struct pci_pt_dev *d) {
     return true;
 }
 static void prepare_msix(struct pci_pt_dev *d) {
-    syle_pci_pt_hw_prepare_msix(msix_table(d), d->phys_msix_count);
+    syle::hvdev::prepare_msix(msix_table(d), d->phys_msix_count);
     for (unsigned i=0;i<d->irq_count;i++) d->msix[i].control=1;
 }
 /* A failed reset cannot be rolled back by restoring PCI config registers.
@@ -324,14 +377,17 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     d->slot=slot;d->guest_dev=guest_dev;d->bus=bus;d->dev=dev;d->fn=fn;
     d->is_xhci=is_xhci;d->irq_base=pt.irqs_used;d->irq_count=1;
     d->obs.is_nvme=syle::devmgr::is_nvme(pci_r32(bus,dev,fn,8)>>8);
-    d->phys_msi_cap=find_cap(bus,dev,fn,5);
-    d->phys_msix_cap=find_cap(bus,dev,fn,0x11);
+    syle::hvdev &hw = pt_hw[slot].get();
+    if (hw.attach({0u, bus, dev, fn}, hv_cfg_ops) != syle::hv_status::ok)
+        return false;
+    d->phys_msi_cap = hw.msi_cap();
+    d->phys_msix_cap = hw.msix_cap();
     if ((!d->phys_msi_cap && !d->phys_msix_cap) || pt.irqs_used==PCI_PT_IRQS ||
         d->phys_msi_cap>0xe8 || d->phys_msix_cap>0xf4) return false;
     if(d->phys_msi_cap) d->phys_msi_64bit=!!(pci_r16(bus,dev,fn,d->phys_msi_cap+2)&0x80);
-    struct syle_pci_pt_saved_cfg saved;
-    syle_pci_pt_hw_save_cfg(&cfg_ops,NULL,bus,dev,fn,d->phys_msi_cap,d->phys_msix_cap,&saved);
-    syle_pci_pt_wake_to_d0(&cfg_ops,NULL,bus,dev,fn);
+    syle::hvdev::saved_cfg saved{};
+    hw.save_cfg(saved);
+    hw.wake_to_d0();
     mask_interrupts(d);
     pci_w16(bus,dev,fn,4,(saved.command|0x400u)&~7u);
     if (!probe_bars(d) || (d->phys_msix_cap && !validate_msix(d))) goto restore;
@@ -340,7 +396,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     pci_w16(bus,dev,fn,4,0x402);
     if (is_xhci) {
         if(!d->bars[0].va || d->bars[0].size<0x20u)goto restore;
-        if(!syle_pci_pt_xhci_clean_reset(d->bars[0].va,d->bars[0].size)){
+        if(!syle::hvdev::xhci_clean_reset(d->bars[0].va,d->bars[0].size)){
             mask_interrupts(d);
             pci_w16(bus,dev,fn,4,0x400);
             reset_failed_bdfs[reset_failed_count++]=bdf;
@@ -357,7 +413,7 @@ static bool probe_one_device(unsigned slot, unsigned guest_dev,
     log_text(" vectors=");log_hex(d->irq_count);log_text("\n");
     return true;
 restore:
-    syle_pci_pt_hw_restore_cfg(&cfg_ops,NULL,bus,dev,fn,&saved);
+    hw.restore_cfg(saved);
     return false;
 }
 static struct syle_pci_inventory host_pci_inventory;
@@ -476,10 +532,24 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
 #endif
     };
     pt.any_active = true; /* Retain partial setup until teardown succeeds. */
-    if (!host_dma_enable(acpi_rsdp, discovery.bdfs, count, ranges, sizeof ranges / sizeof ranges[0])) {
-        log_text("PCI_PT.SKIP VT-d init failed\n");
-        (void)pci_pt_shutdown();
-        return false;
+    pt_iommu.acpi_rsdp = acpi_rsdp;
+    pt_iommu.bdfs = discovery.bdfs;
+    pt_iommu.count = count;
+    pt_iommu.ranges = ranges;
+    pt_iommu.range_count = sizeof ranges / sizeof ranges[0];
+    pt_iommu.enabled = false;
+    pt_iommu.bound_count = 0;
+    const syle::iommu_ops iommu_ops{&pt_iommu, pt_iommu_map_dma, pt_iommu_unmap_dma, pt_iommu_flush_iotlb};
+    for (unsigned i = 0; i < PCI_PT_MAX_DEVS; i++) {
+        struct pci_pt_dev *d = &pt.devs[i];
+        if (!d->active)
+            continue;
+        if (hvdev_for(d).bind_iommu(iommu_ops, 0u, mem->ram[0], FWM_RAM_SIZE, 3u) !=
+            syle::hv_status::ok) {
+            log_text("PCI_PT.SKIP VT-d init failed\n");
+            (void)pci_pt_shutdown();
+            return false;
+        }
     }
 
     uint64_t apic_base=rdmsr(0x1b);
@@ -743,7 +813,7 @@ bool pci_pt_access(uint64_t address,unsigned width,bool io,bool write,uint64_t *
                 if(write) mmio_write(b->va+offset,width,*value);
                 else *value=mmio_read(b->va+offset,width);
             }
-            if(ok)syle_pci_pt_observe_mmio(&d->obs,index,offset,width,write,*value);
+            if(ok)syle::hvdev::observe_mmio(d->obs,index,offset,width,write,*value);
         }
     }
     unlock_pt();return ok;
@@ -776,7 +846,7 @@ void pci_pt_log_status(void) {
         uint64_t native_bars = 0;
         for (unsigned j = 0; j < 6; j++) if (d->bars[j].mapped) native_bars |= 1u << j;
         const struct syle_pci_pt_irq_state s = irq_state_of(d);
-        const struct syle_pci_pt_status_snapshot snap = {
+        const syle::hvdev::status_snapshot snap = {
             .slot = i,
             .bdf = (uint16_t)((d->bus << 8) | (d->dev << 3) | d->fn),
             .irq_count = d->irq_count,
@@ -791,7 +861,7 @@ void pci_pt_log_status(void) {
             .native_bar_mask = native_bars,
             .obs = &d->obs,
         };
-        syle_pci_pt_format_device_status(&snap, log_text, log_hex);
+        syle::hvdev::format_device_status(snap, log_text, log_hex);
     }
     host_dma_log_status();
 }
@@ -799,8 +869,7 @@ bool pci_pt_quiesce_restart(void) {
     for(unsigned i=0;i<PCI_PT_MAX_DEVS;i++) {
         struct pci_pt_dev *d=&pt.devs[i];
         if(!d->active) continue;
-        if (!syle_pci_pt_hw_quiesce_device(&cfg_ops, NULL, d->bus, d->dev, d->fn,
-                                           d->phys_msi_cap, d->phys_msix_cap, 5000000u))
+        if (hvdev_for(d).quiesce(5000000u) != syle::hv_status::ok)
             return false;
         d->guest_cmd &= ~4u;
         d->guest_msi_en=false;d->guest_msix_control=0;d->pending=0;
@@ -815,7 +884,23 @@ bool pci_pt_shutdown(void) {
     /* Also used during partial initialization. Never disable DMA remapping
      * while one of our devices can still bus-master into guest memory. */
     if(!pci_pt_quiesce_restart()) return false;
+#ifdef __cplusplus
+    for (unsigned i = 0; i < PCI_PT_MAX_DEVS; i++) {
+        struct pci_pt_dev *d = &pt.devs[i];
+        if (!d->active)
+            continue;
+        syle::hvdev &hw = hvdev_for(d);
+        if (hw.iommu_bound() && hw.unbind_iommu(0u, FWM_RAM_SIZE) != syle::hv_status::ok)
+            return false;
+    }
+    if ((pt_iommu.enabled || host_dma_active()) && !host_dma_disable())
+        return false;
+    pt_iommu.enabled = false;
+    pt_iommu.bound_count = 0;
+#else
+    /* Extracted and compiled as C11 by krnl/tests/host_dma_lifecycle.sh. */
     if(!host_dma_disable()) return false;
+#endif
     for(unsigned i=0;i<PCI_PT_MAX_DEVS;i++) pt.devs[i].active=false;
     pt.any_active=false;pt.irqs_used=0;
     return true;

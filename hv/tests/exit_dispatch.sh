@@ -5,7 +5,7 @@ root=$(CDPATH= cd -- "$here/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 python3 "$root/tools/host_cc.py" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    "$root/hvpp/vm/vm.cpp" \
+    "$root/hvpp/hv/hvcpu.cpp" "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/exit_dispatch.cpp" \

@@ -151,6 +151,9 @@ bool vmx_nested_glue_device_access(const struct vmx_nested_glue *g,
                                    struct nested_l1_context *ctx,
                                    uint64_t base,
                                    const struct vmx_nested_device_access_ops *ops);
+struct vmx_nested_caps_config syle_vm_nested_build_caps(const struct syle_nested_config *cfg);
+struct vmx_nested_glue syle_vm_nested_build_glue(const struct syle_nested_config *cfg);
+struct vmx_nested_insn_io syle_vm_nested_build_insn_io(const struct syle_nested_config *cfg);
 #ifdef __cplusplus
 }
 #endif

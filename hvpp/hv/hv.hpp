@@ -38,6 +38,15 @@ namespace syle {
             hv(hv &&) = delete;
             hv &operator=(hv &&) = delete;
 
+            /* Probe capabilities for a specific hardware backend. */
+            template <detail::hv_backend Backend>
+            [[nodiscard]] static hv_status probe(hv_caps &caps) noexcept {
+                return Backend::probe(caps);
+            }
+
+            /* Platform diagnostic capability probe (vendor-neutral kernel entry). */
+            static void probe_platform() noexcept;
+
             /* Unified host/backend initialization (binds Backend's driver, MMU, and make_cpu factory). */
             template <detail::hv_backend Backend>
             [[nodiscard]] hv_status init_backend(const host_ops &ops) noexcept {

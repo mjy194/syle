@@ -40,7 +40,8 @@ namespace syle {
                 static hv_status enable_pcpu(uint32_t pcpu_id) noexcept;
                 static hv_status disable_pcpu(uint32_t pcpu_id) noexcept;
 
-                static hv_status mmu_init(uint16_t space_id, uint64_t &root_pa, uint64_t &root_token) noexcept;
+                static hv_status mmu_init(const host_ops &ops, const hv_caps &caps, uint16_t space_id,
+                                          uint64_t &root_pa, uint64_t &root_token) noexcept;
                 static hv_status mmu_destroy(uint64_t root_pa) noexcept;
                 static hv_status mmu_map(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size,
                                          mem_perm perm) noexcept;
@@ -49,7 +50,7 @@ namespace syle {
                 static hv_status mmu_flush(uint16_t space_id, uint64_t root_token) noexcept;
 
                 static hv_status cpu_init(cpu_state &cpu, uint32_t vcpu_id, uint64_t root_token) noexcept;
-                static void cpu_destroy(cpu_state &cpu) noexcept;
+                static hv_status cpu_destroy(cpu_state &cpu) noexcept;
                 static hv_status cpu_bind(cpu_state &cpu, uint32_t pcpu_id) noexcept;
                 static hv_status cpu_unbind(cpu_state &cpu) noexcept;
                 static hv_status cpu_get_regs(cpu_state &cpu, hv_gprs &out) noexcept;

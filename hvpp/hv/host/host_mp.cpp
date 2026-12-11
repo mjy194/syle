@@ -8,6 +8,7 @@ extern "C" {
 #include "host_parallel.h"
 #include "host_pool.h"
 #include "../vmx/cpu_native.h"
+#include "../vmx/vmx_backend.hpp"
 #ifdef SYLE_NESTED_VMX
 #include "../vmx/nested/vmx_nested_batch.h"
 #endif
@@ -19,6 +20,40 @@ extern "C" {
 }
 
 #define host_pool (syle::host_pool())
+
+namespace {
+    bool vmx_pcpu_vmread(void *ctx, uint32_t field, uint64_t *out) noexcept {
+        return lvb_read(static_cast<lvb_context *>(ctx), field, out);
+    }
+
+    bool open_vmx_pcpu(uint32_t pcpu_id, firmware_cpu_session &sess) noexcept {
+        const syle::vmx::backend::pcpu_transport transport{
+            &sess.host,
+            &sess.ops,
+            &sess.backend,
+            vmx_pcpu_vmread,
+            nullptr,
+        };
+        if (syle::vmx::backend::register_pcpu(pcpu_id, transport) != syle::hv_status::ok)
+            return false;
+        if (syle::vmx::backend::enable_pcpu(pcpu_id) != syle::hv_status::ok) {
+            // Detach immediately if no VMXON/VMCS page remains; otherwise keep registered
+            // so explicit close_vmx_pcpu() can reclaim the retained hardware state.
+            (void)syle::vmx::backend::unregister_pcpu(pcpu_id);
+            return false;
+        }
+        return true;
+    }
+
+    bool close_vmx_pcpu(uint32_t pcpu_id, firmware_cpu_session &sess) noexcept {
+        const auto dis = syle::vmx::backend::disable_pcpu(pcpu_id);
+        if (dis == syle::hv_status::unsupported)
+            return lvh_close(&sess.host);
+        if (dis != syle::hv_status::ok)
+            return false;
+        return syle::vmx::backend::unregister_pcpu(pcpu_id) == syle::hv_status::ok;
+    }
+}  // namespace
 #ifdef SYLE_HOST_PARALLEL
 #define FMP_HOST_CPUS host_pool.count
 
@@ -74,7 +109,9 @@ static bool fmp_acquire_ap(struct fmp_cpu *ap) {
         return false;
     __asm__ volatile("mov %0,%%cr4" ::"r"(cr4) : "memory");
     ap->session.control.vmxe_changed = true;
-    if (!lvh_open_cpu(&ap->session.host, &ap->session.ops))
+    static_assert(1u + HOST_AP_LIMIT <= syle::vmx::backend::kMaxPcpus, "HOST_AP_LIMIT exceeds vmx::backend::kMaxPcpus");
+    const uint32_t pcpu_id = static_cast<uint32_t>(ap - host_pool.aps) + 1u;
+    if (!open_vmx_pcpu(pcpu_id, ap->session))
         return false;
     __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
     const struct lvp_caps *bsp = &host_pool.bsp.host.caps, *caps = &ap->session.host.caps;
@@ -103,7 +140,9 @@ static bool fmp_hp_release(void *c) {
 }
 
 static bool fmp_hp_close(void *c) {
-    return lvh_close(&((struct fmp_cpu *)c)->session.host);
+    auto *ap = static_cast<struct fmp_cpu *>(c);
+    const uint32_t pcpu_id = static_cast<uint32_t>(ap - host_pool.aps) + 1u;
+    return close_vmx_pcpu(pcpu_id, ap->session);
 }
 
 static bool fmp_hp_reset(void *c) {
@@ -698,7 +737,7 @@ namespace {
             return false;
         if (host_pool.bsp.control.vmxe_changed && !control_intact(dirty))
             return false;
-        if (!lvh_close(&host_pool.bsp.host))
+        if (!close_vmx_pcpu(0u, host_pool.bsp))
             return false;
         if (host_pool.bsp.control.vmxe_changed) {
             uint64_t restored;
@@ -752,7 +791,7 @@ namespace {
         if (!lvb_bind(&host_pool.bsp.backend, &c.memory, &host_pool.bsp.ops))
             return false;
 #endif
-        return enable(c.native) && lvh_open_cpu(&host_pool.bsp.host, &host_pool.bsp.ops);
+        return enable(c.native) && open_vmx_pcpu(0u, host_pool.bsp);
     }
 #ifdef SYLE_HOST_PARALLEL
     bool acquire_ap(void *, unsigned id) {

@@ -61,7 +61,7 @@ namespace syle {
             return hv_status::no_memory;
         uint64_t root_pa = 0;
         uint64_t root_token = 0;
-        const auto st = mmu.init(space_id, root_pa, root_token);
+        const auto st = mmu.init(host.host(), host.caps(), space_id, root_pa, root_token);
         if (st != hv_status::ok) {
             host.release_stage2_root();
             return st;

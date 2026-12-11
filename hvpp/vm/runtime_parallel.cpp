@@ -1,23 +1,21 @@
 #include "runtime_parallel.h"
 #include "hv_access.h"
-#include "../hv/host/host_mp.h"
-#include "../hv/host/host_parallel.h"
-#include "../hv/host/host_pool.h"
+#include "../hv/abi/cpu_abi.h"
 #include "../../hv/core/firmware_ap.h"
 #include "../../hv/core/firmware_vm.h"
 #ifdef SYLE_NESTED_VMX
-#include "../hv/vmx/nested/vmx_nested_context.h"
+#include "../hv/abi/nested_ops.h"
 #endif
 namespace syle::vm_runtime {
 bool switch_vmcs(firmware_vm &vm, unsigned cpu_count, uint64_t from, uint64_t to) noexcept {
-    const unsigned host_selected = syle::selected_vcpu();
+    const unsigned host_selected = syle_hv_selected_vcpu();
 #ifdef SYLE_NESTED_VMX
     if (vm.nested_enabled) {
         if (!vm.nested_current || !vm.nested)
             return false;
-        const uint64_t nested_page = vm.nested_current->cpu.page;
+        const uint64_t nested_page = syle_nested_context_page(vm.nested_current);
         if (nested_page && (from == nested_page || to == nested_page)) {
-            const unsigned nested_id = static_cast<unsigned>(vm.nested_current - vm.nested);
+            const unsigned nested_id = syle_nested_context_index(vm.nested, vm.nested_current);
             if (host_selected != nested_id || nested_id >= cpu_count)
                 return false;
             if (nested_id) {
@@ -86,8 +84,8 @@ struct ap_group {
 
     bool discard_backoff(unsigned id) const noexcept {
 #ifdef SYLE_NESTED_VMX
-        if (vm.nested_enabled && vm.nested && id < guest_count && vm.nested[id].pause_backoff) {
-            --vm.nested[id].pause_backoff;
+        if (vm.nested_enabled && vm.nested && id < guest_count &&
+            syle_nested_context_take_pause_backoff(vm.nested, id)) {
             return true;
         }
 #else
@@ -98,7 +96,7 @@ struct ap_group {
 
     bool is_suspended(unsigned id) const noexcept {
 #ifdef SYLE_NESTED_VMX
-        return vm.nested_enabled && vm.nested && id < guest_count && vm.nested[id].entry.suspended;
+        return vm.nested_enabled && vm.nested && id < guest_count && syle_nested_context_is_suspended(vm.nested, id);
 #else
         (void)id;
         return false;

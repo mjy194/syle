@@ -1,4 +1,4 @@
-#include "../hv/vmx/vmx_session.hpp"
+#include "../hv/abi/cpu_abi.h"
 
 extern "C" {
     #include "../../hv/arch/x86/vmx/host_state.h"
@@ -16,7 +16,7 @@ namespace {
         return fvp_reset_plan(&request, m.eptp, caps, plan);
     }
 
-    syle::vmx::vmx_guest_binding binding(const firmware_memory &memory) {
+    syle_hv_guest_binding binding(const firmware_memory &memory) {
         return {&memory, memory.eptp, owns_page, prepare};
     }
 }  // namespace
@@ -28,9 +28,15 @@ bool fwh_program_reset(lvh_context *c, uint64_t rsp, uint64_t rip) {
 bool fwh_open(lvh_context *c, const lvh_ops *ops, const firmware_memory *memory, uint64_t rsp, uint64_t rip) {
     if (c)
         c->open_stage = 1;
-    return c && memory && memory->prepared && syle::vmx::vmx_session(*c).open(ops, binding(*memory), rsp, rip);
+    if (!c || !memory || !memory->prepared)
+        return false;
+    const auto b = binding(*memory);
+    return syle_hv_session_open(c, ops, &b, rsp, rip);
 }
 
 bool fwh_rebind_vmcs(lvh_context *c, const firmware_memory *memory, uint64_t rsp, uint64_t rip) {
-    return c && memory && memory->prepared && syle::vmx::vmx_session(*c).rebind(binding(*memory), rsp, rip);
+    if (!c || !memory || !memory->prepared)
+        return false;
+    const auto b = binding(*memory);
+    return syle_hv_session_rebind(c, &b, rsp, rip);
 }

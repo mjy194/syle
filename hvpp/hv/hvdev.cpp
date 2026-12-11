@@ -22,7 +22,79 @@ namespace syle {
                    a.flush_iotlb == b.flush_iotlb;
         }
 
+        syle_pci_pt_mmio_obs to_hw_obs(const hvdev::mmio_obs &in) noexcept {
+            syle_pci_pt_mmio_obs out{};
+            out.is_nvme = in.is_nvme;
+            out.mmio_reads = in.mmio_reads;
+            out.mmio_writes = in.mmio_writes;
+            out.last_offset = in.last_offset;
+            out.last_value = in.last_value;
+            out.last_bar = in.last_bar;
+            out.last_width = in.last_width;
+            out.last_write = in.last_write;
+            out.nvme_seen = in.nvme_seen;
+            for (size_t i = 0; i < hvdev::kNvmeObsCount; ++i)
+                out.nvme_values[i] = in.nvme_values[i];
+            return out;
+        }
+
+        void from_hw_obs(const syle_pci_pt_mmio_obs &in, hvdev::mmio_obs &out) noexcept {
+            out.is_nvme = in.is_nvme;
+            out.mmio_reads = in.mmio_reads;
+            out.mmio_writes = in.mmio_writes;
+            out.last_offset = in.last_offset;
+            out.last_value = in.last_value;
+            out.last_bar = in.last_bar;
+            out.last_width = in.last_width;
+            out.last_write = in.last_write;
+            out.nvme_seen = in.nvme_seen;
+            for (size_t i = 0; i < hvdev::kNvmeObsCount; ++i)
+                out.nvme_values[i] = in.nvme_values[i];
+        }
+
     }  // namespace
+
+    hv_status hvdev::attach(pci_bdf bdf, const pci_cfg_ops &cfg) noexcept {
+        if (_dma_count > 0)
+            return hv_status::busy;
+        if (bdf.dev >= 32u || bdf.fn >= 8u || !cfg.read32 || !cfg.write32 || !cfg.write16)
+            return hv_status::invalid_arg;
+
+        const auto pt_ops = to_pt_cfg_ops(cfg);
+        _bdf = bdf;
+        _cfg = cfg;
+        _msi_cap = pci_pt_hw::find_cap(pt_ops, cfg.ctx, bdf.bus, bdf.dev, bdf.fn, kPciCapIdMsi);
+        _msix_cap = pci_pt_hw::find_cap(pt_ops, cfg.ctx, bdf.bus, bdf.dev, bdf.fn, kPciCapIdMsix);
+        _msix_table_size = 0;
+        if (_msix_cap != 0) {
+            const uint32_t msix_hdr = cfg.read32(cfg.ctx, bdf.bus, bdf.dev, bdf.fn, _msix_cap);
+            const uint16_t msix_ctrl = static_cast<uint16_t>(msix_hdr >> 16);
+            _msix_table_size = static_cast<uint16_t>((msix_ctrl & 0x7ffu) + 1u);
+        }
+        _attached = true;
+        _probed = false;
+        return hv_status::ok;
+    }
+
+    hv_status hvdev::attach(pci_bdf bdf, const pci_cfg_ops &cfg, uint8_t msi_cap, uint8_t msix_cap) noexcept {
+        if (_dma_count > 0)
+            return hv_status::busy;
+        if (bdf.dev >= 32u || bdf.fn >= 8u || !cfg.read32 || !cfg.write32 || !cfg.write16)
+            return hv_status::invalid_arg;
+        _bdf = bdf;
+        _cfg = cfg;
+        _msi_cap = msi_cap;
+        _msix_cap = msix_cap;
+        _msix_table_size = 0;
+        if (_msix_cap != 0) {
+            const uint32_t msix_hdr = cfg.read32(cfg.ctx, bdf.bus, bdf.dev, bdf.fn, _msix_cap);
+            const uint16_t msix_ctrl = static_cast<uint16_t>(msix_hdr >> 16);
+            _msix_table_size = static_cast<uint16_t>((msix_ctrl & 0x7ffu) + 1u);
+        }
+        _attached = true;
+        _probed = false;
+        return hv_status::ok;
+    }
 
     hv_status hvdev::probe(pci_bdf bdf, const pci_cfg_ops &cfg) noexcept {
         if (_dma_count > 0)
@@ -56,7 +128,88 @@ namespace syle {
             _bars[i].is_64bit = probed_bars[i].wide;
             _bars[i].prefetchable = (probed_bars[i].flags & 0x8u) != 0;
         }
+        _attached = true;
         _probed = true;
+        return hv_status::ok;
+    }
+
+    hv_status hvdev::probe_bars(probed_bar (&out_bars)[6], overlap_fn existing_overlap, void *overlap_ctx) noexcept {
+        if (!_attached)
+            return hv_status::invalid_state;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        syle_pci_pt_probed_bar raw[6]{};
+        if (!pci_pt_hw::probe_bars(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, raw, existing_overlap, overlap_ctx))
+            return hv_status::hw_fault;
+        for (uint8_t i = 0; i < 6; ++i) {
+            out_bars[i] = {raw[i].host, raw[i].size, raw[i].flags, raw[i].io, raw[i].wide, raw[i].high};
+            _bars[i].hpa = raw[i].host;
+            _bars[i].size = raw[i].size;
+            _bars[i].is_mmio = !raw[i].io && raw[i].size != 0;
+            _bars[i].is_64bit = raw[i].wide;
+            _bars[i].prefetchable = (raw[i].flags & 0x8u) != 0;
+        }
+        _probed = true;
+        return hv_status::ok;
+    }
+
+    uint8_t hvdev::find_cap(uint8_t cap_id) const noexcept {
+        if (!_attached)
+            return 0;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        return pci_pt_hw::find_cap(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, cap_id);
+    }
+
+    void hvdev::save_cfg(saved_cfg &out) const noexcept {
+        out = {};
+        if (!_attached)
+            return;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        syle_pci_pt_saved_cfg raw{};
+        pci_pt_hw::save_cfg(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, _msi_cap, _msix_cap, raw);
+        out = {raw.command, raw.msi_ctl, raw.msix_ctl, raw.pm_csr, raw.msi_cap, raw.msix_cap, raw.pm_cap};
+    }
+
+    void hvdev::restore_cfg(const saved_cfg &saved) const noexcept {
+        if (!_attached)
+            return;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        const syle_pci_pt_saved_cfg raw{saved.command, saved.msi_ctl, saved.msix_ctl, saved.pm_csr,
+                                        saved.msi_cap, saved.msix_cap, saved.pm_cap};
+        pci_pt_hw::restore_cfg(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, raw);
+    }
+
+    void hvdev::wake_to_d0() const noexcept {
+        if (!_attached)
+            return;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        pci_pt_hw::wake_to_d0(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn);
+    }
+
+    void hvdev::mask_interrupts() const noexcept {
+        if (!_attached)
+            return;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        pci_pt_hw::mask_interrupts(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, _msi_cap, _msix_cap);
+    }
+
+    void hvdev::sync_interrupts(bool msi_64bit, unsigned phys_msix_count, volatile uint32_t *table,
+                                uint32_t host_bsp_apic_id, uint32_t host_vec_base, unsigned irq_count,
+                                uint64_t msix_unmasked_mask, uint16_t guest_msix_control,
+                                bool msi_active) const noexcept {
+        if (!_attached)
+            return;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        pci_pt_hw::sync_interrupts(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, _msi_cap, msi_64bit, _msix_cap,
+                                   phys_msix_count, table, host_bsp_apic_id, host_vec_base, irq_count,
+                                   msix_unmasked_mask, guest_msix_control, msi_active);
+    }
+
+    hv_status hvdev::quiesce(unsigned max_polls) noexcept {
+        if (!_attached)
+            return hv_status::invalid_state;
+        const auto pt_ops = to_pt_cfg_ops(_cfg);
+        if (!pci_pt_hw::quiesce_device(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, _msi_cap, _msix_cap, max_polls))
+            return hv_status::hw_fault;
         return hv_status::ok;
     }
 
@@ -185,6 +338,55 @@ namespace syle {
         slot[2] = data;
         slot[3] = masked ? 1u : 0u;
         return hv_status::ok;
+    }
+
+    bool hvdev::validate_msix(uint16_t msix_ctrl, uint32_t table_reg, uint32_t pba_reg, const uint64_t bar_sizes[6],
+                              const bool bar_has_va[6], unsigned max_msix, unsigned irqs_remaining,
+                              msix_layout &out) noexcept {
+        syle_pci_pt_msix_layout raw{};
+        if (!pci_pt_hw::validate_msix(msix_ctrl, table_reg, pba_reg, bar_sizes, bar_has_va, max_msix, irqs_remaining,
+                                      raw))
+            return false;
+        out = {raw.table_reg, raw.pba_reg, raw.phys_count, raw.irq_count};
+        return true;
+    }
+
+    void hvdev::prepare_msix(volatile uint32_t *table, unsigned phys_msix_count) noexcept {
+        pci_pt_hw::prepare_msix(table, phys_msix_count);
+    }
+
+    bool hvdev::xhci_clean_reset(volatile uint8_t *base, uint32_t bar_size) noexcept {
+        return pci_pt_hw::xhci_clean_reset(base, bar_size);
+    }
+
+    void hvdev::observe_mmio(mmio_obs &obs, unsigned bar, uint64_t offset, unsigned width, bool write,
+                             uint64_t value) noexcept {
+        auto raw = to_hw_obs(obs);
+        pci_pt_hw::observe_mmio(raw, bar, offset, width, write, value);
+        from_hw_obs(raw, obs);
+    }
+
+    void hvdev::format_device_status(const status_snapshot &snap, void (*log_text_fn)(const char *),
+                                     void (*log_hex_fn)(uint64_t)) noexcept {
+        syle_pci_pt_mmio_obs raw_obs{};
+        if (snap.obs)
+            raw_obs = to_hw_obs(*snap.obs);
+        const syle_pci_pt_status_snapshot raw{
+            snap.slot,
+            snap.bdf,
+            snap.irq_count,
+            snap.guest_cmd,
+            snap.host_command,
+            snap.guest_msi_en,
+            snap.guest_msix_control,
+            snap.msix_valid_unmasked,
+            snap.host_received,
+            snap.pending,
+            snap.delivered_irqs,
+            snap.native_bar_mask,
+            snap.obs ? &raw_obs : nullptr,
+        };
+        pci_pt_hw::format_device_status(raw, log_text_fn, log_hex_fn);
     }
 
 }  // namespace syle

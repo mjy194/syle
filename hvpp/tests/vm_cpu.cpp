@@ -2,6 +2,7 @@
 #include <cstdio>
 
 #include "../hv/abi/cpu_abi.h"
+#include "../hv/vmx/cpu_native.h"
 #include "../vm/vm_cpu_legacy.h"
 #include "../vmm.hpp"
 

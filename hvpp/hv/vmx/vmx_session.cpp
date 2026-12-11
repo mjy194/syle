@@ -1,4 +1,5 @@
 #include "vmx_session.hpp"
+#include "../abi/cpu_abi.h"
 
 extern "C" {
     #include "../../../hv/arch/x86/vmx/host.h"
@@ -361,4 +362,20 @@ bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, u
         return false;
     c.ready = true;
     return true;
+}
+
+extern "C" bool syle_hv_session_open(struct lvh_context *c, const struct lvh_ops *ops,
+                                     const struct syle_hv_guest_binding *guest, uint64_t rsp, uint64_t rip) {
+    if (!c || !guest)
+        return false;
+    const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
+    return syle::vmx::vmx_session(*c).open(ops, b, rsp, rip);
+}
+
+extern "C" bool syle_hv_session_rebind(struct lvh_context *c, const struct syle_hv_guest_binding *guest,
+                                       uint64_t rsp, uint64_t rip) {
+    if (!c || !guest)
+        return false;
+    const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
+    return syle::vmx::vmx_session(*c).rebind(b, rsp, rip);
 }

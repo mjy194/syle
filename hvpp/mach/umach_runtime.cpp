@@ -7,8 +7,7 @@ extern "C" {
 #include "../../hv/core/firmware_ap.h"
 #endif
 #ifdef SYLE_NESTED_VMX
-#include "../hv/vmx/nested/vmx_nested_context.h"
-#include "../hv/vmx/nested/vmx_nested_engine.h"
+#include "../hv/abi/nested_ops.h"
 #endif
 
 extern struct firmware_memory syle_uefi_profile_memory_bank;
@@ -19,10 +18,7 @@ namespace {
 #ifdef SYLE_GUEST_SMP
     constinit firmware_ap_cpu ap_bank[FW_CPU_CAPACITY - 1]{};
 #endif
-#ifdef SYLE_NESTED_VMX
-    constinit nested_l1_context nested_bank[NESTED_L1_CPUS]{};
-    constinit vmx_nested_engine nested_engine{};
-#endif
+
 }
 
 extern "C" {
@@ -34,8 +30,8 @@ extern "C" {
         vm.aps = ap_bank;
 #endif
 #ifdef SYLE_NESTED_VMX
-        vm.nested = nested_bank;
-        vm.nested_engine = &nested_engine;
+        vm.nested = syle_nested_l1_bank;
+        vm.nested_engine = &syle_nested_engine_storage;
 #endif
         return vm;
     }();

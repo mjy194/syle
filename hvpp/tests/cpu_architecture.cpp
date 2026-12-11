@@ -1,3 +1,4 @@
+#include "../hv/vmx/cpu_native.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>

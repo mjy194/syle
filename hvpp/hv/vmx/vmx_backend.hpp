@@ -2,9 +2,13 @@
 #define SYLE_HV_VMX_BACKEND_HPP
 
 #include "../abi/backend_ops.hpp"
+#include "../abi/cpu_abi.h"
 #include "../detail/hv_backend.hpp"
 #include "../hv.hpp"
 #include "ept.hpp"
+
+struct lvh_context;
+struct lvh_ops;
 
 namespace syle {
 
@@ -19,10 +23,23 @@ namespace syle {
         /* Concrete Intel VT-x + EPT backend satisfying detail::hv_backend. */
         struct backend {
                 static constexpr hv_vendor vendor = hv_vendor::intel_vmx;
+                static constexpr size_t kMaxPcpus = SYLE_HMP_MAX_LANES;
+
+                /* Per-pCPU transport binding onto the single authoritative lvh_context / vmx_session.
+                 * vmread / enter are optional (required only for cpu_run). */
+                struct pcpu_transport {
+                        lvh_context *session{};
+                        const lvh_ops *ops{};
+                        void *run_ctx{};
+                        bool (*vmread)(void *ctx, uint32_t field, uint64_t *out) noexcept {};
+                        bool (*enter)(void *ctx) noexcept {};
+                };
 
                 struct cpu_state {
                         uint32_t vcpu_id{};
                         int32_t pcpu_id{-1};
+                        int32_t vmcs_owner_pcpu{-1};
+                        int32_t vmcs_active_pcpu{-1};
                         uint64_t eptp{};
                         uint64_t vmcs_pa{};
                         hv_gprs gprs{};
@@ -31,6 +48,8 @@ namespace syle {
                         hv_event pending_event{};
                         bool has_pending_event{};
                         bool irq_window{};
+                        bool vmcs_cleared{};
+                        bool ept_tracked{};
                         uint64_t msr_star{};
                         uint64_t msr_lstar{};
                         uint64_t msr_cstar{};
@@ -40,11 +59,16 @@ namespace syle {
                         void *nested_ctx{};
                 };
 
+                /* Attach / detach a pCPU's authoritative vmx_session transport. */
+                static hv_status register_pcpu(uint32_t pcpu_id, const pcpu_transport &transport) noexcept;
+                static hv_status unregister_pcpu(uint32_t pcpu_id) noexcept;
+
                 static hv_status probe(hv_caps &caps) noexcept;
                 static hv_status enable_pcpu(uint32_t pcpu_id) noexcept;
                 static hv_status disable_pcpu(uint32_t pcpu_id) noexcept;
 
-                static hv_status mmu_init(uint16_t space_id, uint64_t &root_pa, uint64_t &root_token) noexcept;
+                static hv_status mmu_init(const host_ops &ops, const hv_caps &caps, uint16_t space_id,
+                                          uint64_t &root_pa, uint64_t &root_token) noexcept;
                 static hv_status mmu_destroy(uint64_t root_pa) noexcept;
                 static hv_status mmu_map(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size,
                                          mem_perm perm) noexcept;
@@ -52,8 +76,39 @@ namespace syle {
                 static hv_status mmu_protect(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept;
                 static hv_status mmu_flush(uint16_t space_id, uint64_t root_token) noexcept;
 
+                /* Single-ownership handle for a managed Stage-2 EPT space backed by the same
+                 * vmx::ept registry as mmu_*. Non-copyable, non-movable; enforces drain-before-release
+                 * (all vCPUs detached, sole borrowed hv::mmu view revoked, and EPT closed) before
+                 * destroying EPT state. Destroying a live handle fails closed. */
+                class stage2_space final {
+                    public:
+                        stage2_space() noexcept = default;
+                        ~stage2_space() noexcept;
+                        stage2_space(const stage2_space &) = delete;
+                        stage2_space &operator=(const stage2_space &) = delete;
+                        stage2_space(stage2_space &&) = delete;
+                        stage2_space &operator=(stage2_space &&) = delete;
+
+                        [[nodiscard]] bool active() const noexcept {
+                            return _slot != kInvalidSlot;
+                        }
+                        [[nodiscard]] hv_status acquire() noexcept;
+                        [[nodiscard]] hv_status init(const ept_caps &caps, const hv_ept_pages &pages,
+                                                     const ept_control &ctrl, uint64_t &out_eptp) noexcept;
+                        [[nodiscard]] hv_status borrow_mmu(hv::mmu &out) noexcept;
+                        void revoke_mmu() noexcept;
+                        [[nodiscard]] bool can_edit() const noexcept;
+                        [[nodiscard]] hv::mmu_rc translate(uint64_t gpa, hv::mmu_map &out) const noexcept;
+                        [[nodiscard]] hv_status close() noexcept;
+                        [[nodiscard]] hv_status release() noexcept;
+
+                    private:
+                        static constexpr uint32_t kInvalidSlot = UINT32_MAX;
+                        uint32_t _slot{kInvalidSlot};
+                };
+
                 static hv_status cpu_init(cpu_state &cpu, uint32_t vcpu_id, uint64_t root_token) noexcept;
-                static void cpu_destroy(cpu_state &cpu) noexcept;
+                static hv_status cpu_destroy(cpu_state &cpu) noexcept;
                 static hv_status cpu_bind(cpu_state &cpu, uint32_t pcpu_id) noexcept;
                 static hv_status cpu_unbind(cpu_state &cpu) noexcept;
                 static hv_status cpu_get_regs(cpu_state &cpu, hv_gprs &out) noexcept;

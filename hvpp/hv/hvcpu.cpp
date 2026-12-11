@@ -529,3 +529,7 @@ lvs_result syle_msr_list_run_cpu(syle_msr_list *lists, unsigned count, unsigned 
         return syle_hvcpu_run_raw(state, ops);
     return syle_hvcpu_run_list(state, ops, list.active, &list.slice, slice);
 }
+
+extern "C" bool syle_lvn_context_ready(const struct lvn_context *n) {
+    return n && n->enabled && n->resume <= 1;
+}

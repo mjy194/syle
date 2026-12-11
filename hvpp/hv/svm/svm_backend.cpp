@@ -165,7 +165,8 @@ namespace syle {
             return hv_status::unsupported;
         }
 
-        hv_status backend::mmu_init(uint16_t, uint64_t &root_pa, uint64_t &root_token) noexcept {
+        hv_status backend::mmu_init(const host_ops &, const hv_caps &, uint16_t, uint64_t &root_pa,
+                                    uint64_t &root_token) noexcept {
             root_pa = 0;
             root_token = 0;
             return hv_status::unsupported;
@@ -209,9 +210,10 @@ namespace syle {
             return hv_status::ok;
         }
 
-        void backend::cpu_destroy(cpu_state &cpu) noexcept {
+        hv_status backend::cpu_destroy(cpu_state &cpu) noexcept {
             cpu = {};
             cpu.pcpu_id = -1;
+            return hv_status::ok;
         }
 
         hv_status backend::cpu_bind(cpu_state &cpu, uint32_t) noexcept {

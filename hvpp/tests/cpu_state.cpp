@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "../hv/abi/cpu_abi.h"
+#include "../hv/vmx/cpu_native.h"
 #include "../vm/vcpu/state.h"
 #include "../vm/vcpu/vcpu.hpp"
 

@@ -3,6 +3,7 @@
 target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_backend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_session.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/mtrr_memory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_probe.cpp
@@ -70,5 +71,7 @@ endif()
 target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/guest_mmio_mov.cpp)
 
 if(NESTED AND SYLE_UEFI_RUNTIME)
-    target_sources(syle_hv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_glue.cpp)
+    target_sources(syle_hv PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_context.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_glue.cpp)
 endif()

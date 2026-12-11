@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "../hv/abi/cpu_abi.h"
+#include "../hv/vmx/cpu_native.h"
 #include "../vmm.hpp"
 
 static lvs_state banks[3];

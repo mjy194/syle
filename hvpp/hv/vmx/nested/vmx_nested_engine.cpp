@@ -1,3 +1,4 @@
+#include "vmx_nested_context.h"
 #include "vmx_nested_engine.h"
 
 namespace syle::vmx {
@@ -384,5 +385,11 @@ bool vmx_nested_engine_bind(struct vmx_nested_engine *engine, const struct vmx_n
     };
     return true;
 }
+
+
+#ifdef SYLE_NESTED_VMX
+constinit struct nested_l1_context syle_nested_l1_bank[NESTED_L1_CPUS]{};
+constinit struct vmx_nested_engine syle_nested_engine_storage{};
+#endif
 
 }  // extern "C"

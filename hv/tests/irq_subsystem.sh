@@ -69,6 +69,6 @@ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fn
     "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/exit_dispatch.cpp" \
-    "$root/hvpp/hv/hv.cpp" \
+    "$root/hvpp/hv/hv.cpp" "$root/hvpp/hv/hvcpu.cpp" \
     "$root/hvpp/tests/irq_subsystem.cpp" -o "$tmp/irq_subsystem"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/irq_subsystem"

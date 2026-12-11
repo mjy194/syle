@@ -26,10 +26,10 @@ namespace syle::detail {
 
     /* Compile-time contract satisfied by concrete hardware backends (vmx::backend, svm::backend, mocks). */
     template <typename B>
-    concept hv_backend = requires(typename B::cpu_state &cpu, uint64_t &root_pa, uint64_t &root_token,
-                                  const hv_gprs &gprs, hv_gprs &out_gprs, const hv_sregs &sregs, hv_sregs &out_sregs,
-                                  uint64_t &msr_val, const hv_cpu_controls &ctrl, const hv_event &ev, hv_exit &ex,
-                                  hv_caps &caps) {
+    concept hv_backend = requires(typename B::cpu_state &cpu, const host_ops &host_cfg, const hv_caps &ro_caps,
+                                  uint64_t &root_pa, uint64_t &root_token, const hv_gprs &gprs, hv_gprs &out_gprs,
+                                  const hv_sregs &sregs, hv_sregs &out_sregs, uint64_t &msr_val,
+                                  const hv_cpu_controls &ctrl, const hv_event &ev, hv_exit &ex, hv_caps &caps) {
         { B::vendor } -> std::convertible_to<hv_vendor>;
 
         /* 1. Physical CPU enablement & probe */
@@ -38,7 +38,7 @@ namespace syle::detail {
         { B::disable_pcpu(uint32_t{}) } noexcept -> std::same_as<hv_status>;
 
         /* 2. Stage-2 MMU bound to this CPU virtualization architecture (EPT / NPT) */
-        { B::mmu_init(uint16_t{}, root_pa, root_token) } noexcept -> std::same_as<hv_status>;
+        { B::mmu_init(host_cfg, ro_caps, uint16_t{}, root_pa, root_token) } noexcept -> std::same_as<hv_status>;
         { B::mmu_destroy(uint64_t{}) } noexcept -> std::same_as<hv_status>;
         { B::mmu_map(uint64_t{}, uint64_t{}, uint64_t{}, uint64_t{}, mem_perm{}) } noexcept -> std::same_as<hv_status>;
         { B::mmu_unmap(uint64_t{}, uint64_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
@@ -47,7 +47,7 @@ namespace syle::detail {
 
         /* 3. Per-vCPU hardware context (VMCS / VMCB + private nested state) */
         { B::cpu_init(cpu, uint32_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_destroy(cpu) } noexcept -> std::same_as<void>;
+        { B::cpu_destroy(cpu) } noexcept -> std::same_as<hv_status>;
         { B::cpu_bind(cpu, uint32_t{}) } noexcept -> std::same_as<hv_status>;
         { B::cpu_unbind(cpu) } noexcept -> std::same_as<hv_status>;
         { B::cpu_get_regs(cpu, out_gprs) } noexcept -> std::same_as<hv_status>;
@@ -64,7 +64,8 @@ namespace syle::detail {
 
     /* Internal Stage-2 MMU dispatch table owned by value per hv and hvmem instance. */
     struct mmu_dispatch {
-            hv_status (*init)(uint16_t space_id, uint64_t &root_pa, uint64_t &root_token) noexcept {};
+            hv_status (*init)(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa,
+                              uint64_t &root_token) noexcept {};
             hv_status (*destroy)(uint64_t root_pa) noexcept {};
             hv_status (*map)(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {};
             hv_status (*unmap)(uint64_t root_pa, uint64_t gpa, uint64_t size) noexcept {};
@@ -115,8 +116,13 @@ namespace syle::detail {
                     _bound_pcpu = -1;
                 }
                 const auto st = Backend::cpu_bind(_state, pcpu_id);
-                if (st == hv_status::ok)
+                if (st == hv_status::ok) {
                     _bound_pcpu = static_cast<int32_t>(pcpu_id);
+                } else if (st == hv_status::hw_fault) {
+                    // Hardware fault during bind may leave a VMCS allocated or uncleared on hardware:
+                    // quarantine this vCPU so only destroy() cleanup/retry is permitted.
+                    _quarantined = true;
+                }
                 return st;
             }
 
@@ -230,7 +236,11 @@ namespace syle::detail {
                     }
                     _bound_pcpu = -1;
                 }
-                Backend::cpu_destroy(_state);
+                const auto dst = Backend::cpu_destroy(_state);
+                if (dst != hv_status::ok) {
+                    _quarantined = true;
+                    return dst;
+                }
                 _initialized = false;
                 _quarantined = false;
                 using state_t = typename Backend::cpu_state;

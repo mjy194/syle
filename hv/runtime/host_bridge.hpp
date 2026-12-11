@@ -136,6 +136,7 @@ extern "C" {
 extern "C" {
 #include "../arch/x86/vmx/field_plan.h"
 }
+#include "../../hvpp/hv/vmx/nested/vmx_nested_batch.h"
 #include "../../hvpp/vm/nested/orchestrator.h"
 static_assert(SYLE_VMX_NESTED_MAX_FIELDS == LVP_MAX_FIELDS, "nested field plan capacity");
 #ifdef SYLE_TRACE_L2_CLOCK

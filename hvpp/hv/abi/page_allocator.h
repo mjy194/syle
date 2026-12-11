@@ -35,6 +35,21 @@
             bool (*writeback)(void *, uint64_t);
     };
 
+    /* Resident zero-initialized open-addressed storage: exactly 2^hash_bits slots.
+     * Caller serializes all accesses and rebuilds from retained ownership tokens
+     * after partial frees; individual keys must not be removed from probe chains. */
+    bool hv_page_contains(const uint64_t *, unsigned hash_bits, uint64_t page);
+    bool hv_page_record(uint64_t *, unsigned hash_bits, uint64_t page);
+    void *hv_page_map(const struct sg_memory_ops *, uint64_t page);
+    /* slot must be empty. Invalid/duplicate tokens are quarantined before WB/map.
+     * A valid token is published to slot before WB/map can fail. No implicit free. */
+    void *hv_page_allocate(const struct sg_memory_ops *, unsigned physical_bits, uint64_t *, unsigned hash_bits,
+                           bool *quarantined, uint64_t *rejected_token, uint64_t *slot);
+
+    /* Serialized host physical writeback memory-type map capture and query. */
+    bool syle_hv_capture_wb_map(void);
+    bool syle_hv_page_is_wb(uint64_t physical);
+
 #ifdef __cplusplus
     }
 #endif

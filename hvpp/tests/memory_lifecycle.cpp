@@ -431,9 +431,9 @@ int main() {
     assert(fwm_map_mmio_bar_filtered(&memory, 0, 0x80000000, 0x200000000, 20480, holes));
     assert(logical->find(0x80001000)->backing.kind == syle::backing_kind::trapped);
     assert(logical->find(0x80002000)->backing.kind == syle::backing_kind::contiguous);
-    hv_ept_mapping mapped{};
-    assert(binding->_tables.translate(0x80001000, mapped) == HV_EPT_ABSENT);
-    assert(binding->_tables.translate(0x80002000, mapped) == HV_EPT_OK && mapped.hpa == 0x200002000);
+    syle::hv::mmu_map mapped{};
+    assert(binding->translate(0x80001000, mapped) == syle::hv::mmu_rc::miss);
+    assert(binding->translate(0x80002000, mapped) == syle::hv::mmu_rc::ok && mapped.hpa == 0x200002000);
     assert(!mem_can_enter(&memory) && lvs_run(&cpu_bank, &cpu_ops) == LVS_BAD_STATE && entries == 1);
     checks._invalidate = false;
     assert(!mem_synchronize(&memory) && !mem_can_enter(&memory));
@@ -442,10 +442,10 @@ int main() {
     assert(mem_synchronize(&memory) && checks._invalidations >= 2);
     assert(lvs_run(&cpu_bank, &cpu_ops) == LVS_EXIT && entries == 2);
     assert(fwm_unmap_mmio_bar(&memory, 0) && !logical->find(0x80000000));
-    assert(binding->_tables.translate(0x80002000, mapped) == HV_EPT_ABSENT);
+    assert(binding->translate(0x80002000, mapped) == syle::hv::mmu_rc::miss);
     assert(fwm_map_mmio_bar_large(&memory, 1, 0x80200000, 0x200200000, 0x200000, true));
-    assert(binding->_tables.translate(0x80200000, mapped) == HV_EPT_OK && mapped.page_shift == 21 &&
-           mapped.memory_type == 1);
+    assert(binding->translate(0x80200000, mapped) == syle::hv::mmu_rc::ok && mapped.shift == 21 &&
+           mapped.mtype == 1);
     assert(mem_synchronize(&memory) && fwm_unmap_mmio_bar(&memory, 1));
 #ifdef SYLE_WINDOWS_GUEST
         assert(fwm_update_types(&memory) && !mem_can_enter(&memory));

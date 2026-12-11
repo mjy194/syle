@@ -32,7 +32,7 @@ extern "C++" {
 
 
 #ifdef __cplusplus
-#include "../../hv/vmx/cpu_native.h"
+#include "../../hv/abi/cpu_abi.h"
 #include "events.h"
 #include "ext/debug.h"
 
@@ -69,8 +69,7 @@ namespace syle {
             bool ready() const noexcept {
                 if (!_binding.native)
                     return true;
-                const auto &n = *_binding.native;
-                return n.enabled && n.resume <= 1 && !_binding.debug->failed && !_binding.debug->busy &&
+                return syle_lvn_context_ready(_binding.native) && !_binding.debug->failed && !_binding.debug->busy &&
                        events_valid(*_binding.gp, *_binding.debug_pf, *_binding.event);
             }
 

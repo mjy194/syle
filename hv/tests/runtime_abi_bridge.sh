@@ -20,7 +20,7 @@ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -c "$root/hvpp/vm/devices/legacy_isa.cpp" -o "$tmp/legacy_isa.o"
 c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$root/hvpp/vm/bus.cpp" "$root/hv/tests/pio_device_fixture.cpp" "$root/hvpp/vm/firmware_dispatch.cpp" \
-    "$root/hvpp/hv/hv.cpp" \
+    "$root/hvpp/hv/hv.cpp" "$root/hvpp/hv/hvcpu.cpp" \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/vclock.cpp" \
     "$root/hvpp/vm/scheduler.cpp" "$root/hvpp/vm/exit_dispatch.cpp" \

@@ -106,7 +106,7 @@ namespace syle::mach {
             static constexpr unsigned max_mmio_bars = detail::firmware_mmio_bar_limit;
 
             detail::mach_mem _physical;
-            vmx::ept _tables;
+            vmx::backend::stage2_space _stage2{};
             vmem *_logical{};
             void *_platform_ctx;
             const detail::platform_memory_ops &_platform;
@@ -126,10 +126,17 @@ namespace syle::mach {
             firmware_mem_binding(firmware_memory &memory, const fwm_cpp_lifecycle_ops &ops,
                                  const detail::platform_memory_ops &platform = detail::firmware_memory_ops()) noexcept
                 : _physical(memory, ops),
+                  _stage2(),
                   _logical(nullptr),
                   _platform_ctx(&memory),
                   _platform(platform),
                   _ops(ops) {}
+
+            ~firmware_mem_binding() noexcept = default;
+            firmware_mem_binding(const firmware_mem_binding &) = delete;
+            firmware_mem_binding &operator=(const firmware_mem_binding &) = delete;
+            firmware_mem_binding(firmware_mem_binding &&) = delete;
+            firmware_mem_binding &operator=(firmware_mem_binding &&) = delete;
 
             bool prepare(const sg_memory_ops &, const void *, size_t, const void *, size_t, unsigned) noexcept;
             bool publish() noexcept;
@@ -157,6 +164,7 @@ namespace syle::mach {
                 return info;
             }
 
+            hv::mmu_rc translate(uint64_t gpa, hv::mmu_map &out) const noexcept;
             bool map_bar(unsigned, uint64_t, uint64_t, size_t, const struct fwm_mmio_hole *, bool, bool) noexcept;
             bool unmap_bar(unsigned) noexcept;
     };

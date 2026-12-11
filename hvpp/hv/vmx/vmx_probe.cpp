@@ -1,6 +1,7 @@
 #include "vmx_probe.hpp"
 
 #ifndef SYLE_VMX_PROBE_POLICY_ONLY
+#include "../hv.hpp"
 #ifdef VMX_ROOT_TEST
 #include "mtrr_memory.hpp"
 #endif
@@ -163,3 +164,11 @@ namespace syle::vmx {
 #endif
 
 }  // namespace syle::vmx
+
+#ifndef SYLE_VMX_PROBE_POLICY_ONLY
+namespace syle {
+    void hv::probe_platform() noexcept {
+        vmx::probe();
+    }
+}  // namespace syle
+#endif

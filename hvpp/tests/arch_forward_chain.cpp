@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "../hv/abi/cpu_abi.h"
+#include "../hv/vmx/cpu_native.h"
 #include "../vm/devices/hpet.h"
 #include "../vm/devices/vdev.hpp"
 #include "../vm/exit_dispatch.h"

@@ -4,8 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../hv/host/host_lane.h"
-#include "../hv/host/host_pool.h"
+#include "../hv/abi/cpu_abi.h"
 #include "../support/diag_abi.h"
 
 #ifdef __cplusplus

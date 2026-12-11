@@ -11,8 +11,7 @@ extern "C" bool syle_test_vmm_close_cpu(void *vmm_owner, unsigned id, struct lvs
 #endif
 #include "managed_telemetry.h"
 #include "../support/diag.hpp"
-#include "../hv/host/host_mp.h"
-#include "../hv/vmx/mtrr_memory.hpp"
+#include "../hv/abi/page_allocator.h"
 #include "../vm/vm_cpu_legacy.h"
 
 extern "C" {
@@ -31,7 +30,6 @@ extern "C" {
 #include "../../include/syle/host_pointer.h"
 #include "../../include/syle/host_memory.h"
 #include "../hv/abi/cpu_abi.h"
-#include "../hv/vmx/cpu_native.h"
 #include "../vm/vcpu/guest_apic.h"
 }
 
@@ -39,12 +37,10 @@ namespace {
 
 struct wb_probe {
     const syle_machine_assembly &ops;
-    syle::vmx::mtrr_snapshot &snapshot;
 };
 
-bool check_wb(void *ctx, uint64_t physical) {
-    const auto &p = *static_cast<wb_probe *>(ctx);
-    return paging_page_rw_wb(physical) && p.snapshot.is_wb_page(physical);
+bool check_wb(void *, uint64_t physical) {
+    return paging_page_rw_wb(physical) && syle_hv_page_is_wb(physical);
 }
 
 bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_uefi_machine_config &c) {
@@ -55,11 +51,10 @@ bool prepare_memory(firmware_vm &vm, const syle_machine_assembly &o, const syle_
     // Only serialized Machine assembly has access to this scratch snapshot.
     // The captured writeback proof is specific to synchronous high-RAM
     // allocation. Forward the base allocator's context unchanged.
-    static constinit syle::vmx::mtrr_snapshot snapshot{};
-    wb_probe probe{o, snapshot};
+    wb_probe probe{o};
     auto owner = *o.memory_ops;
     if (c.high_ram) {
-        if (!syle::vmx::mtrr_snapshot::capture(snapshot))
+        if (!syle_hv_capture_wb_map())
             return false;
         owner.context = &probe;
         owner.allocate = [](void *ctx) {

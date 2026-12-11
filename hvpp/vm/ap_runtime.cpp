@@ -10,7 +10,7 @@
 #include "../hv/abi/retire.h"
 
 #ifdef SYLE_NESTED_VMX
-#include "../hv/vmx/nested/vmx_nested_glue.h"
+#include "../hv/abi/nested_ops.h"
 #endif
 
 #ifdef SYLE_AP_NATIVE_ENTRY

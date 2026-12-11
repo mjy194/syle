@@ -118,6 +118,13 @@ for dp, _, fns in os.walk(hvpp):
                 if not rel.startswith("hv/"):
                     assert not resolved.startswith("hv/detail/"), \
                         f"PRIVATE HV DETAIL LEAK: {rel}:{i} -> {inc} ({resolved})"
+                    allowed_backend_inject = (
+                        rel in ("mach/umach.cpp", "mach/firmware_mem_binding.hpp")
+                        and resolved == "hv/vmx/vmx_backend.hpp"
+                    )
+                    if not allowed_backend_inject:
+                        assert not resolved.startswith(("hv/vmx/", "hv/svm/", "hv/host/")), \
+                            f"PROHIBITED HV INTERNAL INCLUDE: {rel}:{i} -> {inc} ({resolved})"
 
 base_mm = [
     cxx, "-std=c++20", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
@@ -245,11 +252,18 @@ for opt in -O1 -O2; do
         -c "$root/hvpp/vm/irq/apic_ad.cpp" -o "$tmp/aad_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
         -c "$root/hvpp/vm/devices/platform_chipset.cpp" -o "$tmp/pc_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/mach/pci_passthrough.cpp" -o "$tmp/pci_pt_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/hv/hvdev.cpp" -o "$tmp/hvdev_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" \
+        -c "$root/hvpp/hv/vmx/vmx_backend.cpp" -o "$tmp/vmx_be_${opt#-}.o"
 
     for obj in "$tmp/closure_${opt#-}.o" "$tmp/memmgr_${opt#-}.o" "$tmp/devmgr_${opt#-}.o" \
                "$tmp/fmb_${opt#-}.o" "$tmp/vmm_mem_${opt#-}.o" "$tmp/fd_${opt#-}.o" \
                "$tmp/fdb_${opt#-}.o" "$tmp/ra_${opt#-}.o" "$tmp/fra_${opt#-}.o" "$tmp/vad_${opt#-}.o" \
-               "$tmp/fve_${opt#-}.o" "$tmp/aad_${opt#-}.o" "$tmp/pc_${opt#-}.o"; do
+               "$tmp/fve_${opt#-}.o" "$tmp/aad_${opt#-}.o" "$tmp/pc_${opt#-}.o" \
+               "$tmp/pci_pt_${opt#-}.o" "$tmp/hvdev_${opt#-}.o" "$tmp/vmx_be_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1
@@ -352,4 +366,12 @@ for rel in hv_srcs:
     assert not bad, f"HV->UPPER SYMBOL DEP in hvpp/{rel}: {bad}"
 EOF
 
-echo "arch_closure: 4-layer transitive -MM DAG, full HV/VM-vs-upper symbol-provider DAG, zero Guest OS macros, freestanding -O1/-O2 bare link & TU audit PASS"
+# 4. Standalone C11 freestanding compile gate for all hvpp/hv/abi/*.h headers.
+for h in "$root"/hvpp/hv/abi/*.h; do
+    for defs in "" "-DSYLE_NESTED_VMX" "-DSYLE_HOST_PARALLEL" "-DSYLE_NESTED_VMX -DSYLE_HOST_PARALLEL"; do
+        printf '#include "%s"\nint syle_c11_abi_gate(void) { return 0; }\n' "$h" > "$tmp/abi_c11.c"
+        ${CC:-gcc} -std=c11 -ffreestanding -Wall -Wextra -Werror $defs -c "$tmp/abi_c11.c" -o "$tmp/abi_c11.o"
+    done
+done
+
+echo "arch_closure: 4-layer transitive -MM DAG, full HV/VM-vs-upper symbol-provider DAG, zero Guest OS macros, freestanding -O1/-O2 bare link, C11 ABI & TU audit PASS"

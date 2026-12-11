@@ -1,4 +1,5 @@
 #include "mtrr_memory.hpp"
+#include "../abi/page_allocator.h"
 
 namespace syle::vmx {
 
@@ -114,3 +115,17 @@ namespace syle::vmx {
 #endif
 
 }  // namespace syle::vmx
+
+#ifndef SYLE_VMX_PROBE_POLICY_ONLY
+namespace {
+    constinit syle::vmx::mtrr_snapshot g_host_wb_snapshot{};
+}
+
+extern "C" bool syle_hv_capture_wb_map(void) {
+    return syle::vmx::mtrr_snapshot::capture(g_host_wb_snapshot);
+}
+
+extern "C" bool syle_hv_page_is_wb(uint64_t physical) {
+    return g_host_wb_snapshot.is_wb_page(physical);
+}
+#endif

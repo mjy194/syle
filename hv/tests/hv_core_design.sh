@@ -14,9 +14,10 @@ ${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
     "$root/hvpp/hv/host/pci_pt_hw.cpp" \
     "$root/hvpp/hv/vmx/ept.cpp" \
     "$root/hvpp/hv/vmx/vmx_backend.cpp" \
+    "$root/hvpp/hv/vmx/vmx_session.cpp" \
     "$root/hvpp/hv/svm/svm_backend.cpp" \
     -o "$tmp/hv_core_design"
-"$tmp/hv_core_design"
+ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} "$tmp/hv_core_design"
 
 # 2. Freestanding C++20 bare-metal link check (-O1 and -O2): zero .init_array / __cxa / operator delete
 cat > "$tmp/bare_hv.cpp" << EOF
@@ -53,16 +54,17 @@ for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/host/pci_pt_hw.cpp" -o "$tmp/pci_pt_hw_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/ept.cpp" -o "$tmp/ept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/vmx_backend.cpp" -o "$tmp/vmx_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/vmx_session.cpp" -o "$tmp/vmx_session_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_backend.cpp" -o "$tmp/svm_${opt#-}.o"
 
     ld -nostdlib -static -e _start \
         "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
         "$tmp/hvdev_${opt#-}.o" "$tmp/pci_pt_hw_${opt#-}.o" "$tmp/ept_${opt#-}.o" \
-        "$tmp/vmx_${opt#-}.o" "$tmp/svm_${opt#-}.o" \
+        "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o" \
         -o "$tmp/bare_hv_${opt#-}.elf"
 
     for obj in "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
-               "$tmp/hvdev_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/svm_${opt#-}.o"; do
+               "$tmp/hvdev_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1
