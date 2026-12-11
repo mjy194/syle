@@ -252,7 +252,7 @@ namespace syle::mach {
         return _physical.warm_reset(code, bytes);
     }
 
-    hv::mmu_rc firmware_mem_binding::translate(uint64_t gpa, hv::mmu_map &out) const noexcept {
+    abi::hv_mmu_rc firmware_mem_binding::translate(uint64_t gpa, abi::hv_mmu_map &out) const noexcept {
         return _stage2.translate(gpa, out);
     }
 

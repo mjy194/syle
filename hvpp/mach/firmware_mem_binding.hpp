@@ -167,7 +167,7 @@ namespace syle::mach {
                 return info;
             }
 
-            hv::mmu_rc translate(uint64_t gpa, hv::mmu_map &out) const noexcept;
+            abi::hv_mmu_rc translate(uint64_t gpa, abi::hv_mmu_map &out) const noexcept;
             bool map_bar(unsigned, uint64_t, uint64_t, size_t, const struct fwm_mmio_hole *, bool, bool) noexcept;
             bool unmap_bar(unsigned) noexcept;
     };

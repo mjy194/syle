@@ -1,5 +1,6 @@
 #ifndef SYLE_VM_VCPU_HPP
 #define SYLE_VM_VCPU_HPP
+#include "../../hv/hv.hpp"
 #include "../../hv/hvcpu.hpp"
 #include "../exit_dispatch.h"
 #include "../vmem/vmem.hpp"

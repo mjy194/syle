@@ -1,17 +1,17 @@
 #ifndef SYLE_HV_MEM_VMEM_HPP
 #define SYLE_HV_MEM_VMEM_HPP
-#include "../../hv/hv.hpp"
+#include "../../hv/abi/mmu.hpp"
 #include "mem_region.hpp"
 
 namespace syle {
-    /* VM-owned GPA region inventory over a vendor-neutral hv::mmu (EPT or NPT). */
+    /* VM-owned GPA region inventory over a vendor-neutral abi::hv_mmu (EPT or NPT). */
     class vmem final {
         public:
-            vmem(hv::mmu mmu, region_slot *, size_t capacity, const void *machine) noexcept;
+            vmem(abi::hv_mmu mmu, region_slot *, size_t capacity, const void *machine) noexcept;
             // All region storage/backend callbacks remain resident and immutable while
             // registered; vmem owns registration, not the borrowed backing RAM/device.
             [[nodiscard]] bool add(const mem_region &) noexcept;
-            [[nodiscard]] bool map_ram(uint64_t gpa, const hv::phys_ext &ext, uint8_t perm, uint8_t mtype,
+            [[nodiscard]] bool map_ram(uint64_t gpa, const abi::hv_phys_ext &ext, uint8_t perm, uint8_t mtype,
                                        bool large = true) noexcept;
             [[nodiscard]] const mem_region *find(uint64_t gpa) const noexcept;
             [[nodiscard]] bool remove(uint64_t region_base) noexcept;
@@ -72,7 +72,7 @@ namespace syle {
             }
 
         private:
-            hv::mmu _mmu{};
+            abi::hv_mmu _mmu{};
             region_slot *_regions{};
             size_t _capacity{};
             bool _region_busy{}, _region_failed{}, _published{};

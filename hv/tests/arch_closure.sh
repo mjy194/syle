@@ -149,6 +149,9 @@ for rel, full in vm_cpps:
         dep = os.path.relpath(os.path.normpath(tok), hvpp)
         assert not dep.startswith(("mach/", "vmm/", "vmm.")), \
             f"TRANSITIVE REVERSE DEP (VM->UPPER): {rel} -> {dep}"
+        if rel.startswith("vm/vmem/"):
+            assert not dep.startswith("hv/host/") and dep != "hv/hv.hpp", \
+                f"TRANSITIVE HV HOST/ROOT LEAK IN VMEM: {rel} -> {dep}"
 
 for rel, full in vmm_cpps:
     res = subprocess.run(base_mm + [full], capture_output=True, text=True)

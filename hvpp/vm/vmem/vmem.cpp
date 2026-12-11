@@ -42,7 +42,7 @@ namespace {
 }  // namespace
 
 namespace syle {
-    vmem::vmem(hv::mmu mmu, region_slot *slots, size_t capacity, const void *machine) noexcept
+    vmem::vmem(abi::hv_mmu mmu, region_slot *slots, size_t capacity, const void *machine) noexcept
         : _mmu(mmu), _regions(slots), _capacity(capacity), _machine(machine) {
         if (!mmu.bound() || !slots || !capacity || !machine)
             __builtin_trap();
@@ -100,8 +100,8 @@ namespace syle {
             return false;
         if (r.backing.kind == backing_kind::trapped) {
             for (uint64_t offset = 0; offset < r.size; offset += 4096) {
-                hv::mmu_map mapping{};
-                if (_mmu.xlate(r.gpa + offset, mapping) != hv::mmu_rc::miss)
+                abi::hv_mmu_map mapping{};
+                if (_mmu.xlate(r.gpa + offset, mapping) != abi::hv_mmu_rc::miss)
                     return false;
             }
         }
@@ -110,7 +110,7 @@ namespace syle {
         bool ok = true;
         if (r.backing.kind == backing_kind::contiguous)
             ok = _mmu.map(r.gpa, r.backing.hpa, r.size, static_cast<uint8_t>(r.permissions),
-                          static_cast<uint8_t>(r.memory_type), r.large_pages) == hv::mmu_rc::ok;
+                          static_cast<uint8_t>(r.memory_type), r.large_pages) == abi::hv_mmu_rc::ok;
         else if (r.backing.kind == backing_kind::pages) {
             for (uint64_t offset = 0; offset < r.size; offset += 4096) {
                 uint64_t hpa = 0;
@@ -118,7 +118,7 @@ namespace syle {
                     r.backing.cache_type ? r.backing.cache_type(r.backing.context, offset) : r.memory_type;
                 if (!type(cache) || !r.backing.resolve(r.backing.context, offset, &hpa) || _region_failed ||
                     _mmu.map(r.gpa + offset, hpa, 4096, static_cast<uint8_t>(r.permissions),
-                             static_cast<uint8_t>(cache), false) != hv::mmu_rc::ok) {
+                             static_cast<uint8_t>(cache), false) != abi::hv_mmu_rc::ok) {
                     ok = false;
                     break;
                 }
@@ -133,7 +133,7 @@ namespace syle {
         return true;
     }
 
-    bool vmem::map_ram(uint64_t gpa, const hv::phys_ext &ext, uint8_t perm, uint8_t mtype, bool large) noexcept {
+    bool vmem::map_ram(uint64_t gpa, const abi::hv_phys_ext &ext, uint8_t perm, uint8_t mtype, bool large) noexcept {
         if (!ext.size || (ext.size & 4095))
             return false;
         if (!ext.pages) {
@@ -175,7 +175,7 @@ namespace syle {
             const auto &r = slot.region;
             if (!slot.occupied || r.gpa != base)
                 continue;
-            if (r.backing.kind != backing_kind::trapped && _mmu.unmap(r.gpa, r.size) != hv::mmu_rc::ok) {
+            if (r.backing.kind != backing_kind::trapped && _mmu.unmap(r.gpa, r.size) != abi::hv_mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
@@ -208,7 +208,7 @@ namespace syle {
             if (!slot.occupied || r.gpa != base)
                 continue;
             if (r.backing.kind != backing_kind::trapped &&
-                _mmu.prot(r.gpa, r.size, static_cast<uint8_t>(p)) != hv::mmu_rc::ok) {
+                _mmu.prot(r.gpa, r.size, static_cast<uint8_t>(p)) != abi::hv_mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
@@ -236,7 +236,7 @@ namespace syle {
             auto &r = slot.region;
             if (!slot.occupied || r.gpa != base)
                 continue;
-            if (r.backing.kind != backing_kind::trapped && _mmu.retype(r.gpa, r.size, mtype) != hv::mmu_rc::ok) {
+            if (r.backing.kind != backing_kind::trapped && _mmu.retype(r.gpa, r.size, mtype) != abi::hv_mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
@@ -259,13 +259,13 @@ namespace syle {
             if (!slot.occupied || !r.backing.cache_type)
                 continue;
             for (uint64_t off = 0; off < r.size; off += 4096) {
-                hv::mmu_map current{};
+                abi::hv_mmu_map current{};
                 uint64_t expected = 0;
                 const unsigned cache = r.backing.cache_type(r.backing.context, off);
                 if (!type(cache) || !r.backing.resolve || !r.backing.resolve(r.backing.context, off, &expected) ||
-                    _mmu.xlate(r.gpa + off, current) != hv::mmu_rc::ok || current.hpa != expected ||
+                    _mmu.xlate(r.gpa + off, current) != abi::hv_mmu_rc::ok || current.hpa != expected ||
                     current.perm != r.permissions ||
-                    _mmu.retype(r.gpa + off, 4096, static_cast<uint8_t>(cache)) != hv::mmu_rc::ok || _region_failed) {
+                    _mmu.retype(r.gpa + off, 4096, static_cast<uint8_t>(cache)) != abi::hv_mmu_rc::ok || _region_failed) {
                     slot.failed = true;
                     _region_failed = true;
                     return false;
