@@ -28,6 +28,8 @@ struct vtd_unit {
     volatile uint8_t *regs;
     uint64_t reg_base;
     uint32_t iro;
+    unsigned bdf_count;
+    uint16_t bdfs[16];
 };
 
 static struct {
@@ -304,6 +306,13 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
             for (unsigned i = 0; i < count; i++) {
                 if (dev_bases[i] != base || devs[i].bus != b) continue;
                 unsigned devfn = ((unsigned)devs[i].dev << 3) | devs[i].fn;
+                uint16_t packed = (uint16_t)(((uint16_t)devs[i].bus << 8) | devfn);
+                bool recorded = false;
+                for (unsigned k = 0; k < u->bdf_count; k++) {
+                    if (u->bdfs[k] == packed) { recorded = true; break; }
+                }
+                if (!recorded && u->bdf_count < 16u)
+                    u->bdfs[u->bdf_count++] = packed;
                 ctx[devfn * 2u] = (slpt_pa & ~UINT64_C(0xfff)) | 1u;
                 ctx[devfn * 2u + 1u] = (UINT64_C(1) << 8) | aw_code;
             }
@@ -433,4 +442,22 @@ void host_dma_log_status(void) {
         log_text(" frcd_hi="); log_hex(frcd_hi);
         log_text("\n");
     }
+}
+
+bool host_dma_flush_iotlb(uint16_t bdf) {
+    for (unsigned i = 0; i < vtd.count; i++) {
+        struct vtd_unit *u = &vtd.units[i];
+        if (!u->enabled)
+            continue;
+        bool match = (bdf == 0xffffu);
+        for (unsigned j = 0; !match && j < u->bdf_count; j++) {
+            if (u->bdfs[j] == bdf)
+                match = true;
+        }
+        if (!match)
+            continue;
+        if (!u->regs || !vtd_inv_context_and_iotlb(u))
+            return false;
+    }
+    return true;
 }

@@ -225,12 +225,31 @@ static struct {
     unsigned count;
     const struct host_dma_range *ranges;
     unsigned range_count;
+    struct {
+        uint64_t gpa;
+        uint64_t size;
+    } bound_ranges[2];
+    unsigned bound_range_count;
     bool enabled;
     unsigned bound_count;
 } pt_iommu;
-static bool pt_iommu_map_dma(void *ctx, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept {
+static bool pt_iommu_has_bdf(const decltype(pt_iommu) &c, uint16_t bdf) noexcept {
+    if (!c.bdfs || !c.count)
+        return false;
+    for (unsigned i = 0; i < c.count; ++i) {
+        const uint16_t packed = static_cast<uint16_t>(
+            (static_cast<uint16_t>(c.bdfs[i].bus) << 8) |
+            (static_cast<uint16_t>(c.bdfs[i].dev) << 3) | c.bdfs[i].fn);
+        if (packed == bdf)
+            return true;
+    }
+    return false;
+}
+static bool pt_iommu_map_dma(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size, unsigned perms) noexcept {
     auto *c = static_cast<decltype(&pt_iommu)>(ctx);
-    if (!c)
+    if (!c || !size || (gpa & 0xfffu) || (hpa & 0xfffu) || (size & 0xfffu) || !perms)
+        return false;
+    if (c->bdfs && !pt_iommu_has_bdf(*c, bdf))
         return false;
     if (!c->enabled) {
         if (!c->bdfs || !c->ranges || !c->count || !c->range_count)
@@ -242,9 +261,9 @@ static bool pt_iommu_map_dma(void *ctx, uint16_t, uint64_t, uint64_t, uint64_t, 
     ++c->bound_count;
     return true;
 }
-static bool pt_iommu_unmap_dma(void *ctx, uint16_t, uint64_t, uint64_t) noexcept {
+static bool pt_iommu_unmap_dma(void *ctx, uint16_t, uint64_t gpa, uint64_t size) noexcept {
     auto *c = static_cast<decltype(&pt_iommu)>(ctx);
-    if (!c)
+    if (!c || !size || (gpa & 0xfffu) || (size & 0xfffu))
         return false;
     if (c->bound_count > 0)
         --c->bound_count;
@@ -257,8 +276,8 @@ static bool pt_iommu_unmap_dma(void *ctx, uint16_t, uint64_t, uint64_t) noexcept
     }
     return true;
 }
-static bool pt_iommu_flush_iotlb(void *, uint16_t) noexcept {
-    return true;
+static bool pt_iommu_flush_iotlb(void *, uint16_t bdf) noexcept {
+    return host_dma_flush_iotlb(bdf);
 }
 static syle::hvdev &hvdev_for(struct pci_pt_dev *d) noexcept {
     syle::hvdev &hw = pt_hw[d->slot < PCI_PT_MAX_DEVS ? d->slot : 0u].get();
@@ -534,11 +553,17 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
 #endif
     };
     pt.any_active = true; /* Retain partial setup until teardown succeeds. */
+    const unsigned range_count = static_cast<unsigned>(sizeof ranges / sizeof ranges[0]);
     pt_iommu.acpi_rsdp = acpi_rsdp;
     pt_iommu.bdfs = discovery.bdfs;
     pt_iommu.count = count;
     pt_iommu.ranges = ranges;
-    pt_iommu.range_count = sizeof ranges / sizeof ranges[0];
+    pt_iommu.range_count = range_count;
+    pt_iommu.bound_range_count = range_count;
+    for (unsigned r = 0; r < range_count; ++r) {
+        pt_iommu.bound_ranges[r].gpa = ranges[r].iova;
+        pt_iommu.bound_ranges[r].size = ranges[r].page_count * UINT64_C(4096);
+    }
     pt_iommu.enabled = false;
     pt_iommu.bound_count = 0;
     const syle::iommu_ops iommu_ops{&pt_iommu, pt_iommu_map_dma, pt_iommu_unmap_dma, pt_iommu_flush_iotlb};
@@ -546,15 +571,17 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
         struct pci_pt_dev *d = &pt.devs[i];
         if (!d->active)
             continue;
-        if (hvdev_for(d).bind_iommu(iommu_ops, 0u, mem->ram[0], FWM_RAM_SIZE, 3u) !=
-            syle::hv_status::ok) {
-            pt_iommu.bdfs = nullptr;
-            pt_iommu.ranges = nullptr;
-            pt_iommu.count = 0;
-            pt_iommu.range_count = 0;
-            log_text("PCI_PT.SKIP VT-d init failed\n");
-            (void)pci_pt_shutdown();
-            return false;
+        for (unsigned r = 0; r < range_count; ++r) {
+            if (hvdev_for(d).bind_iommu(iommu_ops, ranges[r].iova, ranges[r].pages[0],
+                                        ranges[r].page_count * UINT64_C(4096), 3u) != syle::hv_status::ok) {
+                pt_iommu.bdfs = nullptr;
+                pt_iommu.ranges = nullptr;
+                pt_iommu.count = 0;
+                pt_iommu.range_count = 0;
+                log_text("PCI_PT.SKIP VT-d init failed\n");
+                (void)pci_pt_shutdown();
+                return false;
+            }
         }
     }
     pt_iommu.bdfs = nullptr;
@@ -900,13 +927,19 @@ bool pci_pt_shutdown(void) {
         if (!d->active)
             continue;
         syle::hvdev &hw = hvdev_for(d);
-        if (hw.iommu_bound() && hw.unbind_iommu(0u, FWM_RAM_SIZE) != syle::hv_status::ok)
+        for (unsigned r = pt_iommu.bound_range_count; r > 0 && hw.iommu_bound(); --r) {
+            const auto st = hw.unbind_iommu(pt_iommu.bound_ranges[r - 1].gpa, pt_iommu.bound_ranges[r - 1].size);
+            if (st != syle::hv_status::ok && st != syle::hv_status::invalid_arg)
+                return false;
+        }
+        if (hw.iommu_bound())
             return false;
     }
     if ((pt_iommu.enabled || host_dma_active()) && !host_dma_disable())
         return false;
     pt_iommu.enabled = false;
     pt_iommu.bound_count = 0;
+    pt_iommu.bound_range_count = 0;
 #else
     /* Extracted and compiled as C11 by krnl/tests/host_dma_lifecycle.sh. */
     if(!host_dma_disable()) return false;

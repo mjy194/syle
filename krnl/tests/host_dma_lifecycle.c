@@ -7,7 +7,7 @@
 #define GSTS_ONE_SHOT_MASK 0x96ffffffu
 #define PCI_PT_MAX_DEVS 2
 #define VTD_MAX_PAGES 4
-struct vtd_unit {bool enabled; void *regs; unsigned id;};
+struct vtd_unit {bool enabled; void *regs; unsigned id; unsigned bdf_count; uint16_t bdfs[16];};
 static struct {unsigned count; struct vtd_unit units[2]; unsigned page_count;uint64_t pages[VTD_MAX_PAGES];} vtd;
 static unsigned allocs,frees;
 static bool map_ok=true,alloc_ok=true;
@@ -24,14 +24,18 @@ static uint32_t vrd32(struct vtd_unit *u,unsigned off){(void)u;assert(off==VTD_G
 static void vwr32(struct vtd_unit *u,unsigned off,uint32_t value){assert(off==VTD_GCMD&&!(value&(1u<<31)));commands[u->id]++;}
 static bool vtd_wait_gsts(struct vtd_unit *u,uint32_t mask,uint32_t value){assert(mask==(1u<<31)&&!value);return completion[u->id];}
 static bool pci_pt_quiesce_restart(void){return quiesced;}
+static bool inv_ok[2];
+static unsigned inv_calls[2];
+static bool vtd_inv_context_and_iotlb(struct vtd_unit *u){inv_calls[u->id]++;return inv_ok[u->id];}
 #include "dma_shutdown.h"
+#include "dma_flush.h"
 #include "pci_shutdown.h"
 int main(void){
  uint64_t *va=0;
  for(unsigned i=0;i<3;i++)assert(alloc_zero_page(&va));
  assert(vtd.page_count==3&&host_dma_active());
  vtd.count=2;
- vtd.units[0]=(struct vtd_unit){true,&vtd,0};vtd.units[1]=(struct vtd_unit){true,&vtd,1};
+ vtd.units[0]=(struct vtd_unit){.enabled=true,.regs=&vtd,.id=0,.bdf_count=1,.bdfs={0x0020u}};vtd.units[1]=(struct vtd_unit){.enabled=true,.regs=&vtd,.id=1,.bdf_count=1,.bdfs={0x0108u}};
  pt.any_active=true;pt.irqs_used=2;pt.devs[0].active=pt.devs[1].active=true;
  assert(!pci_pt_shutdown()&&!commands[0]&&!commands[1]);
  quiesced=true;completion[0]=true;
@@ -47,7 +51,7 @@ int main(void){
  assert(!vtd.count&&!pt.any_active&&!pt.devs[0].active&&!pt.devs[1].active&&!pt.irqs_used);
  assert(commands[0]==1&&commands[1]==2);
  assert(pci_pt_shutdown()&&commands[0]==1&&commands[1]==2);
- vtd.count=1;vtd.units[0]=(struct vtd_unit){true,0,0};
+ vtd.count=1;vtd.units[0]=(struct vtd_unit){.enabled=true,.regs=0,.id=0,.bdf_count=1,.bdfs={0x0020u}};
  assert(!host_dma_disable()&&vtd.count==1&&vtd.units[0].enabled);
  vtd.units[0].enabled=false;assert(host_dma_disable());
  map_ok=false;va=(void*)1;
@@ -59,5 +63,21 @@ int main(void){
  for(unsigned i=0;i<VTD_MAX_PAGES;i++)assert(alloc_zero_page(&va));
  unsigned previous=allocs;assert(!alloc_zero_page(&va)&&allocs==previous);
  assert(host_dma_disable()&&!vtd.page_count&&!host_dma_active());
- puts("DMA teardown: quiescence gate, timeout retention, partial progress, retry and idempotent completion PASS");
+ /* Direct host_dma_flush_iotlb BDF targeting, wildcard, missing regs, and timeout checks. */
+ assert(host_dma_flush_iotlb(0x0020u));
+ vtd.count=2;
+ vtd.units[0]=(struct vtd_unit){.enabled=true,.regs=&vtd,.id=0,.bdf_count=1,.bdfs={0x0020u}};
+ vtd.units[1]=(struct vtd_unit){.enabled=true,.regs=&vtd,.id=1,.bdf_count=1,.bdfs={0x0108u}};
+ inv_ok[0]=true;inv_ok[1]=true;inv_calls[0]=inv_calls[1]=0;
+ assert(host_dma_flush_iotlb(0x0020u) && inv_calls[0]==1 && inv_calls[1]==0);
+ assert(host_dma_flush_iotlb(0x0108u) && inv_calls[0]==1 && inv_calls[1]==1);
+ assert(host_dma_flush_iotlb(0xffffu) && inv_calls[0]==2 && inv_calls[1]==2);
+ assert(host_dma_flush_iotlb(0x0200u) && inv_calls[0]==2 && inv_calls[1]==2);
+ inv_ok[1]=false;
+ assert(!host_dma_flush_iotlb(0x0108u) && inv_calls[1]==3);
+ assert(host_dma_flush_iotlb(0x0020u) && inv_calls[0]==3);
+ vtd.units[0].regs=0;
+ assert(!host_dma_flush_iotlb(0x0020u));
+ vtd.units[0].enabled=false;vtd.units[1].enabled=false;vtd.count=0;
+ puts("DMA teardown: quiescence gate, timeout retention, partial progress, retry, IOTLB flush and idempotent completion PASS");
 }

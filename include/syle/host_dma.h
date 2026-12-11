@@ -32,6 +32,10 @@ bool host_dma_disable(void);
 /* True also covers partial setup or pages pending release, not just enabled DMA. */
 bool host_dma_active(void);
 void host_dma_log_status(void);
+/* Invalidate context cache and IOTLB on active DRHD unit(s) owning packed
+ * segment-0 BDF ((bus<<8)|(dev<<3)|fn), or 0xffffu for all active units.
+ * Returns true if no active unit owns bdf or invalidation completes. */
+bool host_dma_flush_iotlb(uint16_t bdf);
 #ifdef __cplusplus
 }
 #endif

@@ -39,11 +39,99 @@ void *paging_map_mmio(uint64_t physical,size_t size) {
     static uint32_t dummy[4096];assert(physical && size<=sizeof(dummy));return dummy;
 }
 static unsigned dma_checks, dma_dev;
+static unsigned dma_enable_calls, dma_disable_calls, dma_flush_calls;
+static uint16_t dma_last_flush_bdf;
+static bool dma_enabled_mock, dma_enable_ok = true, dma_disable_ok = true, dma_flush_ok = true;
 bool host_dma_device_supported(uint64_t rsdp,uint8_t bus,uint8_t dev,uint8_t fn) {
     assert(rsdp==1 && bus==0 && fn==0);
     ++dma_checks;
     dma_dev=dev;
     return true;
+}
+bool host_dma_enable(uint64_t, const struct host_dma_device *, unsigned, const struct host_dma_range *, size_t) {
+    ++dma_enable_calls;
+    if (!dma_enable_ok)
+        return false;
+    dma_enabled_mock = true;
+    return true;
+}
+bool host_dma_disable(void) {
+    ++dma_disable_calls;
+    if (!dma_disable_ok)
+        return false;
+    dma_enabled_mock = false;
+    return true;
+}
+bool host_dma_active(void) {
+    return dma_enabled_mock;
+}
+bool host_dma_flush_iotlb(uint16_t bdf) {
+    ++dma_flush_calls;
+    dma_last_flush_bdf = bdf;
+    return dma_flush_ok;
+}
+static void iommu_hvdev_tests(void) {
+    memset(&pt, 0, sizeof(pt));
+    memset(config, 0, sizeof(config));
+    memset(probe_masks, 0, sizeof(probe_masks));
+    dma_enable_calls = dma_disable_calls = dma_flush_calls = 0;
+    dma_last_flush_bdf = 0;
+    dma_enabled_mock = false;
+    dma_enable_ok = dma_disable_ok = dma_flush_ok = true;
+
+    struct pci_pt_dev *d = &pt.devs[0];
+    *d = pci_pt_dev{};
+    d->active = true;
+    d->slot = 0;
+    d->bus = 0;
+    d->dev = 4;
+    d->fn = 0;
+    config[1] = 0x00100000u;
+    config[4] = 0x90000000u;
+    probe_masks[0] = 0xfffff000u;
+    probing = 1;
+    assert(probe_bars(d));
+    probing = 0;
+
+    const host_dma_device devs[1] = {{0, 4, 0}};
+    const uint64_t dummy_pages[2] = {0x1000000u, 0x2000000u};
+    const host_dma_range ranges[2] = {{0u, &dummy_pages[0], 256u}, {UINT64_C(0x100000000), &dummy_pages[1], 512u}};
+    pt.any_active = true;
+    pt_iommu = {};
+    pt_iommu.acpi_rsdp = 1;
+    pt_iommu.bdfs = devs;
+    pt_iommu.count = 1;
+    pt_iommu.ranges = ranges;
+    pt_iommu.range_count = 2;
+    pt_iommu.bound_range_count = 2;
+    pt_iommu.bound_ranges[0] = {0u, 256u * UINT64_C(4096)};
+    pt_iommu.bound_ranges[1] = {UINT64_C(0x100000000), 512u * UINT64_C(4096)};
+    const syle::iommu_ops ops{&pt_iommu, pt_iommu_map_dma, pt_iommu_unmap_dma, pt_iommu_flush_iotlb};
+
+    /* Unknown BDF rejected before enabling VT-d. */
+    assert(!pt_iommu_map_dma(&pt_iommu, 0x0008u, 0u, 0x1000000u, 4096u, 3u));
+    assert(dma_enable_calls == 0);
+
+    /* Multi-range bind (low + high RAM) enables VT-d once and flushes IOTLB per range. */
+    assert(hvdev_for(d).bind_iommu(ops, 0u, dummy_pages[0], 256u * UINT64_C(4096), 3u) == syle::hv_status::ok);
+    assert(hvdev_for(d).bind_iommu(ops, UINT64_C(0x100000000), dummy_pages[1], 512u * UINT64_C(4096), 3u) == syle::hv_status::ok);
+    assert(dma_enable_calls == 1 && dma_flush_calls == 2 && dma_last_flush_bdf == 0x0020u);
+    assert(pt_iommu.bound_count == 2 && hvdev_for(d).dma_mapping_count() == 2);
+    pt_iommu.bdfs = nullptr;
+    pt_iommu.ranges = nullptr;
+
+    /* IOTLB flush failure during shutdown quarantines hvdev and retains state for retry. */
+    dma_flush_ok = false;
+    assert(!pci_pt_shutdown());
+    assert(hvdev_for(d).iommu_quarantined() && hvdev_for(d).iommu_bound());
+    assert(pt.any_active && d->active && dma_disable_calls == 0);
+
+    /* Retry after IOTLB flush recovers completes full multi-range unbind and disables VT-d once. */
+    dma_flush_ok = true;
+    assert(pci_pt_shutdown());
+    assert(!hvdev_for(d).iommu_bound() && !hvdev_for(d).iommu_quarantined());
+    assert(!pt.any_active && !d->active && dma_disable_calls == 1 && !dma_enabled_mock);
+    assert(pt_iommu.bound_count == 0 && pt_iommu.bound_range_count == 0);
 }
 static void test_admission(void) {
     syle_pci_inventory inventory{};
@@ -144,7 +232,7 @@ static uint64_t get(uint64_t addr,unsigned width) {
     uint64_t v=0;assert(pci_pt_access(addr,width,false,false,&v));return v;
 }
 int main(void) {
-    bar_tests();probe_tests();probe_failure_tests();test_admission();
+    bar_tests();probe_tests();probe_failure_tests();test_admission();iommu_hvdev_tests();
     syle::hvdev::mmio_obs trace{}; trace.is_nvme = true;
     syle::hvdev::observe_mmio(trace,0,0x28,8,true,UINT64_C(0x123456789abcdef0));
     assert(trace.nvme_seen==((1u<<6)|(1u<<7)));
