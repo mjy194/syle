@@ -192,6 +192,8 @@ namespace syle {
         out_root_token = 0;
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.init)
             return hv_status::invalid_state;
+        if (_active_vcpus != 0)
+            return hv_status::busy;
         uint64_t root_pa = 0;
         uint64_t root_token = 0;
         const auto st = _managed.init(_managed_slot, phys_addr_bits, tables, ctrl, root_pa, root_token);
@@ -232,6 +234,8 @@ namespace syle {
     hv_status hvmem::close_managed() noexcept {
         if (_managed_slot == kInvalidManagedSlot || !_managed.close)
             return hv_status::invalid_state;
+        if (_active_vcpus != 0)
+            return hv_status::busy;
         const auto st = _managed.close(_managed_slot);
         if (st == hv_status::ok) {
             _root_pa = 0;
