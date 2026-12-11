@@ -86,6 +86,7 @@ namespace syle {
                 static bool mmu_managed_can_edit(uint32_t slot) noexcept;
                 static hv::mmu_rc mmu_managed_translate(uint32_t slot, uint64_t gpa, hv::mmu_map &out) noexcept;
                 static uint64_t mmu_managed_root_token(uint32_t slot) noexcept;
+                static bool mmu_managed_accepts_vcpu(uint32_t slot) noexcept;
                 static hv_status mmu_managed_close(uint32_t slot) noexcept;
                 static hv_status mmu_managed_release(uint32_t slot) noexcept;
 

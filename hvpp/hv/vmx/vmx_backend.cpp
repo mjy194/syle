@@ -983,6 +983,16 @@ namespace syle {
             return s.root_token;
         }
 
+        bool backend::mmu_managed_accepts_vcpu(uint32_t slot_idx) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
+                return false;
+            const auto &s = g_ept_spaces[slot_idx];
+            if (!s.occupied || !s.ept_constructed || !s.external_backing || s.root_token == 0u)
+                return false;
+            const auto &ept = s.ept_obj();
+            return !ept.closed() && !ept.closing() && !ept.failed();
+        }
+
         hv_status backend::mmu_managed_close(uint32_t slot_idx) noexcept {
             if (slot_idx >= kMaxEptSpaces)
                 return hv_status::invalid_state;
@@ -1095,6 +1105,8 @@ namespace syle {
             cpu.eptp = root_token;
             cpu.msr_pat = 0x0007040600070406ull;
             if (auto *es = find_ept_slot_by_eptp(root_token)) {
+                if (es->ept_obj().closing() || es->ept_obj().failed())
+                    return hv_status::invalid_state;
                 ++es->attached_vcpus;
                 cpu.ept_tracked = true;
             }

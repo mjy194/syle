@@ -82,6 +82,14 @@ namespace syle {
                 return root_pa() != 0 && !_stage2_quarantined;
             }
 
+            [[nodiscard]] bool accepts_vcpu() const noexcept {
+                if (!valid())
+                    return false;
+                if (_managed_slot != kInvalidManagedSlot)
+                    return _managed.accepts_vcpu && _managed.accepts_vcpu(_managed_slot);
+                return true;
+            }
+
             [[nodiscard]] bool stage2_quarantined() const noexcept {
                 return _stage2_quarantined;
             }
@@ -142,7 +150,7 @@ namespace syle {
             friend class hvcpu_slot;
 
             [[nodiscard]] bool acquire_vcpu() noexcept {
-                if (!valid() || _active_vcpus == UINT32_MAX)
+                if (!accepts_vcpu() || _active_vcpus == UINT32_MAX)
                     return false;
                 ++_active_vcpus;
                 return true;
@@ -172,6 +180,7 @@ namespace syle {
                     bool (*can_edit)(uint32_t slot) noexcept {};
                     abi::hv_mmu_rc (*translate)(uint32_t slot, uint64_t gpa, abi::hv_mmu_map &out) noexcept {};
                     uint64_t (*root_token)(uint32_t slot) noexcept {};
+                    bool (*accepts_vcpu)(uint32_t slot) noexcept {};
                     hv_status (*close)(uint32_t slot) noexcept {};
                     hv_status (*release)(uint32_t slot) noexcept {};
             };

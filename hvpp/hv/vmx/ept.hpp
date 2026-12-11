@@ -45,6 +45,10 @@ namespace syle::vmx {
                 return !_initialized;
             }
 
+            bool closing() const noexcept {
+                return _closing;
+            }
+
             bool ready() const noexcept {
                 return _initialized && _used && !_busy && !_dirty && !_failed && !_closing && _view.root;
             }

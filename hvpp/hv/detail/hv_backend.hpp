@@ -76,6 +76,7 @@ namespace syle::detail {
         { B::mmu_managed_can_edit(slot) } noexcept -> std::same_as<bool>;
         { B::mmu_managed_translate(slot, gpa, map_out) } noexcept -> std::same_as<abi::hv_mmu_rc>;
         { B::mmu_managed_root_token(slot) } noexcept -> std::same_as<uint64_t>;
+        { B::mmu_managed_accepts_vcpu(slot) } noexcept -> std::same_as<bool>;
         { B::mmu_managed_close(slot) } noexcept -> std::same_as<hv_status>;
         { B::mmu_managed_release(slot) } noexcept -> std::same_as<hv_status>;
     };
@@ -99,6 +100,7 @@ namespace syle::detail {
             bool (*managed_can_edit)(uint32_t slot) noexcept {};
             abi::hv_mmu_rc (*managed_translate)(uint32_t slot, uint64_t gpa, abi::hv_mmu_map &out) noexcept {};
             uint64_t (*managed_root_token)(uint32_t slot) noexcept {};
+            bool (*managed_accepts_vcpu)(uint32_t slot) noexcept {};
             hv_status (*managed_close)(uint32_t slot) noexcept {};
             hv_status (*managed_release)(uint32_t slot) noexcept {};
     };
@@ -121,6 +123,7 @@ namespace syle::detail {
             d.managed_can_edit = &Backend::mmu_managed_can_edit;
             d.managed_translate = &Backend::mmu_managed_translate;
             d.managed_root_token = &Backend::mmu_managed_root_token;
+            d.managed_accepts_vcpu = &Backend::mmu_managed_accepts_vcpu;
             d.managed_close = &Backend::mmu_managed_close;
             d.managed_release = &Backend::mmu_managed_release;
         }

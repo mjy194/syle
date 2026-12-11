@@ -131,6 +131,8 @@ namespace syle {
                     return hv_status::invalid_state;
                 if (!mem.bound_to(*this))
                     return hv_status::invalid_arg;
+                if (!mem.accepts_vcpu())
+                    return hv_status::invalid_state;
                 return _cpu_factory(slot, vcpu_id, mem);
             }
 
@@ -141,6 +143,8 @@ namespace syle {
                     return hv_status::invalid_state;
                 if (!mem.bound_to(*this))
                     return hv_status::invalid_arg;
+                if (!mem.accepts_vcpu())
+                    return hv_status::invalid_state;
                 return make_cpu_impl<Backend>(slot, vcpu_id, mem);
             }
 

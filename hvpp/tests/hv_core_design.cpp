@@ -1581,6 +1581,82 @@ namespace {
         assert(mem.release_managed(host) == syle::hv_status::ok);
         assert(!mem.managed_active() && mem.closed() && host.active_mems() == 0u);
 
+        // Verify managed Stage-2 vCPU admission vs ownership across both close entry points:
+        // (1) Pre-publish initial BSP make_cpu must still be admitted;
+        // (2) Failed close via close_managed() OR borrowed mmu.try_close() retains root/ownership
+        //     for retry while immediately rejecting new make_cpu / cpu_init admission.
+        bool fail_release_tables = false;
+        struct retry_ctx {
+            pool_state *pool;
+            bool *fail_release;
+        } rctx{&pool, &fail_release_tables};
+        const syle::stage2_control_ops gated_ctrl_ops{
+            &rctx,
+            [](void *raw) noexcept -> bool { return static_cast<retry_ctx *>(raw)->pool->quiescent; },
+            [](void *raw, uint64_t) noexcept -> bool {
+                ++static_cast<retry_ctx *>(raw)->pool->invalidate_count;
+                return true;
+            },
+            [](void *raw) noexcept -> bool { return static_cast<retry_ctx *>(raw)->pool->detached; },
+            [](void *raw) noexcept -> bool {
+                auto *c = static_cast<retry_ctx *>(raw);
+                if (*c->fail_release)
+                    return false;
+                for (size_t i = 0; i < 16; ++i) {
+                    if (c->pool->used[i]) {
+                        std::memset(c->pool->pages[i], 0, 4096);
+                        c->pool->used[i] = false;
+                        ++c->pool->free_count;
+                    }
+                }
+                return true;
+            },
+        };
+
+        std::memset(pool.pages, 0, sizeof(pool.pages));
+        assert(mem.acquire_managed(host) == syle::hv_status::ok);
+        assert(mem.borrow_mmu(mmu) == syle::hv_status::ok && mmu.bound());
+        uint64_t eptp2 = 0;
+        assert(mem.init_managed(48u, table_ops, gated_ctrl_ops, eptp2) == syle::hv_status::ok);
+        assert(eptp2 != 0 && !mmu.ready() && mem.bound_to(host) && mem.accepts_vcpu());
+
+        // Pre-publish initial BSP binding must succeed, then destroy cleanly.
+        syle::hvcpu_slot bsp_slot{};
+        assert(host.make_cpu(bsp_slot, 0u, mem) == syle::hv_status::ok);
+        assert(mem.active_vcpus() == 1u);
+        assert(bsp_slot.destroy(mem) == syle::hv_status::ok);
+        assert(mem.active_vcpus() == 0u);
+
+        // Path A: close_managed() enters closing and fails release_tables -> root/owner retained, new vCPU rejected.
+        fail_release_tables = true;
+        assert(mem.close_managed() == syle::hv_status::hw_fault);
+        assert(mem.root_token() == eptp2 && mem.bound_to(host) && !mem.accepts_vcpu());
+        assert(host.make_cpu(bsp_slot, 0u, mem) == syle::hv_status::invalid_state);
+        assert(!bsp_slot.active() && mem.active_vcpus() == 0u);
+        syle::vmx::backend::cpu_state direct_cpu{};
+        assert(syle::vmx::backend::cpu_init(direct_cpu, 0u, eptp2) == syle::hv_status::invalid_state);
+        // Retry succeeds cleanly once release_tables recovers.
+        fail_release_tables = false;
+        assert(mem.close_managed() == syle::hv_status::ok);
+        assert(mem.root_token() == 0u && !mem.bound_to(host) && !mem.accepts_vcpu());
+
+        // Path B: borrowed mmu.try_close() enters closing and fails release_tables -> shared backend state rejects make_cpu.
+        uint64_t eptp3 = 0;
+        assert(mem.init_managed(48u, table_ops, gated_ctrl_ops, eptp3) == syle::hv_status::ok);
+        assert(eptp3 != 0 && mem.bound_to(host) && mem.accepts_vcpu());
+        fail_release_tables = true;
+        assert(!mmu.try_close());
+        assert(mem.root_token() == eptp3 && mem.bound_to(host) && !mem.accepts_vcpu());
+        assert(host.make_cpu(bsp_slot, 0u, mem) == syle::hv_status::invalid_state);
+        assert(!bsp_slot.active() && mem.active_vcpus() == 0u);
+        fail_release_tables = false;
+        assert(mmu.try_close() && mmu.closed());
+        assert(mem.root_token() == 0u && !mem.bound_to(host) && !mem.accepts_vcpu());
+        assert(mem.close_managed() == syle::hv_status::ok);
+        mem.revoke_mmu();
+        assert(mem.release_managed(host) == syle::hv_status::ok);
+        assert(host.active_mems() == 0u);
+
         host.shutdown_backend();
         other_host.shutdown_backend();
     }

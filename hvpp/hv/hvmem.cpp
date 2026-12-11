@@ -165,7 +165,7 @@ namespace syle {
             return hv_status::invalid_state;
         const auto &mmu = host.mmu_dispatch();
         if (!mmu.managed_acquire || !mmu.managed_init || !mmu.managed_borrow || !mmu.managed_revoke ||
-            !mmu.managed_root_token || !mmu.managed_release)
+            !mmu.managed_root_token || !mmu.managed_accepts_vcpu || !mmu.managed_release)
             return hv_status::unsupported;
         if (!host.acquire_stage2_root())
             return hv_status::no_memory;
@@ -180,7 +180,8 @@ namespace syle {
             return hv_status::hw_fault;
         }
         _managed = {mmu.managed_init, mmu.managed_borrow, mmu.managed_revoke, mmu.managed_can_edit,
-                    mmu.managed_translate, mmu.managed_root_token, mmu.managed_close, mmu.managed_release};
+                    mmu.managed_translate, mmu.managed_root_token, mmu.managed_accepts_vcpu, mmu.managed_close,
+                    mmu.managed_release};
         _managed_slot = slot;
         _owner_id = reinterpret_cast<uintptr_t>(&host);
         _owner_epoch = epoch;
