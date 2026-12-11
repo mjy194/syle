@@ -76,7 +76,7 @@ namespace syle {
     }
 
     hv_status hvmem::destroy(hv &host) noexcept {
-        if (_managed_slot != kInvalidManagedSlot)
+        if (_managed_slot != kInvalidManagedSlot || _backing.empty != nullptr)
             return hv_status::invalid_state;
         if (_root_pa == 0) {
             _stage2 = {};
@@ -246,12 +246,8 @@ namespace syle {
 
     hv_status hvmem::release_managed(hv &host) noexcept {
         if (_managed_slot == kInvalidManagedSlot) {
-            _managed = {};
-            _owner_id = 0;
-            _owner_epoch = 0;
-            _root_pa = 0;
-            _root_token = 0;
-            _stage2_quarantined = false;
+            if (_root_pa != 0 || _owner_id != 0 || _stage2_quarantined || _backing.empty != nullptr)
+                return hv_status::invalid_state;
             return hv_status::ok;
         }
         if (_owner_id != reinterpret_cast<uintptr_t>(&host))

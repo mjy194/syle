@@ -592,8 +592,40 @@ namespace {
         syle::memory_consumers consumers{};
 
         syle::hvmem legacy_mem(backing, consumers);
-        // Legacy-constructed hvmem must reject Stage-2 init().
+        // Legacy-constructed hvmem must reject Stage-2 init(), destroy(), and release_managed().
         assert(legacy_mem.init(host_hv, 1u) == syle::hv_status::invalid_state);
+        assert(legacy_mem.destroy(host_hv) == syle::hv_status::invalid_state);
+        assert(legacy_mem.release_managed(host_hv) == syle::hv_status::invalid_state);
+
+        // Empty hvmem remains idempotent on both destroy() and release_managed().
+        syle::hvmem empty_mem{};
+        assert(empty_mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(empty_mem.release_managed(host_hv) == syle::hv_status::ok);
+
+        // Typed Stage-2 hvmem must reject release_managed() without wiping root/owner/active_mems.
+        g_mock = {};
+        syle::hvmem typed_mem{};
+        assert(typed_mem.init(host_hv, 7u) == syle::hv_status::ok);
+        const uint64_t saved_pa = typed_mem.root_pa();
+        const uint64_t saved_tok = typed_mem.root_token();
+        assert(saved_pa != 0u && saved_tok != 0u && host_hv.active_mems() == 1u);
+        assert(typed_mem.release_managed(host_hv) == syle::hv_status::invalid_state);
+        assert(typed_mem.valid() && typed_mem.bound_to(host_hv));
+        assert(typed_mem.root_pa() == saved_pa && typed_mem.root_token() == saved_tok);
+        assert(host_hv.active_mems() == 1u);
+
+        // Quarantined typed hvmem must also reject release_managed() and remain retryable via destroy().
+        g_mock.fail_mmu_destroys = 1u;
+        assert(typed_mem.destroy(host_hv) == syle::hv_status::hw_fault);
+        assert(typed_mem.stage2_quarantined() && host_hv.active_mems() == 1u);
+        assert(typed_mem.release_managed(host_hv) == syle::hv_status::invalid_state);
+        assert(typed_mem.stage2_quarantined() && typed_mem.root_pa() == saved_pa);
+        assert(host_hv.active_mems() == 1u);
+
+        assert(typed_mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(!typed_mem.valid() && !typed_mem.stage2_quarantined() && host_hv.active_mems() == 0u);
+        assert(typed_mem.release_managed(host_hv) == syle::hv_status::ok);
+
         host_hv.shutdown_backend();
     }
 
