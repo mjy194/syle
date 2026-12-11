@@ -1,5 +1,6 @@
 #include "vmx_backend.hpp"
 
+#include "vmx_probe.hpp"
 #include "vmx_session.hpp"
 
 extern "C" {
@@ -13,20 +14,6 @@ namespace syle {
 
         bool vmx_probe_supported() noexcept {
             return detect_host_vendor() == hv_vendor::intel_vmx;
-        }
-
-        uint8_t probe_phys_addr_bits() noexcept {
-#if defined(__x86_64__) || defined(__i386__)
-            uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0u));
-            if (eax >= 0x80000008u) {
-                __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000008u), "c"(0u));
-                const uint8_t bits = static_cast<uint8_t>(eax & 0xffu);
-                if (bits >= 36u && bits <= 52u)
-                    return bits;
-            }
-#endif
-            return 48u;
         }
 
         bool vmx_encode_field(syle_hw_field field, uint32_t &out_native_id) noexcept {
@@ -736,12 +723,7 @@ namespace syle {
         }
 
         hv_status backend::probe(hv_caps &caps) noexcept {
-            caps = {};
-            if (!vmx_probe_supported())
-                return hv_status::unsupported;
-            caps.vendor = hv_vendor::intel_vmx;
-            caps.phys_addr_bits = probe_phys_addr_bits();
-            return hv_status::ok;
+            return probe_caps(caps);
         }
 
         hv_status backend::enable_pcpu(uint32_t pcpu_id) noexcept {

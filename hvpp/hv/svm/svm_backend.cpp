@@ -9,24 +9,16 @@ namespace syle {
         }
 
         void probe_svm_cpuid_caps(hv_caps &caps) noexcept {
+            caps.phys_addr_bits = detect_phys_addr_bits();
 #if defined(__x86_64__) || defined(__i386__)
             uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
             __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0u));
-            const uint32_t max_ext = eax;
-            if (max_ext >= 0x80000008u) {
-                __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000008u), "c"(0u));
-                const uint8_t bits = static_cast<uint8_t>(eax & 0xffu);
-                if (bits >= 36u && bits <= 52u)
-                    caps.phys_addr_bits = bits;
-            }
-            if (max_ext >= 0x8000000au) {
+            if (eax >= 0x8000000au) {
                 __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x8000000au), "c"(0u));
                 caps.has_ept_npt = (edx & (1u << 0)) != 0;
                 caps.has_vpid_asid = (ebx > 1u);
                 caps.has_apicv_avic = (edx & (1u << 13)) != 0;
             }
-#else
-            (void)caps;
 #endif
         }
 

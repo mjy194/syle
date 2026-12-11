@@ -61,9 +61,8 @@ namespace syle::vmx {
     }  // namespace
 
     void probe() noexcept {
-        uint32_t a = 1u, b = 0, c = 0, d = 0;
-        __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
-        if (!(c & (1u << 5))) {
+        hv_caps probed{};
+        if (probe_caps(probed) != hv_status::ok) {
             log_text("VMX.UNAVAILABLE CPUID.VMX=0; no VMX MSRs/instructions executed\n");
             return;
         }

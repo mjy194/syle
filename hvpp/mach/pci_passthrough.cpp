@@ -233,6 +233,8 @@ static bool pt_iommu_map_dma(void *ctx, uint16_t, uint64_t, uint64_t, uint64_t, 
     if (!c)
         return false;
     if (!c->enabled) {
+        if (!c->bdfs || !c->ranges || !c->count || !c->range_count)
+            return false;
         if (!host_dma_enable(c->acpi_rsdp, c->bdfs, c->count, c->ranges, c->range_count))
             return false;
         c->enabled = true;
@@ -546,11 +548,19 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
             continue;
         if (hvdev_for(d).bind_iommu(iommu_ops, 0u, mem->ram[0], FWM_RAM_SIZE, 3u) !=
             syle::hv_status::ok) {
+            pt_iommu.bdfs = nullptr;
+            pt_iommu.ranges = nullptr;
+            pt_iommu.count = 0;
+            pt_iommu.range_count = 0;
             log_text("PCI_PT.SKIP VT-d init failed\n");
             (void)pci_pt_shutdown();
             return false;
         }
     }
+    pt_iommu.bdfs = nullptr;
+    pt_iommu.ranges = nullptr;
+    pt_iommu.count = 0;
+    pt_iommu.range_count = 0;
 
     uint64_t apic_base=rdmsr(0x1b);
     pci_pt_use_x2apic=!!(apic_base & (1u<<10));

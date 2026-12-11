@@ -42,6 +42,21 @@ namespace syle {
         return hv_vendor::unknown;
     }
 
+    /* Detect CPU physical address width from CPUID leaf 0x80000008 (x86-64). */
+    inline uint8_t detect_phys_addr_bits() noexcept {
+#if defined(__x86_64__) || defined(__i386__)
+        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0u));
+        if (eax >= 0x80000008u) {
+            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000008u), "c"(0u));
+            const uint8_t bits = static_cast<uint8_t>(eax & 0xffu);
+            if (bits >= 36u && bits <= 52u)
+                return bits;
+        }
+#endif
+        return 48u;
+    }
+
     /* Physical page allocator hook supplied by host/krnl for VMCS/VMCB/Stage-2 tables. */
     struct page_allocator_ops {
             void *ctx{};
