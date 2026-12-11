@@ -10,8 +10,6 @@ build/mg-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
-build/mg-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build
-	$(CXX) $(KCXXFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
 build/mg-main.o: ../krnl/main.cpp | build

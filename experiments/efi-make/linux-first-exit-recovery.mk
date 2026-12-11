@@ -9,8 +9,6 @@ build/lr-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
-build/lr-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build
-	$(CXX) $(KCXXFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-main.o: ../krnl/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build

@@ -553,6 +553,8 @@ bool pci_pt_init(uint64_t acpi_rsdp, struct firmware_memory *mem, uint32_t host_
 #endif
     };
     pt.any_active = true; /* Retain partial setup until teardown succeeds. */
+    static_assert(sizeof ranges / sizeof ranges[0] <= sizeof pt_iommu.bound_ranges / sizeof pt_iommu.bound_ranges[0],
+                  "pt_iommu.bound_ranges capacity exceeded");
     const unsigned range_count = static_cast<unsigned>(sizeof ranges / sizeof ranges[0]);
     pt_iommu.acpi_rsdp = acpi_rsdp;
     pt_iommu.bdfs = discovery.bdfs;
