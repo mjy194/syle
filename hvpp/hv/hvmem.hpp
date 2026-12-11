@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 
+#include "abi/mmu.hpp"
 #include "hv_types.hpp"
 
 namespace syle {
@@ -62,8 +63,23 @@ namespace syle {
             [[nodiscard]] hv_status protect(uint64_t gpa, uint64_t size, mem_perm perm) noexcept;
             [[nodiscard]] hv_status flush() noexcept;
 
+            // Managed Stage-2 address space interface (external page-table backing + sole revocable hv::mmu view).
+            [[nodiscard]] hv_status acquire_managed(hv &host) noexcept;
+            [[nodiscard]] hv_status init_managed(unsigned phys_addr_bits, const stage2_table_ops &tables,
+                                                 const stage2_control_ops &ctrl, uint64_t &out_root_token) noexcept;
+            [[nodiscard]] hv_status borrow_mmu(abi::hv_mmu &out) noexcept;
+            void revoke_mmu() noexcept;
+            [[nodiscard]] bool can_edit() const noexcept;
+            [[nodiscard]] abi::hv_mmu_rc translate(uint64_t gpa, abi::hv_mmu_map &out) const noexcept;
+            [[nodiscard]] hv_status close_managed() noexcept;
+            [[nodiscard]] hv_status release_managed(hv &host) noexcept;
+
+            [[nodiscard]] bool managed_active() const noexcept {
+                return _managed_slot != kInvalidManagedSlot;
+            }
+
             [[nodiscard]] bool valid() const noexcept {
-                return _root_pa != 0 && !_stage2_quarantined;
+                return root_pa() != 0 && !_stage2_quarantined;
             }
 
             [[nodiscard]] bool stage2_quarantined() const noexcept {
@@ -73,10 +89,14 @@ namespace syle {
             [[nodiscard]] bool bound_to(const hv &host) const noexcept;
 
             [[nodiscard]] uint64_t root_pa() const noexcept {
+                if (_managed_slot != kInvalidManagedSlot)
+                    return root_token() & ~UINT64_C(0xfff);
                 return _root_pa;
             }
 
             [[nodiscard]] uint64_t root_token() const noexcept {
+                if (_managed_slot != kInvalidManagedSlot)
+                    return _managed.root_token ? _managed.root_token(_managed_slot) : 0u;
                 return _root_token;
             }
 
@@ -122,7 +142,7 @@ namespace syle {
             friend class hvcpu_slot;
 
             [[nodiscard]] bool acquire_vcpu() noexcept {
-                if (_root_pa == 0 || _stage2_quarantined || _active_vcpus == UINT32_MAX)
+                if (!valid() || _active_vcpus == UINT32_MAX)
                     return false;
                 ++_active_vcpus;
                 return true;
@@ -143,8 +163,25 @@ namespace syle {
                     hv_status (*flush)(uint16_t space_id, uint64_t root_token) noexcept {};
             };
 
+            struct managed_stage2_ops {
+                    hv_status (*init)(uint32_t slot, unsigned phys_addr_bits, const stage2_table_ops &tables,
+                                      const stage2_control_ops &ctrl, uint64_t &out_root_pa,
+                                      uint64_t &out_root_token) noexcept {};
+                    hv_status (*borrow)(uint32_t slot, abi::hv_mmu &out) noexcept {};
+                    void (*revoke)(uint32_t slot) noexcept {};
+                    bool (*can_edit)(uint32_t slot) noexcept {};
+                    abi::hv_mmu_rc (*translate)(uint32_t slot, uint64_t gpa, abi::hv_mmu_map &out) noexcept {};
+                    uint64_t (*root_token)(uint32_t slot) noexcept {};
+                    hv_status (*close)(uint32_t slot) noexcept {};
+                    hv_status (*release)(uint32_t slot) noexcept {};
+            };
+
+            static constexpr uint32_t kInvalidManagedSlot = UINT32_MAX;
+
             // Stage-2 MMU root state (value-snapshotted ops, no raw pointer to hv).
             stage2_ops _stage2{};
+            managed_stage2_ops _managed{};
+            uint32_t _managed_slot{kInvalidManagedSlot};
             uintptr_t _owner_id{};
             uint64_t _owner_epoch{};
             uint64_t _root_pa{};

@@ -43,13 +43,14 @@ namespace syle {
     }
 
     bool hvmem::bound_to(const hv &host) const noexcept {
-        return _root_pa != 0 && !_stage2_quarantined && host.is_ready() &&
+        return valid() && host.is_ready() &&
                _owner_id == reinterpret_cast<uintptr_t>(&host) && _owner_epoch != 0 &&
                _owner_epoch == host.backend_epoch();
     }
 
     hv_status hvmem::init(hv &host, uint16_t space_id) noexcept {
-        if (_backing.empty != nullptr || _root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
+        if (_backing.empty != nullptr || _managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 ||
+            _stage2_quarantined)
             return hv_status::invalid_state;
         const uint64_t epoch = host.backend_epoch();
         if (!host.is_ready() || epoch == 0)
@@ -81,6 +82,8 @@ namespace syle {
     }
 
     hv_status hvmem::destroy(hv &host) noexcept {
+        if (_managed_slot != kInvalidManagedSlot)
+            return hv_status::invalid_state;
         if (_root_pa == 0) {
             _stage2 = {};
             _owner_id = 0;
@@ -113,7 +116,7 @@ namespace syle {
     }
 
     hv_status hvmem::map(uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {
-        if (_root_pa == 0 || _stage2_quarantined)
+        if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (size == 0 || (gpa & 0xfffu) || (hpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa || hpa + size < hpa)
             return hv_status::invalid_arg;
@@ -126,7 +129,7 @@ namespace syle {
     }
 
     hv_status hvmem::unmap(uint64_t gpa, uint64_t size) noexcept {
-        if (_root_pa == 0 || _stage2_quarantined)
+        if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (size == 0 || (gpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa)
             return hv_status::invalid_arg;
@@ -139,7 +142,7 @@ namespace syle {
     }
 
     hv_status hvmem::protect(uint64_t gpa, uint64_t size, mem_perm perm) noexcept {
-        if (_root_pa == 0 || _stage2_quarantined)
+        if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (size == 0 || (gpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa)
             return hv_status::invalid_arg;
@@ -152,15 +155,132 @@ namespace syle {
     }
 
     hv_status hvmem::flush() noexcept {
-        if (_root_pa == 0 || _stage2_quarantined)
+        if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (!_stage2.flush)
             return hv_status::unsupported;
         return _stage2.flush(_space_id, _root_token);
     }
 
+    hv_status hvmem::acquire_managed(hv &host) noexcept {
+        if (_backing.empty != nullptr || _managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 ||
+            _stage2_quarantined)
+            return hv_status::invalid_state;
+        const uint64_t epoch = host.backend_epoch();
+        if (!host.is_ready() || epoch == 0)
+            return hv_status::invalid_state;
+        const auto &mmu = host.mmu_dispatch();
+        if (!mmu.managed_acquire || !mmu.managed_init || !mmu.managed_borrow || !mmu.managed_revoke ||
+            !mmu.managed_root_token || !mmu.managed_release)
+            return hv_status::unsupported;
+        if (!host.acquire_stage2_root())
+            return hv_status::no_memory;
+        uint32_t slot = kInvalidManagedSlot;
+        const auto st = mmu.managed_acquire(slot);
+        if (st != hv_status::ok) {
+            host.release_stage2_root();
+            return st;
+        }
+        if (slot == kInvalidManagedSlot) {
+            host.release_stage2_root();
+            return hv_status::hw_fault;
+        }
+        _managed = {mmu.managed_init, mmu.managed_borrow, mmu.managed_revoke, mmu.managed_can_edit,
+                    mmu.managed_translate, mmu.managed_root_token, mmu.managed_close, mmu.managed_release};
+        _managed_slot = slot;
+        _owner_id = reinterpret_cast<uintptr_t>(&host);
+        _owner_epoch = epoch;
+        return hv_status::ok;
+    }
+
+    hv_status hvmem::init_managed(unsigned phys_addr_bits, const stage2_table_ops &tables,
+                                  const stage2_control_ops &ctrl, uint64_t &out_root_token) noexcept {
+        out_root_token = 0;
+        if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.init)
+            return hv_status::invalid_state;
+        uint64_t root_pa = 0;
+        uint64_t root_token = 0;
+        const auto st = _managed.init(_managed_slot, phys_addr_bits, tables, ctrl, root_pa, root_token);
+        if (st != hv_status::ok)
+            return st;
+        _root_pa = root_pa;
+        _root_token = root_token;
+        ++_stage2_generation;
+        out_root_token = root_token;
+        return hv_status::ok;
+    }
+
+    hv_status hvmem::borrow_mmu(abi::hv_mmu &out) noexcept {
+        out = {};
+        if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.borrow)
+            return hv_status::invalid_state;
+        return _managed.borrow(_managed_slot, out);
+    }
+
+    void hvmem::revoke_mmu() noexcept {
+        if (_managed_slot == kInvalidManagedSlot || !_managed.revoke)
+            return;
+        _managed.revoke(_managed_slot);
+    }
+
+    bool hvmem::can_edit() const noexcept {
+        if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.can_edit)
+            return false;
+        return _managed.can_edit(_managed_slot);
+    }
+
+    abi::hv_mmu_rc hvmem::translate(uint64_t gpa, abi::hv_mmu_map &out) const noexcept {
+        if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.translate)
+            return abi::hv_mmu_rc::inval;
+        return _managed.translate(_managed_slot, gpa, out);
+    }
+
+    hv_status hvmem::close_managed() noexcept {
+        if (_managed_slot == kInvalidManagedSlot || !_managed.close)
+            return hv_status::invalid_state;
+        const auto st = _managed.close(_managed_slot);
+        if (st == hv_status::ok) {
+            _root_pa = 0;
+            _root_token = 0;
+        }
+        return st;
+    }
+
+    hv_status hvmem::release_managed(hv &host) noexcept {
+        if (_managed_slot == kInvalidManagedSlot) {
+            _managed = {};
+            _owner_id = 0;
+            _owner_epoch = 0;
+            _root_pa = 0;
+            _root_token = 0;
+            _stage2_quarantined = false;
+            return hv_status::ok;
+        }
+        if (_owner_id != reinterpret_cast<uintptr_t>(&host))
+            return hv_status::invalid_arg;
+        if (_active_vcpus != 0)
+            return hv_status::busy;
+        if (!_managed.release)
+            return hv_status::unsupported;
+        const auto st = _managed.release(_managed_slot);
+        if (st != hv_status::ok) {
+            if (st == hv_status::hw_fault)
+                _stage2_quarantined = true;
+            return st;
+        }
+        _managed = {};
+        _managed_slot = kInvalidManagedSlot;
+        _owner_id = 0;
+        _owner_epoch = 0;
+        _root_pa = 0;
+        _root_token = 0;
+        _stage2_quarantined = false;
+        host.release_stage2_root();
+        return hv_status::ok;
+    }
+
     bool hvmem::bind_provider(const void *provider) noexcept {
-        if (_root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
+        if (_managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
             return false;
         if (!provider || (_provider && _provider != provider))
             return false;
@@ -181,7 +301,7 @@ namespace syle {
             return !_busy && (_phase == memory_phase::empty || _phase == memory_phase::closed) &&
                    _backing.empty(_backing.context);
         }
-        return !_busy && _root_pa == 0 && !_stage2_quarantined && _active_vcpus == 0;
+        return !_busy && _managed_slot == kInvalidManagedSlot && _root_pa == 0 && !_stage2_quarantined && _active_vcpus == 0;
     }
 
     bool hvmem::can_reset(bool retained) const noexcept {
@@ -189,7 +309,7 @@ namespace syle {
     }
 
     bool hvmem::open(bool (*prepare)(void *), void *context) noexcept {
-        if (_root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
+        if (_managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
             return false;
         if (!prepare || !closed() || !_provider || _generation == UINT64_MAX)
             return false;

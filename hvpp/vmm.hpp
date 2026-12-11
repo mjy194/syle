@@ -80,6 +80,25 @@ namespace syle {
                 return _hv;
             }
 
+            /* Gated HV backend initialization/teardown with host_ops (enforces VMM phase & non-transitioning). */
+            template <detail::hv_backend Backend>
+            [[nodiscard]] hv_status init_hv_backend(const host_ops &ops) noexcept {
+                if (_manager_closed || _transitioning ||
+                    (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))
+                    return hv_status::invalid_state;
+                return _hv.init_backend<Backend>(ops);
+            }
+
+            [[nodiscard]] hv_status shutdown_hv_backend() noexcept {
+                if (_manager_closed || _transitioning ||
+                    (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))
+                    return hv_status::invalid_state;
+                if (_hv.active_mems() != 0)
+                    return hv_status::busy;
+                _hv.shutdown_backend();
+                return hv_status::ok;
+            }
+
             /* Gated physical lane access (enforces VMM phase & non-transitioning). */
             [[nodiscard]] bool bind_lane_access(uint32_t count, const syle_host_lane_access &access) noexcept {
                 return !_manager_closed && !_transitioning &&

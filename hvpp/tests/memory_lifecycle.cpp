@@ -1,3 +1,4 @@
+#include "../hv/vmx/vmx_backend.hpp"
 #include "../mach/firmware_mem_binding.hpp"
 #include "../mach/mach_mem_api.h"
 #include "../vmm.hpp"
@@ -287,6 +288,21 @@ namespace {
         assert(mem_query(&memory, &result));
         return result;
     }
+
+    struct vmx_stage2_test_backend : syle::vmx::backend {
+            static syle::hv_status probe(syle::hv_caps &caps) noexcept {
+                caps = {};
+                caps.vendor = syle::hv_vendor::intel_vmx;
+                caps.phys_addr_bits = 48u;
+                return syle::hv_status::ok;
+            }
+    };
+
+    void init_test_hv_backend(syle::vmm &root) {
+        syle::host_ops ops{};
+        assert(root.init_hv_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
+        assert(root.arch().is_ready());
+    }
 }  // namespace
 
 int main() {
@@ -311,8 +327,12 @@ int main() {
         const fwm_cpp_lifecycle_ops second_ops{&second_checks, can_release, can_retain, quiescent, invalidate};
         assert(first.initialize(1, &backend, &checks, nullptr, nullptr));
         assert(second.initialize(1, &backend, &second_checks, nullptr, nullptr));
+        assert(!first_slot.bind(first, &memory, &lifecycle));  // Fail-closed until HV backend is initialized.
+        init_test_hv_backend(first);
+        init_test_hv_backend(second);
         assert(first_slot.bind(first, &memory, &lifecycle));
         assert(second_slot.bind(second, &foreign_memory, &second_ops));
+        assert(first.arch().active_mems() == 1u && second.arch().active_mems() == 1u);
         auto *first_mem = first.memory();
         auto *second_mem = second.memory();
         assert(first_mem && second_mem && first_mem != second_mem);
@@ -330,7 +350,9 @@ int main() {
         pages._fail_release = 0;
         assert(syle::mach::find_firmware_memory(first, &memory)->close() && !pages._live);
         assert(first.shutdown() == 0 && !first.memory());
+        assert(!first.arch().is_ready() && first.arch().active_mems() == 0u);
         assert(first.initialize(1, &backend, &second_checks, nullptr, nullptr));
+        init_test_hv_backend(first);
         assert(first_slot.bind(first, &foreign_memory, &second_ops));
         assert(first.shutdown() == 0);
         reset_allocator();
@@ -356,6 +378,7 @@ int main() {
         syle::vmm created(1);
         create_bind_ctx ctx{&created_slot, &created, &memory, &lifecycle};
         assert(created.initialize(1, &create_backend, &ctx, nullptr, nullptr));
+        init_test_hv_backend(created);
         assert(created.enable() == 0);
         const int64_t handle = created.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(handle > 0);
@@ -369,6 +392,7 @@ int main() {
         syle::vmm rollback(1);
         create_bind_ctx rb_ctx{&rollback_slot, &rollback, &foreign_memory, &lifecycle};
         assert(rollback.initialize(1, &create_backend, &rb_ctx, nullptr, nullptr));
+        init_test_hv_backend(rollback);
         const hv_instance_service dummy_svc{[](void *) -> int { return 0; }};
         const void *hv_id = nullptr;
         assert(rollback.register_service(&dummy_svc, nullptr, &hv_id));
@@ -382,6 +406,7 @@ int main() {
     assert(!mem_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
     assert(!pages._allocations);
     assert(hv_management_register(&backend, &checks, nullptr, nullptr));
+    init_test_hv_backend(syle::management());
     assert(mem_bind(&memory, &lifecycle));
     assert(mem_bind(&memory, &lifecycle));
     assert(info().hv_identity != nullptr && info().vm_identity == &checks);

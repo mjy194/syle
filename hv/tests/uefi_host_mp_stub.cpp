@@ -15,3 +15,11 @@ bool syle::hv_runtime::read_lane(unsigned lane, uint32_t field, uint64_t &value)
 bool syle::hv_runtime::write_lane(unsigned lane, uint32_t field, uint64_t value) noexcept {
     return test_lane_write(lane, field, value);
 }
+
+bool syle::hv_runtime::invalidate_root(uint64_t) noexcept {
+    return true;
+}
+
+extern "C" uint32_t syle_hv_selected_lane(void) {
+    return 0u;
+}

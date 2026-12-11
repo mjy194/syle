@@ -15,7 +15,7 @@ for config in default windows runtime; do
     python3 "$here/../../tools/host_cc.py" -std=c11 -DSYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror -fsanitize=undefined \
         -fno-sanitize-recover=undefined $flags -I"$build" \
         "$here/firmware_registration.cpp" "$here/uefi_machine_control_stub.c" "$here/uefi_host_mp_stub.cpp" "$here/../../hvpp/mach/umach.cpp" \
-        "$here/../../hvpp/vm/guest_control.cpp" "$here/../../hvpp/hv/hv.cpp" \
+        "$here/../../hvpp/vm/guest_control.cpp" "$here/../../hvpp/hv/hv.cpp" "$here/../../hvpp/hv/hvmem.cpp" "$here/../../hvpp/hv/vmx/ept.cpp" "$here/../../hvpp/hv/vmx/vmx_backend.cpp" "$here/../../hvpp/hv/vmx/vmx_session.cpp" \
         "$here/../../hvpp/vm/vm.cpp" "$here/../../hvpp/vm/vclock.cpp" "$here/../../hvpp/vm/scheduler.cpp" "$here/../../hvpp/vm/exit_dispatch.cpp" "$here/../../hvpp/vmm.cpp" "$here/../../hvpp/vmm_cpu.cpp" "$here/../../hvpp/vm/vcpu/state.cpp" "$here/../../hvpp/hv/hvcpu.cpp" \
                 "$here/../../hvpp/vm/devices/vdev.cpp" "$here/../../hvpp/vm/devices/ioapic.cpp" "$here/../../hvpp/vm/devices/pci_serial.cpp" "$here/../../hvpp/vm/devices/firmware_fwcfg.cpp" "$here/../../hvpp/vm/devices/acpi_tables.cpp" "$here/../../hvpp/vm/devices/virtio_blk/backend.cpp" "$here/../../hvpp/vm/devices/virtio_blk/transport.cpp" "$here/../../hvpp/vm/devices/virtio_blk/rw_backend.cpp" "$here/../../hvpp/vm/devices/virtio_blk/rw_transport.cpp" \
         "$here/../../hvpp/vm/devices/pio_adapters.cpp" \

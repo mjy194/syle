@@ -119,7 +119,7 @@ for dp, _, fns in os.walk(hvpp):
                     assert not resolved.startswith("hv/detail/"), \
                         f"PRIVATE HV DETAIL LEAK: {rel}:{i} -> {inc} ({resolved})"
                     allowed_backend_inject = (
-                        rel in ("mach/umach.cpp", "mach/firmware_mem_binding.hpp")
+                        rel == "mach/umach.cpp"
                         and resolved == "hv/vmx/vmx_backend.hpp"
                     )
                     if not allowed_backend_inject:

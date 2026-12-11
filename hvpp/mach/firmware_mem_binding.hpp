@@ -1,7 +1,6 @@
 #ifndef SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
 #define SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
 
-#include "../hv/vmx/vmx_backend.hpp"
 #include "../support/object_slot.hpp"
 #include "../vm/vmem/vmem.hpp"
 #include <cstddef>
@@ -106,7 +105,9 @@ namespace syle::mach {
             static constexpr unsigned max_mmio_bars = detail::firmware_mmio_bar_limit;
 
             detail::mach_mem _physical;
-            vmx::backend::stage2_space _stage2{};
+            hvmem _stage2{};
+            hv *_stage2_host{};
+            hv_ept_pages _table_pages{};
             vmem *_logical{};
             void *_platform_ctx;
             const detail::platform_memory_ops &_platform;
@@ -127,6 +128,8 @@ namespace syle::mach {
                                  const detail::platform_memory_ops &platform = detail::firmware_memory_ops()) noexcept
                 : _physical(memory, ops),
                   _stage2(),
+                  _stage2_host(nullptr),
+                  _table_pages(),
                   _logical(nullptr),
                   _platform_ctx(&memory),
                   _platform(platform),

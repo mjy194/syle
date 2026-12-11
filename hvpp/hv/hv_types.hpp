@@ -93,6 +93,23 @@ namespace syle {
             void (*write16)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t value) noexcept {};
     };
 
+    /* External Stage-2 page-table backing callbacks for managed platform memory. */
+    struct stage2_table_ops {
+            void *ctx{};
+            uint64_t (*allocate)(void *ctx, unsigned level, uint64_t hint) noexcept {};
+            uint64_t *(*map)(void *ctx, uint64_t pa) noexcept {};
+            bool (*owns)(void *ctx, uint64_t pa) noexcept {};
+    };
+
+    /* External Stage-2 quiescent/invalidation/release lifecycle hooks. */
+    struct stage2_control_ops {
+            void *ctx{};
+            bool (*quiescent)(void *ctx) noexcept {};
+            bool (*invalidate)(void *ctx, uint64_t root_token) noexcept {};
+            bool (*detached)(void *ctx) noexcept {};
+            bool (*release_tables)(void *ctx) noexcept {};
+    };
+
     /* Consolidated host/platform primitive table stored by value inside hv (zero dangling ops pointers). */
     struct host_ops {
             page_allocator_ops pages{};

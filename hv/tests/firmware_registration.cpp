@@ -157,6 +157,12 @@ int main() {
 
     assert(syle_uefi_machine_install());
     assert(firmware_vm_inst.vmm_owner == &syle::management());
+    assert(syle::management().arch().is_ready());
+    assert(syle::management().arch().vendor() == syle::hv_vendor::intel_vmx);
+    assert(syle::management().arch().host().pages.alloc_page != nullptr);
+    assert(syle::management().arch().host().pages.free_page != nullptr);
+    assert(syle::management().arch().host().smp.pcpu_count != nullptr);
+    assert(syle::management().arch().host().smp.broadcast_invept != nullptr);
     uint64_t value = 0;
     assert(syle_hv_read_lane(0, 0x681e, &value) && value == 0x1234);
     assert(syle_hv_write_lane(0, 0x681e, value));
@@ -181,6 +187,8 @@ int main() {
     int64_t next = hv_management_call(SYLE_GUEST_CREATE, 0, 1);
     assert(next > handle && prepares == 3);
     assert(hv_management_exit() == 0 && releases == 3 && acquires == 2 && closes == 2);
+    assert(!syle::management().arch().is_ready());
+    assert(syle::management().arch().active_mems() == 0u);
     assert(!syle_uefi_machine_install());
     assert(hv_enable() == -SYLE_GUEST_ENOTSUP);
     std::puts("firmware registration: disabled admission, explicit enable, drain/re-enable and final exit PASS");

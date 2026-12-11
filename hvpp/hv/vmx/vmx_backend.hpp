@@ -76,6 +76,19 @@ namespace syle {
                 static hv_status mmu_protect(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept;
                 static hv_status mmu_flush(uint16_t space_id, uint64_t root_token) noexcept;
 
+                /* Managed Stage-2 EPT hooks consumed by hvmem via detail::mmu_dispatch. */
+                static hv_status mmu_managed_acquire(uint32_t &out_slot) noexcept;
+                static hv_status mmu_managed_init(uint32_t slot, unsigned phys_addr_bits,
+                                                  const stage2_table_ops &tables, const stage2_control_ops &ctrl,
+                                                  uint64_t &out_root_pa, uint64_t &out_root_token) noexcept;
+                static hv_status mmu_managed_borrow(uint32_t slot, hv::mmu &out) noexcept;
+                static void mmu_managed_revoke(uint32_t slot) noexcept;
+                static bool mmu_managed_can_edit(uint32_t slot) noexcept;
+                static hv::mmu_rc mmu_managed_translate(uint32_t slot, uint64_t gpa, hv::mmu_map &out) noexcept;
+                static uint64_t mmu_managed_root_token(uint32_t slot) noexcept;
+                static hv_status mmu_managed_close(uint32_t slot) noexcept;
+                static hv_status mmu_managed_release(uint32_t slot) noexcept;
+
                 /* Single-ownership handle for a managed Stage-2 EPT space backed by the same
                  * vmx::ept registry as mmu_*. Non-copyable, non-movable; enforces drain-before-release
                  * (all vCPUs detached, sole borrowed hv::mmu view revoked, and EPT closed) before
@@ -124,6 +137,8 @@ namespace syle {
         };
 
         static_assert(detail::hv_backend<backend>, "vmx::backend must satisfy detail::hv_backend");
+        static_assert(detail::has_managed_stage2<backend>,
+                      "vmx::backend must satisfy detail::has_managed_stage2");
 
     }  // namespace vmx
 

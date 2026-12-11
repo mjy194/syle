@@ -361,6 +361,47 @@ namespace {
     }
 
     constexpr uint64_t run_budget = 64;
+
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    syle::host_ops make_uefi_host_ops(syle_uefi_control_io &io) noexcept {
+        syle::host_ops ops{};
+        ops.pages.ctx = const_cast<sg_memory_ops *>(io.memory_ops);
+        ops.pages.alloc_page = [](void *ctx, uint64_t &out_hpa, void *&out_va) noexcept -> bool {
+            const auto *mem = static_cast<const sg_memory_ops *>(ctx);
+            if (!mem || !mem->allocate || !mem->map)
+                return false;
+            const uint64_t pa = mem->allocate(mem->context);
+            if (!pa)
+                return false;
+            void *va = mem->map(mem->context, pa);
+            if (!va) {
+                if (mem->release)
+                    (void)mem->release(mem->context, pa);
+                return false;
+            }
+            out_hpa = pa;
+            out_va = va;
+            return true;
+        };
+        ops.pages.free_page = [](void *ctx, uint64_t hpa, void *) noexcept {
+            const auto *mem = static_cast<const sg_memory_ops *>(ctx);
+            if (mem && mem->release && hpa)
+                (void)mem->release(mem->context, hpa);
+        };
+        ops.smp.ctx = &io;
+        ops.smp.current_pcpu = [](void *) noexcept -> uint32_t {
+            return syle_hv_selected_lane();
+        };
+        ops.smp.pcpu_count = [](void *ctx) noexcept -> uint32_t {
+            const auto &c = *static_cast<const syle_uefi_control_io *>(ctx);
+            return c.lane_capacity ? c.lane_capacity : 1u;
+        };
+        ops.smp.broadcast_invept = [](void *, uint16_t, uint64_t root_token) noexcept -> bool {
+            return syle::hv_runtime::invalidate_root(root_token);
+        };
+        return ops;
+    }
+#endif
 }
 
 bool syle::mach::install() noexcept {
@@ -392,9 +433,28 @@ bool syle::mach::install() noexcept {
         return false;
 #if !defined(SYLE_TEST_UMACH_MOCK_VMM)
     auto *vmm = syle::register_machine(backend, io, resources, io);
-    if (!vmm || !vmm->bind_lane_access(profile.lane_count, lanes) ||
-        !vmm->bind_execution(execution, run_budget))
+    if (!vmm)
         return false;
+    const syle::host_ops ops = make_uefi_host_ops(*io);
+    auto init_st = vmm->init_hv_backend<syle::vmx::backend>(ops);
+#if defined(SYLE_TEST_UMACH_MOCK_MACHINE_BRIDGE)
+    if (init_st == syle::hv_status::unsupported) {
+        struct host_test_vmx_backend : syle::vmx::backend {
+            static syle::hv_status probe(syle::hv_caps &caps) noexcept {
+                caps = {};
+                caps.vendor = syle::hv_vendor::intel_vmx;
+                caps.phys_addr_bits = 48u;
+                return syle::hv_status::ok;
+            }
+        };
+        init_st = vmm->init_hv_backend<host_test_vmx_backend>(ops);
+    }
+#endif
+    if (init_st != syle::hv_status::ok || !vmm->bind_lane_access(profile.lane_count, lanes) ||
+        !vmm->bind_execution(execution, run_budget)) {
+        (void)vmm->shutdown();
+        return false;
+    }
     vm->vmm_owner = vmm;
 #else
     if (!hv_management_register(&backend, io, &resources, io) ||

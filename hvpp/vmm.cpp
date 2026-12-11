@@ -119,7 +119,6 @@ namespace syle {
         uint64_t generation = _vm._state.generation;
         _vm._state = {};
         _vm._state.generation = generation;
-        _hv.reset();
         const auto hooks = _memory_hooks;
         _memory_hooks = {};
         if (hooks.on_unbind)
@@ -128,6 +127,10 @@ namespace syle {
             __builtin_trap();
         if (hooks.on_destroy)
             hooks.on_destroy(hooks.context);
+        if (_hv.active_mems() != 0)
+            __builtin_trap();
+        _hv.shutdown_backend();
+        _hv.reset();
         _phase = HV_INSTANCE_EMPTY;
         return 0;
     }

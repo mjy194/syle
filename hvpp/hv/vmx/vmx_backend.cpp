@@ -443,6 +443,8 @@ namespace syle {
                     bool external_backing{};
                     uint64_t active_view_token{};
                     ept_control external_ctrl{};
+                    stage2_table_ops external_tables{};
+                    stage2_control_ops external_ctrl_ops{};
 
                     vmx::ept &ept_obj() noexcept {
                         return *__builtin_launder(reinterpret_cast<vmx::ept *>(ept_storage));
@@ -595,6 +597,57 @@ namespace syle {
                     }
                 }
                 slot.page_count = 0;
+                return true;
+            }
+
+            uint64_t slot_external_alloc(void *raw, unsigned level, uint64_t hint) {
+                const auto &slot = *static_cast<const ept_space_slot *>(raw);
+                return slot.external_tables.allocate
+                           ? slot.external_tables.allocate(slot.external_tables.ctx, level, hint)
+                           : 0u;
+            }
+
+            uint64_t *slot_external_map(void *raw, uint64_t pa) {
+                const auto &slot = *static_cast<const ept_space_slot *>(raw);
+                return slot.external_tables.map ? slot.external_tables.map(slot.external_tables.ctx, pa) : nullptr;
+            }
+
+            bool slot_external_owns(void *raw, uint64_t pa) {
+                const auto &slot = *static_cast<const ept_space_slot *>(raw);
+                return slot.external_tables.owns ? slot.external_tables.owns(slot.external_tables.ctx, pa) : false;
+            }
+
+            bool slot_external_ops_quiescent(void *raw) {
+                const auto &slot = *static_cast<const ept_space_slot *>(raw);
+                if (slot.bound_vcpus != 0 || !slot.external_ctrl_ops.quiescent)
+                    return false;
+                return slot.external_ctrl_ops.quiescent(slot.external_ctrl_ops.ctx);
+            }
+
+            bool slot_external_ops_detached(void *raw) {
+                const auto &slot = *static_cast<const ept_space_slot *>(raw);
+                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 || !slot.external_ctrl_ops.detached)
+                    return false;
+                return slot.external_ctrl_ops.detached(slot.external_ctrl_ops.ctx);
+            }
+
+            bool slot_external_ops_invalidate(void *raw, uint64_t eptp) {
+                const auto &slot = *static_cast<const ept_space_slot *>(raw);
+                if (!slot.external_ctrl_ops.invalidate)
+                    return false;
+                return slot.external_ctrl_ops.invalidate(slot.external_ctrl_ops.ctx, eptp);
+            }
+
+            bool slot_external_ops_release_tables(void *raw) {
+                auto &slot = *static_cast<ept_space_slot *>(raw);
+                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 || !slot.external_ctrl_ops.release_tables)
+                    return false;
+                if (!slot.external_ctrl_ops.release_tables(slot.external_ctrl_ops.ctx))
+                    return false;
+                slot.root_pa = 0;
+                slot.root_token = 0;
+                slot.external_tables = {};
+                slot.external_ctrl_ops = {};
                 return true;
             }
 
@@ -838,14 +891,8 @@ namespace syle {
             return slot->ept_obj().synchronize() ? hv_status::ok : hv_status::hw_fault;
         }
 
-        backend::stage2_space::~stage2_space() noexcept {
-            if (_slot != kInvalidSlot)
-                __builtin_trap();
-        }
-
-        hv_status backend::stage2_space::acquire() noexcept {
-            if (_slot != kInvalidSlot)
-                return hv_status::busy;
+        hv_status backend::mmu_managed_acquire(uint32_t &out_slot) noexcept {
+            out_slot = UINT32_MAX;
             for (size_t i = 0; i < kMaxEptSpaces; ++i) {
                 if (!g_ept_spaces[i].occupied) {
                     auto &slot = g_ept_spaces[i];
@@ -855,18 +902,55 @@ namespace syle {
                     slot.external_backing = true;
                     slot.active_view_token = 0u;
                     slot.occupied = true;
-                    _slot = static_cast<uint32_t>(i);
+                    out_slot = static_cast<uint32_t>(i);
                     return hv_status::ok;
                 }
             }
             return hv_status::no_memory;
         }
 
-        hv_status backend::stage2_space::borrow_mmu(hv::mmu &out) noexcept {
-            out = {};
-            if (_slot >= kMaxEptSpaces)
+        hv_status backend::mmu_managed_init(uint32_t slot_idx, unsigned phys_addr_bits,
+                                            const stage2_table_ops &tables, const stage2_control_ops &ctrl,
+                                            uint64_t &out_root_pa, uint64_t &out_root_token) noexcept {
+            out_root_pa = 0;
+            out_root_token = 0;
+            if (slot_idx >= kMaxEptSpaces)
                 return hv_status::invalid_state;
-            auto &s = g_ept_spaces[_slot];
+            auto &s = g_ept_spaces[slot_idx];
+            if (!s.occupied || !s.ept_constructed || !s.external_backing)
+                return hv_status::invalid_state;
+            if (!s.ept_obj().closed() || s.attached_vcpus != 0 || s.bound_vcpus != 0)
+                return hv_status::busy;
+            if (phys_addr_bits < 32u || phys_addr_bits > 52u || !tables.allocate || !tables.map || !tables.owns ||
+                !ctrl.quiescent || !ctrl.invalidate || !ctrl.detached || !ctrl.release_tables)
+                return hv_status::invalid_arg;
+            const stage2_table_ops prev_tables = s.external_tables;
+            const stage2_control_ops prev_ctrl = s.external_ctrl_ops;
+            s.external_tables = tables;
+            s.external_ctrl_ops = ctrl;
+            const ept_caps caps{phys_addr_bits, true, true, true, true};
+            const hv_ept_pages wrapped_pages{&s, slot_external_alloc, slot_external_map, slot_external_owns};
+            const ept_control wrapped_ctrl{&s, slot_external_ops_quiescent, slot_external_ops_invalidate,
+                                           slot_external_ops_detached, slot_external_ops_release_tables};
+            if (!s.ept_obj().initialize(caps, wrapped_pages, wrapped_ctrl)) {
+                if (s.ept_obj().closed()) {
+                    s.external_tables = prev_tables;
+                    s.external_ctrl_ops = prev_ctrl;
+                }
+                return hv_status::hw_fault;
+            }
+            s.root_token = s.ept_obj().eptp();
+            s.root_pa = s.root_token & ~UINT64_C(0xfff);
+            out_root_pa = s.root_pa;
+            out_root_token = s.root_token;
+            return hv_status::ok;
+        }
+
+        hv_status backend::mmu_managed_borrow(uint32_t slot_idx, hv::mmu &out) noexcept {
+            out = {};
+            if (slot_idx >= kMaxEptSpaces)
+                return hv_status::invalid_state;
+            auto &s = g_ept_spaces[slot_idx];
             if (!s.occupied || !s.ept_constructed || !s.external_backing)
                 return hv_status::invalid_state;
             if (s.active_view_token != 0u)
@@ -879,12 +963,94 @@ namespace syle {
             return hv_status::ok;
         }
 
-        void backend::stage2_space::revoke_mmu() noexcept {
-            if (_slot >= kMaxEptSpaces)
+        void backend::mmu_managed_revoke(uint32_t slot_idx) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
                 return;
-            auto &s = g_ept_spaces[_slot];
+            auto &s = g_ept_spaces[slot_idx];
             if (s.occupied && s.external_backing)
                 s.active_view_token = 0u;
+        }
+
+        bool backend::mmu_managed_can_edit(uint32_t slot_idx) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
+                return false;
+            auto &s = g_ept_spaces[slot_idx];
+            return s.occupied && s.ept_constructed && s.ept_obj().can_edit();
+        }
+
+        hv::mmu_rc backend::mmu_managed_translate(uint32_t slot_idx, uint64_t gpa, hv::mmu_map &out) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
+                return hv::mmu_rc::inval;
+            const auto &s = g_ept_spaces[slot_idx];
+            if (!s.occupied || !s.ept_constructed)
+                return hv::mmu_rc::inval;
+            hv_ept_mapping m{};
+            const auto r = s.ept_obj().translate(gpa, m);
+            if (r == HV_EPT_OK)
+                out = {m.hpa, static_cast<uint8_t>(m.page_shift), static_cast<uint8_t>(m.permissions),
+                       static_cast<uint8_t>(m.memory_type)};
+            return to_mmu_rc(r);
+        }
+
+        uint64_t backend::mmu_managed_root_token(uint32_t slot_idx) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
+                return 0u;
+            const auto &s = g_ept_spaces[slot_idx];
+            if (!s.occupied || !s.ept_constructed || !s.external_backing || s.ept_obj().closed())
+                return 0u;
+            return s.root_token;
+        }
+
+        hv_status backend::mmu_managed_close(uint32_t slot_idx) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
+                return hv_status::invalid_state;
+            auto &s = g_ept_spaces[slot_idx];
+            if (!s.occupied || !s.ept_constructed || !s.external_backing)
+                return hv_status::invalid_state;
+            if (s.attached_vcpus != 0 || s.bound_vcpus != 0)
+                return hv_status::busy;
+            if (!s.ept_obj().closed() && !s.ept_obj().close())
+                return hv_status::hw_fault;
+            s.root_pa = 0;
+            s.root_token = 0;
+            s.external_ctrl = {};
+            s.external_tables = {};
+            s.external_ctrl_ops = {};
+            return hv_status::ok;
+        }
+
+        hv_status backend::mmu_managed_release(uint32_t slot_idx) noexcept {
+            if (slot_idx >= kMaxEptSpaces)
+                return hv_status::invalid_state;
+            auto &s = g_ept_spaces[slot_idx];
+            if (!s.occupied)
+                return hv_status::ok;
+            if (!s.external_backing)
+                return hv_status::invalid_state;
+            if (s.attached_vcpus != 0 || s.bound_vcpus != 0 || s.active_view_token != 0u || !s.ept_obj().closed())
+                return hv_status::busy;
+            s.ept_obj().~ept();
+            s = {};
+            return hv_status::ok;
+        }
+
+        backend::stage2_space::~stage2_space() noexcept {
+            if (_slot != kInvalidSlot)
+                __builtin_trap();
+        }
+
+        hv_status backend::stage2_space::acquire() noexcept {
+            if (_slot != kInvalidSlot)
+                return hv_status::busy;
+            return mmu_managed_acquire(_slot);
+        }
+
+        hv_status backend::stage2_space::borrow_mmu(hv::mmu &out) noexcept {
+            return mmu_managed_borrow(_slot, out);
+        }
+
+        void backend::stage2_space::revoke_mmu() noexcept {
+            mmu_managed_revoke(_slot);
         }
 
         hv_status backend::stage2_space::init(const ept_caps &caps, const hv_ept_pages &pages,
@@ -916,60 +1082,24 @@ namespace syle {
         }
 
         bool backend::stage2_space::can_edit() const noexcept {
-            if (_slot >= kMaxEptSpaces)
-                return false;
-            auto &s = g_ept_spaces[_slot];
-            return s.occupied && s.ept_constructed && s.ept_obj().can_edit();
+            return mmu_managed_can_edit(_slot);
         }
 
         hv::mmu_rc backend::stage2_space::translate(uint64_t gpa, hv::mmu_map &out) const noexcept {
-            if (_slot >= kMaxEptSpaces)
-                return hv::mmu_rc::inval;
-            const auto &s = g_ept_spaces[_slot];
-            if (!s.occupied || !s.ept_constructed)
-                return hv::mmu_rc::inval;
-            hv_ept_mapping m{};
-            const auto r = s.ept_obj().translate(gpa, m);
-            if (r == HV_EPT_OK)
-                out = {m.hpa, static_cast<uint8_t>(m.page_shift), static_cast<uint8_t>(m.permissions),
-                       static_cast<uint8_t>(m.memory_type)};
-            return to_mmu_rc(r);
+            return mmu_managed_translate(_slot, gpa, out);
         }
 
         hv_status backend::stage2_space::close() noexcept {
-            if (_slot >= kMaxEptSpaces)
-                return hv_status::invalid_state;
-            auto &s = g_ept_spaces[_slot];
-            if (!s.occupied || !s.ept_constructed || !s.external_backing)
-                return hv_status::invalid_state;
-            if (s.attached_vcpus != 0 || s.bound_vcpus != 0)
-                return hv_status::busy;
-            if (!s.ept_obj().closed() && !s.ept_obj().close())
-                return hv_status::hw_fault;
-            s.root_pa = 0;
-            s.root_token = 0;
-            s.external_ctrl = {};
-            return hv_status::ok;
+            return mmu_managed_close(_slot);
         }
 
         hv_status backend::stage2_space::release() noexcept {
             if (_slot == kInvalidSlot)
                 return hv_status::ok;
-            if (_slot >= kMaxEptSpaces)
-                return hv_status::invalid_state;
-            auto &s = g_ept_spaces[_slot];
-            if (!s.occupied) {
+            const auto st = mmu_managed_release(_slot);
+            if (st == hv_status::ok)
                 _slot = kInvalidSlot;
-                return hv_status::ok;
-            }
-            if (!s.external_backing)
-                return hv_status::invalid_state;
-            if (s.attached_vcpus != 0 || s.bound_vcpus != 0 || s.active_view_token != 0u || !s.ept_obj().closed())
-                return hv_status::busy;
-            s.ept_obj().~ept();
-            s = {};
-            _slot = kInvalidSlot;
-            return hv_status::ok;
+            return st;
         }
 
         hv_status backend::cpu_init(cpu_state &cpu, uint32_t vcpu_id, uint64_t root_token) noexcept {

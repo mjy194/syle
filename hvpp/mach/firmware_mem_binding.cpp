@@ -10,22 +10,37 @@ namespace {
     int drain_firmware_memory(void *context);
     constinit const hv_instance_service firmware_memory_service{drain_firmware_memory};
 
-    bool stopped(void *context) {
+    uint64_t alloc_table_page(void *context, unsigned level, uint64_t hint) noexcept {
+        const auto &tp = static_cast<const firmware_mem_binding *>(context)->_table_pages;
+        return tp.allocate ? tp.allocate(tp.context, level, hint) : 0u;
+    }
+
+    uint64_t *map_table_page(void *context, uint64_t pa) noexcept {
+        const auto &tp = static_cast<const firmware_mem_binding *>(context)->_table_pages;
+        return tp.map ? tp.map(tp.context, pa) : nullptr;
+    }
+
+    bool owns_table_page(void *context, uint64_t pa) noexcept {
+        const auto &tp = static_cast<const firmware_mem_binding *>(context)->_table_pages;
+        return tp.owns ? tp.owns(tp.context, pa) : false;
+    }
+
+    bool stopped(void *context) noexcept {
         auto &b = *static_cast<firmware_mem_binding *>(context);
         return b._ops.quiescent(b._ops.context, static_cast<firmware_memory *>(b._platform_ctx));
     }
 
-    bool invalidate(void *context, uint64_t root) {
+    bool invalidate(void *context, uint64_t root) noexcept {
         auto &b = *static_cast<firmware_mem_binding *>(context);
         return b._ops.invalidate(b._ops.context, static_cast<firmware_memory *>(b._platform_ctx), root);
     }
 
-    bool detached(void *context) {
+    bool detached(void *context) noexcept {
         auto &b = *static_cast<firmware_mem_binding *>(context);
         return b._physical.detached();
     }
 
-    bool release_pages(void *context) {
+    bool release_pages(void *context) noexcept {
         return static_cast<firmware_mem_binding *>(context)->_physical.try_close();
     }
 
@@ -83,8 +98,11 @@ namespace syle::mach {
             if (auto *binding = slot->_slot.get()) {
                 // Invoked strictly after vmm::shutdown() unbinds vmem, draining the sole borrowed view.
                 binding->_stage2.revoke_mmu();
-                if (binding->_stage2.release() != hv_status::ok)
-                    __builtin_trap();
+                if (binding->_stage2_host) {
+                    if (binding->_stage2.release_managed(*binding->_stage2_host) != hv_status::ok)
+                        __builtin_trap();
+                    binding->_stage2_host = nullptr;
+                }
             }
             slot->_slot.reset();
         }
@@ -104,14 +122,16 @@ namespace syle::mach {
             if (_bound || !detail::mach_mem::accepts(*memory))
                 return false;
             binding = &_slot.construct(*memory, *ops);
-            if (binding->_stage2.acquire() != hv_status::ok) {
+            if (binding->_stage2.acquire_managed(root.arch()) != hv_status::ok) {
                 _slot.reset();
                 return false;
             }
+            binding->_stage2_host = &root.arch();
             hv::mmu mmu{};
             if (binding->_stage2.borrow_mmu(mmu) != hv_status::ok) {
-                if (binding->_stage2.release() != hv_status::ok)
+                if (binding->_stage2.release_managed(root.arch()) != hv_status::ok)
                     __builtin_trap();
+                binding->_stage2_host = nullptr;
                 _slot.reset();
                 return false;
             }
@@ -121,8 +141,9 @@ namespace syle::mach {
                 &provider);
             if (!logical) {
                 binding->_stage2.revoke_mmu();
-                if (binding->_stage2.release() != hv_status::ok)
+                if (binding->_stage2.release_managed(root.arch()) != hv_status::ok)
                     __builtin_trap();
+                binding->_stage2_host = nullptr;
                 _slot.reset();
                 return false;
             }
@@ -153,9 +174,11 @@ namespace syle::mach {
         if (!_physical.open(ops, code, code_size, vars, vars_size, bits))
             return false;
         _setup_failed = true;
+        _table_pages = _platform.table_pages(_platform_ctx);
+        const stage2_table_ops table_ops{this, alloc_table_page, map_table_page, owns_table_page};
+        const stage2_control_ops ctrl_ops{this, stopped, invalidate, detached, release_pages};
         uint64_t eptp = 0;
-        if (_stage2.init({bits, true, true, true, true}, _platform.table_pages(_platform_ctx),
-                         {this, stopped, invalidate, detached, release_pages}, eptp) != hv_status::ok)
+        if (_stage2.init_managed(bits, table_ops, ctrl_ops, eptp) != hv_status::ok)
             return false;
 
         detail::memory_region_slice plan[max_static_regions]{};

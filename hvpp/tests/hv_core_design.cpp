@@ -1445,6 +1445,114 @@ namespace {
         assert(!space.active());
     }
 
+    void test_hvmem_managed_stage2_lifecycle() {
+        struct pool_state {
+                alignas(4096) uint8_t pages[16][4096]{};
+                bool used[16]{};
+                size_t alloc_count{};
+                size_t free_count{};
+                bool quiescent{true};
+                bool detached{true};
+                size_t invalidate_count{};
+        } pool{};
+
+        const syle::stage2_table_ops table_ops{
+            &pool,
+            [](void *raw, unsigned, uint64_t) noexcept -> uint64_t {
+                auto &p = *static_cast<pool_state *>(raw);
+                for (size_t i = 0; i < 16; ++i) {
+                    if (!p.used[i]) {
+                        p.used[i] = true;
+                        ++p.alloc_count;
+                        return reinterpret_cast<uint64_t>(p.pages[i]);
+                    }
+                }
+                return 0u;
+            },
+            [](void *raw, uint64_t pa) noexcept -> uint64_t * {
+                auto &p = *static_cast<pool_state *>(raw);
+                for (size_t i = 0; i < 16; ++i) {
+                    if (p.used[i] && reinterpret_cast<uint64_t>(p.pages[i]) == pa)
+                        return reinterpret_cast<uint64_t *>(p.pages[i]);
+                }
+                return nullptr;
+            },
+            [](void *raw, uint64_t pa) noexcept -> bool {
+                auto &p = *static_cast<pool_state *>(raw);
+                for (size_t i = 0; i < 16; ++i) {
+                    if (p.used[i] && reinterpret_cast<uint64_t>(p.pages[i]) == pa)
+                        return true;
+                }
+                return false;
+            },
+        };
+        const syle::stage2_control_ops ctrl_ops{
+            &pool,
+            [](void *raw) noexcept -> bool { return static_cast<pool_state *>(raw)->quiescent; },
+            [](void *raw, uint64_t) noexcept -> bool {
+                ++static_cast<pool_state *>(raw)->invalidate_count;
+                return true;
+            },
+            [](void *raw) noexcept -> bool { return static_cast<pool_state *>(raw)->detached; },
+            [](void *raw) noexcept -> bool {
+                auto &p = *static_cast<pool_state *>(raw);
+                for (size_t i = 0; i < 16; ++i) {
+                    if (p.used[i]) {
+                        p.used[i] = false;
+                        ++p.free_count;
+                    }
+                }
+                return true;
+            },
+        };
+
+        syle::hv host{};
+        syle::hv other_host{};
+        syle::host_ops ops{};
+        assert(host.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
+        assert(other_host.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
+
+        syle::hvmem mem{};
+        assert(!mem.managed_active() && mem.closed());
+        assert(mem.acquire_managed(host) == syle::hv_status::ok);
+        assert(mem.managed_active() && !mem.closed() && host.active_mems() == 1u);
+        assert(mem.acquire_managed(host) == syle::hv_status::invalid_state);
+
+        syle::hv::mmu mmu{};
+        assert(mem.borrow_mmu(mmu) == syle::hv_status::ok && mmu.bound());
+        syle::hv::mmu dup{};
+        assert(mem.borrow_mmu(dup) == syle::hv_status::busy && !dup.bound());
+
+        uint64_t eptp = 0;
+        assert(mem.init_managed(48u, table_ops, ctrl_ops, eptp) == syle::hv_status::ok);
+        assert(eptp != 0 && mem.root_token() == eptp && mem.valid() && mem.bound_to(host));
+        assert(!mem.bound_to(other_host));
+        assert(mem.can_edit());
+        assert(mmu.map(0x2000u, 0x202000u, 0x1000u, 3u, 6u, true) == syle::hv::mmu_rc::ok);
+        syle::hv::mmu_map xlated{};
+        assert(mem.translate(0x2000u, xlated) == syle::hv::mmu_rc::ok && xlated.hpa == 0x202000u);
+        assert(mmu.pub() && mmu.ready());
+
+        // Standard destroy() rejects managed hvmem; wrong host rejects release_managed(); unclosed/borrowed returns busy.
+        assert(mem.destroy(host) == syle::hv_status::invalid_state);
+        assert(mem.release_managed(other_host) == syle::hv_status::invalid_arg);
+        assert(mem.release_managed(host) == syle::hv_status::busy);
+
+        // Closing via the borrowed hv::mmu view must immediately clear live root_pa/root_token/valid/bound_to.
+        assert(mmu.try_close() && mmu.closed());
+        assert(!mem.valid() && !mem.bound_to(host) && mem.root_pa() == 0u && mem.root_token() == 0u);
+        assert(mem.close_managed() == syle::hv_status::ok);
+        assert(pool.free_count == pool.alloc_count);
+        assert(mem.release_managed(host) == syle::hv_status::busy);
+        mem.revoke_mmu();
+        assert(!mmu.bound());
+        assert(mem.release_managed(host) == syle::hv_status::ok);
+        assert(!mem.managed_active() && mem.closed() && host.active_mems() == 0u);
+
+        host.shutdown_backend();
+        other_host.shutdown_backend();
+    }
+
 }  // namespace
 
 int main() {
@@ -1454,6 +1562,7 @@ int main() {
     test_concrete_backends_honest_unsupported();
     test_vmx_backend_stage2_ept_vertical();
     test_vmx_backend_managed_stage2_space();
+    test_hvmem_managed_stage2_lifecycle();
     test_vmx_backend_pcpu_and_vcpu_vertical();
     test_hvmem_legacy_stage2_mutual_exclusion();
     test_hvdev_passthrough();
