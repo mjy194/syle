@@ -89,7 +89,7 @@ namespace syle {
     /* Owns logical Guest register image and pending modifications. */
     class cpu_state final {
         public:
-            explicit cpu_state(hvcpu &hardware) noexcept : _hardware(hardware) {}
+            explicit cpu_state(hvcpu &hardware) noexcept : _hardware(&hardware) {}
 
             cpu_state(const cpu_state &) = delete;
             cpu_state &operator=(const cpu_state &) = delete;
@@ -123,9 +123,20 @@ namespace syle {
                 _dirty[CPU_CS_SELECTOR] = _dirty[CPU_CS_BASE] = _dirty[CPU_RIP] = false;
             }
 
+            bool rebind_hardware(hvcpu &hardware) noexcept {
+                if (_running || _failed || pending())
+                    return false;
+                _hardware = &hardware;
+                _identity = 0;
+                return true;
+            }
+            void detach_hardware(hvcpu &fallback) noexcept {
+                _hardware = &fallback;
+                _identity = 0;
+            }
             void exited(bool captured) noexcept;
             bool select() noexcept;
-            hvcpu &_hardware;
+            hvcpu *_hardware;
             uint64_t _registers[CPU_REGISTER_COUNT]{};
             bool _dirty[CPU_REGISTER_COUNT]{};
             lvs_image _extended{};

@@ -15,6 +15,7 @@ namespace syle {
             void *context{};
             void (*on_unbind)(void *) noexcept {};
             void (*on_destroy)(void *) noexcept {};
+            hvmem *stage2{};
     };
 
     /* Stable single-VM management root. shutdown must succeed before destruction;
@@ -58,6 +59,10 @@ namespace syle {
 
             [[nodiscard]] vmem *memory() noexcept {
                 return _vm.memory();
+            }
+
+            [[nodiscard]] hvmem *stage2_memory() noexcept {
+                return _memory_hooks.stage2;
             }
 
             [[nodiscard]] const virq &irq() const noexcept {

@@ -137,7 +137,8 @@ namespace syle::mach {
             }
             auto *logical = root.attach_memory(
                 mmu, ops->context, &firmware_memory_service,
-                {&firmware_memory_service, this, &firmware_mem_slot::on_unbind, &firmware_mem_slot::on_destroy},
+                {&firmware_memory_service, this, &firmware_mem_slot::on_unbind, &firmware_mem_slot::on_destroy,
+                 &binding->_stage2},
                 &provider);
             if (!logical) {
                 binding->_stage2.revoke_mmu();

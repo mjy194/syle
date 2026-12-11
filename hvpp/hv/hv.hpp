@@ -347,5 +347,11 @@ namespace syle {
             bool _ready{};
     };
 
+    inline bool hvmem::bound_to(const hv &host) const noexcept {
+        return valid() && host.is_ready() &&
+               _owner_id == reinterpret_cast<uintptr_t>(&host) && _owner_epoch != 0 &&
+               _owner_epoch == host.backend_epoch();
+    }
+
 }  // namespace syle
 #endif

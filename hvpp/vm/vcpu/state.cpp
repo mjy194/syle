@@ -83,7 +83,7 @@ namespace syle {
     bool cpu_state::select() noexcept {
         if (_failed || _running)
             return false;
-        const auto identity = _hardware.state_identity();
+        const auto identity = _hardware->state_identity();
         if (!identity || (pending() && _identity != identity))
             return false;
         _identity = identity;
@@ -98,7 +98,7 @@ namespace syle {
             value = _registers[reg];
         else if (_extended_dirty && reg >= CPU_STAR && reg <= CPU_TSC_AUX)
             value = _extended.msr[reg - CPU_STAR];
-        else if (!_hardware.read_register(reg, value))
+        else if (!_hardware->read_register(reg, value))
             return false;
         _registers[reg] = value;
         out = value;
@@ -141,7 +141,7 @@ namespace syle {
     bool cpu_state::read_extended(lvs_image &out) noexcept {
         if (!select())
             return false;
-        if (!_extended_dirty && !_hardware.read_extended(_extended))
+        if (!_extended_dirty && !_hardware->read_extended(_extended))
             return false;
         out = _extended;
         for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
@@ -185,7 +185,7 @@ namespace syle {
                 const auto reg = controls[i];
                 if (_dirty[reg])
                     values[i] = _registers[reg];
-                else if (!_hardware.read_register(reg, values[i])) {
+                else if (!_hardware->read_register(reg, values[i])) {
                     _failed = true;
                     return false;
                 }
@@ -193,12 +193,12 @@ namespace syle {
             const bool ia32e = (values[0] & (UINT64_C(1) << 31)) && (values[3] & (UINT64_C(1) << 8));
             const cpu_control_state next{values[0], values[1], values[2],
                                          (values[3] & ~UINT64_C(0x400)) | (ia32e ? UINT64_C(0x400) : 0), ia32e};
-            if (!_hardware.write_controls(next)) {
+            if (!_hardware->write_controls(next)) {
                 _failed = true;
                 return false;
             }
         }
-        if (_extended_dirty && !_hardware.write_extended(_extended)) {
+        if (_extended_dirty && !_hardware->write_extended(_extended)) {
             _failed = true;
             return false;
         }
@@ -206,7 +206,7 @@ namespace syle {
             const auto reg = static_cast<cpu_register>(i);
             if (!_dirty[i] || reg == CPU_CR0 || reg == CPU_CR3 || reg == CPU_CR4 || reg == CPU_EFER)
                 continue;
-            if (!_hardware.write_register(reg, _registers[i])) {
+            if (!_hardware->write_register(reg, _registers[i])) {
                 _failed = true;
                 return false;
             }

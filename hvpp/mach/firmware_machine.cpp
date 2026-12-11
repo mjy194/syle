@@ -376,8 +376,7 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
         log("OVMF.CLOCK_APIC fail=state_init\n");
         return false;
     }
-    if (!bind_cpu(vm, vm.bsp, 0, h.bsp->vmcs.page, o) || !h.resources_ready ||
-        !lvb_is_owner(h.bsp_backend) || !h.safe())
+    if (!h.resources_ready || !lvb_is_owner(h.bsp_backend) || !h.safe())
         return false;
     if (!o.cpu_init()) {
         log("OVMF.CLOCK_APIC fail=cpu_profile_host\n");
@@ -393,6 +392,8 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
         }
         return false;
     }
+    if (!bind_cpu(vm, vm.bsp, 0, h.bsp->vmcs.page, o))
+        return false;
     auto *binding = static_cast<syle::mach::firmware_mem_binding *>(vm.memory_binding);
     if (!binding || !binding->publish())
         return false;

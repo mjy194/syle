@@ -87,6 +87,14 @@ namespace syle {
             }
 
             // Legacy C-bank execution interface (preserved during vm/vcpu migration).
+            bool attach_legacy_bank(lvs_state *data) noexcept {
+                if (!data)
+                    return false;
+                if (_data)
+                    return _data == data;
+                _data = data;
+                return true;
+            }
             bool bind_native(lvn_context *, fbd_bank *) noexcept;
             bool bind_architecture(const cpu_arch_backend &) noexcept;
             uint64_t state_identity() const noexcept;

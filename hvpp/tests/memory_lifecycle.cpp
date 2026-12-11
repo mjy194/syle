@@ -305,6 +305,53 @@ namespace {
     }
 }  // namespace
 
+namespace {
+    struct mock_cpu_state {
+        uint32_t id{};
+        int32_t pcpu{-1};
+        uint64_t token{};
+    };
+    struct mock_vcpu_backend {
+        static constexpr syle::hv_vendor vendor = syle::hv_vendor::intel_vmx;
+        using cpu_state = mock_cpu_state;
+        inline static bool fail_unbind = false;
+        inline static uint32_t inits = 0;
+        inline static uint32_t destroys = 0;
+        static syle::hv_status probe(syle::hv_caps &c) noexcept { c.vendor = vendor; return syle::hv_status::ok; }
+        static syle::hv_status enable_pcpu(uint32_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status disable_pcpu(uint32_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status mmu_init(const syle::host_ops &, const syle::hv_caps &, uint16_t, uint64_t &pa, uint64_t &tok) noexcept {
+        pa = 0x40000u; tok = pa | 0x1eu; return syle::hv_status::ok;
+        }
+        static syle::hv_status mmu_destroy(uint64_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status mmu_map(uint64_t, uint64_t, uint64_t, uint64_t, syle::mem_perm) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status mmu_unmap(uint64_t, uint64_t, uint64_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status mmu_protect(uint64_t, uint64_t, uint64_t, syle::mem_perm) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status mmu_flush(uint16_t, uint64_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_init(cpu_state &s, uint32_t id, uint64_t tok) noexcept {
+        ++inits; s = {id, -1, tok}; return syle::hv_status::ok;
+        }
+        static syle::hv_status cpu_destroy(cpu_state &s) noexcept {
+        ++destroys; s = {}; return syle::hv_status::ok;
+        }
+        static syle::hv_status cpu_bind(cpu_state &s, uint32_t p) noexcept { s.pcpu = static_cast<int32_t>(p); return syle::hv_status::ok; }
+        static syle::hv_status cpu_unbind(cpu_state &s) noexcept {
+        if (fail_unbind) { fail_unbind = false; return syle::hv_status::hw_fault; }
+        s.pcpu = -1; return syle::hv_status::ok;
+        }
+        static syle::hv_status cpu_get_regs(cpu_state &, syle::hv_gprs &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_set_regs(cpu_state &, const syle::hv_gprs &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_get_sregs(cpu_state &, syle::hv_sregs &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_set_sregs(cpu_state &, const syle::hv_sregs &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_get_msr(cpu_state &, uint32_t, uint64_t &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_set_msr(cpu_state &, uint32_t, uint64_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_set_controls(cpu_state &, const syle::hv_cpu_controls &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_inject_event(cpu_state &, const syle::hv_event &) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_request_irq_window(cpu_state &, bool) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_run(cpu_state &, syle::hv_exit &) noexcept { return syle::hv_status::ok; }
+    };
+}  // namespace
+
 int main() {
     void *allocation_bytes =
         mmap(nullptr, static_cast<size_t>(page_count) * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -432,19 +479,31 @@ int main() {
     assert(mem_release(&memory) && !pages._live && !memory.owner.release);
     assert(info().phase == fwm_cpp_closed && mem_can_reset(&memory, false));
 
+    auto &root = syle::management();
+    auto *logical = root.memory();
+    auto *binding = syle::mach::find_firmware_memory(root, &memory);
+    assert(binding && root.stage2_memory() == &binding->_stage2);
+    assert(root.enable() == 0 && lvs_init(&cpu_bank));
+    // Before mem_prepare initializes Stage-2 EPT, bind_cpu must fail closed without leaking a vCPU slot.
+    assert(!binding->_stage2.valid() && !root.bind_cpu(0, &cpu_bank));
+    assert(root.cpu(0) == nullptr && !cpu_bank.execution && binding->_stage2.active_vcpus() == 0u);
+
     reset_allocator();
     assert(mem_prepare(&memory, &allocation, code, sizeof code, vars, sizeof vars, 36));
     const uint64_t first_page = memory.ram[0];
     assert(pages._live == FWM_RAM_PAGES + 2 + FWM_TABLE_PAGES);
     assert(info().phase == fwm_cpp_ready && info().generation == 2);
     checks._reenter = true;
-    auto &root = syle::management();
-    auto *logical = root.memory();
-    auto *binding = syle::mach::find_firmware_memory(root, &memory);
     assert(logical->find(0)->kind == syle::region_kind::ram);
     assert(logical->find(memory.layout.code.base)->permissions == 5);
     assert(logical->find(memory.layout.vars.base)->permissions == 1);
-    assert(root.enable() == 0 && lvs_init(&cpu_bank) && root.bind_cpu(0, &cpu_bank));
+    assert(root.bind_cpu(0, &cpu_bank));
+    auto *bound_cpu = root.cpu(0);
+    assert(bound_cpu && bound_cpu->has_hv_cpu() && bound_cpu->hv_cpu() != nullptr);
+    assert(bound_cpu->hv_cpu()->backend_vendor() == syle::hv_vendor::intel_vmx &&
+           bound_cpu->hv_cpu()->vcpu_id() == 0u);
+    assert(binding->_stage2.active_vcpus() == 1u);
+    assert(binding->_stage2.release_managed(root.arch()) == syle::hv_status::busy);
     assert(lvs_run(&cpu_bank, &cpu_ops) == LVS_BAD_STATE && !entries);
     assert(!mem_can_enter(&memory));
     assert(mem_publish(&memory) && info().published);
@@ -478,6 +537,7 @@ int main() {
 #endif
 
     assert(root.close_cpu(0, &cpu_bank));
+    assert(root.cpu(0) == nullptr && !cpu_bank.execution && binding->_stage2.active_vcpus() == 0u);
     const unsigned full_count = pages._live;
     const unsigned released_before = pages._releases;
     assert(!mem_release(&memory) && !mem_retain(&memory));
@@ -570,6 +630,31 @@ int main() {
     assert(!pages._releases && memory_drained() != 0);
     // Process teardown owns the mock allocation; no production reclamation is
     // asserted for the quarantined final case.
+    {
+        // Verify vcpu::attach_hv + fail-closed close() retry when hvcpu_slot::destroy() fails.
+        syle::hv host{};
+        syle::host_ops hops{};
+        assert(host.init_backend<mock_vcpu_backend>(hops) == syle::hv_status::ok);
+        syle::hvmem stage2{};
+        assert(stage2.init(host, 1u) == syle::hv_status::ok);
+        alignas(16) lvs_state qbank{};
+        assert(lvs_init(&qbank));
+        {
+            syle::vcpu vc(3u, qbank, nullptr);
+            assert(vc.attach_hv(host, stage2) == syle::hv_status::ok);
+            assert(vc.has_hv_cpu() && vc.hv_cpu()->vcpu_id() == 3u && stage2.active_vcpus() == 1u);
+            assert(vc.hv_cpu()->bind_pcpu(0u) == syle::hv_status::ok && vc.hv_cpu()->bound_pcpu() == 0);
+            mock_vcpu_backend::fail_unbind = true;
+            assert(!vc.close());
+            assert(vc.has_hv_cpu() && vc.hv_cpu()->quarantined() && stage2.active_vcpus() == 1u);
+            assert(qbank.execution == &vc && stage2.destroy(host) == syle::hv_status::busy);
+            assert(vc.close());
+            assert(!vc.has_hv_cpu() && stage2.active_vcpus() == 0u && !qbank.execution);
+        }
+        assert(mock_vcpu_backend::inits == 1u && mock_vcpu_backend::destroys == 1u);
+        assert(stage2.destroy(host) == syle::hv_status::ok);
+        host.shutdown_backend();
+    }
     std::puts(
         "memory_lifecycle: original bank, hv service, partial cleanup, region assembly, vCPU admission, MMIO holes, "
         "invalidation retries, retained reset and quarantine PASS");

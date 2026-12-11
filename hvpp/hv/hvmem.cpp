@@ -42,12 +42,6 @@ namespace syle {
             __builtin_trap();
     }
 
-    bool hvmem::bound_to(const hv &host) const noexcept {
-        return valid() && host.is_ready() &&
-               _owner_id == reinterpret_cast<uintptr_t>(&host) && _owner_epoch != 0 &&
-               _owner_epoch == host.backend_epoch();
-    }
-
     hv_status hvmem::init(hv &host, uint16_t space_id) noexcept {
         if (_backing.empty != nullptr || _managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 ||
             _stage2_quarantined)

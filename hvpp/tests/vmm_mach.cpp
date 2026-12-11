@@ -1,3 +1,4 @@
+#include <memory>
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
@@ -387,7 +388,8 @@ int main() {
     // 5. vmm::mem() / dev() / arch() wiring and quarantine-gated vmm::disable(),
     //    including DMA-before-memory ordering (memmgr MUST NOT reap while devmgr is retained/assigned).
     {
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         int tok = 1;
         assert(root.initialize(1, &kStubBackend, &tok, nullptr, nullptr));
         assert(root.enable() == 0);
@@ -510,7 +512,8 @@ int main() {
     //    shared device-ownership gate blocks DESTROY, REAP, disable() (release == 0!)
     //    and EMPTY-slot CREATE reuse while any passthrough device is assigned or retained.
     {
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         counting_guest_backend gb{};
         assert(root.initialize(1, &kCountingBackend, &gb, nullptr, nullptr));
         assert(root.enable() == 0);
@@ -584,7 +587,8 @@ int main() {
     // 9. Regression: unsupported CREATE must fail with -SYLE_GUEST_EINVAL BEFORE touching
     //    devmgr (zero reap/revoke side effects even when a retained device is ready to reap).
     {
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         counting_guest_backend gb{};
         assert(root.initialize(1, &kCountingBackend, &gb, nullptr, nullptr));
         assert(root.enable() == 0);
@@ -615,7 +619,8 @@ int main() {
     // 10. Regression: disable() / DESTROY / REAP must STOP a running guest BEFORE revoking
     //     passthrough devices, and public STOP must remain allowed while DRAINING.
     {
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         counting_guest_backend gb{};
         assert(root.initialize(1, &kCountingBackend, &gb, nullptr, nullptr));
         assert(root.enable() == 0);
@@ -641,7 +646,8 @@ int main() {
         assert(root.shutdown() == 0);
 
         // Also verify DRAINING permits explicit STOP when a retained device keeps disable() quarantined.
-        syle::vmm root2(1);
+        auto root2_box = std::make_unique<syle::vmm>(1);
+        auto &root2 = *root2_box;
         counting_guest_backend gb2{};
         assert(root2.initialize(1, &kCountingBackend, &gb2, nullptr, nullptr));
         assert(root2.enable() == 0);
@@ -667,7 +673,8 @@ int main() {
     //     STOP or disable() retries quiesce -> backend.stop() succeeds -> device revokes
     //     -> backend.release() succeeds.
     {
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         retry_stop_backend rsb{};
         assert(root.initialize(1, &kRetryStopBackend, &rsb, nullptr, nullptr));
         assert(root.enable() == 0);
@@ -699,7 +706,8 @@ int main() {
         assert(root.shutdown() == 0);
 
         // Also verify direct disable() retry after transient stop failure (without explicit STOP).
-        syle::vmm root2(1);
+        auto root2_box = std::make_unique<syle::vmm>(1);
+        auto &root2 = *root2_box;
         retry_stop_backend rsb2{};
         assert(root2.initialize(1, &kRetryStopBackend, &rsb2, nullptr, nullptr));
         assert(root2.enable() == 0);
@@ -723,7 +731,8 @@ int main() {
     // 12. Regression: synchronous REAP re-entering from CREATE prepare() must fail with
     //     -SYLE_GUEST_EBUSY with ZERO device-reap/revoke callbacks even with a reapable device.
     {
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         mock_dev_backend vdb{};
         retry_stop_backend rsb{};
         rsb.fail_stop = false;
@@ -748,7 +757,8 @@ int main() {
     {
         // 13a. backend.release() fails -> release_retry: STOP and START both return -EQUARANTINED,
         //      and retry DESTROY resumes at release() without calling backend.stop() again.
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         retry_stop_backend rsb{};
         rsb.fail_stop = false;
         rsb.fail_release = true;
@@ -782,7 +792,8 @@ int main() {
                 bool reentry_service_ok{true};
                 bool reentry_unbind_ok{true};
         } rd{};
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         rd.owner = &root;
         counting_guest_backend gb{};
         assert(root.initialize(1, &kCountingBackend, &gb, nullptr, nullptr));
@@ -852,7 +863,8 @@ int main() {
             nullptr,
             nullptr,
         };
-        syle::vmm root(1);
+        auto root_box = std::make_unique<syle::vmm>(1);
+        auto &root = *root_box;
         uc.owner = &root;
         assert(root.initialize(1, &kUnbindBackend, &uc, nullptr, nullptr));
         assert(root.enable() == 0);

@@ -11,6 +11,8 @@ namespace syle {
         if (auto *existing = slot.get()) {
             if (!existing->owns(bank) || bank->execution != existing)
                 return false;
+            if (_hv.is_ready() && _memory_hooks.stage2 && !existing->has_hv_cpu())
+                return false;
             _vm.irq().admit_cpu(id);
             (void)existing->bind_vlapic(_vm.irq().lapic(id));
             return true;
@@ -18,6 +20,14 @@ namespace syle {
         if (bank->execution)
             return false;
         slot.construct(id, *bank, _vm.memory());
+        if (_hv.is_ready() && _memory_hooks.stage2) {
+            if (slot.get()->attach_hv(_hv, *_memory_hooks.stage2) != hv_status::ok) {
+                if (!slot.get()->close())
+                    __builtin_trap();
+                slot.reset();
+                return false;
+            }
+        }
         _vm.irq().admit_cpu(id);
         (void)slot.get()->bind_vlapic(_vm.irq().lapic(id));
         return true;
