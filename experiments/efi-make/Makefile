@@ -12,7 +12,7 @@ KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti 
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
 BOOT_OBJS = build/console.o build/boot-policy.o build/boot-menu.o build/boot-config.o build/kernel-loader.o build/boot-firmware-io.o
-KCOMMON = build/k-cxx-hv.o build/k-cxx-vm.o build/k-cxx-vclock.o build/k-cxx-scheduler.o build/k-cxx-exit-dispatch.o build/k-cxx-vmm.o build/k-host-smp-boot.o build/k-host-context.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
+KCOMMON = build/k-cxx-hv.o build/k-cxx-hvcpu.o build/k-cxx-vm.o build/k-cxx-vclock.o build/k-cxx-scheduler.o build/k-cxx-exit-dispatch.o build/k-cxx-vmm.o build/k-host-smp-boot.o build/k-host-context.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
 KRUNTIME = build/k-ring3.o build/k-user-entry.o build/k-user-elf.o
 .PHONY: all smoke faults ring3 clean
 all: build/esp/EFI/BOOT/BOOTX64.EFI build/esp/syle/krnl.elf build/esp/syle/mgmt.elf build/esp/syle/boot.cfg
@@ -93,6 +93,8 @@ build/k-exceptions-asm.o: ../krnl/arch/x86_64/exceptions.S | build
 build/k-guest-control.o: ../hvpp/vm/guest_control.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-cxx-hv.o: ../hvpp/hv/hv.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-hvcpu.o: ../hvpp/hv/hvcpu.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-cxx-vm.o: ../hvpp/vm/vm.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
