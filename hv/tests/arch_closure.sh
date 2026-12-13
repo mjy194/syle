@@ -74,12 +74,14 @@ for retired in (
     os.path.join(hvpp, "vm", "devices", "firmware_fwcfg_target.cpp"),
     os.path.join(hvpp, "vm", "irq", "firmware_lint0_quiet.cpp"),
     os.path.join(hvpp, "vmm", "cpu_close.hpp"),
+    os.path.join(hvpp, "hv", "host", "host_lane.h"),
 ):
     assert not os.path.exists(retired), f"RETIRED FILE RESURRECTED: {retired}"
 
 hv_cpps = []
 vm_cpps = []
 vmm_cpps = []
+mach_cpps = []
 
 for dp, _, fns in os.walk(hvpp):
     for fn in sorted(fns):
@@ -95,6 +97,8 @@ for dp, _, fns in os.walk(hvpp):
             vm_cpps.append((rel, full))
         elif rel.startswith(("vmm/", "vmm.", "vmm_")) and fn.endswith(".cpp"):
             vmm_cpps.append((rel, full))
+        elif rel.startswith("mach/") and fn.endswith(".cpp"):
+            mach_cpps.append((rel, full))
         with open(full, encoding="utf-8") as fh:
             for i, line in enumerate(fh, 1):
                 assert not re.search(r"\bSYLE_(WINDOWS_GUEST|LINUX_GUEST|M2_WINDOWS|M2_LINUX)\b", line), \
@@ -143,23 +147,73 @@ for rel, full in hv_cpps:
             f"TRANSITIVE REVERSE DEP (HV->UPPER): {rel} -> {dep}"
 
 for rel, full in vm_cpps:
-    res = subprocess.run(base_mm + ["-DSYLE_UEFI_BSP_PROVIDER", full], capture_output=True, text=True)
-    assert res.returncode == 0, f"-MM failed for {rel}: {res.stderr}"
-    for tok in res.stdout.replace("\\\n", " ").split()[1:]:
-        dep = os.path.relpath(os.path.normpath(tok), hvpp)
-        assert not dep.startswith(("mach/", "vmm/", "vmm.")), \
-            f"TRANSITIVE REVERSE DEP (VM->UPPER): {rel} -> {dep}"
-        if rel.startswith("vm/vmem/"):
-            assert not dep.startswith("hv/host/") and dep != "hv/hv.hpp", \
-                f"TRANSITIVE HV HOST/ROOT LEAK IN VMEM: {rel} -> {dep}"
+    for extra in (["-DSYLE_UEFI_BSP_PROVIDER"], ["-DSYLE_UEFI_BSP_PROVIDER", "-DSYLE_HOST_PARALLEL"]):
+        res = subprocess.run(base_mm + extra + [full], capture_output=True, text=True)
+        assert res.returncode == 0, f"-MM failed for {rel} {extra}: {res.stderr}"
+        for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+            dep = os.path.relpath(os.path.normpath(tok), hvpp)
+            assert not dep.startswith(("mach/", "vmm/", "vmm.")), \
+                f"TRANSITIVE REVERSE DEP (VM->UPPER): {rel} {extra} -> {dep}"
+            assert not dep.startswith("hv/host/") and "firmware_host_pool.h" not in dep, \
+                f"TRANSITIVE HV HOST/POOL LEAK IN VM: {rel} {extra} -> {dep}"
+            if rel.startswith("vm/vmem/"):
+                assert dep != "hv/hv.hpp", \
+                    f"TRANSITIVE HV ROOT LEAK IN VMEM: {rel} {extra} -> {dep}"
 
 for rel, full in vmm_cpps:
-    res = subprocess.run(base_mm + [full], capture_output=True, text=True)
-    assert res.returncode == 0, f"-MM failed for {rel}: {res.stderr}"
-    for tok in res.stdout.replace("\\\n", " ").split()[1:]:
-        dep = os.path.relpath(os.path.normpath(tok), hvpp)
-        assert not dep.startswith("mach/"), \
-            f"TRANSITIVE REVERSE DEP (VMM->MACH): {rel} -> {dep}"
+    for extra in ([], ["-DSYLE_HOST_PARALLEL"]):
+        res = subprocess.run(base_mm + extra + [full], capture_output=True, text=True)
+        assert res.returncode == 0, f"-MM failed for {rel} {extra}: {res.stderr}"
+        for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+            dep = os.path.relpath(os.path.normpath(tok), hvpp)
+            assert not dep.startswith("mach/"), \
+                f"TRANSITIVE REVERSE DEP (VMM->MACH): {rel} {extra} -> {dep}"
+            assert not dep.startswith("hv/host/") and "firmware_host_pool.h" not in dep, \
+                f"TRANSITIVE HV HOST/POOL LEAK IN VMM: {rel} {extra} -> {dep}"
+
+for rel, full in mach_cpps:
+    for extra in (["-DSYLE_UEFI_BSP_PROVIDER"], ["-DSYLE_UEFI_BSP_PROVIDER", "-DSYLE_HOST_PARALLEL"]):
+        res = subprocess.run(base_mm + extra + [full], capture_output=True, text=True)
+        assert res.returncode == 0, f"-MM failed for {rel} {extra}: {res.stderr}"
+        for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+            dep = os.path.relpath(os.path.normpath(tok), hvpp)
+            assert "firmware_host_pool.h" not in dep, \
+                f"TRANSITIVE HOST_POOL LEAK IN MACH: {rel} {extra} -> {dep}"
+
+# Phase C3: Ensure hv/hv.hpp and hv/abi/cpu_abi.h stay free of hv/host/* and firmware_host_pool.h
+for hdr_rel in ("hv/hv.hpp", "hv/abi/cpu_abi.h"):
+    hdr_full = os.path.join(hvpp, hdr_rel)
+    for extra in (
+        ["-x", "c++-header"],
+        ["-x", "c++-header", "-DSYLE_NESTED_VMX"],
+        ["-x", "c++-header", "-DSYLE_HOST_PARALLEL"],
+        ["-x", "c++-header", "-DSYLE_HOST_PARALLEL", "-DSYLE_NESTED_VMX"],
+    ):
+        res = subprocess.run(base_mm + extra + [hdr_full], capture_output=True, text=True)
+        assert res.returncode == 0, f"-MM failed for {hdr_rel} {extra}: {res.stderr}"
+        for tok in res.stdout.replace("\\\n", " ").split()[1:]:
+            dep = os.path.relpath(os.path.normpath(tok), hvpp)
+            assert not dep.startswith("hv/host/") and "firmware_host_pool.h" not in dep, \
+                f"TRANSITIVE HV HOST/POOL LEAK IN {hdr_rel} {extra}: {dep}"
+
+# Phase C1/C2 anti-resurrection gate for retired HV compatibility APIs
+retired_hv_syms = (
+    r"\bbind_backend\b",
+    r"\bbind_lanes\b",
+    r"\bbind_lane_access\b",
+    r"\breset_lanes\b",
+    r"\bbind_nested\b",
+    r"\bmake_ept_mmu\b",
+    r"\bsyle_hvcpu_run_list\b",
+    r"\bsyle_msr_list_run_cpu\b",
+)
+for core_rel in ("hv/hv.hpp", "hv/hv.cpp", "hv/hvcpu.hpp", "hv/hvcpu.cpp",
+                 "hv/hvmem.hpp", "hv/hvmem.cpp", "hv/abi/cpu_abi.h"):
+    with open(os.path.join(hvpp, core_rel), encoding="utf-8") as fh:
+        for i, line in enumerate(fh, 1):
+            for pat in retired_hv_syms:
+                assert not re.search(pat, line), \
+                    f"RETIRED HV COMPAT API RESURRECTED: {core_rel}:{i} matches {pat}"
 # Ensure zero .h/.hpp dual-header stems remain in production hvpp/
 stems = {}
 for dp, _, fns in os.walk(hvpp):

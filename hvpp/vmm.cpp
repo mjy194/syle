@@ -237,20 +237,9 @@ namespace syle {
         constinit vmm *management_instance{};
     }  // namespace
 
-    namespace {
-        bool management_read_lane(void *ctx, host_lane_id lane, uint32_t field, uint64_t *out) noexcept {
-            return ctx && out && static_cast<const vmm *>(ctx)->read_lane(lane, field, *out);
-        }
-
-        bool management_write_lane(void *ctx, host_lane_id lane, uint32_t field, uint64_t value) noexcept {
-            return ctx && static_cast<vmm *>(ctx)->write_lane(lane, field, value);
-        }
-    }  // namespace
-
     vmm &management() noexcept {
         if (!management_instance) {
             management_instance = ::new (management_storage) vmm(1);
-            register_hv_lane_gate({management_instance, management_read_lane, management_write_lane});
         }
         return *management_instance;
     }

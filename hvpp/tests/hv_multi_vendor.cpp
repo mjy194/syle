@@ -49,15 +49,6 @@ bool vmx_nested_glue_run_entry(const vmx_nested_glue *) { assert(false); return 
 
 namespace {
 
-    struct mock_lane_state {
-            uint32_t last_field{};
-            uint64_t last_written{};
-            uint64_t inv_mask{};
-            uint64_t inv_root{};
-            uint64_t cache_mask{};
-            uint32_t entered_lane{UINT32_MAX};
-    };
-
     void test_backend_field_exit_and_smp_lanes() {
         const auto &vmx = syle::vmx_backend_ops();
         const auto &svm = syle::svm_backend_ops();
@@ -91,47 +82,6 @@ namespace {
         // Uninitialized syle::hv reports unknown vendor before init_backend<Backend>().
         syle::hv hypervisor;
         assert(hypervisor.vendor() == syle::hv_vendor::unknown);
-
-        mock_lane_state st{};
-        syle::host_lane_ops ops{};
-        ops.ctx = &st;
-        ops.read = [](void *raw, syle::host_lane_id, uint32_t field, uint64_t *out) noexcept {
-            auto &s = *static_cast<mock_lane_state *>(raw);
-            s.last_field = field;
-            *out = 0xdeadbeefULL ^ field;
-            return true;
-        };
-        ops.write = [](void *raw, syle::host_lane_id, uint32_t field, uint64_t val) noexcept {
-            auto &s = *static_cast<mock_lane_state *>(raw);
-            s.last_field = field;
-            s.last_written = val;
-            return true;
-        };
-        ops.invalidate_stage2 = [](void *raw, uint64_t mask, uint64_t root, bool) noexcept {
-            auto &s = *static_cast<mock_lane_state *>(raw);
-            s.inv_mask = mask;
-            s.inv_root = root;
-            return true;
-        };
-        ops.cache_rendezvous = [](void *raw, uint64_t mask) noexcept {
-            static_cast<mock_lane_state *>(raw)->cache_mask = mask;
-            return true;
-        };
-        ops.enter_lane = [](void *raw, syle::host_lane_id lane, void *) noexcept {
-            static_cast<mock_lane_state *>(raw)->entered_lane = lane;
-            return true;
-        };
-
-        assert(hypervisor.bind_lanes(4, ops));
-        uint64_t val = 0;
-        assert(hypervisor.read_lane_field(1, SYLE_HW_GUEST_RIP, vmx, val));
-        assert(st.last_field == 0x681eu && val == (0xdeadbeefULL ^ 0x681eu));
-        assert(hypervisor.write_lane_field(2, SYLE_HW_GUEST_RSP, svm, 0x7000ULL));
-        assert(st.last_field == SYLE_VMCB_RSP && st.last_written == 0x7000ULL);
-        assert(hypervisor.invalidate_stage2(0xfULL, 0x20000ULL, false));
-        assert(st.inv_mask == 0xfULL && st.inv_root == 0x20000ULL);
-        assert(hypervisor.cache_rendezvous(0x5ULL) && st.cache_mask == 0x5ULL);
-        assert(hypervisor.enter_lane(3, nullptr) && st.entered_lane == 3u);
 
         syle::hv_native::lfence();
         syle::hv_native::mfence();

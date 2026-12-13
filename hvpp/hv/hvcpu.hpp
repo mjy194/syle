@@ -87,6 +87,9 @@ namespace syle {
             [[nodiscard]] virtual uint32_t vcpu_id() const noexcept {
                 return 0;
             }
+            /* Pin/unpin the vCPU to its currently bound pCPU (blocks cross-pCPU bind_pcpu and
+             * unbind_pcpu with hv_status::busy while still allowing destroy() teardown).
+             * Callers must revoke fixed-owner scheduling and drain execution before unpinning. */
             [[nodiscard]] virtual hv_status pin_pcpu(bool) noexcept {
                 return hv_status::unsupported;
             }

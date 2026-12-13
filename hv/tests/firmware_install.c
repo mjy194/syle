@@ -1,6 +1,5 @@
 #include "../mach_profile.h"
 #include "../../hvpp/vm/run.h"
-#include "../../hvpp/hv/host/host_lane.h"
 #include "../../include/syle/host_ap.h"
 #include "firmware_vm_fixture.h"
 #include "../core/instance.h"
@@ -25,10 +24,6 @@ bool test_lane_read(uint32_t lane,uint32_t field,uint64_t *out){
 }
 bool test_lane_write(uint32_t lane,uint32_t field,uint64_t value){
  assert(lane==0&&field==0x681e&&value==0x1234);return true;
-}
-bool syle_hv_bind_lane_access(uint32_t count,const struct syle_host_lane_access *access){
- assert(count&&!access->context && access->read && access->write);
- return true;
 }
 static int fake_prepare(void *ctx, uint64_t profile) { (void)ctx; (void)profile; return 0; }
 static int fake_start(void *ctx) { (void)ctx; return 0; }

@@ -284,7 +284,6 @@ bool syle_uefi_machine_reap(void) {
 #else
 extern "C" {
 bool hv_management_register(const guest_backend *, void *, const hv_instance_resources *, void *);
-bool syle_hv_bind_lane_access(uint32_t, const struct syle_host_lane_access *);
 bool syle_vm_bind_execution(const struct vm_run_ops *, uint64_t budget);
 bool syle_vm_run(void *context, struct vm_run_result *);
 }
@@ -427,14 +426,6 @@ bool syle::mach::install() noexcept {
         [](void *ctx) { return change_cpus(ctx, true); },
         [](void *ctx) { return change_cpus(ctx, false); },
     };
-    constexpr syle_host_lane_access lanes{nullptr,
-        [](void *, uint32_t lane, uint32_t field, uint64_t *value) {
-            return value && syle::hv_runtime::read_lane(lane, field, *value);
-        },
-        [](void *, uint32_t lane, uint32_t field, uint64_t value) {
-            return syle::hv_runtime::write_lane(lane, field, value);
-        },
-    };
     syle_uefi_control_profile profile{};
     if (!project_firmware_profile(*io, profile))
         return false;
@@ -461,7 +452,7 @@ bool syle::mach::install() noexcept {
         init_st = vmm->init_hv_backend<host_test_vmx_backend>(ops);
     }
 #endif
-    if (init_st != syle::hv_status::ok || !vmm->bind_lane_access(profile.lane_count, lanes) ||
+    if (init_st != syle::hv_status::ok ||
         !vmm->bind_execution(execution, run_budget)) {
         (void)vmm->shutdown();
         return false;
@@ -469,7 +460,6 @@ bool syle::mach::install() noexcept {
     vm->vmm_owner = vmm;
 #else
     if (!hv_management_register(&backend, io, &resources, io) ||
-        !syle_hv_bind_lane_access(profile.lane_count, &lanes) ||
         !syle_vm_bind_execution(&execution, run_budget))
         return false;
 #endif

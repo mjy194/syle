@@ -5,20 +5,11 @@
 #include "abi/instance.h"
 #include "abi/mmu.hpp"
 #include "detail/hv_backend.hpp"
-#include "host/host_lane.h"
 #include "hv_types.hpp"
 
 namespace syle {
 
     class vmm;
-
-    struct hv_lane_gate {
-            void *context{};
-            bool (*read)(void *, host_lane_id, uint32_t, uint64_t *) noexcept {};
-            bool (*write)(void *, host_lane_id, uint32_t, uint64_t) noexcept {};
-    };
-
-    void register_hv_lane_gate(const hv_lane_gate &gate) noexcept;
 
     /* Instance lifetime owner, physical CPU/SMP execution root, and single factory
      * point (make_cpu) where the concrete hv_backend template is instantiated. */
@@ -152,98 +143,6 @@ namespace syle {
                 return slot.destroy(mem);
             }
 
-            [[nodiscard]] bool bind_lanes(uint32_t count, const host_lane_ops &ops) noexcept {
-                if (_lanes_bound || !count || !ops.read || !ops.write)
-                    return false;
-                _lane_ops = ops;
-                _lane_count = count;
-                _lanes_bound = true;
-                return true;
-            }
-
-            /* Convenience wrapper for C access-only transport (borrows VMCS/session owners). */
-            [[nodiscard]] bool bind_lane_access(uint32_t count, const syle_host_lane_access &access) noexcept {
-                host_lane_ops ops{};
-                ops.ctx = access.context;
-                ops.read = reinterpret_cast<bool (*)(void *, host_lane_id, uint32_t, uint64_t *) noexcept>(access.read);
-                ops.write = reinterpret_cast<bool (*)(void *, host_lane_id, uint32_t, uint64_t) noexcept>(access.write);
-                return bind_lanes(count, ops);
-            }
-
-            [[nodiscard]] bool read_lane(host_lane_id lane, uint32_t field, uint64_t &out) const noexcept {
-                if (!_lanes_bound || lane >= _lane_count || !_lane_ops.read)
-                    return false;
-                uint64_t value = 0;
-                if (!_lane_ops.read(_lane_ops.ctx, lane, field, &value))
-                    return false;
-                out = value;
-                return true;
-            }
-
-            [[nodiscard]] bool write_lane(host_lane_id lane, uint32_t field, uint64_t value) const noexcept {
-                if (!_lanes_bound || lane >= _lane_count || !_lane_ops.write)
-                    return false;
-                return _lane_ops.write(_lane_ops.ctx, lane, field, value);
-            }
-
-            /* Vendor-neutral logical field read/write translated via a backend descriptor. */
-            [[nodiscard]] bool read_lane_field(host_lane_id lane, syle_hw_field field, const abi::hv_backend_ops &backend,
-                                               uint64_t &out) const noexcept {
-                uint32_t native_id = 0;
-                if (!backend.encode_field || !backend.encode_field(field, native_id))
-                    return false;
-                return read_lane(lane, native_id, out);
-            }
-
-            [[nodiscard]] bool write_lane_field(host_lane_id lane, syle_hw_field field, const abi::hv_backend_ops &backend,
-                                                uint64_t value) const noexcept {
-                uint32_t native_id = 0;
-                if (!backend.encode_field || !backend.encode_field(field, native_id))
-                    return false;
-                return write_lane(lane, native_id, value);
-            }
-
-            [[nodiscard]] bool invalidate_stage2(uint64_t lane_mask, uint64_t root_pointer,
-                                                 bool global = false) const noexcept {
-                if (!_lanes_bound || !_lane_ops.invalidate_stage2 || !lane_mask)
-                    return false;
-                return _lane_ops.invalidate_stage2(_lane_ops.ctx, lane_mask, root_pointer, global);
-            }
-
-            [[nodiscard]] bool cache_rendezvous(uint64_t lane_mask) const noexcept {
-                if (!_lanes_bound || !_lane_ops.cache_rendezvous || !lane_mask)
-                    return false;
-                return _lane_ops.cache_rendezvous(_lane_ops.ctx, lane_mask);
-            }
-
-            [[nodiscard]] bool enter_lane(host_lane_id lane, void *run_ctx) const noexcept {
-                if (!_lanes_bound || lane >= _lane_count || !_lane_ops.enter_lane)
-                    return false;
-                return _lane_ops.enter_lane(_lane_ops.ctx, lane, run_ctx);
-            }
-
-            void reset_lanes() noexcept {
-                _lane_ops = {};
-                _lane_count = 0;
-                _lanes_bound = false;
-            }
-
-            [[nodiscard]] bool lanes_bound() const noexcept {
-                return _lanes_bound;
-            }
-
-            [[nodiscard]] bool has_lane_lifecycle() const noexcept {
-                return _lanes_bound && _lane_ops.bind_vmcs && _lane_ops.release_vmcs;
-            }
-
-            [[nodiscard]] uint32_t lane_count() const noexcept {
-                return _lane_count;
-            }
-
-            [[nodiscard]] const host_lane_ops &lane_ops() const noexcept {
-                return _lane_ops;
-            }
-
             [[nodiscard]] hv_vendor vendor() const noexcept {
                 return _ready ? _caps.vendor : hv_vendor::unknown;
             }
@@ -320,9 +219,6 @@ namespace syle {
             hv_instance_service _service{};
             void *_service_context{};
             bool _service_registered{};
-            host_lane_ops _lane_ops{};
-            uint32_t _lane_count{};
-            bool _lanes_bound{};
             const iommu_ops *_iommu{};
             host_ops _host_ops{};
             hv_caps _caps{};

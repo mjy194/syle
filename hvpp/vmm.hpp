@@ -104,25 +104,6 @@ namespace syle {
                 return hv_status::ok;
             }
 
-            /* Gated physical lane access (enforces VMM phase & non-transitioning). */
-            [[nodiscard]] bool bind_lane_access(uint32_t count, const syle_host_lane_access &access) noexcept {
-                return !_manager_closed && !_transitioning &&
-                       (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _hv.bind_lane_access(count, access);
-            }
-
-            [[nodiscard]] bool read_lane(host_lane_id lane, uint32_t field, uint64_t &out) const noexcept {
-                return !_manager_closed && !_transitioning &&
-                       (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _hv.read_lane(lane, field, out);
-            }
-
-            [[nodiscard]] bool write_lane(host_lane_id lane, uint32_t field, uint64_t value) noexcept {
-                return !_manager_closed && !_transitioning &&
-                       (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _hv.write_lane(lane, field, value);
-            }
-
             /* Gated VM clock, device, and forward exit-dispatch binding/routing. */
             [[nodiscard]] bool bind_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept {
                 return vm_operational() && _vm.bind_c_clock(ctx, sample_ns);

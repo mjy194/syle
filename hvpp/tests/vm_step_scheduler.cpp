@@ -584,58 +584,6 @@ namespace {
         assert(st == syle::vm_devices::io_tx_status::fatal && dev.failed());
     }
 
-    bool stub_bind(void *, syle::host_lane_id, uint64_t, uint64_t) noexcept {
-        return true;
-    }
-
-    bool stub_rel(void *, syle::host_lane_id, uint64_t, uint64_t) noexcept {
-        return true;
-    }
-
-    bool stub_rd(void *, syle::host_lane_id, uint32_t, uint64_t *out) noexcept {
-        if (out)
-            *out = 42;
-        return true;
-    }
-
-    bool stub_wr(void *, syle::host_lane_id, uint32_t, uint64_t) noexcept {
-        return true;
-    }
-
-    void test_hv_host_lane_pool() {
-        syle::hv hypervisor;
-        assert(!hypervisor.lanes_bound());
-        syle::host_lane_ops ops{};
-        ops.bind_vmcs = stub_bind;
-        ops.release_vmcs = stub_rel;
-        ops.read = stub_rd;
-        ops.write = stub_wr;
-        assert(hypervisor.bind_lanes(4, ops));
-        assert(!hypervisor.bind_lanes(2, ops));
-        assert(hypervisor.lanes_bound() && hypervisor.has_lane_lifecycle() &&
-               hypervisor.lane_count() == 4);
-        uint64_t v = 0;
-        assert(hypervisor.read_lane(0, 0x681e, v) && v == 42);
-        hypervisor.reset_lanes();
-        assert(!hypervisor.lanes_bound());
-        unsigned reads = 0;
-        const syle_host_lane_access access{&reads,
-                                           [](void *ctx, uint32_t, uint32_t, uint64_t *out) {
-                                               ++*static_cast<unsigned *>(ctx);
-                                               *out = 99;
-                                               return false;
-                                           },
-                                           [](void *, uint32_t, uint32_t, uint64_t) {
-                                               return true;
-                                           }};
-        assert(hypervisor.bind_lane_access(2, access) && !hypervisor.has_lane_lifecycle());
-        uint64_t value = 7;
-        assert(!hypervisor.read_lane(0, 0x681e, value) && value == 7 && reads == 1);
-        assert(!hypervisor.read_lane(2, 0x681e, value) && value == 7 && reads == 1);
-        assert(hypervisor.write_lane(1, 0x681e, 123) && !hypervisor.write_lane(2, 0x681e, 123));
-        hypervisor.reset_lanes();
-    }
-
 }  // namespace
 
 int main() {
@@ -649,7 +597,6 @@ int main() {
     test_entry_settlement();
     test_hpet_delivery_failures();
     test_vdev_hpet_mmio();
-    test_hv_host_lane_pool();
-    std::puts("P2: vm::step scheduler, vdev HPET MMIO retirement, and hv host_lane_pool PASS");
+    std::puts("P2: vm::step scheduler and vdev HPET MMIO retirement PASS");
     return 0;
 }

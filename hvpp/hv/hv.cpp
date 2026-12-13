@@ -63,7 +63,6 @@ namespace syle {
         _service = {};
         _service_context = nullptr;
         _service_registered = false;
-        reset_lanes();
         _iommu = nullptr;
         _ready = false;
         _enable_pcpu = nullptr;
@@ -74,22 +73,4 @@ namespace syle {
         _host_ops = {};
     }
 
-    namespace {
-        constinit hv_lane_gate active_lane_gate{};
-    }  // namespace
-
-    void register_hv_lane_gate(const hv_lane_gate &gate) noexcept {
-        active_lane_gate = gate;
-    }
-
 }  // namespace syle
-
-extern "C" bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *out) {
-    return out && syle::active_lane_gate.read &&
-           syle::active_lane_gate.read(syle::active_lane_gate.context, lane, field, out);
-}
-
-extern "C" bool syle_hv_write_lane(uint32_t lane, uint32_t field, uint64_t value) {
-    return syle::active_lane_gate.write &&
-           syle::active_lane_gate.write(syle::active_lane_gate.context, lane, field, value);
-}

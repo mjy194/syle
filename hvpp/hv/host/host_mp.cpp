@@ -96,6 +96,11 @@ namespace {
             return false;
         return syle::vmx::backend::unregister_pcpu(pcpu_id) == syle::hv_status::ok;
     }
+
+    bool bsp_lane_ready(bool write) noexcept {
+        return host_pool.bsp.host.cpu.active && host_pool.bsp.backend.bound &&
+               (!write || host_pool.bsp.ops.vmwrite != nullptr);
+    }
 }  // namespace
 #ifdef SYLE_HOST_PARALLEL
 #define FMP_HOST_CPUS host_pool.count
@@ -626,8 +631,21 @@ bool fmp_quiescent(void) {
     return true;
 }
 
+static bool lane_ready(unsigned lane, bool write) noexcept {
+    if (!host_pool.count || lane >= host_pool.count)
+        return false;
+    if (!lane)
+        return bsp_lane_ready(write);
+    const auto &s = host_pool.aps[lane - 1].session;
+    return s.host.cpu.active && s.backend.bound;
+}
+
 bool fmp_read_lane(uint32_t field, uint64_t *value, const uint64_t *cached) {
+    if (!value || !host_pool.count)
+        return false;
     unsigned owner = fmp_owner(host_pool.selected);
+    if (!lane_ready(owner, false))
+        return false;
     if (!owner)
         return lvb_read(&host_pool.bsp.backend, field, value);
     if (cached) {
@@ -641,7 +659,11 @@ bool fmp_read_lane(uint32_t field, uint64_t *value, const uint64_t *cached) {
 }
 
 bool fmp_write_lane(uint32_t field, uint64_t value, uint64_t *cached) {
+    if (!host_pool.count)
+        return false;
     unsigned owner = fmp_owner(host_pool.selected);
+    if (!lane_ready(owner, true))
+        return false;
     if (!owner)
         return host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context, field, value);
 #if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
@@ -941,22 +963,38 @@ bool syle::hv_runtime::invalidate_root(uint64_t root) noexcept {
 #endif
 }
 
+/* Lane access admission contract:
+ * - This boundary enforces physical lane readiness (active VMXON, bound backend,
+ *   installed vmwrite for writes, and valid host_pool.count/lane index), rejecting
+ *   uninitialized, closed, or out-of-range lanes with false.
+ * - During VMM DRAINING teardown before host_cpus(false) closes physical lanes,
+ *   authorized stop-path VMCS snapshot reads (umach/firmware_machine) remain valid
+ *   while the physical lane is active; upper vmm/umach state admission blocks
+ *   ordinary guest execution and mutating writes once draining begins. */
 bool syle::hv_runtime::read_lane(unsigned lane, uint32_t field, uint64_t &value) noexcept {
 #ifdef SYLE_HOST_PARALLEL
-    return lane == fmp_owner(host_pool.selected) &&
+    return lane_ready(lane, false) && lane == fmp_owner(host_pool.selected) &&
            fmp_read_lane(field, &value, lane ? selected_exit_cache(lane, field) : nullptr);
 #else
-    return !lane && lvb_read(&host_pool.bsp.backend, field, &value);
+    return !lane && bsp_lane_ready(false) && lvb_read(&host_pool.bsp.backend, field, &value);
 #endif
 }
 
 bool syle::hv_runtime::write_lane(unsigned lane, uint32_t field, uint64_t value) noexcept {
 #ifdef SYLE_HOST_PARALLEL
-    return lane == fmp_owner(host_pool.selected) &&
+    return lane_ready(lane, true) && lane == fmp_owner(host_pool.selected) &&
            fmp_write_lane(field, value, lane ? selected_exit_cache(lane, field) : nullptr);
 #else
-    return !lane && host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context, field, value);
+    return !lane && bsp_lane_ready(true) && host_pool.bsp.ops.vmwrite(host_pool.bsp.ops.context, field, value);
 #endif
+}
+
+extern "C" bool syle_hv_read_lane(uint32_t lane, uint32_t field, uint64_t *out) {
+    return out && syle::hv_runtime::read_lane(lane, field, *out);
+}
+
+extern "C" bool syle_hv_write_lane(uint32_t lane, uint32_t field, uint64_t value) {
+    return syle::hv_runtime::write_lane(lane, field, value);
 }
 
 namespace {

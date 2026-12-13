@@ -4,18 +4,10 @@
 #include "../../hvpp/hv/host/host_pool_resources.h"
 #include "../../hvpp/hv/host/reference_clock.h"
 #ifdef SYLE_HOST_PARALLEL
-#include "../../hvpp/hv/abi/arch_state.h"
+#include "../../hvpp/hv/abi/cpu_abi.h"
 #include "../../include/syle/host_ap.h"
 /* Mailbox addresses must remain stable while
  * kernel AP entry callbacks or remote requests retain pointers into the pool. */
-enum fmp_operation { FMP_ACQUIRE, FMP_OPEN, FMP_CLOSE, FMP_READ, FMP_WRITE, FMP_SWITCH,
-                     FMP_CLEAR, FMP_INVEPT, FMP_SHOOTDOWN, FMP_RESET, FMP_TSC,
-                     FMP_BIND_VCPU,
-#ifdef SYLE_NESTED_VMX
-                     FMP_READ_BATCH, FMP_WRITE_BATCH,
-#endif
-                     FMP_RELEASE_VMCS, FMP_CALLBACK, FMP_RUN
-};
 struct fmp_cpu {
 #ifdef __cplusplus
  alignas(64) uint64_t request,done;

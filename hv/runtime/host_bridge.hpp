@@ -31,7 +31,6 @@ extern "C" {
 extern "C" {
 #include "../mach_profile.h"
 }
-#include "../../hvpp/hv/host/host_lane.h"
 #include "../../hvpp/vm/runtime_abi.h"
 #include "../../hvpp/vm/exit_dispatch.h"
 #include "../../hvpp/vm/bsp_provider.h"

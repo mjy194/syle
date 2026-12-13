@@ -41,7 +41,7 @@ interruptibility 和 pending-debug。现有 XSAVE 配置下还包括 XCR0 与两
 | Intel GPR 编号与原生数组转换、VMCS RSP 访问 | `vm/vcpu/state.h` 的 `cpu_registers`，实现在 `vm/vcpu/state.cpp` |
 | CR0/CR3/CR4/EFER 读取影子 | `vm/vcpu/state.h` 的 `cpu_control_state`；`hv/hvcpu.cpp` 提交硬件固定位、影子及 IA32e 控制（保留 `cpu_control_commit` C 入口） |
 | VMCS 中的 RIP/RFLAGS、段状态、EFER/PAT、SYSENTER、DR7 等 | `cpu_state` 暂存修改；`hvcpu` 与硬件 VMCS 同步，原初始化流程继续使用 `vmx_native`/`vmx_session` |
-| VMX MSR-list 切换 | `hvcpu::run_list()`；运行器只负责列表页分配、VMCS 列表字段绑定和宿主稳定 slice |
+| VMX MSR-list 切换 | `hvcpu::set_msr_swap_list()`（`vmx::backend`）；旧 `hvcpu::run_list()` / `syle_hvcpu_run_list` / `syle_msr_list_run_cpu` 已于 M12 Phase C1 退役 |
 | 可写调试寄存器软件 bank | `vm/vcpu/ext/debug.h/.cpp`，保留当前受限断点策略与失败锁存 |
 | 两个虚拟 PMC、事件选择、溢出与 PMI 状态 | `vm/vcpu/ext/pmu.h/.cpp`；硬件计数器安装、恢复和增量计入在 `hv/cpu_native.cpp` |
 | #GP、调试器 #PF、IRQ/NMI 入口提交及完成收据 | `vm/vcpu/gp_event.*`、`debug_pf.*`、`events.*`；硬件字段事务在 `hv/abi/event_fields.h` |

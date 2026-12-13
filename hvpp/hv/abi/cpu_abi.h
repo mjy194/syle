@@ -70,7 +70,27 @@
                                          uint64_t rsp, uint64_t rip, uint64_t borrowed_vmcs_pa);
     bool syle_vmx_backend_owns_vmcs_page(uint64_t vmcs_pa);
 #ifdef SYLE_HOST_PARALLEL
-#include "../../../hv/core/firmware_host_pool.h"
+    enum fmp_operation {
+            FMP_ACQUIRE,
+            FMP_OPEN,
+            FMP_CLOSE,
+            FMP_READ,
+            FMP_WRITE,
+            FMP_SWITCH,
+            FMP_CLEAR,
+            FMP_INVEPT,
+            FMP_SHOOTDOWN,
+            FMP_RESET,
+            FMP_TSC,
+            FMP_BIND_VCPU,
+#ifdef SYLE_NESTED_VMX
+            FMP_READ_BATCH,
+            FMP_WRITE_BATCH,
+#endif
+            FMP_RELEASE_VMCS,
+            FMP_CALLBACK,
+            FMP_RUN
+    };
     unsigned fmp_owner(unsigned);
     bool fmp_call(unsigned, enum fmp_operation, uint64_t, uint64_t);
     bool fmp_switch_lane(unsigned, uint64_t, uint64_t, bool);
