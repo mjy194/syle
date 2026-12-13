@@ -8,49 +8,12 @@ namespace syle {
     class hv;
     class hvcpu_slot;
 
-    enum class memory_phase : uint8_t {
-        empty,
-        opening,
-        ready,
-        published,
-        retained,
-        closing,
-        closed,
-        failed,
-        quarantined
-    };
-
-    struct memory_status {
-            memory_phase phase;
-            uint64_t generation;
-            bool published;
-            const void *provider;
-            const void *machine;
-    };
-
-    struct physical_backing_ops {
-            void *context;
-            bool (*empty)(void *);
-            bool (*ready)(void *);
-            bool (*quarantined)(void *);
-            bool (*release)(void *);
-    };
-
-    // Resident callbacks prove CPU/DMA consumers have relinquished this resource.
-    struct memory_consumers {
-            void *context;
-            const void *machine;
-            bool (*can_release)(void *);
-            bool (*can_retain)(void *);
-    };
-
-    // Per-VM Stage-2 address space (EPT / NPT) and backing lifecycle owner.
+    // Per-VM Stage-2 address space (EPT / NPT) owner.
     // Value-semantic Stage-2 mode needs no make_mem factory: it snapshots the
     // hv instance's MMU dispatch table by value (zero raw pointers, zero global state).
     class hvmem final {
         public:
             hvmem() noexcept = default;
-            hvmem(const physical_backing_ops &, const memory_consumers &) noexcept;
             ~hvmem() noexcept;
             hvmem(const hvmem &) = delete;
             hvmem &operator=(const hvmem &) = delete;
@@ -120,30 +83,7 @@ namespace syle {
                 return _active_vcpus;
             }
 
-            // Legacy backing lifecycle interface (preserved during vm/mach convergence).
-            bool bind_provider(const void *) noexcept;
-            bool can_release() const noexcept;
-            bool can_retain() const noexcept;
-            bool open(bool (*prepare)(void *), void *context) noexcept;
-            bool publish() noexcept;
-            bool try_close() noexcept;
-            bool retain() noexcept;
-            bool reinitialize(bool (*prepare)(void *), void *context) noexcept;
-            bool can_reset(bool retained) const noexcept;
-            bool closed() const noexcept;
-            memory_status query() const noexcept;
-
-            bool published() const noexcept {
-                return _published;
-            }
-
-            const void *provider() const noexcept {
-                return _provider;
-            }
-
-            const void *machine() const noexcept {
-                return _consumers.machine;
-            }
+            [[nodiscard]] bool closed() const noexcept;
 
         private:
             friend class hv;
@@ -199,14 +139,5 @@ namespace syle {
             uint32_t _stage2_generation{};
             uint32_t _active_vcpus{};
             bool _stage2_quarantined{};
-
-            // Backing lifecycle state.
-            physical_backing_ops _backing{};
-            memory_consumers _consumers{};
-            const void *_provider{};
-            bool _published{};
-            memory_phase _phase{memory_phase::empty};
-            uint64_t _generation{};
-            bool _busy{};
     };
 }  // namespace syle

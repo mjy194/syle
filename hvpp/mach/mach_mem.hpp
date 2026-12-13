@@ -1,5 +1,5 @@
 #pragma once
-#include "../hv/hvmem.hpp"
+#include "backing_lifecycle.hpp"
 #include "mach_mem_api.h"
 
 namespace syle::mach::detail {
@@ -51,6 +51,6 @@ namespace syle::mach::detail {
         private:
             firmware_memory &_record;
             fwm_cpp_lifecycle_ops _ops;
-            hvmem _physical;
+            backing_lifecycle _physical;
     };
 }  // namespace syle::mach::detail

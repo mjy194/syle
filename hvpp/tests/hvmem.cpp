@@ -1,4 +1,4 @@
-#include "../hv/hvmem.hpp"
+#include "../mach/backing_lifecycle.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -21,7 +21,7 @@ namespace {
 
 int main() {
     backing data;
-    syle::hvmem memory({&data,
+    syle::mach::detail::backing_lifecycle memory({&data,
                         [](void *ctx) {
                             return static_cast<backing *>(ctx)->pages == 0;
                         },
@@ -53,7 +53,7 @@ int main() {
     assert(memory.closed());
     data.fail_prepare = true;
     assert(!memory.open(prepare, &data));
-    assert(memory.query().phase == syle::memory_phase::failed && data.pages == 3);
+    assert(memory.query().phase == syle::mach::detail::memory_phase::failed && data.pages == 3);
     data.fail_release = true;
     assert(!memory.try_close() && data.pages == 1);
     data.fail_release = false;
@@ -74,7 +74,7 @@ int main() {
     data.fail_prepare = true;
     assert(!memory.reinitialize(prepare, &data));
     assert(memory.query().generation == 4 && memory.query().published);
-    assert(memory.query().phase == syle::memory_phase::failed);
+    assert(memory.query().phase == syle::mach::detail::memory_phase::failed);
     assert(!memory.try_close());
     data.release_allowed = true;
     assert(memory.try_close() && !memory.query().published && memory.closed());

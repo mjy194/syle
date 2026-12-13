@@ -259,9 +259,6 @@ namespace {
         assert(mem.root_token() == (mem.root_pa() | 0x1eu));
 
         // Legacy backing API must be mutually exclusive with active Stage-2 mode.
-        int dummy_provider = 0;
-        assert(!mem.bind_provider(&dummy_provider));
-        assert(!mem.open([](void *) { return true; }, nullptr));
 
         // Alignment and 64-bit wraparound checks.
         assert(mem.map(0x1001u, 0x2000u, 0x1000u, {1, 1, 0, syle::mem_cache_type::wb}) == syle::hv_status::invalid_arg);
@@ -580,23 +577,10 @@ namespace {
         assert(syle::svm::backend::cpu_destroy(svm_cpu) == syle::hv_status::ok);
     }
 
-    void test_hvmem_legacy_stage2_mutual_exclusion() {
+    void test_hvmem_stage2_managed_mutual_exclusion() {
         syle::hv host_hv{};
         syle::host_ops ops{};
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::ok);
-
-        syle::physical_backing_ops backing{};
-        backing.empty = [](void *) { return true; };
-        backing.ready = [](void *) { return true; };
-        backing.quarantined = [](void *) { return false; };
-        backing.release = [](void *) { return true; };
-        syle::memory_consumers consumers{};
-
-        syle::hvmem legacy_mem(backing, consumers);
-        // Legacy-constructed hvmem must reject Stage-2 init(), destroy(), and release_managed().
-        assert(legacy_mem.init(host_hv, 1u) == syle::hv_status::invalid_state);
-        assert(legacy_mem.destroy(host_hv) == syle::hv_status::invalid_state);
-        assert(legacy_mem.release_managed(host_hv) == syle::hv_status::invalid_state);
 
         // Empty hvmem remains idempotent on both destroy() and release_managed().
         syle::hvmem empty_mem{};
@@ -2701,7 +2685,7 @@ int main() {
     test_vmx_backend_managed_stage2_space();
     test_hvmem_managed_stage2_lifecycle();
     test_vmx_backend_pcpu_and_vcpu_vertical();
-    test_hvmem_legacy_stage2_mutual_exclusion();
+    test_hvmem_stage2_managed_mutual_exclusion();
     test_hvdev_passthrough();
     test_phase_a_cross_cpu_handoff_and_unconfirmed_quarantine();
     test_phase_a_borrowed_vmcs_single_ownership_and_unconfirmed_state();

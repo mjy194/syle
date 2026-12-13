@@ -1,6 +1,7 @@
 #ifndef SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
 #define SYLE_MACH_FIRMWARE_MEM_BINDING_HPP
 
+#include "../hv/hvmem.hpp"
 #include "../support/object_slot.hpp"
 #include "../vm/vmem/vmem.hpp"
 #include <cstddef>

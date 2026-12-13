@@ -206,6 +206,11 @@ retired_hv_syms = (
     r"\bmake_ept_mmu\b",
     r"\bsyle_hvcpu_run_list\b",
     r"\bsyle_msr_list_run_cpu\b",
+    r"\bphysical_backing_ops\b",
+    r"\bmemory_consumers\b",
+    r"\bmemory_phase\b",
+    r"\bmemory_status\b",
+    r"\bbind_provider\b",
 )
 for core_rel in ("hv/hv.hpp", "hv/hv.cpp", "hv/hvcpu.hpp", "hv/hvcpu.cpp",
                  "hv/hvmem.hpp", "hv/hvmem.cpp", "hv/abi/cpu_abi.h"):
