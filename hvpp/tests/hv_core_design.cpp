@@ -2823,6 +2823,223 @@ namespace {
         host_hv.shutdown_backend();
     }
 
+
+    void test_vmx_backend_global_table_concurrency_guards() {
+        // 1. pCPU table lock & ctrl_busy re-entrancy: enable_pcpu/disable_pcpu release
+        //    g_pcpu_table_lock before hardware callbacks while holding ctrl_busy, so re-entrant
+        //    register/enable/disable/unregister/cpu_can_bind/cpu_bind return busy without deadlock.
+        struct reentrant_pcpu_ctx {
+                test_vmx_pcpu_hw hw{};
+                syle::vmx::backend::pcpu_transport transport{};
+                syle::vmx::backend::cpu_state dummy_cpu{};
+                uint32_t vmxon_checks = 0u;
+                uint32_t vmxoff_checks = 0u;
+
+                static bool vmxon(void *ctx, uint64_t pa) noexcept {
+                    auto &self = *static_cast<reentrant_pcpu_ctx *>(ctx);
+                    assert(syle::vmx::backend::register_pcpu(0u, self.transport) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::enable_pcpu(0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::disable_pcpu(0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::cpu_can_bind(self.dummy_cpu, 0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::cpu_bind(self.dummy_cpu, 0u) == syle::hv_status::busy);
+                    ++self.vmxon_checks;
+                    return test_vmx_pcpu_hw::vmxon(&self.hw, pa);
+                }
+
+                static bool vmxoff(void *ctx) noexcept {
+                    auto &self = *static_cast<reentrant_pcpu_ctx *>(ctx);
+                    assert(syle::vmx::backend::enable_pcpu(0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::disable_pcpu(0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::cpu_can_bind(self.dummy_cpu, 0u) == syle::hv_status::busy);
+                    assert(syle::vmx::backend::cpu_bind(self.dummy_cpu, 0u) == syle::hv_status::busy);
+                    ++self.vmxoff_checks;
+                    return test_vmx_pcpu_hw::vmxoff(&self.hw);
+                }
+        } pctx{};
+
+        lvh_context sess{};
+        lvh_ops vmx_ops{};
+        vmx_ops.context = &pctx;
+        vmx_ops.memory = {&pctx.hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                          test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
+        vmx_ops.physical_bits = 48u;
+        vmx_ops.intel_vmx = true;
+        vmx_ops.capture = [](void *ctx, lvh_host *h) noexcept {
+            return test_vmx_pcpu_hw::capture(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, h);
+        };
+        vmx_ops.read_msr = [](void *ctx, uint32_t msr, uint64_t *val) noexcept {
+            return test_vmx_pcpu_hw::read_msr(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, msr, val);
+        };
+        vmx_ops.vmxon = reentrant_pcpu_ctx::vmxon;
+        vmx_ops.vmclear = [](void *ctx, uint64_t pa) noexcept {
+            return test_vmx_pcpu_hw::vmclear(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, pa);
+        };
+        vmx_ops.vmptrld = [](void *ctx, uint64_t pa) noexcept {
+            return test_vmx_pcpu_hw::vmptrld(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, pa);
+        };
+        vmx_ops.vmwrite = [](void *ctx, uint32_t field, uint64_t val) noexcept {
+            return test_vmx_pcpu_hw::vmwrite(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, field, val);
+        };
+        vmx_ops.invept = [](void *ctx, uint64_t eptp) noexcept {
+            return test_vmx_pcpu_hw::invept(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, eptp);
+        };
+        vmx_ops.vmxoff = reentrant_pcpu_ctx::vmxoff;
+
+        pctx.dummy_cpu.eptp = 0x1000u;
+        pctx.transport = {&sess, &vmx_ops, &pctx.hw, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
+        assert(syle::vmx::backend::register_pcpu(0u, pctx.transport) == syle::hv_status::ok);
+        assert(syle::vmx::backend::enable_pcpu(0u) == syle::hv_status::ok);
+        assert(pctx.vmxon_checks == 1u);
+        assert(syle::vmx::backend::disable_pcpu(0u) == syle::hv_status::ok);
+        assert(pctx.vmxoff_checks == 1u);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+
+        // 2. EPT table lock & lookup_refs re-entrancy: mmu_destroy during mmu_flush callback
+        //    must return busy without deadlock, leaving slot valid for subsequent destroy.
+        struct reentrant_ept_ctx {
+                test_ept_page_pool pool{};
+                uint64_t active_root_pa = 0u;
+                uint32_t destroy_attempts = 0u;
+
+                static bool broadcast_invept(void *raw, uint16_t space_id, uint64_t eptp) noexcept {
+                    auto &self = *static_cast<reentrant_ept_ctx *>(raw);
+                    if (self.active_root_pa != 0u) {
+                        assert(syle::vmx::backend::mmu_destroy(self.active_root_pa) == syle::hv_status::busy);
+                        ++self.destroy_attempts;
+                    }
+                    return test_ept_page_pool::broadcast_invept(&self.pool, space_id, eptp);
+                }
+        } ectx{};
+
+        syle::host_ops ops{};
+        ops.pages = {&ectx.pool, test_ept_page_pool::alloc_page, test_ept_page_pool::free_page};
+        ops.smp.broadcast_invept = reentrant_ept_ctx::broadcast_invept;
+        ops.smp.ctx = &ectx;
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 9u) == syle::hv_status::ok);
+        assert(mem.map(0x1000u, 0x200000u, 0x1000u, syle::mem_perm{1, 1, 0, syle::mem_cache_type::wb}) ==
+               syle::hv_status::ok);
+        ectx.active_root_pa = mem.root_pa();
+        assert(mem.flush() == syle::hv_status::ok);
+        assert(ectx.destroy_attempts == 1u);
+        ectx.active_root_pa = 0u;
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(ectx.pool.free_count == ectx.pool.alloc_count);
+        host_hv.shutdown_backend();
+
+        // 3. Managed stage2_space lookup_refs re-entrancy + Closing-state cpu_init fail-closed
+        //    + Closing-state revoke retention across failed close + borrowed mmu.close() root clear.
+        struct reentrant_stage2_ctx {
+                test_ept_page_pool pool{};
+                syle::vmx::backend::stage2_space *space = nullptr;
+                uint64_t active_eptp = 0u;
+                bool inject_closing_checks = false;
+                uint32_t reentrant_checks = 0u;
+                uint32_t closing_checks = 0u;
+        } s2ctx{};
+
+        syle::vmx::backend::stage2_space space{};
+        s2ctx.space = &space;
+        assert(space.acquire() == syle::hv_status::ok);
+
+        const syle::vmx::ept_caps caps{48u, true, true, true, true};
+        const hv_ept_pages s2_pages{
+            &s2ctx,
+            [](void *raw, unsigned, uint64_t) noexcept -> uint64_t {
+                auto &self = *static_cast<reentrant_stage2_ctx *>(raw);
+                if (self.reentrant_checks == 0u && self.space) {
+                    assert(self.space->close() == syle::hv_status::busy);
+                    assert(self.space->release() == syle::hv_status::busy);
+                    ++self.reentrant_checks;
+                }
+                uint64_t hpa = 0;
+                void *va = nullptr;
+                if (!test_ept_page_pool::alloc_page(&self.pool, hpa, va))
+                    return 0;
+                std::memset(va, 0, 4096);
+                return hpa;
+            },
+            [](void *raw, uint64_t hpa) noexcept {
+                return test_ept_page_pool::map_hpa(&static_cast<reentrant_stage2_ctx *>(raw)->pool, hpa);
+            },
+            [](void *raw, uint64_t hpa) noexcept {
+                return test_ept_page_pool::owns_hpa(&static_cast<reentrant_stage2_ctx *>(raw)->pool, hpa);
+            },
+        };
+        const syle::vmx::ept_control s2_ctrl{
+            &s2ctx,
+            [](void *) noexcept { return true; },
+            [](void *raw, uint64_t eptp) noexcept {
+                return test_ept_page_pool::broadcast_invept(&static_cast<reentrant_stage2_ctx *>(raw)->pool, 11u, eptp);
+            },
+            [](void *raw) noexcept {
+                auto &self = *static_cast<reentrant_stage2_ctx *>(raw);
+                if (self.inject_closing_checks) {
+                    self.inject_closing_checks = false;
+                    // Registered root transitioning through Closing must fail closed in cpu_init
+                    // rather than succeeding untracked.
+                    syle::vmx::backend::cpu_state probe_cpu{};
+                    assert(syle::vmx::backend::cpu_init(probe_cpu, 1u, self.active_eptp) ==
+                           syle::hv_status::invalid_state);
+                    assert(!probe_cpu.ept_tracked);
+                    // Revocation issued while Closing must be retained even when close fails and
+                    // restores Active.
+                    self.space->revoke_mmu();
+                    ++self.closing_checks;
+                    return false;
+                }
+                return true;
+            },
+            [](void *raw) noexcept {
+                auto &ctx = *static_cast<reentrant_stage2_ctx *>(raw);
+                auto &self = ctx.pool;
+                for (size_t i = 0; i < test_ept_page_pool::kCap; ++i) {
+                    if (self.in_use[i])
+                        test_ept_page_pool::free_page(&self, test_ept_page_pool::hpa_of(i), self.storage[i]);
+                }
+                // Even after tables are released, root identity remains retained in Closing until
+                // close completes, so cpu_init must still fail closed rather than attaching untracked.
+                if (ctx.active_eptp != 0u) {
+                    syle::vmx::backend::cpu_state probe_cpu{};
+                    assert(syle::vmx::backend::cpu_init(probe_cpu, 2u, ctx.active_eptp) ==
+                           syle::hv_status::invalid_state);
+                    assert(!probe_cpu.ept_tracked);
+                    ++ctx.closing_checks;
+                }
+                return true;
+            },
+        };
+
+        uint64_t eptp = 0u;
+        assert(space.init(caps, s2_pages, s2_ctrl, eptp) == syle::hv_status::ok);
+        assert(eptp != 0u && s2ctx.reentrant_checks == 1u);
+        s2ctx.active_eptp = eptp;
+        {
+            syle::hv::mmu mmu{};
+            assert(space.borrow_mmu(mmu) == syle::hv_status::ok);
+            assert(mmu.bound() && mmu.root_pa() == (eptp & ~UINT64_C(0xfff)));
+            // Trigger failed close during Closing: cpu_init fails closed & revoke_mmu sticks!
+            s2ctx.inject_closing_checks = true;
+            assert(space.close() == syle::hv_status::hw_fault);
+            assert(s2ctx.closing_checks == 1u);
+            assert(!mmu.bound());
+            // Re-borrow succeeds because revoke_mmu during Closing cleared active_view_token.
+            syle::hv::mmu mmu2{};
+            assert(space.borrow_mmu(mmu2) == syle::hv_status::ok);
+            assert(mmu2.try_close() && mmu2.closed());
+            assert(s2ctx.closing_checks == 2u);
+            assert(syle::vmx::backend::mmu_destroy(eptp & ~UINT64_C(0xfff)) == syle::hv_status::invalid_arg);
+        }
+        space.revoke_mmu();
+        assert(space.release() == syle::hv_status::ok);
+        assert(s2ctx.pool.free_count == s2ctx.pool.alloc_count);
+    }
+
 }  // namespace
 
 int main() {
@@ -2832,6 +3049,7 @@ int main() {
     test_concrete_backends_honest_unsupported();
     test_vmx_backend_stage2_ept_vertical();
     test_vmx_backend_managed_stage2_space();
+    test_vmx_backend_global_table_concurrency_guards();
     test_hvmem_managed_stage2_lifecycle();
     test_vmx_backend_pcpu_and_vcpu_vertical();
     test_hvmem_stage2_managed_mutual_exclusion();
