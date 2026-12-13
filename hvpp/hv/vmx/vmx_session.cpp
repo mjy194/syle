@@ -348,9 +348,20 @@ fail:
     return false;
 }
 
+bool syle::vmx::vmx_session::refresh_host() noexcept {
+    auto &c = _state;
+    c.open_stage = 1;
+    if (!binding_ops(&c.owner, nullptr) || c.quarantined || !c.cpu.active || !c.cpu.page || c.ready ||
+        c.vmcs.page || !c.vmcs.detached)
+        return false;
+    c.open_stage = 3;
+    return vmx_host_capture(&c);
+}
+
 bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                                sg_allocate_role_fn allocate) noexcept {
     auto &c = _state;
+    c.open_stage = 1;
     if (!binding_ops(&c.owner, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
         !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached)
         return false;
@@ -358,24 +369,37 @@ bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, u
         c.quarantined = true;
         return false;
     }
-    if (!vmx_host_capture(&c) || !guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
+    c.open_stage = 3;
+    if (!vmx_host_capture(&c))
+        return false;
+    c.open_stage = 4;
+    if (!guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
         return false;
     c.vmcs.eptp = guest.eptp;
     // An initialization failure must not clear a never-selected control page.
+    c.open_stage = 5;
     if (!allocate_region(guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
         return false;
     c.vmcs.detached = false;
     c.vmcs.borrowed = false;
-    if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.owner) || !vmx_vmcs_program_guest(&c) ||
-        !vmx_host_program_return(&c, rsp, rip))
+    c.open_stage = 7;
+    if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.owner))
+        return false;
+    c.open_stage = 8;
+    if (!vmx_vmcs_program_guest(&c))
+        return false;
+    c.open_stage = 9;
+    if (!vmx_host_program_return(&c, rsp, rip))
         return false;
     c.ready = true;
+    c.open_stage = 10;
     return true;
 }
 
 bool syle::vmx::vmx_session::rebind_borrowed(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                                              uint64_t borrowed_vmcs_pa) noexcept {
     auto &c = _state;
+    c.open_stage = 1;
     if (!binding_ops(&c.owner, nullptr) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
         !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached || !borrowed_vmcs_pa ||
         (borrowed_vmcs_pa & 4095u) != 0)
@@ -386,7 +410,14 @@ bool syle::vmx::vmx_session::rebind_borrowed(const syle::vmx::vmx_guest_binding 
         c.quarantined = true;
         return false;
     }
-    if (!vmx_host_capture(&c) || !guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
+    // Caller already bound borrowed_vmcs_pa on this pCPU via hvcpu::bind_pcpu,
+    // so native lvb_capture_idle() is intentionally false here. Host state must
+    // already be captured by open_cpu() or refresh_host() prior to bind_pcpu().
+    c.open_stage = 3;
+    if (!c.host.cr0 || !c.host.cr4 || !c.host.cs || !c.host.tr)
+        return false;
+    c.open_stage = 4;
+    if (!guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
         return false;
     c.vmcs.eptp = guest.eptp;
     c.vmcs.page = borrowed_vmcs_pa;
@@ -394,9 +425,14 @@ bool syle::vmx::vmx_session::rebind_borrowed(const syle::vmx::vmx_guest_binding 
     c.vmcs.borrowed = true;
     // Caller already bound borrowed_vmcs_pa on this pCPU via hvcpu::bind_pcpu;
     // do not repeat VMCLEAR/VMPTRLD here.
-    if (!vmx_vmcs_program_guest(&c) || !vmx_host_program_return(&c, rsp, rip))
+    c.open_stage = 8;
+    if (!vmx_vmcs_program_guest(&c))
+        return false;
+    c.open_stage = 9;
+    if (!vmx_host_program_return(&c, rsp, rip))
         return false;
     c.ready = true;
+    c.open_stage = 10;
     return true;
 }
 
@@ -414,6 +450,10 @@ extern "C" bool syle_hv_session_rebind(struct lvh_context *c, const struct syle_
         return false;
     const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
     return syle::vmx::vmx_session(*c).rebind(b, rsp, rip);
+}
+
+extern "C" bool syle_hv_session_refresh_host(struct lvh_context *c) {
+    return c && syle::vmx::vmx_session(*c).refresh_host();
 }
 
 extern "C" bool syle_hv_session_rebind_borrowed(struct lvh_context *c, const struct syle_hv_guest_binding *guest,

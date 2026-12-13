@@ -66,6 +66,7 @@
                               const struct syle_hv_guest_binding *, uint64_t rsp, uint64_t rip);
     bool syle_hv_session_rebind(struct lvh_context *, const struct syle_hv_guest_binding *,
                                 uint64_t rsp, uint64_t rip);
+    bool syle_hv_session_refresh_host(struct lvh_context *);
     bool syle_hv_session_rebind_borrowed(struct lvh_context *, const struct syle_hv_guest_binding *,
                                          uint64_t rsp, uint64_t rip, uint64_t borrowed_vmcs_pa);
     bool syle_vmx_backend_owns_vmcs_page(uint64_t vmcs_pa);

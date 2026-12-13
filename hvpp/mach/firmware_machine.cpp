@@ -465,6 +465,12 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
 #if !defined(SYLE_TEST_UMACH_MOCK_VMM)
     if (auto *vmm = static_cast<syle::vmm *>(vm.vmm_owner)) {
         if (auto *bsp_vcpu = vmm->cpu(0u); bsp_vcpu && bsp_vcpu->has_hv_cpu()) {
+            if (!syle_hv_session_refresh_host(h.bsp)) {
+                log("FWH.OPEN_FAIL cr0="); number(h.bsp->host.cr0);
+                log(" cr4="); number(h.bsp->host.cr4); log(" efer="); number(h.bsp->host.efer);
+                log(" dr7="); number(h.bsp->host.dr7); log(" dbg="); number(h.bsp->host.debugctl); log("\n");
+                return false;
+            }
             const auto bst = bsp_vcpu->bind_pcpu(0u);
             if (bst == syle::hv_status::ok) {
                 if (bsp_vcpu->pin_pcpu(true) != syle::hv_status::ok)

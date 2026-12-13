@@ -1070,7 +1070,10 @@ namespace {
                 return true;
             }
 
-            static bool capture(void *, lvh_host *h) noexcept {
+            static bool capture(void *ctx, lvh_host *h) noexcept {
+                const auto *self = static_cast<const test_vmx_pcpu_hw *>(ctx);
+                if (self && self->current_vmcs != 0u)
+                    return false;
                 *h = {};
                 h->es = 0x10u;
                 h->cs = 0x08u;
@@ -2238,8 +2241,13 @@ namespace {
         assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
 
         // 1. Single-ownership VMCS borrowing via vmx_session::rebind_borrowed:
-        //    zero duplicate allocation and zero duplicate VMCLEAR/VMPTRLD.
+        //    refresh_host() succeeds while pCPU is idle (matching native lvb_capture_idle),
+        //    then bind_pcpu() loads owned_vmcs (so capture() would now reject),
+        //    and rebind_borrowed() succeeds with zero duplicate allocation/VMCLEAR/VMPTRLD.
+        assert(syle_hv_session_refresh_host(&sess0));
+        assert(sess0.open_stage == 3u);
         assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(!syle_hv_session_refresh_host(&sess0));
         const uint64_t owned_vmcs = slot->vmcs_pa();
         assert(owned_vmcs != 0u && syle::vmx::backend::owns_vmcs_page(owned_vmcs));
         assert(syle_vmx_backend_owns_vmcs_page(owned_vmcs));
@@ -2263,7 +2271,7 @@ namespace {
         };
         assert(syle_hv_session_rebind_borrowed(&sess0, &gb, 0xffff800000001000ull, 0xffff800000002000ull,
                                                owned_vmcs));
-        assert(sess0.vmcs.page == owned_vmcs && sess0.vmcs.borrowed && sess0.ready);
+        assert(sess0.vmcs.page == owned_vmcs && sess0.vmcs.borrowed && sess0.ready && sess0.open_stage == 10u);
         assert(hw0.alloc_count == hw0_allocs_before && pool.allocs == pool_allocs_before);
         assert(hw0.vmclear_calls == hw0_vmclears_before && hw0.vmptrld_calls == hw0_vmptrlds_before);
 
