@@ -59,7 +59,17 @@
     void syle_hv_cr4_fixed(uint64_t *fixed0, uint64_t *fixed1);
     bool syle_hmp_run_group(struct syle_hmp_job *, unsigned, const struct syle_hmp_group_ops *);
 
+    struct cpu_exit_snapshot;
     bool syle_lvn_context_ready(const struct lvn_context *);
+    void syle_lvn_native_ptrs(struct lvn_context *, uint64_t **gpr_out, uint32_t **resume_out);
+    bool syle_lvn_has_osxsave(const struct lvn_context *);
+    bool syle_lvn_read_reg(const struct lvn_context *, enum cpu_register, uint64_t *out);
+    bool syle_lvn_write_reg(struct lvn_context *, enum cpu_register, uint64_t value);
+    void syle_lvn_invalidate_exit(struct lvn_context *);
+    bool syle_lvn_read_exit(const struct lvn_context *, struct cpu_exit_snapshot *out);
+    bool syle_lvn_peek_xcr0_dirty(const void *native_ctx, uint64_t *out_xcr0);
+    void syle_lvn_clear_xcr0_dirty(void *native_ctx);
+    void syle_lvn_mirror_xcr0(void *native_ctx, uint64_t xcr0);
     bool lvn_bind(struct lvn_context *, struct lvs_ops *);
     extern volatile uint64_t lvn_armed_rip;
     bool syle_hv_session_open(struct lvh_context *, const struct lvh_ops *,

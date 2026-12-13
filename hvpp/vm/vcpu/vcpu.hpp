@@ -7,6 +7,7 @@
 #include "cpu_model.hpp"
 #include "exc_unit.hpp"
 #include "idle_pol.hpp"
+#include "legacy_bank.hpp"
 #include "state.h"
 
 struct guest_apic;
@@ -37,11 +38,11 @@ namespace syle {
                 failing = 5,  // Failure latched, but the owning run() has not returned.
             };
 
-            using executor = hvcpu::executor;
+            using executor = detail::legacy_cpu_bank::executor;
 
             vcpu(unsigned id, lvs_state &bank, const vmem *memory = nullptr) noexcept
-                : _id(id), _bank(&bank), _fallback_hardware(&bank), _hardware(&_fallback_hardware),
-                  _state(*_hardware), _memory(memory), _role(id ? cpu_role::ap : cpu_role::bsp) {
+                : _id(id), _bank(&bank), _legacy_bank(&bank),
+                  _state(_legacy_bank), _memory(memory), _role(id ? cpu_role::ap : cpu_role::bsp) {
                 if (!bank.ready || bank.host_dirty || bank.execution)
                     __builtin_trap();
                 bank.execution = this;
@@ -125,13 +126,9 @@ namespace syle {
                 const auto st = host.make_cpu(_hw_slot, _id, mem);
                 if (st != hv_status::ok)
                     return st;
-                if (!_hw_slot.cpu().attach_legacy_bank(_bank) || !_state.rebind_hardware(_hw_slot.cpu())) {
-                    if (hv::destroy_cpu(_hw_slot, mem) != hv_status::ok)
-                        __builtin_trap();
-                    return hv_status::invalid_state;
-                }
+                _legacy_bank.attach_typed(&_hw_slot.cpu());
+                _state.reset_identity();
                 _stage2_mem = &mem;
-                _hardware = &_hw_slot.cpu();
                 return hv_status::ok;
             }
 
@@ -189,7 +186,7 @@ namespace syle {
                     finish_execution(false);
                     return hv_status::invalid_state;
                 }
-                const auto st = _hardware->run(out_exit);
+                const auto st = _hw_slot.cpu().run(out_exit);
                 if (st == hv_status::host_dirty)
                     _bank->host_dirty = true;
                 const bool healthy = finish_execution(st == hv_status::hw_fault || st == hv_status::host_dirty);
@@ -233,11 +230,11 @@ namespace syle {
                     }
                     return LVS_BAD_STATE;
                 }
-                if (_hw_slot.active() && _typed_bound_once && _hardware->bound_pcpu() < 0) {
+                if (_hw_slot.active() && _typed_bound_once && _hw_slot.cpu().bound_pcpu() < 0) {
                     finish_execution(false);
                     return LVS_BAD_STATE;
                 }
-                const bool typed_active = _hw_slot.active() && _hardware->bound_pcpu() >= 0 && !execute;
+                const bool typed_active = _hw_slot.active() && _hw_slot.cpu().bound_pcpu() >= 0 && !execute;
                 if (!_bank || (!typed_active && !ops) || !_bank->ready || !_bank->guest_valid || _bank->host_dirty) {
                     finish_execution(false);
                     return LVS_BAD_STATE;
@@ -255,20 +252,20 @@ namespace syle {
                     return LVS_BAD_STATE;
                 }
                 _startup_staged = false;
-                _hardware->invalidate_exit();
+                _legacy_bank.invalidate_exit();
                 hv_exit typed_exit{};
                 lvs_result result = LVS_BAD_STATE;
                 bool used_typed_exit = false;
                 if (typed_active) {
-                    const auto xst = _hardware->sync_native_xcr0();
+                    const auto xst = _hw_slot.cpu().sync_native_xcr0();
                     if (xst != hv_status::ok) {
                         used_typed_exit = true;
                         result = LVS_BAD_STATE;
                     } else {
-                        const auto st = (ops && ops->enter) ? _hardware->run_with_enter(typed_exit, ops->enter)
-                                                            : _hardware->run(typed_exit);
-                        if (st == hv_status::unsupported && ops) {
-                            result = _hardware->run_with(ops, execute, context);
+                        const auto st = (ops && ops->enter) ? _hw_slot.cpu().run_with_enter(typed_exit, ops->enter)
+                                                            : _hw_slot.cpu().run(typed_exit);
+                        if (st == hv_status::unsupported && ops && !_hw_slot.cpu().has_pending_native_xcr0()) {
+                            result = _legacy_bank.run_with(ops, execute, context);
                         } else {
                             used_typed_exit = true;
                             if (st == hv_status::host_dirty) {
@@ -282,18 +279,18 @@ namespace syle {
                         }
                     }
                 } else {
-                    result = _hardware->run_with(ops, execute, context);
+                    result = _legacy_bank.run_with(ops, execute, context);
                 }
                 vm_exit_info snapshot{};
                 if (result == LVS_EXIT && exit) {
                     cpu_exit_snapshot raw{};
-                    if (_hardware->read_exit(raw)) {
+                    if (_legacy_bank.read_exit(raw)) {
                         snapshot = {_id,        raw.reason,    raw.qualification, raw.rip,  raw.length,
                                     raw.gpa,    raw.gla,       raw.rflags,        raw.vmcs, raw.valid,
                                     UINT32_MAX, raw.vectoring, raw.interruption};
                     } else if (used_typed_exit) {
                         hv_gprs gprs{};
-                        (void)_hardware->get_regs(gprs);
+                        (void)_hw_slot.cpu().get_regs(gprs);
                         snapshot = {_id,
                                     typed_exit.raw_reason,
                                     typed_exit.qual,
@@ -325,13 +322,13 @@ namespace syle {
             bool bind_state(const cpu_state_binding &state) noexcept {
                 const auto s = load_state();
                 return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty &&
-                       _entry_state.bind(state) && _hardware->bind_native(state.native, state.debug);
+                       _entry_state.bind(state) && _legacy_bank.bind_native(state.native, state.debug);
             }
 
             bool bind_architecture(const cpu_arch_backend &backend) noexcept {
                 const auto s = load_state();
                 return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty &&
-                       !_state.pending() && _hardware->bind_architecture(backend);
+                       !_state.pending() && _legacy_bank.bind_architecture(backend);
             }
 
             void request_stop() noexcept {
@@ -386,12 +383,13 @@ namespace syle {
                 if (_hw_slot.active()) {
                     if (!_stage2_mem || hv::destroy_cpu(_hw_slot, *_stage2_mem) != hv_status::ok)
                         return false;
+                    _legacy_bank.detach_typed();
                     _stage2_mem = nullptr;
                     _typed_bound_once = false;
-                    _hardware = &_fallback_hardware;
-                    _state.detach_hardware(_fallback_hardware);
+                    _state.reset_identity();
                 }
                 _state.exited(false);
+                _legacy_bank.close();
                 _bank->execution = nullptr;
                 _apic = nullptr;
                 _vlapic = nullptr;
@@ -448,8 +446,7 @@ namespace syle {
             lvs_state *_bank;
             hvcpu_slot _hw_slot{};
             hvmem *_stage2_mem{};
-            hvcpu _fallback_hardware;
-            hvcpu *_hardware;
+            detail::legacy_cpu_bank _legacy_bank;
             cpu_entry_state _entry_state;
             cpu_state _state;
             const vmem *_memory;

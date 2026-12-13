@@ -2539,26 +2539,22 @@ namespace {
         bad_xs.xstate_bv = 4u;
         assert(bsp->set_xstate(bad_xs) == syle::hv_status::invalid_arg);
 
-        // Single authoritative state check: backend_read_extended / backend_write_extended must reflect
-        // cpu.xstate (including 576B XSAVE header bytes 512..519) + msr, and reject invalid reserved bytes.
+        // Single authoritative state check: unified hvcpu get_xstate/set_xstate + get_msr must reflect
+        // cpu.xstate (including xstate_bv) + msr directly without legacy backend_*_extended adapters.
         assert(bsp->has_typed_backend());
-        lvs_image ext{};
-        assert(bsp->backend_read_extended(ext));
-        assert(ext.fx[0] == 0x5Au && ext.fx[512] == 2u && ext.fx[520] == 0u &&
-               ext.msr[1] == 0xFFFF900000002000ull);
-        ext.fx[520] = 1u;
-        assert(!bsp->backend_write_extended(ext));
-        ext.fx[520] = 0u;
-        ext.fx[512] = 0x10u;
-        assert(!bsp->backend_write_extended(ext));
-        ext.fx[512] = 1u;
-        ext.fx[0] = 0x5Bu;
-        assert(bsp->backend_write_extended(ext));
         syle::hv_xstate chk{};
-        assert(bsp->get_xstate(chk) == syle::hv_status::ok && chk.fxsave[0] == 0x5Bu && chk.xstate_bv == 1u);
-        ext.fx[0] = 0x5Au;
-        ext.fx[512] = 2u;
-        assert(bsp->backend_write_extended(ext));
+        uint64_t lstar_chk = 0;
+        assert(bsp->get_xstate(chk) == syle::hv_status::ok && chk.fxsave[0] == 0x5Au && chk.xstate_bv == 2u);
+        assert(bsp->get_msr(0xc0000082u, lstar_chk) == syle::hv_status::ok &&
+               lstar_chk == 0xFFFF900000002000ull);
+        chk.xstate_bv = 1u;
+        chk.fxsave[0] = 0x5Bu;
+        assert(bsp->set_xstate(chk) == syle::hv_status::ok);
+        syle::hv_xstate chk2{};
+        assert(bsp->get_xstate(chk2) == syle::hv_status::ok && chk2.fxsave[0] == 0x5Bu && chk2.xstate_bv == 1u);
+        chk.fxsave[0] = 0x5Au;
+        chk.xstate_bv = 2u;
+        assert(bsp->set_xstate(chk) == syle::hv_status::ok);
 
         // Running bsp while ap_pa2 is current on pCPU 0 must switch VMCS to bsp_pa2 first!
         const uint32_t switches_before_bsp = sw.switch_calls;

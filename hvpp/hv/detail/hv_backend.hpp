@@ -187,7 +187,7 @@ namespace syle::detail {
     template <hv_backend Backend>
     class hvcpu_impl final : public hvcpu {
         public:
-            hvcpu_impl() noexcept : hvcpu(nullptr) {}
+            hvcpu_impl() noexcept : hvcpu() {}
 
             [[nodiscard]] hv_status init_backend(uint32_t id, const hvmem &mem,
                                                  const host_ops &host = {}) noexcept {
@@ -379,27 +379,7 @@ namespace syle::detail {
                     return hv_status::busy;
                 if (!_initialized || quarantined())
                     return hv_status::invalid_state;
-                if constexpr (has_cpu_xstate<Backend>) {
-                    const auto st = Backend::cpu_get_xstate(const_cast<typename Backend::cpu_state &>(_state), out);
-                    if (st != hv_status::ok)
-                        return st;
-                    uint64_t pending_xcr0 = 0;
-                    if (peek_pending_native_xcr0(pending_xcr0)) {
-                        if (out.xcr0 != pending_xcr0) {
-                            hv_xstate updated = out;
-                            updated.xcr0 = pending_xcr0;
-                            const auto wst =
-                                Backend::cpu_set_xstate(const_cast<typename Backend::cpu_state &>(_state), updated);
-                            if (wst != hv_status::ok)
-                                return wst;
-                            out.xcr0 = pending_xcr0;
-                        }
-                        const_cast<hvcpu_impl *>(this)->clear_pending_native_xcr0();
-                    }
-                    return hv_status::ok;
-                } else {
-                    return hv_status::unsupported;
-                }
+                return get_xstate_locked(out);
             }
 
             hv_status set_xstate(const hv_xstate &in) noexcept override {
@@ -413,6 +393,91 @@ namespace syle::detail {
                     if (st == hv_status::ok && (in.supported_mask & kHvXstateCapXcr0) != 0u)
                         mirror_native_xcr0(in.xcr0);
                     return st;
+                } else {
+                    return hv_status::unsupported;
+                }
+            }
+
+            hv_status set_xcr0(uint64_t xcr0) noexcept override {
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                if constexpr (has_cpu_xstate<Backend>) {
+                    hv_xstate xs{};
+                    const auto gst = Backend::cpu_get_xstate(_state, xs);
+                    if (gst != hv_status::ok)
+                        return gst;
+                    if ((xs.supported_mask & kHvXstateCapXcr0) == 0u)
+                        return hv_status::unsupported;
+                    xs.xcr0 = xcr0;
+                    const auto sst = Backend::cpu_set_xstate(_state, xs);
+                    if (sst == hv_status::ok)
+                        mirror_native_xcr0(xcr0);
+                    return sst;
+                } else {
+                    return hv_status::unsupported;
+                }
+            }
+
+            hv_status get_xstate_and_msrs(hv_xstate &out_xs, const uint32_t *msr_ids, uint64_t *out_vals,
+                                          size_t count) const noexcept override {
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                if (count > 0 && (!msr_ids || !out_vals))
+                    return hv_status::invalid_arg;
+                if constexpr (has_cpu_xstate<Backend>) {
+                    const auto st = get_xstate_locked(out_xs);
+                    if (st != hv_status::ok)
+                        return st;
+                    for (size_t i = 0; i < count; ++i) {
+                        const auto mst = Backend::cpu_get_msr(
+                            const_cast<typename Backend::cpu_state &>(_state), msr_ids[i], out_vals[i]);
+                        if (mst != hv_status::ok)
+                            return mst;
+                    }
+                    return hv_status::ok;
+                } else {
+                    return hv_status::unsupported;
+                }
+            }
+
+            hv_status set_xstate_and_msrs(const hv_xstate &in_xs, const uint32_t *msr_ids, const uint64_t *in_vals,
+                                          size_t count, bool preserve_xcr0 = false) noexcept override {
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                if (count > 0 && (!msr_ids || !in_vals))
+                    return hv_status::invalid_arg;
+                if constexpr (has_cpu_xstate<Backend>) {
+                    hv_xstate to_write = in_xs;
+                    if (preserve_xcr0) {
+                        hv_xstate cur{};
+                        const auto gst = get_xstate_locked(cur);
+                        if (gst != hv_status::ok)
+                            return gst;
+                        for (size_t i = 0; i < kHvXstateFxsaveBytes; ++i)
+                            cur.fxsave[i] = in_xs.fxsave[i];
+                        cur.xstate_bv = in_xs.xstate_bv;
+                        to_write = cur;
+                    }
+                    const auto sst = Backend::cpu_set_xstate(_state, to_write);
+                    if (sst != hv_status::ok)
+                        return sst;
+                    if (!preserve_xcr0 && (to_write.supported_mask & kHvXstateCapXcr0) != 0u)
+                        mirror_native_xcr0(to_write.xcr0);
+                    for (size_t i = 0; i < count; ++i) {
+                        const auto mst = Backend::cpu_set_msr(_state, msr_ids[i], in_vals[i]);
+                        if (mst != hv_status::ok)
+                            return mst;
+                    }
+                    return hv_status::ok;
                 } else {
                     return hv_status::unsupported;
                 }
@@ -497,118 +562,6 @@ namespace syle::detail {
 
             bool has_typed_backend() const noexcept override {
                 return _initialized;
-            }
-
-            bool backend_read_register(cpu_register reg, uint64_t &out) const noexcept override {
-                transition_guard guard(&_running);
-                if (!guard.locked || !_initialized || quarantined())
-                    return false;
-                if (reg == CPU_XCR0) {
-                    if constexpr (has_cpu_xstate<Backend>) {
-                        hv_xstate xs{};
-                        if (Backend::cpu_get_xstate(const_cast<typename Backend::cpu_state &>(_state), xs) !=
-                            hv_status::ok)
-                            return false;
-                        out = xs.xcr0;
-                        return true;
-                    }
-                    return false;
-                }
-                if (reg >= CPU_STAR && reg <= CPU_TSC_AUX) {
-                    constexpr uint32_t kMsrIds[6] = {
-                        0xc0000081u, 0xc0000082u, 0xc0000083u, 0xc0000084u, 0xc0000102u, 0xc0000103u,
-                    };
-                    return Backend::cpu_get_msr(const_cast<typename Backend::cpu_state &>(_state),
-                                                kMsrIds[reg - CPU_STAR], out) == hv_status::ok;
-                }
-                return false;
-            }
-
-            bool backend_write_register(cpu_register reg, uint64_t value) noexcept override {
-                transition_guard guard(&_running);
-                if (!guard.locked || !_initialized || quarantined())
-                    return false;
-                if (reg == CPU_XCR0) {
-                    if constexpr (has_cpu_xstate<Backend>) {
-                        hv_xstate xs{};
-                        if (Backend::cpu_get_xstate(_state, xs) != hv_status::ok)
-                            return false;
-                        xs.xcr0 = value;
-                        return Backend::cpu_set_xstate(_state, xs) == hv_status::ok;
-                    }
-                    return false;
-                }
-                if (reg >= CPU_STAR && reg <= CPU_TSC_AUX) {
-                    constexpr uint32_t kMsrIds[6] = {
-                        0xc0000081u, 0xc0000082u, 0xc0000083u, 0xc0000084u, 0xc0000102u, 0xc0000103u,
-                    };
-                    return Backend::cpu_set_msr(_state, kMsrIds[reg - CPU_STAR], value) == hv_status::ok;
-                }
-                return false;
-            }
-
-            bool backend_read_extended(lvs_image &image) const noexcept override {
-                transition_guard guard(&_running);
-                if (!guard.locked || !_initialized || quarantined())
-                    return false;
-                if constexpr (has_cpu_xstate<Backend>) {
-                    hv_xstate xs{};
-                    if (Backend::cpu_get_xstate(const_cast<typename Backend::cpu_state &>(_state), xs) !=
-                        hv_status::ok)
-                        return false;
-                    for (size_t i = 0; i < kHvXstateFxsaveBytes; ++i)
-                        image.fx[i] = xs.fxsave[i];
-                    for (size_t i = 0; i < 8u; ++i)
-                        image.fx[512u + i] = static_cast<uint8_t>((xs.xstate_bv >> (i * 8u)) & 0xffu);
-                    for (size_t i = 520u; i < sizeof(image.fx); ++i)
-                        image.fx[i] = 0u;
-                } else {
-                    return false;
-                }
-                constexpr uint32_t kMsrIds[6] = {
-                    0xc0000081u, 0xc0000082u, 0xc0000083u, 0xc0000084u, 0xc0000102u, 0xc0000103u,
-                };
-                for (unsigned i = 0; i < LVS_MSR_COUNT; ++i) {
-                    if (Backend::cpu_get_msr(const_cast<typename Backend::cpu_state &>(_state), kMsrIds[i],
-                                                image.msr[i]) != hv_status::ok)
-                        return false;
-                }
-                return true;
-            }
-
-            bool backend_write_extended(const lvs_image &image) noexcept override {
-                transition_guard guard(&_running);
-                if (!guard.locked || !_initialized || quarantined())
-                    return false;
-                if constexpr (has_cpu_xstate<Backend>) {
-                    for (size_t i = 520u; i < sizeof(image.fx); ++i) {
-                        if (image.fx[i] != 0u)
-                            return false;
-                    }
-                    uint64_t bv = 0u;
-                    for (size_t i = 0; i < 8u; ++i)
-                        bv |= static_cast<uint64_t>(image.fx[512u + i]) << (i * 8u);
-                    if ((bv & ~kHvXstateLegacyBvMask) != 0u)
-                        return false;
-                    hv_xstate xs{};
-                    if (Backend::cpu_get_xstate(_state, xs) != hv_status::ok)
-                        return false;
-                    for (size_t i = 0; i < kHvXstateFxsaveBytes; ++i)
-                        xs.fxsave[i] = image.fx[i];
-                    xs.xstate_bv = bv;
-                    if (Backend::cpu_set_xstate(_state, xs) != hv_status::ok)
-                        return false;
-                } else {
-                    return false;
-                }
-                constexpr uint32_t kMsrIds[6] = {
-                    0xc0000081u, 0xc0000082u, 0xc0000083u, 0xc0000084u, 0xc0000102u, 0xc0000103u,
-                };
-                for (unsigned i = 0; i < LVS_MSR_COUNT; ++i) {
-                    if (Backend::cpu_set_msr(_state, kMsrIds[i], image.msr[i]) != hv_status::ok)
-                        return false;
-                }
-                return true;
             }
 
             hv_status run(hv_exit &out_exit) noexcept override {
@@ -701,6 +654,18 @@ namespace syle::detail {
                 return Backend::vendor;
             }
 
+            hv_status sync_native_xcr0() noexcept override {
+                uint64_t pending_xcr0 = 0;
+                if (!peek_pending_native_xcr0(pending_xcr0))
+                    return hv_status::ok;
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                return sync_pending_native_xcr0_locked();
+            }
+
             bool quarantined() const noexcept override {
                 if (_quarantined)
                     return true;
@@ -734,6 +699,30 @@ namespace syle::detail {
                     transition_guard &operator=(const transition_guard &) = delete;
             };
 
+            [[nodiscard]] hv_status get_xstate_locked(hv_xstate &out) const noexcept {
+                if constexpr (has_cpu_xstate<Backend>) {
+                    const auto st = Backend::cpu_get_xstate(const_cast<typename Backend::cpu_state &>(_state), out);
+                    if (st != hv_status::ok)
+                        return st;
+                    uint64_t pending_xcr0 = 0;
+                    if ((out.supported_mask & kHvXstateCapXcr0) != 0u && peek_pending_native_xcr0(pending_xcr0)) {
+                        if (out.xcr0 != pending_xcr0) {
+                            hv_xstate updated = out;
+                            updated.xcr0 = pending_xcr0;
+                            const auto wst =
+                                Backend::cpu_set_xstate(const_cast<typename Backend::cpu_state &>(_state), updated);
+                            if (wst != hv_status::ok)
+                                return wst;
+                            out.xcr0 = pending_xcr0;
+                        }
+                        const_cast<hvcpu_impl *>(this)->clear_pending_native_xcr0();
+                    }
+                    return hv_status::ok;
+                } else {
+                    return hv_status::unsupported;
+                }
+            }
+
             [[nodiscard]] hv_status sync_pending_native_xcr0_locked() noexcept {
                 if constexpr (has_cpu_xstate<Backend>) {
                     uint64_t pending_xcr0 = 0;
@@ -743,6 +732,8 @@ namespace syle::detail {
                     const auto gst = Backend::cpu_get_xstate(_state, xs);
                     if (gst != hv_status::ok)
                         return gst;
+                    if ((xs.supported_mask & kHvXstateCapXcr0) == 0u)
+                        return hv_status::unsupported;
                     if (xs.xcr0 != pending_xcr0) {
                         xs.xcr0 = pending_xcr0;
                         const auto sst = Backend::cpu_set_xstate(_state, xs);
@@ -750,8 +741,11 @@ namespace syle::detail {
                             return sst;
                     }
                     clear_pending_native_xcr0();
+                    return hv_status::ok;
+                } else {
+                    uint64_t pending_xcr0 = 0;
+                    return peek_pending_native_xcr0(pending_xcr0) ? hv_status::unsupported : hv_status::ok;
                 }
-                return hv_status::ok;
             }
 
             hv_status destroy() noexcept override {

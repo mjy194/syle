@@ -4,8 +4,30 @@
 #include "../../hv/abi/cpu_abi.h"
 #include "vcpu.hpp"
 
-/* Language ABI for existing native, Windows and Nested callers. There is
- * one state machine, in hv/hvcpu.cpp; the C bank/assembly layout is unchanged. */
+/* Language ABI for existing native, Windows and Nested callers.
+ * Legacy C-bank state machine lives in vm/vcpu/legacy_bank.hpp (Phase D2). */
+extern "C" bool syle_hvcpu_init(lvs_state *data) {
+    syle::detail::legacy_cpu_bank cpu(data);
+    return cpu.init();
+}
+
+extern "C" bool syle_hvcpu_restore_host(lvs_state *data, const lvs_ops *ops) {
+    syle::detail::legacy_cpu_bank cpu(data);
+    return cpu.restore_host(ops);
+}
+
+extern "C" lvs_result syle_hvcpu_run_raw(lvs_state *data, const lvs_ops *ops) {
+    syle::detail::legacy_cpu_bank cpu(data);
+    return cpu.run(ops);
+}
+
+extern "C" cpu_control_result cpu_control_commit(cpu_control_state *current, const cpu_control_state *next,
+                                                 const cpu_fixed_bits *caps, const cpu_vmcs_io *io) {
+    if (!current || !next || !caps || !io)
+        return CPU_CONTROL_REJECTED;
+    return syle::detail::commit_cpu_controls(*current, *io, *next, *caps);
+}
+
 bool lvs_init(struct lvs_state *state) {
     return syle_hvcpu_init(state);
 }
@@ -230,7 +252,7 @@ namespace syle {
 extern "C" lvs_result syle_hvcpu_run(lvs_state *data, const lvs_ops *ops) {
     if (data && data->execution)
         return static_cast<syle::vcpu *>(data->execution)->run(ops);
-    syle::hvcpu cpu(data);
+    syle::detail::legacy_cpu_bank cpu(data);
     return cpu.run(ops);
 }
 

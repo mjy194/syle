@@ -289,7 +289,7 @@ int main() {
         // Phase B: Nested L2 execution routes directly through hvcpu::run(hv_exit&) with explicit L2 boundary.
         class mock_nested_hvcpu final : public syle::hvcpu {
             public:
-                mock_nested_hvcpu() noexcept : syle::hvcpu(nullptr) {}
+                mock_nested_hvcpu() noexcept : syle::hvcpu() {}
                 int32_t bound_pcpu() const noexcept override { return bound_cpu; }
                 bool on_bound_pcpu() const noexcept override { return local_cpu; }
                 syle::hv_status enter_nested_l2(uint64_t l1_gpa, uint64_t l2_pa, bool, uint64_t) noexcept override {

@@ -1,13 +1,10 @@
 #ifndef SYLE_HV_CPU_HVCPU_HPP
 #define SYLE_HV_CPU_HVCPU_HPP
 
-#include "abi/arch_state.h"
-#include "abi/cpu_exit.h"
 #include "hv_types.hpp"
 #include "hvmem.hpp"
 
 struct lvn_context;
-struct fbd_bank;
 
 namespace syle {
 
@@ -23,9 +20,7 @@ namespace syle {
     // __cxa_pure_virtual references in freestanding -nostdlib builds.
     class hvcpu {
         public:
-            using executor = lvs_result (*)(void *, lvs_state *, const lvs_ops *);
-
-            explicit hvcpu(lvs_state *data) noexcept : _data(data) {}
+            hvcpu() noexcept = default;
             ~hvcpu() noexcept = default;
 
             hvcpu(const hvcpu &) = delete;
@@ -71,6 +66,17 @@ namespace syle {
                 return hv_status::unsupported;
             }
             [[nodiscard]] virtual hv_status set_xstate(const hv_xstate &) noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status set_xcr0(uint64_t) noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status get_xstate_and_msrs(hv_xstate &, const uint32_t *, uint64_t *,
+                                                                size_t) const noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status set_xstate_and_msrs(const hv_xstate &, const uint32_t *, const uint64_t *,
+                                                                size_t, bool = false) noexcept {
                 return hv_status::unsupported;
             }
             [[nodiscard]] virtual hv_status set_msr_swap_list(const hv_msr_swap_entry *, size_t,
@@ -121,36 +127,25 @@ namespace syle {
             [[nodiscard]] virtual bool nested_l2_active() const noexcept {
                 return false;
             }
-            virtual void on_native_bound(lvn_context *, uint64_t * = nullptr, uint32_t * = nullptr) noexcept {}
-
-            // Legacy C-bank execution interface (preserved during vm/vcpu migration).
-            bool attach_legacy_bank(lvs_state *data) noexcept {
-                if (!data)
-                    return false;
-                if (_data)
-                    return _data == data;
-                _data = data;
-                return true;
-            }
-            bool bind_native(lvn_context *, fbd_bank *) noexcept;
-            bool bind_architecture(const cpu_arch_backend &) noexcept;
-            uint64_t state_identity() const noexcept;
-            bool read_register(cpu_register, uint64_t &) const noexcept;
-            bool write_register(cpu_register, uint64_t) noexcept;
-            bool write_controls(const cpu_control_state &) noexcept;
-            // Exclusive execution owner only; read after host state restoration.
-            void invalidate_exit() noexcept;
-            bool read_exit(cpu_exit_snapshot &) const noexcept;
-            bool read_extended(lvs_image &) const noexcept;
-            bool write_extended(const lvs_image &) noexcept;
             [[nodiscard]] virtual bool has_typed_backend() const noexcept {
                 return false;
             }
-            struct native_xcr0_hooks {
-                    bool (*peek_dirty)(const hvcpu *, uint64_t &out_xcr0) noexcept;
-                    void (*clear_dirty)(hvcpu *) noexcept;
-                    void (*mirror)(hvcpu *, uint64_t) noexcept;
+
+            // Opaque native context & XCR0 dirty-sync bridge (used by VM exit handlers).
+            struct native_xcr0_ops {
+                    bool (*peek_dirty)(const void *, uint64_t &out_xcr0) noexcept;
+                    void (*clear_dirty)(void *) noexcept;
+                    void (*mirror)(void *, uint64_t) noexcept;
             };
+            virtual void on_native_bound(lvn_context *, uint64_t * = nullptr, uint32_t * = nullptr) noexcept {}
+            void bind_native_xcr0(void *ctx, const native_xcr0_ops *ops) noexcept {
+                _xcr0_ctx = ctx;
+                _xcr0_ops = ops;
+            }
+            [[nodiscard]] bool has_pending_native_xcr0() const noexcept {
+                uint64_t pending_xcr0 = 0;
+                return peek_pending_native_xcr0(pending_xcr0);
+            }
             [[nodiscard]] virtual hv_status sync_native_xcr0() noexcept {
                 if (!has_typed_backend())
                     return hv_status::ok;
@@ -158,61 +153,32 @@ namespace syle {
                 if (!peek_pending_native_xcr0(pending_xcr0))
                     return hv_status::ok;
                 hv_xstate xs{};
-                return get_xstate(xs);
+                const auto st = get_xstate(xs);
+                if (st != hv_status::ok)
+                    return st;
+                return ((xs.supported_mask & kHvXstateCapXcr0) == 0u) ? hv_status::unsupported : hv_status::ok;
             }
             virtual void mirror_native_xcr0(uint64_t xcr0) noexcept {
-                if (_xcr0_hooks && _xcr0_hooks->mirror)
-                    _xcr0_hooks->mirror(this, xcr0);
+                if (_xcr0_ops && _xcr0_ops->mirror)
+                    _xcr0_ops->mirror(_xcr0_ctx, xcr0);
             }
-            [[nodiscard]] virtual bool backend_read_extended(lvs_image &) const noexcept {
-                return false;
-            }
-            [[nodiscard]] virtual bool backend_write_extended(const lvs_image &) noexcept {
-                return false;
-            }
-            [[nodiscard]] virtual bool backend_read_register(cpu_register, uint64_t &) const noexcept {
-                return false;
-            }
-            [[nodiscard]] virtual bool backend_write_register(cpu_register, uint64_t) noexcept {
-                return false;
-            }
-
-            [[nodiscard]] bool init() noexcept;
-            [[nodiscard]] lvs_result run(const lvs_ops *) noexcept;
-
-            [[nodiscard]] lvs_result run_with(const lvs_ops *ops, executor execute, void *context) noexcept {
-                if (quarantined())
-                    return LVS_BAD_STATE;
-                return execute ? execute(context, _data, ops) : run(ops);
-            }
-
-            [[nodiscard]] bool restore_host(const lvs_ops *) noexcept;
 
         protected:
             friend class hvcpu_slot;
-            [[nodiscard]] lvs_state *legacy_bank() const noexcept {
-                return _data;
-            }
             [[nodiscard]] bool peek_pending_native_xcr0(uint64_t &out_xcr0) const noexcept {
-                return _xcr0_hooks && _xcr0_hooks->peek_dirty && _xcr0_hooks->peek_dirty(this, out_xcr0);
+                return _xcr0_ops && _xcr0_ops->peek_dirty && _xcr0_ops->peek_dirty(_xcr0_ctx, out_xcr0);
             }
             void clear_pending_native_xcr0() noexcept {
-                if (_xcr0_hooks && _xcr0_hooks->clear_dirty)
-                    _xcr0_hooks->clear_dirty(this);
+                if (_xcr0_ops && _xcr0_ops->clear_dirty)
+                    _xcr0_ops->clear_dirty(_xcr0_ctx);
             }
             [[nodiscard]] virtual hv_status destroy() noexcept {
                 return hv_status::ok;
             }
 
         private:
-            class host_scope;
-            [[nodiscard]] bool aligned() const noexcept;
-            [[nodiscard]] lvs_result enter(const lvs_ops &) noexcept;
-            lvs_state *_data;
-            lvn_context *_native{};
-            const native_xcr0_hooks *_xcr0_hooks{};
-            fbd_bank *_debug{};
-            cpu_arch_backend _architecture{};
+            void *_xcr0_ctx{};
+            const native_xcr0_ops *_xcr0_ops{};
     };
 
     /* Heapless value-owning handle for an in-place hvcpu_impl<Backend> (no raw hvcpu* in callers).

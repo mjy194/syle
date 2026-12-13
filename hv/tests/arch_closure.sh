@@ -219,6 +219,37 @@ for core_rel in ("hv/hv.hpp", "hv/hv.cpp", "hv/hvcpu.hpp", "hv/hvcpu.cpp",
             for pat in retired_hv_syms:
                 assert not re.search(pat, line), \
                     f"RETIRED HV COMPAT API RESURRECTED: {core_rel}:{i} matches {pat}"
+
+# Phase D2 anti-resurrection gate for retired hvcpu legacy C-bank APIs
+retired_hvcpu_syms = (
+    r"\battach_legacy_bank\b",
+    r"\blegacy_bank\b",
+    r"\bbind_native\b",
+    r"\bbind_architecture\b",
+    r"\bstate_identity\b",
+    r"\bread_register\b",
+    r"\bwrite_register\b",
+    r"\bwrite_controls\b",
+    r"\binvalidate_exit\b",
+    r"\bread_exit\b",
+    r"\bread_extended\b",
+    r"\bwrite_extended\b",
+    r"\bbackend_read_register\b",
+    r"\bbackend_write_register\b",
+    r"\bbackend_read_extended\b",
+    r"\bbackend_write_extended\b",
+    r"\brestore_host\b",
+    r"\bsyle_hvcpu_init\b",
+    r"\bsyle_hvcpu_restore_host\b",
+    r"\bsyle_hvcpu_run_raw\b",
+    r"\bcpu_control_commit\b",
+)
+for cpu_rel in ("hv/hvcpu.hpp", "hv/hvcpu.cpp", "hv/detail/hv_backend.hpp"):
+    with open(os.path.join(hvpp, cpu_rel), encoding="utf-8") as fh:
+        for i, line in enumerate(fh, 1):
+            for pat in retired_hvcpu_syms:
+                assert not re.search(pat, line), \
+                    f"RETIRED HVCPU C-BANK API RESURRECTED: {cpu_rel}:{i} matches {pat}"
 # Ensure zero .h/.hpp dual-header stems remain in production hvpp/
 stems = {}
 for dp, _, fns in os.walk(hvpp):
