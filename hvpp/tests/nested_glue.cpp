@@ -1,4 +1,6 @@
+#include "../hv/hvcpu.hpp"
 #include "../hv/vmx/nested/vmx_nested_glue.h"
+#include "../../hv/arch/x86/vmx/field_plan.h"
 
 #include "../hv/vmx/cpu_native.h"
 
@@ -282,6 +284,118 @@ int main() {
         dm.decode_ok = true;
         assert(vmx_nested_glue_device_access(&dg, &dctx, UINT64_C(0xfed00000), &dops) && dm.hpet_calls == 1u);
         assert(!vmx_nested_glue_device_access(&dg, &dctx, UINT64_C(0xdead0000), &dops));
+    }
+    {
+        // Phase B: Nested L2 execution routes directly through hvcpu::run(hv_exit&) with explicit L2 boundary.
+        class mock_nested_hvcpu final : public syle::hvcpu {
+            public:
+                mock_nested_hvcpu() noexcept : syle::hvcpu(nullptr) {}
+                int32_t bound_pcpu() const noexcept override { return bound_cpu; }
+                bool on_bound_pcpu() const noexcept override { return local_cpu; }
+                syle::hv_status enter_nested_l2(uint64_t l1_gpa, uint64_t l2_pa, bool, uint64_t) noexcept override {
+                    ++enter_l2_calls;
+                    last_l1_gpa = l1_gpa;
+                    last_l2_pa = l2_pa;
+                    l2_active = true;
+                    return syle::hv_status::ok;
+                }
+                syle::hv_status drain_nested_l2() noexcept override {
+                    ++drain_l2_calls;
+                    l2_active = false;
+                    return syle::hv_status::ok;
+                }
+                bool nested_l2_active() const noexcept override { return l2_active; }
+                syle::hv_status run(syle::hv_exit &out) noexcept override {
+                    assert(l2_active);
+                    ++run_calls;
+                    out = {};
+                    out.reason = syle::exit_reason::cpuid;
+                    out.raw_reason = 10u;
+                    return syle::hv_status::ok;
+                }
+                uint32_t enter_l2_calls{};
+                uint32_t drain_l2_calls{};
+                uint32_t run_calls{};
+                uint64_t last_l1_gpa{};
+                uint64_t last_l2_pa{};
+                bool l2_active{};
+                int32_t bound_cpu{0};
+                bool local_cpu{true};
+        } mock_hc{};
+
+        nested_l1_context l2ctx{};
+        nested_l1_context *cur = &l2ctx;
+        uint64_t l1_page = 0x200000u;
+        l2ctx.l1_page = &l1_page;
+        l2ctx.l1_native = &native;
+        l2ctx.vmcs.current = 0x300000u;
+        l2ctx.vmcs.vmcs_region = 0x300000u;
+        l2ctx.cpu.page = 0x400000u;
+        l2ctx.entry.suspended = true;
+
+        vmx_nested_glue_io l2io{};
+        l2io.rd = [](uint32_t f, uint64_t *v) -> bool {
+            if (f == 0x4402u) { *v = 10u; return true; }   // CPUID exit
+            if (f == 0x6400u) { *v = 0u; return true; }
+            if (f == 0x681eu) { *v = 0x5000u; return true; }
+            *v = 0u;
+            return true;
+        };
+        l2io.wr = [](uint32_t, uint64_t) -> bool { return true; };
+        l2io.switch_vmcs = [](uint64_t, uint64_t) -> bool { return true; };
+        l2io.can_enter = []() -> bool { return true; };
+        l2io.host_safe = []() -> bool { return true; };
+        l2io.clear_vmcs = [](uint64_t) -> bool { return true; };
+        l2io.release_page = [](void *, uint64_t) -> bool { return true; };
+        l2io.fatal = []() { assert(false); };
+        // Trapping legacy C-bank enter: proves Nested L2 did NOT fall back to legacy C-bank!
+        l2io.enter = [](struct nested_l1_context *, bool) -> enum lvs_result {
+            assert(false);
+            return LVS_BAD_STATE;
+        };
+
+        void *hv_cpus[1] = {&mock_hc};
+        lvp_plan empty_plan{};
+        vmx_nested_glue l2g{};
+        l2g.io = &l2io;
+        l2g.plan = &empty_plan;
+        l2g.cpus = &l2ctx;
+        l2g.current = &cur;
+        l2g.cpu_count = 1u;
+        l2g.enabled = true;
+        l2g.hv_cpus = hv_cpus;
+
+        // Execute suspended L2 slice via vmx_nested_glue_enter_l2_slice:
+        // Note: reflect fails (no plan/vmcs12 fields populated), so nested_execute_slice drops L2 and drains.
+        uint64_t consumed = 0;
+        const auto st = vmx_nested_glue_enter_l2_slice(&l2g, &consumed);
+        (void)st;
+        assert(mock_hc.enter_l2_calls == 1u && mock_hc.last_l1_gpa == 0x300000u && mock_hc.last_l2_pa == 0x400000u);
+        assert(mock_hc.run_calls == 1u);
+        assert(mock_hc.drain_l2_calls >= 1u && !mock_hc.nested_l2_active());
+
+        // Remote-AP bound vCPU on coordinator core: must NOT call hc->run() cross-pCPU,
+        // must dispatch via owner enter callback while tracking L2 boundary.
+        static uint32_t remote_owner_enters = 0;
+        remote_owner_enters = 0;
+        mock_hc.bound_cpu = 1;
+        mock_hc.local_cpu = false;
+        mock_hc.enter_l2_calls = 0;
+        mock_hc.drain_l2_calls = 0;
+        mock_hc.run_calls = 0;
+        l2ctx.cpu.page = 0x400000u;
+        l2ctx.entry.suspended = true;
+        l2io.enter = [](struct nested_l1_context *c, bool) -> enum lvs_result {
+            ++remote_owner_enters;
+            if (c && c->l1_native)
+                c->l1_native->entry_status = 1;
+            return LVS_EXIT;
+        };
+        (void)vmx_nested_glue_enter_l2_slice(&l2g, &consumed);
+        assert(mock_hc.enter_l2_calls == 1u);
+        assert(mock_hc.run_calls == 0u);
+        assert(remote_owner_enters == 1u);
+        assert(mock_hc.drain_l2_calls >= 1u && !mock_hc.nested_l2_active());
     }
     return 0;
 }

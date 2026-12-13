@@ -25,6 +25,7 @@
             uint64_t guest_dr6;
             struct guest_pmu pmu;
             bool pmu_available;
+            bool guest_xcr0_dirty;
             uint32_t extra_cr4, guest_xcr0, owner_xcr0;
 
             struct cpu_exit_snapshot exit;
@@ -43,8 +44,11 @@
     bool lvn_bind(struct lvn_context *, struct lvs_ops *);
     /* Pinned AP with private fatal fault/IST handling. */
     bool lvn_bind_ap(struct lvn_context *, struct lvs_ops *);
+    bool lvn_rebind_fault_slot(struct lvn_context *, bool is_ap);
     bool lvn_read_ap_msr(uint32_t, uint64_t *);
     bool lvn_enter(void *);
+    bool lvn_xstate_save(void *, uint64_t *, uint8_t *, uint64_t *);
+    bool lvn_xstate_load(void *, uint64_t, const uint8_t *, uint64_t, bool);
     bool lvn_read_msr(void *, uint32_t, uint64_t *);
     bool lvn_write_msr(void *, uint32_t, uint64_t);
     /* Dispatcher must check saved CS CPL0; only exact armed #GP/#UD sites match. */

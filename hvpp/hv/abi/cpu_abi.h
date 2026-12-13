@@ -15,8 +15,6 @@
             struct hv_msr_slot guest[LVS_MSR_COUNT], host[LVS_MSR_COUNT];
     };
     /* Internal language boundary; the lvs_* declarations live in vm/vcpu/state.h. */
-    enum lvs_result syle_hvcpu_run_list(struct lvs_state *, const struct lvs_ops *, struct hv_msr_lists *,
-                                        uint64_t *cached_slice, uint64_t slice);
     bool syle_hvcpu_init(struct lvs_state *);
     enum lvs_result syle_hvcpu_run(struct lvs_state *, const struct lvs_ops *);
     bool syle_hvcpu_restore_host(struct lvs_state *, const struct lvs_ops *);
@@ -68,6 +66,9 @@
                               const struct syle_hv_guest_binding *, uint64_t rsp, uint64_t rip);
     bool syle_hv_session_rebind(struct lvh_context *, const struct syle_hv_guest_binding *,
                                 uint64_t rsp, uint64_t rip);
+    bool syle_hv_session_rebind_borrowed(struct lvh_context *, const struct syle_hv_guest_binding *,
+                                         uint64_t rsp, uint64_t rip, uint64_t borrowed_vmcs_pa);
+    bool syle_vmx_backend_owns_vmcs_page(uint64_t vmcs_pa);
 #ifdef SYLE_HOST_PARALLEL
 #include "../../../hv/core/firmware_host_pool.h"
     unsigned fmp_owner(unsigned);
@@ -95,6 +96,9 @@ namespace syle::hv_runtime {
     bool read_lane(unsigned lane, uint32_t field, uint64_t &value) noexcept;
     bool write_lane(unsigned lane, uint32_t field, uint64_t value) noexcept;
     int host_cpus(bool acquire, const sg_memory_ops &, lvn_context &, bool host_dirty, void (*fatal)()) noexcept;
+    uint32_t current_pcpu() noexcept;
+    uint8_t call_on_pcpu(uint32_t target_pcpu, bool (*fn)(void *) noexcept, void *fn_ctx, uint64_t token) noexcept;
+    bool is_call_retired(uint32_t target_pcpu, uint64_t token) noexcept;
 #ifdef SYLE_HOST_PARALLEL
     inline bool switch_lane(unsigned vcpu_id, uint64_t from, uint64_t to, bool nested) noexcept {
         return fmp_switch_lane(vcpu_id, from, to, nested);

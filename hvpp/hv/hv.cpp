@@ -64,7 +64,6 @@ namespace syle {
         _service_context = nullptr;
         _service_registered = false;
         reset_lanes();
-        _backend = nullptr;
         _iommu = nullptr;
         _ready = false;
         _enable_pcpu = nullptr;

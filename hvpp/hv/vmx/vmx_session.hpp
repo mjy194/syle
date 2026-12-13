@@ -26,6 +26,8 @@ namespace syle::vmx {
                       sg_allocate_role_fn allocate = nullptr) noexcept;
             bool rebind(const vmx_guest_binding &, uint64_t rsp, uint64_t rip,
                         sg_allocate_role_fn allocate = nullptr) noexcept;
+            bool rebind_borrowed(const vmx_guest_binding &, uint64_t rsp, uint64_t rip,
+                                 uint64_t borrowed_vmcs_pa) noexcept;
             bool detach_vmcs() noexcept;
             bool release_vmcs() noexcept;
             bool quiesce() noexcept;

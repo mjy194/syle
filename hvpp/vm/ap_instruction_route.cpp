@@ -130,6 +130,7 @@ bool syle_route_ap_instruction(firmware_ap_cpu *ap, bool handoff, bool nested_en
                     ap_gp_ctx gp_ctx{ap, handoff};
                     return ap_inject_gp(&gp_ctx);
                 }
+                ap->execution.native.guest_xcr0_dirty = true;
                 return (!(flags & 0x10000) || syle::vm::vmcs_write(0x6820, flags & ~UINT64_C(0x10000))) &&
                        syle::vm::vmcs_write(0x681e, rip + length);
             }

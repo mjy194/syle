@@ -29,7 +29,7 @@ namespace syle {
             using mmu_map = abi::hv_mmu_map;
             using mmu_ops = abi::hv_mmu_ops;
             using phys_ext = abi::hv_phys_ext;
-            using cpu_factory_fn = hv_status (*)(hvcpu_slot &, uint32_t, hvmem &) noexcept;
+            using cpu_factory_fn = hv_status (*)(hvcpu_slot &, uint32_t, hvmem &, const host_ops &) noexcept;
 
             hv() noexcept = default;
             ~hv() noexcept;
@@ -133,7 +133,7 @@ namespace syle {
                     return hv_status::invalid_arg;
                 if (!mem.accepts_vcpu())
                     return hv_status::invalid_state;
-                return _cpu_factory(slot, vcpu_id, mem);
+                return _cpu_factory(slot, vcpu_id, mem, _host_ops);
             }
 
             /* Direct typed factory bound to this hv instance and active backend generation. */
@@ -145,7 +145,7 @@ namespace syle {
                     return hv_status::invalid_arg;
                 if (!mem.accepts_vcpu())
                     return hv_status::invalid_state;
-                return make_cpu_impl<Backend>(slot, vcpu_id, mem);
+                return make_cpu_impl<Backend>(slot, vcpu_id, mem, _host_ops);
             }
 
             [[nodiscard]] static hv_status destroy_cpu(hvcpu_slot &slot, hvmem &mem) noexcept {
@@ -244,23 +244,8 @@ namespace syle {
                 return _lane_ops;
             }
 
-            [[nodiscard]] bool bind_backend(const abi::hv_backend_ops *ops) noexcept {
-                if (!ops || ops->vendor == hv_vendor::unknown || !ops->encode_field)
-                    return false;
-                if (_backend)
-                    return _backend == ops;
-                _backend = ops;
-                return true;
-            }
-
-            [[nodiscard]] const abi::hv_backend_ops *backend() const noexcept {
-                return _backend;
-            }
-
             [[nodiscard]] hv_vendor vendor() const noexcept {
-                if (_ready)
-                    return _caps.vendor;
-                return _backend ? _backend->vendor : hv_vendor::unknown;
+                return _ready ? _caps.vendor : hv_vendor::unknown;
             }
 
             [[nodiscard]] bool bind_iommu(const iommu_ops *ops) noexcept {
@@ -298,7 +283,7 @@ namespace syle {
             }
 
             template <detail::hv_backend Backend>
-            [[nodiscard]] static hv_status make_cpu_impl(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem) noexcept {
+            [[nodiscard]] static hv_status make_cpu_impl(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem, const host_ops &host) noexcept {
                 using Impl = detail::hvcpu_impl<Backend>;
                 static_assert(sizeof(Impl) <= sizeof(slot._storage), "hvcpu_slot too small for backend");
                 static_assert(alignof(Impl) <= alignof(hvcpu_slot), "hvcpu_slot alignment insufficient");
@@ -314,7 +299,7 @@ namespace syle {
                     mem.release_vcpu();
                     return hv_status::hw_fault;
                 }
-                const auto st = impl->init_backend(vcpu_id, mem);
+                const auto st = impl->init_backend(vcpu_id, mem, host);
                 if (st != hv_status::ok) {
                     impl->~Impl();
                     mem.release_vcpu();
@@ -338,7 +323,6 @@ namespace syle {
             host_lane_ops _lane_ops{};
             uint32_t _lane_count{};
             bool _lanes_bound{};
-            const abi::hv_backend_ops *_backend{};
             const iommu_ops *_iommu{};
             host_ops _host_ops{};
             hv_caps _caps{};

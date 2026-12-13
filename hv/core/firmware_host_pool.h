@@ -14,7 +14,7 @@ enum fmp_operation { FMP_ACQUIRE, FMP_OPEN, FMP_CLOSE, FMP_READ, FMP_WRITE, FMP_
 #ifdef SYLE_NESTED_VMX
                      FMP_READ_BATCH, FMP_WRITE_BATCH,
 #endif
-                     FMP_RELEASE_VMCS, FMP_RUN
+                     FMP_RELEASE_VMCS, FMP_CALLBACK, FMP_RUN
 };
 struct fmp_cpu {
 #ifdef __cplusplus
@@ -29,6 +29,9 @@ struct fmp_cpu {
  enum fmp_operation op;
  enum lvs_result run;
  bool ok,waking;
+ bool (*cb_fn)(void *);
+ void *cb_ctx;
+ uint64_t cb_token,cb_retired_token;
  uint64_t entries,l1_pairs,nested_pairs,overlap_ticks,shootdowns,nested_flushes;
 #if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
 #ifdef SYLE_NESTED_VMX

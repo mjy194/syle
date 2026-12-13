@@ -13,5 +13,6 @@ struct vmx_cpu_resource {
 struct vmx_vmcs_resource {
     uint64_t page, eptp;
     bool detached;
+    bool borrowed;
 };
 #endif

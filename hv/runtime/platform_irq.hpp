@@ -106,15 +106,7 @@ static bool win_msr_list_info(unsigned id,uint64_t *guest_pa,uint64_t *host_pa){
  return id<FW_CPU_COUNT&&syle_msr_list_info(&win_lists[id],guest_pa,host_pa);
 }
 #endif
-static uint64_t win_msr_page_alloc(void *ctx){(void)ctx;return pmm_alloc_page();}
-static void *win_msr_page_map(void *ctx,uint64_t page){(void)ctx;return paging_phys_to_virt(page);}
-static bool win_bind_lists(unsigned id){
- const struct syle_msr_list_ops ops={0,win_msr_page_alloc,win_msr_page_map,irq_write};
- return syle_msr_list_bind_cpu(win_lists,FW_CPU_COUNT,id,&ops);
-}
-static enum lvs_result win_switch_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
- return syle_msr_list_run_cpu(win_lists,FW_CPU_COUNT,id,win_slice,s,o);
-}
+
 static bool win_enable_msr_bitmap(void){
  return syle_msr_bitmap_enable(host_pool.bsp.host.caps.primary,0,rd_ctx,irq_write);
 }
@@ -211,7 +203,10 @@ static bool win_handoff_lapic_cb(void *c){
 }
 static bool win_handoff_tpr_cb(void *c){(void)c;return win_tpr_bind(&firmware_vm.bsp.tpr,firmware_vm.bsp.lapic.irq.tpr);}
 #ifdef SYLE_HOST_PARALLEL
-static bool win_handoff_lists_cb(void *c){(void)c;return win_bind_lists(0);}
+static bool win_handoff_lists_cb(void *c){
+ (void)c;
+ return true;
+}
 static bool win_handoff_msrbmp_cb(void *c){(void)c;return win_enable_msr_bitmap();}
 static bool win_handoff_pause_cb(void *c){(void)c;return win_allow_native_pause();}
 #endif

@@ -3,14 +3,11 @@
 
 #include "abi/arch_state.h"
 #include "abi/cpu_exit.h"
-#include "abi/nested_ops.h"
 #include "hv_types.hpp"
 #include "hvmem.hpp"
 
 struct lvn_context;
 struct fbd_bank;
-
-struct hv_msr_lists;
 
 namespace syle {
 
@@ -70,14 +67,40 @@ namespace syle {
             [[nodiscard]] virtual hv_status request_irq_window(bool) noexcept {
                 return hv_status::unsupported;
             }
+            [[nodiscard]] virtual hv_status get_xstate(hv_xstate &) const noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status set_xstate(const hv_xstate &) noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status set_msr_swap_list(const hv_msr_swap_entry *, size_t,
+                                                              const hv_msr_swap_entry *, size_t) noexcept {
+                return hv_status::unsupported;
+            }
             [[nodiscard]] virtual hv_status run(hv_exit &) noexcept {
                 return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status run_with_enter(hv_exit &out, bool (*enter_override)(void *)) noexcept {
+                (void)enter_override;
+                return run(out);
             }
             [[nodiscard]] virtual uint32_t vcpu_id() const noexcept {
                 return 0;
             }
+            [[nodiscard]] virtual hv_status pin_pcpu(bool) noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual bool pcpu_pinned() const noexcept {
+                return false;
+            }
             [[nodiscard]] virtual int32_t bound_pcpu() const noexcept {
                 return -1;
+            }
+            [[nodiscard]] virtual bool on_bound_pcpu() const noexcept {
+                return false;
+            }
+            [[nodiscard]] virtual uint64_t vmcs_pa() const noexcept {
+                return 0;
             }
             [[nodiscard]] virtual hv_vendor backend_vendor() const noexcept {
                 return hv_vendor::unknown;
@@ -85,6 +108,17 @@ namespace syle {
             [[nodiscard]] virtual bool quarantined() const noexcept {
                 return false;
             }
+            [[nodiscard]] virtual hv_status enter_nested_l2(uint64_t, uint64_t, bool = false,
+                                                            uint64_t = 0) noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status drain_nested_l2() noexcept {
+                return hv_status::ok;
+            }
+            [[nodiscard]] virtual bool nested_l2_active() const noexcept {
+                return false;
+            }
+            virtual void on_native_bound(lvn_context *, uint64_t * = nullptr, uint32_t * = nullptr) noexcept {}
 
             // Legacy C-bank execution interface (preserved during vm/vcpu migration).
             bool attach_legacy_bank(lvs_state *data) noexcept {
@@ -106,35 +140,63 @@ namespace syle {
             bool read_exit(cpu_exit_snapshot &) const noexcept;
             bool read_extended(lvs_image &) const noexcept;
             bool write_extended(const lvs_image &) noexcept;
+            [[nodiscard]] virtual bool has_typed_backend() const noexcept {
+                return false;
+            }
+            struct native_xcr0_hooks {
+                    bool (*peek_dirty)(const hvcpu *, uint64_t &out_xcr0) noexcept;
+                    void (*clear_dirty)(hvcpu *) noexcept;
+                    void (*mirror)(hvcpu *, uint64_t) noexcept;
+            };
+            [[nodiscard]] virtual hv_status sync_native_xcr0() noexcept {
+                if (!has_typed_backend())
+                    return hv_status::ok;
+                uint64_t pending_xcr0 = 0;
+                if (!peek_pending_native_xcr0(pending_xcr0))
+                    return hv_status::ok;
+                hv_xstate xs{};
+                return get_xstate(xs);
+            }
+            virtual void mirror_native_xcr0(uint64_t xcr0) noexcept {
+                if (_xcr0_hooks && _xcr0_hooks->mirror)
+                    _xcr0_hooks->mirror(this, xcr0);
+            }
+            [[nodiscard]] virtual bool backend_read_extended(lvs_image &) const noexcept {
+                return false;
+            }
+            [[nodiscard]] virtual bool backend_write_extended(const lvs_image &) noexcept {
+                return false;
+            }
+            [[nodiscard]] virtual bool backend_read_register(cpu_register, uint64_t &) const noexcept {
+                return false;
+            }
+            [[nodiscard]] virtual bool backend_write_register(cpu_register, uint64_t) noexcept {
+                return false;
+            }
 
             [[nodiscard]] bool init() noexcept;
             [[nodiscard]] lvs_result run(const lvs_ops *) noexcept;
 
             [[nodiscard]] lvs_result run_with(const lvs_ops *ops, executor execute, void *context) noexcept {
+                if (quarantined())
+                    return LVS_BAD_STATE;
                 return execute ? execute(context, _data, ops) : run(ops);
             }
 
-            // Hardware VM-entry/exit lists switch the same authoritative MSR bank.
-            // The caller pins the owner and supplies a nonzero host-stable slice id.
-            [[nodiscard]] lvs_result run_list(const lvs_ops *, struct hv_msr_lists &, uint64_t &cached_slice,
-                                              uint64_t slice) noexcept;
             [[nodiscard]] bool restore_host(const lvs_ops *) noexcept;
-
-            /* Optional hardware-backend nested virtualization attachment (opaque to VM). */
-            [[nodiscard]] bool bind_nested(const syle_nested_ops &ops) noexcept;
-            [[nodiscard]] bool nested_enabled() const noexcept {
-                return _nested_bound;
-            }
-            [[nodiscard]] syle_nested_status handle_virt_exit(uint32_t cpu_id, uint32_t reason, uint64_t rip,
-                                                              uint32_t insn_len, uint64_t qualification,
-                                                              uint64_t rflags) noexcept;
-            [[nodiscard]] syle_nested_status handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write,
-                                                             uint64_t &value) noexcept;
-            [[nodiscard]] bool quiesce_nested() noexcept;
-            [[nodiscard]] bool release_nested() noexcept;
 
         protected:
             friend class hvcpu_slot;
+            [[nodiscard]] lvs_state *legacy_bank() const noexcept {
+                return _data;
+            }
+            [[nodiscard]] bool peek_pending_native_xcr0(uint64_t &out_xcr0) const noexcept {
+                return _xcr0_hooks && _xcr0_hooks->peek_dirty && _xcr0_hooks->peek_dirty(this, out_xcr0);
+            }
+            void clear_pending_native_xcr0() noexcept {
+                if (_xcr0_hooks && _xcr0_hooks->clear_dirty)
+                    _xcr0_hooks->clear_dirty(this);
+            }
             [[nodiscard]] virtual hv_status destroy() noexcept {
                 return hv_status::ok;
             }
@@ -145,10 +207,9 @@ namespace syle {
             [[nodiscard]] lvs_result enter(const lvs_ops &) noexcept;
             lvs_state *_data;
             lvn_context *_native{};
+            const native_xcr0_hooks *_xcr0_hooks{};
             fbd_bank *_debug{};
             cpu_arch_backend _architecture{};
-            syle_nested_ops _nested{};
-            bool _nested_bound{};
     };
 
     /* Heapless value-owning handle for an in-place hvcpu_impl<Backend> (no raw hvcpu* in callers).

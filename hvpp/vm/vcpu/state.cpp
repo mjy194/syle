@@ -162,7 +162,7 @@ namespace syle {
     }
 
     bool cpu_state::prepare() noexcept {
-        if (_failed || _running)
+        if (_failed || _running || _hardware->quarantined())
             return false;
         if (!pending()) {
             _running = true;

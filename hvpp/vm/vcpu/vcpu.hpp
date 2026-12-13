@@ -147,6 +147,57 @@ namespace syle {
                 return _hw_slot.active() ? &_hw_slot.cpu() : nullptr;
             }
 
+            [[nodiscard]] hv_status bind_pcpu(uint32_t pcpu_id) noexcept {
+                if (!_hw_slot.active())
+                    return hv_status::unsupported;
+                const auto st = _hw_slot.cpu().bind_pcpu(pcpu_id);
+                if (st == hv_status::ok)
+                    _typed_bound_once = true;
+                return st;
+            }
+
+            [[nodiscard]] hv_status unbind_pcpu() noexcept {
+                if (!_hw_slot.active())
+                    return hv_status::unsupported;
+                return _hw_slot.cpu().unbind_pcpu();
+            }
+
+            [[nodiscard]] hv_status pin_pcpu(bool pinned) noexcept {
+                if (!_hw_slot.active())
+                    return hv_status::unsupported;
+                return _hw_slot.cpu().pin_pcpu(pinned);
+            }
+
+            [[nodiscard]] bool pcpu_pinned() const noexcept {
+                return _hw_slot.active() && _hw_slot.cpu().pcpu_pinned();
+            }
+
+            [[nodiscard]] uint64_t vmcs_pa() const noexcept {
+                return _hw_slot.active() ? _hw_slot.cpu().vmcs_pa() : 0u;
+            }
+
+            [[nodiscard]] hv_status run_typed(hv_exit &out_exit) noexcept {
+                out_exit = {};
+                if (!_hw_slot.active())
+                    return hv_status::unsupported;
+                auto expected = static_cast<uint8_t>(exec_state::idle);
+                if (!__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::running),
+                                                 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    return hv_status::busy;
+                }
+                if (!_bank || !_bank->ready || !_bank->guest_valid || _bank->host_dirty) {
+                    finish_execution(false);
+                    return hv_status::invalid_state;
+                }
+                const auto st = _hardware->run(out_exit);
+                if (st == hv_status::host_dirty)
+                    _bank->host_dirty = true;
+                const bool healthy = finish_execution(st == hv_status::hw_fault || st == hv_status::host_dirty);
+                if (!healthy && st == hv_status::ok)
+                    return hv_status::hw_fault;
+                return st;
+            }
+
             bool owns(const lvs_state *bank) const noexcept {
                 return bank == _bank;
             }
@@ -182,7 +233,12 @@ namespace syle {
                     }
                     return LVS_BAD_STATE;
                 }
-                if (!_bank || !ops || !_bank->ready || !_bank->guest_valid || _bank->host_dirty) {
+                if (_hw_slot.active() && _typed_bound_once && _hardware->bound_pcpu() < 0) {
+                    finish_execution(false);
+                    return LVS_BAD_STATE;
+                }
+                const bool typed_active = _hw_slot.active() && _hardware->bound_pcpu() >= 0 && !execute;
+                if (!_bank || (!typed_active && !ops) || !_bank->ready || !_bank->guest_valid || _bank->host_dirty) {
                     finish_execution(false);
                     return LVS_BAD_STATE;
                 }
@@ -200,16 +256,60 @@ namespace syle {
                 }
                 _startup_staged = false;
                 _hardware->invalidate_exit();
-                auto result = _hardware->run_with(ops, execute, context);
+                hv_exit typed_exit{};
+                lvs_result result = LVS_BAD_STATE;
+                bool used_typed_exit = false;
+                if (typed_active) {
+                    const auto xst = _hardware->sync_native_xcr0();
+                    if (xst != hv_status::ok) {
+                        used_typed_exit = true;
+                        result = LVS_BAD_STATE;
+                    } else {
+                        const auto st = (ops && ops->enter) ? _hardware->run_with_enter(typed_exit, ops->enter)
+                                                            : _hardware->run(typed_exit);
+                        if (st == hv_status::unsupported && ops) {
+                            result = _hardware->run_with(ops, execute, context);
+                        } else {
+                            used_typed_exit = true;
+                            if (st == hv_status::host_dirty) {
+                                _bank->host_dirty = true;
+                                result = LVS_HOST_DIRTY;
+                            } else {
+                                result = (st == hv_status::ok)         ? LVS_EXIT
+                                         : (st == hv_status::hw_fault) ? LVS_ENTRY_FAILED
+                                                                       : LVS_BAD_STATE;
+                            }
+                        }
+                    }
+                } else {
+                    result = _hardware->run_with(ops, execute, context);
+                }
                 vm_exit_info snapshot{};
                 if (result == LVS_EXIT && exit) {
                     cpu_exit_snapshot raw{};
-                    if (!_hardware->read_exit(raw))
-                        result = LVS_BAD_STATE;
-                    else
+                    if (_hardware->read_exit(raw)) {
                         snapshot = {_id,        raw.reason,    raw.qualification, raw.rip,  raw.length,
                                     raw.gpa,    raw.gla,       raw.rflags,        raw.vmcs, raw.valid,
                                     UINT32_MAX, raw.vectoring, raw.interruption};
+                    } else if (used_typed_exit) {
+                        hv_gprs gprs{};
+                        (void)_hardware->get_regs(gprs);
+                        snapshot = {_id,
+                                    typed_exit.raw_reason,
+                                    typed_exit.qual,
+                                    gprs.rip,
+                                    typed_exit.insn_len,
+                                    typed_exit.guest_phys,
+                                    typed_exit.guest_linear,
+                                    gprs.rflags,
+                                    0u,
+                                    CPU_EXIT_BASIC,
+                                    UINT32_MAX,
+                                    0u,
+                                    0u};
+                    } else {
+                        result = LVS_BAD_STATE;
+                    }
                 }
                 const bool reentered_failed = load_state() == exec_state::failing;
                 _state.exited(result == LVS_EXIT && !reentered_failed);
@@ -287,6 +387,7 @@ namespace syle {
                     if (!_stage2_mem || hv::destroy_cpu(_hw_slot, *_stage2_mem) != hv_status::ok)
                         return false;
                     _stage2_mem = nullptr;
+                    _typed_bound_once = false;
                     _hardware = &_fallback_hardware;
                     _state.detach_hardware(_fallback_hardware);
                 }
@@ -359,7 +460,7 @@ namespace syle {
             idle_pol _idle{};
             cpu_role _role;
             bool _logical_startup{}, _wait_sipi{}, _halted{}, _halt_if{}, _timer_failed{};
-            bool _startup_pending{}, _startup_staged{};
+            bool _startup_pending{}, _startup_staged{}, _typed_bound_once{};
             uint8_t _startup_vec{};
             uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
     };

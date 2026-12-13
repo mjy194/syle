@@ -3,6 +3,8 @@
 
 /* Host SMP startup, AP exit adapters, and parallel burst/group lane scheduling. */
 
+#include "../../hvpp/hv/hvcpu.hpp"
+
 #ifdef SYLE_GUEST_SMP
 /* APs start on guest SIPI. Each has its own VMCS and LAPIC. */
 static_assert(FW_CPU_CAPACITY>1 && FW_CPU_CAPACITY<=FFC_MAX_CPUS,"L1 CPU capacity");
@@ -75,11 +77,20 @@ static void e1_write_cb(void *c,unsigned idx,uint64_t ip,uint64_t val,unsigned b
  e1_trace.writes[idx].before=before;e1_trace.writes[idx].after=after;
 }
 struct e1_run_ctx { struct lvs_state *s; const struct lvs_ops *o; };
+static bool e1_wr(uint32_t f,uint64_t v){
+ auto *hc=static_cast<syle::hvcpu *>(syle_vmm_cpu_hvcpu(firmware_vm.vmm_owner,0));
+ if(hc&&hc->has_typed_backend()&&(hc->quarantined()||hc->bound_pcpu()<0))
+  return false;
+ return wr(f,v);
+}
 static enum lvs_result e1_run_once_cb(void *c){
  struct e1_run_ctx *rc=(struct e1_run_ctx*)c;
- return win_switch_run(0,rc->s,rc->o);
+ return firmware_run_cpu(0,fmp_owner(0),rc->s,rc->o,0,0);
 }
 static enum lvs_result e1_run(struct lvs_state *s,const struct lvs_ops *o){
+ auto *hc=static_cast<syle::hvcpu *>(syle_vmm_cpu_hvcpu(firmware_vm.vmm_owner,0));
+ if(hc&&hc->has_typed_backend()&&(hc->quarantined()||hc->bound_pcpu()<0))
+  return LVS_BAD_STATE;
  struct e1_run_ctx rc={s,o};
  struct syle_e1_run_ops ops{};
  ops.ctx=&rc;
@@ -89,7 +100,7 @@ static enum lvs_result e1_run(struct lvs_state *s,const struct lvs_ops *o){
  ops.entry_status=&firmware_vm.bsp.native.entry_status;
  ops.resume=&firmware_vm.bsp.native.resume;
  ops.rd=rd;
- ops.wr=wr;
+ ops.wr=e1_wr;
  ops.fetch=io_instruction_fetch;
  ops.read_reg=vcpu_reg_read;
  ops.run_once=e1_run_once_cb;
@@ -99,17 +110,16 @@ static enum lvs_result e1_run(struct lvs_state *s,const struct lvs_ops *o){
  return syle_bsp_e1_run(&e1_trace.core,&ops);
 }
 #endif
-static enum lvs_result win_run_backend(void *context,struct lvs_state *s,const struct lvs_ops *o){
- unsigned id=(unsigned)(uintptr_t)context;
- auto *cpu=static_cast<struct lvn_context *>(o->ctx);
- uint64_t start=fmp_tsc();
+static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
+ auto *cpu=static_cast<struct lvn_context *>(o?o->ctx:0);
+ const uint64_t start=fmp_tsc();
 #ifdef SYLE_TRACE_E1_CR8
- enum lvs_result result=id?win_switch_run(id,s,o):e1_run(s,o);
+ const enum lvs_result result=!id?e1_run(s,o):firmware_run_cpu(id,fmp_owner(id),s,o,0,0);
 #else
- enum lvs_result result=win_switch_run(id,s,o);
+ const enum lvs_result result=firmware_run_cpu(id,fmp_owner(id),s,o,0,0);
 #endif
- uint64_t end=fmp_tsc();
- if(result==LVS_EXIT&&cpu->entry_status==1&&start<=cpu->entry_tsc&&
+ const uint64_t end=fmp_tsc();
+ if(result==LVS_EXIT&&cpu&&cpu->entry_status==1&&start<=cpu->entry_tsc&&
     cpu->entry_tsc<=cpu->exit_tsc&&cpu->exit_tsc<=end){
   win_round[id].runs++;
   win_round[id].prepare+=cpu->entry_tsc-start;
@@ -117,9 +127,6 @@ static enum lvs_result win_run_backend(void *context,struct lvs_state *s,const s
   win_round[id].restore+=end-cpu->exit_tsc;
  }
  return result;
-}
-static enum lvs_result win_run(unsigned id,struct lvs_state *s,const struct lvs_ops *o){
- return firmware_run_cpu(id,fmp_owner(id),s,o,win_run_backend,(void*)(uintptr_t)id);
 }
 #define FMP_RUN_STATE(id,s,o) win_run(id,s,o)
 #else
@@ -567,7 +574,7 @@ static bool ap_reset_irq(void *ctx){
  (void)ctx;
  bool ok=win_tpr_bind(&firmware_ap.execution.tpr,0);
 #ifdef SYLE_HOST_PARALLEL
- if(ok)ok=win_bind_lists(firmware_vm.selected_ap)&&(!syle_mach_active_profile()->msr_bmp||win_enable_msr_bitmap());
+ if(ok)ok=(!syle_mach_active_profile()->msr_bmp||win_enable_msr_bitmap());
  if(ok&&firmware_vm.interrupts.native_pause)ok=win_allow_native_pause();
 #endif
  return ok;

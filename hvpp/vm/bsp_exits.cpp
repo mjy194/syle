@@ -408,6 +408,7 @@ namespace syle::vm_runtime {
                                    static_cast<uint32_t>(cpu.native.gpr[0]);
                 if (!fcm_xcr0_write(&cpu.native.guest_xcr0, cpu.native.gpr[2], value))
                     return inject_gp(cpu, f.flags, o);
+                cpu.native.guest_xcr0_dirty = true;
                 return call_write(o, 0x681e, f.rip + f.len);
             }
             case 15: {
@@ -751,8 +752,10 @@ lvs_result bsp_e1_run(syle_e1_trace_state &state, const syle_e1_run_ops &ops) no
         *ops.resume = 1u;
         *ops.entry_status = UINT32_MAX;
     }
+    if (result == LVS_HOST_DIRTY)
+        return LVS_HOST_DIRTY;
     if (!ops.wr(0x4002u, primary))
-        return LVS_BAD_STATE;
+        return result == LVS_EXIT ? LVS_BAD_STATE : result;
     return result;
 }
 }  // namespace syle::vm_runtime

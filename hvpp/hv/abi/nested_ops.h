@@ -85,6 +85,7 @@
             bool (*ram_range)(void *, uint64_t, size_t);
             bool (*read_ram)(void *, uint64_t, void *, size_t);
             bool (*write_ram)(void *, uint64_t, const void *, size_t);
+            void **hv_cpus;
     };
 
     struct syle_nested_binding {
@@ -122,6 +123,7 @@
     bool syle_nested_context_is_suspended(const struct nested_l1_context *base, unsigned id);
 #endif
 
+    void *syle_vmm_cpu_hvcpu(void *vmm_owner, unsigned id);
 #ifdef __cplusplus
     }
 #endif

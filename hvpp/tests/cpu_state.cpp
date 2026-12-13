@@ -148,53 +148,6 @@ namespace {
         }
     }
 
-    void lists() {
-        for (unsigned failure = 0; failure < 4; ++failure) {
-            machine m;
-            init(m);
-            const lvs_ops ops{&m, save, load, get, put, enter};
-            uint64_t slice = 0;
-            m.entry_fail = failure == 1;
-            m.guest_save_fail = failure == 2;
-            m.host_load_fail = failure == 3;
-            auto result = syle_hvcpu_run_list(&m.bank, &ops, &m.lists, &slice, 1);
-            assert(m.entries == 1 && m.reads == LVS_MSR_COUNT && slice == 1);
-            if (!failure) {
-                assert(result == LVS_EXIT && m.bank.guest_valid && !m.bank.host_dirty);
-                for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
-                    assert(m.bank.guest.msr[i] == 17 + i && m.physical[i] == 1000 + i);
-                assert(syle_hvcpu_run_list(&m.bank, &ops, &m.lists, &slice, 1) == LVS_EXIT && m.reads == LVS_MSR_COUNT);
-                assert(syle_hvcpu_run_list(&m.bank, &ops, &m.lists, &slice, 2) == LVS_EXIT &&
-                       m.reads == 2 * LVS_MSR_COUNT);
-            } else if (failure == 1) {
-                assert(result == LVS_ENTRY_FAILED && !m.bank.host_dirty && m.bank.guest.msr[0] == 10);
-                for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
-                    assert(m.physical[i] == 1000 + i);
-            } else if (failure == 2)
-                assert(result == LVS_GUEST_CAPTURE_FAILED && !m.bank.guest_valid && !m.bank.host_dirty);
-            else {
-                assert(result == LVS_HOST_DIRTY && m.bank.host_dirty);
-                auto foreign = ops;
-                foreign.ctx = nullptr;
-                assert(!lvs_restore_host(&m.bank, &foreign));
-                m.host_load_fail = false;
-                assert(lvs_restore_host(&m.bank, &ops) && !m.bank.host_dirty);
-            }
-        }
-        machine m;
-        init(m);
-        const lvs_ops ops{&m, save, load, get, put, enter};
-        uint64_t slice = 0;
-        assert(syle_hvcpu_run_list(&m.bank, &ops, &m.lists, &slice, 0) == LVS_BAD_STATE && !m.entries);
-        m.lists.guest[0].reserved = 1;
-        assert(syle_hvcpu_run_list(&m.bank, &ops, &m.lists, &slice, 1) == LVS_BAD_STATE && !m.saves);
-        m.lists.guest[0].reserved = 0;
-        m.entry_fail = m.restore_fail = true;
-        assert(syle_hvcpu_run_list(&m.bank, &ops, &m.lists, &slice, 1) == LVS_HOST_DIRTY && m.bank.host_dirty);
-        m.restore_fail = false;
-        assert(lvs_restore_host(&m.bank, &ops));
-    }
-
     void admission() {
         machine m;
         init(m);
@@ -236,7 +189,6 @@ namespace {
 int main() {
     registers();
     controls();
-    lists();
     admission();
     std::puts(
         "C++ CPU state: register/VMCS coherence, MSR-list restore failures, bank identity and unified entry gates "

@@ -70,6 +70,7 @@ struct vmx_nested_glue {
     unsigned cpu_count, physical_bits, timer_shift;
     bool enabled, smp, shadow_large, virtual_vpid, switched_pmu, ordering_cache;
     bool virtual_timer, yield_on_pause;
+    void **hv_cpus;
 };
 
 /* Firmware projects profile choices and physical backing; the VMX adapter

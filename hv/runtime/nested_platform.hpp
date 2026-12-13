@@ -417,6 +417,12 @@ static struct syle_vm_nested_config nested_config(void){
  _ret.ram_range=nested_fw_ram_range;
  _ret.read_ram=nested_fw_read_ram;
  _ret.write_ram=nested_fw_write_ram;
+ static void *nested_hv_cpus[FW_CPU_CAPACITY]{};
+ const unsigned count=static_cast<unsigned>(FW_CPU_COUNT)<FW_CPU_CAPACITY?static_cast<unsigned>(FW_CPU_COUNT):FW_CPU_CAPACITY;
+ for(unsigned i=0;i<count;++i){
+  nested_hv_cpus[i]=syle_vmm_cpu_hvcpu(firmware_vm.vmm_owner,i);
+ }
+ _ret.hv_cpus=nested_hv_cpus;
  return _ret;
 }
 [[maybe_unused]] static struct vmx_nested_glue nested_glue(void){

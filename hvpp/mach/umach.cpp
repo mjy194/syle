@@ -36,7 +36,6 @@ namespace syle::mach {
         bool (*init_profile)(ffc_state *, uint64_t, unsigned, syle_acpi_profile){};
         ffc_state *fwcfg{};
 
-        hv backend{};
         exit_dispatcher dispatcher{};
         vm_devices::platform_chipset chipset{};
         irq_router bsp_irq{};
@@ -53,7 +52,7 @@ namespace syle::mach {
             };
             sink.request_reset = [](void *raw) noexcept { static_cast<bridge *>(raw)->reset_latched = true; };
             sink.request_poweroff = [](void *raw) noexcept { static_cast<bridge *>(raw)->poweroff_latched = true; };
-            return backend.bind_backend(&ops) && dispatcher.bind({}, &ops) && chipset.bind(sink);
+            return dispatcher.bind({}, &ops) && chipset.bind(sink);
         }
     };
 
@@ -388,9 +387,13 @@ namespace {
             if (mem && mem->release && hpa)
                 (void)mem->release(mem->context, hpa);
         };
+        ops.pages.try_free_page = [](void *ctx, uint64_t hpa, void *) noexcept -> bool {
+            const auto *mem = static_cast<const sg_memory_ops *>(ctx);
+            return mem && mem->release && hpa && mem->release(mem->context, hpa);
+        };
         ops.smp.ctx = &io;
         ops.smp.current_pcpu = [](void *) noexcept -> uint32_t {
-            return syle_hv_selected_lane();
+            return syle::hv_runtime::current_pcpu();
         };
         ops.smp.pcpu_count = [](void *ctx) noexcept -> uint32_t {
             const auto &c = *static_cast<const syle_uefi_control_io *>(ctx);
@@ -398,6 +401,14 @@ namespace {
         };
         ops.smp.broadcast_invept = [](void *, uint16_t, uint64_t root_token) noexcept -> bool {
             return syle::hv_runtime::invalidate_root(root_token);
+        };
+        ops.smp.call_on_pcpu = [](void *, uint32_t target_pcpu, bool (*fn)(void *) noexcept, void *fn_ctx,
+                                  uint64_t token) noexcept -> syle::smp_call_status {
+            return static_cast<syle::smp_call_status>(
+                syle::hv_runtime::call_on_pcpu(target_pcpu, fn, fn_ctx, token));
+        };
+        ops.smp.is_call_retired = [](void *, uint32_t target_pcpu, uint64_t token) noexcept -> bool {
+            return syle::hv_runtime::is_call_retired(target_pcpu, token);
         };
         return ops;
     }

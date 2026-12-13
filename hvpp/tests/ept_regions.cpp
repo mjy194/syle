@@ -173,13 +173,59 @@ namespace {
         return true;
     }
 
+    syle::hv::mmu_rc test_to_mmu_rc(hv_ept_result r) noexcept {
+        switch (r) {
+            case HV_EPT_OK: return syle::hv::mmu_rc::ok;
+            case HV_EPT_INVALID: return syle::hv::mmu_rc::inval;
+            case HV_EPT_CONFLICT: return syle::hv::mmu_rc::conflict;
+            case HV_EPT_ABSENT: return syle::hv::mmu_rc::miss;
+            case HV_EPT_RESOURCE: return syle::hv::mmu_rc::oom;
+            default: return syle::hv::mmu_rc::fail;
+        }
+    }
+
+    constinit const syle::hv::mmu_ops kTestEptMmuOps{
+        [](void *ctx, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype, bool large) noexcept {
+            return test_to_mmu_rc(static_cast<syle::vmx::ept *>(ctx)->map(gpa, hpa, sz, perm, mtype, large));
+        },
+        [](void *ctx, uint64_t gpa, uint64_t sz) noexcept {
+            return test_to_mmu_rc(static_cast<syle::vmx::ept *>(ctx)->unmap(gpa, sz));
+        },
+        [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
+            return test_to_mmu_rc(static_cast<syle::vmx::ept *>(ctx)->protect(gpa, sz, perm));
+        },
+        [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
+            return test_to_mmu_rc(static_cast<syle::vmx::ept *>(ctx)->retype(gpa, sz, mtype));
+        },
+        [](const void *ctx, uint64_t gpa, syle::hv::mmu_map &out) noexcept {
+            hv_ept_mapping m{};
+            const auto r = static_cast<const syle::vmx::ept *>(ctx)->translate(gpa, m);
+            if (r == HV_EPT_OK)
+                out = {m.hpa, static_cast<uint8_t>(m.page_shift), static_cast<uint8_t>(m.permissions),
+                       static_cast<uint8_t>(m.memory_type)};
+            return test_to_mmu_rc(r);
+        },
+        [](void *ctx) noexcept { return static_cast<syle::vmx::ept *>(ctx)->can_edit(); },
+        [](void *ctx) noexcept { return static_cast<syle::vmx::ept *>(ctx)->synchronize(); },
+        [](void *ctx) noexcept { return static_cast<syle::vmx::ept *>(ctx)->publish(); },
+        [](void *ctx) noexcept { return static_cast<syle::vmx::ept *>(ctx)->close(); },
+        [](const void *ctx) noexcept { return static_cast<const syle::vmx::ept *>(ctx)->ready(); },
+        [](const void *ctx) noexcept { return static_cast<const syle::vmx::ept *>(ctx)->failed(); },
+        [](const void *ctx) noexcept { return static_cast<const syle::vmx::ept *>(ctx)->closed(); },
+        [](const void *ctx) noexcept { return static_cast<const syle::vmx::ept *>(ctx)->eptp() & ~UINT64_C(0xfff); },
+    };
+
+    syle::hv::mmu make_test_ept_mmu(syle::vmx::ept &tables) noexcept {
+        return syle::hv::mmu(&tables, &kTestEptMmuOps);
+    }
+
     void regions() {
         provider p, q;
         syle::vmx::ept e, other;
         assert(initialize(e, p) && initialize(other, q));
         syle::region_slot slots[8]{}, second[2]{};
-        syle::vmem memory(syle::make_ept_mmu(e), slots, 8, &p);
-        syle::vmem independent(syle::make_ept_mmu(other), second, 2, &q);
+        syle::vmem memory(make_test_ept_mmu(e), slots, 8, &p);
+        syle::vmem independent(make_test_ept_mmu(other), second, 2, &q);
         backing backing{{0x800000, 0xa00000, 0xc00000}, false};
         syle::mem_region ram{0, 12288, syle::region_kind::ram, 7, 6, {syle::backing_kind::pages, 0, &backing, resolve}};
         assert(memory.add(ram));

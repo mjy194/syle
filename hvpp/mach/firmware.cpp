@@ -40,3 +40,11 @@ bool fwh_rebind_vmcs(lvh_context *c, const firmware_memory *memory, uint64_t rsp
     const auto b = binding(*memory);
     return syle_hv_session_rebind(c, &b, rsp, rip);
 }
+
+bool fwh_rebind_borrowed_vmcs(lvh_context *c, const firmware_memory *memory, uint64_t rsp, uint64_t rip,
+                              uint64_t borrowed_vmcs_pa) {
+    if (!c || !memory || !memory->prepared || !borrowed_vmcs_pa)
+        return false;
+    const auto b = binding(*memory);
+    return syle_hv_session_rebind_borrowed(c, &b, rsp, rip, borrowed_vmcs_pa);
+}

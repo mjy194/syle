@@ -13,6 +13,7 @@ extern "C" {
 bool fwh_open(struct lvh_context*,const struct lvh_ops*,const struct firmware_memory*,uint64_t,uint64_t);
 /* Same retained-CPU rebind and failure ownership contract as lvh_rebind_vmcs. */
 bool fwh_rebind_vmcs(struct lvh_context*,const struct firmware_memory*,uint64_t rsp,uint64_t rip);
+bool fwh_rebind_borrowed_vmcs(struct lvh_context*,const struct firmware_memory*,uint64_t rsp,uint64_t rip,uint64_t borrowed_vmcs_pa);
 /* Caller owns the current, cleared VMCS on the same pinned CPU as context. */
 bool fwh_program_reset(struct lvh_context*,uint64_t rsp,uint64_t rip);
 #ifdef __cplusplus

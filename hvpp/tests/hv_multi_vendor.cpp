@@ -88,13 +88,9 @@ namespace {
         assert(vmx.decode_field(vmx_rip) == SYLE_HW_GUEST_RIP);
         assert(svm.decode_field(svm_rip) == SYLE_HW_GUEST_RIP);
 
-        // Bind backend to syle::hv
+        // Uninitialized syle::hv reports unknown vendor before init_backend<Backend>().
         syle::hv hypervisor;
         assert(hypervisor.vendor() == syle::hv_vendor::unknown);
-        assert(hypervisor.bind_backend(&vmx));
-        assert(hypervisor.bind_backend(&vmx));
-        assert(!hypervisor.bind_backend(&svm));
-        assert(hypervisor.vendor() == syle::hv_vendor::intel_vmx);
 
         mock_lane_state st{};
         syle::host_lane_ops ops{};
@@ -253,47 +249,45 @@ namespace {
         syle::vmx::nested_engine vmx_nested;
         assert(vmx_nested.bind(hooks));
 
-        lvs_state dummy_state{};
-        syle::hvcpu vcpu(&dummy_state);
-        assert(!vcpu.nested_enabled());
-        assert(vcpu.bind_nested(vmx_nested.ops()));
-        assert(vcpu.nested_enabled());
-        assert(vcpu.handle_virt_exit(0, 23u, 0x1000u, 3u, 0u, 0x202u) == SYLE_NESTED_CONTINUE && rt.insns == 1u);
+        const syle_nested_ops vmx_ops = vmx_nested.ops();
+        assert(vmx_ops.ctx && vmx_ops.handle_insn && vmx_ops.handle_msr && vmx_ops.quiesce && vmx_ops.release);
+        assert(vmx_ops.handle_insn(vmx_ops.ctx, 0, 23u, 0x1000u, 3u, 0u, 0x202u) == SYLE_NESTED_CONTINUE &&
+               rt.insns == 1u);
         uint64_t msr_val = 0;
-        assert(vcpu.handle_virt_msr(0, 0x480u, false, msr_val) == SYLE_NESTED_CONTINUE && msr_val == 0xabcd0480ULL);
-        assert(vcpu.handle_virt_msr(0, 0x1234u, false, msr_val) == SYLE_NESTED_NOT_HANDLED);
-        assert(vcpu.quiesce_nested() && rt.quiesces == 1u);
-        assert(vcpu.handle_virt_exit(0, 23u, 0x1000u, 3u, 0u, 0x202u) == SYLE_NESTED_FAULT);
-        assert(vcpu.release_nested() && !vcpu.nested_enabled() && rt.releases == 1u);
+        assert(vmx_ops.handle_msr(vmx_ops.ctx, 0, 0x480u, false, &msr_val) == SYLE_NESTED_CONTINUE &&
+               msr_val == 0xabcd0480ULL);
+        assert(!vmx_ops.is_msr_supported(vmx_ops.ctx, 0x1234u));
+        assert(vmx_ops.quiesce(vmx_ops.ctx) && rt.quiesces == 1u);
+        assert(vmx_ops.handle_insn(vmx_ops.ctx, 0, 23u, 0x1000u, 3u, 0u, 0x202u) == SYLE_NESTED_FAULT);
+        assert(vmx_ops.release(vmx_ops.ctx) && rt.releases == 1u);
 
-        // 2. AMD SVM C++20 nested_engine attached to the exact same hvcpu interface
+        // 2. AMD SVM C++20 nested_engine via the same syle_nested_ops ABI
         syle::svm::nested_engine svm_nested;
         assert(svm_nested.init(48u));
-        assert(vcpu.bind_nested(svm_nested.ops()));
-        assert(vcpu.nested_enabled());
+        const syle_nested_ops svm_ops = svm_nested.ops();
+        assert(svm_ops.ctx && svm_ops.handle_insn && svm_ops.handle_msr && svm_ops.release);
 
         // STGI / CLGI GIF transitions
         assert(svm_nested.gif());
-        assert(vcpu.handle_virt_exit(0, SYLE_SVM_EXIT_CLGI, 0x2000u, 3u, 0u, 0x202u) == SYLE_NESTED_CONTINUE);
+        assert(svm_ops.handle_insn(svm_ops.ctx, 0, SYLE_SVM_EXIT_CLGI, 0x2000u, 3u, 0u, 0x202u) == SYLE_NESTED_CONTINUE);
         assert(!svm_nested.gif());
-        assert(vcpu.handle_virt_exit(0, SYLE_SVM_EXIT_STGI, 0x2003u, 3u, 0u, 0x202u) == SYLE_NESTED_CONTINUE);
+        assert(svm_ops.handle_insn(svm_ops.ctx, 0, SYLE_SVM_EXIT_STGI, 0x2003u, 3u, 0u, 0x202u) == SYLE_NESTED_CONTINUE);
         assert(svm_nested.gif());
 
         // VM_HSAVE_PA validation & persistence
         uint64_t hsave = 0x200000ULL;
-        assert(vcpu.handle_virt_msr(0, SYLE_SVM_MSR_VM_HSAVE_PA, true, hsave) == SYLE_NESTED_CONTINUE);
+        assert(svm_ops.handle_msr(svm_ops.ctx, 0, SYLE_SVM_MSR_VM_HSAVE_PA, true, &hsave) == SYLE_NESTED_CONTINUE);
         uint64_t hsave_read = 0;
-        assert(vcpu.handle_virt_msr(0, SYLE_SVM_MSR_VM_HSAVE_PA, false, hsave_read) == SYLE_NESTED_CONTINUE);
+        assert(svm_ops.handle_msr(svm_ops.ctx, 0, SYLE_SVM_MSR_VM_HSAVE_PA, false, &hsave_read) == SYLE_NESTED_CONTINUE);
         assert(hsave_read == 0x200000ULL);
         uint64_t bad_hsave = 0x123u;  // unaligned -> fault
-        assert(vcpu.handle_virt_msr(0, SYLE_SVM_MSR_VM_HSAVE_PA, true, bad_hsave) == SYLE_NESTED_FAULT);
-        assert(vcpu.release_nested() && !vcpu.nested_enabled());
+        assert(svm_ops.handle_msr(svm_ops.ctx, 0, SYLE_SVM_MSR_VM_HSAVE_PA, true, &bad_hsave) == SYLE_NESTED_FAULT);
+        assert(svm_ops.release(svm_ops.ctx));
     }
 
     void test_passthrough_and_hv_mmu() {
-        syle::vmx::ept tables;
-        syle::hv::mmu mmu = syle::make_ept_mmu(tables);
-        assert(mmu.bound() && mmu.closed() && !mmu.ready() && mmu.root_pa() == 0);
+        syle::hv::mmu mmu{};
+        assert(!mmu.bound() && !mmu.ready() && mmu.root_pa() == 0);
         syle::hv root;
         syle::iommu_ops ops{};
         assert(!root.bind_iommu(&ops));

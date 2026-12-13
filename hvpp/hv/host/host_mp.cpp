@@ -26,6 +26,40 @@ namespace {
         return lvb_read(static_cast<lvb_context *>(ctx), field, out);
     }
 
+    bool vmx_pcpu_enter_native(void *ctx) noexcept {
+        return lvn_enter(ctx);
+    }
+
+    uint64_t vmx_pcpu_current_vmcs(void *ctx) noexcept {
+        const auto *b = static_cast<const lvb_context *>(ctx);
+        return b ? b->current : 0u;
+    }
+
+    bool vmx_pcpu_switch_vmcs(void *ctx, uint64_t from_pa, uint64_t to_pa) noexcept {
+        auto *b = static_cast<lvb_context *>(ctx);
+        return b && lvb_switch_current(b, from_pa, to_pa);
+    }
+
+    bool vmx_pcpu_xstate_save(void *ctx, syle::hv_xstate *out) noexcept {
+        return out && lvn_xstate_save(ctx, &out->xcr0, out->fxsave, &out->xstate_bv);
+    }
+
+    bool vmx_pcpu_xstate_load(void *ctx, const syle::hv_xstate *in, bool is_guest) noexcept {
+        return in && lvn_xstate_load(ctx, in->xcr0, in->fxsave, in->xstate_bv, is_guest);
+    }
+
+    bool vmx_pcpu_read_msr(void *ctx, uint32_t msr, uint64_t *out) noexcept {
+        return lvn_read_msr(ctx, msr, out);
+    }
+
+    bool vmx_pcpu_write_msr(void *ctx, uint32_t msr, uint64_t val) noexcept {
+        return lvn_write_msr(ctx, msr, val);
+    }
+
+    bool vmx_pcpu_rebind_native_fault(void *native_ctx, uint32_t pcpu_id) noexcept {
+        return lvn_rebind_fault_slot(static_cast<struct lvn_context *>(native_ctx), pcpu_id != 0u);
+    }
+
     bool open_vmx_pcpu(uint32_t pcpu_id, firmware_cpu_session &sess) noexcept {
         const syle::vmx::backend::pcpu_transport transport{
             &sess.host,
@@ -33,6 +67,15 @@ namespace {
             &sess.backend,
             vmx_pcpu_vmread,
             nullptr,
+            syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave,
+            vmx_pcpu_enter_native,
+            vmx_pcpu_current_vmcs,
+            vmx_pcpu_switch_vmcs,
+            vmx_pcpu_xstate_save,
+            vmx_pcpu_xstate_load,
+            vmx_pcpu_read_msr,
+            vmx_pcpu_write_msr,
+            vmx_pcpu_rebind_native_fault,
         };
         if (syle::vmx::backend::register_pcpu(pcpu_id, transport) != syle::hv_status::ok)
             return false;
@@ -128,6 +171,13 @@ static bool fmp_acquire_ap(struct fmp_cpu *ap) {
 static bool fmp_release_primary(struct fmp_cpu *ap) {
     if (!ap->session.backend.bound || !lvb_is_owner(&ap->session.backend) || !ap->session.host.cpu.active)
         return false;
+    if (syle::vmx::backend::owns_vmcs_page(ap->session.host.vmcs.page)) {
+        ap->session.host.ready = false;
+        ap->session.host.vmcs.detached = true;
+        ap->session.host.vmcs.page = 0;
+        ap->session.host.vmcs.borrowed = false;
+        return true;
+    }
     return lvh_release_vmcs(&ap->session.host);
 }
 
@@ -236,11 +286,16 @@ namespace {
         const auto rsp = host_ap_stack_top(ap.cpu);
         switch (ap.op) {
             case FMP_BIND_VCPU:
-                return view.l1_page && view.l1_page == ap.b && view.native && view.ops &&
-                       ap.session.ops.vmclear(ap.session.ops.context, view.l1_page) &&
+                if (!view.l1_page || view.l1_page != ap.b || !view.native || !view.ops || !mp_ops.program_reset)
+                    return false;
+                if (syle_vmx_backend_owns_vmcs_page(view.l1_page))
+                    return ap.session.backend.current == view.l1_page &&
+                           lvn_bind_ap(view.native, view.ops) &&
+                           mp_ops.program_reset(&ap.session.host, rsp, view.reset_rip);
+                return ap.session.ops.vmclear(ap.session.ops.context, view.l1_page) &&
                        lvb_switch_current(&ap.session.backend, ap.session.backend.current, view.l1_page) &&
                        lvn_bind_ap(view.native, view.ops) &&
-                       mp_ops.program_reset && mp_ops.program_reset(&ap.session.host, rsp, view.reset_rip);
+                       mp_ops.program_reset(&ap.session.host, rsp, view.reset_rip);
             case FMP_OPEN:
                 return view.memory && lvb_is_owner(&ap.session.backend) &&
                        mp_ops.rebind_vmcs && mp_ops.rebind_vmcs(&ap.session.host, view.memory, rsp, view.reset_rip);
@@ -295,6 +350,11 @@ static bool fmp_dispatch(struct fmp_cpu *ap) {
         case FMP_TSC:
             ap->value = fmp_tsc();
             return true;
+        case FMP_CALLBACK: {
+            const bool res = ap->cb_fn && ap->cb_fn(ap->cb_ctx);
+            __atomic_store_n(&ap->cb_retired_token, ap->cb_token, __ATOMIC_RELEASE);
+            return res;
+        }
         case FMP_OPEN:
         case FMP_BIND_VCPU:
         case FMP_RESET:
@@ -1037,9 +1097,16 @@ bool syle_hmp_release_page(unsigned id, uint64_t *page, unsigned *owner) {
     if (!id || !page || !owner || !*page || !mp_ops.memory)
         return false;
     const unsigned cpu = fmp_owner(id);
+    if (syle::vmx::backend::owns_vmcs_page(*page)) {
+        *page = 0;
+        *owner = cpu;
+        return true;
+    }
     const bool detached = cpu ? fmp_call(cpu, FMP_CLEAR, *page, 0)
                               : host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context, *page);
-    if (!detached || !mp_ops.memory->release(mp_ops.memory->context, *page))
+    if (!detached)
+        return false;
+    if (!mp_ops.memory->release(mp_ops.memory->context, *page))
         return false;
     *page = 0;
     *owner = cpu;
@@ -1155,3 +1222,80 @@ enum lvs_result syle_hv_run_remote(struct lvs_state *state, const struct lvs_ops
     return state && ops ? syle::hv_runtime::run_remote(*state, *ops, local_run, fatal) : LVS_BAD_STATE;
 }
 #endif
+
+uint32_t syle::hv_runtime::current_pcpu() noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    if (!FMP_HOST_CPUS || FMP_HOST_CPUS > HOST_AP_LIMIT + 1u)
+        return UINT32_MAX;
+    const uint32_t apic = fmp_lapic_id();
+    if (apic == host_pool.bsp_id)
+        return 0u;
+    for (unsigned i = 1u; i < FMP_HOST_CPUS; ++i) {
+        if (host_pool.aps[i - 1u].ap_id == apic)
+            return i;
+    }
+    return UINT32_MAX;
+#else
+    return 0u;
+#endif
+}
+
+uint8_t syle::hv_runtime::call_on_pcpu(uint32_t target_pcpu, bool (*fn)(void *) noexcept, void *fn_ctx,
+                                       uint64_t token) noexcept {
+    if (!fn)
+        return static_cast<uint8_t>(syle::smp_call_status::failed);
+    const uint32_t cur = syle::hv_runtime::current_pcpu();
+    if (cur == UINT32_MAX)
+        return static_cast<uint8_t>(syle::smp_call_status::unsupported);
+    if (cur == target_pcpu)
+        return static_cast<uint8_t>(fn(fn_ctx) ? syle::smp_call_status::ok : syle::smp_call_status::failed);
+#ifdef SYLE_HOST_PARALLEL
+    if (target_pcpu == 0u || cur != 0u)
+        return static_cast<uint8_t>(syle::smp_call_status::unsupported);
+    if (target_pcpu >= FMP_HOST_CPUS)
+        return static_cast<uint8_t>(syle::smp_call_status::offline);
+    auto &ap = host_pool.aps[target_pcpu - 1u];
+    if (fmp_faulted(&ap))
+        return static_cast<uint8_t>(syle::smp_call_status::offline);
+    if (!fmp_idle(&ap))
+        return static_cast<uint8_t>(syle::smp_call_status::busy);
+    if (ap.request == UINT64_MAX)
+        return static_cast<uint8_t>(syle::smp_call_status::failed);
+    ap.op = FMP_CALLBACK;
+    ap.a = 0;
+    ap.b = 0;
+    ap.cb_fn = reinterpret_cast<bool (*)(void *)>(fn);
+    ap.cb_ctx = fn_ctx;
+    ap.cb_token = token;
+    ap.waking = !ap.session.host.cpu.active;
+    if (ap.waking)
+        ap.previous_ipis = ap.host_ipis;
+    __atomic_store_n(&ap.request, ap.request + 1u, __ATOMIC_RELEASE);
+    if (ap.waking && !fmp_send_ipi(ap.ap_id, 0x40))
+        return static_cast<uint8_t>(syle::smp_call_status::timed_out_unconfirmed);
+    for (uint64_t spin = 0; spin < UINT64_C(100000000); ++spin) {
+        if (fmp_idle(&ap))
+            return static_cast<uint8_t>(ap.ok ? syle::smp_call_status::ok : syle::smp_call_status::failed);
+        if (fmp_faulted(&ap))
+            return static_cast<uint8_t>(syle::smp_call_status::timed_out_unconfirmed);
+        __asm__ volatile("pause");
+    }
+    return static_cast<uint8_t>(syle::smp_call_status::timed_out_unconfirmed);
+#else
+    (void)token;
+    return static_cast<uint8_t>(syle::smp_call_status::offline);
+#endif
+}
+
+bool syle::hv_runtime::is_call_retired(uint32_t target_pcpu, uint64_t token) noexcept {
+#ifdef SYLE_HOST_PARALLEL
+    if (token == 0 || target_pcpu == 0u || target_pcpu >= FMP_HOST_CPUS)
+        return false;
+    const auto &ap = host_pool.aps[target_pcpu - 1u];
+    return fmp_idle(&ap) && __atomic_load_n(&ap.cb_retired_token, __ATOMIC_ACQUIRE) == token;
+#else
+    (void)target_pcpu;
+    (void)token;
+    return false;
+#endif
+}

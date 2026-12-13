@@ -1,7 +1,6 @@
 #include "../../hv/abi/hw_field.h"
 #include "msr.h"
-
-#include "msr.h"
+#include "vcpu.hpp"
 
 using syle::msr_instruction;
 
@@ -49,11 +48,22 @@ bool lmbr_apply(uint64_t gpr[15], uint64_t rip, unsigned cpl, uint64_t reason, u
         if (slot == LVS_MSR_COUNT)
             return false;
     }
-    uint64_t current = is_fs ? fs : s->guest.msr[slot];
+    auto *hc = s->execution ? static_cast<syle::vcpu *>(s->execution)->hv_cpu() : nullptr;
+    uint64_t current = fs;
+    if (!is_fs) {
+        if (hc) {
+            if (hc->get_msr(id, current) != syle::hv_status::ok)
+                return false;
+        } else {
+            current = s->guest.msr[slot];
+        }
+    }
     if (!value_ok(id, current))
         return false;
     uint64_t value = instruction.writes() ? instruction.value() : current;
     if (!value_ok(id, value))
+        return false;
+    if (instruction.writes() && !is_fs && hc && hc->quarantined())
         return false;
     if (is_fs && instruction.writes() && !write(ctx, 0x680e, value))
         return false;
@@ -61,8 +71,11 @@ bool lmbr_apply(uint64_t gpr[15], uint64_t rip, unsigned cpl, uint64_t reason, u
         return false;
     /* No fallible work remains. Software state changes commit after RIP. */
     if (instruction.writes()) {
-        if (!is_fs)
+        if (!is_fs) {
+            if (hc)
+                (void)hc->set_msr(id, value);
             s->guest.msr[slot] = value;
+        }
     } else {
         gpr[0] = (uint32_t)value;
         gpr[3] = (uint32_t)(value >> 32);

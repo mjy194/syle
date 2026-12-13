@@ -15,6 +15,7 @@ namespace syle {
         busy,
         not_bound,
         hw_fault,
+        host_dirty,
     };
 
     enum class hv_vendor : uint8_t {
@@ -62,6 +63,7 @@ namespace syle {
             void *ctx{};
             bool (*alloc_page)(void *ctx, uint64_t &out_hpa, void *&out_va) noexcept {};
             void (*free_page)(void *ctx, uint64_t hpa, void *va) noexcept {};
+            bool (*try_free_page)(void *ctx, uint64_t hpa, void *va) noexcept {};
     };
 
     /* Host reference clock / TSC calibration hook. */
@@ -71,12 +73,25 @@ namespace syle {
             uint64_t (*tsc_khz)(void *ctx) noexcept {};
     };
 
-    /* Host SMP identity and cross-CPU synchronization hook. */
+    enum class smp_call_status : uint8_t {
+        ok = 0,
+        unsupported,            // Definitely not executed (missing SMP hook / unsupported)
+        offline,                // Definitely not executed (target pCPU offline or invalid)
+        busy,                   // Definitely not executed (target busy / rejected before dispatch)
+        timed_out_unconfirmed,  // Possibly executed or still in flight (NOT cancelled; do not free/reuse)
+        failed,                 // Executed and returned failure, or aborted after dispatch
+    };
+
+    /* Host SMP identity and cross-CPU dispatch/notification hook (does not own vCPUs). */
     struct smp_ops {
             void *ctx{};
             uint32_t (*current_pcpu)(void *ctx) noexcept {};
             uint32_t (*pcpu_count)(void *ctx) noexcept {};
             bool (*broadcast_invept)(void *ctx, uint16_t space_id, uint64_t root_token) noexcept {};
+            bool (*kick_pcpu)(void *ctx, uint32_t pcpu_id) noexcept {};
+            smp_call_status (*call_on_pcpu)(void *ctx, uint32_t pcpu_id, bool (*fn)(void *fn_ctx) noexcept,
+                                            void *fn_ctx, uint64_t call_token) noexcept {};
+            bool (*is_call_retired)(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept {};
     };
 
     /* Hardware DMA isolation hook for Intel VT-d / AMD-Vi IOMMU backends. */
@@ -232,6 +247,7 @@ namespace syle {
             uint64_t qual{};
             uint64_t guest_linear{};
             uint64_t guest_phys{};
+            uint32_t raw_reason{};
     };
 
     struct pci_bdf {
@@ -253,6 +269,41 @@ namespace syle {
             bool is_mmio{};
             bool is_64bit{};
             bool prefetchable{};
+    };
+
+    inline constexpr uint32_t kHvXstateLayoutV1 = 1u;
+    inline constexpr uint64_t kHvXstateCapXcr0 = 1ull << 0;
+    inline constexpr uint64_t kHvXstateCapXss = 1ull << 1;
+    inline constexpr uint64_t kHvXstateCapFxsave = 1ull << 2;
+    inline constexpr uint64_t kHvXstateCapAll = kHvXstateCapXcr0 | kHvXstateCapXss | kHvXstateCapFxsave;
+    inline constexpr size_t kHvXstateFxsaveBytes = 512u;
+    inline constexpr uint64_t kHvXstateLegacyBvMask = 3ull;
+    inline constexpr size_t kHvMaxMsrSwapEntries = 16u;
+
+    struct hv_xstate {
+            uint32_t layout_version{kHvXstateLayoutV1};
+            uint32_t reserved{};
+            uint64_t supported_mask{};
+            uint64_t xcr0{1u};
+            uint64_t xss{};
+            uint64_t xstate_bv{kHvXstateLegacyBvMask};
+            alignas(16) uint8_t fxsave[kHvXstateFxsaveBytes]{};
+    };
+
+    struct hv_msr_swap_entry {
+            uint32_t index{};
+            uint32_t reserved{};
+            uint64_t value{};
+    };
+
+    /* Explicit Nested VMCS boundary state: separates L1 logical virtual VMCS identity,
+     * optional hardware VMCS shadowing (acceleration only), and L0 active L2 execution VMCS. */
+    struct hv_nested_state {
+            uint64_t l1_virtual_vmcs_gpa{};
+            uint64_t l2_exec_vmcs_pa{};
+            uint64_t shadow_vmcs_pa{};
+            bool l2_active{};
+            bool shadowing_enabled{};
     };
 
 }  // namespace syle

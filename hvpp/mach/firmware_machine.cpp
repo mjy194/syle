@@ -121,29 +121,50 @@ bool prepare_parked_ap(firmware_vm &vm, unsigned id, const syle_machine_assembly
 #endif
     if (!owner && !lvn_bind(&cpu.native, &cpu.state_ops))
         return false;
-    const uint64_t page = memory.allocate(memory.context);
-    if (!page)
-        return false;
-    if (page == h.bsp->cpu.page || page == h.bsp->vmcs.page || fwm_owned_page(vm.memory, page)) {
+    uint64_t page = 0;
+    bool borrowed_from_hv = false;
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    if (auto *vmm = static_cast<syle::vmm *>(vm.vmm_owner)) {
+        if (auto *vcpu = vmm->cpu(id); vcpu && vcpu->has_hv_cpu()) {
+            const auto bst = vcpu->bind_pcpu(owner);
+            if (bst == syle::hv_status::ok) {
+                if (vcpu->pin_pcpu(true) != syle::hv_status::ok)
+                    return false;
+                page = vcpu->vmcs_pa();
+                borrowed_from_hv = true;
+            } else if (bst != syle::hv_status::unsupported) {
+                return false;
+            }
+        }
+    }
+#endif
+    if (!borrowed_from_hv) {
+        page = memory.allocate(memory.context);
+        if (!page)
+            return false;
+    }
+    if (!page || page == h.bsp->cpu.page || page == h.bsp->vmcs.page || fwm_owned_page(vm.memory, page)) {
         h.fatal();
         return false;
     }
-    auto *region = static_cast<uint32_t *>(memory.map(memory.context, page));
-    const auto bits = (h.bsp->basic & (UINT64_C(1) << 48)) ? 32 : h.bsp->caps.physical_bits;
-    if (!region || (page & 4095u) || (page >> bits) || !memory.writeback(memory.context, page)) {
-        if (!memory.release(memory.context, page))
-            h.fatal();
-        return false;
+    if (!borrowed_from_hv) {
+        auto *region = static_cast<uint32_t *>(memory.map(memory.context, page));
+        const auto bits = (h.bsp->basic & (UINT64_C(1) << 48)) ? 32 : h.bsp->caps.physical_bits;
+        if (!region || (page & 4095u) || (page >> bits) || !memory.writeback(memory.context, page)) {
+            if (!memory.release(memory.context, page))
+                h.fatal();
+            return false;
+        }
+        for (unsigned i = 0; i < 1024; ++i)
+            region[i] = 0;
+        region[0] = h.bsp->basic & 0x7fffffffu;
     }
-    for (unsigned i = 0; i < 1024; ++i)
-        region[i] = 0;
-    region[0] = h.bsp->basic & 0x7fffffffu;
     ap.page = page;
 #ifdef SYLE_HOST_PARALLEL
     if (owner && !fmp_call(owner, FMP_BIND_VCPU, id, page))
         return false;
 #endif
-    if (!owner && !h.bsp_ops->vmclear(h.bsp_ops->context, page)) {
+    if (!owner && !borrowed_from_hv && !h.bsp_ops->vmclear(h.bsp_ops->context, page)) {
         h.fatal();
         return false;
     }
@@ -152,7 +173,7 @@ bool prepare_parked_ap(firmware_vm &vm, unsigned id, const syle_machine_assembly
     const auto &clock = vm.bsp.firmware_apic;
     if (!ft100_mmio_init(&ap.timer, clock.epoch, clock.reference, o.clock->max_gap))
         return false;
-    if (!owner && !lvb_switch_current(h.bsp_backend, h.bsp->vmcs.page, page))
+    if (!owner && !borrowed_from_hv && !lvb_switch_current(h.bsp_backend, h.bsp->vmcs.page, page))
         return false;
     const bool ok = owner || fwh_program_reset(h.bsp, h.rsp, h.rip);
     for (unsigned i = 0; i < 15; ++i)
@@ -440,7 +461,25 @@ bool syle_machine_prepare_runtime(firmware_vm *raw, const syle_machine_assembly 
         log("OVMF.CLOCK_APIC fail=cmos_memory_layout\n");
         return false;
     }
-    if (!fwh_rebind_vmcs(h.bsp, vm.memory, h.rsp, h.rip)) {
+    uint64_t bsp_borrowed_vmcs = 0;
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    if (auto *vmm = static_cast<syle::vmm *>(vm.vmm_owner)) {
+        if (auto *bsp_vcpu = vmm->cpu(0u); bsp_vcpu && bsp_vcpu->has_hv_cpu()) {
+            const auto bst = bsp_vcpu->bind_pcpu(0u);
+            if (bst == syle::hv_status::ok) {
+                if (bsp_vcpu->pin_pcpu(true) != syle::hv_status::ok)
+                    return false;
+                bsp_borrowed_vmcs = bsp_vcpu->vmcs_pa();
+            } else if (bst != syle::hv_status::unsupported) {
+                return false;
+            }
+        }
+    }
+#endif
+    const bool bsp_rebound =
+        bsp_borrowed_vmcs ? fwh_rebind_borrowed_vmcs(h.bsp, vm.memory, h.rsp, h.rip, bsp_borrowed_vmcs)
+                          : fwh_rebind_vmcs(h.bsp, vm.memory, h.rsp, h.rip);
+    if (!bsp_rebound) {
         log("FWH.OPEN_FAIL cr0="); number(h.bsp->host.cr0);
         log(" cr4="); number(h.bsp->host.cr4); log(" efer="); number(h.bsp->host.efer);
         log(" dr7="); number(h.bsp->host.dr7); log(" dbg="); number(h.bsp->host.debugctl); log("\n");
@@ -858,4 +897,18 @@ bool syle_machine_platform_poweroff(const syle_machine_poweroff_ops *ops) {
         ops->reboot_cf9();
     }
     return false;
+}
+
+extern "C" void *syle_vmm_cpu_hvcpu(void *vmm_owner, unsigned id) {
+#if !defined(SYLE_TEST_UMACH_MOCK_VMM)
+    auto *vmm = static_cast<syle::vmm *>(vmm_owner);
+    if (!vmm)
+        return nullptr;
+    auto *vc = vmm->cpu(id);
+    return vc ? static_cast<void *>(vc->hv_cpu()) : nullptr;
+#else
+    (void)vmm_owner;
+    (void)id;
+    return nullptr;
+#endif
 }

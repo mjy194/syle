@@ -201,6 +201,58 @@ static bool load(void *ctx, const uint8_t *v) {
     return lvn_load_raw(ctx, v);
 }
 
+bool lvn_xstate_save(void *ctx, uint64_t *xcr0_out, uint8_t *fx_out, uint64_t *xstate_bv_out) {
+    auto *c = static_cast<lvn_context *>(ctx);
+    if (!c || !c->enabled || !fx_out || !allowed(c))
+        return false;
+    alignas(64) uint8_t buf[576]{};
+    if (!save(c, buf))
+        return false;
+    for (unsigned i = 0; i < 512u; ++i)
+        fx_out[i] = buf[i];
+    if (xstate_bv_out) {
+        if (c->extra_cr4 & native_osxsave) {
+            uint64_t bv = 0;
+            for (unsigned i = 0; i < 8u; ++i)
+                bv |= static_cast<uint64_t>(buf[512u + i]) << (i * 8u);
+            *xstate_bv_out = bv;
+        } else {
+            *xstate_bv_out = 3u;
+        }
+    }
+    if (xcr0_out)
+        *xcr0_out = (c->extra_cr4 & native_osxsave) ? static_cast<uint64_t>(c->guest_xcr0) : 1u;
+    return true;
+}
+
+bool lvn_xstate_load(void *ctx, uint64_t xcr0_in, const uint8_t *fx_in, uint64_t xstate_bv_in, bool is_guest) {
+    auto *c = static_cast<lvn_context *>(ctx);
+    if (!c || !c->enabled || !fx_in || !allowed(c))
+        return false;
+    if (is_guest) {
+        if (c->extra_cr4 & native_osxsave) {
+            if (xcr0_in != 1u && xcr0_in != 3u)
+                return false;
+        } else if (xcr0_in != 1u) {
+            return false;
+        }
+    }
+    if ((c->extra_cr4 & native_osxsave) && (xstate_bv_in & ~UINT64_C(3)) != 0u)
+        return false;
+    alignas(64) uint8_t buf[576]{};
+    for (unsigned i = 0; i < 512u; ++i)
+        buf[i] = fx_in[i];
+    if (c->extra_cr4 & native_osxsave) {
+        for (unsigned i = 0; i < 8u; ++i)
+            buf[512u + i] = static_cast<uint8_t>((xstate_bv_in >> (i * 8u)) & 0xffu);
+    }
+    if (!load(c, buf))
+        return false;
+    if (is_guest && (c->extra_cr4 & native_osxsave))
+        c->guest_xcr0 = static_cast<uint32_t>(xcr0_in);
+    return true;
+}
+
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(0));
 }
@@ -332,6 +384,34 @@ bool lvn_enter(void *ctx) {
 
 }
 
+static bool probe_owner_xcr0(struct lvn_context *c, uint64_t fixed1, uint64_t cr4, uint32_t *out_xcr0) {
+    (void)c;
+    uint32_t a, b, x, d;
+    cpuid(0, &a, &b, &x, &d);
+    const uint32_t max_leaf = a;
+    cpuid(1, &a, &b, &x, &d);
+    if (max_leaf >= 13 && (x & (1u << 26)) && (fixed1 & native_osxsave)) {
+        cpuid(13, &a, &b, &x, &d);
+        if ((a & 3) == 3) {
+            native_set_cr4(cr4 | native_osxsave);
+            __asm__ volatile("xgetbv" : "=a"(a), "=d"(d) : "c"(0));
+            if (d || (a != 1 && a != 3)) {
+                /* Bare-metal UEFI may leave AVX (XCR0=7) enabled; normalize to XCR0=1
+                 * since Syle kernel uses -mgeneral-regs-only and manages guest XCR0. */
+                __asm__ volatile("xsetbv" ::"a"(1u), "d"(0u), "c"(0u) : "memory");
+                a = 1;
+                d = 0;
+            }
+            native_set_cr4(cr4);
+            if (!d && (a == 1 || a == 3)) {
+                *out_xcr0 = a;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool bind(struct lvn_context *c, struct lvs_ops *o) {
     if (!c || !o || c->enabled || !allowed(c))
         return false;
@@ -376,26 +456,11 @@ static bool bind(struct lvn_context *c, struct lvs_ops *o) {
             if (b & 1)
                 c->extra_cr4 = fixed1 & native_fsgsbase;
         }
-        cpuid(1, &a, &b, &x, &d);
-        if (max_leaf >= 13 && (x & (1u << 26)) && (fixed1 & native_osxsave)) {
-            cpuid(13, &a, &b, &x, &d);
-            if ((a & 3) == 3) {
-                native_set_cr4(cr4 | native_osxsave);
-                __asm__ volatile("xgetbv" : "=a"(a), "=d"(d) : "c"(0));
-                if (d || (a != 1 && a != 3)) {
-                    /* Bare-metal UEFI may leave AVX (XCR0=7) enabled; normalize to XCR0=1
-                     * since Syle kernel uses -mgeneral-regs-only and manages guest XCR0. */
-                    __asm__ volatile("xsetbv" ::"a"(1u), "d"(0u), "c"(0u) : "memory");
-                    a = 1;
-                    d = 0;
-                }
-                native_set_cr4(cr4);
-                if (!d && (a == 1 || a == 3)) {
-                    c->extra_cr4 |= native_osxsave;
-                    c->owner_xcr0 = a;
-                    c->guest_xcr0 = 1;
-                }
-            }
+        uint32_t owner_xcr0 = 0;
+        if (probe_owner_xcr0(c, fixed1, cr4, &owner_xcr0)) {
+            c->extra_cr4 |= native_osxsave;
+            c->owner_xcr0 = owner_xcr0;
+            c->guest_xcr0 = 1;
         }
         c->pmu_available = lvn_pmu_probe(c);
         gpm_reset(&c->pmu);
@@ -429,3 +494,38 @@ bool lvn_bind(struct lvn_context *c, struct lvs_ops *o) {
         return false;
     }
 #endif
+
+bool lvn_rebind_fault_slot(struct lvn_context *c, bool is_ap) {
+    if (!c)
+        return false;
+    /* Before initial lvn_bind / lvn_bind_ap completes, leave fault_slot unset so
+     * first-time Host Parallel AP binding (FMP_BIND_VCPU -> lvn_bind_ap) can claim it. */
+    if (!c->enabled)
+        return true;
+    volatile uint64_t *new_slot = 0;
+    if (is_ap) {
+#ifdef SYLE_HOST_PARALLEL
+        new_slot = smp_cpu_vmx_fault_slot();
+        if (!new_slot)
+            return false;
+#else
+        new_slot = &ap_armed_rip;
+#endif
+    }
+    volatile uint64_t *const prev_slot = c->fault_slot;
+    c->fault_slot = new_slot;
+    if (c->extra_cr4 & native_osxsave) {
+        uint64_t fixed1 = 0;
+        if (!allowed(c) || !lvn_read_msr(c, 0x489, &fixed1)) {
+            c->fault_slot = prev_slot;
+            return false;
+        }
+        uint32_t new_owner_xcr0 = 0;
+        if (!probe_owner_xcr0(c, fixed1, native_cr4(), &new_owner_xcr0)) {
+            c->fault_slot = prev_slot;
+            return false;
+        }
+        c->owner_xcr0 = new_owner_xcr0;
+    }
+    return true;
+}

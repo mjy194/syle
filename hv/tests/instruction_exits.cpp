@@ -425,6 +425,23 @@ int main() {
         assert(syle_bsp_e1_run(&st, &eops) == LVS_EXIT && st.active && st.handler_ip == 0x6000u && em.primary == 0x100u);
         em.entry = 0u;
         assert(syle_bsp_e1_run(&st, &eops) == LVS_EXIT && !st.active && em.writes == 1u && em.reports == 1u && em.primary == 0x100u);
+
+        // Round 14 regression: LVS_HOST_DIRTY from run_once must not write VMCS or overwrite status.
+        static unsigned dirty_wr_calls = 0u;
+        dirty_wr_calls = 0u;
+        em.entry = 0x800000e1u;
+        em.primary = 0x100u;
+        syle_e1_trace_state dirty_st{};
+        syle_e1_run_ops dirty_ops = eops;
+        dirty_ops.wr = [](uint32_t f, uint64_t v) -> bool {
+            ++dirty_wr_calls;
+            if (dirty_wr_calls > 1u)
+                return false;
+            if (f == 0x4002u) { g_em->primary = v; return true; }
+            return false;
+        };
+        dirty_ops.run_once = [](void *) -> lvs_result { return LVS_HOST_DIRTY; };
+        assert(syle_bsp_e1_run(&dirty_st, &dirty_ops) == LVS_HOST_DIRTY && dirty_wr_calls == 1u);
     }
     {
         struct gate_mock {

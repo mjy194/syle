@@ -179,7 +179,9 @@ static void perf_poll(void){
  v.checkpoint_failed=state->block_work.checkpoint_failed;
 #ifdef SYLE_TRACE_DISPLAY
  v.trace_display=true;
- v.lstar=firmware_vm.bsp.state.guest.msr[1];
+ uint64_t lstar_val=firmware_vm.bsp.state.guest.msr[1];
+ (void)syle_vcpu_read_register(&firmware_vm.bsp.state,CPU_LSTAR,&lstar_val);
+ v.lstar=lstar_val;
 #endif
 #ifdef SYLE_TRACE_E1_CR8
  v.e1_enabled=true;
@@ -610,7 +612,8 @@ static bool fmg_detach_aps_host_cb(void *c){
 #else
  for(unsigned id=1;id<FW_CPU_COUNT;id++){
   uint64_t page=vm->aps[id-1].page;
-  if(page&&(!host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,page)||!release(0,page)))fatal();
+  if(page&&!syle_vmx_backend_owns_vmcs_page(page)&&
+     (!host_pool.bsp.ops.vmclear(host_pool.bsp.ops.context,page)||!release(0,page)))fatal();
   vm->aps[id-1].page=0;
  }
 #endif
@@ -632,7 +635,16 @@ static bool fmg_detach_fast_ref_cb(void *c){
 }
 #endif
 static bool fmg_detach_bsp_vmcs_cb(void *c){
- (void)c;return !host_pool.bsp.host.cpu.active||lvh_release_vmcs(&host_pool.bsp.host);
+ (void)c;
+ if(!host_pool.bsp.host.cpu.active)return true;
+ if(syle_vmx_backend_owns_vmcs_page(host_pool.bsp.host.vmcs.page)){
+  host_pool.bsp.host.ready=false;
+  host_pool.bsp.host.vmcs.detached=true;
+  host_pool.bsp.host.vmcs.page=0;
+  host_pool.bsp.host.vmcs.borrowed=false;
+  return true;
+ }
+ return lvh_release_vmcs(&host_pool.bsp.host);
 }
 #if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_WINDOWS_EXIT_PROFILE) && defined(SYLE_HOST_PARALLEL)
 static bool fmg_detach_msr_lists_cb(void *c){

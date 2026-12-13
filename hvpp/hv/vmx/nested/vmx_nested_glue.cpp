@@ -1,4 +1,5 @@
 #include "vmx_nested_glue.h"
+#include "../../hvcpu.hpp"
 #include "../../../support/diag.hpp"
 #include "vmx_nested_runtime.h"
 #include "nested_vmx.h"
@@ -14,8 +15,16 @@ namespace {
  __builtin_trap();
 }
 
+static syle::hvcpu *nested_hvcpu(const vmx_nested_glue *g,const nested_l1_context *ctx){
+ if(!g||!g->hv_cpus||!g->cpus||!ctx||ctx<g->cpus)return nullptr;
+ const auto idx=static_cast<unsigned>(ctx-g->cpus);
+ if(idx>=g->cpu_count)return nullptr;
+ return static_cast<syle::hvcpu *>(g->hv_cpus[idx]);
+}
+
 static void nested_drop_cpu(const vmx_nested_glue *g){
  struct nested_l1_context *ctx=(*g->current);
+ if(auto *hc=nested_hvcpu(g,ctx))(void)hc->drain_nested_l2();
  if(ctx->cpu.page&&(!g->io->clear_vmcs(ctx->cpu.page)||
     !g->io->release_page(0,ctx->cpu.page)))glue_fatal(g);
  ctx->cpu={};
@@ -317,7 +326,9 @@ static bool nested_run_entry(const vmx_nested_glue *g){
   for(unsigned i=0;i<sizeof host_fields/sizeof *host_fields;i++)
    if(!g->io->wr(host_fields[i],host_values[i]))goto done;
   uint64_t mg=0,mh=0;
-  if(g->io->msr_list&&g->io->msr_list((unsigned)(ctx-g->cpus),&mg,&mh)){
+  syle::hvcpu *hc=nested_hvcpu(g,ctx);
+  if(!(hc&&hc->bound_pcpu()>=0&&hc->on_bound_pcpu())&&
+     g->io->msr_list&&g->io->msr_list((unsigned)(ctx-g->cpus),&mg,&mh)){
    if(!g->io->wr(0x2006,mg)||!g->io->wr(0x2008,mh)||!g->io->wr(0x200a,mg))goto done;
   }
  }
@@ -370,7 +381,9 @@ static bool nested_run_entry(const vmx_nested_glue *g){
    if(!nvmx_peek(&ctx->vmcs,f,&v))goto done;
   if(g->io->msr_list&&(f==0x400e||f==0x4010||f==0x4014)){
    uint64_t mg=0,mh=0;
-   if(g->io->msr_list((unsigned)(ctx-g->cpus),&mg,&mh))v=LVS_MSR_COUNT;
+   syle::hvcpu *hc=nested_hvcpu(g,ctx);
+   if(!(hc&&hc->bound_pcpu()>=0&&hc->on_bound_pcpu())&&
+      g->io->msr_list((unsigned)(ctx-g->cpus),&mg,&mh))v=LVS_MSR_COUNT;
   }
   /* Event delivery, the timer and hardware-saved MSRs may have changed
    * outside the reflected VMCS12 state. Always refresh those fields. */
@@ -472,10 +485,33 @@ static bool nested_execute_slice(const vmx_nested_glue *g){
     if(!nested_preempt_ticks(g,ctx,&ticks)||!g->io->wr(0x482e,ticks))break;
    }
    ctx->l1_native->resume=ctx->cpu.launched;
-   outcome=g->io->enter(ctx,attempt==0);
+   if(auto *hc=nested_hvcpu(g,ctx); hc&&hc->bound_pcpu()>=0){
+    const uint64_t l1_gpa=(ctx->vmcs.current!=NVMX_NONE)?ctx->vmcs.current:ctx->vmcs.vmcs_region;
+    if(!hc->nested_l2_active()&&hc->enter_nested_l2(l1_gpa,ctx->cpu.page,false,0)!=syle::hv_status::ok){
+     ctx->l1_native->resume=previous_resume;
+     break;
+    }
+    if(!hc->on_bound_pcpu()){
+     outcome=g->io->enter(ctx,attempt==0);
+    }else{
+     syle::hv_exit l2_exit{};
+     const auto rst=hc->run(l2_exit);
+     if(rst==syle::hv_status::unsupported){
+      outcome=g->io->enter(ctx,attempt==0);
+     }else if(rst==syle::hv_status::host_dirty){
+      if(ctx->l1_state)ctx->l1_state->host_dirty=true;
+      outcome=LVS_HOST_DIRTY;
+     }else{
+      outcome=(rst==syle::hv_status::ok)?LVS_EXIT:LVS_ENTRY_FAILED;
+      if(rst==syle::hv_status::ok&&ctx->l1_native)ctx->l1_native->entry_status=1;
+     }
+    }
+   }else{
+    outcome=g->io->enter(ctx,attempt==0);
+   }
    ctx->l1_native->resume=previous_resume;
   }
-  if(!g->io->host_safe())glue_fatal(g);
+  if(outcome==LVS_HOST_DIRTY||!g->io->host_safe())glue_fatal(g);
   if(outcome!=LVS_EXIT||ctx->l1_native->entry_status!=1){
    g->io->rd(0x4400,&ctx->entry.vm_instruction_error);break;
   }
@@ -721,6 +757,7 @@ done:
  }
  if(!reflect)g->io->rd(0x681e,&ctx->entry.exit_rip);
  if(!g->io->switch_vmcs(ctx->cpu.page,*ctx->l1_page))glue_fatal(g);
+ if(auto *hc=nested_hvcpu(g,ctx))(void)hc->drain_nested_l2();
  if(reflect)reflect=nested_reflect_host(g);
  if(!reflect){nested_drop_cpu(g);nested_drop_ept(g);}
  return reflect;
@@ -1104,6 +1141,7 @@ struct vmx_nested_glue syle_vm_nested_build_glue(const struct syle_nested_config
     g.ordering_cache = cfg->ordering_cache;
     g.virtual_timer = cfg->virtual_timer;
     g.yield_on_pause = cfg->yield_on_pause;
+    g.hv_cpus = cfg->hv_cpus;
     return g;
 }
 

@@ -100,6 +100,358 @@ static void init(machine &m, syle::vmm &root, lvs_state &bank) {
     assert(root.bind_cpu(0, &bank) && root.bind_cpu(0, &bank));
 }
 
+
+namespace {
+    struct phase_b_typed_backend {
+            static constexpr syle::hv_vendor vendor = syle::hv_vendor::intel_vmx;
+            struct cpu_state {
+                    uint32_t id{};
+                    int32_t pcpu{-1};
+                    uint64_t root_token{};
+                    syle::hv_gprs gprs{};
+                    syle::hv_xstate xstate{};
+                    uint64_t msrs[LVS_MSR_COUNT]{};
+            };
+            static inline uint32_t run_calls[2]{};
+            static inline bool fail_host_dirty{};
+            static inline uint32_t bind_calls{};
+            static inline uint32_t unbind_calls{};
+
+            static syle::hv_status probe(syle::hv_caps &c) noexcept {
+                c.vendor = vendor;
+                c.max_pcpus = 2u;
+                c.has_ept_npt = true;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status enable_pcpu(uint32_t) noexcept { return syle::hv_status::ok; }
+            static syle::hv_status disable_pcpu(uint32_t) noexcept { return syle::hv_status::ok; }
+            static syle::hv_status mmu_init(const syle::host_ops &, const syle::hv_caps &, uint16_t,
+                                            uint64_t &root_pa, uint64_t &root_token) noexcept {
+                root_pa = 0x100000ull;
+                root_token = 0x10001eull;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status mmu_destroy(uint64_t) noexcept { return syle::hv_status::ok; }
+            static syle::hv_status mmu_map(uint64_t, uint64_t, uint64_t, uint64_t, syle::mem_perm) noexcept {
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status mmu_unmap(uint64_t, uint64_t, uint64_t) noexcept { return syle::hv_status::ok; }
+            static syle::hv_status mmu_protect(uint64_t, uint64_t, uint64_t, syle::mem_perm) noexcept {
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status mmu_flush(uint16_t, uint64_t) noexcept { return syle::hv_status::ok; }
+            static syle::hv_status cpu_init(cpu_state &s, uint32_t id, uint64_t tok) noexcept {
+                s = {};
+                s.id = id;
+                s.pcpu = -1;
+                s.root_token = tok;
+                s.xstate.layout_version = syle::kHvXstateLayoutV1;
+                s.xstate.supported_mask = syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave;
+                s.xstate.xcr0 = 1u;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_destroy(cpu_state &s) noexcept {
+                if (s.pcpu >= 0)
+                    return syle::hv_status::busy;
+                s = {};
+                s.pcpu = -1;
+                return syle::hv_status::ok;
+            }
+            static inline void (*on_bind_hook)(void *) = nullptr;
+            static inline void *on_bind_ctx = nullptr;
+            static syle::hv_status cpu_bind(cpu_state &s, uint32_t pcpu) noexcept {
+                ++bind_calls;
+                if (on_bind_hook)
+                    on_bind_hook(on_bind_ctx);
+                s.pcpu = static_cast<int32_t>(pcpu);
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_unbind(cpu_state &s) noexcept {
+                ++unbind_calls;
+                s.pcpu = -1;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_get_regs(cpu_state &s, syle::hv_gprs &out) noexcept {
+                out = s.gprs;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_set_regs(cpu_state &s, const syle::hv_gprs &in) noexcept {
+                s.gprs = in;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_get_sregs(cpu_state &, syle::hv_sregs &out) noexcept {
+                out = {};
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_set_sregs(cpu_state &, const syle::hv_sregs &) noexcept {
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_get_msr(cpu_state &s, uint32_t msr, uint64_t &val) noexcept {
+                for (unsigned i = 0; i < LVS_MSR_COUNT; ++i) {
+                    if (lvs_msr_ids[i] == msr) {
+                        val = s.msrs[i];
+                        return syle::hv_status::ok;
+                    }
+                }
+                return syle::hv_status::unsupported;
+            }
+            static syle::hv_status cpu_set_msr(cpu_state &s, uint32_t msr, uint64_t val) noexcept {
+                for (unsigned i = 0; i < LVS_MSR_COUNT; ++i) {
+                    if (lvs_msr_ids[i] == msr) {
+                        s.msrs[i] = val;
+                        return syle::hv_status::ok;
+                    }
+                }
+                return syle::hv_status::unsupported;
+            }
+            static syle::hv_status cpu_get_xstate(cpu_state &s, syle::hv_xstate &out) noexcept {
+                out = s.xstate;
+                return syle::hv_status::ok;
+            }
+            static inline bool fail_set_xstate = false;
+            static inline syle::hv_status fail_set_xstate_status = syle::hv_status::invalid_arg;
+            static inline uint64_t last_run_xcr0 = 0;
+            static syle::hv_status cpu_set_xstate(cpu_state &s, const syle::hv_xstate &in) noexcept {
+                if (fail_set_xstate)
+                    return fail_set_xstate_status;
+                s.xstate = in;
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_set_controls(cpu_state &, const syle::hv_cpu_controls &) noexcept {
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_inject_event(cpu_state &, const syle::hv_event &) noexcept {
+                return syle::hv_status::ok;
+            }
+            static syle::hv_status cpu_request_irq_window(cpu_state &, bool) noexcept { return syle::hv_status::ok; }
+            static syle::hv_status cpu_run(cpu_state &s, syle::hv_exit &out) noexcept {
+                if (s.pcpu < 0)
+                    return syle::hv_status::not_bound;
+                if (s.id < 2u)
+                    ++run_calls[s.id];
+                last_run_xcr0 = s.xstate.xcr0;
+                if (fail_host_dirty)
+                    return syle::hv_status::host_dirty;
+                s.gprs.rip = 0x4000u + static_cast<uint64_t>(s.id) * 0x100u;
+                s.gprs.rflags = 0x202u;
+                out = {};
+                out.reason = s.id == 0u ? syle::exit_reason::cpuid : syle::exit_reason::hlt;
+                out.raw_reason = s.id == 0u ? 10u : 12u;
+                out.insn_len = s.id == 0u ? 2u : 1u;
+                return syle::hv_status::ok;
+            }
+    };
+
+    void test_phase_b_bsp_ap_typed_run_and_xstate_equivalence() {
+        phase_b_typed_backend::run_calls[0] = 0;
+        phase_b_typed_backend::run_calls[1] = 0;
+        phase_b_typed_backend::bind_calls = 0;
+        phase_b_typed_backend::unbind_calls = 0;
+
+        syle::hv host_hv{};
+        syle::host_ops hops{};
+        assert(host_hv.init_backend<phase_b_typed_backend>(hops) == syle::hv_status::ok);
+        syle::hvmem stage2{};
+        assert(stage2.init(host_hv, 1u) == syle::hv_status::ok);
+
+        lvs_state bsp_bank{}, ap_bank{};
+        assert(lvs_init(&bsp_bank) && lvs_init(&ap_bank));
+
+        syle::vcpu bsp(0u, bsp_bank);
+        syle::vcpu ap(1u, ap_bank);
+        assert(bsp.attach_hv(host_hv, stage2) == syle::hv_status::ok);
+        assert(ap.attach_hv(host_hv, stage2) == syle::hv_status::ok);
+        assert(bsp.bind_pcpu(0u) == syle::hv_status::ok);
+        assert(ap.bind_pcpu(1u) == syle::hv_status::ok);
+
+        // Trapping legacy C-bank ops: proves vcpu::run_exit does NOT call legacy hvcpu::run(const lvs_ops*).
+        lvs_ops trap_ops{};
+        trap_ops.save_fx = [](void *, uint8_t *) -> bool { assert(false); return false; };
+        trap_ops.load_fx = [](void *, const uint8_t *) -> bool { assert(false); return false; };
+        trap_ops.read_msr = [](void *, uint32_t, uint64_t *) -> bool { assert(false); return false; };
+        trap_ops.write_msr = [](void *, uint32_t, uint64_t) -> bool { assert(false); return false; };
+        trap_ops.enter = [](void *) -> bool { assert(false); return false; };
+
+        // BSP (id=0, pcpu=0) and AP (id=1, pcpu=1) execute through hvcpu::run(hv_exit&).
+        const auto bsp_res = bsp.run_exit(0u, &trap_ops);
+        assert(bsp_res.status == LVS_EXIT && bsp_res.exit.reason == 10u && bsp_res.exit.rip == 0x4000u &&
+               bsp_res.exit.owner_cpu == 0u && phase_b_typed_backend::run_calls[0] == 1u);
+
+        const auto ap_res = ap.run_exit(1u, &trap_ops);
+        assert(ap_res.status == LVS_EXIT && ap_res.exit.reason == 12u && ap_res.exit.rip == 0x4100u &&
+               ap_res.exit.owner_cpu == 1u && phase_b_typed_backend::run_calls[1] == 1u);
+
+        // Direct run_typed path on both BSP and AP.
+        syle::hv_exit bsp_ex{}, ap_ex{};
+        assert(bsp.run_typed(bsp_ex) == syle::hv_status::ok && bsp_ex.reason == syle::exit_reason::cpuid);
+        assert(ap.run_typed(ap_ex) == syle::hv_status::ok && ap_ex.reason == syle::exit_reason::hlt);
+        assert(phase_b_typed_backend::run_calls[0] == 2u && phase_b_typed_backend::run_calls[1] == 2u);
+
+        // Equivalence proof: legacy read_extended/write_extended (lvs_image) == hv_xstate.fxsave + 6 lvs_msr_ids MSRs.
+        lvs_image legacy_in{};
+        for (size_t i = 0; i < syle::kHvXstateFxsaveBytes; ++i)
+            legacy_in.fx[i] = static_cast<uint8_t>((i * 13u + 5u) & 0xffu);
+        legacy_in.fx[512] = 3u;
+        for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
+            legacy_in.msr[i] = 0x90000000ull + i * 0x101u;
+        assert(bsp.hv_cpu()->write_extended(legacy_in));
+
+        syle::hv_xstate xs_in{};
+        xs_in.layout_version = syle::kHvXstateLayoutV1;
+        xs_in.supported_mask = syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave;
+        xs_in.xcr0 = 3u;
+        for (size_t i = 0; i < syle::kHvXstateFxsaveBytes; ++i)
+            xs_in.fxsave[i] = legacy_in.fx[i];
+        assert(bsp.hv_cpu()->set_xstate(xs_in) == syle::hv_status::ok);
+        for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
+            assert(bsp.hv_cpu()->set_msr(lvs_msr_ids[i], legacy_in.msr[i]) == syle::hv_status::ok);
+
+        lvs_image legacy_out{};
+        assert(bsp.hv_cpu()->read_extended(legacy_out));
+        syle::hv_xstate xs_out{};
+        assert(bsp.hv_cpu()->get_xstate(xs_out) == syle::hv_status::ok);
+        for (size_t i = 0; i < syle::kHvXstateFxsaveBytes; ++i)
+            assert(xs_out.fxsave[i] == legacy_out.fx[i]);
+        for (unsigned i = 0; i < LVS_MSR_COUNT; ++i) {
+            uint64_t val = 0;
+            assert(bsp.hv_cpu()->get_msr(lvs_msr_ids[i], val) == syle::hv_status::ok && val == legacy_out.msr[i]);
+        }
+
+        // Dirty-gated sync_native_xcr0 + mirror_native_xcr0:
+        // set_xstate mirrors to native.guest_xcr0, non-dirty native.guest_xcr0 does NOT clobber hv_xstate.xcr0,
+        // and XSETBV (guest_xcr0_dirty = true) is immediately reflected on read_register(CPU_XCR0) & get_xstate().
+        lvn_context xcr0_native{};
+        fbd_bank xcr0_dbg{};
+        xcr0_native.extra_cr4 = (1u << 18);
+        xcr0_native.guest_xcr0 = 1u;
+        assert(bsp.hv_cpu()->bind_native(&xcr0_native, &xcr0_dbg));
+        xs_in.xcr0 = 3u;
+        assert(bsp.hv_cpu()->set_xstate(xs_in) == syle::hv_status::ok);
+        assert(xcr0_native.guest_xcr0 == 3u && !xcr0_native.guest_xcr0_dirty);
+        xcr0_native.guest_xcr0 = 1u; // stale without dirty flag
+        assert(bsp.hv_cpu()->sync_native_xcr0() == syle::hv_status::ok);
+        syle::hv_xstate xcr0_chk{};
+        assert(bsp.hv_cpu()->get_xstate(xcr0_chk) == syle::hv_status::ok && xcr0_chk.xcr0 == 3u);
+        xcr0_native.guest_xcr0 = 1u;
+        xcr0_native.guest_xcr0_dirty = true; // simulated XSETBV exit
+        uint64_t reg_xcr0 = 0;
+        assert(bsp.hv_cpu()->read_register(CPU_XCR0, reg_xcr0) && reg_xcr0 == 1u && !xcr0_native.guest_xcr0_dirty);
+        assert(bsp.hv_cpu()->get_xstate(xcr0_chk) == syle::hv_status::ok && xcr0_chk.xcr0 == 1u);
+
+        // Round 9 regression: get_xstate() returning busy during bind_pcpu must NOT drop guest_xcr0_dirty.
+        xcr0_native.guest_xcr0 = 3u;
+        xcr0_native.guest_xcr0_dirty = true;
+        struct busy_xcr0_ctx {
+            syle::hvcpu *hc;
+            lvn_context *nat;
+            bool saw_busy;
+            bool dirty_kept;
+        } bctx{bsp.hv_cpu(), &xcr0_native, false, false};
+        phase_b_typed_backend::on_bind_ctx = &bctx;
+        phase_b_typed_backend::on_bind_hook = [](void *raw) {
+            auto *ctx = static_cast<busy_xcr0_ctx *>(raw);
+            syle::hv_xstate tmp{};
+            ctx->saw_busy = (ctx->hc->get_xstate(tmp) == syle::hv_status::busy);
+            ctx->dirty_kept = ctx->nat->guest_xcr0_dirty;
+        };
+        assert(bsp.bind_pcpu(1u) == syle::hv_status::ok);
+        phase_b_typed_backend::on_bind_hook = nullptr;
+        phase_b_typed_backend::on_bind_ctx = nullptr;
+        assert(bctx.saw_busy && bctx.dirty_kept && xcr0_native.guest_xcr0_dirty);
+        assert(bsp.hv_cpu()->get_xstate(xcr0_chk) == syle::hv_status::ok && xcr0_chk.xcr0 == 3u &&
+               !xcr0_native.guest_xcr0_dirty);
+        assert(bsp.bind_pcpu(0u) == syle::hv_status::ok);
+
+        // Round 10 regression: direct run_typed() must sync dirty guest_xcr0 before cpu_run,
+        // and both run_typed() and run_exit() must fail closed if XCR0 sync fails.
+        xcr0_native.guest_xcr0 = 1u;
+        xcr0_native.guest_xcr0_dirty = true;
+        syle::hv_exit direct_xcr0_exit{};
+        const uint32_t runs_before_sync = phase_b_typed_backend::run_calls[0];
+        assert(bsp.run_typed(direct_xcr0_exit) == syle::hv_status::ok);
+        assert(phase_b_typed_backend::run_calls[0] == runs_before_sync + 1u);
+        assert(phase_b_typed_backend::last_run_xcr0 == 1u && !xcr0_native.guest_xcr0_dirty);
+
+        xcr0_native.guest_xcr0 = 3u;
+        xcr0_native.guest_xcr0_dirty = true;
+        phase_b_typed_backend::fail_set_xstate = true;
+        assert(bsp.run_typed(direct_xcr0_exit) == syle::hv_status::invalid_arg);
+        assert(phase_b_typed_backend::run_calls[0] == runs_before_sync + 1u && xcr0_native.guest_xcr0_dirty);
+        phase_b_typed_backend::fail_set_xstate = false;
+        assert(bsp.hv_cpu()->sync_native_xcr0() == syle::hv_status::ok && !xcr0_native.guest_xcr0_dirty);
+
+        // Verify run_exit() (normal vcpu::run_impl path) also fails closed when sync_native_xcr0() fails.
+        lvs_state xfail_bank{};
+        xfail_bank.ready = true;
+        xfail_bank.guest_valid = true;
+        syle::vcpu xfail(0u, xfail_bank);
+        assert(xfail.attach_hv(host_hv, stage2) == syle::hv_status::ok);
+        assert(xfail.bind_pcpu(0u) == syle::hv_status::ok);
+        lvn_context xfail_nat{};
+        fbd_bank xfail_dbg{};
+        xfail_nat.extra_cr4 = (1u << 18);
+        xfail_nat.guest_xcr0 = 3u;
+        xfail_nat.guest_xcr0_dirty = true;
+        assert(xfail.hv_cpu()->bind_native(&xfail_nat, &xfail_dbg));
+        phase_b_typed_backend::fail_set_xstate = true;
+        phase_b_typed_backend::fail_set_xstate_status = syle::hv_status::unsupported;
+        const auto xcr0_fail_res = xfail.run_exit(0u, &trap_ops);
+        phase_b_typed_backend::fail_set_xstate = false;
+        phase_b_typed_backend::fail_set_xstate_status = syle::hv_status::invalid_arg;
+        assert(xcr0_fail_res.status == LVS_BAD_STATE && xfail.stopped());
+        assert(phase_b_typed_backend::run_calls[0] == runs_before_sync + 1u && xfail_nat.guest_xcr0_dirty);
+        assert(xfail.close());
+
+        // Round 12 regression: a typed vCPU that was bound and then unbound must fail closed on run_exit()
+        // rather than falling back to the legacy ops->enter branch.
+        lvs_state ub_bank{};
+        ub_bank.ready = true;
+        ub_bank.guest_valid = true;
+        syle::vcpu ub(0u, ub_bank);
+        assert(ub.attach_hv(host_hv, stage2) == syle::hv_status::ok);
+        assert(ub.bind_pcpu(0u) == syle::hv_status::ok);
+        assert(ub.unbind_pcpu() == syle::hv_status::ok && ub.hv_cpu()->bound_pcpu() < 0);
+        const auto ub_res = ub.run_exit(0u, &trap_ops);
+        assert(ub_res.status == LVS_BAD_STATE && !ub.stopped() && phase_b_typed_backend::run_calls[0] == runs_before_sync + 1u);
+        assert(ub.close());
+
+        // Cross-pCPU handoff for both BSP and AP, then clean release.
+        assert(bsp.bind_pcpu(1u) == syle::hv_status::ok && bsp.hv_cpu()->bound_pcpu() == 1);
+        assert(ap.bind_pcpu(0u) == syle::hv_status::ok && ap.hv_cpu()->bound_pcpu() == 0);
+        // Host restore failure (hv_status::host_dirty) must propagate to bank->host_dirty and LVS_HOST_DIRTY.
+        phase_b_typed_backend::fail_host_dirty = true;
+        const auto dirty_res = ap.run_exit(0u, &trap_ops);
+        phase_b_typed_backend::fail_host_dirty = false;
+        assert(dirty_res.status == LVS_HOST_DIRTY && ap_bank.host_dirty && ap.hv_cpu()->quarantined());
+        assert(!ap.close());
+        ap_bank.host_dirty = false;
+
+        // Direct run_typed() must also propagate hv_status::host_dirty into bank->host_dirty and stop the vCPU.
+        syle::hv_exit bsp_dirty_exit{};
+        phase_b_typed_backend::fail_host_dirty = true;
+        assert(bsp.run_typed(bsp_dirty_exit) == syle::hv_status::host_dirty);
+        phase_b_typed_backend::fail_host_dirty = false;
+        assert(bsp_bank.host_dirty && bsp.stopped() && bsp.hv_cpu()->quarantined());
+        // Round 11 regression: legacy hvcpu state/register/extended/run paths must reject while quarantined,
+        // even if bank->host_dirty is cleared.
+        bsp_bank.host_dirty = false;
+        assert(bsp.hv_cpu()->state_identity() == 0u);
+        uint64_t qreg = 0u;
+        lvs_image qimg{};
+        assert(!bsp.hv_cpu()->read_register(CPU_STAR, qreg));
+        assert(!bsp.hv_cpu()->write_register(CPU_STAR, 0u));
+        assert(!bsp.hv_cpu()->read_extended(qimg));
+        assert(!bsp.hv_cpu()->write_extended(qimg));
+        assert(bsp.hv_cpu()->run(&trap_ops) == LVS_BAD_STATE);
+        bsp_bank.host_dirty = true;
+        assert(!bsp.close());
+        bsp_bank.host_dirty = false;
+        assert(bsp.close() && ap.close());
+        assert(stage2.destroy(host_hv) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
+}  // namespace
+
 int main() {
     syle::vmm a, b;
     machine first{}, second{};
@@ -228,6 +580,7 @@ int main() {
     assert(a.call(1, SYLE_GUEST_DESTROY, g2, 0) == 0);
     assert(!retained->exc().pending() && !retained->idle().halted());
     assert(a.close_cpu(0, &banks[0]) && !a.irq().has_cpu(0) && a.irq().cpu_count() == 0 && a.shutdown() == 0);
+    test_phase_b_bsp_ap_typed_run_and_xstate_equivalence();
     std::puts(
         "vcpu/hvcpu: VM ownership, direct/ABI/external execution, stop/resume, failure retention, reentry and "
         "recreation PASS");

@@ -5,6 +5,7 @@
 #include "../hv/hv.hpp"
 #include "../hv/hvdev.hpp"
 #include "../hv/svm/svm_backend.hpp"
+#include "../hv/vmx/cpu_native.h"
 #include "../hv/vmx/vmx_backend.hpp"
 extern "C" {
 #include "../../hv/arch/x86/vmx/host.h"
@@ -924,12 +925,12 @@ namespace {
         assert(pool.invept_count == inv_before + 1u);
         assert(pool.last_space_id == 11u && pool.last_root_token == mem1.root_token());
 
-        // 6. Cross-comparison with legacy make_ept_mmu(vmx::ept&) on identical mapping sequence.
-        test_ept_page_pool legacy_pool{};
-        syle::vmx::ept legacy_ept{};
-        const syle::vmx::ept_caps lcaps{48u, true, true, true, true};
-        const hv_ept_pages lpages{
-            &legacy_pool,
+        // 6. Cross-comparison with direct vmx::ept on identical mapping sequence.
+        test_ept_page_pool ref_pool{};
+        syle::vmx::ept ref_ept{};
+        const syle::vmx::ept_caps rcaps{48u, true, true, true, true};
+        const hv_ept_pages rpages{
+            &ref_pool,
             [](void *raw, unsigned, uint64_t) noexcept -> uint64_t {
                 uint64_t hpa = 0;
                 void *va = nullptr;
@@ -941,8 +942,8 @@ namespace {
             test_ept_page_pool::map_hpa,
             test_ept_page_pool::owns_hpa,
         };
-        const syle::vmx::ept_control lctrl{
-            &legacy_pool,
+        const syle::vmx::ept_control rctrl{
+            &ref_pool,
             [](void *) noexcept { return true; },
             [](void *raw, uint64_t eptp) noexcept {
                 return test_ept_page_pool::broadcast_invept(raw, 11u, eptp);
@@ -957,16 +958,16 @@ namespace {
                 return true;
             },
         };
-        assert(legacy_ept.initialize(lcaps, lpages, lctrl));
-        auto legacy_mmu = syle::make_ept_mmu(legacy_ept);
-        assert(legacy_mmu.map(0x200000u, 0x400000u, 0x200000u, 3u, 6u, true) == syle::hv::mmu_rc::ok);
-        assert(legacy_mmu.prot(0x201000u, 0x1000u, 5u) == syle::hv::mmu_rc::ok);
-        syle::hv::mmu_map lm{};
-        assert(legacy_mmu.xlate(0x201000u, lm) == syle::hv::mmu_rc::ok);
+        assert(ref_ept.initialize(rcaps, rpages, rctrl));
+        assert(ref_ept.map(0x200000u, 0x400000u, 0x200000u, 3u, 6u, true) == HV_EPT_OK);
+        assert(ref_ept.protect(0x201000u, 0x1000u, 5u) == HV_EPT_OK);
+        hv_ept_mapping rm{};
+        assert(ref_ept.translate(0x201000u, rm) == HV_EPT_OK);
         assert(hv_ept_query(&view, 0x201000u, &m) == HV_EPT_OK);
-        assert(lm.hpa == m.hpa && lm.shift == m.page_shift && lm.perm == m.permissions && lm.mtype == m.memory_type);
-        assert(legacy_mmu.try_close());
-        assert(legacy_pool.free_count == legacy_pool.alloc_count);
+        assert(rm.hpa == m.hpa && rm.page_shift == m.page_shift && rm.permissions == m.permissions &&
+               rm.memory_type == m.memory_type);
+        assert(ref_ept.close());
+        assert(ref_pool.free_count == ref_pool.alloc_count);
 
         // 7. Teardown INVEPT failure -> quarantine -> retain pages & active_mems -> retry succeeds & frees all pages.
         // Also verify mem2 remains unaffected while mem1 is quarantined and destroyed.
@@ -1014,7 +1015,7 @@ namespace {
             bool fail_vmwrite{};
             bool fail_vmclear_on_active{};
 
-            static constexpr size_t kMaxFields = 64;
+            static constexpr size_t kMaxFields = 128;
             uint32_t field_ids[kMaxFields]{};
             uint64_t field_vals[kMaxFields]{};
             size_t field_count{};
@@ -1301,27 +1302,31 @@ namespace {
         // 4b. EPT quiescent/detached guards: refuse Stage-2 destroy while vCPU is bound/attached.
         assert(syle::vmx::backend::mmu_destroy(mem.root_pa()) == syle::hv_status::hw_fault);
 
-        // 5. Partial unbind failure (INVEPT fails after VMCLEAR) -> quarantine -> VMCS page release failure retains page & root borrow -> retry succeeds.
-        hw.fail_invept = true;
+        // 5. Unbind VMCLEAR failure (INVEPT decoupled from unbind per §7.2) -> quarantine -> retry VMCLEAR -> VMCS page release failure retains page & root borrow -> retry succeeds.
+        hw.fail_vmclear_on_active = true;
         const uint32_t vmclear_before_unbind = hw.vmclear_calls;
+        const uint32_t invept_before_unbind = hw.invept_calls;
         assert(slot->unbind_pcpu() == syle::hv_status::hw_fault);
         assert(slot->quarantined());
         assert(hw.vmclear_calls == vmclear_before_unbind + 1u);
+        assert(hw.invept_calls == invept_before_unbind);
         assert(slot->run(ex) == syle::hv_status::invalid_state);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::busy);
 
-        hw.fail_invept = false;
+        hw.fail_vmclear_on_active = false;
         hw.fail_release = true;
         assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::hw_fault);
         assert(slot.active() && slot->quarantined());
-        assert(hw.free_count == 0u);  // VMCS page retained for retry!
+        assert(hw.vmclear_calls == vmclear_before_unbind + 2u);  // Retry executed VMCLEAR once!
+        assert(hw.invept_calls == invept_before_unbind);        // Unbind/destroy never triggers mechanical INVEPT!
+        assert(hw.free_count == 0u);                            // VMCS page retained for retry!
         assert(mem.destroy(host_hv) == syle::hv_status::busy);  // Root borrow retained!
         assert(syle::vmx::backend::mmu_destroy(mem.root_pa()) == syle::hv_status::hw_fault);  // Still attached!
 
         hw.fail_release = false;
         assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
         assert(!slot.active());
-        assert(hw.vmclear_calls == vmclear_before_unbind + 1u);  // VMCLEAR not replayed on retry!
+        assert(hw.vmclear_calls == vmclear_before_unbind + 2u);  // VMCLEAR not replayed after clear succeeded!
 
         // 6. Clean teardown: hvmem -> disable_on_cpu -> unregister_pcpu -> shutdown_backend.
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
@@ -1661,6 +1666,1022 @@ namespace {
         other_host.shutdown_backend();
     }
 
+    void test_phase_a_cross_cpu_handoff_and_unconfirmed_quarantine() {
+        test_ept_page_pool ept_pool{};
+        test_vmx_pcpu_hw hw0{};
+        test_vmx_pcpu_hw hw1{};
+        lvh_context sess0{};
+        lvh_context sess1{};
+        lvh_ops vmx_ops0{};
+        lvh_ops vmx_ops1{};
+
+        auto init_ops = [](test_vmx_pcpu_hw &hw, lvh_ops &ops) {
+            ops.context = &hw;
+            ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                          test_vmx_pcpu_hw::mem_wb};
+            ops.physical_bits = 48u;
+            ops.intel_vmx = true;
+            ops.capture = test_vmx_pcpu_hw::capture;
+            ops.read_msr = test_vmx_pcpu_hw::read_msr;
+            ops.vmxon = test_vmx_pcpu_hw::vmxon;
+            ops.vmclear = test_vmx_pcpu_hw::vmclear;
+            ops.vmptrld = test_vmx_pcpu_hw::vmptrld;
+            ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
+            ops.invept = test_vmx_pcpu_hw::invept;
+            ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+        };
+        init_ops(hw0, vmx_ops0);
+        init_ops(hw1, vmx_ops1);
+
+        struct smp_sim {
+                test_ept_page_pool *ept_pool{};
+                uint32_t current{0};
+                bool return_offline_on_1{false};
+                bool timeout_on_0{false};
+                bool retired{false};
+                uint64_t last_unconfirmed_token{0};
+                uint32_t calls_on_0{0};
+                uint32_t calls_on_1{0};
+        } sim{&ept_pool};
+
+        syle::vmx::backend::pcpu_transport tr0{
+            &sess0, &vmx_ops0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter, syle::kHvXstateCapXcr0,
+        };
+        syle::vmx::backend::pcpu_transport tr1{
+            &sess1, &vmx_ops1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter, syle::kHvXstateCapXcr0,
+        };
+        assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
+        assert(syle::vmx::backend::register_pcpu(1u, tr1) == syle::hv_status::ok);
+
+        syle::host_ops ops{};
+        ops.pages = {&ept_pool, test_ept_page_pool::alloc_page, test_ept_page_pool::free_page};
+        ops.smp.ctx = &sim;
+        ops.smp.current_pcpu = [](void *c) noexcept -> uint32_t { return static_cast<smp_sim *>(c)->current; };
+        ops.smp.pcpu_count = [](void *) noexcept -> uint32_t { return 2u; };
+        ops.smp.broadcast_invept = [](void *c, uint16_t id, uint64_t tok) noexcept -> bool {
+            return test_ept_page_pool::broadcast_invept(static_cast<smp_sim *>(c)->ept_pool, id, tok);
+        };
+        ops.smp.call_on_pcpu = [](void *c, uint32_t target, bool (*fn)(void *) noexcept, void *fn_ctx,
+                                  uint64_t token) noexcept -> syle::smp_call_status {
+            auto &s = *static_cast<smp_sim *>(c);
+            if (target == 1u && s.return_offline_on_1)
+                return syle::smp_call_status::offline;
+            if (target == 0u && s.timeout_on_0) {
+                s.last_unconfirmed_token = token;
+                s.retired = false;
+                return syle::smp_call_status::timed_out_unconfirmed;
+            }
+            if (target == 0u)
+                ++s.calls_on_0;
+            else if (target == 1u)
+                ++s.calls_on_1;
+            const uint32_t saved = s.current;
+            s.current = target;
+            const bool ok = fn(fn_ctx);
+            s.current = saved;
+            return ok ? syle::smp_call_status::ok : syle::smp_call_status::failed;
+        };
+        ops.smp.is_call_retired = [](void *c, uint32_t target, uint64_t token) noexcept -> bool {
+            auto &s = *static_cast<smp_sim *>(c);
+            return target == 0u && token == s.last_unconfirmed_token && s.retired;
+        };
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
+
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 9u) == syle::hv_status::ok);
+        syle::hvcpu_slot slot{};
+        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+
+        // 1. Definitely-not-executed (offline) on initial bind -> rejects WITHOUT quarantine.
+        sim.return_offline_on_1 = true;
+        assert(slot->bind_pcpu(1u) == syle::hv_status::invalid_state);
+        assert(!slot->quarantined() && slot->bound_pcpu() == -1 && sim.calls_on_1 == 0u);
+        sim.return_offline_on_1 = false;
+
+        // 2. Initial bind on pCPU 0 (same-CPU direct path, single VMCS page allocated on hw0).
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(slot->bound_pcpu() == 0 && hw0.alloc_count == 2u && (hw1.alloc_count - hw1.free_count) == 1u);
+
+        // 3. Confirmed cross-CPU migration 0 -> 1: unbind on pCPU 0 (no INVEPT), then bind on pCPU 1 via call_on_pcpu.
+        const uint32_t invept0_before = hw0.invept_calls;
+        assert(slot->bind_pcpu(1u) == syle::hv_status::ok);
+        assert(slot->bound_pcpu() == 1 && sim.calls_on_1 == 1u);
+        assert(hw0.invept_calls == invept0_before);
+        // Single VMCS page ownership preserved (allocated once on hw0, never duplicated on hw1).
+        assert(hw0.alloc_count == 2u && (hw1.alloc_count - hw1.free_count) == 1u);
+
+        // 4. Migrate back 1 -> 0 via call_on_pcpu (current=1 so 0 is remote).
+        sim.current = 1u;
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(slot->bound_pcpu() == 0 && sim.calls_on_1 == 1u && sim.calls_on_0 == 1u);
+
+        // 5. Unconfirmed timeout during migration 0 -> 1 -> quarantine -> retain VMCS until is_call_retired!
+        sim.timeout_on_0 = true;
+        assert(slot->bind_pcpu(1u) == syle::hv_status::hw_fault);
+        assert(slot->quarantined());
+        assert(slot->bound_pcpu() == 0);  // Never published on pCPU 1!
+        syle::hv_exit ex{};
+        assert(slot->run(ex) == syle::hv_status::invalid_state);
+        assert(slot->bind_pcpu(1u) == syle::hv_status::invalid_state);
+
+        // While unconfirmed callback is NOT retired, destroy_cpu must refuse to vmclear or free VMCS page!
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::hw_fault);
+        assert(slot.active() && hw0.free_count == 0u);
+
+        // Once old callback is confirmed retired and timeout cleared, destroy_cpu completes vmclear & frees VMCS page!
+        sim.retired = true;
+        sim.timeout_on_0 = false;
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(!slot.active());
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(1u) == syle::hv_status::ok);
+        assert(hw0.free_count == hw0.alloc_count && hw0.alloc_count == 2u);
+        assert(hw1.free_count == hw1.alloc_count && hw1.alloc_count == 2u);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(1u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+
+        // 6. Verify host_ops.pages.try_free_page fail-retryable VMCS ownership + initial-bind timed_out_unconfirmed.
+        struct try_pool {
+                alignas(4096) uint8_t page[4096]{};
+                uint32_t allocs{};
+                uint32_t frees{};
+                bool fail_free{false};
+        } tpool{};
+        hw0 = {};
+        sess0 = {};
+        sim = {};
+        sim.ept_pool = &ept_pool;
+        sim.current = 1u;  // Make pCPU 0 remote so initial bind goes through call_on_pcpu.
+        assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
+
+        syle::host_ops tops{};
+        tops.pages.ctx = &tpool;
+        tops.pages.alloc_page = [](void *c, uint64_t &hpa, void *&va) noexcept -> bool {
+            auto &tp_ref = *static_cast<try_pool *>(c);
+            hpa = 0x200000ull + static_cast<uint64_t>(tp_ref.allocs) * 4096ull;
+            va = tp_ref.page;
+            ++tp_ref.allocs;
+            return true;
+        };
+        tops.pages.free_page = [](void *c, uint64_t, void *) noexcept { ++static_cast<try_pool *>(c)->frees; };
+        tops.pages.try_free_page = [](void *c, uint64_t, void *) noexcept -> bool {
+            auto &tp_ref = *static_cast<try_pool *>(c);
+            if (tp_ref.fail_free)
+                return false;
+            ++tp_ref.frees;
+            return true;
+        };
+        tops.smp = ops.smp;
+        tops.smp.ctx = &sim;
+
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(tops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        // Temporarily switch to ept_pool-less single-level check: use direct cpu_init without EPT slot or mem.init:
+        // tpool handles all allocations (EPT root + tables + VMCS).
+        syle::hvmem tmem{};
+        assert(tmem.init(host_hv, 10u) == syle::hv_status::ok);
+        syle::hvcpu_slot tslot{};
+        assert(host_hv.make_cpu(tslot, 0u, tmem) == syle::hv_status::ok);
+
+        sim.timeout_on_0 = true;
+        assert(tslot->bind_pcpu(0u) == syle::hv_status::hw_fault);
+        assert(tslot->quarantined() && tslot->bound_pcpu() == -1);
+        assert(syle::hv::destroy_cpu(tslot, tmem) == syle::hv_status::hw_fault);
+
+        sim.retired = true;
+        sim.timeout_on_0 = false;
+        tpool.fail_free = true;
+        assert(syle::hv::destroy_cpu(tslot, tmem) == syle::hv_status::hw_fault);
+        assert(tslot.active() && tslot->quarantined());
+
+        tpool.fail_free = false;
+        assert(syle::hv::destroy_cpu(tslot, tmem) == syle::hv_status::ok);
+        assert(!tslot.active());
+        assert(tmem.destroy(host_hv) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(tpool.frees == tpool.allocs && tpool.allocs == 2u);  // EPT root + VMCS both freed via try_free_page!
+        assert(hw0.alloc_count == 1u && hw0.free_count == 1u);       // hw0 only held VMXON page!
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
+
+
+    void test_phase_b_xstate_msr_swap_nested_and_run_guards() {
+        test_vmx_pcpu_hw hw0{};
+        test_vmx_pcpu_hw hw1{};
+        lvh_context sess0{};
+        lvh_context sess1{};
+        lvh_ops ops0{};
+        lvh_ops ops1{};
+
+        auto init_ops = [](test_vmx_pcpu_hw &hw, lvh_ops &ops) {
+            ops.context = &hw;
+            ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                          test_vmx_pcpu_hw::mem_wb};
+            ops.physical_bits = 48u;
+            ops.intel_vmx = true;
+            ops.capture = test_vmx_pcpu_hw::capture;
+            ops.read_msr = test_vmx_pcpu_hw::read_msr;
+            ops.vmxon = test_vmx_pcpu_hw::vmxon;
+            ops.vmclear = test_vmx_pcpu_hw::vmclear;
+            ops.vmptrld = test_vmx_pcpu_hw::vmptrld;
+            ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
+            ops.invept = test_vmx_pcpu_hw::invept;
+            ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+        };
+        init_ops(hw0, ops0);
+        init_ops(hw1, ops1);
+
+        auto field_val = [](const test_vmx_pcpu_hw &hw, uint32_t field) -> uint64_t {
+            for (size_t k = 0; k < hw.field_count; ++k) {
+                if (hw.field_ids[k] == field)
+                    return hw.field_vals[k];
+            }
+            return UINT64_MAX;
+        };
+
+        struct run_guard_ctx {
+                test_vmx_pcpu_hw *hw{};
+                syle::hvcpu *active_cpu{};
+                uint32_t enter_count{};
+                bool verify_running_guards{};
+        };
+        run_guard_ctx rctx0{&hw0, nullptr, 0u, false};
+        run_guard_ctx rctx1{&hw1, nullptr, 0u, false};
+
+        auto guarded_enter = [](void *raw) noexcept -> bool {
+            auto &rc = *static_cast<run_guard_ctx *>(raw);
+            ++rc.enter_count;
+            if (rc.verify_running_guards && rc.active_cpu) {
+                syle::hv_xstate tmp_xs{};
+                assert(rc.active_cpu->get_xstate(tmp_xs) == syle::hv_status::busy);
+                tmp_xs.supported_mask = syle::kHvXstateCapXcr0;
+                tmp_xs.xcr0 = 3u;
+                assert(rc.active_cpu->set_xstate(tmp_xs) == syle::hv_status::busy);
+                syle::hv_msr_swap_entry ent{0xc0000081u, 0u, 0x1234u};
+                assert(rc.active_cpu->set_msr_swap_list(&ent, 1u, nullptr, 0u) == syle::hv_status::busy);
+                assert(rc.active_cpu->bind_pcpu(1u) == syle::hv_status::busy);
+                assert(rc.active_cpu->unbind_pcpu() == syle::hv_status::busy);
+                assert(rc.active_cpu->enter_nested_l2(0x400000u, 0x500000u, false, 0u) == syle::hv_status::busy);
+                assert(rc.active_cpu->drain_nested_l2() == syle::hv_status::busy);
+                syle::hv_exit nested_ex{};
+                assert(rc.active_cpu->run(nested_ex) == syle::hv_status::busy);
+            }
+            return test_vmx_pcpu_hw::enter(rc.hw);
+        };
+        auto guarded_vmread = [](void *raw, uint32_t field, uint64_t *out) noexcept -> bool {
+            return test_vmx_pcpu_hw::vmread(static_cast<run_guard_ctx *>(raw)->hw, field, out);
+        };
+
+        // Heterogeneous pCPU capabilities: pCPU 0 supports XCR0|FXSAVE|XSS; pCPU 1 supports only XCR0|FXSAVE.
+        syle::vmx::backend::pcpu_transport tr0{
+            &sess0, &ops0, &rctx0, guarded_vmread, guarded_enter,
+            syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave | syle::kHvXstateCapXss};
+        syle::vmx::backend::pcpu_transport tr1{
+            &sess1, &ops1, &rctx1, guarded_vmread, guarded_enter,
+            syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave};
+        assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
+        assert(syle::vmx::backend::register_pcpu(1u, tr1) == syle::hv_status::ok);
+
+        struct page_pool {
+                alignas(4096) uint8_t pages[16][4096]{};
+                uint32_t allocs{};
+                uint32_t frees{};
+                bool fail_free{false};
+                uint64_t last_pa{};
+                void *last_va{};
+        } pool{};
+
+        syle::host_ops hops{};
+        hops.pages.ctx = &pool;
+        hops.pages.alloc_page = [](void *c, uint64_t &hpa, void *&va) noexcept -> bool {
+            auto &pp = *static_cast<page_pool *>(c);
+            if (pp.allocs >= 16u)
+                return false;
+            hpa = 0x400000ull + static_cast<uint64_t>(pp.allocs) * 4096ull;
+            va = pp.pages[pp.allocs];
+            pp.last_pa = hpa;
+            pp.last_va = va;
+            ++pp.allocs;
+            return true;
+        };
+        hops.pages.free_page = [](void *c, uint64_t, void *) noexcept { ++static_cast<page_pool *>(c)->frees; };
+        hops.pages.try_free_page = [](void *c, uint64_t, void *) noexcept -> bool {
+            auto &pp = *static_cast<page_pool *>(c);
+            if (pp.fail_free)
+                return false;
+            ++pp.frees;
+            return true;
+        };
+
+        hops.smp.broadcast_invept = [](void *, uint16_t, uint64_t) noexcept { return true; };
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
+
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 20u) == syle::hv_status::ok);
+        syle::hvcpu_slot slot{};
+        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+
+        // 1. hv_xstate: layout version, architectural FXSAVE reset, validation & unsupported checks.
+        syle::hv_xstate xs{};
+        assert(slot->get_xstate(xs) == syle::hv_status::ok);
+        assert(xs.layout_version == syle::kHvXstateLayoutV1 && xs.reserved == 0u);
+        assert(xs.xcr0 == 1u && xs.xss == 0u);
+        assert(xs.fxsave[0] == 0x7fu && xs.fxsave[1] == 0x03u && xs.fxsave[24] == 0x80u && xs.fxsave[25] == 0x1fu);
+
+        auto bad_ver = xs;
+        bad_ver.layout_version = 99u;
+        assert(slot->set_xstate(bad_ver) == syle::hv_status::invalid_arg);
+
+        auto bad_xcr0 = xs;
+        bad_xcr0.supported_mask = syle::kHvXstateCapXcr0;
+        bad_xcr0.xcr0 = 0u;  // Bit 0 (x87) is architecturally required.
+        assert(slot->set_xstate(bad_xcr0) == syle::hv_status::invalid_arg);
+
+        auto bad_cap = xs;
+        bad_cap.supported_mask = syle::kHvXstateCapXcr0 | (1ull << 60);
+        assert(slot->set_xstate(bad_cap) == syle::hv_status::unsupported);
+
+        auto bad_xss_no_cap = xs;
+        bad_xss_no_cap.supported_mask = syle::kHvXstateCapXcr0;
+        bad_xss_no_cap.xss = 0x100u;
+        assert(slot->set_xstate(bad_xss_no_cap) == syle::hv_status::unsupported);
+
+        // Bind to pCPU 0 (which supports XSS) and enable XSS + custom FXSAVE bytes.
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        syle::hv_xstate xs_full{};
+        xs_full.layout_version = syle::kHvXstateLayoutV1;
+        xs_full.supported_mask = syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave | syle::kHvXstateCapXss;
+        xs_full.xcr0 = 0x7u;
+        xs_full.xss = 0x100u;
+        for (size_t idx = 0; idx < syle::kHvXstateFxsaveBytes; ++idx)
+            xs_full.fxsave[idx] = static_cast<uint8_t>((idx * 7u + 3u) & 0xffu);
+        assert(slot->set_xstate(xs_full) == syle::hv_status::ok);
+
+        // Attempt to migrate to incompatible pCPU 1 (no XSS): must reject WITHOUT unbinding or quarantining!
+        assert(slot->bind_pcpu(1u) == syle::hv_status::unsupported);
+        assert(slot->bound_pcpu() == 0 && !slot->quarantined());
+
+        // Drop XSS requirement -> migration to pCPU 1 succeeds and preserves FXSAVE + XCR0 roundtrip!
+        xs_full.supported_mask = syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave;
+        xs_full.xss = 0u;
+        assert(slot->set_xstate(xs_full) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(1u) == syle::hv_status::ok);
+        assert(slot->bound_pcpu() == 1);
+        syle::hv_xstate xs_rb{};
+        assert(slot->get_xstate(xs_rb) == syle::hv_status::ok);
+        assert(xs_rb.xcr0 == 0x7u && xs_rb.xss == 0u);
+        for (size_t idx = 0; idx < syle::kHvXstateFxsaveBytes; ++idx)
+            assert(xs_rb.fxsave[idx] == static_cast<uint8_t>((idx * 7u + 3u) & 0xffu));
+        // On pCPU 1 (no XSS), setting XSS must explicitly fail with unsupported.
+        auto want_xss = xs_rb;
+        want_xss.supported_mask = syle::kHvXstateCapXcr0 | syle::kHvXstateCapXss;
+        want_xss.xss = 0x200u;
+        assert(slot->set_xstate(want_xss) == syle::hv_status::unsupported);
+
+        // 2. All 6 lvs_msr_ids MSRs + PAT + APIC_BASE roundtrip.
+        const uint32_t msrs[] = {0xc0000081u, 0xc0000082u, 0xc0000083u, 0xc0000084u,
+                                 0xc0000102u, 0xc0000103u, 0x00000277u, 0x0000001bu};
+        for (size_t idx = 0; idx < sizeof(msrs) / sizeof(msrs[0]); ++idx) {
+            const uint64_t val = 0x10000000ull + idx * 0x1111ull;
+            assert(slot->set_msr(msrs[idx], val) == syle::hv_status::ok);
+            uint64_t got = 0;
+            assert(slot->get_msr(msrs[idx], got) == syle::hv_status::ok && got == val);
+        }
+
+        // 3. Backend-owned MSR swap list: validation, deep-copy isolation, VMCS sync & migration.
+        assert(slot->set_msr_swap_list(nullptr, 1u, nullptr, 0u) == syle::hv_status::invalid_arg);
+        syle::hv_msr_swap_entry bad_res{0xc0000081u, 1u, 0x55u};
+        assert(slot->set_msr_swap_list(&bad_res, 1u, nullptr, 0u) == syle::hv_status::invalid_arg);
+        syle::hv_msr_swap_entry oversized[syle::kHvMaxMsrSwapEntries + 1u]{};
+        assert(slot->set_msr_swap_list(oversized, syle::kHvMaxMsrSwapEntries + 1u, nullptr, 0u) ==
+               syle::hv_status::invalid_arg);
+
+        {
+            syle::hv_msr_swap_entry entry_tmp[2] = {
+                {0xc0000081u, 0u, 0xaa00112233445566ull},
+                {0xc0000082u, 0u, 0xbb00112233445566ull},
+            };
+            syle::hv_msr_swap_entry exit_tmp[1] = {
+                {0xc0000102u, 0u, 0xcc00112233445566ull},
+            };
+            assert(slot->set_msr_swap_list(entry_tmp, 2u, exit_tmp, 1u) == syle::hv_status::ok);
+            // Immediately poison caller's temporary stack buffers to prove backend owns its own storage!
+            entry_tmp[0] = {0u, 0u, 0u};
+            entry_tmp[1] = {0u, 0u, 0u};
+            exit_tmp[0] = {0u, 0u, 0u};
+        }
+        // Verify VMCS fields on pCPU 1 and backend-owned hardware page contents.
+        assert(field_val(hw1, 0x4014u) == 2u);
+        assert(field_val(hw1, 0x400eu) == 1u);
+        const uint64_t msr_pa = field_val(hw1, 0x200au);
+        assert(msr_pa != 0u && field_val(hw1, 0x2006u) == msr_pa + 2048u);
+        auto *hw_entry = static_cast<const syle::hv_msr_swap_entry *>(pool.last_va);
+        assert(hw_entry[0].index == 0xc0000081u && hw_entry[0].value == 0xaa00112233445566ull);
+        assert(hw_entry[1].index == 0xc0000082u && hw_entry[1].value == 0xbb00112233445566ull);
+        auto *hw_exit = reinterpret_cast<const syle::hv_msr_swap_entry *>(
+            static_cast<const uint8_t *>(pool.last_va) + 2048u);
+        assert(hw_exit[0].index == 0xc0000102u && hw_exit[0].value == 0xcc00112233445566ull);
+
+        // Migrate back to pCPU 0: VMCS MSR swap fields must re-sync on pCPU 0 without re-allocating page.
+        const uint32_t allocs_before_mig = pool.allocs;
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(pool.allocs == allocs_before_mig);
+        assert(field_val(hw0, 0x200au) == msr_pa && field_val(hw0, 0x4014u) == 2u);
+        assert(field_val(hw0, 0x2006u) == msr_pa + 2048u && field_val(hw0, 0x400eu) == 1u);
+
+        // 4. Non-running concurrency rules during active hvcpu::run(hv_exit&).
+        rctx0.active_cpu = &slot.cpu();
+        rctx0.verify_running_guards = true;
+        hw0.next_exit_reason = 10u;  // CPUID
+        syle::hv_exit ex{};
+        assert(slot->run(ex) == syle::hv_status::ok);
+        assert(rctx0.enter_count == 1u && ex.reason == syle::exit_reason::cpuid && ex.raw_reason == 10u);
+        rctx0.verify_running_guards = false;
+
+        // 5. Nested VMCS boundary: separate L1 logical GPA, HW shadowing PA, L0 L2 exec VMCS PA; drain-before-migrate/destroy.
+        const uint64_t l1_exec_vmcs_pa = hw0.current_vmcs;
+        assert(slot->enter_nested_l2(0x700000u, l1_exec_vmcs_pa, false, 0u) == syle::hv_status::invalid_arg);
+        assert(slot->enter_nested_l2(0x700000u, 0x800123u, false, 0u) == syle::hv_status::invalid_arg);
+        assert(slot->enter_nested_l2(0x700000u, 0x800000u, true, 0x800000u) == syle::hv_status::invalid_arg);
+        assert(slot->enter_nested_l2(0x700000u, 0x800000u, true, 0x900000u) == syle::hv_status::ok);
+        assert(slot->nested_l2_active());
+
+        // While L2 is active, migrate/unbind/destroy must reject with busy WITHOUT quarantining!
+        assert(slot->bind_pcpu(1u) == syle::hv_status::busy && !slot->quarantined() && slot->bound_pcpu() == 0);
+        assert(slot->unbind_pcpu() == syle::hv_status::busy && !slot->quarantined() && slot->bound_pcpu() == 0);
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::busy && !slot->quarantined() && slot.active());
+
+        // drain_nested_l2() drains L2 -> migration and teardown succeed cleanly.
+        assert(slot->drain_nested_l2() == syle::hv_status::ok);
+        assert(!slot->nested_l2_active());
+        assert(slot->bind_pcpu(1u) == syle::hv_status::ok && slot->bound_pcpu() == 1);
+
+        // 6. Fail-retryable cleanup of backend-owned MSR swap page + VMCS page on destroy_cpu.
+        pool.fail_free = true;
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::hw_fault);
+        assert(slot.active() && slot->quarantined());
+        pool.fail_free = false;
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(!slot.active());
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(1u) == syle::hv_status::ok);
+        assert(pool.frees == pool.allocs && pool.allocs == 3u);  // EPT root + VMCS + MSR swap page!
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(1u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
+
+
+    void test_phase_a_borrowed_vmcs_single_ownership_and_unconfirmed_state() {
+        test_vmx_pcpu_hw hw0{};
+        test_vmx_pcpu_hw hw1{};
+        lvh_context sess0{};
+        lvh_context sess1{};
+        lvh_ops ops0{};
+        lvh_ops ops1{};
+        auto init_ops = [](test_vmx_pcpu_hw &hw, lvh_ops &ops) {
+            ops.context = &hw;
+            ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                          test_vmx_pcpu_hw::mem_wb};
+            ops.physical_bits = 48u;
+            ops.intel_vmx = true;
+            ops.capture = test_vmx_pcpu_hw::capture;
+            ops.read_msr = test_vmx_pcpu_hw::read_msr;
+            ops.vmxon = test_vmx_pcpu_hw::vmxon;
+            ops.vmclear = test_vmx_pcpu_hw::vmclear;
+            ops.vmptrld = test_vmx_pcpu_hw::vmptrld;
+            ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
+            ops.invept = test_vmx_pcpu_hw::invept;
+            ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+        };
+        init_ops(hw0, ops0);
+        init_ops(hw1, ops1);
+
+        syle::vmx::backend::pcpu_transport tr0{&sess0, &ops0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
+        syle::vmx::backend::pcpu_transport tr1{&sess1, &ops1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
+        assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
+        assert(syle::vmx::backend::register_pcpu(1u, tr1) == syle::hv_status::ok);
+
+        struct handoff_smp_state {
+                uint32_t current{0u};
+                bool timeout_next{false};
+                uint64_t pending_token{0u};
+                uint64_t retired_token{0u};
+        } smp{};
+
+        struct page_pool {
+                alignas(4096) uint8_t pages[16][4096]{};
+                uint32_t allocs{};
+                uint32_t frees{};
+        } pool{};
+
+        syle::host_ops hops{};
+        hops.pages.ctx = &pool;
+        hops.pages.alloc_page = [](void *c, uint64_t &hpa, void *&va) noexcept -> bool {
+            auto &pp = *static_cast<page_pool *>(c);
+            if (pp.allocs >= 16u)
+                return false;
+            hpa = 0x700000ull + static_cast<uint64_t>(pp.allocs) * 4096ull;
+            va = pp.pages[pp.allocs];
+            ++pp.allocs;
+            return true;
+        };
+        hops.pages.free_page = [](void *c, uint64_t, void *) noexcept {
+            ++static_cast<page_pool *>(c)->frees;
+        };
+        hops.pages.try_free_page = [](void *c, uint64_t, void *) noexcept -> bool {
+            ++static_cast<page_pool *>(c)->frees;
+            return true;
+        };
+        hops.smp.ctx = &smp;
+        hops.smp.current_pcpu = [](void *c) noexcept -> uint32_t {
+            return static_cast<const handoff_smp_state *>(c)->current;
+        };
+        hops.smp.pcpu_count = [](void *) noexcept -> uint32_t { return 2u; };
+        hops.smp.broadcast_invept = [](void *, uint16_t, uint64_t) noexcept -> bool { return true; };
+        hops.smp.call_on_pcpu = [](void *c, uint32_t, bool (*fn)(void *) noexcept, void *fn_ctx,
+                                   uint64_t token) noexcept -> syle::smp_call_status {
+            auto &st = *static_cast<handoff_smp_state *>(c);
+            if (st.timeout_next) {
+                st.timeout_next = false;
+                st.pending_token = token;
+                return syle::smp_call_status::timed_out_unconfirmed;
+            }
+            const bool ok = fn(fn_ctx);
+            st.retired_token = token;
+            return ok ? syle::smp_call_status::ok : syle::smp_call_status::failed;
+        };
+        hops.smp.is_call_retired = [](void *c, uint32_t, uint64_t token) noexcept -> bool {
+            const auto &st = *static_cast<const handoff_smp_state *>(c);
+            return token != 0u && st.retired_token == token;
+        };
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
+
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 91u) == syle::hv_status::ok);
+        syle::hvcpu_slot slot{};
+        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+
+        // 1. Single-ownership VMCS borrowing via vmx_session::rebind_borrowed:
+        //    zero duplicate allocation and zero duplicate VMCLEAR/VMPTRLD.
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        const uint64_t owned_vmcs = slot->vmcs_pa();
+        assert(owned_vmcs != 0u && syle::vmx::backend::owns_vmcs_page(owned_vmcs));
+        assert(syle_vmx_backend_owns_vmcs_page(owned_vmcs));
+
+        const uint32_t hw0_allocs_before = hw0.alloc_count;
+        const uint32_t hw0_frees_before = hw0.free_count;
+        const uint32_t hw0_vmclears_before = hw0.vmclear_calls;
+        const uint32_t hw0_vmptrlds_before = hw0.vmptrld_calls;
+        const uint32_t pool_allocs_before = pool.allocs;
+        const uint32_t pool_frees_before = pool.frees;
+
+        const syle_hv_guest_binding gb{
+            &mem,
+            mem.root_token(),
+            [](const void *, uint64_t) -> bool { return false; },
+            [](const void *, const lvp_caps *, lvp_plan *plan) -> bool {
+                plan->count = 1u;
+                plan->fields[0] = {0x681eu, 0x1000u};
+                return true;
+            },
+        };
+        assert(syle_hv_session_rebind_borrowed(&sess0, &gb, 0xffff800000001000ull, 0xffff800000002000ull,
+                                               owned_vmcs));
+        assert(sess0.vmcs.page == owned_vmcs && sess0.vmcs.borrowed && sess0.ready);
+        assert(hw0.alloc_count == hw0_allocs_before && pool.allocs == pool_allocs_before);
+        assert(hw0.vmclear_calls == hw0_vmclears_before && hw0.vmptrld_calls == hw0_vmptrlds_before);
+
+        // release_vmcs() on borrowed VMCS detaches without releasing the single owner's page.
+        assert(lvh_release_vmcs(&sess0));
+        assert(sess0.vmcs.page == 0u && !sess0.vmcs.borrowed && sess0.vmcs.detached);
+        assert(hw0.free_count == hw0_frees_before && pool.frees == pool_frees_before);
+        assert(syle::vmx::backend::owns_vmcs_page(owned_vmcs));
+
+        // Destroying hvcpu releases the single VMCS page exactly once.
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(!slot.active() && !syle::vmx::backend::owns_vmcs_page(owned_vmcs));
+        assert(pool.frees == pool_frees_before + 1u);
+
+        // 2. Unconfirmed remote MSR-swap update quarantines until retirement is observed.
+        assert(host_hv.make_cpu(slot, 1u, mem) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(1u) == syle::hv_status::ok && slot->bound_pcpu() == 1);
+        const syle::hv_msr_swap_entry entry{0xc0000102u, 0u, 0xfeedfaceull};
+        smp.timeout_next = true;
+        assert(slot->set_msr_swap_list(&entry, 1u, nullptr, 0u) == syle::hv_status::hw_fault);
+        assert(sess1.quarantined && slot->quarantined() && smp.pending_token != 0u);
+        assert(slot->set_msr_swap_list(&entry, 1u, nullptr, 0u) == syle::hv_status::invalid_state);
+        smp.retired_token = smp.pending_token;
+        smp.pending_token = 0u;
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(!slot.active() && !sess1.quarantined);
+
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(1u) == syle::hv_status::ok);
+        assert(pool.frees == pool.allocs);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(1u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
+
+
+    void test_r3_ap_vmcs_switch_and_native_xstate_run() {
+        test_vmx_pcpu_hw hw0{};
+        lvh_context sess0{};
+        struct switch_state {
+            test_vmx_pcpu_hw *hw{};
+            uint64_t current_vmcs{};
+            uint32_t switch_calls{};
+            bool fail_vmwrite{};
+            bool fail_switch{};
+        } sw{&hw0, 0u, 0u, false, false};
+
+        lvh_ops ops0{};
+        ops0.context = &sw;
+        ops0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                       test_vmx_pcpu_hw::mem_wb};
+        ops0.physical_bits = 48u;
+        ops0.intel_vmx = true;
+        ops0.capture = [](void *ctx, lvh_host *h) -> bool {
+            return test_vmx_pcpu_hw::capture(static_cast<switch_state *>(ctx)->hw, h);
+        };
+        ops0.read_msr = [](void *ctx, uint32_t m, uint64_t *v) -> bool {
+            return test_vmx_pcpu_hw::read_msr(static_cast<switch_state *>(ctx)->hw, m, v);
+        };
+        ops0.vmxon = [](void *ctx, uint64_t pa) -> bool {
+            return test_vmx_pcpu_hw::vmxon(static_cast<switch_state *>(ctx)->hw, pa);
+        };
+        ops0.vmclear = [](void *ctx, uint64_t pa) -> bool {
+            auto *s = static_cast<switch_state *>(ctx);
+            if (!test_vmx_pcpu_hw::vmclear(s->hw, pa))
+                return false;
+            if (s->current_vmcs == pa)
+                s->current_vmcs = 0u;
+            return true;
+        };
+        // Enforce vmx_native.cpp::load invariant: reject vmptrld when another VMCS is already current.
+        ops0.vmptrld = [](void *ctx, uint64_t pa) -> bool {
+            auto *s = static_cast<switch_state *>(ctx);
+            if (s->current_vmcs != 0u && s->current_vmcs != pa)
+                return false;
+            if (!test_vmx_pcpu_hw::vmptrld(s->hw, pa))
+                return false;
+            s->current_vmcs = pa;
+            return true;
+        };
+        ops0.vmwrite = [](void *ctx, uint32_t f, uint64_t v) -> bool {
+            auto *s = static_cast<switch_state *>(ctx);
+            if (s->fail_vmwrite)
+                return false;
+            return test_vmx_pcpu_hw::vmwrite(s->hw, f, v);
+        };
+        ops0.invept = [](void *ctx, uint64_t e) -> bool {
+            return test_vmx_pcpu_hw::invept(static_cast<switch_state *>(ctx)->hw, e);
+        };
+        ops0.vmxoff = [](void *ctx) -> bool {
+            return test_vmx_pcpu_hw::vmxoff(static_cast<switch_state *>(ctx)->hw);
+        };
+
+        struct native_xstate_harness {
+            switch_state *sw{};
+            uint64_t host_xcr0{1u};
+            uint64_t host_xstate_bv{1u};
+            uint8_t host_fx_tag{0xA5u};
+            uint64_t hw_xcr0{1u};
+            uint64_t hw_xstate_bv{1u};
+            uint8_t hw_fx_tag{0xA5u};
+            uint64_t hw_lstar{0xFFFF800000001000ull};
+            uint64_t host_lstar{0xFFFF800000001000ull};
+            uint32_t save_calls{};
+            uint32_t load_guest_calls{};
+            uint32_t load_host_calls{};
+            uint32_t enter_native_calls{};
+            bool fail_enter{};
+            bool fail_host_restore{};
+        } xh{&sw};
+
+        syle::vmx::backend::pcpu_transport tr0{};
+        tr0.session = &sess0;
+        tr0.ops = &ops0;
+        tr0.run_ctx = &xh;
+        tr0.vmread = [](void *, uint32_t field, uint64_t *out) noexcept -> bool {
+            if (field == 0x4402u) *out = 10u;
+            else if (field == 0x681eu) *out = 0x2000u;
+            else *out = 0u;
+            return true;
+        };
+        tr0.enter = nullptr;
+        tr0.enter_native = [](void *ctx) noexcept -> bool {
+            auto *h = static_cast<native_xstate_harness *>(ctx);
+            ++h->enter_native_calls;
+            assert(h->hw_xcr0 == 3u && h->hw_fx_tag == 0x5Au);
+            if (h->fail_enter)
+                return false;
+            h->hw_fx_tag = 0x7Cu;
+            return true;
+        };
+        tr0.current_vmcs = [](void *ctx) noexcept -> uint64_t {
+            return static_cast<native_xstate_harness *>(ctx)->sw->current_vmcs;
+        };
+        tr0.switch_vmcs = [](void *ctx, uint64_t from_pa, uint64_t to_pa) noexcept -> bool {
+            auto *s = static_cast<native_xstate_harness *>(ctx)->sw;
+            if (s->fail_switch || s->current_vmcs != from_pa || from_pa == to_pa)
+                return false;
+            ++s->switch_calls;
+            s->current_vmcs = to_pa;
+            return true;
+        };
+        tr0.xstate_save = nullptr;
+        tr0.xstate_load = nullptr;
+        assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
+
+        struct page_pool {
+            alignas(4096) uint8_t pages[16][4096]{};
+            uint32_t allocs{};
+            uint32_t frees{};
+        } pool{};
+
+        syle::host_ops hops{};
+        hops.pages.ctx = &pool;
+        hops.pages.alloc_page = [](void *c, uint64_t &hpa, void *&va) noexcept -> bool {
+            auto &pp = *static_cast<page_pool *>(c);
+            if (pp.allocs >= 16u)
+                return false;
+            hpa = 0x800000ull + static_cast<uint64_t>(pp.allocs) * 4096ull;
+            va = pp.pages[pp.allocs];
+            ++pp.allocs;
+            return true;
+        };
+        hops.pages.free_page = [](void *c, uint64_t, void *) noexcept {
+            ++static_cast<page_pool *>(c)->frees;
+        };
+        hops.pages.try_free_page = [](void *c, uint64_t, void *) noexcept -> bool {
+            ++static_cast<page_pool *>(c)->frees;
+            return true;
+        };
+        hops.smp.broadcast_invept = [](void *, uint16_t, uint64_t) noexcept -> bool { return true; };
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 92u) == syle::hv_status::ok);
+
+        // 1. Bind BSP vCPU (vcpu 0) on pCPU 0 -> current_vmcs becomes bsp_pa.
+        syle::hvcpu_slot bsp{};
+        assert(host_hv.make_cpu(bsp, 0u, mem) == syle::hv_status::ok);
+        assert(bsp->bind_pcpu(0u) == syle::hv_status::ok);
+        const uint64_t bsp_pa = bsp->vmcs_pa();
+        assert(bsp_pa != 0u && sw.current_vmcs == bsp_pa && sw.switch_calls == 0u);
+
+        // 2. Bind AP vCPU (vcpu 1) on the SAME pCPU 0 while bsp_pa is current:
+        //    must transition via switch_vmcs instead of failing in vmptrld!
+        syle::hvcpu_slot ap{};
+        assert(host_hv.make_cpu(ap, 1u, mem) == syle::hv_status::ok);
+        assert(ap->bind_pcpu(0u) == syle::hv_status::ok);
+        const uint64_t ap_pa = ap->vmcs_pa();
+        assert(ap_pa != 0u && ap_pa != bsp_pa && sw.current_vmcs == ap_pa && sw.switch_calls == 1u);
+
+        // 3. Rollback check: if sync_full_vmcs fails during a switch transition,
+        //    current_vmcs must be restored to prev_pa cleanly.
+        syle::hvcpu_slot ap2{};
+        assert(host_hv.make_cpu(ap2, 2u, mem) == syle::hv_status::ok);
+        sw.fail_vmwrite = true;
+        assert(ap2->bind_pcpu(0u) == syle::hv_status::hw_fault);
+        assert(sw.current_vmcs == ap_pa);
+        sw.fail_vmwrite = false;
+        assert(syle::hv::destroy_cpu(ap2, mem) == syle::hv_status::ok);
+
+        // 4. Native run without xstate hooks must return unsupported.
+        bsp->on_native_bound(reinterpret_cast<lvn_context *>(&xh));
+        syle::hv_exit ex{};
+        assert(bsp->run(ex) == syle::hv_status::unsupported);
+        assert(xh.enter_native_calls == 0u);
+
+        // Re-register pCPU 0 with xstate_save + xstate_load hooks.
+        assert(syle::hv::destroy_cpu(ap, mem) == syle::hv_status::ok);
+        assert(syle::hv::destroy_cpu(bsp, mem) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+
+        tr0.xstate_save = [](void *ctx, syle::hv_xstate *out) noexcept -> bool {
+            auto *h = static_cast<native_xstate_harness *>(ctx);
+            ++h->save_calls;
+            out->xcr0 = h->hw_xcr0;
+            out->xstate_bv = h->hw_xstate_bv;
+            out->fxsave[0] = h->hw_fx_tag;
+            return true;
+        };
+        tr0.xstate_load = [](void *ctx, const syle::hv_xstate *in, bool is_guest) noexcept -> bool {
+            auto *h = static_cast<native_xstate_harness *>(ctx);
+            if (is_guest) {
+                ++h->load_guest_calls;
+                h->hw_xcr0 = in->xcr0;
+                h->hw_xstate_bv = in->xstate_bv;
+                h->hw_fx_tag = in->fxsave[0];
+                return true;
+            }
+            ++h->load_host_calls;
+            if (h->fail_host_restore)
+                return false;
+            h->hw_xcr0 = h->host_xcr0;
+            h->hw_xstate_bv = in->xstate_bv;
+            h->hw_fx_tag = in->fxsave[0];
+            return true;
+        };
+        tr0.read_msr = [](void *ctx, uint32_t msr, uint64_t *out) noexcept -> bool {
+            auto *h = static_cast<native_xstate_harness *>(ctx);
+            *out = (msr == 0xc0000082u) ? h->hw_lstar : 0u;
+            return true;
+        };
+        tr0.write_msr = [](void *ctx, uint32_t msr, uint64_t val) noexcept -> bool {
+            auto *h = static_cast<native_xstate_harness *>(ctx);
+            if (msr == 0xc0000082u)
+                h->hw_lstar = val;
+            return true;
+        };
+        assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+
+        // Keep BOTH bsp and ap bound to pCPU 0 simultaneously during run().
+        assert(host_hv.make_cpu(bsp, 0u, mem) == syle::hv_status::ok);
+        assert(bsp->bind_pcpu(0u) == syle::hv_status::ok);
+        bsp->on_native_bound(reinterpret_cast<lvn_context *>(&xh));
+        const uint64_t bsp_pa2 = bsp->vmcs_pa();
+
+        assert(host_hv.make_cpu(ap, 1u, mem) == syle::hv_status::ok);
+        assert(ap->bind_pcpu(0u) == syle::hv_status::ok);
+        ap->on_native_bound(reinterpret_cast<lvn_context *>(&xh));
+        const uint64_t ap_pa2 = ap->vmcs_pa();
+        assert(sw.current_vmcs == ap_pa2);
+
+        syle::hv_xstate xs{};
+        xs.layout_version = syle::kHvXstateLayoutV1;
+        xs.supported_mask = syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave;
+        xs.xcr0 = 3u;
+        xs.xstate_bv = 2u;
+        xs.fxsave[0] = 0x5Au;
+        assert(bsp->set_xstate(xs) == syle::hv_status::ok);
+        assert(bsp->set_msr(0xc0000082u, 0xFFFF900000002000ull) == syle::hv_status::ok);
+        assert(ap->set_xstate(xs) == syle::hv_status::ok);
+
+        // Invalid xstate_bv must be rejected up front by set_xstate.
+        syle::hv_xstate bad_xs = xs;
+        bad_xs.xstate_bv = 4u;
+        assert(bsp->set_xstate(bad_xs) == syle::hv_status::invalid_arg);
+
+        // Single authoritative state check: backend_read_extended / backend_write_extended must reflect
+        // cpu.xstate (including 576B XSAVE header bytes 512..519) + msr, and reject invalid reserved bytes.
+        assert(bsp->has_typed_backend());
+        lvs_image ext{};
+        assert(bsp->backend_read_extended(ext));
+        assert(ext.fx[0] == 0x5Au && ext.fx[512] == 2u && ext.fx[520] == 0u &&
+               ext.msr[1] == 0xFFFF900000002000ull);
+        ext.fx[520] = 1u;
+        assert(!bsp->backend_write_extended(ext));
+        ext.fx[520] = 0u;
+        ext.fx[512] = 0x10u;
+        assert(!bsp->backend_write_extended(ext));
+        ext.fx[512] = 1u;
+        ext.fx[0] = 0x5Bu;
+        assert(bsp->backend_write_extended(ext));
+        syle::hv_xstate chk{};
+        assert(bsp->get_xstate(chk) == syle::hv_status::ok && chk.fxsave[0] == 0x5Bu && chk.xstate_bv == 1u);
+        ext.fx[0] = 0x5Au;
+        ext.fx[512] = 2u;
+        assert(bsp->backend_write_extended(ext));
+
+        // Running bsp while ap_pa2 is current on pCPU 0 must switch VMCS to bsp_pa2 first!
+        const uint32_t switches_before_bsp = sw.switch_calls;
+        assert(bsp->run(ex) == syle::hv_status::ok);
+        assert(sw.current_vmcs == bsp_pa2 && sw.switch_calls == switches_before_bsp + 1u);
+        assert(xh.enter_native_calls == 1u && xh.save_calls == 2u && xh.load_guest_calls == 1u &&
+               xh.load_host_calls == 1u);
+        assert(xh.hw_xcr0 == 1u && xh.hw_xstate_bv == 1u && xh.hw_fx_tag == 0xA5u &&
+               xh.hw_lstar == xh.host_lstar);
+        syle::hv_xstate after{};
+        assert(bsp->get_xstate(after) == syle::hv_status::ok && after.fxsave[0] == 0x7Cu &&
+               after.xcr0 == 3u && after.xstate_bv == 2u);
+
+        // Now run ap while bsp_pa2 is current -> must switch VMCS back to ap_pa2!
+        assert(ap->run(ex) == syle::hv_status::ok);
+        assert(sw.current_vmcs == ap_pa2 && sw.switch_calls == switches_before_bsp + 2u);
+
+        // Nested L2 run must target l2_exec_vmcs_pa, NOT clobber current_vmcs back to L1 bsp_pa2,
+        // NOT overwrite L1 cached RIP/RSP/RFLAGS, and reject set_msr_swap_list with busy!
+        syle::hv_gprs l1_gprs{};
+        l1_gprs.rip = 0x11223344ull;
+        l1_gprs.rsp = 0x55667788ull;
+        l1_gprs.rflags = 0x246ull;
+        assert(bsp->set_regs(l1_gprs) == syle::hv_status::ok);
+        syle::hv_event l1_ev{};
+        l1_ev.type = syle::event_type::ext_irq;
+        l1_ev.vector = 0x20u;
+        assert(bsp->inject_event(l1_ev) == syle::hv_status::ok);
+        constexpr uint64_t kL2ExecPa = 0x900000ull;
+        assert(bsp->enter_nested_l2(0x400000ull, kL2ExecPa, false, 0u) == syle::hv_status::ok);
+        sw.current_vmcs = kL2ExecPa;
+        const uint32_t switches_before_l2 = sw.switch_calls;
+        syle::hv_gprs dummy_gprs{};
+        assert(bsp->set_regs(dummy_gprs) == syle::hv_status::busy);
+        assert(bsp->set_msr_swap_list(nullptr, 0u, nullptr, 0u) == syle::hv_status::busy);
+        assert(bsp->set_xstate(xs) == syle::hv_status::ok);
+        assert(bsp->run(ex) == syle::hv_status::ok);
+        assert(sw.current_vmcs == kL2ExecPa && sw.switch_calls == switches_before_l2);
+        assert(bsp->drain_nested_l2() == syle::hv_status::ok);
+        syle::hv_gprs l1_after{};
+        assert(bsp->get_regs(l1_after) == syle::hv_status::ok);
+        assert(l1_after.rip == 0x11223344ull && l1_after.rsp == 0x55667788ull && l1_after.rflags == 0x246ull);
+
+        // run_with_enter (fast_enter override) must invoke override instead of default enter_native
+        // while preserving typed xstate/MSR save & restore.
+        static uint32_t custom_enter_calls = 0;
+        custom_enter_calls = 0;
+        auto custom_enter = +[](void *raw) -> bool {
+            auto *h = static_cast<native_xstate_harness *>(raw);
+            ++custom_enter_calls;
+            return h != nullptr;
+        };
+        const uint32_t native_before_override = xh.enter_native_calls;
+        assert(bsp->run_with_enter(ex, custom_enter) == syle::hv_status::ok);
+        assert(custom_enter_calls == 1u && xh.enter_native_calls == native_before_override);
+        assert(xh.hw_xcr0 == 1u && xh.hw_lstar == xh.host_lstar);
+
+
+        // Bidirectional hv_gprs <-> native_gpr[15] sync on set_regs / get_regs / run.
+        uint64_t native_gpr[15]{};
+        bsp->on_native_bound(reinterpret_cast<lvn_context *>(&xh), native_gpr);
+        syle::hv_gprs g_in{};
+        g_in.rax = 0x101ull;
+        g_in.rbx = 0x102ull;
+        g_in.rcx = 0x103ull;
+        g_in.rdx = 0x104ull;
+        g_in.rsi = 0x105ull;
+        g_in.rdi = 0x106ull;
+        g_in.rbp = 0x107ull;
+        g_in.r8 = 0x108ull;
+        g_in.r15 = 0x115ull;
+        g_in.rip = 0x4000ull;
+        assert(bsp->set_regs(g_in) == syle::hv_status::ok);
+        assert(native_gpr[0] == 0x101ull && native_gpr[1] == 0x102ull && native_gpr[2] == 0x103ull &&
+               native_gpr[3] == 0x104ull && native_gpr[4] == 0x105ull && native_gpr[5] == 0x106ull &&
+               native_gpr[6] == 0x107ull && native_gpr[7] == 0x108ull && native_gpr[14] == 0x115ull);
+        native_gpr[0] = 0x201ull;
+        native_gpr[14] = 0x215ull;
+        syle::hv_gprs g_out{};
+        assert(bsp->get_regs(g_out) == syle::hv_status::ok);
+        assert(g_out.rax == 0x201ull && g_out.r15 == 0x215ull);
+        xs.fxsave[0] = 0x5Au;
+        assert(bsp->set_xstate(xs) == syle::hv_status::ok);
+        native_gpr[2] = 0x303ull;
+        assert(bsp->run(ex) == syle::hv_status::ok);
+        bsp->on_native_bound(reinterpret_cast<lvn_context *>(&xh), nullptr);
+        g_out = {};
+        assert(bsp->get_regs(g_out) == syle::hv_status::ok && g_out.rcx == 0x303ull);
+
+        // Failed native entry must still restore host xstate and host MSRs.
+        xs.fxsave[0] = 0x5Au;
+        assert(bsp->set_xstate(xs) == syle::hv_status::ok);
+        xh.fail_enter = true;
+        assert(bsp->run(ex) == syle::hv_status::hw_fault);
+        assert(xh.hw_xcr0 == 1u && xh.hw_xstate_bv == 1u && xh.hw_fx_tag == 0xA5u &&
+               xh.hw_lstar == xh.host_lstar && !sess0.quarantined);
+        xh.fail_enter = false;
+
+        // Failed host xstate restore after guest exit must return host_dirty and quarantine both session and vCPU.
+        xh.fail_host_restore = true;
+        assert(bsp->run(ex) == syle::hv_status::host_dirty);
+        assert(sess0.quarantined && bsp->quarantined());
+        xh.fail_host_restore = false;
+        sess0.quarantined = false;
+
+
+        assert(syle::hv::destroy_cpu(ap, mem) == syle::hv_status::ok);
+        assert(syle::hv::destroy_cpu(bsp, mem) == syle::hv_status::ok);
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(pool.frees == pool.allocs);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
+
 }  // namespace
 
 int main() {
@@ -1674,6 +2695,618 @@ int main() {
     test_vmx_backend_pcpu_and_vcpu_vertical();
     test_hvmem_legacy_stage2_mutual_exclusion();
     test_hvdev_passthrough();
+    test_phase_a_cross_cpu_handoff_and_unconfirmed_quarantine();
+    test_phase_a_borrowed_vmcs_single_ownership_and_unconfirmed_state();
+    test_phase_b_xstate_msr_swap_nested_and_run_guards();
+    test_r3_ap_vmcs_switch_and_native_xstate_run();
+    {
+        // Round 7 regression: (1) atomic kStateTransition rejects re-entrant run()/bind_pcpu()/unbind_pcpu()
+        // during bind/unbind, and (2) msr_swap_call_fn rolls back partial VMCS writes (retryable) and
+        // quarantines on rollback failure.
+        struct r7_vmcs_harness {
+            uint64_t vmcs_fields[4]{};  // 0:0x200a, 1:0x4014, 2:0x2006, 3:0x400e
+            uint32_t fail_field{};
+            bool fail_rollback{};
+            bool in_fail_rollback{};
+            syle::hvcpu *reenter_cpu{};
+            bool saw_run_busy{};
+            bool saw_bind_busy{};
+            bool saw_unbind_busy{};
+            bool saw_typed_accessors_busy{};
+        };
+        static r7_vmcs_harness r7h{};
+        r7h = {};
+
+        struct page_pool {
+            alignas(4096) uint8_t pages[16][4096]{};
+            uint32_t allocs{};
+            uint32_t frees{};
+        } pool{};
+
+        test_vmx_pcpu_hw hw0{};
+        lvh_context sess0{};
+        lvh_ops ops0{};
+        ops0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                       test_vmx_pcpu_hw::mem_wb};
+        ops0.physical_bits = 48u;
+        ops0.intel_vmx = true;
+        ops0.context = &r7h;
+        static test_vmx_pcpu_hw *r7_hw = nullptr;
+        r7_hw = &hw0;
+        ops0.capture = [](void *, lvh_host *h) -> bool { return test_vmx_pcpu_hw::capture(r7_hw, h); };
+        ops0.read_msr = [](void *, uint32_t m, uint64_t *v) -> bool { return test_vmx_pcpu_hw::read_msr(r7_hw, m, v); };
+        ops0.vmxon = [](void *, uint64_t pa) -> bool { return test_vmx_pcpu_hw::vmxon(r7_hw, pa); };
+        ops0.vmclear = [](void *ctx, uint64_t pa) -> bool {
+            auto *h = static_cast<r7_vmcs_harness *>(ctx);
+            if (h && h->reenter_cpu) {
+                syle::hv_exit ex{};
+                h->saw_run_busy = (h->reenter_cpu->run(ex) == syle::hv_status::busy);
+                h->saw_bind_busy = (h->reenter_cpu->bind_pcpu(0u) == syle::hv_status::busy);
+                h->saw_unbind_busy = (h->reenter_cpu->unbind_pcpu() == syle::hv_status::busy);
+                syle::hv_gprs g{};
+                syle::hv_sregs sr{};
+                syle::hv_xstate xs{};
+                xs.supported_mask = syle::kHvXstateCapXcr0;
+                syle::hv_cpu_controls ctrl{};
+                syle::hv_event ev{};
+                uint64_t mval = 0u;
+                h->saw_typed_accessors_busy =
+                    (h->reenter_cpu->get_regs(g) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->set_regs(g) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->get_sregs(sr) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->set_sregs(sr) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->get_msr(0xc0000080u, mval) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->set_msr(0xc0000080u, 0u) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->get_xstate(xs) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->set_xstate(xs) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->set_msr_swap_list(nullptr, 0u, nullptr, 0u) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->set_controls(ctrl) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->inject_event(ev) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->request_irq_window(true) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->enter_nested_l2(0x1000u, 0x2000u) == syle::hv_status::busy) &&
+                    (h->reenter_cpu->drain_nested_l2() == syle::hv_status::busy);
+            }
+            return test_vmx_pcpu_hw::vmclear(r7_hw, pa);
+        };
+        ops0.vmptrld = [](void *, uint64_t pa) -> bool { return test_vmx_pcpu_hw::vmptrld(r7_hw, pa); };
+        ops0.vmwrite = [](void *ctx, uint32_t field, uint64_t val) -> bool {
+            auto *h = static_cast<r7_vmcs_harness *>(ctx);
+            if (h->fail_field != 0u && field == h->fail_field) {
+                h->in_fail_rollback = true;
+                return false;
+            }
+            if (h->in_fail_rollback && h->fail_rollback)
+                return false;
+            switch (field) {
+                case 0x200au: h->vmcs_fields[0] = val; break;
+                case 0x4014u: h->vmcs_fields[1] = val; break;
+                case 0x2006u: h->vmcs_fields[2] = val; break;
+                case 0x400eu: h->vmcs_fields[3] = val; break;
+                default: break;
+            }
+            return test_vmx_pcpu_hw::vmwrite(r7_hw, field, val);
+        };
+        ops0.invept = [](void *, uint64_t e) -> bool { return test_vmx_pcpu_hw::invept(r7_hw, e); };
+        ops0.vmxoff = [](void *) -> bool { return test_vmx_pcpu_hw::vmxoff(r7_hw); };
+
+        syle::vmx::backend::pcpu_transport t0{};
+        t0.session = &sess0;
+        t0.ops = &ops0;
+        assert(syle::vmx::backend::register_pcpu(0u, t0) == syle::hv_status::ok);
+
+        syle::host_ops hops{};
+        hops.pages.ctx = &pool;
+        hops.pages.alloc_page = [](void *c, uint64_t &hpa, void *&va) noexcept -> bool {
+            auto &pp = *static_cast<page_pool *>(c);
+            if (pp.allocs >= 16u)
+                return false;
+            hpa = 0x900000ull + static_cast<uint64_t>(pp.allocs) * 4096ull;
+            va = pp.pages[pp.allocs];
+            ++pp.allocs;
+            return true;
+        };
+        hops.pages.free_page = [](void *c, uint64_t, void *) noexcept {
+            ++static_cast<page_pool *>(c)->frees;
+        };
+        hops.pages.try_free_page = [](void *c, uint64_t, void *) noexcept -> bool {
+            ++static_cast<page_pool *>(c)->frees;
+            return true;
+        };
+        hops.smp.broadcast_invept = [](void *, uint16_t, uint64_t) noexcept -> bool { return true; };
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 93u) == syle::hv_status::ok);
+        syle::hvcpu_slot slot{};
+        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        auto *cpu = &slot.cpu();
+
+        // Verify kStateTransition rejects concurrent run/bind/unbind/typed accessors during bind_pcpu.
+        r7h.reenter_cpu = cpu;
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(r7h.saw_run_busy && r7h.saw_bind_busy && r7h.saw_unbind_busy && r7h.saw_typed_accessors_busy);
+        r7h.reenter_cpu = nullptr;
+
+        // Program valid MSR swap list (1 entry, 1 exit).
+        syle::hv_msr_swap_entry e1[2]{{0xc0000082u, 0u, 0x1111ull}, {0xc0000083u, 0u, 0x2222ull}};
+        assert(cpu->set_msr_swap_list(e1, 1u, e1, 1u) == syle::hv_status::ok);
+        const uint64_t orig_entry_pa = r7h.vmcs_fields[0];
+        const uint64_t orig_exit_pa = r7h.vmcs_fields[2];
+        assert(orig_entry_pa != 0u && r7h.vmcs_fields[1] == 1u && orig_exit_pa != 0u && r7h.vmcs_fields[3] == 1u);
+
+        // Partial vmwrite failure on 3rd field (0x2006) must roll back fields 0 & 1 and remain retryable.
+        r7h.fail_field = 0x2006u;
+        r7h.fail_rollback = false;
+        r7h.in_fail_rollback = false;
+        assert(cpu->set_msr_swap_list(e1, 2u, e1, 2u) == syle::hv_status::hw_fault);
+        assert(!sess0.quarantined);
+        assert(r7h.vmcs_fields[0] == orig_entry_pa && r7h.vmcs_fields[1] == 1u &&
+               r7h.vmcs_fields[2] == orig_exit_pa && r7h.vmcs_fields[3] == 1u);
+
+        // Retry after rollback succeeds.
+        r7h.fail_field = 0u;
+        r7h.in_fail_rollback = false;
+        assert(cpu->set_msr_swap_list(e1, 2u, e1, 2u) == syle::hv_status::ok);
+        assert(r7h.vmcs_fields[1] == 2u && r7h.vmcs_fields[3] == 2u);
+
+        // Partial vmwrite failure WITH rollback failure must quarantine session until destroy_cpu recovers it.
+        r7h.fail_field = 0x2006u;
+        r7h.fail_rollback = true;
+        r7h.in_fail_rollback = false;
+        assert(cpu->set_msr_swap_list(e1, 1u, e1, 1u) == syle::hv_status::hw_fault);
+        assert(sess0.quarantined && cpu->quarantined());
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::invalid_state);
+        {
+            syle::hv_gprs qg{};
+            syle::hv_sregs qsr{};
+            syle::hv_xstate qxs{};
+            qxs.supported_mask = syle::kHvXstateCapXcr0;
+            syle::hv_cpu_controls qctrl{};
+            syle::hv_event qev{};
+            assert(cpu->set_regs(qg) == syle::hv_status::invalid_state);
+            assert(cpu->set_sregs(qsr) == syle::hv_status::invalid_state);
+            assert(cpu->set_msr(0xc0000080u, 0u) == syle::hv_status::invalid_state);
+            assert(cpu->set_xstate(qxs) == syle::hv_status::invalid_state);
+            assert(cpu->set_msr_swap_list(e1, 1u, e1, 1u) == syle::hv_status::invalid_state);
+            assert(cpu->set_controls(qctrl) == syle::hv_status::invalid_state);
+            assert(cpu->inject_event(qev) == syle::hv_status::invalid_state);
+            assert(cpu->request_irq_window(true) == syle::hv_status::invalid_state);
+            assert(cpu->enter_nested_l2(0x1000u, 0x2000u) == syle::hv_status::invalid_state);
+        }
+        r7h.fail_field = 0u;
+        r7h.fail_rollback = false;
+        r7h.in_fail_rollback = false;
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(!sess0.quarantined);
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(pool.frees == pool.allocs);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
+    {
+        // Round 8 regression: cross-pCPU migration & unbind must reset native_resume = 0 after VMCLEAR
+        // and reprogram target pCPU VMCS host-state fields from target sess.host.
+        struct r8_host_rec {
+            uint64_t cs{};
+            uint64_t cr0{};
+            uint64_t cr3{};
+            uint64_t gs_base{};
+            uint64_t tr_base{};
+            uint64_t gdt_base{};
+            uint64_t idt_base{};
+            uint64_t guest_cr0{};
+            uint64_t guest_cr3{};
+            uint64_t guest_efer{};
+            uint64_t guest_cs_sel{};
+            uint64_t prim_ctrl{};
+            uint64_t sec_ctrl{};
+            uint32_t vmclear_calls{};
+            uint32_t fault_rebind_calls{};
+        };
+        static volatile uint64_t r8_fault_slots[2]{};
+        static lvn_context r8_nat{};
+        r8_nat = {};
+        static r8_host_rec rec[2]{};
+        rec[0] = {};
+        rec[1] = {};
+
+        struct page_pool {
+            alignas(4096) uint8_t pages[16][4096]{};
+            uint32_t allocs{};
+            uint32_t frees{};
+        } pool{};
+
+        test_vmx_pcpu_hw hw[2]{};
+        static test_vmx_pcpu_hw *r8_hw[2]{};
+        r8_hw[0] = &hw[0];
+        r8_hw[1] = &hw[1];
+        lvh_context sess[2]{};
+        lvh_ops ops[2]{};
+        static uint32_t active_pcpu = 0u;
+        active_pcpu = 0u;
+
+                static uint32_t r10_fail_vmread_field = 0u;
+        static bool r10_fail_switch_vmcs = false;
+        static bool r11_force_call_busy = false;
+        static uint64_t r10_cur_vmcs[2]{};
+        static uint32_t r10_vmclear_count[2]{};
+        static uint32_t r12_fail_vmwrite_field = 0u;
+        static uint32_t r12_fail_vmwrite_hits = 0u;
+        static uint32_t r12_force_call_busy_pcpu = UINT32_MAX;
+        static constexpr uint64_t kExtraPrimBits =
+            (UINT64_C(1) << 12) | (UINT64_C(1) << 19) | (UINT64_C(1) << 20) | (UINT64_C(1) << 25);
+        static constexpr uint64_t kExtraSecBits =
+            (UINT64_C(1) << 3) | (UINT64_C(1) << 5) | (UINT64_C(1) << 7) | (UINT64_C(1) << 12);
+        for (unsigned i = 0; i < 2u; ++i) {
+            ops[i].memory = {&hw[i], test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                             test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
+            ops[i].physical_bits = 48u;
+            ops[i].intel_vmx = true;
+            ops[i].context = reinterpret_cast<void *>(static_cast<uintptr_t>(i));
+            ops[i].capture = [](void *ctx, lvh_host *h) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                if (!test_vmx_pcpu_hw::capture(r8_hw[idx], h))
+                    return false;
+                h->cs = static_cast<uint16_t>(0x08u + idx * 0x10u);
+                h->cr0 = idx ? 0x80010033ull : 0x80050033ull;
+                h->cr3 = 0x100000ull * (idx + 1u);
+                h->gs_base = 0xffff800000001000ull + idx * 0x2000ull;
+                h->tr_base = 0xffff800000010000ull + idx * 0x1000ull;
+                h->gdt_base = 0xffff800000020000ull + idx * 0x1000ull;
+                h->idt_base = 0xffff800000030000ull + idx * 0x1000ull;
+                return true;
+            };
+            ops[i].read_msr = [](void *ctx, uint32_t m, uint64_t *v) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                if (m == 0xc0000101u) {
+                    *v = 0xffff800000001000ull + idx * 0x2000ull;
+                    return true;
+                }
+                return test_vmx_pcpu_hw::read_msr(r8_hw[idx], m, v);
+            };
+            ops[i].vmxon = [](void *ctx, uint64_t pa) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                return test_vmx_pcpu_hw::vmxon(r8_hw[idx], pa);
+            };
+            ops[i].vmclear = [](void *ctx, uint64_t pa) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                ++rec[idx].vmclear_calls;
+                return test_vmx_pcpu_hw::vmclear(r8_hw[idx], pa);
+            };
+            ops[i].vmptrld = [](void *ctx, uint64_t pa) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                return test_vmx_pcpu_hw::vmptrld(r8_hw[idx], pa);
+            };
+            ops[i].vmwrite = [](void *ctx, uint32_t field, uint64_t val) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                if (r12_fail_vmwrite_field != 0u &&
+                    (field == r12_fail_vmwrite_field ||
+                     (r12_fail_vmwrite_field == 0xffffffffu && (field == 0x401eu || (field == 0x4002u && r12_fail_vmwrite_hits++ > 0u)))))
+                    return false;
+                switch (field) {
+                    case 0x0c02u: rec[idx].cs = val; break;
+                    case 0x6c00u: rec[idx].cr0 = val; break;
+                    case 0x6c02u: rec[idx].cr3 = val; break;
+                    case 0x6c08u: rec[idx].gs_base = val; break;
+                    case 0x6c0au: rec[idx].tr_base = val; break;
+                    case 0x6c0cu: rec[idx].gdt_base = val; break;
+                    case 0x6c0eu: rec[idx].idt_base = val; break;
+                    case 0x6800u: rec[idx].guest_cr0 = val; break;
+                    case 0x6802u: rec[idx].guest_cr3 = val; break;
+                    case 0x2806u: rec[idx].guest_efer = val; break;
+                    case 0x0802u: rec[idx].guest_cs_sel = val; break;
+                    case 0x4002u: rec[idx].prim_ctrl = val; break;
+                    case 0x401eu: rec[idx].sec_ctrl = val; break;
+                    default: break;
+                }
+                return test_vmx_pcpu_hw::vmwrite(r8_hw[idx], field, val);
+            };
+            ops[i].invept = [](void *ctx, uint64_t e) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                return test_vmx_pcpu_hw::invept(r8_hw[idx], e);
+            };
+            ops[i].vmxoff = [](void *ctx) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                return test_vmx_pcpu_hw::vmxoff(r8_hw[idx]);
+            };
+
+            syle::vmx::backend::pcpu_transport tr{};
+            tr.session = &sess[i];
+            tr.ops = &ops[i];
+            tr.run_ctx = reinterpret_cast<void *>(static_cast<uintptr_t>(i));
+            r10_fail_vmread_field = 0u;
+            r10_fail_switch_vmcs = false;
+            r11_force_call_busy = false;
+            r12_fail_vmwrite_field = 0u;
+            r12_fail_vmwrite_hits = 0u;
+            r12_force_call_busy_pcpu = UINT32_MAX;
+            r10_cur_vmcs[i] = 0u;
+            r10_vmclear_count[i] = 0u;
+            ops[i].vmclear = [](void *ctx, uint64_t pa) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                ++r10_vmclear_count[idx];
+                if (r10_cur_vmcs[idx] == pa)
+                    r10_cur_vmcs[idx] = 0u;
+                return test_vmx_pcpu_hw::vmclear(r8_hw[idx], pa);
+            };
+            ops[i].vmptrld = [](void *ctx, uint64_t pa) -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                if (!test_vmx_pcpu_hw::vmptrld(r8_hw[idx], pa))
+                    return false;
+                r10_cur_vmcs[idx] = pa;
+                return true;
+            };
+            tr.current_vmcs = [](void *ctx) noexcept -> uint64_t {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                return r10_cur_vmcs[idx];
+            };
+            tr.switch_vmcs = [](void *ctx, uint64_t, uint64_t to_pa) noexcept -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                if (r10_fail_switch_vmcs)
+                    return false;
+                r10_cur_vmcs[idx] = to_pa;
+                return true;
+            };
+            tr.vmread = [](void *ctx, uint32_t field, uint64_t *out) noexcept -> bool {
+                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                if (r10_fail_vmread_field != 0u && field == r10_fail_vmread_field)
+                    return false;
+                if (idx == 0u) {
+                    switch (field) {
+                        case 0x6800u: *out = 0x80050033ull; return true;
+                        case 0x6802u: *out = 0x555000ull; return true;
+                        case 0x2806u: *out = 0xd01ull; return true;
+                        case 0x0802u: *out = 0x33u; return true;
+                        case 0x4002u:
+                            *out = (UINT64_C(1) << 31) | (UINT64_C(1) << 2) | (UINT64_C(1) << 7) | kExtraPrimBits;
+                            return true;
+                        case 0x401eu:
+                            *out = (UINT64_C(1) << 1) | (UINT64_C(1) << 0) | kExtraSecBits;
+                            return true;
+                        default: *out = 0u; return true;
+                    }
+                }
+                if (field == 0x4002u) {
+                    *out = rec[idx].prim_ctrl;
+                    return true;
+                }
+                if (field == 0x401eu) {
+                    *out = rec[idx].sec_ctrl;
+                    return true;
+                }
+                *out = 0u;
+                return true;
+            };
+            tr.rebind_native_fault = [](void *nctx, uint32_t target_pcpu) noexcept -> bool {
+                auto *n = static_cast<lvn_context *>(nctx);
+                if (!n || target_pcpu >= 2u)
+                    return false;
+                ++rec[target_pcpu].fault_rebind_calls;
+                n->fault_slot = &r8_fault_slots[target_pcpu];
+                return true;
+            };
+            assert(syle::vmx::backend::register_pcpu(i, tr) == syle::hv_status::ok);
+        }
+
+        syle::host_ops hops{};
+        hops.pages.ctx = &pool;
+        hops.pages.alloc_page = [](void *c, uint64_t &hpa, void *&va) noexcept -> bool {
+            auto &pp = *static_cast<page_pool *>(c);
+            if (pp.allocs >= 16u)
+                return false;
+            hpa = 0xa00000ull + static_cast<uint64_t>(pp.allocs) * 4096ull;
+            va = pp.pages[pp.allocs];
+            ++pp.allocs;
+            return true;
+        };
+        hops.pages.free_page = [](void *c, uint64_t, void *) noexcept {
+            ++static_cast<page_pool *>(c)->frees;
+        };
+        hops.pages.try_free_page = [](void *c, uint64_t, void *) noexcept -> bool {
+            ++static_cast<page_pool *>(c)->frees;
+            return true;
+        };
+        hops.smp.current_pcpu = [](void *) noexcept -> uint32_t { return active_pcpu; };
+        hops.smp.call_on_pcpu = [](void *, uint32_t target, bool (*fn)(void *) noexcept, void *arg,
+                                   uint64_t) noexcept -> syle::smp_call_status {
+            if (r11_force_call_busy || target == r12_force_call_busy_pcpu)
+                return syle::smp_call_status::busy;
+            const uint32_t saved = active_pcpu;
+            active_pcpu = target;
+            const bool ok = fn(arg);
+            active_pcpu = saved;
+            return ok ? syle::smp_call_status::ok : syle::smp_call_status::failed;
+        };
+        hops.smp.broadcast_invept = [](void *, uint16_t, uint64_t) noexcept -> bool { return true; };
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
+        active_pcpu = 0u;
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        active_pcpu = 1u;
+        assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
+        active_pcpu = 0u;
+        syle::hvmem mem{};
+        assert(mem.init(host_hv, 94u) == syle::hv_status::ok);
+        syle::hvcpu_slot slot{};
+        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        auto *cpu = &slot.cpu();
+
+        r8_nat.resume = 1u;
+        cpu->on_native_bound(&r8_nat, r8_nat.gpr, &r8_nat.resume);
+
+        // Bind to pCPU 0: must reset native_resume to 0, rebind fault_slot to pCPU 0, and write pCPU 0 host state.
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(r8_nat.resume == 0u && r8_nat.fault_slot == &r8_fault_slots[0] && rec[0].fault_rebind_calls == 1u);
+        assert(rec[0].cs == 0x08u && rec[0].cr0 == 0x80050033ull && rec[0].cr3 == 0x100000ull &&
+               rec[0].gs_base == 0xffff800000001000ull && rec[0].tr_base == 0xffff800000010000ull &&
+               rec[0].gdt_base == 0xffff800000020000ull && rec[0].idt_base == 0xffff800000030000ull);
+
+        // Simulate VMLAUNCH having set native_resume = 1, then migrate to pCPU 1:
+        // must snapshot live Guest VMCS sregs/controls from pCPU 0 before VMCLEAR,
+        // replay them onto pCPU 1, reset native_resume = 0, and switch fault_slot to pCPU 1.
+        r8_nat.resume = 1u;
+        assert(cpu->bind_pcpu(1u) == syle::hv_status::ok);
+        assert(r8_nat.resume == 0u && r8_nat.fault_slot == &r8_fault_slots[1] && rec[1].fault_rebind_calls == 1u);
+        assert(rec[1].cs == 0x18u && rec[1].cr0 == 0x80010033ull && rec[1].cr3 == 0x200000ull &&
+               rec[1].gs_base == 0xffff800000003000ull && rec[1].tr_base == 0xffff800000011000ull &&
+               rec[1].gdt_base == 0xffff800000021000ull && rec[1].idt_base == 0xffff800000031000ull);
+        assert(rec[1].guest_cr0 == 0x80050033ull && rec[1].guest_cr3 == 0x555000ull &&
+               rec[1].guest_efer == 0xd01ull && rec[1].guest_cs_sel == 0x33u);
+        assert((rec[1].prim_ctrl & (UINT64_C(1) << 2)) != 0u && (rec[1].prim_ctrl & (UINT64_C(1) << 7)) != 0u &&
+               (rec[1].prim_ctrl & kExtraPrimBits) == kExtraPrimBits &&
+               (rec[1].sec_ctrl & (UINT64_C(1) << 0)) != 0u &&
+               (rec[1].sec_ctrl & kExtraSecBits) == kExtraSecBits);
+        // Round 10/11 regression: toggling irq_window and calling set_controls must perform live VMCS
+        // read-modify-write and preserve independently-set timer/production control bits (e.g. bit 22).
+        active_pcpu = 1u;
+        static constexpr uint64_t kLiveTimerBit = UINT64_C(1) << 22;
+        rec[1].prim_ctrl |= kLiveTimerBit;
+        assert(cpu->request_irq_window(false) == syle::hv_status::ok);
+        assert((rec[1].prim_ctrl & (UINT64_C(1) << 2)) == 0u &&
+               (rec[1].prim_ctrl & (kExtraPrimBits | kLiveTimerBit)) == (kExtraPrimBits | kLiveTimerBit));
+        syle::hv_cpu_controls next_ctrl{};
+        next_ctrl.intercept_hlt = true;
+        next_ctrl.enable_apicv = true;
+        assert(cpu->set_controls(next_ctrl) == syle::hv_status::ok);
+        assert((rec[1].prim_ctrl & (kExtraPrimBits | kLiveTimerBit)) == (kExtraPrimBits | kLiveTimerBit) &&
+               (rec[1].sec_ctrl & kExtraSecBits) == kExtraSecBits);
+        // Round 12 regression: second vmwrite (secondary controls) failure must roll back primary controls.
+        const uint64_t pri_before_sec_fail = rec[1].prim_ctrl;
+        syle::hv_cpu_controls fail_sec_ctrl = next_ctrl;
+        fail_sec_ctrl.intercept_hlt = false;
+        r12_fail_vmwrite_field = 0x401eu;
+        assert(cpu->set_controls(fail_sec_ctrl) == syle::hv_status::hw_fault);
+        r12_fail_vmwrite_field = 0u;
+        assert(rec[1].prim_ctrl == pri_before_sec_fail && !sess[1].quarantined);
+        active_pcpu = 0u;
+        syle::hv_sregs migrated_sregs{};
+        assert(cpu->get_sregs(migrated_sregs) == syle::hv_status::ok && migrated_sregs.cr3 == 0x555000ull &&
+               migrated_sregs.cs.selector == 0x33u && migrated_sregs.efer == 0xd01ull);
+
+        // Round 10 regression: fail-closed migration refusal on live vmread failure or unconfirmed source VMCS.
+        const uint32_t clears_before_fail = r10_vmclear_count[1];
+        r10_fail_vmread_field = 0x6802u;
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::busy);
+        assert(r10_vmclear_count[1] == clears_before_fail && cpu->bound_pcpu() == 1 && !cpu->quarantined());
+        r10_fail_vmread_field = 0u;
+
+        // Unconfirmed source VMCS (different current_vmcs + switch_vmcs fails): must refuse without VMCLEAR.
+        const uint64_t saved_cur1 = r10_cur_vmcs[1];
+        r10_cur_vmcs[1] = 0xdeadbeef000ull;
+        r10_fail_switch_vmcs = true;
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::busy);
+        assert(r10_vmclear_count[1] == clears_before_fail && cpu->bound_pcpu() == 1 && !cpu->quarantined());
+        r10_fail_switch_vmcs = false;
+        r10_cur_vmcs[1] = saved_cur1;
+
+        // Round 11 regression: pre-dispatch AP busy during migration must return busy without quarantining.
+        r11_force_call_busy = true;
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::busy);
+        assert(r10_vmclear_count[1] == clears_before_fail && cpu->bound_pcpu() == 1 && !cpu->quarantined());
+        r11_force_call_busy = false;
+
+        // Round 14 regression: a vCPU whose VMCS is actively borrowed by its source pCPU session
+        // (production BSP IRQ/E1 owner) must refuse cross-pCPU migration fail-closed (busy) before
+        // any VMCLEAR, leaving the borrowed session record intact until released.
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::ok && cpu->bound_pcpu() == 0);
+        const uint64_t bsp_borrowed_pa = cpu->vmcs_pa();
+        assert(bsp_borrowed_pa != 0u);
+        sess[0].vmcs.page = bsp_borrowed_pa;
+        sess[0].vmcs.borrowed = true;
+        sess[0].vmcs.detached = false;
+        sess[0].ready = true;
+        const uint32_t clears0_before_borrow_mig = r10_vmclear_count[0];
+        assert(cpu->bind_pcpu(1u) == syle::hv_status::busy);
+        assert(r10_vmclear_count[0] == clears0_before_borrow_mig && cpu->bound_pcpu() == 0 && !cpu->quarantined());
+        assert(sess[0].vmcs.page == bsp_borrowed_pa && sess[0].vmcs.borrowed &&
+               !sess[0].vmcs.detached && sess[0].ready);
+
+        // Once the borrowed session is released, destination AP busy after unbinding source pCPU
+        // must restore source pCPU binding cleanly, and subsequent migration succeeds.
+        sess[0].vmcs.page = 0u;
+        sess[0].vmcs.borrowed = false;
+        sess[0].vmcs.detached = true;
+        sess[0].ready = false;
+        r12_force_call_busy_pcpu = 1u;
+        assert(cpu->bind_pcpu(1u) == syle::hv_status::busy);
+        r12_force_call_busy_pcpu = UINT32_MAX;
+        assert(cpu->bound_pcpu() == 0 && !cpu->quarantined());
+        assert(cpu->bind_pcpu(1u) == syle::hv_status::ok && cpu->bound_pcpu() == 1);
+
+        // Simulate VMLAUNCH on pCPU 1, then unbind: native_resume must reset to 0.
+        r8_nat.resume = 1u;
+        assert(cpu->unbind_pcpu() == syle::hv_status::ok);
+        assert(r8_nat.resume == 0u);
+
+        // Round 10 regression: shared pCPU session quarantine must reject get_regs/get_sregs/get_msr/run
+        // on a sibling vCPU bound to the same physical pCPU.
+        syle::hvcpu_slot slot2{};
+        assert(host_hv.make_cpu(slot2, 1u, mem) == syle::hv_status::ok);
+        auto *cpu2 = &slot2.cpu();
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(cpu2->bind_pcpu(0u) == syle::hv_status::ok);
+        sess[0].quarantined = true;
+        assert(cpu2->quarantined());
+        syle::hv_gprs q_gprs{};
+        syle::hv_sregs q_sregs{};
+        syle::hv_xstate q_xs{};
+        syle::hv_exit q_exit{};
+        uint64_t q_msr = 0u;
+        assert(cpu2->get_regs(q_gprs) == syle::hv_status::invalid_state);
+        assert(cpu2->set_regs(q_gprs) == syle::hv_status::invalid_state);
+        assert(cpu2->get_sregs(q_sregs) == syle::hv_status::invalid_state);
+        assert(cpu2->set_sregs(q_sregs) == syle::hv_status::invalid_state);
+        assert(cpu2->get_msr(0xc0000081u, q_msr) == syle::hv_status::invalid_state);
+        assert(cpu2->set_msr(0xc0000081u, 0u) == syle::hv_status::invalid_state);
+        assert(cpu2->get_xstate(q_xs) == syle::hv_status::invalid_state);
+        assert(cpu2->run(q_exit) == syle::hv_status::invalid_state);
+        sess[0].quarantined = false;
+        assert(!cpu2->quarantined() && cpu2->get_regs(q_gprs) == syle::hv_status::ok);
+
+        // Round 13 regression: control write + primary rollback both failing must quarantine
+        // AND track pending VMCS owner so destroy() -> cpu_unbind_for_destroy() can VMCLEAR and recover.
+        active_pcpu = 0u;
+        r10_cur_vmcs[0] = cpu2->vmcs_pa();
+        syle::hv_cpu_controls dbl_fail_ctrl{};
+        dbl_fail_ctrl.intercept_hlt = true;
+        r12_fail_vmwrite_hits = 0u;
+        r12_fail_vmwrite_field = 0xffffffffu;
+        assert(cpu2->set_controls(dbl_fail_ctrl) == syle::hv_status::hw_fault);
+        r12_fail_vmwrite_field = 0u;
+        assert(sess[0].quarantined && cpu2->quarantined());
+        assert(cpu2->set_controls(dbl_fail_ctrl) == syle::hv_status::invalid_state);
+        assert(syle::hv::destroy_cpu(slot2, mem) == syle::hv_status::ok);
+        assert(!slot2.active() && !sess[0].quarantined);
+
+        // Phase C1 / R14 tail regression: fixed-owner pCPU pin blocks cross-pCPU migration and unbind_pcpu()
+        // while allowing idempotent bind_pcpu(same), explicit unpin, and destroy() teardown while pinned.
+        assert(cpu->bound_pcpu() == 0 && !cpu->pcpu_pinned());
+        assert(cpu->pin_pcpu(true) == syle::hv_status::ok && cpu->pcpu_pinned());
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(cpu->bind_pcpu(1u) == syle::hv_status::busy && cpu->bound_pcpu() == 0);
+        assert(cpu->unbind_pcpu() == syle::hv_status::busy && cpu->bound_pcpu() == 0);
+        assert(cpu->pin_pcpu(false) == syle::hv_status::ok && !cpu->pcpu_pinned());
+        assert(cpu->unbind_pcpu() == syle::hv_status::ok && cpu->bound_pcpu() == -1);
+        assert(cpu->pin_pcpu(true) == syle::hv_status::invalid_state && !cpu->pcpu_pinned());
+        assert(cpu->bind_pcpu(1u) == syle::hv_status::ok && cpu->bound_pcpu() == 1);
+        assert(cpu->pin_pcpu(true) == syle::hv_status::ok && cpu->pcpu_pinned());
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::busy && cpu->bound_pcpu() == 1);
+        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(!slot.active());
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        active_pcpu = 1u;
+        assert(host_hv.disable_on_cpu(1u) == syle::hv_status::ok);
+        active_pcpu = 0u;
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(pool.frees == pool.allocs);
+        assert(syle::vmx::backend::unregister_pcpu(1u) == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+        host_hv.shutdown_backend();
+    }
     std::puts("hv_core_design: PASS");
     return 0;
 }

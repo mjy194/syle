@@ -45,8 +45,8 @@
 | **厂商探测 (`probe`)** | `vmx::backend::probe` / `svm::backend::probe` | **是**（`detect_host_vendor()` / `detect_phys_addr_bits()` / `vmx::probe_caps()` 与 `hv::probe<Backend>` / `hv::probe_platform()` 已统一） | **是（VMX）**（`krnl/main.cpp -> syle::hv::probe_platform() -> vmx::probe()` 与 `hv::probe<vmx::backend>` 共用同一套 CPUID 厂商与物理地址位宽探测实现） | **否** | 统一 `probe` 生产调用，模拟与实机分项报告 |
 | **Stage-2 MMU (`mmu_init/destroy/map/unmap/protect/flush`)** | `vmx::backend::mmu_*` 共享 `vmx::ept` 有状态实现；`svm::backend::mmu_*` 共享 NPT | **是（VMX）**（`vmx::backend::mmu_*` 与 `mmu_managed_*` 共用 `g_ept_spaces[]` / `vmx::ept`，由 `hvmem` 统一持有并跟踪 `hv._active_mems`、vCPU 与唯一借用视图以强制先排空再释放；SVM 仍 `unsupported`） | **是（VMX）**（生产 `umach::install()` 已向 `vmm::init_hv_backend<vmx::backend>(host_ops)` 注入真实 `pages`/`smp` 回调；`firmware_mem_binding` 已收口为 `hvmem` 并绑定 `root.arch()`，`vmm::shutdown()` 按 `on_unbind -> unbind_memory -> on_destroy(revoke+release_managed) -> shutdown_backend -> reset` 顺序回收） | **否** | **首批纵向交付**：`hvmem` 与生产 `firmware_mem_binding` 共用 `vmx::backend` 内同一份 `vmx::ept`，单所有权先排空再释放，失败保留状态可重试 |
 | **物理核启停 (`enable_pcpu` / `disable_pcpu`)** | `vmx::backend` 共享 `vmx_session` / `cpu_native`；`svm::backend` 共享 SVM 启停 | **是（VMX）**（`vmx::backend` 经 `register_pcpu` 借用唯一 `lvh_context` 并调用 `vmx_session::open_cpu/close`；未注册核仍返回 `unsupported`；SVM 仍 `unsupported`） | **是（VMX）**（生产 `hv/host/host_mp.cpp` 的 BSP `pcpu_id=0` 与 AP `pcpu_id=1..HOST_AP_LIMIT` 启停已切至 `vmx::backend::register_pcpu`/`enable_pcpu`/`disable_pcpu`/`unregister_pcpu`） | **否** | 与旧入口共用同一套 VMXON/VMCS 硬件启停实现 |
-| **vCPU 软件状态 (`cpu_init/destroy`, `get/set_regs/sregs/msr`, `set_controls`, `inject_event`, `request_irq_window`)** | `hvcpu_impl<Backend>` -> `Backend::cpu_*` 共享 VMCS/VMCB 状态 | **是（VMX 绑定态同步）**（已绑定 pCPU 时同步写入 VMCS，解绑态缓存并于 `cpu_bind` 刷入；非 6 个基本 MSR 仍 `unsupported`） | **否**（生产走 `hvcpu` 旧 C-bank） | **否** | 与 VMCS 硬件状态合流，不保留独立影子副本 |
-| **vCPU 硬件绑定与执行 (`cpu_bind`, `cpu_unbind`, `cpu_run`)** | `hvcpu_impl<Backend>` -> `Backend::cpu_*` 共享 `vmx_session` / `cpu_entry.S` | **是（VMX 传输接通）**（`cpu_bind/unbind` 复用 `vmx_region_initialize` / `vmx_vmcs_select` / `vmclear+invept`，`cpu_destroy` 传播 VMCS 页释放失败并隔离保留重试，`cpu_run` 经已注册 `enter`/`vmread` 解码 exit；未注册传输仍返回 `unsupported`） | **部分**（生产 `vmm::bind_cpu`/`close_cpu` 已闭环接入 `hv::make_cpu`/`destroy_cpu` 与 `hvcpu_slot`，并绑定至 `firmware_mem_binding._stage2` 执行 `lvs_run`/`syle_hvcpu_run`；底层 VMCS 页所有权从 `lvh_context`/`ap.page` 向 `cpu_bind`/`cpu_run` 迁移及旧 C-bank 退役待下一步完成） | **否** | 接通同一份 VMCS 绑定与 VM-entry/exit 实现；旧 C-bank 按调用者清零后退役 |
+| **vCPU 软件状态 (`cpu_init/destroy`, `get/set_regs/sregs/msr/xstate`, `set_msr_swap_list`, `set_controls`, `inject_event`, `request_irq_window`)** | `hvcpu_impl<Backend>` -> `Backend::cpu_*` 共享 VMCS/VMCB 状态 | **是（VMX Phase B 完备）**（已实现 `hv_xstate` 布局 v1/FXSAVE 固定容量/能力掩码/非运行并发保护/异构 pCPU 迁移兼容校验、8 个基本 MSR 含 `KERNEL_GS_BASE`/`TSC_AUX`、后端自有 4 KiB 硬件页 `set_msr_swap_list` 与 VMCS `0x200a`/`0x4014`/`0x2006`/`0x400e` 同步） | **是（VMX typed 路径已接通，旧 C-bank 留待 Phase C 退役）**（`read_extended`/`write_extended` 与 `hv_xstate`+6 MSR 已完成等价性证明） | **否** | 与 VMCS 硬件状态合流，不保留独立影子副本 |
+| **vCPU 硬件绑定与执行 (`cpu_bind`, `cpu_unbind`, `cpu_run`, Nested 边界)** | `hvcpu_impl<Backend>` -> `Backend::cpu_*` 共享 `vmx_session` / `cpu_entry.S` | **是（VMX Phase A+B 完备）**（`cpu_bind/unbind` 经 `smp_ops::call_on_pcpu` 单所有权切换与未确认超时隔离重试、`INVEPT` 与 `unbind` 解耦、`cpu_nested_enter_l2/drain_l2` 区分 L1 逻辑 VMCS/HW shadowing/L0 L2 VMCS 并强制先排空 L2 再迁移或销毁，`cpu_run` 运行态并发保护与 `raw_reason` 解码） | **是（BSP/AP/Nested 生产路径已切换至 `hvcpu::run(hv_exit&)`）**（`vcpu::run_impl`/`run_typed` 与 `vmx_nested_glue` 在 `hvcpu` 绑定后直接进入 `hvcpu::run(hv_exit&)` -> `vmx::backend::cpu_run`，不再回落旧 C-bank；未绑定旧夹具保留至 Phase C 退役） | **否** | 接通同一份 VMCS 绑定与 VM-entry/exit 实现；旧 C-bank 按调用者清零后退役 |
 | **PCI 直通与 IOMMU (`hvdev`)** | `hvdev`（整合 `pci_pt_hw` + `host_ops.iommu`） | **是**（已编入核心构建，`host_dma_flush_iotlb` 接通真实 DRHD `vtd_inv_context_and_iotlb`；`pci_pt.sh` 与 `host_dma_lifecycle.sh` 全量通过） | **是（VT-d）**（`mach/pci_passthrough.cpp` 已切至 `hvdev` 并经 `iommu_ops` 绑定/逆序解绑全部低/高端 Guest RAM 范围、执行真实 BDF 级 `host_dma_flush_iotlb` 与失败隔离重试，`mach/vm/vmm` 已清零 `pci_pt_hw.h` 依赖；C11 `host_dma_lifecycle.sh` 仅保留 `#else` 切片回归） | **否** | 切换生产调用链经 `hvdev`，移除 `mach` 对 `host/pci_pt_hw.h` 的直接依赖 |
 | **AMD SVM (`svm::backend`)** | `svm::backend`（NPT + VMCB） | 仅骨架与 concept 对齐 | **否** | **否** | 未接通真实硬件前保持显式 `unsupported`，留总验收清单 |
 
@@ -62,7 +62,7 @@
 - **由 `mach` / `krnl` 通过 `host_ops` 向下注入**：
   - `page_allocator_ops`（物理页分配/释放，替代上层直调 `host/page_resources.*`）。
   - `clock_ops`（参考时钟/TSC 标定，替代 `host_clock_hv` / `reference_clock` 对上层泄漏）。
-  - `smp_ops`（pCPU 标识与跨核 IPI/INVEPT 同步，替代上层直调 `host_mp` / `host_parallel`）。
+  - `smp_ops`（仅提供 pCPU 标识、异步通知 `kick_pcpu` 与跨核同步调用确认 `call_on_pcpu`，替代上层直调 `host_mp` / `host_parallel`；EPT 失效的时机、范围与完成条件由 `hvmem`/Stage-2 决定并由后端执行，目标集合须覆盖所有可能保留该 root 旧转换的 pCPU 或由等价代际机制保证安全）。
   - `iommu_ops`（DMA 映射/解绑/IOTLB 刷新）与 `pci_cfg_ops`（PCI 配置空间读写）。
 - **留在 `hv` 内部**：物理 CPU 缓存/错误恢复汇编原语（`native/cache_ops.hpp`, `native/host_fault.S`）。
 - **过渡遗留（待退役，不通过换目录算收口）**：`host/host_pool.*`、`host/host_lane.h`、`hv::bind_lanes` 属于旧执行通道兼容层，随 `vm/vcpu` 迁入 `hvcpu` 统一接口而退役。
@@ -105,3 +105,33 @@
 3. **PCI / IOMMU 生产切换（`hvdev`）**：将 `mach/pci_passthrough` 等生产调用链切至 `hvdev`，移除上层对 `host/pci_pt_hw.h` 的直接依赖。
 4. **VMX 其余能力与 probe 合流**：统一 `probe` 生产调用；`enable_pcpu`/`disable_pcpu`/`cpu_*` 接通 `vmx_session` / `cpu_entry.S` 同一份实现，逐项证明退役 `hvcpu` 旧 C-bank、`hvmem` 旧 backing 生命周期及 `host_pool`/`host_lane`。
 5. **SVM 与 Nested / ABI 终态收口**：`svm::backend` 硬件路径合流或明确范围边界；`hv/abi/` 仅保留确有需要的稳定 C/汇编跨边界头。
+
+---
+
+## 7. vCPU 生产切换与旧 C-bank / `host_pool` 退役设计契约（M12 Phase A/B/C）
+
+> 本节作为 v7 之后收口 `hvcpu` 旧 C-bank（`lvs_ops` / `syle_hvcpu_*` / `syle_vcpu_*`）、`host_pool` / `host_lane` 与 `lvh_context` VMCS 页所有权的设计基线，保持 4 类核心抽象与 `hvcpu_slot` 骨架不变。
+
+### 7.1 Phase A：单所有权先收敛，禁止双控制
+- **单一 VMCS 所有权**：每个 vCPU 的物理 VMCS 页由 `vmx::backend`（通过注入的 `page_allocator_ops`）单独分配、持有与释放；旧 `lvs_ops` 只能借用同一运行对象，**严禁**保留独立的绑定状态、第二份页所有权或独立释放路径。
+- **初次绑定与跨核迁移路径分离，统一发布不变量**：
+  - **初次绑定（无旧 pCPU）**：直接在新 pCPU 上完成硬件绑定且确认成功后，方可对外发布绑定。
+  - **跨核迁移**：先停止接纳新的 `run` 并排空在途借用 -> 在记录的旧 pCPU 上解除绑定并确认成功后 -> 在新 pCPU 上完成实际绑定并确认成功后 -> 方可发布新绑定。
+- **部分失败、超时回调与隔离重试**：解除、迁移或绑定任一步失败/超时须记录具体完成阶段，`hvcpu_slot` 立即进入仅允许 `hv::destroy_cpu(slot, mem)` 清理重试的隔离态（**未确认不等于已取消**）。隔离期间严禁新的 `run` 或重绑，严禁释放或复用相关物理页；清理重试或复用前必须确认旧回调已退出、已取消且不再执行，或通过等价代际/令牌机制确保迟到回调绝不触及已复用对象。
+
+### 7.2 `smp_ops` 调度边界与 `INVEPT` 解耦
+- **SMP 只调度、不拥有 vCPU**：
+  - `kick_pcpu` 仅定义为异步通知，不代表目标 vCPU 已停止或操作已完成。
+  - `call_on_pcpu` 须明确定义四类语义：**同步确认**、**同核直调路径**、**目标离线**与**超时**；尤其必须区分“确定未执行”与“可能已执行但未确认”，后者严禁按“未执行”直接释放或复用硬件资源。
+  - 严禁持有目标回调所需锁等待 `call_on_pcpu` 完成；严禁 `vmx::backend` / `hvcpu` 反向依赖 `host_pool`。
+- **`INVEPT` 与 `unbind` 解耦**：不把 `INVEPT` 机械绑定在每次 `unbind` 上。VMCS 解除（`vmclear`）属于单 vCPU 生命周期；EPT 失效（`INVEPT`）属于共享 Stage-2（`hvmem`）映射/回收生命周期，须按实际使用该 Stage-2 根的 pCPU 范围处理，不能用旧 pCPU 上的一次操作替代全量失效。
+
+### 7.3 MSR 切换列表、`hv_xstate` 与 Nested 边界
+- **MSR 自动切换列表**：调用方仅向 `hvcpu` 传入逻辑条目，不把临时 slice 地址交给硬件长期持有；硬件实际引用的 MSR 列表存储由 `vmx::backend` 持有并维持有效生命周期，契约须明确可替换时机（非运行态/已排空）、所有权与同步责任。
+- **`hv_xstate` 扩展状态**：在 `hv_types.hpp` / `hvcpu` 明确布局版本、能力掩码、固定容量、不支持项（显式返回 `hv_status::unsupported`）以及运行并发规则（仅非运行态可读写）；**不默认所有 pCPU 兼容同一 xstate 集合**，迁移到不兼容目标 pCPU 时必须拒绝而不得先发布成功；替换 `read_extended` / `write_extended` 前须先证明切换前后状态与旧路径等价。
+- **Nested VMCS 边界**：明确区分 **L1 可见的虚拟 VMCS 逻辑状态**、**硬件 VMCS shadowing（仅作硬件加速机制，不等同于逻辑状态）** 与 **L0 实际执行使用的 VMCS**，分别定义三者的所有权归属、L1/L2 切换时机以及 vCPU 迁移/销毁时先排空 L2 再回收的顺序，不得假定 backend 持有的单个 VMCS 页自动覆盖全部 Nested 状态。
+
+### 7.4 Phase A / B / C 退出条件与门禁口径
+- **Phase A（所有权收敛完成）**：BSP 与 AP 经旧入口和新入口均借用同一 owner，且不存在第二条绑定或释放路径；普通 Host 测试至少覆盖**首次绑定、确认后迁移、未确认后的保留与清理重试**。- **Phase B（生产切换）**：**BSP、AP、Nested 三条生产路径**必须实际从 `hvcpu::run(hv_exit&)` 进入 typed backend（不得经 `hvcpu` 包装后仍调用旧 C-bank）；普通 Host 测试分别覆盖绑定、跨核交接、失败隔离保留并重试、状态往返与最终释放。
+- **Phase C（退役与门禁锁定）**：确认生产调用链对旧 C-bank 归零后，删除 `hvcpu` Legacy C-bank 接口、`host_lane.h`、`hv::bind_lanes`，并切断 `runtime_parallel.cpp -> hv/abi/cpu_abi.h -> hv/core/firmware_host_pool.h` 传递依赖，纳入 `hv/tests/arch_closure.sh` 静态门禁防回退，随后重跑全量构建与回归。
+- **门禁与报告口径**：`experiments/efi-make/` 下的历史实验性子目标（`linux-first-exit-recovery.mk`、`managed-guest.mk`）不作为发布强制门禁；真实硬件验证结果单独分项报告，不以 Host/TCG 替代。

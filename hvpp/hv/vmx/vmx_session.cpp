@@ -27,7 +27,7 @@ bool syle::vmx::vmx_session::open_cpu(const lvh_ops *o) noexcept {
         c->cpu.page || c->vmcs.page)
         return false;
     c->owner = *o;
-    c->vmcs = vmx_vmcs_resource{0, 0, true};
+    c->vmcs = vmx_vmcs_resource{0, 0, true, false};
     if (!vmx_host_read_caps(c) || !vmx_host_capture(c))
         return false;
     c->cpu.page = o->memory.allocate(o->memory.context);
@@ -152,6 +152,11 @@ bool syle::vmx::vmx_session::release_vmcs() noexcept {
         return false;
     if (!c->vmcs.page)
         return true;
+    if (c->vmcs.borrowed) {
+        c->vmcs.page = 0;
+        c->vmcs.borrowed = false;
+        return true;
+    }
     struct sg_memory_ops *o = &c->owner.memory;
     if (!o->release || !o->release(o->context, c->vmcs.page))
         return false;
@@ -188,7 +193,10 @@ bool syle::vmx::vmx_session::close(bool (*barrier)(void *), void *ctx) noexcept 
     bool ok = true;
     struct sg_memory_ops *o = &c->owner.memory;
     if (c->vmcs.page) {
-        if (o->release && o->release(o->context, c->vmcs.page))
+        if (c->vmcs.borrowed) {
+            c->vmcs.page = 0;
+            c->vmcs.borrowed = false;
+        } else if (o->release && o->release(o->context, c->vmcs.page))
             c->vmcs.page = 0;
         else
             ok = false;
@@ -357,8 +365,36 @@ bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, u
     if (!allocate_region(guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
         return false;
     c.vmcs.detached = false;
+    c.vmcs.borrowed = false;
     if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.owner) || !vmx_vmcs_program_guest(&c) ||
         !vmx_host_program_return(&c, rsp, rip))
+        return false;
+    c.ready = true;
+    return true;
+}
+
+bool syle::vmx::vmx_session::rebind_borrowed(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
+                                             uint64_t borrowed_vmcs_pa) noexcept {
+    auto &c = _state;
+    if (!binding_ops(&c.owner, nullptr) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
+        !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached || !borrowed_vmcs_pa ||
+        (borrowed_vmcs_pa & 4095u) != 0)
+        return false;
+    const uint64_t base = borrowed_vmcs_pa & ~UINT64_C(4095);
+    if (base == (c.cpu.page & ~UINT64_C(4095)) || guest.owns_page(guest.context, base) ||
+        guest.owns_page(guest.context, c.cpu.page)) {
+        c.quarantined = true;
+        return false;
+    }
+    if (!vmx_host_capture(&c) || !guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
+        return false;
+    c.vmcs.eptp = guest.eptp;
+    c.vmcs.page = borrowed_vmcs_pa;
+    c.vmcs.detached = false;
+    c.vmcs.borrowed = true;
+    // Caller already bound borrowed_vmcs_pa on this pCPU via hvcpu::bind_pcpu;
+    // do not repeat VMCLEAR/VMPTRLD here.
+    if (!vmx_vmcs_program_guest(&c) || !vmx_host_program_return(&c, rsp, rip))
         return false;
     c.ready = true;
     return true;
@@ -378,4 +414,12 @@ extern "C" bool syle_hv_session_rebind(struct lvh_context *c, const struct syle_
         return false;
     const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
     return syle::vmx::vmx_session(*c).rebind(b, rsp, rip);
+}
+
+extern "C" bool syle_hv_session_rebind_borrowed(struct lvh_context *c, const struct syle_hv_guest_binding *guest,
+                                                uint64_t rsp, uint64_t rip, uint64_t borrowed_vmcs_pa) {
+    if (!c || !guest)
+        return false;
+    const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
+    return syle::vmx::vmx_session(*c).rebind_borrowed(b, rsp, rip, borrowed_vmcs_pa);
 }

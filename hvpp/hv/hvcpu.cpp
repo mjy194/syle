@@ -117,7 +117,7 @@ namespace syle {
     }
 
     lvs_result hvcpu::run(const lvs_ops *ops) noexcept {
-        if (!aligned() || !valid(ops) || !_data->ready || !_data->guest_valid || _data->host_dirty)
+        if (!aligned() || !valid(ops) || !_data->ready || !_data->guest_valid || _data->host_dirty || quarantined())
             return LVS_BAD_STATE;
         // Backend callbacks/context are copied before any callback can mutate the
         // supplied ops object. The retained bank owns the same snapshot on retry.
@@ -128,92 +128,7 @@ namespace syle {
         return restore.finish(enter(req));
     }
 
-    lvs_result hvcpu::run_list(const lvs_ops *ops, hv_msr_lists &lists, uint64_t &cached_slice,
-                               uint64_t slice) noexcept {
-        if (!aligned() || !valid(ops) || !_data->ready || !_data->guest_valid || _data->host_dirty || !slice)
-            return LVS_BAD_STATE;
-        const lvs_ops req = *ops;
-        if (cached_slice == slice && !same(_data->owner, req))
-            return LVS_BAD_STATE;
-        for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
-            if (lists.guest[i].msr != lvs_msr_ids[i] || lists.host[i].msr != lvs_msr_ids[i] ||
-                lists.guest[i].reserved || lists.host[i].reserved)
-                return LVS_BAD_STATE;
-        if (!req.save_fx(req.ctx, _data->host.fx))
-            return LVS_CAPTURE_FAILED;
-        for (unsigned i = 0; i < LVS_MSR_COUNT; ++i) {
-            if (cached_slice != slice) {
-                if (!req.read_msr(req.ctx, lvs_msr_ids[i], &_data->host.msr[i]))
-                    return LVS_CAPTURE_FAILED;
-                lists.host[i].value = _data->host.msr[i];
-            }
-            lists.guest[i].value = _data->guest.msr[i];
-        }
-        cached_slice = slice;
-        _data->owner = req;
-        _data->host_dirty = true;
-        if (!req.load_fx(req.ctx, _data->guest.fx) || !req.enter(req.ctx))
-            return restore_host(&req) ? LVS_ENTRY_FAILED : LVS_HOST_DIRTY;
-        _data->guest_valid = false;
-        for (unsigned i = 0; i < LVS_MSR_COUNT; ++i)
-            _data->guest.msr[i] = lists.guest[i].value;
-        if (!req.save_fx(req.ctx, _data->guest.fx))
-            return restore_host(&req) ? LVS_GUEST_CAPTURE_FAILED : LVS_HOST_DIRTY;
-        _data->guest_valid = true;
-        // A real VM exit has loaded the host MSR list; only FX remains to restore.
-        if (!req.load_fx(req.ctx, _data->host.fx))
-            return LVS_HOST_DIRTY;
-        _data->host_dirty = false;
-        return LVS_EXIT;
-    }
 
-
-    bool hvcpu::bind_nested(const syle_nested_ops &ops) noexcept {
-        if (!ops.ctx)
-            return false;
-        if (_nested_bound) {
-            return _nested.ctx == ops.ctx && _nested.is_msr_supported == ops.is_msr_supported &&
-                   _nested.handle_insn == ops.handle_insn && _nested.handle_msr == ops.handle_msr &&
-                   _nested.enter_l2_slice == ops.enter_l2_slice && _nested.quiesce == ops.quiesce &&
-                   _nested.release == ops.release;
-        }
-        _nested = ops;
-        _nested_bound = true;
-        return true;
-    }
-
-    syle_nested_status hvcpu::handle_virt_exit(uint32_t cpu_id, uint32_t reason, uint64_t rip, uint32_t insn_len,
-                                               uint64_t qualification, uint64_t rflags) noexcept {
-        if (!_nested_bound || !_nested.handle_insn)
-            return SYLE_NESTED_NOT_HANDLED;
-        return _nested.handle_insn(_nested.ctx, cpu_id, reason, rip, insn_len, qualification, rflags);
-    }
-
-    syle_nested_status hvcpu::handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write, uint64_t &value) noexcept {
-        if (!_nested_bound)
-            return SYLE_NESTED_NOT_HANDLED;
-        if (_nested.is_msr_supported && !_nested.is_msr_supported(_nested.ctx, msr))
-            return SYLE_NESTED_NOT_HANDLED;
-        if (!_nested.handle_msr)
-            return SYLE_NESTED_NOT_HANDLED;
-        return _nested.handle_msr(_nested.ctx, cpu_id, msr, write, &value);
-    }
-
-    bool hvcpu::quiesce_nested() noexcept {
-        if (!_nested_bound)
-            return true;
-        return !_nested.quiesce || _nested.quiesce(_nested.ctx);
-    }
-
-    bool hvcpu::release_nested() noexcept {
-        if (!_nested_bound)
-            return true;
-        if (_nested.release && !_nested.release(_nested.ctx))
-            return false;
-        _nested = {};
-        _nested_bound = false;
-        return true;
-    }
 
 }  // namespace syle
 
@@ -233,13 +148,7 @@ extern "C" lvs_result syle_hvcpu_run_raw(lvs_state *data, const lvs_ops *ops) {
     return cpu.run(ops);
 }
 
-extern "C" lvs_result syle_hvcpu_run_list(lvs_state *data, const lvs_ops *ops, hv_msr_lists *lists,
-                                          uint64_t *cached_slice, uint64_t slice) {
-    if (!lists || !cached_slice)
-        return LVS_BAD_STATE;
-    syle::hvcpu cpu(data);
-    return cpu.run_list(ops, *lists, *cached_slice, slice);
-}
+
 
 namespace {
     cpu_control_result commit_cpu_controls(cpu_control_state &state, const cpu_vmcs_io &io,
@@ -335,10 +244,36 @@ namespace syle {
     bool hvcpu::bind_native(lvn_context *native, fbd_bank *debug) noexcept {
         if (!native || !debug || (_native && (_native != native || _debug != debug)))
             return false;
+        static constexpr native_xcr0_hooks kNativeXcr0Hooks{
+            [](const hvcpu *self, uint64_t &out_xcr0) noexcept -> bool {
+                if (!self || !self->_native || !self->_native->guest_xcr0_dirty)
+                    return false;
+                if ((self->_native->extra_cr4 & (1u << 18)) &&
+                    (self->_native->guest_xcr0 == 1u || self->_native->guest_xcr0 == 3u)) {
+                    out_xcr0 = self->_native->guest_xcr0;
+                    return true;
+                }
+                return false;
+            },
+            [](hvcpu *self) noexcept {
+                if (self && self->_native)
+                    self->_native->guest_xcr0_dirty = false;
+            },
+            [](hvcpu *self, uint64_t xcr0) noexcept {
+                if (!self || !self->_native)
+                    return;
+                if (self->_native->extra_cr4 & (1u << 18))
+                    self->_native->guest_xcr0 = static_cast<uint32_t>(xcr0);
+                self->_native->guest_xcr0_dirty = false;
+            },
+        };
         _native = native;
         _debug = debug;
+        _xcr0_hooks = &kNativeXcr0Hooks;
+        on_native_bound(native, native->gpr, &native->resume);
         return true;
     }
+
 
     bool hvcpu::bind_architecture(const cpu_arch_backend &backend) noexcept {
         if (!_native || !backend.vmcs.read || !backend.vmcs.write || !backend.identity || !backend.controls)
@@ -356,7 +291,7 @@ namespace syle {
     }
 
     uint64_t hvcpu::state_identity() const noexcept {
-        if (!_data || !_data->ready || !_data->guest_valid || _data->host_dirty)
+        if (!_data || !_data->ready || !_data->guest_valid || _data->host_dirty || quarantined())
             return 0;
         // Software-only test/probe CPUs have no VMCS. Their bank is the identity.
         return _architecture.identity ? _architecture.identity(_architecture.vmcs.context)
@@ -393,6 +328,11 @@ namespace syle {
             if (reg == CPU_XCR0) {
                 if (!_native || !(_native->extra_cr4 & (1u << 18)))
                     return false;
+                if (has_typed_backend()) {
+                    if (const_cast<hvcpu *>(this)->sync_native_xcr0() != hv_status::ok)
+                        return false;
+                    return backend_read_register(reg, out);
+                }
                 out = _native->guest_xcr0;
                 return true;
             }
@@ -414,6 +354,8 @@ namespace syle {
             }
 
         if (reg >= CPU_STAR && reg <= CPU_TSC_AUX) {
+            if (has_typed_backend())
+                return backend_read_register(reg, out);
             out = _data->guest.msr[reg - CPU_STAR];
             return true;
         }
@@ -452,7 +394,12 @@ namespace syle {
             if (reg == CPU_XCR0) {
                 if (!_native || !(_native->extra_cr4 & (1u << 18)))
                     return false;
+                if (has_typed_backend()) {
+                    if (!backend_write_register(reg, value))
+                        return false;
+                }
                 _native->guest_xcr0 = value;
+                _native->guest_xcr0_dirty = false;
                 return true;
             }
             if (reg >= CPU_PMC0 && reg <= CPU_PERF_PMI_PENDING) {
@@ -473,6 +420,10 @@ namespace syle {
             }
 
         if (reg >= CPU_STAR && reg <= CPU_TSC_AUX) {
+            if (has_typed_backend()) {
+                if (!backend_write_register(reg, value))
+                    return false;
+            }
             _data->guest.msr[reg - CPU_STAR] = value;
             return true;
         }
@@ -494,13 +445,21 @@ namespace syle {
     bool hvcpu::read_extended(lvs_image &image) const noexcept {
         if (!state_identity())
             return false;
+        if (has_typed_backend())
+            return backend_read_extended(image);
         image = _data->guest;
         return true;
     }
 
+
+
     bool hvcpu::write_extended(const lvs_image &image) noexcept {
         if (!state_identity())
             return false;
+        if (has_typed_backend()) {
+            if (!backend_write_extended(image))
+                return false;
+        }
         _data->guest = image;
         return true;
     }
@@ -513,22 +472,14 @@ namespace syle {
     }
 
     bool hvcpu::read_exit(cpu_exit_snapshot &out) const noexcept {
-        if (!_native || !_data || _data->host_dirty || !(_native->exit.valid & CPU_EXIT_BASIC))
+        if (!_native || !_data || _data->host_dirty || quarantined() || !(_native->exit.valid & CPU_EXIT_BASIC))
             return false;
         out = _native->exit;
         return true;
     }
 }  // namespace syle
 
-lvs_result syle_msr_list_run_cpu(syle_msr_list *lists, unsigned count, unsigned id, uint64_t slice,
-                                lvs_state *state, const lvs_ops *ops) {
-    if (id >= count)
-        return LVS_BAD_STATE;
-    auto &list = lists[id];
-    if (!list.active)
-        return syle_hvcpu_run_raw(state, ops);
-    return syle_hvcpu_run_list(state, ops, list.active, &list.slice, slice);
-}
+
 
 extern "C" bool syle_lvn_context_ready(const struct lvn_context *n) {
     return n && n->enabled && n->resume <= 1;
