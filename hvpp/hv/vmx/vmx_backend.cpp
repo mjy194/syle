@@ -614,6 +614,8 @@ namespace syle {
                     size_t page_count{};
                     uint32_t attached_vcpus{};
                     uint32_t bound_vcpus{};
+                    static constexpr uint32_t kExecEditBit = UINT32_C(1) << 31;
+                    uint32_t exec_state{};
                     alignas(vmx::ept) uint8_t ept_storage[sizeof(vmx::ept)]{};
                     bool ept_constructed{};
                     bool external_backing{};
@@ -642,20 +644,61 @@ namespace syle {
                        slot.active_view_token == token;
             }
 
+            uint32_t slot_running_vcpus(const ept_space_slot &slot) noexcept {
+                return __atomic_load_n(&slot.exec_state, __ATOMIC_ACQUIRE) & ~ept_space_slot::kExecEditBit;
+            }
+
+            struct ept_edit_guard {
+                    ept_space_slot *slot{};
+                    bool acquired{};
+
+                    explicit ept_edit_guard(ept_space_slot *in_slot) noexcept : slot(in_slot) {
+                        if (!slot)
+                            return;
+                        uint32_t expected = 0u;
+                        acquired = __atomic_compare_exchange_n(&slot->exec_state, &expected,
+                                                               ept_space_slot::kExecEditBit, false, __ATOMIC_ACQ_REL,
+                                                               __ATOMIC_ACQUIRE);
+                    }
+
+                    ~ept_edit_guard() noexcept {
+                        if (acquired && slot)
+                            __atomic_store_n(&slot->exec_state, 0u, __ATOMIC_RELEASE);
+                    }
+
+                    ept_edit_guard(const ept_edit_guard &) = delete;
+                    ept_edit_guard &operator=(const ept_edit_guard &) = delete;
+            };
+
             constinit const hv::mmu_ops g_stage2_borrowed_mmu_ops{
                 [](void *ctx, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype,
                    bool large) noexcept {
-                    return to_mmu_rc(static_cast<ept_space_slot *>(ctx)->ept_obj().map(gpa, hpa, sz, perm, mtype,
-                                                                                       large));
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    if (!guard.acquired)
+                        return hv::mmu_rc::inval;
+                    return to_mmu_rc(slot->ept_obj().map(gpa, hpa, sz, perm, mtype, large));
                 },
                 [](void *ctx, uint64_t gpa, uint64_t sz) noexcept {
-                    return to_mmu_rc(static_cast<ept_space_slot *>(ctx)->ept_obj().unmap(gpa, sz));
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    if (!guard.acquired)
+                        return hv::mmu_rc::inval;
+                    return to_mmu_rc(slot->ept_obj().unmap(gpa, sz));
                 },
                 [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
-                    return to_mmu_rc(static_cast<ept_space_slot *>(ctx)->ept_obj().protect(gpa, sz, perm));
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    if (!guard.acquired)
+                        return hv::mmu_rc::inval;
+                    return to_mmu_rc(slot->ept_obj().protect(gpa, sz, perm));
                 },
                 [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
-                    return to_mmu_rc(static_cast<ept_space_slot *>(ctx)->ept_obj().retype(gpa, sz, mtype));
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    if (!guard.acquired)
+                        return hv::mmu_rc::inval;
+                    return to_mmu_rc(slot->ept_obj().retype(gpa, sz, mtype));
                 },
                 [](const void *ctx, uint64_t gpa, hv::mmu_map &out) noexcept {
                     hv_ept_mapping m{};
@@ -665,10 +708,26 @@ namespace syle {
                                static_cast<uint8_t>(m.memory_type)};
                     return to_mmu_rc(r);
                 },
-                [](void *ctx) noexcept { return static_cast<ept_space_slot *>(ctx)->ept_obj().can_edit(); },
-                [](void *ctx) noexcept { return static_cast<ept_space_slot *>(ctx)->ept_obj().synchronize(); },
-                [](void *ctx) noexcept { return static_cast<ept_space_slot *>(ctx)->ept_obj().publish(); },
-                [](void *ctx) noexcept { return static_cast<ept_space_slot *>(ctx)->ept_obj().close(); },
+                [](void *ctx) noexcept {
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    return guard.acquired && slot->ept_obj().can_edit();
+                },
+                [](void *ctx) noexcept {
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    return guard.acquired && slot->ept_obj().synchronize();
+                },
+                [](void *ctx) noexcept {
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    return guard.acquired && slot->ept_obj().publish();
+                },
+                [](void *ctx) noexcept {
+                    auto *slot = static_cast<ept_space_slot *>(ctx);
+                    ept_edit_guard guard(slot);
+                    return guard.acquired && slot->ept_obj().close();
+                },
                 [](const void *ctx) noexcept { return static_cast<const ept_space_slot *>(ctx)->ept_obj().ready(); },
                 [](const void *ctx) noexcept { return static_cast<const ept_space_slot *>(ctx)->ept_obj().failed(); },
                 [](const void *ctx) noexcept { return static_cast<const ept_space_slot *>(ctx)->ept_obj().closed(); },
@@ -711,6 +770,16 @@ namespace syle {
                 return nullptr;
             }
 
+            ept_space_slot *tracked_ept_slot(const backend::cpu_state &cpu) noexcept {
+                if (!cpu.ept_tracked || cpu.ept_slot_idx < 0 ||
+                    static_cast<size_t>(cpu.ept_slot_idx) >= kMaxEptSpaces)
+                    return nullptr;
+                auto &slot = g_ept_spaces[static_cast<size_t>(cpu.ept_slot_idx)];
+                if (!slot.occupied || !slot.ept_constructed || slot.root_token != cpu.eptp)
+                    return nullptr;
+                return &slot;
+            }
+
             uint64_t slot_allocate_page(void *raw, unsigned, uint64_t) noexcept {
                 auto &slot = *static_cast<ept_space_slot *>(raw);
                 if (!slot.pages.alloc_page || slot.page_count >= kMaxEptPagesPerSpace)
@@ -747,12 +816,13 @@ namespace syle {
 
             bool slot_quiescent(void *raw) noexcept {
                 const auto &slot = *static_cast<const ept_space_slot *>(raw);
-                return slot.bound_vcpus == 0;
+                return slot_running_vcpus(slot) == 0u;
             }
 
             bool slot_detached(void *raw) noexcept {
                 const auto &slot = *static_cast<const ept_space_slot *>(raw);
-                return slot.bound_vcpus == 0 && slot.attached_vcpus == 0;
+                return slot.bound_vcpus == 0 && slot.attached_vcpus == 0 &&
+                       slot_running_vcpus(slot) == 0u;
             }
 
             bool slot_invalidate(void *raw, uint64_t eptp) noexcept {
@@ -795,14 +865,15 @@ namespace syle {
 
             bool slot_external_ops_quiescent(void *raw) {
                 const auto &slot = *static_cast<const ept_space_slot *>(raw);
-                if (slot.bound_vcpus != 0 || !slot.external_ctrl_ops.quiescent)
+                if (slot_running_vcpus(slot) != 0u || !slot.external_ctrl_ops.quiescent)
                     return false;
                 return slot.external_ctrl_ops.quiescent(slot.external_ctrl_ops.ctx);
             }
 
             bool slot_external_ops_detached(void *raw) {
                 const auto &slot = *static_cast<const ept_space_slot *>(raw);
-                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 || !slot.external_ctrl_ops.detached)
+                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 ||
+                    slot_running_vcpus(slot) != 0u || !slot.external_ctrl_ops.detached)
                     return false;
                 return slot.external_ctrl_ops.detached(slot.external_ctrl_ops.ctx);
             }
@@ -816,7 +887,9 @@ namespace syle {
 
             bool slot_external_ops_release_tables(void *raw) {
                 auto &slot = *static_cast<ept_space_slot *>(raw);
-                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 || !slot.external_ctrl_ops.release_tables)
+                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 ||
+                    slot_running_vcpus(slot) != 0u ||
+                    !slot.external_ctrl_ops.release_tables)
                     return false;
                 if (!slot.external_ctrl_ops.release_tables(slot.external_ctrl_ops.ctx))
                     return false;
@@ -829,14 +902,15 @@ namespace syle {
 
             bool slot_external_quiescent(void *raw) noexcept {
                 const auto &slot = *static_cast<const ept_space_slot *>(raw);
-                if (slot.bound_vcpus != 0 || !slot.external_ctrl.quiescent)
+                if (slot_running_vcpus(slot) != 0u || !slot.external_ctrl.quiescent)
                     return false;
                 return slot.external_ctrl.quiescent(slot.external_ctrl.context);
             }
 
             bool slot_external_detached(void *raw) noexcept {
                 const auto &slot = *static_cast<const ept_space_slot *>(raw);
-                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 || !slot.external_ctrl.detached)
+                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 ||
+                    slot_running_vcpus(slot) != 0u || !slot.external_ctrl.detached)
                     return false;
                 return slot.external_ctrl.detached(slot.external_ctrl.context);
             }
@@ -850,7 +924,8 @@ namespace syle {
 
             bool slot_external_release_tables(void *raw) noexcept {
                 auto &slot = *static_cast<ept_space_slot *>(raw);
-                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 || !slot.external_ctrl.release_tables)
+                if (slot.bound_vcpus != 0 || slot.attached_vcpus != 0 ||
+                    slot_running_vcpus(slot) != 0u || !slot.external_ctrl.release_tables)
                     return false;
                 if (!slot.external_ctrl.release_tables(slot.external_ctrl.context))
                     return false;
@@ -1020,10 +1095,14 @@ namespace syle {
                 return hv_status::invalid_arg;
             if (slot->external_backing)
                 return hv_status::invalid_state;
+            ept_edit_guard guard(slot);
+            if (!guard.acquired)
+                return hv_status::busy;
             if (!slot->ept_obj().close())
                 return hv_status::hw_fault;
             slot->ept_obj().~ept();
             *slot = {};
+            guard.slot = nullptr;
             return hv_status::ok;
         }
 
@@ -1034,12 +1113,15 @@ namespace syle {
             auto *slot = find_ept_slot_by_root(root_pa);
             if (!slot)
                 return hv_status::invalid_arg;
-            if (slot->ept_obj().failed())
-                return hv_status::invalid_state;
             const unsigned perms = (perm.r ? 1u : 0u) | (perm.w ? 2u : 0u) | (perm.x ? 4u : 0u);
             unsigned mtype = 0;
             if (!(perms & 1u) || !to_ept_mtype(perm.cache, mtype))
                 return hv_status::invalid_arg;
+            ept_edit_guard guard(slot);
+            if (!guard.acquired)
+                return hv_status::busy;
+            if (slot->ept_obj().failed())
+                return hv_status::invalid_state;
             return to_hv_status(slot->ept_obj().map(gpa, hpa, size, perms, mtype, true));
         }
 
@@ -1049,6 +1131,9 @@ namespace syle {
             auto *slot = find_ept_slot_by_root(root_pa);
             if (!slot)
                 return hv_status::invalid_arg;
+            ept_edit_guard guard(slot);
+            if (!guard.acquired)
+                return hv_status::busy;
             if (slot->ept_obj().failed())
                 return hv_status::invalid_state;
             return to_hv_status(slot->ept_obj().unmap(gpa, size));
@@ -1060,11 +1145,14 @@ namespace syle {
             auto *slot = find_ept_slot_by_root(root_pa);
             if (!slot)
                 return hv_status::invalid_arg;
-            if (slot->ept_obj().failed())
-                return hv_status::invalid_state;
             const unsigned perms = (perm.r ? 1u : 0u) | (perm.w ? 2u : 0u) | (perm.x ? 4u : 0u);
             if (!(perms & 1u))
                 return hv_status::invalid_arg;
+            ept_edit_guard guard(slot);
+            if (!guard.acquired)
+                return hv_status::busy;
+            if (slot->ept_obj().failed())
+                return hv_status::invalid_state;
             return to_hv_status(slot->ept_obj().protect(gpa, size, perms));
         }
 
@@ -1072,6 +1160,9 @@ namespace syle {
             auto *slot = find_ept_slot_by_token(space_id, root_token);
             if (!slot)
                 return hv_status::invalid_arg;
+            ept_edit_guard guard(slot);
+            if (!guard.acquired)
+                return hv_status::busy;
             if (slot->ept_obj().failed())
                 return hv_status::invalid_state;
             return slot->ept_obj().synchronize() ? hv_status::ok : hv_status::hw_fault;
@@ -1105,7 +1196,8 @@ namespace syle {
             auto &s = g_ept_spaces[slot_idx];
             if (!s.occupied || !s.ept_constructed || !s.external_backing)
                 return hv_status::invalid_state;
-            if (!s.ept_obj().closed() || s.attached_vcpus != 0 || s.bound_vcpus != 0)
+            ept_edit_guard guard(&s);
+            if (!guard.acquired || !s.ept_obj().closed() || s.attached_vcpus != 0 || s.bound_vcpus != 0)
                 return hv_status::busy;
             if (phys_addr_bits < 32u || phys_addr_bits > 52u || !tables.allocate || !tables.map || !tables.owns ||
                 !ctrl.quiescent || !ctrl.invalidate || !ctrl.detached || !ctrl.release_tables)
@@ -1161,7 +1253,10 @@ namespace syle {
             if (slot_idx >= kMaxEptSpaces)
                 return false;
             auto &s = g_ept_spaces[slot_idx];
-            return s.occupied && s.ept_constructed && s.ept_obj().can_edit();
+            if (!s.occupied || !s.ept_constructed)
+                return false;
+            ept_edit_guard guard(&s);
+            return guard.acquired && s.ept_obj().can_edit();
         }
 
         hv::mmu_rc backend::mmu_managed_translate(uint32_t slot_idx, uint64_t gpa, hv::mmu_map &out) noexcept {
@@ -1203,7 +1298,8 @@ namespace syle {
             auto &s = g_ept_spaces[slot_idx];
             if (!s.occupied || !s.ept_constructed || !s.external_backing)
                 return hv_status::invalid_state;
-            if (s.attached_vcpus != 0 || s.bound_vcpus != 0)
+            ept_edit_guard guard(&s);
+            if (!guard.acquired || s.attached_vcpus != 0 || s.bound_vcpus != 0)
                 return hv_status::busy;
             if (!s.ept_obj().closed() && !s.ept_obj().close())
                 return hv_status::hw_fault;
@@ -1223,7 +1319,9 @@ namespace syle {
                 return hv_status::ok;
             if (!s.external_backing)
                 return hv_status::invalid_state;
-            if (s.attached_vcpus != 0 || s.bound_vcpus != 0 || s.active_view_token != 0u || !s.ept_obj().closed())
+            if (s.attached_vcpus != 0 || s.bound_vcpus != 0 ||
+                __atomic_load_n(&s.exec_state, __ATOMIC_ACQUIRE) != 0u || s.active_view_token != 0u ||
+                !s.ept_obj().closed())
                 return hv_status::busy;
             s.ept_obj().~ept();
             s = {};
@@ -1257,7 +1355,8 @@ namespace syle {
             auto &s = g_ept_spaces[_slot];
             if (!s.occupied || !s.ept_constructed || !s.external_backing)
                 return hv_status::invalid_state;
-            if (!s.ept_obj().closed() || s.attached_vcpus != 0 || s.bound_vcpus != 0)
+            ept_edit_guard guard(&s);
+            if (!guard.acquired || !s.ept_obj().closed() || s.attached_vcpus != 0 || s.bound_vcpus != 0)
                 return hv_status::busy;
             if (!pages.allocate || !pages.map || !pages.owns || !ctrl.quiescent || !ctrl.invalidate ||
                 !ctrl.detached || !ctrl.release_tables)
@@ -1651,6 +1750,7 @@ namespace syle {
             cpu.vmcs_active_pcpu = -1;
             cpu.unconfirmed_pcpu = -1;
             cpu.msr_swap_owner_pcpu = -1;
+            cpu.ept_slot_idx = -1;
             cpu.next_call_token = 1u;
             cpu.xstate_required_mask = kHvXstateCapXcr0;
             init_default_xstate(cpu.xstate);
@@ -1660,6 +1760,7 @@ namespace syle {
                 if (es->ept_obj().closing() || es->ept_obj().failed())
                     return hv_status::invalid_state;
                 ++es->attached_vcpus;
+                cpu.ept_slot_idx = static_cast<int32_t>(es - g_ept_spaces);
                 cpu.ept_tracked = true;
             }
             return hv_status::ok;
@@ -1715,10 +1816,11 @@ namespace syle {
                 cpu.vmcs_owner_pcpu = -1;
             }
             if (cpu.ept_tracked) {
-                if (auto *es = find_ept_slot_by_eptp(cpu.eptp)) {
+                if (auto *es = tracked_ept_slot(cpu)) {
                     if (es->attached_vcpus > 0)
                         --es->attached_vcpus;
                 }
+                cpu.ept_slot_idx = -1;
                 cpu.ept_tracked = false;
             }
             cpu = {};
@@ -1727,6 +1829,7 @@ namespace syle {
             cpu.vmcs_active_pcpu = -1;
             cpu.unconfirmed_pcpu = -1;
             cpu.msr_swap_owner_pcpu = -1;
+            cpu.ept_slot_idx = -1;
             cpu.next_call_token = 1u;
             return hv_status::ok;
         }
@@ -1862,7 +1965,7 @@ namespace syle {
             cpu.pcpu_id = static_cast<int32_t>(pcpu_id);
             cpu.vmcs_cleared = false;
             ++slot.active_vcpus;
-            if (auto *es = find_ept_slot_by_eptp(cpu.eptp))
+            if (auto *es = tracked_ept_slot(cpu))
                 ++es->bound_vcpus;
             return hv_status::ok;
         }
@@ -1920,7 +2023,7 @@ namespace syle {
             }
             if (slot->active_vcpus > 0)
                 --slot->active_vcpus;
-            if (auto *es = find_ept_slot_by_eptp(cpu.eptp)) {
+            if (auto *es = tracked_ept_slot(cpu)) {
                 if (es->bound_vcpus > 0)
                     --es->bound_vcpus;
             }
@@ -2351,6 +2454,44 @@ namespace syle {
             auto &sess = *slot->transport.session;
             if (!sess.cpu.active || sess.quarantined)
                 return hv_status::invalid_state;
+            struct running_guard {
+                cpu_state &c;
+                ept_space_slot *es{};
+                bool acquired{};
+
+                running_guard(cpu_state &in_c, ept_space_slot *in_es) noexcept : c(in_c), es(in_es) {
+                    if (es) {
+                        uint32_t cur = __atomic_load_n(&es->exec_state, __ATOMIC_ACQUIRE);
+                        for (;;) {
+                            if ((cur & ept_space_slot::kExecEditBit) != 0u ||
+                                cur >= (ept_space_slot::kExecEditBit - 1u))
+                                return;
+                            if (__atomic_compare_exchange_n(&es->exec_state, &cur, cur + 1u, false, __ATOMIC_ACQ_REL,
+                                                            __ATOMIC_ACQUIRE))
+                                break;
+                        }
+                    }
+                    c.running = true;
+                    acquired = true;
+                }
+                ~running_guard() noexcept {
+                    if (!acquired)
+                        return;
+                    if (es)
+                        __atomic_sub_fetch(&es->exec_state, 1u, __ATOMIC_ACQ_REL);
+                    c.running = false;
+                }
+                running_guard(const running_guard &) = delete;
+                running_guard &operator=(const running_guard &) = delete;
+            };
+            auto *const ept_slot = tracked_ept_slot(cpu);
+            if (cpu.ept_tracked && !ept_slot)
+                return hv_status::invalid_state;
+            running_guard run_guard(cpu, ept_slot);
+            if (!run_guard.acquired)
+                return hv_status::busy;
+            if (ept_slot && !ept_slot->ept_obj().ready())
+                return hv_status::invalid_state;
             const auto sw_st = ensure_current_vmcs_on_pcpu(cpu, *slot, true);
             if (sw_st != hv_status::ok)
                 return sw_st;
@@ -2405,96 +2546,88 @@ namespace syle {
                     }
                 }
             }
-            cpu.running = true;
-            const bool entered = use_override       ? enter_override(cpu.native_ctx)
-                                 : has_direct_enter ? slot->transport.enter(slot->transport.run_ctx)
-                                                    : slot->transport.enter_native(cpu.native_ctx);
-            if (!entered) {
-                bool dirty = false;
-                if (use_msr) {
-                    for (size_t i = 0; i < 6u; ++i) {
-                        if (!slot->transport.write_msr(xctx, kRunMsrIds[i], host_msrs[i]))
-                            dirty = true;
-                    }
-                }
-                if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
-                    dirty = true;
-                if (dirty)
-                    sess.quarantined = true;
-                cpu.running = false;
-                return dirty ? hv_status::host_dirty : hv_status::hw_fault;
-            }
-            if (!cpu.nested.l2_active)
-                cpu.has_pending_event = false;
-            bool captured_guest_msr = true;
-            if (use_msr) {
-                uint64_t cap[6]{};
-                for (size_t i = 0; i < 6u; ++i) {
-                    if (!slot->transport.read_msr(xctx, kRunMsrIds[i], &cap[i])) {
-                        captured_guest_msr = false;
-                        break;
-                    }
-                }
-                if (captured_guest_msr) {
-                    for (size_t i = 0; i < 6u; ++i)
-                        *guest_msrs[i] = cap[i];
-                }
-                bool restored_host_msr = true;
-                for (size_t i = 0; i < 6u; ++i) {
-                    if (!slot->transport.write_msr(xctx, kRunMsrIds[i], host_msrs[i]))
-                        restored_host_msr = false;
-                }
-                if (!restored_host_msr) {
-                    sess.quarantined = true;
-                    if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
-                        sess.quarantined = true;
-                    cpu.running = false;
-                    return hv_status::host_dirty;
-                }
-            }
-            if (use_xstate) {
-                hv_xstate guest_xs = cpu.xstate;
-                const bool captured_guest_xs = slot->transport.xstate_save(xctx, &guest_xs);
-                if (captured_guest_xs) {
-                    for (size_t i = 0; i < kHvXstateFxsaveBytes; ++i)
-                        cpu.xstate.fxsave[i] = guest_xs.fxsave[i];
-                    cpu.xstate.xstate_bv = guest_xs.xstate_bv;
-                    if ((cpu.xstate_required_mask & kHvXstateCapXcr0) != 0u && guest_xs.xcr0 != 0u)
-                        cpu.xstate.xcr0 = guest_xs.xcr0;
-                }
-                const bool restored_host_xs = slot->transport.xstate_load(xctx, &host_xs, false);
-                if (!restored_host_xs) {
-                    sess.quarantined = true;
-                    cpu.running = false;
-                    return hv_status::host_dirty;
-                }
-                if (!captured_guest_xs || !captured_guest_msr) {
-                    cpu.running = false;
-                    return hv_status::hw_fault;
-                }
-            } else if (!captured_guest_msr) {
-                cpu.running = false;
-                return hv_status::hw_fault;
-            }
-
             uint64_t raw_reason = 0;
             uint64_t qual = 0;
             uint64_t insn_len = 0;
             uint64_t guest_linear = 0;
             uint64_t guest_phys = 0;
-            if (!slot->transport.vmread(slot->transport.run_ctx, kVmcsExitReason, &raw_reason)) {
-                cpu.running = false;
-                return hv_status::hw_fault;
+            {
+                const bool entered = use_override       ? enter_override(cpu.native_ctx)
+                                     : has_direct_enter ? slot->transport.enter(slot->transport.run_ctx)
+                                                        : slot->transport.enter_native(cpu.native_ctx);
+                if (!entered) {
+                    bool dirty = false;
+                    if (use_msr) {
+                        for (size_t i = 0; i < 6u; ++i) {
+                            if (!slot->transport.write_msr(xctx, kRunMsrIds[i], host_msrs[i]))
+                                dirty = true;
+                        }
+                    }
+                    if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
+                        dirty = true;
+                    if (dirty)
+                        sess.quarantined = true;
+                    return dirty ? hv_status::host_dirty : hv_status::hw_fault;
+                }
+                if (!cpu.nested.l2_active)
+                    cpu.has_pending_event = false;
+                bool captured_guest_msr = true;
+                if (use_msr) {
+                    uint64_t cap[6]{};
+                    for (size_t i = 0; i < 6u; ++i) {
+                        if (!slot->transport.read_msr(xctx, kRunMsrIds[i], &cap[i])) {
+                            captured_guest_msr = false;
+                            break;
+                        }
+                    }
+                    if (captured_guest_msr) {
+                        for (size_t i = 0; i < 6u; ++i)
+                            *guest_msrs[i] = cap[i];
+                    }
+                    bool restored_host_msr = true;
+                    for (size_t i = 0; i < 6u; ++i) {
+                        if (!slot->transport.write_msr(xctx, kRunMsrIds[i], host_msrs[i]))
+                            restored_host_msr = false;
+                    }
+                    if (!restored_host_msr) {
+                        sess.quarantined = true;
+                        if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
+                            sess.quarantined = true;
+                        return hv_status::host_dirty;
+                    }
+                }
+                if (use_xstate) {
+                    hv_xstate guest_xs = cpu.xstate;
+                    const bool captured_guest_xs = slot->transport.xstate_save(xctx, &guest_xs);
+                    if (captured_guest_xs) {
+                        for (size_t i = 0; i < kHvXstateFxsaveBytes; ++i)
+                            cpu.xstate.fxsave[i] = guest_xs.fxsave[i];
+                        cpu.xstate.xstate_bv = guest_xs.xstate_bv;
+                        if ((cpu.xstate_required_mask & kHvXstateCapXcr0) != 0u && guest_xs.xcr0 != 0u)
+                            cpu.xstate.xcr0 = guest_xs.xcr0;
+                    }
+                    const bool restored_host_xs = slot->transport.xstate_load(xctx, &host_xs, false);
+                    if (!restored_host_xs) {
+                        sess.quarantined = true;
+                        return hv_status::host_dirty;
+                    }
+                    if (!captured_guest_xs || !captured_guest_msr)
+                        return hv_status::hw_fault;
+                } else if (!captured_guest_msr) {
+                    return hv_status::hw_fault;
+                }
+
+                if (!slot->transport.vmread(slot->transport.run_ctx, kVmcsExitReason, &raw_reason))
+                    return hv_status::hw_fault;
+                (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitQual, &qual);
+                (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitInsnLen, &insn_len);
+                (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitGuestLinear, &guest_linear);
+                (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitGuestPhys, &guest_phys);
+                if (!cpu.nested.l2_active) {
+                    sync_gprs_from_native(cpu.gprs, cpu.native_gpr);
+                    (void)snapshot_live_vmcs(*slot, cpu, false);
+                }
             }
-            (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitQual, &qual);
-            (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitInsnLen, &insn_len);
-            (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitGuestLinear, &guest_linear);
-            (void)slot->transport.vmread(slot->transport.run_ctx, kVmcsExitGuestPhys, &guest_phys);
-            if (!cpu.nested.l2_active) {
-                sync_gprs_from_native(cpu.gprs, cpu.native_gpr);
-                (void)snapshot_live_vmcs(*slot, cpu, false);
-            }
-            cpu.running = false;
 
             out_exit.reason = to_exit_reason(raw_reason);
             out_exit.qual = qual;

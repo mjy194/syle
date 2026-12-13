@@ -93,6 +93,7 @@ namespace syle {
                         int32_t vmcs_active_pcpu{-1};
                         int32_t unconfirmed_pcpu{-1};
                         int32_t msr_swap_owner_pcpu{-1};
+                        int32_t ept_slot_idx{-1};
                         uint32_t msr_entry_count{};
                         uint32_t msr_exit_count{};
                         uint32_t raw_primary_controls{};

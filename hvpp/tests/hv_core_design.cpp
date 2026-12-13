@@ -784,6 +784,8 @@ namespace {
             uint64_t last_root_token{};
             bool fail_invept{};
             bool fail_alloc{};
+            void (*on_invept)(void *) noexcept{};
+            void *on_invept_ctx{};
 
             static uint64_t hpa_of(size_t idx) noexcept {
                 return 0x100000ull + static_cast<uint64_t>(idx) * 4096ull;
@@ -820,6 +822,8 @@ namespace {
                 ++self.invept_count;
                 self.last_space_id = space_id;
                 self.last_root_token = root_token;
+                if (self.on_invept)
+                    self.on_invept(self.on_invept_ctx);
                 return !self.fail_invept;
             }
 
@@ -1286,7 +1290,48 @@ namespace {
         assert(slot->get_regs(out_regs) == syle::hv_status::ok);
         assert(out_regs.rip == 0x2004u);
 
-        // 4b. EPT quiescent/detached guards: refuse Stage-2 destroy while vCPU is bound/attached.
+        // 4b. EPT quiescent vs detached guards + mutual exclusion + EPT-root readiness gate:
+        //     - While vCPU is bound to pCPU but idle, flush/edit MUST succeed.
+        //     - While EPT is dirty (un-flushed or after failed INVEPT), VM entry MUST be rejected
+        //       with invalid_state until flush() succeeds.
+        //     - While an EPT edit/flush is in flight (kExecEditBit held), VM entry MUST be rejected
+        //       with busy.
+        //     - Stage-2 destroy MUST still fail while any vCPU is bound/attached.
+        assert(mem.flush() == syle::hv_status::ok);
+        assert(mem.map(0x4000u, 0x404000u, 0x1000u, {1, 1, 0, syle::mem_cache_type::wb}) == syle::hv_status::ok);
+        const uint32_t enters_before_dirty = hw.enter_calls;
+        assert(slot->run(ex) == syle::hv_status::invalid_state);
+        assert(hw.enter_calls == enters_before_dirty);
+
+        // Failed INVEPT leaves EPT dirty -> run() must remain rejected; concurrent run() during flush returns busy.
+        struct flush_probe_ctx {
+            syle::hvcpu_slot *slot{};
+            bool checked{};
+            syle::hv_status status{syle::hv_status::ok};
+        } fprobe{&slot, false, syle::hv_status::ok};
+        ept_pool.on_invept = [](void *raw) noexcept {
+            auto &fp = *static_cast<flush_probe_ctx *>(raw);
+            fp.checked = true;
+            syle::hv_exit tmp{};
+            fp.status = (*fp.slot)->run(tmp);
+        };
+        ept_pool.on_invept_ctx = &fprobe;
+        ept_pool.fail_invept = true;
+        assert(mem.flush() == syle::hv_status::hw_fault);
+        assert(fprobe.checked && fprobe.status == syle::hv_status::busy);
+        assert(slot->run(ex) == syle::hv_status::invalid_state);
+        assert(hw.enter_calls == enters_before_dirty);
+
+        // Retry flush succeeds -> EPT becomes ready again -> run() succeeds.
+        ept_pool.fail_invept = false;
+        fprobe.checked = false;
+        fprobe.status = syle::hv_status::ok;
+        assert(mem.flush() == syle::hv_status::ok);
+        assert(fprobe.checked && fprobe.status == syle::hv_status::busy);
+        ept_pool.on_invept = nullptr;
+        ept_pool.on_invept_ctx = nullptr;
+        assert(slot->run(ex) == syle::hv_status::ok);
+        assert(hw.enter_calls == enters_before_dirty + 1u);
         assert(syle::vmx::backend::mmu_destroy(mem.root_pa()) == syle::hv_status::hw_fault);
 
         // 5. Unbind VMCLEAR failure (INVEPT decoupled from unbind per §7.2) -> quarantine -> retry VMCLEAR -> VMCS page release failure retains page & root borrow -> retry succeeds.
@@ -1477,7 +1522,10 @@ namespace {
                 size_t free_count{};
                 bool quiescent{true};
                 bool detached{true};
+                bool fail_invalidate{};
                 size_t invalidate_count{};
+                void (*on_invalidate)(void *) noexcept{};
+                void *on_invalidate_ctx{};
         } pool{};
 
         const syle::stage2_table_ops table_ops{
@@ -1514,8 +1562,11 @@ namespace {
             &pool,
             [](void *raw) noexcept -> bool { return static_cast<pool_state *>(raw)->quiescent; },
             [](void *raw, uint64_t) noexcept -> bool {
-                ++static_cast<pool_state *>(raw)->invalidate_count;
-                return true;
+                auto &p = *static_cast<pool_state *>(raw);
+                ++p.invalidate_count;
+                if (p.on_invalidate)
+                    p.on_invalidate(p.on_invalidate_ctx);
+                return !p.fail_invalidate;
             },
             [](void *raw) noexcept -> bool { return static_cast<pool_state *>(raw)->detached; },
             [](void *raw) noexcept -> bool {
@@ -1556,6 +1607,108 @@ namespace {
         syle::hv::mmu_map xlated{};
         assert(mem.translate(0x2000u, xlated) == syle::hv::mmu_rc::ok && xlated.hpa == 0x202000u);
         assert(mmu.pub() && mmu.ready());
+
+        // Managed Stage-2 quiescent vs detached regression: bind a vCPU to pCPU 0 while idle ->
+        // can_edit() and mmu.sync() MUST still succeed (matching firmware_machine.cpp:536),
+        // while mmu.try_close() / close_managed() MUST remain rejected until unbind/destroy.
+        {
+            test_vmx_pcpu_hw mhw{};
+            lvh_context msess{};
+            lvh_ops mops{};
+            mops.context = &mhw;
+            mops.memory = {&mhw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                           test_vmx_pcpu_hw::mem_wb};
+            mops.physical_bits = 48u;
+            mops.intel_vmx = true;
+            mops.capture = test_vmx_pcpu_hw::capture;
+            mops.read_msr = test_vmx_pcpu_hw::read_msr;
+            mops.vmxon = test_vmx_pcpu_hw::vmxon;
+            mops.vmclear = test_vmx_pcpu_hw::vmclear;
+            mops.vmptrld = test_vmx_pcpu_hw::vmptrld;
+            mops.vmwrite = test_vmx_pcpu_hw::vmwrite;
+            mops.invept = test_vmx_pcpu_hw::invept;
+            mops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+            bool checked_during_run = false;
+            bool edit_during_run = true;
+            bool sync_during_run = true;
+            syle::hv::mmu_rc map_during_run = syle::hv::mmu_rc::ok;
+            struct run_probe_ctx {
+                syle::hvmem *mem{};
+                syle::hv::mmu *mmu{};
+                bool *checked{};
+                bool *edit_ok{};
+                bool *sync_ok{};
+                syle::hv::mmu_rc *map_rc{};
+            } probe{&mem, &mmu, &checked_during_run, &edit_during_run, &sync_during_run, &map_during_run};
+            static run_probe_ctx *g_probe = nullptr;
+            g_probe = &probe;
+            syle::vmx::backend::pcpu_transport mt{
+                &msess, &mops, &mhw, test_vmx_pcpu_hw::vmread,
+                [](void *raw) noexcept -> bool {
+                    auto *p = g_probe;
+                    if (p && p->mem && p->mmu) {
+                        *p->checked = true;
+                        *p->edit_ok = p->mem->can_edit();
+                        *p->sync_ok = p->mmu->sync();
+                        *p->map_rc = p->mmu->map(0x6000u, 0x206000u, 0x1000u, 3u, 6u, true);
+                    }
+                    return test_vmx_pcpu_hw::enter(raw);
+                },
+            };
+            assert(syle::vmx::backend::register_pcpu(0u, mt) == syle::hv_status::ok);
+            assert(host.enable_on_cpu(0u) == syle::hv_status::ok);
+            syle::hvcpu_slot mcpu{};
+            assert(host.make_cpu(mcpu, 0u, mem) == syle::hv_status::ok);
+            assert(mcpu->bind_pcpu(0u) == syle::hv_status::ok);
+            // Bound & idle: quiescent must pass, detached/close must reject.
+            assert(mem.can_edit());
+            assert(mmu.sync());
+            assert(!mmu.try_close());
+            assert(mem.close_managed() == syle::hv_status::busy);
+
+            // Dirty managed EPT + failed sync must reject VM entry with invalid_state;
+            // concurrent VM entry during active sync must reject with busy.
+            syle::hv_exit mex{};
+            assert(mmu.map(0x4000u, 0x204000u, 0x1000u, 3u, 6u, true) == syle::hv::mmu_rc::ok);
+            assert(!mmu.ready());
+            assert(mcpu->run(mex) == syle::hv_status::invalid_state);
+            struct managed_sync_probe {
+                syle::hvcpu_slot *cpu{};
+                bool checked{};
+                syle::hv_status status{syle::hv_status::ok};
+            } sprobe{&mcpu, false, syle::hv_status::ok};
+            pool.on_invalidate = [](void *raw) noexcept {
+                auto &sp = *static_cast<managed_sync_probe *>(raw);
+                sp.checked = true;
+                syle::hv_exit tmp{};
+                sp.status = (*sp.cpu)->run(tmp);
+            };
+            pool.on_invalidate_ctx = &sprobe;
+            pool.fail_invalidate = true;
+            assert(!mmu.sync());
+            assert(sprobe.checked && sprobe.status == syle::hv_status::busy);
+            assert(!mmu.ready());
+            assert(mcpu->run(mex) == syle::hv_status::invalid_state);
+            pool.fail_invalidate = false;
+            sprobe.checked = false;
+            sprobe.status = syle::hv_status::ok;
+            assert(mmu.sync() && mmu.ready());
+            assert(sprobe.checked && sprobe.status == syle::hv_status::busy);
+            pool.on_invalidate = nullptr;
+            pool.on_invalidate_ctx = nullptr;
+
+            // Actively running inside VM entry: exec_state > 0 must reject can_edit(), sync(), and map().
+            assert(mcpu->run(mex) == syle::hv_status::ok);
+            assert(checked_during_run && !edit_during_run && !sync_during_run &&
+                   map_during_run == syle::hv::mmu_rc::inval);
+            // Back to bound & idle after VM exit: quiescent passes again.
+            assert(mem.can_edit() && mmu.sync());
+            assert(mcpu->unbind_pcpu() == syle::hv_status::ok);
+            assert(syle::hv::destroy_cpu(mcpu, mem) == syle::hv_status::ok);
+            assert(host.disable_on_cpu(0u) == syle::hv_status::ok);
+            assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+            g_probe = nullptr;
+        }
 
         // Standard destroy() rejects managed hvmem; wrong host rejects release_managed(); unclosed/borrowed returns busy.
         assert(mem.destroy(host) == syle::hv_status::invalid_state);
