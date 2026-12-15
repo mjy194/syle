@@ -40,8 +40,6 @@ namespace syle {
             [[nodiscard]] bool powered_off() const noexcept;
             [[nodiscard]] bool register_service(const hv_instance_service *, void *, const void **hv_identity) noexcept;
 
-            [[nodiscard]] bool bind_cpu(unsigned, lvs_state *) noexcept;
-            [[nodiscard]] bool close_cpu(unsigned, lvs_state *) noexcept;
 
             [[nodiscard]] bool can_bind_memory(bool fresh) const noexcept;
             [[nodiscard]] void *memory_owner(const void *expected_tag) const noexcept {
@@ -51,10 +49,47 @@ namespace syle {
                                               memory_binding_hooks, const void **provider) noexcept;
             [[nodiscard]] bool rebind_memory_service(const hv_instance_service *, const void *tag, void *context,
                                                      const void **provider) noexcept;
+            [[nodiscard]] bool detach_memory(const void *tag) noexcept;
 
-            /* Scoped component inspection (no raw mutable vm/hv escape hatch). */
+            /* Scoped component inspection and lifecycle (no raw mutable vm/hv escape hatch). */
             [[nodiscard]] vcpu *cpu(unsigned id) noexcept {
                 return _vm.cpu(id);
+            }
+
+            [[nodiscard]] vcpu *create_cpu(unsigned id, hvcpu &hw) noexcept {
+                if (_manager_closed || _transitioning ||
+                    (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))
+                    return nullptr;
+                return _vm.create_cpu(id, hw);
+            }
+
+            [[nodiscard]] bool destroy_cpu(unsigned id) noexcept {
+                if (_manager_closed)
+                    return false;
+                const bool allowed_phase =
+                    (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED || _phase == HV_INSTANCE_DRAINING);
+                if (!allowed_phase || (_transitioning && _phase != HV_INSTANCE_DRAINING))
+                    return false;
+                return _vm.destroy_cpu(id);
+            }
+
+            void tick_timers(uint64_t now_ns) noexcept {
+                if (vm_operational())
+                    _vm.tick_timers(now_ns);
+            }
+
+            [[nodiscard]] bool tick_timers() noexcept {
+                uint64_t now = 0;
+                if (!clock_now_ns(now))
+                    return false;
+                _vm.tick_timers(now);
+                return true;
+            }
+
+            [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
+                if (!vm_operational())
+                    return exit_act::fault;
+                return _vm.step_cpu(id, pcpu_id, out_exit);
             }
 
             [[nodiscard]] vmem *memory() noexcept {
@@ -69,6 +104,13 @@ namespace syle {
                 return _vm._irq;
             }
 
+            [[nodiscard]] bool inject_msi(uint32_t dst_vcpu, uint8_t vec) noexcept {
+                if (!vm_operational())
+                    return false;
+                auto *apic = _vm._irq.lapic(dst_vcpu);
+                return apic && apic->inject(vec, vlapic::mode_fixed_edge);
+            }
+
             [[nodiscard]] const vclock &clock() const noexcept {
                 return _vm._clock;
             }
@@ -79,6 +121,10 @@ namespace syle {
 
             [[nodiscard]] devmgr &dev() noexcept {
                 return _devmgr;
+            }
+
+            [[nodiscard]] bus &bus_devs() noexcept {
+                return _vm.devs();
             }
 
             [[nodiscard]] hv &arch() noexcept {
@@ -119,49 +165,8 @@ namespace syle {
                        _vm._clock.now_ns(out);
             }
 
-            [[nodiscard]] vm_device_state *create_devices() noexcept {
-                return vm_operational() ? _vm.create_devices() : nullptr;
-            }
-
-            [[nodiscard]] bool bind_devices(const syle_vm_device_bindings &devs,
-                                            const syle_vm_irq_sink *sink) noexcept {
-                return vm_operational() && _vm.emplace_devices(devs, sink);
-            }
-
             [[nodiscard]] bool unbind_devices() noexcept {
                 return !_manager_closed && !_draining_devices && _vm.unbind_devices();
-            }
-
-            [[nodiscard]] vm_devices::vdev *active_devices() noexcept {
-                return vm_operational() ? _vm.devices() : nullptr;
-            }
-
-            [[nodiscard]] syle_vm_handle active_handle() noexcept {
-                return vm_operational() && _vm.devices() ? _vm.runtime_handle() : syle_vm_handle{};
-            }
-
-            [[nodiscard]] bool bind_exit_handlers(const vm_exit_handlers &handlers) noexcept {
-                return vm_operational() && _vm.bind_exit_handlers(handlers);
-            }
-
-            [[nodiscard]] vm_run_result run_cpus(uint64_t budget_slices, uint32_t cpu_count,
-                                                 vm_scheduler::runnable_fn is_runnable, const cpu_run_binding *bindings,
-                                                 void *ctx) noexcept {
-                if (!vm_operational())
-                    return {VM_ROUND_FAILED, 0};
-                return _vm.run_cpus(budget_slices, cpu_count, is_runnable, bindings, ctx);
-            }
-
-            [[nodiscard]] bool bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
-                return !_manager_closed && (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED) &&
-                       _vm._state.context && ops.context && _vm.bind_execution(ops, budget);
-            }
-
-            [[nodiscard]] bool run(void *context, vm_run_result &result) noexcept {
-                if (!vm_operational() || !_vm._run_budget || context != _vm._run_ops.context)
-                    return false;
-                result = _vm.run();
-                return result.outcome != VM_ROUND_FAILED;
             }
 
         private:

@@ -1,4 +1,4 @@
-#include "../../hv/pic_master_04_glue.h"
+#include "../../hvpp/vm/devices/pic/pic_master_04_glue.h"
 #include <assert.h>
 #include <stdio.h>
 struct mock{unsigned writes,fail;};

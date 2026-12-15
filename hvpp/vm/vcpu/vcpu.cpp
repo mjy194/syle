@@ -1,148 +1,771 @@
 #include "vcpu.hpp"
 
 #include "../bus.hpp"
-#include "../exit_dispatch.h"
-
-extern "C" {
-#include "guest_apic.h"
-}
+#include "../irq/virq.hpp"
 
 namespace syle {
 
-    struct bus::exit_request {
-            const vm_exit_info &info;
-            vm_exit_action action{VM_EXIT_FAULT};
-    };
+    namespace {
+        /* Pure 64-bit overflow-safe TSC-ticks -> virtual ns conversion (zero __udivti3). */
+        uint64_t tsc_ticks_to_ns(uint64_t tsc, uint64_t tsc_khz) noexcept {
+            const uint64_t mhz = (tsc_khz >= 1000u) ? (tsc_khz / 1000u) : 1000u;
+            const uint64_t q = tsc / mhz;
+            const uint64_t r = tsc % mhz;
+            if (q > UINT64_MAX / 1000u)
+                return UINT64_MAX;
+            const uint64_t hi = q * 1000u;
+            const uint64_t lo = (r * 1000u) / mhz;
+            return (lo > UINT64_MAX - hi) ? UINT64_MAX : (hi + lo);
+        }
 
-    void bus::retire_device_exit(exit_request &req) noexcept {
-        // Qualification is not a decoded operand. The existing CPU/device
-        // adapter validates bounds and retires architectural state first.
-        if (_exit_dispatch)
-            req.action = _exit_dispatch->dispatch(req.info);
-    }
+        /* Decode x2APIC TDCR (divide configuration register) to divider {1,2,4,8,16,32,64,128}. */
+        uint64_t apic_dcr_divider(uint32_t dcr) noexcept {
+            const uint32_t enc = ((dcr & 0x8u) >> 1) | (dcr & 0x3u);
+            static constexpr uint64_t kDiv[8] = {2u, 4u, 8u, 16u, 32u, 64u, 128u, 1u};
+            return kDiv[enc & 7u];
+        }
+
+        /* Convert APIC timer count (1 GHz nominal APIC bus = 1 ns/tick * divider) to ns, saturating. */
+        uint64_t apic_ticks_to_ns(uint64_t ticks, uint32_t dcr) noexcept {
+            const uint64_t div = apic_dcr_divider(dcr);
+            if (ticks > UINT64_MAX / div)
+                return UINT64_MAX;
+            return ticks * div;
+        }
+
+        uint64_t *gpr_slot(hv_gprs &r, unsigned idx) noexcept {
+            switch (idx & 15u) {
+                case 0u: return &r.rax;
+                case 1u: return &r.rcx;
+                case 2u: return &r.rdx;
+                case 3u: return &r.rbx;
+                case 4u: return &r.rsp;
+                case 5u: return &r.rbp;
+                case 6u: return &r.rsi;
+                case 7u: return &r.rdi;
+                case 8u: return &r.r8;
+                case 9u: return &r.r9;
+                case 10u: return &r.r10;
+                case 11u: return &r.r11;
+                case 12u: return &r.r12;
+                case 13u: return &r.r13;
+                case 14u: return &r.r14;
+                default: return &r.r15;
+            }
+        }
+
+        uint64_t gpr_read(hv_gprs &r, unsigned idx, uint8_t width, bool has_rex) noexcept {
+            if (width == 1u && !has_rex && idx >= 4u && idx <= 7u)
+                return (*gpr_slot(r, idx - 4u) >> 8) & UINT64_C(0xff);
+            const uint64_t raw = *gpr_slot(r, idx);
+            if (width == 1u) return raw & UINT64_C(0xff);
+            if (width == 2u) return raw & UINT64_C(0xffff);
+            if (width == 4u) return raw & UINT64_C(0xffffffff);
+            return raw;
+        }
+
+        void gpr_write(hv_gprs &r, unsigned idx, uint8_t width, bool has_rex, uint64_t val) noexcept {
+            if (width == 1u && !has_rex && idx >= 4u && idx <= 7u) {
+                uint64_t *slot = gpr_slot(r, idx - 4u);
+                *slot = (*slot & ~UINT64_C(0xff00)) | ((val & UINT64_C(0xff)) << 8);
+                return;
+            }
+            uint64_t *slot = gpr_slot(r, idx);
+            if (width == 1u)
+                *slot = (*slot & ~UINT64_C(0xff)) | (val & UINT64_C(0xff));
+            else if (width == 2u)
+                *slot = (*slot & ~UINT64_C(0xffff)) | (val & UINT64_C(0xffff));
+            else if (width == 4u)
+                *slot = val & UINT64_C(0xffffffff);
+            else
+                *slot = val;
+        }
+
+        bool advance_modrm_len(const uint8_t *code, size_t code_len, size_t &pos, bool addr_16,
+                               uint8_t &out_mod, uint8_t &out_reg_low, uint8_t &out_rm_low) noexcept {
+            if (pos >= code_len)
+                return false;
+            const uint8_t modrm = code[pos++];
+            out_mod = static_cast<uint8_t>((modrm >> 6) & 3u);
+            out_reg_low = static_cast<uint8_t>((modrm >> 3) & 7u);
+            out_rm_low = static_cast<uint8_t>(modrm & 7u);
+            if (out_mod == 3u)
+                return false;
+            if (addr_16) {
+                if ((out_mod == 0u && out_rm_low == 6u) || out_mod == 2u)
+                    pos += 2u;
+                else if (out_mod == 1u)
+                    pos += 1u;
+                return pos <= code_len;
+            }
+            if (out_rm_low == 4u) {
+                if (pos >= code_len)
+                    return false;
+                const uint8_t sib = code[pos++];
+                if (out_mod == 0u && (sib & 7u) == 5u)
+                    pos += 4u;
+            } else if (out_mod == 0u && out_rm_low == 5u) {
+                pos += 4u;
+            }
+            if (out_mod == 1u)
+                pos += 1u;
+            else if (out_mod == 2u)
+                pos += 4u;
+            return pos <= code_len;
+        }
+
+        bool dispatch_mmio_exit(hvcpu &hw, bus &dev_bus, const vcpu::guest_mem_sink &mem,
+                                const hv_exit &ex) noexcept {
+            if (ex.reason == exit_reason::ept_npt_violation && (ex.qual & 4u) != 0u && (ex.qual & 3u) == 0u)
+                return false;
+            if (!mem.read_gva)
+                return false;
+            hv_gprs regs{};
+            hv_sregs sregs{};
+            if (hw.get_regs(regs) != hv_status::ok || hw.get_sregs(sregs) != hv_status::ok)
+                return false;
+            const bool long_64 = (sregs.efer & 0x400u) != 0u && (sregs.cs.attr & 0x2000u) != 0u;
+            const uint64_t rip_gva = long_64 ? regs.rip : (sregs.cs.base + (regs.rip & UINT64_C(0xffffffff)));
+            uint8_t code[15]{};
+            size_t code_len = 0u;
+            for (size_t n = 15u; n >= 1u; --n) {
+                if (mem.read_gva(mem.ctx, rip_gva, code, n, sregs)) {
+                    code_len = n;
+                    break;
+                }
+            }
+            if (code_len == 0u)
+                return false;
+
+            size_t pos = 0u;
+            bool op16 = false;
+            bool addr32 = false;
+            bool rep = false;
+            uint8_t seg_ovr = 0u; /* 0=default(DS), 1=ES, 2=CS, 3=SS, 4=FS, 5=GS */
+            while (pos < code_len) {
+                const uint8_t b = code[pos];
+                if (b == 0x66u) {
+                    op16 = true;
+                    ++pos;
+                } else if (b == 0x67u) {
+                    addr32 = true;
+                    ++pos;
+                } else if (b == 0xf3u) {
+                    rep = true;
+                    ++pos;
+                } else if (b == 0x26u) {
+                    seg_ovr = 1u;
+                    ++pos;
+                } else if (b == 0x2eu) {
+                    seg_ovr = 2u;
+                    ++pos;
+                } else if (b == 0x36u) {
+                    seg_ovr = 3u;
+                    ++pos;
+                } else if (b == 0x3eu) {
+                    seg_ovr = 0u;
+                    ++pos;
+                } else if (b == 0x64u) {
+                    seg_ovr = 4u;
+                    ++pos;
+                } else if (b == 0x65u) {
+                    seg_ovr = 5u;
+                    ++pos;
+                } else if (b == 0xf2u || b == 0xf0u) {
+                    ++pos;
+                } else {
+                    break;
+                }
+            }
+            bool has_rex = false;
+            bool rex_w = false;
+            bool rex_r = false;
+            if (long_64 && pos < code_len && (code[pos] & 0xf0u) == 0x40u) {
+                const uint8_t rex = code[pos++];
+                has_rex = true;
+                rex_w = (rex & 8u) != 0u;
+                rex_r = (rex & 4u) != 0u;
+            }
+            if (pos >= code_len)
+                return false;
+
+            const bool cs_d = (sregs.cs.attr & 0x4000u) != 0u;
+            const uint8_t def_w = long_64 ? (rex_w ? 8u : (op16 ? 2u : 4u)) : ((cs_d ^ op16) ? 4u : 2u);
+            const uint8_t addr_bytes = long_64 ? (addr32 ? 4u : 8u) : ((cs_d ^ addr32) ? 4u : 2u);
+            const bool addr_16 = (addr_bytes == 2u);
+            const uint64_t addr_mask =
+                (addr_bytes == 2u) ? UINT64_C(0xffff) : (addr_bytes == 4u) ? UINT64_C(0xffffffff) : UINT64_MAX;
+            auto seg_base_for = [&](uint8_t seg_id) noexcept -> uint64_t {
+                if (seg_id == 4u)
+                    return sregs.fs.base;
+                if (seg_id == 5u)
+                    return sregs.gs.base;
+                if (long_64)
+                    return 0u;
+                switch (seg_id) {
+                    case 1u: return sregs.es.base;
+                    case 2u: return sregs.cs.base;
+                    case 3u: return sregs.ss.base;
+                    default: return sregs.ds.base;
+                }
+            };
+            auto step_addr_reg = [&](uint64_t &reg, int64_t delta) noexcept {
+                const uint64_t next = static_cast<uint64_t>(static_cast<int64_t>(reg & addr_mask) + delta) & addr_mask;
+                if (addr_bytes == 2u)
+                    reg = (reg & ~UINT64_C(0xffff)) | next;
+                else
+                    reg = next;
+            };
+            auto dec_rep_cx = [&](bool &adv_out) noexcept -> bool {
+                adv_out = true;
+                if (!rep)
+                    return true;
+                const uint64_t cnt = regs.rcx & addr_mask;
+                if (cnt == 0u)
+                    return false;
+                const uint64_t next = (cnt - 1u) & addr_mask;
+                if (addr_bytes == 2u)
+                    regs.rcx = (regs.rcx & ~UINT64_C(0xffff)) | next;
+                else
+                    regs.rcx = next;
+                if (next != 0u)
+                    adv_out = false;
+                return true;
+            };
+            const uint8_t op = code[pos++];
+
+            if (op == 0xaau || op == 0xabu) { /* STOS (always ES:RDI/EDI/DI) */
+                const uint8_t w = (op == 0xaau) ? 1u : def_w;
+                bool adv = true;
+                if (!dec_rep_cx(adv)) {
+                    regs.rip += pos;
+                    return hw.set_regs(regs) == hv_status::ok;
+                }
+                uint64_t val = regs.rax;
+                if (!dev_bus.mmio(ex.guest_phys, w, true, val))
+                    return false;
+                const int64_t step = (regs.rflags & 0x400u) ? -static_cast<int64_t>(w) : static_cast<int64_t>(w);
+                step_addr_reg(regs.rdi, step);
+                if (adv)
+                    regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+            if (op == 0xa4u || op == 0xa5u) { /* MOVS (<seg>:RSI -> ES:RDI) */
+                const uint8_t w = (op == 0xa4u) ? 1u : def_w;
+                bool adv = true;
+                if (!dec_rep_cx(adv)) {
+                    regs.rip += pos;
+                    return hw.set_regs(regs) == hv_status::ok;
+                }
+                const bool is_write = (ex.qual & 2u) != 0u;
+                const uint64_t src_gva = seg_base_for(seg_ovr) + (regs.rsi & addr_mask);
+                const uint64_t dst_gva = seg_base_for(1u) + (regs.rdi & addr_mask);
+                uint64_t val = 0u;
+                if (is_write) {
+                    if (!mem.read_gva(mem.ctx, src_gva, &val, w, sregs) ||
+                        !dev_bus.mmio(ex.guest_phys, w, true, val))
+                        return false;
+                } else {
+                    if (!dev_bus.mmio(ex.guest_phys, w, false, val) || !mem.write_gva ||
+                        !mem.write_gva(mem.ctx, dst_gva, &val, w, sregs))
+                        return false;
+                }
+                const int64_t step = (regs.rflags & 0x400u) ? -static_cast<int64_t>(w) : static_cast<int64_t>(w);
+                step_addr_reg(regs.rsi, step);
+                step_addr_reg(regs.rdi, step);
+                if (adv)
+                    regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+
+            uint8_t op2 = 0u;
+            if (op == 0x0fu) {
+                if (pos >= code_len)
+                    return false;
+                op2 = code[pos++];
+            }
+
+            uint8_t mod = 0u, reg_low = 0u, rm_low = 0u;
+            if (!advance_modrm_len(code, code_len, pos, addr_16, mod, reg_low, rm_low))
+                return false;
+            const unsigned reg = static_cast<unsigned>(reg_low) | (rex_r ? 8u : 0u);
+
+            if (op == 0x88u || op == 0x89u) {
+                const uint8_t w = (op == 0x88u) ? 1u : def_w;
+                uint64_t val = gpr_read(regs, reg, w, has_rex);
+                if (!dev_bus.mmio(ex.guest_phys, w, true, val))
+                    return false;
+                regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+            if (op == 0x8au || op == 0x8bu) {
+                const uint8_t w = (op == 0x8au) ? 1u : def_w;
+                uint64_t val = 0u;
+                if (!dev_bus.mmio(ex.guest_phys, w, false, val))
+                    return false;
+                gpr_write(regs, reg, w, has_rex, val);
+                regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+            if ((op == 0xc6u || op == 0xc7u) && reg_low == 0u) {
+                const uint8_t w = (op == 0xc6u) ? 1u : def_w;
+                const size_t imm_len = (w == 1u) ? 1u : (w == 2u) ? 2u : 4u;
+                if (pos + imm_len > code_len)
+                    return false;
+                uint64_t val = 0u;
+                for (size_t i = 0u; i < imm_len; ++i)
+                    val |= static_cast<uint64_t>(code[pos + i]) << (i * 8u);
+                if (w == 8u && (val & UINT64_C(0x80000000)) != 0u)
+                    val |= UINT64_C(0xffffffff00000000);
+                pos += imm_len;
+                if (!dev_bus.mmio(ex.guest_phys, w, true, val))
+                    return false;
+                regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+            if (op == 0x63u && rex_w) {
+                uint64_t val = 0u;
+                if (!dev_bus.mmio(ex.guest_phys, 4u, false, val))
+                    return false;
+                val = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(val & UINT64_C(0xffffffff))));
+                gpr_write(regs, reg, 8u, has_rex, val);
+                regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+            if (op == 0x0fu && (op2 == 0xb6u || op2 == 0xb7u || op2 == 0xbeu || op2 == 0xbfu)) {
+                const uint8_t src_w = (op2 == 0xb6u || op2 == 0xbeu) ? 1u : 2u;
+                uint64_t val = 0u;
+                if (!dev_bus.mmio(ex.guest_phys, src_w, false, val))
+                    return false;
+                if (op2 == 0xb6u)
+                    val &= UINT64_C(0xff);
+                else if (op2 == 0xb7u)
+                    val &= UINT64_C(0xffff);
+                else if (op2 == 0xbeu)
+                    val = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(val & 0xffu)));
+                else
+                    val = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(val & 0xffffu)));
+                gpr_write(regs, reg, def_w, has_rex, val);
+                regs.rip += pos;
+                return hw.set_regs(regs) == hv_status::ok;
+            }
+            return false;
+        }
+    }  // namespace
 
     bool vcpu::init(uint32_t id, cpu_role role) noexcept {
-        if (id != _id || role != _role || load_state() != exec_state::idle || !interrupt_accessible())
+        if (!_hw)
             return false;
-        if (_logical_startup)
-            return true;
-        _logical_startup = true;
-        _wait_sipi = role == cpu_role::ap;
+        _id = id;
+        _role = role;
+        _halted = false;
+        _wait_sipi = (role == cpu_role::ap);
+        _sipi_vec = 0;
+        __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::idle), __ATOMIC_RELEASE);
         return true;
     }
 
     bool vcpu::rst_init() noexcept {
-        if (_role != cpu_role::ap || !interrupt_accessible() || !_logical_startup || _timer_failed)
-            return false;
-        _wait_sipi = true;
-        _halted = _halt_if = _startup_pending = false;
-        if (_startup_staged) {
-            _state.cancel_sipi();
-            _startup_staged = false;
-        }
+        _halted = false;
+        _wait_sipi = (_role == cpu_role::ap);
+        _sipi_vec = 0;
         return true;
     }
 
     bool vcpu::sipi(uint8_t vec) noexcept {
-        if (_role != cpu_role::ap || !_logical_startup || !interrupt_accessible() || _timer_failed)
+        if (_faulted || !_wait_sipi)
             return false;
-        // Repeated SIPIs after the first accepted launch do not restart an AP.
-        if (!_wait_sipi)
-            return true;
-        // IPI delivery may run with the sender's VMCS selected. Queue the
-        // vector; only the owner selecting this AP may stage its registers.
-        _startup_vec = vec;
-        _startup_pending = true;
+        _sipi_vec = vec;
         _wait_sipi = false;
+        _halted = false;
         return true;
     }
 
-    bool vcpu::prep_entry() noexcept {
-        if (load_state() != exec_state::idle)
-            return false;
-        if (_halted && _logical_startup && _apic) {
-            uint8_t vector{};
-            if (_apic->nmi_pending || (_halt_if && guest_apic_select(_apic, &vector)))
-                _halted = false;
-        }
-        return entry_ready() && stage_startup();
-    }
-
-    vm_exit_action vcpu::dispatch(const vm_exit_info &ex, bus &b, bool *halt_exit) noexcept {
-        if (halt_exit)
-            *halt_exit = false;
-        const auto state = load_state();
-        if (state != exec_state::idle || !_bank || _bank->host_dirty || _timer_failed ||
-            ex.cpu_id != _id || !(ex.valid & CPU_EXIT_BASIC) || (ex.reason & (1u << 31)) || !b._exit_dispatch)
-            return VM_EXIT_FAULT;
-
-        const auto reason = ex.reason & 0xffffu;
-        const auto *backend = b._exit_dispatch->backend();
-        const auto kind = backend && backend->classify_exit ? backend->classify_exit(ex.reason) : SYLE_HV_EXIT_UNKNOWN;
-        const bool device_exit = backend && backend->classify_exit
-                                     ? kind == SYLE_HV_EXIT_IO || kind == SYLE_HV_EXIT_STAGE2_FAULT
-                                     : reason == SYLE_EXIT_IO_INSN || reason == SYLE_EXIT_EPT_VIOLATION;
-        if (device_exit) {
-            bus::exit_request req{ex};
-            b.retire_device_exit(req);
-            return req.action;
-        }
-
-        const auto action = b._exit_dispatch->dispatch(ex);
-        if (action == VM_EXIT_CONTINUE && (backend && backend->classify_exit ? kind == SYLE_HV_EXIT_HLT
-                                                                           : reason == SYLE_EXIT_HLT)) {
-            if (halt_exit)
-                *halt_exit = true;
-            _halted = true;
-            _halt_if = (ex.guest_rflags & 0x200u) != 0;
-        }
-        return action;
-    }
-
-    exit_act vcpu::on_exit(const vm_exit_info &ex, bus &b) noexcept {
-        bool halt_exit;
-        switch (dispatch(ex, b, &halt_exit)) {
-            case VM_EXIT_CONTINUE: return halt_exit ? exit_act::halt : exit_act::cont;
-            case VM_EXIT_PAUSE_BACKOFF:
-            case VM_EXIT_YIELD: return exit_act::cont;
-            case VM_EXIT_POWER_OFF:
-            case VM_EXIT_RESET: return exit_act::stop;
-            default: return exit_act::fault;
-        }
-    }
-
     void vcpu::tick_timer(uint64_t now) noexcept {
-        if (_apic && !_timer_failed && interrupt_accessible() && !service_interrupt_timer(now))
-            _timer_failed = true;
+        if (!_vlapic)
+            return;
+        uint8_t vec = 0;
+        if (_timer.poll(now, vec))
+            (void)_vlapic->inject(vec, vlapic::mode_fixed_edge);
     }
 
-    bool vcpu::can_ipi(uint8_t mode, uint8_t vec) const noexcept {
-        if (!interrupt_accessible() || _timer_failed)
-            return false;
-        if (mode == 5 || mode == 6)
-            return _logical_startup && _role == cpu_role::ap && (mode != 5 || !vec);
-        if (!_apic)
-            return false;
-        if (mode == 4)
-            return true;
-        if (mode != 0 || vec < 16)
-            return false;
-        auto next = *_apic;
-        return vec < 32 ? lapic_enqueue_fixed(&next.irq, vec) : guest_apic_enqueue(&next, vec, false);
+    hv_status vcpu::run_typed(uint32_t pcpu_id, hv_exit &out_exit) noexcept {
+        if (!_hw)
+            return hv_status::invalid_state;
+        uint8_t expected = static_cast<uint8_t>(exec_state::idle);
+        if (!__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::running), false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return hv_status::busy;
+        }
+        const auto bind_st = _hw->bind_pcpu(pcpu_id);
+        if (bind_st != hv_status::ok) {
+            __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::idle), __ATOMIC_RELEASE);
+            return bind_st;
+        }
+        if (!_hw->pcpu_pinned()) {
+            const auto pin_st = _hw->pin_pcpu(true);
+            if (pin_st != hv_status::ok && pin_st != hv_status::unsupported) {
+                __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::idle), __ATOMIC_RELEASE);
+                return pin_st;
+            }
+        }
+        const auto run_st = _hw->run(out_exit);
+        uint8_t running = static_cast<uint8_t>(exec_state::running);
+        if (!__atomic_compare_exchange_n(&_exec_state, &running, static_cast<uint8_t>(exec_state::idle), false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::stopped), __ATOMIC_RELEASE);
+        }
+        return run_st;
     }
 
-    bool vcpu::receive_ipi(uint8_t mode, uint8_t vec) noexcept {
-        if (!can_ipi(mode, vec))
-            return false;
-        switch (mode) {
-            case 0:
-                return vec < 32 ? lapic_enqueue_fixed(&_apic->irq, vec) : guest_apic_enqueue(_apic, vec, false);
-            case 4:
-                _apic->nmi_pending = true;
-                return true;
-            case 5: return rst_init();
-            case 6: return sipi(vec);
-            default: return false;
+    void vcpu::request_stop() noexcept {
+        uint8_t expected = static_cast<uint8_t>(exec_state::running);
+        (void)__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::stopping), false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+
+    exit_act vcpu::step_once(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
+                             hv_exit &out_exit) noexcept {
+        if (!_hw || _faulted)
+            return exit_act::fault;
+        tick_timer(now_ns);
+        uint8_t vec = 0;
+        if (irq_ctrl.next_irq(_id, vec)) {
+            hv_event ev{};
+            ev.type = event_type::ext_irq;
+            ev.vector = vec;
+            if (_hw->inject_event(ev) != hv_status::ok)
+                return exit_act::fault;
+            _halted = false;
+        }
+        if (_halted || _wait_sipi)
+            return exit_act::halt;
+
+        out_exit = {};
+        const auto st = run_typed(pcpu_id, out_exit);
+        if (st != hv_status::ok)
+            return exit_act::fault;
+
+        if (out_exit.reason == exit_reason::none)
+            return exit_act::cont;
+
+        if (_nested.handle_exit && _hw->nested_l2_active())
+            return _nested.handle_exit(_nested.ctx, *this, out_exit);
+
+        switch (out_exit.reason) {
+            case exit_reason::io: {
+                if (out_exit.insn_len == 0u || out_exit.insn_len > 15u)
+                    return exit_act::fault;
+                const uint16_t port = static_cast<uint16_t>((out_exit.qual >> 16) & 0xffffu);
+                const uint8_t width = static_cast<uint8_t>((out_exit.qual & 7u) + 1u);
+                if (width != 1u && width != 2u && width != 4u)
+                    return exit_act::fault;
+                const bool is_write = (out_exit.qual & 8u) == 0u;
+                const bool is_string = (out_exit.qual & 16u) != 0u;
+                const bool is_rep = (out_exit.qual & 32u) != 0u;
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) != hv_status::ok)
+                    return exit_act::fault;
+                if (is_string) {
+                    hv_sregs sregs{};
+                    if (_hw->get_sregs(sregs) != hv_status::ok)
+                        return exit_act::fault;
+                    const bool long_mode = (sregs.efer & (UINT64_C(1) << 10)) != 0u;
+                    const bool cs_l = (sregs.cs.attr & (UINT32_C(1) << 13)) != 0u;
+                    const bool cs_db = (sregs.cs.attr & (UINT32_C(1) << 14)) != 0u;
+                    unsigned addr_bits = (long_mode && cs_l) ? 64u : (cs_db ? 32u : 16u);
+                    const bool has_info =
+                        ((out_exit.valid_fields & kHvExitValidInsnInfo) != 0u) || (out_exit.insn_info != 0u);
+                    if (has_info) {
+                        const uint32_t asz = (out_exit.insn_info >> 7) & 7u;
+                        if (asz == 0u)
+                            addr_bits = 16u;
+                        else if (asz == 1u)
+                            addr_bits = 32u;
+                        else if (asz == 2u)
+                            addr_bits = 64u;
+                        else
+                            return exit_act::fault;
+                    }
+                    const uint64_t addr_mask = (addr_bits == 64u)
+                                                   ? UINT64_MAX
+                                                   : ((addr_bits == 32u) ? UINT64_C(0xffffffff) : UINT64_C(0xffff));
+                    uint64_t count = is_rep ? (regs.rcx & addr_mask) : UINT64_C(1);
+                    if (count > UINT64_C(65536))
+                        return exit_act::fault;
+                    if (count != 0u) {
+                        if (is_write && !_guest_mem.read_gva)
+                            return exit_act::fault;
+                        if (!is_write && !_guest_mem.prepare_write_gva)
+                            return exit_act::fault;
+                        const bool df = (regs.rflags & (UINT64_C(1) << 10)) != 0u;
+                        uint64_t seg_base = (addr_bits == 64u) ? 0u : (is_write ? sregs.ds.base : sregs.es.base);
+                        if (is_write && has_info) {
+                            const uint32_t sreg = (out_exit.insn_info >> 15) & 7u;
+                            if (sreg > 5u)
+                                return exit_act::fault;
+                            if (addr_bits != 64u) {
+                                switch (sreg) {
+                                    case 0u: seg_base = sregs.es.base; break;
+                                    case 1u: seg_base = sregs.cs.base; break;
+                                    case 2u: seg_base = sregs.ss.base; break;
+                                    case 3u: seg_base = sregs.ds.base; break;
+                                    case 4u: seg_base = sregs.fs.base; break;
+                                    case 5u: seg_base = sregs.gs.base; break;
+                                    default: return exit_act::fault;
+                                }
+                            } else if (sreg == 4u) {
+                                seg_base = sregs.fs.base;
+                            } else if (sreg == 5u) {
+                                seg_base = sregs.gs.base;
+                            }
+                        }
+                        const uint64_t ptr = (is_write ? regs.rsi : regs.rdi) & addr_mask;
+                        const uint64_t gva = seg_base + ptr;
+                        if ((out_exit.valid_fields & kHvExitValidGuestLinear) != 0u &&
+                            gva != out_exit.guest_linear)
+                            return exit_act::fault;
+                        const hv_gprs saved_regs = regs;
+                        const uint64_t next_ptr = (df ? (ptr - width) : (ptr + width)) & addr_mask;
+                        if (is_write)
+                            regs.rsi = (regs.rsi & ~addr_mask) | next_ptr;
+                        else
+                            regs.rdi = (regs.rdi & ~addr_mask) | next_ptr;
+                        if (is_rep)
+                            regs.rcx = (regs.rcx & ~addr_mask) | ((regs.rcx - 1u) & addr_mask);
+                        if (!is_rep || (regs.rcx & addr_mask) == 0u)
+                            regs.rip += out_exit.insn_len;
+                        uint64_t val = 0u;
+                        if (is_write) {
+                            if (!_guest_mem.read_gva(_guest_mem.ctx, gva, &val, width, sregs))
+                                return exit_act::fault;
+                            if (_hw->set_regs(regs) != hv_status::ok)
+                                return exit_act::fault;
+                            if (!dev_bus.pio(port, width, true, val)) {
+                                (void)_hw->set_regs(saved_regs);
+                                return exit_act::fault;
+                            }
+                            return exit_act::cont;
+                        }
+                        if (!_guest_mem.prepare_write_gva)
+                            return exit_act::fault;
+                        write_span span{};
+                        if (!_guest_mem.prepare_write_gva(_guest_mem.ctx, gva, width, sregs, span))
+                            return exit_act::fault;
+                        if (span.count == 0u || span.count > 2u)
+                            return exit_act::fault;
+                        size_t total_len = 0u;
+                        for (size_t s_idx = 0u; s_idx < span.count; ++s_idx) {
+                            if (!span.ptr[s_idx] || span.len[s_idx] == 0u)
+                                return exit_act::fault;
+                            total_len += span.len[s_idx];
+                        }
+                        if (total_len != width)
+                            return exit_act::fault;
+                        if (_hw->set_regs(regs) != hv_status::ok)
+                            return exit_act::fault;
+                        if (!dev_bus.pio(port, width, false, val)) {
+                            (void)_hw->set_regs(saved_regs);
+                            return exit_act::fault;
+                        }
+                        const uint8_t bytes[4] = {
+                            static_cast<uint8_t>(val & 0xffu),
+                            static_cast<uint8_t>((val >> 8u) & 0xffu),
+                            static_cast<uint8_t>((val >> 16u) & 0xffu),
+                            static_cast<uint8_t>((val >> 24u) & 0xffu),
+                        };
+                        size_t off = 0u;
+                        for (size_t s_idx = 0u; s_idx < span.count; ++s_idx) {
+                            for (size_t b = 0u; b < span.len[s_idx]; ++b)
+                                span.ptr[s_idx][b] = bytes[off++];
+                        }
+                        return exit_act::cont;
+                    }
+                    regs.rip += out_exit.insn_len;
+                    return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+                }
+                uint64_t val = regs.rax;
+                if (!dev_bus.pio(port, width, is_write, val))
+                    return exit_act::fault;
+                if (!is_write) {
+                    if (width == 1u)
+                        regs.rax = (regs.rax & ~UINT64_C(0xff)) | (val & 0xffu);
+                    else if (width == 2u)
+                        regs.rax = (regs.rax & ~UINT64_C(0xffff)) | (val & 0xffffu);
+                    else
+                        regs.rax = val & UINT64_C(0xffffffff);
+                }
+                regs.rip += out_exit.insn_len;
+                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+            }
+            case exit_reason::hlt: {
+                _halted = true;
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) == hv_status::ok) {
+                    regs.rip += out_exit.insn_len;
+                    (void)_hw->set_regs(regs);
+                }
+                return exit_act::halt;
+            }
+            case exit_reason::irq_window:
+                (void)_hw->request_irq_window(false);
+                return exit_act::cont;
+            case exit_reason::cpuid: {
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) != hv_status::ok)
+                    return exit_act::fault;
+                const uint32_t leaf = static_cast<uint32_t>(regs.rax);
+                uint32_t a = 0, b = 0, c = 0, d = 0;
+                switch (leaf) {
+                    case 0u:
+                        a = 1u;
+                        b = 0x756e6547u; /* "Genu" */
+                        d = 0x49656e69u; /* "ineI" */
+                        c = 0x6c65746eu; /* "ntel" */
+                        break;
+                    case 1u:
+                        a = 0x000006f1u;
+                        b = (_id & 0xffu) << 24;
+                        /* Advertise VMX (bit 5) only when a nested L2 handler is actually bound. */
+                        c = (1u << 21) | (1u << 24) | (1u << 31); /* x2APIC | TSC-Deadline | Hypervisor */
+                        if (_nested.handle_exit)
+                            c |= (1u << 5); /* VMX */
+                        d = (1u << 0) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 13) | (1u << 15) |
+                            (1u << 24) | (1u << 25) | (1u << 26);
+                        break;
+                    case 0x40000000u:
+                        a = 0x40000000u;
+                        b = 0x656c7953u; /* "Syle" */
+                        c = 0x00005648u; /* "HV\0\0" */
+                        d = 0u;
+                        break;
+                    case 0x80000000u:
+                        a = 0x80000001u;
+                        break;
+                    case 0x80000001u:
+                        c = 1u; /* LAHF_LM */
+                        d = (1u << 20) | (1u << 29); /* NX | LM */
+                        break;
+                    default:
+                        break;
+                }
+                regs.rax = a;
+                regs.rbx = b;
+                regs.rcx = c;
+                regs.rdx = d;
+                regs.rip += out_exit.insn_len ? out_exit.insn_len : 2u;
+                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+            }
+            case exit_reason::msr_read: {
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) != hv_status::ok)
+                    return exit_act::fault;
+                const uint32_t msr = static_cast<uint32_t>(regs.rcx);
+                uint64_t val = 0;
+                if (msr == 0x1bu) {
+                    val = UINT64_C(0xfee00800) | (_role == cpu_role::bsp ? UINT64_C(0x100) : 0u);
+                } else if (msr == 0x6e0u) {
+                    val = _timer.armed() ? _tsc_deadline : 0u;
+                } else if (_nested.read_msr && (msr == 0x3au || (msr >= 0x480u && msr <= 0x491u))) {
+                    if (!_nested.read_msr(_nested.ctx, msr, val))
+                        val = 0u;
+                } else {
+                    if (_hw->get_msr(msr, val) != hv_status::ok)
+                        val = 0u;
+                }
+                regs.rax = val & UINT64_C(0xffffffff);
+                regs.rdx = val >> 32;
+                regs.rip += out_exit.insn_len ? out_exit.insn_len : 2u;
+                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+            }
+            case exit_reason::msr_write: {
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) != hv_status::ok)
+                    return exit_act::fault;
+                const uint32_t msr = static_cast<uint32_t>(regs.rcx);
+                const uint64_t val = (regs.rdx << 32) | (regs.rax & UINT64_C(0xffffffff));
+                if (msr == 0x6e0u) { /* IA32_TSC_DEADLINE (guest writes TSC ticks) */
+                    _tsc_deadline = val;
+                    if (val == 0u) {
+                        _timer.disarm();
+                    } else {
+                        if (_vlapic) {
+                            const uint32_t lvt = _vlapic->lvt_timer();
+                            _timer.set_vec(static_cast<uint8_t>(lvt & 0xffu));
+                            _timer.set_masked((lvt & 0x10000u) != 0u);
+                        }
+                        const uint64_t rel_tsc = (val > _tsc_origin) ? (val - _tsc_origin) : 0u;
+                        const uint64_t host_dl_ns = tsc_ticks_to_ns(rel_tsc, _tsc_khz);
+                        const uint64_t dl_ns =
+                            (host_dl_ns > _clock_offset_ns) ? (host_dl_ns - _clock_offset_ns) : 0u;
+                        _timer.set_now(now_ns);
+                        _timer.arm_once(dl_ns < now_ns ? now_ns : dl_ns);
+                    }
+                } else if (msr == 0x830u) { /* X2APIC ICR (INIT / SIPI / Fixed IPI) */
+                    if (_ipi.send) {
+                        const uint32_t dest = static_cast<uint32_t>(val >> 32);
+                        const uint8_t mode = static_cast<uint8_t>((val >> 8) & 0x7u);
+                        const uint8_t vec = static_cast<uint8_t>(val & 0xffu);
+                        (void)_ipi.send(_ipi.ctx, dest, mode, vec);
+                    }
+                } else if (msr == 0x832u && _vlapic) { /* X2APIC LVT_TIMER */
+                    (void)_vlapic->wr(vlapic::reg_lvt_timer, val);
+                    _timer.set_vec(static_cast<uint8_t>(val & 0xffu));
+                    _timer.set_masked((val & 0x10000u) != 0u);
+                } else if (msr == 0x83eu && _vlapic) { /* X2APIC TMR_DIV */
+                    (void)_vlapic->wr(vlapic::reg_timer_dcr, val);
+                } else if (msr == 0x838u && _vlapic) { /* X2APIC TMR_INIT (guest writes APIC counts) */
+                    (void)_vlapic->wr(vlapic::reg_timer_icr, val);
+                    if (val == 0u) {
+                        _timer.disarm();
+                    } else {
+                        const uint32_t lvt = _vlapic->lvt_timer();
+                        uint64_t dcr_raw = 0u;
+                        (void)_vlapic->rd(vlapic::reg_timer_dcr, dcr_raw);
+                        const uint32_t dcr = static_cast<uint32_t>(dcr_raw);
+                        const uint64_t delta_ns = apic_ticks_to_ns(val, dcr);
+                        _timer.set_vec(static_cast<uint8_t>(lvt & 0xffu));
+                        _timer.set_masked((lvt & 0x10000u) != 0u);
+                        _timer.set_now(now_ns);
+                        if (((lvt >> 17) & 3u) == 1u) {
+                            _timer.arm_period(delta_ns);
+                        } else {
+                            const uint64_t dl = (delta_ns > UINT64_MAX - now_ns) ? UINT64_MAX : (now_ns + delta_ns);
+                            _timer.arm_once(dl);
+                        }
+                    }
+                } else if (msr == 0x80bu && _vlapic) { /* X2APIC EOI */
+                    _vlapic->eoi();
+                } else {
+                    (void)_hw->set_msr(msr, val);
+                }
+                regs.rip += out_exit.insn_len ? out_exit.insn_len : 2u;
+                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+            }
+            case exit_reason::triple_fault:
+                return exit_act::stop;
+            case exit_reason::none:
+            case exit_reason::ext_irq:
+            case exit_reason::nmi_window:
+                return exit_act::cont;
+            case exit_reason::nested: {
+                if (_nested.handle_exit)
+                    return _nested.handle_exit(_nested.ctx, *this, out_exit);
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) != hv_status::ok)
+                    return exit_act::fault;
+                regs.rflags = (regs.rflags & ~UINT64_C(0x8d5)) | UINT64_C(0x1); /* CF=1: VMfailInvalid */
+                regs.rip += out_exit.insn_len ? out_exit.insn_len : 3u;
+                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+            }
+            case exit_reason::mmio:
+            case exit_reason::ept_npt_violation:
+                return dispatch_mmio_exit(*_hw, dev_bus, _guest_mem, out_exit) ? exit_act::cont : exit_act::fault;
+            case exit_reason::cr_access:
+            case exit_reason::exception:
+                return exit_act::fault;
+            default:
+                return exit_act::fault;
         }
     }
 

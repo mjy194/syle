@@ -1,6 +1,6 @@
 #include "vmx_nested_vmcs_state.h"
 
-#include "../../abi/arch_state.h"
+#include "vmx_nested_types.h"
 
 namespace syle::vmx {
 

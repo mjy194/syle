@@ -4,6 +4,11 @@
 #include <cstdint>
 
 #include "../mach/mach.hpp"
+#include "../mach/umach.hpp"
+#include "../hv/vmx/nested/nested_vmx.h"
+#include "../vm/devices/pic/masked.h"
+#include "../vm/external_irq.h"
+#include "../vm/vcpu/events.h"
 #include "../vmm.hpp"
 #include "../vmm/devmgr.hpp"
 #include "../vmm/memmgr.hpp"
@@ -1072,6 +1077,1150 @@ int main() {
 
         assert(guest7.memory()->try_close());
         assert(guest7.unbind_memory());
+    }
+
+    // 19. umach lifecycle, vm::create_cpu/tick_timers/destroy_cpu, and restored VM IRQ/PIC/event state machines.
+    {
+        syle::mach::umach um;
+        syle::mach::uconf ucfg{};
+        ucfg.vcpus = 2;
+        ucfg.ram_sz = 32u * 1024u * 1024u;
+        assert(!um.ready() && !um.faulted());
+        assert(um.conf(ucfg));
+        assert(um.set_stor(syle::mach::stor::nvme));
+        assert(um.cur_conf().stor_mode == syle::mach::stor::nvme);
+        assert(um.setup() && um.ready());
+        assert(um.quiesce() && um.flush() && um.reap() && !um.ready());
+
+        struct dummy_hvcpu final : syle::hvcpu {};
+
+        syle::vm gvm;
+        dummy_hvcpu hw0;
+        auto *c0 = gvm.create_cpu(0u, hw0);
+        assert(c0 && gvm.cpu(0u) == c0 && c0->apic() == gvm.irq().lapic(0u));
+        assert(gvm.create_cpu(0u, hw0) == nullptr);
+        c0->timer().set_vec(0x45u); c0->timer().set_masked(false); c0->timer().arm_once(1000u);
+        gvm.tick_timers(500u);
+        uint8_t vec = 0;
+        assert(!gvm.irq().next_irq(0u, vec));
+        gvm.tick_timers(1000u);
+        assert(gvm.irq().next_irq(0u, vec) && vec == 0x45u);
+        // Verify first SYLE_GUEST_START accepts a freshly created idle vCPU, and restart after STOP also succeeds.
+        {
+            static int s_starts = 0;
+            static int s_stops = 0;
+            s_starts = 0;
+            s_stops = 0;
+            guest_backend gb{};
+            gb.prepare = [](void *, uint64_t) -> int { return 0; };
+            gb.start = [](void *) -> int { ++s_starts; return 0; };
+            gb.stop = [](void *) -> int { ++s_stops; return 0; };
+            gb.release = [](void *) -> int { return 0; };
+            hv_instance_resources hr{};
+            hr.acquire = [](void *) -> int { return 0; };
+            hr.release = [](void *) -> int { return 0; };
+            vmm_box vbox(2u);
+            assert(vbox.ptr->initialize(1u, &gb, nullptr, &hr, nullptr));
+            assert(vbox.ptr->enable() == 0);
+            auto *vc0 = vbox.ptr->create_cpu(0u, hw0);
+            assert(vc0 && vc0->quiescent() && !vc0->stopped());
+            const int64_t h = vbox.ptr->call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+            assert(h > 0);
+            assert(vbox.ptr->call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h), 0u) == 0 && s_starts == 1);
+            assert(vbox.ptr->call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0u) == 0 && s_stops == 1);
+            assert(vbox.ptr->call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h), 0u) == 0 && s_starts == 2);
+            assert(vbox.ptr->call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0u) == 0 && s_stops == 2);
+            assert(vbox.ptr->call(1u, SYLE_GUEST_REAP, 0u, 0u) == 0);
+            assert(vbox.ptr->destroy_cpu(0u) && vbox.ptr->cpu(0u) == nullptr);
+            assert(vbox.ptr->shutdown() == 0);
+        }
+        assert(gvm.destroy_cpu(0u) && gvm.cpu(0u) == nullptr && !gvm.irq().has_cpu(0u));
+
+        // Restored lei_*, lpic_*, and vcpu_gp_*/vcpu_debug_pf_* state machines.
+        struct vmcs_mock { uint64_t f4016{}, f4018{}, f401a{}, f6820{}; } vmcs{};
+        auto wr = [](void *ctx, uint32_t f, uint64_t v) noexcept -> bool {
+            auto *m = static_cast<vmcs_mock *>(ctx);
+            if (f == 0x4016u) m->f4016 = v;
+            else if (f == 0x4018u) m->f4018 = v;
+            else if (f == 0x401au) m->f401a = v;
+            else if (f == 0x6820u) m->f6820 = v;
+            return true;
+        };
+        auto rd = [](void *ctx, uint32_t f, uint64_t *out) noexcept -> bool {
+            auto *m = static_cast<vmcs_mock *>(ctx);
+            if (f == 0x4016u) *out = m->f4016;
+            else if (f == 0x4018u) *out = m->f4018;
+            else if (f == 0x401au) *out = m->f401a;
+            else if (f == 0x6820u) *out = m->f6820;
+            else *out = 0;
+            return true;
+        };
+        lei_irq lei{};
+        lei_init(&lei);
+        lei_snapshot snap{};
+        snap.rflags = 1ull << 9;
+        assert(lei_check(&lei, 0x30u, &snap) == LEI_READY);
+        assert(lei_stage(&lei, 0x30u, 7u, &snap, &vmcs, wr));
+        lei_observe(&lei, false, true, 10u, 0u);
+        assert(lei_clear_delivered(&lei, &vmcs, wr));
+        auto acc = [](void *, uint64_t tok, uint8_t v) noexcept -> bool { return tok == 7u && v == 0x30u; };
+        assert(lei_account(&lei, nullptr, acc));
+
+        lpic_state pic{};
+        lpic_init(&pic);
+        assert(lpic_entry_ok(&pic, 1ull << 9));
+        uint8_t mask = 0;
+        assert(lpic_access(&pic, 0x21u, false, &mask, 1ull << 9) && mask == 0xffu);
+
+        vcpu_gp_event gp{};
+        assert(vcpu_gp_stage(&gp, 2u, &vmcs, wr));
+        assert(vcpu_gp_entry(&gp, &vmcs, rd));
+        assert(vcpu_gp_complete(&gp, true, 0u, 0u, &vmcs, wr));
+
+        vcpu_debug_pf pf{};
+        assert(vcpu_debug_pf_stage(&pf, 2u, 4u, &vmcs, wr));
+        assert(vcpu_debug_pf_entry(&pf, &vmcs, rd));
+        assert(vcpu_debug_pf_complete(&pf, true, 0u, &vmcs, wr));
+    }
+
+    // 20. Production vcpu::step_once / vm::step_cpu / vmm::step_cpu execution loop (timer -> vlapic -> inject_event -> run -> bus::pio).
+    {
+        struct stepping_hvcpu final : syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_exit next_exit{};
+            syle::hv_event last_event{};
+            unsigned inject_count{};
+            unsigned run_count{};
+            int32_t bound{-1};
+
+            bool has_typed_backend() const noexcept override { return true; }
+            syle::hv_status bind_pcpu(uint32_t p) noexcept override { bound = static_cast<int32_t>(p); return syle::hv_status::ok; }
+            int32_t bound_pcpu() const noexcept override { return bound; }
+            syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override { out = regs; return syle::hv_status::ok; }
+            syle::hv_status set_regs(const syle::hv_gprs &in) noexcept override { regs = in; return syle::hv_status::ok; }
+            syle::hv_status inject_event(const syle::hv_event &ev) noexcept override {
+                last_event = ev;
+                ++inject_count;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status run(syle::hv_exit &out) noexcept override {
+                ++run_count;
+                out = next_exit;
+                return syle::hv_status::ok;
+            }
+        };
+
+        struct pio_probe {
+            uint64_t last_written{};
+            unsigned writes{};
+            unsigned reads{};
+        } probe{};
+
+        syle::dev_ops pio_ops{};
+        pio_ops.pio = [](void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept -> bool {
+            auto &p = *static_cast<pio_probe *>(ctx);
+            if (port != 0x3f8u || width != 1u)
+                return false;
+            if (write) {
+                p.last_written = val & 0xffu;
+                ++p.writes;
+            } else {
+                val = 0x5au;
+                ++p.reads;
+            }
+            return true;
+        };
+
+        syle::vm gvm;
+        assert(gvm.devs().register_pio(0x3f8u, 1u, &probe, &pio_ops));
+        uint64_t fake_now = 0u;
+        auto sample = [](void *ctx, uint64_t &out_ns, uint64_t &out_epoch) noexcept -> bool {
+            out_ns = *static_cast<uint64_t *>(ctx);
+            out_epoch = 1u;
+            return true;
+        };
+        assert(gvm.clock().bind(sample, &fake_now) && gvm.clock().start());
+        fake_now = 500u;
+
+        stepping_hvcpu shw;
+        shw.regs.rip = 0x1000u;
+        shw.regs.rax = 0x41u;
+        auto *sc0 = gvm.create_cpu(0u, shw);
+        assert(sc0 != nullptr);
+        sc0->timer().set_vec(0x45u);
+        sc0->timer().set_masked(false);
+        sc0->timer().arm_once(1000u);
+
+        // Step 1 (t=500): timer not expired -> no IRQ, OUT 0x3f8 1-byte dispatched to bus::pio, RIP advances.
+        shw.next_exit = {};
+        shw.next_exit.reason = syle::exit_reason::io;
+        shw.next_exit.qual = (UINT64_C(0x3f8) << 16) | 0u; /* 1-byte OUT */
+        shw.next_exit.insn_len = 2u;
+        syle::hv_exit ex{};
+        assert(gvm.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(shw.inject_count == 0 && shw.run_count == 1);
+        assert(probe.writes == 1 && probe.last_written == 0x41u && shw.regs.rip == 0x1002u);
+
+        // Step 2 (t=1000): timer expires -> vlapic -> inject_event(0x45), IN 0x3f8 updates AL=0x5a, RIP advances.
+        fake_now = 1000u;
+        shw.next_exit.qual = (UINT64_C(0x3f8) << 16) | 8u; /* 1-byte IN */
+        shw.next_exit.insn_len = 1u;
+        assert(gvm.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(shw.inject_count == 1 && shw.last_event.vector == 0x45u && shw.run_count == 2);
+        assert(probe.reads == 1 && (shw.regs.rax & 0xffu) == 0x5au && shw.regs.rip == 0x1003u);
+
+        // Step 3: HLT -> exit_act::halt, subsequent step while halted does not enter run() until timer/IRQ wakes it.
+        shw.next_exit.reason = syle::exit_reason::hlt;
+        shw.next_exit.insn_len = 1u;
+        assert(gvm.step_cpu(0u, 0u, ex) == syle::exit_act::halt);
+        assert(shw.regs.rip == 0x1004u && shw.run_count == 3);
+        assert(gvm.step_cpu(0u, 0u, ex) == syle::exit_act::halt);
+        assert(shw.run_count == 3);
+
+        // Step 4: Guest EOI retires 0x45, then timer wakes halted vCPU and triple_fault returns exit_act::stop.
+        gvm.irq().lapic(0u)->eoi();
+        sc0->timer().arm_once(2000u);
+        fake_now = 2000u;
+        shw.next_exit.reason = syle::exit_reason::triple_fault;
+        assert(gvm.step_cpu(0u, 0u, ex) == syle::exit_act::stop);
+        assert(shw.inject_count == 2 && shw.run_count == 4);
+
+        assert(gvm.destroy_cpu(0u));
+        assert(gvm.devs().try_close_all());
+    }
+
+    // 21. v6 regressions: CPUID/MSR exit handling + timer MSR arming, vmm::disable()/shutdown()
+    //     destroying a live vCPU during HV_INSTANCE_DRAINING, and umach console ring callbacks.
+    {
+        struct msr_hvcpu final : syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_sregs sregs{};
+            syle::hv_exit next_exit{};
+            syle::hv_event last_event{};
+            unsigned inject_count{};
+            int32_t bound{-1};
+
+            bool has_typed_backend() const noexcept override { return true; }
+            syle::hv_status bind_pcpu(uint32_t p) noexcept override { bound = static_cast<int32_t>(p); return syle::hv_status::ok; }
+            int32_t bound_pcpu() const noexcept override { return bound; }
+            syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override { out = regs; return syle::hv_status::ok; }
+            syle::hv_status set_regs(const syle::hv_gprs &in) noexcept override { regs = in; return syle::hv_status::ok; }
+            syle::hv_status get_sregs(syle::hv_sregs &out) const noexcept override { out = sregs; return syle::hv_status::ok; }
+            syle::hv_status set_sregs(const syle::hv_sregs &in) noexcept override { sregs = in; return syle::hv_status::ok; }
+            syle::hv_status inject_event(const syle::hv_event &ev) noexcept override {
+                last_event = ev;
+                ++inject_count;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status run(syle::hv_exit &out) noexcept override {
+                out = next_exit;
+                return syle::hv_status::ok;
+            }
+        };
+
+        // 21a. CPUID + MSR read/write (LVT_TIMER + IA32_TSC_DEADLINE + EOI) in vcpu::step_once.
+        syle::vm vm21;
+        uint64_t now21 = 0u;
+        auto clk21 = [](void *ctx, uint64_t &out_ns, uint64_t &out_epoch) noexcept -> bool {
+            out_ns = *static_cast<uint64_t *>(ctx);
+            out_epoch = 1u;
+            return true;
+        };
+        assert(vm21.clock().bind(clk21, &now21) && vm21.clock().start());
+        msr_hvcpu hw21;
+        hw21.regs.rip = 0x2000u;
+        hw21.regs.rax = 0x40000000u;
+        assert(vm21.create_cpu(0u, hw21) != nullptr);
+
+        syle::hv_exit ex{};
+        hw21.next_exit = {};
+        hw21.next_exit.reason = syle::exit_reason::cpuid;
+        hw21.next_exit.insn_len = 2u;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x2002u && hw21.regs.rax == 0x40000000u && hw21.regs.rbx == 0x656c7953u);
+
+        // Configure X2APIC LVT_TIMER (MSR 0x832) unmasked with vector 0x52.
+        hw21.regs.rcx = 0x832u;
+        hw21.regs.rax = 0x52u;
+        hw21.regs.rdx = 0u;
+        hw21.next_exit.reason = syle::exit_reason::msr_write;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x2004u);
+
+        // Arm IA32_TSC_DEADLINE (MSR 0x6e0) at 1000 TSC ticks (= 500ns at 2.0 GHz default).
+        hw21.regs.rcx = 0x6e0u;
+        hw21.regs.rax = 1000u;
+        hw21.regs.rdx = 0u;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x2006u);
+        assert(vm21.cpu(0u)->timer().deadline_ns() == 500u);
+
+        // Read back IA32_TSC_DEADLINE via msr_read (must return TSC ticks, not ns).
+        hw21.regs.rcx = 0x6e0u;
+        hw21.regs.rax = 0u;
+        hw21.regs.rdx = 0u;
+        hw21.next_exit.reason = syle::exit_reason::msr_read;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x2008u && hw21.regs.rax == 1000u && hw21.regs.rdx == 0u);
+
+        // Advance clock to 500ns -> timer fires and injects vector 0x52, then EOI via MSR 0x80b.
+        now21 = 500u;
+        hw21.regs.rcx = 0x80bu;
+        hw21.regs.rax = 0u;
+        hw21.regs.rdx = 0u;
+        hw21.next_exit.reason = syle::exit_reason::msr_write;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.inject_count == 1 && hw21.last_event.vector == 0x52u && hw21.regs.rip == 0x200au);
+
+        // 21a-non-nested: ext_irq must NOT mutate CF/RIP; exception must fail-closed without mutating CF/RIP.
+        hw21.regs.rflags = 0x2u;
+        hw21.next_exit = {};
+        hw21.next_exit.reason = syle::exit_reason::ext_irq;
+        hw21.next_exit.insn_len = 3u;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x200au && hw21.regs.rflags == 0x2u);
+
+        hw21.next_exit.reason = syle::exit_reason::exception;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::fault);
+        assert(hw21.regs.rip == 0x200au && hw21.regs.rflags == 0x2u);
+
+        // 21a-nested: Nested VMX exit advances RIP and sets CF=1 (VMfailInvalid) without affecting other exits.
+        hw21.next_exit.reason = syle::exit_reason::nested;
+        hw21.next_exit.insn_len = 3u;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x200du && (hw21.regs.rflags & 1u) == 1u);
+
+        // 21a-tmr: X2APIC TMR_INIT overflow-safe arming clamps cleanly instead of wrapping.
+        hw21.regs.rcx = 0x838u;
+        hw21.regs.rax = UINT32_MAX;
+        hw21.regs.rdx = UINT32_MAX;
+        hw21.next_exit.reason = syle::exit_reason::msr_write;
+        hw21.next_exit.insn_len = 2u;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw21.regs.rip == 0x200fu);
+        assert(vm21.cpu(0u)->timer().armed() && vm21.cpu(0u)->timer().deadline_ns() == UINT64_MAX);
+
+        // 21a-sipi: BSP INIT + SIPI via X2APIC ICR (MSR 0x830) wakes AP 1 and sets CS/RIP.
+        msr_hvcpu hw21_ap;
+        auto *ap21 = vm21.create_cpu(1u, hw21_ap);
+        assert(ap21 != nullptr && ap21->init(1u, syle::cpu_role::ap) && ap21->halted());
+        hw21.regs.rcx = 0x830u;
+        hw21.regs.rdx = 1u;          /* dest AP 1 */
+        hw21.regs.rax = (5u << 8);   /* INIT */
+        hw21.next_exit.reason = syle::exit_reason::msr_write;
+        hw21.next_exit.insn_len = 2u;
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(ap21->halted());
+        hw21.regs.rax = (6u << 8) | 0x08u; /* SIPI vector 0x08 */
+        assert(vm21.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(!ap21->halted() && hw21_ap.sregs.cs.base == 0x8000u && hw21_ap.sregs.cs.selector == 0x0800u &&
+               hw21_ap.regs.rip == 0u);
+        assert(vm21.destroy_cpu(1u));
+        assert(vm21.destroy_cpu(0u));
+
+        // 21b. vmm::disable() / shutdown() must allow backend.release -> destroy_cpu(0) during DRAINING.
+        struct drain_ctx {
+            syle::vmm *root{};
+            msr_hvcpu *hw{};
+            bool created{};
+            bool destroyed{};
+        } dctx{};
+        syle::vmm vmm21(1u);
+        dctx.root = &vmm21;
+        dctx.hw = &hw21;
+        const ::guest_backend drain_be{
+            [](void *raw, uint64_t) -> int {
+                auto &c = *static_cast<drain_ctx *>(raw);
+                if (!c.root->create_cpu(0u, *c.hw))
+                    return 1;
+                c.created = true;
+                return 0;
+            },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *raw) -> int {
+                auto &c = *static_cast<drain_ctx *>(raw);
+                if (c.created) {
+                    if (!c.root->destroy_cpu(0u))
+                        return 1;
+                    c.created = false;
+                    c.destroyed = true;
+                }
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        const ::hv_instance_resources drain_res{
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+        };
+        assert(vmm21.initialize(1u, &drain_be, &dctx, &drain_res, &dctx));
+        assert(vmm21.enable() == 0);
+        const int64_t h21 = vmm21.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h21 > 0 && dctx.created && vmm21.cpu(0u) != nullptr);
+        assert(vmm21.disable() == 0);
+        assert(dctx.destroyed && !dctx.created && vmm21.cpu(0u) == nullptr);
+        assert(vmm21.shutdown() == 0);
+    }
+
+    // 22. v10 regressions: CPUID leaf 1 feature honesty (no false VMX), tsc_origin + vclock pause offset,
+    //     virq::has_pending, and atomic SIPI rollback + fault latch on rollback failure.
+    {
+        struct rollback_hvcpu final : syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_sregs sregs{};
+            syle::hv_exit next_exit{};
+            int32_t bound{-1};
+            bool fail_set_regs{false};
+            unsigned set_sregs_calls{0};
+            unsigned fail_set_sregs_on_call{0};
+
+            bool has_typed_backend() const noexcept override { return true; }
+            syle::hv_status bind_pcpu(uint32_t p) noexcept override { bound = static_cast<int32_t>(p); return syle::hv_status::ok; }
+            int32_t bound_pcpu() const noexcept override { return bound; }
+            syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override { out = regs; return syle::hv_status::ok; }
+            syle::hv_status set_regs(const syle::hv_gprs &in) noexcept override {
+                if (fail_set_regs)
+                    return syle::hv_status::hw_fault;
+                regs = in;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status get_sregs(syle::hv_sregs &out) const noexcept override { out = sregs; return syle::hv_status::ok; }
+            syle::hv_status set_sregs(const syle::hv_sregs &in) noexcept override {
+                ++set_sregs_calls;
+                if (fail_set_sregs_on_call && set_sregs_calls == fail_set_sregs_on_call)
+                    return syle::hv_status::hw_fault;
+                sregs = in;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status inject_event(const syle::hv_event &) noexcept override { return syle::hv_status::ok; }
+            syle::hv_status run(syle::hv_exit &out) noexcept override {
+                out = next_exit;
+                return syle::hv_status::ok;
+            }
+        };
+
+        syle::vm vm22;
+        uint64_t now22 = 1000u; /* Non-zero host clock origin at VM start */
+        auto clk22 = [](void *ctx, uint64_t &out_ns, uint64_t &out_epoch) noexcept -> bool {
+            out_ns = *static_cast<uint64_t *>(ctx);
+            out_epoch = 1u;
+            return true;
+        };
+        assert(vm22.clock().bind(clk22, &now22) && vm22.clock().start());
+        /* Simulate a 500ns pause -> clock.offset_ns() == 1500ns */
+        assert(vm22.clock().pause());
+        now22 = 1500u;
+        assert(vm22.clock().resume());
+        assert(vm22.clock().offset_ns() == 1500u);
+
+        rollback_hvcpu bsp_hw, ap_hw, ap2_hw;
+        bsp_hw.regs.rip = 0x3000u;
+        auto *bsp = vm22.create_cpu(0u, bsp_hw);
+        auto *ap = vm22.create_cpu(1u, ap_hw);
+        auto *ap2 = vm22.create_cpu(2u, ap2_hw);
+        assert(bsp && ap && ap2);
+        assert(ap->init(1u, syle::cpu_role::ap) && ap->waiting_sipi() && ap->halted());
+        assert(ap2->init(2u, syle::cpu_role::ap) && ap2->waiting_sipi() && ap2->halted());
+
+        // 22a. CPUID leaf 1 advertises x2APIC | TSC-Deadline | Hypervisor and never falsely claims VMX.
+        syle::hv_exit ex{};
+        bsp_hw.regs.rax = 1u;
+        bsp_hw.next_exit = {};
+        bsp_hw.next_exit.reason = syle::exit_reason::cpuid;
+        bsp_hw.next_exit.insn_len = 2u;
+        assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        const uint32_t expected_base_ecx = (1u << 21) | (1u << 24) | (1u << 31);
+        assert((bsp_hw.regs.rcx & expected_base_ecx) == expected_base_ecx);
+        assert((bsp_hw.regs.rcx & (1u << 5)) == 0u);
+
+        // 22b. tsc_origin + vclock start/pause offset aligns IA32_TSC_DEADLINE (MSR 0x6e0) to guest virtual time.
+        bsp->set_tsc_origin(10000u);
+        bsp_hw.regs.rcx = 0x832u;
+        bsp_hw.regs.rax = 0x61u;
+        bsp_hw.regs.rdx = 0u;
+        bsp_hw.next_exit.reason = syle::exit_reason::msr_write;
+        assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+
+        /* +4000 TSC ticks above origin = 2000ns host time -> minus 1500ns clock offset = 500ns virtual time */
+        bsp_hw.regs.rcx = 0x6e0u;
+        bsp_hw.regs.rax = 14000u;
+        bsp_hw.regs.rdx = 0u;
+        assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(bsp->timer().deadline_ns() == 500u);
+
+        // 22c. virq::has_pending reflects pending timer IRQ without consuming it.
+        assert(!vm22.irq().has_pending(0u));
+        now22 = 2000u; /* virtual now = 2000 - 1500 = 500ns */
+        uint64_t vnow22 = 0u;
+        assert(vm22.clock().now_ns(vnow22) && vnow22 == 500u);
+        vm22.tick_timers(vnow22);
+        assert(vm22.irq().has_pending(0u));
+        uint8_t vec22 = 0u;
+        assert(vm22.irq().next_irq(0u, vec22) && vec22 == 0x61u);
+        assert(!vm22.irq().has_pending(0u));
+
+        // 22d. Atomic SIPI rollback: if set_regs fails, sregs.cs is restored and AP stays waiting_sipi().
+        ap_hw.sregs.cs = {0x12340u, 0xffffu, 0x1234u, 0x009bu};
+        ap_hw.regs.rip = 0x7777u;
+        ap_hw.fail_set_regs = true;
+        bsp_hw.regs.rcx = 0x830u;
+        bsp_hw.regs.rdx = 1u;
+        bsp_hw.regs.rax = (6u << 8) | 0x09u; /* SIPI vector 0x09 */
+        bsp_hw.next_exit.reason = syle::exit_reason::msr_write;
+        assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(!ap->faulted() && ap->waiting_sipi() && ap->halted());
+        assert(ap_hw.sregs.cs.base == 0x12340u && ap_hw.sregs.cs.selector == 0x1234u && ap_hw.regs.rip == 0x7777u);
+
+        // Once set_regs succeeds, SIPI commits cleanly.
+        ap_hw.fail_set_regs = false;
+        assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(!ap->faulted() && !ap->waiting_sipi() && !ap->halted());
+        assert(ap_hw.sregs.cs.base == 0x9000u && ap_hw.sregs.cs.selector == 0x0900u && ap_hw.regs.rip == 0u);
+
+        // 22e. SIPI double-failure: set_regs fails AND rollback set_sregs fails -> latches faulted() and blocks step_cpu.
+        ap2_hw.fail_set_regs = true;
+        ap2_hw.fail_set_sregs_on_call = 2u; /* 1st call writes next_sregs, 2nd call rollback fails */
+        bsp_hw.regs.rcx = 0x830u;
+        bsp_hw.regs.rdx = 2u;
+        bsp_hw.regs.rax = (6u << 8) | 0x0au;
+        assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(ap2->faulted());
+        assert(vm22.step_cpu(2u, 0u, ex) == syle::exit_act::fault);
+
+        assert(vm22.destroy_cpu(2u));
+        assert(vm22.destroy_cpu(1u));
+        assert(vm22.destroy_cpu(0u));
+    }
+
+    // 23. Nested VMX real nvmx_init/VMXON/VMCLEAR/VMPTRLD/VMWRITE/VMLAUNCH -> enter_nested_l2 -> L2 exit reflection.
+    {
+        struct nested_hvcpu final : syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_exit next_exit{};
+            bool l2_active{};
+            uint64_t last_l1_gpa{};
+            uint64_t last_l2_pa{};
+            uint64_t last_synced_l2_rip{};
+            unsigned sync_l2_calls{};
+            unsigned enter_l2_calls{};
+            unsigned drain_l2_calls{};
+            syle::hv_status sync_nested_l2_vmcs(uint64_t l2_pa, const syle::hv_gprs &l2_gprs,
+                                                const syle::hv_sregs &) noexcept override {
+                ++sync_l2_calls;
+                last_l2_pa = l2_pa;
+                last_synced_l2_rip = l2_gprs.rip;
+                return syle::hv_status::ok;
+            }
+
+            bool has_typed_backend() const noexcept override { return true; }
+            syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
+            int32_t bound_pcpu() const noexcept override { return 0; }
+            syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override { out = regs; return syle::hv_status::ok; }
+            syle::hv_status set_regs(const syle::hv_gprs &in) noexcept override { regs = in; return syle::hv_status::ok; }
+            syle::hv_status run(syle::hv_exit &out) noexcept override { out = next_exit; return syle::hv_status::ok; }
+            syle::hv_status enter_nested_l2(uint64_t l1_gpa, uint64_t l2_pa, bool, uint64_t) noexcept override {
+                l2_active = true;
+                last_l1_gpa = l1_gpa;
+                last_l2_pa = l2_pa;
+                ++enter_l2_calls;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status drain_nested_l2() noexcept override {
+                l2_active = false;
+                ++drain_l2_calls;
+                return syle::hv_status::ok;
+            }
+            bool nested_l2_active() const noexcept override { return l2_active; }
+        };
+
+        struct real_nested_ctx {
+            struct nvmx vmcs{};
+            bool initialized{};
+            unsigned l1_exits{};
+            unsigned l2_exits{};
+            unsigned msr_reads{};
+        } nctx{};
+
+        auto nested_exit_fn = [](void *raw, syle::vcpu &vc, const syle::hv_exit &ex) noexcept -> syle::exit_act {
+            auto *c = static_cast<real_nested_ctx *>(raw);
+            if (vc.hw()->nested_l2_active()) {
+                ++c->l2_exits;
+                assert(nvmx_exit_store(&c->vmcs, 0x4402u, ex.raw_reason));
+                assert(nvmx_exit_store(&c->vmcs, 0x6400u, ex.qual));
+                assert(nvmx_return_from_l2(&c->vmcs));
+                if (vc.hw()->drain_nested_l2() != syle::hv_status::ok)
+                    return syle::exit_act::fault;
+                syle::hv_gprs g{};
+                (void)vc.hw()->get_regs(g);
+                uint64_t host_rip = 0u;
+                assert(nvmx_peek(&c->vmcs, 0x6c16u, &host_rip));
+                g.rip = host_rip;
+                (void)vc.hw()->set_regs(g);
+                return syle::exit_act::cont;
+            }
+            ++c->l1_exits;
+            syle::hv_gprs g{};
+            (void)vc.hw()->get_regs(g);
+            enum nvmx_op op = NVMX_ON;
+            if (ex.raw_reason == 19u) op = NVMX_CLEAR;
+            else if (ex.raw_reason == 20u) op = NVMX_LAUNCH;
+            else if (ex.raw_reason == 21u) op = NVMX_PTRLD;
+            else if (ex.raw_reason == 25u) op = NVMX_WRITE;
+            else if (ex.raw_reason == 26u) op = NVMX_OFF;
+            else if (ex.raw_reason == 27u) op = NVMX_ON;
+            else return syle::exit_act::fault;
+
+            const uint64_t operand = ex.guest_phys ? ex.guest_phys : g.rax;
+            if (op == NVMX_ON && (!c->initialized || !c->vmcs.root)) {
+                const uint64_t init_vmcs = (operand == UINT64_C(0x1000)) ? UINT64_C(0x2000) : UINT64_C(0x1000);
+                assert(nvmx_init(&c->vmcs, operand, init_vmcs, 48u));
+                c->initialized = true;
+            }
+            if ((op == NVMX_CLEAR || op == NVMX_PTRLD) && c->initialized && c->vmcs.root &&
+                !c->vmcs.active && c->vmcs.current == NVMX_NONE && operand != c->vmcs.vmcs_region) {
+                assert(nvmx_bind_cleared(&c->vmcs, operand, nullptr));
+            }
+            struct nvmx_request req{};
+            req.op = op;
+            req.operand = operand;
+            req.field = g.rdx;
+            req.value = g.rax;
+            req.flags = g.rflags;
+            req.region_revision = NVMX_REVISION;
+            const struct nvmx_result res = nvmx_execute(&c->vmcs, req);
+            if (res.status == NVMX_SUCCESS && op == NVMX_OFF)
+                c->initialized = false;
+            if (res.status == NVMX_ENTRY_REQUEST) {
+                syle::hv_gprs l2_gprs = g;
+                syle::hv_sregs l2_sregs{};
+                uint64_t l2_rip = 0u;
+                if (nvmx_peek(&c->vmcs, 0x681eu, &l2_rip)) l2_gprs.rip = l2_rip;
+                const uint64_t l1_gpa = c->vmcs.current;
+                if (vc.hw()->sync_nested_l2_vmcs(UINT64_C(0x40000), l2_gprs, l2_sregs) != syle::hv_status::ok ||
+                    vc.hw()->enter_nested_l2(l1_gpa, UINT64_C(0x40000)) != syle::hv_status::ok)
+                    return syle::exit_act::fault;
+                assert(nvmx_entry_commit(&c->vmcs));
+                return syle::exit_act::cont;
+            }
+            assert(res.status == NVMX_SUCCESS);
+            g.rflags = res.flags;
+            g.rip += ex.insn_len;
+            (void)vc.hw()->set_regs(g);
+            return syle::exit_act::cont;
+        };
+        auto nested_msr_fn = [](void *raw, uint32_t msr, uint64_t &val) noexcept -> bool {
+            auto *c = static_cast<real_nested_ctx *>(raw);
+            ++c->msr_reads;
+            if (msr == 0x3au) { val = UINT64_C(0x5); return true; }
+            if (msr == 0x480u) { val = UINT64_C(0x000100000053594c); return true; }
+            return false;
+        };
+
+        syle::vm vm23;
+        nested_hvcpu hw23;
+        auto *vc23 = vm23.create_cpu(0u, hw23);
+        assert(vc23 && !vc23->nested_backed());
+        vc23->bind_nested_sink({&nctx, nested_exit_fn, nested_msr_fn});
+        assert(vc23->nested_backed());
+
+        // 23a. CPUID leaf 1 advertises VMX (ECX bit 5) when nested sink is bound.
+        syle::hv_exit ex{};
+        hw23.regs.rax = 1u;
+        hw23.next_exit = {};
+        hw23.next_exit.reason = syle::exit_reason::cpuid;
+        hw23.next_exit.insn_len = 2u;
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert((hw23.regs.rcx & (1u << 5)) != 0u);
+
+        // 23b. VMX capability MSR 0x480 and IA32_FEATURE_CONTROL 0x3a route to nested_sink::read_msr.
+        hw23.regs.rcx = 0x480u;
+        hw23.next_exit.reason = syle::exit_reason::msr_read;
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(nctx.msr_reads == 1u && hw23.regs.rax == UINT64_C(0x0053594c) && hw23.regs.rdx == UINT64_C(0x00010000));
+
+        // 23c. Real VMXON -> VMCLEAR -> VMPTRLD -> VMWRITE(HOST_RIP) -> VMLAUNCH -> active L2.
+        hw23.regs.rax = UINT64_C(0x10000);
+        hw23.next_exit = {};
+        hw23.next_exit.reason = syle::exit_reason::nested;
+        hw23.next_exit.raw_reason = 27u; /* VMXON */
+        hw23.next_exit.insn_len = 4u;
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(nctx.initialized && nctx.vmcs.root);
+
+        hw23.regs.rax = UINT64_C(0x20000);
+        hw23.next_exit.raw_reason = 19u; /* VMCLEAR */
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+
+        hw23.regs.rax = UINT64_C(0x20000);
+        hw23.next_exit.raw_reason = 21u; /* VMPTRLD */
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(nctx.vmcs.active && nctx.vmcs.current == UINT64_C(0x20000));
+
+        hw23.regs.rdx = 0x6c16u; /* HOST_RIP */
+        hw23.regs.rax = UINT64_C(0x9000);
+        hw23.next_exit.raw_reason = 25u; /* VMWRITE */
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+
+        hw23.regs.rdx = 0x681eu; /* GUEST_RIP */
+        hw23.regs.rax = UINT64_C(0x7000);
+        hw23.next_exit.raw_reason = 25u; /* VMWRITE */
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+
+        hw23.next_exit.raw_reason = 20u; /* VMLAUNCH */
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(hw23.sync_l2_calls == 1u && hw23.last_synced_l2_rip == UINT64_C(0x7000));
+        assert(hw23.enter_l2_calls == 1u && hw23.nested_l2_active() && nctx.vmcs.running);
+        assert(hw23.last_l1_gpa == UINT64_C(0x20000) && hw23.last_l2_pa == UINT64_C(0x40000));
+
+        // 23d. Subsequent exit while L2 is active reflects into VMCS12 and drains L2 back to L1 HOST_RIP.
+        hw23.next_exit = {};
+        hw23.next_exit.reason = syle::exit_reason::hlt;
+        hw23.next_exit.raw_reason = 12u;
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(nctx.l2_exits == 1u && hw23.drain_l2_calls == 1u && !hw23.nested_l2_active());
+        assert(!nctx.vmcs.running && hw23.regs.rip == UINT64_C(0x9000));
+        uint64_t reflected_reason = 0u;
+        assert(nvmx_peek(&nctx.vmcs, 0x4402u, &reflected_reason) && reflected_reason == 12u);
+
+        // 23e. VMXOFF followed by VMXON with a new VMXON region re-initializes cleanly.
+        hw23.next_exit = {};
+        hw23.next_exit.reason = syle::exit_reason::nested;
+        hw23.next_exit.raw_reason = 26u; /* VMXOFF */
+        hw23.next_exit.insn_len = 3u;
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(!nctx.vmcs.root && !nctx.initialized);
+
+        hw23.regs.rax = UINT64_C(0x50000);
+        hw23.next_exit.raw_reason = 27u; /* VMXON */
+        hw23.next_exit.insn_len = 4u;
+        assert(vm23.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
+        assert(nctx.initialized && nctx.vmcs.root && nctx.vmcs.on_region == UINT64_C(0x50000));
+
+        assert(vm23.destroy_cpu(0u));
+    }
+
+    // 24. vmm::detach_memory() allows detaching vmem after vCPUs are destroyed and re-attaching fresh memory.
+    {
+        vmm_box vmm24_box(1u);
+        auto &vmm24 = *vmm24_box;
+        const ::hv_instance_service svc24{[](void *) noexcept -> int { return 0; }};
+        static const uint8_t tag24a = 0;
+        static const uint8_t tag24b = 0;
+        struct mmu24_state {
+            bool is_closed{false};
+        } mstate24{};
+        static constexpr syle::hv_mmu_ops mmu24_ops{
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            [](void *ctx) noexcept -> bool { return !static_cast<mmu24_state *>(ctx)->is_closed; },
+            [](void *) noexcept -> bool { return true; },
+            [](void *) noexcept -> bool { return true; },
+            [](void *ctx) noexcept -> bool {
+                static_cast<mmu24_state *>(ctx)->is_closed = true;
+                return true;
+            },
+            [](const void *ctx) noexcept -> bool { return !static_cast<const mmu24_state *>(ctx)->is_closed; },
+            [](const void *) noexcept -> bool { return false; },
+            [](const void *ctx) noexcept -> bool { return static_cast<const mmu24_state *>(ctx)->is_closed; },
+            [](const void *) noexcept -> uint64_t { return UINT64_C(0x100000); },
+        };
+        const ::hv_instance_resources res24{
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+        };
+        assert(vmm24.initialize(1u, &kStubBackend, nullptr, &res24, nullptr));
+        assert(vmm24.enable() == 0);
+        syle::hv::mmu mmu24(&mstate24, &mmu24_ops);
+        syle::memory_binding_hooks hooks24{};
+        hooks24.tag = &tag24a;
+        hooks24.context = &vmm24;
+        const void *prov24 = nullptr;
+        auto *mem24 = vmm24.attach_memory(mmu24, &tag24a, &svc24, hooks24, &prov24);
+        assert(mem24 != nullptr && vmm24.memory() == mem24);
+        assert(!vmm24.detach_memory(&tag24b));
+        assert(mem24->try_close());
+        assert(vmm24.detach_memory(&tag24a));
+        assert(vmm24.memory() == nullptr && vmm24.can_bind_memory(true));
+
+        mstate24.is_closed = false;
+        auto *mem24_re = vmm24.attach_memory(mmu24, &tag24a, &svc24, hooks24, &prov24);
+        assert(mem24_re != nullptr && vmm24.memory() == mem24_re);
+        assert(mem24_re->try_close());
+        assert(vmm24.detach_memory(&tag24a));
+        assert(vmm24.disable() == 0);
+        assert(vmm24.shutdown() == 0);
+        assert(vmm24.exit_manager() == 0);
+    }
+
+    // 24b. vmm::disable() / shutdown() allows backend.release() to try_close() and detach_memory() during DRAINING.
+    {
+        struct drain_mem_ctx {
+            syle::vmm *owner{};
+            const void *tag{};
+            bool detached{false};
+        } dmctx{};
+        static const guest_backend kDrainMemBe{
+            [](void *, uint64_t) { return 0; },
+            [](void *) { return 0; },
+            [](void *) { return 0; },
+            [](void *raw) {
+                auto &c = *static_cast<drain_mem_ctx *>(raw);
+                if (auto *m = c.owner->memory()) {
+                    if (!m->closed() && !m->try_close())
+                        return -1;
+                    if (!c.owner->detach_memory(c.tag))
+                        return -1;
+                    c.detached = true;
+                }
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        vmm_box vmm24b_box(1u);
+        auto &vmm24b = *vmm24b_box;
+        const ::hv_instance_service svc24b{[](void *) noexcept -> int { return 0; }};
+        static const uint8_t tag24c = 0;
+        dmctx.owner = &vmm24b;
+        dmctx.tag = &tag24c;
+        struct mmu24b_state {
+            bool is_closed{false};
+        } mstate24b{};
+        static constexpr syle::hv_mmu_ops mmu24b_ops{
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            [](void *ctx) noexcept -> bool { return !static_cast<mmu24b_state *>(ctx)->is_closed; },
+            [](void *) noexcept -> bool { return true; },
+            [](void *) noexcept -> bool { return true; },
+            [](void *ctx) noexcept -> bool {
+                static_cast<mmu24b_state *>(ctx)->is_closed = true;
+                return true;
+            },
+            [](const void *ctx) noexcept -> bool { return !static_cast<const mmu24b_state *>(ctx)->is_closed; },
+            [](const void *) noexcept -> bool { return false; },
+            [](const void *ctx) noexcept -> bool { return static_cast<const mmu24b_state *>(ctx)->is_closed; },
+            [](const void *) noexcept -> uint64_t { return UINT64_C(0x200000); },
+        };
+        const ::hv_instance_resources res24b{
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+        };
+        assert(vmm24b.initialize(1u, &kDrainMemBe, &dmctx, &res24b, nullptr));
+        assert(vmm24b.enable() == 0);
+        syle::hv::mmu mmu24b(&mstate24b, &mmu24b_ops);
+        syle::memory_binding_hooks hooks24b{};
+        hooks24b.tag = &tag24c;
+        hooks24b.context = &vmm24b;
+        const void *prov24b = nullptr;
+        assert(vmm24b.attach_memory(mmu24b, &tag24c, &svc24b, hooks24b, &prov24b) != nullptr);
+        assert(vmm24b.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) > 0);
+        assert(vmm24b.disable() == 0);
+        assert(dmctx.detached && mstate24b.is_closed && vmm24b.memory() == nullptr);
+        assert(vmm24b.shutdown() == 0);
+        assert(vmm24b.exit_manager() == 0);
+    }
+
+    // 25. v15 regression: vcpu::step_once dispatches exit_reason::ept_npt_violation & mmio to bus::mmio
+    {
+        struct mmio_hwcpu final : public syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_sregs sregs{};
+            syle::hv_exit next_exit{};
+            syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
+            syle::hv_status get_regs(syle::hv_gprs &r) const noexcept override { r = regs; return syle::hv_status::ok; }
+            syle::hv_status set_regs(const syle::hv_gprs &r) noexcept override { regs = r; return syle::hv_status::ok; }
+            syle::hv_status get_sregs(syle::hv_sregs &s) const noexcept override { s = sregs; return syle::hv_status::ok; }
+            syle::hv_status run(syle::hv_exit &out) noexcept override { out = next_exit; return syle::hv_status::ok; }
+        } hw;
+        hw.sregs.efer = 0x500u;
+        hw.sregs.cs.attr = 0xa09bu;
+
+        uint8_t guest_code[64]{};
+        uint32_t fb_word = 0u;
+        syle::bus dev_bus;
+        syle::virq irq_ctrl;
+        static constexpr syle::dev_ops kFbOps{
+            nullptr,
+            [](void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept -> bool {
+                if (gpa < UINT64_C(0xfd000000) || gpa + width > UINT64_C(0xfd000004))
+                    return false;
+                auto *fb = static_cast<uint8_t *>(ctx) + (gpa - UINT64_C(0xfd000000));
+                if (write) {
+                    for (uint8_t i = 0u; i < width; ++i)
+                        fb[i] = static_cast<uint8_t>((val >> (i * 8u)) & 0xffu);
+                } else {
+                    uint64_t out = 0u;
+                    for (uint8_t i = 0u; i < width; ++i)
+                        out |= static_cast<uint64_t>(fb[i]) << (i * 8u);
+                    val = out;
+                }
+                return true;
+            },
+            nullptr,
+            nullptr,
+        };
+        assert(dev_bus.register_mmio(UINT64_C(0xfd000000), 4u, &fb_word, &kFbOps));
+
+        syle::vcpu vc(0u, hw);
+        assert(vc.init(0u, syle::cpu_role::bsp));
+        vc.bind_guest_mem_sink({
+            guest_code,
+            [](void *ctx, uint64_t gva, void *out, size_t len, const syle::hv_sregs &) noexcept -> bool {
+                if (gva + len > 64u)
+                    return false;
+                const auto *src = static_cast<const uint8_t *>(ctx) + gva;
+                auto *dst = static_cast<uint8_t *>(out);
+                for (size_t i = 0u; i < len; ++i)
+                    dst[i] = src[i];
+                return true;
+            },
+            nullptr,
+        });
+
+        // Case A: mov dword ptr [rbx], eax (89 03)
+        guest_code[0] = 0x89u;
+        guest_code[1] = 0x03u;
+        hw.regs.rip = 0u;
+        hw.regs.rax = 0x12345678u;
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::ept_npt_violation;
+        hw.next_exit.guest_phys = UINT64_C(0xfd000000);
+        hw.next_exit.qual = 2u;
+        syle::hv_exit ex{};
+        assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::cont);
+        assert(fb_word == 0x12345678u && hw.regs.rip == 2u);
+
+        // Case B: movzx ecx, byte ptr [rbx+1] (0f b6 4b 01)
+        guest_code[2] = 0x0fu;
+        guest_code[3] = 0xb6u;
+        guest_code[4] = 0x4bu;
+        guest_code[5] = 0x01u;
+        hw.regs.rcx = UINT64_C(0xffffffffffffffff);
+        hw.next_exit.reason = syle::exit_reason::mmio;
+        hw.next_exit.guest_phys = UINT64_C(0xfd000001);
+        hw.next_exit.qual = 1u;
+        assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::cont);
+        assert(hw.regs.rcx == 0x56u && hw.regs.rip == 6u);
+
+        // Case C: rep stosd (f3 ab) with rcx=2 -> advances rdi by 4, decrements rcx to 1, holds rip
+        guest_code[6] = 0xf3u;
+        guest_code[7] = 0xabu;
+        hw.regs.rax = 0xaabbccddu;
+        hw.regs.rcx = 2u;
+        hw.regs.rdi = UINT64_C(0xfd000000);
+        hw.next_exit.reason = syle::exit_reason::ept_npt_violation;
+        hw.next_exit.guest_phys = UINT64_C(0xfd000000);
+        hw.next_exit.qual = 2u;
+        assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::cont);
+        assert(fb_word == 0xaabbccddu && hw.regs.rcx == 1u && hw.regs.rdi == UINT64_C(0xfd000004) && hw.regs.rip == 6u);
+
+        // Case D (v16): 32-bit addr override (0x67) + FS segment override (0x64) MOVSD (0xa5) + EPT insn-fetch reject
+        guest_code[8] = 0x67u;
+        guest_code[9] = 0x64u;
+        guest_code[10] = 0xa5u;
+        guest_code[20] = 0x88u;
+        guest_code[21] = 0x77u;
+        guest_code[22] = 0x66u;
+        guest_code[23] = 0x55u;
+        hw.sregs.fs.base = 0x10u;
+        hw.regs.rip = 8u;
+        hw.regs.rsi = UINT64_C(0xdeadbeef00000004);
+        hw.regs.rdi = UINT64_C(0xdeadbeef00000020);
+        hw.next_exit.reason = syle::exit_reason::ept_npt_violation;
+        hw.next_exit.guest_phys = UINT64_C(0xfd000000);
+        hw.next_exit.qual = 2u; /* write to MMIO from FS:ESI (0x10 + 0x04 = 20) */
+        fb_word = 0u;
+        assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::cont);
+        assert(fb_word == 0x55667788u && hw.regs.rsi == 0x8u && hw.regs.rdi == 0x24u && hw.regs.rip == 11u);
+        /* Instruction-fetch EPT violation (qual=4) must NOT decode CS:RIP as MMIO */
+        hw.regs.rip = 8u;
+        hw.next_exit.qual = 4u;
+        assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::fault);
+    }
+
+    // v17 regression: exit_reason::none (e.g. internal shadow-EPT fill) must not invoke _nested.handle_exit
+    {
+        struct nested_none_hw final : public syle::hvcpu {
+            bool nested_l2_active() const noexcept override { return true; }
+            syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
+            syle::hv_status run(syle::hv_exit &out) noexcept override {
+                out = {};
+                out.reason = syle::exit_reason::none;
+                return syle::hv_status::ok;
+            }
+        } nhw;
+        syle::vcpu nvc(0u, nhw, nullptr);
+        bool nested_called = false;
+        syle::vcpu::nested_sink nhooks{};
+        nhooks.ctx = &nested_called;
+        nhooks.handle_exit = [](void *c, syle::vcpu &, const syle::hv_exit &) noexcept -> syle::exit_act {
+            *static_cast<bool *>(c) = true;
+            return syle::exit_act::fault;
+        };
+        nvc.bind_nested_sink(nhooks);
+        syle::bus nbus{};
+        syle::virq nirq{};
+        syle::hv_exit nex{};
+        assert(nvc.step_once(0u, 0u, nbus, nirq, nex) == syle::exit_act::cont);
+        assert(!nested_called);
+    }
+
+    // v28 regression: string PIO INS transactional commit (prepare_write_gva before set_regs & dev_bus.pio)
+    {
+        struct str_pio_hw final : public syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_sregs sregs{};
+            syle::hv_exit next_exit{};
+            bool fail_set_regs{};
+            syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
+            syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override {
+                out = regs;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status set_regs(const syle::hv_gprs &in) noexcept override {
+                if (fail_set_regs)
+                    return syle::hv_status::hw_fault;
+                regs = in;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status get_sregs(syle::hv_sregs &out) const noexcept override {
+                out = sregs;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status run(syle::hv_exit &out) noexcept override {
+                out = next_exit;
+                return syle::hv_status::ok;
+            }
+        } shw;
+        shw.sregs.efer = (UINT64_C(1) << 10);
+        shw.sregs.cs.attr = 0x209bu; /* 64-bit long mode */
+        shw.regs.rip = 0x1000u;
+        shw.regs.rdi = 0x2000u;
+        shw.regs.rcx = 1u;
+
+        struct pio_fifo_ctx {
+            uint32_t calls{};
+            bool fail_next{};
+            uint32_t data{0x44332211u};
+        } pctx{};
+        const syle::dev_ops kFifoOps{
+            [](void *c, uint16_t, uint8_t, bool write, uint64_t &val) noexcept -> bool {
+                auto *f = static_cast<pio_fifo_ctx *>(c);
+                ++f->calls;
+                if (write || f->fail_next)
+                    return false;
+                val = f->data;
+                return true;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        syle::bus sbus{};
+        syle::virq sirq{};
+        assert(sbus.register_pio(0x3f8u, 4u, &pctx, &kFifoOps));
+
+        /* qual for INSD (port=0x3f8, size=4 bytes (3), in=1 (bit3), string=1 (bit4)) */
+        shw.next_exit = {};
+        shw.next_exit.reason = syle::exit_reason::io;
+        shw.next_exit.insn_len = 1u;
+        shw.next_exit.qual = (UINT64_C(0x3f8) << 16) | 3u | (1u << 3) | (1u << 4);
+        shw.next_exit.valid_fields = syle::kHvExitValidInsnLen;
+
+        uint8_t page_a[4]{};
+        uint8_t page_b[4]{};
+        struct mem_ctx {
+            uint8_t *a;
+            uint8_t *b;
+            bool allow_write{};
+        } mctx{page_a, page_b, false};
+
+        syle::vcpu svc(0u, shw, nullptr);
+        syle::hv_exit sex{};
+        /* 1) Missing prepare_write_gva -> fault without touching device or regs */
+        svc.bind_guest_mem_sink({&mctx, nullptr, nullptr, nullptr});
+        assert(svc.step_once(0u, 0u, sbus, sirq, sex) == syle::exit_act::fault);
+        assert(pctx.calls == 0u && shw.regs.rdi == 0x2000u && shw.regs.rip == 0x1000u);
+
+        /* 2) prepare_write_gva rejects unwritable target -> fault without touching device */
+        auto prep_fn = [](void *c, uint64_t, size_t len, const syle::hv_sregs &,
+                          syle::vcpu::write_span &out) noexcept -> bool {
+            auto *m = static_cast<mem_ctx *>(c);
+            if (!m->allow_write || len != 4u)
+                return false;
+            out.ptr[0] = m->a;
+            out.len[0] = 2u;
+            out.ptr[1] = m->b;
+            out.len[1] = 2u;
+            out.count = 2u;
+            return true;
+        };
+        svc.bind_guest_mem_sink({&mctx, nullptr, nullptr, prep_fn});
+        assert(svc.step_once(0u, 0u, sbus, sirq, sex) == syle::exit_act::fault);
+        assert(pctx.calls == 0u && shw.regs.rdi == 0x2000u && shw.regs.rip == 0x1000u);
+
+        /* 3) set_regs fails -> fault without touching device or memory */
+        mctx.allow_write = true;
+        shw.fail_set_regs = true;
+        assert(svc.step_once(0u, 0u, sbus, sirq, sex) == syle::exit_act::fault);
+        assert(pctx.calls == 0u && page_a[0] == 0u && page_b[0] == 0u);
+
+        /* 4) dev_bus.pio fails -> regs rolled back, memory untouched */
+        shw.fail_set_regs = false;
+        pctx.fail_next = true;
+        assert(svc.step_once(0u, 0u, sbus, sirq, sex) == syle::exit_act::fault);
+        assert(pctx.calls == 1u && shw.regs.rdi == 0x2000u && shw.regs.rip == 0x1000u && page_a[0] == 0u);
+
+        /* 5) Success across 2-span page boundary -> infallible store completes */
+        pctx.fail_next = false;
+        assert(svc.step_once(0u, 0u, sbus, sirq, sex) == syle::exit_act::cont);
+        assert(pctx.calls == 2u && shw.regs.rdi == 0x2004u && shw.regs.rip == 0x1001u);
+        assert(page_a[0] == 0x11u && page_a[1] == 0x22u && page_b[0] == 0x33u && page_b[1] == 0x44u);
+    }
+
+    // umach::bind_bridge lifecycle guard: reject rebind while configured/assembled/faulted, allow after reap.
+    {
+        syle::mach::umach um{};
+        unsigned b1_calls = 0u, b2_calls = 0u;
+        syle::mach::umach::bridge b1{
+            &b1_calls,
+            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
+            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
+            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
+            [](void *c, uint64_t, uint32_t, syle::mach::acpi) noexcept { ++*static_cast<unsigned *>(c); return true; },
+        };
+        syle::mach::umach::bridge b2{
+            &b2_calls,
+            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
+            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
+            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
+            [](void *c, uint64_t, uint32_t, syle::mach::acpi) noexcept { ++*static_cast<unsigned *>(c); return true; },
+        };
+        assert(um.bind_bridge(&b1));
+        syle::mach::uconf cfg{};
+        cfg.ram_sz = 0x1000000u;
+        assert(um.conf(cfg));
+        assert(!um.bind_bridge(&b2));
+        assert(um.setup());
+        assert(um.ready() && b1_calls == 1u && b2_calls == 0u);
+        assert(!um.bind_bridge(&b2));
+        assert(!um.bind_bridge(nullptr));
+        assert(um.reap());
+        assert(b1_calls == 2u && b2_calls == 0u);
+        assert(um.bind_bridge(&b2));
+        assert(um.conf(cfg) && um.setup());
+        assert(b2_calls == 1u);
+        assert(um.reap());
     }
 
     std::puts("vmm_mach: memmgr/devmgr policy & quarantine, 4-layer mach build/reset/DMA-first teardown PASS");

@@ -4,14 +4,19 @@
 #include <cstdint>
 
 #include "../../support/atomic_tx_guard.hpp"
-#include "../abi/nested_ops.h"
 #include "vmcb.h"
 
 namespace syle::svm {
 
-    /* Freestanding C++20 AMD-V (SVM) nested virtualization engine.
-     * Implements the exact same vendor-neutral syle_nested_ops contract as Intel VT-x:
-     * manages VM_CR / VM_HSAVE_PA MSRs, GIF (STGI/CLGI), and L1/L2 VMCB12->VMCB02 dispatch. */
+    enum class nested_status : uint8_t {
+        cont = 0,
+        not_handled = 1,
+        fault = 2,
+    };
+
+    /* Freestanding C++20 AMD-V (SVM) nested virtualization software engine.
+     * Manages VM_CR / VM_HSAVE_PA MSRs, GIF (STGI/CLGI), and L1/L2 VMCB12->VMCB02 dispatch
+     * without depending on retired legacy C ABI headers. */
     class nested_engine final {
         public:
             nested_engine() noexcept = default;
@@ -21,14 +26,13 @@ namespace syle::svm {
             nested_engine &operator=(nested_engine &&) = delete;
 
             [[nodiscard]] bool init(uint64_t max_physical_bits = 48u) noexcept;
-            [[nodiscard]] syle_nested_ops ops() noexcept;
 
-            [[nodiscard]] syle_nested_status handle_virt_exit(uint32_t cpu_id, uint32_t exit_code, uint64_t rip,
-                                                              uint32_t insn_len, uint64_t exit_info1,
-                                                              uint64_t rflags) noexcept;
-            [[nodiscard]] syle_nested_status handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write,
-                                                             uint64_t &value) noexcept;
-            [[nodiscard]] syle_nested_status run_slice(uint32_t cpu_id, uint64_t budget, uint64_t &consumed) noexcept;
+            [[nodiscard]] nested_status handle_virt_exit(uint32_t cpu_id, uint32_t exit_code, uint64_t rip,
+                                                         uint32_t insn_len, uint64_t exit_info1,
+                                                         uint64_t rflags) noexcept;
+            [[nodiscard]] nested_status handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write,
+                                                        uint64_t &value) noexcept;
+            [[nodiscard]] nested_status run_slice(uint32_t cpu_id, uint64_t budget, uint64_t &consumed) noexcept;
             [[nodiscard]] bool quiesce() noexcept;
             [[nodiscard]] bool release() noexcept;
 
@@ -57,4 +61,5 @@ namespace syle::svm {
     };
 
 }  // namespace syle::svm
+
 #endif /* SYLE_HV_SVM_NESTED_ENGINE_HPP */

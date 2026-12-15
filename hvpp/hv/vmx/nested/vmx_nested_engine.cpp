@@ -1,5 +1,8 @@
 #include "vmx_nested_context.h"
 #include "vmx_nested_engine.h"
+#include "nested_local_invept.h"
+#include "vmx_nested_vmcs_state.h"
+#include "../vmx_backend.hpp"
 
 namespace syle::vmx {
 
@@ -393,3 +396,155 @@ constinit struct vmx_nested_engine syle_nested_engine_storage{};
 #endif
 
 }  // extern "C"
+
+namespace syle::vmx {
+
+    namespace {
+        inline nvmx *as_nvmx(backend::nested_vmcs_storage &s) noexcept {
+            static_assert(sizeof(backend::nested_vmcs_storage) >= sizeof(nvmx) &&
+                              alignof(backend::nested_vmcs_storage) >= alignof(nvmx),
+                          "nested_vmcs_storage too small for nvmx");
+            return reinterpret_cast<nvmx *>(s.bytes);
+        }
+        inline const nvmx *as_nvmx(const backend::nested_vmcs_storage &s) noexcept {
+            return reinterpret_cast<const nvmx *>(s.bytes);
+        }
+    }  // namespace
+
+    bool backend::nested_capability_msr(uint32_t msr, bool extended_profile, bool vmx_timer_enabled,
+                                        uint64_t &val) noexcept {
+        static_assert(backend::kDefaultNestedTimerShift == SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT,
+                      "kDefaultNestedTimerShift mismatch");
+        vmx_nested_caps_config cfg{};
+        cfg.windows_profile = extended_profile;
+        cfg.vmx_timer_enabled = vmx_timer_enabled;
+        cfg.timer_shift = vmx_timer_enabled ? SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT : 0u;
+        return vmx_nested_capability_msr(msr, &cfg, &val);
+    }
+
+    bool backend::nested_preempt_ticks(bool extended_profile, bool timer_enabled, uint64_t timer_deadline,
+                                         uint64_t now_tsc, uint64_t &ticks_out) noexcept {
+        auto sample_fn = [](void *ctx, uint64_t *out) -> bool {
+            if (!ctx || !out)
+                return false;
+            *out = *static_cast<const uint64_t *>(ctx);
+            return true;
+        };
+        return vmx_nested_preempt_ticks(extended_profile, timer_enabled, timer_deadline,
+                                        SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT, &now_tsc, sample_fn, &ticks_out);
+    }
+
+    int backend::nested_invept_check_allcontexts(uint64_t type, uint64_t eptp, uint64_t high,
+                                                 uint32_t maxphys) noexcept {
+        const auto ist = nested_local_invept_check_allcontexts(type, eptp, high, maxphys);
+        if (ist == NESTED_LOCAL_INVEPT_OK)
+            return 0;
+        if (ist == NESTED_LOCAL_INVEPT_UNSUPPORTED)
+            return 2;
+        return 1;
+    }
+
+    bool backend::nested_vmcs_init(nested_vmcs_storage &s, uint64_t on_region, uint64_t vmcs_region,
+                                   uint32_t phys_bits) noexcept {
+        return nvmx_init(as_nvmx(s), on_region, vmcs_region, phys_bits);
+    }
+
+    bool backend::nested_vmcs_running(const nested_vmcs_storage &s) noexcept {
+        return as_nvmx(s)->running;
+    }
+
+    bool backend::nested_vmcs_entry_fail_status(nested_vmcs_storage &s, uint32_t error,
+                                                uint64_t rflags, uint64_t &out_flags) noexcept {
+        const auto fres = nvmx_entry_fail(as_nvmx(s), error, rflags);
+        out_flags = fres.flags;
+        return fres.status == NVMX_FAIL_VALID || fres.status == NVMX_FAIL_INVALID;
+    }
+
+    bool backend::nested_vmcs_has_root(const nested_vmcs_storage &s) noexcept {
+        return as_nvmx(s)->root;
+    }
+
+    bool backend::nested_vmcs_can_bind_cleared(const nested_vmcs_storage &s, uint64_t operand) noexcept {
+        const auto *n = as_nvmx(s);
+        return n->root && !n->active && n->current == NVMX_NONE && operand != n->vmcs_region;
+    }
+
+    bool backend::nested_vmcs_bind_cleared(nested_vmcs_storage &s, uint64_t operand) noexcept {
+        return nvmx_bind_cleared(as_nvmx(s), operand, nullptr);
+    }
+
+    uint64_t backend::nested_vmcs_current_gpa(const nested_vmcs_storage &s) noexcept {
+        const auto *n = as_nvmx(s);
+        return (n->current != NVMX_NONE) ? n->current : n->vmcs_region;
+    }
+
+    bool backend::nested_vmcs_peek(const nested_vmcs_storage &s, uint32_t field, uint64_t &val) noexcept {
+        return nvmx_peek(as_nvmx(s), field, &val);
+    }
+
+    bool backend::nested_vmcs_exit_store(nested_vmcs_storage &s, uint32_t field, uint64_t val) noexcept {
+        return nvmx_exit_store(as_nvmx(s), field, val);
+    }
+
+    bool backend::nested_vmcs_failed_entry_finish(nested_vmcs_storage &s, uint32_t reason,
+                                                  uint64_t qual) noexcept {
+        return nvmx_failed_entry_finish(as_nvmx(s), reason, qual);
+    }
+
+    bool backend::nested_vmcs_failed_entry_reflect(nested_vmcs_storage &s, uint32_t reason,
+                                                   uint64_t qual) noexcept {
+        return nvmx_failed_entry_reflect(as_nvmx(s), reason, qual);
+    }
+
+    bool backend::nested_vmcs_entry_cancel(nested_vmcs_storage &s) noexcept {
+        return nvmx_entry_cancel(as_nvmx(s));
+    }
+
+    bool backend::nested_vmcs_entry_commit(nested_vmcs_storage &s) noexcept {
+        return nvmx_entry_commit(as_nvmx(s));
+    }
+
+    bool backend::nested_vmcs_return_from_l2(nested_vmcs_storage &s) noexcept {
+        return nvmx_return_from_l2(as_nvmx(s));
+    }
+
+    bool backend::nested_vmcs_invept_result(nested_vmcs_storage &s, bool valid, uint64_t rflags,
+                                            uint64_t &out_flags, bool &out_ud) noexcept {
+        const auto res = nvmx_invept_result(as_nvmx(s), valid, rflags);
+        out_flags = res.flags;
+        out_ud = (res.status == NVMX_FAULT_UD);
+        return true;
+    }
+
+    uint64_t backend::nested_vmcs_entry_fail(nested_vmcs_storage &s, uint32_t error,
+                                             uint64_t rflags) noexcept {
+        return nvmx_entry_fail(as_nvmx(s), error, rflags).flags;
+    }
+
+    backend::nested_exec_status backend::nested_vmcs_execute(nested_vmcs_storage &s, nested_op op,
+                                                             uint64_t operand, uint64_t field,
+                                                             uint64_t value, uint64_t flags,
+                                                             uint64_t &out_value, uint64_t &out_flags) noexcept {
+        nvmx_request req{};
+        req.op = static_cast<enum nvmx_op>(static_cast<uint32_t>(op));
+        req.operand = operand;
+        req.field = field;
+        req.value = value;
+        req.flags = flags;
+        req.region_revision = NVMX_REVISION;
+        const auto res = nvmx_execute(as_nvmx(s), req);
+        out_value = res.value;
+        out_flags = res.flags;
+        switch (res.status) {
+            case NVMX_SUCCESS: return nested_exec_status::success;
+            case NVMX_FAIL_INVALID: return nested_exec_status::fail_invalid;
+            case NVMX_FAIL_VALID: return nested_exec_status::fail_valid;
+            case NVMX_FAULT_UD: return nested_exec_status::fault_ud;
+            case NVMX_FAULT_GP: return nested_exec_status::fault_gp;
+            case NVMX_UNSUPPORTED: return nested_exec_status::unsupported;
+            case NVMX_ENTRY_REQUEST: return nested_exec_status::entry_request;
+            default: return nested_exec_status::unsupported;
+        }
+    }
+
+}  // namespace syle::vmx

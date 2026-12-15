@@ -1,6 +1,6 @@
 #include "hvdev.hpp"
 
-#include "host/pci_pt_hw.h"
+#include "native/pci_pt_hw.h"
 
 namespace syle {
 
@@ -166,7 +166,9 @@ namespace syle {
         const auto pt_ops = to_pt_cfg_ops(_cfg);
         syle_pci_pt_saved_cfg raw{};
         pci_pt_hw::save_cfg(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, _msi_cap, _msix_cap, raw);
-        out = {raw.command, raw.msi_ctl, raw.msix_ctl, raw.pm_csr, raw.msi_cap, raw.msix_cap, raw.pm_cap};
+        out = {raw.command, raw.msi_ctl, raw.msix_ctl, raw.pm_csr,
+               raw.msi_addr_lo, raw.msi_addr_hi, raw.msi_data, raw.msi_mask,
+               raw.msi_cap, raw.msix_cap, raw.pm_cap};
     }
 
     void hvdev::restore_cfg(const saved_cfg &saved) const noexcept {
@@ -174,6 +176,7 @@ namespace syle {
             return;
         const auto pt_ops = to_pt_cfg_ops(_cfg);
         const syle_pci_pt_saved_cfg raw{saved.command, saved.msi_ctl, saved.msix_ctl, saved.pm_csr,
+                                        saved.msi_addr_lo, saved.msi_addr_hi, saved.msi_data, saved.msi_mask,
                                         saved.msi_cap, saved.msix_cap, saved.pm_cap};
         pci_pt_hw::restore_cfg(pt_ops, _cfg.ctx, _bdf.bus, _bdf.dev, _bdf.fn, raw);
     }

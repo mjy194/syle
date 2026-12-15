@@ -1,4 +1,4 @@
-#include "../../abi/nested_ops.h"
+#include "vmx_nested_types.h"
 #include "vmx_nested_context.h"
 
 extern "C" {

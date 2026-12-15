@@ -2,49 +2,6 @@
 
 namespace syle::svm {
 
-    namespace {
-
-        bool ops_is_msr_supported(void *raw, uint32_t msr) {
-            const auto *e = static_cast<const nested_engine *>(raw);
-            return e && e->ready() && !e->released() && !e->failed() && nested_engine::is_msr_supported(msr);
-        }
-
-        syle_nested_status ops_handle_insn(void *raw, uint32_t cpu_id, uint32_t reason, uint64_t rip,
-                                           uint32_t insn_len, uint64_t qualification, uint64_t rflags) {
-            auto *e = static_cast<nested_engine *>(raw);
-            return e ? e->handle_virt_exit(cpu_id, reason, rip, insn_len, qualification, rflags) : SYLE_NESTED_FAULT;
-        }
-
-        syle_nested_status ops_handle_msr(void *raw, uint32_t cpu_id, uint32_t msr, bool write, uint64_t *value) {
-            auto *e = static_cast<nested_engine *>(raw);
-            if (!e || !value)
-                return SYLE_NESTED_FAULT;
-            return e->handle_virt_msr(cpu_id, msr, write, *value);
-        }
-
-        syle_nested_status ops_enter_l2_slice(void *raw, uint32_t cpu_id, uint64_t budget, uint64_t *consumed) {
-            auto *e = static_cast<nested_engine *>(raw);
-            if (!e)
-                return SYLE_NESTED_FAULT;
-            uint64_t local_consumed = 0;
-            const syle_nested_status st = e->run_slice(cpu_id, budget, local_consumed);
-            if (consumed)
-                *consumed = local_consumed;
-            return st;
-        }
-
-        bool ops_quiesce(void *raw) {
-            auto *e = static_cast<nested_engine *>(raw);
-            return e && e->quiesce();
-        }
-
-        bool ops_release(void *raw) {
-            auto *e = static_cast<nested_engine *>(raw);
-            return e && e->release();
-        }
-
-    }  // namespace
-
     bool nested_engine::is_msr_supported(uint32_t msr) noexcept {
         return msr == SYLE_SVM_MSR_VM_CR || msr == SYLE_SVM_MSR_VM_HSAVE_PA;
     }
@@ -63,34 +20,22 @@ namespace syle::svm {
         return true;
     }
 
-    syle_nested_ops nested_engine::ops() noexcept {
-        return syle_nested_ops{
-            this,
-            ops_is_msr_supported,
-            ops_handle_insn,
-            ops_handle_msr,
-            ops_enter_l2_slice,
-            ops_quiesce,
-            ops_release,
-        };
-    }
-
-    syle_nested_status nested_engine::handle_virt_exit(uint32_t cpu_id, uint32_t exit_code, uint64_t, uint32_t,
-                                                       uint64_t, uint64_t) noexcept {
+    nested_status nested_engine::handle_virt_exit(uint32_t cpu_id, uint32_t exit_code, uint64_t, uint32_t,
+                                                  uint64_t, uint64_t) noexcept {
         if (!_ready || _quiesced || _released || _tx.is_failed())
-            return SYLE_NESTED_FAULT;
+            return nested_status::fault;
         detail::atomic_tx_guard guard(_tx, cpu_id);
         if (!guard.admitted())
-            return SYLE_NESTED_FAULT;
+            return nested_status::fault;
         switch (exit_code) {
             case SYLE_SVM_EXIT_STGI:
                 _gif = true;
                 guard.commit();
-                return SYLE_NESTED_CONTINUE;
+                return nested_status::cont;
             case SYLE_SVM_EXIT_CLGI:
                 _gif = false;
                 guard.commit();
-                return SYLE_NESTED_CONTINUE;
+                return nested_status::cont;
             case SYLE_SVM_EXIT_VMRUN:
             case SYLE_SVM_EXIT_VMLOAD:
             case SYLE_SVM_EXIT_VMSAVE:
@@ -98,57 +43,57 @@ namespace syle::svm {
             case SYLE_SVM_EXIT_SKINIT:
                 /* VMCB12->VMCB02 execution hooks attach here once native SVM host entry is enabled. */
                 guard.commit();
-                return SYLE_NESTED_NOT_HANDLED;
+                return nested_status::not_handled;
             default:
                 guard.commit();
-                return SYLE_NESTED_NOT_HANDLED;
+                return nested_status::not_handled;
         }
     }
 
-    syle_nested_status nested_engine::handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write,
-                                                      uint64_t &value) noexcept {
+    nested_status nested_engine::handle_virt_msr(uint32_t cpu_id, uint32_t msr, bool write,
+                                                 uint64_t &value) noexcept {
         if (!_ready || _quiesced || _released || _tx.is_failed())
-            return SYLE_NESTED_FAULT;
+            return nested_status::fault;
         detail::atomic_tx_guard guard(_tx, cpu_id);
         if (!guard.admitted())
-            return SYLE_NESTED_FAULT;
+            return nested_status::fault;
         if (msr == SYLE_SVM_MSR_VM_CR) {
             if (!write) {
                 value = _vm_cr;
                 guard.commit();
-                return SYLE_NESTED_CONTINUE;
+                return nested_status::cont;
             }
             if ((_vm_cr & kVmCrLockBit) && ((value ^ _vm_cr) & (kVmCrLockBit | kVmCrSvmDisBit)))
-                return SYLE_NESTED_FAULT;
+                return nested_status::fault;
             _vm_cr = value & (kVmCrLockBit | kVmCrSvmDisBit | 0x7u);
             guard.commit();
-            return SYLE_NESTED_CONTINUE;
+            return nested_status::cont;
         }
         if (msr == SYLE_SVM_MSR_VM_HSAVE_PA) {
             if (!write) {
                 value = _hsave_pa;
                 guard.commit();
-                return SYLE_NESTED_CONTINUE;
+                return nested_status::cont;
             }
             if ((value & 0xfffu) || (value & ~_max_pa_mask))
-                return SYLE_NESTED_FAULT;
+                return nested_status::fault;
             _hsave_pa = value;
             guard.commit();
-            return SYLE_NESTED_CONTINUE;
+            return nested_status::cont;
         }
         guard.commit();
-        return SYLE_NESTED_NOT_HANDLED;
+        return nested_status::not_handled;
     }
 
-    syle_nested_status nested_engine::run_slice(uint32_t cpu_id, uint64_t, uint64_t &consumed) noexcept {
+    nested_status nested_engine::run_slice(uint32_t cpu_id, uint64_t, uint64_t &consumed) noexcept {
         if (!_ready || _quiesced || _released || _tx.is_failed())
-            return SYLE_NESTED_FAULT;
+            return nested_status::fault;
         detail::atomic_tx_guard guard(_tx, cpu_id);
         if (!guard.admitted())
-            return SYLE_NESTED_FAULT;
+            return nested_status::fault;
         consumed = 0;
         guard.commit();
-        return SYLE_NESTED_NOT_HANDLED;
+        return nested_status::not_handled;
     }
 
     bool nested_engine::quiesce() noexcept {

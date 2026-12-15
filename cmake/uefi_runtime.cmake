@@ -5,6 +5,7 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/entry.S
     ${efi}/console.c
     ${kernel}/arch/x86_64/exceptions.c
+    ${kernel}/arch/x86_64/exceptions.S
     ${kernel}/runtime.c
     ${kernel}/host_context.c
     ${kernel}/arch/x86_64/user.S
@@ -17,7 +18,14 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/virtio_blk/xhci_bot.c
     ${kernel}/vtd_iommu.c
     ${kernel}/main.cpp
+    ${kernel}/hv_host_mach.cpp
+    ${kernel}/hv_host_smp.cpp
+    ${kernel}/hv_host_mem.cpp
+    ${kernel}/hv_host_devs.cpp
+    ${kernel}/hv_host_pci_vtd.cpp
+    ${kernel}/hv_host_nested.cpp
     ${kernel}/ring3.c
+    ${PROJECT_BINARY_DIR}/fo-rom.S
     ${PROJECT_BINARY_DIR}/fmg-image.S
 )
 
@@ -32,27 +40,8 @@ set_property(SOURCE
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+target_compile_definitions(syle_machine INTERFACE
+    "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_UEFI_ROM_EMBEDDED>")
 
 set_property(SOURCE
     ${kernel}/virtio_blk/ata_pio.c
@@ -63,8 +52,8 @@ set_property(SOURCE
     ${kernel}/main.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_GRAPHICS
-    SYLE_FIRMWARE_PROBE
     SYLE_FIRMWARE_DISK
+    SYLE_FIRMWARE_PROBE
     SYLE_FIRMWARE_MANAGED)
 
 set_property(SOURCE
@@ -93,7 +82,14 @@ endif()
 target_compile_definitions(loader PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL_MAX_SPAN=${kernel_span}u>")
 target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL_MAX_SPAN=${kernel_span}u>")
 target_link_options(syle_kernel PRIVATE --defsym=syle_kernel_span=${kernel_span})
+if(DEFINED VCPUS)
+    target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_GUEST_VCPUS=${VCPUS}u>")
+endif()
 if(WINDOWS)
+    if(DEFINED MEMORY_MIB)
+        target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_GUEST_MEMORY_MIB=${MEMORY_MIB}u>")
+    endif()
+    target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_EXTENDED_PROFILE=1>")
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_WINDOWS_GUEST>")
     if(MEMORY_MIB EQUAL 4096)
         target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_WINDOWS_RAM_4G>")
@@ -112,17 +108,20 @@ if(RUNTIME_VCPUS)
     target_compile_definitions(syle_manager PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_RUNTIME_SMP>")
 endif()
 if(NESTED)
+    target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_VMX>")
     set_property(SOURCE ${manager}/firmware_manual.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_NESTED_VMX)
 endif()
+if(NESTED_VMX_TIMER)
+    target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_VMX_TIMER>")
+endif()
 if(KERNEL_DEBUG)
-    target_sources(syle_kernel PRIVATE ${kernel}/kernel_debugger.c)
+    target_sources(syle_kernel PRIVATE ${kernel}/kernel_debugger.c ${kernel}/kernel_debug_break.S)
     target_compile_options(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer;-fno-optimize-sibling-calls>")
-    target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL_DEBUG>")
+    target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX,ASM>:SYLE_KERNEL_DEBUG>")
     if(NESTED)
         target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL_DEBUG_NESTED>")
     endif()
 endif()
-include("${syle_root}/hv/cmake/uefi_runtime.cmake")
 
 # Preserve the firmware input contract before embedding the two flash images.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${OVMF_CODE}" "${OVMF_VARS}")

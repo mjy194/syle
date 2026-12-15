@@ -7,7 +7,7 @@
 namespace syle {
 
     vm::~vm() noexcept {
-        if (!_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY || _owned_devices.get() ||
+        if (!_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY ||
             _memory.get())
             __builtin_trap();
     }
@@ -36,14 +36,95 @@ namespace syle {
     }
 
     bool vm::teardown_owned_devices() noexcept {
-        if (auto *dev = _owned_devices.get(); dev && !dev->retire())
-            return false;
-        _bus_binding.unbind(_bus);
-        _bus_binding = {};
-        _owned_devices.reset();
-        _devices = nullptr;
-        _irq_sink = {};
         return true;
+    }
+
+    vcpu *vm::create_cpu(unsigned id, hvcpu &hw) noexcept {
+        if (id >= SYLE_GUEST_MAX_VCPUS || _cpus[id].get() || _state.state == SYLE_GUEST_RUNNING)
+            return nullptr;
+        _irq.admit_cpu(id);
+        auto &created = _cpus[id].construct(id, hw, _memory.get());
+        if (!created.bind_vlapic(_irq.lapic(id))) {
+            _cpus[id].reset();
+            _irq.remove_cpu(id);
+            return nullptr;
+        }
+        created.bind_ipi_sink({this, &vm::dispatch_ipi_thunk});
+        return &created;
+    }
+
+    bool vm::dispatch_ipi_thunk(void *raw, uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept {
+        return raw && static_cast<vm *>(raw)->dispatch_ipi(dest_id, mode, vec);
+    }
+
+    bool vm::dispatch_ipi(uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept {
+        auto *target = cpu(dest_id);
+        if (!target)
+            return false;
+        if (mode == 5u) { /* INIT */
+            return target->rst_init();
+        }
+        if (mode == 6u) { /* SIPI */
+            if (target->faulted() || !target->waiting_sipi())
+                return false;
+            auto *hw = target->hw();
+            if (!hw)
+                return false;
+            hv_sregs orig_sregs{};
+            hv_gprs orig_gprs{};
+            if (hw->get_sregs(orig_sregs) != hv_status::ok || hw->get_regs(orig_gprs) != hv_status::ok)
+                return false;
+            hv_sregs next_sregs = orig_sregs;
+            next_sregs.cs = {static_cast<uint64_t>(vec) << 12, 0xffffu,
+                             static_cast<uint16_t>(static_cast<uint32_t>(vec) << 8), 0x009bu};
+            hv_gprs next_gprs = orig_gprs;
+            next_gprs.rip = 0u;
+            if (hw->set_sregs(next_sregs) != hv_status::ok)
+                return false;
+            if (hw->set_regs(next_gprs) != hv_status::ok) {
+                if (hw->set_sregs(orig_sregs) != hv_status::ok)
+                    target->mark_faulted();
+                return false;
+            }
+            return target->sipi(vec);
+        }
+        if (mode == 0u) { /* Fixed IPI */
+            if (auto *lapic = target->apic())
+                return lapic->inject(vec, vlapic::mode_fixed_edge);
+        }
+        return false;
+    }
+
+    bool vm::destroy_cpu(unsigned id) noexcept {
+        if (id >= SYLE_GUEST_MAX_VCPUS || _state.state == SYLE_GUEST_RUNNING)
+            return false;
+        auto *current = _cpus[id].get();
+        if (!current)
+            return true;
+        if (!current->quiescent())
+            return false;
+        (void)current->bind_vlapic(nullptr);
+        _cpus[id].reset();
+        _irq.remove_cpu(id);
+        return true;
+    }
+
+    void vm::tick_timers(uint64_t now_ns) noexcept {
+        for (unsigned id = 0; id < SYLE_GUEST_MAX_VCPUS; ++id)
+            if (auto *current = cpu(id))
+                current->tick_timer(now_ns);
+    }
+
+    exit_act vm::step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
+        auto *current = cpu(id);
+        if (!current)
+            return exit_act::fault;
+        uint64_t now_ns = 0;
+        if (_clock.started()) {
+            (void)_clock.now_ns(now_ns);
+            current->set_clock_offset_ns(_clock.offset_ns());
+        }
+        return current->step_once(pcpu_id, now_ns, _bus, _irq, out_exit);
     }
 
     void vm::stop_cpus() noexcept {
@@ -56,7 +137,7 @@ namespace syle {
         auto *m = _memory.get();
         if (!m)
             return true;
-        if (_step_tx.is_busy() || _state.state == SYLE_GUEST_RUNNING || !m->closed())
+        if (_state.state == SYLE_GUEST_RUNNING || !m->closed())
             return false;
         stop_cpus();
         if (!_runtime.close())
@@ -73,8 +154,6 @@ namespace syle {
     }
 
     void vm::initialize(uint64_t manager, const guest_backend *backend, void *context) noexcept {
-        _run_ops = {};
-        _run_budget = 0;
         _irq.reset();
         for (unsigned id = 0; id < SYLE_GUEST_MAX_VCPUS; ++id)
             if (cpu(id))
@@ -181,9 +260,7 @@ namespace syle {
                 return -SYLE_GUEST_EQUARANTINED;
             }
             _scheduler.reset();
-            _dispatcher.reset();
-            _bus._exit_dispatch = nullptr;
-            _step_tx.reset();
+                _bus._exit_dispatch = nullptr;
             _irq.clear_state();
             _clock.reset();
             _clock_adapter = {};
@@ -357,262 +434,4 @@ namespace syle {
         return result;
     }
 
-    static bool valid_stages(const vm_run_ops &ops) noexcept {
-        if (!ops.stages[0])
-            return false;
-        bool ended = false;
-        for (auto stage : ops.stages) {
-            if (!stage)
-                ended = true;
-            else if (ended)
-                return false;
-        }
-        return true;
-    }
-
-    bool vm::bind_execution(const vm_run_ops &ops, uint64_t budget) noexcept {
-        if (_state.busy || _step_tx.is_busy() || !budget || !valid_stages(ops))
-            return false;
-        if (_run_budget) {
-            if (_run_budget != budget || _run_ops.context != ops.context || _run_ops.begin != ops.begin ||
-                _run_ops.completion_allowance != ops.completion_allowance)
-                return false;
-            for (unsigned i = 0; i < VM_RUN_MAX_STAGES; ++i)
-                if (_run_ops.stages[i] != ops.stages[i])
-                    return false;
-            return true;
-        }
-        _run_ops = ops;
-        _run_budget = budget;
-        return true;
-    }
-
-    vm_run_result vm::drive(const vm_run_ops &operations, uint64_t budget,
-                            const detail::runtime_gate *admission, bool single_round) noexcept {
-        vm_run_result result{VM_ROUND_FAILED, 0};
-        if (_step_tx.is_busy()) {
-            _step_tx.latch_failed();
-            return result;
-        }
-        if (!budget || !valid_stages(operations) || _step_tx.is_failed() || (_state.busy && !_backend_active))
-            return result;
-        const auto ops = operations;
-        detail::busy_scope management_busy(_state.busy);
-        detail::atomic_tx_guard execution(_step_tx, 0);
-        if (!execution.admitted() || (admission && !admission->accepting()) || (ops.begin && !ops.begin(ops.context)) ||
-            _step_tx.is_failed() || (admission && !admission->accepting()))
-            return result;
-        while (result.consumed < budget) {
-            if (admission && !admission->accepting())
-                return result;
-            const uint64_t remaining = budget - result.consumed;
-            uint64_t used = 0;
-            auto outcome = VM_ROUND_CONTINUE;
-            for (auto stage : ops.stages) {
-                if (!stage)
-                    break;
-                if (_step_tx.is_failed() || (admission && !admission->accepting()))
-                    return result;
-                const auto before = used;
-                outcome = stage(ops.context, remaining, &used);
-                if (used < before || used > UINT64_MAX - result.consumed ||
-                    (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
-                    outcome >= VM_ROUND_FAILED)
-                    return result;
-                if (outcome != VM_ROUND_CONTINUE)
-                    break;
-            }
-            const bool idle_zero = (outcome == VM_ROUND_IDLE && used == 0);
-            if (_step_tx.is_failed() || (admission && !admission->accepting()) || (!used && !idle_zero) ||
-                used > UINT64_MAX - result.consumed ||
-                (used > remaining && used - remaining > ops.completion_allowance) || outcome < VM_ROUND_CONTINUE ||
-                outcome >= VM_ROUND_FAILED)
-                return result;
-            result.consumed += used;
-            if (outcome != VM_ROUND_CONTINUE || single_round) {
-                result.outcome = outcome;
-                execution.commit();
-                return result;
-            }
-        }
-        result.outcome = VM_ROUND_YIELD;
-        execution.commit();
-        return result;
-    }
-
-    bool vm::running() const noexcept {
-        return _runtime.accepting() && _state.state == SYLE_GUEST_RUNNING && !_step_tx.is_failed();
-    }
-
-    bool vm::run_round() noexcept {
-        detail::runtime_reference reference(_runtime);
-        return reference && (running() || _backend_active) &&
-               drive(_run_ops, _run_budget, &_runtime, true).outcome != VM_ROUND_FAILED;
-    }
-
-    bool vm::stop() noexcept {
-        if (_state.state == SYLE_GUEST_STOPPED)
-            return true;
-        return _state.state == SYLE_GUEST_RUNNING && call(_state.manager, SYLE_GUEST_STOP, _state.handle, 0) == 0;
-    }
-
-    bool vm::repeat(uint64_t generation, uint32_t limit, vm_run_slice_fn slice, void *context) noexcept {
-        detail::runtime_reference reference(_runtime, generation);
-        if (!reference || !_step_tx.is_busy() || _step_tx.is_failed())
-            return false;
-        if (_repeat_busy || !limit || !slice) {
-            _step_tx.latch_failed();
-            return false;
-        }
-        detail::busy_scope busy(_repeat_busy);
-        for (uint32_t index = 0; index < limit; ++index) {
-            if (!_runtime.accepting() || _step_tx.is_failed()) {
-                _step_tx.latch_failed();
-                return false;
-            }
-            const auto outcome = slice(context, index);
-            if (!_runtime.accepting() || _step_tx.is_failed() ||
-                (outcome != VM_ROUND_CONTINUE && outcome != VM_ROUND_YIELD)) {
-                _step_tx.latch_failed();
-                return false;
-            }
-            if (outcome == VM_ROUND_YIELD)
-                return true;
-        }
-        return true;
-    }
-
-    bool vm::execute_entry(uint64_t generation, const vm_entry_ops &requested) noexcept {
-        const vm_entry_ops ops = requested;
-        detail::runtime_reference reference(_runtime, generation);
-        if (!reference || !_step_tx.is_busy() || _step_tx.is_failed())
-            return false;
-        if (_entry_busy || !ops.execute || !ops.settle) {
-            _step_tx.latch_failed();
-            return false;
-        }
-        detail::busy_scope busy(_entry_busy);
-        if (!ops.execute(ops.context)) {
-            _step_tx.latch_failed();
-            return false;
-        }
-        // Closing admission cannot cancel an already completed hardware entry's receipt.
-        const bool settled = ops.settle(ops.context);
-        if (!settled || !_runtime.accepting() || _step_tx.is_failed()) {
-            _step_tx.latch_failed();
-            return false;
-        }
-        return true;
-    }
-
-    bool vm::burst(uint64_t generation, const vm_burst_ops &requested, uint32_t limit, uint64_t &observed,
-                   uint64_t &consumed) noexcept {
-        const vm_burst_ops ops = requested;
-        detail::runtime_reference reference(_runtime, generation);
-        if (!reference || !_step_tx.is_busy() || _step_tx.is_failed())
-            return false;
-        if (_burst_busy || !ops.eligible || !ops.dispatch || !ops.enter) {
-            _step_tx.latch_failed();
-            return false;
-        }
-        detail::busy_scope busy(_burst_busy);
-        for (uint32_t n = 0; n < limit; ++n) {
-            if (!_runtime.accepting() || _step_tx.is_failed())
-                return false;
-            const bool eligible = ops.eligible(ops.context);
-            if (!_runtime.accepting() || _step_tx.is_failed())
-                return false;
-            if (!eligible)
-                return true;
-            if (observed >= UINT64_MAX - 1 || consumed == UINT64_MAX || !ops.dispatch(ops.context)) {
-                _step_tx.latch_failed();
-                return false;
-            }
-            ++observed;
-            ++consumed;
-            if (!_runtime.accepting() || _step_tx.is_failed() || !ops.enter(ops.context)) {
-                _step_tx.latch_failed();
-                return false;
-            }
-        }
-        return _runtime.accepting() && !_step_tx.is_failed();
-    }
-
-    vm_run_result vm::step(uint64_t budget_slices, uint32_t cpu_count, vm_scheduler::runnable_fn is_runnable,
-                           slice_fn run_slice, void *ctx) noexcept {
-        if (!budget_slices || !cpu_count || cpu_count > SYLE_GUEST_MAX_VCPUS || !is_runnable || !run_slice)
-            return {VM_ROUND_FAILED, 0};
-
-        detail::runtime_reference reference(_runtime);
-        if (!reference)
-            return {VM_ROUND_FAILED, 0};
-
-        struct step_adapter {
-                vm_scheduler *scheduler;
-                const detail::atomic_tx_state *step_tx;
-                const detail::runtime_gate *admission;
-                uint32_t cpu_count;
-                vm_scheduler::runnable_fn is_runnable;
-                slice_fn run_slice;
-                void *ctx;
-        } adapter{&_scheduler, &_step_tx, &_runtime, cpu_count, is_runnable, run_slice, ctx};
-
-        auto round = [](void *raw, uint64_t, uint64_t *used) -> vm_round_outcome {
-            auto &a = *static_cast<step_adapter *>(raw);
-            auto runnable = [](void *raw, uint32_t id) noexcept {
-                auto &a = *static_cast<step_adapter *>(raw);
-                if (a.step_tx->is_failed() || !a.admission->accepting())
-                    return false;
-                return a.is_runnable(a.ctx, id);
-            };
-            const uint32_t id = a.scheduler->pick_next(a.cpu_count, runnable, &a);
-            if (a.step_tx->is_failed() || !a.admission->accepting())
-                return VM_ROUND_FAILED;
-            if (id == vm_scheduler::invalid_cpu) {
-                *used = 0;
-                return VM_ROUND_IDLE;
-            }
-            const auto outcome = a.run_slice(a.ctx, id);
-            *used = 1;
-            if (outcome == slice_outcome::pause_spin) {
-                a.scheduler->note_pause_exit(id, 1);
-                return VM_ROUND_CONTINUE;
-            }
-            if (outcome == slice_outcome::continue_run)
-                return VM_ROUND_CONTINUE;
-            if (outcome == slice_outcome::yielded)
-                return VM_ROUND_YIELD;
-            if (outcome == slice_outcome::powered_off)
-                return VM_ROUND_POWER_OFF;
-            if (outcome == slice_outcome::reset_requested)
-                return VM_ROUND_RESET;
-            return VM_ROUND_FAILED;
-        };
-
-        const vm_run_ops ops{&adapter, nullptr, {round}, 0};
-        return drive(ops, budget_slices, &_runtime);
-    }
-
-    bool vm::bind_exits_checked(uint64_t generation, const vm_exit_handlers &handlers) noexcept {
-        if (!acquire_runtime(generation))
-            return false;
-        const bool ok = bind_exit_handlers(handlers);
-        release_runtime();
-        return ok;
-    }
-
 }  // namespace syle
-
-extern "C" bool syle_vm_ctx_burst(syle_vm_handle handle, const vm_burst_ops *ops, uint32_t limit, uint64_t *observed,
-                                  uint64_t *consumed) {
-    return handle.owner && ops && observed && consumed &&
-           static_cast<syle::vm *>(handle.owner)->burst(handle.generation, *ops, limit, *observed, *consumed);
-}
-
-extern "C" bool syle_vm_ctx_entry(syle_vm_handle handle, const vm_entry_ops *ops) {
-    return handle.owner && ops && static_cast<syle::vm *>(handle.owner)->execute_entry(handle.generation, *ops);
-}
-
-extern "C" bool syle_vm_ctx_repeat(syle_vm_handle handle, uint32_t limit, vm_run_slice_fn slice, void *context) {
-    return handle.owner && static_cast<syle::vm *>(handle.owner)->repeat(handle.generation, limit, slice, context);
-}

@@ -1,9 +1,4 @@
-# HV owns its source set; callers provide the freestanding machine ABI.
+# Pure C++20 HV + VMM core target.
 add_library(syle_hv OBJECT)
-target_sources(syle_hv PRIVATE ${hvpp}/vm/devices/hpet.cpp)
 add_subdirectory("${hvpp}" "${CMAKE_CURRENT_BINARY_DIR}/hvpp")
 target_link_libraries(syle_hv PRIVATE syle_machine)
-if(NOT SYLE_UEFI_RUNTIME AND NOT SYLE_M2)
-    target_sources(syle_hv PRIVATE
-        ${hvpp}/vm/guest_control.cpp)
-endif()

@@ -172,7 +172,7 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status hvmem::borrow_mmu(abi::hv_mmu &out) noexcept {
+    hv_status hvmem::borrow_mmu(hv_mmu &out) noexcept {
         out = {};
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.borrow)
             return hv_status::invalid_state;
@@ -191,9 +191,9 @@ namespace syle {
         return _managed.can_edit(_managed_slot);
     }
 
-    abi::hv_mmu_rc hvmem::translate(uint64_t gpa, abi::hv_mmu_map &out) const noexcept {
+    hv_mmu_rc hvmem::translate(uint64_t gpa, hv_mmu_map &out) const noexcept {
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.translate)
-            return abi::hv_mmu_rc::inval;
+            return hv_mmu_rc::inval;
         return _managed.translate(_managed_slot, gpa, out);
     }
 

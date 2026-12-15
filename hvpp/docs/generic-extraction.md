@@ -78,3 +78,8 @@
   重复与非法分配在内存操作前隔离、非空槽拒绝、叶项权限/类型/范围验证。
 - 原 WBINVD、严格 retirement 和 nested cache 提交测试通过。
 - `git diff --check` 通过。未运行真实 Guest/VM-entry，未提交。
+
+## 收敛基线对齐说明
+
+- 当前纯 C++20 四层收敛基线保持 `hv` / `hvmem` / `hvcpu` / `hvdev` 四类核心抽象，并在 `hvcpu` 上收敛为 5 个显式类型化 Nested L2 交接入口（`sync_nested_l2_vmcs_config`、`enter_nested_l2`、`drain_nested_l2`、`get_nested_l2_state`、`clear_nested_l2_vmcs`）。
+- `mach/umach.cpp` 注入 `host_ops.iommu` / `host_ops.pci_cfg` 并经 `hvdev` 绑定 `vmm::devmgr` 后端；`hv/svm/svm_nested_engine.{hpp,cpp}` 保持纯 C++20 软件引擎编入核心库，`svm::backend` 硬件入口保持显式 `unsupported`（不声称已验证真实 VT-d/PCI-DMA 或 AMD SVM 硬件）。

@@ -4,7 +4,27 @@
 #include <cstddef>
 #include <cstdint>
 
+#define SYLE_HV_EQUARANTINED 8
+
+enum hv_instance_phase {
+    HV_INSTANCE_EMPTY,
+    HV_INSTANCE_DISABLED,
+    HV_INSTANCE_ENABLED,
+    HV_INSTANCE_DRAINING
+};
+
+struct hv_instance_resources {
+    int (*acquire)(void *context);
+    int (*release)(void *context);
+};
+
+struct hv_instance_service {
+    int (*drain)(void *context);
+};
+
 namespace syle {
+    inline constexpr size_t kHvMaxPcpus = 128u;
+
 
     enum class hv_status : int32_t {
         ok = 0,
@@ -241,6 +261,17 @@ namespace syle {
         unknown,
     };
 
+    inline constexpr uint32_t kHvExitValidQual = 1u << 0;
+    inline constexpr uint32_t kHvExitValidInsnLen = 1u << 1;
+    inline constexpr uint32_t kHvExitValidInsnInfo = 1u << 2;
+    inline constexpr uint32_t kHvExitValidGuestLinear = 1u << 3;
+    inline constexpr uint32_t kHvExitValidGuestPhys = 1u << 4;
+    inline constexpr uint32_t kHvExitValidIntrInfo = 1u << 5;
+    inline constexpr uint32_t kHvExitValidIntrErr = 1u << 6;
+    inline constexpr uint32_t kHvExitValidIdtVecInfo = 1u << 7;
+    inline constexpr uint32_t kHvExitValidIdtVecErr = 1u << 8;
+    inline constexpr uint32_t kHvExitValidVmentryRejected = 1u << 9;
+
     struct hv_exit {
             exit_reason reason{exit_reason::none};
             uint32_t insn_len{};
@@ -248,6 +279,38 @@ namespace syle {
             uint64_t guest_linear{};
             uint64_t guest_phys{};
             uint32_t raw_reason{};
+            uint32_t insn_info{};
+            uint32_t exit_intr_info{};
+            uint32_t exit_intr_err{};
+            uint32_t idt_vec_info{};
+            uint32_t idt_vec_err{};
+            uint32_t valid_fields{};
+    };
+
+    struct hv_nested_l2_config {
+            hv_gprs gprs{};
+            hv_sregs sregs{};
+            uint64_t cr0_mask{};
+            uint64_t cr4_mask{};
+            uint64_t cr0_read_shadow{};
+            uint64_t cr4_read_shadow{};
+            uint64_t eptp{};
+            uint32_t pin_controls{};
+            uint32_t proc_controls{};
+            uint32_t proc_controls2{};
+            uint32_t exit_controls{};
+            uint32_t entry_controls{};
+            uint32_t exception_bitmap{};
+            uint32_t activity_state{};
+            uint32_t interruptibility{};
+            uint32_t entry_intr_info{};
+            uint32_t entry_err_code{};
+            uint32_t entry_insn_len{};
+            uint32_t preempt_timer{};
+            bool has_controls{};
+            bool has_eptp{};
+            bool has_entry_intr{};
+            bool has_preempt_timer{};
     };
 
     struct pci_bdf {

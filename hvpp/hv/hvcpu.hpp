@@ -4,7 +4,6 @@
 #include "hv_types.hpp"
 #include "hvmem.hpp"
 
-struct lvn_context;
 
 namespace syle {
 
@@ -117,11 +116,35 @@ namespace syle {
             [[nodiscard]] virtual bool quarantined() const noexcept {
                 return false;
             }
+            [[nodiscard]] virtual hv_status sync_nested_l2_vmcs_config(uint64_t,
+                                                                       const hv_nested_l2_config &) noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status sync_nested_l2_vmcs(uint64_t l2_exec_vmcs_pa, const hv_gprs &gprs,
+                                                                const hv_sregs &sregs) noexcept {
+                hv_nested_l2_config cfg{};
+                cfg.gprs = gprs;
+                cfg.sregs = sregs;
+                cfg.cr0_read_shadow = sregs.cr0;
+                cfg.cr4_read_shadow = sregs.cr4;
+                return sync_nested_l2_vmcs_config(l2_exec_vmcs_pa, cfg);
+            }
+            [[nodiscard]] virtual hv_status get_nested_l2_state(hv_gprs &, hv_sregs &,
+                                                                uint32_t * = nullptr,
+                                                                uint32_t * = nullptr) const noexcept {
+                return hv_status::unsupported;
+            }
+            [[nodiscard]] virtual hv_status clear_nested_l2_vmcs(uint64_t) noexcept {
+                return hv_status::ok;
+            }
             [[nodiscard]] virtual hv_status enter_nested_l2(uint64_t, uint64_t, bool = false,
                                                             uint64_t = 0) noexcept {
                 return hv_status::unsupported;
             }
             [[nodiscard]] virtual hv_status drain_nested_l2() noexcept {
+                return hv_status::ok;
+            }
+            [[nodiscard]] virtual hv_status invalidate_nested_ept() noexcept {
                 return hv_status::ok;
             }
             [[nodiscard]] virtual bool nested_l2_active() const noexcept {
@@ -137,7 +160,7 @@ namespace syle {
                     void (*clear_dirty)(void *) noexcept;
                     void (*mirror)(void *, uint64_t) noexcept;
             };
-            virtual void on_native_bound(lvn_context *, uint64_t * = nullptr, uint32_t * = nullptr) noexcept {}
+            virtual void on_native_bound(void *, uint64_t * = nullptr, uint32_t * = nullptr) noexcept {}
             void bind_native_xcr0(void *ctx, const native_xcr0_ops *ops) noexcept {
                 _xcr0_ctx = ctx;
                 _xcr0_ops = ops;

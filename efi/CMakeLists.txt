@@ -55,8 +55,12 @@ if(SYLE_UEFI_RUNTIME)
 else()
     target_sources(syle_kernel PRIVATE
         ${kernel}/memory.c ${kernel}/paging.c ${kernel}/entry.S ${kernel}/runtime.c ${kernel}/host_context.c ${kernel}/firmware_probe_mem.c
+        ${kernel}/host_block.c ${kernel}/host_i8042.c ${kernel}/virtio_blk/ata_pio.c ${kernel}/virtio_blk/xhci_bot.c ${kernel}/vtd_iommu.c
         ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S ${kernel}/main.cpp
+        ${kernel}/hv_host_mach.cpp ${kernel}/hv_host_smp.cpp ${kernel}/hv_host_mem.cpp ${kernel}/hv_host_devs.cpp
+        ${kernel}/hv_host_pci_vtd.cpp ${kernel}/hv_host_nested.cpp
         ${kernel}/ring3.c ${kernel}/arch/x86_64/user.S ${kernel}/user_elf.c)
+    set_property(SOURCE ${kernel}/virtio_blk/ata_pio.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_PERSISTENT_KVM_FIXTURE)
     target_sources(syle_manager PRIVATE ${manager}/main.S)
     set_target_properties(syle_kernel PROPERTIES OUTPUT_NAME krnl.elf RUNTIME_OUTPUT_DIRECTORY "${esp}/syle")
     set_target_properties(syle_manager PROPERTIES OUTPUT_NAME mgmt.elf RUNTIME_OUTPUT_DIRECTORY "${esp}/syle")

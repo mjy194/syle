@@ -1,4 +1,4 @@
-#include "../../hv/guest_wait.h"
+#include "../../hvpp/vm/guest_wait.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

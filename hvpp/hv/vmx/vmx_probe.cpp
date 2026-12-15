@@ -10,18 +10,6 @@ extern "C" {
 #include "../../../include/syle/host_log.h"
 #ifdef VMX_ROOT_TEST
 #include "../../../include/syle/host_memory.h"
-#ifdef VMX_NESTED_VCPU_TEST
-#include "../../../hv/nested_vcpu.h"
-#if !defined(VMX_GUEST_TEST) || !defined(VMX_EPT_TEST) || !defined(VMX_NESTED_TEST)
-#error "nested vCPU context diagnostic requires root, guest, EPT and nested execution"
-#endif
-#endif
-#ifdef VMX_EPT_TEST
-#include "../../../hv/ept.h"
-#endif
-#ifdef VMX_GUEST_TEST
-#include "../../../hv/vmx_guest.h"
-#endif
 #endif
 }
 #endif
@@ -117,43 +105,10 @@ namespace syle::vmx {
             log_text(cf ? "VMX.VMXON_FAIL_INVALID\n" : "VMX.VMXON_FAIL_VALID\n");
         } else {
             log_text("VMX.ROOT_ENTERED\n");
-#ifdef VMX_GUEST_TEST
-#ifdef VMX_NESTED_VCPU_TEST
-            nested_vcpu vcpu{};
-#endif
-            const uint64_t vmcs = pmm_alloc_page_below(limit);
-            if (!vmcs)
-                log_text("VMX.GUEST_BLOCKED NO_VMCS_REGION\n");
-            else if (!mtrr_snapshot::is_current_wb_page(vmcs))
-                log_text("VMX.GUEST_BLOCKED VMCS_EFFECTIVE_TYPE_NOT_WB\n");
-#ifdef VMX_NESTED_VCPU_TEST
-            else
-                (void)vmx_guest_run_context(&vcpu, vmcs, hw.basic);
-#else
-            else
-                (void)vmx_guest_run(vmcs, hw.basic);
-#endif
-            /* guest_run must leave no current VMCS; VMXOFF before freeing any region. */
-#endif
             __asm__ volatile("vmxoff; setc %0; setz %1" : "=qm"(cf), "=qm"(zf) : : "cc", "memory");
             if (cf || zf)
                 panic("VMXOFF FAILED; REGION RETAINED");
-#ifdef VMX_EPT_TEST
-#ifdef VMX_NESTED_VCPU_TEST
-            if (vcpu.busy || (vcpu.vmcs01 && !vcpu.cleared01) || (vcpu.vmcs02 && !vcpu.cleared02))
-                panic("NESTED CTX STILL OWNED RETAIN");
-            ept_fixture_destroy(&vcpu.fixture);
-#else
-            ept_guest_release();
-#endif
-#endif
-#ifdef VMX_GUEST_TEST
-            if (vmcs && !pmm_free_page(vmcs))
-                panic("VMCS REGION FREE FAILED");
-            log_text("VMX.ROOT_ROUNDTRIP_PASS (guest result logged separately)\n");
-#else
             log_text("VMX.ROOT_ROUNDTRIP_PASS (no guest launched)\n");
-#endif
         }
         __asm__ volatile("mov %0,%%cr4" : : "r"(hw.cr4) : "memory");
         if (!pmm_free_page(physical))

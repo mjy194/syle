@@ -3,7 +3,7 @@
 namespace syle {
 
     bool vmm::can_bind_memory(bool fresh) const noexcept {
-        if (_manager_closed || _transitioning || _vm._step_tx.is_busy() ||
+        if (_manager_closed || _transitioning ||
             (_phase != HV_INSTANCE_ENABLED && _phase != HV_INSTANCE_DISABLED))
             return false;
         if (fresh) {
@@ -37,6 +37,23 @@ namespace syle {
             context != _memory_hooks.context || !provider)
             return false;
         return register_service(service, context, provider);
+    }
+
+    bool vmm::detach_memory(const void *tag) noexcept {
+        if (_manager_closed || (_transitioning && _phase != HV_INSTANCE_DRAINING) ||
+            (_phase != HV_INSTANCE_ENABLED && _phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_DRAINING))
+            return false;
+        if (!_vm.memory() && !_memory_hooks.context)
+            return true;
+        if (!tag || tag != _memory_hooks.tag)
+            return false;
+        for (const auto &cpu : _vm._cpus)
+            if (cpu.get())
+                return false;
+        if (!_vm.unbind_memory())
+            return false;
+        _memory_hooks = {};
+        return true;
     }
 
 }  // namespace syle

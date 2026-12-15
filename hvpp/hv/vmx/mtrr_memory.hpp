@@ -38,4 +38,9 @@ namespace syle::vmx {
 
 }  // namespace syle::vmx
 
+extern "C" {
+    bool syle_hv_capture_wb_map(void);
+    bool syle_hv_page_is_wb(uint64_t physical);
+}
+
 #endif

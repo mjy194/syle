@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-#include "abi/mmu.hpp"
+#include "mmu.hpp"
 #include "hv_types.hpp"
 
 namespace syle {
@@ -30,10 +30,10 @@ namespace syle {
             [[nodiscard]] hv_status acquire_managed(hv &host) noexcept;
             [[nodiscard]] hv_status init_managed(unsigned phys_addr_bits, const stage2_table_ops &tables,
                                                  const stage2_control_ops &ctrl, uint64_t &out_root_token) noexcept;
-            [[nodiscard]] hv_status borrow_mmu(abi::hv_mmu &out) noexcept;
+            [[nodiscard]] hv_status borrow_mmu(hv_mmu &out) noexcept;
             void revoke_mmu() noexcept;
             [[nodiscard]] bool can_edit() const noexcept;
-            [[nodiscard]] abi::hv_mmu_rc translate(uint64_t gpa, abi::hv_mmu_map &out) const noexcept;
+            [[nodiscard]] hv_mmu_rc translate(uint64_t gpa, hv_mmu_map &out) const noexcept;
             [[nodiscard]] hv_status close_managed() noexcept;
             [[nodiscard]] hv_status release_managed(hv &host) noexcept;
 
@@ -115,10 +115,10 @@ namespace syle {
                     hv_status (*init)(uint32_t slot, unsigned phys_addr_bits, const stage2_table_ops &tables,
                                       const stage2_control_ops &ctrl, uint64_t &out_root_pa,
                                       uint64_t &out_root_token) noexcept {};
-                    hv_status (*borrow)(uint32_t slot, abi::hv_mmu &out) noexcept {};
+                    hv_status (*borrow)(uint32_t slot, hv_mmu &out) noexcept {};
                     void (*revoke)(uint32_t slot) noexcept {};
                     bool (*can_edit)(uint32_t slot) noexcept {};
-                    abi::hv_mmu_rc (*translate)(uint32_t slot, uint64_t gpa, abi::hv_mmu_map &out) noexcept {};
+                    hv_mmu_rc (*translate)(uint32_t slot, uint64_t gpa, hv_mmu_map &out) noexcept {};
                     uint64_t (*root_token)(uint32_t slot) noexcept {};
                     bool (*accepts_vcpu)(uint32_t slot) noexcept {};
                     hv_status (*close)(uint32_t slot) noexcept {};

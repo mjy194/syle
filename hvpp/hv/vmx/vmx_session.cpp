@@ -1,9 +1,8 @@
 #include "vmx_session.hpp"
-#include "../abi/cpu_abi.h"
 
 extern "C" {
-    #include "../../../hv/arch/x86/vmx/host.h"
-    #include "../../../hv/arch/x86/vmx/host_state.h"
+    #include "hw/host.h"
+    #include "hw/host_state.h"
 }
 
 static bool canon(uint64_t v) {
@@ -434,32 +433,4 @@ bool syle::vmx::vmx_session::rebind_borrowed(const syle::vmx::vmx_guest_binding 
     c.ready = true;
     c.open_stage = 10;
     return true;
-}
-
-extern "C" bool syle_hv_session_open(struct lvh_context *c, const struct lvh_ops *ops,
-                                     const struct syle_hv_guest_binding *guest, uint64_t rsp, uint64_t rip) {
-    if (!c || !guest)
-        return false;
-    const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
-    return syle::vmx::vmx_session(*c).open(ops, b, rsp, rip);
-}
-
-extern "C" bool syle_hv_session_rebind(struct lvh_context *c, const struct syle_hv_guest_binding *guest,
-                                       uint64_t rsp, uint64_t rip) {
-    if (!c || !guest)
-        return false;
-    const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
-    return syle::vmx::vmx_session(*c).rebind(b, rsp, rip);
-}
-
-extern "C" bool syle_hv_session_refresh_host(struct lvh_context *c) {
-    return c && syle::vmx::vmx_session(*c).refresh_host();
-}
-
-extern "C" bool syle_hv_session_rebind_borrowed(struct lvh_context *c, const struct syle_hv_guest_binding *guest,
-                                                uint64_t rsp, uint64_t rip, uint64_t borrowed_vmcs_pa) {
-    if (!c || !guest)
-        return false;
-    const syle::vmx::vmx_guest_binding b{guest->context, guest->eptp, guest->owns_page, guest->prepare};
-    return syle::vmx::vmx_session(*c).rebind_borrowed(b, rsp, rip, borrowed_vmcs_pa);
 }

@@ -48,6 +48,10 @@ namespace syle {
                 return _epoch;
             }
 
+            [[nodiscard]] uint64_t offset_ns() const noexcept {
+                return _origin_ns + _accumulated_pause_ns;
+            }
+
         private:
             friend class vm;
 

@@ -55,7 +55,11 @@ exception_3:
     movb $1, exception_entered(%rip)
     pushq $0
     pushq $3
+#ifdef SYLE_KERNEL_DEBUG
+    jmp exception_debug_trap
+#else
     jmp exception_common
+#endif
 .globl exception_4
 exception_4:
     cmpb $0, exception_entered(%rip)
@@ -2085,6 +2089,57 @@ exception_common:
 2:  cli
     hlt
     jmp 2b
+#ifdef SYLE_KERNEL_DEBUG
+exception_debug_trap:
+    cld
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rbp
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp, %rbx
+    movq %rsp, %rdi
+    andq $-16, %rsp
+    call kernel_debug_trap
+    movq %rbx, %rsp
+    testb %al, %al
+    jz .Ldebug_trap_panic
+    movb $0, exception_entered(%rip)
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rbp
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    addq $16, %rsp
+    iretq
+.Ldebug_trap_panic:
+    movq %rsp, %rdi
+    andq $-16, %rsp
+    call exception_panic
+3:  cli
+    hlt
+    jmp 3b
+#endif
 # NMI during an existing fatal exception: best-effort COM1 marker only.
 # No stack use, calls, framebuffer, or dependency on C console state. Hardware
 # NMI blocking remains active (no IRET); dedicated scratch slots cannot reenter

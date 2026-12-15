@@ -1,32 +1,27 @@
 #ifndef SYLE_VM_VCPU_HPP
 #define SYLE_VM_VCPU_HPP
+
+#include <cstdint>
+
 #include "../../hv/hv.hpp"
 #include "../../hv/hvcpu.hpp"
-#include "../exit_dispatch.h"
+#include "../irq/vlapic.hpp"
+#include "../irq/vtimer.hpp"
 #include "../vmem/vmem.hpp"
 #include "cpu_model.hpp"
 #include "exc_unit.hpp"
 #include "idle_pol.hpp"
-#include "legacy_bank.hpp"
-#include "state.h"
-
-struct guest_apic;
 
 namespace syle {
     class bus;
+    class virq;
     class vlapic;
     class vm;
 
     enum class cpu_role : uint8_t { bsp, ap };
     enum class exit_act : uint8_t { cont, halt, stop, fault };
-    /* One logical CPU bound to one stable hardware bank. Management binds/closes
-     * only with execution excluded. stop requests may arrive while run is active;
-     * they prevent the next entry, but do not synthesize a hardware VM exit. */
-    struct vcpu_run_result {
-            lvs_result status{LVS_BAD_STATE};
-            vm_exit_info exit{};
-    };
 
+    /* One logical vCPU backed directly by a pure C++20 hvcpu instance. */
     class vcpu final {
         public:
             enum class exec_state : uint8_t {
@@ -35,45 +30,47 @@ namespace syle {
                 stopping = 2,
                 stopped = 3,
                 failed = 4,
-                failing = 5,  // Failure latched, but the owning run() has not returned.
             };
 
-            using executor = detail::legacy_cpu_bank::executor;
+            vcpu(uint32_t id, hvcpu &hw, const vmem *memory = nullptr) noexcept
+                : _id(id), _hw(&hw), _memory(memory), _role(id ? cpu_role::ap : cpu_role::bsp) {}
 
-            vcpu(unsigned id, lvs_state &bank, const vmem *memory = nullptr) noexcept
-                : _id(id), _bank(&bank), _legacy_bank(&bank),
-                  _state(_legacy_bank), _memory(memory), _role(id ? cpu_role::ap : cpu_role::bsp) {
-                if (!bank.ready || bank.host_dirty || bank.execution)
-                    __builtin_trap();
-                bank.execution = this;
-            }
-
-            ~vcpu() noexcept {
-                if (_bank)
-                    __builtin_trap();
-            }
-
+            ~vcpu() noexcept = default;
             vcpu(const vcpu &) = delete;
             vcpu &operator=(const vcpu &) = delete;
 
-            // Unified logical startup; machine adapters still own hardware reset/retirement.
             [[nodiscard]] bool init(uint32_t id, cpu_role role) noexcept;
             [[nodiscard]] bool rst_init() noexcept;
             [[nodiscard]] bool sipi(uint8_t vec) noexcept;
-            [[nodiscard]] bool prep_entry() noexcept;
-            [[nodiscard]] exit_act on_exit(const vm_exit_info &ex, bus &b) noexcept;
             void tick_timer(uint64_t now) noexcept;
-            cpu_role role() const noexcept { return _role; }
-            bool halted() const noexcept { return _halted || _wait_sipi; }
 
-            cpu_state *state() noexcept {
-                const auto s = load_state();
-                return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty ? &_state
-                                                                                                          : nullptr;
+            [[nodiscard]] hv_status run_typed(uint32_t pcpu_id, hv_exit &out_exit) noexcept;
+            [[nodiscard]] exit_act step_once(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
+                                             hv_exit &out_exit) noexcept;
+            void request_stop() noexcept;
+            [[nodiscard]] bool stopped() const noexcept {
+                return load_state() == exec_state::stopped;
+            }
+            [[nodiscard]] bool quiescent() const noexcept {
+                const auto st = load_state();
+                return st == exec_state::idle || st == exec_state::stopped;
+            }
+            [[nodiscard]] bool resume() noexcept {
+                uint8_t expected = static_cast<uint8_t>(exec_state::stopped);
+                if (__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::idle),
+                                                false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    return true;
+                return expected == static_cast<uint8_t>(exec_state::idle);
             }
 
-            /* Borrowed controller. Its owner must outlive the binding, and serialize
-             * interrupt operations with guest entry/exit. nullptr unbinds it. */
+            [[nodiscard]] uint32_t id() const noexcept { return _id; }
+            [[nodiscard]] cpu_role role() const noexcept { return _role; }
+            [[nodiscard]] bool halted() const noexcept { return _halted || _wait_sipi; }
+            [[nodiscard]] bool waiting_sipi() const noexcept { return _wait_sipi; }
+            [[nodiscard]] hvcpu *hw() noexcept { return _hw; }
+            [[nodiscard]] const hvcpu *hw() const noexcept { return _hw; }
+            [[nodiscard]] const vmem *memory() const noexcept { return _memory; }
+
             [[nodiscard]] cpu_model &model() noexcept { return _model; }
             [[nodiscard]] const cpu_model &model() const noexcept { return _model; }
             [[nodiscard]] exc_unit &exc() noexcept { return _exc; }
@@ -81,385 +78,88 @@ namespace syle {
             [[nodiscard]] idle_pol &idle() noexcept { return _idle; }
             [[nodiscard]] const idle_pol &idle() const noexcept { return _idle; }
 
-            bool bind_vlapic(vlapic *apic) noexcept {
+            [[nodiscard]] bool bind_vlapic(vlapic *apic) noexcept {
                 const auto s = load_state();
-                if (!_bank || (s != exec_state::idle && s != exec_state::stopped) || _bank->host_dirty)
+                if (!_hw || (s != exec_state::idle && s != exec_state::stopped))
                     return false;
                 _vlapic = apic;
                 return true;
             }
-            [[nodiscard]] vlapic *lapic() noexcept { return _vlapic; }
-            [[nodiscard]] const vlapic *lapic() const noexcept { return _vlapic; }
 
-            bool bind_interrupt_controller(guest_apic *apic) noexcept;
-            bool has_interrupt_controller() const noexcept;
-
-            /* Reset the existing local-controller profile at a sampled clock time.
-             * enabled controls SVR software enable, not APIC-base relocation. */
-            bool configure_interrupts(uint64_t now, bool x2apic, bool enabled = false) noexcept;
-            bool deliver_irq(uint8_t vector, bool level = false) noexcept;
-            bool service_interrupt_timer(uint64_t now) noexcept;
-            bool poll_pending_irq(uint8_t *vector_out) const noexcept;
-            bool acknowledge_irq(uint8_t vector) noexcept;
-
-            struct irq_effect {
-                    bool eoi, level;
-                    uint8_t vector;
+            [[nodiscard]] vlapic *apic() noexcept { return _vlapic; }
+            [[nodiscard]] const vlapic *apic() const noexcept { return _vlapic; }
+            struct ipi_sink {
+                    void *ctx{};
+                    bool (*send)(void *ctx, uint32_t dest_id, uint8_t delivery_mode, uint8_t vector) noexcept {};
             };
 
-            /* Uses the last sampled time. Advance it with service_interrupt_timer.
-             * Level EOI needs an effect receiver; otherwise writes fail without mutation. */
-            bool access_apic_mmio(uint32_t offset, unsigned width, bool write, uint64_t *value,
-                                   irq_effect *effect = nullptr) noexcept;
-            bool access_apic_msr(uint32_t msr, bool write, uint64_t *value,
-                                  irq_effect *effect = nullptr) noexcept;
+            struct nested_sink {
+                    void *ctx{};
+                    exit_act (*handle_exit)(void *ctx, vcpu &vc, const hv_exit &ex) noexcept {};
+                    bool (*read_msr)(void *ctx, uint32_t msr, uint64_t &val) noexcept {};
+            };
 
-            unsigned id() const noexcept {
-                return _id;
-            }
+            struct write_span {
+                    uint8_t *ptr[2]{};
+                    size_t len[2]{};
+                    size_t count{};
+            };
 
-            [[nodiscard]] hv_status attach_hv(hv &host, hvmem &mem) noexcept {
-                const auto s = load_state();
-                if (!_bank || (s != exec_state::idle && s != exec_state::stopped) || _bank->host_dirty ||
-                    _hw_slot.active() || !_state.valid() || _state.pending())
-                    return hv_status::invalid_state;
-                const auto st = host.make_cpu(_hw_slot, _id, mem);
-                if (st != hv_status::ok)
-                    return st;
-                _legacy_bank.attach_typed(&_hw_slot.cpu());
-                _state.reset_identity();
-                _stage2_mem = &mem;
-                return hv_status::ok;
-            }
+            struct guest_mem_sink {
+                    void *ctx{};
+                    bool (*read_gva)(void *ctx, uint64_t gva, void *out, size_t len,
+                                     const hv_sregs &sregs) noexcept {};
+                    bool (*write_gva)(void *ctx, uint64_t gva, const void *in, size_t len,
+                                      const hv_sregs &sregs) noexcept {};
+                    bool (*prepare_write_gva)(void *ctx, uint64_t gva, size_t len,
+                                              const hv_sregs &sregs, write_span &out) noexcept {};
+            };
 
-            [[nodiscard]] bool has_hv_cpu() const noexcept {
-                return _hw_slot.active();
-            }
-
-            [[nodiscard]] hvcpu *hv_cpu() noexcept {
-                return _hw_slot.active() ? &_hw_slot.cpu() : nullptr;
-            }
-
-            [[nodiscard]] const hvcpu *hv_cpu() const noexcept {
-                return _hw_slot.active() ? &_hw_slot.cpu() : nullptr;
-            }
-
-            [[nodiscard]] hv_status bind_pcpu(uint32_t pcpu_id) noexcept {
-                if (!_hw_slot.active())
-                    return hv_status::unsupported;
-                const auto st = _hw_slot.cpu().bind_pcpu(pcpu_id);
-                if (st == hv_status::ok)
-                    _typed_bound_once = true;
-                return st;
-            }
-
-            [[nodiscard]] hv_status unbind_pcpu() noexcept {
-                if (!_hw_slot.active())
-                    return hv_status::unsupported;
-                return _hw_slot.cpu().unbind_pcpu();
-            }
-
-            [[nodiscard]] hv_status pin_pcpu(bool pinned) noexcept {
-                if (!_hw_slot.active())
-                    return hv_status::unsupported;
-                return _hw_slot.cpu().pin_pcpu(pinned);
-            }
-
-            [[nodiscard]] bool pcpu_pinned() const noexcept {
-                return _hw_slot.active() && _hw_slot.cpu().pcpu_pinned();
-            }
-
-            [[nodiscard]] uint64_t vmcs_pa() const noexcept {
-                return _hw_slot.active() ? _hw_slot.cpu().vmcs_pa() : 0u;
-            }
-
-            [[nodiscard]] hv_status run_typed(hv_exit &out_exit) noexcept {
-                out_exit = {};
-                if (!_hw_slot.active())
-                    return hv_status::unsupported;
-                auto expected = static_cast<uint8_t>(exec_state::idle);
-                if (!__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::running),
-                                                 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                    return hv_status::busy;
-                }
-                if (!_bank || !_bank->ready || !_bank->guest_valid || _bank->host_dirty) {
-                    finish_execution(false);
-                    return hv_status::invalid_state;
-                }
-                const auto st = _hw_slot.cpu().run(out_exit);
-                if (st == hv_status::host_dirty)
-                    _bank->host_dirty = true;
-                const bool healthy = finish_execution(st == hv_status::hw_fault || st == hv_status::host_dirty);
-                if (!healthy && st == hv_status::ok)
-                    return hv_status::hw_fault;
-                return st;
-            }
-
-            bool owns(const lvs_state *bank) const noexcept {
-                return bank == _bank;
-            }
-
-            lvs_result run(const lvs_ops *ops, executor execute = nullptr, void *context = nullptr) noexcept {
-                return run_impl(ops, execute, context, nullptr);
-            }
-
-            // Snapshot belongs to this entry; cpu_id identifies the logical vCPU.
-            vcpu_run_result run_exit(uint32_t owner_cpu, const lvs_ops *ops, executor execute = nullptr,
-                                     void *context = nullptr) noexcept {
-                vcpu_run_result result;
-                if (owner_cpu == UINT32_MAX)
-                    return result;
-                result.status = run_impl(ops, execute, context, &result.exit);
-                if (result.status == LVS_EXIT)
-                    result.exit.owner_cpu = owner_cpu;
-                return result;
-            }
-
-        private:
-            lvs_result run_impl(const lvs_ops *ops, executor execute, void *context, vm_exit_info *exit) noexcept {
-                auto expected = static_cast<uint8_t>(exec_state::idle);
-                if (!__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::running),
-                                                 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                    // Latch failure without losing the active execution ownership.
-                    while (expected == static_cast<uint8_t>(exec_state::running) ||
-                           expected == static_cast<uint8_t>(exec_state::stopping)) {
-                        if (__atomic_compare_exchange_n(&_exec_state, &expected,
-                                                        static_cast<uint8_t>(exec_state::failing), false,
-                                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                            break;
-                    }
-                    return LVS_BAD_STATE;
-                }
-                if (_hw_slot.active() && _typed_bound_once && _hw_slot.cpu().bound_pcpu() < 0) {
-                    finish_execution(false);
-                    return LVS_BAD_STATE;
-                }
-                const bool typed_active = _hw_slot.active() && _hw_slot.cpu().bound_pcpu() >= 0 && !execute;
-                if (!_bank || (!typed_active && !ops) || !_bank->ready || !_bank->guest_valid || _bank->host_dirty) {
-                    finish_execution(false);
-                    return LVS_BAD_STATE;
-                }
-                if (!entry_ready()) {
-                    finish_execution(false);
-                    return LVS_BAD_STATE;
-                }
-                if (!stage_startup()) {
-                    finish_execution(false);
-                    return LVS_BAD_STATE;
-                }
-                if (!_state.prepare()) {
-                    finish_execution(true);
-                    return LVS_BAD_STATE;
-                }
-                _startup_staged = false;
-                _legacy_bank.invalidate_exit();
-                hv_exit typed_exit{};
-                lvs_result result = LVS_BAD_STATE;
-                bool used_typed_exit = false;
-                if (typed_active) {
-                    const auto xst = _hw_slot.cpu().sync_native_xcr0();
-                    if (xst != hv_status::ok) {
-                        used_typed_exit = true;
-                        result = LVS_BAD_STATE;
-                    } else {
-                        const auto st = (ops && ops->enter) ? _hw_slot.cpu().run_with_enter(typed_exit, ops->enter)
-                                                            : _hw_slot.cpu().run(typed_exit);
-                        if (st == hv_status::unsupported && ops && !_hw_slot.cpu().has_pending_native_xcr0()) {
-                            result = _legacy_bank.run_with(ops, execute, context);
-                        } else {
-                            used_typed_exit = true;
-                            if (st == hv_status::host_dirty) {
-                                _bank->host_dirty = true;
-                                result = LVS_HOST_DIRTY;
-                            } else {
-                                result = (st == hv_status::ok)         ? LVS_EXIT
-                                         : (st == hv_status::hw_fault) ? LVS_ENTRY_FAILED
-                                                                       : LVS_BAD_STATE;
-                            }
-                        }
-                    }
-                } else {
-                    result = _legacy_bank.run_with(ops, execute, context);
-                }
-                vm_exit_info snapshot{};
-                if (result == LVS_EXIT && exit) {
-                    cpu_exit_snapshot raw{};
-                    if (_legacy_bank.read_exit(raw)) {
-                        snapshot = {_id,        raw.reason,    raw.qualification, raw.rip,  raw.length,
-                                    raw.gpa,    raw.gla,       raw.rflags,        raw.vmcs, raw.valid,
-                                    UINT32_MAX, raw.vectoring, raw.interruption};
-                    } else if (used_typed_exit) {
-                        hv_gprs gprs{};
-                        (void)_hw_slot.cpu().get_regs(gprs);
-                        snapshot = {_id,
-                                    typed_exit.raw_reason,
-                                    typed_exit.qual,
-                                    gprs.rip,
-                                    typed_exit.insn_len,
-                                    typed_exit.guest_phys,
-                                    typed_exit.guest_linear,
-                                    gprs.rflags,
-                                    0u,
-                                    CPU_EXIT_BASIC,
-                                    UINT32_MAX,
-                                    0u,
-                                    0u};
-                    } else {
-                        result = LVS_BAD_STATE;
-                    }
-                }
-                const bool reentered_failed = load_state() == exec_state::failing;
-                _state.exited(result == LVS_EXIT && !reentered_failed);
-                const bool healthy = finish_execution(result != LVS_EXIT);
-                if (!healthy)
-                    _state.exited(false);
-                if (healthy && result == LVS_EXIT && exit)
-                    *exit = snapshot;
-                return !healthy && result == LVS_EXIT ? LVS_BAD_STATE : result;
-            }
-
-        public:
-            bool bind_state(const cpu_state_binding &state) noexcept {
-                const auto s = load_state();
-                return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty &&
-                       _entry_state.bind(state) && _legacy_bank.bind_native(state.native, state.debug);
-            }
-
-            bool bind_architecture(const cpu_arch_backend &backend) noexcept {
-                const auto s = load_state();
-                return _bank && (s == exec_state::idle || s == exec_state::stopped) && !_bank->host_dirty &&
-                       !_state.pending() && _legacy_bank.bind_architecture(backend);
-            }
-
-            void request_stop() noexcept {
-                uint8_t cur = __atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE);
-                for (;;) {
-                    if (cur == static_cast<uint8_t>(exec_state::idle)) {
-                        if (__atomic_compare_exchange_n(&_exec_state, &cur, static_cast<uint8_t>(exec_state::stopped),
-                                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                            return;
-                        }
-                    } else if (cur == static_cast<uint8_t>(exec_state::running)) {
-                        if (__atomic_compare_exchange_n(&_exec_state, &cur, static_cast<uint8_t>(exec_state::stopping),
-                                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                            return;
-                        }
-                    } else {
-                        return;
-                    }
-                }
-            }
-
-            bool resume() noexcept {
-                const auto state = load_state();
-                if (state != exec_state::idle && state != exec_state::stopped)
-                    return false;
-                if (!_bank || !_entry_state.ready() || _bank->host_dirty || !_bank->guest_valid)
-                    return false;
-                uint8_t expected = static_cast<uint8_t>(exec_state::stopped);
-                if (__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::idle), false,
-                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                    return true;
-                }
-                return expected == static_cast<uint8_t>(exec_state::idle);
-            }
-
-            bool stopped() const noexcept {
-                const auto s = load_state();
-                return s == exec_state::stopped || s == exec_state::failed;
-            }
-
-            /* Caller has drained VMCS/remote execution and all callbacks. This method
-             * verifies software ownership; it is not proof of hardware quiescence. */
-            bool close() noexcept {
-                if (!_bank)
-                    return true;
+            void bind_ipi_sink(ipi_sink sink) noexcept { _ipi = sink; }
+            void bind_nested_sink(nested_sink sink) noexcept { _nested = sink; }
+            void bind_guest_mem_sink(guest_mem_sink sink) noexcept { _guest_mem = sink; }
+            [[nodiscard]] bool nested_backed() const noexcept { return _nested.handle_exit != nullptr; }
+            void set_tsc_khz(uint64_t khz) noexcept { _tsc_khz = (khz >= 1000u) ? khz : UINT64_C(2000000); }
+            [[nodiscard]] uint64_t tsc_khz() const noexcept { return _tsc_khz; }
+            void set_tsc_origin(uint64_t origin) noexcept { _tsc_origin = origin; }
+            void set_clock_offset_ns(uint64_t offset_ns) noexcept { _clock_offset_ns = offset_ns; }
+            void mark_faulted() noexcept {
+                _faulted = true;
                 request_stop();
-                const auto s = load_state();
-                if (s == exec_state::running || s == exec_state::stopping || s == exec_state::failing ||
-                    _bank->host_dirty || _bank->execution != this) {
-                    return false;
-                }
-                if (_hw_slot.active()) {
-                    if (!_stage2_mem || hv::destroy_cpu(_hw_slot, *_stage2_mem) != hv_status::ok)
-                        return false;
-                    _legacy_bank.detach_typed();
-                    _stage2_mem = nullptr;
-                    _typed_bound_once = false;
-                    _state.reset_identity();
-                }
-                _state.exited(false);
-                _legacy_bank.close();
-                _bank->execution = nullptr;
-                _apic = nullptr;
-                _vlapic = nullptr;
-                _exc.reset();
-                _idle.reset();
-                _bank = nullptr;
-                return true;
             }
+            [[nodiscard]] bool faulted() const noexcept { return _faulted; }
+
+            [[nodiscard]] vtimer &timer() noexcept { return _timer; }
+            [[nodiscard]] const vtimer &timer() const noexcept { return _timer; }
 
         private:
-            friend class vm;
-
-            bool interrupt_accessible() const noexcept;
-            bool can_ipi(uint8_t mode, uint8_t vector) const noexcept;
-            bool receive_ipi(uint8_t mode, uint8_t vector) noexcept;
-            vm_exit_action dispatch(const vm_exit_info &, bus &, bool *halt_exit = nullptr) noexcept;
-            bool stage_startup() noexcept {
-                if (!_startup_pending)
-                    return true;
-                if (!_state.stage_sipi(_startup_vec))
-                    return false;
-                _startup_pending = false;
-                _startup_staged = true;
-                return true;
-            }
-            bool entry_ready() const noexcept {
-                if (!_bank || !_bank->ready || !_bank->guest_valid || _bank->host_dirty || !_entry_state.ready() ||
-                    (_memory && !_memory->ready()) || _timer_failed)
-                    return false;
-                return !_logical_startup || (!_wait_sipi && !_halted);
-            }
-
-            exec_state load_state() const noexcept {
+            [[nodiscard]] exec_state load_state() const noexcept {
                 return static_cast<exec_state>(__atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE));
             }
 
-            // Only the owning run() releases active execution. A remote stop can
-            // race with this transition, but must never be overwritten or lost.
-            bool finish_execution(bool failed) noexcept {
-                uint8_t current = __atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE);
-                for (;;) {
-                    const auto state = static_cast<exec_state>(current);
-                    const bool poisoned = failed || state == exec_state::failing;
-                    const auto next = poisoned                        ? exec_state::failed
-                                      : state == exec_state::stopping ? exec_state::stopped
-                                                                      : exec_state::idle;
-                    if (__atomic_compare_exchange_n(&_exec_state, &current, static_cast<uint8_t>(next), false,
-                                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                        return !poisoned;
-                }
-            }
-
-            unsigned _id;
-            lvs_state *_bank;
-            hvcpu_slot _hw_slot{};
-            hvmem *_stage2_mem{};
-            detail::legacy_cpu_bank _legacy_bank;
-            cpu_entry_state _entry_state;
-            cpu_state _state;
-            const vmem *_memory;
-            guest_apic *_apic{};
+            uint32_t _id{};
+            hvcpu *_hw{};
+            const vmem *_memory{};
             vlapic *_vlapic{};
+            cpu_role _role{cpu_role::bsp};
+            bool _halted{};
+            bool _wait_sipi{};
+            uint8_t _sipi_vec{};
+            uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
             cpu_model _model{};
             exc_unit _exc{};
             idle_pol _idle{};
-            cpu_role _role;
-            bool _logical_startup{}, _wait_sipi{}, _halted{}, _halt_if{}, _timer_failed{};
-            bool _startup_pending{}, _startup_staged{}, _typed_bound_once{};
-            uint8_t _startup_vec{};
-            uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
+            vtimer _timer{};
+            ipi_sink _ipi{};
+            nested_sink _nested{};
+            guest_mem_sink _guest_mem{};
+            uint64_t _tsc_khz{UINT64_C(2000000)};
+            uint64_t _tsc_origin{};
+            uint64_t _clock_offset_ns{};
+            uint64_t _tsc_deadline{};
+            bool _faulted{};
     };
+
 }  // namespace syle
+
 #endif

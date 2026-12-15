@@ -1,8 +1,6 @@
 #ifndef SYLE_HV_VMX_BACKEND_HPP
 #define SYLE_HV_VMX_BACKEND_HPP
 
-#include "../abi/backend_ops.hpp"
-#include "../abi/cpu_abi.h"
 #include "../detail/hv_backend.hpp"
 #include "../hv.hpp"
 #include "ept.hpp"
@@ -12,9 +10,6 @@ struct lvh_ops;
 
 namespace syle {
 
-    /* Static Intel VT-x backend descriptor (constinit, zero heap/RTTI). */
-    [[nodiscard]] const abi::hv_backend_ops &vmx_backend_ops() noexcept;
-
     /* Wrap an existing Intel EPT instance in the vendor-neutral hv::mmu view. */
 
 
@@ -23,7 +18,7 @@ namespace syle {
         /* Concrete Intel VT-x + EPT backend satisfying detail::hv_backend. */
         struct backend {
                 static constexpr hv_vendor vendor = hv_vendor::intel_vmx;
-                static constexpr size_t kMaxPcpus = SYLE_HMP_MAX_LANES;
+                static constexpr size_t kMaxPcpus = kHvMaxPcpus;
 
                 /* Per-pCPU transport binding onto the single authoritative lvh_context / vmx_session.
                  * vmread / enter are optional (required only for cpu_run). */
@@ -55,6 +50,10 @@ namespace syle {
                         hv_msr_swap_entry msr_exit_store[kHvMaxMsrSwapEntries]{};
                         uint64_t eptp{};
                         uint64_t vmcs_pa{};
+                        uint64_t l2_vmcs_cleared_pa{};
+                        uint64_t l2_vmcs_hw_pa{};
+                        uint32_t saved_l1_resume{};
+                        bool l2_launched{};
                         void *vmcs_va{};
                         uint64_t next_call_token{1};
                         uint64_t unconfirmed_call_token{0};
@@ -69,6 +68,8 @@ namespace syle {
                         uint64_t msr_apic_base{};
                         uint64_t msr_swap_pa{};
                         void *msr_swap_va{};
+                        uint64_t msr_bitmap_pa{};
+                        void *msr_bitmap_va{};
                         void *nested_ctx{};
                         void *native_ctx{};
                         uint64_t *native_gpr{};
@@ -91,8 +92,10 @@ namespace syle {
                         int32_t pcpu_id{-1};
                         int32_t vmcs_owner_pcpu{-1};
                         int32_t vmcs_active_pcpu{-1};
+                        int32_t l2_vmcs_active_pcpu{-1};
                         int32_t unconfirmed_pcpu{-1};
                         int32_t msr_swap_owner_pcpu{-1};
+                        int32_t msr_bitmap_owner_pcpu{-1};
                         int32_t ept_slot_idx{-1};
                         uint32_t msr_entry_count{};
                         uint32_t msr_exit_count{};
@@ -106,6 +109,7 @@ namespace syle {
                         bool ept_tracked{};
                         bool vmcs_allocated_via_host_pages{};
                         bool msr_swap_allocated_via_host_pages{};
+                        bool msr_bitmap_allocated_via_host_pages{};
                         bool running{};
                         bool has_raw_controls{};
                 };
@@ -117,9 +121,27 @@ namespace syle {
                                                  bool (*vmread)(void *ctx, uint32_t field, uint64_t *out) noexcept,
                                                  bool (*enter)(void *ctx) noexcept) noexcept;
 
+                static hv_status open_pcpu(uint32_t pcpu_id, const pcpu_transport &transport) noexcept;
+                static hv_status close_pcpu(uint32_t pcpu_id) noexcept;
+
                 static hv_status probe(hv_caps &caps) noexcept;
                 static hv_status enable_pcpu(uint32_t pcpu_id) noexcept;
                 static hv_status disable_pcpu(uint32_t pcpu_id) noexcept;
+
+                /* Native pCPU lifecycle & entry-context helpers for machine assembly. */
+                struct native_mem_ops {
+                        void *context{};
+                        uint64_t (*alloc_page)(void *){};
+                        bool (*free_page)(void *, uint64_t){};
+                        void *(*map_page)(void *, uint64_t){};
+                        bool (*map_page_rw)(void *, uint64_t){};
+                };
+                static constexpr size_t kNativeEntryCtxBytes = 256u;
+                static hv_status open_native_pcpu(uint32_t pcpu_id, const native_mem_ops &mem_ops) noexcept;
+                static hv_status close_native_pcpu(uint32_t pcpu_id) noexcept;
+                static bool native_pcpu_active(uint32_t pcpu_id) noexcept;
+                static bool invept_native_pcpu(uint32_t pcpu_id, uint64_t eptp) noexcept;
+                static void bind_native_entry_area(hvcpu &hw, void *storage, size_t bytes) noexcept;
 
                 static hv_status mmu_init(const host_ops &ops, const hv_caps &caps, uint16_t space_id,
                                           uint64_t &root_pa, uint64_t &root_token) noexcept;
@@ -193,8 +215,17 @@ namespace syle {
                 static hv_status cpu_set_msr_swap_list(cpu_state &cpu, const hv_msr_swap_entry *entry_load,
                                                        size_t entry_count, const hv_msr_swap_entry *exit_store,
                                                        size_t exit_count) noexcept;
+                static hv_status cpu_nested_sync_l2_vmcs_config(cpu_state &cpu, uint64_t l2_exec_vmcs_pa,
+                                                                const hv_nested_l2_config &cfg) noexcept;
+                static hv_status cpu_nested_sync_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa,
+                                                         const hv_gprs &l2_gprs, const hv_sregs &l2_sregs) noexcept;
+                static hv_status cpu_nested_get_l2_state(const cpu_state &cpu, hv_gprs &out_gprs,
+                                                         hv_sregs &out_sregs, uint32_t *out_act,
+                                                         uint32_t *out_intr) noexcept;
+                static hv_status cpu_nested_clear_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa) noexcept;
                 static hv_status cpu_nested_enter_l2(cpu_state &cpu, uint64_t l1_vmcs_gpa, uint64_t l2_exec_vmcs_pa,
                                                      bool shadowing, uint64_t shadow_pa) noexcept;
+                static hv_status cpu_nested_invalidate_ept(cpu_state &cpu) noexcept;
                 static hv_status cpu_nested_drain_l2(cpu_state &cpu) noexcept;
                 static bool cpu_nested_l2_active(const cpu_state &cpu) noexcept;
                 static uint64_t cpu_vmcs_pa(const cpu_state &cpu) noexcept { return cpu.vmcs_pa; }
@@ -209,6 +240,49 @@ namespace syle {
                 static hv_status cpu_request_irq_window(cpu_state &cpu, bool enable) noexcept;
                 static hv_status cpu_run(cpu_state &cpu, hv_exit &out_exit) noexcept;
                 static hv_status cpu_run_with_enter(cpu_state &, hv_exit &, bool (*)(void *)) noexcept;
+
+                /* Nested VMX facade for machine assembly (keeps nested headers private to hv/vmx). */
+                enum class nested_op : uint32_t {
+                    vmxon = 0, vmxoff, vmptrld, vmptrst, vmclear, vmread, vmwrite, vmlaunch, vmresume, invept, invvpid
+                };
+                enum class nested_exec_status : uint32_t {
+                    success = 0, fail_invalid, fail_valid, fault_ud, fault_gp, unsupported, entry_request
+                };
+                struct nested_vmcs_storage {
+                        alignas(8) uint8_t bytes[1088]{};
+                };
+                static constexpr uint32_t kDefaultNestedTimerShift = 4u;
+                static bool nested_capability_msr(uint32_t msr, bool extended_profile, bool vmx_timer_enabled,
+                                                  uint64_t &val) noexcept;
+                static bool nested_preempt_ticks(bool extended_profile, bool timer_enabled, uint64_t timer_deadline,
+                                                 uint64_t now_tsc, uint64_t &ticks_out) noexcept;
+                static int nested_invept_check_allcontexts(uint64_t type, uint64_t eptp, uint64_t high,
+                                                           uint32_t maxphys) noexcept;
+                static bool nested_vmcs_init(nested_vmcs_storage &s, uint64_t on_region, uint64_t vmcs_region,
+                                             uint32_t phys_bits) noexcept;
+                static bool nested_vmcs_has_root(const nested_vmcs_storage &s) noexcept;
+                static bool nested_vmcs_running(const nested_vmcs_storage &s) noexcept;
+                static bool nested_vmcs_entry_fail_status(nested_vmcs_storage &s, uint32_t error,
+                                                          uint64_t rflags, uint64_t &out_flags) noexcept;
+                static bool nested_vmcs_can_bind_cleared(const nested_vmcs_storage &s, uint64_t operand) noexcept;
+                static bool nested_vmcs_bind_cleared(nested_vmcs_storage &s, uint64_t operand) noexcept;
+                static uint64_t nested_vmcs_current_gpa(const nested_vmcs_storage &s) noexcept;
+                static bool nested_vmcs_peek(const nested_vmcs_storage &s, uint32_t field, uint64_t &val) noexcept;
+                static bool nested_vmcs_exit_store(nested_vmcs_storage &s, uint32_t field, uint64_t val) noexcept;
+                static bool nested_vmcs_failed_entry_finish(nested_vmcs_storage &s, uint32_t reason,
+                                                            uint64_t qual) noexcept;
+                static bool nested_vmcs_failed_entry_reflect(nested_vmcs_storage &s, uint32_t reason,
+                                                             uint64_t qual) noexcept;
+                static bool nested_vmcs_entry_cancel(nested_vmcs_storage &s) noexcept;
+                static bool nested_vmcs_entry_commit(nested_vmcs_storage &s) noexcept;
+                static bool nested_vmcs_return_from_l2(nested_vmcs_storage &s) noexcept;
+                static bool nested_vmcs_invept_result(nested_vmcs_storage &s, bool valid, uint64_t rflags,
+                                                      uint64_t &out_flags, bool &out_ud) noexcept;
+                static uint64_t nested_vmcs_entry_fail(nested_vmcs_storage &s, uint32_t error,
+                                                       uint64_t rflags) noexcept;
+                static nested_exec_status nested_vmcs_execute(nested_vmcs_storage &s, nested_op op, uint64_t operand,
+                                                              uint64_t field, uint64_t value, uint64_t flags,
+                                                              uint64_t &out_value, uint64_t &out_flags) noexcept;
         };
 
         static_assert(detail::hv_backend<backend>, "vmx::backend must satisfy detail::hv_backend");

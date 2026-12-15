@@ -1,4 +1,4 @@
-#include "../../hv/linux_external_irq.h"
+#include "../../hvpp/vm/external_irq.h"
 #include <assert.h>
 #include <stdio.h>
 struct mock {int n,fail,accepts; bool accept_ok; uint32_t fields[4];};

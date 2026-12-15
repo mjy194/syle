@@ -1,5 +1,5 @@
 #include "../hv/hv.hpp"
-#include "../hv/host/pci_pt_hw.h"
+#include "../hv/native/pci_pt_hw.h"
 
 #include <cassert>
 
@@ -174,6 +174,53 @@ int main() {
     syle_pci_pt_hw_restore_cfg(&qops, &qcfg, 0, 1, 0, &saved);
     assert((qcfg.dwords[1] & 0xffffu) == 0x0007u);
     assert((qcfg.dwords[0x74 / 4] & 0xffffu) == 0x0103u); // bit 15 cleared (W1C preserved)
+
+    // 64-bit MSI + per-vector mask: save_cfg -> sync_interrupts -> restore_cfg restores all MSI fields.
+    {
+        decltype(qcfg) mcfg{};
+        mcfg.dwords[1] = 0x00100007u;
+        mcfg.dwords[0x50 / 4] = (0x0181u << 16) | 0x0005u;  // 64-bit + per-vector mask + enabled
+        mcfg.dwords[0x54 / 4] = 0xfee01000u;                // addr_lo
+        mcfg.dwords[0x58 / 4] = 0x00000002u;                // addr_hi
+        mcfg.dwords[0x5c / 4] = 0x00004055u;                // data
+        mcfg.dwords[0x60 / 4] = 0x0000000au;                // mask
+        syle_pci_pt_saved_cfg ms{};
+        syle_pci_pt_hw_save_cfg(&qops, &mcfg, 0, 1, 0, 0x50u, 0u, &ms);
+        syle_pci_pt_hw_sync_interrupts(&qops, &mcfg, 0, 1, 0, 0x50u, true, 0u, 0u, nullptr, 3u, 0x70u, 1u, 0u, 0u,
+                                       true);
+        assert(mcfg.dwords[0x54 / 4] == 0xfee03000u);
+        assert(mcfg.dwords[0x58 / 4] == 0u);
+        assert((mcfg.dwords[0x5c / 4] & 0xffffu) == 0x0070u);
+        assert(mcfg.dwords[0x60 / 4] == 0u);
+        syle_pci_pt_hw_restore_cfg(&qops, &mcfg, 0, 1, 0, &ms);
+        assert((mcfg.dwords[0x50 / 4] >> 16) == 0x0181u);
+        assert(mcfg.dwords[0x54 / 4] == 0xfee01000u);
+        assert(mcfg.dwords[0x58 / 4] == 0x00000002u);
+        assert((mcfg.dwords[0x5c / 4] & 0xffffu) == 0x4055u);
+        assert(mcfg.dwords[0x60 / 4] == 0x0000000au);
+    }
+
+    // 32-bit MSI + per-vector mask round-trip.
+    {
+        decltype(qcfg) mcfg{};
+        mcfg.dwords[1] = 0x00100007u;
+        mcfg.dwords[0x50 / 4] = (0x0101u << 16) | 0x0005u;  // 32-bit + per-vector mask + enabled
+        mcfg.dwords[0x54 / 4] = 0xfee02000u;                // addr_lo
+        mcfg.dwords[0x58 / 4] = 0x00000066u;                // data
+        mcfg.dwords[0x5c / 4] = 0x00000005u;                // mask
+        syle_pci_pt_saved_cfg ms{};
+        syle_pci_pt_hw_save_cfg(&qops, &mcfg, 0, 1, 0, 0x50u, 0u, &ms);
+        syle_pci_pt_hw_sync_interrupts(&qops, &mcfg, 0, 1, 0, 0x50u, false, 0u, 0u, nullptr, 1u, 0x62u, 1u, 0u, 0u,
+                                       true);
+        assert(mcfg.dwords[0x54 / 4] == 0xfee01000u);
+        assert((mcfg.dwords[0x58 / 4] & 0xffffu) == 0x0062u);
+        assert(mcfg.dwords[0x5c / 4] == 0u);
+        syle_pci_pt_hw_restore_cfg(&qops, &mcfg, 0, 1, 0, &ms);
+        assert((mcfg.dwords[0x50 / 4] >> 16) == 0x0101u);
+        assert(mcfg.dwords[0x54 / 4] == 0xfee02000u);
+        assert((mcfg.dwords[0x58 / 4] & 0xffffu) == 0x0066u);
+        assert(mcfg.dwords[0x5c / 4] == 0x00000005u);
+    }
 
     // Status formatting invokes callbacks cleanly.
     static unsigned text_calls = 0, hex_calls = 0;

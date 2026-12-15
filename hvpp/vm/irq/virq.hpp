@@ -96,6 +96,10 @@ namespace syle {
             void set_gsi(uint32_t gsi, bool lvl) noexcept;
             [[nodiscard]] bool send_ipi(uint32_t src, const ipi_req &req) noexcept;
             [[nodiscard]] bool next_irq(uint32_t cpu_id, uint8_t &vec) noexcept;
+            [[nodiscard]] bool has_pending(uint32_t cpu_id) const noexcept {
+                uint8_t vec = 0;
+                return has_cpu(cpu_id) && _lapics[cpu_id].peek_irq(vec);
+            }
 
             [[nodiscard]] bool configure_gsi(uint32_t gsi, uint8_t vec, uint32_t dst_cpu, bool level,
                                              bool masked = false) noexcept;

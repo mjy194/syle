@@ -1,5 +1,4 @@
 #include "mtrr_memory.hpp"
-#include "../abi/page_allocator.h"
 
 namespace syle::vmx {
 

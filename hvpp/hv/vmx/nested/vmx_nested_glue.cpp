@@ -3,8 +3,8 @@
 #include "../../../support/diag.hpp"
 #include "vmx_nested_runtime.h"
 #include "nested_vmx.h"
-#include "../cpu_native.h"
-#include "../../../../hv/arch/x86/vmx/field_plan.h"
+#include "vmx_nested_types.h"
+#include "../hw/field_plan.h"
 extern "C" {
 #include "../../../../include/syle/host_log.h"
 }
@@ -457,7 +457,7 @@ static bool nested_execute_slice(const vmx_nested_glue *g){
   ctx->entry.attempt=attempt;
   enum lvs_result outcome;
   bool was_prefetched=false;
-#ifdef SYLE_HOST_PARALLEL
+#if defined(SYLE_HOST_PARALLEL) || defined(SYLE_HOST_SMP)
   if(ctx->entry.prefetched){
    outcome=ctx->entry.outcome;
    ctx->entry.prefetched=false;

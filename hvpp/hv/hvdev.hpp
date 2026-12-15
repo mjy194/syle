@@ -21,6 +21,10 @@ namespace syle {
                     uint16_t msi_ctl{};
                     uint16_t msix_ctl{};
                     uint16_t pm_csr{};
+                    uint32_t msi_addr_lo{};
+                    uint32_t msi_addr_hi{};
+                    uint16_t msi_data{};
+                    uint32_t msi_mask{};
                     uint8_t msi_cap{};
                     uint8_t msix_cap{};
                     uint8_t pm_cap{};

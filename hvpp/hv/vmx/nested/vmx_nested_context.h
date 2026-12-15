@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "../../../../include/syle/host_cpu.h"
-#include "../../abi/arch_state.h"
+#include "vmx_nested_types.h"
 #include "nested_ept.h"
 #include "nested_ept_sparse.h"
 #include "nested_vmx.h"
@@ -18,7 +18,11 @@
     struct lvn_context;
 
 #ifndef SYLE_GUEST_VCPU_COUNT
+#ifdef SYLE_GUEST_VCPUS
+#define SYLE_GUEST_VCPU_COUNT SYLE_GUEST_VCPUS
+#else
 #define SYLE_GUEST_VCPU_COUNT 1
+#endif
 #endif
 
     struct nested_page_budget {
@@ -26,24 +30,24 @@
             unsigned pages;
     };
 
-#if defined(SYLE_RUNTIME_SMP) && defined(SYLE_HOST_PARALLEL)
+#if defined(SYLE_RUNTIME_SMP) && (defined(SYLE_HOST_PARALLEL) || defined(SYLE_HOST_SMP))
 #define NESTED_L1_CPUS 16u
 #elif defined(SYLE_RUNTIME_SMP)
 #define NESTED_L1_CPUS 8u
-#elif defined(SYLE_HOST_PARALLEL) && (SYLE_GUEST_VCPU_COUNT > 2)
+#elif (defined(SYLE_HOST_PARALLEL) || defined(SYLE_HOST_SMP)) && (SYLE_GUEST_VCPU_COUNT > 2)
 #define NESTED_L1_CPUS (1u + HOST_AP_LIMIT)
 #else
 #define NESTED_L1_CPUS SYLE_GUEST_VCPU_COUNT
 #endif
 
 /* KVM can initialize every L2 vCPU on the same L1 CPU before running it. */
-#if defined(SYLE_HOST_PARALLEL) && (SYLE_GUEST_VCPU_COUNT > 2)
+#if (defined(SYLE_HOST_PARALLEL) || defined(SYLE_HOST_SMP)) && (SYLE_GUEST_VCPU_COUNT > 2)
 #define NESTED_PARKED_VMCS (SYLE_GUEST_VCPU_COUNT - 1u)
 #else
 #define NESTED_PARKED_VMCS (NESTED_L1_CPUS > 1 ? NESTED_L1_CPUS - 1 : 1)
 #endif
 
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_NESTED_VMX_TIMER) && NESTED_L1_CPUS > 2
+#if (defined(SYLE_HOST_PARALLEL) || defined(SYLE_HOST_SMP)) && defined(SYLE_NESTED_VMX_TIMER) && NESTED_L1_CPUS > 2
 #define SYLE_L2_TSC_SCALING
 #endif
 
@@ -81,7 +85,7 @@
 #ifdef SYLE_TRACE_L2_CLOCK
                     bool trace_timer_pending;
 #endif
-#ifdef SYLE_HOST_PARALLEL
+#if defined(SYLE_HOST_PARALLEL) || defined(SYLE_HOST_SMP)
                     bool prefetched;
                     enum lvs_result outcome;
 #endif

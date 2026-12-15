@@ -1,9 +1,7 @@
 #ifndef SYLE_CORE_HV_HPP
 #define SYLE_CORE_HV_HPP
 
-#include "abi/backend_ops.hpp"
-#include "abi/instance.h"
-#include "abi/mmu.hpp"
+#include "mmu.hpp"
 #include "detail/hv_backend.hpp"
 #include "hv_types.hpp"
 
@@ -15,11 +13,11 @@ namespace syle {
      * point (make_cpu) where the concrete hv_backend template is instantiated. */
     class hv final {
         public:
-            using mmu = abi::hv_mmu;
-            using mmu_rc = abi::hv_mmu_rc;
-            using mmu_map = abi::hv_mmu_map;
-            using mmu_ops = abi::hv_mmu_ops;
-            using phys_ext = abi::hv_phys_ext;
+            using mmu = hv_mmu;
+            using mmu_rc = hv_mmu_rc;
+            using mmu_map = hv_mmu_map;
+            using mmu_ops = hv_mmu_ops;
+            using phys_ext = hv_phys_ext;
             using cpu_factory_fn = hv_status (*)(hvcpu_slot &, uint32_t, hvmem &, const host_ops &) noexcept;
 
             hv() noexcept = default;

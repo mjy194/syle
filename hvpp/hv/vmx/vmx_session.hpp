@@ -1,6 +1,5 @@
 #pragma once
-#include "../../../hv/arch/x86/vmx/host.h"
-#include "../abi/page_allocator.h"
+#include "hw/host.h"
 
 namespace syle::vmx {
     // Trusted boot/platform input; callbacks are synchronous and must not reenter.

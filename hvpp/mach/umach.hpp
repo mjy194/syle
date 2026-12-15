@@ -22,7 +22,6 @@ namespace syle::mach {
         bool tsc_sync{false};
         bool s5_menu{false};
 
-        // Zero RAM is unspecified until setup; the legacy host supplies it at assembly.
         constexpr bool valid() const noexcept {
             return vcpus && vcpus <= 128 &&
                    (acpi_mode == acpi::min || acpi_mode == acpi::full) &&
@@ -35,10 +34,19 @@ namespace syle::mach {
     // Serialized by the VMM. Readiness is a platform receipt, not guest power state.
     class umach final {
         public:
+            struct bridge {
+                void *ctx{};
+                bool (*quiesce_all)(void *) noexcept {};
+                bool (*flush_storage)(void *) noexcept {};
+                bool (*release_all)(void *) noexcept {};
+                bool (*assemble)(void *, uint64_t bytes, uint32_t vcpus, acpi mode) noexcept {};
+            };
+
             umach() noexcept = default;
             umach(const umach &) = delete;
             umach &operator=(const umach &) = delete;
 
+            [[nodiscard]] bool bind_bridge(bridge *b) noexcept;
             [[nodiscard]] bool conf(const uconf &c) noexcept;
             [[nodiscard]] bool set_stor(stor s) noexcept;
             [[nodiscard]] bool setup() noexcept;
@@ -51,8 +59,6 @@ namespace syle::mach {
             const uconf &cur_conf() const noexcept;
 
         private:
-            friend struct umach_c_access;
-            struct bridge;
             enum class op : uint8_t { quiesce, flush };
 
             bool perform(op action) noexcept;

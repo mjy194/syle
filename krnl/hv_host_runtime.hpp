@@ -1,0 +1,291 @@
+#ifndef SYLE_KRNL_HV_HOST_RUNTIME_HPP
+#define SYLE_KRNL_HV_HOST_RUNTIME_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+#include "../hvpp/mach/umach.hpp"
+#include "../hvpp/vmm.hpp"
+#include "../hvpp/mach/mach.hpp"
+
+#ifdef SYLE_KERNEL
+#include "../hvpp/hv/hvdev.hpp"
+#include "../include/syle/host_dma.h"
+#include "../hvpp/vm/devices/acpi_tables.h"
+#include "../hvpp/vm/devices/firmware_fwcfg.h"
+#include "../hvpp/vm/devices/fw_devs.hpp"
+#include "../hvpp/vm/devices/pt_device.hpp"
+#include "../hvpp/vm/devices/uart/model.h"
+#include "../hvpp/vm/vmem/guest_access.hpp"
+#include "../include/syle/host_memory.h"
+#include "../include/syle/boot.h"
+#include "../include/syle/host_block.h"
+#include "../include/syle/host_console.h"
+#include "../include/syle/host_i8042.h"
+#include "../include/syle/host_log.h"
+#include "../hvpp/vm/devices/virtio_blk/transport.h"
+#ifdef SYLE_HOST_SMP
+extern "C" {
+#include "../include/syle/host_smp_boot.h"
+#include "../include/syle/host_ap.h"
+}
+#endif
+
+namespace syle::mach::detail_rt {
+
+    constexpr uint64_t kLowRamLimitBytes = UINT64_C(0x40000000);
+#ifdef SYLE_GUEST_MEMORY_MIB
+    constexpr uint64_t kGuestMemoryMib = static_cast<uint64_t>(SYLE_GUEST_MEMORY_MIB);
+#elif defined(SYLE_RUNTIME_SMP)
+    constexpr uint64_t kGuestMemoryMib = UINT64_C(192);
+#else
+    constexpr uint64_t kGuestMemoryMib = UINT64_C(128);
+#endif
+    constexpr uint64_t kDefaultGuestRamBytes = kGuestMemoryMib * UINT64_C(1024) * UINT64_C(1024);
+    constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
+    constexpr size_t kMaxEptPages = static_cast<size_t>(kGuestMemoryMib / 2u) + 512u;
+    constexpr uint32_t kMaxRuntimeVcpus = SYLE_GUEST_MAX_VCPUS;
+    constexpr uint64_t kFallbackTscKhz = UINT64_C(2000000);
+
+#ifdef SYLE_HOST_SMP
+    struct remote_invept_args {
+        uint32_t pcpu_id{};
+        uint64_t eptp{};
+    };
+    struct remote_step_args {
+        uint32_t vcpu_id{};
+        uint32_t pcpu_id{};
+        hv_exit exit{};
+        exit_act result{};
+    };
+    struct remote_close_args {
+        uint32_t pcpu_id{};
+    };
+
+    struct ap_worker_slot {
+        struct host_ap *handle{};
+        uint32_t pcpu_id{};
+        uint32_t apic_id{};
+        uint32_t online{};
+        uint32_t vmx_ready{};
+        uint32_t vmx_failed{};
+        uint32_t call_state{}; /* 0 = idle, 1 = filling, 2 = pending */
+        uint32_t call_result{};
+        uint64_t call_token{};
+        uint64_t retired_token{};
+        uint64_t seq_token{};
+        bool (*call_fn)(void *) noexcept {};
+        void *call_ctx{};
+        remote_invept_args invept_arg{};
+        remote_step_args step_arg{};
+        remote_close_args close_arg{};
+    };
+#endif
+
+    struct umach_kernel_runtime {
+        struct guest_page_span {
+            size_t base{};
+            size_t pages{};
+        };
+        uint64_t guest_pages[kMaxGuestPages]{};
+        guest_page_span guest_page_spans[memmgr::kMaxGrants]{};
+        size_t guest_page_span_count{};
+        size_t guest_pages_used{};
+        static constexpr size_t kEntryCtxBytes = 256u;
+        alignas(16) uint8_t entry_ctxs[kMaxRuntimeVcpus][kEntryCtxBytes]{};
+        uint64_t ept_pages[kMaxEptPages]{};
+        size_t ept_pages_used{};
+        mem_grant low_grant{};
+        mem_grant high_grant{};
+        mem_grant fw_grant{};
+        uint64_t fw_gpa{};
+        uint64_t tsc_khz{};
+        uint64_t tsc_origin{};
+        linux_uart uart{};
+        uint32_t host_discovered_pcpus{};
+        uint32_t host_online_pcpus{};
+        uint32_t host_apic_ids[kMaxRuntimeVcpus]{};
+#ifdef SYLE_HOST_SMP
+        struct host_apic host_bsp_apic{};
+        struct host_ap *host_ap_handles[HOST_AP_LIMIT]{};
+        void *host_ap_ctx_ptrs[HOST_AP_LIMIT]{};
+        ap_worker_slot ap_workers[HOST_AP_LIMIT]{};
+        uint32_t host_ap_count{};
+        bool host_aps_started{};
+#endif
+        bool host_topology_ready{};
+        bool host_x2apic{};
+        uint32_t vcpu_count{};
+        uint32_t hwcpu_count{};
+        uint32_t next_step_vcpu{};
+        bool mem_backend_bound{};
+        bool hvmem_held{};
+        bool hvmem_ready{};
+        bool low_mapped{};
+        bool high_mapped{};
+        bool fw_mapped{};
+        struct vrt virtio_disk{};
+        uint32_t pci_cfg_addr{};
+        bool virtio_disk_registered{};
+        bool virtio_pio_mapped{};
+        uint16_t virtio_pio_base{0xc000u};
+        bool pci_cfg_registered{};
+        uint64_t acpi_rsdp{};
+        bool display_mmio_registered{};
+        bool fw_cfg_registered{};
+        uint16_t fw_cfg_selector{};
+        uint64_t fw_cfg_cursor{};
+        uint32_t fw_cfg_dma_hi{};
+        bool ramfb_active{};
+        uint64_t ramfb_addr{};
+        uint32_t ramfb_width{};
+        uint32_t ramfb_height{};
+        uint32_t ramfb_stride{};
+        struct pending_pio_state {
+            bool has_fwcfg_sel{};
+            uint16_t fwcfg_sel{};
+            bool has_fwcfg_cursor{};
+            uint64_t fwcfg_cursor{};
+            bool has_fwcfg_dma_hi{};
+            uint32_t fwcfg_dma_hi{};
+            bool has_ramfb{};
+            uint64_t ramfb_addr{};
+            uint32_t ramfb_width{};
+            uint32_t ramfb_height{};
+            uint32_t ramfb_stride{};
+        };
+        pending_pio_state pending_pio[kMaxRuntimeVcpus]{};
+        bool ap_step_unconfirmed[kMaxRuntimeVcpus]{};
+        uint32_t current_step_vcpu{};
+        bool full_pc_acpi{};
+        bool fw_cfg_acpi_ready{};
+        bool fw_cfg_smp_ready{};
+        uint8_t fw_cfg_cpu_count_le[2]{};
+        uint8_t fw_cfg_ram_size_le[8]{};
+        uint32_t fw_cfg_smp_tables_size{};
+        uint8_t fw_cfg_smp_dir[SYLE_ACPI_WIN_DIRECTORY_BYTES]{};
+        uint8_t fw_cfg_smp_tables[FFC_ACPI_BYTES(FFC_MAX_CPUS)]{};
+        uint32_t fw_cfg_acpi_tables_size{};
+        uint8_t fw_cfg_acpi_tables[SYLE_ACPI_WIN_TABLES_CAPACITY]{};
+        uint8_t fw_cfg_acpi_loader[SYLE_ACPI_WIN_LOADER_BYTES]{};
+        uint8_t fw_cfg_acpi_dir[SYLE_ACPI_WIN_DIRECTORY_BYTES]{};
+        uint64_t last_ramfb_present_ns{};
+        bool uart_registered{};
+        bool fw_stubs_registered{};
+        bool nested_mode{};
+        bool running{};
+        const void *mem_provider{};
+        struct host_block_binding boot_store{};
+        const uint8_t *disk_bytes{};
+        size_t disk_size{};
+        struct syle_framebuffer framebuffer{};
+        bool early_storage_probed{};
+        bool disk_bound{};
+        bool display_bound{};
+        uint16_t pt_candidate_bdfs[devmgr::kMaxGuestSlots]{};
+        uint32_t pt_candidate_count{};
+        pt_grant pt_grants[devmgr::kMaxGuestSlots]{};
+        uint32_t pt_grant_count{};
+        uint16_t pt_stopped_bdfs[devmgr::kMaxGuestSlots]{};
+        pt_guest_state pt_stopped_states[devmgr::kMaxGuestSlots]{};
+        uint32_t pt_stopped_count{};
+        bool pt_revoked_on_stop{};
+    };
+
+    extern umach g_umach;
+    extern vmm *g_vmm;
+    extern umach_kernel_runtime g_rt;
+    extern hvmem *g_hvmem;
+    extern hvcpu_slot *g_hwcpus[kMaxRuntimeVcpus];
+
+    /* ---- krnl/hv_host_smp.cpp ---- */
+    void zero_page(void *va) noexcept;
+    void copy_bytes(void *dst, const void *src, size_t n) noexcept;
+    uint64_t read_tsc() noexcept;
+    uint64_t detect_tsc_khz() noexcept;
+    uint64_t tsc_to_ns(uint64_t tsc, uint64_t khz) noexcept;
+    bool krnl_hv_pcpu_active(uint32_t pcpu_id) noexcept;
+    bool krnl_hv_pcpu_open(uint32_t pcpu_id) noexcept;
+    bool krnl_hv_pcpu_close(uint32_t pcpu_id) noexcept;
+    bool krnl_hv_pcpu_invept(uint32_t pcpu_id, uint64_t eptp) noexcept;
+    bool krnl_host_alloc_page(void *, uint64_t &out_hpa, void *&out_va) noexcept;
+    void krnl_host_free_page(void *, uint64_t hpa, void *) noexcept;
+    bool krnl_host_try_free_page(void *, uint64_t hpa, void *) noexcept;
+    uint64_t krnl_host_tsc_khz(void *) noexcept;
+    uint64_t krnl_host_now_ns(void *) noexcept;
+    uint32_t krnl_current_pcpu(void *) noexcept;
+    uint32_t krnl_pcpu_count(void *) noexcept;
+    bool krnl_broadcast_invept(void *ctx, uint16_t, uint64_t eptp) noexcept;
+    bool krnl_kick_pcpu(void *ctx, uint32_t pcpu_id) noexcept;
+    smp_call_status krnl_call_on_pcpu(void *ctx, uint32_t pcpu_id, bool (*fn)(void *) noexcept, void *arg,
+                                      uint64_t call_token) noexcept;
+    bool krnl_is_call_retired(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept;
+    exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept;
+    bool krnl_clock_sample(void *, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
+#ifdef SYLE_HOST_SMP
+    void krnl_ap_worker_entry(void *raw) noexcept;
+    bool krnl_drain_all_aps() noexcept;
+    bool krnl_remote_step_fn(void *raw) noexcept;
+    bool krnl_remote_open_fn(void *raw) noexcept;
+    bool krnl_remote_close_fn(void *raw) noexcept;
+    smp_call_status krnl_call_ap_step(uint32_t target_pcpu, uint32_t vcpu_id, hv_exit &exit_out,
+                                      exit_act &act_out) noexcept;
+    smp_call_status krnl_call_ap_open(uint32_t target_pcpu) noexcept;
+    smp_call_status krnl_call_ap_close(uint32_t target_pcpu) noexcept;
+#endif
+
+    /* ---- krnl/hv_host_mem.cpp ---- */
+    unsigned detect_phys_addr_bits() noexcept;
+    bool krnl_guest_gpa_rw(uint64_t gpa, void *buf, size_t len, bool write) noexcept;
+    bool krnl_gva_to_gpa(uint64_t cr0, uint64_t cr3, uint64_t gva, uint64_t &out_gpa) noexcept;
+    bool krnl_guest_gva_read(void *, uint64_t gva, void *out, size_t len, const hv_sregs &sregs) noexcept;
+    bool krnl_guest_gva_write(void *, uint64_t gva, const void *in, size_t len, const hv_sregs &sregs) noexcept;
+    bool krnl_guest_gva_prepare_write(void *, uint64_t gva, size_t len, const hv_sregs &sregs,
+                                      vcpu::write_span &out) noexcept;
+    bool krnl_ram_range_owned(uint64_t gpa, uint64_t len) noexcept;
+    const mem_backend_ops &krnl_mem_backend_ops() noexcept;
+    const stage2_table_ops &krnl_stage2_table_ops() noexcept;
+    const stage2_control_ops &krnl_stage2_control_ops() noexcept;
+    const hv_instance_service &krnl_mem_service() noexcept;
+    void krnl_mem_on_unbind(void *) noexcept;
+    void krnl_mem_on_destroy(void *) noexcept;
+
+    /* ---- krnl/hv_host_nested.cpp ---- */
+#ifdef SYLE_NESTED_VMX
+    bool krnl_nested_read_msr(void *, uint32_t msr, uint64_t &val) noexcept;
+    exit_act krnl_nested_handle_exit(void *ctx, vcpu &vc, const hv_exit &ex) noexcept;
+    void krnl_nested_recover_entry_fault(uint32_t vcpu_id, const hv_exit &exit, exit_act &act) noexcept;
+    bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, hvcpu &hw) noexcept;
+    bool krnl_nested_release_all_l2_vmcs() noexcept;
+    void krnl_nested_bind_vcpu(uint32_t vcpu_id, vcpu &vc) noexcept;
+    void krnl_nested_on_quiesce_vcpu(uint32_t vcpu_id, bool drained_l2) noexcept;
+#endif
+
+    /* ---- krnl/hv_host_devs.cpp ---- */
+    const dev_ops &krnl_uart_ops() noexcept;
+    const dev_ops &krnl_virtio_blk_ops() noexcept;
+    const dev_ops &krnl_pci_cfg_ops() noexcept;
+    const dev_ops &krnl_display_ops() noexcept;
+    const dev_ops &krnl_fwcfg_ops() noexcept;
+    const struct vro_io &krnl_vrt_io_ops() noexcept;
+    bool build_minimal_smp_fwcfg(uint32_t vcpus) noexcept;
+    void krnl_display_present_ramfb() noexcept;
+    void krnl_display_clear_host() noexcept;
+
+    /* ---- krnl/hv_host_pci_vtd.cpp ---- */
+    pci_cfg_ops krnl_host_pci_cfg_ops() noexcept;
+    iommu_ops krnl_host_iommu_ops() noexcept;
+    dev_backend_ops krnl_dev_backend_ops() noexcept;
+    void krnl_scan_and_register_pci() noexcept;
+    bool krnl_assign_guest_pci_devices() noexcept;
+    void krnl_snapshot_stopped_pci_devices() noexcept;
+    bool krnl_restore_stopped_pci_devices() noexcept;
+    bool krnl_revoke_guest_pci_devices(uint64_t vm_id) noexcept;
+    void krnl_pt_deliver_pending_irqs() noexcept;
+    bool krnl_pt_has_pending_rollback() noexcept;
+    bool krnl_pt_guest_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write, uint64_t &val) noexcept;
+
+}  // namespace syle::mach::detail_rt
+
+#endif /* SYLE_KERNEL */
+#endif /* SYLE_KRNL_HV_HOST_RUNTIME_HPP */

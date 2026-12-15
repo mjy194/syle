@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../../abi/nested_ops.h"
+#include "vmx_nested_types.h"
 #include "nested_vmx.h"
 
 #ifdef __cplusplus

@@ -208,3 +208,11 @@ bool nvmx_failed_entry_finish(struct nvmx *s,uint64_t reason,uint64_t qualificat
     bool high=false;int r=find(0x4402,&high),q=find(0x6400,&high);
     s->fields[r]=reason;s->fields[q]=qualification;s->prepared=false;return true;
 }
+
+bool nvmx_failed_entry_reflect(struct nvmx *s,uint64_t reason,uint64_t qualification) {
+    if(!s||!s->prepared||s->running||!s->root||s->current==NVMX_NONE||
+       (reason&UINT64_C(0x80000000))==0u)return false;
+    bool high=false;int r=find(0x4402,&high),q=find(0x6400,&high);
+    if(r<0||q<0)return false;
+    s->fields[r]=(uint32_t)reason;s->fields[q]=qualification;s->prepared=false;return true;
+}

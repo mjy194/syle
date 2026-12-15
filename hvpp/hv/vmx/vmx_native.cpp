@@ -1,333 +1,415 @@
-extern "C" {
-    #include "../../../hv/linux_vcpu_backend.h"
-    #include "../../../include/syle/host_memory.h"
-    #include "cpu_native.h"
-}
+#include "vmx_native.hpp"
 
-bool lvb_capture_idle(const struct lvb_context *c) {
-    return c && c->bound && !c->current && vmx_active_vmcs_empty(&c->active_vmcs) &&
-           (c->active ? c->root != 0 : c->root == 0);
-}
+#include <cstddef>
 
-static uint64_t get64(const uint8_t *p) {
-    uint64_t v = 0;
-    for (unsigned i = 0; i < 8; i++)
-        v |= (uint64_t)p[i] << (i * 8);
-    return v;
-}
+extern "C" bool syle_vmx_enter_raw(syle::vmx::native_entry_ctx *ctx) noexcept;
 
-bool lvb_descriptor(const uint8_t *g, size_t bytes, uint16_t limit, uint16_t sel, uint32_t *ar, uint32_t *lim,
-                    uint64_t *base) {
-    if (!g || !ar || !lim || !base || !sel || (sel & 7) || sel + 7u > limit || bytes < (size_t)sel + 8)
-        return false;
-    uint64_t d = get64(g + sel);
-    uint32_t a = ((d >> 40) & 255) | ((d >> 40) & 0xf000);
-    uint32_t l = (d & 0xffff) | ((d >> 32) & 0xf0000);
-    if (a & 0x8000)
-        l = (l << 12) | 4095;
-    uint64_t b = ((d >> 16) & 0xffffff) | ((d >> 32) & 0xff000000);
-    if (!(a & 16)) {
-        if (sel + 15u > limit || bytes < (size_t)sel + 16)
-            return false;
-        uint64_t hi = get64(g + sel + 8);
-        if (hi >> 32)
-            return false;
-        b |= hi << 32;
-    }
-    *ar = a;
-    *lim = l;
-    *base = b;
-    return true;
-}
-#ifndef LVB_HOST_TEST
-    static bool canon(uint64_t x) {
-        return (x >> 47) == 0 || (x >> 47) == 0x1ffff;
-    }
+namespace syle::vmx {
 
-    struct table {
-            uint16_t limit;
-            uint64_t base;
-    } __attribute__((packed));
+    static_assert(offsetof(native_entry_ctx, gpr) == 0u, "vmx_entry.S gpr offset mismatch");
+    static_assert(offsetof(native_entry_ctx, cr2) == 120u, "vmx_entry.S cr2 offset mismatch");
+    static_assert(offsetof(native_entry_ctx, host_cr2) == 128u, "vmx_entry.S host_cr2 offset mismatch");
+    static_assert(offsetof(native_entry_ctx, resume) == 136u, "vmx_entry.S resume offset mismatch");
+    static_assert(offsetof(native_entry_ctx, status) == 140u, "vmx_entry.S status offset mismatch");
+    static_assert(offsetof(native_entry_ctx, host_gdtr) == 144u, "vmx_entry.S host_gdtr offset mismatch");
+    static_assert(offsetof(native_entry_ctx, host_idtr) == 154u, "vmx_entry.S host_idtr offset mismatch");
 
-    static bool execution(void) {
-        uint16_t cs;
-        uint64_t f;
-        __asm__ volatile("mov %%cs,%0" : "=r"(cs));
-        if (cs & 3)
-            return false;
-        __asm__ volatile("pushfq;pop %0" : "=r"(f));
-        return !(f & ((1u << 9) | (1u << 10)));
-    }
+    namespace {
 
-    static bool usable(struct lvb_context *c) {
-        return c && c->bound && execution() && (c->owned || !paging_ap_start_attempted());
-    }
+        struct [[gnu::packed]] desc_table_reg {
+                uint16_t limit{};
+                uint64_t base{};
+        };
 
-    static bool physical(struct lvb_context *c, uint64_t p) {
-        return p && !(p & 4095) && !(p >> c->physical_bits);
-    }
-
-    static bool vmxe(void) {
-        uint64_t x;
-        __asm__ volatile("mov %%cr4,%0" : "=r"(x));
-        return (x & (1u << 13)) != 0;
-    }
-
-    static void cpuid(uint32_t n, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
-        __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(n), "c"(0));
-    }
-
-    static uint32_t owner_apic_id(void) {
-        uint32_t a, b, c, d;
-        cpuid(0, &a, &b, &c, &d);
-        if (a >= 0xb) {
-            cpuid(0xb, &a, &b, &c, &d);
-            if (b & 0xffffu)
-                return d;
+        bool in_ring0_cli() noexcept {
+            uint16_t cs = 0;
+            uint64_t flags = 0;
+            __asm__ volatile("mov %%cs,%0" : "=r"(cs));
+            __asm__ volatile("pushfq; pop %0" : "=r"(flags));
+            return (cs & 3u) == 0u && (flags & (1ull << 9)) == 0u;
         }
-        cpuid(1, &a, &b, &c, &d);
-        return b >> 24;
-    }
 
-    static bool is_owner_cpu(const lvb_context *c) noexcept {
-        if (!c || !c->bound || !execution())
-            return false;
-        if (!c->owned)
-            return !paging_ap_start_attempted();
-        return owner_apic_id() == c->apic_id;
-    }
+        void cpuid_ex(uint32_t leaf, uint32_t sub, uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d) noexcept {
+            __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(sub) : "memory");
+        }
 
-    static bool read_msr(void *v, uint32_t n, uint64_t *out) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c))
-            return false;
-#ifdef SYLE_HOST_PARALLEL
-            if (c->ap)
-                return lvn_read_ap_msr(n, out);
-#endif
-
-        return lvn_read_msr(NULL, n, out);
-    }
-
-    static bool capture(void *v, struct lvh_host *out) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!out || !usable(c) || !lvb_capture_idle(c) || !vmxe())
-            return false;
-        struct lvh_host h = {};
-        struct table g, i;
-        uint16_t ldtr;
-        __asm__ volatile("mov %%cr0,%0" : "=r"(h.cr0));
-        __asm__ volatile("mov %%cr3,%0" : "=r"(h.cr3));
-        __asm__ volatile("mov %%cr4,%0" : "=r"(h.cr4));
-        __asm__ volatile("pushfq;pop %0" : "=r"(h.flags));
-        __asm__ volatile("mov %%dr7,%0" : "=r"(h.dr7));
-        if (h.dr7 != 0x400 || (h.cr0 & 12) || !(h.cr0 & 1) || !(h.cr0 & (1ull << 31)) ||
-            (h.cr4 & ((1u << 12) | (1u << 17) | (1u << 18) | (1u << 22) | (1u << 23))) || !(h.cr4 & (1u << 5)) ||
-            !(h.cr4 & (1u << 9)) || (h.cr3 & 0xfe7) || (h.cr3 >> c->physical_bits))
-            return false;
-        __asm__ volatile("sgdt %0" : "=m"(g));
-        __asm__ volatile("sidt %0" : "=m"(i));
-        __asm__ volatile("sldt %0" : "=r"(ldtr));
-        if (ldtr)
-            return false;
-        if (!g.base || !i.base || !canon(g.base) || !canon(i.base) || g.base > UINT64_MAX - g.limit ||
-            i.base > UINT64_MAX - i.limit || !canon(g.base + g.limit) || !canon(i.base + i.limit))
-            return false;
-        h.gdt_base = g.base;
-        h.gdt_limit = g.limit;
-        h.idt_base = i.base;
-        h.idt_limit = i.limit;
-        __asm__ volatile("mov %%es,%0" : "=r"(h.es));
-        __asm__ volatile("mov %%cs,%0" : "=r"(h.cs));
-        __asm__ volatile("mov %%ss,%0" : "=r"(h.ss));
-        __asm__ volatile("mov %%ds,%0" : "=r"(h.ds));
-        __asm__ volatile("mov %%fs,%0" : "=r"(h.fs));
-        __asm__ volatile("mov %%gs,%0" : "=r"(h.gs));
-        __asm__ volatile("str %0" : "=r"(h.tr));
-        const uint8_t *bytes = (const uint8_t *)(uintptr_t)g.base;
-        uint32_t ar, limit;
-        uint64_t base;
-        if (!lvb_descriptor(bytes, (size_t)g.limit + 1, g.limit, h.cs, &ar, &limit, &base) || ar != 0xa09b || base ||
-            limit != UINT32_MAX)
-            return false;
-        if (!lvb_descriptor(bytes, (size_t)g.limit + 1, g.limit, h.ss, &ar, &limit, &base) || ar != 0xc093 || base ||
-            limit != UINT32_MAX)
-            return false;
-        uint16_t data[] = {h.es, h.ds, h.fs, h.gs};
-        for (unsigned n = 0; n < 4; n++)
-            if (data[n] && (!lvb_descriptor(bytes, (size_t)g.limit + 1, g.limit, data[n], &ar, &limit, &base) ||
-                            ar != 0xc093 || base || limit != UINT32_MAX))
+        bool has_intel_vmx(unsigned &out_phys_bits) noexcept {
+            uint32_t a = 0, b = 0, c = 0, d = 0;
+            cpuid_ex(0u, 0u, a, b, c, d);
+            if (b != 0x756e6547u || d != 0x49656e69u || c != 0x6c65746eu)
                 return false;
-        if (!lvb_descriptor(bytes, (size_t)g.limit + 1, g.limit, h.tr, &h.tr_access, &h.tr_limit, &h.tr_base) ||
-            h.tr_access != 0x8b || h.tr_limit < 103 || !h.tr_base || !canon(h.tr_base) ||
-            h.tr_base > UINT64_MAX - h.tr_limit || !canon(h.tr_base + h.tr_limit))
-            return false;
-        *out = h;
-        return true;
+            cpuid_ex(1u, 0u, a, b, c, d);
+            if ((c & (1u << 5)) == 0u)
+                return false;
+            cpuid_ex(0x80000000u, 0u, a, b, c, d);
+            out_phys_bits = 36u;
+            if (a >= 0x80000008u) {
+                cpuid_ex(0x80000008u, 0u, a, b, c, d);
+                const unsigned bits = a & 0xffu;
+                if (bits >= 36u && bits <= 52u)
+                    out_phys_bits = bits;
+            }
+            return true;
+        }
+
+        uint64_t rdmsr_raw(uint32_t msr) noexcept {
+            uint32_t lo = 0, hi = 0;
+            __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr) : "memory");
+            return (static_cast<uint64_t>(hi) << 32) | lo;
+        }
+
+        void wrmsr_raw(uint32_t msr, uint64_t val) noexcept {
+            const uint32_t lo = static_cast<uint32_t>(val);
+            const uint32_t hi = static_cast<uint32_t>(val >> 32);
+            __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi) : "memory");
+        }
+
+        bool decode_tss_descriptor(const uint8_t *gdt, uint16_t gdt_limit, uint16_t sel, uint32_t &ar, uint32_t &lim,
+                                   uint64_t &base) noexcept {
+            if (!gdt || !sel || (sel & 7u) || static_cast<uint32_t>(sel) + 15u > gdt_limit)
+                return false;
+            uint64_t lo = 0, hi = 0;
+            __builtin_memcpy(&lo, gdt + sel, sizeof(lo));
+            __builtin_memcpy(&hi, gdt + sel + 8u, sizeof(hi));
+            if (hi >> 32)
+                return false;
+            ar = static_cast<uint32_t>(((lo >> 40) & 0xffu) | ((lo >> 40) & 0xf000u));
+            lim = static_cast<uint32_t>((lo & 0xffffu) | ((lo >> 32) & 0xf0000u));
+            if (ar & 0x8000u)
+                lim = (lim << 12) | 0xfffu;
+            base = ((lo >> 16) & 0xffffffu) | ((lo >> 32) & UINT64_C(0xff000000)) | (hi << 32);
+            return true;
+        }
+
+        bool hw_capture(void *, lvh_host *h) noexcept {
+            if (!h || !in_ring0_cli())
+                return false;
+            *h = {};
+            __asm__ volatile("mov %%cr0,%0" : "=r"(h->cr0));
+            __asm__ volatile("mov %%cr3,%0" : "=r"(h->cr3));
+            __asm__ volatile("mov %%cr4,%0" : "=r"(h->cr4));
+            __asm__ volatile("pushfq; pop %0" : "=r"(h->flags));
+            __asm__ volatile("mov %%es,%0" : "=r"(h->es));
+            __asm__ volatile("mov %%cs,%0" : "=r"(h->cs));
+            __asm__ volatile("mov %%ss,%0" : "=r"(h->ss));
+            __asm__ volatile("mov %%ds,%0" : "=r"(h->ds));
+            __asm__ volatile("mov %%fs,%0" : "=r"(h->fs));
+            __asm__ volatile("mov %%gs,%0" : "=r"(h->gs));
+            __asm__ volatile("str %0" : "=r"(h->tr));
+            desc_table_reg gdtr{}, idtr{};
+            __asm__ volatile("sgdt %0" : "=m"(gdtr));
+            __asm__ volatile("sidt %0" : "=m"(idtr));
+            h->gdt_base = gdtr.base;
+            h->gdt_limit = gdtr.limit;
+            h->idt_base = idtr.base;
+            h->idt_limit = idtr.limit;
+            if (!decode_tss_descriptor(reinterpret_cast<const uint8_t *>(gdtr.base), gdtr.limit, h->tr, h->tr_access,
+                                       h->tr_limit, h->tr_base))
+                return false;
+            h->fs_base = rdmsr_raw(0xc0000100u);
+            h->gs_base = rdmsr_raw(0xc0000101u);
+            h->pat = rdmsr_raw(0x277u);
+            h->efer = rdmsr_raw(0xc0000080u);
+            h->sysenter_cs = static_cast<uint32_t>(rdmsr_raw(0x174u));
+            h->sysenter_esp = rdmsr_raw(0x175u);
+            h->sysenter_eip = rdmsr_raw(0x176u);
+            h->debugctl = rdmsr_raw(0x1d9u);
+            __asm__ volatile("mov %%dr7,%0" : "=r"(h->dr7));
+            return true;
+        }
+
+        bool hw_read_msr(void *, uint32_t msr, uint64_t *out) noexcept {
+            if (!out || !in_ring0_cli())
+                return false;
+            *out = rdmsr_raw(msr);
+            return true;
+        }
+
+        bool hw_write_msr(void *, uint32_t msr, uint64_t val) noexcept {
+            if (!in_ring0_cli())
+                return false;
+            wrmsr_raw(msr, val);
+            return true;
+        }
+
+        bool hw_vmxon(void *, uint64_t pa) noexcept {
+            if (!in_ring0_cli() || (pa & 0xfffu) != 0u)
+                return false;
+            uint64_t cr4 = 0;
+            __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+            if ((cr4 & (1ull << 13)) == 0u) {
+                cr4 |= (1ull << 13);
+                __asm__ volatile("mov %0,%%cr4" : : "r"(cr4) : "memory");
+            }
+            uint8_t err = 0;
+            __asm__ volatile("vmxon %1; setbe %0" : "=rm"(err) : "m"(pa) : "cc", "memory");
+            return err == 0u;
+        }
+
+        bool hw_vmclear(void *ctx, uint64_t pa) noexcept {
+            if (!in_ring0_cli() || (pa & 0xfffu) != 0u)
+                return false;
+            uint8_t err = 0;
+            __asm__ volatile("vmclear %1; setbe %0" : "=rm"(err) : "m"(pa) : "cc", "memory");
+            if (err == 0u && ctx) {
+                auto *cur = static_cast<uint64_t *>(ctx);
+                if (*cur == pa)
+                    *cur = 0u;
+            }
+            return err == 0u;
+        }
+
+        bool hw_vmptrld(void *ctx, uint64_t pa) noexcept {
+            if (!in_ring0_cli() || (pa & 0xfffu) != 0u)
+                return false;
+            uint8_t err = 0;
+            __asm__ volatile("vmptrld %1; setbe %0" : "=rm"(err) : "m"(pa) : "cc", "memory");
+            if (err == 0u && ctx)
+                *static_cast<uint64_t *>(ctx) = pa;
+            return err == 0u;
+        }
+
+        bool hw_vmwrite(void *, uint32_t field, uint64_t val) noexcept {
+            if (!in_ring0_cli())
+                return false;
+            uint8_t err = 0;
+            const uint64_t f = field;
+            __asm__ volatile("vmwrite %2,%1; setbe %0" : "=rm"(err) : "r"(f), "r"(val) : "cc", "memory");
+            return err == 0u;
+        }
+
+        bool hw_vmread(void *, uint32_t field, uint64_t *out) noexcept {
+            if (!out || !in_ring0_cli())
+                return false;
+            uint8_t err = 0;
+            uint64_t val = 0;
+            const uint64_t f = field;
+            __asm__ volatile("vmread %2,%1; setbe %0" : "=rm"(err), "=r"(val) : "r"(f) : "cc", "memory");
+            if (err != 0u)
+                return false;
+            *out = val;
+            return true;
+        }
+
+        bool hw_invept(void *, uint64_t eptp) noexcept {
+            if (!in_ring0_cli())
+                return false;
+            struct {
+                    uint64_t eptp;
+                    uint64_t reserved;
+            } desc{eptp, 0u};
+            const uint64_t type = eptp ? 1u : 2u;
+            uint8_t err = 0;
+            __asm__ volatile("invept %2,%1; setbe %0" : "=rm"(err) : "r"(type), "m"(desc) : "cc", "memory");
+            return err == 0u;
+        }
+
+        bool hw_vmxoff(void *ctx) noexcept {
+            if (!in_ring0_cli())
+                return false;
+            uint8_t err = 0;
+            __asm__ volatile("vmxoff; setbe %0" : "=rm"(err) : : "cc", "memory");
+            if (err == 0u && ctx)
+                *static_cast<uint64_t *>(ctx) = 0u;
+            return err == 0u;
+        }
+
+        uint64_t hw_current_vmcs(void *ctx) noexcept {
+            return ctx ? *static_cast<const uint64_t *>(ctx) : 0u;
+        }
+
+        bool hw_switch_vmcs(void *ctx, uint64_t, uint64_t to_pa) noexcept {
+            if (!to_pa)
+                return true;
+            return hw_vmptrld(ctx, to_pa);
+        }
+
+        bool hw_xstate_save(void *, hv_xstate *out) noexcept {
+            if (!out || !in_ring0_cli())
+                return false;
+            uint64_t cr0 = 0, cr4 = 0;
+            __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
+            __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+            out->layout_version = kHvXstateLayoutV1;
+            out->reserved = 0u;
+            out->supported_mask = kHvXstateCapXcr0 | kHvXstateCapFxsave;
+            out->xss = 0u;
+            out->xstate_bv = kHvXstateLegacyBvMask;
+            if ((cr4 & (1ull << 18)) != 0u) {
+                uint32_t lo = 0, hi = 0;
+                __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0u) : "memory");
+                out->xcr0 = (static_cast<uint64_t>(hi) << 32) | lo;
+            } else {
+                out->xcr0 = 1u;
+            }
+            if ((cr0 & ((1ull << 2) | (1ull << 3))) == 0u) {
+                __asm__ volatile("fxsave64 %0" : "=m"(out->fxsave) : : "memory");
+            }
+            return true;
+        }
+
+        bool hw_xstate_load(void *, const hv_xstate *in, bool) noexcept {
+            if (!in || !in_ring0_cli())
+                return false;
+            uint64_t cr0 = 0, cr4 = 0;
+            __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
+            __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+            if ((cr4 & (1ull << 18)) != 0u && (in->xcr0 & 1u) != 0u) {
+                const uint32_t lo = static_cast<uint32_t>(in->xcr0);
+                const uint32_t hi = static_cast<uint32_t>(in->xcr0 >> 32);
+                __asm__ volatile("xsetbv" : : "c"(0u), "a"(lo), "d"(hi) : "memory");
+            }
+            if ((cr0 & ((1ull << 2) | (1ull << 3))) == 0u) {
+                __asm__ volatile("fxrstor64 %0" : : "m"(in->fxsave) : "memory");
+            }
+            return true;
+        }
+
+        bool hw_enter_native(void *native_ctx) noexcept {
+            if (!native_ctx || !in_ring0_cli())
+                return false;
+            return syle_vmx_enter_raw(static_cast<native_entry_ctx *>(native_ctx));
+        }
+
+        constinit native_pcpu g_native_pcpus[kHvMaxPcpus]{};
+
+    }  // namespace
+
+    hv_status native_pcpu::open(uint32_t pcpu_id, const sg_memory_ops &mem_ops) noexcept {
+        if (_opened)
+            return hv_status::busy;
+        if (!mem_ops.allocate || !mem_ops.release || !mem_ops.map)
+            return hv_status::invalid_arg;
+        unsigned phys_bits = 0;
+        if (!in_ring0_cli() || !has_intel_vmx(phys_bits))
+            return hv_status::unsupported;
+
+        _session = {};
+        _entry = {};
+        _current_vmcs = 0u;
+        _pcpu_id = pcpu_id;
+
+        _ops = {};
+        _ops.context = &_current_vmcs;
+        _ops.memory = mem_ops;
+        _ops.physical_bits = phys_bits;
+        _ops.intel_vmx = true;
+        _ops.capture = &hw_capture;
+        _ops.read_msr = &hw_read_msr;
+        _ops.vmxon = &hw_vmxon;
+        _ops.vmclear = &hw_vmclear;
+        _ops.vmptrld = &hw_vmptrld;
+        _ops.vmwrite = &hw_vmwrite;
+        _ops.invept = &hw_invept;
+        _ops.vmxoff = &hw_vmxoff;
+
+        backend::pcpu_transport tr{};
+        tr.session = &_session;
+        tr.ops = &_ops;
+        tr.run_ctx = &_current_vmcs;
+        tr.vmread = &hw_vmread;
+        tr.enter = nullptr;
+        tr.xstate_cap_mask = kHvXstateCapXcr0 | kHvXstateCapFxsave;
+        tr.enter_native = &hw_enter_native;
+        tr.current_vmcs = &hw_current_vmcs;
+        tr.switch_vmcs = &hw_switch_vmcs;
+        tr.xstate_save = &hw_xstate_save;
+        tr.xstate_load = &hw_xstate_load;
+        tr.read_msr = &hw_read_msr;
+        tr.write_msr = &hw_write_msr;
+
+        uint64_t cr4 = 0;
+        __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+        _vmxe_enabled_by_us = (cr4 & (1ull << 13)) == 0u;
+        if (_vmxe_enabled_by_us) {
+            cr4 |= (1ull << 13);
+            __asm__ volatile("mov %0,%%cr4" : : "r"(cr4) : "memory");
+        }
+
+        const auto st = backend::open_pcpu(pcpu_id, tr);
+        if (st != hv_status::ok) {
+            if (_vmxe_enabled_by_us) {
+                uint64_t cur_cr4 = 0;
+                __asm__ volatile("mov %%cr4,%0" : "=r"(cur_cr4));
+                cur_cr4 &= ~(1ull << 13);
+                __asm__ volatile("mov %0,%%cr4" : : "r"(cur_cr4) : "memory");
+                _vmxe_enabled_by_us = false;
+            }
+            return st;
+        }
+        _opened = true;
+        return hv_status::ok;
     }
 
-    static bool on(void *v, uint64_t p) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c) || c->active || c->root || c->current || !vmx_active_vmcs_empty(&c->active_vmcs) ||
-            !physical(c, p) || !vmxe())
-            return false;
-        unsigned char bad;
-        __asm__ volatile("vmxon %1;setna %0" : "=qm"(bad) : "m"(p) : "cc", "memory");
-        if (bad)
-            return false;
-        c->root = p;
-        c->active = true;
-        return true;
+    hv_status native_pcpu::close() noexcept {
+        if (!_opened)
+            return hv_status::ok;
+        const auto st = backend::close_pcpu(_pcpu_id);
+        if (st != hv_status::ok)
+            return st;
+        if (_vmxe_enabled_by_us) {
+            uint64_t cur_cr4 = 0;
+            __asm__ volatile("mov %%cr4,%0" : "=r"(cur_cr4));
+            cur_cr4 &= ~(1ull << 13);
+            __asm__ volatile("mov %0,%%cr4" : : "r"(cur_cr4) : "memory");
+            _vmxe_enabled_by_us = false;
+        }
+        _opened = false;
+        _current_vmcs = 0u;
+        return hv_status::ok;
     }
 
-    static bool clear(void *v, uint64_t p) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c) || !c->active || !physical(c, p) || p == c->root || !vmxe())
+    bool native_pcpu::invept(uint64_t eptp) const noexcept {
+        if (!active())
             return false;
-        unsigned char bad;
-        __asm__ volatile("vmclear %1;setna %0" : "=qm"(bad) : "m"(p) : "cc", "memory");
-        if (bad)
-            return false;
-        vmx_active_vmcs_clear(&c->active_vmcs, p);
-        if (c->current == p)
-            c->current = 0;
-        return true;
+        return hw_invept(nullptr, eptp);
     }
 
-    static bool load(void *v, uint64_t p) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c) || !c->active || !physical(c, p) || p == c->root || (c->current && c->current != p) || !vmxe())
-            return false;
-        uint64_t *slot = vmx_active_vmcs_slot(&c->active_vmcs, p);
-        if (!slot)
-            return false;
-        unsigned char bad;
-        __asm__ volatile("vmptrld %1;setna %0" : "=qm"(bad) : "m"(p) : "cc", "memory");
-        if (bad)
-            return false;
-        *slot = p;
-        c->current = p;
-        return true;
+    native_pcpu &bsp_native_pcpu() noexcept {
+        return g_native_pcpus[0];
     }
 
-    /* Caller holds both exclusive VMCS pages on this pinned CPU. Leave the old
-     * VMCS active (and launched) so it can subsequently be resumed. */
-    bool lvb_switch_current(struct lvb_context *c, uint64_t from, uint64_t to) {
-        if (!usable(c) || !c->active || !physical(c, from) || !physical(c, to) || to == from || to == c->root ||
-            c->current != from || !vmxe())
-            return false;
-        uint64_t *slot = vmx_active_vmcs_slot(&c->active_vmcs, to);
-        if (!slot)
-            return false;
-        uint64_t actual;
-        unsigned char bad;
-        __asm__ volatile("vmptrst %1;setna %0" : "=qm"(bad), "=m"(actual)::"cc", "memory");
-        if (bad || actual != from)
-            return false;
-        __asm__ volatile("vmptrld %1;setna %0" : "=qm"(bad) : "m"(to) : "cc", "memory");
-        if (bad)
-            return false;
-        *slot = to;
-        c->current = to;
-        return true;
+    native_pcpu *native_pcpu_at(uint32_t pcpu_id) noexcept {
+        if (pcpu_id >= kHvMaxPcpus)
+            return nullptr;
+        return &g_native_pcpus[pcpu_id];
     }
 
-    bool lvb_read(struct lvb_context *c, uint32_t f, uint64_t *out) {
-        if (!usable(c) || !c->active || !c->current || !out || !vmxe())
-            return false;
-        uint64_t value;
-        unsigned char bad;
-        __asm__ volatile("vmread %2,%1;setna %0" : "=qm"(bad), "=r"(value) : "r"((uint64_t)f) : "cc", "memory");
-        if (bad)
-            return false;
-        *out = value;
-        return true;
+
+    hv_status backend::open_native_pcpu(uint32_t pcpu_id, const native_mem_ops &mem_ops) noexcept {
+        auto *np = native_pcpu_at(pcpu_id);
+        if (!np)
+            return hv_status::invalid_arg;
+        const sg_memory_ops sg_ops{
+            mem_ops.context, mem_ops.alloc_page, mem_ops.free_page, mem_ops.map_page, mem_ops.map_page_rw};
+        return np->active() ? hv_status::ok : np->open(pcpu_id, sg_ops);
     }
 
-    static bool write(void *v, uint32_t f, uint64_t value) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c) || !c->active || !c->current || !vmxe())
-            return false;
-        unsigned char bad;
-        __asm__ volatile("vmwrite %2,%1;setna %0" : "=qm"(bad) : "r"((uint64_t)f), "r"(value) : "cc", "memory");
-        return !bad;
+    hv_status backend::close_native_pcpu(uint32_t pcpu_id) noexcept {
+        auto *np = native_pcpu_at(pcpu_id);
+        return np ? np->close() : hv_status::ok;
     }
 
-    static bool invalidate(void *v, uint64_t eptp) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c) || !c->active || !vmxe() || (eptp & 4095) != 0x1e || !physical(c, eptp & ~UINT64_C(4095)))
-            return false;
-
-        struct {
-                uint64_t eptp, reserved;
-        } __attribute__((aligned(16))) d = {eptp, 0};
-
-        unsigned char bad;
-        __asm__ volatile("invept %1,%2;setna %0" : "=qm"(bad) : "m"(d), "r"(UINT64_C(1)) : "cc", "memory");
-        return !bad;
+    bool backend::native_pcpu_active(uint32_t pcpu_id) noexcept {
+        auto *np = native_pcpu_at(pcpu_id);
+        return np && np->active();
     }
 
-    static bool off(void *v) {
-        auto *c = static_cast<lvb_context *>(v);
-        if (!usable(c) || !c->active || c->current || !vmx_active_vmcs_empty(&c->active_vmcs) || !vmxe())
-            return false;
-        unsigned char bad;
-        __asm__ volatile("vmxoff;setna %0" : "=qm"(bad)::"cc", "memory");
-        if (bad)
-            return false;
-        c->active = false;
-        c->root = 0;
-        return true;
+    bool backend::invept_native_pcpu(uint32_t pcpu_id, uint64_t eptp) noexcept {
+        auto *np = native_pcpu_at(pcpu_id);
+        return (!np || !np->active()) ? true : np->invept(eptp);
     }
 
-    static bool bind_vmx_cpu(lvb_context *c, const sg_memory_ops *m, lvh_ops *out, bool owned, bool ap) noexcept {
-        if (!c || !m || !out || c->bound || c->active || c->root || c->current || !vmx_active_vmcs_empty(&c->active_vmcs) ||
-            !execution() || (!owned && paging_ap_start_attempted()) || !m->allocate || !m->release || !m->map ||
-            !m->writeback)
-            return false;
-        uint32_t a, b, x, d;
-        cpuid(0, &a, &b, &x, &d);
-        if (a < 1 || b != 0x756e6547 || d != 0x49656e69 || x != 0x6c65746e)
-            return false;
-        cpuid(1, &a, &b, &x, &d);
-        if (!(x & (1u << 5)) || !(d & (1u << 5)))
-            return false;
-        c->apic_id = owner_apic_id();
-        cpuid(0x80000000, &a, &b, &x, &d);
-        if (a < 0x80000008)
-            return false;
-        cpuid(0x80000008, &a, &b, &x, &d);
-        unsigned bits = a & 255;
-        if (bits < 32 || bits > 52)
-            return false;
-        c->physical_bits = bits;
-        c->owned = owned;
-        c->ap = ap;
-        c->bound = true;
-        *out = (struct lvh_ops){.context = c,
-                                .memory = *m,
-                                .physical_bits = bits,
-                                .intel_vmx = true,
-                                .capture = capture,
-                                .read_msr = read_msr,
-                                .vmxon = on,
-                                .vmclear = clear,
-                                .vmptrld = load,
-                                .vmwrite = write,
-                                .invept = invalidate,
-                                .vmxoff = off};
-        return true;
+    void backend::bind_native_entry_area(hvcpu &hw, void *storage, size_t bytes) noexcept {
+        static_assert(sizeof(native_entry_ctx) <= backend::kNativeEntryCtxBytes,
+                      "kNativeEntryCtxBytes too small for native_entry_ctx");
+        if (!storage || bytes < sizeof(native_entry_ctx))
+            return;
+        auto *raw = static_cast<uint8_t *>(storage);
+        for (size_t i = 0; i < sizeof(native_entry_ctx); ++i)
+            raw[i] = 0u;
+        auto *nctx = reinterpret_cast<native_entry_ctx *>(storage);
+        hw.on_native_bound(nctx, nctx->gpr, &nctx->resume);
     }
 
-    bool lvb_bind(struct lvb_context *c, const struct sg_memory_ops *m, struct lvh_ops *out) {
-        return bind_vmx_cpu(c, m, out, false, false);
-    }
-
-    bool lvb_bind_owned(struct lvb_context *c, const struct sg_memory_ops *m, struct lvh_ops *out, bool ap) {
-        return bind_vmx_cpu(c, m, out, true, ap);
-    }
-
-    bool lvb_is_owner(const lvb_context *c) {
-        return is_owner_cpu(c);
-    }
-#endif
+}  // namespace syle::vmx
