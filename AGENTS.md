@@ -1,8 +1,8 @@
 # Syle Architecture & Agent Guidelines
 
-This document defines the mandatory architectural boundaries, dependency rules, and engineering invariants for Syle's bare-metal x86-64 hypervisor (`hvpp/` and legacy `hv/`).
+This document separates **long-term architectural invariants** (Sections 1–3) from **version-scoped verification gates and evidence boundaries** (Section 4). Never state planned migration targets as facts already satisfied by the current tree.
 
-## 1. Bare-Metal System and Ownership
+## 1. Long-Term Ownership Model
 
 The hierarchy is an ownership model, not a directory-move plan:
 
@@ -12,105 +12,77 @@ boot (efi/)
     ├── user (ring 3 management)
     └── krnl (ring 0)
         ├── control_gate
+        ├── hv_host_* (kernel host runtime & platform glue)
         ├── VMM
-        │   └── Machine
-        ├── VM
-        ├── HV
+        │   └── Machine (hvpp/mach/)
+        ├── VM (hvpp/vm/)
+        ├── HV (hvpp/hv/)
         └── host_base
 ```
 
-EFI boots the host system; it is not the guest UEFI boot implementation.
-Public Machine clients include `hvpp/mach/umach.hpp`. The legacy boot composition
-uses private platform and control ABIs under `hv/`; neither ABI belongs in the
-public Machine header. The fixed VM root and AP/nested backing live in
-`hvpp/mach/umach_runtime.cpp`. The remaining profile-shaped memory and device
-banks are compiled alongside the C build-profile descriptor. Do not duplicate
-these banks in C++, import their guest-specific layout decisions into a VM
-router, or publish a second VM lifecycle owner.
+- **Kernel Host Glue (`krnl/hv_host_*.cpp`, `krnl/hv_host_runtime.hpp`)**: Owns kernel-side platform injection (`host_ops`), PMM/guest page span pools, host SMP AP workers, physical VT-d/PCI lifecycle, and the sole `vmx::backend` wiring points (`hv_host_mach.cpp`, `hv_host_nested.cpp`).
+- **VMM (`hvpp/vmm.hpp`, `hvpp/vmm.cpp`, `hvpp/vmm_memory.cpp`, `hvpp/vmm/`)**: Sole owner of VM power and externally observable lifecycle state. Serializes `CREATE/START/STEP/STOP/DESTROY/REAP`, selects profiles, and arbitrates host resources (`memmgr`, `devmgr`).
+- **Machine (`hvpp/mach/`)**: Pure UEFI machine assembly/teardown facade under VMM (`mach.{hpp,cpp}`, `umach.{hpp,cpp}` only). Delegates host operations through narrow bridge callbacks; internal phase/receipts are not a second guest power or management state machine.
+- **VM (`hvpp/vm/`)**: Pure guest execution domain (vCPUs, guest memory view, clock, IRQ fabric, bus, virtual devices, nested policy orchestration). Schedules rounds within VMM admission and owns exit routing; does not own public VM lifecycle transitions or host physical resources.
+- **HV (`hvpp/hv/`)**: Hardware root executor (`hv`, `hvmem`, `hvcpu`, `hvdev`, `hv_types.hpp`). Owns native CPU sessions, VMCS/VMCB, second-stage translation, architectural entry/exit, and cache/TLB maintenance; does not select device or guest policies.
 
-The user management client crosses a narrow `control_gate` for validated
-management requests. `host_base` provides the kernel's physical memory, CPU,
-interrupt, device and IOMMU services without owning a guest lifecycle.
+### Ownership & Contract Boundaries for Hardware-Backed PCI Passthrough
 
-| Role | Directory | Ownership & Responsibilities |
-| :--- | :--- | :--- |
-| **VMM** | `hvpp/vmm.{hpp,cpp}`, `hvpp/vmm_*.cpp` | Sole owner of VM power and externally observable lifecycle state. Serializes `CREATE/START/STEP/STOP/DESTROY/REAP`, selects profiles and arbitrates host resources. |
-| **Machine** | `hvpp/mach/` (`syle::mach::umach`), under VMM | Assembles and tears down a UEFI machine from its explicit profile, including fw_cfg and backing adapters. Reports operation readiness and failure to VMM; internal phase/receipts are not a second guest power or management state machine. |
-| **VM** | `hvpp/vm/` | Owns guest execution state, vCPUs, guest memory, clock and devices. Schedules its own execution rounds within VMM admission; owns exit routing and two-phase instruction retirement, not public lifecycle transitions. |
-| **HV** | `hvpp/hv/` | Hardware root executor. Owns native CPU sessions, VMCS/VMCB, second-stage translation, architectural entry/exit and cache/TLB maintenance; does not select device or guest policies. |
-| **Compat** | `hvpp/compat/` | Temporary C ABI bridge for legacy clients. It does not own a lifecycle or host resources. |
-
-### PCIe passthrough responsibilities
-
-- **Kernel physical ownership (`krnl`, `host_base`)**: enumerates and owns physical device assignments and host IRQs; owns VT-d domains, DMA pinning, isolation and teardown. Expose narrowly scoped host services.
-- **VMM admission (`hvpp/vmm/devmgr.{hpp,cpp}`, thin C11/C++ ABI decl in `hvpp/pci_pt_policy.h`)**: classifies inventoried devices, reserves host-owned functions and defines guest slot and discovery priority. Admission is pure policy; the adapter still checks host DMA support and probes the device before committing a slot.
-- **VM guest mapping (`hvpp/vm/devices/`)**: owns the host-to-guest BAR range, overlap, guest decode and trap policy, MSI-X mapping holes and host command intent. These decisions are pure data/operations; use an explicit platform aperture validator, not a legacy global or physical I/O.
-- **HV execution (`hvpp/hv/` with legacy adapters in `hv/`)**: performs the trapped runtime access and second-stage mapping operations under VM policy and kernel authority. It does not decide physical ownership or guest address policy.
+- **Kernel & HV physical ownership (`krnl/hv_host_pci_vtd.cpp`, `hvpp/hv/hvdev.{hpp,cpp}`, `hvpp/hv/native/pci_pt_hw.{h,cpp}`)**: Owns physical device probe (where BARs are saved/restored locally only during sizing probe), VT-d domain bind/unbind, DMA pinning/IOTLB invalidation, physical MSI-X table management in `krnl`, and device-lifecycle config snapshot/restore covering **PCI Command register, managed MSI fields (`msi_addr_lo`/`msi_addr_hi`/`msi_data`/`msi_mask`/`msi_ctl`), MSI-X control (`msix_ctl`), and `PMCSR`**. On error rollback or device revoke, the physical owner restores those saved fields in reverse order.
+- **VMM admission (`hvpp/vmm/devmgr.{hpp,cpp}`)**: Pure policy classifying inventoried devices, reserving host-owned functions, and assigning guest slots.
+- **VM mapping policy (`hvpp/vm/devices/pci_pt_mapping.{h,cpp}`)**: Pure host-to-guest BAR range allocation, overlap validation, and MSI-X table-hole split calculation.
+- **VM device model (`hvpp/vm/devices/pt_device.{hpp,cpp}`)**: Pure guest-visible BAR decode, config virtualization, and MSI-X table-hole shadow state (`guest_msix[]`). Pure VM device models **MUST NEVER** hold or dereference host MMIO virtual addresses or physical I/O ports directly; normal BAR MMIO accesses must cross explicit injected host callbacks (`pt_host_cfg_ops::bar_mmio_rw`) with width/bounds checks, while MSI-X table-hole traps are handled in guest shadow state with optional `sync_irqs` notification.
 
 ## 2. Strict Unidirectional Dependency Rules
 
-All new and refactored code in `hvpp/` MUST obey the following directed acyclic dependency graph:
-
 ```text
-hvpp/compat/  ──▶  hvpp/vmm (Machine) ──▶  hvpp/vm/  ──▶  hvpp/hv/  ──▶  include/syle/host_*.h
-                      │                              ▲
-                      └──────────────────────────────┘
+krnl/hv_host_* ──▶ hvpp/mach/ ──▶ hvpp/vmm ──▶ hvpp/vm/ ──▶ hvpp/hv/ ──▶ include/syle/host_*.h
+                                      │                        ▲
+                                      └────────────────────────┘
 ```
 
-### Hard Prohibitions (CI / Review Red Lines)
-1. **No `hvpp/hv/` → `hvpp/vm/` reverse dependencies**:
-   - `hvpp/hv/` MUST NEVER `#include` any header from `hvpp/vm/`.
-   - Shared x86 architectural ABI types (`lvs_state`, `cpu_register`, `cpu_control_state`, `guest_pmu`) belong in `hvpp/hv/abi/arch_state.h`, not in `hvpp/vm/`.
-2. **No `compat/` leakage**:
-   - No file outside `hvpp/compat/` (excluding legacy host tests) may `#include "compat/..."` or call `syle::management()`.
-3. **No `VM` → `VMM` back-references**:
-   - `vm`, `vcpu`, `vmem`, `vclock`, and `vdev` MUST NEVER hold references to `vmm` or global singletons. Devices communicate upward strictly through narrow callbacks (`irq_sink`).
-4. **Zero guest OS macros in production `hvpp/`**:
-   - All production source and headers in `hvpp/` must be guest-OS agnostic, including `mach/` and `compat/`. Do not compile against `SYLE_WINDOWS_GUEST`, `SYLE_M2_WINDOWS` or equivalent OS selectors. Pass explicit machine and device configuration from the composition boundary; host-platform and capability switches are distinct from guest identity.
-5. **No legacy `hv/vcpu/` or `hv/devices/` resurrection**:
-   - `hv/vcpu/` and `hv/devices/` have been emptied and retired. All logical vCPU code belongs in `hvpp/vm/vcpu/`, hardware VMCS/TPR resources in `hvpp/hv/`, and pure virtual devices in `hvpp/vm/devices/`.
-6. **Single UEFI Boot Boundary (No OS-Specific Direct Kernel Bootloaders in `hvpp/mach/`)**:
-   - `hvpp/mach/` owns standard UEFI firmware boot & platform memory/RAM assembly (`umach`, private `mach_mem`, and RAM backing adapters) only. VM runtime stays in `hvpp/vm/`; host execution services stay in `hvpp/hv/`.
-   - All Guest OSes (Windows via `bootmgfw.efi`, Linux via `grubx64.efi`/`systemd-boot`, etc.) boot uniformly through UEFI firmware; do not reintroduce OS-specific direct kernel boot adapters into `hvpp/` or production `M2.cmake`.
+### Hard Prohibitions
+1. **No `hvpp/hv/` reverse dependencies**: `hvpp/hv/` MUST NEVER `#include` headers from `hvpp/vm/`, `hvpp/vmm/`, `hvpp/mach/`, `krnl/`, or legacy `../../../hv/`.
+2. **Retired legacy paths forbidden**: `hvpp/hv/abi/`, `hvpp/hv/host/`, `hvpp/hv/hvcpu.cpp`, `hv/runtime`, `hv/experiments`, and `hv/core` are retired and MUST NOT exist or be referenced in production code (enforced by `hv/tests/arch_closure.sh`).
+3. **No `hvpp/mach/` kernel or backend internals**: `hvpp/mach/` MUST contain only `mach.{hpp,cpp}` and `umach.{hpp,cpp}` with zero direct or transitive dependency on `krnl/` or `hv/(vmx|svm)/*`.
+4. **No `hvpp/vm/` or `hvpp/vmm/` backend internals or `krnl/`**: `hvpp/vm/` and `hvpp/vmm/` MUST NEVER `#include` `hv/(vmx|svm|host|native)/*` or `krnl/`. Only `krnl/hv_host_mach.cpp` and `krnl/hv_host_nested.cpp` may wire `hv/vmx/vmx_backend.hpp`. Do not bypass rules by renaming files or adding forwarding headers.
+5. **No `VM` → `VMM` back-references**: `vm`, `vcpu`, `vmem`, `vclock`, `virq`, `bus`, and `vdev` MUST NEVER hold references to `vmm` or global singletons; upward communication uses narrow callbacks (`irq_sink`, injected host callbacks).
+6. **Zero guest OS macros in production `hvpp/`**: Production `hvpp/` source files must remain guest-OS agnostic (`SYLE_WINDOWS_GUEST`, `SYLE_LINUX_GUEST`, `SYLE_M2_WINDOWS`, `SYLE_M2_LINUX` are forbidden in source). Note that as of `8656aa87`, Windows CMake builds still inject `SYLE_WINDOWS_GUEST` via `syle_machine` (`cmake/uefi_runtime.cmake:88–96`) into `syle_hv` (`hv/CMakeLists.txt:2–4`); distinguish source-level `#include`/macro absence from build-command injection, and inspect actual per-configuration compile commands (not `-MM` alone) if eliminating build-command injection is added as a milestone target.
+7. **Scoped Exemptions**: `hvpp/docs/`, `README.md`, and legacy test fixtures under `krnl/tests/`, `hvpp/tests/`, `tests/` remain outside production include-closure rules unless explicitly retired by a milestone. Two experimental Make targets (`linux-first-exit-recovery`, `managed-guest`) remain explicitly exempted.
 
-## 3. Freestanding C++20 Engineering Invariants
+## 3. Freestanding C++20 & Resource Lifecycle Invariants
 
-- **Compiler flags**: All kernel-linked C++20 targets must compile with `-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only`.
-- **Zero heap & `.bss` discipline**: Never allocate dynamically in runtime paths. Large static object pools must stay zero-initialized in `.bss` (`constinit`); never introduce non-trivial global constructors or `.init_array` entries.
-- **Fail-closed & Quarantine**:
-  - Hardware teardown (`VMCLEAR`, `INVEPT`, `VMXOFF`, DMA detach, block close) can fail and MUST NOT be hidden inside destructors. Use explicit `close()` / `try_close()` that retains ownership on failure; destructors must fail-stop (`__builtin_trap()`) if active resources were not properly drained or retired.
-  - Use `syle::detail::tx_guard` / `retire_pio_byte` for two-phase `stage -> hardware commit -> publish` transactions so failed hardware writes latch sticky failure and forbid replay.
-- **Code comments**: Keep public interface comments concise and in English, documenting preconditions, ownership, and failure-retention contracts.
+- **Freestanding flags**: Kernel-linked C++20 targets compile with `-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only`.
+- **Zero heap & `.bss` discipline**: No dynamic allocation in runtime paths; static pools stay zero-initialized in `.bss` (`constinit`); zero `.init_array`/`.fini_array`/`.ctors`/`.dtors` entries and zero C++ runtime helpers (`__cxa_*`, `_Unwind_*`).
+- **Fail-closed, `held` vs `ready`, & Quarantine**:
+  - Hardware teardown (`VMCLEAR`, `INVEPT`, `VMXOFF`, DMA detach, block close) can fail and MUST NOT be hidden in destructors. Use explicit `close()` / `try_close()` retaining ownership on failure; destructors fail-stop (`__builtin_trap()`) if active resources were not drained.
+  - Separate slot acquisition (`held`) from activation (`ready`). Mid-initialization failure rolls back in reverse order; if rollback fails, keep `held = true` for retry and refuse re-acquisition until released.
+- **Phased Teardown Boundaries (`krnl/hv_host_mach.cpp`)**:
+  - Enforce strict phase order: (1) PCI/DMA quiesce & revoke → (2) per-core `drain_nested_l2` / `clear_vcpu_l2_vmcs` / `destroy_cpu` (stop immediately on failure) → (3) Phase 3 independent & dependent cleanup: non-owning `bus::try_close_all()`, `host_block_close()`, guest RAM `vmem` unmap/close (note `bus`/block failure marks teardown failed without blocking independent RAM/Stage-2 cleanup, while dependent Stage-2 `hvmem` close/release requires `vmem` closed/unmapped, and RAM grant `try_free` + `reap` requires `!hvmem_held && !hvmem_ready`), plus `krnl_nested_release_all_l2_vmcs()` backing release (retaining failed records for retry without implying L2 is still running).
+- **Out-of-Order Retry-Safe Slot Reuse**:
+  - Fixed-capacity backing pools whose free path may transiently refuse (e.g., `pmm_free_page`, quarantined `memmgr` grants) MUST NOT rely on tail-only cursor rewind. Track active/quarantined spans explicitly so out-of-order freeing and subsequent `reap()` guarantee full slot capacity is reusable on the next `CREATE` (not merely `retained == 0`).
+- **Two-Phase I/O Transactions**:
+  - Where two-phase byte PIO retirement (`hvpp/vm/devices/pio_retire.hpp`) is used, stage on a value copy with no irreversible side effects, perform the sole fallible hardware write via `commit_rip`, and publish device state + `AL` only on commit success; failure latches sticky failure and forbids replay. (Note: as of `8656aa87`, `pio_retire.hpp` is exercised by host tests while production `vcpu.cpp` still dispatches directly to `bus::pio`; unifying production paths is tracked in `hvpp/docs/vm-design.md` M2.)
+- **Refactoring Discipline**:
+  - Document the verified file ownership/retirement table in `hvpp/docs/` before moving code.
+  - For lifecycle/rollback changes, self-audit the entire `fail -> quarantine -> out-of-order retry -> full-capacity re-create` chain and add a focused ASan/UBSan fault-injection test before review.
+  - Land changes at clean milestones rather than accumulating 30+ chained incremental patches; validate handoffs against the remote baseline's derived tree hash.
 
-## 4. Verification Before Submitting Changes
+## 4. Verification Evidence Boundaries (Snapshot: `hv_refactor` `8656aa87`)
 
-1. **Static dependency audit** (must report `0` violations for `hv -> vm`, `compat` leakage and guest OS macros):
-   ```sh
-   python3 -c '
-   import os, re
-   for dp, _, fns in os.walk("hvpp"):
-       for fn in fns:
-           if not fn.endswith((".h",".hpp",".c",".cpp",".inc",".S")): continue
-           rel = os.path.relpath(os.path.join(dp, fn), "hvpp")
-           if rel.startswith(("tests/","docs/")): continue
-           for i, l in enumerate(open(os.path.join(dp, fn)), 1):
-               assert not re.search(r"\bSYLE_(WINDOWS_GUEST|LINUX_GUEST|M2_WINDOWS|M2_LINUX)\b", l), f"GUEST OS MACRO: {rel}:{i}"
-               m = re.match(r"\s*#include\s+\"([^\"]+)\"", l)
-               if not m: continue
-               inc = m.group(1)
-               assert not (rel.startswith("hv/") and "vm/" in inc), f"REVERSE DEP: {rel}:{i} -> {inc}"
-               assert not (not rel.startswith("compat/") and "compat/" in inc), f"COMPAT LEAK: {rel}:{i} -> {inc}"
-   print("DEPENDENCY_AUDIT_PASS")
-   '
-   ```
-2. **Core host contract tests (ASan + UBSan)**:
-   ```sh
-   sh hv/tests/instance.sh
-   sh hv/tests/vcpu_binding.sh
-   sh hv/tests/cpu_state.sh
-   sh hv/tests/vclock_vdev.sh
-   sh hv/tests/lapic_handoff.sh
-   sh hv/tests/tpr_shadow.sh
-   sh hv/tests/legacy_isa_access.sh
-   sh hv/tests/pit2_owner.sh
-   ```
+Always report the three evidence tiers separately and never overclaim untested tiers:
+
+1. **Structural & Freestanding Evidence** (applies to `hvpp/` and `krnl/hv_host_*.cpp`; excludes `hvpp/docs/`):
+   - `git diff --check`
+   - `sh hv/tests/arch_closure.sh` (retired-path ban, upward-include ban in `hvpp/hv/`, transitive `-MM` check on `mach/{mach,umach}.cpp`, 3 sampled VM TUs `guest_access.cpp`/`pt_device.cpp`/`orchestrator.cpp`, and 4 non-VMX `krnl/hv_host_*.cpp` TUs, plus freestanding `-O2` compile across 22 sampled VM TUs and core `hv`/`vmm`/`mach` TUs with zero static constructors/runtime helpers).
+   - `-DSYLE_KERNEL` compile at `-O1` and `-O2` + `ld -r` across kernel-linked TUs.
+2. **Software Test Evidence** (Host + remote CMake/GNU-EFI/QEMU):
+   - Local host suites: `sh hv/tests/hv_core_design.sh`, `sh krnl/tests/pci_pt.sh`, plus milestone-specific ASan/UBSan fault-injection tests.
+   - Remote CI / Dot full gates:
+     - **CMake/GNU-EFI**: all 4 public presets in `CMakePresets.json` (`linux-default`, `linux-nested`, `windows-4vcpu-nested`, `runtime-smp-nested`) plus explicit `-D` non-preset builds covering true Runtime OFF + M2 OFF (`-DSYLE_UEFI_RUNTIME=OFF -DSYLE_M2=OFF`), `-DSYLE_UEFI_RUNTIME=ON -DKERNEL_DEBUG=ON -DNESTED=ON`, and `-DSYLE_UEFI_RUNTIME=ON -DWINDOWS=OFF -DHOST_PARALLEL=ON` (GNU-EFI `EFI_PREFIX`/`EFI_INC`/`EFI_LIB` required; `SYLE_UEFI_RUNTIME=ON` profiles also require matching OVMF inputs).
+     - **Make**: `make -C efi -f ../experiments/efi-make/Makefile all smoke faults ring3` (run from repo root; the 4 `.PHONY` build targets; experimental targets `linux-first-exit-recovery` and `managed-guest` are explicitly exempted).
+     - **Host contracts & ASan/UBSan**: `sh krnl/tests/linux_host_contracts.sh` (aggregates `hv/tests/arch_closure.sh`, `hv/tests/hv_core_design.sh`, 19 `krnl/tests/*.sh` including `pci_pt.sh` and `pit0.sh` / `krnl/host-tests/pit0.c`, 2 C-ABI model tests, 4 `user/mgmt/tests/*.sh`, and `guest/linux-baseline/test.sh`), plus active `tests/virtio_ro/` scripts (e.g., `sh tests/virtio_ro/run.sh`) and milestone `hvpp/tests/` fault-injection suites (legacy `krnl/tests/firmware_boot_debug.c` and `krnl/tests/firmware_windows_ps2.c` still reference retired headers and are outside active gates).
+     - **QEMU**: TCG/OVMF hard gates are `smoke` (via `efi/tests/smoke.sh`, expects QEMU exit 33 + boot markers) and `Ring3-0` (first case of `efi/tests/ring3.sh`, `ring3-0` expecting QEMU exit 33; `ring3-1..4` in full `efi/tests/ring3.sh` are optional on-demand checks, not frozen hard gates).
+   - **Untested Host Software Checks**: **LSan** is not yet verified (default host scripts run with `ASAN_OPTIONS=detect_leaks=0`).
+3. **Real Hardware Evidence (Currently Unverified)**:
+   - Physical Intel VT-x, Nested L2 VMX, real VT-d DMA/IOTLB, physical PCI passthrough MSI/MSI-X, and AMD SVM (currently `hv_status::unsupported`) remain unverified until executed on physical hardware.

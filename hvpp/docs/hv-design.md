@@ -2,6 +2,7 @@
 
 > 基线：`mjy194/syle` 分支 `hv_refactor`（`602f1a32ede8f9a4bd395cff74a6e7bbcabd82dd`，M10 后），面向 freestanding C++20 bare-metal x86-64 Type-1 Hypervisor。
 > 验收口径：本文档区分“设计终态”、“代码已编入”、“生产调用链已切换”与“真实硬件已验证”；不以文件数量作为收口判据，而以能力矩阵与边界/调用者清单清零或明确保留为准。
+> **后续演进注记（`8656aa87`）**：下文 §2.1–§2.2 中提及的 `hv/abi/*`、`hv/host/*` 过渡例外及 `hvpp/mach/` 旧过渡文件已全部退役（其中 `hv/tests/arch_closure.sh` 直接禁止 `hv/abi/*`、`hv/host/*`、`hvpp/hv/hvcpu.cpp` 及 `hvpp/mach/umach_*`），VM 层现行基线与收口规范以 `hvpp/docs/vm-design.md` 为准。
 
 ---
 
