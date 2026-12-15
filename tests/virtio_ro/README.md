@@ -2,7 +2,7 @@
 
 This is **host-only experimental code**, deliberately outside `krnl/` and all
 normal build paths. It is not a PCI device, a firmware integration, or evidence
-that OVMF or Linux can use storage. Run `sh tests/virtio_ro/run.sh`.
+that OVMF or Linux can use storage. The legacy combined `tests/virtio_ro/run.sh` harness was retired in M1 (its `lgm_audit.h` depended on retired `hv/linux_guest_memory.h`); remaining standalone pilot scripts in this directory (e.g., `bounded_span.sh`) stay runnable directly.
 
 ## Normative basis and deliberately narrow profile
 

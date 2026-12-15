@@ -1,9 +1,126 @@
 #!/bin/sh
+# Requires: POSIX sh, gcc/g++ (-MM, C11, C++20), binutils (readelf, nm), python3, grep.
+# Requires a clean compiler include environment (CPATH, C_INCLUDE_PATH, CPLUS_INCLUDE_PATH unset or empty).
+# Supported checkout root & prerequisite paths: must not contain Make-special chars (whitespace, #, $, :, \).
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+# Usage: assert_grep_no_match <fail_msg> <grep_args...>
+# Succeeds ONLY when grep exits 1 (no match). Fails closed on 0 (match) or >=2 (execution error).
+assert_grep_no_match() {
+    fail_msg=$1
+    shift
+    rc=0
+    grep "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "FAIL: $fail_msg" >&2
+        exit 1
+    elif [ "$rc" -ne 1 ]; then
+        echo "FAIL: grep execution error (rc=$rc) while checking: $fail_msg" >&2
+        exit 1
+    fi
+}
+
+# Usage: run_mm_deps <expected_repo_rel> <wrapper_abs_or_empty> <compiler_cmd...>
+# Run a `-MM` dependency command without hiding compiler exit status in a pipe,
+# validate a single Make dependency rule, fail closed on Make-special path forms or
+# non-file/unresolved/out-of-root prerequisites, allow only the exact wrapper for that
+# invocation, and require the normalized target itself to be present.
+run_mm_deps() {
+    expected_rel=$1
+    wrapper_path=$2
+    shift 2
+    raw_deps=$("$@")
+    python3 - "$root" "$expected_rel" "$wrapper_path" "$raw_deps" << 'PYEOF'
+import os, sys
+
+bad_chars = set(" \t\n\r#$:\\")
+root_arg = sys.argv[1]
+expected_rel = sys.argv[2]
+wrapper_arg = sys.argv[3]
+raw_deps = sys.argv[4]
+
+if any(ch in bad_chars for ch in root_arg):
+    sys.stderr.write("FAIL: unsupported checkout root containing Make-special characters\n")
+    sys.exit(1)
+root = os.path.realpath(root_arg)
+
+expected_abs = os.path.realpath(os.path.join(root, expected_rel))
+if not os.path.isfile(expected_abs) or not expected_abs.startswith(root + "/"):
+    sys.stderr.write(f"FAIL: invalid expected target path: {expected_rel}\n")
+    sys.exit(1)
+expected_norm_rel = expected_abs[len(root) + 1:]
+
+wrapper_real = ""
+if wrapper_arg:
+    if any(ch in bad_chars for ch in wrapper_arg):
+        sys.stderr.write("FAIL: unsupported wrapper path containing Make-special characters\n")
+        sys.exit(1)
+    if not os.path.isfile(wrapper_arg):
+        sys.stderr.write(f"FAIL: wrapper file does not exist: {wrapper_arg}\n")
+        sys.exit(1)
+    wrapper_real = os.path.realpath(wrapper_arg)
+
+joined = raw_deps.replace("\\\r\n", " ").replace("\\\n", " ").strip()
+if not joined or "\n" in joined or "\r" in joined:
+    sys.stderr.write("FAIL: invalid -MM output (expected a single dependency rule)\n")
+    sys.exit(1)
+
+parts = joined.split(":")
+if len(parts) != 2 or len(parts[0].split()) != 1:
+    sys.stderr.write("FAIL: invalid -MM output (expected single 'target: prereqs' rule)\n")
+    sys.exit(1)
+
+tokens = parts[1].split()
+if not tokens:
+    sys.stderr.write("FAIL: empty -MM dependency list\n")
+    sys.exit(1)
+
+out_rels = []
+for tok in tokens:
+    if any(ch in bad_chars for ch in tok):
+        sys.stderr.write(f"FAIL: unsupported Make-special character in -MM dependency: {tok}\n")
+        sys.exit(1)
+    cand = tok if os.path.isabs(tok) else os.path.join(os.getcwd(), tok)
+    if not os.path.isfile(cand):
+        sys.stderr.write(f"FAIL: unresolved or non-file -MM dependency path: {tok}\n")
+        sys.exit(1)
+    norm = os.path.realpath(cand)
+    if wrapper_real and norm == wrapper_real:
+        continue
+    if norm.startswith(root + "/"):
+        out_rels.append(norm[len(root) + 1:])
+    else:
+        sys.stderr.write(f"FAIL: -MM dependency escapes checkout root: {norm}\n")
+        sys.exit(1)
+
+if expected_norm_rel not in out_rels:
+    sys.stderr.write(f"FAIL: requested target missing from -MM prerequisites: {expected_norm_rel}\n")
+    sys.exit(1)
+
+for rel in out_rels:
+    print(rel)
+PYEOF
+}
+
 # 1. Retired legacy directories/files must not exist.
-for forbidden in hvpp/hv/abi hvpp/hv/host hvpp/hv/hvcpu.cpp hv/runtime hv/experiments hv/core; do
+for forbidden in \
+    hvpp/hv/abi hvpp/hv/host hvpp/hv/hvcpu.cpp hv/runtime hv/experiments hv/core \
+    hvpp/vm/ap_instruction_route.h hvpp/vm/bsp_clock.h hvpp/vm/entry_adapters.h \
+    hvpp/vm/firmware_routes.def hvpp/vm/l1_latency_monitor.cpp \
+    hvpp/vm/legacy_disk_runtime.h hvpp/vm/uefi_control_state.h \
+    hvpp/vm/vcpu/cpu_commit.cpp hvpp/vm/vcpu/firmware_gp_history.h \
+    hvpp/vm/vcpu/irq_router.cpp hvpp/vm/vcpu/microcode_model.cpp \
+    hvpp/vm/vcpu/policy.cpp hvpp/vm/vmem/instruction_fetch.h \
+    hvpp/vm/vmem/vmem_ad.hpp hvpp/vm/devices/disk_exit_adapter.h \
+    hvpp/vm/devices/fwcfg_state.h hvpp/vm/devices/legacy_adapters.h \
+    hvpp/vm/devices/legacy_dispatch.h hvpp/vm/devices/pic/pic04_runtime.cpp \
+    hvpp/vm/devices/pio_router.h hvpp/vm/devices/pit/channel2.cpp \
+    hvpp/vm/devices/retiring_io.h hvpp/vm/devices/rtc.h \
+    hvpp/vm/devices/virtio_blk/access.h hvpp/vm/devices/virtio_blk/work.cpp; do
     if [ -e "$root/$forbidden" ]; then
         echo "FAIL: retired legacy path still exists: $forbidden" >&2
         exit 1
@@ -11,20 +128,18 @@ for forbidden in hvpp/hv/abi hvpp/hv/host hvpp/hv/hvcpu.cpp hv/runtime hv/experi
 done
 
 # 2. Zero code references to retired hv/abi/, hv/host/, or old ../../../hv/ from hvpp/hv/.
-if grep -rnE '(hv/abi/|hv/host/)' "$root/hvpp" "$root/hv" "$root/krnl"     --exclude-dir=docs --exclude=README.md --exclude=arch_closure.sh >/dev/null 2>&1; then
-    echo "FAIL: found forbidden reference to retired hv/abi/ or hv/host/" >&2
-    exit 1
-fi
-if grep -rnE '#include[[:space:]]+"\.\./\.\./\.\./hv/' "$root/hvpp/hv" >/dev/null 2>&1; then
-    echo "FAIL: hvpp/hv/ must be self-contained with zero includes to old hv/" >&2
-    exit 1
-fi
+assert_grep_no_match \
+    "found forbidden reference to retired hv/abi/ or hv/host/" \
+    -rnE '(hv/abi/|hv/host/)' "$root/hvpp" "$root/hv" "$root/krnl" \
+    --exclude-dir=docs --exclude=README.md --exclude=arch_closure.sh
+assert_grep_no_match \
+    "hvpp/hv/ must be self-contained with zero includes to old hv/" \
+    -rnE '#include[[:space:]]+"\.\./\.\./\.\./hv/' "$root/hvpp/hv"
 
 # 3. Strict unidirectional DAG: hvpp/hv/ must never include vm/, vmm/, mach/, or krnl/.
-if grep -rnE '#include[[:space:]]+[<"].*(\.\./(vm|vmm|mach)/|krnl/)' "$root/hvpp/hv" >/dev/null 2>&1; then
-    echo "FAIL: upward dependency found in hvpp/hv/" >&2
-    exit 1
-fi
+assert_grep_no_match \
+    "upward dependency found in hvpp/hv/" \
+    -rnE '#include[[:space:]]+[<"].*(\.\./(vm|vmm|mach)/|krnl/)' "$root/hvpp/hv"
 
 # 3b. Strict transitive #include boundary under SYLE_KERNEL (including SMP + Nested):
 # hvpp/mach/ must only contain mach.{hpp,cpp} and umach.{hpp,cpp}.
@@ -34,45 +149,230 @@ for extra in "$root"/hvpp/mach/umach_*; do
         exit 1
     fi
 done
-# Pure VM/Mach TUs and non-VMX krnl host glue must have ZERO direct or transitive
-# dependency on hv/vmx/* or hv/svm/*. Only krnl/hv_host_mach.cpp (backend injection) and
-# krnl/hv_host_nested.cpp (SYLE_NESTED_VMX primitive wiring) may reference hv/vmx/vmx_backend.hpp.
-for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" "$root/hvpp/vm/vmem/guest_access.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root/hvpp/vm/nested/orchestrator.cpp" "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mem.cpp" "$root/krnl/hv_host_devs.cpp" "$root/krnl/hv_host_pci_vtd.cpp"; do
-    deps=$(${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f")
-    if printf '%s\n' "$deps" | grep -qE 'hv/(vmx|svm)/'; then
-        echo "FAIL: $f has forbidden direct or transitive dependency on hv/vmx/ or hv/svm/ under SYLE_KERNEL" >&2
-        exit 1
-    fi
+
+# Build checked manifests (no pipe-masked failures, no word-splitting/globbing):
+# - vm_tus.manifest: all 27 VM production TUs parsed from hvpp/CMakeLists.txt
+# - hv_cpp.manifest: all core hvpp/hv/**/*.cpp TUs (must be non-empty)
+# - hv_asm.manifest: all core hvpp/hv/**/*.S assembly files (must be non-empty)
+# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support/mach + 27 VM TUs)
+python3 - "$root" "$tmp" << 'PYEOF'
+import os, re, sys
+
+root = sys.argv[1]
+tmp = sys.argv[2]
+
+cmake_path = os.path.join(root, "hvpp", "CMakeLists.txt")
+if not os.path.isfile(cmake_path):
+    sys.stderr.write(f"FAIL: missing {cmake_path}\n")
+    sys.exit(1)
+
+vm_pat = re.compile(r'^\s*\$\{CMAKE_CURRENT_SOURCE_DIR\}/(vm/.*\.cpp)\s*$')
+vm_tus = []
+with open(cmake_path, "r", encoding="utf-8") as fh:
+    for line in fh:
+        m = vm_pat.match(line)
+        if m:
+            rel = m.group(1)
+            if "\n" in rel or "\r" in rel:
+                sys.stderr.write(f"FAIL: invalid newline in VM TU path: {rel!r}\n")
+                sys.exit(1)
+            full = os.path.join(root, "hvpp", rel)
+            if not os.path.isfile(full):
+                sys.stderr.write(f"FAIL: VM TU listed in CMakeLists.txt does not exist: {rel}\n")
+                sys.exit(1)
+            vm_tus.append(rel)
+
+if len(vm_tus) != 27:
+    sys.stderr.write(f"FAIL: expected 27 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
+    sys.exit(1)
+
+hv_dir = os.path.join(root, "hvpp", "hv")
+if not os.path.isdir(hv_dir):
+    sys.stderr.write(f"FAIL: missing core HV directory: {hv_dir}\n")
+    sys.exit(1)
+
+def on_walk_error(err):
+    raise err
+
+hv_cpp = []
+hv_asm = []
+try:
+    for dirpath, dirnames, filenames in os.walk(hv_dir, onerror=on_walk_error, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            if "\n" in full or "\r" in full:
+                sys.stderr.write(f"FAIL: unsupported newline in HV path: {full!r}\n")
+                sys.exit(1)
+            if not os.path.isfile(full):
+                continue
+            if name.endswith(".cpp"):
+                hv_cpp.append(full)
+            elif name.endswith(".S"):
+                hv_asm.append(full)
+except OSError as exc:
+    sys.stderr.write(f"FAIL: failed to enumerate {hv_dir}: {exc}\n")
+    sys.exit(1)
+
+hv_cpp.sort()
+hv_asm.sort()
+if not hv_cpp:
+    sys.stderr.write("FAIL: core HV C++ enumeration is unexpectedly empty\n")
+    sys.exit(1)
+if not hv_asm:
+    sys.stderr.write("FAIL: core HV assembly enumeration is unexpectedly empty\n")
+    sys.exit(1)
+
+explicit_cxx = [
+    os.path.join(root, "hvpp", "vmm", "memmgr.cpp"),
+    os.path.join(root, "hvpp", "vmm", "devmgr.cpp"),
+    os.path.join(root, "hvpp", "vmm.cpp"),
+    os.path.join(root, "hvpp", "vmm_memory.cpp"),
+    os.path.join(root, "hvpp", "support", "compact_trace.cpp"),
+    os.path.join(root, "hvpp", "support", "diag.cpp"),
+    os.path.join(root, "hvpp", "mach", "mach.cpp"),
+    os.path.join(root, "hvpp", "mach", "umach.cpp"),
+]
+for p in explicit_cxx:
+    if not os.path.isfile(p):
+        sys.stderr.write(f"FAIL: required freestanding TU missing: {p}\n")
+        sys.exit(1)
+
+fs_cxx = hv_cpp + explicit_cxx[:6] + [os.path.join(root, "hvpp", rel) for rel in vm_tus] + explicit_cxx[6:]
+
+def write_manifest(path, items):
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        for item in items:
+            fh.write(item + "\n")
+
+write_manifest(os.path.join(tmp, "vm_tus.manifest"), vm_tus)
+write_manifest(os.path.join(tmp, "hv_cpp.manifest"), hv_cpp)
+write_manifest(os.path.join(tmp, "hv_asm.manifest"), hv_asm)
+write_manifest(os.path.join(tmp, "fs_cxx.manifest"), fs_cxx)
+PYEOF
+
+deps_out="$tmp/deps.out"
+
+# Non-VMX Mach and krnl host glue must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
+for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" \
+         "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mem.cpp" \
+         "$root/krnl/hv_host_devs.cpp" "$root/krnl/hv_host_pci_vtd.cpp"; do
+    rel_f=${f#"$root/"}
+    run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+    assert_grep_no_match \
+        "$f has forbidden direct or transitive dependency on hv/vmx/ or hv/svm/ under SYLE_KERNEL" \
+        -qE '^hvpp/hv/(vmx|svm)/' "$deps_out"
 done
-# Pure Mach/VM-layer TUs must have ZERO dependency on krnl/.
-for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" "$root/hvpp/vm/vmem/guest_access.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root/hvpp/vm/nested/orchestrator.cpp"; do
-    deps=$(${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f")
-    if printf '%s\n' "$deps" | grep -qE 'krnl/'; then
-        echo "FAIL: $f has forbidden dependency on krnl/" >&2
-        exit 1
-    fi
+# Pure Mach-layer TUs must have ZERO dependency on krnl/.
+for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp"; do
+    rel_f=${f#"$root/"}
+    run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+    assert_grep_no_match \
+        "$f has forbidden dependency on krnl/" \
+        -qE '^krnl/' "$deps_out"
 done
 
-# 4. Freestanding C++20 -O2 gate across all pure hvpp/hv/ + vmm + vm + mach core TUs.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+# All 27 VM production TUs must have ZERO direct or transitive dependency on
+# hv/{vmx,svm,native}/*, hvpp/vmm*, hvpp/mach/*, or krnl/*.
+VM_FORBIDDEN_DEP_RE='^(hvpp/hv/(vmx|svm|native)/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
+while IFS= read -r rel; do
+    f="$root/hvpp/$rel"
+    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX"; do
+        run_mm_deps "hvpp/$rel" "" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+        assert_grep_no_match \
+            "$f has forbidden direct or transitive dependency under ($defs)" \
+            -qE "$VM_FORBIDDEN_DEP_RE" "$deps_out"
+    done
+done < "$tmp/vm_tus.manifest"
+
+# All 19 frozen VM headers (5 C11 + 14 C++20) must pass VM reverse-dependency ban.
+VM_FROZEN_C_HEADERS="
+hvpp/vm/vm_profile.h
+hvpp/vm/devices/acpi_tables.h
+hvpp/vm/devices/firmware_fwcfg.h
+hvpp/vm/devices/uart/model.h
+hvpp/vm/devices/virtio_blk/transport.h
+"
+VM_FROZEN_CXX_HEADERS="
+hvpp/vm/vm.hpp
+hvpp/vm/vcpu/vcpu.hpp
+hvpp/vm/vmem/vmem.hpp
+hvpp/vm/vmem/guest_access.hpp
+hvpp/vm/bus.hpp
+hvpp/vm/vclock.hpp
+hvpp/vm/irq/virq.hpp
+hvpp/vm/irq/vlapic.hpp
+hvpp/vm/irq/vtimer.hpp
+hvpp/vm/nested/orchestrator.hpp
+hvpp/vm/devices/dev_ops.hpp
+hvpp/vm/devices/pio_retire.hpp
+hvpp/vm/devices/fw_devs.hpp
+hvpp/vm/devices/pt_device.hpp
+"
+
+for h in $VM_FROZEN_C_HEADERS; do
+    printf '#include "%s"\n' "$h" > "$tmp/hdr.c"
+    run_mm_deps "$h" "$tmp/hdr.c" ${CC:-gcc} -std=c11 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" "$tmp/hdr.c" > "$deps_out"
+    assert_grep_no_match \
+        "C11 frozen VM header $h has forbidden transitive dependency" \
+        -qE "$VM_FORBIDDEN_DEP_RE" "$deps_out"
+done
+for h in $VM_FROZEN_C_HEADERS $VM_FROZEN_CXX_HEADERS; do
+    printf '#include "%s"\n' "$h" > "$tmp/hdr.cpp"
+    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX"; do
+        run_mm_deps "$h" "$tmp/hdr.cpp" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" "$tmp/hdr.cpp" > "$deps_out"
+        assert_grep_no_match \
+            "C++20 frozen VM header $h has forbidden transitive dependency under ($defs)" \
+            -qE "$VM_FORBIDDEN_DEP_RE" "$deps_out"
+    done
+done
+
+# 3c. Forward-compile compatibility check (SEPARATE from VM reverse-dep ban):
+# Verify standalone freestanding compilation of frozen VM headers and upper-layer
+# host/test callers (krnl/hv_host_runtime.hpp legitimately includes mach/vmm).
+CFLAGS_FS="-std=c11 -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
 FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror -O2"
-for f in $(find "$root/hvpp/hv" -name '*.cpp' | sort)          "$root/hvpp/vmm/memmgr.cpp" "$root/hvpp/vmm/devmgr.cpp"          "$root/hvpp/vmm.cpp" "$root/hvpp/vmm_memory.cpp"          "$root/hvpp/vm/vm.cpp" "$root/hvpp/vm/bus.cpp" "$root/hvpp/vm/external_irq.cpp" "$root/hvpp/vm/exception_handler.cpp" "$root/hvpp/vm/devices/fw_devs.cpp" "$root/hvpp/vm/devices/legacy_isa.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root/hvpp/support/compact_trace.cpp" "$root/hvpp/support/diag.cpp" "$root/hvpp/vm/devices/pic/masked.cpp" "$root/hvpp/vm/devices/pic/master.cpp" "$root/hvpp/vm/devices/pic/pic_master_04_glue.cpp" "$root/hvpp/vm/devices/pit/channel0.cpp" "$root/hvpp/vm/devices/uart/model.cpp" "$root/hvpp/vm/devices/uart/runtime.cpp" "$root/hvpp/vm/guest_control.cpp" "$root/hvpp/vm/irq/virq.cpp" "$root/hvpp/vm/irq/vlapic.cpp" "$root/hvpp/vm/irq/vtimer.cpp" "$root/hvpp/vm/nested/orchestrator.cpp" "$root/hvpp/vm/vcpu/events.cpp" "$root/hvpp/vm/vcpu/vcpu.cpp" "$root/hvpp/vm/vmem/guest_access.cpp" "$root/hvpp/vm/vmem/vmem.cpp" "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp"; do
-    out="$tmp/$(basename "$f" .cpp)_$(printf '%s' "$f" | cksum | awk '{print $1}').o"
+
+for h in $VM_FROZEN_C_HEADERS; do
+    printf '#include "%s"\n' "$h" > "$tmp/hdr.c"
+    ${CC:-gcc} $CFLAGS_FS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" -fsyntax-only "$tmp/hdr.c"
+done
+for h in $VM_FROZEN_C_HEADERS $VM_FROZEN_CXX_HEADERS; do
+    printf '#include "%s"\n' "$h" > "$tmp/hdr.cpp"
+    ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" -fsyntax-only "$tmp/hdr.cpp"
+done
+
+printf '#include "krnl/hv_host_runtime.hpp"\n' > "$tmp/host_rt.cpp"
+${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
+${CXX:-g++} $FLAGS -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
+${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
+
+${CC:-gcc} -std=c11 -I"$root/krnl" -I"$root/hv" -I"$root/hvpp" -Wall -Wextra -Werror -fsyntax-only "$root/krnl/host-tests/pit0.c"
+
+# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 27 vm + support + mach TUs).
+obj_idx=0
+while IFS= read -r f; do
+    obj_idx=$((obj_idx + 1))
+    out="$tmp/cxx_${obj_idx}.o"
     ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
-    if readelf -S "$out" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
-        echo "FAIL: $f emitted static constructor/destructor section" >&2
-        exit 1
-    fi
-    if nm -u "$out" | grep -qE '__cxa|_Unwind|__gxx|_Znwm|_ZdlP'; then
-        echo "FAIL: $f imported C++ runtime helper" >&2
-        exit 1
-    fi
-done
+    sec_out="$tmp/readelf.out"
+    readelf -S "$out" > "$sec_out"
+    assert_grep_no_match \
+        "$f emitted static constructor/destructor section" \
+        -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
+    nm_out="$tmp/nm.out"
+    nm -u "$out" > "$nm_out"
+    assert_grep_no_match \
+        "$f imported C++ runtime helper" \
+        -qE '__cxa|_Unwind|__gxx|_Znwm|_ZdlP' "$nm_out"
+done < "$tmp/fs_cxx.manifest"
 
-for s in $(find "$root/hvpp/hv" -name '*.S' | sort); do
-    out="$tmp/$(basename "$s" .S)_$(printf '%s' "$s" | cksum | awk '{print $1}').o"
+asm_idx=0
+while IFS= read -r s; do
+    asm_idx=$((asm_idx + 1))
+    out="$tmp/asm_${asm_idx}.o"
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
-done
+done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 4-layer freestanding O2): PASS"
+echo "arch_closure (self-contained hv + 27 VM TUs + 19 frozen VM headers + forward-compile + freestanding O2): PASS"

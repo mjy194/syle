@@ -27,8 +27,8 @@
 
 ### 2.2 静态依赖规则（现状 vs M1 目标）
 - **允许向下依赖**：`hvpp/hv/hv.hpp`（当前 `vcpu/vcpu.hpp:6` 使用）、`hvpp/hv/hv_types.hpp`、`hvpp/hv/hvcpu.hpp`、`hvpp/hv/hvmem.hpp`、`hvpp/hv/mmu.hpp`、`hvpp/hv/hvdev.hpp`（仅纯接口/值类型）。
-- **明文禁止**：`hvpp/hv/abi/*`、`hvpp/hv/host/*`（已退役，由 `hv/tests/arch_closure.sh:5–17` 明文禁止）、`hvpp/hv/{vmx,svm,native}/*`、`hvpp/vmm*`、`hvpp/mach/*`、`krnl/*`、全局单例、Guest OS 宏；严禁改名或建转发头规避。
-- **门禁现状与 M1 差异**：当前 `hv/tests/arch_closure.sh` 仅对 **3 个 VM TU**（`vmem/guest_access.cpp`、`devices/pt_device.cpp`、`nested/orchestrator.cpp`）执行 `-MM` 传递依赖检查，并在步骤 4 裸机编译 **22 个 VM TU**（`hvpp/CMakeLists.txt` 共 **27 个** VM 生产 TU，另有 `devices/acpi_tables.cpp`、`devices/virtio_blk/{backend,transport}.cpp`、`scheduler.cpp`、`vclock.cpp` 尚未纳入步骤 4）。此外，Windows CMake 构建仍通过 `syle_machine` 向 `syle_hv` 注入 `-DSYLE_WINDOWS_GUEST`（`cmake/uefi_runtime.cmake:88–96`、`hv/CMakeLists.txt:2–4`），因此 M1 须区分“源码不引用 OS 宏”与“编译命令不注入 OS 宏”。**M1 退出前**须拆分为两项独立可执行的检查：(a) **VM 反向依赖禁令与裸机编译检查**：对全部 **27 个 VM 生产 TU** 与全部冻结 VM 头（区分 C11 与 C++20 适用语言）执行 `-MM` 传递依赖检查与裸机 `-O2` 编译，断言零 `hv/{vmx,svm,native}/`、`vmm`、`mach`、`krnl/` 依赖；(b) **上层正向编译检查**：对正向包含冻结 VM 头的宿主与测试入口（`krnl/hv_host_runtime.hpp`—其 `:7–9` 合法包含 `mach`/`vmm`，不套用 VM 反向依赖禁令—以及 `krnl/tests/`、`krnl/host-tests/`、`tests/virtio_ro/`、`hvpp/tests/`）单独验证正向编译通过。
+- **明文禁止**：`hvpp/hv/abi/*`、`hvpp/hv/host/*`（已退役，由 `hv/tests/arch_closure.sh` 明文禁止）、`hvpp/hv/{vmx,svm,native}/*`、`hvpp/vmm*`、`hvpp/mach/*`、`krnl/*`、全局单例、Guest OS 宏；严禁改名或建转发头规避。
+- **门禁现状（M1 已收口）**：`hv/tests/arch_closure.sh` 已拆分为两项独立可执行的检查：(a) **VM 反向依赖禁令与裸机编译检查**：直接从 `hvpp/CMakeLists.txt` 读取并校验全部 **27 个 VM 生产 TU** 与全部 **19 个冻结 VM 头**（5 个 C11 头同时过 C11/C++20，14 个 C++20 头过 C++20），执行 `-MM` 传递依赖检查（断言零 `hv/{vmx,svm,native}/`、`hvpp/vmm`、`hvpp/mach/`、`krnl/` 依赖）并对全部 27 个 VM TU 执行裸机 `-O2` 编译（零静态构造/运行时符号）；(b) **上层正向编译检查**：对 `krnl/hv_host_runtime.hpp`（其 `:7–9` 合法包含 `mach`/`vmm`，不套用 VM 反向依赖禁令）、5 个 C11 与 14 个 C++20 冻结 VM 头及 `krnl/host-tests/pit0.c` 单独验证正向编译通过（其余 `krnl/tests/`、`hvpp/tests/` 由对应 Host 合约脚本覆盖）。注：Windows CMake 构建仍通过 `syle_machine` 向 `syle_hv` 注入 `-DSYLE_WINDOWS_GUEST`（`cmake/uefi_runtime.cmake:88–96`、`hv/CMakeLists.txt:2–4`），本轮保持源码零 OS 宏引用、不改动构建宏注入。
 
 ## 3. 失败/回滚/重试状态机（现状事实与目标态）
 
@@ -67,33 +67,33 @@
 
 ## 4. `hvpp/vm/` 全部 116 个文件规范化扫描清单
 
-> 说明：本表通过**规范化 `#include` 路径解析 + 精确路径边界匹配**重扫仓库生成（已消除子串误报，并覆盖 `tests/`）。`experiments/` 历史快照不计入活跃引用（本次规范化扫描在 `experiments/` 中：`bus.cpp` (1 处), `guest_control.cpp` (1 处), `irq/virq.cpp` (1 处), `irq/vlapic.cpp` (1 处), `irq/vtimer.cpp` (1 处), `scheduler.cpp` (1 处), `vclock.cpp` (1 处), `vcpu/vcpu.cpp` (1 处), `vm.cpp` (1 处)）。标为**“零直接命中待核验”**的 25 个文件仅表示当前扫描无活跃直接引用，**不等于可直接删除**，须在对应里程碑逐项核验全配置构建与外部脚本后再处置。
+> 说明：本表通过**规范化 `#include` 路径解析 + 精确路径边界匹配**重扫仓库生成（已消除子串误报，并覆盖 `tests/`）。`experiments/` 历史快照不计入活跃引用（本次规范化扫描在 `experiments/` 中：`bus.cpp` (1 处), `guest_control.cpp` (1 处), `irq/virq.cpp` (1 处), `irq/vlapic.cpp` (1 处), `irq/vtimer.cpp` (1 处), `scheduler.cpp` (1 处), `vclock.cpp` (1 处), `vcpu/vcpu.cpp` (1 处), `vm.cpp` (1 处)）。原标为“零直接命中待核验”的 **25 个文件**经全仓逐项核验确认为零引用死文件，已在 **M1 退役删除**并纳入 `hv/tests/arch_closure.sh` 退役禁止列表（`hvpp/vm/` 现存 **91 个**活跃文件；下表保留 116 行审计台账）。
 
 ### 4.1 顶层容器、调度、时钟与控制（26 个文件）
 
 | 文件 | 构建入口 | 生产/VM 内调用方 | 活跃测试引用 | 目标动作与说明 | 阶段 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ap_instruction_route.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `bsp_clock.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `ap_instruction_route.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `bsp_clock.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `bus.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh` | **保留核心**：非拥有型统一 syle::bus 实现 | M2 |
 | `bus.hpp` | 无 | `hvpp/vm/bus_binding.hpp`, `hvpp/vm/devices/fw_devs.cpp`, 等4处 | `hvpp/tests/dev_bus.cpp` | **保留核心**：非拥有型统一 syle::bus 接口 | M2 |
 | `bus_binding.hpp` | 无 | `hvpp/vm/bus.cpp` | `hvpp/tests/dev_bus.cpp` | **合流收口**：合并入 bus.hpp 或收窄为 bus 唯一绑定头 | M2 |
-| `entry_adapters.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `entry_adapters.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `exception_handler.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **合流收口**：与 vcpu/exc_unit.hpp 合流（同步 hvpp/CMakeLists.txt） | M3 |
 | `exception_handler.h` | 无 | `hvpp/vm/exception_handler.cpp` | 无 | **合流收口**：与 vcpu/exc_unit.hpp 合流（先保兼容头再切调用方） | M3 |
 | `external_irq.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/linux_host_contracts.sh`, `krnl/tests/pic_master_04_glue.sh` | **合流收口**：与 vcpu/irq_router.{hpp,cpp} 合流（同步 hvpp/CMakeLists.txt） | M3 |
 | `external_irq.h` | 无 | `hvpp/vm/devices/pic/pic_master_04_glue.h`, `hvpp/vm/external_irq.cpp` | `hvpp/tests/vmm_mach.cpp`, `krnl/tests/linux_external_irq.c` | **合流收口**：与 vcpu/irq_router.{hpp,cpp} 合流 | M3 |
-| `firmware_routes.def` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `firmware_routes.def` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `guest_control.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh`, 等4处 | **评估收窄**：收窄实现（同步 hvpp/CMakeLists.txt 与 guest_control.sh） | M3 |
 | `guest_control.h` | 无 | `hvpp/vm/guest_control.cpp`, `hvpp/vm/scheduler.hpp`, 等4处 | `krnl/tests/guest_control.c`, `tests/virtio_ro/nmi_guard_path_test.c`, `tests/virtio_ro/nmi_probe_layout.c` | **评估收窄**：仅留 VM 控制值类型；须同步核对 krnl/tests 与 tests/virtio_ro 引用 | M3 |
 | `guest_wait.cpp` | 无 | 无 | `krnl/tests/guest_wait.sh` | **合流收口**：与 vcpu/idle_pol.hpp 合流（同步更新测试脚本） | M3 |
 | `guest_wait.h` | 无 | `hvpp/vm/devices/pic/pic04_runtime.h`, `hvpp/vm/guest_wait.cpp` | `krnl/host-tests/guest_wait.c` | **合流收口**：与 vcpu/idle_pol.hpp / scheduler 合流（保 krnl/tests/guest_wait.sh） | M3 |
-| `l1_latency_monitor.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `l1_latency_monitor.h` | 无 | `hvpp/vm/l1_latency_monitor.cpp` | 无 | **归位/保留**：归入 nested 或纯统计辅助（零宿主依赖） | M3 |
-| `legacy_disk_runtime.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `l1_latency_monitor.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `l1_latency_monitor.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **归位/保留**：归入 nested 或纯统计辅助（零宿主依赖） | M3 |
+| `legacy_disk_runtime.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `scheduler.cpp` | `hvpp/CMakeLists.txt` | 无 | `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh`, `tests/virtio_ro/managed_bounded_controller.sh`, 等7处 | **保留核心**：vCPU 轮次调度器实现 | M3 |
 | `scheduler.hpp` | 无 | `hvpp/vm/scheduler.cpp`, `hvpp/vm/vm.hpp` | 无 | **保留核心**：vCPU 轮次调度器接口 | M3 |
-| `uefi_control_state.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `uefi_control_state.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `vclock.cpp` | `hvpp/CMakeLists.txt` | 无 | `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh`, `tests/virtio_ro/nmi_guard_candidate.sh` | **保留核心**：独立职责域 syle::vclock 实现 | M3 |
 | `vclock.hpp` | 无 | `hvpp/vm/vclock.cpp`, `hvpp/vm/vm.hpp` | 无 | **保留核心**：独立职责域 syle::vclock 接口 | M3 |
 | `vm.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh`, 等8处 | **保留核心**：syle::vm 主容器实现 | M1/M3 |
@@ -104,20 +104,20 @@
 
 | 文件 | 构建入口 | 生产/VM 内调用方 | 活跃测试引用 | 目标动作与说明 | 阶段 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `vcpu/cpu_commit.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `vcpu/cpu_commit.h` | 无 | `hvpp/vm/vcpu/cpu_commit.cpp`, `hvpp/vm/vcpu/microcode_model.cpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
-| `vcpu/cpu_model.hpp` | 无 | `hvpp/vm/vcpu/policy.cpp`, `hvpp/vm/vcpu/vcpu.hpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
+| `vcpu/cpu_commit.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `vcpu/cpu_commit.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
+| `vcpu/cpu_model.hpp` | 无 | `hvpp/vm/vcpu/vcpu.hpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
 | `vcpu/events.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **保留核心**：syle::vcpu 域核心文件 | M3 |
 | `vcpu/events.h` | 无 | `hvpp/vm/exception_handler.h`, `hvpp/vm/vcpu/events.cpp` | `hvpp/tests/vmm_mach.cpp` | **保留核心**：syle::vcpu 域核心文件 | M3 |
 | `vcpu/exc_unit.hpp` | 无 | `hvpp/vm/vcpu/idle_pol.hpp`, `hvpp/vm/vcpu/vcpu.hpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
-| `vcpu/firmware_gp_history.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `vcpu/firmware_gp_history.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `vcpu/idle_pol.hpp` | 无 | `hvpp/vm/vcpu/vcpu.hpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
-| `vcpu/instructions.h` | 无 | `hvpp/vm/ap_instruction_route.h`, `hvpp/vm/devices/pio_router.h` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
-| `vcpu/irq_router.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `vcpu/irq_router.hpp` | 无 | `hvpp/vm/vcpu/irq_router.cpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
-| `vcpu/microcode_model.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `vcpu/microcode_model.h` | 无 | `hvpp/vm/vcpu/microcode_model.cpp` | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
-| `vcpu/policy.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `vcpu/instructions.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
+| `vcpu/irq_router.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `vcpu/irq_router.hpp` | 无 | 无（原引用方已于 M1 退役） | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
+| `vcpu/microcode_model.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `vcpu/microcode_model.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
+| `vcpu/policy.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `vcpu/policy.h` | 无 | `hvpp/vm/vcpu/cpu_commit.h`, `hvpp/vm/vcpu/microcode_model.h`, 等3处 | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
 | `vcpu/vcpu.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh` | **保留核心**：syle::vcpu 域核心文件 | M3 |
 | `vcpu/vcpu.hpp` | 无 | `hvpp/vm/nested/orchestrator.hpp`, `hvpp/vm/vcpu/vcpu.cpp`, 等4处 | 无 | **保留核心**：syle::vcpu 域核心文件 | M3 |
@@ -136,11 +136,11 @@
 | `nested/orchestrator.hpp` | 无 | `krnl/hv_host_nested.cpp`, `hvpp/vm/nested/orchestrator.cpp` | 无 | **保留核心**：独立职责域 syle::nested::orchestrator（零 hv/vmx/* 依赖） | M1 |
 | `vmem/guest_access.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **保留核心**：syle::vmem 域核心文件 | M1 |
 | `vmem/guest_access.hpp` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/vmem/guest_access.cpp` | 无 | **保留核心**：syle::vmem 域核心文件 | M1 |
-| `vmem/instruction_fetch.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `vmem/instruction_fetch.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `vmem/mem_region.hpp` | 无 | `hvpp/vm/vmem/vmem.hpp` | 无 | **保留核心**：syle::vmem 域核心文件 | M1 |
 | `vmem/vmem.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **保留核心**：syle::vmem 域核心文件 | M1 |
 | `vmem/vmem.hpp` | 无 | `hvpp/vm/vcpu/vcpu.hpp`, `hvpp/vm/vm.hpp`, 等4处 | `hvpp/tests/ept_regions.cpp` | **保留核心**：syle::vmem 域核心文件 | M1 |
-| `vmem/vmem_ad.hpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `vmem/vmem_ad.hpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 
 ### 4.4 虚拟设备与总线适配（58 个文件）
 
@@ -149,16 +149,16 @@
 | `devices/acpi_tables.cpp` | `hvpp/CMakeLists.txt` | 无 | 无 | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
 | `devices/acpi_tables.h` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/devices/acpi_tables.cpp`, 等3处 | 无 | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
 | `devices/dev_ops.hpp` | 无 | `hvpp/vm/bus.hpp`, `hvpp/vm/devices/fw_devs.hpp` | 无 | **保留核心**：统一 vdev 接口契约 | M2 |
-| `devices/disk_exit_adapter.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/firmware_fwcfg.h` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/devices/fwcfg_state.h` | `krnl/tests/firmware_fwcfg.c`, `krnl/tests/firmware_fwcfg_no_blobs.c` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
+| `devices/disk_exit_adapter.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/firmware_fwcfg.h` | 无 | `krnl/hv_host_runtime.hpp` | `krnl/tests/firmware_fwcfg.c`, `krnl/tests/firmware_fwcfg_no_blobs.c` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
 | `devices/fw_devs.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
 | `devices/fw_devs.hpp` | 无 | `hvpp/mach/mach.cpp`, `krnl/hv_host_runtime.hpp`, 等3处 | `hvpp/tests/dev_bus.cpp` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
-| `devices/fwcfg_state.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/legacy_adapters.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/legacy_dispatch.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `devices/fwcfg_state.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/legacy_adapters.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/legacy_dispatch.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/legacy_isa.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **合流收口**：保留纯 ISA 实现（同步 hvpp/CMakeLists.txt 与测试） | M4 |
 | `devices/legacy_isa.h` | 无 | `hvpp/vm/devices/legacy_isa.cpp`, `hvpp/vm/devices/pio_adapters.h` | `krnl/host-tests/linux_pic04_uart_clock.c`, `krnl/tests/linux_host_clock_domain.c` | **合流收口**：保留纯 ISA 辅助，去 legacy 命名并同步测试 | M4 |
-| `devices/legacy_runtime.h` | 无 | `hvpp/vm/devices/legacy_dispatch.h`, `hvpp/vm/devices/pio_router.h` | 无 | **合流收口**：被 vm 内部引用；随 M2/M4 设备收口吸收 | M4 |
+| `devices/legacy_runtime.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **合流收口**：被 vm 内部引用；随 M2/M4 设备收口吸收 | M4 |
 | `devices/linux_port80.h` | 无 | 无 | `krnl/host-tests/linux_port80.c` | **清理更名**：仅测试引用；去 OS 命名并同步更新测试 | M4 |
 | `devices/pci_pt_access.h` | 无 | 无 | `krnl/tests/pci_pt_string.c` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
 | `devices/pci_pt_mapping.cpp` | 无 | 无 | `krnl/tests/pci_pt.sh` | **保留核心**：pci_pt_mapping 实现（pci_pt.sh） | 已收口 |
@@ -168,32 +168,32 @@
 | `devices/pic/masked.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pic/masked.cpp`, 等3处 | `hvpp/tests/vmm_mach.cpp`, `krnl/tests/firmware_pic_mask.c` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/master.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pic_irq5.sh`, `krnl/tests/pic_master_04.sh`, 等4处 | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/master.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pic/master.cpp`, 等3处 | `krnl/host-tests/pic_master_04.c`, `krnl/tests/pic_irq5.c` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
-| `devices/pic/pic04_runtime.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/pic/pic04_runtime.h` | 无 | `hvpp/vm/devices/pic/pic04_runtime.cpp` | 无 | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
+| `devices/pic/pic04_runtime.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/pic/pic04_runtime.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/pic_master_04_glue.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pic_master_04_glue.sh` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/pic_master_04_glue.h` | 无 | `hvpp/vm/devices/pic/pic04_runtime.h`, `hvpp/vm/devices/pic/pic_master_04_glue.cpp` | `krnl/host-tests/pic_master_04_glue.c` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pio_adapters.h` | 无 | 无 | `krnl/host-tests/linux_pic04_uart_clock.c`, `krnl/host-tests/linux_pic_mask_dispatch.c`, `krnl/host-tests/linux_pit2.c`, 等8处 | **迁移后退役**：仅测试引用；迁移测试至 bus/vdev 后退役 | M2 |
 | `devices/pio_retire.hpp` | 无 | 无 | `hvpp/tests/pio_retire.cpp` | **保留核心**：两阶段字节 PIO 退休契约（现状仅测试调用，M2 评估接入生产标量路径） | M2 |
-| `devices/pio_router.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `devices/pio_router.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/pit/channel0.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pit0.sh` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pit/channel0.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pit/channel0.cpp` | `krnl/host-tests/pit0.c` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
-| `devices/pit/channel2.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/pit/channel2.h` | 无 | `hvpp/vm/devices/pio_adapters.h`, `hvpp/vm/devices/pit/channel2.cpp` | `krnl/host-tests/linux_pit2.c` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
+| `devices/pit/channel2.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/pit/channel2.h` | 无 | `hvpp/vm/devices/pio_adapters.h` | `krnl/host-tests/linux_pit2.c` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/ps2.h` | 无 | `hvpp/vm/devices/ps2_aux.h` | `krnl/tests/firmware_windows_ps2.c` | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
 | `devices/ps2_aux.h` | 无 | `hvpp/vm/devices/ps2_controller.h` | 无 | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
 | `devices/ps2_controller.h` | 无 | 无 | `krnl/tests/firmware_windows_ps2.c` | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
 | `devices/ps2_runtime.h` | 无 | 无 | `krnl/tests/firmware_windows_ps2.c` | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
 | `devices/pt_device.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pci_pt.sh` | **已收口保留**：纯 PCI 直通设备实现（hvpp/CMakeLists.txt + pci_pt.sh） | 已收口 |
 | `devices/pt_device.hpp` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/devices/pt_device.cpp` | `hvpp/tests/pt_device.cpp` | **已收口保留**：纯 PCI 直通设备模型（冻结接口，已验证 1/2/4/8B BAR 与 MSI-X 表洞） | 已收口 |
-| `devices/ramfb_config.h` | 无 | `hvpp/vm/devices/fwcfg_state.h` | 无 | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
-| `devices/retiring_io.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/rtc.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `devices/ramfb_config.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
+| `devices/retiring_io.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/rtc.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/uart/model.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/linux_host_contracts.sh` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/uart/model.h` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/devices/pci_serial.h`, 等5处 | `krnl/tests/linux_uart.c` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/uart/runtime.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/uart/runtime.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pio_adapters.h`, 等4处 | `krnl/tests/linux_uart_runtime.c` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/uart/runtime_internal.h` | 无 | `hvpp/vm/devices/uart/runtime.cpp` | 无 | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
-| `devices/virtio_blk/access.h` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
+| `devices/virtio_blk/access.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/virtio_blk/backend.cpp` | `hvpp/CMakeLists.txt` | 无 | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
 | `devices/virtio_blk/backend.h` | 无 | `hvpp/vm/devices/virtio_blk/backend.cpp`, `hvpp/vm/devices/virtio_blk/rw_backend.h`, 等3处 | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
 | `devices/virtio_blk/rw_backend.cpp` | 无 | 无 | `krnl/tests/virtio_rw.sh` | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
@@ -202,8 +202,8 @@
 | `devices/virtio_blk/rw_transport.h` | 无 | `hvpp/vm/devices/virtio_blk/rw_transport.cpp`, `hvpp/vm/devices/virtio_blk/work.h` | `krnl/tests/virtio_rw.c` | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
 | `devices/virtio_blk/transport.cpp` | `hvpp/CMakeLists.txt` | 无 | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
 | `devices/virtio_blk/transport.h` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/devices/virtio_blk/transport.cpp` | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
-| `devices/virtio_blk/work.cpp` | 无 | 无 | 无 | **零直接命中待核验**：规范化扫描无活跃直接引用（不等于可直接删除；须在对应里程碑逐项核验全配置构建与脚本后再决定保留或退役） | M1/待核验 |
-| `devices/virtio_blk/work.h` | 无 | `hvpp/vm/devices/virtio_blk/work.cpp` | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
+| `devices/virtio_blk/work.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
+| `devices/virtio_blk/work.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
 
 ## 5. M1 开工前置冻结项与分阶段里程碑（退出标准）
 
@@ -219,7 +219,7 @@
   - 退出标准：以下可执行门禁矩阵零行为变更全绿，且 Dot 独立静审通过后快进推送：
     1. **CMake/GNU-EFI**：4 个公开预设（`CMakePresets.json`：`linux-default`、`linux-nested`、`windows-4vcpu-nested`、`runtime-smp-nested`）+ 显式 `-D` 非预设配置（含真 Runtime OFF + M2 OFF `-DSYLE_UEFI_RUNTIME=OFF -DSYLE_M2=OFF`、`-DSYLE_UEFI_RUNTIME=ON -DKERNEL_DEBUG=ON -DNESTED=ON`、`-DSYLE_UEFI_RUNTIME=ON -DWINDOWS=OFF -DHOST_PARALLEL=ON`；均需 GNU-EFI 路径，`SYLE_UEFI_RUNTIME=ON` 配置另需匹配的 OVMF 输入）；
     2. **Make**：从仓库根执行 `make -C efi -f ../experiments/efi-make/Makefile all smoke faults ring3`（保留 `linux-first-exit-recovery`、`managed-guest` 豁免）；
-    3. **Host 合约与架构测试**：`sh krnl/tests/linux_host_contracts.sh`（聚合 `hv/tests/arch_closure.sh`、`hv/tests/hv_core_design.sh`、19 个 `krnl/tests/*.sh` 含 `pci_pt.sh`/`pit0.sh`、2 个 C-ABI 模型测试、4 个 `user/mgmt/tests/*.sh`、`guest/linux-baseline/test.sh`）+ 活跃 `tests/virtio_ro/` 脚本（如 `sh tests/virtio_ro/run.sh`）+ `hvpp/tests/` 单测（排除历史失效文件 `krnl/tests/firmware_boot_debug.c`、`firmware_windows_ps2.c`）；
+    3. **Host 合约与架构测试**：`sh krnl/tests/linux_host_contracts.sh`（聚合 `hv/tests/arch_closure.sh`、`hv/tests/hv_core_design.sh`、19 个 `krnl/tests/*.sh` 含 `pci_pt.sh`/`pit0.sh`、2 个 C-ABI 模型测试、4 个 `user/mgmt/tests/*.sh`、`guest/linux-baseline/test.sh`）+ `hvpp/tests/` 单测及 `tests/virtio_ro/` 下其余活跃独立脚本（如 `bounded_span.sh`；仅删除用户确认退役的 `tests/virtio_ro/run.sh`，并排除仍引用已退役头的历史失效入口 `krnl/tests/firmware_boot_debug.c`、`krnl/tests/firmware_windows_ps2.c`）；
     4. **QEMU 冒烟**：TCG/OVMF 硬门禁为 `smoke`（`efi/tests/smoke.sh`，退出码 33 及启动标记）与 `Ring3-0`（`efi/tests/ring3.sh` 首项 `ring3-0`，退出码 33；完整 `efi/tests/ring3.sh` 中的 `ring3-1..4` 仅作按需扩展，不纳入本次冻结硬门禁；LSan 因默认 `detect_leaks=0` 与真实硬件项仍单列为未验证）。
 - **M2（`bus`、`vdev` 与 I/O 提交边界收口）**：
   - 范围：按 §3.3 区分标量 PIO、字符串 PIO、MMIO、PCI 配置的提交/重试语义；迁移 `pio_adapters.h` 测试并退役重复路由壳；补齐 `bus` 多步注册回滚、`try_close_all` 失败保留重试及 `pio_retire` 失败锁存 ASan/UBSan 故障单测。

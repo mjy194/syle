@@ -68,20 +68,20 @@ krnl/hv_host_* ──▶ hvpp/mach/ ──▶ hvpp/vmm ──▶ hvpp/vm/ ──
   - For lifecycle/rollback changes, self-audit the entire `fail -> quarantine -> out-of-order retry -> full-capacity re-create` chain and add a focused ASan/UBSan fault-injection test before review.
   - Land changes at clean milestones rather than accumulating 30+ chained incremental patches; validate handoffs against the remote baseline's derived tree hash.
 
-## 4. Verification Evidence Boundaries (Snapshot: `hv_refactor` `8656aa87`)
+## 4. Verification Evidence Boundaries (Snapshot: `hv_refactor` post-M1)
 
 Always report the three evidence tiers separately and never overclaim untested tiers:
 
 1. **Structural & Freestanding Evidence** (applies to `hvpp/` and `krnl/hv_host_*.cpp`; excludes `hvpp/docs/`):
    - `git diff --check`
-   - `sh hv/tests/arch_closure.sh` (retired-path ban, upward-include ban in `hvpp/hv/`, transitive `-MM` check on `mach/{mach,umach}.cpp`, 3 sampled VM TUs `guest_access.cpp`/`pt_device.cpp`/`orchestrator.cpp`, and 4 non-VMX `krnl/hv_host_*.cpp` TUs, plus freestanding `-O2` compile across 22 sampled VM TUs and core `hv`/`vmm`/`mach` TUs with zero static constructors/runtime helpers).
+   - `sh hv/tests/arch_closure.sh` (retired-path ban including 25 M1-retired dead VM files, upward-include ban in `hvpp/hv/`, transitive `-MM` reverse-dep ban on `mach/{mach,umach}.cpp`, 4 non-VMX `krnl/hv_host_*.cpp` TUs, all **27 VM production TUs** from `hvpp/CMakeLists.txt`, and all **19 frozen VM headers** with `hv/{vmx,svm,native}/`, `hvpp/vmm`, `hvpp/mach/`, and `krnl/` banned; separate upper-layer forward-compile checks on `krnl/hv_host_runtime.hpp`, frozen C11/C++20 VM headers, and `krnl/host-tests/pit0.c`; plus freestanding `-O2` compile across all **27 VM production TUs** and core `hv`/`vmm`/`support`/`mach` TUs with zero static constructors/runtime helpers).
    - `-DSYLE_KERNEL` compile at `-O1` and `-O2` + `ld -r` across kernel-linked TUs.
 2. **Software Test Evidence** (Host + remote CMake/GNU-EFI/QEMU):
    - Local host suites: `sh hv/tests/hv_core_design.sh`, `sh krnl/tests/pci_pt.sh`, plus milestone-specific ASan/UBSan fault-injection tests.
    - Remote CI / Dot full gates:
      - **CMake/GNU-EFI**: all 4 public presets in `CMakePresets.json` (`linux-default`, `linux-nested`, `windows-4vcpu-nested`, `runtime-smp-nested`) plus explicit `-D` non-preset builds covering true Runtime OFF + M2 OFF (`-DSYLE_UEFI_RUNTIME=OFF -DSYLE_M2=OFF`), `-DSYLE_UEFI_RUNTIME=ON -DKERNEL_DEBUG=ON -DNESTED=ON`, and `-DSYLE_UEFI_RUNTIME=ON -DWINDOWS=OFF -DHOST_PARALLEL=ON` (GNU-EFI `EFI_PREFIX`/`EFI_INC`/`EFI_LIB` required; `SYLE_UEFI_RUNTIME=ON` profiles also require matching OVMF inputs).
      - **Make**: `make -C efi -f ../experiments/efi-make/Makefile all smoke faults ring3` (run from repo root; the 4 `.PHONY` build targets; experimental targets `linux-first-exit-recovery` and `managed-guest` are explicitly exempted).
-     - **Host contracts & ASan/UBSan**: `sh krnl/tests/linux_host_contracts.sh` (aggregates `hv/tests/arch_closure.sh`, `hv/tests/hv_core_design.sh`, 19 `krnl/tests/*.sh` including `pci_pt.sh` and `pit0.sh` / `krnl/host-tests/pit0.c`, 2 C-ABI model tests, 4 `user/mgmt/tests/*.sh`, and `guest/linux-baseline/test.sh`), plus active `tests/virtio_ro/` scripts (e.g., `sh tests/virtio_ro/run.sh`) and milestone `hvpp/tests/` fault-injection suites (legacy `krnl/tests/firmware_boot_debug.c` and `krnl/tests/firmware_windows_ps2.c` still reference retired headers and are outside active gates).
+     - **Host contracts & ASan/UBSan**: `sh krnl/tests/linux_host_contracts.sh` (aggregates `hv/tests/arch_closure.sh`, `hv/tests/hv_core_design.sh`, 19 `krnl/tests/*.sh` including `pci_pt.sh` and `pit0.sh` / `krnl/host-tests/pit0.c`, 2 C-ABI model tests, 4 `user/mgmt/tests/*.sh`, and `guest/linux-baseline/test.sh`), plus `hvpp/tests/` unit/fault-injection suites plus active standalone scripts under `tests/virtio_ro/` (e.g., `bounded_span.sh`; obsolete `tests/virtio_ro/run.sh` was retired in M1, and legacy `krnl/tests/firmware_boot_debug.c` and `krnl/tests/firmware_windows_ps2.c` remain outside active hard gates).
      - **QEMU**: TCG/OVMF hard gates are `smoke` (via `efi/tests/smoke.sh`, expects QEMU exit 33 + boot markers) and `Ring3-0` (first case of `efi/tests/ring3.sh`, `ring3-0` expecting QEMU exit 33; `ring3-1..4` in full `efi/tests/ring3.sh` are optional on-demand checks, not frozen hard gates).
    - **Untested Host Software Checks**: **LSan** is not yet verified (default host scripts run with `ASAN_OPTIONS=detect_leaks=0`).
 3. **Real Hardware Evidence (Currently Unverified)**:
