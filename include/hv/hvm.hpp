@@ -5,13 +5,14 @@
 namespace syle {
 
     class vm;
+    class vmem;
     class hv;
     class hvcpu;
     class hv_mmu;
     struct hv_mmu_ops;
     namespace detail {
         class aperture_gate;
-        class memory_breakpoints;
+        class aperture_edit;
     }
 
     /* One Guest's managed Stage-2 domain and CPU membership. Construct in host
@@ -44,10 +45,17 @@ namespace syle {
 
                 private:
                     friend class hv_mmu;
+                    friend class hvm;
+                    friend class vmem;
                     using valid_fn = bool (*)(const void *, uint64_t) noexcept;
                     memory_view(void *ctx, const hv_mmu_ops *ops, valid_fn valid, uint64_t token) noexcept
                         : _ctx(ctx), _ops(ops), _valid(valid), _token(token) {}
                     [[nodiscard]] hv_mmu raw() const noexcept;
+                    // Keep HVM policy pinned throughout the VM topology edit.
+                    [[nodiscard]] detail::aperture_edit hold_topology_edit() const noexcept;
+                    [[nodiscard]] bool permits_mapping(const detail::aperture_edit &edit,
+                                                       uint64_t gpa, uint64_t size) const noexcept;
+                    const hvm *_topology_owner{};
                     void *_ctx{};
                     const hv_mmu_ops *_ops{};
                     valid_fn _valid{};
@@ -107,7 +115,6 @@ namespace syle {
             [[nodiscard]] state_type &state() noexcept;
             [[nodiscard]] const state_type &state() const noexcept;
             [[nodiscard]] detail::aperture_gate &membership_gate() const noexcept;
-            [[nodiscard]] const detail::memory_breakpoints *breakpoint_collection_locked() const noexcept;
             // Bounded heapless x64 storage at the existing HVM footprint.
             alignas(64) std::byte _state_storage[271168];
     };

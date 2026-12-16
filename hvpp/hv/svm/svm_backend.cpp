@@ -1,5 +1,5 @@
 #include "svm_backend.hpp"
-#include "../detail/cpu_probe.hpp"
+#include "../native/cpu_probe.hpp"
 
 namespace syle::svm {
 

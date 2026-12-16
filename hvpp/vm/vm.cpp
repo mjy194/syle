@@ -196,7 +196,6 @@ namespace syle {
             return false;
         auto &mem = _memory.construct(mmu, _regions, 512, machine);
         mem._aperture = &_aperture_gate;
-        mem._breakpoints = breakpoint_client ? domain.breakpoint_collection_locked() : nullptr;
         _domain = &domain;
         return true;
     }

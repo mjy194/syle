@@ -10,6 +10,7 @@ namespace syle {
     class hvm;
     struct hv_nested_l2_config;
     class vcpu;
+    struct nested_vcpu_orchestrator;
     namespace detail {
         class aperture_edit;
         class memory_breakpoints;
@@ -211,6 +212,33 @@ namespace syle {
         private:
             friend class hvm;
             friend class vcpu;
+            friend struct nested_vcpu_orchestrator;
+
+            // Private nested-entry seam: the VM supplies its already-bound
+            // reader and clock. VMX interprets and applies the entry state.
+            struct nested_entry_source {
+                    const void *context;
+                    bool (*peek)(const void *, uint32_t field, uint64_t &value) noexcept;
+                    uint64_t (*current_gpa)(const void *) noexcept;
+            };
+            struct nested_entry_clock {
+                    bool &armed;
+                    uint64_t &deadline;
+                    bool enabled;
+                    bool extended;
+                    uint32_t shift;
+                    uint64_t (*read)() noexcept;
+                    bool (*remaining)(bool extended, bool enabled, uint64_t deadline, uint64_t now,
+                                      uint64_t &ticks) noexcept;
+            };
+
+            [[nodiscard]] hv_status prepare_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs,
+                                                          const hv_sregs &sregs, const nested_entry_source &source,
+                                                          const nested_entry_clock &clock) noexcept;
+            [[nodiscard]] hv_status resume_timed_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs,
+                                                               const hv_sregs &sregs, uint32_t activity,
+                                                               uint32_t interruptibility, uint64_t ticks,
+                                                               const nested_entry_source &source) noexcept;
             [[nodiscard]] detail::aperture_edit hold_breakpoint_step() const noexcept;
             alignas(8) std::byte _io_storage[32];
             const hvm *_domain{};

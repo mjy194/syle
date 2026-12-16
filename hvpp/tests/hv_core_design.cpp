@@ -1,11 +1,12 @@
 #include <cassert>
 #include "../hv/vmx/nested/nested_vmx.h"
+#include "../hv/vmx/nested/l2_config.hpp"
 #include "../hv/vmx/nested/nested_ept_sparse.h"
 #include <cstdio>
 #include <cstring>
 
 #include <hv/hv.hpp>
-#include "../hv/detail/cpu_probe.hpp"
+#include "../hv/native/cpu_probe.hpp"
 #include "../hv/hvdev.hpp"
 struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_t *fault_slot{}; };
 #include "../hv/vmx/vmx_session.hpp"

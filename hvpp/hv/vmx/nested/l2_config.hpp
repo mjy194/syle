@@ -4,7 +4,7 @@
 
 namespace syle {
 
-    // Existing VMX backend / VM orchestrator bridge; not a consumer contract.
+    // Internal VMX entry state shared with the HV CPU adapter.
     struct hv_nested_l2_config {
             hv_gprs gprs{};
             hv_sregs sregs{};

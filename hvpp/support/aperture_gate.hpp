@@ -56,6 +56,7 @@ namespace syle::detail {
             aperture_edit(const aperture_edit &) = delete;
             aperture_edit &operator=(const aperture_edit &) = delete;
             [[nodiscard]] explicit operator bool() const noexcept { return _held; }
+            [[nodiscard]] bool holds(const aperture_gate *gate) const noexcept { return _held && _gate == gate; }
 
         private:
             aperture_gate *_gate;

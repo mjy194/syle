@@ -1,4 +1,4 @@
-#include "detail/hvmem.hpp"
+#include "hvm_storage.hpp"
 #include "detail/backend_contract.hpp"
 
 #include <hv/hv.hpp>

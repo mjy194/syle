@@ -5,7 +5,6 @@
 #include "mem_region.hpp"
 
 namespace syle {
-    namespace detail { class memory_breakpoints; }
     /* VM-owned GPA region inventory over a vendor-neutral hvm::memory_view (EPT or NPT). */
     class vmem final {
         public:
@@ -79,7 +78,6 @@ namespace syle {
 
             hvm::memory_view _mmu{};
             detail::aperture_gate *_aperture{};
-            const detail::memory_breakpoints *_breakpoints{};
             region_slot *_regions{};
             size_t _capacity{};
             bool _region_busy{}, _region_failed{}, _published{};

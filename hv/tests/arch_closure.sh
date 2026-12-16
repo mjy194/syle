@@ -277,8 +277,9 @@ for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp"; do
 done
 
 # All 27 VM production TUs must have ZERO direct or transitive dependency on
-# hv/{vmx,svm,native}/*, hvpp/vmm*, hvpp/mach/*, or krnl/*.
-VM_FORBIDDEN_DEP_RE='^(hvpp/hv/(vmx|svm|native)/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
+# private hvpp/hv/*, hvpp/vmm*, hvpp/mach/*, or krnl/*. Public HV
+# includes resolve under include/hv/, outside the private implementation.
+VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
 while IFS= read -r rel; do
     f="$root/hvpp/$rel"
     for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX"; do

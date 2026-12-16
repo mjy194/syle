@@ -3,6 +3,7 @@
 #include "vmx_probe.hpp"
 #include "vmx_session.hpp"
 #include "nested/nested_ept_sparse.h"
+#include "nested/l2_config.hpp"
 
 extern "C" {
 #include "hw/host.h"
@@ -3751,6 +3752,137 @@ namespace syle {
         }
 
     }  // namespace vmx
+
+    namespace {
+        template <typename Source>
+        void populate_l2_vmcs_controls(const Source &source, hv_nested_l2_config &cfg) noexcept {
+            uint64_t val = 0u;
+            if (source.peek(source.context, 0x4000u, val)) {
+                cfg.pin_controls = static_cast<uint32_t>(val);
+                cfg.has_controls = true;
+            }
+            if (source.peek(source.context, 0x4002u, val)) {
+                cfg.proc_controls = static_cast<uint32_t>(val);
+                cfg.has_controls = true;
+            }
+            if (source.peek(source.context, 0x401eu, val)) {
+                cfg.proc_controls2 = static_cast<uint32_t>(val);
+                cfg.has_controls = true;
+            }
+            if (source.peek(source.context, 0x400cu, val)) {
+                cfg.exit_controls = static_cast<uint32_t>(val);
+                cfg.has_controls = true;
+            }
+            if (source.peek(source.context, 0x4012u, val)) {
+                cfg.entry_controls = static_cast<uint32_t>(val);
+                cfg.has_controls = true;
+            }
+            if (source.peek(source.context, 0x4004u, val))
+                cfg.exception_bitmap = static_cast<uint32_t>(val);
+            if (source.peek(source.context, 0x6000u, val))
+                cfg.cr0_mask = val;
+            if (source.peek(source.context, 0x6002u, val))
+                cfg.cr4_mask = val;
+            if (source.peek(source.context, 0x6004u, val))
+                cfg.cr0_read_shadow = val;
+            else
+                cfg.cr0_read_shadow = cfg.sregs.cr0;
+            if (source.peek(source.context, 0x6006u, val))
+                cfg.cr4_read_shadow = val;
+            else
+                cfg.cr4_read_shadow = cfg.sregs.cr4;
+            if (source.peek(source.context, 0x201au, val) && val != 0u) {
+                cfg.eptp = val;
+                cfg.has_eptp = true;
+            }
+        }
+
+    }  // namespace
+
+    hv_status hvcpu::prepare_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs, const hv_sregs &sregs,
+                                           const nested_entry_source &source,
+                                           const nested_entry_clock &clock) noexcept {
+        hv_nested_l2_config cfg{};
+        cfg.gprs = gprs;
+        cfg.sregs = sregs;
+        uint64_t val = 0u;
+        if (source.peek(source.context, 0x681eu, val)) cfg.gprs.rip = val;
+        if (source.peek(source.context, 0x681cu, val)) cfg.gprs.rsp = val;
+        if (source.peek(source.context, 0x6820u, val) && val != 0u) cfg.gprs.rflags = val | 0x2u;
+        if (source.peek(source.context, 0x6800u, val) && val != 0u) cfg.sregs.cr0 = val;
+        if (source.peek(source.context, 0x6802u, val) && val != 0u) cfg.sregs.cr3 = val;
+        if (source.peek(source.context, 0x6804u, val) && val != 0u) cfg.sregs.cr4 = val;
+        if (source.peek(source.context, 0x2806u, val)) cfg.sregs.efer = val;
+        if (source.peek(source.context, 0x681au, val)) cfg.sregs.dr7 = val;
+        if (source.peek(source.context, 0x482au, val)) cfg.sregs.sysenter_cs = static_cast<uint32_t>(val);
+        if (source.peek(source.context, 0x6824u, val)) cfg.sregs.sysenter_esp = val;
+        if (source.peek(source.context, 0x6826u, val)) cfg.sregs.sysenter_eip = val;
+        auto load_seg = [&](hv_seg &seg, uint32_t sel, uint32_t lim, uint32_t ar, uint32_t base) noexcept {
+            if (source.peek(source.context, sel, val)) seg.selector = static_cast<uint16_t>(val);
+            if (source.peek(source.context, lim, val)) seg.limit = static_cast<uint32_t>(val);
+            if (source.peek(source.context, ar, val) && val != 0u) seg.attr = static_cast<uint32_t>(val);
+            if (source.peek(source.context, base, val)) seg.base = val;
+        };
+        load_seg(cfg.sregs.es, 0x0800u, 0x4800u, 0x4814u, 0x6806u);
+        load_seg(cfg.sregs.cs, 0x0802u, 0x4802u, 0x4816u, 0x6808u);
+        load_seg(cfg.sregs.ss, 0x0804u, 0x4804u, 0x4818u, 0x680au);
+        load_seg(cfg.sregs.ds, 0x0806u, 0x4806u, 0x481au, 0x680cu);
+        load_seg(cfg.sregs.fs, 0x0808u, 0x4808u, 0x481cu, 0x680eu);
+        load_seg(cfg.sregs.gs, 0x080au, 0x480au, 0x481eu, 0x6810u);
+        load_seg(cfg.sregs.ldtr, 0x080cu, 0x480cu, 0x4820u, 0x6812u);
+        load_seg(cfg.sregs.tr, 0x080eu, 0x480eu, 0x4822u, 0x6814u);
+        if (source.peek(source.context, 0x6816u, val)) cfg.sregs.gdt_base = val;
+        if (source.peek(source.context, 0x4810u, val)) cfg.sregs.gdt_limit = static_cast<uint16_t>(val);
+        if (source.peek(source.context, 0x6818u, val)) cfg.sregs.idt_base = val;
+        if (source.peek(source.context, 0x4812u, val)) cfg.sregs.idt_limit = static_cast<uint16_t>(val);
+        populate_l2_vmcs_controls(source, cfg);
+        if (source.peek(source.context, 0x4826u, val)) cfg.activity_state = static_cast<uint32_t>(val);
+        if (source.peek(source.context, 0x4824u, val)) cfg.interruptibility = static_cast<uint32_t>(val);
+        if (source.peek(source.context, 0x4016u, val) && (val & (UINT64_C(1) << 31)) != 0u) {
+            cfg.entry_intr_info = static_cast<uint32_t>(val);
+            if (source.peek(source.context, 0x4018u, val)) cfg.entry_err_code = static_cast<uint32_t>(val);
+            if (source.peek(source.context, 0x401au, val)) cfg.entry_insn_len = static_cast<uint32_t>(val);
+            cfg.has_entry_intr = true;
+        }
+        clock.armed = false;
+        clock.deadline = 0u;
+        if (clock.enabled && clock.read && clock.remaining && (cfg.pin_controls & (UINT32_C(1) << 6)) != 0u) {
+            uint64_t l1_timer = 0u;
+            (void)source.peek(source.context, 0x482eu, l1_timer);
+            const uint64_t now_tsc = clock.read();
+            const uint64_t delta_tsc = (l1_timer & UINT64_C(0xffffffff)) << clock.shift;
+            clock.armed = true;
+            clock.deadline = (delta_tsc > UINT64_MAX - now_tsc) ? UINT64_MAX : (now_tsc + delta_tsc);
+            uint64_t ticks = 0u;
+            if (clock.remaining(clock.extended, true, clock.deadline, now_tsc, ticks)) {
+                cfg.preempt_timer = static_cast<uint32_t>(ticks);
+                cfg.has_preempt_timer = true;
+            }
+        }
+
+        const uint64_t l1_gpa = source.current_gpa(source.context);
+        const auto sync = sync_nested_l2_vmcs_config(l2_exec_pa, cfg);
+        return sync == hv_status::ok ? enter_nested_l2(l1_gpa, l2_exec_pa, false, 0u) : sync;
+    }
+
+    hv_status hvcpu::resume_timed_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs, const hv_sregs &sregs,
+                                                uint32_t activity, uint32_t interruptibility, uint64_t ticks,
+                                                const nested_entry_source &source) noexcept {
+        hv_nested_l2_config cfg{};
+        cfg.gprs = gprs;
+        cfg.sregs = sregs;
+        cfg.activity_state = activity;
+        cfg.interruptibility = interruptibility;
+        populate_l2_vmcs_controls(source, cfg);
+        cfg.preempt_timer = static_cast<uint32_t>(ticks);
+        cfg.has_preempt_timer = true;
+        const uint64_t l1_gpa = source.current_gpa(source.context);
+        const auto drain = drain_nested_l2();
+        if (drain != hv_status::ok)
+            return drain;
+        const auto sync = sync_nested_l2_vmcs_config(l2_exec_pa, cfg);
+        return sync == hv_status::ok ? enter_nested_l2(l1_gpa, l2_exec_pa, false, 0u) : sync;
+    }
 
 }  // namespace syle
 

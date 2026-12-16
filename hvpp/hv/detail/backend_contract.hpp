@@ -5,7 +5,17 @@
 #include <hv/hv_types.hpp>
 #include "../mmu.hpp"
 
+namespace syle { struct hv_nested_l2_config; }
+
 namespace syle::detail {
+
+    // A legacy backend can project the neutral registers without depending
+    // on the VMX entry-state layout. The returned references borrow cfg.
+    struct nested_l2_register_view {
+            const hv_gprs &gprs;
+            const hv_sregs &sregs;
+    };
+    [[nodiscard]] nested_l2_register_view nested_l2_registers(const hv_nested_l2_config &cfg) noexcept;
 
     /* Compile-time contract satisfied by concrete hardware backends (vmx::backend, svm::backend, mocks). */
     template <typename B>

@@ -4,10 +4,9 @@
 #include <new>
 #include <type_traits>
 #include "detail/backend_contract.hpp"
-#include "detail/hvcpu_slot.hpp"
-#include "detail/memory_breakpoints.hpp"
-#include "detail/scalar_io.hpp"
-#include "detail/nested_types.hpp"
+#include "hvm_storage.hpp"
+#include "hvcpu_scalar_io.hpp"
+#include "vmx/nested/l2_config.hpp"
 
 namespace syle {
 
@@ -61,6 +60,10 @@ namespace syle {
 
     const detail::scalar_io::retirement &hvcpu::io_state() const noexcept {
         return *__builtin_launder(reinterpret_cast<const detail::scalar_io::retirement *>(_io_storage));
+    }
+
+    detail::nested_l2_register_view detail::nested_l2_registers(const hv_nested_l2_config &cfg) noexcept {
+        return {cfg.gprs, cfg.sregs};
     }
 
     hv_status hvcpu::sync_nested_l2_vmcs(uint64_t l2_exec_vmcs_pa, const hv_gprs &gprs,
@@ -134,8 +137,14 @@ namespace syle {
         return state()._membership;
     }
 
-    const detail::memory_breakpoints *hvm::breakpoint_collection_locked() const noexcept {
-        return &state()._breakpoints;
+    detail::aperture_edit hvm::memory_view::hold_topology_edit() const noexcept {
+        return detail::aperture_edit(_topology_owner ? &_topology_owner->state()._breakpoints.gate() : nullptr);
+    }
+
+    bool hvm::memory_view::permits_mapping(const detail::aperture_edit &edit, uint64_t gpa,
+                                            uint64_t size) const noexcept {
+        const auto *policy = _topology_owner ? &_topology_owner->state()._breakpoints : nullptr;
+        return edit.holds(policy ? &policy->gate() : nullptr) && (!policy || !policy->overlaps(gpa, size));
     }
 
     hv_status hvm::init_memory(unsigned bits, const stage2_table_ops &tables,
@@ -190,6 +199,7 @@ namespace syle {
         state()._breakpoint_client = breakpoint_client;
         state()._borrower = &holder;
         out = internal;
+        out._topology_owner = breakpoint_client ? this : nullptr;
         return hv_status::ok;
     }
 

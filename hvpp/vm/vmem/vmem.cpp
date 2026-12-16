@@ -1,5 +1,4 @@
 #include "vmem.hpp"
-#include "../../hv/detail/memory_breakpoints.hpp"
 
 namespace syle {
     vmem::~vmem() noexcept {
@@ -80,8 +79,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         if (!_mmu.bound() || _mmu.closed() || _region_failed)
             return false;
@@ -100,7 +99,7 @@ namespace syle {
             (r.backing.kind == backing_kind::pages && !r.backing.resolve) ||
             (r.backing.cache_type && r.backing.kind != backing_kind::pages))
             return false;
-        if (r.backing.kind != backing_kind::trapped && _breakpoints && _breakpoints->overlaps(r.gpa, r.size))
+        if (r.backing.kind != backing_kind::trapped && !_mmu.permits_mapping(topology, r.gpa, r.size))
             return false;
         region_slot *free = nullptr;
         for (size_t i = 0; i < _capacity; ++i) {
@@ -185,8 +184,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         if (!_mmu.bound() || _region_failed)
             return false;
@@ -223,8 +222,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         if (!_mmu.bound() || _region_failed || !permissions(p))
             return false;
@@ -258,8 +257,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         if (!_mmu.bound() || _region_failed || !type(mtype))
             return false;
@@ -292,8 +291,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         if (_region_busy || _region_failed || !_mmu.can_edit())
             return false;
@@ -324,8 +323,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         return _mmu.bound() && !_region_busy && !_region_failed && _mmu.sync();
     }
@@ -334,8 +333,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         return _published = _mmu.bound() && !_region_busy && !_region_failed && _mmu.pub();
     }
@@ -344,8 +343,8 @@ namespace syle {
         detail::aperture_edit edit(_aperture);
         if (!edit)
             return false;
-        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
-        if (!bp_read)
+        const auto topology = _mmu.hold_topology_edit();
+        if (!topology)
             return false;
         if (!_mmu.bound())
             return false;

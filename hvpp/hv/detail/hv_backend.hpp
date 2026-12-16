@@ -7,10 +7,8 @@
 
 #include <hv/hv.hpp>
 #include "backend_contract.hpp"
-#include "hvcpu_slot.hpp"
-#include "memory_breakpoints.hpp"
-#include "scalar_io.hpp"
-#include "nested_types.hpp"
+#include "../hvm_storage.hpp"
+#include "../hvcpu_scalar_io.hpp"
 
 namespace syle::detail {
 
@@ -479,9 +477,10 @@ namespace syle::detail {
                     return hv_status::invalid_state;
                 if constexpr (has_cpu_nested_vmcs_config_ops<Backend>)
                     return Backend::cpu_nested_sync_l2_vmcs_config(_state, l2_exec_vmcs_pa, cfg);
-                else if constexpr (has_cpu_nested_vmcs_ops<Backend>)
-                    return Backend::cpu_nested_sync_l2_vmcs(_state, l2_exec_vmcs_pa, cfg.gprs, cfg.sregs);
-                else
+                else if constexpr (has_cpu_nested_vmcs_ops<Backend>) {
+                    const auto regs = nested_l2_registers(cfg);
+                    return Backend::cpu_nested_sync_l2_vmcs(_state, l2_exec_vmcs_pa, regs.gprs, regs.sregs);
+                } else
                     return hv_status::unsupported;
             }
 

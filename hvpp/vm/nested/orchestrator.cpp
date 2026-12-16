@@ -1,51 +1,8 @@
 #include "orchestrator.hpp"
-#include "../../hv/detail/nested_types.hpp"
 
 namespace syle {
 
     namespace {
-
-        void populate_l2_vmcs_controls(const nested_backend_ops &ops, hv_nested_l2_config &cfg) noexcept {
-            uint64_t val = 0u;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4000u, val)) {
-                cfg.pin_controls = static_cast<uint32_t>(val);
-                cfg.has_controls = true;
-            }
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4002u, val)) {
-                cfg.proc_controls = static_cast<uint32_t>(val);
-                cfg.has_controls = true;
-            }
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x401eu, val)) {
-                cfg.proc_controls2 = static_cast<uint32_t>(val);
-                cfg.has_controls = true;
-            }
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x400cu, val)) {
-                cfg.exit_controls = static_cast<uint32_t>(val);
-                cfg.has_controls = true;
-            }
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4012u, val)) {
-                cfg.entry_controls = static_cast<uint32_t>(val);
-                cfg.has_controls = true;
-            }
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4004u, val))
-                cfg.exception_bitmap = static_cast<uint32_t>(val);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6000u, val))
-                cfg.cr0_mask = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6002u, val))
-                cfg.cr4_mask = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6004u, val))
-                cfg.cr0_read_shadow = val;
-            else
-                cfg.cr0_read_shadow = cfg.sregs.cr0;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6006u, val))
-                cfg.cr4_read_shadow = val;
-            else
-                cfg.cr4_read_shadow = cfg.sregs.cr4;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x201au, val) && val != 0u) {
-                cfg.eptp = val;
-                cfg.has_eptp = true;
-            }
-        }
 
         bool map_vmx_exit_to_op(uint32_t raw_reason, nested_vmx_op &out_op) noexcept {
             switch (raw_reason) {
@@ -243,18 +200,10 @@ namespace syle {
                         uint32_t l2_act = 0u, l2_intr = 0u;
                         if (ops.preempt_ticks(ops.extended_profile, true, timer_deadline, now_tsc, ticks) &&
                             vc.hw()->get_nested_l2_state(l2_gprs, l2_sregs, &l2_act, &l2_intr) == hv_status::ok) {
-                            hv_nested_l2_config cfg{};
-                            cfg.gprs = l2_gprs;
-                            cfg.sregs = l2_sregs;
-                            cfg.activity_state = l2_act;
-                            cfg.interruptibility = l2_intr;
-                            populate_l2_vmcs_controls(ops, cfg);
-                            cfg.preempt_timer = static_cast<uint32_t>(ticks);
-                            cfg.has_preempt_timer = true;
-                            const uint64_t l1_gpa = ops.vmcs_current_gpa(ops.vmcs_ctx);
-                            if (vc.hw()->drain_nested_l2() == hv_status::ok &&
-                                vc.hw()->sync_nested_l2_vmcs_config(l2_vmcs_hpa, cfg) == hv_status::ok &&
-                                vc.hw()->enter_nested_l2(l1_gpa, l2_vmcs_hpa, false, 0u) == hv_status::ok) {
+                            const hvcpu::nested_entry_source source{ops.vmcs_ctx, ops.vmcs_peek,
+                                                                    ops.vmcs_current_gpa};
+                            if (vc.hw()->resume_timed_nested_entry(l2_vmcs_hpa, l2_gprs, l2_sregs,
+                                                                   l2_act, l2_intr, ticks, source) == hv_status::ok) {
                                 return exit_act::cont;
                             }
                         }
@@ -513,67 +462,10 @@ namespace syle {
                 *static_cast<uint32_t *>(l2_vmcs_va) = ops.read_vmcs_revision();
                 l2_vmcs_allocated = true;
             }
-            hv_nested_l2_config cfg{};
-            cfg.gprs = regs;
-            cfg.sregs = l1_sregs;
-            uint64_t val = 0u;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x681eu, val)) cfg.gprs.rip = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x681cu, val)) cfg.gprs.rsp = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6820u, val) && val != 0u) cfg.gprs.rflags = val | 0x2u;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6800u, val) && val != 0u) cfg.sregs.cr0 = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6802u, val) && val != 0u) cfg.sregs.cr3 = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6804u, val) && val != 0u) cfg.sregs.cr4 = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x2806u, val)) cfg.sregs.efer = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x681au, val)) cfg.sregs.dr7 = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x482au, val)) cfg.sregs.sysenter_cs = static_cast<uint32_t>(val);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6824u, val)) cfg.sregs.sysenter_esp = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6826u, val)) cfg.sregs.sysenter_eip = val;
-            auto load_seg = [&](hv_seg &seg, uint32_t sel, uint32_t lim, uint32_t ar, uint32_t base) noexcept {
-                if (ops.vmcs_peek(ops.vmcs_ctx, sel, val)) seg.selector = static_cast<uint16_t>(val);
-                if (ops.vmcs_peek(ops.vmcs_ctx, lim, val)) seg.limit = static_cast<uint32_t>(val);
-                if (ops.vmcs_peek(ops.vmcs_ctx, ar, val) && val != 0u) seg.attr = static_cast<uint32_t>(val);
-                if (ops.vmcs_peek(ops.vmcs_ctx, base, val)) seg.base = val;
-            };
-            load_seg(cfg.sregs.es, 0x0800u, 0x4800u, 0x4814u, 0x6806u);
-            load_seg(cfg.sregs.cs, 0x0802u, 0x4802u, 0x4816u, 0x6808u);
-            load_seg(cfg.sregs.ss, 0x0804u, 0x4804u, 0x4818u, 0x680au);
-            load_seg(cfg.sregs.ds, 0x0806u, 0x4806u, 0x481au, 0x680cu);
-            load_seg(cfg.sregs.fs, 0x0808u, 0x4808u, 0x481cu, 0x680eu);
-            load_seg(cfg.sregs.gs, 0x080au, 0x480au, 0x481eu, 0x6810u);
-            load_seg(cfg.sregs.ldtr, 0x080cu, 0x480cu, 0x4820u, 0x6812u);
-            load_seg(cfg.sregs.tr, 0x080eu, 0x480eu, 0x4822u, 0x6814u);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6816u, val)) cfg.sregs.gdt_base = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4810u, val)) cfg.sregs.gdt_limit = static_cast<uint16_t>(val);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6818u, val)) cfg.sregs.idt_base = val;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4812u, val)) cfg.sregs.idt_limit = static_cast<uint16_t>(val);
-            populate_l2_vmcs_controls(ops, cfg);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4826u, val)) cfg.activity_state = static_cast<uint32_t>(val);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4824u, val)) cfg.interruptibility = static_cast<uint32_t>(val);
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4016u, val) && (val & (UINT64_C(1) << 31)) != 0u) {
-                cfg.entry_intr_info = static_cast<uint32_t>(val);
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x4018u, val)) cfg.entry_err_code = static_cast<uint32_t>(val);
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x401au, val)) cfg.entry_insn_len = static_cast<uint32_t>(val);
-                cfg.has_entry_intr = true;
-            }
-            timer_enabled = false;
-            timer_deadline = 0u;
-            if (ops.vmx_timer && ops.read_tsc && ops.preempt_ticks && (cfg.pin_controls & (UINT32_C(1) << 6)) != 0u) {
-                uint64_t l1_timer = 0u;
-                (void)ops.vmcs_peek(ops.vmcs_ctx, 0x482eu, l1_timer);
-                const uint64_t now_tsc = ops.read_tsc();
-                const uint64_t delta_tsc = (l1_timer & UINT64_C(0xffffffff)) << ops.timer_shift;
-                timer_enabled = true;
-                timer_deadline = (delta_tsc > UINT64_MAX - now_tsc) ? UINT64_MAX : (now_tsc + delta_tsc);
-                uint64_t ticks = 0u;
-                if (ops.preempt_ticks(ops.extended_profile, true, timer_deadline, now_tsc, ticks)) {
-                    cfg.preempt_timer = static_cast<uint32_t>(ticks);
-                    cfg.has_preempt_timer = true;
-                }
-            }
-
-            const uint64_t l1_gpa = ops.vmcs_current_gpa(ops.vmcs_ctx);
-            if (vc.hw()->sync_nested_l2_vmcs_config(l2_vmcs_hpa, cfg) == hv_status::ok &&
-                vc.hw()->enter_nested_l2(l1_gpa, l2_vmcs_hpa, false, 0u) == hv_status::ok) {
+            const hvcpu::nested_entry_source source{ops.vmcs_ctx, ops.vmcs_peek, ops.vmcs_current_gpa};
+            const hvcpu::nested_entry_clock clock{timer_enabled, timer_deadline, ops.vmx_timer, ops.extended_profile,
+                                                 ops.timer_shift, ops.read_tsc, ops.preempt_ticks};
+            if (vc.hw()->prepare_nested_entry(l2_vmcs_hpa, regs, l1_sregs, source, clock) == hv_status::ok) {
                 entry_pending = true;
                 entry_saved_rflags = regs.rflags;
                 entry_insn_len = ex.insn_len;
