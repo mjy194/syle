@@ -78,10 +78,9 @@ ${CXX:-g++} $link_flags -I"$root/include" -c "$root/hvpp/hv/hvmem.cpp" -o "$tmp/
 ${CXX:-g++} $link_flags -I"$root/include" -c "$root/hvpp/hv/hv.cpp" -o "$tmp/hv.o"
 ${LD:-ld} --gc-sections -e syle_public_hvm_bound -o "$tmp/hvm_link.elf" "$tmp/hvm_link.o" "$tmp/hvmem.o" "$tmp/hv.o"
 
-# Keep checking typed backend declarations separately from the public consumers.
+# Compile the relocated private backend header first and on its own.
 cat > "$tmp/backend_contract.cpp" <<CPP
-#include <hv/hv.hpp>
-#include "$root/hvpp/hv/detail/backend_contract.hpp"
+#include "$root/hvpp/hv/backend/hv_backend.hpp"
 using namespace syle;
 struct incomplete_backend {};
 static_assert(!detail::hv_backend<incomplete_backend>);
