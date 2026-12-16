@@ -246,6 +246,10 @@ namespace syle::mach {
                     ok = false;
                 }
             }
+            g_rt.uart_staged = {};
+            g_rt.uart_stage_active = false;
+        g_rt.pci_cfg_addr_staged = 0u;
+        g_rt.pci_cfg_addr_stage_active = false;
             for (auto &p : g_rt.pending_pio)
                 p = {};
             for (auto &u : g_rt.ap_step_unconfirmed)
@@ -421,6 +425,10 @@ namespace syle::mach {
             }
 
             linux_uart_init(&g_rt.uart);
+            g_rt.uart_staged = {};
+            g_rt.uart_stage_active = false;
+        g_rt.pci_cfg_addr_staged = 0u;
+        g_rt.pci_cfg_addr_stage_active = false;
             if (!g_vmm->bus_devs().register_pio(0x3f8u, 8u, &g_rt.uart, &detail_rt::krnl_uart_ops())) {
                 (void)krnl_bridge_release_all(nullptr);
                 return false;
@@ -440,7 +448,9 @@ namespace syle::mach {
                 g_rt.virtio_disk.bar = 0xc000u;
                 g_rt.virtio_disk.command = 0x5u;
                 if (!g_rt.pci_cfg_registered) {
-                    if (!g_vmm->bus_devs().register_pio(0xcf8u, 8u, &g_rt, &detail_rt::krnl_pci_cfg_ops())) {
+                    if (!g_vmm->bus_devs().register_pio(0xcf8u, 4u, &g_rt, &detail_rt::krnl_pci_cfg_ops()) ||
+                        !g_vmm->bus_devs().register_pio(0xcfcu, 4u, &g_rt, &detail_rt::krnl_pci_cfg_data_ops())) {
+                        (void)g_vmm->bus_devs().unregister_pio(0xcf8u, 4u, &g_rt);
                         (void)krnl_bridge_release_all(nullptr);
                         return false;
                     }

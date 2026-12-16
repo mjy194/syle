@@ -229,6 +229,172 @@ int main() {
     assert(!b.mmio(UINT64_C(0xfee00000), 4u, false, val) && dev.mmio_calls == mmio_before + 1);
     assert(!b.pci_cfg(3u, 0u, 4u, false, val) && dev.pci_calls == pci_before + 1);
 
+    // 5. PCI config fail-closed boundary checks (invalid dev, width 8, misaligned, OOB, unregistered).
+    {
+        syle::bus pb;
+        mock_dev pdev{};
+        assert(pb.register_pci(2u, &pdev, &kMockOps));
+        uint64_t pval = 0x55aa1234u;
+        assert(!pb.pci_cfg(32u, 0u, 4u, false, pval) && pval == 0x55aa1234u);
+        assert(!pb.pci_cfg(2u, 0u, 8u, false, pval) && pval == 0x55aa1234u);
+        assert(!pb.pci_cfg(2u, 1u, 2u, false, pval) && pval == 0x55aa1234u);
+        assert(!pb.pci_cfg(2u, 2u, 4u, false, pval) && pval == 0x55aa1234u);
+        assert(!pb.pci_cfg(2u, 4094u, 4u, false, pval) && pval == 0x55aa1234u);
+        assert(!pb.pci_cfg(5u, 0u, 4u, false, pval) && pval == 0x55aa1234u);
+        assert(pdev.pci_calls == 0u);
+    }
+
+    // 6. Multi-step caller registration rollback on final-step conflict.
+    {
+        syle::bus rb;
+        mock_dev blocker{}, cand{};
+        assert(rb.register_pci(7u, &blocker, &kMockOps));
+        assert(rb.register_pio(0x600u, 4u, &cand, &kMockOps));
+        assert(rb.register_mmio(UINT64_C(0xfed10000), 0x1000u, &cand, &kMockOps));
+        assert(rb.register_device(&cand, &kMockOps));
+        if (!rb.register_pci(7u, &cand, &kMockOps)) {
+            assert(rb.unregister_device(&cand, &kMockOps));
+            assert(rb.unregister_mmio(UINT64_C(0xfed10000), 0x1000u, &cand));
+            assert(rb.unregister_pio(0x600u, 4u, &cand));
+        }
+        assert(rb.pio_count() == 0u && rb.mmio_count() == 0u && rb.device_count() == 0u && rb.pci_count() == 1u);
+    }
+
+    // 7. Full-capacity out-of-order try_close_all failure/retry -> full-capacity slot reuse.
+    {
+        syle::bus fb;
+        mock_dev devs[syle::bus::kMaxDevices]{};
+        for (size_t i = 0; i < syle::bus::kMaxDevices; ++i) {
+            assert(fb.register_device(&devs[i], &kMockOps));
+            assert(fb.register_pio(static_cast<uint16_t>(0x1000u + i * 8u), 4u, &devs[i], &kMockOps));
+            assert(fb.register_pci(static_cast<uint8_t>(i), &devs[i], &kMockOps));
+            if (i < syle::bus::kMaxMmioRanges)
+                assert(fb.register_mmio(UINT64_C(0xe0000000) + i * 0x1000u, 0x1000u, &devs[i], &kMockOps));
+        }
+        assert(fb.device_count() == syle::bus::kMaxDevices);
+        assert(fb.pio_count() == syle::bus::kMaxPioRanges);
+        assert(fb.mmio_count() == syle::bus::kMaxMmioRanges);
+        assert(fb.pci_count() == syle::bus::kMaxPciDevs);
+
+        // Fail out-of-order middle slots: 3, 11, 19, 27
+        devs[3].fail_close = devs[11].fail_close = devs[19].fail_close = devs[27].fail_close = true;
+        assert(!fb.try_close_all());
+        assert(fb.device_count() == 4u && fb.pio_count() == 4u && fb.mmio_count() == 3u && fb.pci_count() == 4u);
+
+        // Release in out-of-order steps
+        devs[19].fail_close = devs[3].fail_close = false;
+        assert(!fb.try_close_all());
+        assert(fb.device_count() == 2u && fb.pio_count() == 2u && fb.mmio_count() == 1u && fb.pci_count() == 2u);
+
+        devs[27].fail_close = devs[11].fail_close = false;
+        assert(fb.try_close_all());
+        assert(fb.device_count() == 0u && fb.pio_count() == 0u && fb.mmio_count() == 0u && fb.pci_count() == 0u);
+
+        // Full-capacity re-registration must succeed after out-of-order retry
+        for (size_t i = 0; i < syle::bus::kMaxDevices; ++i) {
+            assert(fb.register_device(&devs[i], &kMockOps));
+            assert(fb.register_pio(static_cast<uint16_t>(0x2000u + i * 8u), 4u, &devs[i], &kMockOps));
+            assert(fb.register_pci(static_cast<uint8_t>(i), &devs[i], &kMockOps));
+            if (i < syle::bus::kMaxMmioRanges)
+                assert(fb.register_mmio(UINT64_C(0xe1000000) + i * 0x1000u, 0x1000u, &devs[i], &kMockOps));
+        }
+        assert(fb.device_count() == syle::bus::kMaxDevices);
+        assert(fb.pio_count() == syle::bus::kMaxPioRanges);
+        assert(fb.mmio_count() == syle::bus::kMaxMmioRanges);
+        assert(fb.pci_count() == syle::bus::kMaxPciDevs);
+        assert(fb.try_close_all());
+    }
+
+    // 5. Three-state io_status, two-phase staged PIO, legacy bool fail-closed & fw_devs explicit rejected
+    {
+        struct staged_dev {
+            uint64_t live_reg{0x11u};
+            uint64_t pending_reg{0u};
+            bool has_pending{};
+            unsigned publish_calls{};
+            unsigned discard_calls{};
+            syle::io_status next_status{syle::io_status::ok};
+        } sdev{};
+
+        auto pio_stage_fn = [](void *ctx, uint16_t port, uint8_t width, bool wr, uint64_t &val,
+                               uint64_t &token) noexcept -> syle::io_status {
+            auto &d = *static_cast<staged_dev *>(ctx);
+            if (d.next_status != syle::io_status::ok)
+                return d.next_status;
+            if (port != 0x500u || width != 1u)
+                return syle::io_status::rejected;
+            if (wr) {
+                d.pending_reg = val & 0xffu;
+            } else {
+                val = d.live_reg;
+                d.pending_reg = (d.live_reg + 1u) & 0xffu;
+            }
+            d.has_pending = true;
+            token = 0x5a5au;
+            return syle::io_status::ok;
+        };
+        auto pio_commit_fn = [](void *ctx, uint64_t token, bool publish) noexcept {
+            auto &d = *static_cast<staged_dev *>(ctx);
+            assert(token == 0x5a5au && d.has_pending);
+            d.has_pending = false;
+            if (publish) {
+                d.live_reg = d.pending_reg;
+                ++d.publish_calls;
+            } else {
+                ++d.discard_calls;
+            }
+        };
+
+        syle::dev_ops bad_stage_only{};
+        bad_stage_only.pio_stage = pio_stage_fn;
+        syle::dev_ops bad_commit_only{};
+        bad_commit_only.pio_commit = pio_commit_fn;
+        syle::dev_ops staged_ops{};
+        staged_ops.pio_stage = pio_stage_fn;
+        staged_ops.pio_commit = pio_commit_fn;
+
+        syle::bus sb{};
+        assert(!sb.register_pio(0x500u, 2u, &sdev, &bad_stage_only));
+        assert(!sb.register_pio(0x500u, 2u, &sdev, &bad_commit_only));
+        assert(sb.register_pio(0x500u, 2u, &sdev, &staged_ops));
+
+        syle::bus::staged_pio tx{};
+        bool used_staging = false;
+        uint64_t val = 0x77u;
+        assert(sb.pio_stage(0x500u, 1u, true, val, tx, used_staging) == syle::io_status::ok);
+        assert(used_staging && tx.active && sdev.live_reg == 0x11u);
+        sb.pio_finish(tx, false);
+        assert(!tx.active && sdev.live_reg == 0x11u && sdev.discard_calls == 1u && sdev.publish_calls == 0u);
+
+        assert(sb.pio_stage(0x500u, 1u, true, val, tx, used_staging) == syle::io_status::ok);
+        sb.pio_finish(tx, true);
+        assert(!tx.active && sdev.live_reg == 0x77u && sdev.publish_calls == 1u);
+
+        val = 0u;
+        assert(sb.pio_tx(0x500u, 1u, false, val) == syle::io_status::ok);
+        assert(val == 0x77u && sdev.live_reg == 0x78u && sdev.publish_calls == 2u);
+
+        sdev.next_status = syle::io_status::fault;
+        assert(sb.pio_stage(0x500u, 1u, false, val, tx, used_staging) == syle::io_status::fault);
+        sdev.next_status = syle::io_status::rejected;
+        assert(sb.pio_tx(0x500u, 1u, false, val) == syle::io_status::rejected);
+
+        // Legacy bool-only callbacks returning false must fail-closed as io_status::fault
+        syle::dev_ops legacy_bool_ops{};
+        legacy_bool_ops.pio = [](void *, uint16_t, uint8_t, bool, uint64_t &) noexcept -> bool { return false; };
+        legacy_bool_ops.mmio = [](void *, uint64_t, uint8_t, bool, uint64_t &) noexcept -> bool { return false; };
+        assert(sb.register_pio(0x600u, 2u, nullptr, &legacy_bool_ops));
+        assert(sb.register_mmio(UINT64_C(0xe3000000), 0x1000u, nullptr, &legacy_bool_ops));
+        assert(sb.pio_tx(0x600u, 1u, false, val) == syle::io_status::fault);
+        assert(sb.mmio_tx(UINT64_C(0xe3000000), 4u, false, val) == syle::io_status::fault);
+
+        // Firmware stubs return explicit io_status::rejected on unsupported accesses
+        assert(syle::vm_devices::register_firmware_stubs(sb));
+        uint64_t bad_fw = 0xffu;
+        assert(sb.pio_tx(0x92u, 1u, true, bad_fw) == syle::io_status::rejected);
+        assert(sb.mmio_tx(UINT64_C(0xfed40000), 1u, true, bad_fw) == syle::io_status::rejected);
+    }
+
     std::puts("dev_bus: table-driven PIO/MMIO/PCI, firmware stubs rollback, tick fault latch and fail-closed close PASS");
     return 0;
 }

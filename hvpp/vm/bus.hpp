@@ -25,6 +25,13 @@ namespace syle {
             static constexpr size_t kMaxPciDevs = 32;
             static constexpr size_t kMaxDevices = 32;
 
+            struct staged_pio {
+                    void *ctx{};
+                    void (*commit_fn)(void *, uint64_t, bool) noexcept {};
+                    uint64_t token{};
+                    bool active{};
+            };
+
             constexpr bus() noexcept = default;
             bus(const bus &) = delete;
             bus &operator=(const bus &) = delete;
@@ -88,7 +95,13 @@ namespace syle {
             [[nodiscard]] bool tick_failed() const noexcept;
 
             [[nodiscard]] bool pio(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept;
+            [[nodiscard]] io_status pio_tx(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept;
+            [[nodiscard]] io_status pio_stage(uint16_t port, uint8_t w, bool wr, uint64_t &val,
+                                              staged_pio &out_tx, bool &used_staging) noexcept;
+            void pio_finish(staged_pio &tx, bool publish) noexcept;
+
             [[nodiscard]] bool mmio(uint64_t gpa, uint8_t w, bool wr, uint64_t &val) noexcept;
+            [[nodiscard]] io_status mmio_tx(uint64_t gpa, uint8_t w, bool wr, uint64_t &val) noexcept;
             [[nodiscard]] bool pci_cfg(uint8_t dev, uint16_t off, uint8_t w, bool wr, uint64_t &val) noexcept;
 
             /* Peek at the next eligible IRQ. The vCPU owns acknowledgement and retirement. */

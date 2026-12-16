@@ -102,6 +102,8 @@ namespace syle::mach::detail_rt {
         uint64_t tsc_khz{};
         uint64_t tsc_origin{};
         linux_uart uart{};
+        linux_uart uart_staged{};
+        bool uart_stage_active{};
         uint32_t host_discovered_pcpus{};
         uint32_t host_online_pcpus{};
         uint32_t host_apic_ids[kMaxRuntimeVcpus]{};
@@ -126,6 +128,8 @@ namespace syle::mach::detail_rt {
         bool fw_mapped{};
         struct vrt virtio_disk{};
         uint32_t pci_cfg_addr{};
+        uint32_t pci_cfg_addr_staged{};
+        bool pci_cfg_addr_stage_active{};
         bool virtio_disk_registered{};
         bool virtio_pio_mapped{};
         uint16_t virtio_pio_base{0xc000u};
@@ -265,6 +269,7 @@ namespace syle::mach::detail_rt {
     const dev_ops &krnl_uart_ops() noexcept;
     const dev_ops &krnl_virtio_blk_ops() noexcept;
     const dev_ops &krnl_pci_cfg_ops() noexcept;
+    const dev_ops &krnl_pci_cfg_data_ops() noexcept;
     const dev_ops &krnl_display_ops() noexcept;
     const dev_ops &krnl_fwcfg_ops() noexcept;
     const struct vro_io &krnl_vrt_io_ops() noexcept;
@@ -283,7 +288,7 @@ namespace syle::mach::detail_rt {
     bool krnl_revoke_guest_pci_devices(uint64_t vm_id) noexcept;
     void krnl_pt_deliver_pending_irqs() noexcept;
     bool krnl_pt_has_pending_rollback() noexcept;
-    bool krnl_pt_guest_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write, uint64_t &val) noexcept;
+    io_status krnl_pt_guest_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write, uint64_t &val) noexcept;
 
 }  // namespace syle::mach::detail_rt
 

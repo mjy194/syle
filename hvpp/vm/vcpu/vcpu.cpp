@@ -114,28 +114,70 @@ namespace syle {
             return pos <= code_len;
         }
 
-        bool dispatch_mmio_exit(hvcpu &hw, bus &dev_bus, const vcpu::guest_mem_sink &mem,
-                                const hv_exit &ex) noexcept {
+        enum class mmio_tx_status : uint8_t {
+            committed = 0,
+            rejected = 1,
+            fatal = 2,
+        };
+
+        constexpr bool can_advance_rip(uint64_t rip, uint64_t delta) noexcept {
+            return delta <= UINT64_MAX - rip;
+        }
+
+        bool validate_write_span(const vcpu::write_span &span, uint8_t width) noexcept {
+            if (span.count == 0u || span.count > 2u)
+                return false;
+            size_t total_len = 0u;
+            for (size_t s_idx = 0u; s_idx < span.count; ++s_idx) {
+                if (!span.ptr[s_idx] || span.len[s_idx] == 0u || span.len[s_idx] > width - total_len)
+                    return false;
+                total_len += span.len[s_idx];
+            }
+            return total_len == width;
+        }
+
+        void write_span_bytes(const vcpu::write_span &span, uint64_t val) noexcept {
+            const uint8_t bytes[8] = {
+                static_cast<uint8_t>(val & 0xffu),
+                static_cast<uint8_t>((val >> 8u) & 0xffu),
+                static_cast<uint8_t>((val >> 16u) & 0xffu),
+                static_cast<uint8_t>((val >> 24u) & 0xffu),
+                static_cast<uint8_t>((val >> 32u) & 0xffu),
+                static_cast<uint8_t>((val >> 40u) & 0xffu),
+                static_cast<uint8_t>((val >> 48u) & 0xffu),
+                static_cast<uint8_t>((val >> 56u) & 0xffu),
+            };
+            size_t off = 0u;
+            for (size_t s_idx = 0u; s_idx < span.count; ++s_idx) {
+                for (size_t b = 0u; b < span.len[s_idx]; ++b)
+                    span.ptr[s_idx][b] = bytes[off++];
+            }
+        }
+
+        mmio_tx_status dispatch_mmio_exit(hvcpu &hw, bus &dev_bus, const vcpu::guest_mem_sink &mem,
+                                          const hv_exit &ex) noexcept {
             if (ex.reason == exit_reason::ept_npt_violation && (ex.qual & 4u) != 0u && (ex.qual & 3u) == 0u)
-                return false;
+                return mmio_tx_status::rejected;
             if (!mem.read_gva)
-                return false;
+                return mmio_tx_status::rejected;
             hv_gprs regs{};
             hv_sregs sregs{};
             if (hw.get_regs(regs) != hv_status::ok || hw.get_sregs(sregs) != hv_status::ok)
-                return false;
+                return mmio_tx_status::rejected;
             const bool long_64 = (sregs.efer & 0x400u) != 0u && (sregs.cs.attr & 0x2000u) != 0u;
             const uint64_t rip_gva = long_64 ? regs.rip : (sregs.cs.base + (regs.rip & UINT64_C(0xffffffff)));
             uint8_t code[15]{};
             size_t code_len = 0u;
-            for (size_t n = 15u; n >= 1u; --n) {
+            const uint64_t avail_to_top = UINT64_MAX - rip_gva;
+            const size_t max_fetch = (avail_to_top >= 14u) ? 15u : static_cast<size_t>(avail_to_top + 1u);
+            for (size_t n = max_fetch; n >= 1u; --n) {
                 if (mem.read_gva(mem.ctx, rip_gva, code, n, sregs)) {
                     code_len = n;
                     break;
                 }
             }
             if (code_len == 0u)
-                return false;
+                return mmio_tx_status::rejected;
 
             size_t pos = 0u;
             bool op16 = false;
@@ -187,7 +229,7 @@ namespace syle {
                 rex_r = (rex & 4u) != 0u;
             }
             if (pos >= code_len)
-                return false;
+                return mmio_tx_status::rejected;
 
             const bool cs_d = (sregs.cs.attr & 0x4000u) != 0u;
             const uint8_t def_w = long_64 ? (rex_w ? 8u : (op16 ? 2u : 4u)) : ((cs_d ^ op16) ? 4u : 2u);
@@ -234,109 +276,155 @@ namespace syle {
             };
             const uint8_t op = code[pos++];
 
+            auto map_io_err = [](io_status st) noexcept -> mmio_tx_status {
+                return (st == io_status::fault) ? mmio_tx_status::fatal : mmio_tx_status::rejected;
+            };
+            auto commit_after_io = [&]() noexcept -> mmio_tx_status {
+                return hw.set_regs(regs) == hv_status::ok ? mmio_tx_status::committed : mmio_tx_status::fatal;
+            };
+
             if (op == 0xaau || op == 0xabu) { /* STOS (always ES:RDI/EDI/DI) */
                 const uint8_t w = (op == 0xaau) ? 1u : def_w;
                 bool adv = true;
                 if (!dec_rep_cx(adv)) {
+                    if (!can_advance_rip(regs.rip, pos))
+                        return mmio_tx_status::rejected;
                     regs.rip += pos;
-                    return hw.set_regs(regs) == hv_status::ok;
+                    return commit_after_io();
                 }
+                if (adv && !can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
                 uint64_t val = regs.rax;
-                if (!dev_bus.mmio(ex.guest_phys, w, true, val))
-                    return false;
+                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                if (st != io_status::ok)
+                    return map_io_err(st);
                 const int64_t step = (regs.rflags & 0x400u) ? -static_cast<int64_t>(w) : static_cast<int64_t>(w);
                 step_addr_reg(regs.rdi, step);
                 if (adv)
                     regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
             if (op == 0xa4u || op == 0xa5u) { /* MOVS (<seg>:RSI -> ES:RDI) */
                 const uint8_t w = (op == 0xa4u) ? 1u : def_w;
                 bool adv = true;
                 if (!dec_rep_cx(adv)) {
+                    if (!can_advance_rip(regs.rip, pos))
+                        return mmio_tx_status::rejected;
                     regs.rip += pos;
-                    return hw.set_regs(regs) == hv_status::ok;
+                    return commit_after_io();
                 }
+                if (adv && !can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
                 const bool is_write = (ex.qual & 2u) != 0u;
                 const uint64_t src_gva = seg_base_for(seg_ovr) + (regs.rsi & addr_mask);
                 const uint64_t dst_gva = seg_base_for(1u) + (regs.rdi & addr_mask);
                 uint64_t val = 0u;
                 if (is_write) {
-                    if (!mem.read_gva(mem.ctx, src_gva, &val, w, sregs) ||
-                        !dev_bus.mmio(ex.guest_phys, w, true, val))
-                        return false;
+                    if (!mem.read_gva(mem.ctx, src_gva, &val, w, sregs))
+                        return mmio_tx_status::rejected;
+                    const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                    if (st != io_status::ok)
+                        return map_io_err(st);
+                } else if (mem.prepare_write_gva) {
+                    vcpu::write_span dst_span{};
+                    if (!mem.prepare_write_gva(mem.ctx, dst_gva, w, sregs, dst_span) ||
+                        !validate_write_span(dst_span, w))
+                        return mmio_tx_status::rejected;
+                    const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, false, val);
+                    if (st != io_status::ok)
+                        return map_io_err(st);
+                    write_span_bytes(dst_span, val);
                 } else {
-                    if (!dev_bus.mmio(ex.guest_phys, w, false, val) || !mem.write_gva ||
-                        !mem.write_gva(mem.ctx, dst_gva, &val, w, sregs))
-                        return false;
+                    if (!mem.write_gva)
+                        return mmio_tx_status::rejected;
+                    const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, false, val);
+                    if (st != io_status::ok)
+                        return map_io_err(st);
+                    if (!mem.write_gva(mem.ctx, dst_gva, &val, w, sregs))
+                        return mmio_tx_status::fatal;
                 }
                 const int64_t step = (regs.rflags & 0x400u) ? -static_cast<int64_t>(w) : static_cast<int64_t>(w);
                 step_addr_reg(regs.rsi, step);
                 step_addr_reg(regs.rdi, step);
                 if (adv)
                     regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
 
             uint8_t op2 = 0u;
             if (op == 0x0fu) {
                 if (pos >= code_len)
-                    return false;
+                    return mmio_tx_status::rejected;
                 op2 = code[pos++];
             }
 
             uint8_t mod = 0u, reg_low = 0u, rm_low = 0u;
             if (!advance_modrm_len(code, code_len, pos, addr_16, mod, reg_low, rm_low))
-                return false;
+                return mmio_tx_status::rejected;
             const unsigned reg = static_cast<unsigned>(reg_low) | (rex_r ? 8u : 0u);
 
             if (op == 0x88u || op == 0x89u) {
+                if (!can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
                 const uint8_t w = (op == 0x88u) ? 1u : def_w;
                 uint64_t val = gpr_read(regs, reg, w, has_rex);
-                if (!dev_bus.mmio(ex.guest_phys, w, true, val))
-                    return false;
+                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                if (st != io_status::ok)
+                    return map_io_err(st);
                 regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
             if (op == 0x8au || op == 0x8bu) {
+                if (!can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
                 const uint8_t w = (op == 0x8au) ? 1u : def_w;
                 uint64_t val = 0u;
-                if (!dev_bus.mmio(ex.guest_phys, w, false, val))
-                    return false;
+                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, false, val);
+                if (st != io_status::ok)
+                    return map_io_err(st);
                 gpr_write(regs, reg, w, has_rex, val);
                 regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
             if ((op == 0xc6u || op == 0xc7u) && reg_low == 0u) {
                 const uint8_t w = (op == 0xc6u) ? 1u : def_w;
                 const size_t imm_len = (w == 1u) ? 1u : (w == 2u) ? 2u : 4u;
                 if (pos + imm_len > code_len)
-                    return false;
+                    return mmio_tx_status::rejected;
                 uint64_t val = 0u;
                 for (size_t i = 0u; i < imm_len; ++i)
                     val |= static_cast<uint64_t>(code[pos + i]) << (i * 8u);
                 if (w == 8u && (val & UINT64_C(0x80000000)) != 0u)
                     val |= UINT64_C(0xffffffff00000000);
                 pos += imm_len;
-                if (!dev_bus.mmio(ex.guest_phys, w, true, val))
-                    return false;
+                if (!can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
+                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                if (st != io_status::ok)
+                    return map_io_err(st);
                 regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
             if (op == 0x63u && rex_w) {
+                if (!can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
                 uint64_t val = 0u;
-                if (!dev_bus.mmio(ex.guest_phys, 4u, false, val))
-                    return false;
+                const io_status st = dev_bus.mmio_tx(ex.guest_phys, 4u, false, val);
+                if (st != io_status::ok)
+                    return map_io_err(st);
                 val = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(val & UINT64_C(0xffffffff))));
                 gpr_write(regs, reg, 8u, has_rex, val);
                 regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
             if (op == 0x0fu && (op2 == 0xb6u || op2 == 0xb7u || op2 == 0xbeu || op2 == 0xbfu)) {
+                if (!can_advance_rip(regs.rip, pos))
+                    return mmio_tx_status::rejected;
                 const uint8_t src_w = (op2 == 0xb6u || op2 == 0xbeu) ? 1u : 2u;
                 uint64_t val = 0u;
-                if (!dev_bus.mmio(ex.guest_phys, src_w, false, val))
-                    return false;
+                const io_status st = dev_bus.mmio_tx(ex.guest_phys, src_w, false, val);
+                if (st != io_status::ok)
+                    return map_io_err(st);
                 if (op2 == 0xb6u)
                     val &= UINT64_C(0xff);
                 else if (op2 == 0xb7u)
@@ -347,9 +435,9 @@ namespace syle {
                     val = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(val & 0xffffu)));
                 gpr_write(regs, reg, def_w, has_rex, val);
                 regs.rip += pos;
-                return hw.set_regs(regs) == hv_status::ok;
+                return commit_after_io();
             }
-            return false;
+            return mmio_tx_status::rejected;
         }
     }  // namespace
 
@@ -533,16 +621,27 @@ namespace syle {
                             regs.rdi = (regs.rdi & ~addr_mask) | next_ptr;
                         if (is_rep)
                             regs.rcx = (regs.rcx & ~addr_mask) | ((regs.rcx - 1u) & addr_mask);
-                        if (!is_rep || (regs.rcx & addr_mask) == 0u)
+                        if (!is_rep || (regs.rcx & addr_mask) == 0u) {
+                            if (!can_advance_rip(regs.rip, out_exit.insn_len))
+                                return exit_act::fault;
                             regs.rip += out_exit.insn_len;
+                        }
                         uint64_t val = 0u;
                         if (is_write) {
                             if (!_guest_mem.read_gva(_guest_mem.ctx, gva, &val, width, sregs))
                                 return exit_act::fault;
-                            if (_hw->set_regs(regs) != hv_status::ok)
+                            if (_hw->set_regs(regs) != hv_status::ok) {
+                                mark_faulted();
                                 return exit_act::fault;
-                            if (!dev_bus.pio(port, width, true, val)) {
-                                (void)_hw->set_regs(saved_regs);
+                            }
+                            const io_status st = dev_bus.pio_tx(port, width, true, val);
+                            if (st == io_status::rejected) {
+                                if (_hw->set_regs(saved_regs) != hv_status::ok)
+                                    mark_faulted();
+                                return exit_act::fault;
+                            }
+                            if (st == io_status::fault) {
+                                mark_faulted();
                                 return exit_act::fault;
                             }
                             return exit_act::cont;
@@ -550,43 +649,47 @@ namespace syle {
                         if (!_guest_mem.prepare_write_gva)
                             return exit_act::fault;
                         write_span span{};
-                        if (!_guest_mem.prepare_write_gva(_guest_mem.ctx, gva, width, sregs, span))
+                        if (!_guest_mem.prepare_write_gva(_guest_mem.ctx, gva, width, sregs, span) ||
+                            !validate_write_span(span, width))
                             return exit_act::fault;
-                        if (span.count == 0u || span.count > 2u)
-                            return exit_act::fault;
-                        size_t total_len = 0u;
-                        for (size_t s_idx = 0u; s_idx < span.count; ++s_idx) {
-                            if (!span.ptr[s_idx] || span.len[s_idx] == 0u)
-                                return exit_act::fault;
-                            total_len += span.len[s_idx];
-                        }
-                        if (total_len != width)
-                            return exit_act::fault;
-                        if (_hw->set_regs(regs) != hv_status::ok)
-                            return exit_act::fault;
-                        if (!dev_bus.pio(port, width, false, val)) {
-                            (void)_hw->set_regs(saved_regs);
+                        if (_hw->set_regs(regs) != hv_status::ok) {
+                            mark_faulted();
                             return exit_act::fault;
                         }
-                        const uint8_t bytes[4] = {
-                            static_cast<uint8_t>(val & 0xffu),
-                            static_cast<uint8_t>((val >> 8u) & 0xffu),
-                            static_cast<uint8_t>((val >> 16u) & 0xffu),
-                            static_cast<uint8_t>((val >> 24u) & 0xffu),
-                        };
-                        size_t off = 0u;
-                        for (size_t s_idx = 0u; s_idx < span.count; ++s_idx) {
-                            for (size_t b = 0u; b < span.len[s_idx]; ++b)
-                                span.ptr[s_idx][b] = bytes[off++];
+                        const io_status st = dev_bus.pio_tx(port, width, false, val);
+                        if (st == io_status::rejected) {
+                            if (_hw->set_regs(saved_regs) != hv_status::ok)
+                                mark_faulted();
+                            return exit_act::fault;
                         }
+                        if (st == io_status::fault) {
+                            mark_faulted();
+                            return exit_act::fault;
+                        }
+                        write_span_bytes(span, val);
                         return exit_act::cont;
                     }
+                    if (!can_advance_rip(regs.rip, out_exit.insn_len))
+                        return exit_act::fault;
                     regs.rip += out_exit.insn_len;
-                    return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+                    if (_hw->set_regs(regs) != hv_status::ok) {
+                        mark_faulted();
+                        return exit_act::fault;
+                    }
+                    return exit_act::cont;
                 }
-                uint64_t val = regs.rax;
-                if (!dev_bus.pio(port, width, is_write, val))
+                if (!can_advance_rip(regs.rip, out_exit.insn_len))
                     return exit_act::fault;
+                uint64_t val = regs.rax;
+                bus::staged_pio staged_tx{};
+                bool used_staging = false;
+                const io_status st = dev_bus.pio_stage(port, width, is_write, val, staged_tx, used_staging);
+                if (st == io_status::rejected)
+                    return exit_act::fault;
+                if (st == io_status::fault) {
+                    mark_faulted();
+                    return exit_act::fault;
+                }
                 if (!is_write) {
                     if (width == 1u)
                         regs.rax = (regs.rax & ~UINT64_C(0xff)) | (val & 0xffu);
@@ -596,7 +699,15 @@ namespace syle {
                         regs.rax = val & UINT64_C(0xffffffff);
                 }
                 regs.rip += out_exit.insn_len;
-                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+                if (_hw->set_regs(regs) != hv_status::ok) {
+                    if (used_staging)
+                        dev_bus.pio_finish(staged_tx, false);
+                    mark_faulted();
+                    return exit_act::fault;
+                }
+                if (used_staging)
+                    dev_bus.pio_finish(staged_tx, true);
+                return exit_act::cont;
             }
             case exit_reason::hlt: {
                 _halted = true;
@@ -759,8 +870,14 @@ namespace syle {
                 return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
             }
             case exit_reason::mmio:
-            case exit_reason::ept_npt_violation:
-                return dispatch_mmio_exit(*_hw, dev_bus, _guest_mem, out_exit) ? exit_act::cont : exit_act::fault;
+            case exit_reason::ept_npt_violation: {
+                const mmio_tx_status st = dispatch_mmio_exit(*_hw, dev_bus, _guest_mem, out_exit);
+                if (st == mmio_tx_status::committed)
+                    return exit_act::cont;
+                if (st == mmio_tx_status::fatal)
+                    mark_faulted();
+                return exit_act::fault;
+            }
             case exit_reason::cr_access:
             case exit_reason::exception:
                 return exit_act::fault;

@@ -118,7 +118,7 @@ for forbidden in \
     hvpp/vm/vmem/vmem_ad.hpp hvpp/vm/devices/disk_exit_adapter.h \
     hvpp/vm/devices/fwcfg_state.h hvpp/vm/devices/legacy_adapters.h \
     hvpp/vm/devices/legacy_dispatch.h hvpp/vm/devices/pic/pic04_runtime.cpp \
-    hvpp/vm/devices/pio_router.h hvpp/vm/devices/pit/channel2.cpp \
+    hvpp/vm/devices/pio_adapters.h hvpp/vm/devices/pio_router.h hvpp/vm/devices/pit/channel2.cpp \
     hvpp/vm/devices/retiring_io.h hvpp/vm/devices/rtc.h \
     hvpp/vm/devices/virtio_blk/access.h hvpp/vm/devices/virtio_blk/work.cpp; do
     if [ -e "$root/$forbidden" ]; then

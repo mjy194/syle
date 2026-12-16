@@ -32,7 +32,11 @@ namespace {
 namespace syle {
 
     bool bus::register_pio(uint16_t base, uint32_t size, void *ctx, const dev_ops *ops) noexcept {
-        if (!ops || !ops->pio || !size || size > UINT32_C(0x10000) - base)
+        if (!ops || !size || size > UINT32_C(0x10000) - base)
+            return false;
+        if ((ops->pio_stage != nullptr) != (ops->pio_commit != nullptr))
+            return false;
+        if (!ops->pio && !ops->pio_tx && !ops->pio_stage)
             return false;
         size_t free_slot = kMaxPioRanges;
         for (size_t i = 0; i < kMaxPioRanges; ++i) {
@@ -60,7 +64,7 @@ namespace syle {
     }
 
     bool bus::register_mmio(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops) noexcept {
-        if (!ops || !ops->mmio || !size || base > UINT64_MAX - (size - 1u))
+        if (!ops || (!ops->mmio && !ops->mmio_tx) || !size || base > UINT64_MAX - (size - 1u))
             return false;
         size_t free_slot = kMaxMmioRanges;
         for (size_t i = 0; i < kMaxMmioRanges; ++i) {
@@ -161,61 +165,118 @@ namespace syle {
         return _tick_failed || (_binding && _binding->tick_failed && *_binding->tick_failed);
     }
 
-    bool bus::pio(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept {
+    io_status bus::pio_stage(uint16_t port, uint8_t w, bool wr, uint64_t &val, staged_pio &out_tx,
+                             bool &used_staging) noexcept {
+        out_tx = {};
+        used_staging = false;
         if (!port_width(w) || w > 0x10000u - port)
-            return false;
+            return io_status::rejected;
         for (size_t i = 0; i < kMaxPioRanges; ++i) {
             const auto &e = _pio[i];
             if (e.active && range_contains(e.base, e.size, port, w)) {
                 uint64_t staged = val;
+                if (e.ops->pio_stage && e.ops->pio_commit) {
+                    uint64_t token = 0u;
+                    const io_status st = e.ops->pio_stage(e.ctx, port, w, wr, staged, token);
+                    if (st != io_status::ok)
+                        return st;
+                    val = staged;
+                    out_tx = {e.ctx, e.ops->pio_commit, token, true};
+                    used_staging = true;
+                    return io_status::ok;
+                }
+                if (e.ops->pio_tx) {
+                    const io_status st = e.ops->pio_tx(e.ctx, port, w, wr, staged);
+                    if (st != io_status::ok)
+                        return st;
+                    val = staged;
+                    return io_status::ok;
+                }
+                /* Legacy bool callback cannot distinguish pre-effect rejection from post-effect failure. */
                 if (!e.ops->pio(e.ctx, port, w, wr, staged))
-                    return false;
+                    return io_status::fault;
                 val = staged;
-                return true;
+                return io_status::ok;
             }
         }
         if (!_binding || !_binding->port_access)
-            return false;
+            return io_status::rejected;
         uint64_t staged = val;
         if (!_binding->port_access(*_binding, port, w, wr, staged))
-            return false;
+            return io_status::fault;
         val = staged;
-        return true;
+        return io_status::ok;
     }
 
-    bool bus::mmio(uint64_t gpa, uint8_t w, bool wr, uint64_t &val) noexcept {
+    void bus::pio_finish(staged_pio &tx, bool publish) noexcept {
+        if (!tx.active)
+            return;
+        tx.active = false;
+        if (tx.commit_fn)
+            tx.commit_fn(tx.ctx, tx.token, publish);
+    }
+
+    io_status bus::pio_tx(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept {
+        staged_pio tx{};
+        bool used_staging = false;
+        const io_status st = pio_stage(port, w, wr, val, tx, used_staging);
+        if (st == io_status::ok && used_staging)
+            pio_finish(tx, true);
+        return st;
+    }
+
+    bool bus::pio(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept {
+        return pio_tx(port, w, wr, val) == io_status::ok;
+    }
+
+    io_status bus::mmio_tx(uint64_t gpa, uint8_t w, bool wr, uint64_t &val) noexcept {
         if ((!port_width(w) && w != 8) || gpa > UINT64_MAX - (w - 1u))
-            return false;
+            return io_status::rejected;
         if (_binding && _binding->claims_mmio && _binding->claims_mmio(*_binding, gpa)) {
             uint64_t staged = val;
-            if (!_binding->passthrough || !_binding->passthrough(*_binding, gpa, w, wr, staged))
-                return false;
+            if (!_binding->passthrough)
+                return io_status::rejected;
+            if (!_binding->passthrough(*_binding, gpa, w, wr, staged))
+                return io_status::fault;
             val = staged;
-            return true;
+            return io_status::ok;
         }
         for (size_t i = 0; i < kMaxMmioRanges; ++i) {
             const auto &e = _mmio[i];
             if (e.active && range_contains(e.base, e.size, gpa, w)) {
                 uint64_t staged = val;
+                if (e.ops->mmio_tx) {
+                    const io_status st = e.ops->mmio_tx(e.ctx, gpa, w, wr, staged);
+                    if (st != io_status::ok)
+                        return st;
+                    val = staged;
+                    return io_status::ok;
+                }
                 if (!e.ops->mmio(e.ctx, gpa, w, wr, staged))
-                    return false;
+                    return io_status::fault;
                 val = staged;
-                return true;
+                return io_status::ok;
             }
         }
         if (!_binding)
-            return false;
+            return io_status::rejected;
         const auto &b = *_binding;
         bus_binding::access op{};
         if ((gpa & page_mask) == ioapic_base && w == 4)
             op = b.ioapic;
         else if ((gpa & page_mask) == hpet_base)
             op = b.hpet;
+        if (!op)
+            return io_status::rejected;
         uint64_t staged = val;
-        if (!op || !op(b, gpa, w, wr, staged))
-            return false;
+        if (!op(b, gpa, w, wr, staged))
+            return io_status::fault;
         val = staged;
-        return true;
+        return io_status::ok;
+    }
+
+    bool bus::mmio(uint64_t gpa, uint8_t w, bool wr, uint64_t &val) noexcept {
+        return mmio_tx(gpa, w, wr, val) == io_status::ok;
     }
 
     bool bus::pci_cfg(uint8_t dev, uint16_t off, uint8_t w, bool wr, uint64_t &val) noexcept {

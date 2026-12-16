@@ -900,8 +900,12 @@ namespace syle::mach::detail_rt {
             }
         }
         if (g_rt.pt_grant_count > 0u && !g_rt.pci_cfg_registered) {
-            if (!g_vmm->bus_devs().register_pio(0xcf8u, 8u, &g_rt, &krnl_pci_cfg_ops()))
+            if (!g_vmm->bus_devs().register_pio(0xcf8u, 4u, &g_rt, &krnl_pci_cfg_ops()))
                 return false;
+            if (!g_vmm->bus_devs().register_pio(0xcfcu, 4u, &g_rt, &krnl_pci_cfg_data_ops())) {
+                (void)g_vmm->bus_devs().unregister_pio(0xcf8u, 4u, &g_rt);
+                return false;
+            }
             g_rt.pci_cfg_registered = true;
         }
         return true;
@@ -943,7 +947,9 @@ namespace syle::mach::detail_rt {
             g_rt.pt_grants[g_rt.pt_grant_count++] = grant;
         }
         if (g_rt.pt_grant_count > 0u && !g_rt.pci_cfg_registered) {
-            if (!g_vmm->bus_devs().register_pio(0xcf8u, 8u, &g_rt, &krnl_pci_cfg_ops())) {
+            if (!g_vmm->bus_devs().register_pio(0xcf8u, 4u, &g_rt, &krnl_pci_cfg_ops()) ||
+                !g_vmm->bus_devs().register_pio(0xcfcu, 4u, &g_rt, &krnl_pci_cfg_data_ops())) {
+                (void)g_vmm->bus_devs().unregister_pio(0xcf8u, 4u, &g_rt);
                 (void)krnl_revoke_guest_pci_devices(0u);
                 return false;
             }
@@ -1041,9 +1047,14 @@ namespace syle::mach::detail_rt {
         }
     }
 
-    bool krnl_pt_guest_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write, uint64_t &val) noexcept {
-        if ((dev_fn & 7u) != 0u || reg_off >= 256u || (width != 1u && width != 2u && width != 4u))
-            return false;
+    io_status krnl_pt_guest_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write, uint64_t &val) noexcept {
+        if (reg_off >= 256u || (width != 1u && width != 2u && width != 4u))
+            return io_status::rejected;
+        if ((dev_fn & 7u) != 0u) {
+            if (!write)
+                val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
+            return io_status::ok;
+        }
         const uint8_t pci_dev = static_cast<uint8_t>(dev_fn >> 3);
         krnl_hvdev_slot *slot = nullptr;
         for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
@@ -1052,10 +1063,13 @@ namespace syle::mach::detail_rt {
                 break;
             }
         }
-        if (!slot)
-            return false;
+        if (!slot) {
+            if (!write)
+                val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
+            return io_status::ok;
+        }
         const auto ops = krnl_make_slot_cfg_ops(*slot);
-        return slot->pt.handle_cfg_rw(reg_off, width, write, val, ops);
+        return slot->pt.handle_cfg_rw(reg_off, width, write, val, ops) ? io_status::ok : io_status::fault;
     }
 
 }  // namespace syle::mach::detail_rt

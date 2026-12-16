@@ -16,6 +16,7 @@ run() {
 # Pure C++20 core architecture closure & freestanding contracts
 sh hv/tests/arch_closure.sh
 sh hv/tests/hv_core_design.sh
+sh hv/tests/vm_io_contracts.sh
 
 # Live kernel/host/device contracts
 sh krnl/tests/guest_control.sh

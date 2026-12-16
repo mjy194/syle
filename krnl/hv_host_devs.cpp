@@ -3,20 +3,37 @@
 #ifdef SYLE_KERNEL
 namespace syle::mach::detail_rt {
 
-        /* ---- Guest COM1 UART (0x3f8..0x3ff) bridged to bus::pio ---- */
-        bool krnl_uart_pio(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+        /* ---- Guest COM1 UART (0x3f8..0x3ff) two-phase staged PIO ---- */
+        io_status krnl_uart_pio_stage(void *, uint16_t port, uint8_t width, bool write, uint64_t &val,
+                                      uint64_t &token) noexcept {
             if (port < 0x3f8u || port > 0x3ffu || width != 1u)
-                return false;
+                return io_status::rejected;
+            if (g_rt.uart_stage_active)
+                return io_status::fault;
             const unsigned reg = static_cast<unsigned>(port - 0x3f8u);
+            g_rt.uart_staged = g_rt.uart;
             uint8_t byte = static_cast<uint8_t>(val & 0xffu);
-            if (!linux_uart_access(&g_rt.uart, reg, write, &byte))
-                return false;
+            if (!linux_uart_access(&g_rt.uart_staged, reg, write, &byte))
+                return io_status::rejected;
             if (!write)
                 val = (val & ~UINT64_C(0xff)) | byte;
-            return true;
+            g_rt.uart_stage_active = true;
+            token = port;
+            return io_status::ok;
         }
 
-        constexpr dev_ops kKernelUartOps{.pio = krnl_uart_pio};
+        void krnl_uart_pio_commit(void *, uint64_t, bool publish) noexcept {
+            if (!g_rt.uart_stage_active)
+                return;
+            g_rt.uart_stage_active = false;
+            if (publish)
+                g_rt.uart = g_rt.uart_staged;
+        }
+
+        constexpr dev_ops kKernelUartOps{
+            .pio_stage = krnl_uart_pio_stage,
+            .pio_commit = krnl_uart_pio_commit,
+        };
 
         /* ---- Guest virtio-blk (PCI 00:01.0 + BAR0 PIO 0xc000..0xc03f) & display MMIO ---- */
         bool krnl_vro_admit(void *, uint64_t gpa, size_t size, bool write) noexcept {
@@ -64,94 +81,114 @@ namespace syle::mach::detail_rt {
             krnl_vro_release,
         };
 
-        bool krnl_virtio_blk_pio(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_virtio_blk_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
             if (!g_rt.virtio_disk_registered)
-                return false;
+                return io_status::rejected;
             uint32_t v = static_cast<uint32_t>(val);
             if (!vrt_io(&g_rt.virtio_disk, port, width, write, &v))
-                return false;
+                return io_status::fault;
             if (!write)
                 val = v;
-            return true;
+            return io_status::ok;
         }
-        constexpr dev_ops kKernelVirtioBlkOps{.pio = krnl_virtio_blk_pio};
+        constexpr dev_ops kKernelVirtioBlkOps{.pio_tx = krnl_virtio_blk_pio_tx};
 
-        bool krnl_pci_cfg_pio(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
-            if (port == 0xcf8u && width == 4u) {
-                if (write)
-                    g_rt.pci_cfg_addr = static_cast<uint32_t>(val);
-                else
-                    val = g_rt.pci_cfg_addr;
-                return true;
+        io_status krnl_pci_cfg_addr_pio_stage(void *, uint16_t port, uint8_t width, bool write, uint64_t &val,
+                                              uint64_t &out_tx_id) noexcept {
+            out_tx_id = 0u;
+            if (port != 0xcf8u || width != 4u)
+                return io_status::rejected;
+            if (write) {
+                if (g_rt.pci_cfg_addr_stage_active)
+                    return io_status::fault;
+                g_rt.pci_cfg_addr_staged = static_cast<uint32_t>(val);
+                g_rt.pci_cfg_addr_stage_active = true;
+                out_tx_id = 1u;
+                return io_status::ok;
             }
-            if (port >= 0xcfcu && port <= 0xcffu && (width == 1u || width == 2u || width == 4u)) {
-                const uint32_t addr = g_rt.pci_cfg_addr;
-                if ((addr & UINT32_C(0x80000000)) == 0u) {
-                    if (!write)
-                        val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
-                    return true;
-                }
-                const uint32_t bus_num = (addr >> 16) & 0xffu;
-                const uint32_t dev_fn = (addr >> 8) & 0xffu;
-                const unsigned reg_off = (addr & 0xfcu) + static_cast<unsigned>(port - 0xcfcu);
-                if (bus_num == 0u && dev_fn == 0x08u && g_rt.virtio_disk_registered) {
-                    const uint32_t saved_bar = g_rt.virtio_disk.bar;
-                    const bool saved_probe = g_rt.virtio_disk.probe;
-                    const uint16_t old_base = g_rt.virtio_pio_base;
-                    const bool was_mapped = g_rt.virtio_pio_mapped;
-                    uint32_t v = static_cast<uint32_t>(val);
-                    if (!vrt_config(&g_rt.virtio_disk, reg_off, width, write, &v))
-                        return false;
-                    if (write && reg_off == 0x10u && g_vmm) {
-                        const bool should_map = !g_rt.virtio_disk.probe && g_rt.virtio_disk.bar != 0u &&
-                                                g_rt.virtio_disk.bar <= 0xffc0u;
-                        const uint16_t target_base =
-                            should_map ? static_cast<uint16_t>(g_rt.virtio_disk.bar) : 0u;
-                        if (g_rt.virtio_pio_mapped && (!should_map || target_base != g_rt.virtio_pio_base)) {
-                            (void)g_vmm->bus_devs().unregister_pio(g_rt.virtio_pio_base, 64u, &g_rt.virtio_disk);
-                            g_rt.virtio_pio_mapped = false;
-                        }
-                        if (should_map && !g_rt.virtio_pio_mapped) {
-                            if (!g_vmm->bus_devs().register_pio(target_base, 64u, &g_rt.virtio_disk,
-                                                                &kKernelVirtioBlkOps)) {
-                                g_rt.virtio_disk.bar = saved_bar;
-                                g_rt.virtio_disk.probe = saved_probe;
-                                if (was_mapped) {
-                                    (void)g_vmm->bus_devs().register_pio(old_base, 64u, &g_rt.virtio_disk,
-                                                                         &kKernelVirtioBlkOps);
-                                    g_rt.virtio_pio_base = old_base;
-                                    g_rt.virtio_pio_mapped = true;
-                                }
-                                return false;
-                            }
-                            g_rt.virtio_pio_base = target_base;
-                            g_rt.virtio_pio_mapped = true;
-                        }
-                    }
-                    if (!write)
-                        val = v;
-                    return true;
-                }
-                if (bus_num == 0u && krnl_pt_guest_pci_cfg(static_cast<uint8_t>(dev_fn), reg_off, width, write, val))
-                    return true;
+            val = g_rt.pci_cfg_addr;
+            return io_status::ok;
+        }
+
+        void krnl_pci_cfg_addr_pio_commit(void *, uint64_t tx_id, bool publish) noexcept {
+            if (tx_id == 1u && g_rt.pci_cfg_addr_stage_active) {
+                if (publish)
+                    g_rt.pci_cfg_addr = g_rt.pci_cfg_addr_staged;
+                g_rt.pci_cfg_addr_stage_active = false;
+                g_rt.pci_cfg_addr_staged = 0u;
+            }
+        }
+
+        io_status krnl_pci_cfg_data_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+            if (port < 0xcfcu || port > 0xcffu || (width != 1u && width != 2u && width != 4u))
+                return io_status::rejected;
+            const unsigned byte_off = static_cast<unsigned>(port - 0xcfcu);
+            if (byte_off + width > 4u || (byte_off % width) != 0u)
+                return io_status::rejected;
+            const uint32_t addr = g_rt.pci_cfg_addr;
+            if ((addr & UINT32_C(0x80000000)) == 0u) {
                 if (!write)
                     val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
-                return true;
+                return io_status::ok;
             }
-            return false;
+            const uint32_t bus_num = (addr >> 16) & 0xffu;
+            const uint32_t dev_fn = (addr >> 8) & 0xffu;
+            const unsigned reg_off = (addr & 0xfcu) + byte_off;
+            if (bus_num != 0u) {
+                if (!write)
+                    val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
+                return io_status::ok;
+            }
+            if (dev_fn == 0x08u && g_rt.virtio_disk_registered) {
+                const uint32_t saved_bar = g_rt.virtio_disk.bar;
+                const bool saved_probe = g_rt.virtio_disk.probe;
+                const uint16_t old_base = g_rt.virtio_pio_base;
+                const bool was_mapped = g_rt.virtio_pio_mapped;
+                uint32_t v = static_cast<uint32_t>(val);
+                if (!vrt_config(&g_rt.virtio_disk, reg_off, width, write, &v))
+                    return io_status::fault;
+                if (write && reg_off == 0x10u && g_vmm) {
+                    const bool should_map = !g_rt.virtio_disk.probe && g_rt.virtio_disk.bar != 0u &&
+                                            g_rt.virtio_disk.bar <= 0xffc0u;
+                    const uint16_t target_base =
+                        should_map ? static_cast<uint16_t>(g_rt.virtio_disk.bar) : 0u;
+                    if (g_rt.virtio_pio_mapped && (!should_map || target_base != g_rt.virtio_pio_base)) {
+                        (void)g_vmm->bus_devs().unregister_pio(g_rt.virtio_pio_base, 64u, &g_rt.virtio_disk);
+                        g_rt.virtio_pio_mapped = false;
+                    }
+                    if (should_map && !g_rt.virtio_pio_mapped) {
+                        if (!g_vmm->bus_devs().register_pio(target_base, 64u, &g_rt.virtio_disk,
+                                                            &kKernelVirtioBlkOps)) {
+                            g_rt.virtio_disk.bar = saved_bar;
+                            g_rt.virtio_disk.probe = saved_probe;
+                            if (was_mapped) {
+                                (void)g_vmm->bus_devs().register_pio(old_base, 64u, &g_rt.virtio_disk,
+                                                                     &kKernelVirtioBlkOps);
+                                g_rt.virtio_pio_base = old_base;
+                                g_rt.virtio_pio_mapped = true;
+                            }
+                            return io_status::fault;
+                        }
+                        g_rt.virtio_pio_base = target_base;
+                        g_rt.virtio_pio_mapped = true;
+                    }
+                }
+                if (!write)
+                    val = v;
+                return io_status::ok;
+            }
+            return krnl_pt_guest_pci_cfg(static_cast<uint8_t>(dev_fn), reg_off, width, write, val);
         }
 
-
-
-        bool krnl_display_mmio(void *, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_display_mmio_tx(void *, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
             constexpr uint64_t kDisplayMmioBase = UINT64_C(0xfd000000);
             if (!g_rt.display_bound || g_rt.framebuffer.valid != 1u || !g_rt.framebuffer.base ||
                 (width != 1u && width != 2u && width != 4u && width != 8u) ||
                 gpa < kDisplayMmioBase)
-                return false;
+                return io_status::rejected;
             const uint64_t offset = gpa - kDisplayMmioBase;
             if (offset > g_rt.framebuffer.size || width > g_rt.framebuffer.size - offset)
-                return false;
+                return io_status::rejected;
             auto *ptr = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(g_rt.framebuffer.base) + offset);
             if (write) {
                 for (uint8_t i = 0u; i < width; ++i)
@@ -162,11 +199,12 @@ namespace syle::mach::detail_rt {
                     out |= static_cast<uint64_t>(ptr[i]) << (i * 8u);
                 val = out;
             }
-            return true;
+            return io_status::ok;
         }
 
-        constexpr dev_ops kKernelPciCfgOps{.pio = krnl_pci_cfg_pio};
-        constexpr dev_ops kKernelDisplayOps{.mmio = krnl_display_mmio};
+        constexpr dev_ops kKernelPciCfgOps{.pio_stage = krnl_pci_cfg_addr_pio_stage, .pio_commit = krnl_pci_cfg_addr_pio_commit};
+        constexpr dev_ops kKernelPciCfgDataOps{.pio_tx = krnl_pci_cfg_data_pio_tx};
+        constexpr dev_ops kKernelDisplayOps{.mmio_tx = krnl_display_mmio_tx};
 
         /* ---- fw_cfg (0x510..0x51b) & etc/ramfb discovery + host GOP scanout ---- */
         uint32_t bswap32_u(uint32_t x) noexcept {
@@ -402,14 +440,14 @@ namespace syle::mach::detail_rt {
             return ok;
         }
 
-        bool krnl_fwcfg_pio(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_fwcfg_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
             auto &pio = g_rt.pending_pio[(g_rt.current_step_vcpu < kMaxRuntimeVcpus) ? g_rt.current_step_vcpu : 0u];
             if (port == 0x510u && write && width == 2u) {
                 pio.has_fwcfg_sel = true;
                 pio.fwcfg_sel = static_cast<uint16_t>(val & 0xffffu);
                 pio.has_fwcfg_cursor = true;
                 pio.fwcfg_cursor = 0u;
-                return true;
+                return io_status::ok;
             }
             if (port == 0x511u && !write && width == 1u) {
                 const uint16_t sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : g_rt.fw_cfg_selector;
@@ -418,16 +456,16 @@ namespace syle::mach::detail_rt {
                 pio.has_fwcfg_cursor = true;
                 pio.fwcfg_cursor = cur + 1u;
                 val = (val & ~UINT64_C(0xff)) | byte;
-                return true;
+                return io_status::ok;
             }
             if (port == 0x514u && !write && width == 4u) {
                 val = UINT32_C(0x554d4551); /* "QEMU" */
-                return true;
+                return io_status::ok;
             }
             if (port == 0x514u && write && width == 4u) {
                 pio.has_fwcfg_dma_hi = true;
                 pio.fwcfg_dma_hi = bswap32_u(static_cast<uint32_t>(val));
-                return true;
+                return io_status::ok;
             }
             if (port == 0x518u && write && width == 4u) {
                 const uint32_t hi = pio.has_fwcfg_dma_hi ? pio.fwcfg_dma_hi : g_rt.fw_cfg_dma_hi;
@@ -435,12 +473,12 @@ namespace syle::mach::detail_rt {
                 const uint64_t gpa = (static_cast<uint64_t>(hi) << 32) | lo;
                 pio.has_fwcfg_dma_hi = true;
                 pio.fwcfg_dma_hi = 0u;
-                return krnl_fwcfg_dma(gpa);
+                return krnl_fwcfg_dma(gpa) ? io_status::ok : io_status::fault;
             }
-            return false;
+            return io_status::rejected;
         }
 
-        constexpr dev_ops kKernelFwCfgOps{.pio = krnl_fwcfg_pio};
+        constexpr dev_ops kKernelFwCfgOps{.pio_tx = krnl_fwcfg_pio_tx};
 
         void krnl_display_present_ramfb() noexcept {
             if (!g_rt.ramfb_active || !g_rt.display_bound || g_rt.framebuffer.valid != 1u || !g_rt.framebuffer.base)
@@ -483,6 +521,7 @@ namespace syle::mach::detail_rt {
     const dev_ops &krnl_uart_ops() noexcept { return kKernelUartOps; }
     const dev_ops &krnl_virtio_blk_ops() noexcept { return kKernelVirtioBlkOps; }
     const dev_ops &krnl_pci_cfg_ops() noexcept { return kKernelPciCfgOps; }
+    const dev_ops &krnl_pci_cfg_data_ops() noexcept { return kKernelPciCfgDataOps; }
     const dev_ops &krnl_display_ops() noexcept { return kKernelDisplayOps; }
     const dev_ops &krnl_fwcfg_ops() noexcept { return kKernelFwCfgOps; }
     const struct vro_io &krnl_vrt_io_ops() noexcept { return kKernelVroIo; }

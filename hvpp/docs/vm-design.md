@@ -45,15 +45,16 @@
   - 若 `mem->failed()` **未锁存**（健康态），才逐段调用 `mem->unmap(...)`，全部卸载后再 `mem->try_close()`；
   - 仅当 `_mmu.try_close()` 返回 `true` 时清空全部 `_regions[]` 并复位 `_region_failed = false`。随后依次确认 `detach_memory`、Stage-2 `hvmem` 统一 `revoke_mmu -> close_managed -> release_managed`（`!hvmem_held && !hvmem_ready`），最后执行 RAM grant `try_free` + `reap(1u)` 并确认无 retained/活动句柄，槽位与物理页方可满额复用。
 
-### 3.3 `pio_retire` 与生产 I/O 提交边界（现状 vs M2 目标）
-- **现状（`8656aa87` 事实）**：
-  - `hvpp/vm/devices/pio_retire.hpp:90–124`（`retire_pio_byte`）：先在 `DevState staged = dev` 副本上执行无不可逆副作用的 `stage_fn`，再以 **`commit_rip(ex.rip + ex.len)` 作为唯一可失败硬件提交点**（失败即锁存 `failed_flag = true` 返回 `fatal`，不发布设备状态、不改 `AL`、禁止重放），提交成功后才发布 `dev = staged` 与 `AL`。但该 helper 目前**仅被 Host 测试（`hvpp/tests/pio_retire.cpp`）调用**。
-  - 生产路径 `hvpp/vm/vcpu/vcpu.cpp` 仍直接走 `dev_bus.pio(...)`：字符串 PIO（`vcpu.cpp:535–583`）先写回更新后的 `regs` 再调 `dev_bus.pio`，失败时尽力回写 `saved_regs`；标量 PIO（`vcpu.cpp:587–600`）先调 `dev_bus.pio` 再更新 `rax`/`rip` 并调用 `_hw->set_regs(regs)`。
-- **M2 目标（按 I/O 类型分别定义提交与重试边界）**：
-  - **标量 PIO**：纯状态设备收口至 `stage -> commit_rip -> publish`；带不可逆宿主副作用的端口显式标注提交点与粘性失败语义。
-  - **字符串 PIO**：保持单元素步进与 `prepare_write_gva` 预校验，明确 `set_regs` 失败与 `dev_bus.pio` 失败的原子回退/粘性故障边界，不与标量字节 helper 混为一谈。
-  - **MMIO**：先解码宽度/地址并校验边界，明确设备写提交与 `commit_rip` 顺序；失败时不推进 RIP。
-  - **PCI 配置空间（`0xCF8`/`0xCFC`）**：地址锁存与数据访问分离，直通设备经 `pt_device::handle_cfg_rw` 委托窄回调，非法宽度/越界 fail-closed。
+### 3.3 `pio_retire` 与生产 I/O 提交边界（M2 待验收）
+- **三态 `io_status` 与 fail-closed 契约（`hvpp/vm/devices/dev_ops.hpp`、`hvpp/vm/bus.{hpp,cpp}`）**：
+  - `enum class io_status : uint8_t { ok = 0, rejected = 1, fault = 2 }`：`rejected` 表示纯静态校验拒绝（未绑定端口、非法宽度、越界访问等，不故障 vCPU、不推进 RIP），`fault` 表示设备/宿主状态损坏或不可恢复失败（锁存 vCPU `mark_faulted()`）。
+  - **旧 `bool` 回调 fail-closed**：未迁移至 `pio_tx`/`mmio_tx`/`pio_stage` 的旧 `bool` `dev_ops`（`.pio` / `.mmio`）与旧 `bus_binding`（`port_access` / `passthrough` / `ioapic` / `hpet`）返回 `false` 时，一律收口映射为 `io_status::fault`，严禁误判为 `rejected`。
+  - **生产设备绑定（`krnl/hv_host_devs.cpp`、`hvpp/vm/devices/fw_devs.cpp`）**：`kKernelUartOps` 与 PCI 配置地址口 `0xCF8`（`kKernelPciCfgOps`）使用两阶段 `.pio_stage` / `.pio_commit`（仅 `publish == true` 时发布 `g_rt.uart` / `g_rt.pci_cfg_addr`）；`kKernelVirtioBlkOps`、`kKernelPciCfgDataOps`（`0xCFC..0xCFF`，可能即时变更 BAR/端口映射或直通配置）、`kKernelFwCfgOps` 使用单阶段 `.pio_tx`，`kKernelDisplayOps` 使用 `.mmio_tx`；`fw_devs.cpp`（`kPort92Ops`、`kCpuhpAbsentOps`、`kTpmAbsentOps`）使用 `.pio_tx`/`.mmio_tx`（非法访问返回 `rejected`）。
+- **按 I/O 类型的生产提交与故障边界（`hvpp/vm/vcpu/vcpu.cpp`）**：
+  - **标量 PIO**：优先走 `bus.pio_stage` → `_hw->set_regs(regs)`（`can_advance_rip` 校验 `rip + len` 防回绕）→ `bus.pio_finish(staged, publish)`；`rejected` 仅撤销暂存而不推进 RIP；`fault` 或 `set_regs` 失败撤销暂存并锁存 `mark_faulted()`。
+  - **字符串 PIO（`count != 0` 与 `count == 0`）**：`INS` 经 `prepare_write_gva` 预校验目标 GVA；初始 `_hw->set_regs(regs)` 失败一律视为硬件寄存器状态不确定并立即 `mark_faulted()`（不回滚）；步进中 `bus.pio_tx` 返回 `io_status::rejected` 时干净回滚 `saved_regs`（不锁存 `mark_faulted()`，仅当恢复 `saved_regs` 失败才锁存 `mark_faulted()`）；`bus.pio_tx` 返回 `io_status::fault` 时直接锁存 `mark_faulted()`（不回滚）。
+  - **MMIO（含 `MOVS` 预校验与 `count == 0` `REP`）**：`MOVS` 先经 `prepare_write_gva` 预校验目标 GVA；`count == 0` 的 `REP STOS`/`REP MOVS` 走 `commit_after_io()`（`hw.set_regs` 失败返回 `mmio_tx_status::fatal` 并锁存 `mark_faulted()`）；非零 MMIO 区分 `rejected`（不推进 RIP）与 `fault`（锁存 `mark_faulted()`）。
+  - **PCI 配置空间（`0xCF8`/`0xCFC..0xCFF`）**：`0xCF8` 地址锁存走两阶段 `.pio_stage`/`.pio_commit`，`0xCFC..0xCFF` 数据访问走单阶段 `.pio_tx`；非法宽度/对齐/跨界（含 `0xCF9..0xCFB`）返回 `io_status::rejected`，未使能配置周期、非 0 号总线、非 0 功能或空槽探测返回全 1 与 `io_status::ok`，已认领设备（`virtio_blk` 或直通设备 `pt_device::handle_cfg_rw`）处理失败返回 `io_status::fault`。
 
 ### 3.4 `pt_device` 普通 BAR 与 MSI-X 表洞区分契约（`pt_device.cpp:132–148, 183–185`）
 - **MSI-X 表洞拦截（`pt_device.cpp:144–181`）**：由 `pt_device` 在纯 Guest 影子表 `guest_msix[]` 内直接处理，不依赖 `ops.bar_mmio_rw`；非 4 字节/未对齐访问或越界 entry 按表洞语义直接返回 `true`（读越界返回 masked 状态），写有效 entry 后若绑定了 `ops.sync_irqs` 则触发中断重同步。
@@ -157,7 +158,7 @@
 | `devices/legacy_adapters.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/legacy_dispatch.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/legacy_isa.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **合流收口**：保留纯 ISA 实现（同步 hvpp/CMakeLists.txt 与测试） | M4 |
-| `devices/legacy_isa.h` | 无 | `hvpp/vm/devices/legacy_isa.cpp`, `hvpp/vm/devices/pio_adapters.h` | `krnl/host-tests/linux_pic04_uart_clock.c`, `krnl/tests/linux_host_clock_domain.c` | **合流收口**：保留纯 ISA 辅助，去 legacy 命名并同步测试 | M4 |
+| `devices/legacy_isa.h` | 无 | `hvpp/vm/devices/legacy_isa.cpp` | `hvpp/tests/vm_pio_devices.cpp` | **合流收口**：保留纯 ISA 辅助，M2 已迁移活跃测试至 `vm_pio_devices.cpp`；M4 去 legacy 命名 | M4 |
 | `devices/legacy_runtime.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **合流收口**：被 vm 内部引用；随 M2/M4 设备收口吸收 | M4 |
 | `devices/linux_port80.h` | 无 | 无 | `krnl/host-tests/linux_port80.c` | **清理更名**：仅测试引用；去 OS 命名并同步更新测试 | M4 |
 | `devices/pci_pt_access.h` | 无 | 无 | `krnl/tests/pci_pt_string.c` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
@@ -165,20 +166,20 @@
 | `devices/pci_pt_mapping.h` | 无 | `hvpp/vm/devices/pci_pt_mapping.cpp` | `hvpp/tests/pci_pt_mapping.cpp` | **保留核心**：纯 BAR 范围分配/重叠校验/MSI-X 表洞拆分策略 | 已收口 |
 | `devices/pci_serial.h` | 无 | 无 | `krnl/tests/firmware_console.c` | **保留/合流**：按统一 vdev 契约收口（同步更新调用方与测试） | M4 |
 | `devices/pic/masked.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
-| `devices/pic/masked.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pic/masked.cpp`, 等3处 | `hvpp/tests/vmm_mach.cpp`, `krnl/tests/firmware_pic_mask.c` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
+| `devices/pic/masked.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pic/masked.cpp`, 等3处 | `hvpp/tests/vmm_mach.cpp`, `hvpp/tests/vm_pio_devices.cpp` | **合流精简**：M2 已退役 `firmware_pic_mask.c` 并迁移至 `vm_pio_devices.cpp`；M4 合流至 `devices/pic/pic.{hpp,cpp}` | M4 |
 | `devices/pic/master.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pic_irq5.sh`, `krnl/tests/pic_master_04.sh`, 等4处 | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/master.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pic/master.cpp`, 等3处 | `krnl/host-tests/pic_master_04.c`, `krnl/tests/pic_irq5.c` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/pic04_runtime.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/pic/pic04_runtime.h` | 无 | 无（原引用方已于 M1 退役） | 无 | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/pic_master_04_glue.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pic_master_04_glue.sh` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pic/pic_master_04_glue.h` | 无 | `hvpp/vm/devices/pic/pic04_runtime.h`, `hvpp/vm/devices/pic/pic_master_04_glue.cpp` | `krnl/host-tests/pic_master_04_glue.c` | **合流精简**：合流至统一 devices/pic/pic.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
-| `devices/pio_adapters.h` | 无 | 无 | `krnl/host-tests/linux_pic04_uart_clock.c`, `krnl/host-tests/linux_pic_mask_dispatch.c`, `krnl/host-tests/linux_pit2.c`, 等8处 | **迁移后退役**：仅测试引用；迁移测试至 bus/vdev 后退役 | M2 |
+| `devices/pio_adapters.h` | 无 | 无 | 无 | **已退役（M2）**：删除 `pio_adapters.h` 及 8 个旧 C 测试；新迁移的 UART/PIC/`lpd_domain` 覆盖归入 `hvpp/tests/vm_pio_devices.cpp`（由 `hv/tests/vm_io_contracts.sh` 执行），与已退役的 PIT2（`pit/channel2.cpp` 于 M1 退役、`linux_pit2.c` 于 M2 退役）及旧宿主机时钟（`hv/linux_host_clock.h` 于 M1 前退役、`linux_host_clock_domain.c` 于 M2 退役）分账统计 | M2（已完成） |
 | `devices/pio_retire.hpp` | 无 | 无 | `hvpp/tests/pio_retire.cpp` | **保留核心**：两阶段字节 PIO 退休契约（现状仅测试调用，M2 评估接入生产标量路径） | M2 |
 | `devices/pio_router.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/pit/channel0.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/pit0.sh` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pit/channel0.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pit/channel0.cpp` | `krnl/host-tests/pit0.c` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/pit/channel2.cpp` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
-| `devices/pit/channel2.h` | 无 | `hvpp/vm/devices/pio_adapters.h` | `krnl/host-tests/linux_pit2.c` | **合流精简**：合流至统一 devices/pit/pit.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
+| `devices/pit/channel2.h` | 无 | 无（`pit/channel2.cpp` 已于 M1 退役、`pio_adapters.h` 已于 M2 退役） | 无（`linux_pit2.c` 已于 M2 退役） | **合流精简**：M4 评估并入 `devices/pit/pit.{hpp,cpp}` 或清理 | M4 |
 | `devices/ps2.h` | 无 | `hvpp/vm/devices/ps2_aux.h` | `krnl/tests/firmware_windows_ps2.c` | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
 | `devices/ps2_aux.h` | 无 | `hvpp/vm/devices/ps2_controller.h` | 无 | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
 | `devices/ps2_controller.h` | 无 | 无 | `krnl/tests/firmware_windows_ps2.c` | **合流精简**：合流至统一 devices/ps2/i8042.{hpp,cpp}（同步 krnl/tests） | M4 |
@@ -191,7 +192,7 @@
 | `devices/uart/model.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/linux_host_contracts.sh` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/uart/model.h` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/devices/pci_serial.h`, 等5处 | `krnl/tests/linux_uart.c` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/uart/runtime.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
-| `devices/uart/runtime.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/pio_adapters.h`, 等4处 | `krnl/tests/linux_uart_runtime.c` | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
+| `devices/uart/runtime.h` | 无 | `hvpp/vm/devices/legacy_isa.h`, `hvpp/vm/devices/uart/runtime.cpp` | `hvpp/tests/vm_pio_devices.cpp` | **合流精简**：M2 已退役 `linux_uart_runtime.c` 并迁移至 `vm_pio_devices.cpp`；M4 合流至 `devices/uart/uart.{hpp,cpp}` | M4 |
 | `devices/uart/runtime_internal.h` | 无 | `hvpp/vm/devices/uart/runtime.cpp` | 无 | **合流精简**：合流至统一 devices/uart/uart.{hpp,cpp}（同步 CMake 与 krnl/tests） | M4 |
 | `devices/virtio_blk/access.h` | 无 | 无 | 无 | **已退役（M1）**：全仓核验零构建/生产/测试引用，已在 M1 删除并纳入 `hv/tests/arch_closure.sh` 退役禁止列表 | M1（已完成） |
 | `devices/virtio_blk/backend.cpp` | `hvpp/CMakeLists.txt` | 无 | 无 | **合流精简**：合流为 transport + block 两对核心文件（同步 CMake 与测试） | M4 |
@@ -218,12 +219,13 @@
   - 范围：按 §2.2 拆分两项独立检查——(a) 将 `hv/tests/arch_closure.sh` 的 `-MM` 反向依赖禁令检查与裸机 `-O2` 编译从当前 3 个 `-MM` 样本 / 22 个 VM TU 扩展至 `hvpp/CMakeLists.txt` 全部 **27 个 VM 生产 TU** 与全部冻结 VM 头（区分 C11 与 C++20 适用语言/配置），新增 `hv/native/`、`vmm`、`mach` 禁令；(b) 对正向使用冻结 VM 头的上层入口（`krnl/hv_host_runtime.hpp`、`krnl/tests/`、`krnl/host-tests/`、`tests/virtio_ro/`、`hvpp/tests/`）单独执行正向编译校验（不套用 VM 反向依赖禁令）。对 §4 中 25 项零直接命中候选逐项核验全配置后再决定保留或清理；若需约束 `SYLE_WINDOWS_GUEST` 构建注入则单独核对各配置编译命令。
   - 退出标准：以下可执行门禁矩阵零行为变更全绿，且 Dot 独立静审通过后快进推送：
     1. **CMake/GNU-EFI**：4 个公开预设（`CMakePresets.json`：`linux-default`、`linux-nested`、`windows-4vcpu-nested`、`runtime-smp-nested`）+ 显式 `-D` 非预设配置（含真 Runtime OFF + M2 OFF `-DSYLE_UEFI_RUNTIME=OFF -DSYLE_M2=OFF`、`-DSYLE_UEFI_RUNTIME=ON -DKERNEL_DEBUG=ON -DNESTED=ON`、`-DSYLE_UEFI_RUNTIME=ON -DWINDOWS=OFF -DHOST_PARALLEL=ON`；均需 GNU-EFI 路径，`SYLE_UEFI_RUNTIME=ON` 配置另需匹配的 OVMF 输入）；
-    2. **Make**：从仓库根执行 `make -C efi -f ../experiments/efi-make/Makefile all smoke faults ring3`（保留 `linux-first-exit-recovery`、`managed-guest` 豁免）；
+    2. **Make**：冻结构建矩阵为 `all`、`smoke`、`faults`、`ring3` 四项（保留 `linux-first-exit-recovery`、`managed-guest` 豁免）；普通构建只覆盖 `all`、`smoke` 和 Ring3-0，不代表专用故障镜像及其余 Ring3 变体内核已验证；
     3. **Host 合约与架构测试**：`sh krnl/tests/linux_host_contracts.sh`（聚合 `hv/tests/arch_closure.sh`、`hv/tests/hv_core_design.sh`、19 个 `krnl/tests/*.sh` 含 `pci_pt.sh`/`pit0.sh`、2 个 C-ABI 模型测试、4 个 `user/mgmt/tests/*.sh`、`guest/linux-baseline/test.sh`）+ `hvpp/tests/` 单测及 `tests/virtio_ro/` 下其余活跃独立脚本（如 `bounded_span.sh`；仅删除用户确认退役的 `tests/virtio_ro/run.sh`，并排除仍引用已退役头的历史失效入口 `krnl/tests/firmware_boot_debug.c`、`krnl/tests/firmware_windows_ps2.c`）；
     4. **QEMU 冒烟**：TCG/OVMF 硬门禁为 `smoke`（`efi/tests/smoke.sh`，退出码 33 及启动标记）与 `Ring3-0`（`efi/tests/ring3.sh` 首项 `ring3-0`，退出码 33；完整 `efi/tests/ring3.sh` 中的 `ring3-1..4` 仅作按需扩展，不纳入本次冻结硬门禁；LSan 因默认 `detect_leaks=0` 与真实硬件项仍单列为未验证）。
-- **M2（`bus`、`vdev` 与 I/O 提交边界收口）**：
-  - 范围：按 §3.3 区分标量 PIO、字符串 PIO、MMIO、PCI 配置的提交/重试语义；迁移 `pio_adapters.h` 测试并退役重复路由壳；补齐 `bus` 多步注册回滚、`try_close_all` 失败保留重试及 `pio_retire` 失败锁存 ASan/UBSan 故障单测。
-  - 退出标准：全部 I/O 路径契约明确且故障单测覆盖，全量门禁通过并推送。
+- **M2（`bus`、`vdev` 与 I/O 提交边界收口——待验收）**：
+  - 范围：按 §3.3 完成 `io_status` 三态契约与旧 `bool` fail-closed 收口、`krnl/hv_host_devs.cpp` 生产 UART 两阶段 `pio_stage`/`pio_commit` 及 `virtio_blk`/`pci_cfg`/`fw_cfg`/`display` 的 `pio_tx`/`mmio_tx` 切换、`vcpu.cpp` 标量/字符串 PIO（含初始 `set_regs` 失败 `mark_faulted()`）与 MMIO（含 `MOVS` 预校验与零计数 `REP`）边界收口；退役 `pio_adapters.h` 与 8 个旧 C 测试，新增普通验证 `hvpp/tests/vcpu_io_normal.cpp`、`hvpp/tests/vm_pio_devices.cpp` 与 `hv/tests/vm_io_contracts.sh`（分账统计新增 UART/PIC/`lpd_domain` 覆盖与已退役 PIT2/旧宿主机时钟）。
+  - 门禁分账：普通 Host 入口验证正常提交和设备干净拒绝；本候选不随附定向边界及专用故障测试，其门禁仍未验证。不用普通测试替代，也不把未运行项计为通过。
+  - 退出标准：全部 I/O 路径契约明确且 ASan/UBSan 故障单测覆盖，全量门禁通过并推送。
 - **M3（`vcpu` / 异常 / 中断 / 等待 / 时钟合流）**：
   - 范围：合流 `exception_handler`、`external_irq`、`guest_wait`，收窄 `guest_control`（同步更新 `hvpp/CMakeLists.txt` 与全部 `krnl/tests`/`tests/virtio_ro`）。
   - 退出标准：单一路径无双份状态，全量门禁通过并推送。
