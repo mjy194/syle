@@ -13,13 +13,12 @@ namespace syle {
     struct nested_vcpu_orchestrator;
     namespace detail {
         class aperture_edit;
-        class memory_breakpoints;
         namespace scalar_io { class retirement; }
     }
 
     // Unified hardware vCPU execution interface.
     // Concrete backend implementations inherit via detail::hvcpu_impl<Backend> and
-    // are instantiated in-place inside hvcpu_slot by hv::make_cpu / hv::make_cpu_as.
+    // are instantiated in the owning HVM's fixed backing by the selected HV factory.
     // Non-virtual destructor + virtual destroy() avoids operator delete and
     // __cxa_pure_virtual references in freestanding -nostdlib builds.
     class hvcpu {
@@ -194,10 +193,10 @@ namespace syle {
             }
 
         protected:
-            friend class hvcpu_slot;
             [[nodiscard]] detail::scalar_io::retirement &io_state() noexcept;
             [[nodiscard]] const detail::scalar_io::retirement &io_state() const noexcept;
-            [[nodiscard]] const detail::memory_breakpoints *breakpoints() const noexcept;
+            [[nodiscard]] detail::aperture_edit hold_breakpoint_step(bool *enabled = nullptr) const noexcept;
+            [[nodiscard]] hv_status observe_breakpoint(hv_exit &ex, const detail::aperture_edit &edit) const noexcept;
             [[nodiscard]] bool peek_pending_native_xcr0(uint64_t &out_xcr0) const noexcept {
                 return _xcr0_ops && _xcr0_ops->peek_dirty && _xcr0_ops->peek_dirty(_xcr0_ctx, out_xcr0);
             }
@@ -239,7 +238,6 @@ namespace syle {
                                                                const hv_sregs &sregs, uint32_t activity,
                                                                uint32_t interruptibility, uint64_t ticks,
                                                                const nested_entry_source &source) noexcept;
-            [[nodiscard]] detail::aperture_edit hold_breakpoint_step() const noexcept;
             alignas(8) std::byte _io_storage[32];
             const hvm *_domain{};
             void *_xcr0_ctx{};

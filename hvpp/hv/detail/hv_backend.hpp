@@ -7,7 +7,8 @@
 
 #include <hv/hv.hpp>
 #include "backend_contract.hpp"
-#include "../hvm_storage.hpp"
+#include <hv/hvcpu.hpp>
+#include "../../support/aperture_gate.hpp"
 #include "../hvcpu_scalar_io.hpp"
 
 namespace syle::detail {
@@ -154,12 +155,10 @@ namespace syle::detail {
         public:
             hvcpu_impl() noexcept : hvcpu() {}
 
-            [[nodiscard]] hv_status init_backend(uint32_t id, const hvmem &mem,
-                                                 const host_ops &host = {}) noexcept {
-                if (!mem.valid())
-                    return hv_status::invalid_arg;
+            [[nodiscard]] hv_status init_backend(uint32_t id, uint64_t root_token,
+                                                 const host_ops &host) noexcept {
                 _vcpu_id = id;
-                const auto st = Backend::cpu_init(_state, id, mem.root_token());
+                const auto st = Backend::cpu_init(_state, id, root_token);
                 if (st != hv_status::ok)
                     return st;
                 if constexpr (has_cpu_host_ops<Backend>)
@@ -646,8 +645,8 @@ namespace syle::detail {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     return hv_status::not_bound;
                 }
-                const auto *bp = breakpoints();
-                aperture_edit bp_read(bp ? &bp->gate() : nullptr);
+                bool bp = false;
+                auto bp_read = hold_breakpoint_step(&bp);
                 if (!bp_read) {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     out_exit = {};
@@ -673,7 +672,7 @@ namespace syle::detail {
                 }
                 out_exit.memory_breakpoint = {};
                 if (st == hv_status::ok && bp && out_exit.reason == exit_reason::ept_npt_violation && !nested_l2_active())
-                    st = bp->observe(out_exit);
+                    st = observe_breakpoint(out_exit, bp_read);
                 // Publish a ticket before releasing the same lock that guards entry.
                 if (st == hv_status::ok && (report_io || domain())) {
                     st = io_state().prepare_typed(out_exit, nested_l2_active(), has_cpu_scalar_pio_commit<Backend>,
@@ -894,42 +893,21 @@ namespace syle {
     }
 
     template <class Backend>
-    hv_status hv::make_cpu_as(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem) const noexcept {
-        if (!_ready || _cpu_factory != &hv::make_cpu_impl<Backend>)
-            return hv_status::invalid_state;
-        if (!mem.bound_to(*this))
-            return hv_status::invalid_arg;
-        if (!mem.accepts_vcpu())
-            return hv_status::invalid_state;
-        return make_cpu_impl<Backend>(slot, vcpu_id, mem, _host_ops);
-    }
-
-    template <class Backend>
-    hv_status hv::make_cpu_impl(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem, const host_ops &host) noexcept {
+    hv_status hv::make_cpu_impl(void *storage, uint32_t vcpu_id, uint64_t root_token,
+                                bool memory_valid, const host_ops &host) noexcept {
         using Impl = detail::hvcpu_impl<Backend>;
-        static_assert(sizeof(Impl) <= sizeof(slot._storage), "hvcpu_slot too small for backend");
-        static_assert(alignof(Impl) <= alignof(hvcpu_slot), "hvcpu_slot alignment insufficient");
+        static_assert(sizeof(Impl) <= detail::kHvmCpuBackingBytes, "HVM CPU backing too small for backend");
+        static_assert(alignof(Impl) <= detail::kHvmCpuBackingAlign, "HVM CPU backing alignment insufficient");
 
-        if (slot._occupied)
-            return hv_status::busy;
-        if (!mem.acquire_vcpu())
-            return hv_status::no_memory;
-        auto *impl = new (slot._storage, detail::placement_tag{}) Impl();
-        if (static_cast<const void *>(static_cast<const hvcpu *>(impl)) !=
-            static_cast<const void *>(slot._storage)) {
+        auto *impl = new (storage, detail::placement_tag{}) Impl();
+        if (static_cast<const void *>(static_cast<const hvcpu *>(impl)) != storage) {
             impl->~Impl();
-            mem.release_vcpu();
             return hv_status::hw_fault;
         }
-        const auto st = impl->init_backend(vcpu_id, mem, host);
-        if (st != hv_status::ok) {
+        const auto st = memory_valid ? impl->init_backend(vcpu_id, root_token, host) : hv_status::invalid_arg;
+        if (st != hv_status::ok)
             impl->~Impl();
-            mem.release_vcpu();
-            return st;
-        }
-        slot._mem_id = reinterpret_cast<uintptr_t>(&mem);
-        slot._occupied = true;
-        return hv_status::ok;
+        return st;
     }
 
 }  // namespace syle

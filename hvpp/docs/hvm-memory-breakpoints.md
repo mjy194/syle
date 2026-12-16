@@ -10,7 +10,7 @@ new MMIO emulator or a host hardware debug register.
    before creating any HVM vCPU, then publish its ordinary Stage-2 map.
    Normal `bind_memory` and the firmware/Mach VMM attachment remain disabled;
    their controllers do not consume these events. No live opt-in switch.
-2. Call `hvm::set_memory_breakpoint(gpa, size, id)`. The GPA and size must be
+2. Call `hvm::set_brkpt(gpa, size, id)`. The GPA and size must be
    4 KiB aligned, nonempty and within the managed 48-bit GPA layout. One
    range is at most 64 pages, and up to 16 non-overlapping ranges can be
    configured. The entire range must currently have **no** Stage-2 leaf;
@@ -29,7 +29,7 @@ new MMIO emulator or a host hardware debug register.
    the start of an operand or the first action of a multi-access instruction.
 4. After observing a hit, the owner decides when to run the vCPU again.
    Retrying with the range still unmapped can hit again. To grant ordinary
-   access, call `clear_memory_breakpoint(id)`, then install the intended
+   access, call `rm_brkpt(id)`, then install the intended
    mapping and publish it using the existing VM memory API. Clearing removes
    only the declaration; it never maps a page or retires an instruction.
 

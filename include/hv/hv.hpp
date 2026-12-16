@@ -7,16 +7,12 @@
 namespace syle {
 
     class vmm;
-    class hvmem;
-    class hvcpu_slot;
     namespace detail { struct mmu_dispatch; }
 
     /* Instance lifetime owner, physical CPU/SMP execution root, and single factory
-     * point (make_cpu) where the concrete hv_backend template is instantiated. */
+     * point for constructing the backend selected for an HVM's vCPU. */
     class hv final {
         public:
-            using cpu_factory_fn = hv_status (*)(hvcpu_slot &, uint32_t, hvmem &, const host_ops &) noexcept;
-
             hv() noexcept = default;
             ~hv() noexcept;
             hv(const hv &) = delete;
@@ -84,15 +80,6 @@ namespace syle {
             /* Acquire a managed domain before the host supplies page-table backing. */
             [[nodiscard]] hv_status make_vm(hvm &domain, const hv_cpu_controls &controls) noexcept;
 
-            /* Single runtime factory point: constructs the active backend's hvcpu_impl in-place inside slot. */
-            [[nodiscard]] hv_status make_cpu(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem) const noexcept;
-
-            /* In-tree typed factory bound to this hv instance and active backend generation. */
-            template <class Backend>
-            [[nodiscard]] hv_status make_cpu_as(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem) const noexcept;
-
-            [[nodiscard]] static hv_status destroy_cpu(hvcpu_slot &slot, hvmem &mem) noexcept;
-
             [[nodiscard]] hv_vendor vendor() const noexcept {
                 return _ready ? _caps.vendor : hv_vendor::unknown;
             }
@@ -112,7 +99,9 @@ namespace syle {
 
         private:
             friend class vmm;
-            friend class hvmem;
+            friend class hvm;
+            friend struct detail::hvm_core_test_access;
+            using cpu_factory_fn = hv_status (*)(void *, uint32_t, uint64_t, bool, const host_ops &) noexcept;
             [[nodiscard]] const detail::mmu_dispatch &mmu_dispatch() const noexcept;
 
             [[nodiscard]] int64_t acquire() noexcept;
@@ -135,8 +124,8 @@ namespace syle {
             }
 
             template <class Backend>
-            [[nodiscard]] static hv_status make_cpu_impl(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem,
-                                                         const host_ops &host) noexcept;
+            [[nodiscard]] static hv_status make_cpu_impl(void *storage, uint32_t vcpu_id, uint64_t root_token,
+                                                         bool memory_valid, const host_ops &host) noexcept;
 
             [[nodiscard]] void *service_context() const noexcept {
                 return _service_registered ? _service_context : nullptr;

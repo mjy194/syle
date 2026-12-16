@@ -8,6 +8,7 @@
 #include <hv/hv.hpp>
 #include "../hv/native/cpu_probe.hpp"
 #include "../hv/hvdev.hpp"
+#include "../hv/hvmem.hpp"
 struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_t *fault_slot{}; };
 #include "../hv/vmx/vmx_session.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
@@ -15,6 +16,69 @@ struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_
 #include "../hv/svm/svm_nested_engine.hpp"
 extern "C" {
 #include "../hv/vmx/hw/host.h"
+}
+
+// White-box checks for the typed MMU and CPU pin accounting use the actual
+// HVM lifecycle methods. No standalone slot is compiled into production.
+namespace syle::detail {
+    struct hvm_core_test_access {
+        using memory = hvm::hvmem;
+        static hvcpu &cpu(void *storage) noexcept { return hvm::placed_cpu(storage); }
+        static hv_status make(const hv &owner, memory &mem, uint32_t id, void *storage,
+                              uintptr_t &mem_id, bool &occupied) noexcept {
+            return hvm::create_cpu_record(owner, mem, id, storage, mem_id, occupied);
+        }
+        static hv_status release(memory &mem, void *storage, uintptr_t &mem_id, bool &occupied) noexcept {
+            return hvm::release_cpu_record(mem, storage, mem_id, occupied);
+        }
+        template<class Backend>
+        static bool is_backend(const hv &owner) noexcept {
+            return owner._ready && owner._cpu_factory == &hv::make_cpu_impl<Backend>;
+        }
+    };
+}
+
+namespace syle::test {
+    using memory_fixture = detail::hvm_core_test_access::memory;
+
+    class cpu_fixture final {
+        public:
+            cpu_fixture() noexcept = default;
+            ~cpu_fixture() noexcept {
+                if (_occupied)
+                    __builtin_trap();
+            }
+            cpu_fixture(const cpu_fixture &) = delete;
+            cpu_fixture &operator=(const cpu_fixture &) = delete;
+
+            [[nodiscard]] bool active() const noexcept { return _occupied; }
+            [[nodiscard]] explicit operator bool() const noexcept { return active(); }
+            [[nodiscard]] hvcpu &cpu() noexcept {
+                if (!active())
+                    __builtin_trap();
+                return detail::hvm_core_test_access::cpu(_storage);
+            }
+            [[nodiscard]] hvcpu *operator->() noexcept { return &cpu(); }
+            [[nodiscard]] hvcpu &operator*() noexcept { return cpu(); }
+
+            [[nodiscard]] hv_status make(const hv &owner, uint32_t id, memory_fixture &mem) noexcept {
+                return detail::hvm_core_test_access::make(owner, mem, id, _storage, _mem_id, _occupied);
+            }
+            template<class Backend>
+            [[nodiscard]] hv_status make_as(const hv &owner, uint32_t id, memory_fixture &mem) noexcept {
+                if (!detail::hvm_core_test_access::is_backend<Backend>(owner))
+                    return hv_status::invalid_state;
+                return make(owner, id, mem);
+            }
+            [[nodiscard]] hv_status destroy(memory_fixture &mem) noexcept {
+                return detail::hvm_core_test_access::release(mem, _storage, _mem_id, _occupied);
+            }
+
+        private:
+            alignas(detail::kHvmCpuBackingAlign) std::byte _storage[detail::kHvmCpuBackingBytes]{};
+            uintptr_t _mem_id{};
+            bool _occupied{};
+    };
 }
 
 namespace {
@@ -242,7 +306,7 @@ namespace {
 
         assert(!host_hv.is_ready());
         // Cannot init hvmem before host_hv is ready.
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 7u) == syle::hv_status::invalid_state);
 
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::ok);
@@ -281,17 +345,17 @@ namespace {
         assert(mem.flush() == syle::hv_status::ok);
         assert(mem.unmap(0x1000u, 0x4000u) == syle::hv_status::ok);
 
-        // Zero raw hvcpu* pointers: hvcpu_slot is a value-owning handle.
-        syle::hvcpu_slot cpu0{};
-        syle::hvcpu_slot cpu1{};
+        // Zero raw hvcpu* pointers: the host fixture uses the real HVM record lifecycle.
+        syle::test::cpu_fixture cpu0{};
+        syle::test::cpu_fixture cpu1{};
         assert(!cpu0.active() && !cpu1.active());
 
-        assert(host_hv.make_cpu(cpu0, 0u, mem) == syle::hv_status::ok);
+        assert(cpu0.make(host_hv, 0u, mem) == syle::hv_status::ok);
         assert(cpu0.active());
         // Re-using an occupied slot must be rejected with busy.
-        assert(host_hv.make_cpu(cpu0, 99u, mem) == syle::hv_status::busy);
+        assert(cpu0.make(host_hv, 99u, mem) == syle::hv_status::busy);
 
-        assert(host_hv.make_cpu(cpu1, 1u, mem) == syle::hv_status::ok);
+        assert(cpu1.make(host_hv, 1u, mem) == syle::hv_status::ok);
         assert(cpu0->vcpu_id() == 0u && cpu1->vcpu_id() == 1u);
         assert(cpu0->bound_pcpu() == -1);
 
@@ -374,10 +438,10 @@ namespace {
         assert(mem.destroy(host_hv) == syle::hv_status::busy);
 
         // Reuse freed slot cleanly.
-        assert(host_hv.make_cpu(cpu0, 2u, mem) == syle::hv_status::ok);
+        assert(cpu0.make(host_hv, 2u, mem) == syle::hv_status::ok);
         assert(cpu0.active() && cpu0->vcpu_id() == 2u && mem.active_vcpus() == 2u);
-        assert(syle::hv::destroy_cpu(cpu0, mem) == syle::hv_status::ok);
-        assert(syle::hv::destroy_cpu(cpu1, mem) == syle::hv_status::ok);
+        assert(cpu0.destroy(mem) == syle::hv_status::ok);
+        assert(cpu1.destroy(mem) == syle::hv_status::ok);
         assert(!cpu0.active() && !cpu1.active() && mem.active_vcpus() == 0u);
         assert(g_mock.cpu_destroys == 3u && g_mock.cpu_state_dtors == 3u);
 
@@ -391,20 +455,20 @@ namespace {
         host_hv.shutdown_backend();
         assert(!host_hv.is_ready() && host_hv.backend_epoch() == 0u && host_hv.iommu() == nullptr);
         assert(!mem.bound_to(host_hv));
-        assert(host_hv.make_cpu(cpu0, 0u, mem) == syle::hv_status::invalid_state);
-        assert(host_hv.make_cpu_as<mock_vmx_backend>(cpu0, 0u, mem) == syle::hv_status::invalid_state);
+        assert(cpu0.make(host_hv, 0u, mem) == syle::hv_status::invalid_state);
+        assert(cpu0.make_as<mock_vmx_backend>(host_hv, 0u, mem) == syle::hv_status::invalid_state);
 
         // Restart backend on the same hv instance -> strictly newer generation.
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::ok);
         assert(host_hv.backend_epoch() > epoch1);
         assert(!mem.bound_to(host_hv));
-        assert(host_hv.make_cpu(cpu0, 0u, mem) == syle::hv_status::invalid_arg);
-        assert(host_hv.make_cpu_as<mock_vmx_backend>(cpu0, 0u, mem) == syle::hv_status::invalid_arg);
+        assert(cpu0.make(host_hv, 0u, mem) == syle::hv_status::invalid_arg);
+        assert(cpu0.make_as<mock_vmx_backend>(host_hv, 0u, mem) == syle::hv_status::invalid_arg);
 
         // Same-epoch fallible mmu_destroy: failure must quarantine the root (cleanup-only)
         // so bound_to(), vCPU factories, and map/unmap/protect/flush all fail closed while
         // root_pa and host_hv.active_mems() are retained until retry succeeds.
-        syle::hvmem qmem{};
+        syle::test::memory_fixture qmem{};
         assert(qmem.init(host_hv, 9u) == syle::hv_status::ok);
         assert(qmem.valid() && !qmem.stage2_quarantined() && qmem.bound_to(host_hv));
         assert(host_hv.active_mems() == 2u);
@@ -414,8 +478,8 @@ namespace {
         assert(qmem.stage2_quarantined() && !qmem.valid() && !qmem.closed() && qmem.root_pa() != 0u);
         assert(!qmem.bound_to(host_hv));
         assert(host_hv.active_mems() == 2u && g_mock.mmu_destroys == 1u);
-        assert(host_hv.make_cpu(cpu0, 0u, qmem) == syle::hv_status::invalid_arg);
-        assert(host_hv.make_cpu_as<mock_vmx_backend>(cpu0, 0u, qmem) == syle::hv_status::invalid_arg);
+        assert(cpu0.make(host_hv, 0u, qmem) == syle::hv_status::invalid_arg);
+        assert(cpu0.make_as<mock_vmx_backend>(host_hv, 0u, qmem) == syle::hv_status::invalid_arg);
         assert(qmem.map(0x1000u, 0x200000u, 0x1000u, {1, 1, 0, syle::mem_cache_type::wb}) ==
                syle::hv_status::invalid_state);
         assert(qmem.protect(0x1000u, 0x1000u, {1, 0, 0, syle::mem_cache_type::wb}) ==
@@ -453,8 +517,8 @@ namespace {
         assert(vmx_hv.vendor() == syle::hv_vendor::intel_vmx);
         assert(svm_hv.vendor() == syle::hv_vendor::amd_svm);
 
-        syle::hvmem vmx_mem{};
-        syle::hvmem svm_mem{};
+        syle::test::memory_fixture vmx_mem{};
+        syle::test::memory_fixture svm_mem{};
         assert(vmx_mem.init(vmx_hv, 3u) == syle::hv_status::ok);
         assert(svm_mem.init(svm_hv, 4u) == syle::hv_status::ok);
         assert(vmx_mem.bound_to(vmx_hv) && !vmx_mem.bound_to(svm_hv));
@@ -467,16 +531,16 @@ namespace {
         assert(vmx_mem.flush() == syle::hv_status::ok);
         assert(svm_mem.flush() == syle::hv_status::ok);
 
-        syle::hvcpu_slot vmx_cpu{};
-        syle::hvcpu_slot svm_cpu{};
+        syle::test::cpu_fixture vmx_cpu{};
+        syle::test::cpu_fixture svm_cpu{};
         // Cross-hv / cross-backend hvmem and mismatched typed factory must be rejected.
-        assert(svm_hv.make_cpu(svm_cpu, 0u, vmx_mem) == syle::hv_status::invalid_arg);
-        assert(vmx_hv.make_cpu(vmx_cpu, 0u, svm_mem) == syle::hv_status::invalid_arg);
-        assert(svm_hv.make_cpu_as<mock_svm_backend>(svm_cpu, 0u, vmx_mem) == syle::hv_status::invalid_arg);
-        assert(vmx_hv.make_cpu_as<mock_svm_backend>(vmx_cpu, 0u, vmx_mem) == syle::hv_status::invalid_state);
+        assert(svm_cpu.make(svm_hv, 0u, vmx_mem) == syle::hv_status::invalid_arg);
+        assert(vmx_cpu.make(vmx_hv, 0u, svm_mem) == syle::hv_status::invalid_arg);
+        assert(svm_cpu.make_as<mock_svm_backend>(svm_hv, 0u, vmx_mem) == syle::hv_status::invalid_arg);
+        assert(vmx_cpu.make_as<mock_svm_backend>(vmx_hv, 0u, vmx_mem) == syle::hv_status::invalid_state);
 
-        assert(vmx_hv.make_cpu_as<mock_vmx_backend>(vmx_cpu, 0u, vmx_mem) == syle::hv_status::ok);
-        assert(svm_hv.make_cpu(svm_cpu, 0u, svm_mem) == syle::hv_status::ok);
+        assert(vmx_cpu.make_as<mock_vmx_backend>(vmx_hv, 0u, vmx_mem) == syle::hv_status::ok);
+        assert(svm_cpu.make(svm_hv, 0u, svm_mem) == syle::hv_status::ok);
         assert(vmx_cpu->backend_vendor() == syle::hv_vendor::intel_vmx);
         assert(svm_cpu->backend_vendor() == syle::hv_vendor::amd_svm);
         assert(vmx_cpu->bind_pcpu(0u) == syle::hv_status::ok);
@@ -588,13 +652,13 @@ namespace {
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::ok);
 
         // Empty hvmem remains idempotent on both destroy() and release_managed().
-        syle::hvmem empty_mem{};
+        syle::test::memory_fixture empty_mem{};
         assert(empty_mem.destroy(host_hv) == syle::hv_status::ok);
         assert(empty_mem.release_managed(host_hv) == syle::hv_status::ok);
 
         // Typed Stage-2 hvmem must reject release_managed() without wiping root/owner/active_mems.
         g_mock = {};
-        syle::hvmem typed_mem{};
+        syle::test::memory_fixture typed_mem{};
         assert(typed_mem.init(host_hv, 7u) == syle::hv_status::ok);
         const uint64_t saved_pa = typed_mem.root_pa();
         const uint64_t saved_tok = typed_mem.root_token();
@@ -870,8 +934,8 @@ namespace {
         assert(host_hv.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
 
         // 1. Two independent Stage-2 spaces on the same hv instance.
-        syle::hvmem mem1{};
-        syle::hvmem mem2{};
+        syle::test::memory_fixture mem1{};
+        syle::test::memory_fixture mem2{};
         assert(mem1.init(host_hv, 11u) == syle::hv_status::ok);
         assert(mem2.init(host_hv, 22u) == syle::hv_status::ok);
         assert(host_hv.active_mems() == 2u);
@@ -1247,10 +1311,10 @@ namespace {
         assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::busy);
 
         // 2. Create real EPT + vCPU and bind to pCPU 0.
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 3u) == syle::hv_status::ok);
-        syle::hvcpu_slot slot{};
-        assert(host_hv.make_cpu(slot, 7u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot{};
+        assert(slot.make(host_hv, 7u, mem) == syle::hv_status::ok);
         assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
         assert(slot->bound_pcpu() == 0 && hw.current_vmcs != 0 && hw.vmptrld_calls == 1u);
 
@@ -1331,7 +1395,7 @@ namespace {
 
         // Failed INVEPT leaves EPT dirty -> run() must remain rejected; concurrent run() during flush returns busy.
         struct flush_probe_ctx {
-            syle::hvcpu_slot *slot{};
+            syle::test::cpu_fixture *slot{};
             bool checked{};
             syle::hv_status status{syle::hv_status::ok};
         } fprobe{&slot, false, syle::hv_status::ok};
@@ -1373,7 +1437,7 @@ namespace {
 
         hw.fail_vmclear_on_active = false;
         hw.fail_release = true;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::hw_fault);
+        assert(slot.destroy(mem) == syle::hv_status::hw_fault);
         assert(slot.active() && slot->quarantined());
         assert(hw.vmclear_calls == vmclear_before_unbind + 2u);  // Retry executed VMCLEAR once!
         assert(hw.invept_calls == invept_before_unbind);        // Unbind/destroy never triggers mechanical INVEPT!
@@ -1382,7 +1446,7 @@ namespace {
         assert(syle::vmx::backend::mmu_destroy(mem.root_pa()) == syle::hv_status::hw_fault);  // Still attached!
 
         hw.fail_release = false;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active());
         assert(hw.vmclear_calls == vmclear_before_unbind + 2u);  // VMCLEAR not replayed after clear succeeded!
 
@@ -1613,7 +1677,7 @@ namespace {
         assert(host.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
         assert(other_host.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
 
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(!mem.managed_active() && mem.closed());
         assert(mem.acquire_managed(host) == syle::hv_status::ok);
         assert(mem.managed_active() && !mem.closed() && host.active_mems() == 1u);
@@ -1659,7 +1723,7 @@ namespace {
             bool sync_during_run = true;
             syle::hv_mmu_rc map_during_run = syle::hv_mmu_rc::ok;
             struct run_probe_ctx {
-                syle::hvmem *mem{};
+                syle::test::memory_fixture *mem{};
                 syle::hv_mmu *mmu{};
                 bool *checked{};
                 bool *edit_ok{};
@@ -1683,8 +1747,8 @@ namespace {
             };
             assert(syle::vmx::backend::register_pcpu(0u, mt) == syle::hv_status::ok);
             assert(host.enable_on_cpu(0u) == syle::hv_status::ok);
-            syle::hvcpu_slot mcpu{};
-            assert(host.make_cpu(mcpu, 0u, mem) == syle::hv_status::ok);
+            syle::test::cpu_fixture mcpu{};
+            assert(mcpu.make(host, 0u, mem) == syle::hv_status::ok);
             assert(mcpu->bind_pcpu(0u) == syle::hv_status::ok);
             // Bound & idle: quiescent must pass, detached/close must reject.
             assert(mem.can_edit());
@@ -1699,7 +1763,7 @@ namespace {
             assert(!mmu.ready());
             assert(mcpu->run(mex) == syle::hv_status::invalid_state);
             struct managed_sync_probe {
-                syle::hvcpu_slot *cpu{};
+                syle::test::cpu_fixture *cpu{};
                 bool checked{};
                 syle::hv_status status{syle::hv_status::ok};
             } sprobe{&mcpu, false, syle::hv_status::ok};
@@ -1730,7 +1794,7 @@ namespace {
             // Back to bound & idle after VM exit: quiescent passes again.
             assert(mem.can_edit() && mmu.sync());
             assert(mcpu->unbind_pcpu() == syle::hv_status::ok);
-            assert(syle::hv::destroy_cpu(mcpu, mem) == syle::hv_status::ok);
+            assert(mcpu.destroy(mem) == syle::hv_status::ok);
             assert(host.disable_on_cpu(0u) == syle::hv_status::ok);
             assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
             g_probe = nullptr;
@@ -1792,8 +1856,8 @@ namespace {
         assert(eptp2 != 0 && !mmu.ready() && mem.bound_to(host) && mem.accepts_vcpu());
 
         // Pre-publish initial BSP binding must succeed, then destroy cleanly.
-        syle::hvcpu_slot bsp_slot{};
-        assert(host.make_cpu(bsp_slot, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture bsp_slot{};
+        assert(bsp_slot.make(host, 0u, mem) == syle::hv_status::ok);
         assert(mem.active_vcpus() == 1u);
         assert(bsp_slot.destroy(mem) == syle::hv_status::ok);
         assert(mem.active_vcpus() == 0u);
@@ -1802,7 +1866,7 @@ namespace {
         fail_release_tables = true;
         assert(mem.close_managed() == syle::hv_status::hw_fault);
         assert(mem.root_token() == eptp2 && mem.bound_to(host) && !mem.accepts_vcpu());
-        assert(host.make_cpu(bsp_slot, 0u, mem) == syle::hv_status::invalid_state);
+        assert(bsp_slot.make(host, 0u, mem) == syle::hv_status::invalid_state);
         assert(!bsp_slot.active() && mem.active_vcpus() == 0u);
         syle::vmx::backend::cpu_state direct_cpu{};
         assert(syle::vmx::backend::cpu_init(direct_cpu, 0u, eptp2) == syle::hv_status::invalid_state);
@@ -1818,7 +1882,7 @@ namespace {
         fail_release_tables = true;
         assert(!mmu.try_close());
         assert(mem.root_token() == eptp3 && mem.bound_to(host) && !mem.accepts_vcpu());
-        assert(host.make_cpu(bsp_slot, 0u, mem) == syle::hv_status::invalid_state);
+        assert(bsp_slot.make(host, 0u, mem) == syle::hv_status::invalid_state);
         assert(!bsp_slot.active() && mem.active_vcpus() == 0u);
         fail_release_tables = false;
         assert(mmu.try_close() && mmu.closed());
@@ -1917,10 +1981,10 @@ namespace {
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
         assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
 
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 9u) == syle::hv_status::ok);
-        syle::hvcpu_slot slot{};
-        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot{};
+        assert(slot.make(host_hv, 0u, mem) == syle::hv_status::ok);
 
         // 1. Definitely-not-executed (offline) on initial bind -> rejects WITHOUT quarantine.
         sim.return_offline_on_1 = true;
@@ -1955,13 +2019,13 @@ namespace {
         assert(slot->bind_pcpu(1u) == syle::hv_status::invalid_state);
 
         // While unconfirmed callback is NOT retired, destroy_cpu must refuse to vmclear or free VMCS page!
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::hw_fault);
+        assert(slot.destroy(mem) == syle::hv_status::hw_fault);
         assert(slot.active() && hw0.free_count == 0u);
 
         // Once old callback is confirmed retired and timeout cleared, destroy_cpu completes vmclear & frees VMCS page!
         sim.retired = true;
         sim.timeout_on_0 = false;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active());
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
@@ -2010,24 +2074,24 @@ namespace {
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
         // Temporarily switch to ept_pool-less single-level check: use direct cpu_init without EPT slot or mem.init:
         // tpool handles all allocations (EPT root + tables + VMCS).
-        syle::hvmem tmem{};
+        syle::test::memory_fixture tmem{};
         assert(tmem.init(host_hv, 10u) == syle::hv_status::ok);
-        syle::hvcpu_slot tslot{};
-        assert(host_hv.make_cpu(tslot, 0u, tmem) == syle::hv_status::ok);
+        syle::test::cpu_fixture tslot{};
+        assert(tslot.make(host_hv, 0u, tmem) == syle::hv_status::ok);
 
         sim.timeout_on_0 = true;
         assert(tslot->bind_pcpu(0u) == syle::hv_status::hw_fault);
         assert(tslot->quarantined() && tslot->bound_pcpu() == -1);
-        assert(syle::hv::destroy_cpu(tslot, tmem) == syle::hv_status::hw_fault);
+        assert(tslot.destroy(tmem) == syle::hv_status::hw_fault);
 
         sim.retired = true;
         sim.timeout_on_0 = false;
         tpool.fail_free = true;
-        assert(syle::hv::destroy_cpu(tslot, tmem) == syle::hv_status::hw_fault);
+        assert(tslot.destroy(tmem) == syle::hv_status::hw_fault);
         assert(tslot.active() && tslot->quarantined());
 
         tpool.fail_free = false;
-        assert(syle::hv::destroy_cpu(tslot, tmem) == syle::hv_status::ok);
+        assert(tslot.destroy(tmem) == syle::hv_status::ok);
         assert(!tslot.active());
         assert(tmem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
@@ -2152,10 +2216,10 @@ namespace {
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
         assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
 
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 20u) == syle::hv_status::ok);
-        syle::hvcpu_slot slot{};
-        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot{};
+        assert(slot.make(host_hv, 0u, mem) == syle::hv_status::ok);
 
         // 1. hv_xstate: layout version, architectural FXSAVE reset, validation & unsupported checks.
         syle::hv_xstate xs{};
@@ -2285,7 +2349,7 @@ namespace {
         // While L2 is active, migrate/unbind/destroy must reject with busy WITHOUT quarantining!
         assert(slot->bind_pcpu(1u) == syle::hv_status::busy && !slot->quarantined() && slot->bound_pcpu() == 0);
         assert(slot->unbind_pcpu() == syle::hv_status::busy && !slot->quarantined() && slot->bound_pcpu() == 0);
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::busy && !slot->quarantined() && slot.active());
+        assert(slot.destroy(mem) == syle::hv_status::busy && !slot->quarantined() && slot.active());
 
         // drain_nested_l2() drains L2 -> migration and teardown succeed cleanly.
         assert(slot->drain_nested_l2() == syle::hv_status::ok);
@@ -2294,10 +2358,10 @@ namespace {
 
         // 6. Fail-retryable cleanup of backend-owned MSR swap page + VMCS page on destroy_cpu.
         pool.fail_free = true;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::hw_fault);
+        assert(slot.destroy(mem) == syle::hv_status::hw_fault);
         assert(slot.active() && slot->quarantined());
         pool.fail_free = false;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active());
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
@@ -2398,10 +2462,10 @@ namespace {
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
         assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
 
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 91u) == syle::hv_status::ok);
-        syle::hvcpu_slot slot{};
-        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot{};
+        assert(slot.make(host_hv, 0u, mem) == syle::hv_status::ok);
 
         // 1. Single-ownership VMCS borrowing via vmx_session::rebind_borrowed:
         //    refresh_host() succeeds while pCPU is idle (matching native lvb_capture_idle),
@@ -2445,12 +2509,12 @@ namespace {
         assert(syle::vmx::backend::owns_vmcs_page(owned_vmcs));
 
         // Destroying hvcpu releases the single VMCS page exactly once.
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active() && !syle::vmx::backend::owns_vmcs_page(owned_vmcs));
         assert(pool.frees == pool_frees_before + 1u);
 
         // 2. Unconfirmed remote MSR-swap update quarantines until retirement is observed.
-        assert(host_hv.make_cpu(slot, 1u, mem) == syle::hv_status::ok);
+        assert(slot.make(host_hv, 1u, mem) == syle::hv_status::ok);
         assert(slot->bind_pcpu(1u) == syle::hv_status::ok && slot->bound_pcpu() == 1);
         const syle::hv_msr_swap_entry entry{0xc0000102u, 0u, 0xfeedfaceull};
         smp.timeout_next = true;
@@ -2459,7 +2523,7 @@ namespace {
         assert(slot->set_msr_swap_list(&entry, 1u, nullptr, 0u) == syle::hv_status::invalid_state);
         smp.retired_token = smp.pending_token;
         smp.pending_token = 0u;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active() && !sess1.quarantined);
 
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
@@ -2612,33 +2676,33 @@ namespace {
         assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
 
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 92u) == syle::hv_status::ok);
 
         // 1. Bind BSP vCPU (vcpu 0) on pCPU 0 -> current_vmcs becomes bsp_pa.
-        syle::hvcpu_slot bsp{};
-        assert(host_hv.make_cpu(bsp, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture bsp{};
+        assert(bsp.make(host_hv, 0u, mem) == syle::hv_status::ok);
         assert(bsp->bind_pcpu(0u) == syle::hv_status::ok);
         const uint64_t bsp_pa = bsp->vmcs_pa();
         assert(bsp_pa != 0u && sw.current_vmcs == bsp_pa && sw.switch_calls == 0u);
 
         // 2. Bind AP vCPU (vcpu 1) on the SAME pCPU 0 while bsp_pa is current:
         //    must transition via switch_vmcs instead of failing in vmptrld!
-        syle::hvcpu_slot ap{};
-        assert(host_hv.make_cpu(ap, 1u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture ap{};
+        assert(ap.make(host_hv, 1u, mem) == syle::hv_status::ok);
         assert(ap->bind_pcpu(0u) == syle::hv_status::ok);
         const uint64_t ap_pa = ap->vmcs_pa();
         assert(ap_pa != 0u && ap_pa != bsp_pa && sw.current_vmcs == ap_pa && sw.switch_calls == 1u);
 
         // 3. Rollback check: if sync_full_vmcs fails during a switch transition,
         //    current_vmcs must be restored to prev_pa cleanly.
-        syle::hvcpu_slot ap2{};
-        assert(host_hv.make_cpu(ap2, 2u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture ap2{};
+        assert(ap2.make(host_hv, 2u, mem) == syle::hv_status::ok);
         sw.fail_vmwrite = true;
         assert(ap2->bind_pcpu(0u) == syle::hv_status::hw_fault);
         assert(sw.current_vmcs == ap_pa);
         sw.fail_vmwrite = false;
-        assert(syle::hv::destroy_cpu(ap2, mem) == syle::hv_status::ok);
+        assert(ap2.destroy(mem) == syle::hv_status::ok);
 
         // 4. Native run without xstate hooks must return unsupported.
         bsp->on_native_bound(static_cast<void *>(&xh));
@@ -2647,8 +2711,8 @@ namespace {
         assert(xh.enter_native_calls == 0u);
 
         // Re-register pCPU 0 with xstate_save + xstate_load hooks.
-        assert(syle::hv::destroy_cpu(ap, mem) == syle::hv_status::ok);
-        assert(syle::hv::destroy_cpu(bsp, mem) == syle::hv_status::ok);
+        assert(ap.destroy(mem) == syle::hv_status::ok);
+        assert(bsp.destroy(mem) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
         assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
 
@@ -2692,12 +2756,12 @@ namespace {
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
 
         // Keep BOTH bsp and ap bound to pCPU 0 simultaneously during run().
-        assert(host_hv.make_cpu(bsp, 0u, mem) == syle::hv_status::ok);
+        assert(bsp.make(host_hv, 0u, mem) == syle::hv_status::ok);
         assert(bsp->bind_pcpu(0u) == syle::hv_status::ok);
         bsp->on_native_bound(static_cast<void *>(&xh));
         const uint64_t bsp_pa2 = bsp->vmcs_pa();
 
-        assert(host_hv.make_cpu(ap, 1u, mem) == syle::hv_status::ok);
+        assert(ap.make(host_hv, 1u, mem) == syle::hv_status::ok);
         assert(ap->bind_pcpu(0u) == syle::hv_status::ok);
         ap->on_native_bound(static_cast<void *>(&xh));
         const uint64_t ap_pa2 = ap->vmcs_pa();
@@ -2840,8 +2904,8 @@ namespace {
         sess0.quarantined = false;
 
 
-        assert(syle::hv::destroy_cpu(ap, mem) == syle::hv_status::ok);
-        assert(syle::hv::destroy_cpu(bsp, mem) == syle::hv_status::ok);
+        assert(ap.destroy(mem) == syle::hv_status::ok);
+        assert(bsp.destroy(mem) == syle::hv_status::ok);
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
         assert(pool.frees == pool.allocs);
@@ -2946,7 +3010,7 @@ namespace {
 
         syle::hv host_hv{};
         assert(host_hv.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 9u) == syle::hv_status::ok);
         assert(mem.map(0x1000u, 0x200000u, 0x1000u, syle::mem_perm{1, 1, 0, syle::mem_cache_type::wb}) ==
                syle::hv_status::ok);
@@ -3202,10 +3266,10 @@ int main() {
         syle::hv host_hv{};
         assert(host_hv.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
         assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 93u) == syle::hv_status::ok);
-        syle::hvcpu_slot slot{};
-        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot{};
+        assert(slot.make(host_hv, 0u, mem) == syle::hv_status::ok);
         auto *cpu = &slot.cpu();
 
         // Verify kStateTransition rejects concurrent run/bind/unbind/typed accessors during bind_pcpu.
@@ -3263,7 +3327,7 @@ int main() {
         r7h.fail_field = 0u;
         r7h.fail_rollback = false;
         r7h.in_fail_rollback = false;
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!sess0.quarantined);
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
@@ -3514,10 +3578,10 @@ int main() {
         active_pcpu = 1u;
         assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
         active_pcpu = 0u;
-        syle::hvmem mem{};
+        syle::test::memory_fixture mem{};
         assert(mem.init(host_hv, 94u) == syle::hv_status::ok);
-        syle::hvcpu_slot slot{};
-        assert(host_hv.make_cpu(slot, 0u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot{};
+        assert(slot.make(host_hv, 0u, mem) == syle::hv_status::ok);
         auto *cpu = &slot.cpu();
 
         r8_nat.resume = 1u;
@@ -3629,8 +3693,8 @@ int main() {
 
         // Round 10 regression: shared pCPU session quarantine must reject get_regs/get_sregs/get_msr/run
         // on a sibling vCPU bound to the same physical pCPU.
-        syle::hvcpu_slot slot2{};
-        assert(host_hv.make_cpu(slot2, 1u, mem) == syle::hv_status::ok);
+        syle::test::cpu_fixture slot2{};
+        assert(slot2.make(host_hv, 1u, mem) == syle::hv_status::ok);
         auto *cpu2 = &slot2.cpu();
         assert(cpu->bind_pcpu(0u) == syle::hv_status::ok);
         assert(cpu2->bind_pcpu(0u) == syle::hv_status::ok);
@@ -3664,7 +3728,7 @@ int main() {
         r12_fail_vmwrite_field = 0u;
         assert(sess[0].quarantined && cpu2->quarantined());
         assert(cpu2->set_controls(dbl_fail_ctrl) == syle::hv_status::invalid_state);
-        assert(syle::hv::destroy_cpu(slot2, mem) == syle::hv_status::ok);
+        assert(slot2.destroy(mem) == syle::hv_status::ok);
         assert(!slot2.active() && !sess[0].quarantined);
 
         // Phase C1 / R14 tail regression: fixed-owner pCPU pin blocks cross-pCPU migration and unbind_pcpu()
@@ -3715,7 +3779,7 @@ int main() {
 
             assert(cpu->clear_nested_l2_vmcs(l2_vmcs_pa) == syle::hv_status::ok);
         }
-        assert(syle::hv::destroy_cpu(slot, mem) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active());
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
         active_pcpu = 1u;
@@ -3753,10 +3817,10 @@ int main() {
             active_pcpu = 0u;
             assert(syle::vmx::backend::register_pcpu(0u, tr) == syle::hv_status::ok);
             assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
-            syle::hvmem l2_mem;
+            syle::test::memory_fixture l2_mem;
             assert(l2_mem.init(host_hv, 1u) == syle::hv_status::ok);
-            syle::hvcpu_slot l2_slot;
-            assert(host_hv.make_cpu(l2_slot, 0u, l2_mem) == syle::hv_status::ok);
+            syle::test::cpu_fixture l2_slot;
+            assert(l2_slot.make(host_hv, 0u, l2_mem) == syle::hv_status::ok);
             auto &l2_cpu = l2_slot.cpu();
             assert(l2_cpu.bind_pcpu(0u) == syle::hv_status::ok);
 
@@ -3782,7 +3846,7 @@ int main() {
             assert(l2_cpu.drain_nested_l2() == syle::hv_status::ok);
             assert(l2_cpu.clear_nested_l2_vmcs(l2_vmcs_pa) == syle::hv_status::ok);
 
-            assert(syle::hv::destroy_cpu(l2_slot, l2_mem) == syle::hv_status::ok);
+            assert(l2_slot.destroy(l2_mem) == syle::hv_status::ok);
             assert(l2_mem.destroy(host_hv) == syle::hv_status::ok);
             assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
             assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
@@ -3819,10 +3883,10 @@ int main() {
             active_pcpu = 0u;
             assert(syle::vmx::backend::register_pcpu(0u, tr) == syle::hv_status::ok);
             assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
-            syle::hvmem l2_mem;
+            syle::test::memory_fixture l2_mem;
             assert(l2_mem.init(host_hv, 1u) == syle::hv_status::ok);
-            syle::hvcpu_slot l2_slot;
-            assert(host_hv.make_cpu(l2_slot, 0u, l2_mem) == syle::hv_status::ok);
+            syle::test::cpu_fixture l2_slot;
+            assert(l2_slot.make(host_hv, 0u, l2_mem) == syle::hv_status::ok);
             auto &l2_cpu = l2_slot.cpu();
             assert(l2_cpu.bind_pcpu(0u) == syle::hv_status::ok);
 
@@ -3850,7 +3914,7 @@ int main() {
             assert(l2_cpu.drain_nested_l2() == syle::hv_status::ok);
             assert(l2_cpu.clear_nested_l2_vmcs(l2_vmcs_pa) == syle::hv_status::ok);
 
-            assert(syle::hv::destroy_cpu(l2_slot, l2_mem) == syle::hv_status::ok);
+            assert(l2_slot.destroy(l2_mem) == syle::hv_status::ok);
             assert(l2_mem.destroy(host_hv) == syle::hv_status::ok);
             assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
             assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
@@ -4008,10 +4072,10 @@ int main() {
         syle::hv hv26{};
         assert(hv26.init_backend<vmx_stage2_test_backend>(hops) == syle::hv_status::ok);
         assert(hv26.enable_on_cpu(0u) == syle::hv_status::ok);
-        syle::hvmem mem26{};
+        syle::test::memory_fixture mem26{};
         assert(mem26.init(hv26, 99u) == syle::hv_status::ok);
-        syle::hvcpu_slot cpu26{};
-        assert(hv26.make_cpu(cpu26, 0u, mem26) == syle::hv_status::ok);
+        syle::test::cpu_fixture cpu26{};
+        assert(cpu26.make(hv26, 0u, mem26) == syle::hv_status::ok);
         assert(cpu26->bind_pcpu(0u) == syle::hv_status::ok);
 
         // 1. EPT violation missing GPA -> hw_fault, NOT vmentry_rejected

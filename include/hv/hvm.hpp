@@ -13,13 +13,14 @@ namespace syle {
     namespace detail {
         class aperture_gate;
         class aperture_edit;
+        struct hvm_core_test_access;
     }
 
     /* One Guest's managed Stage-2 domain and CPU membership. Construct in host
      * storage, not on a kernel stack. The management owner serializes host
      * lifecycle and use of non-owning CPU handles. A nonblocking membership
      * guard also excludes HVM lifetime changes while VM borrows its topology.
-     * hvmem and hvcpu_slot both fail-stop if not drained. */
+     * Embedded CPU backing and Stage-2 memory fail-stop if not drained. */
     class hvm final {
         public:
             static constexpr uint32_t kMaxCpus = 128u;
@@ -82,13 +83,14 @@ namespace syle {
 
             // Ordinary Intel VMX, a 4 KiB-aligned unmapped GPA span in the
             // published view; no permission edits, instruction emulation or RAM overlay.
-            [[nodiscard]] hv_status set_memory_breakpoint(uint64_t gpa, uint64_t size, uint64_t &out_id) noexcept;
-            [[nodiscard]] hv_status clear_memory_breakpoint(uint64_t id) noexcept;
+            [[nodiscard]] hv_status set_brkpt(uint64_t gpa, uint64_t size, uint64_t &out_id) noexcept;
+            [[nodiscard]] hv_status rm_brkpt(uint64_t id) noexcept;
 
         private:
             friend class hv;
             friend class hvcpu;
             friend class vm;
+            friend struct detail::hvm_core_test_access;
 
             // A VM takes its aperture gate first, then this domain's
             // membership guard; both acquisitions are nonblocking. No HVM
@@ -111,7 +113,15 @@ namespace syle {
 
             [[nodiscard]] bool sole_attached_locked(const vm &holder, uint32_t id, const hvcpu &member) noexcept;
 
+            class hvmem;
             struct state_type;
+
+            // Keep placement storage and its memory pin under one HVM owner.
+            [[nodiscard]] static hvcpu &placed_cpu(void *storage) noexcept;
+            [[nodiscard]] static hv_status create_cpu_record(const hv &owner, hvmem &memory, uint32_t id,
+                                                             void *storage, uintptr_t &mem_id, bool &occupied) noexcept;
+            [[nodiscard]] static hv_status release_cpu_record(hvmem &memory, void *storage,
+                                                              uintptr_t &mem_id, bool &occupied) noexcept;
             [[nodiscard]] state_type &state() noexcept;
             [[nodiscard]] const state_type &state() const noexcept;
             [[nodiscard]] detail::aperture_gate &membership_gate() const noexcept;

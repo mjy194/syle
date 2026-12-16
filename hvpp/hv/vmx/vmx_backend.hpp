@@ -310,8 +310,9 @@ namespace syle {
                       "vmx::backend must satisfy detail::has_cpu_vmcs_pa");
         static_assert(detail::has_cpu_on_bound_pcpu<backend>,
                       "vmx::backend must satisfy detail::has_cpu_on_bound_pcpu");
-        static_assert(sizeof(detail::hvcpu_impl<backend>) <= kHvCpuSlotBytes,
-                      "hvcpu_impl<vmx::backend> must fit within kHvCpuSlotBytes");
+        static_assert(sizeof(detail::hvcpu_impl<backend>) <= detail::kHvmCpuBackingBytes &&
+                      alignof(detail::hvcpu_impl<backend>) <= detail::kHvmCpuBackingAlign,
+                      "hvcpu_impl<vmx::backend> must fit the fixed HVM CPU backing");
 
     }  // namespace vmx
 

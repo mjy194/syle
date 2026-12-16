@@ -55,6 +55,10 @@ namespace syle::detail {
         { B::cpu_run(cpu, ex) } noexcept -> std::same_as<hv_status>;
     };
 
+    // HVM supplies fixed aligned storage; each backend proves its implementation fits.
+    inline constexpr size_t kHvmCpuBackingBytes = 2048u;
+    inline constexpr size_t kHvmCpuBackingAlign = 64u;
+
     /* Internal Stage-2 MMU dispatch table owned by value per hv and hvmem instance. */
     struct mmu_dispatch {
             hv_status (*init)(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa,

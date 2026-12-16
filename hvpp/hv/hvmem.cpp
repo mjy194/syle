@@ -1,7 +1,10 @@
-#include "hvm_storage.hpp"
-#include "detail/backend_contract.hpp"
+#include "hvmem.hpp"
 
 #include <hv/hv.hpp>
+#include <hv/hvcpu.hpp>
+#include <new>
+#include "detail/backend_contract.hpp"
+#include "../support/aperture_gate.hpp"
 
 namespace syle {
 
@@ -61,17 +64,17 @@ namespace syle {
         return raw().closed();
     }
 
-    bool hvmem::bound_to(const hv &host) const noexcept {
+    bool hvm::hvmem::bound_to(const hv &host) const noexcept {
         return valid() && host.is_ready() &&
                _owner_id == reinterpret_cast<uintptr_t>(&host) && _owner_epoch != 0 &&
                _owner_epoch == host.backend_epoch();
     }
-    hvmem::~hvmem() noexcept {
+    hvm::hvmem::~hvmem() noexcept {
         if (!closed())
             __builtin_trap();
     }
 
-    hv_status hvmem::init(hv &host, uint16_t space_id) noexcept {
+    hv_status hvm::hvmem::init(hv &host, uint16_t space_id) noexcept {
         if (_managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
             return hv_status::invalid_state;
         const uint64_t epoch = host.backend_epoch();
@@ -103,7 +106,7 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status hvmem::destroy(hv &host) noexcept {
+    hv_status hvm::hvmem::destroy(hv &host) noexcept {
         if (_managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (_root_pa == 0) {
@@ -137,7 +140,7 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status hvmem::map(uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {
+    hv_status hvm::hvmem::map(uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {
         if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (size == 0 || (gpa & 0xfffu) || (hpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa || hpa + size < hpa)
@@ -150,7 +153,7 @@ namespace syle {
         return st;
     }
 
-    hv_status hvmem::unmap(uint64_t gpa, uint64_t size) noexcept {
+    hv_status hvm::hvmem::unmap(uint64_t gpa, uint64_t size) noexcept {
         if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (size == 0 || (gpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa)
@@ -163,7 +166,7 @@ namespace syle {
         return st;
     }
 
-    hv_status hvmem::protect(uint64_t gpa, uint64_t size, mem_perm perm) noexcept {
+    hv_status hvm::hvmem::protect(uint64_t gpa, uint64_t size, mem_perm perm) noexcept {
         if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (size == 0 || (gpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa)
@@ -176,7 +179,7 @@ namespace syle {
         return st;
     }
 
-    hv_status hvmem::flush() noexcept {
+    hv_status hvm::hvmem::flush() noexcept {
         if (_root_pa == 0 || _stage2_quarantined || _managed_slot != kInvalidManagedSlot)
             return hv_status::invalid_state;
         if (!_stage2.flush)
@@ -184,7 +187,7 @@ namespace syle {
         return _stage2.flush(_space_id, _root_token);
     }
 
-    hv_status hvmem::acquire_managed(hv &host) noexcept {
+    hv_status hvm::hvmem::acquire_managed(hv &host) noexcept {
         if (_managed_slot != kInvalidManagedSlot || _root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
             return hv_status::invalid_state;
         const uint64_t epoch = host.backend_epoch();
@@ -215,7 +218,7 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status hvmem::init_managed(unsigned phys_addr_bits, const stage2_table_ops &tables,
+    hv_status hvm::hvmem::init_managed(unsigned phys_addr_bits, const stage2_table_ops &tables,
                                   const stage2_control_ops &ctrl, uint64_t &out_root_token) noexcept {
         out_root_token = 0;
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.init)
@@ -234,32 +237,32 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status hvmem::borrow_mmu(hv_mmu &out) noexcept {
+    hv_status hvm::hvmem::borrow_mmu(hv_mmu &out) noexcept {
         out = {};
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.borrow)
             return hv_status::invalid_state;
         return _managed.borrow(_managed_slot, out);
     }
 
-    void hvmem::revoke_mmu() noexcept {
+    void hvm::hvmem::revoke_mmu() noexcept {
         if (_managed_slot == kInvalidManagedSlot || !_managed.revoke)
             return;
         _managed.revoke(_managed_slot);
     }
 
-    bool hvmem::can_edit() const noexcept {
+    bool hvm::hvmem::can_edit() const noexcept {
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.can_edit)
             return false;
         return _managed.can_edit(_managed_slot);
     }
 
-    hv_mmu_rc hvmem::translate(uint64_t gpa, hv_mmu_map &out) const noexcept {
+    hv_mmu_rc hvm::hvmem::translate(uint64_t gpa, hv_mmu_map &out) const noexcept {
         if (_managed_slot == kInvalidManagedSlot || _stage2_quarantined || !_managed.translate)
             return hv_mmu_rc::inval;
         return _managed.translate(_managed_slot, gpa, out);
     }
 
-    hv_status hvmem::close_managed() noexcept {
+    hv_status hvm::hvmem::close_managed() noexcept {
         if (_managed_slot == kInvalidManagedSlot || !_managed.close)
             return hv_status::invalid_state;
         if (_active_vcpus != 0)
@@ -272,7 +275,7 @@ namespace syle {
         return st;
     }
 
-    hv_status hvmem::release_managed(hv &host) noexcept {
+    hv_status hvm::hvmem::release_managed(hv &host) noexcept {
         if (_managed_slot == kInvalidManagedSlot) {
             if (_root_pa != 0 || _owner_id != 0 || _stage2_quarantined)
                 return hv_status::invalid_state;
@@ -301,7 +304,428 @@ namespace syle {
         return hv_status::ok;
     }
 
-    bool hvmem::closed() const noexcept {
+    bool hvm::hvmem::closed() const noexcept {
         return _managed_slot == kInvalidManagedSlot && _root_pa == 0 && !_stage2_quarantined && _active_vcpus == 0;
     }
+
+    struct hvm::state_type {
+        mutable detail::aperture_gate _membership{};
+        hv *_owner{};
+        hv_cpu_controls _controls{};
+        bool _initialized{};
+        bool _closing{};
+        bool _root_closed{};
+        const vm *_borrower{};
+        bool _attached[kMaxCpus]{};
+        // Established before the first CPU and revoked only after the
+        // last CPU is destroyed. CPU readers see a stable opt-in mode.
+        bool _breakpoint_client{};
+        hv_mmu _breakpoint_view{};
+        // HVM owns both the watched ranges and their entry/topology gate.
+        struct breakpoint_range {
+            uint64_t gpa{}, size{}, id{};
+        };
+        mutable detail::aperture_gate _breakpoint_gate{};
+        static constexpr unsigned kBreakpointCapacity = 16u;
+        breakpoint_range _breakpoint_ranges[kBreakpointCapacity]{};
+        uint64_t _last_breakpoint_id{};
+        hvmem _mem{};
+        struct cpu_record {
+            alignas(detail::kHvmCpuBackingAlign) std::byte storage[detail::kHvmCpuBackingBytes]{};
+            uintptr_t mem_id{};
+            bool occupied{};
+        };
+        cpu_record _slots[kMaxCpus]{};
+
+        static constexpr uint64_t kPage = 4096u;
+        static constexpr uint64_t kLimit = UINT64_C(1) << 48;
+        static constexpr uint64_t kMaxSize = kPage * 64u;
+
+        [[nodiscard]] static bool valid_breakpoint_range(uint64_t gpa, uint64_t size) noexcept {
+            return size && size <= kMaxSize && !(gpa & (kPage - 1u)) &&
+                   !(size & (kPage - 1u)) && gpa < kLimit && size <= kLimit - gpa;
+        }
+
+        [[nodiscard]] detail::aperture_gate &breakpoint_gate() const noexcept { return _breakpoint_gate; }
+
+        // The caller pins the range set, and its own range cannot wrap.
+        [[nodiscard]] bool overlaps_breakpoint(uint64_t gpa, uint64_t size) const noexcept {
+            for (const auto &r : _breakpoint_ranges)
+                if (r.id && gpa < r.gpa + r.size && r.gpa < gpa + size)
+                    return true;
+            return false;
+        }
+
+        // Called only with the exclusive gate and a live, published MMU.
+        [[nodiscard]] hv_status arm_breakpoint(const hv_mmu &mmu, uint64_t gpa, uint64_t size, uint64_t &id) noexcept {
+            if (overlaps_breakpoint(gpa, size))
+                return hv_status::invalid_arg;
+            if (_last_breakpoint_id == UINT64_MAX)
+                return hv_status::invalid_state;
+            breakpoint_range *free = nullptr;
+            for (auto &r : _breakpoint_ranges)
+                if (!r.id) {
+                    free = &r;
+                    break;
+                }
+            if (!free)
+                return hv_status::no_memory;
+            for (uint64_t off = 0; off < size; off += kPage) {
+                hv_mmu_map mapping{};
+                const auto rc = mmu.xlate(gpa + off, mapping);
+                if (rc != hv_mmu_rc::miss)
+                    return rc == hv_mmu_rc::ok ? hv_status::invalid_arg : hv_status::hw_fault;
+            }
+            id = ++_last_breakpoint_id;
+            *free = {gpa, size, id};
+            return hv_status::ok;
+        }
+
+        [[nodiscard]] hv_status clear_breakpoint(uint64_t id) noexcept {
+            if (!id)
+                return hv_status::invalid_arg;
+            for (auto &r : _breakpoint_ranges)
+                if (r.id == id) {
+                    r = {};
+                    return hv_status::ok;
+                }
+            return hv_status::invalid_arg;
+        }
+
+        void clear_breakpoints() noexcept {
+            for (auto &r : _breakpoint_ranges)
+                r = {};
+            // Do not reuse old IDs when the owner rebinds the MMU view.
+        }
+
+        // Raw exit bits are not a decoded access. Only the already
+        // verified final-data observation is accepted as a typed hit.
+        [[nodiscard]] hv_status observe_breakpoint(hv_exit &ex) const noexcept {
+            if (ex.reason != exit_reason::ept_npt_violation)
+                return hv_status::ok;
+            for (const auto &r : _breakpoint_ranges) {
+                if (!r.id)
+                    continue;
+                // With any watch active, an unknown GPA cannot prove
+                // non-membership. Do not hand it to legacy dispatch.
+                if (!(ex.valid_fields & kHvExitValidGuestPhys))
+                    return hv_status::hw_fault;
+                if (ex.guest_phys < r.gpa || ex.guest_phys - r.gpa >= r.size)
+                    continue;
+                const auto data = ex.translated_data();
+                if (data.kind != hv_translated_data_kind::read && data.kind != hv_translated_data_kind::write)
+                    return hv_status::hw_fault; // Never dispatch an ambiguous hit as legacy MMIO.
+                ex.memory_breakpoint = {r.id, data.guest_phys, data.kind};
+                ex.reason = exit_reason::memory_breakpoint;
+                break;
+            }
+            return hv_status::ok;
+        }
+    };
+
+    hvm::hvm() noexcept {
+        static_assert(sizeof(state_type) <= sizeof(_state_storage) && alignof(state_type) <= 64);
+        ::new (_state_storage) state_type{};
+    }
+
+    hvm::~hvm() noexcept {
+        for (const auto &slot : state()._slots)
+            if (slot.occupied)
+                __builtin_trap();
+        state().~state_type();
+    }
+
+    hvm::state_type &hvm::state() noexcept {
+        return *__builtin_launder(reinterpret_cast<state_type *>(_state_storage));
+    }
+
+    const hvm::state_type &hvm::state() const noexcept {
+        return *__builtin_launder(reinterpret_cast<const state_type *>(_state_storage));
+    }
+
+    detail::aperture_gate &hvm::membership_gate() const noexcept {
+        return state()._membership;
+    }
+
+    detail::aperture_edit hvm::memory_view::hold_topology_edit() const noexcept {
+        return detail::aperture_edit(_topology_owner ? &_topology_owner->state().breakpoint_gate() : nullptr);
+    }
+
+    bool hvm::memory_view::permits_mapping(const detail::aperture_edit &edit, uint64_t gpa,
+                                            uint64_t size) const noexcept {
+        const auto *policy = _topology_owner ? &_topology_owner->state() : nullptr;
+        return edit.holds(policy ? &policy->breakpoint_gate() : nullptr) &&
+               (!policy || !policy->overlaps_breakpoint(gpa, size));
+    }
+
+    hv_status hvm::init_memory(unsigned bits, const stage2_table_ops &tables,
+                                         const stage2_control_ops &control) noexcept {
+        detail::aperture_borrow membership(state()._membership);
+        if (!membership)
+            return hv_status::busy;
+        if (!state()._owner || state()._closing || state()._initialized)
+            return hv_status::invalid_state;
+        uint64_t token{};
+        const auto st = state()._mem.init_managed(bits, tables, control, token);
+        state()._initialized = st == hv_status::ok;
+        return st;
+    }
+
+    bool hvm::bound_to(const hv &owner) const noexcept {
+        detail::aperture_borrow membership(state()._membership);
+        return membership && bound_to_locked(owner);
+    }
+
+    hvcpu *hvm::cpu(uint32_t id) noexcept { return cpu_locked(id); }
+
+    uint32_t hvm::active_cpus() const noexcept { return state()._mem.active_vcpus(); }
+
+    bool hvm::bound_to_locked(const hv &owner) const noexcept {
+        return state()._owner == &owner && !state()._closing && state()._initialized && state()._mem.bound_to(owner);
+    }
+
+    hvcpu &hvm::placed_cpu(void *storage) noexcept {
+        return *__builtin_launder(reinterpret_cast<hvcpu *>(storage));
+    }
+
+    hvcpu *hvm::cpu_locked(uint32_t id) noexcept {
+        if (id >= kMaxCpus)
+            return nullptr;
+        auto &slot = state()._slots[id];
+        return slot.occupied ? &placed_cpu(slot.storage) : nullptr;
+    }
+
+    hv_status hvm::create_cpu_record(const hv &owner, hvmem &memory, uint32_t id, void *storage,
+                                     uintptr_t &mem_id, bool &occupied) noexcept {
+        if (!owner._ready || !owner._cpu_factory)
+            return hv_status::invalid_state;
+        if (!memory.bound_to(owner))
+            return hv_status::invalid_arg;
+        if (!memory.accepts_vcpu())
+            return hv_status::invalid_state;
+        if (occupied)
+            return hv_status::busy;
+        if (!memory.acquire_vcpu())
+            return hv_status::no_memory;
+        const bool memory_valid = memory.valid();
+        const auto st = owner._cpu_factory(storage, id, memory_valid ? memory.root_token() : 0u,
+                                           memory_valid, owner._host_ops);
+        if (st != hv_status::ok) {
+            memory.release_vcpu();
+            return st;
+        }
+        mem_id = reinterpret_cast<uintptr_t>(&memory);
+        occupied = true;
+        return hv_status::ok;
+    }
+
+    hv_status hvm::release_cpu_record(hvmem &memory, void *storage, uintptr_t &mem_id, bool &occupied) noexcept {
+        if (!occupied)
+            return hv_status::ok;
+        if (mem_id != reinterpret_cast<uintptr_t>(&memory))
+            return hv_status::invalid_arg;
+        const auto st = placed_cpu(storage).destroy();
+        if (st != hv_status::ok)
+            return st;
+        occupied = false;
+        mem_id = 0;
+        memory.release_vcpu();
+        return hv_status::ok;
+    }
+
+    hv_status hvm::borrow_memory_locked(const vm &holder, const hv *expected_owner, memory_view &out,
+                                              bool breakpoint_client) noexcept {
+        out = {};
+        if (!state()._owner || (expected_owner && expected_owner != state()._owner) || !bound_to_locked(*state()._owner))
+            return hv_status::invalid_state;
+        if (state()._borrower || (breakpoint_client && state()._mem.active_vcpus() != 0u))
+            return hv_status::busy;
+        if (breakpoint_client && !breakpoint_platform_locked())
+            return hv_status::unsupported;
+        hv_mmu internal{};
+        const auto st = state()._mem.borrow_mmu(internal);
+        if (st != hv_status::ok)
+            return st;
+        if (!internal.bound()) {
+            state()._mem.revoke_mmu();
+            return hv_status::invalid_state;
+        }
+        if (breakpoint_client)
+            state()._breakpoint_view = internal;
+        state()._breakpoint_client = breakpoint_client;
+        state()._borrower = &holder;
+        out = internal;
+        out._topology_owner = breakpoint_client ? this : nullptr;
+        return hv_status::ok;
+    }
+
+    bool hvm::return_memory_locked(const vm &holder) noexcept {
+        if (state()._borrower != &holder)
+            return false;
+        for (bool attached : state()._attached)
+            if (attached)
+                return false;
+        if (state()._breakpoint_client) {
+            if (state()._mem.active_vcpus() != 0u)
+                return false;
+            detail::aperture_borrow bp_edit(state().breakpoint_gate());
+            if (!bp_edit)
+                return false;
+            state().clear_breakpoints();
+            state()._breakpoint_view = {};
+            state()._breakpoint_client = false;
+        }
+        state()._mem.revoke_mmu();
+        state()._borrower = nullptr;
+        return true;
+    }
+
+    bool hvm::attach_cpu_locked(const vm &holder, uint32_t id, const hvcpu &member) noexcept {
+        if (id >= kMaxCpus || state()._borrower != &holder || state()._closing || cpu_locked(id) != &member || state()._attached[id])
+            return false;
+        state()._attached[id] = true;
+        return true;
+    }
+
+    bool hvm::detach_cpu_locked(const vm &holder, uint32_t id, const hvcpu &member) noexcept {
+        if (id >= kMaxCpus || state()._borrower != &holder || cpu_locked(id) != &member || !state()._attached[id] ||
+            member.io_pending())
+            return false;
+        state()._attached[id] = false;
+        return true;
+    }
+
+    bool hvm::sole_attached_locked(const vm &holder, uint32_t id, const hvcpu &member) noexcept {
+        return state()._borrower == &holder && state()._initialized && !state()._closing && state()._mem.active_vcpus() == 1u &&
+               id < kMaxCpus && state()._attached[id] && cpu_locked(id) == &member;
+    }
+
+    hv_status hv::make_vm(hvm &domain, const hv_cpu_controls &controls) noexcept {
+        detail::aperture_borrow membership(domain.state()._membership);
+        if (!membership || domain.state()._owner)
+            return hv_status::busy;
+        const auto st = domain.state()._mem.acquire_managed(*this);
+        if (st != hv_status::ok)
+            return st;
+        domain.state()._owner = this;
+        domain.state()._controls = controls;
+        return hv_status::ok;
+    }
+
+    hv_status hvm::make_cpu(uint32_t id) noexcept {
+        if (id >= kMaxCpus)
+            return hv_status::invalid_arg;
+        detail::aperture_borrow membership(state()._membership);
+        if (!membership)
+            return hv_status::busy;
+        if (!state()._owner || !bound_to_locked(*state()._owner))
+            return hv_status::invalid_state;
+        auto &slot = state()._slots[id];
+        const auto created = create_cpu_record(*state()._owner, state()._mem, id, slot.storage, slot.mem_id, slot.occupied);
+        if (created != hv_status::ok)
+            return created;
+        auto &member = placed_cpu(slot.storage);
+        member._domain = this;
+        const auto configured = member.set_controls(state()._controls);
+        if (configured != hv_status::ok) {
+            // A failed rollback retains the member for the ordinary drain path.
+            // The new member is not attached yet. Do not re-enter destroy_cpu
+            // while this operation holds the membership guard.
+            const auto rollback = release_cpu_record(state()._mem, slot.storage, slot.mem_id, slot.occupied);
+            if (rollback != hv_status::ok) {
+                state()._closing = true;
+                return rollback;
+            }
+        }
+        return configured;
+    }
+
+    hv_status hvm::destroy_cpu(uint32_t id) noexcept {
+        if (id >= kMaxCpus)
+            return hv_status::invalid_arg;
+        detail::aperture_borrow membership(state()._membership);
+        if (!membership || state()._attached[id])
+            return hv_status::busy;
+        auto &slot = state()._slots[id];
+        return release_cpu_record(state()._mem, slot.storage, slot.mem_id, slot.occupied);
+    }
+
+    hv_status hvm::close() noexcept {
+        detail::aperture_borrow membership(state()._membership);
+        if (!membership)
+            return hv_status::busy;
+        if (!state()._owner)
+            return hv_status::ok;
+        if (state()._borrower || state()._mem.active_vcpus() != 0)
+            return hv_status::busy;
+        state()._closing = true;
+        if (!state()._root_closed) {
+            state()._mem.revoke_mmu();
+            const auto st = state()._mem.close_managed();
+            if (st != hv_status::ok)
+                return st;
+            state()._root_closed = true;
+        }
+        const auto st = state()._mem.release_managed(*state()._owner);
+        if (st != hv_status::ok)
+            return st;
+        state()._owner = nullptr;
+        state()._controls = {};
+        state()._initialized = state()._closing = state()._root_closed = false;
+        return hv_status::ok;
+    }
+
+    detail::aperture_edit hvcpu::hold_breakpoint_step(bool *enabled) const noexcept {
+        const auto *domain = _domain && _domain->state()._breakpoint_client ? &_domain->state() : nullptr;
+        if (enabled)
+            *enabled = domain != nullptr;
+        return detail::aperture_edit(domain ? &domain->breakpoint_gate() : nullptr);
+    }
+
+    hv_status hvcpu::observe_breakpoint(hv_exit &ex, const detail::aperture_edit &edit) const noexcept {
+        const auto *domain = _domain && _domain->state()._breakpoint_client ? &_domain->state() : nullptr;
+        if (!domain || !edit.holds(&domain->breakpoint_gate()))
+            return hv_status::invalid_state;
+        return domain->observe_breakpoint(ex);
+    }
+
+    bool hvm::breakpoint_platform_locked() const noexcept {
+        return state()._owner && !state()._controls.enable_nested && state()._owner->vendor() == hv_vendor::intel_vmx;
+    }
+
+    hv_status hvm::set_brkpt(uint64_t gpa, uint64_t size, uint64_t &out_id) noexcept {
+        out_id = 0;
+        if (!state_type::valid_breakpoint_range(gpa, size))
+            return hv_status::invalid_arg;
+        detail::aperture_borrow membership(state()._membership);
+        if (!membership)
+            return hv_status::busy;
+        if (!state()._owner || !state()._borrower || !bound_to_locked(*state()._owner))
+            return hv_status::invalid_state;
+        if (!state()._breakpoint_client)
+            return hv_status::unsupported;
+        detail::aperture_borrow bp_edit(state().breakpoint_gate());
+        if (!bp_edit)
+            return hv_status::busy;
+        if (!state()._breakpoint_view.ready())
+            return hv_status::invalid_state;
+        return state().arm_breakpoint(state()._breakpoint_view, gpa, size, out_id);
+    }
+
+    hv_status hvm::rm_brkpt(uint64_t id) noexcept {
+        if (!id)
+            return hv_status::invalid_arg;
+        detail::aperture_borrow membership(state()._membership);
+        if (!membership)
+            return hv_status::busy;
+        if (!state()._borrower)
+            return hv_status::invalid_state;
+        if (!state()._breakpoint_client)
+            return hv_status::unsupported;
+        detail::aperture_borrow bp_edit(state().breakpoint_gate());
+        if (!bp_edit)
+            return hv_status::busy;
+        return state().clear_breakpoint(id);
+    }
+
 }  // namespace syle

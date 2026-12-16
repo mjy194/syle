@@ -28,21 +28,29 @@ ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} "$tmp/hv_core_design"
 cat > "$tmp/bare_hv.cpp" << EOF
 #include <hv/hv.hpp>
 #include "$root/hvpp/hv/hvdev.hpp"
+#include <hv/hvcpu.hpp>
+#include <new>
 #include "$root/hvpp/hv/vmx/vmx_backend.hpp"
 #include "$root/hvpp/hv/svm/svm_backend.hpp"
 
+alignas(syle::hvm) static std::byte domain_storage[sizeof(syle::hvm)];
+
 extern "C" void _start(void) {
     syle::hv host_hv{};
-    syle::hvmem mem{};
-    syle::hvcpu_slot slot{};
+    auto &domain = *::new (domain_storage) syle::hvm{};
     syle::hvdev dev{};
     syle::host_ops ops{};
+    syle::stage2_table_ops tables{};
+    syle::stage2_control_ops control{};
     (void)host_hv.init_backend<syle::vmx::backend>(ops);
-    (void)mem.init(host_hv, 1u);
-    (void)host_hv.make_cpu(slot, 0u, mem);
-    (void)slot->bind_pcpu(0u);
-    (void)slot.destroy(mem);
-    (void)mem.destroy(host_hv);
+    (void)host_hv.make_vm(domain, {});
+    (void)domain.init_memory(48u, tables, control);
+    (void)domain.make_cpu(0u);
+    if (auto *cpu = domain.cpu(0u))
+        (void)cpu->bind_pcpu(0u);
+    (void)domain.destroy_cpu(0u);
+    (void)domain.close();
+    domain.~hvm();
     host_hv.shutdown_backend();
     (void)dev.probed();
     for (;;) {}
@@ -67,14 +75,21 @@ for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_backend.cpp" -o "$tmp/svm_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_nested_engine.cpp" -o "$tmp/svm_nested_${opt#-}.o"
 
+    # The real HVM constructor may lower fixed backing initialization to C
+    # memset. Use the same kernel freestanding primitives, not a host runtime.
+    mem="$tmp/memory_${opt#-}.o"
+    ${CC:-gcc} -std=c11 -ffreestanding -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only \
+        -Wall -Wextra -Werror $opt -c "$root/krnl/firmware_probe_mem.c" -o "$mem"
+
     ld -nostdlib -static -e _start \
+        "$mem" \
         "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
         "$tmp/hvdev_${opt#-}.o" "$tmp/pci_pt_hw_${opt#-}.o" "$tmp/ept_${opt#-}.o" \
         "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_ept_ad_${opt#-}.o" "$tmp/nested_ept_sparse_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" \
         "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o" \
         -o "$tmp/bare_hv_${opt#-}.elf"
 
-    for obj in "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
+    for obj in "$mem" "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
                "$tmp/hvdev_${opt#-}.o" "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_ept_ad_${opt#-}.o" "$tmp/nested_ept_sparse_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2

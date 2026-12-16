@@ -238,6 +238,40 @@ namespace {
         assert(a.destroy_cpu(1) == ok);
     }
 
+    void ordinary_cpu_ownership() {
+        hv host;
+        hvm domain;
+        pages pt;
+        assert(host.init_backend<scripted>({}) == ok);
+        pt.open(host, domain);
+        vm upper;
+        assert(upper.bind_memory(domain, &upper) && upper.memory()->pub());
+
+        constexpr uint32_t last = hvm::kMaxCpus - 1u;
+        assert(domain.make_cpu(0u) == ok && domain.make_cpu(last) == ok);
+        auto *first = domain.cpu(0u);
+        auto *edge = domain.cpu(last);
+        assert(first && edge && first != edge && domain.active_cpus() == 2u);
+        assert(reinterpret_cast<uintptr_t>(first) % 64u == 0 && reinterpret_cast<uintptr_t>(edge) % 64u == 0);
+        assert(upper.create_cpu(0u, *first));
+        assert(domain.destroy_cpu(0u) == hv_status::busy);  // Joined CPU still owned by the VM wrapper.
+        assert(edge->bind_pcpu(1u) == ok);
+        pio(false, 1u);
+        hv_exit ex{};
+        assert(edge->run(ex) == ok && ex.io.kind == hv_io_kind::pio && ex.io.width == 1u);
+        assert(edge->complete_io(ex.io.id, {hv_io_outcome::ok, 0x41}) == ok);
+        assert(regs_of(*edge).rax == 0x41 && regs_of(*edge).rip == 2u);
+        assert(domain.destroy_cpu(last) == ok && domain.cpu(last) == nullptr);
+        assert(domain.make_cpu(last) == ok && domain.active_cpus() == 2u);
+        assert(regs_of(*domain.cpu(last)).rip == 0u);
+        assert(domain.destroy_cpu(last) == ok);
+        assert(upper.destroy_cpu(0u) && domain.destroy_cpu(0u) == ok && domain.active_cpus() == 0u);
+        assert(upper.memory()->try_close() && upper.unbind_memory() && domain.close() == ok);
+        assert(host.active_mems() == 0u);
+        host.shutdown_backend();
+        std::puts("HVM fixed CPU membership: final slot, VM pin, scalar PIO, reuse and close PASS");
+    }
+
     void managed_binding() {
         static constexpr guest_backend backend{
             [](void *, uint64_t) { return 0; }, [](void *) { return 0; },
@@ -472,12 +506,12 @@ namespace {
         assert(mb.map_ram(adjacent, {0x310000u, 4096u, nullptr}, 3, 6, false));
         assert(ma.pub() && mb.pub());
         uint64_t id{}, rejected = 123u;
-        assert(b.set_memory_breakpoint(watched, 4096u, rejected) == hv_status::unsupported && !rejected);
-        assert(b.clear_memory_breakpoint(1u) == hv_status::unsupported);
-        assert(a.set_memory_breakpoint(watched + 1u, 4096u, rejected) == hv_status::invalid_arg && !rejected);
-        assert(a.set_memory_breakpoint(adjacent, 4096u, rejected) == hv_status::invalid_arg && !rejected);
-        assert(a.set_memory_breakpoint(watched, 8192u, id) == ok && id);
-        assert(a.set_memory_breakpoint(watched + 4096u, 4096u, rejected) == hv_status::invalid_arg && !rejected);
+        assert(b.set_brkpt(watched, 4096u, rejected) == hv_status::unsupported && !rejected);
+        assert(b.rm_brkpt(1u) == hv_status::unsupported);
+        assert(a.set_brkpt(watched + 1u, 4096u, rejected) == hv_status::invalid_arg && !rejected);
+        assert(a.set_brkpt(adjacent, 4096u, rejected) == hv_status::invalid_arg && !rejected);
+        assert(a.set_brkpt(watched, 8192u, id) == ok && id);
+        assert(a.set_brkpt(watched + 4096u, 4096u, rejected) == hv_status::invalid_arg && !rejected);
         assert(!ma.map_ram(watched + 4096u, {0x211000u, 4096u, nullptr}, 3, 6, false));
         assert(!ma.find(watched) && ma.find(adjacent) && ma.ready());
 
@@ -507,8 +541,8 @@ namespace {
             config.retried = true;
         };
         uint64_t temporary{};
-        assert(a.set_memory_breakpoint(0x18000u, 4096u, temporary) == ok && temporary && during_config.retried);
-        assert(a.clear_memory_breakpoint(temporary) == ok && upper_a.irq().has_pending(0));
+        assert(a.set_brkpt(0x18000u, 4096u, temporary) == ok && temporary && during_config.retried);
+        assert(a.rm_brkpt(temporary) == ok && upper_a.irq().has_pending(0));
         constexpr uint64_t rip = 0x4000u;
         hv_gprs regs{};
         regs.rip = rip;
@@ -527,8 +561,8 @@ namespace {
         active_id = id;
         scripted::on_entry = []() noexcept {
             uint64_t another{};
-            assert(running_domain->clear_memory_breakpoint(active_id) == hv_status::busy);
-            assert(running_domain->set_memory_breakpoint(0x18000u, 4096u, another) == hv_status::busy && !another);
+            assert(running_domain->rm_brkpt(active_id) == hv_status::busy);
+            assert(running_domain->set_brkpt(0x18000u, 4096u, another) == hv_status::busy && !another);
         };
         set_exit(watched + 17u, hv_translated_data_kind::read);
         hv_exit ex{};
@@ -549,8 +583,8 @@ namespace {
                ex.memory_breakpoint.access == hv_translated_data_kind::write);
         assert(regs_of(second).rip == rip && !second.io_pending());
 
-        assert(a.clear_memory_breakpoint(id) == ok);
-        assert(a.clear_memory_breakpoint(id) == hv_status::invalid_arg);
+        assert(a.rm_brkpt(id) == ok);
+        assert(a.rm_brkpt(id) == hv_status::invalid_arg);
         assert(first.run(ex) == ok && ex.reason == exit_reason::ept_npt_violation && !ex.memory_breakpoint.id);
         // An ordinary unarmed access still reaches the existing upper device path.
         set_exit(watched + 17u, hv_translated_data_kind::read);
@@ -561,14 +595,14 @@ namespace {
         assert(untouched.calls == 1u && regs_of(first).rax == 0x12345678u && regs_of(first).rip == rip + 2u);
         assert(ma.map_ram(watched + 4096u, {0x211000u, 4096u, nullptr}, 3, 6, false) && ma.pub());
         uint64_t next_id{};
-        assert(a.set_memory_breakpoint(watched, 4096u, next_id) == ok && next_id != id);
-        assert(a.clear_memory_breakpoint(id) == hv_status::invalid_arg);
+        assert(a.set_brkpt(watched, 4096u, next_id) == ok && next_id != id);
+        assert(a.rm_brkpt(id) == hv_status::invalid_arg);
 
         assert(upper_a.destroy_cpu(0) && upper_a.destroy_cpu(1));
         assert(a.destroy_cpu(0) == ok && a.destroy_cpu(1) == ok && b.destroy_cpu(0) == ok);
         assert(upper_a.dev_bus().try_close_all());
         assert(ma.try_close() && mb.try_close() && upper_a.unbind_memory() && upper_b.unbind_memory());
-        assert(a.clear_memory_breakpoint(next_id) == hv_status::invalid_state);
+        assert(a.rm_brkpt(next_id) == hv_status::invalid_state);
         assert(a.close() == ok && b.close() == ok);
         host.shutdown_backend();
         std::puts("HVM memory breakpoints: explicit opt-in, retry keeps IRQ, two vCPUs, typed read/write, no device or RIP change, release PASS");
@@ -736,6 +770,11 @@ namespace {
 }  // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "cpu-ownership") == 0) {
+        ordinary_cpu_ownership();
+        managed_binding();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "pci-bars") == 0) {
         guest_bar_binding();
         return 0;
