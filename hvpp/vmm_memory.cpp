@@ -16,7 +16,7 @@ namespace syle {
         return true;
     }
 
-    vmem *vmm::attach_memory(hv::mmu mmu, const void *machine, const hv_instance_service *service,
+    vmem *vmm::attach_memory(hvm::memory_view mmu, const void *machine, const hv_instance_service *service,
                              memory_binding_hooks hooks, const void **provider) noexcept {
         // Validate before taking the sole managed view. The fresh MMU can be
         // live already; dropping it is not a valid registration rollback.

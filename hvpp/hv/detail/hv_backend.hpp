@@ -5,11 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "../mmu.hpp"
-#include "../hv_types.hpp"
-#include "../hvcpu.hpp"
-#include "../hvmem.hpp"
+#include <hv/hv.hpp>
+#include "backend_contract.hpp"
+#include "hvcpu_slot.hpp"
 #include "memory_breakpoints.hpp"
+#include "scalar_io.hpp"
+#include "nested_types.hpp"
 
 namespace syle::detail {
 
@@ -25,44 +26,6 @@ inline void *operator new(size_t, void *ptr, syle::detail::placement_tag) noexce
 inline void operator delete(void *, void *, syle::detail::placement_tag) noexcept {}
 
 namespace syle::detail {
-
-    /* Compile-time contract satisfied by concrete hardware backends (vmx::backend, svm::backend, mocks). */
-    template <typename B>
-    concept hv_backend = requires(typename B::cpu_state &cpu, const host_ops &host_cfg, const hv_caps &ro_caps,
-                                  uint64_t &root_pa, uint64_t &root_token, const hv_gprs &gprs, hv_gprs &out_gprs,
-                                  const hv_sregs &sregs, hv_sregs &out_sregs, uint64_t &msr_val,
-                                  const hv_cpu_controls &ctrl, const hv_event &ev, hv_exit &ex, hv_caps &caps) {
-        { B::vendor } -> std::convertible_to<hv_vendor>;
-
-        /* 1. Physical CPU enablement & probe */
-        { B::probe(caps) } noexcept -> std::same_as<hv_status>;
-        { B::enable_pcpu(uint32_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::disable_pcpu(uint32_t{}) } noexcept -> std::same_as<hv_status>;
-
-        /* 2. Stage-2 MMU bound to this CPU virtualization architecture (EPT / NPT) */
-        { B::mmu_init(host_cfg, ro_caps, uint16_t{}, root_pa, root_token) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_destroy(uint64_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_map(uint64_t{}, uint64_t{}, uint64_t{}, uint64_t{}, mem_perm{}) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_unmap(uint64_t{}, uint64_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_protect(uint64_t{}, uint64_t{}, uint64_t{}, mem_perm{}) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_flush(uint16_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
-
-        /* 3. Per-vCPU hardware context (VMCS / VMCB + private nested state) */
-        { B::cpu_init(cpu, uint32_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_destroy(cpu) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_bind(cpu, uint32_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_unbind(cpu) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_get_regs(cpu, out_gprs) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_set_regs(cpu, gprs) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_get_sregs(cpu, out_sregs) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_set_sregs(cpu, sregs) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_get_msr(cpu, uint32_t{}, msr_val) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_set_msr(cpu, uint32_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_set_controls(cpu, ctrl) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_inject_event(cpu, ev) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_request_irq_window(cpu, bool{}) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_run(cpu, ex) } noexcept -> std::same_as<hv_status>;
-    };
 
     template <typename B>
     concept has_cpu_host_ops = requires(typename B::cpu_state &cpu, const host_ops &ops) {
@@ -159,30 +122,6 @@ namespace syle::detail {
         { B::mmu_managed_release(slot) } noexcept -> std::same_as<hv_status>;
     };
 
-    /* Internal Stage-2 MMU dispatch table owned by value per hv and hvmem instance. */
-    struct mmu_dispatch {
-            hv_status (*init)(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa,
-                              uint64_t &root_token) noexcept {};
-            hv_status (*destroy)(uint64_t root_pa) noexcept {};
-            hv_status (*map)(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {};
-            hv_status (*unmap)(uint64_t root_pa, uint64_t gpa, uint64_t size) noexcept {};
-            hv_status (*protect)(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept {};
-            hv_status (*flush)(uint16_t space_id, uint64_t root_token) noexcept {};
-
-            hv_status (*managed_acquire)(uint32_t &out_slot) noexcept {};
-            hv_status (*managed_init)(uint32_t slot, unsigned phys_addr_bits, const stage2_table_ops &tables,
-                                      const stage2_control_ops &ctrl, uint64_t &out_root_pa,
-                                      uint64_t &out_root_token) noexcept {};
-            hv_status (*managed_borrow)(uint32_t slot, hv_mmu &out) noexcept {};
-            void (*managed_revoke)(uint32_t slot) noexcept {};
-            bool (*managed_can_edit)(uint32_t slot) noexcept {};
-            hv_mmu_rc (*managed_translate)(uint32_t slot, uint64_t gpa, hv_mmu_map &out) noexcept {};
-            uint64_t (*managed_root_token)(uint32_t slot) noexcept {};
-            bool (*managed_accepts_vcpu)(uint32_t slot) noexcept {};
-            hv_status (*managed_close)(uint32_t slot) noexcept {};
-            hv_status (*managed_release)(uint32_t slot) noexcept {};
-    };
-
     template <hv_backend Backend>
     constexpr mmu_dispatch make_mmu_dispatch() noexcept {
         mmu_dispatch d{
@@ -207,6 +146,9 @@ namespace syle::detail {
         }
         return d;
     }
+
+    template <hv_backend Backend>
+    inline constexpr mmu_dispatch backend_mmu_dispatch = make_mmu_dispatch<Backend>();
 
     /* Single shared template implementation of hvcpu state machine over any hv_backend. */
     template <hv_backend Backend>
@@ -674,7 +616,7 @@ namespace syle::detail {
                     return expected == kStateIdle ? hv_status::invalid_arg : hv_status::busy;
                 if (quarantined())
                     reply.outcome = hv_io_outcome::fault;
-                const auto st = _io.complete(id, reply,
+                const auto st = io_state().complete(id, reply,
                     [this](hv_gprs &r) noexcept { return Backend::cpu_get_regs(_state, r); },
                     [this](const hv_gprs &r) noexcept {
                         if constexpr (has_cpu_scalar_pio_commit<Backend>)
@@ -692,7 +634,7 @@ namespace syle::detail {
                 if (!__atomic_compare_exchange_n(&_running, &expected, kStateRunning, false, __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
                     return hv_status::busy;
-                const auto ready = _io.admission();
+                const auto ready = io_state().admission();
                 if (ready != hv_status::ok) {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     return ready;
@@ -735,7 +677,7 @@ namespace syle::detail {
                     st = bp->observe(out_exit);
                 // Publish a ticket before releasing the same lock that guards entry.
                 if (st == hv_status::ok && (report_io || domain())) {
-                    st = _io.prepare_typed(out_exit, nested_l2_active(), has_cpu_scalar_pio_commit<Backend>,
+                    st = io_state().prepare_typed(out_exit, nested_l2_active(), has_cpu_scalar_pio_commit<Backend>,
                         [this](hv_gprs &r) noexcept { return Backend::cpu_get_regs(_state, r); });
                 }
                 if (st == hv_status::host_dirty)
@@ -920,4 +862,76 @@ namespace syle::detail {
 
 }  // namespace syle::detail
 
+
+namespace syle {
+
+    template <class Backend>
+    hv_status hv::init_backend(const host_ops &ops) noexcept {
+        if (_ready)
+            return hv_status::busy;
+        hv_caps probed{};
+        const auto st = Backend::probe(probed);
+        if (st != hv_status::ok)
+            return st;
+        const uint64_t epoch = allocate_backend_epoch();
+        if (epoch == 0)
+            return hv_status::invalid_state;
+        probed.vendor = Backend::vendor;
+        probed.has_iommu = ops.iommu.valid();
+        if (ops.smp.pcpu_count)
+            probed.max_pcpus = ops.smp.pcpu_count(ops.smp.ctx);
+
+        _host_ops = ops;
+        _caps = probed;
+        if (probed.has_iommu)
+            _iommu = &_host_ops.iommu;
+        _enable_pcpu = &Backend::enable_pcpu;
+        _disable_pcpu = &Backend::disable_pcpu;
+        _cpu_factory = &hv::make_cpu_impl<Backend>;
+        _mmu_dispatch = &detail::backend_mmu_dispatch<Backend>;
+        _backend_epoch = epoch;
+        _ready = true;
+        return hv_status::ok;
+    }
+
+    template <class Backend>
+    hv_status hv::make_cpu_as(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem) const noexcept {
+        if (!_ready || _cpu_factory != &hv::make_cpu_impl<Backend>)
+            return hv_status::invalid_state;
+        if (!mem.bound_to(*this))
+            return hv_status::invalid_arg;
+        if (!mem.accepts_vcpu())
+            return hv_status::invalid_state;
+        return make_cpu_impl<Backend>(slot, vcpu_id, mem, _host_ops);
+    }
+
+    template <class Backend>
+    hv_status hv::make_cpu_impl(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem, const host_ops &host) noexcept {
+        using Impl = detail::hvcpu_impl<Backend>;
+        static_assert(sizeof(Impl) <= sizeof(slot._storage), "hvcpu_slot too small for backend");
+        static_assert(alignof(Impl) <= alignof(hvcpu_slot), "hvcpu_slot alignment insufficient");
+
+        if (slot._occupied)
+            return hv_status::busy;
+        if (!mem.acquire_vcpu())
+            return hv_status::no_memory;
+        auto *impl = new (slot._storage, detail::placement_tag{}) Impl();
+        if (static_cast<const void *>(static_cast<const hvcpu *>(impl)) !=
+            static_cast<const void *>(slot._storage)) {
+            impl->~Impl();
+            mem.release_vcpu();
+            return hv_status::hw_fault;
+        }
+        const auto st = impl->init_backend(vcpu_id, mem, host);
+        if (st != hv_status::ok) {
+            impl->~Impl();
+            mem.release_vcpu();
+            return st;
+        }
+        slot._mem_id = reinterpret_cast<uintptr_t>(&mem);
+        slot._occupied = true;
+        return hv_status::ok;
+    }
+
+}  // namespace syle
 #endif /* SYLE_HV_DETAIL_BACKEND_HPP */

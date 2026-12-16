@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../hv/hvcpu.hpp"
+#include <hv/hvcpu.hpp>
 #include "../vm/bus.hpp"
 #include "../vm/irq/virq.hpp"
 #include "../vm/vcpu/vcpu.hpp"

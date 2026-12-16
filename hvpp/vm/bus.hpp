@@ -12,6 +12,8 @@ namespace syle {
     class exit_dispatcher;
     class vcpu;
     class vm;
+    class pt_bar_routes;
+    struct pt_bar;
 
     namespace vm_detail {
         struct bus_binding;
@@ -56,11 +58,13 @@ namespace syle {
             /* Attempt fail-closed teardown on all registered lifecycle devices.
              * Devices whose try_close() returns false are retained (with their
              * owned routes) for retry/quarantine. Closed devices have their owned
-             * PIO/MMIO/PCI routes removed; once all close, route-only entries clear. */
+             * PIO/MMIO/PCI routes removed; once all close, route-only entries clear.
+             * Live passthrough BAR claims must finish through their owner first. */
             [[nodiscard]] bool try_close_all() noexcept {
                 detail::aperture_edit edit(_aperture);
-                if (!edit)
+                if (!edit || _pt_bar_leases || _closing_all)
                     return false;
+                _closing_all = true;
                 bool all_ok = true;
                 for (size_t i = 0; i < kMaxDevices; ++i) {
                     if (!_devs[i].active)
@@ -93,6 +97,7 @@ namespace syle {
                     for (size_t j = 0; j < kMaxPciDevs; ++j)
                         _pci[j] = {};
                 }
+                _closing_all = false;
                 return all_ok;
             }
 
@@ -131,6 +136,7 @@ namespace syle {
                     bool active{}, static_only{};
                     void *ctx{};
                     const dev_ops *ops{};
+                    const pt_bar *bar_identity{};
             };
 
             struct pci_entry {
@@ -148,10 +154,12 @@ namespace syle {
             friend struct vm_detail::bus_binding;
             friend class vcpu;
             friend class vm;
+            friend class pt_bar_routes;
             constexpr explicit bus(detail::aperture_gate &aperture) noexcept : _aperture(&aperture) {}
 
             [[nodiscard]] bool register_mmio_impl(uint64_t base, uint64_t size, void *ctx,
-                                                 const dev_ops *ops, bool static_only) noexcept;
+                                                 const dev_ops *ops, bool static_only,
+                                                 const pt_bar *bar_identity = nullptr) noexcept;
             [[nodiscard]] const mmio_entry *static_mmio_route(uint64_t gpa, uint8_t width) const noexcept;
 
             struct exit_request;
@@ -163,7 +171,8 @@ namespace syle {
             mmio_entry _mmio[kMaxMmioRanges]{};
             pci_entry _pci[kMaxPciDevs]{};
             dev_entry _devs[kMaxDevices]{};
-            bool _tick_failed{};
+            size_t _pt_bar_leases{};
+            bool _closing_all{}, _tick_failed{};
     };
 
 }  // namespace syle

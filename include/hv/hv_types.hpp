@@ -44,40 +44,6 @@ namespace syle {
         amd_svm = 2,
     };
 
-    /* Detect CPU hardware virtualization vendor from CPUID leaves (x86-64). */
-    inline hv_vendor detect_host_vendor() noexcept {
-#if defined(__x86_64__) || defined(__i386__)
-        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0u), "c"(0u));
-        const bool is_intel = (ebx == 0x756e6547u && edx == 0x49656e69u && ecx == 0x6c65746eu);
-        const bool is_amd = (ebx == 0x68747541u && edx == 0x69746e65u && ecx == 0x444d4163u);
-        if (is_intel) {
-            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
-            return (ecx & (1u << 5)) ? hv_vendor::intel_vmx : hv_vendor::unknown;
-        }
-        if (is_amd) {
-            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u), "c"(0u));
-            return (ecx & (1u << 2)) ? hv_vendor::amd_svm : hv_vendor::unknown;
-        }
-#endif
-        return hv_vendor::unknown;
-    }
-
-    /* Detect CPU physical address width from CPUID leaf 0x80000008 (x86-64). */
-    inline uint8_t detect_phys_addr_bits() noexcept {
-#if defined(__x86_64__) || defined(__i386__)
-        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0u));
-        if (eax >= 0x80000008u) {
-            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000008u), "c"(0u));
-            const uint8_t bits = static_cast<uint8_t>(eax & 0xffu);
-            if (bits >= 36u && bits <= 52u)
-                return bits;
-        }
-#endif
-        return 48u;
-    }
-
     /* Physical page allocator hook supplied by host/krnl for VMCS/VMCB/Stage-2 tables. */
     struct page_allocator_ops {
             void *ctx{};
@@ -180,6 +146,30 @@ namespace syle {
             bool has_apicv_avic{};
             bool has_nested{};
             bool has_iommu{};
+    };
+
+    enum class hv_mmu_rc : uint8_t {
+        ok = 0,
+        inval,
+        conflict,
+        miss,
+        oom,
+        fail
+    };
+
+    /* Host physical memory extent: contiguous range when pages == nullptr,
+     * otherwise a 4 KiB-indexed array of host physical page addresses. */
+    struct hv_phys_ext {
+            uint64_t hpa{};
+            uint64_t size{};
+            const uint64_t *pages{};
+    };
+
+    struct hv_mmu_map {
+            uint64_t hpa{};
+            uint8_t shift{};
+            uint8_t perm{};
+            uint8_t mtype{};
     };
 
     enum class mem_cache_type : uint8_t {
@@ -345,32 +335,6 @@ namespace syle {
             }
     };
 
-    struct hv_nested_l2_config {
-            hv_gprs gprs{};
-            hv_sregs sregs{};
-            uint64_t cr0_mask{};
-            uint64_t cr4_mask{};
-            uint64_t cr0_read_shadow{};
-            uint64_t cr4_read_shadow{};
-            uint64_t eptp{};
-            uint32_t pin_controls{};
-            uint32_t proc_controls{};
-            uint32_t proc_controls2{};
-            uint32_t exit_controls{};
-            uint32_t entry_controls{};
-            uint32_t exception_bitmap{};
-            uint32_t activity_state{};
-            uint32_t interruptibility{};
-            uint32_t entry_intr_info{};
-            uint32_t entry_err_code{};
-            uint32_t entry_insn_len{};
-            uint32_t preempt_timer{};
-            bool has_controls{};
-            bool has_eptp{};
-            bool has_entry_intr{};
-            bool has_preempt_timer{};
-    };
-
     struct pci_bdf {
             uint16_t segment{};
             uint8_t bus{};
@@ -415,16 +379,6 @@ namespace syle {
             uint32_t index{};
             uint32_t reserved{};
             uint64_t value{};
-    };
-
-    /* Explicit Nested VMCS boundary state: separates L1 logical virtual VMCS identity,
-     * optional hardware VMCS shadowing (acceleration only), and L0 active L2 execution VMCS. */
-    struct hv_nested_state {
-            uint64_t l1_virtual_vmcs_gpa{};
-            uint64_t l2_exec_vmcs_pa{};
-            uint64_t shadow_vmcs_pa{};
-            bool l2_active{};
-            bool shadowing_enabled{};
     };
 
 }  // namespace syle

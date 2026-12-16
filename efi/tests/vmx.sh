@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-c++ -std=c++20 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DSYLE_MTRR_POLICY_ONLY -DSYLE_VMX_PROBE_POLICY_ONLY \
+c++ -std=c++20 -I../include -g -Wall -Wextra -Werror -fsanitize=address,undefined -DSYLE_MTRR_POLICY_ONLY -DSYLE_VMX_PROBE_POLICY_ONLY \
     ../hvpp/hv/vmx/vmx_probe.cpp ../hvpp/hv/vmx/mtrr_memory.cpp ../hvpp/tests/vmx_mtrr_probe.cpp -o build/vmx-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/vmx-policy-test
 make -f ../experiments/efi-make/Makefile vmx

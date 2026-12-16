@@ -11,7 +11,7 @@ ASAN_OPTIONS=detect_leaks=0 "$tmp/mapping"
 printf '%s\n' 'PCI passthrough mapping: direct C++20 and C ABI contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
- "$root/hvpp/tests/pci_pt_policy.cpp" "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/policy"
+ -I"$root/include" "$root/hvpp/tests/pci_pt_policy.cpp" "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/policy"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/policy"
 printf '%s\n' 'PCI passthrough policy: direct C++20 and C ABI contracts PASS'
 cat > "$tmp/policy_c11.c" << 'C11_EOF'
@@ -31,7 +31,7 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -g -O1 -fno-pie -fsanitize=address,unde
  -I"$root" -c "$tmp/policy_c11.c" -o "$tmp/policy_c11.o"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -fno-exceptions -fno-rtti \
  -fsanitize=address,undefined -fno-sanitize-recover=all \
- -c "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/devmgr_c11.o"
+ -I"$root/include" -c "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/devmgr_c11.o"
 ${CXX:-c++} -fno-pie -no-pie -fsanitize=address,undefined "$tmp/policy_c11.o" "$tmp/devmgr_c11.o" -o "$tmp/policy_c11"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/policy_c11"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \

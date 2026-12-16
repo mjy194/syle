@@ -26,7 +26,7 @@ ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} "$tmp/hv_core_design"
 
 # 2. Freestanding C++20 bare-metal link check (-O1 and -O2): zero .init_array / __cxa / operator delete
 cat > "$tmp/bare_hv.cpp" << EOF
-#include "$root/hvpp/hv/hv.hpp"
+#include <hv/hv.hpp>
 #include "$root/hvpp/hv/hvdev.hpp"
 #include "$root/hvpp/hv/vmx/vmx_backend.hpp"
 #include "$root/hvpp/hv/svm/svm_backend.hpp"

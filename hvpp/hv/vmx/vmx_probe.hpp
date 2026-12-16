@@ -3,7 +3,8 @@
 
 #include <cstdint>
 
-#include "../hv_types.hpp"
+#include <hv/hv_types.hpp>
+#include "../detail/cpu_probe.hpp"
 
 namespace syle::vmx {
 

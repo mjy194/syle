@@ -8,7 +8,7 @@ LD = ld
 OBJCOPY = objcopy
 CFLAGS = -I$(EFI_INC) -I$(EFI_INC)/x86_64 -I$(EFI_INC)/protocol -ffreestanding -fpic -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -MMD -MP -Wall -Wextra -Werror -g -O1
 KFLAGS = $(filter-out -fpic,$(CFLAGS)) -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL
-KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
+KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -I../include -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
 BOOT_OBJS = build/console.o build/boot-policy.o build/boot-menu.o build/boot-config.o build/kernel-loader.o build/boot-firmware-io.o

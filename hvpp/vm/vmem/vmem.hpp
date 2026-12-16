@@ -1,15 +1,15 @@
 #ifndef SYLE_HV_MEM_VMEM_HPP
 #define SYLE_HV_MEM_VMEM_HPP
-#include "../../hv/mmu.hpp"
+#include <hv/hvm.hpp>
 #include "../../support/aperture_gate.hpp"
 #include "mem_region.hpp"
 
 namespace syle {
     namespace detail { class memory_breakpoints; }
-    /* VM-owned GPA region inventory over a vendor-neutral hv_mmu (EPT or NPT). */
+    /* VM-owned GPA region inventory over a vendor-neutral hvm::memory_view (EPT or NPT). */
     class vmem final {
         public:
-            vmem(hv_mmu mmu, region_slot *, size_t capacity, const void *machine) noexcept;
+            vmem(hvm::memory_view mmu, region_slot *, size_t capacity, const void *machine) noexcept;
             // All region storage/backend callbacks remain resident and immutable while
             // registered; vmem owns registration, not the borrowed backing RAM/device.
             [[nodiscard]] bool add(const mem_region &) noexcept;
@@ -38,10 +38,6 @@ namespace syle {
 
             [[nodiscard]] bool sync() noexcept {
                 return synchronize();
-            }
-
-            [[nodiscard]] uint64_t root_pa() const noexcept {
-                return _mmu.root_pa();
             }
 
             [[nodiscard]] bool ready() const noexcept {
@@ -81,7 +77,7 @@ namespace syle {
             friend class vm;
             [[nodiscard]] bool has_trapped_aperture(uint64_t base, uint64_t size, uint64_t gpa) const noexcept;
 
-            hv_mmu _mmu{};
+            hvm::memory_view _mmu{};
             detail::aperture_gate *_aperture{};
             const detail::memory_breakpoints *_breakpoints{};
             region_slot *_regions{};

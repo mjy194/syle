@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../hv_types.hpp"
+#include <hv/hv_types.hpp>
 #include "../mmu.hpp"
 #include "../../support/aperture_gate.hpp"
 

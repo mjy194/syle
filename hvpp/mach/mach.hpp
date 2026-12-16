@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../hv/hv.hpp"
+#include <hv/hv.hpp>
 #include "../vm/vm.hpp"
 #include "../vmm/devmgr.hpp"
 #include "../vmm/memmgr.hpp"

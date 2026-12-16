@@ -8,7 +8,7 @@ namespace syle {
 
     vm::~vm() noexcept {
         if (_aperture_gate.borrowed() || !_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY ||
-            _memory.get())
+            _memory.get() || !_pt_bars.empty())
             __builtin_trap();
     }
 
@@ -43,7 +43,7 @@ namespace syle {
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit || id >= SYLE_GUEST_MAX_VCPUS)
             return nullptr;
-        detail::aperture_borrow membership(_domain ? &_domain->_membership : nullptr);
+        detail::aperture_borrow membership(_domain ? &_domain->membership_gate() : nullptr);
         if (!membership || _cpus[id].get() || _state.state == SYLE_GUEST_RUNNING)
             return nullptr;
         if (_domain != hw.domain() || (_domain && _domain->cpu_locked(id) != &hw))
@@ -105,7 +105,7 @@ namespace syle {
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit || id >= SYLE_GUEST_MAX_VCPUS)
             return false;
-        detail::aperture_borrow membership(_domain ? &_domain->_membership : nullptr);
+        detail::aperture_borrow membership(_domain ? &_domain->membership_gate() : nullptr);
         if (!membership || _state.state == SYLE_GUEST_RUNNING)
             return false;
         auto *current = _cpus[id].get();
@@ -140,7 +140,7 @@ namespace syle {
         detail::aperture_borrow lease(_aperture_gate);
         if (!lease || !_domain)
             return static_mmio_status::unavailable;
-        detail::aperture_borrow membership(_domain->_membership);
+        detail::aperture_borrow membership(_domain->membership_gate());
         if (!membership || member.domain() != _domain)
             return static_mmio_status::unavailable;
         const auto id = member.vcpu_id();
@@ -185,18 +185,18 @@ namespace syle {
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit)
             return false;
-        detail::aperture_borrow membership(domain._membership);
+        detail::aperture_borrow membership(domain.membership_gate());
         if (!membership || _memory.get() || !machine || !_runtime.closed_and_drained())
             return false;
         for (const auto &cpu : _cpus)
             if (cpu.get())
                 return false;
-        hv::mmu mmu{};
-        if (domain.borrow_mmu_locked(*this, expected_owner, mmu, breakpoint_client) != hv_status::ok)
+        hvm::memory_view mmu{};
+        if (domain.borrow_memory_locked(*this, expected_owner, mmu, breakpoint_client) != hv_status::ok)
             return false;
         auto &mem = _memory.construct(mmu, _regions, 512, machine);
         mem._aperture = &_aperture_gate;
-        mem._breakpoints = breakpoint_client ? &domain._breakpoints : nullptr;
+        mem._breakpoints = breakpoint_client ? domain.breakpoint_collection_locked() : nullptr;
         _domain = &domain;
         return true;
     }
@@ -205,18 +205,18 @@ namespace syle {
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit)
             return false;
-        detail::aperture_borrow membership(_domain ? &_domain->_membership : nullptr);
+        detail::aperture_borrow membership(_domain ? &_domain->membership_gate() : nullptr);
         if (!membership)
             return false;
         auto *m = _memory.get();
         if (!m)
             return true;
-        if (_state.state == SYLE_GUEST_RUNNING || !m->closed())
+        if (_state.state == SYLE_GUEST_RUNNING || !m->closed() || !_pt_bars.empty())
             return false;
         stop_cpus();
         if (!_runtime.close())
             return false;
-        if (_domain && !_domain->return_mmu_locked(*this))
+        if (_domain && !_domain->return_memory_locked(*this))
             return false;
         _memory.reset();
         _domain = nullptr;
@@ -340,7 +340,7 @@ namespace syle {
         if (q)
             return q;
         if (_quarantine != quarantine_stage::teardown_retry) {
-            if (_state.backend.release(_state.context)) {
+            if (_state.backend.release(_state.context) || !_pt_bars.empty()) {
                 _state.state = SYLE_GUEST_QUARANTINED;
                 _quarantine = quarantine_stage::release_retry;
                 return -SYLE_GUEST_EQUARANTINED;

@@ -6,6 +6,8 @@
 
 namespace syle {
 
+    class pt_bar_routes;
+
     constexpr unsigned kPtMaxMsixEntries = 8u;
 
     struct pt_bar {
@@ -49,6 +51,10 @@ namespace syle {
     };
 
     struct pt_device {
+        constexpr pt_device() noexcept = default;
+        pt_device(const pt_device &) = delete;
+        pt_device &operator=(const pt_device &) = delete;
+
         pt_bar bars[6]{};
         uint8_t guest_pci_slot{};
         uint8_t msi_cap{};
@@ -70,7 +76,14 @@ namespace syle {
         pt_msix_entry guest_msix[kPtMaxMsixEntries]{};
 
         void reset_guest_state() noexcept;
-        void clear_bars() noexcept;
+        void clear_bars() noexcept {
+            for (unsigned i = 0u; i < 6u; ++i)
+                bars[i] = {};
+            has_msix = false;
+            msix_phys_count = 0u;
+            msix_table_bar = 0u;
+            msix_table_off = 0u;
+        }
 
         /* Configure capability visibility; if msix_cap != 0 && !has_msix, unlink MSI-X from Guest cap list. */
         void configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
@@ -87,6 +100,12 @@ namespace syle {
                                            const pt_host_cfg_ops &ops) noexcept;
         [[nodiscard]] bool handle_cfg_rw(unsigned reg_off, uint8_t width, bool write, uint64_t &val,
                                          const pt_host_cfg_ops &ops) noexcept;
+
+        private:
+            friend class pt_bar_routes;
+            // The per-VM aperture gate is not shared across VMs. Claim here
+            // before touching the descriptor, release only after finish.
+            pt_bar_routes *_bar_owner{};
     };
 
 }  // namespace syle

@@ -1,8 +1,8 @@
 #pragma once
 #include <cstdint>
 
-#include "mmu.hpp"
-#include "hv_types.hpp"
+#include "../mmu.hpp"
+#include <hv/hv_types.hpp>
 
 namespace syle {
     class hv;

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../hv/hv.hpp"
+#include <hv/hv.hpp>
 
 namespace syle {
 
@@ -16,7 +16,7 @@ namespace syle {
 
     struct mem_grant {
             uint64_t id{};
-            hv::phys_ext ext{};
+            hv_phys_ext ext{};
     };
 
     struct q_stats {
@@ -26,8 +26,8 @@ namespace syle {
     };
 
     struct mem_backend_ops {
-            bool (*alloc)(void *ctx, uint64_t sz, uint32_t flags, hv::phys_ext &out) noexcept {};
-            free_rc (*try_free)(void *ctx, const hv::phys_ext &ext) noexcept {};
+            bool (*alloc)(void *ctx, uint64_t sz, uint32_t flags, hv_phys_ext &out) noexcept {};
+            free_rc (*try_free)(void *ctx, const hv_phys_ext &ext) noexcept {};
     };
 
     /* Host physical page/extent allocator owned by VMM.
@@ -132,7 +132,7 @@ namespace syle {
                     slot_state state{slot_state::empty};
                     uint64_t vm_id{};
                     uint64_t id{};
-                    hv::phys_ext ext{};
+                    hv_phys_ext ext{};
             };
 
             mem_backend_ops _ops{};

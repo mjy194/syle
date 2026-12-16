@@ -2,22 +2,19 @@
 #define SYLE_HV_CPU_HVCPU_HPP
 
 #include "hv_types.hpp"
-#include "hvmem.hpp"
-#include "detail/scalar_io.hpp"
 
 
 namespace syle {
 
     class hv;
     class hvm;
+    struct hv_nested_l2_config;
     class vcpu;
     namespace detail {
         class aperture_edit;
         class memory_breakpoints;
+        namespace scalar_io { class retirement; }
     }
-
-    /* Fixed-size heapless storage capacity for placement-constructed hvcpu_impl<Backend>. */
-    inline constexpr size_t kHvCpuSlotBytes = 2048;
 
     // Unified hardware vCPU execution interface.
     // Concrete backend implementations inherit via detail::hvcpu_impl<Backend> and
@@ -26,7 +23,7 @@ namespace syle {
     // __cxa_pure_virtual references in freestanding -nostdlib builds.
     class hvcpu {
         public:
-            hvcpu() noexcept = default;
+            hvcpu() noexcept;
             ~hvcpu() noexcept = default;
 
             hvcpu(const hvcpu &) = delete;
@@ -96,21 +93,9 @@ namespace syle {
             }
             /* Managed CPUs already report scalar PIO from run(). This entry
              * also opts in legacy VM callers with a non-managed CPU. */
-            [[nodiscard]] virtual hv_status run_with_io(hv_exit &out) noexcept {
-                const auto ready = _io.admission();
-                if (ready != hv_status::ok)
-                    return ready;
-                const auto st = run(out);
-                if (st != hv_status::ok)
-                    return st;
-                return _io.prepare(out, nested_l2_active(),
-                                   [this](hv_gprs &r) noexcept { return get_regs(r); });
-            }
-            [[nodiscard]] virtual hv_status complete_io(hv_io_id id, hv_io_reply reply) noexcept {
-                return _io.complete(id, reply, [this](hv_gprs &r) noexcept { return get_regs(r); },
-                                    [this](const hv_gprs &r) noexcept { return set_regs(r); });
-            }
-            [[nodiscard]] bool io_pending() const noexcept { return _io.pending(); }
+            [[nodiscard]] virtual hv_status run_with_io(hv_exit &out) noexcept;
+            [[nodiscard]] virtual hv_status complete_io(hv_io_id id, hv_io_reply reply) noexcept;
+            [[nodiscard]] bool io_pending() const noexcept;
 
             [[nodiscard]] virtual hv_status run_with_enter(hv_exit &out, bool (*enter_override)(void *)) noexcept {
                 (void)enter_override;
@@ -147,15 +132,9 @@ namespace syle {
                                                                        const hv_nested_l2_config &) noexcept {
                 return hv_status::unsupported;
             }
+            // Retained for the in-tree nested boundary until its existing consumer is migrated.
             [[nodiscard]] virtual hv_status sync_nested_l2_vmcs(uint64_t l2_exec_vmcs_pa, const hv_gprs &gprs,
-                                                                const hv_sregs &sregs) noexcept {
-                hv_nested_l2_config cfg{};
-                cfg.gprs = gprs;
-                cfg.sregs = sregs;
-                cfg.cr0_read_shadow = sregs.cr0;
-                cfg.cr4_read_shadow = sregs.cr4;
-                return sync_nested_l2_vmcs_config(l2_exec_vmcs_pa, cfg);
-            }
+                                                                const hv_sregs &sregs) noexcept;
             [[nodiscard]] virtual hv_status get_nested_l2_state(hv_gprs &, hv_sregs &,
                                                                 uint32_t * = nullptr,
                                                                 uint32_t * = nullptr) const noexcept {
@@ -215,7 +194,8 @@ namespace syle {
 
         protected:
             friend class hvcpu_slot;
-            detail::scalar_io::retirement _io{};
+            [[nodiscard]] detail::scalar_io::retirement &io_state() noexcept;
+            [[nodiscard]] const detail::scalar_io::retirement &io_state() const noexcept;
             [[nodiscard]] const detail::memory_breakpoints *breakpoints() const noexcept;
             [[nodiscard]] bool peek_pending_native_xcr0(uint64_t &out_xcr0) const noexcept {
                 return _xcr0_ops && _xcr0_ops->peek_dirty && _xcr0_ops->peek_dirty(_xcr0_ctx, out_xcr0);
@@ -232,80 +212,10 @@ namespace syle {
             friend class hvm;
             friend class vcpu;
             [[nodiscard]] detail::aperture_edit hold_breakpoint_step() const noexcept;
+            alignas(8) std::byte _io_storage[32];
             const hvm *_domain{};
             void *_xcr0_ctx{};
             const native_xcr0_ops *_xcr0_ops{};
-    };
-
-    /* Heapless value-owning handle for an in-place hvcpu_impl<Backend> (no raw hvcpu* in callers).
-     * Active vCPUs must be drained via destroy() before destruction (fail-stop on leak). */
-    class hvcpu_slot final {
-        public:
-            constexpr hvcpu_slot() noexcept = default;
-            ~hvcpu_slot() noexcept {
-                if (_occupied)
-                    __builtin_trap();
-            }
-            hvcpu_slot(const hvcpu_slot &) = delete;
-            hvcpu_slot &operator=(const hvcpu_slot &) = delete;
-            hvcpu_slot(hvcpu_slot &&) = delete;
-            hvcpu_slot &operator=(hvcpu_slot &&) = delete;
-
-            [[nodiscard]] bool active() const noexcept {
-                return _occupied;
-            }
-
-            [[nodiscard]] explicit operator bool() const noexcept {
-                return _occupied;
-            }
-
-            [[nodiscard]] hvcpu &cpu() noexcept {
-                if (!_occupied)
-                    __builtin_trap();
-                return *__builtin_launder(reinterpret_cast<hvcpu *>(_storage));
-            }
-
-            [[nodiscard]] const hvcpu &cpu() const noexcept {
-                if (!_occupied)
-                    __builtin_trap();
-                return *__builtin_launder(reinterpret_cast<const hvcpu *>(_storage));
-            }
-
-            [[nodiscard]] hvcpu *operator->() noexcept {
-                return &cpu();
-            }
-
-            [[nodiscard]] const hvcpu *operator->() const noexcept {
-                return &cpu();
-            }
-
-            [[nodiscard]] hvcpu &operator*() noexcept {
-                return cpu();
-            }
-
-            [[nodiscard]] const hvcpu &operator*() const noexcept {
-                return cpu();
-            }
-
-            [[nodiscard]] hv_status destroy(hvmem &mem) noexcept {
-                if (!_occupied)
-                    return hv_status::ok;
-                if (_mem_id != reinterpret_cast<uintptr_t>(&mem))
-                    return hv_status::invalid_arg;
-                const auto st = cpu().destroy();
-                if (st != hv_status::ok)
-                    return st;
-                _occupied = false;
-                _mem_id = 0;
-                mem.release_vcpu();
-                return hv_status::ok;
-            }
-
-        private:
-            friend class hv;
-            alignas(64) uint8_t _storage[kHvCpuSlotBytes]{};
-            uintptr_t _mem_id{};
-            bool _occupied{};
     };
 
 }  // namespace syle

@@ -28,7 +28,7 @@ namespace syle {
             return false;
 
         _busy = true;
-        hv::phys_ext ext{};
+        hv_phys_ext ext{};
         const bool ok = _ops.alloc(_ctx, sz, flags, ext);
         _busy = false;
         if (!ok || !ext.size || ext.size < sz || (ext.size & (kPageSize - 1u)) != 0)

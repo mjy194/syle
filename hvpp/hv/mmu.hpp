@@ -1,33 +1,9 @@
 #ifndef SYLE_HV_MMU_HPP
 #define SYLE_HV_MMU_HPP
 
-#include <cstdint>
+#include <hv/hvm.hpp>
 
 namespace syle {
-
-    enum class hv_mmu_rc : uint8_t {
-        ok = 0,
-        inval,
-        conflict,
-        miss,
-        oom,
-        fail
-    };
-
-    /* Host physical memory extent: contiguous range when pages == nullptr,
-     * otherwise a 4 KiB-indexed array of host physical page addresses. */
-    struct hv_phys_ext {
-            uint64_t hpa{};
-            uint64_t size{};
-            const uint64_t *pages{};
-    };
-
-    struct hv_mmu_map {
-            uint64_t hpa{};
-            uint8_t shift{};
-            uint8_t perm{};
-            uint8_t mtype{};
-    };
 
     /* Static function-table abstraction over x86-64 hardware guest-physical MMUs
      * (Intel EPT under hv/vmx/ or AMD NPT under hv/svm/). Zero RTTI / virtual tables. */
@@ -59,6 +35,10 @@ namespace syle {
             hv_mmu(void *ctx, const hv_mmu_ops *ops) noexcept : _ctx(ctx), _ops(ops) {}
             hv_mmu(void *ctx, const hv_mmu_ops *ops, validity_fn valid, uint64_t token) noexcept
                 : _ctx(ctx), _ops(ops), _valid(valid), _token(token) {}
+
+            [[nodiscard]] operator hvm::memory_view() const noexcept {
+                return hvm::memory_view(_ctx, _ops, _valid, _token);
+            }
 
             [[nodiscard]] bool bound() const noexcept {
                 return _ctx && _ops && (!_valid || _valid(_ctx, _token));

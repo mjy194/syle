@@ -71,7 +71,7 @@ namespace syle::mach::detail_rt {
 
     namespace {
         /* ---- mem_backend_ops for vmm::mem() ---- */
-        bool krnl_mem_alloc(void *, uint64_t sz, uint32_t, hv::phys_ext &out) noexcept {
+        bool krnl_mem_alloc(void *, uint64_t sz, uint32_t, hv_phys_ext &out) noexcept {
             if (!sz || (sz & 4095u) != 0)
                 return false;
             const size_t pages = static_cast<size_t>(sz / 4096u);
@@ -122,7 +122,7 @@ namespace syle::mach::detail_rt {
             return true;
         }
 
-        free_rc krnl_mem_try_free(void *, const hv::phys_ext &ext) noexcept {
+        free_rc krnl_mem_try_free(void *, const hv_phys_ext &ext) noexcept {
             if (!ext.pages || !ext.size || (ext.size & 4095u) != 0)
                 return free_rc::ok;
             const size_t pages = static_cast<size_t>(ext.size / 4096u);

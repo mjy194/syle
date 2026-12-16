@@ -173,18 +173,18 @@ namespace {
         return true;
     }
 
-    syle::hv::mmu_rc test_to_mmu_rc(hv_ept_result r) noexcept {
+    syle::hv_mmu_rc test_to_mmu_rc(hv_ept_result r) noexcept {
         switch (r) {
-            case HV_EPT_OK: return syle::hv::mmu_rc::ok;
-            case HV_EPT_INVALID: return syle::hv::mmu_rc::inval;
-            case HV_EPT_CONFLICT: return syle::hv::mmu_rc::conflict;
-            case HV_EPT_ABSENT: return syle::hv::mmu_rc::miss;
-            case HV_EPT_RESOURCE: return syle::hv::mmu_rc::oom;
-            default: return syle::hv::mmu_rc::fail;
+            case HV_EPT_OK: return syle::hv_mmu_rc::ok;
+            case HV_EPT_INVALID: return syle::hv_mmu_rc::inval;
+            case HV_EPT_CONFLICT: return syle::hv_mmu_rc::conflict;
+            case HV_EPT_ABSENT: return syle::hv_mmu_rc::miss;
+            case HV_EPT_RESOURCE: return syle::hv_mmu_rc::oom;
+            default: return syle::hv_mmu_rc::fail;
         }
     }
 
-    constinit const syle::hv::mmu_ops kTestEptMmuOps{
+    constinit const syle::hv_mmu_ops kTestEptMmuOps{
         [](void *ctx, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype, bool large) noexcept {
             return test_to_mmu_rc(static_cast<syle::vmx::ept *>(ctx)->map(gpa, hpa, sz, perm, mtype, large));
         },
@@ -197,7 +197,7 @@ namespace {
         [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
             return test_to_mmu_rc(static_cast<syle::vmx::ept *>(ctx)->retype(gpa, sz, mtype));
         },
-        [](const void *ctx, uint64_t gpa, syle::hv::mmu_map &out) noexcept {
+        [](const void *ctx, uint64_t gpa, syle::hv_mmu_map &out) noexcept {
             hv_ept_mapping m{};
             const auto r = static_cast<const syle::vmx::ept *>(ctx)->translate(gpa, m);
             if (r == HV_EPT_OK)
@@ -215,8 +215,8 @@ namespace {
         [](const void *ctx) noexcept { return static_cast<const syle::vmx::ept *>(ctx)->eptp() & ~UINT64_C(0xfff); },
     };
 
-    syle::hv::mmu make_test_ept_mmu(syle::vmx::ept &tables) noexcept {
-        return syle::hv::mmu(&tables, &kTestEptMmuOps);
+    syle::hv_mmu make_test_ept_mmu(syle::vmx::ept &tables) noexcept {
+        return syle::hv_mmu(&tables, &kTestEptMmuOps);
     }
 
     void regions() {
@@ -258,17 +258,19 @@ namespace {
         assert(!memory.add(ram) && slots[0].occupied && slots[0].failed && !memory.ready());
         assert(memory.try_close());
 
-        // Verify hv::phys_ext + vmem::map_ram (contiguous & discrete pages) + retype + short aliases.
+        // Verify hv_phys_ext + vmem::map_ram (contiguous & discrete pages) + retype + short aliases.
         assert(initialize(e, p));
         const uint64_t ext_pages[2] = {0x1000000, 0x1200000};
-        const syle::hv::phys_ext disc_ext{0, 8192, ext_pages};
-        const syle::hv::phys_ext cont_ext{0x1400000, 4096, nullptr};
+        const syle::hv_phys_ext disc_ext{0, 8192, ext_pages};
+        const syle::hv_phys_ext cont_ext{0x1400000, 4096, nullptr};
         assert(memory.map_ram(0x400000, disc_ext, 7, 6));
         assert(memory.map_ram(0x500000, cont_ext, 3, 6, false));
         assert(query(e, 0x401000).hpa == 0x1200000 && query(e, 0x500000).hpa == 0x1400000);
         assert(memory.retype(0x500000, 1) && query(e, 0x500000).memory_type == 1);
         assert(memory.prot(0x500000, 1) && query(e, 0x500000).permissions == 1);
-        assert(memory.pub() && memory.ready() && memory.root_pa() != 0 && (memory.root_pa() & 0xfff) == 0 && memory.root_pa() == (e.eptp() & ~UINT64_C(0xfff)));
+        assert(memory.pub() && memory.ready());
+        const uint64_t native_root = make_test_ept_mmu(e).root_pa();
+        assert(native_root != 0 && (native_root & 0xfff) == 0 && native_root == (e.eptp() & ~UINT64_C(0xfff)));
         assert(memory.sync() && memory.unmap(0x500000) && !memory.find(0x500000));
         assert(memory.try_close() && memory.closed());
     }

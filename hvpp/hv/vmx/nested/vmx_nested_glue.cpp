@@ -1,5 +1,5 @@
 #include "vmx_nested_glue.h"
-#include "../../hvcpu.hpp"
+#include <hv/hvcpu.hpp>
 #include "../../../support/diag.hpp"
 #include "vmx_nested_runtime.h"
 #include "nested_vmx.h"

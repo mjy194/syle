@@ -1,7 +1,7 @@
 #include "vmx_probe.hpp"
 
 #ifndef SYLE_VMX_PROBE_POLICY_ONLY
-#include "../hv.hpp"
+#include <hv/hv.hpp>
 #ifdef VMX_ROOT_TEST
 #include "mtrr_memory.hpp"
 #endif

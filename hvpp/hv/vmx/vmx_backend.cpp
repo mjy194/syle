@@ -72,14 +72,14 @@ namespace syle {
             return hv_translated_data_kind::none;
         }
 
-        hv::mmu_rc to_mmu_rc(hv_ept_result r) noexcept {
+        hv_mmu_rc to_mmu_rc(hv_ept_result r) noexcept {
             switch (r) {
-                case HV_EPT_OK: return hv::mmu_rc::ok;
-                case HV_EPT_INVALID: return hv::mmu_rc::inval;
-                case HV_EPT_CONFLICT: return hv::mmu_rc::conflict;
-                case HV_EPT_ABSENT: return hv::mmu_rc::miss;
-                case HV_EPT_RESOURCE: return hv::mmu_rc::oom;
-                default: return hv::mmu_rc::fail;
+                case HV_EPT_OK: return hv_mmu_rc::ok;
+                case HV_EPT_INVALID: return hv_mmu_rc::inval;
+                case HV_EPT_CONFLICT: return hv_mmu_rc::conflict;
+                case HV_EPT_ABSENT: return hv_mmu_rc::miss;
+                case HV_EPT_RESOURCE: return hv_mmu_rc::oom;
+                default: return hv_mmu_rc::fail;
             }
         }
     }  // namespace
@@ -916,37 +916,37 @@ namespace syle {
                 return hv_status::ok;
             }
 
-            constinit const hv::mmu_ops g_stage2_borrowed_mmu_ops{
+            constinit const hv_mmu_ops g_stage2_borrowed_mmu_ops{
                 [](void *ctx, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype,
                    bool large) noexcept {
                     auto *slot = static_cast<ept_space_slot *>(ctx);
                     ept_edit_guard guard(slot);
                     if (!guard.acquired)
-                        return hv::mmu_rc::inval;
+                        return hv_mmu_rc::inval;
                     return to_mmu_rc(slot->ept_obj().map(gpa, hpa, sz, perm, mtype, large));
                 },
                 [](void *ctx, uint64_t gpa, uint64_t sz) noexcept {
                     auto *slot = static_cast<ept_space_slot *>(ctx);
                     ept_edit_guard guard(slot);
                     if (!guard.acquired)
-                        return hv::mmu_rc::inval;
+                        return hv_mmu_rc::inval;
                     return to_mmu_rc(slot->ept_obj().unmap(gpa, sz));
                 },
                 [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
                     auto *slot = static_cast<ept_space_slot *>(ctx);
                     ept_edit_guard guard(slot);
                     if (!guard.acquired)
-                        return hv::mmu_rc::inval;
+                        return hv_mmu_rc::inval;
                     return to_mmu_rc(slot->ept_obj().protect(gpa, sz, perm));
                 },
                 [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
                     auto *slot = static_cast<ept_space_slot *>(ctx);
                     ept_edit_guard guard(slot);
                     if (!guard.acquired)
-                        return hv::mmu_rc::inval;
+                        return hv_mmu_rc::inval;
                     return to_mmu_rc(slot->ept_obj().retype(gpa, sz, mtype));
                 },
-                [](const void *ctx, uint64_t gpa, hv::mmu_map &out) noexcept {
+                [](const void *ctx, uint64_t gpa, hv_mmu_map &out) noexcept {
                     hv_ept_mapping m{};
                     const auto r = static_cast<const ept_space_slot *>(ctx)->ept_obj().translate(gpa, m);
                     if (r == HV_EPT_OK)
@@ -1612,7 +1612,7 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::mmu_managed_borrow(uint32_t slot_idx, hv::mmu &out) noexcept {
+        hv_status backend::mmu_managed_borrow(uint32_t slot_idx, hv_mmu &out) noexcept {
             out = {};
             if (slot_idx >= kMaxEptSpaces)
                 return hv_status::invalid_state;
@@ -1626,7 +1626,7 @@ namespace syle {
             if (token == 0u)
                 return hv_status::invalid_state;
             __atomic_store_n(&s.active_view_token, token, __ATOMIC_RELEASE);
-            out = hv::mmu(&s, &g_stage2_borrowed_mmu_ops, &slot_view_valid, token);
+            out = hv_mmu(&s, &g_stage2_borrowed_mmu_ops, &slot_view_valid, token);
             return hv_status::ok;
         }
 
@@ -1649,10 +1649,10 @@ namespace syle {
             return guard.acquired && s.ept_obj().can_edit();
         }
 
-        hv::mmu_rc backend::mmu_managed_translate(uint32_t slot_idx, uint64_t gpa, hv::mmu_map &out) noexcept {
+        hv_mmu_rc backend::mmu_managed_translate(uint32_t slot_idx, uint64_t gpa, hv_mmu_map &out) noexcept {
             auto ref = acquire_managed_ept_slot(slot_idx);
             if (!ref)
-                return hv::mmu_rc::inval;
+                return hv_mmu_rc::inval;
             const auto &s = *ref.get();
             hv_ept_mapping m{};
             const auto r = s.ept_obj().translate(gpa, m);
@@ -1728,7 +1728,7 @@ namespace syle {
             return mmu_managed_acquire(_slot);
         }
 
-        hv_status backend::stage2_space::borrow_mmu(hv::mmu &out) noexcept {
+        hv_status backend::stage2_space::borrow_mmu(hv_mmu &out) noexcept {
             return mmu_managed_borrow(_slot, out);
         }
 
@@ -1775,7 +1775,7 @@ namespace syle {
             return mmu_managed_can_edit(_slot);
         }
 
-        hv::mmu_rc backend::stage2_space::translate(uint64_t gpa, hv::mmu_map &out) const noexcept {
+        hv_mmu_rc backend::stage2_space::translate(uint64_t gpa, hv_mmu_map &out) const noexcept {
             return mmu_managed_translate(_slot, gpa, out);
         }
 

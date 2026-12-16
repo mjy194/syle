@@ -4,7 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../hv/hv.hpp"
+#include <hv/hv.hpp>
+#include "../hv/detail/cpu_probe.hpp"
 #include "../hv/hvdev.hpp"
 struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_t *fault_slot{}; };
 #include "../hv/vmx/vmx_session.hpp"
@@ -1405,9 +1406,9 @@ namespace {
         // Re-acquiring an already active single-ownership handle must fail with busy.
         assert(space.acquire() == syle::hv_status::busy);
 
-        // At most one borrowed hv::mmu view may be active at a time.
-        syle::hv::mmu mmu{};
-        syle::hv::mmu dup{};
+        // At most one borrowed hv_mmu view may be active at a time.
+        syle::hv_mmu mmu{};
+        syle::hv_mmu dup{};
         assert(space.borrow_mmu(mmu) == syle::hv_status::ok);
         assert(mmu.bound());
         assert(space.borrow_mmu(dup) == syle::hv_status::busy);
@@ -1464,7 +1465,7 @@ namespace {
         uint64_t eptp1 = 0;
         assert(space.init(caps, pages, ctrl, eptp1) == syle::hv_status::ok);
         assert(eptp1 != 0 && space.can_edit());
-        assert(mmu.map(0x1000u, 0x200000u, 0x1000u, 3u, 6u, true) == syle::hv::mmu_rc::ok);
+        assert(mmu.map(0x1000u, 0x200000u, 0x1000u, 3u, 6u, true) == syle::hv_mmu_rc::ok);
         assert(mmu.pub() && mmu.ready());
 
         // Rejected duplicate init() must NOT overwrite active external_ctrl callbacks.
@@ -1492,8 +1493,8 @@ namespace {
         assert(space.init(caps, pages, poison_ctrl, dup_eptp) == syle::hv_status::busy);
         assert(dup_eptp == 0 && poison_hits == 0u);
 
-        syle::hv::mmu_map xlated{};
-        assert(space.translate(0x1000u, xlated) == syle::hv::mmu_rc::ok);
+        syle::hv_mmu_map xlated{};
+        assert(space.translate(0x1000u, xlated) == syle::hv_mmu_rc::ok);
         assert(xlated.hpa == 0x200000u);
 
         // External-backing managed spaces cannot be destroyed via mmu_destroy or released while still open.
@@ -1501,24 +1502,24 @@ namespace {
         assert(syle::vmx::backend::mmu_destroy(root_pa1) == syle::hv_status::invalid_state);
         assert(space.release() == syle::hv_status::busy);
 
-        // Revoking must invalidate previously issued copies of hv::mmu, even across subsequent re-borrow.
-        syle::hv::mmu stale_copy = mmu;
-        assert(stale_copy.bound() && stale_copy.xlate(0x1000u, xlated) == syle::hv::mmu_rc::ok);
+        // Revoking must invalidate previously issued copies of hv_mmu, even across subsequent re-borrow.
+        syle::hv_mmu stale_copy = mmu;
+        assert(stale_copy.bound() && stale_copy.xlate(0x1000u, xlated) == syle::hv_mmu_rc::ok);
         space.revoke_mmu();
         assert(!mmu.bound() && !stale_copy.bound());
-        assert(stale_copy.xlate(0x1000u, xlated) == syle::hv::mmu_rc::inval);
-        assert(stale_copy.map(0x2000u, 0x201000u, 0x1000u, 3u, 6u, true) == syle::hv::mmu_rc::inval);
-        assert(stale_copy.unmap(0x1000u, 0x1000u) == syle::hv::mmu_rc::inval);
-        assert(stale_copy.prot(0x1000u, 0x1000u, 1u) == syle::hv::mmu_rc::inval);
-        assert(stale_copy.retype(0x1000u, 0x1000u, 6u) == syle::hv::mmu_rc::inval);
+        assert(stale_copy.xlate(0x1000u, xlated) == syle::hv_mmu_rc::inval);
+        assert(stale_copy.map(0x2000u, 0x201000u, 0x1000u, 3u, 6u, true) == syle::hv_mmu_rc::inval);
+        assert(stale_copy.unmap(0x1000u, 0x1000u) == syle::hv_mmu_rc::inval);
+        assert(stale_copy.prot(0x1000u, 0x1000u, 1u) == syle::hv_mmu_rc::inval);
+        assert(stale_copy.retype(0x1000u, 0x1000u, 6u) == syle::hv_mmu_rc::inval);
         assert(!stale_copy.can_edit() && !stale_copy.sync() && !stale_copy.pub() && !stale_copy.try_close());
         assert(!stale_copy.ready() && stale_copy.failed() && stale_copy.closed() && stale_copy.root_pa() == 0u);
 
-        syle::hv::mmu mmu2{};
+        syle::hv_mmu mmu2{};
         assert(space.borrow_mmu(mmu2) == syle::hv_status::ok);
-        assert(mmu2.bound() && mmu2.xlate(0x1000u, xlated) == syle::hv::mmu_rc::ok);
+        assert(mmu2.bound() && mmu2.xlate(0x1000u, xlated) == syle::hv_mmu_rc::ok);
         // Stale copy from generation 1 remains permanently invalid even while generation 2 is active.
-        assert(!stale_copy.bound() && stale_copy.xlate(0x1000u, xlated) == syle::hv::mmu_rc::inval);
+        assert(!stale_copy.bound() && stale_copy.xlate(0x1000u, xlated) == syle::hv_mmu_rc::inval);
         assert(stale_copy.try_close() == false);
 
         // Closing uses original ctrl (never poison_ctrl), frees tables, and blocks release while view is borrowed.
@@ -1617,9 +1618,9 @@ namespace {
         assert(mem.managed_active() && !mem.closed() && host.active_mems() == 1u);
         assert(mem.acquire_managed(host) == syle::hv_status::invalid_state);
 
-        syle::hv::mmu mmu{};
+        syle::hv_mmu mmu{};
         assert(mem.borrow_mmu(mmu) == syle::hv_status::ok && mmu.bound());
-        syle::hv::mmu dup{};
+        syle::hv_mmu dup{};
         assert(mem.borrow_mmu(dup) == syle::hv_status::busy && !dup.bound());
 
         uint64_t eptp = 0;
@@ -1627,9 +1628,9 @@ namespace {
         assert(eptp != 0 && mem.root_token() == eptp && mem.valid() && mem.bound_to(host));
         assert(!mem.bound_to(other_host));
         assert(mem.can_edit());
-        assert(mmu.map(0x2000u, 0x202000u, 0x1000u, 3u, 6u, true) == syle::hv::mmu_rc::ok);
-        syle::hv::mmu_map xlated{};
-        assert(mem.translate(0x2000u, xlated) == syle::hv::mmu_rc::ok && xlated.hpa == 0x202000u);
+        assert(mmu.map(0x2000u, 0x202000u, 0x1000u, 3u, 6u, true) == syle::hv_mmu_rc::ok);
+        syle::hv_mmu_map xlated{};
+        assert(mem.translate(0x2000u, xlated) == syle::hv_mmu_rc::ok && xlated.hpa == 0x202000u);
         assert(mmu.pub() && mmu.ready());
 
         // Managed Stage-2 quiescent vs detached regression: bind a vCPU to pCPU 0 while idle ->
@@ -1655,14 +1656,14 @@ namespace {
             bool checked_during_run = false;
             bool edit_during_run = true;
             bool sync_during_run = true;
-            syle::hv::mmu_rc map_during_run = syle::hv::mmu_rc::ok;
+            syle::hv_mmu_rc map_during_run = syle::hv_mmu_rc::ok;
             struct run_probe_ctx {
                 syle::hvmem *mem{};
-                syle::hv::mmu *mmu{};
+                syle::hv_mmu *mmu{};
                 bool *checked{};
                 bool *edit_ok{};
                 bool *sync_ok{};
-                syle::hv::mmu_rc *map_rc{};
+                syle::hv_mmu_rc *map_rc{};
             } probe{&mem, &mmu, &checked_during_run, &edit_during_run, &sync_during_run, &map_during_run};
             static run_probe_ctx *g_probe = nullptr;
             g_probe = &probe;
@@ -1693,7 +1694,7 @@ namespace {
             // Dirty managed EPT + failed sync must reject VM entry with invalid_state;
             // concurrent VM entry during active sync must reject with busy.
             syle::hv_exit mex{};
-            assert(mmu.map(0x4000u, 0x204000u, 0x1000u, 3u, 6u, true) == syle::hv::mmu_rc::ok);
+            assert(mmu.map(0x4000u, 0x204000u, 0x1000u, 3u, 6u, true) == syle::hv_mmu_rc::ok);
             assert(!mmu.ready());
             assert(mcpu->run(mex) == syle::hv_status::invalid_state);
             struct managed_sync_probe {
@@ -1724,7 +1725,7 @@ namespace {
             // Actively running inside VM entry: exec_state > 0 must reject can_edit(), sync(), and map().
             assert(mcpu->run(mex) == syle::hv_status::ok);
             assert(checked_during_run && !edit_during_run && !sync_during_run &&
-                   map_during_run == syle::hv::mmu_rc::inval);
+                   map_during_run == syle::hv_mmu_rc::inval);
             // Back to bound & idle after VM exit: quiescent passes again.
             assert(mem.can_edit() && mmu.sync());
             assert(mcpu->unbind_pcpu() == syle::hv_status::ok);
@@ -1739,7 +1740,7 @@ namespace {
         assert(mem.release_managed(other_host) == syle::hv_status::invalid_arg);
         assert(mem.release_managed(host) == syle::hv_status::busy);
 
-        // Closing via the borrowed hv::mmu view must immediately clear live root_pa/root_token/valid/bound_to.
+        // Closing via the borrowed hv_mmu view must immediately clear live root_pa/root_token/valid/bound_to.
         assert(mmu.try_close() && mmu.closed());
         assert(!mem.valid() && !mem.bound_to(host) && mem.root_pa() == 0u && mem.root_token() == 0u);
         assert(mem.close_managed() == syle::hv_status::ok);
@@ -3044,7 +3045,7 @@ namespace {
         assert(eptp != 0u && s2ctx.reentrant_checks == 1u);
         s2ctx.active_eptp = eptp;
         {
-            syle::hv::mmu mmu{};
+            syle::hv_mmu mmu{};
             assert(space.borrow_mmu(mmu) == syle::hv_status::ok);
             assert(mmu.bound() && mmu.root_pa() == (eptp & ~UINT64_C(0xfff)));
             // Trigger failed close during Closing: cpu_init fails closed & revoke_mmu sticks!
@@ -3053,7 +3054,7 @@ namespace {
             assert(s2ctx.closing_checks == 1u);
             assert(!mmu.bound());
             // Re-borrow succeeds because revoke_mmu during Closing cleared active_view_token.
-            syle::hv::mmu mmu2{};
+            syle::hv_mmu mmu2{};
             assert(space.borrow_mmu(mmu2) == syle::hv_status::ok);
             assert(mmu2.try_close() && mmu2.closed());
             assert(s2ctx.closing_checks == 2u);

@@ -1,9 +1,71 @@
-#include "hvmem.hpp"
+#include "detail/hvmem.hpp"
+#include "detail/backend_contract.hpp"
 
-#include "hv.hpp"
+#include <hv/hv.hpp>
 
 namespace syle {
 
+    hv_mmu hvm::memory_view::raw() const noexcept {
+        return hv_mmu(_ctx, _ops, _valid, _token);
+    }
+
+    bool hvm::memory_view::bound() const noexcept {
+        return raw().bound();
+    }
+
+    hv_mmu_rc hvm::memory_view::map(uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype, bool large) noexcept {
+        return raw().map(gpa, hpa, sz, perm, mtype, large);
+    }
+
+    hv_mmu_rc hvm::memory_view::unmap(uint64_t gpa, uint64_t sz) noexcept {
+        return raw().unmap(gpa, sz);
+    }
+
+    hv_mmu_rc hvm::memory_view::prot(uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
+        return raw().prot(gpa, sz, perm);
+    }
+
+    hv_mmu_rc hvm::memory_view::retype(uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
+        return raw().retype(gpa, sz, mtype);
+    }
+
+    hv_mmu_rc hvm::memory_view::xlate(uint64_t gpa, hv_mmu_map &out) const noexcept {
+        return raw().xlate(gpa, out);
+    }
+
+    bool hvm::memory_view::can_edit() noexcept {
+        return raw().can_edit();
+    }
+
+    bool hvm::memory_view::sync() noexcept {
+        return raw().sync();
+    }
+
+    bool hvm::memory_view::pub() noexcept {
+        return raw().pub();
+    }
+
+    bool hvm::memory_view::try_close() noexcept {
+        return raw().try_close();
+    }
+
+    bool hvm::memory_view::ready() const noexcept {
+        return raw().ready();
+    }
+
+    bool hvm::memory_view::failed() const noexcept {
+        return raw().failed();
+    }
+
+    bool hvm::memory_view::closed() const noexcept {
+        return raw().closed();
+    }
+
+    bool hvmem::bound_to(const hv &host) const noexcept {
+        return valid() && host.is_ready() &&
+               _owner_id == reinterpret_cast<uintptr_t>(&host) && _owner_epoch != 0 &&
+               _owner_epoch == host.backend_epoch();
+    }
     hvmem::~hvmem() noexcept {
         if (!closed())
             __builtin_trap();

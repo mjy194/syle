@@ -1,4 +1,6 @@
 #include "bus_binding.hpp"
+#include "devices/pt_bar_routes.hpp"
+#include "devices/pt_device.hpp"
 
 namespace {
 
@@ -76,7 +78,7 @@ namespace syle {
     }
 
     bool bus::register_mmio_impl(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops,
-                                bool static_only) noexcept {
+                                bool static_only, const pt_bar *bar_identity) noexcept {
         detail::aperture_edit edit(_aperture);
         if (!edit || !ops || (!ops->mmio && !ops->mmio_tx) || !size || base > UINT64_MAX - (size - 1u))
             return false;
@@ -104,7 +106,7 @@ namespace syle {
         }
         if (free_slot == kMaxMmioRanges)
             return false;
-        _mmio[free_slot] = {base, size, true, static_only, ctx, ops};
+        _mmio[free_slot] = {base, size, true, static_only, ctx, ops, bar_identity};
         return true;
     }
 
@@ -123,7 +125,8 @@ namespace syle {
         if (!edit)
             return false;
         for (size_t i = 0; i < kMaxMmioRanges; ++i) {
-            if (_mmio[i].active && _mmio[i].base == base && _mmio[i].size == size && _mmio[i].ctx == ctx) {
+            if (_mmio[i].active && !_mmio[i].bar_identity && _mmio[i].base == base &&
+                _mmio[i].size == size && _mmio[i].ctx == ctx) {
                 _mmio[i] = {};
                 return true;
             }
@@ -396,6 +399,175 @@ namespace syle {
         }
         if (_binding && _binding->advance && _binding->tick_failed && !*_binding->tick_failed)
             *_binding->tick_failed = !_binding->advance(*_binding, now);
+    }
+
+}  // namespace syle
+
+namespace syle {
+
+    pt_bar_routes::binding *pt_bar_routes::find(const pt_device &d) noexcept {
+        if (__atomic_load_n(&d._bar_owner, __ATOMIC_ACQUIRE) != this)
+            return nullptr;
+        for (auto &b : _devices)
+            if (b.device == &d)
+                return &b;
+        return nullptr;
+    }
+
+    bool pt_bar_routes::empty() const noexcept {
+        for (const auto &b : _devices)
+            if (b.device)
+                return false;
+        return true;
+    }
+
+    bool pt_bar_routes::begin(pt_device &d, void *host, const dev_ops &ops) noexcept {
+        detail::aperture_edit edit(_bus._aperture);
+        if (!edit || _bus._closing_all || !host || !ops.mmio)
+            return false;
+        binding *free = nullptr;
+        for (auto &b : _devices) {
+            if (b.device && b.host == host)
+                return false;
+            if (!b.device && !free)
+                free = &b;
+        }
+        if (!free)
+            return false;
+        pt_bar_routes *unowned = nullptr;
+        if (!__atomic_compare_exchange_n(&d._bar_owner, &unowned, this, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return false;
+
+        // A fresh claim must have neither a BAR nor another bus reference to
+        // the same host slot. An aborted begin never installs a lease.
+        const binding fresh{&d, host, &ops, _next, _next, true};
+        if (!verify_routes(fresh, false)) {
+            __atomic_store_n(&d._bar_owner, static_cast<pt_bar_routes *>(nullptr), __ATOMIC_RELEASE);
+            return false;
+        }
+        d.clear_bars();
+        *free = fresh;
+        free->withdrawn = false;
+        ++_bus._pt_bar_leases;
+        return true;
+    }
+
+    uint64_t pt_bar_routes::proposed_base(const pt_device &d, unsigned i, uint64_t size, bool wide) noexcept {
+        const auto *b = find(d);
+        if (!b || b->withdrawn || i >= 6 || (wide && i == 5) || !size || (size & (size - 1u)))
+            return 0;
+        if (d.bars[i].mmio_registered || (i && d.bars[i - 1].mmio_registered && d.bars[i - 1].wide) ||
+            (wide && d.bars[i + 1].mmio_registered))
+            return 0;
+        const uint64_t align = size >= 4096u ? size : 4096u;
+        const uint64_t base = (_next + align - 1u) & ~(align - 1u);
+        return base >= _next && base <= kLimit && size <= kLimit - base ? base : 0;
+    }
+
+    bool pt_bar_routes::can_place(const pt_device &d, unsigned i, uint64_t size, bool wide) noexcept {
+        detail::aperture_edit edit(_bus._aperture);
+        return edit && proposed_base(d, i, size, wide) != 0;
+    }
+
+    bool pt_bar_routes::expose(pt_device &d, unsigned i, uint64_t host_base,
+                               uint64_t size, uint32_t flags, bool wide) noexcept {
+        detail::aperture_edit edit(_bus._aperture);
+        if (!edit || !host_base)
+            return false;
+        const uint64_t base = proposed_base(d, i, size, wide);
+        if (!base)
+            return false;
+        auto *b = find(d);
+        if (!b || !_bus.register_mmio_impl(base, size, b->host, b->ops, false, &d.bars[i]))
+            return false;
+        d.bars[i] = {base, host_base, size, flags, true, wide, false, false};
+        _next = b->last = base + size;
+        return true;
+    }
+
+    bool pt_bar_routes::verify_routes(const binding &b, bool detach) noexcept {
+        // A context still referenced by a different bus entry is not safe to
+        // release, regardless of the entry's callbacks. Do not touch it here.
+        const auto references_slot = [&](const auto &entries) noexcept {
+            for (const auto &r : entries)
+                if (r.active && r.ctx == b.host)
+                    return true;
+            return false;
+        };
+        if (references_slot(_bus._pio) || references_slot(_bus._pci) || references_slot(_bus._devs) ||
+            (_bus._binding && _bus._binding->context == b.host))
+            return false;
+
+        // Only the private tag identifies a BAR. Context and callbacks merely
+        // validate that identity. This immovable descriptor can be handed over
+        // only after all tags and slot references are gone.
+        const auto &d = *b.device;
+        bus::mmio_entry *routes[6]{};
+        for (auto &r : _bus._mmio) {
+            if (!r.active)
+                continue;
+            unsigned i = 0;
+            while (i < 6u && r.bar_identity != &d.bars[i])
+                ++i;
+            if (i == 6u && r.ctx != b.host)
+                continue;
+            if (b.withdrawn || i == 6u || r.ctx != b.host || r.ops != b.ops || r.static_only || routes[i])
+                return false;
+            const auto &bar = d.bars[i];
+            if (!bar.mmio_registered || r.base != bar.guest_base || r.size != bar.size)
+                return false;
+            routes[i] = &r;
+        }
+        for (unsigned i = 0u; i < 6u; ++i)
+            if ((routes[i] != nullptr) != d.bars[i].mmio_registered)
+                return false;
+        if (detach)
+            for (auto *r : routes)
+                if (r)
+                    *r = {};
+        return true;
+    }
+
+    bool pt_bar_routes::withdraw(pt_device &d) noexcept {
+        detail::aperture_edit edit(_bus._aperture);
+        if (!edit)
+            return false;
+        auto *b = find(d);
+        if (!b || !verify_routes(*b, true))
+            return false;
+        if (!b->withdrawn) {
+            d.clear_bars();
+            b->withdrawn = true;
+        }
+        return true;
+    }
+
+    bool pt_bar_routes::finish(pt_device &d, bool rewind_uncommitted) noexcept {
+        detail::aperture_edit edit(_bus._aperture);
+        if (!edit)
+            return false;
+        auto *b = find(d);
+        if (!b || !b->withdrawn || !_bus._pt_bar_leases || !verify_routes(*b, false))
+            return false;
+        bool tail_only = rewind_uncommitted && b->last == _next;
+        for (const auto &other : _devices)
+            if (&other != b && other.device && other.last > b->start)
+                tail_only = false;
+        if (tail_only)
+            _next = b->start;
+        *b = {};
+        --_bus._pt_bar_leases;
+        __atomic_store_n(&d._bar_owner, static_cast<pt_bar_routes *>(nullptr), __ATOMIC_RELEASE);
+        return true;
+    }
+
+    bool pt_bar_routes::reset_if_empty() noexcept {
+        detail::aperture_edit edit(_bus._aperture);
+        if (!edit || !empty())
+            return false;
+        _next = kBase;
+        return true;
     }
 
 }  // namespace syle

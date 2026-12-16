@@ -5,6 +5,7 @@
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../vmm.hpp"
 #include "../vm/bus_binding.hpp"
+#include "../vm/devices/pt_device.hpp"
 
 namespace {
     using namespace syle;
@@ -14,16 +15,16 @@ namespace {
 
     // No ordinary owner API can forge or release the upper VM's leases.
     template <class T>
-    concept public_borrow = requires(T &owner, vm &holder, hv_mmu &mmu) {
+    concept public_borrow = requires(T &owner, vm &holder, hvm::memory_view &mmu) {
         owner.borrow_mmu(mmu);
-    } || requires(T &owner, vm &holder, hv_mmu &mmu) {
-        owner.borrow_mmu_locked(holder, nullptr, mmu);
+    } || requires(T &owner, vm &holder, hvm::memory_view &mmu) {
+        owner.borrow_memory_locked(holder, nullptr, mmu);
     };
     template <class T>
     concept public_return = requires(T &owner, vm &holder) {
         owner.return_mmu();
     } || requires(T &owner, vm &holder) {
-        owner.return_mmu_locked(holder);
+        owner.return_memory_locked(holder);
     };
     template <class T>
     concept public_attach = requires(T &owner, vm &holder, hvcpu &cpu) {
@@ -50,6 +51,7 @@ namespace {
         };
         static inline hv_exit next{};
         static inline bool reject_writeback{};
+        static inline uint64_t last_cpu_root{};
         static inline unsigned entries{}, register_writes{}, scalar_commits{};
         static inline void (*on_entry)() noexcept {};
 
@@ -61,6 +63,7 @@ namespace {
         }
         static hv_status cpu_init(cpu_state &s, uint32_t, uint64_t token) noexcept {
             assert(token);
+            last_cpu_root = token & ~UINT64_C(0xfff);
             s.sregs.efer = 0x400;
             s.sregs.cs.attr = 0x2000;
             return ok;
@@ -612,9 +615,135 @@ namespace {
         assert(guest.step_cpu(0, 0, ex) == exit_act::fault);
         assert(local.calls == n + 1 && !cpu.io_pending() && cpu.run(ex) == hv_status::invalid_state);
     }
+    // No hardware, interrupt routing, DMA or Guest execution. Run the
+    // normal VMM grant/revoke contract against two VM-owned BAR registries.
+    struct pt_host_fixture {
+        vmm &manager;
+        uint64_t read_value;
+        pt_device device{};
+        unsigned assigns{}, revokes{};
+        bool hardware_owned{};
+        static bool read(void *ctx, uint64_t, uint8_t, bool write, uint64_t &data) noexcept {
+            if (write)
+                return false;
+            data = static_cast<pt_host_fixture *>(ctx)->read_value;
+            return true;
+        }
+        static bool assign(void *ctx, uint16_t, uint8_t slot, uint16_t &irqs) noexcept {
+            auto &p = *static_cast<pt_host_fixture *>(ctx);
+            assert(!p.hardware_owned && slot == 0);
+            static constexpr dev_ops ops{.mmio = read};
+            auto &routes = p.manager.guest_bar_routes();
+            assert(routes.begin(p.device, &p, ops));
+            assert(!routes.begin(p.device, &p, ops));
+            assert(routes.can_place(p.device, 0, 4096, false));
+            assert(routes.expose(p.device, 0, 0x10000000, 4096, 0, false));
+            assert(!routes.expose(p.device, 0, 0x20000000, 4096, 0, false)); // duplicate registration
+            assert(!routes.reset_if_empty());
+            p.hardware_owned = true;
+            ++p.assigns;
+            irqs = 1;
+            return true;
+        }
+        static free_rc revoke(void *ctx, uint16_t, uint8_t slot) noexcept {
+            auto &p = *static_cast<pt_host_fixture *>(ctx);
+            assert(p.hardware_owned && slot == 0);
+            const auto addr = p.device.bars[0].guest_base;
+            auto &routes = p.manager.guest_bar_routes();
+            assert(!routes.finish(p.device, false)); // no release before withdrawal
+            assert(routes.withdraw(p.device));
+            uint64_t data = 0;
+            assert(!p.manager.bus_devs().mmio(addr, 4, false, data));
+            assert(!routes.reset_if_empty()); // still holds a platform resource
+            p.hardware_owned = false;
+            assert(routes.finish(p.device, false));
+            ++p.revokes;
+            return free_rc::ok;
+        }
+    };
+
+    void guest_bar_binding() {
+        vmm a, b;
+        pt_host_fixture left{a, 0x1234}, right{b, 0x5678};
+        static constexpr dev_backend_ops ops{pt_host_fixture::assign, pt_host_fixture::revoke};
+        assert(a.dev().bind_backend(ops, &left) && b.dev().bind_backend(ops, &right));
+        const dev_desc allowed{.bdf = 0x0100, .cls = 0x010800, .flags = dev_desc::kFlagMsi | dev_desc::kFlagDma};
+        assert(a.dev().reg(&allowed, 1) && b.dev().reg(&allowed, 1));
+        pt_grant l{}, r{}, duplicate{};
+        assert(a.dev().assign(1, allowed.bdf, l));
+        assert(!a.dev().assign(1, allowed.bdf, duplicate) && left.assigns == 1);
+        assert(b.dev().assign(1, allowed.bdf, r) && right.assigns == 1);
+        const uint64_t gpa = left.device.bars[0].guest_base;
+        assert(gpa != 0 && gpa == right.device.bars[0].guest_base);
+        uint64_t data = 0;
+        assert(a.bus_devs().mmio(gpa, 4, false, data) && data == left.read_value);
+        assert(b.bus_devs().mmio(gpa, 4, false, data) && data == right.read_value);
+        assert(a.dev().try_revoke(1, l) && left.revokes == 1 && !left.hardware_owned);
+        assert(!a.bus_devs().mmio(gpa, 4, false, data));
+        assert(b.bus_devs().mmio(gpa, 4, false, data) && data == right.read_value);
+        assert(a.guest_bar_routes().reset_if_empty());
+        assert(b.dev().try_revoke(1, r) && right.revokes == 1 && !right.hardware_owned);
+        assert(b.guest_bar_routes().reset_if_empty());
+
+        auto &owner = a.guest_bar_routes();
+        auto &next_owner = b.guest_bar_routes();
+        static constexpr dev_ops bar_ops{.mmio = pt_host_fixture::read};
+        assert(owner.begin(left.device, &left, bar_ops));
+        // An existing claim lasts from reservation through platform cleanup.
+        assert(!next_owner.begin(left.device, &left, bar_ops));
+        assert(!a.bus_devs().try_close_all());
+        assert(owner.expose(left.device, 0, 0x10000000, 4096, 0, false));
+        assert(owner.expose(left.device, 2, 0x20000000, 4096, 0, false));
+        const auto first = left.device.bars[0].guest_base;
+        const auto second = left.device.bars[2].guest_base;
+        assert(!a.bus_devs().unregister_mmio(first, 4096, &left));
+        assert(a.bus_devs().mmio(first, 4, false, data) && data == left.read_value);
+        assert(a.bus_devs().mmio(second, 4, false, data) && data == left.read_value);
+        assert(owner.withdraw(left.device) && owner.withdraw(left.device));
+        assert(!a.bus_devs().mmio(first, 4, false, data) && !a.bus_devs().mmio(second, 4, false, data));
+        assert(!a.bus_devs().try_close_all() && !next_owner.begin(left.device, &left, bar_ops));
+        assert(owner.finish(left.device, false) && a.bus_devs().try_close_all());
+        assert(next_owner.begin(left.device, &left, bar_ops));
+        assert(next_owner.withdraw(left.device) && next_owner.finish(left.device, true));
+        assert(next_owner.reset_if_empty() && b.bus_devs().try_close_all());
+        std::puts("VM-owned BAR routes: normal grant/revoke, isolated routes and exclusive ownership through finish PASS");
+    }
+
+    void public_memory_boundary() {
+        hv host;
+        assert(host.init_backend<scripted>({}) == ok);
+        hvm a, b;
+        pages ap, bp;
+        ap.open(host, a);
+        bp.open(host, b);
+        vm left, right;
+        assert(left.bind_memory(a, &left));
+        assert(right.bind_memory(b, &right));
+        auto &l = *left.memory();
+        auto &r = *right.memory();
+        assert(l.map_ram(0x2000, {0x202000, 4096, nullptr}, 3, 6));
+        assert(r.map_ram(0x2000, {0x302000, 4096, nullptr}, 3, 6));
+        assert(l.find(0x2000)->backing.hpa == 0x202000);
+        assert(r.find(0x2000)->backing.hpa == 0x302000);
+        assert(l.pub() && r.pub());
+        assert(l.prot(0x2000, 1) && l.sync());
+        assert(l.unmap(0x2000) && !l.find(0x2000) && r.find(0x2000));
+        assert(l.try_close() && r.try_close());
+        assert(left.unbind_memory() && right.unbind_memory());
+        assert(a.close() == ok && b.close() == ok);
+        std::puts("HVM memory boundary: positive map/protect/sync/unmap and two-VM isolation PASS");
+    }
 }  // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "pci-bars") == 0) {
+        guest_bar_binding();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "memory-boundary") == 0) {
+        public_memory_boundary();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "memory-breakpoints") == 0) {
         memory_breakpoint_apertures();
         return 0;
@@ -634,11 +763,13 @@ int main(int argc, char **argv) {
     assert(right.bind_memory(b, &right));
     assert(left.memory()->map_ram(0x2000, {0x202000, 4096, nullptr}, 3, 6));
     assert(right.memory()->map_ram(0x2000, {0x302000, 4096, nullptr}, 3, 6));
-    assert(left.memory()->root_pa() != right.memory()->root_pa());
     assert(left.memory()->find(0x2000)->backing.hpa == 0x202000);
     assert(right.memory()->find(0x2000)->backing.hpa == 0x302000);
     assert(left.memory()->pub() && right.memory()->pub());
-    assert(a.make_cpu(0) == ok && b.make_cpu(0) == ok);
+    assert(a.make_cpu(0) == ok);
+    const auto left_root = scripted::last_cpu_root;
+    assert(b.make_cpu(0) == ok);
+    assert(left_root != 0 && scripted::last_cpu_root != 0 && left_root != scripted::last_cpu_root);
     assert(a.make_cpu(0) == hv_status::busy && a.active_cpus() == 1);
     assert(a.make_cpu(hvm::kMaxCpus) == hv_status::invalid_arg);
     assert(a.close() == hv_status::busy && b.close() == hv_status::busy);

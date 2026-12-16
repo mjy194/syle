@@ -106,6 +106,9 @@ for rel in out_rels:
 PYEOF
 }
 
+# Also test HV consumers against the primary include root alone.
+sh "$root/hv/tests/hv_public_headers.sh"
+
 # 1. Retired legacy directories/files must not exist.
 for forbidden in \
     hvpp/hv/abi hvpp/hv/host hvpp/hv/hvcpu.cpp hv/runtime hv/experiments hv/core \

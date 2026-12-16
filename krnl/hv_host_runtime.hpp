@@ -9,7 +9,6 @@
 #include "../hvpp/mach/mach.hpp"
 
 #ifdef SYLE_KERNEL
-#include "../hvpp/hv/hvdev.hpp"
 #include "../include/syle/host_dma.h"
 #include "../hvpp/vm/devices/acpi_tables.h"
 #include "../hvpp/vm/devices/firmware_fwcfg.h"

@@ -2,7 +2,8 @@
 """Build host contracts with explicit C and freestanding C++ source lists.
 
 C keeps its existing compiler and flags. C++ is compiled separately with the
-same profile/sanitizer/ABI flags, C++20, no exceptions and no RTTI. The C linker
+same profile/sanitizer/ABI flags, the public include root, C++20, no exceptions
+and no RTTI. The C linker
 driver is deliberately retained: an accidental libstdc++ dependency must fail.
 This helper does not infer dependencies or substitute test implementations.
 """
@@ -23,6 +24,7 @@ def main():
     if "-c" in args:
         raise SystemExit("host_cc: use the C++ compiler directly for compile-only checks")
     cxx = shlex.split(os.environ.get("CXX", "c++"))
+    public_include = str(Path(__file__).resolve().parents[1] / "include")
     flags = []
     skip = False
     paired = ("-I", "-D", "-U", "-include", "-isystem", "-iquote", "-imacros")
@@ -50,7 +52,7 @@ def main():
         objects = {}
         for index, source in enumerate(dict.fromkeys(cpp)):
             obj = str(Path(tmp) / f"{index}.o")
-            subprocess.run(cxx + flags + ["-std=c++20", "-ffreestanding",
+            subprocess.run(cxx + flags + ["-I", public_include, "-std=c++20", "-ffreestanding",
                            "-fno-exceptions", "-fno-rtti", "-c", source, "-o", obj], check=True)
             objects[source] = obj
         return subprocess.call(cc + [objects.get(arg, arg) for arg in args])

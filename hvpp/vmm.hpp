@@ -1,7 +1,7 @@
 #ifndef SYLE_CORE_VMM_HPP
 #define SYLE_CORE_VMM_HPP
 
-#include "hv/hv.hpp"
+#include <hv/hv.hpp>
 #include "vm/vm.hpp"
 #include "vmm/devmgr.hpp"
 #include "vmm/memmgr.hpp"
@@ -45,7 +45,7 @@ namespace syle {
             [[nodiscard]] void *memory_owner(const void *expected_tag) const noexcept {
                 return expected_tag && _memory_hooks.tag == expected_tag ? _memory_hooks.context : nullptr;
             }
-            [[nodiscard]] vmem *attach_memory(hv::mmu, const void *machine, const hv_instance_service *,
+            [[nodiscard]] vmem *attach_memory(hvm::memory_view, const void *machine, const hv_instance_service *,
                                               memory_binding_hooks, const void **provider) noexcept;
             [[nodiscard]] bool rebind_memory_service(const hv_instance_service *, const void *tag, void *context,
                                                      const void **provider) noexcept;
@@ -123,6 +123,8 @@ namespace syle {
                 return _devmgr;
             }
 
+            [[nodiscard]] pt_bar_routes &guest_bar_routes() noexcept { return _vm.guest_bar_routes(); }
+
             [[nodiscard]] bus &bus_devs() noexcept {
                 return _vm.devs();
             }
@@ -132,7 +134,7 @@ namespace syle {
             }
 
             /* Gated HV backend initialization/teardown with host_ops (enforces VMM phase & non-transitioning). */
-            template <detail::hv_backend Backend>
+            template <class Backend>
             [[nodiscard]] hv_status init_hv_backend(const host_ops &ops) noexcept {
                 if (_manager_closed || _transitioning ||
                     (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))

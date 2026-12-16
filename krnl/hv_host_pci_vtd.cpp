@@ -1,4 +1,5 @@
 #include "hv_host_runtime.hpp"
+#include "../hvpp/hv/hvdev.hpp"
 
 #include <new>
 
@@ -221,6 +222,7 @@ namespace syle::mach::detail_rt {
             uint32_t dma_span_count{};
             dma_span dma_spans[hvdev::kMaxDmaMappings]{};
             pt_device pt{};
+            pt_bar_routes *guest_bars{};
             volatile uint8_t *bar_host_va[6]{};
             struct saved_msix_entry {
                 uint32_t msg_addr_lo{};
@@ -250,8 +252,6 @@ namespace syle::mach::detail_rt {
         };
 
         constinit krnl_hvdev_slot g_krnl_hvdevs[devmgr::kMaxGuestSlots]{};
-        constinit uint64_t g_pt_mmio_cursor = UINT64_C(0xe0000000);
-        constexpr uint64_t kPtMmioLimit = UINT64_C(0xf0000000);
 
         struct krnl_dma_bdf_entry {
             uint16_t bdf{};
@@ -353,25 +353,23 @@ namespace syle::mach::detail_rt {
 
         constexpr dev_ops kKernelPtBarMmioOps{.mmio = krnl_pt_bar_mmio};
 
-        void krnl_unregister_slot_guest_mmio(krnl_hvdev_slot &slot) noexcept {
-            for (unsigned i = 0u; i < 6u; ++i) {
-                if (slot.pt.bars[i].mmio_registered && g_vmm) {
-                    (void)g_vmm->bus_devs().unregister_mmio(slot.pt.bars[i].guest_base, slot.pt.bars[i].size, &slot);
-                    slot.pt.bars[i].mmio_registered = false;
-                }
-            }
-            slot.pt.clear_bars();
+        bool krnl_withdraw_slot_guest_bars(krnl_hvdev_slot &slot) noexcept {
+            return !slot.guest_bars || slot.guest_bars->withdraw(slot.pt);
+        }
+
+        bool krnl_finish_slot_guest_bars(krnl_hvdev_slot &slot, bool rewind_uncommitted) noexcept {
+            if (!slot.guest_bars)
+                return true;
+            if (!slot.guest_bars->finish(slot.pt, rewind_uncommitted))
+                return false;
+            slot.guest_bars = nullptr;
+            return true;
         }
 
         void krnl_clear_slot_host_mappings(krnl_hvdev_slot &slot) noexcept {
             for (unsigned i = 0u; i < 6u; ++i)
                 slot.bar_host_va[i] = nullptr;
             slot.msix_table_va = nullptr;
-        }
-
-        void krnl_unregister_slot_bars(krnl_hvdev_slot &slot) noexcept {
-            krnl_unregister_slot_guest_mmio(slot);
-            krnl_clear_slot_host_mappings(slot);
         }
 
         void krnl_save_and_prepare_msix_table(krnl_hvdev_slot &slot) noexcept {
@@ -429,7 +427,8 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_pt_quiesce_slot_and_free_irqs(krnl_hvdev_slot &slot) noexcept {
-            krnl_unregister_slot_guest_mmio(slot);
+            if (!krnl_withdraw_slot_guest_bars(slot))
+                return false;
             if (!slot.hw_quiesced) {
                 if (slot.get().quiesce_and_reset() != hv_status::ok)
                     return false;
@@ -586,7 +585,7 @@ namespace syle::mach::detail_rt {
             if (gslot >= devmgr::kMaxGuestSlots || !g_vmm || !g_vmm->memory() || g_rt.acpi_rsdp == 0u)
                 return false;
             auto &slot = g_krnl_hvdevs[gslot];
-            if (slot.assigned || slot.rollback_pending || slot.get().dma_mapping_count() != 0u ||
+            if (slot.assigned || slot.rollback_pending || slot.guest_bars || slot.get().dma_mapping_count() != 0u ||
                 slot.get().iommu_quarantined())
                 return false;
             const unsigned guest_pci_slot = devmgr::guest_slot(gslot);
@@ -606,11 +605,14 @@ namespace syle::mach::detail_rt {
             if (msi_cap == 0u && msix_cap == 0u)
                 return false;
             slot.get().save_cfg(slot.saved_cfg);
-            const uint64_t saved_cursor = g_pt_mmio_cursor;
             auto abort_early = [&]() noexcept -> bool {
-                (void)krnl_restore_msix_table(slot);
-                krnl_unregister_slot_bars(slot);
-                g_pt_mmio_cursor = saved_cursor;
+                if (!krnl_restore_msix_table(slot) || !krnl_withdraw_slot_guest_bars(slot) ||
+                    !krnl_finish_slot_guest_bars(slot, true)) {
+                    slot.bdf = bdf;
+                    slot.rollback_pending = true;
+                    return false;
+                }
+                krnl_clear_slot_host_mappings(slot);
                 slot.msix_layout = {};
                 slot.msix_unmasked_mask = 0u;
                 slot.pt.reset_guest_state();
@@ -627,31 +629,28 @@ namespace syle::mach::detail_rt {
             slot.bdf = bdf;
             slot.hw_quiesced = true;
 
-            /* Map and expose host MMIO BARs into non-overlapping guest MMIO windows. */
+            /* The platform maps host BARs. This VM owns guest placement and registration. */
+            auto &guest_bars = g_vmm->guest_bar_routes();
+            if (!guest_bars.begin(slot.pt, &slot, kKernelPtBarMmioOps))
+                return abort_early();
+            slot.guest_bars = &guest_bars;
             for (unsigned i = 0u; i < 6u; ++i)
                 slot.bar_host_va[i] = nullptr;
-            slot.pt.clear_bars();
             uint64_t bar_sizes[6]{};
             bool bar_has_va[6]{};
             for (unsigned i = 0u; i < 6u; ++i) {
                 if (probed[i].size == 0u || probed[i].io)
                     continue;
-                const uint64_t align = (probed[i].size >= 4096u) ? probed[i].size : 4096u;
-                const uint64_t guest_base = (g_pt_mmio_cursor + align - 1u) & ~(align - 1u);
-                if (guest_base < g_pt_mmio_cursor || guest_base > kPtMmioLimit ||
-                    probed[i].size > kPtMmioLimit - guest_base) {
+                if (!guest_bars.can_place(slot.pt, i, probed[i].size, probed[i].wide))
                     return abort_early();
-                }
                 auto *va = static_cast<volatile uint8_t *>(paging_map_mmio(probed[i].host, probed[i].size));
-                if (!va || !g_vmm->bus_devs().register_mmio(guest_base, probed[i].size, &slot, &kKernelPtBarMmioOps)) {
+                if (!va)
                     return abort_early();
-                }
                 slot.bar_host_va[i] = va;
-                slot.pt.bars[i] = {guest_base, probed[i].host, probed[i].size,
-                                   probed[i].flags, true, probed[i].wide, false, false};
+                if (!guest_bars.expose(slot.pt, i, probed[i].host, probed[i].size, probed[i].flags, probed[i].wide))
+                    return abort_early();
                 bar_sizes[i] = probed[i].size;
                 bar_has_va[i] = true;
-                g_pt_mmio_cursor = guest_base + probed[i].size;
                 if (probed[i].wide && i + 1u < 6u)
                     ++i;
             }
@@ -729,9 +728,10 @@ namespace syle::mach::detail_rt {
                     slot.hw_quiesced = quiesced;
                     if (quiesced)
                         krnl_pt_free_host_vecs(vec_base_idx, req_irqs);
-                    krnl_unregister_slot_guest_mmio(slot);
-                    if (!quiesced || slot.dma_span_count > 0u || slot.get().dma_mapping_count() > 0u ||
-                        slot.get().iommu_quarantined()) {
+                    const bool withdrew = krnl_withdraw_slot_guest_bars(slot);
+                    if (!withdrew || !quiesced || slot.dma_span_count > 0u || slot.get().dma_mapping_count() > 0u ||
+                        slot.get().iommu_quarantined() || !krnl_restore_msix_table(slot) ||
+                        !krnl_finish_slot_guest_bars(slot, true)) {
                         slot.bdf = bdf;
                         if (!quiesced) {
                             slot.host_vec_base_idx = vec_base_idx;
@@ -739,7 +739,6 @@ namespace syle::mach::detail_rt {
                         }
                         slot.rollback_pending = true;
                     } else {
-                        (void)krnl_restore_msix_table(slot);
                         krnl_clear_slot_host_mappings(slot);
                         slot.msix_layout = {};
                         slot.msix_unmasked_mask = 0u;
@@ -747,7 +746,6 @@ namespace syle::mach::detail_rt {
                         slot.get().restore_cfg(slot.saved_cfg);
                         slot.bdf = 0u;
                         slot.hw_quiesced = false;
-                        g_pt_mmio_cursor = saved_cursor;
                     }
                     return false;
                 }
@@ -783,7 +781,7 @@ namespace syle::mach::detail_rt {
                 return free_rc::retry;
             if (!host_dma_flush_iotlb(bdf))
                 return free_rc::retry;
-            if (!krnl_restore_msix_table(slot))
+            if (!krnl_restore_msix_table(slot) || !krnl_finish_slot_guest_bars(slot, false))
                 return free_rc::retry;
             krnl_clear_slot_host_mappings(slot);
             slot.msix_layout = {};
@@ -890,7 +888,8 @@ namespace syle::mach::detail_rt {
             return true;
         if (krnl_pt_has_pending_rollback())
             return false;
-        g_pt_mmio_cursor = UINT64_C(0xe0000000);
+        if (!g_vmm->guest_bar_routes().reset_if_empty())
+            return false;
         for (uint32_t i = 0u; i < g_rt.pt_candidate_count && g_rt.pt_grant_count < devmgr::kMaxGuestSlots; ++i) {
             pt_grant grant{};
             if (g_vmm->dev().assign(1u, g_rt.pt_candidate_bdfs[i], grant)) {
@@ -937,7 +936,8 @@ namespace syle::mach::detail_rt {
         }
         if (krnl_pt_has_pending_rollback() || g_vmm->dev().has_retained(0u))
             return false;
-        g_pt_mmio_cursor = UINT64_C(0xe0000000);
+        if (!g_vmm->guest_bar_routes().reset_if_empty())
+            return false;
         for (uint32_t i = 0u; i < g_rt.pt_stopped_count; ++i) {
             pt_grant grant{};
             if (!g_vmm->dev().assign(1u, g_rt.pt_stopped_bdfs[i], grant)) {
@@ -1005,8 +1005,8 @@ namespace syle::mach::detail_rt {
             if (host_dma_active() && !host_dma_disable())
                 ok = false;
         }
-        if (ok)
-            g_pt_mmio_cursor = UINT64_C(0xe0000000);
+        if (ok && !g_vmm->guest_bar_routes().reset_if_empty())
+            ok = false;
         return ok && !g_vmm->dev().has_retained(vm_id) && !krnl_pt_has_pending_rollback() && !host_dma_active();
     }
 

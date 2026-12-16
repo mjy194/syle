@@ -3,8 +3,8 @@
 
 #include <cstdint>
 
-#include "../../hv/hv.hpp"
-#include "../../hv/hvcpu.hpp"
+#include <hv/hv.hpp>
+#include <hv/hvcpu.hpp>
 #include "../irq/vlapic.hpp"
 #include "../irq/vtimer.hpp"
 #include "../vmem/vmem.hpp"

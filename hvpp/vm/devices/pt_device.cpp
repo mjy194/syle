@@ -12,15 +12,6 @@ namespace syle {
             guest_msix[i] = {0u, 0u, 0u, 1u};
     }
 
-    void pt_device::clear_bars() noexcept {
-        for (unsigned i = 0u; i < 6u; ++i)
-            bars[i] = {};
-        has_msix = false;
-        msix_phys_count = 0u;
-        msix_table_bar = 0u;
-        msix_table_off = 0u;
-    }
-
     void pt_device::configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
                                    const pt_host_cfg_ops &ops) noexcept {
         msi_cap = msi_cap_off;

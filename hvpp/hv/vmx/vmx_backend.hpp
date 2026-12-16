@@ -2,7 +2,7 @@
 #define SYLE_HV_VMX_BACKEND_HPP
 
 #include "../detail/hv_backend.hpp"
-#include "../hv.hpp"
+#include <hv/hv.hpp>
 #include "ept.hpp"
 
 struct lvh_context;
@@ -10,7 +10,17 @@ struct lvh_ops;
 
 namespace syle {
 
-    /* Wrap an existing Intel EPT instance in the vendor-neutral hv::mmu view. */
+    /* Explicit Nested VMCS boundary state: separates L1 logical virtual VMCS identity,
+     * optional hardware VMCS shadowing (acceleration only), and L0 active L2 execution VMCS. */
+    struct hv_nested_state {
+            uint64_t l1_virtual_vmcs_gpa{};
+            uint64_t l2_exec_vmcs_pa{};
+            uint64_t shadow_vmcs_pa{};
+            bool l2_active{};
+            bool shadowing_enabled{};
+    };
+
+    /* Wrap an existing Intel EPT instance in the vendor-neutral hv_mmu view. */
 
 
     namespace vmx {
@@ -157,10 +167,10 @@ namespace syle {
                 static hv_status mmu_managed_init(uint32_t slot, unsigned phys_addr_bits,
                                                   const stage2_table_ops &tables, const stage2_control_ops &ctrl,
                                                   uint64_t &out_root_pa, uint64_t &out_root_token) noexcept;
-                static hv_status mmu_managed_borrow(uint32_t slot, hv::mmu &out) noexcept;
+                static hv_status mmu_managed_borrow(uint32_t slot, hv_mmu &out) noexcept;
                 static void mmu_managed_revoke(uint32_t slot) noexcept;
                 static bool mmu_managed_can_edit(uint32_t slot) noexcept;
-                static hv::mmu_rc mmu_managed_translate(uint32_t slot, uint64_t gpa, hv::mmu_map &out) noexcept;
+                static hv_mmu_rc mmu_managed_translate(uint32_t slot, uint64_t gpa, hv_mmu_map &out) noexcept;
                 static uint64_t mmu_managed_root_token(uint32_t slot) noexcept;
                 static bool mmu_managed_accepts_vcpu(uint32_t slot) noexcept;
                 static hv_status mmu_managed_close(uint32_t slot) noexcept;
@@ -168,7 +178,7 @@ namespace syle {
 
                 /* Single-ownership handle for a managed Stage-2 EPT space backed by the same
                  * vmx::ept registry as mmu_*. Non-copyable, non-movable; enforces drain-before-release
-                 * (all vCPUs detached, sole borrowed hv::mmu view revoked, and EPT closed) before
+                 * (all vCPUs detached, sole borrowed hv_mmu view revoked, and EPT closed) before
                  * destroying EPT state. Destroying a live handle fails closed. */
                 class stage2_space final {
                     public:
@@ -185,10 +195,10 @@ namespace syle {
                         [[nodiscard]] hv_status acquire() noexcept;
                         [[nodiscard]] hv_status init(const ept_caps &caps, const hv_ept_pages &pages,
                                                      const ept_control &ctrl, uint64_t &out_eptp) noexcept;
-                        [[nodiscard]] hv_status borrow_mmu(hv::mmu &out) noexcept;
+                        [[nodiscard]] hv_status borrow_mmu(hv_mmu &out) noexcept;
                         void revoke_mmu() noexcept;
                         [[nodiscard]] bool can_edit() const noexcept;
-                        [[nodiscard]] hv::mmu_rc translate(uint64_t gpa, hv::mmu_map &out) const noexcept;
+                        [[nodiscard]] hv_mmu_rc translate(uint64_t gpa, hv_mmu_map &out) const noexcept;
                         [[nodiscard]] hv_status close() noexcept;
                         [[nodiscard]] hv_status release() noexcept;
 

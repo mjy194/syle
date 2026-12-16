@@ -3,6 +3,7 @@
 
 #include "guest_control.h"
 #include "bus.hpp"
+#include "devices/pt_bar_routes.hpp"
 #include "../support/object_slot.hpp"
 #include "../support/runtime_gate.hpp"
 #include "scheduler.hpp"
@@ -68,7 +69,7 @@ namespace syle {
             void tick_timers(uint64_t now_ns) noexcept;
             [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept;
 
-            [[nodiscard]] bool bind_memory(hv::mmu mmu, const void *machine) noexcept {
+            [[nodiscard]] bool bind_memory(hvm::memory_view mmu, const void *machine) noexcept {
                 detail::aperture_edit edit(&_aperture_gate);
                 if (!edit || _memory.get() || !mmu.bound() || !machine || !_runtime.closed_and_drained())
                     return false;
@@ -94,6 +95,7 @@ namespace syle {
             [[nodiscard]] vclock &clock() noexcept { return _clock; }
             [[nodiscard]] vm_scheduler &scheduler() noexcept { return _scheduler; }
             [[nodiscard]] bus &dev_bus() noexcept { return _bus; }
+            [[nodiscard]] pt_bar_routes &guest_bar_routes() noexcept { return _pt_bars; }
             [[nodiscard]] bus &devs() noexcept { return _bus; }
 
             [[nodiscard]] bool bind_c_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept;
@@ -145,6 +147,7 @@ namespace syle {
             c_clock_adapter _clock_adapter{};
             vm_scheduler _scheduler{};
             bus _bus{_aperture_gate};
+            pt_bar_routes _pt_bars{_bus};
             bool _backend_active{};
     };
 

@@ -1,4 +1,5 @@
 #include "orchestrator.hpp"
+#include "../../hv/detail/nested_types.hpp"
 
 namespace syle {
 

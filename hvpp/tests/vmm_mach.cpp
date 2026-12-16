@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 
+#include "../hv/mmu.hpp"
 #include "../mach/mach.hpp"
 #include "../mach/umach.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
@@ -63,7 +64,7 @@ namespace {
             syle::free_rc free_mode{syle::free_rc::ok};
     };
 
-    bool mock_alloc(void *raw, uint64_t sz, uint32_t, syle::hv::phys_ext &out) noexcept {
+    bool mock_alloc(void *raw, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
         auto &b = *static_cast<mock_mem_backend *>(raw);
         if (b.fail_alloc)
             return false;
@@ -73,7 +74,7 @@ namespace {
         return true;
     }
 
-    syle::free_rc mock_try_free(void *raw, const syle::hv::phys_ext &) noexcept {
+    syle::free_rc mock_try_free(void *raw, const syle::hv_phys_ext &) noexcept {
         auto &b = *static_cast<mock_mem_backend *>(raw);
         ++b.frees;
         return b.free_mode;
@@ -120,29 +121,29 @@ namespace {
             bool failed{};
     };
 
-    syle::hv::mmu_rc mmu_map(void *raw, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
+    syle::hv_mmu_rc mmu_map(void *raw, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
         auto &m = *static_cast<mock_mmu *>(raw);
         if (m.fail_map_after && m.maps >= m.fail_map_after)
-            return syle::hv::mmu_rc::fail;
+            return syle::hv_mmu_rc::fail;
         ++m.maps;
-        return syle::hv::mmu_rc::ok;
+        return syle::hv_mmu_rc::ok;
     }
 
-    syle::hv::mmu_rc mmu_unmap(void *raw, uint64_t, uint64_t) noexcept {
+    syle::hv_mmu_rc mmu_unmap(void *raw, uint64_t, uint64_t) noexcept {
         ++static_cast<mock_mmu *>(raw)->unmaps;
-        return syle::hv::mmu_rc::ok;
+        return syle::hv_mmu_rc::ok;
     }
 
-    syle::hv::mmu_rc mmu_prot(void *, uint64_t, uint64_t, uint8_t) noexcept {
-        return syle::hv::mmu_rc::ok;
+    syle::hv_mmu_rc mmu_prot(void *, uint64_t, uint64_t, uint8_t) noexcept {
+        return syle::hv_mmu_rc::ok;
     }
 
-    syle::hv::mmu_rc mmu_retype(void *, uint64_t, uint64_t, uint8_t) noexcept {
-        return syle::hv::mmu_rc::ok;
+    syle::hv_mmu_rc mmu_retype(void *, uint64_t, uint64_t, uint8_t) noexcept {
+        return syle::hv_mmu_rc::ok;
     }
 
-    syle::hv::mmu_rc mmu_xlate(const void *, uint64_t, syle::hv::mmu_map &) noexcept {
-        return syle::hv::mmu_rc::miss;
+    syle::hv_mmu_rc mmu_xlate(const void *, uint64_t, syle::hv_mmu_map &) noexcept {
+        return syle::hv_mmu_rc::miss;
     }
 
     bool mmu_can_edit(void *raw) noexcept {
@@ -192,7 +193,7 @@ namespace {
         return UINT64_C(0x200000);
     }
 
-    constexpr syle::hv::mmu_ops kMmuOps{
+    constexpr syle::hv_mmu_ops kMmuOps{
         mmu_map,   mmu_unmap,     mmu_prot,   mmu_retype, mmu_xlate, mmu_can_edit, mmu_sync,
         mmu_pub,   mmu_try_close, mmu_ready,  mmu_failed, mmu_closed, mmu_root_pa,
     };
@@ -377,7 +378,7 @@ int main() {
     syle::hv arch{};
     syle::vm guest{};
     mock_mmu mmu_state{};
-    syle::hv::mmu stage2(&mmu_state, &kMmuOps);
+    syle::hv_mmu stage2(&mmu_state, &kMmuOps);
     int machine_token = 1;
     assert(guest.bind_memory(stage2, &machine_token));
 
@@ -483,7 +484,7 @@ int main() {
         syle::hv arch3{};
         syle::vm guest3{};
         mock_mmu mmu3{};
-        syle::hv::mmu stage2_3(&mmu3, &kMmuOps);
+        syle::hv_mmu stage2_3(&mmu3, &kMmuOps);
         int tok3 = 1;
         assert(guest3.bind_memory(stage2_3, &tok3));
 
@@ -523,7 +524,7 @@ int main() {
         syle::hv arch4{};
         syle::vm guest4{};
         mock_mmu mmu4{};
-        syle::hv::mmu stage2_4(&mmu4, &kMmuOps);
+        syle::hv_mmu stage2_4(&mmu4, &kMmuOps);
         int tok4 = 1;
         assert(guest4.bind_memory(stage2_4, &tok4));
 
@@ -929,7 +930,7 @@ int main() {
                 unsigned frees{};
         } dmb{};
         const syle::mem_backend_ops discrete_ops{
-            [](void *raw, uint64_t sz, uint32_t, syle::hv::phys_ext &out) noexcept -> bool {
+            [](void *raw, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept -> bool {
                 auto &b = *static_cast<discrete_mem_backend *>(raw);
                 if (sz != 8192u)
                     return false;
@@ -937,7 +938,7 @@ int main() {
                 out = {0, sz, b.pages};
                 return true;
             },
-            [](void *raw, const syle::hv::phys_ext &) noexcept -> syle::free_rc {
+            [](void *raw, const syle::hv_phys_ext &) noexcept -> syle::free_rc {
                 ++static_cast<discrete_mem_backend *>(raw)->frees;
                 return syle::free_rc::ok;
             },
@@ -951,7 +952,7 @@ int main() {
         syle::vm guest5{};
         mock_mmu mmu5{};
         mmu5.fail_map_after = 1;
-        syle::hv::mmu stage2_5(&mmu5, &kMmuOps);
+        syle::hv_mmu stage2_5(&mmu5, &kMmuOps);
         int tok5 = 1;
         assert(guest5.bind_memory(stage2_5, &tok5));
 
@@ -984,12 +985,12 @@ int main() {
         syle::hv arch6{};
         syle::vm guest6{};
         mock_mmu mmu6{};
-        syle::hv::mmu stage2_6(&mmu6, &kMmuOps);
+        syle::hv_mmu stage2_6(&mmu6, &kMmuOps);
         int tok6 = 1;
         assert(guest6.bind_memory(stage2_6, &tok6));
 
         // 17a. Pre-existing region at GPA 0: first map_ram rejects overlap before registration.
-        const syle::hv::phys_ext pre_low{UINT64_C(0x50000000), 4096u, nullptr};
+        const syle::hv_phys_ext pre_low{UINT64_C(0x50000000), 4096u, nullptr};
         assert(guest6.memory()->map_ram(0, pre_low, 7, 6, false));
         assert(mmu6.maps == 1 && mmu6.unmaps == 0);
 
@@ -1006,7 +1007,7 @@ int main() {
         // 17b. Pre-existing region at high_ram_base: low_ram maps, high_ram rejects overlap.
         //      Rollback must unmap low_ram (GPA 0) but leave pre-existing high_ram intact.
         const uint64_t high_base = UINT64_C(0x100000);
-        const syle::hv::phys_ext pre_high{UINT64_C(0x60000000), 4096u, nullptr};
+        const syle::hv_phys_ext pre_high{UINT64_C(0x60000000), 4096u, nullptr};
         assert(guest6.memory()->map_ram(high_base, pre_high, 7, 6, false));
         const unsigned unmaps_before = mmu6.unmaps;
 
@@ -1039,7 +1040,7 @@ int main() {
         syle::hv arch7{};
         syle::vm guest7{};
         mock_mmu mmu7{};
-        syle::hv::mmu stage2_7(&mmu7, &kMmuOps);
+        syle::hv_mmu stage2_7(&mmu7, &kMmuOps);
         int tok7 = 1;
         assert(guest7.bind_memory(stage2_7, &tok7));
 
@@ -1836,7 +1837,7 @@ int main() {
         };
         assert(vmm24.initialize(1u, &kStubBackend, nullptr, &res24, nullptr));
         assert(vmm24.enable() == 0);
-        syle::hv::mmu mmu24(&mstate24, &mmu24_ops);
+        syle::hv_mmu mmu24(&mstate24, &mmu24_ops);
         syle::memory_binding_hooks hooks24{};
         hooks24.tag = &tag24a;
         hooks24.context = &vmm24;
@@ -1917,7 +1918,7 @@ int main() {
         };
         assert(vmm24b.initialize(1u, &kDrainMemBe, &dmctx, &res24b, nullptr));
         assert(vmm24b.enable() == 0);
-        syle::hv::mmu mmu24b(&mstate24b, &mmu24b_ops);
+        syle::hv_mmu mmu24b(&mstate24b, &mmu24b_ops);
         syle::memory_binding_hooks hooks24b{};
         hooks24b.tag = &tag24c;
         hooks24b.context = &vmm24b;
