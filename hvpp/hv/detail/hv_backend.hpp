@@ -9,7 +9,6 @@
 #include "backend_contract.hpp"
 #include <hv/hvcpu.hpp>
 #include "../../support/aperture_gate.hpp"
-#include "../hvcpu_scalar_io.hpp"
 
 namespace syle::detail {
 
@@ -614,25 +613,31 @@ namespace syle::detail {
                     return expected == kStateIdle ? hv_status::invalid_arg : hv_status::busy;
                 if (quarantined())
                     reply.outcome = hv_io_outcome::fault;
-                const auto st = io_state().complete(id, reply,
-                    [this](hv_gprs &r) noexcept { return Backend::cpu_get_regs(_state, r); },
-                    [this](const hv_gprs &r) noexcept {
-                        if constexpr (has_cpu_scalar_pio_commit<Backend>)
-                            return Backend::cpu_commit_scalar_pio(_state, r.rip, r.rax);
-                        else
-                            return hv_status::unsupported;
-                    });
+                const auto st = retire_pio(id, reply, backend_pio_ops());
                 __atomic_store_n(&_running, io_pending() ? kStatePending : kStateIdle, __ATOMIC_RELEASE);
                 return st;
             }
 
         private:
+            [[nodiscard]] pio_ops backend_pio_ops() noexcept {
+                using cpu_state = typename Backend::cpu_state;
+                pio_ops ops{&_state, [](void *ctx, hv_gprs &regs) noexcept {
+                                return Backend::cpu_get_regs(*static_cast<cpu_state *>(ctx), regs);
+                            }, nullptr};
+                if constexpr (has_cpu_scalar_pio_commit<Backend>) {
+                    ops.commit = [](void *ctx, const hv_gprs &regs) noexcept {
+                        return Backend::cpu_commit_scalar_pio(*static_cast<cpu_state *>(ctx), regs.rip, regs.rax);
+                    };
+                }
+                return ops;
+            }
+
             hv_status run_impl(hv_exit &out_exit, bool report_io, bool (*enter_override)(void *)) noexcept {
                 uint8_t expected = kStateIdle;
                 if (!__atomic_compare_exchange_n(&_running, &expected, kStateRunning, false, __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
                     return hv_status::busy;
-                const auto ready = io_state().admission();
+                const auto ready = pio_admission();
                 if (ready != hv_status::ok) {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     return ready;
@@ -675,8 +680,7 @@ namespace syle::detail {
                     st = observe_breakpoint(out_exit, bp_read);
                 // Publish a ticket before releasing the same lock that guards entry.
                 if (st == hv_status::ok && (report_io || domain())) {
-                    st = io_state().prepare_typed(out_exit, nested_l2_active(), has_cpu_scalar_pio_commit<Backend>,
-                        [this](hv_gprs &r) noexcept { return Backend::cpu_get_regs(_state, r); });
+                    st = prepare_pio(out_exit, nested_l2_active(), pio_source::typed, backend_pio_ops());
                 }
                 if (st == hv_status::host_dirty)
                     _quarantined = true;

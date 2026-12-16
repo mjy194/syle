@@ -238,6 +238,49 @@ namespace {
         assert(a.destroy_cpu(1) == ok);
     }
 
+    void ordinary_serial_pio_completion() {
+        struct serial_cpu final : hvcpu {
+            hv_gprs regs{};
+            hv_exit exit{};
+            unsigned commits{};
+            hv_status run(hv_exit &out) noexcept override {
+                out = exit;
+                return ok;
+            }
+            hv_status get_regs(hv_gprs &out) const noexcept override {
+                out = regs;
+                return ok;
+            }
+            hv_status set_regs(const hv_gprs &in) noexcept override {
+                regs = in;
+                ++commits;
+                return ok;
+            }
+        } cpu;
+
+        constexpr uint16_t ordinary_port = 0x2f8u;
+        constexpr uint64_t original_rax = UINT64_C(0x123456789abcdef0);
+        cpu.regs.rax = original_rax;
+        cpu.regs.rip = 0x100u;
+        cpu.exit.reason = exit_reason::io;
+        cpu.exit.insn_len = 2u;
+        cpu.exit.qual = (uint64_t{ordinary_port} << 16) | 8u | 1u; // 16-bit IN.
+        hv_exit out{};
+        assert(cpu.run_with_io(out) == ok && out.io.kind == hv_io_kind::pio && cpu.io_pending());
+        assert(!out.io.write && out.io.width == 2u && out.io.port == ordinary_port);
+        assert(cpu.complete_io(out.io.id, {hv_io_outcome::ok, 0x41u}) == ok);
+        assert(cpu.regs.rax == ((original_rax & ~UINT64_C(0xffff)) | 0x41u));
+        assert(cpu.regs.rip == 0x102u && cpu.commits == 1u && !cpu.io_pending());
+
+        cpu.exit.qual = (uint64_t{ordinary_port} << 16) | 3u; // 32-bit OUT.
+        assert(cpu.run_with_io(out) == ok && out.io.kind == hv_io_kind::pio && cpu.io_pending());
+        assert(out.io.write && out.io.width == 4u && out.io.value == cpu.regs.rax);
+        const auto prior = cpu.regs.rax;
+        assert(cpu.complete_io(out.io.id, {hv_io_outcome::ok, 0u}) == ok);
+        assert(cpu.regs.rax == prior && cpu.regs.rip == 0x104u && cpu.commits == 2u && !cpu.io_pending());
+        std::puts("HVCPU serial scalar PIO: ordinary IN/OUT share the completion bridge PASS");
+    }
+
     void ordinary_cpu_ownership() {
         hv host;
         hvm domain;
@@ -771,6 +814,7 @@ namespace {
 
 int main(int argc, char **argv) {
     if (argc == 2 && std::strcmp(argv[1], "cpu-ownership") == 0) {
+        ordinary_serial_pio_completion();
         ordinary_cpu_ownership();
         managed_binding();
         return 0;

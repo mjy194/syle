@@ -13,7 +13,6 @@ namespace syle {
     struct nested_vcpu_orchestrator;
     namespace detail {
         class aperture_edit;
-        namespace scalar_io { class retirement; }
     }
 
     // Unified hardware vCPU execution interface.
@@ -193,8 +192,17 @@ namespace syle {
             }
 
         protected:
-            [[nodiscard]] detail::scalar_io::retirement &io_state() noexcept;
-            [[nodiscard]] const detail::scalar_io::retirement &io_state() const noexcept;
+            // Internal PIO bridge. Typed backends supply register operations
+            // usable under their transition guard; VM code never sees the ticket state.
+            enum class pio_source : uint8_t { serial, typed };
+            struct pio_ops {
+                    void *ctx;
+                    hv_status (*read)(void *, hv_gprs &) noexcept;
+                    hv_status (*commit)(void *, const hv_gprs &) noexcept;
+            };
+            [[nodiscard]] hv_status pio_admission() const noexcept;
+            [[nodiscard]] hv_status prepare_pio(hv_exit &, bool nested, pio_source, const pio_ops &) noexcept;
+            [[nodiscard]] hv_status retire_pio(hv_io_id, hv_io_reply, const pio_ops &) noexcept;
             [[nodiscard]] detail::aperture_edit hold_breakpoint_step(bool *enabled = nullptr) const noexcept;
             [[nodiscard]] hv_status observe_breakpoint(hv_exit &ex, const detail::aperture_edit &edit) const noexcept;
             [[nodiscard]] bool peek_pending_native_xcr0(uint64_t &out_xcr0) const noexcept {
@@ -238,6 +246,10 @@ namespace syle {
                                                                const hv_sregs &sregs, uint32_t activity,
                                                                uint32_t interruptibility, uint64_t ticks,
                                                                const nested_entry_source &source) noexcept;
+            class pio_retirement;
+            [[nodiscard]] pio_retirement &io_state() noexcept;
+            [[nodiscard]] const pio_retirement &io_state() const noexcept;
+            [[nodiscard]] pio_ops serial_pio_ops() noexcept;
             alignas(8) std::byte _io_storage[32];
             const hvm *_domain{};
             void *_xcr0_ctx{};
