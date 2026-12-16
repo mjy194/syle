@@ -206,6 +206,8 @@ namespace syle {
                 static hv_status cpu_unbind_for_destroy(cpu_state &cpu) noexcept;
                 static hv_status cpu_get_regs(cpu_state &cpu, hv_gprs &out) noexcept;
                 static hv_status cpu_set_regs(cpu_state &cpu, const hv_gprs &in) noexcept;
+                // Retire only RIP and accumulator while HVCPU owns the verified pending receipt.
+                static hv_status cpu_commit_scalar_pio(cpu_state &cpu, uint64_t next_rip, uint64_t rax) noexcept;
                 static hv_status cpu_get_sregs(cpu_state &cpu, hv_sregs &out) noexcept;
                 static hv_status cpu_set_sregs(cpu_state &cpu, const hv_sregs &in) noexcept;
                 static hv_status cpu_get_msr(cpu_state &cpu, uint32_t msr, uint64_t &val) noexcept;

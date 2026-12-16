@@ -7,7 +7,7 @@
 namespace syle {
 
     vm::~vm() noexcept {
-        if (!_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY ||
+        if (_aperture_gate.borrowed() || !_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY ||
             _memory.get())
             __builtin_trap();
     }
@@ -40,11 +40,17 @@ namespace syle {
     }
 
     vcpu *vm::create_cpu(unsigned id, hvcpu &hw) noexcept {
-        if (id >= SYLE_GUEST_MAX_VCPUS || _cpus[id].get() || _state.state == SYLE_GUEST_RUNNING)
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit || id >= SYLE_GUEST_MAX_VCPUS)
+            return nullptr;
+        detail::aperture_borrow membership(_domain ? &_domain->_membership : nullptr);
+        if (!membership || _cpus[id].get() || _state.state == SYLE_GUEST_RUNNING)
+            return nullptr;
+        if (_domain != hw.domain() || (_domain && _domain->cpu_locked(id) != &hw))
             return nullptr;
         _irq.admit_cpu(id);
         auto &created = _cpus[id].construct(id, hw, _memory.get());
-        if (!created.bind_vlapic(_irq.lapic(id))) {
+        if (!created.bind_vlapic(_irq.lapic(id)) || (_domain && !_domain->attach_cpu_locked(*this, id, hw))) {
             _cpus[id].reset();
             _irq.remove_cpu(id);
             return nullptr;
@@ -96,17 +102,58 @@ namespace syle {
     }
 
     bool vm::destroy_cpu(unsigned id) noexcept {
-        if (id >= SYLE_GUEST_MAX_VCPUS || _state.state == SYLE_GUEST_RUNNING)
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit || id >= SYLE_GUEST_MAX_VCPUS)
+            return false;
+        detail::aperture_borrow membership(_domain ? &_domain->_membership : nullptr);
+        if (!membership || _state.state == SYLE_GUEST_RUNNING)
             return false;
         auto *current = _cpus[id].get();
         if (!current)
             return true;
         if (!current->quiescent())
             return false;
+        if (_domain && !_domain->detach_cpu_locked(*this, id, *current->hw()))
+            return false;
         (void)current->bind_vlapic(nullptr);
         _cpus[id].reset();
         _irq.remove_cpu(id);
         return true;
+    }
+
+    bool vm::static_mmio_access::transfer(uint64_t &value) noexcept {
+        if (_attempted)
+            return false;
+        _attempted = true;
+        uint64_t staged = value;
+        if (!_route.ops->mmio(_route.ctx, _gpa, _width, _write, staged))
+            return false;
+        value = staged;
+        _success = true;
+        return true;
+    }
+
+    vm::static_mmio_status vm::with_static_mmio(const hvcpu &member, uint64_t gpa, uint8_t width, bool write, void *ctx,
+                                                bool (*body)(void *, static_mmio_access &) noexcept) noexcept {
+        if (!body || !width || width > 4096u - (gpa & 4095u))
+            return static_mmio_status::unavailable;
+        detail::aperture_borrow lease(_aperture_gate);
+        if (!lease || !_domain)
+            return static_mmio_status::unavailable;
+        detail::aperture_borrow membership(_domain->_membership);
+        if (!membership || member.domain() != _domain)
+            return static_mmio_status::unavailable;
+        const auto id = member.vcpu_id();
+        const auto *running = cpu(id);
+        auto *mem = memory();
+        if (!running || running->hw() != &member ||
+            !_domain->sole_attached_locked(*this, id, member) || !mem)
+            return static_mmio_status::unavailable;
+        const auto *route = _bus.static_mmio_route(gpa, width);
+        if (!route || !mem->has_trapped_aperture(route->base, route->size, gpa))
+            return static_mmio_status::unavailable;
+        static_mmio_access access(*route, gpa, width, write);
+        return body(ctx, access) && access._success ? static_mmio_status::ok : static_mmio_status::failed;
     }
 
     void vm::tick_timers(uint64_t now_ns) noexcept {
@@ -133,7 +180,34 @@ namespace syle {
                 current->request_stop();
     }
 
+    bool vm::bind_managed_memory(hvm &domain, const void *machine, const hv *expected_owner,
+                                 bool breakpoint_client) noexcept {
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit)
+            return false;
+        detail::aperture_borrow membership(domain._membership);
+        if (!membership || _memory.get() || !machine || !_runtime.closed_and_drained())
+            return false;
+        for (const auto &cpu : _cpus)
+            if (cpu.get())
+                return false;
+        hv::mmu mmu{};
+        if (domain.borrow_mmu_locked(*this, expected_owner, mmu, breakpoint_client) != hv_status::ok)
+            return false;
+        auto &mem = _memory.construct(mmu, _regions, 512, machine);
+        mem._aperture = &_aperture_gate;
+        mem._breakpoints = breakpoint_client ? &domain._breakpoints : nullptr;
+        _domain = &domain;
+        return true;
+    }
+
     bool vm::unbind_memory() noexcept {
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit)
+            return false;
+        detail::aperture_borrow membership(_domain ? &_domain->_membership : nullptr);
+        if (!membership)
+            return false;
         auto *m = _memory.get();
         if (!m)
             return true;
@@ -142,11 +216,17 @@ namespace syle {
         stop_cpus();
         if (!_runtime.close())
             return false;
+        if (_domain && !_domain->return_mmu_locked(*this))
+            return false;
         _memory.reset();
+        _domain = nullptr;
         return true;
     }
 
     bool vm::unbind_devices() noexcept {
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit)
+            return false;
         stop_cpus();
         if (!_runtime.close())
             return false;
@@ -169,6 +249,9 @@ namespace syle {
     }
 
     int64_t vm::stop_locked(bool for_drain) noexcept {
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit)
+            return -SYLE_GUEST_EBUSY;
         if (_state.state == SYLE_GUEST_STOPPED)
             return 0;
         if (_state.state == SYLE_GUEST_QUARANTINED &&
@@ -250,6 +333,9 @@ namespace syle {
     }
 
     int64_t vm::dispose() noexcept {
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit)
+            return -SYLE_GUEST_EBUSY;
         const int64_t q = quiesce_locked();
         if (q)
             return q;
@@ -287,6 +373,9 @@ namespace syle {
         if (operation < SYLE_GUEST_CREATE || operation > SYLE_GUEST_CONSOLE_SPACE)
             return -SYLE_GUEST_EINVAL;
         if (operation == SYLE_GUEST_CREATE) {
+            detail::aperture_edit edit(&_aperture_gate);
+            if (!edit)
+                return -SYLE_GUEST_EBUSY;
             uint64_t profile = argument;
 #ifdef SYLE_RUNTIME_SMP
                 if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
@@ -420,6 +509,9 @@ namespace syle {
     }
 
     int64_t vm::owner_exit(uint64_t caller) noexcept {
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit)
+            return -SYLE_GUEST_EBUSY;
         if (!caller || caller != _state.manager)
             return -SYLE_GUEST_EPERM;
         if (_state.busy)

@@ -1,9 +1,11 @@
 #ifndef SYLE_HV_MEM_VMEM_HPP
 #define SYLE_HV_MEM_VMEM_HPP
 #include "../../hv/mmu.hpp"
+#include "../../support/aperture_gate.hpp"
 #include "mem_region.hpp"
 
 namespace syle {
+    namespace detail { class memory_breakpoints; }
     /* VM-owned GPA region inventory over a vendor-neutral hv_mmu (EPT or NPT). */
     class vmem final {
         public:
@@ -57,13 +59,17 @@ namespace syle {
                 return _region_failed || _mmu.failed();
             }
 
-            void suspend() noexcept {
+            [[nodiscard]] bool suspend() noexcept {
+                detail::aperture_edit edit(_aperture);
+                if (!edit)
+                    return false;
                 _published = false;
+                return true;
             }
 
             [[nodiscard]] bool try_close() noexcept;
             [[nodiscard]] bool closed() const noexcept {
-                if (_region_busy || !_mmu.closed())
+                if ((_aperture && _aperture->borrowed()) || _region_busy || !_mmu.closed())
                     return false;
                 for (size_t i = 0; i < _capacity; ++i)
                     if (_regions[i].occupied)
@@ -72,7 +78,12 @@ namespace syle {
             }
 
         private:
+            friend class vm;
+            [[nodiscard]] bool has_trapped_aperture(uint64_t base, uint64_t size, uint64_t gpa) const noexcept;
+
             hv_mmu _mmu{};
+            detail::aperture_gate *_aperture{};
+            const detail::memory_breakpoints *_breakpoints{};
             region_slot *_regions{};
             size_t _capacity{};
             bool _region_busy{}, _region_failed{}, _published{};

@@ -477,33 +477,51 @@ namespace syle {
             (void)_vlapic->inject(vec, vlapic::mode_fixed_edge);
     }
 
+    /* Keep the CPU non-quiescent through synchronous device dispatch and
+     * retirement. A stop request is not an acknowledgement until both finish. */
+    class vcpu::execution final {
+        public:
+            explicit execution(vcpu &cpu) noexcept : _cpu(cpu) {
+                uint8_t expected = static_cast<uint8_t>(exec_state::idle);
+                _held = __atomic_compare_exchange_n(&_cpu._exec_state, &expected,
+                    static_cast<uint8_t>(exec_state::running), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            }
+            execution(const execution &) = delete;
+            execution &operator=(const execution &) = delete;
+            ~execution() noexcept {
+                if (!_held)
+                    return;
+                uint8_t running = static_cast<uint8_t>(exec_state::running);
+                if (!__atomic_compare_exchange_n(&_cpu._exec_state, &running, static_cast<uint8_t>(exec_state::idle),
+                                                 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    __atomic_store_n(&_cpu._exec_state, static_cast<uint8_t>(exec_state::stopped), __ATOMIC_RELEASE);
+            }
+            [[nodiscard]] explicit operator bool() const noexcept { return _held; }
+
+        private:
+            vcpu &_cpu;
+            bool _held{};
+    };
+
     hv_status vcpu::run_typed(uint32_t pcpu_id, hv_exit &out_exit) noexcept {
-        if (!_hw)
-            return hv_status::invalid_state;
-        uint8_t expected = static_cast<uint8_t>(exec_state::idle);
-        if (!__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::running), false,
-                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        execution guard(*this);
+        if (!guard)
             return hv_status::busy;
-        }
+        if (!_hw || _faulted)
+            return hv_status::invalid_state;
+        return run_bound(pcpu_id, out_exit);
+    }
+
+    hv_status vcpu::run_bound(uint32_t pcpu_id, hv_exit &out_exit) noexcept {
         const auto bind_st = _hw->bind_pcpu(pcpu_id);
-        if (bind_st != hv_status::ok) {
-            __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::idle), __ATOMIC_RELEASE);
+        if (bind_st != hv_status::ok)
             return bind_st;
-        }
         if (!_hw->pcpu_pinned()) {
             const auto pin_st = _hw->pin_pcpu(true);
-            if (pin_st != hv_status::ok && pin_st != hv_status::unsupported) {
-                __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::idle), __ATOMIC_RELEASE);
+            if (pin_st != hv_status::ok && pin_st != hv_status::unsupported)
                 return pin_st;
-            }
         }
-        const auto run_st = _hw->run(out_exit);
-        uint8_t running = static_cast<uint8_t>(exec_state::running);
-        if (!__atomic_compare_exchange_n(&_exec_state, &running, static_cast<uint8_t>(exec_state::idle), false,
-                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::stopped), __ATOMIC_RELEASE);
-        }
-        return run_st;
+        return _hw->run_with_io(out_exit);
     }
 
     void vcpu::request_stop() noexcept {
@@ -514,8 +532,16 @@ namespace syle {
 
     exit_act vcpu::step_once(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
                              hv_exit &out_exit) noexcept {
-        if (!_hw || _faulted)
+        execution guard(*this);
+        if (!guard || !_hw || _faulted || _hw->io_pending())
             return exit_act::fault;
+        // Admit the whole opted-in step before touching a timer or dequeuing
+        // an interrupt. Entry borrows the same gate inside this shared scope.
+        auto breakpoint_step = _hw->hold_breakpoint_step();
+        if (!breakpoint_step) {
+            out_exit = {};
+            return exit_act::retry;
+        }
         tick_timer(now_ns);
         uint8_t vec = 0;
         if (irq_ctrl.next_irq(_id, vec)) {
@@ -530,7 +556,7 @@ namespace syle {
             return exit_act::halt;
 
         out_exit = {};
-        const auto st = run_typed(pcpu_id, out_exit);
+        const auto st = run_bound(pcpu_id, out_exit);
         if (st != hv_status::ok)
             return exit_act::fault;
 
@@ -539,6 +565,28 @@ namespace syle {
 
         if (_nested.handle_exit && _hw->nested_l2_active())
             return _nested.handle_exit(_nested.ctx, *this, out_exit);
+
+        if (out_exit.reason == exit_reason::memory_breakpoint)
+            return exit_act::memory_breakpoint; // Hand the stop to the upper caller, not the device bus.
+
+        const auto &io = out_exit.io;
+        if (io.kind == hv_io_kind::pio) {
+            uint64_t value = io.value;
+            bus::staged_pio tx{};
+            bool staged = false;
+            const auto submitted = dev_bus.pio_stage(io.port, io.width, io.write, value, tx, staged);
+            const auto outcome = submitted == io_status::ok ? hv_io_outcome::ok :
+                                 submitted == io_status::rejected ? hv_io_outcome::rejected : hv_io_outcome::fault;
+            // M2 owns stage/publication. Completing this receipt is the sole
+            // CPU commit; a clean rejection just releases the receipt.
+            const auto retired = _hw->complete_io(io.id, {outcome, value});
+            const bool committed = submitted == io_status::ok && retired == hv_status::ok;
+            if (staged)
+                dev_bus.pio_finish(tx, committed);
+            if (submitted == io_status::fault || retired != hv_status::ok)
+                mark_faulted();
+            return committed ? exit_act::cont : exit_act::fault;
+        }
 
         switch (out_exit.reason) {
             case exit_reason::io: {

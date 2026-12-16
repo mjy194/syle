@@ -259,6 +259,7 @@ namespace syle {
         triple_fault,
         nested,
         unknown,
+        memory_breakpoint,
     };
 
     inline constexpr uint32_t kHvExitValidQual = 1u << 0;
@@ -271,6 +272,52 @@ namespace syle {
     inline constexpr uint32_t kHvExitValidIdtVecInfo = 1u << 7;
     inline constexpr uint32_t kHvExitValidIdtVecErr = 1u << 8;
     inline constexpr uint32_t kHvExitValidVmentryRejected = 1u << 9;
+    // Backend evidence for this ordinary scalar I/O exit, not a cached register read.
+    inline constexpr uint32_t kHvExitValidScalarPioRegs = 1u << 10;
+
+    /* A ticket identifies a CPU lifetime and a single instruction. Never key
+     * completion by a reusable vCPU index or by the device address. */
+    struct hv_io_id {
+            uint64_t cpu{};
+            uint64_t sequence{};
+            bool operator==(const hv_io_id &) const noexcept = default;
+    };
+
+    enum class hv_io_kind : uint8_t { none, pio };
+    enum class hv_io_outcome : uint8_t { fault, rejected, ok };
+
+    struct hv_io_reply {
+            hv_io_outcome outcome{hv_io_outcome::fault};
+            uint64_t value{};
+    };
+
+    // Scalar PIO only. String I/O and MMIO keep the existing exit path.
+    struct hv_io_request {
+            hv_io_id id{};
+            hv_io_kind kind{};
+            bool write{};
+            uint8_t width{};
+            uint16_t port{};
+            // Original accumulator for the existing PIO callback contract.
+            // Width describes the device transfer, not the register size.
+            uint64_t value{};
+    };
+
+    // Address evidence from a platform exit, not a decoded instruction,
+    // aperture lease, or permission to access a device.
+    enum class hv_translated_data_kind : uint8_t { none, read, write };
+
+    struct hv_translated_data {
+            hv_translated_data_kind kind{};
+            uint64_t guest_linear{};
+            uint64_t guest_phys{};
+    };
+
+    // Ordinary final data access to an HVM-owned, unmapped GPA range.
+    struct hv_memory_breakpoint_hit {
+            uint64_t id{}, guest_phys{};
+            hv_translated_data_kind access{};
+    };
 
     struct hv_exit {
             exit_reason reason{exit_reason::none};
@@ -285,6 +332,17 @@ namespace syle {
             uint32_t idt_vec_info{};
             uint32_t idt_vec_err{};
             uint32_t valid_fields{};
+            hv_translated_data_kind translated_data_kind{};
+            hv_io_request io{};
+            hv_memory_breakpoint_hit memory_breakpoint{};
+
+            // The addresses are for the observed access at exit, not
+            // necessarily the start and full span of a Guest operand.
+            [[nodiscard]] constexpr hv_translated_data translated_data() const noexcept {
+                if (translated_data_kind == hv_translated_data_kind::none)
+                    return {};
+                return {translated_data_kind, guest_linear, guest_phys};
+            }
     };
 
     struct hv_nested_l2_config {

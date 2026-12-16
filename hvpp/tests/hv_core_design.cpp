@@ -1293,6 +1293,27 @@ namespace {
         assert(slot->get_regs(out_regs) == syle::hv_status::ok);
         assert(out_regs.rip == 0x2004u);
 
+        // Ordinary data exits through the production capture with scripted
+        // VMCS transport. No actual memory operation or MMIO dispatch occurs.
+        assert(test_vmx_pcpu_hw::vmwrite(&hw, 0x4408u, 0u)); // No vectoring in progress.
+        using data_kind = syle::hv_translated_data_kind;
+        const auto check_data = [&](uint64_t qual, data_kind expected) {
+            hw.next_exit_qual = qual;
+            assert(slot->run(ex) == syle::hv_status::ok);
+            const auto observation = ex.translated_data();
+            assert(observation.kind == expected);
+            assert(observation.guest_linear == hw.next_exit_guest_linear);
+            assert(observation.guest_phys == hw.next_exit_guest_phys);
+            assert(ex.io.kind == syle::hv_io_kind::none && !slot->io_pending());
+        };
+        check_data(0x181u, data_kind::read);
+        check_data(0x582u, data_kind::write); // Includes ordinary linear-page read/write attribute.
+        hw.next_exit_reason = 12u; // A subsequent HLT must not retain the previous sample.
+        assert(slot->run(ex) == syle::hv_status::ok);
+        assert(ex.reason == syle::exit_reason::hlt && ex.translated_data().kind == data_kind::none);
+        hw.next_exit_reason = 48u;
+        hw.next_exit_qual = 0x183u;
+
         // 4b. EPT quiescent vs detached guards + mutual exclusion + EPT-root readiness gate:
         //     - While vCPU is bound to pCPU but idle, flush/edit MUST succeed.
         //     - While EPT is dirty (un-flushed or after failed INVEPT), VM entry MUST be rejected

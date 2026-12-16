@@ -1,4 +1,5 @@
 #include "vmem.hpp"
+#include "../../hv/detail/memory_breakpoints.hpp"
 
 namespace syle {
     vmem::~vmem() noexcept {
@@ -63,7 +64,25 @@ namespace syle {
         return nullptr;
     }
 
+    bool vmem::has_trapped_aperture(uint64_t base, uint64_t size, uint64_t gpa) const noexcept {
+        if (!_aperture || !_aperture->borrowed() || !ready())
+            return false;
+        const auto *r = find(gpa);
+        if (!r || r->kind != region_kind::mmio || r->backing.kind != backing_kind::trapped ||
+            !size || size > r->size || base < r->gpa || base - r->gpa > r->size - size)
+            return false;
+        // The caller already checked that the full access stays on this page.
+        hv_mmu_map existing{};
+        return _mmu.xlate(gpa, existing) == hv_mmu_rc::miss;
+    }
+
     bool vmem::add(const mem_region &r) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         if (!_mmu.bound() || _mmu.closed() || _region_failed)
             return false;
         if (_region_busy) {
@@ -80,6 +99,8 @@ namespace syle {
              ((r.backing.hpa & 4095) || r.size > UINT64_MAX - r.backing.hpa)) ||
             (r.backing.kind == backing_kind::pages && !r.backing.resolve) ||
             (r.backing.cache_type && r.backing.kind != backing_kind::pages))
+            return false;
+        if (r.backing.kind != backing_kind::trapped && _breakpoints && _breakpoints->overlaps(r.gpa, r.size))
             return false;
         region_slot *free = nullptr;
         for (size_t i = 0; i < _capacity; ++i) {
@@ -161,6 +182,12 @@ namespace syle {
     }
 
     bool vmem::remove(uint64_t base) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         if (!_mmu.bound() || _region_failed)
             return false;
         if (_region_busy) {
@@ -193,6 +220,12 @@ namespace syle {
     }
 
     bool vmem::protect(uint64_t base, unsigned p) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         if (!_mmu.bound() || _region_failed || !permissions(p))
             return false;
         if (_region_busy) {
@@ -222,6 +255,12 @@ namespace syle {
     }
 
     bool vmem::retype(uint64_t base, uint8_t mtype) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         if (!_mmu.bound() || _region_failed || !type(mtype))
             return false;
         if (_region_busy) {
@@ -250,6 +289,12 @@ namespace syle {
     }
 
     bool vmem::refresh_types() noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         if (_region_busy || _region_failed || !_mmu.can_edit())
             return false;
         busy_guard guard(_region_busy);
@@ -276,14 +321,32 @@ namespace syle {
     }
 
     bool vmem::synchronize() noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         return _mmu.bound() && !_region_busy && !_region_failed && _mmu.sync();
     }
 
     bool vmem::publish() noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         return _published = _mmu.bound() && !_region_busy && !_region_failed && _mmu.pub();
     }
 
     bool vmem::close_regions() noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        detail::aperture_edit bp_read(_breakpoints ? &_breakpoints->gate() : nullptr);
+        if (!bp_read)
+            return false;
         if (!_mmu.bound())
             return false;
         if (_region_busy) {

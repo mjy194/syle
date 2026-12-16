@@ -9,6 +9,7 @@
 #include "../hv_types.hpp"
 #include "../hvcpu.hpp"
 #include "../hvmem.hpp"
+#include "memory_breakpoints.hpp"
 
 namespace syle::detail {
 
@@ -128,6 +129,11 @@ namespace syle::detail {
     template <typename B>
     concept has_cpu_unbind_for_destroy = requires(typename B::cpu_state &cpu) {
         { B::cpu_unbind_for_destroy(cpu) } noexcept -> std::same_as<hv_status>;
+    };
+
+    template <typename B>
+    concept has_cpu_scalar_pio_commit = requires(typename B::cpu_state &cpu) {
+        { B::cpu_commit_scalar_pio(cpu, uint64_t{}, uint64_t{}) } noexcept -> std::same_as<hv_status>;
     };
 
     template <typename B>
@@ -650,37 +656,47 @@ namespace syle::detail {
             }
 
             hv_status run(hv_exit &out_exit) noexcept override {
-                uint8_t expected = kStateIdle;
-                if (!__atomic_compare_exchange_n(&_running, &expected, kStateRunning, false, __ATOMIC_ACQ_REL,
-                                                 __ATOMIC_ACQUIRE))
-                    return hv_status::busy;
-                if (!_initialized || quarantined()) {
-                    __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
-                    return hv_status::invalid_state;
-                }
-                if (_bound_pcpu < 0) {
-                    __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
-                    return hv_status::not_bound;
-                }
-                const auto xst = sync_pending_native_xcr0_locked();
-                if (xst != hv_status::ok) {
-                    __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
-                    return xst;
-                }
-                const auto st = Backend::cpu_run(_state, out_exit);
-                if (st == hv_status::host_dirty)
-                    _quarantined = true;
-                __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
-                return st;
+                return run_impl(out_exit, false, nullptr);
+            }
+
+            hv_status run_with_io(hv_exit &out_exit) noexcept override {
+                return run_impl(out_exit, true, nullptr);
             }
 
             hv_status run_with_enter(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept override {
-                if (!enter_override)
-                    return run(out_exit);
+                return run_impl(out_exit, false, enter_override);
+            }
+
+            hv_status complete_io(hv_io_id id, hv_io_reply reply) noexcept override {
+                uint8_t expected = kStatePending;
+                if (!__atomic_compare_exchange_n(&_running, &expected, kStateTransition, false,
+                                                 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    return expected == kStateIdle ? hv_status::invalid_arg : hv_status::busy;
+                if (quarantined())
+                    reply.outcome = hv_io_outcome::fault;
+                const auto st = _io.complete(id, reply,
+                    [this](hv_gprs &r) noexcept { return Backend::cpu_get_regs(_state, r); },
+                    [this](const hv_gprs &r) noexcept {
+                        if constexpr (has_cpu_scalar_pio_commit<Backend>)
+                            return Backend::cpu_commit_scalar_pio(_state, r.rip, r.rax);
+                        else
+                            return hv_status::unsupported;
+                    });
+                __atomic_store_n(&_running, io_pending() ? kStatePending : kStateIdle, __ATOMIC_RELEASE);
+                return st;
+            }
+
+        private:
+            hv_status run_impl(hv_exit &out_exit, bool report_io, bool (*enter_override)(void *)) noexcept {
                 uint8_t expected = kStateIdle;
                 if (!__atomic_compare_exchange_n(&_running, &expected, kStateRunning, false, __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
                     return hv_status::busy;
+                const auto ready = _io.admission();
+                if (ready != hv_status::ok) {
+                    __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
+                    return ready;
+                }
                 if (!_initialized || quarantined()) {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     return hv_status::invalid_state;
@@ -689,26 +705,46 @@ namespace syle::detail {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     return hv_status::not_bound;
                 }
+                const auto *bp = breakpoints();
+                aperture_edit bp_read(bp ? &bp->gate() : nullptr);
+                if (!bp_read) {
+                    __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
+                    out_exit = {};
+                    return hv_status::busy;
+                }
                 const auto xst = sync_pending_native_xcr0_locked();
                 if (xst != hv_status::ok) {
                     __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
                     return xst;
                 }
-                hv_status st = hv_status::unsupported;
-                if constexpr (requires(typename Backend::cpu_state &st_ref, hv_exit &ex_ref,
-                                       bool (*fn)(void *)) {
+                // This flag belongs to the next backend exit, not to the caller's reused envelope.
+                out_exit.valid_fields &= ~kHvExitValidScalarPioRegs;
+                if (bp)
+                    out_exit.translated_data_kind = hv_translated_data_kind::none;
+                hv_status st{};
+                if constexpr (requires(typename Backend::cpu_state &st_ref, hv_exit &ex_ref, bool (*fn)(void *)) {
                                   { Backend::cpu_run_with_enter(st_ref, ex_ref, fn) } -> std::same_as<hv_status>;
                               }) {
-                    st = Backend::cpu_run_with_enter(_state, out_exit, enter_override);
+                    st = enter_override ? Backend::cpu_run_with_enter(_state, out_exit, enter_override)
+                                        : Backend::cpu_run(_state, out_exit);
                 } else {
                     st = Backend::cpu_run(_state, out_exit);
                 }
+                out_exit.memory_breakpoint = {};
+                if (st == hv_status::ok && bp && out_exit.reason == exit_reason::ept_npt_violation && !nested_l2_active())
+                    st = bp->observe(out_exit);
+                // Publish a ticket before releasing the same lock that guards entry.
+                if (st == hv_status::ok && (report_io || domain())) {
+                    st = _io.prepare_typed(out_exit, nested_l2_active(), has_cpu_scalar_pio_commit<Backend>,
+                        [this](hv_gprs &r) noexcept { return Backend::cpu_get_regs(_state, r); });
+                }
                 if (st == hv_status::host_dirty)
                     _quarantined = true;
-                __atomic_store_n(&_running, kStateIdle, __ATOMIC_RELEASE);
+                __atomic_store_n(&_running, io_pending() ? kStatePending : kStateIdle, __ATOMIC_RELEASE);
                 return st;
             }
 
+        public:
             uint32_t vcpu_id() const noexcept override {
                 return _vcpu_id;
             }
@@ -767,6 +803,7 @@ namespace syle::detail {
             static constexpr uint8_t kStateIdle = 0;
             static constexpr uint8_t kStateRunning = 1;
             static constexpr uint8_t kStateTransition = 2;
+            static constexpr uint8_t kStatePending = 3;
 
             struct transition_guard final {
                     uint8_t *state;

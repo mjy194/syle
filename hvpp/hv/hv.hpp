@@ -3,6 +3,7 @@
 
 #include "mmu.hpp"
 #include "detail/hv_backend.hpp"
+#include "hvm.hpp"
 #include "hv_types.hpp"
 
 namespace syle {
@@ -114,6 +115,9 @@ namespace syle {
                 return _mmu_dispatch;
             }
 
+            /* Acquire a managed domain before the host supplies page-table backing. */
+            [[nodiscard]] hv_status make_vm(hvm &domain, const hv_cpu_controls &controls) noexcept;
+
             /* Single runtime factory point: constructs the active backend's hvcpu_impl in-place inside slot. */
             [[nodiscard]] hv_status make_cpu(hvcpu_slot &slot, uint32_t vcpu_id, hvmem &mem) const noexcept {
                 if (!_ready || !_cpu_factory)
@@ -163,6 +167,7 @@ namespace syle {
             friend class hvmem;
             [[nodiscard]] int64_t acquire() noexcept;
             [[nodiscard]] int64_t release() noexcept;
+            [[nodiscard]] bool accepts_service(const hv_instance_service *, void *) const noexcept;
             [[nodiscard]] bool register_service(const hv_instance_service *, void *) noexcept;
             void reset() noexcept;
             [[nodiscard]] static uint64_t allocate_backend_epoch() noexcept;

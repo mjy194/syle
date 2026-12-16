@@ -19,7 +19,7 @@ namespace syle {
     class vm;
 
     enum class cpu_role : uint8_t { bsp, ap };
-    enum class exit_act : uint8_t { cont, halt, stop, fault };
+    enum class exit_act : uint8_t { cont, halt, stop, fault, memory_breakpoint, retry };
 
     /* One logical vCPU backed directly by a pure C++20 hvcpu instance. */
     class vcpu final {
@@ -49,13 +49,15 @@ namespace syle {
                                              hv_exit &out_exit) noexcept;
             void request_stop() noexcept;
             [[nodiscard]] bool stopped() const noexcept {
-                return load_state() == exec_state::stopped;
+                return load_state() == exec_state::stopped && (!_hw || !_hw->io_pending());
             }
             [[nodiscard]] bool quiescent() const noexcept {
                 const auto st = load_state();
-                return st == exec_state::idle || st == exec_state::stopped;
+                return (st == exec_state::idle || st == exec_state::stopped) && (!_hw || !_hw->io_pending());
             }
             [[nodiscard]] bool resume() noexcept {
+                if (_hw && _hw->io_pending())
+                    return false;
                 uint8_t expected = static_cast<uint8_t>(exec_state::stopped);
                 if (__atomic_compare_exchange_n(&_exec_state, &expected, static_cast<uint8_t>(exec_state::idle),
                                                 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -133,6 +135,8 @@ namespace syle {
             [[nodiscard]] const vtimer &timer() const noexcept { return _timer; }
 
         private:
+            class execution;
+            [[nodiscard]] hv_status run_bound(uint32_t pcpu_id, hv_exit &out_exit) noexcept;
             [[nodiscard]] exec_state load_state() const noexcept {
                 return static_cast<exec_state>(__atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE));
             }

@@ -238,17 +238,15 @@ namespace syle::mach::detail_rt {
     void krnl_mem_on_unbind(void *) noexcept {
         if (g_vmm && g_vmm->memory())
             (void)g_vmm->memory()->try_close();
-        if (g_hvmem) {
-            (void)g_hvmem->close_managed();
-            g_hvmem->revoke_mmu();
-        }
     }
 
     void krnl_mem_on_destroy(void *) noexcept {
-        if (g_hvmem && g_vmm) {
-            (void)g_hvmem->release_managed(g_vmm->arch());
-            g_hvmem->~hvmem();
-            g_hvmem = nullptr;
+        if (g_hvm) {
+            // shutdown's final callback cannot report a failure: never drop a live owner.
+            if (g_hvm->close() != hv_status::ok)
+                __builtin_trap();
+            g_hvm->~hvm();
+            g_hvm = nullptr;
         }
         g_rt.hvmem_held = false;
         g_rt.hvmem_ready = false;

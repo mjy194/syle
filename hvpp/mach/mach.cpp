@@ -110,7 +110,8 @@ namespace syle {
     }
 
     bool machine::build(const mach_cfg &cfg, memmgr &mm, devmgr &dm, hv &, vm &dst, uint64_t vm_id) noexcept {
-        if (_busy || _built || _failed || !vm_id)
+        detail::aperture_edit edit(&dst._aperture_gate);
+        if (!edit || _busy || _built || _failed || !vm_id)
             return false;
         if (!cfg.vcpus || cfg.vcpus > SYLE_GUEST_MAX_VCPUS || !cfg.ram_sz || !page_aligned(cfg.ram_sz))
             return false;
@@ -214,7 +215,8 @@ namespace syle {
     }
 
     bool machine::reset(vm &dst) noexcept {
-        if (_busy || !_built || _failed)
+        detail::aperture_edit edit(&dst._aperture_gate);
+        if (!edit || _busy || !_built || _failed)
             return false;
         auto *mem = dst.memory();
         if (!mem || mem->failed()) {
@@ -232,7 +234,8 @@ namespace syle {
     }
 
     bool machine::try_teardown(memmgr &mm, devmgr &dm, vm &dst) noexcept {
-        if (_busy)
+        detail::aperture_edit edit(&dst._aperture_gate);
+        if (!edit || _busy)
             return false;
         if (!_built && !_failed && !_vm_id)
             return true;

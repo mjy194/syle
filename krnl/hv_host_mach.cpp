@@ -16,10 +16,9 @@ namespace syle::mach {
         constinit umach g_umach{};
         constinit vmm *g_vmm{};
         constinit umach_kernel_runtime g_rt{};
-        alignas(hvmem) constinit std::byte g_hvmem_storage[sizeof(hvmem)]{};
-        constinit hvmem *g_hvmem{};
-        alignas(hvcpu_slot) constinit std::byte g_hwcpu_storage[kMaxRuntimeVcpus][sizeof(hvcpu_slot)]{};
-        constinit hvcpu_slot *g_hwcpus[kMaxRuntimeVcpus]{};
+        static_assert(kMaxRuntimeVcpus <= hvm::kMaxCpus);
+        alignas(hvm) constinit std::byte g_hvm_storage[sizeof(hvm)]{};
+        constinit hvm *g_hvm{};
 
         namespace {
             uint64_t krnl_sg_alloc_page(void *) {
@@ -63,10 +62,8 @@ namespace syle::mach {
         constinit umach g_umach{};
         constinit vmm *g_vmm{};
 #else
-        using detail_rt::g_hvmem;
-        using detail_rt::g_hvmem_storage;
-        using detail_rt::g_hwcpu_storage;
-        using detail_rt::g_hwcpus;
+        using detail_rt::g_hvm;
+        using detail_rt::g_hvm_storage;
         using detail_rt::g_rt;
         using detail_rt::g_umach;
         using detail_rt::g_vmm;
@@ -108,12 +105,9 @@ namespace syle::mach {
                 return true;
 
             auto release_held_stage2 = [&]() noexcept -> bool {
-                if (!g_hvmem || !g_rt.hvmem_held)
+                if (!g_rt.hvmem_held)
                     return true;
-                g_hvmem->revoke_mmu();
-                if (g_hvmem->close_managed() != hv_status::ok)
-                    return false;
-                if (g_hvmem->release_managed(g_vmm->arch()) != hv_status::ok)
+                if (!g_hvm || g_hvm->close() != hv_status::ok)
                     return false;
                 g_rt.hvmem_held = false;
                 g_rt.hvmem_ready = false;
@@ -122,20 +116,19 @@ namespace syle::mach {
 
             if (g_rt.hvmem_held && !release_held_stage2())
                 return false;
-            if (!g_hvmem)
-                g_hvmem = ::new (g_hvmem_storage) hvmem();
-            if (g_hvmem->acquire_managed(g_vmm->arch()) != hv_status::ok)
+            if (!g_hvm)
+                g_hvm = ::new (g_hvm_storage) hvm();
+            hv_cpu_controls ctrl{};
+            ctrl.intercept_io = true;
+            ctrl.intercept_hlt = true;
+            ctrl.intercept_cpuid = true;
+            ctrl.intercept_msr = true;
+            ctrl.enable_nested = g_rt.nested_mode;
+            if (g_vmm->arch().make_vm(*g_hvm, ctrl) != hv_status::ok)
                 return false;
             g_rt.hvmem_held = true;
-            uint64_t root_token = 0;
-            const unsigned phys_bits = detail_rt::detect_phys_addr_bits();
-            if (g_hvmem->init_managed(phys_bits, detail_rt::krnl_stage2_table_ops(),
-                                      detail_rt::krnl_stage2_control_ops(), root_token) != hv_status::ok) {
-                (void)release_held_stage2();
-                return false;
-            }
-            hv::mmu mmu{};
-            if (g_hvmem->borrow_mmu(mmu) != hv_status::ok) {
+            if (g_hvm->init_memory(detail_rt::detect_phys_addr_bits(), detail_rt::krnl_stage2_table_ops(),
+                                   detail_rt::krnl_stage2_control_ops()) != hv_status::ok) {
                 (void)release_held_stage2();
                 return false;
             }
@@ -144,8 +137,8 @@ namespace syle::mach {
             hooks.context = &g_rt;
             hooks.on_unbind = detail_rt::krnl_mem_on_unbind;
             hooks.on_destroy = detail_rt::krnl_mem_on_destroy;
-            hooks.stage2 = g_hvmem;
-            if (!g_vmm->attach_memory(mmu, &g_umach, &detail_rt::krnl_mem_service(), hooks, &g_rt.mem_provider)) {
+            hooks.domain = g_hvm;
+            if (!g_vmm->attach_memory({}, &g_umach, &detail_rt::krnl_mem_service(), hooks, &g_rt.mem_provider)) {
                 (void)release_held_stage2();
                 return false;
             }
@@ -153,19 +146,10 @@ namespace syle::mach {
             return true;
         }
 
-        bool init_vcpu_reset_state(uint32_t vcpu_id, hvcpu &hw, bool nested_mode) noexcept {
+        bool init_vcpu_reset_state(uint32_t vcpu_id, hvcpu &hw) noexcept {
             if (vcpu_id >= detail_rt::kMaxRuntimeVcpus)
                 return false;
             syle::vmx::backend::bind_native_entry_area(hw, g_rt.entry_ctxs[vcpu_id], sizeof(g_rt.entry_ctxs[vcpu_id]));
-
-            hv_cpu_controls ctrl{};
-            ctrl.intercept_io = true;
-            ctrl.intercept_hlt = true;
-            ctrl.intercept_cpuid = true;
-            ctrl.intercept_msr = true;
-            ctrl.enable_nested = nested_mode;
-            if (hw.set_controls(ctrl) != hv_status::ok)
-                return false;
 
             hv_sregs sregs{};
             sregs.cs = {UINT64_C(0xffff0000), 0xffffu, 0xf000u, 0x009bu};
@@ -205,22 +189,19 @@ namespace syle::mach {
                     return false;
                 --g_rt.vcpu_count;
             }
-            while (g_rt.hwcpu_count > 0u && g_hvmem) {
+            while (g_rt.hwcpu_count > 0u && g_hvm) {
                 const uint32_t id = g_rt.hwcpu_count - 1u;
-                if (g_hwcpus[id]) {
-                    if (g_hwcpus[id]->cpu().nested_l2_active() &&
-                        g_hwcpus[id]->cpu().drain_nested_l2() != hv_status::ok) {
-                        return false;
-                    }
+                auto *hw = g_hvm->cpu(id);
+                if (!hw)
+                    return false;
+                if (hw->nested_l2_active() && hw->drain_nested_l2() != hv_status::ok)
+                    return false;
 #ifdef SYLE_NESTED_VMX
-                    if (!detail_rt::krnl_nested_clear_vcpu_l2_vmcs(id, g_hwcpus[id]->cpu()))
-                        return false;
+                if (!detail_rt::krnl_nested_clear_vcpu_l2_vmcs(id, *hw))
+                    return false;
 #endif
-                    if (hv::destroy_cpu(*g_hwcpus[id], *g_hvmem) != hv_status::ok)
-                        return false;
-                    g_hwcpus[id]->~hvcpu_slot();
-                    g_hwcpus[id] = nullptr;
-                }
+                if (g_hvm->destroy_cpu(id) != hv_status::ok)
+                    return false;
                 --g_rt.hwcpu_count;
             }
             if (g_rt.hwcpu_count != 0u)
@@ -315,10 +296,8 @@ namespace syle::mach {
                     else
                         ok = false;
                 }
-                if (detached && g_hvmem && (g_rt.hvmem_held || g_rt.hvmem_ready)) {
-                    g_hvmem->revoke_mmu();
-                    if (g_hvmem->close_managed() == hv_status::ok &&
-                        g_hvmem->release_managed(g_vmm->arch()) == hv_status::ok) {
+                if (detached && (g_rt.hvmem_held || g_rt.hvmem_ready)) {
+                    if (g_hvm && g_hvm->close() == hv_status::ok) {
                         g_rt.hvmem_held = false;
                         g_rt.hvmem_ready = false;
                     } else {
@@ -359,7 +338,7 @@ namespace syle::mach {
             if (!g_vmm || vcpus == 0u || vcpus > detail_rt::kMaxRuntimeVcpus || !ensure_stage2_attached())
                 return false;
             auto *mem = g_vmm->memory();
-            if (!mem || !g_hvmem)
+            if (!mem || !g_hvm || g_vmm->domain() != g_hvm)
                 return false;
 
             const uint64_t low_bytes = (bytes > detail_rt::kLowRamLimitBytes) ? detail_rt::kLowRamLimitBytes : bytes;
@@ -510,21 +489,16 @@ namespace syle::mach {
             }
 
             for (uint32_t i = 0; i < vcpus; ++i) {
-                g_hwcpus[i] = ::new (g_hwcpu_storage[i]) hvcpu_slot();
-                if (g_vmm->arch().make_cpu(*g_hwcpus[i], i, *g_hvmem) != hv_status::ok || !g_hwcpus[i]->active()) {
-                    g_hwcpus[i]->~hvcpu_slot();
-                    g_hwcpus[i] = nullptr;
-                    (void)krnl_bridge_release_all(nullptr);
-                    return false;
-                }
-                g_rt.hwcpu_count = i + 1u;
-
-                if (!init_vcpu_reset_state(i, g_hwcpus[i]->cpu(), g_rt.nested_mode)) {
+                const auto created = g_hvm->make_cpu(i);
+                auto *hw = g_hvm->cpu(i);
+                if (hw)
+                    g_rt.hwcpu_count = i + 1u;
+                if (created != hv_status::ok || !hw || !init_vcpu_reset_state(i, *hw)) {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
 
-                auto *vc = g_vmm->create_cpu(i, g_hwcpus[i]->cpu());
+                auto *vc = g_vmm->create_cpu(i, *hw);
                 if (!vc) {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;

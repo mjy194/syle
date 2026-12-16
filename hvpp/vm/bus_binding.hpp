@@ -34,14 +34,22 @@ namespace syle::vm_detail {
             };
             vdev_adapter vdev_ctx{};
 
-            void bind(bus &b) const & noexcept {
+            [[nodiscard]] bool bind(bus &b) const & noexcept {
+                detail::aperture_edit edit(b._aperture);
+                if (!edit)
+                    return false;
                 b._binding = this;
+                return true;
             }
-            void unbind(bus &b) const noexcept {
+            [[nodiscard]] bool unbind(bus &b) const noexcept {
+                detail::aperture_edit edit(b._aperture);
+                if (!edit)
+                    return false;
                 if (b._binding == this)
                     b._binding = nullptr;
+                return true;
             }
-            void bind(bus &) const && = delete;
+            bool bind(bus &) const && = delete;
     };
 
 }  // namespace syle::vm_detail

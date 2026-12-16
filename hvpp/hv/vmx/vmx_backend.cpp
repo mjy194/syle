@@ -47,6 +47,31 @@ namespace syle {
             }
         }
 
+        /* Intel SDM Vol. 3C Table 28-7. A successful VMREAD does not make a
+         * GLA semantically valid. Select only ordinary final translations
+         * with one data direction and no EPT permission bits. This metadata
+         * is not an operand decoder or a device/region authorization. */
+        hv_translated_data_kind translated_ept_data(const hv_exit &ex) noexcept {
+            constexpr uint32_t required = kHvExitValidQual | kHvExitValidGuestLinear |
+                                          kHvExitValidGuestPhys | kHvExitValidIdtVecInfo;
+            constexpr uint32_t event_delivering = UINT32_C(1) << 31;
+            constexpr uint64_t translated = (UINT64_C(1) << 7) | (UINT64_C(1) << 8);
+            constexpr uint64_t linear_attributes = UINT64_C(0x7) << 9; // Optional, never used as proof.
+            constexpr uint64_t read = 1u, write = 2u, access = 7u;
+            constexpr uint64_t inspected = translated | linear_attributes | access;
+
+            if (ex.raw_reason != 48u || (ex.valid_fields & required) != required ||
+                (ex.valid_fields & kHvExitValidVmentryRejected) || (ex.idt_vec_info & event_delivering) ||
+                (ex.qual & translated) != translated || (ex.qual & ~inspected))
+                return hv_translated_data_kind::none;
+            const auto direction = ex.qual & access;
+            if (direction == read)
+                return hv_translated_data_kind::read;
+            if (direction == write)
+                return hv_translated_data_kind::write;
+            return hv_translated_data_kind::none;
+        }
+
         hv::mmu_rc to_mmu_rc(hv_ept_result r) noexcept {
             switch (r) {
                 case HV_EPT_OK: return hv::mmu_rc::ok;
@@ -476,7 +501,10 @@ namespace syle {
                 return true;
             }
 
-            bool snapshot_live_vmcs(const pcpu_slot &slot, backend::cpu_state &cpu, bool strict) noexcept {
+            bool snapshot_live_vmcs(const pcpu_slot &slot, backend::cpu_state &cpu, bool strict,
+                                    bool *fresh_progress = nullptr) noexcept {
+                if (fresh_progress)
+                    *fresh_progress = false;
                 if (!slot.transport.vmread)
                     return !strict;
                 hv_gprs gprs = cpu.gprs;
@@ -494,9 +522,12 @@ namespace syle {
                     return vmcs_read_u64(slot, field, out);
                 };
                 uint64_t v = 0;
-                if (rd(kVmcsGuestRip, v)) gprs.rip = v; else if (strict) return false;
-                if (rd(kVmcsGuestRsp, v)) gprs.rsp = v; else if (strict) return false;
-                if (rd(kVmcsGuestRflags, v)) gprs.rflags = v; else if (strict) return false;
+                const bool got_rip = rd(kVmcsGuestRip, v);
+                if (got_rip) gprs.rip = v; else if (strict) return false;
+                const bool got_rsp = rd(kVmcsGuestRsp, v);
+                if (got_rsp) gprs.rsp = v; else if (strict) return false;
+                const bool got_rflags = rd(kVmcsGuestRflags, v);
+                if (got_rflags) gprs.rflags = v; else if (strict) return false;
                 if (rd(kVmcsGuestPat, v)) msr_pat = v; else if (strict) return false;
                 if (!read_seg_from_vmcs(slot, kVmcsGuestCsSel, kVmcsGuestCsBase, kVmcsGuestCsLimit, kVmcsGuestCsAr,
                                         sregs.cs, strict))
@@ -563,6 +594,8 @@ namespace syle {
                 cpu.raw_secondary_controls = raw_sec;
                 cpu.has_raw_controls = has_raw;
                 cpu.irq_window = irq_win;
+                if (fresh_progress)
+                    *fresh_progress = got_rip && got_rsp && got_rflags;
                 return true;
             }
 
@@ -2767,6 +2800,23 @@ namespace syle {
             return hv_status::ok;
         }
 
+        hv_status backend::cpu_commit_scalar_pio(cpu_state &cpu, uint64_t next_rip, uint64_t rax) noexcept {
+            auto *slot = find_registered_pcpu(cpu.pcpu_id);
+            if (!slot || !cpu.native_gpr || !cpu.native_ctx || cpu.running)
+                return hv_status::invalid_state;
+            const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+            if (sw != hv_status::ok)
+                return sw;
+            // The only fallible write in this receipt. Do not replay the
+            // cached RSP/RFLAGS; the native accumulator needs no VMCS write.
+            if (!vmcs_write(slot->transport.session->owner, kVmcsGuestRip, next_rip))
+                return hv_status::hw_fault;
+            cpu.gprs.rip = next_rip;
+            cpu.gprs.rax = rax;
+            cpu.native_gpr[0] = rax;
+            return hv_status::ok;
+        }
+
         hv_status backend::cpu_get_sregs(cpu_state &cpu, hv_sregs &out) noexcept {
             out = cpu.sregs;
             return hv_status::ok;
@@ -3607,7 +3657,15 @@ namespace syle {
                 }
                 if (!cpu.nested.l2_active) {
                     sync_gprs_from_native(cpu.gprs, cpu.native_gpr);
-                    (void)snapshot_live_vmcs(*slot, cpu, false);
+                    bool fresh_progress = false;
+                    const bool snapped = snapshot_live_vmcs(*slot, cpu, false, &fresh_progress);
+                    // Only the normal native entry contract saves the current
+                    // accumulator into native_gpr, and a weak VMCS snapshot
+                    // succeeding alone is not proof that RIP was read.
+                    if (!vmentry_failed && exit_basic_reason == 30u && (qual & 16u) == 0u &&
+                        has_native_enter && !has_direct_enter && !use_override && cpu.native_gpr &&
+                        snapped && fresh_progress)
+                        valid_fields |= kHvExitValidScalarPioRegs;
                 } else if (cpu.pcpu_id >= 0 && static_cast<size_t>(cpu.pcpu_id) < kMaxPcpus) {
                     auto &l2s = g_l2_sync[static_cast<size_t>(cpu.pcpu_id)];
                     if (vmentry_failed) {
@@ -3687,6 +3745,8 @@ namespace syle {
             out_exit.idt_vec_info = static_cast<uint32_t>(idt_vec_info);
             out_exit.idt_vec_err = static_cast<uint32_t>(idt_vec_err);
             out_exit.valid_fields = valid_fields;
+            if (!cpu.nested.l2_active)
+                out_exit.translated_data_kind = translated_ept_data(out_exit);
             return hv_status::ok;
         }
 

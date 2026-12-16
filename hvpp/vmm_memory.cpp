@@ -18,10 +18,18 @@ namespace syle {
 
     vmem *vmm::attach_memory(hv::mmu mmu, const void *machine, const hv_instance_service *service,
                              memory_binding_hooks hooks, const void **provider) noexcept {
-        if (!can_bind_memory(true) || !service || !hooks.tag || !hooks.context || !provider)
+        // Validate before taking the sole managed view. The fresh MMU can be
+        // live already; dropping it is not a valid registration rollback.
+        if (!can_bind_memory(true) || !hooks.tag || !hooks.context || !provider ||
+            !_hv.accepts_service(service, hooks.context))
             return nullptr;
-        if (!_vm.bind_memory(mmu, machine))
+        if (hooks.domain) {
+            // Never pair one Guest's CPU collection with another Guest's MMU.
+            if (mmu.bound() || !_vm.bind_managed_memory(*hooks.domain, machine, &_hv))
+                return nullptr;
+        } else if (!_vm.bind_memory(mmu, machine)) {
             return nullptr;
+        }
         if (!register_service(service, hooks.context, provider)) {
             if (!_vm.unbind_memory())
                 __builtin_trap();

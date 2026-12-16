@@ -3,11 +3,18 @@
 
 #include "hv_types.hpp"
 #include "hvmem.hpp"
+#include "detail/scalar_io.hpp"
 
 
 namespace syle {
 
     class hv;
+    class hvm;
+    class vcpu;
+    namespace detail {
+        class aperture_edit;
+        class memory_breakpoints;
+    }
 
     /* Fixed-size heapless storage capacity for placement-constructed hvcpu_impl<Backend>. */
     inline constexpr size_t kHvCpuSlotBytes = 2048;
@@ -26,6 +33,8 @@ namespace syle {
             hvcpu &operator=(const hvcpu &) = delete;
             hvcpu(hvcpu &&) = delete;
             hvcpu &operator=(hvcpu &&) = delete;
+
+            [[nodiscard]] const hvm *domain() const noexcept { return _domain; }
 
             // Unified backend-neutral vCPU interface (implemented by hvcpu_impl<Backend>).
             [[nodiscard]] virtual hv_status bind_pcpu(uint32_t) noexcept {
@@ -85,6 +94,24 @@ namespace syle {
             [[nodiscard]] virtual hv_status run(hv_exit &) noexcept {
                 return hv_status::unsupported;
             }
+            /* Managed CPUs already report scalar PIO from run(). This entry
+             * also opts in legacy VM callers with a non-managed CPU. */
+            [[nodiscard]] virtual hv_status run_with_io(hv_exit &out) noexcept {
+                const auto ready = _io.admission();
+                if (ready != hv_status::ok)
+                    return ready;
+                const auto st = run(out);
+                if (st != hv_status::ok)
+                    return st;
+                return _io.prepare(out, nested_l2_active(),
+                                   [this](hv_gprs &r) noexcept { return get_regs(r); });
+            }
+            [[nodiscard]] virtual hv_status complete_io(hv_io_id id, hv_io_reply reply) noexcept {
+                return _io.complete(id, reply, [this](hv_gprs &r) noexcept { return get_regs(r); },
+                                    [this](const hv_gprs &r) noexcept { return set_regs(r); });
+            }
+            [[nodiscard]] bool io_pending() const noexcept { return _io.pending(); }
+
             [[nodiscard]] virtual hv_status run_with_enter(hv_exit &out, bool (*enter_override)(void *)) noexcept {
                 (void)enter_override;
                 return run(out);
@@ -188,6 +215,8 @@ namespace syle {
 
         protected:
             friend class hvcpu_slot;
+            detail::scalar_io::retirement _io{};
+            [[nodiscard]] const detail::memory_breakpoints *breakpoints() const noexcept;
             [[nodiscard]] bool peek_pending_native_xcr0(uint64_t &out_xcr0) const noexcept {
                 return _xcr0_ops && _xcr0_ops->peek_dirty && _xcr0_ops->peek_dirty(_xcr0_ctx, out_xcr0);
             }
@@ -200,6 +229,10 @@ namespace syle {
             }
 
         private:
+            friend class hvm;
+            friend class vcpu;
+            [[nodiscard]] detail::aperture_edit hold_breakpoint_step() const noexcept;
+            const hvm *_domain{};
             void *_xcr0_ctx{};
             const native_xcr0_ops *_xcr0_ops{};
     };

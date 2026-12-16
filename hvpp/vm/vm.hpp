@@ -13,6 +13,7 @@
 
 namespace syle {
 
+    class machine;
     class vmm;
 
     class vm final {
@@ -34,14 +35,55 @@ namespace syle {
 
             [[nodiscard]] vcpu *create_cpu(unsigned id, hvcpu &hw) noexcept;
             [[nodiscard]] bool destroy_cpu(unsigned id) noexcept;
+
+            enum class static_mmio_status : uint8_t { unavailable, failed, ok };
+
+            class static_mmio_access final {
+                public:
+                    static_mmio_access(const static_mmio_access &) = delete;
+                    static_mmio_access &operator=(const static_mmio_access &) = delete;
+
+                    // Dispatch at most once to the already resolved device.
+                    [[nodiscard]] bool transfer(uint64_t &value) noexcept;
+
+                private:
+                    friend class vm;
+                    static_mmio_access(const bus::mmio_entry &route, uint64_t gpa, uint8_t width,
+                                       bool write) noexcept : _route(route), _gpa(gpa), _width(width), _write(write) {}
+                    const bus::mmio_entry &_route;
+                    uint64_t _gpa;
+                    uint8_t _width;
+                    bool _write, _attempted{}, _success{};
+            };
+
+            /* Caller owns the serialized vCPU step and must finish its CPU
+             * and device transaction inside body. No device/route handle is
+             * valid after return. The VM route and HVM membership remain
+             * held through body; lifecycle changes return busy, not wait.
+             * failed never authorizes a retry/fallback. */
+            [[nodiscard]] static_mmio_status with_static_mmio(const hvcpu &member, uint64_t gpa,
+                                                               uint8_t width, bool write, void *ctx,
+                                                               bool (*body)(void *, static_mmio_access &) noexcept) noexcept;
+
             void tick_timers(uint64_t now_ns) noexcept;
             [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept;
 
             [[nodiscard]] bool bind_memory(hv::mmu mmu, const void *machine) noexcept {
-                if (_memory.get() || !mmu.bound() || !machine || !_runtime.closed_and_drained())
+                detail::aperture_edit edit(&_aperture_gate);
+                if (!edit || _memory.get() || !mmu.bound() || !machine || !_runtime.closed_and_drained())
                     return false;
-                _memory.construct(mmu, _regions, 512, machine);
+                _memory.construct(mmu, _regions, 512, machine)._aperture = &_aperture_gate;
                 return true;
+            }
+
+            [[nodiscard]] bool bind_memory(hvm &domain, const void *machine) noexcept {
+                return bind_managed_memory(domain, machine, nullptr);
+            }
+
+            // Only an explicit C++ execution loop that handles breakpoint
+            // and retry actions may opt in; standard VMM/Mach binding does not.
+            [[nodiscard]] bool bind_memory_for_breakpoints(hvm &domain, const void *machine) noexcept {
+                return bind_managed_memory(domain, machine, nullptr, true);
             }
 
             [[nodiscard]] bool unbind_memory() noexcept;
@@ -58,6 +100,7 @@ namespace syle {
             [[nodiscard]] bool unbind_devices() noexcept;
 
         private:
+            friend class machine;
             friend class vmm;
 
             enum class quarantine_stage : uint8_t {
@@ -74,6 +117,8 @@ namespace syle {
                     bool (*sample_ns)(void *, uint64_t *){};
             };
 
+            [[nodiscard]] bool bind_managed_memory(hvm &domain, const void *machine,
+                                                   const hv *expected_owner, bool breakpoint_client = false) noexcept;
             static bool sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
             static bool dispatch_ipi_thunk(void *raw, uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept;
             bool dispatch_ipi(uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept;
@@ -87,17 +132,19 @@ namespace syle {
             [[nodiscard]] int64_t dispose() noexcept;
             [[nodiscard]] int64_t call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept;
 
+            detail::aperture_gate _aperture_gate{};
             detail::runtime_gate _runtime{};
             guest_control _state{};
             quarantine_stage _quarantine{quarantine_stage::none};
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
             region_slot _regions[512]{};
+            hvm *_domain{};
             detail::object_slot<vmem> _memory;
             virq _irq{};
             vclock _clock{};
             c_clock_adapter _clock_adapter{};
             vm_scheduler _scheduler{};
-            bus _bus{};
+            bus _bus{_aperture_gate};
             bool _backend_active{};
     };
 

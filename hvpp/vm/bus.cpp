@@ -32,7 +32,8 @@ namespace {
 namespace syle {
 
     bool bus::register_pio(uint16_t base, uint32_t size, void *ctx, const dev_ops *ops) noexcept {
-        if (!ops || !size || size > UINT32_C(0x10000) - base)
+        detail::aperture_edit edit(_aperture);
+        if (!edit || !ops || !size || size > UINT32_C(0x10000) - base)
             return false;
         if ((ops->pio_stage != nullptr) != (ops->pio_commit != nullptr))
             return false;
@@ -54,6 +55,9 @@ namespace syle {
     }
 
     bool bus::unregister_pio(uint16_t base, uint32_t size, const void *ctx) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
         for (size_t i = 0; i < kMaxPioRanges; ++i) {
             if (_pio[i].active && _pio[i].base == base && _pio[i].size == size && _pio[i].ctx == ctx) {
                 _pio[i] = {};
@@ -64,8 +68,31 @@ namespace syle {
     }
 
     bool bus::register_mmio(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops) noexcept {
-        if (!ops || (!ops->mmio && !ops->mmio_tx) || !size || base > UINT64_MAX - (size - 1u))
+        return register_mmio_impl(base, size, ctx, ops, false);
+    }
+
+    bool bus::register_static_mmio(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops) noexcept {
+        return register_mmio_impl(base, size, ctx, ops, true);
+    }
+
+    bool bus::register_mmio_impl(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops,
+                                bool static_only) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit || !ops || (!ops->mmio && !ops->mmio_tx) || !size || base > UINT64_MAX - (size - 1u))
             return false;
+        if (static_only) {
+            // Require explicit lifecycle registration and a dedicated emulated
+            // MMIO callback. Never adopt the implicit/passthrough adapter.
+            if (!_aperture || _binding || !ctx || !ops->try_close || !ops->mmio || ops->mmio_tx ||
+                ops->pio || ops->pio_tx || ops->pio_stage || ops->pio_commit || ops->pci_cfg ||
+                ops->tick || ops->poll_irq)
+                return false;
+            bool registered = false;
+            for (const auto &dev : _devs)
+                registered |= dev.active && dev.ctx == ctx && dev.ops == ops;
+            if (!registered)
+                return false;
+        }
         size_t free_slot = kMaxMmioRanges;
         for (size_t i = 0; i < kMaxMmioRanges; ++i) {
             if (_mmio[i].active) {
@@ -77,11 +104,24 @@ namespace syle {
         }
         if (free_slot == kMaxMmioRanges)
             return false;
-        _mmio[free_slot] = {base, size, true, ctx, ops};
+        _mmio[free_slot] = {base, size, true, static_only, ctx, ops};
         return true;
     }
 
+    const bus::mmio_entry *bus::static_mmio_route(uint64_t gpa, uint8_t width) const noexcept {
+        if (!_aperture || !_aperture->borrowed() || _binding ||
+            (!port_width(width) && width != 8u) || gpa > UINT64_MAX - (width - 1u))
+            return nullptr;
+        for (const auto &route : _mmio)
+            if (route.active && route.static_only && range_contains(route.base, route.size, gpa, width))
+                return &route;
+        return nullptr;
+    }
+
     bool bus::unregister_mmio(uint64_t base, uint64_t size, const void *ctx) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
         for (size_t i = 0; i < kMaxMmioRanges; ++i) {
             if (_mmio[i].active && _mmio[i].base == base && _mmio[i].size == size && _mmio[i].ctx == ctx) {
                 _mmio[i] = {};
@@ -92,6 +132,9 @@ namespace syle {
     }
 
     bool bus::register_pci(uint8_t dev, void *ctx, const dev_ops *ops) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
         if (dev >= kMaxPciDevs || !ops || !ops->pci_cfg || _pci[dev].active)
             return false;
         _pci[dev] = {true, ctx, ops};
@@ -99,6 +142,9 @@ namespace syle {
     }
 
     bool bus::unregister_pci(uint8_t dev, const void *ctx) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
         if (dev >= kMaxPciDevs || !_pci[dev].active || _pci[dev].ctx != ctx)
             return false;
         _pci[dev] = {};
@@ -106,6 +152,9 @@ namespace syle {
     }
 
     bool bus::register_device(void *ctx, const dev_ops *ops) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
         if (!ops || (!ops->tick && !ops->poll_irq && !ops->try_close))
             return false;
         size_t free_slot = kMaxDevices;
@@ -124,6 +173,12 @@ namespace syle {
     }
 
     bool bus::unregister_device(const void *ctx, const dev_ops *ops) noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit)
+            return false;
+        for (const auto &route : _mmio)
+            if (route.active && route.static_only && route.ctx == ctx && route.ops == ops)
+                return false;
         for (size_t i = 0; i < kMaxDevices; ++i) {
             if (_devs[i].active && _devs[i].ctx == ctx && _devs[i].ops == ops) {
                 _devs[i] = {};
@@ -243,7 +298,7 @@ namespace syle {
         }
         for (size_t i = 0; i < kMaxMmioRanges; ++i) {
             const auto &e = _mmio[i];
-            if (e.active && range_contains(e.base, e.size, gpa, w)) {
+            if (e.active && !e.static_only && range_contains(e.base, e.size, gpa, w)) {
                 uint64_t staged = val;
                 if (e.ops->mmio_tx) {
                     const io_status st = e.ops->mmio_tx(e.ctx, gpa, w, wr, staged);

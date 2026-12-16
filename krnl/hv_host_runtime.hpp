@@ -199,8 +199,7 @@ namespace syle::mach::detail_rt {
     extern umach g_umach;
     extern vmm *g_vmm;
     extern umach_kernel_runtime g_rt;
-    extern hvmem *g_hvmem;
-    extern hvcpu_slot *g_hwcpus[kMaxRuntimeVcpus];
+    extern hvm *g_hvm;
 
     /* ---- krnl/hv_host_smp.cpp ---- */
     void zero_page(void *va) noexcept;

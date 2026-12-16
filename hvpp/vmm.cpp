@@ -100,7 +100,8 @@ namespace syle {
     }
 
     int64_t vmm::disable() noexcept {
-        if (_transitioning || _vm._state.busy)
+        detail::aperture_edit edit(&_vm._aperture_gate);
+        if (!edit || _transitioning || _vm._state.busy)
             return -SYLE_GUEST_EBUSY;
         if (_phase == HV_INSTANCE_EMPTY || (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
             return 0;
@@ -109,7 +110,8 @@ namespace syle {
     }
 
     int64_t vmm::shutdown() noexcept {
-        if (_transitioning || _vm._state.busy)
+        detail::aperture_edit edit(&_vm._aperture_gate);
+        if (!edit || _transitioning || _vm._state.busy)
             return -SYLE_GUEST_EBUSY;
         detail::busy_scope busy(_transitioning);
         const auto result = disable_locked();
@@ -137,7 +139,10 @@ namespace syle {
     int64_t vmm::call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
         if (!owner || owner != _vm._state.manager)
             return -SYLE_GUEST_EPERM;
-        if (_transitioning || _vm._state.busy)
+        const bool reconfigures = operation == SYLE_GUEST_CREATE || operation == SYLE_GUEST_DESTROY ||
+                                  operation == SYLE_GUEST_REAP || operation == SYLE_GUEST_STOP;
+        detail::aperture_edit edit(reconfigures ? &_vm._aperture_gate : nullptr);
+        if (!edit || _transitioning || _vm._state.busy)
             return -SYLE_GUEST_EBUSY;
         if (_phase == HV_INSTANCE_DRAINING && operation != SYLE_GUEST_STOP)
             return -SYLE_GUEST_EQUARANTINED;

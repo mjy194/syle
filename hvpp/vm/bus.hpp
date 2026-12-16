@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../support/aperture_gate.hpp"
 #include "devices/dev_ops.hpp"
 
 namespace syle {
@@ -40,6 +41,10 @@ namespace syle {
             [[nodiscard]] bool unregister_pio(uint16_t base, uint32_t size, const void *ctx) noexcept;
 
             [[nodiscard]] bool register_mmio(uint64_t base, uint64_t size, void *ctx, const dev_ops *ops) noexcept;
+            // Explicit emulated device only; not visible through legacy mmio().
+            // Context and ops stay resident until deregistration or successful close.
+            [[nodiscard]] bool register_static_mmio(uint64_t base, uint64_t size, void *ctx,
+                                                   const dev_ops *ops) noexcept;
             [[nodiscard]] bool unregister_mmio(uint64_t base, uint64_t size, const void *ctx) noexcept;
 
             [[nodiscard]] bool register_pci(uint8_t dev, void *ctx, const dev_ops *ops) noexcept;
@@ -53,6 +58,9 @@ namespace syle {
              * owned routes) for retry/quarantine. Closed devices have their owned
              * PIO/MMIO/PCI routes removed; once all close, route-only entries clear. */
             [[nodiscard]] bool try_close_all() noexcept {
+                detail::aperture_edit edit(_aperture);
+                if (!edit)
+                    return false;
                 bool all_ok = true;
                 for (size_t i = 0; i < kMaxDevices; ++i) {
                     if (!_devs[i].active)
@@ -120,7 +128,7 @@ namespace syle {
             struct mmio_entry {
                     uint64_t base{};
                     uint64_t size{};
-                    bool active{};
+                    bool active{}, static_only{};
                     void *ctx{};
                     const dev_ops *ops{};
             };
@@ -140,10 +148,17 @@ namespace syle {
             friend struct vm_detail::bus_binding;
             friend class vcpu;
             friend class vm;
+            constexpr explicit bus(detail::aperture_gate &aperture) noexcept : _aperture(&aperture) {}
+
+            [[nodiscard]] bool register_mmio_impl(uint64_t base, uint64_t size, void *ctx,
+                                                 const dev_ops *ops, bool static_only) noexcept;
+            [[nodiscard]] const mmio_entry *static_mmio_route(uint64_t gpa, uint8_t width) const noexcept;
+
             struct exit_request;
             void retire_device_exit(exit_request &) noexcept;
             exit_dispatcher *_exit_dispatch{};
             const vm_detail::bus_binding *_binding{};
+            detail::aperture_gate *_aperture{};
             pio_entry _pio[kMaxPioRanges]{};
             mmio_entry _mmio[kMaxMmioRanges]{};
             pci_entry _pci[kMaxPciDevs]{};
