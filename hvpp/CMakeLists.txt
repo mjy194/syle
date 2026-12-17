@@ -3,7 +3,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hvdev.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hvmem.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/native/kvm_detect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/native/pci_pt_hw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/svm/svm_backend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/svm/svm_nested_engine.cpp

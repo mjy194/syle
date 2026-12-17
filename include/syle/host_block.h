@@ -5,9 +5,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Exclusive synchronous storage. Success of flush means stable backing;
- * failure may follow partial I/O and poisons the entire device. No callback
- * may reenter, mutate queue metadata, or resume the guest. */
+/* Exclusive synchronous storage. Flush means stable backing in persistent
+ * mode, and coherence in RAM for the binding lifetime in volatile mode.
+ * A transport failure may follow partial I/O. No callback may reenter,
+ * mutate queue metadata, or resume the guest. */
 /* Optional contiguous transfer window owned exclusively by the backing store. */
 #ifdef SYLE_WINDOWS_GUEST
 #define VRW_BATCH_SECTORS 128u
@@ -64,8 +65,8 @@ void host_block_register_boot_controller(const struct host_block_controller *);
 void host_block_clear_boot_controller(void);
 /* Snapshot of the native boot-storage controller in PCI segment 0, retained
  * across binding transfers and close. False leaves output unchanged.
- * Currently reports the native USB backend; the KVM-only legacy ATA backend
- * is outside native passthrough. This is not a complete PCI ownership map. */
+ * Reports the selected boot backend when known. This is not a complete PCI
+ * ownership map. */
 bool host_block_boot_controller(struct host_block_controller *);
 #ifdef __cplusplus
 }

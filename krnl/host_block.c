@@ -1,4 +1,5 @@
-#include "../include/syle/host_block.h"
+#include "host_block_policy.h"
+#include "memory.h"
 #include "../include/syle/host_log.h"
 #include "virtio_blk/ata_pio.h"
 #include "virtio_blk/xhci_bot.h"
@@ -16,24 +17,120 @@ void host_block_clear_boot_controller(void){
  boot_controller_snapshot=(struct host_block_controller){0};
 }
 
-bool host_block_bind(struct host_block_binding *binding){
- if(!binding||binding->close||binding->store.sectors)return false;
+/* One serialized boot binding. Page-backed sparse overlay: bounded RAM,
+ * never evicts to storage, and is independent of a movable binding struct. */
+#define OVERLAY_PAGES 4096u
+#define OVERLAY_SLOT_BITS 13u
+#define OVERLAY_SLOTS (1u << OVERLAY_SLOT_BITS)
+_Static_assert(OVERLAY_SLOTS == 2u * OVERLAY_PAGES,"overlay hash capacity");
+static bool (*selected_close)(void);
+static bool closing,native_closed;
+struct overlay_slot { uint64_t key, pa; uint8_t present; };
+static struct {
+ struct vrw_store raw;
+ unsigned pages;
+ struct overlay_slot slots[OVERLAY_SLOTS];
+} overlay;
+
+static struct overlay_slot *overlay_lookup(uint64_t lba){
+ const uint64_t key=(lba >> 3)+1u;
+ unsigned index=(unsigned)((key*UINT64_C(11400714819323198485)) >> (64u-OVERLAY_SLOT_BITS));
+ while(overlay.slots[index].key && overlay.slots[index].key!=key)
+  index=(index+1u)&(OVERLAY_SLOTS-1u);
+ return &overlay.slots[index];
+}
+static void sector_copy(uint8_t *out,const uint8_t *in){
+ for(unsigned i=0;i<512u;i++)out[i]=in[i];
+}
+static bool overlay_read(void *ctx,uint64_t lba,uint8_t out[512]){
+ if(ctx!=&overlay||!selected_close||closing||!out||lba>=overlay.raw.sectors)return false;
+ const struct overlay_slot *slot=overlay_lookup(lba);
+ const unsigned at=(unsigned)(lba&7u);
+ if(!(slot->present&(1u<<at)))return overlay.raw.read(overlay.raw.ctx,lba,out);
+ const uint8_t *page=paging_phys_to_virt(slot->pa);
+ if(!page)return false;
+ sector_copy(out,page+512u*at);return true;
+}
+static bool overlay_write(void *ctx,uint64_t lba,const uint8_t in[512]){
+ if(ctx!=&overlay||!selected_close||closing||!in||lba>=overlay.raw.sectors)return false;
+ struct overlay_slot *slot=overlay_lookup(lba);
+ const unsigned at=(unsigned)(lba&7u);
+ if(!slot->pa){
+  if(overlay.pages==OVERLAY_PAGES)return false;
+  const uint64_t pa=pmm_alloc_page();
+  if(!pa)return false;
+  slot->pa=pa;
+  slot->key=(lba>>3)+1u;
+  ++overlay.pages;
+ }
+ uint8_t *page=paging_phys_to_virt(slot->pa);
+ if(!page)return false;
+ sector_copy(page+512u*at,in);
+ slot->present|=(uint8_t)(1u<<at);return true;
+}
+static bool overlay_flush(void *ctx){
+ /* Writes are already visible in RAM; this mode makes no durability promise. */
+ return ctx==&overlay&&selected_close&&!closing;
+}
+static bool close_selected(void){
+ if(!selected_close)return true;
+ closing=true;
+ if(!native_closed){
+  if(!selected_close())return false;
+  native_closed=true;
+ }
+ for(unsigned i=0;i<OVERLAY_SLOTS;i++){
+  struct overlay_slot *slot=&overlay.slots[i];
+  if(slot->pa){
+   if(!pmm_free_page(slot->pa))return false;
+   *slot=(struct overlay_slot){0};
+   --overlay.pages;
+  }
+ }
+ overlay.raw=(struct vrw_store){0};
+ selected_close=0;closing=false;native_closed=false;
+ return true;
+}
+
+bool host_block_bind_selected(struct host_block_binding *binding,const struct host_block_policy *policy){
+ if(!binding||binding->close||binding->store.sectors||binding->pending||binding->servicing||selected_close||
+    !host_block_policy_valid(policy))
+  return false;
  struct host_block_binding next={0};
- if(syle_ata_bind(&next.store))next.close=syle_ata_close;
- else{
-  next.store=(struct vrw_store){0};
-  if(!syle_xhci_bind(&next.store))return false;
+ if(policy->transport==HOST_BLOCK_ATA){
+  if(!syle_ata_bind(&next.store,policy))return false;
+  next.close=syle_ata_close;
+  struct host_block_controller controller={0,5,0};
+  host_block_register_boot_controller(&controller);
+ }else{
+  if(!syle_xhci_bind(&next.store,policy))return false;
   struct host_block_controller controller;
   if(syle_xhci_bound_bdf(&controller.bus,&controller.device,&controller.function))
    host_block_register_boot_controller(&controller);
   next.close=syle_xhci_close;next.usb=true;next.service=syle_xhci_service;
  }
+ selected_close=next.close;next.close=close_selected;
+ if(!policy->persistent){
+  overlay.raw=next.store;
+  next.store=(struct vrw_store){&overlay,next.store.sectors,overlay_read,overlay_write,overlay_flush,0};
+ }
  *binding=next;return true;
+}
+
+bool host_block_bind(struct host_block_binding *binding){
+ static const struct host_block_policy policy={
+  SYLE_PLATFORM_BLOCK_TRANSPORT,SYLE_PLATFORM_BLOCK_VIEW,
+  SYLE_PLATFORM_BLOCK_BDF,SYLE_PLATFORM_BLOCK_PORT,SYLE_PLATFORM_BLOCK_SECTORS,
+  SYLE_PLATFORM_BLOCK_FIRST,SYLE_PLATFORM_BLOCK_COUNT,
+  SYLE_PLATFORM_BLOCK_GPT_LO,SYLE_PLATFORM_BLOCK_GPT_HI,SYLE_PLATFORM_BLOCK_PERSIST
+ };
+ return host_block_bind_selected(binding,&policy);
 }
 bool host_block_take(struct host_block_binding *destination,struct host_block_binding *source){
  if(!destination||!source||destination==source||
     destination->close||destination->store.sectors||destination->pending||destination->servicing||
-    !source->close||!source->store.sectors||source->pending||source->servicing)return false;
+    !source->close||!source->store.sectors||source->pending||source->servicing||
+    (source->close==close_selected&&closing))return false;
  *destination=*source;*source=(struct host_block_binding){0};return true;
 }
 bool host_block_close(struct host_block_binding *binding){
@@ -44,7 +141,7 @@ bool host_block_close(struct host_block_binding *binding){
 }
 enum host_block_progress host_block_service(struct host_block_binding *binding,void (*work)(void*),void *context){
  if(!binding||!binding->close||!binding->service||binding->servicing||
-    (binding->pending&&work)||(!work&&context))return HOST_BLOCK_REJECTED;
+    (binding->close==close_selected&&closing)||(binding->pending&&work)||(!work&&context))return HOST_BLOCK_REJECTED;
  if(!binding->pending&&!work)return HOST_BLOCK_DONE;
  binding->servicing=true;
  bool done=binding->service(work,context);

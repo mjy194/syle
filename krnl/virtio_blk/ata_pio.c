@@ -1,10 +1,7 @@
 #include "ata_pio.h"
-#ifndef SYLE_PERSISTENT_KVM_FIXTURE
-#error "Scoped persistent KVM fixture required"
-#endif
-extern bool fwb_kvm_environment(void);
+#include "ata_identify.h"
 static struct vrw_batch batch;
-static bool ready,failed;static uint64_t sectors;
+static bool ready,failed,direct_writes;static uint64_t sectors;
 static uint8_t in8(uint16_t p){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p):"memory");return v;}
 static uint16_t in16(uint16_t p){uint16_t v;__asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p):"memory");return v;}
 static void out8(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p):"memory");}
@@ -42,6 +39,7 @@ static bool read_sector(void*x,uint64_t lba,uint8_t b[512]){
  delay();return wait(false);
 }
 static bool write_sector(void*x,uint64_t lba,const uint8_t b[512]){
+ if(!direct_writes)return false;
 #ifdef SYLE_WINDOWS_GUEST
  if(dma_port)return dma_transfer(x,true,lba,1,(uint8_t*)b);
 #endif
@@ -54,25 +52,28 @@ static bool write_sector(void*x,uint64_t lba,const uint8_t b[512]){
  * never exceeds the negotiated block, including a short final block. */
 static bool transfer(void *ctx,bool write,uint64_t lba,unsigned count,uint8_t *data){
  (void)ctx;
+ if(write&&!direct_writes)return false;
  if(!data||count>batch.sectors||!command(lba,count,write?0xc5:0xc4))return bad();
  unsigned words=count*256;
  if(write)__asm__ volatile("cld; rep outsw":"+S"(data),"+c"(words):"d"((uint16_t)0x1f0):"memory","cc");
  else __asm__ volatile("cld; rep insw":"+D"(data),"+c"(words):"d"((uint16_t)0x1f0):"memory","cc");
  delay();return wait(false);
 }
-static bool flush(void*x){(void)x;if(!ready||failed||!wait(false))return bad();out8(0x1f7,0xe7);delay();return wait(false);}
-bool syle_ata_bind(struct vrw_store*out){
- if(!out||ready||failed||!fwb_kvm_environment()||pci_read(0)!=0x70108086||(pci_read(8)&0xffffff00)!=0x01018000)return bad();
+static bool flush(void*x){(void)x;if(!direct_writes)return false;if(!ready||failed||!wait(false))return bad();out8(0x1f7,0xe7);delay();return wait(false);}
+bool syle_ata_bind(struct vrw_store*out,const struct host_block_policy *policy){
+ if(!out||ready||failed||!host_block_policy_valid(policy)||policy->transport!=HOST_BLOCK_ATA)return false;
+ if(pci_read(0)!=0x70108086||(pci_read(8)&0xffffff00)!=0x01018000)return bad();
  uint32_t c=pci_read(4)&65535;pci_write(4,(c&~4u)|0x401);if((pci_read(4)&0x405)!=0x401)return bad();
  uint32_t timing=pci_read(0x40);pci_write(0x40,timing|0x80008000u);if((pci_read(0x40)&0x80008000u)!=0x80008000u)return bad();
  out8(0x3f6,2);out8(0x1f6,0xa0);delay();out8(0x1f2,0);out8(0x1f3,0);out8(0x1f4,0);out8(0x1f5,0);out8(0x1f7,0xec);delay();if(!wait(true))return false;
  uint16_t id[256];for(unsigned i=0;i<256;i++)id[i]=in16(0x1f0);delay();if(!wait(false))return false;
  static const char serial[21]="SYLE-PERSIST-0001   ";
  for(unsigned i=0;i<20;i++){uint8_t v=(uint8_t)(id[10+i/2]>>((i&1)?0:8));if(v!=(uint8_t)serial[i])return bad();}
+ if(!ata_identify_logical_512(id))return bad();
  sectors=(uint64_t)id[60]|((uint64_t)id[61]<<16);
  if((id[83]&(1u<<10))&&sectors!=((uint64_t)id[100]|((uint64_t)id[101]<<16)|
     ((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48)))return bad();
- if(!sectors||sectors>0x0fffffff||!(id[49]&512)||(id[83]&0xc000)!=0x4000||!(id[83]&0x1000))return bad();
+ if(sectors!=policy->expected_sectors||sectors>0x0fffffff||!(id[49]&512)||(id[83]&0xc000)!=0x4000||!(id[83]&0x1000))return bad();
 #ifdef SYLE_WINDOWS_GUEST
  if(!dma_bind(id[49]))return bad();
  if(dma_port){
@@ -89,13 +90,14 @@ bool syle_ata_bind(struct vrw_store*out){
    batch.sectors=count;batch.transfer=transfer;
   }
  }
+ direct_writes=policy->persistent;
  ready=true;*out=(struct vrw_store){0,sectors,read_sector,write_sector,flush,batch.sectors?&batch:0};return true;
 }
 
 bool syle_ata_close(void){
  if(failed)return false;
  if(!ready)return true;
- if(!flush(0))return false;
+ if(direct_writes&&!flush(0))return false;
 #ifdef SYLE_WINDOWS_GUEST
  if(dma_port){
   if((in8(dma_port)&1)||(in8(dma_port+2)&1))return bad();
@@ -104,5 +106,5 @@ bool syle_ata_close(void){
   dma_port=0;
  }
 #endif
- ready=false;sectors=0;batch.sectors=0;return true;
+ ready=false;direct_writes=false;sectors=0;batch.sectors=0;return true;
 }

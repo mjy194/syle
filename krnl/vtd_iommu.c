@@ -1,10 +1,10 @@
 #include "vtd_iommu.h"
 #include "pci_dma_scope.h"
+#include "platform_policy.h"
 #include "memory.h"
 #include "paging.h"
 #include <stddef.h>
 
-extern bool fwb_kvm_environment(void);
 extern void log_text(const char *);
 extern void log_hex(uint64_t);
 
@@ -17,14 +17,27 @@ extern void log_hex(uint64_t);
 #define VTD_CCMD    0x28u
 #define VTD_FSTS    0x34u
 
-#define GSTS_ONE_SHOT_MASK 0x96ffffffu
+#define GSTS_TE  (1u << 31)
+#define GSTS_RTP (1u << 30)
+#define GSTS_AFL (1u << 28)
+#define GSTS_WBF (1u << 27)
+#define GSTS_QI  (1u << 26)
+#define GSTS_IR  (1u << 25)
+#define GSTS_CFI (1u << 23)
+#define GSTS_FOREIGN (GSTS_AFL | GSTS_QI | GSTS_IR | GSTS_WBF)
+#define GSTS_BUSY (GSTS_FOREIGN | GSTS_TE)
+/* Bits that are carried through a global command, not one-shot requests. */
+#define GCMD_KEEP (GSTS_TE | GSTS_AFL | GSTS_QI | GSTS_IR | GSTS_CFI)
 #define VTD_MAX_UNITS 4u
 /* Two roots, eight PDs, 4096 PTs, plus per-unit roots/default context and
  * at most sixteen selected buses per unit. Bound before allocating. */
 #define VTD_MAX_PAGES (2u+8u+4096u+VTD_MAX_UNITS*(2u+16u))
 
+enum vtd_root_state { ROOT_UNTOUCHED, ROOT_INSTALL_PENDING, ROOT_INSTALLED, ROOT_RESTORE_PENDING };
 struct vtd_unit {
-    bool enabled;
+    bool enabled, translation_requested;
+    enum vtd_root_state root_state;
+    uint64_t previous_root, our_root;
     volatile uint8_t *regs;
     uint64_t reg_base;
     uint32_t iro;
@@ -39,10 +52,10 @@ static struct {
     uint64_t pages[VTD_MAX_PAGES];
 } vtd;
 
-static inline uint32_t vrd32(struct vtd_unit *u, uint32_t off) {
+static inline uint32_t vrd32(const struct vtd_unit *u, uint32_t off) {
     return *(volatile uint32_t *)(u->regs + off);
 }
-static inline uint64_t vrd64(struct vtd_unit *u, uint32_t off) {
+static inline uint64_t vrd64(const struct vtd_unit *u, uint32_t off) {
     uint64_t lo = *(volatile uint32_t *)(u->regs + off);
     uint64_t hi = *(volatile uint32_t *)(u->regs + off + 4u);
     return lo | (hi << 32);
@@ -185,20 +198,49 @@ static bool vtd_wait_gsts(struct vtd_unit *u, uint32_t mask, uint32_t want) {
     return false;
 }
 
+static bool vtd_bdf_matches(const struct vtd_unit *u, uint16_t bdf) {
+    if (bdf == 0xffffu) return true;
+    for (unsigned i=0;i<u->bdf_count;i++)
+        if (u->bdfs[i] == bdf) return true;
+    return false;
+}
+
+static bool vtd_has_no_hardware_state(const struct vtd_unit *u) {
+    /* The root is untouched either before publication or after verified
+     * restore/invalidation. Anything partially installed or stopping is live. */
+    return u->root_state==ROOT_UNTOUCHED && !u->translation_requested && !u->enabled;
+}
+
+static bool vtd_translation_ready(const struct vtd_unit *u) {
+    return u->regs && u->enabled && u->translation_requested && u->root_state==ROOT_INSTALLED &&
+           (vrd32(u,VTD_GSTS)&GSTS_BUSY)==GSTS_TE && vrd64(u,VTD_RTADDR)==u->our_root;
+}
+
+static bool vtd_inv_idle(struct vtd_unit *u) {
+    const uint64_t busy = UINT64_C(1) << 63;
+    return !(vrd64(u, VTD_CCMD) & busy) && !(vrd64(u, u->iro+8u) & busy);
+}
+
 static bool vtd_inv_context_and_iotlb(struct vtd_unit *u) {
+    const uint32_t wanted = u->enabled ? GSTS_TE : 0u;
+    const uint64_t wanted_root = u->root_state==ROOT_RESTORE_PENDING ? u->previous_root : u->our_root;
+    if ((vrd32(u,VTD_GSTS)&GSTS_BUSY) != wanted || vrd64(u,VTD_RTADDR)!=wanted_root ||
+        !vtd_inv_idle(u)) return false;
     vwr64(u, VTD_CCMD, (UINT64_C(1) << 63) | (UINT64_C(1) << 61));
     bool ok = false;
     for (unsigned i = 0; i < 5000000u; i++) {
         if (!(vrd64(u, VTD_CCMD) & (UINT64_C(1) << 63))) { ok = true; break; }
         __asm__ volatile("pause" ::: "memory");
     }
-    if (!ok) return false;
+    if (!ok || (vrd32(u,VTD_GSTS)&GSTS_BUSY)!=wanted ||
+        vrd64(u,VTD_RTADDR)!=wanted_root) return false;
 
     uint32_t iotlb_off = u->iro + 8u;
     vwr64(u, iotlb_off, (UINT64_C(1) << 63) | (UINT64_C(1) << 60) |
                         (UINT64_C(1) << 58) | (UINT64_C(1) << 57));
     for (unsigned i = 0; i < 5000000u; i++) {
-        if (!(vrd64(u, iotlb_off) & (UINT64_C(1) << 63))) return true;
+        if (!(vrd64(u, iotlb_off) & (UINT64_C(1) << 63)))
+            return (vrd32(u,VTD_GSTS)&GSTS_BUSY)==wanted && vrd64(u,VTD_RTADDR)==wanted_root;
         __asm__ volatile("pause" ::: "memory");
     }
     return false;
@@ -255,36 +297,48 @@ static bool build_slpt_shared(const struct host_dma_range *ranges, size_t range_
     return true;
 }
 
+/* Read-only preflight after platform authorization, before any domain
+ * allocation, programming, or teardown. Missing nested hardware fails here. */
+static volatile uint8_t *probe_regs;
+static uint64_t probe_base;
+static bool probe_unit(uint64_t base, struct vtd_unit *u, uint64_t *cap_out) {
+    if (!base || (base & 0xfffu) || base >= (UINT64_C(1) << 52) ||
+        (probe_regs && base != probe_base)) return false;
+    /* One explicitly selected BDF, with immutable firmware scope. Retain
+     * one mapping so repeated capability gates do not create high aliases. */
+    if (!probe_regs) {
+        probe_regs = (volatile uint8_t *)paging_map_mmio(base, 4096u);
+        if (!probe_regs) return false;
+        probe_base = base;
+    }
+    u->regs = probe_regs;
+    const uint32_t version = vrd32(u,VTD_VER);
+    const uint64_t cap = vrd64(u,VTD_CAP), ecap = vrd64(u,VTD_ECAP);
+    const uint32_t iro = (uint32_t)(((ecap >> 8) & 0x3ffu) * 16u);
+    if (version == UINT32_MAX || !(version & 0xf0u) || cap == UINT64_MAX || ecap == UINT64_MAX ||
+        !(cap & ((UINT64_C(1) << 10) | (UINT64_C(1) << 9))) ||
+        !(ecap & (UINT64_C(1) << 6)) || iro < 0x40u || iro > 4096u-16u)
+        return false;
+    u->reg_base = base;
+    u->iro = iro;
+    if (cap_out) *cap_out = cap;
+    return true;
+}
+
 static bool init_one_unit(struct vtd_unit *u, uint64_t base,
                           const struct host_dma_device *devs, const uint64_t *dev_bases, unsigned count,
                           uint64_t pml4_pa, uint64_t pdpt_pa) {
-    volatile uint8_t *regs = (volatile uint8_t *)paging_map_mmio(base, 4096u);
-    if (!regs) {
-        log_text("VTD.MAP_FAIL base="); log_hex(base);
-        return false;
-    }
-    u->regs = regs;
-    u->reg_base = base;
-
-    uint64_t cap = vrd64(u, VTD_CAP);
-    uint64_t ecap = vrd64(u, VTD_ECAP);
-    u->iro = (uint32_t)(((ecap >> 8) & 0x3ffu) * 16u);
+    uint64_t cap;
+    if (!probe_unit(base,u,&cap) || (vrd32(u,VTD_GSTS) & GSTS_BUSY)) return false;
     log_text("VTD.DRHD base="); log_hex(base);
     log_text(" cap="); log_hex(cap);
-    log_text(" ecap="); log_hex(ecap);
+    log_text(" ecap="); log_hex(vrd64(u,VTD_ECAP));
 
-    bool use_4level = (cap & (UINT64_C(1) << 10)) != 0;
-    bool use_3level = (cap & (UINT64_C(1) << 9)) != 0;
-    bool has_pt = (ecap & (UINT64_C(1) << 6)) != 0;
-    if (!use_4level && !use_3level) {
-        log_text("VTD.UNSUPPORTED_SAGAW\n");
-        return false;
-    }
+    const bool use_4level = (cap & (UINT64_C(1) << 10)) != 0;
     uint64_t aw_code = use_4level ? 2u : 1u;
     uint64_t slpt_pa = use_4level ? pml4_pa : pdpt_pa;
 
     /* Unassigned devices must retain host DMA access. */
-    if (!has_pt) return false;
     uint64_t *root_tbl = 0, *ctx_pt = 0;
     uint64_t root_pa = alloc_zero_page(&root_tbl);
     uint64_t ctx_pt_pa = alloc_zero_page(&ctx_pt);
@@ -322,34 +376,35 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
 
     __asm__ volatile("mfence; wbinvd; mfence" ::: "memory");
 
-    /* Track even an enable/disable command whose completion times out. */
-    u->enabled = true;
+    /* The allocation interval was read-only with respect to the unit.
+     * Refuse any existing owners again at the first possible register write. */
     uint32_t gsts = vrd32(u, VTD_GSTS);
-    if (gsts & (1u << 31)) {
-        vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) & ~(1u << 31));
-        if (!vtd_wait_gsts(u, 1u << 31, 0)) return false;
-        gsts = vrd32(u, VTD_GSTS);
-    }
-    if (gsts & (1u << 26)) {
-        vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) & ~(1u << 26));
-        if (!vtd_wait_gsts(u, 1u << 26, 0)) return false;
-        gsts = vrd32(u, VTD_GSTS);
-    }
+    if ((gsts & GSTS_BUSY) || !vtd_inv_idle(u)) return false;
     if (cap & (UINT64_C(1) << 4)) {
-        vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) | (1u << 27));
-        if (!vtd_wait_gsts(u, 1u << 27, 0)) return false;
+        gsts = vrd32(u, VTD_GSTS);
+        if (gsts & GSTS_BUSY) return false;
+        vwr32(u, VTD_GCMD, (gsts & GCMD_KEEP) | GSTS_WBF);
+        if (!vtd_wait_gsts(u, GSTS_WBF, 0)) return false;
     }
 
-    vwr64(u, VTD_RTADDR, root_pa);
+    u->previous_root = vrd64(u, VTD_RTADDR);
     gsts = vrd32(u, VTD_GSTS);
-    vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) | (1u << 30));
-    if (!vtd_wait_gsts(u, 1u << 30, 1u << 30)) return false;
+    if (gsts & GSTS_BUSY) return false;
+    u->our_root = root_pa;
+    u->root_state = ROOT_INSTALL_PENDING;
+    vwr64(u, VTD_RTADDR, root_pa);
+    vwr32(u, VTD_GCMD, (gsts & GCMD_KEEP) | GSTS_RTP);
+    if (!vtd_wait_gsts(u, GSTS_RTP, GSTS_RTP)) return false;
+    u->root_state = ROOT_INSTALLED;
 
     if (!vtd_inv_context_and_iotlb(u)) return false;
 
     gsts = vrd32(u, VTD_GSTS);
-    vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) | (1u << 31));
-    if (!vtd_wait_gsts(u, 1u << 31, 1u << 31)) return false;
+    if ((gsts & GSTS_BUSY) || vrd64(u,VTD_RTADDR) != u->our_root) return false;
+    /* A timed-out enable request is ours to stop; an observed TES alone is not. */
+    u->translation_requested = true;
+    vwr32(u, VTD_GCMD, (gsts & GCMD_KEEP) | GSTS_TE);
+    if (!vtd_wait_gsts(u, GSTS_TE, GSTS_TE)) return false;
 
     u->enabled = true;
     log_text("VTD.ENABLED base="); log_hex(base);
@@ -358,12 +413,23 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
 }
 
 bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
-    return find_drhd_base(rsdp, bus, dev, fn) != 0;
+    if (!rsdp || !krnl_platform_vtd_authorized(bus,dev,fn)) return false;
+    const uint32_t bdf = ((uint32_t)bus<<8)|((uint32_t)dev<<3)|fn;
+    const uint32_t id = config_read(bus,dev,fn,0);
+    if ((id&0xffffu)==0xffffu || !(id&0xffffu)) return false;
+    struct vtd_unit unit={0};
+    if (!probe_unit(find_drhd_base(rsdp,bus,dev,fn),&unit,0)) return false;
+    for (unsigned i=0;i<vtd.count;i++){
+        const struct vtd_unit *own=&vtd.units[i];
+        if (own->reg_base==unit.reg_base && vtd_bdf_matches(own,(uint16_t)bdf))
+            return vtd_translation_ready(own);
+    }
+    return !vtd.count && !vtd.page_count && !(vrd32(&unit,VTD_GSTS)&GSTS_BUSY);
 }
 
 bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
                           unsigned count, const struct host_dma_range *ranges, size_t range_count) {
-    if (vtd.count || vtd.page_count || !acpi_rsdp || !devs || !count || count > 16u || !dma_ranges_valid(ranges, range_count) || fwb_kvm_environment())
+    if (vtd.count || vtd.page_count || !acpi_rsdp || !devs || !count || count > 16u || !dma_ranges_valid(ranges, range_count))
         return false;
 
     uint64_t dev_bases[16];
@@ -371,6 +437,7 @@ bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
     unsigned unique_count = 0;
 
     for (unsigned i = 0; i < count; i++) {
+        if (!host_dma_device_supported(acpi_rsdp,devs[i].bus,devs[i].dev,devs[i].fn)) return false;
         uint64_t b = find_drhd_base(acpi_rsdp, devs[i].bus, devs[i].dev, devs[i].fn);
         dev_bases[i] = b;
         if (!b) return false;
@@ -406,17 +473,47 @@ bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
     return vtd.count > 0;
 }
 
+/* Unwind only writes this invocation actually issued. A late preflight
+ * rejection has no owned hardware state. An unfinished root transition or
+ * unexpected owner holds the software pages for a retry instead of freeing. */
+static bool drop_owned_unit(struct vtd_unit *u) {
+    if (u->root_state == ROOT_UNTOUCHED) return vtd_has_no_hardware_state(u);
+    if (!u->regs) return false;
+    const uint64_t expected = u->root_state == ROOT_RESTORE_PENDING ?
+                              u->previous_root : u->our_root;
+    uint32_t gsts = vrd32(u,VTD_GSTS);
+    if ((gsts & GSTS_FOREIGN) || vrd64(u,VTD_RTADDR) != expected) return false;
+    if (u->translation_requested) {
+        vwr32(u,VTD_GCMD,(gsts & GCMD_KEEP) & ~GSTS_TE);
+        if (!vtd_wait_gsts(u,GSTS_TE,0)) return false;
+        u->translation_requested = false;
+        u->enabled = false;
+    } else if (gsts & GSTS_TE) return false;
+
+    if (u->root_state == ROOT_INSTALL_PENDING) {
+        if (!vtd_wait_gsts(u,GSTS_RTP,GSTS_RTP)) return false;
+        u->root_state = ROOT_INSTALLED;
+    }
+    if (u->root_state == ROOT_INSTALLED) {
+        if (!vtd_inv_idle(u) || vrd64(u,VTD_RTADDR) != u->our_root) return false;
+        gsts = vrd32(u,VTD_GSTS);
+        if (gsts & GSTS_BUSY) return false;
+        u->root_state = ROOT_RESTORE_PENDING;
+        vwr64(u,VTD_RTADDR,u->previous_root);
+        vwr32(u,VTD_GCMD,(gsts & GCMD_KEEP) | GSTS_RTP);
+    }
+    if (!vtd_wait_gsts(u,GSTS_RTP,GSTS_RTP) ||
+        (vrd32(u,VTD_GSTS) & GSTS_BUSY) || vrd64(u,VTD_RTADDR) != u->previous_root ||
+        !vtd_inv_context_and_iotlb(u))
+        return false;
+    u->root_state = ROOT_UNTOUCHED;
+    return true;
+}
+
 bool host_dma_disable(void) {
     bool stopped = true;
-    for (unsigned i = 0; i < vtd.count; i++) {
-        struct vtd_unit *u = &vtd.units[i];
-        if (!u->enabled) continue;
-        if (!u->regs) { stopped = false; continue; }
-        uint32_t gsts = vrd32(u, VTD_GSTS);
-        vwr32(u, VTD_GCMD, (gsts & GSTS_ONE_SHOT_MASK) & ~(1u << 31));
-        if (!vtd_wait_gsts(u, 1u << 31, 0)) { stopped = false; continue; }
-        u->enabled = false;
-    }
+    for (unsigned i = 0; i < vtd.count; i++)
+        if (!drop_owned_unit(&vtd.units[i])) stopped = false;
     if (!stopped) return false;
     if (!release_pages()) return false;
     vtd.count = 0;
@@ -445,18 +542,11 @@ void host_dma_log_status(void) {
 }
 
 bool host_dma_flush_iotlb(uint16_t bdf) {
-    for (unsigned i = 0; i < vtd.count; i++) {
+    for (unsigned i=0;i<vtd.count;i++){
         struct vtd_unit *u = &vtd.units[i];
-        if (!u->enabled)
-            continue;
-        bool match = (bdf == 0xffffu);
-        for (unsigned j = 0; !match && j < u->bdf_count; j++) {
-            if (u->bdfs[j] == bdf)
-                match = true;
-        }
-        if (!match)
-            continue;
-        if (!u->regs || !vtd_inv_context_and_iotlb(u))
+        if (!vtd_bdf_matches(u,bdf)) continue;
+        if (vtd_has_no_hardware_state(u)) continue;
+        if (!vtd_translation_ready(u) || !vtd_inv_context_and_iotlb(u))
             return false;
     }
     return true;

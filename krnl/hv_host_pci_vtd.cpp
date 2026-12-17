@@ -1,4 +1,5 @@
 #include "hv_host_runtime.hpp"
+#include "platform_policy.h"
 #include "../hvpp/hv/hvdev.hpp"
 
 #include <new>
@@ -466,7 +467,9 @@ namespace syle::mach::detail_rt {
 
         bool krnl_iommu_map_dma(void *, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size,
                                 unsigned perms) noexcept {
-            if (size == 0u || perms == 0u || g_rt.acpi_rsdp == 0u)
+            if (size == 0u || perms == 0u ||
+                !host_dma_device_supported(g_rt.acpi_rsdp, static_cast<uint8_t>(bdf >> 8),
+                    static_cast<uint8_t>((bdf >> 3) & 31u), static_cast<uint8_t>(bdf & 7u)))
                 return false;
             host_dma_range ranges[2]{};
             const size_t range_count = krnl_collect_dma_ram_ranges(ranges);
@@ -529,18 +532,22 @@ namespace syle::mach::detail_rt {
                     break;
                 }
             }
-            if (!host_dma_flush_iotlb(bdf))
-                return false;
             if (match == g_krnl_dma_bdf_count) {
                 if (g_krnl_dma_bdf_count == 0u && host_dma_active())
-                    return host_dma_disable();
-                return true;
+                    return krnl_pt_bdf_is_quiesced(bdf) && host_dma_disable();
+                return host_dma_flush_iotlb(bdf);
             }
             if (g_krnl_dma_bdfs[match].mappings > 1u) {
+                if (!host_dma_flush_iotlb(bdf))
+                    return false;
                 --g_krnl_dma_bdfs[match].mappings;
                 return true;
             }
-            /* Removing the final span for bdf: synchronize hardware VT-d domain strictly. */
+            /* Final removal uses the quiesced teardown, including its cache
+             * invalidation. It may be retrying after translation already
+             * stopped, when a normal live-domain flush must not succeed. */
+            if (!krnl_pt_bdf_is_quiesced(bdf))
+                return false;
             if (g_krnl_dma_bdf_count == 1u) {
                 if (host_dma_active() && !host_dma_disable())
                     return false;
@@ -729,7 +736,12 @@ namespace syle::mach::detail_rt {
                     if (quiesced)
                         krnl_pt_free_host_vecs(vec_base_idx, req_irqs);
                     const bool withdrew = krnl_withdraw_slot_guest_bars(slot);
-                    if (!withdrew || !quiesced || slot.dma_span_count > 0u || slot.get().dma_mapping_count() > 0u ||
+                    /* An enable that failed before publishing a DMA span may
+                     * still own a root transition. Do not forget that lease. */
+                    const bool no_unpublished_dma = g_krnl_dma_bdf_count != 0u || !host_dma_active() ||
+                        (quiesced && host_dma_disable());
+                    if (!withdrew || !quiesced || !no_unpublished_dma ||
+                        slot.dma_span_count > 0u || slot.get().dma_mapping_count() > 0u ||
                         slot.get().iommu_quarantined() || !krnl_restore_msix_table(slot) ||
                         !krnl_finish_slot_guest_bars(slot, true)) {
                         slot.bdf = bdf;
@@ -779,6 +791,8 @@ namespace syle::mach::detail_rt {
             /* Never clear rollback_pending if hvdev still retains any DMA mapping or quarantine. */
             if (slot.get().dma_mapping_count() != 0u || slot.get().iommu_quarantined())
                 return free_rc::retry;
+            if (g_krnl_dma_bdf_count == 0u && host_dma_active() && !host_dma_disable())
+                return free_rc::retry;
             if (!host_dma_flush_iotlb(bdf))
                 return free_rc::retry;
             if (!krnl_restore_msix_table(slot) || !krnl_finish_slot_guest_bars(slot, false))
@@ -803,6 +817,11 @@ namespace syle::mach::detail_rt {
     }
 
     iommu_ops krnl_host_iommu_ops() noexcept {
+        constexpr unsigned bdf = SYLE_PLATFORM_IOMMU_BDF;
+        if (bdf > 0xffffu || !host_dma_device_supported(g_rt.acpi_rsdp,
+            static_cast<uint8_t>(bdf >> 8), static_cast<uint8_t>((bdf >> 3) & 31u),
+            static_cast<uint8_t>(bdf & 7u)))
+            return {};
         return {nullptr, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
     }
 

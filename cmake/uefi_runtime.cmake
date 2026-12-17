@@ -44,11 +44,6 @@ target_compile_definitions(syle_machine INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_UEFI_ROM_EMBEDDED>")
 
 set_property(SOURCE
-    ${kernel}/virtio_blk/ata_pio.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SYLE_PERSISTENT_KVM_FIXTURE)
-
-set_property(SOURCE
     ${kernel}/main.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_GRAPHICS

@@ -34,7 +34,9 @@ bool host_dma_active(void);
 void host_dma_log_status(void);
 /* Invalidate context cache and IOTLB on active DRHD unit(s) owning packed
  * segment-0 BDF ((bus<<8)|(dev<<3)|fn), or 0xffffu for all active units.
- * Returns true if no active unit owns bdf or invalidation completes. */
+ * Returns true if no matching unit has hardware state, or every matching
+ * active owner completes invalidation. A pending or unverified owner returns
+ * false; verified teardown may be retried separately. */
 bool host_dma_flush_iotlb(uint16_t bdf);
 #ifdef __cplusplus
 }

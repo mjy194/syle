@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "../virtio_blk/xhci_bot.h"
+#include "../virtio_blk/ata_pio.h"
+#include "../memory.h"
 #include "../../include/syle/host_log.h"
 static unsigned checkpoints,failure_checkpoints,failure_reports;
 static bool checkpoint_ok;
@@ -41,10 +43,73 @@ bool syle_xhci_service(void (*fn)(void*),void *context){
  if(service_done&&saved_work){saved_work(saved_context);saved_work=0;saved_context=0;}
  return !saved_work;
 }
-bool syle_ata_bind(struct vrw_store*s){ata_calls++;s->sectors=11;return ata_ok;}
-bool syle_xhci_bind(struct vrw_store*s){usb_calls++;assert(!s->sectors);s->sectors=22;return usb_ok;}
+static const struct host_block_policy ata={
+ .transport=HOST_BLOCK_ATA,.view=HOST_BLOCK_WHOLE,.bdf=0x28,.expected_sectors=11,.persistent=true,
+};
+static const struct host_block_policy usb={
+ .transport=HOST_BLOCK_XHCI,.view=HOST_BLOCK_WHOLE,.bdf=0x7fe,.port=2,.expected_sectors=22,
+ .gpt_id_lo=1,.persistent=true,
+};
+static unsigned raw_reads,raw_writes,raw_flushes,pages_live;
+static uint8_t pages[4][4096];
+static bool page_used[4];
+uint64_t pmm_alloc_page(void){
+ for(unsigned i=0;i<4;i++)if(!page_used[i]){page_used[i]=true;++pages_live;return (i+1u)*4096u;}
+ return 0;
+}
+int pmm_free_page(uint64_t pa){
+ assert(pa>=4096&&pa<=sizeof pages&&pa%4096==0&&page_used[pa/4096-1]);
+ page_used[pa/4096-1]=false;--pages_live;return 1;
+}
+void *paging_phys_to_virt(uint64_t pa){
+ assert(pa>=4096&&pa<=sizeof pages&&pa%4096==0&&page_used[pa/4096-1]);
+ return pages[pa/4096-1];
+}
+static bool raw_read(void *ctx,uint64_t lba,uint8_t out[512]){
+ assert(!ctx);++raw_reads;memset(out,(int)lba,512);return true;
+}
+static bool raw_write(void *ctx,uint64_t lba,const uint8_t in[512]){
+ assert(!ctx&&lba<22u&&in[511]==0x90);++raw_writes;return true;
+}
+static bool raw_flush(void *ctx){assert(!ctx);++raw_flushes;return true;}
+static struct vrw_batch raw_batch={.sectors=2};
+
+bool syle_ata_bind(struct vrw_store*s,const struct host_block_policy *p){
+ assert(p->transport==HOST_BLOCK_ATA);ata_calls++;
+ if(!ata_ok)return false;
+ *s=(struct vrw_store){0,11,raw_read,raw_write,raw_flush,&raw_batch};
+ return true;
+}
+bool syle_xhci_bind(struct vrw_store*s,const struct host_block_policy *p){
+ assert(p->transport==HOST_BLOCK_XHCI&&p->bdf==usb.bdf&&p->port==usb.port);
+ usb_calls++;assert(!s->sectors);
+ if(!usb_ok)return false;
+ *s=(struct vrw_store){0,22,raw_read,raw_write,raw_flush,&raw_batch};
+ return true;
+}
 bool syle_ata_close(void){closes++;ata_closes++;return close_ok;}
 bool syle_xhci_close(void){closes++;usb_closes++;return close_ok;}
+
+static void check_volatile(struct host_block_policy selection){
+ struct host_block_binding b={0},moved={0};
+ selection.persistent=false;
+ const unsigned r=raw_reads,w=raw_writes,f=raw_flushes;
+ assert(host_block_bind_selected(&b,&selection)&&!b.store.batch&&!pages_live);
+ uint8_t buf[512];
+ assert(b.store.read(b.store.ctx,1,buf)&&buf[511]==1&&raw_reads==r+1);
+ memset(buf,0x90,sizeof buf);
+ assert(b.store.write(b.store.ctx,1,buf)&&b.store.write(b.store.ctx,9,buf)&&pages_live==2);
+ assert(host_block_take(&moved,&b));
+ assert(moved.store.flush(moved.store.ctx)&&raw_flushes==f);
+ assert(moved.store.read(moved.store.ctx,9,buf)&&buf[511]==0x90);
+ assert(moved.store.read(moved.store.ctx,1,buf)&&buf[511]==0x90&&raw_reads==r+1);
+ assert(moved.store.read(moved.store.ctx,2,buf)&&buf[511]==2&&raw_reads==r+2);
+ assert(!moved.store.read(moved.store.ctx,moved.store.sectors,buf));
+ assert(raw_writes==w&&host_block_close(&moved)&&!pages_live);
+ assert(host_block_bind_selected(&b,&selection));
+ assert(b.store.read(b.store.ctx,1,buf)&&buf[511]==1&&raw_reads==r+3);
+ assert(host_block_close(&b)&&raw_writes==w&&raw_flushes==f);
+}
 int main(void){
  struct host_block_controller controller={1,2,3};
  assert(!host_block_boot_controller(0)&&!controller_queries);
@@ -64,10 +129,14 @@ int main(void){
  struct host_block_binding binding={0};
  assert(!host_block_bind(0)&&!host_block_close(0));
  assert(host_block_close(&binding)&&!closes);
- assert(!host_block_bind(&binding)&&ata_calls==1&&usb_calls==1);
+ assert(!host_block_bind(&binding)&&!ata_calls&&!usb_calls);
+ assert(!host_block_bind_selected(&binding,&ata)&&ata_calls==1&&!usb_calls);
  assert(!binding.store.sectors&&!binding.close&&!binding.usb);
- ata_ok=true;assert(host_block_bind(&binding)&&binding.store.sectors==11&&!binding.usb);
- assert(!host_block_bind(&binding)&&ata_calls==2&&usb_calls==1);
+ ata_ok=true;assert(host_block_bind_selected(&binding,&ata)&&binding.store.sectors==11&&!binding.usb);
+ assert(!host_block_bind_selected(&binding,&usb)&&ata_calls==2&&!usb_calls);
+ uint8_t written[512];memset(written,0x90,sizeof written);
+ assert(binding.store.batch==&raw_batch&&binding.store.write(binding.store.ctx,1,written)&&
+        binding.store.flush(binding.store.ctx)&&raw_writes==1&&raw_flushes==1);
  assert(host_block_service(&binding,work,&binding)==HOST_BLOCK_REJECTED&&!services);
  uint64_t count=123;
  host_block_report_cost(&binding,7,8);
@@ -79,7 +148,7 @@ int main(void){
  assert(host_block_close(&binding)&&closes==2);
  assert(ata_closes==2&&!usb_closes);
  ata_ok=false;usb_ok=true;queries=controller_queries;
- assert(host_block_bind(&binding)&&binding.usb&&binding.store.sectors==22&&controller_queries==queries+1);
+ assert(host_block_bind_selected(&binding,&usb)&&binding.usb&&binding.store.sectors==22&&controller_queries==queries+1);
  controller_ready=false; /* Closing the native driver may invalidate the live BDF. */
  queries=controller_queries;
  assert(host_block_boot_controller(&controller)&&controller_queries==queries);
@@ -135,5 +204,7 @@ int main(void){
  host_block_report_cost(active,9,10);
  assert(samples==USB_BOT_OPERATIONS&&!host_block_write_commands(active,&count));
  host_block_report_failure(active);assert(failure_reports==1);
- puts("host block: bind/close retry, deferred continuation, duplicate/reentrant rejection and drain-before-close PASS");
+ ata_ok=true;usb_ok=true;
+ check_volatile(ata);check_volatile(usb);
+ puts("host block: explicit selection, read-after-write overlay, persistent mock, bind/close and continuation PASS");
 }

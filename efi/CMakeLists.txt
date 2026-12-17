@@ -60,13 +60,14 @@ else()
         ${kernel}/hv_host_mach.cpp ${kernel}/hv_host_smp.cpp ${kernel}/hv_host_mem.cpp ${kernel}/hv_host_devs.cpp
         ${kernel}/hv_host_pci_vtd.cpp ${kernel}/hv_host_nested.cpp
         ${kernel}/ring3.c ${kernel}/arch/x86_64/user.S ${kernel}/user_elf.c)
-    set_property(SOURCE ${kernel}/virtio_blk/ata_pio.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_PERSISTENT_KVM_FIXTURE)
     target_sources(syle_manager PRIVATE ${manager}/main.S)
     set_target_properties(syle_kernel PROPERTIES OUTPUT_NAME krnl.elf RUNTIME_OUTPUT_DIRECTORY "${esp}/syle")
     set_target_properties(syle_manager PROPERTIES OUTPUT_NAME mgmt.elf RUNTIME_OUTPUT_DIRECTORY "${esp}/syle")
     configure_file("${boot}/boot.cfg" "${esp}/syle/boot.cfg" COPYONLY)
     set(efi_image "${esp}/EFI/BOOT/BOOTX64.EFI")
 endif()
+
+include("${syle_root}/cmake/krnl_policy.cmake")
 
 syle_check_freestanding(syle_kernel)
 syle_check_freestanding(syle_manager)

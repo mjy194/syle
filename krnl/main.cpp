@@ -11,6 +11,7 @@ extern "C" {
 #include "ring3.h"
 #include "memory.h"
 #include "paging.h"
+#include "platform_policy.h"
 #ifdef SMP_TEST
 #include "smp.h"
 #endif
@@ -65,8 +66,9 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     paging_init(boot);
 #ifdef SYLE_EARLY_STORAGE_LOG
     crash_boot=boot;
-    firmware_early_storage();
 #endif
+    if (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE)
+        firmware_early_storage();
 #ifdef SYLE_FIRMWARE_PROBE
 #ifdef SYLE_FIRMWARE_DISK
     if(!firmware_disk_bind(paging_phys_to_virt(boot->user_image.base),(size_t)boot->user_image.size))panic("INVALID FIRMWARE DISK");

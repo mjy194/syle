@@ -1,6 +1,8 @@
 #include "xhci_bot.h"
+#include "block_view.h"
 #include "write_window.h"
 #include "usb_task.h"
+#include "usb_transfer_contract.h"
 static uint64_t usb_deadline, usb_yield_ticks;
 static bool writing_checkpoint;
 enum write_origin { WRITE_REQUEST, FLUSH_DRAIN, READ_DRAIN };
@@ -16,7 +18,6 @@ void syle_xhci_take_cost(enum usb_bot_operation op, struct usb_bot_cost *out) {
 #include <stddef.h>
 #include <stdint.h>
 
-extern bool fwb_kvm_environment(void);
 extern void log_text(const char *);
 extern void log_hex(uint64_t);
 extern uint64_t krnl_log_base(void);
@@ -26,7 +27,10 @@ extern const char *krnl_log_buffer(size_t *len_out);
 #define XHCI_DATA_PAGES ((VRW_BATCH_SECTORS * 512u + 4095u) / 4096u)
 
 /* TRB types */
+#define TRB_ISP           (1u << 2)
 #define TRB_CHAIN         (1u << 4)
+#define TRB_IOC           (1u << 5)
+#define TRB_EVT_DATA      (1u << 2)
 #define TRB_NORMAL        1u
 #define TRB_SETUP         2u
 #define TRB_DATA          3u
@@ -39,10 +43,6 @@ extern const char *krnl_log_buffer(size_t *len_out);
 #define TRB_EVAL_CTX     13u
 #define TRB_XFER_EVT     32u
 #define TRB_CMD_EVT      33u
-
-/* Completion codes */
-#define CC_SUCCESS       1u
-#define CC_SHORT_PKT    13u
 
 struct xhci_trb {
     uint32_t p0;
@@ -69,6 +69,7 @@ static struct vrw_batch xhci_batch;
 static struct {
     bool ready;
     bool failed;
+    bool direct_writes;
     uint8_t bus, dev, fn;
     volatile uint8_t *cap;
     volatile uint8_t *op;
@@ -321,9 +322,16 @@ struct data_event_trace {
     uint64_t trb_pa, empty_tsc, seen_tsc;
 };
 
-static bool wait_event(uint32_t want_type, uint32_t *out_cc,
-                       uint32_t *out_slot, uint32_t *out_rem,
-                       struct data_event_trace *trace) {
+static uint64_t ring_trb_pa(const struct xhci_ring *r) {
+    return r->phys + r->idx * sizeof(struct xhci_trb);
+}
+
+static bool event_for_trb(const struct xhci_trb *e, uint64_t pa) {
+    return !(e->control & TRB_EVT_DATA) && ((((uint64_t)e->p1<<32)|e->p0) == pa);
+}
+
+static bool wait_event(uint32_t want_type, unsigned want_slot, unsigned want_dci,
+                       struct xhci_trb *out, struct data_event_trace *trace) {
     /* Allow up to 10 seconds per transfer for slow USB flash writeback. */
     uint64_t timeout = UINT64_C(10000) * xhci_tsc_per_ms();
     uint64_t start = xhci_rdtsc();
@@ -351,22 +359,23 @@ static bool wait_event(uint32_t want_type, uint32_t *out_cc,
             continue;
         }
         if (mouse_completion(&event)) continue;
-        unsigned type = (event.control >> 10) & 63;
-        unsigned cc = event.status >> 24, slot = event.control >> 24;
-        unsigned rem = event.status & 0xffffff;
-        if (type == want_type) {
-            if (trace && slot == xh.slot_id &&
-                ((event.control >> 16) & 31u) == xh.dci_out &&
-                !(event.control & (1u << 2)) &&
-                (((uint64_t)event.p1 << 32) | event.p0) == trace->trb_pa)
-                trace->seen_tsc = xhci_rdtsc();
-            if (out_cc) *out_cc = cc;
-            if (out_slot) *out_slot = slot;
-            if (out_rem) *out_rem = rem;
-            return true;
-        }
+        unsigned type = (event.control >> 10) & 63u;
+        if (type != want_type) continue;
+        uint32_t slot = event.control >> 24, dci = (event.control >> 16) & 31u;
+        if (type == TRB_XFER_EVT && (slot != want_slot || dci != want_dci)) continue;
+        if (trace && event_for_trb(&event,trace->trb_pa)) trace->seen_tsc = xhci_rdtsc();
+        *out = event;
+        return true;
     }
-    return false;
+}
+
+static unsigned event_code(const struct xhci_trb *event) {
+    return event->status >> 24;
+}
+
+static bool exact_transfer(const struct xhci_trb *event, uint64_t pa) {
+    return event_for_trb(event,pa) && event_code(event) == CC_SUCCESS &&
+           !(event->status & 0xffffffu);
 }
 
 /* Coordinator owns command and EP0 submission. Zero denotes no matching event. */
@@ -376,79 +385,112 @@ static bool send_cmd(uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl,
     ring_push(&xh.cmd, p0, p1, status, ctrl);
     xh.db[0] = 0;
     mb();
-    uint32_t cc = 0, slot = 0;
+    struct xhci_trb event;
     probe_cc=0;
-    if (!wait_event(TRB_CMD_EVT, &cc, &slot, 0, 0)) return false;
-    probe_cc=cc;
-    if (out_slot) *out_slot = slot;
-    return cc == CC_SUCCESS;
+    if (!wait_event(TRB_CMD_EVT, 0, 0, &event, 0)) return false;
+    probe_cc=event_code(&event);
+    if (out_slot) *out_slot = event.control >> 24;
+    return probe_cc == CC_SUCCESS;
 }
 
 static bool ep0_control(struct xhci_ring *ep0, unsigned slot, uint8_t bmReq, uint8_t bReq, uint16_t wVal,
                         uint16_t wIdx, uint16_t wLen, void *buf, bool dir_in) {
+    if (wLen > 4096u-256u || (wLen && !buf)) return false;
     uint32_t setup0 = (uint32_t)bmReq | ((uint32_t)bReq << 8) | ((uint32_t)wVal << 16);
     uint32_t setup1 = (uint32_t)wIdx | ((uint32_t)wLen << 16);
     uint32_t trt = (wLen == 0) ? 0u : (dir_in ? 3u : 2u);
-    /* Setup Stage: IDT=1 (bit 6) */
     ring_push(ep0, setup0, setup1, 8u,
-              (TRB_SETUP << 10) | (trt << 16) | (1u << 6));
+              (TRB_SETUP << 10) | (trt << 16) | (1u << 6)); /* IDT=1 */
+    uint64_t data_trb = 0;
     if (wLen > 0) {
-        if (!dir_in && buf) copy_mem(xh.scratch + 256, buf, wLen);
+        if (!dir_in) copy_mem(xh.scratch + 256, buf, wLen);
         uint64_t data_pa = xh.scratch_pa + 256u;
-        ring_push(ep0, (uint32_t)data_pa, (uint32_t)(data_pa >> 32),
-                  wLen, (TRB_DATA << 10) | (dir_in ? (1u << 16) : 0u));
+        data_trb = ring_trb_pa(ep0);
+        ring_push(ep0, (uint32_t)data_pa, (uint32_t)(data_pa >> 32), wLen,
+                  (TRB_DATA << 10) | TRB_IOC | (dir_in ? (1u << 16) | TRB_ISP : 0u));
     }
-    /* Status Stage: DIR is opposite of Data (or IN when no data), IOC=1 */
+    /* Status Stage: DIR is opposite of Data (or IN when no data). */
     uint32_t status_dir = (wLen > 0 && dir_in) ? 0u : (1u << 16);
-    ring_push(ep0, 0, 0, 0, (TRB_STATUS << 10) | status_dir | (1u << 5));
+    uint64_t status_trb = ring_trb_pa(ep0);
+    ring_push(ep0, 0, 0, 0, (TRB_STATUS << 10) | status_dir | TRB_IOC);
     xh.db[slot] = 1u;
     mb();
-    uint32_t cc = 0;
+
+    struct xhci_trb event;
+    bool data_full = true;
     probe_cc=0;
-    if (!wait_event(TRB_XFER_EVT, &cc, 0, 0, 0)) return false;
-    probe_cc=cc;
-    if (cc != CC_SUCCESS && cc != CC_SHORT_PKT) return false;
-    if (wLen > 0 && dir_in && buf) copy_mem(buf, xh.scratch + 256, wLen);
+    if (wLen) {
+        if (!wait_event(TRB_XFER_EVT, slot, 1u, &event, 0)) return false;
+        probe_cc=event_code(&event);
+        if (!event_for_trb(&event,data_trb) || (probe_cc != CC_SHORT_PKT && probe_cc != CC_SUCCESS))
+            return false;
+        data_full=exact_transfer(&event,data_trb);
+    }
+    /* A USB short control reply still runs the Status Stage. Drain it,
+     * but do not parse any descriptor bytes without full Data completion. */
+    if (!wait_event(TRB_XFER_EVT, slot, 1u, &event, 0)) return false;
+    if (data_full) probe_cc=event_code(&event);
+    if (!exact_transfer(&event,status_trb) || !data_full) return false;
+    if (wLen && dir_in) copy_mem(buf, xh.scratch + 256, wLen);
     return true;
 }
 
 static bool bulk_xfer_single(struct xhci_ring *r, uint32_t dci,
                              uint64_t pa, uint32_t len) {
+    uint64_t trb_pa = ring_trb_pa(r);
     ring_push(r, (uint32_t)pa, (uint32_t)(pa >> 32), len,
-              (TRB_NORMAL << 10) | (1u << 5)); /* IOC=1 */
+              (TRB_NORMAL << 10) | TRB_IOC | ((dci & 1u) ? TRB_ISP : 0u));
     xh.db[xh.slot_id] = dci;
     mb();
-    uint32_t cc = 0;
-    if (!wait_event(TRB_XFER_EVT, &cc, 0, 0, 0)) return false;
-    return cc == CC_SUCCESS || cc == CC_SHORT_PKT;
+    struct xhci_trb event;
+    return wait_event(TRB_XFER_EVT, xh.slot_id, dci, &event, 0) &&
+           exact_transfer(&event,trb_pa);
 }
 
-static bool bulk_xfer_data(bool write, uint32_t total_len, struct data_event_trace *trace) {
+static bool bulk_xfer_data(bool write, uint32_t total_len, bool allow_short,
+                           uint32_t *actual, struct data_event_trace *trace) {
+    if (!total_len || total_len > XHCI_DATA_PAGES*4096u ||
+        (allow_short && (write || total_len > 4096u))) return false;
     struct xhci_ring *r = write ? &xh.bulk_out : &xh.bulk_in;
     uint32_t dci = write ? xh.dci_out : xh.dci_in;
     uint32_t off = 0;
     unsigned p = 0;
+    uint64_t trbs[XHCI_DATA_PAGES];
     while (off < total_len) {
-        if (p >= XHCI_DATA_PAGES) return false;
         uint32_t chunk = total_len - off;
         if (chunk > 4096u) chunk = 4096u;
         bool last = (off + chunk >= total_len);
         /* TD Size (bits 21:17) = remaining packets estimate, 0 on last TRB */
         uint32_t rem_pkts = last ? 0u : ((total_len - off - chunk + 511u) / 512u);
         if (rem_pkts > 31u) rem_pkts = 31u;
-        uint32_t status = chunk | (rem_pkts << 17);
-        uint32_t ctrl = (TRB_NORMAL << 10) | (last ? (1u << 5) : TRB_CHAIN); /* IOC vs CH */
-        if (last && trace) trace->trb_pa = r->phys + r->idx * sizeof(struct xhci_trb);
+        trbs[p] = ring_trb_pa(r);
+        uint32_t ctrl = (TRB_NORMAL << 10) | (last ? TRB_IOC : TRB_CHAIN);
+        if (!write) ctrl |= TRB_ISP;
         ring_push(r, (uint32_t)xh.data_pa[p], (uint32_t)(xh.data_pa[p] >> 32),
-                  status, ctrl);
+                  chunk | (rem_pkts << 17), ctrl);
         off += chunk;
-        p++;
+        ++p;
     }
+    uint64_t terminal = trbs[p-1u];
+    if (trace) trace->trb_pa = terminal;
     xh.db[xh.slot_id] = dci;
     mb();
-    uint32_t cc = 0;
-    if (!wait_event(TRB_XFER_EVT, &cc, 0, 0, trace)) return false;
-    return cc == CC_SUCCESS || cc == CC_SHORT_PKT;
+    struct xhci_trb event;
+    if (!wait_event(TRB_XFER_EVT, xh.slot_id, dci, &event, trace)) return false;
+    if (!event_for_trb(&event,terminal)) {
+        /* For an earlier short IN TRB, xHCI also queues a terminal
+         * completion. Retire it before refusing this fixed-size transfer. */
+        if (!write && event_code(&event) == CC_SHORT_PKT) {
+            for (unsigned i=0; i+1u<p; i++)
+                if (event_for_trb(&event,trbs[i])) {
+                    (void)wait_event(TRB_XFER_EVT, xh.slot_id, dci, &event, trace);
+                    break;
+                }
+        }
+        return false;
+    }
+    return xhci_transfer_bytes(event_code(&event),event.status & 0xffffffu,
+                              total_len,allow_short,actual);
 }
 
 static struct {
@@ -465,6 +507,9 @@ void syle_xhci_report_failure(void) {
 
 static bool scsi_bot_cmd(const uint8_t *cdb, uint8_t cdb_len,
                          bool data_in, uint32_t data_len, uint8_t *csw_status) {
+    if (csw_status) *csw_status = UINT8_MAX;
+    const bool allow_short = data_in && (cdb[0]==0x12u || cdb[0]==0x03u);
+    uint32_t data_actual = 0;
     uint8_t *cbw = xh.scratch;
     uint8_t *csw = xh.scratch + 64u;
     zero_mem(cbw, 32);
@@ -489,7 +534,8 @@ static bool scsi_bot_cmd(const uint8_t *cdb, uint8_t cdb_len,
     uint64_t after_cbw = measured ? xhci_rdtsc() : 0;
     if (ok && data_len) {
         phase = "DATA";
-        ok = bulk_xfer_data(!data_in, data_len, cdb[0] == 0x2a ? &data_trace : 0);
+        ok = bulk_xfer_data(!data_in, data_len, allow_short, &data_actual,
+                            cdb[0] == 0x2a ? &data_trace : 0);
     }
     uint64_t after_data = measured && data_len ? xhci_rdtsc() : after_cbw;
     if (ok) {
@@ -498,11 +544,13 @@ static bool scsi_bot_cmd(const uint8_t *cdb, uint8_t cdb_len,
     }
     if (ok) {
         phase = "CSW_HEADER";
-        ok = csw[0] == 0x55 && csw[1] == 0x53 && csw[2] == 0x42 && csw[3] == 0x53 &&
-             ((uint32_t)csw[4] | ((uint32_t)csw[5] << 8) |
-              ((uint32_t)csw[6] << 16) | ((uint32_t)csw[7] << 24)) == tag;
-        if (ok && csw_status) *csw_status = csw[12];
-        if (ok) { phase = "CSW_STATUS"; ok = csw[12] == 0; }
+        uint8_t status;
+        ok = bot_csw_status(csw,tag,data_len,data_actual,allow_short,&status);
+        if (ok) {
+            if (csw_status) *csw_status = status;
+            phase = "CSW_STATUS";
+            ok = status == 0;
+        }
     }
     if (!ok && xh.ready && !writing_checkpoint && !bot_failure.phase) {
         bot_failure.phase = phase;
@@ -538,7 +586,11 @@ static bool scsi_bot_cmd(const uint8_t *cdb, uint8_t cdb_len,
 }
 
 static bool scsi_rw10(bool write, uint64_t abs_lba, uint32_t count, uint8_t *buf) {
-    if (!count || count > VRW_BATCH_SECTORS || abs_lba > 0xffffffffULL) return false;
+    if (!count || count > VRW_BATCH_SECTORS || abs_lba > 0xffffffffULL ||
+        count - 1u > 0xffffffffULL - abs_lba) return false;
+    if (write && (!xh.direct_writes || abs_lba < xh.base_lba ||
+        abs_lba - xh.base_lba >= xh.sectors || count > xh.sectors - (abs_lba - xh.base_lba)))
+        return false;
     uint32_t bytes = count * 512u;
     if (write) {
         for (uint32_t off = 0, p = 0; off < bytes; off += 4096u, p++) {
@@ -582,6 +634,7 @@ static bool drain_guest_writes(enum write_origin origin) {
 
 static bool xhci_transfer(void *ctx, bool write, uint64_t lba, unsigned count, uint8_t *data) {
     (void)ctx;
+    if (write && !xh.direct_writes) return false;
     if (!xh.ready || xh.failed || !data || !count || count > VRW_BATCH_SECTORS ||
         lba >= xh.sectors || count > xh.sectors - lba) {
         xh.failed = true;
@@ -610,6 +663,7 @@ static bool xhci_write_sector(void *ctx, uint64_t lba, const uint8_t buf[512]) {
     return xhci_transfer(ctx, true, lba, 1u, (uint8_t *)buf);
 }
 static bool sync_device_cache(void) {
+    if (!xh.direct_writes) return false;
     const uint8_t cdb[10] = {0x35u}; /* SYNCHRONIZE CACHE (10) */
     return scsi_bot_cmd(cdb, 10, false, 0, NULL);
 }
@@ -627,136 +681,14 @@ static bool xhci_flush(void *ctx) {
 static uint16_t le16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
-static uint64_t le64(const uint8_t *p) {
-    uint64_t v = 0;
-    for (unsigned i = 0; i < 8; i++) v |= (uint64_t)p[i] << (i * 8);
-    return v;
-}
-static uint32_t le32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
 static uint32_t be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static bool gpt_match_label(const uint8_t *name_utf16, const char *ascii) {
-    for (unsigned i = 0; i < 36; i++) {
-        uint16_t ch = (uint16_t)name_utf16[i * 2] | ((uint16_t)name_utf16[i * 2 + 1] << 8);
-        uint16_t want = (uint8_t)ascii[i];
-        if (ch != want) return false;
-        if (want == 0) return true;
-    }
-    return true;
-}
-
-static bool match_83(const uint8_t *ent, const char *name11) {
-    for (unsigned i = 0; i < 11u; i++)
-        if (ent[i] != (uint8_t)name11[i]) return false;
-    return true;
-}
-
-/* Locate preallocated contiguous SYLE/BOOT.LOG inside the FAT32 ESP partition
- * so bare-metal logs can be read without root privileges on Linux. */
-struct log_fat {
-    uint64_t fat, data;
-    uint32_t last_cluster;
-    unsigned spc;
-};
-
-static bool fat_cluster_valid(const struct log_fat *fs,uint32_t cluster) {
-    return cluster>=2 && cluster<=fs->last_cluster;
-}
-
-static uint32_t fat_next(const struct log_fat *fs,uint32_t cluster) {
-    uint8_t sector[512];
-    if (!fat_cluster_valid(fs,cluster) ||
-        !scsi_rw10(false,fs->fat+cluster/128,1,sector)) return 0;
-    return le32(sector+4*(cluster%128)) & 0x0fffffff;
-}
-
-static uint32_t fat_find(const struct log_fat *fs,uint32_t dir,const char *name,bool directory) {
-    uint8_t sec[512];
-    /* Bound the walk if a damaged directory links back to itself. */
-    for (unsigned hop=0;hop<256 && fat_cluster_valid(fs,dir);hop++,dir=fat_next(fs,dir)) {
-        uint64_t lba=fs->data+(uint64_t)(dir-2)*fs->spc;
-        for (unsigned i=0;i<fs->spc;i++) {
-            if (!scsi_rw10(false,lba+i,1,sec)) return 0;
-            for (unsigned off=0;off<512;off+=32) {
-                const uint8_t *e=sec+off;
-                if (!e[0]) return 0;
-                if (e[0]==0xe5 || (e[11]&8) || !!(e[11]&16)!=directory ||
-                    !match_83(e,name) || (!directory && le32(e+28)<262144)) continue;
-                return ((uint32_t)le16(e+20)<<16)|le16(e+26);
-            }
-        }
-    }
-    return 0;
-}
-
-static uint64_t probe_esp_boot_log(uint64_t base,uint64_t sectors) {
-    uint8_t sec[512];
-    if (!base || !scsi_rw10(false,base,1,sec)) return 0;
-    unsigned spc=sec[13],fats=sec[16],reserved=le16(sec+14);
-    uint32_t fatsz=le32(sec+36),total=le32(sec+32),root=le32(sec+44);
-    uint64_t first=reserved+(uint64_t)fats*fatsz;
-    if (le16(sec+11)!=512 || !spc || (spc&(spc-1)) || !reserved || !fats ||
-        !fatsz || first>=total || total>sectors || le16(sec+22)) return 0;
-    unsigned flags=le16(sec+40),active=(flags&128)?flags&15:0;
-    if (active>=fats) return 0;
-    struct log_fat fs={base+reserved+(uint64_t)active*fatsz,base+first,
-                       (uint32_t)((total-first)/spc)+1,spc};
-    if (fs.last_cluster>=0x0ffffff0 || fs.last_cluster/128>=fatsz) return 0;
-    uint32_t dir=fat_find(&fs,root,"SYLE       ",true);
-    uint32_t file=fat_find(&fs,dir,"BOOT    LOG",false);
-    if (!fat_cluster_valid(&fs,file)) return 0;
-    /* Raw checkpoint writes require the complete 256 KiB to be contiguous. */
-    unsigned clusters=(512+spc-1)/spc;
-    if (clusters-1>fs.last_cluster-file) return 0;
-    for (unsigned i=1;i<clusters;i++)
-        if (fat_next(&fs,file+i-1)!=file+i) return 0;
-    uint32_t next=fat_next(&fs,file+clusters-1);
-    if (!fat_cluster_valid(&fs,next) && next<0x0ffffff8) return 0;
-    return fs.data+(uint64_t)(file-2)*spc;
-}
-
-static bool probe_gpt_partition(uint64_t disk_sectors, uint64_t *out_base, uint64_t *out_count, uint64_t *out_esp_base,uint64_t *out_esp_sectors) {
-    static uint8_t sec[512];
-    if (out_esp_base) *out_esp_base = 0;
-    if (disk_sectors < 64u || !scsi_rw10(false, 1u, 1u, sec)) return false;
-    if (le64(sec) != UINT64_C(0x5452415020494645)) return false; /* "EFI PART" */
-    uint64_t entry_lba = le64(sec + 72);
-    uint32_t num_entries = le32(sec + 80);
-    uint32_t entry_size = le32(sec + 84);
-    if (entry_size < 128u || entry_size > 512u || (512u % entry_size) != 0) return false;
-    if (num_entries > 128u) num_entries = 128u;
-    uint32_t per_sec = 512u / entry_size;
-    bool found_win = false;
-    for (uint32_t i = 0; i < num_entries; i++) {
-        if ((i % per_sec) == 0) {
-            uint64_t lba = entry_lba + (i / per_sec);
-            if (lba >= disk_sectors || !scsi_rw10(false, lba, 1u, sec)) return false;
-        }
-        const uint8_t *e = sec + (i % per_sec) * entry_size;
-        uint64_t type_lo = le64(e), type_hi = le64(e + 8);
-        if (!type_lo && !type_hi) continue;
-        uint64_t first = le64(e + 32), last = le64(e + 40);
-        if (first == 0 || last < first || last >= disk_sectors) continue;
-        /* EFI System Partition type GUID, independent of its display name. */
-        if (!*out_esp_base && ((type_lo==UINT64_C(0x11d2f81fc12a7328) &&
-                                 type_hi==UINT64_C(0x3bc93ec9a0004bba)) ||
-                                gpt_match_label(e+56,"SYLE-ESP"))) {
-            *out_esp_base = first;
-            *out_esp_sectors = last-first+1;
-        }
-        if (gpt_match_label(e + 56, "SYLE-WIN11")) {
-            *out_base = first;
-            *out_count = last - first + 1u;
-            found_win = true;
-        }
-    }
-    return found_win;
+static bool read_disk_sector(void *ctx, uint64_t lba, uint8_t sector[512]) {
+    (void)ctx;
+    return scsi_rw10(false, lba, 1u, sector);
 }
 
 /* Supported Protocol identifies USB3 ports even when CCS and speed are zero. */
@@ -836,7 +768,8 @@ static bool ss_prepare(unsigned off,uint32_t *status,bool retry) {
     return ss_action(ps)==SS_READY;
 }
 
-static bool setup_port(uint32_t port, bool mouse_only,unsigned pass) {
+static bool setup_port(uint32_t port, bool mouse_only,unsigned pass,
+                       const struct host_block_policy *policy) {
     uint32_t portsc_off = 0x400u + (port - 1u) * 0x10u;
     uint32_t ps = rd32(xh.op, portsc_off);
     bool ss=port_protocol[port].superspeed || ((ps>>10)&15)>=4;
@@ -1057,14 +990,16 @@ static bool setup_port(uint32_t port, bool mouse_only,unsigned pass) {
 
     /* SCSI INQUIRY + TEST UNIT READY (with Unit Attention retry) */
     uint8_t inq[6] = {0x12u, 0, 0, 0, 36u, 0};
-    (void)scsi_bot_cmd(inq, 6, true, 36u, 0);
+    uint8_t status;
+    if (!scsi_bot_cmd(inq, 6, true, 36u, &status) && status != 1u) goto fail_slot;
 
     bool tur_ok = false;
     for (unsigned attempt = 0; attempt < 15u; attempt++) {
         uint8_t tur[6] = {0, 0, 0, 0, 0, 0};
-        if (scsi_bot_cmd(tur, 6, false, 0, 0)) { tur_ok = true; break; }
+        if (scsi_bot_cmd(tur, 6, false, 0, &status)) { tur_ok = true; break; }
+        if (status != 1u) goto fail_slot;
         uint8_t rs[6] = {0x03u, 0, 0, 0, 18u, 0};
-        (void)scsi_bot_cmd(rs, 6, true, 18u, 0);
+        if (!scsi_bot_cmd(rs, 6, true, 18u, &status) && status != 1u) goto fail_slot;
         delay_ms(100u);
     }
     if (!tur_ok) goto fail_slot;
@@ -1078,29 +1013,16 @@ static bool setup_port(uint32_t port, bool mouse_only,unsigned pass) {
         goto fail_slot;
     uint64_t disk_sectors = (uint64_t)last_lba32 + 1u;
 
-    uint64_t part_base = 0, part_sectors = 0, esp_base = 0, esp_sectors = 0;
-    if (probe_gpt_partition(disk_sectors, &part_base, &part_sectors, &esp_base, &esp_sectors)) {
-        xh.base_lba = part_base;
-        xh.sectors = part_sectors;
-        xh.log_lba = probe_esp_boot_log(esp_base, esp_sectors);
-        if (!xh.log_lba && part_sectors > (UINT64_C(55) * 1024u * 1024u * 2u + 1024u)) {
-            xh.log_lba = part_base + part_sectors - 512u;
-            xh.sectors = part_sectors - 512u;
-        }
-        log_text("XHCI.BOT gpt=SYLE-WIN11 port="); log_hex(port);
-        log_text(" base_lba="); log_hex(part_base);
-        log_text(" sectors="); log_hex(xh.sectors);
-        if (xh.log_lba) { log_text(" log_lba="); log_hex(xh.log_lba); }
+    struct block_view_span span;
+    if (block_view_resolve(policy, disk_sectors, read_disk_sector, 0, &span)) {
+        xh.base_lba = span.first;
+        xh.sectors = span.count;
+        log_text("XHCI.BOT selected port="); log_hex(port);
+        log_text(" base_lba="); log_hex(span.first);
+        log_text(" sectors="); log_hex(span.count);
         return true;
     }
-    if (fwb_kvm_environment()) {
-        xh.base_lba = 0;
-        xh.sectors = disk_sectors;
-        log_text("XHCI.BOT kvm_whole_disk port="); log_hex(port);
-        log_text(" sectors="); log_hex(disk_sectors);
-        return true;
-    }
-    log_text("XHCI.BOT no SYLE-WIN11 GPT on port="); log_hex(port);
+    log_text("XHCI.BOT selected view unavailable port="); log_hex(port);
 
 fail_slot:
     if (port_stage != 99 || ss) {
@@ -1147,7 +1069,8 @@ static void bios_handoff(volatile uint8_t *cap, uint32_t hccparams1, size_t bar_
     }
 }
 
-static bool probe_controller(uint8_t bus, uint8_t dev, uint8_t fn) {
+static bool probe_controller(uint8_t bus, uint8_t dev, uint8_t fn,
+                             const struct host_block_policy *policy) {
     uint32_t bar0 = pci_r32(bus, dev, fn, 0x10u);
     if ((bar0 & 1u) != 0) return false; /* must be MMIO */
     bool is64 = ((bar0 >> 1) & 3u) == 2u;
@@ -1253,24 +1176,22 @@ static bool probe_controller(uint8_t bus, uint8_t dev, uint8_t fn) {
     }
     if (rd32(xh.op, 0x04u) & 1u) return false;
 
-    /* Wait for USB 2.0/3.0 root hub ports to finish link training after HCRST.
-     * Real Intel Meteor Lake SuperSpeed ports need ~150-500 ms to reach U0. */
-    for (unsigned pass = 0; pass < 2u; pass++) {
+    /* Wait for the selected root port. Other ports are only considered by
+     * the existing optional HID path after successful storage selection. */
+    for (unsigned pass = 0; policy->port <= xh.max_ports && pass < 2u; pass++) {
         delay_ms(pass == 0 ? 250u : 500u);
-        for (uint32_t port = 1u; port <= xh.max_ports; port++) {
-            if (setup_port(port, false,pass)) {
-                for (unsigned next = 1; !xh.mouse.slot && next <= xh.max_ports; next++)
-                    if (next != port && setup_port(next, true,pass)) break;
-                if (xh.mouse.slot) mouse_submit();
-                log_text("XHCI.CTRL bound bus="); log_hex(bus);
-                log_text(" dev="); log_hex(dev);
-                log_text(" fn="); log_hex(fn);
-                return true;
-            }
+        if (setup_port(policy->port, false, pass, policy)) {
+            for (unsigned next = 1; !xh.mouse.slot && next <= xh.max_ports; next++)
+                if (next != policy->port && setup_port(next, true, pass, 0)) break;
+            if (xh.mouse.slot) mouse_submit();
+            log_text("XHCI.CTRL bound bus="); log_hex(bus);
+            log_text(" dev="); log_hex(dev);
+            log_text(" fn="); log_hex(fn);
+            return true;
         }
     }
 
-    /* No matching USB BOT disk on this controller: halt it before trying next. */
+    /* No matching USB BOT disk on the authorized port. */
     wr32(xh.op, 0x00u, 0u);
     return false;
 }
@@ -1292,48 +1213,26 @@ static bool xhci_prepare_buffers(void) {
     return true;
 }
 
-bool syle_xhci_bind(struct vrw_store *out) {
-    if (!out || xh.ready || xh.failed) return false;
+bool syle_xhci_bind(struct vrw_store *out, const struct host_block_policy *policy) {
+    if (!out || xh.ready || xh.failed || !host_block_policy_valid(policy) ||
+        policy->transport != HOST_BLOCK_XHCI) return false;
+    const uint8_t bus = (uint8_t)(policy->bdf >> 8), dev = (uint8_t)((policy->bdf >> 3) & 31u);
+    const uint8_t fn = (uint8_t)(policy->bdf & 7u);
+    const uint32_t id = pci_r32(bus, dev, fn, 0);
+    if ((id & 0xffffu) == 0xffffu || (pci_r32(bus, dev, fn, 0x08u) >> 8) != 0x0c0330u ||
+        !xhci_prepare_buffers() || !probe_controller(bus, dev, fn, policy)) return false;
 
-    if (!xhci_prepare_buffers()) return false;
-
-    for (uint32_t bus = 0; bus < 256u; bus++) {
-        for (uint8_t dev = 0; dev < 32u; dev++) {
-            uint32_t id0 = pci_r32((uint8_t)bus, dev, 0, 0);
-            if ((id0 & 0xffffu) == 0xffffu) continue;
-            uint32_t hdr = pci_r32((uint8_t)bus, dev, 0, 0x0cu);
-            uint8_t max_fn = ((hdr >> 16) & 0x80u) ? 8u : 1u;
-            for (uint8_t fn = 0; fn < max_fn; fn++) {
-                uint32_t id = pci_r32((uint8_t)bus, dev, fn, 0);
-                if ((id & 0xffffu) == 0xffffu) continue;
-                uint32_t cls = pci_r32((uint8_t)bus, dev, fn, 0x08u);
-                if ((cls >> 8) == 0x0c0330u) {
-                    if (probe_controller((uint8_t)bus, dev, fn)) {
-                        xh.ready = true;
-                        xh.bus = (uint8_t)bus;
-                        xh.dev = dev;
-                        xh.fn = fn;
-                        xhci_batch.sectors = VRW_BATCH_SECTORS;
-                        xhci_batch.transfer = xhci_transfer;
-                        *out = (struct vrw_store){
-                            .ctx = 0,
-                            .sectors = xh.sectors,
-                            .read = xhci_read_sector,
-                            .write = xhci_write_sector,
-                            .flush = xhci_flush,
-                            .batch = &xhci_batch,
-                        };
-                        if (xh.log_lba) {
-                            log_text("USB.LOG session_tsc="); log_hex(xhci_rdtsc());
-                            syle_xhci_dump_log();
-                        } else log_text("USB.LOG unavailable: no log extent\n");
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
+    xh.bus = bus; xh.dev = dev; xh.fn = fn;
+    xh.direct_writes = policy->persistent;
+    xh.ready = true;
+    xhci_batch.sectors = VRW_BATCH_SECTORS;
+    xhci_batch.transfer = xhci_transfer;
+    *out = (struct vrw_store){
+        .ctx = 0, .sectors = xh.sectors, .read = xhci_read_sector, .write = xhci_write_sector,
+        .flush = xhci_flush, .batch = &xhci_batch,
+    };
+    /* No implicit on-disk boot log: it needs separate authorized storage. */
+    return true;
 }
 
 bool syle_xhci_bound_bdf(uint8_t *bus, uint8_t *dev, uint8_t *fn) {
@@ -1402,10 +1301,10 @@ failed:
 bool syle_xhci_close(void) {
     if (xh.failed) return false;
     if (!xh.ready) return true;
-    syle_xhci_dump_log();
-    if (!xhci_flush(0)) return false;
+    if (xh.direct_writes && !xhci_flush(0)) return false;
     if (xh.op) wr32(xh.op, 0x00u, 0u);
     xh.ready = false;
+    xh.direct_writes = false;
     xh.sectors = 0;
     xh.base_lba = 0;
     xh.log_lba = 0;

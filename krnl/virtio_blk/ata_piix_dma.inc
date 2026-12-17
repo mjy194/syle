@@ -23,6 +23,7 @@ static bool dma_bind(uint16_t capabilities){
  return true;
 }
 static bool dma_transfer(void *ctx,bool write,uint64_t lba,unsigned count,uint8_t *data){
+ if(write&&!direct_writes)return false;
  (void)ctx;
  if(!data||!ready||failed||!dma_port||!count||count>VRW_BATCH_SECTORS||
     lba>=sectors||count>sectors-lba||!wait(false))return bad();
