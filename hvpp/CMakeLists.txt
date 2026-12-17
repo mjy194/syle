@@ -7,23 +7,14 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/svm/svm_nested_engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/mtrr_memory.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_backend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vcpu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_entry.S
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_native.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/pcpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_probe.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_session.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_ept.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_ept_ad.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_ept_sparse.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_local_invept.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_operand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_vmx.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_glue.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_insn.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_runtime.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_shadow_ept.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_vmcs_state.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/devmgr.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/memmgr.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp

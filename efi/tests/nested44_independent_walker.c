@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "nested_atomic_catalog.h"
-#include "../../hvpp/hv/vmx/nested/nested_ept_sparse.h"
+#include "../../hvpp/hv/vmx/nested/nested_ept.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>

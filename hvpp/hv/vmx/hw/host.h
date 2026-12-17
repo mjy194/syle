@@ -1,11 +1,62 @@
 #ifndef SYLE_VMX_HOST_H
 #define SYLE_VMX_HOST_H
+#include <stdbool.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
-#include "field_plan.h"
-#include "resources.h"
-#include "memory_ops.h"
+#define LVP_MAX_FIELDS 96u
+struct lvp_caps {
+ uint64_t pin,primary,secondary,entry,exit,ept;
+ uint64_t cr0_fixed0,cr0_fixed1,cr4_fixed0,cr4_fixed1;
+ unsigned physical_bits,timer_shift;
+ bool want_wbinvd; /* Must be true; no executable downgrade profile. */
+};
+struct lvp_field {uint32_t encoding; uint64_t value;};
+struct lvp_plan {
+ struct lvp_field fields[LVP_MAX_FIELDS];
+ unsigned count;
+ uint64_t gpr[15]; /* vmx_guest_registers order; initial values supplied by loader */
+};
+/* Owned by one pinned host CPU. The region stays allocated until VMXOFF. */
+struct vmx_cpu_resource {
+    uint64_t page;
+    bool active;
+};
+/* Owned by one vCPU, with an EPT context supplied by its VM. detached is a
+ * teardown receipt, not permission to enter: VMCLEAR loses launch state.
+ * A failed clear/invalidation must retain this object and its backing pages. */
+struct vmx_vmcs_resource {
+    uint64_t page, eptp;
+    bool detached;
+    bool borrowed;
+};
+
+enum syle_page_role {
+    SYLE_PAGE_ROLE_GUEST_RAM = 0,
+    SYLE_PAGE_ROLE_STAGE2_TABLE = 1,
+    SYLE_PAGE_ROLE_HOST_VIRT_AREA = 2,
+    SYLE_PAGE_ROLE_VCPU_CONTROL_BLOCK = 3
+};
+
+enum sg_memory_role {
+    SG_MEMORY_RAM = SYLE_PAGE_ROLE_GUEST_RAM,
+    SG_MEMORY_EPT = SYLE_PAGE_ROLE_STAGE2_TABLE,
+    SG_MEMORY_VMXON = SYLE_PAGE_ROLE_HOST_VIRT_AREA,
+    SG_MEMORY_VMCS = SYLE_PAGE_ROLE_VCPU_CONTROL_BLOCK
+};
+
+typedef uint64_t (*sg_allocate_role_fn)(void *, enum sg_memory_role);
+
+struct sg_memory_ops {
+    void *context;
+    uint64_t (*allocate)(void *);
+    bool (*release)(void *, uint64_t);
+    void *(*map)(void *, uint64_t);
+    bool (*writeback)(void *, uint64_t);
+};
+
+
 struct lvh_host {
  uint64_t cr0,cr3,cr4,flags,fs_base,gs_base,tr_base,gdt_base,idt_base;
  uint64_t pat,efer,sysenter_esp,sysenter_eip,debugctl,dr7;
@@ -100,6 +151,33 @@ bool lvh_close(struct lvh_context*);
  * No DMA/NMI quiescence is established by this API. Null barrier is rejected.
  * Legacy close and automatic open-failure cleanup remain unchanged. */
 bool lvh_close_with_barrier(struct lvh_context *,bool (*)(void *),void *);
+
+/* Initialize an exclusively owned, inactive VMX control page. Caller MUST
+ * reject aliases with Guest memory, EPT and other control pages first. This
+ * helper validates the hardware address limit, establishes WB, maps, zeros
+ * and writes the revision; it never allocates or releases the page. basic
+ * must come from validated IA32_VMX_BASIC, physical_bits from CPU discovery. */
+bool vmx_region_initialize(uint64_t page, uint64_t basic, unsigned physical_bits,
+                           const struct sg_memory_ops *);
+/* Internal hardware transitions over already validated, initialized control
+ * pages on the owning pinned CPU. No allocation, Guest loading or cleanup.
+ * Enable failure retains an inactive CPU; select failure retains VMXON and
+ * the VMCS page, possibly cleared but not current. Neither authorizes entry.
+ * These are initial binding operations, not a detach/rebind or migration API. */
+bool vmx_cpu_enable(struct vmx_cpu_resource *, const struct lvh_ops *);
+bool vmx_vmcs_select(const struct vmx_cpu_resource *,
+                     struct vmx_vmcs_resource *, const struct lvh_ops *);
+/* Internal pinned-CPU operations shared by firmware and direct-kernel loaders.
+ * owner must be validated and bound before use. Capture follows capability
+ * discovery; return-state programming requires the intended VMCS current.
+ * A failed write may leave a partial VMCS: callers retain ownership and must
+ * not enter it until complete reprogramming or successful teardown. */
+bool vmx_host_read_caps(struct lvh_context *);
+bool vmx_host_capture(struct lvh_context *);
+/* Program the prepared Guest field plan into the selected VMCS. This does
+ * not capture/program host state or mark the execution context ready. */
+bool vmx_vmcs_program_guest(struct lvh_context *);
+bool vmx_host_program_return(struct lvh_context *, uint64_t rsp, uint64_t rip);
 
 #ifdef __cplusplus
 }

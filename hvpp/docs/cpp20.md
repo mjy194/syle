@@ -199,11 +199,11 @@ STEP 准入修正后的 vcpu_binding、instance、guest_control 测试通过；�
 `hv/linux_vcpu_backend.c` 已移除。对应实现位于 `hvpp/hv/`：
 
 - `vmx_session.hpp/.cpp`：CPU VMXON 页获取，VMCS 解绑与释放，quiesce/close，以及能力读取、区域初始化和 VMCS 字段编程。
-- `hv/vmx/vmx_native.cpp`（原 `vmx_native.hpp` / `vmx_cpu_binding` 已内收为文件内静态实现，保留 `lvb_bind` / `lvb_bind_owned` / `lvb_is_owner` 等现行 C 入口）：实现物理 CPU 绑定、owner 检查及原生 VMX 指令与当前/已加载 VMCS 集合维护。
+- `hv/vmx/pcpu.cpp`（原 `vmx_native.hpp` / `vmx_cpu_binding` 已内收为文件内静态实现，保留 `lvb_bind` / `lvb_bind_owned` / `lvb_is_owner` 等现行 C 入口）：实现物理 CPU 绑定、owner 检查及原生 VMX 指令与当前/已加载 VMCS 集合维护。
 - `vmx_linux.cpp`、`vmx_firmware.cpp`：两个 Guest 初始化路径的控制页分配、别名隔离检查、初始 VMCS 编程与保留 CPU 后的重绑定。
 
 CPU 与内存 C 入口保留原有符号并调用所属 C++ 实现。管理 C ABI 已按 strip-legacy 补丁集中到 `compat/legacy_bridge.*`。
-`vmx_session` 及 `vmx_native.cpp` 中的物理 CPU 绑定路径借用现有地址稳定的资源记录，不复制其状态，也不在析构时隐式释放。
+`pcpu.cpp` 中的物理 CPU 绑定路径借用现有地址稳定的资源记录，不复制其状态，也不在析构时隐式释放。
 页面或硬件操作失败仍显式保留所有权；关闭重试保留已完成的 VMCLEAR/INVEPT/VMXOFF 进度。
 C/汇编 ABI 记录和固件运行器的装配、CPU pinning、远端/Nested 清理证明继续保留；
 本次迁移不改变 `vcpu → hvcpu` 的运行关系，也未把这些记录的存储所有权重新放入 hvcpu。

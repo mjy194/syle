@@ -2,7 +2,7 @@
 LR_INPUTS ?= ../../inputs
 LR_BOOT_EFI ?= ../../../linux-first-exit/linux-first-exit-esp/EFI/BOOT/BOOTX64.EFI
 LR_DEFS = -DMG_DIAGNOSTIC_GUEST_PF -DLINUX_FIRST_EXIT_RECOVERY -DLINUX_GUEST_PROBE -DSMOKE_TEST
-LR_MODS = linux_boot linux_guest_memory linux_vcpu_prepare linux_vcpu_host vmx_host linux_vcpu_backend linux_vcpu_state linux_vcpu_native linux_first_exit_recovery linux_recovery_mem
+LR_MODS = linux_boot linux_guest_memory linux_vcpu_prepare linux_vcpu_host vmx_host linux_vcpu_state linux_vcpu_native linux_first_exit_recovery linux_recovery_mem
 LR_OBJS = $(addprefix build/lr-,$(addsuffix .o,$(LR_MODS))) build/lr-native-asm.o build/lr-inputs.o build/lr-main.o build/lr-exceptions.o build/lr-exceptions-asm.o
 
 build/lr-%.o: ../krnl/%.c | build
@@ -186,11 +186,9 @@ build/linux-uart-host-only-esp/EFI/BOOT/BOOTX64.EFI: build/linux-first-exit-reco
 linux-uart-host-only: build/linux-uart-host-only-esp/EFI/BOOT/BOOTX64.EFI build/linux-uart-host-only-esp/syle/krnl.elf
 
 # Shared VMX machinery, independent of the Guest loader.
-build/lr-vmx_host.o: ../hvpp/hv/vmx/vmx_session.cpp | build
+build/lr-vmx_host.o: ../hvpp/hv/vmx/pcpu.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 build/lr-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
-	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
-build/lr-linux_vcpu_backend.o: ../hvpp/hv/vmx/vmx_native.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 
 build/lr-linux_vcpu_native.o: ../hvpp/hv/vmx/cpu_native.cpp | build

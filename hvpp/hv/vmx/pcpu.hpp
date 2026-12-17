@@ -100,6 +100,10 @@ namespace syle::vmx {
             transport_ops transport{};
 
         private:
+            friend class vcpu;
+            [[nodiscard]] uint64_t xstate_cap() const noexcept;
+            // With an output, atomically pin a successfully admitted session.
+            hv_status admit_binding(uint64_t required_xstate, lvh_context **pinned) noexcept;
             static bool allocate_region(lvh_context &, const vmx_guest_binding &, uint64_t &,
                                         sg_memory_role, sg_allocate_role_fn) noexcept;
             lvh_context _session{};

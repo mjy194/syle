@@ -1,7 +1,7 @@
 #include <cassert>
 #include "../hv/vmx/nested/nested_vmx.h"
 #include "../hv/vmx/nested/l2_config.hpp"
-#include "../hv/vmx/nested/nested_ept_sparse.h"
+#include "../hv/vmx/nested/nested_ept.h"
 #include <cstdio>
 #include <cstring>
 
