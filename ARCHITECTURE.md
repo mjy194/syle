@@ -24,7 +24,7 @@ Machine (hvpp/mach/)   ── VM 的主板设计师与装配厂：依据 mach_cf
 VM (hvpp/vm/)          ── 虚拟机本体：直接拥有 vmem (含 hv::mmu)、vcpu、virq、vlapic、vtimer、bus、vclock、runtime
   │
   ▼
-HV (hvpp/hv/)          ── 纯硬件虚拟化原语：hv::mmu (vmx::ept / svm::npt)、hv::phys_ext、hvcpu、hvmem、lanes、pci_pt_hw
+HV (hvpp/hv/)          ── 纯硬件虚拟化原语：hv::mmu (vmx::ept / svm::npt)、hv::phys_ext、hvcpu、hvmem、lanes、hvdev
   │
   ▼
 host_base (include/syle/host_*.h) ── 内核物理内存、CPU、中断与 IOMMU 基础服务
@@ -37,7 +37,7 @@ host_base (include/syle/host_*.h) ── 内核物理内存、CPU、中断与 IO
 | **VMM** | `hvpp/vmm/` | 机房总管（唯一对外生命周期与宿主机物理资源所有者） | `vmm`（生命周期与 phase 门控）、`memmgr`（宿主机物理页 HPA / `hvmem` 分配、reap 与 quarantine）、`devmgr`（宿主机物理设备登记、内部直通策略、设备分配与回收） | 不碰 GPA 布局、不持有 `vmem` 或 `hv::mmu`、不理解 UEFI 固件格式、不向 C++ 接口泄漏旧 C 直通结构 |
 | **Machine** | `hvpp/mach/` | VM 设计师与装配厂（隶属 VMM 驱动，介于 VMM 与 VM 之间） | `mach` / `umach`（依据显式 `mach_cfg` 规划 Low/High RAM、MMIO hole、ROM 窗口，向 VMM 申请物理页与直通设备，装载固件镜像与 fw_cfg，完成 `vm` 装配、热重启与逆序拆除） | 不是第二个 Guest 电源状态机；不直接持有运行时 `hv::mmu` 或截取热路径 VM-Exit |
 | **VM** | `hvpp/vm/` | 虚拟机本体（运行时执行与虚拟硬件自治单元） | `vm`（运行门控、调度、Exit 分发）、`vmem/`（**直接拥有** GPA 区间表与本 VM 的 `hv::mmu` 实例，负责映射/BAR/权限/retype/页表遍历）、`irq/`（`vlapic`、`vtimer`、`virq`）、`vcpu/`（`vcpu`、`CpuModel`、`ExceptionUnit`、`IdlePolicy`）、`devices/`（统一基于 `vdev` + `bus`）、`runtime/`（BSP/AP/SMP 执行循环） | 不反向引用 `VMM` 或 `Machine`；不硬编码 `vmx::ept` / `svm::npt`；零 Guest OS 选择宏 |
-| **HV** | `hvpp/hv/` | 硬件虚拟化引擎（纯无策略硬件原语） | `hv`、`lanes`、`hvmem`、`hv::mmu`、`hv::phys_ext`、`vmx/`（含 `ept`、VMCS）、`svm/`（含 `npt`、VMCB）、`pci_pt_hw` | 严禁 `#include` 任何 `hvpp/vm/` 头文件；不决定设备或 Guest 策略 |
+| **HV** | `hvpp/hv/` | 硬件虚拟化引擎（纯无策略硬件原语） | `hv`、`lanes`、`hvmem`、`hv::mmu`、`hv::phys_ext`、`vmx/`（含 `ept`、VMCS）、`svm/`（含 `npt`、VMCB）、`hvdev` | 严禁 `#include` 任何 `hvpp/vm/` 头文件；不决定设备或 Guest 策略 |
 
 ### 四层核心接口契约（Freestanding C++20 定稿）
 

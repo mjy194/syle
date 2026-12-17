@@ -1,4 +1,5 @@
-#include "../hv/pci_pt_hw.h"
+// Standalone white-box test: compile the owner once without exposing a production test API.
+#include "../hv/hvdev.cpp"
 
 #include <cassert>
 

@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include <hv/hv_types.hpp>
-#include "../backend/cpu_probe.hpp"
+#include "../backend/hv_backend.hpp"
 
 namespace syle::vmx {
 
