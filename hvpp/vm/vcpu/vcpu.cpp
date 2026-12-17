@@ -821,9 +821,10 @@ namespace syle {
                     case 1u:
                         a = 0x000006f1u;
                         b = (_id & 0xffu) << 24;
-                        /* Advertise VMX (bit 5) only when a nested L2 handler is actually bound. */
+                        /* The firmware binds the backend capability hook only
+                         * after successfully installing nested execution. */
                         c = (1u << 21) | (1u << 24) | (1u << 31); /* x2APIC | TSC-Deadline | Hypervisor */
-                        if (_nested.handle_exit)
+                        if (nested_backed())
                             c |= (1u << 5); /* VMX */
                         d = (1u << 0) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 13) | (1u << 15) |
                             (1u << 24) | (1u << 25) | (1u << 26);

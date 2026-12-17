@@ -16,6 +16,7 @@ ${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
     "$root/hvpp/hv/vmx/nested/nested_ept_ad.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_ept_sparse.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_vmx.cpp" \
+    "$root/hvpp/hv/vmx/nested/nested_local_invept.cpp" \
     "$root/hvpp/hv/vmx/vmx_backend.cpp" \
     "$root/hvpp/hv/vmx/vmx_session.cpp" \
     "$root/hvpp/hv/svm/svm_backend.cpp" \
@@ -68,6 +69,7 @@ for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_ept_ad.cpp" -o "$tmp/nested_ept_ad_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_ept_sparse.cpp" -o "$tmp/nested_ept_sparse_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_vmx.cpp" -o "$tmp/nested_vmx_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_local_invept.cpp" -o "$tmp/nested_local_invept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/vmx_backend.cpp" -o "$tmp/vmx_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/vmx_session.cpp" -o "$tmp/vmx_session_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_backend.cpp" -o "$tmp/svm_${opt#-}.o"
@@ -84,11 +86,12 @@ for opt in -O1 -O2; do
         "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
         "$tmp/hvdev_${opt#-}.o" "$tmp/ept_${opt#-}.o" \
         "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_ept_ad_${opt#-}.o" "$tmp/nested_ept_sparse_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" \
+        "$tmp/nested_local_invept_${opt#-}.o" \
         "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o" \
         -o "$tmp/bare_hv_${opt#-}.elf"
 
     for obj in "$mem" "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
-               "$tmp/hvdev_${opt#-}.o" "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_ept_ad_${opt#-}.o" "$tmp/nested_ept_sparse_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
+               "$tmp/hvdev_${opt#-}.o" "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_ept_ad_${opt#-}.o" "$tmp/nested_ept_sparse_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/nested_local_invept_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/vmx_session_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1

@@ -1,4 +1,4 @@
-#include "vmx_session.hpp"
+#include "pcpu.hpp"
 
 extern "C" {
     #include "hw/host.h"
@@ -18,8 +18,8 @@ static bool rd(struct lvh_context *c, uint32_t n, uint64_t *v) {
     return c->owner.read_msr(c->owner.context, n, v);
 }
 
-bool syle::vmx::vmx_session::open_cpu(const lvh_ops *o) noexcept {
-    auto *c = &_state;
+bool syle::vmx::pcpu::open_session(lvh_context &state, const lvh_ops *o) noexcept {
+    auto *c = &state;
     if (!c || !o || !o->intel_vmx || o->physical_bits < 32 || o->physical_bits > 52 || !o->capture || !o->read_msr ||
         !o->vmxon || !o->vmclear || !o->vmptrld || !o->vmwrite || !o->invept || !o->vmxoff || !o->memory.allocate ||
         !o->memory.release || !o->memory.map || !o->memory.writeback || c->quarantined || c->ready || c->cpu.active ||
@@ -126,8 +126,8 @@ bool vmx_region_initialize(uint64_t page, uint64_t basic, unsigned physical_bits
     return true;
 }
 
-bool syle::vmx::vmx_session::detach_vmcs() noexcept {
-    auto *c = &_state;
+bool syle::vmx::pcpu::detach_session_vmcs(lvh_context &state) noexcept {
+    auto *c = &state;
     if (!c)
         return false;
     c->ready = false;
@@ -145,9 +145,9 @@ bool syle::vmx::vmx_session::detach_vmcs() noexcept {
     return true;
 }
 
-bool syle::vmx::vmx_session::release_vmcs() noexcept {
-    auto *c = &_state;
-    if (!detach_vmcs())
+bool syle::vmx::pcpu::release_session_vmcs(lvh_context &state) noexcept {
+    auto *c = &state;
+    if (!detach_session_vmcs(state))
         return false;
     if (!c->vmcs.page)
         return true;
@@ -163,15 +163,15 @@ bool syle::vmx::vmx_session::release_vmcs() noexcept {
     return true;
 }
 
-bool syle::vmx::vmx_session::quiesce() noexcept {
-    auto *c = &_state;
+bool syle::vmx::pcpu::quiesce_session(lvh_context &state) noexcept {
+    auto *c = &state;
     if (!c)
         return false;
     c->ready = false;
     if (c->quarantined)
         return false;
     if (c->cpu.active) {
-        if (!detach_vmcs())
+        if (!detach_session_vmcs(state))
             return false;
         if (!c->owner.vmxoff(c->owner.context))
             return false;
@@ -180,9 +180,9 @@ bool syle::vmx::vmx_session::quiesce() noexcept {
     return true;
 }
 
-bool syle::vmx::vmx_session::close(bool (*barrier)(void *), void *ctx) noexcept {
-    auto *c = &_state;
-    if (!quiesce())
+bool syle::vmx::pcpu::close_session(lvh_context &state, bool (*barrier)(void *), void *ctx) noexcept {
+    auto *c = &state;
+    if (!quiesce_session(state))
         return false;
     /* VMXOFF has completed (or VMX was never entered). The trusted caller
      * additionally owns exclusion of entry/async producers. A failed barrier
@@ -210,11 +210,11 @@ bool syle::vmx::vmx_session::close(bool (*barrier)(void *), void *ctx) noexcept 
 }
 
 bool lvh_close(struct lvh_context *c) {
-    return c && syle::vmx::vmx_session(*c).close();
+    return c && syle::vmx::pcpu::close_session(*c);
 }
 
 bool lvh_close_with_barrier(struct lvh_context *c, bool (*barrier)(void *), void *ctx) {
-    return c && barrier && syle::vmx::vmx_session(*c).close(barrier, ctx);
+    return c && barrier && syle::vmx::pcpu::close_session(*c, barrier, ctx);
 }
 
 bool vmx_vmcs_program_guest(struct lvh_context *c) {
@@ -261,19 +261,19 @@ bool vmx_host_program_return(struct lvh_context *c, uint64_t rsp, uint64_t rip) 
 
 // C callers use the same implementation and authoritative resource record.
 bool lvh_open_cpu(lvh_context *c, const lvh_ops *o) {
-    return c && syle::vmx::vmx_session(*c).open_cpu(o);
+    return c && syle::vmx::pcpu::open_session(*c, o);
 }
 
 bool lvh_detach_vmcs(lvh_context *c) {
-    return c && syle::vmx::vmx_session(*c).detach_vmcs();
+    return c && syle::vmx::pcpu::detach_session_vmcs(*c);
 }
 
 bool lvh_release_vmcs(lvh_context *c) {
-    return c && syle::vmx::vmx_session(*c).release_vmcs();
+    return c && syle::vmx::pcpu::release_session_vmcs(*c);
 }
 
 bool lvh_quiesce(lvh_context *c) {
-    return c && syle::vmx::vmx_session(*c).quiesce();
+    return c && syle::vmx::pcpu::quiesce_session(*c);
 }
 
 namespace {
@@ -289,9 +289,9 @@ namespace {
     }
 }  // namespace
 
-bool syle::vmx::vmx_session::allocate_region(const syle::vmx::vmx_guest_binding &guest, uint64_t &page, sg_memory_role role,
+bool syle::vmx::pcpu::allocate_region(lvh_context &state, const syle::vmx::vmx_guest_binding &guest, uint64_t &page, sg_memory_role role,
                                         sg_allocate_role_fn allocate) noexcept {
-    auto &c = _state;
+    auto &c = state;
     auto &memory = c.owner.memory;
     page = allocate ? allocate(memory.context, role) : memory.allocate(memory.context);
     const uint64_t base = page & ~UINT64_C(4095);
@@ -304,9 +304,9 @@ bool syle::vmx::vmx_session::allocate_region(const syle::vmx::vmx_guest_binding 
     return vmx_region_initialize(page, c.basic, c.caps.physical_bits, &memory);
 }
 
-bool syle::vmx::vmx_session::open(const lvh_ops *ops, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
+bool syle::vmx::pcpu::open_guest_session(lvh_context &state, const lvh_ops *ops, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                              sg_allocate_role_fn allocate) noexcept {
-    auto &c = _state;
+    auto &c = state;
     c.open_stage = 1;
     if (!binding_ops(ops, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || c.cpu.active || c.ready ||
         c.cpu.page || c.vmcs.page)
@@ -324,8 +324,8 @@ bool syle::vmx::vmx_session::open(const lvh_ops *ops, const syle::vmx::vmx_guest
     if (!guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
         return false;
     c.open_stage = 5;
-    if (!allocate_region(guest, c.cpu.page, SG_MEMORY_VMXON, allocate) ||
-        !allocate_region(guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
+    if (!allocate_region(state, guest, c.cpu.page, SG_MEMORY_VMXON, allocate) ||
+        !allocate_region(state, guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
         goto fail;
     c.open_stage = 6;
     if (!vmx_cpu_enable(&c.cpu, &c.owner))
@@ -343,12 +343,12 @@ bool syle::vmx::vmx_session::open(const lvh_ops *ops, const syle::vmx::vmx_guest
     c.open_stage = 10;
     return true;
 fail:
-    (void)close();
+    (void)close_session(state);
     return false;
 }
 
-bool syle::vmx::vmx_session::refresh_host() noexcept {
-    auto &c = _state;
+bool syle::vmx::pcpu::refresh_guest_host(lvh_context &state) noexcept {
+    auto &c = state;
     c.open_stage = 1;
     if (!binding_ops(&c.owner, nullptr) || c.quarantined || !c.cpu.active || !c.cpu.page || c.ready ||
         c.vmcs.page || !c.vmcs.detached)
@@ -357,9 +357,9 @@ bool syle::vmx::vmx_session::refresh_host() noexcept {
     return vmx_host_capture(&c);
 }
 
-bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
+bool syle::vmx::pcpu::rebind_guest(lvh_context &state, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                                sg_allocate_role_fn allocate) noexcept {
-    auto &c = _state;
+    auto &c = state;
     c.open_stage = 1;
     if (!binding_ops(&c.owner, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
         !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached)
@@ -377,7 +377,7 @@ bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, u
     c.vmcs.eptp = guest.eptp;
     // An initialization failure must not clear a never-selected control page.
     c.open_stage = 5;
-    if (!allocate_region(guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
+    if (!allocate_region(state, guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
         return false;
     c.vmcs.detached = false;
     c.vmcs.borrowed = false;
@@ -395,9 +395,9 @@ bool syle::vmx::vmx_session::rebind(const syle::vmx::vmx_guest_binding &guest, u
     return true;
 }
 
-bool syle::vmx::vmx_session::rebind_borrowed(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
+bool syle::vmx::pcpu::rebind_guest_borrowed(lvh_context &state, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
                                              uint64_t borrowed_vmcs_pa) noexcept {
-    auto &c = _state;
+    auto &c = state;
     c.open_stage = 1;
     if (!binding_ops(&c.owner, nullptr) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
         !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached || !borrowed_vmcs_pa ||

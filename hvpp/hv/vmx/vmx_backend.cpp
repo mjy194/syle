@@ -1,8 +1,9 @@
 #include "vmx_backend.hpp"
 
 #include "vmx_probe.hpp"
-#include "vmx_session.hpp"
 #include "nested/nested_ept_sparse.h"
+#include "nested/nested_vmx.h"
+#include "nested/nested_local_invept.h"
 #include "nested/l2_config.hpp"
 
 extern "C" {
@@ -221,40 +222,10 @@ namespace syle {
                     spin_guard &operator=(const spin_guard &) = delete;
             };
 
-            struct pcpu_slot {
-                    static constexpr uint8_t kStateFree = 0u;
-                    static constexpr uint8_t kStateRegistered = 1u;
-
-                    uint8_t state{};
-                    uint8_t ctrl_busy{};
-                    bool permanent_quarantine{};
-                    uint32_t active_vcpus{};
-                    uint32_t uncleared_vmcs{};
-                    uint32_t owned_vmcs{};
-                    backend::pcpu_transport transport{};
-            };
-
-            struct l2_sync_staging {
-                    hv_nested_l2_config cfg{};
-                    hv_gprs captured_gprs{};
-                    hv_sregs captured_sregs{};
-                    uint32_t captured_activity{};
-                    uint32_t captured_interruptibility{};
-                    const backend::cpu_state *captured_cpu{};
-                    uint64_t captured_vmcs02{};
-                    bool has_captured{};
-            };
             constinit spin_lock g_pcpu_table_lock{};
-            constinit pcpu_slot g_pcpus[backend::kMaxPcpus]{};
-            constinit l2_sync_staging g_l2_sync[backend::kMaxPcpus]{};
+            constinit pcpu g_pcpus[backend::kMaxPcpus]{};
+            constinit spin_lock g_vmcs12_lock{};
 
-            struct l2_ept02_slot {
-                    nested_ept_sparse tree{};
-                    uint64_t eptp12{};
-                    bool active{};
-                    backend::cpu_state *owner{};
-            };
-            constinit l2_ept02_slot g_l2_ept02[backend::kMaxPcpus]{};
             constexpr size_t kMaxTrackedVmcsPages = 256u;
             constinit uint64_t g_owned_vmcs_pages[kMaxTrackedVmcsPages]{};
 
@@ -278,16 +249,6 @@ namespace syle {
                         return;
                     }
                 }
-            }
-
-            pcpu_slot *find_registered_pcpu(int32_t pcpu_id) noexcept {
-                if (pcpu_id < 0 || static_cast<size_t>(pcpu_id) >= backend::kMaxPcpus)
-                    return nullptr;
-                auto &slot = g_pcpus[static_cast<size_t>(pcpu_id)];
-                return __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) == pcpu_slot::kStateRegistered &&
-                               slot.transport.session
-                           ? &slot
-                           : nullptr;
             }
 
             bool vmcs_write(const lvh_ops &ops, uint32_t field, uint64_t val) noexcept {
@@ -382,7 +343,7 @@ namespace syle {
                 apply_controls_only(primary, secondary, ctrl);
             }
 
-            void compute_effective_controls(const backend::cpu_state &cpu, const hv_cpu_controls &ctrl,
+            void compute_effective_controls(const vcpu &cpu, const hv_cpu_controls &ctrl,
                                             bool irq_window, bool update_managed, uint32_t &primary,
                                             uint32_t &secondary) noexcept {
                 if (cpu.has_raw_controls) {
@@ -417,7 +378,7 @@ namespace syle {
                 return (desired | allowed0) & allowed1;
             }
 
-            bool write_controls_to_vmcs(const lvh_ops &ops, const backend::cpu_state &cpu,
+            bool write_controls_to_vmcs(const lvh_ops &ops, const vcpu &cpu,
                                         const hv_cpu_controls &ctrl, bool irq_window,
                                         bool update_managed = false) noexcept {
                 uint32_t primary = 0u;
@@ -440,7 +401,7 @@ namespace syle {
                        vmcs_write(ops, kVmcsSecondaryControls, eff_secondary);
             }
 
-            bool write_msr_swap_to_vmcs(const lvh_ops &ops, const backend::cpu_state &cpu) noexcept {
+            bool write_msr_swap_to_vmcs(const lvh_ops &ops, const vcpu &cpu) noexcept {
                 const uint64_t entry_addr = cpu.msr_entry_count ? cpu.msr_swap_pa : 0u;
                 const uint64_t exit_addr = cpu.msr_exit_count ? (cpu.msr_swap_pa + 2048u) : 0u;
                 return vmcs_write(ops, kVmcsEntryMsrLoadAddr, entry_addr) &&
@@ -474,7 +435,7 @@ namespace syle {
                        vmcs_write(ops, 0x6c12u, h.sysenter_eip);
             }
 
-            bool vmcs_read_u64(const pcpu_slot &slot, uint32_t field, uint64_t &out) noexcept {
+            bool vmcs_read_u64(const pcpu &slot, uint32_t field, uint64_t &out) noexcept {
                 uint64_t v = 0;
                 if (!slot.transport.vmread || !slot.transport.vmread(slot.transport.run_ctx, field, &v))
                     return false;
@@ -482,7 +443,7 @@ namespace syle {
                 return true;
             }
 
-            bool read_seg_from_vmcs(const pcpu_slot &slot, uint32_t sel_f, uint32_t base_f, uint32_t lim_f,
+            bool read_seg_from_vmcs(const pcpu &slot, uint32_t sel_f, uint32_t base_f, uint32_t lim_f,
                                     uint32_t ar_f, hv_seg &s, bool strict) noexcept {
                 uint64_t v = 0;
                 if (vmcs_read_u64(slot, sel_f, v))
@@ -504,7 +465,7 @@ namespace syle {
                 return true;
             }
 
-            bool snapshot_live_vmcs(const pcpu_slot &slot, backend::cpu_state &cpu, bool strict,
+            bool snapshot_live_vmcs(const pcpu &slot, vcpu &cpu, bool strict,
                                     bool *fresh_progress = nullptr) noexcept {
                 if (fresh_progress)
                     *fresh_progress = false;
@@ -602,7 +563,7 @@ namespace syle {
                 return true;
             }
 
-            bool sync_full_vmcs(const lvh_ops &ops, const lvh_host &host, const backend::cpu_state &cpu) noexcept {
+            bool sync_full_vmcs(const lvh_ops &ops, const lvh_host &host, const vcpu &cpu) noexcept {
                 if (!write_host_state_to_vmcs(ops, host))
                     return false;
                 if (!vmcs_write(ops, kVmcsLinkPtr, UINT64_MAX))
@@ -698,7 +659,7 @@ namespace syle {
                     return nullptr;
                 for (auto &slot : g_ept_spaces) {
                     if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) == ept_space_slot::kStateActive &&
-                        (slot.ept_obj().eptp() & ~UINT64_C(0xfff)) == masked) {
+                        slot.ept_obj().root_pa() == masked) {
                         return &slot;
                     }
                 }
@@ -706,7 +667,7 @@ namespace syle {
             }
 
             bool l2_ept_page_alloc(void *ctx, nested_sparse_page *page) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(ctx);
+                auto *cpu = static_cast<vcpu *>(ctx);
                 if (!cpu || !page || !cpu->pages.alloc_page)
                     return false;
                 uint64_t hpa = 0u;
@@ -722,7 +683,7 @@ namespace syle {
             }
 
             void l2_ept_page_free(void *ctx, nested_sparse_page page) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(ctx);
+                auto *cpu = static_cast<vcpu *>(ctx);
                 if (!cpu || page.hpa == 0u)
                     return;
                 if (cpu->pages.free_page)
@@ -730,11 +691,11 @@ namespace syle {
             }
 
             bool l2_ept_flush(void *ctx, uint64_t eptp) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(ctx);
+                auto *cpu = static_cast<vcpu *>(ctx);
                 if (!cpu)
                     return true;
                 if (cpu->pcpu_id >= 0) {
-                    auto *slot = find_registered_pcpu(cpu->pcpu_id);
+                    auto *slot = pcpu::registered(cpu->pcpu_id);
                     if (slot && slot->transport.session && slot->transport.session->owner.invept) {
                         return slot->transport.session->owner.invept(
                             slot->transport.session->owner.context, eptp);
@@ -742,65 +703,6 @@ namespace syle {
                 }
                 if (cpu->smp.broadcast_invept)
                     return cpu->smp.broadcast_invept(cpu->smp.ctx, 0u, eptp);
-                return true;
-            }
-
-            bool l2_ept02_destroy(backend::cpu_state &cpu) noexcept {
-                bool ok = true;
-                for (auto &s : g_l2_ept02) {
-                    if (s.active && s.owner == &cpu) {
-                        if (!nested_ept_sparse_destroy(&s.tree)) {
-                            ok = false;
-                        } else {
-                            s = {};
-                        }
-                    }
-                }
-                return ok;
-            }
-
-            l2_ept02_slot *l2_ept02_find(backend::cpu_state &cpu) noexcept {
-                if (cpu.pcpu_id >= 0 && static_cast<size_t>(cpu.pcpu_id) < backend::kMaxPcpus) {
-                    auto &s = g_l2_ept02[static_cast<size_t>(cpu.pcpu_id)];
-                    if (s.active && s.owner == &cpu)
-                        return &s;
-                }
-                for (auto &s : g_l2_ept02) {
-                    if (s.active && s.owner == &cpu)
-                        return &s;
-                }
-                return nullptr;
-            }
-
-            bool l2_ept02_ensure(backend::cpu_state &cpu, uint64_t eptp12) noexcept {
-                if (cpu.pcpu_id < 0 || static_cast<size_t>(cpu.pcpu_id) >= backend::kMaxPcpus)
-                    return false;
-                auto &s = g_l2_ept02[static_cast<size_t>(cpu.pcpu_id)];
-                if (s.active && s.owner == &cpu && !s.tree.poisoned && s.eptp12 == eptp12)
-                    return true;
-                if (s.active) {
-                    if (s.owner != &cpu)
-                        return false;
-                    if (!nested_ept_sparse_destroy(&s.tree))
-                        return false;
-                    s = {};
-                }
-                nested_sparse_ops ops{l2_ept_page_alloc, l2_ept_page_free, l2_ept_flush};
-                if (!nested_ept_sparse_init(&s.tree, &ops, &cpu, 48u)) {
-                    if (s.tree.root != nullptr) {
-                        if (nested_ept_sparse_destroy(&s.tree)) {
-                            s = {};
-                        } else {
-                            s.eptp12 = 0u;
-                            s.active = true;
-                            s.owner = &cpu;
-                        }
-                    }
-                    return false;
-                }
-                s.eptp12 = eptp12;
-                s.active = true;
-                s.owner = &cpu;
                 return true;
             }
 
@@ -1047,7 +949,7 @@ namespace syle {
                 return {};
             }
 
-            ept_space_slot *tracked_ept_slot(const backend::cpu_state &cpu) noexcept {
+            ept_space_slot *tracked_ept_slot(const vcpu &cpu) noexcept {
                 if (!cpu.ept_tracked || cpu.ept_slot_idx < 0 ||
                     static_cast<size_t>(cpu.ept_slot_idx) >= kMaxEptSpaces)
                     return nullptr;
@@ -1231,28 +1133,168 @@ namespace syle {
             }
         }  // namespace
 
-        hv_status backend::register_pcpu(uint32_t pcpu_id, const pcpu_transport &transport) noexcept {
-            if (pcpu_id >= kMaxPcpus || !transport.session || !transport.ops)
+        struct nested::l2_sync_staging {
+                hv_nested_l2_config cfg{};
+                hv_gprs captured_gprs{};
+                hv_sregs captured_sregs{};
+                uint32_t captured_activity{};
+                uint32_t captured_interruptibility{};
+                const nested *captured_owner{};
+                uint64_t captured_vmcs02{};
+                bool has_captured{};
+        };
+        constinit nested::l2_sync_staging nested::_sync[kHvMaxPcpus]{};
+
+        struct nested::l2_ept02_slot {
+                nested_ept_sparse tree{};
+                uint64_t eptp12{};
+                bool active{};
+                nested *owner{};
+        };
+        constinit nested::l2_ept02_slot nested::_ept02[kHvMaxPcpus]{};
+
+        struct nested::logical_slot {
+                nvmx state{};
+                turn_state turn{};
+                const nested *owner{};
+        };
+        constinit nested::logical_slot nested::_vmcs12_slots[hvm::kMaxCpus]{};
+
+        bool nested::attach_vmcs12(const platform *services) noexcept {
+            if (services && (!services->acquire_vmcs02 || !services->phys_addr_bits ||
+                             !services->guest_gpa_rw || !services->gva_to_gpa ||
+                             (services->timer && !services->read_tsc)))
+                return false;
+            spin_guard lock(g_vmcs12_lock);
+            if (_l1)
+                return false;
+            for (auto &slot : _vmcs12_slots) {
+                if (!slot.owner) {
+                    slot.state = {};
+                    slot.turn = {};
+                    if (services) {
+                        slot.turn.ops = *services;
+                        slot.turn.configured = true;
+                    }
+                    slot.owner = this;
+                    _l1 = &slot;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void nested::release_vmcs12() noexcept {
+            if (!_l1)
+                return;
+            spin_guard lock(g_vmcs12_lock);
+            _l1->state = {};
+            _l1->turn = {};
+            _l1->owner = nullptr;
+            _l1 = nullptr;
+        }
+
+        nvmx *nested::logical() noexcept { return _l1 ? &_l1->state : nullptr; }
+        const nvmx *nested::logical() const noexcept { return _l1 ? &_l1->state : nullptr; }
+
+        void *backend::attach_nested(hvcpu &hw, const nested::platform *services) noexcept {
+            // Only the kernel's trusted assembly calls this, with the typed
+            // hvcpu obtained from the VMX factory, before any Guest entry.
+            if (!hw.has_typed_backend() || hw.backend_vendor() != vendor)
+                return nullptr;
+            auto &n = static_cast<detail::hvcpu_impl<backend> &>(hw).state().nested_state();
+            return n.attach_vmcs12(services) ? &n : nullptr;
+        }
+
+        bool nested::destroy_ept02() noexcept {
+            bool ok = true;
+            for (auto &s : _ept02) {
+                if (s.active && s.owner == this) {
+                    if (!nested_ept_sparse_destroy(&s.tree)) {
+                        ok = false;
+                    } else {
+                        s = {};
+                    }
+                }
+            }
+            return ok;
+        }
+
+        nested::l2_ept02_slot *nested::ept02_on(const vcpu &cpu) noexcept {
+            if (cpu.pcpu_id >= 0 && static_cast<size_t>(cpu.pcpu_id) < backend::kMaxPcpus) {
+                auto &s = _ept02[static_cast<size_t>(cpu.pcpu_id)];
+                if (s.active && s.owner == this)
+                    return &s;
+            }
+            for (auto &s : _ept02) {
+                if (s.active && s.owner == this)
+                    return &s;
+            }
+            return nullptr;
+        }
+
+        bool nested::ensure_ept02(vcpu &cpu, uint64_t eptp12) noexcept {
+            if (cpu.pcpu_id < 0 || static_cast<size_t>(cpu.pcpu_id) >= backend::kMaxPcpus)
+                return false;
+            auto &s = _ept02[static_cast<size_t>(cpu.pcpu_id)];
+            if (s.active && s.owner == this && !s.tree.poisoned && s.eptp12 == eptp12)
+                return true;
+            if (s.active) {
+                if (s.owner != this)
+                    return false;
+                if (!nested_ept_sparse_destroy(&s.tree))
+                    return false;
+                s = {};
+            }
+            nested_sparse_ops ops{l2_ept_page_alloc, l2_ept_page_free, l2_ept_flush};
+            if (!nested_ept_sparse_init(&s.tree, &ops, &cpu, 48u)) {
+                if (s.tree.root != nullptr) {
+                    if (nested_ept_sparse_destroy(&s.tree)) {
+                        s = {};
+                    } else {
+                        s.eptp12 = 0u;
+                        s.active = true;
+                        s.owner = this;
+                    }
+                }
+                return false;
+            }
+            s.eptp12 = eptp12;
+            s.active = true;
+            s.owner = this;
+            return true;
+        }
+
+        pcpu *pcpu::at(uint32_t pcpu_id) noexcept {
+            return pcpu_id < kHvMaxPcpus ? &g_pcpus[pcpu_id] : nullptr;
+        }
+
+        pcpu *pcpu::registered(int32_t pcpu_id) noexcept {
+            auto *core = pcpu_id < 0 ? nullptr : at(static_cast<uint32_t>(pcpu_id));
+            return core && __atomic_load_n(&core->state, __ATOMIC_ACQUIRE) == kStateRegistered &&
+                           core->transport.session ? core : nullptr;
+        }
+
+        hv_status pcpu::register_transport(const transport_ops &new_transport) noexcept {
+            if (!new_transport.session || !new_transport.ops)
                 return hv_status::invalid_arg;
             spin_guard lk(g_pcpu_table_lock);
-            auto &slot = g_pcpus[pcpu_id];
-            if (slot.state != pcpu_slot::kStateFree || slot.ctrl_busy != 0u)
+            auto &slot = *this;
+            if (slot.state != pcpu::kStateFree || slot.ctrl_busy != 0u)
                 return hv_status::busy;
-            slot.transport = transport;
+            slot.transport = new_transport;
             slot.permanent_quarantine = false;
             __atomic_store_n(&slot.active_vcpus, 0u, __ATOMIC_RELAXED);
             __atomic_store_n(&slot.uncleared_vmcs, 0u, __ATOMIC_RELAXED);
             __atomic_store_n(&slot.owned_vmcs, 0u, __ATOMIC_RELAXED);
-            __atomic_store_n(&slot.state, pcpu_slot::kStateRegistered, __ATOMIC_RELEASE);
+            __atomic_store_n(&slot.state, pcpu::kStateRegistered, __ATOMIC_RELEASE);
             return hv_status::ok;
         }
 
-        hv_status backend::unregister_pcpu(uint32_t pcpu_id) noexcept {
-            if (pcpu_id >= kMaxPcpus)
-                return hv_status::invalid_arg;
+        hv_status pcpu::unregister_transport() noexcept {
             spin_guard lk(g_pcpu_table_lock);
-            auto &slot = g_pcpus[pcpu_id];
-            if (slot.state == pcpu_slot::kStateFree)
+            auto &slot = *this;
+            if (slot.state == pcpu::kStateFree)
                 return hv_status::ok;
             const auto *sess = slot.transport.session;
             if (slot.ctrl_busy != 0u || __atomic_load_n(&slot.active_vcpus, __ATOMIC_ACQUIRE) != 0u ||
@@ -1260,19 +1302,21 @@ namespace syle {
                 __atomic_load_n(&slot.owned_vmcs, __ATOMIC_ACQUIRE) != 0u ||
                 (sess && (sess->cpu.active || sess->cpu.page != 0 || sess->vmcs.page != 0)))
                 return hv_status::busy;
-            slot = {};
-            __atomic_store_n(&slot.state, pcpu_slot::kStateFree, __ATOMIC_RELEASE);
+            slot.transport = {};
+            slot.permanent_quarantine = false;
+            __atomic_store_n(&slot.active_vcpus, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&slot.uncleared_vmcs, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&slot.owned_vmcs, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&slot.state, pcpu::kStateFree, __ATOMIC_RELEASE);
             return hv_status::ok;
         }
 
-        hv_status backend::set_pcpu_runner(uint32_t pcpu_id, void *run_ctx,
+        hv_status pcpu::set_runner(void *run_ctx,
                                            bool (*vmread)(void *ctx, uint32_t field, uint64_t *out) noexcept,
                                            bool (*enter)(void *ctx) noexcept) noexcept {
-            if (pcpu_id >= kMaxPcpus)
-                return hv_status::invalid_arg;
             spin_guard lk(g_pcpu_table_lock);
-            auto &slot = g_pcpus[pcpu_id];
-            if (slot.state != pcpu_slot::kStateRegistered || !slot.transport.session)
+            auto &slot = *this;
+            if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
                 return hv_status::unsupported;
             slot.transport.run_ctx = run_ctx;
             if (vmread)
@@ -1285,15 +1329,13 @@ namespace syle {
             return probe_caps(caps);
         }
 
-        hv_status backend::enable_pcpu(uint32_t pcpu_id) noexcept {
-            if (pcpu_id >= kMaxPcpus)
-                return hv_status::invalid_arg;
-            auto &slot = g_pcpus[pcpu_id];
+        hv_status pcpu::enable() noexcept {
+            auto &slot = *this;
             lvh_context *sess_ptr = nullptr;
             const lvh_ops *ops_ptr = nullptr;
             {
                 spin_guard lk(g_pcpu_table_lock);
-                if (slot.state != pcpu_slot::kStateRegistered || !slot.transport.session || !slot.transport.ops)
+                if (slot.state != pcpu::kStateRegistered || !slot.transport.session || !slot.transport.ops)
                     return hv_status::unsupported;
                 if (slot.ctrl_busy != 0u)
                     return hv_status::busy;
@@ -1306,25 +1348,23 @@ namespace syle {
                 slot.ctrl_busy = 1u;
             }
             struct ctrl_busy_guard {
-                pcpu_slot &s;
+                pcpu &s;
                 ~ctrl_busy_guard() noexcept {
                     spin_guard lk(g_pcpu_table_lock);
                     s.ctrl_busy = 0u;
                 }
             } busy_guard{slot};
-            if (!vmx_session(*sess_ptr).open_cpu(ops_ptr))
+            if (!open_session(*sess_ptr, ops_ptr))
                 return sess_ptr->quarantined ? hv_status::invalid_state : hv_status::hw_fault;
             return hv_status::ok;
         }
 
-        hv_status backend::disable_pcpu(uint32_t pcpu_id) noexcept {
-            if (pcpu_id >= kMaxPcpus)
-                return hv_status::invalid_arg;
-            auto &slot = g_pcpus[pcpu_id];
+        hv_status pcpu::disable() noexcept {
+            auto &slot = *this;
             lvh_context *sess_ptr = nullptr;
             {
                 spin_guard lk(g_pcpu_table_lock);
-                if (slot.state != pcpu_slot::kStateRegistered || !slot.transport.session)
+                if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
                     return hv_status::unsupported;
                 if (slot.ctrl_busy != 0u || __atomic_load_n(&slot.active_vcpus, __ATOMIC_ACQUIRE) != 0u ||
                     __atomic_load_n(&slot.uncleared_vmcs, __ATOMIC_ACQUIRE) != 0u)
@@ -1335,37 +1375,101 @@ namespace syle {
                 slot.ctrl_busy = 1u;
             }
             struct ctrl_busy_guard {
-                pcpu_slot &s;
+                pcpu &s;
                 ~ctrl_busy_guard() noexcept {
                     spin_guard lk(g_pcpu_table_lock);
                     s.ctrl_busy = 0u;
                 }
             } busy_guard{slot};
-            if (!vmx_session(*sess_ptr).close())
+            if (!close_session(*sess_ptr))
                 return hv_status::hw_fault;
             return hv_status::ok;
         }
 
-        hv_status backend::open_pcpu(uint32_t pcpu_id, const pcpu_transport &transport) noexcept {
-            const auto reg = register_pcpu(pcpu_id, transport);
+        hv_status pcpu::open_registered(const transport_ops &new_transport) noexcept {
+            const auto reg = register_transport(new_transport);
             if (reg != hv_status::ok)
                 return reg;
-            const auto en = enable_pcpu(pcpu_id);
+            const auto en = enable();
             if (en != hv_status::ok) {
-                (void)unregister_pcpu(pcpu_id);
+                (void)unregister_transport();
                 return en;
             }
             return hv_status::ok;
         }
 
-        hv_status backend::close_pcpu(uint32_t pcpu_id) noexcept {
-            const auto dis = disable_pcpu(pcpu_id);
+        hv_status pcpu::close_registered() noexcept {
+            const auto dis = disable();
             if (dis != hv_status::ok)
                 return dis;
-            return unregister_pcpu(pcpu_id);
+            return unregister_transport();
         }
 
-        hv_status backend::mmu_init(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa,
+
+        hv_status pcpu::select_vmcs(uint64_t target_pa, bool &changed) const noexcept {
+            changed = false;
+            if (!transport.current_vmcs)
+                return __atomic_load_n(&active_vcpus, __ATOMIC_ACQUIRE) > 1u ? hv_status::unsupported : hv_status::ok;
+            const uint64_t active_pa = transport.current_vmcs(transport.run_ctx);
+            if (active_pa == target_pa)
+                return hv_status::ok;
+            if (active_pa != 0u) {
+                if (!transport.switch_vmcs)
+                    return hv_status::unsupported;
+                changed = transport.switch_vmcs(transport.run_ctx, active_pa, target_pa);
+            } else {
+                const auto &ops = transport.session->owner;
+                if (!ops.vmptrld)
+                    return hv_status::unsupported;
+                changed = ops.vmptrld(ops.context, target_pa);
+            }
+            return changed ? hv_status::ok : hv_status::hw_fault;
+        }
+
+        bool pcpu::enter(void *native, bool (*override_enter)(void *)) const noexcept {
+            if (override_enter && native)
+                return override_enter(native);
+            return transport.enter ? transport.enter(transport.run_ctx) : transport.enter_native(native);
+        }
+
+        hv_status backend::register_pcpu(uint32_t id, const pcpu_transport &transport) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->register_transport(transport) : hv_status::invalid_arg;
+        }
+
+        hv_status backend::unregister_pcpu(uint32_t id) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->unregister_transport() : hv_status::invalid_arg;
+        }
+
+        hv_status backend::set_pcpu_runner(uint32_t id, void *run_ctx,
+                                            bool (*vmread)(void *, uint32_t, uint64_t *) noexcept,
+                                            bool (*enter)(void *) noexcept) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->set_runner(run_ctx, vmread, enter) : hv_status::invalid_arg;
+        }
+
+        hv_status backend::enable_pcpu(uint32_t id) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->enable() : hv_status::invalid_arg;
+        }
+
+        hv_status backend::disable_pcpu(uint32_t id) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->disable() : hv_status::invalid_arg;
+        }
+
+        hv_status backend::open_pcpu(uint32_t id, const pcpu_transport &transport) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->open_registered(transport) : hv_status::invalid_arg;
+        }
+
+        hv_status backend::close_pcpu(uint32_t id) noexcept {
+            auto *core = pcpu::at(id);
+            return core ? core->close_registered() : hv_status::invalid_arg;
+        }
+
+        hv_status ept::registry::init(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa,
                                     uint64_t &root_token) noexcept {
             root_pa = 0;
             root_token = 0;
@@ -1417,7 +1521,7 @@ namespace syle {
             }
 
             const uint64_t tok = slot->ept_obj().eptp();
-            const uint64_t pa = tok & ~UINT64_C(0xfff);
+            const uint64_t pa = slot->ept_obj().root_pa();
             {
                 spin_guard lk(g_ept_table_lock);
                 slot->ept_constructed = true;
@@ -1430,7 +1534,7 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::mmu_destroy(uint64_t root_pa) noexcept {
+        hv_status ept::registry::destroy(uint64_t root_pa) noexcept {
             if (root_pa == 0)
                 return hv_status::invalid_arg;
             ept_space_slot *slot = nullptr;
@@ -1475,7 +1579,7 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::mmu_map(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {
+        hv_status ept::registry::map(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept {
             if (root_pa == 0 || size == 0 || (gpa & 0xfffu) || (hpa & 0xfffu) || (size & 0xfffu) ||
                 gpa + size < gpa || hpa + size < hpa)
                 return hv_status::invalid_arg;
@@ -1495,7 +1599,7 @@ namespace syle {
             return to_hv_status(slot->ept_obj().map(gpa, hpa, size, perms, mtype, true));
         }
 
-        hv_status backend::mmu_unmap(uint64_t root_pa, uint64_t gpa, uint64_t size) noexcept {
+        hv_status ept::registry::unmap(uint64_t root_pa, uint64_t gpa, uint64_t size) noexcept {
             if (root_pa == 0 || size == 0 || (gpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa)
                 return hv_status::invalid_arg;
             auto ref = acquire_ept_slot_by_root(root_pa);
@@ -1510,7 +1614,7 @@ namespace syle {
             return to_hv_status(slot->ept_obj().unmap(gpa, size));
         }
 
-        hv_status backend::mmu_protect(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept {
+        hv_status ept::registry::protect(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept {
             if (root_pa == 0 || size == 0 || (gpa & 0xfffu) || (size & 0xfffu) || gpa + size < gpa)
                 return hv_status::invalid_arg;
             const unsigned perms = (perm.r ? 1u : 0u) | (perm.w ? 2u : 0u) | (perm.x ? 4u : 0u);
@@ -1528,7 +1632,7 @@ namespace syle {
             return to_hv_status(slot->ept_obj().protect(gpa, size, perms));
         }
 
-        hv_status backend::mmu_flush(uint16_t space_id, uint64_t root_token) noexcept {
+        hv_status ept::registry::flush(uint16_t space_id, uint64_t root_token) noexcept {
             auto ref = acquire_ept_slot_by_token(space_id, root_token);
             if (!ref)
                 return hv_status::invalid_arg;
@@ -1541,7 +1645,7 @@ namespace syle {
             return slot->ept_obj().synchronize() ? hv_status::ok : hv_status::hw_fault;
         }
 
-        hv_status backend::mmu_managed_acquire(uint32_t &out_slot) noexcept {
+        hv_status ept::registry::managed_acquire(uint32_t &out_slot) noexcept {
             out_slot = UINT32_MAX;
             ept_space_slot *slot = nullptr;
             uint32_t idx = UINT32_MAX;
@@ -1571,7 +1675,7 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::mmu_managed_init(uint32_t slot_idx, unsigned phys_addr_bits,
+        hv_status ept::registry::managed_init(uint32_t slot_idx, unsigned phys_addr_bits,
                                             const stage2_table_ops &tables, const stage2_control_ops &ctrl,
                                             uint64_t &out_root_pa, uint64_t &out_root_token) noexcept {
             out_root_pa = 0;
@@ -1604,7 +1708,7 @@ namespace syle {
                 return hv_status::hw_fault;
             }
             const uint64_t tok = s.ept_obj().eptp();
-            const uint64_t pa = tok & ~UINT64_C(0xfff);
+            const uint64_t pa = s.ept_obj().root_pa();
             {
                 spin_guard lk(g_ept_table_lock);
                 __atomic_store_n(&s.root_token, tok, __ATOMIC_RELEASE);
@@ -1615,7 +1719,7 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::mmu_managed_borrow(uint32_t slot_idx, hv_mmu &out) noexcept {
+        hv_status ept::registry::managed_borrow(uint32_t slot_idx, hv_mmu &out) noexcept {
             out = {};
             if (slot_idx >= kMaxEptSpaces)
                 return hv_status::invalid_state;
@@ -1633,7 +1737,7 @@ namespace syle {
             return hv_status::ok;
         }
 
-        void backend::mmu_managed_revoke(uint32_t slot_idx) noexcept {
+        void ept::registry::managed_revoke(uint32_t slot_idx) noexcept {
             if (slot_idx >= kMaxEptSpaces)
                 return;
             spin_guard lk(g_ept_table_lock);
@@ -1643,7 +1747,7 @@ namespace syle {
                 __atomic_store_n(&s.active_view_token, UINT64_C(0), __ATOMIC_RELEASE);
         }
 
-        bool backend::mmu_managed_can_edit(uint32_t slot_idx) noexcept {
+        bool ept::registry::managed_can_edit(uint32_t slot_idx) noexcept {
             auto ref = acquire_managed_ept_slot(slot_idx);
             if (!ref)
                 return false;
@@ -1652,7 +1756,7 @@ namespace syle {
             return guard.acquired && s.ept_obj().can_edit();
         }
 
-        hv_mmu_rc backend::mmu_managed_translate(uint32_t slot_idx, uint64_t gpa, hv_mmu_map &out) noexcept {
+        hv_mmu_rc ept::registry::managed_translate(uint32_t slot_idx, uint64_t gpa, hv_mmu_map &out) noexcept {
             auto ref = acquire_managed_ept_slot(slot_idx);
             if (!ref)
                 return hv_mmu_rc::inval;
@@ -1665,7 +1769,7 @@ namespace syle {
             return to_mmu_rc(r);
         }
 
-        uint64_t backend::mmu_managed_root_token(uint32_t slot_idx) noexcept {
+        uint64_t ept::registry::managed_root_token(uint32_t slot_idx) noexcept {
             auto ref = acquire_managed_ept_slot(slot_idx);
             if (!ref)
                 return 0u;
@@ -1675,7 +1779,7 @@ namespace syle {
             return __atomic_load_n(&s.root_token, __ATOMIC_ACQUIRE);
         }
 
-        bool backend::mmu_managed_accepts_vcpu(uint32_t slot_idx) noexcept {
+        bool ept::registry::managed_accepts_vcpu(uint32_t slot_idx) noexcept {
             auto ref = acquire_managed_ept_slot(slot_idx);
             if (!ref)
                 return false;
@@ -1686,13 +1790,13 @@ namespace syle {
             return !ept.closed() && !ept.closing() && !ept.failed();
         }
 
-        hv_status backend::mmu_managed_close(uint32_t slot_idx) noexcept {
+        hv_status ept::registry::managed_close(uint32_t slot_idx) noexcept {
             if (slot_idx >= kMaxEptSpaces)
                 return hv_status::invalid_state;
             return close_managed_ept_slot(g_ept_spaces[slot_idx]);
         }
 
-        hv_status backend::mmu_managed_release(uint32_t slot_idx) noexcept {
+        hv_status ept::registry::managed_release(uint32_t slot_idx) noexcept {
             if (slot_idx >= kMaxEptSpaces)
                 return hv_status::invalid_state;
             ept_space_slot *slot = nullptr;
@@ -1720,26 +1824,26 @@ namespace syle {
             return hv_status::ok;
         }
 
-        backend::stage2_space::~stage2_space() noexcept {
+        ept::managed_space::~managed_space() noexcept {
             if (_slot != kInvalidSlot)
                 __builtin_trap();
         }
 
-        hv_status backend::stage2_space::acquire() noexcept {
+        hv_status ept::managed_space::acquire() noexcept {
             if (_slot != kInvalidSlot)
                 return hv_status::busy;
-            return mmu_managed_acquire(_slot);
+            return ept::registry::managed_acquire(_slot);
         }
 
-        hv_status backend::stage2_space::borrow_mmu(hv_mmu &out) noexcept {
-            return mmu_managed_borrow(_slot, out);
+        hv_status ept::managed_space::borrow_mmu(hv_mmu &out) noexcept {
+            return ept::registry::managed_borrow(_slot, out);
         }
 
-        void backend::stage2_space::revoke_mmu() noexcept {
-            mmu_managed_revoke(_slot);
+        void ept::managed_space::revoke_mmu() noexcept {
+            ept::registry::managed_revoke(_slot);
         }
 
-        hv_status backend::stage2_space::init(const ept_caps &caps, const hv_ept_pages &pages,
+        hv_status ept::managed_space::init(const ept_caps &caps, const hv_ept_pages &pages,
                                               const ept_control &ctrl, uint64_t &out_eptp) noexcept {
             out_eptp = 0;
             auto ref = acquire_managed_ept_slot(_slot);
@@ -1764,7 +1868,7 @@ namespace syle {
                 return hv_status::hw_fault;
             }
             const uint64_t tok = s.ept_obj().eptp();
-            const uint64_t pa = tok & ~UINT64_C(0xfff);
+            const uint64_t pa = s.ept_obj().root_pa();
             {
                 spin_guard lk(g_ept_table_lock);
                 __atomic_store_n(&s.root_token, tok, __ATOMIC_RELEASE);
@@ -1774,22 +1878,22 @@ namespace syle {
             return hv_status::ok;
         }
 
-        bool backend::stage2_space::can_edit() const noexcept {
-            return mmu_managed_can_edit(_slot);
+        bool ept::managed_space::can_edit() const noexcept {
+            return ept::registry::managed_can_edit(_slot);
         }
 
-        hv_mmu_rc backend::stage2_space::translate(uint64_t gpa, hv_mmu_map &out) const noexcept {
-            return mmu_managed_translate(_slot, gpa, out);
+        hv_mmu_rc ept::managed_space::translate(uint64_t gpa, hv_mmu_map &out) const noexcept {
+            return ept::registry::managed_translate(_slot, gpa, out);
         }
 
-        hv_status backend::stage2_space::close() noexcept {
-            return mmu_managed_close(_slot);
+        hv_status ept::managed_space::close() noexcept {
+            return ept::registry::managed_close(_slot);
         }
 
-        hv_status backend::stage2_space::release() noexcept {
+        hv_status ept::managed_space::release() noexcept {
             if (_slot == kInvalidSlot)
                 return hv_status::ok;
-            const auto st = mmu_managed_release(_slot);
+            const auto st = ept::registry::managed_release(_slot);
             if (st == hv_status::ok)
                 _slot = kInvalidSlot;
             return st;
@@ -1797,7 +1901,7 @@ namespace syle {
 
         namespace {
 
-            hv_status run_on_pcpu(backend::cpu_state &cpu, uint32_t target_pcpu, bool (*fn)(void *) noexcept,
+            hv_status run_on_pcpu(vcpu &cpu, uint32_t target_pcpu, bool (*fn)(void *) noexcept,
                                   void *fn_ctx) noexcept {
                 if (cpu.smp.current_pcpu && cpu.smp.current_pcpu(cpu.smp.ctx) == target_pcpu)
                     return fn(fn_ctx) ? hv_status::ok : hv_status::hw_fault;
@@ -1829,7 +1933,7 @@ namespace syle {
                 return hv_status::unsupported;
             }
 
-            bool check_unconfirmed_retired(backend::cpu_state &cpu) noexcept {
+            bool check_unconfirmed_retired(vcpu &cpu) noexcept {
                 if (cpu.unconfirmed_call_token == 0)
                     return true;
                 if (!cpu.smp.is_call_retired || cpu.unconfirmed_pcpu < 0)
@@ -1842,7 +1946,7 @@ namespace syle {
                 return true;
             }
 
-            uint64_t effective_pcpu_xstate_cap(const pcpu_slot &slot) noexcept {
+            uint64_t effective_pcpu_xstate_cap(const pcpu &slot) noexcept {
                 return slot.transport.xstate_cap_mask
                            ? slot.transport.xstate_cap_mask
                            : (kHvXstateCapXcr0 | kHvXstateCapFxsave);
@@ -1860,7 +1964,7 @@ namespace syle {
                 xs.fxsave[25] = 0x1fu;
             }
 
-            bool release_vmcs_page(backend::cpu_state &cpu, lvh_context *owner_sess) noexcept {
+            bool release_vmcs_page(vcpu &cpu, lvh_context *owner_sess) noexcept {
                 if (cpu.vmcs_pa == 0)
                     return true;
                 if (cpu.vmcs_allocated_via_host_pages) {
@@ -1876,7 +1980,7 @@ namespace syle {
                 return owner_sess->owner.memory.release(owner_sess->owner.memory.context, cpu.vmcs_pa);
             }
 
-            bool release_msr_swap_page(backend::cpu_state &cpu, lvh_context *owner_sess) noexcept {
+            bool release_msr_swap_page(vcpu &cpu, lvh_context *owner_sess) noexcept {
                 if (cpu.msr_swap_pa == 0)
                     return true;
                 if (cpu.msr_swap_allocated_via_host_pages) {
@@ -1892,7 +1996,7 @@ namespace syle {
                 return owner_sess->owner.memory.release(owner_sess->owner.memory.context, cpu.msr_swap_pa);
             }
 
-            void populate_msr_swap_page(const backend::cpu_state &cpu) noexcept {
+            void populate_msr_swap_page(const vcpu &cpu) noexcept {
                 if (!cpu.msr_swap_va)
                     return;
                 auto *bytes = static_cast<unsigned char *>(cpu.msr_swap_va);
@@ -1906,7 +2010,7 @@ namespace syle {
                     exit_hw[i] = cpu.msr_exit_store[i];
             }
 
-            hv_status ensure_msr_swap_page(backend::cpu_state &cpu, lvh_context &sess, uint32_t pcpu_id) noexcept {
+            hv_status ensure_msr_swap_page(vcpu &cpu, lvh_context &sess, uint32_t pcpu_id) noexcept {
                 if (cpu.msr_entry_count == 0 && cpu.msr_exit_count == 0)
                     return hv_status::ok;
                 if (cpu.msr_swap_pa == 0) {
@@ -1949,7 +2053,7 @@ namespace syle {
                 return hv_status::ok;
             }
 
-            bool release_msr_bitmap_page(backend::cpu_state &cpu, lvh_context *owner_sess) noexcept {
+            bool release_msr_bitmap_page(vcpu &cpu, lvh_context *owner_sess) noexcept {
                 if (cpu.msr_bitmap_pa == 0)
                     return true;
                 if (cpu.msr_bitmap_allocated_via_host_pages) {
@@ -1965,7 +2069,7 @@ namespace syle {
                 return owner_sess->owner.memory.release(owner_sess->owner.memory.context, cpu.msr_bitmap_pa);
             }
 
-            hv_status ensure_msr_bitmap_page(backend::cpu_state &cpu, lvh_context &sess, uint32_t pcpu_id) noexcept {
+            hv_status ensure_msr_bitmap_page(vcpu &cpu, lvh_context &sess, uint32_t pcpu_id) noexcept {
                 if (!cpu.controls.intercept_msr || cpu.msr_bitmap_pa != 0u)
                     return hv_status::ok;
                 uint64_t pa = 0;
@@ -2012,43 +2116,6 @@ namespace syle {
                 return hv_status::ok;
             }
 
-            hv_status ensure_current_vmcs_on_pcpu(backend::cpu_state &cpu, pcpu_slot &slot,
-                                                  bool allow_l2 = false) noexcept {
-                if (!allow_l2 && cpu.nested.l2_active)
-                    return hv_status::busy;
-                const uint64_t target_pa =
-                    (allow_l2 && cpu.nested.l2_active) ? cpu.nested.l2_exec_vmcs_pa : cpu.vmcs_pa;
-                if (target_pa == 0u || (!cpu.nested.l2_active && cpu.vmcs_cleared))
-                    return hv_status::invalid_state;
-                if (cpu.smp.current_pcpu &&
-                    cpu.smp.current_pcpu(cpu.smp.ctx) != static_cast<uint32_t>(cpu.pcpu_id))
-                    return hv_status::invalid_state;
-                auto &sess = *slot.transport.session;
-                if (!sess.cpu.active || sess.quarantined)
-                    return hv_status::invalid_state;
-                if (!slot.transport.current_vmcs) {
-                    return (__atomic_load_n(&slot.active_vcpus, __ATOMIC_ACQUIRE) > 1u) ? hv_status::unsupported : hv_status::ok;
-                }
-                const uint64_t active_pa = slot.transport.current_vmcs(slot.transport.run_ctx);
-                if (active_pa == target_pa)
-                    return hv_status::ok;
-                if (active_pa != 0u) {
-                    if (!slot.transport.switch_vmcs)
-                        return hv_status::unsupported;
-                    if (!slot.transport.switch_vmcs(slot.transport.run_ctx, active_pa, target_pa))
-                        return hv_status::hw_fault;
-                    if (allow_l2 && cpu.nested.l2_active)
-                        cpu.l2_vmcs_hw_pa = target_pa;
-                    return hv_status::ok;
-                }
-                if (!sess.owner.vmptrld)
-                    return hv_status::unsupported;
-                if (!sess.owner.vmptrld(sess.owner.context, target_pa))
-                    return hv_status::hw_fault;
-                if (allow_l2 && cpu.nested.l2_active)
-                    cpu.l2_vmcs_hw_pa = target_pa;
-                return hv_status::ok;
-            }
 
             void sync_gprs_to_native(const hv_gprs &in, uint64_t *native_gpr) noexcept {
                 if (!native_gpr)
@@ -2090,276 +2157,305 @@ namespace syle {
                 out.r15 = native_gpr[14];
             }
 
-            bool msr_swap_call_fn(void *raw) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(raw);
-                if (!cpu || !cpu->remote_call.sess)
-                    return false;
-                if (auto *slot = find_registered_pcpu(cpu->pcpu_id)) {
-                    if (ensure_current_vmcs_on_pcpu(*cpu, *slot) != hv_status::ok)
-                        return false;
-                }
-                const auto &ops = cpu->remote_call.sess->owner;
-                if (!ops.vmwrite)
-                    return false;
-                const uint64_t entry_pa = cpu->remote_call.msr_entry_count ? cpu->remote_call.msr_swap_pa : 0u;
-                const uint64_t exit_pa =
-                    cpu->remote_call.msr_exit_count ? (cpu->remote_call.msr_swap_pa + 2048u) : 0u;
-                const uint64_t prev_entry_pa =
-                    cpu->remote_call.prev_msr_entry_count ? cpu->remote_call.msr_swap_pa : 0u;
-                const uint64_t prev_exit_pa =
-                    cpu->remote_call.prev_msr_exit_count ? (cpu->remote_call.msr_swap_pa + 2048u) : 0u;
-                const uint32_t fields[4] = {
-                    kVmcsEntryMsrLoadAddr,
-                    kVmcsEntryMsrLoadCount,
-                    kVmcsExitMsrStoreAddr,
-                    kVmcsExitMsrStoreCount,
-                };
-                const uint64_t next_vals[4] = {
-                    entry_pa,
-                    cpu->remote_call.msr_entry_count,
-                    exit_pa,
-                    cpu->remote_call.msr_exit_count,
-                };
-                const uint64_t prev_vals[4] = {
-                    prev_entry_pa,
-                    cpu->remote_call.prev_msr_entry_count,
-                    prev_exit_pa,
-                    cpu->remote_call.prev_msr_exit_count,
-                };
-                unsigned written = 0u;
-                for (; written < 4u; ++written) {
-                    if (!ops.vmwrite(ops.context, fields[written], next_vals[written]))
-                        break;
-                }
-                if (written == 4u)
-                    return true;
-                bool rollback_ok = true;
-                for (unsigned i = written; i > 0u; --i) {
-                    if (!ops.vmwrite(ops.context, fields[i - 1u], prev_vals[i - 1u]))
-                        rollback_ok = false;
-                }
-                if (!rollback_ok)
-                    cpu->remote_call.vmcs_active_on_fail = true;
-                return false;
-            }
 
-            bool vmclear_call_fn(void *raw) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(raw);
-                if (!cpu || !cpu->remote_call.sess || !cpu->remote_call.sess->owner.vmclear)
-                    return false;
-                if (!cpu->remote_call.skip_snapshot &&
-                    cpu->remote_call.vmcs_pa == cpu->vmcs_pa && !cpu->nested.l2_active) {
-                    auto *slot = find_registered_pcpu(cpu->pcpu_id);
-                    if (!slot || !slot->transport.vmread ||
-                        ensure_current_vmcs_on_pcpu(*cpu, *slot) != hv_status::ok ||
-                        !snapshot_live_vmcs(*slot, *cpu, true)) {
-                        cpu->remote_call.snapshot_failed = true;
-                        return false;
-                    }
-                    sync_gprs_from_native(cpu->gprs, cpu->native_gpr);
-                }
-                return cpu->remote_call.sess->owner.vmclear(cpu->remote_call.sess->owner.context,
-                                                            cpu->remote_call.vmcs_pa);
-            }
 
-            bool bind_call_fn(void *raw) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(raw);
-                if (!cpu || !cpu->remote_call.sess)
-                    return false;
-                auto *sess = cpu->remote_call.sess;
-                if (!sess->cpu.active || !cpu->vmcs_pa || !sess->owner.vmclear || !sess->owner.vmptrld)
-                    return false;
-                if (!sess->owner.vmclear(sess->owner.context, cpu->vmcs_pa))
-                    return false;
-                if (cpu->native_resume)
-                    *cpu->native_resume = 0u;
-                auto *slot = find_registered_pcpu(static_cast<int32_t>(cpu->remote_call.pcpu_id));
-                const uint64_t prev_pa = (slot && slot->transport.current_vmcs && slot->transport.run_ctx)
-                                             ? slot->transport.current_vmcs(slot->transport.run_ctx)
-                                             : 0u;
-                if (prev_pa != 0u && prev_pa != cpu->vmcs_pa) {
-                    if (!slot->transport.switch_vmcs ||
-                        !slot->transport.switch_vmcs(slot->transport.run_ctx, prev_pa, cpu->vmcs_pa))
-                        return false;
-                } else {
-                    if (!sess->owner.vmptrld(sess->owner.context, cpu->vmcs_pa))
-                        return false;
-                }
-                const bool fault_rebind_ok =
-                    !(cpu->native_ctx && slot && slot->transport.rebind_native_fault) ||
-                    slot->transport.rebind_native_fault(cpu->native_ctx, cpu->remote_call.pcpu_id);
-                if (!fault_rebind_ok || !sync_full_vmcs(sess->owner, sess->host, *cpu)) {
-                    if (!sess->owner.vmclear(sess->owner.context, cpu->vmcs_pa)) {
-                        cpu->remote_call.vmcs_active_on_fail = true;
-                    } else if (prev_pa != 0u && prev_pa != cpu->vmcs_pa) {
-                        if (!sess->owner.vmptrld(sess->owner.context, prev_pa))
-                            cpu->remote_call.vmcs_active_on_fail = true;
-                    }
-                    return false;
-                }
-                return true;
-            }
 
-            bool sync_l2_vmcs_call_fn(void *raw) noexcept {
-                auto *cpu = static_cast<backend::cpu_state *>(raw);
-                if (!cpu || !cpu->remote_call.sess)
-                    return false;
-                auto *sess = cpu->remote_call.sess;
-                const uint64_t l2_pa = cpu->remote_call.vmcs_pa;
-                if (!sess->cpu.active || !l2_pa || !sess->owner.vmclear || !sess->owner.vmptrld ||
-                    cpu->remote_call.pcpu_id >= backend::kMaxPcpus)
-                    return false;
-                auto &l2s = g_l2_sync[cpu->remote_call.pcpu_id];
-                const auto &cfg = l2s.cfg;
-                auto *slot = find_registered_pcpu(static_cast<int32_t>(cpu->remote_call.pcpu_id));
-                const uint64_t prev_pa = (slot && slot->transport.current_vmcs && slot->transport.run_ctx)
-                                             ? slot->transport.current_vmcs(slot->transport.run_ctx)
-                                             : 0u;
-                if (l2_pa != cpu->l2_vmcs_cleared_pa) {
-                    if (!sess->owner.vmclear(sess->owner.context, l2_pa))
-                        return false;
-                    cpu->l2_vmcs_cleared_pa = l2_pa;
-                    cpu->l2_launched = false;
-                }
-                if (prev_pa != 0u && prev_pa != l2_pa) {
-                    if (!slot->transport.switch_vmcs ||
-                        !slot->transport.switch_vmcs(slot->transport.run_ctx, prev_pa, l2_pa))
-                        return false;
-                } else {
-                    if (!sess->owner.vmptrld(sess->owner.context, l2_pa))
-                        return false;
-                }
-                cpu->l2_vmcs_hw_pa = l2_pa;
-
-                const auto &ops = sess->owner;
-                uint32_t pin_desired = cfg.has_controls ? cfg.pin_controls : 0u;
-                if (cfg.has_preempt_timer)
-                    pin_desired |= (UINT32_C(1) << 6);
-                const uint32_t pin_ctls =
-                    adjust_vmx_control(ops, kMsrVmxPinbasedCtls, kMsrVmxTruePinbasedCtls, pin_desired);
-                uint32_t exit_desired =
-                    (UINT32_C(1) << 9) | (UINT32_C(1) << 15) | (UINT32_C(1) << 18) | (UINT32_C(1) << 20);
-                if (cfg.has_controls)
-                    exit_desired |= cfg.exit_controls;
-                const uint32_t exit_ctls =
-                    adjust_vmx_control(ops, kMsrVmxExitCtls, kMsrVmxTrueExitCtls, exit_desired);
-                uint32_t entry_desired = (UINT32_C(1) << 14) | (UINT32_C(1) << 15);
-                if (cfg.has_controls)
-                    entry_desired |= (cfg.entry_controls & ~(UINT32_C(1) << 9));
-                if ((cfg.sregs.efer & (UINT64_C(1) << 10)) != 0u)
-                    entry_desired |= (UINT32_C(1) << 9);
-                const uint32_t entry_ctls =
-                    adjust_vmx_control(ops, kMsrVmxEntryCtls, kMsrVmxTrueEntryCtls, entry_desired);
-                const bool l1_ept = cfg.has_controls && (cfg.proc_controls2 & (1u << 1)) != 0u &&
-                                    cfg.has_eptp && cfg.eptp != 0u;
-                uint64_t eptp = cpu->eptp;
-                auto *existing_e02 = l2_ept02_find(*cpu);
-                const bool need_detach =
-                    (!l1_ept && existing_e02 != nullptr) ||
-                    (l1_ept && existing_e02 != nullptr &&
-                     (existing_e02->tree.poisoned || existing_e02->eptp12 != cfg.eptp));
-                if (need_detach && !vmcs_write(ops, kVmcsEptp, cpu->eptp)) {
-                    if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
-                        (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
-                    return false;
-                }
-                if (l1_ept) {
-                    if (!l2_ept02_ensure(*cpu, cfg.eptp)) {
-                        if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
-                            (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
-                        return false;
-                    }
-                    auto *e02 = l2_ept02_find(*cpu);
-                    if (!e02)
-                        return false;
-                    eptp = e02->tree.eptp;
-                } else if (!l2_ept02_destroy(*cpu)) {
-                    if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
-                        (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
-                    return false;
-                }
-                const uint64_t cr0_shadow =
-                    (cfg.cr0_read_shadow != 0u || cfg.cr0_mask != 0u) ? cfg.cr0_read_shadow : cfg.sregs.cr0;
-                const uint64_t cr4_shadow =
-                    (cfg.cr4_read_shadow != 0u || cfg.cr4_mask != 0u) ? cfg.cr4_read_shadow : cfg.sregs.cr4;
-
-                bool ok =
-                    write_host_state_to_vmcs(ops, sess->host) &&
-                    vmcs_write(ops, kVmcsLinkPtr, UINT64_MAX) &&
-                    vmcs_write(ops, kVmcsPinControls, pin_ctls) &&
-                    vmcs_write(ops, kVmcsExceptionBitmap, cfg.exception_bitmap) &&
-                    vmcs_write(ops, kVmcsExitControls, exit_ctls) &&
-                    vmcs_write(ops, kVmcsEntryControls, entry_ctls) &&
-                    vmcs_write(ops, kVmcsGuestActivityState, cfg.activity_state) &&
-                    vmcs_write(ops, kVmcsGuestInterruptibility, cfg.interruptibility) &&
-                    vmcs_write(ops, kVmcsCr0Mask, cfg.cr0_mask) &&
-                    vmcs_write(ops, kVmcsCr4Mask, cfg.cr4_mask) &&
-                    vmcs_write(ops, kVmcsCr0ReadShadow, cr0_shadow) &&
-                    vmcs_write(ops, kVmcsCr4ReadShadow, cr4_shadow) &&
-                    vmcs_write(ops, kVmcsEptp, eptp) &&
-                    (!cfg.has_preempt_timer || vmcs_write(ops, kVmcsGuestPreemptTimer, cfg.preempt_timer)) &&
-                    vmcs_write(ops, kVmcsGuestPat, cpu->msr_pat) &&
-                    write_regs_to_vmcs(ops, cfg.gprs) &&
-                    write_sregs_to_vmcs(ops, cfg.sregs) &&
-                    write_controls_to_vmcs(ops, *cpu, cpu->controls, false, false) &&
-                    write_msr_swap_to_vmcs(ops, *cpu);
-                if (ok && cfg.has_controls && slot) {
-                    uint64_t cur_pri = 0u, cur_sec = 0u;
-                    if (vmcs_read_u64(*slot, kVmcsPrimaryControls, cur_pri)) {
-                        const uint32_t merged_pri = adjust_vmx_control(
-                            ops, kMsrVmxProcbasedCtls, kMsrVmxTrueProcbasedCtls,
-                            static_cast<uint32_t>(cur_pri) | cfg.proc_controls);
-                        ok = vmcs_write(ops, kVmcsPrimaryControls, merged_pri);
-                    }
-                    if (ok && vmcs_read_u64(*slot, kVmcsSecondaryControls, cur_sec)) {
-                        const uint32_t merged_sec = adjust_vmx_control(
-                            ops, kMsrVmxProcbasedCtls2, kMsrVmxProcbasedCtls2,
-                            static_cast<uint32_t>(cur_sec) | cfg.proc_controls2);
-                        ok = vmcs_write(ops, kVmcsSecondaryControls, merged_sec);
-                    }
-                }
-                if (ok) {
-                    if (cfg.has_entry_intr && (cfg.entry_intr_info & (UINT32_C(1) << 31)) != 0u) {
-                        ok = vmcs_write(ops, kVmcsEntryIntrInfo, cfg.entry_intr_info) &&
-                             vmcs_write(ops, kVmcsEntryErrCode, cfg.entry_err_code) &&
-                             vmcs_write(ops, kVmcsEntryInsnLen, cfg.entry_insn_len);
-                    } else {
-                        ok = vmcs_write(ops, kVmcsEntryIntrInfo, 0u);
-                    }
-                }
-                l2s.has_captured = false;
-
-                const uint64_t restore_pa =
-                    (prev_pa != 0u) ? prev_pa : ((!cpu->vmcs_cleared) ? cpu->vmcs_pa : 0u);
-                if (restore_pa != 0u && restore_pa != l2_pa) {
-                    const bool restored =
-                        (prev_pa != 0u && slot && slot->transport.switch_vmcs)
-                            ? slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, restore_pa)
-                            : sess->owner.vmptrld(sess->owner.context, restore_pa);
-                    if (!restored) {
-                        cpu->remote_call.vmcs_active_on_fail = true;
-                        return false;
-                    }
-                }
-                return ok;
-            }
 
         }  // namespace
 
-        void backend::cpu_set_host_ops(cpu_state &cpu, const host_ops &host) noexcept {
+        bool vcpu::msr_swap_call_fn(void *raw) noexcept {
+            auto *cpu = static_cast<vcpu *>(raw);
+            if (!cpu || !cpu->remote_call.sess)
+                return false;
+            if (auto *slot = pcpu::registered(cpu->pcpu_id)) {
+                if (cpu->ensure_current_vmcs(*slot) != hv_status::ok)
+                    return false;
+            }
+            const auto &ops = cpu->remote_call.sess->owner;
+            if (!ops.vmwrite)
+                return false;
+            const uint64_t entry_pa = cpu->remote_call.msr_entry_count ? cpu->remote_call.msr_swap_pa : 0u;
+            const uint64_t exit_pa =
+                cpu->remote_call.msr_exit_count ? (cpu->remote_call.msr_swap_pa + 2048u) : 0u;
+            const uint64_t prev_entry_pa =
+                cpu->remote_call.prev_msr_entry_count ? cpu->remote_call.msr_swap_pa : 0u;
+            const uint64_t prev_exit_pa =
+                cpu->remote_call.prev_msr_exit_count ? (cpu->remote_call.msr_swap_pa + 2048u) : 0u;
+            const uint32_t fields[4] = {
+                kVmcsEntryMsrLoadAddr,
+                kVmcsEntryMsrLoadCount,
+                kVmcsExitMsrStoreAddr,
+                kVmcsExitMsrStoreCount,
+            };
+            const uint64_t next_vals[4] = {
+                entry_pa,
+                cpu->remote_call.msr_entry_count,
+                exit_pa,
+                cpu->remote_call.msr_exit_count,
+            };
+            const uint64_t prev_vals[4] = {
+                prev_entry_pa,
+                cpu->remote_call.prev_msr_entry_count,
+                prev_exit_pa,
+                cpu->remote_call.prev_msr_exit_count,
+            };
+            unsigned written = 0u;
+            for (; written < 4u; ++written) {
+                if (!ops.vmwrite(ops.context, fields[written], next_vals[written]))
+                    break;
+            }
+            if (written == 4u)
+                return true;
+            bool rollback_ok = true;
+            for (unsigned i = written; i > 0u; --i) {
+                if (!ops.vmwrite(ops.context, fields[i - 1u], prev_vals[i - 1u]))
+                    rollback_ok = false;
+            }
+            if (!rollback_ok)
+                cpu->remote_call.vmcs_active_on_fail = true;
+            return false;
+        }
+
+        bool vcpu::vmclear_call_fn(void *raw) noexcept {
+            auto *cpu = static_cast<vcpu *>(raw);
+            if (!cpu || !cpu->remote_call.sess || !cpu->remote_call.sess->owner.vmclear)
+                return false;
+            if (!cpu->remote_call.skip_snapshot &&
+                cpu->remote_call.vmcs_pa == cpu->vmcs_pa && !cpu->nested_l2_active()) {
+                auto *slot = pcpu::registered(cpu->pcpu_id);
+                if (!slot || !slot->transport.vmread ||
+                    cpu->ensure_current_vmcs(*slot) != hv_status::ok ||
+                    !snapshot_live_vmcs(*slot, *cpu, true)) {
+                    cpu->remote_call.snapshot_failed = true;
+                    return false;
+                }
+                sync_gprs_from_native(cpu->gprs, cpu->native_gpr);
+            }
+            return cpu->remote_call.sess->owner.vmclear(cpu->remote_call.sess->owner.context,
+                                                        cpu->remote_call.vmcs_pa);
+        }
+
+        bool vcpu::bind_call_fn(void *raw) noexcept {
+            auto *cpu = static_cast<vcpu *>(raw);
+            if (!cpu || !cpu->remote_call.sess)
+                return false;
+            auto *sess = cpu->remote_call.sess;
+            if (!sess->cpu.active || !cpu->vmcs_pa || !sess->owner.vmclear || !sess->owner.vmptrld)
+                return false;
+            if (!sess->owner.vmclear(sess->owner.context, cpu->vmcs_pa))
+                return false;
+            if (cpu->native_resume)
+                *cpu->native_resume = 0u;
+            auto *slot = pcpu::registered(static_cast<int32_t>(cpu->remote_call.pcpu_id));
+            const uint64_t prev_pa = (slot && slot->transport.current_vmcs && slot->transport.run_ctx)
+                                         ? slot->transport.current_vmcs(slot->transport.run_ctx)
+                                         : 0u;
+            if (prev_pa != 0u && prev_pa != cpu->vmcs_pa) {
+                if (!slot->transport.switch_vmcs ||
+                    !slot->transport.switch_vmcs(slot->transport.run_ctx, prev_pa, cpu->vmcs_pa))
+                    return false;
+            } else {
+                if (!sess->owner.vmptrld(sess->owner.context, cpu->vmcs_pa))
+                    return false;
+            }
+            const bool fault_rebind_ok =
+                !(cpu->native_ctx && slot && slot->transport.rebind_native_fault) ||
+                slot->transport.rebind_native_fault(cpu->native_ctx, cpu->remote_call.pcpu_id);
+            if (!fault_rebind_ok || !sync_full_vmcs(sess->owner, sess->host, *cpu)) {
+                if (!sess->owner.vmclear(sess->owner.context, cpu->vmcs_pa)) {
+                    cpu->remote_call.vmcs_active_on_fail = true;
+                } else if (prev_pa != 0u && prev_pa != cpu->vmcs_pa) {
+                    if (!sess->owner.vmptrld(sess->owner.context, prev_pa))
+                        cpu->remote_call.vmcs_active_on_fail = true;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        hv_status vcpu::ensure_current_vmcs(pcpu &slot, bool allow_l2) noexcept {
+            auto &cpu = *this;
+            if (!allow_l2 && cpu._nested._active)
+                return hv_status::busy;
+            const uint64_t target_pa =
+                (allow_l2 && cpu._nested._active) ? cpu._nested._exec_pa : cpu.vmcs_pa;
+            if (target_pa == 0u || (!cpu._nested._active && cpu.vmcs_cleared))
+                return hv_status::invalid_state;
+            if (cpu.smp.current_pcpu &&
+                cpu.smp.current_pcpu(cpu.smp.ctx) != static_cast<uint32_t>(cpu.pcpu_id))
+                return hv_status::invalid_state;
+            auto &sess = *slot.transport.session;
+            if (!sess.cpu.active || sess.quarantined)
+                return hv_status::invalid_state;
+            bool changed = false;
+            const auto result = slot.select_vmcs(target_pa, changed);
+            if (changed && allow_l2 && cpu._nested._active)
+                cpu._nested._hardware_pa = target_pa;
+            return result;
+        }
+
+        bool nested::sync_l2_call(void *raw) noexcept {
+            auto *cpu = static_cast<vcpu *>(raw);
+            if (!cpu || !cpu->remote_call.sess)
+                return false;
+            auto *sess = cpu->remote_call.sess;
+            const uint64_t l2_pa = cpu->remote_call.vmcs_pa;
+            if (!sess->cpu.active || !l2_pa || !sess->owner.vmclear || !sess->owner.vmptrld ||
+                cpu->remote_call.pcpu_id >= backend::kMaxPcpus)
+                return false;
+            auto &owner = cpu->nested_state();
+            auto &l2s = _sync[cpu->remote_call.pcpu_id];
+            const auto &cfg = l2s.cfg;
+            auto *slot = pcpu::registered(static_cast<int32_t>(cpu->remote_call.pcpu_id));
+            const uint64_t prev_pa = (slot && slot->transport.current_vmcs && slot->transport.run_ctx)
+                                         ? slot->transport.current_vmcs(slot->transport.run_ctx)
+                                         : 0u;
+            if (l2_pa != owner._cleared_pa) {
+                if (!sess->owner.vmclear(sess->owner.context, l2_pa))
+                    return false;
+                owner._cleared_pa = l2_pa;
+                owner._launched = false;
+            }
+            if (prev_pa != 0u && prev_pa != l2_pa) {
+                if (!slot->transport.switch_vmcs ||
+                    !slot->transport.switch_vmcs(slot->transport.run_ctx, prev_pa, l2_pa))
+                    return false;
+            } else {
+                if (!sess->owner.vmptrld(sess->owner.context, l2_pa))
+                    return false;
+            }
+            owner._hardware_pa = l2_pa;
+
+            const auto &ops = sess->owner;
+            uint32_t pin_desired = cfg.has_controls ? cfg.pin_controls : 0u;
+            if (cfg.has_preempt_timer)
+                pin_desired |= (UINT32_C(1) << 6);
+            const uint32_t pin_ctls =
+                adjust_vmx_control(ops, kMsrVmxPinbasedCtls, kMsrVmxTruePinbasedCtls, pin_desired);
+            uint32_t exit_desired =
+                (UINT32_C(1) << 9) | (UINT32_C(1) << 15) | (UINT32_C(1) << 18) | (UINT32_C(1) << 20);
+            if (cfg.has_controls)
+                exit_desired |= cfg.exit_controls;
+            const uint32_t exit_ctls =
+                adjust_vmx_control(ops, kMsrVmxExitCtls, kMsrVmxTrueExitCtls, exit_desired);
+            uint32_t entry_desired = (UINT32_C(1) << 14) | (UINT32_C(1) << 15);
+            if (cfg.has_controls)
+                entry_desired |= (cfg.entry_controls & ~(UINT32_C(1) << 9));
+            if ((cfg.sregs.efer & (UINT64_C(1) << 10)) != 0u)
+                entry_desired |= (UINT32_C(1) << 9);
+            const uint32_t entry_ctls =
+                adjust_vmx_control(ops, kMsrVmxEntryCtls, kMsrVmxTrueEntryCtls, entry_desired);
+            const bool l1_ept = cfg.has_controls && (cfg.proc_controls2 & (1u << 1)) != 0u &&
+                                cfg.has_eptp && cfg.eptp != 0u;
+            uint64_t eptp = cpu->eptp;
+            auto *existing_e02 = owner.ept02_on(*cpu);
+            const bool need_detach =
+                (!l1_ept && existing_e02 != nullptr) ||
+                (l1_ept && existing_e02 != nullptr &&
+                 (existing_e02->tree.poisoned || existing_e02->eptp12 != cfg.eptp));
+            if (need_detach && !vmcs_write(ops, kVmcsEptp, cpu->eptp)) {
+                if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
+                    (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
+                return false;
+            }
+            if (l1_ept) {
+                if (!owner.ensure_ept02(*cpu, cfg.eptp)) {
+                    if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
+                        (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
+                    return false;
+                }
+                auto *e02 = owner.ept02_on(*cpu);
+                if (!e02)
+                    return false;
+                eptp = e02->tree.eptp;
+            } else if (!owner.destroy_ept02()) {
+                if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
+                    (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
+                return false;
+            }
+            const uint64_t cr0_shadow =
+                (cfg.cr0_read_shadow != 0u || cfg.cr0_mask != 0u) ? cfg.cr0_read_shadow : cfg.sregs.cr0;
+            const uint64_t cr4_shadow =
+                (cfg.cr4_read_shadow != 0u || cfg.cr4_mask != 0u) ? cfg.cr4_read_shadow : cfg.sregs.cr4;
+
+            bool ok =
+                write_host_state_to_vmcs(ops, sess->host) &&
+                vmcs_write(ops, kVmcsLinkPtr, UINT64_MAX) &&
+                vmcs_write(ops, kVmcsPinControls, pin_ctls) &&
+                vmcs_write(ops, kVmcsExceptionBitmap, cfg.exception_bitmap) &&
+                vmcs_write(ops, kVmcsExitControls, exit_ctls) &&
+                vmcs_write(ops, kVmcsEntryControls, entry_ctls) &&
+                vmcs_write(ops, kVmcsGuestActivityState, cfg.activity_state) &&
+                vmcs_write(ops, kVmcsGuestInterruptibility, cfg.interruptibility) &&
+                vmcs_write(ops, kVmcsCr0Mask, cfg.cr0_mask) &&
+                vmcs_write(ops, kVmcsCr4Mask, cfg.cr4_mask) &&
+                vmcs_write(ops, kVmcsCr0ReadShadow, cr0_shadow) &&
+                vmcs_write(ops, kVmcsCr4ReadShadow, cr4_shadow) &&
+                vmcs_write(ops, kVmcsEptp, eptp) &&
+                (!cfg.has_preempt_timer || vmcs_write(ops, kVmcsGuestPreemptTimer, cfg.preempt_timer)) &&
+                vmcs_write(ops, kVmcsGuestPat, cpu->msr_pat) &&
+                write_regs_to_vmcs(ops, cfg.gprs) &&
+                write_sregs_to_vmcs(ops, cfg.sregs) &&
+                write_controls_to_vmcs(ops, *cpu, cpu->controls, false, false) &&
+                write_msr_swap_to_vmcs(ops, *cpu);
+            if (ok && cfg.has_controls && slot) {
+                uint64_t cur_pri = 0u, cur_sec = 0u;
+                if (vmcs_read_u64(*slot, kVmcsPrimaryControls, cur_pri)) {
+                    const uint32_t merged_pri = adjust_vmx_control(
+                        ops, kMsrVmxProcbasedCtls, kMsrVmxTrueProcbasedCtls,
+                        static_cast<uint32_t>(cur_pri) | cfg.proc_controls);
+                    ok = vmcs_write(ops, kVmcsPrimaryControls, merged_pri);
+                }
+                if (ok && vmcs_read_u64(*slot, kVmcsSecondaryControls, cur_sec)) {
+                    const uint32_t merged_sec = adjust_vmx_control(
+                        ops, kMsrVmxProcbasedCtls2, kMsrVmxProcbasedCtls2,
+                        static_cast<uint32_t>(cur_sec) | cfg.proc_controls2);
+                    ok = vmcs_write(ops, kVmcsSecondaryControls, merged_sec);
+                }
+            }
+            if (ok) {
+                if (cfg.has_entry_intr && (cfg.entry_intr_info & (UINT32_C(1) << 31)) != 0u) {
+                    ok = vmcs_write(ops, kVmcsEntryIntrInfo, cfg.entry_intr_info) &&
+                         vmcs_write(ops, kVmcsEntryErrCode, cfg.entry_err_code) &&
+                         vmcs_write(ops, kVmcsEntryInsnLen, cfg.entry_insn_len);
+                } else {
+                    ok = vmcs_write(ops, kVmcsEntryIntrInfo, 0u);
+                }
+            }
+            l2s.has_captured = false;
+
+            const uint64_t restore_pa =
+                (prev_pa != 0u) ? prev_pa : ((!cpu->vmcs_cleared) ? cpu->vmcs_pa : 0u);
+            if (restore_pa != 0u && restore_pa != l2_pa) {
+                const bool restored =
+                    (prev_pa != 0u && slot && slot->transport.switch_vmcs)
+                        ? slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, restore_pa)
+                        : sess->owner.vmptrld(sess->owner.context, restore_pa);
+                if (!restored) {
+                    cpu->remote_call.vmcs_active_on_fail = true;
+                    return false;
+                }
+            }
+            return ok;
+        }
+
+        void vcpu::set_host(const host_ops &host) noexcept {
+            auto &cpu = *this;
             cpu.smp = host.smp;
             cpu.pages = host.pages;
         }
 
-        hv_status backend::cpu_init(cpu_state &cpu, uint32_t vcpu_id, uint64_t root_token) noexcept {
+        hv_status vcpu::init(uint32_t vcpu_id, uint64_t root_token) noexcept {
+            auto &cpu = *this;
             if (root_token == 0)
                 return hv_status::invalid_arg;
+            if (_nested.logical())
+                return hv_status::busy;
             cpu = {};
             cpu.vcpu_id = vcpu_id;
             cpu.pcpu_id = -1;
             cpu.vmcs_owner_pcpu = -1;
             cpu.vmcs_active_pcpu = -1;
-            cpu.l2_vmcs_active_pcpu = -1;
             cpu.unconfirmed_pcpu = -1;
             cpu.msr_swap_owner_pcpu = -1;
             cpu.ept_slot_idx = -1;
@@ -2388,17 +2484,18 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_destroy(cpu_state &cpu) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status vcpu::destroy() noexcept {
+            auto &cpu = *this;
+            if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
                 return hv_status::hw_fault;
             if (cpu.pcpu_id >= 0)
                 return hv_status::busy;
-            if (!l2_ept02_destroy(cpu))
+            if (!_nested.destroy_ept02())
                 return hv_status::hw_fault;
             if (cpu.vmcs_active_pcpu >= 0) {
-                auto *active_slot = find_registered_pcpu(cpu.vmcs_active_pcpu);
+                auto *active_slot = pcpu::registered(cpu.vmcs_active_pcpu);
                 if (!active_slot || !active_slot->transport.session ||
                     !active_slot->transport.session->owner.vmclear)
                     return hv_status::hw_fault;
@@ -2416,28 +2513,28 @@ namespace syle {
                 if (__atomic_load_n(&active_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u && !active_slot->permanent_quarantine)
                     active_slot->transport.session->quarantined = false;
             }
-            if (cpu.l2_vmcs_active_pcpu >= 0) {
-                auto *l2_slot = find_registered_pcpu(cpu.l2_vmcs_active_pcpu);
+            if (cpu._nested._active_pcpu >= 0) {
+                auto *l2_slot = pcpu::registered(cpu._nested._active_pcpu);
                 if (!l2_slot || !l2_slot->transport.session ||
-                    !l2_slot->transport.session->owner.vmclear || cpu.l2_vmcs_hw_pa == 0u)
+                    !l2_slot->transport.session->owner.vmclear || cpu._nested._hardware_pa == 0u)
                     return hv_status::hw_fault;
                 cpu.remote_call = {};
                 cpu.remote_call.sess = l2_slot->transport.session;
-                cpu.remote_call.vmcs_pa = cpu.l2_vmcs_hw_pa;
+                cpu.remote_call.vmcs_pa = cpu._nested._hardware_pa;
                 cpu.remote_call.skip_snapshot = true;
-                const auto l2st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu.l2_vmcs_active_pcpu),
+                const auto l2st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu._nested._active_pcpu),
                                               &vmclear_call_fn, &cpu);
                 if (l2st != hv_status::ok)
                     return hv_status::hw_fault;
-                cpu.l2_vmcs_hw_pa = 0u;
-                cpu.l2_vmcs_active_pcpu = -1;
+                cpu._nested._hardware_pa = 0u;
+                cpu._nested._active_pcpu = -1;
                 if (__atomic_load_n(&l2_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) > 0u)
                     __atomic_sub_fetch(&l2_slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
                 if (__atomic_load_n(&l2_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u && !l2_slot->permanent_quarantine)
                     l2_slot->transport.session->quarantined = false;
             }
             if (cpu.msr_bitmap_pa != 0) {
-                auto *bslot = find_registered_pcpu(cpu.msr_bitmap_owner_pcpu);
+                auto *bslot = pcpu::registered(cpu.msr_bitmap_owner_pcpu);
                 lvh_context *bowner_sess = bslot ? bslot->transport.session : nullptr;
                 if (!release_msr_bitmap_page(cpu, bowner_sess))
                     return hv_status::hw_fault;
@@ -2447,7 +2544,7 @@ namespace syle {
                 cpu.msr_bitmap_owner_pcpu = -1;
             }
             if (cpu.msr_swap_pa != 0) {
-                auto *mslot = find_registered_pcpu(cpu.msr_swap_owner_pcpu);
+                auto *mslot = pcpu::registered(cpu.msr_swap_owner_pcpu);
                 lvh_context *mowner_sess = mslot ? mslot->transport.session : nullptr;
                 if (!release_msr_swap_page(cpu, mowner_sess))
                     return hv_status::hw_fault;
@@ -2457,7 +2554,7 @@ namespace syle {
                 cpu.msr_swap_owner_pcpu = -1;
             }
             if (cpu.vmcs_pa != 0) {
-                auto *slot = find_registered_pcpu(cpu.vmcs_owner_pcpu);
+                auto *slot = pcpu::registered(cpu.vmcs_owner_pcpu);
                 lvh_context *owner_sess = slot ? slot->transport.session : nullptr;
                 if (!release_vmcs_page(cpu, owner_sess))
                     return hv_status::hw_fault;
@@ -2477,6 +2574,7 @@ namespace syle {
                 cpu.ept_slot_idx = -1;
                 cpu.ept_tracked = false;
             }
+            _nested.release_vmcs12();
             cpu = {};
             cpu.pcpu_id = -1;
             cpu.vmcs_owner_pcpu = -1;
@@ -2488,24 +2586,25 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_can_bind(const cpu_state &cpu, uint32_t pcpu_id) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status vcpu::can_bind(uint32_t pcpu_id) const noexcept {
+            const auto &cpu = *this;
+            if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
-            if (cpu.eptp == 0 || cpu.vmcs_active_pcpu >= 0 || cpu.l2_vmcs_active_pcpu >= 0 ||
+            if (cpu.eptp == 0 || cpu.vmcs_active_pcpu >= 0 || cpu._nested._active_pcpu >= 0 ||
                 cpu.unconfirmed_call_token != 0)
                 return hv_status::invalid_state;
             if (cpu.pcpu_id >= 0 && static_cast<uint32_t>(cpu.pcpu_id) != pcpu_id && cpu.vmcs_pa != 0) {
-                if (const auto *src_slot = find_registered_pcpu(cpu.pcpu_id);
+                if (const auto *src_slot = pcpu::registered(cpu.pcpu_id);
                     src_slot && src_slot->transport.session &&
                     src_slot->transport.session->vmcs.page == cpu.vmcs_pa &&
                     src_slot->transport.session->vmcs.borrowed)
                     return hv_status::busy;
             }
-            if (pcpu_id >= kMaxPcpus)
+            if (pcpu_id >= kHvMaxPcpus)
                 return hv_status::invalid_arg;
             spin_guard lk(g_pcpu_table_lock);
             const auto &slot = g_pcpus[pcpu_id];
-            if (slot.state != pcpu_slot::kStateRegistered || !slot.transport.session)
+            if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
                 return hv_status::unsupported;
             if (slot.ctrl_busy != 0u)
                 return hv_status::busy;
@@ -2518,26 +2617,27 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_bind(cpu_state &cpu, uint32_t pcpu_id) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status vcpu::bind(uint32_t pcpu_id) noexcept {
+            auto &cpu = *this;
+            if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
             if (cpu.eptp == 0 || cpu.vmcs_active_pcpu >= 0 || cpu.unconfirmed_call_token != 0)
                 return hv_status::invalid_state;
             if (cpu.pcpu_id >= 0 && static_cast<uint32_t>(cpu.pcpu_id) != pcpu_id && cpu.vmcs_pa != 0) {
-                if (const auto *src_slot = find_registered_pcpu(cpu.pcpu_id);
+                if (const auto *src_slot = pcpu::registered(cpu.pcpu_id);
                     src_slot && src_slot->transport.session &&
                     src_slot->transport.session->vmcs.page == cpu.vmcs_pa &&
                     src_slot->transport.session->vmcs.borrowed)
                     return hv_status::busy;
             }
-            if (pcpu_id >= kMaxPcpus)
+            if (pcpu_id >= kHvMaxPcpus)
                 return hv_status::invalid_arg;
-            pcpu_slot *slot_ptr = nullptr;
+            pcpu *slot_ptr = nullptr;
             lvh_context *sess_ptr = nullptr;
             {
                 spin_guard lk(g_pcpu_table_lock);
                 auto &slot = g_pcpus[pcpu_id];
-                if (slot.state != pcpu_slot::kStateRegistered || !slot.transport.session)
+                if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
                     return hv_status::unsupported;
                 if (slot.ctrl_busy != 0u)
                     return hv_status::busy;
@@ -2552,7 +2652,7 @@ namespace syle {
                 sess_ptr = &sess;
             }
             struct bind_pin_guard {
-                pcpu_slot *slot{};
+                pcpu *slot{};
                 ~bind_pin_guard() noexcept {
                     if (slot && __atomic_load_n(&slot->active_vcpus, __ATOMIC_ACQUIRE) > 0u)
                         __atomic_sub_fetch(&slot->active_vcpus, 1u, __ATOMIC_ACQ_REL);
@@ -2686,47 +2786,48 @@ namespace syle {
             return hv_status::ok;
         }
 
-        static hv_status cpu_unbind_impl(backend::cpu_state &cpu, bool skip_snapshot) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status vcpu::unbind_impl(bool skip_snapshot) noexcept {
+            auto &cpu = *this;
+            if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
                 return hv_status::hw_fault;
             if (cpu.pcpu_id < 0)
                 return hv_status::invalid_state;
-            auto *slot = find_registered_pcpu(cpu.pcpu_id);
+            auto *slot = pcpu::registered(cpu.pcpu_id);
             if (!slot)
                 return hv_status::unsupported;
             auto &sess = *slot->transport.session;
             if (!sess.cpu.active || (sess.quarantined && cpu.vmcs_active_pcpu != cpu.pcpu_id))
                 return hv_status::invalid_state;
 
-            if (cpu.l2_vmcs_hw_pa != 0u) {
+            if (cpu._nested._hardware_pa != 0u) {
                 cpu.remote_call = {};
                 cpu.remote_call.sess = &sess;
-                cpu.remote_call.vmcs_pa = cpu.l2_vmcs_hw_pa;
+                cpu.remote_call.vmcs_pa = cpu._nested._hardware_pa;
                 cpu.remote_call.skip_snapshot = true;
                 const auto l2st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu.pcpu_id), &vmclear_call_fn, &cpu);
                 if (l2st != hv_status::ok) {
                     if (cpu.unconfirmed_call_token != 0) {
-                        if (cpu.l2_vmcs_active_pcpu < 0) {
-                            cpu.l2_vmcs_active_pcpu = cpu.pcpu_id;
+                        if (cpu._nested._active_pcpu < 0) {
+                            cpu._nested._active_pcpu = cpu.pcpu_id;
                             __atomic_add_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
                             sess.quarantined = true;
                         }
                     }
                     return hv_status::hw_fault;
                 }
-                cpu.l2_vmcs_hw_pa = 0u;
-                if (cpu.l2_vmcs_active_pcpu == cpu.pcpu_id) {
-                    cpu.l2_vmcs_active_pcpu = -1;
+                cpu._nested._hardware_pa = 0u;
+                if (cpu._nested._active_pcpu == cpu.pcpu_id) {
+                    cpu._nested._active_pcpu = -1;
                     if (__atomic_load_n(&slot->uncleared_vmcs, __ATOMIC_ACQUIRE) > 0u)
                         __atomic_sub_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
                     if (__atomic_load_n(&slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u && !slot->permanent_quarantine)
                         sess.quarantined = false;
                 }
             }
-            cpu.l2_vmcs_cleared_pa = 0u;
-            cpu.l2_launched = false;
+            cpu._nested._cleared_pa = 0u;
+            cpu._nested._launched = false;
 
             if (cpu.vmcs_pa != 0 && !cpu.vmcs_cleared) {
                 cpu.remote_call = {};
@@ -2776,23 +2877,25 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_unbind(cpu_state &cpu) noexcept {
-            return cpu_unbind_impl(cpu, false);
+        hv_status vcpu::unbind() noexcept {
+            return unbind_impl(false);
         }
 
-        hv_status backend::cpu_unbind_for_destroy(cpu_state &cpu) noexcept {
-            return cpu_unbind_impl(cpu, true);
+        hv_status vcpu::unbind_for_destroy() noexcept {
+            return unbind_impl(true);
         }
 
-        hv_status backend::cpu_get_regs(cpu_state &cpu, hv_gprs &out) noexcept {
+        hv_status vcpu::get_regs(hv_gprs &out) noexcept {
+            auto &cpu = *this;
             sync_gprs_from_native(cpu.gprs, cpu.native_gpr);
             out = cpu.gprs;
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_set_regs(cpu_state &cpu, const hv_gprs &in) noexcept {
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
-                const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+        hv_status vcpu::set_regs(const hv_gprs &in) noexcept {
+            auto &cpu = *this;
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
+                const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
                 if (!write_regs_to_vmcs(slot->transport.session->owner, in))
@@ -2803,11 +2906,12 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_commit_scalar_pio(cpu_state &cpu, uint64_t next_rip, uint64_t rax) noexcept {
-            auto *slot = find_registered_pcpu(cpu.pcpu_id);
+        hv_status vcpu::commit_scalar_pio(uint64_t next_rip, uint64_t rax) noexcept {
+            auto &cpu = *this;
+            auto *slot = pcpu::registered(cpu.pcpu_id);
             if (!slot || !cpu.native_gpr || !cpu.native_ctx || cpu.running)
                 return hv_status::invalid_state;
-            const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+            const auto sw = cpu.ensure_current_vmcs(*slot);
             if (sw != hv_status::ok)
                 return sw;
             // The only fallible write in this receipt. Do not replay the
@@ -2820,14 +2924,16 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_get_sregs(cpu_state &cpu, hv_sregs &out) noexcept {
+        hv_status vcpu::get_sregs(hv_sregs &out) noexcept {
+            auto &cpu = *this;
             out = cpu.sregs;
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_set_sregs(cpu_state &cpu, const hv_sregs &in) noexcept {
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
-                const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+        hv_status vcpu::set_sregs(const hv_sregs &in) noexcept {
+            auto &cpu = *this;
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
+                const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
                 if (!write_sregs_to_vmcs(slot->transport.session->owner, in))
@@ -2837,7 +2943,8 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_get_msr(cpu_state &cpu, uint32_t msr, uint64_t &val) noexcept {
+        hv_status vcpu::get_msr(uint32_t msr, uint64_t &val) noexcept {
+            auto &cpu = *this;
             switch (msr) {
                 case kMsrStar: val = cpu.msr_star; return hv_status::ok;
                 case kMsrLstar: val = cpu.msr_lstar; return hv_status::ok;
@@ -2854,8 +2961,9 @@ namespace syle {
             }
         }
 
-        hv_status backend::cpu_set_msr(cpu_state &cpu, uint32_t msr, uint64_t val) noexcept {
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
+        hv_status vcpu::set_msr(uint32_t msr, uint64_t val) noexcept {
+            auto &cpu = *this;
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 if (!slot->transport.session->cpu.active || slot->transport.session->quarantined)
                     return hv_status::invalid_state;
             }
@@ -2865,8 +2973,8 @@ namespace syle {
                     (msr == kMsrSysenterCs) ? kVmcsGuestSysenterCs :
                     (msr == kMsrSysenterEsp) ? kVmcsGuestSysenterEsp : kVmcsGuestSysenterEip;
                 const uint64_t stored_val = (msr == kMsrSysenterCs) ? (val & UINT64_C(0xffffffff)) : val;
-                if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
-                    const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+                if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
+                    const auto sw = cpu.ensure_current_vmcs(*slot);
                     if (sw != hv_status::ok)
                         return sw;
                     if (!vmcs_write(slot->transport.session->owner, vmcs_field, stored_val))
@@ -2894,7 +3002,8 @@ namespace syle {
             }
         }
 
-        hv_status backend::cpu_get_xstate(cpu_state &cpu, hv_xstate &out) noexcept {
+        hv_status vcpu::get_xstate(hv_xstate &out) noexcept {
+            auto &cpu = *this;
             if (cpu.running)
                 return hv_status::busy;
             if (cpu.eptp == 0)
@@ -2902,7 +3011,7 @@ namespace syle {
             out = cpu.xstate;
             out.layout_version = kHvXstateLayoutV1;
             out.reserved = 0u;
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 out.supported_mask = effective_pcpu_xstate_cap(*slot);
             } else {
                 out.supported_mask = kHvXstateCapXcr0 | kHvXstateCapFxsave | (cpu.xstate_required_mask & kHvXstateCapXss);
@@ -2910,7 +3019,8 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_set_xstate(cpu_state &cpu, const hv_xstate &in) noexcept {
+        hv_status vcpu::set_xstate(const hv_xstate &in) noexcept {
+            auto &cpu = *this;
             if (cpu.running)
                 return hv_status::busy;
             if (cpu.eptp == 0)
@@ -2926,7 +3036,7 @@ namespace syle {
             if (in.xss != 0u && (in.supported_mask & kHvXstateCapXss) == 0u)
                 return hv_status::unsupported;
             const uint64_t req = in.supported_mask;
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 if (!slot->transport.session->cpu.active || slot->transport.session->quarantined)
                     return hv_status::invalid_state;
                 const uint64_t cap = effective_pcpu_xstate_cap(*slot);
@@ -2951,10 +3061,11 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_set_msr_swap_list(cpu_state &cpu, const hv_msr_swap_entry *entry_load,
+        hv_status vcpu::set_msr_swap_list(const hv_msr_swap_entry *entry_load,
                                                  size_t entry_count, const hv_msr_swap_entry *exit_store,
                                                  size_t exit_count) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+            auto &cpu = *this;
+            if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
                 return hv_status::hw_fault;
@@ -2989,7 +3100,7 @@ namespace syle {
             cpu.msr_entry_count = static_cast<uint32_t>(entry_count);
             cpu.msr_exit_count = static_cast<uint32_t>(exit_count);
 
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 auto &sess = *slot->transport.session;
                 if (!sess.cpu.active || sess.quarantined) {
                     cpu.msr_entry_count = prev_entry_count;
@@ -3043,9 +3154,105 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_sync_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa,
-                                                   const hv_gprs &l2_gprs, const hv_sregs &l2_sregs) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        bool nested::refill_ept02(vcpu &cpu, uint64_t qual, uint64_t guest_phys) noexcept {
+            if (auto *e02 = ept02_on(cpu)) {
+                if (auto *eslot = find_active_ept_slot_by_root(cpu.eptp)) {
+                    uint8_t access = static_cast<uint8_t>(qual & 7u);
+                    if (access == 0u)
+                        access = 1u;
+                    l0_ept_resolve_ctx rctx{eslot};
+                    const uint64_t page_gpa = guest_phys & ~UINT64_C(4095);
+                    const auto wres =
+                        nested_ept_walk(e02->eptp12, page_gpa, access, l0_ept_resolve, &rctx);
+                    if (wres.status == NESTED_EPT_OK) {
+                        const auto fres =
+                            nested_ept_sparse_fill(&e02->tree, page_gpa, &wres);
+                        if (fres == NESTED_SPARSE_OK || fres == NESTED_SPARSE_EXISTS) {
+                            (void)l2_ept_flush(&cpu, e02->tree.eptp);
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        void nested::invalidate_capture(uint32_t pcpu_id) noexcept {
+            _sync[pcpu_id].has_captured = false;
+        }
+
+        void nested::capture_exit(const vcpu &cpu, const pcpu &core, bool vmentry_failed) noexcept {
+            if (cpu.pcpu_id < 0 || static_cast<size_t>(cpu.pcpu_id) >= kHvMaxPcpus)
+                return;
+            auto &l2s = _sync[static_cast<size_t>(cpu.pcpu_id)];
+            if (vmentry_failed) {
+                l2s.has_captured = false;
+                return;
+            }
+            l2s.captured_gprs = cpu.gprs;
+            sync_gprs_from_native(l2s.captured_gprs, cpu.native_gpr);
+            l2s.captured_sregs = l2s.cfg.sregs;
+            uint64_t v = 0u;
+            bool cap_ok = true;
+            auto rd_u64 = [&](uint32_t fld, uint64_t &dst) noexcept {
+                if (!vmcs_read_u64(core, fld, v)) { cap_ok = false; return; }
+                dst = v;
+            };
+            rd_u64(kVmcsGuestRip, l2s.captured_gprs.rip);
+            rd_u64(kVmcsGuestRsp, l2s.captured_gprs.rsp);
+            rd_u64(kVmcsGuestRflags, l2s.captured_gprs.rflags);
+            rd_u64(kVmcsGuestCr0, l2s.captured_sregs.cr0);
+            rd_u64(kVmcsGuestCr3, l2s.captured_sregs.cr3);
+            rd_u64(kVmcsGuestCr4, l2s.captured_sregs.cr4);
+            rd_u64(kVmcsGuestEfer, l2s.captured_sregs.efer);
+            rd_u64(kVmcsGuestDr7, l2s.captured_sregs.dr7);
+            rd_u64(kVmcsGuestGdtrBase, l2s.captured_sregs.gdt_base);
+            if (vmcs_read_u64(core, kVmcsGuestGdtrLimit, v))
+                l2s.captured_sregs.gdt_limit = static_cast<uint16_t>(v);
+            else
+                cap_ok = false;
+            rd_u64(kVmcsGuestIdtrBase, l2s.captured_sregs.idt_base);
+            if (vmcs_read_u64(core, kVmcsGuestIdtrLimit, v))
+                l2s.captured_sregs.idt_limit = static_cast<uint16_t>(v);
+            else
+                cap_ok = false;
+            if (vmcs_read_u64(core, kVmcsGuestSysenterCs, v))
+                l2s.captured_sregs.sysenter_cs = static_cast<uint32_t>(v);
+            else
+                cap_ok = false;
+            rd_u64(kVmcsGuestSysenterEsp, l2s.captured_sregs.sysenter_esp);
+            rd_u64(kVmcsGuestSysenterEip, l2s.captured_sregs.sysenter_eip);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestEsSel, kVmcsGuestEsBase, kVmcsGuestEsLimit,
+                                         kVmcsGuestEsAr, l2s.captured_sregs.es, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestCsSel, kVmcsGuestCsBase, kVmcsGuestCsLimit,
+                                         kVmcsGuestCsAr, l2s.captured_sregs.cs, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestSsSel, kVmcsGuestSsBase, kVmcsGuestSsLimit,
+                                         kVmcsGuestSsAr, l2s.captured_sregs.ss, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestDsSel, kVmcsGuestDsBase, kVmcsGuestDsLimit,
+                                         kVmcsGuestDsAr, l2s.captured_sregs.ds, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestFsSel, kVmcsGuestFsBase, kVmcsGuestFsLimit,
+                                         kVmcsGuestFsAr, l2s.captured_sregs.fs, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestGsSel, kVmcsGuestGsBase, kVmcsGuestGsLimit,
+                                         kVmcsGuestGsAr, l2s.captured_sregs.gs, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestLdtrSel, kVmcsGuestLdtrBase, kVmcsGuestLdtrLimit,
+                                         kVmcsGuestLdtrAr, l2s.captured_sregs.ldtr, true);
+            cap_ok &= read_seg_from_vmcs(core, kVmcsGuestTrSel, kVmcsGuestTrBase, kVmcsGuestTrLimit,
+                                         kVmcsGuestTrAr, l2s.captured_sregs.tr, true);
+            if (vmcs_read_u64(core, kVmcsGuestActivityState, v))
+                l2s.captured_activity = static_cast<uint32_t>(v);
+            else
+                cap_ok = false;
+            if (vmcs_read_u64(core, kVmcsGuestInterruptibility, v))
+                l2s.captured_interruptibility = static_cast<uint32_t>(v);
+            else
+                cap_ok = false;
+            l2s.captured_owner = this;
+            l2s.captured_vmcs02 = _exec_pa;
+            l2s.has_captured = cap_ok;
+        }
+
+        hv_status nested::sync_l2(vcpu &cpu, uint64_t l2_exec_vmcs_pa, const hv_gprs &l2_gprs, const hv_sregs &l2_sregs) noexcept {
+            if (cpu.running || _active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
                 return hv_status::hw_fault;
@@ -3055,22 +3262,22 @@ namespace syle {
                 return hv_status::not_bound;
             if (l2_exec_vmcs_pa == 0 || (l2_exec_vmcs_pa & 4095u) != 0 || l2_exec_vmcs_pa == cpu.vmcs_pa)
                 return hv_status::invalid_arg;
-            auto *slot = find_registered_pcpu(cpu.pcpu_id);
+            auto *slot = pcpu::registered(cpu.pcpu_id);
             if (!slot)
                 return hv_status::unsupported;
             auto &sess = *slot->transport.session;
             if (!sess.cpu.active || sess.quarantined)
                 return hv_status::invalid_state;
-            g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].cfg = {};
-            g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].cfg.gprs = l2_gprs;
-            g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].cfg.sregs = l2_sregs;
-            g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].cfg.cr0_read_shadow = l2_sregs.cr0;
-            g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].cfg.cr4_read_shadow = l2_sregs.cr4;
+            _sync[static_cast<size_t>(cpu.pcpu_id)].cfg = {};
+            _sync[static_cast<size_t>(cpu.pcpu_id)].cfg.gprs = l2_gprs;
+            _sync[static_cast<size_t>(cpu.pcpu_id)].cfg.sregs = l2_sregs;
+            _sync[static_cast<size_t>(cpu.pcpu_id)].cfg.cr0_read_shadow = l2_sregs.cr0;
+            _sync[static_cast<size_t>(cpu.pcpu_id)].cfg.cr4_read_shadow = l2_sregs.cr4;
             cpu.remote_call = {};
             cpu.remote_call.sess = &sess;
             cpu.remote_call.vmcs_pa = l2_exec_vmcs_pa;
             cpu.remote_call.pcpu_id = static_cast<uint32_t>(cpu.pcpu_id);
-            const auto st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu.pcpu_id), &sync_l2_vmcs_call_fn, &cpu);
+            const auto st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu.pcpu_id), &sync_l2_call, &cpu);
             if (st != hv_status::ok) {
                 if (cpu.unconfirmed_call_token != 0 || cpu.remote_call.vmcs_active_on_fail)
                     sess.quarantined = true;
@@ -3079,9 +3286,8 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_sync_l2_vmcs_config(cpu_state &cpu, uint64_t l2_exec_vmcs_pa,
-                                                          const hv_nested_l2_config &cfg) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status nested::sync_l2_config(vcpu &cpu, uint64_t l2_exec_vmcs_pa, const hv_nested_l2_config &cfg) noexcept {
+            if (cpu.running || _active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
                 return hv_status::hw_fault;
@@ -3089,18 +3295,18 @@ namespace syle {
                 return hv_status::not_bound;
             if (l2_exec_vmcs_pa == 0 || (l2_exec_vmcs_pa & 4095u) != 0 || l2_exec_vmcs_pa == cpu.vmcs_pa)
                 return hv_status::invalid_arg;
-            auto *slot = find_registered_pcpu(cpu.pcpu_id);
+            auto *slot = pcpu::registered(cpu.pcpu_id);
             if (!slot || !slot->transport.session)
                 return hv_status::unsupported;
             auto &sess = *slot->transport.session;
             if (!sess.cpu.active || sess.quarantined)
                 return hv_status::invalid_state;
-            g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].cfg = cfg;
+            _sync[static_cast<size_t>(cpu.pcpu_id)].cfg = cfg;
             cpu.remote_call = {};
             cpu.remote_call.sess = &sess;
             cpu.remote_call.vmcs_pa = l2_exec_vmcs_pa;
             cpu.remote_call.pcpu_id = static_cast<uint32_t>(cpu.pcpu_id);
-            const auto st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu.pcpu_id), &sync_l2_vmcs_call_fn, &cpu);
+            const auto st = run_on_pcpu(cpu, static_cast<uint32_t>(cpu.pcpu_id), &sync_l2_call, &cpu);
             if (st != hv_status::ok) {
                 if (cpu.unconfirmed_call_token != 0 || cpu.remote_call.vmcs_active_on_fail)
                     sess.quarantined = true;
@@ -3109,13 +3315,12 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_get_l2_state(const cpu_state &cpu, hv_gprs &out_gprs, hv_sregs &out_sregs,
-                                                   uint32_t *out_act, uint32_t *out_intr) noexcept {
-            if (cpu.pcpu_id < 0 || static_cast<size_t>(cpu.pcpu_id) >= kMaxPcpus)
+        hv_status nested::get_l2(const vcpu &cpu, hv_gprs &out_gprs, hv_sregs &out_sregs, uint32_t *out_act, uint32_t *out_intr) const noexcept {
+            if (cpu.pcpu_id < 0 || static_cast<size_t>(cpu.pcpu_id) >= kHvMaxPcpus)
                 return hv_status::not_bound;
-            const auto &l2s = g_l2_sync[static_cast<size_t>(cpu.pcpu_id)];
-            if (!l2s.has_captured || !cpu.nested.l2_active || l2s.captured_cpu != &cpu ||
-                l2s.captured_vmcs02 != cpu.nested.l2_exec_vmcs_pa)
+            const auto &l2s = _sync[static_cast<size_t>(cpu.pcpu_id)];
+            if (!l2s.has_captured || !_active || l2s.captured_owner != this ||
+                l2s.captured_vmcs02 != _exec_pa)
                 return hv_status::invalid_state;
             out_gprs = l2s.captured_gprs;
             out_sregs = l2s.captured_sregs;
@@ -3127,10 +3332,10 @@ namespace syle {
         }
 
         namespace {
-            bool restore_l1_host_state_from_vmcs12(backend::cpu_state &cpu, const void *vmcs,
+            bool restore_l1_host_state_from_vmcs12(vcpu &cpu, const void *vmcs,
                 bool (*peek)(const void *, uint32_t, uint64_t &) noexcept, hv_gprs &regs) noexcept {
                 hv_sregs host_sr{};
-                if (backend::cpu_get_sregs(cpu, host_sr) != hv_status::ok)
+                if (cpu.get_sregs(host_sr) != hv_status::ok)
                     return false;
                 {
                     uint64_t val = 0u;
@@ -3173,17 +3378,17 @@ namespace syle {
                         host_sr.gdt_base = val;
                     if (peek(vmcs, 0x6c0eu, val))
                         host_sr.idt_base = val;
-                    if (backend::cpu_set_sregs(cpu, host_sr) != hv_status::ok)
+                    if (cpu.set_sregs(host_sr) != hv_status::ok)
                         return false;
                 }
                 uint64_t msr_val = 0u;
-                if (peek(vmcs, 0x2c00u, msr_val) && backend::cpu_set_msr(cpu, 0x277u, msr_val) != hv_status::ok)
+                if (peek(vmcs, 0x2c00u, msr_val) && cpu.set_msr(0x277u, msr_val) != hv_status::ok)
                     return false;
-                if (peek(vmcs, 0x4c00u, msr_val) && backend::cpu_set_msr(cpu, 0x174u, msr_val) != hv_status::ok)
+                if (peek(vmcs, 0x4c00u, msr_val) && cpu.set_msr(0x174u, msr_val) != hv_status::ok)
                     return false;
-                if (peek(vmcs, 0x6c10u, msr_val) && backend::cpu_set_msr(cpu, 0x175u, msr_val) != hv_status::ok)
+                if (peek(vmcs, 0x6c10u, msr_val) && cpu.set_msr(0x175u, msr_val) != hv_status::ok)
                     return false;
-                if (peek(vmcs, 0x6c12u, msr_val) && backend::cpu_set_msr(cpu, 0x176u, msr_val) != hv_status::ok)
+                if (peek(vmcs, 0x6c12u, msr_val) && cpu.set_msr(0x176u, msr_val) != hv_status::ok)
                     return false;
                 uint64_t host_rip = 0u, host_rsp = 0u;
                 if (peek(vmcs, 0x6c16u, host_rip) && host_rip != 0u)
@@ -3196,34 +3401,31 @@ namespace syle {
 
         }  // namespace
 
-        hv_status backend::cpu_finish_nested_l2(cpu_state &cpu, const hv_exit &ex, void *state,
-            bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
-            bool (*store)(void *, uint32_t, uint64_t) noexcept,
-            uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept {
-            if (cpu.running || !cpu.nested.l2_active || !cpu_on_bound_pcpu(cpu) ||
-                !state || !peek || !store || !current || !returned)
+        hv_status nested::reflect_l2(vcpu &cpu, const hv_exit &ex, void *state, bool (*peek)(const void *, uint32_t, uint64_t &) noexcept, bool (*store)(void *, uint32_t, uint64_t) noexcept, uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept {
+            if (cpu.running || !_active || !cpu.on_bound_core() ||
+                (!state || (_l1 && state != this)) || !peek || !store || !current || !returned)
                 return hv_status::invalid_state;
             // Refuse to write a different selected VMCS12 than the active
             // VMCS02's parent identity. No stale slot or cross-CPU state.
-            if (current(state) != cpu.nested.l1_virtual_vmcs_gpa) {
-                (void)cpu_nested_drain_l2(cpu);
+            if (current(state) != _parent_l1_gpa) {
+                (void)drain_l2(cpu);
                 return hv_status::invalid_state;
             }
             if ((ex.raw_reason & UINT32_C(0x80000000)) != 0u) {
-                if (cpu_nested_drain_l2(cpu) != hv_status::ok)
+                if (drain_l2(cpu) != hv_status::ok)
                     return hv_status::hw_fault;
                 hv_gprs regs{};
-                if (cpu_get_regs(cpu, regs) != hv_status::ok ||
+                if (cpu.get_regs(regs) != hv_status::ok ||
                     !restore_l1_host_state_from_vmcs12(cpu, state, peek, regs) ||
-                    cpu_set_regs(cpu, regs) != hv_status::ok)
+                    cpu.set_regs(regs) != hv_status::ok)
                     return hv_status::hw_fault;
                 return hv_status::ok;
             }
             hv_gprs l2_gprs{};
             hv_sregs l2_sregs{};
             uint32_t l2_act = 0u, l2_intr = 0u;
-            if (cpu_nested_get_l2_state(cpu, l2_gprs, l2_sregs, &l2_act, &l2_intr) != hv_status::ok) {
-                (void)cpu_nested_drain_l2(cpu);
+            if (get_l2(cpu, l2_gprs, l2_sregs, &l2_act, &l2_intr) != hv_status::ok) {
+                (void)drain_l2(cpu);
                 return hv_status::hw_fault;
             }
             const uint32_t basic_reason = ex.raw_reason & 0xffffu;
@@ -3245,7 +3447,7 @@ namespace syle {
                 (need_insn_info && (ex.valid_fields & kHvExitValidInsnInfo) == 0u) ||
                 (need_intr_err && (ex.valid_fields & kHvExitValidIntrErr) == 0u) ||
                 (need_idt_err && (ex.valid_fields & kHvExitValidIdtVecErr) == 0u)) {
-                (void)cpu_nested_drain_l2(cpu);
+                (void)drain_l2(cpu);
                 return hv_status::hw_fault;
             }
             (void)store(state, 0x4402u, ex.raw_reason);
@@ -3298,47 +3500,47 @@ namespace syle {
                 store_seg(l2_sregs.tr, 0x080eu, 0x480eu, 0x4822u, 0x6814u);
             }
             (void)returned(state);
-            if (cpu_nested_drain_l2(cpu) != hv_status::ok)
+            if (drain_l2(cpu) != hv_status::ok)
                 return hv_status::hw_fault;
             hv_gprs regs{};
-            if (cpu_get_regs(cpu, regs) != hv_status::ok)
+            if (cpu.get_regs(regs) != hv_status::ok)
                 return hv_status::hw_fault;
             regs = l2_gprs;
             if (!restore_l1_host_state_from_vmcs12(cpu, state, peek, regs) ||
-                cpu_set_regs(cpu, regs) != hv_status::ok)
+                cpu.set_regs(regs) != hv_status::ok)
                 return hv_status::hw_fault;
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_clear_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status nested::clear_l2(vcpu &cpu, uint64_t l2_exec_vmcs_pa) noexcept {
+            if (cpu.running || _active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
                 return hv_status::hw_fault;
             if (l2_exec_vmcs_pa == 0 || (l2_exec_vmcs_pa & 4095u) != 0 || l2_exec_vmcs_pa == cpu.vmcs_pa)
                 return hv_status::invalid_arg;
-            const int32_t target_pcpu = (cpu.pcpu_id >= 0) ? cpu.pcpu_id : cpu.l2_vmcs_active_pcpu;
+            const int32_t target_pcpu = (cpu.pcpu_id >= 0) ? cpu.pcpu_id : _active_pcpu;
             if (target_pcpu >= 0) {
-                auto *slot = find_registered_pcpu(target_pcpu);
+                auto *slot = pcpu::registered(target_pcpu);
                 if (slot && slot->transport.session && slot->transport.session->cpu.active) {
                     auto &sess = *slot->transport.session;
                     cpu.remote_call = {};
                     cpu.remote_call.sess = &sess;
                     cpu.remote_call.vmcs_pa = l2_exec_vmcs_pa;
                     cpu.remote_call.skip_snapshot = true;
-                    const auto st = run_on_pcpu(cpu, static_cast<uint32_t>(target_pcpu), &vmclear_call_fn, &cpu);
+                    const auto st = run_on_pcpu(cpu, static_cast<uint32_t>(target_pcpu), &vcpu::vmclear_call_fn, &cpu);
                     if (st != hv_status::ok) {
                         if (cpu.unconfirmed_call_token != 0) {
-                            if (cpu.l2_vmcs_active_pcpu < 0) {
-                                cpu.l2_vmcs_active_pcpu = target_pcpu;
+                            if (_active_pcpu < 0) {
+                                _active_pcpu = target_pcpu;
                                 __atomic_add_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
                                 sess.quarantined = true;
                             }
                         }
                         return hv_status::hw_fault;
                     }
-                    if (cpu.l2_vmcs_active_pcpu == target_pcpu) {
-                        cpu.l2_vmcs_active_pcpu = -1;
+                    if (_active_pcpu == target_pcpu) {
+                        _active_pcpu = -1;
                         if (__atomic_load_n(&slot->uncleared_vmcs, __ATOMIC_ACQUIRE) > 0u)
                             __atomic_sub_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
                         if (__atomic_load_n(&slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u &&
@@ -3347,26 +3549,25 @@ namespace syle {
                     }
                 }
             }
-            if (cpu.l2_vmcs_hw_pa == l2_exec_vmcs_pa)
-                cpu.l2_vmcs_hw_pa = 0u;
-            if (cpu.l2_vmcs_cleared_pa == l2_exec_vmcs_pa) {
-                cpu.l2_vmcs_cleared_pa = 0u;
-                cpu.l2_launched = false;
+            if (_hardware_pa == l2_exec_vmcs_pa)
+                _hardware_pa = 0u;
+            if (_cleared_pa == l2_exec_vmcs_pa) {
+                _cleared_pa = 0u;
+                _launched = false;
             }
-            if (!l2_ept02_destroy(cpu))
+            if (!destroy_ept02())
                 return hv_status::hw_fault;
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_enter_l2(cpu_state &cpu, uint64_t l1_vmcs_gpa, uint64_t l2_exec_vmcs_pa,
-                                               bool shadowing, uint64_t shadow_pa) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status nested::enter_l2(vcpu &cpu, uint64_t l1_vmcs_gpa, uint64_t l2_exec_vmcs_pa, bool shadowing, uint64_t shadow_pa) noexcept {
+            if (cpu.running || _active)
                 return hv_status::busy;
             if (cpu.eptp == 0)
                 return hv_status::invalid_state;
             if (cpu.pcpu_id < 0)
                 return hv_status::not_bound;
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 if (!slot->transport.session->cpu.active || slot->transport.session->quarantined)
                     return hv_status::invalid_state;
             }
@@ -3377,66 +3578,69 @@ namespace syle {
                 (shadow_pa == 0 || (shadow_pa & 4095u) != 0 || shadow_pa == cpu.vmcs_pa ||
                  shadow_pa == l2_exec_vmcs_pa))
                 return hv_status::invalid_arg;
-            if (l2_exec_vmcs_pa != cpu.l2_vmcs_cleared_pa) {
-                cpu.l2_vmcs_cleared_pa = l2_exec_vmcs_pa;
-                cpu.l2_launched = false;
+            if (l2_exec_vmcs_pa != _cleared_pa) {
+                _cleared_pa = l2_exec_vmcs_pa;
+                _launched = false;
             }
             if (cpu.native_resume) {
-                cpu.saved_l1_resume = *cpu.native_resume;
-                *cpu.native_resume = cpu.l2_launched ? 1u : 0u;
+                _saved_l1_resume = *cpu.native_resume;
+                *cpu.native_resume = _launched ? 1u : 0u;
             }
-            cpu.nested.l1_virtual_vmcs_gpa = l1_vmcs_gpa;
-            cpu.nested.l2_exec_vmcs_pa = l2_exec_vmcs_pa;
-            cpu.nested.shadow_vmcs_pa = shadowing ? shadow_pa : 0u;
-            cpu.nested.shadowing_enabled = shadowing;
-            cpu.nested.l2_active = true;
+            _parent_l1_gpa = l1_vmcs_gpa;
+            _exec_pa = l2_exec_vmcs_pa;
+            _shadow_pa = shadowing ? shadow_pa : 0u;
+            _shadowing_enabled = shadowing;
+            _active = true;
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_invalidate_ept(cpu_state &cpu) noexcept {
-            if (cpu.running || cpu.nested.l2_active)
+        hv_status nested::invalidate_ept02(vcpu &cpu) noexcept {
+            if (cpu.running || _active)
                 return hv_status::busy;
-            if (auto *e02 = l2_ept02_find(cpu)) {
+            if (auto *e02 = ept02_on(cpu)) {
                 if (e02->tree.poisoned || !nested_ept_sparse_reset(&e02->tree))
                     return hv_status::hw_fault;
             }
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_nested_drain_l2(cpu_state &cpu) noexcept {
+        hv_status nested::drain_l2(vcpu &cpu) noexcept {
             if (cpu.running)
                 return hv_status::busy;
-            const bool was_active = cpu.nested.l2_active;
-            if (was_active && cpu.pcpu_id >= 0 && static_cast<size_t>(cpu.pcpu_id) < kMaxPcpus) {
-                auto &l2s = g_l2_sync[static_cast<size_t>(cpu.pcpu_id)];
-                if (l2s.captured_cpu == &cpu && l2s.captured_vmcs02 == cpu.nested.l2_exec_vmcs_pa)
+            const bool was_active = _active;
+            if (was_active && cpu.pcpu_id >= 0 && static_cast<size_t>(cpu.pcpu_id) < kHvMaxPcpus) {
+                auto &l2s = _sync[static_cast<size_t>(cpu.pcpu_id)];
+                if (l2s.captured_owner == this && l2s.captured_vmcs02 == _exec_pa)
                     l2s.has_captured = false;
             }
-            cpu.nested.l2_active = false;
-            cpu.nested.l2_exec_vmcs_pa = 0u;
-            cpu.nested.shadowing_enabled = false;
-            cpu.nested.shadow_vmcs_pa = 0u;
+            _active = false;
+            _exec_pa = 0u;
+            _shadowing_enabled = false;
+            _shadow_pa = 0u;
             if (was_active && cpu.native_resume)
-                *cpu.native_resume = cpu.saved_l1_resume;
+                *cpu.native_resume = _saved_l1_resume;
 
             return hv_status::ok;
         }
 
-        bool backend::cpu_nested_l2_active(const cpu_state &cpu) noexcept {
-            return cpu.nested.l2_active;
+        bool vcpu::nested_l2_active() const noexcept {
+            const auto &cpu = *this;
+            return cpu._nested._active;
         }
 
-        bool backend::cpu_is_quarantined(const cpu_state &cpu) noexcept {
+        bool vcpu::quarantined() const noexcept {
+            const auto &cpu = *this;
             if (cpu.unconfirmed_call_token != 0 || cpu.vmcs_active_pcpu >= 0)
                 return true;
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 if (slot->transport.session && slot->transport.session->quarantined)
                     return true;
             }
             return false;
         }
 
-        bool backend::cpu_on_bound_pcpu(const cpu_state &cpu) noexcept {
+        bool vcpu::on_bound_core() const noexcept {
+            const auto &cpu = *this;
             if (cpu.pcpu_id < 0)
                 return false;
             if (!cpu.smp.current_pcpu)
@@ -3454,9 +3658,10 @@ namespace syle {
             return false;
         }
 
-        hv_status backend::cpu_set_controls(cpu_state &cpu, const hv_cpu_controls &ctrl) noexcept {
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
-                const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+        hv_status vcpu::set_controls(const hv_cpu_controls &ctrl) noexcept {
+            auto &cpu = *this;
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
+                const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
                 if (!slot->transport.vmread)
@@ -3512,9 +3717,10 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_inject_event(cpu_state &cpu, const hv_event &ev) noexcept {
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
-                const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+        hv_status vcpu::inject_event(const hv_event &ev) noexcept {
+            auto &cpu = *this;
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
+                const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
                 if (!write_event_to_vmcs(slot->transport.session->owner, ev))
@@ -3525,9 +3731,10 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_request_irq_window(cpu_state &cpu, bool enable) noexcept {
-            if (auto *slot = find_registered_pcpu(cpu.pcpu_id)) {
-                const auto sw = ensure_current_vmcs_on_pcpu(cpu, *slot);
+        hv_status vcpu::request_irq_window(bool enable) noexcept {
+            auto &cpu = *this;
+            if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
+                const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
                 if (!slot->transport.vmread)
@@ -3560,18 +3767,25 @@ namespace syle {
             return hv_status::ok;
         }
 
-        hv_status backend::cpu_run(cpu_state &cpu, hv_exit &out_exit) noexcept {
-            return cpu_run_with_enter(cpu, out_exit, nullptr);
+        hv_status vcpu::run(hv_exit &out_exit) noexcept {
+            return run_with_enter(out_exit, nullptr);
         }
 
-        hv_status backend::cpu_run_with_enter(cpu_state &cpu, hv_exit &out_exit,
-                                              bool (*enter_override)(void *)) noexcept {
+        hv_status vcpu::run_with_enter(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept {
+            const auto st = enter_once(out_exit, enter_override);
+            // Keep the generic HVCPU transition held, but leave the hardware
+            // run guard before programming L1/VMCS02. No second guest entry.
+            return st == hv_status::ok ? _nested.consume_exit(*this, out_exit) : st;
+        }
+
+        hv_status vcpu::enter_once(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept {
+            auto &cpu = *this;
             out_exit = {};
             if (cpu.running)
                 return hv_status::busy;
             if (cpu.pcpu_id < 0 || cpu.eptp == 0)
                 return hv_status::not_bound;
-            auto *slot = find_registered_pcpu(cpu.pcpu_id);
+            auto *slot = pcpu::registered(cpu.pcpu_id);
             const bool use_override = enter_override != nullptr && cpu.native_ctx != nullptr;
             const bool has_direct_enter = slot && slot->transport.enter != nullptr && !use_override;
             const bool has_native_enter =
@@ -3589,11 +3803,11 @@ namespace syle {
             if (!sess.cpu.active || sess.quarantined)
                 return hv_status::invalid_state;
             struct running_guard {
-                cpu_state &c;
+                vcpu &c;
                 ept_space_slot *es{};
                 bool acquired{};
 
-                running_guard(cpu_state &in_c, ept_space_slot *in_es) noexcept : c(in_c), es(in_es) {
+                running_guard(vcpu &in_c, ept_space_slot *in_es) noexcept : c(in_c), es(in_es) {
                     if (es) {
                         uint32_t cur = __atomic_load_n(&es->exec_state, __ATOMIC_ACQUIRE);
                         for (;;) {
@@ -3626,15 +3840,15 @@ namespace syle {
                 return hv_status::busy;
             // A previous round's per-pCPU staging is not evidence for this
             // entry, including when hardware entry returns before capture.
-            if (cpu.nested.l2_active)
-                g_l2_sync[static_cast<size_t>(cpu.pcpu_id)].has_captured = false;
+            if (cpu._nested._active)
+                _nested.invalidate_capture(static_cast<uint32_t>(cpu.pcpu_id));
             if (ept_slot && (__atomic_load_n(&ept_slot->state, __ATOMIC_ACQUIRE) != ept_space_slot::kStateActive ||
                              !ept_slot->ept_obj().ready()))
                 return hv_status::invalid_state;
-            const auto sw_st = ensure_current_vmcs_on_pcpu(cpu, *slot, true);
+            const auto sw_st = cpu.ensure_current_vmcs(*slot, true);
             if (sw_st != hv_status::ok)
                 return sw_st;
-            if (!cpu.nested.l2_active && cpu.has_pending_event &&
+            if (!cpu._nested._active && cpu.has_pending_event &&
                 !write_event_to_vmcs(sess.owner, cpu.pending_event))
                 return hv_status::hw_fault;
             void *const xctx = has_direct_enter ? slot->transport.run_ctx : cpu.native_ctx;
@@ -3697,9 +3911,7 @@ namespace syle {
             uint64_t idt_vec_err = 0;
             uint32_t valid_fields = 0;
             {
-                const bool entered = use_override       ? enter_override(cpu.native_ctx)
-                                     : has_direct_enter ? slot->transport.enter(slot->transport.run_ctx)
-                                                        : slot->transport.enter_native(cpu.native_ctx);
+                const bool entered = slot->enter(cpu.native_ctx, use_override ? enter_override : nullptr);
                 if (!entered) {
                     bool dirty = false;
                     if (use_msr) {
@@ -3717,7 +3929,7 @@ namespace syle {
                         out_exit.valid_fields = kHvExitValidVmentryRejected;
                     return dirty ? hv_status::host_dirty : hv_status::hw_fault;
                 }
-                if (!cpu.nested.l2_active)
+                if (!cpu._nested._active)
                     cpu.has_pending_event = false;
                 bool captured_guest_msr = true;
                 if (use_msr) {
@@ -3768,8 +3980,11 @@ namespace syle {
                 if (!slot->transport.vmread(slot->transport.run_ctx, kVmcsExitReason, &raw_reason))
                     return hv_status::hw_fault;
                 const bool vmentry_failed = (raw_reason & UINT64_C(0x80000000)) != 0u;
-                if (cpu.nested.l2_active && !vmentry_failed)
-                    cpu.l2_launched = true;
+                // A completed hardware entry and a fresh exit reason with
+                // VM-entry failure clear are the proof. Commit before a local
+                // EPT02 refill or any later exit processing can hide this turn.
+                if (_nested.active() && !vmentry_failed && !_nested.confirm_hardware_entry())
+                    return hv_status::hw_fault;
                 if (!slot->transport.vmread(slot->transport.run_ctx, kVmcsExitQual, &qual) ||
                     !slot->transport.vmread(slot->transport.run_ctx, kVmcsExitInsnLen, &insn_len))
                     return hv_status::hw_fault;
@@ -3815,7 +4030,7 @@ namespace syle {
                     return hv_status::hw_fault;
                 if (exit_basic_reason == 48u && (qual & (UINT64_C(1) << 7)) != 0u && !has_guest_linear)
                     return hv_status::hw_fault;
-                if (cpu.nested.l2_active && !vmentry_failed) {
+                if (cpu._nested._active && !vmentry_failed) {
                     if (!has_intr_info || !has_idt_vec_info)
                         return hv_status::hw_fault;
                     if ((exit_intr_info & (UINT64_C(1) << 31)) != 0u &&
@@ -3825,34 +4040,16 @@ namespace syle {
                         (idt_vec_info & (UINT64_C(1) << 11)) != 0u && !has_idt_vec_err)
                         return hv_status::hw_fault;
                 }
-                if (cpu.nested.l2_active && !vmentry_failed &&
-                    (static_cast<uint32_t>(raw_reason & 0xffffu) == 48u ||
-                     static_cast<uint32_t>(raw_reason & 0xffffu) == 49u)) {
-                    if (auto *e02 = l2_ept02_find(cpu)) {
-                        if (auto *eslot = find_active_ept_slot_by_root(cpu.eptp)) {
-                            uint8_t access = static_cast<uint8_t>(qual & 7u);
-                            if (access == 0u)
-                                access = 1u;
-                            l0_ept_resolve_ctx rctx{eslot};
-                            const uint64_t page_gpa = guest_phys & ~UINT64_C(4095);
-                            const auto wres =
-                                nested_ept_walk(e02->eptp12, page_gpa, access, l0_ept_resolve, &rctx);
-                            if (wres.status == NESTED_EPT_OK) {
-                                const auto fres =
-                                    nested_ept_sparse_fill(&e02->tree, page_gpa, &wres);
-                                if (fres == NESTED_SPARSE_OK || fres == NESTED_SPARSE_EXISTS) {
-                                    (void)l2_ept_flush(&cpu, e02->tree.eptp);
-                                    out_exit = {};
-                                    out_exit.reason = exit_reason::none;
-                                    out_exit.guest_phys = guest_phys;
-                                    out_exit.valid_fields = kHvExitValidGuestPhys;
-                                    return hv_status::ok;
-                                }
-                            }
-                        }
-                    }
+                if (cpu._nested._active && !vmentry_failed &&
+                    (exit_basic_reason == 48u || exit_basic_reason == 49u) &&
+                    _nested.refill_ept02(cpu, qual, guest_phys)) {
+                    out_exit = {};
+                    out_exit.reason = exit_reason::none;
+                    out_exit.guest_phys = guest_phys;
+                    out_exit.valid_fields = kHvExitValidGuestPhys;
+                    return hv_status::ok;
                 }
-                if (!cpu.nested.l2_active) {
+                if (!cpu._nested._active) {
                     sync_gprs_from_native(cpu.gprs, cpu.native_gpr);
                     bool fresh_progress = false;
                     const bool snapped = snapshot_live_vmcs(*slot, cpu, false, &fresh_progress);
@@ -3863,72 +4060,8 @@ namespace syle {
                         has_native_enter && !has_direct_enter && !use_override && cpu.native_gpr &&
                         snapped && fresh_progress)
                         valid_fields |= kHvExitValidScalarPioRegs;
-                } else if (cpu.pcpu_id >= 0 && static_cast<size_t>(cpu.pcpu_id) < kMaxPcpus) {
-                    auto &l2s = g_l2_sync[static_cast<size_t>(cpu.pcpu_id)];
-                    if (vmentry_failed) {
-                        l2s.has_captured = false;
-                    } else {
-                    l2s.captured_gprs = cpu.gprs;
-                    sync_gprs_from_native(l2s.captured_gprs, cpu.native_gpr);
-                    l2s.captured_sregs = l2s.cfg.sregs;
-                    uint64_t v = 0u;
-                    bool cap_ok = true;
-                    auto rd_u64 = [&](uint32_t fld, uint64_t &dst) noexcept {
-                        if (!vmcs_read_u64(*slot, fld, v)) { cap_ok = false; return; }
-                        dst = v;
-                    };
-                    rd_u64(kVmcsGuestRip, l2s.captured_gprs.rip);
-                    rd_u64(kVmcsGuestRsp, l2s.captured_gprs.rsp);
-                    rd_u64(kVmcsGuestRflags, l2s.captured_gprs.rflags);
-                    rd_u64(kVmcsGuestCr0, l2s.captured_sregs.cr0);
-                    rd_u64(kVmcsGuestCr3, l2s.captured_sregs.cr3);
-                    rd_u64(kVmcsGuestCr4, l2s.captured_sregs.cr4);
-                    rd_u64(kVmcsGuestEfer, l2s.captured_sregs.efer);
-                    rd_u64(kVmcsGuestDr7, l2s.captured_sregs.dr7);
-                    rd_u64(kVmcsGuestGdtrBase, l2s.captured_sregs.gdt_base);
-                    if (vmcs_read_u64(*slot, kVmcsGuestGdtrLimit, v))
-                        l2s.captured_sregs.gdt_limit = static_cast<uint16_t>(v);
-                    else
-                        cap_ok = false;
-                    rd_u64(kVmcsGuestIdtrBase, l2s.captured_sregs.idt_base);
-                    if (vmcs_read_u64(*slot, kVmcsGuestIdtrLimit, v))
-                        l2s.captured_sregs.idt_limit = static_cast<uint16_t>(v);
-                    else
-                        cap_ok = false;
-                    if (vmcs_read_u64(*slot, kVmcsGuestSysenterCs, v))
-                        l2s.captured_sregs.sysenter_cs = static_cast<uint32_t>(v);
-                    else
-                        cap_ok = false;
-                    rd_u64(kVmcsGuestSysenterEsp, l2s.captured_sregs.sysenter_esp);
-                    rd_u64(kVmcsGuestSysenterEip, l2s.captured_sregs.sysenter_eip);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestEsSel, kVmcsGuestEsBase, kVmcsGuestEsLimit,
-                                                 kVmcsGuestEsAr, l2s.captured_sregs.es, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestCsSel, kVmcsGuestCsBase, kVmcsGuestCsLimit,
-                                                 kVmcsGuestCsAr, l2s.captured_sregs.cs, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestSsSel, kVmcsGuestSsBase, kVmcsGuestSsLimit,
-                                                 kVmcsGuestSsAr, l2s.captured_sregs.ss, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestDsSel, kVmcsGuestDsBase, kVmcsGuestDsLimit,
-                                                 kVmcsGuestDsAr, l2s.captured_sregs.ds, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestFsSel, kVmcsGuestFsBase, kVmcsGuestFsLimit,
-                                                 kVmcsGuestFsAr, l2s.captured_sregs.fs, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestGsSel, kVmcsGuestGsBase, kVmcsGuestGsLimit,
-                                                 kVmcsGuestGsAr, l2s.captured_sregs.gs, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestLdtrSel, kVmcsGuestLdtrBase, kVmcsGuestLdtrLimit,
-                                                 kVmcsGuestLdtrAr, l2s.captured_sregs.ldtr, true);
-                    cap_ok &= read_seg_from_vmcs(*slot, kVmcsGuestTrSel, kVmcsGuestTrBase, kVmcsGuestTrLimit,
-                                                 kVmcsGuestTrAr, l2s.captured_sregs.tr, true);
-                    if (vmcs_read_u64(*slot, kVmcsGuestActivityState, v))
-                        l2s.captured_activity = static_cast<uint32_t>(v);
-                    else
-                        cap_ok = false;
-                    if (vmcs_read_u64(*slot, kVmcsGuestInterruptibility, v))
-                        l2s.captured_interruptibility = static_cast<uint32_t>(v);
-                    else
-                        cap_ok = false;
-                    l2s.captured_cpu = &cpu;
-                    l2s.captured_vmcs02 = cpu.nested.l2_exec_vmcs_pa;
-                    l2s.has_captured = cap_ok;
-                    }
+                } else {
+                    _nested.capture_exit(cpu, *slot, vmentry_failed);
                 }
             }
 
@@ -3944,143 +4077,780 @@ namespace syle {
             out_exit.idt_vec_info = static_cast<uint32_t>(idt_vec_info);
             out_exit.idt_vec_err = static_cast<uint32_t>(idt_vec_err);
             out_exit.valid_fields = valid_fields;
-            if (!cpu.nested.l2_active)
+            if (!cpu._nested._active)
                 out_exit.translated_data_kind = translated_ept_data(out_exit);
             return hv_status::ok;
         }
 
-    }  // namespace vmx
+        namespace {
+            bool map_vmx_exit_to_op(uint32_t raw_reason, nested::logical_op &out_op) noexcept {
+                switch (raw_reason) {
+                    case 19u: out_op = nested::logical_op::vmclear; return true;
+                    case 20u: out_op = nested::logical_op::vmlaunch; return true;
+                    case 21u: out_op = nested::logical_op::vmptrld; return true;
+                    case 22u: out_op = nested::logical_op::vmptrst; return true;
+                    case 23u: out_op = nested::logical_op::vmread; return true;
+                    case 24u: out_op = nested::logical_op::vmresume; return true;
+                    case 25u: out_op = nested::logical_op::vmwrite; return true;
+                    case 26u: out_op = nested::logical_op::vmxoff; return true;
+                    case 27u: out_op = nested::logical_op::vmxon; return true;
+                    case 50u: out_op = nested::logical_op::invept; return true;
+                    case 53u: out_op = nested::logical_op::invvpid; return true;
+                    default: return false;
+                }
+            }
 
-    namespace {
-        template <typename Source>
-        void populate_l2_vmcs_controls(const Source &source, hv_nested_l2_config &cfg) noexcept {
+            uint64_t gpr_by_index(const hv_gprs &r, unsigned idx) noexcept {
+                switch (idx & 15u) {
+                    case 0: return r.rax;
+                    case 1: return r.rcx;
+                    case 2: return r.rdx;
+                    case 3: return r.rbx;
+                    case 4: return r.rsp;
+                    case 5: return r.rbp;
+                    case 6: return r.rsi;
+                    case 7: return r.rdi;
+                    case 8: return r.r8;
+                    case 9: return r.r9;
+                    case 10: return r.r10;
+                    case 11: return r.r11;
+                    case 12: return r.r12;
+                    case 13: return r.r13;
+                    case 14: return r.r14;
+                    default: return r.r15;
+                }
+            }
+
+            void set_gpr_by_index(hv_gprs &r, unsigned idx, uint64_t val) noexcept {
+                switch (idx & 15u) {
+                    case 0: r.rax = val; break;
+                    case 1: r.rcx = val; break;
+                    case 2: r.rdx = val; break;
+                    case 3: r.rbx = val; break;
+                    case 4: r.rsp = val; break;
+                    case 5: r.rbp = val; break;
+                    case 6: r.rsi = val; break;
+                    case 7: r.rdi = val; break;
+                    case 8: r.r8 = val; break;
+                    case 9: r.r9 = val; break;
+                    case 10: r.r10 = val; break;
+                    case 11: r.r11 = val; break;
+                    case 12: r.r12 = val; break;
+                    case 13: r.r13 = val; break;
+                    case 14: r.r14 = val; break;
+                    default: r.r15 = val; break;
+                }
+            }
+
+            bool decode_vmx_mem_ea(uint32_t info, uint64_t qual, const hv_gprs &regs, uint64_t &out_ea) noexcept {
+                uint64_t ea = qual;
+                if ((info & (UINT32_C(1) << 27)) == 0u)
+                    ea += gpr_by_index(regs, (info >> 23) & 15u);
+                if ((info & (UINT32_C(1) << 22)) == 0u)
+                    ea += gpr_by_index(regs, (info >> 18) & 15u) << (info & 3u);
+                const unsigned addr_sz = (info >> 7) & 7u;
+                if (addr_sz == 1u)
+                    ea &= UINT64_C(0xffffffff);
+                else if (addr_sz == 0u)
+                    ea &= UINT64_C(0xffff);
+                out_ea = ea;
+                return true;
+            }
+
+        }  // namespace
+
+        bool nested::confirm_hardware_entry() noexcept {
+            _launched = true;
+            if (!_l1 || !_l1->turn.entry_pending)
+                return true;
+            if (!vmcs_entry_commit())
+                return false;
+            _l1->turn.entry_pending = false;
+            return true;
+        }
+
+        hv_status nested::consume_exit(vcpu &cpu, hv_exit &ex) noexcept {
+            if (!_l1 || !_l1->turn.configured || ex.reason == exit_reason::none ||
+                (!_active && ex.reason != exit_reason::nested))
+                return hv_status::ok;
+            auto &turn = _l1->turn;
+            const auto result = _active ? handle_l2_exit(cpu, turn, ex) : handle_l1_instruction(cpu, turn, ex);
+            if (result == hv_status::ok) {
+                // Already consumed on the bound core. No MMIO/PIO/ticket may
+                // escape into VM, even when the original L2 exit was I/O.
+                ex = {};
+                ex.reason = exit_reason::none;
+            }
+            return result;
+        }
+
+        hv_status nested::handle_l2_exit(vcpu &cpu, turn_state &turn, const hv_exit &ex) noexcept {
+            const auto finish_l2 = [&]() noexcept {
+                return reflect_l2(cpu, ex, this,
+                    backend::nested_vmcs_peek, backend::nested_vmcs_exit_store,
+                    backend::nested_vmcs_current_gpa, backend::nested_vmcs_return_from_l2);
+            };
+            if ((ex.raw_reason & UINT32_C(0x80000000)) != 0u) {
+                turn.timer_armed = false;
+                if (turn.entry_pending) {
+                    if (!vmcs_failed_entry_finish(ex.raw_reason, ex.qual) &&
+                        !vmcs_failed_entry_reflect(ex.raw_reason, ex.qual))
+                        (void)vmcs_entry_cancel();
+                    turn.entry_pending = false;
+                }
+                return finish_l2();
+            }
+            if (turn.timer_armed) {
+                if (ex.raw_reason == 52u && turn.ops.read_tsc) {
+                    const uint64_t now_tsc = turn.ops.read_tsc();
+                    if (now_tsc < turn.timer_deadline) {
+                        const uint64_t ticks = timer_ticks(turn.ops.extended, turn.timer_deadline, now_tsc,
+                                                            backend::kDefaultNestedTimerShift);
+                        hv_gprs gprs{};
+                        hv_sregs sregs{};
+                        uint32_t activity = 0;
+                        uint32_t intr = 0;
+                        if (get_l2(cpu, gprs, sregs, &activity, &intr) == hv_status::ok &&
+                            resume_timer_slice(cpu, turn.vmcs02_grant, gprs, sregs, activity, intr, ticks) ==
+                                hv_status::ok)
+                            return hv_status::ok;
+                        turn.timer_armed = false;
+                        return hv_status::hw_fault;
+                    }
+                }
+                turn.timer_armed = false;
+            }
+            return finish_l2();
+        }
+
+        hv_status nested::handle_l1_instruction(vcpu &cpu, turn_state &turn, const hv_exit &ex) noexcept {
+            /* L1 VMX instruction handling & L2 entry orchestration */
+            hv_gprs regs{};
+            if (cpu.get_regs(regs) != hv_status::ok)
+                return hv_status::hw_fault;
+            logical_op op = logical_op::vmxon;
+            if (!map_vmx_exit_to_op(ex.raw_reason, op)) {
+                regs.rflags = (regs.rflags & ~UINT64_C(0x8d5)) | UINT64_C(0x1);
+                regs.rip += ex.insn_len;
+                (void)cpu.set_regs(regs);
+                return hv_status::ok;
+            }
+            hv_sregs l1_sregs{};
+            (void)cpu.get_sregs(l1_sregs);
+            uint64_t operand = ex.guest_phys ? ex.guest_phys : regs.rax;
+            uint64_t vmwrite_mem_val = regs.rax;
+            bool vmread_to_mem = false;
+            uint64_t vmread_mem_gpa = 0u;
+            unsigned vmread_reg_dst = 0u;
+            bool vmptrst_to_mem = false;
+            uint64_t vmptrst_mem_gpa = 0u;
+            unsigned vmwrite_field_reg = 2u; /* rdx */
+            if (ex.insn_len == 0u || ex.insn_len > 15u)
+                return hv_status::hw_fault;
+            if (ex.insn_info == 0u &&
+                (op == logical_op::vmread || op == logical_op::vmwrite || op == logical_op::vmptrst))
+                return hv_status::hw_fault;
+            if (ex.insn_info != 0u) {
+                if (op == logical_op::vmread || op == logical_op::vmwrite) {
+                    vmwrite_field_reg = (ex.insn_info >> 28) & 15u;
+                    vmread_reg_dst = (ex.insn_info >> 3) & 15u;
+                    if ((ex.insn_info & (UINT32_C(1) << 10)) == 0u) {
+                        uint64_t ea = 0u, gpa = 0u;
+                        if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
+                            !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa))
+                            return hv_status::hw_fault;
+                        if (op == logical_op::vmwrite) {
+                            if (!turn.ops.guest_gpa_rw(gpa, &vmwrite_mem_val, 8u, false))
+                                return hv_status::hw_fault;
+                        } else {
+                            vmread_to_mem = true;
+                            vmread_mem_gpa = gpa;
+                        }
+                    } else if (op == logical_op::vmwrite) {
+                        vmwrite_mem_val = gpr_by_index(regs, vmread_reg_dst);
+                    }
+                } else if (op == logical_op::vmptrst) {
+                    uint64_t ea = 0u, gpa = 0u;
+                    if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
+                        !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa))
+                        return hv_status::hw_fault;
+                    vmptrst_to_mem = true;
+                    vmptrst_mem_gpa = gpa;
+                } else if (op == logical_op::vmxon || op == logical_op::vmptrld || op == logical_op::vmclear) {
+                    uint64_t ea = 0u, gpa = 0u;
+                    uint64_t mem_op = 0u;
+                    if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
+                        !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
+                        !turn.ops.guest_gpa_rw(gpa, &mem_op, 8u, false))
+                        return hv_status::hw_fault;
+                    operand = mem_op;
+                }
+            }
+            if (op == logical_op::vmxon && (!turn.initialized || !vmcs_has_root())) {
+                const uint64_t init_vmcs = (operand == UINT64_C(0x1000)) ? UINT64_C(0x2000) : UINT64_C(0x1000);
+                if (!vmcs_init(operand, init_vmcs, turn.ops.phys_addr_bits())) {
+                    regs.rflags = (regs.rflags & ~UINT64_C(0x8d5)) | UINT64_C(0x1);
+                    regs.rip += ex.insn_len;
+                    (void)cpu.set_regs(regs);
+                    return hv_status::ok;
+                }
+                turn.initialized = true;
+            }
+            if ((op == logical_op::vmclear || op == logical_op::vmptrld) && turn.initialized &&
+                vmcs_can_bind_cleared(operand)) {
+                (void)vmcs_bind_cleared(operand);
+            }
+            if (op == logical_op::invept || op == logical_op::invvpid) {
+                bool valid = false;
+                if (op == logical_op::invept) {
+                    if (ex.insn_info != 0u) {
+                        const uint64_t invept_type = gpr_by_index(regs, (ex.insn_info >> 28) & 15u);
+                        uint64_t ea = 0u, gpa = 0u;
+                        uint64_t desc[2]{};
+                        if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
+                            !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
+                            !turn.ops.guest_gpa_rw(gpa, desc, sizeof(desc), false))
+                            return hv_status::hw_fault;
+                        const int ist = nested_local_invept_check_allcontexts(
+                            invept_type, desc[0], desc[1], turn.ops.phys_addr_bits());
+                        if (ist == NESTED_LOCAL_INVEPT_UNSUPPORTED)
+                            return hv_status::hw_fault;
+                        valid = (ist == NESTED_LOCAL_INVEPT_OK);
+                    } else {
+                        if (regs.rcx != 1u && regs.rcx != 2u)
+                            return hv_status::hw_fault;
+                        valid = true;
+                    }
+                    if (valid && invalidate_ept02(cpu) != hv_status::ok)
+                        return hv_status::hw_fault;
+                } else {
+                    if (ex.insn_info != 0u) {
+                        const uint64_t invvpid_type = gpr_by_index(regs, (ex.insn_info >> 28) & 15u);
+                        if (invvpid_type > 3u)
+                            return hv_status::hw_fault;
+                        uint64_t ea = 0u, gpa = 0u;
+                        uint64_t desc[2]{};
+                        if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
+                            !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
+                            !turn.ops.guest_gpa_rw(gpa, desc, sizeof(desc), false))
+                            return hv_status::hw_fault;
+                        const uint64_t vpid = desc[0];
+                        const uint64_t linear = desc[1];
+                        const bool canonical = (linear + (UINT64_C(1) << 47)) < (UINT64_C(1) << 48);
+                        valid = ((vpid >> 16) == 0u) && (invvpid_type == 2u || vpid != 0u) &&
+                                (invvpid_type != 0u || canonical);
+                    } else {
+                        if (regs.rcx > 3u)
+                            return hv_status::hw_fault;
+                        valid = true;
+                    }
+                }
+                uint64_t out_flags = regs.rflags;
+                bool out_ud = false;
+                (void)vmcs_invept_result(valid, regs.rflags, out_flags, out_ud);
+                if (out_ud) {
+                    hv_event ev{};
+                    ev.type = event_type::hw_exception;
+                    ev.vector = 6u;
+                    (void)cpu.inject_event(ev);
+                    return hv_status::ok;
+                }
+                regs.rflags = out_flags;
+                regs.rip += ex.insn_len;
+                (void)cpu.set_regs(regs);
+                return hv_status::ok;
+            }
+            const uint64_t req_field = (ex.insn_info != 0u &&
+                                        (op == logical_op::vmread || op == logical_op::vmwrite))
+                                           ? gpr_by_index(regs, vmwrite_field_reg)
+                                           : regs.rdx;
+            const uint64_t req_value = (op == logical_op::vmwrite) ? vmwrite_mem_val : regs.rax;
+            uint64_t res_value = 0u;
+            uint64_t res_flags = regs.rflags;
+            const logical_status exec_st = vmcs_execute(
+                op, operand, req_field, req_value, regs.rflags, res_value, res_flags);
+            if (exec_st == logical_status::success && op == logical_op::vmxoff)
+                turn.initialized = false;
+            if (exec_st == logical_status::entry_request) {
+                if (!turn.vmcs02_grant) {
+                    uint64_t hpa = 0;
+                    void *va = nullptr;
+                    auto *core = pcpu::registered(cpu.pcpu_id);
+                    // The revision is the one validated for this physical core's
+                    // live VMXON session. VM never writes a VMCS revision id.
+                    if (!core || !core->transport.session || !core->transport.session->cpu.active ||
+                        !turn.ops.acquire_vmcs02(turn.ops.vmcs02_context, hpa, va) ||
+                        !va || !hpa || (hpa & 4095u) != 0u) {
+                        regs.rflags = vmcs_entry_fail(7u, regs.rflags);
+                        regs.rip += ex.insn_len;
+                        (void)cpu.set_regs(regs);
+                        return hv_status::ok;
+                    }
+                    *static_cast<uint32_t *>(va) =
+                        static_cast<uint32_t>(core->transport.session->basic & UINT64_C(0x7fffffff));
+                    turn.vmcs02_grant = hpa;
+                }
+                if (prepare_entry(cpu, turn, regs, l1_sregs) == hv_status::ok) {
+                    turn.entry_pending = true;
+                    turn.saved_rflags = regs.rflags;
+                    turn.entry_insn_len = ex.insn_len;
+                    return hv_status::ok;
+                }
+                turn.timer_armed = false;
+                turn.timer_deadline = 0u;
+                regs.rflags = vmcs_entry_fail(7u, regs.rflags);
+                regs.rip += ex.insn_len;
+                (void)cpu.set_regs(regs);
+                return hv_status::ok;
+            }
+            if (exec_st == logical_status::fault_ud || exec_st == logical_status::fault_gp) {
+                hv_event ev{};
+                ev.type = event_type::hw_exception;
+                ev.vector = (exec_st == logical_status::fault_ud) ? 6u : 13u;
+                ev.has_error_code = (exec_st == logical_status::fault_gp);
+                ev.error_code = 0u;
+                (void)cpu.inject_event(ev);
+                return hv_status::ok;
+            }
+            if (exec_st == logical_status::success && op == logical_op::invept)
+                (void)invalidate_ept02(cpu);
+            if (exec_st == logical_status::success && op == logical_op::vmptrst && vmptrst_to_mem) {
+                if (!turn.ops.guest_gpa_rw(vmptrst_mem_gpa, &res_value, 8u, true))
+                    return hv_status::hw_fault;
+            }
+            if (exec_st == logical_status::success && op == logical_op::vmread) {
+                if (ex.insn_info != 0u) {
+                    if (vmread_to_mem) {
+                        if (!turn.ops.guest_gpa_rw(vmread_mem_gpa, &res_value, 8u, true))
+                            return hv_status::hw_fault;
+                    } else {
+                        set_gpr_by_index(regs, vmread_reg_dst, res_value);
+                    }
+                } else {
+                    regs.rax = res_value;
+                }
+            }
+            regs.rflags = res_flags;
+            regs.rip += ex.insn_len;
+            (void)cpu.set_regs(regs);
+            return hv_status::ok;
+        }
+
+        bool nested::recover_entry_fault(hvcpu *hw, const hv_exit &ex) noexcept {
+            if (!_l1 || !_l1->turn.entry_pending)
+                return false;
+            // This hook still runs synchronously on the BSP/AP that completed
+            // STEP, after the generic transition returns. It must not retry
+            // or advance a turn whose native entry is not known-rejected.
+            auto &turn = _l1->turn;
+            bool recovered = false;
+            if (hw) {
+                if ((ex.valid_fields & kHvExitValidVmentryRejected) != 0u) {
+                    uint64_t fail_flags = turn.saved_rflags;
+                    if (hw->drain_nested_l2() == hv_status::ok &&
+                        vmcs_entry_fail_status(7u, turn.saved_rflags, fail_flags)) {
+                        hv_gprs l1_regs{};
+                        if (hw->get_regs(l1_regs) == hv_status::ok) {
+                            l1_regs.rflags = fail_flags;
+                            l1_regs.rip += turn.entry_insn_len;
+                            recovered = hw->set_regs(l1_regs) == hv_status::ok;
+                        }
+                    } else {
+                        (void)vmcs_entry_cancel();
+                    }
+                } else {
+                    (void)hw->drain_nested_l2();
+                    (void)vmcs_entry_cancel();
+                }
+            } else {
+                (void)vmcs_entry_cancel();
+            }
+            turn.entry_pending = false;
+            return recovered;
+        }
+
+        void nested::on_quiesce(bool drained_l2) noexcept {
+            if (!_l1)
+                return;
+            if (drained_l2 && vmcs_running())
+                (void)vmcs_return_from_l2();
+            if (_l1->turn.entry_pending) {
+                (void)vmcs_entry_cancel();
+                _l1->turn.entry_pending = false;
+            }
+        }
+
+        bool backend::recover_nested_entry(void *ctx, hvcpu *hw, const hv_exit &ex) noexcept {
+            auto *n = static_cast<nested *>(ctx);
+            return n && n->recover_entry_fault(hw, ex);
+        }
+
+        void backend::quiesce_nested(void *ctx, bool drained_l2) noexcept {
+            if (auto *n = static_cast<nested *>(ctx))
+                n->on_quiesce(drained_l2);
+        }
+
+        void nested::read_l2_controls(hv_nested_l2_config &cfg) const noexcept {
             uint64_t val = 0u;
-            if (source.peek(source.context, 0x4000u, val)) {
+            if (vmcs_peek(0x4000u, val)) {
                 cfg.pin_controls = static_cast<uint32_t>(val);
                 cfg.has_controls = true;
             }
-            if (source.peek(source.context, 0x4002u, val)) {
+            if (vmcs_peek(0x4002u, val)) {
                 cfg.proc_controls = static_cast<uint32_t>(val);
                 cfg.has_controls = true;
             }
-            if (source.peek(source.context, 0x401eu, val)) {
+            if (vmcs_peek(0x401eu, val)) {
                 cfg.proc_controls2 = static_cast<uint32_t>(val);
                 cfg.has_controls = true;
             }
-            if (source.peek(source.context, 0x400cu, val)) {
+            if (vmcs_peek(0x400cu, val)) {
                 cfg.exit_controls = static_cast<uint32_t>(val);
                 cfg.has_controls = true;
             }
-            if (source.peek(source.context, 0x4012u, val)) {
+            if (vmcs_peek(0x4012u, val)) {
                 cfg.entry_controls = static_cast<uint32_t>(val);
                 cfg.has_controls = true;
             }
-            if (source.peek(source.context, 0x4004u, val))
+            if (vmcs_peek(0x4004u, val))
                 cfg.exception_bitmap = static_cast<uint32_t>(val);
-            if (source.peek(source.context, 0x6000u, val))
+            if (vmcs_peek(0x6000u, val))
                 cfg.cr0_mask = val;
-            if (source.peek(source.context, 0x6002u, val))
+            if (vmcs_peek(0x6002u, val))
                 cfg.cr4_mask = val;
-            if (source.peek(source.context, 0x6004u, val))
+            if (vmcs_peek(0x6004u, val))
                 cfg.cr0_read_shadow = val;
             else
                 cfg.cr0_read_shadow = cfg.sregs.cr0;
-            if (source.peek(source.context, 0x6006u, val))
+            if (vmcs_peek(0x6006u, val))
                 cfg.cr4_read_shadow = val;
             else
                 cfg.cr4_read_shadow = cfg.sregs.cr4;
-            if (source.peek(source.context, 0x201au, val) && val != 0u) {
+            if (vmcs_peek(0x201au, val) && val != 0u) {
                 cfg.eptp = val;
                 cfg.has_eptp = true;
             }
         }
 
-    }  // namespace
-
-    hv_status hvcpu::prepare_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs, const hv_sregs &sregs,
-                                           const nested_entry_source &source,
-                                           const nested_entry_clock &clock) noexcept {
-        hv_nested_l2_config cfg{};
-        cfg.gprs = gprs;
-        cfg.sregs = sregs;
-        uint64_t val = 0u;
-        if (source.peek(source.context, 0x681eu, val)) cfg.gprs.rip = val;
-        if (source.peek(source.context, 0x681cu, val)) cfg.gprs.rsp = val;
-        if (source.peek(source.context, 0x6820u, val) && val != 0u) cfg.gprs.rflags = val | 0x2u;
-        if (source.peek(source.context, 0x6800u, val) && val != 0u) cfg.sregs.cr0 = val;
-        if (source.peek(source.context, 0x6802u, val) && val != 0u) cfg.sregs.cr3 = val;
-        if (source.peek(source.context, 0x6804u, val) && val != 0u) cfg.sregs.cr4 = val;
-        if (source.peek(source.context, 0x2806u, val)) cfg.sregs.efer = val;
-        if (source.peek(source.context, 0x681au, val)) cfg.sregs.dr7 = val;
-        if (source.peek(source.context, 0x482au, val)) cfg.sregs.sysenter_cs = static_cast<uint32_t>(val);
-        if (source.peek(source.context, 0x6824u, val)) cfg.sregs.sysenter_esp = val;
-        if (source.peek(source.context, 0x6826u, val)) cfg.sregs.sysenter_eip = val;
-        auto load_seg = [&](hv_seg &seg, uint32_t sel, uint32_t lim, uint32_t ar, uint32_t base) noexcept {
-            if (source.peek(source.context, sel, val)) seg.selector = static_cast<uint16_t>(val);
-            if (source.peek(source.context, lim, val)) seg.limit = static_cast<uint32_t>(val);
-            if (source.peek(source.context, ar, val) && val != 0u) seg.attr = static_cast<uint32_t>(val);
-            if (source.peek(source.context, base, val)) seg.base = val;
-        };
-        load_seg(cfg.sregs.es, 0x0800u, 0x4800u, 0x4814u, 0x6806u);
-        load_seg(cfg.sregs.cs, 0x0802u, 0x4802u, 0x4816u, 0x6808u);
-        load_seg(cfg.sregs.ss, 0x0804u, 0x4804u, 0x4818u, 0x680au);
-        load_seg(cfg.sregs.ds, 0x0806u, 0x4806u, 0x481au, 0x680cu);
-        load_seg(cfg.sregs.fs, 0x0808u, 0x4808u, 0x481cu, 0x680eu);
-        load_seg(cfg.sregs.gs, 0x080au, 0x480au, 0x481eu, 0x6810u);
-        load_seg(cfg.sregs.ldtr, 0x080cu, 0x480cu, 0x4820u, 0x6812u);
-        load_seg(cfg.sregs.tr, 0x080eu, 0x480eu, 0x4822u, 0x6814u);
-        if (source.peek(source.context, 0x6816u, val)) cfg.sregs.gdt_base = val;
-        if (source.peek(source.context, 0x4810u, val)) cfg.sregs.gdt_limit = static_cast<uint16_t>(val);
-        if (source.peek(source.context, 0x6818u, val)) cfg.sregs.idt_base = val;
-        if (source.peek(source.context, 0x4812u, val)) cfg.sregs.idt_limit = static_cast<uint16_t>(val);
-        populate_l2_vmcs_controls(source, cfg);
-        if (source.peek(source.context, 0x4826u, val)) cfg.activity_state = static_cast<uint32_t>(val);
-        if (source.peek(source.context, 0x4824u, val)) cfg.interruptibility = static_cast<uint32_t>(val);
-        if (source.peek(source.context, 0x4016u, val) && (val & (UINT64_C(1) << 31)) != 0u) {
-            cfg.entry_intr_info = static_cast<uint32_t>(val);
-            if (source.peek(source.context, 0x4018u, val)) cfg.entry_err_code = static_cast<uint32_t>(val);
-            if (source.peek(source.context, 0x401au, val)) cfg.entry_insn_len = static_cast<uint32_t>(val);
-            cfg.has_entry_intr = true;
-        }
-        clock.armed = false;
-        clock.deadline = 0u;
-        if (clock.enabled && clock.read && clock.remaining && (cfg.pin_controls & (UINT32_C(1) << 6)) != 0u) {
-            uint64_t l1_timer = 0u;
-            (void)source.peek(source.context, 0x482eu, l1_timer);
-            const uint64_t now_tsc = clock.read();
-            const uint64_t delta_tsc = (l1_timer & UINT64_C(0xffffffff)) << clock.shift;
-            clock.armed = true;
-            clock.deadline = (delta_tsc > UINT64_MAX - now_tsc) ? UINT64_MAX : (now_tsc + delta_tsc);
-            uint64_t ticks = 0u;
-            if (clock.remaining(clock.extended, true, clock.deadline, now_tsc, ticks)) {
-                cfg.preempt_timer = static_cast<uint32_t>(ticks);
+        hv_status nested::prepare_entry(vcpu &cpu, turn_state &turn, const hv_gprs &gprs,
+                                        const hv_sregs &sregs) noexcept {
+            hv_nested_l2_config cfg{};
+            cfg.gprs = gprs;
+            cfg.sregs = sregs;
+            uint64_t val = 0u;
+            if (vmcs_peek(0x681eu, val)) cfg.gprs.rip = val;
+            if (vmcs_peek(0x681cu, val)) cfg.gprs.rsp = val;
+            if (vmcs_peek(0x6820u, val) && val != 0u) cfg.gprs.rflags = val | 0x2u;
+            if (vmcs_peek(0x6800u, val) && val != 0u) cfg.sregs.cr0 = val;
+            if (vmcs_peek(0x6802u, val) && val != 0u) cfg.sregs.cr3 = val;
+            if (vmcs_peek(0x6804u, val) && val != 0u) cfg.sregs.cr4 = val;
+            if (vmcs_peek(0x2806u, val)) cfg.sregs.efer = val;
+            if (vmcs_peek(0x681au, val)) cfg.sregs.dr7 = val;
+            if (vmcs_peek(0x482au, val)) cfg.sregs.sysenter_cs = static_cast<uint32_t>(val);
+            if (vmcs_peek(0x6824u, val)) cfg.sregs.sysenter_esp = val;
+            if (vmcs_peek(0x6826u, val)) cfg.sregs.sysenter_eip = val;
+            auto load_seg = [&](hv_seg &seg, uint32_t sel, uint32_t lim, uint32_t ar, uint32_t base) noexcept {
+                if (vmcs_peek(sel, val)) seg.selector = static_cast<uint16_t>(val);
+                if (vmcs_peek(lim, val)) seg.limit = static_cast<uint32_t>(val);
+                if (vmcs_peek(ar, val) && val != 0u) seg.attr = static_cast<uint32_t>(val);
+                if (vmcs_peek(base, val)) seg.base = val;
+            };
+            load_seg(cfg.sregs.es, 0x0800u, 0x4800u, 0x4814u, 0x6806u);
+            load_seg(cfg.sregs.cs, 0x0802u, 0x4802u, 0x4816u, 0x6808u);
+            load_seg(cfg.sregs.ss, 0x0804u, 0x4804u, 0x4818u, 0x680au);
+            load_seg(cfg.sregs.ds, 0x0806u, 0x4806u, 0x481au, 0x680cu);
+            load_seg(cfg.sregs.fs, 0x0808u, 0x4808u, 0x481cu, 0x680eu);
+            load_seg(cfg.sregs.gs, 0x080au, 0x480au, 0x481eu, 0x6810u);
+            load_seg(cfg.sregs.ldtr, 0x080cu, 0x480cu, 0x4820u, 0x6812u);
+            load_seg(cfg.sregs.tr, 0x080eu, 0x480eu, 0x4822u, 0x6814u);
+            if (vmcs_peek(0x6816u, val)) cfg.sregs.gdt_base = val;
+            if (vmcs_peek(0x4810u, val)) cfg.sregs.gdt_limit = static_cast<uint16_t>(val);
+            if (vmcs_peek(0x6818u, val)) cfg.sregs.idt_base = val;
+            if (vmcs_peek(0x4812u, val)) cfg.sregs.idt_limit = static_cast<uint16_t>(val);
+            read_l2_controls(cfg);
+            if (vmcs_peek(0x4826u, val)) cfg.activity_state = static_cast<uint32_t>(val);
+            if (vmcs_peek(0x4824u, val)) cfg.interruptibility = static_cast<uint32_t>(val);
+            if (vmcs_peek(0x4016u, val) && (val & (UINT64_C(1) << 31)) != 0u) {
+                cfg.entry_intr_info = static_cast<uint32_t>(val);
+                if (vmcs_peek(0x4018u, val)) cfg.entry_err_code = static_cast<uint32_t>(val);
+                if (vmcs_peek(0x401au, val)) cfg.entry_insn_len = static_cast<uint32_t>(val);
+                cfg.has_entry_intr = true;
+            }
+            turn.timer_armed = false;
+            turn.timer_deadline = 0u;
+            if (turn.ops.timer && turn.ops.read_tsc && (cfg.pin_controls & (UINT32_C(1) << 6)) != 0u) {
+                uint64_t l1_timer = 0u;
+                (void)vmcs_peek(0x482eu, l1_timer);
+                const uint64_t now_tsc = turn.ops.read_tsc();
+                const uint64_t delta_tsc = (l1_timer & UINT64_C(0xffffffff)) << backend::kDefaultNestedTimerShift;
+                turn.timer_armed = true;
+                turn.timer_deadline = delta_tsc > UINT64_MAX - now_tsc ? UINT64_MAX : now_tsc + delta_tsc;
+                cfg.preempt_timer = static_cast<uint32_t>(timer_ticks(turn.ops.extended, turn.timer_deadline,
+                                                                      now_tsc, backend::kDefaultNestedTimerShift));
                 cfg.has_preempt_timer = true;
+            }
+            const uint64_t vmcs12 = vmcs_current_gpa();
+            const auto sync = sync_l2_config(cpu, turn.vmcs02_grant, cfg);
+            return sync == hv_status::ok ? enter_l2(cpu, vmcs12, turn.vmcs02_grant, false, 0u) : sync;
+        }
+
+        hv_status nested::resume_timer_slice(vcpu &cpu, uint64_t vmcs02, const hv_gprs &gprs,
+                                             const hv_sregs &sregs, uint32_t activity,
+                                             uint32_t interruptibility, uint64_t ticks) noexcept {
+            hv_nested_l2_config cfg{};
+            cfg.gprs = gprs;
+            cfg.sregs = sregs;
+            cfg.activity_state = activity;
+            cfg.interruptibility = interruptibility;
+            read_l2_controls(cfg);
+            cfg.preempt_timer = static_cast<uint32_t>(ticks);
+            cfg.has_preempt_timer = true;
+            const uint64_t vmcs12 = vmcs_current_gpa();
+            const auto drain = drain_l2(cpu);
+            if (drain != hv_status::ok)
+                return drain;
+            const auto sync = sync_l2_config(cpu, vmcs02, cfg);
+            return sync == hv_status::ok ? enter_l2(cpu, vmcs12, vmcs02, false, 0u) : sync;
+        }
+
+        bool nested::vmcs_init(uint64_t on_region, uint64_t vmcs_region, uint32_t phys_bits) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_init(n, on_region, vmcs_region, phys_bits);
+        }
+
+        bool backend::nested_vmcs_init(void *state, uint64_t on_region, uint64_t vmcs_region, uint32_t phys_bits) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_init(on_region, vmcs_region, phys_bits) : false;
+        }
+
+        bool nested::vmcs_running() const noexcept {
+            const auto *n = logical();
+            if (!n)
+                return false;
+            return n->running;
+        }
+
+        bool backend::nested_vmcs_running(const void *state) noexcept {
+            auto *n = static_cast<const nested *>(state);
+            return n ? n->vmcs_running() : false;
+        }
+
+        bool nested::vmcs_entry_fail_status(uint32_t error, uint64_t rflags, uint64_t &out_flags) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            const auto fres = nvmx_entry_fail(n, error, rflags);
+            out_flags = fres.flags;
+            return fres.status == NVMX_FAIL_VALID || fres.status == NVMX_FAIL_INVALID;
+        }
+
+        bool backend::nested_vmcs_entry_fail_status(void *state, uint32_t error, uint64_t rflags, uint64_t &out_flags) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_entry_fail_status(error, rflags, out_flags) : false;
+        }
+
+        bool nested::vmcs_has_root() const noexcept {
+            const auto *n = logical();
+            if (!n)
+                return false;
+            return n->root;
+        }
+
+        bool backend::nested_vmcs_has_root(const void *state) noexcept {
+            auto *n = static_cast<const nested *>(state);
+            return n ? n->vmcs_has_root() : false;
+        }
+
+        bool nested::vmcs_can_bind_cleared(uint64_t operand) const noexcept {
+            const auto *n = logical();
+            if (!n)
+                return false;
+            return n->root && !n->active && n->current == NVMX_NONE && operand != n->vmcs_region;
+        }
+
+        bool backend::nested_vmcs_can_bind_cleared(const void *state, uint64_t operand) noexcept {
+            auto *n = static_cast<const nested *>(state);
+            return n ? n->vmcs_can_bind_cleared(operand) : false;
+        }
+
+        bool nested::vmcs_bind_cleared(uint64_t operand) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_bind_cleared(n, operand, nullptr);
+        }
+
+        bool backend::nested_vmcs_bind_cleared(void *state, uint64_t operand) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_bind_cleared(operand) : false;
+        }
+
+        uint64_t nested::vmcs_current_gpa() const noexcept {
+            const auto *n = logical();
+            if (!n)
+                return 0u;
+            return (n->current != NVMX_NONE) ? n->current : n->vmcs_region;
+        }
+
+        uint64_t backend::nested_vmcs_current_gpa(const void *state) noexcept {
+            auto *n = static_cast<const nested *>(state);
+            return n ? n->vmcs_current_gpa() : 0u;
+        }
+
+        bool nested::vmcs_peek(uint32_t field, uint64_t &val) const noexcept {
+            const auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_peek(n, field, &val);
+        }
+
+        bool backend::nested_vmcs_peek(const void *state, uint32_t field, uint64_t &val) noexcept {
+            auto *n = static_cast<const nested *>(state);
+            return n ? n->vmcs_peek(field, val) : false;
+        }
+
+        bool nested::vmcs_exit_store(uint32_t field, uint64_t val) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_exit_store(n, field, val);
+        }
+
+        bool backend::nested_vmcs_exit_store(void *state, uint32_t field, uint64_t val) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_exit_store(field, val) : false;
+        }
+
+        bool nested::vmcs_failed_entry_finish(uint32_t reason, uint64_t qual) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_failed_entry_finish(n, reason, qual);
+        }
+
+        bool backend::nested_vmcs_failed_entry_finish(void *state, uint32_t reason, uint64_t qual) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_failed_entry_finish(reason, qual) : false;
+        }
+
+        bool nested::vmcs_failed_entry_reflect(uint32_t reason, uint64_t qual) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_failed_entry_reflect(n, reason, qual);
+        }
+
+        bool backend::nested_vmcs_failed_entry_reflect(void *state, uint32_t reason, uint64_t qual) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_failed_entry_reflect(reason, qual) : false;
+        }
+
+        bool nested::vmcs_entry_cancel() noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_entry_cancel(n);
+        }
+
+        bool backend::nested_vmcs_entry_cancel(void *state) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_entry_cancel() : false;
+        }
+
+        bool nested::vmcs_entry_commit() noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_entry_commit(n);
+        }
+
+        bool backend::nested_vmcs_entry_commit(void *state) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_entry_commit() : false;
+        }
+
+        bool nested::vmcs_return_from_l2() noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            return nvmx_return_from_l2(n);
+        }
+
+        bool backend::nested_vmcs_return_from_l2(void *state) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_return_from_l2() : false;
+        }
+
+        bool nested::vmcs_invept_result(bool valid, uint64_t rflags, uint64_t &out_flags, bool &out_ud) noexcept {
+            auto *n = logical();
+            if (!n)
+                return false;
+            const auto res = nvmx_invept_result(n, valid, rflags);
+            out_flags = res.flags;
+            out_ud = (res.status == NVMX_FAULT_UD);
+            return true;
+        }
+
+        bool backend::nested_vmcs_invept_result(void *state, bool valid, uint64_t rflags, uint64_t &out_flags, bool &out_ud) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_invept_result(valid, rflags, out_flags, out_ud) : false;
+        }
+
+        uint64_t nested::vmcs_entry_fail(uint32_t error, uint64_t rflags) noexcept {
+            auto *n = logical();
+            if (!n)
+                return 0u;
+            return nvmx_entry_fail(n, error, rflags).flags;
+        }
+
+        uint64_t backend::nested_vmcs_entry_fail(void *state, uint32_t error, uint64_t rflags) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_entry_fail(error, rflags) : 0u;
+        }
+
+        nested::logical_status nested::vmcs_execute(logical_op op, uint64_t operand, uint64_t field, uint64_t value, uint64_t flags, uint64_t &out_value, uint64_t &out_flags) noexcept {
+            auto *n = logical();
+            if (!n)
+                return logical_status::unsupported;
+            nvmx_request req{};
+            req.op = static_cast<enum nvmx_op>(static_cast<uint32_t>(op));
+            req.operand = operand;
+            req.field = field;
+            req.value = value;
+            req.flags = flags;
+            req.region_revision = NVMX_REVISION;
+            const auto res = nvmx_execute(n, req);
+            out_value = res.value;
+            out_flags = res.flags;
+            switch (res.status) {
+                case NVMX_SUCCESS: return logical_status::success;
+                case NVMX_FAIL_INVALID: return logical_status::fail_invalid;
+                case NVMX_FAIL_VALID: return logical_status::fail_valid;
+                case NVMX_FAULT_UD: return logical_status::fault_ud;
+                case NVMX_FAULT_GP: return logical_status::fault_gp;
+                case NVMX_UNSUPPORTED: return logical_status::unsupported;
+                case NVMX_ENTRY_REQUEST: return logical_status::entry_request;
+                default: return logical_status::unsupported;
             }
         }
 
-        const uint64_t l1_gpa = source.current_gpa(source.context);
-        const auto sync = sync_nested_l2_vmcs_config(l2_exec_pa, cfg);
-        return sync == hv_status::ok ? enter_nested_l2(l1_gpa, l2_exec_pa, false, 0u) : sync;
-    }
+        backend::nested_exec_status backend::nested_vmcs_execute(void *state, nested_op op, uint64_t operand, uint64_t field, uint64_t value, uint64_t flags, uint64_t &out_value, uint64_t &out_flags) noexcept {
+            auto *n = static_cast<nested *>(state);
+            return n ? n->vmcs_execute(op, operand, field, value, flags, out_value, out_flags) : nested_exec_status::unsupported;
+        }
 
-    hv_status hvcpu::resume_timed_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs, const hv_sregs &sregs,
-                                                uint32_t activity, uint32_t interruptibility, uint64_t ticks,
-                                                const nested_entry_source &source) noexcept {
-        hv_nested_l2_config cfg{};
-        cfg.gprs = gprs;
-        cfg.sregs = sregs;
-        cfg.activity_state = activity;
-        cfg.interruptibility = interruptibility;
-        populate_l2_vmcs_controls(source, cfg);
-        cfg.preempt_timer = static_cast<uint32_t>(ticks);
-        cfg.has_preempt_timer = true;
-        const uint64_t l1_gpa = source.current_gpa(source.context);
-        const auto drain = drain_nested_l2();
-        if (drain != hv_status::ok)
-            return drain;
-        const auto sync = sync_nested_l2_vmcs_config(l2_exec_pa, cfg);
-        return sync == hv_status::ok ? enter_nested_l2(l1_gpa, l2_exec_pa, false, 0u) : sync;
-    }
+        bool nested::runtime_profile(bool &extended, bool &timer) const noexcept {
+            if (!_l1 || !_l1->turn.configured)
+                return false;
+            extended = _l1->turn.ops.extended;
+            timer = _l1->turn.ops.timer;
+            return true;
+        }
+
+    }  // namespace vmx
+
 
 }  // namespace syle
 

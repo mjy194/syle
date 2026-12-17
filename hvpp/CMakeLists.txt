@@ -18,7 +18,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_local_invept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_operand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_vmx.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_context.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_glue.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_insn.cpp
@@ -51,7 +50,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/virq.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vlapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vtimer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/nested/orchestrator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/events.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/guest_access.cpp

@@ -271,12 +271,10 @@ namespace syle::mach::detail_rt {
 
     /* ---- krnl/hv_host_nested.cpp ---- */
 #ifdef SYLE_NESTED_VMX
-    bool krnl_nested_read_msr(void *, uint32_t msr, uint64_t &val) noexcept;
-    exit_act krnl_nested_handle_exit(void *ctx, vcpu &vc, const hv_exit &ex) noexcept;
     void krnl_nested_recover_entry_fault(uint32_t vcpu_id, const hv_exit &exit, exit_act &act) noexcept;
     bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, hvcpu &hw) noexcept;
     bool krnl_nested_release_all_l2_vmcs() noexcept;
-    void krnl_nested_bind_vcpu(uint32_t vcpu_id, vcpu &vc) noexcept;
+    bool krnl_nested_bind_vcpu(uint32_t vcpu_id, vcpu &vc) noexcept;
     void krnl_nested_on_quiesce_vcpu(uint32_t vcpu_id, bool drained_l2) noexcept;
 #endif
 

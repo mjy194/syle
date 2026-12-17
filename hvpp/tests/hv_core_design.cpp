@@ -10,7 +10,7 @@
 #include "../hv/hvdev.hpp"
 #include "../hv/hvmem.hpp"
 struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_t *fault_slot{}; };
-#include "../hv/vmx/vmx_session.hpp"
+#include "../hv/vmx/pcpu.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../hv/svm/svm_backend.hpp"
 #include "../hv/svm/svm_nested_engine.hpp"
@@ -2471,10 +2471,10 @@ namespace {
         //    refresh_host() succeeds while pCPU is idle (matching native lvb_capture_idle),
         //    then bind_pcpu() loads owned_vmcs (so capture() would now reject),
         //    and rebind_borrowed() succeeds with zero duplicate allocation/VMCLEAR/VMPTRLD.
-        assert(syle::vmx::vmx_session(sess0).refresh_host());
+        assert(syle::vmx::pcpu::refresh_guest_host(sess0));
         assert(sess0.open_stage == 3u);
         assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
-        assert(!syle::vmx::vmx_session(sess0).refresh_host());
+        assert(!syle::vmx::pcpu::refresh_guest_host(sess0));
         const uint64_t owned_vmcs = slot->vmcs_pa();
         assert(owned_vmcs != 0u && syle::vmx::backend::owns_vmcs_page(owned_vmcs));
         assert(syle::vmx::backend::owns_vmcs_page(owned_vmcs));
@@ -2496,7 +2496,7 @@ namespace {
                 return true;
             },
         };
-        assert(syle::vmx::vmx_session(sess0).rebind_borrowed(gb, 0xffff800000001000ull, 0xffff800000002000ull,
+        assert(syle::vmx::pcpu::rebind_guest_borrowed(sess0, gb, 0xffff800000001000ull, 0xffff800000002000ull,
                                                owned_vmcs));
         assert(sess0.vmcs.page == owned_vmcs && sess0.vmcs.borrowed && sess0.ready && sess0.open_stage == 10u);
         assert(hw0.alloc_count == hw0_allocs_before && pool.allocs == pool_allocs_before);

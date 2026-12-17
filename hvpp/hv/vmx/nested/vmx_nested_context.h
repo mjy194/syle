@@ -9,7 +9,18 @@
 #include "nested_ept.h"
 #include "nested_ept_sparse.h"
 #include "nested_vmx.h"
-#include "vmx_nested_batch.h"
+#ifndef SYLE_VMX_NESTED_MAX_FIELDS
+#define SYLE_VMX_NESTED_MAX_FIELDS 96u
+#endif
+
+struct nested_vmcs_batch {
+        struct {
+                uint32_t field;
+                uint64_t value;
+        } entry[SYLE_VMX_NESTED_MAX_FIELDS];
+
+        unsigned count;
+};
 
 #ifdef __cplusplus
     extern "C" {

@@ -510,11 +510,13 @@ namespace syle::mach {
                 vc->set_tsc_origin(g_rt.tsc_origin);
                 vc->bind_guest_mem_sink({nullptr, detail_rt::krnl_guest_gva_read, detail_rt::krnl_guest_gva_write,
                                          detail_rt::krnl_guest_gva_prepare_write});
-#ifdef SYLE_NESTED_VMX
-                if (g_rt.nested_mode)
-                    detail_rt::krnl_nested_bind_vcpu(i, *vc);
-#endif
                 g_rt.vcpu_count = i + 1u;
+#ifdef SYLE_NESTED_VMX
+                if (g_rt.nested_mode && !detail_rt::krnl_nested_bind_vcpu(i, *vc)) {
+                    (void)krnl_bridge_release_all(nullptr);
+                    return false;
+                }
+#endif
                 if (i > 0u)
                     (void)vc->init(i, cpu_role::ap);
             }

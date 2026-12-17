@@ -1,7 +1,8 @@
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 
-#include "../hv/vmx/vmx_session.hpp"
+#include "../hv/vmx/pcpu.hpp"
 
 namespace {
     struct machine {
@@ -144,36 +145,42 @@ namespace {
     }
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
     // Only the hardware implementation is linked: no OS loader or RAM layout.
     machine m;
     lvh_context c{};
-    syle::vmx::vmx_session cpu(c);
     auto o = ops(m);
     boot_state first{0x80001e, 0x123450, 0x900000};
-    assert(cpu.open(&o, binding(first), 0x80000, 0x400000));
+    assert(syle::vmx::pcpu::open_guest_session(c, &o, binding(first), 0x80000, 0x400000));
     assert(c.ready && m.guest_rip == first.rip && c.vmcs.eptp == first.eptp);
-    m.fail_release = true;
-    assert(!cpu.release_vmcs() && c.vmcs.detached && c.vmcs.page && c.cpu.active);
-    m.fail_release = false;
-    assert(cpu.release_vmcs());
+    const bool normal_only = argc == 2 && std::strcmp(argv[1], "--normal") == 0;
+    if (!normal_only) {
+        m.fail_release = true;
+        assert(!syle::vmx::pcpu::release_session_vmcs(c) && c.vmcs.detached && c.vmcs.page && c.cpu.active);
+        m.fail_release = false;
+    }
+    assert(syle::vmx::pcpu::release_session_vmcs(c));
     m.next = 0x101000;
     boot_state second{0xa0001e, 0xfff0, 0xb00000};
-    assert(cpu.rebind(binding(second), 0x80000, 0x400000));
+    assert(syle::vmx::pcpu::rebind_guest(c, binding(second), 0x80000, 0x400000));
     assert(c.ready && m.guest_rip == second.rip && c.vmcs.eptp == second.eptp);
-    assert(cpu.close() && !m.live[0] && !m.live[1]);
+    assert(syle::vmx::pcpu::close_session(c) && !m.live[0] && !m.live[1]);
+    if (normal_only) {
+        std::puts("VMX pcpu/session: normal VMXON, VMCS release/rebind, close PASS");
+        return 0;
+    }
 
     m = {};
     c = {};
     o = ops(m);
     first.reject = true;
-    assert(!cpu.open(&o, binding(first), 0x80000, 0x400000));
+    assert(!syle::vmx::pcpu::open_guest_session(c, &o, binding(first), 0x80000, 0x400000));
     assert(!m.allocations && !m.maps && !m.active);
     first.reject = false;
     first.reserved = 0x100000;
-    assert(!cpu.open(&o, binding(first), 0x80000, 0x400000));
+    assert(!syle::vmx::pcpu::open_guest_session(c, &o, binding(first), 0x80000, 0x400000));
     assert(c.quarantined && m.allocations == 1 && !m.maps && !m.active);
-    assert(!cpu.close() && m.live[0]);  // Unknown ownership must remain quarantined.
+    assert(!syle::vmx::pcpu::close_session(c) && m.live[0]);  // Unknown ownership must remain quarantined.
     std::puts(
         "generic VMX binding: independent boot states/EPTs, release retry, prepare rejection and alias quarantine "
         "PASS");

@@ -100,6 +100,7 @@ namespace syle {
             struct nested_sink {
                     void *ctx{};
                     exit_act (*handle_exit)(void *ctx, vcpu &vc, const hv_exit &ex) noexcept {};
+                    // Backend-only bindings supply this after attaching nested execution.
                     bool (*read_msr)(void *ctx, uint32_t msr, uint64_t &val) noexcept {};
             };
 
@@ -122,7 +123,7 @@ namespace syle {
             void bind_ipi_sink(ipi_sink sink) noexcept { _ipi = sink; }
             void bind_nested_sink(nested_sink sink) noexcept { _nested = sink; }
             void bind_guest_mem_sink(guest_mem_sink sink) noexcept { _guest_mem = sink; }
-            [[nodiscard]] bool nested_backed() const noexcept { return _nested.handle_exit != nullptr; }
+            [[nodiscard]] bool nested_backed() const noexcept { return _nested.handle_exit || _nested.read_msr; }
             void set_tsc_khz(uint64_t khz) noexcept { _tsc_khz = (khz >= 1000u) ? khz : UINT64_C(2000000); }
             [[nodiscard]] uint64_t tsc_khz() const noexcept { return _tsc_khz; }
             void set_tsc_origin(uint64_t origin) noexcept { _tsc_origin = origin; }

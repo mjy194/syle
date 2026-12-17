@@ -154,10 +154,10 @@ for extra in "$root"/hvpp/mach/umach_*; do
 done
 
 # Build checked manifests (no pipe-masked failures, no word-splitting/globbing):
-# - vm_tus.manifest: all 27 VM production TUs parsed from hvpp/CMakeLists.txt
+# - vm_tus.manifest: all 26 VM production TUs parsed from hvpp/CMakeLists.txt
 # - hv_cpp.manifest: all core hvpp/hv/**/*.cpp TUs (must be non-empty)
 # - hv_asm.manifest: all core hvpp/hv/**/*.S assembly files (must be non-empty)
-# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support/mach + 27 VM TUs)
+# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support/mach + 26 VM TUs)
 python3 - "$root" "$tmp" << 'PYEOF'
 import os, re, sys
 
@@ -185,8 +185,8 @@ with open(cmake_path, "r", encoding="utf-8") as fh:
                 sys.exit(1)
             vm_tus.append(rel)
 
-if len(vm_tus) != 27:
-    sys.stderr.write(f"FAIL: expected 27 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
+if len(vm_tus) != 26:
+    sys.stderr.write(f"FAIL: expected 26 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
     sys.exit(1)
 
 hv_dir = os.path.join(root, "hvpp", "hv")
@@ -276,7 +276,7 @@ for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp"; do
         -qE '^krnl/' "$deps_out"
 done
 
-# All 27 VM production TUs must have ZERO direct or transitive dependency on
+# All 26 VM production TUs must have ZERO direct or transitive dependency on
 # private hvpp/hv/*, hvpp/vmm*, hvpp/mach/*, or krnl/*. Public HV
 # includes resolve under include/hv/, outside the private implementation.
 VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
@@ -290,7 +290,11 @@ while IFS= read -r rel; do
     done
 done < "$tmp/vm_tus.manifest"
 
-# All 19 frozen VM headers (5 C11 + 14 C++20) must pass VM reverse-dependency ban.
+# The VM-side nested owner was retired. Keep the checked manifest explicit and
+# reject resurrection of that architecture implementation in VM.
+test ! -e "$root/hvpp/vm/nested/orchestrator.hpp"
+test ! -e "$root/hvpp/vm/nested/orchestrator.cpp"
+# All remaining frozen VM headers (5 C11 + 13 C++20) must pass the same ban.
 VM_FROZEN_C_HEADERS="
 hvpp/vm/vm_profile.h
 hvpp/vm/devices/acpi_tables.h
@@ -308,7 +312,6 @@ hvpp/vm/vclock.hpp
 hvpp/vm/irq/virq.hpp
 hvpp/vm/irq/vlapic.hpp
 hvpp/vm/irq/vtimer.hpp
-hvpp/vm/nested/orchestrator.hpp
 hvpp/vm/devices/dev_ops.hpp
 hvpp/vm/devices/pio_retire.hpp
 hvpp/vm/devices/fw_devs.hpp
@@ -354,7 +357,7 @@ ${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/incl
 
 ${CC:-gcc} -std=c11 -I"$root/krnl" -I"$root/hv" -I"$root/hvpp" -Wall -Wextra -Werror -fsyntax-only "$root/krnl/host-tests/pit0.c"
 
-# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 27 vm + support + mach TUs).
+# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 26 vm + support + mach TUs).
 obj_idx=0
 while IFS= read -r f; do
     obj_idx=$((obj_idx + 1))
@@ -379,4 +382,4 @@ while IFS= read -r s; do
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
 done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 27 VM TUs + 19 frozen VM headers + forward-compile + freestanding O2): PASS"
+echo "arch_closure (self-contained hv + 26 VM TUs + 18 frozen VM headers + forward-compile + freestanding O2): PASS"

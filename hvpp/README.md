@@ -24,7 +24,7 @@ hvpp/
 │   ├── backend/hv_backend.hpp 内部 hv_backend concept 与 hvcpu_impl<Backend> 模板
 │   ├── abi/                CPU/退出/事件/嵌套等 C/汇编边界头，以及 syle::abi 下的 mmu.hpp / backend_ops.hpp
 │   ├── host/               物理页（syle::host）、参考时钟、多核并发与 PCI 直通底层原语
-│   ├── vmx/                Intel VT-x/EPT/Nested（syle::vmx::backend/ept/vmx_session、vmx_native.cpp、cpu_native.* / cpu_entry.S）
+│   ├── vmx/                Intel VT-x 私有执行实现（vcpu、pcpu、nested、ept；backend 仅适配通用模板）
 │   └── svm/                AMD SVM/NPT/Nested（syle::svm::backend/nested_engine、vmcb.h）
 ├── mach/                   UEFI 机器装配，不属于硬件虚拟化层
 │   ├── mach.hpp/.cpp       四层显式机器装配器（构建/复位/DMA 优先拆除）
@@ -50,7 +50,14 @@ hvpp/
 
 ## 启动与硬件边界
 
-`vmx_session::open/rebind` 共用同一套控制页分配、硬件切换及清理流程。
+VMX 的四个实现类留在 HV 内部：
+
+- `vmx::vcpu` 是每个通用 `hvcpu` 的 Intel 执行部件，负责寄存器、VMCS01、运行和退出。
+- `vmx::pcpu` 管驻留物理核的原生状态、VMXON 生命周期、当前 VMCS 的切换和硬件进入。旧 C 控制入口使用同一实现，汇编保存区布局不变。
+- `vmx::nested` 属于单个 VMX vCPU，拥有从固定池借出的 VMCS12，以及 VMCS02 的运行状态、EPT02 合成和反射。驻留固件仍按原顺序供给/回收 VMCS02 物理页，VM 的旧入口确认和计时编排不变。
+- `vmx::ept` 管真实 EPT 表，HVM 的 EPT01 使用同一套表所有者和注销约束。它不决定 EPT02 合成策略。
+
+`pcpu` 的控制页分配、硬件切换及清理共用同一套显式生命周期操作。
 输入 `vmx_guest_binding` 提供 EPT、页面归属检查和依据硬件能力生成初始字段的回调。
 这些回调由可信启动装配提供，仅在调用期间使用；硬件层不识别 OS、不解释 RAM/ROM 布局，
 也不保存加载器对象。页面归属清单覆盖 Guest RAM、ROM 和 EPT，用于分配别名隔离。

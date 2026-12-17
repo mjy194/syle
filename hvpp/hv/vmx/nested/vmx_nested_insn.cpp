@@ -37,7 +37,7 @@ namespace syle::vmx {
                 fresh.vmcs_region = NVMX_NONE;
                 fresh.current = NVMX_NONE;
                 *io.vmcs = fresh;
-                if (!nested_engine::bind_cleared_region(*io.vmcs, page, false, io.ctx, io.read_ram)) {
+                if (!vmx_nested_bind_cleared_region(io.vmcs, page, false, io.ctx, io.read_ram)) {
                     *io.vmcs = previous;
                     return false;
                 }
@@ -161,13 +161,13 @@ namespace syle::vmx {
                         return false;
                     if (!io.read_ram(io.ctx, request.operand, &request.region_revision, 4u))
                         return false;
-                    nvmx *parked = nested_engine::find_parked(io.parked_vmcs, io.parked_count, request.operand);
+                    nvmx *parked = vmx_nested_find_parked(io.parked_vmcs, io.parked_count, request.operand);
 
                     /* VMCLEAR on an inactive page preserves the current VMCS and its VMCS02. */
                     if (op.op == NVMX_CLEAR && io.vmcs->root && (io.vmcs->active || parked) &&
                         request.operand != io.vmcs->current && request.operand != io.vmcs->on_region) {
                         if (parked) {
-                            if (!nested_engine::save_cleared_region(request.operand, parked->fields, io.ctx,
+                            if (!vmx_nested_save_cleared_region(request.operand, parked->fields, io.ctx,
                                                                     io.write_ram))
                                 return false;
                             *parked = nvmx{};
@@ -177,7 +177,7 @@ namespace syle::vmx {
                                 return false;
                             if (tag != SYLE_VMX_CLEARED_VMCS12_TAG) {
                                 const uint64_t empty[NVMX_FIELDS]{};
-                                if (!nested_engine::save_cleared_region(request.operand, empty, io.ctx, io.write_ram))
+                                if (!vmx_nested_save_cleared_region(request.operand, empty, io.ctx, io.write_ram))
                                     return false;
                             }
                         }
@@ -194,7 +194,7 @@ namespace syle::vmx {
                         io.vmcs->on_region = request.operand;
                     if ((op.op == NVMX_CLEAR || op.op == NVMX_PTRLD) && io.vmcs->root && !io.vmcs->active &&
                         request.operand != io.vmcs->on_region &&
-                        !nested_engine::bind_cleared_region(*io.vmcs, request.operand, op.op == NVMX_CLEAR, io.ctx,
+                        !vmx_nested_bind_cleared_region(io.vmcs, request.operand, op.op == NVMX_CLEAR, io.ctx,
                                                             io.read_ram))
                         return false;
                 } else if (op.op != NVMX_ON) {
@@ -228,8 +228,8 @@ namespace syle::vmx {
             uint64_t entry = 0, exit_ctrl = 0, guest = 0, host_ctrl = 0, host_cr4 = 0;
             uint64_t required_cr4 = 0, allowed_cr4 = 0, secondary = 0, vpid = 0;
             if (!nvmx_peek(io.vmcs, 0x6c04u, &host_cr4) ||
-                !nested_engine::read_capability_msr(0x488u, io.caps, required_cr4) ||
-                !nested_engine::read_capability_msr(0x489u, io.caps, allowed_cr4))
+                !vmx_nested_capability_msr(0x488u, &io.caps, &required_cr4) ||
+                !vmx_nested_capability_msr(0x489u, &io.caps, &allowed_cr4))
                 return false;
             if (!nvmx_peek(io.vmcs, 0x4012u, &entry) || !nvmx_peek(io.vmcs, 0x400cu, &exit_ctrl) ||
                 !nvmx_peek(io.vmcs, 0x2808u, &guest) || !nvmx_peek(io.vmcs, 0x2c04u, &host_ctrl))
@@ -256,7 +256,7 @@ namespace syle::vmx {
 
         if (result.status == NVMX_SUCCESS) {
             if (op.op == NVMX_CLEAR &&
-                !nested_engine::save_cleared_region(request.operand, io.vmcs->fields, io.ctx, io.write_ram))
+                !vmx_nested_save_cleared_region(request.operand, io.vmcs->fields, io.ctx, io.write_ram))
                 return false;
             if ((op.op == NVMX_OFF || op.op == NVMX_CLEAR) && io.execution)
                 vmx_nested_glue_drop_cpu(io.execution);
@@ -284,7 +284,7 @@ namespace syle::vmx {
         }
         if (msr == 0x277u)
             return io.vmcs_read && io.vmcs_read(io.ctx, 0x2804u, &value);
-        return nested_engine::read_capability_msr(msr, io.caps, value);
+        return vmx_nested_capability_msr(msr, &io.caps, &value);
     }
 
 }  // namespace syle::vmx

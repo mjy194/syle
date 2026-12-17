@@ -1,6 +1,7 @@
 #include "vmx_nested_vmcs_state.h"
 
 #include "vmx_nested_types.h"
+#include "../nested.hpp"
 
 namespace syle::vmx {
 
@@ -209,23 +210,10 @@ namespace syle::vmx {
     bool preempt_ticks(bool windows_profile, bool timer_enabled, uint64_t timer_deadline, uint32_t timer_shift,
                        void *clock_ctx, bool (*sample_tsc)(void *ctx, uint64_t *tsc_out),
                        uint64_t &ticks_out) noexcept {
-        uint64_t quantum = windows_profile ? (UINT64_C(1) << 21) : (UINT64_C(1) << 16);
-        if (timer_enabled) {
-            if (!sample_tsc)
-                return false;
-            uint64_t now_tsc = 0;
-            if (!sample_tsc(clock_ctx, &now_tsc))
-                return false;
-            if (now_tsc >= timer_deadline) {
-                ticks_out = 0;
-                return true;
-            }
-            if (timer_deadline - now_tsc >= 2000u)
-                quantum <<= 3;
-        }
-        ticks_out = quantum >> timer_shift;
-        if (!ticks_out)
-            ticks_out = 1u;
+        uint64_t now_tsc = 0;
+        if (timer_enabled && (!sample_tsc || !sample_tsc(clock_ctx, &now_tsc)))
+            return false;
+        ticks_out = nested::timer_ticks(windows_profile, timer_deadline, now_tsc, timer_shift, timer_enabled);
         return true;
     }
 

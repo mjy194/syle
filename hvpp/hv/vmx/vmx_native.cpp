@@ -1,4 +1,5 @@
-#include "vmx_native.hpp"
+#include "pcpu.hpp"
+#include "vmx_backend.hpp"
 
 #include <cstddef>
 
@@ -271,11 +272,12 @@ namespace syle::vmx {
             return syle_vmx_enter_raw(static_cast<native_entry_ctx *>(native_ctx));
         }
 
-        constinit native_pcpu g_native_pcpus[kHvMaxPcpus]{};
 
     }  // namespace
 
-    hv_status native_pcpu::open(uint32_t pcpu_id, const sg_memory_ops &mem_ops) noexcept {
+    hv_status pcpu::open_native(uint32_t pcpu_id, const sg_memory_ops &mem_ops) noexcept {
+        if (at(pcpu_id) != this)
+            return hv_status::invalid_arg;
         if (_opened)
             return hv_status::busy;
         if (!mem_ops.allocate || !mem_ops.release || !mem_ops.map)
@@ -285,9 +287,7 @@ namespace syle::vmx {
             return hv_status::unsupported;
 
         _session = {};
-        _entry = {};
         _current_vmcs = 0u;
-        _pcpu_id = pcpu_id;
 
         _ops = {};
         _ops.context = &_current_vmcs;
@@ -303,7 +303,7 @@ namespace syle::vmx {
         _ops.invept = &hw_invept;
         _ops.vmxoff = &hw_vmxoff;
 
-        backend::pcpu_transport tr{};
+        transport_ops tr{};
         tr.session = &_session;
         tr.ops = &_ops;
         tr.run_ctx = &_current_vmcs;
@@ -326,7 +326,7 @@ namespace syle::vmx {
             __asm__ volatile("mov %0,%%cr4" : : "r"(cr4) : "memory");
         }
 
-        const auto st = backend::open_pcpu(pcpu_id, tr);
+        const auto st = open_registered(tr);
         if (st != hv_status::ok) {
             if (_vmxe_enabled_by_us) {
                 uint64_t cur_cr4 = 0;
@@ -341,10 +341,10 @@ namespace syle::vmx {
         return hv_status::ok;
     }
 
-    hv_status native_pcpu::close() noexcept {
+    hv_status pcpu::close_native() noexcept {
         if (!_opened)
             return hv_status::ok;
-        const auto st = backend::close_pcpu(_pcpu_id);
+        const auto st = close_registered();
         if (st != hv_status::ok)
             return st;
         if (_vmxe_enabled_by_us) {
@@ -359,45 +359,34 @@ namespace syle::vmx {
         return hv_status::ok;
     }
 
-    bool native_pcpu::invept(uint64_t eptp) const noexcept {
-        if (!active())
+    bool pcpu::invept(uint64_t eptp) const noexcept {
+        if (!native_active())
             return false;
         return hw_invept(nullptr, eptp);
     }
 
-    native_pcpu &bsp_native_pcpu() noexcept {
-        return g_native_pcpus[0];
-    }
-
-    native_pcpu *native_pcpu_at(uint32_t pcpu_id) noexcept {
-        if (pcpu_id >= kHvMaxPcpus)
-            return nullptr;
-        return &g_native_pcpus[pcpu_id];
-    }
-
-
     hv_status backend::open_native_pcpu(uint32_t pcpu_id, const native_mem_ops &mem_ops) noexcept {
-        auto *np = native_pcpu_at(pcpu_id);
+        auto *np = pcpu::at(pcpu_id);
         if (!np)
             return hv_status::invalid_arg;
         const sg_memory_ops sg_ops{
             mem_ops.context, mem_ops.alloc_page, mem_ops.free_page, mem_ops.map_page, mem_ops.map_page_rw};
-        return np->active() ? hv_status::ok : np->open(pcpu_id, sg_ops);
+        return np->native_active() ? hv_status::ok : np->open_native(pcpu_id, sg_ops);
     }
 
     hv_status backend::close_native_pcpu(uint32_t pcpu_id) noexcept {
-        auto *np = native_pcpu_at(pcpu_id);
-        return np ? np->close() : hv_status::ok;
+        auto *np = pcpu::at(pcpu_id);
+        return np ? np->close_native() : hv_status::ok;
     }
 
     bool backend::native_pcpu_active(uint32_t pcpu_id) noexcept {
-        auto *np = native_pcpu_at(pcpu_id);
-        return np && np->active();
+        auto *np = pcpu::at(pcpu_id);
+        return np && np->native_active();
     }
 
     bool backend::invept_native_pcpu(uint32_t pcpu_id, uint64_t eptp) noexcept {
-        auto *np = native_pcpu_at(pcpu_id);
-        return (!np || !np->active()) ? true : np->invept(eptp);
+        auto *np = pcpu::at(pcpu_id);
+        return (!np || !np->native_active()) ? true : np->invept(eptp);
     }
 
     void backend::bind_native_entry_area(hvcpu &hw, void *storage, size_t bytes) noexcept {

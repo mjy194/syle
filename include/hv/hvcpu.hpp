@@ -10,7 +10,6 @@ namespace syle {
     class hvm;
     struct hv_nested_l2_config;
     class vcpu;
-    struct nested_vcpu_orchestrator;
     namespace detail {
         class aperture_edit;
     }
@@ -223,7 +222,6 @@ namespace syle {
             [[nodiscard]] hv_status run_on(uint32_t pcpu_id, hv_exit &out) noexcept;
             // Architected SIPI CS:RIP state, on the target's bound host core.
             [[nodiscard]] hv_status install_startup_vector(uint8_t vector, bool &rollback_failed) noexcept;
-            friend struct nested_vcpu_orchestrator;
             // Existing VMX context is borrowed only for the synchronous
             // exit. No raw VMCS object or new nested type is made public.
             [[nodiscard]] virtual hv_status finish_nested_l2(const hv_exit &, void *,
@@ -233,31 +231,6 @@ namespace syle {
                 return hv_status::unsupported;
             }
 
-            // Private nested-entry seam: the VM supplies its already-bound
-            // reader and clock. VMX interprets and applies the entry state.
-            struct nested_entry_source {
-                    const void *context;
-                    bool (*peek)(const void *, uint32_t field, uint64_t &value) noexcept;
-                    uint64_t (*current_gpa)(const void *) noexcept;
-            };
-            struct nested_entry_clock {
-                    bool &armed;
-                    uint64_t &deadline;
-                    bool enabled;
-                    bool extended;
-                    uint32_t shift;
-                    uint64_t (*read)() noexcept;
-                    bool (*remaining)(bool extended, bool enabled, uint64_t deadline, uint64_t now,
-                                      uint64_t &ticks) noexcept;
-            };
-
-            [[nodiscard]] hv_status prepare_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs,
-                                                          const hv_sregs &sregs, const nested_entry_source &source,
-                                                          const nested_entry_clock &clock) noexcept;
-            [[nodiscard]] hv_status resume_timed_nested_entry(uint64_t l2_exec_pa, const hv_gprs &gprs,
-                                                               const hv_sregs &sregs, uint32_t activity,
-                                                               uint32_t interruptibility, uint64_t ticks,
-                                                               const nested_entry_source &source) noexcept;
             class pio_retirement;
             [[nodiscard]] pio_retirement &io_state() noexcept;
             [[nodiscard]] const pio_retirement &io_state() const noexcept;

@@ -1079,7 +1079,33 @@ namespace {
             },
         };
         assert(vmx_backend::register_pcpu(pcpu, transport) == ok);
-        vmx_backend::cpu_state cpu{};
+        detail::hvcpu_impl<vmx_backend> hv0{}, hv1{};
+        assert(hv0.init_backend(0u, 0x201eu, {}) == ok);
+        assert(hv1.init_backend(1u, 0x201eu, {}) == ok);
+        auto &cpu = hv0.state();
+        auto *l1 = vmx_backend::attach_nested(hv0);
+        auto *other_l1 = vmx_backend::attach_nested(hv1);
+        assert(l1 && other_l1 && l1 != other_l1);
+        using op = vmx_backend::nested_op;
+        using status = vmx_backend::nested_exec_status;
+        auto exec_vmcs = [](void *owner, op instruction, uint64_t operand = 0u,
+                            uint64_t field = 0u, uint64_t value = 0u) {
+            uint64_t ignored{}, flags{};
+            return vmx_backend::nested_vmcs_execute(owner, instruction, operand, field, value,
+                                                    0x2u, ignored, flags);
+        };
+        constexpr uint64_t l1_vmxon = 0x1a000u;
+        for (void *owner : {l1, other_l1}) {
+            assert(vmx_backend::nested_vmcs_init(owner, l1_vmxon, vmcs12, 48u));
+            assert(exec_vmcs(owner, op::vmxon, l1_vmxon) == status::success);
+            assert(exec_vmcs(owner, op::vmclear, vmcs12) == status::success);
+            assert(exec_vmcs(owner, op::vmptrld, vmcs12) == status::success);
+        }
+        assert(exec_vmcs(other_l1, op::vmwrite, 0u, 0x681eu, 0x1100u) == status::success);
+        assert(exec_vmcs(l1, op::vmwrite, 0u, 0x6c14u, l1_rsp) == status::success);
+        assert(exec_vmcs(l1, op::vmwrite, 0u, 0x6c16u, l1_rip) == status::success);
+        assert(exec_vmcs(l1, op::vmwrite, 0u, 0x6c02u, l1_cr3) == status::success);
+        assert(exec_vmcs(l1, op::vmlaunch) == status::entry_request);
         cpu.pcpu_id = pcpu;
         cpu.vmcs_pa = vmcs01;
         cpu.eptp = 0x201eu;
@@ -1093,52 +1119,312 @@ namespace {
         assert(resume == 0u && vmx_backend::cpu_nested_l2_active(cpu));
         hv_exit ex{};
         assert(vmx_backend::cpu_run(cpu, ex) == ok && ex.reason == exit_reason::cpuid && hw.entries == 1u);
-        struct logical_snapshot {
-                uint64_t rip{}, rsp{}, reason{}, instruction_length{};
-                unsigned stores{};
-                bool returned{};
-        } virtual_vmcs;
+        assert(vmx_backend::nested_vmcs_entry_commit(l1));
         assert(vmx_backend::cpu_finish_nested_l2(
-            cpu, ex, &virtual_vmcs,
-            [](const void *, uint32_t f, uint64_t &v) noexcept {
-                switch (f) {
-                    case 0x6c14u: v = l1_rsp; return true;
-                    case 0x6c16u: v = l1_rip; return true;
-                    case 0x6c02u: v = l1_cr3; return true;
-                    default: return false;
-                }
-            },
-            [](void *ctx, uint32_t f, uint64_t v) noexcept {
-                auto &s = *static_cast<logical_snapshot *>(ctx);
-                assert(!s.returned);
-                ++s.stores;
-                switch (f) {
-                    case 0x4402u: s.reason = v; break;
-                    case 0x440cu: s.instruction_length = v; break;
-                    case 0x681eu: s.rip = v; break;
-                    case 0x681cu: s.rsp = v; break;
-                    default: break;
-                }
-                return true;
-            },
-            [](const void *) noexcept { return vmcs12; },
-            [](void *ctx) noexcept {
-                auto &s = *static_cast<logical_snapshot *>(ctx);
-                assert(!s.returned && s.stores > 4u);
-                s.returned = true;
-                return true;
-            }) == ok);
-        assert(virtual_vmcs.returned && virtual_vmcs.reason == 10u && virtual_vmcs.instruction_length == 2u);
-        assert(virtual_vmcs.rip == l2_rip && virtual_vmcs.rsp == l2_rsp);
+                   cpu, ex, l1, vmx_backend::nested_vmcs_peek, vmx_backend::nested_vmcs_exit_store,
+                   vmx_backend::nested_vmcs_current_gpa, vmx_backend::nested_vmcs_return_from_l2) == ok);
+
+        uint64_t value = 0;
+        assert(!vmx_backend::nested_vmcs_running(l1));
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, value) && value == 10u);
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x440cu, value) && value == 2u);
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x681eu, value) && value == l2_rip);
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x681cu, value) && value == l2_rsp);
+        assert(vmx_backend::nested_vmcs_peek(other_l1, 0x681eu, value) && value == 0x1100u);
         assert(!vmx_backend::cpu_nested_l2_active(cpu) && cpu.gprs.rip == l1_rip &&
                cpu.gprs.rsp == l1_rsp && cpu.gprs.rax == 0x31u && resume == 1u);
         assert(hw.selected == vmcs01 && hw.switches == 2u && hw.entries == 1u &&
                hw.target_rip == l1_rip && hw.target_rsp == l1_rsp && hw.target_cr3 == l1_cr3);
 
+        // The transport, VMCS HPA constants and native save area above
+        // are test-owned; no VMXON or control page was allocated by the vCPU.
+        cpu.pcpu_id = -1;
+        cpu.vmcs_pa = 0;
+        assert(cpu.destroy() == ok && hv1.state().destroy() == ok);
+        detail::hvcpu_impl<vmx_backend> reused{};
+        assert(reused.init_backend(2u, 0x201eu, {}) == ok);
+        auto *next_l1 = vmx_backend::attach_nested(reused);
+        assert(next_l1 && !vmx_backend::nested_vmcs_has_root(next_l1));
+        assert(reused.state().destroy() == ok);
+
         session.cpu.active = false;
         assert(vmx_backend::unregister_pcpu(pcpu) == ok);
-        std::puts("VMX native backend reflection: normal CPUID VMCS12 writeback, L1 host restore, one entry PASS");
+        std::puts("VMX owners: independent VMCS12 at identical GPA, normal CPUID reflection, L1 restore and slot reuse PASS");
     }
+
+#if defined(SYLE_NESTED_VMX_TIMER)
+    uint64_t vmx_test_tsc{};
+
+    void ordinary_vmx_nested_turns() {
+        using vmx_backend = vmx::backend;
+        using op = vmx_backend::nested_op;
+        using status = vmx_backend::nested_exec_status;
+        constexpr uint32_t pcpu_id = 5u;
+        constexpr uint64_t vmxon = 0x10000u, vmcs01 = 0x11000u, vmcs02 = 0x12000u;
+        constexpr uint64_t vmcs12 = 0x18000u, virtual_vmxon = 0x19000u;
+        constexpr uint64_t l1_rip = 0x4000u, l1_rsp = 0x5000u, l1_cr3 = 0x6000u;
+        constexpr uint64_t l2_rip = 0x7000u, l2_rsp = 0x8000u;
+        constexpr uint64_t l2_timer_count = 20u;
+        constexpr uint64_t l1_ram = 0x20000u, read_gpa = 0x6000u;
+        constexpr uint64_t ept02_pages = 0x100000u;
+        constexpr unsigned ept02_single_leaf_pages = 2u * 4u + 1u; // Four table/metadata pairs and leaf metadata.
+        struct vmcs_values {
+                uint64_t rip{}, rsp{}, flags{}, cr3{}, primary{}, secondary{}, timer{};
+        };
+        struct fixture {
+                alignas(4096) uint32_t pages[2][1024]{};
+                alignas(4096) uint64_t l1_ram_pages[5][512]{};
+                alignas(4096) uint64_t l0_tables[8][512]{};
+                alignas(4096) uint64_t l2_tables[ept02_single_leaf_pages][512]{};
+                vmcs_values outer{}, inner{};
+                uint64_t current{};
+                unsigned enters{}, allocations{}, clears_l2{}, freed{}, l0_count{}, l2_count{}, l2_freed{};
+                unsigned outer_reason{10u}, inner_reason{48u};
+                uint32_t resume{};
+                uint64_t gprs[16]{};
+                vmcs_values &active() noexcept { return current == vmcs01 ? outer : inner; }
+        } f;
+
+        lvh_context session{};
+        session.cpu.active = true;
+        session.cpu.page = vmxon;
+        session.basic = 7u; // Known trusted revision from a synthetic active transport.
+        session.caps.physical_bits = 48u;
+        session.owner.context = &f;
+        session.owner.vmclear = [](void *ctx, uint64_t pa) {
+            auto &m = *static_cast<fixture *>(ctx);
+            if (m.current == pa)
+                m.current = 0u;
+            if (pa == vmcs02)
+                ++m.clears_l2;
+            return true;
+        };
+        session.owner.vmptrld = [](void *ctx, uint64_t pa) {
+            static_cast<fixture *>(ctx)->current = pa;
+            return true;
+        };
+        session.owner.vmwrite = [](void *ctx, uint32_t field, uint64_t val) {
+            auto &m = *static_cast<fixture *>(ctx);
+            assert(m.current == vmcs01 || m.current == vmcs02);
+            auto &v = m.active();
+            switch (field) {
+                case 0x681eu: v.rip = val; break;
+                case 0x681cu: v.rsp = val; break;
+                case 0x6820u: v.flags = val; break;
+                case 0x6802u: v.cr3 = val; break;
+                case 0x4002u: v.primary = val; break;
+                case 0x401eu: v.secondary = val; break;
+                case 0x482eu: v.timer = val; break;
+                default: break;
+            }
+            return true;
+        };
+        const vmx_backend::pcpu_transport transport{
+            .session = &session, .ops = &session.owner, .run_ctx = &f,
+            .vmread = [](void *ctx, uint32_t field, uint64_t *out) noexcept {
+                auto &m = *static_cast<fixture *>(ctx);
+                assert(m.current == vmcs01 || m.current == vmcs02);
+                const auto &v = m.active();
+                switch (field) {
+                    case 0x4402u: *out = m.current == vmcs01 ? m.outer_reason : m.inner_reason; break;
+                    case 0x440cu: *out = m.current == vmcs01 ? (m.outer_reason == 10u ? 2u : 3u) : 0u; break;
+                    case 0x6400u: *out = m.current == vmcs02 && m.inner_reason == 48u ? 1u : 0u; break;
+                    case 0x2400u: *out = m.current == vmcs02 && m.inner_reason == 48u ? read_gpa : 0u; break;
+                    case 0x681eu: *out = v.rip; break;
+                    case 0x681cu: *out = v.rsp; break;
+                    case 0x6820u: *out = v.flags; break;
+                    case 0x6802u: *out = v.cr3; break;
+                    case 0x4002u: *out = v.primary; break;
+                    case 0x401eu: *out = v.secondary; break;
+                    case 0x6800u: *out = 0x80000011u; break;
+                    default: *out = 0u; break;
+                }
+                return true;
+            },
+            .enter = [](void *ctx) noexcept {
+                auto &m = *static_cast<fixture *>(ctx);
+                assert(m.current == (m.enters < 3u ? vmcs01 : vmcs02));
+                ++m.enters;
+                m.resume = 1u;
+                return true;
+            },
+            .current_vmcs = [](void *ctx) noexcept { return static_cast<fixture *>(ctx)->current; },
+            .switch_vmcs = [](void *ctx, uint64_t from, uint64_t to) noexcept {
+                auto &m = *static_cast<fixture *>(ctx);
+                assert(m.current == from);
+                m.current = to;
+                return true;
+            },
+        };
+        assert(vmx_backend::register_pcpu(pcpu_id, transport) == ok);
+        // A real tracked EPT01 maps four ordinary VMX table pages and one
+        // data page, so the L2 read hits the actual EPT02 refill path.
+        auto table_lookup = [](void *ctx, uint64_t hpa) noexcept -> uint64_t * {
+            auto &m = *static_cast<fixture *>(ctx);
+            for (auto &page : m.l1_ram_pages)
+                if (reinterpret_cast<uint64_t>(page) == hpa)
+                    return page;
+            for (unsigned i = 0; i < m.l0_count; ++i)
+                if (reinterpret_cast<uint64_t>(m.l0_tables[i]) == hpa)
+                    return m.l0_tables[i];
+            return nullptr;
+        };
+        const stage2_table_ops tables{
+            &f, [](void *ctx, unsigned, uint64_t) noexcept {
+                auto &m = *static_cast<fixture *>(ctx);
+                assert(m.l0_count < 8u);
+                return reinterpret_cast<uint64_t>(m.l0_tables[m.l0_count++]);
+            }, table_lookup, [](void *ctx, uint64_t hpa) noexcept {
+                auto &m = *static_cast<fixture *>(ctx);
+                for (unsigned i = 0; i < m.l0_count; ++i)
+                    if (reinterpret_cast<uint64_t>(m.l0_tables[i]) == hpa)
+                        return true;
+                return false;
+            },
+        };
+        const stage2_control_ops controls{
+            &f, [](void *) noexcept { return true; },
+            [](void *, uint64_t) noexcept { return true; },
+            [](void *) noexcept { return true; },
+            [](void *ctx) noexcept { static_cast<fixture *>(ctx)->l0_count = 0u; return true; },
+        };
+        uint32_t ept01_slot{};
+        uint64_t ept01_root{}, ept01{};
+        assert(vmx_backend::mmu_managed_acquire(ept01_slot) == ok);
+        assert(vmx_backend::mmu_managed_init(ept01_slot, 48u, tables, controls, ept01_root, ept01) == ok);
+        hv_mmu view{};
+        assert(vmx_backend::mmu_managed_borrow(ept01_slot, view) == ok);
+        for (unsigned i = 0; i < 5u; ++i)
+            assert(view.map(l1_ram + i * 4096u, reinterpret_cast<uint64_t>(f.l1_ram_pages[i]), 4096u, 7u, 6u) ==
+                   hv_mmu_rc::ok);
+        for (unsigned i = 0; i < 3u; ++i)
+            f.l1_ram_pages[i][0] = (l1_ram + (i + 1u) * 4096u) | 7u;
+        f.l1_ram_pages[3][read_gpa >> 12u] = (l1_ram + 4u * 4096u) | 0x37u;
+        assert(view.pub() && vmx_backend::mmu_managed_accepts_vcpu(ept01_slot));
+
+        host_ops services{};
+        services.pages.ctx = &f;
+        services.pages.alloc_page = [](void *ctx, uint64_t &pa, void *&va) noexcept {
+            auto &m = *static_cast<fixture *>(ctx);
+            if (m.current == 0u && m.enters == 0u) {
+                pa = vmcs01;
+                va = m.pages[0];
+            } else {
+                assert(m.l2_count < ept02_single_leaf_pages);
+                pa = ept02_pages + m.l2_count * 4096u;
+                va = m.l2_tables[m.l2_count++];
+            }
+            return true;
+        };
+        services.pages.free_page = [](void *ctx, uint64_t pa, void *va) noexcept {
+            auto &m = *static_cast<fixture *>(ctx);
+            const auto index = (pa - ept02_pages) / 4096u;
+            assert(index < m.l2_count && va == m.l2_tables[index]);
+            ++m.l2_freed;
+        };
+        services.pages.try_free_page = [](void *ctx, uint64_t pa, void *va) noexcept {
+            auto &m = *static_cast<fixture *>(ctx);
+            assert(pa == vmcs01 && va == m.pages[0] && m.current != vmcs01);
+            ++m.freed;
+            return true;
+        };
+
+        detail::hvcpu_impl<vmx_backend> live_cpu{};
+        assert(live_cpu.init_backend(0, ept01, services) == ok);
+        live_cpu.on_native_bound(nullptr, f.gprs, &f.resume);
+        assert(live_cpu.bind_pcpu(pcpu_id) == ok && f.current == vmcs01);
+        vm guest;
+        auto *wrapper = guest.create_cpu(0u, live_cpu);
+        assert(wrapper);
+        hv_exit ex{};
+        auto cpuid_vmx = [&]() {
+            auto regs = regs_of(live_cpu);
+            regs.rax = 1u;
+            assert(live_cpu.set_regs(regs) == ok);
+            assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::cpuid);
+            return (regs_of(live_cpu).rcx & (1u << 5)) != 0u;
+        };
+        assert(!cpuid_vmx()); // An unconfigured hardware vCPU must not advertise VMX.
+        const vmx::nested::platform platform{
+            &f,
+            [](void *ctx, uint64_t &pa, void *&va) noexcept {
+                auto &m = *static_cast<fixture *>(ctx);
+                ++m.allocations;
+                pa = vmcs02;
+                va = m.pages[1];
+                return true;
+            },
+            []() noexcept { return vmx_test_tsc; },
+            []() noexcept { return 48u; },
+            [](uint64_t, void *, size_t, bool) noexcept { return false; }, // Register-only fixture.
+            [](uint64_t, uint64_t, uint64_t, uint64_t &) noexcept { return false; },
+            true, true};
+        auto *l1 = vmx_backend::attach_nested(live_cpu, &platform);
+        assert(l1 && vmx_backend::nested_vmcs_init(l1, virtual_vmxon, vmcs12, 48u));
+        wrapper->bind_nested_sink({l1, nullptr, vmx_backend::read_nested_msr});
+        assert(cpuid_vmx() && f.enters == 2u); // Exact production attachment shape.
+        f.outer_reason = 20u;
+        const auto logical = [&](op cmd, uint64_t operand, uint64_t field = 0u, uint64_t value = 0u) {
+            uint64_t result{}, flags{};
+            return vmx_backend::nested_vmcs_execute(l1, cmd, operand, field, value, 2, result, flags);
+        };
+        assert(logical(op::vmxon, virtual_vmxon) == status::success);
+        assert(logical(op::vmclear, vmcs12) == status::success);
+        assert(logical(op::vmptrld, vmcs12) == status::success);
+        assert(logical(op::vmwrite, 0, 0x4000u, 1u << 6) == status::success);
+        assert(logical(op::vmwrite, 0, 0x4002u, 1u << 31) == status::success);
+        assert(logical(op::vmwrite, 0, 0x401eu, 1u << 1) == status::success);
+        assert(logical(op::vmwrite, 0, 0x201au, l1_ram | 0x1eu) == status::success);
+        assert(logical(op::vmwrite, 0, 0x482eu, l2_timer_count) == status::success);
+        assert(logical(op::vmwrite, 0, 0x681eu, l2_rip) == status::success);
+        assert(logical(op::vmwrite, 0, 0x681cu, l2_rsp) == status::success);
+        assert(logical(op::vmwrite, 0, 0x6c16u, l1_rip) == status::success);
+        assert(logical(op::vmwrite, 0, 0x6c14u, l1_rsp) == status::success);
+        assert(logical(op::vmwrite, 0, 0x6c02u, l1_cr3) == status::success);
+
+        vmx_test_tsc = 1000u;
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == 3u);
+        assert(live_cpu.nested_l2_active() && !vmx_backend::nested_vmcs_running(l1));
+        assert(f.pages[1][0] == 7u && f.allocations == 1u && f.inner.timer != 0u);
+        assert(f.inner.rip == l2_rip && f.inner.rsp == l2_rsp && f.resume == 0u);
+
+        // The first successful L2 entry needs only a local EPT02 fill.
+        // It is invisible to L1 but commits the virtual launch before return.
+        vmx_test_tsc = 1050u;
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
+               ex.guest_phys == read_gpa && f.enters == 4u);
+        assert(f.l2_count == ept02_single_leaf_pages && live_cpu.nested_l2_active() && vmx_backend::nested_vmcs_running(l1));
+        uint64_t saved_reason = UINT64_MAX;
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
+
+        // Early timer reschedules within the original timer deadline; the
+        // launched state stays stable and no extra native entry is issued.
+        f.inner_reason = 52u;
+        vmx_test_tsc = 1100u;
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == 5u);
+        assert(live_cpu.nested_l2_active() && vmx_backend::nested_vmcs_running(l1) && f.resume == 1u);
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
+
+        // Expiry reflects exactly one timer exit and restores L1, no new
+        // hardware entry within run(). Dispatch never needs raw VMX reasons.
+        vmx_test_tsc = 1400u;
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == 6u);
+        assert(!live_cpu.nested_l2_active() && !vmx_backend::nested_vmcs_running(l1));
+        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 52u);
+        assert(f.current == vmcs01 && f.outer.rip == l1_rip && f.outer.rsp == l1_rsp && f.outer.cr3 == l1_cr3);
+        assert(f.allocations == 1u && live_cpu.clear_nested_l2_vmcs(vmcs02) == ok && f.clears_l2 == 2u);
+        assert(guest.destroy_cpu(0u));
+        assert(live_cpu.pin_pcpu(false) == ok);
+        assert(live_cpu.unbind_pcpu() == ok && live_cpu.state().destroy() == ok && f.freed == 1u);
+        assert(f.l2_freed == f.l2_count);
+        vmx_backend::mmu_managed_revoke(ept01_slot);
+        assert(vmx_backend::mmu_managed_close(ept01_slot) == ok);
+        assert(vmx_backend::mmu_managed_release(ept01_slot) == ok && f.l0_count == 0u);
+        session.cpu = {};
+        assert(vmx_backend::unregister_pcpu(pcpu_id) == ok);
+        std::puts("VMX live VM turn: CPUID capability, VMLAUNCH -> local RAM fill -> early timer -> deadline reflection PASS");
+    }
+#endif
 
     void public_memory_boundary() {
         hv host;
@@ -1167,6 +1453,12 @@ namespace {
 }  // namespace
 
 int main(int argc, char **argv) {
+#if defined(SYLE_NESTED_VMX_TIMER)
+    if (argc == 2 && std::strcmp(argv[1], "vmx-native-turns") == 0) {
+        ordinary_vmx_nested_turns();
+        return 0;
+    }
+#endif
     if (argc == 2 && std::strcmp(argv[1], "vmx-reflection-normal") == 0) {
         ordinary_vmx_reflection();
         return 0;
