@@ -45,7 +45,7 @@ $CXX $CXXFLAGS $INCS \
     "$root/hvpp/hv/hv.cpp" \
     "$root/hvpp/hv/hvmem.cpp" \
     "$root/hvpp/hv/hvdev.cpp" \
-    "$root/hvpp/hv/native/pci_pt_hw.cpp" \
+    "$root/hvpp/hv/pci_pt_hw.cpp" \
     -o "$tmp/vcpu_io_normal"
 "$tmp/vcpu_io_normal"
 

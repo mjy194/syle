@@ -36,7 +36,7 @@ ${CXX:-c++} -fno-pie -no-pie -fsanitize=address,undefined "$tmp/policy_c11.o" "$
 ASAN_OPTIONS=detect_leaks=0 "$tmp/policy_c11"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
- "$root/hvpp/tests/pci_pt_hw.cpp" "$root/hvpp/hv/native/pci_pt_hw.cpp" -o "$tmp/hw"
+ "$root/hvpp/tests/pci_pt_hw.cpp" "$root/hvpp/hv/pci_pt_hw.cpp" -o "$tmp/hw"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/hw"
 printf '%s\n' 'PCI passthrough hardware: direct C++20 and C ABI contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \

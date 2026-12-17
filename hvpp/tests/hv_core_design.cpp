@@ -6,7 +6,7 @@
 #include <cstring>
 
 #include <hv/hv.hpp>
-#include "../hv/native/cpu_probe.hpp"
+#include "../hv/backend/cpu_probe.hpp"
 #include "../hv/hvdev.hpp"
 #include "../hv/hvmem.hpp"
 struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_t *fault_slot{}; };

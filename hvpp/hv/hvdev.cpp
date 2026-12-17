@@ -1,6 +1,6 @@
 #include "hvdev.hpp"
 
-#include "native/pci_pt_hw.h"
+#include "pci_pt_hw.h"
 
 namespace syle {
 

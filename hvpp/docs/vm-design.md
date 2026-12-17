@@ -216,7 +216,7 @@
 
 ### 分阶段里程碑（每阶段独立合入 `hv_refactor`）
 - **M1（归属与依赖收口——严格不改资源生命周期与 Guest 可见行为）**：
-  - 范围：按 §2.2 拆分两项独立检查——(a) 将 `hv/tests/arch_closure.sh` 的 `-MM` 反向依赖禁令检查与裸机 `-O2` 编译从当前 3 个 `-MM` 样本 / 22 个 VM TU 扩展至 `hvpp/CMakeLists.txt` 全部 **27 个 VM 生产 TU** 与全部冻结 VM 头（区分 C11 与 C++20 适用语言/配置），新增 `hv/native/`、`vmm`、`mach` 禁令；(b) 对正向使用冻结 VM 头的上层入口（`krnl/hv_host_runtime.hpp`、`krnl/tests/`、`krnl/host-tests/`、`tests/virtio_ro/`、`hvpp/tests/`）单独执行正向编译校验（不套用 VM 反向依赖禁令）。对 §4 中 25 项零直接命中候选逐项核验全配置后再决定保留或清理；若需约束 `SYLE_WINDOWS_GUEST` 构建注入则单独核对各配置编译命令。
+  - 范围：按 §2.2 拆分两项独立检查——(a) 将 `hv/tests/arch_closure.sh` 的 `-MM` 反向依赖禁令检查与裸机 `-O2` 编译从当前 3 个 `-MM` 样本 / 22 个 VM TU 扩展至 `hvpp/CMakeLists.txt` 全部 **27 个 VM 生产 TU** 与全部冻结 VM 头（区分 C11 与 C++20 适用语言/配置），新增 HV 私有实现、`vmm`、`mach` 禁令；(b) 对正向使用冻结 VM 头的上层入口（`krnl/hv_host_runtime.hpp`、`krnl/tests/`、`krnl/host-tests/`、`tests/virtio_ro/`、`hvpp/tests/`）单独执行正向编译校验（不套用 VM 反向依赖禁令）。对 §4 中 25 项零直接命中候选逐项核验全配置后再决定保留或清理；若需约束 `SYLE_WINDOWS_GUEST` 构建注入则单独核对各配置编译命令。
   - 退出标准：以下可执行门禁矩阵零行为变更全绿，且 Dot 独立静审通过后快进推送：
     1. **CMake/GNU-EFI**：4 个公开预设（`CMakePresets.json`：`linux-default`、`linux-nested`、`windows-4vcpu-nested`、`runtime-smp-nested`）+ 显式 `-D` 非预设配置（含真 Runtime OFF + M2 OFF `-DSYLE_UEFI_RUNTIME=OFF -DSYLE_M2=OFF`、`-DSYLE_UEFI_RUNTIME=ON -DKERNEL_DEBUG=ON -DNESTED=ON`、`-DSYLE_UEFI_RUNTIME=ON -DWINDOWS=OFF -DHOST_PARALLEL=ON`；均需 GNU-EFI 路径，`SYLE_UEFI_RUNTIME=ON` 配置另需匹配的 OVMF 输入）；
     2. **Make**：冻结构建矩阵为 `all`、`smoke`、`faults`、`ring3` 四项（保留 `linux-first-exit-recovery`、`managed-guest` 豁免）；普通构建只覆盖 `all`、`smoke` 和 Ring3-0，不代表专用故障镜像及其余 Ring3 变体内核已验证；

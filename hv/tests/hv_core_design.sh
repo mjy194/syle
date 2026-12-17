@@ -11,7 +11,7 @@ ${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
     "$root/hvpp/hv/hv.cpp" \
     "$root/hvpp/hv/hvmem.cpp" \
     "$root/hvpp/hv/hvdev.cpp" \
-    "$root/hvpp/hv/native/pci_pt_hw.cpp" \
+    "$root/hvpp/hv/pci_pt_hw.cpp" \
     "$root/hvpp/hv/vmx/ept.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_ept.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_ept_ad.cpp" \
@@ -64,7 +64,7 @@ for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hv.cpp" -o "$tmp/hv_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hvmem.cpp" -o "$tmp/hvmem_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hvdev.cpp" -o "$tmp/hvdev_${opt#-}.o"
-    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/native/pci_pt_hw.cpp" -o "$tmp/pci_pt_hw_${opt#-}.o"
+    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/pci_pt_hw.cpp" -o "$tmp/pci_pt_hw_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/ept.cpp" -o "$tmp/ept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_ept.cpp" -o "$tmp/nested_ept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_ept_ad.cpp" -o "$tmp/nested_ept_ad_${opt#-}.o"
