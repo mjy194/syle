@@ -219,7 +219,19 @@ namespace syle {
         private:
             friend class hvm;
             friend class vcpu;
+            [[nodiscard]] hv_status bind_for_run(uint32_t pcpu_id) noexcept;
+            [[nodiscard]] hv_status run_on(uint32_t pcpu_id, hv_exit &out) noexcept;
+            // Architected SIPI CS:RIP state, on the target's bound host core.
+            [[nodiscard]] hv_status install_startup_vector(uint8_t vector, bool &rollback_failed) noexcept;
             friend struct nested_vcpu_orchestrator;
+            // Existing VMX context is borrowed only for the synchronous
+            // exit. No raw VMCS object or new nested type is made public.
+            [[nodiscard]] virtual hv_status finish_nested_l2(const hv_exit &, void *,
+                bool (*)(const void *, uint32_t, uint64_t &) noexcept,
+                bool (*)(void *, uint32_t, uint64_t) noexcept,
+                uint64_t (*)(const void *) noexcept, bool (*)(void *) noexcept) noexcept {
+                return hv_status::unsupported;
+            }
 
             // Private nested-entry seam: the VM supplies its already-bound
             // reader and clock. VMX interprets and applies the entry state.

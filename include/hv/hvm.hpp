@@ -8,6 +8,7 @@ namespace syle {
     class vmem;
     class hv;
     class hvcpu;
+    class vcpu;
     class hv_mmu;
     struct hv_mmu_ops;
     namespace detail {
@@ -89,6 +90,7 @@ namespace syle {
         private:
             friend class hv;
             friend class hvcpu;
+            friend class vcpu;
             friend class vm;
             friend struct detail::hvm_core_test_access;
 
@@ -99,6 +101,48 @@ namespace syle {
             [[nodiscard]] bool bound_to_locked(const hv &owner) const noexcept;
 
             [[nodiscard]] hvcpu *cpu_locked(uint32_t id) noexcept;
+
+            // Admit selection before invoking the VM clock/timer callback,
+            // then choose only installed members. Busy is an untouched turn,
+            // not a missing (or failed) vCPU.
+            [[nodiscard]] hv_status pick_cpu(vm &owner, void (*prepare)(vm &) noexcept,
+                                             bool (*runnable)(const vm &, uint32_t) noexcept,
+                                             uint32_t &out_id) noexcept;
+
+            // One hardware turn. The caller's vCPU execution guard remains
+            // held through synchronous consumption/retirement of this exit.
+            // Keep one HVM turn admitted until its synchronous upper
+            // handler has completed. Stopping closes admission, not the
+            // admitted turn. This lets a consumed IRQ or pending PIO finish
+            // exactly once; acknowledgement follows the whole turn.
+            class turn final {
+                public:
+                    turn(hvm *owner, const detail::aperture_edit &membership, uint32_t cpu_id) noexcept;
+                    ~turn() noexcept;
+                    turn(const turn &) = delete;
+                    turn &operator=(const turn &) = delete;
+                    [[nodiscard]] hv_status status() const noexcept { return _status; }
+                private:
+                    hvm *_owner;
+                    hv_status _status{hv_status::invalid_state};
+            };
+            void request_turn_stop() noexcept;
+            [[nodiscard]] bool turn_stop_acknowledged() const noexcept;
+            [[nodiscard]] bool resume_turns() noexcept;
+
+            [[nodiscard]] hv_status run(hvcpu &member, uint32_t pcpu_id, hv_exit &out) const noexcept;
+            [[nodiscard]] bool owns_member_locked(const hvcpu &member) const noexcept;
+            [[nodiscard]] bool admitted_member_locked(const hvcpu &member) const noexcept;
+
+            // Directed IPI only, retaining the already-supported fixed/INIT/SIPI
+            // semantics. The VM adapter may update software APIC/readiness,
+            // but only the target's run turn applies queued SIPI CPU state.
+            [[nodiscard]] bool route_ipi(vm &owner, const hvcpu &source, uint32_t target_id,
+                                         hv_ipi_mode mode, uint8_t vector,
+                                         bool (*deliver)(vm &, const hvcpu &, hv_ipi_mode, uint8_t) noexcept) noexcept;
+
+            [[nodiscard]] hv_status deliver_startup(hvcpu &member, uint32_t pcpu_id,
+                                                   bool &delivered, uint8_t &vector) noexcept;
 
             [[nodiscard]] bool breakpoint_platform_locked() const noexcept;
 

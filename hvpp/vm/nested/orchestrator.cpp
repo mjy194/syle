@@ -78,71 +78,6 @@ namespace syle {
             return true;
         }
 
-        bool restore_l1_host_state_from_vmcs12(const nested_backend_ops &ops, hvcpu &hw, hv_gprs &regs) noexcept {
-            hv_sregs host_sr{};
-            if (hw.get_sregs(host_sr) != hv_status::ok)
-                return false;
-            {
-                uint64_t val = 0u;
-                uint64_t exit_ctls = 0u;
-                (void)ops.vmcs_peek(ops.vmcs_ctx, 0x400cu, exit_ctls);
-                const bool host_64 = (exit_ctls & (UINT64_C(1) << 9)) != 0u;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c00u, val) && val != 0u)
-                    host_sr.cr0 = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c02u, val) && val != 0u)
-                    host_sr.cr3 = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c04u, val) && val != 0u)
-                    host_sr.cr4 = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x2c02u, val))
-                    host_sr.efer = val;
-                else if (host_64)
-                    host_sr.efer |= UINT64_C(0x500);
-                auto load_host_seg = [&](hv_seg &seg, uint32_t sel_field, uint32_t attr_val, bool zero_base) {
-                    if (ops.vmcs_peek(ops.vmcs_ctx, sel_field, val)) {
-                        seg.selector = static_cast<uint16_t>(val);
-                        if (zero_base)
-                            seg.base = 0u;
-                        seg.limit = 0xffffffffu;
-                        seg.attr = (seg.selector != 0u || sel_field == 0x0c04u) ? attr_val : 0x10000u;
-                    }
-                };
-                load_host_seg(host_sr.es, 0x0c00u, 0xc093u, true);
-                load_host_seg(host_sr.cs, 0x0c02u, host_64 ? 0xa09bu : 0xc09bu, true);
-                load_host_seg(host_sr.ss, 0x0c04u, 0xc093u, true);
-                load_host_seg(host_sr.ds, 0x0c06u, 0xc093u, true);
-                load_host_seg(host_sr.fs, 0x0c08u, 0xc093u, false);
-                load_host_seg(host_sr.gs, 0x0c0au, 0xc093u, false);
-                load_host_seg(host_sr.tr, 0x0c0cu, 0x008bu, false);
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c06u, val))
-                    host_sr.fs.base = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c08u, val))
-                    host_sr.gs.base = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c0au, val))
-                    host_sr.tr.base = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c0cu, val))
-                    host_sr.gdt_base = val;
-                if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c0eu, val))
-                    host_sr.idt_base = val;
-                if (hw.set_sregs(host_sr) != hv_status::ok)
-                    return false;
-            }
-            uint64_t msr_val = 0u;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x2c00u, msr_val) && hw.set_msr(0x277u, msr_val) != hv_status::ok)
-                return false;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x4c00u, msr_val) && hw.set_msr(0x174u, msr_val) != hv_status::ok)
-                return false;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c10u, msr_val) && hw.set_msr(0x175u, msr_val) != hv_status::ok)
-                return false;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c12u, msr_val) && hw.set_msr(0x176u, msr_val) != hv_status::ok)
-                return false;
-            uint64_t host_rip = 0u, host_rsp = 0u;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c16u, host_rip) && host_rip != 0u)
-                regs.rip = host_rip;
-            if (ops.vmcs_peek(ops.vmcs_ctx, 0x6c14u, host_rsp) && host_rsp != 0u)
-                regs.rsp = host_rsp;
-            regs.rflags = UINT64_C(0x2);
-            return true;
-        }
 
     }  // namespace
 
@@ -165,8 +100,15 @@ namespace syle {
         if (!vc.hw() || !ops.vmcs_ctx || !ops.vmcs_peek || !ops.vmcs_exit_store || !ops.vmcs_execute)
             return exit_act::fault;
 
-        /* L2 VM-exit reflection back to L1 */
+        /* VM retains entry/timer coordination for this slice. Architecture-
+         * specific exit writeback and restoring the actual L1 CPU state are
+         * owned by the existing typed HVCPU backend, under its transition. */
         if (vc.hw()->nested_l2_active()) {
+            const auto finish_l2 = [&]() noexcept {
+                const auto st = vc.hw()->finish_nested_l2(ex, ops.vmcs_ctx, ops.vmcs_peek, ops.vmcs_exit_store,
+                                                         ops.vmcs_current_gpa, ops.vmcs_return_from_l2);
+                return st == hv_status::ok ? exit_act::cont : exit_act::fault;
+            };
             const bool vmentry_failed = (ex.raw_reason & UINT32_C(0x80000000)) != 0u;
             if (vmentry_failed) {
                 timer_enabled = false;
@@ -177,14 +119,7 @@ namespace syle {
                     }
                     entry_pending = false;
                 }
-                if (vc.hw()->drain_nested_l2() != hv_status::ok)
-                    return exit_act::fault;
-                hv_gprs regs{};
-                if (vc.hw()->get_regs(regs) != hv_status::ok ||
-                    !restore_l1_host_state_from_vmcs12(ops, *vc.hw(), regs) ||
-                    vc.hw()->set_regs(regs) != hv_status::ok)
-                    return exit_act::fault;
-                return exit_act::cont;
+                return finish_l2();
             }
             if (entry_pending) {
                 (void)ops.vmcs_entry_commit(ops.vmcs_ctx);
@@ -213,95 +148,7 @@ namespace syle {
                 }
                 timer_enabled = false;
             }
-            hv_gprs l2_gprs{};
-            hv_sregs l2_sregs{};
-            uint32_t l2_act = 0u, l2_intr = 0u;
-            if (vc.hw()->get_nested_l2_state(l2_gprs, l2_sregs, &l2_act, &l2_intr) != hv_status::ok) {
-                (void)vc.hw()->drain_nested_l2();
-                return exit_act::fault;
-            }
-            const uint32_t basic_reason = ex.raw_reason & 0xffffu;
-            const bool need_gpa = (basic_reason == 48u || basic_reason == 49u);
-            const bool need_gla = (basic_reason == 48u && (ex.qual & (UINT64_C(1) << 7)) != 0u) ||
-                                  (basic_reason == 30u && (ex.qual & 16u) != 0u);
-            const bool need_insn_info = ((basic_reason >= 18u && basic_reason <= 27u) ||
-                                         basic_reason == 50u || basic_reason == 53u ||
-                                         (basic_reason == 30u && (ex.qual & 16u) != 0u));
-            const bool need_intr_err = (ex.exit_intr_info & (UINT32_C(1) << 31)) != 0u &&
-                                       (ex.exit_intr_info & (UINT32_C(1) << 11)) != 0u;
-            const bool need_idt_err = (ex.idt_vec_info & (UINT32_C(1) << 31)) != 0u &&
-                                      (ex.idt_vec_info & (UINT32_C(1) << 11)) != 0u;
-            constexpr uint32_t kReqExitFields =
-                kHvExitValidQual | kHvExitValidInsnLen | kHvExitValidIntrInfo | kHvExitValidIdtVecInfo;
-            if ((ex.valid_fields & kReqExitFields) != kReqExitFields ||
-                (need_gpa && (ex.valid_fields & kHvExitValidGuestPhys) == 0u) ||
-                (need_gla && (ex.valid_fields & kHvExitValidGuestLinear) == 0u) ||
-                (need_insn_info && (ex.valid_fields & kHvExitValidInsnInfo) == 0u) ||
-                (need_intr_err && (ex.valid_fields & kHvExitValidIntrErr) == 0u) ||
-                (need_idt_err && (ex.valid_fields & kHvExitValidIdtVecErr) == 0u)) {
-                (void)vc.hw()->drain_nested_l2();
-                return exit_act::fault;
-            }
-            (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4402u, ex.raw_reason);
-            (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4404u, ex.exit_intr_info);
-            (void)ops.vmcs_exit_store(
-                ops.vmcs_ctx, 0x4406u, (ex.valid_fields & kHvExitValidIntrErr) != 0u ? ex.exit_intr_err : 0u);
-            (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4408u, ex.idt_vec_info);
-            (void)ops.vmcs_exit_store(
-                ops.vmcs_ctx, 0x440au, (ex.valid_fields & kHvExitValidIdtVecErr) != 0u ? ex.idt_vec_err : 0u);
-            (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6400u, ex.qual);
-            (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x440cu, ex.insn_len);
-            (void)ops.vmcs_exit_store(
-                ops.vmcs_ctx, 0x440eu, (ex.valid_fields & kHvExitValidInsnInfo) != 0u ? ex.insn_info : 0u);
-            (void)ops.vmcs_exit_store(
-                ops.vmcs_ctx, 0x640au, (ex.valid_fields & kHvExitValidGuestLinear) != 0u ? ex.guest_linear : 0u);
-            (void)ops.vmcs_exit_store(
-                ops.vmcs_ctx, 0x2400u, (ex.valid_fields & kHvExitValidGuestPhys) != 0u ? ex.guest_phys : 0u);
-            {
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x681eu, l2_gprs.rip);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x681cu, l2_gprs.rsp);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6820u, l2_gprs.rflags);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6800u, l2_sregs.cr0);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6802u, l2_sregs.cr3);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6804u, l2_sregs.cr4);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x2806u, l2_sregs.efer);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x681au, l2_sregs.dr7);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6816u, l2_sregs.gdt_base);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4810u, l2_sregs.gdt_limit);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6818u, l2_sregs.idt_base);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4812u, l2_sregs.idt_limit);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4826u, l2_act);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x4824u, l2_intr);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x482au, l2_sregs.sysenter_cs);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6824u, l2_sregs.sysenter_esp);
-                (void)ops.vmcs_exit_store(ops.vmcs_ctx, 0x6826u, l2_sregs.sysenter_eip);
-                auto store_seg = [&](const hv_seg &seg, uint32_t sel, uint32_t lim, uint32_t ar,
-                                     uint32_t base) noexcept {
-                    (void)ops.vmcs_exit_store(ops.vmcs_ctx, sel, seg.selector);
-                    (void)ops.vmcs_exit_store(ops.vmcs_ctx, lim, seg.limit);
-                    (void)ops.vmcs_exit_store(ops.vmcs_ctx, ar, seg.attr);
-                    (void)ops.vmcs_exit_store(ops.vmcs_ctx, base, seg.base);
-                };
-                store_seg(l2_sregs.es, 0x0800u, 0x4800u, 0x4814u, 0x6806u);
-                store_seg(l2_sregs.cs, 0x0802u, 0x4802u, 0x4816u, 0x6808u);
-                store_seg(l2_sregs.ss, 0x0804u, 0x4804u, 0x4818u, 0x680au);
-                store_seg(l2_sregs.ds, 0x0806u, 0x4806u, 0x481au, 0x680cu);
-                store_seg(l2_sregs.fs, 0x0808u, 0x4808u, 0x481cu, 0x680eu);
-                store_seg(l2_sregs.gs, 0x080au, 0x480au, 0x481eu, 0x6810u);
-                store_seg(l2_sregs.ldtr, 0x080cu, 0x480cu, 0x4820u, 0x6812u);
-                store_seg(l2_sregs.tr, 0x080eu, 0x480eu, 0x4822u, 0x6814u);
-            }
-            (void)ops.vmcs_return_from_l2(ops.vmcs_ctx);
-            if (vc.hw()->drain_nested_l2() != hv_status::ok)
-                return exit_act::fault;
-            hv_gprs regs{};
-            if (vc.hw()->get_regs(regs) != hv_status::ok)
-                return exit_act::fault;
-            regs = l2_gprs;
-            if (!restore_l1_host_state_from_vmcs12(ops, *vc.hw(), regs) ||
-                vc.hw()->set_regs(regs) != hv_status::ok)
-                return exit_act::fault;
-            return exit_act::cont;
+            return finish_l2();
         }
 
         /* L1 VMX instruction handling & L2 entry orchestration */

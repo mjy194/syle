@@ -1,4 +1,5 @@
 #include "vcpu.hpp"
+#include "../vclock.hpp"
 
 #include "../bus.hpp"
 #include "../irq/virq.hpp"
@@ -469,6 +470,28 @@ namespace syle {
         return true;
     }
 
+    bool vcpu::deliver_ipi(hv_ipi_mode mode, uint8_t vector, bool deferred) noexcept {
+        switch (mode) {
+            case hv_ipi_mode::fixed:
+                return _vlapic && _vlapic->inject(vector, vlapic::mode_fixed_edge);
+            case hv_ipi_mode::init:
+                return rst_init();
+            case hv_ipi_mode::startup:
+                if (!_hw || _faulted || !_wait_sipi)
+                    return false;
+                if (deferred)
+                    return true;   // Managed SIPI changes registers only in target turn.
+                bool rollback_failed = false;
+                if (_hw->install_startup_vector(vector, rollback_failed) != hv_status::ok) {
+                    if (rollback_failed)
+                        mark_faulted();
+                    return false;
+                }
+                return sipi(vector);
+        }
+        return false;
+    }
+
     void vcpu::tick_timer(uint64_t now) noexcept {
         if (!_vlapic)
             return;
@@ -509,19 +532,7 @@ namespace syle {
             return hv_status::busy;
         if (!_hw || _faulted)
             return hv_status::invalid_state;
-        return run_bound(pcpu_id, out_exit);
-    }
-
-    hv_status vcpu::run_bound(uint32_t pcpu_id, hv_exit &out_exit) noexcept {
-        const auto bind_st = _hw->bind_pcpu(pcpu_id);
-        if (bind_st != hv_status::ok)
-            return bind_st;
-        if (!_hw->pcpu_pinned()) {
-            const auto pin_st = _hw->pin_pcpu(true);
-            if (pin_st != hv_status::ok && pin_st != hv_status::unsupported)
-                return pin_st;
-        }
-        return _hw->run_with_io(out_exit);
+        return _hw->run_on(pcpu_id, out_exit);
     }
 
     void vcpu::request_stop() noexcept {
@@ -530,10 +541,14 @@ namespace syle {
                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     }
 
-    exit_act vcpu::step_once(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
-                             hv_exit &out_exit) noexcept {
+    exit_act vcpu::step_once(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl, hv_exit &out_exit) noexcept {
+        return step_on(pcpu_id, now_ns, dev_bus, irq_ctrl, out_exit, nullptr, nullptr);
+    }
+
+    exit_act vcpu::step_on(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
+                           hv_exit &out_exit, hvm *domain, vclock *clock) noexcept {
         execution guard(*this);
-        if (!guard || !_hw || _faulted || _hw->io_pending())
+        if (!guard || !_hw || _hw->domain() != domain || _faulted || _hw->io_pending())
             return exit_act::fault;
         // Admit the whole opted-in step before touching a timer or dequeuing
         // an interrupt. Entry borrows the same gate inside this shared scope.
@@ -542,7 +557,26 @@ namespace syle {
             out_exit = {};
             return exit_act::retry;
         }
+        if (domain) {
+            bool received = false;
+            uint8_t vector = 0;
+            const auto st = domain->deliver_startup(*_hw, pcpu_id, received, vector);
+            if (st == hv_status::busy)
+                return exit_act::retry;
+            if (st != hv_status::ok || (received && !sipi(vector))) {
+                mark_faulted();
+                return exit_act::fault;
+            }
+        }
+        if (clock && clock->started()) {
+            (void)clock->now_ns(now_ns);
+            set_clock_offset_ns(clock->offset_ns());
+        }
         tick_timer(now_ns);
+        // A fixed IRQ must not wake a CPU awaiting a startup IPI or
+        // disappear from its software LAPIC while that CPU is parked.
+        if (_wait_sipi)
+            return exit_act::halt;
         uint8_t vec = 0;
         if (irq_ctrl.next_irq(_id, vec)) {
             hv_event ev{};
@@ -552,11 +586,13 @@ namespace syle {
                 return exit_act::fault;
             _halted = false;
         }
-        if (_halted || _wait_sipi)
+        if (_halted)
             return exit_act::halt;
 
         out_exit = {};
-        const auto st = run_bound(pcpu_id, out_exit);
+        const auto st = domain ? domain->run(*_hw, pcpu_id, out_exit) : _hw->run_on(pcpu_id, out_exit);
+        // Once an IRQ was consumed or a startup committed, a late backend
+        // error has the established failure semantics, never blind replay.
         if (st != hv_status::ok)
             return exit_act::fault;
 
@@ -863,9 +899,9 @@ namespace syle {
                 } else if (msr == 0x830u) { /* X2APIC ICR (INIT / SIPI / Fixed IPI) */
                     if (_ipi.send) {
                         const uint32_t dest = static_cast<uint32_t>(val >> 32);
-                        const uint8_t mode = static_cast<uint8_t>((val >> 8) & 0x7u);
+                        const auto mode = static_cast<hv_ipi_mode>((val >> 8) & 0x7u);
                         const uint8_t vec = static_cast<uint8_t>(val & 0xffu);
-                        (void)_ipi.send(_ipi.ctx, dest, mode, vec);
+                        (void)_ipi.send(_ipi.ctx, *this, dest, mode, vec);
                     }
                 } else if (msr == 0x832u && _vlapic) { /* X2APIC LVT_TIMER */
                     (void)_vlapic->wr(vlapic::reg_lvt_timer, val);

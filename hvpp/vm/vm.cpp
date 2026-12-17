@@ -7,7 +7,7 @@
 namespace syle {
 
     vm::~vm() noexcept {
-        if (_aperture_gate.borrowed() || !_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY ||
+        if (_run_gate.borrowed() || _aperture_gate.borrowed() || !_runtime.close() || _state.busy || _state.state != SYLE_GUEST_EMPTY ||
             _memory.get() || !_pt_bars.empty())
             __builtin_trap();
     }
@@ -40,6 +40,9 @@ namespace syle {
     }
 
     vcpu *vm::create_cpu(unsigned id, hvcpu &hw) noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return nullptr;
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit || id >= SYLE_GUEST_MAX_VCPUS)
             return nullptr;
@@ -59,49 +62,26 @@ namespace syle {
         return &created;
     }
 
-    bool vm::dispatch_ipi_thunk(void *raw, uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept {
-        return raw && static_cast<vm *>(raw)->dispatch_ipi(dest_id, mode, vec);
-    }
-
-    bool vm::dispatch_ipi(uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept {
-        auto *target = cpu(dest_id);
-        if (!target)
+    bool vm::dispatch_ipi_thunk(void *raw, const vcpu &source, uint32_t dest_id,
+                                 hv_ipi_mode mode, uint8_t vec) noexcept {
+        auto *owner = static_cast<vm *>(raw);
+        if (!owner)
             return false;
-        if (mode == 5u) { /* INIT */
-            return target->rst_init();
+        if (!owner->_domain) {
+            auto *target = owner->cpu(dest_id);
+            return target && target->deliver_ipi(mode, vec, false);
         }
-        if (mode == 6u) { /* SIPI */
-            if (target->faulted() || !target->waiting_sipi())
-                return false;
-            auto *hw = target->hw();
-            if (!hw)
-                return false;
-            hv_sregs orig_sregs{};
-            hv_gprs orig_gprs{};
-            if (hw->get_sregs(orig_sregs) != hv_status::ok || hw->get_regs(orig_gprs) != hv_status::ok)
-                return false;
-            hv_sregs next_sregs = orig_sregs;
-            next_sregs.cs = {static_cast<uint64_t>(vec) << 12, 0xffffu,
-                             static_cast<uint16_t>(static_cast<uint32_t>(vec) << 8), 0x009bu};
-            hv_gprs next_gprs = orig_gprs;
-            next_gprs.rip = 0u;
-            if (hw->set_sregs(next_sregs) != hv_status::ok)
-                return false;
-            if (hw->set_regs(next_gprs) != hv_status::ok) {
-                if (hw->set_sregs(orig_sregs) != hv_status::ok)
-                    target->mark_faulted();
-                return false;
-            }
-            return target->sipi(vec);
-        }
-        if (mode == 0u) { /* Fixed IPI */
-            if (auto *lapic = target->apic())
-                return lapic->inject(vec, vlapic::mode_fixed_edge);
-        }
-        return false;
+        return source.hw() && owner->_domain->route_ipi(*owner, *source.hw(), dest_id, mode, vec,
+            [](vm &holder, const hvcpu &member, hv_ipi_mode event, uint8_t vector) noexcept {
+                auto *target = holder.cpu(member.vcpu_id());
+                return target && target->hw() == &member && target->deliver_ipi(event, vector, true);
+            });
     }
 
     bool vm::destroy_cpu(unsigned id) noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return false;
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit || id >= SYLE_GUEST_MAX_VCPUS)
             return false;
@@ -140,7 +120,9 @@ namespace syle {
         detail::aperture_borrow lease(_aperture_gate);
         if (!lease || !_domain)
             return static_mmio_status::unavailable;
-        detail::aperture_borrow membership(_domain->membership_gate());
+        // Topology writers still need exclusive membership. The counted
+        // lease here can coexist with the caller's already-admitted turn.
+        detail::aperture_edit membership(&_domain->membership_gate());
         if (!membership || member.domain() != _domain)
             return static_mmio_status::unavailable;
         const auto id = member.vcpu_id();
@@ -162,26 +144,69 @@ namespace syle {
                 current->tick_timer(now_ns);
     }
 
-    exit_act vm::step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
-        auto *current = cpu(id);
-        if (!current)
-            return exit_act::fault;
-        uint64_t now_ns = 0;
-        if (_clock.started()) {
-            (void)_clock.now_ns(now_ns);
-            current->set_clock_offset_ns(_clock.offset_ns());
-        }
-        return current->step_once(pcpu_id, now_ns, _bus, _irq, out_exit);
+    vm::run_choice vm::next_run_cpu() noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return {hv_status::busy};
+        if (!_domain)
+            return {};
+        run_choice choice{};
+        choice.status = _domain->pick_cpu(*this, [](vm &owner) noexcept {
+            uint64_t now_ns = 0u;
+            if (owner._clock.started() && owner._clock.now_ns(now_ns))
+                owner.tick_timers(now_ns);
+        }, [](const vm &owner, uint32_t id) noexcept {
+            const auto *current = owner._cpus[id].get();
+            return current && (!current->halted() ||
+                (!current->waiting_sipi() && owner._irq.has_pending(id)));
+        }, choice.cpu);
+        return choice;
     }
 
-    void vm::stop_cpus() noexcept {
+    vm::run_result vm::run(unsigned id, uint32_t pcpu_id, hv_exit &legacy_exit) noexcept {
+        legacy_exit = {};
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return {id, exit_act::retry};
+        auto *current = cpu(id);
+        if (!current)
+            return {};
+        // The counted side of HVM's topology gate pins all enrolled members.
+        // Membership writers take its exclusive side, so no later run/ICR
+        // phase has to retry after the guest consumed an interrupt or PIO.
+        detail::aperture_edit membership(_domain ? &_domain->membership_gate() : nullptr);
+        const hvm::turn session(_domain, membership, id);
+        if (session.status() == hv_status::busy)
+            return {id, exit_act::retry};
+        if (session.status() != hv_status::ok)
+            return {id, exit_act::fault};
+        return {id, current->step_on(pcpu_id, 0u, _bus, _irq, legacy_exit, _domain, &_clock)};
+    }
+
+    void vm::request_cpu_stop() noexcept {
+        if (_domain)
+            _domain->request_turn_stop();
         for (unsigned id = 0; id < SYLE_GUEST_MAX_VCPUS; ++id)
             if (auto *current = cpu(id))
                 current->request_stop();
     }
 
+    bool vm::cpu_stop_acknowledged() const noexcept {
+        if (_domain && !_domain->turn_stop_acknowledged())
+            return false;
+        if (_run_gate.borrowed())
+            return false;
+        for (const auto &slot : _cpus)
+            if (const auto *current = slot.get(); current && !current->quiescent())
+                return false;
+        return true;
+    }
+
     bool vm::bind_managed_memory(hvm &domain, const void *machine, const hv *expected_owner,
                                  bool breakpoint_client) noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return false;
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit)
             return false;
@@ -201,6 +226,9 @@ namespace syle {
     }
 
     bool vm::unbind_memory() noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return false;
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit)
             return false;
@@ -212,7 +240,7 @@ namespace syle {
             return true;
         if (_state.state == SYLE_GUEST_RUNNING || !m->closed() || !_pt_bars.empty())
             return false;
-        stop_cpus();
+        request_cpu_stop();
         if (!_runtime.close())
             return false;
         if (_domain && !_domain->return_memory_locked(*this))
@@ -226,7 +254,7 @@ namespace syle {
         detail::aperture_edit edit(&_aperture_gate);
         if (!edit)
             return false;
-        stop_cpus();
+        request_cpu_stop();
         if (!_runtime.close())
             return false;
         return teardown_owned_devices();
@@ -265,7 +293,7 @@ namespace syle {
                 _quarantine = quarantine_stage::stop_retry;
             return -SYLE_GUEST_EQUARANTINED;
         }
-        stop_cpus();
+        request_cpu_stop();
         // A failed clock cannot resume or become STOPPED, but must not permanently
         // block resource cleanup on a subsequent drain/dispose path.
         if (_clock.failed()) {
@@ -304,7 +332,7 @@ namespace syle {
         if (_state.state == SYLE_GUEST_QUARANTINED &&
             (_quarantine == quarantine_stage::release_retry || _quarantine == quarantine_stage::teardown_retry))
             return 0;
-        stop_cpus();
+        request_cpu_stop();
         if (!_runtime.close()) {
             _state.state = SYLE_GUEST_QUARANTINED;
             if (_quarantine != quarantine_stage::drain_retry)
@@ -452,12 +480,12 @@ namespace syle {
                         return -SYLE_GUEST_ESTATE;
             }
             if (operation == SYLE_GUEST_START) {
+                if (_domain && !_domain->resume_turns())
+                    return -SYLE_GUEST_EBUSY;
                 for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
                     auto *c = cpu(i);
                     if (c && !c->resume()) {
-                        for (unsigned j = 0; j < SYLE_GUEST_MAX_VCPUS; ++j)
-                            if (auto *other = cpu(j))
-                                other->request_stop();
+                        request_cpu_stop();
                         _state.state = SYLE_GUEST_QUARANTINED;
                         _quarantine = quarantine_stage::terminal;
                         return -SYLE_GUEST_EQUARANTINED;
@@ -466,9 +494,7 @@ namespace syle {
             }
             if (operation == SYLE_GUEST_START && _clock.started() && _clock.paused()) {
                 if (!_clock.resume()) {
-                    for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
-                        if (auto *c = cpu(i))
-                            c->request_stop();
+                    request_cpu_stop();
                     _state.state = SYLE_GUEST_QUARANTINED;
                     _quarantine = quarantine_stage::terminal;
                     return -SYLE_GUEST_EQUARANTINED;

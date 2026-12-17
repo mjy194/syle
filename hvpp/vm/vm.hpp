@@ -67,7 +67,24 @@ namespace syle {
                                                                bool (*body)(void *, static_mmio_access &) noexcept) noexcept;
 
             void tick_timers(uint64_t now_ns) noexcept;
-            [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept;
+            struct run_result {
+                    uint32_t source_cpu{UINT32_MAX};
+                    exit_act action{exit_act::fault};
+            };
+
+            // One selected vCPU turn, including its synchronous device
+            // completion. START/STEP must never loop on a new hardware entry.
+            [[nodiscard]] run_result run(unsigned id, uint32_t pcpu_id, hv_exit &legacy_exit) noexcept;
+            struct run_choice {
+                    hv_status status{hv_status::invalid_state};
+                    uint32_t cpu{UINT32_MAX};
+            };
+            [[nodiscard]] run_choice next_run_cpu() noexcept;
+            void request_cpu_stop() noexcept;
+            [[nodiscard]] bool cpu_stop_acknowledged() const noexcept;
+            [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
+                return run(id, pcpu_id, out_exit).action;
+            }
 
             [[nodiscard]] bool bind_memory(hvm::memory_view mmu, const void *machine) noexcept {
                 detail::aperture_edit edit(&_aperture_gate);
@@ -122,18 +139,20 @@ namespace syle {
             [[nodiscard]] bool bind_managed_memory(hvm &domain, const void *machine,
                                                    const hv *expected_owner, bool breakpoint_client = false) noexcept;
             static bool sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
-            static bool dispatch_ipi_thunk(void *raw, uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept;
-            bool dispatch_ipi(uint32_t dest_id, uint8_t mode, uint8_t vec) noexcept;
+            static bool dispatch_ipi_thunk(void *raw, const vcpu &source, uint32_t dest_id,
+                                           hv_ipi_mode mode, uint8_t vec) noexcept;
             bool teardown_owned_devices() noexcept;
             [[nodiscard]] int64_t stop_locked(bool for_drain = false) noexcept;
             [[nodiscard]] int64_t stop_for_drain() noexcept;
             [[nodiscard]] int64_t quiesce_locked() noexcept;
 
-            void stop_cpus() noexcept;
             void initialize(uint64_t manager, const guest_backend *, void *) noexcept;
             [[nodiscard]] int64_t dispose() noexcept;
             [[nodiscard]] int64_t call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept;
 
+            // Serializes the selected foreground run and its device effects
+            // with CPU wrapper admission/removal. Different from bus topology.
+            detail::aperture_gate _run_gate{};
             detail::aperture_gate _aperture_gate{};
             detail::runtime_gate _runtime{};
             guest_control _state{};

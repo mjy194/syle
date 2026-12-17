@@ -217,6 +217,9 @@ namespace syle {
             bool enable_nested{};
     };
 
+    // Guest-issued directed CPU-to-CPU events, distinct from host kick/stop.
+    enum class hv_ipi_mode : uint8_t { fixed = 0, init = 5, startup = 6 };
+
     enum class event_type : uint8_t {
         ext_irq = 0,
         nmi = 1,

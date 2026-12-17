@@ -16,6 +16,7 @@ namespace syle {
     class bus;
     class virq;
     class vlapic;
+    class vclock;
     class vm;
 
     enum class cpu_role : uint8_t { bsp, ap };
@@ -92,7 +93,8 @@ namespace syle {
             [[nodiscard]] const vlapic *apic() const noexcept { return _vlapic; }
             struct ipi_sink {
                     void *ctx{};
-                    bool (*send)(void *ctx, uint32_t dest_id, uint8_t delivery_mode, uint8_t vector) noexcept {};
+                    bool (*send)(void *ctx, const vcpu &source, uint32_t dest_id,
+                                 hv_ipi_mode mode, uint8_t vector) noexcept {};
             };
 
             struct nested_sink {
@@ -135,8 +137,11 @@ namespace syle {
             [[nodiscard]] const vtimer &timer() const noexcept { return _timer; }
 
         private:
+            friend class vm;
+            [[nodiscard]] exit_act step_on(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus,
+                                           virq &irq_ctrl, hv_exit &out_exit, hvm *domain, vclock *clock) noexcept;
+            [[nodiscard]] bool deliver_ipi(hv_ipi_mode mode, uint8_t vector, bool deferred) noexcept;
             class execution;
-            [[nodiscard]] hv_status run_bound(uint32_t pcpu_id, hv_exit &out_exit) noexcept;
             [[nodiscard]] exec_state load_state() const noexcept {
                 return static_cast<exec_state>(__atomic_load_n(&_exec_state, __ATOMIC_ACQUIRE));
             }

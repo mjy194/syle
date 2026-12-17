@@ -242,7 +242,10 @@ namespace syle::mach::detail_rt {
         exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept {
             if (!g_vmm)
                 return exit_act::fault;
-            exit_act act = g_vmm->step_cpu(vcpu_id, pcpu_id, exit);
+            const auto result = g_vmm->run_cpu(vcpu_id, pcpu_id, exit);
+        if (result.source_cpu != vcpu_id)
+            return exit_act::fault;
+        exit_act act = result.action;
 #ifdef SYLE_NESTED_VMX
             krnl_nested_recover_entry_fault(vcpu_id, exit, act);
 #endif

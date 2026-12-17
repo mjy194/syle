@@ -2,7 +2,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "../../krnl/hv_host_runtime.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
+#include "../hv/vmx/hw/host.h"
 #include "../vmm.hpp"
 #include "../vm/bus_binding.hpp"
 #include "../vm/devices/pt_device.hpp"
@@ -54,6 +56,8 @@ namespace {
         static inline uint64_t last_cpu_root{};
         static inline unsigned entries{}, register_writes{}, scalar_commits{};
         static inline void (*on_entry)() noexcept {};
+        static inline void *on_controls_context{};
+        static inline void (*on_controls)(void *) noexcept {};
 
         static hv_status probe(hv_caps &caps) noexcept {
             caps.vendor = hv_vendor::intel_vmx;
@@ -93,6 +97,8 @@ namespace {
         static hv_status cpu_set_msr(cpu_state &, uint32_t, uint64_t) noexcept { return hv_status::unsupported; }
         static hv_status cpu_set_controls(cpu_state &s, const hv_cpu_controls &in) noexcept {
             s.controls = in;
+            if (on_controls)
+                on_controls(on_controls_context);
             return ok;
         }
         static hv_status cpu_inject_event(cpu_state &, const hv_event &) noexcept { return ok; }
@@ -786,6 +792,354 @@ namespace {
         std::puts("VM-owned BAR routes: normal grant/revoke, isolated routes and exclusive ownership through finish PASS");
     }
 
+    void ordinary_run_turns() {
+        hv host;
+        assert(host.init_backend<scripted>({}) == ok);
+        hvm domain;
+        pages ram;
+        ram.open(host, domain);
+        vm guest;
+        assert(guest.bind_memory(domain, &guest) && guest.memory()->pub());
+        uint64_t clock_samples = 0u;
+        assert(guest.bind_c_clock(&clock_samples, [](void *raw, uint64_t *now) {
+            *now = ++*static_cast<uint64_t *>(raw);
+            return true;
+        }));
+        assert(domain.make_cpu(0) == ok && domain.make_cpu(2) == ok);
+        auto &bsp = *domain.cpu(0);
+        auto &ap = *domain.cpu(2);
+        assert(guest.create_cpu(0, bsp));
+        auto *ap_wrapper = guest.create_cpu(2, ap);
+        assert(ap_wrapper && ap_wrapper->init(2, cpu_role::ap));
+        // A normal management callback while another slot is being joined
+        // has no run admission: clock, IRQ fabric and device work must wait.
+        struct enrollment {
+                vm &guest;
+                uint64_t &ticks;
+                bool seen{};
+        } enrol{guest, clock_samples};
+        scripted::on_controls_context = &enrol;
+        scripted::on_controls = [](void *p) noexcept {
+            auto &s = *static_cast<enrollment *>(p);
+            using namespace mach::detail_rt;
+            const auto now = s.ticks;
+            const auto entries = scripted::entries;
+            assert(s.guest.next_run_cpu().status == hv_status::busy);
+            hv_exit not_entered{};
+            const auto decision = s.guest.run(0, 0, not_entered);
+            assert(decision.source_cpu == 0u && decision.action == exit_act::retry);
+            assert(classify_step_completion(true, decision.action) == step_completion::retry_no_commit);
+            assert(classify_step_completion(false, decision.action) == step_completion::failure);
+            assert(s.ticks == now && scripted::entries == entries && not_entered.reason == exit_reason::none);
+            s.seen = true;
+        };
+        assert(domain.make_cpu(1) == ok && enrol.seen);
+        scripted::on_controls = nullptr;
+        scripted::on_controls_context = nullptr;
+        // Ignore hardware-only slot 1 and don't pick an AP still awaiting SIPI.
+        auto pick = [&](unsigned expected) {
+            const auto out = guest.next_run_cpu();
+            assert(out.status == ok && out.cpu == expected);
+            return out.cpu;
+        };
+        assert(pick(0) == 0u && pick(0) == 0u);
+
+        struct turn_ledger {
+                vm &guest;
+                hvm &domain;
+                hvcpu &source;
+                unsigned staged{}, published{};
+                bool stop_on_stage{};
+        } d{guest, domain, bsp};
+        static constexpr dev_ops ops{
+            .pio_stage = [](void *p, uint16_t address, uint8_t width, bool wr,
+                            uint64_t &value, uint64_t &token) noexcept {
+                auto &l = *static_cast<turn_ledger *>(p);
+                assert(address == port && width == 1u && !wr && l.source.io_pending());
+                assert(l.staged == l.published);
+                ++l.staged;
+                // The supported legacy and new entry points share one bus owner.
+                hv_exit nested_turn{};
+                assert(l.guest.step_cpu(0, 0, nested_turn) == exit_act::retry);
+                // Even a detached slot cannot be changed mid-transfer; the
+                // same membership permit spans hardware and publication.
+                assert(l.domain.destroy_cpu(1) == hv_status::busy);
+                if (l.stop_on_stage) {
+                    l.guest.request_cpu_stop();
+                    assert(!l.guest.cpu_stop_acknowledged());
+                }
+                value = 0x41u;
+                token = l.staged;
+                return io_status::ok;
+            },
+            .pio_commit = [](void *p, uint64_t token, bool publish) noexcept {
+                auto &l = *static_cast<turn_ledger *>(p);
+                assert(publish && token == l.staged && !l.source.io_pending());
+                assert(regs_of(l.source).rip == 2u * token);
+                ++l.published;
+            },
+        };
+        assert(guest.dev_bus().register_pio(port, 1u, &d, &ops));
+        pio(false, 1u);
+        const auto entries = scripted::entries;
+        const auto commits = scripted::scalar_commits;
+        hv_exit exit{};
+        const auto first = guest.run(0, 0, exit);
+        assert(first.source_cpu == 0u && first.action == exit_act::cont);
+        assert(d.staged == 1u && d.published == 1u &&
+               scripted::entries == entries + 1u && scripted::scalar_commits == commits + 1u);
+        assert(guest.step_cpu(0, 0, exit) == exit_act::cont);
+        assert(d.staged == 2u && d.published == 2u &&
+               scripted::entries == entries + 2u && scripted::scalar_commits == commits + 2u);
+        assert(regs_of(bsp).rax == 0x41u && regs_of(ap).rip == 0u);
+
+        // An ordinary guest ICR write takes the actual VM exit route; it
+        // must not write another pCPU's architectural registers on the sender.
+        auto send = [&](hv_ipi_mode mode, uint8_t vector) {
+            auto regs = regs_of(bsp);
+            regs.rcx = 0x830u;
+            regs.rdx = 2u;
+            regs.rax = (static_cast<uint64_t>(mode) << 8) | vector;
+            assert(bsp.set_regs(regs) == ok);
+            scripted::next = {};
+            scripted::next.reason = exit_reason::msr_write;
+            scripted::next.insn_len = 2u;
+            const auto result = guest.run(0, 0, exit);
+            assert(result.source_cpu == 0u && result.action == exit_act::cont);
+        };
+        send(hv_ipi_mode::fixed, 0x55u);
+        assert(guest.irq().has_pending(2u) && ap_wrapper->waiting_sipi());
+        const auto waiting_entries = scripted::entries;
+        const auto waiting = guest.run(2, 2, exit);
+        assert(waiting.source_cpu == 2u && waiting.action == exit_act::halt);
+        assert(guest.irq().has_pending(2u) && scripted::entries == waiting_entries);
+
+        auto apr = regs_of(ap);
+        apr.rip = 0x222u;
+        assert(ap.set_regs(apr) == ok);
+        send(hv_ipi_mode::init, 0u);
+        send(hv_ipi_mode::startup, 0x10u);
+        assert(ap_wrapper->waiting_sipi() && regs_of(ap).rip == 0x222u && ap.bound_pcpu() < 0);
+        const auto selected = pick(2u);
+        scripted::next = {};
+        const auto running_entries = scripted::entries;
+        const auto second = guest.run(selected, 2, exit);
+        assert(second.source_cpu == selected && second.action == exit_act::cont &&
+               scripted::entries == running_entries + 1u);
+        hv_sregs startup{};
+        assert(ap.get_sregs(startup) == ok && ap.bound_pcpu() == 2 && ap.pcpu_pinned());
+        assert(startup.cs.base == 0x10000u && startup.cs.selector == 0x1000u && regs_of(ap).rip == 0u);
+        assert(!ap_wrapper->waiting_sipi() && !guest.irq().has_pending(2u));
+        assert(pick(0u) == 0u);
+        d.stop_on_stage = true;
+        auto last = regs_of(bsp);
+        last.rip = 2u * d.published;
+        assert(bsp.set_regs(last) == ok);
+        pio(false, 1u);
+        assert(guest.run(0, 0, exit).action == exit_act::cont);
+        assert(guest.cpu(0)->stopped() && guest.cpu_stop_acknowledged() && d.published == 3u);
+        const auto stopped_at = clock_samples;
+        assert(guest.next_run_cpu().status == hv_status::busy && guest.run(0, 0, exit).action == exit_act::retry);
+        assert(d.published == 3u && clock_samples == stopped_at);
+        assert(guest.dev_bus().unregister_pio(port, 1u, &d));
+        assert(guest.destroy_cpu(0) && guest.destroy_cpu(2));
+        assert(domain.destroy_cpu(0) == ok && domain.destroy_cpu(1) == ok && domain.destroy_cpu(2) == ok);
+        assert(guest.memory()->try_close() && guest.unbind_memory() && domain.close() == ok);
+        host.shutdown_backend();
+        std::puts("HVM run: membership admission before clocks/IRQ, firmware no-commit deferral, directed IPI, exact-once PIO and drained stop PASS");
+    }
+
+    void ordinary_step_abi() {
+        vmm manager{};
+        struct counters {
+                vmm &manager;
+                unsigned turns{}, stops{};
+        } c{manager};
+        static constexpr guest_backend backend{
+            [](void *, uint64_t) { return 0; },
+            [](void *raw) {
+                auto &p = *static_cast<counters *>(raw);
+                using namespace mach::detail_rt;
+                const auto choice = p.manager.next_run_cpu();
+                if (choice.status == hv_status::busy)
+                    return 0;
+                if (choice.status != ok || choice.cpu != 0u)
+                    return 1;
+                hv_exit hardware{};
+                const auto result = p.manager.run_cpu(choice.cpu, 0, hardware);
+                if (result.source_cpu != choice.cpu)
+                    return 1;
+                const auto status = classify_step_completion(true, result.action);
+                if (status == step_completion::retry_no_commit)
+                    return 0;
+                if (status != step_completion::publish)
+                    return 1;
+                ++p.turns;
+                return 0;
+            },
+            [](void *raw) {
+                auto &p = *static_cast<counters *>(raw);
+                p.manager.request_cpu_stop();
+                if (!p.manager.cpu_stop_acknowledged())
+                    return 1;
+                ++p.stops;
+                return 0;
+            },
+            [](void *) { return 0; }, nullptr, nullptr, nullptr,
+        };
+        const hv_instance_service drain{[](void *) noexcept -> int { return 0; }};
+        assert(manager.initialize(1u, &backend, &c, nullptr, nullptr));
+        assert(manager.init_hv_backend<scripted>({}) == ok && manager.enable() == 0);
+        const auto handle = manager.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(handle > 0);
+        hvm domain;
+        pages ram;
+        ram.open(manager.arch(), domain);
+        memory_binding_hooks hooks{};
+        hooks.tag = &domain;
+        hooks.context = &ram;
+        hooks.domain = &domain;
+        const void *provider{};
+        auto *m = manager.attach_memory({}, &ram, &drain, hooks, &provider);
+        assert(m && m->pub());
+        assert(domain.make_cpu(0) == ok && manager.create_cpu(0, *domain.cpu(0)));
+
+        device port_device{0x41u};
+        port_device.bind(manager.bus_devs());
+        const auto entries = scripted::entries;
+        const auto commits = scripted::scalar_commits;
+        pio(false, 1u);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            assert(manager.call(1u, SYLE_GUEST_START, handle, 0u) == 0);
+            assert(manager.call(1u, SYLE_GUEST_STEP, handle, 0u) == 0);
+            assert(manager.call(1u, SYLE_GUEST_STOP, handle, 0u) == 0);
+        }
+        assert(c.turns == 4u && c.stops == 2u && port_device.calls == 4u &&
+               scripted::entries == entries + 4u && scripted::scalar_commits == commits + 4u);
+        assert(regs_of(*domain.cpu(0)).rip == 8u);
+        assert(manager.destroy_cpu(0) && domain.destroy_cpu(0) == ok);
+        assert(m->try_close() && manager.detach_memory(&domain) && domain.close() == ok);
+        assert(manager.call(1u, SYLE_GUEST_DESTROY, handle, 0u) == 0 && manager.shutdown() == 0);
+        std::puts("Guest ABI: production VMM START -> STEP -> STOP -> START uses one typed run/device retirement per turn PASS");
+    }
+
+    void ordinary_vmx_reflection() {
+        using vmx_backend = vmx::backend;
+        constexpr uint32_t pcpu = 4u;
+        constexpr uint64_t vmcs01 = 0x12000u, vmcs02 = 0x14000u, vmcs12 = 0x18000u;
+        constexpr uint64_t l2_rip = 0x2000u, l2_rsp = 0x3000u;
+        constexpr uint64_t l1_rip = 0x5000u, l1_rsp = 0x6000u, l1_cr3 = 0x7000u;
+
+        struct fake_transport {
+                uint64_t selected{vmcs01}, target_rip{}, target_rsp{}, target_cr3{};
+                uint32_t entries{}, writes{}, switches{};
+        } hw;
+        lvh_context session{};
+        session.cpu.active = true;
+        session.owner.context = &hw;
+        session.owner.vmwrite = [](void *ctx, uint32_t field, uint64_t v) {
+            auto &s = *static_cast<fake_transport *>(ctx);
+            assert(s.selected == vmcs01);
+            ++s.writes;
+            switch (field) {
+                case 0x681eu: s.target_rip = v; break;
+                case 0x681cu: s.target_rsp = v; break;
+                case 0x6802u: s.target_cr3 = v; break;
+                default: break;
+            }
+            return true;
+        };
+        const vmx_backend::pcpu_transport transport{
+            .session = &session, .ops = &session.owner, .run_ctx = &hw,
+            .vmread = [](void *ctx, uint32_t field, uint64_t *out) noexcept {
+                assert(static_cast<fake_transport *>(ctx)->selected == vmcs02);
+                switch (field) {
+                    case 0x4402u: *out = 10u; break; // Ordinary CPUID exit.
+                    case 0x440cu: *out = 2u; break;
+                    case 0x681eu: *out = l2_rip; break;
+                    case 0x681cu: *out = l2_rsp; break;
+                    case 0x6820u: *out = 0x202u; break;
+                    default: *out = 0; break;
+                }
+                return true;
+            },
+            .enter = [](void *ctx) noexcept {
+                auto &s = *static_cast<fake_transport *>(ctx);
+                assert(s.selected == vmcs02);
+                ++s.entries;
+                return true;
+            },
+            .current_vmcs = [](void *ctx) noexcept { return static_cast<fake_transport *>(ctx)->selected; },
+            .switch_vmcs = [](void *ctx, uint64_t from, uint64_t to) noexcept {
+                auto &s = *static_cast<fake_transport *>(ctx);
+                assert(s.selected == from);
+                s.selected = to;
+                ++s.switches;
+                return true;
+            },
+        };
+        assert(vmx_backend::register_pcpu(pcpu, transport) == ok);
+        vmx_backend::cpu_state cpu{};
+        cpu.pcpu_id = pcpu;
+        cpu.vmcs_pa = vmcs01;
+        cpu.eptp = 0x201eu;
+        cpu.sregs.cr0 = 0x80000011u;
+        uint32_t resume = 1u;
+        cpu.native_resume = &resume;
+        uint64_t native_gpr[16]{0x31u};
+        cpu.native_gpr = native_gpr;
+
+        assert(vmx_backend::cpu_nested_enter_l2(cpu, vmcs12, vmcs02, false, 0) == ok);
+        assert(resume == 0u && vmx_backend::cpu_nested_l2_active(cpu));
+        hv_exit ex{};
+        assert(vmx_backend::cpu_run(cpu, ex) == ok && ex.reason == exit_reason::cpuid && hw.entries == 1u);
+        struct logical_snapshot {
+                uint64_t rip{}, rsp{}, reason{}, instruction_length{};
+                unsigned stores{};
+                bool returned{};
+        } virtual_vmcs;
+        assert(vmx_backend::cpu_finish_nested_l2(
+            cpu, ex, &virtual_vmcs,
+            [](const void *, uint32_t f, uint64_t &v) noexcept {
+                switch (f) {
+                    case 0x6c14u: v = l1_rsp; return true;
+                    case 0x6c16u: v = l1_rip; return true;
+                    case 0x6c02u: v = l1_cr3; return true;
+                    default: return false;
+                }
+            },
+            [](void *ctx, uint32_t f, uint64_t v) noexcept {
+                auto &s = *static_cast<logical_snapshot *>(ctx);
+                assert(!s.returned);
+                ++s.stores;
+                switch (f) {
+                    case 0x4402u: s.reason = v; break;
+                    case 0x440cu: s.instruction_length = v; break;
+                    case 0x681eu: s.rip = v; break;
+                    case 0x681cu: s.rsp = v; break;
+                    default: break;
+                }
+                return true;
+            },
+            [](const void *) noexcept { return vmcs12; },
+            [](void *ctx) noexcept {
+                auto &s = *static_cast<logical_snapshot *>(ctx);
+                assert(!s.returned && s.stores > 4u);
+                s.returned = true;
+                return true;
+            }) == ok);
+        assert(virtual_vmcs.returned && virtual_vmcs.reason == 10u && virtual_vmcs.instruction_length == 2u);
+        assert(virtual_vmcs.rip == l2_rip && virtual_vmcs.rsp == l2_rsp);
+        assert(!vmx_backend::cpu_nested_l2_active(cpu) && cpu.gprs.rip == l1_rip &&
+               cpu.gprs.rsp == l1_rsp && cpu.gprs.rax == 0x31u && resume == 1u);
+        assert(hw.selected == vmcs01 && hw.switches == 2u && hw.entries == 1u &&
+               hw.target_rip == l1_rip && hw.target_rsp == l1_rsp && hw.target_cr3 == l1_cr3);
+
+        session.cpu.active = false;
+        assert(vmx_backend::unregister_pcpu(pcpu) == ok);
+        std::puts("VMX native backend reflection: normal CPUID VMCS12 writeback, L1 host restore, one entry PASS");
+    }
+
     void public_memory_boundary() {
         hv host;
         assert(host.init_backend<scripted>({}) == ok);
@@ -813,6 +1167,16 @@ namespace {
 }  // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "vmx-reflection-normal") == 0) {
+        ordinary_vmx_reflection();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "run-turns") == 0) {
+        ordinary_run_turns();
+        ordinary_step_abi();
+        static_aperture();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "cpu-ownership") == 0) {
         ordinary_serial_pio_completion();
         ordinary_cpu_ownership();

@@ -234,6 +234,12 @@ namespace syle {
                 static hv_status cpu_nested_get_l2_state(const cpu_state &cpu, hv_gprs &out_gprs,
                                                          hv_sregs &out_sregs, uint32_t *out_act,
                                                          uint32_t *out_intr) noexcept;
+                // Called with the HVCPU transition held after leaving physical
+                // VMX execution. Save selected VMCS12 and restore L1 as one operation.
+                static hv_status cpu_finish_nested_l2(cpu_state &cpu, const hv_exit &ex, void *state,
+                    bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
+                    bool (*store)(void *, uint32_t, uint64_t) noexcept,
+                    uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept;
                 static hv_status cpu_nested_clear_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa) noexcept;
                 static hv_status cpu_nested_enter_l2(cpu_state &cpu, uint64_t l1_vmcs_gpa, uint64_t l2_exec_vmcs_pa,
                                                      bool shadowing, uint64_t shadow_pa) noexcept;

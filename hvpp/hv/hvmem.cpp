@@ -315,6 +315,11 @@ namespace syle {
         bool _initialized{};
         bool _closing{};
         bool _root_closed{};
+        uint8_t _next_cpu{};
+        // Low bits hold the admitted CPU id + 1 (or the selection turn).
+        // STOP is sticky across retirement until management explicitly resumes.
+        static constexpr uint16_t turn_member_mask = 0xffu, turn_stop = 0x8000u;
+        uint16_t _turn_state{};
         const vm *_borrower{};
         bool _attached[kMaxCpus]{};
         // Established before the first CPU and revoked only after the
@@ -334,6 +339,8 @@ namespace syle {
             alignas(detail::kHvmCpuBackingAlign) std::byte storage[detail::kHvmCpuBackingBytes]{};
             uintptr_t mem_id{};
             bool occupied{};
+            bool startup_pending{};
+            uint8_t startup_vector{};
         };
         cpu_record _slots[kMaxCpus]{};
 
@@ -480,6 +487,162 @@ namespace syle {
 
     uint32_t hvm::active_cpus() const noexcept { return state()._mem.active_vcpus(); }
 
+    hvm::turn::turn(hvm *owner, const detail::aperture_edit &membership, uint32_t cpu_id) noexcept : _owner(owner) {
+        if (!_owner) {
+            _status = hv_status::ok;
+            return;
+        }
+        auto &s = _owner->state();
+        if (!membership.holds(&s._membership)) {
+            _status = hv_status::busy;
+            return;
+        }
+        static_assert(kMaxCpus + 1u <= state_type::turn_member_mask);
+        // kMaxCpus is the selection turn, not a vCPU slot.
+        if (cpu_id > kMaxCpus || !s._borrower || s._closing || !s._initialized ||
+            (cpu_id < kMaxCpus && (!s._attached[cpu_id] || !s._slots[cpu_id].occupied)))
+            return;
+        uint16_t idle = 0u;
+        const auto active = static_cast<uint16_t>(cpu_id + 1u);
+        _status = __atomic_compare_exchange_n(&s._turn_state, &idle, active, false,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+                      ? hv_status::ok : hv_status::busy;
+    }
+
+    hvm::turn::~turn() noexcept {
+        if (_owner && _status == hv_status::ok)
+            __atomic_fetch_and(&_owner->state()._turn_state, state_type::turn_stop, __ATOMIC_RELEASE);
+    }
+
+    void hvm::request_turn_stop() noexcept {
+        __atomic_fetch_or(&state()._turn_state, state_type::turn_stop, __ATOMIC_ACQ_REL);
+    }
+
+    bool hvm::turn_stop_acknowledged() const noexcept {
+        return __atomic_load_n(&state()._turn_state, __ATOMIC_ACQUIRE) == state_type::turn_stop;
+    }
+
+    bool hvm::resume_turns() noexcept {
+        uint16_t stopped = state_type::turn_stop;
+        if (__atomic_compare_exchange_n(&state()._turn_state, &stopped, static_cast<uint16_t>(0u), false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return true;
+        return stopped == 0u;
+    }
+
+    hv_status hvm::pick_cpu(vm &owner, void (*prepare)(vm &) noexcept,
+                            bool (*runnable)(const vm &, uint32_t) noexcept, uint32_t &out_id) noexcept {
+        out_id = UINT32_MAX;
+        auto &s = state();
+        detail::aperture_edit membership(&s._membership);
+        if (!membership)
+            return hv_status::busy;
+        if (s._borrower != &owner || !prepare || !runnable)
+            return hv_status::invalid_state;
+        const turn admission(this, membership, kMaxCpus);
+        if (admission.status() != hv_status::ok)
+            return admission.status();
+        prepare(owner);
+        // Preserve legacy STEP's parked fallback when every member is parked:
+        // its normal no-entry turn still lets VM service the clock.
+        uint32_t selected = UINT32_MAX;
+        for (uint32_t i = 0; i < kMaxCpus; ++i) {
+            const uint32_t id = (static_cast<uint32_t>(s._next_cpu) + i) % kMaxCpus;
+            if (!s._attached[id] || !s._slots[id].occupied)
+                continue;
+            if (selected == UINT32_MAX)
+                selected = id;
+            if (s._slots[id].startup_pending || runnable(owner, id)) {
+                selected = id;
+                break;
+            }
+        }
+        static_assert(kMaxCpus <= UINT8_MAX + 1u);
+        if (selected == UINT32_MAX)
+            return hv_status::not_bound;
+        s._next_cpu = static_cast<uint8_t>((selected + 1u) % kMaxCpus);
+        out_id = selected;
+        return hv_status::ok;
+    }
+
+    bool hvm::owns_member_locked(const hvcpu &member) const noexcept {
+        const auto &s = state();
+        const auto id = member.vcpu_id();
+        if (s._closing || !s._initialized || !s._borrower || member.domain() != this ||
+            id >= kMaxCpus || !s._attached[id])
+            return false;
+        const auto &slot = s._slots[id];
+        return slot.occupied && static_cast<const void *>(&member) == static_cast<const void *>(slot.storage);
+    }
+
+    bool hvm::admitted_member_locked(const hvcpu &member) const noexcept {
+        const auto &s = state();
+        const uint32_t admitted = __atomic_load_n(&s._turn_state, __ATOMIC_ACQUIRE) & state_type::turn_member_mask;
+        return member.vcpu_id() < kMaxCpus && admitted == member.vcpu_id() + 1u && owns_member_locked(member);
+    }
+
+    hv_status hvm::run(hvcpu &member, uint32_t pcpu_id, hv_exit &out) const noexcept {
+        if (!admitted_member_locked(member) || state()._slots[member.vcpu_id()].startup_pending)
+            return hv_status::invalid_state;
+        return member.run_on(pcpu_id, out);
+    }
+
+    bool hvm::route_ipi(vm &owner, const hvcpu &source, uint32_t target_id, hv_ipi_mode mode, uint8_t vector,
+                        bool (*deliver)(vm &, const hvcpu &, hv_ipi_mode, uint8_t) noexcept) noexcept {
+        auto &s = state();
+        // The sender already holds the shared membership permit for this
+        // entire turn. No second try-lock can decline a valid ICR request.
+        if (!admitted_member_locked(source) || s._borrower != &owner || !deliver ||
+            target_id >= kMaxCpus || !s._attached[target_id])
+            return false;
+        auto *target = cpu_locked(target_id);
+        if (!target || !owns_member_locked(*target))
+            return false;
+        auto &slot = s._slots[target_id];
+        switch (mode) {
+            case hv_ipi_mode::fixed:
+                return deliver(owner, *target, mode, vector);
+            case hv_ipi_mode::init:
+                if (!deliver(owner, *target, mode, vector))
+                    return false;
+                slot.startup_pending = false;
+                return true;
+            case hv_ipi_mode::startup:
+                if (slot.startup_pending || !deliver(owner, *target, mode, vector))
+                    return false;
+                slot.startup_vector = vector;
+                slot.startup_pending = true;
+                return true;
+        }
+        return false;
+    }
+
+    hv_status hvm::deliver_startup(hvcpu &member, uint32_t pcpu_id, bool &delivered, uint8_t &vector) noexcept {
+        delivered = false;
+        auto &s = state();
+        if (!admitted_member_locked(member))
+            return hv_status::invalid_state;
+        auto &slot = s._slots[member.vcpu_id()];
+        if (!slot.startup_pending)
+            return hv_status::ok;
+
+        const auto admitted = member.bind_for_run(pcpu_id);
+        if (admitted != hv_status::ok)
+            return admitted;
+        // Physical dispatch was resolved before this target turn. Never
+        // touch a remote core's VMCS from the sender's ICR-exit handler.
+        const auto pending_vector = slot.startup_vector;
+        bool rollback_failed = false;
+        const auto st = member.install_startup_vector(pending_vector, rollback_failed);
+        // A failed hardware startup attempt cannot be blindly replayed.
+        slot.startup_pending = false;
+        if (st != hv_status::ok)
+            return rollback_failed || st == hv_status::busy ? hv_status::hw_fault : st;
+        vector = pending_vector;
+        delivered = true;
+        return hv_status::ok;
+    }
+
     bool hvm::bound_to_locked(const hv &owner) const noexcept {
         return state()._owner == &owner && !state()._closing && state()._initialized && state()._mem.bound_to(owner);
     }
@@ -560,7 +723,8 @@ namespace syle {
     }
 
     bool hvm::return_memory_locked(const vm &holder) noexcept {
-        if (state()._borrower != &holder)
+        if (state()._borrower != &holder ||
+            (__atomic_load_n(&state()._turn_state, __ATOMIC_ACQUIRE) & state_type::turn_member_mask))
             return false;
         for (bool attached : state()._attached)
             if (attached)
@@ -576,6 +740,8 @@ namespace syle {
             state()._breakpoint_client = false;
         }
         state()._mem.revoke_mmu();
+        state()._next_cpu = 0u;
+        __atomic_store_n(&state()._turn_state, static_cast<uint16_t>(0u), __ATOMIC_RELEASE);
         state()._borrower = nullptr;
         return true;
     }
@@ -591,6 +757,7 @@ namespace syle {
         if (id >= kMaxCpus || state()._borrower != &holder || cpu_locked(id) != &member || !state()._attached[id] ||
             member.io_pending())
             return false;
+        state()._slots[id].startup_pending = false;
         state()._attached[id] = false;
         return true;
     }

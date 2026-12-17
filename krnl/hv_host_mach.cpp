@@ -323,7 +323,6 @@ namespace syle::mach {
 #endif
             if (ok) {
                 g_rt.fw_gpa = 0;
-                g_rt.next_step_vcpu = 0;
                 g_rt.nested_mode = false;
                 g_rt.running = false;
                 for (uint32_t i = 0u; i < devmgr::kMaxGuestSlots; ++i)
@@ -519,7 +518,6 @@ namespace syle::mach {
                 if (i > 0u)
                     (void)vc->init(i, cpu_role::ap);
             }
-            g_rt.next_step_vcpu = 0u;
             (void)g_vmm->bind_clock_sampler(detail_rt::krnl_clock_sample, nullptr, true);
             /* Assign PCI passthrough & VT-d LAST, mirroring §5.1 teardown (PCI/DMA -> vCPUs -> hvmem). */
             if (!detail_rt::krnl_assign_guest_pci_devices()) {
@@ -531,17 +529,15 @@ namespace syle::mach {
 
         bool krnl_bridge_quiesce(void *) noexcept {
             g_rt.running = false;
-            if (g_vmm) {
-                for (uint32_t i = 0; i < g_rt.vcpu_count; ++i) {
-                    if (auto *vc = g_vmm->cpu(i))
-                        vc->request_stop();
-                }
-            }
+            if (g_vmm)
+                g_vmm->request_cpu_stop();
 #ifdef SYLE_HOST_SMP
             if (!detail_rt::krnl_drain_all_aps())
                 return false;
 #endif
             if (g_vmm) {
+                if (!g_vmm->cpu_stop_acknowledged())
+                    return false;
                 for (uint32_t i = 0; i < g_rt.vcpu_count; ++i) {
                     bool drained_l2 = false;
                     if (auto *vc = g_vmm->cpu(i); vc && vc->hw() && vc->hw()->nested_l2_active()) {
@@ -664,20 +660,12 @@ namespace syle::mach {
             if (g_rt.pt_revoked_on_stop && !detail_rt::krnl_restore_stopped_pci_devices())
                 return 1;
             detail_rt::krnl_pt_deliver_pending_irqs();
-            uint64_t now_ns = 0u;
-            if (g_vmm->clock().started() && g_vmm->clock().now_ns(now_ns))
-                g_vmm->tick_timers(now_ns);
-            uint32_t chosen = g_rt.next_step_vcpu % g_rt.vcpu_count;
-            for (uint32_t k = 0; k < g_rt.vcpu_count; ++k) {
-                const uint32_t cand = (chosen + k) % g_rt.vcpu_count;
-                if (auto *vc = g_vmm->cpu(cand)) {
-                    const bool irq_wake = !vc->waiting_sipi() && g_vmm->irq().has_pending(cand);
-                    if (!vc->halted() || irq_wake) {
-                        chosen = cand;
-                        break;
-                    }
-                }
-            }
+            const auto selected = g_vmm->next_run_cpu();
+            if (selected.status == hv_status::busy)
+                return 0; // Boundedly return to the management loop; no CPU dispatched.
+            if (selected.status != hv_status::ok || selected.cpu >= g_rt.vcpu_count)
+                return 1;
+            const uint32_t chosen = selected.cpu;
             const uint32_t self_pcpu = detail_rt::krnl_current_pcpu(nullptr);
             if (g_rt.ap_step_unconfirmed[chosen]) {
 #ifdef SYLE_HOST_SMP
@@ -694,7 +682,6 @@ namespace syle::mach {
             g_rt.pending_pio[chosen] = {};
             g_rt.current_step_vcpu = chosen;
             g_rt.running = true;
-            g_rt.next_step_vcpu = (chosen + 1u) % g_rt.vcpu_count;
             hv_exit exit{};
             exit_act act = exit_act::fault;
             bool step_retired = false;
@@ -737,14 +724,19 @@ namespace syle::mach {
             if (timed_out_ap)
                 return 1;
             auto &pio_done = g_rt.pending_pio[chosen];
-            if (act == exit_act::stop) {
+            const auto completion = detail_rt::classify_step_completion(step_retired, act);
+            if (completion == detail_rt::step_completion::retry_no_commit) {
+                pio_done = {};
+                return 0; // Unentered turn; never publish staged firmware I/O.
+            }
+            if (completion == detail_rt::step_completion::power_off) {
                 pio_done = {};
                 /* SYLE_GUEST_POWERED_OFF may only be published once guest, L2, PCI DMA, and storage are quiescent. */
                 if (!g_umach.quiesce() || !g_umach.flush())
                     return 1;
                 return SYLE_GUEST_POWERED_OFF;
             }
-            if (step_retired && (act == exit_act::cont || act == exit_act::halt)) {
+            if (completion == detail_rt::step_completion::publish) {
                 if (pio_done.has_fwcfg_sel)
                     g_rt.fw_cfg_selector = pio_done.fwcfg_sel;
                 if (pio_done.has_fwcfg_cursor)

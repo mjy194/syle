@@ -136,6 +136,46 @@ namespace syle {
                 [](void *ctx, const hv_gprs &regs) noexcept { return static_cast<hvcpu *>(ctx)->set_regs(regs); }};
     }
 
+    hv_status hvcpu::bind_for_run(uint32_t pcpu_id) noexcept {
+        const auto st = bind_pcpu(pcpu_id);
+        if (st != hv_status::ok)
+            return st;
+        if (!pcpu_pinned()) {
+            const auto pin_st = pin_pcpu(true);
+            if (pin_st != hv_status::ok && pin_st != hv_status::unsupported)
+                return pin_st;
+        }
+        return hv_status::ok;
+    }
+
+    hv_status hvcpu::run_on(uint32_t pcpu_id, hv_exit &out) noexcept {
+        const auto st = bind_for_run(pcpu_id);
+        return st == hv_status::ok ? run_with_io(out) : st;
+    }
+
+    hv_status hvcpu::install_startup_vector(uint8_t vector, bool &rollback_failed) noexcept {
+        rollback_failed = false;
+        if (has_typed_backend() && bound_pcpu() >= 0 && !on_bound_pcpu())
+            return hv_status::not_bound;
+        hv_sregs original_sregs{};
+        hv_gprs original_gprs{};
+        if (const auto st = get_sregs(original_sregs); st != hv_status::ok)
+            return st;
+        if (const auto st = get_regs(original_gprs); st != hv_status::ok)
+            return st;
+        auto next_sregs = original_sregs;
+        next_sregs.cs = {static_cast<uint64_t>(vector) << 12, 0xffffu,
+                         static_cast<uint16_t>(static_cast<uint32_t>(vector) << 8), 0x009bu};
+        auto next_gprs = original_gprs;
+        next_gprs.rip = 0;
+        if (const auto st = set_sregs(next_sregs); st != hv_status::ok)
+            return st;
+        const auto st = set_regs(next_gprs);
+        if (st != hv_status::ok)
+            rollback_failed = set_sregs(original_sregs) != hv_status::ok;
+        return st;
+    }
+
     hv_status hvcpu::run_with_io(hv_exit &out) noexcept {
         const auto ready = pio_admission();
         if (ready != hv_status::ok)

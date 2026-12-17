@@ -8,6 +8,24 @@
 #include "../hvpp/vmm.hpp"
 #include "../hvpp/mach/mach.hpp"
 
+namespace syle::mach::detail_rt {
+    enum class step_completion : uint8_t { failure, retry_no_commit, publish, power_off };
+
+    // The real firmware and ordinary host ABI fixture exercise this same
+    // adapter; an unconfirmed AP may not publish or be retried as a no-op.
+    [[nodiscard]] constexpr step_completion classify_step_completion(bool confirmed, exit_act action) noexcept {
+        if (!confirmed)
+            return step_completion::failure;
+        switch (action) {
+            case exit_act::retry: return step_completion::retry_no_commit;
+            case exit_act::cont:
+            case exit_act::halt: return step_completion::publish;
+            case exit_act::stop: return step_completion::power_off;
+            default: return step_completion::failure;
+        }
+    }
+}
+
 #ifdef SYLE_KERNEL
 #include "../include/syle/host_dma.h"
 #include "../hvpp/vm/devices/acpi_tables.h"
@@ -118,7 +136,6 @@ namespace syle::mach::detail_rt {
         bool host_x2apic{};
         uint32_t vcpu_count{};
         uint32_t hwcpu_count{};
-        uint32_t next_step_vcpu{};
         bool mem_backend_bound{};
         bool hvmem_held{};
         bool hvmem_ready{};

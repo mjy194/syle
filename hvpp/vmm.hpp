@@ -86,10 +86,21 @@ namespace syle {
                 return true;
             }
 
-            [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
+            [[nodiscard]] vm::run_choice next_run_cpu() noexcept {
+                return vm_operational() ? _vm.next_run_cpu() : vm::run_choice{};
+            }
+
+            void request_cpu_stop() noexcept { _vm.request_cpu_stop(); }
+            [[nodiscard]] bool cpu_stop_acknowledged() const noexcept { return _vm.cpu_stop_acknowledged(); }
+
+            [[nodiscard]] vm::run_result run_cpu(unsigned id, uint32_t pcpu_id, hv_exit &legacy_exit) noexcept {
                 if (!vm_operational())
-                    return exit_act::fault;
-                return _vm.step_cpu(id, pcpu_id, out_exit);
+                    return {};
+                return _vm.run(id, pcpu_id, legacy_exit);
+            }
+
+            [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
+                return run_cpu(id, pcpu_id, out_exit).action;
             }
 
             [[nodiscard]] vmem *memory() noexcept {

@@ -738,6 +738,24 @@ namespace syle::detail {
             }
 
         private:
+            hv_status finish_nested_l2(const hv_exit &ex, void *state,
+                bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
+                bool (*store)(void *, uint32_t, uint64_t) noexcept,
+                uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept override {
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                if constexpr (requires(typename Backend::cpu_state &cpu) {
+                                  { Backend::cpu_finish_nested_l2(cpu, ex, state, peek, store, current, returned) }
+                                      noexcept -> std::same_as<hv_status>;
+                              }) {
+                    return Backend::cpu_finish_nested_l2(_state, ex, state, peek, store, current, returned);
+                }
+                return hv_status::unsupported;
+            }
+
             [[nodiscard]] pio_ops backend_pio_ops() noexcept {
                 using cpu_state = typename Backend::cpu_state;
                 pio_ops ops{&_state, [](void *ctx, hv_gprs &regs) noexcept {
