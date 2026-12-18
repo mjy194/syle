@@ -159,37 +159,37 @@ namespace syle {
                 }
                 static hv_status cpu_nested_sync_l2_vmcs_config(cpu_state &cpu, uint64_t l2_exec_vmcs_pa,
                             const hv_nested_l2_config &cfg) noexcept {
-                    return cpu.nested_state().sync_l2_config(cpu, l2_exec_vmcs_pa, cfg);
+                    return cpu.sync_l2_config(l2_exec_vmcs_pa, cfg);
                 }
                 static hv_status cpu_nested_sync_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa,
                                                          const hv_gprs &l2_gprs,
                                                          const hv_sregs &l2_sregs) noexcept {
-                    return cpu.nested_state().sync_l2(cpu, l2_exec_vmcs_pa, l2_gprs, l2_sregs);
+                    return cpu.sync_l2(l2_exec_vmcs_pa, l2_gprs, l2_sregs);
                 }
                 static hv_status cpu_nested_get_l2_state(const cpu_state &cpu, hv_gprs &out_gprs,
                                                          hv_sregs &out_sregs, uint32_t *out_act,
                                                          uint32_t *out_intr) noexcept {
-                    return cpu.nested_state().get_l2(cpu, out_gprs, out_sregs, out_act, out_intr);
+                    return cpu.get_l2(out_gprs, out_sregs, out_act, out_intr);
                 }
                 static hv_status cpu_finish_nested_l2(cpu_state &cpu, const hv_exit &ex, void *state,
                     bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
                     bool (*store)(void *, uint32_t, uint64_t) noexcept,
                     uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept {
-                    return cpu.nested_state().reflect_l2(cpu, ex, state, peek, store, current, returned);
+                    return cpu.reflect_l2(ex, state, peek, store, current, returned);
                 }
                 static hv_status cpu_nested_clear_l2_vmcs(cpu_state &cpu, uint64_t l2_exec_vmcs_pa) noexcept {
-                    return cpu.nested_state().clear_l2(cpu, l2_exec_vmcs_pa);
+                    return cpu.clear_l2(l2_exec_vmcs_pa);
                 }
                 static hv_status cpu_nested_enter_l2(cpu_state &cpu, uint64_t l1_vmcs_gpa,
                                                      uint64_t l2_exec_vmcs_pa, bool shadowing,
                                                      uint64_t shadow_pa) noexcept {
-                    return cpu.nested_state().enter_l2(cpu, l1_vmcs_gpa, l2_exec_vmcs_pa, shadowing, shadow_pa);
+                    return cpu.enter_l2(l1_vmcs_gpa, l2_exec_vmcs_pa, shadowing, shadow_pa);
                 }
                 static hv_status cpu_nested_invalidate_ept(cpu_state &cpu) noexcept {
-                    return cpu.nested_state().invalidate_ept02(cpu);
+                    return cpu.invalidate_ept02();
                 }
                 static hv_status cpu_nested_drain_l2(cpu_state &cpu) noexcept {
-                    return cpu.nested_state().drain_l2(cpu);
+                    return cpu.drain_l2();
                 }
                 static bool cpu_nested_l2_active(const cpu_state &cpu) noexcept {
                     return cpu.nested_l2_active();
@@ -233,9 +233,10 @@ namespace syle {
                 /* Nested VMX facade for machine assembly (keeps nested headers private to hv/vmx). */
                 // Opaque scoped borrow for the resident machine adapter.
                 // Valid until the hvcpu is cleared / destroyed; never a VMCS12 allocation.
-                using nested_op = nested::logical_op;
-                using nested_exec_status = nested::logical_status;
-                static void *attach_nested(hvcpu &hw, const nested::platform *services = nullptr) noexcept;
+                using nested_op = vcpu::logical_op;
+                using nested_exec_status = vcpu::logical_status;
+                using nested_plat = vcpu::nested_ctx::platform;
+                static void *attach_nested(hvcpu &hw, const nested_plat *services = nullptr) noexcept;
                 static bool recover_nested_entry(void *, hvcpu *, const hv_exit &) noexcept;
                 static void quiesce_nested(void *, bool drained_l2) noexcept;
                 static bool read_nested_msr(void *, uint32_t, uint64_t &) noexcept;

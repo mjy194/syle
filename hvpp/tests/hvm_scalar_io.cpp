@@ -1345,7 +1345,7 @@ namespace {
             return (regs_of(live_cpu).rcx & (1u << 5)) != 0u;
         };
         assert(!cpuid_vmx()); // An unconfigured hardware vCPU must not advertise VMX.
-        const vmx::nested::platform platform{
+        const vmx::backend::nested_plat platform{
             &f,
             [](void *ctx, uint64_t &pa, void *&va) noexcept {
                 auto &m = *static_cast<fixture *>(ctx);

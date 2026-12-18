@@ -895,9 +895,9 @@ namespace syle::vmx {
     }
 
     bool backend::read_nested_msr(void *ctx, uint32_t msr, uint64_t &val) noexcept {
-        const auto *n = static_cast<const nested *>(ctx);
+        const auto *n = static_cast<const vcpu *>(ctx);
         bool extended = false, timer = false;
-        if (!n || !n->runtime_profile(extended, timer))
+        if (!n || !n->_nested.runtime_profile(extended, timer))
             return false;
         if (msr == 0x3au) {
             val = UINT64_C(0x5);
@@ -1118,7 +1118,7 @@ namespace syle::vmx {
         uint64_t now_tsc = 0;
         if (timer_enabled && (!sample_tsc || !sample_tsc(clock_ctx, &now_tsc)))
             return false;
-        ticks_out = nested::timer_ticks(windows_profile, timer_deadline, now_tsc, timer_shift, timer_enabled);
+        ticks_out = nested_ticks(windows_profile, timer_deadline, now_tsc, timer_shift, timer_enabled);
         return true;
     }
 

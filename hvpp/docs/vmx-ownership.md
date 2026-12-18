@@ -4,8 +4,8 @@
 | --- | --- |
 | `vmx::vcpu` | Bound-core execution, the native register frame and VMCS01. A run turn enters at most once. |
 | `vmx::pcpu` | Physical-core registration and VMX session/VMCS transport, including the existing assembly entry. |
-| `vmx::nested` | Per-vCPU virtual VMCS12 and entry transaction, VMCS02, EPT02 cache, virtual preemption deadline, reflection and failed-entry state. Hardware-confirmed entry is committed before a locally handled EPT02 refill can hide the exit. |
-| `vmx::ept` | Stage-2 table storage and operations; EPT02 composition policy remains private to `nested`. |
+| private `vmx::vcpu::nested_ctx` | Per-vCPU virtual VMCS12 and entry transaction, VMCS02, EPT02 cache, virtual preemption deadline and failed-entry state. The enclosing vCPU performs reflection. Hardware-confirmed entry is committed before a locally handled EPT02 refill can hide the exit. |
+| `vmx::ept` | Stage-2 table storage and operations; EPT02 composition policy remains private to `vcpu::nested_ctx`. |
 | Kernel adapter | Grants the VMCS02 backing page, provides clock and guest-memory callbacks, calls on-core recovery at the existing STEP boundary and retires/free backing in the original teardown phases. |
 | VM | Dispatches non-nested exit/device semantics. Advertises VMX only when the nested backend capability binding (or the legacy test handler) is installed. The bounded management STEP ABI is unchanged. |
 
@@ -40,13 +40,48 @@ unchanged; the legacy bridge is still compiled where it was previously used.
 
 The per-core registration, selection and transport implementations now live
 beside native session setup in `pcpu.cpp`. The virtual VMCS12 pool, ownership,
-entry transaction and timer/dispatch methods live in `nested.cpp`. Physical
-VMCS02 capture/programming and EPT01 registered-slot interaction still share
-the bound-core hardware unit `vcpu.cpp`; the old catch-all source is retired.
+entry transaction, timer/dispatch and physical VMCS02 capture/programming
+all live in `vcpu.cpp`; no separate Nested C++ execution unit remains. The
+unchanged EPT01 registry calls in vCPU attach and in EPT02 refill still read
+the backing slots directly in this implementation; the physical table
+mechanism lives in `ept` and shared EPT01 still belongs to HVM.
 The original spin lock algorithm is shared by one small private hardware
 header rather than duplicated across owners.
 
 Binding admission keeps the original pCPU registry lock and validates the
 same live session/XSTATE capability. As before, binding acquires the existing
 active-vCPU pin before releasing that lock; a capability inquiry does not
-acquire a pin. No lock/state is transferred to an upper VM interface.
+acquire a pin. The short-lived `pcpu::bound` releases it on failure, or hands
+it to the existing bound-vCPU lifetime after a successful bind. No lock/state is transferred to an upper VM interface.
+
+## Current-VMCS and entry boundary
+
+A bound vCPU pin is still a lifetime/ownership claim, not evidence that a VMCS
+is current. The run turn receives a private current-target receipt only
+after the existing load/select succeeds. A later selection through that
+operation invalidates every older receipt. Preparation writes the existing
+typed entry-event group, invalidates the receipt on failure, and the
+transport consumes it once. The receipt never changes or clears hardware
+ownership and never crosses the vCPU turn.
+
+The native ABI distinguishes its setup-write rejection (status 2) from
+VMfail (status 0). A successful transport return alone is not a successful
+guest entry. After restoring host transactional state, a fresh VM-exit
+reason distinguishes successful guest entry from entry-failure VM-exit.
+The native wrapper's pre-assembly rejection and status 2 stay host faults:
+neither can trigger virtual VMfail or advance L1 RIP. Host MSR/XSTATE
+cleanup and STEP's existing drain/cancel still run. Only confirmed native
+VMfail or the borrowed bool transport's existing rejection sets the legacy
+STEP rejection flag. That compatibility bool cannot report a false subtype;
+the sole-vCPU test transport without a current-reader cannot attest outside
+mutation. No generalized VMCS patch API or automatic recovery/re-entry was
+added.
+
+The VMX backend has three roles: pCPU, vCPU and EPT. The nested context
+is strictly vCPU-private; its software VMCS12 model, owned EPT02 policy
+records, pending-entry state and deadline do not select a pCPU or enter
+a Guest. The vCPU drives all hardware VMCS02 accesses and execution,
+interprets/revalidates exits and reflects them. The internal assembly
+adapter's opaque attachment now identifies the owning vCPU. The kernel
+continues to provide the distinct VMCS02 physical backing and teardown.
+EPT01 remains the shared HVM-memory space, not a per-vCPU address map.

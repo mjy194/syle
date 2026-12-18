@@ -15,7 +15,6 @@ ${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
     "$root/hvpp/hv/vmx/nested/nested_ept.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_vmx.cpp" \
     "$root/hvpp/hv/vmx/vcpu.cpp" \
-    "$root/hvpp/hv/vmx/nested.cpp" \
     "$root/hvpp/hv/vmx/pcpu.cpp" \
     "$root/hvpp/hv/vmx/vmx_entry.S" \
     "$root/hvpp/hv/svm/svm_backend.cpp" \
@@ -67,7 +66,6 @@ for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_ept.cpp" -o "$tmp/nested_ept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_vmx.cpp" -o "$tmp/nested_vmx_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/vcpu.cpp" -o "$tmp/vmx_${opt#-}.o"
-    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested.cpp" -o "$tmp/nested_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/pcpu.cpp" -o "$tmp/pcpu_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_backend.cpp" -o "$tmp/svm_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/svm/svm_nested_engine.cpp" -o "$tmp/svm_nested_${opt#-}.o"
@@ -84,11 +82,11 @@ for opt in -O1 -O2; do
         "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
         "$tmp/hvdev_${opt#-}.o" "$tmp/ept_${opt#-}.o" \
         "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" \
-        "$tmp/vmx_${opt#-}.o" "$tmp/nested_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o" \
+        "$tmp/vmx_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o" \
         -o "$tmp/bare_hv_${opt#-}.elf"
 
     for obj in "$mem" "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/hvmem_${opt#-}.o" \
-               "$tmp/hvdev_${opt#-}.o" "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/nested_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
+               "$tmp/hvdev_${opt#-}.o" "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1

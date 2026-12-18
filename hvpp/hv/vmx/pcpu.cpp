@@ -28,6 +28,20 @@ namespace syle::vmx {
         return transport.xstate_cap_mask ? transport.xstate_cap_mask : (kHvXstateCapXcr0 | kHvXstateCapFxsave);
     }
 
+    pcpu::bound::~bound() noexcept {
+        if (core && __atomic_load_n(&core->active_vcpus, __ATOMIC_ACQUIRE) > 0u)
+            __atomic_sub_fetch(&core->active_vcpus, 1u, __ATOMIC_ACQ_REL);
+    }
+
+    hv_status pcpu::bind(uint64_t required_xstate, bound &out) noexcept {
+        if (out.core)
+            return hv_status::invalid_state;
+        const auto status = admit_binding(required_xstate, &out.session);
+        if (status == hv_status::ok)
+            out.core = this;
+        return status;
+    }
+
     hv_status pcpu::admit_binding(uint64_t required_xstate, lvh_context **pinned) noexcept {
         spin_guard lk(g_pcpu_table_lock);
         if (state != kStateRegistered || !transport.session)
@@ -177,13 +191,24 @@ namespace syle::vmx {
     }
 
 
-    hv_status pcpu::select_vmcs(uint64_t target_pa, bool &changed) const noexcept {
+    hv_status pcpu::load_vmcs(uint64_t target_pa, bool &changed, vmcs_ref *ref) const noexcept {
         changed = false;
+        const uint64_t load_id = __atomic_add_fetch(&_load_id, 1u, __ATOMIC_RELAXED);
+        if (ref)
+            ref->reset();
+        auto selected = [&]() noexcept {
+            if (ref) {
+                ref->core = this;
+                ref->pa = target_pa;
+                ref->load_id = load_id;
+            }
+            return hv_status::ok;
+        };
         if (!transport.current_vmcs)
-            return __atomic_load_n(&active_vcpus, __ATOMIC_ACQUIRE) > 1u ? hv_status::unsupported : hv_status::ok;
+            return __atomic_load_n(&active_vcpus, __ATOMIC_ACQUIRE) > 1u ? hv_status::unsupported : selected();
         const uint64_t active_pa = transport.current_vmcs(transport.run_ctx);
         if (active_pa == target_pa)
-            return hv_status::ok;
+            return selected();
         if (active_pa != 0u) {
             if (!transport.switch_vmcs)
                 return hv_status::unsupported;
@@ -194,13 +219,94 @@ namespace syle::vmx {
                 return hv_status::unsupported;
             changed = ops.vmptrld(ops.context, target_pa);
         }
-        return changed ? hv_status::ok : hv_status::hw_fault;
+        return changed ? selected() : hv_status::hw_fault;
     }
 
-    bool pcpu::enter(void *native, bool (*override_enter)(void *)) const noexcept {
+    namespace {
+        constexpr uint32_t kVmcsEntryIntrInfo = 0x4016u;
+        constexpr uint32_t kVmcsEntryErrCode = 0x4018u;
+        constexpr uint32_t kVmcsEntryInsnLen = 0x401au;
+        constexpr uint32_t kVmcsExitReason = 0x4402u;
+        // vmx_entry.S status protocol; the frame is also used by the ordinary
+        // host wrapper before the assembly transfer.
+        constexpr uint32_t kNativeVmfail = 0u;
+        constexpr uint32_t kNativeSetupFail = 2u;
+
+        bool vmcs_write(const lvh_ops &ops, uint32_t field, uint64_t val) noexcept {
+            return ops.vmwrite && ops.vmwrite(ops.context, field, val);
+        }
+
+        uint32_t encode_entry_intr_info(const hv_event &ev) noexcept {
+            uint32_t intr_type = 0u;
+            switch (ev.type) {
+                case event_type::ext_irq: intr_type = 0u; break;
+                case event_type::nmi: intr_type = 2u; break;
+                case event_type::hw_exception: intr_type = 3u; break;
+                case event_type::sw_interrupt: intr_type = 4u; break;
+            }
+            uint32_t info = (UINT32_C(1) << 31) | (intr_type << 8) | ev.vector;
+            if (ev.has_error_code)
+                info |= (UINT32_C(1) << 11);
+            return info;
+        }
+
+    }  // namespace
+
+    bool pcpu::put_event(const lvh_ops &ops, const hv_event &ev) noexcept {
+        if (!vmcs_write(ops, kVmcsEntryIntrInfo, encode_entry_intr_info(ev)))
+            return false;
+        if (ev.has_error_code && !vmcs_write(ops, kVmcsEntryErrCode, ev.error_code))
+            return false;
+        if (ev.type == event_type::sw_interrupt && !vmcs_write(ops, kVmcsEntryInsnLen, ev.insn_len))
+            return false;
+        return true;
+    }
+
+    bool pcpu::is_current(const vmcs_ref &ref) const noexcept {
+        return ref.core == this && ref.pa != 0u &&
+               ref.load_id == __atomic_load_n(&_load_id, __ATOMIC_RELAXED);
+    }
+
+    bool pcpu::prepare(vmcs_ref &ref, const hv_event *event) const noexcept {
+        if (!is_current(ref) || !transport.session ||
+            (event && !put_event(transport.session->owner, *event))) {
+            ref.reset();
+            return false;
+        }
+        ref.prepared = true;
+        return true;
+    }
+
+    pcpu::entry_ret pcpu::enter(vmcs_ref &ref, void *native, bool (*override_enter)(void *)) const noexcept {
+        const bool ready = is_current(ref) && ref.prepared;
+        ref.reset(); // Current proof can never carry over to another turn.
+        if (!ready)
+            return entry_ret::host_setup;
         if (override_enter && native)
-            return override_enter(native);
-        return transport.enter ? transport.enter(transport.run_ctx) : transport.enter_native(native);
+            return override_enter(native) ? entry_ret::returned : entry_ret::rejected;
+        if (transport.enter)
+            return transport.enter(transport.run_ctx) ? entry_ret::returned : entry_ret::rejected;
+        if (!transport.enter_native || !native)
+            return entry_ret::host_setup;
+        // Only the production transport owns this frame format. Seed its
+        // status before the call: the native wrapper can reject before the
+        // assembly starts, when a previous turn's status is not evidence.
+        auto *frame = _opened && transport.session == &_session
+            ? static_cast<native_entry_ctx *>(native) : nullptr;
+        if (frame)
+            frame->status = kNativeSetupFail;
+        if (transport.enter_native(native))
+            return entry_ret::returned;
+        if (frame)
+            return frame->status == kNativeVmfail ? entry_ret::vmfail : entry_ret::host_setup;
+        // The borrowed boolean transport retains its original ABI.
+        return entry_ret::rejected;
+    }
+
+    pcpu::exit_ret pcpu::read_exit(uint64_t &raw) const noexcept {
+        if (!transport.vmread || !transport.vmread(transport.run_ctx, kVmcsExitReason, &raw))
+            return exit_ret::read_fault;
+        return (raw & UINT64_C(0x80000000)) != 0u ? exit_ret::entry_failure : exit_ret::guest_exit;
     }
 
     hv_status backend::register_pcpu(uint32_t id, const pcpu_transport &transport) noexcept {

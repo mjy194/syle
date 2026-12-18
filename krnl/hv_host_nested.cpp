@@ -43,7 +43,7 @@ namespace syle::mach::detail_rt {
         auto &grant = g_nested[vcpu_id];
         if (grant.arch || grant.pa)
             return false;
-        const vmx::nested::platform services{
+        const vmx::backend::nested_plat services{
             &grant, acquire_vmcs02, read_tsc, detect_phys_addr_bits,
             krnl_guest_gpa_rw, krnl_gva_to_gpa, kExtended, kTimer};
         grant.arch = vmx::backend::attach_nested(*vc.hw(), &services);

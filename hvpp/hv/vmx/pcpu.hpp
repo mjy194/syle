@@ -58,14 +58,15 @@ namespace syle::vmx {
             hv_status unregister_transport() noexcept;
             hv_status set_runner(void *, bool (*)(void *, uint32_t, uint64_t *) noexcept,
                                  bool (*)(void *) noexcept) noexcept;
+            // Typed event-field group, also used by the context rebinding
+            // code after it has selected its VMCS. Not an arbitrary patch API.
+            static bool put_event(const lvh_ops &, const hv_event &) noexcept;
             // Enter/leave VMX operation and select VMCSs on this physical CPU.
             // The resident caller / vcpu's checked dispatch pins execution.
             hv_status enable() noexcept;
             hv_status disable() noexcept;
             hv_status open_registered(const transport_ops &) noexcept;
             hv_status close_registered() noexcept;
-            hv_status select_vmcs(uint64_t target_pa, bool &changed) const noexcept;
-            bool enter(void *native, bool (*override_enter)(void *)) const noexcept;
             [[nodiscard]] hv_status open_native(uint32_t pcpu_id, const sg_memory_ops &mem_ops) noexcept;
             [[nodiscard]] hv_status close_native() noexcept;
             [[nodiscard]] bool invept(uint64_t eptp) const noexcept;
@@ -101,6 +102,41 @@ namespace syle::vmx {
 
         private:
             friend class vcpu;
+            enum class entry_ret : uint8_t { returned, rejected, vmfail, host_setup };
+            enum class exit_ret : uint8_t { guest_exit, entry_failure, read_fault };
+            class vmcs_ref final {
+                public:
+                    vmcs_ref() noexcept = default;
+                    vmcs_ref(const vmcs_ref &) = delete;
+                    vmcs_ref &operator=(const vmcs_ref &) = delete;
+                private:
+                    friend class pcpu;
+                    const pcpu *core{};
+                    uint64_t pa{};
+                    uint64_t load_id{};
+                    bool prepared{};
+                    void reset() noexcept { core = nullptr; pa = 0u; load_id = 0u; prepared = false; }
+            };
+            class bound final {
+                public:
+                    bound() noexcept = default;
+                    ~bound() noexcept;
+                    bound(const bound &) = delete;
+                    bound &operator=(const bound &) = delete;
+                private:
+                    friend class pcpu;
+                    friend class vcpu;
+                    pcpu *core{};
+                    lvh_context *session{};
+                    void commit() noexcept { core = nullptr; session = nullptr; }
+            };
+            hv_status bind(uint64_t required_xstate, bound &out) noexcept;
+            // A short, private receipt for this bound run turn; not a pin.
+            hv_status load_vmcs(uint64_t pa, bool &changed, vmcs_ref *ref = nullptr) const noexcept;
+            bool is_current(const vmcs_ref &ref) const noexcept;
+            bool prepare(vmcs_ref &ref, const hv_event *event) const noexcept;
+            entry_ret enter(vmcs_ref &ref, void *native, bool (*override_enter)(void *)) const noexcept;
+            exit_ret read_exit(uint64_t &raw) const noexcept;
             [[nodiscard]] uint64_t xstate_cap() const noexcept;
             // With an output, atomically pin a successfully admitted session.
             hv_status admit_binding(uint64_t required_xstate, lvh_context **pinned) noexcept;
@@ -109,6 +145,7 @@ namespace syle::vmx {
             lvh_context _session{};
             lvh_ops _ops{};
             uint64_t _current_vmcs{};
+            mutable uint64_t _load_id{};
             bool _opened{};
             bool _vmxe_enabled_by_us{};
     };
