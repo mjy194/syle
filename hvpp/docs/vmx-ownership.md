@@ -11,11 +11,11 @@
 
 The VM-side Nested orchestrator and its production source-list entry are
 retired. The obsolete C++ instance wrapper in the older VMX nested engine
-is removed; its live pure algorithms and the separate legacy C-wrapper ABI
-are preserved. Legacy C context accessors now share the compatibility glue
-translation unit. The legacy batch type lives beside the VMCS context that
-uses it, without a separate header. This does not retire the independent
-experimental C/firmware compatibility paths or imply AMD SVM parity.
+and the former C compatibility glue translation unit (`vmx_nested_glue.cpp`,
+`vmx_nested_types.h`) are both retired; the live pure VMCS12/EPT02 algorithms
+remain in `nested_vmx.{h,cpp}` and `nested_ept.{h,cpp}` while all per-vCPU
+Nested execution and reflection live in `vmx::vcpu::nested_ctx` (`vcpu.cpp`).
+This does not imply AMD SVM hardware parity.
 
 ## Physical consolidation (follow-up)
 
@@ -32,16 +32,23 @@ restoring already-retired implementations.
 
 The nested EPT walker, A/D and sparse composer share one EPT02 implementation
 and one C declaration file. The VMCS12 model, operand decoder and virtual
-INVEPT declarations/bodies share one separate pure-model unit. The legacy
-Nested C bridge now contains its former engine, context layout, instruction
-helpers, shadow-EPT, VMCS-state and runtime definitions in one translation
-unit. The external C signatures, data sizes and profile-selected fields remain
-unchanged; the legacy bridge is still compiled where it was previously used.
-The formal nested MSR callback lives beside its vCPU. It and the legacy C
-bridge call the same pure capability model in `nested_vmx.cpp`; the C
-configuration layout, DEBUGCTL/PAT handling and production FEATURE_CONTROL
-result retain their existing adapter semantics. The ordinary VMX STEP
-fixture now proves the formal MSR route without linking the legacy glue.
+INVEPT declarations/bodies share one separate pure-model unit. The formal
+nested MSR callback lives beside its vCPU and calls the pure capability model
+in `nested_vmx.cpp`. The ordinary VMX STEP fixture proves the formal MSR route
+without linking any legacy glue.
+
+### Verified Nested Glue Retirement Table
+
+With all production Nested VMX state, L1 instruction dispatch, VMCS02/EPT02
+programming, and exit reflection consolidated into `vmx::vcpu::nested_ctx`
+(`hvpp/hv/vmx/vcpu.cpp`) and wired solely via `krnl/hv_host_nested.cpp`, the
+legacy compatibility bridge has zero remaining callers across `hvpp/`, `krnl/`,
+`efi/`, `host/`, and `experiments/`:
+
+| Path | Previous Role | Verified Replacement / Owner | Status |
+| --- | --- | --- | --- |
+| `hvpp/hv/vmx/nested/vmx_nested_glue.cpp` | Legacy C Nested VMX bridge, `syle_nested_l1_bank[]`, `vmx_nested_engine_storage`, and `syle_vm_nested_*` wrappers | `vmx::vcpu::nested_ctx` (`hvpp/hv/vmx/vcpu.cpp`) + `krnl/hv_host_nested.cpp` | **Retired** (removed from `hvpp/CMakeLists.txt` and banned by `hv/tests/arch_closure.sh`) |
+| `hvpp/hv/vmx/nested/vmx_nested_types.h` | Internal legacy C struct declarations (`nested_l1_context`, `syle_nested_config`, `syle_nested_ops`) consumed exclusively by `vmx_nested_glue.cpp` | `hvpp/hv/vmx/nested/l2_config.hpp`, `nested_vmx.h`, `nested_ept.h`, and `vmx::vcpu::nested_ctx` | **Retired** (banned by `hv/tests/arch_closure.sh`) |
 
 The per-core registration, selection and transport implementations now live
 beside native session setup in `pcpu.cpp`. The virtual VMCS12 pool, ownership,

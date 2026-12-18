@@ -112,6 +112,7 @@ sh "$root/hv/tests/hv_public_headers.sh"
 # 1. Retired legacy directories/files must not exist.
 for forbidden in \
     hvpp/hv/abi hvpp/hv/host hvpp/hv/hvcpu.cpp hv/runtime hv/experiments hv/core \
+    hvpp/hv/vmx/nested/vmx_nested_glue.cpp hvpp/hv/vmx/nested/vmx_nested_types.h \
     hvpp/vm/ap_instruction_route.h hvpp/vm/bsp_clock.h hvpp/vm/entry_adapters.h \
     hvpp/vm/firmware_routes.def hvpp/vm/l1_latency_monitor.cpp \
     hvpp/vm/legacy_disk_runtime.h hvpp/vm/uefi_control_state.h \

@@ -8,12 +8,12 @@ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
  "$root/hvpp/tests/pci_pt_mapping.cpp" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" -o "$tmp/mapping"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/mapping"
-printf '%s\n' 'PCI passthrough mapping: direct C++20 and C ABI contracts PASS'
+printf '%s\n' 'PCI passthrough mapping: C++20 contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
  -I"$root/include" "$root/hvpp/tests/pci_pt_policy.cpp" "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/policy"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/policy"
-printf '%s\n' 'PCI passthrough policy: direct C++20 and C ABI contracts PASS'
+printf '%s\n' 'PCI passthrough policy: C++20 contracts PASS'
 cat > "$tmp/policy_c11.c" << 'C11_EOF'
 #include "hvpp/pci_pt_policy.h"
 #include <assert.h>
@@ -34,11 +34,12 @@ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -fno-exceptions -fn
  -I"$root/include" -c "$root/hvpp/vmm/devmgr.cpp" -o "$tmp/devmgr_c11.o"
 ${CXX:-c++} -fno-pie -no-pie -fsanitize=address,undefined "$tmp/policy_c11.o" "$tmp/devmgr_c11.o" -o "$tmp/policy_c11"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/policy_c11"
+printf '%s\n' 'PCI passthrough policy: C11 ABI contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
  -I"$root/include" "$root/hvpp/tests/hvdev_pci_contracts.cpp" -o "$tmp/hw"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/hw"
-printf '%s\n' 'PCI passthrough hardware: direct C++20 and C ABI contracts PASS'
+printf '%s\n' 'PCI passthrough hardware: direct C++20 contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
  "$root/hvpp/tests/pt_device.cpp" "$root/hvpp/vm/devices/pt_device.cpp" -o "$tmp/pt_device"

@@ -13,7 +13,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_probe.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_vmx.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/vmx_nested_glue.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/devmgr.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/memmgr.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
