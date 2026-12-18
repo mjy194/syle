@@ -76,7 +76,10 @@ VMfail or the borrowed bool transport's existing rejection sets the legacy
 STEP rejection flag. That compatibility bool cannot report a false subtype;
 the sole-vCPU test transport without a current-reader cannot attest outside
 mutation. No generalized VMCS patch API or automatic recovery/re-entry was
-added.
+added. The VMCS02 clear/load/reselection and the ordered exit-field reads
+are pCPU transport operations. The vCPU still picks the target and restore
+points, owns VMCS02 bookkeeping, confirms L2 entry before reading later
+fields, and alone interprets capture for EPT02 refill or reflection.
 
 The VMX backend has three roles: pCPU, vCPU and EPT. The nested context
 is strictly vCPU-private; its software VMCS12 model, owned EPT02 policy

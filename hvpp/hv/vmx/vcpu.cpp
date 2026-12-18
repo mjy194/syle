@@ -118,7 +118,6 @@ namespace syle {
             constexpr uint32_t kVmcsCr4ReadShadow = 0x6006u;
             constexpr uint32_t kVmcsExitMsrStoreCount = 0x400eu;
             constexpr uint32_t kVmcsEntryMsrLoadCount = 0x4014u;
-            constexpr uint32_t kVmcsExitGuestPhys = 0x2400u;
             constexpr uint32_t kVmcsGuestPat = 0x2804u;
             constexpr uint32_t kVmcsGuestEfer = 0x2806u;
             constexpr uint32_t kVmcsPrimaryControls = 0x4002u;
@@ -126,12 +125,6 @@ namespace syle {
             constexpr uint32_t kVmcsEntryErrCode = 0x4018u;
             constexpr uint32_t kVmcsEntryInsnLen = 0x401au;
             constexpr uint32_t kVmcsSecondaryControls = 0x401eu;
-            constexpr uint32_t kVmcsExitIntrInfo = 0x4404u;
-            constexpr uint32_t kVmcsExitIntrErr = 0x4406u;
-            constexpr uint32_t kVmcsIdtVecInfo = 0x4408u;
-            constexpr uint32_t kVmcsIdtVecErr = 0x440au;
-            constexpr uint32_t kVmcsExitInsnLen = 0x440cu;
-            constexpr uint32_t kVmcsExitInsnInfo = 0x440eu;
             constexpr uint32_t kVmcsGuestEsLimit = 0x4800u;
             constexpr uint32_t kVmcsGuestCsLimit = 0x4802u;
             constexpr uint32_t kVmcsGuestSsLimit = 0x4804u;
@@ -160,8 +153,6 @@ namespace syle {
             constexpr uint32_t kVmcsGuestGsSel = 0x080au;
             constexpr uint32_t kVmcsGuestLdtrSel = 0x080cu;
             constexpr uint32_t kVmcsGuestTrSel = 0x080eu;
-            constexpr uint32_t kVmcsExitQual = 0x6400u;
-            constexpr uint32_t kVmcsExitGuestLinear = 0x640au;
             constexpr uint32_t kVmcsGuestCr0 = 0x6800u;
             constexpr uint32_t kVmcsGuestCr3 = 0x6802u;
             constexpr uint32_t kVmcsGuestCr4 = 0x6804u;
@@ -367,30 +358,22 @@ namespace syle {
                        vmcs_write(ops, 0x6c12u, h.sysenter_eip);
             }
 
-            bool vmcs_read_u64(const pcpu &slot, uint32_t field, uint64_t &out) noexcept {
-                uint64_t v = 0;
-                if (!slot.transport.vmread || !slot.transport.vmread(slot.transport.run_ctx, field, &v))
-                    return false;
-                out = v;
-                return true;
-            }
-
             bool read_seg_from_vmcs(const pcpu &slot, uint32_t sel_f, uint32_t base_f, uint32_t lim_f,
                                     uint32_t ar_f, hv_seg &s, bool strict) noexcept {
                 uint64_t v = 0;
-                if (vmcs_read_u64(slot, sel_f, v))
+                if (slot.read_vmcs(sel_f, v))
                     s.selector = static_cast<uint16_t>(v);
                 else if (strict)
                     return false;
-                if (vmcs_read_u64(slot, base_f, v))
+                if (slot.read_vmcs(base_f, v))
                     s.base = v;
                 else if (strict)
                     return false;
-                if (vmcs_read_u64(slot, lim_f, v))
+                if (slot.read_vmcs(lim_f, v))
                     s.limit = static_cast<uint32_t>(v);
                 else if (strict)
                     return false;
-                if (vmcs_read_u64(slot, ar_f, v))
+                if (slot.read_vmcs(ar_f, v))
                     s.attr = static_cast<uint32_t>(v);
                 else if (strict)
                     return false;
@@ -401,7 +384,7 @@ namespace syle {
                                     bool *fresh_progress = nullptr) noexcept {
                 if (fresh_progress)
                     *fresh_progress = false;
-                if (!slot.transport.vmread)
+                if (!slot.has_vmcs_reader())
                     return !strict;
                 hv_gprs gprs = cpu.gprs;
                 hv_sregs sregs = cpu.sregs;
@@ -415,7 +398,7 @@ namespace syle {
                 bool got_sec = false;
 
                 auto rd = [&](uint32_t field, uint64_t &out) noexcept -> bool {
-                    return vmcs_read_u64(slot, field, out);
+                    return slot.read_vmcs(field, out);
                 };
                 uint64_t v = 0;
                 const bool got_rip = rd(kVmcsGuestRip, v);
@@ -974,12 +957,12 @@ namespace syle {
 
         bool vcpu::vmclear_call_fn(void *raw) noexcept {
             auto *cpu = static_cast<vcpu *>(raw);
-            if (!cpu || !cpu->remote_call.sess || !cpu->remote_call.sess->owner.vmclear)
+            if (!cpu || !cpu->remote_call.sess || !pcpu::can_clear_vmcs(*cpu->remote_call.sess))
                 return false;
             if (!cpu->remote_call.skip_snapshot &&
                 cpu->remote_call.vmcs_pa == cpu->vmcs_pa && !cpu->nested_l2_active()) {
                 auto *slot = pcpu::registered(cpu->pcpu_id);
-                if (!slot || !slot->transport.vmread ||
+                if (!slot || !slot->has_vmcs_reader() ||
                     cpu->ensure_current_vmcs(*slot) != hv_status::ok ||
                     !snapshot_live_vmcs(*slot, *cpu, true)) {
                     cpu->remote_call.snapshot_failed = true;
@@ -987,8 +970,8 @@ namespace syle {
                 }
                 sync_gprs_from_native(cpu->gprs, cpu->native_gpr);
             }
-            return cpu->remote_call.sess->owner.vmclear(cpu->remote_call.sess->owner.context,
-                                                        cpu->remote_call.vmcs_pa);
+            const auto *core = pcpu::registered(static_cast<int32_t>(cpu->remote_call.pcpu_id));
+            return pcpu::clear_vmcs(core, *cpu->remote_call.sess, cpu->remote_call.vmcs_pa);
         }
 
         bool vcpu::bind_call_fn(void *raw) noexcept {
@@ -1056,28 +1039,25 @@ namespace syle {
                 return false;
             auto *sess = cpu->remote_call.sess;
             const uint64_t l2_pa = cpu->remote_call.vmcs_pa;
-            if (!sess->cpu.active || !l2_pa || !sess->owner.vmclear || !sess->owner.vmptrld ||
+            if (!sess->cpu.active || !l2_pa || !pcpu::can_stage_vmcs(*sess) ||
                 cpu->remote_call.pcpu_id >= backend::kMaxPcpus)
                 return false;
             auto &owner = cpu->_nested;
             auto &l2s = owner._sync[cpu->remote_call.pcpu_id];
             const auto &cfg = l2s.cfg;
             auto *slot = pcpu::registered(static_cast<int32_t>(cpu->remote_call.pcpu_id));
-            const uint64_t prev_pa = (slot && slot->transport.current_vmcs && slot->transport.run_ctx)
-                                         ? slot->transport.current_vmcs(slot->transport.run_ctx)
-                                         : 0u;
+            const uint64_t prev_pa = slot ? slot->selected_vmcs_for_sync() : 0u;
             if (l2_pa != owner._cleared_pa) {
-                if (!sess->owner.vmclear(sess->owner.context, l2_pa))
+                if (!pcpu::clear_vmcs(slot, *sess, l2_pa))
                     return false;
                 owner._cleared_pa = l2_pa;
                 owner._launched = false;
             }
             if (prev_pa != 0u && prev_pa != l2_pa) {
-                if (!slot->transport.switch_vmcs ||
-                    !slot->transport.switch_vmcs(slot->transport.run_ctx, prev_pa, l2_pa))
+                if (!slot->switch_vmcs(prev_pa, l2_pa))
                     return false;
             } else {
-                if (!sess->owner.vmptrld(sess->owner.context, l2_pa))
+                if (!pcpu::select_vmcs(slot, *sess, l2_pa))
                     return false;
             }
             owner._hardware_pa = l2_pa;
@@ -1110,14 +1090,14 @@ namespace syle {
                 (l1_ept && existing_e02 != nullptr &&
                  (existing_e02->tree.poisoned || existing_e02->eptp12 != cfg.eptp));
             if (need_detach && !vmcs_write(ops, kVmcsEptp, cpu->eptp)) {
-                if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
-                    (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
+                if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->can_switch_vmcs())
+                    (void)slot->switch_vmcs(l2_pa, prev_pa);
                 return false;
             }
             if (l1_ept) {
                 if (!cpu->ensure_ept02(cfg.eptp)) {
-                    if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
-                        (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
+                    if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->can_switch_vmcs())
+                        (void)slot->switch_vmcs(l2_pa, prev_pa);
                     return false;
                 }
                 auto *e02 = owner.ept02_on(cpu->pcpu_id);
@@ -1125,8 +1105,8 @@ namespace syle {
                     return false;
                 eptp = e02->tree.eptp;
             } else if (!cpu->destroy_ept02()) {
-                if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->transport.switch_vmcs)
-                    (void)slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, prev_pa);
+                if (prev_pa != 0u && prev_pa != l2_pa && slot && slot->can_switch_vmcs())
+                    (void)slot->switch_vmcs(l2_pa, prev_pa);
                 return false;
             }
             const uint64_t cr0_shadow =
@@ -1156,13 +1136,13 @@ namespace syle {
                 write_msr_swap_to_vmcs(ops, *cpu);
             if (ok && cfg.has_controls && slot) {
                 uint64_t cur_pri = 0u, cur_sec = 0u;
-                if (vmcs_read_u64(*slot, kVmcsPrimaryControls, cur_pri)) {
+                if (slot->read_vmcs(kVmcsPrimaryControls, cur_pri)) {
                     const uint32_t merged_pri = adjust_vmx_control(
                         ops, kMsrVmxProcbasedCtls, kMsrVmxTrueProcbasedCtls,
                         static_cast<uint32_t>(cur_pri) | cfg.proc_controls);
                     ok = vmcs_write(ops, kVmcsPrimaryControls, merged_pri);
                 }
-                if (ok && vmcs_read_u64(*slot, kVmcsSecondaryControls, cur_sec)) {
+                if (ok && slot->read_vmcs(kVmcsSecondaryControls, cur_sec)) {
                     const uint32_t merged_sec = adjust_vmx_control(
                         ops, kMsrVmxProcbasedCtls2, kMsrVmxProcbasedCtls2,
                         static_cast<uint32_t>(cur_sec) | cfg.proc_controls2);
@@ -1184,9 +1164,9 @@ namespace syle {
                 (prev_pa != 0u) ? prev_pa : ((!cpu->vmcs_cleared) ? cpu->vmcs_pa : 0u);
             if (restore_pa != 0u && restore_pa != l2_pa) {
                 const bool restored =
-                    (prev_pa != 0u && slot && slot->transport.switch_vmcs)
-                        ? slot->transport.switch_vmcs(slot->transport.run_ctx, l2_pa, restore_pa)
-                        : sess->owner.vmptrld(sess->owner.context, restore_pa);
+                    (prev_pa != 0u && slot && slot->can_switch_vmcs())
+                        ? slot->switch_vmcs(l2_pa, restore_pa)
+                        : pcpu::select_vmcs(slot, *sess, restore_pa);
                 if (!restored) {
                     cpu->remote_call.vmcs_active_on_fail = true;
                     return false;
@@ -1889,7 +1869,7 @@ namespace syle {
             uint64_t v = 0u;
             bool cap_ok = true;
             auto rd_u64 = [&](uint32_t fld, uint64_t &dst) noexcept {
-                if (!vmcs_read_u64(core, fld, v)) { cap_ok = false; return; }
+                if (!core.read_vmcs(fld, v)) { cap_ok = false; return; }
                 dst = v;
             };
             rd_u64(kVmcsGuestRip, l2s.captured_gprs.rip);
@@ -1901,16 +1881,16 @@ namespace syle {
             rd_u64(kVmcsGuestEfer, l2s.captured_sregs.efer);
             rd_u64(kVmcsGuestDr7, l2s.captured_sregs.dr7);
             rd_u64(kVmcsGuestGdtrBase, l2s.captured_sregs.gdt_base);
-            if (vmcs_read_u64(core, kVmcsGuestGdtrLimit, v))
+            if (core.read_vmcs(kVmcsGuestGdtrLimit, v))
                 l2s.captured_sregs.gdt_limit = static_cast<uint16_t>(v);
             else
                 cap_ok = false;
             rd_u64(kVmcsGuestIdtrBase, l2s.captured_sregs.idt_base);
-            if (vmcs_read_u64(core, kVmcsGuestIdtrLimit, v))
+            if (core.read_vmcs(kVmcsGuestIdtrLimit, v))
                 l2s.captured_sregs.idt_limit = static_cast<uint16_t>(v);
             else
                 cap_ok = false;
-            if (vmcs_read_u64(core, kVmcsGuestSysenterCs, v))
+            if (core.read_vmcs(kVmcsGuestSysenterCs, v))
                 l2s.captured_sregs.sysenter_cs = static_cast<uint32_t>(v);
             else
                 cap_ok = false;
@@ -1932,11 +1912,11 @@ namespace syle {
                                          kVmcsGuestLdtrAr, l2s.captured_sregs.ldtr, true);
             cap_ok &= read_seg_from_vmcs(core, kVmcsGuestTrSel, kVmcsGuestTrBase, kVmcsGuestTrLimit,
                                          kVmcsGuestTrAr, l2s.captured_sregs.tr, true);
-            if (vmcs_read_u64(core, kVmcsGuestActivityState, v))
+            if (core.read_vmcs(kVmcsGuestActivityState, v))
                 l2s.captured_activity = static_cast<uint32_t>(v);
             else
                 cap_ok = false;
-            if (vmcs_read_u64(core, kVmcsGuestInterruptibility, v))
+            if (core.read_vmcs(kVmcsGuestInterruptibility, v))
                 l2s.captured_interruptibility = static_cast<uint32_t>(v);
             else
                 cap_ok = false;
@@ -2378,12 +2358,12 @@ namespace syle {
                 const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
-                if (!slot->transport.vmread)
+                if (!slot->has_vmcs_reader())
                     return hv_status::unsupported;
                 uint64_t live_pri = 0u;
                 uint64_t live_sec = 0u;
-                if (!vmcs_read_u64(*slot, kVmcsPrimaryControls, live_pri) ||
-                    !vmcs_read_u64(*slot, kVmcsSecondaryControls, live_sec))
+                if (!slot->read_vmcs(kVmcsPrimaryControls, live_pri) ||
+                    !slot->read_vmcs(kVmcsSecondaryControls, live_sec))
                     return hv_status::hw_fault;
                 const uint32_t orig_pri = static_cast<uint32_t>(live_pri);
                 const uint32_t orig_sec = static_cast<uint32_t>(live_sec);
@@ -2451,10 +2431,10 @@ namespace syle {
                 const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)
                     return sw;
-                if (!slot->transport.vmread)
+                if (!slot->has_vmcs_reader())
                     return hv_status::unsupported;
                 uint64_t live_pri = 0u;
-                if (!vmcs_read_u64(*slot, kVmcsPrimaryControls, live_pri))
+                if (!slot->read_vmcs(kVmcsPrimaryControls, live_pri))
                     return hv_status::hw_fault;
                 uint32_t primary = static_cast<uint32_t>(live_pri) | (UINT32_C(1) << 31);
                 if (enable)
@@ -2465,7 +2445,7 @@ namespace syle {
                     return hv_status::hw_fault;
                 cpu.raw_primary_controls = primary;
                 uint64_t live_sec = 0u;
-                if (vmcs_read_u64(*slot, kVmcsSecondaryControls, live_sec)) {
+                if (slot->read_vmcs(kVmcsSecondaryControls, live_sec)) {
                     cpu.raw_secondary_controls = static_cast<uint32_t>(live_sec);
                     cpu.has_raw_controls = true;
                 }
@@ -2504,7 +2484,7 @@ namespace syle {
             const bool has_direct_enter = slot && slot->transport.enter != nullptr && !use_override;
             const bool has_native_enter =
                 slot && (use_override || slot->transport.enter_native != nullptr) && cpu.native_ctx != nullptr;
-            if (!slot || !slot->transport.vmread || (!has_direct_enter && !has_native_enter))
+            if (!slot || !slot->has_vmcs_reader() || (!has_direct_enter && !has_native_enter))
                 return hv_status::unsupported;
             const bool use_xstate = slot->transport.xstate_save != nullptr && slot->transport.xstate_load != nullptr;
             const bool use_msr = slot->transport.read_msr != nullptr && slot->transport.write_msr != nullptr;
@@ -2595,15 +2575,7 @@ namespace syle {
                 }
             }
             uint64_t raw_reason = 0;
-            uint64_t qual = 0;
-            uint64_t insn_len = 0;
-            uint64_t insn_info = 0;
-            uint64_t guest_linear = 0;
-            uint64_t guest_phys = 0;
-            uint64_t exit_intr_info = 0;
-            uint64_t exit_intr_err = 0;
-            uint64_t idt_vec_info = 0;
-            uint64_t idt_vec_err = 0;
+            pcpu::exit_fields fields{};
             uint32_t valid_fields = 0;
             {
                 const auto entry = slot->enter(current, cpu.native_ctx, use_override ? enter_override : nullptr);
@@ -2684,67 +2656,45 @@ namespace syle {
                 // EPT02 refill or any later exit processing can hide this turn.
                 if (_nested.active() && !vmentry_failed && !_nested.confirm_hardware_entry())
                     return hv_status::hw_fault;
-                if (!slot->transport.vmread(slot->transport.run_ctx, kVmcsExitQual, &qual) ||
-                    !slot->transport.vmread(slot->transport.run_ctx, kVmcsExitInsnLen, &insn_len))
+                if (!slot->read_exit_fields(fields))
                     return hv_status::hw_fault;
-                valid_fields |= kHvExitValidQual | kHvExitValidInsnLen;
-                const bool has_insn_info =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsExitInsnInfo, &insn_info);
-                if (has_insn_info)
-                    valid_fields |= kHvExitValidInsnInfo;
-                const bool has_guest_linear =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsExitGuestLinear, &guest_linear);
-                if (has_guest_linear)
-                    valid_fields |= kHvExitValidGuestLinear;
-                const bool has_guest_phys =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsExitGuestPhys, &guest_phys);
-                if (has_guest_phys)
-                    valid_fields |= kHvExitValidGuestPhys;
-                const bool has_intr_info =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsExitIntrInfo, &exit_intr_info);
-                if (has_intr_info)
-                    valid_fields |= kHvExitValidIntrInfo;
-                const bool has_intr_err =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsExitIntrErr, &exit_intr_err);
-                if (has_intr_err)
-                    valid_fields |= kHvExitValidIntrErr;
-                const bool has_idt_vec_info =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsIdtVecInfo, &idt_vec_info);
-                if (has_idt_vec_info)
-                    valid_fields |= kHvExitValidIdtVecInfo;
-                const bool has_idt_vec_err =
-                    slot->transport.vmread(slot->transport.run_ctx, kVmcsIdtVecErr, &idt_vec_err);
-                if (has_idt_vec_err)
-                    valid_fields |= kHvExitValidIdtVecErr;
+                valid_fields |= fields.valid;
+                const bool has_insn_info = (fields.valid & kHvExitValidInsnInfo) != 0u;
+                const bool has_guest_linear = (fields.valid & kHvExitValidGuestLinear) != 0u;
+                const bool has_guest_phys = (fields.valid & kHvExitValidGuestPhys) != 0u;
+                const bool has_intr_info = (fields.valid & kHvExitValidIntrInfo) != 0u;
+                const bool has_intr_err = (fields.valid & kHvExitValidIntrErr) != 0u;
+                const bool has_idt_vec_info = (fields.valid & kHvExitValidIdtVecInfo) != 0u;
+                const bool has_idt_vec_err = (fields.valid & kHvExitValidIdtVecErr) != 0u;
                 const uint32_t exit_basic_reason = static_cast<uint32_t>(raw_reason & 0xffffu);
                 if (!has_insn_info &&
                     ((exit_basic_reason >= 18u && exit_basic_reason <= 27u) ||
                      exit_basic_reason == 50u || exit_basic_reason == 53u ||
-                     (exit_basic_reason == 30u && (qual & 16u) != 0u))) {
+                     (exit_basic_reason == 30u && (fields.qual & 16u) != 0u))) {
                     return hv_status::hw_fault;
                 }
-                if (!has_guest_linear && exit_basic_reason == 30u && (qual & 16u) != 0u)
+                if (!has_guest_linear && exit_basic_reason == 30u && (fields.qual & 16u) != 0u)
                     return hv_status::hw_fault;
                 if ((exit_basic_reason == 48u || exit_basic_reason == 49u) && !has_guest_phys)
                     return hv_status::hw_fault;
-                if (exit_basic_reason == 48u && (qual & (UINT64_C(1) << 7)) != 0u && !has_guest_linear)
+                if (exit_basic_reason == 48u && (fields.qual & (UINT64_C(1) << 7)) != 0u && !has_guest_linear)
                     return hv_status::hw_fault;
                 if (cpu._nested._active && !vmentry_failed) {
                     if (!has_intr_info || !has_idt_vec_info)
                         return hv_status::hw_fault;
-                    if ((exit_intr_info & (UINT64_C(1) << 31)) != 0u &&
-                        (exit_intr_info & (UINT64_C(1) << 11)) != 0u && !has_intr_err)
+                    if ((fields.intr_info & (UINT64_C(1) << 31)) != 0u &&
+                        (fields.intr_info & (UINT64_C(1) << 11)) != 0u && !has_intr_err)
                         return hv_status::hw_fault;
-                    if ((idt_vec_info & (UINT64_C(1) << 31)) != 0u &&
-                        (idt_vec_info & (UINT64_C(1) << 11)) != 0u && !has_idt_vec_err)
+                    if ((fields.idt_info & (UINT64_C(1) << 31)) != 0u &&
+                        (fields.idt_info & (UINT64_C(1) << 11)) != 0u && !has_idt_vec_err)
                         return hv_status::hw_fault;
                 }
                 if (cpu._nested._active && !vmentry_failed &&
                     (exit_basic_reason == 48u || exit_basic_reason == 49u) &&
-                    refill_ept02(permit, qual, guest_phys)) {
+                    refill_ept02(permit, fields.qual, fields.guest_phys)) {
                     out_exit = {};
                     out_exit.reason = exit_reason::none;
-                    out_exit.guest_phys = guest_phys;
+                    out_exit.guest_phys = fields.guest_phys;
                     out_exit.valid_fields = kHvExitValidGuestPhys;
                     return hv_status::ok;
                 }
@@ -2755,7 +2705,7 @@ namespace syle {
                     // Only the normal native entry contract saves the current
                     // accumulator into native_gpr, and a weak VMCS snapshot
                     // succeeding alone is not proof that RIP was read.
-                    if (!vmentry_failed && exit_basic_reason == 30u && (qual & 16u) == 0u &&
+                    if (!vmentry_failed && exit_basic_reason == 30u && (fields.qual & 16u) == 0u &&
                         has_native_enter && !has_direct_enter && !use_override && cpu.native_gpr &&
                         snapped && fresh_progress)
                         valid_fields |= kHvExitValidScalarPioRegs;
@@ -2765,16 +2715,16 @@ namespace syle {
             }
 
             out_exit.reason = to_exit_reason(raw_reason);
-            out_exit.qual = qual;
-            out_exit.insn_len = static_cast<uint32_t>(insn_len);
-            out_exit.insn_info = static_cast<uint32_t>(insn_info);
-            out_exit.guest_linear = guest_linear;
-            out_exit.guest_phys = guest_phys;
+            out_exit.qual = fields.qual;
+            out_exit.insn_len = static_cast<uint32_t>(fields.insn_len);
+            out_exit.insn_info = static_cast<uint32_t>(fields.insn_info);
+            out_exit.guest_linear = fields.guest_linear;
+            out_exit.guest_phys = fields.guest_phys;
             out_exit.raw_reason = static_cast<uint32_t>(raw_reason);
-            out_exit.exit_intr_info = static_cast<uint32_t>(exit_intr_info);
-            out_exit.exit_intr_err = static_cast<uint32_t>(exit_intr_err);
-            out_exit.idt_vec_info = static_cast<uint32_t>(idt_vec_info);
-            out_exit.idt_vec_err = static_cast<uint32_t>(idt_vec_err);
+            out_exit.exit_intr_info = static_cast<uint32_t>(fields.intr_info);
+            out_exit.exit_intr_err = static_cast<uint32_t>(fields.intr_err);
+            out_exit.idt_vec_info = static_cast<uint32_t>(fields.idt_info);
+            out_exit.idt_vec_err = static_cast<uint32_t>(fields.idt_err);
             out_exit.valid_fields = valid_fields;
             if (!cpu._nested._active)
                 out_exit.translated_data_kind = translated_ept_data(out_exit);

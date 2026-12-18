@@ -61,6 +61,10 @@ namespace syle::vmx {
             // Typed event-field group, also used by the context rebinding
             // code after it has selected its VMCS. Not an arbitrary patch API.
             static bool put_event(const lvh_ops &, const hv_event &) noexcept;
+            // Core-bound hardware read. Keep destination unchanged on a failed
+            // read, including for callers taking weak register snapshots.
+            bool read_vmcs(uint32_t field, uint64_t &out) const noexcept;
+            bool has_vmcs_reader() const noexcept { return transport.vmread != nullptr; }
             // Enter/leave VMX operation and select VMCSs on this physical CPU.
             // The resident caller / vcpu's checked dispatch pins execution.
             hv_status enable() noexcept;
@@ -137,6 +141,24 @@ namespace syle::vmx {
             bool prepare(vmcs_ref &ref, const hv_event *event) const noexcept;
             entry_ret enter(vmcs_ref &ref, void *native, bool (*override_enter)(void *)) const noexcept;
             exit_ret read_exit(uint64_t &raw) const noexcept;
+            struct exit_fields {
+                    uint64_t qual{}, insn_len{}, insn_info{}, guest_linear{}, guest_phys{};
+                    uint64_t intr_info{}, intr_err{}, idt_info{}, idt_err{};
+                    uint32_t valid{};
+            };
+            bool read_exit_fields(exit_fields &) const noexcept;
+
+            // Existing on-core sync/clear callers supply a pinned session.
+            // vCPU chooses which page and when to restore; these primitives
+            // execute only the specific hardware operation requested.
+            static bool can_clear_vmcs(const lvh_context &) noexcept;
+            static bool can_stage_vmcs(const lvh_context &) noexcept;
+            static bool clear_vmcs(const pcpu *, lvh_context &, uint64_t pa) noexcept;
+            static bool select_vmcs(const pcpu *, lvh_context &, uint64_t pa) noexcept;
+            uint64_t selected_vmcs_for_sync() const noexcept;
+            bool can_switch_vmcs() const noexcept { return transport.switch_vmcs != nullptr; }
+            bool switch_vmcs(uint64_t from_pa, uint64_t to_pa) const noexcept;
+            void invalidate_current() const noexcept;
             [[nodiscard]] uint64_t xstate_cap() const noexcept;
             // With an output, atomically pin a successfully admitted session.
             hv_status admit_binding(uint64_t required_xstate, lvh_context **pinned) noexcept;

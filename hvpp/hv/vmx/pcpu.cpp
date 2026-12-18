@@ -191,6 +191,48 @@ namespace syle::vmx {
     }
 
 
+    bool pcpu::can_clear_vmcs(const lvh_context &state) noexcept {
+        return state.owner.vmclear != nullptr;
+    }
+
+    bool pcpu::can_stage_vmcs(const lvh_context &state) noexcept {
+        return can_clear_vmcs(state) && state.owner.vmptrld != nullptr;
+    }
+
+    void pcpu::invalidate_current() const noexcept {
+        __atomic_add_fetch(&_load_id, 1u, __ATOMIC_RELAXED);
+    }
+
+    bool pcpu::clear_vmcs(const pcpu *core, lvh_context &state, uint64_t pa) noexcept {
+        const auto &ops = state.owner;
+        if (!ops.vmclear)
+            return false;
+        if (core)
+            core->invalidate_current();
+        return ops.vmclear(ops.context, pa);
+    }
+
+    bool pcpu::select_vmcs(const pcpu *core, lvh_context &state, uint64_t pa) noexcept {
+        const auto &ops = state.owner;
+        if (!ops.vmptrld)
+            return false;
+        if (core)
+            core->invalidate_current();
+        return ops.vmptrld(ops.context, pa);
+    }
+
+    uint64_t pcpu::selected_vmcs_for_sync() const noexcept {
+        return transport.current_vmcs && transport.run_ctx
+            ? transport.current_vmcs(transport.run_ctx) : 0u;
+    }
+
+    bool pcpu::switch_vmcs(uint64_t from_pa, uint64_t to_pa) const noexcept {
+        if (!transport.switch_vmcs)
+            return false;
+        invalidate_current();
+        return transport.switch_vmcs(transport.run_ctx, from_pa, to_pa);
+    }
+
     hv_status pcpu::load_vmcs(uint64_t target_pa, bool &changed, vmcs_ref *ref) const noexcept {
         changed = false;
         const uint64_t load_id = __atomic_add_fetch(&_load_id, 1u, __ATOMIC_RELAXED);
@@ -227,6 +269,15 @@ namespace syle::vmx {
         constexpr uint32_t kVmcsEntryErrCode = 0x4018u;
         constexpr uint32_t kVmcsEntryInsnLen = 0x401au;
         constexpr uint32_t kVmcsExitReason = 0x4402u;
+        constexpr uint32_t kVmcsExitQual = 0x6400u;
+        constexpr uint32_t kVmcsExitInsnLen = 0x440cu;
+        constexpr uint32_t kVmcsExitInsnInfo = 0x440eu;
+        constexpr uint32_t kVmcsExitGuestLinear = 0x640au;
+        constexpr uint32_t kVmcsExitGuestPhys = 0x2400u;
+        constexpr uint32_t kVmcsExitIntrInfo = 0x4404u;
+        constexpr uint32_t kVmcsExitIntrErr = 0x4406u;
+        constexpr uint32_t kVmcsIdtVecInfo = 0x4408u;
+        constexpr uint32_t kVmcsIdtVecErr = 0x440au;
         // vmx_entry.S status protocol; the frame is also used by the ordinary
         // host wrapper before the assembly transfer.
         constexpr uint32_t kNativeVmfail = 0u;
@@ -303,10 +354,39 @@ namespace syle::vmx {
         return entry_ret::rejected;
     }
 
+    bool pcpu::read_vmcs(uint32_t field, uint64_t &out) const noexcept {
+        uint64_t value = 0u;
+        if (!transport.vmread || !transport.vmread(transport.run_ctx, field, &value))
+            return false;
+        out = value;
+        return true;
+    }
+
     pcpu::exit_ret pcpu::read_exit(uint64_t &raw) const noexcept {
         if (!transport.vmread || !transport.vmread(transport.run_ctx, kVmcsExitReason, &raw))
             return exit_ret::read_fault;
         return (raw & UINT64_C(0x80000000)) != 0u ? exit_ret::entry_failure : exit_ret::guest_exit;
+    }
+
+    bool pcpu::read_exit_fields(exit_fields &out) const noexcept {
+        out = {};
+        if (!transport.vmread ||
+            !transport.vmread(transport.run_ctx, kVmcsExitQual, &out.qual) ||
+            !transport.vmread(transport.run_ctx, kVmcsExitInsnLen, &out.insn_len))
+            return false;
+        out.valid = kHvExitValidQual | kHvExitValidInsnLen;
+        const auto read_optional = [&](uint32_t field, uint64_t &dest, uint32_t bit) noexcept {
+            if (transport.vmread(transport.run_ctx, field, &dest))
+                out.valid |= bit;
+        };
+        read_optional(kVmcsExitInsnInfo, out.insn_info, kHvExitValidInsnInfo);
+        read_optional(kVmcsExitGuestLinear, out.guest_linear, kHvExitValidGuestLinear);
+        read_optional(kVmcsExitGuestPhys, out.guest_phys, kHvExitValidGuestPhys);
+        read_optional(kVmcsExitIntrInfo, out.intr_info, kHvExitValidIntrInfo);
+        read_optional(kVmcsExitIntrErr, out.intr_err, kHvExitValidIntrErr);
+        read_optional(kVmcsIdtVecInfo, out.idt_info, kHvExitValidIdtVecInfo);
+        read_optional(kVmcsIdtVecErr, out.idt_err, kHvExitValidIdtVecErr);
+        return true;
     }
 
     hv_status backend::register_pcpu(uint32_t id, const pcpu_transport &transport) noexcept {
