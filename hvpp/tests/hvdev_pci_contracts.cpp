@@ -112,6 +112,23 @@ int main() {
     assert(msix_tbl[4] == 0xfee03000u && msix_tbl[6] == 0x51u && msix_tbl[7] == 0u);
     assert(((qcfg.dwords[0x60 / 4] >> 16) & 0xffffu) == 0x8003u);
 
+    // Shrinking irq_count re-masks trailing physical vectors; oversized irq_count clamps to phys_msix_count.
+    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 4u, msix_tbl, 3u, 0x50u, 1u, 0x1u, 0x8000u, false);
+    assert(msix_tbl[3] == 0u && msix_tbl[7] == 1u && msix_tbl[11] == 1u && msix_tbl[15] == 1u);
+    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0x7ffu) == 3u);
+    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 2u, msix_tbl, 3u, 0x60u, 9u, 0xfu, 0x8000u, false);
+    assert(msix_tbl[2] == 0x60u && msix_tbl[6] == 0x61u && msix_tbl[10] != 0x62u);
+    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0x7ffu) == 1u);
+    // A physical table with no currently assigned IRQs must mask every vector while retaining its size.
+    qcfg.dwords[0x60 / 4] = 0x80037011u;
+    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 4u, msix_tbl, 3u, 0x70u, 0u, 0xfu, 0x8000u, false);
+    assert(msix_tbl[3] == 1u && msix_tbl[7] == 1u && msix_tbl[11] == 1u && msix_tbl[15] == 1u);
+    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0x7ffu) == 3u);
+    // A zero physical table skips MSI-X table writes and avoids control-field underflow.
+    qcfg.dwords[0x60 / 4] = 0x80037011u;
+    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 0u, msix_tbl, 3u, 0x70u, 2u, 0x3u, 0x8000u, false);
+    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0xffffu) == 0xc003u);
+
     sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0u, 0u, nullptr, 5u, 0x54u, 1u, 0u, 0u, true);
     assert(qcfg.dwords[0x54 / 4] == 0xfee05000u && qcfg.dwords[0x58 / 4] == 0u);
     assert((qcfg.dwords[0x5c / 4] & 0xffffu) == 0x54u);
@@ -163,6 +180,9 @@ int main() {
 
     // hvdev::configure_msix programs high/low address, data, and final mask cleanly.
     hvdev pt_dev{};
+    assert(pt_dev.attach(pci_bdf{1, 0, 2, 0}, bops) == hv_status::unsupported);
+    assert(pt_dev.attach(pci_bdf{1, 0, 2, 0}, bops, 0u, 0x60u) == hv_status::unsupported);
+    assert(pt_dev.probe(pci_bdf{1, 0, 2, 0}, bops) == hv_status::unsupported);
     assert(pt_dev.probe(pci_bdf{0, 0, 2, 0}, bops) == hv_status::ok);
     assert(pt_dev.configure_msix(msix_tbl, 2u, 0x00000001fee04000ull, 0x4068u, false) == hv_status::ok);
     assert(msix_tbl[8] == 0xfee04000u && msix_tbl[9] == 1u && msix_tbl[10] == 0x4068u && msix_tbl[11] == 0u);

@@ -773,14 +773,18 @@ namespace syle {
                     }
                     if (pa == 0)
                         return hv_status::no_memory;
-                    if ((pa & 4095u) != 0) {
+                    if ((pa & 4095u) != 0 || va == nullptr) {
                         cpu.msr_swap_pa = pa;
                         cpu.msr_swap_va = va;
                         cpu.msr_swap_allocated_via_host_pages = via_host_pages;
-                        (void)release_msr_swap_page(cpu, &sess);
-                        cpu.msr_swap_pa = 0;
-                        cpu.msr_swap_va = nullptr;
-                        cpu.msr_swap_allocated_via_host_pages = false;
+                        if (!release_msr_swap_page(cpu, &sess)) {
+                            cpu.msr_swap_owner_pcpu = static_cast<int32_t>(pcpu_id);
+                            sess.quarantined = true;
+                        } else {
+                            cpu.msr_swap_pa = 0;
+                            cpu.msr_swap_va = nullptr;
+                            cpu.msr_swap_allocated_via_host_pages = false;
+                        }
                         return hv_status::hw_fault;
                     }
                     cpu.msr_swap_pa = pa;
@@ -1194,6 +1198,7 @@ namespace syle {
             cpu.vmcs_active_pcpu = -1;
             cpu.unconfirmed_pcpu = -1;
             cpu.msr_swap_owner_pcpu = -1;
+            cpu.msr_bitmap_owner_pcpu = -1;
             cpu.next_call_token = 1u;
             cpu.xstate_required_mask = kHvXstateCapXcr0;
             init_default_xstate(cpu.xstate);
@@ -1204,6 +1209,13 @@ namespace syle {
 
         hv_status vcpu::destroy() noexcept {
             auto &cpu = *this;
+            const int32_t page_owner_pcpu =
+                cpu.msr_swap_pa != 0u ? cpu.msr_swap_owner_pcpu
+                                      : (cpu.msr_bitmap_pa != 0u ? cpu.msr_bitmap_owner_pcpu : cpu.vmcs_owner_pcpu);
+            const bool page_quarantine_cleanup =
+                (cpu.vmcs_pa != 0u && cpu.vmcs_owner_pcpu == page_owner_pcpu) ||
+                (cpu.msr_swap_pa != 0u && cpu.msr_swap_owner_pcpu == page_owner_pcpu) ||
+                (cpu.msr_bitmap_pa != 0u && cpu.msr_bitmap_owner_pcpu == page_owner_pcpu);
             if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
             if (!check_unconfirmed_retired(cpu))
@@ -1284,6 +1296,12 @@ namespace syle {
                 cpu.vmcs_allocated_via_host_pages = false;
                 cpu.vmcs_owner_pcpu = -1;
             }
+            if (page_quarantine_cleanup && page_owner_pcpu >= 0) {
+                auto *owner_slot = pcpu::registered(static_cast<uint32_t>(page_owner_pcpu));
+                if (owner_slot && !owner_slot->permanent_quarantine &&
+                    __atomic_load_n(&owner_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u)
+                    owner_slot->transport.session->quarantined = false;
+            }
             _ept_link.detach(cpu.eptp);
             _nested.release_vmcs12();
             cpu = {};
@@ -1292,6 +1310,7 @@ namespace syle {
             cpu.vmcs_active_pcpu = -1;
             cpu.unconfirmed_pcpu = -1;
             cpu.msr_swap_owner_pcpu = -1;
+            cpu.msr_bitmap_owner_pcpu = -1;
             cpu.next_call_token = 1u;
             return hv_status::ok;
         }
@@ -1473,7 +1492,13 @@ namespace syle {
             if (!slot)
                 return hv_status::unsupported;
             auto &sess = *slot->transport.session;
-            if (!sess.cpu.active || (sess.quarantined && cpu.vmcs_active_pcpu != cpu.pcpu_id))
+            const bool page_cleanup_quarantine =
+                skip_snapshot &&
+                ((cpu.vmcs_pa != 0u && cpu.vmcs_owner_pcpu == cpu.pcpu_id) ||
+                 (cpu.msr_swap_pa != 0u && cpu.msr_swap_owner_pcpu == cpu.pcpu_id) ||
+                 (cpu.msr_bitmap_pa != 0u && cpu.msr_bitmap_owner_pcpu == cpu.pcpu_id));
+            if (!sess.cpu.active ||
+                (sess.quarantined && cpu.vmcs_active_pcpu != cpu.pcpu_id && !page_cleanup_quarantine))
                 return hv_status::invalid_state;
 
             if (cpu._nested._hardware_pa != 0u) {

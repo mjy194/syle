@@ -230,8 +230,6 @@ namespace syle {
         const auto st = _managed.init(_managed_slot, phys_addr_bits, tables, ctrl, root_pa, root_token);
         if (st != hv_status::ok)
             return st;
-        _root_pa = root_pa;
-        _root_token = root_token;
         ++_stage2_generation;
         out_root_token = root_token;
         return hv_status::ok;
@@ -267,12 +265,7 @@ namespace syle {
             return hv_status::invalid_state;
         if (_active_vcpus != 0)
             return hv_status::busy;
-        const auto st = _managed.close(_managed_slot);
-        if (st == hv_status::ok) {
-            _root_pa = 0;
-            _root_token = 0;
-        }
-        return st;
+        return _managed.close(_managed_slot);
     }
 
     hv_status hvm::hvmem::release_managed(hv &host) noexcept {
@@ -297,8 +290,6 @@ namespace syle {
         _managed_slot = kInvalidManagedSlot;
         _owner_id = 0;
         _owner_epoch = 0;
-        _root_pa = 0;
-        _root_token = 0;
         _stage2_quarantined = false;
         host.release_stage2_root();
         return hv_status::ok;

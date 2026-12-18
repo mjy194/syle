@@ -382,10 +382,11 @@ namespace {
         syle::hv_sregs sregs{};
         sregs.cr0 = 0x80050033ull;
         sregs.cr3 = 0x100000ull;
+        sregs.tr.attr = 0x10000u;
         assert(cpu0->set_sregs(sregs) == syle::hv_status::ok);
         syle::hv_sregs got_sregs{};
         assert(cpu0->get_sregs(got_sregs) == syle::hv_status::ok);
-        assert(got_sregs.cr0 == 0x80050033ull && got_sregs.cr3 == 0x100000ull);
+        assert(got_sregs.cr0 == 0x80050033ull && got_sregs.cr3 == 0x100000ull && got_sregs.tr.attr == 0x10000u);
 
         assert(cpu0->set_msr(0xc0000082u, 0xffffffff80001000ull) == syle::hv_status::ok);
         uint64_t msr_val = 0;
@@ -763,6 +764,8 @@ namespace {
         // Invalid BDF must be rejected.
         assert(pt.probe({0u, 1u, 32u, 0u}, cfg) == syle::hv_status::invalid_arg);
         assert(pt.probe({0u, 1u, 2u, 8u}, cfg) == syle::hv_status::invalid_arg);
+        assert(pt.probe({1u, 1u, 2u, 0u}, cfg) == syle::hv_status::unsupported);
+        assert(pt.attach({1u, 1u, 2u, 0u}, cfg) == syle::hv_status::unsupported);
 
         const syle::pci_bdf bdf{0u, 1u, 2u, 0u};
         assert(pt.probe(bdf, cfg) == syle::hv_status::ok);
@@ -2184,6 +2187,8 @@ namespace {
                 uint32_t allocs{};
                 uint32_t frees{};
                 bool fail_free{false};
+                bool invalid_pa_next{false};
+                bool null_va_next{false};
                 uint64_t last_pa{};
                 void *last_va{};
         } pool{};
@@ -2196,6 +2201,14 @@ namespace {
                 return false;
             hpa = 0x400000ull + static_cast<uint64_t>(pp.allocs) * 4096ull;
             va = pp.pages[pp.allocs];
+            if (pp.invalid_pa_next) {
+                hpa += 1u;
+                pp.invalid_pa_next = false;
+            }
+            if (pp.null_va_next) {
+                va = nullptr;
+                pp.null_va_next = false;
+            }
             pp.last_pa = hpa;
             pp.last_va = va;
             ++pp.allocs;
@@ -2363,10 +2376,54 @@ namespace {
         pool.fail_free = false;
         assert(slot.destroy(mem) == syle::hv_status::ok);
         assert(!slot.active());
+
+        // Invalid MSR swap page results are rejected after cleanup and remain retryable.
+        const syle::hv_msr_swap_entry invalid_page_entry{0xc0000102u, 0u, 0x1111ull};
+        assert(slot.make(host_hv, 2u, mem) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        pool.invalid_pa_next = true;
+        assert(slot->set_msr_swap_list(&invalid_page_entry, 1u, nullptr, 0u) == syle::hv_status::hw_fault);
+        assert(!slot->quarantined() && !sess0.quarantined);
+        assert(slot->set_msr_swap_list(&invalid_page_entry, 1u, nullptr, 0u) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
+
+        assert(slot.make(host_hv, 3u, mem) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(1u) == syle::hv_status::ok);
+        pool.null_va_next = true;
+        assert(slot->set_msr_swap_list(&invalid_page_entry, 1u, nullptr, 0u) == syle::hv_status::hw_fault);
+        assert(!slot->quarantined() && !sess1.quarantined);
+        assert(slot->set_msr_swap_list(&invalid_page_entry, 1u, nullptr, 0u) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
+
+        // Failed cleanup retains the invalid page and quarantines the session until destroy retries it.
+        assert(slot.make(host_hv, 4u, mem) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        pool.invalid_pa_next = true;
+        pool.fail_free = true;
+        assert(slot->set_msr_swap_list(&invalid_page_entry, 1u, nullptr, 0u) == syle::hv_status::hw_fault);
+        assert(slot->quarantined() && sess0.quarantined);
+        assert(slot->set_msr_swap_list(&invalid_page_entry, 1u, nullptr, 0u) == syle::hv_status::invalid_state);
+        pool.fail_free = false;
+        assert(slot.destroy(mem) == syle::hv_status::ok);
+        assert(!slot.active());
+        assert(!sess0.quarantined);
+
+        // Reusing the same vCPU slot on another pCPU must not retain a stale bitmap owner.
+        syle::hv_cpu_controls msr_controls{};
+        msr_controls.intercept_msr = true;
+        assert(slot.make(host_hv, 5u, mem) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
+        assert(slot->set_controls(msr_controls) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
+        assert(slot.make(host_hv, 6u, mem) == syle::hv_status::ok);
+        assert(slot->bind_pcpu(1u) == syle::hv_status::ok);
+        assert(slot->set_controls(msr_controls) == syle::hv_status::ok);
+        assert(slot.destroy(mem) == syle::hv_status::ok);
+
         assert(mem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(1u) == syle::hv_status::ok);
-        assert(pool.frees == pool.allocs && pool.allocs == 3u);  // EPT root + VMCS + MSR swap page!
+        assert(pool.frees == pool.allocs);  // All EPT, VMCS, MSR swap, and bitmap pages are reclaimed.
         assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
         assert(syle::vmx::backend::unregister_pcpu(1u) == syle::hv_status::ok);
         host_hv.shutdown_backend();
@@ -3808,6 +3865,7 @@ int main() {
                     case 0x6820u: *out = 0x202ull; return true;
                     case 0x4826u: *out = 1u; return true;
                     case 0x4824u: *out = 0u; return true;
+                    case 0x4820u: *out = 0x10000u; return true; // LDTR Unusable bit (bit 16)
                     case 0x4002u: *out = (UINT64_C(1) << 31) | (UINT64_C(1) << 2) | (UINT64_C(1) << 7); return true;
                     case 0x401eu: *out = (UINT64_C(1) << 1) | (UINT64_C(1) << 0); return true;
                     default: *out = 0u; return true;
@@ -3842,7 +3900,8 @@ int main() {
             syle::hv_sregs cap_s{};
             uint32_t cap_act = 0u, cap_intr = 99u;
             assert(l2_cpu.get_nested_l2_state(cap_g, cap_s, &cap_act, &cap_intr) == syle::hv_status::ok);
-            assert(cap_g.rip == 0x400001ull && cap_g.rflags == 0x202ull && cap_act == 1u && cap_intr == 0u);
+            assert(cap_g.rip == 0x400001ull && cap_g.rflags == 0x202ull && cap_act == 1u && cap_intr == 0u &&
+                   cap_s.ldtr.attr == 0x10000u);
             assert(l2_cpu.drain_nested_l2() == syle::hv_status::ok);
             assert(l2_cpu.clear_nested_l2_vmcs(l2_vmcs_pa) == syle::hv_status::ok);
 

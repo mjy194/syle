@@ -196,7 +196,7 @@ namespace syle {
             uint64_t base{};
             uint32_t limit{};
             uint16_t selector{};
-            uint16_t attr{};
+            uint32_t attr{};
     };
 
     struct hv_sregs {

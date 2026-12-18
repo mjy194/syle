@@ -195,11 +195,16 @@ namespace syle::pci_pt_hw {
             ops.write16(ops.ctx, bus, dev, fn, off, static_cast<uint16_t>(read16(ops, bus, dev, fn, off) | 0x4000u));
         }
         const uint32_t host_address = 0xfee00000u | (host_bsp_apic_id << 12u);
-        if (msix_cap && table) {
-            for (unsigned i = 0; i < irq_count; ++i) {
+        if (msix_cap && table && phys_msix_count > 0u) {
+            const unsigned programmed = irq_count < phys_msix_count ? irq_count : phys_msix_count;
+            for (unsigned i = 0; i < programmed; ++i) {
                 const bool masked = !(i < 64u && ((msix_unmasked_mask >> i) & 1u));
                 write_msix_entry(table + 4u * i, host_address, host_vec_base + i, masked);
             }
+            for (unsigned i = programmed; i < phys_msix_count; ++i)
+                table[4u * i + 3u] = 1u;
+            if (programmed < phys_msix_count)
+                (void)table[4u * (phys_msix_count - 1u) + 3u];
             const uint16_t ctl = static_cast<uint16_t>((phys_msix_count - 1u) | (guest_msix_control & 0xc000u));
             ops.write16(ops.ctx, bus, dev, fn, static_cast<uint8_t>(msix_cap + 2u), ctl);
         }
@@ -433,6 +438,8 @@ namespace syle {
             return hv_status::busy;
         if (bdf.dev >= 32u || bdf.fn >= 8u || !cfg.read32 || !cfg.write32 || !cfg.write16)
             return hv_status::invalid_arg;
+        if (bdf.segment != 0u)
+            return hv_status::unsupported;
 
         _bdf = bdf;
         _cfg = cfg;
@@ -454,6 +461,8 @@ namespace syle {
             return hv_status::busy;
         if (bdf.dev >= 32u || bdf.fn >= 8u || !cfg.read32 || !cfg.write32 || !cfg.write16)
             return hv_status::invalid_arg;
+        if (bdf.segment != 0u)
+            return hv_status::unsupported;
         _bdf = bdf;
         _cfg = cfg;
         _msi_cap = msi_cap;
@@ -474,6 +483,8 @@ namespace syle {
             return hv_status::busy;
         if (bdf.dev >= 32u || bdf.fn >= 8u || !cfg.read32 || !cfg.write32 || !cfg.write16)
             return hv_status::invalid_arg;
+        if (bdf.segment != 0u)
+            return hv_status::unsupported;
 
         const uint32_t vendor_dev = cfg.read32(cfg.ctx, bdf.bus, bdf.dev, bdf.fn, 0x00u);
         if (vendor_dev == 0xffffffffu || (vendor_dev & 0xffffu) == 0xffffu)
