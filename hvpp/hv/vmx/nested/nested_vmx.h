@@ -9,6 +9,23 @@ extern "C" {
 #define NVMX_REVISION UINT32_C(0x53594c)
 #define NVMX_FIELDS 128
 #define NVMX_NONE UINT64_MAX
+
+#define SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT 4u
+
+/* Pure capability configuration for synthesizing virtual Intel VMX MSRs (0x480..0x492). */
+struct vmx_nested_caps_config {
+        bool windows_profile;
+        bool pmu_available;
+        bool secondary_tsc_scaling;
+        bool vmx_timer_enabled;
+        uint32_t timer_shift;
+        uint64_t extra_cr4;
+};
+
+/* Pure VMX nested MSR helpers (zero host-global dependency). */
+bool vmx_nested_msr_supported(uint32_t msr);
+bool vmx_nested_capability_msr(uint32_t msr, const struct vmx_nested_caps_config *cfg, uint64_t *value);
+
 /* Pure N0 model only. No instruction decoder, hardware VMCS or host pointers. */
 enum nvmx_op { NVMX_ON,NVMX_OFF,NVMX_PTRLD,NVMX_PTRST,NVMX_CLEAR,
                NVMX_READ,NVMX_WRITE,NVMX_LAUNCH,NVMX_RESUME,NVMX_INVEPT,NVMX_INVVPID };

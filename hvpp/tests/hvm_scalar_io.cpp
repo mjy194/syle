@@ -4,6 +4,7 @@
 
 #include "../../krnl/hv_host_runtime.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
+#include "../hv/vmx/nested/nested_vmx.h"
 #include "../hv/vmx/hw/host.h"
 #include "../vmm.hpp"
 #include "../vm/bus_binding.hpp"
@@ -1180,6 +1181,7 @@ namespace {
                 uint64_t current{};
                 unsigned enters{}, allocations{}, clears_l2{}, freed{}, l0_count{}, l2_count{}, l2_freed{};
                 unsigned outer_reason{10u}, inner_reason{48u};
+                unsigned first_l2_turn{UINT32_MAX};
                 uint32_t resume{};
                 uint64_t gprs[16]{};
                 vmcs_values &active() noexcept { return current == vmcs01 ? outer : inner; }
@@ -1227,7 +1229,9 @@ namespace {
                 const auto &v = m.active();
                 switch (field) {
                     case 0x4402u: *out = m.current == vmcs01 ? m.outer_reason : m.inner_reason; break;
-                    case 0x440cu: *out = m.current == vmcs01 ? (m.outer_reason == 10u ? 2u : 3u) : 0u; break;
+                    case 0x440cu:
+                        *out = m.current == vmcs01 ? (m.outer_reason == 20u ? 3u : 2u) : 0u;
+                        break;
                     case 0x6400u: *out = m.current == vmcs02 && m.inner_reason == 48u ? 1u : 0u; break;
                     case 0x2400u: *out = m.current == vmcs02 && m.inner_reason == 48u ? read_gpa : 0u; break;
                     case 0x681eu: *out = v.rip; break;
@@ -1243,7 +1247,7 @@ namespace {
             },
             .enter = [](void *ctx) noexcept {
                 auto &m = *static_cast<fixture *>(ctx);
-                assert(m.current == (m.enters < 3u ? vmcs01 : vmcs02));
+                assert(m.current == (m.enters < m.first_l2_turn ? vmcs01 : vmcs02));
                 ++m.enters;
                 m.resume = 1u;
                 return true;
@@ -1363,6 +1367,26 @@ namespace {
         assert(l1 && vmx_backend::nested_vmcs_init(l1, virtual_vmxon, vmcs12, 48u));
         wrapper->bind_nested_sink({l1, nullptr, vmx_backend::read_nested_msr});
         assert(cpuid_vmx() && f.enters == 2u); // Exact production attachment shape.
+        f.outer_reason = 31u; // Ordinary Guest RDMSR through the real VM STEP.
+        auto read_msr = [&](uint32_t msr) {
+            auto regs = regs_of(live_cpu);
+            regs.rcx = msr;
+            const uint64_t rip = regs.rip;
+            assert(live_cpu.set_regs(regs) == ok);
+            assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::msr_read);
+            regs = regs_of(live_cpu);
+            assert(regs.rip == rip + 2u);
+            return (regs.rdx << 32u) | (regs.rax & UINT64_C(0xffffffff));
+        };
+        const vmx_nested_caps_config legacy_caps{
+            true, false, false, true, vmx_backend::kDefaultNestedTimerShift, 0u};
+        uint64_t legacy_pin{};
+        assert(vmx_nested_capability_msr(0x48du, &legacy_caps, &legacy_pin));
+        assert((legacy_pin & (UINT64_C(1) << 38u)) != 0u && read_msr(0x48du) == legacy_pin);
+        assert(read_msr(0x3au) == UINT64_C(0x5));
+        assert(read_msr(0x485u) == SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT);
+        const unsigned before_l2 = f.enters;
+        f.first_l2_turn = before_l2 + 1u;
         f.outer_reason = 20u;
         const auto logical = [&](op cmd, uint64_t operand, uint64_t field = 0u, uint64_t value = 0u) {
             uint64_t result{}, flags{};
@@ -1383,7 +1407,7 @@ namespace {
         assert(logical(op::vmwrite, 0, 0x6c02u, l1_cr3) == status::success);
 
         vmx_test_tsc = 1000u;
-        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == 3u);
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 1u);
         assert(live_cpu.nested_l2_active() && !vmx_backend::nested_vmcs_running(l1));
         assert(f.pages[1][0] == 7u && f.allocations == 1u && f.inner.timer != 0u);
         assert(f.inner.rip == l2_rip && f.inner.rsp == l2_rsp && f.resume == 0u);
@@ -1392,7 +1416,7 @@ namespace {
         // It is invisible to L1 but commits the virtual launch before return.
         vmx_test_tsc = 1050u;
         assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
-               ex.guest_phys == read_gpa && f.enters == 4u);
+               ex.guest_phys == read_gpa && f.enters == before_l2 + 2u);
         assert(f.l2_count == ept02_single_leaf_pages && live_cpu.nested_l2_active() && vmx_backend::nested_vmcs_running(l1));
         uint64_t saved_reason = UINT64_MAX;
         assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
@@ -1401,14 +1425,14 @@ namespace {
         // launched state stays stable and no extra native entry is issued.
         f.inner_reason = 52u;
         vmx_test_tsc = 1100u;
-        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == 5u);
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 3u);
         assert(live_cpu.nested_l2_active() && vmx_backend::nested_vmcs_running(l1) && f.resume == 1u);
         assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
 
         // Expiry reflects exactly one timer exit and restores L1, no new
         // hardware entry within run(). Dispatch never needs raw VMX reasons.
         vmx_test_tsc = 1400u;
-        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == 6u);
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 4u);
         assert(!live_cpu.nested_l2_active() && !vmx_backend::nested_vmcs_running(l1));
         assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 52u);
         assert(f.current == vmcs01 && f.outer.rip == l1_rip && f.outer.rsp == l1_rsp && f.outer.cr3 == l1_cr3);
@@ -1422,7 +1446,7 @@ namespace {
         assert(vmx_backend::mmu_managed_release(ept01_slot) == ok && f.l0_count == 0u);
         session.cpu = {};
         assert(vmx_backend::unregister_pcpu(pcpu_id) == ok);
-        std::puts("VMX live VM turn: CPUID capability, VMLAUNCH -> local RAM fill -> early timer -> deadline reflection PASS");
+        std::puts("VMX live VM turn: CPUID/RDMSR capability, VMLAUNCH -> local RAM fill -> early timer -> deadline reflection PASS");
     }
 #endif
 

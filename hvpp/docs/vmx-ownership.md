@@ -37,6 +37,11 @@ Nested C bridge now contains its former engine, context layout, instruction
 helpers, shadow-EPT, VMCS-state and runtime definitions in one translation
 unit. The external C signatures, data sizes and profile-selected fields remain
 unchanged; the legacy bridge is still compiled where it was previously used.
+The formal nested MSR callback lives beside its vCPU. It and the legacy C
+bridge call the same pure capability model in `nested_vmx.cpp`; the C
+configuration layout, DEBUGCTL/PAT handling and production FEATURE_CONTROL
+result retain their existing adapter semantics. The ordinary VMX STEP
+fixture now proves the formal MSR route without linking the legacy glue.
 
 The per-core registration, selection and transport implementations now live
 beside native session setup in `pcpu.cpp`. The virtual VMCS12 pool, ownership,

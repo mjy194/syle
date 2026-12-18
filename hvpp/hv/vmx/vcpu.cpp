@@ -3551,6 +3551,29 @@ namespace syle {
             return n ? n->_nested.vmcs_execute(op, operand, field, value, flags, out_value, out_flags) : nested_exec_status::unsupported;
         }
 
+        bool backend::nested_capability_msr(uint32_t msr, bool extended_profile, bool vmx_timer_enabled,
+                                            uint64_t &val) noexcept {
+            static_assert(backend::kDefaultNestedTimerShift == SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT,
+                          "kDefaultNestedTimerShift mismatch");
+            vmx_nested_caps_config cfg{};
+            cfg.windows_profile = extended_profile;
+            cfg.vmx_timer_enabled = vmx_timer_enabled;
+            cfg.timer_shift = vmx_timer_enabled ? SYLE_VMX_NESTED_DEFAULT_TIMER_SHIFT : 0u;
+            return vmx_nested_capability_msr(msr, &cfg, &val);
+        }
+
+        bool backend::read_nested_msr(void *ctx, uint32_t msr, uint64_t &val) noexcept {
+            const auto *n = static_cast<const vcpu *>(ctx);
+            bool extended = false, timer = false;
+            if (!n || !n->_nested.runtime_profile(extended, timer))
+                return false;
+            if (msr == 0x3au) {
+                val = UINT64_C(0x5);
+                return true;
+            }
+            return nested_capability_msr(msr, extended, timer, val);
+        }
+
         bool vcpu::nested_ctx::runtime_profile(bool &extended, bool &timer) const noexcept {
             if (!_l1 || !_l1->turn.configured)
                 return false;

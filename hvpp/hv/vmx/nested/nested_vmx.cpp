@@ -397,3 +397,98 @@ bool nested_decode_operand(const uint8_t *code,size_t available,uint64_t rip,
     *out=result;
     return true;
 }
+
+namespace {
+
+    constexpr uint64_t kVmxCr4PceBit = UINT64_C(1) << 8;
+
+    bool is_msr_supported(uint32_t msr) noexcept {
+        return msr == 0x1d9u || msr == 0x277u || (msr >= 0x480u && msr <= 0x492u);
+    }
+
+    bool read_capability_msr(uint32_t msr, const vmx_nested_caps_config &cfg, uint64_t &value) noexcept {
+        constexpr uint32_t kPrimary = (1u << 2) | (1u << 3) | (1u << 7) | (1u << 9) | (1u << 10) | (1u << 11) |
+                                      (1u << 15) | (1u << 16) | (1u << 19) | (1u << 20) | (1u << 23) | (1u << 24) |
+                                      (1u << 29) | (1u << 31);
+        uint32_t effective_msr = msr;
+        if (cfg.windows_profile && effective_msr >= 0x48du && effective_msr <= 0x490u)
+            effective_msr = 0x481u + (effective_msr - 0x48du);
+
+        switch (effective_msr) {
+            case 0x480u:
+                value = NVMX_REVISION | (UINT64_C(4096) << 32) | (UINT64_C(6) << 50);
+                if (cfg.windows_profile)
+                    value |= UINT64_C(1) << 55;
+                return true;
+            case 0x481u:
+                value = UINT64_C(9) << 32;
+                if (cfg.vmx_timer_enabled)
+                    value |= UINT64_C(1) << 38;
+                return true;
+            case 0x482u:
+                value = static_cast<uint64_t>(kPrimary) << 32;
+                return true;
+            case 0x483u:
+                value = UINT64_C(0x8204) << 32;
+                if (cfg.windows_profile && cfg.pmu_available)
+                    value |= UINT64_C(1) << 44;
+                return true;
+            case 0x484u:
+                value = UINT64_C(0x204) << 32;
+                if (cfg.windows_profile && cfg.pmu_available)
+                    value |= UINT64_C(1) << 45;
+                return true;
+            case 0x491u:
+            case 0x492u:
+                value = 0;
+                return true;
+            case 0x485u:
+                value = cfg.vmx_timer_enabled ? static_cast<uint64_t>(cfg.timer_shift) : 0u;
+                return true;
+            case 0x486u:
+                value = 0x80000021u;
+                return true;
+            case 0x487u:
+                value = 0xe005003fu;
+                return true;
+            case 0x488u:
+                value = 0x2000u;
+                return true;
+            case 0x489u:
+                value = 0x26f8u | kVmxCr4PceBit;
+                if (cfg.windows_profile)
+                    value |= cfg.extra_cr4;
+                return true;
+            case 0x48au:
+                value = 0x2eu;
+                return true;
+            case 0x48bu:
+                value = UINT64_C(2) << 32;
+                if (cfg.windows_profile)
+                    value |= UINT64_C(1) << 37;
+                if (cfg.secondary_tsc_scaling)
+                    value |= UINT64_C(1) << 39;
+                return true;
+            case 0x48cu:
+                value = (1u << 6) | (1u << 14) | (1u << 20) | (1u << 25) | (1u << 26);
+                if (cfg.windows_profile)
+                    value |= (1u << 16) | (1u << 17) | (UINT64_C(0xf01) << 32);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+}  // namespace
+
+extern "C" {
+
+bool vmx_nested_msr_supported(uint32_t msr) {
+    return is_msr_supported(msr);
+}
+
+bool vmx_nested_capability_msr(uint32_t msr, const struct vmx_nested_caps_config *cfg, uint64_t *value) {
+    return cfg && value && read_capability_msr(msr, *cfg, *value);
+}
+
+}  // extern "C"
