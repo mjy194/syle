@@ -67,6 +67,9 @@ namespace syle::vmx {
         public:
             class registry;
             class managed_space;
+            class cpu_link;
+            class run_permit;
+            class read_view;
 
             ept() noexcept = default;
 
@@ -182,5 +185,57 @@ namespace syle::vmx {
             uint32_t _slot{kInvalidSlot};
     };
 
+
+    // A single admitted turn. An attached root contributes one reader to
+    // the existing edit/execute gate until the vCPU clears its running flag.
+    class ept::run_permit final {
+        public:
+            run_permit() noexcept = default;
+            ~run_permit() noexcept { release(); }
+            run_permit(const run_permit &) = delete;
+            run_permit &operator=(const run_permit &) = delete;
+            bool ready() const noexcept;
+            void release() noexcept;
+
+        private:
+            friend class cpu_link;
+            friend class read_view;
+            hv_status acquire(int32_t slot, uint64_t root_token) noexcept;
+            uint64_t _root_token{};
+            int32_t _slot{-1};
+            bool _admitted{};
+    };
+
+    // vCPU's per-lifetime attachment receipt. The registry and all accounting
+    // stay in ept.cpp; destroy detaches explicitly after the hardware drains.
+    class ept::cpu_link final {
+        public:
+            hv_status attach(uint64_t root_token) noexcept;
+            void detach(uint64_t root_token) noexcept;
+            void bind(uint64_t root_token) noexcept;
+            void unbind(uint64_t root_token) noexcept;
+            hv_status enter(uint64_t root_token, run_permit &out) const noexcept;
+            bool attached() const noexcept { return _slot >= 0; }
+
+        private:
+            int32_t _slot{-1};
+    };
+
+    // Synchronous page/permission borrow for the EPT02 walk; it owns no
+    // composition policy. Page pointers outlive neither this view nor its turn.
+    class ept::read_view final {
+        public:
+            read_view() noexcept = default;
+            ~read_view() noexcept;
+            read_view(const read_view &) = delete;
+            read_view &operator=(const read_view &) = delete;
+            bool acquire(const run_permit &turn) noexcept;
+            static bool resolve(void *, uint64_t page_gpa, uint8_t access, uint64_t *page_hpa,
+                                const uint64_t **page_pointer, uint8_t *perm01) noexcept;
+
+        private:
+            run_permit _access{};
+            int32_t _lookup_slot{-1};
+    };
 
 }  // namespace syle::vmx

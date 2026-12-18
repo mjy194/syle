@@ -1,5 +1,6 @@
 #pragma once
 #include <hv/hv_types.hpp>
+#include "ept.hpp"
 #include "pcpu.hpp"
 
 struct nvmx;
@@ -50,6 +51,7 @@ namespace syle::vmx {
                                         const hv_msr_swap_entry *exit_store, size_t exit_count) noexcept;
 
             bool nested_l2_active() const noexcept;
+            bool ept_linked() const noexcept { return _ept_link.attached(); }
             uint64_t physical_vmcs() const noexcept { return vmcs_pa; }
             bool on_bound_core() const noexcept;
             bool quarantined() const noexcept;
@@ -113,7 +115,6 @@ namespace syle::vmx {
             int32_t unconfirmed_pcpu{-1};
             int32_t msr_swap_owner_pcpu{-1};
             int32_t msr_bitmap_owner_pcpu{-1};
-            int32_t ept_slot_idx{-1};
             uint32_t msr_entry_count{};
             uint32_t msr_exit_count{};
             uint32_t raw_primary_controls{};
@@ -123,7 +124,6 @@ namespace syle::vmx {
             bool has_pending_event{};
             bool irq_window{};
             bool vmcs_cleared{};
-            bool ept_tracked{};
             bool vmcs_allocated_via_host_pages{};
             bool msr_swap_allocated_via_host_pages{};
             bool msr_bitmap_allocated_via_host_pages{};
@@ -226,7 +226,7 @@ namespace syle::vmx {
             using logical_status = nested_ctx::logical_status;
             bool destroy_ept02() noexcept;
             bool ensure_ept02(uint64_t eptp12) noexcept;
-            bool refill_ept02(uint64_t qual, uint64_t gpa) noexcept;
+            bool refill_ept02(const ept::run_permit &turn, uint64_t qual, uint64_t gpa) noexcept;
             void capture_exit(const pcpu &, bool entry_failed) noexcept;
             static bool sync_l2_call(void *) noexcept;
             hv_status sync_l2(uint64_t l2_exec_vmcs_pa, const hv_gprs &l2_gprs, const hv_sregs &l2_sregs) noexcept;
@@ -251,6 +251,7 @@ namespace syle::vmx {
             hv_status ensure_current_vmcs(pcpu &, bool allow_l2 = false,
                                           pcpu::vmcs_ref *ref = nullptr) noexcept;
             hv_status unbind_impl(bool skip_snapshot) noexcept;
+            ept::cpu_link _ept_link{};
             nested_ctx _nested{};
             vcpu &operator=(const vcpu &) = default;
     };

@@ -3076,7 +3076,7 @@ namespace {
                     syle::vmx::backend::cpu_state probe_cpu{};
                     assert(syle::vmx::backend::cpu_init(probe_cpu, 1u, self.active_eptp) ==
                            syle::hv_status::invalid_state);
-                    assert(!probe_cpu.ept_tracked);
+                    assert(!probe_cpu.ept_linked());
                     // Revocation issued while Closing must be retained even when close fails and
                     // restores Active.
                     self.space->revoke_mmu();
@@ -3098,7 +3098,7 @@ namespace {
                     syle::vmx::backend::cpu_state probe_cpu{};
                     assert(syle::vmx::backend::cpu_init(probe_cpu, 2u, ctx.active_eptp) ==
                            syle::hv_status::invalid_state);
-                    assert(!probe_cpu.ept_tracked);
+                    assert(!probe_cpu.ept_linked());
                     ++ctx.closing_checks;
                 }
                 return true;

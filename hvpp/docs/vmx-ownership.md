@@ -41,10 +41,11 @@ unchanged; the legacy bridge is still compiled where it was previously used.
 The per-core registration, selection and transport implementations now live
 beside native session setup in `pcpu.cpp`. The virtual VMCS12 pool, ownership,
 entry transaction, timer/dispatch and physical VMCS02 capture/programming
-all live in `vcpu.cpp`; no separate Nested C++ execution unit remains. The
-unchanged EPT01 registry calls in vCPU attach and in EPT02 refill still read
-the backing slots directly in this implementation; the physical table
-mechanism lives in `ept` and shared EPT01 still belongs to HVM.
+all live in `vcpu.cpp`; no separate Nested C++ execution unit remains.
+`ept.cpp` owns the EPT01 registry slots, lifecycle and edit/execute exclusion.
+The vCPU retains only an attachment and a scoped run permit, and the EPT02
+walker borrows EPT01 translation/permissions within that turn. The vCPU
+still owns EPT02 composition policy; HVM owns the shared EPT01 lifecycle.
 The original spin lock algorithm is shared by one small private hardware
 header rather than duplicated across owners.
 
