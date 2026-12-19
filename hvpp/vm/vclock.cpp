@@ -3,7 +3,7 @@
 namespace syle {
 
     bool vclock::bind(sample_fn sampler, void *ctx, bool freeze_on_pause) noexcept {
-        if (_started || !sampler)
+        if (_started || _starting || !sampler)
             return false;
         _sampler = sampler;
         _ctx = ctx;
@@ -26,10 +26,13 @@ namespace syle {
     }
 
     bool vclock::start() noexcept {
-        if (_started || _failed || !_sampler)
+        if (_started || _starting || _failed || !_sampler)
             return false;
+        _starting = true;
         uint64_t ns = 0, ep = 0;
-        if (!_sampler(_ctx, ns, ep)) {
+        const bool ok = _sampler(_ctx, ns, ep);
+        _starting = false;
+        if (!ok) {
             _failed = true;
             return false;
         }

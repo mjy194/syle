@@ -11,6 +11,7 @@
 #include "irq/virq.hpp"
 #include "vcpu/vcpu.hpp"
 #include "vmem/vmem.hpp"
+#include "vm_host_ops.hpp"
 
 namespace syle {
 
@@ -115,6 +116,9 @@ namespace syle {
             [[nodiscard]] pt_bar_routes &guest_bar_routes() noexcept { return _pt_bars; }
             [[nodiscard]] bus &devs() noexcept { return _bus; }
 
+            [[nodiscard]] bool bind_host_ops(const vm_host_ops &ops) noexcept;
+            [[nodiscard]] bool bind_clock_sampler(vclock::sample_fn sampler, void *ctx,
+                                                  bool freeze_on_pause = true) noexcept;
             [[nodiscard]] bool bind_c_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept;
             [[nodiscard]] bool unbind_devices() noexcept;
 
@@ -142,6 +146,7 @@ namespace syle {
 
             [[nodiscard]] bool bind_managed_memory(hvm &domain, const void *machine,
                                                    const hv *expected_owner, bool breakpoint_client = false) noexcept;
+            void apply_host_ops_to_cpu(vcpu &vc) const noexcept;
             static bool sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
             static bool dispatch_ipi_thunk(void *raw, const vcpu &source, uint32_t dest_id,
                                            hv_ipi_mode mode, uint8_t vec) noexcept;
@@ -168,6 +173,10 @@ namespace syle {
             virq _irq{};
             vclock _clock{};
             c_clock_adapter _clock_adapter{};
+            vm_host_ops _host_ops{};
+            bool _host_ops_bound{};
+            bool _preparing{};
+            bool _clock_binding{};
             vm_scheduler _scheduler{};
             bus _bus{_aperture_gate};
             pt_bar_routes _pt_bars{_bus};

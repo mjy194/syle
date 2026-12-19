@@ -9,8 +9,6 @@
 #include "../irq/vtimer.hpp"
 #include "../vmem/vmem.hpp"
 #include "cpu_model.hpp"
-#include "exc_unit.hpp"
-#include "idle_pol.hpp"
 
 namespace syle {
     class bus;
@@ -76,10 +74,6 @@ namespace syle {
 
             [[nodiscard]] cpu_model &model() noexcept { return _model; }
             [[nodiscard]] const cpu_model &model() const noexcept { return _model; }
-            [[nodiscard]] exc_unit &exc() noexcept { return _exc; }
-            [[nodiscard]] const exc_unit &exc() const noexcept { return _exc; }
-            [[nodiscard]] idle_pol &idle() noexcept { return _idle; }
-            [[nodiscard]] const idle_pol &idle() const noexcept { return _idle; }
 
             [[nodiscard]] bool bind_vlapic(vlapic *apic) noexcept {
                 const auto s = load_state();
@@ -123,6 +117,16 @@ namespace syle {
             void bind_ipi_sink(ipi_sink sink) noexcept { _ipi = sink; }
             void bind_nested_sink(nested_sink sink) noexcept { _nested = sink; }
             void bind_guest_mem_sink(guest_mem_sink sink) noexcept { _guest_mem = sink; }
+            void clear_host_ops() noexcept {
+                _guest_mem = {};
+                _tsc_khz = UINT64_C(2000000);
+                _tsc_origin = 0u;
+                _clock_offset_ns = 0u;
+            }
+            void reset_timer() noexcept {
+                _timer.reset();
+                _tsc_deadline = 0u;
+            }
             [[nodiscard]] bool nested_backed() const noexcept { return _nested.handle_exit || _nested.read_msr; }
             void set_tsc_khz(uint64_t khz) noexcept { _tsc_khz = (khz >= 1000u) ? khz : UINT64_C(2000000); }
             [[nodiscard]] uint64_t tsc_khz() const noexcept { return _tsc_khz; }
@@ -157,8 +161,6 @@ namespace syle {
             uint8_t _sipi_vec{};
             uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
             cpu_model _model{};
-            exc_unit _exc{};
-            idle_pol _idle{};
             vtimer _timer{};
             ipi_sink _ipi{};
             nested_sink _nested{};

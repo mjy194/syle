@@ -3,10 +3,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "acpi_tables.h"
-#include "../vm_profile.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Explicit ACPI table profile served over fw_cfg (decouples VM devices from Guest OS macros). */
+enum syle_acpi_profile {
+    SYLE_ACPI_PROFILE_MINIMAL = 0,
+    SYLE_ACPI_PROFILE_FULL_PC = 1,
+};
 /* Minimal read-only legacy fw_cfg probe, NOT a complete QEMU platform.
  * Optional FFC_NO_KERNEL_BLOBS adds only LE32 zero size keys17/8/b/14,
  * declaring absent external setup/kernel/initrd/cmdline payloads, NOT a boot

@@ -163,14 +163,18 @@ namespace syle {
                 return hv_status::ok;
             }
 
-            /* Gated VM clock, device, and forward exit-dispatch binding/routing. */
+            /* Gated VM host-ops, clock, device, and forward exit-dispatch binding/routing. */
+            [[nodiscard]] bool bind_vm_host_ops(const vm_host_ops &ops) noexcept {
+                return vm_operational() && _vm.bind_host_ops(ops);
+            }
+
             [[nodiscard]] bool bind_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept {
                 return vm_operational() && _vm.bind_c_clock(ctx, sample_ns);
             }
 
             [[nodiscard]] bool bind_clock_sampler(vclock::sample_fn sampler, void *ctx,
                                                   bool freeze_on_pause = true) noexcept {
-                return vm_operational() && _vm._clock.bind(sampler, ctx, freeze_on_pause) && _vm._clock.start();
+                return vm_operational() && _vm.bind_clock_sampler(sampler, ctx, freeze_on_pause);
             }
 
             [[nodiscard]] bool clock_now_ns(uint64_t &out) const noexcept {

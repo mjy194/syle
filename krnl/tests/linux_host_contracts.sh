@@ -20,7 +20,6 @@ sh hv/tests/vm_io_contracts.sh
 
 # Live kernel/host/device contracts
 sh krnl/tests/guest_control.sh
-sh krnl/tests/guest_wait.sh
 sh krnl/tests/host_ap.sh
 sh krnl/tests/host_block.sh
 sh krnl/tests/host_console.sh
@@ -29,19 +28,15 @@ sh krnl/tests/host_i8042.sh
 sh krnl/tests/host_smp_boot.sh
 sh krnl/tests/host_smp_start.sh
 sh krnl/tests/host_smp_topology.sh
+sh krnl/tests/host_storage_devices.sh
 sh krnl/tests/host_uart_input.sh
 sh krnl/tests/managed_host_context.sh
 sh krnl/tests/pci_pt.sh
-sh krnl/tests/pic_master_04.sh
-sh krnl/tests/pic_master_04_glue.sh
-sh krnl/tests/pit0.sh
-sh krnl/tests/virtio_rw.sh
 sh krnl/tests/xhci_buffers.sh
 sh krnl/tests/xhci_failure_log.sh
 
 # Live C-ABI model contracts
 run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.cpp
-run external-irq krnl/tests/linux_external_irq.c hvpp/vm/external_irq.cpp
 
 # Live Ring-3 manager & guest baseline contracts
 sh user/mgmt/tests/guest_continuous.sh

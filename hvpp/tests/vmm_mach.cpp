@@ -7,9 +7,6 @@
 #include "../mach/mach.hpp"
 #include "../mach/umach.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
-#include "../vm/devices/pic/masked.h"
-#include "../vm/external_irq.h"
-#include "../vm/vcpu/events.h"
 #include "../vmm.hpp"
 #include "../vmm/devmgr.hpp"
 #include "../vmm/memmgr.hpp"
@@ -1136,52 +1133,6 @@ int main() {
             assert(vbox.ptr->shutdown() == 0);
         }
         assert(gvm.destroy_cpu(0u) && gvm.cpu(0u) == nullptr && !gvm.irq().has_cpu(0u));
-
-        // Restored lei_*, lpic_*, and vcpu_gp_*/vcpu_debug_pf_* state machines.
-        struct vmcs_mock { uint64_t f4016{}, f4018{}, f401a{}, f6820{}; } vmcs{};
-        auto wr = [](void *ctx, uint32_t f, uint64_t v) noexcept -> bool {
-            auto *m = static_cast<vmcs_mock *>(ctx);
-            if (f == 0x4016u) m->f4016 = v;
-            else if (f == 0x4018u) m->f4018 = v;
-            else if (f == 0x401au) m->f401a = v;
-            else if (f == 0x6820u) m->f6820 = v;
-            return true;
-        };
-        auto rd = [](void *ctx, uint32_t f, uint64_t *out) noexcept -> bool {
-            auto *m = static_cast<vmcs_mock *>(ctx);
-            if (f == 0x4016u) *out = m->f4016;
-            else if (f == 0x4018u) *out = m->f4018;
-            else if (f == 0x401au) *out = m->f401a;
-            else if (f == 0x6820u) *out = m->f6820;
-            else *out = 0;
-            return true;
-        };
-        lei_irq lei{};
-        lei_init(&lei);
-        lei_snapshot snap{};
-        snap.rflags = 1ull << 9;
-        assert(lei_check(&lei, 0x30u, &snap) == LEI_READY);
-        assert(lei_stage(&lei, 0x30u, 7u, &snap, &vmcs, wr));
-        lei_observe(&lei, false, true, 10u, 0u);
-        assert(lei_clear_delivered(&lei, &vmcs, wr));
-        auto acc = [](void *, uint64_t tok, uint8_t v) noexcept -> bool { return tok == 7u && v == 0x30u; };
-        assert(lei_account(&lei, nullptr, acc));
-
-        lpic_state pic{};
-        lpic_init(&pic);
-        assert(lpic_entry_ok(&pic, 1ull << 9));
-        uint8_t mask = 0;
-        assert(lpic_access(&pic, 0x21u, false, &mask, 1ull << 9) && mask == 0xffu);
-
-        vcpu_gp_event gp{};
-        assert(vcpu_gp_stage(&gp, 2u, &vmcs, wr));
-        assert(vcpu_gp_entry(&gp, &vmcs, rd));
-        assert(vcpu_gp_complete(&gp, true, 0u, 0u, &vmcs, wr));
-
-        vcpu_debug_pf pf{};
-        assert(vcpu_debug_pf_stage(&pf, 2u, 4u, &vmcs, wr));
-        assert(vcpu_debug_pf_entry(&pf, &vmcs, rd));
-        assert(vcpu_debug_pf_complete(&pf, true, 0u, &vmcs, wr));
     }
 
     // 20. Production vcpu::step_once / vm::step_cpu / vmm::step_cpu execution loop (timer -> vlapic -> inject_event -> run -> bus::pio).
@@ -2109,6 +2060,250 @@ int main() {
         assert(um.conf(cfg) && um.setup());
         assert(b2_calls == 1u);
         assert(um.reap());
+    }
+
+    // 27. vm_host_ops regression: aligned tsc_origin (no double subtraction), pause/resume,
+    // one-shot bind_host_ops enforcement, and clean re-bind across repeated CREATE/DESTROY.
+    {
+        struct ops_hvcpu final : syle::hvcpu {
+            syle::hv_gprs regs{};
+            syle::hv_sregs sregs{};
+            syle::hv_exit next_exit{};
+            syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override { out = regs; return syle::hv_status::ok; }
+            syle::hv_status set_regs(const syle::hv_gprs &in) noexcept override { regs = in; return syle::hv_status::ok; }
+            syle::hv_status get_sregs(syle::hv_sregs &out) const noexcept override { out = sregs; return syle::hv_status::ok; }
+            syle::hv_status set_sregs(const syle::hv_sregs &in) noexcept override { sregs = in; return syle::hv_status::ok; }
+            syle::hv_status run(syle::hv_exit &out) noexcept override { out = next_exit; return syle::hv_status::ok; }
+            bool has_typed_backend() const noexcept override { return true; }
+            syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
+            int32_t bound_pcpu() const noexcept override { return 0; }
+        };
+
+        uint64_t host_now_ns = 1000u; /* Non-zero elapsed time since host_tsc_origin before VM bind. */
+        constexpr uint64_t host_tsc_origin = 10000u;
+        constexpr uint64_t host_tsc_khz = 2000000u; /* 2.0 GHz: 2 ticks == 1 ns */
+        auto sampler = [](void *ctx, uint64_t &out_ns, uint64_t &out_epoch) noexcept -> bool {
+            out_ns = *static_cast<const uint64_t *>(ctx);
+            out_epoch = 1u;
+            return true;
+        };
+
+        syle::vmm vmm27(1u);
+        const ::guest_backend gb27{
+            [](void *, uint64_t) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            nullptr, nullptr, nullptr,
+        };
+        const ::hv_instance_resources hr27{
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+        };
+        assert(vmm27.initialize(1u, &gb27, nullptr, &hr27, nullptr));
+        assert(vmm27.enable() == 0);
+
+        const int64_t h1 = vmm27.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h1 > 0);
+        ops_hvcpu hw0{}, hw1{};
+        auto *c0 = vmm27.create_cpu(0u, hw0);
+        assert(c0 != nullptr);
+
+        syle::vm_host_ops ops27{};
+        ops27.clock = {&host_now_ns, sampler, host_tsc_origin, host_tsc_khz, true};
+        assert(vmm27.bind_vm_host_ops(ops27));
+        /* One-shot: rebinding before teardown must fail without altering existing or future CPUs. */
+        assert(!vmm27.bind_vm_host_ops(syle::vm_host_ops{}));
+        auto *c1 = vmm27.create_cpu(1u, hw1);
+        assert(c1 != nullptr);
+
+        /* Start -> Stop -> advance host 500ns while paused -> Start (offset_ns == 1000 + 500 == 1500ns). */
+        assert(vmm27.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(vmm27.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == 0);
+        host_now_ns = 1500u;
+        assert(vmm27.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == 0);
+
+        syle::hv_exit ex27{};
+        hw0.regs.rcx = 0x832u;
+        hw0.regs.rax = 0x62u;
+        hw0.regs.rdx = 0u;
+        hw0.next_exit.reason = syle::exit_reason::msr_write;
+        assert(vmm27.step_cpu(0u, 0u, ex27) == syle::exit_act::cont);
+
+        /* +4000 ticks above host_tsc_origin == 2000ns host time -> minus 1500ns vclock offset == 500ns. */
+        hw0.regs.rcx = 0x6e0u;
+        hw0.regs.rax = host_tsc_origin + 4000u;
+        hw0.regs.rdx = 0u;
+        assert(vmm27.step_cpu(0u, 0u, ex27) == syle::exit_act::cont);
+        assert(c0->timer().deadline_ns() == 500u);
+
+        assert(vmm27.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(vmm27.destroy_cpu(1u));
+        assert(vmm27.destroy_cpu(0u));
+        assert(vmm27.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == 0);
+
+        /* Repeated CREATE after large host time advance: bind_vm_host_ops allowed again and aligned. */
+        host_now_ns = 5000u;
+        const int64_t h2 = vmm27.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h2 > h1);
+        assert(vmm27.bind_vm_host_ops(ops27));
+        assert(!vmm27.bind_vm_host_ops(ops27));
+        auto *c0b = vmm27.create_cpu(0u, hw0);
+        assert(c0b != nullptr);
+        assert(vmm27.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h2), 0u) == 0);
+
+        /* +11000 ticks above host_tsc_origin == 5500ns host time -> minus 5000ns origin == 500ns. */
+        hw0.regs.rcx = 0x6e0u;
+        hw0.regs.rax = host_tsc_origin + 11000u;
+        hw0.regs.rdx = 0u;
+        assert(vmm27.step_cpu(0u, 0u, ex27) == syle::exit_act::cont);
+        assert(c0b->timer().deadline_ns() == 500u);
+
+        assert(vmm27.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h2), 0u) == 0);
+        assert(vmm27.destroy_cpu(0u));
+        assert(vmm27.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h2), 0u) == 0);
+
+        // 27b. DESTROY clears host ops/frequency/timer on surviving vCPUs (generic VMM path).
+        const int64_t h3 = vmm27.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h3 > h2);
+        auto *c3 = vmm27.create_cpu(0u, hw0);
+        assert(c3 != nullptr);
+        unsigned old_mem_calls = 0u;
+        uint64_t gen3_now_ns = 0u;
+        syle::vm_host_ops ops_custom{};
+        ops_custom.clock = {&gen3_now_ns, sampler, 0u, 3100000u, true}; /* 3.1 GHz */
+        ops_custom.guest_mem.ctx = &old_mem_calls;
+        ops_custom.guest_mem.read_gva = [](void *ctx, uint64_t, void *, size_t, const syle::hv_sregs &) noexcept -> bool {
+            ++*static_cast<unsigned *>(ctx);
+            return true;
+        };
+        assert(vmm27.bind_vm_host_ops(ops_custom));
+        assert(c3->tsc_khz() == 3100000u);
+        /* Arm timer at virtual now = 1000ns so timer._last_now_ns == 1000 before DESTROY. */
+        assert(vmm27.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h3), 0u) == 0);
+        gen3_now_ns = 1000u;
+        hw0.next_exit = {};
+        hw0.next_exit.reason = syle::exit_reason::msr_write;
+        hw0.regs.rcx = 0x6e0u;
+        hw0.regs.rax = 6200u; /* 2000ns at 3.1 GHz */
+        hw0.regs.rdx = 0u;
+        assert(vmm27.step_cpu(0u, 0u, ex27) == syle::exit_act::cont);
+        assert(c3->timer().last_now_ns() == 1000u && c3->timer().armed() && !c3->timer().failed());
+        /* DESTROY without destroying software vCPU 0. */
+        assert(vmm27.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h3), 0u) == 0);
+        assert(vmm27.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h3), 0u) == 0);
+        assert(c3->tsc_khz() == 2000000u && c3->timer().last_now_ns() == 0u && !c3->timer().armed() &&
+               !c3->timer().failed());
+        const int64_t h4 = vmm27.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h4 > h3);
+        uint64_t gen4_now_ns = 0u;
+        syle::vm_host_ops ops_gen4{};
+        ops_gen4.clock = {&gen4_now_ns, sampler, 0u, 0u, true}; /* default 2.0 GHz, virtual clock restarts at 0 */
+        assert(vmm27.bind_vm_host_ops(ops_gen4));
+        auto *c4 = vmm27.create_cpu(1u, hw1);
+        assert(c4 != nullptr);
+        assert(c3->tsc_khz() == 2000000u && c4->tsc_khz() == 2000000u);
+        /* Second generation writes deadline at now=0ns: must arm cleanly without backwards-time fault. */
+        assert(vmm27.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h4), 0u) == 0);
+        hw0.next_exit = {};
+        hw0.next_exit.reason = syle::exit_reason::msr_write;
+        hw0.regs.rcx = 0x6e0u;
+        hw0.regs.rax = 1000u; /* 500ns at 2.0 GHz */
+        hw0.regs.rdx = 0u;
+        assert(vmm27.step_cpu(0u, 0u, ex27) == syle::exit_act::cont);
+        assert(!c3->timer().failed() && c3->timer().armed() && c3->timer().deadline_ns() == 500u);
+        /* Trigger a string OUTS on surviving CPU0: old guest_mem.read_gva must NOT be called. */
+        hw0.next_exit = {};
+        hw0.next_exit.reason = syle::exit_reason::io;
+        hw0.next_exit.qual = (UINT64_C(0x3f8) << 16) | (UINT64_C(1) << 4); /* 1-byte OUTS to 0x3f8 */
+        hw0.next_exit.insn_len = 1u;
+        (void)vmm27.step_cpu(0u, 0u, ex27);
+        assert(old_mem_calls == 0u);
+        assert(vmm27.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h4), 0u) == 0);
+        assert(vmm27.destroy_cpu(1u));
+        assert(vmm27.destroy_cpu(0u));
+        assert(vmm27.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h4), 0u) == 0);
+
+        // 27c. Clock start() failure rolls back vclock so subsequent memory-only retry + STOP stays healthy.
+        const int64_t h5 = vmm27.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h5 > h4);
+        syle::vm_host_ops ops_bad_clk{};
+        ops_bad_clk.clock.sample_ns = [](void *, uint64_t &, uint64_t &) noexcept -> bool { return false; };
+        assert(!vmm27.bind_vm_host_ops(ops_bad_clk));
+        syle::vm_host_ops ops_mem_only{};
+        ops_mem_only.guest_mem.ctx = &old_mem_calls;
+        ops_mem_only.guest_mem.read_gva = [](void *, uint64_t, void *, size_t, const syle::hv_sregs &) noexcept -> bool {
+            return true;
+        };
+        assert(vmm27.bind_vm_host_ops(ops_mem_only));
+        assert(vmm27.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h5), 0u) == 0);
+        assert(vmm27.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h5), 0u) == 0);
+        assert(vmm27.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h5), 0u) == 0);
+
+        // 27d. Reentrant DESTROY and legacy bind_clock_sampler() from clock sampler are both rejected.
+        const int64_t h6 = vmm27.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h6 > h5);
+        struct reenter_ctx {
+            syle::vmm *vmm_ptr;
+            uint64_t handle;
+            int64_t destroy_rc;
+            bool legacy_rebind_ok;
+            unsigned calls;
+        } rctx{&vmm27, static_cast<uint64_t>(h6), 0, true, 0u};
+        syle::vm_host_ops ops_reenter{};
+        ops_reenter.clock.ctx = &rctx;
+        ops_reenter.clock.sample_ns = [](void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept -> bool {
+            auto *rc = static_cast<reenter_ctx *>(raw);
+            if (++rc->calls == 1u) {
+                rc->destroy_rc = rc->vmm_ptr->call(1u, SYLE_GUEST_DESTROY, rc->handle, 0u);
+                rc->legacy_rebind_ok = rc->vmm_ptr->bind_clock_sampler(
+                    [](void *, uint64_t &ns, uint64_t &ep) noexcept -> bool {
+                        ns = 999u;
+                        ep = 2u;
+                        return true;
+                    },
+                    nullptr, true);
+            }
+            out_ns = 100u;
+            out_epoch = 1u;
+            return true;
+        };
+        assert(vmm27.bind_vm_host_ops(ops_reenter));
+        assert(rctx.destroy_rc == -SYLE_GUEST_EBUSY);
+        assert(!rctx.legacy_rebind_ok);
+        uint64_t now_after_reenter = 999u;
+        assert(vmm27.clock_now_ns(now_after_reenter) && !vmm27.clock().failed());
+        assert(vmm27.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h6), 0u) == 0);
+        assert(vmm27.shutdown() == 0);
+
+        // 27e. Binding inside backend.prepare() during CREATE remains permitted.
+        syle::vmm vmm27p(1u);
+        struct prep_ctx {
+            syle::vmm *vmm_ptr;
+            uint64_t *now_ptr;
+            syle::vclock::sample_fn sample;
+            bool bound_ok{};
+        } pctx{&vmm27p, &host_now_ns, sampler, false};
+        const ::guest_backend gb27p{
+            [](void *raw, uint64_t) -> int {
+                auto *pc = static_cast<prep_ctx *>(raw);
+                syle::vm_host_ops pops{};
+                pops.clock = {pc->now_ptr, pc->sample, host_tsc_origin, host_tsc_khz, true};
+                pc->bound_ok = pc->vmm_ptr->bind_vm_host_ops(pops);
+                return pc->bound_ok ? 0 : -1;
+            },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            nullptr, nullptr, nullptr,
+        };
+        assert(vmm27p.initialize(1u, &gb27p, &pctx, &hr27, nullptr));
+        assert(vmm27p.enable() == 0);
+        const int64_t hp = vmm27p.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(hp > 0 && pctx.bound_ok);
+        assert(!vmm27p.bind_vm_host_ops(syle::vm_host_ops{}));
+        assert(vmm27p.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(hp), 0u) == 0);
+        assert(vmm27p.shutdown() == 0);
     }
 
     std::puts("vmm_mach: memmgr/devmgr policy & quarantine, 4-layer mach build/reset/DMA-first teardown PASS");

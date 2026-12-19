@@ -487,6 +487,19 @@ namespace syle::mach {
                 g_rt.display_mmio_registered = true;
             }
 
+            if (g_rt.tsc_khz == 0u)
+                g_rt.tsc_khz = detail_rt::detect_tsc_khz();
+            if (g_rt.tsc_origin == 0u)
+                g_rt.tsc_origin = detail_rt::read_tsc();
+            const vm_host_ops vm_ops{
+                .clock = {nullptr, detail_rt::krnl_clock_sample, g_rt.tsc_origin, g_rt.tsc_khz, true},
+                .guest_mem = {nullptr, detail_rt::krnl_guest_gva_read, detail_rt::krnl_guest_gva_write,
+                              detail_rt::krnl_guest_gva_prepare_write},
+            };
+            if (!g_vmm->bind_vm_host_ops(vm_ops)) {
+                (void)krnl_bridge_release_all(nullptr);
+                return false;
+            }
             for (uint32_t i = 0; i < vcpus; ++i) {
                 const auto created = g_hvm->make_cpu(i);
                 auto *hw = g_hvm->cpu(i);
@@ -502,14 +515,6 @@ namespace syle::mach {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
-                if (g_rt.tsc_khz == 0u)
-                    g_rt.tsc_khz = detail_rt::detect_tsc_khz();
-                if (g_rt.tsc_origin == 0u)
-                    g_rt.tsc_origin = detail_rt::read_tsc();
-                vc->set_tsc_khz(g_rt.tsc_khz);
-                vc->set_tsc_origin(g_rt.tsc_origin);
-                vc->bind_guest_mem_sink({nullptr, detail_rt::krnl_guest_gva_read, detail_rt::krnl_guest_gva_write,
-                                         detail_rt::krnl_guest_gva_prepare_write});
                 g_rt.vcpu_count = i + 1u;
 #ifdef SYLE_NESTED_VMX
                 if (g_rt.nested_mode && !detail_rt::krnl_nested_bind_vcpu(i, *vc)) {
@@ -520,7 +525,6 @@ namespace syle::mach {
                 if (i > 0u)
                     (void)vc->init(i, cpu_role::ap);
             }
-            (void)g_vmm->bind_clock_sampler(detail_rt::krnl_clock_sample, nullptr, true);
             /* Assign PCI passthrough & VT-d LAST, mirroring §5.1 teardown (PCI/DMA -> vCPUs -> hvmem). */
             if (!detail_rt::krnl_assign_guest_pci_devices()) {
                 (void)krnl_bridge_release_all(nullptr);

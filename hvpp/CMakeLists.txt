@@ -20,17 +20,11 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm_memory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/external_irq.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/acpi_tables.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/fw_devs.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_isa.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pt_device.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/support/diag.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/masked.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/master.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pic/pic_master_04_glue.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pit/channel0.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/model.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/backend.cpp
@@ -39,7 +33,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/virq.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vlapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vtimer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/events.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vcpu/vcpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/guest_access.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/vmem.cpp

@@ -61,7 +61,7 @@ namespace syle {
                 _ctx = nullptr;
                 _origin_ns = _last_ref_ns = _paused_at_ns = _accumulated_pause_ns = _epoch = 0;
                 _freeze_on_pause = true;
-                _started = _paused = _failed = false;
+                _started = _paused = _failed = _starting = false;
             }
 
             [[nodiscard]] bool sample_checked(uint64_t &out_ns) const noexcept;
@@ -77,6 +77,7 @@ namespace syle {
             bool _started{};
             bool _paused{};
             mutable bool _failed{};
+            bool _starting{};
     };
 
 }  // namespace syle

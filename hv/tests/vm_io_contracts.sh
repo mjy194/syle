@@ -30,7 +30,6 @@ $CXX $CXXFLAGS $INCS \
 $CXX $CXXFLAGS $INCS \
     "$root/hvpp/tests/vcpu_io_normal.cpp" \
     "$root/hvpp/vm/vcpu/vcpu.cpp" \
-    "$root/hvpp/vm/vcpu/events.cpp" \
     "$root/hvpp/vm/bus.cpp" \
     "$root/hvpp/vm/vmem/vmem.cpp" \
     "$root/hvpp/vm/vmem/guest_access.cpp" \
@@ -48,14 +47,10 @@ $CXX $CXXFLAGS $INCS \
     -o "$tmp/vcpu_io_normal"
 "$tmp/vcpu_io_normal"
 
-# 4. Migrated UART/PIC/ISA-domain two-phase PIO device contracts
+# 4. Live UART two-phase PIO & runtime IRQ retry device contracts
 $CXX $CXXFLAGS $INCS \
     "$root/hvpp/tests/vm_pio_devices.cpp" \
     "$root/hvpp/vm/bus.cpp" \
-    "$root/hvpp/vm/devices/legacy_isa.cpp" \
-    "$root/hvpp/vm/devices/pit/channel0.cpp" \
-    "$root/hvpp/vm/devices/pic/master.cpp" \
-    "$root/hvpp/vm/devices/pic/masked.cpp" \
     "$root/hvpp/vm/devices/uart/model.cpp" \
     "$root/hvpp/vm/devices/uart/runtime.cpp" \
     -o "$tmp/vm_pio_devices"

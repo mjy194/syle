@@ -24,15 +24,88 @@ namespace syle {
         return true;
     }
 
+    void vm::apply_host_ops_to_cpu(vcpu &vc) const noexcept {
+        vc.clear_host_ops();
+        if (!_host_ops_bound)
+            return;
+        vc.set_tsc_khz(_host_ops.clock.tsc_khz);
+        vc.set_tsc_origin(_host_ops.clock.tsc_origin);
+        vc.bind_guest_mem_sink({_host_ops.guest_mem.ctx, _host_ops.guest_mem.read_gva,
+                                _host_ops.guest_mem.write_gva, _host_ops.guest_mem.prepare_write_gva});
+    }
+
+    bool vm::bind_host_ops(const vm_host_ops &ops) noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return false;
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit || _host_ops_bound || _state.state == SYLE_GUEST_RUNNING || (_state.busy && !_preparing) ||
+            _clock_binding)
+            return false;
+        detail::busy_scope busy(_state.busy);
+        detail::busy_scope clock_guard(_clock_binding);
+        if (ops.clock.sample_ns) {
+            if (!_clock.bind(ops.clock.sample_ns, ops.clock.ctx, ops.clock.freeze_on_pause))
+                return false;
+            if (!_clock.start()) {
+                _clock.reset();
+                return false;
+            }
+        }
+        _host_ops = ops;
+        _host_ops_bound = true;
+        for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
+            if (auto *vc = _cpus[i].get())
+                apply_host_ops_to_cpu(*vc);
+        }
+        return true;
+    }
+
+    bool vm::bind_clock_sampler(vclock::sample_fn sampler, void *ctx, bool freeze_on_pause) noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return false;
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit || _state.state == SYLE_GUEST_RUNNING || (_state.busy && !_preparing) || _clock_binding)
+            return false;
+        detail::busy_scope busy(_state.busy);
+        detail::busy_scope clock_guard(_clock_binding);
+        if (!_clock.bind(sampler, ctx, freeze_on_pause))
+            return false;
+        if (!_clock.start()) {
+            _clock.reset();
+            return false;
+        }
+        return true;
+    }
+
     bool vm::bind_c_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept {
         if (!sample_ns)
             return false;
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return false;
+        detail::aperture_edit edit(&_aperture_gate);
+        if (!edit || _state.state == SYLE_GUEST_RUNNING || (_state.busy && !_preparing) || _clock_binding)
+            return false;
+        detail::busy_scope busy(_state.busy);
+        detail::busy_scope clock_guard(_clock_binding);
         if (_clock.started()) {
             uint64_t now = 0;
             return _clock_adapter.ctx == ctx && _clock_adapter.sample_ns == sample_ns && _clock.now_ns(now);
         }
+        const auto saved_adapter = _clock_adapter;
         _clock_adapter = {ctx, sample_ns};
-        return _clock.bind(sample_c_clock, &_clock_adapter) && _clock.start();
+        if (!_clock.bind(sample_c_clock, &_clock_adapter)) {
+            _clock_adapter = saved_adapter;
+            return false;
+        }
+        if (!_clock.start()) {
+            _clock.reset();
+            _clock_adapter = saved_adapter;
+            return false;
+        }
+        return true;
     }
 
     bool vm::teardown_owned_devices() noexcept {
@@ -59,6 +132,7 @@ namespace syle {
             return nullptr;
         }
         created.bind_ipi_sink({this, &vm::dispatch_ipi_thunk});
+        apply_host_ops_to_cpu(created);
         return &created;
     }
 
@@ -376,6 +450,14 @@ namespace syle {
             _irq.clear_state();
             _clock.reset();
             _clock_adapter = {};
+            _host_ops = {};
+            _host_ops_bound = false;
+            for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
+                if (auto *vc = _cpus[i].get()) {
+                    vc->clear_host_ops();
+                    vc->reset_timer();
+                }
+            }
         }
         if (!_bus.try_close_all() || !teardown_owned_devices()) {
             _state.state = SYLE_GUEST_QUARANTINED;
@@ -383,12 +465,6 @@ namespace syle {
             return -SYLE_GUEST_EQUARANTINED;
         }
         _bus._tick_failed = false;
-        for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i) {
-            if (auto *c = _cpus[i].get()) {
-                c->exc().reset();
-                c->idle().reset();
-            }
-        }
         _quarantine = quarantine_stage::none;
         _state.state = SYLE_GUEST_EMPTY;
         _state.handle = 0;
@@ -412,7 +488,12 @@ namespace syle {
                 return -SYLE_GUEST_EEXHAUSTED;
             _state.handle = ++_state.generation;
             _state.state = SYLE_GUEST_READY;
-            if (_state.backend.prepare(_state.context, argument)) {
+            int prep_rc = 0;
+            {
+                detail::busy_scope preparing(_preparing);
+                prep_rc = _state.backend.prepare(_state.context, argument);
+            }
+            if (prep_rc) {
                 _state.state = SYLE_GUEST_QUARANTINED;
                 _quarantine = quarantine_stage::terminal;
                 if (dispose())
