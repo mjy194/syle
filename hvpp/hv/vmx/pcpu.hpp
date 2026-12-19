@@ -76,8 +76,13 @@ namespace syle::vmx {
             [[nodiscard]] bool invept(uint64_t eptp) const noexcept;
             [[nodiscard]] bool native_active() const noexcept { return _opened && _session.cpu.active; }
 
-            // Trusted legacy C lifecycle uses the exact same resource operations
-            // on its caller-owned record, with the original explicit ordering.
+        private:
+            friend class vcpu;
+            friend struct pcpu_legacy_session;
+            friend struct pcpu_legacy_test_session;
+
+            // Legacy caller-owned lvh_context lifecycle operations, accessed via
+            // pcpu_legacy_session / extern "C" lvh_* shims only.
             static bool open_session(lvh_context &state, const lvh_ops *ops) noexcept;
             static bool detach_session_vmcs(lvh_context &state) noexcept;
             static bool release_session_vmcs(lvh_context &state) noexcept;
@@ -91,7 +96,6 @@ namespace syle::vmx {
             static bool refresh_guest_host(lvh_context &state) noexcept;
             static bool rebind_guest_borrowed(lvh_context &state, const vmx_guest_binding &,
                                               uint64_t rsp, uint64_t rip, uint64_t borrowed_vmcs_pa) noexcept;
-
             // Transport and resident VMCS counters used by the core-bound
             // vcpu paths. Registration mutations hold the registry lock.
             static constexpr uint8_t kStateFree = 0u;
@@ -103,9 +107,6 @@ namespace syle::vmx {
             uint32_t uncleared_vmcs{};
             uint32_t owned_vmcs{};
             transport_ops transport{};
-
-        private:
-            friend class vcpu;
             enum class entry_ret : uint8_t { returned, rejected, vmfail, host_setup };
             enum class exit_ret : uint8_t { guest_exit, entry_failure, read_fault };
             class vmcs_ref final {

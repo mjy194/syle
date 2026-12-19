@@ -1,9 +1,7 @@
 #pragma once
-#include <stdint.h>
-#include <hv/hv_types.hpp>
-
 #include <stdbool.h>
 #include <stdint.h>
+#include <hv/hv_types.hpp>
 
 #ifdef __cplusplus
     extern "C" {

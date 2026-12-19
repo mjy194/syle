@@ -8,6 +8,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/mtrr_memory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vcpu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vcpu_nested.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_entry.S
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/pcpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/vmx_probe.cpp

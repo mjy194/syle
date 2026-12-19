@@ -2,29 +2,36 @@
 
 | Owner | Responsibility and retained boundary |
 | --- | --- |
-| `vmx::vcpu` | Bound-core execution, the native register frame and VMCS01. A run turn enters at most once. |
+| `vmx::vcpu` | Bound-core execution, the native register frame and VMCS01. Dispatches L1 VMX instructions, programs VMCS02, manages EPT02 composition and reflects L2 exits to L1. A run turn enters at most once. |
 | `vmx::pcpu` | Physical-core registration and VMX session/VMCS transport, including the existing assembly entry. |
-| private `vmx::vcpu::nested_ctx` | Per-vCPU virtual VMCS12 and entry transaction, VMCS02, EPT02 cache, virtual preemption deadline and failed-entry state. The enclosing vCPU performs reflection. Hardware-confirmed entry is committed before a locally handled EPT02 refill can hide the exit. |
-| `vmx::ept` | Stage-2 table storage and operations; EPT02 composition policy remains private to `vcpu::nested_ctx`. |
-| Kernel adapter | Grants the VMCS02 backing page, provides clock and guest-memory callbacks, calls on-core recovery at the existing STEP boundary and retires/free backing in the original teardown phases. |
+| private `vmx::vcpu::nested_ctx` | Holds the VMCS12 model, entry transaction, VMCS02 bookkeeping, EPT02 cache, virtual preemption deadline and failed-entry state. Commits hardware-confirmed entry before a local EPT02 refill can hide the exit. |
+| `vmx::ept` | Owns EPT01 table storage and operations. The vCPU borrows EPT01 translations and permissions when composing EPT02. |
+| Kernel adapter | Grants the VMCS02 backing page, provides clock and guest-memory callbacks, calls on-core recovery at the existing STEP boundary and frees the backing page after VMCS02 teardown. |
 | VM | Dispatches non-nested exit/device semantics. Advertises VMX only when the nested backend capability binding (or the legacy test handler) is installed. The bounded management STEP ABI is unchanged. |
 
 The VM-side Nested orchestrator and its production source-list entry are
 retired. The obsolete C++ instance wrapper in the older VMX nested engine
 and the former C compatibility glue translation unit (`vmx_nested_glue.cpp`,
-`vmx_nested_types.h`) are both retired; the live pure VMCS12/EPT02 algorithms
-remain in `nested_vmx.{h,cpp}` and `nested_ept.{h,cpp}` while all per-vCPU
-Nested execution and reflection live in `vmx::vcpu::nested_ctx` (`vcpu.cpp`).
+`vmx_nested_types.h`) are both retired. The pure VMCS12 and EPT02 algorithms
+remain in `nested_vmx.{h,cpp}` and `nested_ept.{h,cpp}`. The vCPU implements
+nested execution and reflection in `vcpu_nested.cpp`. It shares VMCS field
+constants and stateless `vmcs_codec` helpers with `vcpu.cpp` through
+`vcpu_internal.hpp`.
 This does not imply AMD SVM hardware parity.
 
 ## Physical consolidation (follow-up)
 
 | Content | Retained physical owner |
 | --- | --- |
-| VMX session, native transport and physical-core registration | `hv/vmx/pcpu.cpp` |
+| VMX session, native transport and physical-core registration | `hv/vmx/pcpu.cpp` (with C `lvh_*` shim bridge in `hv/vmx/pcpu_legacy_session.hpp`) |
+| L1 vCPU lifecycle, VMCS/MSR/XSTATE sync and run turn | `hv/vmx/vcpu.cpp` |
+| Per-vCPU nested state (`vcpu::nested_ctx`) and execution (`vcpu`), including VMCS02 programming and exit reflection | `hv/vmx/vcpu_nested.cpp` |
+| Shared VMCS/MSR constants and stateless `vmcs_codec` helpers (zero friend access) | `hv/vmx/vcpu_internal.hpp` |
+| Backend-shared nested L2 entry state (`hv_nested_l2_config`) | `hv/backend/l2_config.hpp` |
 | Shared C hardware records, field plan and pinned session operations | `hv/vmx/hw/host.h` |
 | EPT raw table contract and C++ table owner | `hv/vmx/ept.hpp`, `hv/vmx/ept.cpp` |
 | Native assembly entry and frame ABI | `hv/vmx/vmx_entry.S` (unchanged) |
+| Host test-only VMCS12 & legacy guest-session inspection facades | `hv/vmx/nested_test_facade.hpp`, `hv/vmx/pcpu_legacy_test.hpp` |
 
 The experimental pre-C++ recipes which already refer to absent pre-migration
 sources are not release gates. Current input paths are adjusted without
@@ -39,21 +46,34 @@ without linking any legacy glue.
 
 ### Verified Nested Glue Retirement Table
 
-With all production Nested VMX state, L1 instruction dispatch, VMCS02/EPT02
-programming, and exit reflection consolidated into `vmx::vcpu::nested_ctx`
-(`hvpp/hv/vmx/vcpu.cpp`) and wired solely via `krnl/hv_host_nested.cpp`, the
-legacy compatibility bridge has zero remaining callers across `hvpp/`, `krnl/`,
-`efi/`, `host/`, and `experiments/`:
+`krnl/hv_host_nested.cpp` attaches platform services to each VMX vCPU
+through `vmx::backend::attach_nested` and retains a typed
+`vmx::backend::nested_handle`. The legacy compatibility bridge has no
+remaining callers in `hvpp/`, `krnl/`, `efi/`, `host/` or `experiments/`.
 
-| Path | Previous Role | Verified Replacement / Owner | Status |
+| Path / Symbol | Previous Role | Verified Replacement / Owner | Status |
 | --- | --- | --- | --- |
-| `hvpp/hv/vmx/nested/vmx_nested_glue.cpp` | Legacy C Nested VMX bridge, `syle_nested_l1_bank[]`, `vmx_nested_engine_storage`, and `syle_vm_nested_*` wrappers | `vmx::vcpu::nested_ctx` (`hvpp/hv/vmx/vcpu.cpp`) + `krnl/hv_host_nested.cpp` | **Retired** (removed from `hvpp/CMakeLists.txt` and banned by `hv/tests/arch_closure.sh`) |
-| `hvpp/hv/vmx/nested/vmx_nested_types.h` | Internal legacy C struct declarations (`nested_l1_context`, `syle_nested_config`, `syle_nested_ops`) consumed exclusively by `vmx_nested_glue.cpp` | `hvpp/hv/vmx/nested/l2_config.hpp`, `nested_vmx.h`, `nested_ept.h`, and `vmx::vcpu::nested_ctx` | **Retired** (banned by `hv/tests/arch_closure.sh`) |
+| `hvpp/hv/vmx/nested/vmx_nested_glue.cpp` | Legacy C Nested VMX bridge, `syle_nested_l1_bank[]`, `vmx_nested_engine_storage`, and `syle_vm_nested_*` wrappers | `vmx::vcpu` and its private `nested_ctx` in `hvpp/hv/vmx/vcpu_nested.cpp`, wired by `krnl/hv_host_nested.cpp` | **Retired** (removed from `hvpp/CMakeLists.txt` and banned by `hv/tests/arch_closure.sh`) |
+| `hvpp/hv/vmx/nested/vmx_nested_types.h` | Internal legacy C struct declarations (`nested_l1_context`, `syle_nested_config`, `syle_nested_ops`) consumed exclusively by `vmx_nested_glue.cpp` | `hvpp/hv/backend/l2_config.hpp`, `nested_vmx.h`, `nested_ept.h`, and `vmx::vcpu::nested_ctx` | **Retired** (banned by `hv/tests/arch_closure.sh`) |
+| `hvpp/hv/vmx/nested/l2_config.hpp` | VMX-local definition of `hv_nested_l2_config` directly included by generic `hvpp/hv/hv.cpp` | `hvpp/hv/backend/l2_config.hpp` | **Relocated** (eliminates `hv.cpp -> vmx/*` reverse include) |
+| `syle_vmx_backend_owns_vmcs_page`, `syle_hv_capture_wb_map`, `syle_hv_page_is_wb` | Orphaned `extern "C"` exports and dead static MTRR `.bss` snapshot | `vmx::backend::owns_vmcs_page`, `vmx::mtrr_snapshot` | **Retired** (zero remaining callers) |
+| `vmx::backend::nested_vmcs_*` (17 wrappers) | Untyped VMCS12 access, including four callbacks used in production L2 exit reflection | Private `vcpu::vmcs12_*_cb` callbacks for reflection and `nested_test_facade` for direct test access | **Retired from production facade** |
+
+`vcpu::handle_l2_exit` passes `vmcs12_peek_cb`, `vmcs12_exit_store_cb`,
+`vmcs12_current_gpa_cb` and `vmcs12_return_from_l2_cb` to `vcpu::reflect_l2`.
+The host test facade in `nested_test_facade.hpp` references these same
+four private callbacks.
 
 The per-core registration, selection and transport implementations now live
-beside native session setup in `pcpu.cpp`. The virtual VMCS12 pool, ownership,
-entry transaction, timer/dispatch and physical VMCS02 capture/programming
-all live in `vcpu.cpp`; no separate Nested C++ execution unit remains.
+beside native session setup in `pcpu.cpp`, with legacy `lvh_*` C shims
+isolated behind `pcpu_legacy_session.hpp` (and test-only guest session
+helpers behind `pcpu_legacy_test.hpp`).
+
+In `vcpu_nested.cpp`, `nested_ctx` tracks VMCS12 slot ownership, the pending
+entry and the timer deadline. The enclosing `vcpu` dispatches L1 instructions
+in `handle_l1_instruction`, programs VMCS02 in `sync_l2_call`, captures L2
+state in `capture_exit` and reflects exits to L1 in `reflect_l2`.
+
 `ept.cpp` owns the EPT01 registry slots, lifecycle and edit/execute exclusion.
 The vCPU retains only an attachment and a scoped run permit, and the EPT02
 walker borrows EPT01 translation/permissions within that turn. The vCPU

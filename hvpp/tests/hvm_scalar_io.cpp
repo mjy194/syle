@@ -4,6 +4,7 @@
 
 #include "../../krnl/hv_host_runtime.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
+#include "../hv/vmx/nested_test_facade.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
 #include "../hv/vmx/hw/host.h"
 #include "../vmm.hpp"
@@ -1084,20 +1085,21 @@ namespace {
         assert(hv0.init_backend(0u, 0x201eu, {}) == ok);
         assert(hv1.init_backend(1u, 0x201eu, {}) == ok);
         auto &cpu = hv0.state();
-        auto *l1 = vmx_backend::attach_nested(hv0);
-        auto *other_l1 = vmx_backend::attach_nested(hv1);
+        auto l1 = vmx_backend::attach_nested(hv0);
+        auto other_l1 = vmx_backend::attach_nested(hv1);
         assert(l1 && other_l1 && l1 != other_l1);
+        using nested_test = vmx::nested_test_facade;
         using op = vmx_backend::nested_op;
         using status = vmx_backend::nested_exec_status;
-        auto exec_vmcs = [](void *owner, op instruction, uint64_t operand = 0u,
+        auto exec_vmcs = [](vmx_backend::nested_handle owner, op instruction, uint64_t operand = 0u,
                             uint64_t field = 0u, uint64_t value = 0u) {
             uint64_t ignored{}, flags{};
-            return vmx_backend::nested_vmcs_execute(owner, instruction, operand, field, value,
-                                                    0x2u, ignored, flags);
+            return nested_test::execute(owner, instruction, operand, field, value,
+                                        0x2u, ignored, flags);
         };
         constexpr uint64_t l1_vmxon = 0x1a000u;
-        for (void *owner : {l1, other_l1}) {
-            assert(vmx_backend::nested_vmcs_init(owner, l1_vmxon, vmcs12, 48u));
+        for (auto owner : {l1, other_l1}) {
+            assert(nested_test::init(owner, l1_vmxon, vmcs12, 48u));
             assert(exec_vmcs(owner, op::vmxon, l1_vmxon) == status::success);
             assert(exec_vmcs(owner, op::vmclear, vmcs12) == status::success);
             assert(exec_vmcs(owner, op::vmptrld, vmcs12) == status::success);
@@ -1107,45 +1109,41 @@ namespace {
         assert(exec_vmcs(l1, op::vmwrite, 0u, 0x6c16u, l1_rip) == status::success);
         assert(exec_vmcs(l1, op::vmwrite, 0u, 0x6c02u, l1_cr3) == status::success);
         assert(exec_vmcs(l1, op::vmlaunch) == status::entry_request);
-        cpu.pcpu_id = pcpu;
-        cpu.vmcs_pa = vmcs01;
-        cpu.eptp = 0x201eu;
-        cpu.sregs.cr0 = 0x80000011u;
+        nested_test::bind_synthetic_vmcs(cpu, static_cast<int32_t>(pcpu), vmcs01, 0x201eu, 0x80000011u);
         uint32_t resume = 1u;
-        cpu.native_resume = &resume;
+        cpu.bind_native_resume(&resume);
         uint64_t native_gpr[16]{0x31u};
-        cpu.native_gpr = native_gpr;
+        cpu.bind_native_gprs(native_gpr);
 
         assert(vmx_backend::cpu_nested_enter_l2(cpu, vmcs12, vmcs02, false, 0) == ok);
         assert(resume == 0u && vmx_backend::cpu_nested_l2_active(cpu));
         hv_exit ex{};
         assert(vmx_backend::cpu_run(cpu, ex) == ok && ex.reason == exit_reason::cpuid && hw.entries == 1u);
-        assert(vmx_backend::nested_vmcs_entry_commit(l1));
+        assert(nested_test::entry_commit(l1));
         assert(vmx_backend::cpu_finish_nested_l2(
-                   cpu, ex, l1, vmx_backend::nested_vmcs_peek, vmx_backend::nested_vmcs_exit_store,
-                   vmx_backend::nested_vmcs_current_gpa, vmx_backend::nested_vmcs_return_from_l2) == ok);
+                   cpu, ex, l1.sink_context(), nested_test::peek_cb, nested_test::exit_store_cb,
+                   nested_test::current_gpa_cb, nested_test::return_from_l2_cb) == ok);
 
         uint64_t value = 0;
-        assert(!vmx_backend::nested_vmcs_running(l1));
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, value) && value == 10u);
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x440cu, value) && value == 2u);
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x681eu, value) && value == l2_rip);
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x681cu, value) && value == l2_rsp);
-        assert(vmx_backend::nested_vmcs_peek(other_l1, 0x681eu, value) && value == 0x1100u);
-        assert(!vmx_backend::cpu_nested_l2_active(cpu) && cpu.gprs.rip == l1_rip &&
-               cpu.gprs.rsp == l1_rsp && cpu.gprs.rax == 0x31u && resume == 1u);
+        assert(!nested_test::running(l1));
+        assert(nested_test::peek(l1, 0x4402u, value) && value == 10u);
+        assert(nested_test::peek(l1, 0x440cu, value) && value == 2u);
+        assert(nested_test::peek(l1, 0x681eu, value) && value == l2_rip);
+        assert(nested_test::peek(l1, 0x681cu, value) && value == l2_rsp);
+        assert(nested_test::peek(other_l1, 0x681eu, value) && value == 0x1100u);
+        assert(!vmx_backend::cpu_nested_l2_active(cpu) && nested_test::gprs(cpu).rip == l1_rip &&
+               nested_test::gprs(cpu).rsp == l1_rsp && nested_test::gprs(cpu).rax == 0x31u && resume == 1u);
         assert(hw.selected == vmcs01 && hw.switches == 2u && hw.entries == 1u &&
                hw.target_rip == l1_rip && hw.target_rsp == l1_rsp && hw.target_cr3 == l1_cr3);
 
         // The transport, VMCS HPA constants and native save area above
         // are test-owned; no VMXON or control page was allocated by the vCPU.
-        cpu.pcpu_id = -1;
-        cpu.vmcs_pa = 0;
+        nested_test::unbind_synthetic_vmcs(cpu);
         assert(cpu.destroy() == ok && hv1.state().destroy() == ok);
         detail::hvcpu_impl<vmx_backend> reused{};
         assert(reused.init_backend(2u, 0x201eu, {}) == ok);
-        auto *next_l1 = vmx_backend::attach_nested(reused);
-        assert(next_l1 && !vmx_backend::nested_vmcs_has_root(next_l1));
+        auto next_l1 = vmx_backend::attach_nested(reused);
+        assert(next_l1 && !nested_test::has_root(next_l1));
         assert(reused.state().destroy() == ok);
 
         session.cpu.active = false;
@@ -1363,9 +1361,10 @@ namespace {
             [](uint64_t, void *, size_t, bool) noexcept { return false; }, // Register-only fixture.
             [](uint64_t, uint64_t, uint64_t, uint64_t &) noexcept { return false; },
             true, true};
-        auto *l1 = vmx_backend::attach_nested(live_cpu, &platform);
-        assert(l1 && vmx_backend::nested_vmcs_init(l1, virtual_vmxon, vmcs12, 48u));
-        wrapper->bind_nested_sink({l1, nullptr, vmx_backend::read_nested_msr});
+        using nested_test = vmx::nested_test_facade;
+        auto l1 = vmx_backend::attach_nested(live_cpu, &platform);
+        assert(l1 && nested_test::init(l1, virtual_vmxon, vmcs12, 48u));
+        wrapper->bind_nested_sink({l1.sink_context(), nullptr, vmx_backend::read_nested_msr});
         assert(cpuid_vmx() && f.enters == 2u); // Exact production attachment shape.
         f.outer_reason = 31u; // Ordinary Guest RDMSR through the real VM STEP.
         auto read_msr = [&](uint32_t msr) {
@@ -1390,7 +1389,7 @@ namespace {
         f.outer_reason = 20u;
         const auto logical = [&](op cmd, uint64_t operand, uint64_t field = 0u, uint64_t value = 0u) {
             uint64_t result{}, flags{};
-            return vmx_backend::nested_vmcs_execute(l1, cmd, operand, field, value, 2, result, flags);
+            return nested_test::execute(l1, cmd, operand, field, value, 2, result, flags);
         };
         assert(logical(op::vmxon, virtual_vmxon) == status::success);
         assert(logical(op::vmclear, vmcs12) == status::success);
@@ -1408,7 +1407,7 @@ namespace {
 
         vmx_test_tsc = 1000u;
         assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 1u);
-        assert(live_cpu.nested_l2_active() && !vmx_backend::nested_vmcs_running(l1));
+        assert(live_cpu.nested_l2_active() && !nested_test::running(l1));
         assert(f.pages[1][0] == 7u && f.allocations == 1u && f.inner.timer != 0u);
         assert(f.inner.rip == l2_rip && f.inner.rsp == l2_rsp && f.resume == 0u);
 
@@ -1417,24 +1416,24 @@ namespace {
         vmx_test_tsc = 1050u;
         assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
                ex.guest_phys == read_gpa && f.enters == before_l2 + 2u);
-        assert(f.l2_count == ept02_single_leaf_pages && live_cpu.nested_l2_active() && vmx_backend::nested_vmcs_running(l1));
+        assert(f.l2_count == ept02_single_leaf_pages && live_cpu.nested_l2_active() && nested_test::running(l1));
         uint64_t saved_reason = UINT64_MAX;
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
+        assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
 
         // Early timer reschedules within the original timer deadline; the
         // launched state stays stable and no extra native entry is issued.
         f.inner_reason = 52u;
         vmx_test_tsc = 1100u;
         assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 3u);
-        assert(live_cpu.nested_l2_active() && vmx_backend::nested_vmcs_running(l1) && f.resume == 1u);
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
+        assert(live_cpu.nested_l2_active() && nested_test::running(l1) && f.resume == 1u);
+        assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
 
         // Expiry reflects exactly one timer exit and restores L1, no new
         // hardware entry within run(). Dispatch never needs raw VMX reasons.
         vmx_test_tsc = 1400u;
         assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 4u);
-        assert(!live_cpu.nested_l2_active() && !vmx_backend::nested_vmcs_running(l1));
-        assert(vmx_backend::nested_vmcs_peek(l1, 0x4402u, saved_reason) && saved_reason == 52u);
+        assert(!live_cpu.nested_l2_active() && !nested_test::running(l1));
+        assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 52u);
         assert(f.current == vmcs01 && f.outer.rip == l1_rip && f.outer.rsp == l1_rsp && f.outer.cr3 == l1_cr3);
         assert(f.allocations == 1u && live_cpu.clear_nested_l2_vmcs(vmcs02) == ok && f.clears_l2 == 2u);
         assert(guest.destroy_cpu(0u));

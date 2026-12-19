@@ -7,9 +7,9 @@
 #endif
 
 extern "C" {
-#include "../../../include/syle/host_log.h"
+#include <syle/host_log.h>
 #ifdef VMX_ROOT_TEST
-#include "../../../include/syle/host_memory.h"
+#include <syle/host_memory.h>
 #endif
 }
 #endif

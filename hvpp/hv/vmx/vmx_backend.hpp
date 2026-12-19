@@ -7,9 +7,6 @@
 #include "pcpu.hpp"
 #include "vcpu.hpp"
 
-struct lvh_context;
-struct lvh_ops;
-
 namespace syle {
 
     namespace vmx {
@@ -231,43 +228,33 @@ namespace syle {
                 }
 
                 /* Nested VMX facade for machine assembly (keeps nested headers private to hv/vmx). */
-                // Opaque scoped borrow for the resident machine adapter.
+                // Opaque typed scoped borrow for the resident machine adapter.
                 // Valid until the hvcpu is cleared / destroyed; never a VMCS12 allocation.
                 using nested_op = vcpu::logical_op;
                 using nested_exec_status = vcpu::logical_status;
                 using nested_plat = vcpu::nested_ctx::platform;
-                static void *attach_nested(hvcpu &hw, const nested_plat *services = nullptr) noexcept;
-                static bool recover_nested_entry(void *, hvcpu *, const hv_exit &) noexcept;
-                static void quiesce_nested(void *, bool drained_l2) noexcept;
-                static bool read_nested_msr(void *, uint32_t, uint64_t &) noexcept;
+
+                class nested_handle final {
+                    public:
+                        constexpr nested_handle() noexcept = default;
+                        constexpr explicit operator bool() const noexcept { return _owner != nullptr; }
+                        constexpr bool operator==(const nested_handle &) const noexcept = default;
+                        [[nodiscard]] void *sink_context() const noexcept { return _owner; }
+
+                    private:
+                        friend struct backend;
+                        friend struct nested_test_facade;
+                        constexpr explicit nested_handle(vcpu *owner) noexcept : _owner(owner) {}
+                        vcpu *_owner{};
+                };
+
+                static nested_handle attach_nested(hvcpu &hw, const nested_plat *services = nullptr) noexcept;
+                static bool recover_nested_entry(nested_handle handle, hvcpu *hw, const hv_exit &ex) noexcept;
+                static void quiesce_nested(nested_handle handle, bool drained_l2) noexcept;
+                static bool read_nested_msr(void *sink_ctx, uint32_t msr, uint64_t &val) noexcept;
                 static constexpr uint32_t kDefaultNestedTimerShift = 4u;
                 static bool nested_capability_msr(uint32_t msr, bool extended_profile, bool vmx_timer_enabled,
                                                   uint64_t &val) noexcept;
-                static bool nested_vmcs_init(void *state, uint64_t on_region, uint64_t vmcs_region,
-                                             uint32_t phys_bits) noexcept;
-                static bool nested_vmcs_has_root(const void *state) noexcept;
-                static bool nested_vmcs_running(const void *state) noexcept;
-                static bool nested_vmcs_entry_fail_status(void *state, uint32_t error,
-                                                          uint64_t rflags, uint64_t &out_flags) noexcept;
-                static bool nested_vmcs_can_bind_cleared(const void *state, uint64_t operand) noexcept;
-                static bool nested_vmcs_bind_cleared(void *state, uint64_t operand) noexcept;
-                static uint64_t nested_vmcs_current_gpa(const void *state) noexcept;
-                static bool nested_vmcs_peek(const void *state, uint32_t field, uint64_t &val) noexcept;
-                static bool nested_vmcs_exit_store(void *state, uint32_t field, uint64_t val) noexcept;
-                static bool nested_vmcs_failed_entry_finish(void *state, uint32_t reason,
-                                                            uint64_t qual) noexcept;
-                static bool nested_vmcs_failed_entry_reflect(void *state, uint32_t reason,
-                                                             uint64_t qual) noexcept;
-                static bool nested_vmcs_entry_cancel(void *state) noexcept;
-                static bool nested_vmcs_entry_commit(void *state) noexcept;
-                static bool nested_vmcs_return_from_l2(void *state) noexcept;
-                static bool nested_vmcs_invept_result(void *state, bool valid, uint64_t rflags,
-                                                      uint64_t &out_flags, bool &out_ud) noexcept;
-                static uint64_t nested_vmcs_entry_fail(void *state, uint32_t error,
-                                                       uint64_t rflags) noexcept;
-                static nested_exec_status nested_vmcs_execute(void *state, nested_op op, uint64_t operand,
-                                                              uint64_t field, uint64_t value, uint64_t flags,
-                                                              uint64_t &out_value, uint64_t &out_flags) noexcept;
         };
 
         static_assert(detail::hv_backend<backend>, "vmx::backend must satisfy detail::hv_backend");

@@ -411,13 +411,13 @@ namespace {
                                       (1u << 15) | (1u << 16) | (1u << 19) | (1u << 20) | (1u << 23) | (1u << 24) |
                                       (1u << 29) | (1u << 31);
         uint32_t effective_msr = msr;
-        if (cfg.windows_profile && effective_msr >= 0x48du && effective_msr <= 0x490u)
+        if (cfg.extended_profile && effective_msr >= 0x48du && effective_msr <= 0x490u)
             effective_msr = 0x481u + (effective_msr - 0x48du);
 
         switch (effective_msr) {
             case 0x480u:
                 value = NVMX_REVISION | (UINT64_C(4096) << 32) | (UINT64_C(6) << 50);
-                if (cfg.windows_profile)
+                if (cfg.extended_profile)
                     value |= UINT64_C(1) << 55;
                 return true;
             case 0x481u:
@@ -430,12 +430,12 @@ namespace {
                 return true;
             case 0x483u:
                 value = UINT64_C(0x8204) << 32;
-                if (cfg.windows_profile && cfg.pmu_available)
+                if (cfg.extended_profile && cfg.pmu_available)
                     value |= UINT64_C(1) << 44;
                 return true;
             case 0x484u:
                 value = UINT64_C(0x204) << 32;
-                if (cfg.windows_profile && cfg.pmu_available)
+                if (cfg.extended_profile && cfg.pmu_available)
                     value |= UINT64_C(1) << 45;
                 return true;
             case 0x491u:
@@ -456,7 +456,7 @@ namespace {
                 return true;
             case 0x489u:
                 value = 0x26f8u | kVmxCr4PceBit;
-                if (cfg.windows_profile)
+                if (cfg.extended_profile)
                     value |= cfg.extra_cr4;
                 return true;
             case 0x48au:
@@ -464,14 +464,14 @@ namespace {
                 return true;
             case 0x48bu:
                 value = UINT64_C(2) << 32;
-                if (cfg.windows_profile)
+                if (cfg.extended_profile)
                     value |= UINT64_C(1) << 37;
                 if (cfg.secondary_tsc_scaling)
                     value |= UINT64_C(1) << 39;
                 return true;
             case 0x48cu:
                 value = (1u << 6) | (1u << 14) | (1u << 20) | (1u << 25) | (1u << 26);
-                if (cfg.windows_profile)
+                if (cfg.extended_profile)
                     value |= (1u << 16) | (1u << 17) | (UINT64_C(0xf01) << 32);
                 return true;
             default:

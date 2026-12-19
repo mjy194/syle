@@ -4,7 +4,7 @@
 
 namespace syle {
 
-    // Internal VMX entry state shared with the HV CPU adapter.
+    // Backend-shared nested L2 entry state used by hvcpu and concrete backends.
     struct hv_nested_l2_config {
             hv_gprs gprs{};
             hv_sregs sregs{};

@@ -4,9 +4,8 @@
 #include "pcpu.hpp"
 
 struct nvmx;
+struct nested_sparse_page;
 namespace syle { struct hv_nested_l2_config; }
-
-struct lvh_context;
 
 namespace syle::vmx {
 
@@ -65,7 +64,12 @@ namespace syle::vmx {
             hv_status run_with_enter(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept;
 
 
-            // Shared only by this backend's low-level callbacks / native tests.
+        private:
+            friend struct backend;
+            friend struct nested_test_facade;
+
+            // Internal execution state, owned exclusively by vcpu and its
+            // backend-private helpers.
             hv_xstate xstate{};
             smp_ops smp{};
             page_allocator_ops pages{};
@@ -129,9 +133,6 @@ namespace syle::vmx {
             bool msr_bitmap_allocated_via_host_pages{};
             bool running{};
             bool has_raw_controls{};
-
-        private:
-            friend struct backend;
             // Logical VMX and L2 execution records. No access to the pCPU
             // transport: only the enclosing vCPU can drive hardware.
             struct nested_ctx final {
@@ -248,6 +249,31 @@ namespace syle::vmx {
             static bool msr_swap_call_fn(void *) noexcept;
             static bool vmclear_call_fn(void *) noexcept;
             static bool bind_call_fn(void *) noexcept;
+            void compute_effective_controls(const hv_cpu_controls &ctrl, bool irq_win, bool update_managed,
+                                            uint32_t &primary, uint32_t &secondary) const noexcept;
+            bool write_controls_to_vmcs(const lvh_ops &ops, const hv_cpu_controls &ctrl, bool irq_win,
+                                        bool update_managed = false) const noexcept;
+            bool write_msr_swap_to_vmcs(const lvh_ops &ops) const noexcept;
+            bool snapshot_live_vmcs(const pcpu &slot, bool strict, bool *fresh_progress = nullptr) noexcept;
+            bool sync_full_vmcs(const lvh_ops &ops, const lvh_host &host) const noexcept;
+            hv_status run_on_pcpu(uint32_t target_pcpu, bool (*fn)(void *) noexcept, void *fn_ctx) noexcept;
+            bool check_unconfirmed_retired() noexcept;
+            bool release_vmcs_page(lvh_context *owner_sess) noexcept;
+            bool release_msr_swap_page(lvh_context *owner_sess) noexcept;
+            void populate_msr_swap_page() const noexcept;
+            hv_status ensure_msr_swap_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
+            bool release_msr_bitmap_page(lvh_context *owner_sess) noexcept;
+            hv_status ensure_msr_bitmap_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
+            static bool l2_ept_page_alloc(void *ctx, ::nested_sparse_page *page) noexcept;
+            static void l2_ept_page_free(void *ctx, ::nested_sparse_page page) noexcept;
+            static bool l2_ept_flush(void *ctx, uint64_t eptp) noexcept;
+            static bool vmcs12_peek_cb(const void *state, uint32_t field, uint64_t &val) noexcept;
+            static bool vmcs12_exit_store_cb(void *state, uint32_t field, uint64_t val) noexcept;
+            static uint64_t vmcs12_current_gpa_cb(const void *state) noexcept;
+            static bool vmcs12_return_from_l2_cb(void *state) noexcept;
+            bool restore_l1_host_state_from_vmcs12(
+                const void *vmcs, bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
+                hv_gprs &regs) noexcept;
             hv_status ensure_current_vmcs(pcpu &, bool allow_l2 = false,
                                           pcpu::vmcs_ref *ref = nullptr) noexcept;
             hv_status unbind_impl(bool skip_snapshot) noexcept;

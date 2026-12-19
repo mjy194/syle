@@ -10,7 +10,7 @@ fi
 ${CXX:-g++} $profile -std=c++20 -Wall -Wextra -Werror -O1 -g0 -fno-omit-frame-pointer \
   -fsanitize=address,undefined -fno-sanitize-recover=undefined \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude -Ihv -Ihvpp \
-  hvpp/tests/hvm_scalar_io.cpp hvpp/hv/hv.cpp hvpp/hv/hvmem.cpp hvpp/hv/vmx/ept.cpp hvpp/hv/vmx/vcpu.cpp hvpp/hv/vmx/pcpu.cpp \
+  hvpp/tests/hvm_scalar_io.cpp hvpp/hv/hv.cpp hvpp/hv/hvmem.cpp hvpp/hv/vmx/ept.cpp hvpp/hv/vmx/vcpu.cpp hvpp/hv/vmx/vcpu_nested.cpp hvpp/hv/vmx/pcpu.cpp \
   hvpp/hv/vmx/nested/nested_ept.cpp \
   hvpp/hv/vmx/nested/nested_vmx.cpp \
   hvpp/vmm.cpp hvpp/vmm_memory.cpp hvpp/vmm/memmgr.cpp hvpp/vmm/devmgr.cpp hvpp/vm/guest_control.cpp hvpp/vm/scheduler.cpp \

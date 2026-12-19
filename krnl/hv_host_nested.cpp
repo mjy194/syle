@@ -21,7 +21,7 @@ namespace syle::mach::detail_rt {
         // VMCS02 until its prior bound-core clear/VMCS teardown. The physical
         // page is released only in the existing final machine phase.
         struct nested_grant {
-                void *arch{};
+                vmx::backend::nested_handle arch{};
                 uint64_t pa{};
                 void *va{};
         };
@@ -49,7 +49,7 @@ namespace syle::mach::detail_rt {
         grant.arch = vmx::backend::attach_nested(*vc.hw(), &services);
         if (!grant.arch)
             return false;
-        vc.bind_nested_sink({grant.arch, nullptr, vmx::backend::read_nested_msr});
+        vc.bind_nested_sink({grant.arch.sink_context(), nullptr, vmx::backend::read_nested_msr});
         return true;
     }
 
@@ -67,7 +67,7 @@ namespace syle::mach::detail_rt {
         auto &grant = g_nested[vcpu_id];
         if (grant.pa && hw.clear_nested_l2_vmcs(grant.pa) != hv_status::ok)
             return false;
-        grant.arch = nullptr;
+        grant.arch = {};
         return true;
     }
 

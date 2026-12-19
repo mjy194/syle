@@ -1,4 +1,5 @@
 #include "pcpu.hpp"
+#include "pcpu_legacy_session.hpp"
 #include "vmx_backend.hpp"
 #include "vmx_probe.hpp"
 #include "hw/locking.hpp"
@@ -1018,11 +1019,11 @@ bool syle::vmx::pcpu::close_session(lvh_context &state, bool (*barrier)(void *),
 }
 
 bool lvh_close(struct lvh_context *c) {
-    return c && syle::vmx::pcpu::close_session(*c);
+    return c && syle::vmx::pcpu_legacy_session::close(*c);
 }
 
 bool lvh_close_with_barrier(struct lvh_context *c, bool (*barrier)(void *), void *ctx) {
-    return c && barrier && syle::vmx::pcpu::close_session(*c, barrier, ctx);
+    return c && barrier && syle::vmx::pcpu_legacy_session::close(*c, barrier, ctx);
 }
 
 bool vmx_vmcs_program_guest(struct lvh_context *c) {
@@ -1069,19 +1070,19 @@ bool vmx_host_program_return(struct lvh_context *c, uint64_t rsp, uint64_t rip) 
 
 // C callers use the same implementation and authoritative resource record.
 bool lvh_open_cpu(lvh_context *c, const lvh_ops *o) {
-    return c && syle::vmx::pcpu::open_session(*c, o);
+    return c && syle::vmx::pcpu_legacy_session::open(*c, o);
 }
 
 bool lvh_detach_vmcs(lvh_context *c) {
-    return c && syle::vmx::pcpu::detach_session_vmcs(*c);
+    return c && syle::vmx::pcpu_legacy_session::detach_vmcs(*c);
 }
 
 bool lvh_release_vmcs(lvh_context *c) {
-    return c && syle::vmx::pcpu::release_session_vmcs(*c);
+    return c && syle::vmx::pcpu_legacy_session::release_vmcs(*c);
 }
 
 bool lvh_quiesce(lvh_context *c) {
-    return c && syle::vmx::pcpu::quiesce_session(*c);
+    return c && syle::vmx::pcpu_legacy_session::quiesce(*c);
 }
 
 namespace {

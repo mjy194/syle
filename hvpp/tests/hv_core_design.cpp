@@ -1,6 +1,6 @@
 #include <cassert>
 #include "../hv/vmx/nested/nested_vmx.h"
-#include "../hv/vmx/nested/l2_config.hpp"
+#include "../hv/backend/l2_config.hpp"
 #include "../hv/vmx/nested/nested_ept.h"
 #include <cstdio>
 #include <cstring>
@@ -11,6 +11,7 @@
 #include "../hv/hvmem.hpp"
 struct test_native_ctx { uint64_t gpr[15]{}; uint32_t resume{}; volatile uint64_t *fault_slot{}; };
 #include "../hv/vmx/pcpu.hpp"
+#include "../hv/vmx/pcpu_legacy_test.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../hv/svm/svm_backend.hpp"
 #include "../hv/svm/svm_nested_engine.hpp"
@@ -2528,10 +2529,10 @@ namespace {
         //    refresh_host() succeeds while pCPU is idle (matching native lvb_capture_idle),
         //    then bind_pcpu() loads owned_vmcs (so capture() would now reject),
         //    and rebind_borrowed() succeeds with zero duplicate allocation/VMCLEAR/VMPTRLD.
-        assert(syle::vmx::pcpu::refresh_guest_host(sess0));
+        assert(syle::vmx::pcpu_legacy_test_session::refresh_guest_host(sess0));
         assert(sess0.open_stage == 3u);
         assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
-        assert(!syle::vmx::pcpu::refresh_guest_host(sess0));
+        assert(!syle::vmx::pcpu_legacy_test_session::refresh_guest_host(sess0));
         const uint64_t owned_vmcs = slot->vmcs_pa();
         assert(owned_vmcs != 0u && syle::vmx::backend::owns_vmcs_page(owned_vmcs));
         assert(syle::vmx::backend::owns_vmcs_page(owned_vmcs));
@@ -2553,7 +2554,7 @@ namespace {
                 return true;
             },
         };
-        assert(syle::vmx::pcpu::rebind_guest_borrowed(sess0, gb, 0xffff800000001000ull, 0xffff800000002000ull,
+        assert(syle::vmx::pcpu_legacy_test_session::rebind_guest_borrowed(sess0, gb, 0xffff800000001000ull, 0xffff800000002000ull,
                                                owned_vmcs));
         assert(sess0.vmcs.page == owned_vmcs && sess0.vmcs.borrowed && sess0.ready && sess0.open_stage == 10u);
         assert(hw0.alloc_count == hw0_allocs_before && pool.allocs == pool_allocs_before);
@@ -3034,7 +3035,7 @@ namespace {
         };
         vmx_ops.vmxoff = reentrant_pcpu_ctx::vmxoff;
 
-        pctx.dummy_cpu.eptp = 0x1000u;
+        assert(syle::vmx::backend::cpu_init(pctx.dummy_cpu, 0u, 0x1000u) == syle::hv_status::ok);
         pctx.transport = {&sess, &vmx_ops, &pctx.hw, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
         assert(syle::vmx::backend::register_pcpu(0u, pctx.transport) == syle::hv_status::ok);
         assert(syle::vmx::backend::enable_pcpu(0u) == syle::hv_status::ok);
@@ -4005,7 +4006,9 @@ int main() {
         assert(syle::vmx::backend::cpu_get_msr(msr_cpu, 0x174u, val) == syle::hv_status::ok && val == 0x12340010ull);
         assert(syle::vmx::backend::cpu_get_msr(msr_cpu, 0x175u, val) == syle::hv_status::ok && val == 0xffff800010001000ull);
         assert(syle::vmx::backend::cpu_get_msr(msr_cpu, 0x176u, val) == syle::hv_status::ok && val == 0xffff800020002000ull);
-        assert(msr_cpu.sregs.sysenter_cs == 0x12340010u);
+        syle::hv_sregs msr_sregs{};
+        assert(syle::vmx::backend::cpu_get_sregs(msr_cpu, msr_sregs) == syle::hv_status::ok);
+        assert(msr_sregs.sysenter_cs == 0x12340010u);
     }
 
     // v18 regression: nested_ept_sparse_init/destroy flush-failure retention & retry

@@ -14,7 +14,7 @@ extern "C" {
 
 /* Pure capability configuration for synthesizing virtual Intel VMX MSRs (0x480..0x492). */
 struct vmx_nested_caps_config {
-        bool windows_profile;
+        bool extended_profile;
         bool pmu_available;
         bool secondary_tsc_scaling;
         bool vmx_timer_enabled;
@@ -88,9 +88,6 @@ enum nested_local_invept_status nested_local_invept_check(
  * The original single-context checker above retains its old contract. */
 enum nested_local_invept_status nested_local_invept_check_allcontexts(
     uint64_t type,uint64_t eptp,uint64_t descriptor_high,unsigned maxphys);
-
-#include <stddef.h>
-
 
 struct nested_operand {
     enum nvmx_op op;
