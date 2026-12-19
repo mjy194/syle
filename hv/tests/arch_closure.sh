@@ -113,8 +113,17 @@ sh "$root/hv/tests/hv_public_headers.sh"
 for forbidden in \
     hvpp/hv/abi hvpp/hv/host hvpp/hv/hvcpu.cpp hv/runtime hv/experiments hv/core \
     hvpp/hv/vmx/nested/vmx_nested_glue.cpp hvpp/hv/vmx/nested/vmx_nested_types.h \
+    hvpp/hv/vmx/nested/l2_config.hpp \
     hvpp/vm/ap_instruction_route.h hvpp/vm/bsp_clock.h hvpp/vm/entry_adapters.h \
-    hvpp/vm/firmware_routes.def hvpp/vm/l1_latency_monitor.cpp \
+    hvpp/vm/firmware_routes.def hvpp/vm/l1_latency_monitor.cpp hvpp/vm/l1_latency_monitor.h \
+    hvpp/vm/devices/linux_port80.h \
+    hvpp/vm/exception_handler.h hvpp/vm/exception_handler.cpp \
+    hvpp/vm/devices/legacy_runtime.h hvpp/vm/devices/ramfb_config.h \
+    hvpp/vm/devices/pic/pic04_runtime.h hvpp/vm/devices/pit/channel2.h \
+    hvpp/vm/devices/virtio_blk/work.h hvpp/vm/vcpu/instructions.h \
+    hvpp/vm/vcpu/irq_router.hpp hvpp/vm/devices/uart/runtime_internal.h \
+    hvpp/vm/devices/ps2.h hvpp/vm/devices/ps2_aux.h \
+    hvpp/vm/devices/ps2_controller.h hvpp/vm/devices/ps2_runtime.h \
     hvpp/vm/legacy_disk_runtime.h hvpp/vm/uefi_control_state.h \
     hvpp/vm/vcpu/cpu_commit.cpp hvpp/vm/vcpu/firmware_gp_history.h \
     hvpp/vm/vcpu/irq_router.cpp hvpp/vm/vcpu/microcode_model.cpp \
@@ -155,10 +164,10 @@ for extra in "$root"/hvpp/mach/umach_*; do
 done
 
 # Build checked manifests (no pipe-masked failures, no word-splitting/globbing):
-# - vm_tus.manifest: all 26 VM production TUs parsed from hvpp/CMakeLists.txt
+# - vm_tus.manifest: all 25 VM production TUs parsed from hvpp/CMakeLists.txt
 # - hv_cpp.manifest: all core hvpp/hv/**/*.cpp TUs (must be non-empty)
 # - hv_asm.manifest: all core hvpp/hv/**/*.S assembly files (must be non-empty)
-# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support/mach + 26 VM TUs)
+# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support/mach + 25 VM TUs)
 python3 - "$root" "$tmp" << 'PYEOF'
 import os, re, sys
 
@@ -186,8 +195,8 @@ with open(cmake_path, "r", encoding="utf-8") as fh:
                 sys.exit(1)
             vm_tus.append(rel)
 
-if len(vm_tus) != 26:
-    sys.stderr.write(f"FAIL: expected 26 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
+if len(vm_tus) != 25:
+    sys.stderr.write(f"FAIL: expected 25 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
     sys.exit(1)
 
 hv_dir = os.path.join(root, "hvpp", "hv")
@@ -277,7 +286,7 @@ for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp"; do
         -qE '^krnl/' "$deps_out"
 done
 
-# All 26 VM production TUs must have ZERO direct or transitive dependency on
+# All 25 VM production TUs must have ZERO direct or transitive dependency on
 # private hvpp/hv/*, hvpp/vmm*, hvpp/mach/*, or krnl/*. Public HV
 # includes resolve under include/hv/, outside the private implementation.
 VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
@@ -358,7 +367,7 @@ ${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/incl
 
 ${CC:-gcc} -std=c11 -I"$root/krnl" -I"$root/hv" -I"$root/hvpp" -Wall -Wextra -Werror -fsyntax-only "$root/krnl/host-tests/pit0.c"
 
-# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 26 vm + support + mach TUs).
+# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 25 vm + support + mach TUs).
 obj_idx=0
 while IFS= read -r f; do
     obj_idx=$((obj_idx + 1))
@@ -383,4 +392,4 @@ while IFS= read -r s; do
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
 done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 26 VM TUs + 18 frozen VM headers + forward-compile + freestanding O2): PASS"
+echo "arch_closure (self-contained hv + 25 VM TUs + 18 frozen VM headers + forward-compile + freestanding O2): PASS"

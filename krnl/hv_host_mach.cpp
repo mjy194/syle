@@ -454,7 +454,7 @@ namespace syle::mach {
             for (unsigned k = 0u; k < 8u; ++k)
                 g_rt.fw_cfg_ram_size_le[k] = static_cast<uint8_t>((bytes >> (8u * k)) & 0xffu);
             if (g_rt.full_pc_acpi) {
-                if (!syle_acpi_build_windows_fwcfg(
+                if (!syle_acpi_build_full_fwcfg(
                         vcpus, g_rt.fw_cfg_acpi_tables, sizeof(g_rt.fw_cfg_acpi_tables),
                         &g_rt.fw_cfg_acpi_tables_size, g_rt.fw_cfg_acpi_loader, sizeof(g_rt.fw_cfg_acpi_loader),
                         g_rt.fw_cfg_acpi_dir, sizeof(g_rt.fw_cfg_acpi_dir))) {

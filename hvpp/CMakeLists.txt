@@ -21,7 +21,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/external_irq.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/exception_handler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/acpi_tables.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/fw_devs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/legacy_isa.cpp

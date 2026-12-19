@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static bool ready=true,failed,inject_error;
+static bool ready=true,failed,inject_error,direct_writes;
 static uint64_t sectors=2048;
 static uint32_t command_bits=1,table,lba;
 static uint8_t status,ctl,opcode,count;
@@ -46,6 +46,12 @@ int main(void){
  static uint8_t data[65536],back[65536];
  assert(dma_bind(0)&&!dma_port);
  assert(dma_bind(256)&&dma_port==0xc000);
+ /* Read-only backing rejects writes before programming the controller. */
+ data[0]=0x5a;
+ assert(!dma_transfer(0,true,300,1,data));
+ assert(!failed&&!table&&!opcode&&!ctl&&image[300*512]==0);
+ assert(dma_transfer(0,false,300,1,back)&&back[0]==0);
+ direct_writes=true;
  const unsigned cases[]={1,9,128};
  for(unsigned k=0;k<sizeof cases/sizeof *cases;k++){
   unsigned n=cases[k];
@@ -57,5 +63,5 @@ int main(void){
  inject_error=true;memset(back,0x5a,sizeof back);
  assert(!dma_transfer(0,false,300,9,back)&&failed&&!(ctl&1)&&!(command_bits&4));
  assert(back[0]==0x5a);
- puts("PIIX DMA: single sector, split page, 64 KiB, directions and error fence PASS");
+ puts("PIIX DMA: read-only policy, single sector, split page, 64 KiB, directions and error fence PASS");
 }

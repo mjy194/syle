@@ -373,7 +373,6 @@ namespace syle {
                 return -SYLE_GUEST_EQUARANTINED;
             }
             _scheduler.reset();
-                _bus._exit_dispatch = nullptr;
             _irq.clear_state();
             _clock.reset();
             _clock_adapter = {};
@@ -403,19 +402,7 @@ namespace syle {
             detail::aperture_edit edit(&_aperture_gate);
             if (!edit)
                 return -SYLE_GUEST_EBUSY;
-            uint64_t profile = argument;
-#ifdef SYLE_RUNTIME_SMP
-                if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
-                    return -SYLE_GUEST_EINVAL;
-                profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
-#endif
-
-            bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
-#ifdef SYLE_NESTED_VMX
-                valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
-#endif
-
-            if (handle || !valid_profile)
+            if (!guest_control_create_arg_valid(handle, argument))
                 return -SYLE_GUEST_EINVAL;
             if (!_state.configured)
                 return -SYLE_GUEST_ENOTSUP;

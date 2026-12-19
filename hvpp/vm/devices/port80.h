@@ -1,5 +1,5 @@
-#ifndef SYLE_LINUX_PORT80_H
-#define SYLE_LINUX_PORT80_H
+#ifndef SYLE_VM_DEVICES_PORT80_H
+#define SYLE_VM_DEVICES_PORT80_H
 #include <stdbool.h>
 #include <stdint.h>
 struct lp80_state {uint64_t writes;uint8_t last;bool failed;};

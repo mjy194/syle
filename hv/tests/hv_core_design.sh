@@ -56,7 +56,8 @@ extern "C" void _start(void) {
 }
 EOF
 
-FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
+# Match the kernel ABI even when the host compiler enables stack protection by default.
+FLAGS="-std=c++20 -ffreestanding -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
 
 for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$tmp/bare_hv.cpp" -o "$tmp/bare_hv_${opt#-}.o"
@@ -75,7 +76,7 @@ for opt in -O1 -O2; do
     # The real HVM constructor may lower fixed backing initialization to C
     # memset. Use the same kernel freestanding primitives, not a host runtime.
     mem="$tmp/memory_${opt#-}.o"
-    ${CC:-gcc} -std=c11 -ffreestanding -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only \
+    ${CC:-gcc} -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only \
         -Wall -Wextra -Werror $opt -c "$root/krnl/firmware_probe_mem.c" -o "$mem"
 
     ${CC:-gcc} -c "$root/hvpp/hv/vmx/vmx_entry.S" -o "$tmp/vmx_entry_${opt#-}.o"

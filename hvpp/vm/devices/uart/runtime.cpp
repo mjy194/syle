@@ -1,5 +1,27 @@
 #include "runtime.h"
-#include "runtime_internal.h"
+
+namespace {
+    /* Shared serial callback guard; not a cross-CPU lock or public device API. */
+    inline bool lurt_begin(struct linux_uart_runtime *c) noexcept {
+        if (!c || !c->ready || !c->sync_irq || c->busy)
+            return false;
+        c->busy = true;
+        return true;
+    }
+
+    inline enum lurt_result lurt_reject(struct linux_uart_runtime *c) noexcept {
+        c->busy = false;
+        return LURT_REJECTED;
+    }
+
+    inline enum lurt_result lurt_sync(struct linux_uart_runtime *c) noexcept {
+        c->irq_dirty = true;
+        bool ok = c->sync_irq(c->irq_context, 4, linux_uart_irq_level(&c->uart));
+        c->irq_dirty = !ok;
+        c->busy = false;
+        return ok ? LURT_COMMITTED : LURT_IRQ_PENDING;
+    }
+}  // namespace
 bool lurt_init(struct linux_uart_runtime*c,void*x,bool(*fn)(void*,unsigned,bool)){
  if(!c||!fn)return false;
  *c=linux_uart_runtime{};c->irq_context=x;c->sync_irq=fn;c->irq_dirty=true;c->ready=true;linux_uart_init(&c->uart);return true;

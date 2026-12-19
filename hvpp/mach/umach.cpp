@@ -1,8 +1,9 @@
 #include "umach.hpp"
-#include "../vmm.hpp"
-#include "mach.hpp"
 
 #include <cstddef>
+#ifndef SYLE_KERNEL
+#include "../vmm.hpp"
+#endif
 
 namespace syle::mach {
 

@@ -43,6 +43,9 @@ extern "C" {
 /* Register a bootstrap backend while its instance is empty, including late startup. */
 bool hv_management_bind(const struct guest_backend *, void *context);
 
+/* Validate CREATE operation handle/argument against active profile rules. */
+bool guest_control_create_arg_valid(uint64_t handle, uint64_t argument);
+
 /* Fresh, unowned object only. Never reinitialize a live/quarantined object. */
 void guest_control_init(struct guest_control *, uint64_t manager,
                         const struct guest_backend *, void *context);

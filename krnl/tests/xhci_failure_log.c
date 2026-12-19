@@ -1,7 +1,14 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../virtio_blk/xhci_bot.c"
 #include "../host_block.c"
+
+/* The task-only binding owns no overlay pages. Any PMM release is a test failure. */
+int pmm_free_page(uint64_t address) {
+    (void)address;
+    abort();
+}
 
 static unsigned progress;
 static unsigned closes;

@@ -562,6 +562,47 @@ namespace syle {
         return true;
     }
 
+    bool bus::try_close_all() noexcept {
+        detail::aperture_edit edit(_aperture);
+        if (!edit || _pt_bar_leases || _closing_all)
+            return false;
+        _closing_all = true;
+        bool all_ok = true;
+        for (size_t i = 0; i < kMaxDevices; ++i) {
+            if (!_devs[i].active)
+                continue;
+            if (_devs[i].ops->try_close && !_devs[i].ops->try_close(_devs[i].ctx)) {
+                all_ok = false;
+                continue;
+            }
+            const void *const ctx = _devs[i].ctx;
+            const dev_ops *const ops = _devs[i].ops;
+            _devs[i] = {};
+            for (size_t j = 0; j < kMaxPioRanges; ++j) {
+                if (_pio[j].active && _pio[j].ctx == ctx && _pio[j].ops == ops)
+                    _pio[j] = {};
+            }
+            for (size_t j = 0; j < kMaxMmioRanges; ++j) {
+                if (_mmio[j].active && _mmio[j].ctx == ctx && _mmio[j].ops == ops)
+                    _mmio[j] = {};
+            }
+            for (size_t j = 0; j < kMaxPciDevs; ++j) {
+                if (_pci[j].active && _pci[j].ctx == ctx && _pci[j].ops == ops)
+                    _pci[j] = {};
+            }
+        }
+        if (all_ok) {
+            for (size_t j = 0; j < kMaxPioRanges; ++j)
+                _pio[j] = {};
+            for (size_t j = 0; j < kMaxMmioRanges; ++j)
+                _mmio[j] = {};
+            for (size_t j = 0; j < kMaxPciDevs; ++j)
+                _pci[j] = {};
+        }
+        _closing_all = false;
+        return all_ok;
+    }
+
     bool pt_bar_routes::reset_if_empty() noexcept {
         detail::aperture_edit edit(_bus._aperture);
         if (!edit || !empty())

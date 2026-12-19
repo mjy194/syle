@@ -9,7 +9,6 @@
 
 namespace syle {
 
-    class exit_dispatcher;
     class vcpu;
     class vm;
     class pt_bar_routes;
@@ -60,46 +59,7 @@ namespace syle {
              * owned routes) for retry/quarantine. Closed devices have their owned
              * PIO/MMIO/PCI routes removed; once all close, route-only entries clear.
              * Live passthrough BAR claims must finish through their owner first. */
-            [[nodiscard]] bool try_close_all() noexcept {
-                detail::aperture_edit edit(_aperture);
-                if (!edit || _pt_bar_leases || _closing_all)
-                    return false;
-                _closing_all = true;
-                bool all_ok = true;
-                for (size_t i = 0; i < kMaxDevices; ++i) {
-                    if (!_devs[i].active)
-                        continue;
-                    if (_devs[i].ops->try_close && !_devs[i].ops->try_close(_devs[i].ctx)) {
-                        all_ok = false;
-                        continue;
-                    }
-                    const void *const ctx = _devs[i].ctx;
-                    const dev_ops *const ops = _devs[i].ops;
-                    _devs[i] = {};
-                    for (size_t j = 0; j < kMaxPioRanges; ++j) {
-                        if (_pio[j].active && _pio[j].ctx == ctx && _pio[j].ops == ops)
-                            _pio[j] = {};
-                    }
-                    for (size_t j = 0; j < kMaxMmioRanges; ++j) {
-                        if (_mmio[j].active && _mmio[j].ctx == ctx && _mmio[j].ops == ops)
-                            _mmio[j] = {};
-                    }
-                    for (size_t j = 0; j < kMaxPciDevs; ++j) {
-                        if (_pci[j].active && _pci[j].ctx == ctx && _pci[j].ops == ops)
-                            _pci[j] = {};
-                    }
-                }
-                if (all_ok) {
-                    for (size_t j = 0; j < kMaxPioRanges; ++j)
-                        _pio[j] = {};
-                    for (size_t j = 0; j < kMaxMmioRanges; ++j)
-                        _mmio[j] = {};
-                    for (size_t j = 0; j < kMaxPciDevs; ++j)
-                        _pci[j] = {};
-                }
-                _closing_all = false;
-                return all_ok;
-            }
+            [[nodiscard]] bool try_close_all() noexcept;
 
             [[nodiscard]] size_t pio_count() const noexcept;
             [[nodiscard]] size_t mmio_count() const noexcept;
@@ -164,7 +124,6 @@ namespace syle {
 
             struct exit_request;
             void retire_device_exit(exit_request &) noexcept;
-            exit_dispatcher *_exit_dispatch{};
             const vm_detail::bus_binding *_binding{};
             detail::aperture_gate *_aperture{};
             pio_entry _pio[kMaxPioRanges]{};

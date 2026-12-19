@@ -14,11 +14,11 @@ extern "C++" {
 #define SYLE_ACPI_WIN_LOADER_BYTES 1024u
 #define SYLE_ACPI_WIN_DIRECTORY_BYTES (4u + 3u * 64u)
 
-    /* Construct complete Windows fw_cfg ACPI tables (FACS, DSDT, HPET, FADT, MADT, CPU SSDT),
+    /* Construct complete ACPI tables (FACS, DSDT, HPET, FADT, MADT, CPU SSDT),
      * OVMF etc/table-loader commands, and fw_cfg directory directly in C++20 without iasl or Python. */
-    bool syle_acpi_build_windows_fwcfg(uint32_t cpu_count, uint8_t *out_tables, size_t tables_cap,
-                                       uint32_t *out_tables_size, uint8_t *out_loader, size_t loader_cap,
-                                       uint8_t *out_directory, size_t dir_cap);
+    bool syle_acpi_build_full_fwcfg(uint32_t cpu_count, uint8_t *out_tables, size_t tables_cap,
+                                    uint32_t *out_tables_size, uint8_t *out_loader, size_t loader_cap,
+                                    uint8_t *out_directory, size_t dir_cap);
 
 #ifdef __cplusplus
     }
@@ -102,7 +102,7 @@ namespace syle::vm_devices {
                                                      uint32_t &out_len) noexcept;
 
             /* Assemble complete [64B ptrs][FACS][DSDT][HPET][FADT][MADT][SSDT] blob. */
-            [[nodiscard]] static bool build_windows_tables(const acpi_platform_config &cfg, uint8_t *out_tables,
+            [[nodiscard]] static bool build_full_tables(const acpi_platform_config &cfg, uint8_t *out_tables,
                                                            size_t out_cap, acpi_table_layout &out_layout) noexcept;
 
             /* Emit OVMF etc/table-loader commands and fw_cfg directory. */

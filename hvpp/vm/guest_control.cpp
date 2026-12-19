@@ -40,19 +40,7 @@ namespace syle::detail {
             if (operation < SYLE_GUEST_CREATE || operation > SYLE_GUEST_CONSOLE_SPACE)
                 return -SYLE_GUEST_EINVAL;
             if (operation == SYLE_GUEST_CREATE) {
-                uint64_t profile = argument;
-#ifdef SYLE_RUNTIME_SMP
-                if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
-                    return -SYLE_GUEST_EINVAL;
-                profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
-#endif
-
-                bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
-#ifdef SYLE_NESTED_VMX
-                valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
-#endif
-
-                if (handle || !valid_profile)
+                if (!guest_control_create_arg_valid(handle, argument))
                     return -SYLE_GUEST_EINVAL;
                 if (!state.configured)
                     return -SYLE_GUEST_ENOTSUP;
@@ -159,6 +147,20 @@ namespace syle::detail {
     }  // namespace
 
 }  // namespace syle::detail
+
+extern "C" bool guest_control_create_arg_valid(uint64_t handle, uint64_t argument) {
+    uint64_t profile = argument;
+#ifdef SYLE_RUNTIME_SMP
+    if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
+        return false;
+    profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
+#endif
+    bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
+#ifdef SYLE_NESTED_VMX
+    valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
+#endif
+    return !handle && valid_profile;
+}
 
 extern "C" void guest_control_init(struct guest_control *state, uint64_t manager,
                                    const struct guest_backend *backend, void *context) {

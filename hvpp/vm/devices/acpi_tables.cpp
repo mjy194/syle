@@ -408,7 +408,7 @@ namespace syle::vm_devices {
         return true;
     }
 
-    bool acpi_builder::build_windows_tables(const acpi_platform_config &cfg, uint8_t *out_tables, size_t out_cap,
+    bool acpi_builder::build_full_tables(const acpi_platform_config &cfg, uint8_t *out_tables, size_t out_cap,
                                             acpi_table_layout &out_layout) noexcept {
         if (!out_tables || cfg.cpu_count == 0u || cfg.cpu_count > kMaxCpus || out_cap < 256u)
             return false;
@@ -576,15 +576,15 @@ namespace syle::vm_devices {
 
 }  // namespace syle::vm_devices
 
-extern "C" bool syle_acpi_build_windows_fwcfg(uint32_t cpu_count, uint8_t *out_tables, size_t tables_cap,
-                                              uint32_t *out_tables_size, uint8_t *out_loader, size_t loader_cap,
-                                              uint8_t *out_directory, size_t dir_cap) {
+extern "C" bool syle_acpi_build_full_fwcfg(uint32_t cpu_count, uint8_t *out_tables, size_t tables_cap,
+                                           uint32_t *out_tables_size, uint8_t *out_loader, size_t loader_cap,
+                                           uint8_t *out_directory, size_t dir_cap) {
     if (!out_tables || !out_tables_size || !out_loader || !out_directory)
         return false;
     syle::vm_devices::acpi_platform_config cfg{};
     cfg.cpu_count = cpu_count;
     syle::vm_devices::acpi_table_layout layout{};
-    if (!syle::vm_devices::acpi_builder::build_windows_tables(cfg, out_tables, tables_cap, layout))
+    if (!syle::vm_devices::acpi_builder::build_full_tables(cfg, out_tables, tables_cap, layout))
         return false;
     if (!syle::vm_devices::acpi_builder::build_loader(layout, out_loader, loader_cap))
         return false;

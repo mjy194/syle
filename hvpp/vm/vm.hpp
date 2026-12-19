@@ -122,6 +122,10 @@ namespace syle {
             friend class machine;
             friend class vmm;
 
+            [[nodiscard]] detail::aperture_edit acquire_aperture_edit() noexcept {
+                return detail::aperture_edit(&_aperture_gate);
+            }
+
             enum class quarantine_stage : uint8_t {
                 none = 0,
                 stop_retry,
