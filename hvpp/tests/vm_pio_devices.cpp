@@ -107,8 +107,8 @@ namespace {
         assert(!firmware.poweroff_requested());
 
         value = 0x06u;
-        assert(firmware.handle_reset_port(1u, true, value) == syle::io_status::ok);
-        assert(firmware.poweroff_requested());
+        assert(firmware.handle_reset_port(1u, true, value) == syle::io_status::rejected);
+        assert(!firmware.poweroff_requested());
 
         firmware.unregister_from(b);
         value = 0u;

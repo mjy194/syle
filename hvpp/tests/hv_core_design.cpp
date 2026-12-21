@@ -1074,6 +1074,10 @@ namespace {
             bool fail_invept{};
             bool fail_enter{};
             bool fail_vmwrite{};
+            uint32_t fail_vmwrite_field_once{};
+            uint32_t fail_read_msr{};
+            uint64_t cr0_fixed1_override{};
+            bool use_cr0_fixed1_override{};
             bool fail_vmclear_on_active{};
 
             static constexpr size_t kMaxFields = 128;
@@ -1158,7 +1162,10 @@ namespace {
                 return true;
             }
 
-            static bool read_msr(void *, uint32_t msr, uint64_t *out) noexcept {
+            static bool read_msr(void *ctx, uint32_t msr, uint64_t *out) noexcept {
+                auto &self = *static_cast<test_vmx_pcpu_hw *>(ctx);
+                if (self.fail_read_msr == msr)
+                    return false;
                 switch (msr) {
                     case 0x3au: *out = 5ull; return true;
                     case 0x480u: *out = 1ull | (6ull << 50) | (4096ull << 32); return true;
@@ -1170,7 +1177,9 @@ namespace {
                     case 0x48bu:
                     case 0x48cu: *out = 0ull; return true;
                     case 0x486u: *out = 0x80000001ull; return true;
-                    case 0x487u: *out = 0xffffffffull; return true;
+                    case 0x487u:
+                        *out = self.use_cr0_fixed1_override ? self.cr0_fixed1_override : 0xffffffffull;
+                        return true;
                     case 0x488u: *out = (1ull << 13); return true;
                     case 0x489u: *out = 0xffffffffull; return true;
                     case 0x277u: *out = 0x0007040600070406ull; return true;
@@ -1213,8 +1222,10 @@ namespace {
 
             static bool vmwrite(void *ctx, uint32_t field, uint64_t val) noexcept {
                 auto &self = *static_cast<test_vmx_pcpu_hw *>(ctx);
-                if (self.fail_vmwrite)
+                if (self.fail_vmwrite || self.fail_vmwrite_field_once == field) {
+                    self.fail_vmwrite_field_once = 0u;
                     return false;
+                }
                 for (size_t i = 0; i < self.field_count; ++i) {
                     if (self.field_ids[i] == field) {
                         self.field_vals[i] = val;
@@ -1344,6 +1355,32 @@ namespace {
         sregs.efer = 0xd01u;
         assert(slot->set_sregs(sregs) == syle::hv_status::ok);
         assert(hw.lookup_field(0x6802u, vmcs_val) && vmcs_val == 0x300000u);
+
+        // Fixed-bit MSR failures and a valid all-zero fixed1 mask fail closed before VMCS writes.
+        auto invalid_sregs = sregs;
+        invalid_sregs.cr0 |= UINT64_C(1) << 5;
+        hw.use_cr0_fixed1_override = true;
+        hw.cr0_fixed1_override = 0u;
+        assert(slot->set_sregs(invalid_sregs) == syle::hv_status::hw_fault);
+        hw.use_cr0_fixed1_override = false;
+        hw.fail_read_msr = 0x487u;
+        assert(slot->set_sregs(sregs) == syle::hv_status::hw_fault);
+        hw.fail_read_msr = 0u;
+
+        // A failed entry-controls write after Guest EFER commits restores VMCS EFER
+        // and leaves the software EFER cache unchanged.
+        uint64_t old_entry_controls = 0u;
+        uint64_t old_guest_efer = 0u;
+        assert(hw.lookup_field(0x4012u, old_entry_controls));
+        assert(hw.lookup_field(0x2806u, old_guest_efer));
+        const uint64_t old_cached_efer = sregs.efer;
+        hw.fail_vmwrite_field_once = 0x4012u;
+        assert(slot->set_msr(0xc0000080u, 0x501u) == syle::hv_status::hw_fault);
+        assert(hw.lookup_field(0x4012u, vmcs_val) && vmcs_val == old_entry_controls);
+        assert(hw.lookup_field(0x2806u, vmcs_val) && vmcs_val == old_guest_efer);
+        syle::hv_sregs after_efer_failure{};
+        assert(slot->get_sregs(after_efer_failure) == syle::hv_status::ok);
+        assert(after_efer_failure.efer == old_cached_efer);
 
         assert(slot->set_msr(0x277u, 0x0606060606060606ull) == syle::hv_status::ok);
         assert(hw.lookup_field(0x2804u, vmcs_val) && vmcs_val == 0x0606060606060606ull);
@@ -3675,12 +3712,16 @@ int main() {
         assert(cpu->request_irq_window(false) == syle::hv_status::ok);
         assert((rec[1].prim_ctrl & (UINT64_C(1) << 2)) == 0u &&
                (rec[1].prim_ctrl & (kExtraPrimBits | kLiveTimerBit)) == (kExtraPrimBits | kLiveTimerBit));
+        syle::hv_cpu_controls apicv_ctrl{};
+        apicv_ctrl.enable_apicv = true;
+        assert(cpu->set_controls(apicv_ctrl) == syle::hv_status::unsupported);
         syle::hv_cpu_controls next_ctrl{};
         next_ctrl.intercept_hlt = true;
-        next_ctrl.enable_apicv = true;
+        next_ctrl.intercept_cr3 = true;
         assert(cpu->set_controls(next_ctrl) == syle::hv_status::ok);
         assert((rec[1].prim_ctrl & (kExtraPrimBits | kLiveTimerBit)) == (kExtraPrimBits | kLiveTimerBit) &&
-               (rec[1].sec_ctrl & kExtraSecBits) == kExtraSecBits);
+               (rec[1].sec_ctrl & kExtraSecBits) == kExtraSecBits &&
+               (rec[1].sec_ctrl & UINT64_C(1)) == 0u);
         // Round 12 regression: second vmwrite (secondary controls) failure must roll back primary controls.
         const uint64_t pri_before_sec_fail = rec[1].prim_ctrl;
         syle::hv_cpu_controls fail_sec_ctrl = next_ctrl;
@@ -4172,12 +4213,16 @@ int main() {
         assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
     }
 
-    // 27. x2APIC 0x809 (APR) is never aliased to VMX TPR threshold; set_tpr_threshold requires vapic page.
+    // 27. x2APIC 0x809 (APR) is never aliased to VMX TPR threshold; EFER validates reserved bits & preserves LMA.
     {
         syle::vmx::vcpu vmx_unit{};
         assert(vmx_unit.init(0u, UINT64_C(0x1000)) == syle::hv_status::ok);
         assert(vmx_unit.set_msr(0x809u, 4u) == syle::hv_status::unsupported);
         assert(vmx_unit.set_tpr_threshold(4u) == syle::hv_status::unsupported);
+        assert(vmx_unit.set_msr(0xc0000080u, UINT64_C(1) << 20) == syle::hv_status::invalid_arg);
+        assert(vmx_unit.set_msr(0xc0000080u, UINT64_C(0x501)) == syle::hv_status::ok);
+        uint64_t efer_rb = 0u;
+        assert(vmx_unit.get_msr(0xc0000080u, efer_rb) == syle::hv_status::ok && efer_rb == UINT64_C(0x101));
         assert(vmx_unit.destroy() == syle::hv_status::ok);
     }
 

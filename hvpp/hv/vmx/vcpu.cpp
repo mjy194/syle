@@ -123,8 +123,8 @@ namespace syle {
                  * (see write_controls_to_vmcs). Leaving bit 28 clear intercepts all RDMSR/WRMSR per SDM. */
                 secondary &= ~kManagedSecondaryControlMask;
                 secondary |= UINT32_C(1) << 1;  // Enable EPT
-                if (ctrl.enable_apicv)
-                    secondary |= UINT32_C(1) << 0;
+                /* Secondary bit 0 (Virtualize APIC accesses) requires a valid 4 KiB APIC-access
+                 * address in VMCS field 0x2014, which is not yet wired. Keep it cleared. */
             }
 
             void apply_managed_controls(uint32_t &primary, uint32_t &secondary, const hv_cpu_controls &ctrl,
@@ -154,14 +154,19 @@ namespace syle {
             bool vmcs_codec::write_sregs_to_vmcs(const lvh_ops &ops, const hv_sregs &s) noexcept {
                 uint64_t eff_cr0 = s.cr0;
                 uint64_t eff_cr4 = s.cr4;
-                if (ops.read_msr) {
-                    uint64_t cr0_f0 = 0u;
-                    if (ops.read_msr(ops.context, 0x486u, &cr0_f0))
-                        eff_cr0 |= (cr0_f0 & ~(UINT64_C(1) | (UINT64_C(1) << 31)));
-                    uint64_t cr4_f0 = 0u;
-                    if (ops.read_msr(ops.context, 0x488u, &cr4_f0))
-                        eff_cr4 |= cr4_f0;
-                }
+                if (!ops.read_msr)
+                    return false;
+                uint64_t cr0_f0 = 0u, cr0_f1 = 0u;
+                uint64_t cr4_f0 = 0u, cr4_f1 = 0u;
+                if (!ops.read_msr(ops.context, 0x486u, &cr0_f0) ||
+                    !ops.read_msr(ops.context, 0x487u, &cr0_f1) ||
+                    !ops.read_msr(ops.context, 0x488u, &cr4_f0) ||
+                    !ops.read_msr(ops.context, 0x489u, &cr4_f1))
+                    return false;
+                eff_cr0 |= (cr0_f0 & ~(UINT64_C(1) | (UINT64_C(1) << 31)));
+                eff_cr4 |= cr4_f0;
+                if ((eff_cr0 & ~cr0_f1) != 0u || (eff_cr4 & ~cr4_f1) != 0u)
+                    return false;
                 return vmcs_codec::write_seg(ops, kVmcsGuestCsSel, kVmcsGuestCsBase, kVmcsGuestCsLimit, kVmcsGuestCsAr, s.cs) &&
                        vmcs_codec::write_seg(ops, kVmcsGuestDsSel, kVmcsGuestDsBase, kVmcsGuestDsLimit, kVmcsGuestDsAr, s.ds) &&
                        vmcs_codec::write_seg(ops, kVmcsGuestEsSel, kVmcsGuestEsBase, kVmcsGuestEsLimit, kVmcsGuestEsAr, s.es) &&
@@ -1493,19 +1498,43 @@ namespace syle {
                     (msr == kMsrSysenterEsp) ? kVmcsGuestSysenterEsp : kVmcsGuestSysenterEip;
                 uint64_t stored_val = (msr == kMsrSysenterCs) ? (val & UINT64_C(0xffffffff)) : val;
                 if (msr == kMsrEfer) {
+                    /* Architectural IA32_EFER: only SCE(0), LME(8), LMA(10), NXE(11) are supported;
+                     * toggling LME while CR0.PG=1 is illegal, and LMA is hardware-maintained. */
+                    constexpr uint64_t kEferAllowed = UINT64_C(0xd01);
+                    if ((stored_val & ~kEferAllowed) != 0u)
+                        return hv_status::invalid_arg;
                     const bool pg = (cpu.sregs.cr0 & (UINT64_C(1) << 31)) != 0u;
-                    const bool lme = (stored_val & (UINT64_C(1) << 8)) != 0u;
-                    if (pg && lme)
-                        stored_val |= (UINT64_C(1) << 10);
-                    else if (!pg && !lme)
-                        stored_val &= ~(UINT64_C(1) << 10);
+                    const bool old_lme = (cpu.sregs.efer & (UINT64_C(1) << 8)) != 0u;
+                    const bool new_lme = (stored_val & (UINT64_C(1) << 8)) != 0u;
+                    if (pg && old_lme != new_lme)
+                        return hv_status::invalid_arg;
+                    const uint64_t lma_bit = cpu.sregs.efer & (UINT64_C(1) << 10);
+                    stored_val = (stored_val & ~(UINT64_C(1) << 10)) | lma_bit;
                 }
                 if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                     const auto sw = cpu.ensure_current_vmcs(*slot);
                     if (sw != hv_status::ok)
                         return sw;
-                    if (!vmcs_codec::vmcs_write(slot->transport.session->owner, vmcs_field, stored_val))
+                    const auto &ops = slot->transport.session->owner;
+                    if (msr == kMsrEfer) {
+                        uint64_t old_guest_efer = 0u;
+                        if (!slot->read_vmcs(kVmcsGuestEfer, old_guest_efer))
+                            return hv_status::hw_fault;
+                        uint32_t entry_desired = (UINT32_C(1) << 14) | (UINT32_C(1) << 15);
+                        if ((stored_val & (UINT64_C(1) << 10)) != 0u)
+                            entry_desired |= (UINT32_C(1) << 9);
+                        const uint32_t entry_ctls =
+                            vmcs_codec::adjust_vmx_control(ops, kMsrVmxEntryCtls, kMsrVmxTrueEntryCtls, entry_desired);
+                        if (!vmcs_codec::vmcs_write(ops, vmcs_field, stored_val))
+                            return hv_status::hw_fault;
+                        if (!vmcs_codec::vmcs_write(ops, kVmcsEntryControls, entry_ctls)) {
+                            if (!vmcs_codec::vmcs_write(ops, kVmcsGuestEfer, old_guest_efer))
+                                slot->transport.session->quarantined = true;
+                            return hv_status::hw_fault;
+                        }
+                    } else if (!vmcs_codec::vmcs_write(ops, vmcs_field, stored_val)) {
                         return hv_status::hw_fault;
+                    }
                 }
                 if (msr == kMsrPat)
                     cpu.msr_pat = stored_val;
@@ -1737,6 +1766,8 @@ namespace syle {
 
         hv_status vcpu::set_controls(const hv_cpu_controls &ctrl) noexcept {
             auto &cpu = *this;
+            if (ctrl.enable_apicv)
+                return hv_status::unsupported;
             if (auto *slot = pcpu::registered(cpu.pcpu_id)) {
                 const auto sw = cpu.ensure_current_vmcs(*slot);
                 if (sw != hv_status::ok)

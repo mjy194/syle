@@ -36,8 +36,13 @@ int main() {
 assert(hpet[44] == 0u && hpet[45] == 0u && hpet[46] == 0xd0u && hpet[47] == 0xfeu);
     const uint32_t fadt_offset = hpet_offset + 56u;
     const uint32_t madt_offset = fadt_offset + 244u;
+    const uint32_t madt_size = le32(tables + madt_offset + 4u);
+    assert((le32(tables + fadt_offset + 112u) & (1u << 10)) == 0u);
     assert(tables[madt_offset + 44u] == 1u && tables[madt_offset + 45u] == 12u);
     assert(tables[madt_offset + 46u] == 0u && tables[madt_offset + 47u] == 0u);
+    const uint8_t *iso0 = tables + madt_offset + 56u + 8u * 4u;
+    assert(iso0[0] == 2u && iso0[1] == 10u && iso0[2] == 0u && iso0[3] == 0u && le32(iso0 + 4u) == 2u);
+    assert(checksum(tables + madt_offset, madt_size) == 0u);
     assert(loader[8u * 128u + 120u] == 8u);
     assert(loader[9u * 128u] == 3u);
     assert(loader[9u * 128u + 4u + 56u] == static_cast<uint8_t>((fadt_offset + 9u) & 0xffu));

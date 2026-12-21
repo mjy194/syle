@@ -417,7 +417,7 @@ namespace syle::vm_devices {
         constexpr uint32_t kFacsBytes = 64u;
         constexpr uint32_t kHpetBytes = 56u;
         constexpr uint32_t kFadtBytes = 244u;
-        const uint32_t madt_bytes = 56u + 8u * cfg.cpu_count;
+        const uint32_t madt_bytes = 56u + 8u * cfg.cpu_count + 10u;
 
         const uint32_t facs_off = kPtrBytes;
         const uint32_t dsdt_off = facs_off + kFacsBytes;
@@ -472,13 +472,7 @@ namespace syle::vm_devices {
         put_le16(fadt + 96, 0xffffu);
         put_le16(fadt + 98, 0xffffu);
         put_le16(fadt + 109, 3u);
-        put_le32(fadt + 112, 1u << 10);  // RESET_REG_SUP
-        fadt[116] = 1u;
-        fadt[117] = 8u;
-        fadt[118] = 0u;
-        fadt[119] = 1u;
-        put_le64(fadt + 120, 0xcf9ULL);
-        fadt[128] = 6u;
+        put_le32(fadt + 112, 0u);  // Do not advertise RESET_REG_SUP until full guest reset is implemented.
         auto put_gas = [](uint8_t *dst, uint8_t space, uint8_t bit_width, uint8_t access_size,
                           uint64_t addr) noexcept {
             dst[0] = space;
@@ -513,6 +507,14 @@ namespace syle::vm_devices {
             lapic[3] = static_cast<uint8_t>(i);
             put_le32(lapic + 4, 1u);
         }
+        // Interrupt Source Override: ISA IRQ0 (PIT) -> GSI 2 (matches pc_firmware::poll_pit0).
+        uint8_t *iso0 = madt + 56u + 8u * cfg.cpu_count;
+        iso0[0] = 2u;  // Type 2: Interrupt Source Override
+        iso0[1] = 10u; // Length
+        iso0[2] = 0u;  // Bus: ISA
+        iso0[3] = 0u;  // Source: IRQ0
+        put_le32(iso0 + 4, 2u); // Global System Interrupt: GSI 2
+        put_le16(iso0 + 8, 0u); // Flags: conforms to bus specifications
         madt[9] = static_cast<uint8_t>(0u - checksum(madt, madt_bytes));
 
         // 6. CPU SSDT

@@ -17,7 +17,7 @@ namespace syle::vm_devices {
      *   - PIT 8254 (0x40..0x43) + Speaker/Gate port (0x61)
      *   - CMOS / RTC (0x70..0x71)
      *   - POST delay port (0x80) & QEMU/OVMF debugcon (0x402)
-     *   - PCI reset control port (0xcf9)
+     *   - PCI reset control port (0xcf9; reset requests are rejected until guest reset is implemented)
      *   - PIIX4 PM I/O (0xb000..0xb00b) + i440FX/PIIX4 PCI config helpers
      *
      * All fields are zero-initialized so static instances remain in .bss. */
@@ -53,6 +53,7 @@ namespace syle::vm_devices {
                                                    bool write, uint64_t &val) noexcept;
 
             [[nodiscard]] bool poweroff_requested() const noexcept { return _pm_poweroff; }
+
             [[nodiscard]] uint16_t pm_base() const noexcept { return _pm_enable ? static_cast<uint16_t>(_pmba & 0xfffeu) : 0u; }
             [[nodiscard]] uint64_t hpet_expirations() const noexcept { return _hpet_expirations; }
             [[nodiscard]] uint64_t hpet_status_clears() const noexcept { return _hpet_status_clears; }

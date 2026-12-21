@@ -384,7 +384,7 @@ namespace syle::vm_devices {
             if (!write)
                 val = 0u;
             else if ((static_cast<uint8_t>(val) & 0x06u) == 0x06u)
-                _pm_poweroff = true; /* PCI reset control: 0x06 requests a platform reset. */
+                return io_status::rejected; /* No guest-reset lifecycle exists; do not report a successful reset. */
             return io_status::ok;
         }
         return io_status::rejected;
