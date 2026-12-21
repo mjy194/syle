@@ -97,8 +97,7 @@ namespace syle {
     }
 
     bool pt_device::is_msi_active() const noexcept {
-        return guest_msi_en && !(has_msix && (guest_msix_ctrl & 0x8000u) != 0u) &&
-               ((guest_msi_data & 0xffu) >= 0x10u);
+        return guest_msi_en && !(has_msix && (guest_msix_ctrl & 0x8000u) != 0u) && ((guest_msi_data & 0xffu) >= 0x10u);
     }
 
     bool pt_device::resolve_guest_irq(uint32_t local_irq, uint64_t &out_addr, uint32_t &out_data) const noexcept {
@@ -219,8 +218,7 @@ namespace syle {
         }
 
         /* Hide unavailable MSI-X capability completely when falling back to MSI. */
-        if (hide_msix_cap && msix_cap != 0u && aligned >= msix_cap &&
-            aligned < static_cast<uint8_t>(msix_cap + 12u)) {
+        if (hide_msix_cap && msix_cap != 0u && aligned >= msix_cap && aligned < static_cast<uint8_t>(msix_cap + 12u)) {
             if (!write)
                 val = 0u;
             return true;
@@ -261,9 +259,8 @@ namespace syle {
         /* Command/Status register (0x04): preserve INTx Disable (bit 10) across 1/2/4-byte writes. */
         if (aligned == 0x04u) {
             if (reg_off == 0x04u) {
-                const uint16_t raw_cmd = (width == 1u)
-                                             ? static_cast<uint16_t>((guest_cmd & 0xff00u) | (val & 0xffu))
-                                             : static_cast<uint16_t>(val & 0xffffu);
+                const uint16_t raw_cmd = (width == 1u) ? static_cast<uint16_t>((guest_cmd & 0xff00u) | (val & 0xffu))
+                                                       : static_cast<uint16_t>(val & 0xffffu);
                 const uint16_t cmd = static_cast<uint16_t>(raw_cmd & 0x0407u);
                 guest_cmd = cmd;
                 if (ops.write16)
@@ -296,15 +293,14 @@ namespace syle {
                 return true;
             }
             if (aligned == static_cast<uint8_t>(msi_cap + 4u) && width == 4u) {
-                guest_msi_addr = (guest_msi_addr & UINT64_C(0xffffffff00000000)) |
-                                 static_cast<uint32_t>(val);
+                guest_msi_addr = (guest_msi_addr & UINT64_C(0xffffffff00000000)) | static_cast<uint32_t>(val);
                 if (ops.sync_irqs)
                     ops.sync_irqs(ops.ctx);
                 return true;
             }
             if (msi_64bit && aligned == static_cast<uint8_t>(msi_cap + 8u) && width == 4u) {
-                guest_msi_addr = (guest_msi_addr & UINT64_C(0xffffffff)) |
-                                 (static_cast<uint64_t>(static_cast<uint32_t>(val)) << 32);
+                guest_msi_addr =
+                    (guest_msi_addr & UINT64_C(0xffffffff)) | (static_cast<uint64_t>(static_cast<uint32_t>(val)) << 32);
                 if (ops.sync_irqs)
                     ops.sync_irqs(ops.ctx);
                 return true;
@@ -321,8 +317,7 @@ namespace syle {
         if (has_msix && msix_cap != 0u && aligned == msix_cap) {
             if ((reg_off == static_cast<unsigned>(msix_cap + 2u) && width == 2u) ||
                 (reg_off == msix_cap && width == 4u)) {
-                const uint16_t xctrl =
-                    static_cast<uint16_t>((width == 4u) ? ((val >> 16) & 0xffffu) : (val & 0xffffu));
+                const uint16_t xctrl = static_cast<uint16_t>((width == 4u) ? ((val >> 16) & 0xffffu) : (val & 0xffffu));
                 guest_msix_ctrl = static_cast<uint16_t>(xctrl & 0xc000u);
                 if (ops.sync_irqs)
                     ops.sync_irqs(ops.ctx);

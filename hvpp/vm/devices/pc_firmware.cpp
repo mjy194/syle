@@ -26,7 +26,8 @@ namespace syle::vm_devices {
             constexpr uint32_t kRedirectionLogicalDest = UINT32_C(0x00000800);
             constexpr uint32_t kRedirectionVectorMask = UINT32_C(0x000000ff);
             constexpr uint32_t kIdMask = UINT32_C(0x0f000000);
-        }
+        }  // namespace ioapic
+
         namespace hpet {
             constexpr uint32_t kWindowSize = 4096u;
             constexpr uint32_t kCapabilities = 0x00u;
@@ -43,7 +44,8 @@ namespace syle::vm_devices {
             constexpr uint32_t kTimer0Periodic = 1u << 3;
             constexpr uint32_t kTimer0SetValue = 1u << 6;
             constexpr uint32_t kTimer0RouteMask = 7u << 9;
-        }
+        }  // namespace hpet
+
         namespace pm {
             constexpr uint16_t kBaseMask = 0xfffeu;
             constexpr uint16_t kConfigBaseMask = 0x0000ffc0u;
@@ -52,7 +54,8 @@ namespace syle::vm_devices {
             constexpr uint64_t kPoweroffBit = UINT64_C(0x2000);
             constexpr uint64_t kTimerMask = UINT64_C(0x00ffffff);
             constexpr uint64_t kTimerOverflowPeriod = UINT64_C(1) << 23;
-        }
+        }  // namespace pm
+
         namespace pci {
             constexpr unsigned kVendorIdOffset = 0x00u;
             constexpr unsigned kDeviceIdOffset = 0x02u;
@@ -70,11 +73,12 @@ namespace syle::vm_devices {
             constexpr uint8_t kIsaBridgeSubclass = 0x01u;
             constexpr uint8_t kPmControllerSubclass = 0x80u;
             constexpr uint8_t kMultifunctionHeader = 0x80u;
-        }
+        }  // namespace pci
+
         struct pci_config_field {
-            uint8_t offset;
-            uint8_t width;
-            uint32_t value;
+                uint8_t offset;
+                uint8_t width;
+                uint32_t value;
         };
 
         constexpr pci_config_field kI440FxHeader[] = {
@@ -111,16 +115,17 @@ namespace syle::vm_devices {
             {pci::kHeaderTypeOffset, 1u, 0u},
         };
 
-        uint32_t read_pci_header(const pci_config_field *fields, size_t field_count, unsigned offset,
-                                 uint8_t width, uint16_t vendor_id, uint16_t device_id, uint16_t command,
-                                 uint16_t status, uint8_t revision) noexcept {
+        uint32_t read_pci_header(const pci_config_field *fields, size_t field_count, unsigned offset, uint8_t width,
+                                 uint16_t vendor_id, uint16_t device_id, uint16_t command, uint16_t status,
+                                 uint8_t revision) noexcept {
             uint32_t result = 0u;
             for (unsigned byte_index = 0u; byte_index < width; ++byte_index) {
                 const unsigned byte_offset = offset + byte_index;
                 uint8_t byte = 0u;
                 for (size_t i = 0u; i < field_count; ++i) {
                     const auto &field = fields[i];
-                    if (byte_offset >= field.offset && byte_offset < static_cast<unsigned>(field.offset) + field.width) {
+                    if (byte_offset >= field.offset &&
+                        byte_offset < static_cast<unsigned>(field.offset) + field.width) {
                         const unsigned shift = (byte_offset - field.offset) * 8u;
                         uint32_t value = field.value;
                         if (field.offset == pci::kVendorIdOffset)
@@ -141,6 +146,7 @@ namespace syle::vm_devices {
             }
             return result;
         }
+
         namespace legacy_io {
             constexpr uint16_t kPost = 0x80u;
             constexpr uint16_t kDebugcon = 0x402u;
@@ -155,7 +161,8 @@ namespace syle::vm_devices {
             constexpr uint16_t kKeyboardData = 0x60u;
             constexpr uint16_t kKeyboardStatus = 0x64u;
             constexpr uint8_t kUnimplementedRead = 0xffu;
-        }
+        }  // namespace legacy_io
+
         namespace pic {
             constexpr uint16_t kMasterCommand = 0x20u;
             constexpr uint16_t kMasterData = 0x21u;
@@ -173,7 +180,8 @@ namespace syle::vm_devices {
             constexpr uint8_t kAllMasked = 0xffu;
             constexpr unsigned kIrqCount = 8u;
             constexpr uint8_t kVectorMinimum = 32u;
-        }
+        }  // namespace pic
+
         namespace pit {
             constexpr uint16_t kChannel0 = 0x40u;
             constexpr uint16_t kCommand = 0x43u;
@@ -188,7 +196,8 @@ namespace syle::vm_devices {
             constexpr uint8_t kModeShift = 1u;
             constexpr uint8_t kModeMask = 0x07u;
             constexpr uint32_t kCounterModulus = 65536u;
-        }
+        }  // namespace pit
+
         namespace rtc {
             constexpr uint16_t kIndexPort = 0x70u;
             constexpr uint16_t kDataPort = 0x71u;
@@ -220,8 +229,8 @@ namespace syle::vm_devices {
             constexpr uint8_t kDefaultMonth = 1u;
             constexpr uint8_t kDefaultYear = 0x26u;
             constexpr uint8_t kDefaultCentury = 0x20u;
-            constexpr uint8_t kStatusAValue = 0x26u; // UIP clear; divider/rate-select encoding.
-        }
+            constexpr uint8_t kStatusAValue = 0x26u;  // UIP clear; divider/rate-select encoding.
+        }  // namespace rtc
 
         constexpr uint8_t to_bcd(unsigned v) noexcept {
             return static_cast<uint8_t>(((v / 10u) << 4) | (v % 10u));
@@ -250,10 +259,11 @@ namespace syle::vm_devices {
         _ioapic_deliver = cfg.ioapic_deliver;
         _origin_ns = sample_ns();
         _cmos_status_b = rtc::kStatusB24Hour;
-        _pmba = 0x1u;           /* PMBA I/O-space indicator; decode is disabled until PCI enable. */
-        _pm_sci_en = true;      /* FADT SMI_CMD=0: hardware starts in ACPI mode */
+        _pmba = 0x1u;      /* PMBA I/O-space indicator; decode is disabled until PCI enable. */
+        _pm_sci_en = true; /* FADT SMI_CMD=0: hardware starts in ACPI mode */
         _ioapic_id = (static_cast<uint32_t>(_platform.ioapic_id) << 24) & ioapic::kIdMask;
-        const unsigned ioapic_pins = (_platform.ioapic_pin_count < kIoapicPins) ? _platform.ioapic_pin_count : kIoapicPins;
+        const unsigned ioapic_pins =
+            (_platform.ioapic_pin_count < kIoapicPins) ? _platform.ioapic_pin_count : kIoapicPins;
         for (unsigned i = 0u; i < ioapic_pins; ++i)
             _ioapic_pins[i].low = ioapic::kRedirectionMask;
     }
@@ -521,32 +531,71 @@ namespace syle::vm_devices {
         }
         const uint64_t now = sample_ns();
         const uint64_t elapsed_sec = (now >= _origin_ns) ? ((now - _origin_ns) / kNsPerSec) : 0u;
-        const uint64_t low_above_16m = (_low_ram_bytes > rtc::k16MiB)
-                                           ? ((_low_ram_bytes - rtc::k16MiB) / rtc::kMemoryUnitBytes)
-                                           : 0u;
+        const uint64_t low_above_16m =
+            (_low_ram_bytes > rtc::k16MiB) ? ((_low_ram_bytes - rtc::k16MiB) / rtc::kMemoryUnitBytes) : 0u;
         const uint64_t high_64k = _high_ram_bytes / rtc::kMemoryUnitBytes;
         uint8_t out = 0u;
         switch (_cmos_index) {
-            case rtc::kSeconds: out = to_bcd(static_cast<unsigned>(elapsed_sec % 60u)); break;
-            case rtc::kMinutes: out = to_bcd(static_cast<unsigned>((elapsed_sec / 60u) % 60u)); break;
-            case rtc::kHours: out = to_bcd(static_cast<unsigned>((elapsed_sec / 3600u) % 24u)); break;
-            case rtc::kWeekday: out = rtc::kDefaultDay; break;
-            case rtc::kDay: out = rtc::kDefaultDay; break;
-            case rtc::kMonth: out = rtc::kDefaultMonth; break;
-            case rtc::kYear: out = rtc::kDefaultYear; break;
-            case rtc::kStatusA: out = rtc::kStatusAValue; break;
-            case rtc::kStatusB: out = _cmos_status_b ? _cmos_status_b : rtc::kStatusB24Hour; break;
-            case rtc::kStatusC: out = 0u; break;
-            case rtc::kStatusD: out = rtc::kValidRam; break;
-            case rtc::kShutdownStatus: out = _cmos_shutdown; break;
-            case rtc::kCentury: out = rtc::kDefaultCentury; break;
-            case rtc::kExtendedMemoryLow: out = static_cast<uint8_t>(low_above_16m & 0xffu); break;
-            case rtc::kExtendedMemoryHigh: out = static_cast<uint8_t>((low_above_16m >> 8) & 0xffu); break;
-            case rtc::kMemoryAbove16MiBLow: out = static_cast<uint8_t>(high_64k & 0xffu); break;
-            case rtc::kMemoryAbove16MiBHigh: out = static_cast<uint8_t>((high_64k >> 8) & 0xffu); break;
-            case rtc::kMemoryAbove16MiBUpper: out = static_cast<uint8_t>((high_64k >> 16) & 0xffu); break;
-            case rtc::kProcessorCountMinusOne: out = static_cast<uint8_t>((_vcpu_count > 0u) ? (_vcpu_count - 1u) : 0u); break;
-            default: out = 0u; break;
+            case rtc::kSeconds:
+                out = to_bcd(static_cast<unsigned>(elapsed_sec % 60u));
+                break;
+            case rtc::kMinutes:
+                out = to_bcd(static_cast<unsigned>((elapsed_sec / 60u) % 60u));
+                break;
+            case rtc::kHours:
+                out = to_bcd(static_cast<unsigned>((elapsed_sec / 3600u) % 24u));
+                break;
+            case rtc::kWeekday:
+                out = rtc::kDefaultDay;
+                break;
+            case rtc::kDay:
+                out = rtc::kDefaultDay;
+                break;
+            case rtc::kMonth:
+                out = rtc::kDefaultMonth;
+                break;
+            case rtc::kYear:
+                out = rtc::kDefaultYear;
+                break;
+            case rtc::kStatusA:
+                out = rtc::kStatusAValue;
+                break;
+            case rtc::kStatusB:
+                out = _cmos_status_b ? _cmos_status_b : rtc::kStatusB24Hour;
+                break;
+            case rtc::kStatusC:
+                out = 0u;
+                break;
+            case rtc::kStatusD:
+                out = rtc::kValidRam;
+                break;
+            case rtc::kShutdownStatus:
+                out = _cmos_shutdown;
+                break;
+            case rtc::kCentury:
+                out = rtc::kDefaultCentury;
+                break;
+            case rtc::kExtendedMemoryLow:
+                out = static_cast<uint8_t>(low_above_16m & 0xffu);
+                break;
+            case rtc::kExtendedMemoryHigh:
+                out = static_cast<uint8_t>((low_above_16m >> 8) & 0xffu);
+                break;
+            case rtc::kMemoryAbove16MiBLow:
+                out = static_cast<uint8_t>(high_64k & 0xffu);
+                break;
+            case rtc::kMemoryAbove16MiBHigh:
+                out = static_cast<uint8_t>((high_64k >> 8) & 0xffu);
+                break;
+            case rtc::kMemoryAbove16MiBUpper:
+                out = static_cast<uint8_t>((high_64k >> 16) & 0xffu);
+                break;
+            case rtc::kProcessorCountMinusOne:
+                out = static_cast<uint8_t>((_vcpu_count > 0u) ? (_vcpu_count - 1u) : 0u);
+                break;
+            default:
+                out = 0u;
+                break;
         }
         val = out;
         return io_status::ok;
@@ -639,9 +688,9 @@ namespace syle::vm_devices {
         if (dev_fn == _platform.isa_bridge_devfn) {
             if (write)
                 return io_status::ok;
-            val = read_pci_header(kPiix3IsaHeader, sizeof(kPiix3IsaHeader) / sizeof(kPiix3IsaHeader[0]), reg_off,
-                                  width, _platform.pci_vendor_id, _platform.piix3_isa_device_id,
-                                  _platform.piix3_command, _platform.piix3_status, _platform.piix3_revision);
+            val = read_pci_header(kPiix3IsaHeader, sizeof(kPiix3IsaHeader) / sizeof(kPiix3IsaHeader[0]), reg_off, width,
+                                  _platform.pci_vendor_id, _platform.piix3_isa_device_id, _platform.piix3_command,
+                                  _platform.piix3_status, _platform.piix3_revision);
             return io_status::ok;
         }
 
@@ -663,9 +712,9 @@ namespace syle::vm_devices {
             }
             if (write)
                 return io_status::ok;
-            val = read_pci_header(kPiix4PmHeader, sizeof(kPiix4PmHeader) / sizeof(kPiix4PmHeader[0]), reg_off,
-                                  width, _platform.pci_vendor_id, _platform.piix4_pm_device_id,
-                                  _platform.piix4_command, _platform.piix4_status, _platform.piix4_revision);
+            val = read_pci_header(kPiix4PmHeader, sizeof(kPiix4PmHeader) / sizeof(kPiix4PmHeader[0]), reg_off, width,
+                                  _platform.pci_vendor_id, _platform.piix4_pm_device_id, _platform.piix4_command,
+                                  _platform.piix4_status, _platform.piix4_revision);
             return io_status::ok;
         }
 
@@ -746,7 +795,8 @@ namespace syle::vm_devices {
     }
 
     void pc_firmware::ioapic_eoi(uint8_t vec) noexcept {
-        const unsigned ioapic_pins = (_platform.ioapic_pin_count < kIoapicPins) ? _platform.ioapic_pin_count : kIoapicPins;
+        const unsigned ioapic_pins =
+            (_platform.ioapic_pin_count < kIoapicPins) ? _platform.ioapic_pin_count : kIoapicPins;
         for (unsigned i = 0u; i < ioapic_pins; ++i) {
             auto &p = _ioapic_pins[i];
             if (p.remote_irr && static_cast<uint8_t>(p.low & ioapic::kRedirectionVectorMask) == vec) {
@@ -758,7 +808,8 @@ namespace syle::vm_devices {
     }
 
     io_status pc_firmware::mmio_ioapic(uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
-        if (gpa < _platform.ioapic_base || gpa >= _platform.ioapic_base + ioapic::kWindowSize || width != 4u || (gpa & 3u) != 0u)
+        if (gpa < _platform.ioapic_base || gpa >= _platform.ioapic_base + ioapic::kWindowSize || width != 4u ||
+            (gpa & 3u) != 0u)
             return io_status::rejected;
         const uint32_t off = static_cast<uint32_t>(gpa - _platform.ioapic_base);
         if (off == ioapic::kSelectOffset) {
@@ -792,7 +843,8 @@ namespace syle::vm_devices {
             return io_status::ok;
         }
         if (reg >= ioapic::kRedirectionBase &&
-                reg < ioapic::kRedirectionBase + ioapic::kRedirectionStride *
+            reg < ioapic::kRedirectionBase +
+                      ioapic::kRedirectionStride *
                           ((_platform.ioapic_pin_count < kIoapicPins) ? _platform.ioapic_pin_count : kIoapicPins)) {
             const unsigned pin = (reg - ioapic::kRedirectionBase) / ioapic::kRedirectionStride;
             auto &p = _ioapic_pins[pin];
@@ -820,8 +872,8 @@ namespace syle::vm_devices {
     }
 
     io_status pc_firmware::mmio_hpet(uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
-        if (gpa < _platform.hpet_base || gpa >= _platform.hpet_base + hpet::kWindowSize || (width != 4u && width != 8u) ||
-            (gpa & (width - 1u)) != 0u)
+        if (gpa < _platform.hpet_base || gpa >= _platform.hpet_base + hpet::kWindowSize ||
+            (width != 4u && width != 8u) || (gpa & (width - 1u)) != 0u)
             return io_status::rejected;
         const uint32_t off = static_cast<uint32_t>(gpa - _platform.hpet_base);
         const uint64_t count = hpet_ticks();
@@ -831,10 +883,10 @@ namespace syle::vm_devices {
                 if (!write) {
                     val = _platform.hpet_capabilities;
                     if (width == 8u)
-                    val |= _platform.hpet_period_fs << 32;
+                        val |= _platform.hpet_period_fs << 32;
                 }
                 return io_status::ok;
-            case hpet::kCapabilities + 4u: // Upper half of the capability/period register.
+            case hpet::kCapabilities + 4u:  // Upper half of the capability/period register.
                 if (!write)
                     val = _platform.hpet_period_fs;
                 return io_status::ok;
@@ -881,21 +933,17 @@ namespace syle::vm_devices {
                     _hpet_t0_periodic = (val & hpet::kTimer0Periodic) != 0u;
                     _hpet_t0_set_val = _hpet_t0_periodic && ((val & hpet::kTimer0SetValue) != 0u);
                 } else {
-                    const uint32_t cfg = hpet::kTimer0RouteMask | 0x10u |
-                                         (_hpet_t0_level ? hpet::kTimer0Level : 0u) |
+                    const uint32_t cfg = hpet::kTimer0RouteMask | 0x10u | (_hpet_t0_level ? hpet::kTimer0Level : 0u) |
                                          (_hpet_t0_int_en ? hpet::kTimer0InterruptEnable : 0u) |
                                          (_hpet_t0_periodic ? hpet::kTimer0Periodic : 0u) |
                                          (_hpet_t0_set_val ? hpet::kTimer0SetValue : 0u);
-                    val = cfg | ((width == 8u)
-                                     ? (static_cast<uint64_t>(_platform.hpet_timer0_minimum_tick) << 32)
-                                     : 0u);
+                    val =
+                        cfg | ((width == 8u) ? (static_cast<uint64_t>(_platform.hpet_timer0_minimum_tick) << 32) : 0u);
                 }
                 return io_status::ok;
             case hpet::kTimer0Route:
                 if (!write)
-                    val = (_platform.hpet_timer0_irq < 32u)
-                              ? (UINT32_C(1) << _platform.hpet_timer0_irq)
-                              : 0u;
+                    val = (_platform.hpet_timer0_irq < 32u) ? (UINT32_C(1) << _platform.hpet_timer0_irq) : 0u;
                 return io_status::ok;
             case hpet::kTimer0Comparator:
                 if (write) {
@@ -962,24 +1010,31 @@ namespace syle::vm_devices {
     io_status pc_firmware::cb_pic(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->pio_pic(port, width, write, val);
     }
+
     io_status pc_firmware::cb_pit(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->pio_pit(port, width, write, val);
     }
+
     io_status pc_firmware::cb_port61(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->pio_port61(port, width, write, val);
     }
+
     io_status pc_firmware::cb_cmos(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->pio_cmos(port, width, write, val);
     }
+
     io_status pc_firmware::cb_pm(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->pio_pm(port, width, write, val);
     }
+
     io_status pc_firmware::cb_misc(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->pio_misc(port, width, write, val);
     }
+
     io_status pc_firmware::cb_ioapic(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->mmio_ioapic(gpa, width, write, val);
     }
+
     io_status pc_firmware::cb_hpet(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
         return static_cast<pc_firmware *>(ctx)->mmio_hpet(gpa, width, write, val);
     }
@@ -995,11 +1050,13 @@ namespace syle::vm_devices {
         static constexpr dev_ops kMiscOps{.pio_tx = &pc_firmware::cb_misc};
         static constexpr dev_ops kIoapicOps{.mmio_tx = &pc_firmware::cb_ioapic};
         static constexpr dev_ops kHpetOps{.mmio_tx = &pc_firmware::cb_hpet};
+
         struct range {
-            uint16_t base;
-            uint16_t len;
-            const dev_ops *ops;
+                uint16_t base;
+                uint16_t len;
+                const dev_ops *ops;
         };
+
         const range ranges[] = {
             {0x0020u, 2u, &kPicOps},
             {0x00a0u, 2u, &kPicOps},
@@ -1046,10 +1103,12 @@ namespace syle::vm_devices {
             if (b.unregister_mmio(_platform.ioapic_base, ioapic::kWindowSize, this))
                 _mmio_reg_mask &= static_cast<uint8_t>(~1u);
         }
+
         struct range {
-            uint16_t base;
-            uint16_t len;
+                uint16_t base;
+                uint16_t len;
         };
+
         const range ranges[] = {
             {0x0020u, 2u},
             {0x00a0u, 2u},

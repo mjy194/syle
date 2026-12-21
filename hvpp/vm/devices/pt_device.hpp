@@ -11,95 +11,97 @@ namespace syle {
     constexpr unsigned kPtMaxMsixEntries = 8u;
 
     struct pt_bar {
-        uint64_t guest_base{};
-        uint64_t host_base{};
-        uint64_t size{};
-        uint32_t flags{};
-        bool mmio_registered{};
-        bool wide{};
-        bool probe_lo{};
-        bool probe_hi{};
+            uint64_t guest_base{};
+            uint64_t host_base{};
+            uint64_t size{};
+            uint32_t flags{};
+            bool mmio_registered{};
+            bool wide{};
+            bool probe_lo{};
+            bool probe_hi{};
     };
 
     struct pt_msix_entry {
-        uint32_t addr_lo{};
-        uint32_t addr_hi{};
-        uint32_t data{};
-        uint32_t unmasked{}; /* 0 = masked by default (zero-initialized in .bss), 1 = unmasked */
+            uint32_t addr_lo{};
+            uint32_t addr_hi{};
+            uint32_t data{};
+            uint32_t unmasked{}; /* 0 = masked by default (zero-initialized in .bss), 1 = unmasked */
     };
 
     struct pt_guest_state {
-        bool valid{};
-        uint16_t bdf{};
-        uint16_t guest_cmd{};
-        uint16_t guest_msix_ctrl{};
-        bool guest_msi_en{};
-        uint64_t guest_msi_addr{};
-        uint16_t guest_msi_data{};
-        pt_msix_entry guest_msix[kPtMaxMsixEntries]{};
+            bool valid{};
+            uint16_t bdf{};
+            uint16_t guest_cmd{};
+            uint16_t guest_msix_ctrl{};
+            bool guest_msi_en{};
+            uint64_t guest_msi_addr{};
+            uint16_t guest_msi_data{};
+            pt_msix_entry guest_msix[kPtMaxMsixEntries]{};
     };
 
     struct pt_host_cfg_ops {
-        void *ctx{};
-        uint32_t (*read32)(void *ctx, uint8_t off) noexcept {};
-        void (*write32)(void *ctx, uint8_t off, uint32_t val) noexcept {};
-        void (*write16)(void *ctx, uint8_t off, uint16_t val) noexcept {};
-        void (*on_guest_cmd_write)(void *ctx, uint16_t cmd) noexcept {};
-        void (*sync_irqs)(void *ctx) noexcept {};
-        bool (*bar_mmio_rw)(void *ctx, unsigned bar_idx, uint64_t off, uint8_t width, bool write,
-                            uint64_t &val) noexcept {};
+            void *ctx{};
+            uint32_t (*read32)(void *ctx, uint8_t off) noexcept {};
+            void (*write32)(void *ctx, uint8_t off, uint32_t val) noexcept {};
+            void (*write16)(void *ctx, uint8_t off, uint16_t val) noexcept {};
+            void (*on_guest_cmd_write)(void *ctx, uint16_t cmd) noexcept {};
+            void (*sync_irqs)(void *ctx) noexcept {};
+            bool (*bar_mmio_rw)(void *ctx, unsigned bar_idx, uint64_t off, uint8_t width, bool write,
+                                uint64_t &val) noexcept {};
     };
 
     struct pt_device {
-        constexpr pt_device() noexcept = default;
-        pt_device(const pt_device &) = delete;
-        pt_device &operator=(const pt_device &) = delete;
+            constexpr pt_device() noexcept = default;
+            pt_device(const pt_device &) = delete;
+            pt_device &operator=(const pt_device &) = delete;
 
-        pt_bar bars[6]{};
-        uint8_t guest_pci_slot{};
-        uint8_t msi_cap{};
-        uint8_t msix_cap{};
-        bool msi_64bit{};
-        bool has_msix{};
-        bool hide_msix_cap{};
-        bool hide_msix_link_is_cap_ptr{};
-        uint8_t hide_msix_link_off{};
-        uint8_t hide_msix_next{};
-        uint16_t msix_phys_count{};
-        uint8_t msix_table_bar{};
-        uint64_t msix_table_off{};
-        uint16_t guest_cmd{};
-        uint16_t guest_msix_ctrl{};
-        bool guest_msi_en{};
-        uint64_t guest_msi_addr{};
-        uint16_t guest_msi_data{};
-        pt_msix_entry guest_msix[kPtMaxMsixEntries]{};
+            pt_bar bars[6]{};
+            uint8_t guest_pci_slot{};
+            uint8_t msi_cap{};
+            uint8_t msix_cap{};
+            bool msi_64bit{};
+            bool has_msix{};
+            bool hide_msix_cap{};
+            bool hide_msix_link_is_cap_ptr{};
+            uint8_t hide_msix_link_off{};
+            uint8_t hide_msix_next{};
+            uint16_t msix_phys_count{};
+            uint8_t msix_table_bar{};
+            uint64_t msix_table_off{};
+            uint16_t guest_cmd{};
+            uint16_t guest_msix_ctrl{};
+            bool guest_msi_en{};
+            uint64_t guest_msi_addr{};
+            uint16_t guest_msi_data{};
+            pt_msix_entry guest_msix[kPtMaxMsixEntries]{};
 
-        void reset_guest_state() noexcept;
-        void clear_bars() noexcept {
-            for (unsigned i = 0u; i < 6u; ++i)
-                bars[i] = {};
-            has_msix = false;
-            msix_phys_count = 0u;
-            msix_table_bar = 0u;
-            msix_table_off = 0u;
-        }
+            void reset_guest_state() noexcept;
 
-        /* Configure capability visibility; if msix_cap != 0 && !has_msix, unlink MSI-X from Guest cap list. */
-        void configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
-                            const pt_host_cfg_ops &ops) noexcept;
+            void clear_bars() noexcept {
+                for (unsigned i = 0u; i < 6u; ++i)
+                    bars[i] = {};
+                has_msix = false;
+                msix_phys_count = 0u;
+                msix_table_bar = 0u;
+                msix_table_off = 0u;
+            }
 
-        [[nodiscard]] pt_guest_state snapshot_guest_state(uint16_t bdf) const noexcept;
-        void apply_guest_state(const pt_guest_state &st, const pt_host_cfg_ops &ops) noexcept;
+            /* Configure capability visibility; if msix_cap != 0 && !has_msix, unlink MSI-X from Guest cap list. */
+            void configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
+                                const pt_host_cfg_ops &ops) noexcept;
 
-        [[nodiscard]] uint64_t compute_msix_unmasked_mask(uint32_t irq_count) const noexcept;
-        [[nodiscard]] bool is_msi_active() const noexcept;
-        [[nodiscard]] bool resolve_guest_irq(uint32_t local_irq, uint64_t &out_addr, uint32_t &out_data) const noexcept;
+            [[nodiscard]] pt_guest_state snapshot_guest_state(uint16_t bdf) const noexcept;
+            void apply_guest_state(const pt_guest_state &st, const pt_host_cfg_ops &ops) noexcept;
 
-        [[nodiscard]] bool handle_bar_mmio(uint64_t gpa, uint8_t width, bool write, uint64_t &val,
-                                           const pt_host_cfg_ops &ops) noexcept;
-        [[nodiscard]] bool handle_cfg_rw(unsigned reg_off, uint8_t width, bool write, uint64_t &val,
-                                         const pt_host_cfg_ops &ops) noexcept;
+            [[nodiscard]] uint64_t compute_msix_unmasked_mask(uint32_t irq_count) const noexcept;
+            [[nodiscard]] bool is_msi_active() const noexcept;
+            [[nodiscard]] bool resolve_guest_irq(uint32_t local_irq, uint64_t &out_addr,
+                                                 uint32_t &out_data) const noexcept;
+
+            [[nodiscard]] bool handle_bar_mmio(uint64_t gpa, uint8_t width, bool write, uint64_t &val,
+                                               const pt_host_cfg_ops &ops) noexcept;
+            [[nodiscard]] bool handle_cfg_rw(unsigned reg_off, uint8_t width, bool write, uint64_t &val,
+                                             const pt_host_cfg_ops &ops) noexcept;
 
         private:
             friend class pt_bar_routes;

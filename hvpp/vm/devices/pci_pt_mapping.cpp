@@ -20,7 +20,7 @@ namespace syle::vm_devices {
         constexpr uint32_t cfg_mask(unsigned width) noexcept {
             return UINT32_MAX >> ((4u - width) * 8u);
         }
-    }
+    }  // namespace
 
     uint32_t pci_pt_vcfg_read_dword(const syle_pci_pt_vcfg_view &view, unsigned reg, void *ctx,
                                     syle_pci_pt_cfg_read_fn read_phys_dword,
@@ -89,8 +89,7 @@ namespace syle::vm_devices {
         return (current & ~(mask << shift)) | ((static_cast<uint32_t>(rax) & mask) << shift);
     }
 
-    bool pci_pt_bar_range_valid(const syle_pci_pt_bar_view &bar,
-                                bool (*mmio64_valid)(uint64_t, uint64_t)) noexcept {
+    bool pci_pt_bar_range_valid(const syle_pci_pt_bar_view &bar, bool (*mmio64_valid)(uint64_t, uint64_t)) noexcept {
         if (!assigned(bar) || bar.guest > UINT64_MAX - bar.size)
             return false;
         const uint64_t low = bar.io ? 0xc000 : 0x80000000;
@@ -106,16 +105,16 @@ namespace syle::vm_devices {
         return a.guest <= b.guest ? b.guest - a.guest < a.size : a.guest - b.guest < b.size;
     }
 
-    bool pci_pt_bar_trapped(const syle_pci_pt_bar_view &bar, unsigned index, bool has_msix,
-                            uint32_t msix_table, uint32_t msix_pba, bool large_ept) noexcept {
+    bool pci_pt_bar_trapped(const syle_pci_pt_bar_view &bar, unsigned index, bool has_msix, uint32_t msix_table,
+                            uint32_t msix_pba, bool large_ept) noexcept {
         const bool msix = has_msix && (index == msix_bar_index(msix_table) || index == msix_bar_index(msix_pba));
         // Sub-page BARs cannot expose unrelated host registers. Large MSI-X BARs still use forwarding.
         return bar.size < page_bytes || (bar.host & (page_bytes - 1)) ||
                (bar.size > large_page_bytes && (!large_ept || msix || (bar.host & (large_page_bytes - 1))));
     }
 
-    void pci_pt_msix_holes(unsigned index, bool has_msix, uint32_t msix_table, uint32_t msix_pba,
-                           uint16_t msix_count, syle_pci_pt_mmio_hole (&out_holes)[2]) noexcept {
+    void pci_pt_msix_holes(unsigned index, bool has_msix, uint32_t msix_table, uint32_t msix_pba, uint16_t msix_count,
+                           syle_pci_pt_mmio_hole (&out_holes)[2]) noexcept {
         out_holes[0] = {};
         out_holes[1] = {};
         if (!has_msix)
@@ -133,14 +132,14 @@ namespace syle::vm_devices {
 
     namespace {
         bool valid_msi_message(uint32_t lo, uint32_t hi, uint32_t data) noexcept {
-            return !hi && (lo & 0xfff00fffu) == 0xfee00000u &&
-                   !(data & ~0x40ffu) && (data & 255u) >= 32u && (data & 255u) != 255u;
+            return !hi && (lo & 0xfff00fffu) == 0xfee00000u && !(data & ~0x40ffu) && (data & 255u) >= 32u &&
+                   (data & 255u) != 255u;
         }
 
         bool in_range(uint64_t offset, uint64_t size, uint64_t start, uint64_t length) noexcept {
             return offset >= start && offset - start < length && size <= length - (offset - start);
         }
-    }
+    }  // namespace
 
     bool pci_pt_msix_entry_unmasked(const syle_pci_pt_irq_state &state, unsigned index) noexcept {
         if (!state.msix || index >= state.irq_count)
@@ -202,9 +201,8 @@ namespace syle::vm_devices {
         return false;
     }
 
-    bool pci_pt_msix_mmio_access(syle_pci_pt_irq_state &state, unsigned bar, uint64_t offset,
-                                 unsigned width, bool write, uint64_t &value,
-                                 void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
+    bool pci_pt_msix_mmio_access(syle_pci_pt_irq_state &state, unsigned bar, uint64_t offset, unsigned width,
+                                 bool write, uint64_t &value, void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
                                  uint64_t host_irq_bits, bool &handled, bool &sync_needed) noexcept {
         handled = false;
         sync_needed = false;
@@ -260,8 +258,8 @@ namespace syle::vm_devices {
         return true;
     }
 
-    bool pci_pt_take_pending_irq(syle_pci_pt_irq_state &state, uint64_t newly_latched_bits,
-                                 uint8_t *guest_vec, uint8_t *guest_dest) noexcept {
+    bool pci_pt_take_pending_irq(syle_pci_pt_irq_state &state, uint64_t newly_latched_bits, uint8_t *guest_vec,
+                                 uint8_t *guest_dest) noexcept {
         state.pending |= newly_latched_bits;
         const unsigned limit = state.irq_count < 64u ? state.irq_count : 64u;
         for (unsigned j = 0; j < limit; ++j) {
@@ -300,13 +298,13 @@ bool syle_pci_pt_bars_overlap(const syle_pci_pt_bar_view *a, const syle_pci_pt_b
     return a && b && syle::vm_devices::pci_pt_bars_overlap(*a, *b);
 }
 
-bool syle_pci_pt_bar_trapped(const syle_pci_pt_bar_view *bar, unsigned index, bool has_msix,
-                            uint32_t msix_table, uint32_t msix_pba, bool large_ept) {
+bool syle_pci_pt_bar_trapped(const syle_pci_pt_bar_view *bar, unsigned index, bool has_msix, uint32_t msix_table,
+                             uint32_t msix_pba, bool large_ept) {
     return !bar || syle::vm_devices::pci_pt_bar_trapped(*bar, index, has_msix, msix_table, msix_pba, large_ept);
 }
 
-void syle_pci_pt_msix_holes(unsigned index, bool has_msix, uint32_t msix_table, uint32_t msix_pba,
-                           uint16_t msix_count, syle_pci_pt_mmio_hole out_holes[2]) {
+void syle_pci_pt_msix_holes(unsigned index, bool has_msix, uint32_t msix_table, uint32_t msix_pba, uint16_t msix_count,
+                            syle_pci_pt_mmio_hole out_holes[2]) {
     if (!out_holes)
         return;
     syle_pci_pt_mmio_hole holes[2];
@@ -320,9 +318,9 @@ uint16_t syle_pci_pt_host_command(uint16_t guest_cmd, bool all_bars_valid) {
 }
 
 uint32_t syle_pci_pt_vcfg_read_dword(const syle_pci_pt_vcfg_view *view, unsigned reg, void *ctx,
-                                    syle_pci_pt_cfg_read_fn read_phys_dword,
-                                    syle_pci_pt_cfg_read_fn read_bar_dword) {
-    return view ? syle::vm_devices::pci_pt_vcfg_read_dword(*view, reg, ctx, read_phys_dword, read_bar_dword) : UINT32_MAX;
+                                     syle_pci_pt_cfg_read_fn read_phys_dword, syle_pci_pt_cfg_read_fn read_bar_dword) {
+    return view ? syle::vm_devices::pci_pt_vcfg_read_dword(*view, reg, ctx, read_phys_dword, read_bar_dword)
+                : UINT32_MAX;
 }
 
 bool syle_pci_pt_cfg_access_valid(unsigned off, unsigned width) {
@@ -350,8 +348,7 @@ bool syle_pci_pt_msi_active(const syle_pci_pt_irq_state *state) {
     return state && syle::vm_devices::pci_pt_msi_active(*state);
 }
 
-bool syle_pci_pt_vcfg_write_irq(syle_pci_pt_irq_state *state, unsigned reg, uint32_t val,
-                                bool *clear_host_pending) {
+bool syle_pci_pt_vcfg_write_irq(syle_pci_pt_irq_state *state, unsigned reg, uint32_t val, bool *clear_host_pending) {
     bool clear = false;
     const bool handled = state && syle::vm_devices::pci_pt_vcfg_write_irq(*state, reg, val, clear);
     if (clear_host_pending)
@@ -359,16 +356,15 @@ bool syle_pci_pt_vcfg_write_irq(syle_pci_pt_irq_state *state, unsigned reg, uint
     return handled;
 }
 
-bool syle_pci_pt_msix_mmio_access(syle_pci_pt_irq_state *state, unsigned bar, uint64_t offset,
-                                  unsigned width, bool write, uint64_t *value,
-                                  void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
+bool syle_pci_pt_msix_mmio_access(syle_pci_pt_irq_state *state, unsigned bar, uint64_t offset, unsigned width,
+                                  bool write, uint64_t *value, void *pba_ctx, syle_pci_pt_read_pba_fn read_hw_pba,
                                   uint64_t host_irq_bits, bool *handled, bool *sync_needed) {
     bool h = false;
     bool s = false;
     uint64_t v = value ? *value : 0;
     const bool ok = state && value &&
-                    syle::vm_devices::pci_pt_msix_mmio_access(*state, bar, offset, width, write, v,
-                                                              pba_ctx, read_hw_pba, host_irq_bits, h, s);
+                    syle::vm_devices::pci_pt_msix_mmio_access(*state, bar, offset, width, write, v, pba_ctx,
+                                                              read_hw_pba, host_irq_bits, h, s);
     if (value && !write)
         *value = v;
     if (handled)
@@ -378,7 +374,7 @@ bool syle_pci_pt_msix_mmio_access(syle_pci_pt_irq_state *state, unsigned bar, ui
     return ok;
 }
 
-bool syle_pci_pt_take_pending_irq(syle_pci_pt_irq_state *state, uint64_t newly_latched_bits,
-                                  uint8_t *guest_vec, uint8_t *guest_dest) {
+bool syle_pci_pt_take_pending_irq(syle_pci_pt_irq_state *state, uint64_t newly_latched_bits, uint8_t *guest_vec,
+                                  uint8_t *guest_dest) {
     return state && syle::vm_devices::pci_pt_take_pending_irq(*state, newly_latched_bits, guest_vec, guest_dest);
 }

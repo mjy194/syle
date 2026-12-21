@@ -20,8 +20,8 @@ namespace syle {
             pt_bar_routes &operator=(const pt_bar_routes &) = delete;
             [[nodiscard]] bool begin(pt_device &, void *host, const dev_ops &) noexcept;
             [[nodiscard]] bool can_place(const pt_device &, unsigned bar, uint64_t size, bool wide) noexcept;
-            [[nodiscard]] bool expose(pt_device &, unsigned bar, uint64_t host_base,
-                                      uint64_t size, uint32_t flags, bool wide) noexcept;
+            [[nodiscard]] bool expose(pt_device &, unsigned bar, uint64_t host_base, uint64_t size, uint32_t flags,
+                                      bool wide) noexcept;
             [[nodiscard]] bool withdraw(pt_device &) noexcept;
             [[nodiscard]] bool finish(pt_device &, bool rewind_uncommitted) noexcept;
             [[nodiscard]] bool reset_if_empty() noexcept;
@@ -29,7 +29,9 @@ namespace syle {
 
         private:
             friend class vm;
+
             explicit constexpr pt_bar_routes(bus &target) noexcept : _bus(target) {}
+
             struct binding {
                     pt_device *device{};
                     void *host{};
@@ -37,6 +39,7 @@ namespace syle {
                     uint64_t start{}, last{};
                     bool withdrawn{};
             };
+
             [[nodiscard]] binding *find(const pt_device &) noexcept;
             [[nodiscard]] bool verify_routes(const binding &, bool detach) noexcept;
             [[nodiscard]] uint64_t proposed_base(const pt_device &, unsigned, uint64_t, bool) noexcept;

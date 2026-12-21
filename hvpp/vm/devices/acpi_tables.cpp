@@ -81,8 +81,8 @@ namespace syle::vm_devices {
             aml_writer bw(body, sizeof(body));
             bw.emit_integer(static_cast<uint32_t>(res_len + 2u));
             bw.emit_bytes(res, res_len);
-            bw.emit_u8(0x79u);  // EndTag
-            bw.emit_u8(0x00u);  // checksum (0 = ignored)
+            bw.emit_u8(0x79u);   // EndTag
+            bw.emit_u8(0x00u);   // checksum (0 = ignored)
             dst.emit_u8(0x08u);  // NameOp
             dst.emit_name_seg("_CRS");
             dst.emit_wrapped(0x11u, bw.data(), bw.size());  // BufferOp
@@ -288,8 +288,12 @@ namespace syle::vm_devices {
             uint8_t dev_buf[64]{};
             aml_writer d(dev_buf, sizeof(dev_buf));
             d.emit_name_seg("COM1");
-            d.emit_u8(0x08u); d.emit_name_seg("_HID"); d.emit_eisa_id("PNP0501");
-            d.emit_u8(0x08u); d.emit_name_seg("_UID"); d.emit_integer(1u);
+            d.emit_u8(0x08u);
+            d.emit_name_seg("_HID");
+            d.emit_eisa_id("PNP0501");
+            d.emit_u8(0x08u);
+            d.emit_name_seg("_UID");
+            d.emit_integer(1u);
             uint8_t crs_buf[32]{};
             aml_writer c(crs_buf, sizeof(crs_buf));
             emit_io16(c, 0x03f8u, 8u);
@@ -303,7 +307,9 @@ namespace syle::vm_devices {
             uint8_t dev_buf[64]{};
             aml_writer d(dev_buf, sizeof(dev_buf));
             d.emit_name_seg("KBD0");
-            d.emit_u8(0x08u); d.emit_name_seg("_HID"); d.emit_eisa_id("PNP0303");
+            d.emit_u8(0x08u);
+            d.emit_name_seg("_HID");
+            d.emit_eisa_id("PNP0303");
             uint8_t crs_buf[32]{};
             aml_writer c(crs_buf, sizeof(crs_buf));
             emit_io16(c, 0x0060u, 1u);
@@ -318,7 +324,9 @@ namespace syle::vm_devices {
             uint8_t dev_buf[64]{};
             aml_writer d(dev_buf, sizeof(dev_buf));
             d.emit_name_seg("MOU0");
-            d.emit_u8(0x08u); d.emit_name_seg("_HID"); d.emit_eisa_id("PNP0F13");
+            d.emit_u8(0x08u);
+            d.emit_name_seg("_HID");
+            d.emit_eisa_id("PNP0F13");
             uint8_t crs_buf[16]{};
             aml_writer c(crs_buf, sizeof(crs_buf));
             emit_irq_no_flags(c, 12u);
@@ -331,8 +339,12 @@ namespace syle::vm_devices {
             uint8_t dev_buf[256]{};
             aml_writer d(dev_buf, sizeof(dev_buf));
             d.emit_name_seg("PCI0");
-            d.emit_u8(0x08u); d.emit_name_seg("_HID"); d.emit_eisa_id("PNP0A03");
-            d.emit_u8(0x08u); d.emit_name_seg("_UID"); d.emit_integer(0u);
+            d.emit_u8(0x08u);
+            d.emit_name_seg("_HID");
+            d.emit_eisa_id("PNP0A03");
+            d.emit_u8(0x08u);
+            d.emit_name_seg("_UID");
+            d.emit_integer(0u);
             uint8_t crs_buf[160]{};
             aml_writer c(crs_buf, sizeof(crs_buf));
             emit_word_bus(c, 0u, 0u, 1u);
@@ -409,7 +421,7 @@ namespace syle::vm_devices {
     }
 
     bool acpi_builder::build_full_tables(const plat_conf &cfg, uint8_t *out_tables, size_t out_cap,
-                                            acpi_table_layout &out_layout) noexcept {
+                                         acpi_table_layout &out_layout) noexcept {
         if (!out_tables || !cfg.valid() || cfg.cpu_count == 0u || cfg.cpu_count > kMaxCpus || out_cap < 256u)
             return false;
 
@@ -447,10 +459,10 @@ namespace syle::vm_devices {
         /* ACPI HPET's Event Timer Block ID is a 32-bit field; period_fs is exposed
          * by the MMIO General Capabilities register, not by this ACPI structure. */
         put_le32(hpet + 36, static_cast<uint32_t>(cfg.hpet_capabilities));
-        hpet[40] = 0u;  // System memory address space
-        hpet[41] = 64u; // Register bit width
-        hpet[42] = 0u;  // Register bit offset
-        hpet[43] = 0u;  // Access size: unspecified
+        hpet[40] = 0u;   // System memory address space
+        hpet[41] = 64u;  // Register bit width
+        hpet[42] = 0u;   // Register bit offset
+        hpet[43] = 0u;   // Access size: unspecified
         put_le64(hpet + 44, cfg.hpet_base);
         put_le16(hpet + 53, cfg.hpet_minimum_tick);
         hpet[9] = static_cast<uint8_t>(0u - checksum(hpet, kHpetBytes));
@@ -475,8 +487,7 @@ namespace syle::vm_devices {
         put_le16(fadt + 98, 0xffffu);
         put_le16(fadt + 109, 3u);
         put_le32(fadt + 112, 0u);  // Do not advertise RESET_REG_SUP until full guest reset is implemented.
-        auto put_gas = [](uint8_t *dst, uint8_t space, uint8_t bit_width, uint8_t access_size,
-                          uint64_t addr) noexcept {
+        auto put_gas = [](uint8_t *dst, uint8_t space, uint8_t bit_width, uint8_t access_size, uint64_t addr) noexcept {
             dst[0] = space;
             dst[1] = bit_width;
             dst[2] = 0u;
@@ -497,7 +508,7 @@ namespace syle::vm_devices {
         put_le32(madt + 40, 1u);
         madt[44] = 1u;
         madt[45] = 12u;
-        madt[46] = cfg.ioapic_id; // Must match the guest IOAPIC model.
+        madt[46] = cfg.ioapic_id;  // Must match the guest IOAPIC model.
         madt[47] = 0u;
         put_le32(madt + 48, static_cast<uint32_t>(cfg.ioapic_base));
         put_le32(madt + 52, 0u);
@@ -511,10 +522,10 @@ namespace syle::vm_devices {
         }
         // Interrupt Source Override: ISA IRQ0 (PIT) -> GSI 2 (matches pc_firmware::poll_pit0).
         uint8_t *iso0 = madt + 56u + 8u * cfg.cpu_count;
-        iso0[0] = 2u;            // Type 2: Interrupt Source Override
-        iso0[1] = 10u;           // Length
-        iso0[2] = 0u;            // Bus: ISA
-        iso0[3] = 0u;            // Source: IRQ0
+        iso0[0] = 2u;   // Type 2: Interrupt Source Override
+        iso0[1] = 10u;  // Length
+        iso0[2] = 0u;   // Bus: ISA
+        iso0[3] = 0u;   // Source: IRQ0
         put_le32(iso0 + 4, cfg.pit_gsi);
         put_le16(iso0 + 8, 0u);  // Flags: conforms to bus specifications
         madt[9] = static_cast<uint8_t>(0u - checksum(madt, madt_bytes));
@@ -531,8 +542,8 @@ namespace syle::vm_devices {
         put_le32(out_tables + 8, hpet_off);
         put_le32(out_tables + 12, ssdt_off);
 
-        out_layout = {facs_off, dsdt_off, dsdt_bytes, hpet_off, fadt_off,
-                      madt_off, madt_bytes, ssdt_off, ssdt_bytes, ssdt_off + ssdt_bytes};
+        out_layout = {facs_off, dsdt_off,   dsdt_bytes, hpet_off,   fadt_off,
+                      madt_off, madt_bytes, ssdt_off,   ssdt_bytes, ssdt_off + ssdt_bytes};
         return true;
     }
 
@@ -551,18 +562,19 @@ namespace syle::vm_devices {
         emit_loader_cmd(out_loader + (idx++) * kLoaderCommandBytes, 1u, alloc_payload, sizeof(alloc_payload));
 
         struct pointer_patch {
-            uint32_t offset;
-            uint8_t width;
+                uint32_t offset;
+                uint8_t width;
         };
+
         const pointer_patch patches[] = {
             {0u, 4u},
             {4u, 4u},
             {8u, 4u},
             {12u, 4u},
-            {layout.fadt_offset + 36u, 4u},  // FIRMWARE_CTRL
-            {layout.fadt_offset + 40u, 4u},  // DSDT
-            {layout.fadt_offset + 132u, 8u}, // X_FIRMWARE_CTRL
-            {layout.fadt_offset + 140u, 8u}, // X_DSDT
+            {layout.fadt_offset + 36u, 4u},   // FIRMWARE_CTRL
+            {layout.fadt_offset + 40u, 4u},   // DSDT
+            {layout.fadt_offset + 132u, 8u},  // X_FIRMWARE_CTRL
+            {layout.fadt_offset + 140u, 8u},  // X_DSDT
         };
         for (const auto &patch : patches) {
             uint8_t ptr_payload[117]{};
@@ -587,12 +599,14 @@ namespace syle::vm_devices {
             return false;
         zero_bytes(out_dir, kDirectoryBytes);
         put_be32(out_dir, 3u);
+
         struct entry {
                 uint32_t size;
                 uint16_t key;
                 const char *name;
                 size_t name_len;
         };
+
         const entry entries[3] = {
             {28u, 0x20u, "etc/ramfb", 9u},
             {tables_bytes, 0x21u, "etc/acpi/tables", 15u},

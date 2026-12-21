@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "dev_ops.hpp"
 #include "../plat_conf.h"
+#include "dev_ops.hpp"
 
 namespace syle {
     class bus;
@@ -25,20 +25,20 @@ namespace syle::vm_devices {
     class pc_firmware final {
         public:
             using now_ns_fn = uint64_t (*)(void *ctx) noexcept;
-            using ioapic_deliver_fn = void (*)(void *ctx, uint32_t pin, uint32_t dest_apic,
-                                                bool logical, uint8_t vec, bool level) noexcept;
+            using ioapic_deliver_fn = void (*)(void *ctx, uint32_t pin, uint32_t dest_apic, bool logical, uint8_t vec,
+                                               bool level) noexcept;
 
             static constexpr unsigned kIoapicPins = 24u;
 
             struct config {
-                plat_conf platform{};
-                uint64_t low_ram_bytes{};
-                uint64_t high_ram_bytes{};
-                uint32_t vcpu_count{1u};
-                void *clock_ctx{};
-                now_ns_fn now_ns{};
-                void *irq_ctx{};
-                ioapic_deliver_fn ioapic_deliver{};
+                    plat_conf platform{};
+                    uint64_t low_ram_bytes{};
+                    uint64_t high_ram_bytes{};
+                    uint32_t vcpu_count{1u};
+                    void *clock_ctx{};
+                    now_ns_fn now_ns{};
+                    void *irq_ctx{};
+                    ioapic_deliver_fn ioapic_deliver{};
             };
 
             constexpr pc_firmware() noexcept = default;
@@ -51,19 +51,44 @@ namespace syle::vm_devices {
             [[nodiscard]] io_status handle_reset_port(uint8_t width, bool write, uint64_t &val) noexcept;
 
             /* PCI config space helpers for bus 0 host bridge (00:00.0) and PIIX4 PM (00:01.3). */
-            [[nodiscard]] io_status handle_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width,
-                                                   bool write, uint64_t &val) noexcept;
+            [[nodiscard]] io_status handle_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write,
+                                                   uint64_t &val) noexcept;
 
-            [[nodiscard]] bool poweroff_requested() const noexcept { return _pm_poweroff; }
+            [[nodiscard]] bool poweroff_requested() const noexcept {
+                return _pm_poweroff;
+            }
 
-            [[nodiscard]] uint16_t pm_base() const noexcept { return _pm_enable ? static_cast<uint16_t>(_pmba & 0xfffeu) : 0u; }
-            [[nodiscard]] uint64_t hpet_expirations() const noexcept { return _hpet_expirations; }
-            [[nodiscard]] uint64_t hpet_status_clears() const noexcept { return _hpet_status_clears; }
-            [[nodiscard]] uint64_t hpet_status_reads() const noexcept { return _hpet_status_reads; }
-            [[nodiscard]] uint64_t hpet_status_writes() const noexcept { return _hpet_status_writes; }
-            [[nodiscard]] uint64_t hpet_last_status_write() const noexcept { return _hpet_last_status_write; }
-            [[nodiscard]] uint32_t ioapic_last_low() const noexcept { return _ioapic_last_low; }
-            [[nodiscard]] uint32_t ioapic_last_high() const noexcept { return _ioapic_last_high; }
+            [[nodiscard]] uint16_t pm_base() const noexcept {
+                return _pm_enable ? static_cast<uint16_t>(_pmba & 0xfffeu) : 0u;
+            }
+
+            [[nodiscard]] uint64_t hpet_expirations() const noexcept {
+                return _hpet_expirations;
+            }
+
+            [[nodiscard]] uint64_t hpet_status_clears() const noexcept {
+                return _hpet_status_clears;
+            }
+
+            [[nodiscard]] uint64_t hpet_status_reads() const noexcept {
+                return _hpet_status_reads;
+            }
+
+            [[nodiscard]] uint64_t hpet_status_writes() const noexcept {
+                return _hpet_status_writes;
+            }
+
+            [[nodiscard]] uint64_t hpet_last_status_write() const noexcept {
+                return _hpet_last_status_write;
+            }
+
+            [[nodiscard]] uint32_t ioapic_last_low() const noexcept {
+                return _ioapic_last_low;
+            }
+
+            [[nodiscard]] uint32_t ioapic_last_high() const noexcept {
+                return _ioapic_last_high;
+            }
 
             /* Advance PIT channel 0 / HPET and update edge/level IRQ sources on 8259 PIC + IOAPIC. */
             void poll_pit0() noexcept;
@@ -72,6 +97,7 @@ namespace syle::vm_devices {
             void ioapic_eoi(uint8_t vec) noexcept;
             [[nodiscard]] bool has_pending_irq() const noexcept;
             [[nodiscard]] bool pop_irq(uint8_t &out_vec) noexcept;
+
             [[nodiscard]] uint32_t take_eoi_count() noexcept {
                 const uint32_t n = _pic_eoi_count;
                 _pic_eoi_count = 0u;
@@ -80,33 +106,33 @@ namespace syle::vm_devices {
 
         private:
             struct pic_chip {
-                uint8_t icw_phase{};
-                uint8_t vector_base{};
-                uint8_t cascade{};
-                uint8_t imr_inv{}; /* stored inverted so zero-init == 0xff (all masked) */
-                uint8_t irr{};
-                uint8_t isr{};
-                uint8_t level_mask{};
-                uint8_t read_sel{}; /* 0 = IRR, 1 = ISR */
-                bool aeoi{};
+                    uint8_t icw_phase{};
+                    uint8_t vector_base{};
+                    uint8_t cascade{};
+                    uint8_t imr_inv{}; /* stored inverted so zero-init == 0xff (all masked) */
+                    uint8_t irr{};
+                    uint8_t isr{};
+                    uint8_t level_mask{};
+                    uint8_t read_sel{}; /* 0 = IRR, 1 = ISR */
+                    bool aeoi{};
             };
 
             struct pit_channel {
-                uint16_t reload{};
-                uint16_t latch{};
-                uint64_t start_ns{};
-                uint8_t mode{};
-                uint8_t access{};
-                bool latched{};
-                bool rw_hi{};
-                bool running{};
+                    uint16_t reload{};
+                    uint16_t latch{};
+                    uint64_t start_ns{};
+                    uint8_t mode{};
+                    uint8_t access{};
+                    bool latched{};
+                    bool rw_hi{};
+                    bool running{};
             };
 
             struct ioapic_pin {
-                uint32_t low{};
-                uint32_t high{};
-                bool asserted{};
-                bool remote_irr{};
+                    uint32_t low{};
+                    uint32_t high{};
+                    bool asserted{};
+                    bool remote_irr{};
             };
 
             uint64_t sample_ns() const noexcept;
