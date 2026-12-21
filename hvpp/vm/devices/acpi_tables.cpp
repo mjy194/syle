@@ -509,12 +509,12 @@ namespace syle::vm_devices {
         }
         // Interrupt Source Override: ISA IRQ0 (PIT) -> GSI 2 (matches pc_firmware::poll_pit0).
         uint8_t *iso0 = madt + 56u + 8u * cfg.cpu_count;
-        iso0[0] = 2u;  // Type 2: Interrupt Source Override
-        iso0[1] = 10u; // Length
-        iso0[2] = 0u;  // Bus: ISA
-        iso0[3] = 0u;  // Source: IRQ0
-        put_le32(iso0 + 4, 2u); // Global System Interrupt: GSI 2
-        put_le16(iso0 + 8, 0u); // Flags: conforms to bus specifications
+        iso0[0] = 2u;            // Type 2: Interrupt Source Override
+        iso0[1] = 10u;           // Length
+        iso0[2] = 0u;            // Bus: ISA
+        iso0[3] = 0u;            // Source: IRQ0
+        put_le32(iso0 + 4, 2u);  // Global System Interrupt: GSI 2
+        put_le16(iso0 + 8, 0u);  // Flags: conforms to bus specifications
         madt[9] = static_cast<uint8_t>(0u - checksum(madt, madt_bytes));
 
         // 6. CPU SSDT

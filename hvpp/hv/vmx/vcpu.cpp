@@ -158,24 +158,29 @@ namespace syle {
                     return false;
                 uint64_t cr0_f0 = 0u, cr0_f1 = 0u;
                 uint64_t cr4_f0 = 0u, cr4_f1 = 0u;
-                if (!ops.read_msr(ops.context, 0x486u, &cr0_f0) ||
-                    !ops.read_msr(ops.context, 0x487u, &cr0_f1) ||
-                    !ops.read_msr(ops.context, 0x488u, &cr4_f0) ||
-                    !ops.read_msr(ops.context, 0x489u, &cr4_f1))
+                if (!ops.read_msr(ops.context, 0x486u, &cr0_f0) || !ops.read_msr(ops.context, 0x487u, &cr0_f1) ||
+                    !ops.read_msr(ops.context, 0x488u, &cr4_f0) || !ops.read_msr(ops.context, 0x489u, &cr4_f1))
                     return false;
                 eff_cr0 |= (cr0_f0 & ~(UINT64_C(1) | (UINT64_C(1) << 31)));
                 eff_cr4 |= cr4_f0;
                 if ((eff_cr0 & ~cr0_f1) != 0u || (eff_cr4 & ~cr4_f1) != 0u)
                     return false;
-                return vmcs_codec::write_seg(ops, kVmcsGuestCsSel, kVmcsGuestCsBase, kVmcsGuestCsLimit, kVmcsGuestCsAr, s.cs) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestDsSel, kVmcsGuestDsBase, kVmcsGuestDsLimit, kVmcsGuestDsAr, s.ds) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestEsSel, kVmcsGuestEsBase, kVmcsGuestEsLimit, kVmcsGuestEsAr, s.es) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestFsSel, kVmcsGuestFsBase, kVmcsGuestFsLimit, kVmcsGuestFsAr, s.fs) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestGsSel, kVmcsGuestGsBase, kVmcsGuestGsLimit, kVmcsGuestGsAr, s.gs) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestSsSel, kVmcsGuestSsBase, kVmcsGuestSsLimit, kVmcsGuestSsAr, s.ss) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestTrSel, kVmcsGuestTrBase, kVmcsGuestTrLimit, kVmcsGuestTrAr, s.tr) &&
-                       vmcs_codec::write_seg(ops, kVmcsGuestLdtrSel, kVmcsGuestLdtrBase, kVmcsGuestLdtrLimit, kVmcsGuestLdtrAr,
-                                 s.ldtr) &&
+                return vmcs_codec::write_seg(ops, kVmcsGuestCsSel, kVmcsGuestCsBase, kVmcsGuestCsLimit, kVmcsGuestCsAr,
+                                             s.cs) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestDsSel, kVmcsGuestDsBase, kVmcsGuestDsLimit, kVmcsGuestDsAr,
+                                             s.ds) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestEsSel, kVmcsGuestEsBase, kVmcsGuestEsLimit, kVmcsGuestEsAr,
+                                             s.es) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestFsSel, kVmcsGuestFsBase, kVmcsGuestFsLimit, kVmcsGuestFsAr,
+                                             s.fs) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestGsSel, kVmcsGuestGsBase, kVmcsGuestGsLimit, kVmcsGuestGsAr,
+                                             s.gs) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestSsSel, kVmcsGuestSsBase, kVmcsGuestSsLimit, kVmcsGuestSsAr,
+                                             s.ss) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestTrSel, kVmcsGuestTrBase, kVmcsGuestTrLimit, kVmcsGuestTrAr,
+                                             s.tr) &&
+                       vmcs_codec::write_seg(ops, kVmcsGuestLdtrSel, kVmcsGuestLdtrBase, kVmcsGuestLdtrLimit,
+                                             kVmcsGuestLdtrAr, s.ldtr) &&
                        vmcs_codec::vmcs_write(ops, kVmcsGuestGdtrBase, s.gdt_base) &&
                        vmcs_codec::vmcs_write(ops, kVmcsGuestGdtrLimit, s.gdt_limit) &&
                        vmcs_codec::vmcs_write(ops, kVmcsGuestIdtrBase, s.idt_base) &&
