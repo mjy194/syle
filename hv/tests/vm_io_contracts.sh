@@ -20,13 +20,20 @@ $CXX $CXXFLAGS $INCS \
     -o "$tmp/dev_bus"
 "$tmp/dev_bus"
 
-# 2. pio_retire two-phase byte helper contracts
+# 2. ACPI table checksum and HPET GAS contracts
+$CXX $CXXFLAGS $INCS \
+    "$root/hvpp/tests/acpi_tables.cpp" \
+    "$root/hvpp/vm/devices/acpi_tables.cpp" \
+    -o "$tmp/acpi_tables"
+"$tmp/acpi_tables"
+
+# 3. pio_retire two-phase byte helper contracts
 $CXX $CXXFLAGS $INCS \
     "$root/hvpp/tests/pio_retire.cpp" \
     -o "$tmp/pio_retire"
 "$tmp/pio_retire"
 
-# 3. vcpu normal I/O behavior (scalar/string PIO, MMIO pre-validation, staged PIO, zero-count REP)
+# 4. vcpu normal I/O behavior (scalar/string PIO, MMIO pre-validation, staged PIO, zero-count REP)
 $CXX $CXXFLAGS $INCS \
     "$root/hvpp/tests/vcpu_io_normal.cpp" \
     "$root/hvpp/vm/vcpu/vcpu.cpp" \
@@ -47,13 +54,15 @@ $CXX $CXXFLAGS $INCS \
     -o "$tmp/vcpu_io_normal"
 "$tmp/vcpu_io_normal"
 
-# 4. Live UART two-phase PIO & runtime IRQ retry device contracts
+# 5. Live UART two-phase PIO & runtime IRQ retry device contracts
 $CXX $CXXFLAGS $INCS \
     "$root/hvpp/tests/vm_pio_devices.cpp" \
     "$root/hvpp/vm/bus.cpp" \
+    "$root/hvpp/vm/irq/vlapic.cpp" \
     "$root/hvpp/vm/devices/uart/model.cpp" \
     "$root/hvpp/vm/devices/uart/runtime.cpp" \
+    "$root/hvpp/vm/devices/pc_firmware.cpp" \
     -o "$tmp/vm_pio_devices"
 "$tmp/vm_pio_devices"
 
-echo "vm_io_contracts (dev_bus + pio_retire + vcpu_io_normal + vm_pio_devices): PASS"
+echo "vm_io_contracts (dev_bus + acpi_tables + pio_retire + vcpu_io_normal + vm_pio_devices): PASS"

@@ -94,6 +94,23 @@ bool syle_ata_bind(struct vrw_store*out,const struct host_block_policy *policy){
  ready=true;*out=(struct vrw_store){0,sectors,read_sector,write_sector,flush,batch.sectors?&batch:0};return true;
 }
 
+bool syle_ata_probe_kvm_sectors(uint64_t *out_sectors){
+ if(!out_sectors||ready||failed)return false;
+ if(pci_read(0)!=0x70108086||(pci_read(8)&0xffffff00)!=0x01018000)return false;
+ uint32_t c=pci_read(4)&65535;pci_write(4,(c&~4u)|0x401);if((pci_read(4)&0x405)!=0x401)return false;
+ uint32_t timing=pci_read(0x40);pci_write(0x40,timing|0x80008000u);if((pci_read(0x40)&0x80008000u)!=0x80008000u)return false;
+ out8(0x3f6,2);out8(0x1f6,0xa0);delay();out8(0x1f2,0);out8(0x1f3,0);out8(0x1f4,0);out8(0x1f5,0);out8(0x1f7,0xec);delay();
+ if(!wait(true))return false;
+ uint16_t id[256];for(unsigned i=0;i<256;i++)id[i]=in16(0x1f0);delay();if(!wait(false))return false;
+ static const char serial[21]="SYLE-PERSIST-0001   ";
+ for(unsigned i=0;i<20;i++){uint8_t v=(uint8_t)(id[10+i/2]>>((i&1)?0:8));if(v!=(uint8_t)serial[i])return false;}
+ if(!ata_identify_logical_512(id))return false;
+ uint64_t s=(uint64_t)id[60]|((uint64_t)id[61]<<16);
+ if((id[83]&(1u<<10))&&s!=((uint64_t)id[100]|((uint64_t)id[101]<<16)|
+    ((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48)))return false;
+ if(!s||s>0x0fffffff||!(id[49]&512)||(id[83]&0xc000)!=0x4000||!(id[83]&0x1000))return false;
+ *out_sectors=s;return true;
+}
 bool syle_ata_close(void){
  if(failed)return false;
  if(!ready)return true;

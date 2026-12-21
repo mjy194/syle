@@ -22,6 +22,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/bus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/acpi_tables.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/fw_devs.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pc_firmware.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/pt_device.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/support/compact_trace.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/support/diag.cpp

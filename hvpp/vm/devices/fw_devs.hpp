@@ -70,6 +70,10 @@ namespace syle::vm_devices {
     [[nodiscard]] bool register_firmware_stubs(bus &b) noexcept;
     void unregister_firmware_stubs(bus &b) noexcept;
 
+    /* Absorbs guest writes to read-only firmware ROM ranges (e.g. OVMF CFI flash probe). */
+    [[nodiscard]] bool register_rom_write_ignore(bus &b, uint64_t base, uint64_t size) noexcept;
+    [[nodiscard]] bool unregister_rom_write_ignore(bus &b, uint64_t base, uint64_t size) noexcept;
+
 }  // namespace syle::vm_devices
 
 #endif /* SYLE_VM_DEVICES_FW_DEVS_HPP */

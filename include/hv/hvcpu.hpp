@@ -65,6 +65,9 @@ namespace syle {
             [[nodiscard]] virtual hv_status request_irq_window(bool) noexcept {
                 return hv_status::unsupported;
             }
+            [[nodiscard]] virtual hv_status set_tpr_threshold(uint8_t) noexcept {
+                return hv_status::unsupported;
+            }
             [[nodiscard]] virtual hv_status get_xstate(hv_xstate &) const noexcept {
                 return hv_status::unsupported;
             }

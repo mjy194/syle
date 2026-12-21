@@ -76,6 +76,25 @@ namespace syle {
             // One selected vCPU turn, including its synchronous device
             // completion. START/STEP must never loop on a new hardware entry.
             [[nodiscard]] run_result run(unsigned id, uint32_t pcpu_id, hv_exit &legacy_exit) noexcept;
+            class parallel_round final {
+                public:
+                    parallel_round(vm &owner, uint32_t cpu_mask) noexcept;
+                    ~parallel_round() noexcept = default;
+                    parallel_round(const parallel_round &) = delete;
+                    parallel_round &operator=(const parallel_round &) = delete;
+                    [[nodiscard]] hv_status status() const noexcept { return _status; }
+                    [[nodiscard]] uint32_t mask() const noexcept { return _mask; }
+                private:
+                    friend class vm;
+                    detail::aperture_borrow _run_owner;
+                    detail::aperture_edit _membership;
+                    hvm::group_turn _group;
+                    uint32_t _mask{};
+                    hv_status _status{hv_status::invalid_state};
+            };
+            [[nodiscard]] run_result run_in_round(const parallel_round &round, unsigned id, uint32_t pcpu_id,
+                                                  hv_exit &legacy_exit, const vcpu::step_hooks &hooks) noexcept;
+            [[nodiscard]] bool cpu_runnable(uint32_t id) const noexcept;
             struct run_choice {
                     hv_status status{hv_status::invalid_state};
                     uint32_t cpu{UINT32_MAX};

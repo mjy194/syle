@@ -42,6 +42,10 @@ namespace syle {
             [[nodiscard]] bool rst_init() noexcept;
             [[nodiscard]] bool sipi(uint8_t vec) noexcept;
             void tick_timer(uint64_t now) noexcept;
+            [[nodiscard]] uint64_t timer_injections() const noexcept { return _timer_injections; }
+            [[nodiscard]] uint64_t timer_injection_failures() const noexcept { return _timer_injection_failures; }
+            [[nodiscard]] uint64_t ipi_injections() const noexcept { return _ipi_injections; }
+            [[nodiscard]] uint64_t ipi_injection_failures() const noexcept { return _ipi_injection_failures; }
 
             [[nodiscard]] hv_status run_typed(uint32_t pcpu_id, hv_exit &out_exit) noexcept;
             [[nodiscard]] exit_act step_once(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
@@ -141,10 +145,17 @@ namespace syle {
             [[nodiscard]] vtimer &timer() noexcept { return _timer; }
             [[nodiscard]] const vtimer &timer() const noexcept { return _timer; }
 
+            struct step_hooks {
+                    void *ctx{};
+                    void (*before_hw_run)(void *ctx) noexcept {};
+                    void (*after_hw_run)(void *ctx) noexcept {};
+            };
+
         private:
             friend class vm;
             [[nodiscard]] exit_act step_on(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus,
-                                           virq &irq_ctrl, hv_exit &out_exit, hvm *domain, vclock *clock) noexcept;
+                                           virq &irq_ctrl, hv_exit &out_exit, hvm *domain, vclock *clock,
+                                           const step_hooks *hooks = nullptr) noexcept;
             [[nodiscard]] bool deliver_ipi(hv_ipi_mode mode, uint8_t vector, bool deferred) noexcept;
             class execution;
             [[nodiscard]] exec_state load_state() const noexcept {
@@ -168,7 +179,18 @@ namespace syle {
             uint64_t _tsc_khz{UINT64_C(2000000)};
             uint64_t _tsc_origin{};
             uint64_t _clock_offset_ns{};
+            uint64_t _timer_injections{};
+            uint64_t _timer_injection_failures{};
+            uint64_t _ipi_injections{};
+            uint64_t _ipi_injection_failures{};
             uint64_t _tsc_deadline{};
+            uint64_t _msr_apic_base{};
+            uint64_t _msr_tsc_adjust{};
+            uint64_t _msr_mtrr_def_type{};
+            uint64_t _msr_mtrr_var[16]{};
+            uint64_t _msr_mtrr_fix[11]{};
+            uint64_t _msr_mcg_status{};
+            uint64_t _msr_mc_ctl[4]{};
             bool _faulted{};
     };
 

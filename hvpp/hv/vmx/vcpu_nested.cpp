@@ -163,7 +163,8 @@ namespace syle::vmx {
             const uint32_t pin_ctls =
                 vmcs_codec::adjust_vmx_control(ops, kMsrVmxPinbasedCtls, kMsrVmxTruePinbasedCtls, pin_desired);
             uint32_t exit_desired =
-                (UINT32_C(1) << 9) | (UINT32_C(1) << 15) | (UINT32_C(1) << 18) | (UINT32_C(1) << 20);
+                (UINT32_C(1) << 9) | (UINT32_C(1) << 15) | (UINT32_C(1) << 18) | (UINT32_C(1) << 19) |
+                (UINT32_C(1) << 20) | (UINT32_C(1) << 21);
             if (cfg.has_controls)
                 exit_desired |= cfg.exit_controls;
             const uint32_t exit_ctls =

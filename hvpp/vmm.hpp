@@ -99,6 +99,9 @@ namespace syle {
                 return _vm.run(id, pcpu_id, legacy_exit);
             }
 
+            [[nodiscard]] vm &guest_vm() noexcept { return _vm; }
+            [[nodiscard]] bool operational() const noexcept { return vm_operational(); }
+
             [[nodiscard]] exit_act step_cpu(unsigned id, uint32_t pcpu_id, hv_exit &out_exit) noexcept {
                 return run_cpu(id, pcpu_id, out_exit).action;
             }

@@ -930,7 +930,19 @@ namespace {
                scripted::entries == running_entries + 1u);
         hv_sregs startup{};
         assert(ap.get_sregs(startup) == ok && ap.bound_pcpu() == 2 && ap.pcpu_pinned());
-        assert(startup.cs.base == 0x10000u && startup.cs.selector == 0x1000u && regs_of(ap).rip == 0u);
+        assert(startup.cs.base == 0x10000u && startup.cs.selector == 0x1000u &&
+               startup.cs.limit == 0xffffu && startup.cs.attr == 0x009bu &&
+               regs_of(ap).rip == 0u && regs_of(ap).rflags == UINT64_C(0x2));
+        assert(startup.ds.base == 0u && startup.ds.limit == 0xffffu && startup.ds.attr == 0x0093u &&
+               startup.es.base == 0u && startup.es.limit == 0xffffu && startup.es.attr == 0x0093u &&
+               startup.fs.base == 0u && startup.fs.limit == 0xffffu && startup.fs.attr == 0x0093u &&
+               startup.gs.base == 0u && startup.gs.limit == 0xffffu && startup.gs.attr == 0x0093u &&
+               startup.ss.base == 0u && startup.ss.limit == 0xffffu && startup.ss.attr == 0x0093u &&
+               startup.tr.selector == 0u && startup.tr.base == 0u &&
+               startup.tr.limit == 0xffffu && startup.tr.attr == 0x008bu &&
+               startup.ldtr.attr == 0x10000u &&
+               startup.gdt_limit == 0xffffu && startup.idt_limit == 0xffffu &&
+               startup.cr0 == UINT64_C(0x60000010) && startup.cr4 == 0u && startup.dr7 == UINT64_C(0x400));
         assert(!ap_wrapper->waiting_sipi() && !guest.irq().has_pending(2u));
         assert(pick(0u) == 0u);
         d.stop_on_stage = true;

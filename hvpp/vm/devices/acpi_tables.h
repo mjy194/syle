@@ -11,7 +11,7 @@ extern "C++" {
 #endif
 
 #define SYLE_ACPI_WIN_TABLES_CAPACITY 8192u
-#define SYLE_ACPI_WIN_LOADER_BYTES 1024u
+#define SYLE_ACPI_WIN_LOADER_BYTES 1280u
 #define SYLE_ACPI_WIN_DIRECTORY_BYTES (4u + 3u * 64u)
 
     /* Construct complete ACPI tables (FACS, DSDT, HPET, FADT, MADT, CPU SSDT),
@@ -89,7 +89,7 @@ namespace syle::vm_devices {
         public:
             static constexpr uint32_t kMaxCpus = 128u;
             static constexpr size_t kLoaderCommandBytes = 128u;
-            static constexpr size_t kLoaderBytes = 8u * kLoaderCommandBytes;
+            static constexpr size_t kLoaderBytes = 10u * kLoaderCommandBytes;
             static constexpr size_t kDirectoryBytes = SYLE_ACPI_WIN_DIRECTORY_BYTES;
 
             [[nodiscard]] static uint8_t checksum(const uint8_t *data, size_t len) noexcept;

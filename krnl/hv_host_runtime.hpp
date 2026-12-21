@@ -27,6 +27,7 @@ namespace syle::mach::detail_rt {
 }
 
 #ifdef SYLE_KERNEL
+#include "../hvpp/vm/devices/pc_firmware.hpp"
 #include "../include/syle/host_dma.h"
 #include "../hvpp/vm/devices/acpi_tables.h"
 #include "../hvpp/vm/devices/firmware_fwcfg.h"
@@ -72,8 +73,11 @@ namespace syle::mach::detail_rt {
     struct remote_step_args {
         uint32_t vcpu_id{};
         uint32_t pcpu_id{};
+        const vm::parallel_round *round{};
+        uint64_t round_deadline_ns{};
         hv_exit exit{};
         exit_act result{};
+        uint64_t step_dt_ns{};
     };
     struct remote_close_args {
         uint32_t pcpu_id{};
@@ -115,7 +119,9 @@ namespace syle::mach::detail_rt {
         mem_grant low_grant{};
         mem_grant high_grant{};
         mem_grant fw_grant{};
+        mem_grant vars_grant{};
         uint64_t fw_gpa{};
+        uint64_t vars_gpa{};
         uint64_t tsc_khz{};
         uint64_t tsc_origin{};
         linux_uart uart{};
@@ -131,6 +137,9 @@ namespace syle::mach::detail_rt {
         ap_worker_slot ap_workers[HOST_AP_LIMIT]{};
         uint32_t host_ap_count{};
         bool host_aps_started{};
+        alignas(64) uint32_t coord_lock{};
+        alignas(64) uint32_t par_stop{};
+        uint64_t par_last_poll_ns{};
 #endif
         bool host_topology_ready{};
         bool host_x2apic{};
@@ -142,13 +151,16 @@ namespace syle::mach::detail_rt {
         bool low_mapped{};
         bool high_mapped{};
         bool fw_mapped{};
+        bool vars_mapped{};
+        syle::vm_devices::pc_firmware pc_fw{};
+        bool pc_fw_registered{};
         struct vrt virtio_disk{};
         uint32_t pci_cfg_addr{};
         uint32_t pci_cfg_addr_staged{};
         bool pci_cfg_addr_stage_active{};
         bool virtio_disk_registered{};
         bool virtio_pio_mapped{};
-        uint16_t virtio_pio_base{0xc000u};
+        uint16_t virtio_pio_base{};
         bool pci_cfg_registered{};
         uint64_t acpi_rsdp{};
         bool display_mmio_registered{};
@@ -209,6 +221,45 @@ namespace syle::mach::detail_rt {
         uint16_t pt_stopped_bdfs[devmgr::kMaxGuestSlots]{};
         pt_guest_state pt_stopped_states[devmgr::kMaxGuestSlots]{};
         uint32_t pt_stopped_count{};
+        struct perf_counters {
+            uint64_t window_start_ns{};
+            uint64_t steps{};
+            uint64_t step_ns{};
+            uint64_t pre_ns{};
+            uint64_t mmio_ns{};
+            uint64_t io_ns{};
+            uint64_t vrt_cfg{};
+            uint16_t last_io_port{};
+            uint64_t exit_io{};
+            uint64_t exit_mmio{};
+            uint64_t exit_cr8{};
+            uint64_t exit_cpuid{};
+            uint64_t exit_msr{};
+            uint64_t exit_hlt{};
+            uint64_t exit_preempt{};
+            uint64_t exit_irq_win{};
+            uint64_t exit_other{};
+            uint64_t mmio_lapic{};
+            uint64_t mmio_ioapic{};
+            uint64_t mmio_hpet{};
+            uint64_t mmio_other{};
+            uint64_t virtio_notifies{};
+            uint64_t virtio_ns{};
+            uint64_t irq_ioapic{};
+            uint64_t irq_ioapic_fail{};
+            uint64_t irq_pic{};
+            uint64_t irq_pic_fail{};
+            uint64_t irq_last_pin{};
+            uint64_t irq_last_vec{};
+            uint64_t irq_last_dest{};
+            uint64_t irq_last_low{};
+            uint64_t irq_last_high{};
+            uint64_t vcpu_steps[kMaxRuntimeVcpus]{};
+        };
+        perf_counters perf{};
+        uint64_t generation{};
+        uint64_t pages_baseline{};
+        bool pages_baseline_valid{};
         bool pt_revoked_on_stop{};
     };
 
@@ -247,6 +298,14 @@ namespace syle::mach::detail_rt {
     bool krnl_remote_step_fn(void *raw) noexcept;
     bool krnl_remote_open_fn(void *raw) noexcept;
     bool krnl_remote_close_fn(void *raw) noexcept;
+    void krnl_coord_lock() noexcept;
+    void krnl_coord_unlock() noexcept;
+    exit_act krnl_step_cpu_in_round(const vm::parallel_round &round, uint32_t vcpu_id, uint32_t pcpu_id,
+                                    uint64_t deadline_ns, hv_exit &exit) noexcept;
+    bool krnl_launch_ap_round_step(uint32_t target_pcpu, uint32_t vcpu_id,
+                                   const vm::parallel_round *round, uint64_t deadline_ns) noexcept;
+    smp_call_status krnl_join_ap_round_step(uint32_t target_pcpu, hv_exit &exit_out, exit_act &act_out,
+                                            uint64_t &dt_ns_out) noexcept;
     smp_call_status krnl_call_ap_step(uint32_t target_pcpu, uint32_t vcpu_id, hv_exit &exit_out,
                                       exit_act &act_out) noexcept;
     smp_call_status krnl_call_ap_open(uint32_t target_pcpu) noexcept;

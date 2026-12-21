@@ -257,6 +257,42 @@ namespace syle {
         return {id, current->step_on(pcpu_id, 0u, _bus, _irq, legacy_exit, _domain, &_clock)};
     }
 
+    vm::parallel_round::parallel_round(vm &owner, uint32_t cpu_mask) noexcept
+        : _run_owner(owner._run_gate),
+          _membership(_run_owner && owner._domain ? &owner._domain->membership_gate() : nullptr),
+          _group(_run_owner ? owner._domain : nullptr, _membership, cpu_mask),
+          _mask(cpu_mask) {
+        if (!_run_owner) {
+            _status = hv_status::busy;
+            return;
+        }
+        _status = _group.status();
+    }
+
+    vm::run_result vm::run_in_round(const parallel_round &round, unsigned id, uint32_t pcpu_id,
+                                    hv_exit &legacy_exit, const vcpu::step_hooks &hooks) noexcept {
+        legacy_exit = {};
+        if (round.status() == hv_status::busy)
+            return {id, exit_act::retry};
+        if (round.status() != hv_status::ok || id >= 32u || (round.mask() & (UINT32_C(1) << id)) == 0u)
+            return {id, exit_act::fault};
+        auto *current = cpu(id);
+        if (!current)
+            return {};
+        return {id, current->step_on(pcpu_id, 0u, _bus, _irq, legacy_exit, _domain, &_clock, &hooks)};
+    }
+
+    bool vm::cpu_runnable(uint32_t id) const noexcept {
+        if (id >= SYLE_GUEST_MAX_VCPUS)
+            return false;
+        const auto *current = _cpus[id].get();
+        if (!current)
+            return false;
+        if (_domain && _domain->has_startup_pending(id))
+            return true;
+        return !current->halted() || (!current->waiting_sipi() && _irq.has_pending(id));
+    }
+
     void vm::request_cpu_stop() noexcept {
         if (_domain)
             _domain->request_turn_stop();

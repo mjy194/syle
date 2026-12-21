@@ -204,6 +204,21 @@ namespace syle {
         return true;
     }
 
+    uint8_t vlapic::tpr_threshold() const noexcept {
+        if (!sw_enabled())
+            return 0u;
+        const int top = highest_bit(_irr);
+        if (top < 16)
+            return 0u;
+        const int isr_top = highest_bit(_isr);
+        const uint8_t isr_cls = (isr_top >= 16) ? static_cast<uint8_t>(isr_top >> 4) : 0u;
+        const uint8_t vec_cls = static_cast<uint8_t>(top >> 4);
+        if (vec_cls <= isr_cls)
+            return 0u;
+        const uint8_t tpr_cls = static_cast<uint8_t>(_tpr >> 4);
+        return (vec_cls <= tpr_cls) ? vec_cls : 0u;
+    }
+
     bool vlapic::pop_irq(uint8_t &vec) noexcept {
         uint8_t selected = 0;
         if (!peek_irq(selected))

@@ -25,7 +25,7 @@ namespace syle {
         uint32_t addr_lo{};
         uint32_t addr_hi{};
         uint32_t data{};
-        uint32_t ctrl{1u}; /* masked by default */
+        uint32_t unmasked{}; /* 0 = masked by default (zero-initialized in .bss), 1 = unmasked */
     };
 
     struct pt_guest_state {

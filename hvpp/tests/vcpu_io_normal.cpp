@@ -17,6 +17,13 @@ namespace {
             syle::hv_exit next_exit{};
             unsigned set_regs_calls{};
             unsigned run_calls{};
+            uint64_t vtpr{};
+            uint8_t last_tpr_threshold{};
+            bool has_last_event{};
+            syle::hv_event last_event{};
+            unsigned event_calls{};
+            bool last_irq_window{};
+            unsigned irq_window_calls{};
 
             syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
             syle::hv_status pin_pcpu(bool) noexcept override { return syle::hv_status::ok; }
@@ -43,14 +50,31 @@ namespace {
                 sregs = in;
                 return syle::hv_status::ok;
             }
-            syle::hv_status get_msr(uint32_t, uint64_t &out) const noexcept override {
-                out = 0u;
+            syle::hv_status get_msr(uint32_t msr, uint64_t &out) const noexcept override {
+                out = (msr == 0x808u) ? vtpr : 0u;
                 return syle::hv_status::ok;
             }
-            syle::hv_status set_msr(uint32_t, uint64_t) noexcept override { return syle::hv_status::ok; }
+            syle::hv_status set_msr(uint32_t msr, uint64_t val) noexcept override {
+                if (msr == 0x808u)
+                    vtpr = val & 0xffu;
+                return syle::hv_status::ok;
+            }
             syle::hv_status set_controls(const syle::hv_cpu_controls &) noexcept override { return syle::hv_status::ok; }
-            syle::hv_status inject_event(const syle::hv_event &) noexcept override { return syle::hv_status::ok; }
-            syle::hv_status request_irq_window(bool) noexcept override { return syle::hv_status::ok; }
+            syle::hv_status inject_event(const syle::hv_event &ev) noexcept override {
+                last_event = ev;
+                has_last_event = true;
+                ++event_calls;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status request_irq_window(bool enable) noexcept override {
+                last_irq_window = enable;
+                ++irq_window_calls;
+                return syle::hv_status::ok;
+            }
+            syle::hv_status set_tpr_threshold(uint8_t threshold) noexcept override {
+                last_tpr_threshold = threshold;
+                return syle::hv_status::ok;
+            }
     };
 
     struct mock_io_dev {
@@ -382,6 +406,63 @@ int main() {
         hw.next_exit.qual = 1u;
         assert(vc.step_once(0u, 300u, b, irq, ex) == syle::exit_act::cont);
         assert(!vc.faulted() && mdev.mmio_calls == 0u && mem.prepare_calls == 0u && hw.regs.rip == 0x1002u);
+
+        // CR4 write (PGE allowed; VMXE without nested injects #GP(0)) and CR4 read (shadow hides VMXE).
+        hw.sregs.cr4 = UINT64_C(0x2080); // PGE | hidden VMXE
+        hw.regs.rip = 0x2000u;
+        hw.regs.rax = UINT64_C(0x0080); // MOV CR4, RAX (PGE only)
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::cr_access;
+        hw.next_exit.qual = 4u; // cr_num=4, acc=0 (write), gpr=0 (RAX)
+        hw.next_exit.insn_len = 3u;
+        assert(vc.step_once(0u, 350u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.sregs.cr4 == UINT64_C(0x0080) && hw.regs.rip == 0x2003u);
+
+        hw.sregs.cr4 = UINT64_C(0x2080); // Simulate VMX-forced VMXE bit in hardware CR4
+        hw.regs.rbx = 0u;
+        hw.next_exit.qual = 4u | (1u << 4) | (3u << 8); // cr_num=4, acc=1 (read), gpr=3 (RBX)
+        assert(vc.step_once(0u, 360u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.regs.rbx == UINT64_C(0x0080) && hw.regs.rip == 0x2006u);
+
+        hw.regs.rax = UINT64_C(0x2080); // Attempt to set CR4.VMXE when !nested_backed() -> #GP(0)
+        hw.event_calls = 0u;
+        hw.next_exit.qual = 4u; // cr_num=4, acc=0 (write), gpr=0 (RAX)
+        assert(vc.step_once(0u, 370u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.event_calls == 1u && hw.last_event.type == syle::event_type::hw_exception &&
+               hw.last_event.vector == 13u && hw.last_event.has_error_code && hw.last_event.error_code == 0u &&
+               hw.regs.rip == 0x2006u);
+
+        // TPR threshold exit -> TPR lowered -> pending IRQ injected on next step; IF=0 requests IRQ window.
+        irq.admit_cpu(0u);
+        auto *apic = irq.lapic(0u);
+        assert(apic != nullptr);
+        apic->reset(0u, true);
+        assert(vc.bind_vlapic(apic));
+        hw.regs.rflags = UINT64_C(0x202); // IF=1
+        apic->set_tpr(0xd0u);
+        assert(apic->inject(0xd1u, syle::vlapic::mode_fixed_edge));
+        hw.event_calls = 0u;
+        hw.vtpr = 0xc0u; // Guest lowers CR8 below 0xD during this run, triggering tpr_below_threshold
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::tpr_below_threshold;
+        assert(vc.step_once(0u, 400u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.last_tpr_threshold == 0xdu && hw.event_calls == 0u && apic->tpr() == 0xc0u);
+
+        // Next step: TPR is now 0xC0 < 0xD1 -> 0xD1 is injected and threshold drops to 0.
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::preemption_timer;
+        assert(vc.step_once(0u, 410u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.event_calls == 1u && hw.last_event.type == syle::event_type::ext_irq &&
+               hw.last_event.vector == 0xd1u && hw.last_tpr_threshold == 0u);
+        apic->eoi();
+
+        // IF=0 with pending 0xD2 -> must request IRQ window and not inject.
+        hw.regs.rflags = UINT64_C(0x2); // IF=0
+        hw.event_calls = 0u;
+        hw.last_irq_window = false;
+        assert(apic->inject(0xd2u, syle::vlapic::mode_fixed_edge));
+        assert(vc.step_once(0u, 420u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.event_calls == 0u && hw.last_irq_window);
     }
 
     std::puts("vcpu_io_normal: PIO accept/reject, prepared MOVSB, ordered staging & zero-count REP PASS");

@@ -155,8 +155,9 @@ namespace syle {
             }
         }
 
-        mmio_tx_status dispatch_mmio_exit(hvcpu &hw, bus &dev_bus, const vcpu::guest_mem_sink &mem,
-                                          const hv_exit &ex) noexcept {
+        mmio_tx_status dispatch_mmio_exit(hvcpu &hw, bus &dev_bus, vcpu &self, const virq &irq_ctrl,
+                                          const vcpu::ipi_sink &ipi, vlapic *apic, vtimer &timer, uint64_t now_ns,
+                                          const vcpu::guest_mem_sink &mem, const hv_exit &ex) noexcept {
             if (ex.reason == exit_reason::ept_npt_violation && (ex.qual & 4u) != 0u && (ex.qual & 3u) == 0u)
                 return mmio_tx_status::rejected;
             if (!mem.read_gva)
@@ -280,6 +281,95 @@ namespace syle {
             auto map_io_err = [](io_status st) noexcept -> mmio_tx_status {
                 return (st == io_status::fault) ? mmio_tx_status::fatal : mmio_tx_status::rejected;
             };
+            auto do_mmio = [&](uint64_t gpa, uint8_t w, bool write, uint64_t &val) noexcept -> io_status {
+                if (apic && gpa >= UINT64_C(0xfee00000) && gpa < UINT64_C(0xfee01000)) {
+                    if (w != 4u || (gpa & 3u) != 0u)
+                        return io_status::rejected;
+                    const uint32_t off = static_cast<uint32_t>(gpa - UINT64_C(0xfee00000));
+                    if (!write) {
+                        if (off == vlapic::reg_timer_ccr) {
+                            uint32_t ccr = 0u;
+                            if (timer.armed() && timer.deadline_ns() > now_ns) {
+                                uint64_t dcr_raw = 0u;
+                                (void)apic->rd(vlapic::reg_timer_dcr, dcr_raw);
+                                const uint64_t one_tick_ns = apic_ticks_to_ns(1u, static_cast<uint32_t>(dcr_raw));
+                                const uint64_t rem_ns = timer.deadline_ns() - now_ns;
+                                const uint64_t rem_ticks = one_tick_ns ? (rem_ns / one_tick_ns) : 0u;
+                                ccr = (rem_ticks > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(rem_ticks);
+                            }
+                            apic->set_timer_ccr(ccr);
+                        }
+                        return apic->rd(off, val) ? io_status::ok : io_status::rejected;
+                    }
+                    const uint32_t v32 = static_cast<uint32_t>(val & UINT64_C(0xffffffff));
+                    if (off == vlapic::reg_eoi) {
+                        apic->eoi();
+                        return io_status::ok;
+                    }
+                    if (!apic->wr(off, v32))
+                        return io_status::rejected;
+                    if (off == vlapic::reg_tpr)
+                        (void)hw.set_msr(0x808u, apic->tpr());
+                    if (off == vlapic::reg_icr_low && ipi.send) {
+                        const uint32_t dmode = (v32 >> 8) & 7u;
+                        const bool logical_dest = (v32 & (1u << 11)) != 0u;
+                        const uint32_t level = (v32 >> 14) & 1u;
+                        const uint32_t shorthand = (v32 >> 18) & 3u;
+                        const uint8_t vec = static_cast<uint8_t>(v32 & 0xffu);
+                        const bool valid_mode = (dmode == 0u) || (dmode == 1u) || (dmode == 5u && level != 0u) || (dmode == 6u);
+                        if (valid_mode) {
+                            const auto mode = (dmode == 1u) ? hv_ipi_mode::fixed : static_cast<hv_ipi_mode>(dmode);
+                            if (shorthand == 0u) {
+                                const uint32_t dest = static_cast<uint32_t>((apic->icr() >> 56) & 0xffu);
+                                if (logical_dest && (dmode == 0u || dmode == 1u)) {
+                                    for (uint32_t t = 0u; t < virq::max_cpus && t < 8u; ++t) {
+                                        if ((dest & (1u << t)) != 0u && irq_ctrl.has_cpu(t)) {
+                                            (void)ipi.send(ipi.ctx, self, t, mode, vec);
+                                            if (dmode == 1u)
+                                                break;
+                                        }
+                                    }
+                                } else {
+                                    (void)ipi.send(ipi.ctx, self, dest, mode, vec);
+                                }
+                            } else if (shorthand == 1u) {
+                                (void)ipi.send(ipi.ctx, self, self.id(), mode, vec);
+                            } else {
+                                for (uint32_t t = 0u; t < virq::max_cpus; ++t) {
+                                    if (!irq_ctrl.has_cpu(t))
+                                        continue;
+                                    if (shorthand == 3u && t == self.id())
+                                        continue;
+                                    (void)ipi.send(ipi.ctx, self, t, mode, vec);
+                                }
+                            }
+                        }
+                    } else if (off == vlapic::reg_lvt_timer) {
+                        timer.set_vec(static_cast<uint8_t>(v32 & 0xffu));
+                        timer.set_masked((v32 & 0x10000u) != 0u);
+                    } else if (off == vlapic::reg_timer_icr) {
+                        if (v32 == 0u) {
+                            timer.disarm();
+                        } else {
+                            const uint32_t lvt = apic->lvt_timer();
+                            uint64_t dcr_raw = 0u;
+                            (void)apic->rd(vlapic::reg_timer_dcr, dcr_raw);
+                            const uint64_t delta_ns = apic_ticks_to_ns(v32, static_cast<uint32_t>(dcr_raw));
+                            timer.set_vec(static_cast<uint8_t>(lvt & 0xffu));
+                            timer.set_masked((lvt & 0x10000u) != 0u);
+                            timer.set_now(now_ns);
+                            if (((lvt >> 17) & 3u) == 1u) {
+                                timer.arm_period(delta_ns);
+                            } else {
+                                const uint64_t dl = (delta_ns > UINT64_MAX - now_ns) ? UINT64_MAX : (now_ns + delta_ns);
+                                timer.arm_once(dl);
+                            }
+                        }
+                    }
+                    return io_status::ok;
+                }
+                return dev_bus.mmio_tx(gpa, w, write, val);
+            };
             auto commit_after_io = [&]() noexcept -> mmio_tx_status {
                 return hw.set_regs(regs) == hv_status::ok ? mmio_tx_status::committed : mmio_tx_status::fatal;
             };
@@ -296,7 +386,7 @@ namespace syle {
                 if (adv && !can_advance_rip(regs.rip, pos))
                     return mmio_tx_status::rejected;
                 uint64_t val = regs.rax;
-                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                const io_status st = do_mmio(ex.guest_phys, w, true, val);
                 if (st != io_status::ok)
                     return map_io_err(st);
                 const int64_t step = (regs.rflags & 0x400u) ? -static_cast<int64_t>(w) : static_cast<int64_t>(w);
@@ -323,7 +413,7 @@ namespace syle {
                 if (is_write) {
                     if (!mem.read_gva(mem.ctx, src_gva, &val, w, sregs))
                         return mmio_tx_status::rejected;
-                    const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                    const io_status st = do_mmio(ex.guest_phys, w, true, val);
                     if (st != io_status::ok)
                         return map_io_err(st);
                 } else if (mem.prepare_write_gva) {
@@ -331,14 +421,14 @@ namespace syle {
                     if (!mem.prepare_write_gva(mem.ctx, dst_gva, w, sregs, dst_span) ||
                         !validate_write_span(dst_span, w))
                         return mmio_tx_status::rejected;
-                    const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, false, val);
+                    const io_status st = do_mmio(ex.guest_phys, w, false, val);
                     if (st != io_status::ok)
                         return map_io_err(st);
                     write_span_bytes(dst_span, val);
                 } else {
                     if (!mem.write_gva)
                         return mmio_tx_status::rejected;
-                    const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, false, val);
+                    const io_status st = do_mmio(ex.guest_phys, w, false, val);
                     if (st != io_status::ok)
                         return map_io_err(st);
                     if (!mem.write_gva(mem.ctx, dst_gva, &val, w, sregs))
@@ -369,7 +459,7 @@ namespace syle {
                     return mmio_tx_status::rejected;
                 const uint8_t w = (op == 0x88u) ? 1u : def_w;
                 uint64_t val = gpr_read(regs, reg, w, has_rex);
-                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                const io_status st = do_mmio(ex.guest_phys, w, true, val);
                 if (st != io_status::ok)
                     return map_io_err(st);
                 regs.rip += pos;
@@ -380,7 +470,7 @@ namespace syle {
                     return mmio_tx_status::rejected;
                 const uint8_t w = (op == 0x8au) ? 1u : def_w;
                 uint64_t val = 0u;
-                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, false, val);
+                const io_status st = do_mmio(ex.guest_phys, w, false, val);
                 if (st != io_status::ok)
                     return map_io_err(st);
                 gpr_write(regs, reg, w, has_rex, val);
@@ -400,7 +490,7 @@ namespace syle {
                 pos += imm_len;
                 if (!can_advance_rip(regs.rip, pos))
                     return mmio_tx_status::rejected;
-                const io_status st = dev_bus.mmio_tx(ex.guest_phys, w, true, val);
+                const io_status st = do_mmio(ex.guest_phys, w, true, val);
                 if (st != io_status::ok)
                     return map_io_err(st);
                 regs.rip += pos;
@@ -410,7 +500,7 @@ namespace syle {
                 if (!can_advance_rip(regs.rip, pos))
                     return mmio_tx_status::rejected;
                 uint64_t val = 0u;
-                const io_status st = dev_bus.mmio_tx(ex.guest_phys, 4u, false, val);
+                const io_status st = do_mmio(ex.guest_phys, 4u, false, val);
                 if (st != io_status::ok)
                     return map_io_err(st);
                 val = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(val & UINT64_C(0xffffffff))));
@@ -423,7 +513,7 @@ namespace syle {
                     return mmio_tx_status::rejected;
                 const uint8_t src_w = (op2 == 0xb6u || op2 == 0xbeu) ? 1u : 2u;
                 uint64_t val = 0u;
-                const io_status st = dev_bus.mmio_tx(ex.guest_phys, src_w, false, val);
+                const io_status st = do_mmio(ex.guest_phys, src_w, false, val);
                 if (st != io_status::ok)
                     return map_io_err(st);
                 if (op2 == 0xb6u)
@@ -472,8 +562,14 @@ namespace syle {
 
     bool vcpu::deliver_ipi(hv_ipi_mode mode, uint8_t vector, bool deferred) noexcept {
         switch (mode) {
-            case hv_ipi_mode::fixed:
-                return _vlapic && _vlapic->inject(vector, vlapic::mode_fixed_edge);
+            case hv_ipi_mode::fixed: {
+                const bool ok = _vlapic && _vlapic->inject(vector, vlapic::mode_fixed_edge);
+                if (ok)
+                    ++_ipi_injections;
+                else
+                    ++_ipi_injection_failures;
+                return ok;
+            }
             case hv_ipi_mode::init:
                 return rst_init();
             case hv_ipi_mode::startup:
@@ -496,8 +592,12 @@ namespace syle {
         if (!_vlapic)
             return;
         uint8_t vec = 0;
-        if (_timer.poll(now, vec))
-            (void)_vlapic->inject(vec, vlapic::mode_fixed_edge);
+        if (_timer.poll(now, vec)) {
+            if (_vlapic->inject(vec, vlapic::mode_fixed_edge))
+                ++_timer_injections;
+            else
+                ++_timer_injection_failures;
+        }
     }
 
     /* Keep the CPU non-quiescent through synchronous device dispatch and
@@ -546,7 +646,7 @@ namespace syle {
     }
 
     exit_act vcpu::step_on(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
-                           hv_exit &out_exit, hvm *domain, vclock *clock) noexcept {
+                           hv_exit &out_exit, hvm *domain, vclock *clock, const step_hooks *hooks) noexcept {
         execution guard(*this);
         if (!guard || !_hw || _hw->domain() != domain || _faulted || _hw->io_pending())
             return exit_act::fault;
@@ -577,20 +677,57 @@ namespace syle {
         // disappear from its software LAPIC while that CPU is parked.
         if (_wait_sipi)
             return exit_act::halt;
-        uint8_t vec = 0;
-        if (irq_ctrl.next_irq(_id, vec)) {
-            hv_event ev{};
-            ev.type = event_type::ext_irq;
-            ev.vector = vec;
-            if (_hw->inject_event(ev) != hv_status::ok)
-                return exit_act::fault;
-            _halted = false;
+        if (irq_ctrl.has_pending(_id)) {
+            hv_gprs cur_regs{};
+            const bool if_open = (_hw->get_regs(cur_regs) == hv_status::ok) && ((cur_regs.rflags & UINT64_C(0x200)) != 0u);
+            if (if_open) {
+                uint8_t vec = 0;
+                if (_vlapic) {
+                    if (_vlapic->peek_irq(vec)) {
+                        hv_event ev{};
+                        ev.type = event_type::ext_irq;
+                        ev.vector = vec;
+                        const auto ist = _hw->inject_event(ev);
+                        if (ist == hv_status::ok) {
+                            uint8_t popped = 0;
+                            (void)irq_ctrl.next_irq(_id, popped);
+                            (void)_hw->request_irq_window(false);
+                            _halted = false;
+                        } else if (ist == hv_status::busy) {
+                            _halted = false;
+                        } else {
+                            return exit_act::fault;
+                        }
+                    }
+                } else if (irq_ctrl.next_irq(_id, vec)) {
+                    hv_event ev{};
+                    ev.type = event_type::ext_irq;
+                    ev.vector = vec;
+                    if (_hw->inject_event(ev) != hv_status::ok)
+                        return exit_act::fault;
+                    (void)_hw->request_irq_window(false);
+                    _halted = false;
+                }
+            } else {
+                (void)_hw->request_irq_window(true);
+            }
         }
         if (_halted)
             return exit_act::halt;
 
+        if (_vlapic)
+            (void)_hw->set_tpr_threshold(_vlapic->tpr_threshold());
         out_exit = {};
+        if (hooks && hooks->before_hw_run)
+            hooks->before_hw_run(hooks->ctx);
         const auto st = domain ? domain->run(*_hw, pcpu_id, out_exit) : _hw->run_on(pcpu_id, out_exit);
+        if (hooks && hooks->after_hw_run)
+            hooks->after_hw_run(hooks->ctx);
+        if (_vlapic) {
+            uint64_t vtpr = 0u;
+            if (_hw->get_msr(0x808u, vtpr) == hv_status::ok)
+                _vlapic->set_tpr(static_cast<uint8_t>(vtpr & 0xffu));
+        }
         // Once an IRQ was consumed or a startup committed, a late backend
         // error has the established failure semantics, never blind replay.
         if (st != hv_status::ok)
@@ -805,29 +942,61 @@ namespace syle {
             case exit_reason::irq_window:
                 (void)_hw->request_irq_window(false);
                 return exit_act::cont;
+            case exit_reason::tpr_below_threshold:
+            case exit_reason::preemption_timer:
+                return exit_act::cont;
+            case exit_reason::machine_check:
+                mark_faulted();
+                return exit_act::fault;
+            case exit_reason::apic_access:
+            case exit_reason::virtualized_eoi:
+                return exit_act::fault;
+            case exit_reason::pause: {
+                hv_gprs regs{};
+                if (_hw->get_regs(regs) != hv_status::ok)
+                    return exit_act::fault;
+                const uint32_t len = out_exit.insn_len ? out_exit.insn_len : 2u;
+                if (!can_advance_rip(regs.rip, len))
+                    return exit_act::fault;
+                regs.rip += len;
+                return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+            }
             case exit_reason::cpuid: {
                 hv_gprs regs{};
                 if (_hw->get_regs(regs) != hv_status::ok)
                     return exit_act::fault;
                 const uint32_t leaf = static_cast<uint32_t>(regs.rax);
+                const uint32_t sub = static_cast<uint32_t>(regs.rcx);
                 uint32_t a = 0, b = 0, c = 0, d = 0;
                 switch (leaf) {
                     case 0u:
-                        a = 1u;
+                        a = 0x15u;
                         b = 0x756e6547u; /* "Genu" */
                         d = 0x49656e69u; /* "ineI" */
                         c = 0x6c65746eu; /* "ntel" */
                         break;
                     case 1u:
-                        a = 0x000006f1u;
-                        b = (_id & 0xffu) << 24;
+                        a = 0x000506e3u;
+                        b = ((_id & 0xffu) << 24) | (4u << 16) | (8u << 8); /* APIC ID | logical count | 64B CLFLUSH */
                         /* The firmware binds the backend capability hook only
                          * after successfully installing nested execution. */
-                        c = (1u << 21) | (1u << 24) | (1u << 31); /* x2APIC | TSC-Deadline | Hypervisor */
+                        c = (1u << 0) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) |
+                            (1u << 23) | (1u << 31);
                         if (nested_backed())
                             c |= (1u << 5); /* VMX */
-                        d = (1u << 0) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 13) | (1u << 15) |
-                            (1u << 24) | (1u << 25) | (1u << 26);
+                        d = (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) |
+                            (1u << 8) | (1u << 9) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) |
+                            (1u << 15) | (1u << 16) | (1u << 17) | (1u << 19) | (1u << 23) | (1u << 24) |
+                            (1u << 25) | (1u << 26) | (1u << 28);
+                        break;
+                    case 7u:
+                        if (sub == 0u)
+                            b = (1u << 1); /* IA32_TSC_ADJUST */
+                        break;
+                    case 0x15u:
+                        a = 1u;
+                        b = _tsc_khz ? static_cast<uint32_t>(_tsc_khz) : 10000u;
+                        c = 1000u;
                         break;
                     case 0x40000000u:
                         a = 0x40000000u;
@@ -836,11 +1005,17 @@ namespace syle {
                         d = 0u;
                         break;
                     case 0x80000000u:
-                        a = 0x80000001u;
+                        a = 0x80000008u;
                         break;
                     case 0x80000001u:
-                        c = 1u; /* LAHF_LM */
-                        d = (1u << 20) | (1u << 29); /* NX | LM */
+                        c = (1u << 0) | (1u << 8); /* LAHF_LM | PREFETCHW */
+                        d = (1u << 11) | (1u << 20) | (1u << 29); /* SYSCALL | NX | LM */
+                        break;
+                    case 0x80000007u:
+                        d = (1u << 8); /* Invariant TSC */
+                        break;
+                    case 0x80000008u:
+                        a = 36u | (48u << 8); /* 36-bit physical / 48-bit virtual */
                         break;
                     default:
                         break;
@@ -859,9 +1034,35 @@ namespace syle {
                 const uint32_t msr = static_cast<uint32_t>(regs.rcx);
                 uint64_t val = 0;
                 if (msr == 0x1bu) {
-                    val = UINT64_C(0xfee00800) | (_role == cpu_role::bsp ? UINT64_C(0x100) : 0u);
+                    val = _msr_apic_base ? _msr_apic_base
+                                         : (UINT64_C(0xfee00800) | (_role == cpu_role::bsp ? UINT64_C(0x100) : 0u));
+                } else if (msr == 0x3bu) {
+                    val = _msr_tsc_adjust;
+                } else if (msr == 0xfeu) {
+                    val = 0x508u; /* IA32_MTRRCAP: 8 variable + fixed + WC */
+                } else if (msr == 0x179u) {
+                    val = 4u; /* IA32_MCG_CAP: 4 banks */
+                } else if (msr == 0x17au) {
+                    val = _msr_mcg_status;
+                } else if (msr == 0x1a0u) {
+                    val = 0x1801u; /* IA32_MISC_ENABLE: fast strings, no PEBS/BTS */
+                } else if (msr >= 0x200u && msr <= 0x20fu) {
+                    val = _msr_mtrr_var[msr - 0x200u];
+                } else if (msr == 0x250u || msr == 0x258u || msr == 0x259u || (msr >= 0x268u && msr <= 0x26fu)) {
+                    const unsigned idx = (msr == 0x250u) ? 0u : (msr < 0x260u ? (msr - 0x257u) : (msr - 0x265u));
+                    val = _msr_mtrr_fix[idx];
+                } else if (msr == 0x2ffu) {
+                    val = _msr_mtrr_def_type ? _msr_mtrr_def_type : UINT64_C(0x0c06);
+                } else if (msr >= 0x400u && msr < 0x410u) {
+                    val = ((msr & 3u) == 0u) ? _msr_mc_ctl[(msr - 0x400u) / 4u] : 0u;
                 } else if (msr == 0x6e0u) {
                     val = _timer.armed() ? _tsc_deadline : 0u;
+                } else if (msr >= 0x800u && msr <= 0x83fu && _vlapic) {
+                    const uint32_t reg = (msr - 0x800u) << 4;
+                    if (msr == 0x802u)
+                        val = _id;
+                    else if (!_vlapic->rd(reg, val))
+                        val = 0u;
                 } else if (_nested.read_msr && (msr == 0x3au || (msr >= 0x480u && msr <= 0x491u))) {
                     if (!_nested.read_msr(_nested.ctx, msr, val))
                         val = 0u;
@@ -880,7 +1081,24 @@ namespace syle {
                     return exit_act::fault;
                 const uint32_t msr = static_cast<uint32_t>(regs.rcx);
                 const uint64_t val = (regs.rdx << 32) | (regs.rax & UINT64_C(0xffffffff));
-                if (msr == 0x6e0u) { /* IA32_TSC_DEADLINE (guest writes TSC ticks) */
+                if (msr == 0x1bu) {
+                    _msr_apic_base = (val & ~UINT64_C(0x100)) | (_role == cpu_role::bsp ? UINT64_C(0x100) : 0u);
+                    (void)_hw->set_msr(msr, _msr_apic_base);
+                } else if (msr == 0x3bu) {
+                    _msr_tsc_adjust = val;
+                } else if (msr == 0x17au) {
+                    _msr_mcg_status = val;
+                } else if (msr >= 0x200u && msr <= 0x20fu) {
+                    _msr_mtrr_var[msr - 0x200u] = val;
+                } else if (msr == 0x250u || msr == 0x258u || msr == 0x259u || (msr >= 0x268u && msr <= 0x26fu)) {
+                    const unsigned idx = (msr == 0x250u) ? 0u : (msr < 0x260u ? (msr - 0x257u) : (msr - 0x265u));
+                    _msr_mtrr_fix[idx] = val;
+                } else if (msr == 0x2ffu) {
+                    _msr_mtrr_def_type = val;
+                } else if (msr >= 0x400u && msr < 0x410u) {
+                    if ((msr & 3u) == 0u)
+                        _msr_mc_ctl[(msr - 0x400u) / 4u] = val;
+                } else if (msr == 0x6e0u) { /* IA32_TSC_DEADLINE (guest writes TSC ticks) */
                     _tsc_deadline = val;
                     if (val == 0u) {
                         _timer.disarm();
@@ -932,6 +1150,8 @@ namespace syle {
                     }
                 } else if (msr == 0x80bu && _vlapic) { /* X2APIC EOI */
                     _vlapic->eoi();
+                } else if (msr >= 0x800u && msr <= 0x83fu && _vlapic) {
+                    (void)_vlapic->wr((msr - 0x800u) << 4, val);
                 } else {
                     (void)_hw->set_msr(msr, val);
                 }
@@ -956,14 +1176,59 @@ namespace syle {
             }
             case exit_reason::mmio:
             case exit_reason::ept_npt_violation: {
-                const mmio_tx_status st = dispatch_mmio_exit(*_hw, dev_bus, _guest_mem, out_exit);
+                const mmio_tx_status st =
+                    dispatch_mmio_exit(*_hw, dev_bus, *this, irq_ctrl, _ipi, _vlapic, _timer, now_ns, _guest_mem, out_exit);
                 if (st == mmio_tx_status::committed)
                     return exit_act::cont;
                 if (st == mmio_tx_status::fatal)
                     mark_faulted();
                 return exit_act::fault;
             }
-            case exit_reason::cr_access:
+            case exit_reason::cr_access: {
+                const uint32_t cr_num = static_cast<uint32_t>(out_exit.qual & 0xfu);
+                const uint32_t acc = static_cast<uint32_t>((out_exit.qual >> 4) & 3u);
+                const uint32_t gpr = static_cast<uint32_t>((out_exit.qual >> 8) & 0xfu);
+                if (cr_num == 8u && _vlapic && (acc == 0u || acc == 1u)) {
+                    hv_gprs regs{};
+                    if (_hw->get_regs(regs) != hv_status::ok)
+                        return exit_act::fault;
+                    if (acc == 0u) {
+                        const uint64_t v = *gpr_slot(regs, gpr);
+                        _vlapic->set_tpr(static_cast<uint8_t>((v & 0xfu) << 4));
+                    } else {
+                        *gpr_slot(regs, gpr) = static_cast<uint64_t>(_vlapic->tpr() >> 4);
+                    }
+                    regs.rip += out_exit.insn_len ? out_exit.insn_len : 4u;
+                    return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+                }
+                if (cr_num == 4u && (acc == 0u || acc == 1u)) {
+                    /* CR4 bit 13 (0x2000) is VMXE (CR4.PGE is bit 7 / 0x80 and is unmasked). */
+                    constexpr uint64_t kCr4Vmxe = UINT64_C(1) << 13;
+                    hv_gprs regs{};
+                    hv_sregs sregs{};
+                    if (_hw->get_regs(regs) != hv_status::ok || _hw->get_sregs(sregs) != hv_status::ok)
+                        return exit_act::fault;
+                    if (acc == 0u) {
+                        const uint64_t val = *gpr_slot(regs, gpr);
+                        if ((val & kCr4Vmxe) != 0u && !nested_backed()) {
+                            hv_event gp{};
+                            gp.type = event_type::hw_exception;
+                            gp.vector = 13u;
+                            gp.has_error_code = true;
+                            gp.error_code = 0u;
+                            return _hw->inject_event(gp) == hv_status::ok ? exit_act::cont : exit_act::fault;
+                        }
+                        sregs.cr4 = val;
+                        if (_hw->set_sregs(sregs) != hv_status::ok)
+                            return exit_act::fault;
+                    } else {
+                        *gpr_slot(regs, gpr) = nested_backed() ? sregs.cr4 : (sregs.cr4 & ~kCr4Vmxe);
+                    }
+                    regs.rip += out_exit.insn_len ? out_exit.insn_len : 3u;
+                    return _hw->set_regs(regs) == hv_status::ok ? exit_act::cont : exit_act::fault;
+                }
+                return exit_act::fault;
+            }
             case exit_reason::exception:
                 return exit_act::fault;
             default:

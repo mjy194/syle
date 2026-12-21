@@ -18,9 +18,16 @@ namespace syle::vm_devices {
             return fw_tpm_absent_mmio(gpa, width, write, val) ? io_status::ok : io_status::rejected;
         }
 
+        io_status rom_write_ignore_mmio_tx(void *, uint64_t, uint8_t width, bool write, uint64_t &) noexcept {
+            if (!write || (width != 1u && width != 2u && width != 4u && width != 8u))
+                return io_status::rejected;
+            return io_status::ok;
+        }
+
         constexpr dev_ops kPort92Ops{.pio_tx = port92_bus_pio_tx};
         constexpr dev_ops kCpuhpAbsentOps{.pio_tx = cpuhp_bus_pio_tx};
         constexpr dev_ops kTpmAbsentOps{.mmio_tx = tpm_bus_mmio_tx};
+        constexpr dev_ops kRomWriteIgnoreOps{.mmio_tx = rom_write_ignore_mmio_tx};
 
     }  // namespace
 
@@ -87,6 +94,14 @@ namespace syle::vm_devices {
         (void)unregister_tpm_absent(b);
         (void)unregister_cpuhp_absent(b);
         (void)unregister_port92(b);
+    }
+
+    bool register_rom_write_ignore(bus &b, uint64_t base, uint64_t size) noexcept {
+        return size != 0u && b.register_mmio(base, size, nullptr, &kRomWriteIgnoreOps);
+    }
+
+    bool unregister_rom_write_ignore(bus &b, uint64_t base, uint64_t size) noexcept {
+        return size != 0u && b.unregister_mmio(base, size, nullptr);
     }
 
 }  // namespace syle::vm_devices

@@ -163,11 +163,26 @@ namespace syle {
             return st;
         if (const auto st = get_regs(original_gprs); st != hv_status::ok)
             return st;
-        auto next_sregs = original_sregs;
+        hv_sregs next_sregs{};
         next_sregs.cs = {static_cast<uint64_t>(vector) << 12, 0xffffu,
                          static_cast<uint16_t>(static_cast<uint32_t>(vector) << 8), 0x009bu};
+        next_sregs.ds = {0u, 0xffffu, 0u, 0x0093u};
+        next_sregs.es = {0u, 0xffffu, 0u, 0x0093u};
+        next_sregs.fs = {0u, 0xffffu, 0u, 0x0093u};
+        next_sregs.gs = {0u, 0xffffu, 0u, 0x0093u};
+        next_sregs.ss = {0u, 0xffffu, 0u, 0x0093u};
+        /* Intel SDM Vol. 3A Table 9-1 & Vol. 3C §26.3.1.2: TR must be a usable busy TSS (0x8b);
+         * LDTR may be marked unusable (0x10000). */
+        next_sregs.tr = {0u, 0xffffu, 0u, 0x008bu};
+        next_sregs.ldtr = {0u, 0xffffu, 0u, 0x10000u};
+        next_sregs.gdt_limit = 0xffffu;
+        next_sregs.idt_limit = 0xffffu;
+        next_sregs.cr0 = UINT64_C(0x60000010);
+        next_sregs.cr4 = 0u;
+        next_sregs.dr7 = UINT64_C(0x00000400);
         auto next_gprs = original_gprs;
         next_gprs.rip = 0;
+        next_gprs.rflags = UINT64_C(0x2);
         if (const auto st = set_sregs(next_sregs); st != hv_status::ok)
             return st;
         const auto st = set_regs(next_gprs);

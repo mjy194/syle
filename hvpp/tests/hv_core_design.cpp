@@ -4172,6 +4172,15 @@ int main() {
         assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
     }
 
+    // 27. x2APIC 0x809 (APR) is never aliased to VMX TPR threshold; set_tpr_threshold requires vapic page.
+    {
+        syle::vmx::vcpu vmx_unit{};
+        assert(vmx_unit.init(0u, UINT64_C(0x1000)) == syle::hv_status::ok);
+        assert(vmx_unit.set_msr(0x809u, 4u) == syle::hv_status::unsupported);
+        assert(vmx_unit.set_tpr_threshold(4u) == syle::hv_status::unsupported);
+        assert(vmx_unit.destroy() == syle::hv_status::ok);
+    }
+
     std::puts("hv_core_design: PASS");
     return 0;
 }

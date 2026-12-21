@@ -219,6 +219,9 @@ namespace syle {
                 static hv_status cpu_request_irq_window(cpu_state &cpu, bool enable) noexcept {
                     return cpu.request_irq_window(enable);
                 }
+                static hv_status cpu_set_tpr_threshold(cpu_state &cpu, uint8_t threshold) noexcept {
+                    return cpu.set_tpr_threshold(threshold);
+                }
                 static hv_status cpu_run(cpu_state &cpu, hv_exit &out_exit) noexcept {
                     return cpu.run(out_exit);
                 }

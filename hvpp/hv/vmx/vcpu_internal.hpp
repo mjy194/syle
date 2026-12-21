@@ -10,10 +10,13 @@ extern "C" {
 namespace syle::vmx {
 
     // Shared VMCS / VMX MSR field encodings for vcpu.cpp and vcpu_nested.cpp.
+    inline constexpr uint32_t kMsrEfer = 0xc0000080u;
     inline constexpr uint32_t kMsrStar = 0xc0000081u;
     inline constexpr uint32_t kMsrLstar = 0xc0000082u;
     inline constexpr uint32_t kMsrCstar = 0xc0000083u;
     inline constexpr uint32_t kMsrSfmask = 0xc0000084u;
+    inline constexpr uint32_t kMsrFsBase = 0xc0000100u;
+    inline constexpr uint32_t kMsrGsBase = 0xc0000101u;
     inline constexpr uint32_t kMsrKernelGsBase = 0xc0000102u;
     inline constexpr uint32_t kMsrTscAux = 0xc0000103u;
     inline constexpr uint32_t kMsrPat = 0x00000277u;

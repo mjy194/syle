@@ -85,6 +85,7 @@ namespace syle {
             void eoi() noexcept;
 
             [[nodiscard]] bool peek_irq(uint8_t &vec) const noexcept;
+            [[nodiscard]] uint8_t tpr_threshold() const noexcept;
             [[nodiscard]] bool pop_nmi() noexcept;
             [[nodiscard]] bool eoi_vec(uint8_t &vec, bool &level) noexcept;
             [[nodiscard]] uint8_t ppr() const noexcept;
@@ -93,6 +94,8 @@ namespace syle {
             [[nodiscard]] uint8_t tpr() const noexcept { return _tpr; }
             void set_tpr(uint8_t v) noexcept { _tpr = v; }
             [[nodiscard]] uint32_t svr() const noexcept { return _svr; }
+            [[nodiscard]] uint32_t ldr() const noexcept { return _ldr; }
+            [[nodiscard]] uint32_t dfr() const noexcept { return _dfr; }
             [[nodiscard]] bool sw_enabled() const noexcept { return (_svr & 0x100u) != 0; }
             [[nodiscard]] bool nmi_pending() const noexcept { return _nmi_pending; }
             [[nodiscard]] uint64_t icr() const noexcept { return _icr; }

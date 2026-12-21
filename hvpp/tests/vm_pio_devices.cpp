@@ -3,7 +3,9 @@
 #include <cstdio>
 
 #include "../vm/bus.hpp"
+#include "../vm/devices/pc_firmware.hpp"
 #include "../vm/devices/uart/runtime.h"
+#include "../vm/irq/vlapic.hpp"
 
 namespace {
 
@@ -94,6 +96,94 @@ namespace {
         assert(!ctx.stage_active);
     }
 
+    void test_pc_firmware_reset_port() {
+        syle::bus b{};
+        syle::vm_devices::pc_firmware firmware{};
+        firmware.init({});
+        assert(firmware.register_on(b));
+
+        uint64_t value = 0x02u;
+        assert(firmware.handle_reset_port(1u, true, value) == syle::io_status::ok);
+        assert(!firmware.poweroff_requested());
+
+        value = 0x06u;
+        assert(firmware.handle_reset_port(1u, true, value) == syle::io_status::ok);
+        assert(firmware.poweroff_requested());
+
+        firmware.unregister_from(b);
+        value = 0u;
+        assert(b.pio_tx(0xcf9u, 1u, true, value) == syle::io_status::rejected);
+    }
+
+    struct hpet_irq_ctx {
+        uint64_t now_ns{};
+        unsigned deliveries{};
+        uint32_t pin{};
+        uint32_t dest{};
+        bool logical{};
+        uint8_t vec{};
+        bool level{};
+    };
+
+    uint64_t hpet_now(void *raw) noexcept {
+        return static_cast<hpet_irq_ctx *>(raw)->now_ns;
+    }
+
+    void hpet_deliver(void *raw, uint32_t pin, uint32_t dest, bool logical, uint8_t vec, bool level) noexcept {
+        auto &ctx = *static_cast<hpet_irq_ctx *>(raw);
+        ++ctx.deliveries;
+        ctx.pin = pin;
+        ctx.dest = dest;
+        ctx.logical = logical;
+        ctx.vec = vec;
+        ctx.level = level;
+    }
+
+    void test_hpet_interrupt_status_is_w1c_and_latched() {
+        syle::bus b{};
+        syle::vm_devices::pc_firmware firmware{};
+        hpet_irq_ctx irq{};
+        firmware.init({.vcpu_count = 1u, .clock_ctx = &irq, .now_ns = hpet_now,
+                       .irq_ctx = &irq, .ioapic_deliver = hpet_deliver});
+        assert(firmware.register_on(b));
+
+        uint64_t value = 0x16u;
+        assert(b.mmio_tx(UINT64_C(0xfec00000), 4u, true, value) == syle::io_status::ok);
+        value = 0x40u;
+        assert(b.mmio_tx(UINT64_C(0xfec00010), 4u, true, value) == syle::io_status::ok);
+        value = 0x17u;
+        assert(b.mmio_tx(UINT64_C(0xfec00000), 4u, true, value) == syle::io_status::ok);
+        value = 0u;
+        assert(b.mmio_tx(UINT64_C(0xfec00010), 4u, true, value) == syle::io_status::ok);
+
+        value = 0u;
+        assert(b.mmio_tx(UINT64_C(0xfed00000), 4u, false, value) == syle::io_status::ok);
+        assert(value == UINT64_C(0x80860201));
+        value = 1u;
+        assert(b.mmio_tx(UINT64_C(0xfed00010), 4u, true, value) == syle::io_status::ok);
+        value = 6u; /* INT_ENB_CNF | level-triggered (W1C status latches in level mode per HPET 2.3.5) */
+        assert(b.mmio_tx(UINT64_C(0xfed00100), 4u, true, value) == syle::io_status::ok);
+        value = 1000u;
+        assert(b.mmio_tx(UINT64_C(0xfed00108), 4u, true, value) == syle::io_status::ok);
+
+        irq.now_ns = 100000u;
+        firmware.poll_hpet();
+        assert(irq.deliveries == 1u && irq.pin == 3u && irq.vec == 0x40u && !irq.logical);
+        assert(firmware.hpet_expirations() == 1u && firmware.hpet_status_clears() == 0u);
+        value = 0u;
+        assert(b.mmio_tx(UINT64_C(0xfed00020), 8u, false, value) == syle::io_status::ok && value == 1u);
+        assert(firmware.hpet_status_reads() == 1u && firmware.hpet_status_writes() == 0u);
+
+        firmware.poll_hpet();
+        assert(irq.deliveries == 1u);
+        value = 1u;
+        assert(b.mmio_tx(UINT64_C(0xfed00020), 8u, true, value) == syle::io_status::ok);
+        assert(firmware.hpet_status_clears() == 1u && firmware.hpet_status_writes() == 1u);
+        value = 0u;
+        assert(b.mmio_tx(UINT64_C(0xfed00020), 8u, false, value) == syle::io_status::ok && value == 0u);
+        firmware.unregister_from(b);
+    }
+
     void test_uart_runtime_irq_retry_contract() {
         uart_irq_mock irq_mock{};
         linux_uart_runtime rt{};
@@ -120,11 +210,92 @@ namespace {
         assert(rbr == 'Z');
     }
 
+    void test_vlapic_tpr_threshold_and_logical_ppr_routing() {
+        syle::vlapic apics[4]{};
+        for (uint32_t i = 0u; i < 4u; ++i)
+            apics[i].reset(i, true);
+
+        // 1. TPR threshold behavior across TPR, pending IRR, and ISR states.
+        assert(apics[0].tpr_threshold() == 0u);
+        assert(apics[0].inject(0xd1u, syle::vlapic::mode_fixed_edge));
+        // TPR=0, pending 0xD1 -> deliverable immediately, threshold=0.
+        assert(apics[0].tpr() == 0u);
+        assert(apics[0].tpr_threshold() == 0u);
+        // TPR=0xD0 masks 0xD1 (class 0xD <= 0xD) -> threshold=0xD so lowering CR8 below 0xD exits.
+        apics[0].set_tpr(0xd0u);
+        assert(apics[0].tpr_threshold() == 0xdu);
+        // TPR=0xE0 also masks 0xD1 -> threshold=0xD.
+        apics[0].set_tpr(0xe0u);
+        assert(apics[0].tpr_threshold() == 0xdu);
+        // Pop higher-priority 0xE1 into ISR: now ISR class 0xE masks 0xD1 regardless of TPR -> threshold=0.
+        assert(apics[0].inject(0xe1u, syle::vlapic::mode_fixed_edge));
+        apics[0].set_tpr(0x00u);
+        uint8_t vec = 0u;
+        assert(apics[0].pop_irq(vec) && vec == 0xe1u);
+        apics[0].set_tpr(0xd0u);
+        assert(apics[0].tpr_threshold() == 0u);
+        // EOI clears 0xE1 from ISR -> 0xD1 is again only masked by TPR=0xD0 -> threshold=0xD.
+        apics[0].eoi();
+        assert(apics[0].tpr_threshold() == 0xdu);
+        // Lower TPR to 0xC0 -> 0xD1 deliverable -> threshold=0.
+        apics[0].set_tpr(0xc0u);
+        assert(apics[0].tpr_threshold() == 0u);
+        assert(apics[0].pop_irq(vec) && vec == 0xd1u);
+        apics[0].eoi();
+        apics[0].set_tpr(0u);
+
+        // 2. Logical destination (DFR/LDR) and lowest-priority PPR selection across 4 LAPICs.
+        auto matches = [](const syle::vlapic &a, uint32_t dest8) noexcept -> bool {
+            const uint32_t ldr = (a.ldr() >> 24) & 0xffu;
+            const uint32_t dfr_model = (a.dfr() >> 28) & 0xfu;
+            if (dfr_model == 0xfu)
+                return (ldr & dest8) != 0u;
+            if (dfr_model == 0x0u)
+                return ((ldr >> 4) == (dest8 >> 4)) && (((ldr & 0xfu) & (dest8 & 0xfu)) != 0u);
+            return false;
+        };
+        // LDR=0 must never match any logical destination.
+        for (uint32_t i = 0u; i < 4u; ++i)
+            assert(!matches(apics[i], 0xffu));
+
+        // Flat model (DFR=0xf0000000): assign logical IDs 0x01, 0x02, 0x04, 0x08.
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            assert(apics[i].wr(syle::vlapic::reg_dfr, UINT32_C(0xf0000000)));
+            assert(apics[i].wr(syle::vlapic::reg_ldr, UINT32_C(1) << (24u + i)));
+        }
+        apics[0].set_tpr(0x80u);
+        apics[1].set_tpr(0x60u);
+        apics[2].set_tpr(0x20u); // Lowest PPR among {0,1,2,3}
+        apics[3].set_tpr(0x40u);
+        uint32_t best = 4u;
+        uint8_t best_ppr = 0xffu;
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            if (!matches(apics[i], 0x0fu))
+                continue;
+            if (best == 4u || apics[i].ppr() < best_ppr) {
+                best = i;
+                best_ppr = apics[i].ppr();
+            }
+        }
+        assert(best == 2u && best_ppr == 0x20u);
+
+        // Cluster model (DFR=0x00000000): cluster 1 bit 0 on CPU 1, cluster 2 bit 0 on CPU 2.
+        assert(apics[1].wr(syle::vlapic::reg_dfr, 0u));
+        assert(apics[1].wr(syle::vlapic::reg_ldr, UINT32_C(0x11000000)));
+        assert(apics[2].wr(syle::vlapic::reg_dfr, 0u));
+        assert(apics[2].wr(syle::vlapic::reg_ldr, UINT32_C(0x21000000)));
+        assert(matches(apics[1], 0x11u) && !matches(apics[2], 0x11u));
+        assert(!matches(apics[1], 0x21u) && matches(apics[2], 0x21u));
+    }
+
 }  // namespace
 
 int main() {
     test_uart_staged_publish_and_rollback();
+    test_pc_firmware_reset_port();
+    test_hpet_interrupt_status_is_w1c_and_latched();
     test_uart_runtime_irq_retry_contract();
+    test_vlapic_tpr_threshold_and_logical_ppr_routing();
     std::puts("vm_pio_devices: PASS");
     return 0;
 }

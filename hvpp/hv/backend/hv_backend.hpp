@@ -455,6 +455,20 @@ namespace syle::detail {
                 return Backend::cpu_request_irq_window(_state, enable);
             }
 
+            hv_status set_tpr_threshold(uint8_t threshold) noexcept override {
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                if constexpr (requires(typename Backend::cpu_state &st, uint8_t thr) {
+                                  { Backend::cpu_set_tpr_threshold(st, thr) } noexcept -> std::same_as<hv_status>;
+                              }) {
+                    return Backend::cpu_set_tpr_threshold(_state, threshold);
+                }
+                return hv_status::unsupported;
+            }
+
             hv_status get_xstate(hv_xstate &out) const noexcept override {
                 transition_guard guard(&_running);
                 if (!guard.locked)

@@ -309,8 +309,9 @@ namespace syle {
         uint8_t _next_cpu{};
         // Low bits hold the admitted CPU id + 1 (or the selection turn).
         // STOP is sticky across retirement until management explicitly resumes.
-        static constexpr uint16_t turn_member_mask = 0xffu, turn_stop = 0x8000u;
+        static constexpr uint16_t turn_member_mask = 0xffu, turn_group_bit = 0x4000u, turn_stop = 0x8000u;
         uint16_t _turn_state{};
+        uint32_t _group_mask{};
         const vm *_borrower{};
         bool _attached[kMaxCpus]{};
         // Established before the first CPU and revoked only after the
@@ -505,6 +506,42 @@ namespace syle {
             __atomic_fetch_and(&_owner->state()._turn_state, state_type::turn_stop, __ATOMIC_RELEASE);
     }
 
+    hvm::group_turn::group_turn(hvm *owner, const detail::aperture_edit &membership, uint32_t cpu_mask) noexcept
+        : _owner(owner) {
+        if (!_owner) {
+            _status = hv_status::ok;
+            return;
+        }
+        auto &s = _owner->state();
+        if (!membership.holds(&s._membership)) {
+            _status = hv_status::busy;
+            return;
+        }
+        if (cpu_mask == 0u || !s._borrower || s._closing || !s._initialized)
+            return;
+        for (uint32_t id = 0u; id < 32u; ++id) {
+            if ((cpu_mask & (UINT32_C(1) << id)) == 0u)
+                continue;
+            if (id >= kMaxCpus || !s._attached[id] || !s._slots[id].occupied)
+                return;
+        }
+        uint16_t idle = 0u;
+        if (!__atomic_compare_exchange_n(&s._turn_state, &idle, state_type::turn_group_bit, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            _status = hv_status::busy;
+            return;
+        }
+        __atomic_store_n(&s._group_mask, cpu_mask, __ATOMIC_RELEASE);
+        _status = hv_status::ok;
+    }
+
+    hvm::group_turn::~group_turn() noexcept {
+        if (_owner && _status == hv_status::ok) {
+            __atomic_store_n(&_owner->state()._group_mask, 0u, __ATOMIC_RELEASE);
+            __atomic_fetch_and(&_owner->state()._turn_state, state_type::turn_stop, __ATOMIC_RELEASE);
+        }
+    }
+
     void hvm::request_turn_stop() noexcept {
         __atomic_fetch_or(&state()._turn_state, state_type::turn_stop, __ATOMIC_ACQ_REL);
     }
@@ -568,7 +605,13 @@ namespace syle {
 
     bool hvm::admitted_member_locked(const hvcpu &member) const noexcept {
         const auto &s = state();
-        const uint32_t admitted = __atomic_load_n(&s._turn_state, __ATOMIC_ACQUIRE) & state_type::turn_member_mask;
+        const uint16_t st = __atomic_load_n(&s._turn_state, __ATOMIC_ACQUIRE);
+        if ((st & state_type::turn_group_bit) != 0u) {
+            const uint32_t mask = __atomic_load_n(&s._group_mask, __ATOMIC_ACQUIRE);
+            return member.vcpu_id() < kMaxCpus && (mask & (UINT32_C(1) << member.vcpu_id())) != 0u &&
+                   owns_member_locked(member);
+        }
+        const uint32_t admitted = st & state_type::turn_member_mask;
         return member.vcpu_id() < kMaxCpus && admitted == member.vcpu_id() + 1u && owns_member_locked(member);
     }
 
@@ -632,6 +675,14 @@ namespace syle {
         vector = pending_vector;
         delivered = true;
         return hv_status::ok;
+    }
+
+    bool hvm::has_startup_pending(uint32_t id) const noexcept {
+        if (id >= kMaxCpus)
+            return false;
+        const auto &s = state();
+        return s._attached[id] && s._slots[id].occupied &&
+               __atomic_load_n(&s._slots[id].startup_pending, __ATOMIC_ACQUIRE);
     }
 
     bool hvm::bound_to_locked(const hv &owner) const noexcept {

@@ -41,7 +41,7 @@ namespace syle::vmx {
                     void *run_ctx{};
                     bool (*vmread)(void *ctx, uint32_t field, uint64_t *out) noexcept {};
                     bool (*enter)(void *ctx) noexcept {};
-                    uint64_t xstate_cap_mask{kHvXstateCapXcr0 | kHvXstateCapFxsave};
+                    uint64_t xstate_cap_mask{};
                     bool (*enter_native)(void *native_ctx) noexcept {};
                     uint64_t (*current_vmcs)(void *ctx) noexcept {};
                     bool (*switch_vmcs)(void *ctx, uint64_t from_pa, uint64_t to_pa) noexcept {};

@@ -60,6 +60,7 @@ namespace syle::vmx {
             hv_status set_controls(const hv_cpu_controls &ctrl) noexcept;
             hv_status inject_event(const hv_event &ev) noexcept;
             hv_status request_irq_window(bool enable) noexcept;
+            hv_status set_tpr_threshold(uint8_t threshold) noexcept;
             hv_status run(hv_exit &out_exit) noexcept;
             hv_status run_with_enter(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept;
 
@@ -95,6 +96,8 @@ namespace syle::vmx {
             void *msr_swap_va{};
             uint64_t msr_bitmap_pa{};
             void *msr_bitmap_va{};
+            uint64_t vapic_page_pa{};
+            void *vapic_page_va{};
             void *native_ctx{};
             uint64_t *native_gpr{};
             uint32_t *native_resume{};
@@ -119,8 +122,9 @@ namespace syle::vmx {
             int32_t unconfirmed_pcpu{-1};
             int32_t msr_swap_owner_pcpu{-1};
             int32_t msr_bitmap_owner_pcpu{-1};
-            uint32_t msr_entry_count{};
-            uint32_t msr_exit_count{};
+            int32_t vapic_owner_pcpu{-1};
+            uint16_t msr_entry_count{};
+            uint16_t msr_exit_count{};
             uint32_t raw_primary_controls{};
             uint32_t raw_secondary_controls{};
             hv_event pending_event{};
@@ -131,8 +135,12 @@ namespace syle::vmx {
             bool vmcs_allocated_via_host_pages{};
             bool msr_swap_allocated_via_host_pages{};
             bool msr_bitmap_allocated_via_host_pages{};
+            bool vapic_allocated_via_host_pages{};
             bool running{};
             bool has_raw_controls{};
+            uint8_t tpr_threshold{};
+            mutable bool hw_msr_list_active{};
+            mutable bool has_preempt_timer{};
             // Logical VMX and L2 execution records. No access to the pCPU
             // transport: only the enclosing vCPU can drive hardware.
             struct nested_ctx final {
@@ -264,6 +272,8 @@ namespace syle::vmx {
             hv_status ensure_msr_swap_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
             bool release_msr_bitmap_page(lvh_context *owner_sess) noexcept;
             hv_status ensure_msr_bitmap_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
+            bool release_vapic_page(lvh_context *owner_sess) noexcept;
+            hv_status ensure_vapic_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
             static bool l2_ept_page_alloc(void *ctx, ::nested_sparse_page *page) noexcept;
             static void l2_ept_page_free(void *ctx, ::nested_sparse_page page) noexcept;
             static bool l2_ept_flush(void *ctx, uint64_t eptp) noexcept;

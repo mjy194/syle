@@ -337,7 +337,7 @@ namespace syle::vm_devices {
             aml_writer c(crs_buf, sizeof(crs_buf));
             emit_word_bus(c, 0u, 0u, 1u);
             emit_dword_io(c, 0xc000u, 0xdfffu, 0x2000u);
-            emit_dword_mem(c, 0x80000000u, 0xfebfffffu, 0x7ec00000u);
+            emit_dword_mem(c, 0xc0000000u, 0xfebfffffu, 0x3ec00000u);
             emit_qword_mem(c, 0x800000000ULL, 0xfffffffffULL, 0x800000000ULL);
             emit_crs_buffer(d, c.data(), c.size());
 
@@ -445,6 +445,10 @@ namespace syle::vm_devices {
         zero_bytes(hpet, kHpetBytes);
         init_sdt_header(hpet, "HPET", kHpetBytes, 1u, "WINGUEST");
         put_le32(hpet + 36, 0x80860201u);
+        hpet[40] = 0u;  // System memory address space
+        hpet[41] = 64u; // Register bit width
+        hpet[42] = 0u;  // Register bit offset
+        hpet[43] = 0u;  // Access size: unspecified
         put_le64(hpet + 44, cfg.hpet_base);
         put_le16(hpet + 53, 128u);
         hpet[9] = static_cast<uint8_t>(0u - checksum(hpet, kHpetBytes));
@@ -455,6 +459,8 @@ namespace syle::vm_devices {
         init_sdt_header(fadt, "FACP", kFadtBytes, 3u, "WINGUEST");
         put_le32(fadt + 36, facs_off);
         put_le32(fadt + 40, dsdt_off);
+        put_le64(fadt + 132, facs_off);
+        put_le64(fadt + 140, dsdt_off);
         put_le16(fadt + 46, cfg.sci_irq);
         put_le32(fadt + 56, cfg.pm1a_evt_blk);
         put_le32(fadt + 64, cfg.pm1a_cnt_blk);
@@ -473,6 +479,17 @@ namespace syle::vm_devices {
         fadt[119] = 1u;
         put_le64(fadt + 120, 0xcf9ULL);
         fadt[128] = 6u;
+        auto put_gas = [](uint8_t *dst, uint8_t space, uint8_t bit_width, uint8_t access_size,
+                          uint64_t addr) noexcept {
+            dst[0] = space;
+            dst[1] = bit_width;
+            dst[2] = 0u;
+            dst[3] = access_size;
+            put_le64(dst + 4, addr);
+        };
+        put_gas(fadt + 148, 1u, 32u, 2u, cfg.pm1a_evt_blk);  // X_PM1a_EVT_BLK
+        put_gas(fadt + 172, 1u, 16u, 2u, cfg.pm1a_cnt_blk);  // X_PM1a_CNT_BLK
+        put_gas(fadt + 208, 1u, 32u, 3u, cfg.pm_tmr_blk);    // X_PM_TMR_BLK
         // Leave fadt[9] == 0: OVMF etc/table-loader runs ADD_POINTER on FACS/DSDT
         // and then ADD_CHECKSUM (CalculateCheckSum8), which requires initial 0.
 
@@ -484,7 +501,7 @@ namespace syle::vm_devices {
         put_le32(madt + 40, 1u);
         madt[44] = 1u;
         madt[45] = 12u;
-        madt[46] = static_cast<uint8_t>(cfg.cpu_count);
+        madt[46] = 0u; // IOAPIC ID must match the guest IOAPIC model.
         madt[47] = 0u;
         put_le32(madt + 48, static_cast<uint32_t>(cfg.ioapic_base));
         put_le32(madt + 52, 0u);
@@ -529,13 +546,26 @@ namespace syle::vm_devices {
         alloc_payload[60] = 1u;
         emit_loader_cmd(out_loader + (idx++) * kLoaderCommandBytes, 1u, alloc_payload, sizeof(alloc_payload));
 
-        const uint32_t offsets[6] = {0u, 4u, 8u, 12u, layout.fadt_offset + 36u, layout.fadt_offset + 40u};
-        for (uint32_t off : offsets) {
+        struct pointer_patch {
+            uint32_t offset;
+            uint8_t width;
+        };
+        const pointer_patch patches[] = {
+            {0u, 4u},
+            {4u, 4u},
+            {8u, 4u},
+            {12u, 4u},
+            {layout.fadt_offset + 36u, 4u},  // FIRMWARE_CTRL
+            {layout.fadt_offset + 40u, 4u},  // DSDT
+            {layout.fadt_offset + 132u, 8u}, // X_FIRMWARE_CTRL
+            {layout.fadt_offset + 140u, 8u}, // X_DSDT
+        };
+        for (const auto &patch : patches) {
             uint8_t ptr_payload[117]{};
             copy_bytes(ptr_payload, name, 56u);
             copy_bytes(ptr_payload + 56, name, 56u);
-            put_le32(ptr_payload + 112, off);
-            ptr_payload[116] = 4u;
+            put_le32(ptr_payload + 112, patch.offset);
+            ptr_payload[116] = patch.width;
             emit_loader_cmd(out_loader + (idx++) * kLoaderCommandBytes, 2u, ptr_payload, sizeof(ptr_payload));
         }
 

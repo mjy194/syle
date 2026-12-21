@@ -126,6 +126,17 @@ namespace syle {
                     hvm *_owner;
                     hv_status _status{hv_status::invalid_state};
             };
+            class group_turn final {
+                public:
+                    group_turn(hvm *owner, const detail::aperture_edit &membership, uint32_t cpu_mask) noexcept;
+                    ~group_turn() noexcept;
+                    group_turn(const group_turn &) = delete;
+                    group_turn &operator=(const group_turn &) = delete;
+                    [[nodiscard]] hv_status status() const noexcept { return _status; }
+                private:
+                    hvm *_owner;
+                    hv_status _status{hv_status::invalid_state};
+            };
             void request_turn_stop() noexcept;
             [[nodiscard]] bool turn_stop_acknowledged() const noexcept;
             [[nodiscard]] bool resume_turns() noexcept;
@@ -143,6 +154,7 @@ namespace syle {
 
             [[nodiscard]] hv_status deliver_startup(hvcpu &member, uint32_t pcpu_id,
                                                    bool &delivered, uint8_t &vector) noexcept;
+            [[nodiscard]] bool has_startup_pending(uint32_t id) const noexcept;
 
             [[nodiscard]] bool breakpoint_platform_locked() const noexcept;
 

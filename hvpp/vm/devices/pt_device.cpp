@@ -9,7 +9,7 @@ namespace syle {
         guest_msi_addr = 0u;
         guest_msi_data = 0u;
         for (unsigned i = 0u; i < kPtMaxMsixEntries; ++i)
-            guest_msix[i] = {0u, 0u, 0u, 1u};
+            guest_msix[i] = {};
     }
 
     void pt_device::configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
@@ -89,7 +89,7 @@ namespace syle {
         if (has_msix && (guest_msix_ctrl & 0x8000u) != 0u && (guest_msix_ctrl & 0x4000u) == 0u) {
             for (uint32_t i = 0u; i < irq_count && i < kPtMaxMsixEntries; ++i) {
                 const auto &e = guest_msix[i];
-                if ((e.ctrl & 1u) == 0u && (e.data & 0xffu) >= 0x10u)
+                if ((e.unmasked & 1u) != 0u && (e.data & 0xffu) >= 0x10u)
                     unmasked |= (UINT64_C(1) << i);
             }
         }
@@ -105,7 +105,7 @@ namespace syle {
         if (has_msix && (guest_msix_ctrl & 0x8000u) != 0u && (guest_msix_ctrl & 0x4000u) == 0u &&
             local_irq < kPtMaxMsixEntries) {
             const auto &e = guest_msix[local_irq];
-            if ((e.ctrl & 1u) == 0u) {
+            if ((e.unmasked & 1u) != 0u) {
                 out_addr = (static_cast<uint64_t>(e.addr_hi) << 32) | e.addr_lo;
                 out_data = e.data;
                 return true;
@@ -155,7 +155,7 @@ namespace syle {
                         else if (field == 2u)
                             e.data = wv;
                         else
-                            e.ctrl = wv & 1u;
+                            e.unmasked = ((wv & 1u) == 0u) ? 1u : 0u;
                         if (ops.sync_irqs)
                             ops.sync_irqs(ops.ctx);
                     } else {
@@ -166,7 +166,7 @@ namespace syle {
                         else if (field == 2u)
                             val = e.data;
                         else
-                            val = e.ctrl;
+                            val = ((e.unmasked & 1u) != 0u) ? 0u : 1u;
                     }
                     return true;
                 }

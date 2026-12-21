@@ -13,8 +13,13 @@ namespace syle::mach::detail_rt {
             const unsigned reg = static_cast<unsigned>(port - 0x3f8u);
             g_rt.uart_staged = g_rt.uart;
             uint8_t byte = static_cast<uint8_t>(val & 0xffu);
+            const uint8_t saved_lcr = g_rt.uart_staged.lcr;
+            if (write && reg == 0u && (saved_lcr & 0x80u) == 0u && (saved_lcr & ~0x34u) == 3u)
+                g_rt.uart_staged.lcr = static_cast<uint8_t>(saved_lcr & ~0x04u);
             if (!linux_uart_access(&g_rt.uart_staged, reg, write, &byte))
                 return io_status::rejected;
+            if (write && reg == 0u && (saved_lcr & 0x80u) == 0u && (saved_lcr & ~0x34u) == 3u)
+                g_rt.uart_staged.lcr = saved_lcr;
             if (!write)
                 val = (val & ~UINT64_C(0xff)) | byte;
             g_rt.uart_stage_active = true;
@@ -84,9 +89,17 @@ namespace syle::mach::detail_rt {
         io_status krnl_virtio_blk_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
             if (!g_rt.virtio_disk_registered)
                 return io_status::rejected;
+            const bool is_notify = write && (port == static_cast<uint16_t>(g_rt.virtio_pio_base + 16u));
+            const uint64_t t0 = is_notify ? krnl_host_now_ns(nullptr) : 0u;
             uint32_t v = static_cast<uint32_t>(val);
             if (!vrt_io(&g_rt.virtio_disk, port, width, write, &v))
                 return io_status::fault;
+            if (is_notify) {
+                const uint64_t t1 = krnl_host_now_ns(nullptr);
+                ++g_rt.perf.virtio_notifies;
+                if (t1 >= t0)
+                    g_rt.perf.virtio_ns += (t1 - t0);
+            }
             if (!write)
                 val = v;
             return io_status::ok;
@@ -96,6 +109,13 @@ namespace syle::mach::detail_rt {
         io_status krnl_pci_cfg_addr_pio_stage(void *, uint16_t port, uint8_t width, bool write, uint64_t &val,
                                               uint64_t &out_tx_id) noexcept {
             out_tx_id = 0u;
+            if (port == 0xcf9u && width == 1u)
+                return g_rt.pc_fw.handle_reset_port(width, write, val);
+            if (port == 0xcfbu && width == 1u) {
+                if (!write)
+                    val = 0u;
+                return io_status::ok;
+            }
             if (port != 0xcf8u || width != 4u)
                 return io_status::rejected;
             if (write) {
@@ -139,7 +159,10 @@ namespace syle::mach::detail_rt {
                     val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
                 return io_status::ok;
             }
-            if (dev_fn == 0x08u && g_rt.virtio_disk_registered) {
+            if (dev_fn == 0x00u || dev_fn == 0x08u || dev_fn == 0x0bu)
+                return g_rt.pc_fw.handle_pci_cfg(static_cast<uint8_t>(dev_fn), reg_off, width, write, val);
+            if (dev_fn == 0x18u && g_rt.virtio_disk_registered) {
+                ++g_rt.perf.vrt_cfg;
                 const uint32_t saved_bar = g_rt.virtio_disk.bar;
                 const bool saved_probe = g_rt.virtio_disk.probe;
                 const uint16_t old_base = g_rt.virtio_pio_base;
@@ -239,7 +262,7 @@ namespace syle::mach::detail_rt {
             constexpr uint8_t kHpetTbl[56] = {
                 'H','P','E','T', 56,0,0,0, 1,21, 'S','Y','L','E',' ',' ',
                 'S','Y','L','E','H','P','E','T', 1,0,0,0, 'S','Y','L','E', 1,0,0,0,
-                1,2,0x86,0x80, 0,0,0,0, 0,0,0xd0,0xfe, 0,0,0,0, 0,128,0,0
+                1,0x20,0x86,0x80, 0,0,0,0, 0,0,0xd0,0xfe, 0,0,0,0, 0,128,0,0
             };
             const uint32_t madt_size = static_cast<uint32_t>(sizeof(kMadtHdr)) + 8u * vcpus;
             const uint32_t total = 16u + madt_size + static_cast<uint32_t>(sizeof(kHpetTbl));
