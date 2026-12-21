@@ -1,10 +1,10 @@
 #include <hv/hv.hpp>
 #include <hv/hvcpu.hpp>
-
 #include <new>
 #include <type_traits>
+
 #include "backend/hv_backend.hpp"
-#include "backend/l2_config.hpp"
+#include "backend/l2_ctx.hpp"
 
 namespace syle {
 
@@ -33,11 +33,11 @@ namespace syle {
                     return hv_status::ok;
                 if (!(ex.valid_fields & kHvExitValidQual))
                     return hv_status::hw_fault;
-                if (ex.qual & 16u) // Verified string exit: keep the legacy path.
+                if (ex.qual & 16u)  // Verified string exit: keep the legacy path.
                     return hv_status::ok;
                 constexpr uint32_t needed = kHvExitValidInsnLen | kHvExitValidScalarPioRegs;
                 if ((ex.valid_fields & needed) != needed)
-                    return hv_status::hw_fault; // No ticket, fallback or device submission.
+                    return hv_status::hw_fault;  // No ticket, fallback or device submission.
                 if (!ops.commit)
                     return hv_status::unsupported;
                 return prepare(ex, false, ops);
@@ -116,8 +116,8 @@ namespace syle {
             static uint64_t allocate_cookie() noexcept {
                 uint64_t current = __atomic_load_n(&_last_cookie, __ATOMIC_RELAXED);
                 while (current != UINT64_MAX) {
-                    if (__atomic_compare_exchange_n(&_last_cookie, &current, current + 1u, false,
-                                                   __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                    if (__atomic_compare_exchange_n(&_last_cookie, &current, current + 1u, false, __ATOMIC_RELAXED,
+                                                    __ATOMIC_RELAXED))
                         return current + 1u;
                 }
                 return 0u;
@@ -132,8 +132,12 @@ namespace syle {
 
     hvcpu::pio_ops hvcpu::serial_pio_ops() noexcept {
         return {this,
-                [](void *ctx, hv_gprs &regs) noexcept { return static_cast<hvcpu *>(ctx)->get_regs(regs); },
-                [](void *ctx, const hv_gprs &regs) noexcept { return static_cast<hvcpu *>(ctx)->set_regs(regs); }};
+                [](void *ctx, hv_gprs &regs) noexcept {
+                    return static_cast<hvcpu *>(ctx)->get_regs(regs);
+                },
+                [](void *ctx, const hv_gprs &regs) noexcept {
+                    return static_cast<hvcpu *>(ctx)->set_regs(regs);
+                }};
     }
 
     hv_status hvcpu::bind_for_run(uint32_t pcpu_id) noexcept {
@@ -205,7 +209,9 @@ namespace syle {
         return retire_pio(id, reply, serial_pio_ops());
     }
 
-    hv_status hvcpu::pio_admission() const noexcept { return io_state().admission(); }
+    hv_status hvcpu::pio_admission() const noexcept {
+        return io_state().admission();
+    }
 
     hv_status hvcpu::prepare_pio(hv_exit &out, bool nested, pio_source source, const pio_ops &ops) noexcept {
         return source == pio_source::typed ? io_state().prepare_typed(out, nested, ops)
@@ -216,7 +222,9 @@ namespace syle {
         return io_state().complete(id, reply, ops);
     }
 
-    bool hvcpu::io_pending() const noexcept { return io_state().pending(); }
+    bool hvcpu::io_pending() const noexcept {
+        return io_state().pending();
+    }
 
     hvcpu::hvcpu() noexcept {
         static_assert(sizeof(pio_retirement) <= sizeof(_io_storage) && alignof(pio_retirement) <= 8);
@@ -230,20 +238,6 @@ namespace syle {
 
     const hvcpu::pio_retirement &hvcpu::io_state() const noexcept {
         return *__builtin_launder(reinterpret_cast<const pio_retirement *>(_io_storage));
-    }
-
-    detail::nested_l2_register_view detail::nested_l2_registers(const hv_nested_l2_config &cfg) noexcept {
-        return {cfg.gprs, cfg.sregs};
-    }
-
-    hv_status hvcpu::sync_nested_l2_vmcs(uint64_t l2_exec_vmcs_pa, const hv_gprs &gprs,
-                                         const hv_sregs &sregs) noexcept {
-        hv_nested_l2_config cfg{};
-        cfg.gprs = gprs;
-        cfg.sregs = sregs;
-        cfg.cr0_read_shadow = sregs.cr0;
-        cfg.cr4_read_shadow = sregs.cr4;
-        return sync_nested_l2_vmcs_config(l2_exec_vmcs_pa, cfg);
     }
 
     namespace {

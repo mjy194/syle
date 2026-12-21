@@ -1,7 +1,7 @@
 #pragma once
 
+#include "../backend/l2_ctx.hpp"
 #include "vmx_backend.hpp"
-#include "../backend/l2_config.hpp"
 
 extern "C" {
 #include "hw/host.h"
@@ -118,8 +118,8 @@ namespace syle::vmx {
         uint32_t adjust_vmx_control(const lvh_ops &ops, uint32_t basic_msr, uint32_t true_msr,
                                     uint32_t desired) noexcept;
         bool write_host_state_to_vmcs(const lvh_ops &ops, const lvh_host &h) noexcept;
-        bool read_seg_from_vmcs(const pcpu &slot, uint32_t sel_f, uint32_t base_f, uint32_t lim_f,
-                                uint32_t ar_f, hv_seg &seg, bool strict) noexcept;
+        bool read_seg_from_vmcs(const pcpu &slot, uint32_t sel_f, uint32_t base_f, uint32_t lim_f, uint32_t ar_f,
+                                hv_seg &seg, bool strict) noexcept;
         void sync_gprs_to_native(const hv_gprs &in, uint64_t *native_gpr) noexcept;
         void sync_gprs_from_native(hv_gprs &out, const uint64_t *native_gpr) noexcept;
     }  // namespace vmcs_codec

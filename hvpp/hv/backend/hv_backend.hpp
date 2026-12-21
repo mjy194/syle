@@ -4,12 +4,12 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-
 #include <hv/hv.hpp>
-#include <hv/hvcpu.hpp>
 #include <hv/hv_types.hpp>
-#include "../mmu.hpp"
+#include <hv/hvcpu.hpp>
+
 #include "../../support/aperture_gate.hpp"
+#include "../mmu.hpp"
 
 namespace syle {
 
@@ -49,17 +49,11 @@ namespace syle {
 
 }  // namespace syle
 
-namespace syle { struct hv_nested_l2_config; }
+namespace syle {
+    struct hv_nested_l2_ctx;
+}
 
 namespace syle::detail {
-
-    // A legacy backend can project the neutral registers without depending
-    // on the VMX entry-state layout. The returned references borrow cfg.
-    struct nested_l2_register_view {
-            const hv_gprs &gprs;
-            const hv_sregs &sregs;
-    };
-    [[nodiscard]] nested_l2_register_view nested_l2_registers(const hv_nested_l2_config &cfg) noexcept;
 
     /* Compile-time contract satisfied by concrete hardware backends (vmx::backend, svm::backend, mocks). */
     template <typename B>
@@ -178,18 +172,17 @@ namespace syle::detail {
     };
 
     template <typename B>
-    concept has_cpu_nested_vmcs_ops = requires(typename B::cpu_state &cpu, const hv_gprs &g, const hv_sregs &s) {
-        { B::cpu_nested_sync_l2_vmcs(cpu, uint64_t{}, g, s) } noexcept -> std::same_as<hv_status>;
+    concept has_cpu_nested_vmcs_clear_op = requires(typename B::cpu_state &cpu) {
         { B::cpu_nested_clear_l2_vmcs(cpu, uint64_t{}) } noexcept -> std::same_as<hv_status>;
     };
 
     template <typename B>
-    concept has_cpu_nested_vmcs_config_ops = requires(typename B::cpu_state &cpu, const typename B::cpu_state &ccpu,
-                                                      const hv_nested_l2_config &cfg, hv_gprs &g, hv_sregs &s,
-                                                      uint32_t *act, uint32_t *intr) {
-        { B::cpu_nested_sync_l2_vmcs_config(cpu, uint64_t{}, cfg) } noexcept -> std::same_as<hv_status>;
-        { B::cpu_nested_get_l2_state(ccpu, g, s, act, intr) } noexcept -> std::same_as<hv_status>;
-    };
+    concept has_cpu_nested_vmcs_ctx_ops =
+        requires(typename B::cpu_state &cpu, const typename B::cpu_state &ccpu, const hv_nested_l2_ctx &ctx, hv_gprs &g,
+                 hv_sregs &s, uint32_t *act, uint32_t *intr) {
+            { B::cpu_nested_sync_l2_vmcs_ctx(cpu, uint64_t{}, ctx) } noexcept -> std::same_as<hv_status>;
+            { B::cpu_nested_get_l2_state(ccpu, g, s, act, intr) } noexcept -> std::same_as<hv_status>;
+        };
 
     template <typename B>
     concept has_cpu_vmcs_pa = requires(const typename B::cpu_state &ccpu) {
@@ -223,31 +216,27 @@ namespace syle::detail {
 
     /* Optional compile-time contract for managed external-backing Stage-2 spaces. */
     template <typename B>
-    concept has_managed_stage2 = requires(uint32_t &slot_out, uint32_t slot, unsigned bits,
-                                          const stage2_table_ops &tables, const stage2_control_ops &ctrl,
-                                          uint64_t &root_pa, uint64_t &root_token, hv_mmu &mmu_out,
-                                          uint64_t gpa, hv_mmu_map &map_out) {
-        { B::mmu_managed_acquire(slot_out) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_managed_init(slot, bits, tables, ctrl, root_pa, root_token) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_managed_borrow(slot, mmu_out) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_managed_revoke(slot) } noexcept -> std::same_as<void>;
-        { B::mmu_managed_can_edit(slot) } noexcept -> std::same_as<bool>;
-        { B::mmu_managed_translate(slot, gpa, map_out) } noexcept -> std::same_as<hv_mmu_rc>;
-        { B::mmu_managed_root_token(slot) } noexcept -> std::same_as<uint64_t>;
-        { B::mmu_managed_accepts_vcpu(slot) } noexcept -> std::same_as<bool>;
-        { B::mmu_managed_close(slot) } noexcept -> std::same_as<hv_status>;
-        { B::mmu_managed_release(slot) } noexcept -> std::same_as<hv_status>;
-    };
+    concept has_managed_stage2 =
+        requires(uint32_t &slot_out, uint32_t slot, unsigned bits, const stage2_table_ops &tables,
+                 const stage2_control_ops &ctrl, uint64_t &root_pa, uint64_t &root_token, hv_mmu &mmu_out, uint64_t gpa,
+                 hv_mmu_map &map_out) {
+            { B::mmu_managed_acquire(slot_out) } noexcept -> std::same_as<hv_status>;
+            { B::mmu_managed_init(slot, bits, tables, ctrl, root_pa, root_token) } noexcept -> std::same_as<hv_status>;
+            { B::mmu_managed_borrow(slot, mmu_out) } noexcept -> std::same_as<hv_status>;
+            { B::mmu_managed_revoke(slot) } noexcept -> std::same_as<void>;
+            { B::mmu_managed_can_edit(slot) } noexcept -> std::same_as<bool>;
+            { B::mmu_managed_translate(slot, gpa, map_out) } noexcept -> std::same_as<hv_mmu_rc>;
+            { B::mmu_managed_root_token(slot) } noexcept -> std::same_as<uint64_t>;
+            { B::mmu_managed_accepts_vcpu(slot) } noexcept -> std::same_as<bool>;
+            { B::mmu_managed_close(slot) } noexcept -> std::same_as<hv_status>;
+            { B::mmu_managed_release(slot) } noexcept -> std::same_as<hv_status>;
+        };
 
     template <hv_backend Backend>
     constexpr mmu_dispatch make_mmu_dispatch() noexcept {
         mmu_dispatch d{
-            &Backend::mmu_init,
-            &Backend::mmu_destroy,
-            &Backend::mmu_map,
-            &Backend::mmu_unmap,
-            &Backend::mmu_protect,
-            &Backend::mmu_flush,
+            &Backend::mmu_init,  &Backend::mmu_destroy, &Backend::mmu_map,
+            &Backend::mmu_unmap, &Backend::mmu_protect, &Backend::mmu_flush,
         };
         if constexpr (has_managed_stage2<Backend>) {
             d.managed_acquire = &Backend::mmu_managed_acquire;
@@ -273,8 +262,7 @@ namespace syle::detail {
         public:
             hvcpu_impl() noexcept : hvcpu() {}
 
-            [[nodiscard]] hv_status init_backend(uint32_t id, uint64_t root_token,
-                                                 const host_ops &host) noexcept {
+            [[nodiscard]] hv_status init_backend(uint32_t id, uint64_t root_token, const host_ops &host) noexcept {
                 _vcpu_id = id;
                 const auto st = Backend::cpu_init(_state, id, root_token);
                 if (st != hv_status::ok)
@@ -531,8 +519,8 @@ namespace syle::detail {
                     if (st != hv_status::ok)
                         return st;
                     for (size_t i = 0; i < count; ++i) {
-                        const auto mst = Backend::cpu_get_msr(
-                            const_cast<typename Backend::cpu_state &>(_state), msr_ids[i], out_vals[i]);
+                        const auto mst = Backend::cpu_get_msr(const_cast<typename Backend::cpu_state &>(_state),
+                                                              msr_ids[i], out_vals[i]);
                         if (mst != hv_status::ok)
                             return mst;
                     }
@@ -599,44 +587,26 @@ namespace syle::detail {
                 }
             }
 
-            hv_status sync_nested_l2_vmcs_config(uint64_t l2_exec_vmcs_pa,
-                                                   const hv_nested_l2_config &cfg) noexcept override {
+            hv_status sync_nested_l2_vmcs_ctx(uint64_t l2_exec_vmcs_pa, const hv_nested_l2_ctx &ctx) noexcept override {
                 transition_guard guard(&_running);
                 if (!guard.locked)
                     return hv_status::busy;
                 if (!_initialized || quarantined())
                     return hv_status::invalid_state;
-                if constexpr (has_cpu_nested_vmcs_config_ops<Backend>)
-                    return Backend::cpu_nested_sync_l2_vmcs_config(_state, l2_exec_vmcs_pa, cfg);
-                else if constexpr (has_cpu_nested_vmcs_ops<Backend>) {
-                    const auto regs = nested_l2_registers(cfg);
-                    return Backend::cpu_nested_sync_l2_vmcs(_state, l2_exec_vmcs_pa, regs.gprs, regs.sregs);
-                } else
-                    return hv_status::unsupported;
-            }
-
-            hv_status sync_nested_l2_vmcs(uint64_t l2_exec_vmcs_pa, const hv_gprs &l2_gprs,
-                                          const hv_sregs &l2_sregs) noexcept override {
-                transition_guard guard(&_running);
-                if (!guard.locked)
-                    return hv_status::busy;
-                if (!_initialized || quarantined())
-                    return hv_status::invalid_state;
-                if constexpr (has_cpu_nested_vmcs_ops<Backend>)
-                    return Backend::cpu_nested_sync_l2_vmcs(_state, l2_exec_vmcs_pa, l2_gprs, l2_sregs);
+                if constexpr (has_cpu_nested_vmcs_ctx_ops<Backend>)
+                    return Backend::cpu_nested_sync_l2_vmcs_ctx(_state, l2_exec_vmcs_pa, ctx);
                 else
                     return hv_status::unsupported;
             }
 
-            hv_status get_nested_l2_state(hv_gprs &out_gprs, hv_sregs &out_sregs,
-                                          uint32_t *out_act = nullptr,
+            hv_status get_nested_l2_state(hv_gprs &out_gprs, hv_sregs &out_sregs, uint32_t *out_act = nullptr,
                                           uint32_t *out_intr = nullptr) const noexcept override {
                 transition_guard guard(&_running);
                 if (!guard.locked)
                     return hv_status::busy;
                 if (!_initialized || quarantined())
                     return hv_status::invalid_state;
-                if constexpr (has_cpu_nested_vmcs_config_ops<Backend>)
+                if constexpr (has_cpu_nested_vmcs_ctx_ops<Backend>)
                     return Backend::cpu_nested_get_l2_state(_state, out_gprs, out_sregs, out_act, out_intr);
                 else
                     return hv_status::unsupported;
@@ -648,7 +618,7 @@ namespace syle::detail {
                     return hv_status::busy;
                 if (!_initialized)
                     return hv_status::ok;
-                if constexpr (has_cpu_nested_vmcs_ops<Backend>)
+                if constexpr (has_cpu_nested_vmcs_clear_op<Backend>)
                     return Backend::cpu_nested_clear_l2_vmcs(_state, l2_exec_vmcs_pa);
                 else
                     return hv_status::ok;
@@ -700,8 +670,7 @@ namespace syle::detail {
                     return false;
             }
 
-            void on_native_bound(void *native, uint64_t *gpr = nullptr,
-                                 uint32_t *resume = nullptr) noexcept override {
+            void on_native_bound(void *native, uint64_t *gpr = nullptr, uint32_t *resume = nullptr) noexcept override {
                 if constexpr (has_cpu_native_ctx<Backend>) {
                     Backend::cpu_set_native_ctx(_state, native);
                 } else {
@@ -741,8 +710,8 @@ namespace syle::detail {
 
             hv_status complete_io(hv_io_id id, hv_io_reply reply) noexcept override {
                 uint8_t expected = kStatePending;
-                if (!__atomic_compare_exchange_n(&_running, &expected, kStateTransition, false,
-                                                 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                if (!__atomic_compare_exchange_n(&_running, &expected, kStateTransition, false, __ATOMIC_ACQ_REL,
+                                                 __ATOMIC_ACQUIRE))
                     return expected == kStateIdle ? hv_status::invalid_arg : hv_status::busy;
                 if (quarantined())
                     reply.outcome = hv_io_outcome::fault;
@@ -753,17 +722,19 @@ namespace syle::detail {
 
         private:
             hv_status finish_nested_l2(const hv_exit &ex, void *state,
-                bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
-                bool (*store)(void *, uint32_t, uint64_t) noexcept,
-                uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept override {
+                                       bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
+                                       bool (*store)(void *, uint32_t, uint64_t) noexcept,
+                                       uint64_t (*current)(const void *) noexcept,
+                                       bool (*returned)(void *) noexcept) noexcept override {
                 transition_guard guard(&_running);
                 if (!guard.locked)
                     return hv_status::busy;
                 if (!_initialized || quarantined())
                     return hv_status::invalid_state;
                 if constexpr (requires(typename Backend::cpu_state &cpu) {
-                                  { Backend::cpu_finish_nested_l2(cpu, ex, state, peek, store, current, returned) }
-                                      noexcept -> std::same_as<hv_status>;
+                                  {
+                                      Backend::cpu_finish_nested_l2(cpu, ex, state, peek, store, current, returned)
+                                  } noexcept -> std::same_as<hv_status>;
                               }) {
                     return Backend::cpu_finish_nested_l2(_state, ex, state, peek, store, current, returned);
                 }
@@ -772,9 +743,11 @@ namespace syle::detail {
 
             [[nodiscard]] pio_ops backend_pio_ops() noexcept {
                 using cpu_state = typename Backend::cpu_state;
-                pio_ops ops{&_state, [](void *ctx, hv_gprs &regs) noexcept {
+                pio_ops ops{&_state,
+                            [](void *ctx, hv_gprs &regs) noexcept {
                                 return Backend::cpu_get_regs(*static_cast<cpu_state *>(ctx), regs);
-                            }, nullptr};
+                            },
+                            nullptr};
                 if constexpr (has_cpu_scalar_pio_commit<Backend>) {
                     ops.commit = [](void *ctx, const hv_gprs &regs) noexcept {
                         return Backend::cpu_commit_scalar_pio(*static_cast<cpu_state *>(ctx), regs.rip, regs.rax);
@@ -827,7 +800,8 @@ namespace syle::detail {
                     st = Backend::cpu_run(_state, out_exit);
                 }
                 out_exit.memory_breakpoint = {};
-                if (st == hv_status::ok && bp && out_exit.reason == exit_reason::ept_npt_violation && !nested_l2_active())
+                if (st == hv_status::ok && bp && out_exit.reason == exit_reason::ept_npt_violation &&
+                    !nested_l2_active())
                     st = observe_breakpoint(out_exit, bp_read);
                 // Publish a ticket before releasing the same lock that guards entry.
                 if (st == hv_status::ok && (report_io || domain())) {
@@ -903,15 +877,18 @@ namespace syle::detail {
             struct transition_guard final {
                     uint8_t *state;
                     bool locked{false};
+
                     explicit transition_guard(uint8_t *s) noexcept : state(s) {
                         uint8_t expected = kStateIdle;
                         locked = __atomic_compare_exchange_n(state, &expected, kStateTransition, false,
                                                              __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
                     }
+
                     ~transition_guard() noexcept {
                         if (locked)
                             __atomic_store_n(state, kStateIdle, __ATOMIC_RELEASE);
                     }
+
                     transition_guard(const transition_guard &) = delete;
                     transition_guard &operator=(const transition_guard &) = delete;
             };
@@ -1015,7 +992,6 @@ namespace syle::detail {
 
 }  // namespace syle::detail
 
-
 namespace syle {
 
     template <class Backend>
@@ -1048,8 +1024,8 @@ namespace syle {
     }
 
     template <class Backend>
-    hv_status hv::make_cpu_impl(void *storage, uint32_t vcpu_id, uint64_t root_token,
-                                bool memory_valid, const host_ops &host) noexcept {
+    hv_status hv::make_cpu_impl(void *storage, uint32_t vcpu_id, uint64_t root_token, bool memory_valid,
+                                const host_ops &host) noexcept {
         using Impl = detail::hvcpu_impl<Backend>;
         static_assert(sizeof(Impl) <= detail::kHvmCpuBackingBytes, "HVM CPU backing too small for backend");
         static_assert(alignof(Impl) <= detail::kHvmCpuBackingAlign, "HVM CPU backing alignment insufficient");

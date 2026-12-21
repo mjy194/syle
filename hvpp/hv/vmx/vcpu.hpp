@@ -1,16 +1,20 @@
 #pragma once
 #include <hv/hv_types.hpp>
+
 #include "ept.hpp"
 #include "pcpu.hpp"
 
 struct nvmx;
 struct nested_sparse_page;
-namespace syle { struct hv_nested_l2_config; }
+
+namespace syle {
+    struct hv_nested_l2_ctx;
+}
 
 namespace syle::vmx {
 
-    inline constexpr uint64_t nested_ticks(bool extended, uint64_t deadline, uint64_t now,
-                                uint32_t shift, bool armed = true) noexcept {
+    inline constexpr uint64_t nested_ticks(bool extended, uint64_t deadline, uint64_t now, uint32_t shift,
+                                           bool armed = true) noexcept {
         uint64_t quantum = extended ? (UINT64_C(1) << 21) : (UINT64_C(1) << 16);
         if (armed) {
             if (now >= deadline)
@@ -50,20 +54,36 @@ namespace syle::vmx {
                                         const hv_msr_swap_entry *exit_store, size_t exit_count) noexcept;
 
             bool nested_l2_active() const noexcept;
-            bool ept_linked() const noexcept { return _ept_link.attached(); }
-            uint64_t physical_vmcs() const noexcept { return vmcs_pa; }
+
+            bool ept_linked() const noexcept {
+                return _ept_link.attached();
+            }
+
+            uint64_t physical_vmcs() const noexcept {
+                return vmcs_pa;
+            }
+
             bool on_bound_core() const noexcept;
             bool quarantined() const noexcept;
-            void bind_native_context(void *native) noexcept { native_ctx = native; }
-            void bind_native_gprs(uint64_t *gpr) noexcept { native_gpr = gpr; }
-            void bind_native_resume(uint32_t *resume) noexcept { native_resume = resume; }
+
+            void bind_native_context(void *native) noexcept {
+                native_ctx = native;
+            }
+
+            void bind_native_gprs(uint64_t *gpr) noexcept {
+                native_gpr = gpr;
+            }
+
+            void bind_native_resume(uint32_t *resume) noexcept {
+                native_resume = resume;
+            }
+
             hv_status set_controls(const hv_cpu_controls &ctrl) noexcept;
             hv_status inject_event(const hv_event &ev) noexcept;
             hv_status request_irq_window(bool enable) noexcept;
             hv_status set_tpr_threshold(uint8_t threshold) noexcept;
             hv_status run(hv_exit &out_exit) noexcept;
             hv_status run_with_enter(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept;
-
 
         private:
             friend struct backend;
@@ -101,6 +121,7 @@ namespace syle::vmx {
             void *native_ctx{};
             uint64_t *native_gpr{};
             uint32_t *native_resume{};
+
             struct remote_call_state {
                     lvh_context *sess{};
                     uint64_t vmcs_pa{};
@@ -114,6 +135,7 @@ namespace syle::vmx {
                     bool skip_snapshot{};
                     bool snapshot_failed{};
             };
+
             remote_call_state remote_call{};
             uint32_t vcpu_id{};
             int32_t pcpu_id{-1};
@@ -141,6 +163,7 @@ namespace syle::vmx {
             uint8_t tpr_threshold{};
             mutable bool hw_msr_list_active{};
             mutable bool has_preempt_timer{};
+
             // Logical VMX and L2 execution records. No access to the pCPU
             // transport: only the enclosing vCPU can drive hardware.
             struct nested_ctx final {
@@ -148,13 +171,32 @@ namespace syle::vmx {
                     nested_ctx() noexcept = default;
                     nested_ctx(const nested_ctx &) = delete;
                     enum class logical_op : uint32_t {
-                        vmxon = 0, vmxoff, vmptrld, vmptrst, vmclear, vmread, vmwrite, vmlaunch, vmresume, invept, invvpid
+                        vmxon = 0,
+                        vmxoff,
+                        vmptrld,
+                        vmptrst,
+                        vmclear,
+                        vmread,
+                        vmwrite,
+                        vmlaunch,
+                        vmresume,
+                        invept,
+                        invvpid
                     };
                     enum class logical_status : uint32_t {
-                        success = 0, fail_invalid, fail_valid, fault_ud, fault_gp, unsupported, entry_request
+                        success = 0,
+                        fail_invalid,
+                        fail_valid,
+                        fault_ud,
+                        fault_gp,
+                        unsupported,
+                        entry_request
                     };
 
-                    [[nodiscard]] bool active() const noexcept { return _active; }
+                    [[nodiscard]] bool active() const noexcept {
+                        return _active;
+                    }
+
                     // Trusted machine services only; the VMX state, timer and policy
                     // belong to this per-vCPU component. A granted page remains owned
                     // by the platform until out-of-turn teardown has retired VMCS02.
@@ -168,6 +210,7 @@ namespace syle::vmx {
                             bool extended{};
                             bool timer{};
                     };
+
                     bool attach_vmcs12(const platform *services = nullptr) noexcept;
                     bool runtime_profile(bool &extended, bool &timer) const noexcept;
                     void on_quiesce(bool drained_l2) noexcept;
@@ -187,11 +230,14 @@ namespace syle::vmx {
                     bool vmcs_return_from_l2() noexcept;
                     bool vmcs_invept_result(bool valid, uint64_t rflags, uint64_t &out_flags, bool &out_ud) noexcept;
                     uint64_t vmcs_entry_fail(uint32_t error, uint64_t rflags) noexcept;
-                    logical_status vmcs_execute(logical_op op, uint64_t operand, uint64_t field, uint64_t value, uint64_t flags, uint64_t &out_value, uint64_t &out_flags) noexcept;
+                    logical_status vmcs_execute(logical_op op, uint64_t operand, uint64_t field, uint64_t value,
+                                                uint64_t flags, uint64_t &out_value, uint64_t &out_flags) noexcept;
 
                 private:
                     friend class vcpu;
-                    nested_ctx &operator=(const nested_ctx &) = default; // vCPU resets only after releasing owned resources.
+                    nested_ctx &operator=(const nested_ctx &) =
+                        default;  // vCPU resets only after releasing owned resources.
+
                     struct turn_state {
                             platform ops{};
                             uint64_t vmcs02_grant{};
@@ -211,7 +257,7 @@ namespace syle::vmx {
                     const nvmx *logical() const noexcept;
                     void release_vmcs12() noexcept;
                     bool confirm_hardware_entry() noexcept;
-                    void read_l2_controls(hv_nested_l2_config &) const noexcept;
+                    void read_l2_controls(hv_nested_l2_ctx &) const noexcept;
                     void invalidate_capture(uint32_t pcpu_id) noexcept;
                     l2_ept02_slot *ept02_on(int32_t core_id) noexcept;
 
@@ -230,6 +276,7 @@ namespace syle::vmx {
                     bool _shadowing_enabled{};
                     bool _launched{};
             };
+
             using turn_state = nested_ctx::turn_state;
             using logical_op = nested_ctx::logical_op;
             using logical_status = nested_ctx::logical_status;
@@ -238,20 +285,25 @@ namespace syle::vmx {
             bool refill_ept02(const ept::run_permit &turn, uint64_t qual, uint64_t gpa) noexcept;
             void capture_exit(const pcpu &, bool entry_failed) noexcept;
             static bool sync_l2_call(void *) noexcept;
-            hv_status sync_l2(uint64_t l2_exec_vmcs_pa, const hv_gprs &l2_gprs, const hv_sregs &l2_sregs) noexcept;
-            hv_status sync_l2_config(uint64_t l2_exec_vmcs_pa, const hv_nested_l2_config &cfg) noexcept;
-            hv_status get_l2(hv_gprs &out_gprs, hv_sregs &out_sregs, uint32_t *out_act, uint32_t *out_intr) const noexcept;
-            hv_status reflect_l2(const hv_exit &ex, void *state, bool (*peek)(const void *, uint32_t, uint64_t &) noexcept, bool (*store)(void *, uint32_t, uint64_t) noexcept, uint64_t (*current)(const void *) noexcept, bool (*returned)(void *) noexcept) noexcept;
+            hv_status sync_l2_ctx(uint64_t l2_exec_vmcs_pa, const hv_nested_l2_ctx &ctx) noexcept;
+            hv_status get_l2(hv_gprs &out_gprs, hv_sregs &out_sregs, uint32_t *out_act,
+                             uint32_t *out_intr) const noexcept;
+            hv_status reflect_l2(const hv_exit &ex, void *state,
+                                 bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
+                                 bool (*store)(void *, uint32_t, uint64_t) noexcept,
+                                 uint64_t (*current)(const void *) noexcept,
+                                 bool (*returned)(void *) noexcept) noexcept;
             hv_status clear_l2(uint64_t l2_exec_vmcs_pa) noexcept;
-            hv_status enter_l2(uint64_t l1_vmcs_gpa, uint64_t l2_exec_vmcs_pa, bool shadowing, uint64_t shadow_pa) noexcept;
+            hv_status enter_l2(uint64_t l1_vmcs_gpa, uint64_t l2_exec_vmcs_pa, bool shadowing,
+                               uint64_t shadow_pa) noexcept;
             hv_status invalidate_ept02() noexcept;
             hv_status drain_l2() noexcept;
             hv_status consume_exit(hv_exit &) noexcept;
             hv_status handle_l1_instruction(turn_state &, const hv_exit &) noexcept;
             hv_status handle_l2_exit(turn_state &, const hv_exit &) noexcept;
             hv_status prepare_entry(turn_state &, const hv_gprs &, const hv_sregs &) noexcept;
-            hv_status resume_timer_slice(uint64_t vmcs02, const hv_gprs &, const hv_sregs &,
-                                         uint32_t activity, uint32_t interruptibility, uint64_t ticks) noexcept;
+            hv_status resume_timer_slice(uint64_t vmcs02, const hv_gprs &, const hv_sregs &, uint32_t activity,
+                                         uint32_t interruptibility, uint64_t ticks) noexcept;
             bool recover_entry_fault(hvcpu *, const hv_exit &) noexcept;
             hv_status enter_once(hv_exit &, bool (*)(void *)) noexcept;
             static bool msr_swap_call_fn(void *) noexcept;
@@ -281,11 +333,10 @@ namespace syle::vmx {
             static bool vmcs12_exit_store_cb(void *state, uint32_t field, uint64_t val) noexcept;
             static uint64_t vmcs12_current_gpa_cb(const void *state) noexcept;
             static bool vmcs12_return_from_l2_cb(void *state) noexcept;
-            bool restore_l1_host_state_from_vmcs12(
-                const void *vmcs, bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
-                hv_gprs &regs) noexcept;
-            hv_status ensure_current_vmcs(pcpu &, bool allow_l2 = false,
-                                          pcpu::vmcs_ref *ref = nullptr) noexcept;
+            bool restore_l1_host_state_from_vmcs12(const void *vmcs,
+                                                   bool (*peek)(const void *, uint32_t, uint64_t &) noexcept,
+                                                   hv_gprs &regs) noexcept;
+            hv_status ensure_current_vmcs(pcpu &, bool allow_l2 = false, pcpu::vmcs_ref *ref = nullptr) noexcept;
             hv_status unbind_impl(bool skip_snapshot) noexcept;
             ept::cpu_link _ept_link{};
             nested_ctx _nested{};

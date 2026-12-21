@@ -166,6 +166,6 @@
 - **门禁与报告口径**：`experiments/efi-make/` 下的历史实验性子目标（`linux-first-exit-recovery.mk`、`managed-guest.mk`）不作为发布强制门禁；真实硬件验证结果单独分项报告，不以 Host/TCG 替代。
 
 ### 7.5 终态收敛对齐说明（`hv/full_convergence_next`）
-- **`hvcpu` Nested L2 显式入口**：在保持 4 类核心抽象（`hv` / `hvmem` / `hvcpu` / `hvdev`）与 `hvcpu_slot` 骨架不变的前提下，`hvcpu` 显式提供 5 个类型化 Nested L2 硬件交接入口（`sync_nested_l2_vmcs_config`、`enter_nested_l2`、`drain_nested_l2`、`get_nested_l2_state`、`clear_nested_l2_vmcs`，另配 `invalidate_nested_ept` 与 `nested_l2_active`），由 `umach.cpp` 统一调度，替代已退役的旧 `hv/abi/nested_ops.h` 与 C-bank hooks。
+- **`hvcpu` Nested L2 显式入口**：在保持 4 类核心抽象（`hv` / `hvmem` / `hvcpu` / `hvdev`）与 `hvcpu_slot` 骨架不变的前提下，`hvcpu` 显式提供类型化 Nested L2 硬件交接入口；VMCS 同步入口接收 `hv_nested_l2_ctx` 状态快照（`sync_nested_l2_vmcs_ctx`），并配合 `enter_nested_l2`、`drain_nested_l2`、`get_nested_l2_state`、`clear_nested_l2_vmcs`、`invalidate_nested_ept` 与 `nested_l2_active`，由 `umach.cpp` 统一调度，替代已退役的旧 `hv/abi/nested_ops.h` 与 C-bank hooks。
 - **PCI / IOMMU（`hvdev`）接入口径**：`hvpp/hv/hvdev.{hpp,cpp}` 与 `hvpp/vmm/devmgr.{hpp,cpp}` 编入核心库，`mach/umach.cpp` 注入 `host_ops.iommu` / `host_ops.pci_cfg` 并经 `hvdev` 绑定 `devmgr` 后端与停机 `host_dma_disable()` 清理（真实 VT-d / PCI-DMA 硬件仍未验证）。
 - **AMD SVM 软件与硬件口径**：`hvpp/hv/svm/svm_nested_engine.{hpp,cpp}` 作为纯 C++20 独立软件嵌套引擎编入核心库并由 Host 测试覆盖（不依赖已退役 `hv/abi/nested_ops.h`）；`hvpp/hv/svm/svm_backend.{hpp,cpp}` 保持 `hv_backend` concept 对齐且硬件入口显式返回 `hv_status::unsupported`，不新增 AMD 真机门禁。

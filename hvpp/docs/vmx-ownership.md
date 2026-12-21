@@ -27,7 +27,7 @@ This does not imply AMD SVM hardware parity.
 | L1 vCPU lifecycle, VMCS/MSR/XSTATE sync and run turn | `hv/vmx/vcpu.cpp` |
 | Per-vCPU nested state (`vcpu::nested_ctx`) and execution (`vcpu`), including VMCS02 programming and exit reflection | `hv/vmx/vcpu_nested.cpp` |
 | Shared VMCS/MSR constants and stateless `vmcs_codec` helpers (zero friend access) | `hv/vmx/vcpu_internal.hpp` |
-| Backend-shared nested L2 entry state (`hv_nested_l2_config`) | `hv/backend/l2_config.hpp` |
+| Backend-shared nested L2 entry context (`hv_nested_l2_ctx`) | `hv/backend/l2_ctx.hpp` |
 | Shared C hardware records, field plan and pinned session operations | `hv/vmx/hw/host.h` |
 | EPT raw table contract and C++ table owner | `hv/vmx/ept.hpp`, `hv/vmx/ept.cpp` |
 | Native assembly entry and frame ABI | `hv/vmx/vmx_entry.S` (unchanged) |
@@ -54,8 +54,8 @@ remaining callers in `hvpp/`, `krnl/`, `efi/`, `host/` or `experiments/`.
 | Path / Symbol | Previous Role | Verified Replacement / Owner | Status |
 | --- | --- | --- | --- |
 | `hvpp/hv/vmx/nested/vmx_nested_glue.cpp` | Legacy C Nested VMX bridge, `syle_nested_l1_bank[]`, `vmx_nested_engine_storage`, and `syle_vm_nested_*` wrappers | `vmx::vcpu` and its private `nested_ctx` in `hvpp/hv/vmx/vcpu_nested.cpp`, wired by `krnl/hv_host_nested.cpp` | **Retired** (removed from `hvpp/CMakeLists.txt` and banned by `hv/tests/arch_closure.sh`) |
-| `hvpp/hv/vmx/nested/vmx_nested_types.h` | Internal legacy C struct declarations (`nested_l1_context`, `syle_nested_config`, `syle_nested_ops`) consumed exclusively by `vmx_nested_glue.cpp` | `hvpp/hv/backend/l2_config.hpp`, `nested_vmx.h`, `nested_ept.h`, and `vmx::vcpu::nested_ctx` | **Retired** (banned by `hv/tests/arch_closure.sh`) |
-| `hvpp/hv/vmx/nested/l2_config.hpp` | VMX-local definition of `hv_nested_l2_config` directly included by generic `hvpp/hv/hv.cpp` | `hvpp/hv/backend/l2_config.hpp` | **Relocated** (eliminates `hv.cpp -> vmx/*` reverse include) |
+| `hvpp/hv/vmx/nested/vmx_nested_types.h` | Internal legacy C struct declarations (`nested_l1_context`, `syle_nested_config`, `syle_nested_ops`) consumed exclusively by `vmx_nested_glue.cpp` | `hvpp/hv/backend/l2_ctx.hpp`, `nested_vmx.h`, `nested_ept.h`, and `vmx::vcpu::nested_ctx` | **Retired** (banned by `hv/tests/arch_closure.sh`) |
+| `hvpp/hv/vmx/nested/l2_config.hpp` | VMX-local definition of the nested L2 entry context directly included by generic `hvpp/hv/hv.cpp` | `hvpp/hv/backend/l2_ctx.hpp` (`hv_nested_l2_ctx`) | **Relocated** (eliminates `hv.cpp -> vmx/*` reverse include) |
 | `syle_vmx_backend_owns_vmcs_page`, `syle_hv_capture_wb_map`, `syle_hv_page_is_wb` | Orphaned `extern "C"` exports and dead static MTRR `.bss` snapshot | `vmx::backend::owns_vmcs_page`, `vmx::mtrr_snapshot` | **Retired** (zero remaining callers) |
 | `vmx::backend::nested_vmcs_*` (17 wrappers) | Untyped VMCS12 access, including four callbacks used in production L2 exit reflection | Private `vcpu::vmcs12_*_cb` callbacks for reflection and `nested_test_facade` for direct test access | **Retired from production facade** |
 

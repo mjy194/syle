@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "../hv/mmu.hpp"
+#include "../hv/backend/l2_ctx.hpp"
 #include "../mach/mach.hpp"
 #include "../mach/umach.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
@@ -1559,11 +1560,11 @@ int main() {
             unsigned sync_l2_calls{};
             unsigned enter_l2_calls{};
             unsigned drain_l2_calls{};
-            syle::hv_status sync_nested_l2_vmcs(uint64_t l2_pa, const syle::hv_gprs &l2_gprs,
-                                                const syle::hv_sregs &) noexcept override {
+            syle::hv_status sync_nested_l2_vmcs_ctx(uint64_t l2_pa,
+                                                    const syle::hv_nested_l2_ctx &l2_ctx) noexcept override {
                 ++sync_l2_calls;
                 last_l2_pa = l2_pa;
-                last_synced_l2_rip = l2_gprs.rip;
+                last_synced_l2_rip = l2_ctx.gprs.rip;
                 return syle::hv_status::ok;
             }
 
@@ -1651,7 +1652,12 @@ int main() {
                 uint64_t l2_rip = 0u;
                 if (nvmx_peek(&c->vmcs, 0x681eu, &l2_rip)) l2_gprs.rip = l2_rip;
                 const uint64_t l1_gpa = c->vmcs.current;
-                if (vc.hw()->sync_nested_l2_vmcs(UINT64_C(0x40000), l2_gprs, l2_sregs) != syle::hv_status::ok ||
+                syle::hv_nested_l2_ctx l2_ctx{};
+                l2_ctx.gprs = l2_gprs;
+                l2_ctx.sregs = l2_sregs;
+                l2_ctx.cr0_read_shadow = l2_sregs.cr0;
+                l2_ctx.cr4_read_shadow = l2_sregs.cr4;
+                if (vc.hw()->sync_nested_l2_vmcs_ctx(UINT64_C(0x40000), l2_ctx) != syle::hv_status::ok ||
                     vc.hw()->enter_nested_l2(l1_gpa, UINT64_C(0x40000)) != syle::hv_status::ok)
                     return syle::exit_act::fault;
                 assert(nvmx_entry_commit(&c->vmcs));
