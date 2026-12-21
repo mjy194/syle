@@ -1,0 +1,12 @@
+If:
+  PathMatch: '(include/elt|src|tests|examples)/.*\.(cpp|hpp)'
+Diagnostics:
+  ClangTidy:
+    Add: readability-identifier-naming
+    FastCheckFilter: None
+---
+If:
+  PathExclude: '(include/elt|src|tests|examples)/.*\.(cpp|hpp)'
+Diagnostics:
+  ClangTidy:
+    Remove: readability-identifier-naming

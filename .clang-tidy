@@ -1,0 +1,23 @@
+# Branch line breaks are enforced by .clang-format (AllowShortIfStatementsOnASingleLine).
+# Do not enable readability-braces-around-statements: single-statement branches may omit braces.
+Checks: '-*,readability-identifier-naming'
+HeaderFilterRegex: '(^|[/\\])(include[/\\]elt|src|tests|tools)[/\\]'
+ExcludeHeaderFilterRegex: '(^|[/\\])(3rdparty|node_modules|build[^/\\]*)[/\\]'
+CheckOptions:
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: lower_case
+  readability-identifier-naming.StructCase: lower_case
+  readability-identifier-naming.EnumCase: lower_case
+  readability-identifier-naming.EnumConstantCase: lower_case
+  readability-identifier-naming.TypedefCase: lower_case
+  readability-identifier-naming.TypeAliasCase: lower_case
+  readability-identifier-naming.FunctionCase: lower_case
+  # Required by the Windows GUI subsystem; not an Elate API.
+  readability-identifier-naming.FunctionIgnoredRegexp: '^WinMain$'
+  readability-identifier-naming.MethodCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.MemberPrefix: '_'
+  readability-identifier-naming.ClassMemberCase: lower_case
+  readability-identifier-naming.ClassMemberPrefix: '_'

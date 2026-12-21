@@ -540,8 +540,15 @@ namespace syle::mach {
                 if (!delivered)
                     ++g_rt.perf.irq_ioapic_fail;
             };
-            g_rt.pc_fw.init({low_bytes, high_bytes, vcpus, nullptr, detail_rt::krnl_host_now_ns, nullptr,
-                             +krnl_ioapic_deliver});
+            g_rt.platform.cpu_count = vcpus;
+            g_rt.pc_fw.init({.platform = g_rt.platform,
+                             .low_ram_bytes = low_bytes,
+                             .high_ram_bytes = high_bytes,
+                             .vcpu_count = vcpus,
+                             .clock_ctx = nullptr,
+                             .now_ns = detail_rt::krnl_host_now_ns,
+                             .irq_ctx = nullptr,
+                             .ioapic_deliver = +krnl_ioapic_deliver});
             if (!g_rt.pc_fw.register_on(g_vmm->bus_devs())) {
                 (void)krnl_bridge_release_all(nullptr);
                 return false;
@@ -618,13 +625,17 @@ namespace syle::mach {
             for (unsigned k = 0u; k < 8u; ++k)
                 g_rt.fw_cfg_ram_size_le[k] = static_cast<uint8_t>((bytes >> (8u * k)) & 0xffu);
             if (g_rt.full_pc_acpi) {
-                if (!syle_acpi_build_full_fwcfg(
-                        vcpus, g_rt.fw_cfg_acpi_tables, sizeof(g_rt.fw_cfg_acpi_tables),
-                        &g_rt.fw_cfg_acpi_tables_size, g_rt.fw_cfg_acpi_loader, sizeof(g_rt.fw_cfg_acpi_loader),
-                        g_rt.fw_cfg_acpi_dir, sizeof(g_rt.fw_cfg_acpi_dir))) {
+                syle::vm_devices::acpi_table_layout layout{};
+                if (!syle::vm_devices::acpi_builder::build_full_tables(
+                        g_rt.platform, g_rt.fw_cfg_acpi_tables, sizeof(g_rt.fw_cfg_acpi_tables), layout) ||
+                    !syle::vm_devices::acpi_builder::build_loader(
+                        layout, g_rt.fw_cfg_acpi_loader, sizeof(g_rt.fw_cfg_acpi_loader)) ||
+                    !syle::vm_devices::acpi_builder::build_directory(
+                        layout.total_bytes, g_rt.fw_cfg_acpi_dir, sizeof(g_rt.fw_cfg_acpi_dir))) {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
+                g_rt.fw_cfg_acpi_tables_size = layout.total_bytes;
                 g_rt.fw_cfg_acpi_ready = true;
             } else if (vcpus > 1u) {
                 if (!detail_rt::build_minimal_smp_fwcfg(vcpus)) {

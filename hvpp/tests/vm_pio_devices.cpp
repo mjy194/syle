@@ -143,45 +143,163 @@ namespace {
         syle::bus b{};
         syle::vm_devices::pc_firmware firmware{};
         hpet_irq_ctx irq{};
-        firmware.init({.vcpu_count = 1u, .clock_ctx = &irq, .now_ns = hpet_now,
+        constexpr uint64_t ioapic_base = UINT64_C(0xfec10000);
+        constexpr uint64_t hpet_base = UINT64_C(0xfed10000);
+        syle::vm_devices::plat_conf platform{};
+        platform.ioapic_base = ioapic_base;
+        platform.hpet_base = hpet_base;
+        platform.ioapic_id = 2u;
+        platform.hpet_period_fs = UINT64_C(50000000);
+        platform.hpet_capabilities = UINT64_C(0x80860202);
+        firmware.init({.platform = platform, .vcpu_count = 1u, .clock_ctx = &irq, .now_ns = hpet_now,
                        .irq_ctx = &irq, .ioapic_deliver = hpet_deliver});
         assert(firmware.register_on(b));
 
-        uint64_t value = 0x16u;
-        assert(b.mmio_tx(UINT64_C(0xfec00000), 4u, true, value) == syle::io_status::ok);
+        uint64_t value = 0u;
+        assert(b.mmio_tx(ioapic_base + 0x10u, 4u, false, value) == syle::io_status::ok);
+        assert(value == UINT64_C(0x02000000));
+
+        value = 0x16u;
+        assert(b.mmio_tx(ioapic_base, 4u, true, value) == syle::io_status::ok);
         value = 0x40u;
-        assert(b.mmio_tx(UINT64_C(0xfec00010), 4u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(ioapic_base + 0x10u, 4u, true, value) == syle::io_status::ok);
         value = 0x17u;
-        assert(b.mmio_tx(UINT64_C(0xfec00000), 4u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(ioapic_base, 4u, true, value) == syle::io_status::ok);
         value = 0u;
-        assert(b.mmio_tx(UINT64_C(0xfec00010), 4u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(ioapic_base + 0x10u, 4u, true, value) == syle::io_status::ok);
 
         value = 0u;
-        assert(b.mmio_tx(UINT64_C(0xfed00000), 4u, false, value) == syle::io_status::ok);
-        assert(value == UINT64_C(0x80860201));
+        assert(b.mmio_tx(hpet_base, 4u, false, value) == syle::io_status::ok);
+        assert(value == platform.hpet_capabilities);
+        assert(b.mmio_tx(hpet_base, 8u, false, value) == syle::io_status::ok);
+        assert(value == ((platform.hpet_period_fs << 32u) | platform.hpet_capabilities));
         value = 1u;
-        assert(b.mmio_tx(UINT64_C(0xfed00010), 4u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(hpet_base + 0x10u, 4u, true, value) == syle::io_status::ok);
         value = 6u; /* INT_ENB_CNF | level-triggered (W1C status latches in level mode per HPET 2.3.5) */
-        assert(b.mmio_tx(UINT64_C(0xfed00100), 4u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(hpet_base + 0x100u, 4u, true, value) == syle::io_status::ok);
         value = 1000u;
-        assert(b.mmio_tx(UINT64_C(0xfed00108), 4u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(hpet_base + 0x108u, 4u, true, value) == syle::io_status::ok);
 
         irq.now_ns = 100000u;
         firmware.poll_hpet();
         assert(irq.deliveries == 1u && irq.pin == 3u && irq.vec == 0x40u && !irq.logical);
         assert(firmware.hpet_expirations() == 1u && firmware.hpet_status_clears() == 0u);
         value = 0u;
-        assert(b.mmio_tx(UINT64_C(0xfed00020), 8u, false, value) == syle::io_status::ok && value == 1u);
+        assert(b.mmio_tx(hpet_base + 0x20u, 8u, false, value) == syle::io_status::ok && value == 1u);
         assert(firmware.hpet_status_reads() == 1u && firmware.hpet_status_writes() == 0u);
 
         firmware.poll_hpet();
         assert(irq.deliveries == 1u);
         value = 1u;
-        assert(b.mmio_tx(UINT64_C(0xfed00020), 8u, true, value) == syle::io_status::ok);
+        assert(b.mmio_tx(hpet_base + 0x20u, 8u, true, value) == syle::io_status::ok);
         assert(firmware.hpet_status_clears() == 1u && firmware.hpet_status_writes() == 1u);
         value = 0u;
-        assert(b.mmio_tx(UINT64_C(0xfed00020), 8u, false, value) == syle::io_status::ok && value == 0u);
+        assert(b.mmio_tx(hpet_base + 0x20u, 8u, false, value) == syle::io_status::ok && value == 0u);
         firmware.unregister_from(b);
+    }
+
+    void test_invalid_platform_irq_routes_are_rejected() {
+        syle::bus b{};
+        syle::vm_devices::pc_firmware firmware{};
+        syle::vm_devices::plat_conf platform{};
+        platform.hpet_timer0_irq = 32u;
+        firmware.init({.platform = platform});
+        assert(!firmware.register_on(b));
+
+        platform.hpet_timer0_irq = static_cast<uint8_t>(platform.ioapic_pin_count);
+        firmware.init({.platform = platform});
+        assert(!firmware.register_on(b));
+
+        platform = {};
+        platform.pm1a_evt_blk = 0x10000u;
+        assert(!platform.valid());
+        firmware.init({.platform = platform});
+        assert(!firmware.register_on(b));
+
+        platform = {};
+        platform.pm1a_evt_blk = 0xfffeu; // Start is in range, but the four-byte block wraps.
+        assert(!platform.valid());
+
+        platform = {};
+        platform.pm1a_cnt_blk = 0xffffu; // Two-byte block wraps.
+        assert(!platform.valid());
+
+        platform = {};
+        platform.pm_tmr_blk = 0xffffu; // Four-byte block wraps.
+        assert(!platform.valid());
+
+        platform = {};
+        platform.sci_irq = 256u;
+        assert(!platform.valid());
+
+        platform = {};
+        platform.sci_irq = static_cast<uint16_t>(platform.ioapic_pin_count);
+        assert(!platform.valid());
+
+        platform = {};
+        platform.pit_gsi = static_cast<uint8_t>(platform.ioapic_pin_count);
+        assert(!platform.valid());
+
+        platform = {};
+        platform.ioapic_base = UINT64_MAX - 0xfffu;
+        assert(!platform.valid());
+        platform = {};
+        platform.ioapic_base += 1u;
+        assert(!platform.valid());
+        platform = {};
+        platform.ioapic_base = UINT64_C(0x100000000);
+        assert(!platform.valid());
+        platform = {};
+        platform.hpet_base = platform.ioapic_base;
+        assert(!platform.valid());
+        platform = {};
+        platform.lapic_base = platform.ioapic_base;
+        assert(!platform.valid());
+        platform = {};
+        platform.lapic_base = platform.hpet_base;
+        assert(!platform.valid());
+
+        platform = {};
+        platform.pm1a_evt_blk = 0x20u;
+        assert(!platform.valid()); // Conflicts with the master PIC.
+        platform = {};
+        platform.pm1a_evt_blk = platform.pm1a_cnt_blk;
+        assert(!platform.valid()); // PM blocks overlap each other.
+    }
+
+    void test_firmware_rejects_duplicate_registration_and_init() {
+        syle::bus b{};
+        syle::vm_devices::pc_firmware firmware{};
+        firmware.init({});
+        assert(firmware.register_on(b));
+        assert(!firmware.register_on(b));
+
+        syle::vm_devices::pc_firmware::config changed{};
+        changed.platform.ioapic_base = UINT64_C(0xfec10000);
+        firmware.init(changed); // Must not replace the active registration's platform.
+        firmware.unregister_from(b);
+
+        uint64_t value = 0u;
+        assert(b.mmio_tx(UINT64_C(0xfec00000), 4u, false, value) == syle::io_status::rejected);
+        assert(b.mmio_tx(UINT64_C(0xfec10000), 4u, false, value) == syle::io_status::rejected);
+    }
+
+    void test_unregister_failure_retains_registration_state() {
+        syle::bus owner{};
+        syle::bus other{};
+        syle::vm_devices::pc_firmware firmware{};
+        firmware.init({});
+        assert(firmware.register_on(owner));
+
+        firmware.unregister_from(other); // Wrong bus cannot retire owner registrations.
+        assert(!firmware.register_on(other));
+        uint64_t value = 0u;
+        assert(owner.mmio_tx(UINT64_C(0xfec00000), 4u, false, value) == syle::io_status::ok);
+
+        firmware.unregister_from(owner);
+        assert(owner.mmio_tx(UINT64_C(0xfec00000), 4u, false, value) == syle::io_status::rejected);
+        assert(firmware.register_on(other));
+        firmware.unregister_from(other);
     }
 
     void test_uart_runtime_irq_retry_contract() {
@@ -294,6 +412,9 @@ int main() {
     test_uart_staged_publish_and_rollback();
     test_pc_firmware_reset_port();
     test_hpet_interrupt_status_is_w1c_and_latched();
+    test_invalid_platform_irq_routes_are_rejected();
+    test_firmware_rejects_duplicate_registration_and_init();
+    test_unregister_failure_retains_registration_state();
     test_uart_runtime_irq_retry_contract();
     test_vlapic_tpr_threshold_and_logical_ppr_routing();
     std::puts("vm_pio_devices: PASS");

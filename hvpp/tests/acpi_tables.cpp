@@ -11,7 +11,6 @@ namespace {
                (static_cast<uint32_t>(p[2]) << 16u) |
                (static_cast<uint32_t>(p[3]) << 24u);
     }
-
     uint8_t checksum(const uint8_t *p, uint32_t n) {
         uint8_t sum = 0u;
         for (uint32_t i = 0u; i < n; ++i)
@@ -49,6 +48,17 @@ assert(hpet[44] == 0u && hpet[45] == 0u && hpet[46] == 0xd0u && hpet[47] == 0xfe
     assert(checksum(tables + dsdt_offset, dsdt_size) == 0u);
     assert(checksum(hpet, 56u) == 0u);
     assert(tables_size > hpet_offset + 56u);
+
+    syle::vm_devices::plat_conf custom{};
+    custom.hpet_period_fs = UINT64_C(50000000);
+    custom.hpet_capabilities = UINT64_C(0x12345678);
+    syle::vm_devices::acpi_table_layout custom_layout{};
+    assert(syle::vm_devices::acpi_builder::build_full_tables(custom, tables, sizeof tables, custom_layout));
+    const uint8_t *custom_hpet = tables + custom_layout.hpet_offset;
+    assert(le32(custom_hpet + 36u) == static_cast<uint32_t>(custom.hpet_capabilities));
+
+    custom.hpet_period_fs = UINT64_C(0x100000000);
+    assert(!custom.valid());
 
     std::puts("acpi_tables: valid DSDT checksum and HPET GAS PASS");
     return 0;

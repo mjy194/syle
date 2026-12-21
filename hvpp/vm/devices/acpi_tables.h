@@ -27,6 +27,7 @@ extern "C++" {
 #ifdef __cplusplus
 #include <cstddef>
 #include <cstdint>
+#include "../plat_conf.h"
 
 
 namespace syle::vm_devices {
@@ -42,17 +43,6 @@ namespace syle::vm_devices {
             uint32_t ssdt_offset{};
             uint32_t ssdt_bytes{};
             uint32_t total_bytes{};
-    };
-
-    struct acpi_platform_config {
-            uint32_t cpu_count{1u};
-            uint64_t lapic_base{0xfee00000ULL};
-            uint64_t ioapic_base{0xfec00000ULL};
-            uint64_t hpet_base{0xfed00000ULL};
-            uint32_t pm1a_evt_blk{0xb000u};
-            uint32_t pm1a_cnt_blk{0xb004u};
-            uint32_t pm_tmr_blk{0xb008u};
-            uint16_t sci_irq{9u};
     };
 
     /* Minimal freestanding AML bytecode writer (zero heap, fixed caller buffer). */
@@ -102,7 +92,7 @@ namespace syle::vm_devices {
                                                      uint32_t &out_len) noexcept;
 
             /* Assemble complete [64B ptrs][FACS][DSDT][HPET][FADT][MADT][SSDT] blob. */
-            [[nodiscard]] static bool build_full_tables(const acpi_platform_config &cfg, uint8_t *out_tables,
+            [[nodiscard]] static bool build_full_tables(const plat_conf &cfg, uint8_t *out_tables,
                                                            size_t out_cap, acpi_table_layout &out_layout) noexcept;
 
             /* Emit OVMF etc/table-loader commands and fw_cfg directory. */

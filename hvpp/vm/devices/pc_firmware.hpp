@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "dev_ops.hpp"
+#include "../plat_conf.h"
 
 namespace syle {
     class bus;
@@ -30,6 +31,7 @@ namespace syle::vm_devices {
             static constexpr unsigned kIoapicPins = 24u;
 
             struct config {
+                plat_conf platform{};
                 uint64_t low_ram_bytes{};
                 uint64_t high_ram_bytes{};
                 uint32_t vcpu_count{1u};
@@ -131,6 +133,7 @@ namespace syle::vm_devices {
             static io_status cb_hpet(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept;
 
             uint64_t _low_ram_bytes{};
+            plat_conf _platform{};
             uint64_t _high_ram_bytes{};
             uint32_t _vcpu_count{};
             void *_clock_ctx{};
@@ -138,6 +141,8 @@ namespace syle::vm_devices {
             void *_irq_ctx{};
             ioapic_deliver_fn _ioapic_deliver{};
             uint64_t _origin_ns{};
+            bool _platform_valid{true};
+            bool _initialized{};
 
             pic_chip _pic[2]{};
             pit_channel _pit[3]{};

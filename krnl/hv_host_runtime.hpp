@@ -152,6 +152,7 @@ namespace syle::mach::detail_rt {
         bool high_mapped{};
         bool fw_mapped{};
         bool vars_mapped{};
+        syle::vm_devices::plat_conf platform{};
         syle::vm_devices::pc_firmware pc_fw{};
         bool pc_fw_registered{};
         struct vrt virtio_disk{};

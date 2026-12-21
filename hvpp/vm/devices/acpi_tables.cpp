@@ -408,9 +408,9 @@ namespace syle::vm_devices {
         return true;
     }
 
-    bool acpi_builder::build_full_tables(const acpi_platform_config &cfg, uint8_t *out_tables, size_t out_cap,
+    bool acpi_builder::build_full_tables(const plat_conf &cfg, uint8_t *out_tables, size_t out_cap,
                                             acpi_table_layout &out_layout) noexcept {
-        if (!out_tables || cfg.cpu_count == 0u || cfg.cpu_count > kMaxCpus || out_cap < 256u)
+        if (!out_tables || !cfg.valid() || cfg.cpu_count == 0u || cfg.cpu_count > kMaxCpus || out_cap < 256u)
             return false;
 
         constexpr uint32_t kPtrBytes = 64u;
@@ -444,13 +444,15 @@ namespace syle::vm_devices {
         uint8_t *hpet = out_tables + hpet_off;
         zero_bytes(hpet, kHpetBytes);
         init_sdt_header(hpet, "HPET", kHpetBytes, 1u, "WINGUEST");
-        put_le32(hpet + 36, 0x80860201u);
+        /* ACPI HPET's Event Timer Block ID is a 32-bit field; period_fs is exposed
+         * by the MMIO General Capabilities register, not by this ACPI structure. */
+        put_le32(hpet + 36, static_cast<uint32_t>(cfg.hpet_capabilities));
         hpet[40] = 0u;  // System memory address space
         hpet[41] = 64u; // Register bit width
         hpet[42] = 0u;  // Register bit offset
         hpet[43] = 0u;  // Access size: unspecified
         put_le64(hpet + 44, cfg.hpet_base);
-        put_le16(hpet + 53, 128u);
+        put_le16(hpet + 53, cfg.hpet_minimum_tick);
         hpet[9] = static_cast<uint8_t>(0u - checksum(hpet, kHpetBytes));
 
         // 4. FADT (FACP rev 3)
@@ -495,7 +497,7 @@ namespace syle::vm_devices {
         put_le32(madt + 40, 1u);
         madt[44] = 1u;
         madt[45] = 12u;
-        madt[46] = 0u; // IOAPIC ID must match the guest IOAPIC model.
+        madt[46] = cfg.ioapic_id; // Must match the guest IOAPIC model.
         madt[47] = 0u;
         put_le32(madt + 48, static_cast<uint32_t>(cfg.ioapic_base));
         put_le32(madt + 52, 0u);
@@ -513,7 +515,7 @@ namespace syle::vm_devices {
         iso0[1] = 10u;           // Length
         iso0[2] = 0u;            // Bus: ISA
         iso0[3] = 0u;            // Source: IRQ0
-        put_le32(iso0 + 4, 2u);  // Global System Interrupt: GSI 2
+        put_le32(iso0 + 4, cfg.pit_gsi);
         put_le16(iso0 + 8, 0u);  // Flags: conforms to bus specifications
         madt[9] = static_cast<uint8_t>(0u - checksum(madt, madt_bytes));
 
@@ -613,7 +615,7 @@ extern "C" bool syle_acpi_build_full_fwcfg(uint32_t cpu_count, uint8_t *out_tabl
                                            uint8_t *out_directory, size_t dir_cap) {
     if (!out_tables || !out_tables_size || !out_loader || !out_directory)
         return false;
-    syle::vm_devices::acpi_platform_config cfg{};
+    syle::vm_devices::plat_conf cfg{};
     cfg.cpu_count = cpu_count;
     syle::vm_devices::acpi_table_layout layout{};
     if (!syle::vm_devices::acpi_builder::build_full_tables(cfg, out_tables, tables_cap, layout))
