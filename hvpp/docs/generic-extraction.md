@@ -20,8 +20,8 @@
 | 同文件的 map/alloc | `page_allocator` | 提供物理页分配/映射/WB 回调、物理地址宽度、失败状态及所有权槽 |
 | 同文件的 RAM/flash/MMIO 叶项编码、类型更新 | `hv/ept.hpp` 的 `ept::leaf` | 决定 GPA、权限、缓存类型和页大小；检查硬件能力、停止使用者并完成 INVEPT |
 | `firmware_wbinvd.c/.h` | `vm/vcpu/ext/cache.h/.cpp` | 证明缓存操作的作用域和准入，提供真实维护及指令提交回调 |
-| 先前 `arch/x86/vmx/host.c`、`linux_vcpu_backend.c` | `hv/vmx_session.*`、`hv/vmx_native.*` | 固定 CPU 上的执行排他性及远端清理证明 |
-| 先前两套固件/Linux VMCS 分配流程 | `vmx_session::open/rebind` | 启动侧提供初始字段、EPT 与页面归属查询 |
+| 先前 `arch/x86/vmx/host.c`、`linux_vcpu_backend.c` | `hvpp/hv/vmx/pcpu.cpp`、`hvpp/hv/vmx/hw/vmx_ctx.hpp` | 固定 CPU 上的执行排他性及远端清理证明 |
+| 先前两套固件/Linux VMCS 分配流程 | `pcpu::open_guest_session/rebind_guest` | 启动侧提供初始字段、EPT 与页面归属查询 |
 
 原内存调用点已经使用新 C++ 实现，不保留第二份 hash、物理页分配检查或叶项编码。
 缓存事务的旧 C 源和头已移除，所有调用点引用新的模块头；C 符号继续作为语言边界。

@@ -1,10 +1,10 @@
 #include "pcpu.hpp"
-#include "pcpu_legacy_session.hpp"
-#include "vmx_backend.hpp"
-#include "vmx_probe.hpp"
-#include "hw/locking.hpp"
 
 #include <cstddef>
+
+#include "hw/locking.hpp"
+#include "vmx_backend.hpp"
+#include "vmx_probe.hpp"
 
 extern "C" bool syle_vmx_enter_raw(syle::vmx::native_entry_ctx *ctx) noexcept;
 
@@ -21,8 +21,9 @@ namespace syle::vmx {
 
     pcpu *pcpu::registered(int32_t pcpu_id) noexcept {
         auto *core = pcpu_id < 0 ? nullptr : at(static_cast<uint32_t>(pcpu_id));
-        return core && __atomic_load_n(&core->state, __ATOMIC_ACQUIRE) == kStateRegistered &&
-                       core->transport.session ? core : nullptr;
+        return core && __atomic_load_n(&core->state, __ATOMIC_ACQUIRE) == kStateRegistered && core->transport.session
+                   ? core
+                   : nullptr;
     }
 
     uint64_t pcpu::xstate_cap() const noexcept {
@@ -43,7 +44,7 @@ namespace syle::vmx {
         return status;
     }
 
-    hv_status pcpu::admit_binding(uint64_t required_xstate, lvh_context **pinned) noexcept {
+    hv_status pcpu::admit_binding(uint64_t required_xstate, vmx_session **pinned) noexcept {
         spin_guard lk(g_pcpu_table_lock);
         if (state != kStateRegistered || !transport.session)
             return hv_status::unsupported;
@@ -62,7 +63,7 @@ namespace syle::vmx {
     }
 
     hv_status pcpu::register_transport(const transport_ops &new_transport) noexcept {
-        if (!new_transport.session || !new_transport.ops)
+        if (!new_transport.session)
             return hv_status::invalid_arg;
         spin_guard lk(g_pcpu_table_lock);
         auto &slot = *this;
@@ -97,9 +98,8 @@ namespace syle::vmx {
         return hv_status::ok;
     }
 
-    hv_status pcpu::set_runner(void *run_ctx,
-                                       bool (*vmread)(void *ctx, uint32_t field, uint64_t *out) noexcept,
-                                       bool (*enter)(void *ctx) noexcept) noexcept {
+    hv_status pcpu::set_runner(void *run_ctx, bool (*vmread)(void *ctx, uint32_t field, uint64_t *out) noexcept,
+                               bool (*enter)(void *ctx) noexcept) noexcept {
         spin_guard lk(g_pcpu_table_lock);
         auto &slot = *this;
         if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
@@ -117,29 +117,32 @@ namespace syle::vmx {
 
     hv_status pcpu::enable() noexcept {
         auto &slot = *this;
-        lvh_context *sess_ptr = nullptr;
-        const lvh_ops *ops_ptr = nullptr;
+        vmx_session *sess_ptr = nullptr;
+        const vmx_ops *ops_ptr = nullptr;
         {
             spin_guard lk(g_pcpu_table_lock);
-            if (slot.state != pcpu::kStateRegistered || !slot.transport.session || !slot.transport.ops)
+            if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
                 return hv_status::unsupported;
             if (slot.ctrl_busy != 0u)
                 return hv_status::busy;
             sess_ptr = slot.transport.session;
-            ops_ptr = slot.transport.ops;
+            ops_ptr = &sess_ptr->ops;
             if (sess_ptr->quarantined)
                 return hv_status::invalid_state;
             if (sess_ptr->cpu.active)
                 return hv_status::busy;
             slot.ctrl_busy = 1u;
         }
+
         struct ctrl_busy_guard {
-            pcpu &s;
-            ~ctrl_busy_guard() noexcept {
-                spin_guard lk(g_pcpu_table_lock);
-                s.ctrl_busy = 0u;
-            }
+                pcpu &s;
+
+                ~ctrl_busy_guard() noexcept {
+                    spin_guard lk(g_pcpu_table_lock);
+                    s.ctrl_busy = 0u;
+                }
         } busy_guard{slot};
+
         if (!open_session(*sess_ptr, ops_ptr))
             return sess_ptr->quarantined ? hv_status::invalid_state : hv_status::hw_fault;
         return hv_status::ok;
@@ -147,7 +150,7 @@ namespace syle::vmx {
 
     hv_status pcpu::disable() noexcept {
         auto &slot = *this;
-        lvh_context *sess_ptr = nullptr;
+        vmx_session *sess_ptr = nullptr;
         {
             spin_guard lk(g_pcpu_table_lock);
             if (slot.state != pcpu::kStateRegistered || !slot.transport.session)
@@ -160,13 +163,16 @@ namespace syle::vmx {
                 return hv_status::invalid_state;
             slot.ctrl_busy = 1u;
         }
+
         struct ctrl_busy_guard {
-            pcpu &s;
-            ~ctrl_busy_guard() noexcept {
-                spin_guard lk(g_pcpu_table_lock);
-                s.ctrl_busy = 0u;
-            }
+                pcpu &s;
+
+                ~ctrl_busy_guard() noexcept {
+                    spin_guard lk(g_pcpu_table_lock);
+                    s.ctrl_busy = 0u;
+                }
         } busy_guard{slot};
+
         if (!close_session(*sess_ptr))
             return hv_status::hw_fault;
         return hv_status::ok;
@@ -191,21 +197,20 @@ namespace syle::vmx {
         return unregister_transport();
     }
 
-
-    bool pcpu::can_clear_vmcs(const lvh_context &state) noexcept {
-        return state.owner.vmclear != nullptr;
+    bool pcpu::can_clear_vmcs(const vmx_session &state) noexcept {
+        return state.ops.vmclear != nullptr;
     }
 
-    bool pcpu::can_stage_vmcs(const lvh_context &state) noexcept {
-        return can_clear_vmcs(state) && state.owner.vmptrld != nullptr;
+    bool pcpu::can_stage_vmcs(const vmx_session &state) noexcept {
+        return can_clear_vmcs(state) && state.ops.vmptrld != nullptr;
     }
 
     void pcpu::invalidate_current() const noexcept {
         __atomic_add_fetch(&_load_id, 1u, __ATOMIC_RELAXED);
     }
 
-    bool pcpu::clear_vmcs(const pcpu *core, lvh_context &state, uint64_t pa) noexcept {
-        const auto &ops = state.owner;
+    bool pcpu::clear_vmcs(const pcpu *core, vmx_session &state, uint64_t pa) noexcept {
+        const auto &ops = state.ops;
         if (!ops.vmclear)
             return false;
         if (core)
@@ -213,8 +218,8 @@ namespace syle::vmx {
         return ops.vmclear(ops.context, pa);
     }
 
-    bool pcpu::select_vmcs(const pcpu *core, lvh_context &state, uint64_t pa) noexcept {
-        const auto &ops = state.owner;
+    bool pcpu::select_vmcs(const pcpu *core, vmx_session &state, uint64_t pa) noexcept {
+        const auto &ops = state.ops;
         if (!ops.vmptrld)
             return false;
         if (core)
@@ -223,8 +228,7 @@ namespace syle::vmx {
     }
 
     uint64_t pcpu::selected_vmcs_for_sync() const noexcept {
-        return transport.current_vmcs && transport.run_ctx
-            ? transport.current_vmcs(transport.run_ctx) : 0u;
+        return transport.current_vmcs && transport.run_ctx ? transport.current_vmcs(transport.run_ctx) : 0u;
     }
 
     bool pcpu::switch_vmcs(uint64_t from_pa, uint64_t to_pa) const noexcept {
@@ -257,7 +261,7 @@ namespace syle::vmx {
                 return hv_status::unsupported;
             changed = transport.switch_vmcs(transport.run_ctx, active_pa, target_pa);
         } else {
-            const auto &ops = transport.session->owner;
+            const auto &ops = transport.session->ops;
             if (!ops.vmptrld)
                 return hv_status::unsupported;
             changed = ops.vmptrld(ops.context, target_pa);
@@ -284,17 +288,25 @@ namespace syle::vmx {
         constexpr uint32_t kNativeVmfail = 0u;
         constexpr uint32_t kNativeSetupFail = 2u;
 
-        bool vmcs_write(const lvh_ops &ops, uint32_t field, uint64_t val) noexcept {
+        bool vmcs_write(const vmx_ops &ops, uint32_t field, uint64_t val) noexcept {
             return ops.vmwrite && ops.vmwrite(ops.context, field, val);
         }
 
         uint32_t encode_entry_intr_info(const hv_event &ev) noexcept {
             uint32_t intr_type = 0u;
             switch (ev.type) {
-                case event_type::ext_irq: intr_type = 0u; break;
-                case event_type::nmi: intr_type = 2u; break;
-                case event_type::hw_exception: intr_type = 3u; break;
-                case event_type::sw_interrupt: intr_type = 4u; break;
+                case event_type::ext_irq:
+                    intr_type = 0u;
+                    break;
+                case event_type::nmi:
+                    intr_type = 2u;
+                    break;
+                case event_type::hw_exception:
+                    intr_type = 3u;
+                    break;
+                case event_type::sw_interrupt:
+                    intr_type = 4u;
+                    break;
             }
             uint32_t info = (UINT32_C(1) << 31) | (intr_type << 8) | ev.vector;
             if (ev.has_error_code)
@@ -304,7 +316,7 @@ namespace syle::vmx {
 
     }  // namespace
 
-    bool pcpu::put_event(const lvh_ops &ops, const hv_event &ev) noexcept {
+    bool pcpu::put_event(const vmx_ops &ops, const hv_event &ev) noexcept {
         if (!vmcs_write(ops, kVmcsEntryIntrInfo, encode_entry_intr_info(ev)))
             return false;
         if (ev.has_error_code && !vmcs_write(ops, kVmcsEntryErrCode, ev.error_code))
@@ -315,13 +327,11 @@ namespace syle::vmx {
     }
 
     bool pcpu::is_current(const vmcs_ref &ref) const noexcept {
-        return ref.core == this && ref.pa != 0u &&
-               ref.load_id == __atomic_load_n(&_load_id, __ATOMIC_RELAXED);
+        return ref.core == this && ref.pa != 0u && ref.load_id == __atomic_load_n(&_load_id, __ATOMIC_RELAXED);
     }
 
     bool pcpu::prepare(vmcs_ref &ref, const hv_event *event) const noexcept {
-        if (!is_current(ref) || !transport.session ||
-            (event && !put_event(transport.session->owner, *event))) {
+        if (!is_current(ref) || !transport.session || (event && !put_event(transport.session->ops, *event))) {
             ref.reset();
             return false;
         }
@@ -331,7 +341,7 @@ namespace syle::vmx {
 
     pcpu::entry_ret pcpu::enter(vmcs_ref &ref, void *native, bool (*override_enter)(void *)) const noexcept {
         const bool ready = is_current(ref) && ref.prepared;
-        ref.reset(); // Current proof can never carry over to another turn.
+        ref.reset();  // Current proof can never carry over to another turn.
         if (!ready)
             return entry_ret::host_setup;
         if (override_enter && native)
@@ -343,8 +353,7 @@ namespace syle::vmx {
         // Only the production transport owns this frame format. Seed its
         // status before the call: the native wrapper can reject before the
         // assembly starts, when a previous turn's status is not evidence.
-        auto *frame = _opened && transport.session == &_session
-            ? static_cast<native_entry_ctx *>(native) : nullptr;
+        auto *frame = _opened && transport.session == &_session ? static_cast<native_entry_ctx *>(native) : nullptr;
         if (frame)
             frame->status = kNativeSetupFail;
         if (transport.enter_native(native))
@@ -371,8 +380,7 @@ namespace syle::vmx {
 
     bool pcpu::read_exit_fields(exit_fields &out) const noexcept {
         out = {};
-        if (!transport.vmread ||
-            !transport.vmread(transport.run_ctx, kVmcsExitQual, &out.qual) ||
+        if (!transport.vmread || !transport.vmread(transport.run_ctx, kVmcsExitQual, &out.qual) ||
             !transport.vmread(transport.run_ctx, kVmcsExitInsnLen, &out.insn_len))
             return false;
         out.valid = kHvExitValidQual | kHvExitValidInsnLen;
@@ -401,8 +409,8 @@ namespace syle::vmx {
     }
 
     hv_status backend::set_pcpu_runner(uint32_t id, void *run_ctx,
-                                        bool (*vmread)(void *, uint32_t, uint64_t *) noexcept,
-                                        bool (*enter)(void *) noexcept) noexcept {
+                                       bool (*vmread)(void *, uint32_t, uint64_t *) noexcept,
+                                       bool (*enter)(void *) noexcept) noexcept {
         auto *core = pcpu::at(id);
         return core ? core->set_runner(run_ctx, vmread, enter) : hv_status::invalid_arg;
     }
@@ -426,7 +434,6 @@ namespace syle::vmx {
         auto *core = pcpu::at(id);
         return core ? core->close_registered() : hv_status::invalid_arg;
     }
-
 
     static_assert(offsetof(native_entry_ctx, gpr) == 0u, "vmx_entry.S gpr offset mismatch");
     static_assert(offsetof(native_entry_ctx, cr2) == 120u, "vmx_entry.S cr2 offset mismatch");
@@ -503,7 +510,7 @@ namespace syle::vmx {
             return true;
         }
 
-        bool hw_capture(void *, lvh_host *h) noexcept {
+        bool hw_capture(void *, vmx_host *h) noexcept {
             if (!h || !in_ring0_cli())
                 return false;
             *h = {};
@@ -616,10 +623,12 @@ namespace syle::vmx {
         bool hw_invept(void *, uint64_t eptp) noexcept {
             if (!in_ring0_cli())
                 return false;
+
             struct {
                     uint64_t eptp;
                     uint64_t reserved;
             } desc{eptp, 0u};
+
             const uint64_t type = eptp ? 1u : 2u;
             uint8_t err = 0;
             __asm__ volatile("invept %2,%1; setbe %0" : "=rm"(err) : "r"(type), "m"(desc) : "cc", "memory");
@@ -693,10 +702,9 @@ namespace syle::vmx {
             return syle_vmx_enter_raw(static_cast<native_entry_ctx *>(native_ctx));
         }
 
-
     }  // namespace
 
-    hv_status pcpu::open_native(uint32_t pcpu_id, const sg_memory_ops &mem_ops) noexcept {
+    hv_status pcpu::open_native(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept {
         if (at(pcpu_id) != this)
             return hv_status::invalid_arg;
         if (_opened)
@@ -710,23 +718,22 @@ namespace syle::vmx {
         _session = {};
         _current_vmcs = 0u;
 
-        _ops = {};
-        _ops.context = &_current_vmcs;
-        _ops.memory = mem_ops;
-        _ops.physical_bits = phys_bits;
-        _ops.intel_vmx = true;
-        _ops.capture = &hw_capture;
-        _ops.read_msr = &hw_read_msr;
-        _ops.vmxon = &hw_vmxon;
-        _ops.vmclear = &hw_vmclear;
-        _ops.vmptrld = &hw_vmptrld;
-        _ops.vmwrite = &hw_vmwrite;
-        _ops.invept = &hw_invept;
-        _ops.vmxoff = &hw_vmxoff;
+        _session.ops = {};
+        _session.ops.context = &_current_vmcs;
+        _session.memory = mem_ops;
+        _session.ops.physical_bits = phys_bits;
+        _session.ops.intel_vmx = true;
+        _session.ops.capture = &hw_capture;
+        _session.ops.read_msr = &hw_read_msr;
+        _session.ops.vmxon = &hw_vmxon;
+        _session.ops.vmclear = &hw_vmclear;
+        _session.ops.vmptrld = &hw_vmptrld;
+        _session.ops.vmwrite = &hw_vmwrite;
+        _session.ops.invept = &hw_invept;
+        _session.ops.vmxoff = &hw_vmxoff;
 
         transport_ops tr{};
         tr.session = &_session;
-        tr.ops = &_ops;
         tr.run_ctx = &_current_vmcs;
         tr.vmread = &hw_vmread;
         tr.enter = nullptr;
@@ -786,13 +793,11 @@ namespace syle::vmx {
         return hw_invept(nullptr, eptp);
     }
 
-    hv_status backend::open_native_pcpu(uint32_t pcpu_id, const native_mem_ops &mem_ops) noexcept {
+    hv_status backend::open_native_pcpu(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept {
         auto *np = pcpu::at(pcpu_id);
         if (!np)
             return hv_status::invalid_arg;
-        const sg_memory_ops sg_ops{
-            mem_ops.context, mem_ops.alloc_page, mem_ops.free_page, mem_ops.map_page, mem_ops.map_page_rw};
-        return np->native_active() ? hv_status::ok : np->open_native(pcpu_id, sg_ops);
+        return np->native_active() ? hv_status::ok : np->open_native(pcpu_id, mem_ops);
     }
 
     hv_status backend::close_native_pcpu(uint32_t pcpu_id) noexcept {
@@ -810,7 +815,6 @@ namespace syle::vmx {
         return (!np || !np->native_active()) ? true : np->invept(eptp);
     }
 
-
 }  // namespace syle::vmx
 
 // Pinned hardware session and retained C entry points.
@@ -823,28 +827,28 @@ static bool fixed(uint64_t v, uint64_t lo, uint64_t hi) {
     return (v & lo) == lo && !(v & ~hi);
 }
 
-static bool rd(struct lvh_context *c, uint32_t n, uint64_t *v) {
-    return c->owner.read_msr(c->owner.context, n, v);
+static bool rd(struct vmx_session *c, uint32_t n, uint64_t *v) {
+    return c->ops.read_msr(c->ops.context, n, v);
 }
 
-bool syle::vmx::pcpu::open_session(lvh_context &state, const lvh_ops *o) noexcept {
+bool syle::vmx::pcpu::open_session(vmx_session &state, const vmx_ops *o) noexcept {
     auto *c = &state;
     if (!c || !o || !o->intel_vmx || o->physical_bits < 32 || o->physical_bits > 52 || !o->capture || !o->read_msr ||
-        !o->vmxon || !o->vmclear || !o->vmptrld || !o->vmwrite || !o->invept || !o->vmxoff || !o->memory.allocate ||
-        !o->memory.release || !o->memory.map || !o->memory.writeback || c->quarantined || c->ready || c->cpu.active ||
+        !o->vmxon || !o->vmclear || !o->vmptrld || !o->vmwrite || !o->invept || !o->vmxoff || !c->memory.allocate ||
+        !c->memory.release || !c->memory.map || !c->memory.writeback || c->quarantined || c->ready || c->cpu.active ||
         c->cpu.page || c->vmcs.page)
         return false;
-    c->owner = *o;
+    c->ops = *o;
     c->vmcs = vmx_vmcs_resource{0, 0, true, false};
     if (!vmx_host_read_caps(c) || !vmx_host_capture(c))
         return false;
-    c->cpu.page = o->memory.allocate(o->memory.context);
-    if (!vmx_region_initialize(c->cpu.page, c->basic, c->caps.physical_bits, &c->owner.memory))
+    c->cpu.page = c->memory.allocate(c->memory.context);
+    if (!vmx_region_initialize(c->cpu.page, c->basic, c->caps.physical_bits, &c->memory))
         return false;
-    return vmx_cpu_enable(&c->cpu, &c->owner);
+    return vmx_cpu_enable(&c->cpu, &c->ops);
 }
 
-bool vmx_cpu_enable(struct vmx_cpu_resource *cpu, const struct lvh_ops *ops) {
+bool vmx_cpu_enable(struct vmx_cpu_resource *cpu, const struct vmx_ops *ops) {
     if (!cpu || !ops || !ops->vmxon || !cpu->page || cpu->active)
         return false;
     if (!ops->vmxon(ops->context, cpu->page))
@@ -853,13 +857,13 @@ bool vmx_cpu_enable(struct vmx_cpu_resource *cpu, const struct lvh_ops *ops) {
     return true;
 }
 
-bool vmx_vmcs_select(const struct vmx_cpu_resource *cpu, struct vmx_vmcs_resource *vmcs, const struct lvh_ops *ops) {
+bool vmx_vmcs_select(const struct vmx_cpu_resource *cpu, struct vmx_vmcs_resource *vmcs, const struct vmx_ops *ops) {
     if (!cpu || !cpu->active || !vmcs || !vmcs->page || vmcs->detached || !ops || !ops->vmclear || !ops->vmptrld)
         return false;
     return ops->vmclear(ops->context, vmcs->page) && ops->vmptrld(ops->context, vmcs->page);
 }
 
-bool vmx_host_read_caps(struct lvh_context *c) {
+bool vmx_host_read_caps(struct vmx_session *c) {
     uint64_t feature, misc;
     struct lvp_caps *p = &c->caps;
     if (!rd(c, 0x3a, &feature) || (feature & 5) != 5 || !rd(c, 0x480, &c->basic))
@@ -874,15 +878,15 @@ bool vmx_host_read_caps(struct lvh_context *c) {
         !rd(c, 0x485, &misc) || !rd(c, 0x486, &p->cr0_fixed0) || !rd(c, 0x487, &p->cr0_fixed1) ||
         !rd(c, 0x488, &p->cr4_fixed0) || !rd(c, 0x489, &p->cr4_fixed1))
         return false;
-    p->physical_bits = c->owner.physical_bits;
+    p->physical_bits = c->ops.physical_bits;
     p->timer_shift = misc & 31;
     p->want_wbinvd = true;
     return true;
 }
 
-bool vmx_host_capture(struct lvh_context *c) {
-    struct lvh_host *h = &c->host;
-    if (!c->owner.capture(c->owner.context, h))
+bool vmx_host_capture(struct vmx_session *c) {
+    struct vmx_host *h = &c->host;
+    if (!c->ops.capture(c->ops.context, h))
         return false;
     uint64_t sc;
     if (!rd(c, 0x277, &h->pat) || !rd(c, 0xc0000080, &h->efer) || !rd(c, 0xc0000100, &h->fs_base) ||
@@ -918,7 +922,7 @@ bool vmx_host_capture(struct lvh_context *c) {
     return true;
 }
 
-bool vmx_region_initialize(uint64_t page, uint64_t basic, unsigned physical_bits, const struct sg_memory_ops *o) {
+bool vmx_region_initialize(uint64_t page, uint64_t basic, unsigned physical_bits, const struct vmx_memory_ops *o) {
     if (!o || !o->writeback || !o->map || physical_bits < 32 || physical_bits > 52)
         return false;
     unsigned bits = (basic & (UINT64_C(1) << 48)) ? 32 : physical_bits;
@@ -935,7 +939,7 @@ bool vmx_region_initialize(uint64_t page, uint64_t basic, unsigned physical_bits
     return true;
 }
 
-bool syle::vmx::pcpu::detach_session_vmcs(lvh_context &state) noexcept {
+bool syle::vmx::pcpu::detach_session_vmcs(vmx_session &state) noexcept {
     auto *c = &state;
     if (!c)
         return false;
@@ -946,15 +950,15 @@ bool syle::vmx::pcpu::detach_session_vmcs(lvh_context &state) noexcept {
         return true;
     if (!c->vmcs.page)
         return false;
-    if (!c->owner.vmclear(c->owner.context, c->vmcs.page))
+    if (!c->ops.vmclear(c->ops.context, c->vmcs.page))
         return false;
-    if (!c->owner.invept(c->owner.context, c->vmcs.eptp))
+    if (!c->ops.invept(c->ops.context, c->vmcs.eptp))
         return false;
     c->vmcs.detached = true;
     return true;
 }
 
-bool syle::vmx::pcpu::release_session_vmcs(lvh_context &state) noexcept {
+bool syle::vmx::pcpu::release_session_vmcs(vmx_session &state) noexcept {
     auto *c = &state;
     if (!detach_session_vmcs(state))
         return false;
@@ -965,14 +969,14 @@ bool syle::vmx::pcpu::release_session_vmcs(lvh_context &state) noexcept {
         c->vmcs.borrowed = false;
         return true;
     }
-    struct sg_memory_ops *o = &c->owner.memory;
+    struct vmx_memory_ops *o = &c->memory;
     if (!o->release || !o->release(o->context, c->vmcs.page))
         return false;
     c->vmcs.page = 0;
     return true;
 }
 
-bool syle::vmx::pcpu::quiesce_session(lvh_context &state) noexcept {
+bool syle::vmx::pcpu::quiesce_session(vmx_session &state) noexcept {
     auto *c = &state;
     if (!c)
         return false;
@@ -982,14 +986,14 @@ bool syle::vmx::pcpu::quiesce_session(lvh_context &state) noexcept {
     if (c->cpu.active) {
         if (!detach_session_vmcs(state))
             return false;
-        if (!c->owner.vmxoff(c->owner.context))
+        if (!c->ops.vmxoff(c->ops.context))
             return false;
         c->cpu.active = false;
     }
     return true;
 }
 
-bool syle::vmx::pcpu::close_session(lvh_context &state, bool (*barrier)(void *), void *ctx) noexcept {
+bool syle::vmx::pcpu::close_session(vmx_session &state, bool (*barrier)(void *), void *ctx) noexcept {
     auto *c = &state;
     if (!quiesce_session(state))
         return false;
@@ -999,7 +1003,7 @@ bool syle::vmx::pcpu::close_session(lvh_context &state, bool (*barrier)(void *),
     if (barrier && !barrier(ctx))
         return false;
     bool ok = true;
-    struct sg_memory_ops *o = &c->owner.memory;
+    struct vmx_memory_ops *o = &c->memory;
     if (c->vmcs.page) {
         if (c->vmcs.borrowed) {
             c->vmcs.page = 0;
@@ -1018,25 +1022,17 @@ bool syle::vmx::pcpu::close_session(lvh_context &state, bool (*barrier)(void *),
     return ok;
 }
 
-bool lvh_close(struct lvh_context *c) {
-    return c && syle::vmx::pcpu_legacy_session::close(*c);
-}
-
-bool lvh_close_with_barrier(struct lvh_context *c, bool (*barrier)(void *), void *ctx) {
-    return c && barrier && syle::vmx::pcpu_legacy_session::close(*c, barrier, ctx);
-}
-
-bool vmx_vmcs_program_guest(struct lvh_context *c) {
-    const struct lvh_ops *o = &c->owner;
+bool vmx_vmcs_program_guest(struct vmx_session *c) {
+    const struct vmx_ops *o = &c->ops;
     for (unsigned i = 0; i < c->plan.count; i++)
         if (!o->vmwrite(o->context, c->plan.fields[i].encoding, c->plan.fields[i].value))
             return false;
     return true;
 }
 
-bool vmx_host_program_return(struct lvh_context *c, uint64_t rsp, uint64_t rip) {
-    const struct lvh_ops *o = &c->owner;
-    struct lvh_host *h = &c->host;
+bool vmx_host_program_return(struct vmx_session *c, uint64_t rsp, uint64_t rip) {
+    const struct vmx_ops *o = &c->ops;
+    struct vmx_host *h = &c->host;
 #define W(k, v)                                \
     do {                                       \
         if (!o->vmwrite(o->context, (k), (v))) \
@@ -1068,28 +1064,11 @@ bool vmx_host_program_return(struct lvh_context *c, uint64_t rsp, uint64_t rip) 
     return true;
 }
 
-// C callers use the same implementation and authoritative resource record.
-bool lvh_open_cpu(lvh_context *c, const lvh_ops *o) {
-    return c && syle::vmx::pcpu_legacy_session::open(*c, o);
-}
-
-bool lvh_detach_vmcs(lvh_context *c) {
-    return c && syle::vmx::pcpu_legacy_session::detach_vmcs(*c);
-}
-
-bool lvh_release_vmcs(lvh_context *c) {
-    return c && syle::vmx::pcpu_legacy_session::release_vmcs(*c);
-}
-
-bool lvh_quiesce(lvh_context *c) {
-    return c && syle::vmx::pcpu_legacy_session::quiesce(*c);
-}
-
 namespace {
-    bool binding_ops(const lvh_ops *o, sg_allocate_role_fn allocate) {
+    bool binding_ops(const vmx_ops *o, const vmx_memory_ops &memory, vmx_role_allocate_fn allocate) {
         return o && o->intel_vmx && o->physical_bits >= 32 && o->physical_bits <= 52 && o->capture && o->read_msr &&
                o->vmxon && o->vmclear && o->vmptrld && o->vmwrite && o->invept && o->vmxoff &&
-               (allocate || o->memory.allocate) && o->memory.release && o->memory.map && o->memory.writeback;
+               (allocate || memory.allocate) && memory.release && memory.map && memory.writeback;
     }
 
     bool binding_input(const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip) {
@@ -1098,10 +1077,10 @@ namespace {
     }
 }  // namespace
 
-bool syle::vmx::pcpu::allocate_region(lvh_context &state, const syle::vmx::vmx_guest_binding &guest, uint64_t &page, sg_memory_role role,
-                                        sg_allocate_role_fn allocate) noexcept {
+bool syle::vmx::pcpu::allocate_region(vmx_session &state, const syle::vmx::vmx_guest_binding &guest, uint64_t &page,
+                                      vmx_memory_role role, vmx_role_allocate_fn allocate) noexcept {
     auto &c = state;
-    auto &memory = c.owner.memory;
+    auto &memory = c.memory;
     page = allocate ? allocate(memory.context, role) : memory.allocate(memory.context);
     const uint64_t base = page & ~UINT64_C(4095);
     // Check cross-owner aliases before mapping, clearing or releasing a page.
@@ -1113,14 +1092,14 @@ bool syle::vmx::pcpu::allocate_region(lvh_context &state, const syle::vmx::vmx_g
     return vmx_region_initialize(page, c.basic, c.caps.physical_bits, &memory);
 }
 
-bool syle::vmx::pcpu::open_guest_session(lvh_context &state, const lvh_ops *ops, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
-                             sg_allocate_role_fn allocate) noexcept {
+bool syle::vmx::pcpu::open_guest_session(vmx_session &state, const vmx_ops *ops, const syle::vmx::vmx_guest_binding &guest,
+                                         uint64_t rsp, uint64_t rip, vmx_role_allocate_fn allocate) noexcept {
     auto &c = state;
     c.open_stage = 1;
-    if (!binding_ops(ops, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || c.cpu.active || c.ready ||
+    if (!binding_ops(ops, c.memory, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || c.cpu.active || c.ready ||
         c.cpu.page || c.vmcs.page)
         return false;
-    c.owner = *ops;
+    c.ops = *ops;
     c.vmcs.eptp = guest.eptp;
     c.vmcs.detached = false;
     c.open_stage = 2;
@@ -1133,14 +1112,14 @@ bool syle::vmx::pcpu::open_guest_session(lvh_context &state, const lvh_ops *ops,
     if (!guest.prepare(guest.context, &c.caps, &c.plan) || c.plan.count > LVP_MAX_FIELDS)
         return false;
     c.open_stage = 5;
-    if (!allocate_region(state, guest, c.cpu.page, SG_MEMORY_VMXON, allocate) ||
-        !allocate_region(state, guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
+    if (!allocate_region(state, guest, c.cpu.page, VMX_MEMORY_VMXON, allocate) ||
+        !allocate_region(state, guest, c.vmcs.page, VMX_MEMORY_VMCS, allocate))
         goto fail;
     c.open_stage = 6;
-    if (!vmx_cpu_enable(&c.cpu, &c.owner))
+    if (!vmx_cpu_enable(&c.cpu, &c.ops))
         goto fail;
     c.open_stage = 7;
-    if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.owner))
+    if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.ops))
         goto fail;
     c.open_stage = 8;
     if (!vmx_vmcs_program_guest(&c))
@@ -1156,21 +1135,21 @@ fail:
     return false;
 }
 
-bool syle::vmx::pcpu::refresh_guest_host(lvh_context &state) noexcept {
+bool syle::vmx::pcpu::refresh_guest_host(vmx_session &state) noexcept {
     auto &c = state;
     c.open_stage = 1;
-    if (!binding_ops(&c.owner, nullptr) || c.quarantined || !c.cpu.active || !c.cpu.page || c.ready ||
-        c.vmcs.page || !c.vmcs.detached)
+    if (!binding_ops(&c.ops, c.memory, nullptr) || c.quarantined || !c.cpu.active || !c.cpu.page || c.ready || c.vmcs.page ||
+        !c.vmcs.detached)
         return false;
     c.open_stage = 3;
     return vmx_host_capture(&c);
 }
 
-bool syle::vmx::pcpu::rebind_guest(lvh_context &state, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
-                               sg_allocate_role_fn allocate) noexcept {
+bool syle::vmx::pcpu::rebind_guest(vmx_session &state, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp,
+                                   uint64_t rip, vmx_role_allocate_fn allocate) noexcept {
     auto &c = state;
     c.open_stage = 1;
-    if (!binding_ops(&c.owner, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
+    if (!binding_ops(&c.ops, c.memory, allocate) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
         !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached)
         return false;
     if (guest.owns_page(guest.context, c.cpu.page)) {
@@ -1186,12 +1165,12 @@ bool syle::vmx::pcpu::rebind_guest(lvh_context &state, const syle::vmx::vmx_gues
     c.vmcs.eptp = guest.eptp;
     // An initialization failure must not clear a never-selected control page.
     c.open_stage = 5;
-    if (!allocate_region(state, guest, c.vmcs.page, SG_MEMORY_VMCS, allocate))
+    if (!allocate_region(state, guest, c.vmcs.page, VMX_MEMORY_VMCS, allocate))
         return false;
     c.vmcs.detached = false;
     c.vmcs.borrowed = false;
     c.open_stage = 7;
-    if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.owner))
+    if (!vmx_vmcs_select(&c.cpu, &c.vmcs, &c.ops))
         return false;
     c.open_stage = 8;
     if (!vmx_vmcs_program_guest(&c))
@@ -1204,11 +1183,11 @@ bool syle::vmx::pcpu::rebind_guest(lvh_context &state, const syle::vmx::vmx_gues
     return true;
 }
 
-bool syle::vmx::pcpu::rebind_guest_borrowed(lvh_context &state, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp, uint64_t rip,
-                                             uint64_t borrowed_vmcs_pa) noexcept {
+bool syle::vmx::pcpu::rebind_guest_borrowed(vmx_session &state, const syle::vmx::vmx_guest_binding &guest, uint64_t rsp,
+                                            uint64_t rip, uint64_t borrowed_vmcs_pa) noexcept {
     auto &c = state;
     c.open_stage = 1;
-    if (!binding_ops(&c.owner, nullptr) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
+    if (!binding_ops(&c.ops, c.memory, nullptr) || !binding_input(guest, rsp, rip) || c.quarantined || !c.cpu.active ||
         !c.cpu.page || c.ready || c.vmcs.page || !c.vmcs.detached || !borrowed_vmcs_pa ||
         (borrowed_vmcs_pa & 4095u) != 0)
         return false;

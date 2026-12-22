@@ -3,13 +3,13 @@
 #include <cstring>
 
 #include "../../krnl/hv_host_runtime.hpp"
-#include "../hv/vmx/vmx_backend.hpp"
-#include "../hv/vmx/nested_test_facade.hpp"
+#include "../hv/vmx/hw/vmx_ctx.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
-#include "../hv/vmx/hw/host.h"
-#include "../vmm.hpp"
+#include "../hv/vmx/nested_test_facade.hpp"
+#include "../hv/vmx/vmx_backend.hpp"
 #include "../vm/bus_binding.hpp"
 #include "../vm/devices/pt_device.hpp"
+#include "../vmm.hpp"
 
 namespace {
     using namespace syle;
@@ -21,167 +21,215 @@ namespace {
     template <class T>
     concept public_borrow = requires(T &owner, vm &holder, hvm::memory_view &mmu) {
         owner.borrow_mmu(mmu);
-    } || requires(T &owner, vm &holder, hvm::memory_view &mmu) {
-        owner.borrow_memory_locked(holder, nullptr, mmu);
-    };
+    } || requires(T &owner, vm &holder, hvm::memory_view &mmu) { owner.borrow_memory_locked(holder, nullptr, mmu); };
     template <class T>
-    concept public_return = requires(T &owner, vm &holder) {
-        owner.return_mmu();
-    } || requires(T &owner, vm &holder) {
-        owner.return_memory_locked(holder);
-    };
+    concept public_return = requires(T &owner, vm &holder) { owner.return_mmu(); } ||
+                            requires(T &owner, vm &holder) { owner.return_memory_locked(holder); };
     template <class T>
-    concept public_attach = requires(T &owner, vm &holder, hvcpu &cpu) {
-        owner.attach_cpu(0u, cpu);
-    } || requires(T &owner, vm &holder, hvcpu &cpu) {
-        owner.attach_cpu_locked(holder, 0u, cpu);
-    };
+    concept public_attach = requires(T &owner, vm &holder, hvcpu &cpu) { owner.attach_cpu(0u, cpu); } ||
+                            requires(T &owner, vm &holder, hvcpu &cpu) { owner.attach_cpu_locked(holder, 0u, cpu); };
     template <class T>
-    concept public_detach = requires(T &owner, vm &holder, hvcpu &cpu) {
-        owner.detach_cpu(0u, cpu);
-    } || requires(T &owner, vm &holder, hvcpu &cpu) {
-        owner.detach_cpu_locked(holder, 0u, cpu);
-    };
+    concept public_detach = requires(T &owner, vm &holder, hvcpu &cpu) { owner.detach_cpu(0u, cpu); } ||
+                            requires(T &owner, vm &holder, hvcpu &cpu) { owner.detach_cpu_locked(holder, 0u, cpu); };
     static_assert(!public_borrow<hvm> && !public_return<hvm>);
     static_assert(!public_attach<hvm> && !public_detach<hvm>);
 
     // Exercise the actual managed mappings and hvcpu_impl locking / slot
     // lifecycle. Script CPU exits only; no instruction enters a real Guest.
     struct scripted : vmx::backend {
-        struct cpu_state {
-            hv_gprs regs{};
-            hv_sregs sregs{};
-            hv_cpu_controls controls{};
-        };
-        static inline hv_exit next{};
-        static inline bool reject_writeback{};
-        static inline uint64_t last_cpu_root{};
-        static inline unsigned entries{}, register_writes{}, scalar_commits{};
-        static inline void (*on_entry)() noexcept {};
-        static inline void *on_controls_context{};
-        static inline void (*on_controls)(void *) noexcept {};
+            struct cpu_state {
+                    hv_gprs regs{};
+                    hv_sregs sregs{};
+                    hv_cpu_controls controls{};
+            };
 
-        static hv_status probe(hv_caps &caps) noexcept {
-            caps.vendor = hv_vendor::intel_vmx;
-            caps.phys_addr_bits = 48u;
-            caps.has_ept_npt = true;
-            return ok;
-        }
-        static hv_status cpu_init(cpu_state &s, uint32_t, uint64_t token) noexcept {
-            assert(token);
-            last_cpu_root = token & ~UINT64_C(0xfff);
-            s.sregs.efer = 0x400;
-            s.sregs.cs.attr = 0x2000;
-            return ok;
-        }
-        static hv_status cpu_destroy(cpu_state &) noexcept { return ok; }
-        static hv_status cpu_bind(cpu_state &, uint32_t) noexcept { return ok; }
-        static hv_status cpu_unbind(cpu_state &) noexcept { return ok; }
-        static hv_status cpu_get_regs(cpu_state &s, hv_gprs &out) noexcept { out = s.regs; return ok; }
-        static hv_status cpu_set_regs(cpu_state &s, const hv_gprs &r) noexcept {
-            if (reject_writeback)
-                return hv_status::hw_fault;
-            ++register_writes;
-            s.regs = r;
-            return ok;
-        }
-        static hv_status cpu_commit_scalar_pio(cpu_state &s, uint64_t rip, uint64_t rax) noexcept {
-            if (reject_writeback)
-                return hv_status::hw_fault;
-            ++scalar_commits;
-            s.regs.rip = rip;
-            s.regs.rax = rax;
-            return ok;
-        }
-        static hv_status cpu_get_sregs(cpu_state &s, hv_sregs &out) noexcept { out = s.sregs; return ok; }
-        static hv_status cpu_set_sregs(cpu_state &s, const hv_sregs &r) noexcept { s.sregs = r; return ok; }
-        static hv_status cpu_get_msr(cpu_state &, uint32_t, uint64_t &) noexcept { return hv_status::unsupported; }
-        static hv_status cpu_set_msr(cpu_state &, uint32_t, uint64_t) noexcept { return hv_status::unsupported; }
-        static hv_status cpu_set_controls(cpu_state &s, const hv_cpu_controls &in) noexcept {
-            s.controls = in;
-            if (on_controls)
-                on_controls(on_controls_context);
-            return ok;
-        }
-        static hv_status cpu_inject_event(cpu_state &, const hv_event &) noexcept { return ok; }
-        static hv_status cpu_request_irq_window(cpu_state &, bool) noexcept { return ok; }
-        static hv_status cpu_run(cpu_state &s, hv_exit &out) noexcept {
-            assert(s.controls.intercept_io);
-            ++entries;
-            if (on_entry)
-                on_entry();
-            out = next;
-            return ok;
-        }
+            static inline hv_exit next{};
+            static inline bool reject_writeback{};
+            static inline uint64_t last_cpu_root{};
+            static inline unsigned entries{}, register_writes{}, scalar_commits{};
+            static inline void (*on_entry)() noexcept {};
+            static inline void *on_controls_context{};
+            static inline void (*on_controls)(void *) noexcept {};
+
+            static hv_status probe(hv_caps &caps) noexcept {
+                caps.vendor = hv_vendor::intel_vmx;
+                caps.phys_addr_bits = 48u;
+                caps.has_ept_npt = true;
+                return ok;
+            }
+
+            static hv_status cpu_init(cpu_state &s, uint32_t, uint64_t token) noexcept {
+                assert(token);
+                last_cpu_root = token & ~UINT64_C(0xfff);
+                s.sregs.efer = 0x400;
+                s.sregs.cs.attr = 0x2000;
+                return ok;
+            }
+
+            static hv_status cpu_destroy(cpu_state &) noexcept {
+                return ok;
+            }
+
+            static hv_status cpu_bind(cpu_state &, uint32_t) noexcept {
+                return ok;
+            }
+
+            static hv_status cpu_unbind(cpu_state &) noexcept {
+                return ok;
+            }
+
+            static hv_status cpu_get_regs(cpu_state &s, hv_gprs &out) noexcept {
+                out = s.regs;
+                return ok;
+            }
+
+            static hv_status cpu_set_regs(cpu_state &s, const hv_gprs &r) noexcept {
+                if (reject_writeback)
+                    return hv_status::hw_fault;
+                ++register_writes;
+                s.regs = r;
+                return ok;
+            }
+
+            static hv_status cpu_commit_scalar_pio(cpu_state &s, uint64_t rip, uint64_t rax) noexcept {
+                if (reject_writeback)
+                    return hv_status::hw_fault;
+                ++scalar_commits;
+                s.regs.rip = rip;
+                s.regs.rax = rax;
+                return ok;
+            }
+
+            static hv_status cpu_get_sregs(cpu_state &s, hv_sregs &out) noexcept {
+                out = s.sregs;
+                return ok;
+            }
+
+            static hv_status cpu_set_sregs(cpu_state &s, const hv_sregs &r) noexcept {
+                s.sregs = r;
+                return ok;
+            }
+
+            static hv_status cpu_get_msr(cpu_state &, uint32_t, uint64_t &) noexcept {
+                return hv_status::unsupported;
+            }
+
+            static hv_status cpu_set_msr(cpu_state &, uint32_t, uint64_t) noexcept {
+                return hv_status::unsupported;
+            }
+
+            static hv_status cpu_set_controls(cpu_state &s, const hv_cpu_controls &in) noexcept {
+                s.controls = in;
+                if (on_controls)
+                    on_controls(on_controls_context);
+                return ok;
+            }
+
+            static hv_status cpu_inject_event(cpu_state &, const hv_event &) noexcept {
+                return ok;
+            }
+
+            static hv_status cpu_request_irq_window(cpu_state &, bool) noexcept {
+                return ok;
+            }
+
+            static hv_status cpu_run(cpu_state &s, hv_exit &out) noexcept {
+                assert(s.controls.intercept_io);
+                ++entries;
+                if (on_entry)
+                    on_entry();
+                out = next;
+                return ok;
+            }
     };
 
     struct pages {
-        alignas(4096) uint64_t table[8][512]{};
-        unsigned used{};
-        bool detached{true};
-        void (*on_lookup)(void *) noexcept {};
-        void *lookup_ctx{};
+            alignas(4096) uint64_t table[8][512]{};
+            unsigned used{};
+            bool detached{true};
+            void (*on_lookup)(void *) noexcept {};
+            void *lookup_ctx{};
 
-        static uint64_t *lookup(void *ctx, uint64_t pa) noexcept {
-            auto &p = *static_cast<pages *>(ctx);
-            if (const auto check = p.on_lookup) {
-                p.on_lookup = nullptr;
-                check(p.lookup_ctx);
+            static uint64_t *lookup(void *ctx, uint64_t pa) noexcept {
+                auto &p = *static_cast<pages *>(ctx);
+                if (const auto check = p.on_lookup) {
+                    p.on_lookup = nullptr;
+                    check(p.lookup_ctx);
+                }
+                for (unsigned i = 0; i < p.used; ++i)
+                    if (reinterpret_cast<uint64_t>(p.table[i]) == pa)
+                        return p.table[i];
+                return nullptr;
             }
-            for (unsigned i = 0; i < p.used; ++i)
-                if (reinterpret_cast<uint64_t>(p.table[i]) == pa)
-                    return p.table[i];
-            return nullptr;
-        }
-        void open(hv &host, hvm &domain) noexcept {
-            const stage2_table_ops tables{
-                this, [](void *ctx, unsigned, uint64_t) noexcept {
-                    auto &p = *static_cast<pages *>(ctx);
-                    assert(p.used < 8);
-                    std::memset(p.table[p.used], 0, sizeof(p.table[p.used]));
-                    return reinterpret_cast<uint64_t>(p.table[p.used++]);
-                }, lookup, [](void *ctx, uint64_t pa) noexcept { return lookup(ctx, pa) != nullptr; },
-            };
-            const stage2_control_ops control{
-                this, [](void *) noexcept { return true; },
-                [](void *, uint64_t) noexcept { return true; },
-                [](void *ctx) noexcept { return static_cast<pages *>(ctx)->detached; },
-                [](void *ctx) noexcept { static_cast<pages *>(ctx)->used = 0; return true; },
-            };
-            assert(host.make_vm(domain, {.intercept_io = true}) == ok);
-            assert(host.make_vm(domain, {}) == hv_status::busy);
-            assert(domain.make_cpu(0) == hv_status::invalid_state);
-            assert(domain.init_memory(48, tables, control) == ok);
-        }
+
+            void open(hv &host, hvm &domain) noexcept {
+                const stage2_table_ops tables{
+                    this,
+                    [](void *ctx, unsigned, uint64_t) noexcept {
+                        auto &p = *static_cast<pages *>(ctx);
+                        assert(p.used < 8);
+                        std::memset(p.table[p.used], 0, sizeof(p.table[p.used]));
+                        return reinterpret_cast<uint64_t>(p.table[p.used++]);
+                    },
+                    lookup,
+                    [](void *ctx, uint64_t pa) noexcept {
+                        return lookup(ctx, pa) != nullptr;
+                    },
+                };
+                const stage2_control_ops control{
+                    this,
+                    [](void *) noexcept {
+                        return true;
+                    },
+                    [](void *, uint64_t) noexcept {
+                        return true;
+                    },
+                    [](void *ctx) noexcept {
+                        return static_cast<pages *>(ctx)->detached;
+                    },
+                    [](void *ctx) noexcept {
+                        static_cast<pages *>(ctx)->used = 0;
+                        return true;
+                    },
+                };
+                assert(host.make_vm(domain, {.intercept_io = true}) == ok);
+                assert(host.make_vm(domain, {}) == hv_status::busy);
+                assert(domain.make_cpu(0) == hv_status::invalid_state);
+                assert(domain.init_memory(48, tables, control) == ok);
+            }
     };
 
     struct device {
-        uint64_t data{};
-        unsigned calls{};
-        vcpu *stop_during_io{};
+            uint64_t data{};
+            unsigned calls{};
+            vcpu *stop_during_io{};
 
-        static bool access(void *ctx, uint64_t, uint8_t, bool write, uint64_t &val) noexcept {
-            auto &d = *static_cast<device *>(ctx);
-            ++d.calls;
-            if (d.stop_during_io) {
-                d.stop_during_io->request_stop();
-                assert(!d.stop_during_io->quiescent() && !d.stop_during_io->stopped());
+            static bool access(void *ctx, uint64_t, uint8_t, bool write, uint64_t &val) noexcept {
+                auto &d = *static_cast<device *>(ctx);
+                ++d.calls;
+                if (d.stop_during_io) {
+                    d.stop_during_io->request_stop();
+                    assert(!d.stop_during_io->quiescent() && !d.stop_during_io->stopped());
+                }
+                if (write)
+                    d.data = val;
+                else
+                    val = d.data;
+                return true;
             }
-            if (write)
-                d.data = val;
-            else
-                val = d.data;
-            return true;
-        }
-        void bind(bus &b) noexcept {
-            static constexpr dev_ops ops{
-                [](void *p, uint16_t addr, uint8_t width, bool wr, uint64_t &v) noexcept {
-                    return access(p, addr, width, wr, v);
-                }, access, nullptr, nullptr,
-            };
-            assert(b.register_pio(port, 4, this, &ops));
-            assert(b.register_mmio(bar, 8, this, &ops));
-        }
+
+            void bind(bus &b) noexcept {
+                static constexpr dev_ops ops{
+                    [](void *p, uint16_t addr, uint8_t width, bool wr, uint64_t &v) noexcept {
+                        return access(p, addr, width, wr, v);
+                    },
+                    access,
+                    nullptr,
+                    nullptr,
+                };
+                assert(b.register_pio(port, 4, this, &ops));
+                assert(b.register_mmio(bar, 8, this, &ops));
+            }
     };
 
     hv_gprs regs_of(hvcpu &cpu) {
@@ -200,11 +248,12 @@ namespace {
     }
 
     struct code {
-        uint8_t bytes[15]{};
-        static bool read(void *ctx, uint64_t, void *out, size_t len, const hv_sregs &) noexcept {
-            std::memcpy(out, static_cast<code *>(ctx)->bytes, len);
-            return true;
-        }
+            uint8_t bytes[15]{};
+
+            static bool read(void *ctx, uint64_t, void *out, size_t len, const hv_sregs &) noexcept {
+                std::memcpy(out, static_cast<code *>(ctx)->bytes, len);
+                return true;
+            }
     };
 
     void tickets(hvm &a, hvm &b) {
@@ -248,22 +297,25 @@ namespace {
 
     void ordinary_serial_pio_completion() {
         struct serial_cpu final : hvcpu {
-            hv_gprs regs{};
-            hv_exit exit{};
-            unsigned commits{};
-            hv_status run(hv_exit &out) noexcept override {
-                out = exit;
-                return ok;
-            }
-            hv_status get_regs(hv_gprs &out) const noexcept override {
-                out = regs;
-                return ok;
-            }
-            hv_status set_regs(const hv_gprs &in) noexcept override {
-                regs = in;
-                ++commits;
-                return ok;
-            }
+                hv_gprs regs{};
+                hv_exit exit{};
+                unsigned commits{};
+
+                hv_status run(hv_exit &out) noexcept override {
+                    out = exit;
+                    return ok;
+                }
+
+                hv_status get_regs(hv_gprs &out) const noexcept override {
+                    out = regs;
+                    return ok;
+                }
+
+                hv_status set_regs(const hv_gprs &in) noexcept override {
+                    regs = in;
+                    ++commits;
+                    return ok;
+                }
         } cpu;
 
         constexpr uint16_t ordinary_port = 0x2f8u;
@@ -272,7 +324,7 @@ namespace {
         cpu.regs.rip = 0x100u;
         cpu.exit.reason = exit_reason::io;
         cpu.exit.insn_len = 2u;
-        cpu.exit.qual = (uint64_t{ordinary_port} << 16) | 8u | 1u; // 16-bit IN.
+        cpu.exit.qual = (uint64_t{ordinary_port} << 16) | 8u | 1u;  // 16-bit IN.
         hv_exit out{};
         assert(cpu.run_with_io(out) == ok && out.io.kind == hv_io_kind::pio && cpu.io_pending());
         assert(!out.io.write && out.io.width == 2u && out.io.port == ordinary_port);
@@ -280,7 +332,7 @@ namespace {
         assert(cpu.regs.rax == ((original_rax & ~UINT64_C(0xffff)) | 0x41u));
         assert(cpu.regs.rip == 0x102u && cpu.commits == 1u && !cpu.io_pending());
 
-        cpu.exit.qual = (uint64_t{ordinary_port} << 16) | 3u; // 32-bit OUT.
+        cpu.exit.qual = (uint64_t{ordinary_port} << 16) | 3u;  // 32-bit OUT.
         assert(cpu.run_with_io(out) == ok && out.io.kind == hv_io_kind::pio && cpu.io_pending());
         assert(out.io.write && out.io.width == 4u && out.io.value == cpu.regs.rax);
         const auto prior = cpu.regs.rax;
@@ -325,10 +377,25 @@ namespace {
 
     void managed_binding() {
         static constexpr guest_backend backend{
-            [](void *, uint64_t) { return 0; }, [](void *) { return 0; },
-            [](void *) { return 0; }, [](void *) { return 0; }, nullptr, nullptr, nullptr,
+            [](void *, uint64_t) {
+                return 0;
+            },
+            [](void *) {
+                return 0;
+            },
+            [](void *) {
+                return 0;
+            },
+            [](void *) {
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
         };
-        const hv_instance_service drain{[](void *) noexcept -> int { return 0; }};
+        const hv_instance_service drain{[](void *) noexcept -> int {
+            return 0;
+        }};
         const hv_instance_service absent{};
         vmm manager{};
         assert(manager.initialize(1u, &backend, nullptr, nullptr, nullptr));
@@ -374,11 +441,13 @@ namespace {
                     ++d.dispatches;
                     return true;
                 }
+
                 static bool close(void *p) noexcept {
                     ++static_cast<staged_device *>(p)->closes;
                     return true;
                 }
         } dev;
+
         static constexpr dev_ops ops{.mmio = staged_device::mmio, .try_close = staged_device::close};
         hv host;
         hvm domain;
@@ -422,6 +491,7 @@ namespace {
                 const dev_ops &dev;
                 const vm_detail::bus_binding &legacy;
         } ctx{upper, domain, dev, ops, legacy};
+
         const auto once = [](void *p, vm::static_mmio_access &route) noexcept {
             auto &c = *static_cast<context *>(p);
             auto &bus = c.guest.dev_bus();
@@ -472,6 +542,7 @@ namespace {
         static constexpr uint64_t old_rip = 0x4000u, old_rax = UINT64_C(0x123456789abcde11);
         static constexpr uint64_t old_rsp = 0x7000u, old_flags = 0x202u;
         static constexpr uint8_t input = 0x73u;
+
         struct ledger {
                 hvcpu &hw;
                 const vcpu &upper_cpu;
@@ -480,6 +551,7 @@ namespace {
                 bool reject{true};
                 uint8_t staged{}, visible{};
         };
+
         hv_gprs initial = regs_of(cpu);
         initial.rax = old_rax;
         initial.rip = old_rip;
@@ -488,32 +560,35 @@ namespace {
         assert(cpu.set_regs(initial) == ok);
         ledger d{cpu, *guest.cpu(0), scripted::register_writes, scripted::scalar_commits};
         static constexpr dev_ops ops{
-            .pio_stage = [](void *p, uint16_t addr, uint8_t width, bool write, uint64_t &value,
-                            uint64_t &token) noexcept {
-                auto &s = *static_cast<ledger *>(p);
-                assert(addr == fixture_port && width == 1u && !write && value == old_rax);
-                assert(s.hw.io_pending() && !s.upper_cpu.quiescent());
-                assert(scripted::register_writes == s.baseline_writes && scripted::scalar_commits == s.baseline_commits);
-                assert(!s.visible && !s.publications);
-                ++s.submissions;
-                if (s.reject)
-                    return io_status::rejected;
-                s.staged = input;
-                value = s.staged;
-                token = 1u;
-                return io_status::ok;
-            },
-            .pio_commit = [](void *p, uint64_t token, bool publish) noexcept {
-                auto &s = *static_cast<ledger *>(p);
-                assert(token == 1u && publish && !s.hw.io_pending() && !s.upper_cpu.quiescent());
-                const auto regs = regs_of(s.hw);
-                assert(scripted::register_writes == s.baseline_writes && scripted::scalar_commits == s.baseline_commits + 1u);
-                assert(regs.rip == old_rip + 2u && regs.rax == ((old_rax & ~UINT64_C(0xff)) | input));
-                assert(regs.rsp == old_rsp && regs.rflags == old_flags);
-                assert(!s.visible);
-                s.visible = s.staged;
-                ++s.publications;
-            },
+            .pio_stage =
+                [](void *p, uint16_t addr, uint8_t width, bool write, uint64_t &value, uint64_t &token) noexcept {
+                    auto &s = *static_cast<ledger *>(p);
+                    assert(addr == fixture_port && width == 1u && !write && value == old_rax);
+                    assert(s.hw.io_pending() && !s.upper_cpu.quiescent());
+                    assert(scripted::register_writes == s.baseline_writes &&
+                           scripted::scalar_commits == s.baseline_commits);
+                    assert(!s.visible && !s.publications);
+                    ++s.submissions;
+                    if (s.reject)
+                        return io_status::rejected;
+                    s.staged = input;
+                    value = s.staged;
+                    token = 1u;
+                    return io_status::ok;
+                },
+            .pio_commit =
+                [](void *p, uint64_t token, bool publish) noexcept {
+                    auto &s = *static_cast<ledger *>(p);
+                    assert(token == 1u && publish && !s.hw.io_pending() && !s.upper_cpu.quiescent());
+                    const auto regs = regs_of(s.hw);
+                    assert(scripted::register_writes == s.baseline_writes &&
+                           scripted::scalar_commits == s.baseline_commits + 1u);
+                    assert(regs.rip == old_rip + 2u && regs.rax == ((old_rax & ~UINT64_C(0xff)) | input));
+                    assert(regs.rsp == old_rsp && regs.rflags == old_flags);
+                    assert(!s.visible);
+                    s.visible = s.staged;
+                    ++s.publications;
+                },
         };
         auto &bus = guest.dev_bus();
         assert(bus.register_pio(fixture_port, 1u, &d, &ops));
@@ -528,7 +603,7 @@ namespace {
         assert(!d.submissions && !d.publications && !d.visible && scripted::scalar_commits == d.baseline_commits);
         assert(regs_of(cpu).rip == old_rip && regs_of(cpu).rax == old_rax);
         scripted::next.valid_fields = confirmed;
-        assert(guest.step_cpu(0, 1, exit) == exit_act::fault); // A normal device decline, not a sticky fault.
+        assert(guest.step_cpu(0, 1, exit) == exit_act::fault);  // A normal device decline, not a sticky fault.
         const auto rejected = regs_of(cpu);
         assert(!guest.cpu(0)->faulted() && !cpu.io_pending() && rejected.rip == old_rip && rejected.rax == old_rax);
         assert(d.submissions == 1u && d.publications == 0u && !d.visible);
@@ -575,12 +650,17 @@ namespace {
         device untouched{};
         static constexpr dev_ops ops{.mmio = device::access};
         assert(upper_a.dev_bus().register_mmio(watched, 4096u, &untouched, &ops));
-        code bytes{{0x8bu, 0x03u}}; // ordinary MOV in the legacy fixture, never decoded on a hit
+        code bytes{{0x8bu, 0x03u}};  // ordinary MOV in the legacy fixture, never decoded on a hit
         upper_a.cpu(0)->bind_guest_mem_sink({&bytes, code::read});
         auto *irq = upper_a.irq().lapic(0);
         assert(irq && irq->wr(vlapic::reg_svr, 0x1ffu) && irq->inject(0x40u, vlapic::mode_fixed_edge));
         assert(upper_a.irq().has_pending(0));
-        struct configuration_step { vm &guest; bool retried{}; } during_config{upper_a};
+
+        struct configuration_step {
+                vm &guest;
+                bool retried{};
+        } during_config{upper_a};
+
         pa.lookup_ctx = &during_config;
         pa.on_lookup = [](void *raw) noexcept {
             auto &config = *static_cast<configuration_step *>(raw);
@@ -624,7 +704,7 @@ namespace {
                ex.memory_breakpoint.guest_phys == watched + 17u &&
                ex.memory_breakpoint.access == hv_translated_data_kind::read);
         assert(!untouched.calls && regs_of(first).rip == rip && !first.io_pending());
-        assert(!upper_a.irq().has_pending(0)); // Retry left delivery to this admitted step.
+        assert(!upper_a.irq().has_pending(0));  // Retry left delivery to this admitted step.
         assert(unwatched.run(ex) == ok && ex.reason == exit_reason::ept_npt_violation && !ex.memory_breakpoint.id);
         assert(mb.map_ram(watched, {0x311000u, 4096u, nullptr}, 3, 6, false) && mb.pub() && mb.find(watched));
 
@@ -656,7 +736,9 @@ namespace {
         assert(a.rm_brkpt(next_id) == hv_status::invalid_state);
         assert(a.close() == ok && b.close() == ok);
         host.shutdown_backend();
-        std::puts("HVM memory breakpoints: explicit opt-in, retry keeps IRQ, two vCPUs, typed read/write, no device or RIP change, release PASS");
+        std::puts(
+            "HVM memory breakpoints: explicit opt-in, retry keeps IRQ, two vCPUs, typed read/write, no device or RIP "
+            "change, release PASS");
     }
 
     void legacy_mmio_and_pio(vm &guest, hvcpu &cpu, device &local) {
@@ -676,14 +758,14 @@ namespace {
         hv_gprs regs{};
         regs.rax = 0x1122334455667788;
         assert(cpu.set_regs(regs) == ok);
-        next({{0x88, 0x23}}, true); // MOV [rbx], AH
+        next({{0x88, 0x23}}, true);  // MOV [rbx], AH
         assert(local.data == 0x77 && regs_of(cpu).rip == 2);
         local.data = 0x9a;
-        next({{0x8a, 0x23}}, false); // MOV AH, [rbx]
+        next({{0x8a, 0x23}}, false);  // MOV AH, [rbx]
         assert(regs_of(cpu).rax == 0x1122334455669a88);
-        next({{0x4c, 0x0f, 0xbe, 0x03}}, false); // MOVSX r8, byte [rbx]
+        next({{0x4c, 0x0f, 0xbe, 0x03}}, false);  // MOVSX r8, byte [rbx]
         assert(regs_of(cpu).r8 == UINT64_C(0xffffffffffffff9a));
-        next({{0x0f, 0xb6, 0x03}}, false); // MOVZX EAX, byte [rbx]
+        next({{0x0f, 0xb6, 0x03}}, false);  // MOVZX EAX, byte [rbx]
         assert(regs_of(cpu).rax == 0x9a);
         next({{0x48, 0xc7, 0x03, 0xff, 0xff, 0xff, 0xff}}, true);
         assert(local.data == UINT64_MAX && regs_of(cpu).rip == 18);
@@ -700,51 +782,55 @@ namespace {
         assert(guest.step_cpu(0, 0, ex) == exit_act::fault);
         assert(local.calls == n + 1 && !cpu.io_pending() && cpu.run(ex) == hv_status::invalid_state);
     }
+
     // No hardware, interrupt routing, DMA or Guest execution. Run the
     // normal VMM grant/revoke contract against two VM-owned BAR registries.
     struct pt_host_fixture {
-        vmm &manager;
-        uint64_t read_value;
-        pt_device device{};
-        unsigned assigns{}, revokes{};
-        bool hardware_owned{};
-        static bool read(void *ctx, uint64_t, uint8_t, bool write, uint64_t &data) noexcept {
-            if (write)
-                return false;
-            data = static_cast<pt_host_fixture *>(ctx)->read_value;
-            return true;
-        }
-        static bool assign(void *ctx, uint16_t, uint8_t slot, uint16_t &irqs) noexcept {
-            auto &p = *static_cast<pt_host_fixture *>(ctx);
-            assert(!p.hardware_owned && slot == 0);
-            static constexpr dev_ops ops{.mmio = read};
-            auto &routes = p.manager.guest_bar_routes();
-            assert(routes.begin(p.device, &p, ops));
-            assert(!routes.begin(p.device, &p, ops));
-            assert(routes.can_place(p.device, 0, 4096, false));
-            assert(routes.expose(p.device, 0, 0x10000000, 4096, 0, false));
-            assert(!routes.expose(p.device, 0, 0x20000000, 4096, 0, false)); // duplicate registration
-            assert(!routes.reset_if_empty());
-            p.hardware_owned = true;
-            ++p.assigns;
-            irqs = 1;
-            return true;
-        }
-        static free_rc revoke(void *ctx, uint16_t, uint8_t slot) noexcept {
-            auto &p = *static_cast<pt_host_fixture *>(ctx);
-            assert(p.hardware_owned && slot == 0);
-            const auto addr = p.device.bars[0].guest_base;
-            auto &routes = p.manager.guest_bar_routes();
-            assert(!routes.finish(p.device, false)); // no release before withdrawal
-            assert(routes.withdraw(p.device));
-            uint64_t data = 0;
-            assert(!p.manager.bus_devs().mmio(addr, 4, false, data));
-            assert(!routes.reset_if_empty()); // still holds a platform resource
-            p.hardware_owned = false;
-            assert(routes.finish(p.device, false));
-            ++p.revokes;
-            return free_rc::ok;
-        }
+            vmm &manager;
+            uint64_t read_value;
+            pt_device device{};
+            unsigned assigns{}, revokes{};
+            bool hardware_owned{};
+
+            static bool read(void *ctx, uint64_t, uint8_t, bool write, uint64_t &data) noexcept {
+                if (write)
+                    return false;
+                data = static_cast<pt_host_fixture *>(ctx)->read_value;
+                return true;
+            }
+
+            static bool assign(void *ctx, uint16_t, uint8_t slot, uint16_t &irqs) noexcept {
+                auto &p = *static_cast<pt_host_fixture *>(ctx);
+                assert(!p.hardware_owned && slot == 0);
+                static constexpr dev_ops ops{.mmio = read};
+                auto &routes = p.manager.guest_bar_routes();
+                assert(routes.begin(p.device, &p, ops));
+                assert(!routes.begin(p.device, &p, ops));
+                assert(routes.can_place(p.device, 0, 4096, false));
+                assert(routes.expose(p.device, 0, 0x10000000, 4096, 0, false));
+                assert(!routes.expose(p.device, 0, 0x20000000, 4096, 0, false));  // duplicate registration
+                assert(!routes.reset_if_empty());
+                p.hardware_owned = true;
+                ++p.assigns;
+                irqs = 1;
+                return true;
+            }
+
+            static free_rc revoke(void *ctx, uint16_t, uint8_t slot) noexcept {
+                auto &p = *static_cast<pt_host_fixture *>(ctx);
+                assert(p.hardware_owned && slot == 0);
+                const auto addr = p.device.bars[0].guest_base;
+                auto &routes = p.manager.guest_bar_routes();
+                assert(!routes.finish(p.device, false));  // no release before withdrawal
+                assert(routes.withdraw(p.device));
+                uint64_t data = 0;
+                assert(!p.manager.bus_devs().mmio(addr, 4, false, data));
+                assert(!routes.reset_if_empty());  // still holds a platform resource
+                p.hardware_owned = false;
+                assert(routes.finish(p.device, false));
+                ++p.revokes;
+                return free_rc::ok;
+            }
     };
 
     void guest_bar_binding() {
@@ -791,7 +877,8 @@ namespace {
         assert(next_owner.begin(left.device, &left, bar_ops));
         assert(next_owner.withdraw(left.device) && next_owner.finish(left.device, true));
         assert(next_owner.reset_if_empty() && b.bus_devs().try_close_all());
-        std::puts("VM-owned BAR routes: normal grant/revoke, isolated routes and exclusive ownership through finish PASS");
+        std::puts(
+            "VM-owned BAR routes: normal grant/revoke, isolated routes and exclusive ownership through finish PASS");
     }
 
     void ordinary_run_turns() {
@@ -813,6 +900,7 @@ namespace {
         assert(guest.create_cpu(0, bsp));
         auto *ap_wrapper = guest.create_cpu(2, ap);
         assert(ap_wrapper && ap_wrapper->init(2, cpu_role::ap));
+
         // A normal management callback while another slot is being joined
         // has no run admission: clock, IRQ fabric and device work must wait.
         struct enrollment {
@@ -820,6 +908,7 @@ namespace {
                 uint64_t &ticks;
                 bool seen{};
         } enrol{guest, clock_samples};
+
         scripted::on_controls_context = &enrol;
         scripted::on_controls = [](void *p) noexcept {
             auto &s = *static_cast<enrollment *>(p);
@@ -853,33 +942,35 @@ namespace {
                 unsigned staged{}, published{};
                 bool stop_on_stage{};
         } d{guest, domain, bsp};
+
         static constexpr dev_ops ops{
-            .pio_stage = [](void *p, uint16_t address, uint8_t width, bool wr,
-                            uint64_t &value, uint64_t &token) noexcept {
-                auto &l = *static_cast<turn_ledger *>(p);
-                assert(address == port && width == 1u && !wr && l.source.io_pending());
-                assert(l.staged == l.published);
-                ++l.staged;
-                // The supported legacy and new entry points share one bus owner.
-                hv_exit nested_turn{};
-                assert(l.guest.step_cpu(0, 0, nested_turn) == exit_act::retry);
-                // Even a detached slot cannot be changed mid-transfer; the
-                // same membership permit spans hardware and publication.
-                assert(l.domain.destroy_cpu(1) == hv_status::busy);
-                if (l.stop_on_stage) {
-                    l.guest.request_cpu_stop();
-                    assert(!l.guest.cpu_stop_acknowledged());
-                }
-                value = 0x41u;
-                token = l.staged;
-                return io_status::ok;
-            },
-            .pio_commit = [](void *p, uint64_t token, bool publish) noexcept {
-                auto &l = *static_cast<turn_ledger *>(p);
-                assert(publish && token == l.staged && !l.source.io_pending());
-                assert(regs_of(l.source).rip == 2u * token);
-                ++l.published;
-            },
+            .pio_stage =
+                [](void *p, uint16_t address, uint8_t width, bool wr, uint64_t &value, uint64_t &token) noexcept {
+                    auto &l = *static_cast<turn_ledger *>(p);
+                    assert(address == port && width == 1u && !wr && l.source.io_pending());
+                    assert(l.staged == l.published);
+                    ++l.staged;
+                    // The supported legacy and new entry points share one bus owner.
+                    hv_exit nested_turn{};
+                    assert(l.guest.step_cpu(0, 0, nested_turn) == exit_act::retry);
+                    // Even a detached slot cannot be changed mid-transfer; the
+                    // same membership permit spans hardware and publication.
+                    assert(l.domain.destroy_cpu(1) == hv_status::busy);
+                    if (l.stop_on_stage) {
+                        l.guest.request_cpu_stop();
+                        assert(!l.guest.cpu_stop_acknowledged());
+                    }
+                    value = 0x41u;
+                    token = l.staged;
+                    return io_status::ok;
+                },
+            .pio_commit =
+                [](void *p, uint64_t token, bool publish) noexcept {
+                    auto &l = *static_cast<turn_ledger *>(p);
+                    assert(publish && token == l.staged && !l.source.io_pending());
+                    assert(regs_of(l.source).rip == 2u * token);
+                    ++l.published;
+                },
         };
         assert(guest.dev_bus().register_pio(port, 1u, &d, &ops));
         pio(false, 1u);
@@ -888,11 +979,11 @@ namespace {
         hv_exit exit{};
         const auto first = guest.run(0, 0, exit);
         assert(first.source_cpu == 0u && first.action == exit_act::cont);
-        assert(d.staged == 1u && d.published == 1u &&
-               scripted::entries == entries + 1u && scripted::scalar_commits == commits + 1u);
+        assert(d.staged == 1u && d.published == 1u && scripted::entries == entries + 1u &&
+               scripted::scalar_commits == commits + 1u);
         assert(guest.step_cpu(0, 0, exit) == exit_act::cont);
-        assert(d.staged == 2u && d.published == 2u &&
-               scripted::entries == entries + 2u && scripted::scalar_commits == commits + 2u);
+        assert(d.staged == 2u && d.published == 2u && scripted::entries == entries + 2u &&
+               scripted::scalar_commits == commits + 2u);
         assert(regs_of(bsp).rax == 0x41u && regs_of(ap).rip == 0u);
 
         // An ordinary guest ICR write takes the actual VM exit route; it
@@ -930,19 +1021,17 @@ namespace {
                scripted::entries == running_entries + 1u);
         hv_sregs startup{};
         assert(ap.get_sregs(startup) == ok && ap.bound_pcpu() == 2 && ap.pcpu_pinned());
-        assert(startup.cs.base == 0x10000u && startup.cs.selector == 0x1000u &&
-               startup.cs.limit == 0xffffu && startup.cs.attr == 0x009bu &&
-               regs_of(ap).rip == 0u && regs_of(ap).rflags == UINT64_C(0x2));
+        assert(startup.cs.base == 0x10000u && startup.cs.selector == 0x1000u && startup.cs.limit == 0xffffu &&
+               startup.cs.attr == 0x009bu && regs_of(ap).rip == 0u && regs_of(ap).rflags == UINT64_C(0x2));
         assert(startup.ds.base == 0u && startup.ds.limit == 0xffffu && startup.ds.attr == 0x0093u &&
                startup.es.base == 0u && startup.es.limit == 0xffffu && startup.es.attr == 0x0093u &&
                startup.fs.base == 0u && startup.fs.limit == 0xffffu && startup.fs.attr == 0x0093u &&
                startup.gs.base == 0u && startup.gs.limit == 0xffffu && startup.gs.attr == 0x0093u &&
                startup.ss.base == 0u && startup.ss.limit == 0xffffu && startup.ss.attr == 0x0093u &&
-               startup.tr.selector == 0u && startup.tr.base == 0u &&
-               startup.tr.limit == 0xffffu && startup.tr.attr == 0x008bu &&
-               startup.ldtr.attr == 0x10000u &&
-               startup.gdt_limit == 0xffffu && startup.idt_limit == 0xffffu &&
-               startup.cr0 == UINT64_C(0x60000010) && startup.cr4 == 0u && startup.dr7 == UINT64_C(0x400));
+               startup.tr.selector == 0u && startup.tr.base == 0u && startup.tr.limit == 0xffffu &&
+               startup.tr.attr == 0x008bu && startup.ldtr.attr == 0x10000u && startup.gdt_limit == 0xffffu &&
+               startup.idt_limit == 0xffffu && startup.cr0 == UINT64_C(0x60000010) && startup.cr4 == 0u &&
+               startup.dr7 == UINT64_C(0x400));
         assert(!ap_wrapper->waiting_sipi() && !guest.irq().has_pending(2u));
         assert(pick(0u) == 0u);
         d.stop_on_stage = true;
@@ -960,17 +1049,23 @@ namespace {
         assert(domain.destroy_cpu(0) == ok && domain.destroy_cpu(1) == ok && domain.destroy_cpu(2) == ok);
         assert(guest.memory()->try_close() && guest.unbind_memory() && domain.close() == ok);
         host.shutdown_backend();
-        std::puts("HVM run: membership admission before clocks/IRQ, firmware no-commit deferral, directed IPI, exact-once PIO and drained stop PASS");
+        std::puts(
+            "HVM run: membership admission before clocks/IRQ, firmware no-commit deferral, directed IPI, exact-once "
+            "PIO and drained stop PASS");
     }
 
     void ordinary_step_abi() {
         vmm manager{};
+
         struct counters {
                 vmm &manager;
                 unsigned turns{}, stops{};
         } c{manager};
+
         static constexpr guest_backend backend{
-            [](void *, uint64_t) { return 0; },
+            [](void *, uint64_t) {
+                return 0;
+            },
             [](void *raw) {
                 auto &p = *static_cast<counters *>(raw);
                 using namespace mach::detail_rt;
@@ -999,9 +1094,16 @@ namespace {
                 ++p.stops;
                 return 0;
             },
-            [](void *) { return 0; }, nullptr, nullptr, nullptr,
+            [](void *) {
+                return 0;
+            },
+            nullptr,
+            nullptr,
+            nullptr,
         };
-        const hv_instance_service drain{[](void *) noexcept -> int { return 0; }};
+        const hv_instance_service drain{[](void *) noexcept -> int {
+            return 0;
+        }};
         assert(manager.initialize(1u, &backend, &c, nullptr, nullptr));
         assert(manager.init_hv_backend<scripted>({}) == ok && manager.enable() == 0);
         const auto handle = manager.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
@@ -1028,13 +1130,15 @@ namespace {
             assert(manager.call(1u, SYLE_GUEST_STEP, handle, 0u) == 0);
             assert(manager.call(1u, SYLE_GUEST_STOP, handle, 0u) == 0);
         }
-        assert(c.turns == 4u && c.stops == 2u && port_device.calls == 4u &&
-               scripted::entries == entries + 4u && scripted::scalar_commits == commits + 4u);
+        assert(c.turns == 4u && c.stops == 2u && port_device.calls == 4u && scripted::entries == entries + 4u &&
+               scripted::scalar_commits == commits + 4u);
         assert(regs_of(*domain.cpu(0)).rip == 8u);
         assert(manager.destroy_cpu(0) && domain.destroy_cpu(0) == ok);
         assert(m->try_close() && manager.detach_memory(&domain) && domain.close() == ok);
         assert(manager.call(1u, SYLE_GUEST_DESTROY, handle, 0u) == 0 && manager.shutdown() == 0);
-        std::puts("Guest ABI: production VMM START -> STEP -> STOP -> START uses one typed run/device retirement per turn PASS");
+        std::puts(
+            "Guest ABI: production VMM START -> STEP -> STOP -> START uses one typed run/device retirement per turn "
+            "PASS");
     }
 
     void ordinary_vmx_reflection() {
@@ -1048,49 +1152,76 @@ namespace {
                 uint64_t selected{vmcs01}, target_rip{}, target_rsp{}, target_cr3{};
                 uint32_t entries{}, writes{}, switches{};
         } hw;
-        lvh_context session{};
+
+        vmx_session session{};
         session.cpu.active = true;
-        session.owner.context = &hw;
-        session.owner.vmwrite = [](void *ctx, uint32_t field, uint64_t v) {
+        session.ops.context = &hw;
+        session.ops.vmwrite = [](void *ctx, uint32_t field, uint64_t v) {
             auto &s = *static_cast<fake_transport *>(ctx);
             assert(s.selected == vmcs01);
             ++s.writes;
             switch (field) {
-                case 0x681eu: s.target_rip = v; break;
-                case 0x681cu: s.target_rsp = v; break;
-                case 0x6802u: s.target_cr3 = v; break;
-                default: break;
+                case 0x681eu:
+                    s.target_rip = v;
+                    break;
+                case 0x681cu:
+                    s.target_rsp = v;
+                    break;
+                case 0x6802u:
+                    s.target_cr3 = v;
+                    break;
+                default:
+                    break;
             }
             return true;
         };
         const vmx_backend::pcpu_transport transport{
-            .session = &session, .ops = &session.owner, .run_ctx = &hw,
-            .vmread = [](void *ctx, uint32_t field, uint64_t *out) noexcept {
-                assert(static_cast<fake_transport *>(ctx)->selected == vmcs02);
-                switch (field) {
-                    case 0x4402u: *out = 10u; break; // Ordinary CPUID exit.
-                    case 0x440cu: *out = 2u; break;
-                    case 0x681eu: *out = l2_rip; break;
-                    case 0x681cu: *out = l2_rsp; break;
-                    case 0x6820u: *out = 0x202u; break;
-                    default: *out = 0; break;
-                }
-                return true;
-            },
-            .enter = [](void *ctx) noexcept {
-                auto &s = *static_cast<fake_transport *>(ctx);
-                assert(s.selected == vmcs02);
-                ++s.entries;
-                return true;
-            },
-            .current_vmcs = [](void *ctx) noexcept { return static_cast<fake_transport *>(ctx)->selected; },
-            .switch_vmcs = [](void *ctx, uint64_t from, uint64_t to) noexcept {
-                auto &s = *static_cast<fake_transport *>(ctx);
-                assert(s.selected == from);
-                s.selected = to;
-                ++s.switches;
-                return true;
-            },
+            .session = &session,
+            .run_ctx = &hw,
+            .vmread =
+                [](void *ctx, uint32_t field, uint64_t *out) noexcept {
+                    assert(static_cast<fake_transport *>(ctx)->selected == vmcs02);
+                    switch (field) {
+                        case 0x4402u:
+                            *out = 10u;
+                            break;  // Ordinary CPUID exit.
+                        case 0x440cu:
+                            *out = 2u;
+                            break;
+                        case 0x681eu:
+                            *out = l2_rip;
+                            break;
+                        case 0x681cu:
+                            *out = l2_rsp;
+                            break;
+                        case 0x6820u:
+                            *out = 0x202u;
+                            break;
+                        default:
+                            *out = 0;
+                            break;
+                    }
+                    return true;
+                },
+            .enter =
+                [](void *ctx) noexcept {
+                    auto &s = *static_cast<fake_transport *>(ctx);
+                    assert(s.selected == vmcs02);
+                    ++s.entries;
+                    return true;
+                },
+            .current_vmcs =
+                [](void *ctx) noexcept {
+                    return static_cast<fake_transport *>(ctx)->selected;
+                },
+            .switch_vmcs =
+                [](void *ctx, uint64_t from, uint64_t to) noexcept {
+                    auto &s = *static_cast<fake_transport *>(ctx);
+                    assert(s.selected == from);
+                    s.selected = to;
+                    ++s.switches;
+                    return true;
+                },
         };
         assert(vmx_backend::register_pcpu(pcpu, transport) == ok);
         detail::hvcpu_impl<vmx_backend> hv0{}, hv1{};
@@ -1106,8 +1237,7 @@ namespace {
         auto exec_vmcs = [](vmx_backend::nested_handle owner, op instruction, uint64_t operand = 0u,
                             uint64_t field = 0u, uint64_t value = 0u) {
             uint64_t ignored{}, flags{};
-            return nested_test::execute(owner, instruction, operand, field, value,
-                                        0x2u, ignored, flags);
+            return nested_test::execute(owner, instruction, operand, field, value, 0x2u, ignored, flags);
         };
         constexpr uint64_t l1_vmxon = 0x1a000u;
         for (auto owner : {l1, other_l1}) {
@@ -1132,9 +1262,9 @@ namespace {
         hv_exit ex{};
         assert(vmx_backend::cpu_run(cpu, ex) == ok && ex.reason == exit_reason::cpuid && hw.entries == 1u);
         assert(nested_test::entry_commit(l1));
-        assert(vmx_backend::cpu_finish_nested_l2(
-                   cpu, ex, l1.sink_context(), nested_test::peek_cb, nested_test::exit_store_cb,
-                   nested_test::current_gpa_cb, nested_test::return_from_l2_cb) == ok);
+        assert(vmx_backend::cpu_finish_nested_l2(cpu, ex, l1.sink_context(), nested_test::peek_cb,
+                                                 nested_test::exit_store_cb, nested_test::current_gpa_cb,
+                                                 nested_test::return_from_l2_cb) == ok);
 
         uint64_t value = 0;
         assert(!nested_test::running(l1));
@@ -1145,8 +1275,8 @@ namespace {
         assert(nested_test::peek(other_l1, 0x681eu, value) && value == 0x1100u);
         assert(!vmx_backend::cpu_nested_l2_active(cpu) && nested_test::gprs(cpu).rip == l1_rip &&
                nested_test::gprs(cpu).rsp == l1_rsp && nested_test::gprs(cpu).rax == 0x31u && resume == 1u);
-        assert(hw.selected == vmcs01 && hw.switches == 2u && hw.entries == 1u &&
-               hw.target_rip == l1_rip && hw.target_rsp == l1_rsp && hw.target_cr3 == l1_cr3);
+        assert(hw.selected == vmcs01 && hw.switches == 2u && hw.entries == 1u && hw.target_rip == l1_rip &&
+               hw.target_rsp == l1_rsp && hw.target_cr3 == l1_cr3);
 
         // The transport, VMCS HPA constants and native save area above
         // are test-owned; no VMXON or control page was allocated by the vCPU.
@@ -1160,7 +1290,8 @@ namespace {
 
         session.cpu.active = false;
         assert(vmx_backend::unregister_pcpu(pcpu) == ok);
-        std::puts("VMX owners: independent VMCS12 at identical GPA, normal CPUID reflection, L1 restore and slot reuse PASS");
+        std::puts(
+            "VMX owners: independent VMCS12 at identical GPA, normal CPUID reflection, L1 restore and slot reuse PASS");
     }
 
 #if defined(SYLE_NESTED_VMX_TIMER)
@@ -1178,10 +1309,12 @@ namespace {
         constexpr uint64_t l2_timer_count = 20u;
         constexpr uint64_t l1_ram = 0x20000u, read_gpa = 0x6000u;
         constexpr uint64_t ept02_pages = 0x100000u;
-        constexpr unsigned ept02_single_leaf_pages = 2u * 4u + 1u; // Four table/metadata pairs and leaf metadata.
+        constexpr unsigned ept02_single_leaf_pages = 2u * 4u + 1u;  // Four table/metadata pairs and leaf metadata.
+
         struct vmcs_values {
                 uint64_t rip{}, rsp{}, flags{}, cr3{}, primary{}, secondary{}, timer{};
         };
+
         struct fixture {
                 alignas(4096) uint32_t pages[2][1024]{};
                 alignas(4096) uint64_t l1_ram_pages[5][512]{};
@@ -1194,16 +1327,19 @@ namespace {
                 unsigned first_l2_turn{UINT32_MAX};
                 uint32_t resume{};
                 uint64_t gprs[16]{};
-                vmcs_values &active() noexcept { return current == vmcs01 ? outer : inner; }
+
+                vmcs_values &active() noexcept {
+                    return current == vmcs01 ? outer : inner;
+                }
         } f;
 
-        lvh_context session{};
+        vmx_session session{};
         session.cpu.active = true;
         session.cpu.page = vmxon;
-        session.basic = 7u; // Known trusted revision from a synthetic active transport.
+        session.basic = 7u;  // Known trusted revision from a synthetic active transport.
         session.caps.physical_bits = 48u;
-        session.owner.context = &f;
-        session.owner.vmclear = [](void *ctx, uint64_t pa) {
+        session.ops.context = &f;
+        session.ops.vmclear = [](void *ctx, uint64_t pa) {
             auto &m = *static_cast<fixture *>(ctx);
             if (m.current == pa)
                 m.current = 0u;
@@ -1211,64 +1347,108 @@ namespace {
                 ++m.clears_l2;
             return true;
         };
-        session.owner.vmptrld = [](void *ctx, uint64_t pa) {
+        session.ops.vmptrld = [](void *ctx, uint64_t pa) {
             static_cast<fixture *>(ctx)->current = pa;
             return true;
         };
-        session.owner.vmwrite = [](void *ctx, uint32_t field, uint64_t val) {
+        session.ops.vmwrite = [](void *ctx, uint32_t field, uint64_t val) {
             auto &m = *static_cast<fixture *>(ctx);
             assert(m.current == vmcs01 || m.current == vmcs02);
             auto &v = m.active();
             switch (field) {
-                case 0x681eu: v.rip = val; break;
-                case 0x681cu: v.rsp = val; break;
-                case 0x6820u: v.flags = val; break;
-                case 0x6802u: v.cr3 = val; break;
-                case 0x4002u: v.primary = val; break;
-                case 0x401eu: v.secondary = val; break;
-                case 0x482eu: v.timer = val; break;
-                default: break;
+                case 0x681eu:
+                    v.rip = val;
+                    break;
+                case 0x681cu:
+                    v.rsp = val;
+                    break;
+                case 0x6820u:
+                    v.flags = val;
+                    break;
+                case 0x6802u:
+                    v.cr3 = val;
+                    break;
+                case 0x4002u:
+                    v.primary = val;
+                    break;
+                case 0x401eu:
+                    v.secondary = val;
+                    break;
+                case 0x482eu:
+                    v.timer = val;
+                    break;
+                default:
+                    break;
             }
             return true;
         };
         const vmx_backend::pcpu_transport transport{
-            .session = &session, .ops = &session.owner, .run_ctx = &f,
-            .vmread = [](void *ctx, uint32_t field, uint64_t *out) noexcept {
-                auto &m = *static_cast<fixture *>(ctx);
-                assert(m.current == vmcs01 || m.current == vmcs02);
-                const auto &v = m.active();
-                switch (field) {
-                    case 0x4402u: *out = m.current == vmcs01 ? m.outer_reason : m.inner_reason; break;
-                    case 0x440cu:
-                        *out = m.current == vmcs01 ? (m.outer_reason == 20u ? 3u : 2u) : 0u;
-                        break;
-                    case 0x6400u: *out = m.current == vmcs02 && m.inner_reason == 48u ? 1u : 0u; break;
-                    case 0x2400u: *out = m.current == vmcs02 && m.inner_reason == 48u ? read_gpa : 0u; break;
-                    case 0x681eu: *out = v.rip; break;
-                    case 0x681cu: *out = v.rsp; break;
-                    case 0x6820u: *out = v.flags; break;
-                    case 0x6802u: *out = v.cr3; break;
-                    case 0x4002u: *out = v.primary; break;
-                    case 0x401eu: *out = v.secondary; break;
-                    case 0x6800u: *out = 0x80000011u; break;
-                    default: *out = 0u; break;
-                }
-                return true;
-            },
-            .enter = [](void *ctx) noexcept {
-                auto &m = *static_cast<fixture *>(ctx);
-                assert(m.current == (m.enters < m.first_l2_turn ? vmcs01 : vmcs02));
-                ++m.enters;
-                m.resume = 1u;
-                return true;
-            },
-            .current_vmcs = [](void *ctx) noexcept { return static_cast<fixture *>(ctx)->current; },
-            .switch_vmcs = [](void *ctx, uint64_t from, uint64_t to) noexcept {
-                auto &m = *static_cast<fixture *>(ctx);
-                assert(m.current == from);
-                m.current = to;
-                return true;
-            },
+            .session = &session,
+            .run_ctx = &f,
+            .vmread =
+                [](void *ctx, uint32_t field, uint64_t *out) noexcept {
+                    auto &m = *static_cast<fixture *>(ctx);
+                    assert(m.current == vmcs01 || m.current == vmcs02);
+                    const auto &v = m.active();
+                    switch (field) {
+                        case 0x4402u:
+                            *out = m.current == vmcs01 ? m.outer_reason : m.inner_reason;
+                            break;
+                        case 0x440cu:
+                            *out = m.current == vmcs01 ? (m.outer_reason == 20u ? 3u : 2u) : 0u;
+                            break;
+                        case 0x6400u:
+                            *out = m.current == vmcs02 && m.inner_reason == 48u ? 1u : 0u;
+                            break;
+                        case 0x2400u:
+                            *out = m.current == vmcs02 && m.inner_reason == 48u ? read_gpa : 0u;
+                            break;
+                        case 0x681eu:
+                            *out = v.rip;
+                            break;
+                        case 0x681cu:
+                            *out = v.rsp;
+                            break;
+                        case 0x6820u:
+                            *out = v.flags;
+                            break;
+                        case 0x6802u:
+                            *out = v.cr3;
+                            break;
+                        case 0x4002u:
+                            *out = v.primary;
+                            break;
+                        case 0x401eu:
+                            *out = v.secondary;
+                            break;
+                        case 0x6800u:
+                            *out = 0x80000011u;
+                            break;
+                        default:
+                            *out = 0u;
+                            break;
+                    }
+                    return true;
+                },
+            .enter =
+                [](void *ctx) noexcept {
+                    auto &m = *static_cast<fixture *>(ctx);
+                    assert(m.current == (m.enters < m.first_l2_turn ? vmcs01 : vmcs02));
+                    ++m.enters;
+                    m.resume = 1u;
+                    return true;
+                },
+            .current_vmcs =
+                [](void *ctx) noexcept {
+                    return static_cast<fixture *>(ctx)->current;
+                },
+            .switch_vmcs =
+                [](void *ctx, uint64_t from, uint64_t to) noexcept {
+                    auto &m = *static_cast<fixture *>(ctx);
+                    assert(m.current == from);
+                    m.current = to;
+                    return true;
+                },
         };
         assert(vmx_backend::register_pcpu(pcpu_id, transport) == ok);
         // A real tracked EPT01 maps four ordinary VMX table pages and one
@@ -1284,11 +1464,14 @@ namespace {
             return nullptr;
         };
         const stage2_table_ops tables{
-            &f, [](void *ctx, unsigned, uint64_t) noexcept {
+            &f,
+            [](void *ctx, unsigned, uint64_t) noexcept {
                 auto &m = *static_cast<fixture *>(ctx);
                 assert(m.l0_count < 8u);
                 return reinterpret_cast<uint64_t>(m.l0_tables[m.l0_count++]);
-            }, table_lookup, [](void *ctx, uint64_t hpa) noexcept {
+            },
+            table_lookup,
+            [](void *ctx, uint64_t hpa) noexcept {
                 auto &m = *static_cast<fixture *>(ctx);
                 for (unsigned i = 0; i < m.l0_count; ++i)
                     if (reinterpret_cast<uint64_t>(m.l0_tables[i]) == hpa)
@@ -1297,10 +1480,20 @@ namespace {
             },
         };
         const stage2_control_ops controls{
-            &f, [](void *) noexcept { return true; },
-            [](void *, uint64_t) noexcept { return true; },
-            [](void *) noexcept { return true; },
-            [](void *ctx) noexcept { static_cast<fixture *>(ctx)->l0_count = 0u; return true; },
+            &f,
+            [](void *) noexcept {
+                return true;
+            },
+            [](void *, uint64_t) noexcept {
+                return true;
+            },
+            [](void *) noexcept {
+                return true;
+            },
+            [](void *ctx) noexcept {
+                static_cast<fixture *>(ctx)->l0_count = 0u;
+                return true;
+            },
         };
         uint32_t ept01_slot{};
         uint64_t ept01_root{}, ept01{};
@@ -1358,27 +1551,35 @@ namespace {
             assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::cpuid);
             return (regs_of(live_cpu).rcx & (1u << 5)) != 0u;
         };
-        assert(!cpuid_vmx()); // An unconfigured hardware vCPU must not advertise VMX.
-        const vmx::backend::nested_plat platform{
-            &f,
-            [](void *ctx, uint64_t &pa, void *&va) noexcept {
-                auto &m = *static_cast<fixture *>(ctx);
-                ++m.allocations;
-                pa = vmcs02;
-                va = m.pages[1];
-                return true;
-            },
-            []() noexcept { return vmx_test_tsc; },
-            []() noexcept { return 48u; },
-            [](uint64_t, void *, size_t, bool) noexcept { return false; }, // Register-only fixture.
-            [](uint64_t, uint64_t, uint64_t, uint64_t &) noexcept { return false; },
-            true, true};
+        assert(!cpuid_vmx());  // An unconfigured hardware vCPU must not advertise VMX.
+        const vmx::backend::nested_plat platform{&f,
+                                                 [](void *ctx, uint64_t &pa, void *&va) noexcept {
+                                                     auto &m = *static_cast<fixture *>(ctx);
+                                                     ++m.allocations;
+                                                     pa = vmcs02;
+                                                     va = m.pages[1];
+                                                     return true;
+                                                 },
+                                                 []() noexcept {
+                                                     return vmx_test_tsc;
+                                                 },
+                                                 []() noexcept {
+                                                     return 48u;
+                                                 },
+                                                 [](uint64_t, void *, size_t, bool) noexcept {
+                                                     return false;
+                                                 },  // Register-only fixture.
+                                                 [](uint64_t, uint64_t, uint64_t, uint64_t &) noexcept {
+                                                     return false;
+                                                 },
+                                                 true,
+                                                 true};
         using nested_test = vmx::nested_test_facade;
         auto l1 = vmx_backend::attach_nested(live_cpu, &platform);
         assert(l1 && nested_test::init(l1, virtual_vmxon, vmcs12, 48u));
         wrapper->bind_nested_sink({l1.sink_context(), nullptr, vmx_backend::read_nested_msr});
-        assert(cpuid_vmx() && f.enters == 2u); // Exact production attachment shape.
-        f.outer_reason = 31u; // Ordinary Guest RDMSR through the real VM STEP.
+        assert(cpuid_vmx() && f.enters == 2u);  // Exact production attachment shape.
+        f.outer_reason = 31u;                   // Ordinary Guest RDMSR through the real VM STEP.
         auto read_msr = [&](uint32_t msr) {
             auto regs = regs_of(live_cpu);
             regs.rcx = msr;
@@ -1389,8 +1590,7 @@ namespace {
             assert(regs.rip == rip + 2u);
             return (regs.rdx << 32u) | (regs.rax & UINT64_C(0xffffffff));
         };
-        const vmx_nested_caps_config legacy_caps{
-            true, false, false, true, vmx_backend::kDefaultNestedTimerShift, 0u};
+        const vmx_nested_caps_config legacy_caps{true, false, false, true, vmx_backend::kDefaultNestedTimerShift, 0u};
         uint64_t legacy_pin{};
         assert(vmx_nested_capability_msr(0x48du, &legacy_caps, &legacy_pin));
         assert((legacy_pin & (UINT64_C(1) << 38u)) != 0u && read_msr(0x48du) == legacy_pin);
@@ -1418,7 +1618,8 @@ namespace {
         assert(logical(op::vmwrite, 0, 0x6c02u, l1_cr3) == status::success);
 
         vmx_test_tsc = 1000u;
-        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 1u);
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
+               f.enters == before_l2 + 1u);
         assert(live_cpu.nested_l2_active() && !nested_test::running(l1));
         assert(f.pages[1][0] == 7u && f.allocations == 1u && f.inner.timer != 0u);
         assert(f.inner.rip == l2_rip && f.inner.rsp == l2_rsp && f.resume == 0u);
@@ -1436,14 +1637,16 @@ namespace {
         // launched state stays stable and no extra native entry is issued.
         f.inner_reason = 52u;
         vmx_test_tsc = 1100u;
-        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 3u);
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
+               f.enters == before_l2 + 3u);
         assert(live_cpu.nested_l2_active() && nested_test::running(l1) && f.resume == 1u);
         assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
 
         // Expiry reflects exactly one timer exit and restores L1, no new
         // hardware entry within run(). Dispatch never needs raw VMX reasons.
         vmx_test_tsc = 1400u;
-        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none && f.enters == before_l2 + 4u);
+        assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
+               f.enters == before_l2 + 4u);
         assert(!live_cpu.nested_l2_active() && !nested_test::running(l1));
         assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 52u);
         assert(f.current == vmcs01 && f.outer.rip == l1_rip && f.outer.rsp == l1_rsp && f.outer.cr3 == l1_cr3);
@@ -1457,7 +1660,9 @@ namespace {
         assert(vmx_backend::mmu_managed_release(ept01_slot) == ok && f.l0_count == 0u);
         session.cpu = {};
         assert(vmx_backend::unregister_pcpu(pcpu_id) == ok);
-        std::puts("VMX live VM turn: CPUID/RDMSR capability, VMLAUNCH -> local RAM fill -> early timer -> deadline reflection PASS");
+        std::puts(
+            "VMX live VM turn: CPUID/RDMSR capability, VMLAUNCH -> local RAM fill -> early timer -> deadline "
+            "reflection PASS");
     }
 #endif
 

@@ -35,8 +35,8 @@ namespace syle::vmx {
             return true;
         if (cpu->pcpu_id >= 0) {
             auto *slot = pcpu::registered(cpu->pcpu_id);
-            if (slot && slot->transport.session && slot->transport.session->owner.invept) {
-                return slot->transport.session->owner.invept(slot->transport.session->owner.context, eptp);
+            if (slot && slot->transport.session && slot->transport.session->ops.invept) {
+                return slot->transport.session->ops.invept(slot->transport.session->ops.context, eptp);
             }
         }
         if (cpu->smp.broadcast_invept)
@@ -155,7 +155,7 @@ namespace syle::vmx {
         }
         owner._hardware_pa = l2_pa;
 
-        const auto &ops = sess->owner;
+        const auto &ops = sess->ops;
         uint32_t pin_desired = ctx.has_controls ? ctx.pin_controls : 0u;
         if (ctx.has_preempt_timer)
             pin_desired |= (UINT32_C(1) << 6);

@@ -19,10 +19,9 @@ struct test_native_ctx {
 #include "../hv/svm/svm_backend.hpp"
 #include "../hv/svm/svm_nested_engine.hpp"
 #include "../hv/vmx/pcpu.hpp"
-#include "../hv/vmx/pcpu_legacy_test.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 extern "C" {
-#include "../hv/vmx/hw/host.h"
+#include "../hv/vmx/hw/vmx_ctx.hpp"
 }
 
 // White-box checks for the typed MMU and CPU pin accounting use the actual
@@ -1176,7 +1175,7 @@ namespace {
                 return true;
             }
 
-            static bool capture(void *ctx, lvh_host *h) noexcept {
+            static bool capture(void *ctx, vmx_host *h) noexcept {
                 const auto *self = static_cast<const test_vmx_pcpu_hw *>(ctx);
                 if (self && self->current_vmcs != 0u)
                     return false;
@@ -1349,10 +1348,10 @@ namespace {
     void test_vmx_backend_pcpu_and_vcpu_vertical() {
         test_ept_page_pool ept_pool{};
         test_vmx_pcpu_hw hw{};
-        lvh_context session{};
-        lvh_ops vmx_ops{};
+        vmx_session session{};
+        vmx_ops vmx_ops{};
         vmx_ops.context = &hw;
-        vmx_ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+        session.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
                           test_vmx_pcpu_hw::mem_wb};
         vmx_ops.physical_bits = 48u;
         vmx_ops.intel_vmx = true;
@@ -1364,9 +1363,10 @@ namespace {
         vmx_ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
         vmx_ops.invept = test_vmx_pcpu_hw::invept;
         vmx_ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+        session.ops = vmx_ops;
 
         syle::vmx::backend::pcpu_transport transport{
-            &session, &vmx_ops, &hw, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter,
+            &session, &hw, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter,
         };
         assert(syle::vmx::backend::register_pcpu(0u, transport) == syle::hv_status::ok);
         assert(syle::vmx::backend::register_pcpu(0u, transport) == syle::hv_status::busy);
@@ -1815,11 +1815,11 @@ namespace {
         // while mmu.try_close() / close_managed() MUST remain rejected until unbind/destroy.
         {
             test_vmx_pcpu_hw mhw{};
-            lvh_context msess{};
-            lvh_ops mops{};
+            vmx_session msess{};
+            vmx_ops mops{};
             mops.context = &mhw;
-            mops.memory = {&mhw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                           test_vmx_pcpu_hw::mem_wb};
+            msess.memory = {&mhw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                            test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             mops.physical_bits = 48u;
             mops.intel_vmx = true;
             mops.capture = test_vmx_pcpu_hw::capture;
@@ -1830,6 +1830,7 @@ namespace {
             mops.vmwrite = test_vmx_pcpu_hw::vmwrite;
             mops.invept = test_vmx_pcpu_hw::invept;
             mops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+            msess.ops = mops;
             bool checked_during_run = false;
             bool edit_during_run = true;
             bool sync_during_run = true;
@@ -1848,7 +1849,6 @@ namespace {
             g_probe = &probe;
             syle::vmx::backend::pcpu_transport mt{
                 &msess,
-                &mops,
                 &mhw,
                 test_vmx_pcpu_hw::vmread,
                 [](void *raw) noexcept -> bool {
@@ -2027,15 +2027,15 @@ namespace {
         test_ept_page_pool ept_pool{};
         test_vmx_pcpu_hw hw0{};
         test_vmx_pcpu_hw hw1{};
-        lvh_context sess0{};
-        lvh_context sess1{};
-        lvh_ops vmx_ops0{};
-        lvh_ops vmx_ops1{};
+        vmx_session sess0{};
+        vmx_session sess1{};
+        vmx_ops vmx_ops0{};
+        vmx_ops vmx_ops1{};
 
-        auto init_ops = [](test_vmx_pcpu_hw &hw, lvh_ops &ops) {
+        auto init_ops = [](test_vmx_pcpu_hw &hw, vmx_session &session, vmx_ops &ops) {
             ops.context = &hw;
-            ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                          test_vmx_pcpu_hw::mem_wb};
+            session.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                              test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             ops.physical_bits = 48u;
             ops.intel_vmx = true;
             ops.capture = test_vmx_pcpu_hw::capture;
@@ -2046,9 +2046,10 @@ namespace {
             ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
             ops.invept = test_vmx_pcpu_hw::invept;
             ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+            session.ops = ops;
         };
-        init_ops(hw0, vmx_ops0);
-        init_ops(hw1, vmx_ops1);
+        init_ops(hw0, sess0, vmx_ops0);
+        init_ops(hw1, sess1, vmx_ops1);
 
         struct smp_sim {
                 test_ept_page_pool *ept_pool{};
@@ -2062,10 +2063,10 @@ namespace {
         } sim{&ept_pool};
 
         syle::vmx::backend::pcpu_transport tr0{
-            &sess0, &vmx_ops0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter, syle::kHvXstateCapXcr0,
+            &sess0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter, syle::kHvXstateCapXcr0,
         };
         syle::vmx::backend::pcpu_transport tr1{
-            &sess1, &vmx_ops1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter, syle::kHvXstateCapXcr0,
+            &sess1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter, syle::kHvXstateCapXcr0,
         };
         assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
         assert(syle::vmx::backend::register_pcpu(1u, tr1) == syle::hv_status::ok);
@@ -2177,6 +2178,9 @@ namespace {
 
         hw0 = {};
         sess0 = {};
+        sess0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                        test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
+        sess0.ops = vmx_ops0;
         sim = {};
         sim.ept_pool = &ept_pool;
         sim.current = 1u;  // Make pCPU 0 remote so initial bind goes through call_on_pcpu.
@@ -2238,15 +2242,15 @@ namespace {
     void test_phase_b_xstate_msr_swap_nested_and_run_guards() {
         test_vmx_pcpu_hw hw0{};
         test_vmx_pcpu_hw hw1{};
-        lvh_context sess0{};
-        lvh_context sess1{};
-        lvh_ops ops0{};
-        lvh_ops ops1{};
+        vmx_session sess0{};
+        vmx_session sess1{};
+        vmx_ops ops0{};
+        vmx_ops ops1{};
 
-        auto init_ops = [](test_vmx_pcpu_hw &hw, lvh_ops &ops) {
+        auto init_ops = [](test_vmx_pcpu_hw &hw, vmx_session &session, vmx_ops &ops) {
             ops.context = &hw;
-            ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                          test_vmx_pcpu_hw::mem_wb};
+            session.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                              test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             ops.physical_bits = 48u;
             ops.intel_vmx = true;
             ops.capture = test_vmx_pcpu_hw::capture;
@@ -2257,9 +2261,10 @@ namespace {
             ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
             ops.invept = test_vmx_pcpu_hw::invept;
             ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+            session.ops = ops;
         };
-        init_ops(hw0, ops0);
-        init_ops(hw1, ops1);
+        init_ops(hw0, sess0, ops0);
+        init_ops(hw1, sess1, ops1);
 
         auto field_val = [](const test_vmx_pcpu_hw &hw, uint32_t field) -> uint64_t {
             for (size_t k = 0; k < hw.field_count; ++k) {
@@ -2305,10 +2310,10 @@ namespace {
 
         // Heterogeneous pCPU capabilities: pCPU 0 supports XCR0|FXSAVE|XSS; pCPU 1 supports only XCR0|FXSAVE.
         syle::vmx::backend::pcpu_transport tr0{
-            &sess0,         &ops0,         &rctx0,
+            &sess0, &rctx0,
             guarded_vmread, guarded_enter, syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave | syle::kHvXstateCapXss};
         syle::vmx::backend::pcpu_transport tr1{
-            &sess1, &ops1, &rctx1, guarded_vmread, guarded_enter, syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave};
+            &sess1, &rctx1, guarded_vmread, guarded_enter, syle::kHvXstateCapXcr0 | syle::kHvXstateCapFxsave};
         assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
         assert(syle::vmx::backend::register_pcpu(1u, tr1) == syle::hv_status::ok);
 
@@ -2567,14 +2572,14 @@ namespace {
     void test_phase_a_borrowed_vmcs_single_ownership_and_unconfirmed_state() {
         test_vmx_pcpu_hw hw0{};
         test_vmx_pcpu_hw hw1{};
-        lvh_context sess0{};
-        lvh_context sess1{};
-        lvh_ops ops0{};
-        lvh_ops ops1{};
-        auto init_ops = [](test_vmx_pcpu_hw &hw, lvh_ops &ops) {
+        vmx_session sess0{};
+        vmx_session sess1{};
+        vmx_ops ops0{};
+        vmx_ops ops1{};
+        auto init_ops = [](test_vmx_pcpu_hw &hw, vmx_session &session, vmx_ops &ops) {
             ops.context = &hw;
-            ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                          test_vmx_pcpu_hw::mem_wb};
+            session.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                              test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             ops.physical_bits = 48u;
             ops.intel_vmx = true;
             ops.capture = test_vmx_pcpu_hw::capture;
@@ -2585,12 +2590,13 @@ namespace {
             ops.vmwrite = test_vmx_pcpu_hw::vmwrite;
             ops.invept = test_vmx_pcpu_hw::invept;
             ops.vmxoff = test_vmx_pcpu_hw::vmxoff;
+            session.ops = ops;
         };
-        init_ops(hw0, ops0);
-        init_ops(hw1, ops1);
+        init_ops(hw0, sess0, ops0);
+        init_ops(hw1, sess1, ops1);
 
-        syle::vmx::backend::pcpu_transport tr0{&sess0, &ops0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
-        syle::vmx::backend::pcpu_transport tr1{&sess1, &ops1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
+        syle::vmx::backend::pcpu_transport tr0{&sess0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
+        syle::vmx::backend::pcpu_transport tr1{&sess1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
         assert(syle::vmx::backend::register_pcpu(0u, tr0) == syle::hv_status::ok);
         assert(syle::vmx::backend::register_pcpu(1u, tr1) == syle::hv_status::ok);
 
@@ -2666,10 +2672,10 @@ namespace {
         //    refresh_host() succeeds while pCPU is idle (matching native lvb_capture_idle),
         //    then bind_pcpu() loads owned_vmcs (so capture() would now reject),
         //    and rebind_borrowed() succeeds with zero duplicate allocation/VMCLEAR/VMPTRLD.
-        assert(syle::vmx::pcpu_legacy_test_session::refresh_guest_host(sess0));
+        assert(syle::vmx::pcpu::refresh_guest_host(sess0));
         assert(sess0.open_stage == 3u);
         assert(slot->bind_pcpu(0u) == syle::hv_status::ok);
-        assert(!syle::vmx::pcpu_legacy_test_session::refresh_guest_host(sess0));
+        assert(!syle::vmx::pcpu::refresh_guest_host(sess0));
         const uint64_t owned_vmcs = slot->vmcs_pa();
         assert(owned_vmcs != 0u && syle::vmx::backend::owns_vmcs_page(owned_vmcs));
         assert(syle::vmx::backend::owns_vmcs_page(owned_vmcs));
@@ -2693,14 +2699,14 @@ namespace {
                 return true;
             },
         };
-        assert(syle::vmx::pcpu_legacy_test_session::rebind_guest_borrowed(sess0, gb, 0xffff800000001000ull,
-                                                                          0xffff800000002000ull, owned_vmcs));
+        assert(syle::vmx::pcpu::rebind_guest_borrowed(sess0, gb, 0xffff800000001000ull, 0xffff800000002000ull,
+                                                     owned_vmcs));
         assert(sess0.vmcs.page == owned_vmcs && sess0.vmcs.borrowed && sess0.ready && sess0.open_stage == 10u);
         assert(hw0.alloc_count == hw0_allocs_before && pool.allocs == pool_allocs_before);
         assert(hw0.vmclear_calls == hw0_vmclears_before && hw0.vmptrld_calls == hw0_vmptrlds_before);
 
         // release_vmcs() on borrowed VMCS detaches without releasing the single owner's page.
-        assert(lvh_release_vmcs(&sess0));
+        assert(syle::vmx::pcpu::release_session_vmcs(sess0));
         assert(sess0.vmcs.page == 0u && !sess0.vmcs.borrowed && sess0.vmcs.detached);
         assert(hw0.free_count == hw0_frees_before && pool.frees == pool_frees_before);
         assert(syle::vmx::backend::owns_vmcs_page(owned_vmcs));
@@ -2734,7 +2740,7 @@ namespace {
 
     void test_r3_ap_vmcs_switch_and_native_xstate_run() {
         test_vmx_pcpu_hw hw0{};
-        lvh_context sess0{};
+        vmx_session sess0{};
 
         struct switch_state {
                 test_vmx_pcpu_hw *hw{};
@@ -2744,13 +2750,13 @@ namespace {
                 bool fail_switch{};
         } sw{&hw0, 0u, 0u, false, false};
 
-        lvh_ops ops0{};
+        vmx_ops ops0{};
         ops0.context = &sw;
-        ops0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                       test_vmx_pcpu_hw::mem_wb};
+        sess0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                        test_vmx_pcpu_hw::mem_wb};
         ops0.physical_bits = 48u;
         ops0.intel_vmx = true;
-        ops0.capture = [](void *ctx, lvh_host *h) -> bool {
+        ops0.capture = [](void *ctx, vmx_host *h) -> bool {
             return test_vmx_pcpu_hw::capture(static_cast<switch_state *>(ctx)->hw, h);
         };
         ops0.read_msr = [](void *ctx, uint32_t m, uint64_t *v) -> bool {
@@ -2810,7 +2816,7 @@ namespace {
 
         syle::vmx::backend::pcpu_transport tr0{};
         tr0.session = &sess0;
-        tr0.ops = &ops0;
+        sess0.ops = ops0;
         tr0.run_ctx = &xh;
         tr0.vmread = [](void *, uint32_t field, uint64_t *out) noexcept -> bool {
             if (field == 0x4402u)
@@ -3146,14 +3152,14 @@ namespace {
                 }
         } pctx{};
 
-        lvh_context sess{};
-        lvh_ops vmx_ops{};
+        vmx_session sess{};
+        vmx_ops vmx_ops{};
         vmx_ops.context = &pctx;
-        vmx_ops.memory = {&pctx.hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
-                          test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
+        sess.memory = {&pctx.hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                       test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
         vmx_ops.physical_bits = 48u;
         vmx_ops.intel_vmx = true;
-        vmx_ops.capture = [](void *ctx, lvh_host *h) noexcept {
+        vmx_ops.capture = [](void *ctx, vmx_host *h) noexcept {
             return test_vmx_pcpu_hw::capture(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, h);
         };
         vmx_ops.read_msr = [](void *ctx, uint32_t msr, uint64_t *val) noexcept {
@@ -3173,9 +3179,10 @@ namespace {
             return test_vmx_pcpu_hw::invept(&static_cast<reentrant_pcpu_ctx *>(ctx)->hw, eptp);
         };
         vmx_ops.vmxoff = reentrant_pcpu_ctx::vmxoff;
+        sess.ops = vmx_ops;
 
         assert(syle::vmx::backend::cpu_init(pctx.dummy_cpu, 0u, 0x1000u) == syle::hv_status::ok);
-        pctx.transport = {&sess, &vmx_ops, &pctx.hw, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
+        pctx.transport = {&sess, &pctx.hw, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter};
         assert(syle::vmx::backend::register_pcpu(0u, pctx.transport) == syle::hv_status::ok);
         assert(syle::vmx::backend::enable_pcpu(0u) == syle::hv_status::ok);
         assert(pctx.vmxon_checks == 1u);
@@ -3373,16 +3380,16 @@ int main() {
         } pool{};
 
         test_vmx_pcpu_hw hw0{};
-        lvh_context sess0{};
-        lvh_ops ops0{};
-        ops0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                       test_vmx_pcpu_hw::mem_wb};
+        vmx_session sess0{};
+        vmx_ops ops0{};
+        sess0.memory = {&hw0, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                        test_vmx_pcpu_hw::mem_wb};
         ops0.physical_bits = 48u;
         ops0.intel_vmx = true;
         ops0.context = &r7h;
         static test_vmx_pcpu_hw *r7_hw = nullptr;
         r7_hw = &hw0;
-        ops0.capture = [](void *, lvh_host *h) -> bool {
+        ops0.capture = [](void *, vmx_host *h) -> bool {
             return test_vmx_pcpu_hw::capture(r7_hw, h);
         };
         ops0.read_msr = [](void *, uint32_t m, uint64_t *v) -> bool {
@@ -3461,7 +3468,7 @@ int main() {
 
         syle::vmx::backend::pcpu_transport t0{};
         t0.session = &sess0;
-        t0.ops = &ops0;
+        sess0.ops = ops0;
         assert(syle::vmx::backend::register_pcpu(0u, t0) == syle::hv_status::ok);
 
         syle::host_ops hops{};
@@ -3596,8 +3603,8 @@ int main() {
         static test_vmx_pcpu_hw *r8_hw[2]{};
         r8_hw[0] = &hw[0];
         r8_hw[1] = &hw[1];
-        lvh_context sess[2]{};
-        lvh_ops ops[2]{};
+        vmx_session sess[2]{};
+        vmx_ops ops[2]{};
         static uint32_t active_pcpu = 0u;
         active_pcpu = 0u;
 
@@ -3614,12 +3621,12 @@ int main() {
         static constexpr uint64_t kExtraSecBits =
             (UINT64_C(1) << 3) | (UINT64_C(1) << 5) | (UINT64_C(1) << 7) | (UINT64_C(1) << 12);
         for (unsigned i = 0; i < 2u; ++i) {
-            ops[i].memory = {&hw[i], test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
-                             test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
+            sess[i].memory = {&hw[i], test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                              test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             ops[i].physical_bits = 48u;
             ops[i].intel_vmx = true;
             ops[i].context = reinterpret_cast<void *>(static_cast<uintptr_t>(i));
-            ops[i].capture = [](void *ctx, lvh_host *h) -> bool {
+            ops[i].capture = [](void *ctx, vmx_host *h) -> bool {
                 const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
                 if (!test_vmx_pcpu_hw::capture(r8_hw[idx], h))
                     return false;
@@ -3716,7 +3723,7 @@ int main() {
 
             syle::vmx::backend::pcpu_transport tr{};
             tr.session = &sess[i];
-            tr.ops = &ops[i];
+            sess[i].ops = ops[i];
             tr.run_ctx = reinterpret_cast<void *>(static_cast<uintptr_t>(i));
             r10_fail_vmread_field = 0u;
             r10_fail_switch_vmcs = false;
@@ -4061,9 +4068,11 @@ int main() {
         // v13 regression: L2 run() captures GPRs/sregs/activity/interruptibility into get_nested_l2_state()
         {
             sess[0] = {};
+            sess[0].ops = ops[0];
+            sess[0].memory = {&hw[0], test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                              test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             syle::vmx::backend::pcpu_transport tr{};
             tr.session = &sess[0];
-            tr.ops = &ops[0];
             tr.run_ctx = reinterpret_cast<void *>(uintptr_t(0));
             tr.enter = [](void *) noexcept -> bool {
                 return true;
@@ -4151,6 +4160,9 @@ int main() {
         // v15 regression: failed L2 VM-entry (exit reason bit 31) does NOT set l2_launched or capture L2 state
         {
             sess[0] = {};
+            sess[0].ops = ops[0];
+            sess[0].memory = {&hw[0], test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                              test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
             uint8_t saw_resume[2]{0xffu, 0xffu};
             uint32_t call_idx = 0u;
 
@@ -4161,7 +4173,7 @@ int main() {
 
             syle::vmx::backend::pcpu_transport tr{};
             tr.session = &sess[0];
-            tr.ops = &ops[0];
+            sess[0].ops = ops[0];
             tr.run_ctx = &fctx;
             tr.enter = [](void *) noexcept -> bool {
                 return true;
@@ -4329,11 +4341,11 @@ int main() {
 
     // v26 regression: VMX EPT missing GPA/GLA fail-closed & kHvExitValidVmentryRejected distinction
     {
-        lvh_context sess{};
+        vmx_session sess{};
         test_vmx_pcpu_hw hw{};
-        lvh_ops ops{};
-        ops.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
-                      test_vmx_pcpu_hw::mem_wb};
+        vmx_ops ops{};
+        sess.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release, test_vmx_pcpu_hw::mem_map,
+                       test_vmx_pcpu_hw::mem_wb};
         ops.physical_bits = 48u;
         ops.intel_vmx = true;
         ops.capture = test_vmx_pcpu_hw::capture;
@@ -4356,7 +4368,7 @@ int main() {
 
         syle::vmx::backend::pcpu_transport tr{};
         tr.session = &sess;
-        tr.ops = &ops;
+        sess.ops = ops;
         tr.run_ctx = &ectx;
         tr.enter = [](void *c) noexcept -> bool {
             return static_cast<ept_contract_ctx *>(c)->enter_ok;

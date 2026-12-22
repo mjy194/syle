@@ -23,15 +23,15 @@ This does not imply AMD SVM hardware parity.
 
 | Content | Retained physical owner |
 | --- | --- |
-| VMX session, native transport and physical-core registration | `hv/vmx/pcpu.cpp` (with C `lvh_*` shim bridge in `hv/vmx/pcpu_legacy_session.hpp`) |
+| VMX context, native transport and physical-core registration | `hv/vmx/pcpu.cpp` |
 | L1 vCPU lifecycle, VMCS/MSR/XSTATE sync and run turn | `hv/vmx/vcpu.cpp` |
 | Per-vCPU nested state (`vcpu::nested_ctx`) and execution (`vcpu`), including VMCS02 programming and exit reflection | `hv/vmx/vcpu_nested.cpp` |
 | Shared VMCS/MSR constants and stateless `vmcs_codec` helpers (zero friend access) | `hv/vmx/vcpu_internal.hpp` |
 | Backend-shared nested L2 entry context (`hv_nested_l2_ctx`) | `hv/backend/l2_ctx.hpp` |
-| Shared C hardware records, field plan and pinned session operations | `hv/vmx/hw/host.h` |
+| VMX state (`vmx_ctx`) and lifetime-bound operation providers (`vmx_session`) | `hv/vmx/hw/vmx_ctx.hpp` |
 | EPT raw table contract and C++ table owner | `hv/vmx/ept.hpp`, `hv/vmx/ept.cpp` |
 | Native assembly entry and frame ABI | `hv/vmx/vmx_entry.S` (unchanged) |
-| Host test-only VMCS12 & legacy guest-session inspection facades | `hv/vmx/nested_test_facade.hpp`, `hv/vmx/pcpu_legacy_test.hpp` |
+| Host test-only VMCS12 inspection facade | `hv/vmx/nested_test_facade.hpp` |
 
 The experimental pre-C++ recipes which already refer to absent pre-migration
 sources are not release gates. Current input paths are adjusted without
@@ -64,10 +64,8 @@ remaining callers in `hvpp/`, `krnl/`, `efi/`, `host/` or `experiments/`.
 The host test facade in `nested_test_facade.hpp` references these same
 four private callbacks.
 
-The per-core registration, selection and transport implementations now live
-beside native session setup in `pcpu.cpp`, with legacy `lvh_*` C shims
-isolated behind `pcpu_legacy_session.hpp` (and test-only guest session
-helpers behind `pcpu_legacy_test.hpp`).
+The per-core registration, selection, transport, and lifecycle operations now
+live directly in `pcpu.cpp`/`pcpu.hpp`.
 
 In `vcpu_nested.cpp`, `nested_ctx` tracks VMCS12 slot ownership, the pending
 entry and the timer deadline. The enclosing `vcpu` dispatches L1 instructions

@@ -198,7 +198,7 @@ STEP 准入修正后的 vcpu_binding、instance、guest_control 测试通过；�
 `hv/arch/x86/vmx/host.c`、`hv/linux_vcpu_host.c`、`hv/firmware_vcpu_host.c`、
 `hv/linux_vcpu_backend.c` 已移除。对应实现位于 `hvpp/hv/`：
 
-- `vmx_session.hpp/.cpp`：CPU VMXON 页获取，VMCS 解绑与释放，quiesce/close，以及能力读取、区域初始化和 VMCS 字段编程。
+- `hv/vmx/pcpu.cpp` 与 `hv/vmx/hw/vmx_ctx.hpp`：CPU VMXON/VMCS 生命周期、能力读取、区域初始化和 VMCS 字段编程；`vmx_session` 保存状态及生命周期依赖。
 - `hv/vmx/pcpu.cpp`（原 `vmx_native.hpp` / `vmx_cpu_binding` 已内收为文件内静态实现，保留 `lvb_bind` / `lvb_bind_owned` / `lvb_is_owner` 等现行 C 入口）：实现物理 CPU 绑定、owner 检查及原生 VMX 指令与当前/已加载 VMCS 集合维护。
 - `vmx_linux.cpp`、`vmx_firmware.cpp`：两个 Guest 初始化路径的控制页分配、别名隔离检查、初始 VMCS 编程与保留 CPU 后的重绑定。
 
@@ -227,7 +227,7 @@ Windows C++ 编译要求补全 PMU 聚合初始化；所有字段值保持不变
 
 上一轮的 `hv/vmx_linux.cpp` 与 `hv/vmx_firmware.cpp` 已撤销。
 通用分配、初次绑定、保留 CPU 后重绑定、别名隔离及失败清理统一在
-`hv/vmx_session.cpp`，不再包含 Linux 或固件内存/布局头文件。
+`hvpp/hv/vmx/pcpu.cpp`，不再包含 Linux 或固件内存/布局头文件。
 
 `boot/linux.cpp` 与 `mach/firmware.cpp` 承担启动装配：提供 EPT 和页面归属查询，
 在能力读取后生成初始字段计划。Linux 固定地址假设仅属于现有 direct64 加载器；

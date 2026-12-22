@@ -35,16 +35,8 @@ namespace syle {
                 static hv_status disable_pcpu(uint32_t pcpu_id) noexcept;
 
                 /* Native pCPU lifecycle & entry-context helpers for machine assembly. */
-                struct native_mem_ops {
-                        void *context{};
-                        uint64_t (*alloc_page)(void *){};
-                        bool (*free_page)(void *, uint64_t){};
-                        void *(*map_page)(void *, uint64_t){};
-                        bool (*map_page_rw)(void *, uint64_t){};
-                };
-
                 static constexpr size_t kNativeEntryCtxBytes = 256u;
-                static hv_status open_native_pcpu(uint32_t pcpu_id, const native_mem_ops &mem_ops) noexcept;
+                static hv_status open_native_pcpu(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept;
                 static hv_status close_native_pcpu(uint32_t pcpu_id) noexcept;
                 static bool native_pcpu_active(uint32_t pcpu_id) noexcept;
                 static bool invept_native_pcpu(uint32_t pcpu_id, uint64_t eptp) noexcept;

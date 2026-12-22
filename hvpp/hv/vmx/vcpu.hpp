@@ -123,7 +123,7 @@ namespace syle::vmx {
             uint32_t *native_resume{};
 
             struct remote_call_state {
-                    lvh_context *sess{};
+                    vmx_session *sess{};
                     uint64_t vmcs_pa{};
                     uint64_t msr_swap_pa{};
                     uint32_t pcpu_id{};
@@ -311,21 +311,21 @@ namespace syle::vmx {
             static bool bind_call_fn(void *) noexcept;
             void compute_effective_controls(const hv_cpu_controls &ctrl, bool irq_win, bool update_managed,
                                             uint32_t &primary, uint32_t &secondary) const noexcept;
-            bool write_controls_to_vmcs(const lvh_ops &ops, const hv_cpu_controls &ctrl, bool irq_win,
+            bool write_controls_to_vmcs(const vmx_ops &ops, const hv_cpu_controls &ctrl, bool irq_win,
                                         bool update_managed = false) const noexcept;
-            bool write_msr_swap_to_vmcs(const lvh_ops &ops) const noexcept;
+            bool write_msr_swap_to_vmcs(const vmx_ops &ops) const noexcept;
             bool snapshot_live_vmcs(const pcpu &slot, bool strict, bool *fresh_progress = nullptr) noexcept;
-            bool sync_full_vmcs(const lvh_ops &ops, const lvh_host &host) const noexcept;
+            bool sync_full_vmcs(const vmx_ops &ops, const vmx_host &host) const noexcept;
             hv_status run_on_pcpu(uint32_t target_pcpu, bool (*fn)(void *) noexcept, void *fn_ctx) noexcept;
             bool check_unconfirmed_retired() noexcept;
-            bool release_vmcs_page(lvh_context *owner_sess) noexcept;
-            bool release_msr_swap_page(lvh_context *owner_sess) noexcept;
+            bool release_vmcs_page(vmx_session *owner_sess) noexcept;
+            bool release_msr_swap_page(vmx_session *owner_sess) noexcept;
             void populate_msr_swap_page() const noexcept;
-            hv_status ensure_msr_swap_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
-            bool release_msr_bitmap_page(lvh_context *owner_sess) noexcept;
-            hv_status ensure_msr_bitmap_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
-            bool release_vapic_page(lvh_context *owner_sess) noexcept;
-            hv_status ensure_vapic_page(lvh_context &sess, uint32_t target_pcpu) noexcept;
+            hv_status ensure_msr_swap_page(vmx_session &sess, uint32_t target_pcpu) noexcept;
+            bool release_msr_bitmap_page(vmx_session *owner_sess) noexcept;
+            hv_status ensure_msr_bitmap_page(vmx_session &sess, uint32_t target_pcpu) noexcept;
+            bool release_vapic_page(vmx_session *owner_sess) noexcept;
+            hv_status ensure_vapic_page(vmx_session &sess, uint32_t target_pcpu) noexcept;
             static bool l2_ept_page_alloc(void *ctx, ::nested_sparse_page *page) noexcept;
             static void l2_ept_page_free(void *ctx, ::nested_sparse_page page) noexcept;
             static bool l2_ept_flush(void *ctx, uint64_t eptp) noexcept;
