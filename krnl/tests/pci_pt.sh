@@ -37,8 +37,14 @@ ASAN_OPTIONS=detect_leaks=0 "$tmp/policy_c11"
 printf '%s\n' 'PCI passthrough policy: C11 ABI contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
- -I"$root/include" "$root/hvpp/tests/hvdev_pci_contracts.cpp" -o "$tmp/hw"
+ -I"$root/include" "$here/pci_hardware.cpp" "$root"/krnl/devices/pci/*.cpp -o "$tmp/hw"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/hw"
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
+ -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
+ -DSYLE_KERNEL -ffunction-sections -fdata-sections -Wl,--gc-sections \
+ -I"$root/include" "$here/pci_dma.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root"/krnl/devices/pci/*.cpp -o "$tmp/dma"
+ASAN_OPTIONS=detect_leaks=0 "$tmp/dma"
+printf '%s\n' 'PCI DMA: rollback, quarantine, IOTLB retry and capacity recovery PASS'
 printf '%s\n' 'PCI passthrough hardware: direct C++20 contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \

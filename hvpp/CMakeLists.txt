@@ -1,7 +1,6 @@
 # Pure C++20 4-layer core sources (hv -> vm -> vmm -> mach).
 target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/hv/hvdev.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/domain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/slat.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/svm/svm_backend.cpp

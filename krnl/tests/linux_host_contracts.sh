@@ -27,9 +27,6 @@ sh krnl/tests/cpu_workers.sh
 sh krnl/tests/hv_host_lifetime.sh
 sh krnl/tests/memory_model.sh
 sh krnl/tests/memory_service.sh
-${CXX:-c++} -std=c++20 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    krnl/tests/hv_ap_request.cpp -o "$tmp/hv_ap_request"
-timeout 30 "$tmp/hv_ap_request"
 sh krnl/tests/host_block.sh
 sh krnl/tests/host_console.sh
 sh krnl/tests/host_dma.sh

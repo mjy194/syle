@@ -13,8 +13,8 @@
 | [VMM](hvpp/vmm.cpp) | 协调对外的生命周期，持有 `hv`、`vm` 及 [内存和设备管理器](hvpp/vmm/) | 通过注册的后端与服务申请宿主资源，失败时保留清理所需对象 |
 | [Machine](hvpp/mach/) | `mach`、`umach` 接受配置，通过桥接回调装配和拆除机器 | 平台相关的页分配、映像和硬件操作由宿主实现 |
 | [VM](hvpp/vm/vm.cpp) | 软件 `vcpu`、虚拟时钟、中断、设备路由、轮次选择与 INIT/SIPI 分派 | `vcpu` 借用 `vp`。`vmem` 维护 GPA 区域并使用受限视图，页表根属于域 |
-| [HV](hvpp/hv/) | `hv` 维护宿主能力和后端分派。`domain` 管理 `vp`、执行准入与私有 `slat`。Intel 后端实现驻核 `session`、VMCS、EPT 与嵌套执行 | 仅向上提供 [公共接口](include/hv/README.md)，经 `host_ops` 调用宿主服务。`hvdev` 仍参与物理设备与 DMA 生命周期 |
-| [内核](krnl/README.md) | 物理页、页表、CPU、设备与宿主回调 | [AP 上线](krnl/cpu/ap.cpp) 与 [VMX 会话获取](krnl/hv_host_lifetime.hpp) 分开。生产 HV 仍有专用派发路径 |
+| [HV](hvpp/hv/) | `hv` 维护宿主能力和后端分派。`domain` 管理 `vp`、执行准入与私有 `slat`。Intel 后端实现驻核 `session`、VMCS、EPT 与嵌套执行 | 仅向上提供 [公共接口](include/hv/README.md)，经 `host_ops` 调用宿主服务 |
+| [内核](krnl/README.md) | 物理页、页表、CPU、设备与宿主回调 | [AP 上线](krnl/cpu/ap.cpp) 与 [VMX 会话获取](krnl/hv_host_lifetime.hpp) 分开。[通用 worker](krnl/cpu/workers.cpp) 执行跨核请求。[PCI 模块](krnl/devices/pci/) 管理物理配置、中断和 DMA 撤销 |
 
 当前 C++ 声明和回收条件见 [HV 设计规范](hvpp/docs/hv-design.md) 与 [VM 设计](hvpp/docs/vm-design.md)。旧方案的示例签名保留在文末，供追溯设计变更。
 

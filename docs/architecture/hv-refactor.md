@@ -8,7 +8,7 @@
 | 生命周期 | [VMM](../../hvpp/vmm.cpp) 协调管理操作，[Machine](../../hvpp/mach/umach.cpp) 通过 [内核桥接](../../krnl/hv_host_mach.cpp) 完成装配与拆除 |
 | 域与页表 | [domain](../../hvpp/hv/domain.cpp) 保留 VP 槽与执行保护。[slat](../../hvpp/hv/slat.cpp) 管理根和视图。[vmem](../../hvpp/vm/vmem/vmem.cpp) 管理 Guest 区域，借用 `domain::slat_view` |
 | 执行与调度 | [VM](../../hvpp/vm/vm.cpp) 选择软件 vCPU，负责 INIT/SIPI 路由。[vp](../../include/hv/vp.hpp) 暴露通用执行接口，[Intel VP](../../hvpp/hv/vmx/vp.cpp) 和 [嵌套执行](../../hvpp/hv/vmx/vp_nested.cpp) 管理硬件状态 |
-| 多核与设备 | [session](../../hvpp/hv/vmx/session.cpp) 对应物理核。宿主保留 [AP 请求](../../krnl/hv_ap_request.hpp) 与 [并行轮次](../../krnl/hv_host_lifetime.hpp)。统一 worker 与拆分 [hvdev](../../hvpp/hv/hvdev.cpp) 仍属后续工作 |
+| 多核与设备 | [session](../../hvpp/hv/vmx/session.cpp) 对应物理核。[通用 worker](../../krnl/cpu/workers.cpp) 管理派发和回执，宿主保留 [并行轮次](../../krnl/hv_host_lifetime.hpp)。[PCI 模块](../../krnl/devices/pci/) 管理物理设备和 DMA 映射 |
 
 现行接口以 [HV 类图](../../hvpp/docs/hv-classes.md) 和 [设计规范](../../hvpp/docs/hv-design.md) 为准。构建、软件运行和物理验证的证据应分别记录。
 

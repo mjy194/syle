@@ -5,7 +5,6 @@
 
 #include "../hv/backend/hv_backend.hpp"
 #include "../hv/backend/l2_ctx.hpp"
-#include "../hv/hvdev.hpp"
 #include "../hv/slat.hpp"
 #include "../hv/vmx/nested/nested_ept.h"
 #include "../hv/vmx/nested/nested_vmx.h"
@@ -769,166 +768,6 @@ namespace {
         assert(typed_mem.release_managed(host_hv) == syle::hv_status::ok);
 
         assert(host_hv.shutdown_backend() == syle::hv_status::ok);
-    }
-
-    struct fake_pci_dev {
-            uint32_t regs[64]{};
-            uint32_t bar0_mask{0xfffff000u};
-            bool probing_bar0{};
-            uint32_t iommu_maps{};
-            uint32_t iommu_unmaps{};
-            uint32_t iommu_flushes{};
-            uint32_t fail_flushes{};
-            uint32_t fail_unmaps{};
-    };
-
-    void test_hvdev_passthrough() {
-        fake_pci_dev dev{};
-        dev.regs[0x00 / 4] = 0x12348086u;  // Vendor/Device
-        dev.regs[0x04 / 4] = 0x00100006u;  // Command (MEM+BM) + Status (CapList)
-        dev.regs[0x10 / 4] = 0xfe000000u;  // BAR0 32-bit MMIO (4 KiB)
-        dev.regs[0x34 / 4] = 0x40u;        // Cap pointer -> 0x40
-        dev.regs[0x40 / 4] = 0x00005005u;  // MSI cap (id=0x05, next=0x50)
-        dev.regs[0x50 / 4] = 0x00030011u;  // MSI-X cap (id=0x11, next=0x00, table size = 3 + 1 = 4)
-
-        syle::pci_cfg_ops cfg{};
-        cfg.ctx = &dev;
-        cfg.read32 = [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off) noexcept -> uint32_t {
-            auto *d = static_cast<fake_pci_dev *>(ctx);
-            if (off == 0x10u && d->probing_bar0)
-                return d->bar0_mask;
-            return d->regs[off / 4u];
-        };
-        cfg.write32 = [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint32_t val) noexcept {
-            auto *d = static_cast<fake_pci_dev *>(ctx);
-            if (off == 0x10u) {
-                if (val == 0xffffffffu) {
-                    d->probing_bar0 = true;
-                } else {
-                    d->probing_bar0 = false;
-                    d->regs[off / 4u] = val;
-                }
-                return;
-            }
-            if (off >= 0x14u && off <= 0x24u)
-                return;  // Unimplemented BAR1..BAR5 remain hardwired to 0.
-            d->regs[off / 4u] = val;
-        };
-        cfg.write16 = [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint16_t val) noexcept {
-            auto *d = static_cast<fake_pci_dev *>(ctx);
-            const uint32_t shift = (off & 2u) * 8u;
-            uint32_t r = d->regs[off / 4u];
-            r = (r & ~(0xffffu << shift)) | (static_cast<uint32_t>(val) << shift);
-            d->regs[off / 4u] = r;
-        };
-
-        syle::iommu_ops iommu{};
-        iommu.ctx = &dev;
-        iommu.map_dma = [](void *ctx, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept {
-            ++static_cast<fake_pci_dev *>(ctx)->iommu_maps;
-            return true;
-        };
-        iommu.unmap_dma = [](void *ctx, uint16_t, uint64_t, uint64_t) noexcept {
-            auto *d = static_cast<fake_pci_dev *>(ctx);
-            ++d->iommu_unmaps;
-            if (d->fail_unmaps > 0) {
-                --d->fail_unmaps;
-                return false;
-            }
-            return true;
-        };
-        iommu.flush_iotlb = [](void *ctx, uint16_t) noexcept {
-            auto *d = static_cast<fake_pci_dev *>(ctx);
-            ++d->iommu_flushes;
-            if (d->fail_flushes > 0) {
-                --d->fail_flushes;
-                return false;
-            }
-            return true;
-        };
-
-        syle::hvdev pt{};
-        // Invalid BDF must be rejected.
-        assert(pt.probe({0u, 1u, 32u, 0u}, cfg) == syle::hv_status::invalid_arg);
-        assert(pt.probe({0u, 1u, 2u, 8u}, cfg) == syle::hv_status::invalid_arg);
-        assert(pt.probe({1u, 1u, 2u, 0u}, cfg) == syle::hv_status::unsupported);
-        assert(pt.attach({1u, 1u, 2u, 0u}, cfg) == syle::hv_status::unsupported);
-
-        const syle::pci_bdf bdf{0u, 1u, 2u, 0u};
-        assert(pt.probe(bdf, cfg) == syle::hv_status::ok);
-        assert(pt.probed());
-        assert(pt.msi_cap() == 0x40u && pt.msix_cap() == 0x50u);
-        assert(pt.msix_table_size() == 4u);
-
-        syle::pci_bar_info bar0{};
-        assert(pt.read_bar(0, bar0) == syle::hv_status::ok);
-        assert(bar0.is_mmio && bar0.hpa == 0xfe000000ull && bar0.size == 0x1000ull);
-
-        assert(pt.quiesce_and_reset(10u) == syle::hv_status::ok);
-
-        // Unaligned DMA mapping must be rejected.
-        assert(pt.bind_iommu(iommu, 0x100u, 0x1000000u, 0x2000u, 0x3u) == syle::hv_status::invalid_arg);
-
-        // Failure-retention on bind_iommu flush_iotlb failure:
-        // Case A: rollback unmap + rollback flush both succeed -> clean drop (count stays 0).
-        dev.fail_flushes = 1u;
-        assert(pt.bind_iommu(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
-        assert(!pt.iommu_bound() && pt.dma_mapping_count() == 0u);
-
-        // Case B: flush fails and rollback unmap also fails -> retain ownership and quarantine device!
-        uint32_t q_msix_table[16]{};
-        dev.fail_flushes = 1u;
-        dev.fail_unmaps = 1u;
-        assert(pt.bind_iommu(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
-        assert(pt.iommu_bound() && pt.iommu_quarantined() && pt.dma_mapping_count() == 1u);
-        assert(pt.bind_iommu(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
-        assert(pt.configure_msix(q_msix_table, 0u, 0xfee00000ull, 0x40u, false) == syle::hv_status::invalid_state);
-        assert(pt.quiesce_and_reset(10u) == syle::hv_status::ok);
-        assert(pt.unbind_iommu(0x800000u, 0x10000u) == syle::hv_status::ok);
-        assert(!pt.iommu_bound() && !pt.iommu_quarantined() && pt.dma_mapping_count() == 0u);
-
-        // Case C: flush fails, rollback unmap succeeds, rollback flush ALSO fails -> quarantine with unmapped=true!
-        dev.fail_flushes = 2u;
-        assert(pt.bind_iommu(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
-        assert(pt.iommu_bound() && pt.iommu_quarantined() && pt.dma_mapping_count() == 1u);
-        assert(pt.bind_iommu(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
-        const uint32_t unmaps_before = dev.iommu_unmaps;
-        assert(pt.unbind_iommu(0x800000u, 0x10000u) == syle::hv_status::ok);
-        assert(dev.iommu_unmaps == unmaps_before);  // Did not double-call unmap_dma!
-        assert(!pt.iommu_bound() && !pt.iommu_quarantined() && pt.dma_mapping_count() == 0u);
-
-        // Multi-range DMA mappings, overlap rejection, and busy re-probe guard.
-        assert(pt.bind_iommu(iommu, 0x0u, 0x1000000u, 0x200000u, 0x3u) == syle::hv_status::ok);
-        assert(pt.bind_iommu(iommu, 0x100000u, 0x2000000u, 0x100000u, 0x3u) == syle::hv_status::busy);
-        assert(pt.bind_iommu(iommu, 0x400000u, 0x2000000u, 0x100000u, 0x3u) == syle::hv_status::ok);
-        assert(pt.iommu_bound() && pt.dma_mapping_count() == 2u);
-        assert(pt.probe(bdf, cfg) == syle::hv_status::busy);
-
-        // MSI-X bounds validation.
-        uint32_t msix_table[16]{};
-        assert(pt.configure_msix(msix_table, 1u, 0xfee00000ull, 0x41u, false) == syle::hv_status::ok);
-        assert(msix_table[4] == 0xfee00000u && msix_table[5] == 0u && msix_table[6] == 0x41u && msix_table[7] == 0u);
-        assert(pt.configure_msix(msix_table, 4u, 0xfee00000ull, 0x42u, false) == syle::hv_status::invalid_arg);
-
-        // Unbinding an unmapped range is rejected; unbinding both active ranges clears iommu_bound.
-        assert(pt.unbind_iommu(0x900000u, 0x1000u) == syle::hv_status::invalid_arg);
-        assert(pt.unbind_iommu(0x0u, 0x200000u) == syle::hv_status::ok);
-        assert(pt.iommu_bound() && pt.dma_mapping_count() == 1u);
-
-        // Simulate IOTLB flush failure on unbind: quarantine device and retry must NOT double-call unmap_dma.
-        dev.fail_flushes = 1u;
-        const uint32_t unmaps_before_retry = dev.iommu_unmaps;
-        assert(pt.unbind_iommu(0x400000u, 0x100000u) == syle::hv_status::hw_fault);
-        assert(pt.iommu_bound() && pt.iommu_quarantined() && pt.dma_mapping_count() == 1u);
-        assert(pt.bind_iommu(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
-        assert(pt.configure_msix(msix_table, 0u, 0xfee00000ull, 0x40u, false) == syle::hv_status::invalid_state);
-        assert(dev.iommu_unmaps == unmaps_before_retry + 1u);
-        assert(pt.unbind_iommu(0x400000u, 0x100000u) == syle::hv_status::ok);
-        assert(!pt.iommu_bound() && !pt.iommu_quarantined() && pt.dma_mapping_count() == 0u);
-        assert(dev.iommu_unmaps == unmaps_before_retry + 1u);
-
-        // Re-probe succeeds once all IOMMU mappings are unbound.
-        assert(pt.probe(bdf, cfg) == syle::hv_status::ok);
     }
 
     struct test_ept_page_pool {
@@ -3450,7 +3289,6 @@ int main() {
     test_hvmem_managed_stage2_lifecycle();
     test_vmx_backend_pcpu_and_vcpu_vertical();
     test_hvmem_stage2_managed_mutual_exclusion();
-    test_hvdev_passthrough();
     test_phase_a_cross_cpu_handoff_and_unconfirmed_quarantine();
     test_phase_a_borrowed_vmcs_single_ownership_and_unconfirmed_state();
     test_phase_b_xstate_msr_swap_nested_and_run_guards();

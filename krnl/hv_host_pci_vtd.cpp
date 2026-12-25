@@ -1,6 +1,7 @@
 #include "hv_host_runtime.hpp"
 #include "devices/platform_policy.h"
-#include "../hvpp/hv/hvdev.hpp"
+#include "devices/pci/function.hpp"
+#include "devices/pci/diagnostics.hpp"
 
 #include <new>
 
@@ -208,113 +209,90 @@ namespace syle::mach::detail_rt {
             __asm__ volatile("outw %0, %1" ::"a"(val), "Nd"(static_cast<uint16_t>(0xcfcu + (off & 2u))));
         }
 
-        struct krnl_hvdev_slot {
-            struct dma_span {
-                uint64_t gpa{};
-                uint64_t hpa{};
-                uint64_t size{};
-            };
-            alignas(hvdev) unsigned char storage[sizeof(hvdev)];
-            bool constructed{};
+        struct pci_slot {
+            alignas(krnl::pci::function) unsigned char storage[sizeof(krnl::pci::function)];
+            krnl::pci::function *hardware{};
+            krnl::pci::mmio_obs observations{};
             bool assigned{};
             bool rollback_pending{};
             bool hw_quiesced{};
             uint16_t bdf{};
-            uint32_t dma_span_count{};
-            dma_span dma_spans[hvdev::kMaxDmaMappings]{};
             pt_device pt{};
             pt_bar_routes *guest_bars{};
             volatile uint8_t *bar_host_va[6]{};
-            struct saved_msix_entry {
-                uint32_t msg_addr_lo{};
-                uint32_t msg_addr_hi{};
-                uint32_t msg_data{};
-                uint32_t vec_ctrl{};
-            };
-            hvdev::msix_layout msix_layout{};
-            volatile uint32_t *msix_table_va{};
-            uint64_t msix_unmasked_mask{};
             uint32_t host_vec_base_idx{};
             uint32_t irq_count{};
-            hvdev::saved_cfg saved_cfg{};
-            saved_msix_entry saved_msix_entries[kPtMaxMsixEntries]{};
-            uint32_t saved_msix_vec_ctrl[2048]{};
-            uint32_t saved_msix_phys_count{};
-            uint32_t saved_msix_irq_count{};
-            bool msix_table_dirty{};
-
-            hvdev &get() noexcept {
-                if (!constructed) {
-                    ::new (storage) hvdev();
-                    constructed = true;
-                }
-                return *__builtin_launder(reinterpret_cast<hvdev *>(storage));
-            }
         };
 
-        constinit krnl_hvdev_slot g_krnl_hvdevs[devmgr::kMaxGuestSlots]{};
+        constinit pci_slot g_pci_slots[devmgr::kMaxGuestSlots]{};
+        // host_dma_enable can fail after installing a partial root, before the
+        // first map callback returns. Keep this debt independent of range receipts.
+        constinit bool g_root_retry{};
 
-        struct krnl_dma_bdf_entry {
-            uint16_t bdf{};
-            uint32_t mappings{};
-        };
-        constinit krnl_dma_bdf_entry g_krnl_dma_bdfs[devmgr::kMaxGuestSlots]{};
-        constinit uint32_t g_krnl_dma_bdf_count = 0u;
+        bool isolation_pending() noexcept {
+            if (g_root_retry)
+                return true;
+            for (const auto &slot : g_pci_slots)
+                if (slot.rollback_pending || (slot.hardware && slot.hardware->dma().quarantined()))
+                    return true;
+            return false;
+        }
 
-        void krnl_pt_sync_slot_irqs(krnl_hvdev_slot &slot) noexcept {
-            if (!slot.assigned || slot.irq_count == 0u)
+        bool accessible(const pci_slot &slot) noexcept {
+            return slot.assigned && slot.hardware && slot.hardware->dma().bound() && !isolation_pending();
+        }
+
+        void krnl_pt_sync_slot_irqs(pci_slot &slot) noexcept {
+            if (!accessible(slot) || slot.irq_count == 0u)
                 return;
             const uint32_t host_bsp = krnl_pt_host_bsp_apic_id();
             const uint32_t host_vec = kPtHostVecBase + slot.host_vec_base_idx;
             const uint64_t unmasked = slot.pt.compute_msix_unmasked_mask(slot.irq_count);
-            slot.msix_unmasked_mask = unmasked;
             const bool msi_active = slot.pt.is_msi_active();
-            if (unmasked != 0u || msi_active)
-                slot.hw_quiesced = false;
-            slot.get().sync_interrupts(slot.pt.msi_64bit, slot.pt.has_msix ? slot.msix_layout.phys_count : 0u,
-                                       slot.pt.has_msix ? slot.msix_table_va : nullptr, host_bsp, host_vec,
-                                       slot.irq_count, unmasked, slot.pt.guest_msix_ctrl, msi_active);
+            slot.hw_quiesced = false;
+            if (!slot.hardware->sync_interrupts(host_bsp, host_vec, slot.irq_count, unmasked,
+                                                slot.pt.guest_msix_ctrl, msi_active))
+                slot.rollback_pending = true;
         }
 
         uint32_t krnl_slot_cfg_read32(void *ctx, uint8_t off) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
-            const uint8_t bus = static_cast<uint8_t>(slot->bdf >> 8);
-            const uint8_t dev = static_cast<uint8_t>((slot->bdf >> 3) & 31u);
-            const uint8_t fn = static_cast<uint8_t>(slot->bdf & 7u);
-            return krnl_pci_cfg_read32(nullptr, bus, dev, fn, off);
+            auto *slot = static_cast<pci_slot *>(ctx);
+            return slot->hardware->read32(off);
         }
 
         void krnl_slot_cfg_write32(void *ctx, uint8_t off, uint32_t val) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
-            const uint8_t bus = static_cast<uint8_t>(slot->bdf >> 8);
-            const uint8_t dev = static_cast<uint8_t>((slot->bdf >> 3) & 31u);
-            const uint8_t fn = static_cast<uint8_t>(slot->bdf & 7u);
-            krnl_pci_cfg_write32(nullptr, bus, dev, fn, off, val);
+            auto *slot = static_cast<pci_slot *>(ctx);
+            if (accessible(*slot)) {
+                slot->hw_quiesced = false;
+                slot->hardware->write32(off, val);
+            }
         }
 
         void krnl_slot_cfg_write16(void *ctx, uint8_t off, uint16_t val) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
-            const uint8_t bus = static_cast<uint8_t>(slot->bdf >> 8);
-            const uint8_t dev = static_cast<uint8_t>((slot->bdf >> 3) & 31u);
-            const uint8_t fn = static_cast<uint8_t>(slot->bdf & 7u);
-            krnl_pci_cfg_write16(nullptr, bus, dev, fn, off, val);
+            auto *slot = static_cast<pci_slot *>(ctx);
+            if (accessible(*slot)) {
+                slot->hw_quiesced = false;
+                slot->hardware->write16(off, val);
+            }
         }
 
         void krnl_slot_on_cmd_write(void *ctx, uint16_t cmd) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
+            auto *slot = static_cast<pci_slot *>(ctx);
             if ((cmd & 0x0007u) != 0u)
                 slot->hw_quiesced = false;
         }
 
         void krnl_slot_sync_irqs_cb(void *ctx) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
+            auto *slot = static_cast<pci_slot *>(ctx);
             krnl_pt_sync_slot_irqs(*slot);
         }
 
         bool krnl_slot_bar_mmio_rw(void *ctx, unsigned bar_idx, uint64_t off, uint8_t width, bool write,
                                    uint64_t &val) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
-            if (!slot || bar_idx >= 6u || !slot->bar_host_va[bar_idx])
+            auto *slot = static_cast<pci_slot *>(ctx);
+            if (!slot || !accessible(*slot) || bar_idx >= 6u || !slot->bar_host_va[bar_idx] ||
+                (width != 1 && width != 2 && width != 4 && width != 8) || (off & (width - 1u)) ||
+                off > slot->pt.bars[bar_idx].size || width > slot->pt.bars[bar_idx].size - off)
                 return false;
             volatile uint8_t *p = slot->bar_host_va[bar_idx] + off;
             if (write) {
@@ -336,17 +314,18 @@ namespace syle::mach::detail_rt {
                 else
                     val = *reinterpret_cast<volatile uint64_t *>(p);
             }
+            krnl::pci::observe_mmio(slot->observations, bar_idx, off, width, write, val);
             return true;
         }
 
-        pt_host_cfg_ops krnl_make_slot_cfg_ops(krnl_hvdev_slot &slot) noexcept {
+        pt_host_cfg_ops krnl_make_slot_cfg_ops(pci_slot &slot) noexcept {
             return {&slot, krnl_slot_cfg_read32, krnl_slot_cfg_write32, krnl_slot_cfg_write16,
                     krnl_slot_on_cmd_write, krnl_slot_sync_irqs_cb, krnl_slot_bar_mmio_rw};
         }
 
         bool krnl_pt_bar_mmio(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
-            auto *slot = static_cast<krnl_hvdev_slot *>(ctx);
-            if (!slot || !slot->assigned)
+            auto *slot = static_cast<pci_slot *>(ctx);
+            if (!slot || !accessible(*slot))
                 return false;
             const auto ops = krnl_make_slot_cfg_ops(*slot);
             return slot->pt.handle_bar_mmio(gpa, width, write, val, ops);
@@ -354,11 +333,11 @@ namespace syle::mach::detail_rt {
 
         constexpr dev_ops kKernelPtBarMmioOps{.mmio = krnl_pt_bar_mmio};
 
-        bool krnl_withdraw_slot_guest_bars(krnl_hvdev_slot &slot) noexcept {
+        bool krnl_withdraw_slot_guest_bars(pci_slot &slot) noexcept {
             return !slot.guest_bars || slot.guest_bars->withdraw(slot.pt);
         }
 
-        bool krnl_finish_slot_guest_bars(krnl_hvdev_slot &slot, bool rewind_uncommitted) noexcept {
+        bool krnl_finish_slot_guest_bars(pci_slot &slot, bool rewind_uncommitted) noexcept {
             if (!slot.guest_bars)
                 return true;
             if (!slot.guest_bars->finish(slot.pt, rewind_uncommitted))
@@ -367,71 +346,11 @@ namespace syle::mach::detail_rt {
             return true;
         }
 
-        void krnl_clear_slot_host_mappings(krnl_hvdev_slot &slot) noexcept {
-            for (unsigned i = 0u; i < 6u; ++i)
-                slot.bar_host_va[i] = nullptr;
-            slot.msix_table_va = nullptr;
-        }
-
-        void krnl_save_and_prepare_msix_table(krnl_hvdev_slot &slot) noexcept {
-            if (!slot.msix_table_va || slot.msix_layout.phys_count == 0u)
-                return;
-            const uint32_t phys_n = (slot.msix_layout.phys_count <= 2048u) ? slot.msix_layout.phys_count : 2048u;
-            const uint32_t irq_n =
-                (slot.msix_layout.irq_count <= kPtMaxMsixEntries) ? slot.msix_layout.irq_count : kPtMaxMsixEntries;
-            for (uint32_t i = 0u; i < phys_n; ++i)
-                slot.saved_msix_vec_ctrl[i] = slot.msix_table_va[4u * i + 3u];
-            for (uint32_t i = 0u; i < irq_n; ++i) {
-                slot.saved_msix_entries[i].msg_addr_lo = slot.msix_table_va[4u * i + 0u];
-                slot.saved_msix_entries[i].msg_addr_hi = slot.msix_table_va[4u * i + 1u];
-                slot.saved_msix_entries[i].msg_data = slot.msix_table_va[4u * i + 2u];
-                slot.saved_msix_entries[i].vec_ctrl = slot.saved_msix_vec_ctrl[i];
-            }
-            slot.saved_msix_phys_count = phys_n;
-            slot.saved_msix_irq_count = irq_n;
-            slot.msix_table_dirty = true;
-            hvdev::prepare_msix(slot.msix_table_va, slot.msix_layout.phys_count);
-        }
-
-        bool krnl_restore_msix_table(krnl_hvdev_slot &slot) noexcept {
-            if (!slot.msix_table_dirty)
-                return true;
-            if (!slot.msix_table_va)
-                return false;
-            for (uint32_t i = 0u; i < slot.saved_msix_irq_count; ++i) {
-                slot.msix_table_va[4u * i + 3u] = 1u;
-                (void)slot.msix_table_va[4u * i + 3u];
-                slot.msix_table_va[4u * i + 0u] = slot.saved_msix_entries[i].msg_addr_lo;
-                slot.msix_table_va[4u * i + 1u] = slot.saved_msix_entries[i].msg_addr_hi;
-                slot.msix_table_va[4u * i + 2u] = slot.saved_msix_entries[i].msg_data;
-                __asm__ volatile("mfence" ::: "memory");
-                slot.msix_table_va[4u * i + 3u] = slot.saved_msix_entries[i].vec_ctrl;
-                (void)slot.msix_table_va[4u * i + 3u];
-            }
-            for (uint32_t i = slot.saved_msix_irq_count; i < slot.saved_msix_phys_count; ++i)
-                slot.msix_table_va[4u * i + 3u] = slot.saved_msix_vec_ctrl[i];
-            if (slot.saved_msix_phys_count > 0u)
-                (void)slot.msix_table_va[4u * (slot.saved_msix_phys_count - 1u) + 3u];
-            slot.msix_table_dirty = false;
-            slot.saved_msix_phys_count = 0u;
-            slot.saved_msix_irq_count = 0u;
-            return true;
-        }
-
-        bool krnl_pt_bdf_is_quiesced(uint16_t bdf) noexcept {
-            for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
-                const auto &slot = g_krnl_hvdevs[s];
-                if ((slot.assigned || slot.rollback_pending) && slot.bdf == bdf)
-                    return slot.hw_quiesced;
-            }
-            return false;
-        }
-
-        bool krnl_pt_quiesce_slot_and_free_irqs(krnl_hvdev_slot &slot) noexcept {
+        bool krnl_pt_quiesce_slot_and_free_irqs(pci_slot &slot) noexcept {
             if (!krnl_withdraw_slot_guest_bars(slot))
                 return false;
             if (!slot.hw_quiesced) {
-                if (slot.get().quiesce_and_reset() != hv_status::ok)
+                if (!slot.hardware->quiesce())
                     return false;
                 slot.hw_quiesced = true;
             }
@@ -465,9 +384,50 @@ namespace syle::mach::detail_rt {
             return count;
         }
 
+        pci_slot *find_owner(uint16_t bdf) noexcept {
+            for (auto &slot : g_pci_slots)
+                if (slot.hardware && slot.hardware->held() && slot.bdf == bdf)
+                    return &slot;
+            return nullptr;
+        }
+
+        // VT-d installs all authorized RAM ranges together. Derive membership
+        // from successful per-function mappings, excluding flush-only records.
+        // Rebuild only after all users of the previous root have stopped DMA.
+        bool rebuild_root(pci_slot &changed, bool add, const host_dma_range (&ranges)[2], size_t n) noexcept {
+            if (!changed.hw_quiesced || g_rt.running || (add && g_root_retry))
+                return false;
+            host_dma_device devices[devmgr::kMaxGuestSlots]{};
+            unsigned count = 0;
+            for (const auto &slot : g_pci_slots) {
+                if (&slot == &changed ? !add : !slot.hardware || !slot.hardware->dma().mapped_count())
+                    continue;
+                if (!slot.hw_quiesced)
+                    return false;
+                const auto bdf = slot.hardware->bdf();
+                devices[count++] = {bdf.bus, bdf.dev, bdf.fn};
+            }
+            if (count && (!n || n > 2 || !g_rt.acpi_rsdp))
+                return false;
+            g_root_retry = true;
+            if (host_dma_active() && !host_dma_disable())
+                return false;
+            if (count && !host_dma_enable(g_rt.acpi_rsdp, devices, count, ranges, n))
+                return false;
+            g_root_retry = false;
+            return true;
+        }
+
+        bool remove_from_root(pci_slot &slot) noexcept {
+            host_dma_range ranges[2]{};
+            const auto count = krnl_collect_dma_ram_ranges(ranges);
+            return rebuild_root(slot, false, ranges, count);
+        }
+
         bool krnl_iommu_map_dma(void *, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size,
                                 unsigned perms) noexcept {
-            if (size == 0u || perms == 0u ||
+            auto *slot = find_owner(bdf);
+            if (!slot || !slot->hw_quiesced || slot->rollback_pending || g_root_retry || perms != 3u ||
                 !host_dma_device_supported(g_rt.acpi_rsdp, static_cast<uint8_t>(bdf >> 8),
                     static_cast<uint8_t>((bdf >> 3) & 31u), static_cast<uint8_t>(bdf & 7u)))
                 return false;
@@ -486,114 +446,54 @@ namespace syle::mach::detail_rt {
             }
             if (!matched)
                 return false;
-            for (uint32_t i = 0u; i < g_krnl_dma_bdf_count; ++i) {
-                if (g_krnl_dma_bdfs[i].bdf == bdf) {
-                    if (!host_dma_active())
-                        return false;
-                    ++g_krnl_dma_bdfs[i].mappings;
-                    return true;
-                }
-            }
-            if (g_krnl_dma_bdf_count >= devmgr::kMaxGuestSlots)
-                return false;
-            if (host_dma_active()) {
-                if (g_rt.running)
-                    return false;
-                /* Every existing device in the shared VT-d domain must be confirmed quiesced before disabling. */
-                for (uint32_t i = 0u; i < g_krnl_dma_bdf_count; ++i) {
-                    if (!krnl_pt_bdf_is_quiesced(g_krnl_dma_bdfs[i].bdf))
-                        return false;
-                }
-                if (!host_dma_disable())
-                    return false;
-            }
-            host_dma_device ddevs[devmgr::kMaxGuestSlots]{};
-            for (uint32_t i = 0u; i < g_krnl_dma_bdf_count; ++i) {
-                const uint16_t b = g_krnl_dma_bdfs[i].bdf;
-                ddevs[i] = {static_cast<uint8_t>(b >> 8), static_cast<uint8_t>((b >> 3) & 31u),
-                            static_cast<uint8_t>(b & 7u)};
-            }
-            ddevs[g_krnl_dma_bdf_count] = {static_cast<uint8_t>(bdf >> 8),
-                                           static_cast<uint8_t>((bdf >> 3) & 31u),
-                                           static_cast<uint8_t>(bdf & 7u)};
-            if (!host_dma_enable(g_rt.acpi_rsdp, ddevs, g_krnl_dma_bdf_count + 1u, ranges, range_count))
-                return false;
-            g_krnl_dma_bdfs[g_krnl_dma_bdf_count++] = {bdf, 1u};
-            return true;
+            return slot->hardware->dma().mapped_count() ? host_dma_active() :
+                   rebuild_root(*slot, true, ranges, range_count);
         }
 
         bool krnl_iommu_unmap_dma(void *, uint16_t bdf, uint64_t gpa, uint64_t size) noexcept {
-            if (size == 0u || (gpa & 4095u) != 0u || (size & 4095u) != 0u)
+            auto *slot = find_owner(bdf);
+            if (!slot || !slot->hw_quiesced || !size || ((size | gpa) & 4095u))
                 return false;
-            uint32_t match = g_krnl_dma_bdf_count;
-            for (uint32_t i = 0u; i < g_krnl_dma_bdf_count; ++i) {
-                if (g_krnl_dma_bdfs[i].bdf == bdf) {
-                    match = i;
-                    break;
-                }
-            }
-            if (match == g_krnl_dma_bdf_count) {
-                if (g_krnl_dma_bdf_count == 0u && host_dma_active())
-                    return krnl_pt_bdf_is_quiesced(bdf) && host_dma_disable();
-                return host_dma_flush_iotlb(bdf);
-            }
-            if (g_krnl_dma_bdfs[match].mappings > 1u) {
-                if (!host_dma_flush_iotlb(bdf))
-                    return false;
-                --g_krnl_dma_bdfs[match].mappings;
-                return true;
-            }
-            /* Final removal uses the quiesced teardown, including its cache
-             * invalidation. It may be retrying after translation already
-             * stopped, when a normal live-domain flush must not succeed. */
-            if (!krnl_pt_bdf_is_quiesced(bdf))
-                return false;
-            if (g_krnl_dma_bdf_count == 1u) {
-                if (host_dma_active() && !host_dma_disable())
-                    return false;
-                g_krnl_dma_bdfs[0] = {};
-                g_krnl_dma_bdf_count = 0u;
-                return true;
-            }
-            /* Non-last device revocation: fail-closed unless VM is stopped AND every remaining
-             * device in the shared VT-d domain is already confirmed quiesced. */
-            if (g_rt.running || g_rt.acpi_rsdp == 0u)
-                return false;
-            host_dma_range ranges[2]{};
-            const size_t range_count = krnl_collect_dma_ram_ranges(ranges);
-            if (range_count == 0u)
-                return false;
-            host_dma_device remaining[devmgr::kMaxGuestSlots]{};
-            uint32_t rem_count = 0u;
-            for (uint32_t i = 0u; i < g_krnl_dma_bdf_count; ++i) {
-                if (i == match)
-                    continue;
-                const uint16_t b = g_krnl_dma_bdfs[i].bdf;
-                if (!krnl_pt_bdf_is_quiesced(b))
-                    return false;
-                remaining[rem_count++] = {static_cast<uint8_t>(b >> 8), static_cast<uint8_t>((b >> 3) & 31u),
-                                          static_cast<uint8_t>(b & 7u)};
-            }
-            if (host_dma_active() && !host_dma_disable())
-                return false;
-            if (!host_dma_enable(g_rt.acpi_rsdp, remaining, rem_count, ranges, range_count))
-                return false;
-            g_krnl_dma_bdfs[match] = g_krnl_dma_bdfs[g_krnl_dma_bdf_count - 1u];
-            g_krnl_dma_bdfs[g_krnl_dma_bdf_count - 1u] = {};
-            --g_krnl_dma_bdf_count;
-            return true;
+            const size_t mapped = slot->hardware->dma().mapped_count();
+            if (mapped > 1u)
+                return true; // The last range removes this BDF from the shared root.
+            return mapped == 1u && remove_from_root(*slot);
         }
 
         bool krnl_iommu_flush_iotlb(void *, uint16_t bdf) noexcept {
             return host_dma_flush_iotlb(bdf);
         }
 
+        // Both partial acquisition and final revocation follow the same order.
+        // Keep the owner reachable until the last dependent resource is gone.
+        bool release_slot(pci_slot &slot) noexcept {
+            slot.rollback_pending = true;
+            if (!krnl_pt_quiesce_slot_and_free_irqs(slot) || !slot.hardware->dma().drain())
+                return false;
+            if (g_root_retry && !remove_from_root(slot))
+                return false;
+            if (!krnl_finish_slot_guest_bars(slot, !slot.assigned))
+                return false;
+            if (!slot.hardware->restore()) {
+                slot.hw_quiesced = false;
+                return false;
+            }
+            slot.hardware->~function();
+            slot.hardware = nullptr;
+            for (auto &va : slot.bar_host_va)
+                va = nullptr;
+            slot.pt.reset_guest_state();
+            slot.pt.guest_pci_slot = 0u;
+            slot.assigned = slot.rollback_pending = slot.hw_quiesced = false;
+            slot.bdf = 0;
+            return true;
+        }
+
         bool krnl_dev_assign(void *, uint16_t bdf, uint8_t gslot, uint16_t &irqs_out) noexcept {
             if (gslot >= devmgr::kMaxGuestSlots || !g_vmm || !g_vmm->memory() || g_rt.acpi_rsdp == 0u)
                 return false;
-            auto &slot = g_krnl_hvdevs[gslot];
-            if (slot.assigned || slot.rollback_pending || slot.guest_bars || slot.get().dma_mapping_count() != 0u ||
-                slot.get().iommu_quarantined())
+            auto &slot = g_pci_slots[gslot];
+            if (slot.hardware || slot.guest_bars || isolation_pending() || find_owner(bdf))
                 return false;
             const unsigned guest_pci_slot = devmgr::guest_slot(gslot);
             if (guest_pci_slot == 0u || guest_pci_slot >= 32u)
@@ -605,36 +505,27 @@ namespace syle::mach::detail_rt {
                 return false;
             const pci_bdf pbdf{0u, bus, dev, fn};
             const pci_cfg_ops cfg{nullptr, krnl_pci_cfg_read32, krnl_pci_cfg_write32, krnl_pci_cfg_write16};
-            if (slot.get().attach(pbdf, cfg) != hv_status::ok)
+            auto *hw = ::new (slot.storage) krnl::pci::function();
+            if (hw->acquire(pbdf, cfg) != hv_status::ok) {
+                hw->~function();
                 return false;
-            const uint8_t msi_cap = slot.get().msi_cap();
-            const uint8_t msix_cap = slot.get().msix_cap();
-            if (msi_cap == 0u && msix_cap == 0u)
-                return false;
-            slot.get().save_cfg(slot.saved_cfg);
+            }
+            slot.hardware = hw;
+            slot.bdf = bdf;
+            slot.observations = {};
+            slot.observations.is_nvme = (hw->read32(8u) >> 8) == 0x010802u;
+            const auto msi_cap = hw->msi_cap();
+            const auto msix_cap = hw->msix_cap();
             auto abort_early = [&]() noexcept -> bool {
-                if (!krnl_restore_msix_table(slot) || !krnl_withdraw_slot_guest_bars(slot) ||
-                    !krnl_finish_slot_guest_bars(slot, true)) {
-                    slot.bdf = bdf;
-                    slot.rollback_pending = true;
-                    return false;
-                }
-                krnl_clear_slot_host_mappings(slot);
-                slot.msix_layout = {};
-                slot.msix_unmasked_mask = 0u;
-                slot.pt.reset_guest_state();
-                slot.get().restore_cfg(slot.saved_cfg);
-                slot.bdf = 0u;
-                slot.hw_quiesced = false;
+                (void)release_slot(slot); // Refusal leaves rollback_pending set for REAP.
                 return false;
             };
-            hvdev::probed_bar probed[6]{};
-            if (slot.get().probe_bars(probed) != hv_status::ok)
+            if (!hw->quiesce())
                 return abort_early();
-            if (slot.get().quiesce_and_reset() != hv_status::ok)
-                return abort_early();
-            slot.bdf = bdf;
             slot.hw_quiesced = true;
+            krnl::pci::probed_bar probed[6]{};
+            if (!hw->probe_bars(probed))
+                return abort_early();
 
             /* The platform maps host BARs. This VM owns guest placement and registration. */
             auto &guest_bars = g_vmm->guest_bar_routes();
@@ -664,110 +555,54 @@ namespace syle::mach::detail_rt {
             }
 
             /* Validate and prepare MSI-X table or MSI fallback, and allocate host IDT vectors. */
-            slot.msix_layout = {};
-            slot.msix_table_va = nullptr;
-            slot.msix_unmasked_mask = 0u;
+            krnl::pci::msix_layout layout{};
+            volatile uint32_t *table = nullptr;
             slot.pt.reset_guest_state();
             bool msix_usable = false;
             uint32_t req_irqs = 1u;
             if (msix_cap != 0u) {
-                const uint16_t msix_ctrl =
-                    static_cast<uint16_t>(krnl_pci_cfg_read32(nullptr, bus, dev, fn, msix_cap) >> 16);
-                const uint32_t table_reg =
-                    krnl_pci_cfg_read32(nullptr, bus, dev, fn, static_cast<uint8_t>(msix_cap + 4u));
-                const uint32_t pba_reg =
-                    krnl_pci_cfg_read32(nullptr, bus, dev, fn, static_cast<uint8_t>(msix_cap + 8u));
+                const uint16_t msix_ctrl = hw->msix_control();
+                const uint32_t table_reg = hw->read32(msix_cap + 4u);
+                const uint32_t pba_reg = hw->read32(msix_cap + 8u);
                 const uint32_t free_vecs = krnl_pt_free_vec_capacity();
-                if (hvdev::validate_msix(msix_ctrl, table_reg, pba_reg, bar_sizes, bar_has_va,
-                                         kPtMaxMsixEntries, free_vecs, slot.msix_layout)) {
+                if (krnl::pci::validate_msix(msix_ctrl, table_reg, pba_reg, bar_sizes, bar_has_va,
+                                         kPtMaxMsixEntries, free_vecs, layout)) {
                     const uint8_t tbar = static_cast<uint8_t>(table_reg & 7u);
                     const uint64_t toff = static_cast<uint64_t>(table_reg & ~7u);
                     msix_usable = true;
-                    slot.pt.msix_phys_count = slot.msix_layout.phys_count;
+                    slot.pt.msix_phys_count = layout.phys_count;
                     slot.pt.msix_table_bar = tbar;
                     slot.pt.msix_table_off = toff;
-                    slot.msix_table_va = reinterpret_cast<volatile uint32_t *>(slot.bar_host_va[tbar] + toff);
-                    req_irqs = slot.msix_layout.irq_count;
+                    table = reinterpret_cast<volatile uint32_t *>(slot.bar_host_va[tbar] + toff);
+                    req_irqs = layout.irq_count;
                 } else if (msi_cap == 0u) {
                     return abort_early();
                 }
             }
-            const bool msi_64bit =
-                (msi_cap != 0u) && (((krnl_pci_cfg_read32(nullptr, bus, dev, fn, msi_cap) >> 16) & 0x0080u) != 0u);
+            const bool msi_64bit = hw->msi_64bit();
             const auto slot_cfg_ops = krnl_make_slot_cfg_ops(slot);
             slot.pt.configure_caps(msi_cap, msix_cap, msi_64bit, msix_usable, slot_cfg_ops);
 
             uint32_t vec_base_idx = 0u;
             if (!krnl_pt_alloc_host_vecs(req_irqs, vec_base_idx))
                 return abort_early();
-            if (!krnl_pt_ensure_host_irqs()) {
-                krnl_pt_free_host_vecs(vec_base_idx, req_irqs);
+            slot.host_vec_base_idx = vec_base_idx;
+            slot.irq_count = req_irqs;
+            if (!krnl_pt_ensure_host_irqs())
                 return abort_early();
-            }
 
             host_dma_range ranges[2]{};
             const size_t range_count = krnl_collect_dma_ram_ranges(ranges);
-            if (range_count == 0u) {
-                krnl_pt_free_host_vecs(vec_base_idx, req_irqs);
+            if (!range_count || (msix_usable && !hw->prepare_msix(table, layout)))
                 return abort_early();
-            }
-            if (msix_usable)
-                krnl_save_and_prepare_msix_table(slot);
             const iommu_ops iops{nullptr, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
-            slot.dma_span_count = 0u;
             for (size_t i = 0u; i < range_count; ++i) {
                 const uint64_t span_size = static_cast<uint64_t>(ranges[i].page_count) * 4096u;
                 const uint64_t first_hpa = ranges[i].pages[0];
-                const size_t before_dma = slot.get().dma_mapping_count();
-                if (slot.get().bind_iommu(iops, ranges[i].iova, first_hpa, span_size, 3u) != hv_status::ok) {
-                    /* If bind_iommu retained a quarantined mapping inside hvdev, record it in dma_spans too. */
-                    if (slot.get().dma_mapping_count() > before_dma &&
-                        slot.dma_span_count < hvdev::kMaxDmaMappings) {
-                        slot.dma_spans[slot.dma_span_count++] = {ranges[i].iova, first_hpa, span_size};
-                    }
-                    /* Fail-closed rollback: keep any span that fails to unbind for explicit retry. */
-                    while (slot.dma_span_count > 0u) {
-                        const auto &sp = slot.dma_spans[slot.dma_span_count - 1u];
-                        if (slot.get().unbind_iommu(sp.gpa, sp.size) != hv_status::ok)
-                            break;
-                        --slot.dma_span_count;
-                    }
-                    const bool quiesced = (slot.get().quiesce_and_reset() == hv_status::ok);
-                    slot.hw_quiesced = quiesced;
-                    if (quiesced)
-                        krnl_pt_free_host_vecs(vec_base_idx, req_irqs);
-                    const bool withdrew = krnl_withdraw_slot_guest_bars(slot);
-                    /* An enable that failed before publishing a DMA span may
-                     * still own a root transition. Do not forget that lease. */
-                    const bool no_unpublished_dma = g_krnl_dma_bdf_count != 0u || !host_dma_active() ||
-                        (quiesced && host_dma_disable());
-                    if (!withdrew || !quiesced || !no_unpublished_dma ||
-                        slot.dma_span_count > 0u || slot.get().dma_mapping_count() > 0u ||
-                        slot.get().iommu_quarantined() || !krnl_restore_msix_table(slot) ||
-                        !krnl_finish_slot_guest_bars(slot, true)) {
-                        slot.bdf = bdf;
-                        if (!quiesced) {
-                            slot.host_vec_base_idx = vec_base_idx;
-                            slot.irq_count = req_irqs;
-                        }
-                        slot.rollback_pending = true;
-                    } else {
-                        krnl_clear_slot_host_mappings(slot);
-                        slot.msix_layout = {};
-                        slot.msix_unmasked_mask = 0u;
-                        slot.pt.reset_guest_state();
-                        slot.get().restore_cfg(slot.saved_cfg);
-                        slot.bdf = 0u;
-                        slot.hw_quiesced = false;
-                    }
-                    return false;
-                }
-                if (slot.dma_span_count < hvdev::kMaxDmaMappings)
-                    slot.dma_spans[slot.dma_span_count++] = {ranges[i].iova, first_hpa, span_size};
+                if (hw->dma().bind(iops, ranges[i].iova, first_hpa, span_size, 3u) != hv_status::ok)
+                    return abort_early();
             }
             slot.pt.guest_pci_slot = static_cast<uint8_t>(guest_pci_slot);
-            slot.host_vec_base_idx = vec_base_idx;
-            slot.irq_count = req_irqs;
             slot.assigned = true;
             slot.rollback_pending = false;
             irqs_out = static_cast<uint16_t>(req_irqs);
@@ -777,38 +612,10 @@ namespace syle::mach::detail_rt {
         free_rc krnl_dev_try_revoke(void *, uint16_t bdf, uint8_t gslot) noexcept {
             if (gslot >= devmgr::kMaxGuestSlots)
                 return free_rc::ok;
-            auto &slot = g_krnl_hvdevs[gslot];
+            auto &slot = g_pci_slots[gslot];
             if ((!slot.assigned && !slot.rollback_pending) || slot.bdf != bdf)
                 return free_rc::ok;
-            /* Quiesce hardware BEFORE freeing host IRQ vectors or unbinding IOMMU. */
-            if (!krnl_pt_quiesce_slot_and_free_irqs(slot))
-                return free_rc::retry;
-            while (slot.dma_span_count > 0u) {
-                const auto &sp = slot.dma_spans[slot.dma_span_count - 1u];
-                if (slot.get().unbind_iommu(sp.gpa, sp.size) != hv_status::ok)
-                    return free_rc::retry;
-                --slot.dma_span_count;
-            }
-            /* Never clear rollback_pending if hvdev still retains any DMA mapping or quarantine. */
-            if (slot.get().dma_mapping_count() != 0u || slot.get().iommu_quarantined())
-                return free_rc::retry;
-            if (g_krnl_dma_bdf_count == 0u && host_dma_active() && !host_dma_disable())
-                return free_rc::retry;
-            if (!host_dma_flush_iotlb(bdf))
-                return free_rc::retry;
-            if (!krnl_restore_msix_table(slot) || !krnl_finish_slot_guest_bars(slot, false))
-                return free_rc::retry;
-            krnl_clear_slot_host_mappings(slot);
-            slot.msix_layout = {};
-            slot.msix_unmasked_mask = 0u;
-            slot.pt.reset_guest_state();
-            slot.get().restore_cfg(slot.saved_cfg);
-            slot.assigned = false;
-            slot.rollback_pending = false;
-            slot.hw_quiesced = false;
-            slot.pt.guest_pci_slot = 0u;
-            slot.bdf = 0u;
-            return free_rc::ok;
+            return release_slot(slot) ? free_rc::ok : free_rc::retry;
         }
 
     }  // namespace
@@ -845,20 +652,9 @@ namespace syle::mach::detail_rt {
             const uint16_t bdf = static_cast<uint16_t>(static_cast<uint16_t>(dev) << 3);
             const uint32_t cls = krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x08u) >> 8;
             const uint8_t hdr = static_cast<uint8_t>((krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x0cu) >> 16) & 0x7fu);
-            const uint16_t status = static_cast<uint16_t>(krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x04u) >> 16);
-            bool has_msi_or_msix = false;
-            if ((status & 0x0010u) != 0u) {
-                uint8_t cap = static_cast<uint8_t>(krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x34u) & 0xfcu);
-                for (unsigned steps = 0u; cap >= 0x40u && steps < 48u; ++steps) {
-                    const uint32_t cv = krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, cap);
-                    const uint8_t cid = static_cast<uint8_t>(cv & 0xffu);
-                    if (cid == 0x05u || cid == 0x11u) {
-                        has_msi_or_msix = true;
-                        break;
-                    }
-                    cap = static_cast<uint8_t>((cv >> 8) & 0xfcu);
-                }
-            }
+            const auto ops = krnl_host_pci_cfg_ops();
+            const bool has_msi_or_msix = krnl::pci::find_cap(ops, 0, dev, 0, 5) ||
+                                         krnl::pci::find_cap(ops, 0, dev, 0, 0x11);
             devmgr::pci_candidate cand{};
             cand.bus = 0u;
             cand.dev = dev;
@@ -894,13 +690,10 @@ namespace syle::mach::detail_rt {
     }
 
     bool krnl_pt_has_pending_rollback() noexcept {
-        for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
-            if (g_krnl_hvdevs[s].rollback_pending ||
-                (g_krnl_hvdevs[s].constructed &&
-                 (g_krnl_hvdevs[s].get().dma_mapping_count() != 0u || g_krnl_hvdevs[s].get().iommu_quarantined())))
+        for (const auto &slot : g_pci_slots)
+            if (slot.hardware || slot.rollback_pending)
                 return true;
-        }
-        return false;
+        return g_root_retry;
     }
 
     bool krnl_assign_guest_pci_devices() noexcept {
@@ -939,9 +732,9 @@ namespace syle::mach::detail_rt {
             const uint8_t gslot = g_rt.pt_grants[i].gslot;
             g_rt.pt_stopped_bdfs[i] = bdf;
             g_rt.pt_stopped_states[i] = {};
-            if (gslot < devmgr::kMaxGuestSlots && g_krnl_hvdevs[gslot].assigned &&
-                g_krnl_hvdevs[gslot].bdf == bdf) {
-                g_rt.pt_stopped_states[i] = g_krnl_hvdevs[gslot].pt.snapshot_guest_state(bdf);
+            if (gslot < devmgr::kMaxGuestSlots && g_pci_slots[gslot].assigned &&
+                g_pci_slots[gslot].bdf == bdf) {
+                g_rt.pt_stopped_states[i] = g_pci_slots[gslot].pt.snapshot_guest_state(bdf);
             }
         }
     }
@@ -979,10 +772,10 @@ namespace syle::mach::detail_rt {
         for (uint32_t i = 0u; i < g_rt.pt_grant_count && i < g_rt.pt_stopped_count; ++i) {
             const uint8_t gslot = g_rt.pt_grants[i].gslot;
             const auto &st = g_rt.pt_stopped_states[i];
-            if (gslot < devmgr::kMaxGuestSlots && g_krnl_hvdevs[gslot].assigned &&
-                st.valid && st.bdf == g_krnl_hvdevs[gslot].bdf) {
-                const auto ops = krnl_make_slot_cfg_ops(g_krnl_hvdevs[gslot]);
-                g_krnl_hvdevs[gslot].pt.apply_guest_state(st, ops);
+            if (gslot < devmgr::kMaxGuestSlots && g_pci_slots[gslot].assigned &&
+                st.valid && st.bdf == g_pci_slots[gslot].bdf) {
+                const auto ops = krnl_make_slot_cfg_ops(g_pci_slots[gslot]);
+                g_pci_slots[gslot].pt.apply_guest_state(st, ops);
             }
         }
         for (uint32_t i = 0u; i < g_rt.pt_stopped_count; ++i)
@@ -999,12 +792,15 @@ namespace syle::mach::detail_rt {
          * or freeing host IRQ vectors. */
         bool ok = true;
         for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
-            auto &slot = g_krnl_hvdevs[s];
+            auto &slot = g_pci_slots[s];
             if (!slot.assigned && !slot.rollback_pending)
                 continue;
+            slot.rollback_pending = true;
             if (!krnl_pt_quiesce_slot_and_free_irqs(slot))
                 ok = false;
         }
+        if (!ok)
+            return false;
         /* Phase 2: revoke grants, reap retained devices, and retry any partial rollbacks. */
         while (g_rt.pt_grant_count > 0u) {
             auto grant = g_rt.pt_grants[--g_rt.pt_grant_count];
@@ -1015,8 +811,8 @@ namespace syle::mach::detail_rt {
         if (!g_vmm->dev().reap(vm_id))
             ok = false;
         for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
-            auto &slot = g_krnl_hvdevs[s];
-            if (!slot.rollback_pending)
+            auto &slot = g_pci_slots[s];
+            if (slot.assigned || !slot.rollback_pending)
                 continue;
             if (krnl_dev_try_revoke(nullptr, slot.bdf, s) != free_rc::ok)
                 ok = false;
@@ -1041,8 +837,8 @@ namespace syle::mach::detail_rt {
                 continue;
             pend &= ~(UINT32_C(1) << idx);
             for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
-                const auto &slot = g_krnl_hvdevs[s];
-                if (!slot.assigned || slot.irq_count == 0u ||
+                const auto &slot = g_pci_slots[s];
+                if (!accessible(slot) || slot.irq_count == 0u ||
                     idx < slot.host_vec_base_idx || idx >= slot.host_vec_base_idx + slot.irq_count)
                     continue;
                 const uint32_t local_irq = idx - slot.host_vec_base_idx;
@@ -1076,10 +872,10 @@ namespace syle::mach::detail_rt {
             return io_status::ok;
         }
         const uint8_t pci_dev = static_cast<uint8_t>(dev_fn >> 3);
-        krnl_hvdev_slot *slot = nullptr;
+        pci_slot *slot = nullptr;
         for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
-            if (g_krnl_hvdevs[s].assigned && g_krnl_hvdevs[s].pt.guest_pci_slot == pci_dev) {
-                slot = &g_krnl_hvdevs[s];
+            if (g_pci_slots[s].assigned && g_pci_slots[s].pt.guest_pci_slot == pci_dev) {
+                slot = &g_pci_slots[s];
                 break;
             }
         }
@@ -1088,6 +884,8 @@ namespace syle::mach::detail_rt {
                 val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
             return io_status::ok;
         }
+        if (!accessible(*slot))
+            return io_status::fault;
         const auto ops = krnl_make_slot_cfg_ops(*slot);
         return slot->pt.handle_cfg_rw(reg_off, width, write, val, ops) ? io_status::ok : io_status::fault;
     }

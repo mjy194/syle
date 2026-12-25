@@ -27,7 +27,6 @@ namespace syle::mach::detail_rt {
 }
 
 #ifdef SYLE_KERNEL
-#include "hv_ap_request.hpp"
 #include "../hvpp/vm/devices/pc_firmware.hpp"
 #include "../include/syle/host_dma.h"
 #include "../hvpp/vm/devices/acpi_tables.h"
@@ -80,11 +79,10 @@ namespace syle::mach::detail_rt {
         uint32_t pcpu_id{};
     };
 
-    struct ap_worker_slot : ap_request<kMaxRuntimeVcpus> {
+    // Host-owned arguments remain resident until the CPU worker retires the call.
+    struct ap_context {
         krnl::cpu::ap_ref handle{};
-        uint32_t pcpu_id{};
-        uint32_t apic_id{};
-        uint32_t online{};
+        krnl::cpu::worker_call round_call{};
         uint32_t vmx_ready{};
         remote_invept_args invept_arg{};
         remote_step_args step_arg{};
@@ -123,11 +121,8 @@ namespace syle::mach::detail_rt {
         uint32_t host_apic_ids[kMaxRuntimeVcpus]{};
 #ifdef SYLE_HOST_SMP
         krnl::cpu::apic host_bsp_apic{};
-        krnl::cpu::ap_ref host_ap_handles[HOST_AP_LIMIT]{};
-        void *host_ap_ctx_ptrs[HOST_AP_LIMIT]{};
-        ap_worker_slot ap_workers[HOST_AP_LIMIT]{};
+        ap_context aps[HOST_AP_LIMIT]{};
         uint32_t host_ap_count{};
-        bool host_aps_started{};
         alignas(64) uint32_t coord_lock{};
         alignas(64) uint32_t par_stop{};
         uint64_t par_last_poll_ns{};
@@ -285,7 +280,7 @@ namespace syle::mach::detail_rt {
     exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept;
     bool krnl_clock_sample(void *, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
 #ifdef SYLE_HOST_SMP
-    void krnl_ap_worker_entry(void *raw) noexcept;
+    bool krnl_bsp_invept(uint64_t eptp) noexcept;
     bool krnl_drain_all_aps() noexcept;
     bool krnl_remote_step_fn(void *raw) noexcept;
     bool krnl_remote_open_fn(void *raw) noexcept;

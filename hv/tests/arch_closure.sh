@@ -284,6 +284,22 @@ PYEOF
 
 deps_out="$tmp/deps.out"
 
+# Physical workers and PCI hardware are kernel resources. Keep the duplicate
+# dispatch loop and the previous HV hardware wrapper out of the live tree.
+for retired in krnl/hv_ap_request.hpp hvpp/hv/hvdev.hpp hvpp/hv/hvdev.cpp; do
+    test ! -e "$root/$retired" || { echo "retired file: $retired" >&2; exit 1; }
+done
+assert_grep_no_match 'Host Glue must dispatch through CPU workers' \
+    -qE 'krnl_ap_worker_entry|\.prepare_aps\(|\bcall_state\b|\bap_worker_slot\b' \
+    "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mach.cpp" "$root/krnl/hv_host_runtime.hpp"
+for unit in cpu/workers devices/pci/function devices/pci/dma devices/pci/interrupts devices/pci/reset devices/pci/diagnostics; do
+    f="$root/krnl/$unit.cpp"
+    run_mm_deps "krnl/$unit.cpp" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_HOST_SMP -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
+    assert_grep_no_match "$unit depends on private virtualization or guest policy" \
+        -qE '^(hvpp/|krnl/hv_host_)' "$deps_out"
+    printf '%s\n' "$f" >> "$tmp/fs_cxx.manifest"
+done
+
 # Non-VMX Mach and krnl host glue must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
 for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" \
          "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mem.cpp" \
@@ -389,7 +405,9 @@ obj_idx=0
 while IFS= read -r f; do
     obj_idx=$((obj_idx + 1))
     out="$tmp/cxx_${obj_idx}.o"
-    ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
+    defs=''
+    case "$f" in "$root"/krnl/*) defs='-DSYLE_KERNEL -DSYLE_HOST_SMP';; esac
+    ${CXX:-g++} $FLAGS $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
     sec_out="$tmp/readelf.out"
     readelf -S "$out" > "$sec_out"
     assert_grep_no_match \

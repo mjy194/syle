@@ -2,18 +2,18 @@
 
 ## 当前目录与职责
 
-本节按工作树列出现存文件，范围为 `git ls-files -co --exclude-standard krnl/` 中仍存在的普通文件，含未跟踪且未忽略的文件。目录和测试夹具的存在不能证明它们参与某项构建。实际编译选择见 [EFI 清单](../../efi/CMakeLists.txt)、[UEFI 配置](../../cmake/uefi_runtime.cmake) 和 [HV 源码清单](../../hvpp/CMakeLists.txt)。
+本节按工作树列出现存文件，范围为 `git ls-files -co --exclude-standard krnl/` 中仍存在的普通文件，含未跟踪且未忽略的文件，排除 `krnl/tests/build/` 生成物。目录和测试夹具的存在不能证明它们参与某项构建。实际编译选择见 [EFI 清单](../../efi/CMakeLists.txt)、[UEFI 配置](../../cmake/uefi_runtime.cmake) 和 [HV 源码清单](../../hvpp/CMakeLists.txt)。
 
 | 入口 | 责任与边界 |
 |---|---|
 | [boot](../../krnl/boot/) 与 [user](../../krnl/user/) | 内核入口、用户 ELF 装载与 Ring 3 系统调用。管理请求交由 [控制入口](../../hvpp/vm/guest_control.cpp) 处理 |
 | [mem](../../krnl/mem/) 与 [paging](../../krnl/paging/) | 物理页及内核页表。[Guest 内存适配](../../krnl/hv_host_mem.cpp) 提供后端回调，[域私有 SLAT](../../hvpp/hv/slat.cpp) 管理二阶段根 |
-| [cpu](../../krnl/cpu/) 与 [arch](../../krnl/arch/x86_64/) | CPU 拓扑、AP 上线、通用 worker、异常和汇编入口。[HV 派发](../../krnl/hv_host_smp.cpp) 仍使用 [专用请求槽](../../krnl/hv_ap_request.hpp) |
+| [cpu](../../krnl/cpu/) 与 [arch](../../krnl/arch/x86_64/) | CPU 拓扑、AP 上线、通用 worker、异常和汇编入口。[HV 派发](../../krnl/hv_host_smp.cpp) 通过 [通用 worker](../../krnl/cpu/workers.cpp) 提交和领取 |
 | [宿主装配](../../krnl/hv_host_mach.cpp) 与 [资源保留](../../krnl/hv_host_lifetime.hpp) | 连接平台服务、VM 与 HV，保留未完成的并行轮次和会话清理记录。[嵌套适配](../../krnl/hv_host_nested.cpp) 提供 VMCS02 背页与回调，嵌套执行属于 [Intel VP](../../hvpp/hv/vmx/vp_nested.cpp) |
 | [io](../../krnl/io/) 与 [devices](../../krnl/devices/) | 日志、执行上下文、物理驱动与存储策略。[设备回调](../../krnl/hv_host_devs.cpp) 与 [PCI/VT-d 适配](../../krnl/hv_host_pci_vtd.cpp) 连接宿主资源，来宾设备模型位于 [VM](../../hvpp/vm/devices/) |
 | [tests](../../krnl/tests/) 与 [host-tests](../../krnl/host-tests/) | 测试脚本、诊断和历史夹具。当前聚合入口见 [linux_host_contracts.sh](../../krnl/tests/linux_host_contracts.sh) |
 
-## 当前索引（456 个文件）
+## 当前索引（466 个文件）
 
 ### krnl / 契约（28）
 
@@ -24,9 +24,9 @@
 - [linux_pic_mask_contract.txt](../../krnl/linux_pic_mask_contract.txt)、[linux_pit2_contract.txt](../../krnl/linux_pit2_contract.txt)、[linux_profile_activation_contract.txt](../../krnl/linux_profile_activation_contract.txt)、[linux_profile_gate_contract.txt](../../krnl/linux_profile_gate_contract.txt)、[linux_profile_prepare_contract.txt](../../krnl/linux_profile_prepare_contract.txt)
 - [linux_profile_service_contract.txt](../../krnl/linux_profile_service_contract.txt)、[linux_rtc_contract.txt](../../krnl/linux_rtc_contract.txt)、[linux_sysenter_contract.txt](../../krnl/linux_sysenter_contract.txt)
 
-### krnl / 宿主适配与链接（11）
+### krnl / 宿主适配与链接（10）
 
-- [firmware_crash_log.inc](../../krnl/firmware_crash_log.inc)、[hv_ap_request.hpp](../../krnl/hv_ap_request.hpp)、[hv_host_devs.cpp](../../krnl/hv_host_devs.cpp)、[hv_host_lifetime.hpp](../../krnl/hv_host_lifetime.hpp)、[hv_host_mach.cpp](../../krnl/hv_host_mach.cpp)
+- [firmware_crash_log.inc](../../krnl/firmware_crash_log.inc)、[hv_host_devs.cpp](../../krnl/hv_host_devs.cpp)、[hv_host_lifetime.hpp](../../krnl/hv_host_lifetime.hpp)、[hv_host_mach.cpp](../../krnl/hv_host_mach.cpp)
 - [hv_host_mem.cpp](../../krnl/hv_host_mem.cpp)、[hv_host_nested.cpp](../../krnl/hv_host_nested.cpp)、[hv_host_pci_vtd.cpp](../../krnl/hv_host_pci_vtd.cpp)、[hv_host_runtime.hpp](../../krnl/hv_host_runtime.hpp)、[hv_host_smp.cpp](../../krnl/hv_host_smp.cpp)
 - [link.ld](../../krnl/link.ld)
 
@@ -60,6 +60,11 @@
 
 - [README.md](../../krnl/devices/README.md)、[host_block.c](../../krnl/devices/host_block.c)、[host_block_policy.h](../../krnl/devices/host_block_policy.h)、[host_i8042.cpp](../../krnl/devices/host_i8042.cpp)、[host_i8042_policy.hpp](../../krnl/devices/host_i8042_policy.hpp)
 - [host_pointer.cpp](../../krnl/devices/host_pointer.cpp)、[pci_dma_scope.h](../../krnl/devices/pci_dma_scope.h)、[platform_policy.h](../../krnl/devices/platform_policy.h)、[vtd_iommu.cpp](../../krnl/devices/vtd_iommu.cpp)、[vtd_iommu.h](../../krnl/devices/vtd_iommu.h)
+
+### krnl/devices/pci（10）
+
+- [diagnostics.cpp](../../krnl/devices/pci/diagnostics.cpp)、[diagnostics.hpp](../../krnl/devices/pci/diagnostics.hpp)、[dma.cpp](../../krnl/devices/pci/dma.cpp)、[dma.hpp](../../krnl/devices/pci/dma.hpp)、[function.cpp](../../krnl/devices/pci/function.cpp)
+- [function.hpp](../../krnl/devices/pci/function.hpp)、[interrupts.cpp](../../krnl/devices/pci/interrupts.cpp)、[interrupts.hpp](../../krnl/devices/pci/interrupts.hpp)、[reset.cpp](../../krnl/devices/pci/reset.cpp)、[reset.hpp](../../krnl/devices/pci/reset.hpp)
 
 ### krnl/devices/virtio_blk（10）
 
@@ -101,7 +106,7 @@
 
 - [README.md](../../krnl/paging/README.md)、[page.cpp](../../krnl/paging/page.cpp)、[paging.cpp](../../krnl/paging/paging.cpp)、[paging.h](../../krnl/paging/paging.h)
 
-### krnl/tests（259）
+### krnl/tests（260）
 
 - [ad_entry_merge.c](../../krnl/tests/ad_entry_merge.c)、[ad_updater_gate.c](../../krnl/tests/ad_updater_gate.c)、[ata_piix_dma.c](../../krnl/tests/ata_piix_dma.c)、[block_transfer_metadata.c](../../krnl/tests/block_transfer_metadata.c)、[block_view.c](../../krnl/tests/block_view.c)
 - [boot_info.c](../../krnl/tests/boot_info.c)、[boot_info.sh](../../krnl/tests/boot_info.sh)、[cache_ept_alias.c](../../krnl/tests/cache_ept_alias.c)、[cache_lease_contexts.c](../../krnl/tests/cache_lease_contexts.c)、[cache_lease_refs.c](../../krnl/tests/cache_lease_refs.c)
@@ -129,7 +134,7 @@
 - [guest_uart.c](../../krnl/tests/guest_uart.c)、[host_ap.cpp](../../krnl/tests/host_ap.cpp)、[host_ap.sh](../../krnl/tests/host_ap.sh)、[host_block.c](../../krnl/tests/host_block.c)、[host_block.sh](../../krnl/tests/host_block.sh)
 - [host_console.sh](../../krnl/tests/host_console.sh)、[host_console_syscall.cpp](../../krnl/tests/host_console_syscall.cpp)、[host_dma.c](../../krnl/tests/host_dma.c)、[host_dma.sh](../../krnl/tests/host_dma.sh)、[host_dma_lifecycle.c](../../krnl/tests/host_dma_lifecycle.c)
 - [host_i8042.cpp](../../krnl/tests/host_i8042.cpp)、[host_i8042.sh](../../krnl/tests/host_i8042.sh)、[host_pointer.c](../../krnl/tests/host_pointer.c)、[host_smp_topology.cpp](../../krnl/tests/host_smp_topology.cpp)、[host_smp_topology.sh](../../krnl/tests/host_smp_topology.sh)
-- [host_storage_devices.sh](../../krnl/tests/host_storage_devices.sh)、[host_uart_input.c](../../krnl/tests/host_uart_input.c)、[host_uart_input.sh](../../krnl/tests/host_uart_input.sh)、[host_uart_runtime.c](../../krnl/tests/host_uart_runtime.c)、[hv_ap_request.cpp](../../krnl/tests/hv_ap_request.cpp)
+- [host_storage_devices.sh](../../krnl/tests/host_storage_devices.sh)、[host_uart_input.c](../../krnl/tests/host_uart_input.c)、[host_uart_input.sh](../../krnl/tests/host_uart_input.sh)、[host_uart_runtime.c](../../krnl/tests/host_uart_runtime.c)
 - [hv_host_lifetime.cpp](../../krnl/tests/hv_host_lifetime.cpp)、[hv_host_lifetime.sh](../../krnl/tests/hv_host_lifetime.sh)、[ioapic.c](../../krnl/tests/ioapic.c)、[lapic.c](../../krnl/tests/lapic.c)、[lapic_external.c](../../krnl/tests/lapic_external.c)
 - [lapic_timer.c](../../krnl/tests/lapic_timer.c)、[linux_acpi_install.c](../../krnl/tests/linux_acpi_install.c)、[linux_acpi_reduced.c](../../krnl/tests/linux_acpi_reduced.c)、[linux_acpi_reduced_install.c](../../krnl/tests/linux_acpi_reduced_install.c)、[linux_acpi_topology.c](../../krnl/tests/linux_acpi_topology.c)
 - [linux_apic_irq_combo.c](../../krnl/tests/linux_apic_irq_combo.c)、[linux_boot.c](../../krnl/tests/linux_boot.c)、[linux_boot_reservations.c](../../krnl/tests/linux_boot_reservations.c)、[linux_boot_tss.c](../../krnl/tests/linux_boot_tss.c)、[linux_clock_diag.c](../../krnl/tests/linux_clock_diag.c)
@@ -149,7 +154,7 @@
 - [nested_owner_contexts.c](../../krnl/tests/nested_owner_contexts.c)、[nested_owner_dynamic_typed.c](../../krnl/tests/nested_owner_dynamic_typed.c)、[nested_owner_pool.c](../../krnl/tests/nested_owner_pool.c)、[nested_owner_typed.c](../../krnl/tests/nested_owner_typed.c)、[nested_owner_typed_bootstrap.c](../../krnl/tests/nested_owner_typed_bootstrap.c)
 - [nested_owner_typed_contexts.c](../../krnl/tests/nested_owner_typed_contexts.c)、[nested_parallel.c](../../krnl/tests/nested_parallel.c)、[nested_profile.c](../../krnl/tests/nested_profile.c)、[nested_source_replace_payload.py](../../krnl/tests/nested_source_replace_payload.py)、[nested_vcpu_policy.c](../../krnl/tests/nested_vcpu_policy.c)
 - [nested_vmx.c](../../krnl/tests/nested_vmx.c)、[paging_alias.cpp](../../krnl/tests/paging_alias.cpp)、[paging_alias.sh](../../krnl/tests/paging_alias.sh)、[paging_rw_wb.cpp](../../krnl/tests/paging_rw_wb.cpp)、[paging_rw_wb.sh](../../krnl/tests/paging_rw_wb.sh)
-- [pci_discovery.c](../../krnl/tests/pci_discovery.c)、[pci_pt.sh](../../krnl/tests/pci_pt.sh)、[shootdown.c](../../krnl/tests/shootdown.c)、[simple_guest_dispatch.c](../../krnl/tests/simple_guest_dispatch.c)、[simple_guest_image.c](../../krnl/tests/simple_guest_image.c)
+- [pci_discovery.c](../../krnl/tests/pci_discovery.c)、[pci_dma.cpp](../../krnl/tests/pci_dma.cpp)、[pci_hardware.cpp](../../krnl/tests/pci_hardware.cpp)、[pci_pt.sh](../../krnl/tests/pci_pt.sh)、[shootdown.c](../../krnl/tests/shootdown.c)、[simple_guest_dispatch.c](../../krnl/tests/simple_guest_dispatch.c)、[simple_guest_image.c](../../krnl/tests/simple_guest_image.c)
 - [simple_guest_io.c](../../krnl/tests/simple_guest_io.c)、[simple_guest_memory.c](../../krnl/tests/simple_guest_memory.c)、[smp_acpi.c](../../krnl/tests/smp_acpi.c)、[smp_bootstrap.c](../../krnl/tests/smp_bootstrap.c)、[smp_ept.cpp](../../krnl/tests/smp_ept.cpp)
 - [smp_guest.c](../../krnl/tests/smp_guest.c)、[smp_probe.cpp](../../krnl/tests/smp_probe.cpp)、[smp_vmx.c](../../krnl/tests/smp_vmx.c)、[stackpart.c](../../krnl/tests/stackpart.c)、[typed_directory_contexts.c](../../krnl/tests/typed_directory_contexts.c)
 - [typed_overlap_runtime_gates.c](../../krnl/tests/typed_overlap_runtime_gates.c)、[typed_root_overlap_fixture.h](../../krnl/tests/typed_root_overlap_fixture.h)、[user_elf.c](../../krnl/tests/user_elf.c)、[vcpu.c](../../krnl/tests/vcpu.c)、[virtio_irq.cpp](../../krnl/tests/virtio_irq.cpp)

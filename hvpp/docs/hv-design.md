@@ -100,7 +100,14 @@ Host   收齐远端完成记录，归还本轮借用，向 VMM 报告结果
 
 请求身份必须在所有提交者之间可区分，例如由槽管理者分配 `(目标核, 槽, 代次)`。完成记录保留到对应调用者确认领取。原核直调遵守相同的结果语义。`kick_pcpu` 只发通知；等待者不能持有目标回调所需的锁。
 
-物理 worker、HV 请求和 Guest 回合各自只记录自己拥有的状态。通用 worker 目前采用 BSP 串行提交，生产 Host Glue 仍有专用 worker。统一派发前须验证异步 launch/join、迟到确认、故障、回调结果及调用方向。不能把 AP 发起的跨核请求默认为 BSP 请求。
+[物理 worker](../../krnl/cpu/workers.cpp) 每核一个 mailbox。BSP 和同组 AP 可以向其他轮询核提交 `worker_call`。提交者先占槽，再写常驻参数并发布任务。正常完成后由提交者复制结果并释放。超时后只有执行核可在最后一次参数访问之后发布回执并归还槽。普通 `wait` 无权领取这种结果。IPI 唤醒模式保留 BSP 的 `call`、`wait`、`park` 接口。生产轮询模式只对 kick 发 EOI，工作由 AP 循环领取。
+
+### BSP 协作执行的所有权核对
+
+| 现有入口 | 变更范围 | 保持的约束 |
+|---|---|---|
+| `krnl_broadcast_invept` 遇活动远端 BSP 直接失败 | Host Glue 在启动时注册单一失效回调。CPU 服务按值传递根标识 | 不开放到 BSP 的通用指针调用。每个活动核都必须确认成功 |
+| `worker_call::join` 只等待 AP | BSP 等待期间可领取 CPU 服务中的请求，复用 mailbox 状态转换 | 仅未领取请求可以撤回。执行中超时仍占槽，执行完成才能复用。无中断上下文执行 |
 
 ## 5. SLAT 与隔离
 
@@ -117,9 +124,9 @@ VMM 管理物理页授权。`vmem` 描述 GPA 区间和来宾用途。SLAT 校�
 
 ## 6. 设备与 DMA
 
-`hvdev` 按责任拆分。迁移期间保留现有物理设备所有者与回滚路径，直到替代实现通过故障验证。
+[物理 PCI 函数](../../krnl/devices/pci/function.cpp) 持有配置快照、[物理中断表](../../krnl/devices/pci/interrupts.cpp) 和 [DMA 映射](../../krnl/devices/pci/dma.cpp)。[控制器复位](../../krnl/devices/pci/reset.cpp) 和 [诊断](../../krnl/devices/pci/diagnostics.cpp) 单独实现。[Host Glue](../../krnl/hv_host_pci_vtd.cpp) 连接 Guest 路由、IRQ 分配与共享 VT-d 根。所有设备静默后才可重建共享根。部分安装的根单独保留重试标志，避免首次映射失败时丢失清理责任。每段 DMA 只登记一次。解除映射成功而 IOTLB 失效失败时，重试只执行失效。
 
-| 责任 | 目标归属 |
+| 责任 | 当前归属 |
 |---|---|
 | 库存分类、保留宿主设备、选择 Guest 槽位 | VMM `devmgr` |
 | Guest BDF、BAR 地址布局、配置空间、MSI-X 表影子和 MMIO 路由 | VM 设备模型 |
@@ -147,18 +154,28 @@ VM 设备模型通过受限回调访问物理 BAR，不能持有宿主 MMIO 虚�
 
 第一阶段采用 `syle::domain`、`syle::vp`，保留 `syle::hv` 作为宿主根。旧 C++ 类型及头文件已退役，C ABI 保持不变。管理者串行调用 `get_vp`，取得的指针只在槽位仍受保护时有效。VM 运行时持有成员保护，直到退出处理完成。
 
-| 实现入口 | 第一阶段职责与后续边界 |
+| 实现入口 | 当前职责与边界 |
 |---|---|
 | [hv](../../include/hv/hv.hpp) | `create_domain` 取得受管 SLAT 槽。`shutdown_backend` 遇到活动根、宿主资源或显式启用的 CPU 时返回 `busy`，保留分派供清理 |
 | [domain](../../include/hv/domain.hpp) 与 [域实现](../hv/domain.cpp) | 原 `hvm` 的固定存储和执行准入。`init_slat` 后才能 `create_vp`。先解除 VM 挂接，再 `destroy_vp`，最后关闭域 |
 | [vp](../../include/hv/vp.hpp) 与 [vmx::vp](../hv/vmx/vp.cpp) | 原 `hvcpu` 的通用执行契约与 Intel 执行实现。VMCLEAR 使用实际目标核，跨域共享单调的远端请求编号 |
 | [domain::slat](../hv/slat.hpp)、[视图与根](../hv/slat.cpp) 和 [EPT](../hv/vmx/ept.cpp) | 原 `hvm::hvmem` 拆出为域私有 SLAT。VM 通过 `domain::slat_view` 借用。视图校验代次，物理页准入仍依赖上层授权，未引入独立的每次映射授权表 |
 | [vmx::session](../hv/vmx/session.cpp) | 原 `vmx::pcpu` 的驻核所有者。保留底层 `vmx_session` 传输状态。物理 AP 先上线，宿主资源获取时再启用 VMX。激活失败但页面仍被占用时，保留原核清理能力 |
-| [hvdev](../hv/hvdev.cpp) 与 [PCI/VT-d Glue](../../krnl/hv_host_pci_vtd.cpp) | 按第 6 节拆分，待全部物理操作、回滚和重试都有唯一所有者后退役旧入口 |
-| [Host SMP](../../krnl/hv_host_smp.cpp)、[Host 装配](../../krnl/hv_host_mach.cpp) 与 [通用 worker](../../krnl/cpu/workers.cpp) | 保留 `smp_ops` 边界。统一请求确认后消除重复 mailbox，Host Glue 继续绑定物理 worker |
+| [内核 PCI](../../krnl/devices/pci/) 与 [PCI/VT-d Glue](../../krnl/hv_host_pci_vtd.cpp) | 按第 6 节拆分。回滚失败时保持物理槽和依赖，等待显式重试 |
+| [Host SMP](../../krnl/hv_host_smp.cpp)、[Host 装配](../../krnl/hv_host_mach.cpp) 与 [通用 worker](../../krnl/cpu/workers.cpp) | 保留 `smp_ops` 边界。Host Glue 持有 VMX 就绪状态、轮次凭据和常驻参数，CPU 服务独占派发与回执 |
 | [VM 执行](../vm/vm.cpp) 与 [并行轮次](../vm/vm.hpp) | VM 持有来宾执行策略。调用方保留轮次直到最后一个 AP 退役，覆盖超时与部分派发失败 |
 
-跨核请求使用 [AP 请求槽](../../krnl/hv_ap_request.hpp)。超时后，外部请求的退役回执保留到原提交者领取，回执满时拒绝新外部请求。宿主内部请求使用常驻参数。并行轮次在 [宿主生命周期管理](../../krnl/hv_host_lifetime.hpp) 中保留到全体 AP 排空。当前 BSP 没有远端 worker，AP 发起的 INVEPT 无法覆盖活动 BSP 时返回失败。第二阶段再统一通用 worker 与生产派发。候选测试路径和物理验证范围见第 9 节。
+跨核请求使用 [worker_call](../../include/krnl/cpu.hpp)。超时后，外部请求的退役回执保留到原提交者领取，回执满时拒绝新外部请求。宿主内部请求使用常驻参数。并行轮次在 [宿主生命周期管理](../../krnl/hv_host_lifetime.hpp) 中保留到全体 AP 排空。
+
+AP 发起 INVEPT 时，若 BSP 会话活动，先通过 `request_bsp` 取得 BSP 的失效确认，再处理本核和其他 AP。BSP 仅在 `worker_call::join` 等待时执行启动期注册的 `krnl_bsp_invept`。若 BSP 没有进入等待、请求槽忙、失效执行失败或任一活动 AP 无法确认，广播返回失败。`call_on_pcpu` 仍拒绝对 BSP 的任意远端调用。验证范围见第 9 节。
+
+### 第二阶段迁移前核对（基线 `96f5b5ca`）
+
+| 基线所有者 | 迁移目标 | 退役条件 |
+|---|---|---|
+| `krnl/hv_ap_request.hpp`、`hv_host_smp.cpp` 的专用入口和 `cpu/workers.cpp` 的 mailbox | `krnl::cpu` 统一占槽、执行、完成、超时交接和退役领取。Host Glue 保留 VMX 就绪和驻留参数，VMM 保留轮次许可 | 单一物理队列覆盖外部请求、session、失效与串行/并行 STEP。验证竞争、迟到回执、故障排空及 KVM 重建 |
+| `hvpp/hv/hvdev.*` 的 PCI 配置、BAR、复位、物理中断和诊断 | 内核物理设备模块，由 `krnl/hv_host_pci_vtd.cpp` 绑定。VM 继续管理影子表，VMM 继续仲裁槽位 | 生产调用者直接使用物理所有者，探测和配置恢复、IRQ 屏蔽及重试有测试，旧类和源文件退出构建 |
+| `hvdev` 的 DMA 数组和 Host Glue 的 `dma_spans` | 内核 DMA 所有者保存每段撤销进度，VT-d 驱动负责真实映射与失效 | 失败不丢记录，不提前释放授权，清理重试跳过已完成的解除映射，支持乱序回收和满容量重建 |
 
 ## 9. 迁移顺序与验收
 
@@ -167,7 +184,7 @@ VM 设备模型通过受限回调访问物理 BAR，不能持有宿主 MMIO 虚�
 3. **收敛 SLAT**。验证不同域同 GPA 隔离、未授权映射拒绝、显式共享、旧代次拒绝、失效失败保留和乱序回收后的满容量重建。
 4. **拆分设备职责并退役旧入口**。验证 BAR 恢复、DMA 撤销、IOTLB 超时、设备状态恢复及重试。确认生产调用者全部转移后更新依赖检查，禁止通过转发头恢复旧依赖。
 
-验收报告分别列出三类证据。本文不声明上述迁移或测试已经通过。
+第二阶段专项测试入口为 [CPU 与 Host Glue](../../krnl/tests/cpu_workers.sh) 和 [PCI 与 DMA](../../krnl/tests/pci_pt.sh)。验收报告分别列出三类证据。
 
 | 证据 | 验证内容 |
 |---|---|

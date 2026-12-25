@@ -10,7 +10,6 @@ ${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
     "$root/hvpp/tests/hv_core_design.cpp" \
     "$root/hvpp/hv/hv.cpp" \
     "$root/hvpp/hv/domain.cpp" "$root/hvpp/hv/slat.cpp" \
-    "$root/hvpp/hv/hvdev.cpp" \
     "$root/hvpp/hv/vmx/ept.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_ept.cpp" \
     "$root/hvpp/hv/vmx/nested/nested_vmx.cpp" \
@@ -26,7 +25,6 @@ ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} "$tmp/hv_core_design"
 # 2. Freestanding C++20 bare-metal link check (-O1 and -O2): zero .init_array / __cxa / operator delete
 cat > "$tmp/bare_hv.cpp" << EOF
 #include <hv/hv.hpp>
-#include "$root/hvpp/hv/hvdev.hpp"
 #include <hv/vp.hpp>
 #include <new>
 #include "$root/hvpp/hv/vmx/vmx_backend.hpp"
@@ -37,7 +35,6 @@ alignas(syle::domain) static std::byte domain_storage[sizeof(syle::domain)];
 extern "C" void _start(void) {
     syle::hv host_hv{};
     auto &domain = *::new (domain_storage) syle::domain{};
-    syle::hvdev dev{};
     syle::host_ops ops{};
     syle::stage2_table_ops tables{};
     syle::stage2_control_ops control{};
@@ -51,7 +48,6 @@ extern "C" void _start(void) {
     (void)domain.close();
     domain.~domain();
     (void)host_hv.shutdown_backend();
-    (void)dev.probed();
     for (;;) {}
 }
 EOF
@@ -64,7 +60,6 @@ for opt in -O1 -O2; do
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hv.cpp" -o "$tmp/hv_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/domain.cpp" -o "$tmp/domain_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/slat.cpp" -o "$tmp/slat_${opt#-}.o"
-    ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/hvdev.cpp" -o "$tmp/hvdev_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/ept.cpp" -o "$tmp/ept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_ept.cpp" -o "$tmp/nested_ept_${opt#-}.o"
     ${CXX:-g++} $FLAGS $opt -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$root/hvpp/hv/vmx/nested/nested_vmx.cpp" -o "$tmp/nested_vmx_${opt#-}.o"
@@ -84,13 +79,13 @@ for opt in -O1 -O2; do
     ld -nostdlib -static -e _start \
         "$mem" \
         "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/domain_${opt#-}.o" "$tmp/slat_${opt#-}.o" \
-        "$tmp/hvdev_${opt#-}.o" "$tmp/ept_${opt#-}.o" \
+        "$tmp/ept_${opt#-}.o" \
         "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" \
         "$tmp/vmx_${opt#-}.o" "$tmp/vmx_nested_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o" \
         -o "$tmp/bare_hv_${opt#-}.elf"
 
     for obj in "$mem" "$tmp/bare_hv_${opt#-}.o" "$tmp/hv_${opt#-}.o" "$tmp/domain_${opt#-}.o" "$tmp/slat_${opt#-}.o" \
-               "$tmp/hvdev_${opt#-}.o" "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/vmx_nested_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
+               "$tmp/nested_ept_${opt#-}.o" "$tmp/nested_vmx_${opt#-}.o" "$tmp/vmx_${opt#-}.o" "$tmp/vmx_nested_${opt#-}.o" "$tmp/pcpu_${opt#-}.o" "$tmp/vmx_entry_${opt#-}.o" "$tmp/svm_${opt#-}.o" "$tmp/svm_nested_${opt#-}.o"; do
         if readelf -S "$obj" | grep -qE '\.(init_array|fini_array|ctors|dtors)'; then
             echo "FAIL: $obj emitted static constructor/destructor section" >&2
             exit 1

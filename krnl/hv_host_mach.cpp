@@ -978,8 +978,8 @@ namespace syle::mach {
                             if (id >= 1u) {
                                 if (id > g_rt.host_ap_count || (id - 1u) >= HOST_AP_LIMIT)
                                     continue;
-                                const auto &slot = g_rt.ap_workers[id - 1u];
-                                if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
+                                const auto &slot = g_rt.aps[id - 1u];
+                                if (!krnl::cpu::ref().ap_online(slot.handle) ||
                                     __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
                                     continue;
                             }
@@ -1242,8 +1242,8 @@ namespace syle::mach {
                     if (target_pcpu == 0u || target_pcpu > g_rt.host_ap_count || (target_pcpu - 1u) >= HOST_AP_LIMIT) {
                         act = exit_act::fault;
                     } else {
-                        auto &slot = g_rt.ap_workers[target_pcpu - 1u];
-                        if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
+                        auto &slot = g_rt.aps[target_pcpu - 1u];
+                        if (!krnl::cpu::ref().ap_online(slot.handle) ||
                             __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
                             act = exit_act::fault;
                         } else {
@@ -1597,9 +1597,8 @@ namespace syle::mach {
             bool online(unsigned id) const noexcept {
 #ifdef SYLE_HOST_SMP
                 if (id) {
-                    const auto &slot = g_rt.ap_workers[id - 1u];
-                    return __atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) &&
-                           krnl::cpu::ref().ap_online(slot.handle);
+                    const auto &slot = g_rt.aps[id - 1u];
+                    return krnl::cpu::ref().ap_online(slot.handle);
                 }
 #endif
                 return id == 0u;
@@ -1608,7 +1607,7 @@ namespace syle::mach {
             bool active(unsigned id) const noexcept {
 #ifdef SYLE_HOST_SMP
                 if (id)
-                    return __atomic_load_n(&g_rt.ap_workers[id - 1u].vmx_ready, __ATOMIC_ACQUIRE) != 0u;
+                    return __atomic_load_n(&g_rt.aps[id - 1u].vmx_ready, __ATOMIC_ACQUIRE) != 0u;
 #endif
                 return detail_rt::krnl_hv_pcpu_active(id);
             }
@@ -1761,14 +1760,9 @@ namespace syle::mach {
         uint32_t ap_count = n - 1u;
         if (ap_count > HOST_AP_LIMIT)
             ap_count = HOST_AP_LIMIT;
-        for (uint32_t i = 0; i < ap_count; ++i) {
-            g_rt.ap_workers[i] = {};
-            g_rt.ap_workers[i].pcpu_id = i + 1u;
-            g_rt.ap_workers[i].apic_id = topo.ap_ids[i];
-            g_rt.host_ap_ctx_ptrs[i] = &g_rt.ap_workers[i];
-        }
-        if (!krnl::cpu::ref().prepare_aps(*boot, topo, detail_rt::krnl_ap_worker_entry,
-                                          g_rt.host_ap_ctx_ptrs, ap_count, g_rt.host_ap_handles)) {
+        krnl::cpu::ap_ref handles[HOST_AP_LIMIT]{};
+        if (!krnl::cpu::ref().prepare_workers(*boot, topo, krnl::cpu::wake_mode::poll, ap_count, handles,
+                                              detail_rt::krnl_bsp_invept)) {
             err_out = "HOST PARALLEL AP PREPARE FAILED";
             return false;
         }
@@ -1779,14 +1773,14 @@ namespace syle::mach {
         }
         g_rt.host_ap_count = ap_count;
         for (uint32_t i = 0; i < ap_count; ++i) {
-            g_rt.ap_workers[i].handle = g_rt.host_ap_handles[i];
-            if (krnl::cpu::ref().start_ap(g_rt.host_ap_handles[i], g_rt.host_bsp_apic) !=
+            g_rt.aps[i].handle = handles[i];
+            if (krnl::cpu::ref().start_ap(handles[i], g_rt.host_bsp_apic) !=
                 krnl::cpu::ap_start_result::started) {
                 err_out = "HOST PARALLEL AP START FAILED";
                 return false;
             }
+            __atomic_store_n(&g_rt.host_online_pcpus, i + 2u, __ATOMIC_RELEASE);
         }
-        g_rt.host_aps_started = true;
         return true;
     }
 #endif

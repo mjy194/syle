@@ -173,27 +173,17 @@ sequenceDiagram
 ```mermaid
 classDiagram
     direction LR
-    class slot["krnl_hvdev_slot"]
-    class hvdev {
-        probe_bars()
-        bind_iommu()
-        quiesce()
-        unbind_iommu()
-        restore_cfg()
-    }
-    class pt_device {
-        handle_bar_mmio()
-        guest_msix
-    }
-    devmgr ..> slot : 分配回调
-    slot *-- hvdev : 原位存储
-    slot *-- pt_device : 来宾设备
-    hvdev *-- pci_cfg_ops
-    hvdev *-- iommu_ops
+    devmgr ..> pci_slot : 分配回调
+    pci_slot *-- function : 物理设备
+    pci_slot *-- pt_device : 来宾设备
+    function *-- pci_cfg_ops
+    function *-- msix_table
+    function *-- dma_mappings
+    dma_mappings *-- iommu_ops
     pt_device ..> pt_host_cfg_ops : BAR 与中断回调
 ```
 
-[devmgr](../vmm/devmgr.cpp) 选择槽位，[内核](../../krnl/hv_host_pci_vtd.cpp) 保存物理配置、探测 BAR、静默设备并建立 DMA 映射。[pt_device](../vm/devices/pt_device.cpp) 在陷入路径上处理来宾 MSI-X 表影子，普通 BAR 访问通过注入的回调到宿主。[hvdev](../hv/hvdev.cpp) 在 DMA 回滚未完成时保留记录，隔离期间拒绝新映射。
+[devmgr](../vmm/devmgr.cpp) 选择槽位，[内核](../../krnl/hv_host_pci_vtd.cpp) 保存物理配置、探测 BAR、静默设备并建立 DMA 映射。[pt_device](../vm/devices/pt_device.cpp) 在陷入路径上处理来宾 MSI-X 表影子，普通 BAR 访问通过注入的回调到宿主。[dma_mappings](../../krnl/devices/pci/dma.cpp) 在 DMA 回滚未完成时保留记录，隔离期间拒绝新映射。
 
 [krnl_bridge_release_all](../../krnl/hv_host_mach.cpp) 按以下依赖回收。
 
@@ -201,6 +191,6 @@ classDiagram
 2. 拆除软件 vCPU，再逐核排空活动 L2、清除 VMCS02、销毁硬件 CPU。失败时保留槽位与内存引用，停止推进。
 3. 先注销 PC 固件的 PIO/MMIO 路由，再尝试关闭总线。总线或块设备关闭失败会报告错误，独立的内存清理仍可继续。解除映射、关闭并分离 `vmem` 后，[domain::close](../hv/domain.cpp) 撤销视图、关闭并释放 Stage-2。仅在 `slat_held` 和 `slat_ready` 都清零后回收 RAM 授权。最后单独释放 VMCS02 背页，失败记录留待重试。
 
-物理核的 [session](../hv/vmx/session.cpp) 由宿主资源生命周期管理。AP 上线与 VMX 启用分开。超时后，[跨核请求](../../krnl/hv_ap_request.hpp) 的退役回执只说明被调方已停止使用参数。[并行轮次](../../krnl/hv_host_lifetime.hpp) 保留至所有已派发 AP 排空。活动根、宿主资源或显式启用的核未清空时，`shutdown_backend()` 返回 `busy`，保留清理所需的分派。
+物理核的 [session](../hv/vmx/session.cpp) 由宿主资源生命周期管理。AP 上线与 VMX 启用分开。超时后，[通用 worker](../../krnl/cpu/workers.cpp) 的退役回执只说明被调方已停止使用参数。[并行轮次](../../krnl/hv_host_lifetime.hpp) 保留至所有已派发 AP 排空。活动根、宿主资源或显式启用的核未清空时，`shutdown_backend()` 返回 `busy`，保留清理所需的分派。
 
 以上描述源码中的控制流，未据此推断宿主测试、QEMU 或真实硬件的运行结果。

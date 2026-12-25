@@ -1,14 +1,17 @@
-// Standalone white-box test: compile the owner once without exposing a production test API.
-#include "../hv/hvdev.cpp"
-
+#include "../devices/pci/function.hpp"
+#include "../devices/pci/reset.hpp"
+#include "../devices/pci/diagnostics.hpp"
 #include <cassert>
+#include <cstring>
 
 int main() {
-    using syle::hvdev;
-    using syle::hv_status;
-    using syle::pci_bdf;
-    using syle::pci_cfg_ops;
-    using namespace syle::pci_pt_hw;
+    using namespace krnl::pci;
+    const syle::iommu_ops iommu{
+        nullptr,
+        [](void *, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept { return true; },
+        [](void *, uint16_t, uint64_t, uint64_t) noexcept { return true; },
+        [](void *, uint16_t) noexcept { return true; },
+    };
     struct device {
         uint32_t config[64]{};
         unsigned reads{};
@@ -53,8 +56,8 @@ int main() {
 
     const uint64_t sizes[6] = {4096u, 0, 256u, 0, 0, 0};
     const bool mapped[6] = {true, false, true, false, false, false};
-    hvdev::msix_layout out{};
-    assert(hvdev::validate_msix(15, 0x02, 0x100, sizes, mapped, 8, 3, out));
+    msix_layout out{};
+    assert(validate_msix(15, 0x02, 0x100, sizes, mapped, 8, 3, out));
     assert(out.phys_count == 16u && out.irq_count == 3u && out.table_reg == 0x02u && out.pba_reg == 0x100u);
     assert(!validate_msix(15, 0, 0xf8, sizes, mapped, 8, 3, out)); // Same BAR, overlap.
     assert(!validate_msix(15, 0xfa, 0, sizes, mapped, 8, 3, out)); // Table exceeds BAR.
@@ -64,26 +67,30 @@ int main() {
     assert(validate_msix(15, 0, 0x100, sizes, mapped, 8, 128, out)); // Adjacent, not overlapped.
     assert(out.irq_count == 8u);
 
-    hvdev::mmio_obs obs{};
+    mmio_obs obs{};
     obs.is_nvme = true;
-    hvdev::observe_mmio(obs, 0, 0, 8, false, 0x123456789abcdef0ull);
+    observe_mmio(obs, 0, 0, 8, false, 0x123456789abcdef0ull);
     assert(obs.nvme_seen == 3u && obs.nvme_values[0] == 0x9abcdef0u && obs.nvme_values[1] == 0x12345678u);
-    hvdev::observe_mmio(obs, 0, UINT64_MAX, 8, false, 0);
+    observe_mmio(obs, 0, UINT64_MAX, 8, false, 0);
     assert(obs.nvme_seen == 3u && obs.mmio_reads == 2u);
     unsigned count = 0;
     const auto *offsets = nvme_observed_offsets(&count);
-    assert(count == hvdev::kNvmeObsCount && offsets[0] == 0u && offsets[count - 1] == 0x34u);
+    assert(count == kNvmeObsCount && offsets[0] == 0u && offsets[count - 1] == 0x34u);
 
     // Mask, prepare, sync (MSI-X & MSI), and quiesce contracts.
     struct qdevice {
         uint32_t dwords[64]{};
+        bool refuse_mask_restore{};
     } qcfg{};
     const pci_cfg_ops qops{
         &qcfg,
         [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off) noexcept -> uint32_t {
-            return static_cast<qdevice *>(ctx)->dwords[off / 4u];
+            auto value = static_cast<qdevice *>(ctx)->dwords[off / 4u];
+            return off == 0x10 && value == UINT32_MAX ? 0xfffff000u : value;
         },
         [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint32_t v) noexcept {
+            if (off > 0x10u && off <= 0x24u && v == UINT32_MAX) return;
+            if (off == 0x60 && static_cast<qdevice *>(ctx)->refuse_mask_restore) return;
             static_cast<qdevice *>(ctx)->dwords[off / 4u] = v;
         },
         [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint16_t v) noexcept {
@@ -98,38 +105,44 @@ int main() {
     qcfg.dwords[0x60 / 4] = 0x80037011u; // MSI-X cap (4 entries, enabled), next=0x70
     qcfg.dwords[0x70 / 4] = 0x00000010u; // PCIe cap at 0x70, next=0
     qcfg.dwords[0x78 / 4] = 0x00000000u; // Device Status: TP=0
-    mask_interrupts(qops, 0, 1, 0, 0x50u, 0x60u);
+    qcfg.dwords[4] = 0xfe000000;
+    function irq;
+    const pci_bdf id{0, 0, 1, 0};
+    assert(irq.acquire(id, qops) == hv_status::ok);
+    assert(irq.quiesce());
     assert((qcfg.dwords[0x50 / 4] & (1u << 16)) == 0);
     assert((qcfg.dwords[0x60 / 4] & (0xc000u << 16)) == (0x4000u << 16));
 
     uint32_t msix_tbl[16]{};
-    hvdev::prepare_msix(msix_tbl, 4u);
+    msix_tbl[0] = 0xabcd;
+    msix_tbl[1] = 0x1234;
+    msix_tbl[2] = 0x3456;
+    msix_tbl[7] = 1;
+    uint32_t original[16];
+    std::memcpy(original, msix_tbl, sizeof(original));
+    probed_bar irq_bars[6]{};
+    assert(irq.probe_bars(irq_bars));
+    assert(!irq.prepare_msix(msix_tbl, {0, 0x100, 4, 5}));
+    assert(irq.prepare_msix(msix_tbl, {0, 0x100, 4, 2}));
+    assert(irq.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::ok);
     for (unsigned i = 0; i < 4u; ++i)
         assert(msix_tbl[4u * i + 3u] == 1u);
 
-    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 4u, msix_tbl, 3u, 0x50u, 2u, 0x2u, 0x8000u, false);
+    assert(irq.sync_interrupts(3, 0x50, 2, 2, 0x8000, false));
     assert(msix_tbl[0] == 0xfee03000u && msix_tbl[2] == 0x50u && msix_tbl[3] == 1u);
     assert(msix_tbl[4] == 0xfee03000u && msix_tbl[6] == 0x51u && msix_tbl[7] == 0u);
     assert(((qcfg.dwords[0x60 / 4] >> 16) & 0xffffu) == 0x8003u);
 
-    // Shrinking irq_count re-masks trailing physical vectors; oversized irq_count clamps to phys_msix_count.
-    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 4u, msix_tbl, 3u, 0x50u, 1u, 0x1u, 0x8000u, false);
+    // Reducing the IRQ budget masks trailing entries. Exceeding it must fail before any write.
+    assert(irq.sync_interrupts(3, 0x50, 1, 1, 0x8000, false));
     assert(msix_tbl[3] == 0u && msix_tbl[7] == 1u && msix_tbl[11] == 1u && msix_tbl[15] == 1u);
     assert(((qcfg.dwords[0x60 / 4] >> 16) & 0x7ffu) == 3u);
-    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 2u, msix_tbl, 3u, 0x60u, 9u, 0xfu, 0x8000u, false);
-    assert(msix_tbl[2] == 0x60u && msix_tbl[6] == 0x61u && msix_tbl[10] != 0x62u);
-    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0x7ffu) == 1u);
-    // A physical table with no currently assigned IRQs must mask every vector while retaining its size.
-    qcfg.dwords[0x60 / 4] = 0x80037011u;
-    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 4u, msix_tbl, 3u, 0x70u, 0u, 0xfu, 0x8000u, false);
+    assert(!irq.sync_interrupts(3, 0x60, 9, 0xf, 0x8000, false));
+    assert(msix_tbl[2] == 0x50u && msix_tbl[6] == 0x51u && msix_tbl[10] != 0x62u);
+    assert(irq.sync_interrupts(3, 0x70, 0, 0xf, 0x8000, false));
     assert(msix_tbl[3] == 1u && msix_tbl[7] == 1u && msix_tbl[11] == 1u && msix_tbl[15] == 1u);
     assert(((qcfg.dwords[0x60 / 4] >> 16) & 0x7ffu) == 3u);
-    // A zero physical table skips MSI-X table writes and avoids control-field underflow.
-    qcfg.dwords[0x60 / 4] = 0x80037011u;
-    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0x60u, 0u, msix_tbl, 3u, 0x70u, 2u, 0x3u, 0x8000u, false);
-    assert(((qcfg.dwords[0x60 / 4] >> 16) & 0xffffu) == 0xc003u);
-
-    sync_interrupts(qops, 0, 1, 0, 0x50u, true, 0u, 0u, nullptr, 5u, 0x54u, 1u, 0u, 0u, true);
+    assert(irq.sync_interrupts(5, 0x54, 1, 0, 0, true));
     assert(qcfg.dwords[0x54 / 4] == 0xfee05000u && qcfg.dwords[0x58 / 4] == 0u);
     assert((qcfg.dwords[0x5c / 4] & 0xffffu) == 0x54u);
     assert((qcfg.dwords[0x50 / 4] & (1u << 16)) != 0);
@@ -138,11 +151,17 @@ int main() {
     assert((qcfg.dwords[1] & 0xffffu) == 0x402u);
     qcfg.dwords[0x78 / 4] = 0x00200000u; // Device Status at 0x70+10: TP=1
     assert(!quiesce_device(qops, 0, 1, 0, 0x50u, 0x60u, 4u));
+    assert(!irq.quiesce(4));
+    qcfg.dwords[0x78 / 4] = 0;
+    assert(irq.quiesce() && irq.dma().drain() && irq.restore());
+    assert(std::memcmp(original, msix_tbl, sizeof(original)) == 0);
+    assert(qcfg.dwords[0x50 / 4] == 0x00816005 && qcfg.dwords[0x60 / 4] == 0x80037011);
 
     // BAR probing + save/restore + status formatting contracts.
     struct bdevice {
         uint32_t dwords[64]{};
         uint32_t masks[6]{};
+        bool reject_restore{};
     } bcfg{};
     bcfg.dwords[0x00 / 4] = 0x10008086u;
     bcfg.dwords[0x04 / 4] = 0x00100007u;
@@ -163,6 +182,8 @@ int main() {
             return b.dwords[off / 4u];
         },
         [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint32_t v) noexcept {
+            if (off == 0x10 && v != UINT32_MAX && static_cast<bdevice *>(ctx)->reject_restore)
+                return;
             static_cast<bdevice *>(ctx)->dwords[off / 4u] = v;
         },
         [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint16_t v) noexcept {
@@ -171,32 +192,34 @@ int main() {
             w = (w & ~(0xffffu << shift)) | (static_cast<uint32_t>(v) << shift);
         },
     };
-    hvdev::probed_bar probed[6]{};
-    assert(probe_bars(bops, 0, 2, 0, probed, nullptr, nullptr));
+    probed_bar probed[6]{};
+    function pt;
+    assert(pt.acquire({1, 0, 2, 0}, bops) == hv_status::unsupported);
+    assert(pt.acquire(id, bops) == hv_status::ok && pt.quiesce());
+    assert(pt.probe_bars(probed));
     assert(probed[0].host == 0x180000000ull && probed[0].size == 0x4000u && probed[0].wide && !probed[0].io);
     assert(probed[1].high);
     assert(probed[2].host == 0xc000u && probed[2].size == 0x20u && probed[2].io);
     assert(bcfg.dwords[0x10 / 4] == 0x80000004u && bcfg.dwords[0x14 / 4] == 0x00000001u);
 
-    // hvdev::configure_msix programs high/low address, data, and final mask cleanly.
-    hvdev pt_dev{};
-    assert(pt_dev.attach(pci_bdf{1, 0, 2, 0}, bops) == hv_status::unsupported);
-    assert(pt_dev.attach(pci_bdf{1, 0, 2, 0}, bops, 0u, 0x60u) == hv_status::unsupported);
-    assert(pt_dev.probe(pci_bdf{1, 0, 2, 0}, bops) == hv_status::unsupported);
-    assert(pt_dev.probe(pci_bdf{0, 0, 2, 0}, bops) == hv_status::ok);
-    assert(pt_dev.configure_msix(msix_tbl, 2u, 0x00000001fee04000ull, 0x4068u, false) == hv_status::ok);
-    assert(msix_tbl[8] == 0xfee04000u && msix_tbl[9] == 1u && msix_tbl[10] == 0x4068u && msix_tbl[11] == 0u);
-    assert(pt_dev.configure_msix(msix_tbl, 2u, 0x00000001fee04000ull, 0x4068u, true) == hv_status::ok);
-    assert(msix_tbl[11] == 1u);
-
+    assert(pt.restore() && bcfg.dwords[1] == 0x00100007u);
+    assert(pt.acquire(id, bops) == hv_status::ok && pt.quiesce());
+    bcfg.reject_restore = true;
+    assert(!pt.probe_bars(probed) && !pt.restore() && pt.held());
+    assert(!pt.quiesce());
+    assert(!(bcfg.dwords[1] & 7u));
+    bcfg.reject_restore = false;
+    assert(pt.restore() && !pt.held());
+    assert(bcfg.dwords[4] == 0x80000004 && bcfg.dwords[5] == 1 && bcfg.dwords[1] == 0x00100007);
     // Cross-device overlap callback and incomplete ops table reject while preserving out_bars.
     auto always_overlap = [](void *, bool, uint64_t, uint64_t) noexcept -> bool { return true; };
-    assert(!probe_bars(bops, 0, 2, 0, probed, always_overlap, nullptr));
+    assert(pt.acquire(id, bops) == hv_status::ok && pt.quiesce());
+    assert(!pt.probe_bars(probed, always_overlap) && pt.restore());
     assert(probed[0].host == 0x180000000ull && probed[2].host == 0xc000u);
     const pci_cfg_ops no_read{&bcfg, nullptr, bops.write32, bops.write16};
     const pci_cfg_ops no_write{&bcfg, bops.read32, nullptr, bops.write16};
-    assert(!probe_bars(no_read, 0, 2, 0, probed, nullptr, nullptr));
-    assert(!probe_bars(no_write, 0, 2, 0, probed, nullptr, nullptr));
+    assert(pt.acquire(id, no_read) == hv_status::invalid_arg);
+    assert(pt.acquire(id, no_write) == hv_status::invalid_arg);
     assert(probed[0].host == 0x180000000ull && probed[0].size == 0x4000u && probed[2].host == 0xc000u);
 
     // Save/restore preserves W1C PME status bit.
@@ -206,11 +229,10 @@ int main() {
     qcfg.dwords[0x60 / 4] = 0x80037011u;
     qcfg.dwords[0x70 / 4] = 0x00000001u; // PM cap at 0x70
     qcfg.dwords[0x74 / 4] = 0x00008103u; // PME status bit 15 set
-    hvdev::saved_cfg saved{};
-    save_cfg(qops, 0, 1, 0, 0x50u, 0x60u, saved);
+    assert(pt.acquire(id, qops) == hv_status::ok && pt.quiesce());
     qcfg.dwords[1] = 0x00100400u;
     qcfg.dwords[0x74 / 4] = 0u;
-    restore_cfg(qops, 0, 1, 0, saved);
+    assert(pt.restore());
     assert((qcfg.dwords[1] & 0xffffu) == 0x0007u);
     assert((qcfg.dwords[0x74 / 4] & 0xffffu) == 0x0103u); // bit 15 cleared (W1C preserved)
 
@@ -225,14 +247,22 @@ int main() {
         mcfg.dwords[0x58 / 4] = 0x00000002u;                // addr_hi
         mcfg.dwords[0x5c / 4] = 0x00004055u;                // data
         mcfg.dwords[0x60 / 4] = 0x0000000au;                // mask
-        hvdev::saved_cfg ms{};
-        save_cfg(mops, 0, 1, 0, 0x50u, 0u, ms);
-        sync_interrupts(mops, 0, 1, 0, 0x50u, true, 0u, 0u, nullptr, 3u, 0x70u, 1u, 0u, 0u, true);
+        mcfg.dwords[0x34/4] = 0x50;
+        mcfg.dwords[4] = 0xfe000000;
+        assert(pt.acquire(id, mops) == hv_status::ok && pt.quiesce() && pt.probe_bars(probed));
+        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::ok);
+        assert(pt.sync_interrupts(3, 0x70, 1, 0, 0, true));
         assert(mcfg.dwords[0x54 / 4] == 0xfee03000u);
         assert(mcfg.dwords[0x58 / 4] == 0u);
         assert((mcfg.dwords[0x5c / 4] & 0xffffu) == 0x0070u);
         assert(mcfg.dwords[0x60 / 4] == 0u);
-        restore_cfg(mops, 0, 1, 0, ms);
+        assert(pt.quiesce() && pt.dma().drain());
+        mcfg.refuse_mask_restore = true;
+        assert(!pt.restore() && pt.held() && !(mcfg.dwords[1] & 4u));
+        assert(!(mcfg.dwords[0x50/4] & (1u << 16)));
+        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::invalid_state);
+        mcfg.refuse_mask_restore = false;
+        assert(pt.restore());
         assert((mcfg.dwords[0x50 / 4] >> 16) == 0x0181u);
         assert(mcfg.dwords[0x54 / 4] == 0xfee01000u);
         assert(mcfg.dwords[0x58 / 4] == 0x00000002u);
@@ -250,13 +280,15 @@ int main() {
         mcfg.dwords[0x54 / 4] = 0xfee02000u;                // addr_lo
         mcfg.dwords[0x58 / 4] = 0x00000066u;                // data
         mcfg.dwords[0x5c / 4] = 0x00000005u;                // mask
-        hvdev::saved_cfg ms{};
-        save_cfg(mops, 0, 1, 0, 0x50u, 0u, ms);
-        sync_interrupts(mops, 0, 1, 0, 0x50u, false, 0u, 0u, nullptr, 1u, 0x62u, 1u, 0u, 0u, true);
+        mcfg.dwords[0x34/4] = 0x50;
+        mcfg.dwords[4] = 0xfe000000;
+        assert(pt.acquire(id, mops) == hv_status::ok && pt.quiesce() && pt.probe_bars(probed));
+        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::ok);
+        assert(pt.sync_interrupts(1, 0x62, 1, 0, 0, true));
         assert(mcfg.dwords[0x54 / 4] == 0xfee01000u);
         assert((mcfg.dwords[0x58 / 4] & 0xffffu) == 0x0062u);
         assert(mcfg.dwords[0x5c / 4] == 0u);
-        restore_cfg(mops, 0, 1, 0, ms);
+        assert(pt.quiesce() && pt.dma().drain() && pt.restore());
         assert((mcfg.dwords[0x50 / 4] >> 16) == 0x0101u);
         assert(mcfg.dwords[0x54 / 4] == 0xfee02000u);
         assert((mcfg.dwords[0x58 / 4] & 0xffffu) == 0x0066u);
@@ -266,9 +298,9 @@ int main() {
     // Status formatting invokes callbacks cleanly.
     static unsigned text_calls = 0, hex_calls = 0;
     text_calls = 0; hex_calls = 0;
-    hvdev::status_snapshot snap{};
+    status_snapshot snap{};
     snap.slot = 1u; snap.bdf = 0x0100u; snap.irq_count = 2u; snap.obs = &obs;
-    hvdev::format_device_status(snap, [](const char *) { ++text_calls; }, [](uint64_t) { ++hex_calls; });
+    format_device_status(snap, [](const char *) { ++text_calls; }, [](uint64_t) { ++hex_calls; });
     assert(text_calls > 15u && hex_calls > 15u);
     return 0;
 }

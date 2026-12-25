@@ -40,6 +40,12 @@ set_target_properties(loader PROPERTIES OUTPUT_NAME stage0.so
 
 include("${syle_root}/hv/CMakeLists.txt")
 add_executable(syle_kernel)
+target_sources(syle_kernel PRIVATE
+    ${kernel}/devices/pci/function.cpp
+    ${kernel}/devices/pci/interrupts.cpp
+    ${kernel}/devices/pci/dma.cpp
+    ${kernel}/devices/pci/diagnostics.cpp
+    ${kernel}/devices/pci/reset.cpp)
 target_link_libraries(syle_kernel PRIVATE syle_machine syle_hv)
 target_link_options(syle_kernel PRIVATE -nostdlib -static -T "${kernel}/link.ld")
 set_target_properties(syle_kernel PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/link.ld")
