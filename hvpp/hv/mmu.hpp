@@ -1,7 +1,7 @@
 #ifndef SYLE_HV_MMU_HPP
 #define SYLE_HV_MMU_HPP
 
-#include <hv/hvm.hpp>
+#include <hv/domain.hpp>
 
 namespace syle {
 
@@ -36,8 +36,8 @@ namespace syle {
             hv_mmu(void *ctx, const hv_mmu_ops *ops, validity_fn valid, uint64_t token) noexcept
                 : _ctx(ctx), _ops(ops), _valid(valid), _token(token) {}
 
-            [[nodiscard]] operator hvm::memory_view() const noexcept {
-                return hvm::memory_view(_ctx, _ops, _valid, _token);
+            [[nodiscard]] operator domain::slat_view() const noexcept {
+                return domain::slat_view(_ctx, _ops, _valid, _token);
             }
 
             [[nodiscard]] bool bound() const noexcept {

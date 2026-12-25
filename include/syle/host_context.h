@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct host_selectors { uint16_t ds, es, ss; };
 /* Caller-owned save area. Zero initialize before entering; keep one owner of
  * the active scope and do not modify its fields. Returning a scope transfers
@@ -21,4 +25,8 @@ struct host_context {
  * False from leave requires fail-stop; the save area remains entered/owned. */
 bool host_context_enter(struct host_context *);
 bool host_context_leave(struct host_context *);
+
+#ifdef __cplusplus
+}
+#endif
 #endif

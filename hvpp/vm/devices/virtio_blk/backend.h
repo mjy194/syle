@@ -10,7 +10,8 @@ extern "C" {
      * admit must prove owned writable/readable guest RAM for the entire span;
      * read/write return false even after a partial operation. No callback may
      * reenter, resume a vCPU, reset the device or mutate the disk/metadata.
-     * Guest is stopped for the entire call. Disk is immutable host-owned memory, never mapped as guest DMA RAM. */
+     * Serialize device calls. Other vCPUs may change avail.flags during a transfer.
+     * The read-only disk is immutable host-owned memory, never mapped as guest DMA RAM. */
     struct vro_io {
             void *ctx;
             bool (*admit)(void *, uint64_t, size_t, bool);
@@ -38,6 +39,7 @@ extern "C" {
             uint64_t base;
             uint16_t index;
             bool failed, busy, rw;
+            bool notify_completion; /* Valid only when vro_poll returns 1. */
     };
 
     /* Conservative pilot: N=128, legacy allocation 8192 bytes, no indirect/event,
@@ -47,7 +49,7 @@ extern "C" {
     bool vro_init_rw(struct vro *, struct vro_io, struct vro_block_ops, uint32_t);
     /* 0 idle, 1 completion, -1 latched terminal failure. Never retry after -1.
      * Requires offered RO, transport readiness (legacy first use or DRIVER_OK),
-     * BUS_MASTER and polling NO_INTERRUPT;
+      * BUS_MASTER and a legacy avail ring without EVENT_IDX;
      * OUT always fails even if the driver did not accept RO.
      * transport admission is caller responsibility and NOT implemented here. */
     int vro_poll(struct vro *);

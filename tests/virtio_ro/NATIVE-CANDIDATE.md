@@ -1,7 +1,7 @@
 # Optional PMM authority candidate: compile/link gates, NOT enabled
 
 `native_candidate.c` is an independent optional replacement PMM translation unit.
-It embeds the unmodified actual `krnl/memory.c` plus the generation authority,
+It embeds the unmodified actual `krnl/mem/memory.c` plus the generation authority,
 then exposes guarded standard PMM APIs and session-scoped `pna_*` APIs. Do NOT
 link it alongside the ordinary memory.c object. No default build selects it, and
 no firmware/Linux native run has used it. Run `sh tests/virtio_ro/native_candidate.sh`

@@ -1,7 +1,7 @@
 #ifndef SYLE_OPTIONAL_PMM_NATIVE_CANDIDATE_H
 #define SYLE_OPTIONAL_PMM_NATIVE_CANDIDATE_H
 #include "lease_model.h"
-#include "../../krnl/memory.h"
+#include "../../krnl/mem/memory.h"
 /* Optional replacement PMM object. No native guest integration yet.
  * BSP + interrupts disabled only. Session IDs are kernel-internal handles,
  * never guest-controlled credentials. One session, one lease/page maximum. */

@@ -1,6 +1,9 @@
 #ifndef SYLE_BOOT_H
 #define SYLE_BOOT_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Maximum ELF payload handed off by the opt-in simple guest loader. */
 #define SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES (256u * 1024u)
@@ -39,4 +42,7 @@ struct syle_boot_info {
     uint8_t crash_esp_guid[16]; /* GPT partition UUID scopes the recovery record */
 };
 __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot);
+#ifdef __cplusplus
+}
+#endif
 #endif

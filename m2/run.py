@@ -128,6 +128,8 @@ def pin_host_cpus():
         qmp.settimeout(10)
         deadline=time.monotonic()+30
         while True:
+            if vm.poll() is not None:
+                raise SystemExit(f'QEMU exited before QMP was ready (status {vm.returncode})')
             try:
                 qmp.connect(str(out/'qmp.sock'))
                 break

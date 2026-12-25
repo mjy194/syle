@@ -3,14 +3,14 @@
 #include <cstdio>
 #include <cstring>
 
-#include <hv/hvcpu.hpp>
+#include <hv/vp.hpp>
 #include "../vm/bus.hpp"
 #include "../vm/irq/virq.hpp"
 #include "../vm/vcpu/vcpu.hpp"
 
 namespace {
 
-    class normal_mock_hvcpu final : public syle::hvcpu {
+    class normal_mock_hvcpu final : public syle::vp {
         public:
             syle::hv_gprs regs{};
             syle::hv_sregs sregs{};

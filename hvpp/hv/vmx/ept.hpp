@@ -132,7 +132,7 @@ namespace syle::vmx {
             ept_control _control{};
             bool _initialized{}, _used{}, _dirty{}, _failed{}, _closing{}, _busy{}, _close_invalidated{};
     };
-    // The production HVM stage-2 seam and the legacy EPT helpers share
+    // The production domain stage-2 seam and the legacy EPT helpers share
     // one registry of actual ept table owners. Nested EPT02 composition
     // policy is not part of this registry.
     class ept::registry final {

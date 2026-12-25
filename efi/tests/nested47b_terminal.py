@@ -10,7 +10,7 @@ print('N47B_TERMINAL_EVIDENCE',out,flush=True)
 shutil.copytree(root,source,ignore=shutil.ignore_patterns('build','.git','__pycache__'))
 r=subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-s','--eval=print-n47b-flags:;@echo $(KFLAGS) $(N47BFLAGS)','print-n47b-flags'],cwd=source/'efi',capture_output=True,text=True);assert not r.returncode,r.stderr
 flags=[f for f in r.stdout.split() if f not in ('-MMD','-MP')];assert '-DVMX_NESTED_SOURCE_REPLACE_TEST' in flags and '-DVMX_NESTED_DOMAIN_TEST' in flags
-cmd=['cc','-E','-P',*flags,'-DSMP_NESTED_TEST','-DSMP_VMX_TEST',str(source/'krnl/smp.c')]
+cmd=['cc','-E','-P',*flags,'-DSMP_NESTED_TEST','-DSMP_VMX_TEST',str(source/'krnl/cpu/smp.c')]
 r=subprocess.run(cmd,cwd=source/'efi',capture_output=True,text=True);(out/'preprocess.log').write_text(r.stderr);assert not r.returncode,r.stderr
 (out/'smp.c.i').write_text(r.stdout)
 start=r.stdout.index('static void smp_nested_run(void)');begin=r.stdout.index('uint64_t *shared=paging_phys_to_virt(nested_shared);',start);end=r.stdout.index('\n}',r.stdout.index('SMP.N47B_PASS',begin))

@@ -1,6 +1,6 @@
 #include "../../hvpp/vm/guest_control.h"
-#include "../../hvpp/vm/guest_control.h"
-#include "../../krnl/ring3.h"
+#include "../../krnl/user/ring3.hpp"
+#include "../../krnl/arch/x86_64/exceptions.h"
 #include <assert.h>
 #include <setjmp.h>
 #include <stdint.h>
@@ -9,9 +9,6 @@
 static jmp_buf stopped;
 static unsigned releases,stops,fatals;
 static bool owned;
-struct frame {uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;uint64_t vector,error,rip,cs,rflags,rsp,ss;};
-extern void ring3_syscall(struct frame *);
-extern void ring3_fault(const struct frame *,uint64_t);
 extern void exception_panic(const struct frame *);
 void exception_stop(void){fatals++;longjmp(stopped,1);}
 void log_output_mode(unsigned m){(void)m;}void console_panic_style(void){}

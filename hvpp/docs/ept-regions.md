@@ -1,5 +1,7 @@
 # VM 内存区域与 EPT
 
+> 历史迁移记录。下文的源码路径、类型和测试结论对应当时的实现。现行代码见 [HV 类图](hv-classes.md) 与 [VM 设计](vm-design.md)。
+
 ## 对象关系
 
 `vmem` 管理调用方提供的稳定 `region_slot[]`，每个有效槽保存一个 `mem_region`。

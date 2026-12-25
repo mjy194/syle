@@ -2,7 +2,7 @@
 
 This follows the [seven-file host/ABI supplement](ms01-followup-20261112.md).
 That earlier delivery is retained unchanged. This supplement changes tests,
-aggregate associations and documentation only; `krnl/memory.c` is unchanged.
+aggregate associations and documentation only; `krnl/mem/memory.c` is unchanged.
 
 ## Gap addressed
 

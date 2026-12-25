@@ -5,8 +5,8 @@
 
 #include "../backend/hv_backend.hpp"
 #include "ept.hpp"
-#include "pcpu.hpp"
-#include "vcpu.hpp"
+#include "session.hpp"
+#include "vp.hpp"
 
 namespace syle {
 
@@ -17,8 +17,8 @@ namespace syle {
                 static constexpr hv_vendor vendor = hv_vendor::intel_vmx;
                 static constexpr size_t kMaxPcpus = kHvMaxPcpus;
 
-                using pcpu_transport = pcpu::transport_ops;
-                using cpu_state = vcpu;
+                using pcpu_transport = session::transport_ops;
+                using cpu_state = vp;
 
                 /* Attach / detach a pCPU's authoritative vmx_session transport. */
                 static hv_status register_pcpu(uint32_t pcpu_id, const pcpu_transport &transport) noexcept;
@@ -32,6 +32,7 @@ namespace syle {
 
                 static hv_status probe(hv_caps &caps) noexcept;
                 static hv_status enable_pcpu(uint32_t pcpu_id) noexcept;
+                static hv_status enable_pcpu(uint32_t pcpu_id, bool &retained) noexcept;
                 static hv_status disable_pcpu(uint32_t pcpu_id) noexcept;
 
                 /* Native pCPU lifecycle & entry-context helpers for machine assembly. */
@@ -40,7 +41,7 @@ namespace syle {
                 static hv_status close_native_pcpu(uint32_t pcpu_id) noexcept;
                 static bool native_pcpu_active(uint32_t pcpu_id) noexcept;
                 static bool invept_native_pcpu(uint32_t pcpu_id, uint64_t eptp) noexcept;
-                static void bind_native_entry_area(hvcpu &hw, void *storage, size_t bytes) noexcept;
+                static void bind_native_entry_area(syle::vp &hw, void *storage, size_t bytes) noexcept;
 
                 static hv_status mmu_init(const host_ops &ops, const hv_caps &caps, uint16_t space_id,
                                           uint64_t &root_pa, uint64_t &root_token) noexcept {
@@ -274,10 +275,10 @@ namespace syle {
 
                 /* Nested VMX facade for machine assembly (keeps nested headers private to hv/vmx). */
                 // Opaque typed scoped borrow for the resident machine adapter.
-                // Valid until the hvcpu is cleared / destroyed; never a VMCS12 allocation.
-                using nested_op = vcpu::logical_op;
-                using nested_exec_status = vcpu::logical_status;
-                using nested_plat = vcpu::nested_ctx::platform;
+                // Valid until the syle::vp is cleared / destroyed; never a VMCS12 allocation.
+                using nested_op = vp::logical_op;
+                using nested_exec_status = vp::logical_status;
+                using nested_plat = vp::nested_ctx::platform;
 
                 class nested_handle final {
                     public:
@@ -297,13 +298,13 @@ namespace syle {
                         friend struct backend;
                         friend struct nested_test_facade;
 
-                        constexpr explicit nested_handle(vcpu *owner) noexcept : _owner(owner) {}
+                        constexpr explicit nested_handle(vp *owner) noexcept : _owner(owner) {}
 
-                        vcpu *_owner{};
+                        vp *_owner{};
                 };
 
-                static nested_handle attach_nested(hvcpu &hw, const nested_plat *services = nullptr) noexcept;
-                static bool recover_nested_entry(nested_handle handle, hvcpu *hw, const hv_exit &ex) noexcept;
+                static nested_handle attach_nested(syle::vp &hw, const nested_plat *services = nullptr) noexcept;
+                static bool recover_nested_entry(nested_handle handle, syle::vp *hw, const hv_exit &ex) noexcept;
                 static void quiesce_nested(nested_handle handle, bool drained_l2) noexcept;
                 static bool read_nested_msr(void *sink_ctx, uint32_t msr, uint64_t &val) noexcept;
                 static constexpr uint32_t kDefaultNestedTimerShift = 4u;
@@ -322,9 +323,9 @@ namespace syle {
         static_assert(detail::has_cpu_vmcs_pa<backend>, "vmx::backend must satisfy detail::has_cpu_vmcs_pa");
         static_assert(detail::has_cpu_on_bound_pcpu<backend>,
                       "vmx::backend must satisfy detail::has_cpu_on_bound_pcpu");
-        static_assert(sizeof(detail::hvcpu_impl<backend>) <= detail::kHvmCpuBackingBytes &&
-                          alignof(detail::hvcpu_impl<backend>) <= detail::kHvmCpuBackingAlign,
-                      "hvcpu_impl<vmx::backend> must fit the fixed HVM CPU backing");
+        static_assert(sizeof(detail::vp_impl<backend>) <= detail::kDomainVpBackingBytes &&
+                          alignof(detail::vp_impl<backend>) <= detail::kDomainVpBackingAlign,
+                      "vp_impl<vmx::backend> must fit the fixed domain VP backing");
 
     }  // namespace vmx
 

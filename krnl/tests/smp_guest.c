@@ -1,4 +1,4 @@
-#include "../smp_guest.h"
+#include "../cpu/smp_guest.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void) {

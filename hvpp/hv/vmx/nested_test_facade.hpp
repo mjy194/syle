@@ -32,25 +32,25 @@ namespace syle::vmx {
                                 : status::unsupported;
             }
 
-            // Callback adapters reusing vcpu's single canonical VMCS12 callbacks.
-            static constexpr auto peek_cb = &vcpu::vmcs12_peek_cb;
-            static constexpr auto exit_store_cb = &vcpu::vmcs12_exit_store_cb;
-            static constexpr auto current_gpa_cb = &vcpu::vmcs12_current_gpa_cb;
-            static constexpr auto return_from_l2_cb = &vcpu::vmcs12_return_from_l2_cb;
+            // Callback adapters reusing vp's single canonical VMCS12 callbacks.
+            static constexpr auto peek_cb = &vp::vmcs12_peek_cb;
+            static constexpr auto exit_store_cb = &vp::vmcs12_exit_store_cb;
+            static constexpr auto current_gpa_cb = &vp::vmcs12_current_gpa_cb;
+            static constexpr auto return_from_l2_cb = &vp::vmcs12_return_from_l2_cb;
 
             // Synthetic test binding for pre-allocated test-owned VMCS fixtures.
-            static void bind_synthetic_vmcs(vcpu &cpu, int32_t pcpu_id, uint64_t vmcs_pa, uint64_t eptp,
+            static void bind_synthetic_vmcs(vp &cpu, int32_t pcpu_id, uint64_t vmcs_pa, uint64_t eptp,
                                             uint64_t cr0) noexcept {
                 cpu.pcpu_id = pcpu_id;
                 cpu.vmcs_pa = vmcs_pa;
                 cpu.eptp = eptp;
                 cpu.sregs.cr0 = cr0;
             }
-            static void unbind_synthetic_vmcs(vcpu &cpu) noexcept {
+            static void unbind_synthetic_vmcs(vp &cpu) noexcept {
                 cpu.pcpu_id = -1;
                 cpu.vmcs_pa = 0u;
             }
-            static const hv_gprs &gprs(const vcpu &cpu) noexcept {
+            static const hv_gprs &gprs(const vp &cpu) noexcept {
                 return cpu.gprs;
             }
     };

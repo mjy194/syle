@@ -1091,7 +1091,7 @@ int main() {
         assert(um.setup() && um.ready());
         assert(um.quiesce() && um.flush() && um.reap() && !um.ready());
 
-        struct dummy_hvcpu final : syle::hvcpu {};
+        struct dummy_hvcpu final : syle::vp {};
 
         syle::vm gvm;
         dummy_hvcpu hw0;
@@ -1138,7 +1138,7 @@ int main() {
 
     // 20. Production vcpu::step_once / vm::step_cpu / vmm::step_cpu execution loop (timer -> vlapic -> inject_event -> run -> bus::pio).
     {
-        struct stepping_hvcpu final : syle::hvcpu {
+        struct stepping_hvcpu final : syle::vp {
             syle::hv_gprs regs{};
             syle::hv_exit next_exit{};
             syle::hv_event last_event{};
@@ -1245,7 +1245,7 @@ int main() {
     // 21. v6 regressions: CPUID/MSR exit handling + timer MSR arming, vmm::disable()/shutdown()
     //     destroying a live vCPU during HV_INSTANCE_DRAINING, and umach console ring callbacks.
     {
-        struct msr_hvcpu final : syle::hvcpu {
+        struct msr_hvcpu final : syle::vp {
             syle::hv_gprs regs{};
             syle::hv_sregs sregs{};
             syle::hv_exit next_exit{};
@@ -1421,7 +1421,7 @@ int main() {
     // 22. v10 regressions: CPUID leaf 1 feature honesty (no false VMX), tsc_origin + vclock pause offset,
     //     virq::has_pending, and atomic SIPI rollback + fault latch on rollback failure.
     {
-        struct rollback_hvcpu final : syle::hvcpu {
+        struct rollback_hvcpu final : syle::vp {
             syle::hv_gprs regs{};
             syle::hv_sregs sregs{};
             syle::hv_exit next_exit{};
@@ -1550,7 +1550,7 @@ int main() {
 
     // 23. Nested VMX real nvmx_init/VMXON/VMCLEAR/VMPTRLD/VMWRITE/VMLAUNCH -> enter_nested_l2 -> L2 exit reflection.
     {
-        struct nested_hvcpu final : syle::hvcpu {
+        struct nested_hvcpu final : syle::vp {
             syle::hv_gprs regs{};
             syle::hv_exit next_exit{};
             bool l2_active{};
@@ -1890,7 +1890,7 @@ int main() {
 
     // 25. v15 regression: vcpu::step_once dispatches exit_reason::ept_npt_violation & mmio to bus::mmio
     {
-        struct mmio_hwcpu final : public syle::hvcpu {
+        struct mmio_hwcpu final : public syle::vp {
             syle::hv_gprs regs{};
             syle::hv_sregs sregs{};
             syle::hv_exit next_exit{};
@@ -2008,7 +2008,7 @@ int main() {
 
     // v17 regression: exit_reason::none (e.g. internal shadow-EPT fill) must not invoke _nested.handle_exit
     {
-        struct nested_none_hw final : public syle::hvcpu {
+        struct nested_none_hw final : public syle::vp {
             bool nested_l2_active() const noexcept override { return true; }
             syle::hv_status bind_pcpu(uint32_t) noexcept override { return syle::hv_status::ok; }
             syle::hv_status run(syle::hv_exit &out) noexcept override {
@@ -2071,7 +2071,7 @@ int main() {
     // 27. vm_host_ops regression: aligned tsc_origin (no double subtraction), pause/resume,
     // one-shot bind_host_ops enforcement, and clean re-bind across repeated CREATE/DESTROY.
     {
-        struct ops_hvcpu final : syle::hvcpu {
+        struct ops_hvcpu final : syle::vp {
             syle::hv_gprs regs{};
             syle::hv_sregs sregs{};
             syle::hv_exit next_exit{};

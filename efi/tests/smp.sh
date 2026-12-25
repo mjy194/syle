@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_acpi.c ../krnl/smp_acpi.c -o build/smp-acpi-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_acpi.c ../krnl/cpu/smp_acpi.c -o build/smp-acpi-test
 ASAN_OPTIONS=detect_leaks=0 build/smp-acpi-test
-cc -g -Wall -Wextra -Werror -mgeneral-regs-only -no-pie -fsanitize=address,undefined ../krnl/tests/smp_bootstrap.c ../krnl/smp_cpu.c ../krnl/smp_entry.S -o build/smp-bootstrap-test
+cc -g -Wall -Wextra -Werror -mgeneral-regs-only -no-pie -fsanitize=address,undefined -c ../krnl/tests/smp_bootstrap.c -o build/smp-bootstrap-test.o
+c++ -g -Wall -Wextra -Werror -mgeneral-regs-only -no-pie -fsanitize=address,undefined ../krnl/cpu/smp_cpu.cpp ../krnl/cpu/smp_entry.S build/smp-bootstrap-test.o -o build/smp-bootstrap-test
 ASAN_OPTIONS=detect_leaks=0 build/smp-bootstrap-test
 make -f ../experiments/efi-make/Makefile smp
 set +e

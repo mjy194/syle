@@ -155,7 +155,7 @@ namespace syle {
             }
         }
 
-        mmio_tx_status dispatch_mmio_exit(hvcpu &hw, bus &dev_bus, vcpu &self, const virq &irq_ctrl,
+        mmio_tx_status dispatch_mmio_exit(vp &hw, bus &dev_bus, vcpu &self, const virq &irq_ctrl,
                                           const vcpu::ipi_sink &ipi, vlapic *apic, vtimer &timer, uint64_t now_ns,
                                           const vcpu::guest_mem_sink &mem, const hv_exit &ex) noexcept {
             if (ex.reason == exit_reason::ept_npt_violation && (ex.qual & 4u) != 0u && (ex.qual & 3u) == 0u)
@@ -540,6 +540,7 @@ namespace syle {
         _halted = false;
         _wait_sipi = (role == cpu_role::ap);
         _sipi_vec = 0;
+        __atomic_store_n(&_pending_startup, uint16_t{}, __ATOMIC_RELEASE);
         __atomic_store_n(&_exec_state, static_cast<uint8_t>(exec_state::idle), __ATOMIC_RELEASE);
         return true;
     }
@@ -548,6 +549,7 @@ namespace syle {
         _halted = false;
         _wait_sipi = (_role == cpu_role::ap);
         _sipi_vec = 0;
+        __atomic_store_n(&_pending_startup, uint16_t{}, __ATOMIC_RELEASE);
         return true;
     }
 
@@ -575,8 +577,11 @@ namespace syle {
             case hv_ipi_mode::startup:
                 if (!_hw || _faulted || !_wait_sipi)
                     return false;
-                if (deferred)
-                    return true;   // Managed SIPI changes registers only in target turn.
+                if (deferred) {
+                    uint16_t empty{};
+                    return __atomic_compare_exchange_n(&_pending_startup, &empty, uint16_t(0x100u | vector), false,
+                                                       __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                }
                 bool rollback_failed = false;
                 if (_hw->install_startup_vector(vector, rollback_failed) != hv_status::ok) {
                     if (rollback_failed)
@@ -646,9 +651,9 @@ namespace syle {
     }
 
     exit_act vcpu::step_on(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus, virq &irq_ctrl,
-                           hv_exit &out_exit, hvm *domain, vclock *clock, const step_hooks *hooks) noexcept {
+                           hv_exit &out_exit, domain *domain, vclock *clock, const step_hooks *hooks) noexcept {
         execution guard(*this);
-        if (!guard || !_hw || _hw->domain() != domain || _faulted || _hw->io_pending())
+        if (!guard || !_hw || _hw->owner_domain() != domain || _faulted || _hw->io_pending())
             return exit_act::fault;
         // Admit the whole opted-in step before touching a timer or dequeuing
         // an interrupt. Entry borrows the same gate inside this shared scope.
@@ -657,13 +662,15 @@ namespace syle {
             out_exit = {};
             return exit_act::retry;
         }
-        if (domain) {
-            bool received = false;
-            uint8_t vector = 0;
-            const auto st = domain->deliver_startup(*_hw, pcpu_id, received, vector);
-            if (st == hv_status::busy)
+        if (domain && startup_pending()) {
+            const auto pending = __atomic_exchange_n(&_pending_startup, uint16_t{}, __ATOMIC_ACQ_REL);
+            const auto vector = static_cast<uint8_t>(pending);
+            const auto st = pending ? domain->install_startup(*_hw, pcpu_id, vector) : hv_status::busy;
+            if (st == hv_status::busy) {
+                __atomic_store_n(&_pending_startup, pending, __ATOMIC_RELEASE);
                 return exit_act::retry;
-            if (st != hv_status::ok || (received && !sipi(vector))) {
+            }
+            if (st != hv_status::ok || !sipi(vector)) {
                 mark_faulted();
                 return exit_act::fault;
             }

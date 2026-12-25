@@ -1,7 +1,8 @@
 #ifndef SYLE_SESSION_AUTHORITY_H
 #define SYLE_SESSION_AUTHORITY_H
 #include "create_context.h"
-#include "../../hv/guest_memory_role.h"
+/* Historical role IDs for the C test fixture only. */
+enum sg_memory_role {SG_MEMORY_RAM=0,SG_MEMORY_EPT=1,SG_MEMORY_VMXON=2,SG_MEMORY_VMCS=3};
 /* One-shot stable CREATE context: never zero/reuse while old PA callbacks
  * exist. Native map/WB implementation and exclusion are deliberately absent. */
 struct vsa {struct vtc owned;struct vtc_entry *storage;unsigned capacity;bool begun;};

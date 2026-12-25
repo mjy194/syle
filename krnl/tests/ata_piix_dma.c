@@ -17,7 +17,7 @@ static uint32_t pci_read(unsigned f){return f==0x20?0xc001:command_bits;}
 static void pci_write(unsigned f,uint32_t v){assert(f==4);command_bits=v;}
 static void out32(uint16_t p,uint32_t v){assert(p==0xc004);table=v;}
 static void out8(uint16_t,uint8_t);
-#include "../virtio_blk/ata_piix_dma.inc"
+#include "../devices/virtio_blk/ata_piix_dma.inc"
 void *paging_phys_to_virt(uint64_t p){return (void*)(uintptr_t)p;}
 int paging_page_rw_wb(uint64_t p){return !(p&4095);}
 static void out8(uint16_t p,uint8_t v){

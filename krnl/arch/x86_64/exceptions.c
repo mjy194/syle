@@ -1,7 +1,7 @@
 #include "exceptions.h"
 #include "../../../efi/src/console.h"
 #ifdef SYLE_KERNEL_DEBUG
-#include "../../kernel_debugger.h"
+#include "../../io/kernel_debugger.h"
 #endif
 
 struct __attribute__((packed)) table_ptr { uint16_t limit; uint64_t base; };

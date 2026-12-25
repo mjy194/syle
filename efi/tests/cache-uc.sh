@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/cache_page.c ../hv/cache_page.c -o build/cache-page-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-page-test
-cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_acpi.c ../krnl/smp_acpi.c -o build/cache-acpi-test
+cc -g -Wall -Wextra -Werror -fsanitize=address,undefined ../krnl/tests/smp_acpi.c ../krnl/cpu/smp_acpi.c -o build/cache-acpi-test
 ASAN_OPTIONS=detect_leaks=0 build/cache-acpi-test
 make -f ../experiments/efi-make/Makefile cache-uc
 set +e

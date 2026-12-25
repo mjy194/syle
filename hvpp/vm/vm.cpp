@@ -112,7 +112,7 @@ namespace syle {
         return true;
     }
 
-    vcpu *vm::create_cpu(unsigned id, hvcpu &hw) noexcept {
+    vcpu *vm::create_cpu(unsigned id, vp &hw) noexcept {
         detail::aperture_borrow run_owner(_run_gate);
         if (!run_owner)
             return nullptr;
@@ -122,7 +122,7 @@ namespace syle {
         detail::aperture_borrow membership(_domain ? &_domain->membership_gate() : nullptr);
         if (!membership || _cpus[id].get() || _state.state == SYLE_GUEST_RUNNING)
             return nullptr;
-        if (_domain != hw.domain() || (_domain && _domain->cpu_locked(id) != &hw))
+        if (_domain != hw.owner_domain() || (_domain && _domain->cpu_locked(id) != &hw))
             return nullptr;
         _irq.admit_cpu(id);
         auto &created = _cpus[id].construct(id, hw, _memory.get());
@@ -145,11 +145,12 @@ namespace syle {
             auto *target = owner->cpu(dest_id);
             return target && target->deliver_ipi(mode, vec, false);
         }
-        return source.hw() && owner->_domain->route_ipi(*owner, *source.hw(), dest_id, mode, vec,
-            [](vm &holder, const hvcpu &member, hv_ipi_mode event, uint8_t vector) noexcept {
-                auto *target = holder.cpu(member.vcpu_id());
-                return target && target->hw() == &member && target->deliver_ipi(event, vector, true);
-            });
+        // The sending turn already pins membership; never reacquire it after ICR exit.
+        auto &domain = *owner->_domain;
+        auto *target = owner->cpu(dest_id);
+        return source.hw() && target && target->hw() && domain.borrowed_by_locked(*owner) &&
+               domain.admitted_member_locked(*source.hw()) && domain.owns_member_locked(*target->hw()) &&
+               target->deliver_ipi(mode, vec, true);
     }
 
     bool vm::destroy_cpu(unsigned id) noexcept {
@@ -187,7 +188,7 @@ namespace syle {
         return true;
     }
 
-    vm::static_mmio_status vm::with_static_mmio(const hvcpu &member, uint64_t gpa, uint8_t width, bool write, void *ctx,
+    vm::static_mmio_status vm::with_static_mmio(const vp &member, uint64_t gpa, uint8_t width, bool write, void *ctx,
                                                 bool (*body)(void *, static_mmio_access &) noexcept) noexcept {
         if (!body || !width || width > 4096u - (gpa & 4095u))
             return static_mmio_status::unavailable;
@@ -197,7 +198,7 @@ namespace syle {
         // Topology writers still need exclusive membership. The counted
         // lease here can coexist with the caller's already-admitted turn.
         detail::aperture_edit membership(&_domain->membership_gate());
-        if (!membership || member.domain() != _domain)
+        if (!membership || member.owner_domain() != _domain)
             return static_mmio_status::unavailable;
         const auto id = member.vcpu_id();
         const auto *running = cpu(id);
@@ -224,17 +225,26 @@ namespace syle {
             return {hv_status::busy};
         if (!_domain)
             return {};
-        run_choice choice{};
-        choice.status = _domain->pick_cpu(*this, [](vm &owner) noexcept {
-            uint64_t now_ns = 0u;
-            if (owner._clock.started() && owner._clock.now_ns(now_ns))
-                owner.tick_timers(now_ns);
-        }, [](const vm &owner, uint32_t id) noexcept {
-            const auto *current = owner._cpus[id].get();
-            return current && (!current->halted() ||
-                (!current->waiting_sipi() && owner._irq.has_pending(id)));
-        }, choice.cpu);
-        return choice;
+        detail::aperture_edit membership(&_domain->membership_gate());
+        if (!membership)
+            return {hv_status::busy};
+        if (!_domain->borrowed_by_locked(*this))
+            return {hv_status::invalid_state};
+        const domain::turn selection(_domain, membership, domain::kMaxCpus);
+        if (selection.status() != hv_status::ok)
+            return {selection.status()};
+        uint64_t now_ns{};
+        if (_clock.started() && _clock.now_ns(now_ns))
+            tick_timers(now_ns);
+        auto id = _scheduler.pick_next(SYLE_GUEST_MAX_VCPUS, [](void *ctx, uint32_t i) noexcept {
+            return static_cast<vm *>(ctx)->cpu_runnable(i);
+        }, this);
+        // A parked foreground turn still services the guest clock without entering hardware.
+        if (id == vm_scheduler::invalid_cpu)
+            id = _scheduler.pick_next(SYLE_GUEST_MAX_VCPUS, [](void *ctx, uint32_t i) noexcept {
+                return static_cast<vm *>(ctx)->cpu(i) != nullptr;
+            }, this);
+        return {id == vm_scheduler::invalid_cpu ? hv_status::not_bound : hv_status::ok, id};
     }
 
     vm::run_result vm::run(unsigned id, uint32_t pcpu_id, hv_exit &legacy_exit) noexcept {
@@ -245,11 +255,11 @@ namespace syle {
         auto *current = cpu(id);
         if (!current)
             return {};
-        // The counted side of HVM's topology gate pins all enrolled members.
+        // The counted side of domain's topology gate pins all enrolled members.
         // Membership writers take its exclusive side, so no later run/ICR
         // phase has to retry after the guest consumed an interrupt or PIO.
         detail::aperture_edit membership(_domain ? &_domain->membership_gate() : nullptr);
-        const hvm::turn session(_domain, membership, id);
+        const domain::turn session(_domain, membership, id);
         if (session.status() == hv_status::busy)
             return {id, exit_act::retry};
         if (session.status() != hv_status::ok)
@@ -288,7 +298,7 @@ namespace syle {
         const auto *current = _cpus[id].get();
         if (!current)
             return false;
-        if (_domain && _domain->has_startup_pending(id))
+        if (_domain && current->startup_pending())
             return true;
         return !current->halted() || (!current->waiting_sipi() && _irq.has_pending(id));
     }
@@ -312,7 +322,7 @@ namespace syle {
         return true;
     }
 
-    bool vm::bind_managed_memory(hvm &domain, const void *machine, const hv *expected_owner,
+    bool vm::bind_managed_memory(syle::domain &domain, const void *machine, const hv *expected_owner,
                                  bool breakpoint_client) noexcept {
         detail::aperture_borrow run_owner(_run_gate);
         if (!run_owner)
@@ -326,7 +336,7 @@ namespace syle {
         for (const auto &cpu : _cpus)
             if (cpu.get())
                 return false;
-        hvm::memory_view mmu{};
+        domain::slat_view mmu{};
         if (domain.borrow_memory_locked(*this, expected_owner, mmu, breakpoint_client) != hv_status::ok)
             return false;
         auto &mem = _memory.construct(mmu, _regions, 512, machine);
@@ -356,6 +366,7 @@ namespace syle {
         if (_domain && !_domain->return_memory_locked(*this))
             return false;
         _memory.reset();
+        _scheduler.reset();
         _domain = nullptr;
         return true;
     }

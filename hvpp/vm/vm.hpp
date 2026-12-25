@@ -35,7 +35,7 @@ namespace syle {
                 return id < SYLE_GUEST_MAX_VCPUS ? _cpus[id].get() : nullptr;
             }
 
-            [[nodiscard]] vcpu *create_cpu(unsigned id, hvcpu &hw) noexcept;
+            [[nodiscard]] vcpu *create_cpu(unsigned id, vp &hw) noexcept;
             [[nodiscard]] bool destroy_cpu(unsigned id) noexcept;
 
             enum class static_mmio_status : uint8_t { unavailable, failed, ok };
@@ -60,10 +60,10 @@ namespace syle {
 
             /* Caller owns the serialized vCPU step and must finish its CPU
              * and device transaction inside body. No device/route handle is
-             * valid after return. The VM route and HVM membership remain
+             * valid after return. The VM route and domain membership remain
              * held through body; lifecycle changes return busy, not wait.
              * failed never authorizes a retry/fallback. */
-            [[nodiscard]] static_mmio_status with_static_mmio(const hvcpu &member, uint64_t gpa,
+            [[nodiscard]] static_mmio_status with_static_mmio(const vp &member, uint64_t gpa,
                                                                uint8_t width, bool write, void *ctx,
                                                                bool (*body)(void *, static_mmio_access &) noexcept) noexcept;
 
@@ -88,7 +88,7 @@ namespace syle {
                     friend class vm;
                     detail::aperture_borrow _run_owner;
                     detail::aperture_edit _membership;
-                    hvm::group_turn _group;
+                    domain::group_turn _group;
                     uint32_t _mask{};
                     hv_status _status{hv_status::invalid_state};
             };
@@ -106,7 +106,7 @@ namespace syle {
                 return run(id, pcpu_id, out_exit).action;
             }
 
-            [[nodiscard]] bool bind_memory(hvm::memory_view mmu, const void *machine) noexcept {
+            [[nodiscard]] bool bind_memory(domain::slat_view mmu, const void *machine) noexcept {
                 detail::aperture_edit edit(&_aperture_gate);
                 if (!edit || _memory.get() || !mmu.bound() || !machine || !_runtime.closed_and_drained())
                     return false;
@@ -114,13 +114,13 @@ namespace syle {
                 return true;
             }
 
-            [[nodiscard]] bool bind_memory(hvm &domain, const void *machine) noexcept {
+            [[nodiscard]] bool bind_memory(syle::domain &domain, const void *machine) noexcept {
                 return bind_managed_memory(domain, machine, nullptr);
             }
 
             // Only an explicit C++ execution loop that handles breakpoint
             // and retry actions may opt in; standard VMM/Mach binding does not.
-            [[nodiscard]] bool bind_memory_for_breakpoints(hvm &domain, const void *machine) noexcept {
+            [[nodiscard]] bool bind_memory_for_breakpoints(syle::domain &domain, const void *machine) noexcept {
                 return bind_managed_memory(domain, machine, nullptr, true);
             }
 
@@ -163,7 +163,7 @@ namespace syle {
                     bool (*sample_ns)(void *, uint64_t *){};
             };
 
-            [[nodiscard]] bool bind_managed_memory(hvm &domain, const void *machine,
+            [[nodiscard]] bool bind_managed_memory(syle::domain &domain, const void *machine,
                                                    const hv *expected_owner, bool breakpoint_client = false) noexcept;
             void apply_host_ops_to_cpu(vcpu &vc) const noexcept;
             static bool sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
@@ -187,7 +187,7 @@ namespace syle {
             quarantine_stage _quarantine{quarantine_stage::none};
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
             region_slot _regions[512]{};
-            hvm *_domain{};
+            domain *_domain{};
             detail::object_slot<vmem> _memory;
             virq _irq{};
             vclock _clock{};

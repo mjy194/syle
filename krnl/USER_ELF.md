@@ -34,7 +34,7 @@ separate path deliberately keeps the five isolation regression tests unchanged.
 
 ```sh
 cc -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-  krnl/user_elf.c krnl/tests/user_elf.c -o /tmp/syle-elf-test
+  krnl/boot/user_elf.c krnl/tests/user_elf.c -o /tmp/syle-elf-test
 ASAN_OPTIONS=detect_leaks=0 /tmp/syle-elf-test efi/build/mgmt-runtime.elf
 ```
 

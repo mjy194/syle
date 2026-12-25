@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include <hv/hv.hpp>
-#include <hv/hvcpu.hpp>
+#include <hv/vp.hpp>
 #include "../irq/vlapic.hpp"
 #include "../irq/vtimer.hpp"
 #include "../vmem/vmem.hpp"
@@ -20,7 +20,7 @@ namespace syle {
     enum class cpu_role : uint8_t { bsp, ap };
     enum class exit_act : uint8_t { cont, halt, stop, fault, memory_breakpoint, retry };
 
-    /* One logical vCPU backed directly by a pure C++20 hvcpu instance. */
+    /* One logical vCPU backed directly by a pure C++20 vp instance. */
     class vcpu final {
         public:
             enum class exec_state : uint8_t {
@@ -31,7 +31,7 @@ namespace syle {
                 failed = 4,
             };
 
-            vcpu(uint32_t id, hvcpu &hw, const vmem *memory = nullptr) noexcept
+            vcpu(uint32_t id, vp &hw, const vmem *memory = nullptr) noexcept
                 : _id(id), _hw(&hw), _memory(memory), _role(id ? cpu_role::ap : cpu_role::bsp) {}
 
             ~vcpu() noexcept = default;
@@ -72,8 +72,8 @@ namespace syle {
             [[nodiscard]] cpu_role role() const noexcept { return _role; }
             [[nodiscard]] bool halted() const noexcept { return _halted || _wait_sipi; }
             [[nodiscard]] bool waiting_sipi() const noexcept { return _wait_sipi; }
-            [[nodiscard]] hvcpu *hw() noexcept { return _hw; }
-            [[nodiscard]] const hvcpu *hw() const noexcept { return _hw; }
+            [[nodiscard]] vp *hw() noexcept { return _hw; }
+            [[nodiscard]] const vp *hw() const noexcept { return _hw; }
             [[nodiscard]] const vmem *memory() const noexcept { return _memory; }
 
             [[nodiscard]] cpu_model &model() noexcept { return _model; }
@@ -154,7 +154,7 @@ namespace syle {
         private:
             friend class vm;
             [[nodiscard]] exit_act step_on(uint32_t pcpu_id, uint64_t now_ns, bus &dev_bus,
-                                           virq &irq_ctrl, hv_exit &out_exit, hvm *domain, vclock *clock,
+                                           virq &irq_ctrl, hv_exit &out_exit, domain *domain, vclock *clock,
                                            const step_hooks *hooks = nullptr) noexcept;
             [[nodiscard]] bool deliver_ipi(hv_ipi_mode mode, uint8_t vector, bool deferred) noexcept;
             class execution;
@@ -163,13 +163,18 @@ namespace syle {
             }
 
             uint32_t _id{};
-            hvcpu *_hw{};
+            vp *_hw{};
             const vmem *_memory{};
             vlapic *_vlapic{};
             cpu_role _role{cpu_role::bsp};
             bool _halted{};
             bool _wait_sipi{};
             uint8_t _sipi_vec{};
+            // Encode valid separately so a SIPI to vector zero is representable.
+            uint16_t _pending_startup{};
+            [[nodiscard]] bool startup_pending() const noexcept {
+                return __atomic_load_n(&_pending_startup, __ATOMIC_ACQUIRE) != 0;
+            }
             uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
             cpu_model _model{};
             vtimer _timer{};

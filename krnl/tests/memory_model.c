@@ -1,6 +1,6 @@
 /* Public PMM API model test. Synthetic physical addresses are never
  * dereferenced. The bitmap oracle does not use the production extent code. */
-#include "../memory.h"
+#include "../mem/memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

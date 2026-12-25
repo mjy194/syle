@@ -54,12 +54,12 @@ namespace syle::mach::detail_rt {
 
         /* ---- syle::host_ops for hv backend ---- */
         bool krnl_host_alloc_page(void *, uint64_t &out_hpa, void *&out_va) noexcept {
-            const uint64_t pa = pmm_alloc_page();
+            const uint64_t pa = krnl::mem::ref().alloc();
             if (!pa)
                 return false;
-            void *va = paging_phys_to_virt(pa);
+            void *va = krnl::mem::ref().view(pa).get();
             if (!va) {
-                (void)pmm_free_page(pa);
+                (void)krnl::mem::ref().release(pa);
                 return false;
             }
             zero_page(va);
@@ -70,11 +70,11 @@ namespace syle::mach::detail_rt {
 
         void krnl_host_free_page(void *, uint64_t hpa, void *) noexcept {
             if (hpa)
-                (void)pmm_free_page(hpa);
+                (void)krnl::mem::ref().release(hpa);
         }
 
         bool krnl_host_try_free_page(void *, uint64_t hpa, void *) noexcept {
-            return !hpa || pmm_free_page(hpa) != 0;
+            return !hpa || krnl::mem::ref().release(hpa);
         }
 
         uint64_t krnl_host_tsc_khz(void *) noexcept {
@@ -95,7 +95,7 @@ namespace syle::mach::detail_rt {
         uint32_t krnl_current_pcpu(void *) noexcept {
 #ifdef SYLE_HOST_SMP
             if (g_rt.host_topology_ready) {
-                const uint32_t apic_id = host_apic_boot_id(g_rt.host_x2apic);
+                const uint32_t apic_id = krnl::cpu::ref().boot_id(g_rt.host_x2apic);
                 for (uint32_t i = 0; i < g_rt.host_discovered_pcpus && i < kMaxRuntimeVcpus; ++i) {
                     if (g_rt.host_apic_ids[i] == apic_id)
                         return i;
@@ -119,27 +119,18 @@ namespace syle::mach::detail_rt {
 #ifdef SYLE_HOST_SMP
             if (pcpu_id >= 1u && pcpu_id <= g_rt.host_ap_count && (pcpu_id - 1u) < HOST_AP_LIMIT) {
                 auto &slot = g_rt.ap_workers[pcpu_id - 1u];
-                if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-                    __atomic_load_n(&slot.vmx_failed, __ATOMIC_ACQUIRE) != 0u)
+                if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u)
                     return smp_call_status::offline;
-                uint32_t expected = 0u;
-                if (!__atomic_compare_exchange_n(&slot.call_state, &expected, 1u, false,
-                                                 __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+                if (!call_token || (call_token >> 63u))
+                    return smp_call_status::unsupported;
+                if (!slot.reserve(call_token))
                     return smp_call_status::busy;
-                const uint64_t tok = call_token ? call_token : (++slot.seq_token);
-                slot.call_fn = fn;
-                slot.call_ctx = fn_ctx;
-                slot.call_token = tok;
-                __atomic_store_n(&slot.call_state, 2u, __ATOMIC_RELEASE);
-                constexpr uint32_t kWaitIters = 20000000u;
-                for (uint32_t i = 0; i < kWaitIters; ++i) {
-                    if (__atomic_load_n(&slot.call_state, __ATOMIC_ACQUIRE) == 0u)
-                        return __atomic_load_n(&slot.call_result, __ATOMIC_ACQUIRE) != 0u
-                                   ? smp_call_status::ok
-                                   : smp_call_status::failed;
-                    __asm__ volatile("pause" ::: "memory");
-                }
-                return smp_call_status::timed_out_unconfirmed;
+                slot.submit(fn, fn_ctx);
+                if (!slot.wait(20000000u))
+                    return smp_call_status::timed_out_unconfirmed;
+                const bool ok = slot.result;
+                slot.release();
+                return ok ? smp_call_status::ok : smp_call_status::failed;
             }
 #else
             (void)call_token;
@@ -152,40 +143,35 @@ namespace syle::mach::detail_rt {
          * so even a timed-out unretired AP call never touches caller stack memory. */
         template <typename PrepFn>
         smp_call_status krnl_call_ap_resident(uint32_t pcpu_id, PrepFn &&prep,
-                                              bool (*fn)(void *) noexcept, void *resident_ctx) noexcept {
+                                              bool (*fn)(void *) noexcept, void *resident_ctx,
+                                              hv_exit *exit = nullptr, exit_act *act = nullptr) noexcept {
             if (!fn || pcpu_id == 0u || pcpu_id > g_rt.host_ap_count || (pcpu_id - 1u) >= HOST_AP_LIMIT)
                 return smp_call_status::offline;
             auto &slot = g_rt.ap_workers[pcpu_id - 1u];
-            if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-                __atomic_load_n(&slot.vmx_failed, __ATOMIC_ACQUIRE) != 0u)
+            if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u)
                 return smp_call_status::offline;
-            uint32_t expected = 0u;
-            if (!__atomic_compare_exchange_n(&slot.call_state, &expected, 1u, false,
-                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            if (!slot.reserve())
                 return smp_call_status::busy;
             prep(slot);
-            const uint64_t tok = ++slot.seq_token;
-            slot.call_fn = fn;
-            slot.call_ctx = resident_ctx;
-            slot.call_token = tok;
-            __atomic_store_n(&slot.call_state, 2u, __ATOMIC_RELEASE);
-            constexpr uint32_t kWaitIters = 20000000u;
-            for (uint32_t i = 0; i < kWaitIters; ++i) {
-                if (__atomic_load_n(&slot.call_state, __ATOMIC_ACQUIRE) == 0u)
-                    return __atomic_load_n(&slot.call_result, __ATOMIC_ACQUIRE) != 0u
-                               ? smp_call_status::ok
-                               : smp_call_status::failed;
-                __asm__ volatile("pause" ::: "memory");
+            slot.submit(fn, resident_ctx);
+            if (!slot.wait(20000000u))
+                return smp_call_status::timed_out_unconfirmed;
+            const bool ok = slot.result;
+            if (ok && exit && act) {
+                *exit = slot.step_arg.exit;
+                *act = slot.step_arg.result;
             }
-            return smp_call_status::timed_out_unconfirmed;
+            slot.release();
+            return ok ? smp_call_status::ok : smp_call_status::failed;
         }
 
         bool krnl_drain_all_aps() noexcept {
             constexpr uint32_t kDrainIters = 20000000u;
             for (uint32_t i = 0; i < g_rt.host_ap_count && i < HOST_AP_LIMIT; ++i) {
                 const auto &slot = g_rt.ap_workers[i];
-                if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u)
-                    continue;
+                krnl::cpu::ap_fault fault{};
+                if (krnl::cpu::ref().read_ap_fault(slot.handle, fault))
+                    return false;
                 bool idle = false;
                 for (uint32_t k = 0; k < kDrainIters; ++k) {
                     if (__atomic_load_n(&slot.call_state, __ATOMIC_ACQUIRE) == 0u) {
@@ -238,10 +224,9 @@ namespace syle::mach::detail_rt {
             const auto *a = static_cast<const remote_close_args *>(raw);
             if (!a)
                 return false;
-            const bool ok = (krnl_hv_pcpu_close(a->pcpu_id));
-            if (ok && a->pcpu_id >= 1u && a->pcpu_id <= g_rt.host_ap_count && (a->pcpu_id - 1u) < HOST_AP_LIMIT)
+            if (a->pcpu_id >= 1u && a->pcpu_id <= g_rt.host_ap_count && (a->pcpu_id - 1u) < HOST_AP_LIMIT)
                 __atomic_store_n(&g_rt.ap_workers[a->pcpu_id - 1u].vmx_ready, 0u, __ATOMIC_RELEASE);
-            return ok;
+            return krnl_hv_pcpu_close(a->pcpu_id);
         }
 #endif
 
@@ -258,16 +243,12 @@ namespace syle::mach::detail_rt {
             return act;
         }
 
-        bool krnl_is_call_retired(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept {
-            if (pcpu_id == krnl_current_pcpu(ctx))
-                return true;
+        bool krnl_is_call_retired(void *, uint32_t pcpu_id, uint64_t call_token) noexcept {
 #ifdef SYLE_HOST_SMP
-            if (pcpu_id >= 1u && pcpu_id <= g_rt.host_ap_count && (pcpu_id - 1u) < HOST_AP_LIMIT) {
-                const auto &slot = g_rt.ap_workers[pcpu_id - 1u];
-                return __atomic_load_n(&slot.call_state, __ATOMIC_ACQUIRE) == 0u &&
-                       __atomic_load_n(&slot.retired_token, __ATOMIC_ACQUIRE) == call_token;
-            }
+            if (pcpu_id >= 1u && pcpu_id <= g_rt.host_ap_count && pcpu_id <= HOST_AP_LIMIT)
+                return g_rt.ap_workers[pcpu_id - 1u].collect(call_token);
 #else
+            (void)pcpu_id;
             (void)call_token;
 #endif
             return false;
@@ -275,6 +256,9 @@ namespace syle::mach::detail_rt {
 
         bool krnl_broadcast_invept(void *ctx, uint16_t, uint64_t eptp) noexcept {
             const uint32_t self = krnl_current_pcpu(ctx);
+            // The BSP has no remote worker. Never acknowledge a partial broadcast.
+            if (self != 0u && krnl_hv_pcpu_active(0u))
+                return false;
             if (krnl_hv_pcpu_active(self)) {
                 if (!krnl_hv_pcpu_invept(self, eptp))
                     return false;
@@ -285,9 +269,13 @@ namespace syle::mach::detail_rt {
                 if (pcpu_id == self)
                     continue;
                 auto &slot = g_rt.ap_workers[i];
-                if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-                    __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
+                if (__atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
+                    if (krnl_hv_pcpu_active(pcpu_id))
+                        return false;
                     continue;
+                }
+                if (!krnl::cpu::ref().ap_online(slot.handle))
+                    return false;
                 const auto st = krnl_call_ap_resident(
                     pcpu_id,
                     [pcpu_id, eptp](ap_worker_slot &s) noexcept {
@@ -311,7 +299,7 @@ namespace syle::mach::detail_rt {
             if (pcpu_id >= 1u && pcpu_id <= g_rt.host_ap_count && (pcpu_id - 1u) < HOST_AP_LIMIT) {
                 const auto &slot = g_rt.ap_workers[pcpu_id - 1u];
                 if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) != 0u)
-                    return host_apic_send(&g_rt.host_bsp_apic, slot.apic_id, 0x000040f0u);
+                    return krnl::cpu::ref().apic_send(g_rt.host_bsp_apic, slot.apic_id, 0x4000u | 0x40u);
             }
 #endif
             return false;
@@ -319,7 +307,7 @@ namespace syle::mach::detail_rt {
 
 #ifdef SYLE_HOST_SMP
         void krnl_ap_ipi_handler(void *) {
-            host_apic_eoi(&g_rt.host_bsp_apic);
+            krnl::cpu::ref().apic_eoi(g_rt.host_bsp_apic);
         }
 
         void krnl_ap_worker_entry(void *raw) {
@@ -327,30 +315,16 @@ namespace syle::mach::detail_rt {
             if (!slot)
                 for (;;)
                     __asm__ volatile("cli; hlt" ::: "memory");
-            host_ap_set_ipi(krnl_ap_ipi_handler, slot);
-            if (!krnl_hv_pcpu_open(slot->pcpu_id)) {
-                /* Fail closed: never publish online if VMX open fails on this AP. */
-                __atomic_store_n(&slot->vmx_failed, 1u, __ATOMIC_RELEASE);
-                for (;;)
-                    __asm__ volatile("cli; hlt" ::: "memory");
-            }
-            __atomic_store_n(&slot->vmx_ready, 1u, __ATOMIC_RELEASE);
+            krnl::cpu::ref().set_ipi_handler(krnl_ap_ipi_handler, slot);
+            // Worker readiness is independent of VMX. The host acquire transaction
+            // opens sessions on these APs and owns rollback of any partial failure.
             __atomic_store_n(&slot->online, 1u, __ATOMIC_RELEASE);
             __atomic_add_fetch(&g_rt.host_online_pcpus, 1u, __ATOMIC_ACQ_REL);
             if (slot->handle)
-                host_ap_publish_online(slot->handle);
+                krnl::cpu::ref().publish_online(slot->handle);
             for (;;) {
-                if (__atomic_load_n(&slot->call_state, __ATOMIC_ACQUIRE) == 2u) {
-                    const auto fn = slot->call_fn;
-                    void *const fn_ctx = slot->call_ctx;
-                    const uint64_t tok = slot->call_token;
-                    const bool ok = fn ? fn(fn_ctx) : false;
-                    __atomic_store_n(&slot->call_result, ok ? 1u : 0u, __ATOMIC_RELEASE);
-                    __atomic_store_n(&slot->retired_token, tok, __ATOMIC_RELEASE);
-                    __atomic_store_n(&slot->call_state, 0u, __ATOMIC_RELEASE);
-                } else {
+                if (!slot->execute())
                     __asm__ volatile("pause" ::: "memory");
-                }
             }
         }
 #endif
@@ -514,12 +488,9 @@ namespace syle::mach::detail_rt {
             return false;
         auto &slot = g_rt.ap_workers[target_pcpu - 1u];
         if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-            __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u ||
-            __atomic_load_n(&slot.vmx_failed, __ATOMIC_ACQUIRE) != 0u)
+            __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
             return false;
-        uint32_t expected = 0u;
-        if (!__atomic_compare_exchange_n(&slot.call_state, &expected, 1u, false,
-                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        if (!slot.reserve())
             return false;
         slot.step_arg.vcpu_id = vcpu_id;
         slot.step_arg.pcpu_id = target_pcpu;
@@ -528,11 +499,7 @@ namespace syle::mach::detail_rt {
         slot.step_arg.exit = {};
         slot.step_arg.result = exit_act::fault;
         slot.step_arg.step_dt_ns = 0u;
-        const uint64_t tok = ++slot.seq_token;
-        slot.call_fn = krnl_remote_step_fn;
-        slot.call_ctx = &slot.step_arg;
-        slot.call_token = tok;
-        __atomic_store_n(&slot.call_state, 2u, __ATOMIC_RELEASE);
+        slot.submit(krnl_remote_step_fn, &slot.step_arg);
         return true;
     }
 
@@ -541,19 +508,16 @@ namespace syle::mach::detail_rt {
         if (target_pcpu == 0u || target_pcpu > g_rt.host_ap_count || (target_pcpu - 1u) >= HOST_AP_LIMIT)
             return smp_call_status::failed;
         auto &slot = g_rt.ap_workers[target_pcpu - 1u];
-        constexpr uint32_t kWaitIters = 20000000u;
-        for (uint32_t i = 0u; i < kWaitIters; ++i) {
-            if (__atomic_load_n(&slot.call_state, __ATOMIC_ACQUIRE) == 0u) {
-                if (__atomic_load_n(&slot.call_result, __ATOMIC_ACQUIRE) == 0u)
-                    return smp_call_status::failed;
-                exit_out = slot.step_arg.exit;
-                act_out = slot.step_arg.result;
-                dt_ns_out = slot.step_arg.step_dt_ns;
-                return smp_call_status::ok;
-            }
-            __asm__ volatile("pause" ::: "memory");
+        if (!slot.wait(20000000u))
+            return smp_call_status::timed_out_unconfirmed;
+        const bool ok = slot.result;
+        if (ok) {
+            exit_out = slot.step_arg.exit;
+            act_out = slot.step_arg.result;
+            dt_ns_out = slot.step_arg.step_dt_ns;
         }
-        return smp_call_status::timed_out_unconfirmed;
+        slot.release();
+        return ok ? smp_call_status::ok : smp_call_status::failed;
     }
 
     smp_call_status krnl_call_ap_step(uint32_t target_pcpu, uint32_t vcpu_id, hv_exit &exit_out,
@@ -571,11 +535,7 @@ namespace syle::mach::detail_rt {
                 s.step_arg.result = exit_act::fault;
                 s.step_arg.step_dt_ns = 0u;
             },
-            krnl_remote_step_fn, &slot.step_arg);
-        if (st == smp_call_status::ok) {
-            exit_out = slot.step_arg.exit;
-            act_out = slot.step_arg.result;
-        }
+            krnl_remote_step_fn, &slot.step_arg, &exit_out, &act_out);
         return st;
     }
 

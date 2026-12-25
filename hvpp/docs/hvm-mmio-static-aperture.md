@@ -1,5 +1,7 @@
 # Static MMIO aperture: full-width route and topology lifetime
 
+> Historical candidate. See the [current VM design](vm-design.md) for bus and membership ownership.
+
 Increment on v4 tree `dd3a1aa6471ef7b97a8e66aa108994dcad34ec00`. This is
 a VM prerequisite, not a production MMIO migration. No default dispatch,
 VMX/SVM policy, nested path or M2 publication rule is enabled here.

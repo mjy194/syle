@@ -1,4 +1,4 @@
-#include "../host_uart_input.h"
+#include "../io/host_uart_input.h"
 #include <assert.h>
 #include <stdio.h>
 struct fake {unsigned status,byte,lsr_reads,data_reads;};

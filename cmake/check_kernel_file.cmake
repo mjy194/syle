@@ -1,0 +1,8 @@
+file(STRINGS "${HEADER}" definition REGEX "^#define[ \t]+SYLE_KERNEL_MAX_FILE[ \t]+")
+string(REGEX REPLACE "^#define[ \t]+SYLE_KERNEL_MAX_FILE[ \t]+" "" expression "${definition}")
+string(REGEX REPLACE "([0-9])[uU]" "\\1" expression "${expression}")
+math(EXPR limit "${expression}")
+file(SIZE "${ELF}" bytes)
+if(bytes GREATER limit)
+    message(FATAL_ERROR "${ELF} is ${bytes} bytes, exceeding EFI SYLE_KERNEL_MAX_FILE (${limit} bytes). Check .data for zero-filled pools that belong in .bss.")
+endif()

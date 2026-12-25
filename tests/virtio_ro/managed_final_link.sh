@@ -3,8 +3,9 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 repo=$(CDPATH= cd -- "$here/../.." && pwd)
 : "${MB_INPUTS:=/workspace/shared/clock-evidence/inputs}"
-: "${EFI_INC:=/workspace/shared/syle-deps/root/usr/include/efi}"
-test -r "$EFI_INC/efi.h"
+: "${EFI_INC:=${EFI_PREFIX:-/workspace/shared/syle-deps/root/usr}/include/efi}"
+test -r "$EFI_INC/efi.h" || { echo "GNU-EFI headers missing: $EFI_INC/efi.h" >&2;exit 1; }
+EFI_INC=$(CDPATH= cd -- "$EFI_INC" && pwd)
 if test "${EXCEPTION_GATE_LINK:-0}" = 1 && test "${NMI_GUARD_LINK:-0}" != 1; then
  echo 'EXCEPTION_GATE_LINK requires isolated NMI_GUARD_LINK tree' >&2;exit 1
 fi
@@ -16,32 +17,27 @@ out=$(CDPATH= cd -- "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/efi/build"
-if test "${NMI_GUARD_LINK:-0}" = 1; then
- mkdir -p "$tmp/krnl"
- for f in "$repo"/krnl/*; do name=$(basename "$f");case "$name" in ring3.c|arch) continue;; esac
-  if test "${PREPARE_CONTEXT_LINK:-0}" = 1 && test "$name" = linux_guest_manager.c; then continue; fi
-  ln -s "$f" "$tmp/krnl/$name"; done
-else
- ln -s "$repo/krnl" "$tmp/krnl"
-fi
+# Keep both trees that receive candidate writes private. Never write a patch
+# through a directory symlink or reuse an existing Ring3/exception source.
+python3 - "$repo" "$tmp" "${NMI_GUARD_LINK:-0}" <<'PYTREE'
+from pathlib import Path
+import shutil, sys
+repo, tmp = map(Path,sys.argv[1:3])
+skip = {repo/'krnl/user/ring3.cpp', repo/'krnl/arch/x86_64/exceptions.c'} if sys.argv[3]=='1' else set()
+for tree in ('krnl','hv'):
+    shutil.copytree(repo/tree,tmp/tree,ignore=lambda path,names: [n for n in names if Path(path)/n in skip])
+PYTREE
+ln -s "$repo/hvpp" "$tmp/hvpp"
 ln -s "$repo/include" "$tmp/include"
 ln -s "$repo/boot" "$tmp/boot"
 ln -s "$repo/guest" "$tmp/guest"
 ln -s "$repo/user" "$tmp/user"
 if test "${NMI_GUARD_LINK:-0}" = 1; then
- mkdir -p "$tmp/krnl/arch/x86_64"
- for f in "$repo"/krnl/arch/x86_64/*; do
-  name=$(basename "$f");test "$name" != exceptions.c || continue
-  if test "${EXCEPTION_GATE_LINK:-0}" = 1; then
-   case "$name" in exceptions.S|linux_exceptions.S) continue;; esac
-  fi
-  ln -s "$f" "$tmp/krnl/arch/x86_64/$name"
- done
  probe='';test "${NMI_PROBE_LINK:-0}" != 1 || probe='--probe'
  python3 "$here/nmi_guard_candidate.py" "$tmp" --patched $probe
  # Preserve exact candidate deltas alongside captured original sources.
  mkdir -p "$out/nmi-candidate"
- cp "$tmp/krnl/ring3.c" "$tmp/krnl/arch/x86_64/exceptions.c" "$out/nmi-candidate/"
+ cp "$tmp/krnl/user/ring3.cpp" "$tmp/krnl/arch/x86_64/exceptions.c" "$out/nmi-candidate/"
 fi
 ln -s "$repo/efi/src" "$tmp/efi/src"
 mkdir -p "$tmp/experiments"
@@ -50,7 +46,7 @@ if test "${EXCEPTION_GATE_LINK:-0}" = 1; then
  python3 "$here/exception_context_gate_candidate.py" "$tmp/krnl/arch/x86_64/exceptions.c"
  python3 "$here/exception_marker_candidate.py" "$tmp/krnl/arch/x86_64"
  mkdir -p "$out/context-candidate"
- cp "$tmp/krnl/arch/x86_64/exceptions.c" "$tmp/krnl/arch/x86_64/exceptions.S" "$tmp/hv/arch/x86_64/linux_exceptions.S" "$out/context-candidate/"
+ cp "$tmp/krnl/arch/x86_64/exceptions.c" "$tmp/krnl/arch/x86_64/exceptions.S" "$tmp/krnl/arch/x86_64/linux_exceptions.S" "$out/context-candidate/"
 fi
 if test "${PREPARE_CONTEXT_LINK:-0}" = 1; then
  test "${NMI_GUARD_LINK:-0}" = 1 || { echo 'PREPARE_CONTEXT_LINK requires private krnl tree';exit 1; }
@@ -60,7 +56,7 @@ if test "${PREPARE_CONTEXT_LINK:-0}" = 1; then
 fi
 flags='-std=c11 -O1 -ffreestanding -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL -fno-lto -Wall -Wextra -Werror'
 # shellcheck disable=SC2086
-cc $flags -c "$here/native_candidate.c" -o "$tmp/authority.raw.o"
+sh "$here/native_compile.sh" "$tmp/authority.raw.o" $flags
 nm -g --defined-only "$tmp/authority.raw.o" | awk '$3 ~ /^(pmm_raw_|pmm_owned_|vlm_)/ {print $3}' > "$tmp/private"
 test -s "$tmp/private"
 objcopy --localize-symbols="$tmp/private" "$tmp/authority.raw.o" "$tmp/efi/build/k-authority.o"

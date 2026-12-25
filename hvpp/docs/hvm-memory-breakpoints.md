@@ -1,28 +1,28 @@
-# HVM guest-physical memory breakpoints (opt-in)
+# Domain guest-physical memory breakpoints (opt-in)
 
-The HV provides a per-HVM GPA range and reports a typed data-access hit from
+The HV provides a per-domain GPA range and reports a typed data-access hit from
 the vCPU that saw it. This is an explicit C++ interface for a VM/VMM, not a
 new MMIO emulator or a host hardware debug register.
 
 ## Configuration and event
 
 1. A C++ controller must call `vm::bind_memory_for_breakpoints(domain, machine)`
-   before creating any HVM vCPU, then publish its ordinary Stage-2 map.
+   before creating any VP, then publish its ordinary Stage-2 map.
    Normal `bind_memory` and the firmware/Mach VMM attachment remain disabled;
    their controllers do not consume these events. No live opt-in switch.
-2. Call `hvm::set_brkpt(gpa, size, id)`. The GPA and size must be
+2. Call `domain::set_brkpt(gpa, size, id)`. The GPA and size must be
    4 KiB aligned, nonempty and within the managed 48-bit GPA layout. One
    range is at most 64 pages, and up to 16 non-overlapping ranges can be
    configured. The entire range must currently have **no** Stage-2 leaf;
-   directly mapped RAM/ROM and partial overlaps are rejected. Separate HVMs
+   directly mapped RAM/ROM and partial overlaps are rejected. Separate domains
    may register the same GPA.
-3. Call the ordinary `hvcpu::run()` or upper `vm::step_cpu()`. For a hit the
+3. Call the ordinary `vp::run()` or upper `vm::step_cpu()`. For a hit the
    reason is `exit_reason::memory_breakpoint` and `hv_exit.memory_breakpoint`
-   contains the HVM-local ID, observed GPA, and read/write direction. The
+   contains the domain-local ID, observed GPA, and read/write direction. The
    upper step returns `exit_act::memory_breakpoint` without calling devices.
    On a concurrent range change, the upper step returns `exit_act::retry`
    before polling timers, dequeuing an interrupt or entering the Guest;
-   raw `hvcpu::run` returns `busy`. Yield and reschedule after the range edit
+   raw `vp::run` returns `busy`. Yield and reschedule after the range edit
    completes. Neither path loops or treats this contention as a Guest fault.
    There is no operand width, instruction advancement, completion ticket or
    automatic restart. This is the GPA observed by hardware, not necessarily
@@ -43,7 +43,7 @@ new MMIO emulator or a host hardware debug register.
   rejected rather than guessed to be outside the ranges. A violation in a
   known watched range must also have the existing final-data read/write
   evidence. Neither rejection invokes the legacy MMIO dispatcher.
-- All managed vCPUs in the HVM share its range set. Configuration and
+- All managed VPs in a domain share its range set. Configuration and
   revocation return `busy` while a member is in a vCPU step (including
   exit handling) or the shared map is being edited. Published hits describe the
   configuration at exit; clearing does not erase a delivered event.

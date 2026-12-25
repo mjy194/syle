@@ -13,7 +13,7 @@ import tempfile
 
 EFI = Path(__file__).resolve().parents[1]
 ROOT = EFI.parent
-source = (ROOT / "krnl/smp_nested.inc").read_text()
+source = (ROOT / "krnl/cpu/smp_nested.inc").read_text()
 start = "    uint64_t *shared=paging_phys_to_virt(nested_shared);\n"
 end = "#ifdef VMX_NESTED_LOCAL_INVEPT_TEST\n    for(unsigned i=0;i<2;i++){"
 assert source.count(start) == source.count(end) == 1, "completion slice moved; update boundaries"

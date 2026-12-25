@@ -54,12 +54,18 @@ if(SYLE_UEFI_RUNTIME)
     set(efi_image "${PROJECT_BINARY_DIR}/firmware-disk-BOOTX64.EFI")
 else()
     target_sources(syle_kernel PRIVATE
-        ${kernel}/memory.c ${kernel}/paging.c ${kernel}/entry.S ${kernel}/runtime.c ${kernel}/host_context.c ${kernel}/firmware_probe_mem.c
-        ${kernel}/host_block.c ${kernel}/host_i8042.c ${kernel}/virtio_blk/ata_pio.c ${kernel}/virtio_blk/xhci_bot.c ${kernel}/vtd_iommu.c
-        ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S ${kernel}/main.cpp
+        ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/io/runtime.c
+        ${kernel}/io/host_context.cpp ${kernel}/boot/firmware_probe_mem.c ${kernel}/paging/page.cpp
+        ${kernel}/cpu/cpu.cpp ${kernel}/cpu/ap.cpp ${kernel}/cpu/workers.cpp ${kernel}/cpu/cpu_topology.cpp
+        ${kernel}/devices/host_block.c
+        ${kernel}/devices/host_i8042.cpp ${kernel}/devices/host_pointer.cpp ${kernel}/devices/virtio_blk/ata_pio.c
+        ${kernel}/devices/virtio_blk/xhci_bot.c ${kernel}/devices/vtd_iommu.cpp
+        ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S
+        ${kernel}/boot/main.cpp
         ${kernel}/hv_host_mach.cpp ${kernel}/hv_host_smp.cpp ${kernel}/hv_host_mem.cpp ${kernel}/hv_host_devs.cpp
         ${kernel}/hv_host_pci_vtd.cpp ${kernel}/hv_host_nested.cpp
-        ${kernel}/ring3.c ${kernel}/arch/x86_64/user.S ${kernel}/user_elf.c)
+        ${kernel}/user/ring3.cpp ${kernel}/user/ring3_entry.S ${kernel}/boot/user_elf.c)
+    set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
     target_sources(syle_manager PRIVATE ${manager}/main.S)
     set_target_properties(syle_kernel PROPERTIES OUTPUT_NAME krnl.elf RUNTIME_OUTPUT_DIRECTORY "${esp}/syle")
     set_target_properties(syle_manager PROPERTIES OUTPUT_NAME mgmt.elf RUNTIME_OUTPUT_DIRECTORY "${esp}/syle")
@@ -68,6 +74,15 @@ else()
 endif()
 
 include("${syle_root}/cmake/krnl_policy.cmake")
+
+# Check the final on-disk ELF after any debug stripping. The linker checks
+# the separate in-memory span, which includes .bss and can be much larger.
+set(kernel_size_check "${syle_root}/cmake/check_kernel_file.cmake")
+set(loader_header "${SYLE_SOURCE_DIR}/include/syle/boot_loader.h")
+set_property(TARGET syle_kernel APPEND PROPERTY LINK_DEPENDS "${kernel_size_check}" "${loader_header}")
+add_custom_command(TARGET syle_kernel POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" "-DELF=$<TARGET_FILE:syle_kernel>" "-DHEADER=${loader_header}"
+            -P "${kernel_size_check}" VERBATIM)
 
 syle_check_freestanding(syle_kernel)
 syle_check_freestanding(syle_manager)

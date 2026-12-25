@@ -42,7 +42,7 @@ namespace {
 }  // namespace
 
 namespace syle {
-    vmem::vmem(hvm::memory_view mmu, region_slot *slots, size_t capacity, const void *machine) noexcept
+    vmem::vmem(domain::slat_view mmu, region_slot *slots, size_t capacity, const void *machine) noexcept
         : _mmu(mmu), _regions(slots), _capacity(capacity), _machine(machine) {
         if (!mmu.bound() || !slots || !capacity || !machine)
             __builtin_trap();

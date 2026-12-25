@@ -27,6 +27,7 @@ namespace syle::mach::detail_rt {
 }
 
 #ifdef SYLE_KERNEL
+#include "hv_ap_request.hpp"
 #include "../hvpp/vm/devices/pc_firmware.hpp"
 #include "../include/syle/host_dma.h"
 #include "../hvpp/vm/devices/acpi_tables.h"
@@ -35,19 +36,15 @@ namespace syle::mach::detail_rt {
 #include "../hvpp/vm/devices/pt_device.hpp"
 #include "../hvpp/vm/devices/uart/model.h"
 #include "../hvpp/vm/vmem/guest_access.hpp"
-#include "../include/syle/host_memory.h"
+#include "../include/krnl/mem.hpp"
+#include "../include/krnl/cpu.hpp"
 #include "../include/syle/boot.h"
 #include "../include/syle/host_block.h"
 #include "../include/syle/host_console.h"
 #include "../include/syle/host_i8042.h"
 #include "../include/syle/host_log.h"
 #include "../hvpp/vm/devices/virtio_blk/transport.h"
-#ifdef SYLE_HOST_SMP
-extern "C" {
-#include "../include/syle/host_smp_boot.h"
-#include "../include/syle/host_ap.h"
-}
-#endif
+#include "../include/syle/host_memory.h"
 
 namespace syle::mach::detail_rt {
 
@@ -83,20 +80,12 @@ namespace syle::mach::detail_rt {
         uint32_t pcpu_id{};
     };
 
-    struct ap_worker_slot {
-        struct host_ap *handle{};
+    struct ap_worker_slot : ap_request<kMaxRuntimeVcpus> {
+        krnl::cpu::ap_ref handle{};
         uint32_t pcpu_id{};
         uint32_t apic_id{};
         uint32_t online{};
         uint32_t vmx_ready{};
-        uint32_t vmx_failed{};
-        uint32_t call_state{}; /* 0 = idle, 1 = filling, 2 = pending */
-        uint32_t call_result{};
-        uint64_t call_token{};
-        uint64_t retired_token{};
-        uint64_t seq_token{};
-        bool (*call_fn)(void *) noexcept {};
-        void *call_ctx{};
         remote_invept_args invept_arg{};
         remote_step_args step_arg{};
         remote_close_args close_arg{};
@@ -108,7 +97,9 @@ namespace syle::mach::detail_rt {
             size_t base{};
             size_t pages{};
         };
-        uint64_t guest_pages[kMaxGuestPages]{};
+        // Keep the zero-filled page pool in .bss even when runtime fields have
+        // nonzero defaults. In the 4 GiB profile this array alone exceeds the EFI file limit.
+        inline static constinit uint64_t guest_pages[kMaxGuestPages]{};
         guest_page_span guest_page_spans[memmgr::kMaxGrants]{};
         size_t guest_page_span_count{};
         size_t guest_pages_used{};
@@ -131,8 +122,8 @@ namespace syle::mach::detail_rt {
         uint32_t host_online_pcpus{};
         uint32_t host_apic_ids[kMaxRuntimeVcpus]{};
 #ifdef SYLE_HOST_SMP
-        struct host_apic host_bsp_apic{};
-        struct host_ap *host_ap_handles[HOST_AP_LIMIT]{};
+        krnl::cpu::apic host_bsp_apic{};
+        krnl::cpu::ap_ref host_ap_handles[HOST_AP_LIMIT]{};
         void *host_ap_ctx_ptrs[HOST_AP_LIMIT]{};
         ap_worker_slot ap_workers[HOST_AP_LIMIT]{};
         uint32_t host_ap_count{};
@@ -146,8 +137,8 @@ namespace syle::mach::detail_rt {
         uint32_t vcpu_count{};
         uint32_t hwcpu_count{};
         bool mem_backend_bound{};
-        bool hvmem_held{};
-        bool hvmem_ready{};
+        bool slat_held{};
+        bool slat_ready{};
         bool low_mapped{};
         bool high_mapped{};
         bool fw_mapped{};
@@ -188,7 +179,6 @@ namespace syle::mach::detail_rt {
             uint32_t ramfb_stride{};
         };
         pending_pio_state pending_pio[kMaxRuntimeVcpus]{};
-        bool ap_step_unconfirmed[kMaxRuntimeVcpus]{};
         uint32_t current_step_vcpu{};
         bool full_pc_acpi{};
         bool fw_cfg_acpi_ready{};
@@ -230,6 +220,7 @@ namespace syle::mach::detail_rt {
             uint64_t mmio_ns{};
             uint64_t io_ns{};
             uint64_t vrt_cfg{};
+            uint64_t disk_irq_attempts{}, disk_irq_missed{}, disk_isr_acks{};
             uint16_t last_io_port{};
             uint64_t exit_io{};
             uint64_t exit_mmio{};
@@ -267,7 +258,7 @@ namespace syle::mach::detail_rt {
     extern umach g_umach;
     extern vmm *g_vmm;
     extern umach_kernel_runtime g_rt;
-    extern hvm *g_hvm;
+    extern domain *g_domain;
 
     /* ---- krnl/hv_host_smp.cpp ---- */
     void zero_page(void *va) noexcept;
@@ -332,7 +323,7 @@ namespace syle::mach::detail_rt {
     /* ---- krnl/hv_host_nested.cpp ---- */
 #ifdef SYLE_NESTED_VMX
     void krnl_nested_recover_entry_fault(uint32_t vcpu_id, const hv_exit &exit, exit_act &act) noexcept;
-    bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, hvcpu &hw) noexcept;
+    bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, vp &hw) noexcept;
     bool krnl_nested_release_all_l2_vmcs() noexcept;
     bool krnl_nested_bind_vcpu(uint32_t vcpu_id, vcpu &vc) noexcept;
     void krnl_nested_on_quiesce_vcpu(uint32_t vcpu_id, bool drained_l2) noexcept;

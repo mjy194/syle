@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-cc -g -Wall -Wextra -Werror -DSMP_VMX_POLICY_ONLY -fsanitize=address,undefined ../krnl/tests/smp_vmx.c ../krnl/smp_vmx.c -o build/smp-vmx-policy-test
+cc -g -Wall -Wextra -Werror -DSMP_VMX_POLICY_ONLY -fsanitize=address,undefined ../krnl/tests/smp_vmx.c ../krnl/cpu/smp_vmx.c -o build/smp-vmx-policy-test
 ASAN_OPTIONS=detect_leaks=0 build/smp-vmx-policy-test
 make -f ../experiments/efi-make/Makefile smp-vmx
 set +e

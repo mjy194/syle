@@ -16,7 +16,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include "../../hv/nested_parallel.h"
-#include "../../krnl/smp_vmx.h"
+#include "../../krnl/cpu/smp_vmx.h"
 #include "../../hv/cache_maintenance.h"
 #include "../../hv/nested_atomic_multiround.h"
 #include "../../hv/nested_atomic_uc_provision.h"

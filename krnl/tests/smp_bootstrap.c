@@ -1,4 +1,4 @@
-#include "../smp_cpu.h"
+#include "../cpu/smp_cpu.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

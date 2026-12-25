@@ -12,15 +12,13 @@ out=$(CDPATH= cd -- "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/efi/build"
-ln -s "$repo/krnl" "$tmp/krnl"
-ln -s "$repo/include" "$tmp/include"
-ln -s "$repo/boot" "$tmp/boot"
-ln -s "$repo/efi/src" "$tmp/efi/src"
+cp -R "$repo/krnl" "$repo/include" "$repo/boot" "$repo/hvpp" "$repo/hv" "$repo/user" "$tmp/"
+cp -R "$repo/efi/src" "$tmp/efi/"
 mkdir -p "$tmp/experiments"
-ln -s "$repo/experiments/efi-make" "$tmp/experiments/efi-make"
+cp -R "$repo/experiments/efi-make" "$tmp/experiments/"
 flags='-std=c11 -O1 -ffreestanding -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL -fno-lto -Wall -Wextra -Werror'
 # shellcheck disable=SC2086
-cc $flags -c "$here/native_candidate.c" -o "$tmp/authority.raw.o"
+sh "$here/native_compile.sh" "$tmp/authority.raw.o" $flags
 nm -g --defined-only "$tmp/authority.raw.o" | awk '$3 ~ /^(pmm_raw_|pmm_owned_|vlm_)/ {print $3}' > "$tmp/private"
 test -s "$tmp/private"
 objcopy --localize-symbols="$tmp/private" "$tmp/authority.raw.o" "$tmp/efi/build/k-authority.o"

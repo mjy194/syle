@@ -6,7 +6,7 @@ python3 ../../guest/linux-baseline/check-inputs.py --inputs "$MB_INPUTS" --manif
 tmp=$(mktemp -d);trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 python3 boot_source_candidate.py ../../hv/linux_boot.c "$tmp/boot.c"
 python3 lgm_bounded_candidate.py ../../hv/linux_guest_memory.c "$tmp/lgm.c"
-cc -DPMM_TEST_PHYS_BITS=36 -DPNA_HOST_TEST -std=c11 -O2 -Wall -Wextra -Werror -fno-lto -fsanitize=address,undefined -g -c native_candidate.c -o "$tmp/raw.o"
+sh native_compile.sh "$tmp/raw.o" -DPMM_TEST_PHYS_BITS=36 -DPNA_HOST_TEST -std=c11 -O2 -Wall -Wextra -Werror -fno-lto -fsanitize=address,undefined -g
 nm -g --defined-only "$tmp/raw.o" | awk '$3 ~ /^(pmm_raw_|pmm_owned_|vlm_)/ {print $3}' > "$tmp/private"
 objcopy --localize-symbols="$tmp/private" "$tmp/raw.o" "$tmp/native.o"
 cc -DPNA_HOST_TEST -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -I../../krnl lgm_bounded_host_test.c "$tmp/lgm.c" "$tmp/boot.c" ../../hv/linux_guest_memory.c ../../hv/linux_boot.c bounded_span.c "$tmp/native.o" -o "$tmp/test"

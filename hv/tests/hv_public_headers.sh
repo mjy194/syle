@@ -7,46 +7,46 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 # Prove exportability without leaving the checkout as a potential include path.
 cp -R "$root/include" "$tmp/public"
-headers='hv hv_types hvm hvcpu'
-test "$(find "$tmp/public/hv" -type f -name '*.hpp' -printf '%P\n' | LC_ALL=C sort | tr '\n' ' ')" = 'hv.hpp hv_types.hpp hvcpu.hpp hvm.hpp '
+headers='hv hv_types domain vp'
+test "$(find "$tmp/public/hv" -type f -name '*.hpp' -printf '%P\n' | LC_ALL=C sort | tr '\n' ' ')" = 'domain.hpp hv.hpp hv_types.hpp vp.hpp '
 for name in $headers; do
     printf '#include <hv/%s.hpp>\n' "$name" > "$tmp/$name.cpp"
 done
 
 cat >> "$tmp/hv.cpp" <<'CPP'
 using namespace syle;
-static_assert(requires(hv &factory, hvm &domain, const hv_cpu_controls &controls) {
-    factory.make_vm(domain, controls);
+static_assert(requires(hv &factory, syle::domain &domain, const hv_cpu_controls &controls) {
+    factory.create_domain(domain, controls);
     factory.caps();
 });
 CPP
-cat >> "$tmp/hvm.cpp" <<'CPP'
+cat >> "$tmp/domain.cpp" <<'CPP'
 using namespace syle;
-static_assert(hvm::kMaxCpus != 0);
-static_assert(sizeof(hvm) == 271168 && alignof(hvm) == 64);
-static_assert(requires(hvm &domain, uint64_t &observation, const stage2_table_ops &tables,
+static_assert(domain::kMaxCpus != 0);
+static_assert(sizeof(domain) == 271168 && alignof(domain) == 64);
+static_assert(requires(syle::domain &domain, uint64_t &observation, const stage2_table_ops &tables,
                        const stage2_control_ops &control) {
-    domain.init_memory(48, tables, control);
-    domain.make_cpu(0);
-    domain.cpu(0);
+    domain.init_slat(48, tables, control);
+    domain.create_vp(0);
+    domain.get_vp(0);
     domain.set_brkpt(0x2000, 0x1000, observation);
     domain.rm_brkpt(observation);
 });
-static_assert(requires(hvm::memory_view &memory, hv_mmu_map &out) {
+static_assert(requires(domain::slat_view &memory, hv_mmu_map &out) {
     memory.map(0x2000, 0x3000, 0x1000, 3, 6);
     memory.xlate(0x2000, out);
     memory.unmap(0x2000, 0x1000);
     memory.sync();
 });
 template<class V> concept exports_root = requires(V &memory) { memory.root_pa(); };
-static_assert(!exports_root<hvm::memory_view>);
-static_assert(requires(hvm &domain) {
+static_assert(!exports_root<domain::slat_view>);
+static_assert(requires(syle::domain &domain) {
     domain.close();
 });
 CPP
-cat >> "$tmp/hvcpu.cpp" <<'CPP'
+cat >> "$tmp/vp.cpp" <<'CPP'
 using namespace syle;
-static_assert(requires(hvcpu &cpu, hv_exit &exit, hv_gprs &regs) {
+static_assert(requires(vp &cpu, hv_exit &exit, hv_gprs &regs) {
     cpu.run(exit);
     cpu.get_regs(regs);
     cpu.complete_io(exit.io.id, hv_io_reply{hv_io_outcome::ok, 0});
@@ -64,19 +64,20 @@ for name in $headers; do
     ${CXX:-g++} -std=c++20 -ffreestanding -MM -I"$tmp/public" "$tmp/$name.cpp" > "$tmp/$name.d"
 done
 
-# One TU that includes only hvm.hpp must link the out-of-line owner check;
+# One TU that includes only domain.hpp must link the out-of-line owner check;
 # a different public header must not be needed to supply an inline definition.
 cat > "$tmp/hvm_link.cpp" <<'CPP'
-#include <hv/hvm.hpp>
-extern "C" bool syle_public_hvm_bound(syle::hvm &domain, const syle::hv &host) noexcept {
+#include <hv/domain.hpp>
+extern "C" bool syle_public_hvm_bound(syle::domain &domain, const syle::hv &host) noexcept {
     return domain.bound_to(host);
 }
 CPP
 link_flags="-std=c++20 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-pic -fno-pie -ffunction-sections -fdata-sections"
 ${CXX:-g++} $link_flags -I"$tmp/public" -c "$tmp/hvm_link.cpp" -o "$tmp/hvm_link.o"
-${CXX:-g++} $link_flags -I"$root/include" -c "$root/hvpp/hv/hvmem.cpp" -o "$tmp/hvmem.o"
+${CXX:-g++} $link_flags -I"$root/include" -c "$root/hvpp/hv/domain.cpp" -o "$tmp/domain.o"
+${CXX:-g++} $link_flags -I"$root/include" -c "$root/hvpp/hv/slat.cpp" -o "$tmp/slat.o"
 ${CXX:-g++} $link_flags -I"$root/include" -c "$root/hvpp/hv/hv.cpp" -o "$tmp/hv.o"
-${LD:-ld} --gc-sections -e syle_public_hvm_bound -o "$tmp/hvm_link.elf" "$tmp/hvm_link.o" "$tmp/hvmem.o" "$tmp/hv.o"
+${LD:-ld} --gc-sections -e syle_public_hvm_bound -o "$tmp/hvm_link.elf" "$tmp/hvm_link.o" "$tmp/domain.o" "$tmp/slat.o" "$tmp/hv.o"
 
 # Compile the relocated private backend header first and on its own.
 cat > "$tmp/backend_contract.cpp" <<CPP
@@ -145,4 +146,4 @@ for name in sys.argv[2:]:
         if relative.parts[0] != "hv" or len(relative.parts) != 2:
             raise SystemExit("unexpected module in HV dependency closure: " + str(path))
 PY
-printf '%s\n' 'hv_public_headers (4 freestanding C++20 headers + 2 frozen C11 headers + isolated dependency closure + HVM link): PASS'
+printf '%s\n' 'hv_public_headers (4 freestanding C++20 headers + 2 frozen C11 headers + isolated dependency closure + domain link): PASS'

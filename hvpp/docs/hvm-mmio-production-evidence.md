@@ -1,5 +1,7 @@
 # MMIO production dependency: normalized VMX address evidence
 
+> Historical candidate. See the [current VM design](vm-design.md) for the production exit path.
+
 This candidate is an increment on HVM v2
 `8929528a8ae87936fb256b6624867b80fed6e9ed`. It does not include the
 v3 host pilot. Ordinary VMX capture now exposes `hv_exit::translated_data()`;

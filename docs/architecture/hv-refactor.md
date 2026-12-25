@@ -1,5 +1,27 @@
 # HV 重构进度与完成依据
 
+## 当前实现入口
+
+| 关注点 | 现行职责与路径 |
+|---|---|
+| 构建 | [M2 构建器](../../m2/build.py) 复制源码，平台覆盖限定在 EFI 与内核。核对 [UEFI 运行时](../../cmake/uefi_runtime.cmake) 和 [HV 源码清单](../../hvpp/CMakeLists.txt) |
+| 生命周期 | [VMM](../../hvpp/vmm.cpp) 协调管理操作，[Machine](../../hvpp/mach/umach.cpp) 通过 [内核桥接](../../krnl/hv_host_mach.cpp) 完成装配与拆除 |
+| 域与页表 | [domain](../../hvpp/hv/domain.cpp) 保留 VP 槽与执行保护。[slat](../../hvpp/hv/slat.cpp) 管理根和视图。[vmem](../../hvpp/vm/vmem/vmem.cpp) 管理 Guest 区域，借用 `domain::slat_view` |
+| 执行与调度 | [VM](../../hvpp/vm/vm.cpp) 选择软件 vCPU，负责 INIT/SIPI 路由。[vp](../../include/hv/vp.hpp) 暴露通用执行接口，[Intel VP](../../hvpp/hv/vmx/vp.cpp) 和 [嵌套执行](../../hvpp/hv/vmx/vp_nested.cpp) 管理硬件状态 |
+| 多核与设备 | [session](../../hvpp/hv/vmx/session.cpp) 对应物理核。宿主保留 [AP 请求](../../krnl/hv_ap_request.hpp) 与 [并行轮次](../../krnl/hv_host_lifetime.hpp)。统一 worker 与拆分 [hvdev](../../hvpp/hv/hvdev.cpp) 仍属后续工作 |
+
+现行接口以 [HV 类图](../../hvpp/docs/hv-classes.md) 和 [设计规范](../../hvpp/docs/hv-design.md) 为准。构建、软件运行和物理验证的证据应分别记录。
+
+## 内核服务的现行位置
+
+- [CPU 服务](../../include/krnl/cpu.hpp) 的 [物理 APIC 和延时](../../krnl/cpu/cpu.cpp)、[拓扑发现](../../krnl/cpu/cpu_topology.cpp)、[AP 启动与上线](../../krnl/cpu/ap.cpp) 各自独立。原生操作边界见 [ap_native.hpp](../../krnl/cpu/ap_native.hpp)。
+- [内核入口](../../krnl/boot/main.cpp) 注册后端。[Ring 3](../../krnl/user/ring3.cpp) 在管理程序入口前完成条件启用。系统调用和返回的汇编边界见 [ring3_entry.S](../../krnl/user/ring3_entry.S)。
+- [宿主执行上下文](../../krnl/io/host_context.cpp) 与 [i8042 物理端口](../../krnl/devices/host_i8042.cpp) 属于内核。虚拟设备的来宾可见行为通过 [设备适配](../../krnl/hv_host_devs.cpp) 与物理服务衔接。
+
+## 历史迁移日志
+
+> 以下各节保留原阶段的文件名、接口、测试数据和计划。文中“当前”“正式”“剩余工作”均按该条记录的时间理解。
+
 目标包含构建归属、实例生命周期、宿主服务边界、退出与事件提交、设备语义和历史分支清理。各项均需验证实际运行路径。
 
 | 工作项 | 当前证据 | 剩余工作 |
@@ -11,7 +33,7 @@
 | 设备语义 | RTC/LVT 重复访问合并、可编程 BSP LAPIC 状态收敛、PM 显式配置 | 受限设备模型、固定值和 Guest OS 分支仍需逐项补齐语义 |
 | 实现来源和历史代码 | 正式运行实现已单一化，历史 quiet 入口归 experiments | 其余探针隔离和被替代路径清理仍未完成 |
 
-下文按迁移顺序记录证据，较早章节中的“剩余工作”和验证范围属于当时状态；当前汇总以本表和 hv/README.md 为准。
+下文按迁移顺序记录证据，较早章节中的“剩余工作”和验证范围属于当时状态；现行职责见本文开头。
 
 ## 当前构建与内存边界验证
 
@@ -201,7 +223,7 @@ vcpu_event_commit 将 NMI 专用预留标记推广为 vector：0 表示空，2 �
 
 ## 宿主执行上下文切换归内核
 
-移除 HV 两处未使用的 ring3.h 引用。固件管理适配与直接 Linux 管理适配不再分别实现 CR3/DS/ES/SS 切换，而调用 include/syle/host_context.h 的进入/退出服务。唯一硬件实现位于 krnl/host_context.c，原可注入测试模型迁入 krnl/host_context_model.h；hv/managed_host_context.h 已删除。HV 仍负责在服务失败时按原路径 fail-stop，以及固件路径的 AP quiescent 检查。
+移除 HV 两处未使用的 ring3.h 引用。固件管理适配与直接 Linux 管理适配不再分别实现 CR3/DS/ES/SS 切换，而调用 include/syle/host_context.h 的进入/退出服务。当时的硬件实现为 `host_context.c`，现见 [host_context.cpp](../../krnl/io/host_context.cpp)，原可注入测试模型迁入 krnl/io/host_context_model.h；hv/managed_host_context.h 已删除。HV 仍负责在服务失败时按原路径 fail-stop，以及固件路径的 AP quiescent 检查。
 
 公共契约要求固定 BSP、IF=0、两套已有页表对服务代码/调用方/栈/保存区具有相同映射，作用域内不访问用户指针；退出必须验证当前 supervisor root 和选择子后恢复精确调用者状态。它不提供调度或任意地址空间切换。返回保存区只转移单一作用域所有权，不能复制出两个可退出的活动作用域。状态机算法经类型名归一化比较保持不变。
 
@@ -209,7 +231,7 @@ vcpu_event_commit 将 NMI 专用预留标记推广为 vector：0 表示空，2 �
 
 ## 物理 APIC 与 SMP 启动辅助服务
 
-HV 的 firmware_host_parallel 不再包含 krnl/smp_boot_platform.inc。include/syle/host_smp_boot.h 与 krnl/host_smp_boot.c 提供物理 APIC 的 base/ID、初始化、EOI、IPI 发送，以及启动延时、受 boot-map 约束的物理读取和 trampoline 归属检查。内核继续复用原有私有平台片段，HV 只保留显式 host_apic 上下文和服务调用；移动后的 APIC 实现经参数/符号归一化比较保持不变。
+HV 的 firmware_host_parallel 不再包含 krnl/cpu/smp_boot_platform.inc。旧 `host_smp_boot.h` 与 `host_smp_boot.c` 当时提供物理 APIC 的 base/ID、初始化、EOI、IPI 发送，以及启动延时、受 boot-map 约束的物理读取和 trampoline 归属检查。内核继续复用原有私有平台片段，HV 只保留显式 host_apic 上下文和服务调用；移动后的 APIC 实现经参数/符号归一化比较保持不变。
 
 接口没有暴露任意 MSR 读写。调用方仍须事先准入 APIC 模式、提供已映射的 UC 寄存器页、串行化本 CPU 的 ICR 写入。send 成功不表示 AP 已上线。启动延时保留原 8254 tick 单位和 TSC/PIT 算法，只适用于串行 BSP 启动，不能当作调度时钟。内存读取与 trampoline 归属检查分别保留原有属性要求，不混同映射与可执行性证明。
 
@@ -219,7 +241,7 @@ HV 的 firmware_host_parallel 不再包含 krnl/smp_boot_platform.inc。include/
 
 ## 宿主 CPU 拓扑准入
 
-`krnl/host_smp_topology.c` 提供 `host_smp_discover`，统一检查当前 APIC 模式、读取 BSP 标识、调用 ACPI/MADT 解析器并验证物理 LAPIC 地址一致性。输出仅包含复制后的 CPU 标识和物理 APIC 信息，失败不改变调用方输出。正式 HV 运行入口使用公共 `host_cpu_topology`，不再直接包含 `smp_acpi.h` 或调用解析器。CPU 容量定义迁入公共 `host_cpu.h`，内核解析器与 HV 使用相同构建容量。
+旧 `host_smp_topology.c` 当时提供 `host_smp_discover`，统一检查当前 APIC 模式、读取 BSP 标识、调用 ACPI/MADT 解析器并验证物理 LAPIC 地址一致性。输出仅包含复制后的 CPU 标识和物理 APIC 信息，失败不改变调用方输出。正式 HV 运行入口使用公共 `host_cpu_topology`，不再直接包含 `smp_acpi.h` 或调用解析器。CPU 容量定义迁入公共 `host_cpu.h`，内核解析器与 HV 使用相同构建容量。
 
 验证：新增服务测试覆盖错误模式、解析失败、地址不一致、空拓扑、xAPIC/x2APIC、单 CPU、容量截断和失败输出保留；原有真实 ACPI 解析器测试同时运行。默认、127 AP 和自定义 7 AP 三种容量均通过 UBSan 检查。M2 默认、Windows 四 vCPU＋宿主并行＋nested、运行时四 vCPU＋宿主并行＋nested 均成功生成镜像。未执行真实 VM-entry 或 Guest OS 启动。
 
@@ -242,7 +264,7 @@ HV 的 firmware_host_parallel 不再包含 krnl/smp_boot_platform.inc。include/
 
 ## 物理 AP 启动协议归回内核
 
-`krnl/host_smp_start.c` 持有 INIT assert/deassert、两次 SIPI、8254 单位延时和有界上线等待。HV 按 CPU 调用公共 `host_smp_start_ap`，保留原有诊断与 VMX 执行邮箱。原发送顺序、延时参数和 2000 次等待边界保持；新接口在发送前拒绝非法 trampoline、xAPIC 目标编号及已上线/已有故障的记录，避免直接重复启动。
+旧 `host_smp_start.c` 当时负责 INIT assert/deassert、两次 SIPI、8254 单位延时和有界上线等待。HV 按 CPU 调用公共 `host_smp_start_ap`，保留原有诊断与 VMX 执行邮箱。原发送顺序、延时参数和 2000 次等待边界保持；新接口在发送前拒绝非法 trampoline、xAPIC 目标编号及已上线/已有故障的记录，避免直接重复启动。
 
 接口区分发送阶段失败与等待失败。任何发送后的失败都不提供 AP 停止凭据，调用方必须保留 trampoline、栈和上下文；上线成功仅代表 AP 初始化发布完成，不代表 VMX 已启用。原来 HV 中失败后保留静态资源并终止启动的路径继续有效。
 
@@ -254,9 +276,9 @@ trampoline 装配、AP 栈/故障记录和 CPU 初始化仍由 HV 调用私有 S
 
 ## AP 栈与启动记录的内核所有权
 
-新增 `include/syle/host_ap.h` 和 `krnl/host_ap.c`。内核持有 AP 的稳定栈、故障记录、上线标志、启动尝试状态和入口上下文，装配 trampoline，并在调用 HV 执行入口前安装本 CPU 异常表。HV 的 `fmp_cpu` 只保留不透明句柄，通过借用的栈顶编程 VMCS，通过 acquire 查询上线和故障信息。物理 AP 初始化、启动页装配和不可逆 AP-start 标记不再由 HV 调用内核私有接口。
+该阶段新增的旧接口为 `host_ap.h` 和 `host_ap.c`。内核持有 AP 的稳定栈、故障记录、上线标志、启动尝试状态和入口上下文，装配 trampoline，并在调用 HV 执行入口前安装本 CPU 异常表。HV 的 `fmp_cpu` 只保留不透明句柄，通过借用的栈顶编程 VMCS，通过 acquire 查询上线和故障信息。物理 AP 初始化、启动页装配和不可逆 AP-start 标记不再由 HV 调用内核私有接口。
 
-正式并行入口移除 `krnl/smp_cpu.h`。这也暴露了 runtime parallel/nested 通过该头间接获得 SMP_AP_LIMIT 的依赖，已将两个片段改用公共 HOST_AP_LIMIT。VMX 会话、执行邮箱、AP 本地 CR0/CR4 配置和 IPI 回调仍属于现有执行适配。
+正式并行入口移除 `krnl/cpu/smp_cpu.h`。这也暴露了 runtime parallel/nested 通过该头间接获得 SMP_AP_LIMIT 的依赖，已将两个片段改用公共 HOST_AP_LIMIT。VMX 会话、执行邮箱、AP 本地 CR0/CR4 配置和 IPI 回调仍属于现有执行适配。
 
 当前服务明确只有一次性 bootstrap group：启动准备可能保留部分资源，成功和失败的启动尝试均不能再次发送 INIT/SIPI。没有 AP 下线、栈回收或复用接口；这保留了原静态资源的失败安全行为，不能作为已实现完整按需 CPU 生命周期的证据。
 
@@ -266,7 +288,7 @@ trampoline 装配、AP 栈/故障记录和 CPU 初始化仍由 HV 调用私有 S
 
 ## AP 入口的宿主初始化
 
-内核 AP 入口现在依次安装异常表、设置原有 CR0.MP/CR4.OSFXSR/OSXMMEXCPT 控制位、初始化物理 LAPIC 并核对 APIC ID，然后调用 HV 入口。控制寄存器操作保持原读改写顺序和位掩码；原生操作放在 `krnl/host_ap_native.c`，AP 句柄复制拓扑中的 APIC 模式和已准入物理映射信息。HV 入口只安装执行邮箱的 IPI 回调、发布准备完成并处理虚拟化任务。
+内核 AP 入口现在依次安装异常表、设置原有 CR0.MP/CR4.OSFXSR/OSXMMEXCPT 控制位、初始化物理 LAPIC 并核对 APIC ID，然后调用 HV 入口。控制寄存器操作保持原读改写顺序和位掩码；原生操作当时放在 `host_ap_native.c`，AP 句柄复制拓扑中的 APIC 模式和已准入物理映射信息。HV 入口只安装执行邮箱的 IPI 回调、发布准备完成并处理虚拟化任务。
 
 测试增加严格初始化顺序、xAPIC/x2APIC 配置传递、身份不匹配拒绝进入 HV，以及入口回调意外返回后的停机路径。既有 AP 所有权、启动序列和物理 APIC 寄存器测试通过；Windows 与 runtime 两种四 vCPU＋宿主并行＋nested 镜像构建成功。此处的原生 CR0/CR4 指令仅经构建检查，未在真实 AP 上验证。
 
@@ -626,7 +648,7 @@ host_clock_cpuid_diag 的所有当前使用者都在 HV，函数仅采样 CPUID 
 
 ## 块存储契约与 Guest virtqueue 类型分离
 
-从 krnl/virtio_blk/rw_backend.h 抽出 vrw_store、vrw_batch 及现有批量容量定义，置于公开 include/syle/host_block.h。字段、顺序、宏值和读写/flush 的成功失败契约不变；虚拟设备 backend 通过包含公共接口使用它。ATA/xHCI 头文件直接包含 host_block，不再导入 Guest virtqueue/backend 类型，物理驱动实现保持不变。
+从 krnl/devices/virtio_blk/rw_backend.h 抽出 vrw_store、vrw_batch 及现有批量容量定义，置于公开 include/syle/host_block.h。字段、顺序、宏值和读写/flush 的成功失败契约不变；虚拟设备 backend 通过包含公共接口使用它。ATA/xHCI 头文件直接包含 host_block，不再导入 Guest virtqueue/backend 类型，物理驱动实现保持不变。
 
 新增默认/Windows 头文件隔离检查，拒绝物理存储接口传递导入 Guest 模型，已加入统一宿主入口。virtio RW 队列、PIO/DMA、USB 写窗口及 xHCI 失败排空测试通过，三种 M2 构建通过。批量容量仍按现有构建配置选择；设备选择、关闭、虚拟 virtio 模型和 Guest RAM 适配仍需继续拆分。本轮未重跑完整套件或真实存储/Guest 执行。
 
@@ -664,7 +686,7 @@ virtio RW、DMA、USB 写窗口、Guest RAM/只读 PCI、安装与头文件隔�
 
 ## 宿主块设备绑定与关闭服务接入
 
-host_block_binding 将块访问契约、驱动选择和关闭回调作为一个绑定持有。krnl/host_block.c 保持原 ATA 优先、xHCI 回退顺序，探测成功才发布绑定；关闭失败保留绑定供重试，成功清空。驱动探测和缓存分配继续归内核管理，关闭不承诺释放长期 DMA 池。当前服务只支持串行的单一绑定。
+host_block_binding 将块访问契约、驱动选择和关闭回调作为一个绑定持有。krnl/devices/host_block.c 保持原 ATA 优先、xHCI 回退顺序，探测成功才发布绑定；关闭失败保留绑定供重试，成功清空。驱动探测和缓存分配继续归内核管理，关闭不承诺释放长期 DMA 池。当前服务只支持串行的单一绑定。
 
 正式及 quiet 持久化适配改用 host_block_bind/close，早期 boot_store 整体转交 VM 并清空源对象，热重启继续保留绑定。释放流程先排空请求再关闭，关闭失败不继续释放 Guest 内存。HV 不再直接选择或关闭 ATA/xHCI；xHCI 延迟服务及诊断调用仍保留。
 
@@ -710,7 +732,7 @@ host_log.h 增加 M2 正常检查点及故障检查点。实现保持现有 xHCI
 
 PCI discovery_context 保存该公共快照，host-storage 排除仍在 BAR 探测、复位和设备分配之前，匹配的 bus/device/function 条件不变。删除最后一处 HV 产品源码的 xHCI 私有引用与直接调用。测试覆盖成功查询、未就绪保留输出及 NULL 拒绝；块服务、PCI BAR/MSI-X、PCI 枚举和 xHCI 排空测试通过，三种 M2 构建通过。没有执行真实 PCI 设备分配，未重跑完整宿主套件。
 
-剩余依赖检查发现 pci_passthrough.c 仍包含 krnl/vtd_iommu.h，而该头文件又导入 hv/firmware_memory.h。下一步应以明确的 DMA 映射输入描述替代该反向内存对象依赖；历史 cache 探针中的 SMP 私有头引用也仍保留。
+剩余依赖检查发现 pci_passthrough.c 仍包含 krnl/devices/vtd_iommu.h，而该头文件又导入 hv/firmware_memory.h。下一步应以明确的 DMA 映射输入描述替代该反向内存对象依赖；历史 cache 探针中的 SMP 私有头引用也仍保留。
 
 ## DMA 映射输入与 HV 内存对象解耦
 
@@ -778,7 +800,7 @@ ps2_controller_poll 显式接收设备状态、输入回调、参考时间/间�
 
 ## 物理 i8042 端口访问归内核
 
-新增固定的 host_i8042_status/read_data/write_command/write_data，端口 0x60/0x64 的 inb/outb 和输入缓冲等待移至 krnl/host_i8042.c。HV 平台适配只负责将已验证的控制器操作转发到对应接口，不提供任意宿主端口访问。管理菜单和虚拟控制器继续共享现有串行输入策略，命令过滤、复位/A20 隔离与操作顺序不变。
+新增固定的 host_i8042_status/read_data/write_command/write_data，端口 0x60/0x64 的 inb/outb 和输入缓冲等待当时移至 `host_i8042.c`。HV 平台适配只负责将已验证的控制器操作转发到对应接口，不提供任意宿主端口访问。管理菜单和虚拟控制器继续共享现有串行输入策略，命令过滤、复位/A20 隔离与操作顺序不变。
 
 明确保留的限制：原实现最多等待 100000 次后无条件写出，当前接口也不返回忙超时或设备接受确认。后续应沿设备回调与管理菜单路径补齐失败传播，不能把这次归属迁移当成可靠写入协议已经实现。
 
@@ -898,11 +920,11 @@ CPU 会话测试覆盖十一种未清理状态下的无修改拒绝、成功清�
 
 完整宿主回归随后退出码 0，日志 `/tmp/syle-hv-cpu-reset-20261201f-full.log`，覆盖此前 TPM/cache、CPU-only 获取、空闲 capture 及本轮会话清零。回归结束后将单独通过的 AP 关闭测试加入统一入口，未再次执行整套入口。
 
-进一步确认启动顺序：krnl/main.cpp 在 ring3_start 前调用 hv_enable，而物理 AP 当前在 ring3.c 准备用户地址空间时才由 firmware_managed_host_start 启动。实例获取 CPU 池前必须处理这项顺序依赖，同时保留 AP 启动与用户页表建立的约束。
+进一步确认启动顺序：krnl/boot/main.cpp 在 ring3_start 前调用 hv_enable，而物理 AP 当前在 ring3.c 准备用户地址空间时才由 firmware_managed_host_start 启动。实例获取 CPU 池前必须处理这项顺序依赖，同时保留 AP 启动与用户页表建立的约束。
 
 ## HV 启用移至管理运行环境准备完成后
 
-从 krnl/main.cpp 的注册后立即启用，改为 krnl/ring3.c 的 runtime 在进入用户管理程序前启用。此时物理 AP 已在 ring3_start 中上线，代码别名封印、管理页表/栈切换、CR0/CR4 设置以及用户异常入口安装均已完成。初始安装仍只注册后端；启用失败继续 panic，禁止进入用户态。仅 SYLE_FIRMWARE_MANAGED 配置调用此入口，普通 Ring 3 诊断不额外启用 HV。
+从 krnl/boot/main.cpp 的注册后立即启用，改为 Ring 3 的 runtime（现见 [ring3.cpp](../../krnl/user/ring3.cpp)） 在进入用户管理程序前启用。此时物理 AP 已在 ring3_start 中上线，代码别名封印、管理页表/栈切换、CR0/CR4 设置以及用户异常入口安装均已完成。初始安装仍只注册后端；启用失败继续 panic，禁止进入用户态。仅 SYLE_FIRMWARE_MANAGED 配置调用此入口，普通 Ring 3 诊断不额外启用 HV。
 
 新增测试提取正式 runtime 函数，模拟异常设置、页分配与用户入口，验证管理配置的启用位置、失败不进入用户态，以及非管理配置不调用启用；安装/注册测试与三种 M2 构建通过。测试接入统一宿主入口，语法检查通过；本轮未重跑完整套件或真实启动。资源回调仍未注册，后续需接入 CPU 获取/释放并调整 VM 页数核算和 AP 会话保留。
 

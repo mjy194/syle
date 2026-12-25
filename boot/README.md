@@ -15,7 +15,7 @@
 1. 加载器装载所选 ELF 的各段，记录入口和内存范围。当前内核要求装载基址为 `0x04000000`，入口位于内核镜像范围内。
 2. 加载器获取最终内存映射，随即用镜像句柄和最新的 `MapKey` 调用 `ExitBootServices`。键过期时重新获取映射，退出最多尝试三次。首次尝试退出后若最终失败，加载器停机。此过程只依赖固件操作，`MapKey` 留在加载器内。[退出事务](firmware_io.c)
 3. 退出成功后，加载器关闭可屏蔽中断，写入最终映射并置 `boot_services_exited = 1`，按 x86-64 System V 调用约定执行 `entry(&boot)`。`RDI` 指向可读的交接记录，入口不返回。[EFI 交接](../efi/src/main.c)
-4. 内核入口暂用继承的页表，切换到内核镜像内的启动栈，再调用 `kernel_runtime`。内核安装早期异常处理并校验记录，校验失败时触发 `INVALID BOOT INFO`。[入口汇编](../krnl/entry.S) · [运行时](../krnl/runtime.c)
+4. 内核入口暂用继承的页表，切换到内核镜像内的启动栈，再调用 `kernel_runtime`。内核安装早期异常处理并校验记录，校验失败时触发 `INVALID BOOT INFO`。[入口汇编](../krnl/boot/entry.S) · [运行时](../krnl/io/runtime.c)
 
 | 交接内容 | 内核如何解释 |
 |---|---|
@@ -25,7 +25,7 @@
 
 交接地址按物理地址恒等映射。加载器保证记录及其引用的数据在交接时可读。`inherited_rsp` 和 `inherited_cr3` 是交接前的快照。V4 约定 `inherited_stack_and_tables = 1`、`reclaim_allowed = 0`，内核更换栈和页表后仍须保留继承的固件分配。
 
-加载器写入 `SYLE_BOOT_MAGIC`、版本 4 和完整结构大小。校验器也接受截至 `offsetof(struct syle_boot_info, crash_set_variable)` 的旧 V4 前缀长度。当前运行时按完整结构复制，因此即使声明旧长度，底层存储仍须提供完整结构大小的可读空间。[校验规则](../include/syle/boot_validate.h) · [运行时复制](../krnl/runtime.c)
+加载器写入 `SYLE_BOOT_MAGIC`、版本 4 和完整结构大小。校验器也接受截至 `offsetof(struct syle_boot_info, crash_set_variable)` 的旧 V4 前缀长度。当前运行时按完整结构复制，因此即使声明旧长度，底层存储仍须提供完整结构大小的可读空间。[校验规则](../include/syle/boot_validate.h) · [运行时复制](../krnl/io/runtime.c)
 
 ## 配置
 

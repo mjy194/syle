@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
 #include <sched.h>
 #include "../../hv/nested_owner_dynamic_typed.h"
-#include "../paging.h"
+#include "../paging/paging.h"
 #include "../../hv/vmx_memory.h"
 #include <assert.h>
 #include <stdio.h>

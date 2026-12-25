@@ -4,7 +4,7 @@
 
 namespace syle {
 
-    // Backend-shared nested L2 entry state used by hvcpu and concrete backends.
+    // Backend-shared nested L2 entry state used by vp and concrete backends.
     struct hv_nested_l2_ctx {
             hv_gprs gprs{};
             hv_sregs sregs{};

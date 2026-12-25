@@ -15,7 +15,7 @@ namespace syle {
             void *context{};
             void (*on_unbind)(void *) noexcept {};
             void (*on_destroy)(void *) noexcept {};
-            hvm *domain{};
+            syle::domain *domain{};
     };
 
     /* Stable single-VM management root. shutdown must succeed before destruction;
@@ -45,7 +45,7 @@ namespace syle {
             [[nodiscard]] void *memory_owner(const void *expected_tag) const noexcept {
                 return expected_tag && _memory_hooks.tag == expected_tag ? _memory_hooks.context : nullptr;
             }
-            [[nodiscard]] vmem *attach_memory(hvm::memory_view, const void *machine, const hv_instance_service *,
+            [[nodiscard]] vmem *attach_memory(domain::slat_view, const void *machine, const hv_instance_service *,
                                               memory_binding_hooks, const void **provider) noexcept;
             [[nodiscard]] bool rebind_memory_service(const hv_instance_service *, const void *tag, void *context,
                                                      const void **provider) noexcept;
@@ -56,7 +56,7 @@ namespace syle {
                 return _vm.cpu(id);
             }
 
-            [[nodiscard]] vcpu *create_cpu(unsigned id, hvcpu &hw) noexcept {
+            [[nodiscard]] vcpu *create_cpu(unsigned id, vp &hw) noexcept {
                 if (_manager_closed || _transitioning ||
                     (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))
                     return nullptr;
@@ -110,7 +110,7 @@ namespace syle {
                 return _vm.memory();
             }
 
-            [[nodiscard]] const hvm *domain() const noexcept {
+            [[nodiscard]] const domain *owner_domain() const noexcept {
                 return _memory_hooks.domain;
             }
 
@@ -160,10 +160,7 @@ namespace syle {
                 if (_manager_closed || _transitioning ||
                     (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))
                     return hv_status::invalid_state;
-                if (_hv.active_mems() != 0)
-                    return hv_status::busy;
-                _hv.shutdown_backend();
-                return hv_status::ok;
+                return _hv.shutdown_backend();
             }
 
             /* Gated VM host-ops, clock, device, and forward exit-dispatch binding/routing. */

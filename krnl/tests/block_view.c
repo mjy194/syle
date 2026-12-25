@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../virtio_blk/block_view.h"
+#include "../devices/virtio_blk/block_view.h"
 
 static uint8_t gpt[3][512];
 static unsigned reads;

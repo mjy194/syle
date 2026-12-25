@@ -1,5 +1,5 @@
 #include "hv_host_runtime.hpp"
-#include "platform_policy.h"
+#include "devices/platform_policy.h"
 #include "../hvpp/hv/hvdev.hpp"
 
 #include <new>
@@ -33,8 +33,8 @@ namespace syle::mach::detail_rt {
 
         void krnl_pt_host_lapic_eoi() noexcept {
 #ifdef SYLE_HOST_SMP
-            if (g_rt.host_topology_ready) {
-                host_apic_eoi(&g_rt.host_bsp_apic);
+            if (g_rt.host_bsp_apic) {
+                krnl::cpu::ref().apic_eoi(g_rt.host_bsp_apic);
                 return;
             }
 #endif
@@ -124,8 +124,8 @@ namespace syle::mach::detail_rt {
             if (!use_bsp_apic && !x2apic) {
                 if (!apic_enabled)
                     return false;
-                auto *va = static_cast<volatile uint8_t *>(
-                    paging_map_mmio(apic_base & UINT64_C(0x000ffffffffff000), 4096u));
+                auto *va = reinterpret_cast<volatile uint8_t *>(
+                    krnl::page::ref().mmio(apic_base & UINT64_C(0x000ffffffffff000), 4096u).get());
                 if (!va)
                     return false;
                 eoi_va = reinterpret_cast<volatile uint32_t *>(va + 0xb0u);
@@ -650,7 +650,8 @@ namespace syle::mach::detail_rt {
                     continue;
                 if (!guest_bars.can_place(slot.pt, i, probed[i].size, probed[i].wide))
                     return abort_early();
-                auto *va = static_cast<volatile uint8_t *>(paging_map_mmio(probed[i].host, probed[i].size));
+                auto *va = reinterpret_cast<volatile uint8_t *>(
+                    krnl::page::ref().mmio(probed[i].host, probed[i].size).get());
                 if (!va)
                     return abort_early();
                 slot.bar_host_va[i] = va;

@@ -1,42 +1,48 @@
 # M2 firmware disk kernel, in link order. Source-specific definitions follow.
 target_sources(syle_kernel PRIVATE
-    ${kernel}/memory.c
-    ${kernel}/paging.c
-    ${kernel}/entry.S
+    ${kernel}/mem/memory.cpp
+    ${kernel}/paging/paging.cpp
+    ${kernel}/boot/entry.S
     ${efi}/console.c
     ${kernel}/arch/x86_64/exceptions.c
     ${kernel}/arch/x86_64/exceptions.S
-    ${kernel}/runtime.c
-    ${kernel}/host_context.c
-    ${kernel}/arch/x86_64/user.S
-    ${kernel}/user_elf.c
-    ${kernel}/firmware_probe_mem.c
-    ${kernel}/host_block.c
-    ${kernel}/host_pointer.c
-    ${kernel}/host_i8042.c
-    ${kernel}/virtio_blk/ata_pio.c
-    ${kernel}/virtio_blk/xhci_bot.c
-    ${kernel}/vtd_iommu.c
-    ${kernel}/main.cpp
+    ${kernel}/io/runtime.c
+    ${kernel}/io/host_context.cpp
+    ${kernel}/paging/page.cpp
+    ${kernel}/cpu/cpu.cpp
+    ${kernel}/cpu/ap.cpp
+    ${kernel}/cpu/workers.cpp
+    ${kernel}/cpu/cpu_topology.cpp
+    ${kernel}/user/ring3_entry.S
+    ${kernel}/boot/user_elf.c
+    ${kernel}/boot/firmware_probe_mem.c
+    ${kernel}/devices/host_block.c
+    ${kernel}/devices/host_pointer.cpp
+    ${kernel}/devices/host_i8042.cpp
+    ${kernel}/devices/virtio_blk/ata_pio.c
+    ${kernel}/devices/virtio_blk/xhci_bot.c
+    ${kernel}/devices/vtd_iommu.cpp
+    ${kernel}/boot/main.cpp
     ${kernel}/hv_host_mach.cpp
     ${kernel}/hv_host_smp.cpp
     ${kernel}/hv_host_mem.cpp
     ${kernel}/hv_host_devs.cpp
     ${kernel}/hv_host_pci_vtd.cpp
     ${kernel}/hv_host_nested.cpp
-    ${kernel}/ring3.c
+    ${kernel}/user/ring3.cpp
     ${PROJECT_BINARY_DIR}/fo-rom.S
     ${PROJECT_BINARY_DIR}/fmg-image.S
 )
+set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
 
 set_property(SOURCE
-    ${kernel}/runtime.c
+    ${kernel}/io/runtime.c
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_HOST_UART_INPUT
     SYLE_CONSOLE_SERIAL_DRAIN)
 
 set_property(SOURCE
-    ${kernel}/firmware_probe_mem.c
+    ${kernel}/boot/firmware_probe_mem.c
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_PROBE)
 
@@ -44,7 +50,7 @@ target_compile_definitions(syle_machine INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_UEFI_ROM_EMBEDDED>")
 
 set_property(SOURCE
-    ${kernel}/main.cpp
+    ${kernel}/boot/main.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_GRAPHICS
     SYLE_FIRMWARE_DISK
@@ -52,7 +58,7 @@ set_property(SOURCE
     SYLE_FIRMWARE_MANAGED)
 
 set_property(SOURCE
-    ${kernel}/ring3.c
+    ${kernel}/user/ring3.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_HOST_UART_INPUT
     SYLE_FIRMWARE_MANAGED)
@@ -92,10 +98,10 @@ if(WINDOWS)
 endif()
 if(HOST_PARALLEL)
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_HOST_SMP>")
-    set_property(SOURCE ${efi}/main.c ${kernel}/ring3.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
-    target_sources(syle_kernel PRIVATE ${kernel}/smp_acpi.c ${kernel}/smp_cpu.c ${kernel}/smp_entry.S ${kernel}/host_smp_boot.c ${kernel}/host_smp_topology.c ${kernel}/host_smp_start.c ${kernel}/host_ap.c ${kernel}/host_ap_native.c)
+    set_property(SOURCE ${efi}/main.c ${kernel}/user/ring3.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_HOST_PARALLEL)
+    target_sources(syle_kernel PRIVATE ${kernel}/cpu/smp_cpu.cpp ${kernel}/cpu/smp_entry.S)
     if(WINDOWS)
-        set_property(SOURCE ${kernel}/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
+        set_property(SOURCE ${kernel}/boot/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
     endif()
 endif()
 if(RUNTIME_VCPUS)
@@ -110,7 +116,7 @@ if(NESTED_VMX_TIMER)
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_VMX_TIMER>")
 endif()
 if(KERNEL_DEBUG)
-    target_sources(syle_kernel PRIVATE ${kernel}/kernel_debugger.c ${kernel}/kernel_debug_break.S)
+    target_sources(syle_kernel PRIVATE ${kernel}/io/kernel_debugger.c ${kernel}/io/kernel_debug_break.S)
     target_compile_options(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer;-fno-optimize-sibling-calls>")
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX,ASM>:SYLE_KERNEL_DEBUG>")
     if(NESTED)

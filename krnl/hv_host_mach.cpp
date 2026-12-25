@@ -1,10 +1,13 @@
 #include "hv_host_runtime.hpp"
 
 #ifdef SYLE_KERNEL
+#include "hv_host_lifetime.hpp"
 #include "../hvpp/hv/vmx/vmx_backend.hpp"
+#include "../include/krnl/cpu.hpp"
+#include "../include/krnl/page.hpp"
 extern "C" {
 #include "../include/syle/host_context.h"
-#include "virtio_blk/ata_pio.h"
+#include "devices/virtio_blk/ata_pio.h"
 }
 
 #include <cstddef>
@@ -20,18 +23,18 @@ namespace syle::mach {
         constinit umach g_umach{};
         constinit vmm *g_vmm{};
         constinit umach_kernel_runtime g_rt{};
-        static_assert(kMaxRuntimeVcpus <= hvm::kMaxCpus);
-        alignas(hvm) constinit std::byte g_hvm_storage[sizeof(hvm)]{};
-        constinit hvm *g_hvm{};
+        static_assert(kMaxRuntimeVcpus <= domain::kMaxCpus);
+        alignas(domain) constinit std::byte g_domain_storage[sizeof(domain)]{};
+        constinit domain *g_domain{};
 
         namespace {
             uint64_t krnl_sg_alloc_page(void *) {
-                const uint64_t pa = pmm_alloc_page();
+                const uint64_t pa = krnl::mem::ref().alloc();
                 if (!pa)
                     return 0;
-                void *va = paging_phys_to_virt(pa);
+                void *va = krnl::mem::ref().view(pa).get();
                 if (!va) {
-                    (void)pmm_free_page(pa);
+                    (void)krnl::mem::ref().release(pa);
                     return 0;
                 }
                 zero_page(va);
@@ -39,15 +42,15 @@ namespace syle::mach {
             }
 
             bool krnl_sg_free_page(void *, uint64_t pa) {
-                return !pa || pmm_free_page(pa) != 0;
+                return !pa || krnl::mem::ref().release(pa);
             }
 
             void *krnl_sg_phys_to_virt(void *, uint64_t pa) {
-                return paging_phys_to_virt(pa);
+                return krnl::mem::ref().view(pa).get();
             }
 
             bool krnl_sg_page_rw_wb(void *, uint64_t pa) {
-                return paging_page_rw_wb(pa) != 0;
+                return krnl::page::ref().is_wb(krnl::mem::hpa{pa});
             }
 
             constexpr ::vmx_memory_ops kKernelVmxMemoryOps{
@@ -78,8 +81,8 @@ namespace syle::mach {
         constinit umach g_umach{};
         constinit vmm *g_vmm{};
 #else
-        using detail_rt::g_hvm;
-        using detail_rt::g_hvm_storage;
+        using detail_rt::g_domain;
+        using detail_rt::g_domain_storage;
         using detail_rt::g_rt;
         using detail_rt::g_umach;
         using detail_rt::g_vmm;
@@ -127,29 +130,29 @@ namespace syle::mach {
                 return true;
 
             auto release_held_stage2 = [&]() noexcept -> bool {
-                if (!g_rt.hvmem_held)
+                if (!g_rt.slat_held)
                     return true;
-                if (!g_hvm || g_hvm->close() != hv_status::ok)
+                if (!g_domain || g_domain->close() != hv_status::ok)
                     return false;
-                g_rt.hvmem_held = false;
-                g_rt.hvmem_ready = false;
+                g_rt.slat_held = false;
+                g_rt.slat_ready = false;
                 return true;
             };
 
-            if (g_rt.hvmem_held && !release_held_stage2())
+            if (g_rt.slat_held && !release_held_stage2())
                 return false;
-            if (!g_hvm)
-                g_hvm = ::new (g_hvm_storage) hvm();
+            if (!g_domain)
+                g_domain = ::new (g_domain_storage) domain();
             hv_cpu_controls ctrl{};
             ctrl.intercept_io = true;
             ctrl.intercept_hlt = true;
             ctrl.intercept_cpuid = true;
             ctrl.intercept_msr = true;
             ctrl.enable_nested = g_rt.nested_mode;
-            if (g_vmm->arch().make_vm(*g_hvm, ctrl) != hv_status::ok)
+            if (g_vmm->arch().create_domain(*g_domain, ctrl) != hv_status::ok)
                 return false;
-            g_rt.hvmem_held = true;
-            if (g_hvm->init_memory(detail_rt::detect_phys_addr_bits(), detail_rt::krnl_stage2_table_ops(),
+            g_rt.slat_held = true;
+            if (g_domain->init_slat(detail_rt::detect_phys_addr_bits(), detail_rt::krnl_stage2_table_ops(),
                                    detail_rt::krnl_stage2_control_ops()) != hv_status::ok) {
                 (void)release_held_stage2();
                 return false;
@@ -159,16 +162,16 @@ namespace syle::mach {
             hooks.context = &g_rt;
             hooks.on_unbind = detail_rt::krnl_mem_on_unbind;
             hooks.on_destroy = detail_rt::krnl_mem_on_destroy;
-            hooks.domain = g_hvm;
+            hooks.domain = g_domain;
             if (!g_vmm->attach_memory({}, &g_umach, &detail_rt::krnl_mem_service(), hooks, &g_rt.mem_provider)) {
                 (void)release_held_stage2();
                 return false;
             }
-            g_rt.hvmem_ready = true;
+            g_rt.slat_ready = true;
             return true;
         }
 
-        bool init_vcpu_reset_state(uint32_t vcpu_id, hvcpu &hw) noexcept {
+        bool init_vcpu_reset_state(uint32_t vcpu_id, vp &hw) noexcept {
             if (vcpu_id >= detail_rt::kMaxRuntimeVcpus)
                 return false;
             syle::vmx::backend::bind_native_entry_area(hw, g_rt.entry_ctxs[vcpu_id], sizeof(g_rt.entry_ctxs[vcpu_id]));
@@ -196,24 +199,40 @@ namespace syle::mach {
             return hw.set_regs(gprs) == hv_status::ok;
         }
 
+#ifdef SYLE_HOST_SMP
+        constinit detail_rt::resident_round<vm::parallel_round> g_round{};
+
+        bool drain_steps() noexcept {
+            __atomic_store_n(&g_rt.par_stop, 1u, __ATOMIC_RELEASE);
+            if (!g_round.drain(detail_rt::krnl_drain_all_aps))
+                return false;
+            g_rt.running = false;
+            return true;
+        }
+#endif
+
         bool krnl_bridge_release_all(void *) noexcept {
             if (!g_vmm)
                 return true;
+#ifdef SYLE_HOST_SMP
+            if (!drain_steps())
+                return false;
+#endif
             /* hv-design.md §5.1 strict phase boundaries:
-             * Phase 1: quiesce & revoke PCI/DMA (must fully clear before touching vCPUs/hvmem). */
+             * Phase 1: quiesce & revoke PCI/DMA (must fully clear before touching vCPUs/slat). */
             if (!detail_rt::krnl_revoke_guest_pci_devices(1u))
                 return false;
 
-            /* Phase 2: destroy all vCPUs, then all hwcpus (must fully clear before bus/RAM/hvmem). */
+            /* Phase 2: destroy all vCPUs, then all hwcpus (must fully clear before bus/RAM/slat). */
             while (g_rt.vcpu_count > 0u) {
                 const uint32_t id = g_rt.vcpu_count - 1u;
                 if (!g_vmm->destroy_cpu(id))
                     return false;
                 --g_rt.vcpu_count;
             }
-            while (g_rt.hwcpu_count > 0u && g_hvm) {
+            while (g_rt.hwcpu_count > 0u && g_domain) {
                 const uint32_t id = g_rt.hwcpu_count - 1u;
-                auto *hw = g_hvm->cpu(id);
+                auto *hw = g_domain->get_vp(id);
                 if (!hw)
                     return false;
                 if (hw->nested_l2_active() && hw->drain_nested_l2() != hv_status::ok)
@@ -222,17 +241,21 @@ namespace syle::mach {
                 if (!detail_rt::krnl_nested_clear_vcpu_l2_vmcs(id, *hw))
                     return false;
 #endif
-                if (g_hvm->destroy_cpu(id) != hv_status::ok)
+                if (g_domain->destroy_vp(id) != hv_status::ok)
                     return false;
                 --g_rt.hwcpu_count;
             }
             if (g_rt.hwcpu_count != 0u)
                 return false;
 
-            /* Phase 3: close virtual bus devices, unmap Guest RAM, destroy hvmem, then free RAM grants. */
+            /* Phase 3: close virtual bus devices, unmap Guest RAM, destroy slat, then free RAM grants. */
             bool ok = true;
             if (g_rt.uart_registered || g_rt.fw_stubs_registered || g_rt.pc_fw_registered || g_rt.fw_cfg_registered ||
                 g_rt.virtio_disk_registered || g_rt.pci_cfg_registered || g_rt.display_mmio_registered) {
+                // Retire the firmware's own PIO/MMIO receipts before the bus drops
+                // its routes. Otherwise reset() refuses and the next CREATE fails.
+                if (g_rt.pc_fw_registered)
+                    g_rt.pc_fw.unregister_from(g_vmm->bus_devs());
                 if (g_vmm->bus_devs().try_close_all()) {
                     g_rt.uart_registered = false;
                     g_rt.fw_stubs_registered = false;
@@ -257,8 +280,6 @@ namespace syle::mach {
             g_rt.pci_cfg_addr_stage_active = false;
             for (auto &p : g_rt.pending_pio)
                 p = {};
-            for (auto &u : g_rt.ap_step_unconfirmed)
-                u = false;
             g_rt.current_step_vcpu = 0u;
             g_rt.full_pc_acpi = false;
             g_rt.fw_cfg_acpi_ready = false;
@@ -325,20 +346,20 @@ namespace syle::mach {
                 if (g_vmm->memory()) {
                     detached = g_vmm->detach_memory(&g_umach);
                     if (detached)
-                        g_rt.hvmem_ready = false;
+                        g_rt.slat_ready = false;
                     else
                         ok = false;
                 }
-                if (detached && (g_rt.hvmem_held || g_rt.hvmem_ready)) {
-                    if (g_hvm && g_hvm->close() == hv_status::ok) {
-                        g_rt.hvmem_held = false;
-                        g_rt.hvmem_ready = false;
+                if (detached && (g_rt.slat_held || g_rt.slat_ready)) {
+                    if (g_domain && g_domain->close() == hv_status::ok) {
+                        g_rt.slat_held = false;
+                        g_rt.slat_ready = false;
                     } else {
                         ok = false;
                     }
                 }
             }
-            if (!g_rt.hvmem_held && !g_rt.hvmem_ready) {
+            if (!g_rt.slat_held && !g_rt.slat_ready) {
                 if (!g_rt.vars_mapped && g_rt.vars_grant.id != 0)
                     (void)g_vmm->mem().try_free(1u, g_rt.vars_grant);
                 if (!g_rt.fw_mapped && g_rt.fw_grant.id != 0)
@@ -357,7 +378,7 @@ namespace syle::mach {
                 ok = false;
 #endif
             if (ok) {
-                const uint64_t pages_after = pmm_get_stats().allocated_pages;
+                const uint64_t pages_after = krnl::mem::ref().allocated();
                 if (g_rt.pages_baseline_valid) {
                     log_text("FMG.RELEASE generation=");
                     log_hex(g_rt.generation);
@@ -372,7 +393,7 @@ namespace syle::mach {
                     log_text(" vmcs=");
                     log_hex(g_rt.hwcpu_count);
                     log_text(" ept_released=");
-                    log_hex((!g_rt.hvmem_held && !g_rt.hvmem_ready) ? 1u : 0u);
+                    log_hex((!g_rt.slat_held && !g_rt.slat_ready) ? 1u : 0u);
                     log_text(" adapter_revoked=");
                     log_hex((!g_rt.virtio_disk_registered && !g_rt.pc_fw_registered) ? 1u : 0u);
                     g_rt.pages_baseline_valid = false;
@@ -392,13 +413,13 @@ namespace syle::mach {
         bool krnl_bridge_assemble(void *, uint64_t bytes, uint32_t vcpus, acpi mode) noexcept {
             if (!g_vmm || vcpus == 0u || vcpus > detail_rt::kMaxRuntimeVcpus)
                 return false;
-            g_rt.pages_baseline = pmm_get_stats().allocated_pages;
+            g_rt.pages_baseline = krnl::mem::ref().allocated();
             g_rt.pages_baseline_valid = true;
             ++g_rt.generation;
             if (!ensure_stage2_attached())
                 return false;
             auto *mem = g_vmm->memory();
-            if (!mem || !g_hvm || g_vmm->domain() != g_hvm)
+            if (!mem || !g_domain || g_vmm->owner_domain() != g_domain)
                 return false;
 
             const uint64_t low_bytes = (bytes > detail_rt::kLowRamLimitBytes) ? detail_rt::kLowRamLimitBytes : bytes;
@@ -440,7 +461,7 @@ namespace syle::mach {
                 }
                 const size_t fw_pages = fw_sz / 4096u;
                 for (size_t i = 0; i < fw_pages; ++i) {
-                    void *va = paging_phys_to_virt(g_rt.fw_grant.ext.pages[i]);
+                    void *va = krnl::mem::ref().view(g_rt.fw_grant.ext.pages[i]).get();
                     if (!va) {
                         (void)krnl_bridge_release_all(nullptr);
                         return false;
@@ -465,7 +486,7 @@ namespace syle::mach {
                     }
                     const size_t vars_pages = vars_sz / 4096u;
                     for (size_t i = 0; i < vars_pages; ++i) {
-                        void *va = paging_phys_to_virt(g_rt.vars_grant.ext.pages[i]);
+                        void *va = krnl::mem::ref().view(g_rt.vars_grant.ext.pages[i]).get();
                         if (!va) {
                             (void)krnl_bridge_release_all(nullptr);
                             return false;
@@ -514,6 +535,8 @@ namespace syle::mach {
             auto krnl_ioapic_deliver = [](void *, uint32_t pin, uint32_t dest_apic, bool logical, uint8_t vec,
                                           bool level) noexcept {
                 ++g_rt.perf.irq_ioapic;
+                if (pin == 5u)
+                    ++g_rt.perf.disk_irq_attempts;
                 g_rt.perf.irq_last_pin = pin;
                 g_rt.perf.irq_last_vec = vec;
                 g_rt.perf.irq_last_dest = dest_apic;
@@ -562,6 +585,8 @@ namespace syle::mach {
                             delivered = true;
                     }
                 }
+                if (!delivered && pin == 5u)
+                    ++g_rt.perf.disk_irq_missed;
                 if (!delivered)
                     ++g_rt.perf.irq_ioapic_fail;
             };
@@ -701,8 +726,8 @@ namespace syle::mach {
                 return false;
             }
             for (uint32_t i = 0; i < vcpus; ++i) {
-                const auto created = g_hvm->make_cpu(i);
-                auto *hw = g_hvm->cpu(i);
+                const auto created = g_domain->create_vp(i);
+                auto *hw = g_domain->get_vp(i);
                 if (hw)
                     g_rt.hwcpu_count = i + 1u;
                 if (created != hv_status::ok || !hw || !init_vcpu_reset_state(i, *hw)) {
@@ -733,7 +758,7 @@ namespace syle::mach {
                         nullptr);
                 }
             }
-            /* Assign PCI passthrough & VT-d LAST, mirroring §5.1 teardown (PCI/DMA -> vCPUs -> hvmem). */
+            /* Assign PCI passthrough & VT-d LAST, mirroring §5.1 teardown (PCI/DMA -> vCPUs -> slat). */
             if (!detail_rt::krnl_assign_guest_pci_devices()) {
                 (void)krnl_bridge_release_all(nullptr);
                 return false;
@@ -742,12 +767,13 @@ namespace syle::mach {
         }
 
         bool krnl_bridge_quiesce(void *) noexcept {
-            g_rt.running = false;
             if (g_vmm)
                 g_vmm->request_cpu_stop();
 #ifdef SYLE_HOST_SMP
-            if (!detail_rt::krnl_drain_all_aps())
+            if (!drain_steps())
                 return false;
+#else
+            g_rt.running = false;
 #endif
             if (g_vmm) {
                 if (!g_vmm->cpu_stop_acknowledged())
@@ -889,7 +915,7 @@ namespace syle::mach {
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-            if (!g_vmm || g_rt.vcpu_count == 0u)
+            if (!g_vmm || g_rt.vcpu_count == 0u || g_rt.running)
                 return 1;
             /* Strictly restore all previously authorized PCI passthrough grants on START from STOPPED. */
             if (g_rt.pt_revoked_on_stop && !detail_rt::krnl_restore_stopped_pci_devices())
@@ -947,12 +973,6 @@ namespace syle::mach {
                         uint32_t all_online_mask = 0u;
                         unsigned runnable_count = 0u;
                         for (uint32_t id = 0u; id < g_rt.vcpu_count && id < detail_rt::kMaxRuntimeVcpus; ++id) {
-                            if (g_rt.ap_step_unconfirmed[id]) {
-                                if (id >= 1u && id <= g_rt.host_ap_count && (id - 1u) < HOST_AP_LIMIT &&
-                                    __atomic_load_n(&g_rt.ap_workers[id - 1u].call_state, __ATOMIC_ACQUIRE) != 0u)
-                                    return 1;
-                                g_rt.ap_step_unconfirmed[id] = false;
-                            }
                             if (!g_vmm->cpu(id))
                                 continue;
                             if (id >= 1u) {
@@ -960,8 +980,7 @@ namespace syle::mach {
                                     continue;
                                 const auto &slot = g_rt.ap_workers[id - 1u];
                                 if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-                                    __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u ||
-                                    __atomic_load_n(&slot.vmx_failed, __ATOMIC_ACQUIRE) != 0u)
+                                    __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
                                     continue;
                             }
                             all_online_mask |= (UINT32_C(1) << id);
@@ -978,7 +997,7 @@ namespace syle::mach {
                             uint64_t par_dts[detail_rt::kMaxRuntimeVcpus]{};
                             uint32_t launched_mask = 0u;
                             bool any_launch_failed = false;
-                            bool any_timed_out = false;
+                            bool unconfirmed = false;
                             const uint64_t round_t0 = detail_rt::krnl_host_now_ns(nullptr);
                             const uint64_t round_deadline = round_t0 + UINT64_C(2000000);
                             if (g_rt.perf.window_start_ns == 0u)
@@ -987,19 +1006,19 @@ namespace syle::mach {
                             g_rt.par_last_poll_ns = round_t0;
                             g_rt.running = true;
                             {
-                                vm::parallel_round round(g_vmm->guest_vm(), run_mask);
-                                if (round.status() == hv_status::busy) {
-                                    g_rt.running = false;
-                                    return 0;
-                                }
-                                if (round.status() != hv_status::ok) {
-                                    g_rt.running = false;
+                                auto *round = g_round.begin(g_vmm->guest_vm(), run_mask);
+                                if (!round)
                                     return 1;
+                                if (round->status() != hv_status::ok) {
+                                    const bool busy = round->status() == hv_status::busy;
+                                    g_round.joined();
+                                    g_rt.running = false;
+                                    return busy ? 0 : 1;
                                 }
                                 for (uint32_t id = 1u; id < g_rt.vcpu_count && id < detail_rt::kMaxRuntimeVcpus; ++id) {
                                     if ((run_mask & (UINT32_C(1) << id)) == 0u)
                                         continue;
-                                    if (detail_rt::krnl_launch_ap_round_step(id, id, &round, round_deadline)) {
+                                    if (detail_rt::krnl_launch_ap_round_step(id, id, round, round_deadline)) {
                                         launched_mask |= (UINT32_C(1) << id);
                                     } else {
                                         any_launch_failed = true;
@@ -1009,7 +1028,7 @@ namespace syle::mach {
                                 }
                                 if (!any_launch_failed && (run_mask & 1u) != 0u) {
                                     par_acts[0] =
-                                        detail_rt::krnl_step_cpu_in_round(round, 0u, 0u, round_deadline, par_exits[0]);
+                                        detail_rt::krnl_step_cpu_in_round(*round, 0u, 0u, round_deadline, par_exits[0]);
                                     par_retired[0] = true;
                                 }
                                 for (uint32_t id = 1u; id < g_rt.vcpu_count && id < detail_rt::kMaxRuntimeVcpus; ++id) {
@@ -1019,19 +1038,20 @@ namespace syle::mach {
                                                                                        par_dts[id]);
                                     if (st == smp_call_status::ok) {
                                         par_retired[id] = true;
-                                    } else if (st == smp_call_status::timed_out_unconfirmed) {
-                                        g_rt.ap_step_unconfirmed[id] = true;
-                                        any_timed_out = true;
-                                        par_acts[id] = exit_act::fault;
                                     } else {
-                                        par_acts[id] = exit_act::fault;
+                                        unconfirmed = true;
+                                        __atomic_store_n(&g_rt.par_stop, 1u, __ATOMIC_RELEASE);
                                     }
                                 }
+                                // Retain all gates and running until STOP/REAP proves every AP idle.
+                                if (unconfirmed)
+                                    return 1;
+                                g_round.joined();
                             }
                             g_rt.running = false;
                             const uint64_t round_t1 = detail_rt::krnl_host_now_ns(nullptr);
                             detail_rt::krnl_pt_deliver_pending_irqs();
-                            if (any_launch_failed || any_timed_out)
+                            if (any_launch_failed)
                                 return 1;
                             auto log_dec_par = [](uint64_t v) noexcept {
                                 char buf[24];
@@ -1114,6 +1134,25 @@ namespace syle::mach {
                                 log_text("(");
                                 log_dec_par(pf.virtio_ns / UINT64_C(1000000));
                                 log_text("ms)");
+                                if (g_rt.virtio_disk_registered) {
+                                    const auto &disk = g_rt.virtio_disk;
+                                    log_text(" blk[cmd/status/q/used/isr]=");
+                                    log_dec_par(disk.command);
+                                    log_text("/");
+                                    log_dec_par(disk.status);
+                                    log_text("/");
+                                    log_dec_par(disk.pfn != 0);
+                                    log_text("/");
+                                    log_dec_par(disk.backend.index);
+                                    log_text("/");
+                                    log_dec_par(disk.isr);
+                                    log_text(" irq5[try/miss/ack]=");
+                                    log_dec_par(pf.disk_irq_attempts);
+                                    log_text("/");
+                                    log_dec_par(pf.disk_irq_missed);
+                                    log_text("/");
+                                    log_dec_par(pf.disk_isr_acks);
+                                }
                                 log_text(" c0=");
                                 log_dec_par(pf.vcpu_steps[0]);
                                 log_text(" c1=");
@@ -1173,25 +1212,12 @@ namespace syle::mach {
                     burst_start_ns = detail_rt::krnl_host_now_ns(nullptr);
                 }
                 const uint32_t self_pcpu = detail_rt::krnl_current_pcpu(nullptr);
-                if (g_rt.ap_step_unconfirmed[chosen]) {
-#ifdef SYLE_HOST_SMP
-                    const uint32_t online_chk = detail_rt::krnl_pcpu_count(nullptr);
-                    const uint32_t pcpu_chk = (online_chk > 1u) ? (chosen % online_chk) : self_pcpu;
-                    if (pcpu_chk != self_pcpu && pcpu_chk >= 1u && pcpu_chk <= g_rt.host_ap_count &&
-                        (pcpu_chk - 1u) < HOST_AP_LIMIT) {
-                        if (__atomic_load_n(&g_rt.ap_workers[pcpu_chk - 1u].call_state, __ATOMIC_ACQUIRE) != 0u)
-                            return 1;
-                    }
-#endif
-                    g_rt.ap_step_unconfirmed[chosen] = false;
-                }
                 g_rt.pending_pio[chosen] = {};
                 g_rt.current_step_vcpu = chosen;
                 g_rt.running = true;
                 hv_exit exit{};
                 exit_act act = exit_act::fault;
                 bool step_retired = false;
-                bool timed_out_ap = false;
                 auto log_dec = [](uint64_t v) noexcept {
                     char buf[24];
                     unsigned pos = 23u;
@@ -1218,17 +1244,14 @@ namespace syle::mach {
                     } else {
                         auto &slot = g_rt.ap_workers[target_pcpu - 1u];
                         if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-                            __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u ||
-                            __atomic_load_n(&slot.vmx_failed, __ATOMIC_ACQUIRE) != 0u) {
+                            __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
                             act = exit_act::fault;
                         } else {
                             const auto st = detail_rt::krnl_call_ap_step(target_pcpu, chosen, exit, act);
                             if (st == smp_call_status::ok) {
                                 step_retired = true;
                             } else if (st == smp_call_status::timed_out_unconfirmed) {
-                                g_rt.ap_step_unconfirmed[chosen] = true;
-                                timed_out_ap = true;
-                                act = exit_act::fault;
+                                return 1;  // Drain before touching device or performance state again.
                             } else {
                                 act = exit_act::fault;
                             }
@@ -1438,8 +1461,6 @@ namespace syle::mach {
                     }
                 }
                 detail_rt::krnl_pt_deliver_pending_irqs();
-                if (timed_out_ap)
-                    return 1;
                 auto &pio_done = g_rt.pending_pio[chosen];
                 const auto completion = detail_rt::classify_step_completion(step_retired, act);
                 if (completion == detail_rt::step_completion::retry_no_commit) {
@@ -1571,50 +1592,75 @@ namespace syle::mach {
             return g_umach.reap() ? 0 : 1;
         }
 
+#ifdef SYLE_KERNEL
+        struct session_ops {
+            bool online(unsigned id) const noexcept {
+#ifdef SYLE_HOST_SMP
+                if (id) {
+                    const auto &slot = g_rt.ap_workers[id - 1u];
+                    return __atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) &&
+                           krnl::cpu::ref().ap_online(slot.handle);
+                }
+#endif
+                return id == 0u;
+            }
+
+            bool active(unsigned id) const noexcept {
+#ifdef SYLE_HOST_SMP
+                if (id)
+                    return __atomic_load_n(&g_rt.ap_workers[id - 1u].vmx_ready, __ATOMIC_ACQUIRE) != 0u;
+#endif
+                return detail_rt::krnl_hv_pcpu_active(id);
+            }
+
+            bool open(unsigned id) const noexcept {
+#ifdef SYLE_HOST_SMP
+                if (id)
+                    return detail_rt::krnl_call_ap_open(id) == smp_call_status::ok;
+#endif
+                return detail_rt::krnl_hv_pcpu_open(id);
+            }
+
+            bool close(unsigned id) const noexcept {
+#ifdef SYLE_HOST_SMP
+                if (id)
+                    return detail_rt::krnl_call_ap_close(id) == smp_call_status::ok;
+#endif
+                return detail_rt::krnl_hv_pcpu_close(id);
+            }
+
+            bool drain() const noexcept {
+#ifdef SYLE_HOST_SMP
+                return drain_steps();
+#else
+                return true;
+#endif
+            }
+        };
+#ifdef SYLE_HOST_SMP
+        constinit detail_rt::session_ownership<HOST_AP_LIMIT + 1u> g_sessions{};
+#else
+        constinit detail_rt::session_ownership<1u> g_sessions{};
+#endif
+#endif
+
         int umach_acquire(void *) {
 #ifdef SYLE_KERNEL
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-            const bool bsp_was_active = detail_rt::krnl_hv_pcpu_active(0u);
-            if (!bsp_was_active && !detail_rt::krnl_hv_pcpu_open(0u))
-                return 1;
+            session_ops ops;
+            unsigned count = 1u;
 #ifdef SYLE_HOST_SMP
-            bool opened_ap[HOST_AP_LIMIT]{};
-            bool ok = true;
-            for (uint32_t i = 0; i < g_rt.host_ap_count && i < HOST_AP_LIMIT; ++i) {
-                const uint32_t pcpu_id = i + 1u;
-                auto &slot = g_rt.ap_workers[i];
-                if (__atomic_load_n(&slot.vmx_failed, __ATOMIC_ACQUIRE) != 0u ||
-                    __atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u) {
-                    ok = false;
-                    break;
-                }
-                if (__atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) != 0u)
-                    continue;
-                if (detail_rt::krnl_call_ap_open(pcpu_id) != smp_call_status::ok) {
-                    ok = false;
-                    break;
-                }
-                opened_ap[i] = true;
-            }
-            if (!ok) {
-                (void)detail_rt::krnl_drain_all_aps();
-                for (uint32_t i = 0; i < g_rt.host_ap_count && i < HOST_AP_LIMIT; ++i) {
-                    auto &slot = g_rt.ap_workers[i];
-                    if (!opened_ap[i] && __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
-                        continue;
-                    (void)detail_rt::krnl_call_ap_close(i + 1u);
-                }
-                if (!bsp_was_active)
-                    (void)detail_rt::krnl_hv_pcpu_close(0u);
+            count += g_rt.host_ap_count;
+#endif
+            if (!g_sessions.acquire(count, ops)) {
+                if (!g_sessions.release(ops))
+                    log_text("M1.SESSION_ROLLBACK_PENDING\n");
                 return 1;
             }
 #endif
             return 0;
-#else
-            return 0;
-#endif
         }
 
         int umach_release_res(void *) {
@@ -1622,26 +1668,8 @@ namespace syle::mach {
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-            bool ok = detail_rt::krnl_hv_pcpu_close(0u);
-#ifdef SYLE_HOST_SMP
-            if (!detail_rt::krnl_drain_all_aps())
-                ok = false;
-            for (uint32_t i = 0; i < g_rt.host_ap_count && i < HOST_AP_LIMIT; ++i) {
-                const uint32_t pcpu_id = i + 1u;
-                auto &slot = g_rt.ap_workers[i];
-                if (__atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0u ||
-                    __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
-                    continue;
-                const auto st = detail_rt::krnl_call_ap_close(pcpu_id);
-                if (st == smp_call_status::timed_out_unconfirmed) {
-                    if (!detail_rt::krnl_drain_all_aps() || __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) != 0u)
-                        ok = false;
-                } else if (st != smp_call_status::ok) {
-                    ok = false;
-                }
-            }
-#endif
-            return ok ? 0 : 1;
+            session_ops ops;
+            return g_sessions.release(ops) ? 0 : 1;
 #else
             return 0;
 #endif
@@ -1714,7 +1742,7 @@ namespace syle::mach {
     }
 
 #if defined(SYLE_KERNEL) && defined(SYLE_HOST_SMP)
-    bool start_host_smp(const struct syle_boot_info *boot, const struct host_cpu_topology &topo,
+    bool start_host_smp(const struct syle_boot_info *boot, const krnl::cpu::topology &topo,
                         const char *&err_out) noexcept {
         uint32_t n = topo.enabled_count ? topo.enabled_count : 1u;
         if (n > detail_rt::kMaxRuntimeVcpus)
@@ -1739,18 +1767,21 @@ namespace syle::mach {
             g_rt.ap_workers[i].apic_id = topo.ap_ids[i];
             g_rt.host_ap_ctx_ptrs[i] = &g_rt.ap_workers[i];
         }
-        if (!host_ap_prepare(boot, &topo, detail_rt::krnl_ap_worker_entry, g_rt.host_ap_ctx_ptrs, ap_count,
-                             g_rt.host_ap_handles)) {
+        if (!krnl::cpu::ref().prepare_aps(*boot, topo, detail_rt::krnl_ap_worker_entry,
+                                          g_rt.host_ap_ctx_ptrs, ap_count, g_rt.host_ap_handles)) {
             err_out = "HOST PARALLEL AP PREPARE FAILED";
             return false;
         }
-        g_rt.host_bsp_apic = {reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(topo.lapic_base)),
-                              topo.x2apic};
-        host_apic_init_local(&g_rt.host_bsp_apic);
+        g_rt.host_bsp_apic = krnl::cpu::ref().bind_apic(topo.lapic_base, topo.x2apic);
+        if (!krnl::cpu::ref().apic_init_local(g_rt.host_bsp_apic)) {
+            err_out = "HOST PARALLEL BSP APIC INIT FAILED";
+            return false;
+        }
         g_rt.host_ap_count = ap_count;
         for (uint32_t i = 0; i < ap_count; ++i) {
             g_rt.ap_workers[i].handle = g_rt.host_ap_handles[i];
-            if (host_ap_start(g_rt.host_ap_handles[i], &g_rt.host_bsp_apic) != HOST_AP_STARTED) {
+            if (krnl::cpu::ref().start_ap(g_rt.host_ap_handles[i], g_rt.host_bsp_apic) !=
+                krnl::cpu::ap_start_result::started) {
                 err_out = "HOST PARALLEL AP START FAILED";
                 return false;
             }
@@ -1814,8 +1845,8 @@ extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot) {
         g_firmware_host_start_err = "HOST PARALLEL ACPI RSDP MISSING";
         return false;
     }
-    struct host_cpu_topology topo{};
-    if (host_smp_discover(boot, &topo) != HOST_TOPOLOGY_OK || topo.enabled_count == 0u) {
+    krnl::cpu::topology topo{};
+    if (krnl::cpu::ref().discover_topology(*boot, topo) != krnl::cpu::topology_result::ok || topo.enabled_count == 0u) {
         g_firmware_host_start_err = "HOST PARALLEL ACPI TOPOLOGY INVALID";
         return false;
     }

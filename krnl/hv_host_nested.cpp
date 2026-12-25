@@ -61,7 +61,7 @@ namespace syle::mach::detail_rt {
             act = exit_act::cont;
     }
 
-    bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, hvcpu &hw) noexcept {
+    bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, vp &hw) noexcept {
         if (vcpu_id >= kMaxRuntimeVcpus)
             return true;
         auto &grant = g_nested[vcpu_id];

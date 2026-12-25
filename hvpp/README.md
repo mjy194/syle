@@ -1,5 +1,18 @@
 # HV C++ 对象框架
 
+从 [公共接口](../include/hv/README.md)、[类图与执行路径](docs/hv-classes.md) 和 [HV 设计规范](docs/hv-design.md) 查阅当前实现。实际链接清单见 [CMakeLists.txt](CMakeLists.txt)。
+
+| 入口 | 当前职责 |
+|---|---|
+| [vmm](vmm.cpp)、[vmm_memory](vmm_memory.cpp)、[资源管理器](vmm/) | 对外生命周期、宿主内存和设备资源仲裁、逻辑内存服务绑定 |
+| [mach](mach/) 与 [内核桥接](../krnl/hv_host_mach.cpp) | 配置与装配通过回调连接到内核平台服务 |
+| [vm](vm/vm.cpp)、[vcpu](vm/vcpu/vcpu.cpp)、[vmem](vm/vmem/vmem.cpp) | 来宾调度、退出与设备处理、GPA 区域和映射视图 |
+| [hv](hv/hv.cpp)、[domain](hv/domain.cpp)、[slat](hv/slat.cpp) | 后端准入、硬件 VP 成员、二阶段根与可撤销视图 |
+| [vmx](hv/vmx/)、[svm](hv/svm/) | Intel 的 [驻核会话](hv/vmx/session.cpp)、[VP](hv/vmx/vp.cpp)、[Nested](hv/vmx/vp_nested.cpp) 与 [EPT](hv/vmx/ept.cpp)。AMD 路径仍有限制，详见 [VMX 所有权](docs/vmx-ownership.md) |
+
+<details>
+<summary>早期实现记录。下文目录树、接口、测试命令及迁移结论仅用于追溯旧版本。</summary>
+
 目录按对象职责划分。管理类只操作自身持有的状态；旧 C 管理入口和管理根装配集中在 `compat/legacy_bridge.*`。其他 C/汇编入口仍保留所属模块的 ABI。
 
 ```
@@ -160,3 +173,5 @@ INVEPT 的硬件所有权仍由原 session/EPT 实现维护，lane 访问绑定�
 PCI 地址到设备处理器的映射由装配层提供；通用路由中没有 Guest OS 宏或特定 VM 的 PCI 布局。
 `hv/runtime/firmware_runtime.cpp`（组合 `hv/runtime/*.hpp`）中的 C++20 平台适配器连接当前设备模型和 CPU profile；AP 的独立策略实现在 `hvpp/vm/ap_runtime.cpp`。
 验证入口为 `hv/tests/cpu_instructions.sh`、`hv/tests/ap_instruction_dispatch.sh`。
+
+</details>

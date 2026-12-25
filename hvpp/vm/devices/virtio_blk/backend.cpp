@@ -288,6 +288,12 @@ int vro_poll(struct vro *s) {
     if (!s->io.write(s->io.ctx, s->base + 4096 + 2, b, 2))
         return fail(s);
     s->index++;
+    // Pair with the driver's interrupt enable followed by its used.idx check.
+    // The earlier release orders ring writes, but cannot order this Store -> Load.
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!s->io.read(s->io.ctx, s->base + 16 * N, b, 2) || (le(b, 2) & ~1u) != 0u)
+        return fail(s); // Completion is already visible. Never replay the request.
+    s->notify_completion = (le(b, 2) & 1u) == 0;
     s->busy = false;
     return 1;
 }

@@ -94,6 +94,8 @@ namespace syle::mach::detail_rt {
             uint32_t v = static_cast<uint32_t>(val);
             if (!vrt_io(&g_rt.virtio_disk, port, width, write, &v))
                 return io_status::fault;
+            if (!write && port == g_rt.virtio_pio_base + 19u && (v & 1u))
+                ++g_rt.perf.disk_isr_acks;
             if (is_notify) {
                 const uint64_t t1 = krnl_host_now_ns(nullptr);
                 ++g_rt.perf.virtio_notifies;

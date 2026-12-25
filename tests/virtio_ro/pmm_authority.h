@@ -1,8 +1,8 @@
 #ifndef SYLE_HOST_PMM_AUTHORITY_H
 #define SYLE_HOST_PMM_AUTHORITY_H
 #include "lease_model.h"
-#include "../../krnl/memory.h"
-/* Optional host-link experiment against REAL memory.c. Single bootstrap CPU,
+#include "../../krnl/mem/memory.h"
+/* Optional host-link experiment against REAL memory.cpp. Single bootstrap CPU,
  * interrupts disabled; one managed memory session; no live guest integration.
  * No adopt API: every protected token is freshly allocated from PMM here. */
 bool pmm_owned_alloc_typed(uint64_t owner,enum vlm_kind,struct vlm_allocation *);

@@ -198,8 +198,11 @@ bool vrt_io(struct vrt *s, uint16_t port, unsigned n, bool write, uint32_t *v) {
             s->started = true; /* Legacy first use finalizes features, even without a write. */
             {
                 int done = 0;
-                while ((done = vro_poll(&s->backend)) > 0)
-                    s->isr = 1;
+                while ((done = vro_poll(&s->backend)) > 0) {
+                    // A polling completion must not acknowledge a previous interrupt.
+                    if (s->backend.notify_completion)
+                        s->isr |= 1u;
+                }
                 if (done < 0)
                     return bad(s);
             }

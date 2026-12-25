@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-python3 - "$here/../virtio_blk/xhci_bot.c" "$tmp/buffers.inc" <<'PY'
+python3 - "$here/../devices/virtio_blk/xhci_bot.c" "$tmp/buffers.inc" <<'PY'
 from pathlib import Path
 import sys
 s=Path(sys.argv[1]).read_text();a=s.index('static bool xhci_prepare_buffers(')

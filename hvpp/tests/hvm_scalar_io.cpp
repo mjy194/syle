@@ -19,22 +19,22 @@ namespace {
 
     // No ordinary owner API can forge or release the upper VM's leases.
     template <class T>
-    concept public_borrow = requires(T &owner, vm &holder, hvm::memory_view &mmu) {
+    concept public_borrow = requires(T &owner, vm &holder, domain::slat_view &mmu) {
         owner.borrow_mmu(mmu);
-    } || requires(T &owner, vm &holder, hvm::memory_view &mmu) { owner.borrow_memory_locked(holder, nullptr, mmu); };
+    } || requires(T &owner, vm &holder, domain::slat_view &mmu) { owner.borrow_memory_locked(holder, nullptr, mmu); };
     template <class T>
     concept public_return = requires(T &owner, vm &holder) { owner.return_mmu(); } ||
                             requires(T &owner, vm &holder) { owner.return_memory_locked(holder); };
     template <class T>
-    concept public_attach = requires(T &owner, vm &holder, hvcpu &cpu) { owner.attach_cpu(0u, cpu); } ||
-                            requires(T &owner, vm &holder, hvcpu &cpu) { owner.attach_cpu_locked(holder, 0u, cpu); };
+    concept public_attach = requires(T &owner, vm &holder, vp &cpu) { owner.attach_cpu(0u, cpu); } ||
+                            requires(T &owner, vm &holder, vp &cpu) { owner.attach_cpu_locked(holder, 0u, cpu); };
     template <class T>
-    concept public_detach = requires(T &owner, vm &holder, hvcpu &cpu) { owner.detach_cpu(0u, cpu); } ||
-                            requires(T &owner, vm &holder, hvcpu &cpu) { owner.detach_cpu_locked(holder, 0u, cpu); };
-    static_assert(!public_borrow<hvm> && !public_return<hvm>);
-    static_assert(!public_attach<hvm> && !public_detach<hvm>);
+    concept public_detach = requires(T &owner, vm &holder, vp &cpu) { owner.detach_cpu(0u, cpu); } ||
+                            requires(T &owner, vm &holder, vp &cpu) { owner.detach_cpu_locked(holder, 0u, cpu); };
+    static_assert(!public_borrow<domain> && !public_return<domain>);
+    static_assert(!public_attach<domain> && !public_detach<domain>);
 
-    // Exercise the actual managed mappings and hvcpu_impl locking / slot
+    // Exercise the actual managed mappings and vp_impl locking / slot
     // lifecycle. Script CPU exits only; no instruction enters a real Guest.
     struct scripted : vmx::backend {
             struct cpu_state {
@@ -162,7 +162,7 @@ namespace {
                 return nullptr;
             }
 
-            void open(hv &host, hvm &domain) noexcept {
+            void open(hv &host, syle::domain &domain) noexcept {
                 const stage2_table_ops tables{
                     this,
                     [](void *ctx, unsigned, uint64_t) noexcept {
@@ -192,10 +192,10 @@ namespace {
                         return true;
                     },
                 };
-                assert(host.make_vm(domain, {.intercept_io = true}) == ok);
-                assert(host.make_vm(domain, {}) == hv_status::busy);
-                assert(domain.make_cpu(0) == hv_status::invalid_state);
-                assert(domain.init_memory(48, tables, control) == ok);
+                assert(host.create_domain(domain, {.intercept_io = true}) == ok);
+                assert(host.create_domain(domain, {}) == hv_status::busy);
+                assert(domain.create_vp(0) == hv_status::invalid_state);
+                assert(domain.init_slat(48, tables, control) == ok);
             }
     };
 
@@ -232,7 +232,7 @@ namespace {
             }
     };
 
-    hv_gprs regs_of(hvcpu &cpu) {
+    hv_gprs regs_of(vp &cpu) {
         hv_gprs regs{};
         assert(cpu.get_regs(regs) == ok);
         return regs;
@@ -256,9 +256,9 @@ namespace {
             }
     };
 
-    void tickets(hvm &a, hvm &b) {
-        auto &first = *a.cpu(0);
-        auto &other = *b.cpu(0);
+    void tickets(domain &a, domain &b) {
+        auto &first = *a.get_vp(0);
+        auto &other = *b.get_vp(0);
         hv_exit x{}, y{};
         assert(first.bind_pcpu(0) == ok && other.bind_pcpu(1) == ok);
         pio(false, 2);
@@ -283,20 +283,20 @@ namespace {
         assert(first.complete_io(x.io.id, {hv_io_outcome::rejected}) == ok);
 
         // A recycled slot must not recognize its previous CPU's ticket.
-        assert(a.make_cpu(1) == ok);
-        assert(a.cpu(1)->bind_pcpu(2) == ok && a.cpu(1)->run(y) == ok);
-        assert(a.destroy_cpu(1) == hv_status::busy);
+        assert(a.create_vp(1) == ok);
+        assert(a.get_vp(1)->bind_pcpu(2) == ok && a.get_vp(1)->run(y) == ok);
+        assert(a.destroy_vp(1) == hv_status::busy);
         const auto old = y.io.id;
-        assert(a.cpu(1)->complete_io(old, {hv_io_outcome::rejected}) == ok);
-        assert(a.destroy_cpu(1) == ok && a.make_cpu(1) == ok);
-        assert(a.cpu(1)->bind_pcpu(2) == ok && a.cpu(1)->run(y) == ok);
-        assert(a.cpu(1)->complete_io(old, {}) == hv_status::invalid_arg);
-        assert(a.cpu(1)->complete_io(y.io.id, {hv_io_outcome::rejected}) == ok);
-        assert(a.destroy_cpu(1) == ok);
+        assert(a.get_vp(1)->complete_io(old, {hv_io_outcome::rejected}) == ok);
+        assert(a.destroy_vp(1) == ok && a.create_vp(1) == ok);
+        assert(a.get_vp(1)->bind_pcpu(2) == ok && a.get_vp(1)->run(y) == ok);
+        assert(a.get_vp(1)->complete_io(old, {}) == hv_status::invalid_arg);
+        assert(a.get_vp(1)->complete_io(y.io.id, {hv_io_outcome::rejected}) == ok);
+        assert(a.destroy_vp(1) == ok);
     }
 
     void ordinary_serial_pio_completion() {
-        struct serial_cpu final : hvcpu {
+        struct serial_cpu final : vp {
                 hv_gprs regs{};
                 hv_exit exit{};
                 unsigned commits{};
@@ -343,35 +343,35 @@ namespace {
 
     void ordinary_cpu_ownership() {
         hv host;
-        hvm domain;
+        syle::domain domain;
         pages pt;
         assert(host.init_backend<scripted>({}) == ok);
         pt.open(host, domain);
         vm upper;
         assert(upper.bind_memory(domain, &upper) && upper.memory()->pub());
 
-        constexpr uint32_t last = hvm::kMaxCpus - 1u;
-        assert(domain.make_cpu(0u) == ok && domain.make_cpu(last) == ok);
-        auto *first = domain.cpu(0u);
-        auto *edge = domain.cpu(last);
-        assert(first && edge && first != edge && domain.active_cpus() == 2u);
+        constexpr uint32_t last = syle::domain::kMaxCpus - 1u;
+        assert(domain.create_vp(0u) == ok && domain.create_vp(last) == ok);
+        auto *first = domain.get_vp(0u);
+        auto *edge = domain.get_vp(last);
+        assert(first && edge && first != edge && domain.active_vps() == 2u);
         assert(reinterpret_cast<uintptr_t>(first) % 64u == 0 && reinterpret_cast<uintptr_t>(edge) % 64u == 0);
         assert(upper.create_cpu(0u, *first));
-        assert(domain.destroy_cpu(0u) == hv_status::busy);  // Joined CPU still owned by the VM wrapper.
+        assert(domain.destroy_vp(0u) == hv_status::busy);  // Joined CPU still owned by the VM wrapper.
         assert(edge->bind_pcpu(1u) == ok);
         pio(false, 1u);
         hv_exit ex{};
         assert(edge->run(ex) == ok && ex.io.kind == hv_io_kind::pio && ex.io.width == 1u);
         assert(edge->complete_io(ex.io.id, {hv_io_outcome::ok, 0x41}) == ok);
         assert(regs_of(*edge).rax == 0x41 && regs_of(*edge).rip == 2u);
-        assert(domain.destroy_cpu(last) == ok && domain.cpu(last) == nullptr);
-        assert(domain.make_cpu(last) == ok && domain.active_cpus() == 2u);
-        assert(regs_of(*domain.cpu(last)).rip == 0u);
-        assert(domain.destroy_cpu(last) == ok);
-        assert(upper.destroy_cpu(0u) && domain.destroy_cpu(0u) == ok && domain.active_cpus() == 0u);
+        assert(domain.destroy_vp(last) == ok && domain.get_vp(last) == nullptr);
+        assert(domain.create_vp(last) == ok && domain.active_vps() == 2u);
+        assert(regs_of(*domain.get_vp(last)).rip == 0u);
+        assert(domain.destroy_vp(last) == ok);
+        assert(upper.destroy_cpu(0u) && domain.destroy_vp(0u) == ok && domain.active_vps() == 0u);
         assert(upper.memory()->try_close() && upper.unbind_memory() && domain.close() == ok);
         assert(host.active_mems() == 0u);
-        host.shutdown_backend();
+        assert(host.shutdown_backend() == syle::hv_status::ok);
         std::puts("HVM fixed CPU membership: final slot, VM pin, scalar PIO, reuse and close PASS");
     }
 
@@ -400,7 +400,7 @@ namespace {
         vmm manager{};
         assert(manager.initialize(1u, &backend, nullptr, nullptr, nullptr));
         assert(manager.init_hv_backend<scripted>({}) == ok);
-        hvm owner;
+        domain owner;
         pages pt;
         hv foreign;
         assert(foreign.init_backend<scripted>({}) == ok);
@@ -413,18 +413,26 @@ namespace {
         // A guest domain belongs to its creating HV; another VMM cannot adopt
         // it. Releasing it permits ordinary reuse by the intended owner.
         assert(!manager.attach_memory({}, &pt, &drain, hooks, &provider));
-        assert(!manager.memory() && !manager.domain() && !provider && owner.bound_to(foreign));
+        assert(!manager.memory() && !manager.owner_domain() && !provider && owner.bound_to(foreign));
         assert(owner.close() == ok);
-        foreign.shutdown_backend();
+        assert(foreign.shutdown_backend() == syle::hv_status::ok);
         pt.open(manager.arch(), owner);
         assert(!manager.attach_memory({}, &pt, &absent, hooks, &provider));
-        assert(!manager.memory() && !manager.domain() && !provider);
+        assert(!manager.memory() && !manager.owner_domain() && !provider);
         auto *memory = manager.attach_memory({}, &pt, &drain, hooks, &provider);
-        assert(memory && memory->pub() && manager.domain() == &owner && provider == &manager.arch());
-        assert(owner.make_cpu(0) == ok && manager.create_cpu(0, *owner.cpu(0)));
-        assert(!manager.detach_memory(&owner) && owner.destroy_cpu(0) == hv_status::busy);
-        assert(manager.destroy_cpu(0) && owner.destroy_cpu(0) == ok);
-        assert(memory->try_close() && manager.detach_memory(&owner) && !manager.domain());
+        assert(memory && memory->pub() && manager.owner_domain() == &owner && provider == &manager.arch());
+        assert(owner.create_vp(0) == ok && manager.create_cpu(0, *owner.get_vp(0)));
+        assert(!manager.detach_memory(&owner) && owner.destroy_vp(0) == hv_status::busy);
+        assert(manager.destroy_cpu(0) && owner.destroy_vp(0) == ok);
+        // The registered drain re-enters REAP even when already disabled.
+        // A live root must leave both the manager and unbind tag retryable.
+        const auto epoch = manager.arch().backend_epoch();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            assert(manager.shutdown() == -SYLE_GUEST_EBUSY);
+            assert(manager.memory() == memory && manager.owner_domain() == &owner);
+            assert(manager.arch().backend_epoch() == epoch);
+        }
+        assert(memory->try_close() && manager.detach_memory(&owner) && !manager.owner_domain());
         assert(owner.close() == ok && manager.shutdown() == 0);
     }
 
@@ -450,7 +458,7 @@ namespace {
 
         static constexpr dev_ops ops{.mmio = staged_device::mmio, .try_close = staged_device::close};
         hv host;
-        hvm domain;
+        syle::domain domain;
         pages backing;
         vm upper;
         assert(host.init_backend<scripted>({}) == ok);
@@ -459,8 +467,8 @@ namespace {
         auto *mem = upper.memory();
         const mem_region trap{bar, 4096u, region_kind::mmio, 0u, 6u, {backing_kind::trapped}, false};
         assert(mem->add(trap) && mem->pub());
-        assert(domain.make_cpu(0) == ok);
-        auto &member = *domain.cpu(0);
+        assert(domain.create_vp(0) == ok);
+        auto &member = *domain.get_vp(0);
         assert(upper.create_cpu(0, member));
         auto &b = upper.dev_bus();
         assert(b.register_device(&dev, &ops));
@@ -486,7 +494,7 @@ namespace {
 
         struct context {
                 vm &guest;
-                hvm &domain;
+                syle::domain &domain;
                 staged_device &device;
                 const dev_ops &dev;
                 const vm_detail::bus_binding &legacy;
@@ -509,8 +517,8 @@ namespace {
             assert(!c.guest.destroy_cpu(0) && !c.guest.unbind_memory());
             // Management can retry normal CPU lifecycle operations after its
             // synchronous client returns; it must not wait inside the lease.
-            assert(c.domain.make_cpu(1) == hv_status::busy);
-            assert(c.domain.destroy_cpu(1) == hv_status::busy);
+            assert(c.domain.create_vp(1) == hv_status::busy);
+            assert(c.domain.destroy_vp(1) == hv_status::busy);
             assert(c.domain.close() == hv_status::busy);
             // Model the CPU completing. The lease must remain held through
             // publication, not merely while the device transfer is executing.
@@ -523,28 +531,28 @@ namespace {
         assert(dev.cpu_done && dev.value == 0xaabbccddu && dev.dispatches == 1u);
 
         // Normal join/departure and resource closure after the borrowed scope.
-        assert(domain.make_cpu(1) == ok && domain.active_cpus() == 2u);
-        assert(upper.create_cpu(1, *domain.cpu(1)));
-        assert(domain.destroy_cpu(1) == hv_status::busy);
-        assert(upper.destroy_cpu(1) && domain.destroy_cpu(1) == ok && domain.active_cpus() == 1u);
+        assert(domain.create_vp(1) == ok && domain.active_vps() == 2u);
+        assert(upper.create_cpu(1, *domain.get_vp(1)));
+        assert(domain.destroy_vp(1) == hv_status::busy);
+        assert(upper.destroy_cpu(1) && domain.destroy_vp(1) == ok && domain.active_vps() == 1u);
         assert(b.unregister_mmio(bar, 4u, &dev));
         assert(b.unregister_mmio(bar + 4u, 4u, &dev));
         assert(b.try_close_all() && dev.closes == 1u);
-        assert(upper.destroy_cpu(0) && domain.destroy_cpu(0) == ok);
+        assert(upper.destroy_cpu(0) && domain.destroy_vp(0) == ok);
         assert(mem->remove(bar) && mem->try_close() && upper.unbind_memory());
         assert(domain.close() == ok);
-        host.shutdown_backend();
+        assert(host.shutdown_backend() == syle::hv_status::ok);
         std::puts("Static MMIO aperture: full width, pinned HVM members through publish, ordinary rejoin PASS");
     }
 
-    void staged_m2_pio(vm &guest, hvcpu &cpu) {
+    void staged_m2_pio(vm &guest, vp &cpu) {
         static constexpr uint16_t fixture_port = 0x2f8;
         static constexpr uint64_t old_rip = 0x4000u, old_rax = UINT64_C(0x123456789abcde11);
         static constexpr uint64_t old_rsp = 0x7000u, old_flags = 0x202u;
         static constexpr uint8_t input = 0x73u;
 
         struct ledger {
-                hvcpu &hw;
+                vp &hw;
                 const vcpu &upper_cpu;
                 unsigned baseline_writes, baseline_commits;
                 unsigned submissions{}, publications{};
@@ -617,14 +625,14 @@ namespace {
     void memory_breakpoint_apertures() {
         constexpr uint64_t watched = 0x8000u, adjacent = 0xa000u;
         hv host;
-        hvm a, b;
+        domain a, b;
         pages pa, pb;
         vm upper_a, upper_b;
         assert(host.init_backend<scripted>({}) == ok);
         pa.open(host, a);
         pb.open(host, b);
         assert(upper_a.bind_memory_for_breakpoints(a, &upper_a));
-        assert(b.make_cpu(0) == ok && !upper_b.bind_memory_for_breakpoints(b, &upper_b));
+        assert(b.create_vp(0) == ok && !upper_b.bind_memory_for_breakpoints(b, &upper_b));
         assert(upper_b.bind_memory(b, &upper_b));
         auto &ma = *upper_a.memory();
         auto &mb = *upper_b.memory();
@@ -641,10 +649,10 @@ namespace {
         assert(!ma.map_ram(watched + 4096u, {0x211000u, 4096u, nullptr}, 3, 6, false));
         assert(!ma.find(watched) && ma.find(adjacent) && ma.ready());
 
-        assert(a.make_cpu(0) == ok && a.make_cpu(1) == ok);
-        auto &first = *a.cpu(0);
-        auto &second = *a.cpu(1);
-        auto &unwatched = *b.cpu(0);
+        assert(a.create_vp(0) == ok && a.create_vp(1) == ok);
+        auto &first = *a.get_vp(0);
+        auto &second = *a.get_vp(1);
+        auto &unwatched = *b.get_vp(0);
         assert(upper_a.create_cpu(0, first) && upper_a.create_cpu(1, second));
         assert(unwatched.bind_pcpu(2) == ok);
         device untouched{};
@@ -686,7 +694,7 @@ namespace {
             scripted::next.valid_fields = kHvExitValidGuestPhys;
             scripted::next.translated_data_kind = direction;
         };
-        static hvm *running_domain{};
+        static domain *running_domain{};
         static uint64_t active_id{};
         running_domain = &a;
         active_id = id;
@@ -730,18 +738,18 @@ namespace {
         assert(a.rm_brkpt(id) == hv_status::invalid_arg);
 
         assert(upper_a.destroy_cpu(0) && upper_a.destroy_cpu(1));
-        assert(a.destroy_cpu(0) == ok && a.destroy_cpu(1) == ok && b.destroy_cpu(0) == ok);
+        assert(a.destroy_vp(0) == ok && a.destroy_vp(1) == ok && b.destroy_vp(0) == ok);
         assert(upper_a.dev_bus().try_close_all());
         assert(ma.try_close() && mb.try_close() && upper_a.unbind_memory() && upper_b.unbind_memory());
         assert(a.rm_brkpt(next_id) == hv_status::invalid_state);
         assert(a.close() == ok && b.close() == ok);
-        host.shutdown_backend();
+        assert(host.shutdown_backend() == syle::hv_status::ok);
         std::puts(
             "HVM memory breakpoints: explicit opt-in, retry keeps IRQ, two vCPUs, typed read/write, no device or RIP "
             "change, release PASS");
     }
 
-    void legacy_mmio_and_pio(vm &guest, hvcpu &cpu, device &local) {
+    void legacy_mmio_and_pio(vm &guest, vp &cpu, device &local) {
         hv_exit ex{};
         code bytes{};
         guest.cpu(0)->bind_guest_mem_sink({&bytes, code::read});
@@ -884,7 +892,7 @@ namespace {
     void ordinary_run_turns() {
         hv host;
         assert(host.init_backend<scripted>({}) == ok);
-        hvm domain;
+        syle::domain domain;
         pages ram;
         ram.open(host, domain);
         vm guest;
@@ -894,9 +902,9 @@ namespace {
             *now = ++*static_cast<uint64_t *>(raw);
             return true;
         }));
-        assert(domain.make_cpu(0) == ok && domain.make_cpu(2) == ok);
-        auto &bsp = *domain.cpu(0);
-        auto &ap = *domain.cpu(2);
+        assert(domain.create_vp(0) == ok && domain.create_vp(2) == ok);
+        auto &bsp = *domain.get_vp(0);
+        auto &ap = *domain.get_vp(2);
         assert(guest.create_cpu(0, bsp));
         auto *ap_wrapper = guest.create_cpu(2, ap);
         assert(ap_wrapper && ap_wrapper->init(2, cpu_role::ap));
@@ -924,7 +932,7 @@ namespace {
             assert(s.ticks == now && scripted::entries == entries && not_entered.reason == exit_reason::none);
             s.seen = true;
         };
-        assert(domain.make_cpu(1) == ok && enrol.seen);
+        assert(domain.create_vp(1) == ok && enrol.seen);
         scripted::on_controls = nullptr;
         scripted::on_controls_context = nullptr;
         // Ignore hardware-only slot 1 and don't pick an AP still awaiting SIPI.
@@ -937,8 +945,8 @@ namespace {
 
         struct turn_ledger {
                 vm &guest;
-                hvm &domain;
-                hvcpu &source;
+                syle::domain &domain;
+                vp &source;
                 unsigned staged{}, published{};
                 bool stop_on_stage{};
         } d{guest, domain, bsp};
@@ -955,7 +963,7 @@ namespace {
                     assert(l.guest.step_cpu(0, 0, nested_turn) == exit_act::retry);
                     // Even a detached slot cannot be changed mid-transfer; the
                     // same membership permit spans hardware and publication.
-                    assert(l.domain.destroy_cpu(1) == hv_status::busy);
+                    assert(l.domain.destroy_vp(1) == hv_status::busy);
                     if (l.stop_on_stage) {
                         l.guest.request_cpu_stop();
                         assert(!l.guest.cpu_stop_acknowledged());
@@ -1046,9 +1054,9 @@ namespace {
         assert(d.published == 3u && clock_samples == stopped_at);
         assert(guest.dev_bus().unregister_pio(port, 1u, &d));
         assert(guest.destroy_cpu(0) && guest.destroy_cpu(2));
-        assert(domain.destroy_cpu(0) == ok && domain.destroy_cpu(1) == ok && domain.destroy_cpu(2) == ok);
+        assert(domain.destroy_vp(0) == ok && domain.destroy_vp(1) == ok && domain.destroy_vp(2) == ok);
         assert(guest.memory()->try_close() && guest.unbind_memory() && domain.close() == ok);
-        host.shutdown_backend();
+        assert(host.shutdown_backend() == syle::hv_status::ok);
         std::puts(
             "HVM run: membership admission before clocks/IRQ, firmware no-commit deferral, directed IPI, exact-once "
             "PIO and drained stop PASS");
@@ -1108,7 +1116,7 @@ namespace {
         assert(manager.init_hv_backend<scripted>({}) == ok && manager.enable() == 0);
         const auto handle = manager.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
         assert(handle > 0);
-        hvm domain;
+        syle::domain domain;
         pages ram;
         ram.open(manager.arch(), domain);
         memory_binding_hooks hooks{};
@@ -1118,7 +1126,7 @@ namespace {
         const void *provider{};
         auto *m = manager.attach_memory({}, &ram, &drain, hooks, &provider);
         assert(m && m->pub());
-        assert(domain.make_cpu(0) == ok && manager.create_cpu(0, *domain.cpu(0)));
+        assert(domain.create_vp(0) == ok && manager.create_cpu(0, *domain.get_vp(0)));
 
         device port_device{0x41u};
         port_device.bind(manager.bus_devs());
@@ -1132,8 +1140,8 @@ namespace {
         }
         assert(c.turns == 4u && c.stops == 2u && port_device.calls == 4u && scripted::entries == entries + 4u &&
                scripted::scalar_commits == commits + 4u);
-        assert(regs_of(*domain.cpu(0)).rip == 8u);
-        assert(manager.destroy_cpu(0) && domain.destroy_cpu(0) == ok);
+        assert(regs_of(*domain.get_vp(0)).rip == 8u);
+        assert(manager.destroy_cpu(0) && domain.destroy_vp(0) == ok);
         assert(m->try_close() && manager.detach_memory(&domain) && domain.close() == ok);
         assert(manager.call(1u, SYLE_GUEST_DESTROY, handle, 0u) == 0 && manager.shutdown() == 0);
         std::puts(
@@ -1224,7 +1232,7 @@ namespace {
                 },
         };
         assert(vmx_backend::register_pcpu(pcpu, transport) == ok);
-        detail::hvcpu_impl<vmx_backend> hv0{}, hv1{};
+        detail::vp_impl<vmx_backend> hv0{}, hv1{};
         assert(hv0.init_backend(0u, 0x201eu, {}) == ok);
         assert(hv1.init_backend(1u, 0x201eu, {}) == ok);
         auto &cpu = hv0.state();
@@ -1282,7 +1290,7 @@ namespace {
         // are test-owned; no VMXON or control page was allocated by the vCPU.
         nested_test::unbind_synthetic_vmcs(cpu);
         assert(cpu.destroy() == ok && hv1.state().destroy() == ok);
-        detail::hvcpu_impl<vmx_backend> reused{};
+        detail::vp_impl<vmx_backend> reused{};
         assert(reused.init_backend(2u, 0x201eu, {}) == ok);
         auto next_l1 = vmx_backend::attach_nested(reused);
         assert(next_l1 && !nested_test::has_root(next_l1));
@@ -1536,7 +1544,7 @@ namespace {
             return true;
         };
 
-        detail::hvcpu_impl<vmx_backend> live_cpu{};
+        detail::vp_impl<vmx_backend> live_cpu{};
         assert(live_cpu.init_backend(0, ept01, services) == ok);
         live_cpu.on_native_bound(nullptr, f.gprs, &f.resume);
         assert(live_cpu.bind_pcpu(pcpu_id) == ok && f.current == vmcs01);
@@ -1669,7 +1677,7 @@ namespace {
     void public_memory_boundary() {
         hv host;
         assert(host.init_backend<scripted>({}) == ok);
-        hvm a, b;
+        domain a, b;
         pages ap, bp;
         ap.open(host, a);
         bp.open(host, b);
@@ -1731,7 +1739,7 @@ int main(int argc, char **argv) {
     using namespace syle;
     hv host;
     assert(host.init_backend<scripted>({}) == ok);
-    hvm a, b;
+    domain a, b;
     pages ap, bp;
     ap.open(host, a);
     bp.open(host, b);
@@ -1745,19 +1753,19 @@ int main(int argc, char **argv) {
     assert(left.memory()->find(0x2000)->backing.hpa == 0x202000);
     assert(right.memory()->find(0x2000)->backing.hpa == 0x302000);
     assert(left.memory()->pub() && right.memory()->pub());
-    assert(a.make_cpu(0) == ok);
+    assert(a.create_vp(0) == ok);
     const auto left_root = scripted::last_cpu_root;
-    assert(b.make_cpu(0) == ok);
+    assert(b.create_vp(0) == ok);
     assert(left_root != 0 && scripted::last_cpu_root != 0 && left_root != scripted::last_cpu_root);
-    assert(a.make_cpu(0) == hv_status::busy && a.active_cpus() == 1);
-    assert(a.make_cpu(hvm::kMaxCpus) == hv_status::invalid_arg);
+    assert(a.create_vp(0) == hv_status::busy && a.active_vps() == 1);
+    assert(a.create_vp(syle::domain::kMaxCpus) == hv_status::invalid_arg);
     assert(a.close() == hv_status::busy && b.close() == hv_status::busy);
     tickets(a, b);
-    auto &c = *a.cpu(0);
-    auto &d = *b.cpu(0);
+    auto &c = *a.get_vp(0);
+    auto &d = *b.get_vp(0);
     assert(!left.create_cpu(0, d) && !left.create_cpu(1, c));
     assert(left.create_cpu(0, c) && right.create_cpu(0, d));
-    assert(a.destroy_cpu(0) == hv_status::busy && !left.unbind_memory());
+    assert(a.destroy_vp(0) == hv_status::busy && !left.unbind_memory());
     device l{0x45}, r{0x92};
     l.bind(left.dev_bus());
     r.bind(right.dev_bus());
@@ -1770,7 +1778,7 @@ int main(int argc, char **argv) {
     staged_m2_pio(right, d);
     legacy_mmio_and_pio(left, c, l);
     assert(left.destroy_cpu(0) && right.destroy_cpu(0));
-    assert(a.destroy_cpu(0) == ok && b.destroy_cpu(0) == ok);
+    assert(a.destroy_vp(0) == ok && b.destroy_vp(0) == ok);
     assert(a.close() == hv_status::busy);
     assert(left.dev_bus().try_close_all() && right.dev_bus().try_close_all());
     assert(left.memory()->try_close() && right.memory()->try_close());
@@ -1781,7 +1789,7 @@ int main(int argc, char **argv) {
     assert(a.close() != ok && host.active_mems() == 1);
     ap.detached = true;
     assert(a.close() == ok && host.active_mems() == 0);
-    host.shutdown_backend();
+    assert(host.shutdown_backend() == syle::hv_status::ok);
     managed_binding();
     static_aperture();
     std::puts("HVM: owner-only leases, Guest isolation, scalar PIO, unchanged MMIO, stop/retry PASS");

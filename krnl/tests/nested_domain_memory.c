@@ -1,6 +1,6 @@
 #include "../../hv/nested_domain_memory.h"
-#include "../memory.h"
-#include "../paging.h"
+#include "../mem/memory.h"
+#include "../paging/paging.h"
 #include "../../hv/vmx_memory.h"
 #include <assert.h>
 #include <setjmp.h>

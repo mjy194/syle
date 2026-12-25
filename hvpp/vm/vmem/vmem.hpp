@@ -1,14 +1,14 @@
 #ifndef SYLE_HV_MEM_VMEM_HPP
 #define SYLE_HV_MEM_VMEM_HPP
-#include <hv/hvm.hpp>
+#include <hv/domain.hpp>
 #include "../../support/aperture_gate.hpp"
 #include "mem_region.hpp"
 
 namespace syle {
-    /* VM-owned GPA region inventory over a vendor-neutral hvm::memory_view (EPT or NPT). */
+    /* VM-owned GPA region inventory over a vendor-neutral domain::slat_view (EPT or NPT). */
     class vmem final {
         public:
-            vmem(hvm::memory_view mmu, region_slot *, size_t capacity, const void *machine) noexcept;
+            vmem(domain::slat_view mmu, region_slot *, size_t capacity, const void *machine) noexcept;
             // All region storage/backend callbacks remain resident and immutable while
             // registered; vmem owns registration, not the borrowed backing RAM/device.
             [[nodiscard]] bool add(const mem_region &) noexcept;
@@ -76,7 +76,7 @@ namespace syle {
             friend class vm;
             [[nodiscard]] bool has_trapped_aperture(uint64_t base, uint64_t size, uint64_t gpa) const noexcept;
 
-            hvm::memory_view _mmu{};
+            domain::slat_view _mmu{};
             detail::aperture_gate *_aperture{};
             region_slot *_regions{};
             size_t _capacity{};

@@ -1,16 +1,16 @@
-#include "../smp_vmx.h"
+#include "../cpu/smp_vmx.h"
 #include <assert.h>
 #include <stdio.h>
-static struct vmx_caps good(void)
+static struct smp_vmx_caps good(void)
 {
-    struct vmx_caps c={0};
+    struct smp_vmx_caps c={0};
     c.feature_control=5;c.basic=7|((uint64_t)4096<<32)|((uint64_t)6<<50);
     c.cr0=0x80000011;c.cr4=0x20;
     c.cr0_fixed0=0x80000031;c.cr0_fixed1=UINT64_MAX;
     c.cr4_fixed0=0x20;c.cr4_fixed1=UINT64_MAX;
     return c;
 }
-static void fail(struct vmx_caps c,uint64_t hpa,unsigned bits,enum smp_vmx_status expected)
+static void fail(struct smp_vmx_caps c,uint64_t hpa,unsigned bits,enum smp_vmx_status expected)
 {
     uint64_t value=0xabcdef;
     assert(smp_vmx_policy(&c,hpa,bits,&value)==expected);
@@ -18,7 +18,13 @@ static void fail(struct vmx_caps c,uint64_t hpa,unsigned bits,enum smp_vmx_statu
 }
 int main(void)
 {
-    struct vmx_caps c=good();uint64_t value;
+    uint32_t control = 0;
+    assert(smp_vmx_controls(UINT64_C(0x700000001),2,7,&control) && control==3);
+    assert(!smp_vmx_controls(UINT64_C(0x100000001),2,7,&control));
+    assert(!smp_vmx_controls(UINT64_C(0x700000004),2,3,&control));
+    assert(!smp_vmx_controls(UINT64_C(0x200000001),2,3,&control));
+    assert(!smp_vmx_controls(UINT64_MAX,2,3,0) && control==3);
+    struct smp_vmx_caps c=good();uint64_t value;
     assert(smp_vmx_policy(&c,0x1000,48,&value)==SMP_VMX_OK);
     assert(value==(c.cr0|0x20));
     c.cr0_fixed0&=~(uint64_t)0x20;

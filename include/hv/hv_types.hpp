@@ -77,6 +77,9 @@ namespace syle {
             bool (*kick_pcpu)(void *ctx, uint32_t pcpu_id) noexcept {};
             smp_call_status (*call_on_pcpu)(void *ctx, uint32_t pcpu_id, bool (*fn)(void *fn_ctx) noexcept,
                                             void *fn_ctx, uint64_t call_token) noexcept {};
+            // After timed_out_unconfirmed the caller retains fn_ctx until this exact
+            // (pcpu_id, token) is retired. A true result may consume the receipt.
+            // Retirement proves no more accesses, not successful hardware completion.
             bool (*is_call_retired)(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept {};
     };
 
@@ -312,7 +315,7 @@ namespace syle {
             uint64_t guest_phys{};
     };
 
-    // Ordinary final data access to an HVM-owned, unmapped GPA range.
+    // Ordinary final data access to a domain-owned, unmapped GPA range.
     struct hv_memory_breakpoint_hit {
             uint64_t id{}, guest_phys{};
             hv_translated_data_kind access{};

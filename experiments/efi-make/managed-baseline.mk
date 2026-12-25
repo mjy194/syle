@@ -17,7 +17,7 @@ build/mb-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MB_DEFS) -c $< -o $@
 build/mb-linux_guest_startup.o: ../hv/linux_guest_startup.c mb-check-inputs | build
 	$(CC) $(KFLAGS) $(MB_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/mb-main.o: ../krnl/main.cpp | build
+build/mb-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(MB_DEFS) -c $< -o $@
 build/mb-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MB_DEFS) -c $< -o $@

@@ -1,5 +1,5 @@
 #include <hv/hv.hpp>
-#include <hv/hvcpu.hpp>
+#include <hv/vp.hpp>
 #include <new>
 #include <type_traits>
 
@@ -16,7 +16,7 @@ namespace syle {
     /* Concrete backends serialize prepare and complete with entry, state
      * mutation and teardown. Synthetic CPUs use the same contract serially.
      * A device may have acted already: an ambiguous failure is terminal. */
-    class hvcpu::pio_retirement final {
+    class vp::pio_retirement final {
         public:
             [[nodiscard]] bool pending() const noexcept {
                 return __atomic_load_n(&_phase, __ATOMIC_ACQUIRE) == waiting;
@@ -130,17 +130,17 @@ namespace syle {
             uint8_t _length{}, _input_width{}, _phase{};
     };
 
-    hvcpu::pio_ops hvcpu::serial_pio_ops() noexcept {
+    vp::pio_ops vp::serial_pio_ops() noexcept {
         return {this,
                 [](void *ctx, hv_gprs &regs) noexcept {
-                    return static_cast<hvcpu *>(ctx)->get_regs(regs);
+                    return static_cast<vp *>(ctx)->get_regs(regs);
                 },
                 [](void *ctx, const hv_gprs &regs) noexcept {
-                    return static_cast<hvcpu *>(ctx)->set_regs(regs);
+                    return static_cast<vp *>(ctx)->set_regs(regs);
                 }};
     }
 
-    hv_status hvcpu::bind_for_run(uint32_t pcpu_id) noexcept {
+    hv_status vp::bind_for_run(uint32_t pcpu_id) noexcept {
         const auto st = bind_pcpu(pcpu_id);
         if (st != hv_status::ok)
             return st;
@@ -152,12 +152,12 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status hvcpu::run_on(uint32_t pcpu_id, hv_exit &out) noexcept {
+    hv_status vp::run_on(uint32_t pcpu_id, hv_exit &out) noexcept {
         const auto st = bind_for_run(pcpu_id);
         return st == hv_status::ok ? run_with_io(out) : st;
     }
 
-    hv_status hvcpu::install_startup_vector(uint8_t vector, bool &rollback_failed) noexcept {
+    hv_status vp::install_startup_vector(uint8_t vector, bool &rollback_failed) noexcept {
         rollback_failed = false;
         if (has_typed_backend() && bound_pcpu() >= 0 && !on_bound_pcpu())
             return hv_status::not_bound;
@@ -195,7 +195,7 @@ namespace syle {
         return st;
     }
 
-    hv_status hvcpu::run_with_io(hv_exit &out) noexcept {
+    hv_status vp::run_with_io(hv_exit &out) noexcept {
         const auto ready = pio_admission();
         if (ready != hv_status::ok)
             return ready;
@@ -205,38 +205,38 @@ namespace syle {
         return prepare_pio(out, nested_l2_active(), pio_source::serial, serial_pio_ops());
     }
 
-    hv_status hvcpu::complete_io(hv_io_id id, hv_io_reply reply) noexcept {
+    hv_status vp::complete_io(hv_io_id id, hv_io_reply reply) noexcept {
         return retire_pio(id, reply, serial_pio_ops());
     }
 
-    hv_status hvcpu::pio_admission() const noexcept {
+    hv_status vp::pio_admission() const noexcept {
         return io_state().admission();
     }
 
-    hv_status hvcpu::prepare_pio(hv_exit &out, bool nested, pio_source source, const pio_ops &ops) noexcept {
+    hv_status vp::prepare_pio(hv_exit &out, bool nested, pio_source source, const pio_ops &ops) noexcept {
         return source == pio_source::typed ? io_state().prepare_typed(out, nested, ops)
                                            : io_state().prepare(out, nested, ops);
     }
 
-    hv_status hvcpu::retire_pio(hv_io_id id, hv_io_reply reply, const pio_ops &ops) noexcept {
+    hv_status vp::retire_pio(hv_io_id id, hv_io_reply reply, const pio_ops &ops) noexcept {
         return io_state().complete(id, reply, ops);
     }
 
-    bool hvcpu::io_pending() const noexcept {
+    bool vp::io_pending() const noexcept {
         return io_state().pending();
     }
 
-    hvcpu::hvcpu() noexcept {
+    vp::vp() noexcept {
         static_assert(sizeof(pio_retirement) <= sizeof(_io_storage) && alignof(pio_retirement) <= 8);
         static_assert(std::is_trivially_destructible_v<pio_retirement>);
         ::new (_io_storage) pio_retirement{};
     }
 
-    hvcpu::pio_retirement &hvcpu::io_state() noexcept {
+    vp::pio_retirement &vp::io_state() noexcept {
         return *__builtin_launder(reinterpret_cast<pio_retirement *>(_io_storage));
     }
 
-    const hvcpu::pio_retirement &hvcpu::io_state() const noexcept {
+    const vp::pio_retirement &vp::io_state() const noexcept {
         return *__builtin_launder(reinterpret_cast<const pio_retirement *>(_io_storage));
     }
 
@@ -245,7 +245,7 @@ namespace syle {
     }  // namespace
 
     hv::~hv() noexcept {
-        if (_resources_owned || _service_registered || _active_mems != 0)
+        if (_resources_owned || _service_registered || _active_mems != 0 || has_enabled_cpu())
             __builtin_trap();
     }
 

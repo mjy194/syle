@@ -12,7 +12,7 @@ build/mg-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MG_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/mg-main.o: ../krnl/main.cpp | build
+build/mg-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(MG_DEFS) -c $< -o $@
 build/mg-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MG_DEFS) -c $< -o $@
@@ -31,7 +31,7 @@ build/mgmt-guest-lifecycle.elf: build/mg-lifecycle.o ../user/mgmt/link.ld
 managed-guest: build/krnl-managed-guest.elf build/mgmt-guest-lifecycle.elf
 
 # Shared VMX machinery, independent of the Guest loader.
-build/mg-vmx_host.o: ../hvpp/hv/vmx/pcpu.cpp | build
+build/mg-vmx_host.o: ../hvpp/hv/vmx/session.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@
 build/mg-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(MG_DEFS) -c $< -o $@

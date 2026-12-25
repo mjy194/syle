@@ -12,7 +12,7 @@ KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -I../include -std=c++20 -fno-exceptio
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
 BOOT_OBJS = build/console.o build/boot-policy.o build/boot-menu.o build/boot-config.o build/kernel-loader.o build/boot-firmware-io.o
-KCOMMON = build/k-cxx-hv.o build/k-cxx-hvmem.o build/k-cxx-vm.o build/k-cxx-vmem.o build/k-cxx-vclock.o build/k-cxx-scheduler.o build/k-cxx-vcpu.o build/k-cxx-vtimer.o build/k-cxx-vlapic.o build/k-cxx-virq.o build/k-cxx-bus.o build/k-cxx-vmm.o build/k-host-smp-boot.o build/k-host-context.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
+KCOMMON = build/k-cxx-hv.o build/k-cxx-domain.o build/k-cxx-slat.o build/k-cxx-vm.o build/k-cxx-vmem.o build/k-cxx-vclock.o build/k-cxx-scheduler.o build/k-cxx-vcpu.o build/k-cxx-vtimer.o build/k-cxx-vlapic.o build/k-cxx-virq.o build/k-cxx-bus.o build/k-cxx-vmm.o build/k-page-svc.o build/k-host-context.o build/k-guest-control.o build/k-vmx-memory.o build/k-vmx.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
 KRUNTIME = build/k-ring3.o build/k-user-entry.o build/k-user-elf.o
 .PHONY: all smoke faults ring3 clean
 all: build/esp/EFI/BOOT/BOOTX64.EFI build/esp/syle/krnl.elf build/esp/syle/mgmt.elf build/esp/syle/boot.cfg
@@ -65,24 +65,24 @@ build/%-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-%.so
 	$(OBJCOPY) $(SECTIONS) -O efi-app-x86_64 $< $@
 
 # Kernel: no EFI libraries, no runtime relocation, entry owns its stack.
-build/k-entry.o: ../krnl/entry.S | build
+build/k-entry.o: ../krnl/boot/entry.S | build
 	mkdir -p build
 	$(CC) -g -fno-pie -c $< -o $@
-build/k-runtime.o: ../krnl/runtime.c | build
+build/k-runtime.o: ../krnl/io/runtime.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-host-context.o: ../krnl/host_context.c ../krnl/host_context_model.h ../include/syle/host_context.h | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-host-smp-boot.o: ../krnl/host_smp_boot.c ../krnl/smp_boot_platform.inc ../include/syle/host_smp_boot.h | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-main.o: ../krnl/main.cpp | build
+build/k-host-context.o: ../krnl/io/host_context.cpp ../krnl/io/host_context_model.h ../include/syle/host_context.h | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
-build/k-smoke.o: ../krnl/main.cpp | build
+build/k-page-svc.o: ../krnl/paging/page.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-main.o: ../krnl/boot/main.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-smoke.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -c $< -o $@
-build/k-ud.o: ../krnl/main.cpp | build
+build/k-ud.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DFAULT_TEST=6 -c $< -o $@
-build/k-pf.o: ../krnl/main.cpp | build
+build/k-pf.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DFAULT_TEST=14 -c $< -o $@
-build/k-ring3-main.o: ../krnl/main.cpp | build
+build/k-ring3-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DRING3_TEST -c $< -o $@
 build/k-console.o: src/console.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
@@ -94,7 +94,9 @@ build/k-guest-control.o: ../hvpp/vm/guest_control.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-cxx-hv.o: ../hvpp/hv/hv.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
-build/k-cxx-hvmem.o: ../hvpp/hv/hvmem.cpp | build
+build/k-cxx-domain.o: ../hvpp/hv/domain.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-cxx-slat.o: ../hvpp/hv/slat.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-cxx-vm.o: ../hvpp/vm/vm.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
@@ -116,17 +118,17 @@ build/k-cxx-bus.o: ../hvpp/vm/bus.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
 build/k-cxx-vmm.o: ../hvpp/vmm.cpp | build
 	$(CXX) $(KCXXFLAGS) -c $< -o $@
-build/k-ring3.o: ../krnl/ring3.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-ring3-%.o: ../krnl/ring3.c | build
-	$(CC) $(KFLAGS) -DRING3_CASE=$* -c $< -o $@
-build/k-user-entry.o: ../krnl/arch/x86_64/user.S | build
+build/k-ring3.o: ../krnl/user/ring3.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-ring3-%.o: ../krnl/user/ring3.cpp | build
+	$(CXX) $(KCXXFLAGS) -DRING3_CASE=$* -c $< -o $@
+build/k-user-entry.o: ../krnl/user/ring3_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
-build/k-user-elf.o: ../krnl/user_elf.c | build
+build/k-user-elf.o: ../krnl/boot/user_elf.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/krnl.elf: $(KCOMMON) build/k-main.o $(KRUNTIME) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
-build/k-freestanding-mem.o: ../krnl/firmware_probe_mem.c | build
+build/k-freestanding-mem.o: ../krnl/boot/firmware_probe_mem.c | build
 	$(CC) $(KFLAGS) -fno-builtin -c $< -o $@
 build/krnl-smoke.elf: $(KCOMMON) build/k-smoke.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -169,14 +171,14 @@ build/%.d: ;
 build:
 	mkdir -p build
 
-build/k-memory.o: ../krnl/memory.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-paging.o: ../krnl/paging.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
+build/k-memory.o: ../krnl/mem/memory.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-paging.o: ../krnl/paging/paging.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
 
 .PHONY: memory-checks
 memory-checks: $(foreach n,1 2 3,build/krnl-memory-$(n).elf)
-build/k-memory-main-%.o: ../krnl/main.cpp | build
+build/k-memory-main-%.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DMEMORY_CASE=$* -DSMOKE_TEST -c $< -o $@
 build/krnl-memory-%.elf: $(KCOMMON) build/k-memory-main-%.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -860,17 +862,23 @@ build/main-smp.o: src/main.c | build
 	$(CC) $(CFLAGS) -DSMOKE_TEST -DSMP_TEST -c $< -o $@
 build/stage0-smp.so: build/main-smp.o $(BOOT_OBJS)
 	$(LD) $(LDFLAGS) $(EFI_LIB)/crt0-efi-x86_64.o $^ -L$(EFI_LIB) -lefi -lgnuefi -o $@
-build/k-smp-main.o: ../krnl/main.cpp | build
+build/k-smp-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DSMP_TEST -c $< -o $@
-build/k-smp.o: ../krnl/smp.c | build
+SMP_PROBE_FLAGS = $(KCXXFLAGS) -DSYLE_HOST_SMP -DSYLE_HOST_CPU_COUNT=2
+SMP_PROBE_BASE = build/k-page-svc.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o \
+                 build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
+SMP_PROBE_OBJS = build/k-probe-cpu.o build/k-probe-ap.o build/k-probe-workers.o build/k-probe-cpu_topology.o build/k-probe-smp_cpu.o build/k-smp-entry.o
+build/k-probe-%.o: ../krnl/cpu/%.cpp | build
+	$(CXX) $(SMP_PROBE_FLAGS) -c $< -o $@
+build/k-smp.o: ../krnl/tests/smp_probe.cpp | build
+	$(CXX) $(SMP_PROBE_FLAGS) -c $< -o $@
+build/k-smp-acpi.o: ../krnl/cpu/smp_acpi.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-acpi.o: ../krnl/smp_acpi.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-cpu.o: ../krnl/smp_cpu.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-entry.o: ../krnl/smp_entry.S | build
+build/k-smp-cpu.o: ../krnl/cpu/smp_cpu.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-smp-entry.o: ../krnl/cpu/smp_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
-build/krnl-smp.elf: $(KCOMMON) build/k-smp-main.o build/k-smp.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o ../krnl/link.ld
+build/krnl-smp.elf: $(SMP_PROBE_BASE) build/k-smp-main.o build/k-smp.o $(SMP_PROBE_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -879,9 +887,9 @@ build/smp-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 smp: build/smp-esp/EFI/BOOT/BOOTX64.EFI build/smp-esp/syle/krnl.elf
 
 # N19 AP interrupt-driven mailbox (not polling emulation).
-build/k-smp-ipi.o: ../krnl/smp.c | build
-	$(CC) $(KFLAGS) -DSMP_IPI_TEST -c $< -o $@
-build/krnl-smp-ipi.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-ipi.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o ../krnl/link.ld
+build/k-smp-ipi.o: ../krnl/tests/smp_probe.cpp | build
+	$(CXX) $(SMP_PROBE_FLAGS) -DSMP_IPI_TEST -c $< -o $@
+build/krnl-smp-ipi.elf: $(SMP_PROBE_BASE) build/k-smp-main.o build/k-smp-ipi.o $(SMP_PROBE_OBJS) ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-ipi-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -890,11 +898,18 @@ build/smp-ipi-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 smp-ipi: build/smp-ipi-esp/EFI/BOOT/BOOTX64.EFI build/smp-ipi-esp/syle/krnl.elf
 
 # N20 independent CPU-owned VMXON contexts coordinated with real IPIs.
-build/k-smp-vmx-probe.o: ../krnl/smp.c | build
+SMP_VMX_BASE = $(SMP_PROBE_BASE) build/k-vmx-memory.o build/k-smp-main.o build/k-smp-vmx.o \
+               build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o
+SMP_GUEST_BASE = $(SMP_VMX_BASE) build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o
+build/k-smp-vmx-cache.o: ../krnl/cpu/smp_vmx_cache.cpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-smp-vmx-probe.o: ../krnl/cpu/smp.c | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -c $< -o $@
-build/k-smp-vmx.o: ../krnl/smp_vmx.c | build
+build/k-smp-vmx-local.o: ../krnl/cpu/smp_vmx.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/krnl-smp-vmx.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-vmx-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o ../krnl/link.ld
+build/k-smp-vmx.o: build/k-smp-vmx-local.o build/k-smp-vmx-cache.o
+	$(LD) -r $(filter %.o,$^) -o $@
+build/krnl-smp-vmx.elf: $(SMP_VMX_BASE) build/k-smp-vmx-probe.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-vmx-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -903,15 +918,20 @@ build/smp-vmx-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 smp-vmx: build/smp-vmx-esp/EFI/BOOT/BOOTX64.EFI build/smp-vmx-esp/syle/krnl.elf
 
 # N21 independent per-CPU VMCS/frame and shared immutable EPT guest reads.
-build/k-smp-guest-probe.o: ../krnl/smp.c | build
+build/k-smp-guest-probe.o: ../krnl/cpu/smp.c | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -DSMP_GUEST_TEST -c $< -o $@
-build/k-smp-guest.o: ../krnl/smp_guest.c | build
+build/k-smp-guest.o: ../krnl/cpu/smp_guest.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-ept.o: ../krnl/smp_ept.c | build
-	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-guest-entry.o: ../krnl/smp_guest_entry.S | build
+build/k-smp-ept.o: ../krnl/cpu/smp_ept.cpp ../krnl/cpu/smp_ept.h ../krnl/cpu/smp_vmx.h ../include/krnl/mem.hpp | build
+	$(CXX) $(KCXXFLAGS) -c $< -o $@
+build/k-smp-guest-entry.o: ../krnl/cpu/smp_guest_entry.S | build
 	$(CC) -g -fno-pie -c $< -o $@
-build/krnl-smp-guest.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-guest-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o ../krnl/link.ld
+# Standalone host fixture. No VMX instructions or legacy VMX driver required.
+.PHONY: smp-ept-test
+smp-ept-test: build/k-smp-ept.o build/k-smp-guest-entry.o | build
+	$(CXX) -std=c++20 -g -Wall -Wextra -Werror -no-pie -fsanitize=address,undefined ../krnl/tests/smp_ept.cpp ../krnl/cpu/smp_ept.cpp ../krnl/cpu/smp_vmx_cache.cpp build/k-smp-guest-entry.o -o build/smp-ept-test
+	ASAN_OPTIONS=detect_leaks=0 build/smp-ept-test
+build/krnl-smp-guest.elf: $(SMP_GUEST_BASE) build/k-smp-guest-probe.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-guest-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -920,9 +940,9 @@ build/smp-guest-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 smp-guest: build/smp-guest-esp/EFI/BOOT/BOOTX64.EFI build/smp-guest-esp/syle/krnl.elf
 
 # N22 retained per-CPU VMCS/frame and shared immutable EPT guest reads.
-build/k-smp-shootdown-probe.o: ../krnl/smp.c | build
+build/k-smp-shootdown-probe.o: ../krnl/cpu/smp.c | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -DSMP_GUEST_TEST -DSMP_SHOOTDOWN_TEST -c $< -o $@
-build/krnl-smp-shootdown.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-shootdown-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o ../krnl/link.ld
+build/krnl-smp-shootdown.elf: $(SMP_GUEST_BASE) build/k-smp-shootdown-probe.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-shootdown-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -930,12 +950,12 @@ build/smp-shootdown-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 .PHONY: smp-shootdown
 smp-shootdown: build/smp-shootdown-esp/EFI/BOOT/BOOTX64.EFI build/smp-shootdown-esp/syle/krnl.elf
 
-build/k-shootdown.o: ../krnl/shootdown.c | build
+build/k-shootdown.o: ../krnl/cpu/shootdown.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 # N23 retained per-CPU VMCS/frame and shared immutable EPT guest reads.
-build/k-smp-controller-probe.o: ../krnl/smp.c | build
+build/k-smp-controller-probe.o: ../krnl/cpu/smp.c | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -DSMP_GUEST_TEST -DSMP_CONTROLLER_TEST -c $< -o $@
-build/krnl-smp-controller.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-controller-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-shootdown.o build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o ../krnl/link.ld
+build/krnl-smp-controller.elf: $(SMP_GUEST_BASE) build/k-smp-controller-probe.o build/k-shootdown.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-controller-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -944,9 +964,9 @@ build/smp-controller-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 smp-controller: build/smp-controller-esp/EFI/BOOT/BOOTX64.EFI build/smp-controller-esp/syle/krnl.elf
 
 # N24 retained per-CPU VMCS/frame and shared immutable EPT guest reads.
-build/k-smp-kick-probe.o: ../krnl/smp.c | build
+build/k-smp-kick-probe.o: ../krnl/cpu/smp.c | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -DSMP_GUEST_TEST -DSMP_CONTROLLER_TEST -DSMP_KICK_TEST -c $< -o $@
-build/krnl-smp-kick.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-kick-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-shootdown.o build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o ../krnl/link.ld
+build/krnl-smp-kick.elf: $(SMP_GUEST_BASE) build/k-smp-kick-probe.o build/k-shootdown.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
 build/smp-kick-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smp.so
 	mkdir -p $(@D)
@@ -972,7 +992,7 @@ build/vmx-nested-ept-misconfig-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-nested-ept-misconfig: build/vmx-nested-ept-misconfig-esp/EFI/BOOT/BOOTX64.EFI build/vmx-nested-ept-misconfig-esp/syle/krnl.elf
 
 # N26 dedicated single-CPU cache-type transition and real UC guest data.
-build/k-cache-main.o: ../krnl/main.cpp | build
+build/k-cache-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DCACHE_UC_TEST -c $< -o $@
 build/k-cache-page.o: ../hv/cache_page.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
@@ -986,7 +1006,7 @@ build/cache-uc-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 .PHONY: cache-uc
 cache-uc: build/cache-uc-esp/EFI/BOOT/BOOTX64.EFI build/cache-uc-esp/syle/krnl.elf
 
-build/k-nested-uc-main.o: ../krnl/main.cpp | build
+build/k-nested-uc-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DNESTED_UC_PLATFORM_TEST -c $< -o $@
 build/k-cache-registered.o: ../hv/experiments/cache/cache_registered.c | build
 	$(CC) $(KFLAGS) -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -DVMX_NESTED_EPT_SPARSE_TEST -DVMX_NESTED_MEMORY_TEST -c $< -o $@
@@ -1041,7 +1061,7 @@ build/vmx-nested-uc-pat-esp/EFI/BOOT/BOOTX64.EFI: build/stage0-smoke.so
 vmx-nested-uc-pat: build/vmx-nested-uc-pat-esp/EFI/BOOT/BOOTX64.EFI build/vmx-nested-uc-pat-esp/syle/krnl.elf
 
 
-build/k-nested-wt-main.o: ../krnl/main.cpp | build
+build/k-nested-wt-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DNESTED_WT_PLATFORM_TEST -c $< -o $@
 build/k-nested30-guest.o: ../hv/vmx_guest.c | build
 	$(CC) $(KFLAGS) -DVMX_EPT_TEST -DVMX_NESTED_TEST -DVMX_NESTED_EPT_TEST -DVMX_NESTED_EPT_SPARSE_TEST -DVMX_NESTED_MEMORY_TEST -DVMX_NESTED_UC_TEST -DVMX_NESTED_WT_TEST -c $< -o $@
@@ -1064,7 +1084,7 @@ build/k-cache-rendezvous.o: ../hv/cache_rendezvous.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-cache-maintenance.o: ../hv/cache_maintenance.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-maintenance-probe.o: ../krnl/smp.c | build
+build/k-smp-maintenance-probe.o: ../krnl/cpu/smp.c | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -DSMP_GUEST_TEST -DSMP_CONTROLLER_TEST -DSMP_KICK_TEST -DSMP_MAINTENANCE_TEST -c $< -o $@
 build/krnl-smp-maintenance.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-maintenance-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-shootdown.o build/k-cache-rendezvous.o build/k-cache-maintenance.o build/k-cache-page.o build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1079,7 +1099,7 @@ build/k-cache-mp-transition.o: ../hv/cache_mp_transition.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
 build/k-cache-ept-alias.o: ../hv/cache_ept_alias.c | build
 	$(CC) $(KFLAGS) -c $< -o $@
-build/k-smp-cache-transition-probe.o: ../krnl/smp.c ../krnl/smp_cache_transition.inc | build
+build/k-smp-cache-transition-probe.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_cache_transition.inc | build
 	$(CC) $(KFLAGS) -DSMP_IPI_TEST -DSMP_VMX_TEST -DSMP_GUEST_TEST -DSMP_CONTROLLER_TEST -DSMP_KICK_TEST -DSMP_MAINTENANCE_TEST -DSMP_MP_TYPE_TEST -c $< -o $@
 build/krnl-smp-cache-transition.elf: $(KCOMMON) build/k-smp-main.o build/k-smp-cache-transition-probe.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-shootdown.o build/k-cache-rendezvous.o build/k-cache-maintenance.o build/k-cache-page.o build/k-cache-mp-transition.o build/k-cache-ept-alias.o build/k-smp-guest.o build/k-smp-ept.o build/k-smp-guest-entry.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1131,9 +1151,9 @@ build/k-nested32b-adapter.o: ../hv/nested_guest.c | build
 	$(CC) $(KFLAGS) $(N32BFLAGS) -c $< -o $@
 build/k-nested32b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N32BFLAGS) -c $< -o $@
-build/k-nested32b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested32b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N32BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
-build/k-smp-memory-primitives.o: ../krnl/firmware_probe_mem.c | build
+build/k-smp-memory-primitives.o: ../krnl/boot/firmware_probe_mem.c | build
 	$(CC) $(KFLAGS) -fno-builtin -c $< -o $@
 build/krnl-smp-nested.elf: $(KCOMMON) build/k-smp-main.o build/k-nested32b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested32b-runtime.o build/k-nested32b-guest.o build/k-nested32b-adapter.o build/k-nested32b-payload.o build/k-nested-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested-vcpu-policy.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o ../krnl/link.ld build/k-smp-memory-primitives.o
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1163,7 +1183,7 @@ build/k-nested33b-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N33BFLAGS) -c $< -o $@
 build/k-nested33b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N33BFLAGS) -c $< -o $@
-build/k-nested33b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested33b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N33BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-domain.elf: $(KCOMMON) build/k-smp-main.o build/k-nested33b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested33b-runtime.o build/k-nested33b-guest.o build/k-nested33b-adapter.o build/k-nested33b-payload.o build/k-nested33b-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested33b-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1187,7 +1207,7 @@ build/k-nested33c-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N33CFLAGS) -c $< -o $@
 build/k-nested33c-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N33CFLAGS) -c $< -o $@
-build/k-nested33c-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_reclaim_runtime.inc | build
+build/k-nested33c-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_reclaim_runtime.inc | build
 	$(CC) $(KFLAGS) $(N33CFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-reclaim.elf: $(KCOMMON) build/k-smp-main.o build/k-nested33c-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested33c-runtime.o build/k-nested33c-guest.o build/k-nested33c-adapter.o build/k-nested33c-payload.o build/k-nested33c-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested33c-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1212,7 +1232,7 @@ build/k-nested33d-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N33DFLAGS) -c $< -o $@
 build/k-nested33d-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N33DFLAGS) -c $< -o $@
-build/k-nested33d-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_reclaim_runtime.inc | build
+build/k-nested33d-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_reclaim_runtime.inc | build
 	$(CC) $(KFLAGS) $(N33DFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-kick.elf: $(KCOMMON) build/k-smp-main.o build/k-nested33d-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested33d-runtime.o build/k-nested33d-guest.o build/k-nested33d-adapter.o build/k-nested33d-payload.o build/k-nested33d-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested33d-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-nested-kick.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1239,7 +1259,7 @@ build/k-nested34a-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N34AFLAGS) -c $< -o $@
 build/k-nested34a-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N34AFLAGS) -c $< -o $@
-build/k-nested34a-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested34a-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N34AFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-sparse.elf: $(KCOMMON) build/k-smp-main.o build/k-nested34a-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested34a-runtime.o build/k-nested34a-guest.o build/k-nested34a-adapter.o build/k-nested34a-payload.o build/k-nested34a-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested34a-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1265,7 +1285,7 @@ build/k-nested34b-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N34BFLAGS) -c $< -o $@
 build/k-nested34b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N34BFLAGS) -c $< -o $@
-build/k-nested34b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_local_runtime.inc | build
+build/k-nested34b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_local_runtime.inc | build
 	$(CC) $(KFLAGS) $(N34BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-local-invept.elf: $(KCOMMON) build/k-smp-main.o build/k-nested34b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested34b-runtime.o build/k-nested34b-guest.o build/k-nested34b-adapter.o build/k-nested34b-payload.o build/k-nested34b-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested34b-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-local-invept.o build/k-owner-pool.o build/k-owner-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld build/k-smp-memory-primitives.o
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1291,7 +1311,7 @@ build/k-nested34c-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N34CFLAGS) -c $< -o $@
 build/k-nested34c-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc ../hv/nested_owner_context_l1.inc | build
 	$(CC) -g -fno-pie $(N34CFLAGS) -c $< -o $@
-build/k-nested34c-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_context_runtime.inc | build
+build/k-nested34c-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_context_runtime.inc | build
 	$(CC) $(KFLAGS) $(N34CFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-owner-contexts.elf: $(KCOMMON) build/k-smp-main.o build/k-nested34c-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested34c-runtime.o build/k-nested34c-guest.o build/k-nested34c-adapter.o build/k-nested34c-payload.o build/k-nested34c-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested34c-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-local-invept.o build/k-owner-pool.o build/k-owner-context-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1316,7 +1336,7 @@ build/k-nested34c2-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N34C2FLAGS) -c $< -o $@
 build/k-nested34c2-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc ../hv/nested_owner_context_l1.inc | build
 	$(CC) -g -fno-pie $(N34C2FLAGS) -c $< -o $@
-build/k-nested34c2-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_context_runtime.inc | build
+build/k-nested34c2-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_context_runtime.inc | build
 	$(CC) $(KFLAGS) $(N34C2FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-owner-evict.elf: $(KCOMMON) build/k-smp-main.o build/k-nested34c2-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested34c2-runtime.o build/k-nested34c2-guest.o build/k-nested34c2-adapter.o build/k-nested34c2-payload.o build/k-nested34c2-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested34c2-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-local-invept.o build/k-owner-pool.o build/k-owner-context-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1351,7 +1371,7 @@ build/k-nested35b-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N35BFLAGS) -c $< -o $@
 build/k-nested35b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N35BFLAGS) -c $< -o $@
-build/k-nested35b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested35b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N35BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-atomic-ad.elf: $(KCOMMON) build/k-smp-main.o build/k-nested35b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested35b-runtime.o build/k-nested35b-guest.o build/k-nested35b-adapter.o build/k-nested35b-payload.o build/k-nested35b-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested35b-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-ad-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-ad.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1376,7 +1396,7 @@ build/k-nested35c-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N35CFLAGS) -c $< -o $@
 build/k-nested35c-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N35CFLAGS) -c $< -o $@
-build/k-nested35c-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested35c-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N35CFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-ad-reset.elf: $(KCOMMON) build/k-smp-main.o build/k-nested35c-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested35c-runtime.o build/k-nested35c-guest.o build/k-nested35c-adapter.o build/k-nested35c-payload.o build/k-nested35c-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested35c-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-ad-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-ad.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1401,7 +1421,7 @@ build/k-nested36b-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N36BFLAGS) -c $< -o $@
 build/k-nested36b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N36BFLAGS) -c $< -o $@
-build/k-nested36b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested36b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N36BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-typed-uc.elf: $(KCOMMON) build/k-smp-main.o build/k-nested36b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested36b-runtime.o build/k-nested36b-guest.o build/k-nested36b-adapter.o build/k-nested36b-payload.o build/k-nested36b-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested36b-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-typed-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-typed.o build/k-domain-typed-lease.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1436,7 +1456,7 @@ build/k-nested37-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N37FLAGS) -c $< -o $@
 build/k-nested37-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N37FLAGS) -c $< -o $@
-build/k-nested37-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested37-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N37FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-typed-wt.elf: $(KCOMMON) build/k-smp-main.o build/k-nested37-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested37-runtime.o build/k-nested37-guest.o build/k-nested37-adapter.o build/k-nested37-payload.o build/k-nested37-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested37-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-typed-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-typed.o build/k-domain-typed-lease.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1460,7 +1480,7 @@ build/k-nested38b-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N38BFLAGS) -c $< -o $@
 build/k-nested38b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc | build
 	$(CC) -g -fno-pie $(N38BFLAGS) -c $< -o $@
-build/k-nested38b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc | build
+build/k-nested38b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc | build
 	$(CC) $(KFLAGS) $(N38BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-typed-contexts.elf: $(KCOMMON) build/k-smp-main.o build/k-nested38b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested38b-runtime.o build/k-nested38b-guest.o build/k-nested38b-adapter.o build/k-nested38b-payload.o build/k-nested38b-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested38b-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-typed-context-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-typed-context.o build/k-domain-typed-lease.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1493,7 +1513,7 @@ build/k-nested38cb-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N38CBFLAGS) -c $< -o $@
 build/k-nested38cb-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc ../hv/nested_typed_dynamic_l1.inc ../hv/nested_typed_dynamic_l2.inc | build
 	$(CC) -g -fno-pie $(N38CBFLAGS) -c $< -o $@
-build/k-nested38cb-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
+build/k-nested38cb-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
 	$(CC) $(KFLAGS) $(N38CBFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-typed-dynamic.elf: $(KCOMMON) build/k-smp-main.o build/k-nested38cb-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested38cb-runtime.o build/k-nested38cb-guest.o build/k-nested38cb-adapter.o build/k-nested38cb-payload.o build/k-nested38cb-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested38cb-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-typed-dynamic-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-dynamic-typed.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-cache-mp-transition.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1526,7 +1546,7 @@ build/k-nested39b1-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N39B1FLAGS) -c $< -o $@
 build/k-nested39b1-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc ../hv/nested_typed_dynamic_l1.inc ../hv/nested_typed_dynamic_l2.inc | build
 	$(CC) -g -fno-pie $(N39B1FLAGS) -c $< -o $@
-build/k-nested39b1-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
+build/k-nested39b1-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
 	$(CC) $(KFLAGS) $(N39B1FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-typed-root-scoped.elf: $(KCOMMON) build/k-smp-main.o build/k-nested39b1-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested39b1-runtime.o build/k-nested39b1-guest.o build/k-nested39b1-adapter.o build/k-nested39b1-payload.o build/k-nested39b1-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested39b1-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-root-scoped-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-root-scoped-typed.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-cache-mp-transition.o build/k-typed-root-local-provider.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1557,7 +1577,7 @@ build/k-nested39b2-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N39B2FLAGS) -c $< -o $@
 build/k-nested39b2-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc ../hv/nested_typed_dynamic_l1.inc ../hv/nested_typed_dynamic_l2.inc | build
 	$(CC) -g -fno-pie $(N39B2FLAGS) -c $< -o $@
-build/k-nested39b2-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
+build/k-nested39b2-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
 	$(CC) $(KFLAGS) $(N39B2FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-typed-overlap.elf: $(KCOMMON) build/k-smp-main.o build/k-nested39b2-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested39b2-runtime.o build/k-nested39b2-guest.o build/k-nested39b2-adapter.o build/k-nested39b2-payload.o build/k-nested39b2-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested39b2-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-overlap-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-overlap-typed.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-cache-mp-transition.o build/k-typed-root-local-provider.o build/k-typed-root-overlap.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1589,7 +1609,7 @@ build/k-nested40b-ept.o: ../hv/ept.c | build
 	$(CC) $(KFLAGS) $(N40BFLAGS) -c $< -o $@
 build/k-nested40b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_parallel_l2.inc ../hv/nested_typed_dynamic_l1.inc ../hv/nested_typed_dynamic_l2.inc | build
 	$(CC) -g -fno-pie $(N40BFLAGS) -c $< -o $@
-build/k-nested40b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
+build/k-nested40b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_typed_dynamic_maintenance.inc | build
 	$(CC) $(KFLAGS) $(N40BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-root-catalog.elf: $(KCOMMON) build/k-smp-main.o build/k-nested40b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested40b-runtime.o build/k-nested40b-guest.o build/k-nested40b-adapter.o build/k-nested40b-payload.o build/k-nested40b-ept.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested40b-vcpu.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-owner-catalog-sparse.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-domain-memory.o build/k-owner-catalog-typed.o build/k-domain-typed-inventory.o build/k-domain-typed-alias-plan.o build/k-cache-maintenance.o build/k-cache-page.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-cache-mp-transition.o build/k-typed-root-local-provider.o build/k-typed-root-overlap.o build/k-nested-root-catalog.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1629,7 +1649,7 @@ build/k-nested41c-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N41CFLAGS) -c $< -o $@
 build/k-nested41c-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_atomic_catalog_l1.inc ../hv/nested_atomic_catalog_l2.inc | build
 	$(CC) -g -fno-pie $(N41CFLAGS) -c $< -o $@
-build/k-nested41c-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_atomic_runtime.inc | build
+build/k-nested41c-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_atomic_runtime.inc | build
 	$(CC) $(KFLAGS) $(N41CFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/k-typed-root-atomic.o: ../hv/typed_root_atomic.c ../hv/typed_root_atomic.h | build
 	$(CC) $(KFLAGS) -c $< -o $@
@@ -1665,7 +1685,7 @@ build/k-nested42b-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N42BFLAGS) -c $< -o $@
 build/k-nested42b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_atomic_retrack_l1.inc ../hv/nested_atomic_retrack_l2.inc | build
 	$(CC) -g -fno-pie $(N42BFLAGS) -c $< -o $@
-build/k-nested42b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_atomic_retrack_runtime.inc | build
+build/k-nested42b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_atomic_retrack_runtime.inc | build
 	$(CC) $(KFLAGS) $(N42BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-atomic-retrack.elf: $(KCOMMON) build/k-smp-main.o build/k-nested42b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested42b-vcpu.o build/k-nested42b-runtime.o build/k-nested42b-guest.o build/k-nested42b-adapter.o build/k-nested42b-ept.o build/k-nested42b-owner.o build/k-nested42b-sparse.o build/k-nested42b-memory.o build/k-nested42b-domain-memory.o build/k-nested42b-payload.o build/k-nested42b-maintenance.o build/k-nested42b-retrack.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-typed-root-local-provider.o build/k-nested-root-catalog.o build/k-typed-root-atomic.o build/k-nested-atomic-catalog.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1711,7 +1731,7 @@ build/k-nested43-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N43FLAGS) -c $< -o $@
 build/k-nested43-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_atomic_multiround_l1.inc ../hv/nested_atomic_multiround_l2.inc | build
 	$(CC) -g -fno-pie $(N43FLAGS) -c $< -o $@
-build/k-nested43-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_atomic_multiround_runtime.inc | build
+build/k-nested43-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_atomic_multiround_runtime.inc | build
 	$(CC) $(KFLAGS) $(N43FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-atomic-multiround.elf: $(KCOMMON) build/k-smp-main.o build/k-nested43-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested43-vcpu.o build/k-nested43-runtime.o build/k-nested43-guest.o build/k-nested43-adapter.o build/k-nested43-ept.o build/k-nested43-owner.o build/k-nested43-sparse.o build/k-nested43-memory.o build/k-nested43-domain-memory.o build/k-nested43-payload.o build/k-nested43-maintenance.o build/k-nested43-retrack.o build/k-nested43-multiround.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-typed-root-local-provider.o build/k-nested-root-catalog.o build/k-typed-root-atomic.o build/k-nested-atomic-catalog.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1753,7 +1773,7 @@ build/k-nested44-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N44FLAGS) -c $< -o $@
 build/k-nested44-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_atomic_multiround_l1.inc ../hv/nested_atomic_largepage_l2.inc | build
 	$(CC) -g -fno-pie $(N44FLAGS) -c $< -o $@
-build/k-nested44-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_atomic_largepage_runtime.inc | build
+build/k-nested44-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_atomic_largepage_runtime.inc | build
 	$(CC) $(KFLAGS) $(N44FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-atomic-largepage.elf: $(KCOMMON) build/k-smp-main.o build/k-nested44-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested44-vcpu.o build/k-nested44-runtime.o build/k-nested44-guest.o build/k-nested44-adapter.o build/k-nested44-ept.o build/k-nested44-owner.o build/k-nested44-sparse.o build/k-nested44-memory.o build/k-nested44-domain-memory.o build/k-nested44-payload.o build/k-nested44-maintenance.o build/k-nested44-retrack.o build/k-nested44-multiround.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-typed-root-local-provider.o build/k-nested-root-catalog.o build/k-typed-root-atomic.o build/k-nested-atomic-catalog.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1798,7 +1818,7 @@ build/k-nested45-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N45FLAGS) -c $< -o $@
 build/k-nested45-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_atomic_multiround_l1.inc ../hv/nested_atomic_gigapage_l2.inc | build
 	$(CC) -g -fno-pie $(N45FLAGS) -c $< -o $@
-build/k-nested45-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_atomic_gigapage_runtime.inc | build
+build/k-nested45-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_atomic_gigapage_runtime.inc | build
 	$(CC) $(KFLAGS) $(N45FLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-atomic-gigapage.elf: $(KCOMMON) build/k-smp-main.o build/k-nested45-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested45-vcpu.o build/k-nested45-runtime.o build/k-nested45-guest.o build/k-nested45-adapter.o build/k-nested45-ept.o build/k-nested45-owner.o build/k-nested45-sparse.o build/k-nested45-memory.o build/k-nested45-domain-memory.o build/k-nested45-payload.o build/k-nested45-maintenance.o build/k-nested45-retrack.o build/k-nested45-multiround.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-typed-root-local-provider.o build/k-nested-root-catalog.o build/k-typed-root-atomic.o build/k-nested-atomic-catalog.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1843,7 +1863,7 @@ build/k-nested46b-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N46BFLAGS) -c $< -o $@
 build/k-nested46b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_atomic_multiround_l1.inc ../hv/nested_atomic_multiround_l2.inc | build
 	$(CC) -g -fno-pie $(N46BFLAGS) -c $< -o $@
-build/k-nested46b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_atomic_uc_runtime.inc ../hv/nested_atomic_uc_bootstrap.inc | build
+build/k-nested46b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_atomic_uc_runtime.inc ../hv/nested_atomic_uc_bootstrap.inc | build
 	$(CC) $(KFLAGS) $(N46BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-atomic-uc.elf: $(KCOMMON) build/k-smp-main.o build/k-nested46b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested46b-vcpu.o build/k-nested46b-runtime.o build/k-nested46b-guest.o build/k-nested46b-adapter.o build/k-nested46b-ept.o build/k-nested46b-owner.o build/k-nested46b-sparse.o build/k-nested46b-memory.o build/k-nested46b-domain-memory.o build/k-nested46b-payload.o build/k-nested46b-maintenance.o build/k-nested46b-retrack.o build/k-nested46b-multiround.o build/k-nested46b-provision.o build/k-cache-maintenance.o build/k-cache-page.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-typed-root-local-provider.o build/k-nested-root-catalog.o build/k-typed-root-atomic.o build/k-nested-atomic-catalog.o build/k-atomic-ept.o build/k-ad-updater-gate.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@
@@ -1868,7 +1888,7 @@ $(N46B_LAYOUT_OBJECTS): $(NESTED_ATOMIC_LAYOUT_HEADERS) ../hv/nested_owner_atomi
 
 # Keep the UC profile coherent with typed source, host-lease and provision layouts.
 $(N46B_LAYOUT_OBJECTS): ../hv/nested_ept_atomic.h ../hv/nested_ept_atomic_format.h ../hv/nested_root_catalog.h ../hv/nested_atomic_memory.h ../hv/typed_root_atomic.h ../hv/nested_atomic_uc_provision.h ../hv/cache_maintenance.h ../hv/cache_page.h
-build/k-cache-maintenance.o: ../hv/cache_maintenance.h ../hv/cache_page.h ../krnl/paging.h ../hv/vmx_memory.h
+build/k-cache-maintenance.o: ../hv/cache_maintenance.h ../hv/cache_page.h ../krnl/paging/paging.h ../hv/vmx_memory.h
 build/k-cache-page.o: ../hv/cache_page.h
 
 # N47B one retained WB4K source replacement, independent eight-checkpoint profile.
@@ -1893,7 +1913,7 @@ build/k-nested47b-domain-memory.o: ../hv/nested_domain_memory.c | build
 	$(CC) $(KFLAGS) $(N47BFLAGS) -c $< -o $@
 build/k-nested47b-payload.o: ../hv/ept_payload.S ../hv/nested_payload.inc ../hv/nested_source_replace_l1.inc ../hv/nested_source_replace_l2.inc | build
 	$(CC) -g -fno-pie $(N47BFLAGS) -c $< -o $@
-build/k-nested47b-smp.o: ../krnl/smp.c ../krnl/smp_nested.inc ../hv/nested_source_replace_runtime.inc | build
+build/k-nested47b-smp.o: ../krnl/cpu/smp.c ../krnl/cpu/smp_nested.inc ../hv/nested_source_replace_runtime.inc | build
 	$(CC) $(KFLAGS) $(N47BFLAGS) -DSMP_NESTED_TEST -DSMP_VMX_TEST -c $< -o $@
 build/krnl-smp-nested-source-replace.elf: $(KCOMMON) build/k-smp-main.o build/k-nested47b-smp.o build/k-smp-vmx.o build/k-smp-acpi.o build/k-smp-cpu.o build/k-smp-entry.o build/k-nested47b-vcpu.o build/k-nested47b-runtime.o build/k-nested47b-guest.o build/k-nested47b-adapter.o build/k-nested47b-ept.o build/k-nested47b-owner.o build/k-nested47b-sparse.o build/k-nested47b-memory.o build/k-nested47b-domain-memory.o build/k-nested47b-payload.o build/k-nested_vmx.o build/k-nested_operand.o build/k-nested_profile.o build/k-nested_ept.o build/k-nested-vcpu-entry.o build/k-nested-host-state.o build/k-owner-pool.o build/k-nested_ept_contexts.o build/k-nested_ept_sparse.o build/k-domain-policy.o build/k-domain-dispatch.o build/k-typed-directory.o build/k-typed-directory-registry.o build/k-local-invept.o build/k-typed-root-lease.o build/k-typed-root-registry.o build/k-typed-root-local-provider.o build/k-nested-root-catalog.o build/k-typed-root-atomic.o build/k-nested-atomic-catalog.o build/k-atomic-ept.o build/k-ad-updater-gate.o build/k-nested47b-owner-replace.o build/k-nested47b-round.o build/k-nested47b-fixture.o build/k-nested47b-replace-memory.o build/k-cache-page.o ../krnl/link.ld
 	$(LD) -nostdlib -static -T ../krnl/link.ld $(filter %.o,$^) -o $@

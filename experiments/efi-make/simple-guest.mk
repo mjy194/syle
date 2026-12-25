@@ -9,7 +9,7 @@ build/main-simple-guest.o: src/main.c | build
 	$(CC) $(CFLAGS) $(SG_DEFS) -c $< -o $@
 build/stage0-simple-guest.so: build/main-simple-guest.o $(BOOT_OBJS)
 	$(LD) $(LDFLAGS) $(EFI_LIB)/crt0-efi-x86_64.o $^ -L$(EFI_LIB) -lefi -lgnuefi -o $@
-build/k-simple-main.o: ../krnl/main.cpp | build
+build/k-simple-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(SG_DEFS) -c $< -o $@
 build/k-simple-probe.o: ../hvpp/hv/vmx/vmx_probe.cpp | build
 	$(CXX) $(KCXXFLAGS) -DVMX_ROOT_TEST -DVMX_GUEST_TEST -DVMX_EPT_TEST -c $< -o $@

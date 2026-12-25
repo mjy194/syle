@@ -1,6 +1,6 @@
 # Syle krnl 当前实现
 
-虚拟化实现已迁入 [hv](../hv/README.md)，并作为 syle_hv 对象库参与链接。此目录保留宿主内核及尚待细分的混合组件。
+[HV 实现](../hvpp/README.md) 通过 `syle_hv` 对象库参与链接。内核负责物理服务与 [宿主装配](hv_host_mach.cpp)，具体分工见 [内核目录表](SOURCE_LAYOUT.md) 和 [静态清单](../docs/architecture/krnl-inventory.md)。
 
 `krnl.elf` 是独立的固定地址 ELF，boot 从 ESP 读取并加载，EFI 不链接内核。
 内核通过 `RDI` 接收 V4 交接记录，详见 [EFI 与内核的启动协议](../boot/README.md#efi-与内核的启动协议)。
@@ -13,8 +13,8 @@
 - 物理页分配器按 CPU 地址位数管理 EFI ConventionalMemory（当前直映上限 128 TiB），支持高于 4 GiB 的物理页，保留 loader、内核、
   boot_info、memory map、用户程序缓冲区、framebuffer 及所有固件类型内存。
 - 初始化全量检查描述符，不接受重叠/溢出/不支持格式。支持单页分配、释放、
-  所有权检查；无堆、无连续分配、无多核同步。详见 [MEMORY.md](MEMORY.md)。
-- `paging.c` 用 PMM 分配页表页，4 KiB supervisor identity mappings：内核 text RX，
+  所有权检查；物理页接口见 [mem](mem/README.md)。详见 [MEMORY.md](MEMORY.md)。
+- [paging.cpp](paging/paging.cpp) 用 PMM 分配页表页，4 KiB supervisor identity mappings：内核 text RX，
   rodata RO/NX，data/BSS/栈 RW/NX；空地址第一页未映射，设备空洞不做盲目映射。
 - EFI RAM 描述符被映射以保留访问，但映射不等于允许分配。boot_info/map/user ELF
   缓冲区设为只读 NX。GOP framebuffer 单独映射为 RW/NX/UC。
@@ -30,12 +30,9 @@ kernel_entry 已使用内核自己的 32 KiB 栈，但在完成上述初始化�
 映射；本原型并未支持任意 UEFI 页表布局。当前不回收任何固件分配，boot_info
 中的 inherited_rsp/cr3 只是交接观测值，不表示它们仍是运行时栈和页表。
 
-ACPI RSDP 是未验证指针，未解析 ACPI。GOP framebuffer 在驱动重新配置 GPU 后
-不保证有效。UART 只实现 QEMU COM1。诊断代码仍暂复用 `efi/src` 的 freestanding
-实现，内核不调用任何 EFI 服务或库。
+[CPU 拓扑发现](cpu/cpu_topology.cpp) 读取引导映射与 ACPI 表。[AP 启动](cpu/ap.cpp) 管理上线过程，[HV 的 SMP 适配](hv_host_smp.cpp) 派发驻核操作。物理 VMX 会话、VP 与 EPT 的所有权见 [HV 类图](../hvpp/docs/hv-classes.md)。
 
-尚无 VMX、VMCS/EPT、SMP、调度器、进程故障恢复、Windows 引导或完整管理界面。
-当前内核固定 64 MiB，无重定位，所有验证为 QEMU TCG，不是硬件虚拟化验证。
+内核跨度与 SMP、Windows 构建选项有关，见 [运行时配置](../cmake/uefi_runtime.cmake)。TCG 启动、KVM Guest 运行和物理硬件验证分别记录。
 
 ## 验证
 

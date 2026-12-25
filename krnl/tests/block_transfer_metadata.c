@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../virtio_blk/ata_identify.h"
-#include "../virtio_blk/usb_transfer_contract.h"
+#include "../devices/virtio_blk/ata_identify.h"
+#include "../devices/virtio_blk/usb_transfer_contract.h"
 
 int main(void) {
     /* Accepted native and 512e identify forms, plus the published legacy

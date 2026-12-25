@@ -78,7 +78,7 @@ boot/tests/policy.sh
 boot/tests/kernel_elf.sh "$PWD/efi/build/cmake/esp/syle/krnl.elf"
 # ELF 加载器宿主测试
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
-  krnl/user_elf.c krnl/tests/user_elf.c -o /tmp/syle-elf-test
+  krnl/boot/user_elf.c krnl/tests/user_elf.c -o /tmp/syle-elf-test
 ASAN_OPTIONS=detect_leaks=0 /tmp/syle-elf-test efi/build/cmake/esp/syle/mgmt.elf
 # 以下在 efi/ 中、source scripts/cloud-env.sh 后执行
 python3 tests/boot_chain.py

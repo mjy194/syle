@@ -11,7 +11,7 @@ build/md-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(MD_DEFS) -c $< -o $@
 build/md-linux_guest_startup.o: ../hv/linux_guest_startup.c mg-check-inputs | build
 	$(CC) $(KFLAGS) $(MD_DEFS) -DMG_FIXED_INPUTS_VERIFIED -c $< -o $@
-build/md-main.o: ../krnl/main.cpp | build
+build/md-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(MD_DEFS) -c $< -o $@
 build/md-exceptions-asm.o: ../hvpp/hv/native/host_fault.S | build
 	$(CC) -g -fno-pie $(MD_DEFS) -c $< -o $@

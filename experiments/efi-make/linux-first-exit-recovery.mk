@@ -9,7 +9,7 @@ build/lr-%.o: ../krnl/%.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-%.o: ../hv/%.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
-build/lr-main.o: ../krnl/main.cpp | build
+build/lr-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(LR_DEFS) -c $< -o $@
 build/lr-exceptions.o: ../krnl/arch/x86_64/exceptions.c | build
 	$(CC) $(KFLAGS) $(LR_DEFS) -c $< -o $@
@@ -38,7 +38,7 @@ build/lr-inputs.o: lr-check-inputs
 
 # Separate bounded CR-only image; retained first-exit runner is untouched.
 LC_DEFS = -DLINUX_CR_RECOVERY -DLINUX_GUEST_PROBE -DSMOKE_TEST
-build/lc-main.o: ../krnl/main.cpp | build
+build/lc-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(LC_DEFS) -c $< -o $@
 build/lc-runner.o: ../hv/linux_cr_recovery.c | build
 	$(CC) $(KFLAGS) $(LC_DEFS) -c $< -o $@
@@ -52,7 +52,7 @@ linux-cr-recovery: build/linux-cr-recovery-esp/EFI/BOOT/BOOTX64.EFI build/linux-
 
 # Strict fixed-image compressed-phase PF injection; separate diagnostic target.
 LP_DEFS = -DLINUX_PF_RECOVERY -DLINUX_GUEST_PROBE -DSMOKE_TEST
-build/lp-main.o: ../krnl/main.cpp | build
+build/lp-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) $(LP_DEFS) -c $< -o $@
 build/lp-runner.o: ../hv/linux_pf_recovery.c | build
 	$(CC) $(KFLAGS) $(LP_DEFS) -c $< -o $@
@@ -186,7 +186,7 @@ build/linux-uart-host-only-esp/EFI/BOOT/BOOTX64.EFI: build/linux-first-exit-reco
 linux-uart-host-only: build/linux-uart-host-only-esp/EFI/BOOT/BOOTX64.EFI build/linux-uart-host-only-esp/syle/krnl.elf
 
 # Shared VMX machinery, independent of the Guest loader.
-build/lr-vmx_host.o: ../hvpp/hv/vmx/pcpu.cpp | build
+build/lr-vmx_host.o: ../hvpp/hv/vmx/session.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@
 build/lr-linux_vcpu_host.o: ../hvpp/boot/linux.cpp | build
 	$(CXX) $(filter-out -std=c11,$(KFLAGS)) -std=c++20 -fno-exceptions -fno-rtti $(LR_DEFS) -c $< -o $@

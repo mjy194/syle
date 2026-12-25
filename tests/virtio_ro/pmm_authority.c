@@ -1,5 +1,5 @@
 #include "pmm_authority.h"
-/* Host build renames memory.c's free entry point. Only this translation unit
+/* Host build renames memory.cpp's free entry point. Only this translation unit
  * may call it. Production adoption must hide raw symbol inside PMM source. */
 extern int pmm_raw_free_page(uint64_t);
 static struct vlm authority;

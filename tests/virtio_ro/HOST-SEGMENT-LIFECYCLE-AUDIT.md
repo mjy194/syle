@@ -11,7 +11,7 @@
    source lifecycle observation, not a write-protected table guarantee.
 3. The managed wrapper enters its host context before session operations.
    The host_context service normalizes the Ring3 root and null SS;
-   krnl/host_context.c switches the already-owned root/selectors. A gate
+   krnl/io/host_context.c switches the already-owned root/selectors. A gate
    requiring SS16 belongs INSIDE that context, not arbitrary syscall entry.
 4. `linux_vcpu_backend.capture` uses SGDT/SIDT/STR and reads current GDT
    descriptors. It validates CS/SS code/data form and busy TSS base/limit.

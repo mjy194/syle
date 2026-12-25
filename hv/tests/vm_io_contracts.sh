@@ -49,7 +49,7 @@ $CXX $CXXFLAGS $INCS \
     "$root/hvpp/vm/devices/pci_pt_mapping.cpp" \
     "$root/hvpp/vm/devices/acpi_tables.cpp" \
     "$root/hvpp/hv/hv.cpp" \
-    "$root/hvpp/hv/hvmem.cpp" \
+    "$root/hvpp/hv/domain.cpp" "$root/hvpp/hv/slat.cpp" \
     "$root/hvpp/hv/hvdev.cpp" \
     -o "$tmp/vcpu_io_normal"
 "$tmp/vcpu_io_normal"

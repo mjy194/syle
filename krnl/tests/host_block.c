@@ -2,10 +2,13 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../virtio_blk/xhci_bot.h"
-#include "../virtio_blk/ata_pio.h"
-#include "../memory.h"
+#include "../devices/virtio_blk/xhci_bot.h"
+#include "../devices/virtio_blk/ata_pio.h"
+#include "../mem/memory.h"
 #include "../../include/syle/host_log.h"
+#ifdef __cplusplus
+#include "../../include/krnl/mem.hpp"
+#endif
 static unsigned checkpoints,failure_checkpoints,failure_reports;
 static bool checkpoint_ok;
 static bool controller_ready;

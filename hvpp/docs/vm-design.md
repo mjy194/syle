@@ -1,6 +1,6 @@
 # Syle VM 层（`hvpp/vm/`）详细设计与收口规范
 
-> 本文以 `hv_refactor` 的 `8656aa87` 为历史基线。Nested 归属已按 `433c9382` 更新，文件台账和编译门禁反映本轮 VM 清理后的工作树。
+> 本文以 `hv_refactor` 的 `8656aa87` 为历史基线。当前调用关系见 [类图](hv-classes.md)。第 4 节的清理台账保留当时的引用与退役记录。
 > 设计目标、编译结果、生产调用链、故障注入覆盖和真实硬件验证分别记录。
 
 ## 1. VM 层的六个职责域
@@ -8,8 +8,8 @@
 `hvpp/vm/` 负责来宾执行语义。VMM 管理生命周期，HV 管理硬件执行。VM 层按以下六个职责域组织。
 
 1. **`syle::vm`（`vm.{hpp,cpp}`）**：纯 Guest 执行容器，持有各子域实例与固定容量 `vcpu[]` 槽位，负责在 VMM 准入范围内推进执行轮次与 exit 总派发；不拥有 VMM 电源状态机。
-2. **`syle::vcpu`** 通过 `hvcpu` 执行一轮来宾代码，处理寄存器提交、中断注入和退出分派。`scheduler` 负责轮次调度。
-3. **`syle::vmem`** 维护 GPA 区域和访问权限，通过 `hvm::memory_view` 操作映射。`guest_access` 负责来宾地址访问。
+2. **`syle::vcpu`** 通过 `syle::vp` 执行一轮来宾代码，处理寄存器提交、中断注入和退出分派。`vm` 通过 `scheduler` 选择目标并路由 INIT/SIPI。目标 `vcpu` 保存待处理的 SIPI 向量，在获得执行准入后安装。
+3. **`syle::vmem`** 维护 GPA 区域和访问权限，通过 `domain::slat_view` 操作映射。`guest_access` 负责来宾地址访问。
 4. **`syle::bus` + `vdev`（`vm/bus.{hpp,cpp}` + `vm/devices/`）**：非拥有型 PIO / MMIO / PCI 配置空间路由器、统一 `dev_ops` 契约与虚拟设备模型。
 5. **`syle::vclock`（`vm/vclock.{hpp,cpp}`）**：独立虚拟时钟域（Guest TSC/时间源偏移与暂停/恢复）。
 6. **`syle::virq`（`vm/irq/`）**：独立虚拟中断控制域（`virq`、`vlapic`、`vtimer`）。
@@ -22,18 +22,19 @@
 
 | 边界 | `hvpp/vm/` 侧职责与读写权 | `hvpp/hv/` / `vmm` / `krnl` 侧职责与读写权 | 失败后所有权与重试归属 |
 | :--- | :--- | :--- | :--- |
-| **Guest `vmem` vs 物理 backing / Stage-2** | `vmem` 管理 GPA region 登记表与访问权限，经 `hvm::memory_view` 操作 Stage-2 映射并经 `phys_to_virt` 访问已映射页；不持有物理页池或 EPT 根所有权。 | `vmm::memmgr` 与 `krnl/hv_host_mem.cpp` 拥有物理页池与 `guest_page_spans`；`hvmem` 拥有 Stage-2 根生命周期。 | 见 §3.2：`vmem` 保留失败登记槽位直至 `try_close()`/`close_regions()` 成功；`krnl` 持有 `hvmem_held` 直至 Stage-2 统一关闭/释放；`vmm::memmgr` + `krnl` 持有隔离 RAM grant 与 span 直至 `reap(1u)` 确认归零。 |
+| **Guest `vmem` vs 物理 backing / Stage-2** | `vmem` 管理 GPA region 登记表与访问权限，经 `domain::slat_view` 操作 Stage-2 映射并经 `phys_to_virt` 访问已映射页；不持有物理页池或 EPT 根所有权。 | `vmm::memmgr` 与 `krnl/hv_host_mem.cpp` 拥有物理页池与 `guest_page_spans`；`domain::slat` 拥有 Stage-2 根生命周期。 | 见 §3.2：`vmem` 保留失败登记槽位直至 `try_close()`/`close_regions()` 成功；`krnl` 持有 `slat_held` 直至 Stage-2 统一关闭/释放；`vmm::memmgr` + `krnl` 持有隔离 RAM grant 与 span 直至 `reap(1u)` 确认归零。 |
 | **Guest `bus`/`vdev` vs 物理 PCI / DMA** | `bus` 为非拥有型路由器；`pci_pt_mapping` 仅做纯 BAR/MSI-X 表洞区间计算；`pt_device` 仅维护 Guest 可见配置/BAR 解码与 `guest_msix[]` 影子表，**严禁持有或解引用宿主 MMIO 指针**。 | `vmm::devmgr` 负责准入与槽位仲裁；`hvdev` 与 `krnl/hv_host_pci_vtd.cpp` 拥有物理设备 probe（BAR 仅在探测期局部保存恢复）、VT-d DMA、物理 MSI-X 表及撤销快照字段（`Command`、受控 MSI 字段、`msix_ctl`、`PMCSR`）的保存恢复与撤销。 | Phase 1 物理 DMA/PCI 回滚失败由 `krnl`/`hvdev` 保留物理所有权并阻断 Phase 2/3；Phase 3 `bus::try_close_all()`/`host_block_close()` 失败会标记整体 teardown 失败并保留未关闭设备供重试，但不阻止独立资源（`vmem` / Stage-2 / RAM grant）继续清理；多步注册失败由注册调用方逆序回滚。 |
-| **嵌套 VMX** | 软件 vCPU 通过 `nested_sink` 查询来宾可见的 VMX 能力。 | `vmx::vcpu` 执行嵌套指令并处理 L2 退出。`krnl/hv_host_nested.cpp` 注入平台服务并持有 VMCS02 背页。 | Phase 2 逐核排空活动 L2、清除 VMCS02 并销毁硬件 CPU，遇失败即停。Phase 3 单独释放背页，失败记录留待重试。 |
+| **嵌套 VMX** | 软件 vCPU 通过 `nested_sink` 查询来宾可见的 VMX 能力。 | `vmx::vp` 执行嵌套指令并处理 L2 退出。`krnl/hv_host_nested.cpp` 注入平台服务并持有 VMCS02 背页。 | Phase 2 逐核排空活动 L2、清除 VMCS02 并销毁硬件 CPU，遇失败即停。Phase 3 单独释放背页，失败记录留待重试。 |
 
 ### 2.2 静态依赖与编译门禁
 - VM 通过 `include/hv/` 下的公开 HV 接口向下调用。`hv/tests/arch_closure.sh` 检查直接和传递依赖，禁止引入 `hvpp/hv/` 私有实现、`hvpp/vmm*`、`hvpp/mach/` 或 `krnl/`。
-- 脚本从 `hvpp/CMakeLists.txt` 提取 **18 个 VM 生产编译单元**，执行 `-MM` 依赖检查和 freestanding `-O2` 编译，并检查静态构造和 C++ 运行时符号。**19 个冻结头**中，4 个同时按 C11 和 C++20 检查，另 15 个按 C++20 检查。脚本还单独验证 `krnl/hv_host_runtime.hpp` 能使用相关接口。
+- 脚本从 `hvpp/CMakeLists.txt` 提取 **19 个 VM 生产编译单元**，执行 `-MM` 依赖检查和 freestanding `-O2` 编译，并检查静态构造和 C++ 运行时符号。**20 个冻结头**中，4 个同时按 C11 和 C++20 检查，另 16 个按 C++20 检查。脚本还单独验证 `krnl/hv_host_runtime.hpp` 能使用相关接口。
 - 生产源码禁止引用来宾 OS 宏。Windows 配置仍由 `cmake/uefi_runtime.cmake` 经 `syle_machine` 向 `syle_hv` 注入 `SYLE_WINDOWS_GUEST`，构建参数需另行核验。
 
 ## 3. 失败/回滚/重试状态机（现状事实与目标态）
 
 ### 3.1 非拥有型总线与注册回滚（`bus.hpp`、`bus.cpp`）
+- **PC 固件注销顺序**。在 [内核拆除](../../krnl/hv_host_mach.cpp) 中，先调用 [pc_firmware::unregister_from](../vm/devices/pc_firmware.cpp) 解除 PIO 和 MMIO 路由，再关闭总线并复位固件。仅清空总线会使固件保留原有注册位，阻止下一次创建。
 - **多步注册回滚归属**：`bus` 不拥有设备对象；调用方连续调用 `register_pio`/`register_mmio`/`register_pci`/`register_device` 若中途失败，由**调用方**负责按逆序调用 `unregister_*` 回滚已登记条目。
 - **`bus::try_close_all()` 失败与重试**：逐个调用生命周期设备的 `try_close()`；失败设备**连同其已登记路由一起保留**在 `bus` 中，成功设备立刻清掉其路由；仅当 `all_ok == true` 时清空仅路由条目。由上层 `krnl_bridge_release_all` Phase 3 重试，直至 `all_ok` 且活跃设备/路由数归零后槽位可满额复用。
 
@@ -44,7 +45,7 @@
 - **分支清理与回收确认（`krnl_bridge_release_all`）**：
   - 若 `mem->failed()` **已锁存**，清理路径**不重放普通 `unmap`**，直接调用 `mem->try_close()`（`close_regions()`），成功后再清 `fw_mapped`/`high_mapped`/`low_mapped`；
   - 若 `mem->failed()` **未锁存**（健康态），才逐段调用 `mem->unmap(...)`，全部卸载后再 `mem->try_close()`；
-  - 仅当 `_mmu.try_close()` 返回 `true` 时清空全部 `_regions[]` 并复位 `_region_failed = false`。随后依次确认 `detach_memory`、Stage-2 `hvmem` 统一 `revoke_mmu -> close_managed -> release_managed`（`!hvmem_held && !hvmem_ready`），最后执行 RAM grant `try_free` + `reap(1u)` 并确认无 retained/活动句柄，槽位与物理页方可满额复用。
+  - 仅当 `_mmu.try_close()` 返回 `true` 时清空全部 `_regions[]` 并复位 `_region_failed = false`。随后依次确认 `detach_memory`、Stage-2 `domain::slat` 统一 `revoke_mmu -> close_managed -> release_managed`（`!slat_held && !slat_ready`），最后执行 RAM grant `try_free` + `reap(1u)` 并确认无 retained/活动句柄，槽位与物理页方可满额复用。
 
 ### 3.3 `pio_retire` 与生产 I/O 提交边界（M2 待验收）
 - **三态 `io_status` 与 fail-closed 契约（`hvpp/vm/devices/dev_ops.hpp`、`hvpp/vm/bus.{hpp,cpp}`）**：
@@ -64,12 +65,12 @@
 ### 3.5 嵌套 VMX 的执行边界
 
 - **VM** 通过 `vcpu::nested_sink` 接收能力查询回调，处理来宾可见的 CPUID 和 MSR。`hv/tests/arch_closure.sh` 禁止恢复旧的 `vm/nested/orchestrator.{hpp,cpp}`。
-- **HV** 在 `hv/vmx/vcpu_nested.cpp` 中实现嵌套执行。`vmx::vcpu::nested_ctx` 保存 VMCS12、VMCS02 记账、EPT02 缓存和定时器状态。外层 `vmx::vcpu` 分派 L1 指令、编程 VMCS02、捕获并处理 L2 退出。已消费的退出以 `exit_reason::none` 返回 VM。详见 [VMX 所有权说明](vmx-ownership.md)。
+- **HV** 在 [vp_nested.cpp](../hv/vmx/vp_nested.cpp) 中实现嵌套执行。`vmx::vp::nested_ctx` 保存 VMCS12、VMCS02 记账、EPT02 缓存和定时器状态。外层 `vmx::vp` 分派 L1 指令、编程 VMCS02、捕获并处理 L2 退出。已消费的退出以 `exit_reason::none` 返回 VM。详见 [VMX 所有权说明](vmx-ownership.md)。
 - **内核** 通过 `vmx::backend::attach_nested` 注入时钟、来宾内存和 VMCS02 背页分配回调。`krnl_bridge_release_all` 先完成逐核清理，随后才调用 `krnl_nested_release_all_l2_vmcs` 释放背页。
 
 ## 4. `hvpp/vm/` 文件归属与退役台账
 
-台账保留基线的 116 个路径，补录后续新增路径（含 `vm_host_ops.hpp`）。当前 `hvpp/vm/` 目录仅保留 **48 个活跃核心文件**（含 **18 个** `hvpp/CMakeLists.txt` VM 生产 TU）。引用栏列举构建入口和调用方，历史快照 `experiments/` 不计入活跃引用。
+台账保留基线的 116 个路径，补录后续新增路径（含 `vm_host_ops.hpp`）。清理当时 `hvpp/vm/` 目录保留 **48 个活跃核心文件**（含 **18 个** `hvpp/CMakeLists.txt` VM 生产 TU）。引用栏列举构建入口和调用方，历史快照 `experiments/` 不计入活跃引用。
 
 - 基线之后先后退役了 M1 的 25 个文件、M2 的 `devices/pio_adapters.h` 和 VM 层的两个 Nested 编排文件，新增 `devices/pt_bar_routes.hpp`。本轮清理前共 89 个文件。
 - 本轮清除了全部无生产调用的早期遗留独立测试模型、无实现的空壳头（`vcpu/exc_unit.hpp`、`vcpu/idle_pol.hpp`）及碎头（`external_irq.{h,cpp}`、`guest_wait.{h,cpp}`、`vcpu/events.{h,cpp}`、`vcpu/cpu_commit.h`、`vcpu/microcode_model.h`、`devices/pic/*`、`devices/pit/*`、`devices/isa_bus.{h,cpp}`、`devices/virtio_blk/rw_blk.{h,cpp}`、`devices/port80.h`、`devices/pci_pt_access.h`、`devices/pci_serial.h` 等），全部旧路径均已纳入 `hv/tests/arch_closure.sh` 禁止恢复。
@@ -139,7 +140,7 @@
 | `irq/vlapic.hpp` | 无 | `hvpp/vm/irq/virq.hpp`, `hvpp/vm/irq/vlapic.cpp`, 等3处 | `hvpp/tests/irq_subsystem.cpp` | **保留核心**：独立职责域 syle::virq（LAPIC/IOAPIC/Timer） | M3 |
 | `irq/vtimer.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh`, `krnl/tests/guest_control.sh`, `krnl/tests/host_console.sh` | **保留核心**：独立职责域 syle::virq（LAPIC/IOAPIC/Timer） | M3 |
 | `irq/vtimer.hpp` | 无 | `hvpp/vm/irq/virq.hpp`, `hvpp/vm/irq/vtimer.cpp`, 等3处 | `hvpp/tests/irq_subsystem.cpp` | **保留核心**：独立职责域 syle::virq（LAPIC/IOAPIC/Timer） | M3 |
-| `nested/orchestrator.cpp` | 无 | 无 | 无 | **已退役**，嵌套执行由 `hvpp/hv/vmx/vcpu_nested.cpp` 实现，见 §3.5 | 已完成 |
+| `nested/orchestrator.cpp` | 无 | 无 | 无 | **已退役**，嵌套执行由 `hvpp/hv/vmx/vp_nested.cpp` 实现，见 §3.5 | 已完成 |
 | `nested/orchestrator.hpp` | 无 | 无 | 无 | **已退役**，已移出冻结头清单，`arch_closure.sh` 禁止恢复 | 已完成 |
 | `vmem/guest_access.cpp` | `hvpp/CMakeLists.txt` | 无 | `hv/tests/arch_closure.sh` | **保留核心**：syle::vmem 域核心文件 | M1 |
 | `vmem/guest_access.hpp` | 无 | `krnl/hv_host_runtime.hpp`, `hvpp/vm/vmem/guest_access.cpp` | 无 | **保留核心**：syle::vmem 域核心文件 | M1 |
@@ -223,9 +224,9 @@
 ## 5. 冻结接口与分阶段验收标准
 
 ### 当前冻结清单
-- **公开与内核兼容头冻结清单（19 个冻结头：4 个 C11/C++20 + 15 个 C++20）**：
+- **公开与内核兼容头冻结清单（20 个冻结头，4 个 C11/C++20 + 16 个 C++20）**：
   - 核心域公开头（13 个）：`vm.hpp`, `vm_host_ops.hpp`, `vm_profile.hpp`, `vcpu/vcpu.hpp`, `vmem/vmem.hpp`, `vmem/guest_access.hpp`, `bus.hpp`, `vclock.hpp`, `irq/virq.hpp`, `irq/vlapic.hpp`, `irq/vtimer.hpp`, `devices/dev_ops.hpp`, `devices/pio_retire.hpp`。
-  - `krnl/hv_host_runtime.hpp` 现用设备头（6 个）：`devices/acpi_tables.h`, `devices/firmware_fwcfg.h`, `devices/fw_devs.hpp`, `devices/pt_device.hpp`, `devices/uart/model.h`, `devices/virtio_blk/transport.h`。
+  - `krnl/hv_host_runtime.hpp` 现用设备头（7 个）包括 `devices/pc_firmware.hpp`、`devices/acpi_tables.h`, `devices/firmware_fwcfg.h`, `devices/fw_devs.hpp`, `devices/pt_device.hpp`, `devices/uart/model.h`, `devices/virtio_blk/transport.h`。
   - 过渡测试兼容头：凡 §4 中仍存在 `krnl/tests/`、`tests/virtio_ro/`、`hvpp/tests/` 引用的活跃头，在对应里程碑完成测试迁移前保持兼容。
 
 ### 分阶段里程碑（每阶段独立合入 `hv_refactor`）

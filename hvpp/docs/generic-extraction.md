@@ -1,5 +1,7 @@
 # 从旧固件运行器抽取通用 HV 能力
 
+> 历史迁移记录。下文的源码路径、类型和测试结论对应当时的实现。现行代码见 [HV 类图](hv-classes.md) 与 [VM 设计](vm-design.md)。
+
 后续更新：四级 EPT 管理与 `vmem/mem_region` 已实现，旧固件建表调用已迁入共用实现，
 见 [VM 内存区域与 EPT](ept-regions.md)。vCPU 状态迁移进展见 [vCPU 状态管理](vcpu-state.md)。下文“本次提取”的叶项范围描述对应前一轮提取记录。
 

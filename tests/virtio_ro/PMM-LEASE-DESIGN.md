@@ -1,6 +1,6 @@
 # Concrete PMM owner/lease interface experiment
 
-Status: optional **host-only** link against the repository's real `krnl/memory.c`,
+Status: optional **host-only** link against the repository's real `krnl/mem/memory.c`,
 not a native safety feature. No existing kernel source or default build is edited.
 This advances beyond caller-created owner labels but does not close all DMA gates.
 

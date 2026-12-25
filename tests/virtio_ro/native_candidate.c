@@ -3,23 +3,14 @@
 #ifndef VLM_SLOTS
 #define VLM_SLOTS (32768u+67u+2u)
 #endif
-#define pmm_init pmm_raw_init
-#define pmm_alloc_page pmm_raw_alloc_page
-#define pmm_alloc_page_below pmm_raw_alloc_page_below
-#define pmm_alloc_page_above pmm_raw_alloc_page_above
-#define pmm_free_page pmm_raw_free_page
-#define pmm_address_limit pmm_raw_address_limit
-#define pmm_get_stats pmm_raw_get_stats
-#include "../../krnl/memory.c"
-#undef pmm_init
-#undef pmm_alloc_page
-#undef pmm_alloc_page_below
-#undef pmm_alloc_page_above
-#undef pmm_free_page
-#undef pmm_address_limit
-#undef pmm_get_stats
 #include "native_candidate.h"
-uint64_t pmm_alloc_page(void);
+int pmm_raw_init(const struct syle_boot_info *);
+uint64_t pmm_raw_alloc_page(void);
+uint64_t pmm_raw_alloc_page_below(uint64_t);
+uint64_t pmm_raw_alloc_page_above(uint64_t);
+uint64_t pmm_raw_address_limit(void);
+struct pmm_stats pmm_raw_get_stats(void);
+static bool ready;
 #include "lease_model.c"
 #define pmm_free_page pmm_owned_internal_free
 #include "pmm_authority.c"
@@ -41,7 +32,11 @@ static bool guard(void){
  (void)hi;return (lo&(1u<<8))!=0;
 }
 #endif
-int pmm_init(const struct syle_boot_info *b){return guard()?pmm_raw_init(b):0;}
+bool pmm_owned_guard(void){return guard();}
+int pmm_init(const struct syle_boot_info *b){
+ if(!guard()||!pmm_raw_init(b))return 0;
+ ready=true;return 1;
+}
 uint64_t pmm_alloc_page(void){return guard()?pmm_raw_alloc_page():0;}
 uint64_t pmm_alloc_page_below(uint64_t n){return guard()?pmm_raw_alloc_page_below(n):0;}
 uint64_t pmm_alloc_page_above(uint64_t n){return guard()?pmm_raw_alloc_page_above(n):0;}

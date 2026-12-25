@@ -1,5 +1,7 @@
 # HVM / HVCPU phase 1 interim on published M2
 
+> Historical review candidate. See the [current class diagram](hv-classes.md) for the domain and VP interfaces in use today.
+
 This isolated review candidate derives from the HVM v6 consolidation and
 targets hv_refactor `fe3993fd36d1ad9ede7067a1992b2c936b514e4d` (tree
 `7118a9dede6b090eeb665f552e953db466d23868`). It does not replace

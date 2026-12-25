@@ -1,3 +1,4 @@
+#include "../include/krnl/mem.hpp"
 #include "hv_host_runtime.hpp"
 
 #ifdef SYLE_KERNEL
@@ -5,7 +6,7 @@ namespace syle::mach::detail_rt {
 
     namespace {
         void *krnl_phys_to_virt(uint64_t hpa) noexcept {
-            return paging_phys_to_virt(hpa);
+            return krnl::mem::ref().view(hpa).get();
         }
     }  // namespace
 
@@ -98,18 +99,18 @@ namespace syle::mach::detail_rt {
             if (!found)
                 return false;
             for (size_t i = 0; i < pages; ++i) {
-                const uint64_t pa = pmm_alloc_page();
-                void *va = pa ? paging_phys_to_virt(pa) : nullptr;
+                const uint64_t pa = krnl::mem::ref().alloc();
+                const auto va = pa ? krnl::mem::ref().view(pa) : krnl::ptr<std::byte>{};
                 if (!pa || !va) {
                     if (pa)
-                        (void)pmm_free_page(pa);
+                        (void)krnl::mem::ref().release(pa);
                     for (size_t j = 0; j < i; ++j) {
-                        (void)pmm_free_page(g_rt.guest_pages[base + j]);
+                        (void)krnl::mem::ref().release(g_rt.guest_pages[base + j]);
                         g_rt.guest_pages[base + j] = 0;
                     }
                     return false;
                 }
-                zero_page(va);
+                zero_page(va.get());
                 g_rt.guest_pages[base + i] = pa;
             }
             for (size_t i = g_rt.guest_page_span_count; i > insert_idx; --i)
@@ -126,15 +127,14 @@ namespace syle::mach::detail_rt {
             if (!ext.pages || !ext.size || (ext.size & 4095u) != 0)
                 return free_rc::ok;
             const size_t pages = static_cast<size_t>(ext.size / 4096u);
-            const bool owned_slice = ext.pages >= g_rt.guest_pages &&
-                                     pages <= kMaxGuestPages &&
+            const bool owned_slice = ext.pages >= g_rt.guest_pages && pages <= kMaxGuestPages &&
                                      static_cast<size_t>(ext.pages - g_rt.guest_pages) <= kMaxGuestPages - pages;
             const size_t base = owned_slice ? static_cast<size_t>(ext.pages - g_rt.guest_pages) : 0u;
             bool all_freed = true;
             for (size_t i = 0; i < pages; ++i) {
                 const uint64_t pa = owned_slice ? g_rt.guest_pages[base + i] : ext.pages[i];
                 if (pa) {
-                    if (pmm_free_page(pa)) {
+                    if (krnl::mem::ref().release(pa)) {
                         if (owned_slice)
                             g_rt.guest_pages[base + i] = 0;
                     } else {
@@ -152,36 +152,35 @@ namespace syle::mach::detail_rt {
                         break;
                     }
                 }
-                g_rt.guest_pages_used =
-                    (g_rt.guest_page_span_count > 0u)
-                        ? (g_rt.guest_page_spans[g_rt.guest_page_span_count - 1u].base +
-                           g_rt.guest_page_spans[g_rt.guest_page_span_count - 1u].pages)
-                        : 0u;
+                g_rt.guest_pages_used = (g_rt.guest_page_span_count > 0u)
+                                            ? (g_rt.guest_page_spans[g_rt.guest_page_span_count - 1u].base +
+                                               g_rt.guest_page_spans[g_rt.guest_page_span_count - 1u].pages)
+                                            : 0u;
             }
             return all_freed ? free_rc::ok : free_rc::retry;
         }
 
         constexpr mem_backend_ops kKernelMemOps{krnl_mem_alloc, krnl_mem_try_free};
 
-        /* ---- stage2_table_ops / stage2_control_ops for managed hvmem ---- */
+        /* ---- stage2_table_ops / stage2_control_ops for managed slat ---- */
         uint64_t krnl_ept_alloc(void *, unsigned, uint64_t) noexcept {
             if (g_rt.ept_pages_used >= kMaxEptPages)
                 return 0;
-            const uint64_t pa = pmm_alloc_page();
+            const uint64_t pa = krnl::mem::ref().alloc();
             if (!pa)
                 return 0;
-            void *va = paging_phys_to_virt(pa);
+            const auto va = krnl::mem::ref().view(pa);
             if (!va) {
-                (void)pmm_free_page(pa);
+                (void)krnl::mem::ref().release(pa);
                 return 0;
             }
-            zero_page(va);
+            zero_page(va.get());
             g_rt.ept_pages[g_rt.ept_pages_used++] = pa;
             return pa;
         }
 
         uint64_t *krnl_ept_map(void *, uint64_t pa) noexcept {
-            return static_cast<uint64_t *>(paging_phys_to_virt(pa));
+            return reinterpret_cast<uint64_t *>(krnl::mem::ref().view(pa).get());
         }
 
         bool krnl_ept_owns(void *, uint64_t pa) noexcept {
@@ -192,17 +191,23 @@ namespace syle::mach::detail_rt {
             return false;
         }
 
-        bool krnl_ept_quiescent(void *) noexcept { return !g_rt.running; }
+        bool krnl_ept_quiescent(void *) noexcept {
+            return !g_rt.running;
+        }
+
         bool krnl_ept_invalidate(void *, uint64_t root_token) noexcept {
             return krnl_broadcast_invept(nullptr, 1u, root_token);
         }
-        bool krnl_ept_detached(void *) noexcept { return g_rt.hwcpu_count == 0u && g_rt.vcpu_count == 0u; }
+
+        bool krnl_ept_detached(void *) noexcept {
+            return g_rt.hwcpu_count == 0u && g_rt.vcpu_count == 0u;
+        }
 
         bool krnl_ept_release_tables(void *) noexcept {
             bool ok = true;
             for (size_t i = 0; i < g_rt.ept_pages_used; ++i) {
                 if (g_rt.ept_pages[i]) {
-                    if (pmm_free_page(g_rt.ept_pages[i]))
+                    if (krnl::mem::ref().release(g_rt.ept_pages[i]))
                         g_rt.ept_pages[i] = 0;
                     else
                         ok = false;
@@ -221,11 +226,7 @@ namespace syle::mach::detail_rt {
         };
 
         constexpr stage2_control_ops kKernelStage2Ctrl{
-            nullptr,
-            krnl_ept_quiescent,
-            krnl_ept_invalidate,
-            krnl_ept_detached,
-            krnl_ept_release_tables,
+            nullptr, krnl_ept_quiescent, krnl_ept_invalidate, krnl_ept_detached, krnl_ept_release_tables,
         };
 
         int krnl_mem_service_drain(void *) {
@@ -241,22 +242,33 @@ namespace syle::mach::detail_rt {
     }
 
     void krnl_mem_on_destroy(void *) noexcept {
-        if (g_hvm) {
+        if (g_domain) {
             // shutdown's final callback cannot report a failure: never drop a live owner.
-            if (g_hvm->close() != hv_status::ok)
+            if (g_domain->close() != hv_status::ok)
                 __builtin_trap();
-            g_hvm->~hvm();
-            g_hvm = nullptr;
+            g_domain->~domain();
+            g_domain = nullptr;
         }
-        g_rt.hvmem_held = false;
-        g_rt.hvmem_ready = false;
+        g_rt.slat_held = false;
+        g_rt.slat_ready = false;
         g_rt.mem_provider = nullptr;
     }
 
-    const mem_backend_ops &krnl_mem_backend_ops() noexcept { return kKernelMemOps; }
-    const stage2_table_ops &krnl_stage2_table_ops() noexcept { return kKernelStage2Tables; }
-    const stage2_control_ops &krnl_stage2_control_ops() noexcept { return kKernelStage2Ctrl; }
-    const hv_instance_service &krnl_mem_service() noexcept { return kKernelMemService; }
+    const mem_backend_ops &krnl_mem_backend_ops() noexcept {
+        return kKernelMemOps;
+    }
+
+    const stage2_table_ops &krnl_stage2_table_ops() noexcept {
+        return kKernelStage2Tables;
+    }
+
+    const stage2_control_ops &krnl_stage2_control_ops() noexcept {
+        return kKernelStage2Ctrl;
+    }
+
+    const hv_instance_service &krnl_mem_service() noexcept {
+        return kKernelMemService;
+    }
 
 }  // namespace syle::mach::detail_rt
 #endif

@@ -21,10 +21,10 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCTION = ["efi/src/console.c", "efi/src/console.h", "krnl/arch/x86_64/exceptions.h",
-              "krnl/runtime.c", "include/syle/boot.h", "include/syle/boot_validate.h"]
+              "krnl/io/runtime.c", "include/syle/boot.h", "include/syle/boot_validate.h"]
 CASES = {
     "console": ("efi/tests/console_memory.c", ["-fshort-wchar"], "efi/src/console.c"),
-    "uart": ("efi/tests/ms01_uart.c", ["-DSYLE_KERNEL"], "krnl/runtime.c"),
+    "uart": ("efi/tests/ms01_uart.c", ["-DSYLE_KERNEL"], "krnl/io/runtime.c"),
     "boot-info": ("krnl/tests/boot_info.c", [], "include/syle/boot_validate.h"),
 }
 # Hand-picked behavioral faults, not a random or exhaustive mutation score.
@@ -34,10 +34,10 @@ MUTATIONS = [
     ("console-stale-snapshot", "console", "efi/src/console.c", "boot_fb.valid = 0;", "boot_fb.valid = boot_fb.valid;"),
     ("console-tab-three-spaces", "console", "efi/src/console.c", "i < 4; ++i", "i < 3; ++i"),
     ("console-gop-reversed-format", "console", "efi/src/console.c", "PixelBlueGreenRedReserved8BitPerColor ? 1 : 0", "PixelBlueGreenRedReserved8BitPerColor ? 0 : 1"),
-    ("uart-corrupted-byte", "uart", "krnl/runtime.c", "out8(0x3f8, (uint8_t)c)", "out8(0x3f8, (uint8_t)(c ^ 1))"),
-    ("uart-wrong-newline", "uart", "krnl/runtime.c", "serial_putc('\\r');", "serial_putc('\\n');"),
-    ("uart-wrong-probe-divisor", "uart", "krnl/runtime.c", "out8(0x3f8, 1);", "out8(0x3f8, 2);"),
-    ("uart-wrong-hex-digits", "uart", "krnl/runtime.c", '"0123456789abcdef"', '"1023456789abcdef"'),
+    ("uart-corrupted-byte", "uart", "krnl/io/runtime.c", "out8(0x3f8, (uint8_t)c)", "out8(0x3f8, (uint8_t)(c ^ 1))"),
+    ("uart-wrong-newline", "uart", "krnl/io/runtime.c", "serial_putc('\\r');", "serial_putc('\\n');"),
+    ("uart-wrong-probe-divisor", "uart", "krnl/io/runtime.c", "out8(0x3f8, 1);", "out8(0x3f8, 2);"),
+    ("uart-wrong-hex-digits", "uart", "krnl/io/runtime.c", '"0123456789abcdef"', '"1023456789abcdef"'),
     ("abi-reject-minimum-stride", "boot-info", "include/syle/boot_validate.h", "b->descriptor_size < 40", "b->descriptor_size <= 40"),
     ("abi-reject-exact-containment", "boot-info", "include/syle/boot_validate.h", "inner.base - outer.base <= outer.size - inner.size", "inner.base - outer.base < outer.size - inner.size"),
     ("abi-accept-exited-two", "boot-info", "include/syle/boot_validate.h", "b->boot_services_exited != 1", "b->boot_services_exited == 0"),

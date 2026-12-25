@@ -16,19 +16,30 @@ run() {
 # Pure C++20 core architecture closure & freestanding contracts
 sh hv/tests/arch_closure.sh
 sh hv/tests/hv_core_design.sh
+sh hv/tests/hvm_scalar_io.sh
 sh hv/tests/vm_io_contracts.sh
 
 # Live kernel/host/device contracts
 sh krnl/tests/guest_control.sh
 sh krnl/tests/host_ap.sh
+sh krnl/tests/cpu_ap.sh
+sh krnl/tests/cpu_workers.sh
+sh krnl/tests/hv_host_lifetime.sh
+sh krnl/tests/memory_model.sh
+sh krnl/tests/memory_service.sh
+${CXX:-c++} -std=c++20 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    krnl/tests/hv_ap_request.cpp -o "$tmp/hv_ap_request"
+timeout 30 "$tmp/hv_ap_request"
 sh krnl/tests/host_block.sh
 sh krnl/tests/host_console.sh
 sh krnl/tests/host_dma.sh
 sh krnl/tests/host_i8042.sh
-sh krnl/tests/host_smp_boot.sh
-sh krnl/tests/host_smp_start.sh
 sh krnl/tests/host_smp_topology.sh
 sh krnl/tests/host_storage_devices.sh
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    krnl/tests/virtio_irq.cpp hvpp/vm/devices/virtio_blk/transport.cpp hvpp/vm/devices/virtio_blk/backend.cpp \
+    -o "$tmp/virtio_irq"
+"$tmp/virtio_irq"
 sh krnl/tests/host_uart_input.sh
 sh krnl/tests/managed_host_context.sh
 sh krnl/tests/pci_pt.sh

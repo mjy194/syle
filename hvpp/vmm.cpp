@@ -117,6 +117,10 @@ namespace syle {
         const auto result = disable_locked();
         if (result)
             return result;
+        // A registered drain service may need another authenticated REAP.
+        // Keep its manager and binding intact until the backend accepts shutdown.
+        if (_hv.shutdown_backend() != hv_status::ok)
+            return -SYLE_GUEST_EBUSY;
         uint64_t generation = _vm._state.generation;
         _vm._state = {};
         _vm._state.generation = generation;
@@ -128,9 +132,6 @@ namespace syle {
             __builtin_trap();
         if (hooks.on_destroy)
             hooks.on_destroy(hooks.context);
-        if (_hv.active_mems() != 0)
-            __builtin_trap();
-        _hv.shutdown_backend();
         _hv.reset();
         _phase = HV_INSTANCE_EMPTY;
         return 0;

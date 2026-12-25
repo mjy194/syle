@@ -163,7 +163,7 @@ int main(void){original_suite();review_no_selfmap=1;configure();owner.contexts_r
  for name,old,new in [('missing_idle','!nrc_idle(&typed_catalog,typed_catalog.identity)','(!nrc_idle(&typed_catalog,typed_catalog.identity)&&false)'),('missing_owner0_session','typed_runtime.owners[0].source_session.live||',''),('missing_owner1_session','typed_runtime.owners[1].source_session.live||','')]:
   assert retype.count(old)==1
   compile_run(out,name,retype_prefix+retype.replace(old,new)+retype_main,mutant=True)
- final_source=(ROOT/'krnl/smp_nested.inc').read_text()
+ final_source=(ROOT/'krnl/cpu/smp_nested.inc').read_text()
  # Keep complete production conditionals around the shared backing release.
  # Ending at the release statement can truncate a later profile's #else.
  start="#ifdef VMX_NESTED_ROOT_CATALOG_TEST\n    for(unsigned cpu=0;cpu<2;cpu++){"

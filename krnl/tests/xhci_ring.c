@@ -1,5 +1,5 @@
 #include <assert.h>
-#include "../virtio_blk/xhci_bot.c"
+#include "../devices/virtio_blk/xhci_bot.c"
 
 int main(void) {
     uint32_t caps[12] = {0};

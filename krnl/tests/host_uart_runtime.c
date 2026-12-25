@@ -1,11 +1,10 @@
-#define SYLE_DIAG_HOST_TEST
-#define SYLE_HOST_UART_INPUT
-#include "../runtime.c"
+#include "../io/host_uart_input.h"
 #include <assert.h>
 #include <stdio.h>
 static uint8_t status,byte;static unsigned reads,data_reads;
-uint8_t diag_test_in8(uint16_t port){reads++;if(port==0x3fd)return status;assert(port==0x3f8);data_reads++;return byte;}
-void diag_test_out8(uint16_t port,uint8_t b){(void)port;(void)b;assert(0);}
+static uint8_t read8(void *ctx,uint16_t port){(void)ctx;reads++;if(port==0x3fd)return status;assert(port==0x3f8);data_reads++;return byte;}
+static bool uart_present;
+static int host_console_recv(void){return host_uart_poll(uart_present,NULL,read8);}
 int main(void){
  uart_present=0;assert(host_console_recv()==-2&&!reads);
  uart_present=1;status=0x60;assert(host_console_recv()==-1&&reads==1&&!data_reads);

@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <hv/hv.hpp>
 #include <hv/hv_types.hpp>
-#include <hv/hvcpu.hpp>
+#include <hv/vp.hpp>
 
 #include "../../support/aperture_gate.hpp"
 #include "../mmu.hpp"
@@ -93,11 +93,11 @@ namespace syle::detail {
         { B::cpu_run(cpu, ex) } noexcept -> std::same_as<hv_status>;
     };
 
-    // HVM supplies fixed aligned storage; each backend proves its implementation fits.
-    inline constexpr size_t kHvmCpuBackingBytes = 2048u;
-    inline constexpr size_t kHvmCpuBackingAlign = 64u;
+    // The domain supplies fixed aligned storage; each backend proves its implementation fits.
+    inline constexpr size_t kDomainVpBackingBytes = 2048u;
+    inline constexpr size_t kDomainVpBackingAlign = 64u;
 
-    /* Internal Stage-2 MMU dispatch table owned by value per hv and hvmem instance. */
+    /* Internal Stage-2 MMU dispatch table owned by value per hv and slat instance. */
     struct mmu_dispatch {
             hv_status (*init)(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa,
                               uint64_t &root_token) noexcept {};
@@ -256,11 +256,11 @@ namespace syle::detail {
     template <hv_backend Backend>
     inline constexpr mmu_dispatch backend_mmu_dispatch = make_mmu_dispatch<Backend>();
 
-    /* Single shared template implementation of hvcpu state machine over any hv_backend. */
+    /* Single shared template implementation of vp state machine over any hv_backend. */
     template <hv_backend Backend>
-    class hvcpu_impl final : public hvcpu {
+    class vp_impl final : public vp {
         public:
-            hvcpu_impl() noexcept : hvcpu() {}
+            vp_impl() noexcept : vp() {}
 
             [[nodiscard]] hv_status init_backend(uint32_t id, uint64_t root_token, const host_ops &host) noexcept {
                 _vcpu_id = id;
@@ -804,7 +804,7 @@ namespace syle::detail {
                     !nested_l2_active())
                     st = observe_breakpoint(out_exit, bp_read);
                 // Publish a ticket before releasing the same lock that guards entry.
-                if (st == hv_status::ok && (report_io || domain())) {
+                if (st == hv_status::ok && (report_io || owner_domain())) {
                     st = prepare_pio(out_exit, nested_l2_active(), pio_source::typed, backend_pio_ops());
                 }
                 if (st == hv_status::host_dirty)
@@ -909,7 +909,7 @@ namespace syle::detail {
                                 return wst;
                             out.xcr0 = pending_xcr0;
                         }
-                        const_cast<hvcpu_impl *>(this)->clear_pending_native_xcr0();
+                        const_cast<vp_impl *>(this)->clear_pending_native_xcr0();
                     }
                     return hv_status::ok;
                 } else {
@@ -1014,7 +1014,12 @@ namespace syle {
         _caps = probed;
         if (probed.has_iommu)
             _iommu = &_host_ops.iommu;
-        _enable_pcpu = &Backend::enable_pcpu;
+        _enable_pcpu = [](uint32_t id, bool &retained) noexcept {
+            if constexpr (requires { Backend::enable_pcpu(id, retained); })
+                return Backend::enable_pcpu(id, retained);
+            else // Backends with atomic acquisition leave no resources on failure.
+                return Backend::enable_pcpu(id);
+        };
         _disable_pcpu = &Backend::disable_pcpu;
         _cpu_factory = &hv::make_cpu_impl<Backend>;
         _mmu_dispatch = &detail::backend_mmu_dispatch<Backend>;
@@ -1026,12 +1031,12 @@ namespace syle {
     template <class Backend>
     hv_status hv::make_cpu_impl(void *storage, uint32_t vcpu_id, uint64_t root_token, bool memory_valid,
                                 const host_ops &host) noexcept {
-        using Impl = detail::hvcpu_impl<Backend>;
-        static_assert(sizeof(Impl) <= detail::kHvmCpuBackingBytes, "HVM CPU backing too small for backend");
-        static_assert(alignof(Impl) <= detail::kHvmCpuBackingAlign, "HVM CPU backing alignment insufficient");
+        using Impl = detail::vp_impl<Backend>;
+        static_assert(sizeof(Impl) <= detail::kDomainVpBackingBytes, "domain VP backing too small for backend");
+        static_assert(alignof(Impl) <= detail::kDomainVpBackingAlign, "domain VP backing alignment insufficient");
 
         auto *impl = new (storage, detail::placement_tag{}) Impl();
-        if (static_cast<const void *>(static_cast<const hvcpu *>(impl)) != storage) {
+        if (static_cast<const void *>(static_cast<const vp *>(impl)) != storage) {
             impl->~Impl();
             return hv_status::hw_fault;
         }

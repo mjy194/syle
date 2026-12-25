@@ -1,10 +1,17 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../vtd_iommu.c"
+#include "../devices/vtd_iommu.cpp"
+#include "../mem/memory.cpp"
 
 static uint32_t registers[1024];
 static unsigned maps;
+namespace krnl::page {
+    svc &ref() noexcept { static svc s; return s; }
+    krnl::ptr<std::byte> svc::mmio(uint64_t pa, size_t bytes) const noexcept {
+        return krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(paging_map_mmio(pa, bytes)));
+    }
+}
 void *paging_map_mmio(uint64_t pa, size_t bytes){
  assert(pa==4096u&&bytes==4096u);++maps;return registers;
 }
