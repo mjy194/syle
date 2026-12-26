@@ -1,6 +1,9 @@
 #ifndef SYLE_GUEST_CONTROL_ABI_H
 #define SYLE_GUEST_CONTROL_ABI_H
 #include <stdint.h>
+#if defined(SYLE_VM_POOL) && !defined(SYLE_MULTI_VM)
+#define SYLE_MULTI_VM 1
+#endif
 /* int 0x80: rax=operation; rdi=handle (zero for create); rsi=argument.
  * No user pointers, host addresses, flags or arbitrary images are accepted.
  * Successful create returns a positive handle, status a state, console recv
@@ -19,6 +22,13 @@ enum syle_guest_call { SYLE_GUEST_CREATE=16, SYLE_GUEST_START,
      * REAP_SECONDARY(0, 0) drains only that slot. ROUND(primary, secondary)
      * requires both RUNNING. Errors take precedence over POWERED_OFF. */
     , SYLE_GUEST_CREATE_SECONDARY=26, SYLE_GUEST_REAP_SECONDARY=27, SYLE_GUEST_ROUND=28
+#ifdef SYLE_VM_POOL
+    /* C accepts BOOT_PROFILE or, with nested VMX, NESTED_BOOT_PROFILE.
+     * Neither B nor C accepts a vCPU count. ROUND_POOL(0, mask) steps
+     * exactly the RUNNING slots (A=1, B=2, C=4). Empty masks are invalid.
+     * Return values and error precedence match ROUND. */
+    , SYLE_GUEST_CREATE_TERTIARY=29, SYLE_GUEST_REAP_TERTIARY=30, SYLE_GUEST_ROUND_POOL=31
+#endif
 #endif
 };
 enum syle_guest_state { SYLE_GUEST_EMPTY=0, SYLE_GUEST_READY,

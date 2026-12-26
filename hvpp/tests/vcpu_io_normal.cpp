@@ -22,6 +22,7 @@ namespace {
             bool has_last_event{};
             syle::hv_event last_event{};
             unsigned event_calls{};
+            bool event_busy{};
             bool last_irq_window{};
             unsigned irq_window_calls{};
 
@@ -64,7 +65,7 @@ namespace {
                 last_event = ev;
                 has_last_event = true;
                 ++event_calls;
-                return syle::hv_status::ok;
+                return event_busy ? syle::hv_status::busy : syle::hv_status::ok;
             }
             syle::hv_status request_irq_window(bool enable) noexcept override {
                 last_irq_window = enable;
@@ -176,6 +177,87 @@ namespace {
         sr = {};
         sr.efer = UINT64_C(1) << 10;
         sr.cs.attr = UINT32_C(1) << 13;
+    }
+
+    void test_cpuid_lapic_reload() {
+        normal_mock_hvcpu hw{};
+        setup_64bit_sregs(hw.sregs);
+        syle::bus bus{};
+        syle::virq irq{};
+        irq.admit_cpu(0u);
+        auto *apic = irq.lapic(0u);
+        assert(apic);
+        apic->reset(0u, true);
+        syle::vcpu vc{0u, hw};
+        assert(vc.init(0u, syle::cpu_role::bsp) && vc.bind_vlapic(apic));
+        syle::hv_exit ex{};
+        for (unsigned count = 1; count <= 4; ++count) {
+            vc.set_logical_count(count);
+            hw.regs.rax = 1;
+            hw.next_exit.reason = syle::exit_reason::cpuid;
+            hw.next_exit.insn_len = 2;
+            assert(vc.step_once(0u, 0u, bus, irq, ex) == syle::exit_act::cont);
+            assert(((hw.regs.rbx >> 16) & 0xffu) == count);
+        }
+        auto cpuid15 = [&](uint32_t khz) {
+            vc.set_tsc_khz(khz);
+            hw.regs.rax = 0x15u;
+            hw.regs.rcx = 0u;
+            hw.next_exit.reason = syle::exit_reason::cpuid;
+            hw.next_exit.insn_len = 2u;
+            assert(vc.step_once(0u, 0u, bus, irq, ex) == syle::exit_act::cont);
+        };
+        cpuid15(3100000u);
+        const auto crystal_khz = static_cast<uint32_t>(hw.regs.rcx) / 1000u;
+        const auto numerator = static_cast<uint32_t>(hw.regs.rbx);
+        const auto denominator = static_cast<uint32_t>(hw.regs.rax);
+        assert(crystal_khz && numerator && denominator && numerator <= UINT32_MAX / crystal_khz);
+        assert(crystal_khz * numerator / denominator == vc.tsc_khz());
+
+        // Linux uses the same crystal for the periodic LAPIC. A 1 kHz crystal
+        // yielded a zero initial count at HZ=250 and left a halted CPU asleep.
+        const uint32_t reload = crystal_khz * 1000u / 250u / 16u;
+        assert(reload == 250000u);
+        // A 4297:1000 ratio would overflow a 32-bit crystal_kHz * numerator.
+        cpuid15(4297000u);
+        assert(!hw.regs.rax && !hw.regs.rbx && !hw.regs.rcx && !hw.regs.rdx);
+        vc.set_tsc_khz(3100000u);
+
+        mock_guest_mem mem{};
+        mem.code[0] = 0x89u;
+        mem.code[1] = 0x08u;  // MOV [rax], ecx
+        mem.code_len = 2u;
+        vc.bind_guest_mem_sink({&mem, read_gva_cb, nullptr, prepare_write_gva_cb});
+        auto write_apic = [&](uint32_t offset, uint32_t value) {
+            hw.regs.rip = mem.code_base;
+            hw.regs.rax = UINT64_C(0xfee00000) + offset;
+            hw.regs.rcx = value;
+            hw.next_exit = {};
+            hw.next_exit.reason = syle::exit_reason::mmio;
+            hw.next_exit.guest_phys = hw.regs.rax;
+            hw.next_exit.qual = 2u;
+            assert(vc.step_once(0u, 0u, bus, irq, ex) == syle::exit_act::cont);
+        };
+        write_apic(syle::vlapic::reg_lvt_timer, (1u << 17) | 0xefu);
+        write_apic(syle::vlapic::reg_timer_dcr, 3u);  // Divide by 16.
+        write_apic(syle::vlapic::reg_timer_icr, reload);
+        assert(vc.timer().periodic() && vc.timer().period_ns() == 4000000u);
+        hw.regs.rflags = 0x202u;
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::hlt;
+        hw.next_exit.insn_len = 1u;
+        assert(vc.step_once(0u, 0u, bus, irq, ex) == syle::exit_act::halt);
+        for (unsigned tick = 1; tick <= 2; ++tick) {
+            const uint64_t due = tick * 4000000u;
+            assert(vc.timer().deadline_ns() == due);
+            const auto runs = hw.run_calls;
+            assert(vc.step_once(0u, due - 1u, bus, irq, ex) == syle::exit_act::halt);
+            assert(hw.run_calls == runs && hw.event_calls == tick - 1u);
+            assert(vc.step_once(0u, due, bus, irq, ex) == syle::exit_act::halt);
+            assert(hw.run_calls == runs + 1u && hw.event_calls == tick);
+            assert(hw.last_event.type == syle::event_type::ext_irq && hw.last_event.vector == 0xefu);
+            apic->eoi();
+        }
     }
 
 }  // namespace
@@ -463,8 +545,25 @@ int main() {
         assert(apic->inject(0xd2u, syle::vlapic::mode_fixed_edge));
         assert(vc.step_once(0u, 420u, b, irq, ex) == syle::exit_act::cont);
         assert(hw.event_calls == 0u && hw.last_irq_window);
+
+        // AEOI belongs to the accepted event, not to an attempted injection.
+        apic->reset();
+        hw.vtpr = 0;
+        hw.regs.rflags = 0x202;
+        hw.event_busy = true;
+        assert(apic->inject_pic(0x2b, true));
+        assert(vc.step_once(0u, 430u, b, irq, ex) == syle::exit_act::cont);
+        uint8_t pending{};
+        assert(hw.event_calls == 1 && apic->peek_irq(pending) && pending == 0x2b && !apic->ppr());
+        hw.event_busy = false;
+        assert(vc.step_once(0u, 440u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.event_calls == 2 && hw.last_event.vector == 0x2b && !apic->peek_irq(pending) && !apic->ppr());
+        assert(apic->inject_pic(0x2b, true));
+        assert(vc.step_once(0u, 450u, b, irq, ex) == syle::exit_act::cont);
+        assert(hw.event_calls == 3 && hw.last_event.vector == 0x2b && !apic->ppr());
     }
 
-    std::puts("vcpu_io_normal: PIO accept/reject, prepared MOVSB, ordered staging & zero-count REP PASS");
+    test_cpuid_lapic_reload();
+    std::puts("vcpu_io_normal: PIO, MOVSB, ordered staging, zero-count REP & CPUID.15 LAPIC wakeup PASS");
     return 0;
 }

@@ -42,6 +42,12 @@ namespace syle {
                 return hv_status::unsupported;
             }
 
+            // Between drained turns only. Preserve the live execution image and
+            // move the pin. A quarantined binding identifies the cleanup core.
+            [[nodiscard]] virtual hv_status migrate_pcpu(uint32_t) noexcept {
+                return hv_status::unsupported;
+            }
+
             [[nodiscard]] virtual hv_status get_regs(hv_gprs &) const noexcept {
                 return hv_status::unsupported;
             }

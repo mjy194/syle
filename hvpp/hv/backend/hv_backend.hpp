@@ -321,6 +321,29 @@ namespace syle::detail {
                 return st;
             }
 
+            hv_status migrate_pcpu(uint32_t target) noexcept override {
+                transition_guard guard(&_running);
+                if (!guard.locked)
+                    return hv_status::busy;
+                if (!_initialized || quarantined())
+                    return hv_status::invalid_state;
+                if (_bound_pcpu < 0)
+                    return hv_status::not_bound;
+                if (const auto st = pio_admission(); st != hv_status::ok)
+                    return st;
+                if (target == static_cast<uint32_t>(_bound_pcpu))
+                    return hv_status::ok;
+                if constexpr (requires { Backend::cpu_migrate(_state, target, _bound_pcpu); }) {
+                    const auto st = Backend::cpu_migrate(_state, target, _bound_pcpu);
+                    if (st == hv_status::ok)
+                        _pcpu_pinned = true;
+                    else if (st == hv_status::hw_fault)
+                        _quarantined = true;
+                    return st;
+                }
+                return hv_status::unsupported;
+            }
+
             hv_status unbind_pcpu() noexcept override {
                 transition_guard guard(&_running);
                 if (!guard.locked)

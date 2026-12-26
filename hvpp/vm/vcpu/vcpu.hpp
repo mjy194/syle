@@ -119,6 +119,7 @@ namespace syle {
             };
 
             void bind_ipi_sink(ipi_sink sink) noexcept { _ipi = sink; }
+            void set_logical_count(uint8_t count) noexcept { _logical_count = count ? count : 1u; }
             void bind_nested_sink(nested_sink sink) noexcept { _nested = sink; }
             void bind_guest_mem_sink(guest_mem_sink sink) noexcept { _guest_mem = sink; }
             void clear_host_ops() noexcept {
@@ -163,6 +164,7 @@ namespace syle {
             }
 
             uint32_t _id{};
+            uint8_t _logical_count{1};
             vp *_hw{};
             const vmem *_memory{};
             vlapic *_vlapic{};

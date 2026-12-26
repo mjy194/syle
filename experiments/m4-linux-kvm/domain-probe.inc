@@ -135,7 +135,7 @@ namespace probe {
             sync[1] = 0;
             sync[4] = 1;
             krnl::cpu::worker_call call;
-            if (!call.reserve(g_rt.aps[0].handle, [](void *p) noexcept { return guest::self(p).step(1); }, b))
+            if (!call.reserve(g_host.aps[0].handle, [](void *p) noexcept { return guest::self(p).step(1); }, b))
                 return false;
             call.submit();
             const bool local = a.step(0);

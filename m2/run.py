@@ -45,6 +45,15 @@ if windows_profile.is_file():
         p.error('invalid Windows RAM size in build profile')
     host_memory=f'{int(guest_mib)+1024}M'
 multi_vm=(a.build/'multi-vm').is_file()
+host_profile=a.build/'host-cpus'
+pool_profile=a.build/'vm-pool'
+if pool_profile.is_file():
+    if not multi_vm or not host_profile.is_file():
+        p.error('vm-pool requires multi-vm and host-cpus build profiles')
+    counts=pool_profile.read_text().split()
+    if len(counts)!=3 or any(n not in ('0','1','2','3','4') for n in counts) or '0' in counts[:2]:
+        p.error('invalid guest CPU counts in vm-pool build profile')
+    host_memory=f'{int(host_memory[:-1])+512}M'
 if a.second_seed and not multi_vm:
     p.error('--second-seed requires a multi-vm build')
 if multi_vm:
@@ -52,12 +61,13 @@ if multi_vm:
     if not second_seed.is_file() or second_seed.stat().st_size!=67108864:
         p.error('requires a regular 64 MiB second seed')
     host_memory=f'{int(host_memory[:-1])+512}M'
-host_profile=a.build/'host-cpus'
 if host_profile.is_file():
     value=host_profile.read_text().strip()
     if not value.isdecimal() or not 1<=int(value)<=128:
         p.error('invalid host CPU count in build profile')
     host_cpus=int(value)
+    if pool_profile.is_file() and not max(2,*map(int,counts))<=host_cpus<=4:
+        p.error('invalid vm-pool host topology')
     a.host_parallel=True
 else:
     host_cpus=2 if a.host_parallel else 1

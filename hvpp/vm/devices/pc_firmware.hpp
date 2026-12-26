@@ -9,12 +9,13 @@
 
 namespace syle {
     class bus;
+    class vlapic;
 }
 
 namespace syle::vm_devices {
 
     /* Pure guest-visible PC/ISA firmware device pack required by OVMF and Linux/Windows boot:
-     *   - 8259 PIC (0x20..0x21, 0xa0..0xa1)
+     *   - Cascaded 8259 PIC (0x20..0x21, 0xa0..0xa1) and ELCR (0x4d0..0x4d1)
      *   - PIT 8254 (0x40..0x43) + Speaker/Gate port (0x61)
      *   - CMOS / RTC (0x70..0x71)
      *   - POST delay port (0x80) & QEMU/OVMF debugcon (0x402)
@@ -96,7 +97,8 @@ namespace syle::vm_devices {
             void set_irq_level(uint8_t irq, bool high) noexcept;
             void ioapic_eoi(uint8_t vec) noexcept;
             [[nodiscard]] bool has_pending_irq() const noexcept;
-            [[nodiscard]] bool pop_irq(uint8_t &out_vec) noexcept;
+            // With a target, acknowledge only after the LAPIC queues the IRQ.
+            [[nodiscard]] bool pop_irq(uint8_t &out_vec, vlapic *target = nullptr) noexcept;
 
             [[nodiscard]] uint32_t take_eoi_count() noexcept {
                 const uint32_t n = _pic_eoi_count;
@@ -110,11 +112,16 @@ namespace syle::vm_devices {
                     uint8_t vector_base{};
                     uint8_t cascade{};
                     uint8_t imr_inv{}; /* stored inverted so zero-init == 0xff (all masked) */
-                    uint8_t irr{};
+                    uint8_t edges{};
                     uint8_t isr{};
-                    uint8_t level_mask{};
+                    uint8_t asserted{};
+                    uint8_t elcr{};
                     uint8_t read_sel{}; /* 0 = IRR, 1 = ISR */
                     bool aeoi{};
+
+                    uint8_t irr() const noexcept { return edges | (asserted & elcr); }
+                    unsigned select(uint8_t requests) const noexcept;
+                    void acknowledge(unsigned line) noexcept;
             };
 
             struct pit_channel {
@@ -138,6 +145,9 @@ namespace syle::vm_devices {
             uint64_t sample_ns() const noexcept;
             uint64_t pm_ticks() const noexcept;
             uint64_t hpet_ticks() const noexcept;
+            uint8_t master_irr(unsigned slave_line) const noexcept;
+            unsigned pending_irq() const noexcept;
+            void set_ioapic_level(uint8_t irq, bool high) noexcept;
             void ioapic_try_deliver(unsigned pin) noexcept;
 
             io_status pio_pic(uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept;

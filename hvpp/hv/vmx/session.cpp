@@ -657,6 +657,16 @@ namespace syle::vmx {
             return err == 0u;
         }
 
+        bool hw_invvpid(void *, uint16_t vpid, bool all) noexcept {
+            if (!in_ring0_cli() || !vpid)
+                return false;
+            const uint64_t desc[2]{all ? 0u : static_cast<uint64_t>(vpid), 0u};
+            const uint64_t type = all ? 2u : 1u;
+            uint8_t err{};
+            __asm__ volatile("invvpid %2,%1; setbe %0" : "=rm"(err) : "r"(type), "m"(desc) : "cc", "memory");
+            return err == 0u;
+        }
+
         bool hw_vmxoff(void *ctx) noexcept {
             if (!in_ring0_cli())
                 return false;
@@ -763,6 +773,7 @@ namespace syle::vmx {
         tr.enter_native = &hw_enter_native;
         tr.current_vmcs = &hw_current_vmcs;
         tr.switch_vmcs = &hw_switch_vmcs;
+        tr.invvpid = &hw_invvpid;
         tr.xstate_save = &hw_xstate_save;
         tr.xstate_load = &hw_xstate_load;
         tr.read_msr = &hw_read_msr;

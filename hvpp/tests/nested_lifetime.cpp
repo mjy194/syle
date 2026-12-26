@@ -62,6 +62,77 @@ namespace syle::vmx {
     // operations, remote scheduling, and physical backing are substituted.
     struct nested_test_facade {
         static backend::nested_handle borrow(vp &cpu) { return backend::nested_handle{&cpu}; }
+        static void shared_core() {
+            // Equal guest EPTP12s on one execution core must retain distinct
+            // host roots. Exhaust the pool to detect early or missed releases.
+            constexpr auto capacity = domain::kMaxCpus;
+            struct backing {
+                alignas(4096) unsigned char page[2][4096]{};
+                uint64_t base{};
+                unsigned live{};
+                bool fail{};
+            };
+            static backing memory[capacity + 1];
+            static vp cpus[capacity + 1];
+            constexpr uint64_t guest_root = 0x90001e;
+            for (unsigned i = 0; i <= capacity; ++i) {
+                auto &v = cpus[i];
+                v.pcpu_id = owner;
+                v.smp.current_pcpu = [](void *) noexcept { return m.current; };
+                memory[i].base = 0x200000 + i * 8192;
+                v.pages.ctx = &memory[i];
+                v.pages.alloc_page = [](void *ctx, uint64_t &pa, void *&va) noexcept {
+                    auto &b = *static_cast<backing *>(ctx);
+                    const unsigned n = b.live ? 1 : 0;
+                    assert(!(b.live & (1u << n)));
+                    b.live |= 1u << n;
+                    pa = b.base + n * 4096;
+                    va = b.page[n];
+                    return true;
+                };
+                v.pages.try_free_page = [](void *ctx, uint64_t pa, void *va) noexcept {
+                    auto &b = *static_cast<backing *>(ctx);
+                    const auto n = (pa - b.base) / 4096;
+                    assert(n < 2 && va == b.page[n] && (b.live & (1u << n)));
+                    if (b.fail && !n) return false;
+                    b.live &= ~(1u << n);
+                    return true;
+                };
+            }
+            static uint64_t flushed;
+            const auto saved = m.transport.ops.invept;
+            m.transport.ops.invept = [](void *, uint64_t root) {
+                assert(m.current == owner);
+                flushed = root;
+                return true;
+            };
+            m.current = owner;
+            for (unsigned i = 0; i < capacity; ++i) {
+                assert(cpus[i].ensure_ept02(guest_root));
+                assert(flushed == memory[i].base + 0x1e);
+            }
+            auto &extra = cpus[capacity];
+            assert(!extra.ensure_ept02(guest_root));
+            for (unsigned i : {0u, 1u, 0u, 1u}) {
+                assert(cpus[i].ensure_ept02(guest_root));
+                assert(cpus[i].invalidate_ept02() == hv_status::ok);
+                assert(flushed == memory[i].base + 0x1e);
+            }
+            memory[0].fail = true;
+            assert(!cpus[0].destroy_ept02() && memory[0].live == 1);
+            assert(!extra.ensure_ept02(guest_root));
+            assert(cpus[1].destroy_ept02() && !memory[1].live);
+            assert(extra.ensure_ept02(guest_root));
+            memory[0].fail = false;
+            assert(cpus[0].destroy_ept02() && !memory[0].live);
+            assert(cpus[1].ensure_ept02(guest_root));
+            assert(extra.destroy_ept02());
+            assert(cpus[0].ensure_ept02(guest_root));
+            for (unsigned i = capacity; i-- > 0;)
+                assert(cpus[i].destroy_ept02() && !memory[i].live);
+            m.current = 0;
+            m.transport.ops.invept = saved;
+        }
         static void check_exit_host() {
             vp cpu;
             cpu.pcpu_id = -1;
@@ -112,6 +183,7 @@ namespace syle::vmx {
             };
             auto &slot = *session::at(owner);
             assert(slot.register_transport(transport) == hv_status::ok);
+            shared_core();
             vp cpu;
             cpu.vmcs_pa = vmcs01;
             cpu.eptp = 0x701e;

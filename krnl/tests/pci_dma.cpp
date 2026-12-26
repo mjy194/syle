@@ -5,6 +5,7 @@
 
 namespace syle::mach::detail_rt {
     constinit umach_kernel_runtime g_rt{};
+    constinit host_runtime g_host{};
 }
 
 static unsigned members{};
@@ -266,4 +267,10 @@ namespace {
     }
 }
 
-int main() { test_dma_lifetime(); }
+int main() {
+    using namespace syle::mach::detail_rt;
+    g_host.host_topology_ready = true;
+    g_host.host_apic_ids[0] = 0x42;
+    assert(krnl_pt_host_bsp_apic_id() == 0x42);
+    test_dma_lifetime();
+}

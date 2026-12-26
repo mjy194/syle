@@ -48,6 +48,7 @@ namespace syle {
             inline void reset(uint32_t apic_id = 0, bool sw_enable = true) noexcept {
                 for (unsigned i = 0; i < 4; ++i) {
                     _irr[i] = 0;
+                    _aeoi_irr[i] = 0;
                     _isr[i] = 0;
                     _tmr[i] = 0;
                     _pending_level[i] = 0;
@@ -81,6 +82,7 @@ namespace syle {
             [[nodiscard]] bool wr(uint32_t off, uint64_t val) noexcept;
             [[nodiscard]] bool can_inject(uint8_t vec, uint8_t mode) const noexcept;
             [[nodiscard]] bool inject(uint8_t vec, uint8_t mode) noexcept;
+            [[nodiscard]] bool inject_pic(uint8_t vec, bool auto_eoi) noexcept;
             [[nodiscard]] bool pop_irq(uint8_t &vec) noexcept;
             void eoi() noexcept;
 
@@ -107,9 +109,12 @@ namespace syle {
 
         private:
             [[nodiscard]] static int highest_bit(const uint64_t bitmap[4]) noexcept;
+            [[nodiscard]] int highest_pending() const noexcept;
             [[nodiscard]] static uint32_t word32(const uint64_t bitmap[4], unsigned idx) noexcept;
 
             uint64_t _irr[4]{};
+            // Keep PIC AEOI separate from ordinary requests sharing a vector.
+            uint64_t _aeoi_irr[4]{};
             uint64_t _isr[4]{};
             uint64_t _tmr[4]{};
             uint64_t _pending_level[4]{};

@@ -8,7 +8,15 @@
 using namespace krnl::cpu;
 namespace host = syle::mach::detail_rt;
 namespace syle::mach::detail_rt {
-    constinit umach_kernel_runtime g_rt{};
+#ifdef SYLE_MULTI_VM
+    static_assert(kMachineCount == 3);
+    constinit umach_kernel_runtime guests[kMachineCount]{};
+    thread_local umach_kernel_runtime *selected{};
+    umach_kernel_runtime &runtime() noexcept {
+        assert(selected);
+        return *selected;
+    }
+#endif
     static unsigned flushed[3]{};
     static std::atomic<bool> bsp_entered{}, bsp_resume{};
     bool krnl_hv_pcpu_active(uint32_t cpu) noexcept { return cpu < 3; }
@@ -54,17 +62,42 @@ namespace {
     void exercise_host(ap_ref first, ap_ref second) {
         using namespace host;
         using status = syle::smp_call_status;
-        g_rt.host_discovered_pcpus = g_rt.host_online_pcpus = 3;
-        g_rt.host_ap_count = 2;
-        g_rt.host_topology_ready = true;
-        g_rt.host_apic_ids[1] = 1;
-        g_rt.host_apic_ids[2] = 2;
-        g_rt.aps[0].handle = first;
-        g_rt.aps[1].handle = second;
+        // Physical lookup works without a guest, even before the last AP is online.
+        assert(krnl_current_pcpu(nullptr) == 0 && krnl_pcpu_count(nullptr) == 1);
+        g_host.host_discovered_pcpus = 4;
+        g_host.host_online_pcpus = 3;
+        g_host.host_ap_count = 2;
+        g_host.host_topology_ready = true;
+        g_host.host_apic_ids[1] = 1;
+        g_host.host_apic_ids[2] = 2;
+        g_host.host_apic_ids[3] = 0x1234;
+        g_host.aps[0].handle = first;
+        g_host.aps[1].handle = second;
+        id = 0x1234;
+        assert(krnl_current_pcpu(nullptr) == 3 && krnl_pcpu_count(nullptr) == 3);
+        id = 0;
+        (void)krnl_host_now_ns(nullptr);
+        const auto origin = g_host.tsc_origin;
+        assert(origin && g_host.tsc_khz);
+#ifdef SYLE_MULTI_VM
+        for (auto &guest : guests) {
+            selected = &guest;
+            krnl_coord_lock();
+            assert(guest.coord_lock == 1 && krnl_current_pcpu(nullptr) == 0);
+            (void)krnl_host_now_ns(nullptr);
+            assert(g_host.tsc_origin == origin);
+        }
+        for (auto &guest : guests) {
+            selected = &guest;
+            krnl_coord_unlock();
+            assert(!guest.coord_lock);
+        }
+        selected = nullptr;
+#endif
         unsigned counter = 0;
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 1) == status::offline);
         assert(!krnl_broadcast_invept(nullptr, 0, 0x1234));
-        g_rt.aps[0].vmx_ready = g_rt.aps[1].vmx_ready = 1;
+        g_host.aps[0].vmx_ready = g_host.aps[1].vmx_ready = 1;
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 0) == status::unsupported);
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 1) == status::failed);
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 2) == status::ok);
@@ -272,7 +305,7 @@ int main(int argc, char **argv) {
     auto &cpu = ref();
     ap_ref h[2];
     topology top{0, 0, {1, 2}, 3, true};
-    assert(!cpu.prepare_workers({}, top, mode, 3, h));
+    assert(!cpu.prepare_workers({}, top, mode, HOST_AP_LIMIT + 1u, h));
     assert(!cpu.prepare_workers({}, top, wake_mode::ipi, 2, h, host::krnl_bsp_invept));
     assert(cpu.prepare_workers({}, top, mode, 2, h, ipi ? nullptr : host::krnl_bsp_invept));
     assert(!cpu.prepare_workers({}, top, mode, 2, h));

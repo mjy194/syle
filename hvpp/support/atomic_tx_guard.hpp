@@ -58,9 +58,9 @@ namespace syle::detail {
                     if (_state.is_failed())
                         return;
 #if defined(__x86_64__) || defined(__i386__)
-                        __builtin_ia32_pause();
+                    __builtin_ia32_pause();
 #else
-                        __asm__ volatile("" ::: "memory");
+                    __asm__ volatile("" ::: "memory");
 #endif
 
                 }

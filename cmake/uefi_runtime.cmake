@@ -74,8 +74,19 @@ set_target_properties(syle_manager PROPERTIES OUTPUT_NAME firmware-mgmt.elf)
 set_target_properties(syle_kernel PROPERTIES OUTPUT_NAME krnl-firmware-disk.elf)
 
 # The loader and kernel must agree on the physical span.
+if(VM_POOL)
+    if(NOT MULTI_VM OR NOT HOST_PARALLEL OR DOMAIN_PROBE OR RUNTIME_VCPUS OR
+       NOT POOL_HOSTS MATCHES "^[2-4]$" OR NOT VCPUS MATCHES "^[1-4]$" OR
+       NOT POOL_B MATCHES "^[1-4]$" OR NOT POOL_C MATCHES "^[0-4]$" OR
+       VCPUS GREATER POOL_HOSTS OR POOL_B GREATER POOL_HOSTS OR POOL_C GREATER POOL_HOSTS)
+        message(FATAL_ERROR "Invalid VM pool topology")
+    endif()
+    target_compile_definitions(loader PRIVATE SYLE_VM_POOL)
+    target_compile_definitions(syle_machine INTERFACE SYLE_VM_POOL SYLE_POOL_B=${POOL_B}u SYLE_POOL_C=${POOL_C}u SYLE_POOL_HOSTS=${POOL_HOSTS}u)
+    target_compile_definitions(syle_manager PRIVATE SYLE_VM_POOL SYLE_POOL_C=${POOL_C}u)
+endif()
 if(MULTI_VM)
-    if(DOMAIN_PROBE OR RUNTIME_VCPUS OR NOT VCPUS EQUAL 1 OR (WINDOWS AND NESTED))
+    if(NOT VM_POOL AND (DOMAIN_PROBE OR RUNTIME_VCPUS OR NOT VCPUS EQUAL 1 OR (WINDOWS AND NESTED)))
         message(FATAL_ERROR "MULTI_VM requires one fixed vCPU per VM, no domain probe and no Nested Windows")
     endif()
     target_compile_definitions(loader PRIVATE SYLE_MULTI_VM)

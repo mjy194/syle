@@ -6,10 +6,11 @@
 
 static void reservation() {
     constexpr uint64_t start = 0x18000000;
-    constexpr uint64_t end = start + 2 * disk_bytes;
+    constexpr uint64_t end = start + SYLE_BOOT_DISK_RESERVATION_BYTES;
     // Conventional frames immediately before and after two loader descriptors.
     uint64_t descriptors[][5] = {{7, start - 4096, 0, 1, 8}, {2, start, 0, disk_bytes / 4096, 8},
-                                  {2, start + disk_bytes, 0, disk_bytes / 4096, 8}, {7, end, 0, 1, 8}};
+                                  {2, start + disk_bytes, 0, (end - start - disk_bytes) / 4096, 8},
+                                  {7, end, 0, 1, 8}};
     syle_boot_info b{};
     b.magic = SYLE_BOOT_MAGIC;
     b.version = SYLE_BOOT_VERSION;
@@ -22,9 +23,24 @@ static void reservation() {
     b.map_buffer = {b.memory_map, b.memory_map_bytes};
     b.second_disk = {start, disk_bytes};
     b.second_disk_overlay = {start + disk_bytes, disk_bytes};
+#ifdef SYLE_VM_POOL
+    b.third_disk_overlay = {start + 2 * disk_bytes, disk_bytes};
+#endif
     assert(pmm_init(&b) && second_reserved(b));
     assert(pmm_alloc_page() == start - 4096 && pmm_alloc_page() == end && !pmm_alloc_page());
     assert(!pmm_free_page(start) && !pmm_free_page(end - 4096));
+#ifdef SYLE_VM_POOL
+    b.third_disk_overlay.base = b.second_disk_overlay.base;
+    assert(!second_reserved(b));
+    b.third_disk_overlay.base = end - disk_bytes;
+    --descriptors[2][3];
+    assert(!second_reserved(b));
+    ++descriptors[2][3];
+    b.kernel_image = {end - 4096, 4096};
+    assert(!second_reserved(b));
+    b.kernel_image = {};
+    assert(second_reserved(b));
+#endif
     descriptors[2][0] = 7;
     assert(!second_reserved(b));
     descriptors[2][0] = 2;
@@ -37,6 +53,41 @@ static void reservation() {
     --b.second_disk_overlay.base;
     assert(!second_reserved(b));
 }
+
+#ifdef SYLE_VM_POOL
+static void isolation(host_block_binding &b) {
+    static uint8_t overlay_c[disk_bytes];
+    host_block_binding c{}, retry{};
+    third.seed = second.seed;
+    assert(!host_third_disk_bind(&c));
+    third.overlay = overlay_c;
+    assert(!host_third_disk_bind(&b) && host_third_disk_bind(&c));
+    assert(host_block_take(&retry, &c));
+    auto &s = retry.store;
+    uint8_t data[512]{};
+    assert(!s.read(b.store.ctx, 0, data) && !b.store.write(s.ctx, 0, data));
+    for (uint64_t i = 0; i < disk_sectors; ++i) {
+        assert(s.read(s.ctx, i, data) && data[0] == 0x5a && !data[511]);
+        data[0] = 0xcc;
+        assert(s.write(s.ctx, i, data));
+        assert(b.store.read(b.store.ctx, i, data) && data[0] == 0xa5);
+    }
+    retry.pending = true;
+    assert(!host_block_close(&retry) && !host_third_disk_bind(&c));
+    assert(host_block_close(&b) && host_second_disk_bind(&b));
+    retry.pending = false;
+    assert(s.read(s.ctx, 0, data) && data[0] == 0xcc);
+    assert(host_block_close(&retry) && host_third_disk_bind(&c));
+    for (uint64_t i = 0; i < disk_sectors; ++i) {
+        assert(c.store.read(c.store.ctx, i, data) && data[0] == 0x5a && !data[511]);
+        data[0] = 0xdd;
+        assert(c.store.write(c.store.ctx, i, data));
+        assert(b.store.read(b.store.ctx, i, data) && data[0] == 0x5a);
+    }
+    assert(host_block_close(&c) && b.store.flush(b.store.ctx));
+    std::puts("Pool disks: isolated writes, refused close, out-of-order retry and full reuse PASS");
+}
+#endif
 
 int main() {
     reservation();
@@ -73,6 +124,9 @@ int main() {
         assert(s.read(s.ctx, i, sector) && sector[0] == 0xa5 && sector[511] == static_cast<uint8_t>(i));
         assert(seed[i * 512] == 0x5a && !seed[i * 512 + 511]);
     }
+#ifdef SYLE_VM_POOL
+    isolation(moved);
+#endif
     assert(host_block_close(&moved) && host_second_disk_bind(&disk));
     for (uint64_t i = 0; i < disk_sectors; ++i)
         assert(disk.store.read(disk.store.ctx, i, sector) && sector[0] == 0x5a && !sector[511]);

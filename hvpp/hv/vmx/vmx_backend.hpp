@@ -133,6 +133,10 @@ namespace syle {
                     return cpu.bind(pcpu_id);
                 }
 
+                static hv_status cpu_migrate(cpu_state &cpu, uint32_t target, int32_t &owner) noexcept {
+                    return cpu.migrate(target, owner);
+                }
+
                 static hv_status cpu_unbind(cpu_state &cpu) noexcept {
                     return cpu.unbind();
                 }

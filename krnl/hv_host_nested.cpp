@@ -46,7 +46,7 @@ namespace syle::mach::detail_rt {
             return false;
         const vmx::backend::nested_plat services{
             &grant, acquire_vmcs02, read_tsc, detect_phys_addr_bits,
-            krnl_guest_gpa_rw, krnl_gva_to_gpa, kExtended, kTimer};
+            krnl_guest_gpa_rw, krnl_gva_to_gpa, kExtended && runtime().index == 0, kTimer};
         grant.arch = vmx::backend::attach_nested(*vc.hw(), &services);
         if (!grant.arch)
             return false;

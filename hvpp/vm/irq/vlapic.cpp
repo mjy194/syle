@@ -36,7 +36,8 @@ namespace syle {
             return true;
         }
         if (off >= reg_irr_base && off < reg_irr_base + 0x80u) {
-            out = word32(_irr, (off - reg_irr_base) >> 4);
+            const unsigned index = (off - reg_irr_base) >> 4;
+            out = word32(_irr, index) | word32(_aeoi_irr, index);
             return true;
         }
         switch (off) {
@@ -191,10 +192,25 @@ namespace syle {
         return true;
     }
 
+    bool vlapic::inject_pic(uint8_t vec, bool auto_eoi) noexcept {
+        if (!auto_eoi) return inject(vec, mode_fixed_edge);
+        if (vec < 16u || !sw_enabled()) return false;
+        _aeoi_irr[vec >> 6] |= UINT64_C(1) << (vec & 63u);
+        return true;
+    }
+
+    int vlapic::highest_pending() const noexcept {
+        for (int word = 3; word >= 0; --word) {
+            const auto pending = _irr[word] | _aeoi_irr[word];
+            if (pending) return word * 64 + (63 - __builtin_clzll(pending));
+        }
+        return -1;
+    }
+
     bool vlapic::peek_irq(uint8_t &vec) const noexcept {
         if (!sw_enabled())
             return false;
-        const int top = highest_bit(_irr);
+        const int top = highest_pending();
         if (top < 16)
             return false;
         const uint8_t ppr_cls = static_cast<uint8_t>(ppr() >> 4);
@@ -207,7 +223,7 @@ namespace syle {
     uint8_t vlapic::tpr_threshold() const noexcept {
         if (!sw_enabled())
             return 0u;
-        const int top = highest_bit(_irr);
+        const int top = highest_pending();
         if (top < 16)
             return 0u;
         const int isr_top = highest_bit(_isr);
@@ -225,6 +241,13 @@ namespace syle {
             return false;
         const unsigned word = selected >> 6;
         const uint64_t bit = UINT64_C(1) << (selected & 63u);
+        // An ordinary request at this vector takes precedence and still needs
+        // its own EOI. PIC AEOI completes on acceptance without entering ISR.
+        if (!(_irr[word] & bit)) {
+            _aeoi_irr[word] &= ~bit;
+            vec = selected;
+            return true;
+        }
         _irr[word] &= ~bit;
         _isr[word] |= bit;
         if (_pending_level[word] & bit) {

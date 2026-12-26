@@ -9,7 +9,8 @@ namespace syle::vmx {
     struct vp::nested_ctx::l2_ept02_slot {
             nested_ept_sparse tree{};
             uint64_t eptp12{};
-            vp::nested_ctx *owner{};
+            bool held{};
+            uint32_t core{};
             vp *cpu{};
 
             // Derived leaves cache the source HPA and permissions across turns.
@@ -27,17 +28,6 @@ namespace syle::vmx {
                 }
                 source = view;
                 return true;
-            }
-
-            bool owned_by(const nested_ctx *candidate) const noexcept {
-                return __atomic_load_n(&owner, __ATOMIC_ACQUIRE) == candidate;
-            }
-
-            void release() noexcept {
-                tree = {};
-                eptp12 = 0;
-                cpu = nullptr;
-                __atomic_store_n(&owner, nullptr, __ATOMIC_RELEASE);
             }
 
             // The sparse tree returns detached pages through a void callback.
@@ -124,7 +114,7 @@ namespace syle::vmx {
             return false;
         // A remote VMCLEAR returns to the coordinator before EPT02 teardown.
         // Executing the owner's local instruction there would flush the wrong CPU.
-        const auto core = static_cast<uint32_t>(e02 - nested_ctx::_ept02);
+        const auto core = e02->core;
         if (cpu->smp.current_pcpu ? cpu->smp.current_pcpu(cpu->smp.ctx) == core : !cpu->smp.call_on_pcpu) {
             auto *slot = session::registered(static_cast<int32_t>(core));
             if (slot && slot->transport.session && slot->transport.session->cpu.active &&
@@ -150,52 +140,57 @@ namespace syle::vmx {
 
     constinit vp::nested_ctx::l2_sync_staging vp::nested_ctx::_sync[kHvMaxPcpus]{};
 
-    constinit vp::nested_ctx::l2_ept02_slot vp::nested_ctx::_ept02[kHvMaxPcpus]{};
+    // Match the logical VMCS12 pool. Two VPs time-sharing a core can both
+    // retain a live tree, even when their L1 EPTP values are identical.
+    constinit vp::nested_ctx::l2_ept02_slot vp::nested_ctx::_ept02_pool[domain::kMaxCpus]{};
 
-    bool vp::destroy_ept02() noexcept {
-        bool ok = true;
-        for (auto &s : _nested._ept02) {
-            if (s.owned_by(&_nested)) {
-                if (!s.close(pages)) {
-                    ok = false;
-                } else {
-                    s.release();
-                }
-            }
-        }
-        return ok;
+    vp::nested_ctx::l2_ept02_slot *vp::nested_ctx::ept02() noexcept {
+        static_assert(domain::kMaxCpus <= UINT8_MAX);
+        return _ept02_id ? &_ept02_pool[_ept02_id - 1u] : nullptr;
     }
 
-    vp::nested_ctx::l2_ept02_slot *vp::nested_ctx::ept02_on(int32_t core_id) noexcept {
-        if (core_id >= 0 && static_cast<size_t>(core_id) < backend::kMaxPcpus) {
-            auto &s = _ept02[static_cast<size_t>(core_id)];
-            if (s.owned_by(this))
-                return &s;
-        }
-        for (auto &s : _ept02) {
-            if (s.owned_by(this))
-                return &s;
-        }
-        return nullptr;
+    void vp::nested_ctx::release_ept02() noexcept {
+        auto *slot = ept02();
+        slot->tree = {};
+        slot->eptp12 = 0;
+        slot->cpu = nullptr;
+        _ept02_id = 0;
+        __atomic_store_n(&slot->held, false, __ATOMIC_RELEASE);
+    }
+
+    bool vp::destroy_ept02() noexcept {
+        auto *slot = _nested.ept02();
+        if (!slot) return true;
+        if (!slot->close(pages)) return false;
+        _nested.release_ept02();
+        return true;
     }
 
     bool vp::ensure_ept02(uint64_t eptp12) noexcept {
         auto &cpu = *this;
         if (cpu.pcpu_id < 0 || static_cast<size_t>(cpu.pcpu_id) >= backend::kMaxPcpus)
             return false;
-        auto &s = _nested._ept02[static_cast<size_t>(cpu.pcpu_id)];
-        if (s.owned_by(&_nested)) {
+        if (auto *existing = _nested.ept02()) {
+            auto &s = *existing;
+            if (s.core != static_cast<uint32_t>(cpu.pcpu_id)) return false;
             if (s.tree.root && !s.pending() && !s.tree.poisoned && s.eptp12 == eptp12)
                 return true;
             if (!s.close(pages))
                 return false;
             s.eptp12 = 0;
         } else {
-            nested_ctx *empty = nullptr;
-            if (!__atomic_compare_exchange_n(&s.owner, &empty, &_nested, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                return false;
-            s.cpu = &cpu;
+            for (auto &slot : nested_ctx::_ept02_pool) {
+                bool empty = false;
+                if (!__atomic_compare_exchange_n(&slot.held, &empty, true, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+                    continue;
+                slot.cpu = &cpu;
+                slot.core = static_cast<uint32_t>(cpu.pcpu_id);
+                _nested._ept02_id = static_cast<uint8_t>(&slot - nested_ctx::_ept02_pool + 1);
+                break;
+            }
+            if (!_nested._ept02_id) return false;
         }
+        auto &s = *_nested.ept02();
         nested_sparse_ops ops{vp::l2_ept_page_alloc, vp::l2_ept_page_free, vp::l2_ept_flush};
         // Preserve L1's IPAT choice on WB RAM. No UC/MMIO mapping may be
         // admitted by this refill path, even when the address is resolvable.
@@ -205,7 +200,7 @@ namespace syle::vmx {
         if (!nested_ept_sparse_init(&s.tree, &ops, &s, 48u) ||
             !nested_ept_sparse_set_typed_admission_pat(&s.tree, wb_ram, nullptr)) {
             if (!s.pending() && s.close(pages))
-                s.release();
+                _nested.release_ept02();
             return false;
         }
         s.eptp12 = eptp12;
@@ -284,7 +279,7 @@ namespace syle::vmx {
         const bool l1_ept =
             ctx.has_controls && (ctx.proc_controls2 & (1u << 1)) != 0u && ctx.has_eptp && ctx.eptp != 0u;
         uint64_t eptp = cpu->eptp;
-        auto *existing_e02 = owner.ept02_on(cpu->pcpu_id);
+        auto *existing_e02 = owner.ept02();
         const bool need_detach =
             (!l1_ept && existing_e02 != nullptr) ||
             (l1_ept && existing_e02 != nullptr && (existing_e02->tree.poisoned || existing_e02->pending() ||
@@ -294,7 +289,7 @@ namespace syle::vmx {
         if (l1_ept) {
             if (!cpu->ensure_ept02(ctx.eptp))
                 return finish(false);
-            auto *e02 = owner.ept02_on(cpu->pcpu_id);
+            auto *e02 = owner.ept02();
             if (!e02)
                 return finish(false);
             eptp = e02->tree.eptp;
@@ -354,8 +349,7 @@ namespace syle::vmx {
     }
 
     bool vp::refill_ept02(const ept::run_permit &turn, uint64_t qual, uint64_t guest_phys) noexcept {
-        auto &cpu = *this;
-        if (auto *e02 = _nested.ept02_on(cpu.pcpu_id)) {
+        if (auto *e02 = _nested.ept02()) {
             ept::read_view view;
             if (view.acquire(turn)) {
                 uint8_t access = static_cast<uint8_t>(qual & 7u);
@@ -790,7 +784,7 @@ namespace syle::vmx {
         auto &cpu = *this;
         if (cpu.running || _nested._active || cpu.unconfirmed_call_token || _nested._active_pcpu >= 0)
             return hv_status::busy;
-        if (auto *e02 = _nested.ept02_on(cpu.pcpu_id)) {
+        if (auto *e02 = _nested.ept02()) {
             if (e02->tree.poisoned || e02->pending() || !nested_ept_sparse_reset(&e02->tree) || e02->pending())
                 return hv_status::hw_fault;
         }

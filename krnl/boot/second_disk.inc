@@ -11,16 +11,23 @@ namespace {
         bool bound;
     };
     constinit second_storage second{};
+#ifdef SYLE_VM_POOL
+    constinit second_storage third{};
+#endif
 
     // PMM initialization has already checked descriptor extent arithmetic and
     // non-overlap. Require full coverage by writable WB EfiLoaderData (type 2),
     // never EFI conventional memory or an alias of another boot allocation.
     bool second_reserved(const syle_boot_info &b) noexcept {
-        constexpr uint64_t bytes = 2 * disk_bytes;
+        constexpr uint64_t bytes = SYLE_BOOT_DISK_RESERVATION_BYTES;
         const uint64_t start = b.second_disk.base;
         if (b.size != sizeof(b) || start < 0x100000 || start % 4096 || start > (UINT64_C(1) << 32) - bytes ||
             b.second_disk.size != disk_bytes || b.second_disk_overlay.base != start + disk_bytes ||
             b.second_disk_overlay.size != disk_bytes) return false;
+#ifdef SYLE_VM_POOL
+        if (b.third_disk_overlay.base != start + 2 * disk_bytes ||
+            b.third_disk_overlay.size != disk_bytes) return false;
+#endif
         const uint64_t end = start + bytes;
         const syle_range used[] = {b.kernel_image, b.user_image_buffer, b.image, b.map_buffer, b.ap_trampoline,
                                    {reinterpret_cast<uintptr_t>(&b), sizeof(b)}, {b.framebuffer.base, b.framebuffer.size}};
@@ -43,35 +50,45 @@ namespace {
         return covered == bytes;
     }
 
-    bool second_read(void *ctx, uint64_t lba, uint8_t *data) {
-        if (ctx != &second || !second.bound || !data || lba >= disk_sectors) return false;
-        const bool written = second.dirty[lba / 8] & (1u << (lba % 8));
-        __builtin_memcpy(data, (written ? second.overlay : second.seed) + lba * 512, 512);
-        return true;
-    }
-    bool second_write(void *ctx, uint64_t lba, const uint8_t *data) {
-        if (ctx != &second || !second.bound || !data || lba >= disk_sectors) return false;
-        __builtin_memcpy(second.overlay + lba * 512, data, 512);
-        second.dirty[lba / 8] |= 1u << (lba % 8);
-        return true;
-    }
-    bool second_flush(void *ctx) { return ctx == &second && second.bound; }
-    bool second_close() {
-        if (!second.bound) return false;
-        second.bound = false;
+    // close has no context parameter. Specialize all callbacks per slot so a
+    // moved binding keeps its owner and rejects the other slot's context.
+    template<second_storage &disk>
+    bool bind_disk(host_block_binding *out) {
+        if (!out || out->close || out->store.sectors || out->pending || out->servicing ||
+            !disk.seed || !disk.overlay || disk.bound) return false;
+        // Neither firmware data nor writes from an earlier binding are visible.
+        __builtin_memset(disk.dirty, 0, sizeof(disk.dirty));
+        disk.bound = true;
+        *out = {};
+        out->store.ctx = &disk;
+        out->store.sectors = disk_sectors;
+        out->store.read = [](void *ctx, uint64_t lba, uint8_t *data) {
+            if (ctx != &disk || !disk.bound || !data || lba >= disk_sectors) return false;
+            const bool written = disk.dirty[lba / 8] & (1u << (lba % 8));
+            __builtin_memcpy(data, (written ? disk.overlay : disk.seed) + lba * 512, 512);
+            return true;
+        };
+        out->store.write = [](void *ctx, uint64_t lba, const uint8_t *data) {
+            if (ctx != &disk || !disk.bound || !data || lba >= disk_sectors) return false;
+            __builtin_memcpy(disk.overlay + lba * 512, data, 512);
+            disk.dirty[lba / 8] |= 1u << (lba % 8);
+            return true;
+        };
+        out->store.flush = [](void *ctx) { return ctx == &disk && disk.bound; };
+        out->close = [] {
+            if (!disk.bound) return false;
+            disk.bound = false;
+            return true;
+        };
         return true;
     }
 }
 
 extern "C" bool host_second_disk_bind(host_block_binding *out) {
-    if (!out || out->close || out->store.sectors || out->pending || out->servicing ||
-        !second.seed || !second.overlay || second.bound) return false;
-    // A new lifetime cannot read stale sectors, including the first bind when
-    // the reserved overlay can contain uninitialized firmware data.
-    __builtin_memset(second.dirty, 0, sizeof(second.dirty));
-    second.bound = true;
-    *out = {};
-    out->store = {&second, disk_sectors, second_read, second_write, second_flush, nullptr};
-    out->close = second_close;
-    return true;
+    return bind_disk<second>(out);
 }
+#ifdef SYLE_VM_POOL
+extern "C" bool host_third_disk_bind(host_block_binding *out) {
+    return bind_disk<third>(out);
+}
+#endif

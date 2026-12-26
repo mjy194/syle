@@ -1328,6 +1328,138 @@ namespace syle {
             return hv_status::ok;
         }
 
+        namespace {
+            constexpr uint64_t invept_supported = UINT64_C(1) << 20;
+            constexpr uint64_t invept_single = UINT64_C(1) << 25;
+            constexpr uint64_t invept_all = UINT64_C(1) << 26;
+            constexpr uint64_t invvpid_supported = UINT64_C(1) << 32;
+            constexpr uint64_t invvpid_single = UINT64_C(1) << 41;
+            constexpr uint64_t invvpid_all = UINT64_C(1) << 42;
+
+            bool compatible(const vmx_session &from, const vmx_session &to) noexcept {
+                const auto &a = from.caps;
+                const auto &b = to.caps;
+                return from.basic == to.basic && a.physical_bits == b.physical_bits &&
+                       a.timer_shift == b.timer_shift && a.pin == b.pin && a.primary == b.primary &&
+                       a.secondary == b.secondary && a.entry == b.entry && a.exit == b.exit && a.ept == b.ept &&
+                       a.cr0_fixed0 == b.cr0_fixed0 && a.cr0_fixed1 == b.cr0_fixed1 &&
+                       a.cr4_fixed0 == b.cr4_fixed0 && a.cr4_fixed1 == b.cr4_fixed1 &&
+                       (a.ept & invept_supported) && (a.ept & (invept_single | invept_all));
+            }
+        }
+
+        bool vp::flush_migration(session &core) noexcept {
+            const auto &sess = *core.transport.session;
+            const auto caps = sess.caps.ept;
+            if (!sess.ops.invept(sess.ops.context, (caps & invept_single) ? eptp : 0u))
+                return false;
+            if (migration_vpid && !core.transport.invvpid(core.transport.run_ctx, migration_vpid,
+                                                          !(caps & invvpid_single)))
+                return false;
+            migration_flush_pending = false;
+            return true;
+        }
+
+        bool vp::drain_migration(void *raw) noexcept {
+            auto &cpu = *static_cast<vp *>(raw);
+            auto *core = session::registered(cpu.pcpu_id);
+            if (!core || !cpu.on_bound_core())
+                return false;
+            if (!cpu.vmcs_cleared) {
+                if (!session::clear_vmcs(core, *core->transport.session, cpu.vmcs_pa))
+                    return false;
+                cpu.vmcs_cleared = true;
+                if (cpu.native_resume)
+                    *cpu.native_resume = 0u;
+            }
+            return !cpu.migration_flush_pending || cpu.flush_migration(*core);
+        }
+
+        bool vp::migrate_from(void *raw) noexcept {
+            auto &cpu = *static_cast<vp *>(raw);
+            auto *core = session::registered(cpu.pcpu_id);
+            uint64_t secondary{}, live_eptp{};
+            if (!core || cpu.ensure_current_vmcs(*core) != hv_status::ok ||
+                !core->read_vmcs(kVmcsEptp, live_eptp) || live_eptp != cpu.eptp ||
+                !core->read_vmcs(kVmcsSecondaryControls, secondary))
+                return false;
+            cpu.migration_vpid = 0u;
+            if (secondary & (1u << 5)) {
+                const auto caps = core->transport.session->caps.ept;
+                uint64_t id{};
+                if (!(caps & invvpid_supported) || !(caps & (invvpid_single | invvpid_all)) ||
+                    !core->transport.invvpid || !core->read_vmcs(0u, id) || !id || id > UINT16_MAX)
+                    return false;
+                cpu.migration_vpid = static_cast<uint16_t>(id);
+            }
+            cpu.migration_flush_pending = true;
+            return drain_migration(raw);
+        }
+
+        bool vp::migrate_to(void *raw) noexcept {
+            auto &cpu = *static_cast<vp *>(raw);
+            auto *core = session::registered(cpu.pcpu_id);
+            if (!core || !cpu.on_bound_core() || !cpu.flush_migration(*core))
+                return false;
+            auto &sess = *core->transport.session;
+            // VMCLEAR saved the entire image. Keep every guest and control
+            // field, including fields absent from the software register cache.
+            // Conservatively require a clear even on an ambiguous VMPTRLD.
+            cpu.vmcs_cleared = false;
+            if (!session::select_vmcs(core, sess, cpu.vmcs_pa) || core->selected_vmcs_for_sync() != cpu.vmcs_pa)
+                return false;
+            if (cpu.native_ctx && core->transport.rebind_native_fault &&
+                !core->transport.rebind_native_fault(cpu.native_ctx, static_cast<uint32_t>(cpu.pcpu_id)))
+                return false;
+            return vmcs_codec::write_host_state_to_vmcs(sess.ops, sess.host);
+        }
+
+        hv_status vp::migrate(uint32_t target, int32_t &owner) noexcept {
+            if (running || controls.enable_nested || _nested._active || _nested._l1 || _nested._hardware_pa ||
+                _nested._active_pcpu >= 0 || _nested._sync_failed || _nested._cleared_pa)
+                return hv_status::busy;
+            if (quarantined() || !vmcs_pa || vmcs_cleared || pcpu_id < 0 || pcpu_id != owner ||
+                !smp.current_pcpu || smp.current_pcpu(smp.ctx) != 0u)
+                return hv_status::invalid_state;
+            auto *from = session::registered(pcpu_id);
+            auto *to = session::at(target);
+            if (!from || !to || from == to)
+                return hv_status::invalid_arg;
+            session::bound pin;
+            if (const auto st = to->bind(xstate_required_mask, pin); st != hv_status::ok)
+                return st;
+            const auto &src = *from->transport.session;
+            const auto &dst = *pin.session;
+            if (src.vmcs.page || dst.vmcs.page || !src.cpu.active || !compatible(src, dst) ||
+                !src.ops.invept || !dst.ops.invept || !from->transport.current_vmcs || !to->transport.current_vmcs ||
+                !session::can_stage_vmcs(src) || !session::can_stage_vmcs(dst) || !dst.host.cs || !dst.ops.vmwrite ||
+                !from->has_vmcs_reader() || !to->has_vmcs_reader() ||
+                (from->transport.invvpid && !to->transport.invvpid) ||
+                from->native_active() != to->native_active() || !smp.call_on_pcpu)
+                return hv_status::unsupported;
+
+            migrating = true;
+            const auto st = run_on_pcpu(static_cast<uint32_t>(pcpu_id), &migrate_from, this);
+            if (st != hv_status::ok) {
+                // Busy/offline before dispatch did not touch the live image.
+                if (st != hv_status::hw_fault)
+                    migrating = false;
+                return st;
+            }
+            if (!vmcs_cleared || migration_flush_pending)
+                return hv_status::hw_fault;
+            // From here the target pin owns any cleanup. Keep the allocator
+            // ownership, EPT attachment and original VMCS page unchanged.
+            __atomic_sub_fetch(&from->active_vcpus, 1u, __ATOMIC_ACQ_REL);
+            pin.commit();
+            owner = pcpu_id = static_cast<int32_t>(target);
+            migration_flush_pending = true;
+            if (run_on_pcpu(target, &migrate_to, this) != hv_status::ok || vmcs_cleared || migration_flush_pending)
+                return hv_status::hw_fault;
+            migrating = false;
+            return hv_status::ok;
+        }
+
         hv_status vp::unbind_impl(bool skip_snapshot) noexcept {
             auto &cpu = *this;
             if (cpu.running || cpu._nested._active)
@@ -1340,6 +1472,13 @@ namespace syle {
             if (!slot)
                 return hv_status::unsupported;
             auto &sess = *slot->transport.session;
+            if (cpu.migrating) {
+                if (!skip_snapshot ||
+                    cpu.run_on_pcpu(static_cast<uint32_t>(cpu.pcpu_id), &drain_migration, &cpu) != hv_status::ok ||
+                    !cpu.vmcs_cleared || cpu.migration_flush_pending)
+                    return hv_status::hw_fault;
+                cpu.migrating = false;
+            }
             const bool page_cleanup_quarantine =
                 skip_snapshot && ((cpu.vmcs_pa != 0u && cpu.vmcs_owner_pcpu == cpu.pcpu_id) ||
                                   (cpu.msr_swap_pa != 0u && cpu.msr_swap_owner_pcpu == cpu.pcpu_id) ||
@@ -1790,7 +1929,7 @@ namespace syle {
 
         bool vp::quarantined() const noexcept {
             const auto &cpu = *this;
-            if (cpu.unconfirmed_call_token != 0 || cpu.vmcs_active_pcpu >= 0 || cpu.retained_page_pcpu >= 0)
+            if (cpu.migrating || cpu.unconfirmed_call_token != 0 || cpu.vmcs_active_pcpu >= 0 || cpu.retained_page_pcpu >= 0)
                 return true;
             if (auto *slot = session::registered(cpu.pcpu_id)) {
                 if (slot->transport.session && slot->transport.session->quarantined)
@@ -1984,6 +2123,8 @@ namespace syle {
         hv_status vp::enter_once(hv_exit &out_exit, bool (*enter_override)(void *)) noexcept {
             auto &cpu = *this;
             out_exit = {};
+            if (cpu.migrating)
+                return hv_status::invalid_state;
             if (cpu.running)
                 return hv_status::busy;
             if (cpu.pcpu_id < 0 || cpu.eptp == 0)

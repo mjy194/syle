@@ -81,6 +81,9 @@ extern "C" void ring3_syscall(struct frame *f) {
     case SYLE_GUEST_CONSOLE_SPACE:
 #ifdef SYLE_MULTI_VM
     case SYLE_GUEST_CREATE_SECONDARY: case SYLE_GUEST_REAP_SECONDARY: case SYLE_GUEST_ROUND:
+#ifdef SYLE_VM_POOL
+    case SYLE_GUEST_CREATE_TERTIARY: case SYLE_GUEST_REAP_TERTIARY: case SYLE_GUEST_ROUND_POOL:
+#endif
 #endif
         f->rax=(uint64_t)hv_management_call(f->rax,f->rdi,f->rsi);
         break;

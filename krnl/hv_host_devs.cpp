@@ -35,8 +35,12 @@ namespace syle::mach::detail_rt {
             if (ctx != &rt.uart || !rt.uart_stage_active)
                 return;
             rt.uart_stage_active = false;
-            if (publish)
+            if (publish) {
                 rt.uart = rt.uart_staged;
+                // THR writes can deassert IRQ4 just before the console drains
+                // the byte. Preserve both edges even between firmware polls.
+                if (rt.pc_fw_registered) rt.pc_fw.set_irq_level(4u, linux_uart_irq_level(&rt.uart));
+            }
         }
 
         constexpr dev_ops kKernelUartOps{

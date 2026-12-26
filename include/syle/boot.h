@@ -11,6 +11,11 @@ extern "C" {
 #define SYLE_BOOT_VERSION 4u
 #ifdef SYLE_MULTI_VM
 #define SYLE_BOOT_SECOND_DISK_BYTES (64u * 1024u * 1024u)
+#ifdef SYLE_VM_POOL
+#define SYLE_BOOT_DISK_RESERVATION_BYTES (3u * SYLE_BOOT_SECOND_DISK_BYTES)
+#else
+#define SYLE_BOOT_DISK_RESERVATION_BYTES (2u * SYLE_BOOT_SECOND_DISK_BYTES)
+#endif
 #endif
 /* All addresses are physical/identity-mapped in this x86-64 prototype.
  * No memory reclamation is permitted: inherited firmware allocations stay reserved.
@@ -46,6 +51,9 @@ struct syle_boot_info {
 #ifdef SYLE_MULTI_VM
     struct syle_range second_disk; /* immutable seed followed by equal-sized volatile storage */
     struct syle_range second_disk_overlay;
+#ifdef SYLE_VM_POOL
+    struct syle_range third_disk_overlay; /* shares only the immutable second_disk seed */
+#endif
 #endif
 };
 __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot);

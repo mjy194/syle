@@ -59,6 +59,7 @@ namespace syle::mach::detail_rt {
     constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
     constexpr size_t kMaxEptPages = static_cast<size_t>(kGuestMemoryMib / 2u) + 512u;
     constexpr uint32_t kMaxRuntimeVcpus = SYLE_GUEST_MAX_VCPUS;
+    constexpr uint32_t kMaxHostPcpus = HOST_AP_LIMIT + 1u;
     constexpr uint64_t kFallbackTscKhz = UINT64_C(2000000);
 
 #ifdef SYLE_HOST_SMP
@@ -89,6 +90,23 @@ namespace syle::mach::detail_rt {
         remote_close_args close_arg{};
     };
 #endif
+
+    // Physical CPU lookup must also work before a guest is selected.
+    struct host_runtime {
+        uint64_t tsc_khz{};
+        uint64_t tsc_origin{};
+        uint32_t host_discovered_pcpus{};
+        uint32_t host_online_pcpus{};
+        uint32_t host_apic_ids[kMaxHostPcpus]{};
+#ifdef SYLE_HOST_SMP
+        krnl::cpu::apic host_bsp_apic{};
+        ap_context aps[HOST_AP_LIMIT]{};
+        uint32_t host_ap_count{};
+#endif
+        bool host_topology_ready{};
+        bool host_x2apic{};
+    };
+    extern host_runtime g_host;
 
     // Each managed root owns its table allocations, including failed releases.
     struct stage2_pages {
@@ -124,24 +142,14 @@ namespace syle::mach::detail_rt {
         mem_grant vars_grant{};
         uint64_t fw_gpa{};
         uint64_t vars_gpa{};
-        uint64_t tsc_khz{};
-        uint64_t tsc_origin{};
         linux_uart uart{};
         linux_uart uart_staged{};
         bool uart_stage_active{};
-        uint32_t host_discovered_pcpus{};
-        uint32_t host_online_pcpus{};
-        uint32_t host_apic_ids[kMaxRuntimeVcpus]{};
 #ifdef SYLE_HOST_SMP
-        krnl::cpu::apic host_bsp_apic{};
-        ap_context aps[HOST_AP_LIMIT]{};
-        uint32_t host_ap_count{};
         alignas(64) uint32_t coord_lock{};
         alignas(64) uint32_t par_stop{};
         uint64_t par_last_poll_ns{};
 #endif
-        bool host_topology_ready{};
-        bool host_x2apic{};
         uint32_t vcpu_count{};
         uint32_t hwcpu_count{};
         bool mem_backend_bound{};
@@ -266,7 +274,11 @@ namespace syle::mach::detail_rt {
     // The primary owns physical I/O. AP handles and topology are host-wide.
     extern umach_kernel_runtime g_rt;
 #ifdef SYLE_MULTI_VM
+#ifdef SYLE_VM_POOL
+    inline constexpr unsigned kMachineCount = 3;
+#else
     inline constexpr unsigned kMachineCount = 2;
+#endif
     umach_kernel_runtime &runtime() noexcept;
 #else
     inline constexpr unsigned kMachineCount = 1;

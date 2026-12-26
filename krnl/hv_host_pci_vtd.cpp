@@ -34,8 +34,8 @@ namespace syle::mach::detail_rt {
 
         void krnl_pt_host_lapic_eoi() noexcept {
 #ifdef SYLE_HOST_SMP
-            if (g_rt.host_bsp_apic) {
-                krnl::cpu::ref().apic_eoi(g_rt.host_bsp_apic);
+            if (g_host.host_bsp_apic) {
+                krnl::cpu::ref().apic_eoi(g_host.host_bsp_apic);
                 return;
             }
 #endif
@@ -118,7 +118,7 @@ namespace syle::mach::detail_rt {
             const bool x2apic = apic_enabled && ((apic_base & (UINT64_C(1) << 10)) != 0u);
             volatile uint32_t *eoi_va = nullptr;
 #ifdef SYLE_HOST_SMP
-            const bool use_bsp_apic = g_rt.host_topology_ready;
+            const bool use_bsp_apic = g_host.host_topology_ready;
 #else
             const bool use_bsp_apic = false;
 #endif
@@ -140,8 +140,8 @@ namespace syle::mach::detail_rt {
         }
 
         uint32_t krnl_pt_host_bsp_apic_id() noexcept {
-            if (g_rt.host_topology_ready)
-                return g_rt.host_apic_ids[0];
+            if (g_host.host_topology_ready)
+                return g_host.host_apic_ids[0];
             uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
             __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
             return (ebx >> 24) & 0xffu;

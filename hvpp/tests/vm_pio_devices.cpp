@@ -102,6 +102,12 @@ namespace {
         firmware.init({});
         assert(firmware.register_on(b));
 
+        uint64_t elcr = 0xff;
+        assert(b.pio_tx(0x4d0, 1, true, elcr) == syle::io_status::ok);
+        assert(b.pio_tx(0x4d1, 1, true, elcr) == syle::io_status::ok);
+        assert(b.pio_tx(0x4d0, 2, true, elcr) == syle::io_status::rejected);
+        assert(b.pio_tx(0x4d0, 1, false, elcr) == syle::io_status::ok && elcr == 0xf8);
+        assert(b.pio_tx(0x4d1, 1, false, elcr) == syle::io_status::ok && elcr == 0xde);
         uint64_t value = 0x02u;
         assert(firmware.handle_reset_port(1u, true, value) == syle::io_status::ok);
         assert(!firmware.poweroff_requested());
@@ -112,6 +118,7 @@ namespace {
 
         firmware.unregister_from(b);
         value = 0u;
+        assert(b.pio_tx(0x4d0, 1, false, elcr) == syle::io_status::rejected);
         assert(b.pio_tx(0xcf9u, 1u, true, value) == syle::io_status::rejected);
     }
 
@@ -137,6 +144,249 @@ namespace {
         ctx.logical = logical;
         ctx.vec = vec;
         ctx.level = level;
+    }
+
+    void test_cascaded_pic() {
+        syle::bus bus{};
+        syle::vm_devices::pc_firmware fw{};
+        hpet_irq_ctx irq{};
+        fw.init({.clock_ctx = &irq, .now_ns = hpet_now, .irq_ctx = &irq, .ioapic_deliver = hpet_deliver});
+        assert(fw.register_on(bus));
+        auto write = [&](uint16_t port, uint64_t value) {
+            assert(bus.pio_tx(port, 1, true, value) == syle::io_status::ok);
+        };
+        auto read = [&](uint16_t command, bool isr = false) {
+            write(command, isr ? 0x0b : 0x0a);
+            uint64_t value{};
+            assert(bus.pio_tx(command, 1, false, value) == syle::io_status::ok);
+            return value;
+        };
+        auto init = [&](uint8_t icw4) {
+            write(0x20, 0x11); write(0xa0, 0x11);
+            write(0x21, 0x20); write(0xa1, 0x28);
+            write(0x21, 4); write(0xa1, 2);
+            write(0x21, icw4); write(0xa1, icw4);
+            write(0x21, 0xff); write(0xa1, 0xff);
+        };
+        auto expect = [&](uint8_t vector) {
+            uint8_t actual = 0xff;
+            assert(fw.has_pending_irq() == (vector != 0));
+            assert(fw.pop_irq(actual) == (vector != 0));
+            assert(actual == (vector ? vector : 0xff));
+        };
+        auto pulse = [&](uint8_t line) {
+            fw.set_irq_level(line, true);
+            fw.set_irq_level(line, false);
+        };
+        init(1);
+        // A short masked edge survives deassertion. A held edge cannot repeat
+        // on EOI, but a second rising edge during service must survive it.
+        pulse(4);
+        assert(read(0x20) == 0x10);
+        expect(0);
+        write(0x21, 0);
+        expect(0x24);
+        assert(!read(0x20) && read(0x20, true) == 0x10);
+        fw.set_irq_level(4, true);
+        expect(0);
+        write(0x20, 0x64);
+        expect(0x24);
+        write(0x20, 0x20);
+        fw.set_irq_level(4, true);
+        expect(0);
+        write(0x4d0, 0x10);
+        expect(0x24);
+        assert(read(0x20) == 0x10);
+        expect(0);
+        write(0x20, 0x20);
+        expect(0x24);
+        fw.set_irq_level(4, false);
+        write(0x20, 0x20);
+        pulse(4);
+        expect(0);
+        assert(fw.take_eoi_count() == 4);
+
+        // The slave's IMR gates the cascade signal, while masking IRQ2 on
+        // the master gates delivery only. Both chips enter service together.
+        pulse(11);
+        assert(read(0xa0) == 8 && !read(0x20));
+        write(0x21, 4);
+        write(0xa1, 0);
+        assert(read(0x20) == 4);
+        expect(0);
+        write(0x21, 0);
+        expect(0x2b);
+        assert(read(0x20, true) == 4 && read(0xa0, true) == 8);
+        assert(!read(0x20) && !read(0xa0));
+        pulse(5);
+        expect(0); // Lower master priority than the cascade.
+        pulse(1);
+        expect(0x21);
+        write(0x20, 0x20);
+        assert(read(0x20, true) == 4);
+        write(0xa0, 0x63);
+        expect(0);
+        write(0x20, 0x62);
+        expect(0x25);
+        write(0x20, 0x20);
+        assert(fw.take_eoi_count() == 3);
+
+        write(0x4d1, 8);
+        fw.set_irq_level(11, true);
+        expect(0x2b);
+        assert(read(0xa0) == 8 && !read(0x20));
+        write(0xa0, 0x20);
+        assert(read(0x20) == 4);
+        expect(0);
+        write(0x20, 0x20);
+        expect(0x2b);
+        write(0x20, 0x20);
+        expect(0);
+        fw.set_irq_level(11, false);
+        write(0xa0, 0x20);
+        expect(0);
+        assert(fw.take_eoi_count() == 2);
+
+        init(3); // AEOI on both chips.
+        write(0x21, 0); write(0xa1, 0);
+        fw.set_irq_level(11, true);
+        expect(0x2b);
+        assert(!read(0x20, true) && !read(0xa0, true));
+        expect(0x2b);
+        write(0x4d1, 0);
+        expect(0);
+        fw.set_irq_level(11, false);
+        pulse(11);
+        expect(0x2b);
+        expect(0);
+
+        // PIT IRQ0 also pulses IOAPIC GSI 2, never PIC IRQ2.
+        uint64_t value = 0x14;
+        assert(bus.mmio_tx(0xfec00000, 4, true, value) == syle::io_status::ok);
+        value = 0x41;
+        assert(bus.mmio_tx(0xfec00010, 4, true, value) == syle::io_status::ok);
+        write(0x43, 0x14); write(0x40, 100);
+        irq.now_ns = 100000;
+        fw.poll_pit0();
+        assert(irq.deliveries == 1 && irq.pin == 2 && irq.vec == 0x41 && !irq.level);
+        assert(read(0x20) == 1 && !read(0xa0));
+        expect(0x20);
+        expect(0);
+        fw.unregister_from(bus);
+
+        // A non-default ACPI override must not latch another ISA edge even
+        // when the chosen GSI numerically matches a slave IRQ.
+        fw.reset();
+        irq = {};
+        syle::vm_devices::plat_conf platform{};
+        platform.pit_gsi = 11;
+        fw.init({.platform = platform, .clock_ctx = &irq, .now_ns = hpet_now,
+                 .irq_ctx = &irq, .ioapic_deliver = hpet_deliver});
+        assert(fw.register_on(bus));
+        init(1);
+        write(0x21, 0); write(0xa1, 0);
+        value = 0x26;
+        assert(bus.mmio_tx(0xfec00000, 4, true, value) == syle::io_status::ok);
+        value = 0x42;
+        assert(bus.mmio_tx(0xfec00010, 4, true, value) == syle::io_status::ok);
+        write(0x43, 0x14); write(0x40, 100);
+        irq.now_ns = 100000;
+        fw.poll_pit0();
+        assert(irq.deliveries == 1 && irq.pin == 11 && irq.vec == 0x42);
+        expect(0x20);
+        write(0x20, 0x20);
+        expect(0);
+        assert(!read(0xa0));
+        fw.unregister_from(bus);
+    }
+
+    void test_pic_lapic_aeoi() {
+        syle::bus bus{};
+        syle::vm_devices::pc_firmware fw{};
+        fw.init({});
+        assert(fw.register_on(bus));
+        syle::vlapic lapic;
+        lapic.reset();
+        auto write = [&](uint16_t port, uint64_t value) {
+            assert(bus.pio_tx(port, 1, true, value) == syle::io_status::ok);
+        };
+        auto init = [&](bool master_auto, bool slave_auto) {
+            write(0x20, 0x11); write(0xa0, 0x11);
+            write(0x21, 0x20); write(0xa1, 0x28);
+            write(0x21, 4); write(0xa1, 2);
+            write(0x21, master_auto ? 3 : 1); write(0xa1, slave_auto ? 3 : 1);
+            write(0x21, 0); write(0xa1, 0);
+        };
+        auto pulse = [&](uint8_t irq) {
+            fw.set_irq_level(irq, true);
+            fw.set_irq_level(irq, false);
+        };
+        uint8_t vec{};
+        auto queue = [&](uint8_t irq) {
+            pulse(irq);
+            assert(fw.pop_irq(vec, &lapic) && vec == 0x20 + irq);
+        };
+        auto accept = [&](uint8_t expected) {
+            assert(lapic.peek_irq(vec) && vec == expected);
+            assert(lapic.pop_irq(vec) && vec == expected);
+        };
+        init(true, true);
+        for (unsigned i = 0; i < 2; ++i) {
+            queue(11);
+            accept(0x2b);
+            assert(!lapic.ppr() && !fw.take_eoi_count() && !lapic.last_eoi_valid());
+        }
+
+        // A rejected handoff preserves the PIC edge. A blocked LAPIC request
+        // remains visible in IRR until acceptance, including across PIC ICWs.
+        lapic.reset(0, false);
+        pulse(4);
+        assert(!fw.pop_irq(vec, &lapic) && fw.has_pending_irq());
+        lapic.reset();
+        lapic.set_tpr(0x30);
+        assert(fw.pop_irq(vec, &lapic) && vec == 0x24 && !fw.has_pending_irq());
+        assert(!lapic.pop_irq(vec) && lapic.tpr_threshold() == 2);
+        uint64_t bits{};
+        assert(lapic.rd(lapic.reg_irr_base + 0x10, bits) && bits == (1u << 4));
+        init(false, false);
+        lapic.set_tpr(0);
+        accept(0x24);
+        assert(!lapic.ppr() && !lapic.peek_irq(vec));
+
+        // AEOI cannot retire a higher-priority in-service level interrupt.
+        init(true, false);
+        assert(lapic.inject(0x51, lapic.mode_fixed_level));
+        accept(0x51);
+        queue(11);
+        write(0xa0, 0x20);
+        assert(!fw.take_eoi_count() && !lapic.pop_irq(vec) && lapic.ppr() == 0x50);
+        bool level{};
+        assert(lapic.eoi_vec(vec, level) && vec == 0x51 && level);
+        accept(0x2b);
+        assert(!lapic.ppr() && lapic.last_eoi_vec() == 0x51);
+
+        // The master determines the bridge contract in both mixed modes.
+        init(false, true);
+        queue(11);
+        accept(0x2b);
+        assert(lapic.ppr() == 0x20);
+        write(0x20, 0x20);
+        assert(fw.take_eoi_count() == 1);
+        lapic.eoi();
+        assert(!lapic.ppr());
+
+        // A normal request at the same vector retains its TMR and EOI.
+        init(true, true);
+        queue(11);
+        assert(lapic.inject(0x2b, lapic.mode_fixed_level));
+        accept(0x2b);
+        assert(!lapic.peek_irq(vec) && lapic.eoi_vec(vec, level) && vec == 0x2b && level);
+        accept(0x2b);
+        assert(!lapic.ppr() && !lapic.peek_irq(vec));
+        queue(11);
+        lapic.reset();
+        assert(!lapic.peek_irq(vec));
+        fw.unregister_from(bus);
     }
 
     void test_hpet_interrupt_status_is_w1c_and_latched() {
@@ -411,6 +661,8 @@ namespace {
 int main() {
     test_uart_staged_publish_and_rollback();
     test_pc_firmware_reset_port();
+    test_cascaded_pic();
+    test_pic_lapic_aeoi();
     test_hpet_interrupt_status_is_w1c_and_latched();
     test_invalid_platform_irq_routes_are_rejected();
     test_firmware_rejects_duplicate_registration_and_init();

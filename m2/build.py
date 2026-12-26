@@ -28,8 +28,20 @@ p.add_argument('--trace-l1-latency',action='store_true',help='account for tagged
 p.add_argument('--nested-vmx-timer',action='store_true',help='advertise the L1 VMX preemption timer')
 p.add_argument('--domain-probe',action='store_true',help='M4 two-host-CPU isolation test with a single L1 vCPU')
 p.add_argument('--multi-vm',action='store_true',help='two managed single-vCPU machines on one or two host CPUs')
+p.add_argument('--vm-pool',metavar='A,B,C',help='vCPUs per machine, e.g. 2,2,0 or 4,2,1 (0 disables C)')
 a=p.parse_args()
-if a.multi_vm:
+if a.vm_pool is not None:
+    if a.multi_vm or a.domain_probe or a.runtime_vcpus or a.vcpus is not None or a.dual_vcpu:
+        p.error('--vm-pool supplies its own machine and vCPU counts')
+    counts=a.vm_pool.split(',')
+    if len(counts)!=3 or any(v not in ('0','1','2','3','4') for v in counts) or '0' in counts[:2]:
+        p.error('--vm-pool requires A,B in 1..4 and C in 0..4')
+    a.host_cpus=a.host_cpus or max(2,*map(int,counts))
+    if not 2<=a.host_cpus<=4 or max(map(int,counts))>a.host_cpus:
+        p.error('--vm-pool requires 2..4 host CPUs and each VM must fit the host')
+    a.multi_vm=a.host_parallel=True
+    a.vcpus=int(counts[0])
+elif a.multi_vm:
     if a.domain_probe or a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None,1) or a.host_cpus not in (None,1,2):
         p.error('--multi-vm requires one fixed vCPU per machine and one or two host CPUs')
     if a.host_parallel and a.host_cpus == 1:
@@ -88,6 +100,8 @@ settings = {
     'VCPUS': vcpu_count,
     'MEMORY_MIB': a.memory_mib or 1024,
 }
+if a.vm_pool:
+    settings.update(VM_POOL='ON', POOL_B=counts[1], POOL_C=counts[2], POOL_HOSTS=a.host_cpus)
 for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_debug',
                'trace_display', 'trace_e1_cr8', 'trace_l2_clock', 'trace_windows_ipi',
                 'trace_l1_latency', 'nested_vmx_timer', 'domain_probe', 'multi_vm'):
@@ -97,7 +111,9 @@ subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
 subprocess.run(['cmake', '--build', str(build_dir), '--target', 'image'], check=True)
 if a.multi_vm:
     (out/'multi-vm').touch()
-    (out/'host-cpus').write_text('2\n' if a.host_parallel else '1\n')
+    (out/'host-cpus').write_text(f'{a.host_cpus or (2 if a.host_parallel else 1)}\n')
+    if a.vm_pool:
+        (out/'vm-pool').write_text(' '.join(counts)+'\n')
 elif a.host_parallel or a.host_cpus is not None:
     hosts = 2 if a.domain_probe else (runtime_hosts if a.runtime_vcpus else vcpu_count)
     (out/'host-cpus').write_text(f'{hosts}\n')

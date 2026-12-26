@@ -984,7 +984,7 @@ namespace syle {
                         break;
                     case 1u:
                         a = 0x000506e3u;
-                        b = ((_id & 0xffu) << 24) | (4u << 16) | (8u << 8); /* APIC ID | logical count | 64B CLFLUSH */
+                        b = ((_id & 0xffu) << 24) | (uint32_t(_logical_count) << 16) | (8u << 8);
                         /* The firmware binds the backend capability hook only
                          * after successfully installing nested execution. */
                         c = (1u << 0) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) |
@@ -1000,11 +1000,25 @@ namespace syle {
                         if (sub == 0u)
                             b = (1u << 1); /* IA32_TSC_ADJUST */
                         break;
-                    case 0x15u:
-                        a = 1u;
-                        b = _tsc_khz ? static_cast<uint32_t>(_tsc_khz) : 10000u;
-                        c = 1000u;
+                    case 0x15u: {
+                        // Linux also uses the crystal to program the LAPIC.
+                        // Match apic_ticks_to_ns() and the whole-MHz TSC clock.
+                        const auto mhz = static_cast<uint32_t>(_tsc_khz / 1000u);
+                        uint32_t x = 1000u, y = mhz;
+                        while (y) {
+                            const auto r = x % y;
+                            x = y;
+                            y = r;
+                        }
+                        // Leave the leaf unavailable if crystal_kHz * numerator
+                        // cannot be evaluated in a 32-bit guest intermediate.
+                        if (mhz && mhz / x <= UINT32_MAX / 1000000u) {
+                            a = 1000u / x;
+                            b = mhz / x;
+                            c = 1000000000u;
+                        }
                         break;
+                    }
                     case 0x40000000u:
                         a = 0x40000000u;
                         b = 0x656c7953u; /* "Syle" */

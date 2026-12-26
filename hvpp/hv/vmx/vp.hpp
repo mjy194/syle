@@ -40,6 +40,7 @@ namespace syle::vmx {
             hv_status destroy() noexcept;
             hv_status can_bind(uint32_t pcpu_id) const noexcept;
             hv_status bind(uint32_t pcpu_id) noexcept;
+            hv_status migrate(uint32_t target, int32_t &owner) noexcept;
             hv_status unbind() noexcept;
             hv_status unbind_for_destroy() noexcept;
             hv_status get_regs(hv_gprs &out) noexcept;
@@ -161,6 +162,11 @@ namespace syle::vmx {
             bool has_pending_event{};
             bool irq_window{};
             bool vmcs_cleared{};
+            // Resident across an unconfirmed AP call. Only the owning worker
+            // advances the hardware receipts until its token has retired.
+            bool migrating{};
+            bool migration_flush_pending{};
+            uint16_t migration_vpid{};
             bool vmcs_allocated_via_host_pages{};
             bool msr_swap_allocated_via_host_pages{};
             bool msr_bitmap_allocated_via_host_pages{};
@@ -266,11 +272,12 @@ namespace syle::vmx {
                     bool confirm_hardware_entry() noexcept;
                     void read_l2_controls(hv_nested_l2_ctx &) const noexcept;
                     void invalidate_capture(uint32_t pcpu_id) noexcept;
-                    l2_ept02_slot *ept02_on(int32_t core_id) noexcept;
 
                     static logical_slot _vmcs12_slots[];
                     static l2_sync_staging _sync[kHvMaxPcpus];
-                    static l2_ept02_slot _ept02[kHvMaxPcpus];
+                    static l2_ept02_slot _ept02_pool[];
+                    l2_ept02_slot *ept02() noexcept;
+                    void release_ept02() noexcept;
                     logical_slot *_l1{};
                     uint64_t _parent_l1_gpa{};
                     uint64_t _exec_pa{};
@@ -283,6 +290,7 @@ namespace syle::vmx {
                     bool _shadowing_enabled{};
                     bool _launched{};
                     bool _sync_failed{};
+                    uint8_t _ept02_id{}; // One-based pool index, zero when detached.
             };
 
             using turn_state = nested_ctx::turn_state;
@@ -317,6 +325,10 @@ namespace syle::vmx {
             static bool msr_swap_call_fn(void *) noexcept;
             static bool vmclear_call_fn(void *) noexcept;
             static bool bind_call_fn(void *) noexcept;
+            static bool migrate_from(void *) noexcept;
+            static bool migrate_to(void *) noexcept;
+            static bool drain_migration(void *) noexcept;
+            bool flush_migration(session &) noexcept;
             void compute_effective_controls(const hv_cpu_controls &ctrl, bool irq_win, bool update_managed,
                                             uint32_t &primary, uint32_t &secondary) const noexcept;
             bool write_controls_to_vmcs(const vmx_ops &ops, const hv_cpu_controls &ctrl, bool irq_win,

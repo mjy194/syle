@@ -80,6 +80,12 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
         second.overlay = reinterpret_cast<uint8_t *>(krnl::mem::ref().view(boot->second_disk_overlay.base).get());
         if (!second.seed || !second.overlay) panic("SECOND DISK MAPPING FAILED");
         log_text("KRNL.SECOND_DISK_RESERVED base="); log_hex(boot->second_disk.base);
+#ifdef SYLE_VM_POOL
+        third.seed = second.seed;
+        third.overlay = reinterpret_cast<uint8_t *>(krnl::mem::ref().view(boot->third_disk_overlay.base).get());
+        if (!third.overlay) panic("THIRD DISK MAPPING FAILED");
+        log_text("KRNL.THIRD_DISK_OVERLAY base="); log_hex(boot->third_disk_overlay.base);
+#endif
     }
 #endif
 #ifdef SYLE_EARLY_STORAGE_LOG

@@ -23,6 +23,11 @@ sh hv/tests/hvm_scalar_io.sh
 sh hv/tests/hvm_scalar_io.sh memory-boundary
 sh hv/tests/domain_stress.sh
 sh hv/tests/multi_vm.sh
+sh hv/tests/migration.sh
+${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    hvpp/tests/cpu_pool.cpp -o "$tmp/cpu_pool"
+"$tmp/cpu_pool"
+python3 -B experiments/m6-smp/test-check-pool.py
 sh krnl/tests/host_mem_domains.sh
 sh hv/tests/hvm_scalar_io.sh vmx-native-turns
 sh hv/tests/vm_io_contracts.sh

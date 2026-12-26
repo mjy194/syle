@@ -76,6 +76,7 @@ namespace syle {
             // One selected vCPU turn, including its synchronous device
             // completion. START/STEP must never loop on a new hardware entry.
             [[nodiscard]] run_result run(unsigned id, uint32_t pcpu_id, hv_exit &legacy_exit) noexcept;
+            [[nodiscard]] hv_status migrate_cpu(unsigned id, uint32_t target_pcpu) noexcept;
             class parallel_round final {
                 public:
                     parallel_round(vm &owner, uint32_t cpu_mask) noexcept;

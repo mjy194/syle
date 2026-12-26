@@ -267,6 +267,26 @@ namespace syle {
         return {id, current->step_on(pcpu_id, 0u, _bus, _irq, legacy_exit, _domain, &_clock)};
     }
 
+    hv_status vm::migrate_cpu(unsigned id, uint32_t target_pcpu) noexcept {
+        detail::aperture_borrow run_owner(_run_gate);
+        if (!run_owner)
+            return hv_status::busy;
+        detail::aperture_edit membership(_domain ? &_domain->membership_gate() : nullptr);
+        const domain::turn session(_domain, membership, id);
+        if (session.status() != hv_status::ok)
+            return session.status();
+        auto *current = cpu(id);
+        if (!current || !current->hw())
+            return hv_status::invalid_state;
+        if (_domain && (!_domain->borrowed_by_locked(*this) || !_domain->owns_member_locked(*current->hw())))
+            return hv_status::invalid_state;
+        if (!current->quiescent() || current->hw()->nested_l2_active())
+            return hv_status::busy;
+        if (current->hw()->bound_pcpu() < 0)
+            return hv_status::not_bound;
+        return current->hw()->migrate_pcpu(target_pcpu);
+    }
+
     vm::parallel_round::parallel_round(vm &owner, uint32_t cpu_mask) noexcept
         : _run_owner(owner._run_gate),
           _membership(_run_owner && owner._domain ? &owner._domain->membership_gate() : nullptr),

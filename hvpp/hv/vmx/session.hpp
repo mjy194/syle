@@ -48,6 +48,7 @@ namespace syle::vmx {
                     bool (*read_msr)(void *ctx, uint32_t msr, uint64_t *out) noexcept {};
                     bool (*write_msr)(void *ctx, uint32_t msr, uint64_t val) noexcept {};
                     bool (*rebind_native_fault)(void *native_ctx, uint32_t pcpu_id) noexcept {};
+                    bool (*invvpid)(void *ctx, uint16_t vpid, bool all) noexcept {};
             };
 
             [[nodiscard]] static session *at(uint32_t pcpu_id) noexcept;

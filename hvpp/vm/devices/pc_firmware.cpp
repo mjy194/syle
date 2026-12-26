@@ -1,6 +1,7 @@
 #include "pc_firmware.hpp"
 
 #include "../bus.hpp"
+#include "../irq/vlapic.hpp"
 
 namespace syle::vm_devices {
 
@@ -22,7 +23,6 @@ namespace syle::vm_devices {
             constexpr uint32_t kRedirectionTriggerLevel = UINT32_C(0x00008000);
             constexpr uint32_t kRedirectionRemoteIrr = UINT32_C(0x00004000);
             constexpr uint32_t kRedirectionDeliveryStatus = UINT32_C(0x00002000);
-            constexpr uint32_t kRedirectionPolarity = UINT32_C(0x00001000);
             constexpr uint32_t kRedirectionLogicalDest = UINT32_C(0x00000800);
             constexpr uint32_t kRedirectionVectorMask = UINT32_C(0x000000ff);
             constexpr uint32_t kIdMask = UINT32_C(0x0f000000);
@@ -179,6 +179,8 @@ namespace syle::vm_devices {
             constexpr uint8_t kAeoI = 0x02u;
             constexpr uint8_t kAllMasked = 0xffu;
             constexpr unsigned kIrqCount = 8u;
+            constexpr unsigned kCascade = 2u;
+            constexpr unsigned kNoIrq = 2u * kIrqCount;
             constexpr uint8_t kVectorMinimum = 32u;
         }  // namespace pic
 
@@ -326,14 +328,31 @@ namespace syle::vm_devices {
     io_status pc_firmware::pio_pic(uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
         if (width != 1u)
             return io_status::rejected;
+        if (port == 0x4d0u || port == 0x4d1u) {
+            // IRQ 0, 1, 2, 8 and 13 are permanently edge-triggered.
+            auto &chip = _pic[port & 1u];
+            if (write) {
+                chip.elcr = static_cast<uint8_t>(val & ((port & 1u) ? 0xdeu : 0xf8u));
+                // A level input follows the pin immediately. Changing back to
+                // edge mode must not synthesize a transition on a held pin.
+                chip.edges &= static_cast<uint8_t>(~chip.elcr);
+            } else {
+                val = chip.elcr;
+            }
+            return io_status::ok;
+        }
+        const bool is_data = port == pic::kMasterData || port == pic::kSlaveData;
+        if (!is_data && port != pic::kMasterCommand && port != pic::kSlaveCommand)
+            return io_status::rejected;
         const unsigned idx = (port >= pic::kSlaveCommand) ? 1u : 0u;
         auto &chip = _pic[idx];
-        const bool is_data = (port & 1u) != 0u;
         if (!write) {
             if (is_data)
                 val = static_cast<uint8_t>(~chip.imr_inv);
+            else if (chip.read_sel)
+                val = chip.isr;
             else
-                val = chip.read_sel ? chip.isr : static_cast<uint8_t>(chip.irr | chip.level_mask);
+                val = idx ? chip.irr() : master_irr(_pic[1].select(_pic[1].irr()));
             return io_status::ok;
         }
         const uint8_t b = static_cast<uint8_t>(val & 0xffu);
@@ -343,7 +362,7 @@ namespace syle::vm_devices {
                 chip.icw_phase = 1u;
                 chip.vector_base = 0u;
                 chip.cascade = 0u;
-                chip.irr = 0u;
+                chip.edges = 0u;
                 chip.isr = 0u;
                 chip.read_sel = 0u;
                 chip.aeoi = false;
@@ -732,10 +751,11 @@ namespace syle::vm_devices {
         const uint64_t periods = ticks / period;
         if (periods > _pit0_periods) {
             _pit0_periods = periods;
-            _pic[0].irr |= 1u;
-            /* Also pulse IOAPIC pin 2 (ACPI IRQ0 -> GSI 2 override) and pin 0. */
-            set_irq_level(_platform.pit_gsi, true);
-            set_irq_level(_platform.pit_gsi, false);
+            // The ACPI override maps ISA IRQ0 to an IOAPIC pin only. PIC
+            // IRQ2 is the slave connection, never a second PIT interrupt.
+            _pic[0].edges |= 1u;
+            set_ioapic_level(_platform.pit_gsi, true);
+            set_ioapic_level(_platform.pit_gsi, false);
             if (c.mode == 0u || c.mode == 4u)
                 _pit[0].running = false;
         }
@@ -772,13 +792,21 @@ namespace syle::vm_devices {
     }
 
     void pc_firmware::set_irq_level(uint8_t irq, bool high) noexcept {
-        if (irq < 8u) {
-            const uint8_t bit = static_cast<uint8_t>(1u << irq);
-            if (high)
-                _pic[0].level_mask |= bit;
-            else
-                _pic[0].level_mask &= static_cast<uint8_t>(~bit);
+        if (irq < pic::kNoIrq && irq != pic::kCascade) {
+            auto &chip = _pic[irq / pic::kIrqCount];
+            const auto bit = static_cast<uint8_t>(1u << (irq % pic::kIrqCount));
+            if (high) {
+                if (!(bit & (chip.asserted | chip.elcr)))
+                    chip.edges |= bit;
+                chip.asserted |= bit;
+            } else {
+                chip.asserted &= static_cast<uint8_t>(~bit);
+            }
         }
+        set_ioapic_level(irq, high);
+    }
+
+    void pc_firmware::set_ioapic_level(uint8_t irq, bool high) noexcept {
         if (irq < _platform.ioapic_pin_count && irq < kIoapicPins) {
             auto &p = _ioapic_pins[irq];
             const bool asserted = high;
@@ -977,34 +1005,55 @@ namespace syle::vm_devices {
         }
     }
 
-    bool pc_firmware::has_pending_irq() const noexcept {
-        const auto &c = _pic[0];
-        if (c.icw_phase != 0u || c.vector_base < 32u)
-            return false;
-        const uint8_t imr = static_cast<uint8_t>(~c.imr_inv);
-        const uint8_t req = static_cast<uint8_t>((c.irr | c.level_mask) & ~imr & ~c.isr);
-        return req != 0u;
+    unsigned pc_firmware::pic_chip::select(uint8_t requests) const noexcept {
+        if (icw_phase || vector_base < pic::kVectorMinimum)
+            return pic::kIrqCount;
+        // Fixed priority. Only lines above the highest in-service request
+        // may interrupt. Masking never discards a pending edge.
+        for (unsigned line = 0; line < pic::kIrqCount; ++line) {
+            const auto bit = 1u << line;
+            if (isr & bit) break;
+            if (requests & imr_inv & bit) return line;
+        }
+        return pic::kIrqCount;
     }
 
-    bool pc_firmware::pop_irq(uint8_t &out_vec) noexcept {
-        auto &c = _pic[0];
-        if (c.icw_phase != 0u || c.vector_base < 32u)
-            return false;
-        const uint8_t imr = static_cast<uint8_t>(~c.imr_inv);
-        const uint8_t req = static_cast<uint8_t>((c.irr | c.level_mask) & ~imr & ~c.isr);
-        if (req == 0u)
-            return false;
-        for (unsigned bit = 0u; bit < 8u; ++bit) {
-            const uint8_t mask = static_cast<uint8_t>(1u << bit);
-            if ((req & mask) != 0u) {
-                c.irr &= static_cast<uint8_t>(~mask);
-                if (!c.aeoi)
-                    c.isr |= mask;
-                out_vec = static_cast<uint8_t>(c.vector_base + bit);
-                return true;
-            }
-        }
-        return false;
+    void pc_firmware::pic_chip::acknowledge(unsigned line) noexcept {
+        const auto bit = static_cast<uint8_t>(1u << line);
+        edges &= static_cast<uint8_t>(~bit);
+        if (!aeoi) isr |= bit;
+    }
+
+    uint8_t pc_firmware::master_irr(unsigned slave_line) const noexcept {
+        constexpr uint8_t link = 1u << pic::kCascade;
+        const bool connected = (_pic[0].cascade & link) && (_pic[1].cascade & 7u) == pic::kCascade;
+        return _pic[0].irr() | (connected && slave_line < pic::kIrqCount ? link : 0u);
+    }
+
+    unsigned pc_firmware::pending_irq() const noexcept {
+        const unsigned slave = _pic[1].select(_pic[1].irr());
+        const unsigned master = _pic[0].select(master_irr(slave));
+        if (master == pic::kIrqCount) return pic::kNoIrq;
+        return master == pic::kCascade ? pic::kIrqCount + slave : master;
+    }
+
+    bool pc_firmware::has_pending_irq() const noexcept {
+        return pending_irq() != pic::kNoIrq;
+    }
+
+    bool pc_firmware::pop_irq(uint8_t &out_vec, vlapic *target) noexcept {
+        const unsigned irq = pending_irq();
+        if (irq == pic::kNoIrq) return false;
+        const unsigned line = irq % pic::kIrqCount;
+        auto &chip = _pic[irq / pic::kIrqCount];
+        const auto vec = static_cast<uint8_t>(chip.vector_base + line);
+        // Only a manual master EOI is forwarded to the BSP LAPIC, including
+        // on a cascade where the slave can have a different ICW4 setting.
+        if (target && !target->inject_pic(vec, _pic[0].aeoi)) return false;
+        if (irq >= pic::kIrqCount) _pic[0].acknowledge(pic::kCascade);
+        chip.acknowledge(line);
+        out_vec = vec;
+        return true;
     }
 
     io_status pc_firmware::cb_pic(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
@@ -1073,6 +1122,7 @@ namespace syle::vm_devices {
             {0x02e8u, 8u, &kMiscOps},
             {0x0060u, 1u, &kMiscOps},
             {0x0064u, 1u, &kMiscOps},
+            {0x04d0u, 2u, &kPicOps},
         };
         for (size_t i = 0u; i < sizeof(ranges) / sizeof(ranges[0]); ++i) {
             if (!b.register_pio(ranges[i].base, ranges[i].len, this, ranges[i].ops)) {
@@ -1125,6 +1175,7 @@ namespace syle::vm_devices {
             {0x02e8u, 8u},
             {0x0060u, 1u},
             {0x0064u, 1u},
+            {0x04d0u, 2u},
         };
         for (size_t i = sizeof(ranges) / sizeof(ranges[0]); i > 0u; --i) {
             const size_t idx = i - 1u;

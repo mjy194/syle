@@ -410,10 +410,13 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
         const UINTN bytes = SYLE_BOOT_SECOND_DISK_BYTES;
         EFI_PHYSICAL_ADDRESS base = UINT32_MAX;
         status = uefi_call_wrapper(bs->AllocatePages, 4, AllocateMaxAddress, EfiLoaderData,
-                                   2 * bytes / EFI_PAGE_SIZE, &base);
+                                   SYLE_BOOT_DISK_RESERVATION_BYTES / EFI_PAGE_SIZE, &base);
         if (EFI_ERROR(status)) { log_text("ERROR.SECOND_DISK_ALLOC\n"); return -1; }
         boot.second_disk = (struct syle_range){base, bytes};
         boot.second_disk_overlay = (struct syle_range){base + bytes, bytes};
+#ifdef SYLE_VM_POOL
+        boot.third_disk_overlay = (struct syle_range){base + 2 * bytes, bytes};
+#endif
         UINTN used = 0;
         status = read_file(ctx, L"\\syle\\disk2.img", (void *)(UINTN)base, bytes, &used);
         if (EFI_ERROR(status) || used != bytes) {
@@ -520,11 +523,14 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
 #ifdef SYLE_MULTI_VM
     if (boot.second_disk.size) {
         status = uefi_call_wrapper(bs->FreePages, 2, boot.second_disk.base,
-                                   2 * SYLE_BOOT_SECOND_DISK_BYTES / EFI_PAGE_SIZE);
+                                   SYLE_BOOT_DISK_RESERVATION_BYTES / EFI_PAGE_SIZE);
         if (EFI_ERROR(status)) log_text("ERROR.SECOND_DISK_FREE\n");
         else {
             boot.second_disk = (struct syle_range){0};
             boot.second_disk_overlay = (struct syle_range){0};
+#ifdef SYLE_VM_POOL
+            boot.third_disk_overlay = (struct syle_range){0};
+#endif
         }
     }
 #endif
