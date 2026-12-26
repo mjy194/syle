@@ -99,13 +99,19 @@ namespace syle::mach::detail_rt {
     };
 
     struct umach_kernel_runtime {
+        uint32_t index{};
+        vmm *manager{};
+        domain *root{};
+        umach machine{};
         struct guest_page_span {
             size_t base{};
             size_t pages{};
+            bool rollback{};
         };
         // Keep the zero-filled page pool in .bss even when runtime fields have
         // nonzero defaults. In the 4 GiB profile this array alone exceeds the EFI file limit.
-        inline static constinit uint64_t guest_pages[kMaxGuestPages]{};
+        uint64_t *guest_pages{};
+        size_t page_capacity{};
         guest_page_span guest_page_spans[memmgr::kMaxGrants]{};
         size_t guest_page_span_count{};
         size_t guest_pages_used{};
@@ -257,10 +263,15 @@ namespace syle::mach::detail_rt {
         bool pt_revoked_on_stop{};
     };
 
-    extern umach g_umach;
-    extern vmm *g_vmm;
+    // The primary owns physical I/O. AP handles and topology are host-wide.
     extern umach_kernel_runtime g_rt;
-    extern domain *g_domain;
+#ifdef SYLE_MULTI_VM
+    inline constexpr unsigned kMachineCount = 2;
+    umach_kernel_runtime &runtime() noexcept;
+#else
+    inline constexpr unsigned kMachineCount = 1;
+    inline umach_kernel_runtime &runtime() noexcept { return g_rt; }
+#endif
 
     /* ---- krnl/hv_host_smp.cpp ---- */
     void zero_page(void *va) noexcept;
@@ -316,7 +327,8 @@ namespace syle::mach::detail_rt {
                                       vcpu::write_span &out) noexcept;
     bool krnl_ram_range_owned(uint64_t gpa, uint64_t len) noexcept;
     const mem_backend_ops &krnl_mem_backend_ops() noexcept;
-    const stage2_control_ops &krnl_stage2_control_ops() noexcept;
+    stage2_control_ops krnl_stage2_control_ops() noexcept;
+    [[nodiscard]] bool krnl_retry_guest_pages(umach_kernel_runtime &rt) noexcept;
     const hv_instance_service &krnl_mem_service() noexcept;
     void krnl_mem_on_unbind(void *) noexcept;
     void krnl_mem_on_destroy(void *) noexcept;
@@ -337,7 +349,7 @@ namespace syle::mach::detail_rt {
     const dev_ops &krnl_pci_cfg_data_ops() noexcept;
     const dev_ops &krnl_display_ops() noexcept;
     const dev_ops &krnl_fwcfg_ops() noexcept;
-    const struct vro_io &krnl_vrt_io_ops() noexcept;
+    struct vro_io krnl_vrt_io_ops() noexcept;
     bool build_minimal_smp_fwcfg(uint32_t vcpus) noexcept;
     void krnl_display_present_ramfb() noexcept;
     void krnl_display_clear_host() noexcept;

@@ -27,7 +27,14 @@ p.add_argument('--trace-windows-ipi',action='store_true',help='count post-receip
 p.add_argument('--trace-l1-latency',action='store_true',help='account for tagged L1 wakeup probe windows')
 p.add_argument('--nested-vmx-timer',action='store_true',help='advertise the L1 VMX preemption timer')
 p.add_argument('--domain-probe',action='store_true',help='M4 two-host-CPU isolation test with a single L1 vCPU')
+p.add_argument('--multi-vm',action='store_true',help='two managed single-vCPU machines on one or two host CPUs')
 a=p.parse_args()
+if a.multi_vm:
+    if a.domain_probe or a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None,1) or a.host_cpus not in (None,1,2):
+        p.error('--multi-vm requires one fixed vCPU per machine and one or two host CPUs')
+    if a.host_parallel and a.host_cpus == 1:
+        p.error('--host-parallel conflicts with --host-cpus 1')
+    a.host_parallel = a.host_parallel or a.host_cpus == 2
 if a.domain_probe:
     if not a.nested or a.windows or a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None, 1):
         p.error('--domain-probe requires --nested and a single fixed Linux vCPU')
@@ -38,7 +45,7 @@ if a.windows and (a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None,1,4)):
     p.error('--windows supports fixed 1 or 4 vCPUs')
 if a.windows and a.nested and not (a.vcpus==4 and a.host_parallel):
     p.error('nested Windows requires --vcpus 4 --host-parallel')
-if a.host_cpus is not None:
+if a.host_cpus is not None and not a.multi_vm:
     if not a.runtime_vcpus or (a.host_parallel and a.host_cpus==1):
         p.error('--host-cpus requires --runtime-vcpus and one core uses the serial profile')
     a.host_parallel=a.host_cpus>1
@@ -46,7 +53,7 @@ runtime_hosts=a.host_cpus or 4
 if a.dual_vcpu and a.vcpus not in (None,2):
     p.error('--dual-vcpu is an alias for --vcpus 2')
 vcpu_count=a.vcpus if a.vcpus is not None else (2 if a.dual_vcpu else 1)
-if a.host_parallel and not a.runtime_vcpus and not a.domain_probe and vcpu_count not in (2, 4):
+if a.host_parallel and not (a.runtime_vcpus or a.domain_probe or a.multi_vm) and vcpu_count not in (2, 4):
     p.error('--host-parallel requires --vcpus 2 or 4')
 if a.trace_display and not (a.windows and a.host_parallel and a.vcpus==4):
     p.error('--trace-display requires --windows --vcpus 4 --host-parallel')
@@ -83,12 +90,15 @@ settings = {
 }
 for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_debug',
                'trace_display', 'trace_e1_cr8', 'trace_l2_clock', 'trace_windows_ipi',
-                'trace_l1_latency', 'nested_vmx_timer', 'domain_probe'):
+                'trace_l1_latency', 'nested_vmx_timer', 'domain_probe', 'multi_vm'):
     settings[option.upper()] = 'ON' if getattr(a, option) else 'OFF'
 subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
                 *(f'-D{name}={value}' for name, value in settings.items())], check=True)
 subprocess.run(['cmake', '--build', str(build_dir), '--target', 'image'], check=True)
-if a.host_parallel or a.host_cpus is not None:
+if a.multi_vm:
+    (out/'multi-vm').touch()
+    (out/'host-cpus').write_text('2\n' if a.host_parallel else '1\n')
+elif a.host_parallel or a.host_cpus is not None:
     hosts = 2 if a.domain_probe else (runtime_hosts if a.runtime_vcpus else vcpu_count)
     (out/'host-cpus').write_text(f'{hosts}\n')
 

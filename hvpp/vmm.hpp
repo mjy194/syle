@@ -212,5 +212,21 @@ namespace syle {
     [[nodiscard]] vmm *register_machine(const guest_backend &backend, void *context,
                                         const hv_instance_resources &resources, void *resource_context) noexcept;
 
+#ifdef SYLE_MULTI_VM
+    [[nodiscard]] vmm *register_secondary(const guest_backend &backend, void *context,
+                                          const hv_instance_resources &resources, void *resource_context) noexcept;
+
+    // Execute each non-null step exactly once. A null primary dispatches a
+    // secondary-only START/STEP. A true return confirms all workers retired.
+    // If a false return may leave a worker in flight, supply drain and keep the
+    // host context resident until drain confirms retirement. Without drain the
+    // executor must be synchronous even on failure.
+    using management_step = bool (*)(void *) noexcept;
+    using round_executor = bool (*)(void *, bool secondary_first, management_step, void *primary,
+                                    void *secondary) noexcept;
+    [[nodiscard]] bool register_round_executor(round_executor execute, void *context,
+                                               bool (*drain)(void *) noexcept = nullptr) noexcept;
+#endif
+
 }  // namespace syle
 #endif

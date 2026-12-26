@@ -405,6 +405,24 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     boot.kernel_entry = plan.entry;
     log_text("BOOT.KERNEL_LOADED base="); log_hex(kernel_base);
     log_text("BOOT.KERNEL_ENTRY="); log_hex(plan.entry);
+#ifdef SYLE_MULTI_VM
+    if (boot.mode == SYLE_BOOT_NORMAL) {
+        const UINTN bytes = SYLE_BOOT_SECOND_DISK_BYTES;
+        EFI_PHYSICAL_ADDRESS base = UINT32_MAX;
+        status = uefi_call_wrapper(bs->AllocatePages, 4, AllocateMaxAddress, EfiLoaderData,
+                                   2 * bytes / EFI_PAGE_SIZE, &base);
+        if (EFI_ERROR(status)) { log_text("ERROR.SECOND_DISK_ALLOC\n"); return -1; }
+        boot.second_disk = (struct syle_range){base, bytes};
+        boot.second_disk_overlay = (struct syle_range){base + bytes, bytes};
+        UINTN used = 0;
+        status = read_file(ctx, L"\\syle\\disk2.img", (void *)(UINTN)base, bytes, &used);
+        if (EFI_ERROR(status) || used != bytes) {
+            log_text("ERROR.SECOND_DISK_READ\n");
+            return -1;
+        }
+        log_text("BOOT.SECOND_DISK_READY bytes="); log_hex(used);
+    }
+#endif
 #if defined(SMP_TEST) || defined(SYLE_HOST_PARALLEL)
     /* Reserve before the final memory-map/EBS transaction. No firmware AP
      * callback survives EBS; the kernel starts its AP with INIT/SIPI. */
@@ -499,6 +517,17 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
     early_close();
     log_text("ERROR.BOOT_LAUNCH\n");
     /* Returning here is possible only before the first EBS attempt. */
+#ifdef SYLE_MULTI_VM
+    if (boot.second_disk.size) {
+        status = uefi_call_wrapper(bs->FreePages, 2, boot.second_disk.base,
+                                   2 * SYLE_BOOT_SECOND_DISK_BYTES / EFI_PAGE_SIZE);
+        if (EFI_ERROR(status)) log_text("ERROR.SECOND_DISK_FREE\n");
+        else {
+            boot.second_disk = (struct syle_range){0};
+            boot.second_disk_overlay = (struct syle_range){0};
+        }
+    }
+#endif
     if (boot.kernel_image.base) {
         uefi_call_wrapper(bs->FreePages, 2, boot.kernel_image.base, boot.kernel_image.size / 4096);
         boot.kernel_image.base = boot.kernel_image.size = boot.kernel_entry = 0;

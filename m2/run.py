@@ -14,6 +14,7 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('build',type=Path)
 p.add_argument('run_directory',type=Path,help='new private directory for this launch')
 p.add_argument('--seed',type=Path,required=True)
+p.add_argument('--second-seed',type=Path,help='64 MiB read-only Linux seed for a multi-vm build (defaults to --seed)')
 p.add_argument('--disk',type=Path,required=True,help='persistent disk, raw images are created from seed on first use')
 p.add_argument('--disk-format', choices=('raw','qcow2'), default='raw',
                help='qcow2 uses an existing standalone guest disk copy')
@@ -43,6 +44,14 @@ if windows_profile.is_file():
     if guest_mib not in ('1024','4096'):
         p.error('invalid Windows RAM size in build profile')
     host_memory=f'{int(guest_mib)+1024}M'
+multi_vm=(a.build/'multi-vm').is_file()
+if a.second_seed and not multi_vm:
+    p.error('--second-seed requires a multi-vm build')
+if multi_vm:
+    second_seed=a.second_seed or a.seed
+    if not second_seed.is_file() or second_seed.stat().st_size!=67108864:
+        p.error('requires a regular 64 MiB second seed')
+    host_memory=f'{int(host_memory[:-1])+512}M'
 host_profile=a.build/'host-cpus'
 if host_profile.is_file():
     value=host_profile.read_text().strip()
@@ -53,6 +62,8 @@ if host_profile.is_file():
 else:
     host_cpus=2 if a.host_parallel else 1
 if a.host_cpus is not None:
+    if multi_vm and a.host_cpus != host_cpus:
+        p.error('multi-vm host CPU count must match the build profile')
     host_cpus=a.host_cpus
 cores={}
 if a.host_parallel:
@@ -72,7 +83,7 @@ if disk.is_symlink() or not a.seed.is_file() or a.seed.stat().st_size!=67108864:
 if not disk.exists() and a.disk_format=='raw':
     with disk.open('xb') as target, a.seed.open('rb') as source:
         shutil.copyfileobj(source,target)
-if not disk.is_file() or disk.samefile(a.seed) or ',' in str(disk):
+if not disk.is_file() or disk.samefile(a.seed) or (multi_vm and disk.samefile(second_seed)) or ',' in str(disk):
     p.error('invalid writable backing file')
 if a.disk_format=='qcow2':
     info=json.loads(subprocess.check_output(['qemu-img','info','--output=json','-f','qcow2',str(disk)]))
@@ -97,6 +108,8 @@ if a.debug:
     shutil.copyfile(symbols,out/'krnl.debug')
 shutil.copyfile(built/'firmware-mgmt.elf',esp/'syle/mgmt.elf')
 shutil.copyfile(a.seed,esp/'syle/disk.img')
+if multi_vm:
+    shutil.copyfile(second_seed,esp/'syle/disk2.img')
 shutil.copyfile(Path(__file__).with_name('boot.cfg'), esp/'syle/boot.cfg')
 shutil.copyfile(a.vars,out/'vars.fd')
 cpu_arg='host,invtsc=on' if a.baremetal_clock else 'host,hv-time=on'

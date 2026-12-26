@@ -8,6 +8,9 @@ static void print(const char *s) {
     syle_guest_call(1,(uintptr_t)s,n);
 }
 
+#ifdef SYLE_MULTI_VM
+#include "firmware_multi.inc"
+#else
 #ifdef SYLE_RUNTIME_SMP
 static unsigned select_vcpus(void) {
     unsigned count=0;
@@ -146,3 +149,4 @@ void firmware_lifecycle_main(void) {
     syle_guest_call(3,failed,0);
     __builtin_trap();
 }
+#endif

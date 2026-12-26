@@ -13,7 +13,7 @@
 | [io](../../krnl/io/) 与 [devices](../../krnl/devices/) | 日志、执行上下文、物理驱动与存储策略。[设备回调](../../krnl/hv_host_devs.cpp) 与 [PCI/VT-d 适配](../../krnl/hv_host_pci_vtd.cpp) 连接宿主资源，来宾设备模型位于 [VM](../../hvpp/vm/devices/) |
 | [tests](../../krnl/tests/) 与 [host-tests](../../krnl/host-tests/) | 测试脚本、诊断和历史夹具。当前聚合入口见 [linux_host_contracts.sh](../../krnl/tests/linux_host_contracts.sh) |
 
-## 当前索引（467 个文件）
+## 当前索引（471 个文件）
 
 ### krnl / 契约（28）
 
@@ -42,10 +42,10 @@
 
 - [exceptions.S](../../krnl/arch/x86_64/exceptions.S)、[exceptions.c](../../krnl/arch/x86_64/exceptions.c)、[exceptions.h](../../krnl/arch/x86_64/exceptions.h)、[image.S](../../krnl/arch/x86_64/image.S)
 
-### krnl/boot（6）
+### krnl/boot（8）
 
 - [README.md](../../krnl/boot/README.md)、[entry.S](../../krnl/boot/entry.S)、[firmware_probe_mem.c](../../krnl/boot/firmware_probe_mem.c)、[main.cpp](../../krnl/boot/main.cpp)、[user_elf.c](../../krnl/boot/user_elf.c)
-- [user_elf.h](../../krnl/boot/user_elf.h)
+- [second_disk.h](../../krnl/boot/second_disk.h)、[second_disk.inc](../../krnl/boot/second_disk.inc)、[user_elf.h](../../krnl/boot/user_elf.h)
 
 ### krnl/cpu（26）
 
@@ -108,7 +108,7 @@
 
 - [README.md](../../krnl/paging/README.md)、[page.cpp](../../krnl/paging/page.cpp)、[paging.cpp](../../krnl/paging/paging.cpp)、[paging.h](../../krnl/paging/paging.h)
 
-### krnl/tests（260）
+### krnl/tests（262）
 
 - [ad_entry_merge.c](../../krnl/tests/ad_entry_merge.c)、[ad_updater_gate.c](../../krnl/tests/ad_updater_gate.c)、[ata_piix_dma.c](../../krnl/tests/ata_piix_dma.c)、[block_transfer_metadata.c](../../krnl/tests/block_transfer_metadata.c)、[block_view.c](../../krnl/tests/block_view.c)
 - [boot_info.c](../../krnl/tests/boot_info.c)、[boot_info.sh](../../krnl/tests/boot_info.sh)、[cache_ept_alias.c](../../krnl/tests/cache_ept_alias.c)、[cache_lease_contexts.c](../../krnl/tests/cache_lease_contexts.c)、[cache_lease_refs.c](../../krnl/tests/cache_lease_refs.c)
@@ -135,7 +135,8 @@
 - [guest_control.sh](../../krnl/tests/guest_control.sh)、[guest_ioapic.c](../../krnl/tests/guest_ioapic.c)、[guest_mmio_mov.c](../../krnl/tests/guest_mmio_mov.c)、[guest_pmu.c](../../krnl/tests/guest_pmu.c)、[guest_timer.c](../../krnl/tests/guest_timer.c)
 - [guest_uart.c](../../krnl/tests/guest_uart.c)、[host_ap.cpp](../../krnl/tests/host_ap.cpp)、[host_ap.sh](../../krnl/tests/host_ap.sh)、[host_block.c](../../krnl/tests/host_block.c)、[host_block.sh](../../krnl/tests/host_block.sh)
 - [host_console.sh](../../krnl/tests/host_console.sh)、[host_console_syscall.cpp](../../krnl/tests/host_console_syscall.cpp)、[host_dma.c](../../krnl/tests/host_dma.c)、[host_dma.sh](../../krnl/tests/host_dma.sh)、[host_dma_lifecycle.c](../../krnl/tests/host_dma_lifecycle.c)
-- [host_i8042.cpp](../../krnl/tests/host_i8042.cpp)、[host_i8042.sh](../../krnl/tests/host_i8042.sh)、[host_pointer.c](../../krnl/tests/host_pointer.c)、[host_smp_topology.cpp](../../krnl/tests/host_smp_topology.cpp)、[host_smp_topology.sh](../../krnl/tests/host_smp_topology.sh)
+- [host_i8042.cpp](../../krnl/tests/host_i8042.cpp)、[host_i8042.sh](../../krnl/tests/host_i8042.sh)、[host_mem_domains.cpp](../../krnl/tests/host_mem_domains.cpp)、[host_mem_domains.sh](../../krnl/tests/host_mem_domains.sh)
+- [host_pointer.c](../../krnl/tests/host_pointer.c)、[host_smp_topology.cpp](../../krnl/tests/host_smp_topology.cpp)、[host_smp_topology.sh](../../krnl/tests/host_smp_topology.sh)
 - [host_storage_devices.sh](../../krnl/tests/host_storage_devices.sh)、[host_uart_input.c](../../krnl/tests/host_uart_input.c)、[host_uart_input.sh](../../krnl/tests/host_uart_input.sh)、[host_uart_runtime.c](../../krnl/tests/host_uart_runtime.c)
 - [hv_host_lifetime.cpp](../../krnl/tests/hv_host_lifetime.cpp)、[hv_host_lifetime.sh](../../krnl/tests/hv_host_lifetime.sh)、[ioapic.c](../../krnl/tests/ioapic.c)、[lapic.c](../../krnl/tests/lapic.c)、[lapic_external.c](../../krnl/tests/lapic_external.c)
 - [lapic_timer.c](../../krnl/tests/lapic_timer.c)、[linux_acpi_install.c](../../krnl/tests/linux_acpi_install.c)、[linux_acpi_reduced.c](../../krnl/tests/linux_acpi_reduced.c)、[linux_acpi_reduced_install.c](../../krnl/tests/linux_acpi_reduced_install.c)、[linux_acpi_topology.c](../../krnl/tests/linux_acpi_topology.c)

@@ -22,7 +22,7 @@ namespace probe {
         }
         bool open(uint64_t owner) noexcept {
             id = owner;
-            auto &mm = g_vmm->mem();
+            auto &mm = g_rt.manager->mem();
             const stage2_control_ops control{
                 this,
                 [](void *p) noexcept { return !self(p).running; },
@@ -38,7 +38,7 @@ namespace probe {
             };
             hv_cpu_controls controls{};
             controls.intercept_hlt = controls.intercept_io = controls.intercept_cpuid = controls.intercept_msr = true;
-            if (g_vmm->arch().create_domain(root, controls) != ok ||
+            if (g_rt.manager->arch().create_domain(root, controls) != ok ||
                 root.init_slat(detail_rt::detect_phys_addr_bits(), pool.tables(), control, mm.policy(id)) != ok ||
                 !machine.bind_memory(root, this) || !mm.alloc(id, 4096, 0, ram) ||
                 !mm.authorize(id, ram, 0x1000, 7, 6)) return false;
@@ -101,12 +101,13 @@ namespace probe {
             return machine.destroy_cpu(0) && (!root.get_vp(0) || root.destroy_vp(0) == ok);
         }
         bool close() noexcept {
+            if (!id) return true;
             reject_flush = false;
             if (!detach()) return false;
             auto *mem = machine.memory();
             if (mem && ((!mem->closed() && !mem->try_close()) || !machine.unbind_memory())) return false;
             if (root.close() != ok || pool.used) return false;
-            auto &mm = g_vmm->mem();
+            auto &mm = g_rt.manager->mem();
             if (ram.id && !mm.try_free(id, ram)) return false;
             if (mailbox.id && !mm.try_free(id, mailbox)) return false;
             return mm.reap(id) && !mm.has_retained(id);
@@ -147,7 +148,7 @@ namespace probe {
         }
 
         bool exercise() noexcept {
-            auto &mm = g_vmm->mem();
+            auto &mm = g_rt.manager->mem();
             if (detail_rt::krnl_pcpu_count(nullptr) != 2 || !a.open(2) ||
                 !mm.alloc(2, 4096, 0, a.mailbox) || !mm.authorize(2, a.mailbox, 0x2000, 3, 6)) return false;
             for (unsigned round = 0; round < 8; ++round) {
@@ -200,7 +201,7 @@ namespace probe {
     bool interleave() noexcept {
         if (!live || !live->ready) return false;
         ++live->steps;
-        const bool l2 = g_domain->get_vp(0)->nested_l2_active();
+        const bool l2 = g_rt.root->get_vp(0)->nested_l2_active();
         if (!l2 && live->steps % 256u) return true;
         if (!live->a.step(0)) { log_text("DOMAIN.FAIL switch\n"); return false; }
         ++live->switches;

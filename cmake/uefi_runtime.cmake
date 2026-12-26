@@ -74,7 +74,15 @@ set_target_properties(syle_manager PROPERTIES OUTPUT_NAME firmware-mgmt.elf)
 set_target_properties(syle_kernel PROPERTIES OUTPUT_NAME krnl-firmware-disk.elf)
 
 # The loader and kernel must agree on the physical span.
-if(WINDOWS OR HOST_PARALLEL)
+if(MULTI_VM)
+    if(DOMAIN_PROBE OR RUNTIME_VCPUS OR NOT VCPUS EQUAL 1 OR (WINDOWS AND NESTED))
+        message(FATAL_ERROR "MULTI_VM requires one fixed vCPU per VM, no domain probe and no Nested Windows")
+    endif()
+    target_compile_definitions(loader PRIVATE SYLE_MULTI_VM)
+    target_compile_definitions(syle_machine INTERFACE SYLE_MULTI_VM)
+    target_compile_definitions(syle_manager PRIVATE SYLE_MULTI_VM)
+endif()
+if(WINDOWS OR HOST_PARALLEL OR MULTI_VM)
     set(kernel_span 67108864)
 else()
     # The embedded firmware and PCI device state outgrew the base 8 MiB window.

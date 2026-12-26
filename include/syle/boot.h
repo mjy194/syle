@@ -9,6 +9,9 @@ extern "C" {
 #define SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES (256u * 1024u)
 #define SYLE_BOOT_MAGIC UINT64_C(0x53594c45424f4f54)
 #define SYLE_BOOT_VERSION 4u
+#ifdef SYLE_MULTI_VM
+#define SYLE_BOOT_SECOND_DISK_BYTES (64u * 1024u * 1024u)
+#endif
 /* All addresses are physical/identity-mapped in this x86-64 prototype.
  * No memory reclamation is permitted: inherited firmware allocations stay reserved.
  * Kernel entry replaces its stack; early kernel initialization replaces CR3.
@@ -40,6 +43,10 @@ struct syle_boot_info {
     uint32_t inherited_stack_and_tables, reclaim_allowed; /* 1, 0 */
     uint64_t crash_set_variable; /* optional EFI runtime entry, physical mode */
     uint8_t crash_esp_guid[16]; /* GPT partition UUID scopes the recovery record */
+#ifdef SYLE_MULTI_VM
+    struct syle_range second_disk; /* immutable seed followed by equal-sized volatile storage */
+    struct syle_range second_disk_overlay;
+#endif
 };
 __attribute__((noreturn)) void syle_main(const struct syle_boot_info *boot);
 #ifdef __cplusplus

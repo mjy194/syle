@@ -22,6 +22,8 @@ sh hv/tests/nested_lifetime.sh
 sh hv/tests/hvm_scalar_io.sh
 sh hv/tests/hvm_scalar_io.sh memory-boundary
 sh hv/tests/domain_stress.sh
+sh hv/tests/multi_vm.sh
+sh krnl/tests/host_mem_domains.sh
 sh hv/tests/hvm_scalar_io.sh vmx-native-turns
 sh hv/tests/vm_io_contracts.sh
 
@@ -34,6 +36,7 @@ sh krnl/tests/hv_host_lifetime.sh
 sh krnl/tests/memory_model.sh
 sh krnl/tests/memory_service.sh
 sh krnl/tests/host_block.sh
+sh boot/tests/second_disk.sh
 sh krnl/tests/host_console.sh
 sh krnl/tests/host_dma.sh
 sh krnl/tests/host_i8042.sh
@@ -54,6 +57,7 @@ run uart-model krnl/tests/linux_uart.c hvpp/vm/devices/uart/model.cpp
 
 # Live Ring-3 manager & guest baseline contracts
 sh user/mgmt/tests/guest_continuous.sh
+sh user/mgmt/tests/firmware_lifecycle.sh
 sh user/mgmt/tests/guest_resume_probe.sh
 sh user/mgmt/tests/guest_shell_probe.sh
 sh user/mgmt/tests/guest_terminal.sh

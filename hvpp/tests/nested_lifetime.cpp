@@ -262,6 +262,7 @@ namespace syle::vmx {
 }
 
 namespace syle::mach::detail_rt {
+    constinit umach_kernel_runtime g_rt{};
     namespace {
         struct borrower final : vp {
             uint32_t index{}, clears{};
@@ -299,7 +300,7 @@ namespace syle::mach::detail_rt {
         borrower wrong;
         for (unsigned round = 0; round < 4; ++round) {
             for (unsigned i = 0; i < kMaxRuntimeVcpus; ++i) {
-                auto &grant = g_nested[i];
+                auto &grant = grants[g_rt.index][i];
                 assert(!grant.arch && !grant.borrower && !grant.pa && !used[i]);
                 cpus[i].index = i;
                 grant.borrower = &cpus[i];

@@ -40,6 +40,10 @@ extern char __rodata_start[];
 static uint64_t krnl_acpi_rsdp_addr;
 extern "C" uint64_t krnl_boot_acpi_rsdp(void) { return krnl_acpi_rsdp_addr; }
 
+#ifdef SYLE_MULTI_VM
+#include "second_disk.inc"
+#endif
+
 #ifdef SYLE_EARLY_STORAGE_LOG
 extern "C" {
 #include "firmware_crash_log.inc"
@@ -61,12 +65,23 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("STAGE0.POST_EBS\n");
     log_text("IDT+IST READY\n");
     if (!krnl::mem::ref().init(*boot)) panic("INVALID PHYSICAL MEMORY MAP");
+#ifdef SYLE_MULTI_VM
+    if (!boot->mode && !second_reserved(*boot)) panic("INVALID SECOND DISK RESERVATION");
+#endif
     log_text("KRNL.PMM_READY\n");
     auto probe = krnl::mem::ref().alloc();
     if (!probe || !krnl::mem::ref().release(probe))
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     if (krnl::mem::ref().release(probe)) panic("PMM DOUBLE FREE SELFTEST FAILED");
     if (!krnl::page::ref().init(*boot)) panic("PAGING INIT FAILED");
+#ifdef SYLE_MULTI_VM
+    if (!boot->mode) {
+        second.seed = reinterpret_cast<const uint8_t *>(krnl::mem::ref().view(boot->second_disk.base).get());
+        second.overlay = reinterpret_cast<uint8_t *>(krnl::mem::ref().view(boot->second_disk_overlay.base).get());
+        if (!second.seed || !second.overlay) panic("SECOND DISK MAPPING FAILED");
+        log_text("KRNL.SECOND_DISK_RESERVED base="); log_hex(boot->second_disk.base);
+    }
+#endif
 #ifdef SYLE_EARLY_STORAGE_LOG
     crash_boot=boot;
 #endif

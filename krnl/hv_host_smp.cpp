@@ -195,7 +195,7 @@ namespace syle::mach::detail_rt {
 
         bool krnl_remote_step_fn(void *raw) noexcept {
             auto *a = static_cast<remote_step_args *>(raw);
-            if (!a || !g_vmm)
+            if (!a || !g_rt.manager)
                 return false;
             a->exit = {};
             const uint64_t t0 = krnl_host_now_ns(nullptr);
@@ -229,6 +229,7 @@ namespace syle::mach::detail_rt {
 #endif
 
         exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept {
+            auto *g_vmm = runtime().manager;
             if (!g_vmm)
                 return exit_act::fault;
             const auto result = g_vmm->run_cpu(vcpu_id, pcpu_id, exit);
@@ -339,6 +340,7 @@ namespace syle::mach::detail_rt {
 
     exit_act krnl_step_cpu_in_round(const vm::parallel_round &round, uint32_t vcpu_id, uint32_t pcpu_id,
                                     uint64_t deadline_ns, hv_exit &exit) noexcept {
+        auto *g_vmm = g_rt.manager;
         if (!g_vmm)
             return exit_act::fault;
         struct hook_ctx {

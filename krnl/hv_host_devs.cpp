@@ -4,35 +4,39 @@
 namespace syle::mach::detail_rt {
 
         /* ---- Guest COM1 UART (0x3f8..0x3ff) two-phase staged PIO ---- */
-        io_status krnl_uart_pio_stage(void *, uint16_t port, uint8_t width, bool write, uint64_t &val,
+        io_status krnl_uart_pio_stage(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val,
                                       uint64_t &token) noexcept {
+            auto &rt = runtime();
+            if (ctx != &rt.uart)
+                return io_status::fault;
             if (port < 0x3f8u || port > 0x3ffu || width != 1u)
                 return io_status::rejected;
-            if (g_rt.uart_stage_active)
+            if (rt.uart_stage_active)
                 return io_status::fault;
             const unsigned reg = static_cast<unsigned>(port - 0x3f8u);
-            g_rt.uart_staged = g_rt.uart;
+            rt.uart_staged = rt.uart;
             uint8_t byte = static_cast<uint8_t>(val & 0xffu);
-            const uint8_t saved_lcr = g_rt.uart_staged.lcr;
+            const uint8_t saved_lcr = rt.uart_staged.lcr;
             if (write && reg == 0u && (saved_lcr & 0x80u) == 0u && (saved_lcr & ~0x34u) == 3u)
-                g_rt.uart_staged.lcr = static_cast<uint8_t>(saved_lcr & ~0x04u);
-            if (!linux_uart_access(&g_rt.uart_staged, reg, write, &byte))
+                rt.uart_staged.lcr = static_cast<uint8_t>(saved_lcr & ~0x04u);
+            if (!linux_uart_access(&rt.uart_staged, reg, write, &byte))
                 return io_status::rejected;
             if (write && reg == 0u && (saved_lcr & 0x80u) == 0u && (saved_lcr & ~0x34u) == 3u)
-                g_rt.uart_staged.lcr = saved_lcr;
+                rt.uart_staged.lcr = saved_lcr;
             if (!write)
                 val = (val & ~UINT64_C(0xff)) | byte;
-            g_rt.uart_stage_active = true;
+            rt.uart_stage_active = true;
             token = port;
             return io_status::ok;
         }
 
-        void krnl_uart_pio_commit(void *, uint64_t, bool publish) noexcept {
-            if (!g_rt.uart_stage_active)
+        void krnl_uart_pio_commit(void *ctx, uint64_t, bool publish) noexcept {
+            auto &rt = runtime();
+            if (ctx != &rt.uart || !rt.uart_stage_active)
                 return;
-            g_rt.uart_stage_active = false;
+            rt.uart_stage_active = false;
             if (publish)
-                g_rt.uart = g_rt.uart_staged;
+                rt.uart = rt.uart_staged;
         }
 
         constexpr dev_ops kKernelUartOps{
@@ -40,11 +44,14 @@ namespace syle::mach::detail_rt {
             .pio_commit = krnl_uart_pio_commit,
         };
 
-        /* ---- Guest virtio-blk (PCI 00:01.0 + BAR0 PIO 0xc000..0xc03f) & display MMIO ---- */
-        bool krnl_vro_admit(void *, uint64_t gpa, size_t size, bool write) noexcept {
-            if (!g_vmm || !g_vmm->memory() || size == 0u)
+        /* ---- Guest virtio-blk (PCI 00:03.0 + BAR0 PIO 0xc000..0xc03f) & display MMIO ---- */
+        // The queue retains its owner's context. Never admit or copy a DMA
+        // buffer through another slot's currently selected GPA view.
+        bool krnl_vro_admit(void *ctx, uint64_t gpa, size_t size, bool write) noexcept {
+            auto &rt = runtime();
+            if (ctx != &rt || !rt.manager || !rt.manager->memory() || size == 0u || gpa > UINT64_MAX - size)
                 return false;
-            auto *mem = g_vmm->memory();
+            auto *mem = rt.manager->memory();
             size_t done = 0u;
             while (done < size) {
                 const uint64_t cur = gpa + done;
@@ -66,41 +73,36 @@ namespace syle::mach::detail_rt {
             return true;
         }
 
-        bool krnl_vro_read(void *, uint64_t gpa, void *out, size_t size) noexcept {
-            return krnl_guest_gpa_rw(gpa, out, size, false);
+        bool krnl_vro_read(void *ctx, uint64_t gpa, void *out, size_t size) noexcept {
+            return ctx == &runtime() && krnl_guest_gpa_rw(gpa, out, size, false);
         }
 
-        bool krnl_vro_write(void *, uint64_t gpa, const void *in, size_t size) noexcept {
-            return krnl_guest_gpa_rw(gpa, const_cast<void *>(in), size, true);
+        bool krnl_vro_write(void *ctx, uint64_t gpa, const void *in, size_t size) noexcept {
+            return ctx == &runtime() && krnl_guest_gpa_rw(gpa, const_cast<void *>(in), size, true);
         }
 
         void krnl_vro_release(void *) noexcept {
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
         }
 
-        constexpr struct vro_io kKernelVroIo{
-            nullptr,
-            krnl_vro_admit,
-            krnl_vro_read,
-            krnl_vro_write,
-            krnl_vro_release,
-        };
-
-        io_status krnl_virtio_blk_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
-            if (!g_rt.virtio_disk_registered)
+        io_status krnl_virtio_blk_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+            auto &rt = runtime();
+            if (ctx != &rt.virtio_disk)
+                return io_status::fault;
+            if (!rt.virtio_disk_registered)
                 return io_status::rejected;
-            const bool is_notify = write && (port == static_cast<uint16_t>(g_rt.virtio_pio_base + 16u));
+            const bool is_notify = write && (port == static_cast<uint16_t>(rt.virtio_pio_base + 16u));
             const uint64_t t0 = is_notify ? krnl_host_now_ns(nullptr) : 0u;
             uint32_t v = static_cast<uint32_t>(val);
-            if (!vrt_io(&g_rt.virtio_disk, port, width, write, &v))
+            if (!vrt_io(&rt.virtio_disk, port, width, write, &v))
                 return io_status::fault;
-            if (!write && port == g_rt.virtio_pio_base + 19u && (v & 1u))
-                ++g_rt.perf.disk_isr_acks;
+            if (!write && port == rt.virtio_pio_base + 19u && (v & 1u))
+                ++rt.perf.disk_isr_acks;
             if (is_notify) {
                 const uint64_t t1 = krnl_host_now_ns(nullptr);
-                ++g_rt.perf.virtio_notifies;
+                ++rt.perf.virtio_notifies;
                 if (t1 >= t0)
-                    g_rt.perf.virtio_ns += (t1 - t0);
+                    rt.perf.virtio_ns += (t1 - t0);
             }
             if (!write)
                 val = v;
@@ -108,11 +110,14 @@ namespace syle::mach::detail_rt {
         }
         constexpr dev_ops kKernelVirtioBlkOps{.pio_tx = krnl_virtio_blk_pio_tx};
 
-        io_status krnl_pci_cfg_addr_pio_stage(void *, uint16_t port, uint8_t width, bool write, uint64_t &val,
+        io_status krnl_pci_cfg_addr_pio_stage(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val,
                                               uint64_t &out_tx_id) noexcept {
             out_tx_id = 0u;
+            auto &rt = runtime();
+            if (ctx != &rt)
+                return io_status::fault;
             if (port == 0xcf9u && width == 1u)
-                return g_rt.pc_fw.handle_reset_port(width, write, val);
+                return rt.pc_fw.handle_reset_port(width, write, val);
             if (port == 0xcfbu && width == 1u) {
                 if (!write)
                     val = 0u;
@@ -121,33 +126,37 @@ namespace syle::mach::detail_rt {
             if (port != 0xcf8u || width != 4u)
                 return io_status::rejected;
             if (write) {
-                if (g_rt.pci_cfg_addr_stage_active)
+                if (rt.pci_cfg_addr_stage_active)
                     return io_status::fault;
-                g_rt.pci_cfg_addr_staged = static_cast<uint32_t>(val);
-                g_rt.pci_cfg_addr_stage_active = true;
+                rt.pci_cfg_addr_staged = static_cast<uint32_t>(val);
+                rt.pci_cfg_addr_stage_active = true;
                 out_tx_id = 1u;
                 return io_status::ok;
             }
-            val = g_rt.pci_cfg_addr;
+            val = rt.pci_cfg_addr;
             return io_status::ok;
         }
 
-        void krnl_pci_cfg_addr_pio_commit(void *, uint64_t tx_id, bool publish) noexcept {
-            if (tx_id == 1u && g_rt.pci_cfg_addr_stage_active) {
+        void krnl_pci_cfg_addr_pio_commit(void *ctx, uint64_t tx_id, bool publish) noexcept {
+            auto &rt = runtime();
+            if (ctx == &rt && tx_id == 1u && rt.pci_cfg_addr_stage_active) {
                 if (publish)
-                    g_rt.pci_cfg_addr = g_rt.pci_cfg_addr_staged;
-                g_rt.pci_cfg_addr_stage_active = false;
-                g_rt.pci_cfg_addr_staged = 0u;
+                    rt.pci_cfg_addr = rt.pci_cfg_addr_staged;
+                rt.pci_cfg_addr_stage_active = false;
+                rt.pci_cfg_addr_staged = 0u;
             }
         }
 
-        io_status krnl_pci_cfg_data_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_pci_cfg_data_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+            auto &rt = runtime();
+            if (ctx != &rt)
+                return io_status::fault;
             if (port < 0xcfcu || port > 0xcffu || (width != 1u && width != 2u && width != 4u))
                 return io_status::rejected;
             const unsigned byte_off = static_cast<unsigned>(port - 0xcfcu);
             if (byte_off + width > 4u || (byte_off % width) != 0u)
                 return io_status::rejected;
-            const uint32_t addr = g_rt.pci_cfg_addr;
+            const uint32_t addr = rt.pci_cfg_addr;
             if ((addr & UINT32_C(0x80000000)) == 0u) {
                 if (!write)
                     val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
@@ -162,59 +171,67 @@ namespace syle::mach::detail_rt {
                 return io_status::ok;
             }
             if (dev_fn == 0x00u || dev_fn == 0x08u || dev_fn == 0x0bu)
-                return g_rt.pc_fw.handle_pci_cfg(static_cast<uint8_t>(dev_fn), reg_off, width, write, val);
-            if (dev_fn == 0x18u && g_rt.virtio_disk_registered) {
-                ++g_rt.perf.vrt_cfg;
-                const uint32_t saved_bar = g_rt.virtio_disk.bar;
-                const bool saved_probe = g_rt.virtio_disk.probe;
-                const uint16_t old_base = g_rt.virtio_pio_base;
-                const bool was_mapped = g_rt.virtio_pio_mapped;
+                return rt.pc_fw.handle_pci_cfg(static_cast<uint8_t>(dev_fn), reg_off, width, write, val);
+            if (dev_fn == 0x18u && rt.virtio_disk_registered) {
+                ++rt.perf.vrt_cfg;
+                const uint32_t saved_bar = rt.virtio_disk.bar;
+                const bool saved_probe = rt.virtio_disk.probe;
+                const uint16_t old_base = rt.virtio_pio_base;
+                const bool was_mapped = rt.virtio_pio_mapped;
                 uint32_t v = static_cast<uint32_t>(val);
-                if (!vrt_config(&g_rt.virtio_disk, reg_off, width, write, &v))
+                if (!vrt_config(&rt.virtio_disk, reg_off, width, write, &v))
                     return io_status::fault;
-                if (write && reg_off == 0x10u && g_vmm) {
-                    const bool should_map = !g_rt.virtio_disk.probe && g_rt.virtio_disk.bar != 0u &&
-                                            g_rt.virtio_disk.bar <= 0xffc0u;
+                if (write && reg_off == 0x10u && rt.manager) {
+                    const bool should_map = !rt.virtio_disk.probe && rt.virtio_disk.bar != 0u &&
+                                            rt.virtio_disk.bar <= 0xffc0u;
                     const uint16_t target_base =
-                        should_map ? static_cast<uint16_t>(g_rt.virtio_disk.bar) : 0u;
-                    if (g_rt.virtio_pio_mapped && (!should_map || target_base != g_rt.virtio_pio_base)) {
-                        (void)g_vmm->bus_devs().unregister_pio(g_rt.virtio_pio_base, 64u, &g_rt.virtio_disk);
-                        g_rt.virtio_pio_mapped = false;
+                        should_map ? static_cast<uint16_t>(rt.virtio_disk.bar) : 0u;
+                    if (rt.virtio_pio_mapped && (!should_map || target_base != rt.virtio_pio_base)) {
+                        (void)rt.manager->bus_devs().unregister_pio(rt.virtio_pio_base, 64u, &rt.virtio_disk);
+                        rt.virtio_pio_mapped = false;
                     }
-                    if (should_map && !g_rt.virtio_pio_mapped) {
-                        if (!g_vmm->bus_devs().register_pio(target_base, 64u, &g_rt.virtio_disk,
+                    if (should_map && !rt.virtio_pio_mapped) {
+                        if (!rt.manager->bus_devs().register_pio(target_base, 64u, &rt.virtio_disk,
                                                             &kKernelVirtioBlkOps)) {
-                            g_rt.virtio_disk.bar = saved_bar;
-                            g_rt.virtio_disk.probe = saved_probe;
+                            rt.virtio_disk.bar = saved_bar;
+                            rt.virtio_disk.probe = saved_probe;
                             if (was_mapped) {
-                                (void)g_vmm->bus_devs().register_pio(old_base, 64u, &g_rt.virtio_disk,
+                                (void)rt.manager->bus_devs().register_pio(old_base, 64u, &rt.virtio_disk,
                                                                      &kKernelVirtioBlkOps);
-                                g_rt.virtio_pio_base = old_base;
-                                g_rt.virtio_pio_mapped = true;
+                                rt.virtio_pio_base = old_base;
+                                rt.virtio_pio_mapped = true;
                             }
                             return io_status::fault;
                         }
-                        g_rt.virtio_pio_base = target_base;
-                        g_rt.virtio_pio_mapped = true;
+                        rt.virtio_pio_base = target_base;
+                        rt.virtio_pio_mapped = true;
                     }
                 }
                 if (!write)
                     val = v;
                 return io_status::ok;
             }
+            // The secondary PCI bus has only its virtual chipset and disk.
+            if (rt.index != 0u) {
+                if (!write)
+                    val = (width == 1u) ? 0xffu : (width == 2u) ? 0xffffu : UINT32_C(0xffffffff);
+                return io_status::ok;
+            }
             return krnl_pt_guest_pci_cfg(static_cast<uint8_t>(dev_fn), reg_off, width, write, val);
         }
 
-        io_status krnl_display_mmio_tx(void *, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_display_mmio_tx(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
             constexpr uint64_t kDisplayMmioBase = UINT64_C(0xfd000000);
-            if (!g_rt.display_bound || g_rt.framebuffer.valid != 1u || !g_rt.framebuffer.base ||
+            auto &rt = runtime();
+            if (ctx != &rt.framebuffer || rt.index != 0u || !rt.display_bound ||
+                rt.framebuffer.valid != 1u || !rt.framebuffer.base ||
                 (width != 1u && width != 2u && width != 4u && width != 8u) ||
                 gpa < kDisplayMmioBase)
                 return io_status::rejected;
             const uint64_t offset = gpa - kDisplayMmioBase;
-            if (offset > g_rt.framebuffer.size || width > g_rt.framebuffer.size - offset)
+            if (offset > rt.framebuffer.size || width > rt.framebuffer.size - offset)
                 return io_status::rejected;
-            auto *ptr = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(g_rt.framebuffer.base) + offset);
+            auto *ptr = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(rt.framebuffer.base) + offset);
             if (write) {
                 for (uint8_t i = 0u; i < width; ++i)
                     ptr[i] = static_cast<uint8_t>((val >> (i * 8u)) & 0xffu);
@@ -254,6 +271,7 @@ namespace syle::mach::detail_rt {
         static_assert(sizeof(kSmpFwCfgLoader) == 384u, "kSmpFwCfgLoader size");
 
         bool build_minimal_smp_fwcfg(uint32_t vcpus) noexcept {
+            auto &rt = runtime();
             if (vcpus <= 1u || vcpus > FFC_MAX_CPUS)
                 return false;
             constexpr uint8_t kMadtHdr[44] = {
@@ -268,26 +286,26 @@ namespace syle::mach::detail_rt {
             };
             const uint32_t madt_size = static_cast<uint32_t>(sizeof(kMadtHdr)) + 8u * vcpus;
             const uint32_t total = 16u + madt_size + static_cast<uint32_t>(sizeof(kHpetTbl));
-            if (total > sizeof(g_rt.fw_cfg_smp_tables))
+            if (total > sizeof(rt.fw_cfg_smp_tables))
                 return false;
-            if (!syle::vm_devices::acpi_builder::build_directory(total, g_rt.fw_cfg_smp_dir,
-                                                                 sizeof(g_rt.fw_cfg_smp_dir)))
+            if (!syle::vm_devices::acpi_builder::build_directory(total, rt.fw_cfg_smp_dir,
+                                                                 sizeof(rt.fw_cfg_smp_dir)))
                 return false;
             /* Patch loader size entry (file[2], offset 4 + 2*64 = 132) to sizeof(kSmpFwCfgLoader) = 384 (0x180). */
-            g_rt.fw_cfg_smp_dir[132u] = 0u;
-            g_rt.fw_cfg_smp_dir[133u] = 0u;
-            g_rt.fw_cfg_smp_dir[134u] = static_cast<uint8_t>((sizeof(kSmpFwCfgLoader) >> 8) & 0xffu);
-            g_rt.fw_cfg_smp_dir[135u] = static_cast<uint8_t>(sizeof(kSmpFwCfgLoader) & 0xffu);
+            rt.fw_cfg_smp_dir[132u] = 0u;
+            rt.fw_cfg_smp_dir[133u] = 0u;
+            rt.fw_cfg_smp_dir[134u] = static_cast<uint8_t>((sizeof(kSmpFwCfgLoader) >> 8) & 0xffu);
+            rt.fw_cfg_smp_dir[135u] = static_cast<uint8_t>(sizeof(kSmpFwCfgLoader) & 0xffu);
 
             for (size_t i = 0u; i < total; ++i)
-                g_rt.fw_cfg_smp_tables[i] = 0u;
+                rt.fw_cfg_smp_tables[i] = 0u;
             auto put_le64 = [](uint8_t *p, uint64_t val) noexcept {
                 for (unsigned k = 0u; k < 8u; ++k)
                     p[k] = static_cast<uint8_t>((val >> (8u * k)) & 0xffu);
             };
-            put_le64(g_rt.fw_cfg_smp_tables, 16u);
-            put_le64(g_rt.fw_cfg_smp_tables + 8u, 16u + madt_size);
-            uint8_t *madt = g_rt.fw_cfg_smp_tables + 16u;
+            put_le64(rt.fw_cfg_smp_tables, 16u);
+            put_le64(rt.fw_cfg_smp_tables + 8u, 16u + madt_size);
+            uint8_t *madt = rt.fw_cfg_smp_tables + 16u;
             for (size_t i = 0u; i < sizeof(kMadtHdr); ++i)
                 madt[i] = kMadtHdr[i];
             madt[4] = static_cast<uint8_t>(madt_size & 0xffu);
@@ -307,11 +325,11 @@ namespace syle::mach::detail_rt {
             madt[9] = static_cast<uint8_t>(0u - sum);
             for (size_t i = 0u; i < sizeof(kHpetTbl); ++i)
                 madt[madt_size + i] = kHpetTbl[i];
-            g_rt.fw_cfg_smp_tables_size = total;
+            rt.fw_cfg_smp_tables_size = total;
             return true;
         }
 
-        uint8_t fwcfg_read_item_byte(uint16_t sel, uint64_t off) noexcept {
+        uint8_t fwcfg_read_item_byte(const umach_kernel_runtime &rt, uint16_t sel, uint64_t off) noexcept {
             if (sel == 0x0000u) {
                 static constexpr uint8_t kSig[4]{'Q', 'E', 'M', 'U'};
                 return (off < 4u) ? kSig[off] : 0u;
@@ -321,26 +339,37 @@ namespace syle::mach::detail_rt {
                 return (off < 4u) ? kId[off] : 0u;
             }
             if (sel == 0x0003u)
-                return (off < 8u) ? g_rt.fw_cfg_ram_size_le[off] : 0u;
+                return (off < 8u) ? rt.fw_cfg_ram_size_le[off] : 0u;
             if (sel == 0x0005u || sel == 0x000fu)
-                return (off < 2u) ? g_rt.fw_cfg_cpu_count_le[off] : 0u;
+                return (off < 2u) ? rt.fw_cfg_cpu_count_le[off] : 0u;
             if (sel == 0x000eu)
                 return 0u;
             if (sel == 0x0017u || sel == 0x0008u || sel == 0x000bu || sel == 0x0014u)
                 return 0u;
-            if (g_rt.fw_cfg_acpi_ready) {
-                if (sel == 0x0019u)
-                    return (off < sizeof(g_rt.fw_cfg_acpi_dir)) ? g_rt.fw_cfg_acpi_dir[off] : 0u;
-                if (sel == 0x0021u)
-                    return (off < g_rt.fw_cfg_acpi_tables_size) ? g_rt.fw_cfg_acpi_tables[off] : 0u;
-                if (sel == 0x0022u)
-                    return (off < sizeof(g_rt.fw_cfg_acpi_loader)) ? g_rt.fw_cfg_acpi_loader[off] : 0u;
+            if (sel == 0x0019u && rt.index != 0u) {
+                // Both ACPI directories start with etc/ramfb. Omit this file
+                // while preserving the selectors of the two remaining files.
+                if (!rt.fw_cfg_acpi_ready && !rt.fw_cfg_smp_ready)
+                    return 0u;
+                if (off < 4u)
+                    return off == 3u ? 2u : 0u;
+                if (off >= 4u + 2u * 64u)
+                    return 0u;
+                off += 64u;
             }
-            if (g_rt.fw_cfg_smp_ready) {
+            if (rt.fw_cfg_acpi_ready) {
                 if (sel == 0x0019u)
-                    return (off < sizeof(g_rt.fw_cfg_smp_dir)) ? g_rt.fw_cfg_smp_dir[off] : 0u;
+                    return (off < sizeof(rt.fw_cfg_acpi_dir)) ? rt.fw_cfg_acpi_dir[off] : 0u;
                 if (sel == 0x0021u)
-                    return (off < g_rt.fw_cfg_smp_tables_size) ? g_rt.fw_cfg_smp_tables[off] : 0u;
+                    return (off < rt.fw_cfg_acpi_tables_size) ? rt.fw_cfg_acpi_tables[off] : 0u;
+                if (sel == 0x0022u)
+                    return (off < sizeof(rt.fw_cfg_acpi_loader)) ? rt.fw_cfg_acpi_loader[off] : 0u;
+            }
+            if (rt.fw_cfg_smp_ready) {
+                if (sel == 0x0019u)
+                    return (off < sizeof(rt.fw_cfg_smp_dir)) ? rt.fw_cfg_smp_dir[off] : 0u;
+                if (sel == 0x0021u)
+                    return (off < rt.fw_cfg_smp_tables_size) ? rt.fw_cfg_smp_tables[off] : 0u;
                 if (sel == 0x0022u) {
                     const auto *ldr = reinterpret_cast<const uint8_t *>(&kSmpFwCfgLoader);
                     return (off < sizeof(kSmpFwCfgLoader)) ? ldr[off] : 0u;
@@ -367,7 +396,7 @@ namespace syle::mach::detail_rt {
             return 0u;
         }
 
-        bool krnl_fwcfg_dma(uint64_t desc_gpa) noexcept {
+        bool krnl_fwcfg_dma(umach_kernel_runtime &rt, uint64_t desc_gpa) noexcept {
             uint8_t raw[16]{};
             if (!krnl_ram_range_owned(desc_gpa, 16u) || !krnl_guest_gpa_rw(desc_gpa, raw, 16u, false))
                 return false;
@@ -380,9 +409,9 @@ namespace syle::mach::detail_rt {
             const bool write_op = (ctl & 0x10u) != 0u;
             if ((ctl & ~UINT32_C(0xffff001e)) != 0u || (ctl & 1u) != 0u)
                 return false;
-            auto &pio = g_rt.pending_pio[(g_rt.current_step_vcpu < kMaxRuntimeVcpus) ? g_rt.current_step_vcpu : 0u];
-            const uint16_t cur_sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : g_rt.fw_cfg_selector;
-            const uint64_t cur_cursor = pio.has_fwcfg_cursor ? pio.fwcfg_cursor : g_rt.fw_cfg_cursor;
+            auto &pio = rt.pending_pio[(rt.current_step_vcpu < kMaxRuntimeVcpus) ? rt.current_step_vcpu : 0u];
+            const uint16_t cur_sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : rt.fw_cfg_selector;
+            const uint64_t cur_cursor = pio.has_fwcfg_cursor ? pio.fwcfg_cursor : rt.fw_cfg_cursor;
             const uint16_t eff_sel = sel_op ? static_cast<uint16_t>(ctl >> 16) : cur_sel;
             uint64_t next_cursor = sel_op ? 0u : cur_cursor;
             bool stage_ramfb = false;
@@ -390,7 +419,7 @@ namespace syle::mach::detail_rt {
             uint32_t next_ramfb_w = 0u, next_ramfb_h = 0u, next_ramfb_stride = 0u;
             bool ok = true;
             if (write_op) {
-                if (eff_sel != 0x0020u || len != 28u || !krnl_ram_range_owned(addr, 28u)) {
+                if (rt.index != 0u || eff_sel != 0x0020u || len != 28u || !krnl_ram_range_owned(addr, 28u)) {
                     ok = false;
                 } else {
                     uint8_t cfg[28]{};
@@ -429,7 +458,7 @@ namespace syle::mach::detail_rt {
                     while (done < len) {
                         const uint32_t n = (len - done < 64u) ? (len - done) : 64u;
                         for (uint32_t i = 0u; i < n; ++i)
-                            chunk[i] = fwcfg_read_item_byte(eff_sel, next_cursor + done + i);
+                            chunk[i] = fwcfg_read_item_byte(rt, eff_sel, next_cursor + done + i);
                         if (!krnl_guest_gpa_rw(addr + done, chunk, n, true)) {
                             ok = false;
                             break;
@@ -465,8 +494,11 @@ namespace syle::mach::detail_rt {
             return ok;
         }
 
-        io_status krnl_fwcfg_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
-            auto &pio = g_rt.pending_pio[(g_rt.current_step_vcpu < kMaxRuntimeVcpus) ? g_rt.current_step_vcpu : 0u];
+        io_status krnl_fwcfg_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+            auto &rt = runtime();
+            if (ctx != &rt)
+                return io_status::fault;
+            auto &pio = rt.pending_pio[(rt.current_step_vcpu < kMaxRuntimeVcpus) ? rt.current_step_vcpu : 0u];
             if (port == 0x510u && write && width == 2u) {
                 pio.has_fwcfg_sel = true;
                 pio.fwcfg_sel = static_cast<uint16_t>(val & 0xffffu);
@@ -475,9 +507,9 @@ namespace syle::mach::detail_rt {
                 return io_status::ok;
             }
             if (port == 0x511u && !write && width == 1u) {
-                const uint16_t sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : g_rt.fw_cfg_selector;
-                const uint64_t cur = pio.has_fwcfg_cursor ? pio.fwcfg_cursor : g_rt.fw_cfg_cursor;
-                const uint8_t byte = fwcfg_read_item_byte(sel, cur);
+                const uint16_t sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : rt.fw_cfg_selector;
+                const uint64_t cur = pio.has_fwcfg_cursor ? pio.fwcfg_cursor : rt.fw_cfg_cursor;
+                const uint8_t byte = fwcfg_read_item_byte(rt, sel, cur);
                 pio.has_fwcfg_cursor = true;
                 pio.fwcfg_cursor = cur + 1u;
                 val = (val & ~UINT64_C(0xff)) | byte;
@@ -493,12 +525,12 @@ namespace syle::mach::detail_rt {
                 return io_status::ok;
             }
             if (port == 0x518u && write && width == 4u) {
-                const uint32_t hi = pio.has_fwcfg_dma_hi ? pio.fwcfg_dma_hi : g_rt.fw_cfg_dma_hi;
+                const uint32_t hi = pio.has_fwcfg_dma_hi ? pio.fwcfg_dma_hi : rt.fw_cfg_dma_hi;
                 const uint32_t lo = bswap32_u(static_cast<uint32_t>(val));
                 const uint64_t gpa = (static_cast<uint64_t>(hi) << 32) | lo;
                 pio.has_fwcfg_dma_hi = true;
                 pio.fwcfg_dma_hi = 0u;
-                return krnl_fwcfg_dma(gpa) ? io_status::ok : io_status::fault;
+                return krnl_fwcfg_dma(rt, gpa) ? io_status::ok : io_status::fault;
             }
             return io_status::rejected;
         }
@@ -506,23 +538,28 @@ namespace syle::mach::detail_rt {
         constexpr dev_ops kKernelFwCfgOps{.pio_tx = krnl_fwcfg_pio_tx};
 
         void krnl_display_present_ramfb() noexcept {
-            if (!g_rt.ramfb_active || !g_rt.display_bound || g_rt.framebuffer.valid != 1u || !g_rt.framebuffer.base)
+            auto &rt = runtime();
+            if (rt.index != 0u || !rt.ramfb_active || !rt.display_bound || rt.framebuffer.valid != 1u || !rt.framebuffer.base)
                 return;
             const uint32_t w =
-                (g_rt.ramfb_width < g_rt.framebuffer.width) ? g_rt.ramfb_width : g_rt.framebuffer.width;
+                (rt.ramfb_width < rt.framebuffer.width) ? rt.ramfb_width : rt.framebuffer.width;
             const uint32_t h =
-                (g_rt.ramfb_height < g_rt.framebuffer.height) ? g_rt.ramfb_height : g_rt.framebuffer.height;
+                (rt.ramfb_height < rt.framebuffer.height) ? rt.ramfb_height : rt.framebuffer.height;
             for (uint32_t y = 0u; y < h; ++y) {
                 auto *dst = reinterpret_cast<volatile uint32_t *>(
-                    static_cast<uintptr_t>(g_rt.framebuffer.base) +
-                    static_cast<size_t>(y) * g_rt.framebuffer.stride * 4u);
+                    static_cast<uintptr_t>(rt.framebuffer.base) +
+                    static_cast<size_t>(y) * rt.framebuffer.stride * 4u);
+                // Resolve the active guest and walk its memory once per span,
+                // avoiding a topology lookup for each individual pixel.
+                uint32_t pixels[256];
                 for (uint32_t x = 0u; x < w; ++x) {
-                    uint32_t px = 0u;
-                    const uint64_t src_gpa =
-                        g_rt.ramfb_addr + static_cast<uint64_t>(y) * g_rt.ramfb_stride + static_cast<uint64_t>(x) * 4u;
-                    if (!krnl_guest_gpa_rw(src_gpa, &px, 4u, false))
-                        return;
-                    if (g_rt.framebuffer.format == 0u) {
+                    if ((x & 255u) == 0) {
+                        const uint64_t src_gpa = rt.ramfb_addr + static_cast<uint64_t>(y) * rt.ramfb_stride + x * 4u;
+                        const auto count = (w - x < 256u) ? w - x : 256u;
+                        if (!krnl_guest_gpa_rw(src_gpa, pixels, count * 4u, false)) return;
+                    }
+                    uint32_t px = pixels[x & 255u];
+                    if (rt.framebuffer.format == 0u) {
                         /* XRGB8888 (B,G,R,X in LE u32) -> RGBX */
                         const uint32_t r = (px >> 16) & 0xffu;
                         const uint32_t g = (px >> 8) & 0xffu;
@@ -535,10 +572,11 @@ namespace syle::mach::detail_rt {
         }
 
         void krnl_display_clear_host() noexcept {
-            if (!g_rt.display_bound || g_rt.framebuffer.valid != 1u || !g_rt.framebuffer.base)
+            auto &rt = runtime();
+            if (rt.index != 0u || !rt.display_bound || rt.framebuffer.valid != 1u || !rt.framebuffer.base)
                 return;
-            auto *dst = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(g_rt.framebuffer.base));
-            for (uint64_t i = 0u; i < g_rt.framebuffer.size; ++i)
+            auto *dst = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(rt.framebuffer.base));
+            for (uint64_t i = 0u; i < rt.framebuffer.size; ++i)
                 dst[i] = 0u;
         }
 
@@ -549,7 +587,9 @@ namespace syle::mach::detail_rt {
     const dev_ops &krnl_pci_cfg_data_ops() noexcept { return kKernelPciCfgDataOps; }
     const dev_ops &krnl_display_ops() noexcept { return kKernelDisplayOps; }
     const dev_ops &krnl_fwcfg_ops() noexcept { return kKernelFwCfgOps; }
-    const struct vro_io &krnl_vrt_io_ops() noexcept { return kKernelVroIo; }
+    struct vro_io krnl_vrt_io_ops() noexcept {
+        return {&runtime(), krnl_vro_admit, krnl_vro_read, krnl_vro_write, krnl_vro_release};
+    }
 
 }  // namespace syle::mach::detail_rt
 #endif
