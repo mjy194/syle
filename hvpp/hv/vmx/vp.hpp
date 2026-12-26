@@ -144,6 +144,10 @@ namespace syle::vmx {
             int32_t pcpu_id{-1};
             int32_t vmcs_owner_pcpu{-1};
             int32_t vmcs_active_pcpu{-1};
+            // Failed allocation rollback can pin a session before binding, or
+            // outlive unbinding. Only this VP can discharge that cleanup.
+            int32_t retained_page_pcpu{-1};
+            void retain_invalid_page(uint32_t target) noexcept;
             int32_t unconfirmed_pcpu{-1};
             int32_t msr_swap_owner_pcpu{-1};
             int32_t msr_bitmap_owner_pcpu{-1};

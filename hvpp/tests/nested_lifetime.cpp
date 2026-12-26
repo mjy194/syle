@@ -244,6 +244,17 @@ namespace syle::vmx {
             assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && m.released == 2 && s.quarantined);
             m.fail_free = false;
             assert(cpu.clear_l2(vmcs02) == hv_status::ok && m.released == 3 && !s.quarantined);
+            // A transport may acknowledge a switch while still selecting a peer.
+            // Reject before the first VMWRITE and retain the owner for cleanup.
+            s.cpu.active = false;
+            assert(slot.unregister_transport() == hv_status::ok);
+            transport.current_vmcs = [](void *) noexcept -> uint64_t { return vmcs01; };
+            transport.switch_vmcs = [](void *, uint64_t, uint64_t) noexcept { return true; };
+            s.ops.vmwrite = [](void *, uint32_t, uint64_t) { assert(false); return false; };
+            s.cpu.active = true;
+            assert(slot.register_transport(transport) == hv_status::ok);
+            assert(cpu.sync_l2_ctx(vmcs02, {}) == hv_status::hw_fault && s.quarantined);
+            assert(cpu.clear_l2(vmcs02) == hv_status::ok && !s.quarantined);
             s.cpu.active = false;
             assert(slot.unregister_transport() == hv_status::ok);
         }

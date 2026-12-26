@@ -1,4 +1,4 @@
-"""Linux host-only process-group cleanup regression; no QEMU or KVM required."""
+"""Linux host-only process cleanup and domain receipt tests."""
 import ctypes
 import importlib.util
 from pathlib import Path
@@ -12,6 +12,22 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('long64', Path(__file__).with_name('run-long64.py'))
 long64 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(long64)
+
+
+class Domains(unittest.TestCase):
+    def test_three_generations(self):
+        log = ''.join('DOMAIN.PAIR same=0x40\n parallel=0x40\n retry=0x8\n irq_pairs=0x80\n'
+                      f'DOMAIN.CLOSED switches=0x10\n l2_active=0x{nested}\nFMG.RELEASE generation={i}\n'
+                      for i, nested in enumerate((1, 0, 1), 1))
+        long64.check_domains(log)
+        for field in ('same=0x40', 'parallel=0x40', 'retry=0x8', 'irq_pairs=0x80', 'l2_active=0x1',
+                      'l2_active=0x0', 'switches=0x10', 'FMG.RELEASE'):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                replacement = 'l2_active=0x1' if field == 'l2_active=0x0' else field.split('=')[0] + '=0x0'
+                long64.check_domains(log.replace(field, replacement, 1))
+        for extra in ('DOMAIN.PAIR', 'DOMAIN.CLOSED', 'DOMAIN.FAIL'):
+            with self.assertRaises(RuntimeError):
+                long64.check_domains(log + extra)
 
 
 class Cleanup(unittest.TestCase):

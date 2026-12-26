@@ -90,6 +90,14 @@ namespace syle::mach::detail_rt {
     };
 #endif
 
+    // Each managed root owns its table allocations, including failed releases.
+    struct stage2_pages {
+        uint64_t pages[kMaxEptPages]{};
+        size_t used{};
+        [[nodiscard]] stage2_table_ops tables() noexcept;
+        [[nodiscard]] bool release() noexcept;
+    };
+
     struct umach_kernel_runtime {
         struct guest_page_span {
             size_t base{};
@@ -103,8 +111,7 @@ namespace syle::mach::detail_rt {
         size_t guest_pages_used{};
         static constexpr size_t kEntryCtxBytes = 256u;
         alignas(16) uint8_t entry_ctxs[kMaxRuntimeVcpus][kEntryCtxBytes]{};
-        uint64_t ept_pages[kMaxEptPages]{};
-        size_t ept_pages_used{};
+        stage2_pages ept{};
         mem_grant low_grant{};
         mem_grant high_grant{};
         mem_grant fw_grant{};
@@ -309,7 +316,6 @@ namespace syle::mach::detail_rt {
                                       vcpu::write_span &out) noexcept;
     bool krnl_ram_range_owned(uint64_t gpa, uint64_t len) noexcept;
     const mem_backend_ops &krnl_mem_backend_ops() noexcept;
-    const stage2_table_ops &krnl_stage2_table_ops() noexcept;
     const stage2_control_ops &krnl_stage2_control_ops() noexcept;
     const hv_instance_service &krnl_mem_service() noexcept;
     void krnl_mem_on_unbind(void *) noexcept;

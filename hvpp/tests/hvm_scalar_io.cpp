@@ -45,6 +45,7 @@ namespace {
 
             static inline hv_exit next{};
             static inline bool reject_writeback{};
+            static inline bool last_nested{};
             static inline uint64_t last_cpu_root{};
             static inline unsigned entries{}, register_writes{}, scalar_commits{};
             static inline void (*on_entry)() noexcept {};
@@ -135,6 +136,7 @@ namespace {
 
             static hv_status cpu_run(cpu_state &s, hv_exit &out) noexcept {
                 assert(s.controls.intercept_io);
+                last_nested = s.controls.enable_nested;
                 ++entries;
                 if (on_entry)
                     on_entry();
@@ -1681,6 +1683,7 @@ namespace {
                ex.guest_phys == read_gpa && f.enters == before_l2 + 2u);
         assert(f.l2_count == ept02_single_leaf_pages && live_cpu.nested_l2_active() && nested_test::running(l1));
         assert(f.l2_tables[6][read_gpa >> 12u] == (reinterpret_cast<uint64_t>(f.l1_ram_pages[4]) | 0x77u));
+        assert(!view.can_edit() && view.prot(l1_ram + 4 * 4096u, 4096u, 1) != hv_mmu_rc::ok);
         uint64_t saved_reason = UINT64_MAX;
         assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
 
@@ -1703,7 +1706,9 @@ namespace {
         assert(f.current == vmcs01 && f.outer.rip == l1_rip && f.outer.rsp == l1_rsp && f.outer.cr3 == l1_cr3);
         assert((f.outer.efer & 0x500u) == 0x500u && (f.outer.entry & (1u << 9)));
         assert(f.outer.tr_limit == 0x67u && f.outer.tr_ar == 0x8bu);
+        assert(!view.can_edit()); // Reflection alone leaves the derived leaf alive.
         assert(f.allocations == 1u && live_cpu.clear_nested_l2_vmcs(vmcs02) == ok && f.clears_l2 == 2u);
+        assert(view.can_edit());
         assert(guest.destroy_cpu(0u));
         assert(live_cpu.pin_pcpu(false) == ok);
         assert(live_cpu.unbind_pcpu() == ok && live_cpu.state().destroy() == ok && f.freed == 1u);
@@ -1839,6 +1844,161 @@ namespace {
         assert(host.shutdown_backend() == ok);
         std::puts("SLAT: grant checks, shared pins, invalidation retry and full-capacity recovery PASS");
     }
+
+    // Exactly two physical pages. A recycled allocation must reuse the same
+    // HPA while its neighbour stays live, even after a failed free and reap.
+    struct stress_pool {
+        static constexpr uint64_t base = 0x200000;
+        bool used[2]{};
+        uint64_t blocked{};
+
+        static bool alloc(void *ctx, uint64_t bytes, uint32_t, hv_phys_ext &out) noexcept {
+            auto &pool = *static_cast<stress_pool *>(ctx);
+            assert(bytes == 4096);
+            for (unsigned i = 0; i < 2; ++i) {
+                if (pool.used[i]) continue;
+                pool.used[i] = true;
+                out = {base + i * 4096, bytes, nullptr};
+                return true;
+            }
+            return false;
+        }
+
+        static free_rc release(void *ctx, const hv_phys_ext &ext) noexcept {
+            auto &pool = *static_cast<stress_pool *>(ctx);
+            const auto i = (ext.hpa - base) / 4096;
+            assert(i < 2 && pool.used[i] && ext.hpa == base + i * 4096);
+            if (ext.hpa == pool.blocked) return free_rc::retry;
+            pool.used[i] = false;
+            return free_rc::ok;
+        }
+    };
+
+    struct stress_guest {
+        static constexpr uint64_t gpa = 0x2000;
+        domain owner;
+        pages tables;
+        vm guest;
+        device uart{};
+        mem_grant grant{}, previous{};
+        uint64_t id{}, root{}, tag{};
+        hv_io_id ticket{};
+
+        void start(hv &host, memmgr &memory, stress_guest &peer, uint64_t identity, unsigned generation) {
+            id = identity;
+            tables.open(host, owner, memory.policy(id), id == 2);
+            assert(guest.bind_memory(owner, &guest));
+            auto &view = *guest.memory();
+            assert(memory.alloc(id, 4096, 0, grant));
+            if (previous.id) {
+                assert(grant.id != previous.id && grant.ext.hpa == previous.ext.hpa);
+                assert(!memory.authorize(id, previous, gpa, 3, 6) && !memory.try_free(id, previous));
+                assert(!view.map_ram(gpa, previous.ext, 3, 6));
+            }
+            assert(memory.authorize(id, grant, gpa, 3, 6));
+            if (peer.grant.id) assert(!view.map_ram(gpa, peer.grant.ext, 3, 6));
+            assert(view.map_ram(gpa, grant.ext, 3, 6) && view.pub());
+            assert(owner.create_vp(0) == ok);
+            if (peer.grant.id) assert(!guest.create_cpu(0, *peer.owner.get_vp(0)));
+            root = scripted::last_cpu_root;
+            assert(root && root != peer.root);
+            auto &cpu = *owner.get_vp(0);
+            assert(cpu.bind_pcpu(0) == ok);
+            hv_exit ex{};
+            assert(cpu.run(ex) == ok && cpu.io_pending());
+            if (previous.id) assert(cpu.complete_io(ticket, {}) == hv_status::invalid_arg);
+            if (peer.grant.id) assert(cpu.complete_io(peer.ticket, {}) == hv_status::invalid_arg);
+            assert(cpu.io_pending() && owner.destroy_vp(0) == hv_status::busy);
+            ticket = ex.io.id;
+            assert(cpu.complete_io(ticket, {hv_io_outcome::rejected}) == ok);
+            tag = (uint64_t{generation} << 16) | (id << 8);
+            hv_gprs regs{};
+            regs.rax = tag;
+            regs.rip = 0x1000;
+            assert(cpu.set_regs(regs) == ok && guest.create_cpu(0, cpu));
+            uart = {id == 1 ? 0x45u : 0x92u};
+            uart.bind(guest.dev_bus());
+        }
+
+        void step() {
+            hv_exit ex{};
+            const auto before = uart.calls;
+            assert(guest.step_cpu(0, 0, ex) == exit_act::cont);
+            assert(scripted::last_nested == (id == 2) && uart.calls == before + 1);
+            const auto regs = regs_of(*owner.get_vp(0));
+            assert(regs.rax == (tag | uart.data) && regs.rip == 0x1000 + 2 * uart.calls);
+            const auto *region = guest.memory()->find(gpa);
+            assert(region && region->backing.hpa == grant.ext.hpa && guest.memory()->ready());
+        }
+
+        void stop(hv &host, memmgr &memory, stress_pool &pool, stress_guest *peer) {
+            assert(owner.destroy_vp(0) == hv_status::busy && owner.close() == hv_status::busy);
+            assert(guest.destroy_cpu(0) && owner.destroy_vp(0) == ok && guest.dev_bus().try_close_all());
+            auto &view = *guest.memory();
+            if (peer) {
+                tables.invalidate_ok = false;
+                assert(!view.unmap(gpa) && !view.try_close() && !memory.try_free(id, grant));
+                assert(tables.used && host.active_mems() == 2 && host.shutdown_backend() == hv_status::busy);
+                peer->step();
+                tables.invalidate_ok = true;
+                tables.detached = false;
+                assert(!view.try_close() && !memory.try_free(id, grant));
+                peer->step();
+                tables.detached = true;
+            }
+            assert(view.try_close() && guest.unbind_memory());
+            assert(!memory.try_free(id, grant) && owner.close() == ok && !tables.used);
+            previous = grant;
+            if (peer) {
+                assert(host.active_mems() == 1);
+                peer->step();
+                pool.blocked = grant.ext.hpa;
+                assert(!memory.try_free(id, grant) && !grant.id && !memory.reap(id));
+                assert(memory.stats(id).pending == 1 && !memory.has_retained(peer->id));
+                mem_grant extra{};
+                assert(!memory.alloc(id, 4096, 0, extra));
+                peer->step();
+                pool.blocked = 0;
+                assert(memory.reap(id) && !memory.has_retained());
+            } else {
+                assert(memory.try_free(id, grant));
+            }
+        }
+    };
+
+    void domain_stress() {
+        hv host;
+        assert(host.init_backend<scripted>({}) == ok);
+        stress_pool pool;
+        memmgr memory;
+        assert(memory.bind_backend({stress_pool::alloc, stress_pool::release}, &pool));
+        stress_guest pair[2];
+        const unsigned before = scripted::entries;
+        pio(false, 1);
+        pair[0].start(host, memory, pair[1], 1, 0);
+        pair[1].start(host, memory, pair[0], 2, 0);
+        constexpr unsigned cycles = 256, turns = 64;
+        for (unsigned cycle = 0; cycle < cycles; ++cycle) {
+            auto &victim = pair[cycle % 2];
+            auto &survivor = pair[1 - cycle % 2];
+            assert(pool.used[0] && pool.used[1] && host.active_mems() == 2);
+            assert(!memory.try_free(survivor.id, victim.grant));
+            for (unsigned i = 0; i < turns; ++i) pair[(cycle + i) % 2].step();
+            victim.stop(host, memory, pool, &survivor);
+            victim.start(host, memory, survivor, victim.id, cycle + 1);
+        }
+        pair[0].step();
+        pair[1].step();
+        pair[1].stop(host, memory, pool, nullptr);
+        pair[0].stop(host, memory, pool, nullptr);
+        assert(!pool.used[0] && !pool.used[1] && !memory.has_retained() && !host.active_mems());
+        assert(host.shutdown_backend() == ok);
+        // Each start also issues one direct VP run to probe stale completion tickets.
+        const unsigned steps = scripted::entries - before - (cycles + 2);
+        assert(steps == cycles * (turns + 4) + 2);
+        std::printf("Domain stress: %u rolling replacements, %u scripted VM steps, ordinary + Nested PASS\n",
+                    cycles, steps);
+    }
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1866,6 +2026,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && std::strcmp(argv[1], "pci-bars") == 0) {
         guest_bar_binding();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "domain-stress") == 0) {
+        domain_stress();
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "memory-boundary") == 0) {

@@ -3587,15 +3587,6 @@ int main() {
                 const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
                 return test_vmx_pcpu_hw::vmxon(r8_hw[idx], pa);
             };
-            ops[i].vmclear = [](void *ctx, uint64_t pa) -> bool {
-                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
-                ++rec[idx].vmclear_calls;
-                return test_vmx_pcpu_hw::vmclear(r8_hw[idx], pa);
-            };
-            ops[i].vmptrld = [](void *ctx, uint64_t pa) -> bool {
-                const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
-                return test_vmx_pcpu_hw::vmptrld(r8_hw[idx], pa);
-            };
             ops[i].vmwrite = [](void *ctx, uint32_t field, uint64_t val) -> bool {
                 const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
                 if (r12_fail_vmwrite_field != 0u &&
@@ -3659,7 +3650,6 @@ int main() {
 
             syle::vmx::backend::pcpu_transport tr{};
             tr.session = &sess[i];
-            sess[i].ops = ops[i];
             tr.run_ctx = reinterpret_cast<void *>(static_cast<uintptr_t>(i));
             r10_fail_vmread_field = 0u;
             r10_fail_switch_vmcs = false;
@@ -3671,6 +3661,7 @@ int main() {
             r10_vmclear_count[i] = 0u;
             ops[i].vmclear = [](void *ctx, uint64_t pa) -> bool {
                 const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
+                ++rec[idx].vmclear_calls;
                 ++r10_vmclear_count[idx];
                 if (r10_cur_vmcs[idx] == pa)
                     r10_cur_vmcs[idx] = 0u;
@@ -3683,6 +3674,9 @@ int main() {
                 r10_cur_vmcs[idx] = pa;
                 return true;
             };
+            // Register the same selection/clear operations that update the
+            // hardware model observed by current_vmcs, including pCPU 0.
+            sess[i].ops = ops[i];
             tr.current_vmcs = [](void *ctx) noexcept -> uint64_t {
                 const unsigned idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(ctx));
                 return r10_cur_vmcs[idx];

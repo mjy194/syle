@@ -240,7 +240,7 @@ namespace syle::vmx {
     }
 
     uint64_t session::selected_vmcs_for_sync() const noexcept {
-        return transport.current_vmcs && transport.run_ctx ? transport.current_vmcs(transport.run_ctx) : 0u;
+        return transport.current_vmcs ? transport.current_vmcs(transport.run_ctx) : 0u;
     }
 
     bool session::switch_vmcs(uint64_t from_pa, uint64_t to_pa) const noexcept {
@@ -278,7 +278,9 @@ namespace syle::vmx {
                 return hv_status::unsupported;
             changed = ops.vmptrld(ops.context, target_pa);
         }
-        return changed ? selected() : hv_status::hw_fault;
+        // Never let a successful transport call alone authorize writes into
+        // another VP's VMCS. Native transports track the selected PA on-core.
+        return changed && transport.current_vmcs(transport.run_ctx) == target_pa ? selected() : hv_status::hw_fault;
     }
 
     namespace {
@@ -341,7 +343,8 @@ namespace syle::vmx {
     }
 
     bool session::is_current(const vmcs_ref &ref) const noexcept {
-        return ref.core == this && ref.pa != 0u && ref.load_id == __atomic_load_n(&_load_id, __ATOMIC_RELAXED);
+        return ref.core == this && ref.pa != 0u && ref.load_id == __atomic_load_n(&_load_id, __ATOMIC_RELAXED) &&
+               (!transport.current_vmcs || transport.current_vmcs(transport.run_ctx) == ref.pa);
     }
 
     bool session::prepare(vmcs_ref &ref, const hv_event *event) const noexcept {

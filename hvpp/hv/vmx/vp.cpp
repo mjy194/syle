@@ -662,6 +662,14 @@ namespace syle {
                 exit_hw[i] = cpu.msr_exit_store[i];
         }
 
+        void vp::retain_invalid_page(uint32_t target) noexcept {
+            auto *slot = session::registered(static_cast<int32_t>(target));
+            if (!slot || retained_page_pcpu >= 0) __builtin_trap();
+            retained_page_pcpu = static_cast<int32_t>(target);
+            __atomic_add_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
+            slot->transport.session->quarantined = true;
+        }
+
         hv_status vp::ensure_msr_swap_page(vmx_session &sess, uint32_t target_pcpu) noexcept {
             auto &cpu = *this;
             const uint32_t pcpu_id = target_pcpu;
@@ -694,7 +702,7 @@ namespace syle {
                     cpu.msr_swap_allocated_via_host_pages = via_host_pages;
                     if (!(cpu).release_msr_swap_page(&sess)) {
                         cpu.msr_swap_owner_pcpu = static_cast<int32_t>(pcpu_id);
-                        sess.quarantined = true;
+                        cpu.retain_invalid_page(pcpu_id);
                     } else {
                         cpu.msr_swap_pa = 0;
                         cpu.msr_swap_va = nullptr;
@@ -759,7 +767,7 @@ namespace syle {
                 cpu.msr_bitmap_allocated_via_host_pages = via_host_pages;
                 if (!(cpu).release_msr_bitmap_page(&sess)) {
                     cpu.msr_bitmap_owner_pcpu = static_cast<int32_t>(pcpu_id);
-                    sess.quarantined = true;
+                    cpu.retain_invalid_page(pcpu_id);
                 } else {
                     cpu.msr_bitmap_pa = 0;
                     cpu.msr_bitmap_va = nullptr;
@@ -840,7 +848,7 @@ namespace syle {
                 cpu.vapic_allocated_via_host_pages = via_host_pages;
                 if (!cpu.release_vapic_page(&sess)) {
                     cpu.vapic_owner_pcpu = static_cast<int32_t>(target_pcpu);
-                    sess.quarantined = true;
+                    cpu.retain_invalid_page(target_pcpu);
                 } else {
                     cpu.vapic_page_pa = 0u;
                     cpu.vapic_page_va = nullptr;
@@ -914,30 +922,40 @@ namespace syle {
             const uint64_t prev_entry_pa = cpu->remote_call.prev_msr_entry_count ? cpu->remote_call.msr_swap_pa : 0u;
             const uint64_t prev_exit_pa =
                 cpu->remote_call.prev_msr_exit_count ? (cpu->remote_call.msr_swap_pa + 2048u) : 0u;
-            const uint32_t fields[4] = {
+            // The automatic list previously used the upper half of this same
+            // page for host values. A custom list uses it for guest exit stores.
+            // Disable host loads, and force a full reprogram on the next automatic
+            // entry even if this edit rolls back to an empty custom list.
+            cpu->hw_msr_list_active = false;
+            constexpr uint32_t fields[] = {
                 kVmcsEntryMsrLoadAddr,
                 kVmcsEntryMsrLoadCount,
                 kVmcsExitMsrStoreAddr,
                 kVmcsExitMsrStoreCount,
+                0x4010u,  // VM-exit MSR-load count
+                0x2008u,  // VM-exit MSR-load address
             };
-            const uint64_t next_vals[4] = {
+            constexpr unsigned field_count = sizeof(fields) / sizeof(fields[0]);
+            const uint64_t next_vals[field_count] = {
                 entry_pa,
                 cpu->remote_call.msr_entry_count,
                 exit_pa,
                 cpu->remote_call.msr_exit_count,
+                0u, 0u,
             };
-            const uint64_t prev_vals[4] = {
+            const uint64_t prev_vals[field_count] = {
                 prev_entry_pa,
                 cpu->remote_call.prev_msr_entry_count,
                 prev_exit_pa,
                 cpu->remote_call.prev_msr_exit_count,
+                0u, 0u,
             };
             unsigned written = 0u;
-            for (; written < 4u; ++written) {
+            for (; written < field_count; ++written) {
                 if (!ops.vmwrite(ops.context, fields[written], next_vals[written]))
                     break;
             }
-            if (written == 4u)
+            if (written == field_count)
                 return true;
             bool rollback_ok = true;
             for (unsigned i = written; i > 0u; --i) {
@@ -974,29 +992,27 @@ namespace syle {
             auto *sess = cpu->remote_call.sess;
             if (!sess->cpu.active || !cpu->vmcs_pa || !sess->ops.vmclear || !sess->ops.vmptrld)
                 return false;
-            if (!sess->ops.vmclear(sess->ops.context, cpu->vmcs_pa))
+            auto *slot = session::registered(static_cast<int32_t>(cpu->remote_call.pcpu_id));
+            if (!slot || slot->transport.session != sess || !session::clear_vmcs(slot, *sess, cpu->vmcs_pa))
                 return false;
             if (cpu->native_resume)
                 *cpu->native_resume = 0u;
-            auto *slot = session::registered(static_cast<int32_t>(cpu->remote_call.pcpu_id));
-            const uint64_t prev_pa = (slot && slot->transport.current_vmcs && slot->transport.run_ctx)
-                                         ? slot->transport.current_vmcs(slot->transport.run_ctx)
-                                         : 0u;
+            const uint64_t prev_pa = slot->selected_vmcs_for_sync();
             if (prev_pa != 0u && prev_pa != cpu->vmcs_pa) {
-                if (!slot->transport.switch_vmcs ||
-                    !slot->transport.switch_vmcs(slot->transport.run_ctx, prev_pa, cpu->vmcs_pa))
+                if (!slot->switch_vmcs(prev_pa, cpu->vmcs_pa))
                     return false;
             } else {
-                if (!sess->ops.vmptrld(sess->ops.context, cpu->vmcs_pa))
+                if (!session::select_vmcs(slot, *sess, cpu->vmcs_pa))
                     return false;
             }
-            const bool fault_rebind_ok = !(cpu->native_ctx && slot && slot->transport.rebind_native_fault) ||
-                                         slot->transport.rebind_native_fault(cpu->native_ctx, cpu->remote_call.pcpu_id);
-            if (!fault_rebind_ok || !(*cpu).sync_full_vmcs(sess->ops, sess->host)) {
-                if (!sess->ops.vmclear(sess->ops.context, cpu->vmcs_pa)) {
+            const bool selected = !slot->transport.current_vmcs || slot->selected_vmcs_for_sync() == cpu->vmcs_pa;
+            if (!selected || (cpu->native_ctx && slot->transport.rebind_native_fault &&
+                              !slot->transport.rebind_native_fault(cpu->native_ctx, cpu->remote_call.pcpu_id)) ||
+                !cpu->sync_full_vmcs(sess->ops, sess->host)) {
+                if (!session::clear_vmcs(slot, *sess, cpu->vmcs_pa)) {
                     cpu->remote_call.vmcs_active_on_fail = true;
                 } else if (prev_pa != 0u && prev_pa != cpu->vmcs_pa) {
-                    if (!sess->ops.vmptrld(sess->ops.context, prev_pa))
+                    if (!session::select_vmcs(slot, *sess, prev_pa) || slot->selected_vmcs_for_sync() != prev_pa)
                         cpu->remote_call.vmcs_active_on_fail = true;
                 }
                 return false;
@@ -1053,13 +1069,6 @@ namespace syle {
 
         hv_status vp::destroy() noexcept {
             auto &cpu = *this;
-            const int32_t page_owner_pcpu =
-                cpu.msr_swap_pa != 0u ? cpu.msr_swap_owner_pcpu
-                                      : (cpu.msr_bitmap_pa != 0u ? cpu.msr_bitmap_owner_pcpu : cpu.vmcs_owner_pcpu);
-            const bool page_quarantine_cleanup =
-                (cpu.vmcs_pa != 0u && cpu.vmcs_owner_pcpu == page_owner_pcpu) ||
-                (cpu.msr_swap_pa != 0u && cpu.msr_swap_owner_pcpu == page_owner_pcpu) ||
-                (cpu.msr_bitmap_pa != 0u && cpu.msr_bitmap_owner_pcpu == page_owner_pcpu);
             if (cpu.running || cpu._nested._active)
                 return hv_status::busy;
             if (!(cpu).check_unconfirmed_retired())
@@ -1134,10 +1143,12 @@ namespace syle {
                 cpu.vmcs_allocated_via_host_pages = false;
                 cpu.vmcs_owner_pcpu = -1;
             }
-            if (page_quarantine_cleanup && page_owner_pcpu >= 0) {
-                auto *owner_slot = session::registered(static_cast<uint32_t>(page_owner_pcpu));
-                if (owner_slot && !owner_slot->permanent_quarantine &&
-                    __atomic_load_n(&owner_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u)
+            if (cpu.retained_page_pcpu >= 0) {
+                auto *owner_slot = session::registered(cpu.retained_page_pcpu);
+                if (!owner_slot) return hv_status::hw_fault;
+                cpu.retained_page_pcpu = -1;
+                if (!__atomic_sub_fetch(&owner_slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL) &&
+                    !owner_slot->permanent_quarantine)
                     owner_slot->transport.session->quarantined = false;
             }
             _ept_link.detach(cpu.eptp);
@@ -1566,8 +1577,11 @@ namespace syle {
                         if (!vmcs_codec::vmcs_write(ops, vmcs_field, stored_val))
                             return hv_status::hw_fault;
                         if (!vmcs_codec::vmcs_write(ops, kVmcsEntryControls, entry_ctls)) {
-                            if (!vmcs_codec::vmcs_write(ops, kVmcsGuestEfer, old_guest_efer))
+                            if (!vmcs_codec::vmcs_write(ops, kVmcsGuestEfer, old_guest_efer)) {
+                                cpu.vmcs_active_pcpu = cpu.pcpu_id;
+                                __atomic_add_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
                                 slot->transport.session->quarantined = true;
+                            }
                             return hv_status::hw_fault;
                         }
                     } else if (!vmcs_codec::vmcs_write(ops, vmcs_field, stored_val)) {
@@ -1776,7 +1790,7 @@ namespace syle {
 
         bool vp::quarantined() const noexcept {
             const auto &cpu = *this;
-            if (cpu.unconfirmed_call_token != 0 || cpu.vmcs_active_pcpu >= 0)
+            if (cpu.unconfirmed_call_token != 0 || cpu.vmcs_active_pcpu >= 0 || cpu.retained_page_pcpu >= 0)
                 return true;
             if (auto *slot = session::registered(cpu.pcpu_id)) {
                 if (slot->transport.session && slot->transport.session->quarantined)

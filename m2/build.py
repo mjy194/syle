@@ -26,7 +26,12 @@ p.add_argument('--trace-l2-clock',action='store_true',help='trace explicitly tag
 p.add_argument('--trace-windows-ipi',action='store_true',help='count post-receipt AP interrupt groups and delivered guest IPIs')
 p.add_argument('--trace-l1-latency',action='store_true',help='account for tagged L1 wakeup probe windows')
 p.add_argument('--nested-vmx-timer',action='store_true',help='advertise the L1 VMX preemption timer')
+p.add_argument('--domain-probe',action='store_true',help='M4 two-host-CPU isolation test with a single L1 vCPU')
 a=p.parse_args()
+if a.domain_probe:
+    if not a.nested or a.windows or a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None, 1):
+        p.error('--domain-probe requires --nested and a single fixed Linux vCPU')
+    a.host_parallel=True
 if a.memory_mib and not a.windows:
     p.error('--memory-mib requires --windows')
 if a.windows and (a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None,1,4)):
@@ -41,7 +46,7 @@ runtime_hosts=a.host_cpus or 4
 if a.dual_vcpu and a.vcpus not in (None,2):
     p.error('--dual-vcpu is an alias for --vcpus 2')
 vcpu_count=a.vcpus if a.vcpus is not None else (2 if a.dual_vcpu else 1)
-if a.host_parallel and not a.runtime_vcpus and vcpu_count not in (2, 4):
+if a.host_parallel and not a.runtime_vcpus and not a.domain_probe and vcpu_count not in (2, 4):
     p.error('--host-parallel requires --vcpus 2 or 4')
 if a.trace_display and not (a.windows and a.host_parallel and a.vcpus==4):
     p.error('--trace-display requires --windows --vcpus 4 --host-parallel')
@@ -78,13 +83,14 @@ settings = {
 }
 for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_debug',
                'trace_display', 'trace_e1_cr8', 'trace_l2_clock', 'trace_windows_ipi',
-               'trace_l1_latency', 'nested_vmx_timer'):
+                'trace_l1_latency', 'nested_vmx_timer', 'domain_probe'):
     settings[option.upper()] = 'ON' if getattr(a, option) else 'OFF'
 subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
                 *(f'-D{name}={value}' for name, value in settings.items())], check=True)
 subprocess.run(['cmake', '--build', str(build_dir), '--target', 'image'], check=True)
 if a.host_parallel or a.host_cpus is not None:
-    (out/'host-cpus').write_text(f'{runtime_hosts if a.runtime_vcpus else vcpu_count}\n')
+    hosts = 2 if a.domain_probe else (runtime_hosts if a.runtime_vcpus else vcpu_count)
+    (out/'host-cpus').write_text(f'{hosts}\n')
 
 if a.windows:
     (out/'windows-profile').write_text(f'{a.memory_mib or 1024}\n')

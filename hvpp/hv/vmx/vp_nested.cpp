@@ -12,6 +12,23 @@ namespace syle::vmx {
             vp::nested_ctx *owner{};
             vp *cpu{};
 
+            // Derived leaves cache the source HPA and permissions across turns.
+            // Keep this root's edit gate pinned through INVEPT and page-release
+            // retries. The global slot array must remain trivially destructible.
+            alignas(ept::read_view) std::byte source_storage[sizeof(ept::read_view)]{};
+            ept::read_view *source{};
+
+            bool pin_source(const ept::run_permit &turn) noexcept {
+                if (source) return true;
+                auto *view = ::new (source_storage) ept::read_view{};
+                if (!view->acquire(turn)) {
+                    view->~read_view();
+                    return false;
+                }
+                source = view;
+                return true;
+            }
+
             bool owned_by(const nested_ctx *candidate) const noexcept {
                 return __atomic_load_n(&owner, __ATOMIC_ACQUIRE) == candidate;
             }
@@ -49,7 +66,12 @@ namespace syle::vmx {
                     else
                         link = &page->next;
                 }
-                return nested_ept_sparse_destroy(&tree) && !pending();
+                if (!nested_ept_sparse_destroy(&tree) || pending()) return false;
+                if (source) {
+                    source->~read_view();
+                    source = nullptr;
+                }
+                return true;
             }
     };
 
@@ -217,6 +239,12 @@ namespace syle::vmx {
             if (!session::select_vmcs(slot, *sess, l2_pa))
                 return false;
         }
+        // A stale selection could be a different domain's VMCS01. Never stage
+        // even a single VMCS02 field until the transport confirms the PA.
+        if (slot && slot->transport.current_vmcs && slot->selected_vmcs_for_sync() != l2_pa) {
+            cpu->remote_call.vmcs_active_on_fail = true;
+            return false;
+        }
         // Every path after loading VMCS02 must restore the previous selection.
         // A failed restore leaves the original VMCS02 pinned for owner-core clear.
         const auto finish = [&](bool ok) noexcept {
@@ -226,7 +254,7 @@ namespace syle::vmx {
                 const bool restored = prev_pa && slot && slot->can_switch_vmcs()
                                           ? slot->switch_vmcs(l2_pa, restore_pa)
                                           : session::select_vmcs(slot, *sess, restore_pa);
-                if (!restored) {
+                if (!restored || (slot && slot->transport.current_vmcs && slot->selected_vmcs_for_sync() != restore_pa)) {
                     cpu->remote_call.vmcs_active_on_fail = true;
                     return false;
                 }
@@ -343,7 +371,7 @@ namespace syle::vmx {
                 const auto wres = nested_ept_walk_memory_classified(e02->eptp12, page_gpa, requested,
                                                                      ept::read_view::resolve, &view, &policy);
                 if (wres.status == NESTED_EPT_OK) {
-                    if ((wres.effective02 & access) != access)
+                    if ((wres.effective02 & access) != access || !e02->pin_source(turn))
                         return false;
                     const auto fres = nested_ept_sparse_fill(&e02->tree, page_gpa, &wres);
                     // Publication includes its own checked INVEPT. An existing

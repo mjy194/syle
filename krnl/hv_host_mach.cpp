@@ -151,7 +151,7 @@ namespace syle::mach {
             if (g_vmm->arch().create_domain(*g_domain, ctrl) != hv_status::ok)
                 return false;
             g_rt.slat_held = true;
-            if (g_domain->init_slat(detail_rt::detect_phys_addr_bits(), detail_rt::krnl_stage2_table_ops(),
+            if (g_domain->init_slat(detail_rt::detect_phys_addr_bits(), g_rt.ept.tables(),
                                    detail_rt::krnl_stage2_control_ops(), g_vmm->mem().policy(1u)) != hv_status::ok) {
                 (void)release_held_stage2();
                 return false;
@@ -170,11 +170,8 @@ namespace syle::mach {
             return true;
         }
 
-        bool init_vcpu_reset_state(uint32_t vcpu_id, vp &hw) noexcept {
-            if (vcpu_id >= detail_rt::kMaxRuntimeVcpus)
-                return false;
-            syle::vmx::backend::bind_native_entry_area(hw, g_rt.entry_ctxs[vcpu_id], sizeof(g_rt.entry_ctxs[vcpu_id]));
-
+        bool init_reset_frame(vp &hw, uint8_t (&frame)[detail_rt::umach_kernel_runtime::kEntryCtxBytes]) noexcept {
+            syle::vmx::backend::bind_native_entry_area(hw, frame, sizeof(frame));
             hv_sregs sregs{};
             sregs.cs = {UINT64_C(0xffff0000), 0xffffu, 0xf000u, 0x009bu};
             sregs.ds = {0u, 0xffffu, 0u, 0x0093u};
@@ -197,6 +194,14 @@ namespace syle::mach {
             gprs.rflags = UINT64_C(0x2);
             return hw.set_regs(gprs) == hv_status::ok;
         }
+
+        bool init_vcpu_reset_state(uint32_t vcpu_id, vp &hw) noexcept {
+            return vcpu_id < detail_rt::kMaxRuntimeVcpus && init_reset_frame(hw, g_rt.entry_ctxs[vcpu_id]);
+        }
+
+#ifdef SYLE_DOMAIN_PROBE
+#include "domain-probe.inc"
+#endif
 
 #ifdef SYLE_HOST_SMP
         constinit detail_rt::resident_round<vm::parallel_round> g_round{};
@@ -221,6 +226,9 @@ namespace syle::mach {
              * Phase 1: quiesce & revoke PCI/DMA (must fully clear before touching vCPUs/slat). */
             if (!detail_rt::krnl_revoke_guest_pci_devices(1u))
                 return false;
+#ifdef SYLE_DOMAIN_PROBE
+            if (!probe::finish()) return false;
+#endif
 
             /* Phase 2: destroy all vCPUs, then all hwcpus (must fully clear before bus/RAM/slat). */
             while (g_rt.vcpu_count > 0u) {
@@ -924,6 +932,9 @@ namespace syle::mach {
             /* Strictly restore all previously authorized PCI passthrough grants on START from STOPPED. */
             if (g_rt.pt_revoked_on_stop && !detail_rt::krnl_restore_stopped_pci_devices())
                 return 1;
+#ifdef SYLE_DOMAIN_PROBE
+            if (!probe::begin()) return 1;
+#endif
             const uint64_t batch_start_ns = detail_rt::krnl_host_now_ns(nullptr);
             bool has_burst_cpu = false;
             uint32_t burst_cpu = 0u;
@@ -1270,6 +1281,9 @@ namespace syle::mach {
                 step_retired = true;
 #endif
                 g_rt.running = false;
+#ifdef SYLE_DOMAIN_PROBE
+                if (step_retired && !probe::interleave()) return 1;
+#endif
                 const uint64_t step_t1 = detail_rt::krnl_host_now_ns(nullptr);
                 if (step_retired) {
                     auto &pf = g_rt.perf;

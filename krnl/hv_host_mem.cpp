@@ -163,8 +163,9 @@ namespace syle::mach::detail_rt {
         constexpr mem_backend_ops kKernelMemOps{krnl_mem_alloc, krnl_mem_try_free};
 
         /* ---- stage2_table_ops / stage2_control_ops for managed slat ---- */
-        uint64_t krnl_ept_alloc(void *, unsigned, uint64_t) noexcept {
-            if (g_rt.ept_pages_used >= kMaxEptPages)
+        uint64_t krnl_ept_alloc(void *ctx, unsigned, uint64_t) noexcept {
+            auto &pool = *static_cast<stage2_pages *>(ctx);
+            if (pool.used >= kMaxEptPages)
                 return 0;
             const uint64_t pa = krnl::mem::ref().alloc();
             if (!pa)
@@ -175,7 +176,7 @@ namespace syle::mach::detail_rt {
                 return 0;
             }
             zero_page(va.get());
-            g_rt.ept_pages[g_rt.ept_pages_used++] = pa;
+            pool.pages[pool.used++] = pa;
             return pa;
         }
 
@@ -183,9 +184,11 @@ namespace syle::mach::detail_rt {
             return reinterpret_cast<uint64_t *>(krnl::mem::ref().view(pa).get());
         }
 
-        bool krnl_ept_owns(void *, uint64_t pa) noexcept {
-            for (size_t i = 0; i < g_rt.ept_pages_used; ++i) {
-                if (g_rt.ept_pages[i] == pa)
+        bool krnl_ept_owns(void *ctx, uint64_t pa) noexcept {
+            const auto &pool = *static_cast<const stage2_pages *>(ctx);
+            if (!pa) return false;
+            for (size_t i = 0; i < pool.used; ++i) {
+                if (pool.pages[i] == pa)
                     return true;
             }
             return false;
@@ -204,26 +207,8 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_ept_release_tables(void *) noexcept {
-            bool ok = true;
-            for (size_t i = 0; i < g_rt.ept_pages_used; ++i) {
-                if (g_rt.ept_pages[i]) {
-                    if (krnl::mem::ref().release(g_rt.ept_pages[i]))
-                        g_rt.ept_pages[i] = 0;
-                    else
-                        ok = false;
-                }
-            }
-            if (ok)
-                g_rt.ept_pages_used = 0;
-            return ok;
+            return g_rt.ept.release();
         }
-
-        constexpr stage2_table_ops kKernelStage2Tables{
-            nullptr,
-            krnl_ept_alloc,
-            krnl_ept_map,
-            krnl_ept_owns,
-        };
 
         constexpr stage2_control_ops kKernelStage2Ctrl{
             nullptr, krnl_ept_quiescent, krnl_ept_invalidate, krnl_ept_detached, krnl_ept_release_tables,
@@ -258,8 +243,19 @@ namespace syle::mach::detail_rt {
         return kKernelMemOps;
     }
 
-    const stage2_table_ops &krnl_stage2_table_ops() noexcept {
-        return kKernelStage2Tables;
+    stage2_table_ops stage2_pages::tables() noexcept {
+        return {this, krnl_ept_alloc, krnl_ept_map, krnl_ept_owns};
+    }
+
+    bool stage2_pages::release() noexcept {
+        bool ok = true;
+        for (size_t i = 0; i < used; ++i) {
+            if (!pages[i]) continue;
+            if (krnl::mem::ref().release(pages[i])) pages[i] = 0;
+            else ok = false;
+        }
+        if (ok) used = 0;
+        return ok;
     }
 
     const stage2_control_ops &krnl_stage2_control_ops() noexcept {

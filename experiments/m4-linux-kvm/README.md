@@ -129,6 +129,32 @@ regression on the same build also passed (`m4-init-long1/native/serial.log`).
 The six additional Syle boots each recorded one L1 WBINVD attempt, bringing
 the ledger to 112 observed, with a conservative upper bound of 113.
 
+### Two-domain VMX acceptance
+
+Use the 64 MiB long-mode seed above, a host with nested VMX enabled in KVM,
+two available physical cores, and the same GNU-EFI and OVMF inputs as M2.
+Run from the repository root. The experiment uses a temporary disk snapshot.
+
+```sh
+python3 -B experiments/m4-linux-kvm/run-long64.py --domains \
+    "$SEED" "$EFI_PREFIX" "$OVMF_CODE" "$OVMF_VARS"
+```
+
+The opt-in build keeps one Linux vCPU and starts two Syle host CPUs. Before
+the first Linux step, two ordinary [real-mode guests](domain-guest.S) run
+with the same vCPU ID and private code, counters, interrupt handlers and stacks
+at GPA 0x1000. Only GPA 0x2000 is shared, with read/write permission. On separate
+cores each guest publishes a byte and waits for its peer before CPUID. Timeout
+exits through HLT and fails the run. The [host probe](domain-probe.inc) checks
+64 pairs on one core, 64 pairs across cores, 128 interrupt pairs and eight
+rebuild cycles with a rejected invalidation and successful retry per generation.
+
+One ordinary guest then alternates with Linux on the BSP. The runner requires
+nonzero `l2_active` counts in generations 1 and 3 and zero in generation 2,
+along with the original long-mode register, I/O and release checks. The two
+parallel guests are ordinary. Nested coexistence is checked on one core.
+Omit `--domains` for the original single-core run.
+
 ## Single-vCPU L2 Linux direct64
 
 Build the static L1 runner from the checkout root. This uses the same Linux

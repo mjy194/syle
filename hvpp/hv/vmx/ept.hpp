@@ -219,8 +219,8 @@ namespace syle::vmx {
             int32_t _slot{-1};
     };
 
-    // Synchronous page/permission borrow for the EPT02 walk; it owns no
-    // composition policy. Page pointers outlive neither this view nor its turn.
+    // Pin a single source root against edits. A walk consumes page pointers
+    // synchronously. The derived tree keeps a separate pin while it caches HPAs.
     class ept::read_view final {
         public:
             read_view() noexcept = default;

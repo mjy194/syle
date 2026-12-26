@@ -108,6 +108,8 @@ namespace syle::vmx {
             uint8_t ctrl_busy{};
             bool permanent_quarantine{};
             uint32_t active_vcpus{};
+            // Includes outstanding VMCS backing cleanup (MSR lists, bitmap,
+            // vAPIC). Unrelated VP destruction cannot discharge those pins.
             uint32_t uncleared_vmcs{};
             uint32_t owned_vmcs{};
             transport_ops transport{};
