@@ -13,7 +13,7 @@
 | [io](../../krnl/io/) 与 [devices](../../krnl/devices/) | 日志、执行上下文、物理驱动与存储策略。[设备回调](../../krnl/hv_host_devs.cpp) 与 [PCI/VT-d 适配](../../krnl/hv_host_pci_vtd.cpp) 连接宿主资源，来宾设备模型位于 [VM](../../hvpp/vm/devices/) |
 | [tests](../../krnl/tests/) 与 [host-tests](../../krnl/host-tests/) | 测试脚本、诊断和历史夹具。当前聚合入口见 [linux_host_contracts.sh](../../krnl/tests/linux_host_contracts.sh) |
 
-## 当前索引（466 个文件）
+## 当前索引（467 个文件）
 
 ### krnl / 契约（28）
 
@@ -61,7 +61,9 @@
 - [README.md](../../krnl/devices/README.md)、[host_block.c](../../krnl/devices/host_block.c)、[host_block_policy.h](../../krnl/devices/host_block_policy.h)、[host_i8042.cpp](../../krnl/devices/host_i8042.cpp)、[host_i8042_policy.hpp](../../krnl/devices/host_i8042_policy.hpp)
 - [host_pointer.cpp](../../krnl/devices/host_pointer.cpp)、[pci_dma_scope.h](../../krnl/devices/pci_dma_scope.h)、[platform_policy.h](../../krnl/devices/platform_policy.h)、[vtd_iommu.cpp](../../krnl/devices/vtd_iommu.cpp)、[vtd_iommu.h](../../krnl/devices/vtd_iommu.h)
 
-### krnl/devices/pci（10）
+### krnl/devices/pci（11）
+
+- [config.hpp](../../krnl/devices/pci/config.hpp)
 
 - [diagnostics.cpp](../../krnl/devices/pci/diagnostics.cpp)、[diagnostics.hpp](../../krnl/devices/pci/diagnostics.hpp)、[dma.cpp](../../krnl/devices/pci/dma.cpp)、[dma.hpp](../../krnl/devices/pci/dma.hpp)、[function.cpp](../../krnl/devices/pci/function.cpp)
 - [function.hpp](../../krnl/devices/pci/function.hpp)、[interrupts.cpp](../../krnl/devices/pci/interrupts.cpp)、[interrupts.hpp](../../krnl/devices/pci/interrupts.hpp)、[reset.cpp](../../krnl/devices/pci/reset.cpp)、[reset.hpp](../../krnl/devices/pci/reset.hpp)

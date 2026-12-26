@@ -35,6 +35,8 @@ namespace syle {
         breakpoint_range _breakpoint_ranges[kBreakpointCapacity]{};
         uint64_t _last_breakpoint_id{};
         slat _mem{};
+        mapping_policy _policy{};
+        uint64_t _policy_epoch{};
         struct cpu_record {
             alignas(detail::kDomainVpBackingAlign) std::byte storage[detail::kDomainVpBackingBytes]{};
             uintptr_t mem_id{};
@@ -163,17 +165,38 @@ namespace syle {
                (!policy || !policy->overlaps_breakpoint(gpa, size));
     }
 
+    bool domain::slat_view::authorized(uint64_t gpa, uint64_t hpa, uint64_t size,
+                                       uint8_t perm, uint8_t cache) const noexcept {
+        // Private backend test views have no domain. All VM borrows set this
+        // pointer, including those that do not opt into breakpoint tracking.
+        if (!_mapping_owner) return bound();
+        if (!bound()) return false;
+        const auto &s = _mapping_owner->state();
+        return s._initialized && !s._closing && s._policy_epoch &&
+               s._policy.allows(s._policy.ctx, s._policy_epoch, gpa, hpa, size, perm, cache);
+    }
+
     hv_status domain::init_slat(unsigned bits, const stage2_table_ops &tables,
-                                         const stage2_control_ops &control) noexcept {
+                                const stage2_control_ops &control, const mapping_policy &policy) noexcept {
         detail::aperture_borrow membership(state()._membership);
         if (!membership)
             return hv_status::busy;
         if (!state()._owner || state()._closing || state()._initialized)
             return hv_status::invalid_state;
+        if (!policy)
+            return hv_status::invalid_arg;
+        const auto epoch = policy.bind(policy.ctx, policy.owner);
+        if (!epoch) return hv_status::busy;
         uint64_t token{};
         const auto st = state()._mem.init_managed(bits, tables, control, token);
-        state()._initialized = st == hv_status::ok;
-        return st;
+        if (st != hv_status::ok) {
+            policy.release(policy.ctx, epoch);
+            return st;
+        }
+        state()._policy = policy;
+        state()._policy_epoch = epoch;
+        state()._initialized = true;
+        return hv_status::ok;
     }
 
     bool domain::bound_to(const hv &owner) const noexcept {
@@ -383,6 +406,7 @@ namespace syle {
         state()._breakpoint_client = breakpoint_client;
         state()._borrower = &holder;
         out = internal;
+        out._mapping_owner = this;
         out._topology_owner = breakpoint_client ? this : nullptr;
         return hv_status::ok;
     }
@@ -499,6 +523,11 @@ namespace syle {
         const auto st = state()._mem.release_managed(*state()._owner);
         if (st != hv_status::ok)
             return st;
+        if (state()._policy_epoch) {
+            state()._policy.release(state()._policy.ctx, state()._policy_epoch);
+            state()._policy_epoch = 0;
+            state()._policy = {};
+        }
         state()._owner = nullptr;
         state()._controls = {};
         state()._initialized = state()._closing = state()._root_closed = false;

@@ -128,17 +128,22 @@ namespace syle {
         // Register before mapping: a partial failure retains the backing binding.
         *free = {r, true, false};
         bool ok = true;
+        // A denial before the first insertion has no page-table side effects.
+        // Keep the backing for teardown once any page could have been touched.
+        const auto insert = [&](uint64_t off, uint64_t hpa, uint64_t size, uint8_t cache, bool large) {
+            const auto rc = _mmu.map(r.gpa + off, hpa, size, static_cast<uint8_t>(r.permissions), cache, large);
+            if (!off && rc == hv_mmu_rc::denied && !_region_failed) *free = {};
+            return rc == hv_mmu_rc::ok;
+        };
         if (r.backing.kind == backing_kind::contiguous)
-            ok = _mmu.map(r.gpa, r.backing.hpa, r.size, static_cast<uint8_t>(r.permissions),
-                          static_cast<uint8_t>(r.memory_type), r.large_pages) == hv_mmu_rc::ok;
+            ok = insert(0, r.backing.hpa, r.size, static_cast<uint8_t>(r.memory_type), r.large_pages);
         else if (r.backing.kind == backing_kind::pages) {
             for (uint64_t offset = 0; offset < r.size; offset += 4096) {
                 uint64_t hpa = 0;
                 const unsigned cache =
                     r.backing.cache_type ? r.backing.cache_type(r.backing.context, offset) : r.memory_type;
                 if (!type(cache) || !r.backing.resolve(r.backing.context, offset, &hpa) || _region_failed ||
-                    _mmu.map(r.gpa + offset, hpa, 4096, static_cast<uint8_t>(r.permissions),
-                             static_cast<uint8_t>(cache), false) != hv_mmu_rc::ok) {
+                    !insert(offset, hpa, 4096, static_cast<uint8_t>(cache), false)) {
                     ok = false;
                     break;
                 }
@@ -146,6 +151,7 @@ namespace syle {
         } else if (r.backing.kind != backing_kind::trapped)
             ok = false;
         if (!ok || _region_failed) {
+            if (!free->occupied) return false;
             free->failed = true;
             _region_failed = true;
             return false;
@@ -154,7 +160,7 @@ namespace syle {
     }
 
     bool vmem::map_ram(uint64_t gpa, const hv_phys_ext &ext, uint8_t perm, uint8_t mtype, bool large) noexcept {
-        if (!ext.size || (ext.size & 4095))
+        if (!range(gpa, ext.size))
             return false;
         if (!ext.pages) {
             const mem_region region{gpa, ext.size, region_kind::ram, perm, mtype,
@@ -239,8 +245,10 @@ namespace syle {
             auto &r = slot.region;
             if (!slot.occupied || r.gpa != base)
                 continue;
-            if (r.backing.kind != backing_kind::trapped &&
-                _mmu.prot(r.gpa, r.size, static_cast<uint8_t>(p)) != hv_mmu_rc::ok) {
+            const auto rc = r.backing.kind == backing_kind::trapped ? hv_mmu_rc::ok :
+                            _mmu.prot(r.gpa, r.size, static_cast<uint8_t>(p));
+            if (rc == hv_mmu_rc::denied) return false;
+            if (rc != hv_mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;
@@ -274,7 +282,10 @@ namespace syle {
             auto &r = slot.region;
             if (!slot.occupied || r.gpa != base)
                 continue;
-            if (r.backing.kind != backing_kind::trapped && _mmu.retype(r.gpa, r.size, mtype) != hv_mmu_rc::ok) {
+            const auto rc = r.backing.kind == backing_kind::trapped ? hv_mmu_rc::ok :
+                            _mmu.retype(r.gpa, r.size, mtype);
+            if (rc == hv_mmu_rc::denied) return false;
+            if (rc != hv_mmu_rc::ok) {
                 _region_failed = true;
                 slot.failed = true;
                 return false;

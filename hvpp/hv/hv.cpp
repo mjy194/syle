@@ -304,14 +304,7 @@ namespace syle {
         _service = {};
         _service_context = nullptr;
         _service_registered = false;
-        _iommu = nullptr;
-        _ready = false;
-        _enable_pcpu = nullptr;
-        _disable_pcpu = nullptr;
-        _cpu_factory = nullptr;
-        _mmu_dispatch = {};
-        _caps = {};
-        _host_ops = {};
+        retire_dispatch();
     }
 
 }  // namespace syle

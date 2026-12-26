@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <hv/hv.hpp>
+#include <hv/domain.hpp>
 
 namespace syle {
 
@@ -47,6 +48,14 @@ namespace syle {
 
             [[nodiscard]] bool alloc(uint64_t vm_id, uint64_t sz, uint32_t flags, mem_grant &out) noexcept;
             [[nodiscard]] bool try_free(uint64_t vm_id, mem_grant &g) noexcept;
+
+            // The management owner serializes edits with VM execution. Grants
+            // and their immutable page arrays stay pinned through root release.
+            [[nodiscard]] domain::mapping_policy policy(uint64_t vm_id) noexcept;
+            [[nodiscard]] bool authorize(uint64_t owner, const mem_grant &, uint64_t gpa,
+                                         uint8_t permissions, uint8_t cache) noexcept;
+            [[nodiscard]] bool share(uint64_t owner, const mem_grant &, uint64_t recipient,
+                                     uint64_t gpa, uint8_t permissions) noexcept;
 
             /* Retry freeing all quarantine_pending grants for vm_id (or all VMs if vm_id == 0).
              * Returns true iff zero pending and zero locked grants remain for that scope. */
@@ -134,6 +143,22 @@ namespace syle {
                     uint64_t id{};
                     hv_phys_ext ext{};
             };
+
+            struct space { uint64_t owner{}, epoch{}; };
+            struct window {
+                const grant_slot *grant{};
+                uint64_t epoch{}, gpa{};
+                uint8_t permissions{}, cache{};
+            };
+            [[nodiscard]] bool issue(uint64_t owner, const mem_grant &, uint64_t recipient,
+                                     uint64_t gpa, uint8_t permissions, uint8_t cache) noexcept;
+            [[nodiscard]] static uint64_t bind_space(void *, uint64_t) noexcept;
+            static void release_space(void *, uint64_t) noexcept;
+            [[nodiscard]] static bool allows(void *, uint64_t, uint64_t, uint64_t, uint64_t,
+                                             uint8_t, uint8_t) noexcept;
+            uint64_t _next_epoch{1};
+            space _spaces[kMaxGrants]{};
+            window _windows[2 * kMaxGrants]{};
 
             mem_backend_ops _ops{};
             void *_ctx{};

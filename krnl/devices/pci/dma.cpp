@@ -17,7 +17,7 @@ namespace krnl::pci {
         return n;
     }
 
-    hv_status dma_mappings::bind(const syle::iommu_ops &ops, uint64_t gpa, uint64_t hpa,
+    hv_status dma_mappings::bind(const iommu_ops &ops, uint64_t gpa, uint64_t hpa,
                                  uint64_t size, unsigned perms) noexcept {
         if (!_open || quarantined())
             return hv_status::invalid_state;

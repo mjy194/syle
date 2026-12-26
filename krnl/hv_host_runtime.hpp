@@ -337,8 +337,7 @@ namespace syle::mach::detail_rt {
     void krnl_display_clear_host() noexcept;
 
     /* ---- krnl/hv_host_pci_vtd.cpp ---- */
-    pci_cfg_ops krnl_host_pci_cfg_ops() noexcept;
-    iommu_ops krnl_host_iommu_ops() noexcept;
+    bool krnl_host_has_iommu() noexcept;
     dev_backend_ops krnl_dev_backend_ops() noexcept;
     void krnl_scan_and_register_pci() noexcept;
     bool krnl_assign_guest_pci_devices() noexcept;

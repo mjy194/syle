@@ -1,4 +1,5 @@
 // Exercise the private production root coordinator with link-time VT-d substitutes.
+#define SYLE_PLATFORM_IOMMU_BDF 0xa5deu
 #include "../hv_host_pci_vtd.cpp"
 #include <cassert>
 
@@ -8,6 +9,10 @@ namespace syle::mach::detail_rt {
 
 static unsigned members{};
 static bool fail_enable{}, fail_disable{};
+bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
+    assert(bus == 0xa5 && dev == 27 && fn == 6);
+    return rsdp == 1;
+}
 bool host_dma_active() { return members != 0; }
 bool host_dma_disable() {
     if (fail_disable) return false;
@@ -34,6 +39,11 @@ namespace {
     };
 
     void test_dma_lifetime() {
+        // The platform selection alone does not establish hardware support.
+        using syle::mach::detail_rt::krnl_host_has_iommu;
+        assert(!krnl_host_has_iommu());
+        syle::mach::detail_rt::g_rt.acpi_rsdp = 1;
+        assert(krnl_host_has_iommu() && !host_dma_active());
         fake_pci_dev dev{};
         dev.regs[0x00 / 4] = 0x12348086u;  // Vendor/Device
         dev.regs[0x04 / 4] = 0x00100006u;  // Command (MEM+BM) + Status (CapList)
@@ -42,7 +52,7 @@ namespace {
         dev.regs[0x40 / 4] = 0x00005005u;  // MSI cap (id=0x05, next=0x50)
         dev.regs[0x50 / 4] = 0x00030011u;  // MSI-X cap (id=0x11, next=0x00, table size = 3 + 1 = 4)
 
-        syle::pci_cfg_ops cfg{};
+        krnl::pci::pci_cfg_ops cfg{};
         cfg.ctx = &dev;
         cfg.read32 = [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off) noexcept -> uint32_t {
             auto *d = static_cast<fake_pci_dev *>(ctx);
@@ -73,7 +83,7 @@ namespace {
             d->regs[off / 4u] = r;
         };
 
-        syle::iommu_ops iommu{};
+        krnl::pci::iommu_ops iommu{};
         iommu.ctx = &dev;
         iommu.map_dma = [](void *ctx, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept {
             ++static_cast<fake_pci_dev *>(ctx)->iommu_maps;
@@ -104,7 +114,7 @@ namespace {
         assert(pt.acquire({0u, 1u, 2u, 8u}, cfg) == syle::hv_status::invalid_arg);
         assert(pt.acquire({1u, 1u, 2u, 0u}, cfg) == syle::hv_status::unsupported);
 
-        const syle::pci_bdf bdf{0u, 1u, 2u, 0u};
+        const krnl::pci::pci_bdf bdf{0u, 1u, 2u, 0u};
         assert(pt.acquire(bdf, cfg) == syle::hv_status::ok);
         assert(pt.held());
         assert(pt.msi_cap() == 0x40u && pt.msix_cap() == 0x50u);
@@ -120,7 +130,7 @@ namespace {
         // Unaligned DMA mapping must be rejected.
         assert(dma.bind(iommu, 0x100u, 0x1000000u, 0x2000u, 0x3u) == syle::hv_status::invalid_arg);
 
-        // Failure-retention on bind_iommu flush_iotlb failure:
+        // Failure retention when DMA publication fails.
         // Case A: rollback unmap + rollback flush both succeed -> clean drop (count stays 0).
         dev.fail_flushes = 1u;
         assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);

@@ -6,7 +6,7 @@
 
 int main() {
     using namespace krnl::pci;
-    const syle::iommu_ops iommu{
+    const iommu_ops iommu{
         nullptr,
         [](void *, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept { return true; },
         [](void *, uint16_t, uint64_t, uint64_t) noexcept { return true; },

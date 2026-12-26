@@ -209,6 +209,9 @@ namespace syle::mach::detail_rt {
             __asm__ volatile("outw %0, %1" ::"a"(val), "Nd"(static_cast<uint16_t>(0xcfcu + (off & 2u))));
         }
 
+        constexpr krnl::pci::pci_cfg_ops kHostPciConfig{
+            nullptr, krnl_pci_cfg_read32, krnl_pci_cfg_write32, krnl_pci_cfg_write16};
+
         struct pci_slot {
             alignas(krnl::pci::function) unsigned char storage[sizeof(krnl::pci::function)];
             krnl::pci::function *hardware{};
@@ -503,10 +506,8 @@ namespace syle::mach::detail_rt {
             const uint8_t fn = static_cast<uint8_t>(bdf & 7u);
             if (!host_dma_device_supported(g_rt.acpi_rsdp, bus, dev, fn))
                 return false;
-            const pci_bdf pbdf{0u, bus, dev, fn};
-            const pci_cfg_ops cfg{nullptr, krnl_pci_cfg_read32, krnl_pci_cfg_write32, krnl_pci_cfg_write16};
             auto *hw = ::new (slot.storage) krnl::pci::function();
-            if (hw->acquire(pbdf, cfg) != hv_status::ok) {
+            if (hw->acquire({0u, bus, dev, fn}, kHostPciConfig) != hv_status::ok) {
                 hw->~function();
                 return false;
             }
@@ -595,7 +596,7 @@ namespace syle::mach::detail_rt {
             const size_t range_count = krnl_collect_dma_ram_ranges(ranges);
             if (!range_count || (msix_usable && !hw->prepare_msix(table, layout)))
                 return abort_early();
-            const iommu_ops iops{nullptr, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
+            const krnl::pci::iommu_ops iops{nullptr, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
             for (size_t i = 0u; i < range_count; ++i) {
                 const uint64_t span_size = static_cast<uint64_t>(ranges[i].page_count) * 4096u;
                 const uint64_t first_hpa = ranges[i].pages[0];
@@ -620,17 +621,11 @@ namespace syle::mach::detail_rt {
 
     }  // namespace
 
-    pci_cfg_ops krnl_host_pci_cfg_ops() noexcept {
-        return {nullptr, krnl_pci_cfg_read32, krnl_pci_cfg_write32, krnl_pci_cfg_write16};
-    }
-
-    iommu_ops krnl_host_iommu_ops() noexcept {
+    bool krnl_host_has_iommu() noexcept {
         constexpr unsigned bdf = SYLE_PLATFORM_IOMMU_BDF;
-        if (bdf > 0xffffu || !host_dma_device_supported(g_rt.acpi_rsdp,
-            static_cast<uint8_t>(bdf >> 8), static_cast<uint8_t>((bdf >> 3) & 31u),
-            static_cast<uint8_t>(bdf & 7u)))
-            return {};
-        return {nullptr, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
+        return bdf <= 0xffffu && host_dma_device_supported(g_rt.acpi_rsdp, static_cast<uint8_t>(bdf >> 8),
+                                                          static_cast<uint8_t>((bdf >> 3) & 31u),
+                                                          static_cast<uint8_t>(bdf & 7u));
     }
 
     dev_backend_ops krnl_dev_backend_ops() noexcept {
@@ -652,9 +647,8 @@ namespace syle::mach::detail_rt {
             const uint16_t bdf = static_cast<uint16_t>(static_cast<uint16_t>(dev) << 3);
             const uint32_t cls = krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x08u) >> 8;
             const uint8_t hdr = static_cast<uint8_t>((krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x0cu) >> 16) & 0x7fu);
-            const auto ops = krnl_host_pci_cfg_ops();
-            const bool has_msi_or_msix = krnl::pci::find_cap(ops, 0, dev, 0, 5) ||
-                                         krnl::pci::find_cap(ops, 0, dev, 0, 0x11);
+            const bool has_msi_or_msix = krnl::pci::find_cap(kHostPciConfig, 0, dev, 0, 5) ||
+                                         krnl::pci::find_cap(kHostPciConfig, 0, dev, 0, 0x11);
             devmgr::pci_candidate cand{};
             cand.bus = 0u;
             cand.dev = dev;

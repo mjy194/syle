@@ -26,6 +26,30 @@ namespace syle {
         public:
             static constexpr uint32_t kMaxCpus = 128u;
 
+            // Trusted management interface. One successful bind pins a distinct
+            // authorization set until the managed root has actually been released.
+            struct mapping_policy {
+                using bind_fn = uint64_t (*)(void *, uint64_t) noexcept;
+                using check_fn = bool (*)(void *, uint64_t epoch, uint64_t gpa, uint64_t hpa,
+                                          uint64_t size, uint8_t permissions, uint8_t cache) noexcept;
+                using release_fn = void (*)(void *, uint64_t epoch) noexcept;
+                constexpr mapping_policy() noexcept = default;
+                constexpr mapping_policy(void *context, uint64_t id, bind_fn begin, check_fn check,
+                                         release_fn end) noexcept
+                    : ctx(context), owner(id), bind(begin), allows(check), release(end) {}
+                [[nodiscard]] explicit constexpr operator bool() const noexcept {
+                    return owner && bind && allows && release;
+                }
+
+            private:
+                friend class domain;
+                void *ctx{};
+                uint64_t owner{};
+                bind_fn bind{};
+                check_fn allows{};
+                release_fn release{};
+            };
+
             // Generation-checked view granted with exclusive VM ownership.
             // It has no raw root or backend discovery operations.
             class slat_view final {
@@ -53,6 +77,10 @@ namespace syle {
                     slat_view(void *ctx, const hv_mmu_ops *ops, valid_fn valid, uint64_t token) noexcept
                         : _ctx(ctx), _ops(ops), _valid(valid), _token(token) {}
                     [[nodiscard]] hv_mmu raw() const noexcept;
+                    [[nodiscard]] bool authorized(uint64_t gpa, uint64_t hpa, uint64_t size,
+                                                  uint8_t permissions, uint8_t cache) const noexcept;
+                    [[nodiscard]] hv_mmu_rc check_edit(uint64_t gpa, uint64_t size, uint8_t value, bool cache) const noexcept;
+                    const domain *_mapping_owner{};
                     // Keep domain policy pinned throughout the VM topology edit.
                     [[nodiscard]] detail::aperture_edit hold_topology_edit() const noexcept;
                     [[nodiscard]] bool permits_mapping(const detail::aperture_edit &edit,
@@ -70,7 +98,7 @@ namespace syle {
             domain &operator=(const domain &) = delete;
 
             [[nodiscard]] hv_status init_slat(unsigned bits, const stage2_table_ops &tables,
-                                                 const stage2_control_ops &control) noexcept;
+                                               const stage2_control_ops &control, const mapping_policy &policy) noexcept;
 
             [[nodiscard]] bool bound_to(const hv &owner) const noexcept;
 

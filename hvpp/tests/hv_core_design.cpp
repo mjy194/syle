@@ -378,15 +378,8 @@ namespace {
         ops.smp.pcpu_count = [](void *) noexcept -> uint32_t {
             return 4u;
         };
-        ops.iommu.map_dma = [](void *, uint16_t, uint64_t, uint64_t, uint64_t, unsigned) noexcept {
-            return true;
-        };
-        ops.iommu.unmap_dma = [](void *, uint16_t, uint64_t, uint64_t) noexcept {
-            return true;
-        };
-        ops.iommu.flush_iotlb = [](void *, uint16_t) noexcept {
-            return true;
-        };
+        assert(!ops.has_iommu);
+        ops.has_iommu = true;
 
         assert(!host_hv.is_ready());
         // Cannot init slat before host_hv is ready.
@@ -394,6 +387,8 @@ namespace {
         assert(mem.init(host_hv, 7u) == syle::hv_status::invalid_state);
 
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::ok);
+        ops.has_iommu = false; // This generation owns its capability snapshot.
+        assert(host_hv.caps().has_iommu && host_hv.host().has_iommu);
         // Re-entrant init_backend must be rejected with busy.
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::busy);
         assert(host_hv.is_ready());
@@ -534,13 +529,14 @@ namespace {
         // to exercise cleanup via the captured old-generation operations.
         assert(host_hv.disable_on_cpu(1) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0) == syle::hv_status::ok);
-        assert(host_hv.caps().has_iommu && host_hv.iommu() != nullptr);
+        assert(host_hv.caps().has_iommu);
         const uint64_t epoch1 = host_hv.backend_epoch();
         assert(epoch1 > 0u && host_hv.active_mems() == 1u);
         assert(host_hv.shutdown_backend() == syle::hv_status::busy);
-        assert(host_hv.backend_epoch() == epoch1 && host_hv.iommu() && mem.bound_to(host_hv));
+        assert(host_hv.backend_epoch() == epoch1 && host_hv.caps().has_iommu && mem.bound_to(host_hv));
         syle::detail::domain_core_test_access::simulate_backend_loss(host_hv);
-        assert(!host_hv.is_ready() && host_hv.backend_epoch() == 0u && host_hv.iommu() == nullptr);
+        assert(!host_hv.is_ready() && host_hv.backend_epoch() == 0u);
+        assert(!host_hv.caps().has_iommu && !host_hv.host().has_iommu);
         assert(!mem.bound_to(host_hv));
         assert(cpu0.make(host_hv, 0u, mem) == syle::hv_status::invalid_state);
         assert(cpu0.make_as<mock_vmx_backend>(host_hv, 0u, mem) == syle::hv_status::invalid_state);
@@ -548,6 +544,7 @@ namespace {
         // Restart backend on the same hv instance -> strictly newer generation.
         assert(host_hv.init_backend<mock_vmx_backend>(ops) == syle::hv_status::ok);
         assert(host_hv.backend_epoch() > epoch1);
+        assert(!host_hv.caps().has_iommu);
         assert(!mem.bound_to(host_hv));
         assert(cpu0.make(host_hv, 0u, mem) == syle::hv_status::invalid_arg);
         assert(cpu0.make_as<mock_vmx_backend>(host_hv, 0u, mem) == syle::hv_status::invalid_arg);

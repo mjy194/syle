@@ -1006,14 +1006,12 @@ namespace syle {
         if (epoch == 0)
             return hv_status::invalid_state;
         probed.vendor = Backend::vendor;
-        probed.has_iommu = ops.iommu.valid();
+        probed.has_iommu = ops.has_iommu;
         if (ops.smp.pcpu_count)
             probed.max_pcpus = ops.smp.pcpu_count(ops.smp.ctx);
 
         _host_ops = ops;
         _caps = probed;
-        if (probed.has_iommu)
-            _iommu = &_host_ops.iommu;
         _enable_pcpu = [](uint32_t id, bool &retained) noexcept {
             if constexpr (requires { Backend::enable_pcpu(id, retained); })
                 return Backend::enable_pcpu(id, retained);

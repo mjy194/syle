@@ -1,5 +1,13 @@
 # Linux KVM single-vCPU comparison, 2026-11-18
 
+The current [long-mode runner](run-long64.py) terminates the entire launcher
+process group, including a QEMU child that outlives its launcher. It waits for
+live group members after SIGTERM, escalates to SIGKILL on timeout, and reports
+failure if live members remain. Linux `/proc` distinguishes live processes from
+zombies. Run its host-only regression with
+`python3 -B experiments/m4-linux-kvm/test-run-long64.py` from the repository root.
+The regression uses real child processes that ignore SIGTERM and requires no KVM.
+
 Both runs booted the same 64 MiB GPT seed, SHA-256
 `9cdef79a674441fce3e431d93ff99f12b8a20d4c59997489af25fb6b501658f0`,
 and ran the probe from its ext2 root after devtmpfs was mounted. The reference

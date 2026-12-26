@@ -114,8 +114,7 @@ namespace syle::mach {
                             detail_rt::krnl_kick_pcpu,
                             detail_rt::krnl_call_on_pcpu,
                             detail_rt::krnl_is_call_retired};
-                hops.iommu = detail_rt::krnl_host_iommu_ops();
-                hops.pci_cfg = detail_rt::krnl_host_pci_cfg_ops();
+                hops.has_iommu = detail_rt::krnl_host_has_iommu();
                 if (g_vmm->init_hv_backend<syle::vmx::backend>(hops) != hv_status::ok)
                     return false;
                 (void)g_vmm->dev().bind_backend(detail_rt::krnl_dev_backend_ops(), nullptr);
@@ -153,7 +152,7 @@ namespace syle::mach {
                 return false;
             g_rt.slat_held = true;
             if (g_domain->init_slat(detail_rt::detect_phys_addr_bits(), detail_rt::krnl_stage2_table_ops(),
-                                   detail_rt::krnl_stage2_control_ops()) != hv_status::ok) {
+                                   detail_rt::krnl_stage2_control_ops(), g_vmm->mem().policy(1u)) != hv_status::ok) {
                 (void)release_held_stage2();
                 return false;
             }
@@ -428,7 +427,8 @@ namespace syle::mach {
 
             if (!g_vmm->mem().alloc(1u, low_bytes, 0u, g_rt.low_grant))
                 return false;
-            if (!mem->map_ram(0u, g_rt.low_grant.ext, machine::kPermRwx, machine::kMemTypeWb, true)) {
+            if (!g_vmm->mem().authorize(1u, g_rt.low_grant, 0u, machine::kPermRwx, machine::kMemTypeWb) ||
+                !mem->map_ram(0u, g_rt.low_grant.ext, machine::kPermRwx, machine::kMemTypeWb, true)) {
                 if (mem->failed())
                     g_rt.low_mapped = true;
                 (void)krnl_bridge_release_all(nullptr);
@@ -441,7 +441,9 @@ namespace syle::mach {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
-                if (!mem->map_ram(UINT64_C(0x100000000), g_rt.high_grant.ext, machine::kPermRwx, machine::kMemTypeWb,
+                if (!g_vmm->mem().authorize(1u, g_rt.high_grant, UINT64_C(0x100000000), machine::kPermRwx,
+                                            machine::kMemTypeWb) ||
+                    !mem->map_ram(UINT64_C(0x100000000), g_rt.high_grant.ext, machine::kPermRwx, machine::kMemTypeWb,
                                   true)) {
                     if (mem->failed())
                         g_rt.high_mapped = true;
@@ -468,7 +470,8 @@ namespace syle::mach {
                     }
                     detail_rt::copy_bytes(va, firmware_probe_start + i * 4096u, 4096u);
                 }
-                if (!mem->map_ram(fw_gpa, g_rt.fw_grant.ext, machine::kPermRx, machine::kMemTypeWb, false)) {
+                if (!g_vmm->mem().authorize(1u, g_rt.fw_grant, fw_gpa, machine::kPermRx, machine::kMemTypeWb) ||
+                    !mem->map_ram(fw_gpa, g_rt.fw_grant.ext, machine::kPermRx, machine::kMemTypeWb, false)) {
                     if (mem->failed())
                         g_rt.fw_mapped = true;
                     (void)krnl_bridge_release_all(nullptr);
@@ -493,7 +496,8 @@ namespace syle::mach {
                         }
                         detail_rt::copy_bytes(va, firmware_vars_start + i * 4096u, 4096u);
                     }
-                    if (!mem->map_ram(vars_gpa, g_rt.vars_grant.ext, machine::kPermRwx, machine::kMemTypeWb, false)) {
+                    if (!g_vmm->mem().authorize(1u, g_rt.vars_grant, vars_gpa, machine::kPermRwx, machine::kMemTypeWb) ||
+                        !mem->map_ram(vars_gpa, g_rt.vars_grant.ext, machine::kPermRwx, machine::kMemTypeWb, false)) {
                         if (mem->failed())
                             g_rt.vars_mapped = true;
                         (void)krnl_bridge_release_all(nullptr);

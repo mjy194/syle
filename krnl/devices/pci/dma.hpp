@@ -4,6 +4,18 @@
 #include <hv/hv_types.hpp>
 
 namespace krnl::pci {
+    struct iommu_ops {
+        void *ctx{};
+        bool (*map_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size,
+                        unsigned perms) noexcept {};
+        bool (*unmap_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t size) noexcept {};
+        bool (*flush_iotlb)(void *ctx, uint16_t bdf) noexcept {};
+
+        [[nodiscard]] constexpr bool valid() const noexcept {
+            return map_dma != nullptr && unmap_dma != nullptr && flush_iotlb != nullptr;
+        }
+    };
+
     // A live record keeps the upstream RAM grant in use, including after an
     // unmap accepted by the driver but not yet confirmed by its IOTLB.
     class dma_mappings final {
@@ -13,7 +25,7 @@ namespace krnl::pci {
             ~dma_mappings() noexcept { if (bound()) __builtin_trap(); }
             dma_mappings(const dma_mappings &) = delete;
             dma_mappings &operator=(const dma_mappings &) = delete;
-            [[nodiscard]] syle::hv_status bind(const syle::iommu_ops &, uint64_t gpa, uint64_t hpa,
+            [[nodiscard]] syle::hv_status bind(const iommu_ops &, uint64_t gpa, uint64_t hpa,
                                                uint64_t size, unsigned perms) noexcept;
             [[nodiscard]] syle::hv_status unbind(uint64_t gpa, uint64_t size) noexcept;
             [[nodiscard]] bool drain() noexcept;
@@ -32,7 +44,7 @@ namespace krnl::pci {
             };
             [[nodiscard]] bool revoke(size_t index) noexcept;
             mapping _ranges[capacity]{};
-            syle::iommu_ops _ops{};
+            iommu_ops _ops{};
             size_t _count{};
             uint16_t _bdf{};
             bool _open{}, _busy{};

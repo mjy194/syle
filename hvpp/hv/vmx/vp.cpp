@@ -1,5 +1,5 @@
 #include "hw/locking.hpp"
-#include "vp_internal.hpp"
+#include "entry_state.hpp"
 
 namespace syle {
 
@@ -1066,8 +1066,13 @@ namespace syle {
                 return hv_status::hw_fault;
             if (cpu.pcpu_id >= 0)
                 return hv_status::busy;
-            if (!destroy_ept02())
+            // VMCS02 must no longer reference EPT02 before its backing is released.
+            if (cpu._nested._active_pcpu >= 0) {
+                if (!cpu._nested._hardware_pa || clear_l2(cpu._nested._hardware_pa) != hv_status::ok)
+                    return hv_status::hw_fault;
+            } else if (!destroy_ept02()) {
                 return hv_status::hw_fault;
+            }
             if (cpu.vmcs_active_pcpu >= 0) {
                 auto *active_slot = session::registered(cpu.vmcs_active_pcpu);
                 if (!active_slot || !active_slot->transport.session || !active_slot->transport.session->ops.vmclear)
@@ -1085,26 +1090,6 @@ namespace syle {
                 if (__atomic_load_n(&active_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u &&
                     !active_slot->permanent_quarantine)
                     active_slot->transport.session->quarantined = false;
-            }
-            if (cpu._nested._active_pcpu >= 0) {
-                auto *l2_slot = session::registered(cpu._nested._active_pcpu);
-                if (!l2_slot || !l2_slot->transport.session || !l2_slot->transport.session->ops.vmclear ||
-                    cpu._nested._hardware_pa == 0u)
-                    return hv_status::hw_fault;
-                cpu.remote_call = {};
-                cpu.remote_call.sess = l2_slot->transport.session;
-                cpu.remote_call.vmcs_pa = cpu._nested._hardware_pa;
-                cpu.remote_call.skip_snapshot = true;
-                const auto l2st =
-                    (cpu).run_on_pcpu(static_cast<uint32_t>(cpu._nested._active_pcpu), &vmclear_call_fn, &cpu);
-                if (l2st != hv_status::ok)
-                    return hv_status::hw_fault;
-                cpu._nested._hardware_pa = 0u;
-                cpu._nested._active_pcpu = -1;
-                if (__atomic_load_n(&l2_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) > 0u)
-                    __atomic_sub_fetch(&l2_slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
-                if (__atomic_load_n(&l2_slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u && !l2_slot->permanent_quarantine)
-                    l2_slot->transport.session->quarantined = false;
             }
             if (cpu.vapic_page_pa != 0u) {
                 auto *vslot = session::registered(cpu.vapic_owner_pcpu);
@@ -1348,35 +1333,13 @@ namespace syle {
                 skip_snapshot && ((cpu.vmcs_pa != 0u && cpu.vmcs_owner_pcpu == cpu.pcpu_id) ||
                                   (cpu.msr_swap_pa != 0u && cpu.msr_swap_owner_pcpu == cpu.pcpu_id) ||
                                   (cpu.msr_bitmap_pa != 0u && cpu.msr_bitmap_owner_pcpu == cpu.pcpu_id));
+            const bool owns_pending_l2 = cpu._nested._active_pcpu == cpu.pcpu_id && cpu._nested._hardware_pa;
             if (!sess.cpu.active ||
-                (sess.quarantined && cpu.vmcs_active_pcpu != cpu.pcpu_id && !page_cleanup_quarantine))
+                (sess.quarantined && cpu.vmcs_active_pcpu != cpu.pcpu_id && !owns_pending_l2 && !page_cleanup_quarantine))
                 return hv_status::invalid_state;
 
-            if (cpu._nested._hardware_pa != 0u) {
-                cpu.remote_call = {};
-                cpu.remote_call.sess = &sess;
-                cpu.remote_call.vmcs_pa = cpu._nested._hardware_pa;
-                cpu.remote_call.skip_snapshot = true;
-                const auto l2st = (cpu).run_on_pcpu(static_cast<uint32_t>(cpu.pcpu_id), &vmclear_call_fn, &cpu);
-                if (l2st != hv_status::ok) {
-                    if (cpu.unconfirmed_call_token != 0) {
-                        if (cpu._nested._active_pcpu < 0) {
-                            cpu._nested._active_pcpu = cpu.pcpu_id;
-                            __atomic_add_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
-                            sess.quarantined = true;
-                        }
-                    }
-                    return hv_status::hw_fault;
-                }
-                cpu._nested._hardware_pa = 0u;
-                if (cpu._nested._active_pcpu == cpu.pcpu_id) {
-                    cpu._nested._active_pcpu = -1;
-                    if (__atomic_load_n(&slot->uncleared_vmcs, __ATOMIC_ACQUIRE) > 0u)
-                        __atomic_sub_fetch(&slot->uncleared_vmcs, 1u, __ATOMIC_ACQ_REL);
-                    if (__atomic_load_n(&slot->uncleared_vmcs, __ATOMIC_ACQUIRE) == 0u && !slot->permanent_quarantine)
-                        sess.quarantined = false;
-                }
-            }
+            if (cpu._nested._hardware_pa != 0u && clear_l2(cpu._nested._hardware_pa) != hv_status::ok)
+                return hv_status::hw_fault;
             cpu._nested._cleared_pa = 0u;
             cpu._nested._launched = false;
 
@@ -1925,14 +1888,14 @@ namespace syle {
                 if (!cpu._nested._active && ev.type == event_type::ext_irq && slot->has_vmcs_reader() &&
                     cpu.vapic_page_pa != 0u) {
                     uint64_t g_intr = 0u;
-                    const bool blocked_shadow =
-                        slot->read_vmcs(kVmcsGuestInterruptibility, g_intr) && ((g_intr & 3u) != 0u);
+                    if (!slot->read_vmcs(kVmcsGuestInterruptibility, g_intr))
+                        return hv_status::hw_fault;
                     const uint32_t vec_cls = static_cast<uint32_t>(ev.vector) >> 4;
                     const uint32_t tpr_cls =
                         cpu.vapic_page_va ? (static_cast<const volatile uint8_t *>(cpu.vapic_page_va)[0x80u] >> 4) : 0u;
-                    if (blocked_shadow) {
-                        (void)cpu.request_irq_window(true);
-                        return hv_status::busy;
+                    if (g_intr & 3u) {
+                        const auto status = cpu.request_irq_window(true);
+                        return status == hv_status::ok ? hv_status::busy : status;
                     }
                     if (cpu.vapic_page_va != nullptr && vec_cls <= tpr_cls)
                         return hv_status::busy;
@@ -2060,201 +2023,51 @@ namespace syle {
             if (sw_st != hv_status::ok)
                 return sw_st;
             const auto *event = !cpu._nested._active && cpu.has_pending_event ? &cpu.pending_event : nullptr;
-            bool deferred_ext_irq = false;
-            if (event && event->type == event_type::ext_irq && slot->has_vmcs_reader()) {
-                uint64_t g_intr = 0u;
-                uint64_t g_rflags = 0u;
-                const bool blocked_if = slot->read_vmcs(kVmcsGuestInterruptibility, g_intr) &&
-                                        slot->read_vmcs(kVmcsGuestRflags, g_rflags) &&
-                                        ((g_intr & 3u) != 0u || (g_rflags & UINT64_C(0x200)) == 0u);
-                const uint32_t vec_cls = static_cast<uint32_t>(event->vector) >> 4;
-                const uint32_t tpr_cls =
-                    cpu.vapic_page_va ? (static_cast<const volatile uint8_t *>(cpu.vapic_page_va)[0x80u] >> 4) : 0u;
-                const bool blocked_tpr = (cpu.vapic_page_va != nullptr) && (vec_cls <= tpr_cls);
-                if (blocked_if || blocked_tpr) {
+            if (!cpu._nested._active) {
+                const auto arm_window = [&]() noexcept {
+                    return cpu.write_controls_to_vmcs(sess.ops, cpu.controls, true, true);
+                };
+                const auto staged_event = stage_delivery(*slot, sess.ops, event, cpu.vapic_page_va, cpu.tpr_threshold,
+                                                         slot->transport.enter_native && cpu.has_preempt_timer, arm_window);
+                if (staged_event == delivery::fault)
+                    return hv_status::hw_fault;
+                if (staged_event == delivery::deferred)
                     event = nullptr;
-                    deferred_ext_irq = true;
-                    (void)vmcs_codec::vmcs_write(sess.ops, 0x4016u, 0u);
-                    if (blocked_if)
-                        (void)cpu.write_controls_to_vmcs(sess.ops, cpu.controls, true, true);
-                    if (blocked_tpr && cpu.vapic_page_va != nullptr)
-                        (void)vmcs_codec::vmcs_write(sess.ops, 0x401cu, vec_cls);
-                } else if (cpu.vapic_page_va != nullptr) {
-                    const uint32_t cur_tpr = static_cast<const volatile uint8_t *>(cpu.vapic_page_va)[0x80u] >> 4;
-                    const uint32_t raw_thr = static_cast<uint32_t>(cpu.tpr_threshold) & 0xfu;
-                    const uint32_t req_thr = (raw_thr <= cur_tpr) ? raw_thr : 0u;
-                    (void)vmcs_codec::vmcs_write(sess.ops, 0x401cu, req_thr);
-                }
-            } else if (!cpu._nested._active && cpu.vapic_page_va != nullptr) {
-                const uint32_t cur_tpr = static_cast<const volatile uint8_t *>(cpu.vapic_page_va)[0x80u] >> 4;
-                const uint32_t raw_thr = static_cast<uint32_t>(cpu.tpr_threshold) & 0xfu;
-                const uint32_t req_thr = (raw_thr <= cur_tpr) ? raw_thr : 0u;
-                (void)vmcs_codec::vmcs_write(sess.ops, 0x401cu, req_thr);
             }
             if (!slot->prepare(current, event))
                 return hv_status::hw_fault;
-            if (!cpu._nested._active && slot->transport.enter_native != nullptr && cpu.has_preempt_timer)
-                (void)vmcs_codec::vmcs_write(sess.ops, kVmcsGuestPreemptTimer, UINT32_C(0x4000));
             void *const xctx = has_direct_enter ? slot->transport.run_ctx : cpu.native_ctx;
-            hv_xstate host_xs{};
-            if (use_xstate) {
-                if (!slot->transport.xstate_save(xctx, &host_xs))
-                    return hv_status::hw_fault;
-                if (!slot->transport.xstate_load(xctx, &cpu.xstate, true)) {
-                    if (!slot->transport.xstate_load(xctx, &host_xs, false)) {
-                        sess.quarantined = true;
-                        return hv_status::host_dirty;
-                    }
-                    return hv_status::hw_fault;
-                }
-            }
-            constexpr uint32_t kRunMsrIds[6] = {
-                kMsrStar, kMsrLstar, kMsrCstar, kMsrSfmask, kMsrKernelGsBase, kMsrTscAux,
-            };
-            uint64_t *const guest_msrs[6] = {
-                &cpu.msr_star,   &cpu.msr_lstar,          &cpu.msr_cstar,
-                &cpu.msr_sfmask, &cpu.msr_kernel_gs_base, &cpu.msr_tsc_aux,
-            };
-            uint64_t host_msrs[6]{};
+            entry_state state(slot->transport, slot->permanent_quarantine, xctx,
+                              {cpu.xstate, cpu.xstate_required_mask,
+                               {&cpu.msr_star, &cpu.msr_lstar, &cpu.msr_cstar, &cpu.msr_sfmask,
+                                &cpu.msr_kernel_gs_base, &cpu.msr_tsc_aux}});
             const bool use_hw_msr_list = use_msr && !cpu._nested._active && slot->transport.enter_native != nullptr &&
-                                         cpu.msr_entry_count == 0u && cpu.msr_exit_count == 0u &&
-                                         cpu.msr_swap_pa != 0u && cpu.msr_swap_va != nullptr;
-            if (use_hw_msr_list) {
-                auto *guest_list = reinterpret_cast<hv_msr_swap_entry *>(cpu.msr_swap_va);
-                auto *host_list =
-                    reinterpret_cast<hv_msr_swap_entry *>(static_cast<unsigned char *>(cpu.msr_swap_va) + 2048u);
-                if (!cpu.hw_msr_list_active) {
-                    for (size_t i = 0; i < 6u; ++i) {
-                        if (!slot->transport.read_msr(xctx, kRunMsrIds[i], &host_msrs[i])) {
-                            if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false)) {
-                                sess.quarantined = true;
-                                return hv_status::host_dirty;
-                            }
-                            return hv_status::hw_fault;
-                        }
-                        host_list[i] = {kRunMsrIds[i], 0u, host_msrs[i]};
-                        guest_list[i] = {kRunMsrIds[i], 0u, *guest_msrs[i]};
-                    }
-                    if (!vmcs_codec::vmcs_write(sess.ops, kVmcsExitMsrStoreAddr, cpu.msr_swap_pa) ||
-                        !vmcs_codec::vmcs_write(sess.ops, kVmcsEntryMsrLoadAddr, cpu.msr_swap_pa) ||
-                        !vmcs_codec::vmcs_write(sess.ops, 0x2008u, cpu.msr_swap_pa + 2048u) ||
-                        !vmcs_codec::vmcs_write(sess.ops, kVmcsExitMsrStoreCount, 6u) ||
-                        !vmcs_codec::vmcs_write(sess.ops, 0x4010u, 6u) ||
-                        !vmcs_codec::vmcs_write(sess.ops, kVmcsEntryMsrLoadCount, 6u)) {
-                        if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false)) {
-                            sess.quarantined = true;
-                            return hv_status::host_dirty;
-                        }
-                        return hv_status::hw_fault;
-                    }
-                    cpu.hw_msr_list_active = true;
-                } else {
-                    for (size_t i = 0; i < 6u; ++i)
-                        guest_list[i].value = *guest_msrs[i];
-                }
-            } else if (use_msr) {
-                for (size_t i = 0; i < 6u; ++i) {
-                    if (!slot->transport.read_msr(xctx, kRunMsrIds[i], &host_msrs[i])) {
-                        if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false)) {
-                            sess.quarantined = true;
-                            return hv_status::host_dirty;
-                        }
-                        return hv_status::hw_fault;
-                    }
-                }
-                for (size_t i = 0; i < 6u; ++i) {
-                    if (!slot->transport.write_msr(xctx, kRunMsrIds[i], *guest_msrs[i])) {
-                        bool dirty = false;
-                        for (size_t j = 0; j < i; ++j) {
-                            if (!slot->transport.write_msr(xctx, kRunMsrIds[j], host_msrs[j]))
-                                dirty = true;
-                        }
-                        if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
-                            dirty = true;
-                        if (dirty) {
-                            sess.quarantined = true;
-                            return hv_status::host_dirty;
-                        }
-                        return hv_status::hw_fault;
-                    }
-                }
-            }
+                                         cpu.msr_entry_count == 0u && cpu.msr_exit_count == 0u && cpu.msr_swap_pa != 0u;
+            const auto staged = state.prepare(use_hw_msr_list ? cpu.msr_swap_va : nullptr,
+                                              cpu.msr_swap_pa, cpu.hw_msr_list_active);
+            if (staged != hv_status::ok)
+                return staged;
             uint64_t raw_reason = 0;
             session::exit_fields fields{};
             uint32_t valid_fields = 0;
             {
                 const auto entry = slot->enter(current, cpu.native_ctx, use_override ? enter_override : nullptr);
                 if (entry != session::entry_ret::returned) {
-                    bool dirty = false;
-                    if (use_msr && !use_hw_msr_list) {
-                        for (size_t i = 0; i < 6u; ++i) {
-                            if (!slot->transport.write_msr(xctx, kRunMsrIds[i], host_msrs[i]))
-                                dirty = true;
-                        }
-                    }
-                    if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
-                        dirty = true;
-                    if (dirty)
-                        sess.quarantined = true;
+                    const auto failure = state.abort();
                     out_exit = {};
                     // The STEP recovery advances L1 only for an entry
                     // rejection, not a failed host-side preparation. Keep
                     // the old result for the borrowed boolean transport.
-                    if (!dirty && (entry == session::entry_ret::vmfail || entry == session::entry_ret::rejected))
+                    if (failure == hv_status::hw_fault &&
+                        (entry == session::entry_ret::vmfail || entry == session::entry_ret::rejected))
                         out_exit.valid_fields = kHvExitValidVmentryRejected;
-                    return dirty ? hv_status::host_dirty : hv_status::hw_fault;
+                    return failure;
                 }
-                if (!cpu._nested._active && !deferred_ext_irq)
+                if (event)
                     cpu.has_pending_event = false;
-                bool captured_guest_msr = true;
-                if (use_hw_msr_list) {
-                    const auto *guest_list = reinterpret_cast<const hv_msr_swap_entry *>(cpu.msr_swap_va);
-                    for (size_t i = 0; i < 6u; ++i)
-                        *guest_msrs[i] = guest_list[i].value;
-                } else if (use_msr) {
-                    uint64_t cap[6]{};
-                    for (size_t i = 0; i < 6u; ++i) {
-                        if (!slot->transport.read_msr(xctx, kRunMsrIds[i], &cap[i])) {
-                            captured_guest_msr = false;
-                            break;
-                        }
-                    }
-                    if (captured_guest_msr) {
-                        for (size_t i = 0; i < 6u; ++i)
-                            *guest_msrs[i] = cap[i];
-                    }
-                    bool restored_host_msr = true;
-                    for (size_t i = 0; i < 6u; ++i) {
-                        if (!slot->transport.write_msr(xctx, kRunMsrIds[i], host_msrs[i]))
-                            restored_host_msr = false;
-                    }
-                    if (!restored_host_msr) {
-                        sess.quarantined = true;
-                        if (use_xstate && !slot->transport.xstate_load(xctx, &host_xs, false))
-                            sess.quarantined = true;
-                        return hv_status::host_dirty;
-                    }
-                }
-                if (use_xstate) {
-                    hv_xstate guest_xs = cpu.xstate;
-                    const bool captured_guest_xs = slot->transport.xstate_save(xctx, &guest_xs);
-                    if (captured_guest_xs) {
-                        for (size_t i = 0; i < kHvXstateFxsaveBytes; ++i)
-                            cpu.xstate.fxsave[i] = guest_xs.fxsave[i];
-                        cpu.xstate.xstate_bv = guest_xs.xstate_bv;
-                        if ((cpu.xstate_required_mask & kHvXstateCapXcr0) != 0u && guest_xs.xcr0 != 0u)
-                            cpu.xstate.xcr0 = guest_xs.xcr0;
-                    }
-                    const bool restored_host_xs = slot->transport.xstate_load(xctx, &host_xs, false);
-                    if (!restored_host_xs) {
-                        sess.quarantined = true;
-                        return hv_status::host_dirty;
-                    }
-                    if (!captured_guest_xs || !captured_guest_msr)
-                        return hv_status::hw_fault;
-                } else if (!captured_guest_msr) {
-                    return hv_status::hw_fault;
-                }
+                const auto captured = state.finish();
+                if (captured != hv_status::ok)
+                    return captured;
 
                 const auto exit = slot->read_exit(raw_reason);
                 if (exit == session::exit_ret::read_fault)

@@ -24,6 +24,9 @@ assert_grep_no_match() {
     fi
 }
 
+assert_grep_no_match 'physical PCI operations leaked into HV' -rEw \
+    'pci_bdf|pci_cfg_ops|iommu_ops|host_irq_ops|pci_bar_info|bind_iommu' "$root/include/hv" "$root/hvpp/hv"
+
 # Usage: run_mm_deps <expected_repo_rel> <wrapper_abs_or_empty> <compiler_cmd...>
 # Run a `-MM` dependency command without hiding compiler exit status in a pipe,
 # validate a single Make dependency rule, fail closed on Make-special path forms or

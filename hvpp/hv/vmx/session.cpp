@@ -329,13 +329,15 @@ namespace syle::vmx {
     }  // namespace
 
     bool session::put_event(const vmx_ops &ops, const hv_event &ev) noexcept {
-        if (!vmcs_write(ops, kVmcsEntryIntrInfo, encode_entry_intr_info(ev)))
+        // Invalidate the old descriptor before replacing its payload. Publish
+        // the valid bit last so a failed write cannot arm a partial event.
+        if ((ev.has_error_code || ev.type == event_type::sw_interrupt) && !vmcs_write(ops, kVmcsEntryIntrInfo, 0u))
             return false;
         if (ev.has_error_code && !vmcs_write(ops, kVmcsEntryErrCode, ev.error_code))
             return false;
         if (ev.type == event_type::sw_interrupt && !vmcs_write(ops, kVmcsEntryInsnLen, ev.insn_len))
             return false;
-        return true;
+        return vmcs_write(ops, kVmcsEntryIntrInfo, encode_entry_intr_info(ev));
     }
 
     bool session::is_current(const vmcs_ref &ref) const noexcept {

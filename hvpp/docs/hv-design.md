@@ -159,7 +159,7 @@ VM 设备模型通过受限回调访问物理 BAR，不能持有宿主 MMIO 虚�
 | [hv](../../include/hv/hv.hpp) | `create_domain` 取得受管 SLAT 槽。`shutdown_backend` 遇到活动根、宿主资源或显式启用的 CPU 时返回 `busy`，保留分派供清理 |
 | [domain](../../include/hv/domain.hpp) 与 [域实现](../hv/domain.cpp) | 原 `hvm` 的固定存储和执行准入。`init_slat` 后才能 `create_vp`。先解除 VM 挂接，再 `destroy_vp`，最后关闭域 |
 | [vp](../../include/hv/vp.hpp) 与 [vmx::vp](../hv/vmx/vp.cpp) | 原 `hvcpu` 的通用执行契约与 Intel 执行实现。VMCLEAR 使用实际目标核，跨域共享单调的远端请求编号 |
-| [domain::slat](../hv/slat.hpp)、[视图与根](../hv/slat.cpp) 和 [EPT](../hv/vmx/ept.cpp) | 原 `hvm::hvmem` 拆出为域私有 SLAT。VM 通过 `domain::slat_view` 借用。视图校验代次，物理页准入仍依赖上层授权，未引入独立的每次映射授权表 |
+| [domain::slat](../hv/slat.hpp)、[视图与根](../hv/slat.cpp) 和 [EPT](../hv/vmx/ept.cpp) | 原 `hvm::hvmem` 拆出为域私有 SLAT。VM 通过 `domain::slat_view` 借用。第三阶段在视图代次校验之外加入 [VMM 逐映射授权](../vmm/memmgr.cpp) |
 | [vmx::session](../hv/vmx/session.cpp) | 原 `vmx::pcpu` 的驻核所有者。保留底层 `vmx_session` 传输状态。物理 AP 先上线，宿主资源获取时再启用 VMX。激活失败但页面仍被占用时，保留原核清理能力 |
 | [内核 PCI](../../krnl/devices/pci/) 与 [PCI/VT-d Glue](../../krnl/hv_host_pci_vtd.cpp) | 按第 6 节拆分。回滚失败时保持物理槽和依赖，等待显式重试 |
 | [Host SMP](../../krnl/hv_host_smp.cpp)、[Host 装配](../../krnl/hv_host_mach.cpp) 与 [通用 worker](../../krnl/cpu/workers.cpp) | 保留 `smp_ops` 边界。Host Glue 持有 VMX 就绪状态、轮次凭据和常驻参数，CPU 服务独占派发与回执 |
@@ -176,6 +176,40 @@ AP 发起 INVEPT 时，若 BSP 会话活动，先通过 `request_bsp` 取得 BSP
 | `krnl/hv_ap_request.hpp`、`hv_host_smp.cpp` 的专用入口和 `cpu/workers.cpp` 的 mailbox | `krnl::cpu` 统一占槽、执行、完成、超时交接和退役领取。Host Glue 保留 VMX 就绪和驻留参数，VMM 保留轮次许可 | 单一物理队列覆盖外部请求、session、失效与串行/并行 STEP。验证竞争、迟到回执、故障排空及 KVM 重建 |
 | `hvpp/hv/hvdev.*` 的 PCI 配置、BAR、复位、物理中断和诊断 | 内核物理设备模块，由 `krnl/hv_host_pci_vtd.cpp` 绑定。VM 继续管理影子表，VMM 继续仲裁槽位 | 生产调用者直接使用物理所有者，探测和配置恢复、IRQ 屏蔽及重试有测试，旧类和源文件退出构建 |
 | `hvdev` 的 DMA 数组和 Host Glue 的 `dma_spans` | 内核 DMA 所有者保存每段撤销进度，VT-d 驱动负责真实映射与失效 | 失败不丢记录，不提前释放授权，清理重试跳过已完成的解除映射，支持乱序回收和满容量重建 |
+
+### 第三阶段迁移前核对（基线 `5ca246fa`）
+
+| 基线入口 | 归属与退役条件 |
+|---|---|
+| `hv_types.hpp`、`hv_backend.hpp` 的 PCI/IOMMU 操作与能力 | 物理接口归内核 PCI 服务。核对全部调用者，保留真实能力检测，删除 HV 中无消费者的转发 |
+| `domain::slat_view` 和 `vmem` 的原始 HPA 映射 | VMM 负责授权，域持有校验入口。映射和后续变更都须受范围、代次、权限、缓存类型约束，失效失败保留引用 |
+| `vmx/vp.cpp` 与 `session.cpp` | Intel VP 持有 VMCS 状态，session 持有驻核资源。分离可独立验证的操作，保持私有依赖方向与 C ABI |
+| `vmx/vp_nested.cpp` 的 `sync_l2_ctx`、`clear_l2` 和 `hv_host_nested.cpp` | Intel 后端管理嵌套状态与恢复，Host Glue 保留 VMCS02 背页。超时或恢复失败保留原核、原 PA 和未清除计数，确认清除后才允许回收 |
+| `domain.cpp` 和宿主测试 | 以两个并存域验证各自成员、内存与代次，隔离失败与乱序重建 |
+
+### 第三阶段落地与证据边界
+
+**M8**　[内核 PCI 配置](../../krnl/devices/pci/config.hpp) 和 [DMA 服务](../../krnl/devices/pci/dma.hpp) 持有物理操作。Host Glue 从平台 BDF 和 DMA 探测生成 `has_iommu` 快照。HV 不再转发 PCI 操作。逐设备准入仍在内核和 VMM。
+
+**M9**　[生产装配](../../krnl/hv_host_mach.cpp) 在初始化域时绑定 `memmgr::policy(1)`，随后分别授权低端 RAM、高端 RAM、固件和变量区。固件为 RX，其余为 RWX，均为 WB。陷入式 BAR 没有对应的直通 HPA。管理方串行修改授权表，分配器保证在授权存续期间页数组不可变，且独占分配没有物理别名。管理回调属于可信边界。
+
+[授权表](../vmm/memmgr.hpp) 支持 64 个分配槽和 128 个映射区间。每个活动域使用独立代次。连续范围核对起始地址及长度，散页用 GPA 偏移索引。`share` 只允许从原始所有者派生权限子集并沿用缓存类型。`prot` 和 `retype` 在修改前核对全部原映射。首个页面即被拒绝时可重新申请，已有部分页面写入时必须关闭视图清理。撤销按域执行，解除单个映射不会立即归还页面。只有所有相关域释放根后，分配才可进入回收或隔离重试。
+
+**M10–M11**　[单次进入状态](../hv/vmx/entry_state.hpp) 管理事件预检、MSR 和 XSTATE 的借用与回滚。硬件 MSR 列表每次刷新六项宿主值，宿主恢复失败会锁定隔离。[嵌套执行](../hv/vmx/vp_nested.cpp) 在控制字段读取或事件准备失败时要求重新同步，未确认的 VMCS02 保留原核和背页。反射按控制位恢复 EFER、PAT 和段状态。EPT02 填充使用受限 WB 解析，接受架构允许的软件位、IPAT 和组合访问，并要求 EPT01 与 EPT12 权限同时满足。
+
+**M12**　[双域测试](../tests/hvm_scalar_io.cpp) 用模拟 CPU 和实际受管 EPT 验证普通与 Nested 配置共存、同 GPA 不同 HPA、共享只读、错误散页、失效失败及 64 槽乱序回收。一个域关闭后另一个域继续执行。此测试不引入多 VM 管理接口。[长模式实验](../../experiments/m4-linux-kvm/run-long64.py) 在同一 QEMU/KVM 会话先后创建 Nested、普通和 Nested 来宾。两代 Linux KVM 均执行 L2 的两个 OUT 和 HLT，RIP 为 `18`，R8 和 RAX 为 `1234567800000042`（十六进制）。三代页数均回到 `0x107`。该实验验证串行重建，物理机与多域同时硬件执行仍需单独验收。
+
+第三阶段验收于 2026-12-26 完成，基于 `5ca246fa` 的工作区变更，未暂存或提交。
+
+| 证据层 | 本轮实际结果 |
+|---|---|
+| 结构与 freestanding | 公共头隔离、架构闭包、`git diff --check` 通过。变更涉及的内核、HV、VMM 和 VM 内存源文件在 O1/O2 下编译并 `ld -r`，无构造析构段和 C++ 运行库依赖 |
+| 宿主软件 | [聚合测试](../../krnl/tests/linux_host_contracts.sh) 通过，含 ASan/UBSan、双域授权、VMX entry、Nested 生命周期、模拟 L2 turn、设备和管理回归。LSan 未单独验证 |
+| 构建与 TCG | 普通、Nested、四核并行、runtime 并行 Nested、四核 Windows Nested debug、Runtime OFF 与 M2 OFF 共六组构建通过。smoke、完整 ring3、smp、smp-ipi 通过 |
+| QEMU/KVM | 上述 Linux 长模式 L2 三代实验通过。四核 Windows 使用 `dev.sh --rebuild` 的普通与 Nested 配置，各两轮创建、运行、暂停、恢复及销毁通过，页数均回到 `0x411`。VMX、VMXON、VMCS 计数归零，EPT 与适配器释放标记均为 1。所有磁盘使用快照 |
+| 物理硬件 | 未执行物理 VT-x、VT-d、PCI MSI/MSI-X 或 AMD SVM 验收。KVM 结果不等同于这些证据 |
+
+本轮未做性能基准。每次进入刷新六项宿主 MSR 的开销尚未量化。多域共存采用模拟 CPU 验证，实际 L2 实验采用单核串行重建。
 
 ## 9. 迁移顺序与验收
 

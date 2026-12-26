@@ -97,19 +97,6 @@ namespace syle {
                 return _ready ? _caps.vendor : hv_vendor::unknown;
             }
 
-            [[nodiscard]] bool bind_iommu(const iommu_ops *ops) noexcept {
-                if (!ops || !ops->map_dma || !ops->unmap_dma || !ops->flush_iotlb)
-                    return false;
-                if (_iommu)
-                    return _iommu == ops;
-                _iommu = ops;
-                return true;
-            }
-
-            [[nodiscard]] const iommu_ops *iommu() const noexcept {
-                return _iommu;
-            }
-
         private:
             void retire_dispatch() noexcept {
                 _ready = false;
@@ -118,8 +105,6 @@ namespace syle {
                 _cpu_factory = nullptr;
                 _mmu_dispatch = {};
                 _caps = {};
-                if (_iommu == &_host_ops.iommu)
-                    _iommu = nullptr;
                 _host_ops = {};
             }
 
@@ -169,7 +154,6 @@ namespace syle {
             hv_instance_service _service{};
             void *_service_context{};
             bool _service_registered{};
-            const iommu_ops *_iommu{};
             host_ops _host_ops{};
             hv_caps _caps{};
             hv_status (*_enable_pcpu)(uint32_t, bool &) noexcept {};

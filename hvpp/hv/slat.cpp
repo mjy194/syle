@@ -17,7 +17,24 @@ namespace syle {
     }
 
     hv_mmu_rc domain::slat_view::map(uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype, bool large) noexcept {
+        if (!bound()) return hv_mmu_rc::inval;
+        if (!authorized(gpa, hpa, sz, perm, mtype)) return hv_mmu_rc::denied;
         return raw().map(gpa, hpa, sz, perm, mtype, large);
+    }
+
+    hv_mmu_rc domain::slat_view::check_edit(uint64_t gpa, uint64_t size, uint8_t value, bool cache) const noexcept {
+        if (!_mapping_owner) return hv_mmu_rc::ok;
+        if (!size || ((gpa | size) & 4095u) || size > UINT64_MAX - gpa) return hv_mmu_rc::inval;
+        // Validate every leaf before mutating the first one. A region can be
+        // backed by non-contiguous pages with different cache attributes.
+        for (uint64_t off = 0; off < size; off += 4096) {
+            hv_mmu_map current{};
+            const auto rc = xlate(gpa + off, current);
+            if (rc != hv_mmu_rc::ok) return rc;
+            if (!authorized(gpa + off, current.hpa, 4096, cache ? current.perm : value,
+                            cache ? value : current.mtype)) return hv_mmu_rc::denied;
+        }
+        return hv_mmu_rc::ok;
     }
 
     hv_mmu_rc domain::slat_view::unmap(uint64_t gpa, uint64_t sz) noexcept {
@@ -25,10 +42,14 @@ namespace syle {
     }
 
     hv_mmu_rc domain::slat_view::prot(uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
+        const auto rc = check_edit(gpa, sz, perm, false);
+        if (rc != hv_mmu_rc::ok) return rc;
         return raw().prot(gpa, sz, perm);
     }
 
     hv_mmu_rc domain::slat_view::retype(uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
+        const auto rc = check_edit(gpa, sz, mtype, true);
+        if (rc != hv_mmu_rc::ok) return rc;
         return raw().retype(gpa, sz, mtype);
     }
 

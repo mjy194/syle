@@ -40,7 +40,7 @@ extern "C" void _start(void) {
     syle::stage2_control_ops control{};
     (void)host_hv.init_backend<syle::vmx::backend>(ops);
     (void)host_hv.create_domain(domain, {});
-    (void)domain.init_slat(48u, tables, control);
+    (void)domain.init_slat(48u, tables, control, {});
     (void)domain.create_vp(0u);
     if (auto *cpu = domain.get_vp(0u))
         (void)cpu->bind_pcpu(0u);

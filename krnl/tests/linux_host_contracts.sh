@@ -16,7 +16,11 @@ run() {
 # Pure C++20 core architecture closure & freestanding contracts
 sh hv/tests/arch_closure.sh
 sh hv/tests/hv_core_design.sh
+sh hv/tests/vmx_entry_state.sh
+sh hv/tests/nested_lifetime.sh
 sh hv/tests/hvm_scalar_io.sh
+sh hv/tests/hvm_scalar_io.sh memory-boundary
+sh hv/tests/hvm_scalar_io.sh vmx-native-turns
 sh hv/tests/vm_io_contracts.sh
 
 # Live kernel/host/device contracts

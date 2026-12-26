@@ -1,12 +1,11 @@
 #pragma once
 
+#include "config.hpp"
 #include "dma.hpp"
 #include "interrupts.hpp"
 
 namespace krnl::pci {
     using syle::hv_status;
-    using syle::pci_bdf;
-    using syle::pci_cfg_ops;
     using overlap_fn = bool (*)(void *ctx, bool io, uint64_t host, uint64_t size) noexcept;
 
     struct saved_cfg {

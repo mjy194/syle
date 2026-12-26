@@ -22,6 +22,7 @@ namespace syle::mach::detail_rt {
         // page is released only in the existing final machine phase.
         struct nested_grant {
                 vmx::backend::nested_handle arch{};
+                vp *borrower{};
                 uint64_t pa{};
                 void *va{};
         };
@@ -29,7 +30,7 @@ namespace syle::mach::detail_rt {
 
         bool acquire_vmcs02(void *ctx, uint64_t &pa, void *&va) noexcept {
             auto &grant = *static_cast<nested_grant *>(ctx);
-            if (grant.pa != 0u || !krnl_host_alloc_page(nullptr, pa, va))
+            if (!grant.borrower || !grant.arch || grant.pa != 0u || !krnl_host_alloc_page(nullptr, pa, va))
                 return false;
             grant.pa = pa;
             grant.va = va;
@@ -38,10 +39,10 @@ namespace syle::mach::detail_rt {
     }  // namespace
 
     bool krnl_nested_bind_vcpu(uint32_t vcpu_id, vcpu &vc) noexcept {
-        if (vcpu_id >= kMaxRuntimeVcpus || !vc.hw())
+        if (vcpu_id >= kMaxRuntimeVcpus || !vc.hw() || vc.hw()->vcpu_id() != vcpu_id)
             return false;
         auto &grant = g_nested[vcpu_id];
-        if (grant.arch || grant.pa)
+        if (grant.arch || grant.borrower || grant.pa)
             return false;
         const vmx::backend::nested_plat services{
             &grant, acquire_vmcs02, read_tsc, detect_phys_addr_bits,
@@ -49,6 +50,7 @@ namespace syle::mach::detail_rt {
         grant.arch = vmx::backend::attach_nested(*vc.hw(), &services);
         if (!grant.arch)
             return false;
+        grant.borrower = vc.hw();
         vc.bind_nested_sink({grant.arch.sink_context(), nullptr, vmx::backend::read_nested_msr});
         return true;
     }
@@ -63,18 +65,25 @@ namespace syle::mach::detail_rt {
 
     bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, vp &hw) noexcept {
         if (vcpu_id >= kMaxRuntimeVcpus)
-            return true;
+            return false;
         auto &grant = g_nested[vcpu_id];
+        // The domain may retry teardown after a later VP release failure.
+        // An already returned borrow has no second VMCLEAR obligation.
+        if (!grant.arch)
+            return !grant.borrower;
+        if (grant.borrower != &hw || hw.vcpu_id() != vcpu_id || hw.nested_l2_active())
+            return false;
         if (grant.pa && hw.clear_nested_l2_vmcs(grant.pa) != hv_status::ok)
             return false;
         grant.arch = {};
+        grant.borrower = nullptr;
         return true;
     }
 
     bool krnl_nested_release_all_l2_vmcs() noexcept {
         bool ok = true;
         for (auto &grant : g_nested) {
-            if (grant.arch || (grant.pa && !krnl_host_try_free_page(nullptr, grant.pa, grant.va))) {
+            if (grant.arch || grant.borrower || (grant.pa && !krnl_host_try_free_page(nullptr, grant.pa, grant.va))) {
                 ok = false;
                 continue;
             }

@@ -83,35 +83,6 @@ namespace syle {
             bool (*is_call_retired)(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept {};
     };
 
-    /* Hardware DMA isolation hook for Intel VT-d / AMD-Vi IOMMU backends. */
-    struct iommu_ops {
-            void *ctx{};
-            bool (*map_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size,
-                            unsigned perms) noexcept {};
-            bool (*unmap_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t size) noexcept {};
-            bool (*flush_iotlb)(void *ctx, uint16_t bdf) noexcept {};
-
-            [[nodiscard]] constexpr bool valid() const noexcept {
-                return map_dma != nullptr && unmap_dma != nullptr && flush_iotlb != nullptr;
-            }
-    };
-
-    /* Hardware host-IRQ routing primitive for device assignment. */
-    struct host_irq_ops {
-            void *ctx{};
-            bool (*bind_irq)(void *ctx, uint16_t bdf, uint32_t host_irq) noexcept {};
-            bool (*unbind_irq)(void *ctx, uint16_t bdf, uint32_t host_irq) noexcept {};
-            bool (*service_irq)(void *ctx, uint16_t bdf, uint32_t host_irq) noexcept {};
-    };
-
-    /* Physical PCI configuration space access hook supplied by host/krnl. */
-    struct pci_cfg_ops {
-            void *ctx{};
-            uint32_t (*read32)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {};
-            void (*write32)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t value) noexcept {};
-            void (*write16)(void *ctx, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t value) noexcept {};
-    };
-
     /* External Stage-2 page-table backing callbacks for managed platform memory. */
     struct stage2_table_ops {
             void *ctx{};
@@ -134,8 +105,9 @@ namespace syle {
             page_allocator_ops pages{};
             clock_ops clock{};
             smp_ops smp{};
-            iommu_ops iommu{};
-            pci_cfg_ops pci_cfg{};
+            // Snapshot of platform DMA isolation support for the selected device.
+            // The physical owner must still authorize each assignment.
+            bool has_iommu{};
     };
 
     /* Read-only physical CPU virtualization capability snapshot. */
@@ -157,7 +129,8 @@ namespace syle {
         conflict,
         miss,
         oom,
-        fail
+        fail,
+        denied  // Policy rejected the entire edit before any page changed.
     };
 
     /* Host physical memory extent: contiguous range when pages == nullptr,
@@ -345,27 +318,6 @@ namespace syle {
                     return {};
                 return {translated_data_kind, guest_linear, guest_phys};
             }
-    };
-
-    struct pci_bdf {
-            uint16_t segment{};
-            uint8_t bus{};
-            uint8_t dev{};
-            uint8_t fn{};
-
-            [[nodiscard]] constexpr uint16_t packed() const noexcept {
-                return static_cast<uint16_t>((static_cast<uint16_t>(bus) << 8) |
-                                             (static_cast<uint16_t>(dev & 0x1fu) << 3) |
-                                             static_cast<uint16_t>(fn & 0x7u));
-            }
-    };
-
-    struct pci_bar_info {
-            uint64_t hpa{};
-            uint64_t size{};
-            bool is_mmio{};
-            bool is_64bit{};
-            bool prefetchable{};
     };
 
     inline constexpr uint32_t kHvXstateLayoutV1 = 1u;

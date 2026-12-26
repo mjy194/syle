@@ -1376,7 +1376,8 @@ namespace syle::vmx {
             return false;
         const auto &slot = g_ept_spaces[static_cast<size_t>(view->_access._slot)];
         hv_ept_mapping mapping{};
-        if (slot.ept_obj().translate(page_gpa, mapping) != HV_EPT_OK)
+        // The nested walker only admits write-back RAM, including its table pages.
+        if (slot.ept_obj().translate(page_gpa, mapping) != HV_EPT_OK || mapping.memory_type != 6u)
             return false;
         const uint64_t hpa = mapping.hpa & ~UINT64_C(4095);
         if (page_hpa)

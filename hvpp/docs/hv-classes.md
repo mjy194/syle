@@ -67,6 +67,10 @@ classDiagram
 
 `vmm` 管理对外可见的来宾生命周期。`hv` 保存宿主能力与工厂。[内核装配代码](../../krnl/hv_host_mach.cpp) 提供 `domain` 的存储，调用 `hv::create_domain` 取得二阶段页表槽位，再调用 `init_slat` 和 `attach_memory`。取得槽位时设 `slat_held`，挂接成功才设 `slat_ready`。
 
+[memmgr](../vmm/memmgr.cpp) 通过 `domain::mapping_policy` 绑定域代次。`domain::slat_view` 在映射前核对物理页和访问上限，修改权限或缓存类型时按原 HPA 重新核对。根释放成功才解除该域的页面引用。显式共享的接收域独立持有引用。
+
+Intel VP 在每次进入时借用 [entry_state](../hv/vmx/entry_state.hpp) 保存并恢复宿主寄存器。[Nested 上下文](../hv/vmx/vp_nested.cpp) 负责 VMCS02 的同步、运行和清除。超时后必须先确认原调用已退役，后续清除仍由原核执行。
+
 每个 [硬件 CPU 槽位](../hv/domain.cpp) 固定占用同一地址空间的一份引用。工厂构造成功后，`domain::create_vp` 设置控制项，内核初始化复位寄存器，最后 [创建 VM 层的 vcpu](../../krnl/hv_host_mach.cpp)。128 是 `domain::kMaxCpus` 的容量上限。销毁时先解除 VM 层的挂接，再销毁硬件对象。
 
 公开声明见 [hv.hpp](../../include/hv/hv.hpp)、[domain.hpp](../../include/hv/domain.hpp) 和 [vp.hpp](../../include/hv/vp.hpp)。`domain::state_type`、CPU 成员管理和内存断点都在 [domain.cpp](../hv/domain.cpp)。

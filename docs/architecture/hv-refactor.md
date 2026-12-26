@@ -2,6 +2,8 @@
 
 ## 当前实现入口
 
+第三阶段的 [所有权与验收记录](../../hvpp/docs/hv-design.md) 涵盖物理 PCI 操作退役、逐映射授权、VMX 进入回滚、Nested 恢复与双域隔离。[宿主聚合](../../krnl/tests/linux_host_contracts.sh) 包含故障注入和模拟入口。另用 [KVM 长模式实验](../../experiments/m4-linux-kvm/run-long64.py) 验证 Linux L1 启动和恢复 L2。下方历史记录的未验证项对应各自版本。
+
 | 关注点 | 现行职责与路径 |
 |---|---|
 | 构建 | [M2 构建器](../../m2/build.py) 复制源码，平台覆盖限定在 EFI 与内核。核对 [UEFI 运行时](../../cmake/uefi_runtime.cmake) 和 [HV 源码清单](../../hvpp/CMakeLists.txt) |

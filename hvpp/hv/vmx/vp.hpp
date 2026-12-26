@@ -278,6 +278,7 @@ namespace syle::vmx {
                     bool _active{};
                     bool _shadowing_enabled{};
                     bool _launched{};
+                    bool _sync_failed{};
             };
 
             using turn_state = nested_ctx::turn_state;

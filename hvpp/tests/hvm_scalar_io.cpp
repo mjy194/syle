@@ -147,6 +147,7 @@ namespace {
             alignas(4096) uint64_t table[8][512]{};
             unsigned used{};
             bool detached{true};
+            bool invalidate_ok{true};
             void (*on_lookup)(void *) noexcept {};
             void *lookup_ctx{};
 
@@ -162,7 +163,7 @@ namespace {
                 return nullptr;
             }
 
-            void open(hv &host, syle::domain &domain) noexcept {
+            void open(hv &host, syle::domain &domain, domain::mapping_policy policy = {}, bool nested = false) noexcept {
                 const stage2_table_ops tables{
                     this,
                     [](void *ctx, unsigned, uint64_t) noexcept {
@@ -181,8 +182,8 @@ namespace {
                     [](void *) noexcept {
                         return true;
                     },
-                    [](void *, uint64_t) noexcept {
-                        return true;
+                    [](void *ctx, uint64_t) noexcept {
+                        return static_cast<pages *>(ctx)->invalidate_ok;
                     },
                     [](void *ctx) noexcept {
                         return static_cast<pages *>(ctx)->detached;
@@ -192,10 +193,21 @@ namespace {
                         return true;
                     },
                 };
-                assert(host.create_domain(domain, {.intercept_io = true}) == ok);
+                hv_cpu_controls controls{};
+                controls.intercept_io = true;
+                controls.enable_nested = nested;
+                assert(host.create_domain(domain, controls) == ok);
                 assert(host.create_domain(domain, {}) == hv_status::busy);
                 assert(domain.create_vp(0) == hv_status::invalid_state);
-                assert(domain.init_slat(48, tables, control) == ok);
+                assert(domain.init_slat(48, tables, control, {}) == hv_status::invalid_arg);
+                if (!policy) {
+                    // Scripted CPU fixtures use synthetic physical addresses.
+                    policy = {this, 1, [](void *, uint64_t owner) noexcept { return owner; },
+                              [](void *, uint64_t, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t) noexcept {
+                                  return true;
+                              }, [](void *, uint64_t) noexcept {}};
+                }
+                assert(domain.init_slat(48, tables, control, policy) == ok);
             }
     };
 
@@ -1321,6 +1333,7 @@ namespace {
 
         struct vmcs_values {
                 uint64_t rip{}, rsp{}, flags{}, cr3{}, primary{}, secondary{}, timer{};
+                uint64_t efer{}, entry{}, tr_limit{}, tr_ar{};
         };
 
         struct fixture {
@@ -1347,6 +1360,11 @@ namespace {
         session.basic = 7u;  // Known trusted revision from a synthetic active transport.
         session.caps.physical_bits = 48u;
         session.ops.context = &f;
+        session.ops.read_msr = [](void *, uint32_t msr, uint64_t *value) {
+            *value = (msr == 0x487u || msr == 0x489u) ? UINT64_MAX : 0u;
+            return true;
+        };
+        session.ops.invept = [](void *, uint64_t eptp) { return eptp == (ept02_pages | 0x1eu); };
         session.ops.vmclear = [](void *ctx, uint64_t pa) {
             auto &m = *static_cast<fixture *>(ctx);
             if (m.current == pa)
@@ -1385,6 +1403,18 @@ namespace {
                 case 0x482eu:
                     v.timer = val;
                     break;
+                case 0x2806u:
+                    v.efer = val;
+                    break;
+                case 0x4012u:
+                    v.entry = val;
+                    break;
+                case 0x480eu:
+                    v.tr_limit = val;
+                    break;
+                case 0x4822u:
+                    v.tr_ar = val;
+                    break;
                 default:
                     break;
             }
@@ -1406,7 +1436,7 @@ namespace {
                             *out = m.current == vmcs01 ? (m.outer_reason == 20u ? 3u : 2u) : 0u;
                             break;
                         case 0x6400u:
-                            *out = m.current == vmcs02 && m.inner_reason == 48u ? 1u : 0u;
+                            *out = m.current == vmcs02 && m.inner_reason == 48u ? 3u : 0u;
                             break;
                         case 0x2400u:
                             *out = m.current == vmcs02 && m.inner_reason == 48u ? read_gpa : 0u;
@@ -1428,6 +1458,9 @@ namespace {
                             break;
                         case 0x401eu:
                             *out = v.secondary;
+                            break;
+                        case 0x2806u:
+                            *out = v.efer;
                             break;
                         case 0x6800u:
                             *out = 0x80000011u;
@@ -1514,10 +1547,13 @@ namespace {
                    hv_mmu_rc::ok);
         for (unsigned i = 0; i < 3u; ++i)
             f.l1_ram_pages[i][0] = (l1_ram + (i + 1u) * 4096u) | 7u;
-        f.l1_ram_pages[3][read_gpa >> 12u] = (l1_ram + 4u * 4096u) | 0x37u;
+        // A guest paging-structure update can fault with R+W. Preserve IPAT
+        // and ignore L1 software metadata when constructing the hardware leaf.
+        f.l1_ram_pages[3][read_gpa >> 12u] = (l1_ram + 4u * 4096u) | 0x77u | (UINT64_C(1) << 52);
         assert(view.pub() && vmx_backend::mmu_managed_accepts_vcpu(ept01_slot));
 
         host_ops services{};
+        services.smp.current_pcpu = [](void *) noexcept { return pcpu_id; };
         services.pages.ctx = &f;
         services.pages.alloc_page = [](void *ctx, uint64_t &pa, void *&va) noexcept {
             auto &m = *static_cast<fixture *>(ctx);
@@ -1531,14 +1567,14 @@ namespace {
             }
             return true;
         };
-        services.pages.free_page = [](void *ctx, uint64_t pa, void *va) noexcept {
-            auto &m = *static_cast<fixture *>(ctx);
-            const auto index = (pa - ept02_pages) / 4096u;
-            assert(index < m.l2_count && va == m.l2_tables[index]);
-            ++m.l2_freed;
-        };
         services.pages.try_free_page = [](void *ctx, uint64_t pa, void *va) noexcept {
             auto &m = *static_cast<fixture *>(ctx);
+            if (pa != vmcs01) {
+                const auto index = (pa - ept02_pages) / 4096u;
+                assert(index < m.l2_count && va == m.l2_tables[index]);
+                ++m.l2_freed;
+                return true;
+            }
             assert(pa == vmcs01 && va == m.pages[0] && m.current != vmcs01);
             ++m.freed;
             return true;
@@ -1616,6 +1652,11 @@ namespace {
         assert(logical(op::vmptrld, vmcs12) == status::success);
         assert(logical(op::vmwrite, 0, 0x4000u, 1u << 6) == status::success);
         assert(logical(op::vmwrite, 0, 0x4002u, 1u << 31) == status::success);
+        // L1 requests 64-bit guest and host mode without either EFER load.
+        // The zero-filled EFER fields must not clear LME/LMA on either leg.
+        assert(logical(op::vmwrite, 0, 0x4012u, 1u << 9) == status::success);
+        assert(logical(op::vmwrite, 0, 0x400cu, 1u << 9) == status::success);
+        assert(logical(op::vmwrite, 0, 0x0c0cu, 0x40u) == status::success);
         assert(logical(op::vmwrite, 0, 0x401eu, 1u << 1) == status::success);
         assert(logical(op::vmwrite, 0, 0x201au, l1_ram | 0x1eu) == status::success);
         assert(logical(op::vmwrite, 0, 0x482eu, l2_timer_count) == status::success);
@@ -1631,6 +1672,7 @@ namespace {
         assert(live_cpu.nested_l2_active() && !nested_test::running(l1));
         assert(f.pages[1][0] == 7u && f.allocations == 1u && f.inner.timer != 0u);
         assert(f.inner.rip == l2_rip && f.inner.rsp == l2_rsp && f.resume == 0u);
+        assert((f.inner.efer & 0x500u) == 0x500u && (f.inner.entry & (1u << 9)));
 
         // The first successful L2 entry needs only a local EPT02 fill.
         // It is invisible to L1 but commits the virtual launch before return.
@@ -1638,6 +1680,7 @@ namespace {
         assert(guest.step_cpu(0u, pcpu_id, ex) == exit_act::cont && ex.reason == exit_reason::none &&
                ex.guest_phys == read_gpa && f.enters == before_l2 + 2u);
         assert(f.l2_count == ept02_single_leaf_pages && live_cpu.nested_l2_active() && nested_test::running(l1));
+        assert(f.l2_tables[6][read_gpa >> 12u] == (reinterpret_cast<uint64_t>(f.l1_ram_pages[4]) | 0x77u));
         uint64_t saved_reason = UINT64_MAX;
         assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 0u);
 
@@ -1658,6 +1701,8 @@ namespace {
         assert(!live_cpu.nested_l2_active() && !nested_test::running(l1));
         assert(nested_test::peek(l1, 0x4402u, saved_reason) && saved_reason == 52u);
         assert(f.current == vmcs01 && f.outer.rip == l1_rip && f.outer.rsp == l1_rsp && f.outer.cr3 == l1_cr3);
+        assert((f.outer.efer & 0x500u) == 0x500u && (f.outer.entry & (1u << 9)));
+        assert(f.outer.tr_limit == 0x67u && f.outer.tr_ar == 0x8bu);
         assert(f.allocations == 1u && live_cpu.clear_nested_l2_vmcs(vmcs02) == ok && f.clears_l2 == 2u);
         assert(guest.destroy_cpu(0u));
         assert(live_cpu.pin_pcpu(false) == ok);
@@ -1677,26 +1722,122 @@ namespace {
     void public_memory_boundary() {
         hv host;
         assert(host.init_backend<scripted>({}) == ok);
+        struct pool {
+            uint64_t next{0x202000};
+            uint64_t scatter[2]{0x410000, 0x880000};
+            unsigned failures{};
+        } backing;
+        memmgr grants;
+        assert(grants.bind_backend({
+            [](void *ctx, uint64_t size, uint32_t, hv_phys_ext &ext) noexcept {
+                auto &p = *static_cast<pool *>(ctx);
+                if (size == 8192) ext = {0, size, p.scatter};
+                else {
+                    ext = {p.next, size, nullptr};
+                    p.next += 0x100000;
+                }
+                return true;
+            },
+            [](void *ctx, const hv_phys_ext &) noexcept {
+                auto &p = *static_cast<pool *>(ctx);
+                if (!p.failures) return free_rc::ok;
+                --p.failures;
+                return free_rc::retry;
+            }}, &backing));
         domain a, b;
         pages ap, bp;
-        ap.open(host, a);
-        bp.open(host, b);
+        ap.open(host, a, grants.policy(1));
+        bp.open(host, b, grants.policy(2), true);
+        mem_grant first{}, second{}, scattered{};
+        assert(grants.alloc(1, 4096, 0, first) && grants.alloc(2, 4096, 0, second));
+        assert(grants.alloc(1, 8192, 0, scattered));
+        const auto stale = first;
+        auto forged = first;
+        forged.ext.hpa = second.ext.hpa;
+        assert(!grants.try_free(1, forged));
+        assert(!grants.authorize(1, forged, 0x2000, 3, 6));
+        assert(!grants.authorize(1, first, UINT64_MAX - 4095, 3, 6));
+        assert(!grants.authorize(2, first, 0x2000, 3, 6));
+        assert(grants.authorize(1, first, 0x2000, 3, 6));
+        assert(grants.authorize(2, second, 0x2000, 3, 6));
+        assert(!grants.authorize(1, scattered, 0x1000, 5, 6));
+        assert(grants.authorize(1, scattered, 0x4000, 5, 6));
+        assert(!grants.share(1, first, 2, 0x2000, 1));
+        assert(!grants.share(1, first, 2, 0x4000, 7));
+        assert(grants.share(1, first, 2, 0x4000, 1));
         vm left, right;
         assert(left.bind_memory(a, &left));
         assert(right.bind_memory(b, &right));
         auto &l = *left.memory();
         auto &r = *right.memory();
-        assert(l.map_ram(0x2000, {0x202000, 4096, nullptr}, 3, 6));
-        assert(r.map_ram(0x2000, {0x302000, 4096, nullptr}, 3, 6));
+        assert(!l.map_ram(0x2000, second.ext, 3, 6));
+        assert(!l.map_ram(0x3000, first.ext, 3, 6));
+        assert(!l.map_ram(0x2000, {first.ext.hpa, 8192, nullptr}, 3, 6));
+        assert(!l.map_ram(0x2000, first.ext, 7, 6));
+        assert(!l.map_ram(0x2000, first.ext, 3, 0));
+        assert(l.map_ram(0x2000, first.ext, 3, 6));
+        assert(!l.map_ram(0x4000, {backing.scatter[0], 8192, nullptr}, 5, 6));
+        assert(l.map_ram(0x4000, scattered.ext, 5, 6));
+        assert(r.map_ram(0x2000, second.ext, 3, 6));
+        assert(!r.map_ram(0x4000, first.ext, 3, 6));
+        assert(r.map_ram(0x4000, first.ext, 1, 6));
         assert(l.find(0x2000)->backing.hpa == 0x202000);
         assert(r.find(0x2000)->backing.hpa == 0x302000);
         assert(l.pub() && r.pub());
+        assert(a.create_vp(0) == ok && b.create_vp(0) == ok);
+        assert(left.create_cpu(0, *a.get_vp(0)) && right.create_cpu(0, *b.get_vp(0)));
+        device ld{0x45}, rd{0x92};
+        ld.bind(left.dev_bus());
+        rd.bind(right.dev_bus());
+        pio(false, 1);
+        hv_exit ex{};
+        assert(left.step_cpu(0, 0, ex) == exit_act::cont && right.step_cpu(0, 1, ex) == exit_act::cont);
+        assert(ld.calls == 1 && rd.calls == 1);
+        assert(left.destroy_cpu(0) && a.destroy_vp(0) == ok && left.dev_bus().try_close_all());
+        assert(!r.prot(0x4000, 3) && !r.retype(0x4000, 0) && !r.failed());
+        assert(!l.prot(0x4000, 7) && !l.failed());
         assert(l.prot(0x2000, 1) && l.sync());
-        assert(l.unmap(0x2000) && !l.find(0x2000) && r.find(0x2000));
-        assert(l.try_close() && r.try_close());
-        assert(left.unbind_memory() && right.unbind_memory());
-        assert(a.close() == ok && b.close() == ok);
-        std::puts("HVM memory boundary: positive map/protect/sync/unmap and two-VM isolation PASS");
+        ap.invalidate_ok = false;
+        assert(!l.unmap(0x2000) && !grants.try_free(1, first));
+        assert(!l.try_close() && !grants.try_free(1, scattered));
+        ap.invalidate_ok = true;
+        assert(l.try_close() && left.unbind_memory() && a.close() == ok);
+        assert(grants.try_free(1, scattered) && !grants.try_free(1, first));
+        pio(false, 1);
+        assert(right.step_cpu(0, 1, ex) == exit_act::cont && rd.calls == 2);
+        assert(right.destroy_cpu(0) && b.destroy_vp(0) == ok && right.dev_bus().try_close_all());
+        assert(r.find(0x2000) && r.find(0x4000) && r.prot(0x2000, 1) && r.sync());
+        assert(r.try_close() && right.unbind_memory() && b.close() == ok);
+        assert(grants.try_free(2, second) && grants.try_free(1, first));
+        ap.open(host, a, grants.policy(1));
+        assert(left.bind_memory(a, &left));
+        assert(!left.memory()->map_ram(0x2000, stale.ext, 3, 6));
+        assert(grants.alloc(1, 8192, 0, scattered));
+        assert(grants.authorize(1, scattered, 0x4000, 5, 6));
+        uint64_t wrong_pages[]{backing.scatter[0], stale.ext.hpa};
+        assert(!left.memory()->map_ram(0x4000, {0, 8192, wrong_pages}, 5, 6));
+        assert(left.memory()->failed() && !left.memory()->pub() && !grants.try_free(1, scattered));
+        assert(left.memory()->try_close() && left.unbind_memory() && a.close() == ok);
+        assert(grants.try_free(1, scattered));
+        for (unsigned round = 0; round < 3; ++round) {
+            ap.open(host, a, grants.policy(1));
+            assert(!grants.authorize(1, stale, 0x2000, 3, 6));
+            mem_grant all[memmgr::kMaxGrants]{};
+            for (unsigned i = 0; i < memmgr::kMaxGrants; ++i) {
+                assert(grants.alloc(1, 4096, 0, all[i]));
+                assert(grants.authorize(1, all[i], i * 4096, 3, 6));
+            }
+            ap.detached = false;
+            assert(a.close() != ok && !grants.try_free(1, all[17]));
+            ap.detached = true;
+            assert(a.close() == ok);
+            backing.failures = 3;
+            for (unsigned i = 0; i < memmgr::kMaxGrants; ++i)
+                assert(grants.try_free(1, all[(i * 17) % memmgr::kMaxGrants]) == (i >= 3));
+            assert(grants.stats().pending == 3 && grants.reap(1) && !grants.has_retained());
+        }
+        assert(host.shutdown_backend() == ok);
+        std::puts("SLAT: grant checks, shared pins, invalidation retry and full-capacity recovery PASS");
     }
 }  // namespace
 

@@ -26,7 +26,7 @@ static_assert(domain::kMaxCpus != 0);
 static_assert(sizeof(domain) == 271168 && alignof(domain) == 64);
 static_assert(requires(syle::domain &domain, uint64_t &observation, const stage2_table_ops &tables,
                        const stage2_control_ops &control) {
-    domain.init_slat(48, tables, control);
+    domain.init_slat(48, tables, control, domain::mapping_policy{});
     domain.create_vp(0);
     domain.get_vp(0);
     domain.set_brkpt(0x2000, 0x1000, observation);

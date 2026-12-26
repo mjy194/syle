@@ -1,9 +1,8 @@
 #pragma once
 
-#include <hv/hv_types.hpp>
+#include "config.hpp"
 
 namespace krnl::pci {
-    using syle::pci_cfg_ops;
     struct msix_layout {
             uint32_t table_reg{};
             uint32_t pba_reg{};
