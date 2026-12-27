@@ -125,7 +125,7 @@ def main():
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     if args.seed.stat().st_size != 64 * 1024 * 1024 or hashlib.sha256(args.seed.read_bytes()).hexdigest() != SEED_SHA256:
-        parser.error('expected the M4 long-mode seed documented in README.md')
+        parser.error('expected the M4 long-mode seed documented in docs/TESTING.md')
     if not os.access('/dev/kvm', os.R_OK | os.W_OK):
         parser.error('requires accessible /dev/kvm with nested VMX')
     with tempfile.TemporaryDirectory(prefix='syle-l2-') as tmp:

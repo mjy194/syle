@@ -25,7 +25,7 @@ limits={
 21:'BSP only. No AP startup, timer or multicore completion claim.',
 22:'Current required CPU contract only, not SIMD/XSAVE or VMX support. Supplement paging runner is blocked/unverified; prior component evidence is separate.',
 23:'Full diagnostics guarantee starts after exceptions_init installs own IDT; inherited firmware transition window remains explicit.',
-26:'Prior component evidence recorded injected allocation failure without partial CR3 publication; final supplement paging runner is blocked/unverified. See SUPPLEMENT_R2.md.',
+26:'Prior component evidence recorded injected allocation failure without partial CR3 publication; final supplement paging runner is blocked/unverified. See docs/TESTING.md.',
 32:'Final supplement precise frame runner is blocked/unverified; baseline and prior component evidence are separate.',
 33:'Final supplement precise frame runner is blocked/unverified; baseline and prior component evidence are separate.',
 34:'Noncanonical fetch RIP assertion failed; final paging runner was platform-blocked. No QEMU bug or complete read/write/fetch acceptance is claimed.',

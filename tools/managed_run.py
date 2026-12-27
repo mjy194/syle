@@ -40,7 +40,7 @@ def command(run, code, qemu):
 
 def main(argv=None):
     print("SKIP managed-terminal retired with the direct-Linux kernel. "
-          "See hvpp/docs/cmake-guest.md for standalone ELF targets and m2/README.md for UEFI runs.",
+          "See docs/TESTING.md for standalone ELF targets and docs/m2/README.md for UEFI runs.",
           file=sys.stderr)
     return 77
 

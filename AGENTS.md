@@ -48,7 +48,7 @@ krnl/hv_host_* ──▶ hvpp/mach/ ──▶ hvpp/vmm ──▶ hvpp/vm/ ──
 4. **No `hvpp/vm/` or `hvpp/vmm/` backend internals or `krnl/`**: `hvpp/vm/` and `hvpp/vmm/` MUST NEVER `#include` `hv/(vmx|svm|host|native)/*` or `krnl/`. Only `krnl/hv_host_mach.cpp` and `krnl/hv_host_nested.cpp` may wire `hv/vmx/vmx_backend.hpp`. Do not bypass rules by renaming files or adding forwarding headers.
 5. **No `VM` → `VMM` back-references**: `vm`, `vcpu`, `vmem`, `vclock`, `virq`, `bus`, and `vdev` MUST NEVER hold references to `vmm` or global singletons; upward communication uses narrow callbacks (`irq_sink`, injected host callbacks).
 6. **Zero guest OS macros in production `hvpp/`**: Production `hvpp/` source files must remain guest-OS agnostic (`SYLE_WINDOWS_GUEST`, `SYLE_LINUX_GUEST`, `SYLE_M2_WINDOWS`, `SYLE_M2_LINUX` are forbidden in source). Note that as of `8656aa87`, Windows CMake builds still inject `SYLE_WINDOWS_GUEST` via `syle_machine` (`cmake/uefi_runtime.cmake:88–96`) into `syle_hv` (`hv/CMakeLists.txt:2–4`); distinguish source-level `#include`/macro absence from build-command injection, and inspect actual per-configuration compile commands (not `-MM` alone) if eliminating build-command injection is added as a milestone target.
-7. **Scoped Exemptions**: `hvpp/docs/`, `README.md`, and legacy test fixtures under `krnl/tests/`, `hvpp/tests/`, `tests/` remain outside production include-closure rules unless explicitly retired by a milestone. Two experimental Make targets (`linux-first-exit-recovery`, `managed-guest`) remain explicitly exempted.
+7. **Scoped Exemptions**: `docs/hvpp/`, `docs/README.md`, and legacy test fixtures under `krnl/tests/`, `hvpp/tests/`, `tests/` remain outside production include-closure rules unless explicitly retired by a milestone. Two experimental Make targets (`linux-first-exit-recovery`, `managed-guest`) remain explicitly exempted.
 
 ## 3. Freestanding C++20 & Resource Lifecycle Invariants
 
@@ -64,7 +64,7 @@ krnl/hv_host_* ──▶ hvpp/mach/ ──▶ hvpp/vmm ──▶ hvpp/vm/ ──
 - **Two-Phase I/O Transactions**:
   - Production I/O paths (`hvpp/vm/vcpu/vcpu.cpp`, `hvpp/vm/bus.{hpp,cpp}`, `hvpp/vm/devices/dev_ops.hpp`, `hvpp/vm/devices/fw_devs.cpp`, `krnl/hv_host_devs.cpp`) enforce three-state `io_status` (`ok`, `rejected`, `fault`) with fail-closed legacy `bool` -> `fault`: live UART (`kKernelUartOps`) uses `pio_stage`/`pio_commit` (`stage -> _hw->set_regs -> publish`); `virtio_blk`/`pci_cfg`/`fw_cfg`/`display` and `fw_devs.cpp` use `pio_tx`/`mmio_tx`; initial `_hw->set_regs` failures on string PIO (`count != 0` and `count == 0`) and zero-count MMIO (`REP STOS`/`MOVS`) latch `mark_faulted()`; `MOVS` pre-validates destination GVA via `prepare_write_gva`.
 - **Refactoring Discipline**:
-  - Document the verified file ownership/retirement table in `hvpp/docs/` before moving code.
+  - Document the verified file ownership/retirement table in `docs/hvpp/` before moving code.
   - For lifecycle/rollback changes, self-audit the entire `fail -> quarantine -> out-of-order retry -> full-capacity re-create` chain and add a focused ASan/UBSan fault-injection test before review.
   - Land changes at clean milestones rather than accumulating 30+ chained incremental patches; validate handoffs against the remote baseline's derived tree hash.
 
@@ -72,7 +72,7 @@ krnl/hv_host_* ──▶ hvpp/mach/ ──▶ hvpp/vmm ──▶ hvpp/vm/ ──
 
 Always report the three evidence tiers separately and never overclaim untested tiers:
 
-1. **Structural & Freestanding Evidence** (applies to `hvpp/` and `krnl/hv_host_*.cpp`; excludes `hvpp/docs/`):
+1. **Structural & Freestanding Evidence** (applies to `hvpp/` and `krnl/hv_host_*.cpp`; excludes `docs/hvpp/`):
    - `git diff --check`
    - `sh hv/tests/arch_closure.sh` (retired-path ban including 25 M1-retired dead VM files, upward-include ban in `hvpp/hv/`, transitive `-MM` reverse-dep ban on `mach/{mach,umach}.cpp`, 4 non-VMX `krnl/hv_host_*.cpp` TUs, all **26 VM production TUs** from `hvpp/CMakeLists.txt`, and all **18 frozen VM headers** with `hv/{vmx,svm,native}/`, `hvpp/vmm`, `hvpp/mach/`, and `krnl/` banned; separate upper-layer forward-compile checks on `krnl/hv_host_runtime.hpp`, frozen C11/C++20 VM headers, and `krnl/host-tests/pit0.c`; plus freestanding `-O2` compile across all **26 VM production TUs** and core `hv`/`vmm`/`support`/`mach` TUs with zero static constructors/runtime helpers).
    - `-DSYLE_KERNEL` compile at `-O1` and `-O2` + `ld -r` across kernel-linked TUs.
