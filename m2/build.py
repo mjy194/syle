@@ -16,6 +16,7 @@ p.add_argument('--vcpus',type=int,choices=range(1,129),metavar='1..128',help='L1
 p.add_argument('--runtime-vcpus',action='store_true',
                help='enable runtime L1 vCPU selection up to 128')
 p.add_argument('--kernel-debug',action='store_true',help='enable the native Syle COM1 debugger')
+p.add_argument('--perf',action='store_true',help='collect per-vCPU VMX and host timings')
 p.add_argument('--nested',action='store_true',help='enable the guest VMX initialization profile')
 p.add_argument('--host-cpus',type=int,choices=range(1,129),metavar='1..128',
                help='default QEMU host topology')
@@ -95,6 +96,7 @@ settings = {
     'BUILD_TESTING': 'OFF',
     'SYLE_EFI_TESTS': 'OFF',
     'SYLE_UEFI_RUNTIME': 'ON',
+    'SYLE_PERF': 'ON' if a.perf else 'OFF',
     'SYLE_SOURCE_DIR': src,
     'EFI_PREFIX': Path(a.efi_prefix).resolve(),
     'OVMF_CODE': Path(a.ovmf_code).resolve(),

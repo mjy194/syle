@@ -4105,6 +4105,15 @@ int main() {
             tr.session = &sess[0];
             sess[0].ops = ops[0];
             tr.run_ctx = &fctx;
+#ifdef SYLE_PERF
+            static unsigned observed = 0;
+            tr.observe_entry = [](void *, uint32_t cpu, syle::entry_phase phase, uint32_t code) noexcept {
+                using enum syle::entry_phase;
+                constexpr syle::entry_phase expected[]{before, after, before, after, confirmed_exit};
+                assert(cpu == 0 && observed < 5 && expected[observed++] == phase);
+                assert(code == (phase == confirmed_exit ? 12u : 0u));
+            };
+#endif
             tr.enter = [](void *) noexcept -> bool {
                 return true;
             };
@@ -4152,6 +4161,9 @@ int main() {
             syle::hv_exit ex{};
             assert(l2_cpu.run(ex) == syle::hv_status::ok);
             assert(ex.raw_reason == UINT32_C(0x80000021));
+#ifdef SYLE_PERF
+            assert(observed == 2);
+#endif
             syle::hv_gprs cap_g{};
             syle::hv_sregs cap_s{};
             assert(l2_cpu.get_nested_l2_state(cap_g, cap_s) != syle::hv_status::ok);
@@ -4160,6 +4172,9 @@ int main() {
             assert(l2_cpu.enter_nested_l2(0x800000ull, l2_vmcs_pa, false, 0u) == syle::hv_status::ok);
             assert(l2_cpu.run(ex) == syle::hv_status::ok);
             assert(ex.raw_reason == 12u);
+#ifdef SYLE_PERF
+            assert(observed == 5);
+#endif
             assert(l2_cpu.get_nested_l2_state(cap_g, cap_s) == syle::hv_status::ok);
             assert(cap_g.rip == 0x500123ull);
             assert(l2_cpu.drain_nested_l2() == syle::hv_status::ok);

@@ -886,9 +886,37 @@ unavailable MSR; they do not establish how the driver chooses to access it.
 
 页表命令可在受管 VM 失败或嵌套退出断点使用。参数以十六进制输入，根表参数取 CR3 或 EPTP 的页基址（去掉低 12 位标志）。例如在上述 v4 蓝屏记录对应的现场，`pt 1ae000 ffff9502c2dfd000` 可查 Windows 为 EPT 根表分配的虚拟页；再以得到的 L1 GPA 为根，对内层物理地址 `1000` 执行 `ept`。每一级会显示原始表项，即使后续表项缺失也能看到中断位置。结果是逐项读取的结构观测，不模拟硬件权限检查，也不冻结其他 vCPU。
 
-### Windows 启动性能日志
+### VMX 运行时性能统计
 
-在 Windows host-parallel 配置中，Syle 从启动宿主 CPU 开始记录时间。裸机使用 xHCI 启动盘时，记录进入 ESP 的 `syle/boot.log`。KVM 测试可以读取宿主串口日志。回到 Linux 后运行：
+运行以下命令采集开发版 Windows 虚拟机的串口日志。`--perf` 自动重新构建，支持同时指定 `--nested`。其他配置可在 `m2/build.py` 加 `--perf`，或在 UEFI runtime 的 CMake 配置中加 `-DSYLE_PERF=ON`。默认关闭详细计时，保留原有 `PERF ms=` 和 `PERF(PAR)` 日志。
+
+```sh
+./dev.sh --perf 2>&1 | tee perf.log
+python3 tools/vm_perf.py perf.log
+python3 tools/vm_perf.py perf.log --json > perf.json
+```
+
+每个 VM 单独计时。BSP 在同一批 VM 的所有 worker 和内部 vCPU 轮次结束后，以共同的截止时间检查约 5 秒的窗口，并按槽位依次输出。Guest 自行关机时保留刷盘结束时间，等整批执行完成后再输出。若等待超时，BSP 会等到确认所有 worker 退出后再发布。管理端停止或销毁时也会输出剩余窗口。
+
+`PERF.WINDOW` 标记槽位、创建代次、起点、墙钟时长和 TSC 频率，随后是 `PERF.HOST`、每个 vCPU 一行 `PERF.CPU` 和 `PERF.END`。解析器也接受包含这些记录的 `SYLELOG1`，遇到损坏或不完整窗口会提示并跳过。新开关不启用 ESP 自动持久化。配置主机测试后可运行 `ctest --test-dir <构建目录> -L performance --output-on-failure` 验证窗口发布、解析和 VMX 入口观测。
+
+| 指标 | 计时范围 |
+|---|---|
+| `prepare_ms` | 本核进入 `run_cpu` 或 `run_in_round` 到调用 VMX `session::enter`，含准入、定时器、中断准备和切换前状态保存 |
+| `guest+switch_ms` | VMX `session::enter` 整段，含 Guest、软硬件进出切换以及外层调度造成的停顿 |
+| `post_ms` | VMX 返回到本核执行调用结束，含状态恢复、退出解码及同步设备处理，扣除 `relock_ms` |
+| `relock_ms` | 并行执行退出后重新获取协调锁的耗时 |
+| `acquire_ms` | 并行循环开始时获取协调锁的耗时，也包括未调度成功的循环 |
+
+`share` 是 Guest 加切换时间在前四项之和中的占比。仅统计已确认发生 VM Exit 的有效执行步。`skipped` 包括未进入、VM Entry 失败或无法确认退出原因的调用，耗时见 JSON 的 `skipped_ms`。`invalid` 是时序异常的样本数。`wall_ns` 包含管理循环和空闲间隔，各 vCPU 可以重叠，不能把各核耗时之和解释为墙钟时间。
+
+退出表按 `post_ms` 降序排列。`xN` 使用 Intel VMX 基本退出号，`x80` 汇总 80 及以上编号。LAPIC、IOAPIC、HPET 仅细分有有效 GPA 的 EPT violation。每项三元组为次数、累计 TSC ticks、最大 ticks。宿主表中 `dispatch` 和 `join` 是提交与等待 AP 的调用耗时，`remote` 包含整个远程单步。`poll` 是固件设备轮询，`display` 是 RAMFB 提交，`shootdown` 是广播 INVEPT 调用。VirtIO 的 `notify` 可包含 Guest 内存搬运 `memory` 和后端 `read/write/flush`，批量传输算一次调用。宿主各项可能彼此嵌套，也可能包含在退出处理中，不能相加。
+
+详细计时使用带 LFENCE 的 RDTSC，沿用宿主检测的频率。CPUID 缺少校准信息时可能使用基频或 2 GHz 回退值。串口同步输出和打点本身会影响负载，`log_ms` 估算本窗口报告的输出耗时。比较优化前后请使用相同配置、负载和日志通道。运行 `sh krnl/tests/vm_perf.sh` 可用合成时序验证统计和解码，`CXX='g++ -DSYLE_PERF' sh hv/tests/hv_core_design.sh` 验证模拟 VMX 入口。
+
+### Windows 启动性能日志（历史格式）
+
+以下说明适用于已接入启动采样的历史 Windows host-parallel 构建。若保存的 ESP 或串口日志有 `PERF.BOOT` 和 `PERF.SAMPLE`，可以使用旧解析器。当前 `--perf` 输出使用上面的 `vm_perf.py`。
 
 ```sh
 python3 tools/boot_perf.py /run/media/$USER/SYLE-ESP/syle/boot.log

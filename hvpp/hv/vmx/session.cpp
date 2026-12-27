@@ -736,7 +736,8 @@ namespace syle::vmx {
 
     }  // namespace
 
-    hv_status session::open_native(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept {
+    hv_status session::open_native(uint32_t pcpu_id, const vmx_memory_ops &mem_ops,
+                                   [[maybe_unused]] entry_observer observer) noexcept {
         if (at(pcpu_id) != this)
             return hv_status::invalid_arg;
         if (_held || registered(static_cast<int32_t>(pcpu_id)))
@@ -771,6 +772,9 @@ namespace syle::vmx {
         tr.enter = nullptr;
         tr.xstate_cap_mask = kHvXstateCapXcr0 | kHvXstateCapFxsave;
         tr.enter_native = &hw_enter_native;
+#ifdef SYLE_PERF
+        tr.observe_entry = observer;
+#endif
         tr.current_vmcs = &hw_current_vmcs;
         tr.switch_vmcs = &hw_switch_vmcs;
         tr.invvpid = &hw_invvpid;
@@ -832,11 +836,12 @@ namespace syle::vmx {
         return hw_invept(nullptr, eptp);
     }
 
-    hv_status backend::open_native_pcpu(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept {
+    hv_status backend::open_native_pcpu(uint32_t pcpu_id, const vmx_memory_ops &mem_ops,
+                                        entry_observer observer) noexcept {
         auto *np = session::at(pcpu_id);
         if (!np)
             return hv_status::invalid_arg;
-        return np->native_active() ? hv_status::ok : np->open_native(pcpu_id, mem_ops);
+        return np->native_active() ? hv_status::ok : np->open_native(pcpu_id, mem_ops, observer);
     }
 
     hv_status backend::close_native_pcpu(uint32_t pcpu_id) noexcept {

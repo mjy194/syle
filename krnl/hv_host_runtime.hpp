@@ -27,6 +27,9 @@ namespace syle::mach::detail_rt {
 }
 
 #ifdef SYLE_KERNEL
+#ifdef SYLE_PERF
+#include "hv_host_perf.hpp"
+#endif
 #include "../hvpp/vm/devices/pc_firmware.hpp"
 #include "../include/syle/host_dma.h"
 #include "../hvpp/vm/devices/acpi_tables.h"
@@ -59,6 +62,11 @@ namespace syle::mach::detail_rt {
     constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
     constexpr size_t kMaxEptPages = static_cast<size_t>(kGuestMemoryMib / 2u) + 512u;
     constexpr uint32_t kMaxRuntimeVcpus = SYLE_GUEST_MAX_VCPUS;
+    inline constexpr unsigned kMachineCount = 3;
+#ifdef SYLE_PERF
+    // Keep all slots in .bss even though the primary runtime has nonzero initializers.
+    alignas(64) inline constinit perf::window<kMaxRuntimeVcpus> perf_windows[kMachineCount]{};
+#endif
     constexpr uint32_t kMaxHostPcpus = HOST_AP_LIMIT + 1u;
     constexpr uint64_t kFallbackTscKhz = UINT64_C(2000000);
 
@@ -259,6 +267,9 @@ namespace syle::mach::detail_rt {
             uint64_t vcpu_steps[kMaxRuntimeVcpus]{};
         };
         perf_counters perf{};
+#ifdef SYLE_PERF
+        auto &timings() noexcept { return perf_windows[index]; }
+#endif
         uint64_t generation{};
         uint64_t pages_baseline{};
         bool pages_baseline_valid{};
@@ -267,7 +278,6 @@ namespace syle::mach::detail_rt {
 
     // The primary owns physical I/O. AP handles and topology are host-wide.
     extern umach_kernel_runtime g_rt;
-    inline constexpr unsigned kMachineCount = 3;
     umach_kernel_runtime &runtime() noexcept;
 
     /* ---- krnl/hv_host_smp.cpp ---- */
@@ -345,6 +355,9 @@ namespace syle::mach::detail_rt {
     const dev_ops &krnl_display_ops() noexcept;
     const dev_ops &krnl_fwcfg_ops() noexcept;
     struct vro_io krnl_vrt_io_ops() noexcept;
+#ifdef SYLE_PERF
+    void time_block_ops(umach_kernel_runtime &, vro_block_ops &) noexcept;
+#endif
     bool build_minimal_smp_fwcfg(uint32_t vcpus) noexcept;
     void krnl_display_present_ramfb() noexcept;
     void krnl_display_clear_host() noexcept;

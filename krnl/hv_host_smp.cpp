@@ -229,13 +229,21 @@ namespace syle::mach::detail_rt {
         }
 
         exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept {
-            auto *g_vmm = runtime().manager;
-            if (!g_vmm)
+            auto &rt = runtime();
+            auto *g_vmm = rt.manager;
+            if (!g_vmm || vcpu_id >= kMaxRuntimeVcpus)
                 return exit_act::fault;
+#ifdef SYLE_PERF
+            auto &timing = rt.timings().cpus[vcpu_id];
+            timing.begin(perf::stamp());
+#endif
             const auto result = g_vmm->run_cpu(vcpu_id, pcpu_id, exit);
-        if (result.source_cpu != vcpu_id)
-            return exit_act::fault;
-        exit_act act = result.action;
+#ifdef SYLE_PERF
+            timing.finish(perf::stamp(), exit);
+#endif
+            if (result.source_cpu != vcpu_id)
+                return exit_act::fault;
+            exit_act act = result.action;
 #ifdef SYLE_NESTED_VMX
             krnl_nested_recover_entry_fault(vcpu_id, exit, act);
 #endif
@@ -253,6 +261,10 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_broadcast_invept(void *ctx, uint16_t, uint64_t eptp) noexcept {
+#ifdef SYLE_PERF
+            auto *owner = static_cast<umach_kernel_runtime *>(ctx);
+            perf::shared_timer measure{owner && owner->timings().start_ns ? &owner->timings().services.shootdown : nullptr};
+#endif
             const uint32_t self = krnl_current_pcpu(ctx);
             if (self >= krnl_pcpu_count(ctx))
                 return false;
@@ -337,8 +349,14 @@ namespace syle::mach::detail_rt {
             &hctx,
             [](void *) noexcept { krnl_coord_unlock(); },
             [](void *raw) noexcept {
+#ifdef SYLE_PERF
+                const auto start = perf::stamp();
+#endif
                 krnl_coord_lock();
                 auto &ctx = *static_cast<hook_ctx *>(raw);
+#ifdef SYLE_PERF
+                ctx.rt.timings().cpus[ctx.vcpu_id].current.relock = perf::stamp() - start;
+#endif
                 ctx.rt.current_step_vcpu = ctx.vcpu_id;
             },
         };
@@ -347,7 +365,14 @@ namespace syle::mach::detail_rt {
             const uint64_t now_ns = krnl_host_now_ns(nullptr);
             if (now_ns >= deadline_ns || __atomic_load_n(&rt.par_stop, __ATOMIC_ACQUIRE) != 0u)
                 break;
+#ifdef SYLE_PERF
+            auto &timing = rt.timings().cpus[vcpu_id];
+            const auto lock_start = perf::stamp();
+#endif
             krnl_coord_lock();
+#ifdef SYLE_PERF
+            timing.acquire.add(perf::stamp() - lock_start);
+#endif
             if (__atomic_load_n(&rt.par_stop, __ATOMIC_ACQUIRE) != 0u) {
                 krnl_coord_unlock();
                 break;
@@ -355,6 +380,9 @@ namespace syle::mach::detail_rt {
             if (rt.pc_fw_registered &&
                 (vcpu_id == 0u || now_ns >= rt.par_last_poll_ns + UINT64_C(50000))) {
                 rt.par_last_poll_ns = now_ns;
+#ifdef SYLE_PERF
+                perf::timer measure{rt.timings().services.poll};
+#endif
                 if (auto *bsp = g_vmm->cpu(0u); bsp && bsp->apic()) {
                     for (uint32_t e = rt.pc_fw.take_eoi_count(); e > 0u; --e)
                         bsp->apic()->eoi();
@@ -379,7 +407,13 @@ namespace syle::mach::detail_rt {
             rt.pending_pio[vcpu_id] = {};
             hv_exit step_exit{};
             const uint64_t t0 = krnl_host_now_ns(nullptr);
+#ifdef SYLE_PERF
+            timing.begin(perf::stamp());
+#endif
             const auto result = g_vmm->guest_vm().run_in_round(round, vcpu_id, pcpu_id, step_exit, hooks);
+#ifdef SYLE_PERF
+            timing.finish(perf::stamp(), step_exit);
+#endif
             const uint64_t t1 = krnl_host_now_ns(nullptr);
             const bool step_retired = (result.source_cpu == vcpu_id);
             exit_act act = step_retired ? result.action : exit_act::fault;

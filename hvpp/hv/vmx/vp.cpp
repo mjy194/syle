@@ -2206,7 +2206,14 @@ namespace syle {
             session::exit_fields fields{};
             uint32_t valid_fields = 0;
             {
+#ifdef SYLE_PERF
+                const auto observe = slot->transport.observe_entry;
+                if (observe) observe(cpu.smp.ctx, cpu.vcpu_id, entry_phase::before, 0);
+#endif
                 const auto entry = slot->enter(current, cpu.native_ctx, use_override ? enter_override : nullptr);
+#ifdef SYLE_PERF
+                if (observe) observe(cpu.smp.ctx, cpu.vcpu_id, entry_phase::after, 0);
+#endif
                 if (entry != session::entry_ret::returned) {
                     const auto failure = state.abort();
                     out_exit = {};
@@ -2228,6 +2235,10 @@ namespace syle {
                 if (exit == session::exit_ret::read_fault)
                     return hv_status::hw_fault;
                 const bool vmentry_failed = exit == session::exit_ret::entry_failure;
+#ifdef SYLE_PERF
+                if (observe && !vmentry_failed)
+                    observe(cpu.smp.ctx, cpu.vcpu_id, entry_phase::confirmed_exit, raw_reason & 0xffffu);
+#endif
                 // A completed hardware entry and a fresh exit reason with
                 // VM-entry failure clear are the proof. Commit before a local
                 // EPT02 refill or any later exit processing can hide this turn.

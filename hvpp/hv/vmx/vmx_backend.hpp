@@ -37,7 +37,8 @@ namespace syle {
 
                 /* Native pCPU lifecycle & entry-context helpers for machine assembly. */
                 static constexpr size_t kNativeEntryCtxBytes = 256u;
-                static hv_status open_native_pcpu(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept;
+                static hv_status open_native_pcpu(uint32_t pcpu_id, const vmx_memory_ops &mem_ops,
+                                                  entry_observer observer = nullptr) noexcept;
                 static hv_status close_native_pcpu(uint32_t pcpu_id) noexcept;
                 static bool native_pcpu_active(uint32_t pcpu_id) noexcept;
                 static bool invept_native_pcpu(uint32_t pcpu_id, uint64_t eptp) noexcept;

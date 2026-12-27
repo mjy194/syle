@@ -9,15 +9,17 @@ persist=false
 nested=false
 debug_options=()
 native_debug=false
+perf=false
 rebuild=false
 for option in "$@"; do
   case "$option" in
     --persist) persist=true ;;
     --rebuild) rebuild=true ;;
+    --perf) perf=true; rebuild=true ;;
     --debug) native_debug=true ;;
     --gdb) debug_options=(--debug) ;;
     --nested) nested=true ;;
-    *) echo '用法: ./dev.sh [--persist] [--nested] [--rebuild] [--debug | --gdb]' >&2; exit 2 ;;
+    *) echo '用法: ./dev.sh [--persist] [--nested] [--rebuild] [--perf] [--debug | --gdb]' >&2; exit 2 ;;
   esac
 done
 if "$native_debug" && (( ${#debug_options[@]} )); then
@@ -68,6 +70,7 @@ if "$native_debug" || "$rebuild"; then
   profile=()
   if "$nested"; then profile+=(--nested); fi
   if "$native_debug"; then profile+=(--kernel-debug); fi
+  if "$perf"; then profile+=(--perf); fi
   python3 m2/build.py "$build" "$inputs/deps/usr" "$inputs/code.fd" "$inputs/vars.fd" \
     --windows --memory-mib 4096 --vcpus 4 --host-parallel "${profile[@]}"
   if "$native_debug"; then

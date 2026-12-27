@@ -78,16 +78,54 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_vro_read(void *ctx, uint64_t gpa, void *out, size_t size) noexcept {
+#ifdef SYLE_PERF
+            perf::timer measure{runtime().timings().services.memory};
+#endif
             return ctx == &runtime() && krnl_guest_gpa_rw(gpa, out, size, false);
         }
 
         bool krnl_vro_write(void *ctx, uint64_t gpa, const void *in, size_t size) noexcept {
+#ifdef SYLE_PERF
+            perf::timer measure{runtime().timings().services.memory};
+#endif
             return ctx == &runtime() && krnl_guest_gpa_rw(gpa, const_cast<void *>(in), size, true);
         }
 
         void krnl_vro_release(void *) noexcept {
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
         }
+
+#ifdef SYLE_PERF
+        // Only wrap the guest-facing adapter. Keep the host binding and its
+        // original callback context intact through flush and release.
+        void time_block_ops(umach_kernel_runtime &rt, vro_block_ops &ops) noexcept {
+            ops.ctx = &rt;
+            ops.read = [](void *ctx, uint64_t lba, uint8_t *out) {
+                auto &r = *static_cast<umach_kernel_runtime *>(ctx);
+                perf::timer measure{r.timings().services.read};
+                auto &s = r.boot_store.store;
+                return s.read(s.ctx, lba, out);
+            };
+            ops.write = [](void *ctx, uint64_t lba, const uint8_t *in) {
+                auto &r = *static_cast<umach_kernel_runtime *>(ctx);
+                perf::timer measure{r.timings().services.write};
+                auto &s = r.boot_store.store;
+                return s.write(s.ctx, lba, in);
+            };
+            ops.flush = [](void *ctx) {
+                auto &r = *static_cast<umach_kernel_runtime *>(ctx);
+                perf::timer measure{r.timings().services.flush};
+                auto &s = r.boot_store.store;
+                return s.flush(s.ctx);
+            };
+            if (ops.batch_transfer) ops.batch_transfer = [](void *ctx, bool write, uint64_t lba, unsigned n, uint8_t *buf) {
+                auto &r = *static_cast<umach_kernel_runtime *>(ctx);
+                perf::timer measure{write ? r.timings().services.write : r.timings().services.read};
+                auto &s = r.boot_store.store;
+                return s.batch->transfer(s.ctx, write, lba, n, buf);
+            };
+        }
+#endif
 
         io_status krnl_virtio_blk_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
             auto &rt = runtime();
@@ -98,7 +136,14 @@ namespace syle::mach::detail_rt {
             const bool is_notify = write && (port == static_cast<uint16_t>(rt.virtio_pio_base + 16u));
             const uint64_t t0 = is_notify ? krnl_host_now_ns(nullptr) : 0u;
             uint32_t v = static_cast<uint32_t>(val);
-            if (!vrt_io(&rt.virtio_disk, port, width, write, &v))
+#ifdef SYLE_PERF
+            const auto begin = is_notify ? perf::stamp() : 0;
+#endif
+            const bool ok = vrt_io(&rt.virtio_disk, port, width, write, &v);
+#ifdef SYLE_PERF
+            if (is_notify) rt.timings().services.notify.add(perf::stamp() - begin);
+#endif
+            if (!ok)
                 return io_status::fault;
             if (!write && port == rt.virtio_pio_base + 19u && (v & 1u))
                 ++rt.perf.disk_isr_acks;
@@ -545,6 +590,9 @@ namespace syle::mach::detail_rt {
             auto &rt = runtime();
             if (rt.index != 0u || !rt.ramfb_active || !rt.display_bound || rt.framebuffer.valid != 1u || !rt.framebuffer.base)
                 return;
+#ifdef SYLE_PERF
+            perf::timer measure{rt.timings().services.display};
+#endif
             const uint32_t w =
                 (rt.ramfb_width < rt.framebuffer.width) ? rt.ramfb_width : rt.framebuffer.width;
             const uint32_t h =

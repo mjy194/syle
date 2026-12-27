@@ -1,5 +1,6 @@
 #pragma once
 #include <hv/hv_types.hpp>
+#include "../entry_observer.hpp"
 
 #include "hw/vmx_ctx.hpp"
 
@@ -49,6 +50,9 @@ namespace syle::vmx {
                     bool (*write_msr)(void *ctx, uint32_t msr, uint64_t val) noexcept {};
                     bool (*rebind_native_fault)(void *native_ctx, uint32_t pcpu_id) noexcept {};
                     bool (*invvpid)(void *ctx, uint16_t vpid, bool all) noexcept {};
+#ifdef SYLE_PERF
+                    entry_observer observe_entry{};
+#endif
             };
 
             [[nodiscard]] static session *at(uint32_t pcpu_id) noexcept;
@@ -74,7 +78,8 @@ namespace syle::vmx {
             hv_status disable() noexcept;
             hv_status open_registered(const transport_ops &) noexcept;
             hv_status close_registered() noexcept;
-            [[nodiscard]] hv_status open_native(uint32_t pcpu_id, const vmx_memory_ops &mem_ops) noexcept;
+            [[nodiscard]] hv_status open_native(uint32_t pcpu_id, const vmx_memory_ops &mem_ops,
+                                                entry_observer observer = nullptr) noexcept;
             [[nodiscard]] hv_status close_native() noexcept;
             [[nodiscard]] bool invept(uint64_t eptp) const noexcept;
 

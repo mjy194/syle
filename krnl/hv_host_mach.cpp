@@ -96,7 +96,15 @@ namespace syle::mach {
         }
 
         bool krnl_hv_pcpu_open(uint32_t pcpu_id) noexcept {
-            return syle::vmx::backend::open_native_pcpu(pcpu_id, kKernelVmxMemoryOps) == hv_status::ok;
+            entry_observer observer = nullptr;
+#ifdef SYLE_PERF
+            observer = [](void *ctx, uint32_t id, entry_phase phase, uint32_t code) noexcept {
+                if (!ctx || id >= kMaxRuntimeVcpus) return;
+                auto &owner = *static_cast<umach_kernel_runtime *>(ctx);
+                owner.timings().cpus[id].mark(phase, code, phase == entry_phase::confirmed_exit ? 0 : perf::stamp());
+            };
+#endif
+            return syle::vmx::backend::open_native_pcpu(pcpu_id, kKernelVmxMemoryOps, observer) == hv_status::ok;
         }
 
         bool krnl_hv_pcpu_close(uint32_t pcpu_id) noexcept {
@@ -140,6 +148,9 @@ namespace syle::mach {
                             detail_rt::krnl_kick_pcpu,
                             detail_rt::krnl_call_on_pcpu,
                             detail_rt::krnl_is_call_retired};
+#ifdef SYLE_PERF
+                hops.smp.ctx = &rt;
+#endif
                 hops.has_iommu = !rt.index && detail_rt::krnl_host_has_iommu();
                 if (rt.manager->init_hv_backend<syle::vmx::backend>(hops) != hv_status::ok)
                     return false;
@@ -242,12 +253,24 @@ namespace syle::mach {
             });
         }
 
+#ifdef SYLE_PERF
+        void finish_timings(detail_rt::umach_kernel_runtime &rt) noexcept;
+
+        bool publish_joined_timings(unsigned mask) noexcept {
+            return detail_rt::perf::publish_wave(detail_rt::machines, rounds, mask,
+                detail_rt::krnl_host_now_ns(nullptr), detail_rt::krnl_host_tsc_khz(nullptr));
+        }
+#endif
+
         bool krnl_bridge_release_all(void *) noexcept {
             auto &rt = detail_rt::runtime();
             if (!rt.manager)
                 return true;
             if (!drain_steps())
                 return false;
+#ifdef SYLE_PERF
+            finish_timings(rt);
+#endif
             /* hv-design.md §5.1 strict phase boundaries:
              * Phase 1: quiesce & revoke PCI/DMA (must fully clear before touching vCPUs/slat). */
             if (!rt.index && !detail_rt::krnl_revoke_guest_pci_devices(1u))
@@ -451,6 +474,9 @@ namespace syle::mach {
             rt.pages_baseline = krnl::mem::ref().allocated();
             rt.pages_baseline_valid = true;
             ++rt.generation;
+#ifdef SYLE_PERF
+            rt.timings().reset(vcpus);
+#endif
             if (!ensure_stage2_attached())
                 return false;
             auto *mem = rt.manager->memory();
@@ -673,7 +699,7 @@ namespace syle::mach {
             bool virtio_ready = false;
             if (rt.boot_store.store.sectors > 0u && rt.boot_store.store.read && rt.boot_store.store.write &&
                 rt.boot_store.store.flush) {
-                const struct vro_block_ops blk_ops = {
+                struct vro_block_ops blk_ops = {
                     rt.boot_store.store.ctx,
                     rt.boot_store.store.sectors,
                     rt.boot_store.store.read,
@@ -683,6 +709,9 @@ namespace syle::mach {
                     rt.boot_store.store.batch ? rt.boot_store.store.batch->transfer : nullptr,
                     rt.boot_store.store.batch ? rt.boot_store.store.batch->bytes : nullptr,
                 };
+#ifdef SYLE_PERF
+                detail_rt::time_block_ops(rt, blk_ops);
+#endif
                 if (!vrt_init_rw(&rt.virtio_disk, detail_rt::krnl_vrt_io_ops(), blk_ops)) {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
@@ -871,7 +900,11 @@ namespace syle::mach {
                 }
             }
             const auto &store = rt.boot_store.store;
-            return disk_ok && (!store.flush || store.flush(store.ctx));
+            const auto ok = disk_ok && (!store.flush || store.flush(store.ctx));
+#ifdef SYLE_PERF
+            finish_timings(rt);
+#endif
+            return ok;
         }
 
         constinit umach::bridge bridges[detail_rt::kMachineCount]{};
@@ -990,6 +1023,9 @@ namespace syle::mach {
             if (!probe::begin()) return 1;
 #endif
             const uint64_t batch_start_ns = detail_rt::krnl_host_now_ns(nullptr);
+#ifdef SYLE_PERF
+            if (!rt.timings().start_ns) rt.timings().start_ns = batch_start_ns;
+#endif
             bool has_burst_cpu = false;
             uint32_t burst_cpu = 0u;
             unsigned burst_steps = 0u;
@@ -997,6 +1033,9 @@ namespace syle::mach {
             for (unsigned batch_iter = 0u; batch_iter < 256u; ++batch_iter) {
                 if (!rt.index) detail_rt::krnl_pt_deliver_pending_irqs();
                 if (rt.pc_fw_registered) {
+#ifdef SYLE_PERF
+                    detail_rt::perf::timer measure{rt.timings().services.poll};
+#endif
                     if (auto *bsp = rt.manager->cpu(0u); bsp && bsp->apic()) {
                         for (uint32_t e = rt.pc_fw.take_eoi_count(); e > 0u; --e)
                             bsp->apic()->eoi();
@@ -1085,6 +1124,9 @@ namespace syle::mach {
                                 for (uint32_t id = 1u; id < rt.vcpu_count && id < detail_rt::kMaxRuntimeVcpus; ++id) {
                                     if ((run_mask & (UINT32_C(1) << id)) == 0u)
                                         continue;
+#ifdef SYLE_PERF
+                                    detail_rt::perf::timer dispatch{rt.timings().services.dispatch};
+#endif
                                     if (detail_rt::krnl_launch_ap_round_step(base + id, id, round, round_deadline)) {
                                         launched_mask |= (UINT32_C(1) << id);
                                     } else {
@@ -1101,6 +1143,9 @@ namespace syle::mach {
                                 for (uint32_t id = 1u; id < rt.vcpu_count && id < detail_rt::kMaxRuntimeVcpus; ++id) {
                                     if ((launched_mask & (UINT32_C(1) << id)) == 0u)
                                         continue;
+#ifdef SYLE_PERF
+                                    detail_rt::perf::timer join{rt.timings().services.join};
+#endif
                                     const auto st = detail_rt::krnl_join_ap_round_step(base + id, par_exits[id], par_acts[id],
                                                                                        par_dts[id]);
                                     if (st == smp_call_status::ok) {
@@ -1317,6 +1362,9 @@ namespace syle::mach {
                         } else {
                             auto &work = rounds[rt.index];
                             if (!work.borrow()) return 1;
+#ifdef SYLE_PERF
+                            detail_rt::perf::timer remote{rt.timings().services.remote};
+#endif
                             const auto st = detail_rt::krnl_call_ap_step(target_pcpu, chosen, exit, act);
                             if (st != smp_call_status::timed_out_unconfirmed) work.joined();
                             if (st == smp_call_status::ok) {
@@ -1716,6 +1764,9 @@ namespace syle::mach {
                         rounds[rt->index].joined();
                         rt->running = false;
                     }
+#ifdef SYLE_PERF
+                    if (!publish_joined_timings((1u << cpu_pool::slots) - 1u)) return false;
+#endif
                 }
                 self.pending = false;
                 return true;
@@ -1787,6 +1838,9 @@ namespace syle::mach {
                         else joined = false;
                     }
                     if (!joined) return false;
+#ifdef SYLE_PERF
+                    if (!publish_joined_timings(wave)) return false;
+#endif
                     for (unsigned i = 0; i < cpu_pool::slots; ++i) {
                         if (!(wave & (1u << i))) continue;
                         if (detail_rt::machines[i]->running || rounds[i].pending()) return false;
@@ -1808,6 +1862,16 @@ namespace syle::mach {
             }
         };
         constinit runtime_executor executor{};
+
+#ifdef SYLE_PERF
+        void finish_timings(detail_rt::umach_kernel_runtime &rt) noexcept {
+            rt.timings().close_at(detail_rt::krnl_host_now_ns(nullptr), true);
+            // pending stays true from before submission until every job joins.
+            // Outside dispatch, the BSP management guard has already drained workers.
+            if (!executor.pending)
+                rt.timings().publish(rt.index, rt.generation, rt.vcpu_count, detail_rt::krnl_host_tsc_khz(nullptr));
+        }
+#endif
 
         int umach_acquire(void *) {
 #ifdef SYLE_KERNEL

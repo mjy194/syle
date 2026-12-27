@@ -54,6 +54,9 @@ set_tests_properties(host.cpu_pool host.virtio_irq host.uart_model PROPERTIES FI
 
 syle_host_test(arch_closure "architecture;hv;vm" sh hv/tests/arch_closure.sh)
 syle_host_test(hv_core_design "architecture;hv" sh hv/tests/hv_core_design.sh)
+syle_host_test(vm_perf "performance;kernel" sh krnl/tests/vm_perf.sh)
+syle_host_test(hv_core_perf "performance;hv" "${CMAKE_COMMAND}" -E env
+    "CXX=${CMAKE_CXX_COMPILER} -DSYLE_PERF" sh hv/tests/hv_core_design.sh)
 syle_host_test(vmx_entry_state hv sh hv/tests/vmx_entry_state.sh)
 syle_host_test(session_sharing hv sh hv/tests/session_sharing.sh)
 syle_host_test(nested_lifetime "hv;nested" sh hv/tests/nested_lifetime.sh)
