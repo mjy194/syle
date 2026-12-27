@@ -1,6 +1,6 @@
 # Syle 系统架构
 
-[返回首页](README.md) · [构建配置](../CMakePresets.json) · [开发约束](../AGENTS.md)
+[返回首页](README.md) · [构建配置](../CMakePresets.json) · [开发约束](../AGENTS.md) · [全仓库盘点与新版架构及门禁设计方案](REPO-AUDIT-AND-ARCH-GATE-DESIGN.md)
 
 ## 一、当前所有权与调用方向
 
