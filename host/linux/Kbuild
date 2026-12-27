@@ -1,0 +1,2 @@
+obj-m := syle_host.o
+syle_host-y := main.o session.o

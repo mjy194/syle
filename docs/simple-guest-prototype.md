@@ -13,9 +13,13 @@ From the source root, with GCC/binutils and GNU-EFI available:
 ```sh
 # This workspace only; elsewhere set EFI_PREFIX for your installed GNU-EFI.
 . efi/scripts/cloud-env.sh
-make -C efi -f ../experiments/efi-make/Makefile simple-guest
-bash efi/tests/simple_guest_host.sh
+cmake --preset efi-tests
+ctest --preset efi-tests -R '^efi.simple_payload$'
 ```
+
+Only the standalone ELF is maintained. The remaining sections describe the retired whole-image prototype.
+
+## Historical verification
 
 The host test command builds both the normal and opt-in images. It does not
 start QEMU, firmware, KVM or a guest. Existing `make all` remains unchanged.

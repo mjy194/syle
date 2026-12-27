@@ -8,11 +8,14 @@ local terminal -> QEMU COM1 / host UART -> host input syscall
  -> Linux ttyS0 / shell -> guest TX queue -> manager output -> host COM1
 ```
 
-Build from `efi/`:
+Build the standalone manager from the repository root. The paired kernel below is retired.
 
 ```
-make -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-terminal.mk managed-terminal MG_INPUTS=/path/to/inputs
+cmake --preset efi-tests
+cmake --build build/efi-tests --target mgmt-guest-terminal
 ```
+
+## Historical integration
 
 Pair `krnl-managed-terminal.elf` and `mgmt-guest-terminal.elf` in a fresh isolated
 ESP, using the known fixed kernel/initramfs. The ordinary default and successful

@@ -1,4 +1,4 @@
-#include "../cpu/smp_vmx.h"
+#include "../../experiments/smp/smp_vmx.h"
 #include <assert.h>
 #include <stdio.h>
 static struct smp_vmx_caps good(void)

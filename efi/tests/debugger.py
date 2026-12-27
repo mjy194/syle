@@ -2,12 +2,14 @@
 """Prove reset-stop, relocatable symbols and source-level EFI/post-EBS breakpoints."""
 import os
 from pathlib import Path
+from build_efi import build
 import re
 import subprocess
 import time
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
+out = build('image')
 
 def stop(process):
     if process.poll() is None:
@@ -18,7 +20,7 @@ def stop(process):
             process.kill()
             process.wait()
 
-preflight = root / 'build/debug-preflight.log'
+preflight = out / 'debug-preflight.log'
 with preflight.open('w') as log:
     process = subprocess.Popen(['scripts/run.sh', 'run'], stdout=log, stderr=subprocess.STDOUT)
     try:
@@ -36,7 +38,7 @@ with preflight.open('w') as log:
     finally:
         stop(process)
 
-serial = root / 'build/debug-serial.log'
+serial = out / 'debug-serial.log'
 with serial.open('w') as log:
     process = subprocess.Popen(['scripts/run.sh', 'debug'], stdout=log, stderr=subprocess.STDOUT)
     try:
@@ -45,7 +47,7 @@ with serial.open('w') as log:
         # One-shot exact-address breakpoints avoid retaining old stops. Check
         # each actual PC before announcing a stage, rather than assuming every
         # `continue` reaches the next breakpoint (the old harness did so).
-        driver = Path('build/gdb-stage-check.py')
+        driver = out / 'gdb-stage-check.py'
         driver.write_text("""import gdb
 
 def fail(message):
@@ -65,7 +67,7 @@ def reach(symbol, marker):
 reach('efi_main', 'GDB.ENTRY_HIT')
 reach('stage0_post_ebs', 'GDB.POST_EBS_HIT')
 gdb.execute('info registers rip rsp')
-gdb.execute('add-symbol-file build/krnl.elf')
+gdb.execute('add-symbol-file esp/syle/krnl.elf')
 reach('kernel_entry', 'GDB.KERNEL_ENTRY_HIT')
 reach('kernel_runtime', 'GDB.KERNEL_STACK_HIT')
 rsp = int(gdb.parse_and_eval('$rsp'))
@@ -78,16 +80,16 @@ gdb.execute('info registers rip rsp')
 gdb.execute('detach')
 """)
         result = subprocess.run([
-            os.environ.get('GDB', 'gdb'), '-q', '-batch',
+            os.environ.get('GDB', 'gdb'), '-nx', '-q', '-batch',
             '-ex', 'set pagination off',
             '-ex', 'set confirm off',
             '-ex', 'set tcp auto-retry on',
             '-ex', 'set remotetimeout 10',
             '-ex', 'target remote 127.0.0.1:1234',
-            '-ex', f'add-symbol-file build/stage0.so -o {base}',
-            '-ex', f'source {driver}',
-        ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
-        Path('build/gdb.log').write_text(result.stdout)
+            '-ex', f'add-symbol-file stage0.so -o {base}',
+            '-ex', f'source {driver.name}',
+        ], cwd=out, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        (out / 'gdb.log').write_text(result.stdout)
         print(result.stdout)
         assert result.returncode == 0
         assert 'GDB.CHECK_FAILED' not in result.stdout

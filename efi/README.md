@@ -21,27 +21,15 @@
 
 ## 构建
 
-从项目根目录先执行 `cd efi`；下文命令均在 `syle/efi/` 下运行。
-
-项目名为 **Syle**。`stage0` 构建产物名、函数名和 `STAGE0.*` 日志标记继续表示当前启动阶段，保留以兼容调试脚本和已有验证记录。
-
-依赖：x86-64 Linux、GCC、GNU binutils、CMake、Ninja、gnu-efi；运行还需 QEMU x86、OVMF，调试需 GDB，测试需 Python 3/timeout。
-在 Debian 已有工具的机器上：
+在仓库根目录使用 CMake 3.21+、Ninja、x86-64 GNU 工具链和 GNU-EFI。运行需要 QEMU x86、OVMF、Python 3 和 timeout，调试需要 GDB。
 
 ```sh
-cmake -S . -B build/cmake -G Ninja
-cmake --build build/cmake
+cmake --preset efi-tests -DEFI_PREFIX="${EFI_PREFIX:-/usr}"
+cmake --build --preset efi-tests
+cd efi
 ```
 
-gnu-efi 在用户目录解包时：
-
-```sh
-cmake -S . -B build/cmake -G Ninja -DEFI_PREFIX=/path/to/unpacked/usr
-cmake --build build/cmake
-```
-
-生成 `build/cmake/esp/EFI/BOOT/BOOTX64.EFI` 和带 DWARF 符号的 `build/cmake/stage0.so`。
-不要用剥离后的 EFI 文件作为源码调试符号来源。
+下文命令从 `efi/` 运行。默认 ESP 为 `../build/efi-tests/esp`，调试符号在 `../build/efi-tests/stage0.so`。脚本也接受绝对路径 `SYLE_BUILD_DIR` 指向另一个诊断构建目录。
 
 ## 运行与验证
 
@@ -51,15 +39,15 @@ export OVMF_CODE=/path/to/OVMF_CODE_4M.fd
 export OVMF_VARS=/path/to/OVMF_VARS_4M.fd
 # 如非系统安装，请令 QEMU 指向能够找到动态库及固件资源的启动包装脚本：
 export QEMU=/path/to/qemu-system-x86_64
-ESP_DIR="$PWD/build/cmake/esp" scripts/run.sh run
-# 正常版本在打印 STAGE0.POST_EBS 后 HLT，手动 Ctrl-C 结束。
+scripts/run.sh run
+# 普通镜像运行管理程序后进入 idle，手动 Ctrl-C 结束。
 tests/smoke.sh
 ```
 
 测试不仅检查日志，还要求进程 exit code 为 33、关键标记按序出现且没有 ERROR。
-超时/固件启动失败/崩溃都不会被当成通过。测试日志保存在 `build/smoke.log`。
-脚本固定单 CPU、TCG、无网络；不会使用或修改宿主机虚拟化/安全设置。
-`build/vars-*.fd` 每次由只读模板复制，避免历史 UEFI 变量影响测试。
+超时/固件启动失败/崩溃都不会被当成通过。测试日志保存在 `../build/efi-tests/smoke.log`。
+默认使用单 CPU、TCG、只读 VirtIO ESP 和无网络配置，不会使用或修改宿主机虚拟化/安全设置。
+`../build/efi-tests/vars-*.fd` 每次由只读模板复制，避免历史 UEFI 变量影响测试。
 不要同时启动相同模式的两个实例，因为它们共享变量文件。
 
 ## GDB
@@ -73,7 +61,7 @@ gdb -x scripts/debug.gdb
 从串口先取得一次 `IMAGE.BASE`，调试启动使用相同固件/内存/磁盘配置，然后：
 
 ```gdb
-add-symbol-file build/stage0.so -o 0x实际装载基址
+add-symbol-file ../build/efi-tests/stage0.so -o 0x实际装载基址
 hbreak efi_main
 continue
 hbreak stage0_post_ebs
@@ -98,7 +86,7 @@ VMX 阶段需可用且暴露 VMX 的硬件/KVM 环境，届时先核查能力与
 
 ```sh
 source scripts/cloud-env.sh
-make -f ../experiments/efi-make/Makefile all smoke
+python3 tests/build_efi.py image efi_smoke
 tests/smoke.sh
 python3 tests/debugger.py
 ```
@@ -109,7 +97,7 @@ python3 tests/debugger.py
 - GDB 16.3 实际停在 `efi_main` 和 `stage0_post_ebs`，可看源码、RIP/RSP。
 - 本次镜像基址 `0x0e370000`；正常构建 post-EBS 断点 `0x0e3730c9`，不视为跨环境常量。
 - 客体 CPUID `VMX=0`；宿主没有 `/dev/kvm`、没有暴露 VMX/SVM。未尝试 VMXON，未运行 Hyper-V。
-- 相关原始输出：`build/build.log`、`build/smoke.log`、`build/gdb.log`、`build/debug-serial.log`。
+- 相关原始输出：`build/build.log`、`../build/efi-tests/smoke.log`、`build/gdb.log`、`build/debug-serial.log`。
 
 用户后续选用其他环境；本机仅继续可迁移的 QEMU 软件原型，不扩展硬件虚拟化阶段。
 
@@ -135,7 +123,7 @@ python3 tests/debugger.py
 
 ```sh
 source scripts/cloud-env.sh
-make -f ../experiments/efi-make/Makefile all smoke faults
+python3 tests/build_efi.py image efi_smoke efi_faults
 tests/smoke.sh
 python3 tests/display_faults.py
 python3 tests/debugger.py

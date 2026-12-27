@@ -15,7 +15,7 @@ extern "C" {
 #include "../paging/paging.h"
 #include "../devices/platform_policy.h"
 #ifdef SMP_TEST
-#include "../cpu/smp.h"
+#include "../tests/smp.h"
 #endif
 
 #ifdef SIMPLE_GUEST_PROTOTYPE

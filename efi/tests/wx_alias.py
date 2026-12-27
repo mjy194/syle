@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
-"""BSP physical-page W^X: supervisor writes via both aliases fault after seal.
-Run serially with other QEMU tests: scripts/run.sh owns build/vars-run.fd.
-"""
-import os, re, shutil, subprocess, time
+"""BSP physical-page W^X: supervisor writes via both aliases fault after seal."""
+import os, re, subprocess, time
 from pathlib import Path
+from build_efi import build
 root=Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make','-j8','-f','../experiments/efi-make/Makefile','-f','tests/wx_alias.mk','all','wx-alias'],check=True)
+out = build('efi_wx_alias')
 for case in (1,2,3):
-    esp=root/'build'/f'wx-{case}-esp'
-    shutil.rmtree(esp,ignore_errors=True)
-    shutil.copytree(root/'build/esp',esp)
-    shutil.copy(root/'build'/f'krnl-wx-{case}.elf',esp/'syle/krnl.elf')
-    (esp/'syle/boot.cfg').write_text('timeout=0\n')
-    path=root/'build'/f'wx-{case}.log'
+    esp = out / f'wx-{case}-esp'
+    path = out / f'wx-{case}.log'
+    env = dict(os.environ, ESP_DIR=str(esp), OVMF_VARS_RUNTIME=str(out / f'vars-wx-{case}.fd'))
     with path.open('w') as log:
-        proc=subprocess.Popen(['scripts/run.sh'],env=dict(os.environ,ESP_DIR=str(esp)),stdout=log,stderr=subprocess.STDOUT)
+        proc=subprocess.Popen(['scripts/run.sh'],env=env,stdout=log,stderr=subprocess.STDOUT)
         try:
             deadline=time.monotonic()+90
             while time.monotonic()<deadline:

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-make -f ../experiments/efi-make/Makefile ring3
+. ./tests/build.sh
+syle_build efi_ring3
 for n in 0 1 2 3 4; do
+    log="$SYLE_BUILD_DIR/ring3-$n.log"
+    export ESP_DIR="$SYLE_BUILD_DIR/ring3-$n-esp" OVMF_VARS_RUNTIME="$SYLE_BUILD_DIR/vars-ring3-$n.fd"
     set +e
-    timeout 90 scripts/run.sh "ring3-$n" > "build/ring3-$n.log" 2>&1
+    timeout 90 scripts/run.sh "ring3-$n" > "$log" 2>&1
     status=$?
     set -e
-    [[ $status == 33 ]] || { cat "build/ring3-$n.log"; echo "FAIL case $n exit=$status"; exit 1; }
-    python3 - "$n" <<'PY'
+    [[ $status == 33 ]] || { cat "$log"; echo "FAIL case $n exit=$status"; exit 1; }
+    python3 - "$n" "$log" <<'PY'
 from pathlib import Path
 import sys
 n = int(sys.argv[1])
-s = Path(f'build/ring3-{n}.log').read_text(errors='replace')
+s = Path(sys.argv[2]).read_text(errors='replace')
 markers = ['STAGE0.EXIT_BOOT_SERVICES_BEGIN', 'SYLE.KRNL_ENTRY',
            'RING3.FLAT_IMAGE_LOADED', 'RING3.OWN_CR3_AND_STACK', 'RING3.PASS']
 p = [s.find(m) for m in markers]

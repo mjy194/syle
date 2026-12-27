@@ -12,7 +12,7 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/cpu/cpu.cpp
     ${kernel}/cpu/ap.cpp
     ${kernel}/cpu/workers.cpp
-    ${kernel}/cpu/cpu_topology.cpp
+    ${kernel}/cpu/topology.cpp
     ${kernel}/user/ring3_entry.S
     ${kernel}/boot/user_elf.c
     ${kernel}/boot/firmware_probe_mem.c

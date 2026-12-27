@@ -1,5 +1,7 @@
 # Independent Linux baseline fixture
 
+The managed kernel commands below are historical. Use the `efi-tests` preset and the `mgmt-guest-baseline-probe` target for the standalone manager.
+
 The program is a separate static x86-64 ELF, not a shell builtin. It uses Linux
 syscalls directly and tests argument delivery, exclusive file creation, write,
 close, reopen, read, unlink and a nonzero exit code. It uses guest `/tmp` only.

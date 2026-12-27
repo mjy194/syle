@@ -2,10 +2,12 @@
 # Production EFI adapter host mocks only; ELF argument is parsed, never executed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-EFI_PREFIX=${EFI_PREFIX:-/usr}
+EFI_INC=${EFI_INC:-${EFI_PREFIX:-/usr}/include/efi}
 fixture=${1:?Provide a kernel ELF fixture (read-only)}
 mkdir -p build
-"${CC:-gcc}" -I"$EFI_PREFIX/include/efi" -I"$EFI_PREFIX/include/efi/x86_64" \
+# Match the ordinary EFI loader's 64 MiB span in efi/CMakeLists.txt.
+"${CC:-gcc}" -I"$EFI_INC" -I"$EFI_INC/x86_64" \
+  '-DSYLE_KERNEL_MAX_SPAN=(64u*1024u*1024u)' \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -fshort-wchar \
   -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g \
   tests/firmware_diagnostics.c ../boot/firmware_io.c ../boot/kernel_elf.c -o build/firmware_diagnostics_test

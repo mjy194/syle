@@ -4,11 +4,14 @@ This additive frontend uses the existing guest CONSOLE_SEND/RECV ABI and PIC04
 profile. It is a fixed command acceptance test, not a physical keyboard bridge,
 a general terminal, or a claim that Linux is already interactive.
 
-Build from `efi/` with the verified fixed input directory:
+Build the standalone manager from the repository root. The paired kernel below is retired.
 
 ```
-make -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-shell-probe.mk managed-shell-probe-progress MG_INPUTS=/path/to/inputs
+cmake --preset efi-tests
+cmake --build build/efi-tests --target mgmt-guest-shell-probe
 ```
+
+## Historical integration
 
 Pair `krnl-managed-pic04-progress.elf` with `mgmt-guest-shell-probe.elf` in a new
 isolated ESP. Existing continuous/default targets are unchanged. This target

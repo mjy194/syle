@@ -64,7 +64,7 @@ EFI 加载器与 boot 层通过 [boot_loader.h](include/syle/boot_loader.h) 协�
 
 1. [dev.sh](dev.sh) 默认选择已有 Windows 构建目录并交给运行器。指定 `--rebuild` 或 `--debug` 时，脚本调用 M2 构建器生成新镜像。阅读某次运行前先确认镜像来源，已有镜像可能早于工作树修改。
 2. [m2/build.py](m2/build.py) 把 efi、boot、krnl、hv、hvpp、include、user 复制到输出目录的 source 树，再将 [m2/platform](m2/platform/) 合并到这棵树。同路径文件以覆盖后的内容参与构建。CMake 直接编译 firmware_manual.c 作为交互管理程序。
-3. [顶层 CMake 工程](CMakeLists.txt) 引入 [EFI 子工程](efi/CMakeLists.txt)，后者定义启动器、内核和管理程序。[HV 源码清单](hvpp/CMakeLists.txt) 和 [UEFI 运行时清单](cmake/uefi_runtime.cmake) 列出实际链接的源文件、按文件启用的宏和可选配置。构建器通过 CMake 缓存传入选项，由 Ninja 在 source/efi/build 中生成产物。历史快照和诊断目标仍保留各自的 Make 入口。
+3. [顶层 CMake 工程](CMakeLists.txt) 引入 [EFI 子工程](efi/CMakeLists.txt)，后者定义启动器、内核和管理程序。[HV 源码清单](hvpp/CMakeLists.txt) 和 [UEFI 运行时清单](cmake/uefi_runtime.cmake) 列出实际链接的源文件、按文件启用的宏和可选配置。构建器通过 CMake 缓存传入选项，由 Ninja 在 source/efi/build 中生成产物。当前诊断目标由 [EFI 测试清单](cmake/efi_tests.cmake) 注册，冻结快照中的旧命令仅供历史追溯。
 
 ## 六、评审时优先看的边界
 

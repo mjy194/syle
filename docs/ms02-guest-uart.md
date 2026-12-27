@@ -49,9 +49,13 @@ The existing 256-entry/output limits and per-entry preemption budget remain.
 
 ```sh
 . efi/scripts/cloud-env.sh  # workspace-specific GNU-EFI location
-make -C efi -f ../experiments/efi-make/Makefile simple-guest-uart
-bash efi/tests/simple_guest_uart_host.sh
+cmake --preset efi-tests
+ctest --preset efi-tests -R '^efi.uart_payload$'
 ```
+
+Only the standalone UART ELF is maintained. The following notes describe the retired whole-image prototype.
+
+## Historical verification
 
 The new target creates `efi/build/simple-guest-uart-esp`, using the same EFI,
 kernel and configuration as the original `simple-guest` target, but a separate

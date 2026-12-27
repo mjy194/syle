@@ -4,6 +4,15 @@ This directory owns physical CPU identity/topology, AP startup, local APIC,
 CPU-local interrupt state, and SMP coordination. It does not own task scheduling
 or HV/vCPU policy.
 
+The C++20 service uses the [AP bootstrap ABI](../../include/krnl/smp_cpu.h)
+and the assembly trampoline in this directory. The C bootstrap fixture and
+legacy diagnostics share that ABI. AP capacity comes from `HOST_AP_LIMIT`.
+
+The [N18/N19 probe](../tests/smp_probe.cpp) exercises the kernel service.
+The [legacy diagnostics](../../experiments/smp/) own their ACPI parser,
+VMX, EPT, shootdown and Nested experiments. Keep those dependencies out
+of the physical CPU service.
+
 ## Kernel AP workers
 
 Single-CPU hosts run locally on the BSP and skip AP startup. When APs are

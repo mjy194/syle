@@ -16,7 +16,7 @@
 
 ## 内核服务的现行位置
 
-- [CPU 服务](../../include/krnl/cpu.hpp) 的 [物理 APIC 和延时](../../krnl/cpu/cpu.cpp)、[拓扑发现](../../krnl/cpu/cpu_topology.cpp)、[AP 启动与上线](../../krnl/cpu/ap.cpp) 各自独立。原生操作边界见 [ap_native.hpp](../../krnl/cpu/ap_native.hpp)。
+- [CPU 服务](../../include/krnl/cpu.hpp) 的 [物理 APIC 和延时](../../krnl/cpu/cpu.cpp)、[拓扑发现](../../krnl/cpu/topology.cpp)、[AP 启动与上线](../../krnl/cpu/ap.cpp) 各自独立。原生操作边界见 [native.hpp](../../krnl/cpu/native.hpp)。
 - [内核入口](../../krnl/boot/main.cpp) 注册后端。[Ring 3](../../krnl/user/ring3.cpp) 在管理程序入口前完成条件启用。系统调用和返回的汇编边界见 [ring3_entry.S](../../krnl/user/ring3_entry.S)。
 - [宿主执行上下文](../../krnl/io/host_context.cpp) 与 [i8042 物理端口](../../krnl/devices/host_i8042.cpp) 属于内核。虚拟设备的来宾可见行为通过 [设备适配](../../krnl/hv_host_devs.cpp) 与物理服务衔接。
 

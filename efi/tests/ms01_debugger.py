@@ -9,13 +9,13 @@ import os
 from pathlib import Path
 import re
 import struct
-import shutil
+from ms01_image import BUILD, snapshot
 import subprocess
 import time
 
 ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
-OUT=ROOT/'build/ms01-debugger'; OUT.mkdir(parents=True,exist_ok=True)
+OUT=BUILD/'ms01-debugger'
 
 def stop(p):
     if p.poll() is None:
@@ -28,21 +28,19 @@ def verify_identity(manifest):
     for path,expected in manifest.items():
         if sha(path)!=expected: raise ValueError('Debug symbol/image identity mismatch: '+path)
 
-subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-j4','all'],check=True)
-esp=OUT/'esp'
-shutil.rmtree(esp,ignore_errors=True);shutil.copytree(ROOT/'build/esp',esp)
+esp,elf=snapshot(OUT)
 runenv=dict(os.environ,ESP_DIR=str(esp),QEMU_GDB_PORT='12435',OVMF_VARS_RUNTIME=str(OUT/'vars.fd'))
-manifest={str(p):sha(p) for p in map(Path,['build/stage0.so','build/esp/EFI/BOOT/BOOTX64.EFI','build/krnl.elf','build/esp/syle/krnl.elf'])}
+manifest={str(p):sha(p) for p in (OUT/'stage0.so',esp/'EFI/BOOT/BOOTX64.EFI',elf,esp/'syle/krnl.elf')}
 verify_identity(manifest)
-wrong=dict(manifest);wrong['build/krnl.elf']='0'*64
+wrong=dict(manifest);wrong[str(elf)]='0'*64
 try: verify_identity(wrong)
 except ValueError: print('PASS DRAFT-MS1-062 mismatched identity rejected before debugger connection')
 else: raise AssertionError('mismatch accepted')
-assert sha('build/krnl.elf')==sha('build/esp/syle/krnl.elf')
+assert sha(elf)==sha(esp/'syle/krnl.elf')
 (OUT/'image-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
 # Read the exact ELF PT_LOAD bytes at entry. Debugger compares actual target
 # memory before attributing any instruction to the supplied kernel symbols.
-blob=Path('build/krnl.elf').read_bytes()
+blob=elf.read_bytes()
 entry=struct.unpack_from('<Q',blob,24)[0]
 phoff=struct.unpack_from('<Q',blob,32)[0]
 phsize,phnum=struct.unpack_from('<HH',blob,54)
@@ -81,7 +79,7 @@ def reach(symbol):
     gdb.write('MS01.DEBUG.HIT '+symbol+'\\n')
 reach('efi_main')
 reach('stage0_post_ebs')
-gdb.execute('add-symbol-file build/krnl.elf')
+gdb.execute('add-symbol-file krnl.elf')
 reach('kernel_entry')
 check(int(gdb.parse_and_eval('$rip'))==ENTRY,'ELF entry mismatch')
 check(bytes(gdb.selected_inferior().read_memory(ENTRY,16)).hex()==EXPECTED,'target code differs from exact ELF')
@@ -112,12 +110,12 @@ with serial.open('w') as log:
     try:
         time.sleep(.5)
         verify_identity(manifest)
-        r=subprocess.run([os.environ.get('GDB','gdb'),'-q','-batch',
+        r=subprocess.run([os.environ.get('GDB','gdb'),'-nx','-q','-batch',
           '-ex','set pagination off','-ex','set confirm off',
           '-ex','set tcp auto-retry on','-ex','set remotetimeout 10',
           '-ex','target remote 127.0.0.1:12435',
-          '-ex',f'add-symbol-file build/stage0.so -o {base}',
-          '-ex',f'source {driver}'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=120)
+          '-ex',f'add-symbol-file stage0.so -o {base}',
+          '-ex',f'source {driver.name}'],cwd=OUT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=120)
         (OUT/'gdb.log').write_text(r.stdout)
         print(r.stdout)
         assert r.returncode==0

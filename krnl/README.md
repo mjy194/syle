@@ -30,7 +30,7 @@ kernel_entry 已使用内核自己的 32 KiB 栈，但在完成上述初始化�
 映射；本原型并未支持任意 UEFI 页表布局。当前不回收任何固件分配，boot_info
 中的 inherited_rsp/cr3 只是交接观测值，不表示它们仍是运行时栈和页表。
 
-[CPU 拓扑发现](cpu/cpu_topology.cpp) 读取引导映射与 ACPI 表。[AP 启动](cpu/ap.cpp) 管理上线过程，[HV 的 SMP 适配](hv_host_smp.cpp) 派发驻核操作。物理 VMX 会话、VP 与 EPT 的所有权见 [HV 类图](../hvpp/docs/hv-classes.md)。
+[CPU 拓扑发现](cpu/topology.cpp) 读取引导映射与 ACPI 表。[AP 启动](cpu/ap.cpp) 管理上线过程，[HV 的 SMP 适配](hv_host_smp.cpp) 派发驻核操作。物理 VMX 会话、VP 与 EPT 的所有权见 [HV 类图](../hvpp/docs/hv-classes.md)。
 
 内核跨度与 SMP、Windows 构建选项有关，见 [运行时配置](../cmake/uefi_runtime.cmake)。TCG 启动、KVM Guest 运行和物理硬件验证分别记录。
 

@@ -47,4 +47,5 @@ pointer itself must refer to loader-owned readable memory.
   adverse-state injection, not physical-platform certification.
 
 Run sequentially if using default debugger port 1234. All tests retain serial,
-GDB command/output and JSON reports under `efi/build/ms01-*`.
+GDB command/output and JSON reports under `$SYLE_BUILD_DIR/ms01-*`, which
+defaults to `build/efi-tests/ms01-*` under the repository root.

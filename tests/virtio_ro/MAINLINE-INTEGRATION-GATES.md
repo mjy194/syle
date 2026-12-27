@@ -9,16 +9,14 @@ deferred alternative separate until a concrete legitimate churn requirement is
 measured, since it changes release accounting and requires finalization ownership.
 Neither context is currently registered in the real manager.
 
-The new `managed_final_link.sh NEW_OUTPUT_DIRECTORY` builds the actual
-managed-host-clock-24 target in an isolated directory, replacing PMM only and
-adding the unused fence primitive. It still uses existing **untyped** callbacks
-from `linux_guest_manager.c` and has not booted. Input fixture validation is run
-by the original MB check target. A passing link is not typed allocator adoption,
-virtio registration, or Linux storage success.
+`managed_final_link.sh` now exits with skip code 77. The managed-host-clock-24
+kernel depended on the retired `linux_guest_manager.c`. The remaining plan
+below is historical. `final_link.sh` verifies only the standalone kernel and
+cannot establish managed storage or DMA support.
 
 ## Ordered next patches and exact acceptance gates
 
-1. **Keep the profile additive.** Add an explicit external make fragment/target
+1. **Keep the profile additive.** Add an explicit isolated build target
    using the managed baseline object set with a unique object prefix. Substitute
    only the localized authority PMM object; never link ordinary k-memory.o too.
    Rebuild all inputs no-LTO and run final ELF gates. Do not modify `all`, default

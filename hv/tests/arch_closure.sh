@@ -295,7 +295,19 @@ done
 assert_grep_no_match 'Host Glue must dispatch through CPU workers' \
     -qE 'krnl_ap_worker_entry|\.prepare_aps\(|\bcall_state\b|\bap_worker_slot\b' \
     "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mach.cpp" "$root/krnl/hv_host_runtime.hpp"
-for unit in cpu/workers devices/pci/function devices/pci/dma devices/pci/interrupts devices/pci/reset devices/pci/diagnostics; do
+for f in "$root"/krnl/cpu/*; do
+    case "${f##*/}" in
+        README.md|*.hpp|*.S) continue ;;
+        *.cpp) ;;
+        *) echo "Unexpected physical CPU file: $f" >&2; exit 1 ;;
+    esac
+    unit=${f#"$root/"}
+    run_mm_deps "$unit" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
+    assert_grep_no_match "$unit depends on private virtualization or guest policy" \
+        -qE '^(hvpp/|hv/|include/hv/|krnl/hv_host_|experiments/|krnl/tests/)' "$deps_out"
+    printf '%s\n' "$f" >> "$tmp/fs_cxx.manifest"
+done
+for unit in devices/pci/function devices/pci/dma devices/pci/interrupts devices/pci/reset devices/pci/diagnostics; do
     f="$root/krnl/$unit.cpp"
     run_mm_deps "krnl/$unit.cpp" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match "$unit depends on private virtualization or guest policy" \

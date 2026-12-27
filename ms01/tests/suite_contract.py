@@ -28,7 +28,7 @@ def registry():
                 and any(isinstance(t, ast.Name) and t.id == 'TESTS' for t in n.targets))
     # Evaluate only this known repository's list literal, not runner side effects.
     return eval(compile(ast.Expression(node), 'suite-registry', 'eval'),
-                {'__builtins__': {}, 'str': str, 'ROOT': ROOT})
+                {'__builtins__': {}, 'str': str, 'ROOT': ROOT, 'KERNEL': ROOT / 'build/efi-tests/esp/syle/krnl.elf'})
 
 
 @contextlib.contextmanager
@@ -170,6 +170,10 @@ class SuiteContractTests(unittest.TestCase):
         suites = registry()
         self.assertEqual(len(suites), len({row[0] for row in suites}))
         by_id = {name: (layer, command) for name, layer, command in suites}
+        self.assertEqual(by_id['build'], ('build', ['python3', 'efi/tests/build_efi.py', 'image',
+                                                    'efi_smoke', 'efi_faults', 'efi_ring3']))
+        for name in ('boot-elf', 'firmware-diagnostics'):
+            self.assertEqual(by_id[name][1][-1], str(ROOT / 'build/efi-tests/esp/syle/krnl.elf'))
         for name, script in [('firmware-diagnostics', 'efi/tests/firmware_diagnostics.sh'),
                              ('paging-rw-wb', 'krnl/tests/paging_rw_wb.sh'),
                              ('pmm-model', 'krnl/tests/memory_model.sh'),

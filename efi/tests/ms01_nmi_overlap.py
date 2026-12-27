@@ -3,17 +3,16 @@
 Representative checkpoints, not exhaustive instruction-window coverage. A second
 NMI while NMI-blocked is NOT claimed. No bare-metal/AP coverage is implied.
 """
-import fcntl
+from ms01_image import BUILD, snapshot
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'build/ms01-nmi-overlap'
+OUT = BUILD / 'ms01-nmi-overlap'
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -24,14 +23,7 @@ def main():
     # A failed rerun must not expose an older successful report.
     for name in ('report.json', 'coverage.json'):
         (OUT / name).unlink(missing_ok=True)
-    with (ROOT / 'build/.ms01-build.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', 'all'], check=True, stdout=subprocess.DEVNULL)
-        esp = OUT / 'esp'
-        shutil.rmtree(esp, ignore_errors=True)
-        shutil.copytree(ROOT / 'build/esp', esp)
-        elf = OUT / 'krnl.elf'
-        shutil.copyfile(ROOT / 'build/krnl.elf', elf)
+    esp, elf = snapshot(OUT)
     manifest = {str(p.relative_to(OUT)): sha(p) for p in [elf, *sorted(esp.rglob('*'))] if p.is_file()}
     assert sha(elf) == sha(esp / 'syle/krnl.elf')
     (OUT / 'image-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -143,7 +135,7 @@ quit
             process = subprocess.Popen(['scripts/run.sh', 'debug'], env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 time.sleep(.5)
-                run = subprocess.run([os.environ.get('GDB', 'gdb'), '-q', '-batch', '-x', str(script)],
+                run = subprocess.run([os.environ.get('GDB', 'gdb'), '-nx', '-q', '-batch', '-x', str(script)],
                                      text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
                 (OUT / (name + '.gdb.log')).write_text(run.stdout)
                 assert run.returncode == 0 and 'NMI_OVERLAP_PASS' in run.stdout, run.stdout

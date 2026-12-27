@@ -56,12 +56,28 @@ candidates are excluded. Existing Ring3 runs are extra regression coverage.
 
 ## Run
 
-Use a GCC/binutils, GNU-EFI, QEMU/OVMF and GDB installation. Set `EFI_PREFIX`,
+Use CMake, Ninja, GCC/binutils, GNU-EFI, QEMU/OVMF and GDB. Set `EFI_PREFIX`,
 `QEMU`, `GDB`, `OVMF_CODE`, `OVMF_VARS`, `QEMU_DATA`, and `VGA_ROM` if not installed
 at their standard locations. Existing `efi/scripts/cloud-env.sh` accepts a custom
 `DEPS_ROOT` for a locally extracted toolchain. No network/install is performed.
 
-From the source root:
+The aggregate build uses `efi/tests/build_efi.py` to request `image`, `efi_smoke`,
+`efi_faults` and `efi_ring3`. The default output is `build/efi-tests` under the
+repository root. Set `SYLE_BUILD_DIR` to use a dedicated tree. Host ELF checks
+read `esp/syle/krnl.elf` there. A selection made with `--only` must include
+`build` if the selected host checks need an image that has not been built.
+
+After a failed first configure, correct `EFI_PREFIX` or the individual `EFI_INC`
+and `EFI_LIB` overrides and rerun in the same directory. Once Ninja files exist,
+the driver checks that the diagnostic tree uses this checkout and that any
+explicit GNU-EFI paths agree with the cache. Select a fresh `SYLE_BUILD_DIR`
+to switch installations. `runtime-fingerprint.json` records the configured
+compiler, assembler driver, linker, objcopy, CMake and Ninja paths and hashes
+the selected GNU-EFI header, startup object, linker script and archives.
+`cmakeCache` is null when no configured tree is available. The runner refreshes
+the record after building and stops on a failed build to avoid testing stale ELFs.
+
+Run the following from the source root.
 
 ```
 python3 ms01/build_coverage.py

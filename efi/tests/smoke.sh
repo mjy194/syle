@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-make -f ../experiments/efi-make/Makefile smoke
+. ./tests/build.sh
+syle_build efi_smoke
+log="$SYLE_BUILD_DIR/smoke.log"
+export ESP_DIR="$SYLE_BUILD_DIR/smoke-esp" OVMF_VARS_RUNTIME="$SYLE_BUILD_DIR/vars-smoke.fd"
 set +e
-timeout 90 scripts/run.sh smoke > build/smoke.log 2>&1
+timeout 90 scripts/run.sh smoke > "$log" 2>&1
 status=$?
 set -e
-cat build/smoke.log
+cat "$log"
 [[ $status == 33 ]] || { echo "FAIL: QEMU exit $status, expected 33" >&2; exit 1; }
-python3 - <<'PY'
+python3 - "$log" <<'PY'
 from pathlib import Path
-import re
-text = Path('build/smoke.log').read_text(errors='replace')
+import re, sys
+text = Path(sys.argv[1]).read_text(errors='replace')
 markers = ['STAGE0.UEFI_ENTRY', 'IMAGE.BASE=', 'VMX.NOT_ATTEMPTED',
            'STAGE0.EXIT_BOOT_SERVICES_BEGIN', 'SYLE.KRNL_ENTRY', 'BOOT_INFO.V4', 'BOOT.MAP_BYTES=',
            'BOOT.IMAGE_BASE=', 'BOOT.ACPI_RSDP=', 'BOOT.NO_RECLAIM',

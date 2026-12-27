@@ -92,19 +92,24 @@ for platform_part in (repo/'m2/platform').iterdir():
     shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
 build_dir = src / 'efi/build'
 settings = {
+    'BUILD_TESTING': 'OFF',
+    'SYLE_EFI_TESTS': 'OFF',
     'SYLE_UEFI_RUNTIME': 'ON',
     'SYLE_SOURCE_DIR': src,
     'EFI_PREFIX': Path(a.efi_prefix).resolve(),
     'OVMF_CODE': Path(a.ovmf_code).resolve(),
     'OVMF_VARS': Path(a.ovmf_vars).resolve(),
     'VCPUS': vcpu_count,
-    'MEMORY_MIB': a.memory_mib or 1024,
 }
+if a.windows:
+    settings['MEMORY_MIB'] = a.memory_mib or 1024
 if a.vm_pool:
     settings.update(VM_POOL='ON', POOL_B=counts[1], POOL_C=counts[2], POOL_HOSTS=a.host_cpus)
 for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_debug',
                'trace_display', 'trace_e1_cr8', 'trace_l2_clock', 'trace_windows_ipi',
                 'trace_l1_latency', 'nested_vmx_timer', 'domain_probe', 'multi_vm'):
+    if option.startswith('trace_') and not getattr(a, option):
+        continue
     settings[option.upper()] = 'ON' if getattr(a, option) else 'OFF'
 subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
                 *(f'-D{name}={value}' for name, value in settings.items())], check=True)

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -28,12 +30,15 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "hashes differ"):
                 m.fixed_inputs(root)
 
-    def test_existing_run_refused_before_build(self):
+    def test_retired_launcher_has_no_side_effects(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(SystemExit) as error:
-                m.main(["--inputs", tmp, "--run-dir", tmp,
-                        "--ovmf-code", tmp, "--ovmf-vars", tmp])
-            self.assertEqual(error.exception.code, 2)
+            for run in (Path(tmp), Path(tmp) / "new-run"):
+                result = subprocess.run([sys.executable, "-B", m.__file__, "--inputs", tmp,
+                                         "--run-dir", run, "--ovmf-code", tmp, "--ovmf-vars", tmp,
+                                         "--run"], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 77)
+                self.assertIn("managed-terminal retired", result.stderr)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 if __name__ == "__main__":

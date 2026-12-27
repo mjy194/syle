@@ -59,7 +59,11 @@ def inspect(source, directory, stem):
     assembly = directory / (stem + '.S')
     obj = directory / (stem + '.o')
     assembly.write_text(source)
-    subprocess.run(shlex.split(os.environ.get('AS', 'as')) + ['--64', str(assembly), '-o', str(obj)], check=True)
+    # Match the ordinary kernel's .S preprocessing. Raw as includes both INT3 branches.
+    preprocessed = subprocess.check_output(shlex.split(os.environ.get('CC', 'cc')) +
+                                           ['-E', '-P', '-DSYLE_KERNEL', str(assembly)])
+    subprocess.run(shlex.split(os.environ.get('AS', 'as')) + ['--64', '-o', str(obj)],
+                   input=preprocessed, check=True)
     tool = shlex.split(os.environ.get('OBJDUMP', 'objdump'))
     dis = subprocess.check_output(tool + ['-dr', str(obj)], text=True)
     rel = subprocess.check_output(tool + ['-r', str(obj)], text=True)

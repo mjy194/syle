@@ -1,5 +1,5 @@
 // Host model for the N21 EPT fixture. The linked payload is copied, never run.
-#include "../cpu/smp_ept.h"
+#include "../../experiments/smp/smp_ept.h"
 #include "../../include/krnl/page.hpp"
 #include "../../include/syle/host_log.h"
 #include "../../hvpp/hv/vmx/mtrr_memory.hpp"

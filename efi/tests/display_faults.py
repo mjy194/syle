@@ -7,15 +7,19 @@ import re
 import socket
 import subprocess
 import time
+from build_efi import build
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
+out = build('image', 'efi_faults')
 
 def run_case(mode, vector=None, no_uart=False):
     name = mode + ('-no-uart' if no_uart else '')
-    log_path = root / f'build/{name}.log'
+    log_path = out / f'{name}.log'
     qmp_port = 14445
-    env = dict(os.environ, QMP_PORT=str(qmp_port))
+    esp = out / ('esp' if mode == 'run' else f'{mode}-esp')
+    env = dict(os.environ, QMP_PORT=str(qmp_port), ESP_DIR=str(esp),
+               OVMF_VARS_RUNTIME=str(out / f'vars-display-{name}.fd'))
     if no_uart:
         env['NO_UART'] = '1'
     with log_path.open('w') as logfile:
@@ -52,9 +56,10 @@ def run_case(mode, vector=None, no_uart=False):
                         if 'error' in result: raise RuntimeError(result)
                         if 'return' in result: return result['return']
                 command('qmp_capabilities')
-                command('screendump', filename=str(root / f'build/{name}.ppm'))
+                screenshot = out / f'{name}.ppm'
+                command('screendump', filename=str(screenshot))
             assert process.poll() is None, 'Panic should remain halted, not restart or terminate'
-            print(f'PASS {name}: halted guest retained framebuffer; screenshot build/{name}.ppm')
+            print(f'PASS {name}: halted guest retained framebuffer; screenshot {screenshot}')
         finally:
             process.terminate()
             try: process.wait(timeout=5)

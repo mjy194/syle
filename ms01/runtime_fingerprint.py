@@ -9,6 +9,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'efi/tests'))
+from build_efi import build_dir, diagnostic_cache, EFI_PATHS
+sys.path.pop(0)
+
+BUILD_TOOLS = {'gcc': 'CMAKE_C_COMPILER', 'g++': 'CMAKE_CXX_COMPILER',
+               'asm': 'CMAKE_ASM_COMPILER', 'ld': 'CMAKE_LINKER',
+               'objcopy': 'CMAKE_OBJCOPY', 'cmake': 'CMAKE_COMMAND',
+               'ninja': 'CMAKE_MAKE_PROGRAM'}
 
 
 def file_record(path):
@@ -25,16 +35,30 @@ def file_record(path):
     return result
 
 
-def collect():
+def collect(directory=None):
     result = {'scope': 'Selected executable versions and firmware/build inputs only; dynamic libraries, host kernel and every build dependency are not captured.',
               'tools': {}, 'inputs': {}}
-    for name, env_key, default in [('gcc', None, 'gcc'), ('ld', None, 'ld'),
-                                   ('make', None, 'make'),
-                                   ('qemu', 'QEMU', 'qemu-system-x86_64'),
-                                   ('gdb', 'GDB', 'gdb')]:
-        # The aggregate invokes literal make; experiments/efi-make/Makefile fixes CC=gcc/LD=ld.
-        # Do not mislabel an unused CC/LD/MAKE environment override as that tool.
-        executable = os.environ.get(env_key, default) if env_key else default
+    tools = {'qemu': os.environ.get('QEMU', 'qemu-system-x86_64'),
+             'gdb': os.environ.get('GDB', 'gdb')}
+    if directory is None:
+        directory = build_dir()
+    if (directory / 'build.ninja').is_file():
+        values = diagnostic_cache(directory)
+        # Only project the fields we use. Never publish the entire cache.
+        keys = ('SYLE_SOURCE_DIR', *EFI_PATHS, *BUILD_TOOLS.values())
+        for key in keys:
+            if not values.get(key):
+                raise SystemExit(f'Missing {key} in {directory}/CMakeCache.txt')
+        result['cmakeCache'] = {key: values[key] for key in keys}
+        tools.update({name: values[key] for name, key in BUILD_TOOLS.items()})
+        for key, names in [('EFI_INC', ('efi.h',)),
+                           ('EFI_LIB', ('crt0-efi-x86_64.o', 'elf_x86_64_efi.lds', 'libefi.a', 'libgnuefi.a'))]:
+            for name in names:
+                result['inputs'][key + '/' + name] = file_record(Path(values[key]) / name)
+    else:
+        result['cmakeCache'] = None
+        tools.update({name: name for name in ('gcc', 'g++', 'ld', 'cmake', 'ninja')})
+    for name, executable in tools.items():
         entry = {'command': [executable, '--version']}
         resolved = shutil.which(executable)
         if resolved:
@@ -51,13 +75,8 @@ def collect():
     for name in ('OVMF_CODE', 'OVMF_VARS', 'VGA_ROM'):
         value = os.environ.get(name)
         result['inputs'][name] = file_record(value) if value else {'status': 'not-explicitly-set'}
-    prefix = os.environ.get('EFI_PREFIX')
-    if prefix:
-        for relative in ('include/efi/efi.h', 'lib/crt0-efi-x86_64.o',
-                         'lib/libefi.a', 'lib/libgnuefi.a'):
-            result['inputs']['EFI_PREFIX/' + relative] = file_record(Path(prefix) / relative)
     return result
 
 
 if __name__ == '__main__':
-    print(json.dumps(collect(), indent=2))
+    print(json.dumps(collect(build_dir()), indent=2))

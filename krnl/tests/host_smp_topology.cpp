@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../cpu/cpu_topology.cpp"
+#include "../cpu/topology.cpp"
 
 namespace {
     uint8_t ram[8192];

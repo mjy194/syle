@@ -4,20 +4,18 @@ Only firmware ExitBootServices machine code is replaced in stopped guest RAM.
 The production loader, adapters, retry controller and output execute unchanged.
 This is deterministic fault injection, not physical/partially-torn-down firmware.
 """
-import fcntl
+from ms01_image import BUILD, snapshot
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
-OUT = ROOT / 'build/ms01-efi-failure'
-OUT.mkdir(parents=True, exist_ok=True)
+OUT = BUILD / 'ms01-efi-failure'
 # A failed rerun must never leave a previous aggregate PASS as its result.
 (OUT / 'report.json').unlink(missing_ok=True)
 PORT = '12441'
@@ -35,14 +33,7 @@ def stop(p):
             p.wait()
 
 # Build and snapshot under the same lock used by other MS01 runners.
-with (ROOT / 'build/.ms01-build.lock').open('w') as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', '-j4', 'all'], check=True)
-    esp = OUT / 'esp'
-    shutil.rmtree(esp, ignore_errors=True)
-    shutil.copytree(ROOT / 'build/esp', esp)
-    for name in ('stage0.so', 'krnl.elf'):
-        shutil.copyfile(ROOT / 'build' / name, OUT / name)
+esp, _ = snapshot(OUT)
 # Fast deterministic selection; all image/symbol bytes remain unchanged.
 (esp / 'syle/boot.cfg').write_text('default=diagnostic\ntimeout=0\n')
 inputs = [OUT / 'stage0.so', OUT / 'krnl.elf',
@@ -181,7 +172,7 @@ for name, status, expected in [('persistent-stale', 0x8000000000000002, 3),
         p = subprocess.Popen(['scripts/run.sh', 'debug'], env=env, stdout=stream, stderr=subprocess.STDOUT)
         try:
             time.sleep(.5)
-            run = subprocess.run([os.environ.get('GDB', 'gdb'), '-q', '-batch',
+            run = subprocess.run([os.environ.get('GDB', 'gdb'), '-nx', '-q', '-batch',
                 '-ex', 'set pagination off', '-ex', 'set confirm off',
                 '-ex', 'set tcp auto-retry on', '-ex', 'set remotetimeout 10',
                 '-ex', 'target remote 127.0.0.1:'+PORT,

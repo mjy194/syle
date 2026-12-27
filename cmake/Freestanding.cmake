@@ -21,14 +21,18 @@ target_link_libraries(freestanding INTERFACE freestanding_cxx)
 target_compile_options(freestanding INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:-ffreestanding;-fshort-wchar;-mno-red-zone;-mgeneral-regs-only;-fno-stack-protector;-fno-stack-check;-fno-asynchronous-unwind-tables;-fno-unwind-tables;-Wall;-Wextra;-Werror;-g;-O1>")
 
-add_library(syle_machine INTERFACE)
-target_link_libraries(syle_machine INTERFACE freestanding)
-target_compile_options(syle_machine INTERFACE
+add_library(syle_kernel_flags INTERFACE)
+target_link_libraries(syle_kernel_flags INTERFACE freestanding)
+target_compile_options(syle_kernel_flags INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-pic;-fno-pie;-mcmodel=small>"
     "$<$<COMPILE_LANGUAGE:ASM>:-g;-fno-pie>")
-target_compile_definitions(syle_machine INTERFACE
+target_compile_definitions(syle_kernel_flags INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL>")
-target_include_directories(syle_machine INTERFACE "${SYLE_SOURCE_DIR}/include")
+target_include_directories(syle_kernel_flags INTERFACE "${SYLE_SOURCE_DIR}/include")
+
+# Keep production feature definitions out of diagnostic kernels.
+add_library(syle_machine INTERFACE)
+target_link_libraries(syle_machine INTERFACE syle_kernel_flags)
 
 function(syle_check_freestanding target)
     # Neither kernel_entry nor the management entry walks constructor arrays.

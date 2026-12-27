@@ -1,7 +1,7 @@
 #include "../../include/krnl/cpu.hpp"
 #include "../../include/syle/host_log.h"
 extern "C" {
-#include "../cpu/smp.h"
+#include "smp.h"
 }
 
 namespace {

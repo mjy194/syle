@@ -1,4 +1,4 @@
-#include "../cpu/shootdown.h"
+#include "../../experiments/smp/shootdown.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

@@ -2,15 +2,16 @@
 """QEMU/OVMF high physical RAM is allocated, accessed, freed and inherited."""
 import os, subprocess, shutil, time, re
 from pathlib import Path
+from build_efi import build
 root=Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-j8','all'],check=True)
+out=build('image', 'efi_ring3')
 for memory in ('256M','5G','8G'):
-    esp=root/'build'/f'high-{memory}-esp'
+    esp=out/f'high-{memory}-esp'
     shutil.rmtree(esp,ignore_errors=True)
-    shutil.copytree(root/'build/esp',esp)
+    shutil.copytree(out/'esp',esp)
     (esp/'syle/boot.cfg').write_text('timeout=0\n')
-    path=root/'build'/f'high-{memory}.log'
+    path=out/f'high-{memory}.log'
     with path.open('w') as log:
         proc=subprocess.Popen(['scripts/run.sh'],env=dict(os.environ,ESP_DIR=str(esp),QEMU_MEMORY=memory),stdout=log,stderr=subprocess.STDOUT)
         try:
@@ -37,8 +38,7 @@ for memory in ('256M','5G','8G'):
 
 # Reuse the protected-kernel-address read test; with high RAM its target is a
 # proven-present high direct-map page, so #PF error 5 proves privilege denial.
-subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'ring3'],check=True)
-path=root/'build/high-user-denial.log'
+path=out/'high-user-denial.log'
 with path.open('w') as log:
     result=subprocess.run(['scripts/run.sh','ring3-1'],env=dict(os.environ,QEMU_MEMORY='5G'),stdout=log,stderr=subprocess.STDOUT,timeout=120)
 text=path.read_text(errors='replace')

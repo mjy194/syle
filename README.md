@@ -11,9 +11,8 @@ UEFI → efi 固件适配 → boot 解析配置 → EFI 启动菜单 → ExitBoo
      → krnl → 自有页表/栈 → ELF 管理程序（Ring 3）→ 系统调用退出 → 内核 idle
 ```
 
-新增只读 VT-x 能力检查，以及可选 VMXON/VMXOFF 和最小 VMCS/VMLAUNCH/VMCALL 诊断构建。
-当前环境无 VMX，仅验证了不可用分支、编译和策略单元测试；尚未实测 VMX root 或 guest/VM exit。
-guest 诊断共享内核地址空间，不提供隔离；Windows 引导和嵌套虚拟化仍未实现。详见 [VMX 状态](krnl/VMX.md)。
+上图描述普通 EFI 镜像。Linux、Windows、SMP 和嵌套虚拟化运行时配置见 [M2 说明](m2/README.md)。
+TCG 下的 VMX 诊断只覆盖能力不可用分支。
 
 ## Linux / Windows 宿主模块
 
@@ -28,7 +27,7 @@ syle/
 ├── efi/                   # UEFI 协议适配、目前共用的早期诊断、构建/QEMU
 ├── boot/                  # 独立于 EFI 类型的配置解析和启动策略
 ├── include/syle/
-│   ├── boot.h             # V3 稳定数据交接（不含服务指针）
+│   ├── boot.h             # V4 启动数据交接（不含服务指针）
 │   └── boot_platform.h    # 仅 Boot Services 存活期间使用的回调
 ├── krnl/                  # 内核入口、异常、地址空间与用户态切换、ELF 加载
 └── user/mgmt/             # 独立 ELF 管理程序源码与链接脚本
@@ -39,7 +38,7 @@ syle/
 退出 Boot Services 后跳到独立 `kernel_entry`，立即使用内核自己的启动栈。
 管理程序也是独立 ELF，由 EFI 从启动设备读取、krnl 校验并装入用户页。
 
-当前内核固定链接/装载于 **64 MiB (`0x04000000`)**，基础镜像最大跨度为 8 MiB。M2 普通 Linux 配置使用 16 MiB，Windows 或并行宿主配置使用 64 MiB。
+当前内核固定链接/装载于 **64 MiB (`0x04000000`)**，普通和运行时内核的最大内存跨度为 64 MiB，包含 `.bss`。
 若该范围被固件占用，明确失败，不覆盖保留区；没有重定位、KASLR 或任意地址加载。
 默认 QEMU 曾验证 16 MiB 被 BootServicesData 占用并被正确拒绝，因此使用 64 MiB。
 
@@ -58,44 +57,38 @@ syle/mgmt.elf
 
 ## 构建与运行
 
-基础镜像使用 CMake 3.20+、Ninja、x86-64 GNU 工具链和 GNU-EFI。从仓库根目录运行：
+从仓库根目录使用 CMake 3.21+ 预设、Ninja 和 x86-64 GNU 工具链。宿主测试需要 Python 3、Shell 和消毒器运行库，可独立于 GNU-EFI 运行。
 
 ```sh
-cmake -S efi -B efi/build/cmake -G Ninja -DEFI_PREFIX="${EFI_PREFIX:-/usr}"
-cmake --build efi/build/cmake
-ESP_DIR="$PWD/efi/build/cmake/esp" efi/scripts/run.sh
+cmake --preset host-tests
+cmake --build --preset host-tests
+ctest --preset host-tests -j4
 ```
 
-GNU-EFI 安装在独立目录时，将 `EFI_PREFIX` 指向含有 `include/efi` 和 `lib` 的前缀。发行版的库目录不同时可单独指定 `-DEFI_LIB=...`。ESP 包含启动器、内核、管理程序和 `boot.cfg`。修改配置后再次构建即可更新 ESP。
-
-M2 的 Linux、Windows、SMP 和嵌套配置沿用 [m2/build.py](m2/build.py) 命令行，由它准备平台源码和固件输入，再调用 CMake + Ninja。构建选项见 [M2 说明](m2/README.md)。历史 Make 片段集中在 [experiments/efi-make](experiments/efi-make/)。诊断和测试镜像仍可在 `efi/` 中用 `make -f ../experiments/efi-make/Makefile smoke faults ring3` 等目标构建。
-
-## 验证
+GNU-EFI 安装在独立目录时，将 `EFI_PREFIX` 指向含有 `include/efi` 和 `lib` 的前缀，也可以单独指定 `EFI_INC` 和 `EFI_LIB`。运行 EFI 测试需要 QEMU 和 OVMF，按发行版路径导出配对的 `OVMF_CODE` 和 `OVMF_VARS`。
 
 ```sh
-krnl/tests/memory.sh
-boot/tests/policy.sh
-boot/tests/kernel_elf.sh "$PWD/efi/build/cmake/esp/syle/krnl.elf"
-# ELF 加载器宿主测试
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
-  krnl/boot/user_elf.c krnl/tests/user_elf.c -o /tmp/syle-elf-test
-ASAN_OPTIONS=detect_leaks=0 /tmp/syle-elf-test efi/build/cmake/esp/syle/mgmt.elf
-# 以下在 efi/ 中、source scripts/cloud-env.sh 后执行
-python3 tests/boot_chain.py
-python3 tests/kernel_memory.py
-tests/smoke.sh
-tests/ring3.sh
-python3 tests/debugger.py
-python3 tests/display_faults.py
-tests/console_memory.sh
+cmake --preset efi-tests -DEFI_PREFIX="${EFI_PREFIX:-/usr}"
+cmake --build --preset efi-tests
+ctest --preset efi-tests
+# 只需普通镜像时，配置后可直接执行下面两行
+cmake --build build/efi-tests --target image
+efi/scripts/run.sh
 ```
 
-验证范围是 QEMU TCG + OVMF，不代表真机、VMX、GPU 接管或 Windows 已验证。
-程序退出后内核停在 idle，不代表已经有调度器。当前无抢占、堆分配器、进程恢复、
-运行时文件系统、交互 shell 或管理 VM 的接口。内核现在有保守物理页分配器和早期 4 KiB 页表，
-text RX、rodata RO/NX、data/stack RW/NX、空页不可访问，用户态继承这些 supervisor
-映射。仍不是生产级安全边界，未支持多核、动态映射回收或任意固件缓存策略。
-不回收固件内存，保守保留原映像及启动分配；管理程序仅支持明确受限的 ELF ABI。
+四个运行时预设 `linux-default`、`linux-nested`、`windows-4vcpu-nested` 和 `runtime-smp-nested` 要求与 M2 哈希匹配的 OVMF 输入。以 Linux 为例，先导出上述固件路径，再运行以下命令。
+
+```sh
+cmake --preset linux-default
+cmake --build --preset linux-default
+ctest --preset linux-default
+```
+
+运行时预设的 CTest 执行宿主契约。实际来宾验收见 [M2 说明](m2/README.md)。[M2 构建器](m2/build.py) 继续准备平台快照并调用 CMake。单独目标、诊断目录和历史实验状态见[迁移记录](hvpp/docs/cmake-migration.md)。
+
+## 普通镜像的验证边界
+
+QEMU TCG + OVMF 可验证普通启动、管理程序退出和内核 idle。物理 VMX、GPU 接管和 Windows 启动需独立验证。
 
 详情：[boot](boot/README.md)、[用户态 ELF](krnl/USER_ELF.md)、
 [诊断 Ring 3](krnl/RING3.md)、[EFI 验证记录](efi/VERIFICATION.md)。

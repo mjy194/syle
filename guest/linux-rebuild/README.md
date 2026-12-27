@@ -1,5 +1,7 @@
 # New, explicitly rebuildable Linux fixture (not the historical config)
 
+The managed kernel commands below are historical. Building Linux itself still uses upstream Kbuild.
+
 The accepted old bzImage has no recovered .config/IKCONFIG. Its hash gate stays
 unchanged. This directory defines a **new** Linux6.12 configuration and output
 identity, not a recreation of that image or its unknown toolchain. Until the

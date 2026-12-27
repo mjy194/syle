@@ -3,11 +3,12 @@
 QEMU-specific observed behavior is pinned by assertions; this does not turn a
 candidate disconnect policy into a user-confirmed cross-debugger requirement.
 """
-import fcntl, hashlib, json, os
+import hashlib, json, os
 from pathlib import Path
-import shutil, socket, subprocess, time
+import socket, subprocess, time
+from ms01_image import BUILD, snapshot
 ROOT=Path(__file__).resolve().parents[1];os.chdir(ROOT)
-OUT=ROOT/'build/ms01-debugger-abrupt';OUT.mkdir(parents=True,exist_ok=True)
+OUT=BUILD/'ms01-debugger-abrupt'
 # A failed rerun must not leave a previous successful component report.
 (OUT/'report.json').unlink(missing_ok=True)
 PORT=12444;QMP=14444
@@ -26,12 +27,8 @@ def wait_until(predicate,timeout=90):
   time.sleep(.05)
  raise TimeoutError('condition did not occur')
 
-with (ROOT/'build/.ms01-build.lock').open('w') as lock:
- fcntl.flock(lock,fcntl.LOCK_EX)
- subprocess.run(['make','-f', '../experiments/efi-make/Makefile', '-j4','all'],check=True)
- esp=OUT/'esp';shutil.rmtree(esp,ignore_errors=True);shutil.copytree(ROOT/'build/esp',esp)
- (esp/'syle/boot.cfg').write_text('default=diagnostic\ntimeout=0\n')
- elf=OUT/'krnl.elf';shutil.copyfile(ROOT/'build/krnl.elf',elf)
+esp,elf=snapshot(OUT)
+(esp/'syle/boot.cfg').write_text('default=diagnostic\ntimeout=0\n')
 manifest={str(p.relative_to(OUT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [elf,esp/'syle/krnl.elf',esp/'EFI/BOOT/BOOTX64.EFI']}
 assert manifest['krnl.elf']==manifest['esp/syle/krnl.elf']
 (OUT/'image-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
@@ -71,7 +68,7 @@ end
      if 'error' in response:raise AssertionError(response)
      if 'return' in response:return response['return']
    qmp('qmp_capabilities')
-   gdb=subprocess.Popen([os.environ.get('GDB','gdb'),'-q','-batch','-x',str(driver)],stdout=gs,stderr=subprocess.STDOUT)
+   gdb=subprocess.Popen([os.environ.get('GDB','gdb'),'-nx','-q','-batch','-x',str(driver)],stdout=gs,stderr=subprocess.STDOUT)
    wait_until(lambda:ready.exists() or (gdb.poll() is not None and (_ for _ in ()).throw(AssertionError(glog.read_text()))))
    if mode=='running':
     wait_until(lambda:'KRNL.DIAGNOSTIC_IDLE' in serial.read_text(errors='replace'))
@@ -103,7 +100,7 @@ info registers rip rsp eflags
 detach
 quit
 ''')
-   r=subprocess.run([os.environ.get('GDB','gdb'),'-q','-batch','-x',str(reconnect)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=20)
+   r=subprocess.run([os.environ.get('GDB','gdb'),'-nx','-q','-batch','-x',str(reconnect)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=20)
    (OUT/(mode+'-reconnect.log')).write_text(r.stdout)
    assert r.returncode==0 and 'RECONNECTED_STOPPED' in r.stdout,r.stdout
    wait_until(lambda:'KRNL.DIAGNOSTIC_IDLE' in serial.read_text(errors='replace'))

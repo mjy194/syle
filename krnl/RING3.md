@@ -10,7 +10,7 @@
 
 # Ring3 bootstrap vertical slice
 
-This is an **opt-in diagnostic** (`make -C efi ring3`), not completion of
+This is an **opt-in diagnostic** (`cmake --build build/efi-tests --target efi_ring3`), not completion of
 Syle's first phase. The production design remains `efi → boot → krnl → user`;
 `boot` and its configurable menu are not implemented yet. This test uses the
 existing EFI → post-ExitBootServices `syle_main` diagnostic path. Normal,

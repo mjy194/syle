@@ -29,8 +29,10 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+from ms01_image import BUILD, copy_image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -287,7 +289,7 @@ def parse_vectors(text):
 
 
 def run(args):
-    out = ROOT / 'build/ms01-fallback-vectors'
+    out = BUILD / 'ms01-fallback-vectors'
     out.mkdir(parents=True, exist_ok=True)
     with lock(out / '.runner.lock'):
         # A failed/aborted run must never leave an older successful report current.
@@ -305,24 +307,23 @@ def run(args):
             'machine': {'accelerator': 'tcg', 'cpus': 1, 'cpu': 'max', 'gdb_port': PORT},
             'assertions': ASSERTIONS, 'limits': LIMITS,
             'run_directory': str(run_dir), 'source_sha256': sha256(Path(__file__)),
-            'timeouts_seconds': {'build_lock': 120, 'make': 180, 'gdb_total': args.timeout},
+            'timeouts_seconds': {'build_lock': 120, 'build': 180, 'gdb_total': args.timeout},
             'cases': [], 'failures': [],
         }
         builder = qemu = debugger = None
         started = time.monotonic()
         try:
-            with lock(ROOT / 'build/.ms01-build.lock'):
+            with lock(BUILD / '.ms01-build.lock'):
                 with (run_dir / 'build.log').open('w') as log:
-                    builder = subprocess.Popen(['make', '-f', '../experiments/efi-make/Makefile', 'all'], cwd=ROOT, stdout=log,
+                    builder = subprocess.Popen([sys.executable, 'tests/build_efi.py', 'image'], cwd=ROOT, stdout=log,
                                                stderr=subprocess.STDOUT, start_new_session=True)
                     try:
                         build_returncode = builder.wait(timeout=180)
                         if build_returncode:
-                            raise RuntimeError('make all failed with exit %d; see build.log' % build_returncode)
+                            raise RuntimeError('EFI image build failed with exit %d; see build.log' % build_returncode)
                     finally:
                         terminate(builder)
-                shutil.copytree(ROOT / 'build/esp', images / 'esp')
-                shutil.copyfile(ROOT / 'build/krnl.elf', images / 'krnl.elf')
+                copy_image(images)
             if sha256(images / 'krnl.elf') != sha256(images / 'esp/syle/krnl.elf'):
                 raise AssertionError('Debug ELF does not match the snapshotted ESP kernel')
             for name, default in [('OVMF_CODE', '/usr/share/OVMF/OVMF_CODE_4M.fd'),

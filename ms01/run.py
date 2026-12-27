@@ -6,16 +6,21 @@ TCG CPU execution and later-phase regression are intentionally distinct.
 import argparse, datetime, hashlib, json, os, pathlib, subprocess, sys, time, signal, tempfile, uuid
 from runtime_fingerprint import collect as collect_runtime_fingerprint
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'efi/tests'))
+from build_efi import EFI_PATHS, build_dir
+sys.path.pop(0)
+BUILD=build_dir()
+KERNEL=BUILD/'esp/syle/krnl.elf'
 TESTS=[
- ('build','build',['make','-f', '../experiments/efi-make/Makefile', '-C','efi','-j4','all','smoke','faults','ring3']),
+ ('build','build',['python3','efi/tests/build_efi.py','image','efi_smoke','efi_faults','efi_ring3']),
  ('provenance','host',['python3','ms01/tests/runtime_fingerprint.py']),
  ('suite-contract','host',['python3','ms01/tests/suite_contract.py']),
  ('boot-policy','host',['sh','boot/tests/policy.sh']),
- ('boot-elf','host',['sh','boot/tests/kernel_elf.sh',str(ROOT/'efi/build/krnl.elf')]),
+ ('boot-elf','host',['sh','boot/tests/kernel_elf.sh',str(KERNEL)]),
  ('boot-exit','host',['sh','boot/tests/exit_services.sh']),
  ('boot-read','host',['sh','boot/tests/read_bounded.sh']),
  ('boot-abi','host',['sh','krnl/tests/boot_info.sh']),
- ('firmware-diagnostics','host',['bash','efi/tests/firmware_diagnostics.sh',str(ROOT/'efi/build/krnl.elf')]),
+ ('firmware-diagnostics','host',['bash','efi/tests/firmware_diagnostics.sh',str(KERNEL)]),
  ('pmm','host',['sh','krnl/tests/memory.sh']),
  ('pmm-model','host',['sh','krnl/tests/memory_model.sh']),
  ('paging-alias','host',['sh','krnl/tests/paging_alias.sh']),
@@ -43,9 +48,11 @@ TESTS=[
 def source_hashes():
     result={}
     excluded = {'build', 'evidence', '__pycache__'}
-    for top in ('boot', 'efi', 'include', 'krnl', 'user', 'ms01', 'experiments/efi-make'):
+    for name in ('CMakeLists.txt', 'CMakePresets.json'):
+        result[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+    for top in ('boot', 'efi', 'include', 'krnl', 'user', 'ms01', 'cmake', 'hv', 'hvpp'):
         for directory, dirs, files in os.walk(ROOT / top):
-            dirs[:] = sorted(d for d in dirs if d not in excluded)
+            dirs[:] = sorted(d for d in dirs if d not in excluded and pathlib.Path(directory) / d != BUILD)
             for name in sorted(files):
                 path = pathlib.Path(directory) / name
                 if path.is_file():
@@ -87,7 +94,7 @@ write_json(out/'scenario-results.json',{'runId':report['runId'],'status':'runnin
            'executionReport':str((out/'report.json').relative_to(ROOT)),
            'scenarios':[],'warning':'Current invocation is incomplete; no scenario acceptance is available.'})
 before=source_hashes();write_json(out/'source-before.json',before)
-fingerprint=collect_runtime_fingerprint()
+fingerprint=collect_runtime_fingerprint(BUILD)
 write_json(out/'runtime-fingerprint.json',fingerprint)
 report['runtimeFingerprint']=str((out/'runtime-fingerprint.json').relative_to(ROOT))
 for name,group,cmd in selected:
@@ -102,10 +109,16 @@ for name,group,cmd in selected:
         print('NOT_RUN_BLOCKED',name,flush=True)
         continue
     print('RUN',name,flush=True)
+    if name in ('boot-elf', 'firmware-diagnostics') and not fingerprint.get('cmakeCache'):
+        p.error('A configured EFI diagnostic tree is required to verify an existing kernel ELF')
+    env = dict(os.environ, SYLE_BUILD_DIR=str(BUILD))
+    cache = fingerprint.get('cmakeCache')
+    if cache:
+        env.update({key: cache[key] for key in EFI_PATHS})
     process=None;error=None
     try:
         with log.open('w') as stream:
-            process=subprocess.Popen(cmd,cwd=ROOT,env=dict(os.environ),stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+            process=subprocess.Popen(cmd,cwd=ROOT,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
             code=process.wait(timeout=1200)
         status='passed' if code==0 else 'failed'
     except subprocess.TimeoutExpired:
@@ -125,6 +138,11 @@ for name,group,cmd in selected:
     report['suites'].append(item)
     write_json(out/'report.json',report)
     print(status.upper(),name,flush=True)
+    if group=='build' and status!='passed':
+        break  # Never test a leftover ELF after a failed build.
+    if group=='build' or (not fingerprint.get('cmakeCache') and (BUILD/'build.ninja').is_file()):
+        fingerprint=collect_runtime_fingerprint(BUILD)
+        write_json(out/'runtime-fingerprint.json',fingerprint)
 after=source_hashes();changed=[k for k in sorted(before.keys()|after.keys()) if before.get(k)!=after.get(k)]
 report['sourceChangedDuringRun']=changed
 report['finished']=datetime.datetime.now(datetime.timezone.utc).isoformat()

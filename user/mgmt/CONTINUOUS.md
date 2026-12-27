@@ -1,11 +1,13 @@
 # Bounded continuous serial-output frontend
 
-Opt-in only; normal management demo and lifecycle smoke are unchanged.
+Build the standalone manager from the repository root. The paired kernel below is retired.
 
 ```
-make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-continuous.mk \
-  managed-continuous MG_INPUTS=/path/to/fixed-linux-inputs
+cmake --preset efi-tests
+cmake --build build/efi-tests --target mgmt-guest-continuous
 ```
+
+## Historical integration
 
 This builds `krnl-managed-pic04.elf` and `mgmt-guest-continuous.elf`. It does not
 modify an ESP or start a VM. Place these under the loader's `syle/krnl.elf` and
@@ -38,7 +40,7 @@ Host-only checks:
 
 ```
 sh user/mgmt/tests/guest_continuous.sh
-make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-continuous.mk build/mgmt-guest-continuous.elf
+cmake --build build/efi-tests --target mgmt-guest-continuous
 ```
 
 The first checks slice counts, bounded output draining, empty queues, create /

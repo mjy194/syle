@@ -2,17 +2,18 @@
 
 ## Isolated opt-in final ELF
 
-`final_link.sh NEW_OUTPUT_DIRECTORY` creates a fresh temporary build view of the
-real repository `efi/Makefile`, sources and link script. It selects the standard
-`build/krnl.elf` target but replaces KCOMMON's k-memory.o with the localized
-optional authority object and adds the WB fence primitive. This is a **default-
-kernel-shaped static link proof**, not the managed Linux/OVMF profile and not a
-bootable-device acceptance claim. It never overwrites efi/build, modifies default
-rules, copies an ESP or launches a VM. EFI_INC can be supplied explicitly.
+`EFI_PREFIX=/path/to/gnu-efi sh tests/virtio_ro/final_link.sh NEW_OUTPUT_DIRECTORY`
+configures a fresh temporary CMake build with Ninja. `EFI_INC` and `EFI_LIB`
+can override the header and library paths. The opt-in `virtio_authority_proof`
+target reuses the diagnostic core and capability probe, compiles the diagnostic
+base with a localized authority object replacing the standard PMM, and adds
+the normal kernel entry, Ring3 and WB fence primitive. Only this static proof
+is linked. The script leaves the default build untouched and never boots a VM.
 
 All objects are rebuilt with no LTO, not reused from prior binaries. The manifest
-records object/source/header hashes and final ELF hash; build.log and kernel.map
-are retained. Static gates require an executable ELF, no undefined symbols,
+records the linked objects from the map, source/header hashes from Ninja and
+the final ELF hash. `build.log` and `kernel.map` are retained. Static gates
+require an executable ELF, no undefined symbols,
 no dynamic section/relocations, no exported raw/owned/model/test entry points,
 exactly one normal PMM API and authority session API, no ordinary k-memory.o,
 no private API references from other inputs, no LTO sections, and the real

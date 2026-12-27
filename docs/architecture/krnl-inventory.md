@@ -47,13 +47,10 @@
 - [README.md](../../krnl/boot/README.md)、[entry.S](../../krnl/boot/entry.S)、[firmware_probe_mem.c](../../krnl/boot/firmware_probe_mem.c)、[main.cpp](../../krnl/boot/main.cpp)、[user_elf.c](../../krnl/boot/user_elf.c)
 - [second_disk.h](../../krnl/boot/second_disk.h)、[second_disk.inc](../../krnl/boot/second_disk.inc)、[user_elf.h](../../krnl/boot/user_elf.h)
 
-### krnl/cpu（26）
+### krnl/cpu（8）
 
-- [README.md](../../krnl/cpu/README.md)、[ap.cpp](../../krnl/cpu/ap.cpp)、[ap_native.hpp](../../krnl/cpu/ap_native.hpp)、[cpu.cpp](../../krnl/cpu/cpu.cpp)、[cpu_topology.cpp](../../krnl/cpu/cpu_topology.cpp)
-- [shootdown.c](../../krnl/cpu/shootdown.c)、[shootdown.h](../../krnl/cpu/shootdown.h)、[smp.c](../../krnl/cpu/smp.c)、[smp.h](../../krnl/cpu/smp.h)、[smp_acpi.c](../../krnl/cpu/smp_acpi.c)
-- [smp_acpi.h](../../krnl/cpu/smp_acpi.h)、[smp_boot_platform.inc](../../krnl/cpu/smp_boot_platform.inc)、[smp_cache_transition.inc](../../krnl/cpu/smp_cache_transition.inc)、[smp_cpu.cpp](../../krnl/cpu/smp_cpu.cpp)、[smp_cpu.h](../../krnl/cpu/smp_cpu.h)
-- [smp_entry.S](../../krnl/cpu/smp_entry.S)、[smp_ept.cpp](../../krnl/cpu/smp_ept.cpp)、[smp_ept.h](../../krnl/cpu/smp_ept.h)、[smp_guest.c](../../krnl/cpu/smp_guest.c)、[smp_guest.h](../../krnl/cpu/smp_guest.h)
-- [smp_guest_entry.S](../../krnl/cpu/smp_guest_entry.S)、[smp_nested.inc](../../krnl/cpu/smp_nested.inc)、[smp_vmx.c](../../krnl/cpu/smp_vmx.c)、[smp_vmx.h](../../krnl/cpu/smp_vmx.h)、[smp_vmx_cache.cpp](../../krnl/cpu/smp_vmx_cache.cpp)
+- [README.md](../../krnl/cpu/README.md)、[ap.cpp](../../krnl/cpu/ap.cpp)、[native.hpp](../../krnl/cpu/native.hpp)、[cpu.cpp](../../krnl/cpu/cpu.cpp)、[topology.cpp](../../krnl/cpu/topology.cpp)
+- [bootstrap.cpp](../../krnl/cpu/bootstrap.cpp)、[entry.S](../../krnl/cpu/entry.S)
 - [workers.cpp](../../krnl/cpu/workers.cpp)
 
 ### krnl/devices（10）
@@ -108,7 +105,9 @@
 
 - [README.md](../../krnl/paging/README.md)、[page.cpp](../../krnl/paging/page.cpp)、[paging.cpp](../../krnl/paging/paging.cpp)、[paging.h](../../krnl/paging/paging.h)
 
-### krnl/tests（262）
+### krnl/tests（263）
+
+- [smp.h](../../krnl/tests/smp.h)
 
 - [ad_entry_merge.c](../../krnl/tests/ad_entry_merge.c)、[ad_updater_gate.c](../../krnl/tests/ad_updater_gate.c)、[ata_piix_dma.c](../../krnl/tests/ata_piix_dma.c)、[block_transfer_metadata.c](../../krnl/tests/block_transfer_metadata.c)、[block_view.c](../../krnl/tests/block_view.c)
 - [boot_info.c](../../krnl/tests/boot_info.c)、[boot_info.sh](../../krnl/tests/boot_info.sh)、[cache_ept_alias.c](../../krnl/tests/cache_ept_alias.c)、[cache_lease_contexts.c](../../krnl/tests/cache_lease_contexts.c)、[cache_lease_refs.c](../../krnl/tests/cache_lease_refs.c)
@@ -174,7 +173,7 @@
 |---|---|
 | `memory.c`、`paging.c` | [物理页](../../krnl/mem/memory.cpp)、[内核页表](../../krnl/paging/paging.cpp) 与 [页服务](../../krnl/paging/page.cpp) |
 | `ring3.c`、`user.S` | [用户调用和地址空间](../../krnl/user/ring3.cpp)、[汇编入口](../../krnl/user/ring3_entry.S) |
-| `smp_cpu.c`、`host_ap.c` | [AP 本核状态](../../krnl/cpu/smp_cpu.cpp)、[AP 组与启动协议](../../krnl/cpu/ap.cpp) |
+| `smp_cpu.c`、`host_ap.c` | [AP 本核状态](../../krnl/cpu/bootstrap.cpp)、[AP 组与启动协议](../../krnl/cpu/ap.cpp) |
 | `vtd_iommu.c`、`host_context.c` | [VT-d](../../krnl/devices/vtd_iommu.cpp)、[宿主上下文](../../krnl/io/host_context.cpp) |
 
 ## 历史审计快照
@@ -962,31 +961,31 @@
 | `krnl/boot/ring3.c` | 260 | ring3.c | [efi/CMakeLists.txt](../../efi/CMakeLists.txt)、`cmake/M2.cmake`、`experiments/efi-make/firmware-managed.mk`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile)、[experiments/efi-make/managed-terminal.mk](../../experiments/efi-make/managed-terminal.mk) | 1 | — | OS 配置分支 |
 | `krnl/boot/ring3.h` | 9 | ring3.h | 未见显式文件名 | 4 | — | 待语义审查 |
 | [krnl/io/runtime.c](../../krnl/io/runtime.c) | 124 | runtime.c | [efi/CMakeLists.txt](../../efi/CMakeLists.txt)、`cmake/M2.cmake`、`experiments/efi-make/firmware-console.mk`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile)、[experiments/efi-make/managed-terminal.mk](../../experiments/efi-make/managed-terminal.mk) | 1 | — | 待语义审查 |
-| [krnl/cpu/shootdown.c](../../krnl/cpu/shootdown.c) | 57 | shootdown.c | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/shootdown.h](../../krnl/cpu/shootdown.h) | 31 | shootdown.h | 未见显式文件名 | 3 | — | 待语义审查 |
+| [krnl/cpu/shootdown.c](../../experiments/smp/shootdown.c) | 57 | shootdown.c | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
+| [krnl/cpu/shootdown.h](../../experiments/smp/shootdown.h) | 31 | shootdown.h | 未见显式文件名 | 3 | — | 待语义审查 |
 | `hv/simple_guest.c` | 218 | simple | [experiments/efi-make/simple-guest.mk](../../experiments/efi-make/simple-guest.mk) | 0 | — | 待语义审查 |
 | `hv/simple_guest.h` | 85 | simple | [experiments/efi-make/simple-guest.mk](../../experiments/efi-make/simple-guest.mk) | 12 | — | 待语义审查 |
 | `hv/simple_guest_dispatch.c` | 22 | simple | [experiments/efi-make/simple-guest.mk](../../experiments/efi-make/simple-guest.mk) | 0 | — | 待语义审查 |
 | `hv/simple_guest_image.c` | 64 | simple | [experiments/efi-make/simple-guest.mk](../../experiments/efi-make/simple-guest.mk) | 1 | — | 待语义审查 |
 | `hv/simple_guest_io.c` | 31 | simple | [experiments/efi-make/simple-guest.mk](../../experiments/efi-make/simple-guest.mk) | 0 | — | 待语义审查 |
 | `hv/simple_guest_memory.c` | 85 | simple | [experiments/efi-make/simple-guest.mk](../../experiments/efi-make/simple-guest.mk) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp.c](../../krnl/cpu/smp.c) | 670 | smp.c | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 文本组合 |
-| [krnl/cpu/smp.h](../../krnl/cpu/smp.h) | 5 | smp.h | 未见显式文件名 | 2 | — | 待语义审查 |
-| [krnl/cpu/smp_acpi.c](../../krnl/cpu/smp_acpi.c) | 160 | smp | `cmake/M2.cmake`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp_acpi.h](../../krnl/cpu/smp_acpi.h) | 42 | smp | 未见显式文件名 | 6 | — | 待语义审查 |
-| [krnl/cpu/smp_boot_platform.inc](../../krnl/cpu/smp_boot_platform.inc) | 93 | smp | 未见显式文件名 | 1 | — | 待语义审查 |
-| [krnl/cpu/smp_cache_transition.inc](../../krnl/cpu/smp_cache_transition.inc) | 51 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 1 | — | 待语义审查 |
+| [krnl/cpu/smp.c](../../experiments/smp/smp.c) | 670 | smp.c | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 文本组合 |
+| [krnl/cpu/smp.h](../../krnl/tests/smp.h) | 5 | smp.h | 未见显式文件名 | 2 | — | 待语义审查 |
+| [krnl/cpu/smp_acpi.c](../../experiments/smp/smp_acpi.c) | 160 | smp | `cmake/M2.cmake`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
+| [krnl/cpu/smp_acpi.h](../../experiments/smp/smp_acpi.h) | 42 | smp | 未见显式文件名 | 6 | — | 待语义审查 |
+| [krnl/cpu/smp_boot_platform.inc](../../experiments/smp/smp_boot_platform.inc) | 93 | smp | 未见显式文件名 | 1 | — | 待语义审查 |
+| [krnl/cpu/smp_cache_transition.inc](../../experiments/smp/smp_cache_transition.inc) | 51 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 1 | — | 待语义审查 |
 | `krnl/cpu/smp_cpu.c` | 151 | smp | `cmake/M2.cmake`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp_cpu.h](../../krnl/cpu/smp_cpu.h) | 39 | smp | 未见显式文件名 | 3 | — | 待语义审查 |
-| [krnl/cpu/smp_entry.S](../../krnl/cpu/smp_entry.S) | 277 | smp | `cmake/M2.cmake`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
+| [krnl/cpu/smp_cpu.h](../../include/krnl/smp_cpu.h) | 39 | smp | 未见显式文件名 | 3 | — | 待语义审查 |
+| [krnl/cpu/entry.S](../../krnl/cpu/entry.S) | 277 | smp | `cmake/M2.cmake`、[experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
 | `krnl/cpu/smp_ept.c` | 120 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp_ept.h](../../krnl/cpu/smp_ept.h) | 21 | smp | 未见显式文件名 | 3 | — | 待语义审查 |
-| [krnl/cpu/smp_guest.c](../../krnl/cpu/smp_guest.c) | 220 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp_guest.h](../../krnl/cpu/smp_guest.h) | 66 | smp | 未见显式文件名 | 4 | — | 待语义审查 |
-| [krnl/cpu/smp_guest_entry.S](../../krnl/cpu/smp_guest_entry.S) | 180 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp_nested.inc](../../krnl/cpu/smp_nested.inc) | 659 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 1 | — | 文本组合 |
-| [krnl/cpu/smp_vmx.c](../../krnl/cpu/smp_vmx.c) | 114 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
-| [krnl/cpu/smp_vmx.h](../../krnl/cpu/smp_vmx.h) | 37 | smp | 未见显式文件名 | 4 | — | 待语义审查 |
+| [krnl/cpu/smp_ept.h](../../experiments/smp/smp_ept.h) | 21 | smp | 未见显式文件名 | 3 | — | 待语义审查 |
+| [krnl/cpu/smp_guest.c](../../experiments/smp/smp_guest.c) | 220 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
+| [krnl/cpu/smp_guest.h](../../experiments/smp/smp_guest.h) | 66 | smp | 未见显式文件名 | 4 | — | 待语义审查 |
+| [krnl/cpu/smp_guest_entry.S](../../experiments/smp/smp_guest_entry.S) | 180 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
+| [krnl/cpu/smp_nested.inc](../../experiments/smp/smp_nested.inc) | 659 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 1 | — | 文本组合 |
+| [krnl/cpu/smp_vmx.c](../../experiments/smp/smp_vmx.c) | 114 | smp | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
+| [krnl/cpu/smp_vmx.h](../../experiments/smp/smp_vmx.h) | 37 | smp | 未见显式文件名 | 4 | — | 待语义审查 |
 | [krnl/tests/ad_entry_merge.c](../../krnl/tests/ad_entry_merge.c) | 69 | 测试 | 未见显式文件名 | 0 | — | 待语义审查 |
 | [krnl/tests/ad_updater_gate.c](../../krnl/tests/ad_updater_gate.c) | 69 | 测试 | [experiments/efi-make/Makefile](../../experiments/efi-make/Makefile) | 0 | — | 待语义审查 |
 | [krnl/tests/ata_piix_dma.c](../../krnl/tests/ata_piix_dma.c) | 61 | 测试 | 未见显式文件名 | 0 | — | 文本组合 |

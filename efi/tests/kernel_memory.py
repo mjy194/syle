@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """Hardware page permission faults after early kernel CR3 switch (QEMU TCG)."""
-import os, subprocess, shutil, time
+import os, subprocess, time
 from pathlib import Path
+from build_efi import build
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', '-j8', 'all', 'memory-checks', 'build/krnl-memory-4.elf', 'build/krnl-memory-5.elf'], check=True)
+out = build('efi_memory_checks')
 for case, error in ((1,3),(2,17),(3,0),(4,3),(5,17)):
-    esp=root/'build'/f'memory-{case}-esp'
-    shutil.rmtree(esp,ignore_errors=True)
-    shutil.copytree(root/'build/esp',esp)
-    shutil.copy(root/'build'/f'krnl-memory-{case}.elf',esp/'syle/krnl.elf')
-    (esp/'syle/boot.cfg').write_text('timeout=0\n')
-    path=root/'build'/f'memory-{case}.log'
+    esp = out / f'memory-{case}-esp'
+    path = out / f'memory-{case}.log'
+    env = dict(os.environ, ESP_DIR=str(esp), OVMF_VARS_RUNTIME=str(out / f'vars-memory-{case}.fd'))
     with path.open('w') as log:
-        proc=subprocess.Popen(['scripts/run.sh'],env=dict(os.environ,ESP_DIR=str(esp)),stdout=log,stderr=subprocess.STDOUT)
+        proc=subprocess.Popen(['scripts/run.sh'],env=env,stdout=log,stderr=subprocess.STDOUT)
         try:
             deadline=time.monotonic()+60
             while time.monotonic()<deadline:

@@ -3,17 +3,14 @@
 Never claim that INT 8 is #DF or INT 2 is NMI. Firmware/platform hardware
 coverage is explicitly outside these emulator tests.
 """
-import json, os, pathlib, subprocess, time, shutil
+import json, os, pathlib, subprocess, time
+from ms01_image import BUILD, snapshot
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'all'],check=True,stdout=subprocess.DEVNULL)
-out=root/'build/ms01-diagnostics';out.mkdir(exist_ok=True)
+out=BUILD/'ms01-diagnostics'
 (out/'report.json').unlink(missing_ok=True)
 # Immutable test inputs prevent concurrent aggregate builds changing FAT content.
-esp=out/'esp'
-if esp.exists(): shutil.rmtree(esp)
-shutil.copytree(root/'build/esp',esp)
-elf=out/'krnl.elf'; shutil.copyfile(root/'build/krnl.elf',elf)
+esp,elf=snapshot(out)
 # Instructions execute on the CPU after GDB patches a stopped kernel text site.
 cases = {
  'ud': ('0x0f,0x0b', '', 6),
@@ -103,7 +100,7 @@ end
         proc=subprocess.Popen(['scripts/run.sh','debug'],env=dict(os.environ,ESP_DIR=str(esp)),stdout=stream,stderr=subprocess.STDOUT)
         try:
             time.sleep(.5)
-            completed=subprocess.run([os.environ.get('GDB','gdb'),'-q','-batch','-x',str(script)],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
+            completed=subprocess.run([os.environ.get('GDB','gdb'),'-nx','-q','-batch','-x',str(script)],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
             glog.write_text(completed.stdout)
             assert completed.returncode==0 and 'SAFE_HALT_IF0' in completed.stdout,completed.stdout
             time.sleep(.2)

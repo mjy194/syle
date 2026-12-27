@@ -2,14 +2,39 @@
   "version": 3,
   "configurePresets": [
     {
+      "name": "host-tests",
+      "displayName": "Linux host contracts (no EFI toolchain)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "SYLE_BUILD_EFI": "OFF",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "efi-tests",
+      "displayName": "EFI test images and QEMU contracts",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "SYLE_BUILD_EFI": "ON",
+        "SYLE_M2": "OFF",
+        "SYLE_UEFI_RUNTIME": "OFF",
+        "SYLE_EFI_TESTS": "ON",
+        "SYLE_QEMU_TESTS": "ON"
+      }
+    },
+    {
       "name": "uefi-base",
       "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "SYLE_BUILD_EFI": "ON",
         "SYLE_UEFI_RUNTIME": "ON",
         "VCPUS": "1",
-        "MEMORY_MIB": "1024",
         "WINDOWS": "OFF",
         "HOST_PARALLEL": "OFF",
         "RUNTIME_VCPUS": "OFF",
@@ -54,5 +79,32 @@
         "NESTED_VMX_TIMER": "ON"
       }
     }
+  ],
+  "buildPresets": [
+    { "name": "efi-tests", "configurePreset": "efi-tests", "targets": ["efi_tests"] },
+    { "name": "host-tests", "configurePreset": "host-tests", "targets": ["host_contracts"] },
+    { "name": "linux-default", "configurePreset": "linux-default" },
+    { "name": "linux-nested", "configurePreset": "linux-nested" },
+    { "name": "windows-4vcpu-nested", "configurePreset": "windows-4vcpu-nested" },
+    { "name": "runtime-smp-nested", "configurePreset": "runtime-smp-nested" }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    { "name": "host-tests", "inherits": "test-base", "configurePreset": "host-tests" },
+    {
+      "name": "efi-tests",
+      "inherits": "test-base",
+      "configurePreset": "efi-tests",
+      "filter": { "include": { "label": "^efi$" } }
+    },
+    { "name": "linux-default", "inherits": "test-base", "configurePreset": "linux-default" },
+    { "name": "linux-nested", "inherits": "test-base", "configurePreset": "linux-nested" },
+    { "name": "windows-4vcpu-nested", "inherits": "test-base", "configurePreset": "windows-4vcpu-nested" },
+    { "name": "runtime-smp-nested", "inherits": "test-base", "configurePreset": "runtime-smp-nested" }
   ]
 }

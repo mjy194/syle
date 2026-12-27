@@ -5,8 +5,8 @@
 #include <initializer_list>
 
 #include "../../include/krnl/cpu.hpp"
-#include "../cpu/ap_native.hpp"
-#include "../cpu/smp_cpu.h"
+#include "../cpu/native.hpp"
+#include "../../include/krnl/smp_cpu.h"
 
 using namespace krnl::cpu;
 

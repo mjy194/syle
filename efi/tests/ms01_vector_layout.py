@@ -19,7 +19,8 @@ def check_layout(source, frame_sources):
             assert body.index('nmi_entered') < body.index('pushq')
             assert body.index('movq %rax, tss+52') < body.index('pushq')
     assert len(re.findall(r'^    \.quad exception_\d+$', source, re.M)) == 256
-    entry = source.split('exception_common:\n', 1)[1]
+    # The optional debug trap has its own panic call and separate register saves.
+    entry = source.split('exception_common:\n', 1)[1].split('exception_debug_trap:\n', 1)[0]
     call = re.search(r'^\s*call\s+exception_panic\s*$', entry, re.M)
     assert call, 'required exception_panic call'
     common = entry[:call.start()]

@@ -1,6 +1,6 @@
 #include "../../include/krnl/cpu.hpp"
-#include "ap_native.hpp"
-#include "smp_cpu.h"
+#include "native.hpp"
+#include "../../include/krnl/smp_cpu.h"
 namespace krnl::cpu {
     namespace {
         struct ap_state {

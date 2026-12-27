@@ -3,10 +3,11 @@ import hashlib,json,pathlib,subprocess,sys
 build,out=map(pathlib.Path,sys.argv[1:])
 def cmd(*args):return subprocess.check_output(args,text=True)
 elf=out/'authority-link-proof.elf'
-objects=sorted(build.glob('*.o'))
-assert not (build/'k-memory.o').exists()
-assert (build/'k-authority.o').is_file()
-assert objects
+linkmap=(out/'kernel.map').read_text()
+objects=[build/line[5:] for line in linkmap.splitlines() if line.startswith('LOAD ')]
+assert objects.count(build/'k-authority.o')==1
+assert all(p.suffix=='.o' and p.name not in ('k-memory.o','memory.cpp.o') for p in objects)
+assert not list(build.rglob('memory.cpp.o')) and not (build/'k-memory.o').exists()
 for p in objects:
     assert '.gnu.lto_' not in cmd('readelf','-SW',str(p)),p
     assert not any(t in cmd('nm','-u',str(p)) for t in ('pmm_raw_','pmm_owned_','vlm_')),p
@@ -26,21 +27,23 @@ assert 'There are no relocations' in cmd('readelf','-r',str(elf))
 assert 'There is no dynamic section' in cmd('readelf','-d',str(elf))
 assert 'mfence' in cmd('objdump','-d','--disassemble=vro_wb_publish',str(elf))
 assert 'rdmsr' in cmd('objdump','-d',str(elf))
-linkmap=(out/'kernel.map').read_text()
-assert 'build/k-memory.o' not in linkmap and 'build/k-authority.o' in linkmap
 sources={}
-for d in build.glob('*.d'):
-    deps=d.read_text().replace('\\\n',' ').splitlines()[0].split(':',1)[1].split()
-    for name in deps:
-        p=pathlib.Path(name)
-        if not p.is_absolute():p=build.parent/p
-        if p.is_file():sources[str(p.resolve())]=hashlib.sha256(p.read_bytes()).hexdigest()
+# Ninja consumes compiler dependency files. Check every linked compilation
+# against its dependency log, excluding the separately localized PMM.
+for obj in objects:
+    if obj==build/'k-authority.o':continue
+    deps=cmd('ninja','-C',str(build),'-t','deps',str(obj.relative_to(build))).splitlines()
+    assert deps and '(VALID)' in deps[0] and len(deps)>1,obj
+    for line in deps[1:]:
+        if not line.strip():continue
+        p=(build/line.strip()).resolve()
+        if str(p) not in sources:sources[str(p)]=hashlib.sha256(p.read_bytes()).hexdigest()
 here=pathlib.Path(__file__).resolve().parent
-for name in ('native_compile.sh','native_candidate.c','native_candidate.h','lease_model.c','lease_model.h','pmm_authority.c','pmm_authority.h','wb_publish.c','wb_publish.h','../../krnl/mem/memory.cpp','../../krnl/mem/memory.h','../../krnl/link.ld','../../experiments/efi-make/Makefile'):
+for name in ('native_compile.sh','native_candidate.c','native_candidate.h','lease_model.c','lease_model.h','pmm_authority.c','pmm_authority.h','wb_publish.c','wb_publish.h','../../krnl/mem/memory.cpp','../../krnl/mem/memory.h','../../krnl/link.ld','link_proof.cmake','../../CMakeLists.txt','../../efi/CMakeLists.txt','../../efi/tests/CMakeLists.txt','../../hv/CMakeLists.txt','../../hvpp/CMakeLists.txt'):
     p=(here/name).resolve();sources[str(p)]=hashlib.sha256(p.read_bytes()).hexdigest()
 manifest={'sources':sources,'kernel_memory_bytes':values['__kernel_end']-values['__kernel_start'],'scope':'static final-link proof only; NOT booted, no DMA integration',
           'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),
-          'objects':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
+          'objects':{str(p.relative_to(build)):hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
           'elf_bytes':elf.stat().st_size,'no_lto_sections':True,'native_executed':False}
 (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print('final ELF static checks: PASS (no native runtime proof)')

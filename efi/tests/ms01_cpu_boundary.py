@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Debugger-directed ABI/state negatives; actual CPUID NX absence in TCG."""
-import json, os, pathlib, shutil, subprocess, time
+import json, os, pathlib, subprocess, time
+from ms01_image import BUILD, snapshot
 root=pathlib.Path(__file__).resolve().parents[1]; os.chdir(root)
-subprocess.run(['make','-f', '../experiments/efi-make/Makefile', 'all'],check=True,stdout=subprocess.DEVNULL)
-out=root/'build/ms01-cpu-boundary';out.mkdir(exist_ok=True)
-esp=out/'esp'
-if esp.exists():shutil.rmtree(esp)
-shutil.copytree(root/'build/esp',esp)
-elf=out/'krnl.elf';shutil.copyfile(root/'build/krnl.elf',elf)
+out=BUILD/'ms01-cpu-boundary'
+esp,elf=snapshot(out)
 cases={
  'invalid-abi': ('kernel_runtime','set ((struct syle_boot_info*)$rdi)->version = 0\n','exception_stop','INVALID BOOT INFO'),
  'invalid-framebuffer': ('kernel_runtime','set ((struct syle_boot_info*)$rdi)->framebuffer.width = 1\n','_ZN4syle3vmx5probeEv','KRNL.EARLY_OWN_CR3='),
@@ -30,7 +27,7 @@ for name,(checkpoint,setup,stop,marker) in cases.items():
   proc=subprocess.Popen(['scripts/run.sh','debug'],env=env,stdout=stream,stderr=subprocess.STDOUT)
   try:
    time.sleep(.5)
-   run=subprocess.run([os.environ.get('GDB','gdb'),'-q','-batch','-x',str(script)],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
+   run=subprocess.run([os.environ.get('GDB','gdb'),'-nx','-q','-batch','-x',str(script)],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
    (out/(name+'.gdb.log')).write_text(run.stdout)
    assert run.returncode==0 and 'BOUNDARY_PASS' in run.stdout,run.stdout
    time.sleep(.2);assert marker in log.read_text(errors='replace'),log.read_text(errors='replace')

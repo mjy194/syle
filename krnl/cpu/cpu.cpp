@@ -1,7 +1,7 @@
 #include "../../include/krnl/cpu.hpp"
 
 #include "../../include/syle/host_cpu.h"
-#include "ap_native.hpp"
+#include "native.hpp"
 
 namespace krnl::cpu {
 

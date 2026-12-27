@@ -1,11 +1,13 @@
 # Same guest STOP/START acceptance probe
 
-Independent opt-in target; existing shell/terminal probes and kernel semantics
-are unchanged. Build with the frozen Linux inputs:
+Build the standalone manager from the repository root. The paired kernel below is retired.
 
 ```
-make -C efi -f ../experiments/efi-make/Makefile -f ../experiments/efi-make/managed-resume-probe.mk managed-resume-probe MG_INPUTS=/absolute/inputs
+cmake --preset efi-tests
+cmake --build build/efi-tests --target mgmt-guest-resume-probe
 ```
+
+## Historical integration
 
 Pair `krnl-managed-pic04.elf` and `mgmt-guest-resume-probe.elf` in a new isolated
 ESP. This build does not launch QEMU.

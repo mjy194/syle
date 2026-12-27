@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real OVMF/TCG runs against isolated ESP copies, no edits to default image."""
 from pathlib import Path
+from build_efi import build
 import os
 import json
 import socket
@@ -10,14 +11,14 @@ import time
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
-subprocess.run(['make', '-f', '../experiments/efi-make/Makefile', 'all'], check=True)
+out = build('image')
 
 
 def run(name, config, marker, *, image='valid', no_gop=False, key=None, kernel='valid'):
-    esp = root / 'build' / ('chain-' + name + '-esp')
+    esp = out / ('chain-' + name + '-esp')
     if esp.exists():
         shutil.rmtree(esp)
-    shutil.copytree(root / 'build/esp', esp)
+    shutil.copytree(out / 'esp', esp)
     cfg = esp / 'syle/boot.cfg'
     if config is None:
         cfg.unlink()
@@ -36,7 +37,7 @@ def run(name, config, marker, *, image='valid', no_gop=False, key=None, kernel='
         env['NO_GOP'] = '1'
     if key:
         env['QMP_PORT'] = '14446'
-    path = root / 'build' / ('chain-' + name + '.log')
+    path = out / ('chain-' + name + '.log')
     with path.open('w') as log:
         proc = subprocess.Popen(['scripts/run.sh', 'run'], env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -44,7 +45,7 @@ def run(name, config, marker, *, image='valid', no_gop=False, key=None, kernel='
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 text = path.read_text(errors='replace')
-                if key and not key_sent and 'Enter: configured default' in text:
+                if key and not key_sent and 'Select a number, or Enter for the default.' in text:
                     with socket.create_connection(('127.0.0.1', 14446), timeout=5) as sock:
                         f = sock.makefile('rwb', buffering=0)
                         json.loads(f.readline())

@@ -31,10 +31,11 @@ SYSTEM/Administrators ACL + 读写 IOCTL）。没有驻留的 Guest 或异步模
 
 ## Linux
 
-需要对应当前运行内核的完整构建头文件、x86-64 Intel CPU。
+需要对应当前运行内核的完整构建头文件、x86-64 Intel CPU。CMake 编译控制程序，并在构建目录中调用 Linux 自带的 Kbuild 生成模块。只有模块目标需要 GNU Make。交叉版本构建可用 `-DKDIR=...` 指定内核构建树。
 
 ```sh
-make -C host/linux
+cmake --preset host-tests
+cmake --build build/host-tests --target linux_host
 ```
 
 在真实 Linux 宿主的终端中运行。先正常关闭 KVM 虚拟机，避免虚拟机管理服务
@@ -42,8 +43,8 @@ make -C host/linux
 
 ```sh
 sudo modprobe -r kvm_intel kvm
-sudo insmod host/linux/syle_host.ko
-sudo host/linux/syle-hostctl cycle
+sudo insmod build/host-tests/host/linux/syle_host.ko
+sudo build/host-tests/host/linux/syle-hostctl cycle
 sudo rmmod syle_host
 sudo modprobe kvm_intel
 ```
@@ -60,7 +61,7 @@ Secure Boot/内核签名策略可能要求先按宿主自己的流程签名 `.ko
 加载模块后执行：
 
 ```sh
-sudo host/linux/syle-hostctl pci
+sudo build/host-tests/host/linux/syle-hostctl pci
 ```
 
 此命令通过 Linux PCI 子系统返回 BDF、ID、class、父桥与 MSI/MSI-X/PCIe 能力。
