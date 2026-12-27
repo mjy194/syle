@@ -3,6 +3,8 @@
 [返回文档首页](README.md) · [系统架构](ARCHITECTURE.md) · [验证指南](TESTING.md) · [开发约束](../AGENTS.md)
 
 > **文档定位与状态**：本方案基于 `hv_refactor` 分支（基准提交 `13e2848`）的实际源码与命令实测结果编写，**仅作设计评审与拍板依据，不包含任何生产代码、CMake 或门禁脚本改动**。待团队评审确认后，按第二章第 4 节的 Phase 路线图分批以小 PR 落地。
+>
+> **核心架构决策（已拍板）**：**取消独立的 `mach`（Machine）层，最终生产架构收敛为 `krnl` → `vmm` → `vm` → `hv` 四层**——原 `hvpp/mach/mach.{hpp,cpp}` 中的 `syle::machine` 归并至 `vmm` 层作为内部 VM 装配与逆序拆解机制；原 `hvpp/mach/umach.{hpp,cpp}` 冗余中间桥接与事务状态机予以移除，配置与宿主桥接直接收口至 `krnl` ↔ `vmm` 边界。第一章如实记录当前 `hv_refactor` 存在 `hvpp/mach/` 的实测现状；第二章与第三章统一对齐四层稳态与退场过渡期方案。
 
 ---
 
@@ -32,7 +34,7 @@
 
 | 目录 | 文件数 | 总行数 | 核心子目录与文件构成 | 当前职责与活跃度 | 建议处置策略 |
 |---|---:|---:|---|---|---|
-| `hvpp/` | 136 | 41,528 | 生产代码：`hv/`（35）、`vm/`（51）、`vmm/`（5）、`mach/`（4）、`support/`（12）、顶层（4）；单测：`tests/`（24） | **核心 C++20 虚拟化与四层架构主干**，极高活跃度 | **保留并收口**：将顶层 `vmm.*`/`vmm_memory.cpp` 收口入 `hvpp/vmm/`，`pci_pt_policy.h` 归位 `hvpp/vmm/`，补全 `pci_pt_mapping.cpp` 归属 |
+| `hvpp/` | 136 | 41,528 | 生产代码：`hv/`（35）、`vm/`（51）、`vmm/`（5）、`mach/`（4）、`support/`（12）、顶层（4）；单测：`tests/`（24） | **核心 C++20 虚拟化主干**，极高活跃度 | **保留并收口为三层（配合 `krnl` 构成四层）**：将顶层 `vmm.*`/`vmm_memory.cpp`、`pci_pt_policy.h` 归位 `hvpp/vmm/`；**拆解并退场 `hvpp/mach/`**（`mach.{hpp,cpp}` 归并入 `hvpp/vmm/`，`umach.{hpp,cpp}` 消解并收口至 `krnl` ↔ `vmm` 边界）；补全 `pci_pt_mapping.cpp` 归属 |
 | `krnl/` | 398 | 37,543 | 生产代码：顶层 `hv_host_*`（9）+ 链接脚本/ASL（3）、`arch/`（4）、`boot/`（7）、`cpu/`（7）、`devices/`（31）、`io/`（7）、`mem/`（2）、`paging/`（3）、`user/`（3）；测试：`tests/`（265）、`host-tests/`（57） | **Ring 0 裸机内核与宿主机平台胶水层**，极高活跃度 | **保留并拆分收口**：将 6 个 `hv_host_*.cpp` 收口为纯上下文透传胶水层（可选迁入 `krnl/hv_host/` 子目录），剥离 `.data` 膨胀与全局单例 |
 | `include/` | 29 | 2,068 | `include/hv/`（4 个 C++20 公共头文件）、`include/krnl/`（5 个内核公共头）、`include/syle/`（20 个 C/ABI 公共头） | **跨模块公共契约与冻结 C/C++ ABI 边界**，高活跃度 | **保留并强化**：作为各层唯一合法对外公共头根目录，与新版正面依赖矩阵强绑定 |
 | `hv/` | 13 | 880 | 仅 `hv/CMakeLists.txt`（5 行）+ `hv/tests/*.sh`（12 个脚本） | **历史遗留壳目录**，仅桥接 `syle_hv` 目标和存放架构/契约测试脚本 | **收口合并后移除目录**：`syle_hv` 定义并入 `hvpp/CMakeLists.txt`，测试脚本迁入 `hvpp/tests/` 或 `tests/arch/`，彻底消除 `hv/` 与 `hvpp/` 双名并存 |
@@ -233,27 +235,30 @@ graph LR
 
 ## 第二章：新版正面架构规范设计
 
-### 2.1 正交模块契约矩阵（白名单替代黑名单）
+### 2.1 最终四层正交模块契约矩阵（`krnl` → `vmm` → `vm` → `hv`）
 
-摒弃现有 `arch_closure.sh` 中“枚举 70+ 退役路径黑名单 + 零散正则拒绝”的被动防御模式，建立**目录级正面模块契约矩阵**。核心原则：
+根据已拍板的核心架构决策，**取消独立的 `mach`（Machine）层**，最终生产架构收敛为清晰的 **`krnl` → `vmm` → `vm` → `hv` 四层**（辅以底层公共 ABI `include/` 与基础原语 `hvpp/support/`）：
+- **`hvpp/mach/mach.{hpp,cpp}` 归并入 `vmm`**：`syle::machine` 本质上是 `VMM` 对 `VM` 的内存/设备/固件装配与逆序拆解逻辑，理应作为 `vmm` 层内部机制，彻底消除此前 `mach` 反向依赖 `vmm/memmgr` 与 `vmm/devmgr` 的角色倒置。
+- **`hvpp/mach/umach.{hpp,cpp}` 移除消解**：`umach` 在 `krnl` 与 `vmm` 之间增加了一层冗余的回调桥接与事务状态机（也是此前出现多层状态机脑裂的直接诱因），移除该中间层后，平台配置与宿主桥接直接收口到 `krnl` ↔ `vmm` 边界。
+
+摒弃现有 `arch_closure.sh` 中“枚举 70+ 退役路径黑名单 + 零散正则拒绝”的被动防御模式，建立面向**四层稳态**的**目录级正面模块契约矩阵**。核心原则：
 1. **显式白名单优先**：每个目录（模块）只能依赖矩阵中明确允许的下游模块公共头文件；任何未在白名单中的直接或传递 `#include` 一律判定为违规。
 2. **公私头文件硬隔离**：跨模块引用**必须且只能**通过该模块声明的 Public Headers（`include/*` 或模块约定的公共入口头）；严禁跨模块 `#include` 内部头（`internal/` 或未导出 `.hpp`）。
-3. **单向无环图（DAG）**：模块依赖图严格无环，且**所有权方向与依赖方向完全一致**，消除 `mach` 与 `vmm` 之间的角色倒置。
+3. **单向无环图（DAG）**：模块依赖图严格无环，且**所有权方向与依赖方向完全一致（`krnl` → `vmm` → `vm` → `hv`）**。
 
-| 模块层级 | 目录归属（目标态） | 单一职责 | 对外公共头（Public Headers） | 内部头（Internal Headers） | 允许依赖白名单（Direct & Transitive） | 严禁依赖（硬红线） |
-|---|---|---|---|---|---|---|
-| **L0: 公共 ABI** | `include/syle/`、`include/hv/`、`include/krnl/` | 冻结 C11/C++20 跨层契约与类型定义 | 目录内全部头文件（按子目录分域） | 无 | 仅 C/C++ freestanding 标准头；`include/hv/` 仅可依赖自身，不得依赖 `include/syle/` 或 `include/krnl/` | 任何 `hvpp/`、`krnl/`、Guest OS 宏 |
-| **L1: 基础原语** | `hvpp/support/` | 无状态/轻量级 freestanding 并发与事务原语（`aperture_gate`、`object_slot`、`tx_guard`、`diag`、`compact_trace`） | `hvpp/support/*.hpp`、`*.h` | 无 | 仅 freestanding 标准头 + `include/syle/host_log.h`（仅诊断可选） | `hv/`、`vm/`、`vmm/`、`mach/`、`krnl/` |
-| **L2: 底层虚拟化** | `hvpp/hv/` | 硬件虚拟化执行器（`hv`、`domain`、`slat`、`vp`、`vmx/`、`svm/`、`nested/`） | `include/hv/{hv,domain,vp,hv_types}.hpp`；后端注册仅 `hvpp/hv/vmx/vmx_backend.hpp`（仅限白名单装配点） | `hvpp/hv/**` 其余全部头文件 | `include/hv/`、`hvpp/support/` | `hvpp/vm/`、`hvpp/vmm/`、`hvpp/mach/`、`krnl/`、`include/syle/*`（通过 `host_ops` 注入日志/内存）、任何 Guest OS 宏 |
-| **L3: VM 域模型** | `hvpp/vm/` | 纯 Guest 执行域（`vcpu`、`vmem`、`vclock`、`virq`、`bus`、`scheduler`、纯虚拟设备与直通设备 Guest 模型） | `hvpp/vm/vm.hpp` 及显式导出的设备/视图头 | `hvpp/vm/**/internal/*` 及非导出头 | `include/hv/`、`include/syle/{guest_control,hv,kernel_limits}.h`、`hvpp/support/` | `hvpp/hv/**`（私有实现）、`hvpp/vmm/`、`hvpp/mach/`、`krnl/`、全局单例、Guest OS 宏 |
-| **L4: VMM 编排层** | `hvpp/vmm/` | **唯一外部生命周期与资源仲裁者**：管理 `CREATE/START/STEP/STOP/DESTROY/REAP` 控制状态机、`memmgr`、`devmgr`、`cpu_pool`、`pci_pt_policy` | `hvpp/vmm/vmm.hpp`、`hvpp/vmm/{memmgr,devmgr,cpu_pool}.hpp` | `hvpp/vmm/internal/*` | `include/hv/`、`include/syle/`、`hvpp/support/`、`hvpp/vm/`（仅公共头） | `hvpp/hv/(vmx\|svm\|backend)/*`、`hvpp/mach/`、`krnl/`、Guest OS 宏 |
-| **L5: 板级装配层** | `hvpp/mach/` | 纯平台/UEFI 机器拓扑规划与装拆编排（Low/High RAM、MMIO 孔洞、ROM、ACPI/设备组合），通过桥接回调委托宿主操作 | `hvpp/mach/mach.hpp`、`hvpp/mach/umach.hpp` | 无 | `include/hv/`、`include/syle/`、`hvpp/support/`、`hvpp/vm/`（仅公共头）、`hvpp/vmm/`（仅公共头） | `hvpp/hv/(vmx\|svm\|backend)/*`、`krnl/`、Guest OS 宏 |
-| **L6: 内核基础服务** | `krnl/cpu/`、`krnl/devices/pci/`、`krnl/mem/`、`krnl/paging/` | 物理 CPU/AP/worker、物理 PCI/VT-d/DMA/MSI-X、物理页分配器与内核页表 | `include/krnl/*.{hpp,h}`、`krnl/devices/pci/*.hpp` | 模块内部实现 | `include/krnl/`、`include/syle/`（`devices/pci/` 允许 `include/hv/hv_types.hpp`） | `hvpp/**`、`krnl/hv_host_*` |
-| **L7: 内核宿主胶水** | `krnl/hv_host/`（收口原 `krnl/hv_host_*`） | 纯上下文透传适配器：向 `hvpp` 注入 `host_ops`/`vm_host_ops`/`umach::bridge`，承载唯一允许的 `vmx::backend` 接线点（`mach`/`nested`） | `krnl/hv_host/runtime.hpp`（对外仅给 `krnl/boot/`、`krnl/user/`） | `krnl/hv_host/*_internal.hpp` | 全部 L0–L6 公共头；仅 `hv_host_mach.cpp` 与 `hv_host_nested.cpp` 额外允许 `hvpp/hv/vmx/vmx_backend.hpp` | 禁止新增全局未封装单例或绕过 `void* ctx` 读写 `g_rt` |
+| 架构层级 | 生产主干层级 | 目录归属（最终四层稳态） | 单一职责 | 对外公共头（Public Headers） | 内部头（Internal Headers） | 允许依赖白名单（Direct & Transitive） | 严禁依赖（硬红线） |
+|---|---|---|---|---|---|---|---|
+| **基础层 L0** | 公共 ABI | `include/syle/`、`include/hv/`、`include/krnl/` | 冻结 C11/C++20 跨层契约、配额上限与类型定义 | 目录内全部头文件（按子目录分域） | 无 | 仅 C/C++ freestanding 标准头；`include/hv/` 仅可依赖自身，不得依赖 `include/syle/` 或 `include/krnl/` | 任何 `hvpp/`、`krnl/`、Guest OS 宏 |
+| **基础层 L1** | 基础原语 | `hvpp/support/` | 无状态/轻量级 freestanding 并发与事务原语（`aperture_gate`、`object_slot`、`tx_guard`、`diag`、`compact_trace`） | `hvpp/support/*.hpp`、`*.h` | 无 | 仅 freestanding 标准头 + `include/syle/host_log.h`（仅诊断可选） | `hv/`、`vm/`、`vmm/`、`krnl/`、已退场 `hvpp/mach/` |
+| **第 1 层（底层）** | **`hv`** | `hvpp/hv/` | 硬件虚拟化执行器（`hv`、`domain`、`slat`、`vp`、`vmx/`、`svm/`、`nested/`） | `include/hv/{hv,domain,vp,hv_types}.hpp`；后端注册仅 `hvpp/hv/vmx/vmx_backend.hpp`（仅限白名单装配点） | `hvpp/hv/**` 其余全部头文件 | `include/hv/`、`hvpp/support/` | `hvpp/vm/`、`hvpp/vmm/`、`krnl/`、`include/syle/*`（通过 `host_ops` 注入日志/内存）、已退场 `hvpp/mach/`、任何 Guest OS 宏 |
+| **第 2 层** | **`vm`** | `hvpp/vm/` | 纯 Guest 执行域（`vcpu`、`vmem`、`vclock`、`virq`、`bus`、`scheduler`、纯虚拟设备、直通设备 Guest 视图与虚拟 PC 板级描述符 `plat_conf`） | `hvpp/vm/vm.hpp` 及显式导出的设备/视图头 | `hvpp/vm/**/internal/*` 及非导出头 | `include/hv/`、`include/syle/{guest_control,hv,kernel_limits}.h`、`hvpp/support/` | `hvpp/hv/**`（私有实现）、`hvpp/vmm/`、`krnl/`、已退场 `hvpp/mach/`、全局单例、Guest OS 宏 |
+| **第 3 层** | **`vmm`** | `hvpp/vmm/` | **唯一外部生命周期、资源仲裁与 VM 装配编排者**：管理 `CREATE/START/STEP/STOP/DESTROY/REAP` 控制状态机、内部 VM 装配与逆序拆解（吸收原 `machine`）、`memmgr`、`devmgr`、`cpu_pool`、`pci_pt_policy` 及统一 VMM 配置契约 | `hvpp/vmm/vmm.hpp`、`hvpp/vmm/vmm_config.hpp`、`hvpp/vmm/{memmgr,devmgr,cpu_pool}.hpp` | `hvpp/vmm/internal/*`（含内部 `vm_assembler` 与地址布局常量） | `include/hv/`、`include/syle/`、`hvpp/support/`、`hvpp/vm/`（仅公共头） | `hvpp/hv/(vmx\|svm\|backend)/*`、`krnl/`、已退场 `hvpp/mach/`、Guest OS 宏 |
+| **第 4 层（宿主）** | **`krnl` 基础服务** | `krnl/cpu/`、`krnl/devices/pci/`、`krnl/mem/`、`krnl/paging/` | 物理 CPU/AP/worker、物理 PCI/VT-d/DMA/MSI-X、物理页分配器与内核页表 | `include/krnl/*.{hpp,h}`、`krnl/devices/pci/*.hpp` | 模块内部实现 | `include/krnl/`、`include/syle/`（`devices/pci/` 允许 `include/hv/hv_types.hpp`） | `hvpp/**`、`krnl/hv_host_*` |
+| **第 4 层（宿主）** | **`krnl` 宿主胶水** | `krnl/hv_host/`（收口原 `krnl/hv_host_*`） | 纯上下文透传适配器：**直接对接 `krnl` ↔ `vmm` 边界**，向 `vmm`/`hv` 注入 `vmm_host_ops`/`host_ops`/`vm_host_ops`，承载唯一允许的 `vmx::backend` 接线点（`mach`/`nested`） | `krnl/hv_host/runtime.hpp`（对外仅给 `krnl/boot/`、`krnl/user/`） | `krnl/hv_host/*_internal.hpp` | 全部 L0–L1 与 `hvpp/vmm/`、`hvpp/vm/`、`krnl` 基础服务公共头；仅 `hv_host_mach.cpp`（可重命名为 `hv_host_vmm.cpp`）与 `hv_host_nested.cpp` 额外允许 `hvpp/hv/vmx/vmx_backend.hpp` | 已退场 `hvpp/mach/`；禁止新增全局未封装单例或绕过 `void* ctx` 读写 `g_rt` |
 
-### 2.2 核心模块最终边界与目录收口方案
+### 2.2 目标态四层架构、`hvpp/mach/` 拆解去向与模块边界
 
-#### 目标态架构依赖图
+#### 1. 目标态四层架构依赖图（`krnl` → `vmm` → `vm` → `hv`）
 
 ```mermaid
 graph TD
@@ -261,18 +266,17 @@ graph TD
         USER["user/mgmt/<br/>管理程序"]
     end
 
-    subgraph Ring0_Glue["Ring 0 内核与胶水层"]
-        KBOOT["krnl/boot + krnl/user<br/>启动与系统调用分发"]
-        KHOST["krnl/hv_host/<br/>纯上下文透传胶水层<br/>(唯一 vmx_backend 接线点)"]
+    subgraph L_KRNL["第 4 层：krnl（Ring 0 内核与宿主胶水层）"]
+        KBOOT["krnl/boot + krnl/user<br/>启动装配与系统调用分发"]
+        KHOST["krnl/hv_host/<br/>纯上下文透传胶水层<br/>直接收口 krnl ↔ vmm 边界<br/>(唯一 vmx_backend 接线点)"]
         KSVC["krnl/cpu + krnl/devices/pci + krnl/mem<br/>物理硬件与内核基础服务"]
     end
 
     subgraph Core_HVPP["核心 C++20 虚拟化层 (hvpp/) — 100% Guest OS 无关 & 0 B .data"]
-        MACH["hvpp/mach/<br/>板级拓扑与机器装拆编排"]
-        VMM["hvpp/vmm/<br/>唯一生命周期、控制状态机、memmgr/devmgr/cpu_pool"]
-        VM["hvpp/vm/<br/>纯 VM 域模型 (vcpu/vmem/virq/vclock/bus/devices)"]
-        HV["hvpp/hv/<br/>底层虚拟化机制 (hv/domain/slat/vmx/svm/nested)"]
-        SUP["hvpp/support/<br/>Freestanding 并发与事务原语"]
+        VMM["第 3 层：hvpp/vmm/<br/>唯一生命周期与控制状态机<br/>内置 vm_assembler（原 machine）<br/>memmgr / devmgr / cpu_pool / vmm_config"]
+        VM["第 2 层：hvpp/vm/<br/>纯 VM 域模型 (vcpu/vmem/virq/vclock/bus/devices/plat_conf)"]
+        HV["第 1 层：hvpp/hv/<br/>底层虚拟化机制 (hv/domain/slat/vmx/svm/nested)"]
+        SUP["基础原语：hvpp/support/<br/>Freestanding 并发与事务原语"]
     end
 
     subgraph Public_ABI["冻结公共契约 (include/)"]
@@ -283,41 +287,51 @@ graph TD
 
     USER -->|"syscall ABI"| KBOOT
     KBOOT --> KHOST
-    KHOST --> MACH
-    KHOST --> VMM
+    KHOST -->|"直接配置与宿主桥接 (无 umach)"| VMM
     KHOST --> KSVC
-    KHOST -.->|"仅 mach/nested 接线"| HV
-    MACH --> VMM
-    MACH --> VM
+    KHOST -.->|"仅 vmm/nested 后端接线"| HV
     VMM --> VM
     VMM --> IHV
     VM --> IHV
     HV --> IHV
-    MACH & VMM & VM & HV --> SUP
+    VMM & VM & HV --> SUP
     KSVC --> IKRNL
     KSVC --> ISYLE
 ```
 
-#### 各核心模块最终边界细则
-1. **`krnl/hv_host_*` → `krnl/hv_host/`（纯上下文透传胶水层）**：
-   - 将所有回调的 `void* ctx` 强制绑定到显式 `host_instance*` / `machine_runtime*`，彻底消除 `krnl/hv_host_pci_vtd.cpp` 的 98 次 `g_rt` 直引、`krnl/hv_host_smp.cpp` 的 38 次 `g_host` 直引，以及 `hv_host_mach.cpp` 的隐式 `bsp_guest` 全局切换。
+#### 2. `hvpp/mach/` 的拆解与迁徙去向（含板级硬件常量归位）
+
+针对当前 `hv_refactor` 中存在的 `hvpp/mach/`（4 个文件）及相关板级硬件常量，按“**归并、消解、归位**”三类彻底拆解：
+
+| 原有资产 / 概念 | 现有位置 | 最终去向 | 具体拆解与收口方式 |
+|---|---|---|---|
+| `syle::machine` 装配与逆序拆解逻辑 | `hvpp/mach/mach.{hpp,cpp}` | **归并入 `hvpp/vmm/`**（如 `hvpp/vmm/internal/vm_assembler.{hpp,cpp}`） | 保留 Low/High RAM、MMIO 孔洞、固件 ROM 规划、`memmgr`/`devmgr` 授权申请与逆序回滚/拆解逻辑，转为 `syle::vmm` 内部成员组件；由 `vmm` 在 `CREATE`/`DESTROY`/`REAP` 中直接驱动，彻底消除独立 `machine` 层及跨层 `friend class machine;` |
+| `syle::mach_cfg` 与 `syle::mach::uconf` / `stor` / `acpi` | `hvpp/mach/mach.hpp`、`hvpp/mach/umach.hpp` | **合并收口至 `krnl` ↔ `vmm` 边界**（`hvpp/vmm/vmm_config.hpp` 或 `include/syle/runtime_profile.h`） | 将两套重叠配置结构统一为单一纯数据配置结构（`syle::vmm_config`，零初始化安全，不含任何 Guest OS 宏），由 `krnl/boot/` 根据 `syle_runtime_profile` 填充后直接传入 `vmm` |
+| `syle::mach::umach` 与 `umach::bridge` | `hvpp/mach/umach.{hpp,cpp}` | **彻底消解移除** | 移除冗余的 `_tx`/`_configured`/`_assembled` 事务状态机与 4 函数指针中间桥 `umach::bridge`；`quiesce_all`/`flush_storage`/`release_all` 等宿主资源回调直接通过 `krnl/hv_host/` ↔ `hvpp/vmm/` 的 `vmm_host_ops` 契约对接，`syle::vmm` 成为唯一事务状态机 |
+| `syle::mach::install()` 与 `krnl/hv_host_*` 命名空间 | `hvpp/mach/umach.hpp`、`krnl/boot/main.cpp:119`、`krnl/hv_host_*.cpp` | **收口至 `krnl/hv_host/runtime.hpp`** | `krnl/boot/main.cpp` 改为直接调用 `krnl::hv_host::install(boot->runtime)`；逐步将 `krnl/hv_host_*` 中的历史命名空间 `syle::mach::detail_rt` 清理为 `krnl::hv_host`；原 `umach.cpp` 底部的 `#ifndef SYLE_KERNEL` 测试桩迁入 `hvpp/tests/` 并改写为面向 `vmm` 生命周期的单元测试 |
+| **板级常量 A：虚拟 PC 硬件寄存器与端口常量** | `hvpp/vm/plat_conf.h`（LAPIC `0xfee00000`、IOAPIC `0xfec00000`、HPET `0xfed00000`、PM1a `0xb000`、i440FX/PIIX3/PIIX4 PCI ID、传统 PIC/PIT/CMOS/UART/KBD 端口） | **保留归位于 `hvpp/vm/plat_conf.h`** | 属于纯 Guest 虚拟 PC 平台与 ACPI 表的设备模型描述符，保留在 `vm` 层；将静态默认成员初始化改写为零初始化静态存储 + 显式 `default_pc_plat_conf()` 工厂函数，消除对 `.data` 段的拖累 |
+| **板级常量 B：Guest 地址空间与内存/固件布局装配常量** | `hvpp/mach/mach.{hpp,cpp}`（4 GiB 固件顶界 `0x100000000`、`kPageSize`、`kMaxPtGrants`、EPT 权限/内存类型 `kPermRwx`/`kPermRx`/`kMemTypeWb`、Low/High RAM 与 MMIO 孔洞切分规则） | **归位于 `hvpp/vmm/`**（`hvpp/vmm/internal/board_layout.hpp` 或 `vm_assembler.hpp`） | 属于 VMM 规划 Guest 物理地址空间与映射固件 ROM 的装配不变量，随 `machine` 一并迁入 `hvpp/vmm/` 内部 |
+| **板级常量 C：跨层配额上限与物理宿主板级运行档位** | `include/syle/kernel_limits.h`、`include/syle/runtime_profile.h`、`krnl/boot/` | **归位于 `include/syle/`（冻结上限）与 `krnl/boot/`（物理板级参数）** | 跨层编译期上限（如 `SYLE_GUEST_MAX_VCPUS`）冻结在 `include/syle/`；真实宿主机 UEFI/ACPI/RAM/PCI 拓扑与运行档位参数在 `krnl/boot/` 与 `krnl/hv_host/` 装配成纯数据 `vmm_config` 注入 `vmm` |
+
+#### 3. 各核心模块最终边界细则
+1. **`krnl/hv_host_*` → `krnl/hv_host/`（第 4 层：纯上下文透传胶水层，直接对接 `vmm`）**：
+   - 移除 `umach::bridge` 中间转手层，直接向 `hvpp/vmm/` 提供宿主资源/存储/静默回调（`vmm_host_ops`）并接收启动期 `syle_runtime_profile` 装配 `vmm_config`。
+   - 将所有回调的 `void* ctx` 强制绑定到显式 `host_instance*` / `vmm_runtime*`，彻底消除 `krnl/hv_host_pci_vtd.cpp` 的 98 次 `g_rt` 直引、`krnl/hv_host_smp.cpp` 的 38 次 `g_host` 直引，以及 `hv_host_mach.cpp` 的隐式 `bsp_guest` 全局切换。
    - 所有静态大对象（`g_rt`、`g_host`、`machines`、`bsp_guest`）改用零初始化原始存储（`.bss`）+ 显式 `init()` 构造，**强制实现 `.data = 0 B`**。
-   - 仅允许 `hv_host_mach.cpp` 与 `hv_host_nested.cpp` 引用 `hvpp/hv/vmx/vmx_backend.hpp`，其余 4 个文件严禁触碰 `hv/(vmx|svm)/*`。
-2. **`hvpp/mach/`（平台/板级抽象与隔离）**：
-   - 统一 `mach` 与 `umach` 的职责定位：板级配置与装拆编排器位于 `VMM` 上层（或作为 `VMM` 的显式装配器组件），只消费 `VMM` 与 `VM` 的公开接口，彻底移除 `hvpp/vm/vm.hpp` 中的 `friend class machine;`。
-   - `mach_cfg` / `uconf` 接收纯数据化的平台配置（RAM 布局、vCPU 数、ACPI 档位、存储类型），严禁感知 Guest OS 名称或宏。
-3. **`hvpp/vmm/`（VMM 编排与唯一生命周期收口）**：
-   - 将 `hvpp/vmm.hpp`、`hvpp/vmm.cpp`、`hvpp/vmm_memory.cpp`、`hvpp/pci_pt_policy.h` 全部收口至 `hvpp/vmm/`。
-   - **收回控制状态机所有权**：将 `syle_guest_control` 状态迁移与 `quarantine_stage` 从 `syle::vm` 上移至 `syle::vmm`（`hvpp/vm/guest_control.cpp` 随之迁入 `hvpp/vmm/`），使 `vmm` 成为外部可见生命周期的唯一真相源。
-   - 关闭 `vmm::guest_vm()` / `arch()` / `bus_devs()` 等无门控可变引用逃逸口，改为受 `_phase` 与 `_transitioning` 门控的窄操作接口，并移除 `friend class vmm;` 对 `vm` 私有成员的穿透访问。
-4. **`hvpp/vm/`（纯 VM 域模型与状态封装）**：
-   - 剥离管理面控制状态机与 `friend class vmm/machine`，仅专注 Guest 执行域（`vcpu`、`vmem`、`vclock`、`virq`、`bus`、`scheduler`、纯设备模型）。
+   - 仅允许 `hv_host_mach.cpp`（后续可重命名为 `hv_host_vmm.cpp`）与 `hv_host_nested.cpp` 引用 `hvpp/hv/vmx/vmx_backend.hpp`，其余文件严禁触碰 `hv/(vmx|svm)/*`。
+2. **`hvpp/vmm/`（第 3 层：VMM 编排、内部 VM 装配与唯一生命周期收口）**：
+   - 将 `hvpp/vmm.hpp`、`hvpp/vmm.cpp`、`hvpp/vmm_memory.cpp`、`hvpp/pci_pt_policy.h` 全部收口至 `hvpp/vmm/`，同时吸收原 `hvpp/mach/mach.{hpp,cpp}` 为内部 `vm_assembler.{hpp,cpp}`。
+   - **收回控制状态机唯一所有权**：将 `syle_guest_control` 状态迁移与 `quarantine_stage` 从 `syle::vm` 上移至 `syle::vmm`（`hvpp/vm/guest_control.cpp` 随之迁入 `hvpp/vmm/`），并彻底消除 `umach` 的重复状态机，使 `vmm` 成为外部可见生命周期的唯一真相源。
+   - 关闭 `vmm::guest_vm()` / `arch()` / `bus_devs()` 等无门控可变引用逃逸口，改为受 `_phase` 与 `_transitioning` 门控的窄操作接口，并移除 `hvpp/vm/vm.hpp` 中 `friend class vmm;` 与 `friend class machine;` 对 `vm` 私有成员的穿透访问。
+3. **`hvpp/vm/`（第 2 层：纯 VM 域模型与状态封装）**：
+   - 剥离管理面控制状态机与上层 `friend`，仅专注 Guest 执行域（`vcpu`、`vmem`、`vclock`、`virq`、`bus`、`scheduler`、纯设备模型与 `plat_conf`）。
    - 收口 PCI 直通映射：明确 `hvpp/vm/devices/pci_pt_mapping.{h,cpp}` 的定位——要么正式纳入 `hvpp/CMakeLists.txt` 作为 `pt_device` 与 `pt_bar_routes` 的唯一纯算法实现，要么与 `pt_device.cpp` 合并去重，消除“磁盘存在但构建遗漏”的孤岛代码。
-5. **`hvpp/hv/`（底层虚拟化机制）**：
+4. **`hvpp/hv/`（第 1 层：底层虚拟化机制）**：
    - 彻底清理 `hvpp/hv/vmx/vmx_probe.cpp` 对 `<syle/host_log.h>` / `<syle/host_memory.h>` 的直接引用，改为通过 `host_ops` 日志/内存回调注入，使 `hvpp/hv/` 100% 仅依赖 `include/hv/` 与 `hvpp/support/`。
    - 将 `hvpp/hv/vmx/ept.cpp` 中 8 B 的 `g_next_view_token` 改为零初始化（首次分配时 `++token` 或 `fetch_add(1) + 1`），实现 `hvpp/hv/` 0 B `.data`。
    - 清理 `vp.hpp` 中测试专用 `friend` 穿透，改用受控只读诊断查询接口或测试构建隔离适配器。
-6. **遗留与外围目录处置边界**：
+5. **遗留与外围目录处置边界**：
+   - **`hvpp/mach/`**：按上表完成 `mach.{hpp,cpp}` 归并入 `hvpp/vmm/` 与 `umach.{hpp,cpp}` 消解收口后，**彻底删除 `hvpp/mach/` 目录**并由新版门禁永久锁死禁止复生。
    - **`hv/`**：将 `hv/CMakeLists.txt` 合并入 `hvpp/CMakeLists.txt`，12 个契约测试脚本迁入 `hvpp/tests/contracts/`（或 `tests/arch/`），完成过渡后移除 `hv/` 目录。
    - **`host/`**：保持独立外围驱动定位，明确其不与 `hvpp/hv/vmx/` 共享源码，也不进入主干架构门禁；在 `docs/ARCHITECTURE.md` 与 `host/README.md` 标明维护边界。
    - **`host-tests/`**：4 个单测并入 `hvpp/tests/` 后移除顶层 `host-tests/`。
@@ -328,9 +342,9 @@ graph TD
 ### 2.3 横切架构不变量
 
 #### 1. 生命周期、所有权与 Fail-Closed 析构语义
-- **单一所有权树**：`krnl/hv_host` 拥有 `machine_runtime` → `vmm` 唯一拥有 `hv`、`vm`、`memmgr`、`devmgr`、`cpu_pool` → `vm` 唯一拥有 `vcpu[]`、`vmem`、`bus`、`virq`、`vclock`、`pt_bar_routes` → `domain` 唯一拥有 `slat` 与 `vp[]`。
+- **单一所有权树（严格对齐四层）**：`krnl/hv_host` 拥有 `vmm_runtime` → `vmm` 唯一拥有 `vm_assembler`（原 `machine`）、`hv`、`vm`、`memmgr`、`devmgr`、`cpu_pool` → `vm` 唯一拥有 `vcpu[]`、`vmem`、`bus`、`virq`、`vclock`、`pt_bar_routes` → `domain` 唯一拥有 `slat` 与 `vp[]`。
 - **`held` 与 `ready` 分离 + Quarantine 隔离**：资源获取（`held`）与激活（`ready`）严格分离。初始化中途失败按逆序回滚；任何硬件清理步骤失败时保留 `held = true` 并进入 `quarantine`，拒绝复用该槽位直至显式 `reap()` 成功。
-- **全量 Fail-Closed 析构**：所有持有活跃资源、借用门控或硬件句柄的类均不得在析构函数中静默吞错或执行可失败的硬件操作。**补齐当前 7 个缺口类**（`machine`、`umach`、`memmgr`、`devmgr`、`bus`、`pt_bar_routes`、`vcpu`）的显式 `try_close()`/`reset()` 与析构 `__builtin_trap()` 断言。
+- **全量 Fail-Closed 析构**：所有持有活跃资源、借用门控或硬件句柄的类均不得在析构函数中静默吞错或执行可失败的硬件操作。针对现状盘点发现的 7 个缺口类：`umach` 随中间层消解直接移除；`machine` 归并入 `hvpp/vmm/` 为 `vm_assembler` 后补齐显式 `try_teardown()` 与析构 `__builtin_trap()` 断言；其余 5 个类（`memmgr`、`devmgr`、`bus`、`pt_bar_routes`、`vcpu`）同步补齐 `try_close()`/`reset()` 与 fail-closed 析构断言。
 
 #### 2. 锁顺序与跨核同步协议（`INVEPT` / Mailbox / Quarantine）
 - **全局锁与门控偏序（自外向内，严禁逆序获取）**：
@@ -352,22 +366,22 @@ graph TD
   - 淘汰 `dev_ops` 中的遗留 `bool pio/mmio/pci_cfg` 接口，全面收敛为三态 `io_status`（`ok` / `rejected` / `fault`）：纯软件设备强制使用 `pio_stage`/`pio_commit`（`stage → set_regs → publish`），有外部副作用的设备使用 `pio_tx`/`mmio_tx`，且在 `fault` 时立即锁存 sticky vCPU fault。
 - **Guest OS 策略隔离红线**：
   - `hvpp/` 与 `include/hv/` 保持 **100% Guest OS 无关**（既无源码宏，也无编译命令行宏注入）。
-  - 所有因 Windows/Linux 差异产生的配置（内存容量、vCPU 数量、ACPI 表模式、早期存储日志、调试器热键）均通过**数据化配置结构（`syle_runtime_profile` / `mach_cfg`）**在 `krnl/boot/` 或 `efi/` 层装配，并仅对具体受影响的 `krnl` C 源文件施加 `PRIVATE` 宏定义，彻底清除 `syle_machine INTERFACE` 上的 Guest OS 宏。
+  - 所有因 Windows/Linux 差异产生的配置（内存容量、vCPU 数量、ACPI 表模式、早期存储日志、调试器热键）均通过**数据化配置结构（`syle_runtime_profile` / `vmm_config`）**在 `krnl/boot/` 或 `efi/` 层装配，经 `krnl` ↔ `vmm` 边界注入，并仅对具体受影响的 `krnl` C 源文件施加 `PRIVATE` 宏定义，彻底清除 `syle_machine INTERFACE` 上的 Guest OS 宏。
 
 ---
 
-### 2.4 分阶段实施与收口路线图
+### 2.4 分阶段实施与收口路线图（覆盖 `hvpp/mach/` 退场过渡期与四层稳态）
 
-为控制变更半径、确保每步均可独立验证与回滚，建议将落地过程拆分为 **6 个阶段（Phase 0 – Phase 5）**：
+为控制变更半径、确保每步均可独立验证与回滚，建议将落地过程拆分为 **6 个阶段（Phase 0 – Phase 5）**，其中 Phase 0–2 处于 **`hvpp/mach/` 退场过渡期**，Phase 3 完成 **`krnl` → `vmm` → `vm` → `hv` 四层稳态收敛**：
 
-| 阶段 | 目标范围 | 前置依赖 | 建议小 PR 拆分粒度 | 量化验收标准 |
-|---|---|---|---|---|
-| **Phase 0** | **同源清单与新版门禁基线落地** | 本方案评审通过 | PR 0.1：新增 `arch/manifest.json` 与只读审计模式新版门禁脚本（暂对已知债项配置显式豁免表） | 新门禁在 CI/本地可运行并精确输出当前全部债项清单；旧 `arch_closure.sh` 保持 PASS |
-| **Phase 1** | **清零 `.data` 膨胀 & 修复构建清单遗漏** | Phase 0 | PR 1.1：`krnl/hv_host_mach.cpp`、`hv_host_smp.cpp`、`ept.cpp` 迁回 `.bss`（0 B `.data`）<br/>PR 1.2：收口 `pci_pt_mapping.cpp` 与 `hvpp/CMakeLists.txt` | 全部 57+ 个 freestanding C++20 TU 实测 **`.data == 0 B`**；`hvpp/` 生产文件 100% 纳入构建，移除门禁中 `.data` 豁免项 |
-| **Phase 2** | **切断 Guest OS 宏泄漏 & 净化 `hvpp/hv/`** | Phase 0 | PR 2.1：从 `cmake/uefi_runtime.cmake` 的 `syle_machine INTERFACE` 移除 `SYLE_WINDOWS_GUEST` 等宏，收窄为 `krnl` 局部 `PRIVATE` 定义或数据配置<br/>PR 2.2：`vmx_probe.cpp` 改经 `host_ops` 注入日志，移除 `<syle/host_log.h>` 直连 | `syle_hv` 在全部 CMake Presets 下编译参数 0 个 Guest OS 宏；`hvpp/hv/` 仅依赖 `include/hv/` + `hvpp/support/` |
-| **Phase 3** | **目录收口与所有权扶正（`vmm`/`mach`/`vm`/`hv`）** | Phase 1, 2 | PR 3.1：`hvpp/vmm.*` 与 `pci_pt_policy.h` 迁入 `hvpp/vmm/`<br/>PR 3.2：将 `guest_control` 与 `quarantine_stage` 上移至 `vmm`，移除 `vm` 中 `friend class vmm/machine` 与 `vmm` 逃逸口<br/>PR 3.3：合并 `hv/CMakeLists.txt` 入 `hvpp/`，迁移 `hv/tests/` 后移除 `hv/` 目录 | 目录结构与目标 DAG 100% 吻合；`hvpp/vm/` 中 0 个上层 `friend`；全部 4 个运行时 Presets 与 `host-tests` 通过 |
-| **Phase 4** | **`krnl/hv_host` 去单例化 & 横切不变量补齐** | Phase 3 | PR 4.1：`hv_host_*` 全面上下文透传（消除 `g_rt`/`g_host` 穿透与 `bsp_guest` 隐式全局）<br/>PR 4.2：`pt_bar_routes` 区间池改造 + 7 个类 fail-closed 析构补齐 + 遗留 `bool` I/O 淘汰<br/>PR 4.3：跨核 `INVEPT` 并行派发与故障注入测试 | `krnl/hv_host` 无跨 VM 全局可变状态；ASan/UBSan 故障注入测试通过乱序回收与满容量重建；0 个未保护析构 |
-| **Phase 5** | **外围目录归档 & 门禁全面切严** | Phase 4 | PR 5.1：`domain-guest.S` 迁出 `experiments/`，`host-tests/` 合并，归档 `ms01/` 与历史快照<br/>PR 5.2：清空门禁临时豁免表，彻底下线旧 `arch_closure.sh` | 新版目录驱动门禁 **0 豁免项全绿通过**；`docs/` 与 `arch/manifest.json` 自动化一致性校验 100% 通过 |
+| 阶段 | 架构演进状态 | 目标范围 | 前置依赖 | 建议小 PR 拆分粒度 | 量化验收标准 |
+|---|---|---|---|---|---|
+| **Phase 0** | 退场过渡期（冻结） | **同源清单与新版门禁基线落地** | 本方案评审通过 | PR 0.1：新增 `arch/manifest.json`（将 `hvpp_mach` 标为 `deprecating` 退场冻结模块）与只读/豁免模式新版门禁脚本 | 新门禁可精确输出全部债项并锁死 `hvpp/mach/` 只出不进（禁止新增文件与新增外部引用）；旧 `arch_closure.sh` 保持 PASS |
+| **Phase 1** | 退场过渡期 | **清零 `.data` 膨胀 & 修复构建清单遗漏** | Phase 0 | PR 1.1：`krnl/hv_host_mach.cpp`、`hv_host_smp.cpp`、`ept.cpp` 及 `plat_conf` 默认初始化迁回 `.bss`（0 B `.data`）<br/>PR 1.2：收口 `pci_pt_mapping.cpp` 与 `hvpp/CMakeLists.txt` | 全部 57+ 个 freestanding C++20 TU 实测 **`.data == 0 B`**；`hvpp/` 生产文件 100% 纳入构建，移除门禁中 `.data` 豁免项 |
+| **Phase 2** | 退场过渡期 | **切断 Guest OS 宏泄漏 & 净化 `hvpp/hv/`** | Phase 0 | PR 2.1：从 `cmake/uefi_runtime.cmake` 的 `syle_machine INTERFACE` 移除 `SYLE_WINDOWS_GUEST` 等宏，收窄为 `krnl` 局部 `PRIVATE` 定义或数据配置<br/>PR 2.2：`vmx_probe.cpp` 改经 `host_ops` 注入日志，移除 `<syle/host_log.h>` 直连 | `syle_hv` 在全部 CMake Presets 下编译参数 0 个 Guest OS 宏；`hvpp/hv/` 仅依赖 `include/hv/` + `hvpp/support/` |
+| **Phase 3** | **切换至四层稳态** | **取消 `hvpp/mach/`、目录收口与四层所有权扶正** | Phase 1, 2 | PR 3.1：`hvpp/vmm.*` 与 `pci_pt_policy.h` 迁入 `hvpp/vmm/`；将 `hvpp/mach/mach.{hpp,cpp}` 归并入 `hvpp/vmm/`（`vm_assembler.{hpp,cpp}`），地址布局常量随之归位<br/>PR 3.2：消解 `hvpp/mach/umach.{hpp,cpp}`，配置与宿主桥接直接收口至 `krnl/hv_host/` ↔ `hvpp/vmm/`（同步迁移 `krnl/boot/main.cpp` 与相关单测），**删除 `hvpp/mach/` 目录**<br/>PR 3.3：`guest_control` 与 `quarantine_stage` 上移至 `vmm`，移除 `vm` 中 `friend class vmm/machine` 与 `vmm` 逃逸口；合并 `hv/CMakeLists.txt` 入 `hvpp/`，迁移 `hv/tests/` 后移除 `hv/` 目录 | 磁盘与 CMake 中 **0 个 `hvpp/mach/` 与 `hv/` 文件**；依赖图 100% 收敛为 `krnl` → `vmm` → `vm` → `hv`；`arch/manifest.json` 切换至四层稳态（`hvpp/mach/**` 写入 `forbidden_legacy_paths`）；4 个运行时 Presets 与 `host-tests` 全通 |
+| **Phase 4** | 四层稳态加固 | **`krnl/hv_host` 去单例化 & 横切不变量补齐** | Phase 3 | PR 4.1：`hv_host_*` 全面上下文透传（消除 `g_rt`/`g_host`/`bsp_guest` 与历史 `syle::mach::detail_rt` 命名）<br/>PR 4.2：`pt_bar_routes` 区间池改造 + 6 个留存缺口类（`vm_assembler`/`memmgr`/`devmgr`/`bus`/`pt_bar_routes`/`vcpu`）fail-closed 析构补齐 + 遗留 `bool` I/O 淘汰<br/>PR 4.3：跨核 `INVEPT` 并行派发与故障注入测试 | `krnl/hv_host` 无跨 VM 全局可变状态；ASan/UBSan 故障注入测试通过乱序回收与满容量重建；0 个未保护析构 |
+| **Phase 5** | 四层稳态完结 | **外围目录归档 & 门禁全面切严** | Phase 4 | PR 5.1：`domain-guest.S` 迁出 `experiments/`，`host-tests/` 合并，归档 `ms01/` 与历史快照<br/>PR 5.2：清空门禁临时豁免表，彻底下线旧 `arch_closure.sh` | 新版目录驱动门禁在四层稳态下 **0 豁免项全绿通过**；`docs/` 与 `arch/manifest.json` 自动化一致性校验 100% 通过 |
 
 ---
 
@@ -392,12 +406,17 @@ flowchart LR
     DOC --> CI
 ```
 
-#### `arch/manifest.json` 核心结构示例
+#### `arch/manifest.json` 核心结构示例（最终四层稳态）
 
 ```json
 {
   "schema_version": 1,
+  "architecture_mode": "four_layer_steady_state",
   "global_invariants": {
+    "forbidden_legacy_paths": [
+      "hvpp/mach/**",
+      "hv/**"
+    ],
     "forbidden_guest_os_macros": [
       "SYLE_WINDOWS_GUEST",
       "SYLE_LINUX_GUEST",
@@ -437,7 +456,7 @@ flowchart LR
       "cmake_target": "syle_hv",
       "public_headers": ["include/hv/*.hpp"],
       "restricted_headers": {
-        "hvpp/hv/vmx/vmx_backend.hpp": ["krnl/hv_host_mach.cpp", "krnl/hv_host_nested.cpp"]
+        "hvpp/hv/vmx/vmx_backend.hpp": ["krnl/hv_host/hv_host_vmm.cpp", "krnl/hv_host/hv_host_nested.cpp"]
       },
       "allowed_deps": ["include_hv", "hvpp_support", "hvpp_hv"],
       "freestanding_o2": true,
@@ -457,26 +476,18 @@ flowchart LR
       "roots": ["hvpp/vmm"],
       "cmake_target": "syle_hv",
       "public_headers": ["hvpp/vmm/*.hpp"],
+      "internal_headers": ["hvpp/vmm/internal/*.hpp"],
       "allowed_deps": ["include_hv", "include_syle", "hvpp_support", "hvpp_vm", "hvpp_vmm"],
       "freestanding_o2": true,
       "max_data_bytes": 0,
       "guest_os_macro_free": true
     },
-    "hvpp_mach": {
-      "roots": ["hvpp/mach"],
-      "cmake_target": "syle_hv",
-      "public_headers": ["hvpp/mach/*.hpp"],
-      "allowed_deps": ["include_hv", "include_syle", "hvpp_support", "hvpp_vm", "hvpp_vmm", "hvpp_mach"],
-      "freestanding_o2": true,
-      "max_data_bytes": 0,
-      "guest_os_macro_free": true
-    },
     "krnl_hv_host": {
-      "roots": ["krnl/hv_host_*.cpp", "krnl/hv_host_*.hpp"],
+      "roots": ["krnl/hv_host"],
       "cmake_target": "syle_kernel",
       "allowed_deps": [
         "include_hv", "include_syle", "include_krnl",
-        "hvpp_support", "hvpp_vm", "hvpp_vmm", "hvpp_mach",
+        "hvpp_support", "hvpp_vm", "hvpp_vmm",
         "krnl_cpu", "krnl_pci", "krnl_core", "krnl_hv_host"
       ],
       "freestanding_o2": true,
@@ -484,17 +495,19 @@ flowchart LR
       "extra_defs": ["-DSYLE_KERNEL"]
     }
   },
-  "temporary_waivers": [
-    {
-      "rule": "max_data_bytes",
-      "path": "krnl/hv_host_mach.cpp",
-      "limit_bytes": 63488,
-      "owner_phase": "Phase 1",
-      "reason": "待将 g_rt/machines/bsp_guest 迁回 .bss"
-    }
-  ]
+  "temporary_waivers": []
 }
 ```
+
+#### 双阶段演进规则：退场过渡期（Phase 0–2）→ 四层稳态（Phase 3+）
+
+为避免重构中途“一刀切导致 CI 不可用”或“过渡期新增对 `hvpp/mach/` 的反弹依赖”，门禁通过 `arch/manifest.json` 显式区分两个受控阶段：
+
+| 门禁维度 | 退场过渡期规则（Phase 0 – Phase 2） | 最终四层稳态规则（Phase 3 完成后） |
+|---|---|---|
+| **`hvpp/mach/` 目录与文件** | 登记为 `deprecating` 冻结模块，**只出不进**：文件清单锁死为现有 4 个文件（`mach.{hpp,cpp}`、`umach.{hpp,cpp}`），禁止新增任何文件或增大 `.data` | 从 `modules` 移除并写入 `forbidden_legacy_paths: ["hvpp/mach/**"]`；磁盘若存在 `hvpp/mach/` 或任何引用即 **FAIL** |
+| **对 `hvpp/mach/` 的外部依赖** | 仅白名单放行存量调用点（`krnl/hv_host_*`、`krnl/boot/main.cpp` 及既有测试）；**严禁 `hvpp/vmm/`、`hvpp/vm/`、`hvpp/hv/` 新增任何对 `hvpp/mach/` 的 `#include`** | 全仓库生产源码与 CMake 中 **0 处允许引用 `hvpp/mach/`**，彻底消除反向或冗余中间层 |
+| **`krnl` ↔ `vmm` 边界与 `vmx_backend.hpp`** | 过渡期允许 `krnl/hv_host_mach.cpp` 与 `krnl/hv_host_nested.cpp` 按现有路径接线；`.data` 豁免项记录 `limit_bytes` 只降不升 | 严格锁死 `krnl` → `vmm` → `vm` → `hv` 四层正面依赖白名单；`hvpp/vmm/internal/*` 禁止 `krnl` 直接包含；`temporary_waivers` 清零 |
 
 ### 3.2 100% 生产级 C++20 TU 与头文件全覆盖机制
 
@@ -515,7 +528,7 @@ flowchart LR
 1. **路径规范化与防逃逸**：沿用并强化 `run_mm_deps` 的真实路径规范化逻辑，拒绝任何逃逸出仓库根目录或包含 Make 特殊字符的路径。
 2. **正面模块白名单判定**：将 `-MM` 输出的每一条依赖头文件映射回其所属模块 `M_dep`：
    - 规则 A（模块级白名单）：`M_dep ∈ allowed_deps[M_src]`，否则报错并打印精确依赖路径；
-   - 规则 B（公私头边界）：当 `M_dep != M_src` 时，该头文件必须匹配 `M_dep.public_headers`，或者命中 `M_dep.restricted_headers` 中针对当前 `TU` 的显式授权（例如 `hvpp/hv/vmx/vmx_backend.hpp` 仅授权给 `krnl/hv_host_mach.cpp` 与 `krnl/hv_host_nested.cpp`）；
+   - 规则 B（公私头边界）：当 `M_dep != M_src` 时，该头文件必须匹配 `M_dep.public_headers`，或者命中 `M_dep.restricted_headers` 中针对当前 `TU` 的显式授权（例如 `hvpp/hv/vmx/vmx_backend.hpp` 仅授权给 `krnl/hv_host/hv_host_vmm.cpp`（过渡期为 `krnl/hv_host_mach.cpp`）与 `krnl/hv_host/hv_host_nested.cpp`）；
    - 规则 C（传递污染溯源）：一旦命中违规依赖，自动追加 `-H`（头文件包含树）输出完整 `#include` 链（例如 `A.cpp -> B.hpp -> C.hpp -> forbidden.hpp`），极大降低排障成本。
 
 ### 3.4 Freestanding `-O2` 编译 + 0 B `.data` 段膨胀校验
