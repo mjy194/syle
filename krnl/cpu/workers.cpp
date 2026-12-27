@@ -1,7 +1,6 @@
 #include "ap_native.hpp"
 
 namespace krnl::cpu {
-#ifdef SYLE_HOST_SMP
     namespace {
         enum class phase : uint32_t { idle, filling, queued, running, complete, joined, detached, parked, failed };
 
@@ -306,19 +305,4 @@ namespace krnl::cpu {
             __asm__ volatile("pause");
         }
     }
-#else
-    bool worker_call::reserve(ap_ref, bool (*)(void *) noexcept, void *, uint64_t) noexcept { return false; }
-    void worker_call::submit() noexcept { __builtin_trap(); }
-    bool worker_call::join(unsigned, bool &) noexcept { return false; }
-    void worker_call::release() noexcept { __builtin_trap(); }
-    bool svc::collect_retired(ap_ref, uint64_t) const noexcept { return false; }
-    bool svc::drain_worker(ap_ref, unsigned) const noexcept { return false; }
-    bool svc::request_bsp(uint64_t, unsigned) const noexcept { return false; }
-    bool svc::prepare_workers(const syle_boot_info &, const topology &, wake_mode, unsigned, ap_ref *, bsp_callback) const noexcept {
-        return false;
-    }
-    call_result svc::call(ap_ref, ap_callback, void *, unsigned) const noexcept { return call_result::invalid; }
-    call_result svc::wait(ap_ref, unsigned) const noexcept { return call_result::invalid; }
-    call_result svc::park(ap_ref, unsigned) const noexcept { return call_result::invalid; }
-#endif
 }  // namespace krnl::cpu

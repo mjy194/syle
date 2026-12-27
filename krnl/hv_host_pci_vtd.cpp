@@ -33,12 +33,10 @@ namespace syle::mach::detail_rt {
         }
 
         void krnl_pt_host_lapic_eoi() noexcept {
-#ifdef SYLE_HOST_SMP
             if (g_host.host_bsp_apic) {
                 krnl::cpu::ref().apic_eoi(g_host.host_bsp_apic);
                 return;
             }
-#endif
             if (g_pt_host_x2apic) {
                 pt_write_msr(0x80bu, 0u);
             } else if (g_pt_lapic_eoi_va) {
@@ -117,11 +115,7 @@ namespace syle::mach::detail_rt {
             const bool apic_enabled = (apic_base & (UINT64_C(1) << 11)) != 0u;
             const bool x2apic = apic_enabled && ((apic_base & (UINT64_C(1) << 10)) != 0u);
             volatile uint32_t *eoi_va = nullptr;
-#ifdef SYLE_HOST_SMP
-            const bool use_bsp_apic = g_host.host_topology_ready;
-#else
-            const bool use_bsp_apic = false;
-#endif
+            const bool use_bsp_apic = static_cast<bool>(g_host.host_bsp_apic);
             if (!use_bsp_apic && !x2apic) {
                 if (!apic_enabled)
                     return false;

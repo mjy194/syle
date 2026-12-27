@@ -12,14 +12,14 @@ p.add_argument('ovmf_vars')
 p.add_argument('--windows', action='store_true', help='Windows UEFI bring-up profile with NX')
 p.add_argument('--memory-mib',type=int,choices=(1024,4096),help='Windows guest RAM in MiB')
 p.add_argument('--dual-vcpu',action='store_true',help='alias for --vcpus 2')
-p.add_argument('--vcpus',type=int,choices=range(1,9),metavar='1..8',help='L1 guest vCPU count')
+p.add_argument('--vcpus',type=int,choices=range(1,129),metavar='1..128',help='L1 guest vCPU count')
 p.add_argument('--runtime-vcpus',action='store_true',
                help='enable runtime L1 vCPU selection up to 128')
 p.add_argument('--kernel-debug',action='store_true',help='enable the native Syle COM1 debugger')
 p.add_argument('--nested',action='store_true',help='enable the guest VMX initialization profile')
 p.add_argument('--host-cpus',type=int,choices=range(1,129),metavar='1..128',
-               help='default QEMU host topology for the runtime L1 profile')
-p.add_argument('--host-parallel',action='store_true',help='build the SMP host, with CPU selection at boot')
+               help='default QEMU host topology')
+p.add_argument('--host-parallel',action='store_true',help='default to SMP discovery at boot')
 p.add_argument('--trace-display',action='store_true',help='sample Windows boot and BasicDisplay framebuffer mappings')
 p.add_argument('--trace-e1-cr8',action='store_true',help='trace BSP CR8 writes during Windows vector 0xe1')
 p.add_argument('--trace-l2-clock',action='store_true',help='trace explicitly tagged L2 RDTSC samples')
@@ -37,8 +37,8 @@ if a.vm_pool is not None:
     if len(counts)!=3 or any(v not in ('0','1','2','3','4') for v in counts) or '0' in counts[:2]:
         p.error('--vm-pool requires A,B in 1..4 and C in 0..4')
     a.host_cpus=a.host_cpus or max(2,*map(int,counts))
-    if not 2<=a.host_cpus<=4 or max(map(int,counts))>a.host_cpus:
-        p.error('--vm-pool requires 2..4 host CPUs and each VM must fit the host')
+    if not 1<=a.host_cpus<=4 or max(map(int,counts))>a.host_cpus:
+        p.error('--vm-pool requires 1..4 host CPUs and each VM must fit the host')
     a.multi_vm=a.host_parallel=True
     a.vcpus=int(counts[0])
 elif a.multi_vm:
@@ -55,18 +55,18 @@ if a.memory_mib and not a.windows:
     p.error('--memory-mib requires --windows')
 if a.windows and (a.runtime_vcpus or a.dual_vcpu or a.vcpus not in (None,1,4)):
     p.error('--windows supports fixed 1 or 4 vCPUs')
+if a.host_cpus is not None and not a.multi_vm:
+    if a.domain_probe and a.host_cpus!=2:
+        p.error('--domain-probe requires two host CPUs')
+    if a.host_parallel and a.host_cpus==1:
+        p.error('--host-parallel conflicts with --host-cpus 1')
+    a.host_parallel=a.host_cpus>1
 if a.windows and a.nested and not (a.vcpus==4 and a.host_parallel):
     p.error('nested Windows requires --vcpus 4 --host-parallel')
-if a.host_cpus is not None and not a.multi_vm:
-    if not a.runtime_vcpus or (a.host_parallel and a.host_cpus==1):
-        p.error('--host-cpus requires --runtime-vcpus and one core uses the serial profile')
-    a.host_parallel=a.host_cpus>1
 runtime_hosts=a.host_cpus or 4
 if a.dual_vcpu and a.vcpus not in (None,2):
     p.error('--dual-vcpu is an alias for --vcpus 2')
 vcpu_count=a.vcpus if a.vcpus is not None else (2 if a.dual_vcpu else 1)
-if a.host_parallel and not (a.runtime_vcpus or a.domain_probe or a.multi_vm) and vcpu_count not in (2, 4):
-    p.error('--host-parallel requires --vcpus 2 or 4')
 if a.trace_display and not (a.windows and a.host_parallel and a.vcpus==4):
     p.error('--trace-display requires --windows --vcpus 4 --host-parallel')
 if a.trace_e1_cr8 and not (a.windows and a.host_parallel and a.vcpus==4):
@@ -109,14 +109,25 @@ for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_de
 subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
                 *(f'-D{name}={value}' for name, value in settings.items())], check=True)
 subprocess.run(['cmake', '--build', str(build_dir), '--target', 'image'], check=True)
+hosts=1
 if a.multi_vm:
     (out/'multi-vm').touch()
-    (out/'host-cpus').write_text(f'{a.host_cpus or (2 if a.host_parallel else 1)}\n')
+    hosts=a.host_cpus or (2 if a.host_parallel else 1)
+    (out/'host-cpus').write_text(f'{hosts}\n')
     if a.vm_pool:
         (out/'vm-pool').write_text(' '.join(counts)+'\n')
 elif a.host_parallel or a.host_cpus is not None:
-    hosts = 2 if a.domain_probe else (runtime_hosts if a.runtime_vcpus else vcpu_count)
+    hosts = a.host_cpus or (2 if a.domain_probe else (runtime_hosts if a.runtime_vcpus else max(2,vcpu_count)))
     (out/'host-cpus').write_text(f'{hosts}\n')
+
+# Record the launch defaults alongside the image. The M4 probe has its own
+# fixed topology and cannot participate in runtime pool overrides.
+if a.domain_probe:
+    (out/'domain-probe').touch()
+else:
+    menu=3 if a.vm_pool else 2 if a.multi_vm else int(a.runtime_vcpus)
+    widths=' '.join(counts) if a.vm_pool else f'{vcpu_count} {int(a.multi_vm)} 0'
+    (out/'runtime-profile').write_text(f'{menu} {hosts} {widths}\n')
 
 if a.windows:
     (out/'windows-profile').write_text(f'{a.memory_mib or 1024}\n')

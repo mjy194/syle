@@ -1,9 +1,6 @@
 #ifndef SYLE_GUEST_CONTROL_ABI_H
 #define SYLE_GUEST_CONTROL_ABI_H
 #include <stdint.h>
-#if defined(SYLE_VM_POOL) && !defined(SYLE_MULTI_VM)
-#define SYLE_MULTI_VM 1
-#endif
 /* int 0x80: rax=operation; rdi=handle (zero for create); rsi=argument.
  * No user pointers, host addresses, flags or arbitrary images are accepted.
  * Successful create returns a positive handle, status a state, console recv
@@ -16,20 +13,20 @@
  * Errors are sign-extended negative enum values in rax. */
 enum syle_guest_call { SYLE_GUEST_CREATE=16, SYLE_GUEST_START,
     SYLE_GUEST_STOP, SYLE_GUEST_STATUS, SYLE_GUEST_DESTROY, SYLE_GUEST_REAP, SYLE_GUEST_STEP,
-    SYLE_GUEST_CONSOLE_SEND, SYLE_GUEST_CONSOLE_RECV, SYLE_GUEST_CONSOLE_SPACE
-#ifdef SYLE_MULTI_VM
+    SYLE_GUEST_CONSOLE_SEND, SYLE_GUEST_CONSOLE_RECV, SYLE_GUEST_CONSOLE_SPACE,
     /* CREATE_SECONDARY(0, BOOT_PROFILE) returns a positive independent handle.
      * REAP_SECONDARY(0, 0) drains only that slot. ROUND(primary, secondary)
      * requires both RUNNING. Errors take precedence over POWERED_OFF. */
-    , SYLE_GUEST_CREATE_SECONDARY=26, SYLE_GUEST_REAP_SECONDARY=27, SYLE_GUEST_ROUND=28
-#ifdef SYLE_VM_POOL
+    SYLE_GUEST_CREATE_SECONDARY=26, SYLE_GUEST_REAP_SECONDARY=27, SYLE_GUEST_ROUND=28,
     /* C accepts BOOT_PROFILE or, with nested VMX, NESTED_BOOT_PROFILE.
-     * Neither B nor C accepts a vCPU count. ROUND_POOL(0, mask) steps
+     * ROUND_POOL(0, mask) steps
      * exactly the RUNNING slots (A=1, B=2, C=4). Empty masks are invalid.
      * Return values and error precedence match ROUND. */
-    , SYLE_GUEST_CREATE_TERTIARY=29, SYLE_GUEST_REAP_TERTIARY=30, SYLE_GUEST_ROUND_POOL=31
-#endif
-#endif
+    SYLE_GUEST_CREATE_TERTIARY=29, SYLE_GUEST_REAP_TERTIARY=30, SYLE_GUEST_ROUND_POOL=31,
+    /* CREATE_SLOT(index, argument) and REAP_SLOT(index, 0) take a zero-based
+     * slot in rdi. All CREATE operations accept the same vCPU count encoding.
+     * B accepts only BOOT_PROFILE. Runtime information is provided by Ring3's gate. */
+    SYLE_GUEST_CREATE_SLOT=32, SYLE_GUEST_REAP_SLOT=33, SYLE_GUEST_RUNTIME_INFO=34
 };
 enum syle_guest_state { SYLE_GUEST_EMPTY=0, SYLE_GUEST_READY,
     SYLE_GUEST_RUNNING, SYLE_GUEST_STOPPED, SYLE_GUEST_QUARANTINED, SYLE_GUEST_POWERED_OFF };
@@ -41,7 +38,7 @@ enum syle_guest_error { SYLE_GUEST_EINVAL=1, SYLE_GUEST_EPERM,
 #define SYLE_GUEST_NESTED_BOOT_PROFILE 2u
 #define SYLE_GUEST_MAX_VCPUS 128u
 /* Runtime SMP create argument. Bits 0..7 hold the profile. The remaining
- * bits hold the vCPU count, with zero selecting the build's default. */
+ * bits hold the vCPU count, with zero selecting the slot's default. */
 #define SYLE_GUEST_CREATE_PROFILE_MASK UINT64_C(0xff)
 #define SYLE_GUEST_CREATE_VCPU_SHIFT 8
 #endif

@@ -297,7 +297,7 @@ assert_grep_no_match 'Host Glue must dispatch through CPU workers' \
     "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mach.cpp" "$root/krnl/hv_host_runtime.hpp"
 for unit in cpu/workers devices/pci/function devices/pci/dma devices/pci/interrupts devices/pci/reset devices/pci/diagnostics; do
     f="$root/krnl/$unit.cpp"
-    run_mm_deps "krnl/$unit.cpp" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_HOST_SMP -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
+    run_mm_deps "krnl/$unit.cpp" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match "$unit depends on private virtualization or guest policy" \
         -qE '^(hvpp/|krnl/hv_host_)' "$deps_out"
     printf '%s\n' "$f" >> "$tmp/fs_cxx.manifest"
@@ -308,7 +308,7 @@ for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" \
          "$root/krnl/hv_host_smp.cpp" "$root/krnl/hv_host_mem.cpp" \
          "$root/krnl/hv_host_devs.cpp" "$root/krnl/hv_host_pci_vtd.cpp"; do
     rel_f=${f#"$root/"}
-    run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+    run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match \
         "$f has forbidden direct or transitive dependency on hv/vmx/ or hv/svm/ under SYLE_KERNEL" \
         -qE '^hvpp/hv/(vmx|svm)/' "$deps_out"
@@ -328,7 +328,7 @@ done
 VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
 while IFS= read -r rel; do
     f="$root/hvpp/$rel"
-    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX"; do
+    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_NESTED_VMX"; do
         run_mm_deps "hvpp/$rel" "" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
         assert_grep_no_match \
             "$f has forbidden direct or transitive dependency under ($defs)" \
@@ -375,7 +375,7 @@ for h in $VM_FROZEN_C_HEADERS; do
 done
 for h in $VM_FROZEN_C_HEADERS $VM_FROZEN_CXX_HEADERS; do
     printf '#include "%s"\n' "$h" > "$tmp/hdr.cpp"
-    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX"; do
+    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_NESTED_VMX"; do
         run_mm_deps "$h" "$tmp/hdr.cpp" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" "$tmp/hdr.cpp" > "$deps_out"
         assert_grep_no_match \
             "C++20 frozen VM header $h has forbidden transitive dependency under ($defs)" \
@@ -401,7 +401,7 @@ done
 printf '#include "krnl/hv_host_runtime.hpp"\n' > "$tmp/host_rt.cpp"
 ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
 ${CXX:-g++} $FLAGS -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
-${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_HOST_SMP -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
+${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
 
 # 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 18 vm + support + mach TUs).
 obj_idx=0
@@ -409,7 +409,7 @@ while IFS= read -r f; do
     obj_idx=$((obj_idx + 1))
     out="$tmp/cxx_${obj_idx}.o"
     defs=''
-    case "$f" in "$root"/krnl/*) defs='-DSYLE_KERNEL -DSYLE_HOST_SMP';; esac
+    case "$f" in "$root"/krnl/*) defs='-DSYLE_KERNEL';; esac
     ${CXX:-g++} $FLAGS $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
     sec_out="$tmp/readelf.out"
     readelf -S "$out" > "$sec_out"

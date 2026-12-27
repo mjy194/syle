@@ -1,9 +1,12 @@
 """Linux host-only process cleanup and domain receipt tests."""
 import ctypes
 import importlib.util
+import io
 from pathlib import Path
 import os
+import runpy
 import signal
+import socket
 import subprocess
 import sys
 import unittest
@@ -15,6 +18,21 @@ spec.loader.exec_module(long64)
 
 
 class Domains(unittest.TestCase):
+    def test_fast_management_exit(self):
+        console = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'm2/check_manual.py'))['Console']
+        client, peer = socket.socketpair()
+        with client, peer:
+            # Make the last response and EOF readable together, as on a fast exit.
+            peer.sendall(b'MGMT.EXIT status=0x0000000000000000\r\nKRNL.IDLE\r\n')
+            peer.shutdown(socket.SHUT_WR)
+            terminal = console(client, io.BytesIO())
+            terminal.send(b'q')
+            self.assertEqual(peer.recv(1), b'q')
+            terminal.expect(b'MGMT.EXIT status=0x0000000000000000')
+            terminal.expect(b'KRNL.IDLE')
+            with self.assertRaises(EOFError):
+                terminal.expect(b'missing marker')
+
     def test_three_generations(self):
         log = ''.join('DOMAIN.PAIR same=0x40\n parallel=0x40\n retry=0x8\n irq_pairs=0x80\n'
                       f'DOMAIN.CLOSED switches=0x10\n l2_active=0x{nested}\nFMG.RELEASE generation={i}\n'

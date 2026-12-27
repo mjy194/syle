@@ -8,6 +8,9 @@
 
 namespace syle {
 
+    // Pure query on the registered backend context. Zero selects the boot default.
+    using width_admission = bool (*)(const void *, unsigned requested) noexcept;
+
     /* Non-reentrant synchronous teardown hooks invoked strictly inside vmm::shutdown()
      * under the VMM transition guard before EMPTY is published. */
     struct memory_binding_hooks {
@@ -31,19 +34,17 @@ namespace syle {
             vmm &operator=(vmm &&) = delete;
 
             [[nodiscard]] bool initialize(uint64_t owner, const guest_backend *, void *, const hv_instance_resources *,
-                                          void *resource_context) noexcept;
+                                          void *resource_context, width_admission admit = nullptr) noexcept;
             [[nodiscard]] int64_t enable() noexcept;
             [[nodiscard]] int64_t disable() noexcept;
             [[nodiscard]] int64_t shutdown() noexcept;
             [[nodiscard]] int64_t call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept;
             [[nodiscard]] int64_t exit_manager() noexcept;
             [[nodiscard]] bool powered_off() const noexcept;
-#ifdef SYLE_VM_POOL
             // Snapshot only under the management guard after worker retirement.
             [[nodiscard]] uint64_t running_handle() const noexcept {
                 return vm_operational() && _vm._state.state == SYLE_GUEST_RUNNING ? _vm._state.handle : 0;
             }
-#endif
             [[nodiscard]] bool register_service(const hv_instance_service *, void *, const void **hv_identity) noexcept;
 
 
@@ -207,6 +208,7 @@ namespace syle {
             devmgr _devmgr{};
             memory_binding_hooks _memory_hooks{};
             vm _vm{};
+            width_admission _admit_width{};
             hv_instance_phase _phase{HV_INSTANCE_EMPTY};
             bool _transitioning{};
             bool _draining_devices{};
@@ -216,33 +218,31 @@ namespace syle {
     /* One-time boot registration with the host VMM; returns its non-owning
      * pointer on success or nullptr if already registered/closed. */
     [[nodiscard]] vmm *register_machine(const guest_backend &backend, void *context,
-                                        const hv_instance_resources &resources, void *resource_context) noexcept;
+                                        const hv_instance_resources &resources, void *resource_context,
+                                        width_admission admit = nullptr) noexcept;
 
-#ifdef SYLE_MULTI_VM
     [[nodiscard]] vmm *register_secondary(const guest_backend &backend, void *context,
-                                          const hv_instance_resources &resources, void *resource_context) noexcept;
+                                          const hv_instance_resources &resources, void *resource_context,
+                                          width_admission admit = nullptr) noexcept;
 
     // Execute each non-null step exactly once. A true return confirms all workers retired.
     // If a false return may leave a worker in flight, supply drain and keep the
     // host context resident until drain confirms retirement. Without drain the
     // executor must be synchronous even on failure.
     using management_step = bool (*)(void *) noexcept;
-#ifdef SYLE_VM_POOL
     [[nodiscard]] vmm *register_tertiary(const guest_backend &backend, void *context,
-                                         const hv_instance_resources &resources, void *resource_context) noexcept;
+                                         const hv_instance_resources &resources, void *resource_context,
+                                         width_admission admit = nullptr) noexcept;
     // steps[0..2] are resident until retirement. Dispatch each selected slot
     // once, including single-slot START/STEP. Unselected entries are null.
     using pool_executor = bool (*)(void *, unsigned mask, management_step, void **steps) noexcept;
     [[nodiscard]] bool register_pool_executor(pool_executor execute, void *context,
                                               bool (*drain)(void *) noexcept) noexcept;
-#else
     // A null primary dispatches a secondary-only START/STEP.
     using round_executor = bool (*)(void *, bool secondary_first, management_step, void *primary,
                                     void *secondary) noexcept;
     [[nodiscard]] bool register_round_executor(round_executor execute, void *context,
                                                bool (*drain)(void *) noexcept = nullptr) noexcept;
-#endif
-#endif
 
 }  // namespace syle
 #endif

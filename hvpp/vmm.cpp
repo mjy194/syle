@@ -9,17 +9,11 @@ namespace syle {
     namespace {
         alignas(vmm) constinit std::byte management_storage[sizeof(vmm)]{};
         constinit vmm *management_instance{};
-#ifdef SYLE_MULTI_VM
         constexpr uint64_t secondary_base = UINT64_C(1) << 62;
-#ifdef SYLE_VM_POOL
         constexpr uint64_t tertiary_base = UINT64_C(3) << 61;
         constexpr unsigned capacity = 3;
-#else
-        constexpr unsigned capacity = 2;
-#endif
         alignas(vmm) constinit std::byte extra_storage[capacity - 1][sizeof(vmm)]{};
         constinit vmm *slots[capacity]{};
-#endif
     }
 
     vmm::vmm(uint64_t bootstrap_manager) noexcept {
@@ -46,21 +40,18 @@ namespace syle {
     }
 
     bool vmm::initialize(uint64_t owner, const guest_backend *backend, void *context,
-                         const hv_instance_resources *resources, void *resource_context) noexcept {
+                         const hv_instance_resources *resources, void *resource_context, width_admission admit) noexcept {
         if (_manager_closed || _phase != HV_INSTANCE_EMPTY || _transitioning || _hv._resources_owned ||
             _hv._service_registered || !owner || !backend || !backend->prepare || !backend->start || !backend->stop ||
             !backend->release || (resources && (!resources->acquire || !resources->release)))
             return false;
         uint64_t generation = _vm._state.generation;
-#ifdef SYLE_MULTI_VM
         if (this == slots[1] && !generation)
             generation = secondary_base;
-#ifdef SYLE_VM_POOL
         if (this == slots[2] && !generation)
             generation = tertiary_base;
-#endif
-#endif
         _vm.initialize(owner, backend, context);
+        _admit_width = admit;
         _vm._state.generation = generation;
         _hv._resources = resources ? *resources : hv_instance_resources{};
         _hv._resource_context = resource_context;
@@ -183,30 +174,14 @@ namespace syle {
             // Validate all parameters/preconditions before triggering any side-effecting
             // stop or device-reap work, then enforce the shared device-ownership gate.
             if (operation == SYLE_GUEST_CREATE) {
-            uint64_t profile = argument;
-#ifdef SYLE_RUNTIME_SMP
-            if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
-                return -SYLE_GUEST_EINVAL;
-            profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
-#endif
-            bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
-#ifdef SYLE_NESTED_VMX
-            valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
-#endif
-            if (handle || !valid_profile)
-                return -SYLE_GUEST_EINVAL;
-#ifdef SYLE_MULTI_VM
-            if (this == slots[1] && argument != SYLE_GUEST_BOOT_PROFILE)
-                return -SYLE_GUEST_EINVAL;
-#ifdef SYLE_VM_POOL
-            if (this == slots[2] && argument != profile)
+            if (!guest_control_create_arg_valid(handle, argument) ||
+                (this == slots[1] && (argument & SYLE_GUEST_CREATE_PROFILE_MASK) != SYLE_GUEST_BOOT_PROFILE) ||
+                (_admit_width && !_admit_width(_vm._state.context, argument >> SYLE_GUEST_CREATE_VCPU_SHIFT)))
                 return -SYLE_GUEST_EINVAL;
             if (this == slots[1] && _vm._state.generation >= tertiary_base - 1)
                 return -SYLE_GUEST_EEXHAUSTED;
-#endif
             if (this == management_instance && _vm._state.generation >= secondary_base - 1)
                 return -SYLE_GUEST_EEXHAUSTED;
-#endif
             if (!_vm._state.configured)
                 return -SYLE_GUEST_ENOTSUP;
             if (_vm._state.state != SYLE_GUEST_EMPTY)
@@ -280,7 +255,6 @@ namespace syle {
         return *management_instance;
     }
 
-#ifdef SYLE_MULTI_VM
     namespace {
         struct round_step {
             vmm *machine{};
@@ -308,13 +282,10 @@ namespace syle {
             bool busy{};
             unsigned registered{};
             vmm *preparing{};
-#ifdef SYLE_VM_POOL
             pool_executor execute{};
             void *arguments[capacity]{};
-#else
-            round_executor execute{};
+            round_executor legacy{};
             bool secondary_first{};
-#endif
             void *context{};
             bool (*drain)(void *) noexcept {};
             round_step steps[capacity]{};
@@ -352,6 +323,7 @@ namespace syle {
                     --registered;
                 }
                 execute = nullptr;
+                legacy = nullptr;
                 drain = nullptr;
                 context = nullptr;
                 return management().exit_manager();
@@ -360,26 +332,23 @@ namespace syle {
             // An executor failure can leave a worker in flight. Do not inspect
             // or reuse any receipt until the next guard confirms retirement.
             int64_t dispatch(unsigned mask) noexcept {
-#ifdef SYLE_VM_POOL
-                if (!execute) return -SYLE_GUEST_ENOTSUP;
-                for (unsigned i = 0; i < capacity; ++i)
-                    arguments[i] = (mask & (1u << i)) ? &steps[i] : nullptr;
-                if (!execute(context, mask, round_step::run, arguments)) return -SYLE_GUEST_EBACKEND;
-#else
-                if (mask == 2) {
-                    if (!execute(context, true, round_step::run, nullptr, &steps[1])) return -SYLE_GUEST_EBACKEND;
-                } else {
+                if (execute) {
+                    for (unsigned i = 0; i < capacity; ++i)
+                        arguments[i] = (mask & (1u << i)) ? &steps[i] : nullptr;
+                    if (!execute(context, mask, round_step::run, arguments)) return -SYLE_GUEST_EBACKEND;
+                } else if (legacy && mask == 2) {
+                    if (!legacy(context, true, round_step::run, nullptr, &steps[1])) return -SYLE_GUEST_EBACKEND;
+                } else if (mask == 3 && registered == 2) {
                     const bool first = secondary_first;
                     secondary_first = !first;
-                    if (execute) {
-                        if (!execute(context, first, round_step::run, &steps[0], &steps[1]))
+                    if (legacy) {
+                        if (!legacy(context, first, round_step::run, &steps[0], &steps[1]))
                             return -SYLE_GUEST_EBACKEND;
                     } else {
                         round_step::run(&steps[first]);
                         round_step::run(&steps[!first]);
                     }
-                }
-#endif
+                } else return -SYLE_GUEST_ENOTSUP;
                 int64_t result = 0;
                 for (unsigned i = 0; i < capacity; ++i) {
                     if (!(mask & (1u << i))) continue;
@@ -391,7 +360,6 @@ namespace syle {
                 return result;
             }
 
-#ifdef SYLE_VM_POOL
             int64_t round_pool(uint64_t handle, uint64_t mask) noexcept {
                 if (handle || !mask || mask >= (1u << capacity)) return -SYLE_GUEST_EINVAL;
                 if (!execute) return -SYLE_GUEST_ENOTSUP;
@@ -405,14 +373,10 @@ namespace syle {
                 if (mask != running) return -SYLE_GUEST_ESTATE;
                 return dispatch(running);
             }
-#endif
 
             int64_t round(uint64_t primary, uint64_t secondary) noexcept {
-                if (!primary || primary >= secondary_base || secondary <= secondary_base || secondary > INT64_MAX)
+                if (!primary || primary >= secondary_base || secondary <= secondary_base || secondary >= tertiary_base)
                     return -SYLE_GUEST_EINVAL;
-#ifdef SYLE_VM_POOL
-                if (secondary >= tertiary_base) return -SYLE_GUEST_EINVAL;
-#endif
                 if (registered < 2) return -SYLE_GUEST_ENOTSUP;
                 const auto a = slots[0]->call(1, SYLE_GUEST_STATUS, primary, 0);
                 if (a < 0) return a;
@@ -429,34 +393,27 @@ namespace syle {
                 if (state == phase::draining && op != SYLE_GUEST_STOP) return -SYLE_GUEST_EQUARANTINED;
                 if (op == SYLE_GUEST_ROUND) return round(handle, argument);
                 unsigned index = 0;
-#ifdef SYLE_VM_POOL
                 if (op == SYLE_GUEST_ROUND_POOL) return round_pool(handle, argument);
-                if (op == SYLE_GUEST_CREATE_TERTIARY || op == SYLE_GUEST_REAP_TERTIARY) {
-#if defined(SYLE_POOL_C) && SYLE_POOL_C == 0
-                    return -SYLE_GUEST_ENOTSUP;
-#endif
-                    if (handle || (op == SYLE_GUEST_REAP_TERTIARY && argument)) return -SYLE_GUEST_EINVAL;
-                    index = 2;
-                    op = op == SYLE_GUEST_CREATE_TERTIARY ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
-                } else
-#endif
-                if (op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY) {
-                    if (handle || argument != (op == SYLE_GUEST_CREATE_SECONDARY ? SYLE_GUEST_BOOT_PROFILE : 0))
-                        return -SYLE_GUEST_EINVAL;
-                    index = 1;
-                    op = op == SYLE_GUEST_CREATE_SECONDARY ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
+                if (op == SYLE_GUEST_CREATE_SLOT || op == SYLE_GUEST_REAP_SLOT) {
+                    if (handle >= capacity || (op == SYLE_GUEST_REAP_SLOT && argument)) return -SYLE_GUEST_EINVAL;
+                    index = static_cast<unsigned>(handle);
+                    handle = 0;
+                    op = op == SYLE_GUEST_CREATE_SLOT ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
+                } else if (op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY ||
+                           op == SYLE_GUEST_CREATE_TERTIARY || op == SYLE_GUEST_REAP_TERTIARY) {
+                    const bool create = op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_CREATE_TERTIARY;
+                    if (handle || (!create && argument)) return -SYLE_GUEST_EINVAL;
+                    index = op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY ? 1 : 2;
+                    op = create ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
                 } else if (op != SYLE_GUEST_CREATE && op != SYLE_GUEST_REAP) {
                     if (handle >= secondary_base) index = 1;
-#ifdef SYLE_VM_POOL
                     if (handle >= tertiary_base) index = 2;
-#endif
                 }
                 if (index && index >= registered) return -SYLE_GUEST_ENOTSUP;
                 auto &machine = index ? *slots[index] : management();
                 if (op == SYLE_GUEST_START || op == SYLE_GUEST_STEP) {
-#ifndef SYLE_VM_POOL
-                    if (!execute || !index) return machine.call(1, op, handle, argument);
-#endif
+                    if (!execute && registered <= 2 && (!legacy || !index))
+                        return machine.call(1, op, handle, argument);
                     if (argument) return -SYLE_GUEST_EINVAL;
                     const auto status = machine.call(1, SYLE_GUEST_STATUS, handle, 0);
                     if (status < 0) return status;
@@ -483,61 +440,64 @@ namespace syle {
     }
 
     static vmm *register_extra(unsigned index, const guest_backend &backend, void *context,
-                               const hv_instance_resources &resources, void *resource_context) noexcept {
+                               const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
         management_guard guard;
-        if (!guard.ready || group.registered != index || group.state != management_group::phase::disabled)
+        if (!guard.ready || group.registered != index || group.execute || group.legacy ||
+            group.state != management_group::phase::disabled)
             return nullptr;
         auto &slot = slots[index];
         if (!slot) slot = ::new (extra_storage[index - 1]) vmm(1);
-        if (!slot->initialize(1, &backend, context, &resources, resource_context)) return nullptr;
+        if (!slot->initialize(1, &backend, context, &resources, resource_context, admit)) return nullptr;
         ++group.registered;
         return slot;
     }
 
     vmm *register_secondary(const guest_backend &backend, void *context,
-                            const hv_instance_resources &resources, void *resource_context) noexcept {
-        return register_extra(1, backend, context, resources, resource_context);
+                            const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+        return register_extra(1, backend, context, resources, resource_context, admit);
     }
 
-#ifdef SYLE_VM_POOL
     vmm *register_tertiary(const guest_backend &backend, void *context,
-                           const hv_instance_resources &resources, void *resource_context) noexcept {
-        return register_extra(2, backend, context, resources, resource_context);
+                           const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+        return register_extra(2, backend, context, resources, resource_context, admit);
     }
 
-    bool register_pool_executor(pool_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
-        if (!drain) return false;
-#else
-    bool register_round_executor(round_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
-#endif
+    static bool install_executor(pool_executor pool, round_executor legacy, void *context,
+                                 bool (*drain)(void *) noexcept) noexcept {
         management_guard guard;
-        if (!guard.ready || group.registered != capacity || !execute || group.execute ||
+        if (!guard.ready || !group.registered || group.execute || group.legacy ||
             group.state == management_group::phase::draining || group.state == management_group::phase::closing)
             return false;
-        group.execute = execute;
+        if (legacy && group.registered != 2) return false;
+        group.execute = pool;
+        group.legacy = legacy;
         group.context = context;
         group.drain = drain;
         return true;
     }
-#endif
+
+    bool register_pool_executor(pool_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
+        return execute && drain && install_executor(execute, nullptr, context, drain);
+    }
+
+    bool register_round_executor(round_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
+        return execute && install_executor(nullptr, execute, context, drain);
+    }
 
     static bool register_primary(const guest_backend *backend, void *context,
-                                 const hv_instance_resources *resources, void *resource_context) noexcept {
-#ifdef SYLE_MULTI_VM
+                                 const hv_instance_resources *resources, void *resource_context,
+                                 width_admission admit = nullptr) noexcept {
         management_guard guard;
         if (!guard.ready || group.state != management_group::phase::disabled || group.registered) return false;
-        if (!management().initialize(1, backend, context, resources, resource_context)) return false;
+        if (!management().initialize(1, backend, context, resources, resource_context, admit)) return false;
         slots[0] = management_instance;
         group.registered = 1;
         return true;
-#else
-        return management().initialize(1, backend, context, resources, resource_context);
-#endif
     }
 
     vmm *register_machine(const guest_backend &backend, void *context,
-                          const hv_instance_resources &resources, void *resource_context) noexcept {
-        return register_primary(&backend, context, &resources, resource_context) ? &management() : nullptr;
+                          const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+        return register_primary(&backend, context, &resources, resource_context, admit) ? &management() : nullptr;
     }
 
 }  // namespace syle
@@ -553,56 +513,36 @@ extern "C" bool hv_management_bind(const guest_backend *backend, void *context) 
 
 extern "C" bool hv_management_register_service(const hv_instance_service *service, void *context,
                                                const void **hv_identity) {
-#ifdef SYLE_MULTI_VM
     if (syle::group.preparing)
         return syle::group.preparing->register_service(service, context, hv_identity);
     syle::management_guard guard;
     if (!guard.ready || syle::group.state == syle::management_group::phase::draining ||
         syle::group.state == syle::management_group::phase::closing) return false;
-#endif
     return syle::management().register_service(service, context, hv_identity);
 }
 
 extern "C" int64_t hv_enable(void) {
-#ifdef SYLE_MULTI_VM
     syle::management_guard guard;
     return guard.ready ? syle::group.enable() : -SYLE_GUEST_EBUSY;
-#else
-    return syle::management().enable();
-#endif
 }
 
 extern "C" int64_t hv_disable(void) {
-#ifdef SYLE_MULTI_VM
     syle::management_guard guard;
     return guard.ready ? syle::group.disable() : -SYLE_GUEST_EBUSY;
-#else
-    return syle::management().disable();
-#endif
 }
 
 extern "C" int64_t hv_management_call(uint64_t operation, uint64_t handle, uint64_t argument) {
-#ifdef SYLE_MULTI_VM
     syle::management_guard guard;
     return guard.ready ? syle::group.call(operation, handle, argument) : -SYLE_GUEST_EBUSY;
-#else
-    return syle::management().call(1, operation, handle, argument);
-#endif
 }
 
 extern "C" int64_t hv_management_exit(void) {
-#ifdef SYLE_MULTI_VM
     syle::management_guard guard;
     return guard.ready ? syle::group.exit() : -SYLE_GUEST_EBUSY;
-#else
-    return syle::management().exit_manager();
-#endif
 }
 
 extern "C" bool hv_management_powered_off(void) {
-#ifdef SYLE_MULTI_VM
     syle::management_guard guard;
     if (!guard.ready || syle::group.state != syle::management_group::phase::enabled) return false;
-#endif
     return syle::management().powered_off();
 }

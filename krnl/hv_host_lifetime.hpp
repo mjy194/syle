@@ -12,9 +12,19 @@ namespace syle::mach::detail_rt {
             resident_round(const resident_round &) = delete;
             resident_round &operator=(const resident_round &) = delete;
 
+            // Serial AP steps and domain probes borrow resident storage
+            // without a parallel round. Probes also run before guest START.
+            bool pending() const noexcept { return _round || _borrowed; }
+
+            bool borrow() noexcept {
+                if (pending()) return false;
+                _borrowed = true;
+                return true;
+            }
+
             template <class Owner>
             Round *begin(Owner &owner, unsigned mask) noexcept {
-                if (_round)
+                if (pending())
                     return nullptr;
                 _round = ::new (_storage) Round(owner, mask);
                 return _round;
@@ -22,6 +32,7 @@ namespace syle::mach::detail_rt {
 
             // Only after all successful launches were joined, or a full drain on retry.
             void joined() noexcept {
+                _borrowed = false;
                 if (_round) {
                     _round->~Round();
                     _round = nullptr;
@@ -29,17 +40,33 @@ namespace syle::mach::detail_rt {
             }
 
             template <class Drain>
-            bool drain(Drain retired) noexcept {
+            bool drain(bool &running, Drain retired) noexcept {
+                if (!running && !pending()) return true;
                 if (!retired())
                     return false;
                 joined();
+                running = false;
                 return true;
             }
 
         private:
             alignas(Round) std::byte _storage[sizeof(Round)]{};
             Round *_round{};
+            bool _borrowed{};
     };
+
+    // A late dispatcher may post a step to an already scanned AP. A step
+    // may itself post a leaf operation (e.g. remote INVEPT). With management
+    // admission closed, each sweep retires one level of publishers.
+    template <class Drain>
+    bool drain_step_workers(Drain &sweep) noexcept {
+        return sweep() && sweep();
+    }
+
+    template <class Drain>
+    bool drain_dispatch(Drain sweep) noexcept {
+        return sweep() && drain_step_workers(sweep);
+    }
 
     // Partial acquire owns only its own attempts. A successful acquire adopts the boot sessions
     // for normal shutdown. Release is also called after failed acquire, including failed rollback.

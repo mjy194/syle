@@ -57,7 +57,7 @@ int main(int argc, char **) {
     assert(!hv_disable() && !a.acquired && !b.acquired);
     assert(!hv_enable() && !hv_enable());
     assert(call(SYLE_GUEST_CREATE_SECONDARY, 1, 1) == invalid);
-    for (auto arg : {0u, 2u, 257u}) assert(call(SYLE_GUEST_CREATE_SECONDARY, 0, arg) == invalid);
+    for (auto arg : {0u, 2u, 258u}) assert(call(SYLE_GUEST_CREATE_SECONDARY, 0, arg) == invalid);
     assert(!b.prepared && !b.drops);
     auto x = call(SYLE_GUEST_CREATE, 0, 2);
     assert(x == 1 && !call(SYLE_GUEST_START, x));
@@ -66,7 +66,8 @@ int main(int argc, char **) {
     assert(!call(SYLE_GUEST_STEP, x) && b.prepared);
     b.fail_prepare = b.fail_drop = false;
     assert(!call(SYLE_GUEST_REAP_SECONDARY) && !b.prepared && a.prepared);
-    auto y = call(SYLE_GUEST_CREATE_SECONDARY, 0, 1);
+    auto y = call(SYLE_GUEST_CREATE_SECONDARY, 0, 257);
+    assert(b.create_argument == 257);
     assert(y == int64_t(split + 2) && a.identity != b.identity);
     const auto before = sequence.load();
     assert(call(SYLE_GUEST_ROUND, x, y) == -SYLE_GUEST_ESTATE);

@@ -3,6 +3,8 @@
 #include <cstdint>
 #include "../support/atomic_tx_guard.hpp"
 
+struct syle_runtime_profile;
+
 namespace syle::mach {
 
     enum class stor : uint8_t { virtio, nvme };
@@ -30,6 +32,7 @@ namespace syle::mach {
     };
 
     [[nodiscard]] bool install() noexcept;
+    [[nodiscard]] bool install(const syle_runtime_profile &profile) noexcept;
 
     // Serialized by the VMM. Readiness is a platform receipt, not guest power state.
     class umach final {

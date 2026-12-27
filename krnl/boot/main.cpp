@@ -40,7 +40,7 @@ extern char __rodata_start[];
 static uint64_t krnl_acpi_rsdp_addr;
 extern "C" uint64_t krnl_boot_acpi_rsdp(void) { return krnl_acpi_rsdp_addr; }
 
-#ifdef SYLE_MULTI_VM
+#ifdef SYLE_FIRMWARE_MANAGED
 #include "second_disk.inc"
 #endif
 
@@ -55,6 +55,11 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("cli" ::: "memory");
     if (!syle_boot_info_valid(boot))
         panic("INVALID BOOT INFO");
+#ifdef SYLE_FIRMWARE_MANAGED
+    if (!boot->mode && (boot->size != sizeof(*boot) || !syle_runtime_profile_admitted(&boot->runtime) ||
+                        boot->host_cpus != boot->runtime.hosts))
+        panic("INVALID RUNTIME PROFILE");
+#endif
     krnl_acpi_rsdp_addr = boot->acpi_rsdp;
     log_text("SYLE.KRNL_ENTRY\nBOOT_INFO.V4\n");
     log_text("BOOT.MAP_BYTES="); log_hex(boot->memory_map_bytes);
@@ -65,8 +70,8 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("STAGE0.POST_EBS\n");
     log_text("IDT+IST READY\n");
     if (!krnl::mem::ref().init(*boot)) panic("INVALID PHYSICAL MEMORY MAP");
-#ifdef SYLE_MULTI_VM
-    if (!boot->mode && !second_reserved(*boot)) panic("INVALID SECOND DISK RESERVATION");
+#ifdef SYLE_FIRMWARE_MANAGED
+    if (!boot->mode && !second_reserved(*boot)) panic("INVALID RUNTIME PROFILE OR DISK RESERVATION");
 #endif
     log_text("KRNL.PMM_READY\n");
     auto probe = krnl::mem::ref().alloc();
@@ -74,18 +79,18 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     if (krnl::mem::ref().release(probe)) panic("PMM DOUBLE FREE SELFTEST FAILED");
     if (!krnl::page::ref().init(*boot)) panic("PAGING INIT FAILED");
-#ifdef SYLE_MULTI_VM
-    if (!boot->mode) {
+#ifdef SYLE_FIRMWARE_MANAGED
+    if (!boot->mode && boot->runtime.slots > 1) {
         second.seed = reinterpret_cast<const uint8_t *>(krnl::mem::ref().view(boot->second_disk.base).get());
         second.overlay = reinterpret_cast<uint8_t *>(krnl::mem::ref().view(boot->second_disk_overlay.base).get());
         if (!second.seed || !second.overlay) panic("SECOND DISK MAPPING FAILED");
         log_text("KRNL.SECOND_DISK_RESERVED base="); log_hex(boot->second_disk.base);
-#ifdef SYLE_VM_POOL
-        third.seed = second.seed;
-        third.overlay = reinterpret_cast<uint8_t *>(krnl::mem::ref().view(boot->third_disk_overlay.base).get());
-        if (!third.overlay) panic("THIRD DISK MAPPING FAILED");
-        log_text("KRNL.THIRD_DISK_OVERLAY base="); log_hex(boot->third_disk_overlay.base);
-#endif
+        if (boot->runtime.slots == 3) {
+            third.seed = second.seed;
+            third.overlay = reinterpret_cast<uint8_t *>(krnl::mem::ref().view(boot->third_disk_overlay.base).get());
+            if (!third.overlay) panic("THIRD DISK MAPPING FAILED");
+            log_text("KRNL.THIRD_DISK_OVERLAY base="); log_hex(boot->third_disk_overlay.base);
+        }
     }
 #endif
 #ifdef SYLE_EARLY_STORAGE_LOG
@@ -94,6 +99,9 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     if (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE)
         firmware_early_storage();
 #ifdef SYLE_FIRMWARE_PROBE
+#ifdef SYLE_FIRMWARE_MANAGED
+    if (!boot->mode) {
+#endif
 #ifdef SYLE_FIRMWARE_DISK
     if(!firmware_disk_bind(krnl::mem::ref().view(krnl::mem::hpa{boot->user_image.base}).get(),(size_t)boot->user_image.size))panic("INVALID FIRMWARE DISK");
 #endif
@@ -108,8 +116,9 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text(" stride=");log_hex(mapped_fb.stride);
     if (boot->uart_present) log_output_mode(1);
 #endif
-    if(!syle::mach::install())panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
+    if(!syle::mach::install(boot->runtime))panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
     ring3_start(boot);
+    }
 #else
     bool firmware_ok = firmware_probe_run();
     __asm__ volatile("outl %0,%1" : : "a"(firmware_ok ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));

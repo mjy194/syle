@@ -130,19 +130,24 @@ namespace probe {
         }
 
         bool parallel() noexcept {
+            auto &work = rounds[g_rt.index];
+            if (!work.borrow()) return false;
+            krnl::cpu::worker_call call;
+            if (!call.reserve(g_host.aps[0].handle, [](void *p) noexcept { return guest::self(p).step(1); }, b)) {
+                work.joined();
+                return false;
+            }
             auto *sync = guest::bytes(a.mailbox);
             sync[0] = 0;
             sync[1] = 0;
             sync[4] = 1;
-            krnl::cpu::worker_call call;
-            if (!call.reserve(g_host.aps[0].handle, [](void *p) noexcept { return guest::self(p).step(1); }, b))
-                return false;
             call.submit();
             const bool local = a.step(0);
             bool remote{};
             // On timeout b and its frame remain resident until drain_steps().
             if (!call.join(20000000u, remote)) return false;
             call.release();
+            work.joined();
             sync[4] = 0;
             return local && remote && sync[0] == 1 && sync[1] == 1;
         }
@@ -190,6 +195,7 @@ namespace probe {
     constinit suite *live{};
 
     bool begin() noexcept {
+        if (rounds[g_rt.index].pending()) return false;
         if (live) return live->ready;
         live = ::new (storage) suite{};
         if (live->exercise()) return true;
@@ -209,6 +215,7 @@ namespace probe {
         return true;
     }
     bool finish() noexcept {
+        if (rounds[g_rt.index].pending()) return false;
         if (!live) return true;
         if (!live->drop_peer() || !live->a.close()) return false;
         log_text("DOMAIN.CLOSED switches="); log_hex(live->switches);

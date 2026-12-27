@@ -1,16 +1,13 @@
 #include "../../include/krnl/cpu.hpp"
 
 #include "../../include/syle/host_cpu.h"
-#ifdef SYLE_HOST_SMP
 #include "ap_native.hpp"
-#endif
 
 namespace krnl::cpu {
 
     namespace {
         constinit svc g_service{};
     }
-#ifdef SYLE_HOST_SMP
     namespace native {
         void prepare_local_cpu() noexcept {
             uint64_t cr0 = 0u, cr4 = 0u;
@@ -134,7 +131,6 @@ namespace krnl::cpu {
             return done;
         }
     }  // namespace native
-#endif
 
     svc &ref() noexcept {
         return g_service;

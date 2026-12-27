@@ -4,7 +4,7 @@
 #include "../../include/syle/host_console.h"
 #ifdef SYLE_HOST_UART_INPUT
 extern "C" int host_console_recv(void);
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_MANAGED)
 extern "C" int firmware_power_menu_key(void);
 #endif
 #endif
@@ -49,6 +49,9 @@ static void guest_owner_exit(void) {
         panic("GUEST CLEANUP QUARANTINED");
 }
 static unsigned syscall_count;
+#ifdef SYLE_FIRMWARE_MANAGED
+static uint32_t runtime_info;
+#endif
 static uint64_t fault_probe_address;
 
 #ifdef SYLE_RING3_DIAGNOSTIC
@@ -79,18 +82,20 @@ extern "C" void ring3_syscall(struct frame *f) {
     case SYLE_GUEST_STATUS: case SYLE_GUEST_DESTROY: case SYLE_GUEST_REAP:
     case SYLE_GUEST_STEP: case SYLE_GUEST_CONSOLE_SEND: case SYLE_GUEST_CONSOLE_RECV:
     case SYLE_GUEST_CONSOLE_SPACE:
-#ifdef SYLE_MULTI_VM
     case SYLE_GUEST_CREATE_SECONDARY: case SYLE_GUEST_REAP_SECONDARY: case SYLE_GUEST_ROUND:
-#ifdef SYLE_VM_POOL
     case SYLE_GUEST_CREATE_TERTIARY: case SYLE_GUEST_REAP_TERTIARY: case SYLE_GUEST_ROUND_POOL:
-#endif
-#endif
+    case SYLE_GUEST_CREATE_SLOT: case SYLE_GUEST_REAP_SLOT:
         f->rax=(uint64_t)hv_management_call(f->rax,f->rdi,f->rsi);
         break;
+#ifdef SYLE_FIRMWARE_MANAGED
+    case SYLE_GUEST_RUNTIME_INFO:
+        f->rax = (f->rdi || f->rsi) ? (uint64_t)-SYLE_GUEST_EINVAL : runtime_info;
+        break;
+#endif
 #ifdef SYLE_HOST_UART_INPUT
     case SYLE_HOST_CONSOLE_RECV:
         f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?SYLE_HOST_CONSOLE_INVALID:host_console_recv());
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_HOST_PARALLEL)
+#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_MANAGED)
         if(hv_management_powered_off()&&
            ((int64_t)f->rax==SYLE_HOST_CONSOLE_EMPTY||(int64_t)f->rax==SYLE_HOST_CONSOLE_UNAVAILABLE))
             f->rax=(uint64_t)(int64_t)firmware_power_menu_key();
@@ -227,7 +232,8 @@ extern "C" __attribute__((noreturn)) void ring3_start(const struct syle_boot_inf
     *(volatile unsigned char *)code = 0x90;
     panic("WX ALIAS WRITE WAS ALLOWED");
 #endif
-#ifdef SYLE_HOST_PARALLEL
+#ifdef SYLE_FIRMWARE_MANAGED
+    runtime_info = boot->runtime.menu | (boot->runtime.slots << 8);
     extern bool firmware_managed_host_start(const struct syle_boot_info *);
     extern const char *firmware_managed_host_error(void);
     if(!firmware_managed_host_start(boot))panic(firmware_managed_host_error());

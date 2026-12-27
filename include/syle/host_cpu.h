@@ -12,10 +12,8 @@ extern "C" {
 #error "SYLE_HOST_CPU_COUNT must include the BSP and 1 to 127 APs"
 #endif
 #define HOST_AP_LIMIT (SYLE_HOST_CPU_COUNT-1u)
-#elif defined(SYLE_HOST_SMP)
-#define HOST_AP_LIMIT 127u
 #else
-#define HOST_AP_LIMIT 3u
+#define HOST_AP_LIMIT 127u
 #endif
 
 /* Kernel-owned recovery slot for the initialized current AP's native VMX/MSR

@@ -109,13 +109,34 @@ static EFI_STATUS read_file(struct efi_context *ctx, CHAR16 *path,
     uefi_call_wrapper(root->Close, 1, root);
     return status;
 }
+#ifdef SYLE_UEFI_RUNTIME_PROFILE
+static bool load_runtime_profile(struct efi_context *ctx) {
+    struct syle_runtime_profile profile = {
+        SYLE_DEFAULT_C ? 3u : SYLE_DEFAULT_B ? 2u : 1u,
+        {SYLE_DEFAULT_A, SYLE_DEFAULT_B, SYLE_DEFAULT_C},
+        boot.host_cpus ? boot.host_cpus : SYLE_DEFAULT_HOSTS, SYLE_DEFAULT_MENU
+    };
+    /* An explicit launch profile supersedes both boot.cfg and image defaults.
+     * Only a missing file is optional. Never silently downgrade a bad record. */
+    char data[32];
+    UINTN used = 0;
+    EFI_STATUS status = read_file(ctx, L"\\syle\\runtime.cfg", data, sizeof(data), &used);
+    if (status != EFI_NOT_FOUND &&
+        (EFI_ERROR(status) || !syle_runtime_profile_parse(data, used, &profile))) return false;
+    if (!syle_runtime_profile_admitted(&profile)) return false;
+    boot.runtime = profile;
+    boot.host_cpus = (uint16_t)profile.hosts;
+    return true;
+}
+#endif
+
 static void platform_log(void *context, const char *text) {
     (void)context;
     log_text(text);
 }
 /* Update only the first sector of the preallocated SYLELOG1 file. The
  * loader owns the filesystem until the final memory-map transaction. */
-#if defined(SYLE_HOST_PARALLEL) && defined(SYLE_FIRMWARE_DISK)
+#if defined(SYLE_UEFI_RUNTIME_PROFILE) && defined(SYLE_FIRMWARE_DISK)
 static EFI_FILE_HANDLE early_file;
 static char early_payload[496];
 static UINT32 early_used,early_sequence;
@@ -322,6 +343,12 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     boot.mode = config->mode;
     boot.host_cpus = config->host_cpus;
     boot.restart_host = config->restart_host;
+#ifdef SYLE_UEFI_RUNTIME_PROFILE
+    if (boot.mode == SYLE_BOOT_NORMAL && !load_runtime_profile(ctx)) {
+        log_text("ERROR.RUNTIME_PROFILE\n");
+        return -1;
+    }
+#endif
 #if defined(SMOKE_TEST) || defined(FAULT_TEST) || defined(RING3_TEST)
     log_text("BOOT.TEST_IMAGE_OVERRIDE (compiled diagnostic takes precedence)\n");
 #endif
@@ -405,18 +432,17 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
     boot.kernel_entry = plan.entry;
     log_text("BOOT.KERNEL_LOADED base="); log_hex(kernel_base);
     log_text("BOOT.KERNEL_ENTRY="); log_hex(plan.entry);
-#ifdef SYLE_MULTI_VM
-    if (boot.mode == SYLE_BOOT_NORMAL) {
+#ifdef SYLE_UEFI_RUNTIME_PROFILE
+    if (boot.mode == SYLE_BOOT_NORMAL && boot.runtime.slots > 1) {
         const UINTN bytes = SYLE_BOOT_SECOND_DISK_BYTES;
         EFI_PHYSICAL_ADDRESS base = UINT32_MAX;
         status = uefi_call_wrapper(bs->AllocatePages, 4, AllocateMaxAddress, EfiLoaderData,
-                                   SYLE_BOOT_DISK_RESERVATION_BYTES / EFI_PAGE_SIZE, &base);
+                                   syle_boot_disk_bytes(boot.runtime.slots) / EFI_PAGE_SIZE, &base);
         if (EFI_ERROR(status)) { log_text("ERROR.SECOND_DISK_ALLOC\n"); return -1; }
         boot.second_disk = (struct syle_range){base, bytes};
         boot.second_disk_overlay = (struct syle_range){base + bytes, bytes};
-#ifdef SYLE_VM_POOL
-        boot.third_disk_overlay = (struct syle_range){base + 2 * bytes, bytes};
-#endif
+        if (boot.runtime.slots == 3)
+            boot.third_disk_overlay = (struct syle_range){base + 2 * bytes, bytes};
         UINTN used = 0;
         status = read_file(ctx, L"\\syle\\disk2.img", (void *)(UINTN)base, bytes, &used);
         if (EFI_ERROR(status) || used != bytes) {
@@ -426,15 +452,21 @@ static int platform_launch(void *context, const struct syle_boot_config *config)
         log_text("BOOT.SECOND_DISK_READY bytes="); log_hex(used);
     }
 #endif
-#if defined(SMP_TEST) || defined(SYLE_HOST_PARALLEL)
+#if defined(SMP_TEST) || defined(SYLE_UEFI_RUNTIME_PROFILE)
     /* Reserve before the final memory-map/EBS transaction. No firmware AP
      * callback survives EBS; the kernel starts its AP with INIT/SIPI. */
-    EFI_PHYSICAL_ADDRESS trampoline=0xfffff;
-    status=uefi_call_wrapper(bs->AllocatePages,4,AllocateMaxAddress,EfiLoaderData,1,&trampoline);
-    if(EFI_ERROR(status)||!trampoline||trampoline>=0x100000) {
-        log_text("ERROR.AP_TRAMPOLINE_ALLOCATION\n");return -1;
+#ifndef SMP_TEST
+    if (boot.mode == SYLE_BOOT_NORMAL && boot.runtime.hosts != 1)
+#endif
+    {
+        EFI_PHYSICAL_ADDRESS trampoline = 0xfffff;
+        status = uefi_call_wrapper(bs->AllocatePages, 4, AllocateMaxAddress, EfiLoaderData, 1, &trampoline);
+        if (EFI_ERROR(status) || !trampoline || trampoline >= 0x100000) {
+            log_text("ERROR.AP_TRAMPOLINE_ALLOCATION\n");
+            return -1;
+        }
+        boot.ap_trampoline = (struct syle_range){trampoline, EFI_PAGE_SIZE};
     }
-    boot.ap_trampoline.base=trampoline;boot.ap_trampoline.size=4096;
 #endif
     const struct syle_exit_ops exit_ops = {
         ctx, final_map, final_allocate, final_release, final_exit
@@ -520,17 +552,20 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system) {
     early_close();
     log_text("ERROR.BOOT_LAUNCH\n");
     /* Returning here is possible only before the first EBS attempt. */
-#ifdef SYLE_MULTI_VM
+    if (boot.ap_trampoline.size) {
+        status = uefi_call_wrapper(bs->FreePages, 2, boot.ap_trampoline.base, 1);
+        if (EFI_ERROR(status)) log_text("ERROR.AP_TRAMPOLINE_FREE\n");
+        else boot.ap_trampoline = (struct syle_range){0};
+    }
+#ifdef SYLE_UEFI_RUNTIME_PROFILE
     if (boot.second_disk.size) {
         status = uefi_call_wrapper(bs->FreePages, 2, boot.second_disk.base,
-                                   SYLE_BOOT_DISK_RESERVATION_BYTES / EFI_PAGE_SIZE);
+                                   syle_boot_disk_bytes(boot.runtime.slots) / EFI_PAGE_SIZE);
         if (EFI_ERROR(status)) log_text("ERROR.SECOND_DISK_FREE\n");
         else {
             boot.second_disk = (struct syle_range){0};
             boot.second_disk_overlay = (struct syle_range){0};
-#ifdef SYLE_VM_POOL
             boot.third_disk_overlay = (struct syle_range){0};
-#endif
         }
     }
 #endif

@@ -6,5 +6,6 @@ PHDRS {
 SECTIONS {
     . = 0x8000000000;
     .text : { *(.text*) *(.rodata*) } :code
+    ASSERT(SIZEOF(.text) <= 4096, "management code exceeds the single Ring3 RX page")
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

@@ -8,10 +8,8 @@ static void print(const char *s) {
     syle_guest_call(1,(uintptr_t)s,n);
 }
 
-#ifdef SYLE_MULTI_VM
 #include "firmware_multi.inc"
-#else
-#ifdef SYLE_RUNTIME_SMP
+
 static unsigned select_vcpus(void) {
     unsigned count=0;
     bool invalid=false;
@@ -29,52 +27,59 @@ static unsigned select_vcpus(void) {
         }
     }
 }
+
+static void single_menu(bool runtime) {
+    print("\nM2 [c]reate "
+#ifdef SYLE_NESTED_VMX
+          "[n]ested create "
 #endif
+    );
+    if (runtime) print("[v]CPU count ");
+    print("[s]tart/resume [p]ause [a]ttach [d]estroy [q]uit\n");
+}
 
 void firmware_lifecycle_main(void) {
+    const int64_t info=syle_guest_call(SYLE_GUEST_RUNTIME_INFO,0,0);
+    const unsigned menu=info<0 ? 0u : (unsigned)info & 0xffu;
+    const unsigned slots=((unsigned)info >> 8) & 0xffu;
+    if (menu==2 || menu==3) {
+        if (slots<2 || slots>3 || (menu==2 && slots!=2)) {
+            print("Invalid slots\n");
+            syle_guest_call(3,1,0);
+            __builtin_trap();
+        }
+        firmware_multi(menu==3, slots);
+        __builtin_trap();
+    }
+    const bool runtime=menu==1;
     int64_t handle=0;
     bool running=false, attached=false, failed=false, powered_off=false;
-#ifdef SYLE_RUNTIME_SMP
     unsigned vcpus=0;
-#endif
-    const char *menu="\nM2 [c]reate "
-#ifdef SYLE_NESTED_VMX
-        "[n]ested create "
-#endif
-#ifdef SYLE_RUNTIME_SMP
-        "[v]CPU count "
-#endif
-        "[s]tart/resume [p]ause [a]ttach [d]estroy [q]uit\n";
     bool no_uart=(syle_guest_call(SYLE_HOST_CONSOLE_RECV,0,0)==SYLE_HOST_CONSOLE_UNAVAILABLE);
 #ifdef SYLE_AUTOSTART
     no_uart=true;
 #endif
     if (no_uart) {
-        print("[2/6] MGMT: Bare-metal auto-start (no host UART), creating Win11 VM...\n");
+        print("[2/6] Auto-start\n");
 #ifdef SYLE_NESTED_VMX
         uint64_t profile=SYLE_GUEST_NESTED_BOOT_PROFILE;
 #else
         uint64_t profile=SYLE_GUEST_BOOT_PROFILE;
 #endif
         handle=syle_guest_call(SYLE_GUEST_CREATE,0,profile);
-        if (handle<=0) {
-            print("[ERROR] SYLE_GUEST_CREATE failed\n=== M2 BARE-METAL HALTED ON ERROR (see logs above) ===\n");
-            for (;;) __asm__ volatile("pause");
-        }
-        else if (syle_guest_call(SYLE_GUEST_START,handle,0)) {
-            print("[ERROR] SYLE_GUEST_START failed\n=== M2 BARE-METAL HALTED ON ERROR (see logs above) ===\n");
-            for (;;) __asm__ volatile("pause");
-        }
-        else { running=true; print("[6/6] VMX: Guest started (waiting for OVMF/Windows display)...\n"); }
+        if (handle<=0) print("CREATE failed\n");
+        else if (syle_guest_call(SYLE_GUEST_START,handle,0)) print("START failed\n");
+        else { running=true; print("[6/6] Guest started\n"); }
+        failed=!running;
     } else {
-        print(menu);
+        single_menu(runtime);
     }
     while (!failed) {
         if (running) {
             int64_t step=syle_guest_call(SYLE_GUEST_STEP,handle,0);
             if (step==SYLE_GUEST_POWERED_OFF) {
                 running=false; attached=false; powered_off=true;
-                print("\nSyle - Windows is powered off\n[1] Power on Windows (Enter or left-click)\n");
+                print("\nWindows is powered off\n[1] Power on (Enter or click)\n");
                 continue;
             }
             if (step) { failed=true; break; }
@@ -103,25 +108,21 @@ void firmware_lifecycle_main(void) {
             if (syle_guest_call(SYLE_GUEST_CONSOLE_SEND,handle,key)) {failed=true;break;}
         } else if (attached) {
             attached=false;
-            print(menu);
+            single_menu(runtime);
         } else if (!handle && (key=='c'
 #ifdef SYLE_NESTED_VMX
                                || key=='n'
 #endif
                                )) {
             uint64_t profile=key=='c'?SYLE_GUEST_BOOT_PROFILE:SYLE_GUEST_NESTED_BOOT_PROFILE;
-#ifdef SYLE_RUNTIME_SMP
             profile|=(uint64_t)vcpus<<SYLE_GUEST_CREATE_VCPU_SHIFT;
-#endif
             handle=syle_guest_call(SYLE_GUEST_CREATE,0,profile);
             if (handle<=0) {syle_guest_call(SYLE_GUEST_REAP,0,0);handle=0;failed=true;break;}
             print("M2 ready\n");
-#ifdef SYLE_RUNTIME_SMP
-        } else if (key=='v' && !handle) {
+        } else if (runtime && key=='v' && !handle) {
             unsigned count=select_vcpus();
             if (count) vcpus=count;
             print(count?"M2 vCPU count set\n":"M2 invalid vCPU count\n");
-#endif
         } else if (key=='s' && handle && !running) {
             if (syle_guest_call(SYLE_GUEST_START,handle,0)) {failed=true;break;}
             running=true;
@@ -138,10 +139,10 @@ void firmware_lifecycle_main(void) {
             running=false;handle=0;
             print("M2 destroyed\n");
         } else if (key=='q') break;
-        else if (key!='\r' && key!='\n') print(menu);
+        else if (key!='\r' && key!='\n') single_menu(runtime);
     }
     if (no_uart && failed) {
-        print("\n=== M2 BARE-METAL HALTED ON ERROR (see logs above) ===\n");
+        print("M2 BARE-METAL HALTED ON ERROR\n");
         for (;;) __asm__ volatile("pause");
     }
     if (handle && syle_guest_call(SYLE_GUEST_DESTROY,handle,0)) failed=true;
@@ -149,4 +150,3 @@ void firmware_lifecycle_main(void) {
     syle_guest_call(3,failed,0);
     __builtin_trap();
 }
-#endif

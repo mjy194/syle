@@ -11,23 +11,24 @@ namespace {
         bool bound;
     };
     constinit second_storage second{};
-#ifdef SYLE_VM_POOL
     constinit second_storage third{};
-#endif
 
     // PMM initialization has already checked descriptor extent arithmetic and
     // non-overlap. Require full coverage by writable WB EfiLoaderData (type 2),
     // never EFI conventional memory or an alias of another boot allocation.
     bool second_reserved(const syle_boot_info &b) noexcept {
-        constexpr uint64_t bytes = SYLE_BOOT_DISK_RESERVATION_BYTES;
+        if (b.size != sizeof(b) || !syle_runtime_profile_valid(&b.runtime)) return false;
+        if (b.runtime.slots < 3 && (b.third_disk_overlay.base || b.third_disk_overlay.size)) return false;
+        if (b.runtime.slots == 1)
+            return !b.second_disk.base && !b.second_disk.size &&
+                   !b.second_disk_overlay.base && !b.second_disk_overlay.size;
+        const uint64_t bytes = syle_boot_disk_bytes(b.runtime.slots);
         const uint64_t start = b.second_disk.base;
-        if (b.size != sizeof(b) || start < 0x100000 || start % 4096 || start > (UINT64_C(1) << 32) - bytes ||
+        if (start < 0x100000 || start % 4096 || start > (UINT64_C(1) << 32) - bytes ||
             b.second_disk.size != disk_bytes || b.second_disk_overlay.base != start + disk_bytes ||
             b.second_disk_overlay.size != disk_bytes) return false;
-#ifdef SYLE_VM_POOL
-        if (b.third_disk_overlay.base != start + 2 * disk_bytes ||
-            b.third_disk_overlay.size != disk_bytes) return false;
-#endif
+        if (b.runtime.slots == 3 && (b.third_disk_overlay.base != start + 2 * disk_bytes ||
+                                     b.third_disk_overlay.size != disk_bytes)) return false;
         const uint64_t end = start + bytes;
         const syle_range used[] = {b.kernel_image, b.user_image_buffer, b.image, b.map_buffer, b.ap_trampoline,
                                    {reinterpret_cast<uintptr_t>(&b), sizeof(b)}, {b.framebuffer.base, b.framebuffer.size}};
@@ -87,8 +88,6 @@ namespace {
 extern "C" bool host_second_disk_bind(host_block_binding *out) {
     return bind_disk<second>(out);
 }
-#ifdef SYLE_VM_POOL
 extern "C" bool host_third_disk_bind(host_block_binding *out) {
     return bind_disk<third>(out);
 }
-#endif

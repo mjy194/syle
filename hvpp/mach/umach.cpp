@@ -51,8 +51,12 @@ namespace syle::mach {
     }
 
     bool umach::perform(op action) noexcept {
-        if (!_configured || faulted() || _tx.is_busy())
+        if (faulted() || _tx.is_busy())
             return false;
+        // Admission can fail before conf(). Only a configured machine can
+        // enter assemble(), including attempts that leave partial ownership.
+        if (!_configured)
+            return !_assembled;
         if (!_bridge)
             return true;
         const auto fn = action == op::quiesce ? _bridge->quiesce_all : _bridge->flush_storage;

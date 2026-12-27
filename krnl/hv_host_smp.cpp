@@ -101,7 +101,6 @@ namespace syle::mach::detail_rt {
         }
 
         uint32_t krnl_current_pcpu(void *) noexcept {
-#ifdef SYLE_HOST_SMP
             if (g_host.host_topology_ready) {
                 const uint32_t apic_id = krnl::cpu::ref().boot_id(g_host.host_x2apic);
                 for (uint32_t i = 0; i < g_host.host_discovered_pcpus && i < kMaxHostPcpus; ++i) {
@@ -110,7 +109,6 @@ namespace syle::mach::detail_rt {
                 }
                 return UINT32_MAX;
             }
-#endif
             return 0u;
         }
 
@@ -128,7 +126,6 @@ namespace syle::mach::detail_rt {
                 return smp_call_status::offline;
             if (pcpu_id == self)
                 return fn(fn_ctx) ? smp_call_status::ok : smp_call_status::failed;
-#ifdef SYLE_HOST_SMP
             if (!pcpu_id)
                 return smp_call_status::unsupported;
             if (pcpu_id >= 1u && pcpu_id <= g_host.host_ap_count && (pcpu_id - 1u) < HOST_AP_LIMIT) {
@@ -148,13 +145,9 @@ namespace syle::mach::detail_rt {
                 call.release();
                 return ok ? smp_call_status::ok : smp_call_status::failed;
             }
-#else
-            (void)call_token;
-#endif
             return smp_call_status::offline;
         }
 
-#ifdef SYLE_HOST_SMP
         /* Acquire worker ownership BEFORE populating resident slot arguments,
          * so even a timed-out unretired AP call never touches caller stack memory. */
         template <typename PrepFn>
@@ -234,7 +227,6 @@ namespace syle::mach::detail_rt {
                 __atomic_store_n(&g_host.aps[a->pcpu_id - 1u].vmx_ready, 0u, __ATOMIC_RELEASE);
             return krnl_hv_pcpu_close(a->pcpu_id);
         }
-#endif
 
         exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept {
             auto *g_vmm = runtime().manager;
@@ -251,37 +243,27 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_is_call_retired(void *, uint32_t pcpu_id, uint64_t call_token) noexcept {
-#ifdef SYLE_HOST_SMP
             if (pcpu_id >= 1u && pcpu_id <= g_host.host_ap_count && pcpu_id <= HOST_AP_LIMIT)
                 return krnl::cpu::ref().collect_retired(g_host.aps[pcpu_id - 1u].handle, call_token);
-#else
-            (void)pcpu_id;
-            (void)call_token;
-#endif
             return false;
         }
 
-#ifdef SYLE_HOST_SMP
         bool krnl_bsp_invept(uint64_t eptp) noexcept {
             return krnl_current_pcpu(nullptr) == 0u && krnl_hv_pcpu_active(0u) && krnl_hv_pcpu_invept(0u, eptp);
         }
-#endif
 
         bool krnl_broadcast_invept(void *ctx, uint16_t, uint64_t eptp) noexcept {
             const uint32_t self = krnl_current_pcpu(ctx);
             if (self >= krnl_pcpu_count(ctx))
                 return false;
-#ifdef SYLE_HOST_SMP
             // No general dispatch to the BSP. Only this value-only operation can
             // run cooperatively while the BSP waits for its workers.
             if (self != 0u && krnl_hv_pcpu_active(0u) && !krnl::cpu::ref().request_bsp(eptp, 20000000u))
                 return false;
-#endif
             if (krnl_hv_pcpu_active(self)) {
                 if (!krnl_hv_pcpu_invept(self, eptp))
                     return false;
             }
-#ifdef SYLE_HOST_SMP
             for (uint32_t i = 0; i < g_host.host_ap_count && i < HOST_AP_LIMIT; ++i) {
                 const uint32_t pcpu_id = i + 1u;
                 if (pcpu_id == self)
@@ -305,9 +287,6 @@ namespace syle::mach::detail_rt {
                     return false;
             }
             return true;
-#else
-            return krnl_pcpu_count(ctx) <= 1u;
-#endif
         }
 
         bool krnl_kick_pcpu(void *ctx, uint32_t pcpu_id) noexcept {
@@ -315,13 +294,11 @@ namespace syle::mach::detail_rt {
                 return false;
             if (pcpu_id == krnl_current_pcpu(ctx))
                 return true;
-#ifdef SYLE_HOST_SMP
             if (pcpu_id >= 1u && pcpu_id <= g_host.host_ap_count && (pcpu_id - 1u) < HOST_AP_LIMIT) {
                 const auto &slot = g_host.aps[pcpu_id - 1u];
                 if (krnl::cpu::ref().ap_online(slot.handle))
                     return krnl::cpu::ref().apic_send(g_host.host_bsp_apic, g_host.host_apic_ids[pcpu_id], 0x4000u | 0x40u);
             }
-#endif
             return false;
         }
 
@@ -332,7 +309,6 @@ namespace syle::mach::detail_rt {
         }
 
 
-#ifdef SYLE_HOST_SMP
     void krnl_coord_lock() noexcept {
         auto &lock = runtime().coord_lock;
         for (;;) {
@@ -558,7 +534,6 @@ namespace syle::mach::detail_rt {
             [target_pcpu](ap_context &s) noexcept { s.close_arg.pcpu_id = target_pcpu; },
             krnl_remote_close_fn, &slot.close_arg);
     }
-#endif
 
 }  // namespace syle::mach::detail_rt
 #endif

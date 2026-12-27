@@ -22,6 +22,11 @@ static void init(struct guest_control *c,struct fake *f) { memset(f,0,sizeof *f)
 static int64_t call(struct guest_control*c,uint64_t op,uint64_t h,uint64_t arg) { return guest_control_call(c,7,op,h,arg); }
 int main(void) {
  struct guest_control c;struct fake f;init(&c,&f);
+ const uint64_t max_arg = ((uint64_t)SYLE_GUEST_MAX_VCPUS << SYLE_GUEST_CREATE_VCPU_SHIFT) | SYLE_GUEST_BOOT_PROFILE;
+ assert(guest_control_create_arg_valid(0, max_arg));
+ assert(!guest_control_create_arg_valid(0, max_arg + (1u << SYLE_GUEST_CREATE_VCPU_SHIFT)));
+ assert(!guest_control_create_arg_valid(0, max_arg + 1)); /* Nested disabled */
+ assert(!guest_control_create_arg_valid(1, max_arg));
  assert(guest_control_call(&c,0,SYLE_GUEST_CREATE,0,1)==E(EPERM));
  assert(guest_control_call(&c,8,SYLE_GUEST_CREATE,0,1)==E(EPERM));assert(f.calls==0);
  assert(call(&c,999,0,0)==E(EINVAL)); assert(call(&c,SYLE_GUEST_CREATE,0,2)==E(EINVAL));

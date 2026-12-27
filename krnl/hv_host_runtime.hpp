@@ -50,10 +50,10 @@ namespace syle::mach::detail_rt {
     constexpr uint64_t kLowRamLimitBytes = UINT64_C(0x40000000);
 #ifdef SYLE_GUEST_MEMORY_MIB
     constexpr uint64_t kGuestMemoryMib = static_cast<uint64_t>(SYLE_GUEST_MEMORY_MIB);
-#elif defined(SYLE_RUNTIME_SMP)
-    constexpr uint64_t kGuestMemoryMib = UINT64_C(192);
 #else
-    constexpr uint64_t kGuestMemoryMib = UINT64_C(128);
+    // Reserve metadata for the largest Linux profile. Allocate only the
+    // selected RAM size at CREATE.
+    constexpr uint64_t kGuestMemoryMib = UINT64_C(192);
 #endif
     constexpr uint64_t kDefaultGuestRamBytes = kGuestMemoryMib * UINT64_C(1024) * UINT64_C(1024);
     constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
@@ -62,7 +62,6 @@ namespace syle::mach::detail_rt {
     constexpr uint32_t kMaxHostPcpus = HOST_AP_LIMIT + 1u;
     constexpr uint64_t kFallbackTscKhz = UINT64_C(2000000);
 
-#ifdef SYLE_HOST_SMP
     struct remote_invept_args {
         uint32_t pcpu_id{};
         uint64_t eptp{};
@@ -89,7 +88,6 @@ namespace syle::mach::detail_rt {
         remote_step_args step_arg{};
         remote_close_args close_arg{};
     };
-#endif
 
     // Physical CPU lookup must also work before a guest is selected.
     struct host_runtime {
@@ -98,11 +96,9 @@ namespace syle::mach::detail_rt {
         uint32_t host_discovered_pcpus{};
         uint32_t host_online_pcpus{};
         uint32_t host_apic_ids[kMaxHostPcpus]{};
-#ifdef SYLE_HOST_SMP
         krnl::cpu::apic host_bsp_apic{};
         ap_context aps[HOST_AP_LIMIT]{};
         uint32_t host_ap_count{};
-#endif
         bool host_topology_ready{};
         bool host_x2apic{};
     };
@@ -145,11 +141,9 @@ namespace syle::mach::detail_rt {
         linux_uart uart{};
         linux_uart uart_staged{};
         bool uart_stage_active{};
-#ifdef SYLE_HOST_SMP
         alignas(64) uint32_t coord_lock{};
         alignas(64) uint32_t par_stop{};
         uint64_t par_last_poll_ns{};
-#endif
         uint32_t vcpu_count{};
         uint32_t hwcpu_count{};
         bool mem_backend_bound{};
@@ -273,17 +267,8 @@ namespace syle::mach::detail_rt {
 
     // The primary owns physical I/O. AP handles and topology are host-wide.
     extern umach_kernel_runtime g_rt;
-#ifdef SYLE_MULTI_VM
-#ifdef SYLE_VM_POOL
     inline constexpr unsigned kMachineCount = 3;
-#else
-    inline constexpr unsigned kMachineCount = 2;
-#endif
     umach_kernel_runtime &runtime() noexcept;
-#else
-    inline constexpr unsigned kMachineCount = 1;
-    inline umach_kernel_runtime &runtime() noexcept { return g_rt; }
-#endif
 
     /* ---- krnl/hv_host_smp.cpp ---- */
     void zero_page(void *va) noexcept;
@@ -309,7 +294,6 @@ namespace syle::mach::detail_rt {
     bool krnl_is_call_retired(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept;
     exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept;
     bool krnl_clock_sample(void *, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
-#ifdef SYLE_HOST_SMP
     bool krnl_bsp_invept(uint64_t eptp) noexcept;
     bool krnl_drain_all_aps() noexcept;
     bool krnl_remote_step_fn(void *raw) noexcept;
@@ -327,7 +311,6 @@ namespace syle::mach::detail_rt {
                                       exit_act &act_out) noexcept;
     smp_call_status krnl_call_ap_open(uint32_t target_pcpu) noexcept;
     smp_call_status krnl_call_ap_close(uint32_t target_pcpu) noexcept;
-#endif
 
     /* ---- krnl/hv_host_mem.cpp ---- */
     unsigned detect_phys_addr_bits() noexcept;

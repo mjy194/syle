@@ -55,6 +55,14 @@ target_link_libraries(syle_manager PRIVATE freestanding_cxx)
 set_target_properties(syle_manager PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${manager}/link.ld")
 target_link_options(syle_manager PRIVATE -nostdlib -static -T "${manager}/link.ld")
 
+# Both kernels reserve the AP stacks and per-CPU tables in .bss. Keep the
+# loader, boot validation and linker in agreement about the in-memory span.
+set(kernel_span 67108864)
+target_compile_definitions(loader PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL_MAX_SPAN=${kernel_span}u>")
+target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL_MAX_SPAN=${kernel_span}u>")
+target_link_options(syle_kernel PRIVATE --defsym=syle_kernel_span=${kernel_span})
+target_sources(syle_kernel PRIVATE ${kernel}/cpu/smp_cpu.cpp ${kernel}/cpu/smp_entry.S)
+
 if(SYLE_UEFI_RUNTIME)
     include("${syle_root}/cmake/uefi_runtime.cmake")
     set(efi_image "${PROJECT_BINARY_DIR}/firmware-disk-BOOTX64.EFI")

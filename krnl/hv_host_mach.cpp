@@ -2,18 +2,14 @@
 
 #ifdef SYLE_KERNEL
 #include "hv_host_lifetime.hpp"
-#ifdef SYLE_VM_POOL
 #include "../hvpp/vmm/cpu_pool.hpp"
-#endif
 #include "../hvpp/hv/vmx/vmx_backend.hpp"
 #include "../include/krnl/cpu.hpp"
 #include "../include/krnl/page.hpp"
 extern "C" {
 #include "../include/syle/host_context.h"
 #include "devices/virtio_blk/ata_pio.h"
-#ifdef SYLE_MULTI_VM
 #include "boot/second_disk.h"
-#endif
 }
 
 #include <cstddef>
@@ -30,48 +26,38 @@ namespace syle::mach {
         constinit uint64_t primary_pages[kMaxGuestPages]{};
         alignas(domain) constinit std::byte roots[kMachineCount][sizeof(domain)]{};
         static_assert(kMaxRuntimeVcpus <= domain::kMaxCpus);
-#ifdef SYLE_MULTI_VM
         alignas(umach_kernel_runtime) constinit std::byte peer_storage[kMachineCount - 1][sizeof(umach_kernel_runtime)]{};
         constinit umach_kernel_runtime *machines[kMachineCount]{&g_rt};
         constexpr uint64_t second_ram = UINT64_C(128) << 20;
         constinit uint64_t peer_pages[kMachineCount - 1][second_ram / 4096 + 2048]{};
-#ifdef SYLE_VM_POOL
-        constexpr unsigned widths[]{SYLE_GUEST_VCPUS, SYLE_POOL_B, SYLE_POOL_C};
-        static_assert(kMachineCount == cpu_pool::slots && SYLE_POOL_HOSTS <= kMaxHostPcpus);
+        static_assert(kMachineCount == cpu_pool::slots);
+        constinit syle_runtime_profile profile{};
+        constinit unsigned widths[kMachineCount]{};
         constinit unsigned affinity[kMachineCount]{};
         constinit bool migration_failed[kMachineCount]{};
         constinit umach_kernel_runtime *worker_guest[kMaxHostPcpus]{};
-#endif
 
         // Only the BSP runs management callbacks. Worker bindings are
         // published before submission and retained until confirmed join.
         constinit umach_kernel_runtime *bsp_guest = &g_rt;
         umach_kernel_runtime &runtime() noexcept {
+            if (profile.slots == 1) return g_rt;
             const auto core = krnl_current_pcpu(nullptr);
-#ifdef SYLE_VM_POOL
             if (core && core < kMaxHostPcpus && worker_guest[core]) return *worker_guest[core];
-#else
-            if (core == 1 && machines[1]) return *machines[1];
-#endif
             if (core != 0) __builtin_trap();
             return *bsp_guest;
         }
-#endif
         class execution_scope final {
           public:
             explicit execution_scope([[maybe_unused]] umach_kernel_runtime &rt) noexcept {
-#ifdef SYLE_MULTI_VM
                 if (krnl_current_pcpu(nullptr) == 0) {
                     previous = bsp_guest;
                     bsp_guest = &rt;
                 } else if (&rt != &runtime()) __builtin_trap();
-#endif
             }
-#ifdef SYLE_MULTI_VM
             ~execution_scope() noexcept { if (previous) bsp_guest = previous; }
           private:
             umach_kernel_runtime *previous{};
-#endif
         };
 
         namespace {
@@ -242,40 +228,26 @@ namespace syle::mach {
             return vcpu_id < detail_rt::kMaxRuntimeVcpus && init_reset_frame(hw, rt.entry_ctxs[vcpu_id]);
         }
 
+        constinit detail_rt::resident_round<vm::parallel_round> rounds[detail_rt::kMachineCount]{};
+
 #ifdef SYLE_DOMAIN_PROBE
 #include "domain-probe.inc"
 #endif
 
-#ifdef SYLE_HOST_SMP
-        constinit detail_rt::resident_round<vm::parallel_round> rounds[detail_rt::kMachineCount]{};
-
         bool drain_steps() noexcept {
             auto &rt = detail_rt::runtime();
-#if defined(SYLE_MULTI_VM) && !defined(SYLE_VM_POOL)
-            // A single-vCPU slot never submits VM-internal rounds. Its peer
-            // can still be executing or waiting for the BSP to collect it.
-            return !rt.running;
-#else
-#ifdef SYLE_VM_POOL
-            if (!rt.running) return true;
-#endif
-            __atomic_store_n(&rt.par_stop, 1u, __ATOMIC_RELEASE);
-            if (!rounds[rt.index].drain(detail_rt::krnl_drain_all_aps))
-                return false;
-            rt.running = false;
-            return true;
-#endif
+            return rounds[rt.index].drain(rt.running, [&]() noexcept {
+                __atomic_store_n(&rt.par_stop, 1u, __ATOMIC_RELEASE);
+                return detail_rt::drain_step_workers(detail_rt::krnl_drain_all_aps);
+            });
         }
-#endif
 
         bool krnl_bridge_release_all(void *) noexcept {
             auto &rt = detail_rt::runtime();
             if (!rt.manager)
                 return true;
-#ifdef SYLE_HOST_SMP
             if (!drain_steps())
                 return false;
-#endif
             /* hv-design.md §5.1 strict phase boundaries:
              * Phase 1: quiesce & revoke PCI/DMA (must fully clear before touching vCPUs/slat). */
             if (!rt.index && !detail_rt::krnl_revoke_guest_pci_devices(1u))
@@ -664,17 +636,12 @@ namespace syle::mach {
                              .low_ram_bytes = low_bytes,
                              .high_ram_bytes = high_bytes,
                              .vcpu_count = vcpus,
-#ifdef SYLE_MULTI_VM
                              .clock_ctx = rt.manager,
                              .now_ns = [](void *ctx) noexcept -> uint64_t {
                                  const auto &clock = static_cast<vmm *>(ctx)->clock();
                                  uint64_t now{};
                                  return clock.started() && clock.now_ns(now) ? now : 0u;
                              },
-#else
-                             .clock_ctx = nullptr,
-                             .now_ns = detail_rt::krnl_host_now_ns,
-#endif
                              .irq_ctx = &rt,
                              .ioapic_deliver = +krnl_ioapic_deliver});
             if (!rt.pc_fw.register_on(rt.manager->bus_devs())) {
@@ -683,12 +650,9 @@ namespace syle::mach {
             }
             rt.pc_fw_registered = true;
 
-#ifdef SYLE_MULTI_VM
-            if ((rt.index == 1 && !host_second_disk_bind(&rt.boot_store))
-#ifdef SYLE_VM_POOL
-                || (rt.index == 2 && !host_third_disk_bind(&rt.boot_store))
-#endif
-            ) {
+#ifdef SYLE_UEFI_ROM_EMBEDDED
+            if ((rt.index == 1 && !host_second_disk_bind(&rt.boot_store)) ||
+                (rt.index == 2 && !host_third_disk_bind(&rt.boot_store))) {
                 (void)krnl_bridge_release_all(nullptr);
                 return false;
             }
@@ -857,12 +821,8 @@ namespace syle::mach {
             auto &rt = detail_rt::runtime();
             if (rt.manager)
                 rt.manager->request_cpu_stop();
-#ifdef SYLE_HOST_SMP
             if (!drain_steps())
                 return false;
-#else
-            rt.running = false;
-#endif
             if (rt.manager) {
                 if (!rt.manager->cpu_stop_acknowledged())
                     return false;
@@ -891,35 +851,27 @@ namespace syle::mach {
 
         bool krnl_bridge_flush(void *) noexcept {
             auto &rt = detail_rt::runtime();
-            if (rt.running)
+            if (rt.running || rounds[rt.index].pending())
                 return false;
             const bool disk_ok = !(rt.virtio_disk_registered && rt.virtio_disk.failed);
-#ifdef SYLE_MULTI_VM
-            const auto &store = rt.boot_store.store;
-            return disk_ok && (!store.flush || store.flush(store.ctx));
-#else
-            detail_rt::krnl_display_present_ramfb();
-            if (rt.uart_registered) {
-                char buf[65]{};
-                size_t n = 0u;
-                uint8_t byte = 0u;
-                while (linux_uart_drain(&rt.uart, &byte)) {
-                    buf[n++] = static_cast<char>(byte);
-                    if (n == 64u) {
+            if (detail_rt::profile.slots == 1) {
+                detail_rt::krnl_display_present_ramfb();
+                // Multi-VM consoles must stay framed by the Ring3 manager.
+                if (rt.uart_registered) {
+                    char buf[65];
+                    uint8_t byte;
+                    for (;;) {
+                        size_t n = 0;
+                        while (n < sizeof(buf) - 1 && linux_uart_drain(&rt.uart, &byte))
+                            buf[n++] = static_cast<char>(byte);
+                        if (!n) break;
                         buf[n] = '\0';
                         log_text(buf);
-                        n = 0u;
                     }
                 }
-                if (n > 0u) {
-                    buf[n] = '\0';
-                    log_text(buf);
-                }
             }
-            if (!host_block_close(&rt.boot_store))
-                return false;
-            return disk_ok;
-#endif
+            const auto &store = rt.boot_store.store;
+            return disk_ok && (!store.flush || store.flush(store.ctx));
         }
 
         constinit umach::bridge bridges[detail_rt::kMachineCount]{};
@@ -964,6 +916,15 @@ namespace syle::mach {
         };
 #endif
 
+        // Registration precedes AP startup. Resolve the default and consult
+        // the published online count only at CREATE time.
+        bool umach_admit_width(const void *context, unsigned requested) noexcept {
+            const auto &rt = *static_cast<const detail_rt::umach_kernel_runtime *>(context);
+            const auto width = syle_runtime_width(&detail_rt::profile, rt.index, requested,
+                                                  detail_rt::krnl_pcpu_count(nullptr));
+            return width && width <= detail_rt::kMaxRuntimeVcpus;
+        }
+
         int umach_prepare(void *context, uint64_t argument) {
             auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(context);
             detail_rt::execution_scope selected_vm(rt);
@@ -973,41 +934,37 @@ namespace syle::mach {
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-            uint64_t profile = argument;
-            uint32_t vcpus = 1u;
-#ifdef SYLE_GUEST_VCPUS
-            vcpus = SYLE_GUEST_VCPUS;
-#endif
-#ifdef SYLE_VM_POOL
-            vcpus = detail_rt::widths[rt.index];
-            detail_rt::migration_failed[rt.index] = false;
-            detail_rt::affinity[rt.index] = cpu_pool::schedule(SYLE_POOL_HOSTS, detail_rt::widths,
-                                                              1u << rt.index, 7u, 0).base[rt.index];
-#endif
-#ifdef SYLE_RUNTIME_SMP
-            const uint32_t req_vcpus = static_cast<uint32_t>(argument >> SYLE_GUEST_CREATE_VCPU_SHIFT);
-            if (req_vcpus > 0u)
-                vcpus = req_vcpus;
-            profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
-#endif
-            if (vcpus == 0u || vcpus > detail_rt::kMaxRuntimeVcpus)
+            const auto &profile = detail_rt::profile;
+            const auto requested = argument >> SYLE_GUEST_CREATE_VCPU_SHIFT;
+            const auto hosts = detail_rt::krnl_pcpu_count(nullptr);
+            const auto vcpus = syle_runtime_width(&profile, rt.index, requested, hosts);
+            if (!vcpus || vcpus > detail_rt::kMaxRuntimeVcpus)
                 return 1;
             uconf cfg{};
             cfg.vcpus = vcpus;
             cfg.ram_sz = detail_rt::kDefaultGuestRamBytes;
-            cfg.nested = (profile == SYLE_GUEST_NESTED_BOOT_PROFILE);
-#ifdef SYLE_VM_POOL
-            cfg.acpi_mode = acpi::full;
-#elif defined(SYLE_NESTED_EXTENDED_PROFILE)
+            cfg.nested = (argument & SYLE_GUEST_CREATE_PROFILE_MASK) == SYLE_GUEST_NESTED_BOOT_PROFILE;
+            if (profile.menu == 3) cfg.acpi_mode = acpi::full;
+#ifdef SYLE_NESTED_EXTENDED_PROFILE
             if (!rt.index) cfg.acpi_mode = acpi::full;
+#else
+            if (profile.menu != 1) cfg.ram_sz = detail_rt::second_ram;
 #endif
-#ifdef SYLE_MULTI_VM
             if (rt.index) cfg.ram_sz = detail_rt::second_ram;
-#endif
+            unsigned candidate[detail_rt::kMachineCount]{};
+            for (unsigned i = 0; i < profile.slots; ++i) candidate[i] = detail_rt::widths[i];
+            candidate[rt.index] = cfg.vcpus;
+            const auto bit = 1u << rt.index;
+            const auto home = cpu_pool::schedule_runtime(hosts, candidate, bit, bit, 0);
+            if (!home.count) return 1;
             rt.nested_mode = cfg.nested;
             if (!rt.machine.bind_bridge(&bridges[rt.index]) || !rt.machine.conf(cfg) || !rt.machine.setup())
                 return 1;
-            return rt.machine.ready() ? 0 : 1;
+            if (!rt.machine.ready()) return 1;
+            detail_rt::widths[rt.index] = cfg.vcpus;
+            detail_rt::affinity[rt.index] = home.base[rt.index];
+            detail_rt::migration_failed[rt.index] = false;
+            return 0;
 #else
             (void)argument;
             return rt.machine.ready() ? 0 : 1;
@@ -1023,11 +980,9 @@ namespace syle::mach {
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-            if (!rt.manager || rt.vcpu_count == 0u || rt.running)
+            if (!rt.manager || rt.vcpu_count == 0u || rt.running || rounds[rt.index].pending())
                 return 1;
-#ifdef SYLE_VM_POOL
             if (detail_rt::migration_failed[rt.index]) return 1;
-#endif
             /* Strictly restore all previously authorized PCI passthrough grants on START from STOPPED. */
             if (rt.pt_revoked_on_stop && !detail_rt::krnl_restore_stopped_pci_devices())
                 return 1;
@@ -1076,14 +1031,9 @@ namespace syle::mach {
                         }
                     }
                 }
-#ifdef SYLE_HOST_SMP
                 {
                     auto &g_round = rounds[rt.index];
-#ifdef SYLE_VM_POOL
                     const uint32_t base = detail_rt::affinity[rt.index];
-#else
-                    constexpr uint32_t base = 0;
-#endif
                     const uint32_t online_par = detail_rt::krnl_pcpu_count(nullptr);
                     if (rt.vcpu_count > 1u && rt.vcpu_count <= 32u && online_par >= base + rt.vcpu_count &&
                         rt.manager->operational()) {
@@ -1121,11 +1071,11 @@ namespace syle::mach {
                                 rt.perf.window_start_ns = round_t0;
                             __atomic_store_n(&rt.par_stop, 0u, __ATOMIC_RELEASE);
                             rt.par_last_poll_ns = round_t0;
-                            rt.running = true;
                             {
                                 auto *round = g_round.begin(rt.manager->guest_vm(), run_mask);
                                 if (!round)
                                     return 1;
+                                rt.running = true;
                                 if (round->status() != hv_status::ok) {
                                     const bool busy = round->status() == hv_status::busy;
                                     g_round.joined();
@@ -1310,7 +1260,6 @@ namespace syle::mach {
                         }
                     }
                 }
-#endif
                 uint32_t chosen = 0u;
                 if (has_burst_cpu && burst_cpu < rt.vcpu_count) {
                     auto *bvc = rt.manager->cpu(burst_cpu);
@@ -1356,13 +1305,7 @@ namespace syle::mach {
                 const uint64_t step_t0 = detail_rt::krnl_host_now_ns(nullptr);
                 if (rt.perf.window_start_ns == 0u)
                     rt.perf.window_start_ns = step_t0;
-#ifdef SYLE_HOST_SMP
-#ifdef SYLE_VM_POOL
-                const uint32_t target_pcpu = detail_rt::affinity[rt.index] + chosen;
-#else
-                const uint32_t online = detail_rt::krnl_pcpu_count(nullptr);
-                const uint32_t target_pcpu = (online > 1u) ? ((chosen + rt.index) % online) : self_pcpu;
-#endif
+                const uint32_t target_pcpu = (detail_rt::affinity[rt.index] + chosen) % detail_rt::krnl_pcpu_count(nullptr);
                 if (target_pcpu != self_pcpu) {
                     if (target_pcpu == 0u || target_pcpu > g_host.host_ap_count || (target_pcpu - 1u) >= HOST_AP_LIMIT) {
                         act = exit_act::fault;
@@ -1372,7 +1315,10 @@ namespace syle::mach {
                             __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
                             act = exit_act::fault;
                         } else {
+                            auto &work = rounds[rt.index];
+                            if (!work.borrow()) return 1;
                             const auto st = detail_rt::krnl_call_ap_step(target_pcpu, chosen, exit, act);
+                            if (st != smp_call_status::timed_out_unconfirmed) work.joined();
                             if (st == smp_call_status::ok) {
                                 step_retired = true;
                             } else if (st == smp_call_status::timed_out_unconfirmed) {
@@ -1386,10 +1332,6 @@ namespace syle::mach {
                     act = detail_rt::krnl_step_cpu_local(chosen, self_pcpu, exit);
                     step_retired = true;
                 }
-#else
-                act = detail_rt::krnl_step_cpu_local(chosen, self_pcpu, exit);
-                step_retired = true;
-#endif
                 rt.running = false;
 #ifdef SYLE_DOMAIN_PROBE
                 if (step_retired && !probe::interleave()) return 1;
@@ -1727,91 +1669,72 @@ namespace syle::mach {
 #ifdef SYLE_KERNEL
         struct session_ops {
             bool online(unsigned id) const noexcept {
-#ifdef SYLE_HOST_SMP
                 if (id) {
                     const auto &slot = g_host.aps[id - 1u];
                     return krnl::cpu::ref().ap_online(slot.handle);
                 }
-#endif
                 return id == 0u;
             }
 
             bool active(unsigned id) const noexcept {
-#ifdef SYLE_HOST_SMP
                 if (id)
                     return __atomic_load_n(&g_host.aps[id - 1u].vmx_ready, __ATOMIC_ACQUIRE) != 0u;
-#endif
                 return detail_rt::krnl_hv_pcpu_active(id);
             }
 
             bool open(unsigned id) const noexcept {
-#ifdef SYLE_HOST_SMP
                 if (id)
                     return detail_rt::krnl_call_ap_open(id) == smp_call_status::ok;
-#endif
                 return detail_rt::krnl_hv_pcpu_open(id);
             }
 
             bool close(unsigned id) const noexcept {
-#ifdef SYLE_HOST_SMP
                 if (id)
                     return detail_rt::krnl_call_ap_close(id) == smp_call_status::ok;
-#endif
                 return detail_rt::krnl_hv_pcpu_close(id);
             }
 
             bool drain() const noexcept {
-#ifdef SYLE_HOST_SMP
-                return drain_steps();
-#else
-                return true;
-#endif
+                // Session open/close can time out even with no active guest round.
+                return drain_steps() && detail_rt::krnl_drain_all_aps();
             }
         };
-#ifdef SYLE_HOST_SMP
         constinit detail_rt::session_ownership<HOST_AP_LIMIT + 1u> g_sessions{};
-#else
-        constinit detail_rt::session_ownership<1u> g_sessions{};
-#endif
 #endif
 
-#ifdef SYLE_MULTI_VM
-        struct pair_executor {
+        struct runtime_executor {
             uint64_t baseline{}, serial{}, parallel{};
             bool held{}, pending{};
 
             static bool drain(void *ctx) noexcept {
-                auto &self = *static_cast<pair_executor *>(ctx);
-#ifdef SYLE_HOST_SMP
+                auto &self = *static_cast<runtime_executor *>(ctx);
                 if (self.pending) {
                     host_ctx_guard hctx;
-                    if (!hctx.active || !detail_rt::krnl_drain_all_aps()) return false;
-#ifdef SYLE_VM_POOL
+                    if (!hctx.active || !detail_rt::drain_dispatch(detail_rt::krnl_drain_all_aps)) return false;
                     for (auto *rt : detail_rt::machines) {
-                        if (!rt->running) continue;
+                        if (!rt) continue;
                         rounds[rt->index].joined();
                         rt->running = false;
                     }
-#endif
                 }
-#endif
                 self.pending = false;
                 return true;
             }
 
-#ifdef SYLE_VM_POOL
             unsigned turn{};
             uint64_t calls[cpu_pool::slots]{}, migrations{}, shared{};
 
             static bool execute(void *ctx, unsigned mask, management_step step, void **steps) noexcept {
-                auto &self = *static_cast<pair_executor *>(ctx);
+                auto &self = *static_cast<runtime_executor *>(ctx);
                 if (!self.held || self.pending || !step || !steps) return false;
                 host_ctx_guard hctx;
                 if (!hctx.active) return false;
                 unsigned fixed = 0;
                 for (auto *rt : detail_rt::machines)
-                    if (rt->nested_mode) fixed |= 1u << rt->index;
-                auto plan = cpu_pool::schedule(SYLE_POOL_HOSTS, detail_rt::widths, mask, fixed, self.turn++);
+                    if (rt && rt->nested_mode) fixed |= 1u << rt->index;
+                const auto hosts = detail_rt::krnl_pcpu_count(nullptr);
+                auto plan = cpu_pool::schedule_runtime(hosts, detail_rt::widths, mask, fixed,
+                                                       self.turn++, detail_rt::affinity);
                 if (!plan.count) return false;
                 self.pending = true;
                 // Migrate only between joined rounds. START keeps the previous
@@ -1844,7 +1767,7 @@ namespace syle::mach {
                     for (unsigned i = 0; i < cpu_pool::slots; ++i) {
                         if (!(wave & (1u << i))) continue;
                         const auto base = plan.base[i];
-                        for (unsigned id = 0; id < detail_rt::widths[i]; ++id)
+                        for (unsigned id = 0; id < detail_rt::widths[i] && base + id < hosts; ++id)
                             detail_rt::worker_guest[base + id] = detail_rt::machines[i];
                         if (!base) { local = i; continue; }
                         auto &ap = g_host.aps[base - 1u];
@@ -1866,49 +1789,25 @@ namespace syle::mach {
                     if (!joined) return false;
                     for (unsigned i = 0; i < cpu_pool::slots; ++i) {
                         if (!(wave & (1u << i))) continue;
-                        if (detail_rt::machines[i]->running) return false;
+                        if (detail_rt::machines[i]->running || rounds[i].pending()) return false;
                         ++self.calls[i];
                     }
-                    if (wave & (wave - 1u)) ++self.parallel;
+                    // The M5 protocol counts paired rounds, excluding solo
+                    // START and STEP. M6 counts each dispatched wave.
+                    if (detail_rt::profile.menu != 2) {
+                        if (wave & (wave - 1u)) ++self.parallel;
+                        else ++self.serial;
+                    }
+                }
+                if (detail_rt::profile.menu == 2 && mask == 3u) {
+                    if (plan.count == 1) ++self.parallel;
                     else ++self.serial;
                 }
                 self.pending = false;
                 return true;
             }
-#else
-            static bool execute(void *ctx, bool secondary_first, bool (*step)(void *) noexcept,
-                                void *primary, void *secondary) noexcept {
-                auto &self = *static_cast<pair_executor *>(ctx);
-                if (!self.held || self.pending || !secondary || !step) return false;
-#ifdef SYLE_HOST_SMP
-                if (g_host.host_ap_count) {
-                    host_ctx_guard hctx;
-                    if (!hctx.active) return false;
-                    auto &ap = g_host.aps[0];
-                    krnl::cpu::worker_call call;
-                    if (!__atomic_load_n(&ap.vmx_ready, __ATOMIC_ACQUIRE) ||
-                        !call.reserve(ap.handle, step, secondary)) return false;
-                    self.pending = true;
-                    call.submit();
-                    if (primary) (void)step(primary);
-                    bool result{};
-                    if (!call.join(20000000u, result)) return false;
-                    call.release();
-                    self.pending = false;
-                    if (primary) ++self.parallel;
-                    return true; // VMM reads the two independent step results.
-                }
-#endif
-                if (primary && !secondary_first) (void)step(primary);
-                (void)step(secondary);
-                if (primary && secondary_first) (void)step(primary);
-                if (primary) ++self.serial;
-                return true;
-            }
-#endif
         };
-        constinit pair_executor pair{};
-#endif
+        constinit runtime_executor executor{};
 
         int umach_acquire(void *) {
 #ifdef SYLE_KERNEL
@@ -1917,22 +1816,16 @@ namespace syle::mach {
                 return 1;
             session_ops ops;
             unsigned count = 1u;
-#ifdef SYLE_HOST_SMP
             count += g_host.host_ap_count;
-#endif
-#ifdef SYLE_MULTI_VM
-            if (count > detail_rt::kMaxHostPcpus || pair.held) return 1;
-            pair = {};
-            pair.baseline = krnl::mem::ref().allocated();
-#endif
+            if (count > detail_rt::kMaxHostPcpus || executor.held) return 1;
+            executor = {};
+            executor.baseline = krnl::mem::ref().allocated();
             if (!g_sessions.acquire(count, ops)) {
                 if (!g_sessions.release(ops))
                     log_text("M1.SESSION_ROLLBACK_PENDING\n");
                 return 1;
             }
-#ifdef SYLE_MULTI_VM
-            pair.held = true;
-#endif
+            executor.held = true;
 #endif
             return 0;
         }
@@ -1944,24 +1837,24 @@ namespace syle::mach {
                 return 1;
             session_ops ops;
             if (!g_sessions.release(ops)) return 1;
-#ifdef SYLE_MULTI_VM
-            if (pair.held) {
+            if (executor.held) {
                 for (unsigned i = 0; i < detail_rt::krnl_pcpu_count(nullptr); ++i)
                     if (detail_rt::krnl_hv_pcpu_active(i)) return 1;
-#ifdef SYLE_VM_POOL
-                log_text("POOL.DISPATCH A="); log_hex(pair.calls[0]);
-                log_text(" B="); log_hex(pair.calls[1]);
-                log_text(" C="); log_hex(pair.calls[2]);
-                log_text(" shared="); log_hex(pair.shared);
-                log_text(" migrated="); log_hex(pair.migrations);
-#endif
-                log_text("MULTI.ROUNDS serial="); log_hex(pair.serial);
-                log_text(" parallel="); log_hex(pair.parallel);
-                log_text("MULTI.DRAIN baseline="); log_hex(pair.baseline);
-                log_text(" after="); log_hex(krnl::mem::ref().allocated());
-                pair.held = false;
+                if (detail_rt::profile.menu == 3) {
+                    log_text("POOL.DISPATCH A="); log_hex(executor.calls[0]);
+                    log_text(" B="); log_hex(executor.calls[1]);
+                    log_text(" C="); log_hex(executor.calls[2]);
+                    log_text(" shared="); log_hex(executor.shared);
+                    log_text(" migrated="); log_hex(executor.migrations);
+                }
+                if (detail_rt::profile.slots > 1) {
+                    log_text("MULTI.ROUNDS serial="); log_hex(executor.serial);
+                    log_text(" parallel="); log_hex(executor.parallel);
+                    log_text("MULTI.DRAIN baseline="); log_hex(executor.baseline);
+                    log_text(" after="); log_hex(krnl::mem::ref().allocated());
+                }
+                executor.held = false;
             }
-#endif
             return 0;
 #else
             return 0;
@@ -2022,9 +1915,11 @@ namespace syle::mach {
         }
     }  // namespace
 
-    bool install() noexcept {
-        if (g_installed)
+    bool install(const syle_runtime_profile &profile) noexcept {
+        if (g_installed || !syle_runtime_profile_admitted(&profile))
             return false;
+        detail_rt::profile = profile;
+        for (unsigned i = 0; i < profile.slots; ++i) detail_rt::widths[i] = profile.widths[i];
         for (auto &console : consoles) console.reset();
         constexpr guest_backend backend{
             umach_prepare,      umach_start,        umach_stop,          umach_release,
@@ -2041,55 +1936,55 @@ namespace syle::mach {
             bridges[index] = {&rt, krnl_bridge_quiesce, krnl_bridge_flush, krnl_bridge_release_all, krnl_bridge_assemble};
         };
         configure(g_rt, detail_rt::primary_pages, 0);
-        g_rt.manager = syle::register_machine(backend, &g_rt, resources, &g_rt);
+        g_rt.manager = syle::register_machine(backend, &g_rt, resources, &g_rt, umach_admit_width);
         if (!g_rt.manager) return false;
-#ifdef SYLE_MULTI_VM
         constexpr hv_instance_resources shared{
-            [](void *) { return pair.held ? 0 : 1; },
-            [](void *) { return pair.pending ? 1 : 0; },
+            [](void *) { return executor.held ? 0 : 1; },
+            [](void *) { return executor.pending ? 1 : 0; },
         };
-        for (unsigned i = 1; i < detail_rt::kMachineCount; ++i) {
+        for (unsigned i = 1; i < profile.slots; ++i) {
             auto &peer = *::new (detail_rt::peer_storage[i - 1]) detail_rt::umach_kernel_runtime{};
             detail_rt::machines[i] = &peer;
             configure(peer, detail_rt::peer_pages[i - 1], i);
-#ifdef SYLE_VM_POOL
-            if (i == 2) peer.manager = syle::register_tertiary(backend, &peer, shared, &peer);
+            if (i == 2) peer.manager = syle::register_tertiary(backend, &peer, shared, &peer, umach_admit_width);
             else
-#endif
-                peer.manager = syle::register_secondary(backend, &peer, shared, &peer);
+                peer.manager = syle::register_secondary(backend, &peer, shared, &peer, umach_admit_width);
             if (!peer.manager) {
                 if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");
                 return false;
             }
         }
-#ifdef SYLE_VM_POOL
-        if (!syle::register_pool_executor(pair_executor::execute, &pair, pair_executor::drain)) {
-#else
-        if (!syle::register_round_executor(pair_executor::execute, &pair, pair_executor::drain)) {
-#endif
+        if (!syle::register_pool_executor(runtime_executor::execute, &executor, runtime_executor::drain)) {
             if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");
             return false;
         }
-#endif
         g_installed = true;
         return true;
     }
 
-#if defined(SYLE_KERNEL) && defined(SYLE_HOST_SMP)
+#ifdef SYLE_KERNEL
     bool start_host_smp(const struct syle_boot_info *boot, const krnl::cpu::topology &topo,
                         const char *&err_out) noexcept {
-        uint32_t n = topo.enabled_count ? topo.enabled_count : 1u;
-#ifdef SYLE_VM_POOL
-        if (n != SYLE_POOL_HOSTS) {
-            err_out = "VM POOL HOST CPU COUNT MISMATCH";
+        const auto &profile = boot->runtime;
+        if (!syle_runtime_profile_admitted(&profile)) {
+            err_out = "INVALID RUNTIME PROFILE";
             return false;
         }
-#elif defined(SYLE_MULTI_VM)
-        if (n != 2u) {
-            err_out = "MULTI_VM PARALLEL REQUIRES TWO HOST CPUS";
+        uint32_t n = profile.hosts ? profile.hosts : topo.enabled_count;
+        if (n > topo.enabled_count || (profile.hosts && n > detail_rt::kMaxHostPcpus)) {
+            err_out = "INSUFFICIENT HOST CPUS";
             return false;
         }
-#endif
+        if (profile.slots > 1) {
+            const auto limit = profile.menu == 2 ? 2u : cpu_pool::capacity;
+            if (n > limit) n = limit;
+            for (unsigned i = 0; i < profile.slots; ++i) {
+                if (profile.widths[i] > n) {
+                    err_out = "VM WIDTH EXCEEDS ONLINE CPU COUNT";
+                    return false;
+                }
+            }
+        }
         if (n > detail_rt::kMaxHostPcpus)
             n = detail_rt::kMaxHostPcpus;
         g_host.host_discovered_pcpus = n;
@@ -2180,7 +2075,11 @@ extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot) {
         return false;
     }
     syle::mach::set_boot_acpi_rsdp(boot->acpi_rsdp);
-#ifdef SYLE_HOST_SMP
+    if (!syle_runtime_profile_admitted(&boot->runtime)) {
+        g_firmware_host_start_err = "INVALID RUNTIME PROFILE";
+        return false;
+    }
+    if (boot->runtime.hosts == 1) return true;
     if (boot->acpi_rsdp == 0u) {
         g_firmware_host_start_err = "HOST PARALLEL ACPI RSDP MISSING";
         return false;
@@ -2192,7 +2091,6 @@ extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot) {
     }
     if (!syle::mach::start_host_smp(boot, topo, g_firmware_host_start_err))
         return false;
-#endif
     return true;
 }
 

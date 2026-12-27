@@ -1,5 +1,6 @@
 #include "../cpu/ap_native.hpp"
 #include "../hv_host_runtime.hpp"
+#include "../hv_host_lifetime.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstring>
@@ -8,7 +9,6 @@
 using namespace krnl::cpu;
 namespace host = syle::mach::detail_rt;
 namespace syle::mach::detail_rt {
-#ifdef SYLE_MULTI_VM
     static_assert(kMachineCount == 3);
     constinit umach_kernel_runtime guests[kMachineCount]{};
     thread_local umach_kernel_runtime *selected{};
@@ -16,7 +16,6 @@ namespace syle::mach::detail_rt {
         assert(selected);
         return *selected;
     }
-#endif
     static unsigned flushed[3]{};
     static std::atomic<bool> bsp_entered{}, bsp_resume{};
     bool krnl_hv_pcpu_active(uint32_t cpu) noexcept { return cpu < 3; }
@@ -47,6 +46,7 @@ namespace {
     void (*launch)(void *);
     bool reject, late_failure;
     std::atomic<bool> entered{}, proceed{};
+    std::atomic<bool> hold_first{};
     constexpr unsigned budget = 10000000;
 
     void slow(void *p) noexcept {
@@ -58,6 +58,22 @@ namespace {
     void record(void *p) noexcept { *static_cast<unsigned *>(p) += id; }
     std::atomic<unsigned> kicks{};
     bool increment(void *p) noexcept { return ++*static_cast<unsigned *>(p) % 2 == 0; }
+
+    void exercise_bsp_only() {
+        using namespace host;
+        using status = syle::smp_call_status;
+        assert(!g_host.host_ap_count && !launch);
+        assert(krnl_current_pcpu(nullptr) == 0 && krnl_pcpu_count(nullptr) == 1);
+        unsigned counter = 1;
+        assert(krnl_call_on_pcpu(nullptr, 0, increment, &counter, 0) == status::ok);
+        assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 1) == status::offline && counter == 2);
+        assert(krnl_kick_pcpu(nullptr, 0) && !krnl_kick_pcpu(nullptr, 1));
+        assert(krnl_drain_all_aps() && !krnl_is_call_retired(nullptr, 1, 1));
+        assert(!krnl_broadcast_invept(nullptr, 0, 0xbad));
+        assert(krnl_broadcast_invept(nullptr, 0, 0x1234));
+        assert(flushed[0] == 1 && !flushed[1] && !flushed[2]);
+        flushed[0] = 0;
+    }
 
     void exercise_host(ap_ref first, ap_ref second) {
         using namespace host;
@@ -79,7 +95,6 @@ namespace {
         (void)krnl_host_now_ns(nullptr);
         const auto origin = g_host.tsc_origin;
         assert(origin && g_host.tsc_khz);
-#ifdef SYLE_MULTI_VM
         for (auto &guest : guests) {
             selected = &guest;
             krnl_coord_lock();
@@ -93,7 +108,6 @@ namespace {
             assert(!guest.coord_lock);
         }
         selected = nullptr;
-#endif
         unsigned counter = 0;
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 1) == status::offline);
         assert(!krnl_broadcast_invept(nullptr, 0, 0x1234));
@@ -151,6 +165,55 @@ namespace {
         assert(krnl_call_on_pcpu(nullptr, 0, increment, &counter, 6) == status::offline);
         assert(!krnl_broadcast_invept(nullptr, 0, 0x1234));
         id = 0;
+    }
+
+    void detached_probe(ap_ref first) {
+        // Same tokenless call as the M4 probe. Hold the AP across the
+        // caller's return and inject an offline report even after retirement.
+        struct round { explicit round(unsigned &, unsigned) {} };
+        host::resident_round<round> work;
+        bool running = false;
+        unsigned mailbox{};
+        auto publish = [&] {
+            worker_call call;
+            assert(work.borrow());
+            assert(call.reserve(first, [](void *p) noexcept {
+                entered = true;
+                while (!proceed) std::this_thread::yield();
+                ++*static_cast<unsigned *>(p);
+                return true;
+            }, &mailbox));
+            call.submit();
+            while (!entered) std::this_thread::yield();
+            bool result{};
+            assert(!call.join(0, result));
+        };
+        publish();
+        auto drain = [&] { return work.drain(running, [&] { return ref().drain_worker(first, 0); }); };
+        assert(!drain() && !work.borrow() && !work.begin(mailbox, 1));
+        proceed = true;
+        assert(ref().drain_worker(first, budget) && mailbox == 1);
+        aps[first.slot].fault = true;
+        assert(!drain() && work.pending());
+        aps[first.slot].fault = false;
+        assert(drain() && !work.pending() && work.borrow());
+        work.joined();
+        entered = proceed = false;
+    }
+
+    void timeout_before_claim(ap_ref first) {
+        // The simulated AP is online but blocked just before the poll loop.
+        unsigned value{};
+        bool result{};
+        {
+            worker_call call;
+            assert(call.reserve(first, increment, &value));
+            call.submit();
+            assert(!call.join(0, result));
+        }
+        assert(!ref().drain_worker(first, 0) && !value);
+        hold_first = false;
+        assert(ref().drain_worker(first, budget) && value == 1);
     }
 
     void exercise_calls(ap_ref first, ap_ref second) {
@@ -274,7 +337,10 @@ namespace krnl::cpu {
     bool native::acknowledge_ipi(const apic &) noexcept { return !aps[id-1].bad_eoi; }
     void svc::apic_eoi(const apic &) const noexcept { ++kicks; }
     void native::mark_offline(ap_ref h) noexcept { aps[h.slot].online = false; }
-    void svc::publish_online(ap_ref h) const noexcept { aps[h.slot].online = true; }
+    void svc::publish_online(ap_ref h) const noexcept {
+        aps[h.slot].online = true;
+        while (!h.slot && hold_first) std::this_thread::yield();
+    }
     bool svc::ap_online(ap_ref h) const noexcept { return aps[h.slot].online && !aps[h.slot].fault; }
     bool svc::read_ap_fault(ap_ref h, ap_fault &) const noexcept { return aps[h.slot].fault; }
     void svc::set_ipi_handler(void (*fn)(void *), void *arg) const noexcept {
@@ -300,6 +366,7 @@ namespace krnl::cpu {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    exercise_bsp_only();
     const bool ipi = !std::strcmp(argv[1], "ipi");
     const auto mode = ipi ? wake_mode::ipi : wake_mode::poll;
     auto &cpu = ref();
@@ -312,6 +379,7 @@ int main(int argc, char **argv) {
     unsigned a = 0, b = 0;
     assert(cpu.call(h[0], record, &a, 0) == call_result::invalid);
     auto run = [](unsigned i) { id = i + 1; launch(aps[i].context); };
+    hold_first = !ipi;
     std::thread first(run, 0), second(run, 1);
     while (!aps[0].online || !aps[1].online) std::this_thread::yield();
     assert(cpu.call({}, record, &a, 0) == call_result::invalid);
@@ -324,10 +392,12 @@ int main(int argc, char **argv) {
         reject = false;
         late_failure = true;
     } else {
+        timeout_before_claim(h[0]);
         aps[0].handler(aps[0].arg);
         assert(kicks == 1);
         exercise_calls(h[0], h[1]);
         exercise_host(h[0], h[1]);
+        detached_probe(h[0]);
         aps[0].fault = true;
         worker_call rejected;
         assert(!cpu.drain_worker(h[0], 0) && !rejected.reserve(h[0], increment, &a));

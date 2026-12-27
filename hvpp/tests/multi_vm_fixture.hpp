@@ -26,6 +26,7 @@ namespace {
         vmm *owner{};
         bool acquired{}, prepared{}, fail_acquire{}, fail_release{}, fail_prepare{}, fail_stop{}, fail_drop{}, fail_drain{};
         unsigned starts{}, stops{}, drops{}, drains{}, position{};
+        uint64_t create_argument{};
         int result{};
         uint8_t byte{};
         const void *identity{};
@@ -54,8 +55,10 @@ namespace {
         return int(s.fail_drain);
     }};
     const guest_backend backend{
-        [](void *p, uint64_t profile) {
+        [](void *p, uint64_t argument) {
             auto &s = get(p);
+            const auto profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
+            s.create_argument = argument;
             assert(!s.prepared && s.acquired && (profile == 1 || (profile == 2 && &s != &b)));
             assert(hv_management_register_service(&service, &s, &s.identity));
             assert(s.identity == &s.owner->arch());

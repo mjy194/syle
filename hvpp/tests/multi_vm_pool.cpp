@@ -1,12 +1,49 @@
 #include "multi_vm_fixture.hpp"
+#include <syle/runtime_profile.h>
 
 namespace {
     static_assert(SYLE_GUEST_CREATE_TERTIARY == 29 && SYLE_GUEST_REAP_TERTIARY == 30 && SYLE_GUEST_ROUND_POOL == 31);
+    static_assert(SYLE_GUEST_CREATE_SLOT == 32 && SYLE_GUEST_REAP_SLOT == 33 && SYLE_GUEST_RUNTIME_INFO == 34);
     constexpr int64_t third = INT64_C(3) << 61;
     constexpr int wrong_state = -SYLE_GUEST_ESTATE;
     constexpr unsigned create[]{SYLE_GUEST_CREATE, SYLE_GUEST_CREATE_SECONDARY, SYLE_GUEST_CREATE_TERTIARY};
     constexpr unsigned reap[]{SYLE_GUEST_REAP, SYLE_GUEST_REAP_SECONDARY, SYLE_GUEST_REAP_TERTIARY};
     slot *const machines[]{&a, &b, &c};
+
+    void admission() {
+        static unsigned online = 1;
+        constexpr auto admit = [](const void *ctx, unsigned width) noexcept {
+            constexpr syle_runtime_profile profile{3, {1, 2, 1}, 0, 3};
+            const unsigned index = ctx == &a ? 0 : ctx == &b ? 1 : 2;
+            return syle_runtime_width(&profile, index, width, online) != 0;
+        };
+        a.owner = register_machine(backend, &a, resources, &a, admit);
+        b.owner = register_secondary(backend, &b, resources, &b, admit);
+        c.owner = register_tertiary(backend, &c, resources, &c, admit);
+        assert(a.owner && b.owner && c.owner && !hv_enable());
+        assert(call(SYLE_GUEST_CREATE_SLOT, 1, 1) == invalid);
+        online = 2;
+        const uint64_t base[]{0, split, third};
+        for (unsigned i = 0; i < 3; ++i) {
+            auto &s = *machines[i];
+            const unsigned wide = (4u << 8) | SYLE_GUEST_BOOT_PROFILE;
+            assert(call(create[i], 0, wide) == invalid);
+            assert(call(SYLE_GUEST_CREATE_SLOT, i, wide) == invalid);
+            assert(s.owner->call(1, SYLE_GUEST_CREATE, 0, wide) == invalid);
+#ifdef SYLE_NESTED_VMX
+            assert(call(create[i], 0, wide + 1) == invalid);
+#endif
+            assert(!s.create_argument && !s.prepared && !s.stops && !s.drops && !s.drains);
+            assert(call(SYLE_GUEST_STATUS, base[i] + 1) == absent);
+            const auto first = call(SYLE_GUEST_CREATE_SLOT, i, (1u << 8) | 1);
+            assert(first == int64_t(base[i] + 1) && !call(SYLE_GUEST_DESTROY, first));
+            assert(call(create[i], 0, wide) == invalid && !s.prepared);
+            assert(call(create[i], 0, 1) == first + 1);
+        }
+        assert(!hv_management_exit());
+        for (auto *s : machines) assert(!s->prepared && !s->acquired && s->drops == 2);
+        std::puts("VMM CREATE: online width, no side effects, continuous generations and clean exit PASS");
+    }
 
     struct executor {
         enum mode { normal, missing, duplicate, timeout } action{};
@@ -53,12 +90,54 @@ namespace {
     }
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 2 && argv[1][0] == 'a') {
+        admission();
+        return 0;
+    }
+    if (argc == 2) {
+        const unsigned size = argv[1][0] - '0';
+        assert(size >= 1 && size <= 3);
+        assert(!register_pool_executor(executor::run, &pool, executor::drain));
+        a.owner = register_machine(backend, &a, resources, &a);
+        if (size > 1) b.owner = register_secondary(backend, &b, resources, &b);
+        if (size > 2) c.owner = register_tertiary(backend, &c, resources, &c);
+        assert(register_pool_executor(executor::run, &pool, executor::drain));
+        assert(!register_secondary(backend, &b, resources, &b) && !register_tertiary(backend, &c, resources, &c));
+        assert(!hv_enable());
+        assert(call(SYLE_GUEST_CREATE_SLOT, 3, 1) == invalid && call(SYLE_GUEST_REAP_SLOT, UINT64_MAX) == invalid);
+        for (unsigned i = size; i < 3; ++i) {
+            assert(call(SYLE_GUEST_CREATE_SLOT, i, 1) == -SYLE_GUEST_ENOTSUP);
+            assert(call(SYLE_GUEST_REAP_SLOT, i) == -SYLE_GUEST_ENOTSUP);
+            assert(call(create[i], 0, 1) == -SYLE_GUEST_ENOTSUP);
+        }
+        const uint64_t base[]{0, split, third};
+        for (unsigned i = 0; i < size; ++i) {
+            assert(call(SYLE_GUEST_CREATE_SLOT, i, (129u << 8) | 1) == invalid);
+            assert(call(SYLE_GUEST_CREATE_SLOT, i, (2u << 8) | 3) == invalid);
+            unsigned arg = ((128u - i) << SYLE_GUEST_CREATE_VCPU_SHIFT) | SYLE_GUEST_BOOT_PROFILE;
+#ifdef SYLE_NESTED_VMX
+            if (i != 1) ++arg;
+            else
+#endif
+                assert(call(SYLE_GUEST_CREATE_SLOT, i, arg + 1) == invalid);
+            auto handle = call(SYLE_GUEST_CREATE_SLOT, i, arg);
+            assert(handle == int64_t(base[i] + 1) && machines[i]->create_argument == arg);
+            assert(!call(SYLE_GUEST_START, handle) && pool.last == (1u << i));
+        }
+        for (unsigned i = size; i; --i) {
+            assert(!call(SYLE_GUEST_ROUND_POOL, 0, (1u << i) - 1));
+            assert(call(SYLE_GUEST_REAP_SLOT, i - 1, 1) == invalid);
+            assert(!call(SYLE_GUEST_REAP_SLOT, i - 1));
+            assert(call(SYLE_GUEST_STATUS, base[i - 1] + 1) == absent);
+        }
+        assert(!hv_management_exit());
+        return 0;
+    }
     a.owner = register_machine(backend, &a, resources, &a);
     assert(a.owner && !register_tertiary(backend, &c, resources, &c));
     b.owner = register_secondary(backend, &b, resources, &b);
     assert(b.owner && !register_tertiary({}, &c, resources, &c));
-    assert(!register_pool_executor(executor::run, &pool, executor::drain));
     c.owner = register_tertiary(backend, &c, resources, &c);
     assert(c.owner && !register_tertiary(backend, &c, resources, &c));
     for (auto *other : {&a, &b}) {
@@ -70,7 +149,7 @@ int main() {
     c.fail_acquire = c.fail_release = false;
     assert(!hv_disable() && !a.acquired && !b.acquired && !c.acquired && !hv_enable());
     assert(call(create[1], 0, 2) == invalid && call(create[2], 1, 1) == invalid);
-    for (auto arg : {0u, 3u, 257u, 258u}) assert(call(create[2], 0, arg) == invalid);
+    for (auto arg : {0u, 3u, 256u, 259u}) assert(call(create[2], 0, arg) == invalid);
 #ifdef SYLE_NESTED_VMX
     constexpr unsigned profile = SYLE_GUEST_NESTED_BOOT_PROFILE;
 #else
@@ -89,8 +168,9 @@ int main() {
     assert(!call(SYLE_GUEST_ROUND_POOL, 0, 3) && pool.last == 3);
     assert(call(reap[2], 0, 1) == invalid && call(reap[2], h[1]) == invalid);
     c.fail_prepare = c.fail_drop = false;
-    assert(!call(reap[2]) && !c.prepared && a.prepared && b.prepared);
-    h[2] = call(create[2], 0, profile);
+    assert(!call(SYLE_GUEST_REAP_SLOT, 2) && !c.prepared && a.prepared && b.prepared);
+    h[2] = call(create[2], 0, profile | 512u);
+    assert(c.create_argument == (profile | 512u));
     assert(h[2] == third + 2 && c.identity != a.identity && c.identity != b.identity);
     const auto before = pool.calls;
     assert(call(SYLE_GUEST_ROUND_POOL, 0, 7) == wrong_state);

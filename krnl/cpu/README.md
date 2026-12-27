@@ -6,7 +6,8 @@ or HV/vCPU policy.
 
 ## Kernel AP workers
 
-With `SYLE_HOST_SMP`, the BSP chooses one startup path for the group. Use
+Single-CPU hosts run locally on the BSP and skip AP startup. When APs are
+needed, the BSP chooses one startup path for the group. Use
 `prepare_aps` for a custom entry, or
 `prepare_workers` for kernel callbacks. Both use the same one-shot trampoline
 and `start_ap` sequence. The BSP initializes its local APIC before startup.

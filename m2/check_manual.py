@@ -4,6 +4,7 @@ import contextlib
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import time
 
@@ -13,6 +14,7 @@ class Console:
         self.stream = stream
         self.log = log
         self.pending = bytearray()
+        self.next_send = 0.0
 
     def receive(self):
         try:
@@ -37,8 +39,14 @@ class Console:
 
     def send(self, data):
         for byte in data:
+            # Pace consecutive bytes while draining PERF bursts. After the
+            # final byte expect() owns the response, including a fast QEMU exit.
+            while (remaining := self.next_send - time.monotonic()) > 0:
+                if not select.select([self.stream], [], [], remaining)[0]:
+                    break
+                self.receive()
             self.stream.sendall(bytes([byte]))
-            time.sleep(0.02)
+            self.next_send = time.monotonic() + 0.02
 
     def boot(self):
         self.send(b'c')

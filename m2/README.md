@@ -1,4 +1,4 @@
-# Single-vCPU UEFI disk guest
+# UEFI disk guests
 
 Run from the checkout root on the Intel nested-KVM host used for the graphics checkpoint. The profile uses the accepted 64 MiB GPT disk with an EFI system partition, an EFI Linux kernel and an ext2 root. Paths beginning with NEW must be unused. Build tools include CMake 3.20+, Ninja and the x86-64 GNU toolchain. The build stages the checkout and the profile-specific platform sources together under the output directory.
 
@@ -19,11 +19,11 @@ The runner copies the seed when the writable disk is first created. Reuse the wr
 | d | Destroy the guest and release its resources |
 | q | Destroy any remaining guest and exit management |
 
-Build with `--runtime-vcpus` to enable the `v` command. Enter a count
-from 1 through 128 before creating the guest. Parallel images discover enabled host logical CPUs from the MADT at boot.
-On the ESP, omit `host_cpus` in `/syle/boot.cfg` or set `host_cpus=auto` to
-bring up all addressable CPUs (currently up to 128, including the BSP).
-Set e.g. `host_cpus=8` to cap the number used by that boot. Parallel Windows guests expose one logical processor per selected host CPU.
+New managed images include SMP and all three slot configurations. Add `--host-cpus 2 --vm-pool 1,1,1` to the run command for three guests on two host CPUs. Use `--vm-pool 2,1,0` for two guests or `--vm-pool 2,0,0` for one two-vCPU guest. Each launch needs a fresh run directory. B and C share an immutable 64 MiB seed (`--second-seed`, defaulting to `--seed`) with separate volatile writes. The fixed M4 probe is excluded.
+
+Build with `--runtime-vcpus` to default to the single-guest `v` command. Enter a count from 1 through 128 before creating the guest. In multi-guest menus select A/B/C with `a`/`b`/`t`, then `1` through `4` to set the next CREATE width or `0` for the slot default. Each multi-guest width must fit the online CPU count.
+
+An optional ESP `/syle/runtime.cfg` supplies `menu hosts A B C` on one line. For example `1 0 4 0 0` selects the interactive single-guest menu, MADT discovery and four default guest CPUs. Without this file a numeric `host_cpus` in `/syle/boot.cfg` overrides the loader default. Explicit host counts must be available. See [runtime configuration and limits](../hvpp/docs/phase7-runtime.md).
 For these guests, `restart=guest` (the default) restarts Windows in place.
 On guest shutdown the Syle manager displays the powered-off VM. Press 1 or Enter to power Windows on again.
 Set `restart=host` in the same file to request a full machine reboot when
@@ -38,7 +38,11 @@ when built with `--nested`. Use `v` to select the count and `n` to
 create the guest. For the tested configurations and current Linux boot
 limits, see [runtime nested SMP](../experiments/l1-smp/README.md#runtime-host-scheduling-with-a-nested-guest).
 
-For repeatable acceptance, add `--check` to the run command. This writes a fresh token to `/persist/probe.txt` on the writable disk. It checks the same shell after pause/resume and 130 seconds of idle running, remounts the root read-only before destroying the guest, checks the token after a fresh boot, and checks resource release for both generations. Each run stores its serial transcript and QEMU command in its run directory. `--idle SECONDS` selects another observation interval. `--socket` exposes the same serial stream to a separate client instead.
+Multi-VM management requires a serial console. Use the terminal directly or pass `--socket` for an external client. The runner rejects `--check` and `--no-serial` whenever the selected configuration has multiple VMs, including after a `--vm-pool` override.
+
+The M4 `--domain-probe` build fixes the host CPU count at two and rejects `--vm-pool`. Rebuild older probes in a fresh directory so the runner can identify them by the `domain-probe` marker and enforce `--host-cpus 2`.
+
+For repeatable single-VM acceptance, add `--check` to the run command. This writes a fresh token to `/persist/probe.txt` on the writable disk. It checks the same shell after pause/resume and 130 seconds of idle running, remounts the root read-only before destroying the guest, checks the token after a fresh boot, and checks resource release for both generations. Each run stores its serial transcript and QEMU command in its run directory. `--idle SECONDS` selects another observation interval. `--socket` exposes the same serial stream to a separate client instead.
 
 ## Acceptance on 2026-11-18
 

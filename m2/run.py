@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
@@ -22,15 +23,16 @@ p.add_argument('--disk-snapshot',action='store_true',help='discard guest disk wr
 p.add_argument('--disk-overlay',action='store_true',help='allow an existing private qcow2 overlay and retain writes in it')
 p.add_argument('--vars',type=Path,required=True)
 p.add_argument('--socket',action='store_true',help='use serial.sock for an external terminal')
-p.add_argument('--check',action='store_true',help='run the serial acceptance check and shut down QEMU')
+p.add_argument('--check',action='store_true',help='run the single-VM serial acceptance check and shut down QEMU')
 p.add_argument('--idle',type=int,default=130,help='seconds of guest idle in --check mode')
 p.add_argument('--display',choices=('none','gtk'),default='none')
 p.add_argument('--host-cpus',type=int,choices=range(1,129),metavar='1..128',
                help='override the number of logical CPUs QEMU presents to Syle')
+p.add_argument('--vm-pool',metavar='A,B,C',help='runtime vCPU counts, A,0,0 for single, A,B,0 for two slots')
 p.add_argument('--host-parallel',action='store_true',help='pin the Syle host vCPUs to distinct physical cores')
 p.add_argument('--usb-disk',action='store_true',help='attach persistent guest disk via qemu-xhci + usb-storage instead of PIIX3 IDE')
 p.add_argument('--baremetal-clock',action='store_true',help='omit hv-time=on and use invtsc=on to test CPUID.15H bare-metal clock fallback')
-p.add_argument('--no-serial',action='store_true',help='detach COM1 UART to test bare-metal auto-start')
+p.add_argument('--no-serial',action='store_true',help='detach COM1 UART to test single-VM bare-metal auto-start')
 p.add_argument('--debug',action='store_true',help='pause at reset and expose Syle to local GDB')
 a=p.parse_args()
 if a.disk_overlay and (a.disk_snapshot or a.disk_format!='qcow2'):
@@ -44,37 +46,91 @@ if windows_profile.is_file():
     if guest_mib not in ('1024','4096'):
         p.error('invalid Windows RAM size in build profile')
     host_memory=f'{int(guest_mib)+1024}M'
-multi_vm=(a.build/'multi-vm').is_file()
-host_profile=a.build/'host-cpus'
-pool_profile=a.build/'vm-pool'
-if pool_profile.is_file():
-    if not multi_vm or not host_profile.is_file():
-        p.error('vm-pool requires multi-vm and host-cpus build profiles')
-    counts=pool_profile.read_text().split()
-    if len(counts)!=3 or any(n not in ('0','1','2','3','4') for n in counts) or '0' in counts[:2]:
-        p.error('invalid guest CPU counts in vm-pool build profile')
-    host_memory=f'{int(host_memory[:-1])+512}M'
+def validate_profile(menu, hosts, first, second, third):
+    if not 1<=hosts<=128 or not 1<=first<=128:
+        p.error('invalid vm-pool CPU count')
+    if menu in (0,1):
+        if second or third:
+            p.error('single vm-pool cannot have extra slots')
+    elif menu==2:
+        if hosts>2 or (first,second,third)!=(1,1,0):
+            p.error('invalid paired vm-pool topology')
+    elif menu==3:
+        if hosts>4 or first>hosts or not 1<=second<=hosts or not 0<=third<=hosts:
+            p.error('vm-pool widths must fit 1..4 hosts, with A and B enabled')
+    else:
+        p.error('unknown vm-pool menu')
+
+runtime=a.build/'runtime-profile'
+config=None
+if (a.build/'domain-probe').is_file():
+    if runtime.is_file() or a.vm_pool is not None:
+        p.error('domain-probe does not support runtime vm-pool profiles')
+    if a.host_cpus not in (None,2):
+        p.error('domain-probe requires --host-cpus 2')
+if runtime.is_file():
+    record=runtime.read_text().strip()
+    if not re.fullmatch(r'[0-3](?: [0-9]{1,3}){4}',record):
+        p.error('invalid runtime vm-pool profile')
+    menu,host_cpus,first,second,third=map(int,record.split())
+    validate_profile(menu,host_cpus,first,second,third)
+    if a.vm_pool is not None:
+        if not re.fullmatch(r'[0-9]{1,3},[0-9]{1,3},[0-9]{1,3}',a.vm_pool):
+            p.error('--vm-pool requires A,B,C')
+        first,second,third=map(int,a.vm_pool.split(','))
+        menu=3 if second or third else 0
+        if menu==3:
+            host_cpus=max(min(host_cpus,4),first,second,third)
+    if a.host_parallel and not (a.build/'host-cpus').is_file():
+        host_cpus=max(host_cpus,2)
+    if a.host_cpus is not None:
+        host_cpus=a.host_cpus
+    validate_profile(menu,host_cpus,first,second,third)
+    multi_vm=menu in (2,3)
+    if a.vm_pool is not None or a.host_cpus is not None or a.host_parallel:
+        config=f'{menu} {host_cpus} {first} {second} {third}\n'
+    a.host_parallel=a.host_parallel or host_cpus>1 or multi_vm
+    if third:
+        host_memory=f'{int(host_memory[:-1])+512}M'
+else:
+    # Preserve images built before runtime.cfg support, including the M4 probe.
+    if a.vm_pool is not None:
+        p.error('--vm-pool requires a runtime-profile build')
+    multi_vm=(a.build/'multi-vm').is_file()
+    host_profile=a.build/'host-cpus'
+    pool_profile=a.build/'vm-pool'
+    host_cpus=2 if a.host_parallel else 1
+    if host_profile.is_file():
+        value=host_profile.read_text().strip()
+        if not value.isdecimal() or not 1<=int(value)<=128:
+            p.error('invalid host CPU count in build profile')
+        host_cpus=int(value)
+        a.host_parallel=True
+    if (a.build/'domain-probe').is_file() and (not host_profile.is_file() or host_cpus!=2 or multi_vm):
+        p.error('invalid domain-probe build profile')
+    if pool_profile.is_file():
+        if not multi_vm or not host_profile.is_file():
+            p.error('vm-pool requires multi-vm and host-cpus build profiles')
+        counts=pool_profile.read_text().split()
+        if len(counts)!=3 or any(n not in ('0','1','2','3','4') for n in counts) or host_cpus<2:
+            p.error('invalid guest CPU counts in vm-pool build profile')
+        validate_profile(3,host_cpus,*map(int,counts))
+        host_memory=f'{int(host_memory[:-1])+512}M'
+    if a.host_cpus is not None:
+        if multi_vm and a.host_cpus!=host_cpus:
+            p.error('multi-vm host CPU count must match the build profile')
+        host_cpus=a.host_cpus
 if a.second_seed and not multi_vm:
     p.error('--second-seed requires a multi-vm build')
 if multi_vm:
+    if a.check:
+        p.error('--check requires a single VM. Use --socket for external multi-VM checks')
+    if a.no_serial:
+        p.error('--no-serial is incompatible with the multi-VM management console')
     second_seed=a.second_seed or a.seed
     if not second_seed.is_file() or second_seed.stat().st_size!=67108864:
         p.error('requires a regular 64 MiB second seed')
     host_memory=f'{int(host_memory[:-1])+512}M'
-if host_profile.is_file():
-    value=host_profile.read_text().strip()
-    if not value.isdecimal() or not 1<=int(value)<=128:
-        p.error('invalid host CPU count in build profile')
-    host_cpus=int(value)
-    if pool_profile.is_file() and not max(2,*map(int,counts))<=host_cpus<=4:
-        p.error('invalid vm-pool host topology')
-    a.host_parallel=True
-else:
-    host_cpus=2 if a.host_parallel else 1
-if a.host_cpus is not None:
-    if multi_vm and a.host_cpus != host_cpus:
-        p.error('multi-vm host CPU count must match the build profile')
-    host_cpus=a.host_cpus
 cores={}
 if a.host_parallel:
     for cpu in sorted(os.sched_getaffinity(0)):
@@ -120,6 +176,8 @@ shutil.copyfile(built/'firmware-mgmt.elf',esp/'syle/mgmt.elf')
 shutil.copyfile(a.seed,esp/'syle/disk.img')
 if multi_vm:
     shutil.copyfile(second_seed,esp/'syle/disk2.img')
+if config is not None:
+    (esp/'syle/runtime.cfg').write_text(config,encoding='ascii')
 shutil.copyfile(Path(__file__).with_name('boot.cfg'), esp/'syle/boot.cfg')
 shutil.copyfile(a.vars,out/'vars.fd')
 cpu_arg='host,invtsc=on' if a.baremetal_clock else 'host,hv-time=on'

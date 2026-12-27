@@ -335,6 +335,7 @@ namespace syle::vmx {
 
 namespace syle::mach::detail_rt {
     constinit umach_kernel_runtime g_rt{};
+    umach_kernel_runtime &runtime() noexcept { return g_rt; }
     namespace {
         struct borrower final : vp {
             uint32_t index{}, clears{};

@@ -7,7 +7,8 @@ CXX = g++
 LD = ld
 OBJCOPY = objcopy
 CFLAGS = -I$(EFI_INC) -I$(EFI_INC)/x86_64 -I$(EFI_INC)/protocol -ffreestanding -fpic -fshort-wchar -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-stack-check -fno-asynchronous-unwind-tables -fno-unwind-tables -MMD -MP -Wall -Wextra -Werror -g -O1
-KFLAGS = $(filter-out -fpic,$(CFLAGS)) -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL
+# Standalone probes retain their four-CPU capacity in the 8 MiB bootstrap window.
+KFLAGS = $(filter-out -fpic,$(CFLAGS)) -fno-pic -fno-pie -mcmodel=small -DSYLE_KERNEL -DSYLE_HOST_CPU_COUNT=4
 KCXXFLAGS = $(filter-out -std=%,$(KFLAGS)) -I../include -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 LDFLAGS = -nostdlib -znocombreloc -T $(EFI_LIB)/elf_x86_64_efi.lds -shared -Bsymbolic
 SECTIONS = -j .rodata -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc
@@ -864,7 +865,7 @@ build/stage0-smp.so: build/main-smp.o $(BOOT_OBJS)
 	$(LD) $(LDFLAGS) $(EFI_LIB)/crt0-efi-x86_64.o $^ -L$(EFI_LIB) -lefi -lgnuefi -o $@
 build/k-smp-main.o: ../krnl/boot/main.cpp | build
 	$(CXX) $(KCXXFLAGS) -DSMOKE_TEST -DSMP_TEST -c $< -o $@
-SMP_PROBE_FLAGS = $(KCXXFLAGS) -DSYLE_HOST_SMP -DSYLE_HOST_CPU_COUNT=2
+SMP_PROBE_FLAGS = $(filter-out -DSYLE_HOST_CPU_COUNT=%,$(KCXXFLAGS)) -DSYLE_HOST_CPU_COUNT=2
 SMP_PROBE_BASE = build/k-page-svc.o build/k-memory.o build/k-paging.o build/k-entry.o build/k-runtime.o \
                  build/k-freestanding-mem.o build/k-console.o build/k-exceptions.o build/k-exceptions-asm.o
 SMP_PROBE_OBJS = build/k-probe-cpu.o build/k-probe-ap.o build/k-probe-workers.o build/k-probe-cpu_topology.o build/k-probe-smp_cpu.o build/k-smp-entry.o

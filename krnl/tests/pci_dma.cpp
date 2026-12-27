@@ -8,6 +8,15 @@ namespace syle::mach::detail_rt {
     constinit host_runtime g_host{};
 }
 
+namespace krnl::cpu {
+    static unsigned acknowledgements{};
+    svc &ref() noexcept { static svc cpu; return cpu; }
+    void svc::apic_eoi(const apic &device) const noexcept {
+        assert(&device == &syle::mach::detail_rt::g_host.host_bsp_apic && device);
+        ++acknowledgements;
+    }
+}
+
 static unsigned members{};
 static bool fail_enable{}, fail_disable{};
 bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
@@ -269,6 +278,15 @@ namespace {
 
 int main() {
     using namespace syle::mach::detail_rt;
+    volatile uint32_t eoi = 1;
+    g_pt_lapic_eoi_va = &eoi;
+    krnl_pt_host_lapic_eoi();
+    assert(!eoi && !krnl::cpu::acknowledgements);
+    eoi = 1;
+    g_host.host_bsp_apic.x2apic = true;
+    krnl_pt_host_lapic_eoi();
+    assert(eoi == 1 && krnl::cpu::acknowledgements == 1);
+    g_pt_lapic_eoi_va = nullptr;
     g_host.host_topology_ready = true;
     g_host.host_apic_ids[0] = 0x42;
     assert(krnl_pt_host_bsp_apic_id() == 0x42);
