@@ -132,21 +132,25 @@ namespace probe {
         bool parallel() noexcept {
             auto &work = rounds[g_rt.index];
             if (!work.borrow()) return false;
-            krnl::cpu::worker_call call;
-            if (!call.reserve(g_host.aps[0].handle, [](void *p) noexcept { return guest::self(p).step(1); }, b)) {
+            auto *sync = guest::bytes(a.mailbox);
+            const auto ap = krnl::cpu::at(1u);
+            const auto sts = ap.disp(
+                [](void *p) noexcept { return guest::self(p).step(1); }, b,
+                [](void *p) noexcept {
+                    auto *s = guest::bytes(*static_cast<const mem_grant *>(p));
+                    s[0] = 0;
+                    s[1] = 0;
+                    s[4] = 1;
+                },
+                &a.mailbox);
+            if (sts != krnl::cpu::call_sts::ok) {
                 work.joined();
                 return false;
             }
-            auto *sync = guest::bytes(a.mailbox);
-            sync[0] = 0;
-            sync[1] = 0;
-            sync[4] = 1;
-            call.submit();
             const bool local = a.step(0);
             bool remote{};
             // On timeout b and its frame remain resident until drain_steps().
-            if (!call.join(20000000u, remote)) return false;
-            call.release();
+            if (ap.join(remote, 20000000u) != krnl::cpu::call_sts::ok) return false;
             work.joined();
             sync[4] = 0;
             return local && remote && sync[0] == 1 && sync[1] == 1;

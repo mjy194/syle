@@ -1,6 +1,6 @@
 #include "internal.hpp"
 
-#include "../../include/syle/host_context.h"
+#include "../../include/krnl/mem.hpp"
 #include "../../include/syle/host_interrupt.h"
 
 namespace krnl::cpu {
@@ -16,9 +16,11 @@ namespace krnl::cpu {
 
         struct cpu_runtime final {
             uint32_t total{};
+            uint32_t discovered{};
             uint64_t tsc_khz{};
             uint64_t tsc_origin{};
             apic bsp_apic{};
+            bsp_fn bsp_handler{};
             core_slot slots[kMaxCores]{};
             irq::stub_fn vectors[256]{};
         };
@@ -31,34 +33,62 @@ namespace krnl::cpu {
             const uint32_t max_basic = a;
             if (max_basic >= 0x15u) {
                 __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x15u), "c"(0u));
-                if (a && b && c)
-                    return (static_cast<uint64_t>(c) * b) / (static_cast<uint64_t>(a) * 1000u);
+                if (a && b && c) {
+                    const uint64_t khz = (static_cast<uint64_t>(c) / 1000u) * b / a;
+                    if (khz >= 100000u && khz <= 10000000u)
+                        return khz;
+                }
             }
             if (max_basic >= 0x16u) {
                 __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x16u), "c"(0u));
-                if (a & 0xffffu)
-                    return static_cast<uint64_t>(a & 0xffffu) * 1000u;
+                const uint32_t mhz = a & 0xffffu;
+                if (mhz >= 100u && mhz <= 10000u)
+                    return static_cast<uint64_t>(mhz) * 1000u;
             }
             return UINT64_C(2000000);
         }
 
+        // Pure 64-bit TSC-to-nanosecond conversion (zero __udivti3, overflow-safe).
+        uint64_t tsc_to_ns(uint64_t delta, uint64_t khz) noexcept {
+            const uint64_t mhz = (khz >= 1000u) ? (khz / 1000u) : 1000u;
+            const uint64_t q = delta / mhz;
+            const uint64_t r = delta % mhz;
+            return q * 1000u + (r * 1000u) / mhz;
+        }
+
         uint32_t effective_total() noexcept {
-            return g_cpu.total ? g_cpu.total : 1u;
+            const uint32_t n = __atomic_load_n(&g_cpu.total, __ATOMIC_ACQUIRE);
+            return n ? n : 1u;
         }
 
     }  // namespace
 
     void register_cores(uint32_t total, const uint32_t *apic_ids, const ap_ref *ap_handles,
-                        const apic &bsp_apic) noexcept {
-        if (total == 0u || total > kMaxCores || !apic_ids)
+                        const apic &bsp_apic, uint32_t discovered) noexcept {
+        const uint32_t disc = (discovered > total) ? discovered : total;
+        if (total == 0u || disc > kMaxCores || !apic_ids)
             return;
-        g_cpu.total = total;
         g_cpu.bsp_apic = bsp_apic;
-        for (uint32_t i = 0u; i < total; ++i) {
+        for (uint32_t i = 0u; i < disc; ++i) {
             g_cpu.slots[i].apic_id = apic_ids[i];
-            g_cpu.slots[i].ap = (i > 0u && ap_handles) ? ap_handles[i - 1u] : ap_ref{};
+            g_cpu.slots[i].ap = (i > 0u && i < total && ap_handles) ? ap_handles[i - 1u] : ap_ref{};
             g_cpu.slots[i].async_active = false;
         }
+        __atomic_store_n(&g_cpu.discovered, disc, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_cpu.total, total, __ATOMIC_RELEASE);
+    }
+
+    void set_bsp_handler(bsp_fn fn) noexcept {
+        __atomic_store_n(&g_cpu.bsp_handler, fn, __ATOMIC_RELEASE);
+    }
+
+    bool dispatch_bsp_handler(uint64_t val) noexcept {
+        const auto fn = __atomic_load_n(&g_cpu.bsp_handler, __ATOMIC_ACQUIRE);
+        return fn && fn(val);
+    }
+
+    bool req_bsp(uint64_t val, uint32_t spins) noexcept {
+        return request_bsp(val, spins ? spins : 20000000u);
     }
 
     uint32_t cnt() noexcept {
@@ -74,15 +104,15 @@ namespace krnl::cpu {
     }
 
     core cur() noexcept {
-        const uint32_t n = effective_total();
-        if (n <= 1u)
+        const uint32_t disc = __atomic_load_n(&g_cpu.discovered, __ATOMIC_ACQUIRE);
+        if (disc == 0u)
             return core{0u};
         const uint32_t id = current_id();
-        for (uint32_t i = 0u; i < n; ++i) {
+        for (uint32_t i = 0u; i < disc && i < kMaxCores; ++i) {
             if (g_cpu.slots[i].apic_id == id)
                 return core{i};
         }
-        return core{0u};
+        return core{};
     }
 
     caps_info caps() noexcept {
@@ -134,7 +164,7 @@ namespace krnl::cpu {
         return apic_id() & 1u;
     }
 
-    call_sts core::disp(task_fn fn, void *arg, uint64_t tok) const noexcept {
+    call_sts core::disp(task_fn fn, void *arg, prep_fn prep, void *prep_arg, uint64_t tok) const noexcept {
         if (!fn || _id == 0u || _id >= effective_total())
             return call_sts::invalid;
         auto &slot = g_cpu.slots[_id];
@@ -144,9 +174,15 @@ namespace krnl::cpu {
             return call_sts::busy;
         if (!slot.async_call.reserve(slot.ap, fn, arg, tok))
             return call_sts::busy;
+        if (prep)
+            prep(prep_arg);
         slot.async_active = true;
         slot.async_call.submit();
         return call_sts::ok;
+    }
+
+    call_sts core::disp(task_fn fn, void *arg, uint64_t tok) const noexcept {
+        return disp(fn, arg, nullptr, nullptr, tok);
     }
 
     call_sts core::join(bool &res, uint32_t spins) const noexcept {
@@ -165,22 +201,39 @@ namespace krnl::cpu {
         return call_sts::ok;
     }
 
-    call_sts core::call(task_fn fn, void *arg, uint64_t tok, uint32_t spins) const noexcept {
+    call_sts core::call(task_fn fn, void *arg, prep_fn prep, void *prep_arg,
+                        uint64_t tok, uint32_t spins) const noexcept {
         if (!fn || _id >= effective_total())
             return call_sts::invalid;
-        if (_id == cur().id()) {
+        const auto self = cur();
+        if (!self)
+            return call_sts::offline;
+        if (_id == self.id()) {
+            if (prep)
+                prep(prep_arg);
             return fn(arg) ? call_sts::ok : call_sts::fault;
         }
         if (_id == 0u)
             return call_sts::invalid;
-        const auto d = disp(fn, arg, tok);
-        if (d != call_sts::ok)
-            return d;
+        const auto &slot = g_cpu.slots[_id];
+        if (!ap_online(slot.ap))
+            return call_sts::offline;
+        worker_call wcall;
+        if (!wcall.reserve(slot.ap, fn, arg, tok))
+            return call_sts::busy;
+        if (prep)
+            prep(prep_arg);
+        wcall.submit();
         bool ok = false;
-        const auto j = join(ok, spins);
-        if (j != call_sts::ok)
-            return j;
+        const uint32_t budget = spins ? spins : 50000000u;
+        if (!wcall.join(budget, ok))
+            return call_sts::timeout;
+        wcall.release();
         return ok ? call_sts::ok : call_sts::fault;
+    }
+
+    call_sts core::call(task_fn fn, void *arg, uint64_t tok, uint32_t spins) const noexcept {
+        return call(fn, arg, nullptr, nullptr, tok, spins);
     }
 
     bool core::kick() const noexcept {
@@ -218,31 +271,79 @@ namespace krnl::cpu {
 
     namespace ctx {
 
+#ifdef SYLE_KERNEL
+        namespace {
+            uint64_t read_root() noexcept {
+                uint64_t value = 0u;
+                __asm__ volatile("mov %%cr3,%0" : "=r"(value));
+                return value;
+            }
+
+            void write_root(uint64_t value) noexcept {
+                __asm__ volatile("mov %0,%%cr3" : : "r"(value) : "memory");
+            }
+
+            sels read_selectors() noexcept {
+                sels value{};
+                __asm__ volatile("mov %%ds,%0; mov %%es,%1; mov %%ss,%2"
+                                 : "=r"(value.ds), "=r"(value.es), "=r"(value.ss));
+                return value;
+            }
+
+            void write_selectors(sels value) noexcept {
+                __asm__ volatile("mov %0,%%ds; mov %1,%%es; mov %2,%%ss"
+                                 :
+                                 : "r"(value.ds), "r"(value.es), "r"(value.ss)
+                                 : "memory");
+            }
+        }  // namespace
+#endif
+
         bool enter(state &s) noexcept {
             if (s.active)
                 return false;
-            host_context hc{};
-            if (!host_context_enter(&hc))
+#ifdef SYLE_KERNEL
+            const uint64_t kernel_root = krnl::mem::pgt::root();
+            if (!kernel_root || (kernel_root & UINT64_C(0xfff)))
                 return false;
-            s.caller_cr3 = hc.caller_root;
-            s.krnl_cr3 = hc.kernel_root;
-            s.saved_sels = {hc.selectors.ds, hc.selectors.es, hc.selectors.ss};
+
+            const uint64_t caller_root = read_root();
+            const sels selectors = read_selectors();
+            if (!caller_root || (caller_root & UINT64_C(0xfff)) ||
+                (selectors.ss != 0u && selectors.ss != 0x10u))
+                return false;
+
+            s.caller_cr3 = caller_root;
+            s.krnl_cr3 = kernel_root;
+            s.saved_sels = selectors;
+            if (caller_root != kernel_root)
+                write_root(kernel_root);
+            write_selectors({0x10u, 0x10u, 0x10u});
             s.active = true;
             return true;
+#else
+            return false;
+#endif
         }
 
         bool leave(state &s) noexcept {
             if (!s.active)
                 return false;
-            host_context hc{};
-            hc.caller_root = s.caller_cr3;
-            hc.kernel_root = s.krnl_cr3;
-            hc.selectors = {s.saved_sels.ds, s.saved_sels.es, s.saved_sels.ss};
-            hc.entered = true;
-            if (!host_context_leave(&hc))
+#ifdef SYLE_KERNEL
+            if (read_root() != s.krnl_cr3)
                 return false;
+            const sels selectors = read_selectors();
+            if (selectors.ds != 0x10u || selectors.es != 0x10u || selectors.ss != 0x10u)
+                return false;
+
+            write_selectors(s.saved_sels);
+            if (s.caller_cr3 != s.krnl_cr3)
+                write_root(s.caller_cr3);
             s.active = false;
             return true;
+#else
+            return false;
+#endif
         }
 
     }  // namespace ctx
@@ -252,6 +353,20 @@ namespace krnl::cpu {
         bool reg(uint8_t vec, stub_fn fn) noexcept {
             if (vec < 32u || !fn)
                 return false;
+#ifdef SYLE_KERNEL
+            if (!g_cpu.bsp_apic) {
+                const uint64_t base = apic_base();
+                const bool enabled = (base & (UINT64_C(1) << 11u)) != 0u;
+                const bool x2 = enabled && ((base & (UINT64_C(1) << 10u)) != 0u);
+                if (enabled) {
+                    const apic local = bind_apic(base & UINT64_C(0x000ffffffffff000), x2);
+                    if (local)
+                        g_cpu.bsp_apic = local;
+                }
+            }
+            if (!g_cpu.bsp_apic)
+                return false;
+#endif
             g_cpu.vectors[vec] = fn;
             exceptions_set_irq(vec, fn);
             return true;
@@ -292,21 +407,25 @@ namespace krnl::cpu {
             return expected;
         }
 
-        uint64_t now_ns() noexcept {
+        uint64_t origin() noexcept {
+            uint64_t orig = __atomic_load_n(&g_cpu.tsc_origin, __ATOMIC_ACQUIRE);
+            if (orig != 0u)
+                return orig;
             const uint64_t now = tsc();
-            uint64_t origin = __atomic_load_n(&g_cpu.tsc_origin, __ATOMIC_ACQUIRE);
-            if (origin == 0u) {
-                const uint64_t seed = now ? now : 1u;
-                uint64_t expected = 0u;
-                if (__atomic_compare_exchange_n(&g_cpu.tsc_origin, &expected, seed, false,
-                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                    origin = seed;
-                else
-                    origin = expected;
-            }
+            const uint64_t seed = now ? now : 1u;
+            uint64_t expected = 0u;
+            if (__atomic_compare_exchange_n(&g_cpu.tsc_origin, &expected, seed, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return seed;
+            return expected;
+        }
+
+        uint64_t now_ns() noexcept {
             const uint64_t khz = tsc_khz();
-            const uint64_t delta = (now >= origin) ? (now - origin) : 0u;
-            return static_cast<uint64_t>((static_cast<unsigned __int128>(delta) * 1000000u) / khz);
+            const uint64_t now = tsc();
+            const uint64_t orig = origin();
+            const uint64_t delta = (now >= orig) ? (now - orig) : 0u;
+            return tsc_to_ns(delta, khz);
         }
 
     }  // namespace tmr

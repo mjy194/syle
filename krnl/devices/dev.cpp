@@ -4,15 +4,8 @@
 #include "../devices/platform_policy.h"
 
 #include "../../include/syle/host_block.h"
-#include "../../include/syle/host_console.h"
 #include "../../include/syle/host_i8042.h"
 #include "../../include/syle/host_pointer.h"
-
-#ifndef SYLE_DEV_STANDALONE_TEST
-extern "C" {
-int host_console_recv(void);
-}
-#endif
 
 namespace krnl::dev {
 
@@ -123,21 +116,35 @@ namespace krnl::dev {
 
     }  // namespace
 
+    namespace fb {
+        void register_info(const info &fb_in) noexcept {
+            if (!fb_in.valid || fb_in.width == 0u || fb_in.height == 0u || fb_in.stride < fb_in.width) {
+                g_fb = {};
+                return;
+            }
+            g_fb = fb_in;
+            if (!g_fb.va)
+                g_fb.va = krnl::mem::pgt::fb();
+            g_fb.valid = true;
+        }
+    }  // namespace fb
+
     // Internal boot registration hook for framebuffer metadata.
     void register_fb(const syle_framebuffer &raw, krnl::ptr<std::byte> va) noexcept {
         if (!raw.valid || raw.format > 1u || raw.width == 0u || raw.height == 0u || raw.stride < raw.width) {
             g_fb = {};
             return;
         }
-        g_fb = {};
-        g_fb.va = va ? va : krnl::mem::pgt::fb();
-        g_fb.pa = raw.base;
-        g_fb.size = raw.size;
-        g_fb.width = raw.width;
-        g_fb.height = raw.height;
-        g_fb.stride = raw.stride;
-        g_fb.format = (raw.format == 1u) ? fb::fmt::bgrx8 : fb::fmt::rgbx8;
-        g_fb.valid = true;
+        fb::info next{};
+        next.va = va ? va : krnl::mem::pgt::fb();
+        next.pa = raw.base;
+        next.size = raw.size;
+        next.width = raw.width;
+        next.height = raw.height;
+        next.stride = raw.stride;
+        next.format = (raw.format == 1u) ? fb::fmt::bgrx8 : fb::fmt::rgbx8;
+        next.valid = true;
+        fb::register_info(next);
     }
 
     namespace chr {
@@ -154,19 +161,19 @@ namespace krnl::dev {
 
         int getc() noexcept {
 #if !defined(SYLE_DEV_STANDALONE_TEST) && defined(SYLE_HOST_UART_INPUT)
-            return host_console_recv();
+            return krnl::diag::log::uart_getc();
 #elif defined(SYLE_KERNEL)
             uint8_t lsr = 0xffu;
             __asm__ volatile("inb %1,%0" : "=a"(lsr) : "Nd"(static_cast<uint16_t>(0x3fdu)));
             if (lsr == 0xffu)
-                return SYLE_HOST_CONSOLE_UNAVAILABLE;
+                return kUnavailable;
             if ((lsr & 0x01u) == 0u)
-                return SYLE_HOST_CONSOLE_EMPTY;
+                return kEmpty;
             uint8_t b = 0u;
             __asm__ volatile("inb %1,%0" : "=a"(b) : "Nd"(static_cast<uint16_t>(0x3f8u)));
             return static_cast<int>(b);
 #else
-            return SYLE_HOST_CONSOLE_UNAVAILABLE;
+            return kUnavailable;
 #endif
         }
 
@@ -573,3 +580,31 @@ namespace krnl::dev {
     }  // namespace pci
 
 }  // namespace krnl::dev
+
+extern "C" {
+#include "mem_bridge.h"
+
+uint64_t krnl_dev_alloc_page(void) {
+    return krnl::mem::alloc().pa.val;
+}
+
+uint64_t krnl_dev_alloc_page_below(uint64_t limit) {
+    return krnl::mem::alloc_below(limit).pa.val;
+}
+
+int krnl_dev_free_page(uint64_t pa) {
+    return krnl::mem::free(krnl::mem::hpa{pa}) ? 1 : 0;
+}
+
+void *krnl_dev_phys_to_virt(uint64_t pa) {
+    return krnl::mem::view(krnl::mem::hpa{pa}).get();
+}
+
+void *krnl_dev_map_mmio(uint64_t pa, size_t size) {
+    return krnl::mem::pgt::mmio(pa, size, krnl::mem::pgt::cache::uc).get();
+}
+
+int krnl_dev_page_rw_wb(uint64_t pa) {
+    return krnl::mem::pgt::is_wb(krnl::mem::hpa{pa}) ? 1 : 0;
+}
+}

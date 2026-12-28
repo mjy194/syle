@@ -1,20 +1,14 @@
-#include "../../hvpp/mach/umach.hpp"
-#include <hv/hv.hpp>
 #include "../../include/krnl/mem.hpp"
+#include "../../include/krnl/dev.hpp"
 #include "../../include/krnl/diag.hpp"
-#include "../acpi/acpi.hpp"
-#include "../devices/internal.hpp"
 
 extern "C" {
 #include <stdbool.h>
 #include "../../include/syle/boot.h"
 #include "../../include/syle/boot_validate.h"
-#include "../../include/syle/hv.h"
 #include "../arch/x86_64/exceptions.h"
 
 #include "../user/ring3.hpp"
-#include "../mem/memory.h"
-#include "../paging/paging.h"
 #include "../devices/platform_policy.h"
 #ifdef SMP_TEST
 #include "../tests/smp.h"
@@ -25,6 +19,9 @@ extern "C" {
 bool simple_guest_bind(const void *, size_t);
 bool simple_guest_succeeded(void);
 #endif
+bool krnl_acpi_init(const struct syle_boot_info *);
+bool syle_mach_install(const struct syle_runtime_profile *);
+void syle_platform_probe(void);
 void firmware_early_storage(void);
 bool firmware_disk_bind(const void*,size_t);
 bool firmware_display_bind(const struct syle_framebuffer*);
@@ -44,8 +41,19 @@ extern char __rodata_start[];
 #endif
 
 #ifdef SYLE_EARLY_STORAGE_LOG
-extern "C" {
-#include "firmware_crash_log.inc"
+extern "C" void firmware_crash_log_bind(const struct syle_boot_info *boot);
+#endif
+
+#ifdef VMX_ROOT_TEST
+extern "C" bool syle_vmx_probe_alloc_page(bool below_4g, uint64_t *pa_out, void **va_out) {
+    const auto p = below_4g ? krnl::mem::alloc_below(krnl::mem::kLowDirectLimit) : krnl::mem::alloc();
+    if (!p) return false;
+    *pa_out = p.pa.val;
+    *va_out = p.va.get();
+    return true;
+}
+extern "C" bool syle_vmx_probe_free_page(uint64_t pa) {
+    return krnl::mem::free(krnl::mem::hpa{pa});
 }
 #endif
 
@@ -66,7 +74,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("BOOT.NO_RECLAIM (firmware reservations retained)\n");
     log_text("STAGE0.POST_EBS\n");
     log_text("IDT+IST READY\n");
-    if (!pmm_init(boot)) panic("INVALID PHYSICAL MEMORY MAP");
+    if (!krnl::mem::init(boot)) panic("INVALID PHYSICAL MEMORY MAP");
 #ifdef SYLE_FIRMWARE_MANAGED
     if (!boot->mode && !second_reserved(*boot)) panic("INVALID RUNTIME PROFILE OR DISK RESERVATION");
 #endif
@@ -75,9 +83,25 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     if (!probe || !krnl::mem::free(probe))
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     if (krnl::mem::free(probe)) panic("PMM DOUBLE FREE SELFTEST FAILED");
-    paging_init(boot);
-    krnl::dev::register_fb(boot->framebuffer, krnl::mem::pgt::fb());
-    (void)krnl::acpi::init(*boot);
+    krnl::mem::pgt::init(boot);
+    {
+        krnl::dev::fb::info fb_info{};
+        if (boot->framebuffer.valid && boot->framebuffer.format <= 1u &&
+            boot->framebuffer.width != 0u && boot->framebuffer.height != 0u &&
+            boot->framebuffer.stride >= boot->framebuffer.width) {
+            fb_info.va = krnl::mem::pgt::fb();
+            fb_info.pa = boot->framebuffer.base;
+            fb_info.size = boot->framebuffer.size;
+            fb_info.width = boot->framebuffer.width;
+            fb_info.height = boot->framebuffer.height;
+            fb_info.stride = boot->framebuffer.stride;
+            fb_info.format = (boot->framebuffer.format == 1u) ? krnl::dev::fb::fmt::bgrx8
+                                                              : krnl::dev::fb::fmt::rgbx8;
+            fb_info.valid = true;
+        }
+        krnl::dev::fb::register_info(fb_info);
+    }
+    (void)krnl_acpi_init(boot);
 #ifdef SYLE_FIRMWARE_MANAGED
     if (!boot->mode && boot->runtime.slots > 1) {
         second.seed = reinterpret_cast<const uint8_t *>(krnl::mem::view(boot->second_disk.base).get());
@@ -93,7 +117,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     }
 #endif
 #ifdef SYLE_EARLY_STORAGE_LOG
-    crash_boot=boot;
+    firmware_crash_log_bind(boot);
 #endif
     if (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE)
         firmware_early_storage();
@@ -115,7 +139,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text(" stride=");log_hex(mapped_fb.stride);
     if (boot->uart_present) krnl::diag::log::set_sink(krnl::diag::log::sink::chr);
 #endif
-    if(!syle::mach::install(boot->runtime))panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
+    if(!syle_mach_install(&boot->runtime))panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
     ring3_start(boot);
     }
 #else
@@ -143,7 +167,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
                            (size_t)boot->user_image.size)) {
         log_text("SIMPLE_GUEST.IMAGE_REJECTED no_vmx_attempt\n");
     } else {
-        syle::hv::probe_platform();
+        syle_platform_probe();
     }
     bool completed = simple_guest_succeeded();
     log_text(completed ? "SIMPLE_GUEST.PROTOTYPE_PASS\n" :
@@ -155,29 +179,30 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     for (;;) __asm__ volatile("cli; hlt");
 #endif
 #ifdef NESTED_WT_PLATFORM_TEST
-    if(cache_registered_platform_type(boot,4))syle::hv::probe_platform();
+    if(cache_registered_platform_type(boot,4))syle_platform_probe();
     else log_text("NESTED.WT_PLATFORM_BLOCKED no_transition\n");
 #elif defined(NESTED_UC_PLATFORM_TEST)
-    if(cache_registered_platform(boot))syle::hv::probe_platform();
+    if(cache_registered_platform(boot))syle_platform_probe();
     else log_text("NESTED.UC_PLATFORM_BLOCKED no_transition\n");
 #elif defined(CACHE_UC_TEST)
     cache_uc_probe(boot);
 #elif defined(SMP_TEST)
     smp_probe(boot);
 #else
-    syle::hv::probe_platform();
+    syle_platform_probe();
 #endif
     /* Verify that high frames are actually writable through the new mapping,
      * not merely counted by the allocator. No requirement on small machines. */
-    uint64_t high = pmm_alloc_page_above(UINT64_C(0x100000000));
+    auto high = krnl::mem::alloc_above(UINT64_C(0x100000000));
     if (high) {
-        auto *v=reinterpret_cast<volatile uint64_t *>(krnl::mem::view(krnl::mem::hpa{high}).get());
-        for (unsigned i=0;i<512;++i) v[i]=high^i^UINT64_C(0x5a6bd38ef091c247);
+        auto *v=reinterpret_cast<volatile uint64_t *>(high.va.get());
+        for (unsigned i=0;i<512;++i) v[i]=high.pa.val^i^UINT64_C(0x5a6bd38ef091c247);
         for (unsigned i=0;i<512;++i)
-            if (v[i]!=(high^i^UINT64_C(0x5a6bd38ef091c247))) panic("HIGH RAM SELFTEST FAILED");
+            if (v[i]!=(high.pa.val^i^UINT64_C(0x5a6bd38ef091c247))) panic("HIGH RAM SELFTEST FAILED");
         for (unsigned i=0;i<512;++i) v[i]=0;
-        if (!krnl::mem::free(krnl::mem::hpa{high})) panic("HIGH RAM FREE FAILED");
-        log_text("PMM.HIGH_WRITE_READ_FREE_PASS physical=");log_hex(high);
+        const uint64_t high_pa = high.pa.val;
+        if (!krnl::mem::free(high)) panic("HIGH RAM FREE FAILED");
+        log_text("PMM.HIGH_WRITE_READ_FREE_PASS physical=");log_hex(high_pa);
     } else log_text("PMM.NO_FREE_HIGH_RAM\n");
     const auto stats = krnl::mem::info();
     log_text("PMM.ADDRESS_LIMIT=");log_hex(stats.limit);

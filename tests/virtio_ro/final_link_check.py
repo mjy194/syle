@@ -39,7 +39,7 @@ for obj in objects:
         p=(build/line.strip()).resolve()
         if str(p) not in sources:sources[str(p)]=hashlib.sha256(p.read_bytes()).hexdigest()
 here=pathlib.Path(__file__).resolve().parent
-for name in ('native_compile.sh','native_candidate.c','native_candidate.h','lease_model.c','lease_model.h','pmm_authority.c','pmm_authority.h','wb_publish.c','wb_publish.h','../../krnl/mem/memory.cpp','../../krnl/mem/memory.h','../../krnl/link.ld','link_proof.cmake','../../CMakeLists.txt','../../efi/CMakeLists.txt','../../efi/tests/CMakeLists.txt','../../hv/CMakeLists.txt','../../hvpp/CMakeLists.txt'):
+for name in ('native_compile.sh','native_candidate.c','native_candidate.h','lease_model.c','lease_model.h','pmm_authority.c','pmm_authority.h','wb_publish.c','wb_publish.h','../../krnl/mem/memory.cpp','../../include/krnl/mem.hpp','../../krnl/arch/x86_64/link.ld','link_proof.cmake','../../CMakeLists.txt','../../efi/CMakeLists.txt','../../efi/tests/CMakeLists.txt','../../hv/CMakeLists.txt','../../hvpp/CMakeLists.txt'):
     p=(here/name).resolve();sources[str(p)]=hashlib.sha256(p.read_bytes()).hexdigest()
 manifest={'sources':sources,'kernel_memory_bytes':values['__kernel_end']-values['__kernel_start'],'scope':'static final-link proof only; NOT booted, no DMA integration',
           'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),

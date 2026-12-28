@@ -15,10 +15,9 @@
 #include "../cpu/internal.hpp"
 #include "../devices/internal.hpp"
 extern "C" {
-#include "../../include/syle/host_context.h"
 #include "../../include/syle/host_interrupt.h"
-#include "../../include/syle/host_memory.h"
-bool pmm_init(const struct syle_boot_info *boot);
+void krnl_diag_register_boot_fb(void (*putc_fn)(char), void (*panic_style_fn)(void), void (*rebind_base_fn)(void *));
+void console_putc(char);
 }
 
 namespace {
@@ -222,7 +221,7 @@ namespace {
         boot.memory_map_bytes = sizeof(map);
         boot.map_buffer = {boot.memory_map, sizeof(map)};
 
-        assert(pmm_init(&boot));
+        assert(krnl::mem::init(&boot));
         const auto s0 = krnl::mem::info();
         assert(s0.usable == kPmmPages && s0.free == kPmmPages && s0.used == 0u);
         assert(krnl::mem::used() == 0u && krnl::mem::limit() >= g_pmm_base + kPmmPages * 4096u);
@@ -278,6 +277,7 @@ namespace {
         };
         h.fb_putc = [](void *, char) noexcept { ++g_fb_writes; };
         // Test early GOP console_putc fallback when fb_putc is unbound.
+        krnl_diag_register_boot_fb(console_putc, nullptr, nullptr);
         g_early_console_writes = 0u;
         log::bind_sink({});
         log::set_sink(log::sink::both);
@@ -569,10 +569,6 @@ extern "C" {
         return true;
     }
 
-    void host_debug_stop(void) {
-        ++g_dbg_stops;
-    }
-
     void panic(const char *msg) {
         std::fprintf(stderr, "unexpected panic: %s\n", msg ? msg : "(null)");
         std::abort();
@@ -597,8 +593,6 @@ extern "C" {
         g_last_irq_vec = vector;
         g_last_irq_fn = handler;
     }
-    bool host_context_enter(struct host_context *) { return false; }
-    bool host_context_leave(struct host_context *) { return false; }
     volatile uint64_t *smp_cpu_vmx_fault_slot(void) { return nullptr; }
 }
 
@@ -610,6 +604,7 @@ namespace krnl::cpu {
     bool drain_worker(ap_ref, unsigned) noexcept { return false; }
     bool collect_retired(ap_ref, uint64_t) noexcept { return false; }
     bool read_ap_fault(ap_ref, ap_fault &) noexcept { return false; }
+    bool request_bsp(uint64_t, unsigned) noexcept { return false; }
     bool worker_call::reserve(ap_ref, bool (*)(void *) noexcept, void *, uint64_t) noexcept { return false; }
     void worker_call::submit() noexcept {}
     bool worker_call::join(unsigned, bool &) noexcept { return false; }

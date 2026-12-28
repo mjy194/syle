@@ -1,20 +1,16 @@
-#include "hv_host_runtime.hpp"
+#include "host_runtime.hpp"
 
 #ifdef SYLE_KERNEL
-#include "hv_host_lifetime.hpp"
-#include "../hvpp/vmm/cpu_pool.hpp"
-#include "../hvpp/hv/vmx/vmx_backend.hpp"
-#include "cpu/internal.hpp"
-#include "acpi/acpi.hpp"
-#include "../include/krnl/mem.hpp"
-extern "C" {
-#include "../include/syle/host_context.h"
-#include "devices/virtio_blk/ata_pio.h"
-#include "boot/second_disk.h"
-}
+#include "host_lifetime.hpp"
+#include "../vmm/cpu_pool.hpp"
+#include "../hv/vmx/vmx_backend.hpp"
+#include "../../include/krnl/user.hpp"
+#include "../../include/syle/hv.h"
 
 #include <cstddef>
 #include <new>
+
+extern "C" int firmware_power_menu_key(void);
 
 namespace syle::mach {
 
@@ -685,17 +681,7 @@ namespace syle::mach {
             }
 #endif
             if (!rt.index && rt.boot_store.store.sectors == 0u) {
-                if (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE) {
-                    (void)host_block_bind(&rt.boot_store);
-                } else {
-                    uint64_t ata_sectors = 0u;
-                    if (syle_ata_probe_kvm_sectors(&ata_sectors)) {
-                        const struct host_block_policy ata_pol = {
-                            HOST_BLOCK_ATA, HOST_BLOCK_WHOLE, 0x28u, 0u, ata_sectors, 0u, 0u, 0u, 0u, true,
-                        };
-                        (void)host_block_bind_selected(&rt.boot_store, &ata_pol);
-                    }
-                }
+                (void)host_block_bind_or_probe_ata(&rt.boot_store);
             }
             bool virtio_ready = false;
             if (rt.boot_store.store.sectors > 0u && rt.boot_store.store.read && rt.boot_store.store.write &&
@@ -796,7 +782,7 @@ namespace syle::mach {
 
             (void)detail_rt::krnl_host_now_ns(nullptr);
             const vm_host_ops vm_ops{
-                .clock = {nullptr, detail_rt::krnl_clock_sample, g_host.tsc_origin, g_host.tsc_khz, true},
+                .clock = {nullptr, detail_rt::krnl_clock_sample, krnl::cpu::tmr::origin(), krnl::cpu::tmr::tsc_khz(), true},
                 .guest_mem = {&rt, detail_rt::krnl_guest_gva_read, detail_rt::krnl_guest_gva_write,
                               detail_rt::krnl_guest_gva_prepare_write},
             };
@@ -933,15 +919,15 @@ namespace syle::mach {
 
 #ifdef SYLE_KERNEL
         struct host_ctx_guard {
-                struct host_context saved{};
+                krnl::cpu::ctx::state saved{};
                 bool active{false};
 
                 host_ctx_guard() noexcept {
-                    active = host_context_enter(&saved);
+                    active = krnl::cpu::ctx::enter(saved);
                 }
 
                 ~host_ctx_guard() noexcept {
-                    if (active && !host_context_leave(&saved))
+                    if (active && !krnl::cpu::ctx::leave(saved))
                         __builtin_trap();
                 }
 
@@ -1083,10 +1069,10 @@ namespace syle::mach {
                             if (!rt.manager->cpu(id))
                                 continue;
                             if (id >= 1u) {
-                                if (base + id > g_host.host_ap_count || (base + id - 1u) >= HOST_AP_LIMIT)
+                                if (base + id >= online_par || (base + id - 1u) >= HOST_AP_LIMIT)
                                     continue;
                                 const auto &slot = g_host.aps[base + id - 1u];
-                                if (!krnl::cpu::ap_online(slot.handle) ||
+                                if (!krnl::cpu::at(base + id).on() ||
                                     __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
                                     continue;
                             }
@@ -1351,13 +1337,14 @@ namespace syle::mach {
                 const uint64_t step_t0 = detail_rt::krnl_host_now_ns(nullptr);
                 if (rt.perf.window_start_ns == 0u)
                     rt.perf.window_start_ns = step_t0;
-                const uint32_t target_pcpu = (detail_rt::affinity[rt.index] + chosen) % detail_rt::krnl_pcpu_count(nullptr);
+                const uint32_t online_now = detail_rt::krnl_pcpu_count(nullptr);
+                const uint32_t target_pcpu = (detail_rt::affinity[rt.index] + chosen) % online_now;
                 if (target_pcpu != self_pcpu) {
-                    if (target_pcpu == 0u || target_pcpu > g_host.host_ap_count || (target_pcpu - 1u) >= HOST_AP_LIMIT) {
+                    if (target_pcpu == 0u || target_pcpu >= online_now || (target_pcpu - 1u) >= HOST_AP_LIMIT) {
                         act = exit_act::fault;
                     } else {
                         auto &slot = g_host.aps[target_pcpu - 1u];
-                        if (!krnl::cpu::ap_online(slot.handle) ||
+                        if (!krnl::cpu::at(target_pcpu).on() ||
                             __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
                             act = exit_act::fault;
                         } else {
@@ -1601,7 +1588,7 @@ namespace syle::mach {
                         log_text(" pt_stopped=");
                         log_hex(rt.pt_stopped_count);
                         log_text(" dma=");
-                        log_hex(host_dma_active());
+                        log_hex(krnl::mem::dma::active());
                         log_text("\n");
                         return 1;
                     }
@@ -1718,11 +1705,7 @@ namespace syle::mach {
 #ifdef SYLE_KERNEL
         struct session_ops {
             bool online(unsigned id) const noexcept {
-                if (id) {
-                    const auto &slot = g_host.aps[id - 1u];
-                    return krnl::cpu::ap_online(slot.handle);
-                }
-                return id == 0u;
+                return id < detail_rt::krnl_pcpu_count(nullptr) && krnl::cpu::at(id).on();
             }
 
             bool active(unsigned id) const noexcept {
@@ -1813,7 +1796,7 @@ namespace syle::mach {
                 if (plan.count > 1) ++self.shared;
                 for (unsigned w = 0; w < plan.count; ++w) {
                     const unsigned wave = plan.wave[w];
-                    krnl::cpu::worker_call jobs[cpu_pool::slots]{};
+                    uint32_t job_cores[cpu_pool::slots]{};
                     unsigned submitted = 0, local = cpu_pool::slots;
                     bool joined = true;
                     for (unsigned i = 0; i < cpu_pool::slots; ++i) {
@@ -1824,19 +1807,20 @@ namespace syle::mach {
                         if (!base) { local = i; continue; }
                         auto &ap = g_host.aps[base - 1u];
                         if (!__atomic_load_n(&ap.vmx_ready, __ATOMIC_ACQUIRE) ||
-                            !jobs[i].reserve(ap.handle, step, steps[i])) {
+                            krnl::cpu::at(base).disp(step, steps[i]) != krnl::cpu::call_sts::ok) {
                             joined = false;
                             break;
                         }
-                        jobs[i].submit();
+                        job_cores[i] = base;
                         submitted |= 1u << i;
                     }
                     if (local < cpu_pool::slots && joined) (void)step(steps[local]);
                     for (unsigned i = 0; i < cpu_pool::slots; ++i) {
                         if (!(submitted & (1u << i))) continue;
                         bool result{};
-                        if (jobs[i].join(20000000u, result)) jobs[i].release();
-                        else joined = false;
+                        const auto st = krnl::cpu::at(job_cores[i]).join(result, 20000000u);
+                        if (st != krnl::cpu::call_sts::ok && st != krnl::cpu::call_sts::fault)
+                            joined = false;
                     }
                     if (!joined) return false;
 #ifdef SYLE_PERF
@@ -1880,8 +1864,7 @@ namespace syle::mach {
             if (!hctx.active)
                 return 1;
             session_ops ops;
-            unsigned count = 1u;
-            count += g_host.host_ap_count;
+            const unsigned count = detail_rt::krnl_pcpu_count(nullptr);
             if (count > detail_rt::kMaxHostPcpus || executor.held) return 1;
             executor = {};
             executor.baseline = krnl::mem::used();
@@ -1983,6 +1966,21 @@ namespace syle::mach {
     bool install(const syle_runtime_profile &profile) noexcept {
         if (g_installed || !syle_runtime_profile_admitted(&profile))
             return false;
+#ifdef SYLE_KERNEL
+        krnl::cpu::set_bsp_handler(detail_rt::krnl_bsp_invept);
+        krnl::user::control_hooks user_hooks{};
+        user_hooks.enable = []() noexcept -> int64_t { return hv_enable(); };
+        user_hooks.call = [](uint64_t op, uint64_t handle, uint64_t arg) noexcept -> int64_t {
+            return hv_management_call(op, handle, arg);
+        };
+        user_hooks.on_exit = []() noexcept -> int64_t { return hv_management_exit(); };
+#ifdef SYLE_WINDOWS_GUEST
+        user_hooks.fallback_console_recv = []() noexcept -> int {
+            return hv_management_powered_off() ? firmware_power_menu_key() : SYLE_HOST_CONSOLE_EMPTY;
+        };
+#endif
+        krnl::user::set_control_hooks(user_hooks);
+#endif
         detail_rt::profile = profile;
         for (unsigned i = 0; i < profile.slots; ++i) detail_rt::widths[i] = profile.widths[i];
         for (auto &console : consoles) console.reset();
@@ -2028,78 +2026,6 @@ namespace syle::mach {
     }
 
 #ifdef SYLE_KERNEL
-    bool start_host_smp(const struct syle_boot_info *boot, const krnl::cpu::topology &topo,
-                        const char *&err_out) noexcept {
-        const auto &profile = boot->runtime;
-        if (!syle_runtime_profile_admitted(&profile)) {
-            err_out = "INVALID RUNTIME PROFILE";
-            return false;
-        }
-        uint32_t n = profile.hosts ? profile.hosts : topo.enabled_count;
-        if (n > topo.enabled_count || (profile.hosts && n > detail_rt::kMaxHostPcpus)) {
-            err_out = "INSUFFICIENT HOST CPUS";
-            return false;
-        }
-        if (profile.slots > 1) {
-            const auto limit = profile.menu == 2 ? 2u : cpu_pool::capacity;
-            if (n > limit) n = limit;
-            for (unsigned i = 0; i < profile.slots; ++i) {
-                if (profile.widths[i] > n) {
-                    err_out = "VM WIDTH EXCEEDS ONLINE CPU COUNT";
-                    return false;
-                }
-            }
-        }
-        if (n > detail_rt::kMaxHostPcpus)
-            n = detail_rt::kMaxHostPcpus;
-        g_host.host_discovered_pcpus = n;
-        __atomic_store_n(&g_host.host_online_pcpus, 1u, __ATOMIC_RELEASE);
-        g_host.host_x2apic = topo.x2apic;
-        g_host.host_apic_ids[0] = topo.bsp_id;
-        for (uint32_t i = 1u; i < n && (i - 1u) < HOST_AP_LIMIT; ++i)
-            g_host.host_apic_ids[i] = topo.ap_ids[i - 1u];
-        g_host.host_topology_ready = true;
-
-        if (n <= 1u) {
-            g_host.host_bsp_apic = krnl::cpu::bind_apic(topo.lapic_base, topo.x2apic);
-            if (!krnl::cpu::apic_init_local(g_host.host_bsp_apic)) {
-                err_out = "HOST BSP APIC INIT FAILED";
-                return false;
-            }
-            krnl::cpu::register_cores(1u, g_host.host_apic_ids, nullptr, g_host.host_bsp_apic);
-            return true;
-        }
-
-        uint32_t ap_count = n - 1u;
-        if (ap_count > HOST_AP_LIMIT)
-            ap_count = HOST_AP_LIMIT;
-        krnl::cpu::ap_ref handles[HOST_AP_LIMIT]{};
-        if (!krnl::cpu::prepare_workers(*boot, topo, krnl::cpu::wake_mode::poll, ap_count, handles,
-                                        detail_rt::krnl_bsp_invept)) {
-            err_out = "HOST PARALLEL AP PREPARE FAILED";
-            return false;
-        }
-        g_host.host_bsp_apic = krnl::cpu::bind_apic(topo.lapic_base, topo.x2apic);
-        if (!krnl::cpu::apic_init_local(g_host.host_bsp_apic)) {
-            err_out = "HOST PARALLEL BSP APIC INIT FAILED";
-            return false;
-        }
-        g_host.host_ap_count = ap_count;
-        for (uint32_t i = 0; i < ap_count; ++i) {
-            g_host.aps[i].handle = handles[i];
-            if (krnl::cpu::start_ap(handles[i], g_host.host_bsp_apic) !=
-                krnl::cpu::ap_start_result::started) {
-                err_out = "HOST PARALLEL AP START FAILED";
-                return false;
-            }
-            __atomic_store_n(&g_host.host_online_pcpus, i + 2u, __ATOMIC_RELEASE);
-        }
-        krnl::cpu::register_cores(n, g_host.host_apic_ids, handles, g_host.host_bsp_apic);
-        return true;
-    }
-#endif
-
-#ifdef SYLE_KERNEL
     bool bind_firmware_disk(const void *p, size_t n) noexcept {
         if (g_rt.disk_bound || !p || n != 64u * 1024u * 1024u)
             return false;
@@ -2132,39 +2058,8 @@ namespace syle::mach {
 }  // namespace syle::mach
 
 #ifdef SYLE_KERNEL
-struct syle_boot_info;
-
-namespace {
-    const char *g_firmware_host_start_err = "HOST PARALLEL START FAILED";
-}  // namespace
-
-extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot) {
-    if (!boot || boot->memory_map_bytes == 0u) {
-        g_firmware_host_start_err = "HOST PARALLEL BOOT INFO INVALID";
-        return false;
-    }
-    (void)krnl::acpi::init(*boot);
-    if (!syle_runtime_profile_admitted(&boot->runtime)) {
-        g_firmware_host_start_err = "INVALID RUNTIME PROFILE";
-        return false;
-    }
-    if (boot->runtime.hosts == 1) return true;
-    if (!krnl::acpi::ready()) {
-        g_firmware_host_start_err = "HOST PARALLEL ACPI RSDP MISSING";
-        return false;
-    }
-    krnl::cpu::topology topo{};
-    if (krnl::cpu::discover_topology(*boot, topo) != krnl::cpu::topology_result::ok || topo.enabled_count == 0u) {
-        g_firmware_host_start_err = "HOST PARALLEL ACPI TOPOLOGY INVALID";
-        return false;
-    }
-    if (!syle::mach::start_host_smp(boot, topo, g_firmware_host_start_err))
-        return false;
-    return true;
-}
-
-extern "C" const char *firmware_managed_host_error(void) {
-    return g_firmware_host_start_err;
+extern "C" bool syle_mach_install(const struct syle_runtime_profile *profile) {
+    return profile && syle::mach::install(*profile);
 }
 
 extern "C" bool firmware_disk_bind(const void *p, size_t n) {
@@ -2180,19 +2075,18 @@ extern "C" void firmware_early_storage(void) {
 }
 
 extern "C" int firmware_power_menu_key(void) {
-    const uint8_t st = host_i8042_status();
-    if ((st & 0x01u) == 0u || (st & 0x20u) != 0u)
+    krnl::dev::inp::key_evt evt{};
+    if (!krnl::dev::inp::poll_key(evt) || evt.ext || evt.released)
         return SYLE_HOST_CONSOLE_EMPTY;
-    const uint8_t sc = host_i8042_read_data();
-    if (sc == 0x02u)
+    if (evt.code == 0x02u)
         return '1';
-    if (sc == 0x03u)
+    if (evt.code == 0x03u)
         return '2';
-    if (sc == 0x04u)
+    if (evt.code == 0x04u)
         return '3';
-    if (sc == 0x1cu)
+    if (evt.code == 0x1cu)
         return '\r';
-    if (sc == 0x01u)
+    if (evt.code == 0x01u)
         return 27;
     return SYLE_HOST_CONSOLE_EMPTY;
 }

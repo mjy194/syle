@@ -17,8 +17,6 @@ void panic(const char *) { std::abort(); }
 void log_text(const char *) {}
 void log_hex(uint64_t) {}
 
-extern "C" uint64_t pmm_alloc_page_between(uint64_t min, uint64_t limit);
-
 int main() {
     constexpr uint64_t low_bytes = 16 * PAGE;
     void *pool = mmap(nullptr, low_bytes, PROT_READ | PROT_WRITE,
@@ -39,12 +37,10 @@ int main() {
     boot.memory_map = reinterpret_cast<uintptr_t>(map);
     boot.memory_map_bytes = sizeof(map);
     boot.map_buffer = {boot.memory_map, sizeof(map)};
-    assert(pmm_init(&boot) && krnl::mem::info().free == 19);
+    assert(krnl::mem::init(&boot) && krnl::mem::info().free == 19);
 
     auto alloc_range = [](uint64_t lo, uint64_t hi) noexcept -> krnl::mem::page {
-        const uint64_t pa = pmm_alloc_page_between(lo, hi);
-        if (!pa) return {};
-        return {krnl::mem::hpa{pa}, krnl::mem::view(krnl::mem::hpa{pa})};
+        return krnl::mem::alloc_between(lo, hi);
     };
 
     for (unsigned i = 0; i < 64; ++i) {

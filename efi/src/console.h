@@ -1,6 +1,8 @@
 #ifndef STAGE0_CONSOLE_H
 #define STAGE0_CONSOLE_H
+#ifndef SYLE_KERNEL
 #include <efi.h>
+#endif
 #include "../../include/syle/boot.h"
 void console_snapshot(struct syle_framebuffer *out);
 

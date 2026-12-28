@@ -16,14 +16,18 @@ void paging_test_flush(void) { ++flushes; }
 uint64_t paging_test_cr3(void) { return observed_cr3; }
 uint64_t paging_test_cr4(void) { return observed_cr4; }
 uint64_t paging_test_pat(void) { return observed_pat; }
-uint64_t pmm_address_limit(void) { return UINT64_C(1)<<47; }
-uint64_t pmm_alloc_page_below(uint64_t limit) {
-    assert(allocated<sizeof(allocations)/sizeof(allocations[0]));
-    void *p=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
-    assert(p!=MAP_FAILED && (uintptr_t)p<limit);
-    allocations[allocated++]=p;return (uintptr_t)p;
+namespace krnl::mem {
+    uint64_t limit() noexcept { return UINT64_C(1) << 47; }
+    page alloc_below(uint64_t lim) noexcept {
+        assert(allocated < sizeof(allocations) / sizeof(allocations[0]));
+        void *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        assert(p != MAP_FAILED && reinterpret_cast<uintptr_t>(p) < lim);
+        allocations[allocated++] = p;
+        const auto pa = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+        return {hpa{pa}, krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(p))};
+    }
+    page alloc() noexcept { return alloc_below(limit()); }
 }
-uint64_t pmm_alloc_page(void) { return pmm_alloc_page_below(pmm_address_limit()); }
 void panic(const char *s) { fprintf(stderr,"panic: %s\n",s);abort(); }
 void log_text(const char *s) { (void)s; }
 void log_hex(uint64_t n) { (void)n; }
@@ -34,19 +38,19 @@ static void reset(void) {
 }
 static void expect(uint64_t physical,int result) {
     ++checks;
-    if(paging_page_rw_wb(physical)!=result) {
+    if(static_cast<int>(krnl::mem::pgt::is_wb(krnl::mem::hpa{physical}))!=result) {
         fprintf(stderr,"check %u: frame=%#llx expected=%d\n",checks,
                 (unsigned long long)physical,result);abort();
     }
 }
-static uint64_t va(uint64_t physical) { return (uintptr_t)paging_phys_to_virt(physical); }
+static uint64_t va(uint64_t physical) { return krnl::mem::direct_map_va(physical, krnl::mem::limit()); }
 static void split_composition(unsigned shift,uint64_t base) {
     reset();
     uint64_t target=base+8192,neighbor=target+4096;
     *entry(va(base),1,shift)=base|NX|131;
     expect(target,1);expect(neighbor,1);
     unsigned before=tables;
-    assert(paging_seal_code_page(target));
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{target}));
     assert(flushes==1 && tables==before+(shift-12)/9);
     expect(target,0);expect(neighbor,1);
     /* The second 2 MiB subrange stays huge when splitting a 1 GiB leaf. */
@@ -55,7 +59,7 @@ static void split_composition(unsigned shift,uint64_t base) {
     assert((*leaf(va(neighbor),0)&(NX|7))==(NX|3));
     /* A second seal remains one-way and does not allocate another table. */
     before=tables;
-    assert(paging_seal_code_page(target));
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{target}));
     assert(flushes==2 && tables==before);
     expect(target,0);expect(neighbor,1);
 }
@@ -118,7 +122,7 @@ static void pat_split(unsigned shift) {
     uint64_t base=UINT64_C(0x140000000),p=base+8192;
     *entry(va(base),1,shift)=base|NX|4096|131;
     expect(p,0);expect(p+4096,0);
-    assert(paging_seal_code_page(p));
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{p}));
     expect(p,0);expect(p+4096,0);
     assert((*leaf(va(p),0)&(NX|128|7))==(NX|128|1));
     assert((*leaf(va(p+4096),0)&(NX|128|7))==(NX|128|3));
@@ -132,7 +136,7 @@ static void rejected_split(unsigned shift,uint64_t flags) {
     if(flags&4)
         for(int level=39;level>(int)shift;level-=9)*entry(va(base),0,level)|=4;
     expect(p,0);expect(p+4096,0);
-    assert(paging_seal_code_page(p));assert(flushes==1);
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{p}));assert(flushes==1);
     expect(p,0);expect(p+4096,0);
 }
 static void small_alias_composition(void) {
@@ -143,7 +147,7 @@ static void small_alias_composition(void) {
     *leaf(p+4096,1)=(p+4096)|3|NX;
     expect(p,1);expect(p+4096,1);
     unsigned before=tables;
-    assert(paging_seal_code_page(p));assert(tables==before&&flushes==1);
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{p}));assert(tables==before&&flushes==1);
     expect(p,0);expect(p+4096,1);
     assert((*leaf(alias,0)&(ADDR|3))==(p|1));
 }

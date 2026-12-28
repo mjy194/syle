@@ -32,6 +32,12 @@ namespace krnl::diag {
         void set_sink(sink mode) noexcept;
         [[nodiscard]] sink get_sink() noexcept;
         void bind_sink(const hooks &h) noexcept;
+        void rebind_fb(void *va) noexcept;
+        void fb_panic_style() noexcept;
+        void serial_probe() noexcept;
+        void set_uart_present(bool present) noexcept;
+        void serial_drain_mode() noexcept;
+        [[nodiscard]] int uart_getc() noexcept;
 
         void write(const char *buf, size_t len) noexcept;
         void text(const char *s) noexcept;
@@ -52,12 +58,15 @@ namespace krnl::diag {
 
     // Interactive / fatal debug break with optional inspection context.
     namespace dbg {
+        using cmd_fn = bool (*)(const char *cmd) noexcept;
+
         struct ctx final {
             void (*inspect)(void *user) noexcept {};
             bool (*read_mem)(void *user, uint64_t addr, uint64_t &val) noexcept {};
             void *user{};
         };
 
+        void set_cmd_handler(cmd_fn fn) noexcept;
         void stop(const char *reason, const ctx *c = nullptr) noexcept;
     }  // namespace dbg
 

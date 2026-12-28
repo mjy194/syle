@@ -1,9 +1,19 @@
 #pragma once
 
 #include <cstddef>
-#include <hv/hv_types.hpp>
+#include <cstdint>
 
 namespace krnl::pci {
+    enum class status : uint8_t {
+        ok = 0,
+        invalid_arg,
+        invalid_state,
+        unsupported,
+        busy,
+        no_memory,
+        hw_fault,
+    };
+
     struct iommu_ops {
         void *ctx{};
         bool (*map_dma)(void *ctx, uint16_t bdf, uint64_t gpa, uint64_t hpa, uint64_t size,
@@ -25,9 +35,9 @@ namespace krnl::pci {
             ~dma_mappings() noexcept { if (bound()) __builtin_trap(); }
             dma_mappings(const dma_mappings &) = delete;
             dma_mappings &operator=(const dma_mappings &) = delete;
-            [[nodiscard]] syle::hv_status bind(const iommu_ops &, uint64_t gpa, uint64_t hpa,
-                                               uint64_t size, unsigned perms) noexcept;
-            [[nodiscard]] syle::hv_status unbind(uint64_t gpa, uint64_t size) noexcept;
+            [[nodiscard]] status bind(const iommu_ops &, uint64_t gpa, uint64_t hpa,
+                                      uint64_t size, unsigned perms) noexcept;
+            [[nodiscard]] status unbind(uint64_t gpa, uint64_t size) noexcept;
             [[nodiscard]] bool drain() noexcept;
             [[nodiscard]] size_t count() const noexcept { return _count; }
             [[nodiscard]] size_t mapped_count() const noexcept;

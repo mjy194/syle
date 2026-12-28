@@ -1,6 +1,5 @@
 #include "host_block_policy.h"
-#include "../mem/memory.h"
-#include "../../include/syle/host_memory.h"
+#include "mem_bridge.h"
 #include "../../include/syle/host_log.h"
 #include "virtio_blk/ata_pio.h"
 #include "virtio_blk/xhci_bot.h"
@@ -48,7 +47,7 @@ static bool overlay_read(void *ctx,uint64_t lba,uint8_t out[512]){
  const struct overlay_slot *slot=overlay_lookup(lba);
  const unsigned at=(unsigned)(lba&7u);
  if(!(slot->present&(1u<<at)))return overlay.raw.read(overlay.raw.ctx,lba,out);
- const uint8_t *page=paging_phys_to_virt(slot->pa);
+ const uint8_t *page=krnl_dev_phys_to_virt(slot->pa);
  if(!page)return false;
  sector_copy(out,page+512u*at);return true;
 }
@@ -58,13 +57,13 @@ static bool overlay_write(void *ctx,uint64_t lba,const uint8_t in[512]){
  const unsigned at=(unsigned)(lba&7u);
  if(!slot->pa){
   if(overlay.pages==OVERLAY_PAGES)return false;
-  const uint64_t pa=pmm_alloc_page();
+  const uint64_t pa=krnl_dev_alloc_page();
   if(!pa)return false;
   slot->pa=pa;
   slot->key=(lba>>3)+1u;
   ++overlay.pages;
  }
- uint8_t *page=paging_phys_to_virt(slot->pa);
+ uint8_t *page=krnl_dev_phys_to_virt(slot->pa);
  if(!page)return false;
  sector_copy(page+512u*at,in);
  slot->present|=(uint8_t)(1u<<at);return true;
@@ -83,7 +82,7 @@ static bool close_selected(void){
  for(unsigned i=0;i<OVERLAY_SLOTS;i++){
   struct overlay_slot *slot=&overlay.slots[i];
   if(slot->pa){
-   if(!pmm_free_page(slot->pa))return false;
+   if(!krnl_dev_free_page(slot->pa))return false;
    *slot=(struct overlay_slot){0};
    --overlay.pages;
   }
@@ -126,6 +125,16 @@ bool host_block_bind(struct host_block_binding *binding){
   SYLE_PLATFORM_BLOCK_GPT_LO,SYLE_PLATFORM_BLOCK_GPT_HI,SYLE_PLATFORM_BLOCK_PERSIST
  };
  return host_block_bind_selected(binding,&policy);
+}
+bool host_block_bind_or_probe_ata(struct host_block_binding *binding){
+ if(SYLE_PLATFORM_BLOCK_TRANSPORT!=HOST_BLOCK_NONE)
+  return host_block_bind(binding);
+ uint64_t ata_sectors=0u;
+ if(!syle_ata_probe_kvm_sectors(&ata_sectors))return false;
+ const struct host_block_policy ata_pol={
+  HOST_BLOCK_ATA,HOST_BLOCK_WHOLE,0x28u,0u,ata_sectors,0u,0u,0u,0u,true,
+ };
+ return host_block_bind_selected(binding,&ata_pol);
 }
 bool host_block_take(struct host_block_binding *destination,struct host_block_binding *source){
  if(!destination||!source||destination==source||

@@ -36,24 +36,24 @@ namespace krnl::mem {
         ptr<> mmio(uint64_t, size_t, cache) noexcept {
             __builtin_trap();
         }
+
+        bool ap_start_attempted() noexcept {
+            return attempted;
+        }
+
+        void note_ap_start() noexcept {
+            assert(sealed && !attempted);
+            attempted = true;
+        }
+
+        bool prepare_smp(uint64_t low, uint64_t lapic) noexcept {
+            assert(!sealed && low == 0x8000 && lapic == 0xfee00000);
+            assert(image[0x204] == std::byte{2} && image[0x280] == std::byte{42} && image[0x298] == std::byte{43});
+            sealed = true;
+            return !fail_seal;
+        }
     }  // namespace pgt
 }  // namespace krnl::mem
-
-extern "C" bool paging_ap_start_attempted(void) {
-    return attempted;
-}
-
-extern "C" void paging_note_ap_start(void) {
-    assert(sealed && !attempted);
-    attempted = true;
-}
-
-extern "C" bool paging_smp_prepare(uint64_t low, uint64_t lapic) {
-    assert(!sealed && low == 0x8000 && lapic == 0xfee00000);
-    assert(image[0x204] == std::byte{2} && image[0x280] == std::byte{42} && image[0x298] == std::byte{43});
-    sealed = true;
-    return !fail_seal;
-}
 
 int main(int argc, char **argv) {
     using namespace krnl::cpu;

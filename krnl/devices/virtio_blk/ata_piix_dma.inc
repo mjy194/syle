@@ -1,13 +1,13 @@
 /* Synchronous PIIX3 primary-channel DMA in the M2 Windows fixture.
  * The device only sees the kernel's identity-mapped bounce area and PRDT.
  * Each PRD spans at most one page, including the last partial transfer. */
-#include "../../paging/paging.h"
+#include "../mem_bridge.h"
 struct piix_prd {uint32_t address,length_flags;};
 static _Alignas(4096) struct piix_prd dma_prds[VRW_BATCH_SECTORS/8];
 static _Alignas(4096) uint8_t dma_bounce[VRW_BATCH_SECTORS*512];
 static uint16_t dma_port;
 static bool dma_page(uintptr_t address){
- return address<=UINT32_MAX-4095&&paging_phys_to_virt(address)==(void*)address&&paging_page_rw_wb(address);
+ return address<=UINT32_MAX-4095&&krnl_dev_phys_to_virt(address)==(void*)address&&krnl_dev_page_rw_wb(address);
 }
 static bool dma_bind(uint16_t capabilities){
  uint32_t bar=pci_read(0x20);

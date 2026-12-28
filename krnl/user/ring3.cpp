@@ -1,19 +1,12 @@
 #include "ring3.hpp"
 #include "../../include/krnl/mem.hpp"
-#include "../../include/syle/host_console.h"
-#ifdef SYLE_HOST_UART_INPUT
-extern "C" int host_console_recv(void);
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_MANAGED)
-extern "C" int firmware_power_menu_key(void);
-#endif
-#endif
-#include "../../include/syle/hv.h"
-#include "../paging/paging.h"
-#include "../mem/memory.h"
+#include "../../include/krnl/diag.hpp"
+#include "../../include/krnl/user.hpp"
+#include "../../include/syle/guest_control.h"
 #include "../boot/user_elf.h"
 #include "../arch/x86_64/exceptions.h"
 #ifdef SYLE_KERNEL_DEBUG
-#include "../io/kernel_debugger.h"
+#include "../diag/kernel_debugger.h"
 #endif
 
 /* Bounded bootstrap process. Inherit kernel-owned supervisor mappings;
@@ -39,12 +32,21 @@ extern "C" {
 extern void ring3_syscall_entry(void);
 extern __attribute__((noreturn)) void ring3_kernel_switch(uint64_t, uint64_t, void (*)(void));
 extern __attribute__((noreturn)) void ring3_enter(uint64_t, uint64_t, uint64_t, uint64_t);
+extern bool krnl_cpu_start_smp(const struct syle_boot_info *, const char **);
 }
 #ifndef RING3_CASE
 #define RING3_CASE 0
 #endif
+static constinit krnl::user::control_hooks g_control_hooks{};
+
+namespace krnl::user {
+    void set_control_hooks(const control_hooks &hooks) noexcept {
+        g_control_hooks = hooks;
+    }
+}  // namespace krnl::user
+
 static void guest_owner_exit(void) {
-    if (hv_management_exit())
+    if (g_control_hooks.on_exit && g_control_hooks.on_exit())
         panic("GUEST CLEANUP QUARANTINED");
 }
 static unsigned syscall_count;
@@ -84,7 +86,9 @@ extern "C" void ring3_syscall(struct frame *f) {
     case SYLE_GUEST_CREATE_SECONDARY: case SYLE_GUEST_REAP_SECONDARY: case SYLE_GUEST_ROUND:
     case SYLE_GUEST_CREATE_TERTIARY: case SYLE_GUEST_REAP_TERTIARY: case SYLE_GUEST_ROUND_POOL:
     case SYLE_GUEST_CREATE_SLOT: case SYLE_GUEST_REAP_SLOT:
-        f->rax=(uint64_t)hv_management_call(f->rax,f->rdi,f->rsi);
+        f->rax = g_control_hooks.call
+                     ? (uint64_t)g_control_hooks.call(f->rax, f->rdi, f->rsi)
+                     : (uint64_t)-SYLE_GUEST_EPERM;
         break;
 #ifdef SYLE_FIRMWARE_MANAGED
     case SYLE_GUEST_RUNTIME_INFO:
@@ -92,14 +96,16 @@ extern "C" void ring3_syscall(struct frame *f) {
         break;
 #endif
 #ifdef SYLE_HOST_UART_INPUT
-    case SYLE_HOST_CONSOLE_RECV:
-        f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?SYLE_HOST_CONSOLE_INVALID:host_console_recv());
-#if defined(SYLE_WINDOWS_GUEST) && defined(SYLE_FIRMWARE_MANAGED)
-        if(hv_management_powered_off()&&
-           ((int64_t)f->rax==SYLE_HOST_CONSOLE_EMPTY||(int64_t)f->rax==SYLE_HOST_CONSOLE_UNAVAILABLE))
-            f->rax=(uint64_t)(int64_t)firmware_power_menu_key();
-#endif
+    case 4u: {
+        constexpr int kConsoleEmpty = -1;
+        constexpr int kConsoleUnavailable = -2;
+        constexpr int kConsoleInvalid = -4;
+        f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?kConsoleInvalid:krnl::diag::log::uart_getc());
+        if(g_control_hooks.fallback_console_recv&&
+           ((int64_t)f->rax==kConsoleEmpty||(int64_t)f->rax==kConsoleUnavailable))
+            f->rax=(uint64_t)(int64_t)g_control_hooks.fallback_console_recv();
         break;
+    }
 #endif
     case 1:
         if (!readable(f->rdi, f->rsi)) { f->rax = UINT64_MAX; break; }
@@ -161,13 +167,13 @@ static __attribute__((noreturn)) void runtime(void) {
     exceptions_user_setup((uintptr_t)(syscall_stack + sizeof syscall_stack), ring3_syscall_entry);
     log_text("RING3.OWN_CR3_AND_STACK\nRING3.USER_RX_DATA_RW_NX\n");
     fault_probe_address=(uintptr_t)root;
-    uint64_t high = pmm_alloc_page_above(UINT64_C(0x100000000));
+    auto high = krnl::mem::alloc_above(UINT64_C(0x100000000));
     if (high) {
-        volatile uint64_t *v=reinterpret_cast<volatile uint64_t *>(krnl::mem::view(krnl::mem::hpa{high}).get());
+        volatile uint64_t *v=reinterpret_cast<volatile uint64_t *>(high.va.get());
         *v=UINT64_C(0x1234fedcba987650);
         if (*v!=UINT64_C(0x1234fedcba987650)) panic("RING3 HIGH MAP LOST");
         *v=0;
-        if (!krnl::mem::free(krnl::mem::hpa{high})) panic("RING3 HIGH FREE FAILED");
+        if (!krnl::mem::free(high)) panic("RING3 HIGH FREE FAILED");
         log_text("RING3.HIGH_SUPERVISOR_MAPPING_PASS\n");
         if (RING3_CASE==1) {
             fault_probe_address=(uintptr_t)v;
@@ -178,7 +184,7 @@ static __attribute__((noreturn)) void runtime(void) {
     /* Registration happened in kernel startup. Enable only after host APs,
      * the management address space/stack and user exception entry are ready.
      * Resource callbacks may now acquire pinned CPU sessions before CREATE. */
-    if (hv_enable() != 0) panic("FIRMWARE HV ENABLE FAILED");
+    if (!g_control_hooks.enable || g_control_hooks.enable() != 0) panic("FIRMWARE HV ENABLE FAILED");
 #endif
     /* Assembly-only entry, no synthetic return address. */
     ring3_enter(user_entry, USER_BASE+4*PAGE-16, RING3_CASE, fault_probe_address);
@@ -232,9 +238,8 @@ extern "C" __attribute__((noreturn)) void ring3_start(const struct syle_boot_inf
 #endif
 #ifdef SYLE_FIRMWARE_MANAGED
     runtime_info = boot->runtime.menu | (boot->runtime.slots << 8);
-    extern bool firmware_managed_host_start(const struct syle_boot_info *);
-    extern const char *firmware_managed_host_error(void);
-    if(!firmware_managed_host_start(boot))panic(firmware_managed_host_error());
+    const char *smp_err = "HOST PARALLEL START FAILED";
+    if (!krnl_cpu_start_smp(boot, &smp_err)) panic(smp_err);
 #endif
     /* Inherit supervisor mappings, including the high MMIO window for GOP. */
     auto *kernel_root = reinterpret_cast<const uint64_t *>(krnl::mem::view(krnl::mem::hpa{krnl::mem::pgt::root()}).get());

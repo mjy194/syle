@@ -1,6 +1,6 @@
 // Exercise the private production root coordinator with link-time VT-d substitutes.
 #define SYLE_PLATFORM_IOMMU_BDF 0xa5deu
-#include "../hv_host_pci_vtd.cpp"
+#include "../../hvpp/mach/host_pci_vtd.cpp"
 #include <cassert>
 
 namespace syle::mach::detail_rt {
@@ -9,31 +9,42 @@ namespace syle::mach::detail_rt {
 }
 
 namespace krnl::cpu {
-    static unsigned acknowledgements{};
-    void apic_eoi(const apic &device) noexcept {
-        assert(&device == &syle::mach::detail_rt::g_host.host_bsp_apic && device);
-        ++acknowledgements;
+    static uint32_t g_test_bsp_apic_id{};
+    core bsp() noexcept { return core{0u}; }
+    uint32_t core::apic_id() const noexcept { return g_test_bsp_apic_id; }
+    namespace irq {
+        static unsigned acknowledgements{};
+        void eoi() noexcept { ++acknowledgements; }
+        bool reg(uint8_t, void (*)()) noexcept { return true; }
     }
+}
+
+namespace krnl::dev::pci {
+    uint32_t cfg_rd32(bdf, uint16_t) noexcept { return 0xffffffffu; }
+    void cfg_wr32(bdf, uint16_t, uint32_t) noexcept {}
+    void cfg_wr16(bdf, uint16_t, uint16_t) noexcept {}
 }
 
 static unsigned members{};
 static bool dma_ready{}, fail_enable{}, fail_disable{};
-bool host_dma_device_supported(uint64_t, uint8_t bus, uint8_t dev, uint8_t fn) {
-    assert(bus == 0xa5 && dev == 27 && fn == 6);
-    return dma_ready;
-}
-bool host_dma_active() { return members != 0; }
-bool host_dma_disable() {
-    if (fail_disable) return false;
-    members = 0;
-    return true;
-}
-bool host_dma_enable(uint64_t, const host_dma_device *devices, unsigned count,
-                     const host_dma_range *ranges, size_t n) {
-    assert(!members && count && n == 1 && ranges[0].page_count == 512);
-    for (unsigned i = 0; i < count; ++i) members |= 1u << devices[i].dev;
-    return !fail_enable; // A failed install can still own the root.
-}
+namespace krnl::mem::dma {
+    bool supported(bdf dev) noexcept {
+        assert(dev.bus == 0xa5 && dev.dev == 27 && dev.fn == 6);
+        return dma_ready;
+    }
+    bool active() noexcept { return members != 0; }
+    bool disable() noexcept {
+        if (fail_disable) return false;
+        members = 0;
+        return true;
+    }
+    bool enable(const bdf *devices, uint32_t count, const range *ranges, size_t n) noexcept {
+        assert(!members && count && n == 1 && ranges[0].cnt == 512);
+        for (uint32_t i = 0; i < count; ++i) members |= 1u << devices[i].dev;
+        return !fail_enable; // A failed install can still own the root.
+    }
+    bool flush(uint16_t) noexcept { return true; }
+}  // namespace krnl::mem::dma
 
 namespace {
     struct fake_pci_dev {
@@ -52,7 +63,7 @@ namespace {
         using syle::mach::detail_rt::krnl_host_has_iommu;
         assert(!krnl_host_has_iommu());
         dma_ready = true;
-        assert(krnl_host_has_iommu() && !host_dma_active());
+        assert(krnl_host_has_iommu() && !krnl::mem::dma::active());
         fake_pci_dev dev{};
         dev.regs[0x00 / 4] = 0x12348086u;  // Vendor/Device
         dev.regs[0x04 / 4] = 0x00100006u;  // Command (MEM+BM) + Status (CapList)
@@ -119,17 +130,17 @@ namespace {
 
         krnl::pci::function pt{};
         // Invalid BDF must be rejected.
-        assert(pt.acquire({0u, 1u, 32u, 0u}, cfg) == syle::hv_status::invalid_arg);
-        assert(pt.acquire({0u, 1u, 2u, 8u}, cfg) == syle::hv_status::invalid_arg);
-        assert(pt.acquire({1u, 1u, 2u, 0u}, cfg) == syle::hv_status::unsupported);
+        assert(pt.acquire({0u, 1u, 32u, 0u}, cfg) == krnl::pci::status::invalid_arg);
+        assert(pt.acquire({0u, 1u, 2u, 8u}, cfg) == krnl::pci::status::invalid_arg);
+        assert(pt.acquire({1u, 1u, 2u, 0u}, cfg) == krnl::pci::status::unsupported);
 
         const krnl::pci::pci_bdf bdf{0u, 1u, 2u, 0u};
-        assert(pt.acquire(bdf, cfg) == syle::hv_status::ok);
+        assert(pt.acquire(bdf, cfg) == krnl::pci::status::ok);
         assert(pt.held());
         assert(pt.msi_cap() == 0x40u && pt.msix_cap() == 0x50u);
         assert((pt.msix_control() & 0x7ffu) == 3);
         auto &dma = pt.dma();
-        assert(dma.bind(iommu, 0, 0x1000000u, 0x1000, 3) == syle::hv_status::invalid_state);
+        assert(dma.bind(iommu, 0, 0x1000000u, 0x1000, 3) == krnl::pci::status::invalid_state);
         assert(pt.quiesce(10));
         krnl::pci::probed_bar bars[6]{};
         assert(pt.probe_bars(bars));
@@ -137,42 +148,42 @@ namespace {
         uint32_t msix_table[16]{};
         assert(pt.prepare_msix(msix_table, {0, 0x100, 4, 4}));
         // Unaligned DMA mapping must be rejected.
-        assert(dma.bind(iommu, 0x100u, 0x1000000u, 0x2000u, 0x3u) == syle::hv_status::invalid_arg);
+        assert(dma.bind(iommu, 0x100u, 0x1000000u, 0x2000u, 0x3u) == krnl::pci::status::invalid_arg);
 
         // Failure retention when DMA publication fails.
         // Case A: rollback unmap + rollback flush both succeed -> clean drop (count stays 0).
         dev.fail_flushes = 1u;
-        assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
+        assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == krnl::pci::status::hw_fault);
         assert(!dma.bound() && dma.count() == 0u);
 
         // Case B: flush fails and rollback unmap also fails -> retain ownership and quarantine device!
         dev.fail_flushes = 1u;
         dev.fail_unmaps = 1u;
-        assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
+        assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == krnl::pci::status::hw_fault);
         assert(dma.bound() && dma.quarantined() && dma.count() == 1u);
-        assert(dma.bind(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
+        assert(dma.bind(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == krnl::pci::status::invalid_state);
         assert(!pt.sync_interrupts(0, 0x40u, 1, 1, 0x8000, false));
         assert(msix_table[3] == 1u && !pt.restore());
         assert(pt.quiesce(10));
-        assert(dma.unbind(0x800000u, 0x10000u) == syle::hv_status::ok);
+        assert(dma.unbind(0x800000u, 0x10000u) == krnl::pci::status::ok);
         assert(!dma.bound() && !dma.quarantined() && dma.count() == 0u);
 
         // Case C: flush fails, rollback unmap succeeds, rollback flush ALSO fails -> quarantine with unmapped=true!
         dev.fail_flushes = 2u;
-        assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == syle::hv_status::hw_fault);
+        assert(dma.bind(iommu, 0x800000u, 0x3000000u, 0x10000u, 0x3u) == krnl::pci::status::hw_fault);
         assert(dma.bound() && dma.quarantined() && dma.count() == 1u);
-        assert(dma.bind(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
+        assert(dma.bind(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == krnl::pci::status::invalid_state);
         const uint32_t unmaps_before = dev.iommu_unmaps;
-        assert(dma.unbind(0x800000u, 0x10000u) == syle::hv_status::ok);
+        assert(dma.unbind(0x800000u, 0x10000u) == krnl::pci::status::ok);
         assert(dev.iommu_unmaps == unmaps_before);  // Did not double-call unmap_dma!
         assert(!dma.bound() && !dma.quarantined() && dma.count() == 0u);
 
         // Multi-range DMA mappings, overlap rejection, and busy re-probe guard.
-        assert(dma.bind(iommu, 0x0u, 0x1000000u, 0x200000u, 0x3u) == syle::hv_status::ok);
-        assert(dma.bind(iommu, 0x100000u, 0x2000000u, 0x100000u, 0x3u) == syle::hv_status::busy);
-        assert(dma.bind(iommu, 0x400000u, 0x2000000u, 0x100000u, 0x3u) == syle::hv_status::ok);
+        assert(dma.bind(iommu, 0x0u, 0x1000000u, 0x200000u, 0x3u) == krnl::pci::status::ok);
+        assert(dma.bind(iommu, 0x100000u, 0x2000000u, 0x100000u, 0x3u) == krnl::pci::status::busy);
+        assert(dma.bind(iommu, 0x400000u, 0x2000000u, 0x100000u, 0x3u) == krnl::pci::status::ok);
         assert(dma.bound() && dma.count() == 2u);
-        assert(pt.acquire(bdf, cfg) == syle::hv_status::busy);
+        assert(pt.acquire(bdf, cfg) == krnl::pci::status::busy);
 
         // MSI-X bounds validation.
         assert(pt.sync_interrupts(0, 0x40u, 2, 2, 0x8000, false));
@@ -181,19 +192,19 @@ namespace {
         assert(pt.quiesce());
 
         // Unbinding an unmapped range is rejected; unbinding both active ranges clears iommu_bound.
-        assert(dma.unbind(0x900000u, 0x1000u) == syle::hv_status::invalid_arg);
-        assert(dma.unbind(0x0u, 0x200000u) == syle::hv_status::ok);
+        assert(dma.unbind(0x900000u, 0x1000u) == krnl::pci::status::invalid_arg);
+        assert(dma.unbind(0x0u, 0x200000u) == krnl::pci::status::ok);
         assert(dma.bound() && dma.count() == 1u);
 
         // Simulate IOTLB flush failure on unbind: quarantine device and retry must NOT double-call unmap_dma.
         dev.fail_flushes = 1u;
         const uint32_t unmaps_before_retry = dev.iommu_unmaps;
-        assert(dma.unbind(0x400000u, 0x100000u) == syle::hv_status::hw_fault);
+        assert(dma.unbind(0x400000u, 0x100000u) == krnl::pci::status::hw_fault);
         assert(dma.bound() && dma.quarantined() && dma.count() == 1u);
-        assert(dma.bind(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == syle::hv_status::invalid_state);
+        assert(dma.bind(iommu, 0x900000u, 0x4000000u, 0x10000u, 0x3u) == krnl::pci::status::invalid_state);
         assert(!pt.sync_interrupts(0, 0x40u, 1, 1, 0x8000, false));
         assert(dev.iommu_unmaps == unmaps_before_retry + 1u);
-        assert(dma.unbind(0x400000u, 0x100000u) == syle::hv_status::ok);
+        assert(dma.unbind(0x400000u, 0x100000u) == krnl::pci::status::ok);
         assert(!dma.bound() && !dma.quarantined() && dma.count() == 0u);
         assert(dev.iommu_unmaps == unmaps_before_retry + 1u);
 
@@ -203,12 +214,12 @@ namespace {
         constexpr uint64_t page = 4096u;
         for (unsigned round = 0; round < 8; ++round) {
             for (size_t i = 0; i < capacity; ++i)
-                assert(dma.bind(iommu, i * page, 0x100000 + i * page, page, 3) == syle::hv_status::ok);
-            assert(dma.bind(iommu, capacity * page, 0x200000, page, 3) == syle::hv_status::no_memory);
+                assert(dma.bind(iommu, i * page, 0x100000 + i * page, page, 3) == krnl::pci::status::ok);
+            assert(dma.bind(iommu, capacity * page, 0x200000, page, 3) == krnl::pci::status::no_memory);
             dev.fail_unmaps = 1;
-            assert(dma.unbind(3 * page, page) == syle::hv_status::hw_fault);
+            assert(dma.unbind(3 * page, page) == krnl::pci::status::hw_fault);
             dev.fail_flushes = 1;
-            assert(dma.unbind(8 * page, page) == syle::hv_status::hw_fault);
+            assert(dma.unbind(8 * page, page) == krnl::pci::status::hw_fault);
             assert(dma.count() == capacity && dma.mapped_count() == capacity - 1);
             assert(!pt.restore() && !pt.sync_interrupts(0, 0x40, 1, 1, 0x8000, false));
             const auto cmd = dev.regs[1];
@@ -217,10 +228,10 @@ namespace {
             for (size_t i = 0; i < capacity; ++i) {
                 const auto n = (i * 7) % capacity;
                 if (n != 3 && n != 8)
-                    assert(dma.unbind(n * page, page) == syle::hv_status::ok);
+                    assert(dma.unbind(n * page, page) == krnl::pci::status::ok);
             }
             assert(dma.count() == 2 && dma.mapped_count() == 1 && dma.quarantined());
-            assert(dma.bind(iommu, 0, 0x100000, page, 3) == syle::hv_status::invalid_state);
+            assert(dma.bind(iommu, 0, 0x100000, page, 3) == krnl::pci::status::invalid_state);
             const auto unmaps = dev.iommu_unmaps;
             dev.fail_flushes = 1;
             assert(!dma.drain() && dma.count() == 1 && dma.mapped_count() == 0);
@@ -234,7 +245,7 @@ namespace {
             auto other = dev;
             auto other_cfg = cfg;
             other_cfg.ctx = &other;
-            assert(peer.acquire({0, 1, 3, 0}, other_cfg) == syle::hv_status::ok);
+            assert(peer.acquire({0, 1, 3, 0}, other_cfg) == krnl::pci::status::ok);
             assert(peer.quiesce() && peer.probe_bars(bars));
             a.hardware = &pt;
             b.hardware = &peer;
@@ -242,7 +253,7 @@ namespace {
             dma_ready = true;
             uint64_t pages[512]{};
             for (unsigned i = 0; i < 512; ++i) pages[i] = 0x200000 + i * page;
-            const host_dma_range ranges[2]{{0, pages, 512}};
+            const krnl::mem::dma::range ranges[2]{{0, pages, 512}};
             fail_enable = true;
             assert(!rebuild_root(a, true, ranges, 1) && isolation_pending() && members == 4);
             fail_enable = false;
@@ -252,12 +263,12 @@ namespace {
             fail_disable = false;
             assert(rebuild_root(a, false, ranges, 0) && !isolation_pending() && !members);
             assert(rebuild_root(a, true, ranges, 1) && members == 4);
-            assert(dma.bind(iommu, 0, pages[0], 512 * page, 3) == syle::hv_status::ok);
+            assert(dma.bind(iommu, 0, pages[0], 512 * page, 3) == krnl::pci::status::ok);
             a.hw_quiesced = false;
             assert(!rebuild_root(b, true, ranges, 1) && members == 4);
             a.hw_quiesced = true;
             assert(rebuild_root(b, true, ranges, 1) && members == 12);
-            assert(peer.dma().bind(iommu, 0, pages[0], 512 * page, 3) == syle::hv_status::ok);
+            assert(peer.dma().bind(iommu, 0, pages[0], 512 * page, 3) == krnl::pci::status::ok);
             fail_enable = true;
             assert(!rebuild_root(a, false, ranges, 1) && isolation_pending());
             fail_enable = false;
@@ -270,24 +281,16 @@ namespace {
             a.hardware = b.hardware = nullptr;
         }
         assert(pt.restore());
-        assert(pt.acquire(bdf, cfg) == syle::hv_status::ok);
+        assert(pt.acquire(bdf, cfg) == krnl::pci::status::ok);
         assert(pt.quiesce() && pt.probe_bars(bars) && pt.restore());
     }
 }
 
 int main() {
     using namespace syle::mach::detail_rt;
-    volatile uint32_t eoi = 1;
-    g_pt_lapic_eoi_va = &eoi;
     krnl_pt_host_lapic_eoi();
-    assert(!eoi && !krnl::cpu::acknowledgements);
-    eoi = 1;
-    g_host.host_bsp_apic.x2apic = true;
-    krnl_pt_host_lapic_eoi();
-    assert(eoi == 1 && krnl::cpu::acknowledgements == 1);
-    g_pt_lapic_eoi_va = nullptr;
-    g_host.host_topology_ready = true;
-    g_host.host_apic_ids[0] = 0x42;
-    assert(krnl_pt_host_bsp_apic_id() == 0x42);
+    assert(krnl::cpu::irq::acknowledgements == 1u);
+    krnl::cpu::g_test_bsp_apic_id = 0x42u;
+    assert(krnl_pt_host_bsp_apic_id() == 0x42u);
     test_dma_lifetime();
 }

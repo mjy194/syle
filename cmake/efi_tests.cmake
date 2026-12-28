@@ -2,8 +2,8 @@ add_library(syle_test_flags INTERFACE)
 target_link_libraries(syle_test_flags INTERFACE syle_kernel_flags)
 
 add_library(syle_test_base OBJECT EXCLUDE_FROM_ALL
-    ${kernel}/paging/page.cpp ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp
-    ${kernel}/boot/entry.S ${kernel}/io/runtime.c ${kernel}/boot/firmware_probe_mem.c
+    ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp ${kernel}/diag/diag.cpp
+    ${kernel}/boot/entry.S ${kernel}/boot/runtime.c ${kernel}/boot/firmware_probe_mem.c
     ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S)
 target_link_libraries(syle_test_base PRIVATE syle_test_flags)
 target_compile_definitions(syle_test_base PRIVATE SYLE_HOST_CPU_COUNT=4)
@@ -16,8 +16,8 @@ function(syle_test_image name loader_target)
     set(target kernel_${name})
     add_executable(${target} EXCLUDE_FROM_ALL ${ARGN})
     target_link_libraries(${target} PRIVATE syle_test_flags)
-    target_link_options(${target} PRIVATE -nostdlib -static -T "${kernel}/link.ld")
-    set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/link.ld"
+    target_link_options(${target} PRIVATE -nostdlib -static -T "${kernel}/arch/x86_64/link.ld")
+    set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/arch/x86_64/link.ld"
         RUNTIME_OUTPUT_DIRECTORY "${dir}/syle" OUTPUT_NAME krnl.elf)
     syle_check_freestanding(${target})
     add_custom_target(efi_${name} DEPENDS "${binary}" ${target})

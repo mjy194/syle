@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../hvpp/hv/entry_observer.hpp"
-#include "../include/hv/hv_types.hpp"
-#include "../include/syle/host_log.h"
+#include "../hv/entry_observer.hpp"
+#include "../../include/hv/hv_types.hpp"
+#include "../../include/syle/host_log.h"
 
 namespace syle::mach::detail_rt::perf {
     // Keep the hot path in TSC ticks. Each interval starts and ends on one pCPU.

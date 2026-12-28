@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include "../../krnl/mem/memory.h"
+#include "../../include/krnl/mem.hpp"
 #include "../../krnl/boot/second_disk.inc"
 
 static void profiles() {
@@ -49,9 +49,9 @@ static void reservation(unsigned slots) {
     b.second_disk = {start, disk_bytes};
     b.second_disk_overlay = {start + disk_bytes, disk_bytes};
     if (slots == 3) b.third_disk_overlay = {start + 2 * disk_bytes, disk_bytes};
-    assert(pmm_init(&b) && second_reserved(b));
-    assert(pmm_alloc_page() == start - 4096 && pmm_alloc_page() == end && !pmm_alloc_page());
-    assert(!pmm_free_page(start) && !pmm_free_page(end - 4096));
+    assert(krnl::mem::init(&b) && second_reserved(b));
+    assert(krnl::mem::alloc().pa.val == start - 4096 && krnl::mem::alloc().pa.val == end && !krnl::mem::alloc());
+    assert(!krnl::mem::free(krnl::mem::hpa{start}) && !krnl::mem::free(krnl::mem::hpa{end - 4096}));
     b.third_disk_overlay.base = b.second_disk_overlay.base;
     assert(!second_reserved(b));
     b.third_disk_overlay.base = slots == 3 ? end - disk_bytes : 0;

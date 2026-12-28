@@ -1,8 +1,9 @@
 #include "exceptions.h"
-#include "../../../efi/src/console.h"
 #ifdef SYLE_KERNEL_DEBUG
-#include "../../io/kernel_debugger.h"
+#include "../../diag/kernel_debugger.h"
 #endif
+
+extern void krnl_diag_fb_panic_style(void);
 
 struct __attribute__((packed)) table_ptr { uint16_t limit; uint64_t base; };
 struct __attribute__((packed)) gate {
@@ -82,7 +83,7 @@ __attribute__((noreturn)) void panic(const char *message) {
     begin_panic();
     for (unsigned pass = 0; pass < 2; ++pass) {
         log_output_mode(pass ? 2 : 1);
-        if (pass) console_panic_style();
+        if (pass) krnl_diag_fb_panic_style();
         log_text("PANIC: CPU HALTED\n");
         log_text(message);
         log_text("\nPANIC.COMPLETE\n");
@@ -99,7 +100,7 @@ __attribute__((noreturn)) void exception_panic(const struct frame *f) {
     begin_panic();
     for (unsigned pass = 0; pass < 2; ++pass) {
     log_output_mode(pass ? 2 : 1);
-    if (pass) console_panic_style();
+    if (pass) krnl_diag_fb_panic_style();
     log_text("PANIC: CPU HALTED\n");
     log_text(f->vector < 32 ? "REAL CPU EXCEPTION\n" : "UNHANDLED VECTOR (SAFE FALLBACK)\n");
     FIELD(vector); FIELD(error); FIELD(rip); FIELD(cs); FIELD(rflags);

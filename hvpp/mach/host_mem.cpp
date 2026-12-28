@@ -1,5 +1,4 @@
-#include "../include/krnl/mem.hpp"
-#include "hv_host_runtime.hpp"
+#include "host_runtime.hpp"
 
 #ifdef SYLE_KERNEL
 namespace syle::mach::detail_rt {
@@ -15,12 +14,7 @@ namespace syle::mach::detail_rt {
     }  // namespace
 
     unsigned detect_phys_addr_bits() noexcept {
-        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0u));
-        if (eax < 0x80000008u)
-            return 39u;
-        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000008u), "c"(0u));
-        const unsigned bits = static_cast<unsigned>(eax & 0xffu);
+        const unsigned bits = krnl::cpu::caps().phys_bits;
         return (bits >= 36u && bits <= 52u) ? bits : 39u;
     }
 
