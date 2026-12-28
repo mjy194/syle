@@ -5,7 +5,6 @@
 #include <cstdint>
 
 #include "../../../include/krnl/mem.hpp"
-#include "../../../include/krnl/page.hpp"
 
 namespace krnl::devices::xhci {
 
@@ -15,8 +14,8 @@ namespace krnl::devices::xhci {
             krnl::mem::page page{};
             size_t bytes{};
 
-            [[nodiscard]] uint64_t physical() const noexcept { return page.physical.value; }
-            [[nodiscard]] std::byte *data() const noexcept { return page.view.get(); }
+            [[nodiscard]] uint64_t physical() const noexcept { return page.pa.val; }
+            [[nodiscard]] std::byte *data() const noexcept { return page.va.get(); }
             [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(page); }
     };
 
@@ -27,9 +26,9 @@ namespace krnl::devices::xhci {
     };
 
     struct controller final {
-            krnl::page::mapping bar{};
-            krnl::page::mapping runtime{};
-            krnl::page::mapping doorbell{};
+            krnl::ptr<std::byte> bar{};
+            krnl::ptr<std::byte> runtime{};
+            krnl::ptr<std::byte> doorbell{};
             ring command{};
             ring event{};
             dma_page dcbaa{};

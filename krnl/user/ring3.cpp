@@ -1,6 +1,5 @@
 #include "ring3.hpp"
 #include "../../include/krnl/mem.hpp"
-#include "../../include/krnl/page.hpp"
 #include "../../include/syle/host_console.h"
 #ifdef SYLE_HOST_UART_INPUT
 extern "C" int host_console_recv(void);
@@ -162,14 +161,13 @@ static __attribute__((noreturn)) void runtime(void) {
     exceptions_user_setup((uintptr_t)(syscall_stack + sizeof syscall_stack), ring3_syscall_entry);
     log_text("RING3.OWN_CR3_AND_STACK\nRING3.USER_RX_DATA_RW_NX\n");
     fault_probe_address=(uintptr_t)root;
-    auto high_page=krnl::mem::ref().alloc(krnl::mem::zone{UINT64_C(0x100000000), 0});
-    uint64_t high=high_page ? high_page.physical.value : 0u;
+    uint64_t high = pmm_alloc_page_above(UINT64_C(0x100000000));
     if (high) {
-        volatile uint64_t *v=reinterpret_cast<volatile uint64_t *>(high_page.view.get());
+        volatile uint64_t *v=reinterpret_cast<volatile uint64_t *>(krnl::mem::view(krnl::mem::hpa{high}).get());
         *v=UINT64_C(0x1234fedcba987650);
         if (*v!=UINT64_C(0x1234fedcba987650)) panic("RING3 HIGH MAP LOST");
         *v=0;
-        if (!krnl::mem::ref().release(high_page)) panic("RING3 HIGH FREE FAILED");
+        if (!krnl::mem::free(krnl::mem::hpa{high})) panic("RING3 HIGH FREE FAILED");
         log_text("RING3.HIGH_SUPERVISOR_MAPPING_PASS\n");
         if (RING3_CASE==1) {
             fault_probe_address=(uintptr_t)v;
@@ -223,7 +221,7 @@ extern "C" __attribute__((noreturn)) void ring3_start(const struct syle_boot_inf
 #endif
     /* Finish loading before removing ALL supervisor writable aliases. The
      * full BSP TLB flush completes before publishing the user RX mapping. */
-    if (!krnl::page::ref().seal_code(krnl::mem::hpa{(uintptr_t)code}))
+    if (!krnl::mem::pgt::seal_code(krnl::mem::hpa{(uintptr_t)code}))
         panic("USER CODE ALIAS SEAL FAILED");
     log_text("RING3.ALL_CODE_ALIASES_RO\n");
 #if defined(WX_ALIAS_TEST) && WX_ALIAS_TEST == 3
@@ -239,7 +237,7 @@ extern "C" __attribute__((noreturn)) void ring3_start(const struct syle_boot_inf
     if(!firmware_managed_host_start(boot))panic(firmware_managed_host_error());
 #endif
     /* Inherit supervisor mappings, including the high MMIO window for GOP. */
-    auto *kernel_root = reinterpret_cast<const uint64_t *>(krnl::page::ref().view(krnl::mem::hpa{krnl::page::ref().root()}).get());
+    auto *kernel_root = reinterpret_cast<const uint64_t *>(krnl::mem::view(krnl::mem::hpa{krnl::mem::pgt::root()}).get());
     root[0] = kernel_root[0];
     for (unsigned i=256;i<512;++i)
         root[i] = kernel_root[i];

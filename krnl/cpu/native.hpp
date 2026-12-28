@@ -1,5 +1,5 @@
 #pragma once
-#include "../../include/krnl/cpu.hpp"
+#include "internal.hpp"
 
 namespace krnl::cpu::native {
     void prepare_local_cpu() noexcept;

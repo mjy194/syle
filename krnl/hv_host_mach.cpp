@@ -4,8 +4,9 @@
 #include "hv_host_lifetime.hpp"
 #include "../hvpp/vmm/cpu_pool.hpp"
 #include "../hvpp/hv/vmx/vmx_backend.hpp"
-#include "../include/krnl/cpu.hpp"
-#include "../include/krnl/page.hpp"
+#include "cpu/internal.hpp"
+#include "acpi/acpi.hpp"
+#include "../include/krnl/mem.hpp"
 extern "C" {
 #include "../include/syle/host_context.h"
 #include "devices/virtio_blk/ata_pio.h"
@@ -62,12 +63,12 @@ namespace syle::mach {
 
         namespace {
             uint64_t krnl_sg_alloc_page(void *) {
-                const uint64_t pa = krnl::mem::ref().alloc();
+                const uint64_t pa = krnl::mem::alloc();
                 if (!pa)
                     return 0;
-                void *va = krnl::mem::ref().view(pa).get();
+                void *va = krnl::mem::view(pa).get();
                 if (!va) {
-                    (void)krnl::mem::ref().release(pa);
+                    (void)krnl::mem::free(pa);
                     return 0;
                 }
                 zero_page(va);
@@ -75,15 +76,15 @@ namespace syle::mach {
             }
 
             bool krnl_sg_free_page(void *, uint64_t pa) {
-                return !pa || krnl::mem::ref().release(pa);
+                return !pa || krnl::mem::free(pa);
             }
 
             void *krnl_sg_phys_to_virt(void *, uint64_t pa) {
-                return krnl::mem::ref().view(pa).get();
+                return krnl::mem::view(pa).get();
             }
 
             bool krnl_sg_page_rw_wb(void *, uint64_t pa) {
-                return krnl::page::ref().is_wb(krnl::mem::hpa{pa});
+                return krnl::mem::pgt::is_wb(krnl::mem::hpa{pa});
             }
 
             constexpr ::vmx_memory_ops kKernelVmxMemoryOps{
@@ -435,7 +436,7 @@ namespace syle::mach {
 #endif
             if (!detail_rt::krnl_retry_guest_pages(rt)) ok = false;
             if (ok) {
-                const uint64_t pages_after = krnl::mem::ref().allocated();
+                const uint64_t pages_after = krnl::mem::used();
                 if (rt.pages_baseline_valid) {
                     log_text("FMG.RELEASE generation=");
                     log_hex(rt.generation);
@@ -471,7 +472,7 @@ namespace syle::mach {
             auto &rt = detail_rt::runtime();
             if (!rt.manager || vcpus == 0u || vcpus > detail_rt::kMaxRuntimeVcpus)
                 return false;
-            rt.pages_baseline = krnl::mem::ref().allocated();
+            rt.pages_baseline = krnl::mem::used();
             rt.pages_baseline_valid = true;
             ++rt.generation;
 #ifdef SYLE_PERF
@@ -525,7 +526,7 @@ namespace syle::mach {
                 }
                 const size_t fw_pages = fw_sz / 4096u;
                 for (size_t i = 0; i < fw_pages; ++i) {
-                    void *va = krnl::mem::ref().view(rt.fw_grant.ext.pages[i]).get();
+                    void *va = krnl::mem::view(rt.fw_grant.ext.pages[i]).get();
                     if (!va) {
                         (void)krnl_bridge_release_all(nullptr);
                         return false;
@@ -551,7 +552,7 @@ namespace syle::mach {
                     }
                     const size_t vars_pages = vars_sz / 4096u;
                     for (size_t i = 0; i < vars_pages; ++i) {
-                        void *va = krnl::mem::ref().view(rt.vars_grant.ext.pages[i]).get();
+                        void *va = krnl::mem::view(rt.vars_grant.ext.pages[i]).get();
                         if (!va) {
                             (void)krnl_bridge_release_all(nullptr);
                             return false;
@@ -1085,7 +1086,7 @@ namespace syle::mach {
                                 if (base + id > g_host.host_ap_count || (base + id - 1u) >= HOST_AP_LIMIT)
                                     continue;
                                 const auto &slot = g_host.aps[base + id - 1u];
-                                if (!krnl::cpu::ref().ap_online(slot.handle) ||
+                                if (!krnl::cpu::ap_online(slot.handle) ||
                                     __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u)
                                     continue;
                             }
@@ -1356,7 +1357,7 @@ namespace syle::mach {
                         act = exit_act::fault;
                     } else {
                         auto &slot = g_host.aps[target_pcpu - 1u];
-                        if (!krnl::cpu::ref().ap_online(slot.handle) ||
+                        if (!krnl::cpu::ap_online(slot.handle) ||
                             __atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
                             act = exit_act::fault;
                         } else {
@@ -1719,7 +1720,7 @@ namespace syle::mach {
             bool online(unsigned id) const noexcept {
                 if (id) {
                     const auto &slot = g_host.aps[id - 1u];
-                    return krnl::cpu::ref().ap_online(slot.handle);
+                    return krnl::cpu::ap_online(slot.handle);
                 }
                 return id == 0u;
             }
@@ -1883,7 +1884,7 @@ namespace syle::mach {
             count += g_host.host_ap_count;
             if (count > detail_rt::kMaxHostPcpus || executor.held) return 1;
             executor = {};
-            executor.baseline = krnl::mem::ref().allocated();
+            executor.baseline = krnl::mem::used();
             if (!g_sessions.acquire(count, ops)) {
                 if (!g_sessions.release(ops))
                     log_text("M1.SESSION_ROLLBACK_PENDING\n");
@@ -1915,7 +1916,7 @@ namespace syle::mach {
                     log_text("MULTI.ROUNDS serial="); log_hex(executor.serial);
                     log_text(" parallel="); log_hex(executor.parallel);
                     log_text("MULTI.DRAIN baseline="); log_hex(executor.baseline);
-                    log_text(" after="); log_hex(krnl::mem::ref().allocated());
+                    log_text(" after="); log_hex(krnl::mem::used());
                 }
                 executor.held = false;
             }
@@ -2059,42 +2060,46 @@ namespace syle::mach {
             g_host.host_apic_ids[i] = topo.ap_ids[i - 1u];
         g_host.host_topology_ready = true;
 
-        if (n <= 1u)
+        if (n <= 1u) {
+            g_host.host_bsp_apic = krnl::cpu::bind_apic(topo.lapic_base, topo.x2apic);
+            if (!krnl::cpu::apic_init_local(g_host.host_bsp_apic)) {
+                err_out = "HOST BSP APIC INIT FAILED";
+                return false;
+            }
+            krnl::cpu::register_cores(1u, g_host.host_apic_ids, nullptr, g_host.host_bsp_apic);
             return true;
+        }
 
         uint32_t ap_count = n - 1u;
         if (ap_count > HOST_AP_LIMIT)
             ap_count = HOST_AP_LIMIT;
         krnl::cpu::ap_ref handles[HOST_AP_LIMIT]{};
-        if (!krnl::cpu::ref().prepare_workers(*boot, topo, krnl::cpu::wake_mode::poll, ap_count, handles,
-                                              detail_rt::krnl_bsp_invept)) {
+        if (!krnl::cpu::prepare_workers(*boot, topo, krnl::cpu::wake_mode::poll, ap_count, handles,
+                                        detail_rt::krnl_bsp_invept)) {
             err_out = "HOST PARALLEL AP PREPARE FAILED";
             return false;
         }
-        g_host.host_bsp_apic = krnl::cpu::ref().bind_apic(topo.lapic_base, topo.x2apic);
-        if (!krnl::cpu::ref().apic_init_local(g_host.host_bsp_apic)) {
+        g_host.host_bsp_apic = krnl::cpu::bind_apic(topo.lapic_base, topo.x2apic);
+        if (!krnl::cpu::apic_init_local(g_host.host_bsp_apic)) {
             err_out = "HOST PARALLEL BSP APIC INIT FAILED";
             return false;
         }
         g_host.host_ap_count = ap_count;
         for (uint32_t i = 0; i < ap_count; ++i) {
             g_host.aps[i].handle = handles[i];
-            if (krnl::cpu::ref().start_ap(handles[i], g_host.host_bsp_apic) !=
+            if (krnl::cpu::start_ap(handles[i], g_host.host_bsp_apic) !=
                 krnl::cpu::ap_start_result::started) {
                 err_out = "HOST PARALLEL AP START FAILED";
                 return false;
             }
             __atomic_store_n(&g_host.host_online_pcpus, i + 2u, __ATOMIC_RELEASE);
         }
+        krnl::cpu::register_cores(n, g_host.host_apic_ids, handles, g_host.host_bsp_apic);
         return true;
     }
 #endif
 
 #ifdef SYLE_KERNEL
-    void set_boot_acpi_rsdp(uint64_t rsdp) noexcept {
-        g_rt.acpi_rsdp = rsdp;
-    }
-
     bool bind_firmware_disk(const void *p, size_t n) noexcept {
         if (g_rt.disk_bound || !p || n != 64u * 1024u * 1024u)
             return false;
@@ -2138,18 +2143,18 @@ extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot) {
         g_firmware_host_start_err = "HOST PARALLEL BOOT INFO INVALID";
         return false;
     }
-    syle::mach::set_boot_acpi_rsdp(boot->acpi_rsdp);
+    (void)krnl::acpi::init(*boot);
     if (!syle_runtime_profile_admitted(&boot->runtime)) {
         g_firmware_host_start_err = "INVALID RUNTIME PROFILE";
         return false;
     }
     if (boot->runtime.hosts == 1) return true;
-    if (boot->acpi_rsdp == 0u) {
+    if (!krnl::acpi::ready()) {
         g_firmware_host_start_err = "HOST PARALLEL ACPI RSDP MISSING";
         return false;
     }
     krnl::cpu::topology topo{};
-    if (krnl::cpu::ref().discover_topology(*boot, topo) != krnl::cpu::topology_result::ok || topo.enabled_count == 0u) {
+    if (krnl::cpu::discover_topology(*boot, topo) != krnl::cpu::topology_result::ok || topo.enabled_count == 0u) {
         g_firmware_host_start_err = "HOST PARALLEL ACPI TOPOLOGY INVALID";
         return false;
     }

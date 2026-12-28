@@ -50,7 +50,7 @@ namespace {
     constexpr unsigned budget = 10000000;
 
     void slow(void *p) noexcept {
-        assert(id == 1 && ref().park({1}, 0) == call_result::invalid);
+        assert(id == 1 && park_ap({1}, 0) == call_result::invalid);
         entered = true;
         while (!proceed) std::this_thread::yield();
         ++*static_cast<unsigned *>(p);
@@ -125,16 +125,16 @@ namespace {
         assert(counter == 3 && !krnl_is_call_retired(nullptr, 1, 3));
         assert(krnl_broadcast_invept(nullptr, 0, 0x1234) && krnl_drain_all_aps());
         assert(flushed[0] == 3 && flushed[1] == 2 && flushed[2] == 2);
-        assert(!ref().request_bsp(0x1234, 0)); // BSP cannot submit to itself
+        assert(!request_bsp(0x1234, 0)); // BSP cannot submit to itself
         worker_call call;
         bool result{};
         // Without a BSP join the request expires before claim. A later join
         // must not pick it up, even with a new operation already pending.
         assert(call.reserve(first, [](void *) noexcept {
-            assert(!ref().request_bsp(0x1234, 0));
+            assert(!request_bsp(0x1234, 0));
             entered = true;
-            assert(!ref().request_bsp(0xfeed, budget));
-            assert(bsp_entered && !ref().request_bsp(0x1234, 0));
+            assert(!request_bsp(0xfeed, budget));
+            assert(bsp_entered && !request_bsp(0x1234, 0));
             bsp_resume = true;
             return true;
         }, nullptr));
@@ -189,10 +189,10 @@ namespace {
             assert(!call.join(0, result));
         };
         publish();
-        auto drain = [&] { return work.drain(running, [&] { return ref().drain_worker(first, 0); }); };
+        auto drain = [&] { return work.drain(running, [&] { return drain_worker(first, 0); }); };
         assert(!drain() && !work.borrow() && !work.begin(mailbox, 1));
         proceed = true;
-        assert(ref().drain_worker(first, budget) && mailbox == 1);
+        assert(drain_worker(first, budget) && mailbox == 1);
         aps[first.slot].fault = true;
         assert(!drain() && work.pending());
         aps[first.slot].fault = false;
@@ -211,24 +211,23 @@ namespace {
             call.submit();
             assert(!call.join(0, result));
         }
-        assert(!ref().drain_worker(first, 0) && !value);
+        assert(!drain_worker(first, 0) && !value);
         hold_first = false;
-        assert(ref().drain_worker(first, budget) && value == 1);
+        assert(drain_worker(first, budget) && value == 1);
     }
 
     void exercise_calls(ap_ref first, ap_ref second) {
-        auto &cpu = ref();
         unsigned value{};
         bool result{};
         worker_call call, rival;
         assert(!call.reserve({}, increment, &value));
         assert(call.reserve(first, increment, &value, 1));
         assert(!rival.reserve(first, increment, &value));
-        assert(!cpu.drain_worker(first, 0));
-        assert(cpu.call(first, record, &value, 0) == call_result::busy);
+        assert(!drain_worker(first, 0));
+        assert(call_ap(first, record, &value, 0) == call_result::busy);
         call.submit();
         assert(call.join(budget, result) && !result && value == 1);
-        assert(cpu.wait(first, 0) == call_result::busy);
+        assert(wait_ap(first, 0) == call_result::busy);
         assert(!rival.reserve(first, increment, &value));
         call.release();
 
@@ -260,20 +259,20 @@ namespace {
             assert(call.reserve(first, delayed, &value, n));
             call.submit();
             while (!entered) std::this_thread::yield();
-            assert(!call.join(0, result) && !cpu.collect_retired(first, n));
-            assert(!cpu.drain_worker(first, 0) && !rival.reserve(first, increment, &value));
+            assert(!call.join(0, result) && !collect_retired(first, n));
+            assert(!drain_worker(first, 0) && !rival.reserve(first, increment, &value));
             proceed = true;
-            assert(cpu.drain_worker(first, budget));
+            assert(drain_worker(first, budget));
             assert(!rival.reserve(first, increment, &value, n));
         }
         assert(!rival.reserve(first, increment, &value, 9999));
         assert(call.reserve(first, increment, &value)); // resident cleanup needs no receipt
         call.submit();
         if (call.join(0, result)) call.release();
-        assert(cpu.drain_worker(first, budget));
+        assert(drain_worker(first, budget));
         for (unsigned n = worker_call::receipt_capacity; n; --n) {
-            assert(!cpu.collect_retired(second, n));
-            assert(cpu.collect_retired(first, n) && !cpu.collect_retired(first, n));
+            assert(!collect_retired(second, n));
+            assert(collect_retired(first, n) && !collect_retired(first, n));
         }
         for (unsigned n = 1; n <= 10000; ++n) {
             assert(call.reserve(first, increment, &value, n));
@@ -282,9 +281,9 @@ namespace {
                 assert(result == (value % 2 == 0));
                 call.release();
             } else {
-                assert(cpu.drain_worker(first, budget) && cpu.collect_retired(first, n));
+                assert(drain_worker(first, budget) && collect_retired(first, n));
             }
-            assert(!cpu.collect_retired(first, n));
+            assert(!collect_retired(first, n));
         }
         assert(value == 10002 + worker_call::receipt_capacity);
         // Keep the winner's reservation live until both producers have attempted it.
@@ -319,11 +318,10 @@ namespace {
 }
 
 namespace krnl::cpu {
-    svc &ref() noexcept { static svc cpu; return cpu; }
-    uint32_t svc::current_id() const noexcept { return id; }
-    uint32_t svc::boot_id(bool) const noexcept { return id; }
-    bool svc::prepare_aps(const syle_boot_info &, const topology &, void (*fn)(void *), void *const *ctx,
-                          unsigned n, ap_ref *out) const noexcept {
+    uint32_t current_id() noexcept { return id; }
+    uint32_t boot_id(bool) noexcept { return id; }
+    bool prepare_aps(const syle_boot_info &, const topology &, void (*fn)(void *), void *const *ctx,
+                     unsigned n, ap_ref *out) noexcept {
         assert(n == 2);
         launch = fn;
         for (unsigned i = 0; i < n; ++i) {
@@ -335,19 +333,19 @@ namespace krnl::cpu {
     apic native::local_apic(ap_ref h) noexcept { assert(h.slot + 1u == id); return {{}, true}; }
     bool native::prepare_ipi(const apic &) noexcept { return true; }
     bool native::acknowledge_ipi(const apic &) noexcept { return !aps[id-1].bad_eoi; }
-    void svc::apic_eoi(const apic &) const noexcept { ++kicks; }
+    void apic_eoi(const apic &) noexcept { ++kicks; }
     void native::mark_offline(ap_ref h) noexcept { aps[h.slot].online = false; }
-    void svc::publish_online(ap_ref h) const noexcept {
+    void publish_online(ap_ref h) noexcept {
         aps[h.slot].online = true;
         while (!h.slot && hold_first) std::this_thread::yield();
     }
-    bool svc::ap_online(ap_ref h) const noexcept { return aps[h.slot].online && !aps[h.slot].fault; }
-    bool svc::read_ap_fault(ap_ref h, ap_fault &) const noexcept { return aps[h.slot].fault; }
-    void svc::set_ipi_handler(void (*fn)(void *), void *arg) const noexcept {
+    bool ap_online(ap_ref h) noexcept { return aps[h.slot].online && !aps[h.slot].fault; }
+    bool read_ap_fault(ap_ref h, ap_fault &) noexcept { return aps[h.slot].fault; }
+    void set_ipi_handler(void (*fn)(void *), void *arg) noexcept {
         aps[id-1].handler = fn;
         aps[id-1].arg = arg;
     }
-    bool svc::apic_send(const apic &, uint32_t target, uint32_t cmd) const noexcept {
+    bool apic_send(const apic &, uint32_t target, uint32_t cmd) noexcept {
         assert(!id && target >= 1 && target <= 2 && cmd == 0x40);
         if (reject) return false;
         aps[target-1].interrupt = true;
@@ -369,26 +367,25 @@ int main(int argc, char **argv) {
     exercise_bsp_only();
     const bool ipi = !std::strcmp(argv[1], "ipi");
     const auto mode = ipi ? wake_mode::ipi : wake_mode::poll;
-    auto &cpu = ref();
     ap_ref h[2];
     topology top{0, 0, {1, 2}, 3, true};
-    assert(!cpu.prepare_workers({}, top, mode, HOST_AP_LIMIT + 1u, h));
-    assert(!cpu.prepare_workers({}, top, wake_mode::ipi, 2, h, host::krnl_bsp_invept));
-    assert(cpu.prepare_workers({}, top, mode, 2, h, ipi ? nullptr : host::krnl_bsp_invept));
-    assert(!cpu.prepare_workers({}, top, mode, 2, h));
+    assert(!prepare_workers({}, top, mode, HOST_AP_LIMIT + 1u, h));
+    assert(!prepare_workers({}, top, wake_mode::ipi, 2, h, host::krnl_bsp_invept));
+    assert(prepare_workers({}, top, mode, 2, h, ipi ? nullptr : host::krnl_bsp_invept));
+    assert(!prepare_workers({}, top, mode, 2, h));
     unsigned a = 0, b = 0;
-    assert(cpu.call(h[0], record, &a, 0) == call_result::invalid);
+    assert(call_ap(h[0], record, &a, 0) == call_result::invalid);
     auto run = [](unsigned i) { id = i + 1; launch(aps[i].context); };
     hold_first = !ipi;
     std::thread first(run, 0), second(run, 1);
     while (!aps[0].online || !aps[1].online) std::this_thread::yield();
-    assert(cpu.call({}, record, &a, 0) == call_result::invalid);
-    assert(cpu.call(h[0], nullptr, &a, 0) == call_result::invalid);
+    assert(call_ap({}, record, &a, 0) == call_result::invalid);
+    assert(call_ap(h[0], nullptr, &a, 0) == call_result::invalid);
     if (ipi) {
         worker_call async;
         assert(!async.reserve(h[0], increment, &a));
         reject = true;
-        assert(cpu.call(h[0], record, &a, 0) == call_result::send_failed);
+        assert(call_ap(h[0], record, &a, 0) == call_result::send_failed);
         reject = false;
         late_failure = true;
     } else {
@@ -400,30 +397,30 @@ int main(int argc, char **argv) {
         detached_probe(h[0]);
         aps[0].fault = true;
         worker_call rejected;
-        assert(!cpu.drain_worker(h[0], 0) && !rejected.reserve(h[0], increment, &a));
+        assert(!drain_worker(h[0], 0) && !rejected.reserve(h[0], increment, &a));
         aps[0].fault = false;
     }
-    assert(cpu.call(h[0], slow, &a, 0) == call_result::pending);
+    assert(call_ap(h[0], slow, &a, 0) == call_result::pending);
     late_failure = false;
     while (!entered) std::this_thread::yield();
-    assert(cpu.call(h[0], record, &a, 0) == call_result::busy);
-    assert(cpu.park(h[0], 0) == call_result::busy);
-    assert(cpu.wait(h[0], 20) == call_result::pending);
+    assert(call_ap(h[0], record, &a, 0) == call_result::busy);
+    assert(park_ap(h[0], 0) == call_result::busy);
+    assert(wait_ap(h[0], 20) == call_result::pending);
     for (unsigned i = 1; i <= 1000; ++i)
-        assert(cpu.call(h[1], record, &b, budget) == call_result::done && b == 2*i);
+        assert(call_ap(h[1], record, &b, budget) == call_result::done && b == 2*i);
     proceed = true;
-    assert(cpu.wait(h[0], budget) == call_result::done && a == 1);
-    assert(cpu.wait(h[0], 0) == call_result::invalid);
-    assert(cpu.park(h[0], budget) == call_result::parked);
-    assert(!cpu.ap_online(h[0]) && cpu.park(h[0], 0) == call_result::parked);
+    assert(wait_ap(h[0], budget) == call_result::done && a == 1);
+    assert(wait_ap(h[0], 0) == call_result::invalid);
+    assert(park_ap(h[0], budget) == call_result::parked);
+    assert(!ap_online(h[0]) && park_ap(h[0], 0) == call_result::parked);
     if (ipi) {
         aps[1].bad_eoi = true;
-        assert(cpu.call(h[1], record, &b, budget) == call_result::fault);
-        assert(cpu.park(h[1], 0) == call_result::fault && b == 2000);
+        assert(call_ap(h[1], record, &b, budget) == call_result::fault);
+        assert(park_ap(h[1], 0) == call_result::fault && b == 2000);
     } else {
-        assert(cpu.park(h[1], budget) == call_result::parked);
+        assert(park_ap(h[1], budget) == call_result::parked);
         aps[1].fault = true;
-        assert(cpu.wait(h[1], 0) == call_result::fault);
+        assert(wait_ap(h[1], 0) == call_result::fault);
     }
     first.join();
     second.join();

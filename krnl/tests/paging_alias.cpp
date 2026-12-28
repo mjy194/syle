@@ -65,9 +65,9 @@ int main(void) {
     constexpr uint64_t low = 0x8000, lapic = 0xfee00000;
     *leaf(low,1) = low | NX | 3;
     *leaf(lapic,1) = lapic | 3;
-    assert(!krnl::page::ref().prepare_smp(low, lapic) && (raw(low) & 2));
+    assert(!krnl::mem::pgt::prepare_smp(low, lapic) && (raw(low) & 2));
     *leaf(lapic,0) = 0;
-    assert(krnl::page::ref().prepare_smp(low, lapic));
+    assert(krnl::mem::pgt::prepare_smp(low, lapic));
     assert(raw(low) == (low | 1) && raw(lapic) == (lapic | NX | 27));
     assert(!paging_smp_prepare(low, lapic));
     puts("PASS paging: all physical aliases sealed, huge split/PAT, rejection, TLB hook, boundaries");

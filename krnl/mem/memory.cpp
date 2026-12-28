@@ -176,6 +176,9 @@ static uint64_t allocate_between(uint64_t min, uint64_t max) {
 extern "C" uint64_t pmm_alloc_page(void) { return allocate_between(0,address_limit); }
 extern "C" uint64_t pmm_alloc_page_below(uint64_t limit) { return allocate_between(0,limit); }
 extern "C" uint64_t pmm_alloc_page_above(uint64_t min) { return allocate_between(min,address_limit); }
+extern "C" uint64_t pmm_alloc_page_between(uint64_t min, uint64_t limit) {
+    return allocate_between(min, limit ? limit : address_limit);
+}
 extern "C" int pmm_free_page(uint64_t address) {
     if (!ready || !address || address%PMM_PAGE_SIZE || address>=address_limit) return 0;
     int admitted=0;
@@ -193,40 +196,66 @@ extern "C" int pmm_free_page(uint64_t address) {
 extern "C" pmm_stats pmm_get_stats(void) { return stats; }
 
 namespace krnl::mem {
-    namespace { constinit svc g_service{}; }
-    svc &ref() noexcept { return g_service; }
-    bool svc::init(const syle_boot_info &boot) const noexcept { return pmm_init(&boot) != 0; }
-    page make_page(uint64_t value) noexcept {
-        if (!value) return {};
-        const auto v = ref().view(hpa{value});
-        if (!v) return {};
-        return {hpa{value}, v};
+    namespace {
+        page make_page(uint64_t value) noexcept {
+            if (!value)
+                return {};
+            const auto v = view(hpa{value});
+            if (!v)
+                return {};
+            return {hpa{value}, v};
+        }
+    }  // namespace
+
+    page alloc() noexcept {
+        return make_page(pmm_alloc_page());
     }
-    page svc::alloc() const noexcept { return make_page(pmm_alloc_page()); }
-    page svc::alloc(zone range) const noexcept {
-        return make_page(allocate_between(range.min, range.max ? range.max : address_limit));
+
+    page alloc_zero() noexcept {
+        page p = alloc();
+        if (!p)
+            return {};
+        auto *bytes = p.va.get();
+        for (size_t i = 0u; i < kPageSize; ++i)
+            bytes[i] = std::byte{0};
+        return p;
     }
-    bool svc::release(page &p) const noexcept {
-        if (!p) return false;
-        if (!pmm_free_page(p.physical.value)) return false;
+
+    bool free(page &p) noexcept {
+        if (!p)
+            return false;
+        if (!pmm_free_page(p.pa.val))
+            return false;
         p = {};
         return true;
     }
-    bool svc::release(uint64_t raw) const noexcept {
-        page p = make_page(raw);
-        return release(p);
+
+    bool free(hpa pa) noexcept {
+        if (!pa)
+            return false;
+        return pmm_free_page(pa.val) != 0;
     }
-    krnl::ptr<std::byte> svc::view(hpa physical) const noexcept {
-        const uint64_t hpa = physical.value;
+
+    krnl::ptr<std::byte> view(hpa physical) noexcept {
+        const uint64_t raw = physical.val;
         constexpr uint64_t kLowLimit = UINT64_C(0x100000000);
         constexpr uint64_t kDirectBase = UINT64_C(0xffff800000000000);
-        if (hpa >= address_limit)
+        if (raw >= address_limit)
             return {};
-        const uint64_t va = hpa < kLowLimit ? hpa : kDirectBase + hpa;
+        const uint64_t va = raw < kLowLimit ? raw : kDirectBase + raw;
         return krnl::ptr<std::byte>(static_cast<uintptr_t>(va));
     }
-    stats svc::get_stats() const noexcept {
+
+    stats info() noexcept {
         const auto s = pmm_get_stats();
         return {pmm_address_limit(), s.usable_pages, s.free_pages, s.allocated_pages};
     }
-}
+
+    uint64_t limit() noexcept {
+        return pmm_address_limit();
+    }
+
+    uint64_t used() noexcept {
+        return pmm_get_stats().allocated_pages;
+    }
+}  // namespace krnl::mem

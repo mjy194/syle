@@ -1,18 +1,21 @@
-#include "../../include/krnl/cpu.hpp"
+#include "internal.hpp"
 #include "native.hpp"
+#include "../../include/krnl/mem.hpp"
 #include "../../include/krnl/smp_cpu.h"
+#include "../../include/syle/host_memory.h"
+
 namespace krnl::cpu {
     namespace {
         struct ap_state {
-                uint32_t apic_id{};
-                uint64_t trampoline{};
-                alignas(16) uint8_t stack[32768]{};
-                smp_cpu_fault fault{};
-                uint32_t online{};
-                bool attempted{};
-                void (*entry)(void *){};
-                void *context{};
-                apic local{};
+            uint32_t apic_id{};
+            uint64_t trampoline{};
+            alignas(16) uint8_t stack[32768]{};
+            smp_cpu_fault fault{};
+            uint32_t online{};
+            bool attempted{};
+            void (*entry)(void *){};
+            void *context{};
+            apic local{};
         };
 
         constinit ap_state g_aps[HOST_AP_LIMIT]{};
@@ -28,7 +31,7 @@ namespace krnl::cpu {
                 boot.map_buffer.base != boot.memory_map || boot.memory_map_bytes > boot.map_buffer.size)
                 return false;
             for (uint64_t off = 0; off < boot.memory_map_bytes; off += stride) {
-                const auto d = page::ref().view(krnl::mem::hpa{boot.memory_map + off});
+                const auto d = krnl::mem::view(krnl::mem::hpa{boot.memory_map + off});
                 if (!d)
                     return false;
                 uint32_t type;
@@ -49,7 +52,7 @@ namespace krnl::cpu {
             const unsigned slot = static_cast<unsigned>(&state - g_aps);
             smp_cpu_init_at(slot, &state.fault);
             native::prepare_local_cpu();
-            if (!ref().apic_init_local(state.local) || ref().apic_id(state.local) != state.apic_id)
+            if (!apic_init_local(state.local) || apic_id(state.local) != state.apic_id)
                 native::halt_cpu();
             state.entry(state.context);
             __atomic_store_n(&state.online, 0u, __ATOMIC_RELEASE);
@@ -71,10 +74,11 @@ namespace krnl::cpu {
         if (auto *state = state_for(handle))
             __atomic_store_n(&state->online, 0u, __ATOMIC_RELEASE);
     }
-    bool svc::prepare_aps(const syle_boot_info &boot, const topology &top, void (*entry)(void *), void *const *contexts,
-                          unsigned count, ap_ref *out) const noexcept {
+
+    bool prepare_aps(const syle_boot_info &boot, const topology &top, void (*entry)(void *), void *const *contexts,
+                     unsigned count, ap_ref *out) noexcept {
         if (g_aps_claimed || !entry || !contexts || !out || !count || count > HOST_AP_LIMIT ||
-            count >= top.enabled_count || page::ref().ap_start_attempted() || !owns_trampoline(boot))
+            count >= top.enabled_count || paging_ap_start_attempted() || !owns_trampoline(boot))
             return false;
         for (unsigned i = 0; i < count; ++i) {
             if (top.ap_ids[i] == UINT32_MAX || top.ap_ids[i] == top.bsp_id || (!top.x2apic && top.ap_ids[i] >= 255u))
@@ -83,8 +87,8 @@ namespace krnl::cpu {
                 if (top.ap_ids[j] == top.ap_ids[i])
                     return false;
         }
-        const auto trampoline = page::ref().view(krnl::mem::hpa{boot.ap_trampoline.base});
-        if (!trampoline || !page::ref().root() || !page::ref().is_wb(krnl::mem::hpa{boot.ap_trampoline.base}))
+        const auto trampoline = krnl::mem::view(krnl::mem::hpa{boot.ap_trampoline.base});
+        if (!trampoline || !krnl::mem::pgt::root() || !krnl::mem::pgt::is_wb(krnl::mem::hpa{boot.ap_trampoline.base}))
             return false;
         g_aps_claimed = true;
         smp_cpu_boot launch[HOST_AP_LIMIT]{};
@@ -97,10 +101,10 @@ namespace krnl::cpu {
             state.local.x2apic = top.x2apic;
             launch[i] = {state.apic_id, reinterpret_cast<uint64_t>(state.stack + sizeof state.stack), &state};
         }
-        // prepare_smp seals every writable alias. Publish handles only after sealing succeeds.
-        if (!smp_bootstrap_prepare_many(trampoline.get(), boot.ap_trampoline.base, page::ref().root(), ap_entry, launch,
-                                        count) ||
-            !page::ref().prepare_smp(krnl::mem::hpa{boot.ap_trampoline.base}, krnl::mem::hpa{top.lapic_base}))
+        // paging_smp_prepare seals every writable alias. Publish handles only after sealing succeeds.
+        if (!smp_bootstrap_prepare_many(trampoline.get(), boot.ap_trampoline.base, krnl::mem::pgt::root(), ap_entry,
+                                        launch, count) ||
+            !paging_smp_prepare(boot.ap_trampoline.base, top.lapic_base))
             return false;
         prepared_count = count;
         for (unsigned i = 0; i < count; ++i)
@@ -108,7 +112,7 @@ namespace krnl::cpu {
         return true;
     }
 
-    ap_start_result svc::start_ap(ap_ref ref_value, const apic &device) const noexcept {
+    ap_start_result start_ap(ap_ref ref_value, const apic &device) noexcept {
         auto *state = state_for(ref_value);
         if (!state || state->attempted || !device || device.x2apic != state->local.x2apic)
             return ap_start_result::invalid;
@@ -118,7 +122,7 @@ namespace krnl::cpu {
             return ap_start_result::invalid;
         state->local = device;
         state->attempted = true;
-        page::ref().note_ap_start();
+        paging_note_ap_start();
         const uint32_t sipi = 0x600u | static_cast<uint32_t>(state->trampoline >> 12u);
         if (!apic_send(device, state->apic_id, 0xc500u) || !native::boot_delay(11932u) ||
             !apic_send(device, state->apic_id, 0x8500u) || !native::boot_delay(239u) ||
@@ -134,18 +138,18 @@ namespace krnl::cpu {
         return ap_start_result::started;
     }
 
-    uint64_t svc::ap_stack_top(ap_ref ref_value) const noexcept {
+    uint64_t ap_stack_top(ap_ref ref_value) noexcept {
         auto *state = state_for(ref_value);
         return state ? reinterpret_cast<uint64_t>(state->stack + sizeof state->stack) : 0u;
     }
 
-    bool svc::ap_online(ap_ref ref_value) const noexcept {
+    bool ap_online(ap_ref ref_value) noexcept {
         auto *state = state_for(ref_value);
         return state && __atomic_load_n(&state->online, __ATOMIC_ACQUIRE) != 0u &&
                !__atomic_load_n(&state->fault.valid, __ATOMIC_ACQUIRE);
     }
 
-    bool svc::read_ap_fault(ap_ref ref_value, ap_fault &out) const noexcept {
+    bool read_ap_fault(ap_ref ref_value, ap_fault &out) noexcept {
         auto *state = state_for(ref_value);
         if (!state || !__atomic_load_n(&state->fault.valid, __ATOMIC_ACQUIRE))
             return false;
@@ -153,12 +157,12 @@ namespace krnl::cpu {
         return true;
     }
 
-    void svc::publish_online(ap_ref ref_value) const noexcept {
+    void publish_online(ap_ref ref_value) noexcept {
         if (auto *state = state_for(ref_value))
             __atomic_store_n(&state->online, 1u, __ATOMIC_RELEASE);
     }
 
-    void svc::set_ipi_handler(void (*handler)(void *), void *context) const noexcept {
+    void set_ipi_handler(void (*handler)(void *), void *context) noexcept {
         smp_cpu_set_ipi(handler, context);
     }
 

@@ -8,7 +8,7 @@ namespace {
     uint8_t ram[8192];
     uint64_t desc[]{9, 0x8000, 0, 2, 8};
     uint64_t base;
-    uint32_t bsp;
+    uint32_t bsp_id_val;
 
     void put(uint8_t *p, uint32_t v) {
         std::memcpy(p, &v, 4);
@@ -44,7 +44,7 @@ namespace {
         unsigned size = 44;
         for (unsigned i = 0; i < n; ++i) {
             auto *r = madt + size;
-            const auto id = i ? 41 + i : bsp;
+            const auto id = i ? 41 + i : bsp_id_val;
             r[0] = x2 ? 9 : 0;
             r[1] = x2 ? 16 : 8;
             if (x2)
@@ -59,36 +59,30 @@ namespace {
     }
 }  // namespace
 
-namespace krnl::page {
-    svc &ref() noexcept {
-        static svc pages;
-        return pages;
-    }
-
-    ptr<> svc::view(krnl::mem::hpa physical) const noexcept {
-        const auto pa = physical.value;
+namespace krnl::mem {
+    ptr<> view(hpa physical) noexcept {
+        const auto pa = physical.val;
         if (pa == reinterpret_cast<uintptr_t>(desc))
             return ptr<>(pa);
         if (pa < 0x8000 || pa >= 0xa000)
             return {};
         return ptr<>(reinterpret_cast<uintptr_t>(ram) + (pa - 0x8000));
     }
-}  // namespace krnl::page
+}  // namespace krnl::mem
 
 namespace krnl::cpu {
-    uint64_t svc::apic_base() const noexcept {
+    uint64_t apic_base() noexcept {
         return base;
     }
 
-    uint32_t svc::boot_id(bool x2) const noexcept {
+    uint32_t boot_id(bool x2) noexcept {
         assert(x2 == bool(base & 0x400));
-        return bsp;
+        return bsp_id_val;
     }
 }  // namespace krnl::cpu
 
 int main() {
     using namespace krnl::cpu;
-    svc cpu;
     syle_boot_info boot{};
     boot.magic = SYLE_BOOT_MAGIC;
     boot.version = SYLE_BOOT_VERSION;
@@ -101,17 +95,17 @@ int main() {
     topology out{};
     auto reject = [&](topology_result expected) {
         auto before = out;
-        assert(cpu.discover_topology(boot, out) == expected);
+        assert(discover_topology(boot, out) == expected);
         assert(!std::memcmp(&out, &before, sizeof out));
     };
     reject(topology_result::apic_mode);
     for (unsigned mode = 0; mode < 2; ++mode) {
         base = mode ? 0xfee00d00 : 0xfee00900;
-        bsp = mode ? 0x1234 : 7;
+        bsp_id_val = mode ? 0x1234 : 7;
         for (unsigned n = 1; n <= HOST_AP_LIMIT + 3; ++n) {
             firmware(n, mode);
-            assert(cpu.discover_topology(boot, out) == topology_result::ok);
-            assert(out.bsp_id == bsp && out.x2apic == bool(mode) && out.enabled_count == n &&
+            assert(discover_topology(boot, out) == topology_result::ok);
+            assert(out.bsp_id == bsp_id_val && out.x2apic == bool(mode) && out.enabled_count == n &&
                    out.lapic_base == 0xfee00000);
             for (unsigned i = 0; i < HOST_AP_LIMIT; ++i)
                 assert(out.ap_ids[i] == (i < n - 1 ? 42 + i : 0));

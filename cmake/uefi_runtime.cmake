@@ -1,5 +1,6 @@
 # M2 firmware disk kernel, in link order. Source-specific definitions follow.
 target_sources(syle_kernel PRIVATE
+    ${kernel}/acpi/acpi.cpp
     ${kernel}/mem/memory.cpp
     ${kernel}/paging/paging.cpp
     ${kernel}/boot/entry.S
@@ -13,6 +14,10 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/cpu/ap.cpp
     ${kernel}/cpu/workers.cpp
     ${kernel}/cpu/topology.cpp
+    ${kernel}/cpu/subsystem.cpp
+    ${kernel}/diag/diag.cpp
+    ${kernel}/diag/ckpt.cpp
+    ${kernel}/devices/dev.cpp
     ${kernel}/user/ring3_entry.S
     ${kernel}/boot/user_elf.c
     ${kernel}/boot/firmware_probe_mem.c

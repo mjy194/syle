@@ -79,6 +79,7 @@ syle_host_test(hv_host_lifetime "kernel;cpu;hv" sh krnl/tests/hv_host_lifetime.s
 syle_host_test(smp_models "cpu;experiment" sh experiments/smp/test.sh)
 syle_host_test(memory_model "kernel;memory" sh krnl/tests/memory_model.sh)
 syle_host_test(memory_service "kernel;memory" sh krnl/tests/memory_service.sh)
+syle_host_test(krnl_subsystems "architecture;kernel" sh krnl/tests/krnl_subsystems.sh)
 syle_host_test(second_disk "boot;device" sh boot/tests/second_disk.sh)
 foreach(test IN ITEMS host_block host_console host_dma host_i8042 host_storage_devices
                       host_uart_input pci_pt xhci_buffers xhci_failure_log)
