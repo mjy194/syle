@@ -610,6 +610,7 @@ namespace krnl::cpu {
     bool drain_worker(ap_ref, unsigned) noexcept { return false; }
     bool collect_retired(ap_ref, uint64_t) noexcept { return false; }
     bool read_ap_fault(ap_ref, ap_fault &) noexcept { return false; }
+    bool request_bsp(uint64_t, unsigned) noexcept { return false; }
     bool worker_call::reserve(ap_ref, bool (*)(void *) noexcept, void *, uint64_t) noexcept { return false; }
     void worker_call::submit() noexcept {}
     bool worker_call::join(unsigned, bool &) noexcept { return false; }

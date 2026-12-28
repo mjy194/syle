@@ -1,6 +1,7 @@
 #include "../cpu/native.hpp"
-#include "../hv_host_runtime.hpp"
-#include "../hv_host_lifetime.hpp"
+#include "../cpu/internal.hpp"
+#include "../vmm/runtime.hpp"
+#include "../vmm/lifetime.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstring>
@@ -62,7 +63,7 @@ namespace {
     void exercise_bsp_only() {
         using namespace host;
         using status = syle::smp_call_status;
-        assert(!g_host.host_ap_count && !launch);
+        assert(krnl_pcpu_count(nullptr) == 1 && !launch);
         assert(krnl_current_pcpu(nullptr) == 0 && krnl_pcpu_count(nullptr) == 1);
         unsigned counter = 1;
         assert(krnl_call_on_pcpu(nullptr, 0, increment, &counter, 0) == status::ok);
@@ -80,27 +81,23 @@ namespace {
         using status = syle::smp_call_status;
         // Physical lookup works without a guest, even before the last AP is online.
         assert(krnl_current_pcpu(nullptr) == 0 && krnl_pcpu_count(nullptr) == 1);
-        g_host.host_discovered_pcpus = 4;
-        g_host.host_online_pcpus = 3;
-        g_host.host_ap_count = 2;
-        g_host.host_topology_ready = true;
-        g_host.host_apic_ids[1] = 1;
-        g_host.host_apic_ids[2] = 2;
-        g_host.host_apic_ids[3] = 0x1234;
-        g_host.aps[0].handle = first;
-        g_host.aps[1].handle = second;
+        const uint32_t apic_ids[4] = {0u, 1u, 2u, 0x1234u};
+        const ap_ref handles[2] = {first, second};
+        apic bsp_apic{};
+        bsp_apic.x2apic = true;
+        krnl::cpu::register_cores(3u, apic_ids, handles, bsp_apic, 4u);
         id = 0x1234;
         assert(krnl_current_pcpu(nullptr) == 3 && krnl_pcpu_count(nullptr) == 3);
         id = 0;
         (void)krnl_host_now_ns(nullptr);
-        const auto origin = g_host.tsc_origin;
-        assert(origin && g_host.tsc_khz);
+        const auto origin = tmr::origin();
+        assert(origin && tmr::tsc_khz());
         for (auto &guest : guests) {
             selected = &guest;
             krnl_coord_lock();
             assert(guest.coord_lock == 1 && krnl_current_pcpu(nullptr) == 0);
             (void)krnl_host_now_ns(nullptr);
-            assert(g_host.tsc_origin == origin);
+            assert(tmr::origin() == origin);
         }
         for (auto &guest : guests) {
             selected = &guest;

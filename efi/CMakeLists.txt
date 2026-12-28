@@ -85,7 +85,7 @@ else()
         ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/io/runtime.c
         ${kernel}/io/host_context.cpp ${kernel}/boot/firmware_probe_mem.c ${kernel}/paging/page.cpp
         ${kernel}/cpu/cpu.cpp ${kernel}/cpu/ap.cpp ${kernel}/cpu/workers.cpp ${kernel}/cpu/topology.cpp
-        ${kernel}/cpu/subsystem.cpp
+        ${kernel}/cpu/subsystem.cpp ${kernel}/cpu/smp_bringup.cpp
         ${kernel}/diag/diag.cpp ${kernel}/diag/ckpt.cpp
         ${kernel}/devices/dev.cpp
         ${kernel}/devices/host_block.c
@@ -93,8 +93,8 @@ else()
         ${kernel}/devices/virtio_blk/xhci_bot.c ${kernel}/devices/vtd_iommu.cpp
         ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S
         ${kernel}/boot/main.cpp
-        ${kernel}/hv_host_mach.cpp ${kernel}/hv_host_smp.cpp ${kernel}/hv_host_mem.cpp ${kernel}/hv_host_devs.cpp
-        ${kernel}/hv_host_pci_vtd.cpp ${kernel}/hv_host_nested.cpp
+        ${kernel}/vmm/mach.cpp ${kernel}/vmm/smp.cpp ${kernel}/vmm/mem.cpp ${kernel}/vmm/devs.cpp
+        ${kernel}/vmm/pci_vtd.cpp ${kernel}/vmm/nested.cpp
         ${kernel}/user/ring3.cpp ${kernel}/user/ring3_entry.S ${kernel}/boot/user_elf.c)
     set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
     target_sources(syle_manager PRIVATE ${manager}/main.S)

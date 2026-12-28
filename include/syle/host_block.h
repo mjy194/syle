@@ -47,6 +47,12 @@ enum host_block_progress { HOST_BLOCK_REJECTED, HOST_BLOCK_PENDING, HOST_BLOCK_D
  * Bindings without an executor reject this optional operation. */
 enum host_block_progress host_block_service(struct host_block_binding *,void (*work)(void*),void *context);
 bool host_block_bind(struct host_block_binding *);
+/* Bind the configured platform storage, or fall back to probing KVM ATA when
+ * no explicit platform transport is selected. */
+bool host_block_bind_or_probe_ata(struct host_block_binding *);
+/* Synchronous volatile bindings for secondary/tertiary multi-VM disks. */
+bool host_second_disk_bind(struct host_block_binding *out);
+bool host_third_disk_bind(struct host_block_binding *out);
 /* Transfer a quiescent live binding into an unbound destination. Failure
  * changes neither object; success clears the source. No driver close/reopen. */
 bool host_block_take(struct host_block_binding *destination,struct host_block_binding *source);

@@ -1,12 +1,13 @@
-#include "hv_host_runtime.hpp"
-#include "devices/platform_policy.h"
-#include "devices/pci/function.hpp"
-#include "devices/pci/diagnostics.hpp"
+#include "runtime.hpp"
+#include "../devices/pci/function.hpp"
+#include "../devices/pci/diagnostics.hpp"
 
 #include <new>
 
 #ifdef SYLE_KERNEL
-#include "../include/syle/host_interrupt.h"
+#ifndef SYLE_PLATFORM_IOMMU_BDF
+#define SYLE_PLATFORM_IOMMU_BDF 0x10000u
+#endif
 
 namespace syle::mach::detail_rt {
 
@@ -18,30 +19,9 @@ namespace syle::mach::detail_rt {
         constinit uint32_t g_pt_pending_irqs = 0u;
         constinit uint32_t g_pt_vec_alloc_mask = 0u;
         constinit bool g_pt_irqs_installed = false;
-        constinit bool g_pt_host_x2apic = false;
-        constinit volatile uint32_t *g_pt_lapic_eoi_va = nullptr;
-
-        inline uint64_t pt_read_msr(uint32_t msr) noexcept {
-            uint32_t lo = 0u, hi = 0u;
-            __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
-            return (static_cast<uint64_t>(hi) << 32) | lo;
-        }
-
-        inline void pt_write_msr(uint32_t msr, uint64_t val) noexcept {
-            __asm__ volatile("wrmsr" ::"c"(msr), "a"(static_cast<uint32_t>(val)),
-                             "d"(static_cast<uint32_t>(val >> 32)));
-        }
 
         void krnl_pt_host_lapic_eoi() noexcept {
-            if (g_host.host_bsp_apic) {
-                krnl::cpu::apic_eoi(g_host.host_bsp_apic);
-                return;
-            }
-            if (g_pt_host_x2apic) {
-                pt_write_msr(0x80bu, 0u);
-            } else if (g_pt_lapic_eoi_va) {
-                *g_pt_lapic_eoi_va = 0u;
-            }
+            krnl::cpu::irq::eoi();
         }
 
     }  // namespace
@@ -111,34 +91,16 @@ namespace syle::mach::detail_rt {
         bool krnl_pt_ensure_host_irqs() noexcept {
             if (g_pt_irqs_installed)
                 return true;
-            const uint64_t apic_base = pt_read_msr(0x1bu);
-            const bool apic_enabled = (apic_base & (UINT64_C(1) << 11)) != 0u;
-            const bool x2apic = apic_enabled && ((apic_base & (UINT64_C(1) << 10)) != 0u);
-            volatile uint32_t *eoi_va = nullptr;
-            const bool use_bsp_apic = static_cast<bool>(g_host.host_bsp_apic);
-            if (!use_bsp_apic && !x2apic) {
-                if (!apic_enabled)
+            for (uint32_t i = 0u; i < kPtMaxHostVecs; ++i) {
+                if (!krnl::cpu::irq::reg(static_cast<uint8_t>(kPtHostVecBase + i), kPtIrqStubs[i]))
                     return false;
-                auto *va = reinterpret_cast<volatile uint8_t *>(
-                    krnl::mem::pgt::mmio(apic_base & UINT64_C(0x000ffffffffff000), 4096u, krnl::mem::pgt::cache::uc).get());
-                if (!va)
-                    return false;
-                eoi_va = reinterpret_cast<volatile uint32_t *>(va + 0xb0u);
             }
-            g_pt_host_x2apic = x2apic;
-            g_pt_lapic_eoi_va = eoi_va;
-            for (uint32_t i = 0u; i < kPtMaxHostVecs; ++i)
-                exceptions_set_irq(kPtHostVecBase + i, kPtIrqStubs[i]);
             g_pt_irqs_installed = true;
             return true;
         }
 
         uint32_t krnl_pt_host_bsp_apic_id() noexcept {
-            if (g_host.host_topology_ready)
-                return g_host.host_apic_ids[0];
-            uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
-            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
-            return (ebx >> 24) & 0xffu;
+            return krnl::cpu::bsp().apic_id();
         }
 
         bool krnl_pt_alloc_host_vecs(uint32_t count, uint32_t &out_base_idx) noexcept {
@@ -178,29 +140,15 @@ namespace syle::mach::detail_rt {
         }
 
         uint32_t krnl_pci_cfg_read32(void *, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {
-            const uint32_t addr = UINT32_C(0x80000000) | (static_cast<uint32_t>(bus) << 16) |
-                                  (static_cast<uint32_t>(dev & 31u) << 11) |
-                                  (static_cast<uint32_t>(fn & 7u) << 8) | static_cast<uint32_t>(off & 0xfcu);
-            uint32_t out = 0xffffffffu;
-            __asm__ volatile("outl %0, %1" ::"a"(addr), "Nd"(static_cast<uint16_t>(0xcf8u)));
-            __asm__ volatile("inl %1, %0" : "=a"(out) : "Nd"(static_cast<uint16_t>(0xcfcu)));
-            return out;
+            return krnl::dev::pci::cfg_rd32({0u, bus, dev, fn}, off);
         }
 
         void krnl_pci_cfg_write32(void *, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t val) noexcept {
-            const uint32_t addr = UINT32_C(0x80000000) | (static_cast<uint32_t>(bus) << 16) |
-                                  (static_cast<uint32_t>(dev & 31u) << 11) |
-                                  (static_cast<uint32_t>(fn & 7u) << 8) | static_cast<uint32_t>(off & 0xfcu);
-            __asm__ volatile("outl %0, %1" ::"a"(addr), "Nd"(static_cast<uint16_t>(0xcf8u)));
-            __asm__ volatile("outl %0, %1" ::"a"(val), "Nd"(static_cast<uint16_t>(0xcfcu)));
+            krnl::dev::pci::cfg_wr32({0u, bus, dev, fn}, off, val);
         }
 
         void krnl_pci_cfg_write16(void *, uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t val) noexcept {
-            const uint32_t addr = UINT32_C(0x80000000) | (static_cast<uint32_t>(bus) << 16) |
-                                  (static_cast<uint32_t>(dev & 31u) << 11) |
-                                  (static_cast<uint32_t>(fn & 7u) << 8) | static_cast<uint32_t>(off & 0xfcu);
-            __asm__ volatile("outl %0, %1" ::"a"(addr), "Nd"(static_cast<uint16_t>(0xcf8u)));
-            __asm__ volatile("outw %0, %1" ::"a"(val), "Nd"(static_cast<uint16_t>(0xcfcu + (off & 2u))));
+            krnl::dev::pci::cfg_wr16({0u, bus, dev, fn}, off, val);
         }
 
         constexpr krnl::pci::pci_cfg_ops kHostPciConfig{

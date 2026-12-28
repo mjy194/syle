@@ -6,7 +6,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 ${CXX:-g++} -std=c++20 -DSYLE_PERF -DSYLE_KERNEL -I"$root/include" -I"$root/hvpp" \
     -Wall -Wextra -Werror -O1 -pthread -flto -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    "$root/krnl/tests/vm_perf.cpp" "$root/krnl/hv_host_devs.cpp" -o "$tmp/perf"
+    "$root/krnl/tests/vm_perf.cpp" "$root/krnl/vmm/devs.cpp" -o "$tmp/perf"
 # Check the linked section, since constinit alone also permits .data.
 objdump -tC "$tmp/perf" | awk '
     $NF == "syle::mach::detail_rt::perf_windows" && $4 == ".bss" { ++pools }

@@ -6,5 +6,5 @@ trap 'rm -f -- "${test_bin:?}"' EXIT
 ${CXX:-c++} -std=c++20 -O2 -DSYLE_KERNEL -I../include -I../hvpp \
     -Wall -Wextra -Werror -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    tests/host_mem_domains.cpp hv_host_mem.cpp -o "$test_bin"
+    tests/host_mem_domains.cpp vmm/mem.cpp -o "$test_bin"
 "$test_bin"

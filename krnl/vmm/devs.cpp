@@ -1,4 +1,4 @@
-#include "hv_host_runtime.hpp"
+#include "runtime.hpp"
 
 #ifdef SYLE_KERNEL
 namespace syle::mach::detail_rt {
@@ -306,8 +306,6 @@ namespace syle::mach::detail_rt {
             return (static_cast<uint64_t>(bswap32_u(static_cast<uint32_t>(x))) << 32) |
                    bswap32_u(static_cast<uint32_t>(x >> 32));
         }
-
-
 
         struct smp_loader_allocate { uint8_t type[4]; char file[56]; uint8_t alignment[4], zone, pad[63]; };
         struct smp_loader_pointer { uint8_t type[4]; char file[56], target[56]; uint8_t offset[4], width, pad[7]; };
@@ -631,7 +629,6 @@ namespace syle::mach::detail_rt {
             for (uint64_t i = 0u; i < rt.framebuffer.size; ++i)
                 dst[i] = 0u;
         }
-
 
     const dev_ops &krnl_uart_ops() noexcept { return kKernelUartOps; }
     const dev_ops &krnl_virtio_blk_ops() noexcept { return kKernelVirtioBlkOps; }

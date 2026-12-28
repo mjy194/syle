@@ -19,6 +19,8 @@ namespace krnl::cpu {
     };
 
     using task_fn = bool (*)(void *) noexcept;
+    using prep_fn = void (*)(void *) noexcept;
+    using bsp_fn = bool (*)(uint64_t) noexcept;
 
     struct fault_info final {
         uint64_t vec{};
@@ -50,8 +52,13 @@ namespace krnl::cpu {
 
             // Synchronous remote call with timeout isolation and optional retirement token.
             [[nodiscard]] call_sts call(task_fn fn, void *arg, uint64_t tok = 0u, uint32_t spins = 0u) const noexcept;
+            // Synchronous remote call with resident-argument preparation executed only after slot ownership is acquired.
+            [[nodiscard]] call_sts call(task_fn fn, void *arg, prep_fn prep, void *prep_arg,
+                                        uint64_t tok = 0u, uint32_t spins = 0u) const noexcept;
             // Asynchronous dispatch + join.
             [[nodiscard]] call_sts disp(task_fn fn, void *arg, uint64_t tok = 0u) const noexcept;
+            [[nodiscard]] call_sts disp(task_fn fn, void *arg, prep_fn prep, void *prep_arg,
+                                        uint64_t tok = 0u) const noexcept;
             [[nodiscard]] call_sts join(bool &res, uint32_t spins = 0u) const noexcept;
             // Wake / IPI kick.
             [[nodiscard]] bool kick() const noexcept;
@@ -72,6 +79,10 @@ namespace krnl::cpu {
     [[nodiscard]] core bsp() noexcept;
     [[nodiscard]] core at(uint32_t idx) noexcept;
     [[nodiscard]] caps_info caps() noexcept;
+
+    // Cooperative value-only request from AP to BSP (e.g. cross-core INVEPT).
+    void set_bsp_handler(bsp_fn fn) noexcept;
+    [[nodiscard]] bool req_bsp(uint64_t val, uint32_t spins = 0u) noexcept;
 
     // Per-CPU native VMX/MSR fault recovery slot.
     [[nodiscard]] volatile uint64_t *fault_slot() noexcept;
@@ -106,6 +117,7 @@ namespace krnl::cpu {
     namespace tmr {
         [[nodiscard]] uint64_t tsc() noexcept;
         [[nodiscard]] uint64_t tsc_khz() noexcept;
+        [[nodiscard]] uint64_t origin() noexcept;
         [[nodiscard]] uint64_t now_ns() noexcept;
     }  // namespace tmr
 

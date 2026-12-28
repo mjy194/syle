@@ -96,8 +96,12 @@ namespace krnl::cpu {
     void set_ipi_handler(void (*)(void *), void *) noexcept;
 
     // Register runtime core table after SMP bringup so public krnl::cpu::core works.
+    // discovered defaults to total (online); when discovered > total, cur() can still
+    // resolve offline/discovered logical indices while cnt() reports online count.
     void register_cores(uint32_t total, const uint32_t *apic_ids, const ap_ref *ap_handles,
-                        const apic &bsp_apic) noexcept;
+                        const apic &bsp_apic, uint32_t discovered = 0u) noexcept;
+    void set_online_cores(uint32_t online) noexcept;
+    [[nodiscard]] bool dispatch_bsp_handler(uint64_t val) noexcept;
 
 }  // namespace krnl::cpu
 

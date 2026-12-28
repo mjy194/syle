@@ -91,6 +91,7 @@ bool syle_xhci_bind(struct vrw_store*s,const struct host_block_policy *p){
  return true;
 }
 bool syle_ata_close(void){closes++;ata_closes++;return close_ok;}
+bool syle_ata_probe_kvm_sectors(uint64_t *out){(void)out;return false;}
 bool syle_xhci_close(void){closes++;usb_closes++;return close_ok;}
 
 static void check_volatile(struct host_block_policy selection){

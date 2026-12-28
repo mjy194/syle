@@ -1,6 +1,6 @@
 // Exercise the private production root coordinator with link-time VT-d substitutes.
 #define SYLE_PLATFORM_IOMMU_BDF 0xa5deu
-#include "../hv_host_pci_vtd.cpp"
+#include "../vmm/pci_vtd.cpp"
 #include <cassert>
 
 namespace syle::mach::detail_rt {
@@ -9,11 +9,20 @@ namespace syle::mach::detail_rt {
 }
 
 namespace krnl::cpu {
-    static unsigned acknowledgements{};
-    void apic_eoi(const apic &device) noexcept {
-        assert(&device == &syle::mach::detail_rt::g_host.host_bsp_apic && device);
-        ++acknowledgements;
+    static uint32_t g_test_bsp_apic_id{};
+    core bsp() noexcept { return core{0u}; }
+    uint32_t core::apic_id() const noexcept { return g_test_bsp_apic_id; }
+    namespace irq {
+        static unsigned acknowledgements{};
+        void eoi() noexcept { ++acknowledgements; }
+        bool reg(uint8_t, void (*)()) noexcept { return true; }
     }
+}
+
+namespace krnl::dev::pci {
+    uint32_t cfg_rd32(bdf, uint16_t) noexcept { return 0xffffffffu; }
+    void cfg_wr32(bdf, uint16_t, uint32_t) noexcept {}
+    void cfg_wr16(bdf, uint16_t, uint16_t) noexcept {}
 }
 
 static unsigned members{};
@@ -277,17 +286,9 @@ namespace {
 
 int main() {
     using namespace syle::mach::detail_rt;
-    volatile uint32_t eoi = 1;
-    g_pt_lapic_eoi_va = &eoi;
     krnl_pt_host_lapic_eoi();
-    assert(!eoi && !krnl::cpu::acknowledgements);
-    eoi = 1;
-    g_host.host_bsp_apic.x2apic = true;
-    krnl_pt_host_lapic_eoi();
-    assert(eoi == 1 && krnl::cpu::acknowledgements == 1);
-    g_pt_lapic_eoi_va = nullptr;
-    g_host.host_topology_ready = true;
-    g_host.host_apic_ids[0] = 0x42;
-    assert(krnl_pt_host_bsp_apic_id() == 0x42);
+    assert(krnl::cpu::irq::acknowledgements == 1u);
+    krnl::cpu::g_test_bsp_apic_id = 0x42u;
+    assert(krnl_pt_host_bsp_apic_id() == 0x42u);
     test_dma_lifetime();
 }

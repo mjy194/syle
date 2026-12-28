@@ -127,6 +127,16 @@ bool host_block_bind(struct host_block_binding *binding){
  };
  return host_block_bind_selected(binding,&policy);
 }
+bool host_block_bind_or_probe_ata(struct host_block_binding *binding){
+ if(SYLE_PLATFORM_BLOCK_TRANSPORT!=HOST_BLOCK_NONE)
+  return host_block_bind(binding);
+ uint64_t ata_sectors=0u;
+ if(!syle_ata_probe_kvm_sectors(&ata_sectors))return false;
+ const struct host_block_policy ata_pol={
+  HOST_BLOCK_ATA,HOST_BLOCK_WHOLE,0x28u,0u,ata_sectors,0u,0u,0u,0u,true,
+ };
+ return host_block_bind_selected(binding,&ata_pol);
+}
 bool host_block_take(struct host_block_binding *destination,struct host_block_binding *source){
  if(!destination||!source||destination==source||
     destination->close||destination->store.sectors||destination->pending||destination->servicing||

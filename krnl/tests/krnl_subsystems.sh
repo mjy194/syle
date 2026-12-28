@@ -23,6 +23,14 @@ check_obj_clean() {
     fi
 }
 
+# 0. Legacy krnl/hv_host_* glue files must be completely dismantled.
+for legacy in "$ROOT"/krnl/hv_host_*; do
+    if [ -e "$legacy" ]; then
+        echo "FAIL: legacy glue file still present: $legacy" >&2
+        exit 1
+    fi
+done
+
 # 1. Public headers: standalone freestanding compile (-O1 and -O2) + zero C++ runtime + no forbidden symbols/macros.
 for hdr in cpu.hpp mem.hpp dev.hpp diag.hpp; do
     p="$ROOT/include/krnl/$hdr"
@@ -38,8 +46,8 @@ for hdr in cpu.hpp mem.hpp dev.hpp diag.hpp; do
         check_obj_clean "$obj" "include/krnl/$hdr ($opt)"
     done
     deps="$($CXX -std=c++20 -MM "$src")"
-    if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_)'; then
-        echo "FAIL: include/krnl/$hdr has reverse dependency on hv/hvpp/hv_host" >&2
+    if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_|krnl/vmm/)'; then
+        echo "FAIL: include/krnl/$hdr has reverse dependency on hv/hvpp/vmm" >&2
         exit 1
     fi
     if [ "$hdr" != "dev.hpp" ] && printf '%s\n' "$deps" | grep -Eq 'include/krnl/dev\.hpp|krnl/devices/'; then
@@ -56,6 +64,7 @@ done
 KRNL_TUS="
 krnl/acpi/acpi.cpp
 krnl/cpu/subsystem.cpp
+krnl/cpu/smp_bringup.cpp
 krnl/mem/memory.cpp
 krnl/paging/page.cpp
 krnl/devices/dev.cpp
@@ -75,9 +84,9 @@ for tu in $KRNL_TUS; do
         $CXX $FS_FLAGS $opt -DSYLE_KERNEL -I"$ROOT/include" -c "$p" -o "$obj"
         check_obj_clean "$obj" "$tu ($opt, -DSYLE_KERNEL)"
     done
-    deps="$($CXX -std=c++20 -I"$ROOT/include" -MM "$p")"
-    if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_)'; then
-        echo "FAIL: $tu has reverse dependency on hv/hvpp/hv_host" >&2
+    deps="$($CXX -std=c++20 -DSYLE_KERNEL -I"$ROOT/include" -MM "$p")"
+    if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_|krnl/vmm/)'; then
+        echo "FAIL: $tu has reverse dependency on hv/hvpp/vmm" >&2
         exit 1
     fi
     case "$tu" in
@@ -90,10 +99,38 @@ for tu in $KRNL_TUS; do
     esac
 done
 
-# 3. Physical ACPI boundary closure check on host glue headers/files.
-for f in krnl/hv_host_runtime.hpp krnl/hv_host_pci_vtd.cpp; do
-    if grep -Eq '\bacpi_rsdp\b' "$ROOT/$f"; then
+# 3. krnl/vmm/ TUs: freestanding compile (-O1/-O2, -DSYLE_KERNEL), zero C++ runtime, zero penetration into krnl/*/internal.hpp or low-level krnl internals.
+VMM_TUS="
+krnl/vmm/mach.cpp
+krnl/vmm/smp.cpp
+krnl/vmm/mem.cpp
+krnl/vmm/devs.cpp
+krnl/vmm/pci_vtd.cpp
+krnl/vmm/nested.cpp
+"
+
+for f in "$ROOT"/krnl/vmm/*; do
+    if grep -Eq '\bacpi_rsdp\b' "$f"; then
         echo "FAIL: $f still references acpi_rsdp" >&2
+        exit 1
+    fi
+done
+
+for tu in $VMM_TUS; do
+    p="$ROOT/$tu"
+    extra_defs=""
+    if [ "$tu" = "krnl/vmm/nested.cpp" ]; then
+        extra_defs="-DSYLE_NESTED_VMX"
+    fi
+    for opt in -O1 -O2; do
+        obj="$TMP/$(echo "$tu" | tr '/' '_')${opt}.o"
+        $CXX $FS_FLAGS $opt -DSYLE_KERNEL $extra_defs -I"$ROOT/include" -I"$ROOT/hvpp" -c "$p" -o "$obj"
+        check_obj_clean "$obj" "$tu ($opt, -DSYLE_KERNEL)"
+    done
+    deps="$($CXX -std=c++20 -DSYLE_KERNEL $extra_defs -I"$ROOT/include" -I"$ROOT/hvpp" -MM "$p")"
+    if printf '%s\n' "$deps" | grep -Eq 'krnl/[^[:space:]]*/internal\.hpp|krnl/(acpi|arch|boot|cpu|diag|io|mem|paging|user)/|krnl/devices/(platform_policy\.h|virtio_blk/)'; then
+        echo "FAIL: $tu penetrates forbidden krnl internal headers" >&2
+        printf '%s\n' "$deps" >&2
         exit 1
     fi
 done
@@ -112,4 +149,4 @@ $CXX -std=c++20 -g -O1 -pthread -Wall -Wextra -Werror -UNDEBUG \
     -o "$TMP/krnl_subsystems"
 "$TMP/krnl_subsystems"
 
-echo "PASS krnl_subsystems: 4 headers + 8 TUs freestanding (-O1/-O2, -DSYLE_KERNEL), acyclic deps, ACPI closure, runtime unit tests"
+echo "PASS krnl_subsystems: 4 headers + 9 core TUs + 6 vmm TUs freestanding (-O1/-O2, -DSYLE_KERNEL), acyclic deps, zero hv_host_*, ACPI/internal closure, runtime unit tests"

@@ -15,6 +15,7 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/cpu/workers.cpp
     ${kernel}/cpu/topology.cpp
     ${kernel}/cpu/subsystem.cpp
+    ${kernel}/cpu/smp_bringup.cpp
     ${kernel}/diag/diag.cpp
     ${kernel}/diag/ckpt.cpp
     ${kernel}/devices/dev.cpp
@@ -28,12 +29,12 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/devices/virtio_blk/xhci_bot.c
     ${kernel}/devices/vtd_iommu.cpp
     ${kernel}/boot/main.cpp
-    ${kernel}/hv_host_mach.cpp
-    ${kernel}/hv_host_smp.cpp
-    ${kernel}/hv_host_mem.cpp
-    ${kernel}/hv_host_devs.cpp
-    ${kernel}/hv_host_pci_vtd.cpp
-    ${kernel}/hv_host_nested.cpp
+    ${kernel}/vmm/mach.cpp
+    ${kernel}/vmm/smp.cpp
+    ${kernel}/vmm/mem.cpp
+    ${kernel}/vmm/devs.cpp
+    ${kernel}/vmm/pci_vtd.cpp
+    ${kernel}/vmm/nested.cpp
     ${kernel}/user/ring3.cpp
     ${PROJECT_BINARY_DIR}/fo-rom.S
     ${PROJECT_BINARY_DIR}/fmg-image.S
@@ -144,9 +145,9 @@ if(DOMAIN_PROBE)
     endif()
     set(probe_dir "${CMAKE_CURRENT_LIST_DIR}/../experiments/m4-linux-kvm")
     target_sources(syle_kernel PRIVATE "${probe_dir}/domain-guest.S")
-    set_property(SOURCE ${efi}/main.c ${kernel}/boot/main.cpp ${kernel}/hv_host_mach.cpp
+    set_property(SOURCE ${efi}/main.c ${kernel}/boot/main.cpp ${kernel}/vmm/mach.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS SYLE_DOMAIN_PROBE)
-    set_property(SOURCE ${kernel}/hv_host_mach.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${probe_dir}")
+    set_property(SOURCE ${kernel}/vmm/mach.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${probe_dir}")
 endif()
 if(NESTED)
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_VMX>")
