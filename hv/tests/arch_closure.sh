@@ -294,7 +294,7 @@ for retired in krnl/hv_ap_request.hpp hvpp/hv/hvdev.hpp hvpp/hv/hvdev.cpp; do
 done
 assert_grep_no_match 'Host Glue must dispatch through CPU workers' \
     -qE 'krnl_ap_worker_entry|\.prepare_aps\(|\bcall_state\b|\bap_worker_slot\b' \
-    "$root/krnl/vmm/smp.cpp" "$root/krnl/vmm/mach.cpp" "$root/krnl/vmm/runtime.hpp"
+    "$root/vmm/smp.cpp" "$root/vmm/mach.cpp" "$root/vmm/runtime.hpp"
 for f in "$root"/krnl/cpu/*; do
     case "${f##*/}" in
         README.md|*.hpp|*.S) continue ;;
@@ -304,21 +304,21 @@ for f in "$root"/krnl/cpu/*; do
     unit=${f#"$root/"}
     run_mm_deps "$unit" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match "$unit depends on private virtualization or guest policy" \
-        -qE '^(hvpp/|hv/|include/hv/|krnl/hv_host_|krnl/vmm/|experiments/|krnl/tests/)' "$deps_out"
+        -qE '^(hvpp/|hv/|include/hv/|vmm/|krnl/hv_host_|krnl/vmm/|experiments/|krnl/tests/)' "$deps_out"
     printf '%s\n' "$f" >> "$tmp/fs_cxx.manifest"
 done
 for unit in devices/pci/function devices/pci/dma devices/pci/interrupts devices/pci/reset devices/pci/diagnostics; do
     f="$root/krnl/$unit.cpp"
     run_mm_deps "krnl/$unit.cpp" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match "$unit depends on private virtualization or guest policy" \
-        -qE '^(hvpp/|krnl/hv_host_|krnl/vmm/)' "$deps_out"
+        -qE '^(hvpp/|vmm/|krnl/hv_host_|krnl/vmm/)' "$deps_out"
     printf '%s\n' "$f" >> "$tmp/fs_cxx.manifest"
 done
 
-# Non-VMX Mach and krnl/vmm TUs must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
+# Non-VMX Mach and vmm/ TUs must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
 for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" \
-         "$root/krnl/vmm/smp.cpp" "$root/krnl/vmm/mem.cpp" \
-         "$root/krnl/vmm/devs.cpp" "$root/krnl/vmm/pci_vtd.cpp"; do
+         "$root/vmm/smp.cpp" "$root/vmm/mem.cpp" \
+         "$root/vmm/devs.cpp" "$root/vmm/pci_vtd.cpp"; do
     rel_f=${f#"$root/"}
     run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match \
@@ -337,7 +337,7 @@ done
 # All 18 VM production TUs must have ZERO direct or transitive dependency on
 # private hvpp/hv/*, hvpp/vmm*, hvpp/mach/*, or krnl/*. Public HV
 # includes resolve under include/hv/, outside the private implementation.
-VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|krnl/)'
+VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|vmm/|krnl/)'
 while IFS= read -r rel; do
     f="$root/hvpp/$rel"
     for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_NESTED_VMX"; do
@@ -397,7 +397,7 @@ done
 
 # 3c. Forward-compile compatibility check (SEPARATE from VM reverse-dep ban):
 # Verify standalone freestanding compilation of frozen VM headers and upper-layer
-# host/test callers (krnl/vmm/runtime.hpp legitimately includes mach/vmm).
+# host/test callers (vmm/runtime.hpp legitimately includes mach/vmm).
 CFLAGS_FS="-std=c11 -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
 FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror -O2"
 
@@ -410,10 +410,42 @@ for h in $VM_FROZEN_C_HEADERS $VM_FROZEN_CXX_HEADERS; do
     ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" -fsyntax-only "$tmp/hdr.cpp"
 done
 
-printf '#include "krnl/vmm/runtime.hpp"\n' > "$tmp/host_rt.cpp"
+printf '#include "vmm/runtime.hpp"\n' > "$tmp/host_rt.cpp"
 ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
 ${CXX:-g++} $FLAGS -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
 ${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
+
+# 3d. Top-level vmm/ TUs: freestanding compile (-O1/-O2, -DSYLE_KERNEL), clean objects,
+# zero acpi_rsdp, and zero penetration into krnl/*/internal.hpp or low-level krnl internals.
+for f in "$root"/vmm/*; do
+    assert_grep_no_match "$f still references acpi_rsdp" -qE '\bacpi_rsdp\b' "$f"
+done
+VMM_FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror"
+for vmm_tu in vmm/mach.cpp vmm/smp.cpp vmm/mem.cpp vmm/devs.cpp vmm/pci_vtd.cpp vmm/nested.cpp; do
+    f="$root/$vmm_tu"
+    extra_defs=""
+    if [ "$vmm_tu" = "vmm/nested.cpp" ]; then
+        extra_defs="-DSYLE_NESTED_VMX"
+    fi
+    for opt in -O1 -O2; do
+        out="$tmp/$(printf '%s' "$vmm_tu" | tr '/' '_')${opt}.o"
+        ${CXX:-g++} $VMM_FLAGS $opt -DSYLE_KERNEL $extra_defs -I"$root/include" -I"$root/hvpp" -c "$f" -o "$out"
+        sec_out="$tmp/readelf.out"
+        readelf -S "$out" > "$sec_out"
+        assert_grep_no_match \
+            "$vmm_tu ($opt) emitted static constructor/destructor section" \
+            -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
+        nm_out="$tmp/nm.out"
+        nm -u "$out" > "$nm_out"
+        assert_grep_no_match \
+            "$vmm_tu ($opt) imported C++ runtime helper" \
+            -qE '__cxa|_Unwind|__gxx|_Znwm|_ZdlP' "$nm_out"
+    done
+    run_mm_deps "$vmm_tu" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL $extra_defs -I"$root/include" -I"$root/hvpp" "$f" > "$deps_out"
+    assert_grep_no_match \
+        "$vmm_tu penetrates forbidden krnl internal headers" \
+        -qE '^krnl/([^[:space:]]*/internal\.hpp|(acpi|arch|boot|cpu|diag|io|mem|paging|user)/|devices/(platform_policy\.h|virtio_blk/))' "$deps_out"
+done
 
 # 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 18 vm + support + mach TUs).
 obj_idx=0

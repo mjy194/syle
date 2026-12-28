@@ -1,5 +1,5 @@
 #include "../hv/vmx/vp_internal.hpp"
-#include "../../krnl/vmm/nested.cpp"
+#include "../../vmm/nested.cpp"
 #include <cassert>
 
 namespace syle::vmx {

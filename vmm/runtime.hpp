@@ -1,12 +1,12 @@
-#ifndef SYLE_KRNL_VMM_RUNTIME_HPP
-#define SYLE_KRNL_VMM_RUNTIME_HPP
+#ifndef SYLE_VMM_RUNTIME_HPP
+#define SYLE_VMM_RUNTIME_HPP
 
 #include <cstddef>
 #include <cstdint>
 
-#include "../../hvpp/mach/umach.hpp"
-#include "../../hvpp/vmm.hpp"
-#include "../../hvpp/mach/mach.hpp"
+#include "../hvpp/mach/umach.hpp"
+#include "../hvpp/vmm.hpp"
+#include "../hvpp/mach/mach.hpp"
 
 namespace syle::mach::detail_rt {
     enum class step_completion : uint8_t { failure, retry_no_commit, publish, power_off };
@@ -30,25 +30,25 @@ namespace syle::mach::detail_rt {
 #ifdef SYLE_PERF
 #include "perf.hpp"
 #endif
-#include "../../hvpp/vm/devices/pc_firmware.hpp"
-#include "../../include/syle/host_dma.h"
-#include "../../hvpp/vm/devices/acpi_tables.h"
-#include "../../hvpp/vm/devices/firmware_fwcfg.h"
-#include "../../hvpp/vm/devices/fw_devs.hpp"
-#include "../../hvpp/vm/devices/pt_device.hpp"
-#include "../../hvpp/vm/devices/uart/model.h"
-#include "../../hvpp/vm/vmem/guest_access.hpp"
-#include "../../include/krnl/cpu.hpp"
-#include "../../include/krnl/mem.hpp"
-#include "../../include/krnl/dev.hpp"
-#include "../../include/krnl/diag.hpp"
-#include "../../include/syle/boot.h"
-#include "../../include/syle/host_block.h"
-#include "../../include/syle/host_console.h"
-#include "../../include/syle/host_cpu.h"
-#include "../../include/syle/host_log.h"
-#include "../../hvpp/vm/devices/virtio_blk/transport.h"
-#include "../../include/syle/host_memory.h"
+#include "../hvpp/vm/devices/pc_firmware.hpp"
+#include "../include/syle/host_dma.h"
+#include "../hvpp/vm/devices/acpi_tables.h"
+#include "../hvpp/vm/devices/firmware_fwcfg.h"
+#include "../hvpp/vm/devices/fw_devs.hpp"
+#include "../hvpp/vm/devices/pt_device.hpp"
+#include "../hvpp/vm/devices/uart/model.h"
+#include "../hvpp/vm/vmem/guest_access.hpp"
+#include "../include/krnl/cpu.hpp"
+#include "../include/krnl/mem.hpp"
+#include "../include/krnl/dev.hpp"
+#include "../include/krnl/diag.hpp"
+#include "../include/syle/boot.h"
+#include "../include/syle/host_block.h"
+#include "../include/syle/host_console.h"
+#include "../include/syle/host_cpu.h"
+#include "../include/syle/host_log.h"
+#include "../hvpp/vm/devices/virtio_blk/transport.h"
+#include "../include/syle/host_memory.h"
 
 namespace syle::mach::detail_rt {
 
@@ -269,7 +269,7 @@ namespace syle::mach::detail_rt {
     extern umach_kernel_runtime g_rt;
     umach_kernel_runtime &runtime() noexcept;
 
-    /* ---- krnl/vmm/smp.cpp ---- */
+    /* ---- vmm/smp.cpp ---- */
     void zero_page(void *va) noexcept;
     void copy_bytes(void *dst, const void *src, size_t n) noexcept;
     uint64_t read_tsc() noexcept;
@@ -311,7 +311,7 @@ namespace syle::mach::detail_rt {
     smp_call_status krnl_call_ap_open(uint32_t target_pcpu) noexcept;
     smp_call_status krnl_call_ap_close(uint32_t target_pcpu) noexcept;
 
-    /* ---- krnl/vmm/mem.cpp ---- */
+    /* ---- vmm/mem.cpp ---- */
     unsigned detect_phys_addr_bits() noexcept;
     bool krnl_guest_gpa_rw(uint64_t gpa, void *buf, size_t len, bool write) noexcept;
     bool krnl_gva_to_gpa(uint64_t cr0, uint64_t cr3, uint64_t gva, uint64_t &out_gpa) noexcept;
@@ -327,7 +327,7 @@ namespace syle::mach::detail_rt {
     void krnl_mem_on_unbind(void *) noexcept;
     void krnl_mem_on_destroy(void *) noexcept;
 
-    /* ---- krnl/vmm/nested.cpp ---- */
+    /* ---- vmm/nested.cpp ---- */
 #ifdef SYLE_NESTED_VMX
     void krnl_nested_recover_entry_fault(uint32_t vcpu_id, const hv_exit &exit, exit_act &act) noexcept;
     bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, vp &hw) noexcept;
@@ -336,7 +336,7 @@ namespace syle::mach::detail_rt {
     void krnl_nested_on_quiesce_vcpu(uint32_t vcpu_id, bool drained_l2) noexcept;
 #endif
 
-    /* ---- krnl/vmm/devs.cpp ---- */
+    /* ---- vmm/devs.cpp ---- */
     const dev_ops &krnl_uart_ops() noexcept;
     const dev_ops &krnl_virtio_blk_ops() noexcept;
     const dev_ops &krnl_pci_cfg_ops() noexcept;
@@ -351,7 +351,7 @@ namespace syle::mach::detail_rt {
     void krnl_display_present_ramfb() noexcept;
     void krnl_display_clear_host() noexcept;
 
-    /* ---- krnl/vmm/pci_vtd.cpp ---- */
+    /* ---- vmm/pci_vtd.cpp ---- */
     bool krnl_host_has_iommu() noexcept;
     dev_backend_ops krnl_dev_backend_ops() noexcept;
     void krnl_scan_and_register_pci() noexcept;
@@ -366,4 +366,4 @@ namespace syle::mach::detail_rt {
 }  // namespace syle::mach::detail_rt
 
 #endif /* SYLE_KERNEL */
-#endif /* SYLE_KRNL_VMM_RUNTIME_HPP */
+#endif /* SYLE_VMM_RUNTIME_HPP */

@@ -2,8 +2,8 @@
 
 #ifdef SYLE_KERNEL
 #include "lifetime.hpp"
-#include "../../hvpp/vmm/cpu_pool.hpp"
-#include "../../hvpp/hv/vmx/vmx_backend.hpp"
+#include "../hvpp/vmm/cpu_pool.hpp"
+#include "../hvpp/hv/vmx/vmx_backend.hpp"
 
 #include <cstddef>
 #include <new>

@@ -1,6 +1,6 @@
 #include "runtime.hpp"
-#include "../devices/pci/function.hpp"
-#include "../devices/pci/diagnostics.hpp"
+#include "../krnl/devices/pci/function.hpp"
+#include "../krnl/devices/pci/diagnostics.hpp"
 
 #include <new>
 

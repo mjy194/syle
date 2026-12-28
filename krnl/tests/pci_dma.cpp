@@ -1,6 +1,6 @@
 // Exercise the private production root coordinator with link-time VT-d substitutes.
 #define SYLE_PLATFORM_IOMMU_BDF 0xa5deu
-#include "../vmm/pci_vtd.cpp"
+#include "../../vmm/pci_vtd.cpp"
 #include <cassert>
 
 namespace syle::mach::detail_rt {
