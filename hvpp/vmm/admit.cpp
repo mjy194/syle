@@ -134,15 +134,25 @@ namespace vmm {
     }
 
     bool admit::reg_from_krnl(const krnl::dev::pci::desc *descs, unsigned cnt, bool has_boot,
-                              krnl::dev::pci::bdf boot_bdf, host_resv_fn host_resv_probe) noexcept {
+                              krnl::dev::pci::bdf boot_bdf, host_resv_fn host_resv_probe, unsigned max_devs,
+                              unsigned max_irqs) noexcept {
         if (_busy || !descs || !cnt || cnt > kMaxDevs - _count)
             return false;
+        unsigned admitted = 0u;
+        for (size_t i = 0; i < _count; ++i) {
+            if (is_admissible_desc(_devs[i].desc))
+                ++admitted;
+        }
         dev_desc staging[kMaxDevs]{};
         for (unsigned i = 0; i < cnt; ++i) {
             const auto &d = descs[i];
             const bool is_boot = is_boot_bdf(has_boot, boot_bdf.bus, boot_bdf.dev, boot_bdf.fn, d.loc.packed());
-            const bool reserved = d.host_resv || (host_resv_probe && host_resv_probe(d.loc));
-            staging[i] = from_krnl_desc(d, is_boot, reserved);
+            const pci_owner owner =
+                classify_krnl_device(d, is_boot, admitted, max_devs, admitted, max_irqs, host_resv_probe);
+            const bool denied = (owner != pci_owner::guest);
+            staging[i] = from_krnl_desc(d, is_boot, denied);
+            if (!denied)
+                ++admitted;
         }
         return reg(staging, cnt);
     }
@@ -163,7 +173,7 @@ namespace vmm {
         const auto &d = _devs[idx];
         if (d.state != dev_state::available)
             return false;
-        if (d.desc.flags & (dev_desc::kFlagHostReserved | dev_desc::kFlagBoot))
+        if (!is_admissible_desc(d.desc))
             return false;
         for (uint8_t s = 0; s < kMaxGuestSlots; ++s) {
             if ((used_slots & (UINT32_C(1) << s)) == 0)
@@ -198,8 +208,8 @@ namespace vmm {
         auto &d = _devs[idx];
         if (d.state != dev_state::available)
             return false;
-        // 内部 VMM 准入策略：禁止直通宿主机保留设备或启动盘控制器。
-        if (d.desc.flags & (dev_desc::kFlagHostReserved | dev_desc::kFlagBoot))
+        // 内部 VMM 准入策略：必须同时具备 MSI/MSI-X 与 DMA 隔离能力，且不得为宿主机保留或启动盘控制器。
+        if (!is_admissible_desc(d.desc))
             return false;
 
         uint8_t gslot = kMaxGuestSlots;

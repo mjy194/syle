@@ -39,6 +39,7 @@ namespace vmm {
         public:
             static constexpr size_t kMaxDevs = 32;
             static constexpr uint8_t kMaxGuestSlots = 16;
+            static constexpr unsigned kDefaultMaxIrqs = 48u;
 
             enum class pci_owner : uint8_t {
                 guest = 0,
@@ -99,6 +100,12 @@ namespace vmm {
                        (bdf & 7u) == boot_fn;
             }
 
+            [[nodiscard]] static constexpr bool is_admissible_desc(const dev_desc &d) noexcept {
+                constexpr uint32_t kRequired = dev_desc::kFlagMsi | dev_desc::kFlagDma;
+                constexpr uint32_t kForbidden = dev_desc::kFlagHostReserved | dev_desc::kFlagBoot;
+                return (d.flags & kForbidden) == 0u && (d.flags & kRequired) == kRequired;
+            }
+
             [[nodiscard]] static constexpr dev_desc from_krnl_desc(const krnl::dev::pci::desc &d,
                                                                    bool is_boot = false,
                                                                    bool force_host_resv = false) noexcept {
@@ -146,10 +153,12 @@ namespace vmm {
 
             // 原子注册宿主机 PCI 清单（重复 BDF 或超容时整体拒绝且不修改状态）。
             [[nodiscard]] bool reg(const dev_desc *devs, unsigned cnt) noexcept;
-            // 直接从 krnl::dev::pci::desc 列表过滤并注册（可选接入 krnl::dev::pci::host_resv）。
+            // 直接从 krnl::dev::pci::desc 列表按完整直通准入策略分类并注册（可选接入 krnl::dev::pci::host_resv）。
             [[nodiscard]] bool reg_from_krnl(const krnl::dev::pci::desc *descs, unsigned cnt, bool has_boot,
                                              krnl::dev::pci::bdf boot_bdf,
-                                             host_resv_fn host_resv_probe = nullptr) noexcept;
+                                             host_resv_fn host_resv_probe = nullptr,
+                                             unsigned max_devs = kMaxGuestSlots,
+                                             unsigned max_irqs = kDefaultMaxIrqs) noexcept;
 
             [[nodiscard]] bool can_assign(uint64_t vm_id, uint16_t bdf) const noexcept;
             [[nodiscard]] bool has_owner(uint16_t bdf, uint64_t &vm_id_out) const noexcept;

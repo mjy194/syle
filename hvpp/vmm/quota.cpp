@@ -267,13 +267,12 @@ namespace vmm {
         return true;
     }
 
-    bool quota::allows(void *ctx, uint64_t epoch, uint64_t gpa, uint64_t hpa, uint64_t size,
-                       uint8_t perm, uint8_t cache) noexcept {
-        const auto &m = *static_cast<const quota *>(ctx);
-        if (!epoch || !size || !perm || !hpa || ((gpa | hpa | size) & 4095u) ||
+    bool quota::allows_const(const quota *self, uint64_t epoch, uint64_t gpa, uint64_t hpa, uint64_t size,
+                             uint8_t perm, uint8_t cache) noexcept {
+        if (!self || !epoch || !size || !perm || !hpa || ((gpa | hpa | size) & 4095u) ||
             size > UINT64_MAX - hpa)
             return false;
-        for (const auto &w : m._windows) {
+        for (const auto &w : self->_windows) {
             if (w.epoch != epoch || gpa < w.gpa)
                 continue;
             const auto &ext = w.grant->ext;
@@ -290,6 +289,11 @@ namespace vmm {
             return true;
         }
         return false;
+    }
+
+    bool quota::allows(void *ctx, uint64_t epoch, uint64_t gpa, uint64_t hpa, uint64_t size,
+                       uint8_t perm, uint8_t cache) noexcept {
+        return allows_const(static_cast<const quota *>(ctx), epoch, gpa, hpa, size, perm, cache);
     }
 
 }  // namespace vmm

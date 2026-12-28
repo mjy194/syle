@@ -258,33 +258,82 @@ namespace {
         assert(admit::classify_krnl_device(nvme, false, 16u, 16u, 0u, 48u) == admit::pci_owner::capacity);
         assert(admit::classify_krnl_device(nvme, false, 0u, 16u, 48u, 48u) == admit::pci_owner::irq_capacity);
 
-        // 通过 reg_from_krnl 批量注册并验证宿主机保留设备/启动控制器自动过滤。
+        // 通过 reg_from_krnl 批量注册并验证：宿主机保留、启动控制器、无 MSI、无 DMA、显示设备、桥设备、
+        // 非 Type-0 头、平台保留设备及容量/中断超限均被自动拒绝直通。
         admit dm{};
         fake_dev_backend backend{};
         assert(dm.bind_backend({fake_dev_assign, fake_dev_try_revoke}, &backend));
 
-        krnl::dev::pci::desc inv[3]{};
-        inv[0] = nvme;                       // 可直通 NVMe (00:04.0)
-        inv[1] = probed_resv;                // host_resv_probe 命中 (00:09.0)
+        krnl::dev::pci::desc inv[10]{};
+        inv[0] = nvme;                         // 可直通 NVMe (00:04.0)
+        inv[1] = probed_resv;                  // host_resv_probe 命中 (00:09.0)
         inv[2] = nvme;
-        inv[2].loc = {0u, 0u, 5u, 0u};       // 启动盘控制器 (00:05.0)
-        assert(dm.reg_from_krnl(inv, 3u, true, {0u, 0u, 5u, 0u}, fake_host_resv_probe));
-        assert(dm.registered_count() == 3u);
+        inv[2].loc = {0u, 0u, 5u, 0u};         // 启动盘控制器 (00:05.0)
+        inv[3] = nvme;
+        inv[3].loc = {0u, 0u, 6u, 0u};         // 无 MSI/MSI-X (00:06.0)
+        inv[3].has_msi = false;
+        inv[3].has_msix = false;
+        inv[4] = nvme;
+        inv[4].loc = {0u, 0u, 7u, 0u};         // 无 DMA 隔离能力 (00:07.0)
+        inv[4].dma_ok = false;
+        inv[5] = nvme;
+        inv[5].loc = {0u, 0u, 8u, 0u};         // 显示设备 0x03 (00:08.0)
+        inv[5].cls = 0x030000u;
+        inv[6] = nvme;
+        inv[6].loc = {0u, 0u, 10u, 0u};        // 桥设备 0x06 (00:0a.0)
+        inv[6].cls = 0x060400u;
+        inv[7] = nvme;
+        inv[7].loc = {0u, 0u, 11u, 0u};        // 非 Type-0 头 (00:0b.0)
+        inv[7].hdr = 1u;
+        inv[8] = nvme;
+        inv[8].loc = {0u, 0u, 12u, 0u};        // 平台设备 0x08 (00:0c.0)
+        inv[8].cls = 0x080000u;
+        inv[9] = nvme;
+        inv[9].loc = {0u, 0u, 13u, 0u};        // 正常可直通设备，但受 max_devs=1 容量上限拦截 (00:0d.0)
+
+        assert(dm.reg_from_krnl(inv, 10u, true, {0u, 0u, 5u, 0u}, fake_host_resv_probe, 1u, 48u));
+        assert(dm.registered_count() == 10u);
 
         // 重复 BDF 注册必须原子拒绝。
         assert(!dm.reg_from_krnl(&inv[0], 1u, false, {}));
-        assert(dm.registered_count() == 3u);
+        assert(dm.registered_count() == 10u);
 
-        // 宿主机保留与启动盘控制器拒绝直通。
+        // 仅 inv[0] 允许直通；其余 9 项均必须被 can_assign() 与 assign() 拒绝，且不触发后端回调。
         assert(dm.can_assign(1u, inv[0].loc.packed()));
-        assert(!dm.can_assign(1u, inv[1].loc.packed()));
-        assert(!dm.can_assign(1u, inv[2].loc.packed()));
-
         vmm::pt_grant grant{};
-        assert(!dm.assign(1u, inv[1].loc.packed(), grant));
-        assert(!dm.assign(1u, inv[2].loc.packed(), grant));
+        for (unsigned i = 1u; i < 10u; ++i) {
+            assert(!dm.can_assign(1u, inv[i].loc.packed()));
+            assert(!dm.assign(1u, inv[i].loc.packed(), grant));
+        }
+        assert(backend.assign_calls == 0u);
+
+        // 直接通过 reg() 传入缺少 kFlagMsi 或缺少 kFlagDma 的 dev_desc，同样必须被 can_assign()/assign() 强校验拒绝。
+        const vmm::dev_desc direct_bad[3]{
+            {0x0200u, 0u, 0x020000u, vmm::dev_desc::kFlagDma},  // 缺 kFlagMsi
+            {0x0201u, 0u, 0x020000u, vmm::dev_desc::kFlagMsi},  // 缺 kFlagDma
+            {0x0202u, 0u, 0x020000u, 0u},                       // 两者均缺
+        };
+        assert(dm.reg(direct_bad, 3u));
+        for (const auto &bad : direct_bad) {
+            assert(!dm.can_assign(1u, bad.bdf));
+            assert(!dm.assign(1u, bad.bdf, grant));
+        }
+        assert(backend.assign_calls == 0u);
+
         assert(dm.assign(1u, inv[0].loc.packed(), grant));
         assert(grant.bdf == inv[0].loc.packed() && grant.irqs == 2u);
+
+        // 中断配额超限校验（max_irqs=0 时即使满足 MSI/DMA 也被 reg_from_krnl 拒绝直通）。
+        {
+            admit dm_irq{};
+            fake_dev_backend irq_backend{};
+            assert(dm_irq.bind_backend({fake_dev_assign, fake_dev_try_revoke}, &irq_backend));
+            assert(dm_irq.reg_from_krnl(&nvme, 1u, false, {}, nullptr, admit::kMaxGuestSlots, 0u));
+            vmm::pt_grant g{};
+            assert(!dm_irq.can_assign(1u, nvme.loc.packed()));
+            assert(!dm_irq.assign(1u, nvme.loc.packed(), g));
+            assert(irq_backend.assign_calls == 0u);
+        }
 
         uint64_t owner = 0u;
         assert(dm.has_owner(inv[0].loc.packed(), owner) && owner == 1u);

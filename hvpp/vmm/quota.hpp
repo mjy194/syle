@@ -68,7 +68,7 @@ namespace vmm {
             void close_space(uint64_t epoch) noexcept { release_space(this, epoch); }
             [[nodiscard]] bool window_allows(uint64_t epoch, uint64_t gpa, uint64_t hpa, uint64_t size,
                                              uint8_t perm, uint8_t cache) const noexcept {
-                return allows(const_cast<quota *>(this), epoch, gpa, hpa, size, perm, cache);
+                return allows_const(this, epoch, gpa, hpa, size, perm, cache);
             }
             [[nodiscard]] bool authorize(uint64_t owner, const mem_grant &, uint64_t gpa,
                                          uint8_t permissions, uint8_t cache) noexcept;
@@ -184,6 +184,8 @@ namespace vmm {
                                      uint64_t gpa, uint8_t permissions, uint8_t cache) noexcept;
             [[nodiscard]] static uint64_t bind_space(void *, uint64_t) noexcept;
             static void release_space(void *, uint64_t) noexcept;
+            [[nodiscard]] static bool allows_const(const quota *, uint64_t, uint64_t, uint64_t, uint64_t,
+                                                   uint8_t, uint8_t) noexcept;
             [[nodiscard]] static bool allows(void *, uint64_t, uint64_t, uint64_t, uint64_t,
                                              uint8_t, uint8_t) noexcept;
 
