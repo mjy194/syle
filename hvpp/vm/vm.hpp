@@ -1,7 +1,8 @@
 #ifndef SYLE_CORE_VM_HPP
 #define SYLE_CORE_VM_HPP
 
-#include "guest_control.h"
+#include <syle/guest_control.h>
+
 #include "bus.hpp"
 #include "devices/pt_bar_routes.hpp"
 #include "../support/object_slot.hpp"
@@ -16,10 +17,17 @@
 namespace syle {
 
     class machine;
-    class vmm;
 
+    // 单 VM 装配与执行机制容器：仅负责 vCPU、vmem、vclock、virq、bus 与设备路由，
+    // 不持有公开 VM 生命周期状态机，也不反向耦合 vmm::mgr。
     class vm final {
         public:
+            enum class resume_status : uint8_t {
+                ok = 0,
+                busy = 1,
+                failed = 2,
+            };
+
             vm() noexcept = default;
             ~vm() noexcept;
             vm(const vm &) = delete;
@@ -27,12 +35,19 @@ namespace syle {
             vm(vm &&) = delete;
             vm &operator=(vm &&) = delete;
 
-            [[nodiscard]] int64_t call(uint64_t caller, uint64_t operation, uint64_t handle,
-                                       uint64_t argument) noexcept;
-            [[nodiscard]] int64_t owner_exit(uint64_t caller) noexcept;
-
             [[nodiscard]] vcpu *cpu(unsigned id) noexcept {
                 return id < SYLE_GUEST_MAX_VCPUS ? _cpus[id].get() : nullptr;
+            }
+
+            [[nodiscard]] const vcpu *cpu(unsigned id) const noexcept {
+                return id < SYLE_GUEST_MAX_VCPUS ? _cpus[id].get() : nullptr;
+            }
+
+            [[nodiscard]] bool has_any_cpu() const noexcept {
+                for (const auto &slot : _cpus)
+                    if (slot.get())
+                        return true;
+                return false;
             }
 
             [[nodiscard]] vcpu *create_cpu(unsigned id, vp &hw) noexcept;
@@ -119,6 +134,9 @@ namespace syle {
                 return bind_managed_memory(domain, machine, nullptr);
             }
 
+            [[nodiscard]] bool bind_managed_memory(syle::domain &domain, const void *machine,
+                                                   const hv *expected_owner, bool breakpoint_client = false) noexcept;
+
             // Only an explicit C++ execution loop that handles breakpoint
             // and retry actions may opt in; standard VMM/Mach binding does not.
             [[nodiscard]] bool bind_memory_for_breakpoints(syle::domain &domain, const void *machine) noexcept {
@@ -131,6 +149,7 @@ namespace syle {
             [[nodiscard]] virq &irq() noexcept { return _irq; }
             [[nodiscard]] const virq &irq() const noexcept { return _irq; }
             [[nodiscard]] vclock &clock() noexcept { return _clock; }
+            [[nodiscard]] const vclock &clock() const noexcept { return _clock; }
             [[nodiscard]] vm_scheduler &scheduler() noexcept { return _scheduler; }
             [[nodiscard]] bus &dev_bus() noexcept { return _bus; }
             [[nodiscard]] pt_bar_routes &guest_bar_routes() noexcept { return _pt_bars; }
@@ -142,50 +161,40 @@ namespace syle {
             [[nodiscard]] bool bind_c_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept;
             [[nodiscard]] bool unbind_devices() noexcept;
 
+            // 供控制面（vmm::mgr）驱动的纯机制接口，不包含生命周期状态机策略。
+            [[nodiscard]] detail::aperture_edit acquire_aperture_edit(bool engage = true) noexcept {
+                return detail::aperture_edit(engage ? &_aperture_gate : nullptr);
+            }
+            void reset_irq_topology() noexcept;
+            [[nodiscard]] resume_status resume_for_start() noexcept;
+            [[nodiscard]] bool any_cpu_stopped() const noexcept;
+            [[nodiscard]] bool pause_clock_for_stop() noexcept;
+            [[nodiscard]] bool close_runtime_gate() noexcept;
+            [[nodiscard]] bool pt_bars_empty() const noexcept { return _pt_bars.empty(); }
+            void reset_after_release() noexcept;
+            [[nodiscard]] bool try_close_devices() noexcept;
+            void set_running(bool active) noexcept { _running = active; }
+            [[nodiscard]] bool running() const noexcept { return _running; }
+
         private:
             friend class machine;
-            friend class vmm;
-
-            [[nodiscard]] detail::aperture_edit acquire_aperture_edit() noexcept {
-                return detail::aperture_edit(&_aperture_gate);
-            }
-
-            enum class quarantine_stage : uint8_t {
-                none = 0,
-                stop_retry,
-                drain_retry,
-                release_retry,
-                teardown_retry,
-                terminal,
-            };
 
             struct c_clock_adapter {
                     void *ctx{};
                     bool (*sample_ns)(void *, uint64_t *){};
             };
 
-            [[nodiscard]] bool bind_managed_memory(syle::domain &domain, const void *machine,
-                                                   const hv *expected_owner, bool breakpoint_client = false) noexcept;
             void apply_host_ops_to_cpu(vcpu &vc) const noexcept;
             static bool sample_c_clock(void *raw, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
             static bool dispatch_ipi_thunk(void *raw, const vcpu &source, uint32_t dest_id,
                                            hv_ipi_mode mode, uint8_t vec) noexcept;
             bool teardown_owned_devices() noexcept;
-            [[nodiscard]] int64_t stop_locked(bool for_drain = false) noexcept;
-            [[nodiscard]] int64_t stop_for_drain() noexcept;
-            [[nodiscard]] int64_t quiesce_locked() noexcept;
-
-            void initialize(uint64_t manager, const guest_backend *, void *) noexcept;
-            [[nodiscard]] int64_t dispose() noexcept;
-            [[nodiscard]] int64_t call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept;
 
             // Serializes the selected foreground run and its device effects
             // with CPU wrapper admission/removal. Different from bus topology.
             detail::aperture_gate _run_gate{};
             detail::aperture_gate _aperture_gate{};
             detail::runtime_gate _runtime{};
-            guest_control _state{};
-            quarantine_stage _quarantine{quarantine_stage::none};
             detail::object_slot<vcpu> _cpus[SYLE_GUEST_MAX_VCPUS];
             region_slot _regions[512]{};
             domain *_domain{};
@@ -195,12 +204,11 @@ namespace syle {
             c_clock_adapter _clock_adapter{};
             vm_host_ops _host_ops{};
             bool _host_ops_bound{};
-            bool _preparing{};
             bool _clock_binding{};
+            bool _running{};
             vm_scheduler _scheduler{};
             bus _bus{_aperture_gate};
             pt_bar_routes _pt_bars{_bus};
-            bool _backend_active{};
     };
 
 }  // namespace syle

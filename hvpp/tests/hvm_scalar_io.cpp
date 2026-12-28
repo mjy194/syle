@@ -411,7 +411,7 @@ namespace {
             return 0;
         }};
         const hv_instance_service absent{};
-        vmm manager{};
+        syle::vmm manager{};
         assert(manager.initialize(1u, &backend, nullptr, nullptr, nullptr));
         assert(manager.init_hv_backend<scripted>({}) == ok);
         domain owner;
@@ -808,7 +808,7 @@ namespace {
     // No hardware, interrupt routing, DMA or Guest execution. Run the
     // normal VMM grant/revoke contract against two VM-owned BAR registries.
     struct pt_host_fixture {
-            vmm &manager;
+            syle::vmm &manager;
             uint64_t read_value;
             pt_device device{};
             unsigned assigns{}, revokes{};
@@ -856,7 +856,7 @@ namespace {
     };
 
     void guest_bar_binding() {
-        vmm a, b;
+        syle::vmm a, b;
         pt_host_fixture left{a, 0x1234}, right{b, 0x5678};
         static constexpr dev_backend_ops ops{pt_host_fixture::assign, pt_host_fixture::revoke};
         assert(a.dev().bind_backend(ops, &left) && b.dev().bind_backend(ops, &right));
@@ -1077,10 +1077,10 @@ namespace {
     }
 
     void ordinary_step_abi() {
-        vmm manager{};
+        syle::vmm manager{};
 
         struct counters {
-                vmm &manager;
+                syle::vmm &manager;
                 unsigned turns{}, stops{};
         } c{manager};
 

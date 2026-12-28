@@ -15,6 +15,26 @@ endif()
 # Tests which were compiled inline by the old aggregate script. One fixture
 # avoids competing Ninja processes during parallel CTest runs after configure.
 add_executable(host_cpu_pool EXCLUDE_FROM_ALL hvpp/tests/cpu_pool.cpp)
+add_executable(host_vmm_control_plane EXCLUDE_FROM_ALL
+    hvpp/tests/vmm_control_plane.cpp
+    hvpp/vmm.cpp
+    hvpp/vmm_memory.cpp
+    hvpp/vmm/quota.cpp
+    hvpp/vmm/admit.cpp
+    hvpp/hv/hv.cpp
+    hvpp/hv/domain.cpp
+    hvpp/hv/slat.cpp
+    hvpp/vm/vm.cpp
+    hvpp/vm/guest_control.cpp
+    hvpp/vm/scheduler.cpp
+    hvpp/vm/bus.cpp
+    hvpp/vm/vcpu/vcpu.cpp
+    hvpp/vm/vmem/vmem.cpp
+    hvpp/vm/irq/virq.cpp
+    hvpp/vm/irq/vlapic.cpp
+    hvpp/vm/irq/vtimer.cpp
+    hvpp/vm/vclock.cpp)
+target_include_directories(host_vmm_control_plane PRIVATE include hvpp)
 add_executable(host_virtio_irq EXCLUDE_FROM_ALL krnl/tests/virtio_irq.cpp
     hvpp/vm/devices/virtio_blk/transport.cpp hvpp/vm/devices/virtio_blk/backend.cpp)
 add_library(host_uart_model OBJECT EXCLUDE_FROM_ALL hvpp/vm/devices/uart/model.cpp)
@@ -23,11 +43,11 @@ add_library(host_uart_model OBJECT EXCLUDE_FROM_ALL hvpp/vm/devices/uart/model.c
 add_executable(host_uart EXCLUDE_FROM_ALL krnl/tests/linux_uart.c)
 add_dependencies(host_uart host_uart_model)
 target_link_libraries(host_uart PRIVATE $<TARGET_OBJECTS:host_uart_model>)
-foreach(target IN ITEMS host_cpu_pool host_virtio_irq host_uart_model host_uart)
+foreach(target IN ITEMS host_cpu_pool host_vmm_control_plane host_virtio_irq host_uart_model host_uart)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined
         $<$<COMPILE_LANGUAGE:CXX>:-std=c++20>)
 endforeach()
-foreach(target IN ITEMS host_cpu_pool host_virtio_irq)
+foreach(target IN ITEMS host_cpu_pool host_vmm_control_plane host_virtio_irq)
     target_compile_options(${target} PRIVATE -fno-sanitize-recover=all)
 endforeach()
 foreach(target IN ITEMS host_uart_model host_uart)
@@ -36,7 +56,7 @@ foreach(target IN ITEMS host_uart_model host_uart)
 endforeach()
 target_compile_options(host_uart PRIVATE -std=c11)
 target_compile_options(host_uart_model PRIVATE -ffreestanding -fno-exceptions -fno-rtti)
-foreach(target IN ITEMS host_cpu_pool host_virtio_irq host_uart)
+foreach(target IN ITEMS host_cpu_pool host_vmm_control_plane host_virtio_irq host_uart)
     target_link_options(${target} PRIVATE -fsanitize=address,undefined)
 endforeach()
 if(SYLE_BUILD_EFI)
@@ -44,13 +64,14 @@ if(SYLE_BUILD_EFI)
 else()
     add_custom_target(host_contracts ALL)
 endif()
-add_dependencies(host_contracts host_cpu_pool host_virtio_irq host_uart)
+add_dependencies(host_contracts host_cpu_pool host_vmm_control_plane host_virtio_irq host_uart)
 syle_host_test(build build "${CMAKE_COMMAND}" --build "${PROJECT_BINARY_DIR}" --target host_contracts)
 set_tests_properties(host.build PROPERTIES FIXTURES_SETUP host_binaries RESOURCE_LOCK syle_efi)
 syle_host_test(cpu_pool "cpu;vmm" host_cpu_pool)
+syle_host_test(vmm_control_plane "vmm;control" host_vmm_control_plane)
 syle_host_test(virtio_irq "vm;device" host_virtio_irq)
 syle_host_test(uart_model "abi;device" host_uart)
-set_tests_properties(host.cpu_pool host.virtio_irq host.uart_model PROPERTIES FIXTURES_REQUIRED host_binaries)
+set_tests_properties(host.cpu_pool host.vmm_control_plane host.virtio_irq host.uart_model PROPERTIES FIXTURES_REQUIRED host_binaries)
 
 syle_host_test(arch_closure "architecture;hv;vm" sh hv/tests/arch_closure.sh)
 syle_host_test(hv_core_design "architecture;hv" sh hv/tests/hv_core_design.sh)

@@ -262,8 +262,8 @@ if not hv_asm:
     sys.exit(1)
 
 explicit_cxx = [
-    os.path.join(root, "hvpp", "vmm", "memmgr.cpp"),
-    os.path.join(root, "hvpp", "vmm", "devmgr.cpp"),
+    os.path.join(root, "hvpp", "vmm", "quota.cpp"),
+    os.path.join(root, "hvpp", "vmm", "admit.cpp"),
     os.path.join(root, "hvpp", "vmm.cpp"),
     os.path.join(root, "hvpp", "vmm_memory.cpp"),
     os.path.join(root, "hvpp", "support", "compact_trace.cpp"),
@@ -317,6 +317,17 @@ for unit in devices/pci/function devices/pci/dma devices/pci/interrupts devices/
     assert_grep_no_match "$unit depends on private virtualization or guest policy" \
         -qE '^(hvpp/|hv/|include/hv/|vmm/|krnl/hv_host_|krnl/vmm/)' "$deps_out"
     printf '%s\n' "$f" >> "$tmp/fs_cxx.manifest"
+done
+
+# VMM layer TUs must have ZERO direct or transitive dependency on krnl/ internals,
+# hvpp/hv/(vmx|svm)/, or hvpp/mach/. Public include/krnl/*.hpp headers are allowed.
+for f in "$root/hvpp/vmm/quota.cpp" "$root/hvpp/vmm/admit.cpp" \
+         "$root/hvpp/vmm.cpp" "$root/hvpp/vmm_memory.cpp"; do
+    rel_f=${f#"$root/"}
+    run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+    assert_grep_no_match \
+        "$f has forbidden direct or transitive dependency on krnl/, hv/(vmx|svm)/, or hvpp/mach/" \
+        -qE '^(krnl/|hvpp/hv/(vmx|svm)/|hvpp/mach/)' "$deps_out"
 done
 
 # Non-VMX Mach and host bridge TUs must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
