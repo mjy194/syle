@@ -6,7 +6,7 @@ add_library(efi_test_core OBJECT EXCLUDE_FROM_ALL
     ${hvpp}/vm/scheduler.cpp ${hvpp}/vm/vcpu/vcpu.cpp
     ${hvpp}/vm/irq/vtimer.cpp ${hvpp}/vm/irq/vlapic.cpp ${hvpp}/vm/irq/virq.cpp
     ${hvpp}/vm/bus.cpp ${hvpp}/vmm.cpp ${hvpp}/vm/guest_control.cpp
-    ${hvpp}/hv/vmx/mtrr_memory.cpp ${kernel}/io/host_context.cpp)
+    ${hvpp}/hv/vmx/mtrr_memory.cpp)
 add_library(efi_test_probe OBJECT EXCLUDE_FROM_ALL ${hvpp}/hv/vmx/vmx_probe.cpp)
 foreach(obj IN ITEMS efi_test_core efi_test_probe)
     target_link_libraries(${obj} PRIVATE syle_test_flags)

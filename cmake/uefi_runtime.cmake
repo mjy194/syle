@@ -2,14 +2,13 @@
 target_sources(syle_kernel PRIVATE
     ${kernel}/acpi/acpi.cpp
     ${kernel}/mem/memory.cpp
+    ${kernel}/mem/vtd_iommu.cpp
     ${kernel}/paging/paging.cpp
     ${kernel}/boot/entry.S
     ${efi}/console.c
     ${kernel}/arch/x86_64/exceptions.c
     ${kernel}/arch/x86_64/exceptions.S
     ${kernel}/io/runtime.c
-    ${kernel}/io/host_context.cpp
-    ${kernel}/paging/page.cpp
     ${kernel}/cpu/cpu.cpp
     ${kernel}/cpu/ap.cpp
     ${kernel}/cpu/workers.cpp
@@ -27,7 +26,6 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/devices/host_i8042.cpp
     ${kernel}/devices/virtio_blk/ata_pio.c
     ${kernel}/devices/virtio_blk/xhci_bot.c
-    ${kernel}/devices/vtd_iommu.cpp
     ${kernel}/boot/main.cpp
     ${hvpp}/mach/host_mach.cpp
     ${hvpp}/mach/host_smp.cpp
@@ -43,6 +41,8 @@ set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OP
 
 set_property(SOURCE
     ${kernel}/io/runtime.c
+    ${kernel}/diag/diag.cpp
+    ${kernel}/devices/dev.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_HOST_UART_INPUT
     SYLE_CONSOLE_SERIAL_DRAIN)
@@ -137,7 +137,9 @@ if(WINDOWS)
     endif()
 endif()
 if(WINDOWS)
+    target_sources(syle_kernel PRIVATE ${kernel}/diag/crash_log.cpp)
     set_property(SOURCE ${kernel}/boot/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
+    set_property(SOURCE ${kernel}/devices/virtio_blk/ata_pio.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_ATA_PIIX_DMA)
 endif()
 if(DOMAIN_PROBE)
     if(NOT HOST_PARALLEL OR NOT NESTED OR WINDOWS OR RUNTIME_VCPUS OR NOT VCPUS EQUAL 1)

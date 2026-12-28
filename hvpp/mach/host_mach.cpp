@@ -1588,7 +1588,7 @@ namespace syle::mach {
                         log_text(" pt_stopped=");
                         log_hex(rt.pt_stopped_count);
                         log_text(" dma=");
-                        log_hex(host_dma_active());
+                        log_hex(krnl::mem::dma::active());
                         log_text("\n");
                         return 1;
                     }

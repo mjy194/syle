@@ -1,14 +1,12 @@
 #include "paging.h"
 
 #include "../../include/krnl/mem.hpp"
+#include "../../include/krnl/diag.hpp"
 #include "../arch/x86_64/exceptions.h"
 #include "../mem/memory.h"
-#ifndef PAGING_HOST_TEST
-extern "C" void console_rebind_base(void *virt_base);
-#endif
 #define PAGE UINT64_C(4096)
-#define LOW_LIMIT UINT64_C(0x100000000)
-#define DIRECT_BASE UINT64_C(0xffff800000000000)
+#define LOW_LIMIT krnl::mem::kLowDirectLimit
+#define DIRECT_BASE krnl::mem::kHighDirectBase
 #define MMIO_VA_BASE UINT64_C(0xffffa00000000000)
 #define HUGE UINT64_C(0x200000)
 #define NX (UINT64_C(1) << 63)
@@ -38,9 +36,7 @@ uint64_t page_impl_root(void) {
 }
 
 void *page_impl_phys_to_virt(uint64_t p) {
-    if (p >= pmm_address_limit())
-        return 0;
-    return (void *)(uintptr_t)(p < LOW_LIMIT ? p : DIRECT_BASE + p);
+    return reinterpret_cast<void *>(static_cast<uintptr_t>(krnl::mem::direct_map_va(p, pmm_address_limit())));
 }
 
 static uint64_t *pt_view(uint64_t p) {
@@ -296,12 +292,12 @@ void page_impl_init(const struct syle_boot_info *boot) {
     paging_ready = 1;
 #ifndef PAGING_HOST_TEST
     if (fb_virt_base)
-        console_rebind_base((void *)(uintptr_t)fb_virt_base);
+        krnl::diag::log::rebind_fb(reinterpret_cast<void *>(static_cast<uintptr_t>(fb_virt_base)));
+    krnl::diag::log::text("KRNL.EARLY_OWN_CR3=");
+    krnl::diag::log::hex(root);
+    krnl::diag::log::text("KRNL.PAGING_RX_RO_NX_NULL_GUARD tables=");
+    krnl::diag::log::hex(tables);
 #endif
-    log_text("KRNL.EARLY_OWN_CR3=");
-    log_hex(root);
-    log_text("KRNL.PAGING_RX_RO_NX_NULL_GUARD tables=");
-    log_hex(tables);
 }
 
 void *page_impl_framebuffer_virt(void) {
@@ -354,17 +350,49 @@ void *page_impl_map_mmio_wc(uint64_t physical, size_t size) {
     return map_mmio_flags(physical, size, 128); /* PAT4 WC */
 }
 
-extern "C" void paging_note_ap_start(void) { page_impl_note_ap_start(); }
-extern "C" int paging_ap_start_attempted(void) { return page_impl_ap_start_attempted(); }
-extern "C" uint64_t paging_root(void) { return page_impl_root(); }
-extern "C" void *paging_phys_to_virt(uint64_t p) { return page_impl_phys_to_virt(p); }
-extern "C" int paging_seal_code_page(uint64_t p) { return page_impl_seal_code_page(p); }
 extern "C" void paging_init(const syle_boot_info *b) { page_impl_init(b); }
-extern "C" void *paging_framebuffer_virt(void) { return page_impl_framebuffer_virt(); }
-extern "C" void *paging_map_mmio(uint64_t p, size_t n) { return page_impl_map_mmio(p,n); }
-extern "C" void *paging_map_mmio_wc(uint64_t p, size_t n) { return page_impl_map_mmio_wc(p,n); }
-extern "C" int paging_smp_prepare(uint64_t t, uint64_t l) { return page_impl_smp_prepare(t,l); }
+extern "C" void *paging_phys_to_virt(uint64_t p) { return page_impl_phys_to_virt(p); }
+extern "C" void *paging_map_mmio(uint64_t p, size_t n) { return page_impl_map_mmio(p, n); }
 extern "C" int paging_page_rw_wb(uint64_t p) { return page_impl_page_rw_wb(p); }
+
+namespace krnl::mem::pgt {
+
+    uint64_t root() noexcept {
+        return page_impl_root();
+    }
+
+    bool is_wb(hpa physical) noexcept {
+        return page_impl_page_rw_wb(physical.val) != 0;
+    }
+
+    krnl::ptr<std::byte> mmio(uint64_t physical, size_t size, cache policy) noexcept {
+        if (policy != cache::uc && policy != cache::wc)
+            return {};
+        void *mapped = policy == cache::wc ? page_impl_map_mmio_wc(physical, size) : page_impl_map_mmio(physical, size);
+        return krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(mapped));
+    }
+
+    krnl::ptr<std::byte> fb() noexcept {
+        return krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(page_impl_framebuffer_virt()));
+    }
+
+    bool seal_code(hpa physical) noexcept {
+        return page_impl_seal_code_page(physical.val) != 0;
+    }
+
+    bool prepare_smp(uint64_t trampoline, uint64_t lapic) noexcept {
+        return page_impl_smp_prepare(trampoline, lapic) != 0;
+    }
+
+    void note_ap_start() noexcept {
+        page_impl_note_ap_start();
+    }
+
+    bool ap_start_attempted() noexcept {
+        return page_impl_ap_start_attempted() != 0;
+    }
+
+}  // namespace krnl::mem::pgt
 
 int page_impl_smp_prepare(uint64_t trampoline, uint64_t lapic) {
     if (!::root || !trampoline || trampoline >= 0x100000 || (trampoline & 4095) || lapic >= LOW_LIMIT || (lapic & 4095) ||

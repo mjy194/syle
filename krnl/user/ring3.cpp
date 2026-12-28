@@ -1,11 +1,8 @@
 #include "ring3.hpp"
 #include "../../include/krnl/mem.hpp"
+#include "../../include/krnl/diag.hpp"
 #include "../../include/krnl/user.hpp"
 #include "../../include/syle/guest_control.h"
-#include "../../include/syle/host_console.h"
-#ifdef SYLE_HOST_UART_INPUT
-extern "C" int host_console_recv(void);
-#endif
 #include "../paging/paging.h"
 #include "../mem/memory.h"
 #include "../boot/user_elf.h"
@@ -101,12 +98,16 @@ extern "C" void ring3_syscall(struct frame *f) {
         break;
 #endif
 #ifdef SYLE_HOST_UART_INPUT
-    case SYLE_HOST_CONSOLE_RECV:
-        f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?SYLE_HOST_CONSOLE_INVALID:host_console_recv());
+    case 4u: {
+        constexpr int kConsoleEmpty = -1;
+        constexpr int kConsoleUnavailable = -2;
+        constexpr int kConsoleInvalid = -4;
+        f->rax=(uint64_t)(int64_t)((f->rdi||f->rsi)?kConsoleInvalid:krnl::diag::log::uart_getc());
         if(g_control_hooks.fallback_console_recv&&
-           ((int64_t)f->rax==SYLE_HOST_CONSOLE_EMPTY||(int64_t)f->rax==SYLE_HOST_CONSOLE_UNAVAILABLE))
+           ((int64_t)f->rax==kConsoleEmpty||(int64_t)f->rax==kConsoleUnavailable))
             f->rax=(uint64_t)(int64_t)g_control_hooks.fallback_console_recv();
         break;
+    }
 #endif
     case 1:
         if (!readable(f->rdi, f->rsi)) { f->rax = UINT64_MAX; break; }

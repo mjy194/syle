@@ -1,7 +1,6 @@
 #include "kernel_debugger.h"
-#include "../../include/syle/host_debug.h"
+#include "host_uart_input.h"
 #include "../arch/x86_64/exceptions.h"
-#include "../../include/syle/host_console.h"
 #include <stdint.h>
 
 extern const unsigned char kernel_startup_stack[], kernel_startup_stack_top[];
@@ -9,33 +8,20 @@ extern const unsigned char __kernel_start[], __text_end[];
 extern const unsigned char kernel_debug_break_return[];
 extern void kernel_debug_break(void);
 extern void exception_stop(void) __attribute__((noreturn));
-extern int host_console_recv(void);
+extern int krnl_diag_uart_getc(void);
 
 struct stack_bounds {
     uintptr_t low, high;
 };
 static struct stack_bounds stacks[2];
-#ifdef SYLE_WINDOWS_GUEST
-static bool pf_armed;
-bool host_debug_pf_armed(void) { return pf_armed; }
-void host_debug_pf_hit(void) { pf_armed = false; }
-#endif
 static const char *stop_reason;
 static void (*inspect_stop)(void);
-static bool (*read_guest_entry)(uint64_t,uint64_t *);
-#ifdef SYLE_KERNEL_DEBUG_NESTED
-static enum { BREAK_NONE, BREAK_ANY, BREAK_MSR } break_nested;
-static bool trace_nested_cr0;
-bool host_debug_trace_cr0(void) {
-    return trace_nested_cr0;
+static bool (*read_mem_cb)(uint64_t, uint64_t *);
+static bool (*custom_cmd_handler)(const char *);
+
+void kernel_debug_set_cmd_handler(bool (*handler)(const char *cmd)) {
+    custom_cmd_handler = handler;
 }
-bool host_debug_take_nested_break(unsigned reason) {
-    if (break_nested == BREAK_NONE) return false;
-    if (break_nested == BREAK_MSR && reason != 31 && reason != 32) return false;
-    break_nested = BREAK_NONE;
-    return true;
-}
-#endif
 
 void kernel_debug_register_stacks(const void *kernel, size_t kernel_size,
                                   const void *syscall, size_t syscall_size) {
@@ -125,16 +111,16 @@ static bool hex_arg(const char **cursor, uint64_t *value) {
     return true;
 }
 
-/* Four-level structural walk. All table addresses belong to L1 RAM. */
-static void page_walk(const char *args, bool ept) {
+/* Four-level structural page-table walk via registered memory reader. */
+static void page_walk(const char *args, bool stage2) {
     const uint64_t frame_mask = UINT64_C(0x000ffffffffff000);
     uint64_t table, address;
     if (!hex_arg(&args, &table) || !hex_arg(&args, &address) || *args ||
         (table & ~frame_mask)) {
-        log_text("Expected aligned root GPA and address in hex.\n");
+        log_text("Expected aligned root address and target address in hex.\n");
         return;
     }
-    if (ept ? address >> 48 != 0 :
+    if (stage2 ? address >> 48 != 0 :
         address >> 47 != 0 && address >> 47 != 0x1ffff) {
         log_text("Address outside four-level range.\n");
         return;
@@ -145,25 +131,25 @@ static void page_walk(const char *args, bool ept) {
         uint64_t slot = table + ((address >> shift) & 511) * 8;
         uint64_t entry;
         field("level=", level);
-        field("entry GPA=", slot);
-        if (!read_guest_entry || !read_guest_entry(slot, &entry)) {
-            log_text("Table entry outside readable guest RAM.\n");
+        field("entry=", slot);
+        if (!read_mem_cb || !read_mem_cb(slot, &entry)) {
+            log_text("Table entry outside readable memory.\n");
             return;
         }
         field("raw=", entry);
-        if (!(entry & (ept ? 7 : 1))) {
+        if (!(entry & (stage2 ? 7 : 1))) {
             log_text("Entry absent.\n");
             return;
         }
         table = entry & frame_mask;
         if (level == 1 || (entry & 0x80)) {
             /* Bit 12 in a large ordinary PTE is PAT, not an address bit. */
-            if (level == 4 || (table & offset_mask & ~(ept ? 0ULL : 0x1000ULL))) {
+            if (level == 4 || (table & offset_mask & ~(stage2 ? 0ULL : 0x1000ULL))) {
                 log_text("Invalid large-page entry.\n");
                 return;
             }
             field("leaf bytes=", offset_mask + 1);
-            field("L1 GPA=", (table & ~offset_mask) | (address & offset_mask));
+            field("phys=", (table & ~offset_mask) | (address & offset_mask));
             return;
         }
     }
@@ -174,8 +160,8 @@ static bool read_command(char *line, size_t capacity) {
     bool overflow = false;
     log_text("syle-kdb> ");
     for (;;) {
-        int c = host_console_recv();
-        if (c == SYLE_HOST_CONSOLE_UNAVAILABLE) return false;
+        int c = krnl_diag_uart_getc();
+        if (c == KRNL_UART_RX_UNAVAILABLE) return false;
         if (c < 0) {
             __asm__ volatile("pause");
             continue;
@@ -203,7 +189,7 @@ static bool read_command(char *line, size_t capacity) {
 }
 
 static void session(const struct frame *f, bool resumable, uint64_t cr2) {
-    unsigned output = kernel_debug_serial_begin();
+    unsigned output = krnl_diag_serial_begin();
     log_text("KDB.STOP ");
     log_text(resumable ? stop_reason : "fatal kernel exception");
     log_text("\n");
@@ -216,51 +202,26 @@ static void session(const struct frame *f, bool resumable, uint64_t cr2) {
     char command[80];
     while (read_command(command, sizeof command)) {
         if (equal(command, "help")) {
-            log_text("pt <root GPA> <L1 VA>  |  ept <root GPA> <L2 GPA>  (hex)\n");
-            #ifdef SYLE_WINDOWS_GUEST
-            log_text("break l1 pf read 0  Stop on a Windows kernel read fault at zero\n");
-#endif
-            log_text("help  regs  bt  stack  vm  continue  halt\n");
-#ifdef SYLE_KERNEL_DEBUG_NESTED
-            log_text("break nested      Stop after the next L2 VM exit\n");
-            log_text("break nested msr  Stop after the next L2 MSR exit\n");
-            log_text("trace nested cr0  Toggle tracing of CR0, VMX fixed bits and exceptions\n");
-#endif
-        }
-#ifdef SYLE_WINDOWS_GUEST
-        else if (equal(command, "break l1 pf read 0")) {
-            pf_armed = true;
-            log_text("L1 kernel page-fault breakpoint armed.\n");
-        }
-#endif
-        else if (equal(command, "regs")) registers(f);
+            log_text("pt <root> <va>  |  ept <root> <pa>  (hex)\n");
+            log_text("help  regs  bt  stack  inspect  continue  halt\n");
+        } else if (equal(command, "regs")) registers(f);
         else if (equal(command, "bt")) show_stack(f, true);
         else if (equal(command, "stack")) show_stack(f, false);
         else if (starts_with(command, "pt ") ||
                  starts_with(command, "ept ")) {
-            bool ept = command[0] == 'e';
-            if (resumable && inspect_stop) page_walk(command + (ept ? 3 : 2), ept);
-            else log_text("No managed guest at this stop.\n");
-        } else if (equal(command, "vm")) {
+            bool stage2 = command[0] == 'e';
+            if (resumable && read_mem_cb) page_walk(command + (stage2 ? 3 : 2), stage2);
+            else log_text("No memory reader registered at this stop.\n");
+        } else if (equal(command, "inspect") || equal(command, "vm")) {
             if (resumable && inspect_stop) inspect_stop();
-            else log_text("No VM exit snapshot at this stop.\n");
+            else log_text("No inspection snapshot at this stop.\n");
         } else if (equal(command, "continue")) {
             if (resumable) break;
             log_text("Fatal exception. Use halt to leave the CPU stopped.\n");
         } else if (equal(command, "halt")) exception_stop();
-#ifdef SYLE_KERNEL_DEBUG_NESTED
-        else if (equal(command, "break nested")) {
-            break_nested = BREAK_ANY;
-            log_text("Next L2 VM exit breakpoint armed.\n");
-        } else if (equal(command, "break nested msr")) {
-            break_nested = BREAK_MSR;
-            log_text("Next L2 MSR exit breakpoint armed.\n");
-        } else if (equal(command, "trace nested cr0")) {
-            trace_nested_cr0 = !trace_nested_cr0;
-            log_text(trace_nested_cr0 ? "Nested CR0 trace enabled.\n" : "Nested CR0 trace disabled.\n");
-        }
-#endif
-        else log_text("Unknown or oversized command. Type help.\n");
+        else if (custom_cmd_handler && custom_cmd_handler(command)) {
+            /* Handled by upper-layer extension callback. */
+        } else log_text("Unknown or oversized command. Type help.\n");
     }
     log_output_mode(output);
 }
@@ -276,17 +237,17 @@ void kernel_debug_fault(const struct frame *f, unsigned long long cr2) {
     session(f, false, cr2);
 }
 
-void host_debug_stop(const char *reason, void (*inspect)(void),
-                     bool (*read)(uint64_t,uint64_t *)) {
+void kernel_debug_stop_ctx(const char *reason, void (*inspect)(void),
+                           bool (*read)(uint64_t, uint64_t *)) {
     stop_reason = reason;
     inspect_stop = inspect;
-    read_guest_entry = read;
+    read_mem_cb = read;
     kernel_debug_break();
-    read_guest_entry = 0;
+    read_mem_cb = 0;
     inspect_stop = 0;
     stop_reason = 0;
 }
 
 void kernel_debug_stop(const char *reason, void (*inspect)(void)) {
-    host_debug_stop(reason, inspect, 0);
+    kernel_debug_stop_ctx(reason, inspect, 0);
 }

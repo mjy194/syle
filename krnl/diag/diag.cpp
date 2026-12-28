@@ -1,13 +1,13 @@
 #include "../../include/krnl/diag.hpp"
+#include "../io/host_uart_input.h"
 
 #ifndef SYLE_DIAG_STANDALONE_TEST
 extern "C" {
-void console_putc(char c);
-void log_text(const char *s);
-void log_output_mode(unsigned mode);
 __attribute__((noreturn)) void panic(const char *message);
 #ifdef SYLE_KERNEL_DEBUG
-void host_debug_stop(const char *reason, void (*inspect)(void), bool (*read)(uint64_t, uint64_t *));
+void kernel_debug_stop_ctx(const char *reason, void (*inspect)(void),
+                           bool (*read)(uint64_t, uint64_t *));
+void kernel_debug_set_cmd_handler(bool (*handler)(const char *cmd));
 #endif
 }
 #endif
@@ -18,6 +18,12 @@ namespace krnl::diag {
 
         constexpr size_t kRingCap = 262144u - 16u;
 
+        struct boot_fb_ops final {
+            void (*putc)(char c){};
+            void (*panic_style)(){};
+            void (*rebind_base)(void *va){};
+        };
+
         struct ring_state final {
             char buf[kRingCap]{};
             size_t head{};  // oldest byte index
@@ -26,47 +32,77 @@ namespace krnl::diag {
             uint64_t dropped{};
             log::sink mode{log::sink::both};
             log::hooks bound{};
+            boot_fb_ops boot_fb{};
+            bool uart_present{};
+            unsigned serial_poll_budget{10000u};
         };
 
         constinit ring_state g_ring{};
 
-        void emit_early_chr(char c) noexcept {
+        uint8_t port_in8(uint16_t port) noexcept {
 #ifdef SYLE_KERNEL
-            // Independent early debug COM1 output (no dependency on dev).
-            auto in8 = [](uint16_t port) noexcept -> uint8_t {
-                uint8_t v = 0u;
-                __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(port));
-                return v;
-            };
-            auto out8 = [](uint16_t port, uint8_t v) noexcept {
-                __asm__ volatile("outb %0,%1" ::"a"(v), "Nd"(port));
-            };
-            if (in8(0x3fdu) == 0xffu)
+            uint8_t v = 0u;
+            __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(port));
+            return v;
+#else
+            (void)port;
+            return 0xffu;
+#endif
+        }
+
+#ifdef SYLE_KERNEL
+        void port_out8(uint16_t port, uint8_t v) noexcept {
+            __asm__ volatile("outb %0,%1" ::"a"(v), "Nd"(port));
+        }
+#endif
+
+        uint8_t uart_read8_cb(void *, uint16_t port) {
+            return port_in8(port);
+        }
+
+        void serial_probe_impl() noexcept {
+#ifdef SYLE_KERNEL
+            if (port_in8(0x3fdu) == 0xffu)
                 return;
-            auto put_raw = [&](char ch) noexcept {
-                for (unsigned i = 0u; i < 10000u; ++i) {
-                    if ((in8(0x3fdu) & 0x20u) != 0u) {
-                        out8(0x3f8u, static_cast<uint8_t>(ch));
-                        return;
-                    }
+            port_out8(0x3ffu, 0x5au);
+            if (port_in8(0x3ffu) != 0x5au)
+                return;
+            port_out8(0x3f9u, 0u);
+            port_out8(0x3fbu, 0x80u);
+            port_out8(0x3f8u, 1u);
+            port_out8(0x3f9u, 0u);
+            port_out8(0x3fbu, 3u);
+            port_out8(0x3fau, 0xc7u);
+            port_out8(0x3fcu, 0x0bu);
+            g_ring.uart_present = true;
+#endif
+        }
+
+        void serial_putc_raw(char c) noexcept {
+#ifdef SYLE_KERNEL
+            if (!g_ring.uart_present)
+                return;
+            for (unsigned i = 0u; i < g_ring.serial_poll_budget; ++i) {
+                if ((port_in8(0x3fdu) & 0x20u) != 0u) {
+                    port_out8(0x3f8u, static_cast<uint8_t>(c));
+                    return;
                 }
-            };
-            if (c == '\n')
-                put_raw('\r');
-            put_raw(c);
+            }
+            g_ring.uart_present = false;
 #else
             (void)c;
 #endif
         }
 
+        void emit_early_chr(char c) noexcept {
+            if (c == '\n')
+                serial_putc_raw('\r');
+            serial_putc_raw(c);
+        }
+
         void emit_early_fb(char c) noexcept {
-#ifndef SYLE_DIAG_STANDALONE_TEST
-            // Screen-only early GOP console output (console_putc never writes to UART,
-            // avoiding duplication with emit_early_chr / runtime.c serial_putc).
-            console_putc(c);
-#else
-            (void)c;
-#endif
+            if (g_ring.boot_fb.putc)
+                g_ring.boot_fb.putc(c);
         }
 
         void push_char(char c) noexcept {
@@ -97,6 +133,7 @@ namespace krnl::diag {
 
         constinit dbg::ctx g_dbg_active{};
         constinit bool g_dbg_has_active{};
+        constinit dbg::cmd_fn g_dbg_cmd_handler{};
 
 #if !defined(SYLE_DIAG_STANDALONE_TEST) && defined(SYLE_KERNEL_DEBUG)
         void dbg_inspect_trampoline() {
@@ -109,6 +146,10 @@ namespace krnl::diag {
                 return false;
             return g_dbg_active.read_mem(g_dbg_active.user, addr, *val);
         }
+
+        bool dbg_cmd_trampoline(const char *cmd) {
+            return g_dbg_cmd_handler && g_dbg_cmd_handler(cmd);
+        }
 #endif
 
     }  // namespace
@@ -117,9 +158,6 @@ namespace krnl::diag {
 
         void set_sink(sink mode) noexcept {
             g_ring.mode = mode;
-#if !defined(SYLE_DIAG_STANDALONE_TEST) && defined(SYLE_KERNEL)
-            log_output_mode(static_cast<unsigned>(mode));
-#endif
         }
 
         sink get_sink() noexcept {
@@ -128,6 +166,34 @@ namespace krnl::diag {
 
         void bind_sink(const hooks &h) noexcept {
             g_ring.bound = h;
+        }
+
+        void rebind_fb(void *va) noexcept {
+            if (g_ring.boot_fb.rebind_base && va)
+                g_ring.boot_fb.rebind_base(va);
+        }
+
+        void fb_panic_style() noexcept {
+            if (g_ring.boot_fb.panic_style)
+                g_ring.boot_fb.panic_style();
+        }
+
+        void serial_probe() noexcept {
+            serial_probe_impl();
+        }
+
+        void set_uart_present(bool present) noexcept {
+            g_ring.uart_present = present;
+        }
+
+        void serial_drain_mode() noexcept {
+            g_ring.serial_poll_budget = 1000000u;
+            if (!g_ring.uart_present)
+                serial_probe_impl();
+        }
+
+        int uart_getc() noexcept {
+            return host_uart_poll(g_ring.uart_present, nullptr, uart_read8_cb);
         }
 
         void write(const char *buf, size_t len) noexcept {
@@ -175,6 +241,13 @@ namespace krnl::diag {
 
     namespace dbg {
 
+        void set_cmd_handler(cmd_fn fn) noexcept {
+            g_dbg_cmd_handler = fn;
+#if !defined(SYLE_DIAG_STANDALONE_TEST) && defined(SYLE_KERNEL_DEBUG)
+            kernel_debug_set_cmd_handler(fn ? dbg_cmd_trampoline : nullptr);
+#endif
+        }
+
         void stop(const char *reason, const ctx *c) noexcept {
             if (reason) {
                 log::text("DBG.STOP ");
@@ -189,8 +262,8 @@ namespace krnl::diag {
                 g_dbg_has_active = false;
             }
 #if !defined(SYLE_DIAG_STANDALONE_TEST) && defined(SYLE_KERNEL_DEBUG)
-            host_debug_stop(reason, (c && c->inspect) ? dbg_inspect_trampoline : nullptr,
-                            (c && c->read_mem) ? dbg_read_trampoline : nullptr);
+            kernel_debug_stop_ctx(reason, (c && c->inspect) ? dbg_inspect_trampoline : nullptr,
+                                  (c && c->read_mem) ? dbg_read_trampoline : nullptr);
 #else
             if (c && c->inspect)
                 c->inspect(c->user);
@@ -215,3 +288,68 @@ namespace krnl::diag {
     }
 
 }  // namespace krnl::diag
+
+/* Unified C-linkage diagnostic entry points backed by the single krnl::diag ring. */
+extern "C" {
+
+void krnl_diag_register_boot_fb(void (*putc_fn)(char), void (*panic_style_fn)(void),
+                                void (*rebind_base_fn)(void *)) {
+    krnl::diag::g_ring.boot_fb = {putc_fn, panic_style_fn, rebind_base_fn};
+}
+
+void krnl_diag_serial_probe(void) {
+    krnl::diag::log::serial_probe();
+}
+
+void krnl_diag_set_uart_present(int present) {
+    krnl::diag::log::set_uart_present(present != 0);
+}
+
+void krnl_diag_fb_panic_style(void) {
+    krnl::diag::log::fb_panic_style();
+}
+
+int krnl_diag_uart_getc(void) {
+    return krnl::diag::log::uart_getc();
+}
+
+unsigned krnl_diag_serial_begin(void) {
+    if (!krnl::diag::g_ring.uart_present)
+        krnl::diag::log::serial_probe();
+    const unsigned prev = static_cast<unsigned>(krnl::diag::log::get_sink());
+    krnl::diag::log::set_sink(krnl::diag::log::sink::chr);
+    return prev;
+}
+
+void log_output_mode(unsigned mode) {
+    if (mode > 2u)
+        mode = 0u;
+    krnl::diag::log::set_sink(static_cast<krnl::diag::log::sink>(mode));
+}
+
+void log_serial_drain_mode(void) {
+    krnl::diag::log::serial_drain_mode();
+}
+
+void log_text(const char *s) {
+    krnl::diag::log::text(s);
+}
+
+void log_hex(uint64_t value) {
+    krnl::diag::log::hex(value);
+}
+
+uint64_t krnl_log_base(void) {
+    return krnl::diag::log::ring().base_seq;
+}
+
+const char *krnl_log_buffer(size_t *len_out) {
+    const auto rv = krnl::diag::log::ring();
+    if (len_out) {
+        const size_t tail_avail = (rv.head + rv.len <= rv.cap) ? rv.len : (rv.cap - rv.head);
+        *len_out = tail_avail;
+    }
+    return rv.buf + rv.head;
+}
+
+}  // extern "C"

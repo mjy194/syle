@@ -1,6 +1,6 @@
 #include "host_block_policy.h"
 #include "../mem/memory.h"
-#include "../../include/syle/host_memory.h"
+#include "../paging/paging.h"
 #include "../../include/syle/host_log.h"
 #include "virtio_blk/ata_pio.h"
 #include "virtio_blk/xhci_bot.h"

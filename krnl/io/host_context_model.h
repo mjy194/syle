@@ -1,6 +1,15 @@
 #ifndef SYLE_HOST_CONTEXT_MODEL_H
 #define SYLE_HOST_CONTEXT_MODEL_H
-#include "../../include/syle/host_context.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+struct host_selectors { uint16_t ds, es, ss; };
+struct host_context {
+    uint64_t caller_root, kernel_root;
+    struct host_selectors selectors;
+    bool entered;
+};
+
 /* Trusted BSP kernel callbacks only. Writes either complete or fatal-stop.
  * Both roots map the supervisor callback code, stack, and saved object identically.
  * No user pointers may be accessed while the kernel root is selected. */

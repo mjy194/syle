@@ -41,4 +41,11 @@ static inline int syle_boot_info_valid(const struct syle_boot_info *b) {
         return 0;
     return 1;
 }
+static inline int syle_boot_has_inherited_object(const struct syle_boot_info *b,
+                                                 uint64_t base, uint64_t end) {
+    uint64_t cr3 = b->inherited_cr3 & ~UINT64_C(4095);
+    return (b->acpi_rsdp >= base && b->acpi_rsdp < end) ||
+           (b->inherited_rsp >= base && b->inherited_rsp < end) ||
+           (cr3 >= base && cr3 < end);
+}
 #endif

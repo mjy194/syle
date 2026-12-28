@@ -1,14 +1,24 @@
-#include "vtd_iommu.h"
-#include "pci_dma_scope.h"
-#include "platform_policy.h"
-#include "memory.h"
-#include "../acpi/acpi.hpp"
-#include "../paging/paging.h"
 #include "../../include/krnl/mem.hpp"
-#include <stddef.h>
+#include "../../include/krnl/diag.hpp"
+#include "../acpi/acpi.hpp"
+#include <cstddef>
+#include <cstdint>
 
-extern "C" void log_text(const char *);
-extern "C" void log_hex(uint64_t);
+#ifndef SYLE_PLATFORM_BLOCK_TRANSPORT
+#define SYLE_PLATFORM_BLOCK_TRANSPORT 0u
+#endif
+#ifndef SYLE_PLATFORM_BLOCK_BDF
+#define SYLE_PLATFORM_BLOCK_BDF 0x10000u
+#endif
+#ifndef SYLE_PLATFORM_IOMMU_BDF
+#define SYLE_PLATFORM_IOMMU_BDF 0x10000u
+#endif
+
+static inline bool vtd_platform_authorized(unsigned bus, unsigned dev, unsigned fn) noexcept {
+    return bus <= 255u && dev <= 31u && fn <= 7u &&
+           ((bus << 8u) | (dev << 3u) | fn) == SYLE_PLATFORM_IOMMU_BDF &&
+           (!SYLE_PLATFORM_BLOCK_TRANSPORT || SYLE_PLATFORM_IOMMU_BDF != SYLE_PLATFORM_BLOCK_BDF);
+}
 
 #define VTD_VER     0x00u
 #define VTD_CAP     0x08u
@@ -70,25 +80,6 @@ static inline void vwr64(struct vtd_unit *u, uint32_t off, uint64_t v) {
     *(volatile uint32_t *)(u->regs + off + 4u) = (uint32_t)(v >> 32);
 }
 
-static uint16_t u16(const uint8_t *p) {
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-static uint32_t u32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-static uint64_t u64(const uint8_t *p) {
-    return (uint64_t)u32(p) | ((uint64_t)u32(p + 4) << 32);
-}
-static bool eq4(const uint8_t *p, const char *s) {
-    return p[0] == (uint8_t)s[0] && p[1] == (uint8_t)s[1] &&
-           p[2] == (uint8_t)s[2] && p[3] == (uint8_t)s[3];
-}
-
-static const uint8_t *phys_view(uint64_t pa) {
-    return reinterpret_cast<const uint8_t *>(krnl::mem::view(krnl::mem::hpa{pa}).get());
-}
-
 static uint64_t alloc_zero_page(uint64_t **va_out) {
     if (vtd.page_count == VTD_MAX_PAGES) return 0;
     auto owned = krnl::mem::alloc();
@@ -120,79 +111,8 @@ static uint32_t config_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) n
     return value;
 }
 
-static uint64_t find_drhd_base(uint64_t rsdp_pa, uint8_t bus, uint8_t dev, uint8_t fn) {
-    if (rsdp_pa == 0u)
-        return krnl::acpi::find_drhd(0u, bus, dev, fn, config_read);
-    const uint8_t *rsdp = phys_view(rsdp_pa);
-    if (!rsdp) return 0;
-    uint64_t root_pa = u32(rsdp + 16);
-    bool xsdt = false;
-    if (rsdp[15] >= 2u) {
-        uint64_t x = u64(rsdp + 24);
-        if (x) { root_pa = x; xsdt = true; }
-    }
-    const uint8_t *root = phys_view(root_pa);
-    if (!root || !eq4(root, xsdt ? "XSDT" : "RSDT")) return 0;
-    uint32_t rlen = u32(root + 4);
-    if (rlen < 36u || rlen > 65536u) return 0;
-    unsigned width = xsdt ? 8u : 4u;
-
-    const uint8_t *dmar = 0;
-    uint32_t dmar_len = 0;
-    for (uint32_t off = 36u; off + width <= rlen; off += width) {
-        uint64_t ent = xsdt ? u64(root + off) : (uint64_t)u32(root + off);
-        const uint8_t *t = phys_view(ent);
-        if (!t) continue;
-        if (eq4(t, "DMAR")) {
-            dmar = t;
-            dmar_len = u32(t + 4);
-            break;
-        }
-    }
-    if (!dmar || dmar_len < 48u || dmar_len > 65536u) return 0;
-
-    /* Firmware may continue DMA into RMRR memory. Until that memory is
-     * represented in the guest domain, keep affected functions on host. */
-    for (uint32_t off = 48u; off + 4u <= dmar_len; ) {
-        uint16_t type = u16(dmar + off), len = u16(dmar + off + 2u);
-        if (len < 4u || off + len > dmar_len) return 0;
-        if (type == 1u && len >= 24u && u16(dmar + off + 6u) == 0u) {
-            for (uint32_t p = 24u; p + 6u <= len; ) {
-                uint8_t n = dmar[off + p + 1u];
-                if (n < 8u || p + n > len) return 0;
-                if (pci_scope_matches(config_read, dmar + off + p, bus, dev, fn)) return 0;
-                p += n;
-            }
-        }
-        off += len;
-    }
-
-    uint64_t fallback_all = 0;
-    for (uint32_t off = 48u; off + 4u <= dmar_len; ) {
-        uint16_t type = u16(dmar + off);
-        uint16_t slen = u16(dmar + off + 2u);
-        if (slen < 4u || off + slen > dmar_len) break;
-        if (type == 0u && slen >= 16u) { /* DRHD */
-            uint8_t flags = dmar[off + 4u];
-            uint16_t seg = u16(dmar + off + 6u);
-            uint64_t base = u64(dmar + off + 8u);
-            if (seg == 0u && base && !(base & 0xfffu)) {
-                if (flags & 1u) {
-                    if (!fallback_all) fallback_all = base;
-                }
-                for (uint32_t doff = 16u; doff + 8u <= slen; ) {
-                    uint8_t dtype = dmar[off + doff];
-                    uint8_t dlen = dmar[off + doff + 1u];
-                    if (dlen < 6u || doff + dlen > slen) break;
-                    if ((dtype == 1u || dtype == 2u) &&
-                        pci_scope_matches(config_read, dmar + off + doff, bus, dev, fn)) return base;
-                    doff += dlen;
-                }
-            }
-        }
-        off += slen;
-    }
-    return fallback_all;
+static uint64_t find_drhd_base(uint8_t bus, uint8_t dev, uint8_t fn) noexcept {
+    return krnl::acpi::find_drhd(0u, bus, dev, fn, config_read);
 }
 
 static bool vtd_wait_gsts(struct vtd_unit *u, uint32_t mask, uint32_t want) {
@@ -251,23 +171,23 @@ static bool vtd_inv_context_and_iotlb(struct vtd_unit *u) {
     return false;
 }
 
-static bool dma_ranges_valid(const struct host_dma_range *ranges,size_t count){
+static bool dma_ranges_valid(const krnl::mem::dma::range *ranges, size_t count) {
     const uint64_t limit=UINT64_C(8)<<30;
     uint64_t end=0;
     if(!ranges||!count||count>4096u)return false;
     for(size_t r=0;r<count;r++){
-        const struct host_dma_range *v=&ranges[r];
-        if(!v->pages||!v->page_count||(v->page_count&511u)||
+        const krnl::mem::dma::range *v=&ranges[r];
+        if(!v->pages||!v->cnt||(v->cnt&511u)||
            (v->iova&((UINT64_C(1)<<21)-1))||v->iova<end||v->iova>=limit||
-           v->page_count>(limit-v->iova)/4096u)return false;
-        end=v->iova+v->page_count*4096u;
-        for(size_t p=0;p<v->page_count;p++)
+           v->cnt>(limit-v->iova)/4096u)return false;
+        end=v->iova+v->cnt*4096u;
+        for(size_t p=0;p<v->cnt;p++)
             if(!v->pages[p]||(v->pages[p]&~UINT64_C(0x000ffffffffff000)))return false;
     }
     return true;
 }
 /* Build 4-level and 3-level roots over the same explicit DMA ranges. */
-static bool build_slpt_shared(const struct host_dma_range *ranges, size_t range_count,
+static bool build_slpt_shared(const krnl::mem::dma::range *ranges, size_t range_count,
                               uint64_t *pml4_pa_out, uint64_t *pdpt_pa_out) {
     if(!dma_ranges_valid(ranges,range_count))return false;
     uint64_t *pml4 = 0, *pdpt = 0;
@@ -278,7 +198,7 @@ static bool build_slpt_shared(const struct host_dma_range *ranges, size_t range_
 
     uint64_t *pds[8] = {0};
     for (size_t r = 0; r < range_count; r++) {
-      for (size_t page = 0; page < ranges[r].page_count; page += 512u) {
+      for (size_t page = 0; page < ranges[r].cnt; page += 512u) {
         uint64_t base_gpa = ranges[r].iova + page * 4096u;
         unsigned pdpt_idx = (unsigned)((base_gpa >> 30) & 511u);
         unsigned pd_idx = (unsigned)((base_gpa >> 21) & 511u);
@@ -331,13 +251,13 @@ static bool probe_unit(uint64_t base, struct vtd_unit *u, uint64_t *cap_out) {
 }
 
 static bool init_one_unit(struct vtd_unit *u, uint64_t base,
-                          const struct host_dma_device *devs, const uint64_t *dev_bases, unsigned count,
+                          const krnl::mem::dma::bdf *devs, const uint64_t *dev_bases, unsigned count,
                           uint64_t pml4_pa, uint64_t pdpt_pa) {
     uint64_t cap;
     if (!probe_unit(base,u,&cap) || (vrd32(u,VTD_GSTS) & GSTS_BUSY)) return false;
-    log_text("VTD.DRHD base="); log_hex(base);
-    log_text(" cap="); log_hex(cap);
-    log_text(" ecap="); log_hex(vrd64(u,VTD_ECAP));
+    krnl::diag::log::text("VTD.DRHD base="); krnl::diag::log::hex(base);
+    krnl::diag::log::text(" cap="); krnl::diag::log::hex(cap);
+    krnl::diag::log::text(" ecap="); krnl::diag::log::hex(vrd64(u,VTD_ECAP));
 
     const bool use_4level = (cap & (UINT64_C(1) << 10)) != 0;
     uint64_t aw_code = use_4level ? 2u : 1u;
@@ -412,18 +332,18 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
     if (!vtd_wait_gsts(u, GSTS_TE, GSTS_TE)) return false;
 
     u->enabled = true;
-    log_text("VTD.ENABLED base="); log_hex(base);
-    log_text(" slpt="); log_hex(slpt_pa);
+    krnl::diag::log::text("VTD.ENABLED base="); krnl::diag::log::hex(base);
+    krnl::diag::log::text(" slpt="); krnl::diag::log::hex(slpt_pa);
     return true;
 }
 
-bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
-    if ((!rsdp && !krnl::acpi::ready()) || !krnl_platform_vtd_authorized(bus,dev,fn)) return false;
+static bool vtd_device_supported(uint8_t bus, uint8_t dev, uint8_t fn) noexcept {
+    if (!krnl::acpi::ready() || !vtd_platform_authorized(bus, dev, fn)) return false;
     const uint32_t bdf = ((uint32_t)bus<<8)|((uint32_t)dev<<3)|fn;
     const uint32_t id = config_read(bus,dev,fn,0);
     if ((id&0xffffu)==0xffffu || !(id&0xffffu)) return false;
     struct vtd_unit unit{};
-    if (!probe_unit(find_drhd_base(rsdp,bus,dev,fn),&unit,0)) return false;
+    if (!probe_unit(find_drhd_base(bus,dev,fn),&unit,0)) return false;
     for (unsigned i=0;i<vtd.count;i++){
         const struct vtd_unit *own=&vtd.units[i];
         if (own->reg_base==unit.reg_base && vtd_bdf_matches(own,(uint16_t)bdf))
@@ -432,9 +352,10 @@ bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t 
     return !vtd.count && !vtd.page_count && !(vrd32(&unit,VTD_GSTS)&GSTS_BUSY);
 }
 
-bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
-                          unsigned count, const struct host_dma_range *ranges, size_t range_count) {
-    if (vtd.count || vtd.page_count || (!acpi_rsdp && !krnl::acpi::ready()) || !devs || !count || count > 16u || !dma_ranges_valid(ranges, range_count))
+static bool vtd_enable(const krnl::mem::dma::bdf *devs, unsigned count,
+                       const krnl::mem::dma::range *ranges, size_t range_count) noexcept {
+    if (vtd.count || vtd.page_count || !krnl::acpi::ready() || !devs || !count || count > 16u ||
+        !dma_ranges_valid(ranges, range_count))
         return false;
 
     uint64_t dev_bases[16];
@@ -442,8 +363,8 @@ bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
     unsigned unique_count = 0;
 
     for (unsigned i = 0; i < count; i++) {
-        if (!host_dma_device_supported(acpi_rsdp,devs[i].bus,devs[i].dev,devs[i].fn)) return false;
-        uint64_t b = find_drhd_base(acpi_rsdp, devs[i].bus, devs[i].dev, devs[i].fn);
+        if (!vtd_device_supported(devs[i].bus,devs[i].dev,devs[i].fn)) return false;
+        uint64_t b = find_drhd_base(devs[i].bus, devs[i].dev, devs[i].fn);
         dev_bases[i] = b;
         if (!b) return false;
         bool seen = false;
@@ -456,13 +377,13 @@ bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
         }
     }
     if (!unique_count) {
-        log_text("VTD.NO_DRHD\n");
+        krnl::diag::log::text("VTD.NO_DRHD\n");
         return false;
     }
 
     uint64_t pml4_pa = 0, pdpt_pa = 0;
     if (!build_slpt_shared(ranges, range_count, &pml4_pa, &pdpt_pa)) {
-        log_text("VTD.SLPT_ALLOC_FAIL\n");
+        krnl::diag::log::text("VTD.SLPT_ALLOC_FAIL\n");
         return false;
     }
 
@@ -515,7 +436,7 @@ static bool drop_owned_unit(struct vtd_unit *u) {
     return true;
 }
 
-bool host_dma_disable(void) {
+static bool vtd_disable(void) noexcept {
     bool stopped = true;
     for (unsigned i = 0; i < vtd.count; i++)
         if (!drop_owned_unit(&vtd.units[i])) stopped = false;
@@ -525,28 +446,7 @@ bool host_dma_disable(void) {
     return true;
 }
 
-bool host_dma_active(void) { return vtd.count > 0 || vtd.page_count > 0; }
-
-void host_dma_log_status(void) {
-    for (unsigned i = 0; i < vtd.count; i++) {
-        struct vtd_unit *u = &vtd.units[i];
-        if (!u->regs) continue;
-        uint64_t cap = vrd64(u, VTD_CAP);
-        uint32_t gsts = vrd32(u, VTD_GSTS);
-        uint32_t fsts = vrd32(u, VTD_FSTS);
-        uint32_t fro = (uint32_t)(((cap >> 24) & 0x3ffu) * 16u);
-        uint64_t frcd_lo = vrd64(u, fro);
-        uint64_t frcd_hi = vrd64(u, fro + 8u);
-        log_text("VTD.STATUS base="); log_hex(u->reg_base);
-        log_text(" gsts="); log_hex(gsts);
-        log_text(" fsts="); log_hex(fsts);
-        log_text(" frcd_lo="); log_hex(frcd_lo);
-        log_text(" frcd_hi="); log_hex(frcd_hi);
-        log_text("\n");
-    }
-}
-
-bool host_dma_flush_iotlb(uint16_t bdf) {
+static bool vtd_flush_iotlb(uint16_t bdf) noexcept {
     for (unsigned i=0;i<vtd.count;i++){
         struct vtd_unit *u = &vtd.units[i];
         if (!vtd_bdf_matches(u,bdf)) continue;
@@ -560,36 +460,61 @@ bool host_dma_flush_iotlb(uint16_t bdf) {
 namespace krnl::mem::dma {
 
     bool supported(bdf dev) noexcept {
-        return host_dma_device_supported(0u, dev.bus, dev.dev, dev.fn);
+        return vtd_device_supported(dev.bus, dev.dev, dev.fn);
     }
 
     bool active() noexcept {
-        return host_dma_active();
+        return vtd.count > 0 || vtd.page_count > 0;
+    }
+
+    bool enable(const bdf *devs, uint32_t dev_cnt, const range *ranges, size_t range_cnt) noexcept {
+        return vtd_enable(devs, dev_cnt, ranges, range_cnt);
+    }
+
+    bool disable() noexcept {
+        return vtd_disable();
+    }
+
+    bool flush(uint16_t packed_bdf) noexcept {
+        return vtd_flush_iotlb(packed_bdf);
+    }
+
+    void log_status() noexcept {
+        for (unsigned i = 0; i < vtd.count; i++) {
+            struct vtd_unit *u = &vtd.units[i];
+            if (!u->regs) continue;
+            uint64_t cap = vrd64(u, VTD_CAP);
+            uint32_t gsts = vrd32(u, VTD_GSTS);
+            uint32_t fsts = vrd32(u, VTD_FSTS);
+            uint32_t fro = (uint32_t)(((cap >> 24) & 0x3ffu) * 16u);
+            uint64_t frcd_lo = vrd64(u, fro);
+            uint64_t frcd_hi = vrd64(u, fro + 8u);
+            krnl::diag::log::text("VTD.STATUS base="); krnl::diag::log::hex(u->reg_base);
+            krnl::diag::log::text(" gsts="); krnl::diag::log::hex(gsts);
+            krnl::diag::log::text(" fsts="); krnl::diag::log::hex(fsts);
+            krnl::diag::log::text(" frcd_lo="); krnl::diag::log::hex(frcd_lo);
+            krnl::diag::log::text(" frcd_hi="); krnl::diag::log::hex(frcd_hi);
+            krnl::diag::log::text("\n");
+        }
     }
 
     bool dom::open(const bdf *devs, uint32_t dev_cnt, const range *ranges, size_t range_cnt) noexcept {
         if (_open || !devs || dev_cnt == 0u || dev_cnt > 16u || !ranges || range_cnt == 0u || range_cnt > 16u)
             return false;
-        host_dma_device c_devs[16]{};
-        for (uint32_t i = 0u; i < dev_cnt; ++i)
-            c_devs[i] = {devs[i].bus, devs[i].dev, devs[i].fn};
-        host_dma_range c_ranges[16]{};
-        for (size_t i = 0u; i < range_cnt; ++i)
-            c_ranges[i] = {ranges[i].iova, ranges[i].pages, ranges[i].cnt};
-        if (!host_dma_enable(0u, c_devs, dev_cnt, c_ranges, range_cnt))
+        if (!vtd_enable(devs, dev_cnt, ranges, range_cnt))
             return false;
         _open = true;
         return true;
     }
 
     bool dom::flush(uint16_t packed_bdf) noexcept {
-        return _open && host_dma_flush_iotlb(packed_bdf);
+        return _open && vtd_flush_iotlb(packed_bdf);
     }
 
     bool dom::close() noexcept {
         if (!_open)
             return true;
-        if (!host_dma_disable())
+        if (!vtd_disable())
             return false;
         _open = false;
         return true;

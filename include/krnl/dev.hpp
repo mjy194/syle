@@ -10,6 +10,10 @@ namespace krnl::dev {
 
     // Abstract character device (byte stream, hides UART details).
     namespace chr {
+        inline constexpr int kEmpty = -1;
+        inline constexpr int kUnavailable = -2;
+        inline constexpr int kLineError = -3;
+
         [[nodiscard]] bool ready() noexcept;
         [[nodiscard]] size_t rd(uint8_t *buf, size_t max_len) noexcept;
         [[nodiscard]] size_t wr(const uint8_t *buf, size_t len) noexcept;

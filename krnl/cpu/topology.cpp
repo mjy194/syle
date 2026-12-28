@@ -1,6 +1,5 @@
 #include "internal.hpp"
 #include "../../include/krnl/mem.hpp"
-#include "../../include/syle/host_memory.h"
 
 namespace krnl::cpu {
     namespace {

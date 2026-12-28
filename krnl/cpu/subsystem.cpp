@@ -1,6 +1,6 @@
 #include "internal.hpp"
 
-#include "../../include/syle/host_context.h"
+#include "../../include/krnl/mem.hpp"
 #include "../../include/syle/host_interrupt.h"
 
 namespace krnl::cpu {
@@ -271,31 +271,79 @@ namespace krnl::cpu {
 
     namespace ctx {
 
+#ifdef SYLE_KERNEL
+        namespace {
+            uint64_t read_root() noexcept {
+                uint64_t value = 0u;
+                __asm__ volatile("mov %%cr3,%0" : "=r"(value));
+                return value;
+            }
+
+            void write_root(uint64_t value) noexcept {
+                __asm__ volatile("mov %0,%%cr3" : : "r"(value) : "memory");
+            }
+
+            sels read_selectors() noexcept {
+                sels value{};
+                __asm__ volatile("mov %%ds,%0; mov %%es,%1; mov %%ss,%2"
+                                 : "=r"(value.ds), "=r"(value.es), "=r"(value.ss));
+                return value;
+            }
+
+            void write_selectors(sels value) noexcept {
+                __asm__ volatile("mov %0,%%ds; mov %1,%%es; mov %2,%%ss"
+                                 :
+                                 : "r"(value.ds), "r"(value.es), "r"(value.ss)
+                                 : "memory");
+            }
+        }  // namespace
+#endif
+
         bool enter(state &s) noexcept {
             if (s.active)
                 return false;
-            host_context hc{};
-            if (!host_context_enter(&hc))
+#ifdef SYLE_KERNEL
+            const uint64_t kernel_root = krnl::mem::pgt::root();
+            if (!kernel_root || (kernel_root & UINT64_C(0xfff)))
                 return false;
-            s.caller_cr3 = hc.caller_root;
-            s.krnl_cr3 = hc.kernel_root;
-            s.saved_sels = {hc.selectors.ds, hc.selectors.es, hc.selectors.ss};
+
+            const uint64_t caller_root = read_root();
+            const sels selectors = read_selectors();
+            if (!caller_root || (caller_root & UINT64_C(0xfff)) ||
+                (selectors.ss != 0u && selectors.ss != 0x10u))
+                return false;
+
+            s.caller_cr3 = caller_root;
+            s.krnl_cr3 = kernel_root;
+            s.saved_sels = selectors;
+            if (caller_root != kernel_root)
+                write_root(kernel_root);
+            write_selectors({0x10u, 0x10u, 0x10u});
             s.active = true;
             return true;
+#else
+            return false;
+#endif
         }
 
         bool leave(state &s) noexcept {
             if (!s.active)
                 return false;
-            host_context hc{};
-            hc.caller_root = s.caller_cr3;
-            hc.kernel_root = s.krnl_cr3;
-            hc.selectors = {s.saved_sels.ds, s.saved_sels.es, s.saved_sels.ss};
-            hc.entered = true;
-            if (!host_context_leave(&hc))
+#ifdef SYLE_KERNEL
+            if (read_root() != s.krnl_cr3)
                 return false;
+            const sels selectors = read_selectors();
+            if (selectors.ds != 0x10u || selectors.es != 0x10u || selectors.ss != 0x10u)
+                return false;
+
+            write_selectors(s.saved_sels);
+            if (s.caller_cr3 != s.krnl_cr3)
+                write_root(s.caller_cr3);
             s.active = false;
             return true;
+#else
+            return false;
+#endif
         }
 
     }  // namespace ctx

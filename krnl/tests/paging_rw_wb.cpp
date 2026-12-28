@@ -46,7 +46,7 @@ static void split_composition(unsigned shift,uint64_t base) {
     *entry(va(base),1,shift)=base|NX|131;
     expect(target,1);expect(neighbor,1);
     unsigned before=tables;
-    assert(paging_seal_code_page(target));
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{target}));
     assert(flushes==1 && tables==before+(shift-12)/9);
     expect(target,0);expect(neighbor,1);
     /* The second 2 MiB subrange stays huge when splitting a 1 GiB leaf. */
@@ -55,7 +55,7 @@ static void split_composition(unsigned shift,uint64_t base) {
     assert((*leaf(va(neighbor),0)&(NX|7))==(NX|3));
     /* A second seal remains one-way and does not allocate another table. */
     before=tables;
-    assert(paging_seal_code_page(target));
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{target}));
     assert(flushes==2 && tables==before);
     expect(target,0);expect(neighbor,1);
 }
@@ -118,7 +118,7 @@ static void pat_split(unsigned shift) {
     uint64_t base=UINT64_C(0x140000000),p=base+8192;
     *entry(va(base),1,shift)=base|NX|4096|131;
     expect(p,0);expect(p+4096,0);
-    assert(paging_seal_code_page(p));
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{p}));
     expect(p,0);expect(p+4096,0);
     assert((*leaf(va(p),0)&(NX|128|7))==(NX|128|1));
     assert((*leaf(va(p+4096),0)&(NX|128|7))==(NX|128|3));
@@ -132,7 +132,7 @@ static void rejected_split(unsigned shift,uint64_t flags) {
     if(flags&4)
         for(int level=39;level>(int)shift;level-=9)*entry(va(base),0,level)|=4;
     expect(p,0);expect(p+4096,0);
-    assert(paging_seal_code_page(p));assert(flushes==1);
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{p}));assert(flushes==1);
     expect(p,0);expect(p+4096,0);
 }
 static void small_alias_composition(void) {
@@ -143,7 +143,7 @@ static void small_alias_composition(void) {
     *leaf(p+4096,1)=(p+4096)|3|NX;
     expect(p,1);expect(p+4096,1);
     unsigned before=tables;
-    assert(paging_seal_code_page(p));assert(tables==before&&flushes==1);
+    assert(krnl::mem::pgt::seal_code(krnl::mem::hpa{p}));assert(tables==before&&flushes==1);
     expect(p,0);expect(p+4096,1);
     assert((*leaf(alias,0)&(ADDR|3))==(p|1));
 }

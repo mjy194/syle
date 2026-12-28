@@ -63,9 +63,16 @@ static void clear(void) {
             screen.pixels[(UINTN)y * screen.stride + x] = screen.background;
     screen.x = screen.y = 0;
 }
+#ifdef SYLE_KERNEL
+extern void krnl_diag_register_boot_fb(void (*putc_fn)(char), void (*panic_style_fn)(void),
+                                       void (*rebind_base_fn)(void *));
+#endif
 void console_bind(const struct syle_framebuffer *fb) {
     screen.pixels = NULL;
     boot_fb.valid = 0;
+#ifdef SYLE_KERNEL
+    krnl_diag_register_boot_fb(console_putc, console_panic_style, console_rebind_base);
+#endif
     if (!fb || fb->valid != 1 || fb->format > 1) return;
     UINT32 w = fb->width, h = fb->height, stride = fb->stride;
     UINT32 scale = (w >= 2048 && h >= 1440) ? 4 : 2;
@@ -90,6 +97,12 @@ void console_rebind_base(void *virt_base) {
     if (!screen.pixels || !virt_base) return;
     screen.pixels = (volatile UINT32 *)virt_base;
 }
+#ifdef SYLE_KERNEL
+int syle_boot_console_bind(const struct syle_framebuffer *fb) {
+    console_bind(fb);
+    return console_available();
+}
+#endif
 #ifndef SYLE_KERNEL
 /* GOP can live on a child output handle. Resolve its nearest PCI parent
  * while Boot Services are still available. A console splitter may have none. */

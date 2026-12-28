@@ -47,7 +47,7 @@ for tok in parts[1].split():
 PYEOF
 }
 
-# 0. Legacy krnl/hv_host_* glue files, krnl/vmm/, and top-level vmm/ must not exist.
+# 0. Legacy krnl/hv_host_* glue files, krnl/vmm/, top-level vmm/, and stray root files under krnl/ must not exist.
 for legacy in "$ROOT"/krnl/hv_host_*; do
     if [ -e "$legacy" ]; then
         echo "FAIL: legacy glue file still present: $legacy" >&2
@@ -60,6 +60,16 @@ if [ -e "$ROOT/krnl/vmm" ]; then
 fi
 if [ -e "$ROOT/vmm" ]; then
     echo "FAIL: top-level vmm/ must not exist" >&2
+    exit 1
+fi
+for entry in "$ROOT"/krnl/*; do
+    if [ ! -d "$entry" ]; then
+        echo "FAIL: stray non-directory file in krnl/ root: ${entry#"$ROOT/"}" >&2
+        exit 1
+    fi
+done
+if find "$ROOT/krnl" \( -path "$ROOT/krnl/tests" -o -path "$ROOT/krnl/host-tests" \) -prune -o -name 'linux_*.asl' -print | grep -q .; then
+    echo "FAIL: guest ASL artifact linux_*.asl found under krnl/" >&2
     exit 1
 fi
 
@@ -113,7 +123,8 @@ while IFS= read -r p; do
         extra_c_flags="-Wno-missing-field-initializers"
     fi
 
-    # 2a. -MM dependency closure: strictly zero direct/transitive dependency on hv/, hvpp/, include/hv/, vmm/, krnl/vmm/, krnl/hv_host_*.
+    # 2a. -MM dependency closure: zero direct/transitive dependency on hv/, hvpp/, include/hv/, vmm/, efi/src/,
+    # krnl/vmm/, krnl/hv_host_*, or deprecated include/syle/host_{memory,context,debug,console,dma}.h.
     case "$tu" in
         *.cpp)
             raw_deps="$($CXX -std=c++20 -DSYLE_KERNEL -I"$ROOT/include" -MM "$p")"
@@ -123,11 +134,23 @@ while IFS= read -r p; do
             ;;
     esac
     deps="$(normalize_mm_deps "$raw_deps")"
-    if printf '%s\n' "$deps" | grep -Eq '^(hvpp/|hv/|include/hv/|vmm/|krnl/hv_host_|krnl/vmm/)'; then
-        echo "FAIL: $tu has forbidden direct/transitive dependency on hv/hvpp/vmm:" >&2
-        printf '%s\n' "$deps" | grep -E '^(hvpp/|hv/|include/hv/|vmm/|krnl/hv_host_|krnl/vmm/)' >&2
+    if printf '%s\n' "$deps" | grep -Eq '^(hvpp/|hv/|include/hv/|vmm/|efi/src/|krnl/hv_host_|krnl/vmm/|include/syle/host_(memory|context|debug|console|dma)\.h$)'; then
+        echo "FAIL: $tu has forbidden direct/transitive dependency:" >&2
+        printf '%s\n' "$deps" | grep -E '^(hvpp/|hv/|include/hv/|vmm/|efi/src/|krnl/hv_host_|krnl/vmm/|include/syle/host_(memory|context|debug|console|dma)\.h$)' >&2
         exit 1
     fi
+    if grep -Eq 'SYLE_WINDOWS_GUEST|SYLE_KERNEL_DEBUG_NESTED' "$p"; then
+        echo "FAIL: $tu contains forbidden guest/nested macro (SYLE_WINDOWS_GUEST / SYLE_KERNEL_DEBUG_NESTED)" >&2
+        exit 1
+    fi
+    case "$tu" in
+        krnl/mem/*)
+            if grep -Eq 'acpi_rsdp' "$p"; then
+                echo "FAIL: $tu references forbidden acpi_rsdp inside krnl/mem/" >&2
+                exit 1
+            fi
+            ;;
+    esac
 
     # 2b. Freestanding compile (-O1 and -O2, -DSYLE_KERNEL) + object cleanliness.
     for opt in -O1 -O2; do
@@ -188,7 +211,7 @@ while IFS= read -r p; do
             $CXX $FS_CXX_FLAGS -O2 $r3_defs -I"$ROOT/include" -c "$p" -o "$TMP/ring3_fw_managed.o"
             check_obj_clean "$TMP/ring3_fw_managed.o" "krnl/user/ring3.cpp (-O2, firmware-managed)"
             ;;
-        krnl/acpi/*|krnl/cpu/*|krnl/mem/*|krnl/paging/*|krnl/devices/dev.cpp|krnl/devices/vtd_iommu.cpp|krnl/devices/pci/*|krnl/diag/*)
+        krnl/acpi/*|krnl/cpu/*|krnl/mem/*|krnl/paging/*|krnl/devices/dev.cpp|krnl/devices/pci/*|krnl/diag/*)
             if grep -Eq 'SYLE_WINDOWS_GUEST|SYLE_DOMAIN_PROBE|SYLE_NESTED_VMX|SYLE_UEFI_ROM_EMBEDDED' "$p"; then
                 echo "FAIL: $tu contains guest-OS or experiment macro" >&2
                 exit 1

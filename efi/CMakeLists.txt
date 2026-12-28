@@ -54,8 +54,8 @@ target_sources(syle_kernel PRIVATE
     ${kernel}/devices/pci/diagnostics.cpp
     ${kernel}/devices/pci/reset.cpp)
 target_link_libraries(syle_kernel PRIVATE syle_machine syle_hv)
-target_link_options(syle_kernel PRIVATE -nostdlib -static -T "${kernel}/link.ld")
-set_target_properties(syle_kernel PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/link.ld")
+target_link_options(syle_kernel PRIVATE -nostdlib -static -T "${kernel}/arch/x86_64/link.ld")
+set_target_properties(syle_kernel PROPERTIES LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/arch/x86_64/link.ld")
 
 add_executable(syle_manager)
 target_link_libraries(syle_manager PRIVATE freestanding_cxx)
@@ -82,15 +82,15 @@ if(SYLE_UEFI_RUNTIME)
 else()
     target_sources(syle_kernel PRIVATE
         ${kernel}/acpi/acpi.cpp
-        ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/io/runtime.c
-        ${kernel}/io/host_context.cpp ${kernel}/boot/firmware_probe_mem.c ${kernel}/paging/page.cpp
+        ${kernel}/mem/memory.cpp ${kernel}/mem/vtd_iommu.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/io/runtime.c
+        ${kernel}/boot/firmware_probe_mem.c
         ${kernel}/cpu/cpu.cpp ${kernel}/cpu/ap.cpp ${kernel}/cpu/workers.cpp ${kernel}/cpu/topology.cpp
         ${kernel}/cpu/subsystem.cpp ${kernel}/cpu/smp_bringup.cpp
         ${kernel}/diag/diag.cpp ${kernel}/diag/ckpt.cpp
         ${kernel}/devices/dev.cpp
         ${kernel}/devices/host_block.c
         ${kernel}/devices/host_i8042.cpp ${kernel}/devices/host_pointer.cpp ${kernel}/devices/virtio_blk/ata_pio.c
-        ${kernel}/devices/virtio_blk/xhci_bot.c ${kernel}/devices/vtd_iommu.cpp
+        ${kernel}/devices/virtio_blk/xhci_bot.c
         ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S
         ${kernel}/boot/main.cpp
         ${hvpp}/mach/host_mach.cpp ${hvpp}/mach/host_smp.cpp ${hvpp}/mach/host_mem.cpp ${hvpp}/mach/host_devs.cpp

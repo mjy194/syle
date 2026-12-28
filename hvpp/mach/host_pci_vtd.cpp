@@ -183,7 +183,7 @@ namespace syle::mach::detail_rt {
         };
 
         constinit pci_slot g_pci_slots[devmgr::kMaxGuestSlots]{};
-        // host_dma_enable can fail after installing a partial root, before the
+        // krnl::mem::dma::enable can fail after installing a partial root, before the
         // first map callback returns. Keep this debt independent of range receipts.
         constinit bool g_root_retry{};
 
@@ -320,7 +320,7 @@ namespace syle::mach::detail_rt {
             return true;
         }
 
-        size_t krnl_collect_dma_ram_ranges(host_dma_range (&out)[2]) noexcept {
+        size_t krnl_collect_dma_ram_ranges(krnl::mem::dma::range (&out)[2]) noexcept {
             if (!g_rt.manager || !g_rt.manager->memory())
                 return 0u;
             constexpr uint64_t k2M = UINT64_C(0x200000);
@@ -352,10 +352,10 @@ namespace syle::mach::detail_rt {
         // VT-d installs all authorized RAM ranges together. Derive membership
         // from successful per-function mappings, excluding flush-only records.
         // Rebuild only after all users of the previous root have stopped DMA.
-        bool rebuild_root(pci_slot &changed, bool add, const host_dma_range (&ranges)[2], size_t n) noexcept {
+        bool rebuild_root(pci_slot &changed, bool add, const krnl::mem::dma::range (&ranges)[2], size_t n) noexcept {
             if (!changed.hw_quiesced || g_rt.running || (add && g_root_retry))
                 return false;
-            host_dma_device devices[devmgr::kMaxGuestSlots]{};
+            krnl::mem::dma::bdf devices[devmgr::kMaxGuestSlots]{};
             unsigned count = 0;
             for (const auto &slot : g_pci_slots) {
                 if (&slot == &changed ? !add : !slot.hardware || !slot.hardware->dma().mapped_count())
@@ -368,16 +368,16 @@ namespace syle::mach::detail_rt {
             if (count && (!n || n > 2))
                 return false;
             g_root_retry = true;
-            if (host_dma_active() && !host_dma_disable())
+            if (krnl::mem::dma::active() && !krnl::mem::dma::disable())
                 return false;
-            if (count && !host_dma_enable(0u, devices, count, ranges, n))
+            if (count && !krnl::mem::dma::enable(devices, count, ranges, n))
                 return false;
             g_root_retry = false;
             return true;
         }
 
         bool remove_from_root(pci_slot &slot) noexcept {
-            host_dma_range ranges[2]{};
+            krnl::mem::dma::range ranges[2]{};
             const auto count = krnl_collect_dma_ram_ranges(ranges);
             return rebuild_root(slot, false, ranges, count);
         }
@@ -386,17 +386,17 @@ namespace syle::mach::detail_rt {
                                 unsigned perms) noexcept {
             auto *slot = find_owner(bdf);
             if (!slot || !slot->hw_quiesced || slot->rollback_pending || g_root_retry || perms != 3u ||
-                !host_dma_device_supported(0u, static_cast<uint8_t>(bdf >> 8),
-                    static_cast<uint8_t>((bdf >> 3) & 31u), static_cast<uint8_t>(bdf & 7u)))
+                !krnl::mem::dma::supported({static_cast<uint8_t>(bdf >> 8),
+                    static_cast<uint8_t>((bdf >> 3) & 31u), static_cast<uint8_t>(bdf & 7u)}))
                 return false;
-            host_dma_range ranges[2]{};
+            krnl::mem::dma::range ranges[2]{};
             const size_t range_count = krnl_collect_dma_ram_ranges(ranges);
             if (range_count == 0u)
                 return false;
             bool matched = false;
             for (size_t i = 0u; i < range_count; ++i) {
                 if (ranges[i].iova == gpa &&
-                    static_cast<uint64_t>(ranges[i].page_count) * 4096u == size &&
+                    static_cast<uint64_t>(ranges[i].cnt) * 4096u == size &&
                     ranges[i].pages[0] == hpa) {
                     matched = true;
                     break;
@@ -404,7 +404,7 @@ namespace syle::mach::detail_rt {
             }
             if (!matched)
                 return false;
-            return slot->hardware->dma().mapped_count() ? host_dma_active() :
+            return slot->hardware->dma().mapped_count() ? krnl::mem::dma::active() :
                    rebuild_root(*slot, true, ranges, range_count);
         }
 
@@ -419,7 +419,7 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_iommu_flush_iotlb(void *, uint16_t bdf) noexcept {
-            return host_dma_flush_iotlb(bdf);
+            return krnl::mem::dma::flush(bdf);
         }
 
         // Both partial acquisition and final revocation follow the same order.
@@ -459,7 +459,7 @@ namespace syle::mach::detail_rt {
             const uint8_t bus = static_cast<uint8_t>(bdf >> 8);
             const uint8_t dev = static_cast<uint8_t>((bdf >> 3) & 31u);
             const uint8_t fn = static_cast<uint8_t>(bdf & 7u);
-            if (!host_dma_device_supported(0u, bus, dev, fn))
+            if (!krnl::mem::dma::supported({bus, dev, fn}))
                 return false;
             auto *hw = ::new (slot.storage) krnl::pci::function();
             if (from_pci_status(hw->acquire({0u, bus, dev, fn}, kHostPciConfig)) != hv_status::ok) {
@@ -547,13 +547,13 @@ namespace syle::mach::detail_rt {
             if (!krnl_pt_ensure_host_irqs())
                 return abort_early();
 
-            host_dma_range ranges[2]{};
+            krnl::mem::dma::range ranges[2]{};
             const size_t range_count = krnl_collect_dma_ram_ranges(ranges);
             if (!range_count || (msix_usable && !hw->prepare_msix(table, layout)))
                 return abort_early();
             const krnl::pci::iommu_ops iops{nullptr, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
             for (size_t i = 0u; i < range_count; ++i) {
-                const uint64_t span_size = static_cast<uint64_t>(ranges[i].page_count) * 4096u;
+                const uint64_t span_size = static_cast<uint64_t>(ranges[i].cnt) * 4096u;
                 const uint64_t first_hpa = ranges[i].pages[0];
                 if (from_pci_status(hw->dma().bind(iops, ranges[i].iova, first_hpa, span_size, 3u)) != hv_status::ok)
                     return abort_early();
@@ -578,9 +578,9 @@ namespace syle::mach::detail_rt {
 
     bool krnl_host_has_iommu() noexcept {
         constexpr unsigned bdf = SYLE_PLATFORM_IOMMU_BDF;
-        return bdf <= 0xffffu && host_dma_device_supported(0u, static_cast<uint8_t>(bdf >> 8),
-                                                          static_cast<uint8_t>((bdf >> 3) & 31u),
-                                                          static_cast<uint8_t>(bdf & 7u));
+        return bdf <= 0xffffu && krnl::mem::dma::supported({static_cast<uint8_t>(bdf >> 8),
+                                                            static_cast<uint8_t>((bdf >> 3) & 31u),
+                                                            static_cast<uint8_t>(bdf & 7u)});
     }
 
     dev_backend_ops krnl_dev_backend_ops() noexcept {
@@ -614,7 +614,7 @@ namespace syle::mach::detail_rt {
                 devmgr::is_boot_bdf(has_boot_ctrl, boot_ctrl.bus, boot_ctrl.device, boot_ctrl.function, bdf) ||
                 (!has_boot_ctrl && ((cls >> 16) == 0x01u));
             cand.has_msi_or_msix = has_msi_or_msix;
-            cand.dma_supported = host_dma_device_supported(0u, 0u, dev, 0u);
+            cand.dma_supported = krnl::mem::dma::supported({0u, dev, 0u});
             const auto owner = devmgr::classify_device(
                 cand, g_rt.pt_candidate_count, devmgr::kMaxGuestSlots, g_rt.pt_candidate_count, kPtMaxHostVecs);
             dev_desc d{};
@@ -656,7 +656,7 @@ namespace syle::mach::detail_rt {
             pt_grant grant{};
             if (g_rt.manager->dev().assign(1u, g_rt.pt_candidate_bdfs[i], grant)) {
                 g_rt.pt_grants[g_rt.pt_grant_count++] = grant;
-            } else if (g_rt.pt_grant_count > 0u || host_dma_active() || krnl_pt_has_pending_rollback()) {
+            } else if (g_rt.pt_grant_count > 0u || krnl::mem::dma::active() || krnl_pt_has_pending_rollback()) {
                 return false;
             }
         }
@@ -767,12 +767,12 @@ namespace syle::mach::detail_rt {
                 ok = false;
         }
         if (ok && !g_rt.manager->dev().has_retained(vm_id) && !krnl_pt_has_pending_rollback()) {
-            if (host_dma_active() && !host_dma_disable())
+            if (krnl::mem::dma::active() && !krnl::mem::dma::disable())
                 ok = false;
         }
         if (ok && !g_rt.manager->guest_bar_routes().reset_if_empty())
             ok = false;
-        return ok && !g_rt.manager->dev().has_retained(vm_id) && !krnl_pt_has_pending_rollback() && !host_dma_active();
+        return ok && !g_rt.manager->dev().has_retained(vm_id) && !krnl_pt_has_pending_rollback() && !krnl::mem::dma::active();
     }
 
     void krnl_pt_deliver_pending_irqs() noexcept {

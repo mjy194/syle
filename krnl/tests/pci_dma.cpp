@@ -27,22 +27,24 @@ namespace krnl::dev::pci {
 
 static unsigned members{};
 static bool dma_ready{}, fail_enable{}, fail_disable{};
-bool host_dma_device_supported(uint64_t, uint8_t bus, uint8_t dev, uint8_t fn) {
-    assert(bus == 0xa5 && dev == 27 && fn == 6);
-    return dma_ready;
-}
-bool host_dma_active() { return members != 0; }
-bool host_dma_disable() {
-    if (fail_disable) return false;
-    members = 0;
-    return true;
-}
-bool host_dma_enable(uint64_t, const host_dma_device *devices, unsigned count,
-                     const host_dma_range *ranges, size_t n) {
-    assert(!members && count && n == 1 && ranges[0].page_count == 512);
-    for (unsigned i = 0; i < count; ++i) members |= 1u << devices[i].dev;
-    return !fail_enable; // A failed install can still own the root.
-}
+namespace krnl::mem::dma {
+    bool supported(bdf dev) noexcept {
+        assert(dev.bus == 0xa5 && dev.dev == 27 && dev.fn == 6);
+        return dma_ready;
+    }
+    bool active() noexcept { return members != 0; }
+    bool disable() noexcept {
+        if (fail_disable) return false;
+        members = 0;
+        return true;
+    }
+    bool enable(const bdf *devices, uint32_t count, const range *ranges, size_t n) noexcept {
+        assert(!members && count && n == 1 && ranges[0].cnt == 512);
+        for (uint32_t i = 0; i < count; ++i) members |= 1u << devices[i].dev;
+        return !fail_enable; // A failed install can still own the root.
+    }
+    bool flush(uint16_t) noexcept { return true; }
+}  // namespace krnl::mem::dma
 
 namespace {
     struct fake_pci_dev {
@@ -61,7 +63,7 @@ namespace {
         using syle::mach::detail_rt::krnl_host_has_iommu;
         assert(!krnl_host_has_iommu());
         dma_ready = true;
-        assert(krnl_host_has_iommu() && !host_dma_active());
+        assert(krnl_host_has_iommu() && !krnl::mem::dma::active());
         fake_pci_dev dev{};
         dev.regs[0x00 / 4] = 0x12348086u;  // Vendor/Device
         dev.regs[0x04 / 4] = 0x00100006u;  // Command (MEM+BM) + Status (CapList)
@@ -251,7 +253,7 @@ namespace {
             dma_ready = true;
             uint64_t pages[512]{};
             for (unsigned i = 0; i < 512; ++i) pages[i] = 0x200000 + i * page;
-            const host_dma_range ranges[2]{{0, pages, 512}};
+            const krnl::mem::dma::range ranges[2]{{0, pages, 512}};
             fail_enable = true;
             assert(!rebuild_root(a, true, ranges, 1) && isolation_pending() && members == 4);
             fail_enable = false;

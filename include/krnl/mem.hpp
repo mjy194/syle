@@ -9,6 +9,14 @@
 namespace krnl::mem {
 
     inline constexpr uint64_t kPageSize = UINT64_C(4096);
+    inline constexpr uint64_t kLowDirectLimit = UINT64_C(0x100000000);
+    inline constexpr uint64_t kHighDirectBase = UINT64_C(0xffff800000000000);
+
+    [[nodiscard]] constexpr uintptr_t direct_map_va(uint64_t pa, uint64_t limit) noexcept {
+        if (pa >= limit)
+            return 0u;
+        return static_cast<uintptr_t>(pa < kLowDirectLimit ? pa : kHighDirectBase + pa);
+    }
 
     struct hpa final {
         uint64_t val{};
@@ -53,6 +61,9 @@ namespace krnl::mem {
         [[nodiscard]] krnl::ptr<std::byte> mmio(uint64_t pa, size_t len, cache mode = cache::uc) noexcept;
         [[nodiscard]] krnl::ptr<std::byte> fb() noexcept;
         [[nodiscard]] bool seal_code(hpa pa) noexcept;
+        [[nodiscard]] bool prepare_smp(uint64_t trampoline, uint64_t lapic) noexcept;
+        void note_ap_start() noexcept;
+        [[nodiscard]] bool ap_start_attempted() noexcept;
     }  // namespace pgt
 
     // IOMMU / DMA domain handle (PCI device enumeration stays in dev::pci).
@@ -77,6 +88,11 @@ namespace krnl::mem {
 
         [[nodiscard]] bool supported(bdf dev) noexcept;
         [[nodiscard]] bool active() noexcept;
+        [[nodiscard]] bool enable(const bdf *devs, uint32_t dev_cnt,
+                                  const range *ranges, size_t range_cnt) noexcept;
+        [[nodiscard]] bool disable() noexcept;
+        [[nodiscard]] bool flush(uint16_t packed_bdf = 0xffffu) noexcept;
+        void log_status() noexcept;
 
         // Owning IOMMU domain handle (fail-closed: explicit close() required).
         class dom final {

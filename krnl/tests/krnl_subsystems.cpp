@@ -15,10 +15,10 @@
 #include "../cpu/internal.hpp"
 #include "../devices/internal.hpp"
 extern "C" {
-#include "../../include/syle/host_context.h"
 #include "../../include/syle/host_interrupt.h"
-#include "../../include/syle/host_memory.h"
 bool pmm_init(const struct syle_boot_info *boot);
+void krnl_diag_register_boot_fb(void (*putc_fn)(char), void (*panic_style_fn)(void), void (*rebind_base_fn)(void *));
+void console_putc(char);
 }
 
 namespace {
@@ -278,6 +278,7 @@ namespace {
         };
         h.fb_putc = [](void *, char) noexcept { ++g_fb_writes; };
         // Test early GOP console_putc fallback when fb_putc is unbound.
+        krnl_diag_register_boot_fb(console_putc, nullptr, nullptr);
         g_early_console_writes = 0u;
         log::bind_sink({});
         log::set_sink(log::sink::both);
@@ -569,10 +570,6 @@ extern "C" {
         return true;
     }
 
-    void host_debug_stop(void) {
-        ++g_dbg_stops;
-    }
-
     void panic(const char *msg) {
         std::fprintf(stderr, "unexpected panic: %s\n", msg ? msg : "(null)");
         std::abort();
@@ -597,8 +594,6 @@ extern "C" {
         g_last_irq_vec = vector;
         g_last_irq_fn = handler;
     }
-    bool host_context_enter(struct host_context *) { return false; }
-    bool host_context_leave(struct host_context *) { return false; }
     volatile uint64_t *smp_cpu_vmx_fault_slot(void) { return nullptr; }
 }
 

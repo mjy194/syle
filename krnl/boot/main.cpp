@@ -43,9 +43,7 @@ extern char __rodata_start[];
 #endif
 
 #ifdef SYLE_EARLY_STORAGE_LOG
-extern "C" {
-#include "firmware_crash_log.inc"
-}
+extern "C" void firmware_crash_log_bind(const struct syle_boot_info *boot);
 #endif
 
 /* First kernel entry, loaded from its own ELF image. No firmware calls. */
@@ -108,7 +106,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     }
 #endif
 #ifdef SYLE_EARLY_STORAGE_LOG
-    crash_boot=boot;
+    firmware_crash_log_bind(boot);
 #endif
     if (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE)
         firmware_early_storage();

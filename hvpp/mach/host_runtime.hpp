@@ -31,7 +31,6 @@ namespace syle::mach::detail_rt {
 #include "host_perf.hpp"
 #endif
 #include "../vm/devices/pc_firmware.hpp"
-#include "../../include/syle/host_dma.h"
 #include "../vm/devices/acpi_tables.h"
 #include "../vm/devices/firmware_fwcfg.h"
 #include "../vm/devices/fw_devs.hpp"
@@ -48,7 +47,6 @@ namespace syle::mach::detail_rt {
 #include "../../include/syle/host_cpu.h"
 #include "../../include/syle/host_log.h"
 #include "../vm/devices/virtio_blk/transport.h"
-#include "../../include/syle/host_memory.h"
 
 namespace syle::mach::detail_rt {
 

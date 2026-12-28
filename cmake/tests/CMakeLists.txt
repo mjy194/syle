@@ -8,9 +8,9 @@ function(probe_image target)
     add_executable(${target} entry.S probe.c ${ARGN})
     target_link_libraries(${target} PRIVATE syle_machine)
     target_link_options(${target} PRIVATE -nostdlib -static
-        -T "${SYLE_SOURCE_DIR}/krnl/link.ld")
+        -T "${SYLE_SOURCE_DIR}/krnl/arch/x86_64/link.ld")
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX
-        LINK_DEPENDS "${SYLE_SOURCE_DIR}/krnl/link.ld")
+        LINK_DEPENDS "${SYLE_SOURCE_DIR}/krnl/arch/x86_64/link.ld")
     syle_check_freestanding(${target})
 endfunction()
 

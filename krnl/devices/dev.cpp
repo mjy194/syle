@@ -4,15 +4,8 @@
 #include "../devices/platform_policy.h"
 
 #include "../../include/syle/host_block.h"
-#include "../../include/syle/host_console.h"
 #include "../../include/syle/host_i8042.h"
 #include "../../include/syle/host_pointer.h"
-
-#ifndef SYLE_DEV_STANDALONE_TEST
-extern "C" {
-int host_console_recv(void);
-}
-#endif
 
 namespace krnl::dev {
 
@@ -168,19 +161,19 @@ namespace krnl::dev {
 
         int getc() noexcept {
 #if !defined(SYLE_DEV_STANDALONE_TEST) && defined(SYLE_HOST_UART_INPUT)
-            return host_console_recv();
+            return krnl::diag::log::uart_getc();
 #elif defined(SYLE_KERNEL)
             uint8_t lsr = 0xffu;
             __asm__ volatile("inb %1,%0" : "=a"(lsr) : "Nd"(static_cast<uint16_t>(0x3fdu)));
             if (lsr == 0xffu)
-                return SYLE_HOST_CONSOLE_UNAVAILABLE;
+                return kUnavailable;
             if ((lsr & 0x01u) == 0u)
-                return SYLE_HOST_CONSOLE_EMPTY;
+                return kEmpty;
             uint8_t b = 0u;
             __asm__ volatile("inb %1,%0" : "=a"(b) : "Nd"(static_cast<uint16_t>(0x3f8u)));
             return static_cast<int>(b);
 #else
-            return SYLE_HOST_CONSOLE_UNAVAILABLE;
+            return kUnavailable;
 #endif
         }
 

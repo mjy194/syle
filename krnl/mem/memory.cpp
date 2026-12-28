@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "../../include/krnl/mem.hpp"
+#include "../../include/syle/boot_validate.h"
 #include <cstddef>
 #define EFI_CONVENTIONAL 7u
 #define EFI_WB UINT64_C(8)
@@ -132,10 +133,7 @@ extern "C" int pmm_init(const syle_boot_info *b) {
             (d.attributes & (EFI_RUNTIME | EFI_PROTECTED)) || d.base >= address_limit) continue;
         /* Keep entire descriptors containing opaque inherited objects. Their
          * sizes are not known well enough to reclaim a neighboring page. */
-        if ((b->acpi_rsdp >= d.base && b->acpi_rsdp < end) ||
-            (b->inherited_rsp >= d.base && b->inherited_rsp < end) ||
-            ((b->inherited_cr3 & ~UINT64_C(4095)) >= d.base &&
-             (b->inherited_cr3 & ~UINT64_C(4095)) < end)) continue;
+        if (syle_boot_has_inherited_object(b, d.base, end)) continue;
         if (end > address_limit) end=address_limit;
         if (!insert(eligible,&eligible_count,d.base,end)) return 0;
     }
@@ -237,13 +235,8 @@ namespace krnl::mem {
     }
 
     krnl::ptr<std::byte> view(hpa physical) noexcept {
-        const uint64_t raw = physical.val;
-        constexpr uint64_t kLowLimit = UINT64_C(0x100000000);
-        constexpr uint64_t kDirectBase = UINT64_C(0xffff800000000000);
-        if (raw >= address_limit)
-            return {};
-        const uint64_t va = raw < kLowLimit ? raw : kDirectBase + raw;
-        return krnl::ptr<std::byte>(static_cast<uintptr_t>(va));
+        const uint64_t va = direct_map_va(physical.val, address_limit);
+        return va ? krnl::ptr<std::byte>(static_cast<uintptr_t>(va)) : krnl::ptr<std::byte>{};
     }
 
     stats info() noexcept {

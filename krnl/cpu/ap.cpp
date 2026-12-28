@@ -2,7 +2,6 @@
 #include "native.hpp"
 #include "../../include/krnl/mem.hpp"
 #include "../../include/krnl/smp_cpu.h"
-#include "../../include/syle/host_memory.h"
 
 namespace krnl::cpu {
     namespace {
@@ -78,7 +77,7 @@ namespace krnl::cpu {
     bool prepare_aps(const syle_boot_info &boot, const topology &top, void (*entry)(void *), void *const *contexts,
                      unsigned count, ap_ref *out) noexcept {
         if (g_aps_claimed || !entry || !contexts || !out || !count || count > HOST_AP_LIMIT ||
-            count >= top.enabled_count || paging_ap_start_attempted() || !owns_trampoline(boot))
+            count >= top.enabled_count || krnl::mem::pgt::ap_start_attempted() || !owns_trampoline(boot))
             return false;
         for (unsigned i = 0; i < count; ++i) {
             if (top.ap_ids[i] == UINT32_MAX || top.ap_ids[i] == top.bsp_id || (!top.x2apic && top.ap_ids[i] >= 255u))
@@ -101,10 +100,10 @@ namespace krnl::cpu {
             state.local.x2apic = top.x2apic;
             launch[i] = {state.apic_id, reinterpret_cast<uint64_t>(state.stack + sizeof state.stack), &state};
         }
-        // paging_smp_prepare seals every writable alias. Publish handles only after sealing succeeds.
+        // krnl::mem::pgt::prepare_smp seals every writable alias. Publish handles only after sealing succeeds.
         if (!smp_bootstrap_prepare_many(trampoline.get(), boot.ap_trampoline.base, krnl::mem::pgt::root(), ap_entry,
                                         launch, count) ||
-            !paging_smp_prepare(boot.ap_trampoline.base, top.lapic_base))
+            !krnl::mem::pgt::prepare_smp(krnl::mem::hpa{boot.ap_trampoline.base}, top.lapic_base))
             return false;
         prepared_count = count;
         for (unsigned i = 0; i < count; ++i)
@@ -122,7 +121,7 @@ namespace krnl::cpu {
             return ap_start_result::invalid;
         state->local = device;
         state->attempted = true;
-        paging_note_ap_start();
+        krnl::mem::pgt::note_ap_start();
         const uint32_t sipi = 0x600u | static_cast<uint32_t>(state->trampoline >> 12u);
         if (!apic_send(device, state->apic_id, 0xc500u) || !native::boot_delay(11932u) ||
             !apic_send(device, state->apic_id, 0x8500u) || !native::boot_delay(239u) ||

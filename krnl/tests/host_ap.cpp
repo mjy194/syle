@@ -50,21 +50,21 @@ namespace krnl::mem {
         bool is_wb(hpa physical) noexcept {
             return physical.val == 0x8000;
         }
+
+        bool ap_start_attempted() noexcept {
+            return notes != 0;
+        }
+
+        void note_ap_start() noexcept {
+            ++notes;
+        }
+
+        bool prepare_smp(uint64_t low, uint64_t lapic) noexcept {
+            assert(launch && low == 0x8000 && lapic == 0xfee00000 && !handles[0]);
+            return mode != 2;
+        }
     }  // namespace pgt
 }  // namespace krnl::mem
-
-extern "C" bool paging_ap_start_attempted(void) {
-    return notes != 0;
-}
-
-extern "C" void paging_note_ap_start(void) {
-    ++notes;
-}
-
-extern "C" bool paging_smp_prepare(uint64_t low, uint64_t lapic) {
-    assert(launch && low == 0x8000 && lapic == 0xfee00000 && !handles[0]);
-    return mode != 2;
-}
 
 extern "C" bool smp_bootstrap_prepare_many(void *page, uint64_t low, uint64_t root, void (*entry)(void *),
                                            const smp_cpu_boot *cpus, unsigned n) {

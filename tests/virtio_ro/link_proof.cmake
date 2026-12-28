@@ -11,7 +11,7 @@ add_executable(virtio_authority_proof EXCLUDE_FROM_ALL
 target_link_libraries(virtio_authority_proof PRIVATE syle_test_flags)
 target_compile_definitions(virtio_authority_proof PRIVATE SYLE_HOST_CPU_COUNT=4)
 target_compile_options(virtio_authority_proof PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fno-builtin>")
-target_link_options(virtio_authority_proof PRIVATE -nostdlib -static -T "${kernel}/link.ld" -Map=kernel.map)
+target_link_options(virtio_authority_proof PRIVATE -nostdlib -static -T "${kernel}/arch/x86_64/link.ld" -Map=kernel.map)
 set_target_properties(virtio_authority_proof PROPERTIES OUTPUT_NAME authority-link-proof.elf
-    LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/link.ld")
+    LINKER_LANGUAGE CXX LINK_DEPENDS "${kernel}/arch/x86_64/link.ld")
 syle_check_freestanding(virtio_authority_proof)
