@@ -1,6 +1,6 @@
 #include "kernel_debugger.h"
 #include "../../include/syle/host_debug.h"
-#include "arch/x86_64/exceptions.h"
+#include "../arch/x86_64/exceptions.h"
 #include "../../include/syle/host_console.h"
 #include <stdint.h>
 

@@ -1,7 +1,7 @@
-#include "runtime.hpp"
+#include "host_runtime.hpp"
 
 #if defined(SYLE_KERNEL) && defined(SYLE_NESTED_VMX)
-#include "../hvpp/hv/vmx/vmx_backend.hpp"
+#include "../hv/vmx/vmx_backend.hpp"
 
 namespace syle::mach::detail_rt {
 

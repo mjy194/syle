@@ -52,6 +52,7 @@ namespace krnl::dev {
             bool valid{};
         };
 
+        void register_info(const info &fb) noexcept;
         [[nodiscard]] info get() noexcept;
         [[nodiscard]] bool ready() noexcept;
     }  // namespace fb

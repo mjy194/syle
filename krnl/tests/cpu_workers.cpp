@@ -1,7 +1,7 @@
 #include "../cpu/native.hpp"
 #include "../cpu/internal.hpp"
-#include "../../vmm/runtime.hpp"
-#include "../../vmm/lifetime.hpp"
+#include "../../hvpp/mach/host_runtime.hpp"
+#include "../../hvpp/mach/host_lifetime.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstring>

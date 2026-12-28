@@ -1,6 +1,6 @@
-#include "runtime.hpp"
-#include "../krnl/devices/pci/function.hpp"
-#include "../krnl/devices/pci/diagnostics.hpp"
+#include "host_runtime.hpp"
+#include "../../krnl/devices/pci/function.hpp"
+#include "../../krnl/devices/pci/diagnostics.hpp"
 
 #include <new>
 
@@ -12,6 +12,19 @@
 namespace syle::mach::detail_rt {
 
     namespace {
+
+        constexpr hv_status from_pci_status(krnl::pci::status st) noexcept {
+            switch (st) {
+                case krnl::pci::status::ok: return hv_status::ok;
+                case krnl::pci::status::invalid_arg: return hv_status::invalid_arg;
+                case krnl::pci::status::invalid_state: return hv_status::invalid_state;
+                case krnl::pci::status::unsupported: return hv_status::unsupported;
+                case krnl::pci::status::busy: return hv_status::busy;
+                case krnl::pci::status::no_memory: return hv_status::no_memory;
+                case krnl::pci::status::hw_fault: return hv_status::hw_fault;
+            }
+            return hv_status::hw_fault;
+        }
 
         constexpr uint32_t kPtHostVecBase = 0x60u;
         constexpr uint32_t kPtMaxHostVecs = 32u;
@@ -449,7 +462,7 @@ namespace syle::mach::detail_rt {
             if (!host_dma_device_supported(0u, bus, dev, fn))
                 return false;
             auto *hw = ::new (slot.storage) krnl::pci::function();
-            if (hw->acquire({0u, bus, dev, fn}, kHostPciConfig) != hv_status::ok) {
+            if (from_pci_status(hw->acquire({0u, bus, dev, fn}, kHostPciConfig)) != hv_status::ok) {
                 hw->~function();
                 return false;
             }
@@ -542,7 +555,7 @@ namespace syle::mach::detail_rt {
             for (size_t i = 0u; i < range_count; ++i) {
                 const uint64_t span_size = static_cast<uint64_t>(ranges[i].page_count) * 4096u;
                 const uint64_t first_hpa = ranges[i].pages[0];
-                if (hw->dma().bind(iops, ranges[i].iova, first_hpa, span_size, 3u) != hv_status::ok)
+                if (from_pci_status(hw->dma().bind(iops, ranges[i].iova, first_hpa, span_size, 3u)) != hv_status::ok)
                     return abort_early();
             }
             slot.pt.guest_pci_slot = static_cast<uint8_t>(guest_pci_slot);

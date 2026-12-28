@@ -25,7 +25,6 @@ endif()
 
 set(SYLE_SOURCE_DIR "${syle_root}" CACHE PATH "Source tree (M2 uses its prepared platform snapshot)")
 set(kernel "${SYLE_SOURCE_DIR}/krnl")
-set(vmm "${SYLE_SOURCE_DIR}/vmm")
 set(hv "${SYLE_SOURCE_DIR}/hv")
 set(hvpp "${SYLE_SOURCE_DIR}/hvpp")
 set(efi "${SYLE_SOURCE_DIR}/efi/src")
@@ -94,8 +93,8 @@ else()
         ${kernel}/devices/virtio_blk/xhci_bot.c ${kernel}/devices/vtd_iommu.cpp
         ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S
         ${kernel}/boot/main.cpp
-        ${vmm}/mach.cpp ${vmm}/smp.cpp ${vmm}/mem.cpp ${vmm}/devs.cpp
-        ${vmm}/pci_vtd.cpp ${vmm}/nested.cpp
+        ${hvpp}/mach/host_mach.cpp ${hvpp}/mach/host_smp.cpp ${hvpp}/mach/host_mem.cpp ${hvpp}/mach/host_devs.cpp
+        ${hvpp}/mach/host_pci_vtd.cpp ${hvpp}/mach/host_nested.cpp
         ${kernel}/user/ring3.cpp ${kernel}/user/ring3_entry.S ${kernel}/boot/user_elf.c)
     set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
     target_sources(syle_manager PRIVATE ${manager}/main.S)

@@ -11,7 +11,6 @@ namespace krnl::cpu {
 
         constinit uint32_t g_boot_apic_ids[kMaxHostPcpus]{};
         constinit ap_ref g_boot_ap_handles[HOST_AP_LIMIT]{};
-        constinit const char *g_host_start_err = "HOST PARALLEL START FAILED";
 
         bool start_host_smp(const syle_boot_info &boot, const topology &topo, const char *&err_out) noexcept {
             const auto &profile = boot.runtime;
@@ -78,30 +77,38 @@ namespace krnl::cpu {
 
 }  // namespace krnl::cpu
 
-extern "C" bool firmware_managed_host_start(const struct syle_boot_info *boot) {
+extern "C" bool krnl_cpu_start_smp(const struct syle_boot_info *boot, const char **err_out) noexcept {
+    const char *err = "HOST PARALLEL START FAILED";
     if (!boot || boot->memory_map_bytes == 0u) {
-        krnl::cpu::g_host_start_err = "HOST PARALLEL BOOT INFO INVALID";
+        err = "HOST PARALLEL BOOT INFO INVALID";
+        if (err_out)
+            *err_out = err;
         return false;
     }
     (void)krnl::acpi::init(*boot);
     if (!syle_runtime_profile_admitted(&boot->runtime)) {
-        krnl::cpu::g_host_start_err = "INVALID RUNTIME PROFILE";
+        err = "INVALID RUNTIME PROFILE";
+        if (err_out)
+            *err_out = err;
         return false;
     }
     if (boot->runtime.hosts == 1u)
         return true;
     if (!krnl::acpi::ready()) {
-        krnl::cpu::g_host_start_err = "HOST PARALLEL ACPI RSDP MISSING";
+        err = "HOST PARALLEL ACPI RSDP MISSING";
+        if (err_out)
+            *err_out = err;
         return false;
     }
     krnl::cpu::topology topo{};
     if (krnl::cpu::discover_topology(*boot, topo) != krnl::cpu::topology_result::ok || topo.enabled_count == 0u) {
-        krnl::cpu::g_host_start_err = "HOST PARALLEL ACPI TOPOLOGY INVALID";
+        err = "HOST PARALLEL ACPI TOPOLOGY INVALID";
+        if (err_out)
+            *err_out = err;
         return false;
     }
-    return krnl::cpu::start_host_smp(*boot, topo, krnl::cpu::g_host_start_err);
-}
-
-extern "C" const char *firmware_managed_host_error(void) {
-    return krnl::cpu::g_host_start_err;
+    const bool ok = krnl::cpu::start_host_smp(*boot, topo, err);
+    if (!ok && err_out)
+        *err_out = err;
+    return ok;
 }

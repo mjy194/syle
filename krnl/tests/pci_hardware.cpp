@@ -108,7 +108,7 @@ int main() {
     qcfg.dwords[4] = 0xfe000000;
     function irq;
     const pci_bdf id{0, 0, 1, 0};
-    assert(irq.acquire(id, qops) == hv_status::ok);
+    assert(irq.acquire(id, qops) == status::ok);
     assert(irq.quiesce());
     assert((qcfg.dwords[0x50 / 4] & (1u << 16)) == 0);
     assert((qcfg.dwords[0x60 / 4] & (0xc000u << 16)) == (0x4000u << 16));
@@ -124,7 +124,7 @@ int main() {
     assert(irq.probe_bars(irq_bars));
     assert(!irq.prepare_msix(msix_tbl, {0, 0x100, 4, 5}));
     assert(irq.prepare_msix(msix_tbl, {0, 0x100, 4, 2}));
-    assert(irq.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::ok);
+    assert(irq.dma().bind(iommu, 0, 0x100000, 4096, 3) == status::ok);
     for (unsigned i = 0; i < 4u; ++i)
         assert(msix_tbl[4u * i + 3u] == 1u);
 
@@ -194,8 +194,8 @@ int main() {
     };
     probed_bar probed[6]{};
     function pt;
-    assert(pt.acquire({1, 0, 2, 0}, bops) == hv_status::unsupported);
-    assert(pt.acquire(id, bops) == hv_status::ok && pt.quiesce());
+    assert(pt.acquire({1, 0, 2, 0}, bops) == status::unsupported);
+    assert(pt.acquire(id, bops) == status::ok && pt.quiesce());
     assert(pt.probe_bars(probed));
     assert(probed[0].host == 0x180000000ull && probed[0].size == 0x4000u && probed[0].wide && !probed[0].io);
     assert(probed[1].high);
@@ -203,7 +203,7 @@ int main() {
     assert(bcfg.dwords[0x10 / 4] == 0x80000004u && bcfg.dwords[0x14 / 4] == 0x00000001u);
 
     assert(pt.restore() && bcfg.dwords[1] == 0x00100007u);
-    assert(pt.acquire(id, bops) == hv_status::ok && pt.quiesce());
+    assert(pt.acquire(id, bops) == status::ok && pt.quiesce());
     bcfg.reject_restore = true;
     assert(!pt.probe_bars(probed) && !pt.restore() && pt.held());
     assert(!pt.quiesce());
@@ -213,13 +213,13 @@ int main() {
     assert(bcfg.dwords[4] == 0x80000004 && bcfg.dwords[5] == 1 && bcfg.dwords[1] == 0x00100007);
     // Cross-device overlap callback and incomplete ops table reject while preserving out_bars.
     auto always_overlap = [](void *, bool, uint64_t, uint64_t) noexcept -> bool { return true; };
-    assert(pt.acquire(id, bops) == hv_status::ok && pt.quiesce());
+    assert(pt.acquire(id, bops) == status::ok && pt.quiesce());
     assert(!pt.probe_bars(probed, always_overlap) && pt.restore());
     assert(probed[0].host == 0x180000000ull && probed[2].host == 0xc000u);
     const pci_cfg_ops no_read{&bcfg, nullptr, bops.write32, bops.write16};
     const pci_cfg_ops no_write{&bcfg, bops.read32, nullptr, bops.write16};
-    assert(pt.acquire(id, no_read) == hv_status::invalid_arg);
-    assert(pt.acquire(id, no_write) == hv_status::invalid_arg);
+    assert(pt.acquire(id, no_read) == status::invalid_arg);
+    assert(pt.acquire(id, no_write) == status::invalid_arg);
     assert(probed[0].host == 0x180000000ull && probed[0].size == 0x4000u && probed[2].host == 0xc000u);
 
     // Save/restore preserves W1C PME status bit.
@@ -229,7 +229,7 @@ int main() {
     qcfg.dwords[0x60 / 4] = 0x80037011u;
     qcfg.dwords[0x70 / 4] = 0x00000001u; // PM cap at 0x70
     qcfg.dwords[0x74 / 4] = 0x00008103u; // PME status bit 15 set
-    assert(pt.acquire(id, qops) == hv_status::ok && pt.quiesce());
+    assert(pt.acquire(id, qops) == status::ok && pt.quiesce());
     qcfg.dwords[1] = 0x00100400u;
     qcfg.dwords[0x74 / 4] = 0u;
     assert(pt.restore());
@@ -249,8 +249,8 @@ int main() {
         mcfg.dwords[0x60 / 4] = 0x0000000au;                // mask
         mcfg.dwords[0x34/4] = 0x50;
         mcfg.dwords[4] = 0xfe000000;
-        assert(pt.acquire(id, mops) == hv_status::ok && pt.quiesce() && pt.probe_bars(probed));
-        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::ok);
+        assert(pt.acquire(id, mops) == status::ok && pt.quiesce() && pt.probe_bars(probed));
+        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == status::ok);
         assert(pt.sync_interrupts(3, 0x70, 1, 0, 0, true));
         assert(mcfg.dwords[0x54 / 4] == 0xfee03000u);
         assert(mcfg.dwords[0x58 / 4] == 0u);
@@ -260,7 +260,7 @@ int main() {
         mcfg.refuse_mask_restore = true;
         assert(!pt.restore() && pt.held() && !(mcfg.dwords[1] & 4u));
         assert(!(mcfg.dwords[0x50/4] & (1u << 16)));
-        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::invalid_state);
+        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == status::invalid_state);
         mcfg.refuse_mask_restore = false;
         assert(pt.restore());
         assert((mcfg.dwords[0x50 / 4] >> 16) == 0x0181u);
@@ -282,8 +282,8 @@ int main() {
         mcfg.dwords[0x5c / 4] = 0x00000005u;                // mask
         mcfg.dwords[0x34/4] = 0x50;
         mcfg.dwords[4] = 0xfe000000;
-        assert(pt.acquire(id, mops) == hv_status::ok && pt.quiesce() && pt.probe_bars(probed));
-        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == hv_status::ok);
+        assert(pt.acquire(id, mops) == status::ok && pt.quiesce() && pt.probe_bars(probed));
+        assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == status::ok);
         assert(pt.sync_interrupts(1, 0x62, 1, 0, 0, true));
         assert(mcfg.dwords[0x54 / 4] == 0xfee01000u);
         assert((mcfg.dwords[0x58 / 4] & 0xffffu) == 0x0062u);

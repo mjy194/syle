@@ -1,12 +1,16 @@
-#include "runtime.hpp"
+#include "host_runtime.hpp"
 
 #ifdef SYLE_KERNEL
-#include "lifetime.hpp"
-#include "../hvpp/vmm/cpu_pool.hpp"
-#include "../hvpp/hv/vmx/vmx_backend.hpp"
+#include "host_lifetime.hpp"
+#include "../vmm/cpu_pool.hpp"
+#include "../hv/vmx/vmx_backend.hpp"
+#include "../../include/krnl/user.hpp"
+#include "../../include/syle/hv.h"
 
 #include <cstddef>
 #include <new>
+
+extern "C" int firmware_power_menu_key(void);
 
 namespace syle::mach {
 
@@ -1964,6 +1968,18 @@ namespace syle::mach {
             return false;
 #ifdef SYLE_KERNEL
         krnl::cpu::set_bsp_handler(detail_rt::krnl_bsp_invept);
+        krnl::user::control_hooks user_hooks{};
+        user_hooks.enable = []() noexcept -> int64_t { return hv_enable(); };
+        user_hooks.call = [](uint64_t op, uint64_t handle, uint64_t arg) noexcept -> int64_t {
+            return hv_management_call(op, handle, arg);
+        };
+        user_hooks.on_exit = []() noexcept -> int64_t { return hv_management_exit(); };
+#ifdef SYLE_WINDOWS_GUEST
+        user_hooks.fallback_console_recv = []() noexcept -> int {
+            return hv_management_powered_off() ? firmware_power_menu_key() : SYLE_HOST_CONSOLE_EMPTY;
+        };
+#endif
+        krnl::user::set_control_hooks(user_hooks);
 #endif
         detail_rt::profile = profile;
         for (unsigned i = 0; i < profile.slots; ++i) detail_rt::widths[i] = profile.widths[i];
@@ -2042,6 +2058,10 @@ namespace syle::mach {
 }  // namespace syle::mach
 
 #ifdef SYLE_KERNEL
+extern "C" bool syle_mach_install(const struct syle_runtime_profile *profile) {
+    return profile && syle::mach::install(*profile);
+}
+
 extern "C" bool firmware_disk_bind(const void *p, size_t n) {
     return syle::mach::bind_firmware_disk(p, n);
 }

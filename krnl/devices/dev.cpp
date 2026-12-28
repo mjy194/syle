@@ -123,21 +123,35 @@ namespace krnl::dev {
 
     }  // namespace
 
+    namespace fb {
+        void register_info(const info &fb_in) noexcept {
+            if (!fb_in.valid || fb_in.width == 0u || fb_in.height == 0u || fb_in.stride < fb_in.width) {
+                g_fb = {};
+                return;
+            }
+            g_fb = fb_in;
+            if (!g_fb.va)
+                g_fb.va = krnl::mem::pgt::fb();
+            g_fb.valid = true;
+        }
+    }  // namespace fb
+
     // Internal boot registration hook for framebuffer metadata.
     void register_fb(const syle_framebuffer &raw, krnl::ptr<std::byte> va) noexcept {
         if (!raw.valid || raw.format > 1u || raw.width == 0u || raw.height == 0u || raw.stride < raw.width) {
             g_fb = {};
             return;
         }
-        g_fb = {};
-        g_fb.va = va ? va : krnl::mem::pgt::fb();
-        g_fb.pa = raw.base;
-        g_fb.size = raw.size;
-        g_fb.width = raw.width;
-        g_fb.height = raw.height;
-        g_fb.stride = raw.stride;
-        g_fb.format = (raw.format == 1u) ? fb::fmt::bgrx8 : fb::fmt::rgbx8;
-        g_fb.valid = true;
+        fb::info next{};
+        next.va = va ? va : krnl::mem::pgt::fb();
+        next.pa = raw.base;
+        next.size = raw.size;
+        next.width = raw.width;
+        next.height = raw.height;
+        next.stride = raw.stride;
+        next.format = (raw.format == 1u) ? fb::fmt::bgrx8 : fb::fmt::rgbx8;
+        next.valid = true;
+        fb::register_info(next);
     }
 
     namespace chr {

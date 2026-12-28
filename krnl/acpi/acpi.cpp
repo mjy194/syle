@@ -525,3 +525,7 @@ namespace krnl::acpi {
     }
 
 }  // namespace krnl::acpi
+
+extern "C" bool krnl_acpi_init(const struct syle_boot_info *boot) noexcept {
+    return boot && krnl::acpi::init(*boot);
+}

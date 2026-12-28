@@ -117,30 +117,30 @@ namespace krnl::pci {
     }
 
 
-    hv_status function::acquire(pci_bdf bdf, const pci_cfg_ops &cfg) noexcept {
+    status function::acquire(pci_bdf bdf, const pci_cfg_ops &cfg) noexcept {
         if (_held)
-            return hv_status::busy;
+            return status::busy;
         if (bdf.dev >= 32u || bdf.fn >= 8u || !cfg.read32 || !cfg.write32 || !cfg.write16)
-            return hv_status::invalid_arg;
+            return status::invalid_arg;
         if (bdf.segment || (cfg.read32(cfg.ctx, bdf.bus, bdf.dev, bdf.fn, 0) & 0xffffu) == 0xffffu)
-            return hv_status::unsupported;
+            return status::unsupported;
         const auto msi = find_cap(cfg, bdf.bus, bdf.dev, bdf.fn, 5);
         const auto msix = find_cap(cfg, bdf.bus, bdf.dev, bdf.fn, 0x11);
         if (!msi && !msix)
-            return hv_status::unsupported;
+            return status::unsupported;
         if (msi) {
             const auto ctl = read16(cfg, bdf.bus, bdf.dev, bdf.fn, msi + 2u);
             const unsigned last = ((ctl & 0x80u) ? 12u : 8u) + ((ctl & 0x100u) ? 4u : 0u);
             if (msi + last > 0xfcu)
-                return hv_status::invalid_arg;
+                return status::invalid_arg;
         }
         if (msix > 0xf4u || find_cap(cfg, bdf.bus, bdf.dev, bdf.fn, 1) > 0xf8u)
-            return hv_status::invalid_arg;
+            return status::invalid_arg;
         _cfg = cfg;
         _bdf = bdf;
         save_cfg(cfg, bdf.bus, bdf.dev, bdf.fn, msi, msix, _saved);
         _held = true;
-        return hv_status::ok;
+        return status::ok;
     }
 
     bool function::restore_bar() noexcept {

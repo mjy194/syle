@@ -5,7 +5,6 @@
 #include "interrupts.hpp"
 
 namespace krnl::pci {
-    using syle::hv_status;
     using overlap_fn = bool (*)(void *ctx, bool io, uint64_t host, uint64_t size) noexcept;
 
     struct saved_cfg {
@@ -46,7 +45,7 @@ namespace krnl::pci {
             ~function() noexcept { if (_held || _table.held()) __builtin_trap(); }
             function(const function &) = delete;
             function &operator=(const function &) = delete;
-            [[nodiscard]] hv_status acquire(pci_bdf bdf, const pci_cfg_ops &cfg) noexcept;
+            [[nodiscard]] status acquire(pci_bdf bdf, const pci_cfg_ops &cfg) noexcept;
             [[nodiscard]] bool quiesce(unsigned polls = 1000u) noexcept;
             [[nodiscard]] bool probe_bars(probed_bar (&bars)[6], overlap_fn overlaps = nullptr,
                                           void *ctx = nullptr) noexcept;

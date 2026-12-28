@@ -125,4 +125,8 @@ namespace syle {
         vmx::probe();
     }
 }  // namespace syle
+
+extern "C" void syle_platform_probe(void) {
+    syle::hv::probe_platform();
+}
 #endif
