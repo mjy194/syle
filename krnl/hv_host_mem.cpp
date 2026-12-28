@@ -6,7 +6,7 @@ namespace syle::mach::detail_rt {
 
     namespace {
         void *krnl_phys_to_virt(uint64_t hpa) noexcept {
-            return krnl::mem::ref().view(hpa).get();
+            return krnl::mem::view(hpa).get();
         }
 
         vmm *guest_manager(void *ctx) noexcept {
@@ -82,7 +82,7 @@ namespace syle::mach::detail_rt {
             for (size_t n = span.pages; n; --n) {
                 auto &pa = rt.guest_pages[span.base + n - 1u];
                 if (!pa) continue;
-                if (krnl::mem::ref().release(pa)) pa = 0;
+                if (krnl::mem::free(pa)) pa = 0;
                 else released = false;
             }
             if (!released) return false;
@@ -132,13 +132,13 @@ namespace syle::mach::detail_rt {
             auto &span = rt.guest_page_spans[idx];
             span = {base, 0u, true};
             for (size_t i = 0; i < pages; ++i) {
-                const uint64_t pa = krnl::mem::ref().alloc();
+                const uint64_t pa = krnl::mem::alloc();
                 if (pa) {
                     rt.guest_pages[base + i] = pa;
                     ++span.pages;
                     if (idx + 1u == rt.guest_page_span_count) rt.guest_pages_used = base + span.pages;
                 }
-                const auto va = pa ? krnl::mem::ref().view(pa) : krnl::ptr<std::byte>{};
+                const auto va = pa ? krnl::mem::view(pa) : krnl::ptr<std::byte>{};
                 if (!va) {
                     (void)release_span(rt, idx); // On refusal the span remains marked for rollback.
                     return false;
@@ -171,12 +171,12 @@ namespace syle::mach::detail_rt {
             auto &pool = *static_cast<stage2_pages *>(ctx);
             if (pool.used >= kMaxEptPages)
                 return 0;
-            const uint64_t pa = krnl::mem::ref().alloc();
+            const uint64_t pa = krnl::mem::alloc();
             if (!pa)
                 return 0;
-            const auto va = krnl::mem::ref().view(pa);
+            const auto va = krnl::mem::view(pa);
             if (!va) {
-                if (!krnl::mem::ref().release(pa)) pool.pages[pool.used++] = pa;
+                if (!krnl::mem::free(pa)) pool.pages[pool.used++] = pa;
                 return 0;
             }
             zero_page(va.get());
@@ -187,7 +187,7 @@ namespace syle::mach::detail_rt {
         uint64_t *krnl_ept_map(void *, uint64_t pa) noexcept {
             // The EPT02 walker also maps translated guest RAM through this
             // callback. Table ownership is checked separately by krnl_ept_owns.
-            return reinterpret_cast<uint64_t *>(krnl::mem::ref().view(pa).get());
+            return reinterpret_cast<uint64_t *>(krnl::mem::view(pa).get());
         }
 
         bool krnl_ept_owns(void *ctx, uint64_t pa) noexcept {
@@ -262,7 +262,7 @@ namespace syle::mach::detail_rt {
         bool ok = true;
         for (size_t i = 0; i < used; ++i) {
             if (!pages[i]) continue;
-            if (krnl::mem::ref().release(pages[i])) pages[i] = 0;
+            if (krnl::mem::free(pages[i])) pages[i] = 0;
             else ok = false;
         }
         if (ok) used = 0;

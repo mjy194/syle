@@ -1,0 +1,114 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+CXX="${CXX:-g++}"
+NM="${NM:-nm}"
+READELF="${READELF:-readelf}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+FS_FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror"
+
+check_obj_clean() {
+    obj="$1"
+    label="$2"
+    if "$READELF" -S "$obj" | grep -Eq '\.(init_array|fini_array|ctors|dtors)'; then
+        echo "FAIL: $label emitted forbidden static constructor/destructor sections" >&2
+        exit 1
+    fi
+    if "$NM" -u "$obj" | grep -Eq '__cxa_|__gxx_personality|_Unwind_|_Znwm|_ZdlPv'; then
+        echo "FAIL: $label references forbidden C++ runtime helpers" >&2
+        exit 1
+    fi
+}
+
+# 1. Public headers: standalone freestanding compile (-O1 and -O2) + zero C++ runtime + no forbidden symbols/macros.
+for hdr in cpu.hpp mem.hpp dev.hpp diag.hpp; do
+    p="$ROOT/include/krnl/$hdr"
+    if grep -Eq 'struct svc\b|::ref\(\)|acpi_rsdp|SYLE_WINDOWS_GUEST|SYLE_DOMAIN_PROBE|SYLE_NESTED_VMX|SYLE_UEFI_ROM_EMBEDDED' "$p"; then
+        echo "FAIL: include/krnl/$hdr contains forbidden legacy/guest/ACPI identifier" >&2
+        exit 1
+    fi
+    src="$TMP/check_${hdr}.cpp"
+    printf '#include "%s"\nint krnl_hdr_probe() noexcept { return 0; }\n' "$p" > "$src"
+    for opt in -O1 -O2; do
+        obj="$TMP/check_${hdr}${opt}.o"
+        $CXX $FS_FLAGS $opt -c "$src" -o "$obj"
+        check_obj_clean "$obj" "include/krnl/$hdr ($opt)"
+    done
+    deps="$($CXX -std=c++20 -MM "$src")"
+    if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_)'; then
+        echo "FAIL: include/krnl/$hdr has reverse dependency on hv/hvpp/hv_host" >&2
+        exit 1
+    fi
+    if [ "$hdr" != "dev.hpp" ] && printf '%s\n' "$deps" | grep -Eq 'include/krnl/dev\.hpp|krnl/devices/'; then
+        echo "FAIL: include/krnl/$hdr illegally depends on dev subsystem" >&2
+        exit 1
+    fi
+    if printf '%s\n' "$deps" | grep -Eq 'include/syle/boot\.h'; then
+        echo "FAIL: include/krnl/$hdr leaks include/syle/boot.h" >&2
+        exit 1
+    fi
+done
+
+# 2. Core krnl TUs: freestanding compile (-O1 and -O2), zero .init_array/runtime helpers, acyclic deps, guest-OS agnostic.
+KRNL_TUS="
+krnl/acpi/acpi.cpp
+krnl/cpu/subsystem.cpp
+krnl/mem/memory.cpp
+krnl/paging/page.cpp
+krnl/devices/dev.cpp
+krnl/devices/vtd_iommu.cpp
+krnl/diag/diag.cpp
+krnl/diag/ckpt.cpp
+"
+
+for tu in $KRNL_TUS; do
+    p="$ROOT/$tu"
+    if grep -Eq 'SYLE_WINDOWS_GUEST|SYLE_DOMAIN_PROBE|SYLE_NESTED_VMX|SYLE_UEFI_ROM_EMBEDDED' "$p"; then
+        echo "FAIL: $tu contains guest-OS or experiment macro" >&2
+        exit 1
+    fi
+    for opt in -O1 -O2; do
+        obj="$TMP/$(echo "$tu" | tr '/' '_')${opt}.o"
+        $CXX $FS_FLAGS $opt -I"$ROOT/include" -c "$p" -o "$obj"
+        check_obj_clean "$obj" "$tu ($opt)"
+    done
+    deps="$($CXX -std=c++20 -I"$ROOT/include" -MM "$p")"
+    if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_)'; then
+        echo "FAIL: $tu has reverse dependency on hv/hvpp/hv_host" >&2
+        exit 1
+    fi
+    case "$tu" in
+        krnl/cpu/*|krnl/mem/*|krnl/paging/*|krnl/diag/diag.cpp)
+            if printf '%s\n' "$deps" | grep -Eq 'include/krnl/dev\.hpp|krnl/devices/'; then
+                echo "FAIL: $tu violates acyclic rule by depending on dev" >&2
+                exit 1
+            fi
+            ;;
+    esac
+done
+
+# 3. Physical ACPI boundary closure check on host glue headers/files.
+for f in krnl/hv_host_runtime.hpp krnl/hv_host_pci_vtd.cpp; do
+    if grep -Eq '\bacpi_rsdp\b' "$ROOT/$f"; then
+        echo "FAIL: $f still references acpi_rsdp" >&2
+        exit 1
+    fi
+done
+
+# 4. ASan + UBSan runtime unit tests for acpi, mem, diag, and dev::pci.
+$CXX -std=c++20 -g -O1 -Wall -Wextra -Werror -UNDEBUG \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$ROOT/include" \
+    "$ROOT/krnl/tests/krnl_subsystems.cpp" \
+    "$ROOT/krnl/acpi/acpi.cpp" \
+    "$ROOT/krnl/mem/memory.cpp" \
+    "$ROOT/krnl/diag/diag.cpp" \
+    "$ROOT/krnl/diag/ckpt.cpp" \
+    "$ROOT/krnl/devices/dev.cpp" \
+    -o "$TMP/krnl_subsystems"
+"$TMP/krnl_subsystems"
+
+echo "PASS krnl_subsystems: 4 headers + 8 TUs freestanding (-O1/-O2), acyclic deps, ACPI closure, runtime unit tests"

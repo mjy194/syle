@@ -39,7 +39,7 @@ namespace syle::mach::detail_rt {
 #include "../hvpp/vm/devices/uart/model.h"
 #include "../hvpp/vm/vmem/guest_access.hpp"
 #include "../include/krnl/mem.hpp"
-#include "../include/krnl/cpu.hpp"
+#include "cpu/internal.hpp"
 #include "../include/syle/boot.h"
 #include "../include/syle/host_block.h"
 #include "../include/syle/host_console.h"
@@ -172,7 +172,6 @@ namespace syle::mach::detail_rt {
         bool virtio_pio_mapped{};
         uint16_t virtio_pio_base{};
         bool pci_cfg_registered{};
-        uint64_t acpi_rsdp{};
         bool display_mmio_registered{};
         bool fw_cfg_registered{};
         uint16_t fw_cfg_selector{};

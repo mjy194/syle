@@ -10,18 +10,17 @@ namespace syle::mach::detail_rt {
 
 namespace krnl::cpu {
     static unsigned acknowledgements{};
-    svc &ref() noexcept { static svc cpu; return cpu; }
-    void svc::apic_eoi(const apic &device) const noexcept {
+    void apic_eoi(const apic &device) noexcept {
         assert(&device == &syle::mach::detail_rt::g_host.host_bsp_apic && device);
         ++acknowledgements;
     }
 }
 
 static unsigned members{};
-static bool fail_enable{}, fail_disable{};
-bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
+static bool dma_ready{}, fail_enable{}, fail_disable{};
+bool host_dma_device_supported(uint64_t, uint8_t bus, uint8_t dev, uint8_t fn) {
     assert(bus == 0xa5 && dev == 27 && fn == 6);
-    return rsdp == 1;
+    return dma_ready;
 }
 bool host_dma_active() { return members != 0; }
 bool host_dma_disable() {
@@ -52,7 +51,7 @@ namespace {
         // The platform selection alone does not establish hardware support.
         using syle::mach::detail_rt::krnl_host_has_iommu;
         assert(!krnl_host_has_iommu());
-        syle::mach::detail_rt::g_rt.acpi_rsdp = 1;
+        dma_ready = true;
         assert(krnl_host_has_iommu() && !host_dma_active());
         fake_pci_dev dev{};
         dev.regs[0x00 / 4] = 0x12348086u;  // Vendor/Device
@@ -240,7 +239,7 @@ namespace {
             a.hardware = &pt;
             b.hardware = &peer;
             a.hw_quiesced = b.hw_quiesced = true;
-            g_rt.acpi_rsdp = 1;
+            dma_ready = true;
             uint64_t pages[512]{};
             for (unsigned i = 0; i < 512; ++i) pages[i] = 0x200000 + i * page;
             const host_dma_range ranges[2]{{0, pages, 512}};

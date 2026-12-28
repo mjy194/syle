@@ -81,9 +81,13 @@ if(SYLE_UEFI_RUNTIME)
     set(efi_image "${PROJECT_BINARY_DIR}/firmware-disk-BOOTX64.EFI")
 else()
     target_sources(syle_kernel PRIVATE
+        ${kernel}/acpi/acpi.cpp
         ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/io/runtime.c
         ${kernel}/io/host_context.cpp ${kernel}/boot/firmware_probe_mem.c ${kernel}/paging/page.cpp
         ${kernel}/cpu/cpu.cpp ${kernel}/cpu/ap.cpp ${kernel}/cpu/workers.cpp ${kernel}/cpu/topology.cpp
+        ${kernel}/cpu/subsystem.cpp
+        ${kernel}/diag/diag.cpp ${kernel}/diag/ckpt.cpp
+        ${kernel}/devices/dev.cpp
         ${kernel}/devices/host_block.c
         ${kernel}/devices/host_i8042.cpp ${kernel}/devices/host_pointer.cpp ${kernel}/devices/virtio_blk/ata_pio.c
         ${kernel}/devices/virtio_blk/xhci_bot.c ${kernel}/devices/vtd_iommu.cpp

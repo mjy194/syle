@@ -1,13 +1,11 @@
-#include "../../include/krnl/cpu.hpp"
+#include "internal.hpp"
 
+#include "../../include/krnl/mem.hpp"
 #include "../../include/syle/host_cpu.h"
 #include "native.hpp"
 
 namespace krnl::cpu {
 
-    namespace {
-        constinit svc g_service{};
-    }
     namespace native {
         void prepare_local_cpu() noexcept {
             uint64_t cr0 = 0u, cr4 = 0u;
@@ -51,7 +49,7 @@ namespace krnl::cpu {
         bool acknowledge_ipi(const apic &a) noexcept {
             if (!(read_local(a, 0x120) & 1u))
                 return false;
-            ref().apic_eoi(a);
+            apic_eoi(a);
             return !(read_local(a, 0x120) & 1u);
         }
 
@@ -132,24 +130,20 @@ namespace krnl::cpu {
         }
     }  // namespace native
 
-    svc &ref() noexcept {
-        return g_service;
-    }
-
-    apic svc::bind_apic(uint64_t physical, bool x2apic) const noexcept {
+    apic bind_apic(uint64_t physical, bool x2apic) noexcept {
         if (x2apic)
             return {{}, true};
-        const auto registers = page::ref().mmio(physical & ~UINT64_C(0xfff), 4096u);
+        const auto registers = krnl::mem::pgt::mmio(physical & ~UINT64_C(0xfff), 4096u, krnl::mem::pgt::cache::uc);
         return {krnl::ptr<volatile uint32_t>(reinterpret_cast<uintptr_t>(registers.get())), x2apic};
     }
 
-    uint64_t svc::apic_base() const noexcept {
+    uint64_t apic_base() noexcept {
         uint32_t lo = 0u, hi = 0u;
         __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(UINT32_C(0x1b)));
         return (static_cast<uint64_t>(hi) << 32u) | lo;
     }
 
-    uint32_t svc::boot_id(bool x2apic) const noexcept {
+    uint32_t boot_id(bool x2apic) noexcept {
         if (x2apic) {
             uint32_t lo = 0u, hi = 0u;
             __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(UINT32_C(0x802)));
@@ -160,11 +154,11 @@ namespace krnl::cpu {
         return ebx >> 24u;
     }
 
-    uint32_t svc::current_id() const noexcept {
+    uint32_t current_id() noexcept {
         return boot_id((apic_base() & (1u << 10)) != 0);
     }
 
-    uint32_t svc::apic_id(const apic &device) const noexcept {
+    uint32_t apic_id(const apic &device) noexcept {
         if (device.x2apic) {
             uint32_t lo = 0u, hi = 0u;
             __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(UINT32_C(0x802)));
@@ -173,7 +167,7 @@ namespace krnl::cpu {
         return device ? (device.registers.get()[0x20u / 4u] >> 24u) : 0u;
     }
 
-    void svc::apic_eoi(const apic &device) const noexcept {
+    void apic_eoi(const apic &device) noexcept {
         if (!device)
             return;
         if (device.x2apic) {
@@ -183,7 +177,7 @@ namespace krnl::cpu {
         }
     }
 
-    bool svc::apic_init_local(const apic &device) const noexcept {
+    bool apic_init_local(const apic &device) noexcept {
         if (!device)
             return false;
         if (device.x2apic) {
@@ -215,7 +209,7 @@ namespace krnl::cpu {
         return true;
     }
 
-    bool svc::apic_send(const apic &device, uint32_t target, uint32_t command) const noexcept {
+    bool apic_send(const apic &device, uint32_t target, uint32_t command) noexcept {
         if (!device || (!device.x2apic && target > 255u))
             return false;
         if (device.x2apic) {

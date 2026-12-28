@@ -1,6 +1,6 @@
 #include "paging.h"
 
-#include "../../include/krnl/page.hpp"
+#include "../../include/krnl/mem.hpp"
 #include "../arch/x86_64/exceptions.h"
 #include "../mem/memory.h"
 #ifndef PAGING_HOST_TEST
@@ -366,22 +366,15 @@ extern "C" void *paging_map_mmio_wc(uint64_t p, size_t n) { return page_impl_map
 extern "C" int paging_smp_prepare(uint64_t t, uint64_t l) { return page_impl_smp_prepare(t,l); }
 extern "C" int paging_page_rw_wb(uint64_t p) { return page_impl_page_rw_wb(p); }
 
-bool krnl::page::svc::init(const syle_boot_info &boot) const noexcept {
-    page_impl_init(&boot);
-    return page_impl_root() != 0u;
-}
-
-bool krnl::page::svc::prepare_smp(krnl::mem::hpa trampoline_hpa, krnl::mem::hpa lapic_hpa) const noexcept {
-    const uint64_t trampoline = trampoline_hpa.value;
-    const uint64_t lapic = lapic_hpa.value;
+int page_impl_smp_prepare(uint64_t trampoline, uint64_t lapic) {
     if (!::root || !trampoline || trampoline >= 0x100000 || (trampoline & 4095) || lapic >= LOW_LIMIT || (lapic & 4095) ||
         lapic < 0x100000)
-        return false;
+        return 0;
     uint64_t *code = leaf(trampoline, 0), *device = leaf(lapic, 0);
     if (!code || (*code & 3) != 3 || (*code & ADDR) != trampoline || (*code & (24 | 128)) || (device && (*device & 1)))
-        return false;
+        return 0;
     if (!page_impl_seal_code_page(trampoline))
-        return false;
+        return 0;
     device = leaf(lapic, 1);
     *device = lapic | NX | 3 | 24; /* present/RW, PAT3 UC */
     *code = trampoline | 1;        /* read/execute; immutable after AP setup */
@@ -390,11 +383,7 @@ bool krnl::page::svc::prepare_smp(krnl::mem::hpa trampoline_hpa, krnl::mem::hpa 
 #else
     __asm__ volatile("invlpg (%0);invlpg (%1)" ::"r"(trampoline), "r"(lapic) : "memory");
 #endif
-    return true;
-}
-
-int page_impl_smp_prepare(uint64_t trampoline, uint64_t lapic) {
-    return krnl::page::ref().prepare_smp(krnl::mem::hpa{trampoline}, krnl::mem::hpa{lapic});
+    return 1;
 }
 
 int page_impl_page_rw_wb(uint64_t physical) {

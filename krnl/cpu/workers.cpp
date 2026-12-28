@@ -6,7 +6,7 @@ namespace krnl::cpu {
 
         struct alignas(64) mailbox {
             phase status{};
-            ap_ref handle{0}; // Overwritten before publication. Keep the entire pool in .bss.
+            ap_ref handle{0};  // Overwritten before publication. Keep the entire pool in .bss.
             apic local{};
             uint32_t target{};
             wake_mode wake{};
@@ -30,12 +30,15 @@ namespace krnl::cpu {
 
             bool reserve_receipt(uint64_t id) noexcept {
                 token = id;
-                if (!id) return true;
+                if (!id)
+                    return true;
                 receipt = worker_call::receipt_capacity;
                 for (unsigned i = 0; i < worker_call::receipt_capacity; ++i) {
                     const auto held = __atomic_load_n(&retired[i], __ATOMIC_ACQUIRE);
-                    if (held == id) return false;
-                    if (!held && receipt == worker_call::receipt_capacity) receipt = i;
+                    if (held == id)
+                        return false;
+                    if (!held && receipt == worker_call::receipt_capacity)
+                        receipt = i;
                 }
                 return receipt != worker_call::receipt_capacity;
             }
@@ -45,9 +48,12 @@ namespace krnl::cpu {
                     result = task(context);
                     // Timeout can precede claim or race the completion CAS. Only
                     // the AP retires detached work, after the last context access.
-                    if (transition(phase::running, phase::joined)) return;
-                    if (load() != phase::detached) return;
-                    if (token) __atomic_store_n(&retired[receipt], token, __ATOMIC_RELEASE);
+                    if (transition(phase::running, phase::joined))
+                        return;
+                    if (load() != phase::detached)
+                        return;
+                    if (token)
+                        __atomic_store_n(&retired[receipt], token, __ATOMIC_RELEASE);
                     publish(phase::idle);
                 } else {
                     fn(context);
@@ -61,18 +67,19 @@ namespace krnl::cpu {
         bsp_callback bsp_handler{};
         uint64_t bsp_value{};
         unsigned count{};
-        uint32_t bsp{};
+        uint32_t bsp_apic{};
 
         bool run_bsp(void *) noexcept { return bsp_handler(bsp_value); }
 
         bool online_peer(uint32_t source) noexcept {
             for (unsigned i = 0; i < count; ++i)
-                if (workers[i].target == source) return ref().ap_online(workers[i].handle);
+                if (workers[i].target == source)
+                    return ap_online(workers[i].handle);
             return false;
         }
 
         mailbox *lookup(ap_ref handle) noexcept {
-            return handle.slot < count && ref().current_id() == bsp ? &workers[handle.slot] : nullptr;
+            return handle.slot < count && current_id() == bsp_apic ? &workers[handle.slot] : nullptr;
         }
 
         // A late interrupt after a cancelled send must still receive EOI. Never execute on IST.
@@ -80,7 +87,7 @@ namespace krnl::cpu {
             auto &m = *static_cast<mailbox *>(raw);
             if (m.wake == wake_mode::poll) {
                 // Kicks interrupt guest execution. Only the polling loop claims work.
-                ref().apic_eoi(m.local);
+                apic_eoi(m.local);
                 return;
             }
             if (!native::acknowledge_ipi(m.local))
@@ -92,13 +99,13 @@ namespace krnl::cpu {
         void worker(void *raw) noexcept {
             auto &m = *static_cast<mailbox *>(raw);
             m.local = native::local_apic(m.handle);
-            if (!m.local || ref().current_id() != m.target ||
+            if (!m.local || current_id() != m.target ||
                 (m.wake == wake_mode::ipi && !native::prepare_ipi(m.local))) {
                 m.publish(phase::failed);
                 return;
             }
-            ref().set_ipi_handler(interrupt, &m);
-            ref().publish_online(m.handle);
+            set_ipi_handler(interrupt, &m);
+            publish_online(m.handle);
             for (;;) {
                 if (m.wake == wake_mode::ipi) {
                     native::wait_ipi();
@@ -117,7 +124,7 @@ namespace krnl::cpu {
                 if (!m.fn && !m.task) {
                     native::mark_offline(m.handle);
                     m.publish(phase::parked);
-                    return; // ap_entry retains the stack and halts with IF clear.
+                    return;  // ap_entry retains the stack and halts with IF clear.
                 }
                 m.execute();
             }
@@ -129,13 +136,13 @@ namespace krnl::cpu {
                 return call_result::invalid;
             ap_fault fault{};
             const auto status = m->load();
-            if (status == phase::failed || ref().read_ap_fault(h, fault))
+            if (status == phase::failed || read_ap_fault(h, fault))
                 return call_result::fault;
             if (status == phase::parked)
                 return call_result::parked;
             if (status != phase::idle)
                 return call_result::busy;
-            if (!ref().ap_online(h))
+            if (!ap_online(h))
                 return call_result::invalid;
             if (!m->transition(phase::idle, phase::filling))
                 return m->load() == phase::failed ? call_result::fault : call_result::busy;
@@ -146,21 +153,26 @@ namespace krnl::cpu {
             if (!m->transition(phase::filling, phase::queued))
                 return call_result::fault;
             // ICR timeout can occur after delivery. Only cancellation before claim permits reuse.
-            if (m->wake == wake_mode::ipi && !ref().apic_send(m->local, m->target, 0x40) &&
+            if (m->wake == wake_mode::ipi && !apic_send(m->local, m->target, 0x40) &&
                 m->transition(phase::queued, phase::idle))
                 return call_result::send_failed;
-            return ref().wait(h, spins);
+            return wait_ap(h, spins);
         }
-    }
+    }  // namespace
 
     bool worker_call::reserve(ap_ref h, bool (*fn)(void *) noexcept, void *ctx, uint64_t id) noexcept {
-        if (_target || !fn || h.slot >= count) return false;
+        if (_target || !fn || h.slot >= count)
+            return false;
         auto &m = workers[h.slot];
-        if (m.wake != wake_mode::poll || !ref().ap_online(h)) return false;
-        const auto source = ref().current_id();
-        if (source == m.target) return false;
-        if (source != bsp && !online_peer(source)) return false;
-        if (!m.transition(phase::idle, phase::filling)) return false;
+        if (m.wake != wake_mode::poll || !ap_online(h))
+            return false;
+        const auto source = current_id();
+        if (source == m.target)
+            return false;
+        if (source != bsp_apic && !online_peer(source))
+            return false;
+        if (!m.transition(phase::idle, phase::filling))
+            return false;
         if (!m.reserve_receipt(id)) {
             m.publish(phase::idle);
             return false;
@@ -173,22 +185,26 @@ namespace krnl::cpu {
     }
 
     void worker_call::submit() noexcept {
-        if (!_target || !workers[_target.slot].transition(phase::filling, phase::queued)) __builtin_trap();
+        if (!_target || !workers[_target.slot].transition(phase::filling, phase::queued))
+            __builtin_trap();
     }
 
     bool worker_call::join(unsigned spins, bool &result) noexcept {
-        if (!_target) return false;
+        if (!_target)
+            return false;
         auto &m = workers[_target.slot];
-        const bool serve = bsp_handler && ref().current_id() == bsp;
+        const bool serve = bsp_handler && current_id() == bsp_apic;
         for (;;) {
             const auto state = m.load();
             if (state == phase::joined) {
                 result = m.result;
                 return true;
             }
-            if (state != phase::queued && state != phase::running) __builtin_trap();
+            if (state != phase::queued && state != phase::running)
+                __builtin_trap();
             if (!spins) {
-                if (!m.transition(state, phase::detached)) continue;
+                if (!m.transition(state, phase::detached))
+                    continue;
                 _target = {};
                 return false;
             }
@@ -200,31 +216,37 @@ namespace krnl::cpu {
     }
 
     void worker_call::release() noexcept {
-        if (!_target || !workers[_target.slot].transition(phase::joined, phase::idle)) __builtin_trap();
+        if (!_target || !workers[_target.slot].transition(phase::joined, phase::idle))
+            __builtin_trap();
         _target = {};
     }
 
-    bool svc::collect_retired(ap_ref h, uint64_t id) const noexcept {
-        if (!id || h.slot >= count) return false;
+    bool collect_retired(ap_ref h, uint64_t id) noexcept {
+        if (!id || h.slot >= count)
+            return false;
         for (auto &record : workers[h.slot].retired) {
             auto expected = id;
             if (__atomic_compare_exchange_n(&record, &expected, uint64_t{}, false, __ATOMIC_ACQ_REL,
-                                            __ATOMIC_RELAXED)) return true;
+                                            __ATOMIC_RELAXED))
+                return true;
         }
         return false;
     }
 
-    bool svc::drain_worker(ap_ref h, unsigned spins) const noexcept {
-        if (h.slot >= count) return false;
+    bool drain_worker(ap_ref h, unsigned spins) noexcept {
+        if (h.slot >= count)
+            return false;
         for (;;) {
             const auto state = workers[h.slot].load();
-            if (state == phase::idle) return ap_online(h);
-            if (state == phase::failed || state == phase::parked || !spins--) return false;
+            if (state == phase::idle)
+                return ap_online(h);
+            if (state == phase::failed || state == phase::parked || !spins--)
+                return false;
             __asm__ volatile("pause");
         }
     }
 
-    bool svc::request_bsp(uint64_t value, unsigned spins) const noexcept {
+    bool request_bsp(uint64_t value, unsigned spins) noexcept {
         auto &m = bsp_work;
         if (!bsp_handler || !online_peer(current_id()) || !m.transition(phase::idle, phase::filling))
             return false;
@@ -250,8 +272,8 @@ namespace krnl::cpu {
         }
     }
 
-    bool svc::prepare_workers(const syle_boot_info &boot, const topology &top, wake_mode wake, unsigned n,
-                              ap_ref *out, bsp_callback handler) const noexcept {
+    bool prepare_workers(const syle_boot_info &boot, const topology &top, wake_mode wake, unsigned n,
+                         ap_ref *out, bsp_callback handler) noexcept {
         if (count || !n || n > HOST_AP_LIMIT || !out || current_id() != top.bsp_id ||
             (handler && wake != wake_mode::poll) ||
             (wake != wake_mode::poll && wake != wake_mode::ipi))
@@ -266,22 +288,22 @@ namespace krnl::cpu {
             workers[i].target = top.ap_ids[i];
             workers[i].wake = wake;
         }
-        bsp = top.bsp_id;
+        bsp_apic = top.bsp_id;
         bsp_handler = handler;
         bsp_work.task = run_bsp;
         count = n;
         return true;
     }
 
-    call_result svc::call(ap_ref h, ap_callback fn, void *context, unsigned spins) const noexcept {
+    call_result call_ap(ap_ref h, ap_callback fn, void *context, unsigned spins) noexcept {
         return fn ? submit(h, fn, context, spins) : call_result::invalid;
     }
 
-    call_result svc::park(ap_ref h, unsigned spins) const noexcept {
+    call_result park_ap(ap_ref h, unsigned spins) noexcept {
         return submit(h, nullptr, nullptr, spins);
     }
 
-    call_result svc::wait(ap_ref h, unsigned spins) const noexcept {
+    call_result wait_ap(ap_ref h, unsigned spins) noexcept {
         auto *m = lookup(h);
         if (!m)
             return call_result::invalid;

@@ -1,5 +1,5 @@
-#include "../../include/krnl/cpu.hpp"
-#include "../../include/krnl/page.hpp"
+#include "internal.hpp"
+#include "../../include/krnl/mem.hpp"
 #include "../../include/syle/host_memory.h"
 
 namespace krnl::cpu {
@@ -33,7 +33,7 @@ namespace krnl::cpu {
                 boot.memory_map_bytes == 0u || boot.memory_map_bytes % boot.descriptor_size != 0u ||
                 boot.memory_map_bytes > UINT64_MAX - boot.memory_map)
                 return false;
-            const auto map_view = page::ref().view(boot.memory_map);
+            const auto map_view = krnl::mem::view(krnl::mem::hpa{boot.memory_map});
             if (!map_view)
                 return false;
             const auto *map = reinterpret_cast<const uint8_t *>(map_view.get());
@@ -64,7 +64,7 @@ namespace krnl::cpu {
                 const uint64_t current = pa + copied;
                 const size_t page_left = static_cast<size_t>(kPageSize - (current & (kPageSize - 1u)));
                 const size_t chunk = (size - copied < page_left) ? size - copied : page_left;
-                const auto view = page::ref().view(current);
+                const auto view = krnl::mem::view(krnl::mem::hpa{current});
                 if (!view)
                     return false;
                 const auto *in = reinterpret_cast<const uint8_t *>(view.get());
@@ -158,7 +158,7 @@ namespace krnl::cpu {
         }
     }  // namespace
 
-    topology_result svc::discover_topology(const syle_boot_info &boot, topology &out) const noexcept {
+    topology_result discover_topology(const syle_boot_info &boot, topology &out) noexcept {
         if (boot.magic != SYLE_BOOT_MAGIC || boot.version != SYLE_BOOT_VERSION || boot.size != sizeof(boot) ||
             boot.boot_services_exited != 1u || boot.reclaim_allowed != 0u || boot.descriptor_version != 1u)
             return topology_result::acpi;

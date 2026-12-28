@@ -18,7 +18,7 @@ namespace probe {
 
         static guest &self(void *p) noexcept { return *static_cast<guest *>(p); }
         static volatile uint8_t *bytes(const mem_grant &g) noexcept {
-            return reinterpret_cast<volatile uint8_t *>(krnl::mem::ref().view(g.ext.pages[0]).get());
+            return reinterpret_cast<volatile uint8_t *>(krnl::mem::view(g.ext.pages[0]).get());
         }
         bool open(uint64_t owner) noexcept {
             id = owner;

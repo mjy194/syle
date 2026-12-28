@@ -1,6 +1,6 @@
 // Host model for the N21 EPT fixture. The linked payload is copied, never run.
 #include "../../experiments/smp/smp_ept.h"
-#include "../../include/krnl/page.hpp"
+#include "../../include/krnl/mem.hpp"
 #include "../../include/syle/host_log.h"
 #include "../../hvpp/hv/vmx/mtrr_memory.hpp"
 #include <cassert>
@@ -17,38 +17,30 @@ namespace {
 void panic(const char *) { std::abort(); }
 
 namespace krnl::mem {
-    svc &ref() noexcept { static svc service; return service; }
-    krnl::ptr<std::byte> svc::view(hpa addr) const noexcept {
-        const auto id = addr.value / 4096;
+    krnl::ptr<std::byte> view(hpa addr) noexcept {
+        const auto id = addr.val / 4096;
         assert(id && id <= capacity && used[id - 1]);
         return krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(pages[id - 1]));
     }
-    page svc::alloc(zone z) const noexcept {
-        assert(z.min == 0 && z.max == (UINT64_C(1) << 32));
-        for (unsigned id = 1; id <= capacity; ++id) {
-            if (used[id - 1]) continue;
-            if (id == fail_alloc) return {};
-            used[id - 1] = true;
-            const hpa addr{id * 4096};
-            return {addr, view(addr)};
-        }
-        return {};
-    }
-    bool svc::release(uint64_t addr) const noexcept {
+    bool free(hpa addr) noexcept {
         (void)view(addr);
-        used[addr / 4096 - 1] = false;
+        used[addr.val / 4096 - 1] = false;
         return true;
     }
-    bool svc::release(page &p) const noexcept {
-        if (!release(p.physical.value)) return false;
-        p = {};
-        return true;
+    namespace pgt {
+        bool is_wb(hpa addr) noexcept { return addr.val / 4096 != fail_mapping; }
     }
 }
 
-namespace krnl::page {
-    svc &ref() noexcept { static svc service; return service; }
-    bool svc::is_wb(krnl::mem::hpa addr) const noexcept { return addr.value / 4096 != fail_mapping; }
+extern "C" uint64_t pmm_alloc_page_below(uint64_t max) {
+    assert(max == (UINT64_C(1) << 32));
+    for (unsigned id = 1; id <= capacity; ++id) {
+        if (used[id - 1]) continue;
+        if (id == fail_alloc) return 0;
+        used[id - 1] = true;
+        return id * 4096;
+    }
+    return 0;
 }
 
 bool syle::vmx::mtrr_snapshot::is_current_wb_page(uint64_t addr) noexcept {

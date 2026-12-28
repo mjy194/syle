@@ -2,9 +2,9 @@
 #include "pci_dma_scope.h"
 #include "platform_policy.h"
 #include "memory.h"
+#include "../acpi/acpi.hpp"
 #include "../paging/paging.h"
 #include "../../include/krnl/mem.hpp"
-#include "../../include/krnl/page.hpp"
 #include <stddef.h>
 
 extern "C" void log_text(const char *);
@@ -86,17 +86,17 @@ static bool eq4(const uint8_t *p, const char *s) {
 }
 
 static const uint8_t *phys_view(uint64_t pa) {
-    return reinterpret_cast<const uint8_t *>(krnl::mem::ref().view(krnl::mem::hpa{pa}).get());
+    return reinterpret_cast<const uint8_t *>(krnl::mem::view(krnl::mem::hpa{pa}).get());
 }
 
 static uint64_t alloc_zero_page(uint64_t **va_out) {
     if (vtd.page_count == VTD_MAX_PAGES) return 0;
-    auto owned = krnl::mem::ref().alloc();
-    uint64_t pa = owned ? owned.physical.value : 0u;
+    auto owned = krnl::mem::alloc();
+    uint64_t pa = owned ? owned.pa.val : 0u;
     if (!pa) return 0;
     /* Record before mapping: mapping failure must not lose allocation ownership. */
     vtd.pages[vtd.page_count++] = pa;
-    uint64_t *va = reinterpret_cast<uint64_t *>(krnl::mem::ref().view(krnl::mem::hpa{pa}).get());
+    uint64_t *va = reinterpret_cast<uint64_t *>(krnl::mem::view(krnl::mem::hpa{pa}).get());
     if (!va) return 0;
     for (unsigned i = 0; i < 512u; i++) va[i] = 0;
     *va_out = va;
@@ -105,14 +105,14 @@ static uint64_t alloc_zero_page(uint64_t **va_out) {
 static bool release_pages(void) {
     while (vtd.page_count) {
         unsigned last = vtd.page_count - 1;
-        if (!krnl::mem::ref().release(vtd.pages[last])) return false;
+        if (!krnl::mem::free(krnl::mem::hpa{vtd.pages[last]})) return false;
         vtd.pages[last] = 0;
         vtd.page_count = last;
     }
     return true;
 }
 
-static uint32_t config_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
+static uint32_t config_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {
     uint32_t address = 0x80000000u | ((uint32_t)bus << 16) | (dev << 11) | (fn << 8) | (off & 0xfcu);
     uint32_t value;
     __asm__ volatile("outl %0, %1" : : "a"(address), "Nd"((uint16_t)0xcf8));
@@ -121,6 +121,8 @@ static uint32_t config_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
 }
 
 static uint64_t find_drhd_base(uint64_t rsdp_pa, uint8_t bus, uint8_t dev, uint8_t fn) {
+    if (rsdp_pa == 0u)
+        return krnl::acpi::find_drhd(0u, bus, dev, fn, config_read);
     const uint8_t *rsdp = phys_view(rsdp_pa);
     if (!rsdp) return 0;
     uint64_t root_pa = u32(rsdp + 16);
@@ -310,7 +312,7 @@ static bool probe_unit(uint64_t base, struct vtd_unit *u, uint64_t *cap_out) {
     /* One explicitly selected BDF, with immutable firmware scope. Retain
      * one mapping so repeated capability gates do not create high aliases. */
     if (!probe_regs) {
-        probe_regs = reinterpret_cast<volatile uint8_t *>(krnl::page::ref().mmio(base, 4096u).get());
+        probe_regs = reinterpret_cast<volatile uint8_t *>(krnl::mem::pgt::mmio(base, 4096u, krnl::mem::pgt::cache::uc).get());
         if (!probe_regs) return false;
         probe_base = base;
     }
@@ -416,7 +418,7 @@ static bool init_one_unit(struct vtd_unit *u, uint64_t base,
 }
 
 bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t fn) {
-    if (!rsdp || !krnl_platform_vtd_authorized(bus,dev,fn)) return false;
+    if ((!rsdp && !krnl::acpi::ready()) || !krnl_platform_vtd_authorized(bus,dev,fn)) return false;
     const uint32_t bdf = ((uint32_t)bus<<8)|((uint32_t)dev<<3)|fn;
     const uint32_t id = config_read(bus,dev,fn,0);
     if ((id&0xffffu)==0xffffu || !(id&0xffffu)) return false;
@@ -432,7 +434,7 @@ bool host_dma_device_supported(uint64_t rsdp, uint8_t bus, uint8_t dev, uint8_t 
 
 bool host_dma_enable(uint64_t acpi_rsdp, const struct host_dma_device *devs,
                           unsigned count, const struct host_dma_range *ranges, size_t range_count) {
-    if (vtd.count || vtd.page_count || !acpi_rsdp || !devs || !count || count > 16u || !dma_ranges_valid(ranges, range_count))
+    if (vtd.count || vtd.page_count || (!acpi_rsdp && !krnl::acpi::ready()) || !devs || !count || count > 16u || !dma_ranges_valid(ranges, range_count))
         return false;
 
     uint64_t dev_bases[16];
@@ -554,3 +556,43 @@ bool host_dma_flush_iotlb(uint16_t bdf) {
     }
     return true;
 }
+
+namespace krnl::mem::dma {
+
+    bool supported(bdf dev) noexcept {
+        return host_dma_device_supported(0u, dev.bus, dev.dev, dev.fn);
+    }
+
+    bool active() noexcept {
+        return host_dma_active();
+    }
+
+    bool dom::open(const bdf *devs, uint32_t dev_cnt, const range *ranges, size_t range_cnt) noexcept {
+        if (_open || !devs || dev_cnt == 0u || dev_cnt > 16u || !ranges || range_cnt == 0u || range_cnt > 16u)
+            return false;
+        host_dma_device c_devs[16]{};
+        for (uint32_t i = 0u; i < dev_cnt; ++i)
+            c_devs[i] = {devs[i].bus, devs[i].dev, devs[i].fn};
+        host_dma_range c_ranges[16]{};
+        for (size_t i = 0u; i < range_cnt; ++i)
+            c_ranges[i] = {ranges[i].iova, ranges[i].pages, ranges[i].cnt};
+        if (!host_dma_enable(0u, c_devs, dev_cnt, c_ranges, range_cnt))
+            return false;
+        _open = true;
+        return true;
+    }
+
+    bool dom::flush(uint16_t packed_bdf) noexcept {
+        return _open && host_dma_flush_iotlb(packed_bdf);
+    }
+
+    bool dom::close() noexcept {
+        if (!_open)
+            return true;
+        if (!host_dma_disable())
+            return false;
+        _open = false;
+        return true;
+    }
+
+}  // namespace krnl::mem::dma

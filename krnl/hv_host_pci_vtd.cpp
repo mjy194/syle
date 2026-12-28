@@ -34,7 +34,7 @@ namespace syle::mach::detail_rt {
 
         void krnl_pt_host_lapic_eoi() noexcept {
             if (g_host.host_bsp_apic) {
-                krnl::cpu::ref().apic_eoi(g_host.host_bsp_apic);
+                krnl::cpu::apic_eoi(g_host.host_bsp_apic);
                 return;
             }
             if (g_pt_host_x2apic) {
@@ -120,7 +120,7 @@ namespace syle::mach::detail_rt {
                 if (!apic_enabled)
                     return false;
                 auto *va = reinterpret_cast<volatile uint8_t *>(
-                    krnl::page::ref().mmio(apic_base & UINT64_C(0x000ffffffffff000), 4096u).get());
+                    krnl::mem::pgt::mmio(apic_base & UINT64_C(0x000ffffffffff000), 4096u, krnl::mem::pgt::cache::uc).get());
                 if (!va)
                     return false;
                 eoi_va = reinterpret_cast<volatile uint32_t *>(va + 0xb0u);
@@ -404,12 +404,12 @@ namespace syle::mach::detail_rt {
                 const auto bdf = slot.hardware->bdf();
                 devices[count++] = {bdf.bus, bdf.dev, bdf.fn};
             }
-            if (count && (!n || n > 2 || !g_rt.acpi_rsdp))
+            if (count && (!n || n > 2))
                 return false;
             g_root_retry = true;
             if (host_dma_active() && !host_dma_disable())
                 return false;
-            if (count && !host_dma_enable(g_rt.acpi_rsdp, devices, count, ranges, n))
+            if (count && !host_dma_enable(0u, devices, count, ranges, n))
                 return false;
             g_root_retry = false;
             return true;
@@ -425,7 +425,7 @@ namespace syle::mach::detail_rt {
                                 unsigned perms) noexcept {
             auto *slot = find_owner(bdf);
             if (!slot || !slot->hw_quiesced || slot->rollback_pending || g_root_retry || perms != 3u ||
-                !host_dma_device_supported(g_rt.acpi_rsdp, static_cast<uint8_t>(bdf >> 8),
+                !host_dma_device_supported(0u, static_cast<uint8_t>(bdf >> 8),
                     static_cast<uint8_t>((bdf >> 3) & 31u), static_cast<uint8_t>(bdf & 7u)))
                 return false;
             host_dma_range ranges[2]{};
@@ -487,7 +487,7 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_dev_assign(void *, uint16_t bdf, uint8_t gslot, uint16_t &irqs_out) noexcept {
-            if (gslot >= devmgr::kMaxGuestSlots || !g_rt.manager || !g_rt.manager->memory() || g_rt.acpi_rsdp == 0u)
+            if (gslot >= devmgr::kMaxGuestSlots || !g_rt.manager || !g_rt.manager->memory())
                 return false;
             auto &slot = g_pci_slots[gslot];
             if (slot.hardware || slot.guest_bars || isolation_pending() || find_owner(bdf))
@@ -498,7 +498,7 @@ namespace syle::mach::detail_rt {
             const uint8_t bus = static_cast<uint8_t>(bdf >> 8);
             const uint8_t dev = static_cast<uint8_t>((bdf >> 3) & 31u);
             const uint8_t fn = static_cast<uint8_t>(bdf & 7u);
-            if (!host_dma_device_supported(g_rt.acpi_rsdp, bus, dev, fn))
+            if (!host_dma_device_supported(0u, bus, dev, fn))
                 return false;
             auto *hw = ::new (slot.storage) krnl::pci::function();
             if (hw->acquire({0u, bus, dev, fn}, kHostPciConfig) != hv_status::ok) {
@@ -537,7 +537,7 @@ namespace syle::mach::detail_rt {
                 if (!guest_bars.can_place(slot.pt, i, probed[i].size, probed[i].wide))
                     return abort_early();
                 auto *va = reinterpret_cast<volatile uint8_t *>(
-                    krnl::page::ref().mmio(probed[i].host, probed[i].size).get());
+                    krnl::mem::pgt::mmio(probed[i].host, probed[i].size, krnl::mem::pgt::cache::uc).get());
                 if (!va)
                     return abort_early();
                 slot.bar_host_va[i] = va;
@@ -617,7 +617,7 @@ namespace syle::mach::detail_rt {
 
     bool krnl_host_has_iommu() noexcept {
         constexpr unsigned bdf = SYLE_PLATFORM_IOMMU_BDF;
-        return bdf <= 0xffffu && host_dma_device_supported(g_rt.acpi_rsdp, static_cast<uint8_t>(bdf >> 8),
+        return bdf <= 0xffffu && host_dma_device_supported(0u, static_cast<uint8_t>(bdf >> 8),
                                                           static_cast<uint8_t>((bdf >> 3) & 31u),
                                                           static_cast<uint8_t>(bdf & 7u));
     }
@@ -627,7 +627,7 @@ namespace syle::mach::detail_rt {
     }
 
     void krnl_scan_and_register_pci() noexcept {
-        if (!g_rt.manager || g_rt.acpi_rsdp == 0u || g_rt.manager->dev().registered_count() != 0u)
+        if (!g_rt.manager || g_rt.manager->dev().registered_count() != 0u)
             return;
         struct host_block_controller boot_ctrl{};
         const bool has_boot_ctrl = host_block_boot_controller(&boot_ctrl);
@@ -653,7 +653,7 @@ namespace syle::mach::detail_rt {
                 devmgr::is_boot_bdf(has_boot_ctrl, boot_ctrl.bus, boot_ctrl.device, boot_ctrl.function, bdf) ||
                 (!has_boot_ctrl && ((cls >> 16) == 0x01u));
             cand.has_msi_or_msix = has_msi_or_msix;
-            cand.dma_supported = host_dma_device_supported(g_rt.acpi_rsdp, 0u, dev, 0u);
+            cand.dma_supported = host_dma_device_supported(0u, 0u, dev, 0u);
             const auto owner = devmgr::classify_device(
                 cand, g_rt.pt_candidate_count, devmgr::kMaxGuestSlots, g_rt.pt_candidate_count, kPtMaxHostVecs);
             dev_desc d{};
@@ -685,7 +685,7 @@ namespace syle::mach::detail_rt {
     }
 
     bool krnl_assign_guest_pci_devices() noexcept {
-        if (!g_rt.manager || g_rt.acpi_rsdp == 0u || g_rt.pt_candidate_count == 0u)
+        if (!g_rt.manager || g_rt.pt_candidate_count == 0u)
             return true;
         if (krnl_pt_has_pending_rollback())
             return false;
@@ -730,7 +730,7 @@ namespace syle::mach::detail_rt {
     bool krnl_restore_stopped_pci_devices() noexcept {
         if (!g_rt.pt_revoked_on_stop)
             return true;
-        if (!g_rt.manager || g_rt.acpi_rsdp == 0u || g_rt.pt_stopped_count == 0u) {
+        if (!g_rt.manager || g_rt.pt_stopped_count == 0u) {
             g_rt.pt_revoked_on_stop = false;
             g_rt.pt_stopped_count = 0u;
             return true;

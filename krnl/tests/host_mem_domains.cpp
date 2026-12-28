@@ -10,7 +10,7 @@ namespace {
     constexpr size_t page_size = 4096;
     constexpr unsigned count = 8;
     alignas(page_size) std::byte ram[count][page_size];
-    bool used[count]{};
+    bool page_used[count]{};
     uint64_t bad_view{}, blocked{};
     unsigned allocations_left = count;
     umach_kernel_runtime a{}, b{};
@@ -20,32 +20,28 @@ namespace {
 }
 
 namespace krnl::mem {
-    svc &ref() noexcept {
-        static svc mock{};
-        return mock;
-    }
-    page svc::alloc() const noexcept {
+    page alloc() noexcept {
         if (!allocations_left) return {};
         for (unsigned i = 0; i < count; ++i) {
-            if (used[i]) continue;
+            if (page_used[i]) continue;
             --allocations_left;
-            used[i] = true;
+            page_used[i] = true;
             std::memset(ram[i], 0xcc, page_size);
-            return {(i + 1u) * page_size, {}};
+            return {hpa{(i + 1u) * page_size}, krnl::ptr<std::byte>{reinterpret_cast<uintptr_t>(ram[i])}};
         }
         return {};
     }
-    krnl::ptr<std::byte> svc::view(hpa pa) const noexcept {
-        if (pa.value == bad_view) return {};
-        const auto i = pa.value / page_size - 1u;
-        assert(i < count && used[i]);
+    krnl::ptr<std::byte> view(hpa pa) noexcept {
+        if (pa.val == bad_view) return {};
+        const auto i = pa.val / page_size - 1u;
+        assert(i < count && page_used[i]);
         return krnl::ptr<std::byte>{reinterpret_cast<uintptr_t>(ram[i])};
     }
-    bool svc::release(uint64_t pa) const noexcept {
-        const auto i = pa / page_size - 1u;
-        assert(i < count && used[i]);
-        if (pa == blocked) return false;
-        used[i] = false;
+    bool free(hpa pa) noexcept {
+        const auto i = pa.val / page_size - 1u;
+        assert(i < count && page_used[i]);
+        if (pa.val == blocked) return false;
+        page_used[i] = false;
         return true;
     }
 }
@@ -111,7 +107,7 @@ int main() {
     assert(ops.try_free(&b, peer) == free_rc::ok);
     assert(ops.alloc(&b, 2 * page_size, 0, peer) && pages_b[0] == 2 * page_size);
     blocked = 0;
-    assert(ops.try_free(&a, first) == free_rc::ok && used[1] && used[2]);
+    assert(ops.try_free(&a, first) == free_rc::ok && page_used[1] && page_used[2]);
     assert(ops.try_free(&b, peer) == free_rc::ok);
 
     // Changing the selected machine must not redirect saved callbacks.
@@ -136,6 +132,6 @@ int main() {
     a.running = false;
     a.hwcpu_count = 0;
     assert(ca.release_tables(ca.ctx) && !a.ept.used);
-    for (bool live : used) assert(!live);
+    for (bool live : page_used) assert(!live);
     std::puts("Host RAM: two owners, exact spans, partial rollback, reuse and EPT controls PASS");
 }
