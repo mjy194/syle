@@ -235,7 +235,7 @@ namespace syle::mach {
         constinit detail_rt::resident_round<vm::parallel_round> rounds[detail_rt::kMachineCount]{};
 
 #ifdef SYLE_DOMAIN_PROBE
-#include "../domain-probe.inc"
+#include "domain-probe.inc"
 #endif
 
         bool drain_steps() noexcept {

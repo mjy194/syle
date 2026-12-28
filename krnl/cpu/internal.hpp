@@ -100,7 +100,6 @@ namespace krnl::cpu {
     // resolve offline/discovered logical indices while cnt() reports online count.
     void register_cores(uint32_t total, const uint32_t *apic_ids, const ap_ref *ap_handles,
                         const apic &bsp_apic, uint32_t discovered = 0u) noexcept;
-    void set_online_cores(uint32_t online) noexcept;
     [[nodiscard]] bool dispatch_bsp_handler(uint64_t val) noexcept;
 
 }  // namespace krnl::cpu

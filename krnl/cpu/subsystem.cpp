@@ -78,11 +78,6 @@ namespace krnl::cpu {
         __atomic_store_n(&g_cpu.total, total, __ATOMIC_RELEASE);
     }
 
-    void set_online_cores(uint32_t online) noexcept {
-        if (online > 0u && online <= kMaxCores)
-            __atomic_store_n(&g_cpu.total, online, __ATOMIC_RELEASE);
-    }
-
     void set_bsp_handler(bsp_fn fn) noexcept {
         __atomic_store_n(&g_cpu.bsp_handler, fn, __ATOMIC_RELEASE);
     }
@@ -321,6 +316,8 @@ namespace krnl::cpu {
                         g_cpu.bsp_apic = local;
                 }
             }
+            if (!g_cpu.bsp_apic)
+                return false;
 #endif
             g_cpu.vectors[vec] = fn;
             exceptions_set_irq(vec, fn);
