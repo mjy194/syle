@@ -72,8 +72,8 @@ for tu in $KRNL_TUS; do
     fi
     for opt in -O1 -O2; do
         obj="$TMP/$(echo "$tu" | tr '/' '_')${opt}.o"
-        $CXX $FS_FLAGS $opt -I"$ROOT/include" -c "$p" -o "$obj"
-        check_obj_clean "$obj" "$tu ($opt)"
+        $CXX $FS_FLAGS $opt -DSYLE_KERNEL -I"$ROOT/include" -c "$p" -o "$obj"
+        check_obj_clean "$obj" "$tu ($opt, -DSYLE_KERNEL)"
     done
     deps="$($CXX -std=c++20 -I"$ROOT/include" -MM "$p")"
     if printf '%s\n' "$deps" | grep -Eq '(^|[ /])(hvpp/|hv/|include/hv/|krnl/hv_host_)'; then
@@ -98,12 +98,13 @@ for f in krnl/hv_host_runtime.hpp krnl/hv_host_pci_vtd.cpp; do
     fi
 done
 
-# 4. ASan + UBSan runtime unit tests for acpi, mem, diag, and dev::pci.
-$CXX -std=c++20 -g -O1 -Wall -Wextra -Werror -UNDEBUG \
+# 4. ASan + UBSan runtime unit tests for acpi, cpu, mem, diag, and dev.
+$CXX -std=c++20 -g -O1 -pthread -Wall -Wextra -Werror -UNDEBUG \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$ROOT/include" \
     "$ROOT/krnl/tests/krnl_subsystems.cpp" \
     "$ROOT/krnl/acpi/acpi.cpp" \
+    "$ROOT/krnl/cpu/subsystem.cpp" \
     "$ROOT/krnl/mem/memory.cpp" \
     "$ROOT/krnl/diag/diag.cpp" \
     "$ROOT/krnl/diag/ckpt.cpp" \
@@ -111,4 +112,4 @@ $CXX -std=c++20 -g -O1 -Wall -Wextra -Werror -UNDEBUG \
     -o "$TMP/krnl_subsystems"
 "$TMP/krnl_subsystems"
 
-echo "PASS krnl_subsystems: 4 headers + 8 TUs freestanding (-O1/-O2), acyclic deps, ACPI closure, runtime unit tests"
+echo "PASS krnl_subsystems: 4 headers + 8 TUs freestanding (-O1/-O2, -DSYLE_KERNEL), acyclic deps, ACPI closure, runtime unit tests"

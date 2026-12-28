@@ -1,9 +1,8 @@
-#include "../../include/krnl/dev.hpp"
+#include "internal.hpp"
 #include "../../include/krnl/diag.hpp"
 #include "../acpi/acpi.hpp"
 #include "../devices/platform_policy.h"
 
-#include "../../include/syle/boot.h"
 #include "../../include/syle/host_block.h"
 #include "../../include/syle/host_console.h"
 #include "../../include/syle/host_i8042.h"
@@ -20,6 +19,9 @@ namespace krnl::dev {
     namespace {
 
         constinit fb::info g_fb{};
+#if !defined(SYLE_DEV_STANDALONE_TEST) && defined(SYLE_KERNEL)
+        constinit host_block_binding g_boot_blk{};
+#endif
         constinit bool g_boot_blk_active{};
 
         struct ecam_cache_entry final {
@@ -38,13 +40,15 @@ namespace krnl::dev {
                 if (g_ecam_cache[i].pa == bus_pa)
                     return g_ecam_cache[i].va;
             }
+            // Cap total MMIO bus mappings to kEcamCacheCap so uncached buses degrade safely
+            // instead of repeatedly allocating new MMIO VA windows on every config access.
+            if (g_ecam_cache_cnt >= kEcamCacheCap)
+                return nullptr;
             const auto mapped = krnl::mem::pgt::mmio(bus_pa, 1024u * 1024u, krnl::mem::pgt::cache::uc);
             if (!mapped)
                 return nullptr;
             auto *va = reinterpret_cast<volatile uint8_t *>(mapped.get());
-            if (g_ecam_cache_cnt < kEcamCacheCap) {
-                g_ecam_cache[g_ecam_cache_cnt++] = {bus_pa, va};
-            }
+            g_ecam_cache[g_ecam_cache_cnt++] = {bus_pa, va};
             return va;
         }
 
@@ -96,6 +100,11 @@ namespace krnl::dev {
             (void)off;
             (void)val;
 #endif
+        }
+
+        uint16_t cfg_rd16(pci::bdf loc, uint16_t off) noexcept {
+            const uint32_t v = pci::cfg_rd32(loc, static_cast<uint16_t>(off & ~3u));
+            return static_cast<uint16_t>((v >> ((off & 2u) * 8u)) & 0xffffu);
         }
 
         uint8_t pci_find_cap(pci::bdf loc, uint8_t cap_id) noexcept {
@@ -398,6 +407,7 @@ namespace krnl::dev {
             return false;
         }
 
+        // Currently scans PCI segment 0, bus 0 (all 32 devices, multi-function aware via header type bit 7).
         uint32_t scan(desc *out, uint32_t max_cnt) noexcept {
             if (!out || max_cnt == 0u)
                 return 0u;
@@ -448,9 +458,45 @@ namespace krnl::dev {
         bool fn::quiesce(uint32_t polls) noexcept {
             if (!_held)
                 return false;
-            const uint16_t cmd = static_cast<uint16_t>(cfg_rd32(_loc, 0x04u) & 0xffffu);
-            cfg_wr16(_loc, 0x04u, static_cast<uint16_t>((cmd & ~0x0007u) | 0x0400u));
-            (void)polls;
+            // Wake to D0 if PM capability reports a low-power state.
+            if (_pm_cap && _pm_cap <= 0xf8u) {
+                const uint16_t pmcsr_off = static_cast<uint16_t>(_pm_cap + 4u);
+                const uint16_t pmcsr = cfg_rd16(_loc, pmcsr_off);
+                if ((pmcsr & 3u) != 0u) {
+                    cfg_wr16(_loc, pmcsr_off, static_cast<uint16_t>(pmcsr & ~0x8003u));
+                    if ((cfg_rd16(_loc, pmcsr_off) & 3u) != 0u)
+                        return false;
+                }
+            }
+            // Disable MSI and mask+disable MSI-X before clearing Bus Master.
+            if (_msi_cap && _msi_cap <= 0xfcu) {
+                const uint16_t off = static_cast<uint16_t>(_msi_cap + 2u);
+                cfg_wr16(_loc, off, static_cast<uint16_t>(cfg_rd16(_loc, off) & ~1u));
+            }
+            if (_msix_cap && _msix_cap <= 0xfcu) {
+                const uint16_t off = static_cast<uint16_t>(_msix_cap + 2u);
+                const uint16_t ctl = cfg_rd16(_loc, off);
+                cfg_wr16(_loc, off, static_cast<uint16_t>((ctl | 0x4000u) & ~0x8000u));
+            }
+            // Disable Bus Master and I/O Space, mask legacy INTx, keep Memory Space decodable.
+            cfg_wr16(_loc, 0x04u, 0x0402u);
+            if ((cfg_rd16(_loc, 0x04u) & 7u) != 2u ||
+                (_msi_cap && _msi_cap <= 0xfcu && (cfg_rd16(_loc, static_cast<uint16_t>(_msi_cap + 2u)) & 1u) != 0u) ||
+                (_msix_cap && _msix_cap <= 0xfcu &&
+                 (cfg_rd16(_loc, static_cast<uint16_t>(_msix_cap + 2u)) & 0xc000u) != 0x4000u))
+                return false;
+            // Poll PCIe Device Status Transactions Pending bit (cap 0x10, +10, bit 5) until clear.
+            const uint8_t pcie_cap = pci_find_cap(_loc, 0x10u);
+            if (pcie_cap > 0xf4u)
+                return false;
+            if (pcie_cap) {
+                uint32_t poll = 0u;
+                while ((cfg_rd16(_loc, static_cast<uint16_t>(pcie_cap + 10u)) & 0x0020u) != 0u) {
+                    if (++poll >= polls)
+                        return false;
+                    __asm__ volatile("pause" ::: "memory");
+                }
+            }
             return true;
         }
 

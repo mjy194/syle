@@ -261,6 +261,7 @@ namespace krnl::cpu {
             if (vec < 32u || !g_cpu.vectors[vec])
                 return false;
             g_cpu.vectors[vec] = nullptr;
+            exceptions_set_irq(vec, nullptr);
             return true;
         }
 
@@ -280,17 +281,31 @@ namespace krnl::cpu {
         }
 
         uint64_t tsc_khz() noexcept {
-            if (g_cpu.tsc_khz == 0u)
-                g_cpu.tsc_khz = probe_tsc_khz();
-            return g_cpu.tsc_khz;
+            uint64_t khz = __atomic_load_n(&g_cpu.tsc_khz, __ATOMIC_ACQUIRE);
+            if (khz != 0u)
+                return khz;
+            const uint64_t probed = probe_tsc_khz();
+            uint64_t expected = 0u;
+            if (__atomic_compare_exchange_n(&g_cpu.tsc_khz, &expected, probed, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return probed;
+            return expected;
         }
 
         uint64_t now_ns() noexcept {
             const uint64_t now = tsc();
-            if (g_cpu.tsc_origin == 0u)
-                g_cpu.tsc_origin = now;
+            uint64_t origin = __atomic_load_n(&g_cpu.tsc_origin, __ATOMIC_ACQUIRE);
+            if (origin == 0u) {
+                const uint64_t seed = now ? now : 1u;
+                uint64_t expected = 0u;
+                if (__atomic_compare_exchange_n(&g_cpu.tsc_origin, &expected, seed, false,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    origin = seed;
+                else
+                    origin = expected;
+            }
             const uint64_t khz = tsc_khz();
-            const uint64_t delta = now - g_cpu.tsc_origin;
+            const uint64_t delta = (now >= origin) ? (now - origin) : 0u;
             return static_cast<uint64_t>((static_cast<unsigned __int128>(delta) * 1000000u) / khz);
         }
 

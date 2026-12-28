@@ -1,16 +1,22 @@
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sys/mman.h>
+#include <thread>
 
 #include "../../include/krnl/cpu.hpp"
 #include "../../include/krnl/mem.hpp"
 #include "../../include/krnl/dev.hpp"
 #include "../../include/krnl/diag.hpp"
 #include "../acpi/acpi.hpp"
+#include "../cpu/internal.hpp"
+#include "../devices/internal.hpp"
 extern "C" {
+#include "../../include/syle/host_context.h"
+#include "../../include/syle/host_interrupt.h"
 #include "../../include/syle/host_memory.h"
 bool pmm_init(const struct syle_boot_info *boot);
 }
@@ -31,12 +37,18 @@ namespace {
     uint64_t g_pmm_base{};
     constexpr size_t kPmmPages = 16u;
 
-    // Mock sink / checkpoint / debug counters.
+    // Mock sink / checkpoint / debug / CPU / MMIO counters.
     unsigned g_chr_writes{};
     unsigned g_fb_writes{};
+    unsigned g_early_console_writes{};
     unsigned g_ckpt_saves{};
     unsigned g_ckpt_flts{};
     unsigned g_dbg_stops{};
+    unsigned g_mmio_map_calls{};
+    unsigned g_irq_set_calls{};
+    unsigned g_last_irq_vec{};
+    void (*g_last_irq_fn)(void){};
+    unsigned g_eoi_calls{};
     char g_last_chr[64]{};
     size_t g_last_chr_len{};
 
@@ -123,13 +135,13 @@ namespace {
         dmar[95] = 0u;  // fn = 0
         seal_checksum(dmar, 48u + 16u + 32u, 9u);
 
-        // MCFG: header(44) + 1 allocation entry (seg=0, bus 0..3, base=kEcamPhysBase)
+        // MCFG: header(44) + 1 allocation entry (seg=0, bus 0..20, base=kEcamPhysBase)
         std::memcpy(mcfg, "MCFG", 4);
         put32(mcfg + 4, 60u);
         put64(mcfg + 44, kEcamPhysBase);
         put16(mcfg + 52, 0u);  // segment 0
         mcfg[54] = 0u;         // start bus 0
-        mcfg[55] = 3u;         // end bus 3
+        mcfg[55] = 20u;        // end bus 20
         seal_checksum(mcfg, 60u, 9u);
 
         // FADT
@@ -171,8 +183,8 @@ namespace {
 
         // ECAM base lookup.
         assert(krnl::acpi::ecam_base(0u, 0u) == kEcamPhysBase);
-        assert(krnl::acpi::ecam_base(0u, 3u) == kEcamPhysBase + (3u << 20u));
-        assert(krnl::acpi::ecam_base(0u, 4u) == 0u);
+        assert(krnl::acpi::ecam_base(0u, 20u) == kEcamPhysBase + (20u << 20u));
+        assert(krnl::acpi::ecam_base(0u, 21u) == 0u);
         assert(krnl::acpi::ecam_base(1u, 0u) == 0u);
 
         // RMRR match on (seg=0, bus=0, dev=2, fn=0), no match on (0,0,1,0).
@@ -265,13 +277,26 @@ namespace {
                 g_last_chr[g_last_chr_len++] = c;
         };
         h.fb_putc = [](void *, char) noexcept { ++g_fb_writes; };
+        // Test early GOP console_putc fallback when fb_putc is unbound.
+        g_early_console_writes = 0u;
+        log::bind_sink({});
+        log::set_sink(log::sink::both);
+        log::text("go");
+        assert(g_early_console_writes == 2u);
+        log::set_sink(log::sink::fb);
+        log::text("fb");
+        assert(g_early_console_writes == 4u);
+        log::set_sink(log::sink::chr);
+        log::text("no");
+        assert(g_early_console_writes == 4u);
+
         log::bind_sink(h);
 
-        // Sink routing: both / chr / fb
+        // Sink routing: both / chr / fb (bound fb_putc suppresses early console_putc).
         log::set_sink(log::sink::both);
         assert(log::get_sink() == log::sink::both);
         log::text("hello");
-        assert(g_chr_writes == 5u && g_fb_writes == 5u);
+        assert(g_chr_writes == 5u && g_fb_writes == 5u && g_early_console_writes == 4u);
         assert(g_last_chr_len == 5u && std::memcmp(g_last_chr, "hello", 5u) == 0);
 
         g_last_chr_len = 0u;
@@ -348,14 +373,29 @@ namespace {
         fn0[0x0e] = 0x00u;
 
         // Populate synthetic PCI device at 00:01.0 (NIC: vendor=0x8086, dev=0x1533, class=0x02/0x00/0x00)
+        // with MSI (0x50), MSI-X (0x60), and PCIe (0x70) capabilities.
         auto *fn1 = g_ecam_ram + (1u * 8u + 0u) * 4096u;
         put16(fn1 + 0x00, 0x8086u);
         put16(fn1 + 0x02, 0x1533u);
-        put16(fn1 + 0x04, 0x0006u);
-        fn1[0x09] = 0x00u;  // prog_if
-        fn1[0x0a] = 0x00u;  // subclass
-        fn1[0x0b] = 0x02u;  // class = Network
-        fn1[0x0e] = 0x00u;  // header type 0
+        put16(fn1 + 0x04, 0x0007u);  // IO + Mem + BME enabled
+        put16(fn1 + 0x06, 0x0010u);  // Status: Capabilities List present
+        fn1[0x09] = 0x00u;           // prog_if
+        fn1[0x0a] = 0x00u;           // subclass
+        fn1[0x0b] = 0x02u;           // class = Network
+        fn1[0x0e] = 0x00u;           // header type 0
+        fn1[0x34] = 0x50u;           // Cap pointer -> MSI
+        // MSI cap at 0x50 (next=0x60), MSI Enable bit set.
+        fn1[0x50] = 0x05u;
+        fn1[0x51] = 0x60u;
+        put16(fn1 + 0x52, 0x0001u);
+        // MSI-X cap at 0x60 (next=0x70), MSI-X Enable set, Function Mask clear.
+        fn1[0x60] = 0x11u;
+        fn1[0x61] = 0x70u;
+        put16(fn1 + 0x62, 0x8003u);
+        // PCIe cap at 0x70 (next=0x00), Device Status (+10 = 0x7a) Transactions Pending bit set.
+        fn1[0x70] = 0x10u;
+        fn1[0x71] = 0x00u;
+        put16(fn1 + 0x7a, 0x0020u);
 
         // Populate synthetic PCI device at 00:02.0 (RMRR-covered!)
         auto *fn2 = g_ecam_ram + (2u * 8u + 0u) * 4096u;
@@ -379,10 +419,120 @@ namespace {
         const size_t n = scan(found, 8u);
         assert(n == 3u);
         assert(found[0].loc.dev == 0u && found[0].vid == 0x8086u && found[0].did == 0x1237u && found[0].host_resv);
-        assert(found[1].loc.dev == 1u && found[1].vid == 0x8086u && found[1].did == 0x1533u && !found[1].host_resv);
+        assert(found[1].loc.dev == 1u && found[1].vid == 0x8086u && found[1].did == 0x1533u && !found[1].host_resv &&
+               found[1].has_msi && found[1].has_msix);
         assert(found[2].loc.dev == 2u && found[2].vid == 0x8086u && found[2].did == 0x9999u && found[2].host_resv);
 
-        std::puts("PASS krnl::dev::pci: transparent ECAM cfg_rd/wr, RMRR host_resv, scan");
+        // pci::fn::quiesce(polls): disables MSI/MSI-X, clears BME, polls PCIe Transactions Pending.
+        fn dev_fn{};
+        assert(dev_fn.acquire({0u, 0u, 1u, 0u}));
+        assert(!dev_fn.quiesce(4u));  // Transactions Pending (0x0020) stayed set -> timeout
+        assert((cfg_rd32({0u, 0u, 1u, 0u}, 0x04u) & 0xffffu) == 0x0402u);
+        assert(((cfg_rd32({0u, 0u, 1u, 0u}, 0x50u) >> 16u) & 1u) == 0u);          // MSI disabled
+        assert(((cfg_rd32({0u, 0u, 1u, 0u}, 0x60u) >> 16u) & 0xc000u) == 0x4000u);  // MSI-X masked & disabled
+        put16(fn1 + 0x7a, 0x0000u);  // Clear Transactions Pending
+        assert(dev_fn.quiesce(4u));
+        assert(dev_fn.restore());
+        assert((cfg_rd32({0u, 0u, 1u, 0u}, 0x04u) & 0xffffu) == 0x0407u);  // Restored saved command
+
+        // ECAM cache cap (16): probing >16 buses must never call pgt::mmio more than 16 times.
+        assert(g_mmio_map_calls == 1u);  // bus 0 cached
+        for (uint8_t bus = 1u; bus < 16u; ++bus)
+            (void)cfg_rd32({0u, bus, 0u, 0u}, 0x00u);
+        assert(g_mmio_map_calls == 16u);
+        // Re-reading cached buses does not remap.
+        (void)cfg_rd32({0u, 0u, 1u, 0u}, 0x00u);
+        (void)cfg_rd32({0u, 15u, 0u, 0u}, 0x00u);
+        assert(g_mmio_map_calls == 16u);
+        // Probing buses beyond cache capacity degrades safely without calling pgt::mmio again.
+        for (uint8_t bus = 16u; bus <= 20u; ++bus)
+            assert(cfg_rd32({0u, bus, 0u, 0u}, 0x00u) == 0xffffffffu);
+        assert(g_mmio_map_calls == 16u);
+
+        std::puts("PASS krnl::dev::pci: ECAM cfg_rd/wr, cache cap, RMRR host_resv, scan, fn::quiesce");
+    }
+
+    void test_dev_fb() {
+        assert(!krnl::dev::fb::ready());
+
+        syle_framebuffer raw{};
+        raw.valid = 0u;
+        krnl::dev::register_fb(raw);
+        assert(!krnl::dev::fb::ready());
+
+        raw.valid = 1u;
+        raw.base = 0xd0000000u;
+        raw.size = 1024u * 768u * 4u;
+        raw.width = 1024u;
+        raw.height = 768u;
+        raw.stride = 1024u;
+        raw.format = 1u;
+        alignas(16) static std::byte fake_fb[64]{};
+        krnl::dev::register_fb(raw, krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(fake_fb)));
+        assert(krnl::dev::fb::ready());
+        const auto info = krnl::dev::fb::get();
+        assert(info.valid && info.va.get() == fake_fb && info.pa == raw.base && info.size == raw.size &&
+               info.width == 1024u && info.height == 768u && info.stride == 1024u &&
+               info.format == krnl::dev::fb::fmt::bgrx8);
+
+        // Invalid stride (< width) clears framebuffer state.
+        raw.stride = 512u;
+        krnl::dev::register_fb(raw);
+        assert(!krnl::dev::fb::ready());
+
+        std::puts("PASS krnl::dev::fb: register_fb validation, ready/get");
+    }
+
+    void dummy_irq_stub() {}
+
+    void test_cpu() {
+        using namespace krnl::cpu;
+        // irq::reg & irq::unreg must propagate nullptr to exceptions_set_irq.
+        assert(!irq::reg(31u, dummy_irq_stub));
+        assert(!irq::reg(40u, nullptr));
+        assert(irq::reg(40u, dummy_irq_stub));
+        assert(g_irq_set_calls == 1u && g_last_irq_vec == 40u && g_last_irq_fn == dummy_irq_stub);
+        assert(irq::unreg(40u));
+        assert(g_irq_set_calls == 2u && g_last_irq_vec == 40u && g_last_irq_fn == nullptr);
+        assert(!irq::unreg(40u));
+        assert(!irq::unreg(31u));
+
+        // Single-core BSP APIC registration enables irq::eoi().
+        irq::eoi();
+        assert(g_eoi_calls == 0u);
+        const uint32_t bsp_id = 7u;
+        apic bsp_apic{};
+        bsp_apic.x2apic = true;
+        register_cores(1u, &bsp_id, nullptr, bsp_apic);
+        assert(cnt() == 1u && bsp().on() && bsp().apic_id() == 7u);
+        irq::eoi();
+        assert(g_eoi_calls == 1u);
+
+        // Concurrent first call to tmr::now_ns() and tmr::tsc_khz() (atomic lazy init).
+        std::atomic<bool> go{false};
+        constexpr unsigned kThreads = 4u;
+        uint64_t observed_khz[kThreads]{};
+        std::thread threads[kThreads];
+        for (unsigned t = 0u; t < kThreads; ++t) {
+            threads[t] = std::thread([&, t]() {
+                while (!go.load(std::memory_order_acquire)) {}
+                uint64_t prev = 0u;
+                for (unsigned i = 0u; i < 256u; ++i) {
+                    const uint64_t ns = tmr::now_ns();
+                    assert(ns >= prev);
+                    prev = ns;
+                }
+                observed_khz[t] = tmr::tsc_khz();
+            });
+        }
+        go.store(true, std::memory_order_release);
+        for (unsigned t = 0u; t < kThreads; ++t)
+            threads[t].join();
+        assert(observed_khz[0] > 0u);
+        for (unsigned t = 1u; t < kThreads; ++t)
+            assert(observed_khz[t] == observed_khz[0]);
+
+        std::puts("PASS krnl::cpu: irq::reg/unreg, single-core BSP APIC EOI, atomic tmr init");
     }
 }  // namespace
 
@@ -397,8 +547,9 @@ extern "C" {
     }
 
     void *paging_map_mmio(uint64_t pa, size_t bytes) {
-        if (pa >= kEcamPhysBase && pa + bytes <= kEcamPhysBase + kEcamMemSize)
-            return g_ecam_ram + (pa - kEcamPhysBase);
+        ++g_mmio_map_calls;
+        if (pa >= kEcamPhysBase && pa + bytes <= kEcamPhysBase + 21u * kEcamMemSize)
+            return g_ecam_ram;
         return nullptr;
     }
 
@@ -427,9 +578,9 @@ extern "C" {
         std::abort();
     }
 
-    // Minimal host console / input / block stubs so dev.cpp links cleanly in host test.
+    // Minimal host console / input / block / CPU stubs so krnl TUs link cleanly in host test.
     void console_puts(const char *) {}
-    void console_putc(char) {}
+    void console_putc(char) { ++g_early_console_writes; }
     void console_set_sink(int) {}
     void host_console_set_sink(int) {}
     bool host_console_poll(uint8_t *) { return false; }
@@ -441,6 +592,28 @@ extern "C" {
     bool host_block_write(struct host_block_device *, uint64_t, uint32_t, const void *) { return false; }
     bool host_block_flush(struct host_block_device *) { return false; }
     void host_block_close(struct host_block_device *) {}
+    void exceptions_set_irq(unsigned vector, void (*handler)(void)) {
+        ++g_irq_set_calls;
+        g_last_irq_vec = vector;
+        g_last_irq_fn = handler;
+    }
+    bool host_context_enter(struct host_context *) { return false; }
+    bool host_context_leave(struct host_context *) { return false; }
+    volatile uint64_t *smp_cpu_vmx_fault_slot(void) { return nullptr; }
+}
+
+namespace krnl::cpu {
+    uint32_t current_id() noexcept { return 0u; }
+    bool ap_online(ap_ref) noexcept { return false; }
+    bool apic_send(const apic &, uint32_t, uint32_t) noexcept { return false; }
+    void apic_eoi(const apic &) noexcept { ++g_eoi_calls; }
+    bool drain_worker(ap_ref, unsigned) noexcept { return false; }
+    bool collect_retired(ap_ref, uint64_t) noexcept { return false; }
+    bool read_ap_fault(ap_ref, ap_fault &) noexcept { return false; }
+    bool worker_call::reserve(ap_ref, bool (*)(void *) noexcept, void *, uint64_t) noexcept { return false; }
+    void worker_call::submit() noexcept {}
+    bool worker_call::join(unsigned, bool &) noexcept { return false; }
+    void worker_call::release() noexcept {}
 }
 
 namespace krnl::mem::pgt {
@@ -459,8 +632,10 @@ namespace krnl::mem::dma {
 
 int main() {
     test_acpi();
+    test_cpu();
     test_mem();
     test_diag();
+    test_dev_fb();
     test_dev_pci();
     std::puts("krnl_subsystems ALL PASS");
     return 0;

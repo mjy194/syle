@@ -53,8 +53,8 @@ void exceptions_init(void) {
 }
 
 void exceptions_set_irq(unsigned vector, void (*handler)(void)) {
-    if (vector < 32 || vector >= 256 || !handler) return;
-    uint64_t address = (uintptr_t)handler;
+    if (vector < 32 || vector >= 256) return;
+    uint64_t address = handler ? (uintptr_t)handler : (uintptr_t)exception_stubs[vector];
     idt[vector] = (struct gate){address & 0xffff, 8, 1, 0x8e,
                                 (address >> 16) & 0xffff, address >> 32, 0};
 }

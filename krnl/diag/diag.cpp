@@ -2,6 +2,7 @@
 
 #ifndef SYLE_DIAG_STANDALONE_TEST
 extern "C" {
+void console_putc(char c);
 void log_text(const char *s);
 void log_output_mode(unsigned mode);
 __attribute__((noreturn)) void panic(const char *message);
@@ -59,11 +60,10 @@ namespace krnl::diag {
         }
 
         void emit_early_fb(char c) noexcept {
-#if !defined(SYLE_DIAG_STANDALONE_TEST) && defined(SYLE_KERNEL)
-            char s[2]{c, '\0'};
-            // Route through early GOP console only when no managed fb sink is bound.
-            // (runtime.c handles console_putc; avoid double-printing UART by respecting mode.)
-            (void)s;
+#ifndef SYLE_DIAG_STANDALONE_TEST
+            // Screen-only early GOP console output (console_putc never writes to UART,
+            // avoiding duplication with emit_early_chr / runtime.c serial_putc).
+            console_putc(c);
 #else
             (void)c;
 #endif

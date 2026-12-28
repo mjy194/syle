@@ -1,7 +1,9 @@
 #include "../../hvpp/mach/umach.hpp"
 #include <hv/hv.hpp>
 #include "../../include/krnl/mem.hpp"
+#include "../../include/krnl/diag.hpp"
 #include "../acpi/acpi.hpp"
+#include "../devices/internal.hpp"
 
 extern "C" {
 #include <stdbool.h>
@@ -74,6 +76,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     if (krnl::mem::free(probe)) panic("PMM DOUBLE FREE SELFTEST FAILED");
     paging_init(boot);
+    krnl::dev::register_fb(boot->framebuffer, krnl::mem::pgt::fb());
     (void)krnl::acpi::init(*boot);
 #ifdef SYLE_FIRMWARE_MANAGED
     if (!boot->mode && boot->runtime.slots > 1) {
@@ -110,7 +113,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("DISPLAY.GOP width=");log_hex(mapped_fb.width);
     log_text(" height=");log_hex(mapped_fb.height);
     log_text(" stride=");log_hex(mapped_fb.stride);
-    if (boot->uart_present) log_output_mode(1);
+    if (boot->uart_present) krnl::diag::log::set_sink(krnl::diag::log::sink::chr);
 #endif
     if(!syle::mach::install(boot->runtime))panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
     ring3_start(boot);

@@ -2060,8 +2060,15 @@ namespace syle::mach {
             g_host.host_apic_ids[i] = topo.ap_ids[i - 1u];
         g_host.host_topology_ready = true;
 
-        if (n <= 1u)
+        if (n <= 1u) {
+            g_host.host_bsp_apic = krnl::cpu::bind_apic(topo.lapic_base, topo.x2apic);
+            if (!krnl::cpu::apic_init_local(g_host.host_bsp_apic)) {
+                err_out = "HOST BSP APIC INIT FAILED";
+                return false;
+            }
+            krnl::cpu::register_cores(1u, g_host.host_apic_ids, nullptr, g_host.host_bsp_apic);
             return true;
+        }
 
         uint32_t ap_count = n - 1u;
         if (ap_count > HOST_AP_LIMIT)
