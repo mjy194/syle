@@ -87,10 +87,12 @@ src=out/'source'
 for part in ['efi','boot','krnl','hv','hvpp','include','user']:
     shutil.copytree(repo/part,src/part,ignore=shutil.ignore_patterns('build','tests','__pycache__','.git'))
 # HV implementations belong to hv; only firmware/host assembly is overlaid.
-for platform_part in (repo/'m2/platform').iterdir():
-    if platform_part.name not in ('efi','krnl'):
-        raise RuntimeError(f'unsupported source overlay: {platform_part.name}')
-    shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
+platform_dir=repo/'m2/platform'
+if platform_dir.is_dir():
+    for platform_part in platform_dir.iterdir():
+        if platform_part.name not in ('efi','krnl'):
+            raise RuntimeError(f'unsupported source overlay: {platform_part.name}')
+        shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
 build_dir = src / 'efi/build'
 settings = {
     'BUILD_TESTING': 'OFF',
