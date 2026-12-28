@@ -16,14 +16,18 @@ void paging_test_flush(void) { ++flushes; }
 uint64_t paging_test_cr3(void) { return observed_cr3; }
 uint64_t paging_test_cr4(void) { return observed_cr4; }
 uint64_t paging_test_pat(void) { return observed_pat; }
-uint64_t pmm_address_limit(void) { return UINT64_C(1)<<47; }
-uint64_t pmm_alloc_page_below(uint64_t limit) {
-    assert(allocated<sizeof(allocations)/sizeof(allocations[0]));
-    void *p=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
-    assert(p!=MAP_FAILED && (uintptr_t)p<limit);
-    allocations[allocated++]=p;return (uintptr_t)p;
+namespace krnl::mem {
+    uint64_t limit() noexcept { return UINT64_C(1) << 47; }
+    page alloc_below(uint64_t lim) noexcept {
+        assert(allocated < sizeof(allocations) / sizeof(allocations[0]));
+        void *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        assert(p != MAP_FAILED && reinterpret_cast<uintptr_t>(p) < lim);
+        allocations[allocated++] = p;
+        const auto pa = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+        return {hpa{pa}, krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(p))};
+    }
+    page alloc() noexcept { return alloc_below(limit()); }
 }
-uint64_t pmm_alloc_page(void) { return pmm_alloc_page_below(pmm_address_limit()); }
 void panic(const char *s) { fprintf(stderr,"panic: %s\n",s);abort(); }
 void log_text(const char *s) { (void)s; }
 void log_hex(uint64_t n) { (void)n; }
@@ -34,12 +38,12 @@ static void reset(void) {
 }
 static void expect(uint64_t physical,int result) {
     ++checks;
-    if(paging_page_rw_wb(physical)!=result) {
+    if(static_cast<int>(krnl::mem::pgt::is_wb(krnl::mem::hpa{physical}))!=result) {
         fprintf(stderr,"check %u: frame=%#llx expected=%d\n",checks,
                 (unsigned long long)physical,result);abort();
     }
 }
-static uint64_t va(uint64_t physical) { return (uintptr_t)paging_phys_to_virt(physical); }
+static uint64_t va(uint64_t physical) { return krnl::mem::direct_map_va(physical, krnl::mem::limit()); }
 static void split_composition(unsigned shift,uint64_t base) {
     reset();
     uint64_t target=base+8192,neighbor=target+4096;

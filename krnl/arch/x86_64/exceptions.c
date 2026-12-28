@@ -1,6 +1,6 @@
 #include "exceptions.h"
 #ifdef SYLE_KERNEL_DEBUG
-#include "../../io/kernel_debugger.h"
+#include "../../diag/kernel_debugger.h"
 #endif
 
 extern void krnl_diag_fb_panic_style(void);

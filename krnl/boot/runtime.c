@@ -2,7 +2,7 @@
 #include "../../include/syle/boot_validate.h"
 #include "../arch/x86_64/exceptions.h"
 #ifdef SYLE_KERNEL_DEBUG
-#include "kernel_debugger.h"
+#include "../diag/kernel_debugger.h"
 #endif
 
 extern void krnl_diag_serial_probe(void);

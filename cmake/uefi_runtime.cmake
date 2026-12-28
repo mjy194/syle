@@ -8,7 +8,7 @@ target_sources(syle_kernel PRIVATE
     ${efi}/console.c
     ${kernel}/arch/x86_64/exceptions.c
     ${kernel}/arch/x86_64/exceptions.S
-    ${kernel}/io/runtime.c
+    ${kernel}/boot/runtime.c
     ${kernel}/cpu/cpu.cpp
     ${kernel}/cpu/ap.cpp
     ${kernel}/cpu/workers.cpp
@@ -40,7 +40,7 @@ target_sources(syle_kernel PRIVATE
 set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
 
 set_property(SOURCE
-    ${kernel}/io/runtime.c
+    ${kernel}/boot/runtime.c
     ${kernel}/diag/diag.cpp
     ${kernel}/devices/dev.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
@@ -159,7 +159,7 @@ if(NESTED_VMX_TIMER)
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_VMX_TIMER>")
 endif()
 if(KERNEL_DEBUG)
-    target_sources(syle_kernel PRIVATE ${kernel}/io/kernel_debugger.c ${kernel}/io/kernel_debug_break.S)
+    target_sources(syle_kernel PRIVATE ${kernel}/diag/kernel_debugger.c ${kernel}/diag/kernel_debug_break.S)
     target_compile_options(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer;-fno-optimize-sibling-calls>")
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX,ASM>:SYLE_KERNEL_DEBUG>")
     if(NESTED)

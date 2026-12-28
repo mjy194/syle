@@ -580,3 +580,31 @@ namespace krnl::dev {
     }  // namespace pci
 
 }  // namespace krnl::dev
+
+extern "C" {
+#include "mem_bridge.h"
+
+uint64_t krnl_dev_alloc_page(void) {
+    return krnl::mem::alloc().pa.val;
+}
+
+uint64_t krnl_dev_alloc_page_below(uint64_t limit) {
+    return krnl::mem::alloc_below(limit).pa.val;
+}
+
+int krnl_dev_free_page(uint64_t pa) {
+    return krnl::mem::free(krnl::mem::hpa{pa}) ? 1 : 0;
+}
+
+void *krnl_dev_phys_to_virt(uint64_t pa) {
+    return krnl::mem::view(krnl::mem::hpa{pa}).get();
+}
+
+void *krnl_dev_map_mmio(uint64_t pa, size_t size) {
+    return krnl::mem::pgt::mmio(pa, size, krnl::mem::pgt::cache::uc).get();
+}
+
+int krnl_dev_page_rw_wb(uint64_t pa) {
+    return krnl::mem::pgt::is_wb(krnl::mem::hpa{pa}) ? 1 : 0;
+}
+}

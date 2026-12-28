@@ -9,7 +9,8 @@
 extern "C" {
 #include <syle/host_log.h>
 #ifdef VMX_ROOT_TEST
-#include <syle/host_memory.h>
+bool syle_vmx_probe_alloc_page(bool below_4g, uint64_t *pa_out, void **va_out);
+bool syle_vmx_probe_free_page(uint64_t pa);
 #endif
 }
 #endif
@@ -80,19 +81,20 @@ namespace syle::vmx {
         /* Explicit diagnostic build only. Never write IA32_FEATURE_CONTROL.
          * Allocator admits WB RAM only. Region uses required revision and alignment.
          * CPU may restrict VMX control structures to low 4 GiB via BASIC[48]. */
-        const uint64_t limit = (hw.basic & (uint64_t{1} << 48)) ? (uint64_t{1} << 32) : pmm_address_limit();
-        const uint64_t physical = pmm_alloc_page_below(limit);
-        if (!physical) {
+        const bool below_4g = (hw.basic & (uint64_t{1} << 48)) != 0u;
+        uint64_t physical = 0;
+        void *region_va = nullptr;
+        if (!syle_vmx_probe_alloc_page(below_4g, &physical, &region_va)) {
             log_text("VMX.NO_REGION\n");
             return;
         }
         if (!mtrr_snapshot::is_current_wb_page(physical)) {
             log_text("VMX.BLOCKED REGION_EFFECTIVE_TYPE_NOT_WB\n");
-            if (!pmm_free_page(physical))
+            if (!syle_vmx_probe_free_page(physical))
                 panic("VMX REGION FREE FAILED");
             return;
         }
-        auto *region = static_cast<volatile uint32_t *>(paging_phys_to_virt(physical));
+        auto *region = static_cast<volatile uint32_t *>(region_va);
         for (unsigned i = 0; i < 1024u; ++i)
             region[i] = 0u;
         region[0] = static_cast<uint32_t>(hw.basic) & 0x7fffffffu;
@@ -111,7 +113,7 @@ namespace syle::vmx {
             log_text("VMX.ROOT_ROUNDTRIP_PASS (no guest launched)\n");
         }
         __asm__ volatile("mov %0,%%cr4" : : "r"(hw.cr4) : "memory");
-        if (!pmm_free_page(physical))
+        if (!syle_vmx_probe_free_page(physical))
             panic("VMX REGION FREE FAILED");
 #endif
     }

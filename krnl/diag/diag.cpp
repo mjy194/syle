@@ -1,5 +1,5 @@
 #include "../../include/krnl/diag.hpp"
-#include "../io/host_uart_input.h"
+#include "uart_input.h"
 
 #ifndef SYLE_DIAG_STANDALONE_TEST
 extern "C" {
@@ -193,7 +193,7 @@ namespace krnl::diag {
         }
 
         int uart_getc() noexcept {
-            return host_uart_poll(g_ring.uart_present, nullptr, uart_read8_cb);
+            return krnl_uart_poll(g_ring.uart_present, nullptr, uart_read8_cb);
         }
 
         void write(const char *buf, size_t len) noexcept {

@@ -62,6 +62,10 @@ if [ -e "$ROOT/vmm" ]; then
     echo "FAIL: top-level vmm/ must not exist" >&2
     exit 1
 fi
+if [ -e "$ROOT/krnl/io" ]; then
+    echo "FAIL: retired directory krnl/io/ must not exist" >&2
+    exit 1
+fi
 for entry in "$ROOT"/krnl/*; do
     if [ ! -d "$entry" ]; then
         echo "FAIL: stray non-directory file in krnl/ root: ${entry#"$ROOT/"}" >&2
@@ -149,6 +153,16 @@ while IFS= read -r p; do
                 echo "FAIL: $tu references forbidden acpi_rsdp inside krnl/mem/" >&2
                 exit 1
             fi
+            if grep -Eq 'extern[[:space:]]+"C".*(pmm_|paging_|page_impl_)|\b(pmm_init|pmm_address_limit|pmm_alloc_page|pmm_alloc_page_below|pmm_alloc_page_above|pmm_alloc_page_between|pmm_free_page|pmm_get_stats)\b' "$p"; then
+                echo "FAIL: $tu contains forbidden legacy pmm_* C glue in krnl/mem/" >&2
+                exit 1
+            fi
+            ;;
+        krnl/paging/*)
+            if grep -Eq 'extern[[:space:]]+"C".*(pmm_|paging_|page_impl_)|\b(paging_init|paging_phys_to_virt|paging_map_mmio|paging_map_mmio_wc|paging_page_rw_wb|paging_root|page_impl_)\b' "$p"; then
+                echo "FAIL: $tu contains forbidden legacy paging_*/page_impl_* glue in krnl/paging/" >&2
+                exit 1
+            fi
             ;;
     esac
 
@@ -164,6 +178,15 @@ while IFS= read -r p; do
                 ;;
         esac
         check_obj_clean "$obj" "$tu ($opt, -DSYLE_KERNEL)"
+        case "$tu" in
+            krnl/mem/*|krnl/paging/*)
+                if "$NM" -g --defined-only "$obj" | awk '{print $3}' | grep -Eq '^(pmm_|paging_|page_impl_)'; then
+                    echo "FAIL: $tu ($opt) exports forbidden legacy C glue symbol(s):" >&2
+                    "$NM" -g --defined-only "$obj" | awk '{print $3}' | grep -E '^(pmm_|paging_|page_impl_)' >&2
+                    exit 1
+                fi
+                ;;
+        esac
     done
 
     # 2c. Acyclic subsystem dependency rules.

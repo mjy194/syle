@@ -13,8 +13,7 @@ void syle_xhci_take_cost(enum usb_bot_operation op, struct usb_bot_cost *out) {
     *out = bot_cost[op];
     bot_cost[op] = (struct usb_bot_cost){0};
 }
-#include "../../mem/memory.h"
-#include "../../paging/paging.h"
+#include "../mem_bridge.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -212,11 +211,11 @@ static void copy_mem(void *dst, const void *src, size_t n) {
 }
 
 static bool alloc_dma_page(uint64_t *pa_out, void **va_out) {
-    uint64_t pa = pmm_alloc_page_below(LOW_4G);
-    if (!pa) pa = pmm_alloc_page();
+    uint64_t pa = krnl_dev_alloc_page_below(LOW_4G);
+    if (!pa) pa = krnl_dev_alloc_page();
     if (!pa) return false;
-    void *va = paging_phys_to_virt(pa);
-    if (!va) { (void)pmm_free_page(pa); return false; }
+    void *va = krnl_dev_phys_to_virt(pa);
+    if (!va) { (void)krnl_dev_free_page(pa); return false; }
     zero_mem(va, 4096);
     *pa_out = pa;
     *va_out = va;
@@ -945,7 +944,7 @@ static bool setup_port(uint32_t port, bool mouse_only,unsigned pass,
         xh.mouse.packet = mouse_mps;
         log_text("XHCI.MOUSE boot HID port="); log_hex(port);
         log_text(" interface="); log_hex(mouse_if); log_text("\n");
-        (void)pmm_free_page(in_ctx_pa);
+        (void)krnl_dev_free_page(in_ctx_pa);
         return true;
     }
     probe_step="endpoints";
@@ -1035,11 +1034,11 @@ fail_slot:
     }
     if (send_cmd(0, 0, 0, (TRB_DISABLE_SLOT << 10) | (slot_id << 24), 0)) {
         xh.dcbaa[slot_id] = 0;
-        if (ep0.phys) (void)pmm_free_page(ep0.phys);
-        if (dev_ctx_pa) (void)pmm_free_page(dev_ctx_pa);
-        if (in_ctx_pa) (void)pmm_free_page(in_ctx_pa);
-        if (mouse_ring.phys) (void)pmm_free_page(mouse_ring.phys);
-        if (mouse_dma) (void)pmm_free_page(mouse_dma);
+        if (ep0.phys) (void)krnl_dev_free_page(ep0.phys);
+        if (dev_ctx_pa) (void)krnl_dev_free_page(dev_ctx_pa);
+        if (in_ctx_pa) (void)krnl_dev_free_page(in_ctx_pa);
+        if (mouse_ring.phys) (void)krnl_dev_free_page(mouse_ring.phys);
+        if (mouse_dma) (void)krnl_dev_free_page(mouse_dma);
     }
     if (xh.slot_id == slot_id) xh.slot_id = 0;
     return false;
@@ -1083,7 +1082,7 @@ static bool probe_controller(uint8_t bus, uint8_t dev, uint8_t fn,
     pci_w32(bus, dev, fn, 0x04u, (cmd & 0xffffu) | 0x0406u);
 
     size_t bar_size = 65536u;
-    volatile uint8_t *base = (volatile uint8_t *)paging_map_mmio(bar_pa, bar_size);
+    volatile uint8_t *base = (volatile uint8_t *)krnl_dev_map_mmio(bar_pa, bar_size);
     if (!base) { log_text("XHCI.MAP_FAIL bar="); log_hex(bar_pa); return false; }
 
     uint8_t caplen = base[0];

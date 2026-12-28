@@ -9,8 +9,6 @@ extern "C" {
 #include "../arch/x86_64/exceptions.h"
 
 #include "../user/ring3.hpp"
-#include "../mem/memory.h"
-#include "../paging/paging.h"
 #include "../devices/platform_policy.h"
 #ifdef SMP_TEST
 #include "../tests/smp.h"
@@ -46,6 +44,19 @@ extern char __rodata_start[];
 extern "C" void firmware_crash_log_bind(const struct syle_boot_info *boot);
 #endif
 
+#ifdef VMX_ROOT_TEST
+extern "C" bool syle_vmx_probe_alloc_page(bool below_4g, uint64_t *pa_out, void **va_out) {
+    const auto p = below_4g ? krnl::mem::alloc_below(krnl::mem::kLowDirectLimit) : krnl::mem::alloc();
+    if (!p) return false;
+    *pa_out = p.pa.val;
+    *va_out = p.va.get();
+    return true;
+}
+extern "C" bool syle_vmx_probe_free_page(uint64_t pa) {
+    return krnl::mem::free(krnl::mem::hpa{pa});
+}
+#endif
+
 /* First kernel entry, loaded from its own ELF image. No firmware calls. */
 extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("cli" ::: "memory");
@@ -63,7 +74,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("BOOT.NO_RECLAIM (firmware reservations retained)\n");
     log_text("STAGE0.POST_EBS\n");
     log_text("IDT+IST READY\n");
-    if (!pmm_init(boot)) panic("INVALID PHYSICAL MEMORY MAP");
+    if (!krnl::mem::init(boot)) panic("INVALID PHYSICAL MEMORY MAP");
 #ifdef SYLE_FIRMWARE_MANAGED
     if (!boot->mode && !second_reserved(*boot)) panic("INVALID RUNTIME PROFILE OR DISK RESERVATION");
 #endif
@@ -72,7 +83,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     if (!probe || !krnl::mem::free(probe))
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     if (krnl::mem::free(probe)) panic("PMM DOUBLE FREE SELFTEST FAILED");
-    paging_init(boot);
+    krnl::mem::pgt::init(boot);
     {
         krnl::dev::fb::info fb_info{};
         if (boot->framebuffer.valid && boot->framebuffer.format <= 1u &&
@@ -182,15 +193,16 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
 #endif
     /* Verify that high frames are actually writable through the new mapping,
      * not merely counted by the allocator. No requirement on small machines. */
-    uint64_t high = pmm_alloc_page_above(UINT64_C(0x100000000));
+    auto high = krnl::mem::alloc_above(UINT64_C(0x100000000));
     if (high) {
-        auto *v=reinterpret_cast<volatile uint64_t *>(krnl::mem::view(krnl::mem::hpa{high}).get());
-        for (unsigned i=0;i<512;++i) v[i]=high^i^UINT64_C(0x5a6bd38ef091c247);
+        auto *v=reinterpret_cast<volatile uint64_t *>(high.va.get());
+        for (unsigned i=0;i<512;++i) v[i]=high.pa.val^i^UINT64_C(0x5a6bd38ef091c247);
         for (unsigned i=0;i<512;++i)
-            if (v[i]!=(high^i^UINT64_C(0x5a6bd38ef091c247))) panic("HIGH RAM SELFTEST FAILED");
+            if (v[i]!=(high.pa.val^i^UINT64_C(0x5a6bd38ef091c247))) panic("HIGH RAM SELFTEST FAILED");
         for (unsigned i=0;i<512;++i) v[i]=0;
-        if (!krnl::mem::free(krnl::mem::hpa{high})) panic("HIGH RAM FREE FAILED");
-        log_text("PMM.HIGH_WRITE_READ_FREE_PASS physical=");log_hex(high);
+        const uint64_t high_pa = high.pa.val;
+        if (!krnl::mem::free(high)) panic("HIGH RAM FREE FAILED");
+        log_text("PMM.HIGH_WRITE_READ_FREE_PASS physical=");log_hex(high_pa);
     } else log_text("PMM.NO_FREE_HIGH_RAM\n");
     const auto stats = krnl::mem::info();
     log_text("PMM.ADDRESS_LIMIT=");log_hex(stats.limit);

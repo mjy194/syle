@@ -4,7 +4,7 @@
 #include <string.h>
 #include "../devices/virtio_blk/xhci_bot.h"
 #include "../devices/virtio_blk/ata_pio.h"
-#include "../mem/memory.h"
+#include "../devices/mem_bridge.h"
 #include "../../include/syle/host_log.h"
 #ifdef __cplusplus
 #include "../../include/krnl/mem.hpp"
@@ -56,15 +56,15 @@ static const struct host_block_policy usb={
 static unsigned raw_reads,raw_writes,raw_flushes,pages_live;
 static uint8_t pages[4][4096];
 static bool page_used[4];
-uint64_t pmm_alloc_page(void){
+uint64_t krnl_dev_alloc_page(void){
  for(unsigned i=0;i<4;i++)if(!page_used[i]){page_used[i]=true;++pages_live;return (i+1u)*4096u;}
  return 0;
 }
-int pmm_free_page(uint64_t pa){
+int krnl_dev_free_page(uint64_t pa){
  assert(pa>=4096&&pa<=sizeof pages&&pa%4096==0&&page_used[pa/4096-1]);
  page_used[pa/4096-1]=false;--pages_live;return 1;
 }
-void *paging_phys_to_virt(uint64_t pa){
+void *krnl_dev_phys_to_virt(uint64_t pa){
  assert(pa>=4096&&pa<=sizeof pages&&pa%4096==0&&page_used[pa/4096-1]);
  return pages[pa/4096-1];
 }

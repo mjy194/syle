@@ -1,5 +1,5 @@
-#ifndef SYLE_HOST_UART_INPUT_H
-#define SYLE_HOST_UART_INPUT_H
+#ifndef SYLE_KRNL_UART_INPUT_H
+#define SYLE_KRNL_UART_INPUT_H
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -10,8 +10,8 @@ enum krnl_uart_rx_status {
 };
 
 /* Single polling sample. Never wait for a byte, alter UART configuration,
- * consume the RX register when empty, or hide a host line/overrun error. */
-static inline int host_uart_poll(bool available, void *ctx,
+ * consume the RX register when empty, or hide a line/overrun error. */
+static inline int krnl_uart_poll(bool available, void *ctx,
                                  uint8_t (*read8)(void *, uint16_t)) {
     if (!available || !read8) return KRNL_UART_RX_UNAVAILABLE;
     uint8_t status = read8(ctx, 0x3fd);

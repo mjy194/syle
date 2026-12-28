@@ -1,5 +1,5 @@
 #include "kernel_debugger.h"
-#include "host_uart_input.h"
+#include "uart_input.h"
 #include "../arch/x86_64/exceptions.h"
 #include <stdint.h>
 

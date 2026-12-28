@@ -3,12 +3,10 @@
 #include "../../include/krnl/diag.hpp"
 #include "../../include/krnl/user.hpp"
 #include "../../include/syle/guest_control.h"
-#include "../paging/paging.h"
-#include "../mem/memory.h"
 #include "../boot/user_elf.h"
 #include "../arch/x86_64/exceptions.h"
 #ifdef SYLE_KERNEL_DEBUG
-#include "../io/kernel_debugger.h"
+#include "../diag/kernel_debugger.h"
 #endif
 
 /* Bounded bootstrap process. Inherit kernel-owned supervisor mappings;
@@ -169,13 +167,13 @@ static __attribute__((noreturn)) void runtime(void) {
     exceptions_user_setup((uintptr_t)(syscall_stack + sizeof syscall_stack), ring3_syscall_entry);
     log_text("RING3.OWN_CR3_AND_STACK\nRING3.USER_RX_DATA_RW_NX\n");
     fault_probe_address=(uintptr_t)root;
-    uint64_t high = pmm_alloc_page_above(UINT64_C(0x100000000));
+    auto high = krnl::mem::alloc_above(UINT64_C(0x100000000));
     if (high) {
-        volatile uint64_t *v=reinterpret_cast<volatile uint64_t *>(krnl::mem::view(krnl::mem::hpa{high}).get());
+        volatile uint64_t *v=reinterpret_cast<volatile uint64_t *>(high.va.get());
         *v=UINT64_C(0x1234fedcba987650);
         if (*v!=UINT64_C(0x1234fedcba987650)) panic("RING3 HIGH MAP LOST");
         *v=0;
-        if (!krnl::mem::free(krnl::mem::hpa{high})) panic("RING3 HIGH FREE FAILED");
+        if (!krnl::mem::free(high)) panic("RING3 HIGH FREE FAILED");
         log_text("RING3.HIGH_SUPERVISOR_MAPPING_PASS\n");
         if (RING3_CASE==1) {
             fault_probe_address=(uintptr_t)v;

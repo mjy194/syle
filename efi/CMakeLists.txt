@@ -82,7 +82,7 @@ if(SYLE_UEFI_RUNTIME)
 else()
     target_sources(syle_kernel PRIVATE
         ${kernel}/acpi/acpi.cpp
-        ${kernel}/mem/memory.cpp ${kernel}/mem/vtd_iommu.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/io/runtime.c
+        ${kernel}/mem/memory.cpp ${kernel}/mem/vtd_iommu.cpp ${kernel}/paging/paging.cpp ${kernel}/boot/entry.S ${kernel}/boot/runtime.c
         ${kernel}/boot/firmware_probe_mem.c
         ${kernel}/cpu/cpu.cpp ${kernel}/cpu/ap.cpp ${kernel}/cpu/workers.cpp ${kernel}/cpu/topology.cpp
         ${kernel}/cpu/subsystem.cpp ${kernel}/cpu/smp_bringup.cpp

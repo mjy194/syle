@@ -12,12 +12,16 @@ void paging_test_flush(void) { ++flushes; }
 uint64_t paging_test_cr3(void) { return root; }
 uint64_t paging_test_cr4(void) { return 0; }
 uint64_t paging_test_pat(void) { return 6; }
-uint64_t pmm_address_limit(void) { return UINT64_C(1)<<47; }
-uint64_t pmm_alloc_page_below(uint64_t limit) {
-    void *p=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
-    assert(p!=MAP_FAILED && (uintptr_t)p<limit); return (uintptr_t)p;
+namespace krnl::mem {
+    uint64_t limit() noexcept { return UINT64_C(1) << 47; }
+    page alloc_below(uint64_t lim) noexcept {
+        void *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        assert(p != MAP_FAILED && reinterpret_cast<uintptr_t>(p) < lim);
+        const auto pa = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+        return {hpa{pa}, krnl::ptr<std::byte>(reinterpret_cast<uintptr_t>(p))};
+    }
+    page alloc() noexcept { return alloc_below(limit()); }
 }
-uint64_t pmm_alloc_page(void) { return pmm_alloc_page_below(pmm_address_limit()); }
 void panic(const char *s) { fprintf(stderr,"panic: %s\n",s); abort(); }
 void log_text(const char *s) { (void)s; }
 void log_hex(uint64_t n) { (void)n; }
@@ -58,10 +62,10 @@ int main(void) {
     assert(raw(DIRECT_BASE+high)==(high|NX|1));
     assert(raw(DIRECT_BASE+high+4096)==((high+4096)|NX|3));
     /* Address formula: exact low/high boundary and exclusive canonical cap. */
-    assert((uintptr_t)paging_phys_to_virt(0xffffffff)==0xffffffff);
-    assert((uintptr_t)paging_phys_to_virt(0x100000000)==DIRECT_BASE+0x100000000);
-    assert((uintptr_t)paging_phys_to_virt((UINT64_C(1)<<47)-1)==UINT64_MAX);
-    assert(!paging_phys_to_virt(UINT64_C(1)<<47));
+    assert(krnl::mem::direct_map_va(0xffffffff, krnl::mem::limit()) == 0xffffffff);
+    assert(krnl::mem::direct_map_va(0x100000000, krnl::mem::limit()) == DIRECT_BASE + 0x100000000);
+    assert(krnl::mem::direct_map_va((UINT64_C(1) << 47) - 1, krnl::mem::limit()) == UINT64_MAX);
+    assert(!krnl::mem::direct_map_va(UINT64_C(1) << 47, krnl::mem::limit()));
     constexpr uint64_t low = 0x8000, lapic = 0xfee00000;
     *leaf(low,1) = low | NX | 3;
     *leaf(lapic,1) = lapic | 3;

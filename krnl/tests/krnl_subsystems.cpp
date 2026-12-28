@@ -16,7 +16,6 @@
 #include "../devices/internal.hpp"
 extern "C" {
 #include "../../include/syle/host_interrupt.h"
-bool pmm_init(const struct syle_boot_info *boot);
 void krnl_diag_register_boot_fb(void (*putc_fn)(char), void (*panic_style_fn)(void), void (*rebind_base_fn)(void *));
 void console_putc(char);
 }
@@ -222,7 +221,7 @@ namespace {
         boot.memory_map_bytes = sizeof(map);
         boot.map_buffer = {boot.memory_map, sizeof(map)};
 
-        assert(pmm_init(&boot));
+        assert(krnl::mem::init(&boot));
         const auto s0 = krnl::mem::info();
         assert(s0.usable == kPmmPages && s0.free == kPmmPages && s0.used == 0u);
         assert(krnl::mem::used() == 0u && krnl::mem::limit() >= g_pmm_base + kPmmPages * 4096u);

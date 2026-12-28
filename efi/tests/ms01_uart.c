@@ -1,6 +1,6 @@
 /* Exact production C, scripted UART register access. Not device emulation. */
 #define SYLE_DIAG_HOST_TEST
-#include "../../krnl/io/runtime.c"
+#include "../../krnl/boot/runtime.c"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
