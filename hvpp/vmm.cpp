@@ -1,66 +1,79 @@
 #include <cstddef>
 #include <new>
-#include "vmm.hpp"
 
+#include "vmm.hpp"
 #include "support/busy_scope.hpp"
 
-namespace syle {
+namespace vmm {
 
     namespace {
-        alignas(vmm) constinit std::byte management_storage[sizeof(vmm)]{};
-        constinit vmm *management_instance{};
         constexpr uint64_t secondary_base = UINT64_C(1) << 62;
         constexpr uint64_t tertiary_base = UINT64_C(3) << 61;
-        constexpr unsigned capacity = 3;
-        alignas(vmm) constinit std::byte extra_storage[capacity - 1][sizeof(vmm)]{};
-        constinit vmm *slots[capacity]{};
-    }
+        constexpr unsigned capacity = sched::slots;
 
-    vmm::vmm(uint64_t bootstrap_manager) noexcept {
-        _vm._state.manager = bootstrap_manager;
-    }
+        constexpr slot_policy kSlotPolicies[capacity]{
+            {0u, secondary_base - 1u, false},
+            {secondary_base, tertiary_base - 1u, true},
+            {tertiary_base, static_cast<uint64_t>(INT64_MAX), false},
+        };
 
-    vmm::~vmm() noexcept {
-        if (_phase != HV_INSTANCE_EMPTY || _transitioning || _draining_devices)
+        alignas(mgr) constinit std::byte management_storage[sizeof(mgr)]{};
+        constinit mgr *management_instance{};
+        alignas(mgr) constinit std::byte extra_storage[capacity - 1][sizeof(mgr)]{};
+        constinit mgr *slots[capacity]{};
+    }  // namespace
+
+    mgr::mgr(uint64_t bootstrap_manager, slot_policy policy) noexcept
+        : _slot_policy(policy), _manager(bootstrap_manager) {}
+
+    mgr::~mgr() noexcept {
+        if (_phase != HV_INSTANCE_EMPTY || _transitioning || _draining_devices || _op_busy ||
+            _guest_state != SYLE_GUEST_EMPTY)
             __builtin_trap();
     }
 
-    bool vmm::drain_devices_clear() noexcept {
-        if (_devmgr.has_retained(0)) {
-            detail::busy_scope drain_busy(_draining_devices);
-            (void)_devmgr.reap(0);
+    bool mgr::drain_devices_clear() noexcept {
+        if (_admit.has_retained(0)) {
+            syle::detail::busy_scope drain_busy(_draining_devices);
+            (void)_admit.reap(0);
         }
-        return _devmgr.assigned_count(0) == 0 && !_devmgr.has_retained(0);
+        return _admit.assigned_count(0) == 0 && !_admit.has_retained(0);
     }
 
-    bool vmm::drain_memory_clear() noexcept {
-        if (_memmgr.has_retained(0))
-            (void)_memmgr.reap(0);
-        return _memmgr.active_count(0) == 0 && !_memmgr.has_retained(0);
+    bool mgr::drain_memory_clear() noexcept {
+        if (_quota.has_retained(0))
+            (void)_quota.reap(0);
+        return _quota.active_count(0) == 0 && !_quota.has_retained(0);
     }
 
-    bool vmm::initialize(uint64_t owner, const guest_backend *backend, void *context,
-                         const hv_instance_resources *resources, void *resource_context, width_admission admit) noexcept {
-        if (_manager_closed || _phase != HV_INSTANCE_EMPTY || _transitioning || _hv._resources_owned ||
-            _hv._service_registered || !owner || !backend || !backend->prepare || !backend->start || !backend->stop ||
-            !backend->release || (resources && (!resources->acquire || !resources->release)))
+    bool mgr::initialize(uint64_t owner, const guest_backend *backend, void *context,
+                         const hv_instance_resources *resources, void *resource_context,
+                         width_admission admit) noexcept {
+        if (_manager_closed || _phase != HV_INSTANCE_EMPTY || _transitioning || _op_busy ||
+            _hv._resources_owned || _hv._service_registered || !owner || !backend || !backend->prepare ||
+            !backend->start || !backend->stop || !backend->release ||
+            (resources && (!resources->acquire || !resources->release)))
             return false;
-        uint64_t generation = _vm._state.generation;
-        if (this == slots[1] && !generation)
-            generation = secondary_base;
-        if (this == slots[2] && !generation)
-            generation = tertiary_base;
-        _vm.initialize(owner, backend, context);
+        if (!_generation && _slot_policy.generation_base)
+            _generation = _slot_policy.generation_base;
+        _vm.reset_irq_topology();
+        _vm.set_running(false);
+        _backend = *backend;
+        _backend_ctx = context;
+        _manager = owner;
+        _handle = 0;
+        _guest_state = SYLE_GUEST_EMPTY;
+        _quarantine = quarantine_stage::none;
+        _configured = true;
         _admit_width = admit;
-        _vm._state.generation = generation;
         _hv._resources = resources ? *resources : hv_instance_resources{};
         _hv._resource_context = resource_context;
         _phase = HV_INSTANCE_DISABLED;
         return true;
     }
 
-    int64_t vmm::enable() noexcept {
-        if (_transitioning || _vm._state.busy)
+    int64_t mgr::enable() noexcept {
+        if (_transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
         if (_phase == HV_INSTANCE_DRAINING)
             return -SYLE_GUEST_EQUARANTINED;
@@ -71,7 +84,7 @@ namespace syle {
         if (_hv._resources.acquire) {
             int64_t result;
             {
-                detail::busy_scope busy(_transitioning);
+                syle::detail::busy_scope busy(_transitioning);
                 result = _hv.acquire();
             }
             if (result) {
@@ -83,27 +96,143 @@ namespace syle {
         return 0;
     }
 
-    int64_t vmm::disable_locked() noexcept {
-        if (_phase == HV_INSTANCE_EMPTY || (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
+    int64_t mgr::stop_locked(bool for_drain) noexcept {
+        auto edit = _vm.acquire_aperture_edit();
+        if (!edit)
+            return -SYLE_GUEST_EBUSY;
+        if (_guest_state == SYLE_GUEST_STOPPED)
+            return 0;
+        if (_guest_state == SYLE_GUEST_QUARANTINED &&
+            (_quarantine == quarantine_stage::drain_retry || _quarantine == quarantine_stage::release_retry ||
+             _quarantine == quarantine_stage::teardown_retry))
+            return 0;
+        const bool was_terminal =
+            (_guest_state == SYLE_GUEST_QUARANTINED && _quarantine == quarantine_stage::terminal);
+        if (_backend.stop(_backend_ctx)) {
+            _guest_state = SYLE_GUEST_QUARANTINED;
+            if (!was_terminal)
+                _quarantine = quarantine_stage::stop_retry;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        _vm.request_cpu_stop();
+        // 故障时钟不可恢复至 STOPPED，但不得永久阻塞后续 drain/dispose 回收路径。
+        if (_vm.clock().failed()) {
+            _vm.set_running(false);
+            _guest_state = SYLE_GUEST_QUARANTINED;
+            _quarantine = quarantine_stage::drain_retry;
+            return for_drain ? 0 : -SYLE_GUEST_EQUARANTINED;
+        }
+        if (!_vm.pause_clock_for_stop()) {
+            _vm.set_running(false);
+            _guest_state = SYLE_GUEST_QUARANTINED;
+            if (!was_terminal)
+                _quarantine = _vm.clock().failed() ? quarantine_stage::drain_retry : quarantine_stage::stop_retry;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        _vm.set_running(false);
+        if (was_terminal) {
+            // 后端与时钟已停止，但 runtime gate 尚未确认关闭排空。
+            _quarantine = quarantine_stage::drain_retry;
+            return 0;
+        }
+        _quarantine = quarantine_stage::none;
+        _guest_state = SYLE_GUEST_STOPPED;
+        return 0;
+    }
+
+    int64_t mgr::stop_for_drain_locked() noexcept {
+        if (_op_busy)
+            return -SYLE_GUEST_EBUSY;
+        syle::detail::busy_scope busy(_op_busy);
+        if (!_configured || _guest_state == SYLE_GUEST_EMPTY)
+            return 0;
+        if (_guest_state == SYLE_GUEST_RUNNING || _guest_state == SYLE_GUEST_QUARANTINED)
+            return stop_locked(true);
+        return 0;
+    }
+
+    int64_t mgr::quiesce_locked() noexcept {
+        if (_guest_state == SYLE_GUEST_QUARANTINED &&
+            (_quarantine == quarantine_stage::release_retry || _quarantine == quarantine_stage::teardown_retry))
+            return 0;
+        if (!_vm.close_runtime_gate()) {
+            _guest_state = SYLE_GUEST_QUARANTINED;
+            if (_quarantine != quarantine_stage::drain_retry)
+                _quarantine = quarantine_stage::terminal;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        if (_guest_state == SYLE_GUEST_RUNNING ||
+            (_guest_state == SYLE_GUEST_QUARANTINED &&
+             (_quarantine == quarantine_stage::stop_retry || _quarantine == quarantine_stage::terminal))) {
+            if (_backend.stop(_backend_ctx)) {
+                _guest_state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
+                return -SYLE_GUEST_EQUARANTINED;
+            }
+            if (!_vm.clock().failed() && !_vm.pause_clock_for_stop()) {
+                _guest_state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
+                return -SYLE_GUEST_EQUARANTINED;
+            }
+        }
+        // runtime gate 已关闭，绝不回退为可 START 恢复的 STOPPED 态。
+        _vm.set_running(false);
+        _guest_state = SYLE_GUEST_QUARANTINED;
+        _quarantine = quarantine_stage::release_retry;
+        return 0;
+    }
+
+    int64_t mgr::dispose_locked() noexcept {
+        auto edit = _vm.acquire_aperture_edit();
+        if (!edit)
+            return -SYLE_GUEST_EBUSY;
+        const int64_t q = quiesce_locked();
+        if (q)
+            return q;
+        if (_quarantine != quarantine_stage::teardown_retry) {
+            if (_backend.release(_backend_ctx) || !_vm.pt_bars_empty()) {
+                _guest_state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::release_retry;
+                return -SYLE_GUEST_EQUARANTINED;
+            }
+            _vm.reset_after_release();
+        }
+        if (!_vm.try_close_devices()) {
+            _guest_state = SYLE_GUEST_QUARANTINED;
+            _quarantine = quarantine_stage::teardown_retry;
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        _vm.set_running(false);
+        _quarantine = quarantine_stage::none;
+        _guest_state = SYLE_GUEST_EMPTY;
+        _handle = 0;
+        return 0;
+    }
+
+    int64_t mgr::disable_locked() noexcept {
+        if (_phase == HV_INSTANCE_EMPTY ||
+            (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
             return 0;
         _phase = HV_INSTANCE_DRAINING;
-        // Quiesce/stop any running or previously stop-failed (quarantined) guest
-        // before revoking passthrough devices so retries can always make progress.
-        if (_vm._state.configured &&
-            (_vm._state.state == SYLE_GUEST_RUNNING || _vm._state.state == SYLE_GUEST_QUARANTINED)) {
-            const int64_t stop_rc = _vm.stop_for_drain();
+        // 先停止正在运行或此前停止失败（隔离态）的 VM，再吊销直通设备以确保重试可前进。
+        if (_configured && (_guest_state == SYLE_GUEST_RUNNING || _guest_state == SYLE_GUEST_QUARANTINED)) {
+            const int64_t stop_rc = stop_for_drain_locked();
             if (stop_rc)
                 return stop_rc;
         }
-        // DMA-before-release invariant: never invoke VM dispose/backend.release or reap
-        // host memory while any passthrough device remains assigned or quarantined.
+        // DMA-before-release 不变量：任何直通设备仍处于已分配或隔离态时严禁释放内存或调用 backend.release。
         if (!drain_devices_clear())
             return -SYLE_GUEST_EQUARANTINED;
-        int64_t result = _vm.call(_vm._state.manager, SYLE_GUEST_REAP, 0, 0);
+        int64_t result = 0;
+        if (!_configured) {
+            result = -SYLE_GUEST_ENOTSUP;
+        } else if (_guest_state != SYLE_GUEST_EMPTY) {
+            syle::detail::busy_scope busy(_op_busy);
+            result = dispose_locked();
+        }
         if (!result) {
-            for (unsigned i = 0; i < SYLE_GUEST_MAX_VCPUS; ++i)
-                if (_vm.cpu(i))
-                    return -SYLE_GUEST_EQUARANTINED;
+            if (_vm.has_any_cpu())
+                return -SYLE_GUEST_EQUARANTINED;
             if (!drain_memory_clear())
                 return -SYLE_GUEST_EQUARANTINED;
         }
@@ -114,31 +243,35 @@ namespace syle {
         return result;
     }
 
-    int64_t vmm::disable() noexcept {
-        detail::aperture_edit edit(&_vm._aperture_gate);
-        if (!edit || _transitioning || _vm._state.busy)
+    int64_t mgr::disable() noexcept {
+        auto edit = _vm.acquire_aperture_edit();
+        if (!edit || _transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
-        if (_phase == HV_INSTANCE_EMPTY || (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
+        if (_phase == HV_INSTANCE_EMPTY ||
+            (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
             return 0;
-        detail::busy_scope busy(_transitioning);
+        syle::detail::busy_scope busy(_transitioning);
         return disable_locked();
     }
 
-    int64_t vmm::shutdown() noexcept {
-        detail::aperture_edit edit(&_vm._aperture_gate);
-        if (!edit || _transitioning || _vm._state.busy)
+    int64_t mgr::shutdown() noexcept {
+        auto edit = _vm.acquire_aperture_edit();
+        if (!edit || _transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
-        detail::busy_scope busy(_transitioning);
+        syle::detail::busy_scope busy(_transitioning);
         const auto result = disable_locked();
         if (result)
             return result;
-        // A registered drain service may need another authenticated REAP.
-        // Keep its manager and binding intact until the backend accepts shutdown.
-        if (_hv.shutdown_backend() != hv_status::ok)
+        if (_hv.shutdown_backend() != syle::hv_status::ok)
             return -SYLE_GUEST_EBUSY;
-        uint64_t generation = _vm._state.generation;
-        _vm._state = {};
-        _vm._state.generation = generation;
+        _backend = {};
+        _backend_ctx = nullptr;
+        _manager = 0;
+        _handle = 0;
+        _guest_state = SYLE_GUEST_EMPTY;
+        _quarantine = quarantine_stage::none;
+        _configured = false;
+        _vm.set_running(false);
         const auto hooks = _memory_hooks;
         _memory_hooks = {};
         if (hooks.on_unbind)
@@ -152,76 +285,187 @@ namespace syle {
         return 0;
     }
 
-    int64_t vmm::call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
-        if (!owner || owner != _vm._state.manager)
+    int64_t mgr::dispatch_call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
+        if (operation < SYLE_GUEST_CREATE || operation > SYLE_GUEST_CONSOLE_SPACE)
+            return -SYLE_GUEST_EINVAL;
+        if (operation == SYLE_GUEST_CREATE) {
+            auto edit = _vm.acquire_aperture_edit();
+            if (!edit)
+                return -SYLE_GUEST_EBUSY;
+            if (!guest_control_create_arg_valid(handle, argument))
+                return -SYLE_GUEST_EINVAL;
+            if (!_configured)
+                return -SYLE_GUEST_ENOTSUP;
+            if (_guest_state != SYLE_GUEST_EMPTY)
+                return -SYLE_GUEST_EBUSY;
+            if (_generation >= _slot_policy.generation_limit ||
+                _generation == static_cast<uint64_t>(INT64_MAX))
+                return -SYLE_GUEST_EEXHAUSTED;
+            _handle = ++_generation;
+            _guest_state = SYLE_GUEST_READY;
+            int prep_rc = 0;
+            {
+                syle::detail::busy_scope preparing(_preparing);
+                prep_rc = _backend.prepare(_backend_ctx, argument);
+            }
+            if (prep_rc) {
+                _guest_state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
+                if (dispose_locked())
+                    return -SYLE_GUEST_EQUARANTINED;
+                return -SYLE_GUEST_EBACKEND;
+            }
+            return static_cast<int64_t>(_handle);
+        }
+        if (operation == SYLE_GUEST_CONSOLE_SEND ? argument > 255 : argument != 0)
+            return -SYLE_GUEST_EINVAL;
+        if (!_configured)
+            return -SYLE_GUEST_ENOTSUP;
+        if (operation == SYLE_GUEST_REAP) {
+            if (handle)
+                return -SYLE_GUEST_EINVAL;
+            return _guest_state == SYLE_GUEST_EMPTY ? 0 : dispose_locked();
+        }
+        if (!handle || handle != _handle || _guest_state == SYLE_GUEST_EMPTY)
+            return -SYLE_GUEST_ENOENT;
+        if (operation == SYLE_GUEST_STATUS)
+            return _guest_state;
+        if (operation == SYLE_GUEST_DESTROY)
+            return dispose_locked();
+        if (_guest_state == SYLE_GUEST_QUARANTINED) {
+            if (operation == SYLE_GUEST_STOP && _quarantine == quarantine_stage::stop_retry && !_vm.clock().failed())
+                return stop_locked();
+            return -SYLE_GUEST_EQUARANTINED;
+        }
+        if (operation == SYLE_GUEST_CONSOLE_SPACE) {
+            if (_guest_state != SYLE_GUEST_RUNNING)
+                return -SYLE_GUEST_ESTATE;
+            if (!_backend.console_space)
+                return -SYLE_GUEST_ENOTSUP;
+            int available = _backend.console_space(_backend_ctx);
+            return available > 16 ? -SYLE_GUEST_EBACKEND : available;
+        }
+        if (operation == SYLE_GUEST_CONSOLE_SEND)
+            return _backend.console_send
+                       ? _backend.console_send(_backend_ctx, static_cast<uint8_t>(argument))
+                       : -SYLE_GUEST_ENOTSUP;
+        if (operation == SYLE_GUEST_CONSOLE_RECV)
+            return _backend.console_recv ? _backend.console_recv(_backend_ctx) : -SYLE_GUEST_ENOTSUP;
+        if (operation == SYLE_GUEST_START || operation == SYLE_GUEST_STEP) {
+            if (operation == SYLE_GUEST_STEP
+                    ? _guest_state != SYLE_GUEST_RUNNING
+                    : (_guest_state != SYLE_GUEST_READY && _guest_state != SYLE_GUEST_STOPPED &&
+                       _guest_state != SYLE_GUEST_POWERED_OFF))
+                return -SYLE_GUEST_ESTATE;
+            if (operation == SYLE_GUEST_STEP && _vm.any_cpu_stopped())
+                return -SYLE_GUEST_ESTATE;
+            if (operation == SYLE_GUEST_START) {
+                const auto resume_rc = _vm.resume_for_start();
+                if (resume_rc == syle::vm::resume_status::busy)
+                    return -SYLE_GUEST_EBUSY;
+                if (resume_rc == syle::vm::resume_status::failed) {
+                    _vm.set_running(false);
+                    _guest_state = SYLE_GUEST_QUARANTINED;
+                    _quarantine = quarantine_stage::terminal;
+                    return -SYLE_GUEST_EQUARANTINED;
+                }
+            }
+            int result;
+            {
+                syle::detail::busy_scope execution_callback(_backend_active);
+                result = _backend.start(_backend_ctx);
+            }
+            if (result == SYLE_GUEST_POWERED_OFF) {
+                _vm.set_running(false);
+                _guest_state = SYLE_GUEST_POWERED_OFF;
+                return result;
+            }
+            if (result) {
+                _vm.set_running(false);
+                _guest_state = SYLE_GUEST_QUARANTINED;
+                _quarantine = quarantine_stage::terminal;
+                return -SYLE_GUEST_EBACKEND;
+            }
+            _guest_state = SYLE_GUEST_RUNNING;
+            _vm.set_running(true);
+            return 0;
+        }
+        if (_guest_state == SYLE_GUEST_STOPPED)
+            return 0;
+        if (_guest_state != SYLE_GUEST_RUNNING)
+            return -SYLE_GUEST_ESTATE;
+        return stop_locked();
+    }
+
+    int64_t mgr::call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
+        if (!owner || owner != _manager)
             return -SYLE_GUEST_EPERM;
         const bool reconfigures = operation == SYLE_GUEST_CREATE || operation == SYLE_GUEST_DESTROY ||
                                   operation == SYLE_GUEST_REAP || operation == SYLE_GUEST_STOP;
-        detail::aperture_edit edit(reconfigures ? &_vm._aperture_gate : nullptr);
-        if (!edit || _transitioning || _vm._state.busy)
+        auto edit = _vm.acquire_aperture_edit(reconfigures);
+        if (!edit || _transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
         if (_phase == HV_INSTANCE_DRAINING && operation != SYLE_GUEST_STOP)
             return -SYLE_GUEST_EQUARANTINED;
-        if (_phase != HV_INSTANCE_ENABLED && !(_phase == HV_INSTANCE_DRAINING && operation == SYLE_GUEST_STOP))
+        if (_phase != HV_INSTANCE_ENABLED &&
+            !(_phase == HV_INSTANCE_DRAINING && operation == SYLE_GUEST_STOP))
             return -SYLE_GUEST_ENOTSUP;
 
         {
-            // Serialize re-entrant management/operational calls across pre-drain and
-            // synchronous device-reap callbacks, without blocking register_service()
-            // inside backend.prepare() during _vm.call().
-            detail::busy_scope pre_busy(_transitioning);
+            // 在触发任何副作用前校验参数并串行执行预排空与设备回收；
+            // 随后释放 _transitioning 以便 backend.prepare() 内合法调用 register_service() / attach_memory()。
+            syle::detail::busy_scope pre_busy(_transitioning);
 
-            // Validate all parameters/preconditions before triggering any side-effecting
-            // stop or device-reap work, then enforce the shared device-ownership gate.
             if (operation == SYLE_GUEST_CREATE) {
-            if (!guest_control_create_arg_valid(handle, argument) ||
-                (this == slots[1] && (argument & SYLE_GUEST_CREATE_PROFILE_MASK) != SYLE_GUEST_BOOT_PROFILE) ||
-                (_admit_width && !_admit_width(_vm._state.context, argument >> SYLE_GUEST_CREATE_VCPU_SHIFT)))
-                return -SYLE_GUEST_EINVAL;
-            if (this == slots[1] && _vm._state.generation >= tertiary_base - 1)
-                return -SYLE_GUEST_EEXHAUSTED;
-            if (this == management_instance && _vm._state.generation >= secondary_base - 1)
-                return -SYLE_GUEST_EEXHAUSTED;
-            if (!_vm._state.configured)
-                return -SYLE_GUEST_ENOTSUP;
-            if (_vm._state.state != SYLE_GUEST_EMPTY)
-                return -SYLE_GUEST_EBUSY;
-            if (_vm._state.generation == INT64_MAX)
-                return -SYLE_GUEST_EEXHAUSTED;
-            if (!drain_devices_clear())
-                return -SYLE_GUEST_EQUARANTINED;
-        } else if (operation == SYLE_GUEST_REAP) {
-            if (handle || argument)
-                return -SYLE_GUEST_EINVAL;
-            if (!_vm._state.configured)
-                return -SYLE_GUEST_ENOTSUP;
-            if (_vm._state.state == SYLE_GUEST_RUNNING || _vm._state.state == SYLE_GUEST_QUARANTINED) {
-                const int64_t stop_rc = _vm.stop_for_drain();
-                if (stop_rc)
-                    return stop_rc;
-            }
-            if (!drain_devices_clear())
-                return -SYLE_GUEST_EQUARANTINED;
-        } else if (operation == SYLE_GUEST_DESTROY) {
-            if (argument)
-                return -SYLE_GUEST_EINVAL;
-            if (!_vm._state.configured)
-                return -SYLE_GUEST_ENOTSUP;
-            if (!handle || handle != _vm._state.handle || _vm._state.state == SYLE_GUEST_EMPTY)
-                return -SYLE_GUEST_ENOENT;
-            if (_vm._state.state == SYLE_GUEST_RUNNING || _vm._state.state == SYLE_GUEST_QUARANTINED) {
-                const int64_t stop_rc = _vm.stop_for_drain();
-                if (stop_rc)
-                    return stop_rc;
-            }
-            if (!drain_devices_clear())
-                return -SYLE_GUEST_EQUARANTINED;
+                if (!guest_control_create_arg_valid(handle, argument) ||
+                    (_slot_policy.boot_profile_only &&
+                     (argument & SYLE_GUEST_CREATE_PROFILE_MASK) != SYLE_GUEST_BOOT_PROFILE) ||
+                    (_admit_width && !_admit_width(_backend_ctx, argument >> SYLE_GUEST_CREATE_VCPU_SHIFT)))
+                    return -SYLE_GUEST_EINVAL;
+                if (_generation >= _slot_policy.generation_limit)
+                    return -SYLE_GUEST_EEXHAUSTED;
+                if (!_configured)
+                    return -SYLE_GUEST_ENOTSUP;
+                if (_guest_state != SYLE_GUEST_EMPTY)
+                    return -SYLE_GUEST_EBUSY;
+                if (_generation == static_cast<uint64_t>(INT64_MAX))
+                    return -SYLE_GUEST_EEXHAUSTED;
+                if (!drain_devices_clear())
+                    return -SYLE_GUEST_EQUARANTINED;
+            } else if (operation == SYLE_GUEST_REAP) {
+                if (handle || argument)
+                    return -SYLE_GUEST_EINVAL;
+                if (!_configured)
+                    return -SYLE_GUEST_ENOTSUP;
+                if (_guest_state == SYLE_GUEST_RUNNING || _guest_state == SYLE_GUEST_QUARANTINED) {
+                    const int64_t stop_rc = stop_for_drain_locked();
+                    if (stop_rc)
+                        return stop_rc;
+                }
+                if (!drain_devices_clear())
+                    return -SYLE_GUEST_EQUARANTINED;
+            } else if (operation == SYLE_GUEST_DESTROY) {
+                if (argument)
+                    return -SYLE_GUEST_EINVAL;
+                if (!_configured)
+                    return -SYLE_GUEST_ENOTSUP;
+                if (!handle || handle != _handle || _guest_state == SYLE_GUEST_EMPTY)
+                    return -SYLE_GUEST_ENOENT;
+                if (_guest_state == SYLE_GUEST_RUNNING || _guest_state == SYLE_GUEST_QUARANTINED) {
+                    const int64_t stop_rc = stop_for_drain_locked();
+                    if (stop_rc)
+                        return stop_rc;
+                }
+                if (!drain_devices_clear())
+                    return -SYLE_GUEST_EQUARANTINED;
             }
         }
-        return _vm.call(owner, operation, handle, argument);
+
+        syle::detail::busy_scope op_busy(_op_busy);
+        return dispatch_call_locked(operation, handle, argument);
     }
 
-    int64_t vmm::exit_manager() noexcept {
+    int64_t mgr::exit_manager() noexcept {
         if (_manager_closed)
             return -SYLE_GUEST_EPERM;
         int64_t result = shutdown();
@@ -230,11 +474,12 @@ namespace syle {
         return result;
     }
 
-    bool vmm::powered_off() const noexcept {
-        return _phase == HV_INSTANCE_ENABLED && _vm._state.state == SYLE_GUEST_POWERED_OFF;
+    bool mgr::powered_off() const noexcept {
+        return _phase == HV_INSTANCE_ENABLED && _guest_state == SYLE_GUEST_POWERED_OFF;
     }
 
-    bool vmm::register_service(const hv_instance_service *service, void *context, const void **hv_identity) noexcept {
+    bool mgr::register_service(const hv_instance_service *service, void *context,
+                               const void **hv_identity) noexcept {
         if (!hv_identity || _manager_closed || _transitioning ||
             (_phase != HV_INSTANCE_ENABLED && _phase != HV_INSTANCE_DISABLED))
             return false;
@@ -244,20 +489,16 @@ namespace syle {
         return true;
     }
 
-}  // namespace syle
-
-namespace syle {
-
-    vmm &management() noexcept {
+    mgr &management() noexcept {
         if (!management_instance) {
-            management_instance = ::new (management_storage) vmm(1);
+            management_instance = ::new (management_storage) mgr(1, kSlotPolicies[0]);
         }
         return *management_instance;
     }
 
     namespace {
         struct round_step {
-            vmm *machine{};
+            mgr *machine{};
             uint64_t handle{};
             uint64_t operation{};
             int64_t result{};
@@ -275,13 +516,12 @@ namespace syle {
             }
         };
 
-        // Only the BSP admits management commands. Workers may call round_step::run
-        // on different slots, but may never recursively admit another command.
+        // 仅 BSP 准入管理命令；工作核可在不同槽位执行 round_step::run，但不得递归准入命令。
         struct management_group {
             enum class phase : uint8_t { disabled, enabled, draining, closing } state{};
             bool busy{};
             unsigned registered{};
-            vmm *preparing{};
+            mgr *preparing{};
             pool_executor execute{};
             void *arguments[capacity]{};
             round_executor legacy{};
@@ -329,8 +569,7 @@ namespace syle {
                 return management().exit_manager();
             }
 
-            // An executor failure can leave a worker in flight. Do not inspect
-            // or reuse any receipt until the next guard confirms retirement.
+            // 执行器失败可能遗留在途工作核，需等待下一次 guard 确认排空后再检查回执。
             int64_t dispatch(unsigned mask) noexcept {
                 if (execute) {
                     for (unsigned i = 0; i < capacity; ++i)
@@ -437,28 +676,33 @@ namespace syle {
                 if (acquired) __atomic_store_n(&group.busy, false, __ATOMIC_RELEASE);
             }
         };
-    }
+    }  // namespace
 
-    static vmm *register_extra(unsigned index, const guest_backend &backend, void *context,
-                               const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+    static mgr *register_extra(unsigned index, const guest_backend &backend, void *context,
+                               const hv_instance_resources &resources, void *resource_context,
+                               width_admission admit) noexcept {
         management_guard guard;
-        if (!guard.ready || group.registered != index || group.execute || group.legacy ||
-            group.state != management_group::phase::disabled)
+        if (!guard.ready || index == 0 || index >= capacity || group.registered != index || group.execute ||
+            group.legacy || group.state != management_group::phase::disabled)
             return nullptr;
         auto &slot = slots[index];
-        if (!slot) slot = ::new (extra_storage[index - 1]) vmm(1);
-        if (!slot->initialize(1, &backend, context, &resources, resource_context, admit)) return nullptr;
+        if (!slot)
+            slot = ::new (extra_storage[index - 1]) mgr(1, kSlotPolicies[index]);
+        if (!slot->initialize(1, &backend, context, &resources, resource_context, admit))
+            return nullptr;
         ++group.registered;
         return slot;
     }
 
-    vmm *register_secondary(const guest_backend &backend, void *context,
-                            const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+    mgr *register_secondary(const guest_backend &backend, void *context,
+                            const hv_instance_resources &resources, void *resource_context,
+                            width_admission admit) noexcept {
         return register_extra(1, backend, context, resources, resource_context, admit);
     }
 
-    vmm *register_tertiary(const guest_backend &backend, void *context,
-                           const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+    mgr *register_tertiary(const guest_backend &backend, void *context,
+                           const hv_instance_resources &resources, void *resource_context,
+                           width_admission admit) noexcept {
         return register_extra(2, backend, context, resources, resource_context, admit);
     }
 
@@ -468,7 +712,8 @@ namespace syle {
         if (!guard.ready || !group.registered || group.execute || group.legacy ||
             group.state == management_group::phase::draining || group.state == management_group::phase::closing)
             return false;
-        if (legacy && group.registered != 2) return false;
+        if (legacy && group.registered != 2)
+            return false;
         group.execute = pool;
         group.legacy = legacy;
         group.context = context;
@@ -488,23 +733,26 @@ namespace syle {
                                  const hv_instance_resources *resources, void *resource_context,
                                  width_admission admit = nullptr) noexcept {
         management_guard guard;
-        if (!guard.ready || group.state != management_group::phase::disabled || group.registered) return false;
-        if (!management().initialize(1, backend, context, resources, resource_context, admit)) return false;
+        if (!guard.ready || group.state != management_group::phase::disabled || group.registered)
+            return false;
+        if (!management().initialize(1, backend, context, resources, resource_context, admit))
+            return false;
         slots[0] = management_instance;
         group.registered = 1;
         return true;
     }
 
-    vmm *register_machine(const guest_backend &backend, void *context,
-                          const hv_instance_resources &resources, void *resource_context, width_admission admit) noexcept {
+    mgr *register_machine(const guest_backend &backend, void *context,
+                          const hv_instance_resources &resources, void *resource_context,
+                          width_admission admit) noexcept {
         return register_primary(&backend, context, &resources, resource_context, admit) ? &management() : nullptr;
     }
 
-}  // namespace syle
+}  // namespace vmm
 
 extern "C" bool hv_management_register(const guest_backend *backend, void *context,
                                        const hv_instance_resources *resources, void *resource_context) {
-    return syle::register_primary(backend, context, resources, resource_context);
+    return vmm::register_primary(backend, context, resources, resource_context);
 }
 
 extern "C" bool hv_management_bind(const guest_backend *backend, void *context) {
@@ -513,36 +761,38 @@ extern "C" bool hv_management_bind(const guest_backend *backend, void *context) 
 
 extern "C" bool hv_management_register_service(const hv_instance_service *service, void *context,
                                                const void **hv_identity) {
-    if (syle::group.preparing)
-        return syle::group.preparing->register_service(service, context, hv_identity);
-    syle::management_guard guard;
-    if (!guard.ready || syle::group.state == syle::management_group::phase::draining ||
-        syle::group.state == syle::management_group::phase::closing) return false;
-    return syle::management().register_service(service, context, hv_identity);
+    if (vmm::group.preparing)
+        return vmm::group.preparing->register_service(service, context, hv_identity);
+    vmm::management_guard guard;
+    if (!guard.ready || vmm::group.state == vmm::management_group::phase::draining ||
+        vmm::group.state == vmm::management_group::phase::closing)
+        return false;
+    return vmm::management().register_service(service, context, hv_identity);
 }
 
 extern "C" int64_t hv_enable(void) {
-    syle::management_guard guard;
-    return guard.ready ? syle::group.enable() : -SYLE_GUEST_EBUSY;
+    vmm::management_guard guard;
+    return guard.ready ? vmm::group.enable() : -SYLE_GUEST_EBUSY;
 }
 
 extern "C" int64_t hv_disable(void) {
-    syle::management_guard guard;
-    return guard.ready ? syle::group.disable() : -SYLE_GUEST_EBUSY;
+    vmm::management_guard guard;
+    return guard.ready ? vmm::group.disable() : -SYLE_GUEST_EBUSY;
 }
 
 extern "C" int64_t hv_management_call(uint64_t operation, uint64_t handle, uint64_t argument) {
-    syle::management_guard guard;
-    return guard.ready ? syle::group.call(operation, handle, argument) : -SYLE_GUEST_EBUSY;
+    vmm::management_guard guard;
+    return guard.ready ? vmm::group.call(operation, handle, argument) : -SYLE_GUEST_EBUSY;
 }
 
 extern "C" int64_t hv_management_exit(void) {
-    syle::management_guard guard;
-    return guard.ready ? syle::group.exit() : -SYLE_GUEST_EBUSY;
+    vmm::management_guard guard;
+    return guard.ready ? vmm::group.exit() : -SYLE_GUEST_EBUSY;
 }
 
 extern "C" bool hv_management_powered_off(void) {
-    syle::management_guard guard;
-    if (!guard.ready || syle::group.state != syle::management_group::phase::enabled) return false;
-    return syle::management().powered_off();
+    vmm::management_guard guard;
+    if (!guard.ready || vmm::group.state != vmm::management_group::phase::enabled)
+        return false;
+    return vmm::management().powered_off();
 }

@@ -39,7 +39,8 @@ namespace {
 
             ~vmm_box() noexcept {
                 if (ptr) {
-                    ptr->~vmm();
+                    using vmm_t = syle::vmm;
+                    ptr->~vmm_t();
                     ptr = nullptr;
                 }
                 if (slot < 2u) {
@@ -437,7 +438,7 @@ int main() {
         mock_dev_backend vdb{};
         assert(root.mem().bind_backend(kMemOps, &vmb));
         assert(root.dev().bind_backend(kDevOps, &vdb));
-        const syle::dev_desc vdev = {0x0200u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc vdev = {0x0200u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().reg(&vdev, 1));
 
         syle::mem_grant vg{};
@@ -476,7 +477,7 @@ int main() {
         mock_dev_backend db3{};
         db3.assign_irqs = 0u;
         assert(dm3.bind_backend(kDevOps, &db3));
-        const syle::dev_desc zero_dev = {0x0000u, 0, 0x060000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc zero_dev = {0x0000u, 0, 0x060000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(dm3.reg(&zero_dev, 1));
 
         syle::hv arch3{};
@@ -561,7 +562,7 @@ int main() {
         mock_dev_backend vdb{};
         assert(root.mem().bind_backend(kMemOps, &vmb));
         assert(root.dev().bind_backend(kDevOps, &vdb));
-        const syle::dev_desc vdev = {0x0300u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc vdev = {0x0300u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().reg(&vdev, 1));
 
         // 8a. CREATE blocked while a stale device is still retained on an EMPTY VM slot.
@@ -634,7 +635,7 @@ int main() {
         assert(root.enable() == 0);
         mock_dev_backend vdb{};
         assert(root.dev().bind_backend(kDevOps, &vdb));
-        const syle::dev_desc vdev = {0x0400u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc vdev = {0x0400u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().reg(&vdev, 1));
 
         syle::pt_grant stale{};
@@ -666,7 +667,7 @@ int main() {
         assert(root.enable() == 0);
         stop_gated_dev_backend sdb{&gb};
         assert(root.dev().bind_backend(kStopGatedDevOps, &sdb));
-        const syle::dev_desc vdev = {0x0500u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc vdev = {0x0500u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().reg(&vdev, 1));
 
         const int64_t h1 = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
@@ -720,7 +721,7 @@ int main() {
         assert(root.enable() == 0);
         mock_dev_backend vdb{};
         assert(root.dev().bind_backend(kDevOps, &vdb));
-        const syle::dev_desc vdev = {0x0600u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc vdev = {0x0600u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().reg(&vdev, 1));
 
         const int64_t h1 = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
@@ -781,7 +782,7 @@ int main() {
         assert(root.initialize(1, &kRetryStopBackend, &rsb, nullptr, nullptr));
         assert(root.enable() == 0);
         assert(root.dev().bind_backend(kDevOps, &vdb));
-        const syle::dev_desc vdev = {0x0700u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc vdev = {0x0700u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().reg(&vdev, 1));
 
         const int64_t h = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
@@ -863,7 +864,7 @@ int main() {
                 return syle::free_rc::ok;
             },
         };
-        const syle::dev_desc desc{0x0800u, 0, 0x020000u, syle::dev_desc::kFlagMsi};
+        const syle::dev_desc desc{0x0800u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(root.dev().bind_backend(dev_ops, &rd));
         assert(root.dev().reg(&desc, 1));
         syle::pt_grant grant{};
@@ -1033,7 +1034,7 @@ int main() {
         syle::devmgr dm7;
         mock_dev_backend db7{};
         assert(dm7.bind_backend(kDevOps, &db7));
-        const syle::dev_desc desc7{0x0900u, 0, 0x020000u, syle::dev_desc::kFlagDma};
+        const syle::dev_desc desc7{0x0900u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
         assert(dm7.reg(&desc7, 1));
         syle::hv arch7{};
         syle::vm guest7{};

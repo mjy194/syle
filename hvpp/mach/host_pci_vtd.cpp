@@ -615,8 +615,11 @@ namespace syle::mach::detail_rt {
                 (!has_boot_ctrl && ((cls >> 16) == 0x01u));
             cand.has_msi_or_msix = has_msi_or_msix;
             cand.dma_supported = krnl::mem::dma::supported({0u, dev, 0u});
-            const auto owner = devmgr::classify_device(
-                cand, g_rt.pt_candidate_count, devmgr::kMaxGuestSlots, g_rt.pt_candidate_count, kPtMaxHostVecs);
+            const bool host_reserved = krnl::dev::pci::host_resv({0u, 0u, dev, 0u});
+            const auto owner = host_reserved
+                                   ? devmgr::pci_owner::host_platform
+                                   : devmgr::classify_device(cand, g_rt.pt_candidate_count, devmgr::kMaxGuestSlots,
+                                                             g_rt.pt_candidate_count, kPtMaxHostVecs);
             dev_desc d{};
             d.bdf = bdf;
             d.hdr_type = hdr;

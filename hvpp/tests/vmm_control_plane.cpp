@@ -1,0 +1,565 @@
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits.h>
+
+#include "../vmm/admit.hpp"
+#include "../vmm/mgr.hpp"
+#include "../vmm/quota.hpp"
+#include "../vmm/sched.hpp"
+
+// 验证静态零初始化 .bss 约束（constinit，无静态构造函数）。
+constinit vmm::quota g_constinit_quota{};
+constinit vmm::admit g_constinit_admit{};
+
+namespace {
+
+    // 验证 syle::vm 已剥离控制面 call()/owner_exit() 接口。
+    template <class T>
+    concept has_vm_call = requires(T &v) {
+        v.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+    };
+    template <class T>
+    concept has_vm_owner_exit = requires(T &v) {
+        v.owner_exit(1u);
+    };
+    static_assert(!has_vm_call<syle::vm>, "vm 不得再持有公开控制面 call() 状态机");
+    static_assert(!has_vm_owner_exit<syle::vm>, "vm 不得再持有 owner_exit() 控制面接口");
+
+    // ---------------- 1. vmm::sched 测试 ----------------
+    void test_sched() {
+        using vmm::sched;
+        // 编译期纯策略验证：无锁、无 IPI、无全局可变状态。
+        constexpr unsigned single[]{4, 0, 0};
+        constexpr auto p_single = sched::schedule_runtime(8, single, 1u, 0u, 0u);
+        static_assert(p_single.count == 1u && p_single.wave[0] == 1u);
+        static_assert(sched::valid_plan(p_single, 8, single, 1u));
+
+        // 非法边界拒绝：0 宿主核、宽度超限、空掩码、掩码越界、非连续槽位、非零固定基址。
+        constexpr unsigned bad_w[]{129, 0, 0};
+        constexpr unsigned gap_w[]{1, 0, 1};
+        constexpr unsigned bad_pin[]{1, 0, 0};
+        static_assert(sched::schedule_runtime(0, single, 1u, 0u, 0u).count == 0u);
+        static_assert(sched::schedule_runtime(4, bad_w, 1u, 0u, 0u).count == 0u);
+        static_assert(sched::schedule_runtime(4, gap_w, 1u, 0u, 0u).count == 0u);
+        static_assert(sched::schedule_runtime(4, single, 0u, 0u, 0u).count == 0u);
+        static_assert(sched::schedule_runtime(4, single, 3u, 0u, 0u).count == 0u);
+        static_assert(sched::schedule_runtime(4, single, 1u, 0u, 0u, bad_pin).count == 0u);
+
+        // 多 VM 波次排程与轮转公平性验证。
+        const unsigned w_multi[]{2, 2, 2};
+        const auto p0 = sched::schedule(4, w_multi, 0b111u, 0b001u, 0u);
+        const auto p1 = sched::schedule(4, w_multi, 0b111u, 0b001u, 1u);
+        assert(p0.count == 2u && p1.count == 2u);
+        assert(sched::valid_plan(p0, 4, w_multi, 0b111u));
+        assert(sched::valid_plan(p1, 4, w_multi, 0b111u));
+        // 轮转只交换波次顺序，不抖动 VM 亲和基址。
+        assert(p0.wave[0] == p1.wave[1] && p0.wave[1] == p1.wave[0]);
+        for (unsigned i = 0; i < sched::slots; ++i)
+            assert(p0.base[i] == p1.base[i] && p0.cores[i] == p1.cores[i]);
+
+        // 固定 home 核保护：槽位 0 扩容不得迁移固定槽位 2 的物理核。
+        const unsigned resized[]{3, 1, 1};
+        const unsigned homes[]{0, 1, 2};
+        const auto pinned = sched::schedule(4, resized, 0b111u, 0b100u, 0u, homes);
+        assert(pinned.count == 2u && pinned.base[2] == 2u && pinned.cores[2] == (1u << 2));
+        assert(sched::valid_plan(pinned, 4, resized, 0b111u));
+
+        // 越界 pinned_base 与非法宽度拒绝。
+        const unsigned bad_homes[]{0, 1, 4};
+        assert(sched::schedule(4, resized, 0b111u, 0b100u, 0u, bad_homes).count == 0u);
+        const unsigned too_wide[]{3, 2, 1};
+        assert(sched::schedule(2, too_wide, 0b111u, 0u, 0u).count == 0u);
+        assert(sched::schedule(5, w_multi, 0b111u, 0u, 0u).count == 0u);
+    }
+
+    // ---------------- 2. vmm::quota 测试 ----------------
+    struct fake_mem_backend {
+        uint64_t next_hpa{UINT64_C(0x10000000)};
+        uint64_t force_oversize{};
+        bool fail_alloc{};
+        vmm::free_rc free_mode{vmm::free_rc::ok};
+        unsigned alloc_calls{};
+        unsigned free_calls{};
+    };
+
+    bool fake_mem_alloc(void *raw, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
+        auto &b = *static_cast<fake_mem_backend *>(raw);
+        ++b.alloc_calls;
+        if (b.fail_alloc)
+            return false;
+        const uint64_t actual = b.force_oversize ? b.force_oversize : sz;
+        out = {b.next_hpa, actual, nullptr};
+        b.next_hpa += actual;
+        return true;
+    }
+
+    vmm::free_rc fake_mem_try_free(void *raw, const syle::hv_phys_ext &) noexcept {
+        auto &b = *static_cast<fake_mem_backend *>(raw);
+        ++b.free_calls;
+        return b.free_mode;
+    }
+
+    void test_quota() {
+        fake_mem_backend backend{};
+        vmm::quota q{};
+        constexpr vmm::mem_backend_ops ops{fake_mem_alloc, fake_mem_try_free};
+
+        // 未绑定后端拒绝分配。
+        vmm::mem_grant g1{};
+        assert(!q.alloc(1u, 4096u, 0u, g1));
+        assert(q.bind_backend(ops, &backend));
+
+        // 全局预算与单 VM 预算配额控制。
+        assert(!q.set_global_budget(123u));        // 非页对齐拒绝
+        assert(q.set_global_budget(5u * 4096u));   // 全局上限 20 KiB
+        assert(!q.set_vm_budget(0u, 4096u));       // vm_id == 0 拒绝
+        assert(!q.set_vm_budget(1u, 100u));        // 非页对齐拒绝
+        assert(q.set_vm_budget(1u, 3u * 4096u));   // VM 1 上限 12 KiB
+        assert(q.global_budget() == 5u * 4096u);
+        assert(q.vm_budget_limit(1u) == 3u * 4096u);
+        assert(q.can_allocate(1u, 3u * 4096u));
+        assert(!q.can_allocate(1u, 4u * 4096u));   // 超出 VM 1 配额
+
+        assert(q.alloc(1u, 2u * 4096u, 0u, g1));
+        assert(q.active_bytes(1u) == 2u * 4096u && q.used_bytes(0u) == 2u * 4096u);
+
+        // 预算下调不可低于当前已用量。
+        assert(!q.set_vm_budget(1u, 4096u));
+        assert(!q.set_global_budget(4096u));
+
+        // VM 1 再申请 2 页超单 VM 配额被拒绝（不触发后端分配）。
+        vmm::mem_grant g_reject{};
+        const unsigned calls_before = backend.alloc_calls;
+        assert(!q.alloc(1u, 2u * 4096u, 0u, g_reject));
+        assert(backend.alloc_calls == calls_before);
+
+        // VM 2 申请 3 页恰好占满全局 5 页配额；再申请 1 页被全局配额拒绝。
+        vmm::mem_grant g2{};
+        assert(q.alloc(2u, 3u * 4096u, 0u, g2));
+        assert(q.used_bytes(0u) == 5u * 4096u);
+        assert(!q.alloc(2u, 4096u, 0u, g_reject));
+
+        // 跨 VM 共享窗口授权与权限收敛校验。
+        (void)q.policy(1u);
+        const uint64_t ep1 = q.open_space(1u);
+        const uint64_t ep2 = q.open_space(2u);
+        assert(ep1 != 0u && ep2 != 0u);
+        assert(q.open_space(1u) == 0u);                              // 同一属主不可重复绑定空间
+        assert(q.authorize(1u, g1, 0x20000u, 3u, 6u));               // RW, WB
+        assert(!q.authorize(1u, g1, 0x20000u, 3u, 6u));              // 不可重复授主窗口
+        assert(!q.share(1u, g1, 1u, 0x40000u, 1u));                  // 不可共享给自己
+        assert(!q.share(1u, g1, 2u, 0x40000u, 7u));                  // 共享不可扩权（RW -> RWX 拒绝）
+        assert(q.share(1u, g1, 2u, 0x40000u, 1u));                   // 共享允许收敛权限（RO）
+        assert(q.window_allows(ep1, 0x20000u, g1.ext.hpa, 4096u, 3u, 6u));
+        assert(q.window_allows(ep2, 0x40000u, g1.ext.hpa, 4096u, 1u, 6u));
+        assert(!q.window_allows(ep2, 0x40000u, g1.ext.hpa, 4096u, 2u, 6u));
+
+        // 仍有授权窗口引用时拒绝释放 grant。
+        assert(!q.try_free(1u, g1));
+        q.close_space(ep2);
+        assert(!q.try_free(1u, g1));  // 属主窗口仍在
+        q.close_space(ep1);
+
+        // 销毁隔离账本：retry -> quarantine_pending（仍占用配额）-> reap 释放后恢复配额。
+        backend.free_mode = vmm::free_rc::retry;
+        assert(!q.try_free(1u, g1));
+        assert(q.has_retained(1u));
+        assert(q.stats(1u).pending == 1u && q.stats(1u).locked == 0u);
+        assert(q.retained_bytes(1u) == 2u * 4096u && q.used_bytes(0u) == 5u * 4096u);
+        // 隔离内存未回收前仍受全局配额限制，防止 OOM 绕过。
+        assert(!q.can_allocate(1u, 4096u));
+        assert(!q.reap(1u));
+        backend.free_mode = vmm::free_rc::ok;
+        assert(q.reap(1u));
+        assert(!q.has_retained(1u) && q.retained_bytes(1u) == 0u);
+        assert(q.can_allocate(1u, 2u * 4096u));
+
+        // 后端返回超额区间时 fail-closed 回滚，若回滚失败则进入隔离账本。
+        backend.force_oversize = 4u * 4096u;
+        backend.free_mode = vmm::free_rc::ok;
+        assert(!q.alloc(1u, 4096u, 0u, g_reject));
+        assert(!q.has_retained(1u));
+        backend.free_mode = vmm::free_rc::locked;
+        assert(!q.alloc(1u, 4096u, 0u, g_reject));
+        assert(q.has_retained(1u) && q.stats(1u).locked == 1u && q.stats(1u).locked_bytes == 4u * 4096u);
+        assert(!q.reap(1u));  // locked 隔离账目不可被 reap 清除
+        backend.force_oversize = 0u;
+
+        // 清理 VM 2 的 grant。
+        backend.free_mode = vmm::free_rc::ok;
+        assert(q.try_free(2u, g2));
+        assert(q.active_count(2u) == 0u);
+    }
+
+    // ---------------- 3. vmm::admit 测试 ----------------
+    struct fake_dev_backend {
+        bool fail_assign{};
+        vmm::free_rc revoke_mode{vmm::free_rc::ok};
+        uint16_t irqs{2u};
+        unsigned assign_calls{};
+        unsigned revoke_calls{};
+    };
+
+    bool fake_dev_assign(void *raw, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
+        auto &b = *static_cast<fake_dev_backend *>(raw);
+        ++b.assign_calls;
+        if (b.fail_assign)
+            return false;
+        irqs_out = b.irqs;
+        return true;
+    }
+
+    vmm::free_rc fake_dev_try_revoke(void *raw, uint16_t, uint8_t) noexcept {
+        auto &b = *static_cast<fake_dev_backend *>(raw);
+        ++b.revoke_calls;
+        return b.revoke_mode;
+    }
+
+    bool fake_host_resv_probe(krnl::dev::pci::bdf loc) noexcept {
+        return loc.bus == 0u && loc.dev == 9u && loc.fn == 0u;
+    }
+
+    void test_admit() {
+        using vmm::admit;
+
+        // 分类策略：对接 krnl::dev::pci::desc 与 host_resv 探针。
+        krnl::dev::pci::desc nvme{};
+        nvme.loc = {0u, 0u, 4u, 0u};
+        nvme.cls = 0x010802u;
+        nvme.hdr = 0u;
+        nvme.has_msix = true;
+        nvme.dma_ok = true;
+        nvme.host_resv = false;
+        assert(admit::classify_krnl_device(nvme, false, 0u, 16u, 0u, 48u, fake_host_resv_probe) ==
+               admit::pci_owner::guest);
+        assert(admit::classify_krnl_device(nvme, true, 0u, 16u, 0u, 48u, fake_host_resv_probe) ==
+               admit::pci_owner::host_storage);
+
+        // d.host_resv 标记直接过滤为 host_platform。
+        krnl::dev::pci::desc rmrr_dev = nvme;
+        rmrr_dev.host_resv = true;
+        assert(admit::classify_krnl_device(rmrr_dev, false, 0u, 16u, 0u, 48u) == admit::pci_owner::host_platform);
+
+        // host_resv_probe（模拟 krnl::dev::pci::host_resv）命中的设备同样过滤。
+        krnl::dev::pci::desc probed_resv = nvme;
+        probed_resv.loc = {0u, 0u, 9u, 0u};
+        assert(admit::classify_krnl_device(probed_resv, false, 0u, 16u, 0u, 48u, fake_host_resv_probe) ==
+               admit::pci_owner::host_platform);
+
+        // 无 MSI / 无 DMA / 显示 / 桥接 / 容量上限拒绝。
+        auto no_msi = nvme;
+        no_msi.has_msix = false;
+        assert(admit::classify_krnl_device(no_msi, false, 0u, 16u, 0u, 48u) == admit::pci_owner::no_msi);
+        auto no_dma = nvme;
+        no_dma.dma_ok = false;
+        assert(admit::classify_krnl_device(no_dma, false, 0u, 16u, 0u, 48u) == admit::pci_owner::no_dma);
+        assert(admit::classify_krnl_device(nvme, false, 16u, 16u, 0u, 48u) == admit::pci_owner::capacity);
+        assert(admit::classify_krnl_device(nvme, false, 0u, 16u, 48u, 48u) == admit::pci_owner::irq_capacity);
+
+        // 通过 reg_from_krnl 批量注册并验证：宿主机保留、启动控制器、无 MSI、无 DMA、显示设备、桥设备、
+        // 非 Type-0 头、平台保留设备及容量/中断超限均被自动拒绝直通。
+        admit dm{};
+        fake_dev_backend backend{};
+        assert(dm.bind_backend({fake_dev_assign, fake_dev_try_revoke}, &backend));
+
+        krnl::dev::pci::desc inv[10]{};
+        inv[0] = nvme;                         // 可直通 NVMe (00:04.0)
+        inv[1] = probed_resv;                  // host_resv_probe 命中 (00:09.0)
+        inv[2] = nvme;
+        inv[2].loc = {0u, 0u, 5u, 0u};         // 启动盘控制器 (00:05.0)
+        inv[3] = nvme;
+        inv[3].loc = {0u, 0u, 6u, 0u};         // 无 MSI/MSI-X (00:06.0)
+        inv[3].has_msi = false;
+        inv[3].has_msix = false;
+        inv[4] = nvme;
+        inv[4].loc = {0u, 0u, 7u, 0u};         // 无 DMA 隔离能力 (00:07.0)
+        inv[4].dma_ok = false;
+        inv[5] = nvme;
+        inv[5].loc = {0u, 0u, 8u, 0u};         // 显示设备 0x03 (00:08.0)
+        inv[5].cls = 0x030000u;
+        inv[6] = nvme;
+        inv[6].loc = {0u, 0u, 10u, 0u};        // 桥设备 0x06 (00:0a.0)
+        inv[6].cls = 0x060400u;
+        inv[7] = nvme;
+        inv[7].loc = {0u, 0u, 11u, 0u};        // 非 Type-0 头 (00:0b.0)
+        inv[7].hdr = 1u;
+        inv[8] = nvme;
+        inv[8].loc = {0u, 0u, 12u, 0u};        // 平台设备 0x08 (00:0c.0)
+        inv[8].cls = 0x080000u;
+        inv[9] = nvme;
+        inv[9].loc = {0u, 0u, 13u, 0u};        // 正常可直通设备，但受 max_devs=1 容量上限拦截 (00:0d.0)
+
+        assert(dm.reg_from_krnl(inv, 10u, true, {0u, 0u, 5u, 0u}, fake_host_resv_probe, 1u, 48u));
+        assert(dm.registered_count() == 10u);
+
+        // 重复 BDF 注册必须原子拒绝。
+        assert(!dm.reg_from_krnl(&inv[0], 1u, false, {}));
+        assert(dm.registered_count() == 10u);
+
+        // 仅 inv[0] 允许直通；其余 9 项均必须被 can_assign() 与 assign() 拒绝，且不触发后端回调。
+        assert(dm.can_assign(1u, inv[0].loc.packed()));
+        vmm::pt_grant grant{};
+        for (unsigned i = 1u; i < 10u; ++i) {
+            assert(!dm.can_assign(1u, inv[i].loc.packed()));
+            assert(!dm.assign(1u, inv[i].loc.packed(), grant));
+        }
+        assert(backend.assign_calls == 0u);
+
+        // 直接通过 reg() 传入缺少 kFlagMsi 或缺少 kFlagDma 的 dev_desc，同样必须被 can_assign()/assign() 强校验拒绝。
+        const vmm::dev_desc direct_bad[3]{
+            {0x0200u, 0u, 0x020000u, vmm::dev_desc::kFlagDma},  // 缺 kFlagMsi
+            {0x0201u, 0u, 0x020000u, vmm::dev_desc::kFlagMsi},  // 缺 kFlagDma
+            {0x0202u, 0u, 0x020000u, 0u},                       // 两者均缺
+        };
+        assert(dm.reg(direct_bad, 3u));
+        for (const auto &bad : direct_bad) {
+            assert(!dm.can_assign(1u, bad.bdf));
+            assert(!dm.assign(1u, bad.bdf, grant));
+        }
+        assert(backend.assign_calls == 0u);
+
+        assert(dm.assign(1u, inv[0].loc.packed(), grant));
+        assert(grant.bdf == inv[0].loc.packed() && grant.irqs == 2u);
+
+        // 中断配额超限校验（max_irqs=0 时即使满足 MSI/DMA 也被 reg_from_krnl 拒绝直通）。
+        {
+            admit dm_irq{};
+            fake_dev_backend irq_backend{};
+            assert(dm_irq.bind_backend({fake_dev_assign, fake_dev_try_revoke}, &irq_backend));
+            assert(dm_irq.reg_from_krnl(&nvme, 1u, false, {}, nullptr, admit::kMaxGuestSlots, 0u));
+            vmm::pt_grant g{};
+            assert(!dm_irq.can_assign(1u, nvme.loc.packed()));
+            assert(!dm_irq.assign(1u, nvme.loc.packed(), g));
+            assert(irq_backend.assign_calls == 0u);
+        }
+
+        uint64_t owner = 0u;
+        assert(dm.has_owner(inv[0].loc.packed(), owner) && owner == 1u);
+        assert(!dm.assign(2u, inv[0].loc.packed(), grant));  // 已分配设备禁止重复授予其他 VM
+
+        // 吊销隔离与 reap 恢复流程。
+        backend.revoke_mode = vmm::free_rc::retry;
+        assert(!dm.try_revoke(1u, grant));
+        assert(dm.has_retained(1u) && dm.stats(1u).pending == 1u);
+        assert(!dm.can_assign(2u, inv[0].loc.packed()));
+        assert(!dm.reap(1u));
+        backend.revoke_mode = vmm::free_rc::ok;
+        assert(dm.reap(1u));
+        assert(!dm.has_retained(1u) && dm.assigned_count(0u) == 0u);
+        assert(!dm.has_owner(inv[0].loc.packed(), owner));
+
+        // 再次分配后模拟 locked 永久隔离。
+        assert(dm.assign(2u, inv[0].loc.packed(), grant));
+        backend.revoke_mode = vmm::free_rc::locked;
+        assert(!dm.try_revoke(2u, grant));
+        assert(dm.stats(2u).locked == 1u && !dm.reap(2u));
+        assert(dm.has_retained(2u));
+    }
+
+    // ---------------- 4. vmm::mgr 状态机与控制面测试 ----------------
+    struct fake_vm_backend {
+        vmm::mgr *owner{};
+        int fail_prepare{};
+        int fail_start{};
+        int fail_stop{};
+        int fail_release{};
+        bool reenter_on_prepare{};
+        int64_t reenter_rc{};
+        unsigned prepares{};
+        unsigned starts{};
+        unsigned stops{};
+        unsigned releases{};
+        int console_rx{-SYLE_GUEST_EBUSY};
+        int console_avail{8};
+    };
+
+    int fb_prepare(void *raw, uint64_t) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        ++b.prepares;
+        if (b.reenter_on_prepare && b.owner)
+            b.reenter_rc = b.owner->call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        return b.fail_prepare;
+    }
+
+    int fb_start(void *raw) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        ++b.starts;
+        return b.fail_start;
+    }
+
+    int fb_stop(void *raw) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        ++b.stops;
+        return b.fail_stop;
+    }
+
+    int fb_release(void *raw) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        ++b.releases;
+        return b.fail_release;
+    }
+
+    int fb_console_send(void *raw, uint8_t byte) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        if (b.console_rx >= 0)
+            return -SYLE_GUEST_EBUSY;
+        b.console_rx = byte;
+        return 0;
+    }
+
+    int fb_console_recv(void *raw) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        if (b.console_rx < 0)
+            return -SYLE_GUEST_EBUSY;
+        const int v = b.console_rx;
+        b.console_rx = -SYLE_GUEST_EBUSY;
+        return v;
+    }
+
+    int fb_console_space(void *raw) {
+        auto &b = *static_cast<fake_vm_backend *>(raw);
+        return b.console_avail;
+    }
+
+    constexpr guest_backend kFakeBackend{
+        fb_prepare,
+        fb_start,
+        fb_stop,
+        fb_release,
+        fb_console_send,
+        fb_console_recv,
+        fb_console_space,
+    };
+
+    void test_mgr_state_machine() {
+        fake_vm_backend b{};
+        // 使用显式 slot_policy（不依赖全局单例地址推断）测试代际上限与 boot_profile_only。
+        const vmm::slot_policy policy{100u, 102u, true};
+        vmm::mgr m(1u, policy);
+        b.owner = &m;
+
+        // 未初始化时拒绝 enable。
+        assert(m.phase() == HV_INSTANCE_EMPTY && m.state() == SYLE_GUEST_EMPTY);
+        assert(m.enable() == -SYLE_GUEST_ENOTSUP);
+
+        assert(m.initialize(1u, &kFakeBackend, &b, nullptr, nullptr));
+        assert(m.phase() == HV_INSTANCE_DISABLED);
+        // 未 enable 时拒绝 CREATE。
+        assert(m.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_ENOTSUP);
+        assert(m.enable() == 0 && m.phase() == HV_INSTANCE_ENABLED);
+
+        // 非法 owner、非法 profile（受 boot_profile_only 约束）、重入保护校验。
+        assert(m.call(0u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EPERM);
+        assert(m.call(2u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EPERM);
+        assert(m.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_NESTED_BOOT_PROFILE) == -SYLE_GUEST_EINVAL);
+
+        // 完整公开生命周期状态机：EMPTY -> READY -> RUNNING -> STOPPED -> RUNNING -> POWERED_OFF -> RUNNING -> EMPTY。
+        b.reenter_on_prepare = true;
+        const int64_t h1 = m.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h1 == 101 && b.reenter_rc == -SYLE_GUEST_EBUSY);
+        b.reenter_on_prepare = false;
+        assert(m.state() == SYLE_GUEST_READY && m.handle() == 101u);
+
+        // 非法状态转换校验。
+        assert(m.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EBUSY);
+        assert(m.call(1u, SYLE_GUEST_STEP, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_ESTATE);
+        assert(m.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_ESTATE);
+        assert(m.call(1u, SYLE_GUEST_CONSOLE_SPACE, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_ESTATE);
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1 + 1), 0u) == -SYLE_GUEST_ENOENT);
+
+        // READY -> RUNNING。
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.state() == SYLE_GUEST_RUNNING && m.guest_vm().running());
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_ESTATE);
+        assert(m.call(1u, SYLE_GUEST_STEP, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.call(1u, SYLE_GUEST_CONSOLE_SPACE, static_cast<uint64_t>(h1), 0u) == 8);
+        assert(m.call(1u, SYLE_GUEST_CONSOLE_SEND, static_cast<uint64_t>(h1), 0x41u) == 0);
+        assert(m.call(1u, SYLE_GUEST_CONSOLE_RECV, static_cast<uint64_t>(h1), 0u) == 0x41);
+
+        // RUNNING -> STOPPED（幂等 STOP）-> RUNNING。
+        assert(m.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.state() == SYLE_GUEST_STOPPED && !m.guest_vm().running());
+        assert(m.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.call(1u, SYLE_GUEST_STEP, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_ESTATE);
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.state() == SYLE_GUEST_RUNNING);
+
+        // RUNNING -> POWERED_OFF -> RUNNING -> DESTROY -> EMPTY。
+        b.fail_start = SYLE_GUEST_POWERED_OFF;
+        assert(m.call(1u, SYLE_GUEST_STEP, static_cast<uint64_t>(h1), 0u) == SYLE_GUEST_POWERED_OFF);
+        assert(m.state() == SYLE_GUEST_POWERED_OFF && m.powered_off() && !m.guest_vm().running());
+        b.fail_start = 0;
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.state() == SYLE_GUEST_RUNNING);
+
+        // STOP 失败 -> QUARANTINED (stop_retry) -> 重试 STOP 恢复 STOPPED -> 可再次 START。
+        b.fail_stop = 1;
+        assert(m.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
+        assert(m.state() == SYLE_GUEST_QUARANTINED);
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
+        b.fail_stop = 0;
+        assert(m.call(1u, SYLE_GUEST_STOP, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.state() == SYLE_GUEST_STOPPED);
+        assert(m.call(1u, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0u) == 0);
+
+        // DMA-before-release 不变量：存在未释放/隔离直通设备时拒绝 DESTROY 与 disable。
+        fake_dev_backend dev_b{};
+        assert(m.dev().bind_backend({fake_dev_assign, fake_dev_try_revoke}, &dev_b));
+        const vmm::dev_desc d{0x0020u, 0u, 0x010802u, vmm::dev_desc::kFlagMsi | vmm::dev_desc::kFlagDma};
+        assert(m.dev().reg(&d, 1u));
+        vmm::pt_grant pt{};
+        assert(m.dev().assign(1u, d.bdf, pt));
+        assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
+        assert(b.releases == 0u);
+        dev_b.revoke_mode = vmm::free_rc::retry;
+        assert(!m.dev().try_revoke(1u, pt));
+        assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
+        dev_b.revoke_mode = vmm::free_rc::ok;
+        // 下一次 DESTROY 自动 reap 清理 pending 设备并进入 release。
+        b.fail_release = 1;
+        assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
+        assert(m.state() == SYLE_GUEST_QUARANTINED);
+        b.fail_release = 0;
+        assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(m.state() == SYLE_GUEST_EMPTY && m.handle() == 0u);
+
+        // 槽位代际耗尽校验（generation_limit == 102：允许 101、102，拒绝第 3 次）。
+        const int64_t h2 = m.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h2 == 102);
+        assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h2), 0u) == 0);
+        assert(m.call(1u, SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EEXHAUSTED);
+
+        assert(m.exit_manager() == 0);
+        assert(m.phase() == HV_INSTANCE_EMPTY);
+        assert(m.exit_manager() == -SYLE_GUEST_EPERM);
+    }
+
+    void test_hv_c_abi() {
+        fake_vm_backend b{};
+        assert(hv_management_bind(&kFakeBackend, &b));
+        assert(hv_disable() == 0);
+        assert(hv_enable() == 0);
+        const int64_t h = hv_management_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h > 0);
+        assert(hv_management_call(SYLE_GUEST_START, static_cast<uint64_t>(h), 0u) == 0);
+        b.fail_start = SYLE_GUEST_POWERED_OFF;
+        assert(hv_management_call(SYLE_GUEST_STEP, static_cast<uint64_t>(h), 0u) == SYLE_GUEST_POWERED_OFF);
+        assert(hv_management_powered_off());
+        b.fail_start = 0;
+        assert(hv_management_exit() == 0);
+        assert(hv_management_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EPERM);
+    }
+
+}  // namespace
+
+int main() {
+    test_sched();
+    test_quota();
+    test_admit();
+    test_mgr_state_machine();
+    test_hv_c_abi();
+    std::puts("vmm_control_plane (sched + quota + admit + mgr + hv C ABI): PASS");
+    return 0;
+}

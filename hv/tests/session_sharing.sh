@@ -11,5 +11,5 @@ ${CXX:-g++} -std=c++20 -Wall -Wextra -Werror -O1 -g0 -fno-omit-frame-pointer \
     hvpp/hv/vmx/nested/nested_ept.cpp hvpp/hv/vmx/nested/nested_vmx.cpp \
     hvpp/vm/vm.cpp hvpp/vm/scheduler.cpp hvpp/vm/bus.cpp hvpp/vm/vcpu/vcpu.cpp hvpp/vm/vmem/vmem.cpp \
     hvpp/vm/irq/virq.cpp hvpp/vm/irq/vlapic.cpp hvpp/vm/irq/vtimer.cpp hvpp/vm/vclock.cpp \
-    hvpp/vmm/memmgr.cpp -o "$tmp/session_sharing"
+    hvpp/vmm/quota.cpp -o "$tmp/session_sharing"
 ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} "$tmp/session_sharing"

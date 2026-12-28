@@ -4,9 +4,12 @@
 #include "domain.hpp"
 #include "hv_types.hpp"
 
+namespace vmm {
+    class mgr;
+}
+
 namespace syle {
 
-    class vmm;
     namespace detail { struct mmu_dispatch; }
 
     /* Instance lifetime owner, physical CPU/SMP execution root, and single factory
@@ -115,7 +118,7 @@ namespace syle {
                 return false;
             }
 
-            friend class vmm;
+            friend class ::vmm::mgr;
             friend class domain;
             friend struct detail::domain_core_test_access;
             using cpu_factory_fn = hv_status (*)(void *, uint32_t, uint64_t, bool, const host_ops &) noexcept;
