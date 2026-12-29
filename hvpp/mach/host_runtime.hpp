@@ -9,7 +9,6 @@
 struct syle_runtime_profile;
 
 namespace syle::mach {
-
     enum class stor : uint8_t { virtio, nvme };
     enum class acpi : uint8_t { min, full };
 
@@ -35,7 +34,6 @@ namespace syle::mach {
     };
 
     [[nodiscard]] bool install(const syle_runtime_profile &profile) noexcept;
-
 }  // namespace syle::mach
 
 namespace syle::mach::detail_rt {
@@ -142,7 +140,8 @@ namespace syle::mach::detail_rt {
         uint32_t index{};
         vm_slot *manager{};
         domain *root{};
-        uconf conf{};
+        uconf config{};
+        bool assembled{};
         struct guest_page_span {
             size_t base{};
             size_t pages{};

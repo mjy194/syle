@@ -1,4 +1,4 @@
-# Pure C++20 4-layer core sources (hv -> vm -> vmm -> mach).
+# Pure C++20 4-layer core sources (hv -> vm -> vmm).
 target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/hv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/domain.cpp
@@ -15,7 +15,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_vmx.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/admit.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vmm/assemble.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vmm/assembly.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/quota.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm_memory.cpp

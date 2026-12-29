@@ -501,38 +501,34 @@ namespace vmm {
     }
 
     bool mgr::group_closed() const noexcept {
-        for (unsigned i = 0; i < kMaxSlots; ++i) {
+        for (unsigned i = 0; i < kMaxSlots; ++i)
             if (_slots[i]._manager_closed)
                 return true;
-        }
         return false;
     }
 
     bool mgr::group_draining() const noexcept {
-        for (unsigned i = 0; i < _registered; ++i) {
+        for (unsigned i = 0; i < _registered; ++i)
             if (_slots[i]._phase == HV_INSTANCE_DRAINING)
                 return true;
-        }
         return false;
     }
 
     bool mgr::group_enabled() const noexcept {
         if (!_registered || group_closed())
             return false;
-        for (unsigned i = 0; i < _registered; ++i) {
+        for (unsigned i = 0; i < _registered; ++i)
             if (_slots[i]._phase != HV_INSTANCE_ENABLED)
                 return false;
-        }
         return true;
     }
 
-    bool mgr::group_disabled() const noexcept {
+    bool mgr::group_all_disabled() const noexcept {
         if (group_closed())
             return false;
-        for (unsigned i = 0; i < _registered; ++i) {
+        for (unsigned i = 0; i < _registered; ++i)
             if (_slots[i]._phase != HV_INSTANCE_DISABLED)
                 return false;
-        }
         return true;
     }
 
@@ -540,7 +536,7 @@ namespace vmm {
                                   const hv_instance_resources *resources, void *resource_context,
                                   width_admission admit) noexcept {
         group_guard guard(*this);
-        if (!guard.ready || index >= kMaxSlots || _registered != index || !group_disabled())
+        if (!guard.ready || index >= kMaxSlots || _registered != index || !group_all_disabled())
             return nullptr;
         if (index > 0 && (_execute || _legacy))
             return nullptr;

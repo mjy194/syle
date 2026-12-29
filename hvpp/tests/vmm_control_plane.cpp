@@ -6,7 +6,7 @@
 
 #include "../hv/mmu.hpp"
 #include "../vmm/admit.hpp"
-#include "../vmm/assemble.hpp"
+#include "../vmm/assembly.hpp"
 #include "../vmm/mgr.hpp"
 #include "../vmm/quota.hpp"
 #include "../vmm/sched.hpp"
@@ -14,7 +14,7 @@
 // 验证静态零初始化 .bss 约束（constinit，无静态构造函数）。
 constinit vmm::quota g_constinit_quota{};
 constinit vmm::admit g_constinit_admit{};
-constinit vmm::vm_assembly g_constinit_assembly{};
+constinit vmm::assembly_receipt g_constinit_receipt{};
 
 namespace {
 
@@ -618,63 +618,83 @@ namespace {
     }
 
     void test_vm_assembly() {
-        assert(!g_constinit_assembly.assembled() && !g_constinit_assembly.has_resources());
-        struct mock_mmu {
-            unsigned maps{};
-            unsigned unmaps{};
-            unsigned syncs{};
-            unsigned closes{};
-            bool closed{};
+        assert(g_constinit_receipt.empty());
+        fake_mem_backend mem_b{};
+        fake_dev_backend dev_b{};
+        vmm::quota mm{};
+        vmm::admit dm{};
+        constexpr vmm::mem_backend_ops mem_ops{fake_mem_alloc, fake_mem_try_free};
+        constexpr vmm::dev_backend_ops dev_ops{fake_dev_assign, fake_dev_try_revoke};
+        assert(mm.bind_backend(mem_ops, &mem_b));
+        assert(dm.bind_backend(dev_ops, &dev_b));
+        const vmm::dev_desc dev{0x0100u, 0, 0x020000u, vmm::dev_desc::kFlagMsi | vmm::dev_desc::kFlagDma};
+        assert(dm.reg(&dev, 1));
+
+        struct stub_mmu {
+            unsigned maps{}, unmaps{}, pubs{}, syncs{}, closes{};
+            bool closed{}, published{}, failed{};
         } mmu{};
-        static constexpr syle::hv_mmu_ops mmu_ops{
-            .map = [](void *c, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
-                ++static_cast<mock_mmu *>(c)->maps;
+        constexpr syle::hv_mmu_ops mmu_ops{
+            [](void *raw, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
+                ++static_cast<stub_mmu *>(raw)->maps;
                 return syle::hv_mmu_rc::ok;
             },
-            .unmap = [](void *c, uint64_t, uint64_t) noexcept {
-                ++static_cast<mock_mmu *>(c)->unmaps;
+            [](void *raw, uint64_t, uint64_t) noexcept {
+                ++static_cast<stub_mmu *>(raw)->unmaps;
                 return syle::hv_mmu_rc::ok;
             },
-            .can_edit = [](void *c) noexcept { return !static_cast<mock_mmu *>(c)->closed; },
-            .sync = [](void *c) noexcept {
-                ++static_cast<mock_mmu *>(c)->syncs;
+            [](void *, uint64_t, uint64_t, uint8_t) noexcept {
+                return syle::hv_mmu_rc::ok;
+            },
+            [](void *, uint64_t, uint64_t, uint8_t) noexcept {
+                return syle::hv_mmu_rc::ok;
+            },
+            [](const void *, uint64_t, syle::hv_mmu_map &) noexcept {
+                return syle::hv_mmu_rc::miss;
+            },
+            [](void *raw) noexcept {
+                const auto &m = *static_cast<const stub_mmu *>(raw);
+                return !m.closed && !m.failed;
+            },
+            [](void *raw) noexcept {
+                ++static_cast<stub_mmu *>(raw)->syncs;
                 return true;
             },
-            .pub = [](void *) noexcept { return true; },
-            .try_close = [](void *c) noexcept {
-                auto &m = *static_cast<mock_mmu *>(c);
+            [](void *raw) noexcept {
+                auto &m = *static_cast<stub_mmu *>(raw);
+                ++m.pubs;
+                m.published = true;
+                return true;
+            },
+            [](void *raw) noexcept {
+                auto &m = *static_cast<stub_mmu *>(raw);
                 ++m.closes;
                 m.closed = true;
                 return true;
             },
-            .ready = [](const void *c) noexcept { return !static_cast<const mock_mmu *>(c)->closed; },
-            .failed = [](const void *) noexcept { return false; },
-            .closed = [](const void *c) noexcept { return static_cast<const mock_mmu *>(c)->closed; },
-            .root_pa = [](const void *) noexcept { return UINT64_C(0x100000); },
+            [](const void *raw) noexcept {
+                const auto &m = *static_cast<const stub_mmu *>(raw);
+                return m.published && !m.closed && !m.failed;
+            },
+            [](const void *raw) noexcept {
+                return static_cast<const stub_mmu *>(raw)->failed;
+            },
+            [](const void *raw) noexcept {
+                return static_cast<const stub_mmu *>(raw)->closed;
+            },
+            [](const void *) noexcept {
+                return UINT64_C(0x200000);
+            },
         };
-
-        vmm::quota mm{};
-        fake_mem_backend mb{};
-        constexpr vmm::mem_backend_ops mem_ops{fake_mem_alloc, fake_mem_try_free};
-        assert(mm.bind_backend(mem_ops, &mb));
-
-        vmm::admit dm{};
-        fake_dev_backend db{};
-        constexpr vmm::dev_backend_ops dev_ops{fake_dev_assign, fake_dev_try_revoke};
-        assert(dm.bind_backend(dev_ops, &db));
-        const vmm::dev_desc desc{0x0100u, 0, 0x020000u, vmm::dev_desc::kFlagMsi | vmm::dev_desc::kFlagDma};
-        assert(dm.reg(&desc, 1u));
-
-        syle::hv arch{};
         syle::vm guest{};
-        syle::hv_mmu stage2(&mmu, &mmu_ops);
-        int token = 1;
-        assert(guest.bind_memory(stage2, &token));
+        syle::domain::slat_view stage2(syle::hv_mmu(&mmu, &mmu_ops));
+        int tag = 1;
+        assert(guest.bind_memory(stage2, &tag));
 
         static const uint8_t fake_fw[4096]{};
         const uint16_t bdfs[1]{0x0100u};
         vmm::assembly_cfg cfg{};
-        cfg.vcpus = 2u;
+        cfg.vcpus = 2;
         cfg.ram_sz = UINT64_C(0x300000);
         cfg.mmio_base = UINT64_C(0x200000);
         cfg.mmio_sz = UINT64_C(0x100000);
@@ -682,30 +702,23 @@ namespace {
         cfg.fw_sz = sizeof(fake_fw);
         cfg.pci_pt = true;
         cfg.pt_bdfs = bdfs;
-        cfg.pt_count = 1u;
+        cfg.pt_count = 1;
 
-        vmm::vm_assembly asm_box{};
-        assert(asm_box.assemble(cfg, mm, dm, arch, guest, 7u));
-        assert(asm_box.assembled() && asm_box.has_resources());
-        assert(asm_box.low_ram_size() == UINT64_C(0x200000));
-        assert(asm_box.high_ram_base() == UINT64_C(0x300000) && asm_box.high_ram_size() == UINT64_C(0x100000));
-        assert(asm_box.fw_gpa() == UINT64_C(0xfffff000));
-        assert(asm_box.pt_assigned_count() == 1u && dm.assigned_count(7u) == 1u && mm.active_count(7u) == 3u);
-        assert(asm_box.sync_reset(guest) && mmu.syncs >= 1u);
+        vmm::assembly_receipt rec{};
+        assert(vmm::vm_assembly::assemble(cfg, mm, dm, guest, 7u, rec));
+        assert(!rec.empty() && rec.low_ram_sz == UINT64_C(0x200000) && rec.high_ram_base == UINT64_C(0x300000));
+        assert(rec.high_ram_sz == UINT64_C(0x100000) && rec.fw_gpa == UINT64_C(0xfffff000));
+        assert(rec.pt_assigned_count() == 1u && mm.active_count(7u) == 3u && dm.assigned_count(7u) == 1u);
+        assert(vmm::vm_assembly::reset(guest) && mmu.syncs >= 1u);
 
-        // DMA-before-release：直通设备吊销失败时不得关闭 Stage-2 MMU 或释放宿主机物理页。
-        db.revoke_mode = vmm::free_rc::retry;
-        const unsigned frees_before = mb.free_calls;
-        const unsigned closes_before = mmu.closes;
-        assert(!asm_box.try_teardown(mm, dm, guest));
-        assert(asm_box.has_resources() && dm.has_retained(7u));
-        assert(mmu.closes == closes_before && mb.free_calls == frees_before);
+        // DMA-before-release：直通设备吊销失败时不得关闭 Stage-2 或释放物理内存。
+        dev_b.revoke_mode = vmm::free_rc::retry;
+        assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
+        assert(!rec.empty() && dm.has_retained(7u) && !mmu.closed && mem_b.free_calls == 0u);
 
-        db.revoke_mode = vmm::free_rc::ok;
-        assert(asm_box.try_teardown(mm, dm, guest));
-        assert(!asm_box.assembled() && !asm_box.has_resources());
-        assert(!dm.has_retained(7u) && !mm.has_retained(7u) && mm.active_count(7u) == 0u);
-        assert(mmu.closed && mb.free_calls == frees_before + 3u);
+        dev_b.revoke_mode = vmm::free_rc::ok;
+        assert(vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
+        assert(rec.empty() && mmu.closed && mem_b.free_calls == 3u && mm.active_count(7u) == 0u);
         assert(guest.unbind_memory());
     }
 
@@ -735,6 +748,6 @@ int main() {
     test_global_coordinator_multislot();
     test_vm_assembly();
     test_hv_c_abi();
-    std::puts("vmm_control_plane (sched + quota + admit + assemble + mgr + hv C ABI): PASS");
+    std::puts("vmm_control_plane (sched + quota + admit + assembly + mgr + hv C ABI): PASS");
     return 0;
 }

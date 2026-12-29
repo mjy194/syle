@@ -563,7 +563,7 @@ namespace vmm {
             [[nodiscard]] bool group_closed() const noexcept;
             [[nodiscard]] bool group_draining() const noexcept;
             [[nodiscard]] bool group_enabled() const noexcept;
-            [[nodiscard]] bool group_disabled() const noexcept;
+            [[nodiscard]] bool group_all_disabled() const noexcept;
             [[nodiscard]] bool install_executor(pool_executor pool, round_executor legacy, void *context,
                                                 bool (*drain)(void *) noexcept) noexcept;
             [[nodiscard]] int64_t group_disable_locked() noexcept;

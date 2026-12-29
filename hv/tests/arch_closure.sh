@@ -154,8 +154,7 @@ for forbidden in \
     hvpp/vm/devices/pio_adapters.h hvpp/vm/devices/pio_router.h hvpp/vm/devices/pit/channel2.cpp \
     hvpp/vm/devices/retiring_io.h hvpp/vm/devices/rtc.h \
     hvpp/vm/devices/virtio_blk/access.h hvpp/vm/devices/virtio_blk/work.cpp \
-    hvpp/mach/mach.hpp hvpp/mach/mach.cpp \
-    hvpp/mach/umach.hpp hvpp/mach/umach.cpp \
+    hvpp/mach/umach.hpp hvpp/mach/umach.cpp hvpp/mach/mach.hpp hvpp/mach/mach.cpp \
     hvpp/vm/guest_control.cpp; do
     if [ -e "$root/$forbidden" ]; then
         echo "FAIL: retired legacy path still exists: $forbidden" >&2
@@ -271,7 +270,7 @@ if not hv_asm:
 explicit_cxx = [
     os.path.join(root, "hvpp", "vmm", "quota.cpp"),
     os.path.join(root, "hvpp", "vmm", "admit.cpp"),
-    os.path.join(root, "hvpp", "vmm", "assemble.cpp"),
+    os.path.join(root, "hvpp", "vmm", "assembly.cpp"),
     os.path.join(root, "hvpp", "vmm.cpp"),
     os.path.join(root, "hvpp", "vmm_memory.cpp"),
     os.path.join(root, "hvpp", "support", "compact_trace.cpp"),
@@ -327,8 +326,7 @@ done
 
 # VMM layer TUs must have ZERO direct or transitive dependency on krnl/ internals,
 # hvpp/hv/(vmx|svm)/, or hvpp/mach/. Public include/krnl/*.hpp headers are allowed.
-for f in "$root/hvpp/vmm/quota.cpp" "$root/hvpp/vmm/admit.cpp" \
-         "$root/hvpp/vmm/assemble.cpp" \
+for f in "$root/hvpp/vmm/quota.cpp" "$root/hvpp/vmm/admit.cpp" "$root/hvpp/vmm/assembly.cpp" \
          "$root/hvpp/vmm.cpp" "$root/hvpp/vmm_memory.cpp"; do
     rel_f=${f#"$root/"}
     run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
@@ -460,7 +458,24 @@ for host_tu in hvpp/mach/host_mach.cpp hvpp/mach/host_smp.cpp hvpp/mach/host_mem
         -qE '^krnl/([^[:space:]]*/internal\.hpp|(acpi|arch|boot|cpu|diag|io|mem|paging|user)/|devices/(platform_policy\.h|virtio_blk/))' "$deps_out"
 done
 
-# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 18 vm + support + mach TUs).
+# 3e. VMM freestanding -O1 gate (complements the -O2 gate in step 4).
+for vmm_tu in hvpp/vmm/quota.cpp hvpp/vmm/admit.cpp hvpp/vmm/assembly.cpp hvpp/vmm.cpp hvpp/vmm_memory.cpp; do
+    f="$root/$vmm_tu"
+    out="$tmp/$(printf '%s' "$vmm_tu" | tr '/' '_')_O1.o"
+    ${CXX:-g++} $HOST_MACH_FLAGS -O1 -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
+    sec_out="$tmp/readelf.out"
+    readelf -S "$out" > "$sec_out"
+    assert_grep_no_match \
+        "$vmm_tu (-O1) emitted static constructor/destructor section" \
+        -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
+    nm_out="$tmp/nm.out"
+    nm -u "$out" > "$nm_out"
+    assert_grep_no_match \
+        "$vmm_tu (-O1) imported C++ runtime helper" \
+        -qE '__cxa|_Unwind|__gxx|_Znwm|_ZdlP' "$nm_out"
+done
+
+# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 18 vm + support TUs).
 obj_idx=0
 while IFS= read -r f; do
     obj_idx=$((obj_idx + 1))
@@ -487,4 +502,4 @@ while IFS= read -r s; do
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
 done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 18 VM TUs + 20 frozen VM headers + forward-compile + freestanding O2): PASS"
+echo "arch_closure (self-contained hv + 18 VM TUs + 20 frozen VM headers + forward-compile + freestanding O1/O2): PASS"

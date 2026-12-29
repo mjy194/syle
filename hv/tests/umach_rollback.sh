@@ -10,7 +10,8 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -fno-rtti -fno-exceptions -no-p
     hvpp/hv/hv.cpp hvpp/hv/domain.cpp hvpp/hv/slat.cpp \
     hvpp/vm/vm.cpp hvpp/vm/scheduler.cpp hvpp/vm/bus.cpp \
     hvpp/vm/vcpu/vcpu.cpp hvpp/vm/vmem/vmem.cpp \
-    hvpp/vm/irq/virq.cpp hvpp/vm/irq/vlapic.cpp hvpp/vm/irq/vtimer.cpp hvpp/vm/vclock.cpp \
+    hvpp/vm/irq/virq.cpp hvpp/vm/irq/vlapic.cpp hvpp/vm/irq/vtimer.cpp \
+    hvpp/vm/vclock.cpp \
     -o "$tmp/umach_rollback"
 ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} "$tmp/umach_rollback"
-echo 'vmm::mgr rollback: quarantine STOP retry, retained failures and out-of-order slot reuse PASS'
+echo 'vmm_mgr_rollback: empty rollback, quarantined STOP retry, retained failures and out-of-order reuse PASS'
