@@ -2,11 +2,10 @@
 #include "smp_vmx.h"
 #include "../../krnl/arch/x86_64/exceptions.h"
 #include "../../include/krnl/mem.hpp"
-#include "../../include/syle/host_memory.h"
 extern const unsigned char smp_guest_payload_start[],smp_guest_payload_end[];
 static uint64_t *view(uint64_t hpa){return reinterpret_cast<uint64_t *>(krnl::mem::view(krnl::mem::hpa{hpa}).get());}
 static uint64_t alloc(void) {
-    const uint64_t pa = pmm_alloc_page_below(UINT64_C(0x100000000));
+    const uint64_t pa = krnl::mem::alloc_below(UINT64_C(0x100000000)).pa.val;
     if (!pa) return 0;
     if (!smp_vmx_page_wb(pa)) {
         if (!krnl::mem::free(krnl::mem::hpa{pa})) panic("SMP EPT NON-WB FREE");

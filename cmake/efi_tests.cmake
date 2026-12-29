@@ -2,6 +2,7 @@ add_library(syle_test_flags INTERFACE)
 target_link_libraries(syle_test_flags INTERFACE syle_kernel_flags)
 
 add_library(syle_test_base OBJECT EXCLUDE_FROM_ALL
+    ${kernel}/acpi/acpi.cpp
     ${kernel}/mem/memory.cpp ${kernel}/paging/paging.cpp ${kernel}/diag/diag.cpp
     ${kernel}/boot/entry.S ${kernel}/boot/runtime.c ${kernel}/boot/firmware_probe_mem.c
     ${efi}/console.c ${kernel}/arch/x86_64/exceptions.c ${kernel}/arch/x86_64/exceptions.S)

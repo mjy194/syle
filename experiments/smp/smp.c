@@ -7,7 +7,6 @@
 #endif
 #ifdef SMP_VMX_TEST
 #include "smp_vmx.h"
-#include "../../krnl/mem/memory.h"
 static struct smp_vmx_context bsp_vmx,ap_vmx;
 #ifdef SMP_GUEST_TEST
 #include "smp_guest.h"
@@ -17,7 +16,7 @@ static struct smp_ept shared_ept;
 extern const uint32_t smp_guest_payload_call_offset;
 #endif
 #endif
-#include "../../krnl/paging/paging.h"
+#include "../../include/syle/host_memory.h"
 #include "../../krnl/arch/x86_64/exceptions.h"
 #include <stddef.h>
 #ifdef SMP_MP_TYPE_TEST
