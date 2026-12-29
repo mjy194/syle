@@ -153,12 +153,19 @@ for forbidden in \
     hvpp/vm/devices/legacy_dispatch.h hvpp/vm/devices/pic/pic04_runtime.cpp \
     hvpp/vm/devices/pio_adapters.h hvpp/vm/devices/pio_router.h hvpp/vm/devices/pit/channel2.cpp \
     hvpp/vm/devices/retiring_io.h hvpp/vm/devices/rtc.h \
-    hvpp/vm/devices/virtio_blk/access.h hvpp/vm/devices/virtio_blk/work.cpp; do
+    hvpp/vm/devices/virtio_blk/access.h hvpp/vm/devices/virtio_blk/work.cpp \
+    hvpp/mach/mach.hpp hvpp/mach/mach.cpp \
+    hvpp/mach/umach.hpp hvpp/mach/umach.cpp \
+    hvpp/vm/guest_control.cpp; do
     if [ -e "$root/$forbidden" ]; then
         echo "FAIL: retired legacy path still exists: $forbidden" >&2
         exit 1
     fi
 done
+
+assert_grep_no_match \
+    "hvpp/vm/vm.hpp must not retain friend class machine" \
+    -qE '\bfriend[[:space:]]+class[[:space:]]+machine\b' "$root/hvpp/vm/vm.hpp"
 
 # 2. Zero code references to retired hv/abi/, hv/host/, or old ../../../hv/ from hvpp/hv/.
 assert_grep_no_match \
@@ -219,8 +226,8 @@ with open(cmake_path, "r", encoding="utf-8") as fh:
                 sys.exit(1)
             vm_tus.append(rel)
 
-if len(vm_tus) != 19:
-    sys.stderr.write(f"FAIL: expected 19 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
+if len(vm_tus) != 18:
+    sys.stderr.write(f"FAIL: expected 18 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
     sys.exit(1)
 
 hv_dir = os.path.join(root, "hvpp", "hv")
@@ -264,19 +271,18 @@ if not hv_asm:
 explicit_cxx = [
     os.path.join(root, "hvpp", "vmm", "quota.cpp"),
     os.path.join(root, "hvpp", "vmm", "admit.cpp"),
+    os.path.join(root, "hvpp", "vmm", "assemble.cpp"),
     os.path.join(root, "hvpp", "vmm.cpp"),
     os.path.join(root, "hvpp", "vmm_memory.cpp"),
     os.path.join(root, "hvpp", "support", "compact_trace.cpp"),
     os.path.join(root, "hvpp", "support", "diag.cpp"),
-    os.path.join(root, "hvpp", "mach", "mach.cpp"),
-    os.path.join(root, "hvpp", "mach", "umach.cpp"),
 ]
 for p in explicit_cxx:
     if not os.path.isfile(p):
         sys.stderr.write(f"FAIL: required freestanding TU missing: {p}\n")
         sys.exit(1)
 
-fs_cxx = hv_cpp + explicit_cxx[:6] + [os.path.join(root, "hvpp", rel) for rel in vm_tus] + explicit_cxx[6:]
+fs_cxx = hv_cpp + explicit_cxx + [os.path.join(root, "hvpp", rel) for rel in vm_tus]
 
 def write_manifest(path, items):
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -322,6 +328,7 @@ done
 # VMM layer TUs must have ZERO direct or transitive dependency on krnl/ internals,
 # hvpp/hv/(vmx|svm)/, or hvpp/mach/. Public include/krnl/*.hpp headers are allowed.
 for f in "$root/hvpp/vmm/quota.cpp" "$root/hvpp/vmm/admit.cpp" \
+         "$root/hvpp/vmm/assemble.cpp" \
          "$root/hvpp/vmm.cpp" "$root/hvpp/vmm_memory.cpp"; do
     rel_f=${f#"$root/"}
     run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
@@ -330,23 +337,14 @@ for f in "$root/hvpp/vmm/quota.cpp" "$root/hvpp/vmm/admit.cpp" \
         -qE '^(krnl/|hvpp/hv/(vmx|svm)/|hvpp/mach/)' "$deps_out"
 done
 
-# Non-VMX Mach and host bridge TUs must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
-for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp" \
-         "$root/hvpp/mach/host_smp.cpp" "$root/hvpp/mach/host_mem.cpp" \
+# Non-VMX host bridge TUs must have ZERO direct or transitive dependency on hv/vmx/* or hv/svm/*.
+for f in "$root/hvpp/mach/host_smp.cpp" "$root/hvpp/mach/host_mem.cpp" \
          "$root/hvpp/mach/host_devs.cpp" "$root/hvpp/mach/host_pci_vtd.cpp"; do
     rel_f=${f#"$root/"}
     run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
     assert_grep_no_match \
         "$f has forbidden direct or transitive dependency on hv/vmx/ or hv/svm/ under SYLE_KERNEL" \
         -qE '^hvpp/hv/(vmx|svm)/' "$deps_out"
-done
-# Pure Mach-layer TUs must have ZERO dependency on krnl/.
-for f in "$root/hvpp/mach/mach.cpp" "$root/hvpp/mach/umach.cpp"; do
-    rel_f=${f#"$root/"}
-    run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
-    assert_grep_no_match \
-        "$f has forbidden dependency on krnl/" \
-        -qE '^krnl/' "$deps_out"
 done
 
 # All 18 VM production TUs must have ZERO direct or transitive dependency on
@@ -489,4 +487,4 @@ while IFS= read -r s; do
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
 done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 19 VM TUs + 20 frozen VM headers + forward-compile + freestanding O2): PASS"
+echo "arch_closure (self-contained hv + 18 VM TUs + 20 frozen VM headers + forward-compile + freestanding O2): PASS"

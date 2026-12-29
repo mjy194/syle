@@ -3,11 +3,14 @@
 
 // 统一 VMM 控制面门面头文件：主实现位于 vmm::mgr（hvpp/vmm/mgr.hpp），
 // 在 syle 命名空间保留必要类型与注册函数别名以兼容 hvpp/mach/ 及既有测试。
+#include "vmm/assemble.hpp"
 #include "vmm/mgr.hpp"
 
 namespace syle {
     using vmm = ::vmm::mgr;
     using vm_slot = ::vmm::mgr::slot;
+    using assembly_cfg = ::vmm::assembly_cfg;
+    using vm_assembly = ::vmm::vm_assembly;
     using free_rc = ::vmm::free_rc;
     using mem_grant = ::vmm::mem_grant;
     using q_stats = ::vmm::q_stats;

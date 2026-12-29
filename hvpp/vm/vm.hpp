@@ -177,8 +177,6 @@ namespace syle {
             [[nodiscard]] bool running() const noexcept { return _running; }
 
         private:
-            friend class machine;
-
             struct c_clock_adapter {
                     void *ctx{};
                     bool (*sample_ns)(void *, uint64_t *){};

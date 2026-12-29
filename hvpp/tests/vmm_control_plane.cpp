@@ -4,7 +4,9 @@
 #include <cstring>
 #include <limits.h>
 
+#include "../hv/mmu.hpp"
 #include "../vmm/admit.hpp"
+#include "../vmm/assemble.hpp"
 #include "../vmm/mgr.hpp"
 #include "../vmm/quota.hpp"
 #include "../vmm/sched.hpp"
@@ -12,6 +14,7 @@
 // 验证静态零初始化 .bss 约束（constinit，无静态构造函数）。
 constinit vmm::quota g_constinit_quota{};
 constinit vmm::admit g_constinit_admit{};
+constinit vmm::vm_assembly g_constinit_assembly{};
 
 namespace {
 
@@ -614,6 +617,98 @@ namespace {
         assert(!s0->has_retained_devs() && !s0->has_retained_mem());
     }
 
+    void test_vm_assembly() {
+        assert(!g_constinit_assembly.assembled() && !g_constinit_assembly.has_resources());
+        struct mock_mmu {
+            unsigned maps{};
+            unsigned unmaps{};
+            unsigned syncs{};
+            unsigned closes{};
+            bool closed{};
+        } mmu{};
+        static constexpr syle::hv_mmu_ops mmu_ops{
+            .map = [](void *c, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
+                ++static_cast<mock_mmu *>(c)->maps;
+                return syle::hv_mmu_rc::ok;
+            },
+            .unmap = [](void *c, uint64_t, uint64_t) noexcept {
+                ++static_cast<mock_mmu *>(c)->unmaps;
+                return syle::hv_mmu_rc::ok;
+            },
+            .can_edit = [](void *c) noexcept { return !static_cast<mock_mmu *>(c)->closed; },
+            .sync = [](void *c) noexcept {
+                ++static_cast<mock_mmu *>(c)->syncs;
+                return true;
+            },
+            .pub = [](void *) noexcept { return true; },
+            .try_close = [](void *c) noexcept {
+                auto &m = *static_cast<mock_mmu *>(c);
+                ++m.closes;
+                m.closed = true;
+                return true;
+            },
+            .ready = [](const void *c) noexcept { return !static_cast<const mock_mmu *>(c)->closed; },
+            .failed = [](const void *) noexcept { return false; },
+            .closed = [](const void *c) noexcept { return static_cast<const mock_mmu *>(c)->closed; },
+            .root_pa = [](const void *) noexcept { return UINT64_C(0x100000); },
+        };
+
+        vmm::quota mm{};
+        fake_mem_backend mb{};
+        constexpr vmm::mem_backend_ops mem_ops{fake_mem_alloc, fake_mem_try_free};
+        assert(mm.bind_backend(mem_ops, &mb));
+
+        vmm::admit dm{};
+        fake_dev_backend db{};
+        constexpr vmm::dev_backend_ops dev_ops{fake_dev_assign, fake_dev_try_revoke};
+        assert(dm.bind_backend(dev_ops, &db));
+        const vmm::dev_desc desc{0x0100u, 0, 0x020000u, vmm::dev_desc::kFlagMsi | vmm::dev_desc::kFlagDma};
+        assert(dm.reg(&desc, 1u));
+
+        syle::hv arch{};
+        syle::vm guest{};
+        syle::hv_mmu stage2(&mmu, &mmu_ops);
+        int token = 1;
+        assert(guest.bind_memory(stage2, &token));
+
+        static const uint8_t fake_fw[4096]{};
+        const uint16_t bdfs[1]{0x0100u};
+        vmm::assembly_cfg cfg{};
+        cfg.vcpus = 2u;
+        cfg.ram_sz = UINT64_C(0x300000);
+        cfg.mmio_base = UINT64_C(0x200000);
+        cfg.mmio_sz = UINT64_C(0x100000);
+        cfg.fw_img = fake_fw;
+        cfg.fw_sz = sizeof(fake_fw);
+        cfg.pci_pt = true;
+        cfg.pt_bdfs = bdfs;
+        cfg.pt_count = 1u;
+
+        vmm::vm_assembly asm_box{};
+        assert(asm_box.assemble(cfg, mm, dm, arch, guest, 7u));
+        assert(asm_box.assembled() && asm_box.has_resources());
+        assert(asm_box.low_ram_size() == UINT64_C(0x200000));
+        assert(asm_box.high_ram_base() == UINT64_C(0x300000) && asm_box.high_ram_size() == UINT64_C(0x100000));
+        assert(asm_box.fw_gpa() == UINT64_C(0xfffff000));
+        assert(asm_box.pt_assigned_count() == 1u && dm.assigned_count(7u) == 1u && mm.active_count(7u) == 3u);
+        assert(asm_box.sync_reset(guest) && mmu.syncs >= 1u);
+
+        // DMA-before-release：直通设备吊销失败时不得关闭 Stage-2 MMU 或释放宿主机物理页。
+        db.revoke_mode = vmm::free_rc::retry;
+        const unsigned frees_before = mb.free_calls;
+        const unsigned closes_before = mmu.closes;
+        assert(!asm_box.try_teardown(mm, dm, guest));
+        assert(asm_box.has_resources() && dm.has_retained(7u));
+        assert(mmu.closes == closes_before && mb.free_calls == frees_before);
+
+        db.revoke_mode = vmm::free_rc::ok;
+        assert(asm_box.try_teardown(mm, dm, guest));
+        assert(!asm_box.assembled() && !asm_box.has_resources());
+        assert(!dm.has_retained(7u) && !mm.has_retained(7u) && mm.active_count(7u) == 0u);
+        assert(mmu.closed && mb.free_calls == frees_before + 3u);
+        assert(guest.unbind_memory());
+    }
+
     void test_hv_c_abi() {
         fake_vm_backend b{};
         assert(hv_management_bind(&kFakeBackend, &b));
@@ -638,7 +733,8 @@ int main() {
     test_admit();
     test_mgr_state_machine();
     test_global_coordinator_multislot();
+    test_vm_assembly();
     test_hv_c_abi();
-    std::puts("vmm_control_plane (sched + quota + admit + mgr + hv C ABI): PASS");
+    std::puts("vmm_control_plane (sched + quota + admit + assemble + mgr + hv C ABI): PASS");
     return 0;
 }

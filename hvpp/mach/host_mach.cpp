@@ -198,12 +198,12 @@ namespace syle::mach {
                 return false;
             }
             memory_binding_hooks hooks{};
-            hooks.tag = &rt.machine;
+            hooks.tag = &rt;
             hooks.context = &rt;
             hooks.on_unbind = detail_rt::krnl_mem_on_unbind;
             hooks.on_destroy = detail_rt::krnl_mem_on_destroy;
             hooks.domain = rt.root;
-            if (!rt.manager->attach_memory({}, &rt.machine, &detail_rt::krnl_mem_service(), hooks, &rt.mem_provider)) {
+            if (!rt.manager->attach_memory({}, &rt, &detail_rt::krnl_mem_service(), hooks, &rt.mem_provider)) {
                 (void)release_held_stage2();
                 return false;
             }
@@ -402,7 +402,7 @@ namespace syle::mach {
             if (mem_closed && !rt.vars_mapped && !rt.fw_mapped && !rt.high_mapped && !rt.low_mapped) {
                 bool detached = true;
                 if (rt.manager->memory()) {
-                    detached = rt.manager->detach_memory(&rt.machine);
+                    detached = rt.manager->detach_memory(&rt);
                     if (detached)
                         rt.slat_ready = false;
                     else
@@ -491,8 +491,10 @@ namespace syle::mach {
 
             if (!rt.manager->alloc_mem(low_bytes, 0u, rt.low_grant))
                 return false;
-            if (!rt.manager->authorize_mem(rt.low_grant, 0u, machine::kPermRwx, machine::kMemTypeWb) ||
-                !mem->map_ram(0u, rt.low_grant.ext, machine::kPermRwx, machine::kMemTypeWb, true)) {
+            if (!rt.manager->authorize_mem(rt.low_grant, 0u, ::vmm::vm_assembly::kPermRwx,
+                                           ::vmm::vm_assembly::kMemTypeWb) ||
+                !mem->map_ram(0u, rt.low_grant.ext, ::vmm::vm_assembly::kPermRwx,
+                              ::vmm::vm_assembly::kMemTypeWb, true)) {
                 if (mem->failed())
                     rt.low_mapped = true;
                 (void)krnl_bridge_release_all(nullptr);
@@ -505,10 +507,10 @@ namespace syle::mach {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
-                if (!rt.manager->authorize_mem(rt.high_grant, UINT64_C(0x100000000), machine::kPermRwx,
-                                               machine::kMemTypeWb) ||
-                    !mem->map_ram(UINT64_C(0x100000000), rt.high_grant.ext, machine::kPermRwx, machine::kMemTypeWb,
-                                  true)) {
+                if (!rt.manager->authorize_mem(rt.high_grant, UINT64_C(0x100000000), ::vmm::vm_assembly::kPermRwx,
+                                               ::vmm::vm_assembly::kMemTypeWb) ||
+                    !mem->map_ram(UINT64_C(0x100000000), rt.high_grant.ext, ::vmm::vm_assembly::kPermRwx,
+                                  ::vmm::vm_assembly::kMemTypeWb, true)) {
                     if (mem->failed())
                         rt.high_mapped = true;
                     (void)krnl_bridge_release_all(nullptr);
@@ -534,8 +536,10 @@ namespace syle::mach {
                     }
                     detail_rt::copy_bytes(va, firmware_probe_start + i * 4096u, 4096u);
                 }
-                if (!rt.manager->authorize_mem(rt.fw_grant, fw_gpa, machine::kPermRx, machine::kMemTypeWb) ||
-                    !mem->map_ram(fw_gpa, rt.fw_grant.ext, machine::kPermRx, machine::kMemTypeWb, false)) {
+                if (!rt.manager->authorize_mem(rt.fw_grant, fw_gpa, ::vmm::vm_assembly::kPermRx,
+                                               ::vmm::vm_assembly::kMemTypeWb) ||
+                    !mem->map_ram(fw_gpa, rt.fw_grant.ext, ::vmm::vm_assembly::kPermRx,
+                                  ::vmm::vm_assembly::kMemTypeWb, false)) {
                     if (mem->failed())
                         rt.fw_mapped = true;
                     (void)krnl_bridge_release_all(nullptr);
@@ -560,8 +564,10 @@ namespace syle::mach {
                         }
                         detail_rt::copy_bytes(va, firmware_vars_start + i * 4096u, 4096u);
                     }
-                    if (!rt.manager->authorize_mem(rt.vars_grant, vars_gpa, machine::kPermRwx, machine::kMemTypeWb) ||
-                        !mem->map_ram(vars_gpa, rt.vars_grant.ext, machine::kPermRwx, machine::kMemTypeWb, false)) {
+                    if (!rt.manager->authorize_mem(rt.vars_grant, vars_gpa, ::vmm::vm_assembly::kPermRwx,
+                                                   ::vmm::vm_assembly::kMemTypeWb) ||
+                        !mem->map_ram(vars_gpa, rt.vars_grant.ext, ::vmm::vm_assembly::kPermRwx,
+                                      ::vmm::vm_assembly::kMemTypeWb, false)) {
                         if (mem->failed())
                             rt.vars_mapped = true;
                         (void)krnl_bridge_release_all(nullptr);
@@ -898,8 +904,6 @@ namespace syle::mach {
 #endif
             return ok;
         }
-
-        constinit umach::bridge bridges[detail_rt::kMachineCount]{};
 #endif /* SYLE_KERNEL */
 
         struct console_queue {
@@ -953,9 +957,6 @@ namespace syle::mach {
         int umach_prepare(void *context, uint64_t argument) {
             auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(context);
             detail_rt::execution_scope selected_vm(rt);
-            if (rt.machine.faulted())
-                return 1;
-#ifdef SYLE_KERNEL
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
@@ -976,6 +977,8 @@ namespace syle::mach {
             if (profile.menu != 1) cfg.ram_sz = detail_rt::second_ram;
 #endif
             if (rt.index) cfg.ram_sz = detail_rt::second_ram;
+            if (!cfg.valid() || !cfg.ram_sz)
+                return 1;
             unsigned candidate[detail_rt::kMachineCount]{};
             for (unsigned i = 0; i < profile.slots; ++i) candidate[i] = detail_rt::widths[i];
             candidate[rt.index] = cfg.vcpus;
@@ -983,25 +986,18 @@ namespace syle::mach {
             const auto home = ::vmm::mgr::plan_waves(hosts, candidate, bit, bit, 0);
             if (!home.count) return 1;
             rt.nested_mode = cfg.nested;
-            if (!rt.machine.bind_bridge(&bridges[rt.index]) || !rt.machine.conf(cfg) || !rt.machine.setup())
+            rt.conf = cfg;
+            if (!krnl_bridge_assemble(&rt, cfg.ram_sz, cfg.vcpus, cfg.acpi_mode))
                 return 1;
-            if (!rt.machine.ready()) return 1;
             detail_rt::widths[rt.index] = cfg.vcpus;
             detail_rt::affinity[rt.index] = home.base[rt.index];
             detail_rt::migration_failed[rt.index] = false;
             return 0;
-#else
-            (void)argument;
-            return rt.machine.ready() ? 0 : 1;
-#endif
         }
 
         int umach_start(void *context) {
             auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(context);
             detail_rt::execution_scope selected_vm(rt);
-            if (!rt.machine.ready())
-                return 1;
-#ifdef SYLE_KERNEL
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
@@ -1202,7 +1198,7 @@ namespace syle::mach {
                                 }
                             }
                             if (any_power_off) {
-                                if (!rt.machine.quiesce() || !rt.machine.flush())
+                                if (!krnl_bridge_quiesce(&rt) || !krnl_bridge_flush(&rt))
                                     return 1;
                                 return SYLE_GUEST_POWERED_OFF;
                             }
@@ -1583,7 +1579,7 @@ namespace syle::mach {
                     pio_done = {};
                     /* SYLE_GUEST_POWERED_OFF may only be published once guest, L2, PCI DMA, and storage are quiescent.
                      */
-                    if (!rt.machine.quiesce()) {
+                    if (!krnl_bridge_quiesce(&rt)) {
                         log_text("M2.POWEROFF_QUIESCE_FAILED running=");
                         log_hex(rt.running);
                         log_text(" vcpus=");
@@ -1597,7 +1593,7 @@ namespace syle::mach {
                         log_text("\n");
                         return 1;
                     }
-                    if (!rt.machine.flush()) {
+                    if (!krnl_bridge_flush(&rt)) {
                         log_text("M2.POWEROFF_FLUSH_FAILED running=");
                         log_hex(rt.running);
                         log_text(" virtio_failed=");
@@ -1673,38 +1669,28 @@ namespace syle::mach {
                 return 1;
             }
             return 0;
-#else
-            return 0;
-#endif
         }
 
         int umach_stop(void *context) {
             auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(context);
             detail_rt::execution_scope selected_vm(rt);
-#ifdef SYLE_KERNEL
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-            if (rt.machine.faulted())
-                return (krnl_bridge_quiesce(nullptr) && krnl_bridge_flush(nullptr)) ? 0 : 1;
-            return (rt.machine.quiesce() && rt.machine.flush()) ? 0 : 1;
-#else
-            if (rt.machine.faulted())
-                return 0;
-            return (rt.machine.quiesce() && rt.machine.flush()) ? 0 : 1;
-#endif
+            return (krnl_bridge_quiesce(&rt) && krnl_bridge_flush(&rt)) ? 0 : 1;
         }
 
         int umach_release(void *context) {
             auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(context);
             detail_rt::execution_scope selected_vm(rt);
-#ifdef SYLE_KERNEL
             host_ctx_guard hctx;
             if (!hctx.active)
                 return 1;
-#endif
             consoles[rt.index].reset();
-            return rt.machine.reap() ? 0 : 1;
+            if (!krnl_bridge_release_all(&rt))
+                return 1;
+            rt.conf = {};
+            return 0;
         }
 
 #ifdef SYLE_KERNEL
@@ -1917,7 +1903,7 @@ namespace syle::mach {
         int umach_console_send(void *context, uint8_t byte) {
             auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(context);
             detail_rt::execution_scope selected_vm(rt);
-            if (!rt.machine.ready())
+            if (!rt.slat_ready)
                 return -SYLE_GUEST_EBUSY;
 #ifdef SYLE_KERNEL
             if (rt.uart_registered) {
@@ -2001,7 +1987,6 @@ namespace syle::mach {
             rt.index = index;
             rt.guest_pages = pages;
             rt.page_capacity = sizeof(pages) / sizeof(pages[0]);
-            bridges[index] = {&rt, krnl_bridge_quiesce, krnl_bridge_flush, krnl_bridge_release_all, krnl_bridge_assemble};
         };
         configure(g_rt, detail_rt::primary_pages, 0);
         g_rt.manager = syle::register_machine(backend, &g_rt, resources, &g_rt, umach_admit_width);

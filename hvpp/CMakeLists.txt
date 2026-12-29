@@ -15,6 +15,7 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_ept.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/hv/vmx/nested/nested_vmx.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/admit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vmm/assemble.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm/quota.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vmm_memory.cpp
@@ -30,7 +31,6 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/uart/runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/backend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/devices/virtio_blk/transport.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vm/guest_control.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/virq.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vlapic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/irq/vtimer.cpp
@@ -39,6 +39,4 @@ target_sources(syle_hv PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vmem/vmem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vclock.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/scheduler.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/mach/mach.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/mach/umach.cpp
 )

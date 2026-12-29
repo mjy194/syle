@@ -1,13 +1,13 @@
-#include "mach.hpp"
+#include "assemble.hpp"
 
 #include "../vm/devices/fw_devs.hpp"
 
-namespace syle {
+namespace vmm {
 
     namespace {
 
         constexpr bool page_aligned(uint64_t v) noexcept {
-            return (v & (machine::kPageSize - 1u)) == 0;
+            return (v & (vm_assembly::kPageSize - 1u)) == 0;
         }
 
         constexpr bool range_ok(uint64_t base, uint64_t size) noexcept {
@@ -16,16 +16,50 @@ namespace syle {
 
     }  // namespace
 
-    bool machine::rollback_partial(::vmm::quota &mm, ::vmm::admit &dm, vm &dst) noexcept {
+    bool vm_assembly::has_resources() const noexcept {
+        if (_vm_id != 0 || _low_mapped || _high_mapped || _fw_mapped || _stubs_registered || _pt_count != 0 ||
+            _low_grant.id != 0 || _high_grant.id != 0 || _fw_grant.id != 0)
+            return true;
+        for (unsigned i = 0; i < kMaxPtGrants; ++i) {
+            if (_pt_active[i])
+                return true;
+        }
+        return false;
+    }
+
+    bool vm_assembly::has_pending_partial() const noexcept {
+        return _vm_id != 0 && !_stubs_registered;
+    }
+
+    void vm_assembly::clear_receipt() noexcept {
+        _vm_id = 0;
+        _low_ram_sz = 0;
+        _high_ram_base = 0;
+        _high_ram_sz = 0;
+        _fw_gpa = 0;
+        _low_grant = {};
+        _high_grant = {};
+        _fw_grant = {};
+        for (unsigned i = 0; i < kMaxPtGrants; ++i) {
+            _pt_grants[i] = {};
+            _pt_active[i] = false;
+        }
+        _pt_count = 0;
+        _low_mapped = false;
+        _high_mapped = false;
+        _fw_mapped = false;
+        _stubs_registered = false;
+    }
+
+    bool vm_assembly::rollback_partial(quota &mm, admit &dm, syle::vm &dst) noexcept {
         bool clean = true;
-        // Only undo device stubs registered by this failed build; never wipe
-        // pre-existing bus routes that did not belong to this build attempt.
+        // 仅撤销本次失败装配注册的固件桩，不破坏原有总线路由。
         if (_stubs_registered) {
-            vm_devices::unregister_firmware_stubs(dst.devs());
+            syle::vm_devices::unregister_firmware_stubs(dst.devs());
             _stubs_registered = false;
         }
 
-        // 1. Revoke passthrough DMA devices first before unmapping Stage-2 or freeing HPA.
+        // 1. DMA-before-release：先吊销所有直通 DMA 设备，再解除 Stage-2 映射与释放物理页。
         for (unsigned i = 0; i < _pt_count; ++i) {
             if (_pt_active[i]) {
                 const size_t before = dm.assigned_count(_vm_id);
@@ -51,7 +85,7 @@ namespace syle {
         if (dm.assigned_count(_vm_id) != 0 || dm.has_retained(_vm_id))
             clean = false;
 
-        // 2. Unmap Stage-2 regions only once all DMA devices are cleanly revoked.
+        // 2. 仅在全部直通设备彻底吊销后解除本次映射的 Stage-2 区域。
         bool mmu_safe = (dm.assigned_count(_vm_id) == 0) && !dm.has_retained(_vm_id);
         if (mmu_safe) {
             if (auto *mem = dst.memory()) {
@@ -82,7 +116,7 @@ namespace syle {
         if (!mmu_safe)
             clean = false;
 
-        // 3. Free host physical extents only after Stage-2 unmapping succeeded.
+        // 3. 仅在 Stage-2 解除映射成功后释放宿主机物理内存授予。
         if (mmu_safe) {
             if (_fw_grant.id != 0 && !mm.try_free(_vm_id, _fw_grant))
                 clean = false;
@@ -94,24 +128,15 @@ namespace syle {
                 clean = false;
         }
 
-        if (clean) {
-            _cfg = {};
-            _vm_id = 0;
-            _low_ram_sz = 0;
-            _high_ram_base = 0;
-            _high_ram_sz = 0;
-            _fw_gpa = 0;
-            _built = false;
-            _failed = false;
-        } else {
-            _failed = true;
-        }
+        if (clean)
+            clear_receipt();
         return clean;
     }
 
-    bool machine::build(const mach_cfg &cfg, ::vmm::quota &mm, ::vmm::admit &dm, hv &, vm &dst, uint64_t vm_id) noexcept {
+    bool vm_assembly::assemble(const assembly_cfg &cfg, quota &mm, admit &dm, syle::hv &, syle::vm &dst,
+                               uint64_t vm_id) noexcept {
         auto edit = dst.acquire_aperture_edit();
-        if (!edit || _busy || _built || _failed || !vm_id)
+        if (!edit || has_resources() || !vm_id)
             return false;
         if (!cfg.vcpus || cfg.vcpus > SYLE_GUEST_MAX_VCPUS || !cfg.ram_sz || !page_aligned(cfg.ram_sz))
             return false;
@@ -129,8 +154,6 @@ namespace syle {
         auto *mem = dst.memory();
         if (!mem || mem->failed())
             return false;
-        // Require an exclusive, clean resource pool for vm_id before any side effects
-        // so rollback_partial() and try_teardown() only ever affect grants owned by this build.
         if (mm.active_count(vm_id) != 0 || mm.has_retained(vm_id) ||
             dm.assigned_count(vm_id) != 0 || dm.has_retained(vm_id))
             return false;
@@ -155,8 +178,6 @@ namespace syle {
                 return false;
         }
 
-        _busy = true;
-        _cfg = cfg;
         _vm_id = vm_id;
         _low_ram_sz = low_sz;
         _high_ram_base = high_base;
@@ -193,59 +214,46 @@ namespace syle {
             }
         }
         if (ok) {
-            if (!vm_devices::register_firmware_stubs(dst.devs())) {
+            if (!syle::vm_devices::register_firmware_stubs(dst.devs())) {
                 ok = false;
             } else {
                 _stubs_registered = true;
             }
         }
-        if (ok && !mem->pub()) {
+        if (ok && !mem->pub())
             ok = false;
-        }
 
         if (!ok) {
             (void)rollback_partial(mm, dm, dst);
-            _busy = false;
             return false;
         }
-
-        _built = true;
-        _busy = false;
         return true;
     }
 
-    bool machine::reset(vm &dst) noexcept {
+    bool vm_assembly::sync_reset(syle::vm &dst) noexcept {
         auto edit = dst.acquire_aperture_edit();
-        if (!edit || _busy || !_built || _failed)
+        if (!edit || !assembled())
             return false;
         auto *mem = dst.memory();
-        if (!mem || mem->failed()) {
-            _failed = true;
+        if (!mem || mem->failed())
             return false;
-        }
-        _busy = true;
-        const bool ok = mem->sync();
-        _busy = false;
-        if (!ok) {
-            _failed = true;
-            return false;
-        }
-        return true;
+        return mem->sync();
     }
 
-    bool machine::try_teardown(::vmm::quota &mm, ::vmm::admit &dm, vm &dst) noexcept {
+    bool vm_assembly::try_teardown(quota &mm, admit &dm, syle::vm &dst) noexcept {
         auto edit = dst.acquire_aperture_edit();
-        if (!edit || _busy)
+        if (!edit)
             return false;
-        if (!_built && !_failed && !_vm_id)
+        if (!has_resources())
             return true;
-        _busy = true;
+
         bool clean = true;
+        const bool was_assembled = assembled();
         if (_stubs_registered) {
-            vm_devices::unregister_firmware_stubs(dst.devs());
+            syle::vm_devices::unregister_firmware_stubs(dst.devs());
             _stubs_registered = false;
         }
-        if (_built && !dst.devs().try_close_all())
+        if (was_assembled && !dst.devs().try_close_all())
             clean = false;
 
         for (unsigned i = 0; i < _pt_count; ++i) {
@@ -273,7 +281,7 @@ namespace syle {
         if (dm.has_retained(_vm_id) && !dm.reap(_vm_id))
             clean = false;
 
-        // Close Stage-2 MMU only once all DMA devices are cleanly revoked.
+        // 仅在全部直通 DMA 设备吊销完成后关闭 Stage-2 MMU。
         bool mmu_closed = (dm.assigned_count(_vm_id) == 0) && !dm.has_retained(_vm_id);
         if (mmu_closed) {
             if (auto *mem = dst.memory()) {
@@ -302,20 +310,9 @@ namespace syle {
                 clean = false;
         }
 
-        if (clean) {
-            _cfg = {};
-            _vm_id = 0;
-            _low_ram_sz = 0;
-            _high_ram_base = 0;
-            _high_ram_sz = 0;
-            _fw_gpa = 0;
-            _built = false;
-            _failed = false;
-        } else {
-            _failed = true;
-        }
-        _busy = false;
+        if (clean)
+            clear_receipt();
         return clean;
     }
 
-}  // namespace syle
+}  // namespace vmm
