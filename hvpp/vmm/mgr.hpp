@@ -530,8 +530,6 @@ namespace vmm {
             [[nodiscard]] bool unbind_devices() noexcept { return _slots[0].unbind_devices(); }
 
         private:
-            enum class group_phase : uint8_t { disabled, enabled, draining, closing };
-
             struct round_step {
                 slot *machine{};
                 uint64_t handle{};
@@ -562,6 +560,10 @@ namespace vmm {
                 group_guard &operator=(const group_guard &) = delete;
             };
 
+            [[nodiscard]] bool group_closed() const noexcept;
+            [[nodiscard]] bool group_draining() const noexcept;
+            [[nodiscard]] bool group_enabled() const noexcept;
+            [[nodiscard]] bool group_all_disabled() const noexcept;
             [[nodiscard]] bool install_executor(pool_executor pool, round_executor legacy, void *context,
                                                 bool (*drain)(void *) noexcept) noexcept;
             [[nodiscard]] int64_t group_disable_locked() noexcept;
@@ -576,7 +578,6 @@ namespace vmm {
             admit _admit{};
             slot _slots[kMaxSlots];
 
-            group_phase _group_phase{group_phase::disabled};
             bool _group_busy{};
             unsigned _registered{};
             slot *_preparing_slot{};

@@ -16,8 +16,6 @@
 
 namespace syle {
 
-    class machine;
-
     // 单 VM 装配与执行机制容器：仅负责 vCPU、vmem、vclock、virq、bus 与设备路由，
     // 不持有公开 VM 生命周期状态机，也不反向耦合 vmm::mgr。
     class vm final {
@@ -177,8 +175,6 @@ namespace syle {
             [[nodiscard]] bool running() const noexcept { return _running; }
 
         private:
-            friend class machine;
-
             struct c_clock_adapter {
                     void *ctx{};
                     bool (*sample_ns)(void *, uint64_t *){};

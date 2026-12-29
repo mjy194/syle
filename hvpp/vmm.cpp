@@ -500,11 +500,43 @@ namespace vmm {
         return step.result >= 0;
     }
 
+    bool mgr::group_closed() const noexcept {
+        for (unsigned i = 0; i < kMaxSlots; ++i)
+            if (_slots[i]._manager_closed)
+                return true;
+        return false;
+    }
+
+    bool mgr::group_draining() const noexcept {
+        for (unsigned i = 0; i < _registered; ++i)
+            if (_slots[i]._phase == HV_INSTANCE_DRAINING)
+                return true;
+        return false;
+    }
+
+    bool mgr::group_enabled() const noexcept {
+        if (!_registered || group_closed())
+            return false;
+        for (unsigned i = 0; i < _registered; ++i)
+            if (_slots[i]._phase != HV_INSTANCE_ENABLED)
+                return false;
+        return true;
+    }
+
+    bool mgr::group_all_disabled() const noexcept {
+        if (group_closed())
+            return false;
+        for (unsigned i = 0; i < _registered; ++i)
+            if (_slots[i]._phase != HV_INSTANCE_DISABLED)
+                return false;
+        return true;
+    }
+
     mgr::slot *mgr::register_slot(unsigned index, const guest_backend *backend, void *context,
                                   const hv_instance_resources *resources, void *resource_context,
                                   width_admission admit) noexcept {
         group_guard guard(*this);
-        if (!guard.ready || index >= kMaxSlots || _registered != index || _group_phase != group_phase::disabled)
+        if (!guard.ready || index >= kMaxSlots || _registered != index || !group_all_disabled())
             return nullptr;
         if (index > 0 && (_execute || _legacy))
             return nullptr;
@@ -518,8 +550,7 @@ namespace vmm {
     bool mgr::install_executor(pool_executor pool, round_executor legacy, void *context,
                                bool (*drain)(void *) noexcept) noexcept {
         group_guard guard(*this);
-        if (!guard.ready || !_registered || _execute || _legacy ||
-            _group_phase == group_phase::draining || _group_phase == group_phase::closing)
+        if (!guard.ready || !_registered || _execute || _legacy || group_draining() || group_closed())
             return false;
         if (legacy && _registered != 2)
             return false;
@@ -539,24 +570,20 @@ namespace vmm {
     }
 
     int64_t mgr::group_disable_locked() noexcept {
-        if (_group_phase != group_phase::closing)
-            _group_phase = group_phase::draining;
         for (unsigned i = _registered; i; --i) {
             const auto rc = _slots[i - 1].disable();
             if (rc)
                 return rc;
         }
-        if (_group_phase != group_phase::closing)
-            _group_phase = group_phase::disabled;
         return 0;
     }
 
     int64_t mgr::group_enable_locked() noexcept {
-        if (_group_phase == group_phase::closing)
+        if (group_closed())
             return -SYLE_GUEST_EPERM;
-        if (_group_phase == group_phase::draining)
+        if (group_draining())
             return -SYLE_GUEST_EQUARANTINED;
-        if (_group_phase == group_phase::enabled)
+        if (group_enabled())
             return 0;
         if (!_registered)
             return -SYLE_GUEST_ENOTSUP;
@@ -567,12 +594,10 @@ namespace vmm {
             const auto rollback = group_disable_locked();
             return rollback ? rollback : rc;
         }
-        _group_phase = group_phase::enabled;
         return 0;
     }
 
     int64_t mgr::group_exit_locked() noexcept {
-        _group_phase = group_phase::closing;
         while (_registered > 1) {
             const auto rc = _slots[_registered - 1].exit_manager();
             if (rc)
@@ -661,9 +686,9 @@ namespace vmm {
     }
 
     int64_t mgr::group_call_locked(uint64_t op, uint64_t handle, uint64_t argument) noexcept {
-        if (_group_phase == group_phase::closing)
+        if (group_closed())
             return -SYLE_GUEST_EPERM;
-        if (_group_phase == group_phase::draining && op != SYLE_GUEST_STOP)
+        if (group_draining() && op != SYLE_GUEST_STOP)
             return -SYLE_GUEST_EQUARANTINED;
         if (op == SYLE_GUEST_ROUND)
             return group_round_locked(handle, argument);
@@ -736,7 +761,7 @@ namespace vmm {
 
     bool mgr::group_powered_off() noexcept {
         group_guard guard(*this);
-        if (!guard.ready || _group_phase != group_phase::enabled)
+        if (!guard.ready || !group_enabled())
             return false;
         return _slots[0].powered_off();
     }
@@ -746,7 +771,7 @@ namespace vmm {
         if (_preparing_slot)
             return _preparing_slot->register_service(service, context, hv_identity);
         group_guard guard(*this);
-        if (!guard.ready || _group_phase == group_phase::draining || _group_phase == group_phase::closing)
+        if (!guard.ready || group_draining() || group_closed())
             return false;
         return _slots[0].register_service(service, context, hv_identity);
     }
@@ -781,6 +806,17 @@ namespace vmm {
     }
 
 }  // namespace vmm
+
+extern "C" bool guest_control_create_arg_valid(uint64_t handle, uint64_t argument) {
+    if ((argument >> SYLE_GUEST_CREATE_VCPU_SHIFT) > SYLE_GUEST_MAX_VCPUS)
+        return false;
+    const uint64_t profile = argument & SYLE_GUEST_CREATE_PROFILE_MASK;
+    bool valid_profile = profile == SYLE_GUEST_BOOT_PROFILE;
+#ifdef SYLE_NESTED_VMX
+    valid_profile |= profile == SYLE_GUEST_NESTED_BOOT_PROFILE;
+#endif
+    return !handle && valid_profile;
+}
 
 extern "C" bool hv_management_register(const guest_backend *backend, void *context,
                                        const hv_instance_resources *resources, void *resource_context) {

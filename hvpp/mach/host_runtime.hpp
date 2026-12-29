@@ -4,9 +4,37 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "umach.hpp"
 #include "../vmm.hpp"
-#include "mach.hpp"
+
+struct syle_runtime_profile;
+
+namespace syle::mach {
+    enum class stor : uint8_t { virtio, nvme };
+    enum class acpi : uint8_t { min, full };
+
+    struct uconf {
+        acpi acpi_mode{acpi::min};
+        stor stor_mode{stor::virtio};
+        uint32_t vcpus{1};
+        uint64_t ram_sz{0};
+        uint64_t gen{0};
+        bool nested{false};
+        bool pt{false};
+        bool warm_rst{false};
+        bool msr_bmp{false};
+        bool high_ram{false};
+        bool tsc_sync{false};
+        bool s5_menu{false};
+
+        constexpr bool valid() const noexcept {
+            return vcpus && vcpus <= 128 &&
+                   (acpi_mode == acpi::min || acpi_mode == acpi::full) &&
+                   (stor_mode == stor::virtio || stor_mode == stor::nvme);
+        }
+    };
+
+    [[nodiscard]] bool install(const syle_runtime_profile &profile) noexcept;
+}  // namespace syle::mach
 
 namespace syle::mach::detail_rt {
     enum class step_completion : uint8_t { failure, retry_no_commit, publish, power_off };
@@ -112,7 +140,8 @@ namespace syle::mach::detail_rt {
         uint32_t index{};
         vm_slot *manager{};
         domain *root{};
-        umach machine{};
+        uconf config{};
+        bool assembled{};
         struct guest_page_span {
             size_t base{};
             size_t pages{};
