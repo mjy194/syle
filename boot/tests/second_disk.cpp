@@ -3,7 +3,13 @@
 #include <cstring>
 #include <initializer_list>
 #include "../../include/krnl/mem.hpp"
+#include "../../include/syle/boot.h"
 #include "../../krnl/boot/second_disk.inc"
+#include "../../krnl/devices/mem_bridge.h"
+
+extern "C" int krnl_dev_free_page(uint64_t pa) {
+    return krnl::mem::free(krnl::mem::hpa{pa}) ? 1 : 0;
+}
 
 static void profiles() {
     syle_runtime_profile p{};
