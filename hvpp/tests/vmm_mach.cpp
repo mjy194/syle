@@ -5,16 +5,15 @@
 
 #include "../hv/mmu.hpp"
 #include "../hv/backend/l2_ctx.hpp"
-#include "../mach/mach.hpp"
-#include "../mach/umach.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
 #include "../vmm.hpp"
 #include "../vmm/admit.hpp"
+#include "../vmm/assembly.hpp"
 #include "../vmm/quota.hpp"
 
 constinit ::vmm::quota g_constinit_mm;
 constinit ::vmm::admit g_constinit_dm;
-constinit syle::machine g_constinit_mach;
+constinit ::vmm::assembly_receipt g_constinit_receipt;
 
 namespace {
 
@@ -322,7 +321,7 @@ int main() {
     // 1. Constinit objects start clean.
     assert(g_constinit_mm.active_count() == 0 && !g_constinit_mm.has_retained());
     assert(g_constinit_dm.registered_count() == 0 && !g_constinit_dm.has_retained());
-    assert(!g_constinit_mach.built() && !g_constinit_mach.failed());
+    assert(g_constinit_receipt.empty());
 
     // 2. vmm::quota: alloc, try_free, retry quarantine -> reap, locked quarantine.
     ::vmm::quota mm;
@@ -385,7 +384,7 @@ int main() {
 
     static const uint8_t fake_fw[4096]{};
     const uint16_t bdfs[1] = {0x0100u};
-    syle::mach_cfg cfg{};
+    vmm::assembly_cfg cfg{};
     cfg.vcpus = 2;
     cfg.ram_sz = UINT64_C(0x300000);      // 3 MiB total
     cfg.mmio_base = UINT64_C(0x200000);   // 2 MiB Low RAM
@@ -396,13 +395,13 @@ int main() {
     cfg.pt_bdfs = bdfs;
     cfg.pt_count = 1;
 
-    syle::machine m;
-    assert(m.build(cfg, mm2, dm, arch, guest, 7));
-    assert(m.built() && !m.failed());
-    assert(m.low_ram_size() == UINT64_C(0x200000));
-    assert(m.high_ram_base() == UINT64_C(0x300000) && m.high_ram_size() == UINT64_C(0x100000));
-    assert(m.fw_gpa() == UINT64_C(0xfffff000));
-    assert(m.pt_assigned_count() == 1 && dm.assigned_count(7) == 1 && mm2.active_count(7) == 3);
+    vmm::assembly_receipt rec{};
+    assert(vmm::vm_assembly::assemble(cfg, mm2, dm, guest, 7, rec));
+    assert(!rec.empty());
+    assert(rec.low_ram_sz == UINT64_C(0x200000));
+    assert(rec.high_ram_base == UINT64_C(0x300000) && rec.high_ram_sz == UINT64_C(0x100000));
+    assert(rec.fw_gpa == UINT64_C(0xfffff000));
+    assert(rec.pt_assigned_count() == 1 && dm.assigned_count(7) == 1 && mm2.active_count(7) == 3);
     assert(guest.memory()->ready());
     // Firmware stubs were wired onto vm::devs().
     uint64_t val = 0;
@@ -410,21 +409,21 @@ int main() {
     assert(guest.devs().mmio(UINT64_C(0xfed40000), 1u, false, val) && val == 0xffu);
 
     // Warm reset syncs Stage-2 MMU.
-    assert(m.reset(guest) && mmu_state.syncs >= 1);
+    assert(vmm::vm_assembly::reset(guest) && mmu_state.syncs >= 1);
 
     // Reverse teardown: if DMA revoke fails transiently, Stage-2 MMU is NOT closed and HPA is NOT freed yet!
     db.revoke_mode = syle::free_rc::retry;
     const unsigned frees_before = mb2.frees;
     const unsigned closes_before = mmu_state.closes;
-    assert(!m.try_teardown(mm2, dm, guest));
-    assert(m.failed() && dm.has_retained(7));
+    assert(!vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
+    assert(!rec.empty() && dm.has_retained(7));
     assert(mmu_state.closes == closes_before);
     assert(mb2.frees == frees_before);
 
     // Once DMA revoke succeeds, retry closes Stage-2 MMU and frees all 3 host memory extents.
     db.revoke_mode = syle::free_rc::ok;
-    assert(m.try_teardown(mm2, dm, guest));
-    assert(!m.built() && !m.failed() && !dm.has_retained(7) && !mm2.has_retained(7));
+    assert(vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
+    assert(rec.empty() && !dm.has_retained(7) && !mm2.has_retained(7));
     assert(mm2.active_count(7) == 0 && mmu_state.closed && mb2.frees == frees_before + 3);
     assert(guest.unbind_memory());
 
@@ -490,26 +489,26 @@ int main() {
         assert(guest3.bind_memory(stage2_3, &tok3));
 
         const uint16_t zero_bdf[1] = {0x0000u};
-        syle::mach_cfg cfg3{};
+        vmm::assembly_cfg cfg3{};
         cfg3.vcpus = 1;
         cfg3.ram_sz = UINT64_C(0x100000);
         cfg3.pci_pt = true;
         cfg3.pt_bdfs = zero_bdf;
         cfg3.pt_count = 1;
 
-        syle::machine m3;
-        assert(m3.build(cfg3, mm3, dm3, arch3, guest3, 9));
-        assert(m3.pt_assigned_count() == 1 && dm3.assigned_count(9) == 1);
+        vmm::assembly_receipt r3{};
+        assert(vmm::vm_assembly::assemble(cfg3, mm3, dm3, guest3, 9, r3));
+        assert(r3.pt_assigned_count() == 1 && dm3.assigned_count(9) == 1);
 
         // Revoke failure on all-zero grant must block Stage-2 close & memory free.
         db3.revoke_mode = syle::free_rc::retry;
-        assert(!m3.try_teardown(mm3, dm3, guest3));
-        assert(m3.failed() && dm3.has_retained(9) && !mmu3.closed && mb3.frees == 0);
+        assert(!vmm::vm_assembly::try_teardown(mm3, dm3, guest3, r3));
+        assert(!r3.empty() && dm3.has_retained(9) && !mmu3.closed && mb3.frees == 0);
 
         // Retry once revoke succeeds closes Stage-2 and frees memory.
         db3.revoke_mode = syle::free_rc::ok;
-        assert(m3.try_teardown(mm3, dm3, guest3));
-        assert(!m3.built() && !m3.failed() && dm3.assigned_count(9) == 0 && !dm3.has_retained(9));
+        assert(vmm::vm_assembly::try_teardown(mm3, dm3, guest3, r3));
+        assert(r3.empty() && dm3.assigned_count(9) == 0 && !dm3.has_retained(9));
         assert(mmu3.closed && mb3.frees == 1);
         assert(guest3.unbind_memory());
     }
@@ -533,13 +532,13 @@ int main() {
         int pre_tok = 1;
         assert(guest4.devs().register_pio(0x92u, 1u, &pre_tok, &kPreexistingPioOps));
 
-        syle::mach_cfg cfg4{};
+        vmm::assembly_cfg cfg4{};
         cfg4.vcpus = 1;
         cfg4.ram_sz = UINT64_C(0x100000);
 
-        syle::machine m4;
-        assert(!m4.build(cfg4, mm4, dm4, arch4, guest4, 11));
-        assert(!m4.built() && !m4.failed());
+        vmm::assembly_receipt r4{};
+        assert(!vmm::vm_assembly::assemble(cfg4, mm4, dm4, guest4, 11, r4));
+        assert(r4.empty());
         assert(mm4.active_count(11) == 0 && !mm4.has_retained(11));
 
         // The pre-existing PIO route on 0x92 MUST still be intact!
@@ -959,18 +958,18 @@ int main() {
         int tok5 = 1;
         assert(guest5.bind_memory(stage2_5, &tok5));
 
-        syle::mach_cfg cfg5{};
+        vmm::assembly_cfg cfg5{};
         cfg5.vcpus = 1;
         cfg5.ram_sz = 8192u;
 
-        syle::machine m5;
-        assert(!m5.build(cfg5, mm5, dm5, arch5, guest5, 12));
-        assert(!m5.built() && m5.failed());
+        vmm::assembly_receipt r5{};
+        assert(!vmm::vm_assembly::assemble(cfg5, mm5, dm5, guest5, 12, r5));
+        assert(!r5.empty());
         assert(mmu5.maps == 1 && dmb.allocs == 1 && dmb.frees == 0);
         assert(mm5.active_count(12) == 1 && !mmu5.closed);
 
-        assert(m5.try_teardown(mm5, dm5, guest5));
-        assert(!m5.built() && !m5.failed() && mmu5.closed && dmb.frees == 1);
+        assert(vmm::vm_assembly::try_teardown(mm5, dm5, guest5, r5));
+        assert(r5.empty() && mmu5.closed && dmb.frees == 1);
         assert(mm5.active_count(12) == 0 && !mm5.has_retained(12));
         assert(guest5.unbind_memory());
     }
@@ -997,12 +996,12 @@ int main() {
         assert(guest6.memory()->map_ram(0, pre_low, 7, 6, false));
         assert(mmu6.maps == 1 && mmu6.unmaps == 0);
 
-        syle::mach_cfg cfg6a{};
+        vmm::assembly_cfg cfg6a{};
         cfg6a.vcpus = 1;
         cfg6a.ram_sz = 4096u;
-        syle::machine m6a;
-        assert(!m6a.build(cfg6a, mm6, dm6, arch6, guest6, 13));
-        assert(!m6a.built() && !m6a.failed());
+        vmm::assembly_receipt r6a{};
+        assert(!vmm::vm_assembly::assemble(cfg6a, mm6, dm6, guest6, 13, r6a));
+        assert(r6a.empty());
         assert(mmu6.unmaps == 0 && mm6.active_count(13) == 0 && !mm6.has_retained(13));
         assert(guest6.memory()->unmap(0));
         assert(mmu6.unmaps == 1);
@@ -1014,14 +1013,14 @@ int main() {
         assert(guest6.memory()->map_ram(high_base, pre_high, 7, 6, false));
         const unsigned unmaps_before = mmu6.unmaps;
 
-        syle::mach_cfg cfg6b{};
+        vmm::assembly_cfg cfg6b{};
         cfg6b.vcpus = 1;
         cfg6b.ram_sz = UINT64_C(0x80000) + 4096u;
         cfg6b.mmio_base = UINT64_C(0x80000);
         cfg6b.mmio_sz = UINT64_C(0x80000);
-        syle::machine m6b;
-        assert(!m6b.build(cfg6b, mm6, dm6, arch6, guest6, 14));
-        assert(!m6b.built() && !m6b.failed());
+        vmm::assembly_receipt r6b{};
+        assert(!vmm::vm_assembly::assemble(cfg6b, mm6, dm6, guest6, 14, r6b));
+        assert(r6b.empty());
         assert(mmu6.unmaps == unmaps_before + 1);
         assert(mm6.active_count(14) == 0 && !mm6.has_retained(14));
         assert(guest6.memory()->unmap(high_base));
@@ -1047,54 +1046,75 @@ int main() {
         int tok7 = 1;
         assert(guest7.bind_memory(stage2_7, &tok7));
 
-        syle::mach_cfg cfg7{};
+        vmm::assembly_cfg cfg7{};
         cfg7.vcpus = 1;
         cfg7.ram_sz = 4096u;
 
         // 18a. Pre-existing active and retained memmgr grant on vm_id=15.
         syle::mem_grant pre_mg{};
         assert(mm7.alloc(15, 4096u, 0, pre_mg));
-        syle::machine m7a;
-        assert(!m7a.build(cfg7, mm7, dm7, arch7, guest7, 15));
-        assert(!m7a.built() && !m7a.failed() && mb7.allocs == 1 && mb7.frees == 0 && mmu7.maps == 0);
+        vmm::assembly_receipt r7a{};
+        assert(!vmm::vm_assembly::assemble(cfg7, mm7, dm7, guest7, 15, r7a));
+        assert(r7a.empty() && mb7.allocs == 1 && mb7.frees == 0 && mmu7.maps == 0);
         mb7.free_mode = syle::free_rc::retry;
         assert(!mm7.try_free(15, pre_mg));
         mb7.free_mode = syle::free_rc::ok;
         const unsigned frees_before = mb7.frees;
-        assert(!m7a.build(cfg7, mm7, dm7, arch7, guest7, 15));
-        assert(!m7a.built() && !m7a.failed() && mb7.allocs == 1 && mb7.frees == frees_before && mm7.has_retained(15));
+        assert(!vmm::vm_assembly::assemble(cfg7, mm7, dm7, guest7, 15, r7a));
+        assert(r7a.empty() && mb7.allocs == 1 && mb7.frees == frees_before && mm7.has_retained(15));
         assert(mm7.reap(15) && !mm7.has_retained(15));
 
         // 18b. Pre-existing active and retained devmgr grant on vm_id=16.
         syle::pt_grant pre_pg{};
         assert(dm7.assign(16, 0x0900u, pre_pg));
-        syle::machine m7b;
-        assert(!m7b.build(cfg7, mm7, dm7, arch7, guest7, 16));
-        assert(!m7b.built() && !m7b.failed() && mb7.allocs == 1 && db7.revokes == 0 && mmu7.maps == 0);
+        vmm::assembly_receipt r7b{};
+        assert(!vmm::vm_assembly::assemble(cfg7, mm7, dm7, guest7, 16, r7b));
+        assert(r7b.empty() && mb7.allocs == 1 && db7.revokes == 0 && mmu7.maps == 0);
         db7.revoke_mode = syle::free_rc::retry;
         assert(!dm7.try_revoke(16, pre_pg));
         db7.revoke_mode = syle::free_rc::ok;
         const unsigned revokes_before = db7.revokes;
-        assert(!m7b.build(cfg7, mm7, dm7, arch7, guest7, 16));
-        assert(!m7b.built() && !m7b.failed() && db7.revokes == revokes_before && dm7.has_retained(16));
+        assert(!vmm::vm_assembly::assemble(cfg7, mm7, dm7, guest7, 16, r7b));
+        assert(r7b.empty() && db7.revokes == revokes_before && dm7.has_retained(16));
         assert(dm7.reap(16) && !dm7.has_retained(16));
 
         assert(guest7.memory()->try_close());
         assert(guest7.unbind_memory());
     }
 
-    // 19. umach lifecycle, vm::create_cpu/tick_timers/destroy_cpu, and restored VM IRQ/PIC/event state machines.
+    // 19. Production vmm::mgr QUARANTINED STOP retry, vm::create_cpu/tick_timers/destroy_cpu, and restored VM IRQ/PIC/event state machines.
     {
-        syle::mach::umach um;
-        syle::mach::uconf ucfg{};
-        ucfg.vcpus = 2;
-        ucfg.ram_sz = 32u * 1024u * 1024u;
-        assert(!um.ready() && !um.faulted());
-        assert(um.conf(ucfg));
-        assert(um.set_stor(syle::mach::stor::nvme));
-        assert(um.cur_conf().stor_mode == syle::mach::stor::nvme);
-        assert(um.setup() && um.ready());
-        assert(um.quiesce() && um.flush() && um.reap() && !um.ready());
+        vmm_box stop_box(1);
+        auto &sm = *stop_box;
+        struct stop_ctx {
+            bool fail_stop{};
+            unsigned stops{};
+        } sctx{};
+        const guest_backend sbe{
+            [](void *, uint64_t) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *raw) -> int {
+                auto &c = *static_cast<stop_ctx *>(raw);
+                ++c.stops;
+                return c.fail_stop ? 1 : 0;
+            },
+            [](void *) -> int { return 0; },
+            nullptr,
+            nullptr,
+            nullptr,
+        };
+        assert(sm.initialize(1, &sbe, &sctx, nullptr, nullptr));
+        assert(sm.enable() == 0);
+        const int64_t sh = sm.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(sh > 0 && sm.call(1, SYLE_GUEST_START, static_cast<uint64_t>(sh), 0) == 0);
+        sctx.fail_stop = true;
+        assert(sm.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(sh), 0) == -SYLE_GUEST_EQUARANTINED);
+        assert(sm.state() == SYLE_GUEST_QUARANTINED);
+        sctx.fail_stop = false;
+        assert(sm.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(sh), 0) == 0);
+        assert(sm.state() == SYLE_GUEST_STOPPED && sctx.stops == 2);
+        assert(sm.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(sh), 0) == 0);
+        assert(sm.shutdown() == 0);
 
         struct dummy_hvcpu final : syle::vp {};
 
@@ -2038,39 +2058,42 @@ int main() {
         assert(!nested_called);
     }
 
-    // umach::bind_bridge lifecycle guard: reject rebind while configured/assembled/faulted, allow after reap.
+    // vmm::mgr::slot re-initialization lifecycle guard: reject re-init while disabled/enabled, allow after shutdown.
     {
-        syle::mach::umach um{};
+        vmm_box guard_box(1);
+        auto &gm = *guard_box;
         unsigned b1_calls = 0u, b2_calls = 0u;
-        syle::mach::umach::bridge b1{
-            &b1_calls,
-            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
-            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
-            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
-            [](void *c, uint64_t, uint32_t, syle::mach::acpi) noexcept { ++*static_cast<unsigned *>(c); return true; },
+        const guest_backend b1{
+            [](void *c, uint64_t) -> int { ++*static_cast<unsigned *>(c); return 0; },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *c) -> int { ++*static_cast<unsigned *>(c); return 0; },
+            nullptr,
+            nullptr,
+            nullptr,
         };
-        syle::mach::umach::bridge b2{
-            &b2_calls,
-            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
-            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
-            [](void *c) noexcept { ++*static_cast<unsigned *>(c); return true; },
-            [](void *c, uint64_t, uint32_t, syle::mach::acpi) noexcept { ++*static_cast<unsigned *>(c); return true; },
+        const guest_backend b2{
+            [](void *c, uint64_t) -> int { ++*static_cast<unsigned *>(c); return 0; },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *c) -> int { ++*static_cast<unsigned *>(c); return 0; },
+            nullptr,
+            nullptr,
+            nullptr,
         };
-        assert(um.bind_bridge(&b1));
-        syle::mach::uconf cfg{};
-        cfg.ram_sz = 0x1000000u;
-        assert(um.conf(cfg));
-        assert(!um.bind_bridge(&b2));
-        assert(um.setup());
-        assert(um.ready() && b1_calls == 1u && b2_calls == 0u);
-        assert(!um.bind_bridge(&b2));
-        assert(!um.bind_bridge(nullptr));
-        assert(um.reap());
+        assert(gm.initialize(1, &b1, &b1_calls, nullptr, nullptr));
+        assert(!gm.initialize(1, &b2, &b2_calls, nullptr, nullptr));
+        assert(gm.enable() == 0);
+        const int64_t h1 = gm.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(h1 > 0 && b1_calls == 1u && b2_calls == 0u);
+        assert(!gm.initialize(1, &b2, &b2_calls, nullptr, nullptr));
+        assert(gm.shutdown() == 0);
         assert(b1_calls == 2u && b2_calls == 0u);
-        assert(um.bind_bridge(&b2));
-        assert(um.conf(cfg) && um.setup());
-        assert(b2_calls == 1u);
-        assert(um.reap());
+        assert(gm.initialize(1, &b2, &b2_calls, nullptr, nullptr));
+        assert(gm.enable() == 0);
+        const int64_t h2 = gm.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
+        assert(h2 > 0 && b2_calls == 1u);
+        assert(gm.shutdown() == 0);
     }
 
     // 27. vm_host_ops regression: aligned tsc_origin (no double subtraction), pause/resume,

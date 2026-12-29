@@ -3,7 +3,6 @@
 #include "../../include/syle/hv.h"
 #include <stdbool.h>
 #include <stdint.h>
-#include "guest_control.h"
 /* Single BSP, non-preemptible management entry. No SMP synchronization.
  * Backend initialization requires a fresh, unowned controller.
  * Every callback must restore a safe host context before returning, including
@@ -28,15 +27,6 @@ struct guest_backend {
     /* Pure RX capacity, 0..16 or negative ABI error. No queue/IRQ effects. */
     int (*console_space)(void *context);
 };
-struct guest_control {
-    struct guest_backend backend;
-    void *context;
-    uint64_t manager, generation, handle;
-    enum syle_guest_state state;
-    bool busy, configured;
-};
-/* Legacy C storage is an adapter to vm's single policy implementation.
- * It remains caller-owned and must outlive callbacks and failed cleanup. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -45,15 +35,6 @@ bool hv_management_bind(const struct guest_backend *, void *context);
 
 /* Validate CREATE operation handle/argument against active profile rules. */
 bool guest_control_create_arg_valid(uint64_t handle, uint64_t argument);
-
-/* Fresh, unowned object only. Never reinitialize a live/quarantined object. */
-void guest_control_init(struct guest_control *, uint64_t manager,
-                        const struct guest_backend *, void *context);
-int64_t guest_control_call(struct guest_control *, uint64_t caller,
-                          uint64_t operation, uint64_t handle, uint64_t argument);
-/* Called on management exit/fault. Does not release unsafe resources; failures
- * retain quarantine. The caller must not reuse its owner identity afterward. */
-int64_t guest_control_owner_exit(struct guest_control *, uint64_t caller);
 #ifdef __cplusplus
 }
 #endif

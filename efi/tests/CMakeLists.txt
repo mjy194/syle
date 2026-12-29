@@ -5,7 +5,7 @@ add_library(efi_test_core OBJECT EXCLUDE_FROM_ALL
     ${hvpp}/vm/vm.cpp ${hvpp}/vm/vmem/vmem.cpp ${hvpp}/vm/vclock.cpp
     ${hvpp}/vm/scheduler.cpp ${hvpp}/vm/vcpu/vcpu.cpp
     ${hvpp}/vm/irq/vtimer.cpp ${hvpp}/vm/irq/vlapic.cpp ${hvpp}/vm/irq/virq.cpp
-    ${hvpp}/vm/bus.cpp ${hvpp}/vmm.cpp ${hvpp}/vm/guest_control.cpp
+    ${hvpp}/vm/bus.cpp ${hvpp}/vmm.cpp
     ${hvpp}/hv/vmx/mtrr_memory.cpp)
 add_library(efi_test_probe OBJECT EXCLUDE_FROM_ALL ${hvpp}/hv/vmx/vmx_probe.cpp)
 foreach(obj IN ITEMS efi_test_core efi_test_probe)

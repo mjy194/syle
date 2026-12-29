@@ -21,13 +21,14 @@ add_executable(host_vmm_control_plane EXCLUDE_FROM_ALL
     hvpp/vmm_memory.cpp
     hvpp/vmm/quota.cpp
     hvpp/vmm/admit.cpp
+    hvpp/vmm/assembly.cpp
     hvpp/hv/hv.cpp
     hvpp/hv/domain.cpp
     hvpp/hv/slat.cpp
     hvpp/vm/vm.cpp
-    hvpp/vm/guest_control.cpp
     hvpp/vm/scheduler.cpp
     hvpp/vm/bus.cpp
+    hvpp/vm/devices/fw_devs.cpp
     hvpp/vm/vcpu/vcpu.cpp
     hvpp/vm/vmem/vmem.cpp
     hvpp/vm/irq/virq.cpp
