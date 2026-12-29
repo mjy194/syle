@@ -1,16 +1,16 @@
-#include "../vmm/cpu_pool.hpp"
+#include "../vmm/sched.hpp"
 #include <cassert>
 #include <cstdio>
 
 int main() {
-    using syle::cpu_pool;
+    using vmm::sched;
     constexpr unsigned single[]{128,0,0}, invalid[]{129,0,0}, gap[]{1,0,1};
-    static_assert(cpu_pool::schedule_runtime(1, single, 1, 0, 0).wave[0] == 1);
-    static_assert(cpu_pool::schedule_runtime(128, single, 1, 0, 0).count == 1);
-    static_assert(!cpu_pool::schedule_runtime(0, single, 1, 0, 0).count);
-    static_assert(!cpu_pool::schedule_runtime(1, single, 3, 0, 0).count);
-    static_assert(!cpu_pool::schedule_runtime(1, invalid, 1, 0, 0).count);
-    static_assert(!cpu_pool::schedule_runtime(1, gap, 1, 0, 0).count);
+    static_assert(sched::schedule_runtime(1, single, 1, 0, 0).wave[0] == 1);
+    static_assert(sched::schedule_runtime(128, single, 1, 0, 0).count == 1);
+    static_assert(!sched::schedule_runtime(0, single, 1, 0, 0).count);
+    static_assert(!sched::schedule_runtime(1, single, 3, 0, 0).count);
+    static_assert(!sched::schedule_runtime(1, invalid, 1, 0, 0).count);
+    static_assert(!sched::schedule_runtime(1, gap, 1, 0, 0).count);
     unsigned checked = 0;
     for (unsigned hosts = 1; hosts <= 4; ++hosts)
     for (unsigned a = 1; a <= hosts; ++a)
@@ -19,12 +19,12 @@ int main() {
     for (unsigned fixed = 0; fixed < 8; ++fixed)
     for (unsigned mask = 1; mask < 8; ++mask) {
         const unsigned width[]{a,b,c};
-        const auto first = cpu_pool::schedule_runtime(hosts, width, mask, fixed, 0);
+        const auto first = sched::schedule_runtime(hosts, width, mask, fixed, 0);
         if (!c && (mask & 4u)) { assert(!first.count); continue; }
         assert(first.count && first.count <= 3);
         unsigned leaders = 0;
         for (unsigned turn = 0; turn < first.count; ++turn) {
-            auto p = cpu_pool::schedule(hosts, width, mask, fixed, turn);
+            auto p = sched::schedule(hosts, width, mask, fixed, turn);
             assert(p.count == first.count);
             leaders |= p.wave[0];
             unsigned seen = 0;
@@ -39,7 +39,7 @@ int main() {
                     assert(!(used & p.cores[i]));
                     used |= p.cores[i];
                     if ((fixed | 1u) & (1u << i))
-                        assert(cpu_pool::schedule(hosts, width, 1u << i, fixed, turn).base[i] == p.base[i]);
+                        assert(sched::schedule(hosts, width, 1u << i, fixed, turn).base[i] == p.base[i]);
                 }
             }
             assert(seen == mask);
@@ -51,14 +51,14 @@ int main() {
     // A with a three-CPU VM must move C to another wave, never another CPU.
     const unsigned resized[]{3,1,1};
     const unsigned homes[]{0,1,2};
-    const auto retained = cpu_pool::schedule(4, resized, 7, 4, 0, homes);
+    const auto retained = sched::schedule(4, resized, 7, 4, 0, homes);
     assert(retained.count == 2 && retained.base[2] == 2 && retained.base[0] == 0);
     assert(retained.wave[0] == 3 && retained.wave[1] == 4);
     const unsigned bad_home[]{0,1,4};
-    assert(!cpu_pool::schedule(4, resized, 7, 4, 0, bad_home).count);
+    assert(!sched::schedule(4, resized, 7, 4, 0, bad_home).count);
     const unsigned wide[]{4,2,1};
-    assert(!cpu_pool::schedule(2, wide, 7, 0, 0).count);
-    assert(!cpu_pool::schedule(4, wide, 8, 0, 0).count);
-    assert(!cpu_pool::schedule(4, wide, 0, 0, 0).count);
+    assert(!sched::schedule(2, wide, 7, 0, 0).count);
+    assert(!sched::schedule(4, wide, 8, 0, 0).count);
+    assert(!sched::schedule(4, wide, 0, 0, 0).count);
     std::printf("CPU pool: %u affinity, exclusion and bounded service cases PASS\n", checked);
 }

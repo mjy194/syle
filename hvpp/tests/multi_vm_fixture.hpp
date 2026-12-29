@@ -23,7 +23,7 @@ namespace {
     }
 
     struct slot {
-        syle::vmm *owner{};
+        syle::vm_slot *owner{};
         bool acquired{}, prepared{}, fail_acquire{}, fail_release{}, fail_prepare{}, fail_stop{}, fail_drop{}, fail_drain{};
         unsigned starts{}, stops{}, drops{}, drains{}, position{};
         uint64_t create_argument{};

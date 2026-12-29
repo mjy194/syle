@@ -27,8 +27,8 @@ namespace vmm {
     };
 
     struct mem_backend_ops {
-        bool (*alloc)(void *ctx, uint64_t sz, uint32_t flags, syle::hv_phys_ext &out) noexcept {};
-        free_rc (*try_free)(void *ctx, const syle::hv_phys_ext &ext) noexcept {};
+        bool (*alloc)(void *ctx, uint64_t vm_id, uint64_t sz, uint32_t flags, syle::hv_phys_ext &out) noexcept {};
+        free_rc (*try_free)(void *ctx, uint64_t vm_id, const syle::hv_phys_ext &ext) noexcept {};
     };
 
     // VMM 内部内存配额、跨 VM 共享窗口授权与销毁隔离账本引擎（轻量替代 memmgr）。
@@ -89,7 +89,7 @@ namespace vmm {
                     if (vm_id != 0 && s.vm_id != vm_id)
                         continue;
                     if (s.state == slot_state::quarantine_pending) {
-                        const free_rc rc = _ops.try_free(_ctx, s.ext);
+                        const free_rc rc = _ops.try_free(_ctx, s.vm_id, s.ext);
                         if (rc == free_rc::ok) {
                             s = {};
                         } else if (rc == free_rc::locked) {

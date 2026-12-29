@@ -6,8 +6,8 @@
 
 #include <hv/hv.hpp>
 #include "../vm/vm.hpp"
-#include "../vmm/devmgr.hpp"
-#include "../vmm/memmgr.hpp"
+#include "../vmm/admit.hpp"
+#include "../vmm/quota.hpp"
 
 namespace syle {
 
@@ -30,7 +30,7 @@ namespace syle {
     class machine final {
         public:
             static constexpr uint64_t kPageSize = 4096u;
-            static constexpr size_t kMaxPtGrants = devmgr::kMaxGuestSlots;
+            static constexpr size_t kMaxPtGrants = ::vmm::admit::kMaxGuestSlots;
             static constexpr uint8_t kPermRwx = 7u;
             static constexpr uint8_t kPermRx = 5u;
             static constexpr uint8_t kMemTypeWb = 6u;
@@ -43,10 +43,10 @@ namespace syle {
 
             /* Requires an exclusive, clean resource pool for vm_id (zero active or retained
              * grants in mm and dm); rejects before any side effects if vm_id is already in use. */
-            [[nodiscard]] bool build(const mach_cfg &cfg, memmgr &mm, devmgr &dm, hv &arch, vm &dst,
+            [[nodiscard]] bool build(const mach_cfg &cfg, ::vmm::quota &mm, ::vmm::admit &dm, hv &arch, vm &dst,
                                      uint64_t vm_id = 1) noexcept;
             [[nodiscard]] bool reset(vm &dst) noexcept;
-            [[nodiscard]] bool try_teardown(memmgr &mm, devmgr &dm, vm &dst) noexcept;
+            [[nodiscard]] bool try_teardown(::vmm::quota &mm, ::vmm::admit &dm, vm &dst) noexcept;
 
             [[nodiscard]] bool built() const noexcept { return _built; }
             [[nodiscard]] bool failed() const noexcept { return _failed; }
@@ -65,7 +65,7 @@ namespace syle {
             }
 
         private:
-            bool rollback_partial(memmgr &mm, devmgr &dm, vm &dst) noexcept;
+            bool rollback_partial(::vmm::quota &mm, ::vmm::admit &dm, vm &dst) noexcept;
 
             mach_cfg _cfg{};
             uint64_t _vm_id{};
@@ -73,10 +73,10 @@ namespace syle {
             uint64_t _high_ram_base{};
             uint64_t _high_ram_sz{};
             uint64_t _fw_gpa{};
-            mem_grant _low_grant{};
-            mem_grant _high_grant{};
-            mem_grant _fw_grant{};
-            pt_grant _pt_grants[kMaxPtGrants]{};
+            ::vmm::mem_grant _low_grant{};
+            ::vmm::mem_grant _high_grant{};
+            ::vmm::mem_grant _fw_grant{};
+            ::vmm::pt_grant _pt_grants[kMaxPtGrants]{};
             bool _pt_active[kMaxPtGrants]{};
             unsigned _pt_count{};
             bool _low_mapped{};

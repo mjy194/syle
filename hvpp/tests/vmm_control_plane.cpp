@@ -27,6 +27,16 @@ namespace {
     static_assert(!has_vm_call<syle::vm>, "vm 不得再持有公开控制面 call() 状态机");
     static_assert(!has_vm_owner_exit<syle::vm>, "vm 不得再持有 owner_exit() 控制面接口");
 
+    // 验证 vmm::mgr 已移除原始 mem()/dev() 暴露接口。
+    template <class T>
+    concept has_mgr_raw_mem = requires(T &m) { m.mem(); };
+    template <class T>
+    concept has_mgr_raw_dev = requires(T &m) { m.dev(); };
+    static_assert(!has_mgr_raw_mem<vmm::mgr>, "vmm::mgr 不得再直接暴露 mem() 原始引用");
+    static_assert(!has_mgr_raw_dev<vmm::mgr>, "vmm::mgr 不得再直接暴露 dev() 原始引用");
+    static_assert(!has_mgr_raw_mem<vmm::mgr::slot>, "vmm::mgr::slot 不得直接暴露 mem()");
+    static_assert(!has_mgr_raw_dev<vmm::mgr::slot>, "vmm::mgr::slot 不得直接暴露 dev()");
+
     // ---------------- 1. vmm::sched 测试 ----------------
     void test_sched() {
         using vmm::sched;
@@ -84,7 +94,8 @@ namespace {
         unsigned free_calls{};
     };
 
-    bool fake_mem_alloc(void *raw, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
+    bool fake_mem_alloc(void *raw, uint64_t vm_id, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
+        assert(vm_id != 0u);
         auto &b = *static_cast<fake_mem_backend *>(raw);
         ++b.alloc_calls;
         if (b.fail_alloc)
@@ -95,7 +106,8 @@ namespace {
         return true;
     }
 
-    vmm::free_rc fake_mem_try_free(void *raw, const syle::hv_phys_ext &) noexcept {
+    vmm::free_rc fake_mem_try_free(void *raw, uint64_t vm_id, const syle::hv_phys_ext &) noexcept {
+        assert(vm_id != 0u);
         auto &b = *static_cast<fake_mem_backend *>(raw);
         ++b.free_calls;
         return b.free_mode;
@@ -506,15 +518,15 @@ namespace {
 
         // DMA-before-release 不变量：存在未释放/隔离直通设备时拒绝 DESTROY 与 disable。
         fake_dev_backend dev_b{};
-        assert(m.dev().bind_backend({fake_dev_assign, fake_dev_try_revoke}, &dev_b));
+        assert(m.bind_dev_backend({fake_dev_assign, fake_dev_try_revoke}, &dev_b));
         const vmm::dev_desc d{0x0020u, 0u, 0x010802u, vmm::dev_desc::kFlagMsi | vmm::dev_desc::kFlagDma};
-        assert(m.dev().reg(&d, 1u));
+        assert(m.register_pci_inventory(&d, 1u));
         vmm::pt_grant pt{};
-        assert(m.dev().assign(1u, d.bdf, pt));
+        assert(m.assign_dev(1u, d.bdf, pt));
         assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
         assert(b.releases == 0u);
         dev_b.revoke_mode = vmm::free_rc::retry;
-        assert(!m.dev().try_revoke(1u, pt));
+        assert(!m.try_revoke_dev(1u, pt));
         assert(m.call(1u, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == -SYLE_GUEST_EQUARANTINED);
         dev_b.revoke_mode = vmm::free_rc::ok;
         // 下一次 DESTROY 自动 reap 清理 pending 设备并进入 release。
@@ -534,6 +546,72 @@ namespace {
         assert(m.exit_manager() == 0);
         assert(m.phase() == HV_INSTANCE_EMPTY);
         assert(m.exit_manager() == -SYLE_GUEST_EPERM);
+    }
+
+    void test_global_coordinator_multislot() {
+        static vmm::mgr coord{};
+        fake_vm_backend b0{}, b1{}, b2{};
+        auto *s0 = coord.register_slot(0u, &kFakeBackend, &b0, nullptr, nullptr);
+        auto *s1 = coord.register_slot(1u, &kFakeBackend, &b1, nullptr, nullptr);
+        auto *s2 = coord.register_slot(2u, &kFakeBackend, &b2, nullptr, nullptr);
+        assert(s0 && s1 && s2);
+        assert(s0->vm_id() == 1u && s1->vm_id() == 2u && s2->vm_id() == 3u);
+        assert(&s0->controller() == &coord && &s1->controller() == &coord && &s2->controller() == &coord);
+
+        fake_mem_backend mem_b{};
+        fake_dev_backend dev_b{};
+        assert(coord.bind_mem_backend({fake_mem_alloc, fake_mem_try_free}, &mem_b));
+        assert(coord.bind_dev_backend({fake_dev_assign, fake_dev_try_revoke}, &dev_b));
+        assert(coord.set_global_budget(3u * 4096u));
+        assert(s0->set_budget(2u * 4096u) && s1->set_budget(2u * 4096u));
+
+        // 波次排程接口验证。
+        const unsigned w[]{2u, 1u, 1u};
+        const auto plan = vmm::mgr::plan_waves(4u, w, 0b111u, 0b001u, 0u);
+        assert(plan.count == 1u && plan.wave[0] == 0b111u);
+
+        // 全局预算 + 跨槽共享 + 跨槽 PCI 互斥 + 单槽排空隔离。
+        vmm::mem_grant g0{}, g1{}, g2{};
+        assert(s0->alloc_mem(2u * 4096u, 0u, g0));
+        assert(s1->alloc_mem(4096u, 0u, g1));
+        assert(!s2->alloc_mem(4096u, 0u, g2));
+
+        const uint64_t sp0 = coord.open_mem_space(s0->vm_id());
+        const uint64_t sp1 = coord.open_mem_space(s1->vm_id());
+        assert(sp0 != 0u && sp1 != 0u);
+        assert(s0->authorize_mem(g0, 0x10000u, 3u, 6u));
+        assert(s0->share_mem(g0, s1->vm_id(), 0x20000u, 1u));
+        assert(coord.mem_window_allows(sp1, 0x20000u, g0.ext.hpa, 4096u, 1u, 6u));
+        assert(!coord.mem_window_allows(sp1, 0x20000u, g0.ext.hpa, 4096u, 2u, 6u));
+        coord.close_mem_space(sp1);
+        coord.close_mem_space(sp0);
+
+        krnl::dev::pci::desc pci{};
+        pci.loc = {0u, 0u, 8u, 0u};
+        pci.cls = 0x010802u;
+        pci.has_msix = true;
+        pci.dma_ok = true;
+        assert(coord.register_pci_from_krnl(&pci, 1u, false, {}));
+        vmm::pt_grant pt0{}, pt1{};
+        assert(s0->assign_dev(pci.loc.packed(), pt0));
+        assert(!s1->assign_dev(pci.loc.packed(), pt1));
+
+        assert(coord.group_enable() == 0);
+        const int64_t h1 = coord.group_call(SYLE_GUEST_CREATE_SECONDARY, 0u, 1u);
+        assert(h1 > 0);
+        // 槽位 0 存在隔离态设备与内存时，销毁槽位 1 不应被阻塞，也不应误回收槽位 0。
+        dev_b.revoke_mode = vmm::free_rc::retry;
+        assert(!s0->try_revoke_dev(pt0) && s0->has_retained_devs());
+        mem_b.free_mode = vmm::free_rc::retry;
+        assert(!s0->try_free_mem(g0) && s0->has_retained_mem());
+        mem_b.free_mode = vmm::free_rc::ok;
+        assert(s1->try_free_mem(g1));
+        assert(coord.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0u) == 0);
+        assert(s0->has_retained_devs() && s0->has_retained_mem());
+
+        dev_b.revoke_mode = vmm::free_rc::ok;
+        assert(coord.group_exit() == 0);
+        assert(!s0->has_retained_devs() && !s0->has_retained_mem());
     }
 
     void test_hv_c_abi() {
@@ -559,6 +637,7 @@ int main() {
     test_quota();
     test_admit();
     test_mgr_state_machine();
+    test_global_coordinator_multislot();
     test_hv_c_abi();
     std::puts("vmm_control_plane (sched + quota + admit + mgr + hv C ABI): PASS");
     return 0;

@@ -7,48 +7,42 @@
 namespace vmm {
 
     namespace {
-        constexpr uint64_t secondary_base = UINT64_C(1) << 62;
-        constexpr uint64_t tertiary_base = UINT64_C(3) << 61;
-        constexpr unsigned capacity = sched::slots;
-
-        constexpr slot_policy kSlotPolicies[capacity]{
-            {0u, secondary_base - 1u, false},
-            {secondary_base, tertiary_base - 1u, true},
-            {tertiary_base, static_cast<uint64_t>(INT64_MAX), false},
-        };
-
         alignas(mgr) constinit std::byte management_storage[sizeof(mgr)]{};
         constinit mgr *management_instance{};
-        alignas(mgr) constinit std::byte extra_storage[capacity - 1][sizeof(mgr)]{};
-        constinit mgr *slots[capacity]{};
     }  // namespace
 
-    mgr::mgr(uint64_t bootstrap_manager, slot_policy policy) noexcept
-        : _slot_policy(policy), _manager(bootstrap_manager) {}
+    mgr::slot::slot(mgr *owner, uint64_t bootstrap_manager, slot_policy policy, uint64_t vm_id) noexcept
+        : _owner(owner), _vm_id(vm_id), _slot_policy(policy), _manager(bootstrap_manager) {}
 
-    mgr::~mgr() noexcept {
+    mgr::slot::~slot() noexcept {
         if (_phase != HV_INSTANCE_EMPTY || _transitioning || _draining_devices || _op_busy ||
             _guest_state != SYLE_GUEST_EMPTY)
             __builtin_trap();
     }
 
-    bool mgr::drain_devices_clear() noexcept {
-        if (_admit.has_retained(0)) {
+    bool mgr::slot::drain_devices_clear() noexcept {
+        if (!_owner || !_vm_id)
+            return false;
+        auto &admit = _owner->_admit;
+        if (admit.has_retained(_vm_id)) {
             syle::detail::busy_scope drain_busy(_draining_devices);
-            (void)_admit.reap(0);
+            (void)admit.reap(_vm_id);
         }
-        return _admit.assigned_count(0) == 0 && !_admit.has_retained(0);
+        return admit.assigned_count(_vm_id) == 0 && !admit.has_retained(_vm_id);
     }
 
-    bool mgr::drain_memory_clear() noexcept {
-        if (_quota.has_retained(0))
-            (void)_quota.reap(0);
-        return _quota.active_count(0) == 0 && !_quota.has_retained(0);
+    bool mgr::slot::drain_memory_clear() noexcept {
+        if (!_owner || !_vm_id)
+            return false;
+        auto &quota = _owner->_quota;
+        if (quota.has_retained(_vm_id))
+            (void)quota.reap(_vm_id);
+        return quota.active_count(_vm_id) == 0 && !quota.has_retained(_vm_id);
     }
 
-    bool mgr::initialize(uint64_t owner, const guest_backend *backend, void *context,
-                         const hv_instance_resources *resources, void *resource_context,
-                         width_admission admit) noexcept {
+    bool mgr::slot::initialize(uint64_t owner, const guest_backend *backend, void *context,
+                               const hv_instance_resources *resources, void *resource_context,
+                               width_admission admit) noexcept {
         if (_manager_closed || _phase != HV_INSTANCE_EMPTY || _transitioning || _op_busy ||
             _hv._resources_owned || _hv._service_registered || !owner || !backend || !backend->prepare ||
             !backend->start || !backend->stop || !backend->release ||
@@ -72,7 +66,7 @@ namespace vmm {
         return true;
     }
 
-    int64_t mgr::enable() noexcept {
+    int64_t mgr::slot::enable() noexcept {
         if (_transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
         if (_phase == HV_INSTANCE_DRAINING)
@@ -96,7 +90,7 @@ namespace vmm {
         return 0;
     }
 
-    int64_t mgr::stop_locked(bool for_drain) noexcept {
+    int64_t mgr::slot::stop_locked(bool for_drain) noexcept {
         auto edit = _vm.acquire_aperture_edit();
         if (!edit)
             return -SYLE_GUEST_EBUSY;
@@ -140,7 +134,7 @@ namespace vmm {
         return 0;
     }
 
-    int64_t mgr::stop_for_drain_locked() noexcept {
+    int64_t mgr::slot::stop_for_drain_locked() noexcept {
         if (_op_busy)
             return -SYLE_GUEST_EBUSY;
         syle::detail::busy_scope busy(_op_busy);
@@ -151,7 +145,7 @@ namespace vmm {
         return 0;
     }
 
-    int64_t mgr::quiesce_locked() noexcept {
+    int64_t mgr::slot::quiesce_locked() noexcept {
         if (_guest_state == SYLE_GUEST_QUARANTINED &&
             (_quarantine == quarantine_stage::release_retry || _quarantine == quarantine_stage::teardown_retry))
             return 0;
@@ -182,7 +176,7 @@ namespace vmm {
         return 0;
     }
 
-    int64_t mgr::dispose_locked() noexcept {
+    int64_t mgr::slot::dispose_locked() noexcept {
         auto edit = _vm.acquire_aperture_edit();
         if (!edit)
             return -SYLE_GUEST_EBUSY;
@@ -209,7 +203,7 @@ namespace vmm {
         return 0;
     }
 
-    int64_t mgr::disable_locked() noexcept {
+    int64_t mgr::slot::disable_locked() noexcept {
         if (_phase == HV_INSTANCE_EMPTY ||
             (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
             return 0;
@@ -220,7 +214,7 @@ namespace vmm {
             if (stop_rc)
                 return stop_rc;
         }
-        // DMA-before-release 不变量：任何直通设备仍处于已分配或隔离态时严禁释放内存或调用 backend.release。
+        // DMA-before-release 不变量：本槽位任意直通设备仍处于已分配或隔离态时严禁释放内存或调用 backend.release。
         if (!drain_devices_clear())
             return -SYLE_GUEST_EQUARANTINED;
         int64_t result = 0;
@@ -243,7 +237,7 @@ namespace vmm {
         return result;
     }
 
-    int64_t mgr::disable() noexcept {
+    int64_t mgr::slot::disable() noexcept {
         auto edit = _vm.acquire_aperture_edit();
         if (!edit || _transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
@@ -254,7 +248,7 @@ namespace vmm {
         return disable_locked();
     }
 
-    int64_t mgr::shutdown() noexcept {
+    int64_t mgr::slot::shutdown() noexcept {
         auto edit = _vm.acquire_aperture_edit();
         if (!edit || _transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
@@ -285,7 +279,7 @@ namespace vmm {
         return 0;
     }
 
-    int64_t mgr::dispatch_call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
+    int64_t mgr::slot::dispatch_call_locked(uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
         if (operation < SYLE_GUEST_CREATE || operation > SYLE_GUEST_CONSOLE_SPACE)
             return -SYLE_GUEST_EINVAL;
         if (operation == SYLE_GUEST_CREATE) {
@@ -397,7 +391,7 @@ namespace vmm {
         return stop_locked();
     }
 
-    int64_t mgr::call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
+    int64_t mgr::slot::call(uint64_t owner, uint64_t operation, uint64_t handle, uint64_t argument) noexcept {
         if (!owner || owner != _manager)
             return -SYLE_GUEST_EPERM;
         const bool reconfigures = operation == SYLE_GUEST_CREATE || operation == SYLE_GUEST_DESTROY ||
@@ -465,7 +459,7 @@ namespace vmm {
         return dispatch_call_locked(operation, handle, argument);
     }
 
-    int64_t mgr::exit_manager() noexcept {
+    int64_t mgr::slot::exit_manager() noexcept {
         if (_manager_closed)
             return -SYLE_GUEST_EPERM;
         int64_t result = shutdown();
@@ -474,12 +468,12 @@ namespace vmm {
         return result;
     }
 
-    bool mgr::powered_off() const noexcept {
+    bool mgr::slot::powered_off() const noexcept {
         return _phase == HV_INSTANCE_ENABLED && _guest_state == SYLE_GUEST_POWERED_OFF;
     }
 
-    bool mgr::register_service(const hv_instance_service *service, void *context,
-                               const void **hv_identity) noexcept {
+    bool mgr::slot::register_service(const hv_instance_service *service, void *context,
+                                     const void **hv_identity) noexcept {
         if (!hv_identity || _manager_closed || _transitioning ||
             (_phase != HV_INSTANCE_ENABLED && _phase != HV_INSTANCE_DISABLED))
             return false;
@@ -489,270 +483,308 @@ namespace vmm {
         return true;
     }
 
-    mgr &management() noexcept {
-        if (!management_instance) {
-            management_instance = ::new (management_storage) mgr(1, kSlotPolicies[0]);
+    mgr::mgr(uint64_t bootstrap_manager, slot_policy primary_policy) noexcept
+        : _slots{
+              slot(this, bootstrap_manager, primary_policy, 1u),
+              slot(this, bootstrap_manager, kDefaultSlotPolicies[1], 2u),
+              slot(this, bootstrap_manager, kDefaultSlotPolicies[2], 3u),
+          } {}
+
+    bool mgr::round_step::run(void *context) noexcept {
+        auto &step = *static_cast<round_step *>(context);
+        if (__atomic_exchange_n(&step.claimed, true, __ATOMIC_ACQ_REL)) {
+            __atomic_store_n(&step.duplicate, true, __ATOMIC_RELEASE);
+            return false;
         }
-        return *management_instance;
+        step.result = step.machine->call(1, step.operation, step.handle, 0);
+        return step.result >= 0;
     }
 
-    namespace {
-        struct round_step {
-            mgr *machine{};
-            uint64_t handle{};
-            uint64_t operation{};
-            int64_t result{};
-            bool claimed{};
-            bool duplicate{};
-
-            static bool run(void *context) noexcept {
-                auto &step = *static_cast<round_step *>(context);
-                if (__atomic_exchange_n(&step.claimed, true, __ATOMIC_ACQ_REL)) {
-                    __atomic_store_n(&step.duplicate, true, __ATOMIC_RELEASE);
-                    return false;
-                }
-                step.result = step.machine->call(1, step.operation, step.handle, 0);
-                return step.result >= 0;
-            }
-        };
-
-        // 仅 BSP 准入管理命令；工作核可在不同槽位执行 round_step::run，但不得递归准入命令。
-        struct management_group {
-            enum class phase : uint8_t { disabled, enabled, draining, closing } state{};
-            bool busy{};
-            unsigned registered{};
-            mgr *preparing{};
-            pool_executor execute{};
-            void *arguments[capacity]{};
-            round_executor legacy{};
-            bool secondary_first{};
-            void *context{};
-            bool (*drain)(void *) noexcept {};
-            round_step steps[capacity]{};
-
-            int64_t disable() noexcept {
-                if (state != phase::closing) state = phase::draining;
-                for (unsigned i = registered; i; --i) {
-                    const auto rc = slots[i - 1]->disable();
-                    if (rc) return rc;
-                }
-                if (state != phase::closing) state = phase::disabled;
-                return 0;
-            }
-
-            int64_t enable() noexcept {
-                if (state == phase::closing) return -SYLE_GUEST_EPERM;
-                if (state == phase::draining) return -SYLE_GUEST_EQUARANTINED;
-                if (state == phase::enabled) return 0;
-                if (!registered) return -SYLE_GUEST_ENOTSUP;
-                for (unsigned i = 0; i < registered; ++i) {
-                    const auto rc = slots[i]->enable();
-                    if (!rc) continue;
-                    const auto rollback = disable();
-                    return rollback ? rollback : rc;
-                }
-                state = phase::enabled;
-                return 0;
-            }
-
-            int64_t exit() noexcept {
-                state = phase::closing;
-                while (registered > 1) {
-                    const auto rc = slots[registered - 1]->exit_manager();
-                    if (rc) return rc;
-                    --registered;
-                }
-                execute = nullptr;
-                legacy = nullptr;
-                drain = nullptr;
-                context = nullptr;
-                return management().exit_manager();
-            }
-
-            // 执行器失败可能遗留在途工作核，需等待下一次 guard 确认排空后再检查回执。
-            int64_t dispatch(unsigned mask) noexcept {
-                if (execute) {
-                    for (unsigned i = 0; i < capacity; ++i)
-                        arguments[i] = (mask & (1u << i)) ? &steps[i] : nullptr;
-                    if (!execute(context, mask, round_step::run, arguments)) return -SYLE_GUEST_EBACKEND;
-                } else if (legacy && mask == 2) {
-                    if (!legacy(context, true, round_step::run, nullptr, &steps[1])) return -SYLE_GUEST_EBACKEND;
-                } else if (mask == 3 && registered == 2) {
-                    const bool first = secondary_first;
-                    secondary_first = !first;
-                    if (legacy) {
-                        if (!legacy(context, first, round_step::run, &steps[0], &steps[1]))
-                            return -SYLE_GUEST_EBACKEND;
-                    } else {
-                        round_step::run(&steps[first]);
-                        round_step::run(&steps[!first]);
-                    }
-                } else return -SYLE_GUEST_ENOTSUP;
-                int64_t result = 0;
-                for (unsigned i = 0; i < capacity; ++i) {
-                    if (!(mask & (1u << i))) continue;
-                    const auto &step = steps[i];
-                    if (!step.claimed || step.duplicate) return -SYLE_GUEST_EBACKEND;
-                    if (step.result < 0) return step.result;
-                    if (step.result) result = SYLE_GUEST_POWERED_OFF;
-                }
-                return result;
-            }
-
-            int64_t round_pool(uint64_t handle, uint64_t mask) noexcept {
-                if (handle || !mask || mask >= (1u << capacity)) return -SYLE_GUEST_EINVAL;
-                if (!execute) return -SYLE_GUEST_ENOTSUP;
-                unsigned running = 0;
-                for (unsigned i = 0; i < registered; ++i) {
-                    const auto current = slots[i]->running_handle();
-                    if (!current) continue;
-                    running |= 1u << i;
-                    steps[i] = {slots[i], current, SYLE_GUEST_STEP};
-                }
-                if (mask != running) return -SYLE_GUEST_ESTATE;
-                return dispatch(running);
-            }
-
-            int64_t round(uint64_t primary, uint64_t secondary) noexcept {
-                if (!primary || primary >= secondary_base || secondary <= secondary_base || secondary >= tertiary_base)
-                    return -SYLE_GUEST_EINVAL;
-                if (registered < 2) return -SYLE_GUEST_ENOTSUP;
-                const auto a = slots[0]->call(1, SYLE_GUEST_STATUS, primary, 0);
-                if (a < 0) return a;
-                const auto b = slots[1]->call(1, SYLE_GUEST_STATUS, secondary, 0);
-                if (b < 0) return b;
-                if (a != SYLE_GUEST_RUNNING || b != SYLE_GUEST_RUNNING) return -SYLE_GUEST_ESTATE;
-                steps[0] = {slots[0], primary, SYLE_GUEST_STEP};
-                steps[1] = {slots[1], secondary, SYLE_GUEST_STEP};
-                return dispatch(3);
-            }
-
-            int64_t call(uint64_t op, uint64_t handle, uint64_t argument) noexcept {
-                if (state == phase::closing) return -SYLE_GUEST_EPERM;
-                if (state == phase::draining && op != SYLE_GUEST_STOP) return -SYLE_GUEST_EQUARANTINED;
-                if (op == SYLE_GUEST_ROUND) return round(handle, argument);
-                unsigned index = 0;
-                if (op == SYLE_GUEST_ROUND_POOL) return round_pool(handle, argument);
-                if (op == SYLE_GUEST_CREATE_SLOT || op == SYLE_GUEST_REAP_SLOT) {
-                    if (handle >= capacity || (op == SYLE_GUEST_REAP_SLOT && argument)) return -SYLE_GUEST_EINVAL;
-                    index = static_cast<unsigned>(handle);
-                    handle = 0;
-                    op = op == SYLE_GUEST_CREATE_SLOT ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
-                } else if (op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY ||
-                           op == SYLE_GUEST_CREATE_TERTIARY || op == SYLE_GUEST_REAP_TERTIARY) {
-                    const bool create = op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_CREATE_TERTIARY;
-                    if (handle || (!create && argument)) return -SYLE_GUEST_EINVAL;
-                    index = op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY ? 1 : 2;
-                    op = create ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
-                } else if (op != SYLE_GUEST_CREATE && op != SYLE_GUEST_REAP) {
-                    if (handle >= secondary_base) index = 1;
-                    if (handle >= tertiary_base) index = 2;
-                }
-                if (index && index >= registered) return -SYLE_GUEST_ENOTSUP;
-                auto &machine = index ? *slots[index] : management();
-                if (op == SYLE_GUEST_START || op == SYLE_GUEST_STEP) {
-                    if (!execute && registered <= 2 && (!legacy || !index))
-                        return machine.call(1, op, handle, argument);
-                    if (argument) return -SYLE_GUEST_EINVAL;
-                    const auto status = machine.call(1, SYLE_GUEST_STATUS, handle, 0);
-                    if (status < 0) return status;
-                    if (status == SYLE_GUEST_QUARANTINED) return -SYLE_GUEST_EQUARANTINED;
-                    if ((op == SYLE_GUEST_STEP) != (status == SYLE_GUEST_RUNNING)) return -SYLE_GUEST_ESTATE;
-                    steps[index] = {&machine, handle, op};
-                    return dispatch(1u << index);
-                }
-                if (op == SYLE_GUEST_CREATE) preparing = &machine;
-                const auto result = machine.call(1, op, handle, argument);
-                preparing = nullptr;
-                return result;
-            }
-        };
-        constinit management_group group{};
-
-        struct management_guard {
-            const bool acquired = !__atomic_exchange_n(&group.busy, true, __ATOMIC_ACQ_REL);
-            const bool ready = acquired && (!group.drain || group.drain(group.context));
-            ~management_guard() noexcept {
-                if (acquired) __atomic_store_n(&group.busy, false, __ATOMIC_RELEASE);
-            }
-        };
-    }  // namespace
-
-    static mgr *register_extra(unsigned index, const guest_backend &backend, void *context,
-                               const hv_instance_resources &resources, void *resource_context,
-                               width_admission admit) noexcept {
-        management_guard guard;
-        if (!guard.ready || index == 0 || index >= capacity || group.registered != index || group.execute ||
-            group.legacy || group.state != management_group::phase::disabled)
+    mgr::slot *mgr::register_slot(unsigned index, const guest_backend *backend, void *context,
+                                  const hv_instance_resources *resources, void *resource_context,
+                                  width_admission admit) noexcept {
+        group_guard guard(*this);
+        if (!guard.ready || index >= kMaxSlots || _registered != index || _group_phase != group_phase::disabled)
             return nullptr;
-        auto &slot = slots[index];
-        if (!slot)
-            slot = ::new (extra_storage[index - 1]) mgr(1, kSlotPolicies[index]);
-        if (!slot->initialize(1, &backend, context, &resources, resource_context, admit))
+        if (index > 0 && (_execute || _legacy))
             return nullptr;
-        ++group.registered;
-        return slot;
+        auto &s = _slots[index];
+        if (!s.initialize(1, backend, context, resources, resource_context, admit))
+            return nullptr;
+        ++_registered;
+        return &s;
     }
 
-    mgr *register_secondary(const guest_backend &backend, void *context,
-                            const hv_instance_resources &resources, void *resource_context,
-                            width_admission admit) noexcept {
-        return register_extra(1, backend, context, resources, resource_context, admit);
-    }
-
-    mgr *register_tertiary(const guest_backend &backend, void *context,
-                           const hv_instance_resources &resources, void *resource_context,
-                           width_admission admit) noexcept {
-        return register_extra(2, backend, context, resources, resource_context, admit);
-    }
-
-    static bool install_executor(pool_executor pool, round_executor legacy, void *context,
-                                 bool (*drain)(void *) noexcept) noexcept {
-        management_guard guard;
-        if (!guard.ready || !group.registered || group.execute || group.legacy ||
-            group.state == management_group::phase::draining || group.state == management_group::phase::closing)
+    bool mgr::install_executor(pool_executor pool, round_executor legacy, void *context,
+                               bool (*drain)(void *) noexcept) noexcept {
+        group_guard guard(*this);
+        if (!guard.ready || !_registered || _execute || _legacy ||
+            _group_phase == group_phase::draining || _group_phase == group_phase::closing)
             return false;
-        if (legacy && group.registered != 2)
+        if (legacy && _registered != 2)
             return false;
-        group.execute = pool;
-        group.legacy = legacy;
-        group.context = context;
-        group.drain = drain;
+        _execute = pool;
+        _legacy = legacy;
+        _exec_context = context;
+        _exec_drain = drain;
         return true;
     }
 
-    bool register_pool_executor(pool_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
+    bool mgr::install_pool_executor(pool_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
         return execute && drain && install_executor(execute, nullptr, context, drain);
     }
 
-    bool register_round_executor(round_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
+    bool mgr::install_round_executor(round_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
         return execute && install_executor(nullptr, execute, context, drain);
     }
 
-    static bool register_primary(const guest_backend *backend, void *context,
-                                 const hv_instance_resources *resources, void *resource_context,
-                                 width_admission admit = nullptr) noexcept {
-        management_guard guard;
-        if (!guard.ready || group.state != management_group::phase::disabled || group.registered)
-            return false;
-        if (!management().initialize(1, backend, context, resources, resource_context, admit))
-            return false;
-        slots[0] = management_instance;
-        group.registered = 1;
-        return true;
+    int64_t mgr::group_disable_locked() noexcept {
+        if (_group_phase != group_phase::closing)
+            _group_phase = group_phase::draining;
+        for (unsigned i = _registered; i; --i) {
+            const auto rc = _slots[i - 1].disable();
+            if (rc)
+                return rc;
+        }
+        if (_group_phase != group_phase::closing)
+            _group_phase = group_phase::disabled;
+        return 0;
     }
 
-    mgr *register_machine(const guest_backend &backend, void *context,
-                          const hv_instance_resources &resources, void *resource_context,
-                          width_admission admit) noexcept {
-        return register_primary(&backend, context, &resources, resource_context, admit) ? &management() : nullptr;
+    int64_t mgr::group_enable_locked() noexcept {
+        if (_group_phase == group_phase::closing)
+            return -SYLE_GUEST_EPERM;
+        if (_group_phase == group_phase::draining)
+            return -SYLE_GUEST_EQUARANTINED;
+        if (_group_phase == group_phase::enabled)
+            return 0;
+        if (!_registered)
+            return -SYLE_GUEST_ENOTSUP;
+        for (unsigned i = 0; i < _registered; ++i) {
+            const auto rc = _slots[i].enable();
+            if (!rc)
+                continue;
+            const auto rollback = group_disable_locked();
+            return rollback ? rollback : rc;
+        }
+        _group_phase = group_phase::enabled;
+        return 0;
+    }
+
+    int64_t mgr::group_exit_locked() noexcept {
+        _group_phase = group_phase::closing;
+        while (_registered > 1) {
+            const auto rc = _slots[_registered - 1].exit_manager();
+            if (rc)
+                return rc;
+            --_registered;
+        }
+        _execute = nullptr;
+        _legacy = nullptr;
+        _exec_drain = nullptr;
+        _exec_context = nullptr;
+        return _slots[0].exit_manager();
+    }
+
+    // 执行器失败可能遗留在途工作核，需等待下一次 guard 确认排空后再检查回执。
+    int64_t mgr::group_dispatch_locked(unsigned mask) noexcept {
+        if (_execute) {
+            for (unsigned i = 0; i < kMaxSlots; ++i)
+                _arguments[i] = (mask & (1u << i)) ? &_steps[i] : nullptr;
+            if (!_execute(_exec_context, mask, round_step::run, _arguments))
+                return -SYLE_GUEST_EBACKEND;
+        } else if (_legacy && mask == 2) {
+            if (!_legacy(_exec_context, true, round_step::run, nullptr, &_steps[1]))
+                return -SYLE_GUEST_EBACKEND;
+        } else if (mask == 3 && _registered == 2) {
+            const bool first = _secondary_first;
+            _secondary_first = !first;
+            if (_legacy) {
+                if (!_legacy(_exec_context, first, round_step::run, &_steps[0], &_steps[1]))
+                    return -SYLE_GUEST_EBACKEND;
+            } else {
+                round_step::run(&_steps[first]);
+                round_step::run(&_steps[!first]);
+            }
+        } else {
+            return -SYLE_GUEST_ENOTSUP;
+        }
+        int64_t result = 0;
+        for (unsigned i = 0; i < kMaxSlots; ++i) {
+            if (!(mask & (1u << i)))
+                continue;
+            const auto &step = _steps[i];
+            if (!step.claimed || step.duplicate)
+                return -SYLE_GUEST_EBACKEND;
+            if (step.result < 0)
+                return step.result;
+            if (step.result)
+                result = SYLE_GUEST_POWERED_OFF;
+        }
+        return result;
+    }
+
+    int64_t mgr::group_round_pool_locked(uint64_t handle, uint64_t mask) noexcept {
+        if (handle || !mask || mask >= (1u << kMaxSlots))
+            return -SYLE_GUEST_EINVAL;
+        if (!_execute)
+            return -SYLE_GUEST_ENOTSUP;
+        unsigned running = 0;
+        for (unsigned i = 0; i < _registered; ++i) {
+            const auto current = _slots[i].running_handle();
+            if (!current)
+                continue;
+            running |= 1u << i;
+            _steps[i] = {&_slots[i], current, SYLE_GUEST_STEP};
+        }
+        if (mask != running)
+            return -SYLE_GUEST_ESTATE;
+        return group_dispatch_locked(running);
+    }
+
+    int64_t mgr::group_round_locked(uint64_t primary, uint64_t secondary) noexcept {
+        if (!primary || primary >= kSecondaryBase || secondary <= kSecondaryBase || secondary >= kTertiaryBase)
+            return -SYLE_GUEST_EINVAL;
+        if (_registered < 2)
+            return -SYLE_GUEST_ENOTSUP;
+        const auto a = _slots[0].call(1, SYLE_GUEST_STATUS, primary, 0);
+        if (a < 0)
+            return a;
+        const auto b = _slots[1].call(1, SYLE_GUEST_STATUS, secondary, 0);
+        if (b < 0)
+            return b;
+        if (a != SYLE_GUEST_RUNNING || b != SYLE_GUEST_RUNNING)
+            return -SYLE_GUEST_ESTATE;
+        _steps[0] = {&_slots[0], primary, SYLE_GUEST_STEP};
+        _steps[1] = {&_slots[1], secondary, SYLE_GUEST_STEP};
+        return group_dispatch_locked(3);
+    }
+
+    int64_t mgr::group_call_locked(uint64_t op, uint64_t handle, uint64_t argument) noexcept {
+        if (_group_phase == group_phase::closing)
+            return -SYLE_GUEST_EPERM;
+        if (_group_phase == group_phase::draining && op != SYLE_GUEST_STOP)
+            return -SYLE_GUEST_EQUARANTINED;
+        if (op == SYLE_GUEST_ROUND)
+            return group_round_locked(handle, argument);
+        unsigned index = 0;
+        if (op == SYLE_GUEST_ROUND_POOL)
+            return group_round_pool_locked(handle, argument);
+        if (op == SYLE_GUEST_CREATE_SLOT || op == SYLE_GUEST_REAP_SLOT) {
+            if (handle >= kMaxSlots || (op == SYLE_GUEST_REAP_SLOT && argument))
+                return -SYLE_GUEST_EINVAL;
+            index = static_cast<unsigned>(handle);
+            handle = 0;
+            op = op == SYLE_GUEST_CREATE_SLOT ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
+        } else if (op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY ||
+                   op == SYLE_GUEST_CREATE_TERTIARY || op == SYLE_GUEST_REAP_TERTIARY) {
+            const bool create = op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_CREATE_TERTIARY;
+            if (handle || (!create && argument))
+                return -SYLE_GUEST_EINVAL;
+            index = op == SYLE_GUEST_CREATE_SECONDARY || op == SYLE_GUEST_REAP_SECONDARY ? 1 : 2;
+            op = create ? SYLE_GUEST_CREATE : SYLE_GUEST_REAP;
+        } else if (op != SYLE_GUEST_CREATE && op != SYLE_GUEST_REAP) {
+            if (handle >= kSecondaryBase)
+                index = 1;
+            if (handle >= kTertiaryBase)
+                index = 2;
+        }
+        if (index && index >= _registered)
+            return -SYLE_GUEST_ENOTSUP;
+        auto &machine = _slots[index];
+        if (op == SYLE_GUEST_START || op == SYLE_GUEST_STEP) {
+            if (!_execute && _registered <= 2 && (!_legacy || !index))
+                return machine.call(1, op, handle, argument);
+            if (argument)
+                return -SYLE_GUEST_EINVAL;
+            const auto status = machine.call(1, SYLE_GUEST_STATUS, handle, 0);
+            if (status < 0)
+                return status;
+            if (status == SYLE_GUEST_QUARANTINED)
+                return -SYLE_GUEST_EQUARANTINED;
+            if ((op == SYLE_GUEST_STEP) != (status == SYLE_GUEST_RUNNING))
+                return -SYLE_GUEST_ESTATE;
+            _steps[index] = {&machine, handle, op};
+            return group_dispatch_locked(1u << index);
+        }
+        if (op == SYLE_GUEST_CREATE)
+            _preparing_slot = &machine;
+        const auto result = machine.call(1, op, handle, argument);
+        _preparing_slot = nullptr;
+        return result;
+    }
+
+    int64_t mgr::group_enable() noexcept {
+        group_guard guard(*this);
+        return guard.ready ? group_enable_locked() : -SYLE_GUEST_EBUSY;
+    }
+
+    int64_t mgr::group_disable() noexcept {
+        group_guard guard(*this);
+        return guard.ready ? group_disable_locked() : -SYLE_GUEST_EBUSY;
+    }
+
+    int64_t mgr::group_call(uint64_t op, uint64_t handle, uint64_t argument) noexcept {
+        group_guard guard(*this);
+        return guard.ready ? group_call_locked(op, handle, argument) : -SYLE_GUEST_EBUSY;
+    }
+
+    int64_t mgr::group_exit() noexcept {
+        group_guard guard(*this);
+        return guard.ready ? group_exit_locked() : -SYLE_GUEST_EBUSY;
+    }
+
+    bool mgr::group_powered_off() noexcept {
+        group_guard guard(*this);
+        if (!guard.ready || _group_phase != group_phase::enabled)
+            return false;
+        return _slots[0].powered_off();
+    }
+
+    bool mgr::group_register_service(const hv_instance_service *service, void *context,
+                                     const void **hv_identity) noexcept {
+        if (_preparing_slot)
+            return _preparing_slot->register_service(service, context, hv_identity);
+        group_guard guard(*this);
+        if (!guard.ready || _group_phase == group_phase::draining || _group_phase == group_phase::closing)
+            return false;
+        return _slots[0].register_service(service, context, hv_identity);
+    }
+
+    mgr &management() noexcept {
+        if (!management_instance)
+            management_instance = ::new (management_storage) mgr(1, mgr::kDefaultSlotPolicies[0]);
+        return *management_instance;
+    }
+
+    mgr::slot *register_machine(const guest_backend &backend, void *context, const hv_instance_resources &resources,
+                                void *resource_context, width_admission admit) noexcept {
+        return management().register_slot(0, &backend, context, &resources, resource_context, admit);
+    }
+
+    mgr::slot *register_secondary(const guest_backend &backend, void *context, const hv_instance_resources &resources,
+                                  void *resource_context, width_admission admit) noexcept {
+        return management().register_slot(1, &backend, context, &resources, resource_context, admit);
+    }
+
+    mgr::slot *register_tertiary(const guest_backend &backend, void *context, const hv_instance_resources &resources,
+                                 void *resource_context, width_admission admit) noexcept {
+        return management().register_slot(2, &backend, context, &resources, resource_context, admit);
+    }
+
+    bool register_pool_executor(pool_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
+        return management().install_pool_executor(execute, context, drain);
+    }
+
+    bool register_round_executor(round_executor execute, void *context, bool (*drain)(void *) noexcept) noexcept {
+        return management().install_round_executor(execute, context, drain);
     }
 
 }  // namespace vmm
 
 extern "C" bool hv_management_register(const guest_backend *backend, void *context,
                                        const hv_instance_resources *resources, void *resource_context) {
-    return vmm::register_primary(backend, context, resources, resource_context);
+    return vmm::management().register_slot(0, backend, context, resources, resource_context) != nullptr;
 }
 
 extern "C" bool hv_management_bind(const guest_backend *backend, void *context) {
@@ -761,38 +793,25 @@ extern "C" bool hv_management_bind(const guest_backend *backend, void *context) 
 
 extern "C" bool hv_management_register_service(const hv_instance_service *service, void *context,
                                                const void **hv_identity) {
-    if (vmm::group.preparing)
-        return vmm::group.preparing->register_service(service, context, hv_identity);
-    vmm::management_guard guard;
-    if (!guard.ready || vmm::group.state == vmm::management_group::phase::draining ||
-        vmm::group.state == vmm::management_group::phase::closing)
-        return false;
-    return vmm::management().register_service(service, context, hv_identity);
+    return vmm::management().group_register_service(service, context, hv_identity);
 }
 
 extern "C" int64_t hv_enable(void) {
-    vmm::management_guard guard;
-    return guard.ready ? vmm::group.enable() : -SYLE_GUEST_EBUSY;
+    return vmm::management().group_enable();
 }
 
 extern "C" int64_t hv_disable(void) {
-    vmm::management_guard guard;
-    return guard.ready ? vmm::group.disable() : -SYLE_GUEST_EBUSY;
+    return vmm::management().group_disable();
 }
 
 extern "C" int64_t hv_management_call(uint64_t operation, uint64_t handle, uint64_t argument) {
-    vmm::management_guard guard;
-    return guard.ready ? vmm::group.call(operation, handle, argument) : -SYLE_GUEST_EBUSY;
+    return vmm::management().group_call(operation, handle, argument);
 }
 
 extern "C" int64_t hv_management_exit(void) {
-    vmm::management_guard guard;
-    return guard.ready ? vmm::group.exit() : -SYLE_GUEST_EBUSY;
+    return vmm::management().group_exit();
 }
 
 extern "C" bool hv_management_powered_off(void) {
-    vmm::management_guard guard;
-    if (!guard.ready || vmm::group.state != vmm::management_group::phase::enabled)
-        return false;
-    return vmm::management().powered_off();
+    return vmm::management().group_powered_off();
 }

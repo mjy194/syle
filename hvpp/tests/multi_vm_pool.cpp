@@ -141,7 +141,70 @@ int main(int argc, char **argv) {
     c.owner = register_tertiary(backend, &c, resources, &c);
     assert(c.owner && !register_tertiary(backend, &c, resources, &c));
     for (auto *other : {&a, &b}) {
-        assert(&other->owner->mem() != &c.owner->mem() && &other->owner->dev() != &c.owner->dev());
+        assert(&other->owner->controller() == &c.owner->controller());
+        assert(other->owner->vm_id() != c.owner->vm_id());
+    }
+    assert(a.owner->vm_id() == 1u && b.owner->vm_id() == 2u && c.owner->vm_id() == 3u);
+    {
+        auto &ctrl = a.owner->controller();
+        struct pool_mem {
+            uint64_t next_hpa{UINT64_C(0x40000000)};
+            unsigned allocs{};
+            ::vmm::free_rc free_mode{::vmm::free_rc::ok};
+        } pmem{};
+        struct pool_dev {
+            ::vmm::free_rc revoke_mode{::vmm::free_rc::ok};
+        } pdev{};
+        assert(ctrl.bind_mem_backend({
+            [](void *raw, uint64_t vm_id, uint64_t sz, uint32_t, hv_phys_ext &out) noexcept {
+                assert(vm_id >= 1u && vm_id <= 3u);
+                auto &m = *static_cast<pool_mem *>(raw);
+                ++m.allocs;
+                out = {m.next_hpa, sz, nullptr};
+                m.next_hpa += sz;
+                return true;
+            },
+            [](void *raw, uint64_t vm_id, const hv_phys_ext &) noexcept {
+                assert(vm_id >= 1u && vm_id <= 3u);
+                return static_cast<pool_mem *>(raw)->free_mode;
+            }}, &pmem));
+        assert(ctrl.bind_dev_backend({
+            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
+            [](void *raw, uint16_t, uint8_t) noexcept { return static_cast<pool_dev *>(raw)->revoke_mode; }}, &pdev));
+
+        // 3-slot global budget enforcement & cross-VM share A -> C.
+        assert(ctrl.set_global_budget(3u * 4096u));
+        ::vmm::mem_grant ga{}, gb{}, gc{}, reject_g{};
+        assert(a.owner->alloc_mem(4096u, 0u, ga));
+        assert(b.owner->alloc_mem(4096u, 0u, gb));
+        assert(c.owner->alloc_mem(4096u, 0u, gc));
+        const unsigned allocs_before = pmem.allocs;
+        assert(!c.owner->alloc_mem(4096u, 0u, reject_g) && pmem.allocs == allocs_before);
+
+        const uint64_t sp_a = ctrl.open_mem_space(a.owner->vm_id());
+        const uint64_t sp_c = ctrl.open_mem_space(c.owner->vm_id());
+        assert(sp_a != 0u && sp_c != 0u);
+        assert(a.owner->authorize_mem(ga, 0x10000u, 3u, 6u));
+        assert(a.owner->share_mem(ga, c.owner->vm_id(), 0x30000u, 1u));
+        assert(ctrl.mem_window_allows(sp_c, 0x30000u, ga.ext.hpa, 4096u, 1u, 6u));
+        assert(!ctrl.mem_window_allows(sp_c, 0x30000u, ga.ext.hpa, 4096u, 2u, 6u));
+        ctrl.close_mem_space(sp_c);
+        ctrl.close_mem_space(sp_a);
+
+        // Cross-VM PCI BDF mutual exclusion across A/B/C.
+        krnl::dev::pci::desc pci{};
+        pci.loc = {0u, 0u, 7u, 0u};
+        pci.cls = 0x010802u;
+        pci.has_msix = true;
+        pci.dma_ok = true;
+        assert(ctrl.register_pci_from_krnl(&pci, 1u, false, {}));
+        ::vmm::pt_grant pa{}, pb{}, pc{};
+        assert(a.owner->assign_dev(pci.loc.packed(), pa));
+        assert(!b.owner->assign_dev(pci.loc.packed(), pb) && !c.owner->assign_dev(pci.loc.packed(), pc));
+
+        assert(a.owner->try_revoke_dev(pa));
+        assert(a.owner->try_free_mem(ga) && b.owner->try_free_mem(gb) && c.owner->try_free_mem(gc));
+        assert(ctrl.set_global_budget(0u));
     }
     c.fail_acquire = c.fail_release = true;
     assert(hv_enable() == quarantine && a.acquired && b.acquired && c.acquired);
@@ -236,6 +299,42 @@ int main(int argc, char **argv) {
         assert(call(create[i], 0, 1) == h[i] + 1 && !call(SYLE_GUEST_START, h[i] + 1));
     }
     assert(!call(SYLE_GUEST_ROUND_POOL, 0, 7));
+    {
+        // Single-slot drain isolation: destroying C succeeds while A & B retain active/quarantined resources.
+        auto &ctrl = a.owner->controller();
+        struct drain_mem {
+            uint64_t next_hpa{UINT64_C(0x41000000)};
+            ::vmm::free_rc mode{::vmm::free_rc::retry};
+        } dm{};
+        struct drain_dev {
+            ::vmm::free_rc mode{::vmm::free_rc::retry};
+        } dd{};
+        assert(ctrl.bind_mem_backend({
+            [](void *raw, uint64_t, uint64_t sz, uint32_t, hv_phys_ext &out) noexcept {
+                auto &m = *static_cast<drain_mem *>(raw);
+                out = {m.next_hpa, sz, nullptr};
+                m.next_hpa += sz;
+                return true;
+            },
+            [](void *raw, uint64_t, const hv_phys_ext &) noexcept {
+                return static_cast<drain_mem *>(raw)->mode;
+            }}, &dm));
+        assert(ctrl.bind_dev_backend({
+            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
+            [](void *raw, uint16_t, uint8_t) noexcept { return static_cast<drain_dev *>(raw)->mode; }}, &dd));
+        ::vmm::mem_grant ga{}, gb{};
+        ::vmm::pt_grant pa{};
+        assert(a.owner->alloc_mem(4096u, 0u, ga) && b.owner->alloc_mem(4096u, 0u, gb));
+        assert(a.owner->assign_dev((0u << 8) | (7u << 3), pa));
+        assert(!a.owner->try_free_mem(ga) && a.owner->has_retained_mem());
+        assert(!a.owner->try_revoke_dev(pa) && a.owner->has_retained_devs());
+        assert(call(SYLE_GUEST_DESTROY, h[2] + 1) == 0);
+        assert(a.owner->has_retained_devs() && a.owner->has_retained_mem());
+        dd.mode = ::vmm::free_rc::ok;
+        dm.mode = ::vmm::free_rc::ok;
+        assert(b.owner->try_free_mem(gb));
+        assert(a.owner->reap_devs() && a.owner->reap_mem());
+    }
     b.fail_release = true;
     assert(hv_management_exit() == quarantine && !c.acquired && b.acquired && a.acquired);
     b.fail_release = false;

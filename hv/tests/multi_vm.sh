@@ -8,7 +8,7 @@ build_multi_vm() {
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude -Ihvpp \
     "$@" \
-    hvpp/vmm.cpp hvpp/hv/hv.cpp hvpp/hv/domain.cpp hvpp/hv/slat.cpp \
+    hvpp/vmm.cpp hvpp/vmm/quota.cpp hvpp/vmm/admit.cpp hvpp/hv/hv.cpp hvpp/hv/domain.cpp hvpp/hv/slat.cpp \
     hvpp/vm/vm.cpp hvpp/vm/guest_control.cpp hvpp/vm/scheduler.cpp hvpp/vm/bus.cpp \
     hvpp/vm/vcpu/vcpu.cpp hvpp/vm/vmem/vmem.cpp hvpp/vm/irq/virq.cpp hvpp/vm/irq/vlapic.cpp \
     hvpp/vm/irq/vtimer.cpp hvpp/vm/vclock.cpp -o "$tmp/multi_vm"
