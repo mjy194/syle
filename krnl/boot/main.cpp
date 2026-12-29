@@ -71,6 +71,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("BOOT.MAP_BYTES="); log_hex(boot->memory_map_bytes);
     log_text("BOOT.IMAGE_BASE="); log_hex(boot->image.base);
     log_text("BOOT.KERNEL_BASE="); log_hex(boot->kernel_image.base);
+    log_text("BOOT.ACPI_RSDP="); log_hex(boot->acpi_rsdp);
     log_text("BOOT.NO_RECLAIM (firmware reservations retained)\n");
     log_text("STAGE0.POST_EBS\n");
     log_text("IDT+IST READY\n");
@@ -84,6 +85,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
         panic("PMM ALLOC/FREE SELFTEST FAILED");
     if (krnl::mem::free(probe)) panic("PMM DOUBLE FREE SELFTEST FAILED");
     krnl::mem::pgt::init(boot);
+#if !defined(RING3_TEST) && !defined(FAULT_TEST) && !defined(SMOKE_TEST) && !defined(SMP_TEST)
     {
         krnl::dev::fb::info fb_info{};
         if (boot->framebuffer.valid && boot->framebuffer.format <= 1u &&
@@ -101,6 +103,7 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
         }
         krnl::dev::fb::register_info(fb_info);
     }
+#endif
     (void)krnl_acpi_init(boot);
 #ifdef SYLE_FIRMWARE_MANAGED
     if (!boot->mode && boot->runtime.slots > 1) {

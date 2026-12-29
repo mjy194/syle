@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - hv_refactor
+      - main
+      - master
+  pull_request:
+    branches:
+      - hv_refactor
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-contracts:
+    name: Host Tests & Architecture Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            python3
+
+      - name: Configure and build host-tests
+        run: |
+          cmake --preset host-tests
+          cmake --build --preset host-tests
+          cmake --build build/host-tests --target syle-hostctl
+
+      - name: Run host contracts, krnl subsystems, and arch closure gates
+        run: |
+          ctest --preset host-tests --output-on-failure -j"$(nproc)"
+
+      - name: Verify conditional SYLE_UEFI_RUNTIME / DOMAIN_PROBE / KERNEL_DEBUG paths
+        run: |
+          FS_CXX="g++ -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O1 -DSYLE_KERNEL -Iinclude -Ikrnl"
+          FS_C="gcc -std=c11 -ffreestanding -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O1 -DSYLE_KERNEL -Iinclude -Ikrnl"
+
+          $FS_CXX \
+            -DSYLE_FIRMWARE_GRAPHICS -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_PROBE \
+            -DSYLE_FIRMWARE_MANAGED -DSYLE_EARLY_STORAGE_LOG \
+            -DSYLE_PLATFORM_BLOCK_TRANSPORT=0u -DSYLE_PLATFORM_BLOCK_VIEW=0u \
+            -DSYLE_PLATFORM_BLOCK_PERSIST=0 -DSYLE_PLATFORM_BLOCK_BDF=0x10000u \
+            -DSYLE_PLATFORM_BLOCK_PORT=0u -DSYLE_PLATFORM_BLOCK_SECTORS=0ULL \
+            -DSYLE_PLATFORM_BLOCK_FIRST=0ULL -DSYLE_PLATFORM_BLOCK_COUNT=0ULL \
+            -DSYLE_PLATFORM_BLOCK_GPT_LO=0ULL -DSYLE_PLATFORM_BLOCK_GPT_HI=0ULL \
+            -DSYLE_PLATFORM_IOMMU_BDF=0x10000u \
+            -fsyntax-only krnl/boot/main.cpp
+
+          $FS_CXX -Iexperiments/m4-linux-kvm \
+            -DSYLE_DOMAIN_PROBE -DSYLE_NESTED_VMX -DSYLE_UEFI_ROM_EMBEDDED \
+            -fsyntax-only hvpp/mach/host_mach.cpp
+
+          $FS_CXX \
+            -DSYLE_WINDOWS_GUEST -DSYLE_WINDOWS_RAM_4G -DSYLE_GUEST_MEMORY_MIB=4096u \
+            -DSYLE_NESTED_EXTENDED_PROFILE=1 -DSYLE_NESTED_VMX \
+            -DSYLE_KERNEL_DEBUG -DSYLE_KERNEL_DEBUG_NESTED -DSYLE_UEFI_ROM_EMBEDDED \
+            -fsyntax-only hvpp/mach/host_mach.cpp
+
+          $FS_CXX -fsyntax-only krnl/diag/crash_log.cpp
+          $FS_C -DSYLE_KERNEL_DEBUG -fsyntax-only krnl/diag/kernel_debugger.c
+
+  efi-build-and-qemu:
+    name: EFI/Kernel Build & QEMU/OVMF Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install EFI, OVMF, and QEMU toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            python3 \
+            gnu-efi \
+            ovmf \
+            qemu-system-x86 \
+            mtools
+
+      - name: Configure and build efi-tests
+        run: |
+          cmake --preset efi-tests
+          cmake --build --preset efi-tests
+          cmake --build build/efi-tests --target efi_faults efi_memory_checks efi_ring3 efi_wx_alias
+
+      - name: Run EFI build, ABI, payload, and QEMU/OVMF TCG tests
+        run: |
+          ctest --preset efi-tests --output-on-failure

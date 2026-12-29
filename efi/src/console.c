@@ -1,4 +1,6 @@
 #include "console.h"
+#include <stddef.h>
+#include <stdint.h>
 #ifndef SYLE_KERNEL
 #include <efilib.h>
 #endif
@@ -6,7 +8,7 @@
 /* Self-authored 5x7 bitmap glyphs. Lowercase is deliberately displayed as
  * uppercase. Unsupported/control bytes display '?' (except CR/LF/TAB).
  * No OS font services, heap allocations or firmware calls in output paths. */
-static const UINT8 font[96][7] = {
+static const uint8_t font[96][7] = {
     ['!'-32]={4,4,4,4,4,0,4}, ['"'-32]={10,10,10,0,0,0,0},
     ['#'-32]={10,31,10,10,31,10,0}, ['$'-32]={4,15,20,14,5,30,4},
     ['%'-32]={25,25,2,4,8,19,19}, ['&'-32]={12,18,20,8,21,18,13},
@@ -47,20 +49,20 @@ static const UINT8 font[96][7] = {
 enum { MAX_DIM = 8192 };
 static struct syle_framebuffer boot_fb;
 static struct {
-    volatile UINT32 *pixels;
-    UINT32 width, height, stride, columns, rows, x, y, foreground, background;
-    UINT32 scale, cell_w, cell_h;
+    volatile uint32_t *pixels;
+    uint32_t width, height, stride, columns, rows, x, y, foreground, background;
+    uint32_t scale, cell_w, cell_h;
     int bgr;
 } screen;
 
-static UINT32 color(UINT8 r, UINT8 g, UINT8 b) {
-    return screen.bgr ? ((UINT32)r << 16) | ((UINT32)g << 8) | b
-                      : ((UINT32)b << 16) | ((UINT32)g << 8) | r;
+static uint32_t color(uint8_t r, uint8_t g, uint8_t b) {
+    return screen.bgr ? ((uint32_t)r << 16) | ((uint32_t)g << 8) | b
+                      : ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
 }
 static void clear(void) {
-    for (UINT32 y = 0; y < screen.height; ++y)
-        for (UINT32 x = 0; x < screen.width; ++x)
-            screen.pixels[(UINTN)y * screen.stride + x] = screen.background;
+    for (uint32_t y = 0; y < screen.height; ++y)
+        for (uint32_t x = 0; x < screen.width; ++x)
+            screen.pixels[(uintptr_t)y * screen.stride + x] = screen.background;
     screen.x = screen.y = 0;
 }
 #ifdef SYLE_KERNEL
@@ -74,28 +76,28 @@ void console_bind(const struct syle_framebuffer *fb) {
     krnl_diag_register_boot_fb(console_putc, console_panic_style, console_rebind_base);
 #endif
     if (!fb || fb->valid != 1 || fb->format > 1) return;
-    UINT32 w = fb->width, h = fb->height, stride = fb->stride;
-    UINT32 scale = (w >= 2048 && h >= 1440) ? 4 : 2;
-    UINT32 cell_w = 6 * scale, cell_h = 8 * scale;
+    uint32_t w = fb->width, h = fb->height, stride = fb->stride;
+    uint32_t scale = (w >= 2048 && h >= 1440) ? 4 : 2;
+    uint32_t cell_w = 6 * scale, cell_h = 8 * scale;
     if (w < cell_w || h < cell_h || w > MAX_DIM || h > MAX_DIM ||
         stride < w || stride > MAX_DIM) return;
-    UINT64 needed = (UINT64)stride * h * sizeof(UINT32);
-    UINT64 base = fb->base;
+    uint64_t needed = (uint64_t)stride * h * sizeof(uint32_t);
+    uint64_t base = fb->base;
     if (!base || (base & 3) || needed > fb->size ||
-        base > (UINT64)(UINTN)-1 - needed) return;
+        base > (uint64_t)(uintptr_t)-1 - needed) return;
     screen.width = w; screen.height = h; screen.stride = stride;
     screen.scale = scale; screen.cell_w = cell_w; screen.cell_h = cell_h;
     screen.columns = w / cell_w; screen.rows = h / cell_h;
     screen.bgr = fb->format == 1;
     screen.foreground = color(225, 240, 250);
     screen.background = color(8, 18, 30);
-    screen.pixels = (volatile UINT32 *)(UINTN)base;
+    screen.pixels = (volatile uint32_t *)(uintptr_t)base;
     boot_fb = *fb;
     clear();
 }
 void console_rebind_base(void *virt_base) {
     if (!screen.pixels || !virt_base) return;
-    screen.pixels = (volatile UINT32 *)virt_base;
+    screen.pixels = (volatile uint32_t *)virt_base;
 }
 #ifdef SYLE_KERNEL
 int syle_boot_console_bind(const struct syle_framebuffer *fb) {
@@ -179,8 +181,8 @@ void console_putc(char c) {
         for (unsigned x = 0; x < screen.cell_w; ++x) {
             int ink = y < 7 * screen.scale && x < 5 * screen.scale &&
                       (font[ch - 32][y / screen.scale] & (1u << (4 - x / screen.scale)));
-            UINTN offset = (UINTN)(screen.y * screen.cell_h + y) * screen.stride +
-                           screen.x * screen.cell_w + x;
+            uintptr_t offset = (uintptr_t)(screen.y * screen.cell_h + y) * screen.stride +
+                               screen.x * screen.cell_w + x;
             screen.pixels[offset] = ink ? screen.foreground : screen.background;
         }
     ++screen.x;

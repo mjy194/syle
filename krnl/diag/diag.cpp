@@ -12,6 +12,13 @@ void kernel_debug_set_cmd_handler(bool (*handler)(const char *cmd));
 }
 #endif
 
+#ifdef SYLE_DIAG_HOST_TEST
+extern "C" {
+uint8_t diag_test_in8(uint16_t port);
+void diag_test_out8(uint16_t port, uint8_t value);
+}
+#endif
+
 namespace krnl::diag {
 
     namespace {
@@ -40,7 +47,9 @@ namespace krnl::diag {
         constinit ring_state g_ring{};
 
         uint8_t port_in8(uint16_t port) noexcept {
-#ifdef SYLE_KERNEL
+#ifdef SYLE_DIAG_HOST_TEST
+            return diag_test_in8(port);
+#elif defined(SYLE_KERNEL)
             uint8_t v = 0u;
             __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(port));
             return v;
@@ -50,9 +59,13 @@ namespace krnl::diag {
 #endif
         }
 
-#ifdef SYLE_KERNEL
+#if defined(SYLE_KERNEL) || defined(SYLE_DIAG_HOST_TEST)
         void port_out8(uint16_t port, uint8_t v) noexcept {
+#ifdef SYLE_DIAG_HOST_TEST
+            diag_test_out8(port, v);
+#else
             __asm__ volatile("outb %0,%1" ::"a"(v), "Nd"(port));
+#endif
         }
 #endif
 
@@ -61,7 +74,7 @@ namespace krnl::diag {
         }
 
         void serial_probe_impl() noexcept {
-#ifdef SYLE_KERNEL
+#if defined(SYLE_KERNEL) || defined(SYLE_DIAG_HOST_TEST)
             if (port_in8(0x3fdu) == 0xffu)
                 return;
             port_out8(0x3ffu, 0x5au);
@@ -79,7 +92,7 @@ namespace krnl::diag {
         }
 
         void serial_putc_raw(char c) noexcept {
-#ifdef SYLE_KERNEL
+#if defined(SYLE_KERNEL) || defined(SYLE_DIAG_HOST_TEST)
             if (!g_ring.uart_present)
                 return;
             for (unsigned i = 0u; i < g_ring.serial_poll_budget; ++i) {
@@ -304,6 +317,16 @@ void krnl_diag_serial_probe(void) {
 void krnl_diag_set_uart_present(int present) {
     krnl::diag::log::set_uart_present(present != 0);
 }
+
+#ifdef SYLE_DIAG_HOST_TEST
+int krnl_diag_test_uart_present(void) {
+    return krnl::diag::g_ring.uart_present ? 1 : 0;
+}
+
+void krnl_diag_test_serial_putc(char c) {
+    krnl::diag::serial_putc_raw(c);
+}
+#endif
 
 void krnl_diag_fb_panic_style(void) {
     krnl::diag::log::fb_panic_style();
