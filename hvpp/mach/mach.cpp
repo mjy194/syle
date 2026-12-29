@@ -16,7 +16,7 @@ namespace syle {
 
     }  // namespace
 
-    bool machine::rollback_partial(memmgr &mm, devmgr &dm, vm &dst) noexcept {
+    bool machine::rollback_partial(::vmm::quota &mm, ::vmm::admit &dm, vm &dst) noexcept {
         bool clean = true;
         // Only undo device stubs registered by this failed build; never wipe
         // pre-existing bus routes that did not belong to this build attempt.
@@ -109,7 +109,7 @@ namespace syle {
         return clean;
     }
 
-    bool machine::build(const mach_cfg &cfg, memmgr &mm, devmgr &dm, hv &, vm &dst, uint64_t vm_id) noexcept {
+    bool machine::build(const mach_cfg &cfg, ::vmm::quota &mm, ::vmm::admit &dm, hv &, vm &dst, uint64_t vm_id) noexcept {
         auto edit = dst.acquire_aperture_edit();
         if (!edit || _busy || _built || _failed || !vm_id)
             return false;
@@ -233,7 +233,7 @@ namespace syle {
         return true;
     }
 
-    bool machine::try_teardown(memmgr &mm, devmgr &dm, vm &dst) noexcept {
+    bool machine::try_teardown(::vmm::quota &mm, ::vmm::admit &dm, vm &dst) noexcept {
         auto edit = dst.acquire_aperture_edit();
         if (!edit || _busy)
             return false;

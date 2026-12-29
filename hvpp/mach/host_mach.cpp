@@ -2,7 +2,6 @@
 
 #ifdef SYLE_KERNEL
 #include "host_lifetime.hpp"
-#include "../vmm/cpu_pool.hpp"
 #include "../hv/vmx/vmx_backend.hpp"
 #include "../../include/krnl/user.hpp"
 #include "../../include/syle/hv.h"
@@ -25,9 +24,10 @@ namespace syle::mach {
         static_assert(kMaxRuntimeVcpus <= domain::kMaxCpus);
         alignas(umach_kernel_runtime) constinit std::byte peer_storage[kMachineCount - 1][sizeof(umach_kernel_runtime)]{};
         constinit umach_kernel_runtime *machines[kMachineCount]{&g_rt};
+        constinit mem_pool_table g_mem_pool_table{machines, kMachineCount};
         constexpr uint64_t second_ram = UINT64_C(128) << 20;
         constinit uint64_t peer_pages[kMachineCount - 1][second_ram / 4096 + 2048]{};
-        static_assert(kMachineCount == cpu_pool::slots);
+        static_assert(kMachineCount == ::vmm::sched::slots);
         constinit syle_runtime_profile profile{};
         constinit unsigned widths[kMachineCount]{};
         constinit unsigned affinity[kMachineCount]{};
@@ -118,6 +118,8 @@ namespace syle::mach {
         using detail_rt::g_rt;
         using detail_rt::g_host;
         constinit bool g_installed{};
+        constinit bool g_mem_backend_bound{};
+        constinit bool g_dev_backend_bound{};
 
 #ifdef SYLE_KERNEL
 #ifdef SYLE_UEFI_ROM_EMBEDDED
@@ -152,14 +154,17 @@ namespace syle::mach {
                 if (rt.manager->init_hv_backend<syle::vmx::backend>(hops) != hv_status::ok)
                     return false;
                 if (!rt.index) {
-                    (void)rt.manager->dev().bind_backend(detail_rt::krnl_dev_backend_ops(), nullptr);
+                    if (!g_dev_backend_bound &&
+                        rt.manager->controller().bind_dev_backend(detail_rt::krnl_dev_backend_ops(), nullptr))
+                        g_dev_backend_bound = true;
                     detail_rt::krnl_scan_and_register_pci();
                 }
             }
-            if (!rt.mem_backend_bound) {
-                if (!rt.manager->mem().bind_backend(detail_rt::krnl_mem_backend_ops(), &rt))
+            if (!g_mem_backend_bound) {
+                if (!rt.manager->controller().bind_mem_backend(detail_rt::krnl_mem_backend_ops(),
+                                                               &detail_rt::g_mem_pool_table))
                     return false;
-                rt.mem_backend_bound = true;
+                g_mem_backend_bound = true;
             }
             if (rt.manager->memory())
                 return true;
@@ -188,7 +193,7 @@ namespace syle::mach {
                 return false;
             rt.slat_held = true;
             if (rt.root->init_slat(detail_rt::detect_phys_addr_bits(), rt.ept.tables(),
-                                   detail_rt::krnl_stage2_control_ops(), rt.manager->mem().policy(rt.index + 1u)) != hv_status::ok) {
+                                   detail_rt::krnl_stage2_control_ops(), rt.manager->mem_policy()) != hv_status::ok) {
                 (void)release_held_stage2();
                 return false;
             }
@@ -270,7 +275,7 @@ namespace syle::mach {
 #endif
             /* hv-design.md §5.1 strict phase boundaries:
              * Phase 1: quiesce & revoke PCI/DMA (must fully clear before touching vCPUs/slat). */
-            if (!rt.index && !detail_rt::krnl_revoke_guest_pci_devices(1u))
+            if (!rt.index && !detail_rt::krnl_revoke_guest_pci_devices(rt.manager->vm_id()))
                 return false;
 #ifdef SYLE_DOMAIN_PROBE
             if (!probe::finish()) return false;
@@ -414,15 +419,15 @@ namespace syle::mach {
             }
             if (!rt.slat_held && !rt.slat_ready) {
                 if (!rt.vars_mapped && rt.vars_grant.id != 0)
-                    (void)rt.manager->mem().try_free(rt.index + 1u, rt.vars_grant);
+                    (void)rt.manager->try_free_mem(rt.vars_grant);
                 if (!rt.fw_mapped && rt.fw_grant.id != 0)
-                    (void)rt.manager->mem().try_free(rt.index + 1u, rt.fw_grant);
+                    (void)rt.manager->try_free_mem(rt.fw_grant);
                 if (!rt.high_mapped && rt.high_grant.id != 0)
-                    (void)rt.manager->mem().try_free(rt.index + 1u, rt.high_grant);
+                    (void)rt.manager->try_free_mem(rt.high_grant);
                 if (!rt.low_mapped && rt.low_grant.id != 0)
-                    (void)rt.manager->mem().try_free(rt.index + 1u, rt.low_grant);
+                    (void)rt.manager->try_free_mem(rt.low_grant);
                 /* Always reap & verify per-VM quarantined RAM grants on single-VM REAP/DESTROY retry. */
-                if (!rt.manager->mem().reap(rt.index + 1u) || rt.manager->mem().has_retained(rt.index + 1u) || rt.vars_grant.id != 0 ||
+                if (!rt.manager->reap_mem() || rt.manager->has_retained_mem() || rt.vars_grant.id != 0 ||
                     rt.fw_grant.id != 0 || rt.high_grant.id != 0 || rt.low_grant.id != 0)
                     ok = false;
             }
@@ -456,7 +461,7 @@ namespace syle::mach {
                 rt.fw_gpa = 0;
                 rt.nested_mode = false;
                 rt.running = false;
-                for (uint32_t i = 0u; i < devmgr::kMaxGuestSlots; ++i)
+                for (uint32_t i = 0u; i < ::vmm::admit::kMaxGuestSlots; ++i)
                     rt.pt_stopped_states[i] = {};
                 rt.pt_stopped_count = 0u;
                 rt.pt_revoked_on_stop = false;
@@ -484,9 +489,9 @@ namespace syle::mach {
             const uint64_t high_bytes =
                 (bytes > detail_rt::kLowRamLimitBytes) ? (bytes - detail_rt::kLowRamLimitBytes) : 0u;
 
-            if (!rt.manager->mem().alloc(rt.index + 1u, low_bytes, 0u, rt.low_grant))
+            if (!rt.manager->alloc_mem(low_bytes, 0u, rt.low_grant))
                 return false;
-            if (!rt.manager->mem().authorize(rt.index + 1u, rt.low_grant, 0u, machine::kPermRwx, machine::kMemTypeWb) ||
+            if (!rt.manager->authorize_mem(rt.low_grant, 0u, machine::kPermRwx, machine::kMemTypeWb) ||
                 !mem->map_ram(0u, rt.low_grant.ext, machine::kPermRwx, machine::kMemTypeWb, true)) {
                 if (mem->failed())
                     rt.low_mapped = true;
@@ -496,12 +501,12 @@ namespace syle::mach {
             rt.low_mapped = true;
 
             if (high_bytes > 0u) {
-                if (!rt.manager->mem().alloc(rt.index + 1u, high_bytes, 0u, rt.high_grant)) {
+                if (!rt.manager->alloc_mem(high_bytes, 0u, rt.high_grant)) {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
-                if (!rt.manager->mem().authorize(rt.index + 1u, rt.high_grant, UINT64_C(0x100000000), machine::kPermRwx,
-                                            machine::kMemTypeWb) ||
+                if (!rt.manager->authorize_mem(rt.high_grant, UINT64_C(0x100000000), machine::kPermRwx,
+                                               machine::kMemTypeWb) ||
                     !mem->map_ram(UINT64_C(0x100000000), rt.high_grant.ext, machine::kPermRwx, machine::kMemTypeWb,
                                   true)) {
                     if (mem->failed())
@@ -516,7 +521,7 @@ namespace syle::mach {
             const size_t fw_sz = static_cast<size_t>(firmware_probe_end - firmware_probe_start);
             if (fw_sz > 0 && (fw_sz & 4095u) == 0 && fw_sz <= UINT64_C(0x100000000)) {
                 const uint64_t fw_gpa = UINT64_C(0x100000000) - static_cast<uint64_t>(fw_sz);
-                if (!rt.manager->mem().alloc(rt.index + 1u, static_cast<uint64_t>(fw_sz), 0u, rt.fw_grant)) {
+                if (!rt.manager->alloc_mem(static_cast<uint64_t>(fw_sz), 0u, rt.fw_grant)) {
                     (void)krnl_bridge_release_all(nullptr);
                     return false;
                 }
@@ -529,7 +534,7 @@ namespace syle::mach {
                     }
                     detail_rt::copy_bytes(va, firmware_probe_start + i * 4096u, 4096u);
                 }
-                if (!rt.manager->mem().authorize(rt.index + 1u, rt.fw_grant, fw_gpa, machine::kPermRx, machine::kMemTypeWb) ||
+                if (!rt.manager->authorize_mem(rt.fw_grant, fw_gpa, machine::kPermRx, machine::kMemTypeWb) ||
                     !mem->map_ram(fw_gpa, rt.fw_grant.ext, machine::kPermRx, machine::kMemTypeWb, false)) {
                     if (mem->failed())
                         rt.fw_mapped = true;
@@ -542,7 +547,7 @@ namespace syle::mach {
                 const size_t vars_sz = static_cast<size_t>(firmware_vars_end - firmware_vars_start);
                 if (vars_sz > 0 && (vars_sz & 4095u) == 0 && vars_sz <= fw_gpa) {
                     const uint64_t vars_gpa = fw_gpa - static_cast<uint64_t>(vars_sz);
-                    if (!rt.manager->mem().alloc(rt.index + 1u, static_cast<uint64_t>(vars_sz), 0u, rt.vars_grant)) {
+                    if (!rt.manager->alloc_mem(static_cast<uint64_t>(vars_sz), 0u, rt.vars_grant)) {
                         (void)krnl_bridge_release_all(nullptr);
                         return false;
                     }
@@ -555,7 +560,7 @@ namespace syle::mach {
                         }
                         detail_rt::copy_bytes(va, firmware_vars_start + i * 4096u, 4096u);
                     }
-                    if (!rt.manager->mem().authorize(rt.index + 1u, rt.vars_grant, vars_gpa, machine::kPermRwx, machine::kMemTypeWb) ||
+                    if (!rt.manager->authorize_mem(rt.vars_grant, vars_gpa, machine::kPermRwx, machine::kMemTypeWb) ||
                         !mem->map_ram(vars_gpa, rt.vars_grant.ext, machine::kPermRwx, machine::kMemTypeWb, false)) {
                         if (mem->failed())
                             rt.vars_mapped = true;
@@ -661,7 +666,7 @@ namespace syle::mach {
                              .vcpu_count = vcpus,
                              .clock_ctx = rt.manager,
                              .now_ns = [](void *ctx) noexcept -> uint64_t {
-                                 const auto &clock = static_cast<vmm *>(ctx)->clock();
+                                 const auto &clock = static_cast<vm_slot *>(ctx)->clock();
                                  uint64_t now{};
                                  return clock.started() && clock.now_ns(now) ? now : 0u;
                              },
@@ -975,7 +980,7 @@ namespace syle::mach {
             for (unsigned i = 0; i < profile.slots; ++i) candidate[i] = detail_rt::widths[i];
             candidate[rt.index] = cfg.vcpus;
             const auto bit = 1u << rt.index;
-            const auto home = cpu_pool::schedule_runtime(hosts, candidate, bit, bit, 0);
+            const auto home = ::vmm::mgr::plan_waves(hosts, candidate, bit, bit, 0);
             if (!home.count) return 1;
             rt.nested_mode = cfg.nested;
             if (!rt.machine.bind_bridge(&bridges[rt.index]) || !rt.machine.conf(cfg) || !rt.machine.setup())
@@ -1749,7 +1754,7 @@ namespace syle::mach {
                         rt->running = false;
                     }
 #ifdef SYLE_PERF
-                    if (!publish_joined_timings((1u << cpu_pool::slots) - 1u)) return false;
+                    if (!publish_joined_timings((1u << ::vmm::sched::slots) - 1u)) return false;
 #endif
                 }
                 self.pending = false;
@@ -1757,7 +1762,7 @@ namespace syle::mach {
             }
 
             unsigned turn{};
-            uint64_t calls[cpu_pool::slots]{}, migrations{}, shared{};
+            uint64_t calls[::vmm::sched::slots]{}, migrations{}, shared{};
 
             static bool execute(void *ctx, unsigned mask, management_step step, void **steps) noexcept {
                 auto &self = *static_cast<runtime_executor *>(ctx);
@@ -1768,13 +1773,13 @@ namespace syle::mach {
                 for (auto *rt : detail_rt::machines)
                     if (rt && rt->nested_mode) fixed |= 1u << rt->index;
                 const auto hosts = detail_rt::krnl_pcpu_count(nullptr);
-                auto plan = cpu_pool::schedule_runtime(hosts, detail_rt::widths, mask, fixed,
-                                                       self.turn++, detail_rt::affinity);
+                auto plan = ::vmm::mgr::plan_waves(hosts, detail_rt::widths, mask, fixed,
+                                                   self.turn++, detail_rt::affinity);
                 if (!plan.count) return false;
                 self.pending = true;
                 // Migrate only between joined rounds. START keeps the previous
                 // affinity until the domain has resumed admission of turns.
-                for (unsigned i = 0; i < cpu_pool::slots; ++i) {
+                for (unsigned i = 0; i < ::vmm::sched::slots; ++i) {
                     if (!(mask & (1u << i))) continue;
                     auto &rt = *detail_rt::machines[i];
                     if (!steps[i] || rt.vcpu_count != detail_rt::widths[i]) return false;
@@ -1796,10 +1801,10 @@ namespace syle::mach {
                 if (plan.count > 1) ++self.shared;
                 for (unsigned w = 0; w < plan.count; ++w) {
                     const unsigned wave = plan.wave[w];
-                    uint32_t job_cores[cpu_pool::slots]{};
-                    unsigned submitted = 0, local = cpu_pool::slots;
+                    uint32_t job_cores[::vmm::sched::slots]{};
+                    unsigned submitted = 0, local = ::vmm::sched::slots;
                     bool joined = true;
-                    for (unsigned i = 0; i < cpu_pool::slots; ++i) {
+                    for (unsigned i = 0; i < ::vmm::sched::slots; ++i) {
                         if (!(wave & (1u << i))) continue;
                         const auto base = plan.base[i];
                         for (unsigned id = 0; id < detail_rt::widths[i] && base + id < hosts; ++id)
@@ -1814,8 +1819,8 @@ namespace syle::mach {
                         job_cores[i] = base;
                         submitted |= 1u << i;
                     }
-                    if (local < cpu_pool::slots && joined) (void)step(steps[local]);
-                    for (unsigned i = 0; i < cpu_pool::slots; ++i) {
+                    if (local < ::vmm::sched::slots && joined) (void)step(steps[local]);
+                    for (unsigned i = 0; i < ::vmm::sched::slots; ++i) {
                         if (!(submitted & (1u << i))) continue;
                         bool result{};
                         const auto st = krnl::cpu::at(job_cores[i]).join(result, 20000000u);
@@ -1826,7 +1831,7 @@ namespace syle::mach {
 #ifdef SYLE_PERF
                     if (!publish_joined_timings(wave)) return false;
 #endif
-                    for (unsigned i = 0; i < cpu_pool::slots; ++i) {
+                    for (unsigned i = 0; i < ::vmm::sched::slots; ++i) {
                         if (!(wave & (1u << i))) continue;
                         if (detail_rt::machines[i]->running || rounds[i].pending()) return false;
                         ++self.calls[i];
@@ -2016,6 +2021,26 @@ namespace syle::mach {
                 if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");
                 return false;
             }
+        }
+        auto &ctrl = g_rt.manager->controller();
+        if (!ctrl.bind_mem_backend(detail_rt::krnl_mem_backend_ops(), &detail_rt::g_mem_pool_table)) {
+            if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");
+            return false;
+        }
+        g_mem_backend_bound = true;
+        uint64_t total_budget = 0u;
+        for (unsigned i = 0; i < profile.slots; ++i) {
+            auto *rt = detail_rt::machines[i];
+            const uint64_t slot_budget = static_cast<uint64_t>(rt->page_capacity) * ::vmm::quota::kPageSize;
+            if (!rt || !rt->manager || !ctrl.set_vm_budget(rt->manager->vm_id(), slot_budget)) {
+                if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");
+                return false;
+            }
+            total_budget += slot_budget;
+        }
+        if (!ctrl.set_global_budget(total_budget)) {
+            if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");
+            return false;
         }
         if (!syle::register_pool_executor(runtime_executor::execute, &executor, runtime_executor::drain)) {
             if (hv_management_exit()) log_text("MULTI.ROLLBACK_PENDING\n");

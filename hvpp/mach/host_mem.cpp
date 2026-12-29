@@ -8,7 +8,7 @@ namespace syle::mach::detail_rt {
             return krnl::mem::view(hpa).get();
         }
 
-        vmm *guest_manager(void *ctx) noexcept {
+        vm_slot *guest_manager(void *ctx) noexcept {
             return ctx ? static_cast<umach_kernel_runtime *>(ctx)->manager : nullptr;
         }
     }  // namespace
@@ -101,14 +101,30 @@ namespace syle::mach::detail_rt {
     }
 
     namespace {
-        /* ---- mem_backend_ops for vmm::mem() ---- */
-        bool krnl_mem_alloc(void *ctx, uint64_t sz, uint32_t, hv_phys_ext &out) noexcept {
-            if (!ctx || !sz || (sz & 4095u) != 0)
+        umach_kernel_runtime *resolve_mem_runtime(void *ctx, uint64_t vm_id) noexcept {
+            if (!ctx || !vm_id)
+                return nullptr;
+            const auto &table = *static_cast<const mem_pool_table *>(ctx);
+            const size_t idx = static_cast<size_t>(vm_id - 1u);
+            if (!table.slots || idx >= table.count)
+                return nullptr;
+            auto *rt = table.slots[idx];
+            if (!rt || static_cast<uint64_t>(rt->index) + 1u != vm_id)
+                return nullptr;
+            return rt;
+        }
+
+        /* ---- mem_backend_ops for global vmm::quota (routed by vm_id) ---- */
+        bool krnl_mem_alloc(void *ctx, uint64_t vm_id, uint64_t sz, uint32_t, hv_phys_ext &out) noexcept {
+            if (!sz || (sz & 4095u) != 0)
                 return false;
-            auto &rt = *static_cast<umach_kernel_runtime *>(ctx);
+            auto *rtp = resolve_mem_runtime(ctx, vm_id);
+            if (!rtp)
+                return false;
+            auto &rt = *rtp;
             const size_t pages = static_cast<size_t>(sz / 4096u);
             if (!rt.guest_pages || pages > rt.page_capacity || !krnl_retry_guest_pages(rt) ||
-                rt.guest_page_span_count >= memmgr::kMaxGrants)
+                rt.guest_page_span_count >= ::vmm::quota::kMaxGrants)
                 return false;
             size_t base = 0u;
             size_t idx = 0u;
@@ -119,7 +135,7 @@ namespace syle::mach::detail_rt {
             }
             if (base > rt.page_capacity - pages) return false;
             // Reserve before acquisition. Until publication the host owns this
-            // rollback record, because memmgr has not issued a grant yet.
+            // rollback record, because quota has not issued a grant yet.
             for (size_t i = rt.guest_page_span_count; i > idx; --i)
                 rt.guest_page_spans[i] = rt.guest_page_spans[i - 1u];
             ++rt.guest_page_span_count;
@@ -144,11 +160,13 @@ namespace syle::mach::detail_rt {
             return true;
         }
 
-        free_rc krnl_mem_try_free(void *ctx, const hv_phys_ext &ext) noexcept {
-            if (!ctx || ext.hpa || !ext.pages || !ext.size || (ext.size & 4095u) != 0)
+        free_rc krnl_mem_try_free(void *ctx, uint64_t vm_id, const hv_phys_ext &ext) noexcept {
+            if (ext.hpa || !ext.pages || !ext.size || (ext.size & 4095u) != 0)
                 return free_rc::locked;
-            auto &rt = *static_cast<umach_kernel_runtime *>(ctx);
-            if (!rt.guest_pages) return free_rc::locked;
+            auto *rtp = resolve_mem_runtime(ctx, vm_id);
+            if (!rtp || !rtp->guest_pages)
+                return free_rc::locked;
+            auto &rt = *rtp;
             const size_t pages = static_cast<size_t>(ext.size / 4096u);
             for (size_t i = 0; i < rt.guest_page_span_count; ++i) {
                 const auto &span = rt.guest_page_spans[i];

@@ -182,7 +182,7 @@ namespace syle::mach::detail_rt {
             uint32_t irq_count{};
         };
 
-        constinit pci_slot g_pci_slots[devmgr::kMaxGuestSlots]{};
+        constinit pci_slot g_pci_slots[::vmm::admit::kMaxGuestSlots]{};
         // krnl::mem::dma::enable can fail after installing a partial root, before the
         // first map callback returns. Keep this debt independent of range receipts.
         constinit bool g_root_retry{};
@@ -355,7 +355,7 @@ namespace syle::mach::detail_rt {
         bool rebuild_root(pci_slot &changed, bool add, const krnl::mem::dma::range (&ranges)[2], size_t n) noexcept {
             if (!changed.hw_quiesced || g_rt.running || (add && g_root_retry))
                 return false;
-            krnl::mem::dma::bdf devices[devmgr::kMaxGuestSlots]{};
+            krnl::mem::dma::bdf devices[::vmm::admit::kMaxGuestSlots]{};
             unsigned count = 0;
             for (const auto &slot : g_pci_slots) {
                 if (&slot == &changed ? !add : !slot.hardware || !slot.hardware->dma().mapped_count())
@@ -448,12 +448,12 @@ namespace syle::mach::detail_rt {
         }
 
         bool krnl_dev_assign(void *, uint16_t bdf, uint8_t gslot, uint16_t &irqs_out) noexcept {
-            if (gslot >= devmgr::kMaxGuestSlots || !g_rt.manager || !g_rt.manager->memory())
+            if (gslot >= ::vmm::admit::kMaxGuestSlots || !g_rt.manager || !g_rt.manager->memory())
                 return false;
             auto &slot = g_pci_slots[gslot];
             if (slot.hardware || slot.guest_bars || isolation_pending() || find_owner(bdf))
                 return false;
-            const unsigned guest_pci_slot = devmgr::guest_slot(gslot);
+            const unsigned guest_pci_slot = ::vmm::admit::guest_slot(gslot);
             if (guest_pci_slot == 0u || guest_pci_slot >= 32u)
                 return false;
             const uint8_t bus = static_cast<uint8_t>(bdf >> 8);
@@ -566,7 +566,7 @@ namespace syle::mach::detail_rt {
         }
 
         free_rc krnl_dev_try_revoke(void *, uint16_t bdf, uint8_t gslot) noexcept {
-            if (gslot >= devmgr::kMaxGuestSlots)
+            if (gslot >= ::vmm::admit::kMaxGuestSlots)
                 return free_rc::ok;
             auto &slot = g_pci_slots[gslot];
             if ((!slot.assigned && !slot.rollback_pending) || slot.bdf != bdf)
@@ -588,57 +588,40 @@ namespace syle::mach::detail_rt {
     }
 
     void krnl_scan_and_register_pci() noexcept {
-        if (!g_rt.manager || g_rt.manager->dev().registered_count() != 0u)
+        if (!g_rt.manager)
+            return;
+        auto &ctrl = g_rt.manager->controller();
+        if (ctrl.registered_pci_count() != 0u)
             return;
         struct host_block_controller boot_ctrl{};
         const bool has_boot_ctrl = host_block_boot_controller(&boot_ctrl);
-        dev_desc found[devmgr::kMaxDevs]{};
-        unsigned found_cnt = 0u;
+        krnl::dev::pci::bdf boot_bdf{};
+        if (has_boot_ctrl)
+            boot_bdf = {0u, boot_ctrl.bus, boot_ctrl.device, boot_ctrl.function};
+
+        krnl::dev::pci::desc scanned[::vmm::admit::kMaxDevs]{};
+        const uint32_t scanned_cnt = krnl::dev::pci::scan(scanned, static_cast<uint32_t>(::vmm::admit::kMaxDevs));
         g_rt.pt_candidate_count = 0u;
-        for (uint8_t dev = 0u; dev < 32u && found_cnt < devmgr::kMaxDevs; ++dev) {
-            const uint32_t id = krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x00u);
-            if (id == 0xffffffffu || (id & 0xffffu) == 0xffffu)
-                continue;
-            const uint16_t bdf = static_cast<uint16_t>(static_cast<uint16_t>(dev) << 3);
-            const uint32_t cls = krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x08u) >> 8;
-            const uint8_t hdr = static_cast<uint8_t>((krnl_pci_cfg_read32(nullptr, 0u, dev, 0u, 0x0cu) >> 16) & 0x7fu);
-            const bool has_msi_or_msix = krnl::pci::find_cap(kHostPciConfig, 0, dev, 0, 5) ||
-                                         krnl::pci::find_cap(kHostPciConfig, 0, dev, 0, 0x11);
-            devmgr::pci_candidate cand{};
-            cand.bus = 0u;
-            cand.dev = dev;
-            cand.fn = 0u;
-            cand.header_type = hdr;
-            cand.class_code = cls;
-            cand.is_host_boot_controller =
-                devmgr::is_boot_bdf(has_boot_ctrl, boot_ctrl.bus, boot_ctrl.device, boot_ctrl.function, bdf) ||
-                (!has_boot_ctrl && ((cls >> 16) == 0x01u));
-            cand.has_msi_or_msix = has_msi_or_msix;
-            cand.dma_supported = krnl::mem::dma::supported({0u, dev, 0u});
-            const bool host_reserved = krnl::dev::pci::host_resv({0u, 0u, dev, 0u});
-            const auto owner = host_reserved
-                                   ? devmgr::pci_owner::host_platform
-                                   : devmgr::classify_device(cand, g_rt.pt_candidate_count, devmgr::kMaxGuestSlots,
-                                                             g_rt.pt_candidate_count, kPtMaxHostVecs);
-            dev_desc d{};
-            d.bdf = bdf;
-            d.hdr_type = hdr;
-            d.cls = cls;
-            if (cand.is_host_boot_controller)
-                d.flags |= dev_desc::kFlagBoot;
-            if (has_msi_or_msix)
-                d.flags |= dev_desc::kFlagMsi;
-            if (cand.dma_supported)
-                d.flags |= dev_desc::kFlagDma;
-            if (owner != devmgr::pci_owner::guest) {
-                d.flags |= dev_desc::kFlagHostReserved;
-            } else if (g_rt.pt_candidate_count < devmgr::kMaxGuestSlots) {
-                g_rt.pt_candidate_bdfs[g_rt.pt_candidate_count++] = d.bdf;
+        if (scanned_cnt == 0u)
+            return;
+
+        if (!has_boot_ctrl) {
+            for (uint32_t i = 0u; i < scanned_cnt; ++i) {
+                if ((scanned[i].cls >> 16u) == 0x01u)
+                    scanned[i].host_resv = true;
             }
-            found[found_cnt++] = d;
         }
-        if (found_cnt > 0u)
-            (void)g_rt.manager->dev().reg(found, found_cnt);
+
+        if (!ctrl.register_pci_from_krnl(scanned, scanned_cnt, has_boot_ctrl, boot_bdf,
+                                         krnl::dev::pci::host_resv, ::vmm::admit::kMaxGuestSlots, kPtMaxHostVecs))
+            return;
+
+        const uint64_t vm_id = g_rt.manager->vm_id();
+        for (uint32_t i = 0u; i < scanned_cnt && g_rt.pt_candidate_count < ::vmm::admit::kMaxGuestSlots; ++i) {
+            const uint16_t bdf = scanned[i].loc.packed();
+            if (ctrl.can_assign_dev(vm_id, bdf))
+                g_rt.pt_candidate_bdfs[g_rt.pt_candidate_count++] = bdf;
+        }
     }
 
     bool krnl_pt_has_pending_rollback() noexcept {
@@ -655,9 +638,9 @@ namespace syle::mach::detail_rt {
             return false;
         if (!g_rt.manager->guest_bar_routes().reset_if_empty())
             return false;
-        for (uint32_t i = 0u; i < g_rt.pt_candidate_count && g_rt.pt_grant_count < devmgr::kMaxGuestSlots; ++i) {
+        for (uint32_t i = 0u; i < g_rt.pt_candidate_count && g_rt.pt_grant_count < ::vmm::admit::kMaxGuestSlots; ++i) {
             pt_grant grant{};
-            if (g_rt.manager->dev().assign(1u, g_rt.pt_candidate_bdfs[i], grant)) {
+            if (g_rt.manager->assign_dev(g_rt.pt_candidate_bdfs[i], grant)) {
                 g_rt.pt_grants[g_rt.pt_grant_count++] = grant;
             } else if (g_rt.pt_grant_count > 0u || krnl::mem::dma::active() || krnl_pt_has_pending_rollback()) {
                 return false;
@@ -679,12 +662,12 @@ namespace syle::mach::detail_rt {
         if (g_rt.pt_grant_count == 0u)
             return;
         g_rt.pt_stopped_count = g_rt.pt_grant_count;
-        for (uint32_t i = 0u; i < g_rt.pt_grant_count && i < devmgr::kMaxGuestSlots; ++i) {
+        for (uint32_t i = 0u; i < g_rt.pt_grant_count && i < ::vmm::admit::kMaxGuestSlots; ++i) {
             const uint16_t bdf = g_rt.pt_grants[i].bdf;
             const uint8_t gslot = g_rt.pt_grants[i].gslot;
             g_rt.pt_stopped_bdfs[i] = bdf;
             g_rt.pt_stopped_states[i] = {};
-            if (gslot < devmgr::kMaxGuestSlots && g_pci_slots[gslot].assigned &&
+            if (gslot < ::vmm::admit::kMaxGuestSlots && g_pci_slots[gslot].assigned &&
                 g_pci_slots[gslot].bdf == bdf) {
                 g_rt.pt_stopped_states[i] = g_pci_slots[gslot].pt.snapshot_guest_state(bdf);
             }
@@ -699,14 +682,15 @@ namespace syle::mach::detail_rt {
             g_rt.pt_stopped_count = 0u;
             return true;
         }
-        if (krnl_pt_has_pending_rollback() || g_rt.manager->dev().has_retained(0u))
+        const uint64_t vm_id = g_rt.manager->vm_id();
+        if (krnl_pt_has_pending_rollback() || g_rt.manager->has_retained_devs())
             return false;
         if (!g_rt.manager->guest_bar_routes().reset_if_empty())
             return false;
         for (uint32_t i = 0u; i < g_rt.pt_stopped_count; ++i) {
             pt_grant grant{};
-            if (!g_rt.manager->dev().assign(1u, g_rt.pt_stopped_bdfs[i], grant)) {
-                (void)krnl_revoke_guest_pci_devices(0u);
+            if (!g_rt.manager->assign_dev(g_rt.pt_stopped_bdfs[i], grant)) {
+                (void)krnl_revoke_guest_pci_devices(vm_id);
                 return false;
             }
             g_rt.pt_grants[g_rt.pt_grant_count++] = grant;
@@ -715,7 +699,7 @@ namespace syle::mach::detail_rt {
             if (!g_rt.manager->bus_devs().register_pio(0xcf8u, 4u, &g_rt, &krnl_pci_cfg_ops()) ||
                 !g_rt.manager->bus_devs().register_pio(0xcfcu, 4u, &g_rt, &krnl_pci_cfg_data_ops())) {
                 (void)g_rt.manager->bus_devs().unregister_pio(0xcf8u, 4u, &g_rt);
-                (void)krnl_revoke_guest_pci_devices(0u);
+                (void)krnl_revoke_guest_pci_devices(vm_id);
                 return false;
             }
             g_rt.pci_cfg_registered = true;
@@ -724,7 +708,7 @@ namespace syle::mach::detail_rt {
         for (uint32_t i = 0u; i < g_rt.pt_grant_count && i < g_rt.pt_stopped_count; ++i) {
             const uint8_t gslot = g_rt.pt_grants[i].gslot;
             const auto &st = g_rt.pt_stopped_states[i];
-            if (gslot < devmgr::kMaxGuestSlots && g_pci_slots[gslot].assigned &&
+            if (gslot < ::vmm::admit::kMaxGuestSlots && g_pci_slots[gslot].assigned &&
                 st.valid && st.bdf == g_pci_slots[gslot].bdf) {
                 const auto ops = krnl_make_slot_cfg_ops(g_pci_slots[gslot]);
                 g_pci_slots[gslot].pt.apply_guest_state(st, ops);
@@ -740,10 +724,12 @@ namespace syle::mach::detail_rt {
     bool krnl_revoke_guest_pci_devices(uint64_t vm_id) noexcept {
         if (!g_rt.manager)
             return true;
+        const uint64_t target_vm_id = vm_id ? vm_id : g_rt.manager->vm_id();
+        auto &ctrl = g_rt.manager->controller();
         /* Phase 1: quiesce ALL assigned/pending devices BEFORE unbinding shared VT-d domain
          * or freeing host IRQ vectors. */
         bool ok = true;
-        for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
+        for (uint8_t s = 0u; s < ::vmm::admit::kMaxGuestSlots; ++s) {
             auto &slot = g_pci_slots[s];
             if (!slot.assigned && !slot.rollback_pending)
                 continue;
@@ -757,25 +743,25 @@ namespace syle::mach::detail_rt {
         while (g_rt.pt_grant_count > 0u) {
             auto grant = g_rt.pt_grants[--g_rt.pt_grant_count];
             g_rt.pt_grants[g_rt.pt_grant_count] = {};
-            if (!g_rt.manager->dev().try_revoke(1u, grant))
+            if (!ctrl.try_revoke_dev(target_vm_id, grant))
                 ok = false;
         }
-        if (!g_rt.manager->dev().reap(vm_id))
+        if (!ctrl.reap_devs(target_vm_id))
             ok = false;
-        for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
+        for (uint8_t s = 0u; s < ::vmm::admit::kMaxGuestSlots; ++s) {
             auto &slot = g_pci_slots[s];
             if (slot.assigned || !slot.rollback_pending)
                 continue;
             if (krnl_dev_try_revoke(nullptr, slot.bdf, s) != free_rc::ok)
                 ok = false;
         }
-        if (ok && !g_rt.manager->dev().has_retained(vm_id) && !krnl_pt_has_pending_rollback()) {
+        if (ok && !ctrl.has_retained_devs(target_vm_id) && !krnl_pt_has_pending_rollback()) {
             if (krnl::mem::dma::active() && !krnl::mem::dma::disable())
                 ok = false;
         }
         if (ok && !g_rt.manager->guest_bar_routes().reset_if_empty())
             ok = false;
-        return ok && !g_rt.manager->dev().has_retained(vm_id) && !krnl_pt_has_pending_rollback() && !krnl::mem::dma::active();
+        return ok && !ctrl.has_retained_devs(target_vm_id) && !krnl_pt_has_pending_rollback() && !krnl::mem::dma::active();
     }
 
     void krnl_pt_deliver_pending_irqs() noexcept {
@@ -788,7 +774,7 @@ namespace syle::mach::detail_rt {
             if ((pend & (UINT32_C(1) << idx)) == 0u)
                 continue;
             pend &= ~(UINT32_C(1) << idx);
-            for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
+            for (uint8_t s = 0u; s < ::vmm::admit::kMaxGuestSlots; ++s) {
                 const auto &slot = g_pci_slots[s];
                 if (!accessible(slot) || slot.irq_count == 0u ||
                     idx < slot.host_vec_base_idx || idx >= slot.host_vec_base_idx + slot.irq_count)
@@ -825,7 +811,7 @@ namespace syle::mach::detail_rt {
         }
         const uint8_t pci_dev = static_cast<uint8_t>(dev_fn >> 3);
         pci_slot *slot = nullptr;
-        for (uint8_t s = 0u; s < devmgr::kMaxGuestSlots; ++s) {
+        for (uint8_t s = 0u; s < ::vmm::admit::kMaxGuestSlots; ++s) {
             if (g_pci_slots[s].assigned && g_pci_slots[s].pt.guest_pci_slot == pci_dev) {
                 slot = &g_pci_slots[s];
                 break;

@@ -22,7 +22,7 @@ namespace probe {
         }
         bool open(uint64_t owner) noexcept {
             id = owner;
-            auto &mm = g_rt.manager->mem();
+            auto &ctrl = g_rt.manager->controller();
             const stage2_control_ops control{
                 this,
                 [](void *p) noexcept { return !self(p).running; },
@@ -39,9 +39,9 @@ namespace probe {
             hv_cpu_controls controls{};
             controls.intercept_hlt = controls.intercept_io = controls.intercept_cpuid = controls.intercept_msr = true;
             if (g_rt.manager->arch().create_domain(root, controls) != ok ||
-                root.init_slat(detail_rt::detect_phys_addr_bits(), pool.tables(), control, mm.policy(id)) != ok ||
-                !machine.bind_memory(root, this) || !mm.alloc(id, 4096, 0, ram) ||
-                !mm.authorize(id, ram, 0x1000, 7, 6)) return false;
+                root.init_slat(detail_rt::detect_phys_addr_bits(), pool.tables(), control, ctrl.mem_policy(id)) != ok ||
+                !machine.bind_memory(root, this) || !ctrl.alloc_mem(id, 4096, 0, ram) ||
+                !ctrl.authorize_mem(id, ram, 0x1000, 7, 6)) return false;
             auto *code = bytes(ram);
             const auto size = reinterpret_cast<uintptr_t>(probe_guest_end) - reinterpret_cast<uintptr_t>(probe_guest_start);
             if (!code || !size || size > 0x800) return false;
@@ -107,10 +107,10 @@ namespace probe {
             auto *mem = machine.memory();
             if (mem && ((!mem->closed() && !mem->try_close()) || !machine.unbind_memory())) return false;
             if (root.close() != ok || pool.used) return false;
-            auto &mm = g_rt.manager->mem();
-            if (ram.id && !mm.try_free(id, ram)) return false;
-            if (mailbox.id && !mm.try_free(id, mailbox)) return false;
-            return mm.reap(id) && !mm.has_retained(id);
+            auto &ctrl = g_rt.manager->controller();
+            if (ram.id && !ctrl.try_free_mem(id, ram)) return false;
+            if (mailbox.id && !ctrl.try_free_mem(id, mailbox)) return false;
+            return ctrl.reap_mem(id) && !ctrl.has_retained_mem(id);
         }
     };
 
@@ -157,12 +157,12 @@ namespace probe {
         }
 
         bool exercise() noexcept {
-            auto &mm = g_rt.manager->mem();
+            auto &ctrl = g_rt.manager->controller();
             if (detail_rt::krnl_pcpu_count(nullptr) != 2 || !a.open(2) ||
-                !mm.alloc(2, 4096, 0, a.mailbox) || !mm.authorize(2, a.mailbox, 0x2000, 3, 6)) return false;
+                !ctrl.alloc_mem(2, 4096, 0, a.mailbox) || !ctrl.authorize_mem(2, a.mailbox, 0x2000, 3, 6)) return false;
             for (unsigned round = 0; round < 8; ++round) {
                 b = ::new (other) guest{};
-                if (!b->open(3) || !mm.share(2, a.mailbox, 3, 0x2000, 3) ||
+                if (!b->open(3) || !ctrl.share_mem(2, a.mailbox, 3, 0x2000, 3) ||
                     (!round && !a.start(b->ram, a.mailbox)) || !b->start(a.ram, a.mailbox)) return false;
                 for (unsigned i = 0; i < 16; ++i) {
                     if (!a.queue_irq() || !b->queue_irq()) return false;
@@ -178,7 +178,7 @@ namespace probe {
                 }
                 if (!b->detach()) return false;
                 b->reject_flush = true;
-                if (b->machine.memory()->unmap(0x1000) || !b->refused || mm.try_free(3, b->ram) ||
+                if (b->machine.memory()->unmap(0x1000) || !b->refused || ctrl.try_free_mem(3, b->ram) ||
                     !a.step(0)) return false;
                 const auto before = b->flushed;
                 if (!b->close() || b->flushed <= before || !a.step(0)) return false;

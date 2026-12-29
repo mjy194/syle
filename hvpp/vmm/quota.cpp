@@ -116,7 +116,7 @@ namespace vmm {
 
         _busy = true;
         syle::hv_phys_ext ext{};
-        const bool ok = _ops.alloc(_ctx, sz, flags, ext);
+        const bool ok = _ops.alloc(_ctx, vm_id, sz, flags, ext);
         _busy = false;
         if (!ok || !ext.size || ext.size < sz || (ext.size & (kPageSize - 1u)) != 0)
             return false;
@@ -125,7 +125,7 @@ namespace vmm {
         // 后端返回的物理区间可能大于请求值，若超出配额则 fail-closed 回滚或隔离。
         if (!can_allocate(vm_id, ext.size)) {
             _busy = true;
-            const free_rc rc = _ops.try_free ? _ops.try_free(_ctx, ext) : free_rc::locked;
+            const free_rc rc = _ops.try_free ? _ops.try_free(_ctx, vm_id, ext) : free_rc::locked;
             _busy = false;
             if (rc != free_rc::ok) {
                 const uint64_t id = _next_id++;
@@ -160,7 +160,7 @@ namespace vmm {
                 return false;
 
         _busy = true;
-        const free_rc rc = _ops.try_free(_ctx, _slots[idx].ext);
+        const free_rc rc = _ops.try_free(_ctx, vm_id, _slots[idx].ext);
         _busy = false;
 
         g = {};

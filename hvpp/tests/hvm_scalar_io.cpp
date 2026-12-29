@@ -859,23 +859,23 @@ namespace {
         syle::vmm a, b;
         pt_host_fixture left{a, 0x1234}, right{b, 0x5678};
         static constexpr dev_backend_ops ops{pt_host_fixture::assign, pt_host_fixture::revoke};
-        assert(a.dev().bind_backend(ops, &left) && b.dev().bind_backend(ops, &right));
+        assert(a.bind_dev_backend(ops, &left) && b.bind_dev_backend(ops, &right));
         const dev_desc allowed{.bdf = 0x0100, .cls = 0x010800, .flags = dev_desc::kFlagMsi | dev_desc::kFlagDma};
-        assert(a.dev().reg(&allowed, 1) && b.dev().reg(&allowed, 1));
+        assert(a.register_pci_inventory(&allowed, 1) && b.register_pci_inventory(&allowed, 1));
         pt_grant l{}, r{}, duplicate{};
-        assert(a.dev().assign(1, allowed.bdf, l));
-        assert(!a.dev().assign(1, allowed.bdf, duplicate) && left.assigns == 1);
-        assert(b.dev().assign(1, allowed.bdf, r) && right.assigns == 1);
+        assert(a.assign_dev(1, allowed.bdf, l));
+        assert(!a.assign_dev(1, allowed.bdf, duplicate) && left.assigns == 1);
+        assert(b.assign_dev(1, allowed.bdf, r) && right.assigns == 1);
         const uint64_t gpa = left.device.bars[0].guest_base;
         assert(gpa != 0 && gpa == right.device.bars[0].guest_base);
         uint64_t data = 0;
         assert(a.bus_devs().mmio(gpa, 4, false, data) && data == left.read_value);
         assert(b.bus_devs().mmio(gpa, 4, false, data) && data == right.read_value);
-        assert(a.dev().try_revoke(1, l) && left.revokes == 1 && !left.hardware_owned);
+        assert(a.try_revoke_dev(1, l) && left.revokes == 1 && !left.hardware_owned);
         assert(!a.bus_devs().mmio(gpa, 4, false, data));
         assert(b.bus_devs().mmio(gpa, 4, false, data) && data == right.read_value);
         assert(a.guest_bar_routes().reset_if_empty());
-        assert(b.dev().try_revoke(1, r) && right.revokes == 1 && !right.hardware_owned);
+        assert(b.try_revoke_dev(1, r) && right.revokes == 1 && !right.hardware_owned);
         assert(b.guest_bar_routes().reset_if_empty());
 
         auto &owner = a.guest_bar_routes();
@@ -1732,9 +1732,10 @@ namespace {
             uint64_t scatter[2]{0x410000, 0x880000};
             unsigned failures{};
         } backing;
-        memmgr grants;
+        ::vmm::quota grants;
         assert(grants.bind_backend({
-            [](void *ctx, uint64_t size, uint32_t, hv_phys_ext &ext) noexcept {
+            [](void *ctx, uint64_t vm_id, uint64_t size, uint32_t, hv_phys_ext &ext) noexcept {
+                assert(vm_id != 0u);
                 auto &p = *static_cast<pool *>(ctx);
                 if (size == 8192) ext = {0, size, p.scatter};
                 else {
@@ -1743,7 +1744,8 @@ namespace {
                 }
                 return true;
             },
-            [](void *ctx, const hv_phys_ext &) noexcept {
+            [](void *ctx, uint64_t vm_id, const hv_phys_ext &) noexcept {
+                assert(vm_id != 0u);
                 auto &p = *static_cast<pool *>(ctx);
                 if (!p.failures) return free_rc::ok;
                 --p.failures;
@@ -1827,8 +1829,8 @@ namespace {
         for (unsigned round = 0; round < 3; ++round) {
             ap.open(host, a, grants.policy(1));
             assert(!grants.authorize(1, stale, 0x2000, 3, 6));
-            mem_grant all[memmgr::kMaxGrants]{};
-            for (unsigned i = 0; i < memmgr::kMaxGrants; ++i) {
+            mem_grant all[::vmm::quota::kMaxGrants]{};
+            for (unsigned i = 0; i < ::vmm::quota::kMaxGrants; ++i) {
                 assert(grants.alloc(1, 4096, 0, all[i]));
                 assert(grants.authorize(1, all[i], i * 4096, 3, 6));
             }
@@ -1837,8 +1839,8 @@ namespace {
             ap.detached = true;
             assert(a.close() == ok);
             backing.failures = 3;
-            for (unsigned i = 0; i < memmgr::kMaxGrants; ++i)
-                assert(grants.try_free(1, all[(i * 17) % memmgr::kMaxGrants]) == (i >= 3));
+            for (unsigned i = 0; i < ::vmm::quota::kMaxGrants; ++i)
+                assert(grants.try_free(1, all[(i * 17) % ::vmm::quota::kMaxGrants]) == (i >= 3));
             assert(grants.stats().pending == 3 && grants.reap(1) && !grants.has_retained());
         }
         assert(host.shutdown_backend() == ok);
@@ -1852,7 +1854,8 @@ namespace {
         bool used[2]{};
         uint64_t blocked{};
 
-        static bool alloc(void *ctx, uint64_t bytes, uint32_t, hv_phys_ext &out) noexcept {
+        static bool alloc(void *ctx, uint64_t vm_id, uint64_t bytes, uint32_t, hv_phys_ext &out) noexcept {
+            assert(vm_id != 0u);
             auto &pool = *static_cast<stress_pool *>(ctx);
             assert(bytes == 4096);
             for (unsigned i = 0; i < 2; ++i) {
@@ -1864,7 +1867,8 @@ namespace {
             return false;
         }
 
-        static free_rc release(void *ctx, const hv_phys_ext &ext) noexcept {
+        static free_rc release(void *ctx, uint64_t vm_id, const hv_phys_ext &ext) noexcept {
+            assert(vm_id != 0u);
             auto &pool = *static_cast<stress_pool *>(ctx);
             const auto i = (ext.hpa - base) / 4096;
             assert(i < 2 && pool.used[i] && ext.hpa == base + i * 4096);
@@ -1884,7 +1888,7 @@ namespace {
         uint64_t id{}, root{}, tag{};
         hv_io_id ticket{};
 
-        void start(hv &host, memmgr &memory, stress_guest &peer, uint64_t identity, unsigned generation) {
+        void start(hv &host, ::vmm::quota &memory, stress_guest &peer, uint64_t identity, unsigned generation) {
             id = identity;
             tables.open(host, owner, memory.policy(id), id == 2);
             assert(guest.bind_memory(owner, &guest));
@@ -1931,7 +1935,7 @@ namespace {
             assert(region && region->backing.hpa == grant.ext.hpa && guest.memory()->ready());
         }
 
-        void stop(hv &host, memmgr &memory, stress_pool &pool, stress_guest *peer) {
+        void stop(hv &host, ::vmm::quota &memory, stress_pool &pool, stress_guest *peer) {
             assert(owner.destroy_vp(0) == hv_status::busy && owner.close() == hv_status::busy);
             assert(guest.destroy_cpu(0) && owner.destroy_vp(0) == ok && guest.dev_bus().try_close_all());
             auto &view = *guest.memory();
@@ -1970,7 +1974,7 @@ namespace {
         hv host;
         assert(host.init_backend<scripted>({}) == ok);
         stress_pool pool;
-        memmgr memory;
+        ::vmm::quota memory;
         assert(memory.bind_backend({stress_pool::alloc, stress_pool::release}, &pool));
         stress_guest pair[2];
         const unsigned before = scripted::entries;

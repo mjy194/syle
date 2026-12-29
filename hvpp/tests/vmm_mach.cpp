@@ -9,11 +9,11 @@
 #include "../mach/umach.hpp"
 #include "../hv/vmx/nested/nested_vmx.h"
 #include "../vmm.hpp"
-#include "../vmm/devmgr.hpp"
-#include "../vmm/memmgr.hpp"
+#include "../vmm/admit.hpp"
+#include "../vmm/quota.hpp"
 
-constinit syle::memmgr g_constinit_mm;
-constinit syle::devmgr g_constinit_dm;
+constinit ::vmm::quota g_constinit_mm;
+constinit ::vmm::admit g_constinit_dm;
 constinit syle::machine g_constinit_mach;
 
 namespace {
@@ -63,7 +63,8 @@ namespace {
             syle::free_rc free_mode{syle::free_rc::ok};
     };
 
-    bool mock_alloc(void *raw, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
+    bool mock_alloc(void *raw, uint64_t vm_id, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
+        assert(vm_id != 0u);
         auto &b = *static_cast<mock_mem_backend *>(raw);
         if (b.fail_alloc)
             return false;
@@ -73,7 +74,8 @@ namespace {
         return true;
     }
 
-    syle::free_rc mock_try_free(void *raw, const syle::hv_phys_ext &) noexcept {
+    syle::free_rc mock_try_free(void *raw, uint64_t vm_id, const syle::hv_phys_ext &) noexcept {
+        assert(vm_id != 0u);
         auto &b = *static_cast<mock_mem_backend *>(raw);
         ++b.frees;
         return b.free_mode;
@@ -270,9 +272,9 @@ namespace {
         if (b.reenter_vmm) {
             if (b.reenter_db) {
                 syle::pt_grant pg{};
-                assert(b.reenter_vmm->dev().assign(1, 0x0700u, pg));
+                assert(b.reenter_vmm->assign_dev(1, 0x0700u, pg));
                 b.reenter_db->revoke_mode = syle::free_rc::retry;
-                assert(!b.reenter_vmm->dev().try_revoke(1, pg));
+                assert(!b.reenter_vmm->try_revoke_dev(1, pg));
                 b.reenter_db->revoke_mode = syle::free_rc::ok;
             }
             b.reenter_reap_rc = b.reenter_vmm->call(1, SYLE_GUEST_REAP, 0, 0);
@@ -322,8 +324,8 @@ int main() {
     assert(g_constinit_dm.registered_count() == 0 && !g_constinit_dm.has_retained());
     assert(!g_constinit_mach.built() && !g_constinit_mach.failed());
 
-    // 2. memmgr: alloc, try_free, retry quarantine -> reap, locked quarantine.
-    syle::memmgr mm;
+    // 2. vmm::quota: alloc, try_free, retry quarantine -> reap, locked quarantine.
+    ::vmm::quota mm;
     mock_mem_backend mb{};
     assert(mm.bind_backend(kMemOps, &mb));
     syle::mem_grant g1{}, g2{};
@@ -344,8 +346,8 @@ int main() {
     assert(mm.has_retained(1) && mm.stats(1).locked == 1 && mm.stats(1).locked_bytes == 0x100000);
     assert(!mm.reap(1) && mm.stats(1).locked == 1);
 
-    // 3. devmgr: atomic registration, policy blocks host_reserved/boot, assign/revoke/quarantine/reap.
-    syle::devmgr dm;
+    // 3. vmm::admit: atomic registration, policy blocks host_reserved/boot, assign/revoke/quarantine/reap.
+    ::vmm::admit dm;
     mock_dev_backend db{};
     assert(dm.bind_backend(kDevOps, &db));
     const syle::dev_desc dup_devs[2] = {{0x0100u, 0, 0x020000u, 0}, {0x0100u, 0, 0x020000u, 0}};
@@ -369,9 +371,9 @@ int main() {
     db.revoke_mode = syle::free_rc::ok;
     assert(dm.reap(1) && !dm.has_retained(1) && dm.assigned_count() == 0);
 
-    // 4. End-to-end 4-layer assembly: memmgr + devmgr + hv + machine -> vm (vmem + bus), reset,
+    // 4. End-to-end 4-layer assembly: quota + admit + hv + machine -> vm (vmem + bus), reset,
     //    DMA-first reverse teardown with transient failure retry.
-    syle::memmgr mm2;
+    ::vmm::quota mm2;
     mock_mem_backend mb2{};
     assert(mm2.bind_backend(kMemOps, &mb2));
     syle::hv arch{};
@@ -436,44 +438,44 @@ int main() {
         assert(root.enable() == 0);
         mock_mem_backend vmb{};
         mock_dev_backend vdb{};
-        assert(root.mem().bind_backend(kMemOps, &vmb));
-        assert(root.dev().bind_backend(kDevOps, &vdb));
+        assert(root.bind_mem_backend(kMemOps, &vmb));
+        assert(root.bind_dev_backend(kDevOps, &vdb));
         const syle::dev_desc vdev = {0x0200u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().reg(&vdev, 1));
+        assert(root.register_pci_inventory(&vdev, 1));
 
         syle::mem_grant vg{};
         syle::pt_grant vpg{};
-        assert(root.mem().alloc(1, 4096, 0, vg));
-        assert(root.dev().assign(1, 0x0200u, vpg));
+        assert(root.alloc_mem(1, 4096, 0, vg));
+        assert(root.assign_dev(1, 0x0200u, vpg));
 
         // Quarantine both a memory grant and a DMA device; make memory backend ready to free
         // while DMA revoke is still retrying. vmm::disable() must NOT reap/free memory yet!
         vmb.free_mode = syle::free_rc::retry;
-        assert(!root.mem().try_free(1, vg));
+        assert(!root.try_free_mem(1, vg));
         vdb.revoke_mode = syle::free_rc::retry;
-        assert(!root.dev().try_revoke(1, vpg));
-        assert(root.mem().has_retained(1) && root.dev().has_retained(1));
+        assert(!root.try_revoke_dev(1, vpg));
+        assert(root.has_retained_mem(1) && root.has_retained_devs(1));
 
         vmb.free_mode = syle::free_rc::ok;
         const unsigned mem_frees_before = vmb.frees;
         assert(root.disable() == -SYLE_GUEST_EQUARANTINED);
         assert(vmb.frees == mem_frees_before);
-        assert(root.mem().has_retained(1) && root.dev().has_retained(1));
+        assert(root.has_retained_mem(1) && root.has_retained_devs(1));
 
-        // Once DMA revoke succeeds, vmm::disable() reaps devmgr first, then memmgr, and succeeds.
+        // Once DMA revoke succeeds, vmm::disable() reaps admit first, then quota, and succeeds.
         vdb.revoke_mode = syle::free_rc::ok;
         assert(root.disable() == 0);
-        assert(!root.dev().has_retained(1) && !root.mem().has_retained(1));
+        assert(!root.has_retained_devs(1) && !root.has_retained_mem(1));
         assert(vmb.frees == mem_frees_before + 1);
         assert(root.shutdown() == 0);
     }
 
     // 6. Regression: all-zero pt_grant (bdf=0, gslot=0, irqs=0) must be tracked explicitly and revoked.
     {
-        syle::memmgr mm3;
+        ::vmm::quota mm3;
         mock_mem_backend mb3{};
         assert(mm3.bind_backend(kMemOps, &mb3));
-        syle::devmgr dm3;
+        ::vmm::admit dm3;
         mock_dev_backend db3{};
         db3.assign_irqs = 0u;
         assert(dm3.bind_backend(kDevOps, &db3));
@@ -514,10 +516,10 @@ int main() {
 
     // 7. Regression: rollback_partial() on build() failure must NOT wipe pre-existing bus routes.
     {
-        syle::memmgr mm4;
+        ::vmm::quota mm4;
         mock_mem_backend mb4{};
         assert(mm4.bind_backend(kMemOps, &mb4));
-        syle::devmgr dm4;
+        ::vmm::admit dm4;
         mock_dev_backend db4{};
         assert(dm4.bind_backend(kDevOps, &db4));
         syle::hv arch4{};
@@ -560,16 +562,16 @@ int main() {
         assert(root.enable() == 0);
         mock_mem_backend vmb{};
         mock_dev_backend vdb{};
-        assert(root.mem().bind_backend(kMemOps, &vmb));
-        assert(root.dev().bind_backend(kDevOps, &vdb));
+        assert(root.bind_mem_backend(kMemOps, &vmb));
+        assert(root.bind_dev_backend(kDevOps, &vdb));
         const syle::dev_desc vdev = {0x0300u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().reg(&vdev, 1));
+        assert(root.register_pci_inventory(&vdev, 1));
 
         // 8a. CREATE blocked while a stale device is still retained on an EMPTY VM slot.
         syle::pt_grant stale{};
-        assert(root.dev().assign(1, 0x0300u, stale));
+        assert(root.assign_dev(1, 0x0300u, stale));
         vdb.revoke_mode = syle::free_rc::retry;
-        assert(!root.dev().try_revoke(1, stale));
+        assert(!root.try_revoke_dev(1, stale));
         assert(root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EQUARANTINED);
         assert(gb.prepares == 0);
         vdb.revoke_mode = syle::free_rc::ok;
@@ -581,13 +583,13 @@ int main() {
 
         // Assign and quarantine device; DESTROY and REAP must return EQUARANTINED with 0 releases.
         syle::pt_grant gdev{};
-        assert(root.dev().assign(1, 0x0300u, gdev));
+        assert(root.assign_dev(1, 0x0300u, gdev));
         assert(root.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0) == -SYLE_GUEST_EQUARANTINED);
         assert(root.call(1, SYLE_GUEST_REAP, 0, 0) == -SYLE_GUEST_EQUARANTINED);
         assert(gb.releases == 0);
 
         vdb.revoke_mode = syle::free_rc::retry;
-        assert(!root.dev().try_revoke(1, gdev));
+        assert(!root.try_revoke_dev(1, gdev));
         assert(root.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0) == -SYLE_GUEST_EQUARANTINED);
         assert(root.call(1, SYLE_GUEST_REAP, 0, 0) == -SYLE_GUEST_EQUARANTINED);
         assert(gb.releases == 0);
@@ -595,22 +597,22 @@ int main() {
         // Once device revoke succeeds, DESTROY reaps device, calls backend.release once, and allows new CREATE.
         vdb.revoke_mode = syle::free_rc::ok;
         assert(root.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h1), 0) == 0);
-        assert(gb.releases == 1 && !root.dev().has_retained(1) && root.dev().assigned_count(1) == 0);
+        assert(gb.releases == 1 && !root.has_retained_devs(1) && root.assigned_dev_count(1) == 0);
 
         const int64_t h2 = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(h2 > h1 && gb.prepares == 2);
         assert(root.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h2), 0) == 0 && gb.starts == 2);
 
         // 8c. On disable() path with retained device + ready-to-free memory:
-        //     backend.release() MUST remain 1 (zero new calls) and memmgr MUST NOT reap.
+        //     backend.release() MUST remain 1 (zero new calls) and quota MUST NOT reap.
         syle::mem_grant gmem{};
         syle::pt_grant gdev2{};
-        assert(root.mem().alloc(1, 4096, 0, gmem));
-        assert(root.dev().assign(1, 0x0300u, gdev2));
+        assert(root.alloc_mem(1, 4096, 0, gmem));
+        assert(root.assign_dev(1, 0x0300u, gdev2));
         vmb.free_mode = syle::free_rc::retry;
-        assert(!root.mem().try_free(1, gmem));
+        assert(!root.try_free_mem(1, gmem));
         vdb.revoke_mode = syle::free_rc::retry;
-        assert(!root.dev().try_revoke(1, gdev2));
+        assert(!root.try_revoke_dev(1, gdev2));
         vmb.free_mode = syle::free_rc::ok;
         const unsigned mem_frees = vmb.frees;
 
@@ -634,26 +636,26 @@ int main() {
         assert(root.initialize(1, &kCountingBackend, &gb, nullptr, nullptr));
         assert(root.enable() == 0);
         mock_dev_backend vdb{};
-        assert(root.dev().bind_backend(kDevOps, &vdb));
+        assert(root.bind_dev_backend(kDevOps, &vdb));
         const syle::dev_desc vdev = {0x0400u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().reg(&vdev, 1));
+        assert(root.register_pci_inventory(&vdev, 1));
 
         syle::pt_grant stale{};
-        assert(root.dev().assign(1, 0x0400u, stale));
+        assert(root.assign_dev(1, 0x0400u, stale));
         vdb.revoke_mode = syle::free_rc::retry;
-        assert(!root.dev().try_revoke(1, stale));
+        assert(!root.try_revoke_dev(1, stale));
         const unsigned revokes_before = vdb.revokes;
 
         // Invalid profile while device is quarantined -> must return -EINVAL, not -EQUARANTINED.
         assert(root.call(1, SYLE_GUEST_CREATE, 0, UINT64_C(0xdeadbeef)) == -SYLE_GUEST_EINVAL);
-        assert(vdb.revokes == revokes_before && gb.prepares == 0 && root.dev().has_retained(1));
+        assert(vdb.revokes == revokes_before && gb.prepares == 0 && root.has_retained_devs(1));
 
         // Even when backend is ready to revoke, invalid CREATE must NOT reap/clear the device.
         vdb.revoke_mode = syle::free_rc::ok;
         assert(root.call(1, SYLE_GUEST_CREATE, 0, UINT64_C(0xdeadbeef)) == -SYLE_GUEST_EINVAL);
-        assert(vdb.revokes == revokes_before && gb.prepares == 0 && root.dev().has_retained(1));
+        assert(vdb.revokes == revokes_before && gb.prepares == 0 && root.has_retained_devs(1));
 
-        assert(root.dev().reap(1) && !root.dev().has_retained(1));
+        assert(root.reap_devs(1) && !root.has_retained_devs(1));
         assert(root.shutdown() == 0);
     }
 
@@ -666,23 +668,23 @@ int main() {
         assert(root.initialize(1, &kCountingBackend, &gb, nullptr, nullptr));
         assert(root.enable() == 0);
         stop_gated_dev_backend sdb{&gb};
-        assert(root.dev().bind_backend(kStopGatedDevOps, &sdb));
+        assert(root.bind_dev_backend(kStopGatedDevOps, &sdb));
         const syle::dev_desc vdev = {0x0500u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().reg(&vdev, 1));
+        assert(root.register_pci_inventory(&vdev, 1));
 
         const int64_t h1 = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(h1 > 0);
         assert(root.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0) == 0);
         syle::pt_grant pg1{};
-        assert(root.dev().assign(1, 0x0500u, pg1));
+        assert(root.assign_dev(1, 0x0500u, pg1));
         // Initial revoke while guest is still running fails -> quarantined/retained.
-        assert(!root.dev().try_revoke(1, pg1) && root.dev().has_retained(1) && sdb.revokes == 1);
+        assert(!root.try_revoke_dev(1, pg1) && root.has_retained_devs(1) && sdb.revokes == 1);
 
         // disable() stops the running guest first (stops == 1), which allows stop-gated
         // device revocation to succeed on reap and then completes release().
         assert(root.disable() == 0);
         assert(gb.stops == 1 && sdb.revokes == 2 && gb.releases == 1);
-        assert(!root.dev().has_retained(1) && root.dev().assigned_count(1) == 0);
+        assert(!root.has_retained_devs(1) && root.assigned_dev_count(1) == 0);
 
         assert(root.shutdown() == 0);
 
@@ -693,14 +695,14 @@ int main() {
         assert(root2.initialize(1, &kCountingBackend, &gb2, nullptr, nullptr));
         assert(root2.enable() == 0);
         mock_dev_backend vdb2{};
-        assert(root2.dev().bind_backend(kDevOps, &vdb2));
-        assert(root2.dev().reg(&vdev, 1));
+        assert(root2.bind_dev_backend(kDevOps, &vdb2));
+        assert(root2.register_pci_inventory(&vdev, 1));
         const int64_t h2 = root2.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(h2 > 0 && root2.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h2), 0) == 0);
         syle::pt_grant pg2{};
-        assert(root2.dev().assign(1, 0x0500u, pg2));
+        assert(root2.assign_dev(1, 0x0500u, pg2));
         vdb2.revoke_mode = syle::free_rc::retry;
-        assert(!root2.dev().try_revoke(1, pg2));
+        assert(!root2.try_revoke_dev(1, pg2));
         assert(root2.disable() == -SYLE_GUEST_EQUARANTINED);
         assert(gb2.stops == 1 && gb2.releases == 0);
         assert(root2.call(1, SYLE_GUEST_STOP, static_cast<uint64_t>(h2), 0) == 0);
@@ -720,16 +722,16 @@ int main() {
         assert(root.initialize(1, &kRetryStopBackend, &rsb, nullptr, nullptr));
         assert(root.enable() == 0);
         mock_dev_backend vdb{};
-        assert(root.dev().bind_backend(kDevOps, &vdb));
+        assert(root.bind_dev_backend(kDevOps, &vdb));
         const syle::dev_desc vdev = {0x0600u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().reg(&vdev, 1));
+        assert(root.register_pci_inventory(&vdev, 1));
 
         const int64_t h1 = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(h1 > 0 && root.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h1), 0) == 0);
         syle::pt_grant pg{};
-        assert(root.dev().assign(1, 0x0600u, pg));
+        assert(root.assign_dev(1, 0x0600u, pg));
         vdb.revoke_mode = syle::free_rc::retry;
-        assert(!root.dev().try_revoke(1, pg));
+        assert(!root.try_revoke_dev(1, pg));
 
         // First disable(): backend.stop fails transiently -> EQUARANTINED, zero revokes/releases.
         const unsigned revokes0 = vdb.revokes;
@@ -743,7 +745,7 @@ int main() {
         assert(rsb.stops == 2 && rsb.releases == 0);
         vdb.revoke_mode = syle::free_rc::ok;
         assert(root.disable() == 0);
-        assert(vdb.revokes == revokes0 + 1 && rsb.releases == 1 && !root.dev().has_retained(1));
+        assert(vdb.revokes == revokes0 + 1 && rsb.releases == 1 && !root.has_retained_devs(1));
         assert(root.shutdown() == 0);
 
         // Also verify direct disable() retry after transient stop failure (without explicit STOP).
@@ -753,19 +755,19 @@ int main() {
         assert(root2.initialize(1, &kRetryStopBackend, &rsb2, nullptr, nullptr));
         assert(root2.enable() == 0);
         mock_dev_backend vdb2{};
-        assert(root2.dev().bind_backend(kDevOps, &vdb2));
-        assert(root2.dev().reg(&vdev, 1));
+        assert(root2.bind_dev_backend(kDevOps, &vdb2));
+        assert(root2.register_pci_inventory(&vdev, 1));
         const int64_t h2 = root2.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(h2 > 0 && root2.call(1, SYLE_GUEST_START, static_cast<uint64_t>(h2), 0) == 0);
         syle::pt_grant pg2{};
-        assert(root2.dev().assign(1, 0x0600u, pg2));
+        assert(root2.assign_dev(1, 0x0600u, pg2));
         vdb2.revoke_mode = syle::free_rc::retry;
-        assert(!root2.dev().try_revoke(1, pg2));
+        assert(!root2.try_revoke_dev(1, pg2));
         assert(root2.disable() == -SYLE_GUEST_EQUARANTINED && rsb2.stops == 1 && rsb2.releases == 0);
         rsb2.fail_stop = false;
         vdb2.revoke_mode = syle::free_rc::ok;
         assert(root2.disable() == 0);
-        assert(rsb2.stops == 2 && vdb2.revokes == 2 && rsb2.releases == 1 && !root2.dev().has_retained(1));
+        assert(rsb2.stops == 2 && vdb2.revokes == 2 && rsb2.releases == 1 && !root2.has_retained_devs(1));
         assert(root2.shutdown() == 0);
     }
 
@@ -781,15 +783,15 @@ int main() {
         rsb.reenter_db = &vdb;
         assert(root.initialize(1, &kRetryStopBackend, &rsb, nullptr, nullptr));
         assert(root.enable() == 0);
-        assert(root.dev().bind_backend(kDevOps, &vdb));
+        assert(root.bind_dev_backend(kDevOps, &vdb));
         const syle::dev_desc vdev = {0x0700u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().reg(&vdev, 1));
+        assert(root.register_pci_inventory(&vdev, 1));
 
         const int64_t h = root.call(1, SYLE_GUEST_CREATE, 0, SYLE_GUEST_BOOT_PROFILE);
         assert(h > 0 && rsb.reenter_reap_rc == -SYLE_GUEST_EBUSY);
-        assert(vdb.revokes == 1 && root.dev().has_retained(1));
+        assert(vdb.revokes == 1 && root.has_retained_devs(1));
         assert(root.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == 0);
-        assert(vdb.revokes == 2 && !root.dev().has_retained(1));
+        assert(vdb.revokes == 2 && !root.has_retained_devs(1));
         assert(root.shutdown() == 0);
     }
 
@@ -865,11 +867,11 @@ int main() {
             },
         };
         const syle::dev_desc desc{0x0800u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};
-        assert(root.dev().bind_backend(dev_ops, &rd));
-        assert(root.dev().reg(&desc, 1));
+        assert(root.bind_dev_backend(dev_ops, &rd));
+        assert(root.register_pci_inventory(&desc, 1));
         syle::pt_grant grant{};
-        assert(root.dev().assign(1, 0x0800u, grant));
-        assert(!root.dev().try_revoke(1, grant));
+        assert(root.assign_dev(1, 0x0800u, grant));
+        assert(!root.try_revoke_dev(1, grant));
 
         assert(root.call(1, SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0) == 0);
         assert(rd.revoke_calls == 2);
@@ -929,7 +931,8 @@ int main() {
                 unsigned frees{};
         } dmb{};
         const syle::mem_backend_ops discrete_ops{
-            [](void *raw, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept -> bool {
+            [](void *raw, uint64_t vm_id, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept -> bool {
+                assert(vm_id != 0u);
                 auto &b = *static_cast<discrete_mem_backend *>(raw);
                 if (sz != 8192u)
                     return false;
@@ -937,14 +940,15 @@ int main() {
                 out = {0, sz, b.pages};
                 return true;
             },
-            [](void *raw, const syle::hv_phys_ext &) noexcept -> syle::free_rc {
+            [](void *raw, uint64_t vm_id, const syle::hv_phys_ext &) noexcept -> syle::free_rc {
+                assert(vm_id != 0u);
                 ++static_cast<discrete_mem_backend *>(raw)->frees;
                 return syle::free_rc::ok;
             },
         };
-        syle::memmgr mm5;
+        ::vmm::quota mm5;
         assert(mm5.bind_backend(discrete_ops, &dmb));
-        syle::devmgr dm5;
+        ::vmm::admit dm5;
         mock_dev_backend db5{};
         assert(dm5.bind_backend(kDevOps, &db5));
         syle::hv arch5{};
@@ -975,10 +979,10 @@ int main() {
     //     must NOT be unmapped by machine::build() rollback_partial(), while any earlier
     //     region actually mapped by this build() IS unmapped and its backing is freed.
     {
-        syle::memmgr mm6;
+        ::vmm::quota mm6;
         mock_mem_backend mb6{};
         assert(mm6.bind_backend(kMemOps, &mb6));
-        syle::devmgr dm6;
+        ::vmm::admit dm6;
         mock_dev_backend db6{};
         assert(dm6.bind_backend(kDevOps, &db6));
         syle::hv arch6{};
@@ -1028,10 +1032,10 @@ int main() {
     // 18. Regression: machine::build() requires an exclusive, clean vm_id pool in memmgr/devmgr
     //     and rejects pre-existing active or retained grants BEFORE any side effects or reap.
     {
-        syle::memmgr mm7;
+        ::vmm::quota mm7;
         mock_mem_backend mb7{};
         assert(mm7.bind_backend(kMemOps, &mb7));
-        syle::devmgr dm7;
+        ::vmm::admit dm7;
         mock_dev_backend db7{};
         assert(dm7.bind_backend(kDevOps, &db7));
         const syle::dev_desc desc7{0x0900u, 0, 0x020000u, syle::dev_desc::kFlagMsi | syle::dev_desc::kFlagDma};

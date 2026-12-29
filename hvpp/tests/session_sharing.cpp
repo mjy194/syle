@@ -4,7 +4,7 @@
 #include "../hv/backend/hv_backend.hpp"
 #include "../hv/vmx/vp_internal.hpp"
 #include "../vm/vm.hpp"
-#include "../vmm/memmgr.hpp"
+#include "../vmm/quota.hpp"
 
 namespace {
     using namespace syle;
@@ -150,7 +150,7 @@ namespace {
         hardware::frame frame{};
         vp *cpu{};
         uint64_t seed{};
-        void open(hv &host, memmgr &mgr, uint64_t id) {
+        void open(hv &host, ::vmm::quota &mgr, uint64_t id) {
             seed = id * 0x10000;
             const stage2_table_ops tables{
                 root, [](void *p, unsigned, uint64_t) noexcept { return reinterpret_cast<uint64_t>(p); },
@@ -207,7 +207,7 @@ namespace {
 int main() {
     hw.open();
     hv host;
-    memmgr mgr;
+    ::vmm::quota mgr;
     assert(host.init_backend<backend>(hw.host()) == ok);
     for (unsigned round = 0; round != 3; ++round) {
         guest a, b;

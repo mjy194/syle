@@ -110,7 +110,7 @@ namespace syle::mach::detail_rt {
 
     struct umach_kernel_runtime {
         uint32_t index{};
-        vmm *manager{};
+        vm_slot *manager{};
         domain *root{};
         umach machine{};
         struct guest_page_span {
@@ -122,7 +122,7 @@ namespace syle::mach::detail_rt {
         // nonzero defaults. In the 4 GiB profile this array alone exceeds the EFI file limit.
         uint64_t *guest_pages{};
         size_t page_capacity{};
-        guest_page_span guest_page_spans[memmgr::kMaxGrants]{};
+        guest_page_span guest_page_spans[::vmm::quota::kMaxGrants]{};
         size_t guest_page_span_count{};
         size_t guest_pages_used{};
         static constexpr size_t kEntryCtxBytes = 256u;
@@ -142,7 +142,6 @@ namespace syle::mach::detail_rt {
         uint64_t par_last_poll_ns{};
         uint32_t vcpu_count{};
         uint32_t hwcpu_count{};
-        bool mem_backend_bound{};
         bool slat_held{};
         bool slat_ready{};
         bool low_mapped{};
@@ -210,12 +209,12 @@ namespace syle::mach::detail_rt {
         bool early_storage_probed{};
         bool disk_bound{};
         bool display_bound{};
-        uint16_t pt_candidate_bdfs[devmgr::kMaxGuestSlots]{};
+        uint16_t pt_candidate_bdfs[::vmm::admit::kMaxGuestSlots]{};
         uint32_t pt_candidate_count{};
-        pt_grant pt_grants[devmgr::kMaxGuestSlots]{};
+        pt_grant pt_grants[::vmm::admit::kMaxGuestSlots]{};
         uint32_t pt_grant_count{};
-        uint16_t pt_stopped_bdfs[devmgr::kMaxGuestSlots]{};
-        pt_guest_state pt_stopped_states[devmgr::kMaxGuestSlots]{};
+        uint16_t pt_stopped_bdfs[::vmm::admit::kMaxGuestSlots]{};
+        pt_guest_state pt_stopped_states[::vmm::admit::kMaxGuestSlots]{};
         uint32_t pt_stopped_count{};
         struct perf_counters {
             uint64_t window_start_ns{};
@@ -261,6 +260,12 @@ namespace syle::mach::detail_rt {
         uint64_t pages_baseline{};
         bool pages_baseline_valid{};
         bool pt_revoked_on_stop{};
+    };
+
+    // 宿主机内存后端按 vm_id 路由至对应槽位页池的查找表。
+    struct mem_pool_table {
+        umach_kernel_runtime *const *slots{};
+        size_t count{};
     };
 
     // The primary owns physical I/O. AP handles and topology are host-wide.
