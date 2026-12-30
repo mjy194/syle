@@ -732,11 +732,48 @@ namespace vmm {
             _steps[index] = {&machine, handle, op};
             return group_dispatch_locked(1u << index);
         }
-        if (op == SYLE_GUEST_CREATE)
-            _preparing_slot = &machine;
-        const auto result = machine.call(1, op, handle, argument);
-        _preparing_slot = nullptr;
-        return result;
+        struct prepare_lock_guard {
+            bool &lock;
+
+            explicit prepare_lock_guard(bool &l) noexcept : lock(l) {
+                while (__atomic_exchange_n(&lock, true, __ATOMIC_ACQ_REL)) {
+                    while (__atomic_load_n(&lock, __ATOMIC_RELAXED))
+                        __asm__ volatile("pause" ::: "memory");
+                }
+            }
+
+            ~prepare_lock_guard() noexcept {
+                __atomic_store_n(&lock, false, __ATOMIC_RELEASE);
+            }
+
+            prepare_lock_guard(const prepare_lock_guard &) = delete;
+            prepare_lock_guard &operator=(const prepare_lock_guard &) = delete;
+        };
+
+        struct prepare_slot_scope {
+            mgr &owner;
+            bool active{};
+
+            prepare_slot_scope(mgr &m, mgr::slot *target) noexcept : owner(m), active(target != nullptr) {
+                if (active) {
+                    prepare_lock_guard lock(owner._prepare_lock);
+                    owner._preparing_slot = target;
+                }
+            }
+
+            ~prepare_slot_scope() noexcept {
+                if (active) {
+                    prepare_lock_guard lock(owner._prepare_lock);
+                    owner._preparing_slot = nullptr;
+                }
+            }
+
+            prepare_slot_scope(const prepare_slot_scope &) = delete;
+            prepare_slot_scope &operator=(const prepare_slot_scope &) = delete;
+        };
+
+        prepare_slot_scope preparing(*this, op == SYLE_GUEST_CREATE ? &machine : nullptr);
+        return machine.call(1, op, handle, argument);
     }
 
     int64_t mgr::group_enable() noexcept {
@@ -768,12 +805,23 @@ namespace vmm {
 
     bool mgr::group_register_service(const hv_instance_service *service, void *context,
                                      const void **hv_identity) noexcept {
-        if (_preparing_slot)
-            return _preparing_slot->register_service(service, context, hv_identity);
         group_guard guard(*this);
-        if (!guard.ready || group_draining() || group_closed())
-            return false;
-        return _slots[0].register_service(service, context, hv_identity);
+        if (guard.acquired) {
+            if (!guard.ready || group_draining() || group_closed())
+                return false;
+            return _slots[0].register_service(service, context, hv_identity);
+        }
+        // 仅允许在 SYLE_GUEST_CREATE 的 prepare 重入窗口内经受保护令牌注册服务，
+        // 严禁在获取 group_guard 前无锁读取 _preparing_slot。
+        while (__atomic_exchange_n(&_prepare_lock, true, __ATOMIC_ACQ_REL)) {
+            while (__atomic_load_n(&_prepare_lock, __ATOMIC_RELAXED))
+                __asm__ volatile("pause" ::: "memory");
+        }
+        slot *target = _preparing_slot;
+        const bool ok = target && __atomic_load_n(&target->_preparing, __ATOMIC_ACQUIRE) &&
+                        target->register_service(service, context, hv_identity);
+        __atomic_store_n(&_prepare_lock, false, __ATOMIC_RELEASE);
+        return ok;
     }
 
     mgr &management() noexcept {

@@ -1147,10 +1147,10 @@ namespace syle::vmx {
                 if ((ex.insn_info & (UINT32_C(1) << 10)) == 0u) {
                     uint64_t ea = 0u, gpa = 0u;
                     if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
-                        !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa))
+                        !turn.ops.gva_to_gpa(turn.ops.mem_context, l1_sregs.cr0, l1_sregs.cr3, ea, gpa))
                         return hv_status::hw_fault;
                     if (op == logical_op::vmwrite) {
-                        if (!turn.ops.guest_gpa_rw(gpa, &vmwrite_mem_val, 8u, false))
+                        if (!turn.ops.guest_gpa_rw(turn.ops.mem_context, gpa, &vmwrite_mem_val, 8u, false))
                             return hv_status::hw_fault;
                     } else {
                         vmread_to_mem = true;
@@ -1162,7 +1162,7 @@ namespace syle::vmx {
             } else if (op == logical_op::vmptrst) {
                 uint64_t ea = 0u, gpa = 0u;
                 if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
-                    !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa))
+                    !turn.ops.gva_to_gpa(turn.ops.mem_context, l1_sregs.cr0, l1_sregs.cr3, ea, gpa))
                     return hv_status::hw_fault;
                 vmptrst_to_mem = true;
                 vmptrst_mem_gpa = gpa;
@@ -1170,8 +1170,8 @@ namespace syle::vmx {
                 uint64_t ea = 0u, gpa = 0u;
                 uint64_t mem_op = 0u;
                 if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
-                    !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
-                    !turn.ops.guest_gpa_rw(gpa, &mem_op, 8u, false))
+                    !turn.ops.gva_to_gpa(turn.ops.mem_context, l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
+                    !turn.ops.guest_gpa_rw(turn.ops.mem_context, gpa, &mem_op, 8u, false))
                     return hv_status::hw_fault;
                 operand = mem_op;
             }
@@ -1197,8 +1197,8 @@ namespace syle::vmx {
                     uint64_t ea = 0u, gpa = 0u;
                     uint64_t desc[2]{};
                     if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
-                        !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
-                        !turn.ops.guest_gpa_rw(gpa, desc, sizeof(desc), false))
+                        !turn.ops.gva_to_gpa(turn.ops.mem_context, l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
+                        !turn.ops.guest_gpa_rw(turn.ops.mem_context, gpa, desc, sizeof(desc), false))
                         return hv_status::hw_fault;
                     const int ist =
                         nested_local_invept_check_allcontexts(invept_type, desc[0], desc[1], turn.ops.phys_addr_bits());
@@ -1220,8 +1220,8 @@ namespace syle::vmx {
                     uint64_t ea = 0u, gpa = 0u;
                     uint64_t desc[2]{};
                     if (!decode_vmx_mem_ea(ex.insn_info, ex.qual, regs, ea) ||
-                        !turn.ops.gva_to_gpa(l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
-                        !turn.ops.guest_gpa_rw(gpa, desc, sizeof(desc), false))
+                        !turn.ops.gva_to_gpa(turn.ops.mem_context, l1_sregs.cr0, l1_sregs.cr3, ea, gpa) ||
+                        !turn.ops.guest_gpa_rw(turn.ops.mem_context, gpa, desc, sizeof(desc), false))
                         return hv_status::hw_fault;
                     const uint64_t vpid = desc[0];
                     const uint64_t linear = desc[1];
@@ -1302,13 +1302,13 @@ namespace syle::vmx {
         if (exec_st == logical_status::success && op == logical_op::invept && invalidate_ept02() != hv_status::ok)
             return hv_status::hw_fault;
         if (exec_st == logical_status::success && op == logical_op::vmptrst && vmptrst_to_mem) {
-            if (!turn.ops.guest_gpa_rw(vmptrst_mem_gpa, &res_value, 8u, true))
+            if (!turn.ops.guest_gpa_rw(turn.ops.mem_context, vmptrst_mem_gpa, &res_value, 8u, true))
                 return hv_status::hw_fault;
         }
         if (exec_st == logical_status::success && op == logical_op::vmread) {
             if (ex.insn_info != 0u) {
                 if (vmread_to_mem) {
-                    if (!turn.ops.guest_gpa_rw(vmread_mem_gpa, &res_value, 8u, true))
+                    if (!turn.ops.guest_gpa_rw(turn.ops.mem_context, vmread_mem_gpa, &res_value, 8u, true))
                         return hv_status::hw_fault;
                 } else {
                     set_gpr_by_index(regs, vmread_reg_dst, res_value);

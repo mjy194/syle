@@ -423,9 +423,12 @@ ${CXX:-g++} $FLAGS -DSYLE_KERNEL -I"$root/include" -I"$root/hv" -I"$root/hvpp" -
 ${CXX:-g++} $FLAGS -DSYLE_KERNEL -DSYLE_NESTED_VMX -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
 
 # 3d. hvpp/mach/host_* bridge TUs: freestanding compile (-O1/-O2, -DSYLE_KERNEL), clean objects,
-# zero acpi_rsdp, and zero penetration into krnl/*/internal.hpp or low-level krnl internals.
+# zero acpi_rsdp, zero legacy host singletons, zero host_mach .data bloat, and zero penetration
+# into krnl/*/internal.hpp or low-level krnl internals.
 for f in "$root"/hvpp/mach/host_*; do
     assert_grep_no_match "$f still references acpi_rsdp" -qE '\bacpi_rsdp\b' "$f"
+    assert_grep_no_match "$f still references retired host singleton symbol" \
+        -qE '\b(bsp_guest|worker_guest|g_pci_slots|g_pt_pending_irqs|g_root_retry|execution_scope)\b|detail_rt::runtime\(' "$f"
 done
 HOST_MACH_FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror"
 for host_tu in hvpp/mach/host_mach.cpp hvpp/mach/host_smp.cpp hvpp/mach/host_mem.cpp hvpp/mach/host_devs.cpp hvpp/mach/host_pci_vtd.cpp hvpp/mach/host_nested.cpp; do
@@ -438,10 +441,24 @@ for host_tu in hvpp/mach/host_mach.cpp hvpp/mach/host_smp.cpp hvpp/mach/host_mem
         out="$tmp/$(printf '%s' "$host_tu" | tr '/' '_')${opt}.o"
         ${CXX:-g++} $HOST_MACH_FLAGS $opt -DSYLE_KERNEL $extra_defs -I"$root/include" -I"$root/hvpp" -c "$f" -o "$out"
         sec_out="$tmp/readelf.out"
-        readelf -S "$out" > "$sec_out"
+        readelf -S -W "$out" > "$sec_out"
         assert_grep_no_match \
             "$host_tu ($opt) emitted static constructor/destructor section" \
             -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
+        if [ "$host_tu" = "hvpp/mach/host_mach.cpp" ]; then
+            python3 - "$sec_out" "$opt" << 'PYEOF'
+import sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for line in fh:
+        parts = line.split()
+        for i, tok in enumerate(parts):
+            if tok == ".data" and i + 4 < len(parts):
+                size = int(parts[i + 4], 16)
+                if size != 0:
+                    sys.stderr.write(f"FAIL: host_mach.cpp ({sys.argv[2]}) .data size is {size} bytes (expected 0)\n")
+                    sys.exit(1)
+PYEOF
+        fi
         nm_out="$tmp/nm.out"
         nm -u "$out" > "$nm_out"
         assert_grep_no_match \

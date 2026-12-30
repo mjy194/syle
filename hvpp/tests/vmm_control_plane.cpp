@@ -1,8 +1,10 @@
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits.h>
+#include <thread>
 
 #include "../hv/mmu.hpp"
 #include "../vmm/admit.hpp"
@@ -217,7 +219,7 @@ namespace {
         unsigned revoke_calls{};
     };
 
-    bool fake_dev_assign(void *raw, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
+    bool fake_dev_assign(void *raw, uint64_t, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
         auto &b = *static_cast<fake_dev_backend *>(raw);
         ++b.assign_calls;
         if (b.fail_assign)
@@ -226,7 +228,7 @@ namespace {
         return true;
     }
 
-    vmm::free_rc fake_dev_try_revoke(void *raw, uint16_t, uint8_t) noexcept {
+    vmm::free_rc fake_dev_try_revoke(void *raw, uint64_t, uint16_t, uint8_t) noexcept {
         auto &b = *static_cast<fake_dev_backend *>(raw);
         ++b.revoke_calls;
         return b.revoke_mode;
@@ -722,6 +724,123 @@ namespace {
         assert(guest.unbind_memory());
     }
 
+    void test_group_register_service_concurrency() {
+        static vmm::mgr coord{};
+        struct svc_ctx {
+            std::atomic<unsigned> drains{};
+        } s0_ctx{}, ext_ctx{};
+
+        static constexpr hv_instance_service kSvc{
+            [](void *raw) -> int {
+                ++static_cast<svc_ctx *>(raw)->drains;
+                return 0;
+            },
+        };
+
+        struct conc_backend {
+            vmm::mgr *coord{};
+            svc_ctx *ctx{};
+            std::atomic<bool> in_start{};
+            std::atomic<bool> release_start{};
+            bool pause_start{};
+            bool nested_reg_ok{};
+            const void *nested_id{};
+        } b0{&coord, &s0_ctx};
+
+        static constexpr guest_backend kConcBackend{
+            [](void *raw, uint64_t) -> int {
+                auto &b = *static_cast<conc_backend *>(raw);
+                b.nested_id = nullptr;
+                b.nested_reg_ok = b.coord->group_register_service(&kSvc, b.ctx, &b.nested_id);
+                return 0;
+            },
+            [](void *raw) -> int {
+                auto &b = *static_cast<conc_backend *>(raw);
+                if (b.pause_start) {
+                    b.in_start.store(true, std::memory_order_release);
+                    while (!b.release_start.load(std::memory_order_acquire))
+                        std::this_thread::yield();
+                }
+                return 0;
+            },
+            [](void *) -> int { return 0; },
+            [](void *) -> int { return 0; },
+            [](void *, uint8_t) -> int { return -SYLE_GUEST_EBUSY; },
+            [](void *) -> int { return -SYLE_GUEST_EBUSY; },
+            [](void *) -> int { return 0; },
+        };
+
+        assert(coord.register_slot(0u, &kConcBackend, &b0, nullptr, nullptr));
+        assert(coord.group_enable() == 0);
+
+        // 1. SYLE_GUEST_CREATE -> prepare 期间的嵌套服务注册必须成功。
+        const int64_t h0 = coord.group_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h0 > 0 && b0.nested_reg_ok && b0.nested_id != nullptr);
+
+        // 2. 非 CREATE 的 group_call（如 START 持有 _group_lock 且 _preparing_slot == nullptr）期间，
+        //    外部线程并发调用 group_register_service 必须经 _prepare_lock 安全拒绝，不得无锁竞态或死锁。
+        b0.pause_start = true;
+        int64_t start_rc = -1;
+        std::thread starter([&] {
+            start_rc = coord.group_call(SYLE_GUEST_START, static_cast<uint64_t>(h0), 0u);
+        });
+        while (!b0.in_start.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        const void *ext_id = nullptr;
+        assert(!coord.group_register_service(&kSvc, &s0_ctx, &ext_id));
+        b0.release_start.store(true, std::memory_order_release);
+        starter.join();
+        assert(start_rc == 0);
+        b0.pause_start = false;
+
+        // 非持锁窗口下同签名幂等注册必须成功，异签名注册必须被拒绝。
+        assert(coord.group_register_service(&kSvc, &s0_ctx, &ext_id) && ext_id == b0.nested_id);
+        assert(!coord.group_register_service(&kSvc, &ext_ctx, &ext_id));
+        assert(coord.group_call(SYLE_GUEST_STOP, static_cast<uint64_t>(h0), 0u) == 0);
+        assert(coord.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h0), 0u) == 0);
+
+        // 3. 多线程压力测试：主线程循环 CREATE/START/STOP/DESTROY，工作线程高频并发调用 group_register_service。
+        std::atomic<bool> worker_ready{false};
+        std::atomic<bool> stop{false};
+        std::atomic<unsigned> worker_ok{0u};
+        std::thread worker([&] {
+            worker_ready.store(true, std::memory_order_release);
+            while (!stop.load(std::memory_order_acquire) ||
+                   worker_ok.load(std::memory_order_relaxed) == 0u) {
+                const void *id = nullptr;
+                if (coord.group_register_service(&kSvc, &s0_ctx, &id)) {
+                    assert(id != nullptr);
+                    worker_ok.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+        });
+        while (!worker_ready.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        auto call_retry_busy = [&](uint64_t op, uint64_t h, uint64_t arg) -> int64_t {
+            for (;;) {
+                const int64_t rc = coord.group_call(op, h, arg);
+                if (rc != -SYLE_GUEST_EBUSY)
+                    return rc;
+                std::this_thread::yield();
+            }
+        };
+        for (unsigned i = 0; i < 64u; ++i) {
+            b0.nested_reg_ok = false;
+            const int64_t h = call_retry_busy(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+            assert(h > 0 && b0.nested_reg_ok && b0.nested_id != nullptr);
+            assert(call_retry_busy(SYLE_GUEST_START, static_cast<uint64_t>(h), 0u) == 0);
+            assert(call_retry_busy(SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0u) == 0);
+            assert(call_retry_busy(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0u) == 0);
+            std::this_thread::yield();
+        }
+        stop.store(true, std::memory_order_release);
+        worker.join();
+        assert(worker_ok.load(std::memory_order_relaxed) > 0u);
+        assert(coord.group_exit() == 0);
+    }
+
     void test_hv_c_abi() {
         fake_vm_backend b{};
         assert(hv_management_bind(&kFakeBackend, &b));
@@ -746,6 +865,7 @@ int main() {
     test_admit();
     test_mgr_state_machine();
     test_global_coordinator_multislot();
+    test_group_register_service_concurrency();
     test_vm_assembly();
     test_hv_c_abi();
     std::puts("vmm_control_plane (sched + quota + admit + assembly + mgr + hv C ABI): PASS");

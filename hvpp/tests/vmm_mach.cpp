@@ -90,7 +90,7 @@ namespace {
             syle::free_rc revoke_mode{syle::free_rc::ok};
     };
 
-    bool mock_dev_assign(void *raw, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
+    bool mock_dev_assign(void *raw, uint64_t, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
         auto &b = *static_cast<mock_dev_backend *>(raw);
         if (b.fail_assign)
             return false;
@@ -99,7 +99,7 @@ namespace {
         return true;
     }
 
-    syle::free_rc mock_dev_revoke(void *raw, uint16_t, uint8_t) noexcept {
+    syle::free_rc mock_dev_revoke(void *raw, uint64_t, uint16_t, uint8_t) noexcept {
         auto &b = *static_cast<mock_dev_backend *>(raw);
         ++b.revokes;
         return b.revoke_mode;
@@ -239,12 +239,12 @@ namespace {
             bool running{true};
     };
 
-    bool stop_gated_assign(void *, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
+    bool stop_gated_assign(void *, uint64_t, uint16_t, uint8_t, uint16_t &irqs_out) noexcept {
         irqs_out = 2u;
         return true;
     }
 
-    syle::free_rc stop_gated_revoke(void *raw, uint16_t, uint8_t) noexcept {
+    syle::free_rc stop_gated_revoke(void *raw, uint64_t, uint16_t, uint8_t) noexcept {
         auto &b = *static_cast<stop_gated_dev_backend *>(raw);
         ++b.revokes;
         // Require backend.stop() to have quiesced the VM before DMA revocation succeeds.
@@ -845,11 +845,11 @@ int main() {
         rd.handle = h;
 
         const syle::dev_backend_ops dev_ops{
-            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept -> bool {
+            [](void *, uint64_t, uint16_t, uint8_t, uint16_t &irqs) noexcept -> bool {
                 irqs = 1;
                 return true;
             },
-            [](void *raw, uint16_t, uint8_t) noexcept -> syle::free_rc {
+            [](void *raw, uint64_t, uint16_t, uint8_t) noexcept -> syle::free_rc {
                 auto &r = *static_cast<reentrant_dev *>(raw);
                 ++r.revoke_calls;
                 if (r.revoke_calls == 1)

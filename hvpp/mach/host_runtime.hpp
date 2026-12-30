@@ -74,6 +74,8 @@ namespace syle::mach::detail_rt {
 #include "../../include/syle/host_console.h"
 #include "../../include/syle/host_cpu.h"
 #include "../../include/syle/host_log.h"
+#include "../../krnl/devices/pci/function.hpp"
+#include "../../krnl/devices/pci/diagnostics.hpp"
 #include "../vm/devices/virtio_blk/transport.h"
 
 namespace syle::mach::detail_rt {
@@ -97,11 +99,14 @@ namespace syle::mach::detail_rt {
 #endif
     constexpr uint32_t kMaxHostPcpus = HOST_AP_LIMIT + 1u;
 
+    struct umach_kernel_runtime;
+
     struct remote_invept_args {
         uint32_t pcpu_id{};
         uint64_t eptp{};
     };
     struct remote_step_args {
+        umach_kernel_runtime *rt{};
         uint32_t vcpu_id{};
         uint32_t pcpu_id{};
         const vm::parallel_round *round{};
@@ -117,9 +122,27 @@ namespace syle::mach::detail_rt {
     // Host-owned arguments remain resident until the CPU worker retires the call.
     struct ap_context {
         uint32_t vmx_ready{};
+        umach_kernel_runtime *wave_rt{};
         remote_invept_args invept_arg{};
         remote_step_args step_arg{};
         remote_close_args close_arg{};
+    };
+
+    // Per-VM PCI/VT-d passthrough slot state (owned by umach_kernel_runtime).
+    struct pci_slot {
+        alignas(krnl::pci::function) unsigned char storage[sizeof(krnl::pci::function)]{};
+        krnl::pci::function *hardware{};
+        umach_kernel_runtime *owner{};
+        krnl::pci::mmio_obs observations{};
+        bool assigned{};
+        bool rollback_pending{};
+        bool hw_quiesced{};
+        uint16_t bdf{};
+        pt_device pt{};
+        pt_bar_routes *guest_bars{};
+        volatile uint8_t *bar_host_va[6]{};
+        uint32_t host_vec_base_idx{};
+        uint32_t irq_count{};
     };
 
     // VMM-owned per-AP runtime state; physical CPU topology and workers live in krnl::cpu.
@@ -245,6 +268,16 @@ namespace syle::mach::detail_rt {
         uint16_t pt_stopped_bdfs[::vmm::admit::kMaxGuestSlots]{};
         pt_guest_state pt_stopped_states[::vmm::admit::kMaxGuestSlots]{};
         uint32_t pt_stopped_count{};
+        pci_slot pci_slots[::vmm::admit::kMaxGuestSlots]{};
+        alignas(4) uint32_t pt_pending_irqs{};
+        bool pt_root_retry{};
+        struct nested_grant_slot {
+            alignas(void *) unsigned char raw[32]{};
+        };
+        nested_grant_slot nested_grants[kMaxRuntimeVcpus]{};
+        [[nodiscard]] uint64_t vm_id() const noexcept {
+            return manager ? manager->vm_id() : static_cast<uint64_t>(index) + 1u;
+        }
         struct perf_counters {
             uint64_t window_start_ns{};
             uint64_t steps{};
@@ -291,15 +324,11 @@ namespace syle::mach::detail_rt {
         bool pt_revoked_on_stop{};
     };
 
-    // 宿主机内存后端按 vm_id 路由至对应槽位页池的查找表。
+    // 宿主机内存与设备后端按 vm_id 路由至对应槽位运行时的查找表。
     struct mem_pool_table {
         umach_kernel_runtime *const *slots{};
         size_t count{};
     };
-
-    // The primary owns physical I/O. AP handles and topology are host-wide.
-    extern umach_kernel_runtime g_rt;
-    umach_kernel_runtime &runtime() noexcept;
 
     /* ---- hvpp/mach/host_smp.cpp ---- */
     void zero_page(void *va) noexcept;
@@ -323,37 +352,37 @@ namespace syle::mach::detail_rt {
     smp_call_status krnl_call_on_pcpu(void *ctx, uint32_t pcpu_id, bool (*fn)(void *) noexcept, void *arg,
                                       uint64_t call_token) noexcept;
     bool krnl_is_call_retired(void *ctx, uint32_t pcpu_id, uint64_t call_token) noexcept;
-    exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept;
+    exit_act krnl_step_cpu_local(umach_kernel_runtime &rt, uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept;
     bool krnl_clock_sample(void *, uint64_t &out_ns, uint64_t &out_epoch) noexcept;
     bool krnl_bsp_invept(uint64_t eptp) noexcept;
     bool krnl_drain_all_aps() noexcept;
     bool krnl_remote_step_fn(void *raw) noexcept;
     bool krnl_remote_open_fn(void *raw) noexcept;
     bool krnl_remote_close_fn(void *raw) noexcept;
-    void krnl_coord_lock() noexcept;
-    void krnl_coord_unlock() noexcept;
-    exit_act krnl_step_cpu_in_round(const vm::parallel_round &round, uint32_t vcpu_id, uint32_t pcpu_id,
-                                    uint64_t deadline_ns, hv_exit &exit) noexcept;
-    bool krnl_launch_ap_round_step(uint32_t target_pcpu, uint32_t vcpu_id,
+    void krnl_coord_lock(umach_kernel_runtime &rt) noexcept;
+    void krnl_coord_unlock(umach_kernel_runtime &rt) noexcept;
+    exit_act krnl_step_cpu_in_round(umach_kernel_runtime &rt, const vm::parallel_round &round, uint32_t vcpu_id,
+                                    uint32_t pcpu_id, uint64_t deadline_ns, hv_exit &exit) noexcept;
+    bool krnl_launch_ap_round_step(umach_kernel_runtime &rt, uint32_t target_pcpu, uint32_t vcpu_id,
                                    const vm::parallel_round *round, uint64_t deadline_ns) noexcept;
     smp_call_status krnl_join_ap_round_step(uint32_t target_pcpu, hv_exit &exit_out, exit_act &act_out,
                                             uint64_t &dt_ns_out) noexcept;
-    smp_call_status krnl_call_ap_step(uint32_t target_pcpu, uint32_t vcpu_id, hv_exit &exit_out,
-                                      exit_act &act_out) noexcept;
+    smp_call_status krnl_call_ap_step(umach_kernel_runtime &rt, uint32_t target_pcpu, uint32_t vcpu_id,
+                                      hv_exit &exit_out, exit_act &act_out) noexcept;
     smp_call_status krnl_call_ap_open(uint32_t target_pcpu) noexcept;
     smp_call_status krnl_call_ap_close(uint32_t target_pcpu) noexcept;
 
     /* ---- hvpp/mach/host_mem.cpp ---- */
     unsigned detect_phys_addr_bits() noexcept;
-    bool krnl_guest_gpa_rw(uint64_t gpa, void *buf, size_t len, bool write) noexcept;
-    bool krnl_gva_to_gpa(uint64_t cr0, uint64_t cr3, uint64_t gva, uint64_t &out_gpa) noexcept;
+    bool krnl_guest_gpa_rw(void *ctx, uint64_t gpa, void *buf, size_t len, bool write) noexcept;
+    bool krnl_gva_to_gpa(void *ctx, uint64_t cr0, uint64_t cr3, uint64_t gva, uint64_t &out_gpa) noexcept;
     bool krnl_guest_gva_read(void *, uint64_t gva, void *out, size_t len, const hv_sregs &sregs) noexcept;
     bool krnl_guest_gva_write(void *, uint64_t gva, const void *in, size_t len, const hv_sregs &sregs) noexcept;
     bool krnl_guest_gva_prepare_write(void *, uint64_t gva, size_t len, const hv_sregs &sregs,
                                       vcpu::write_span &out) noexcept;
-    bool krnl_ram_range_owned(uint64_t gpa, uint64_t len) noexcept;
+    bool krnl_ram_range_owned(const umach_kernel_runtime &rt, uint64_t gpa, uint64_t len) noexcept;
     const mem_backend_ops &krnl_mem_backend_ops() noexcept;
-    stage2_control_ops krnl_stage2_control_ops() noexcept;
+    stage2_control_ops krnl_stage2_control_ops(umach_kernel_runtime &rt) noexcept;
     [[nodiscard]] bool krnl_retry_guest_pages(umach_kernel_runtime &rt) noexcept;
     const hv_instance_service &krnl_mem_service() noexcept;
     void krnl_mem_on_unbind(void *) noexcept;
@@ -361,11 +390,12 @@ namespace syle::mach::detail_rt {
 
     /* ---- hvpp/mach/host_nested.cpp ---- */
 #ifdef SYLE_NESTED_VMX
-    void krnl_nested_recover_entry_fault(uint32_t vcpu_id, const hv_exit &exit, exit_act &act) noexcept;
-    bool krnl_nested_clear_vcpu_l2_vmcs(uint32_t vcpu_id, vp &hw) noexcept;
-    bool krnl_nested_release_all_l2_vmcs() noexcept;
-    bool krnl_nested_bind_vcpu(uint32_t vcpu_id, vcpu &vc) noexcept;
-    void krnl_nested_on_quiesce_vcpu(uint32_t vcpu_id, bool drained_l2) noexcept;
+    void krnl_nested_recover_entry_fault(umach_kernel_runtime &rt, uint32_t vcpu_id, const hv_exit &exit,
+                                         exit_act &act) noexcept;
+    bool krnl_nested_clear_vcpu_l2_vmcs(umach_kernel_runtime &rt, uint32_t vcpu_id, vp &hw) noexcept;
+    bool krnl_nested_release_all_l2_vmcs(umach_kernel_runtime &rt) noexcept;
+    bool krnl_nested_bind_vcpu(umach_kernel_runtime &rt, uint32_t vcpu_id, vcpu &vc) noexcept;
+    void krnl_nested_on_quiesce_vcpu(umach_kernel_runtime &rt, uint32_t vcpu_id, bool drained_l2) noexcept;
 #endif
 
     /* ---- hvpp/mach/host_devs.cpp ---- */
@@ -375,25 +405,26 @@ namespace syle::mach::detail_rt {
     const dev_ops &krnl_pci_cfg_data_ops() noexcept;
     const dev_ops &krnl_display_ops() noexcept;
     const dev_ops &krnl_fwcfg_ops() noexcept;
-    struct vro_io krnl_vrt_io_ops() noexcept;
+    struct vro_io krnl_vrt_io_ops(umach_kernel_runtime &rt) noexcept;
 #ifdef SYLE_PERF
     void time_block_ops(umach_kernel_runtime &, vro_block_ops &) noexcept;
 #endif
-    bool build_minimal_smp_fwcfg(uint32_t vcpus) noexcept;
-    void krnl_display_present_ramfb() noexcept;
-    void krnl_display_clear_host() noexcept;
+    bool build_minimal_smp_fwcfg(umach_kernel_runtime &rt, uint32_t vcpus) noexcept;
+    void krnl_display_present_ramfb(umach_kernel_runtime &rt) noexcept;
+    void krnl_display_clear_host(umach_kernel_runtime &rt) noexcept;
 
     /* ---- hvpp/mach/host_pci_vtd.cpp ---- */
     bool krnl_host_has_iommu() noexcept;
     dev_backend_ops krnl_dev_backend_ops() noexcept;
-    void krnl_scan_and_register_pci() noexcept;
-    bool krnl_assign_guest_pci_devices() noexcept;
-    void krnl_snapshot_stopped_pci_devices() noexcept;
-    bool krnl_restore_stopped_pci_devices() noexcept;
-    bool krnl_revoke_guest_pci_devices(uint64_t vm_id) noexcept;
-    void krnl_pt_deliver_pending_irqs() noexcept;
-    bool krnl_pt_has_pending_rollback() noexcept;
-    io_status krnl_pt_guest_pci_cfg(uint8_t dev_fn, unsigned reg_off, uint8_t width, bool write, uint64_t &val) noexcept;
+    void krnl_scan_and_register_pci(umach_kernel_runtime &rt) noexcept;
+    bool krnl_assign_guest_pci_devices(umach_kernel_runtime &rt) noexcept;
+    void krnl_snapshot_stopped_pci_devices(umach_kernel_runtime &rt) noexcept;
+    bool krnl_restore_stopped_pci_devices(umach_kernel_runtime &rt) noexcept;
+    bool krnl_revoke_guest_pci_devices(umach_kernel_runtime &rt) noexcept;
+    void krnl_pt_deliver_pending_irqs(umach_kernel_runtime &rt) noexcept;
+    bool krnl_pt_has_pending_rollback(const umach_kernel_runtime &rt) noexcept;
+    io_status krnl_pt_guest_pci_cfg(umach_kernel_runtime &rt, uint8_t dev_fn, unsigned reg_off, uint8_t width,
+                                    bool write, uint64_t &val) noexcept;
 
 }  // namespace syle::mach::detail_rt
 

@@ -821,7 +821,7 @@ namespace {
                 return true;
             }
 
-            static bool assign(void *ctx, uint16_t, uint8_t slot, uint16_t &irqs) noexcept {
+            static bool assign(void *ctx, uint64_t, uint16_t, uint8_t slot, uint16_t &irqs) noexcept {
                 auto &p = *static_cast<pt_host_fixture *>(ctx);
                 assert(!p.hardware_owned && slot == 0);
                 static constexpr dev_ops ops{.mmio = read};
@@ -838,7 +838,7 @@ namespace {
                 return true;
             }
 
-            static free_rc revoke(void *ctx, uint16_t, uint8_t slot) noexcept {
+            static free_rc revoke(void *ctx, uint64_t, uint16_t, uint8_t slot) noexcept {
                 auto &p = *static_cast<pt_host_fixture *>(ctx);
                 assert(p.hardware_owned && slot == 0);
                 const auto addr = p.device.bars[0].guest_base;
@@ -1612,10 +1612,11 @@ namespace {
                                                  []() noexcept {
                                                      return 48u;
                                                  },
-                                                 [](uint64_t, void *, size_t, bool) noexcept {
+                                                 nullptr,
+                                                 [](void *, uint64_t, void *, size_t, bool) noexcept {
                                                      return false;
                                                  },  // Register-only fixture.
-                                                 [](uint64_t, uint64_t, uint64_t, uint64_t &) noexcept {
+                                                 [](void *, uint64_t, uint64_t, uint64_t, uint64_t &) noexcept {
                                                      return false;
                                                  },
                                                  true,
