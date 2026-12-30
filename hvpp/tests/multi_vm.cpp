@@ -72,8 +72,8 @@ int main(int argc, char **) {
                 return static_cast<fake_mem *>(raw)->free_mode;
             }}, &mem_bk));
         assert(ctrl.bind_dev_backend({
-            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
-            [](void *raw, uint16_t, uint8_t) noexcept { return static_cast<fake_dev *>(raw)->revoke_mode; }}, &dev_bk));
+            [](void *, uint64_t, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
+            [](void *raw, uint64_t, uint16_t, uint8_t) noexcept { return static_cast<fake_dev *>(raw)->revoke_mode; }}, &dev_bk));
 
         // 1. Global memory budget enforced across A & B.
         assert(ctrl.set_global_budget(3u * 4096u));
@@ -232,8 +232,8 @@ int main(int argc, char **) {
                 return static_cast<drain_mem *>(raw)->mode;
             }}, &dm));
         assert(ctrl.bind_dev_backend({
-            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
-            [](void *raw, uint16_t, uint8_t) noexcept { return static_cast<drain_dev *>(raw)->mode; }}, &dd));
+            [](void *, uint64_t, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
+            [](void *raw, uint64_t, uint16_t, uint8_t) noexcept { return static_cast<drain_dev *>(raw)->mode; }}, &dd));
         ::vmm::mem_grant ga{};
         ::vmm::pt_grant pa{};
         assert(a.owner->alloc_mem(4096u, 0u, ga));

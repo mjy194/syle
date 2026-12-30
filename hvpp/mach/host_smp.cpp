@@ -130,6 +130,9 @@ namespace syle::mach::detail_rt {
             *exit = slot.step_arg.exit;
             *act = slot.step_arg.result;
         }
+        if (st != krnl::cpu::call_sts::timeout && exit && act) {
+            g_host.aps[pcpu_id - 1u].step_arg.rt = nullptr;
+        }
         return map_call_status(st);
     }
 
@@ -139,6 +142,8 @@ namespace syle::mach::detail_rt {
         for (uint32_t p = 1u; p < n && (p - 1u) < HOST_AP_LIMIT; ++p) {
             if (!krnl::cpu::at(p).drain(kDrainIters))
                 return false;
+            g_host.aps[p - 1u].step_arg.rt = nullptr;
+            g_host.aps[p - 1u].wave_rt = nullptr;
         }
         return true;
     }
@@ -150,18 +155,17 @@ namespace syle::mach::detail_rt {
         return krnl_hv_pcpu_invept(args->pcpu_id, args->eptp);
     }
 
-    exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept;
-
     bool krnl_remote_step_fn(void *raw) noexcept {
         auto *a = static_cast<remote_step_args *>(raw);
-        if (!a || !runtime().manager)
+        if (!a || !a->rt || !a->rt->manager)
             return false;
+        auto &rt = *a->rt;
         a->exit = {};
         const uint64_t t0 = krnl_host_now_ns(nullptr);
         if (a->round)
-            a->result = krnl_step_cpu_in_round(*a->round, a->vcpu_id, a->pcpu_id, a->round_deadline_ns, a->exit);
+            a->result = krnl_step_cpu_in_round(rt, *a->round, a->vcpu_id, a->pcpu_id, a->round_deadline_ns, a->exit);
         else
-            a->result = krnl_step_cpu_local(a->vcpu_id, a->pcpu_id, a->exit);
+            a->result = krnl_step_cpu_local(rt, a->vcpu_id, a->pcpu_id, a->exit);
         const uint64_t t1 = krnl_host_now_ns(nullptr);
         a->step_dt_ns = (t1 >= t0) ? (t1 - t0) : 0u;
         return true;
@@ -186,8 +190,7 @@ namespace syle::mach::detail_rt {
         return krnl_hv_pcpu_close(a->pcpu_id);
     }
 
-    exit_act krnl_step_cpu_local(uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept {
-        auto &rt = runtime();
+    exit_act krnl_step_cpu_local(umach_kernel_runtime &rt, uint32_t vcpu_id, uint32_t pcpu_id, hv_exit &exit) noexcept {
         auto *g_vmm = rt.manager;
         if (!g_vmm || vcpu_id >= kMaxRuntimeVcpus)
             return exit_act::fault;
@@ -203,7 +206,7 @@ namespace syle::mach::detail_rt {
             return exit_act::fault;
         exit_act act = result.action;
 #ifdef SYLE_NESTED_VMX
-        krnl_nested_recover_entry_fault(vcpu_id, exit, act);
+        krnl_nested_recover_entry_fault(rt, vcpu_id, exit, act);
 #endif
         return act;
     }
@@ -278,8 +281,8 @@ namespace syle::mach::detail_rt {
         return true;
     }
 
-    void krnl_coord_lock() noexcept {
-        auto &lock = runtime().coord_lock;
+    void krnl_coord_lock(umach_kernel_runtime &rt) noexcept {
+        auto &lock = rt.coord_lock;
         for (;;) {
             if (__atomic_exchange_n(&lock, 1u, __ATOMIC_ACQUIRE) == 0u)
                 return;
@@ -288,13 +291,12 @@ namespace syle::mach::detail_rt {
         }
     }
 
-    void krnl_coord_unlock() noexcept {
-        __atomic_store_n(&runtime().coord_lock, 0u, __ATOMIC_RELEASE);
+    void krnl_coord_unlock(umach_kernel_runtime &rt) noexcept {
+        __atomic_store_n(&rt.coord_lock, 0u, __ATOMIC_RELEASE);
     }
 
-    exit_act krnl_step_cpu_in_round(const vm::parallel_round &round, uint32_t vcpu_id, uint32_t pcpu_id,
-                                    uint64_t deadline_ns, hv_exit &exit) noexcept {
-        auto &rt = runtime();
+    exit_act krnl_step_cpu_in_round(umach_kernel_runtime &rt, const vm::parallel_round &round, uint32_t vcpu_id,
+                                    uint32_t pcpu_id, uint64_t deadline_ns, hv_exit &exit) noexcept {
         auto *g_vmm = rt.manager;
         if (!g_vmm || vcpu_id >= kMaxRuntimeVcpus)
             return exit_act::fault;
@@ -304,13 +306,13 @@ namespace syle::mach::detail_rt {
         } hctx{rt, vcpu_id};
         const vcpu::step_hooks hooks{
             &hctx,
-            [](void *) noexcept { krnl_coord_unlock(); },
+            [](void *raw) noexcept { krnl_coord_unlock(static_cast<hook_ctx *>(raw)->rt); },
             [](void *raw) noexcept {
+                auto &ctx = *static_cast<hook_ctx *>(raw);
 #ifdef SYLE_PERF
                 const auto start = perf::stamp();
 #endif
-                krnl_coord_lock();
-                auto &ctx = *static_cast<hook_ctx *>(raw);
+                krnl_coord_lock(ctx.rt);
 #ifdef SYLE_PERF
                 ctx.rt.timings().cpus[ctx.vcpu_id].current.relock = perf::stamp() - start;
 #endif
@@ -326,12 +328,12 @@ namespace syle::mach::detail_rt {
             auto &timing = rt.timings().cpus[vcpu_id];
             const auto lock_start = perf::stamp();
 #endif
-            krnl_coord_lock();
+            krnl_coord_lock(rt);
 #ifdef SYLE_PERF
             timing.acquire.add(perf::stamp() - lock_start);
 #endif
             if (__atomic_load_n(&rt.par_stop, __ATOMIC_ACQUIRE) != 0u) {
-                krnl_coord_unlock();
+                krnl_coord_unlock(rt);
                 break;
             }
             if (rt.pc_fw_registered &&
@@ -355,7 +357,7 @@ namespace syle::mach::detail_rt {
                     rt.pc_fw.set_irq_level(5u, !(rt.virtio_disk.command & 0x400u) && rt.virtio_disk.isr != 0u);
             }
             if (!g_vmm->guest_vm().cpu_runnable(vcpu_id)) {
-                krnl_coord_unlock();
+                krnl_coord_unlock(rt);
                 for (unsigned p = 0u; p < 64u; ++p)
                     __asm__ volatile("pause" ::: "memory");
                 continue;
@@ -375,7 +377,7 @@ namespace syle::mach::detail_rt {
             const bool step_retired = (result.source_cpu == vcpu_id);
             exit_act act = step_retired ? result.action : exit_act::fault;
 #ifdef SYLE_NESTED_VMX
-            krnl_nested_recover_entry_fault(vcpu_id, step_exit, act);
+            krnl_nested_recover_entry_fault(rt, vcpu_id, step_exit, act);
 #endif
             auto &pf = rt.perf;
             ++pf.steps;
@@ -432,7 +434,7 @@ namespace syle::mach::detail_rt {
                 pio_done = {};
                 exit = step_exit;
                 last_act = act;
-                krnl_coord_unlock();
+                krnl_coord_unlock(rt);
                 if (act == exit_act::halt) {
                     for (unsigned p = 0u; p < 512u; ++p)
                         __asm__ volatile("pause" ::: "memory");
@@ -443,13 +445,13 @@ namespace syle::mach::detail_rt {
             exit = step_exit;
             last_act = act;
             __atomic_store_n(&rt.par_stop, 1u, __ATOMIC_RELEASE);
-            krnl_coord_unlock();
+            krnl_coord_unlock(rt);
             break;
         }
         return last_act;
     }
 
-    bool krnl_launch_ap_round_step(uint32_t target_pcpu, uint32_t vcpu_id,
+    bool krnl_launch_ap_round_step(umach_kernel_runtime &rt, uint32_t target_pcpu, uint32_t vcpu_id,
                                    const vm::parallel_round *round, uint64_t deadline_ns) noexcept {
         if (!round || target_pcpu == 0u || target_pcpu >= krnl_pcpu_count(nullptr) || (target_pcpu - 1u) >= HOST_AP_LIMIT)
             return false;
@@ -459,13 +461,15 @@ namespace syle::mach::detail_rt {
             return false;
         struct round_prep {
             ap_context *slot;
+            umach_kernel_runtime *rt;
             uint32_t vcpu_id;
             uint32_t target_pcpu;
             const vm::parallel_round *round;
             uint64_t deadline_ns;
-        } pc{&slot, vcpu_id, target_pcpu, round, deadline_ns};
+        } pc{&slot, &rt, vcpu_id, target_pcpu, round, deadline_ns};
         auto prep = +[](void *raw) noexcept {
             const auto *p = static_cast<const round_prep *>(raw);
+            p->slot->step_arg.rt = p->rt;
             p->slot->step_arg.vcpu_id = p->vcpu_id;
             p->slot->step_arg.pcpu_id = p->target_pcpu;
             p->slot->step_arg.round = p->round;
@@ -490,23 +494,27 @@ namespace syle::mach::detail_rt {
             exit_out = slot.step_arg.exit;
             act_out = slot.step_arg.result;
             dt_ns_out = slot.step_arg.step_dt_ns;
+            slot.step_arg.rt = nullptr;
             return smp_call_status::ok;
         }
+        slot.step_arg.rt = nullptr;
         return smp_call_status::failed;
     }
 
-    smp_call_status krnl_call_ap_step(uint32_t target_pcpu, uint32_t vcpu_id, hv_exit &exit_out,
-                                      exit_act &act_out) noexcept {
+    smp_call_status krnl_call_ap_step(umach_kernel_runtime &rt, uint32_t target_pcpu, uint32_t vcpu_id,
+                                      hv_exit &exit_out, exit_act &act_out) noexcept {
         if (target_pcpu == 0u || target_pcpu >= krnl_pcpu_count(nullptr) || (target_pcpu - 1u) >= HOST_AP_LIMIT)
             return smp_call_status::failed;
         auto &slot = g_host.aps[target_pcpu - 1u];
         struct step_prep {
             ap_context *slot;
+            umach_kernel_runtime *rt;
             uint32_t vcpu_id;
             uint32_t target_pcpu;
-        } pc{&slot, vcpu_id, target_pcpu};
+        } pc{&slot, &rt, vcpu_id, target_pcpu};
         auto prep = +[](void *raw) noexcept {
             const auto *p = static_cast<const step_prep *>(raw);
+            p->slot->step_arg.rt = p->rt;
             p->slot->step_arg.vcpu_id = p->vcpu_id;
             p->slot->step_arg.pcpu_id = p->target_pcpu;
             p->slot->step_arg.round = nullptr;

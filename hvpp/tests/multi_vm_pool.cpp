@@ -169,8 +169,8 @@ int main(int argc, char **argv) {
                 return static_cast<pool_mem *>(raw)->free_mode;
             }}, &pmem));
         assert(ctrl.bind_dev_backend({
-            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
-            [](void *raw, uint16_t, uint8_t) noexcept { return static_cast<pool_dev *>(raw)->revoke_mode; }}, &pdev));
+            [](void *, uint64_t, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
+            [](void *raw, uint64_t, uint16_t, uint8_t) noexcept { return static_cast<pool_dev *>(raw)->revoke_mode; }}, &pdev));
 
         // 3-slot global budget enforcement & cross-VM share A -> C.
         assert(ctrl.set_global_budget(3u * 4096u));
@@ -320,8 +320,8 @@ int main(int argc, char **argv) {
                 return static_cast<drain_mem *>(raw)->mode;
             }}, &dm));
         assert(ctrl.bind_dev_backend({
-            [](void *, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
-            [](void *raw, uint16_t, uint8_t) noexcept { return static_cast<drain_dev *>(raw)->mode; }}, &dd));
+            [](void *, uint64_t, uint16_t, uint8_t, uint16_t &irqs) noexcept { irqs = 1u; return true; },
+            [](void *raw, uint64_t, uint16_t, uint8_t) noexcept { return static_cast<drain_dev *>(raw)->mode; }}, &dd));
         ::vmm::mem_grant ga{}, gb{};
         ::vmm::pt_grant pa{};
         assert(a.owner->alloc_mem(4096u, 0u, ga) && b.owner->alloc_mem(4096u, 0u, gb));

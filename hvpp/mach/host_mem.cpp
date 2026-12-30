@@ -18,13 +18,13 @@ namespace syle::mach::detail_rt {
         return (bits >= 36u && bits <= 52u) ? bits : 39u;
     }
 
-    bool krnl_guest_gpa_rw(uint64_t gpa, void *buf, size_t len, bool write) noexcept {
-        auto *manager = runtime().manager;
+    bool krnl_guest_gpa_rw(void *ctx, uint64_t gpa, void *buf, size_t len, bool write) noexcept {
+        auto *manager = guest_manager(ctx);
         return manager && syle::guest_gpa_rw(manager->memory(), krnl_phys_to_virt, gpa, buf, len, write);
     }
 
-    bool krnl_gva_to_gpa(uint64_t cr0, uint64_t cr3, uint64_t gva, uint64_t &out_gpa) noexcept {
-        auto *manager = runtime().manager;
+    bool krnl_gva_to_gpa(void *ctx, uint64_t cr0, uint64_t cr3, uint64_t gva, uint64_t &out_gpa) noexcept {
+        auto *manager = guest_manager(ctx);
         return manager && syle::guest_gva_to_gpa(manager->memory(), krnl_phys_to_virt, cr0, cr3, gva, out_gpa);
     }
 
@@ -49,8 +49,8 @@ namespace syle::mach::detail_rt {
         return syle::guest_gva_prepare_write(manager->memory(), krnl_phys_to_virt, gva, len, sregs, out);
     }
 
-    bool krnl_ram_range_owned(uint64_t gpa, uint64_t len) noexcept {
-        auto *manager = runtime().manager;
+    bool krnl_ram_range_owned(const umach_kernel_runtime &rt, uint64_t gpa, uint64_t len) noexcept {
+        auto *manager = rt.manager;
         if (!manager || !manager->memory() || len == 0u || gpa > UINT64_MAX - len)
             return false;
         auto *mem = manager->memory();
@@ -281,8 +281,8 @@ namespace syle::mach::detail_rt {
         return ok;
     }
 
-    stage2_control_ops krnl_stage2_control_ops() noexcept {
-        return {&runtime(), krnl_ept_quiescent, krnl_ept_invalidate, krnl_ept_detached, krnl_ept_release_tables};
+    stage2_control_ops krnl_stage2_control_ops(umach_kernel_runtime &rt) noexcept {
+        return {&rt, krnl_ept_quiescent, krnl_ept_invalidate, krnl_ept_detached, krnl_ept_release_tables};
     }
 
     const hv_instance_service &krnl_mem_service() noexcept {

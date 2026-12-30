@@ -12,11 +12,6 @@ namespace host = syle::mach::detail_rt;
 namespace syle::mach::detail_rt {
     static_assert(kMachineCount == 3);
     constinit umach_kernel_runtime guests[kMachineCount]{};
-    thread_local umach_kernel_runtime *selected{};
-    umach_kernel_runtime &runtime() noexcept {
-        assert(selected);
-        return *selected;
-    }
     static unsigned flushed[3]{};
     static std::atomic<bool> bsp_entered{}, bsp_resume{};
     bool krnl_hv_pcpu_active(uint32_t cpu) noexcept { return cpu < 3; }
@@ -93,18 +88,15 @@ namespace {
         const auto origin = tmr::origin();
         assert(origin && tmr::tsc_khz());
         for (auto &guest : guests) {
-            selected = &guest;
-            krnl_coord_lock();
+            krnl_coord_lock(guest);
             assert(guest.coord_lock == 1 && krnl_current_pcpu(nullptr) == 0);
             (void)krnl_host_now_ns(nullptr);
             assert(tmr::origin() == origin);
         }
         for (auto &guest : guests) {
-            selected = &guest;
-            krnl_coord_unlock();
+            krnl_coord_unlock(guest);
             assert(!guest.coord_lock);
         }
-        selected = nullptr;
         unsigned counter = 0;
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 1) == status::offline);
         assert(!krnl_broadcast_invept(nullptr, 0, 0x1234));

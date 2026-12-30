@@ -14,7 +14,6 @@ namespace {
     uint64_t bad_view{}, blocked{};
     unsigned allocations_left = count;
     umach_kernel_runtime a{}, b{};
-    umach_kernel_runtime *selected = &a;
     uint64_t pages_a[6]{}, pages_b[2]{};
     unsigned flushes{};
 }
@@ -47,7 +46,6 @@ namespace krnl::mem {
 }
 
 namespace syle::mach::detail_rt {
-    umach_kernel_runtime &runtime() noexcept { return *selected; }
     void zero_page(void *p) noexcept { std::memset(p, 0, page_size); }
     bool krnl_broadcast_invept(void *ctx, uint16_t id, uint64_t root) noexcept {
         assert(ctx == &b && id == 2u && root == 0x201e);
@@ -116,11 +114,9 @@ int main() {
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::ok && page_used[1] && page_used[2]);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 2u, peer) == free_rc::ok);
 
-    // Changing the selected machine must not redirect saved callbacks.
-    const auto ca = krnl_stage2_control_ops();
-    selected = &b;
-    const auto cb = krnl_stage2_control_ops();
-    selected = &a;
+    // Saved callbacks must bind explicitly to their owning runtime.
+    const auto ca = krnl_stage2_control_ops(a);
+    const auto cb = krnl_stage2_control_ops(b);
     a.running = true;
     a.hwcpu_count = 1;
     assert(!ca.quiescent(ca.ctx) && !ca.detached(ca.ctx));

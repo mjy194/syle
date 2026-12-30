@@ -218,8 +218,9 @@ namespace syle::vmx {
                             bool (*acquire_vmcs02)(void *, uint64_t &, void *&) noexcept {};
                             uint64_t (*read_tsc)() noexcept {};
                             unsigned (*phys_addr_bits)() noexcept {};
-                            bool (*guest_gpa_rw)(uint64_t, void *, size_t, bool) noexcept {};
-                            bool (*gva_to_gpa)(uint64_t, uint64_t, uint64_t, uint64_t &) noexcept {};
+                            void *mem_context{};
+                            bool (*guest_gpa_rw)(void *, uint64_t, void *, size_t, bool) noexcept {};
+                            bool (*gva_to_gpa)(void *, uint64_t, uint64_t, uint64_t, uint64_t &) noexcept {};
                             bool extended{};
                             bool timer{};
                     };

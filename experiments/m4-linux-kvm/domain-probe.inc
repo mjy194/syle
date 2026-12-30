@@ -20,9 +20,9 @@ namespace probe {
         static volatile uint8_t *bytes(const mem_grant &g) noexcept {
             return reinterpret_cast<volatile uint8_t *>(krnl::mem::view(g.ext.pages[0]).get());
         }
-        bool open(uint64_t owner) noexcept {
+        bool open(detail_rt::umach_kernel_runtime &rt, uint64_t owner) noexcept {
             id = owner;
-            auto &ctrl = g_rt.manager->controller();
+            auto &ctrl = rt.manager->controller();
             const stage2_control_ops control{
                 this,
                 [](void *p) noexcept { return !self(p).running; },
@@ -38,7 +38,7 @@ namespace probe {
             };
             hv_cpu_controls controls{};
             controls.intercept_hlt = controls.intercept_io = controls.intercept_cpuid = controls.intercept_msr = true;
-            if (g_rt.manager->arch().create_domain(root, controls) != ok ||
+            if (rt.manager->arch().create_domain(root, controls) != ok ||
                 root.init_slat(detail_rt::detect_phys_addr_bits(), pool.tables(), control, ctrl.mem_policy(id)) != ok ||
                 !machine.bind_memory(root, this) || !ctrl.alloc_mem(id, 4096, 0, ram) ||
                 !ctrl.authorize_mem(id, ram, 0x1000, 7, 6)) return false;
@@ -100,14 +100,14 @@ namespace probe {
         bool detach() noexcept {
             return machine.destroy_cpu(0) && (!root.get_vp(0) || root.destroy_vp(0) == ok);
         }
-        bool close() noexcept {
+        bool close(detail_rt::umach_kernel_runtime &rt) noexcept {
             if (!id) return true;
             reject_flush = false;
             if (!detach()) return false;
             auto *mem = machine.memory();
             if (mem && ((!mem->closed() && !mem->try_close()) || !machine.unbind_memory())) return false;
             if (root.close() != ok || pool.used) return false;
-            auto &ctrl = g_rt.manager->controller();
+            auto &ctrl = rt.manager->controller();
             if (ram.id && !ctrl.try_free_mem(id, ram)) return false;
             if (mailbox.id && !ctrl.try_free_mem(id, mailbox)) return false;
             return ctrl.reap_mem(id) && !ctrl.has_retained_mem(id);
@@ -121,16 +121,16 @@ namespace probe {
         unsigned steps{}, switches{}, nested_switches{}, same{}, parallel_pairs{}, retries{};
         bool ready{};
 
-        bool drop_peer() noexcept {
+        bool drop_peer(detail_rt::umach_kernel_runtime &rt) noexcept {
             if (!b) return true;
-            if (!b->close()) return false;
+            if (!b->close(rt)) return false;
             b->~guest();
             b = nullptr;
             return true;
         }
 
-        bool parallel() noexcept {
-            auto &work = rounds[g_rt.index];
+        bool parallel(detail_rt::umach_kernel_runtime &rt) noexcept {
+            auto &work = rounds[rt.index];
             if (!work.borrow()) return false;
             auto *sync = guest::bytes(a.mailbox);
             const auto ap = krnl::cpu::at(1u);
@@ -156,18 +156,18 @@ namespace probe {
             return local && remote && sync[0] == 1 && sync[1] == 1;
         }
 
-        bool exercise() noexcept {
-            auto &ctrl = g_rt.manager->controller();
-            if (detail_rt::krnl_pcpu_count(nullptr) != 2 || !a.open(2) ||
+        bool exercise(detail_rt::umach_kernel_runtime &rt) noexcept {
+            auto &ctrl = rt.manager->controller();
+            if (detail_rt::krnl_pcpu_count(nullptr) != 2 || !a.open(rt, 2) ||
                 !ctrl.alloc_mem(2, 4096, 0, a.mailbox) || !ctrl.authorize_mem(2, a.mailbox, 0x2000, 3, 6)) return false;
             for (unsigned round = 0; round < 8; ++round) {
                 b = ::new (other) guest{};
-                if (!b->open(3) || !ctrl.share_mem(2, a.mailbox, 3, 0x2000, 3) ||
+                if (!b->open(rt, 3) || !ctrl.share_mem(2, a.mailbox, 3, 0x2000, 3) ||
                     (!round && !a.start(b->ram, a.mailbox)) || !b->start(a.ram, a.mailbox)) return false;
                 for (unsigned i = 0; i < 16; ++i) {
                     if (!a.queue_irq() || !b->queue_irq()) return false;
                     if (round & 1u) {
-                        if (!parallel()) return false;
+                        if (!parallel(rt)) return false;
                         ++parallel_pairs;
                     } else {
                         if (!a.step(0) || !b->step(0)) return false;
@@ -181,7 +181,7 @@ namespace probe {
                 if (b->machine.memory()->unmap(0x1000) || !b->refused || ctrl.try_free_mem(3, b->ram) ||
                     !a.step(0)) return false;
                 const auto before = b->flushed;
-                if (!b->close() || b->flushed <= before || !a.step(0)) return false;
+                if (!b->close(rt) || b->flushed <= before || !a.step(0)) return false;
                 ++retries;
                 b->~guest();
                 b = nullptr;
@@ -198,30 +198,30 @@ namespace probe {
     alignas(suite) constinit std::byte storage[sizeof(suite)]{};
     constinit suite *live{};
 
-    bool begin() noexcept {
-        if (rounds[g_rt.index].pending()) return false;
+    bool begin(detail_rt::umach_kernel_runtime &rt) noexcept {
+        if (rounds[rt.index].pending()) return false;
         if (live) return live->ready;
         live = ::new (storage) suite{};
-        if (live->exercise()) return true;
+        if (live->exercise(rt)) return true;
         log_text("DOMAIN.FAIL pair a="); log_hex(live->a.reason);
         log_text(" same="); log_hex(live->same);
         log_text(" parallel="); log_hex(live->parallel_pairs);
         return false;
     }
-    bool interleave() noexcept {
+    bool interleave(detail_rt::umach_kernel_runtime &rt) noexcept {
         if (!live || !live->ready) return false;
         ++live->steps;
-        const bool l2 = g_rt.root->get_vp(0)->nested_l2_active();
+        const bool l2 = rt.root->get_vp(0)->nested_l2_active();
         if (!l2 && live->steps % 256u) return true;
         if (!live->a.step(0)) { log_text("DOMAIN.FAIL switch\n"); return false; }
         ++live->switches;
         if (l2) ++live->nested_switches;
         return true;
     }
-    bool finish() noexcept {
-        if (rounds[g_rt.index].pending()) return false;
+    bool finish(detail_rt::umach_kernel_runtime &rt) noexcept {
+        if (rounds[rt.index].pending()) return false;
         if (!live) return true;
-        if (!live->drop_peer() || !live->a.close()) return false;
+        if (!live->drop_peer(rt) || !live->a.close(rt)) return false;
         log_text("DOMAIN.CLOSED switches="); log_hex(live->switches);
         log_text(" l2_active="); log_hex(live->nested_switches);
         live->~suite();

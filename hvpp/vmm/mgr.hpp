@@ -579,6 +579,7 @@ namespace vmm {
             slot _slots[kMaxSlots];
 
             bool _group_busy{};
+            bool _prepare_lock{};
             unsigned _registered{};
             slot *_preparing_slot{};
             pool_executor _execute{};

@@ -224,7 +224,7 @@ namespace vmm {
 
         _busy = true;
         uint16_t irqs = 0;
-        const bool ok = _ops.assign(_ctx, bdf, gslot, irqs);
+        const bool ok = _ops.assign(_ctx, vm_id, bdf, gslot, irqs);
         _busy = false;
         if (!ok)
             return false;
@@ -252,7 +252,7 @@ namespace vmm {
             return false;
 
         _busy = true;
-        const free_rc rc = _ops.try_revoke(_ctx, g.bdf, g.gslot);
+        const free_rc rc = _ops.try_revoke(_ctx, vm_id, g.bdf, g.gslot);
         _busy = false;
 
         g = {};

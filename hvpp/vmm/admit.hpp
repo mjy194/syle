@@ -29,8 +29,8 @@ namespace vmm {
     };
 
     struct dev_backend_ops {
-        bool (*assign)(void *ctx, uint16_t bdf, uint8_t gslot, uint16_t &irqs_out) noexcept {};
-        free_rc (*try_revoke)(void *ctx, uint16_t bdf, uint8_t gslot) noexcept {};
+        bool (*assign)(void *ctx, uint64_t vm_id, uint16_t bdf, uint8_t gslot, uint16_t &irqs_out) noexcept {};
+        free_rc (*try_revoke)(void *ctx, uint64_t vm_id, uint16_t bdf, uint8_t gslot) noexcept {};
     };
 
     // VMM 内部纯策略设备直通准入与所有权/吊销隔离引擎（纯策略化替代 devmgr）。
@@ -176,7 +176,7 @@ namespace vmm {
                     if (vm_id != 0 && d.vm_id != vm_id)
                         continue;
                     if (d.state == dev_state::quarantine_pending) {
-                        const free_rc rc = _ops.try_revoke(_ctx, d.desc.bdf, d.gslot);
+                        const free_rc rc = _ops.try_revoke(_ctx, d.vm_id, d.desc.bdf, d.gslot);
                         if (rc == free_rc::ok) {
                             d.state = dev_state::available;
                             d.vm_id = 0;

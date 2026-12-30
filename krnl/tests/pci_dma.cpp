@@ -4,7 +4,6 @@
 #include <cassert>
 
 namespace syle::mach::detail_rt {
-    constinit umach_kernel_runtime g_rt{};
     constinit host_runtime g_host{};
 }
 
@@ -240,13 +239,18 @@ namespace {
         }
         {
             using namespace syle::mach::detail_rt;
-            auto &a = g_pci_slots[0], &b = g_pci_slots[1];
+            umach_kernel_runtime rt_a{}, rt_b{};
+            rt_a.index = 0u;
+            rt_b.index = 1u;
+            auto &a = rt_a.pci_slots[0], &b = rt_a.pci_slots[1];
             krnl::pci::function peer;
             auto other = dev;
             auto other_cfg = cfg;
             other_cfg.ctx = &other;
             assert(peer.acquire({0, 1, 3, 0}, other_cfg) == krnl::pci::status::ok);
             assert(peer.quiesce() && peer.probe_bars(bars));
+            a.owner = &rt_a;
+            b.owner = &rt_a;
             a.hardware = &pt;
             b.hardware = &peer;
             a.hw_quiesced = b.hw_quiesced = true;
@@ -255,30 +259,53 @@ namespace {
             for (unsigned i = 0; i < 512; ++i) pages[i] = 0x200000 + i * page;
             const krnl::mem::dma::range ranges[2]{{0, pages, 512}};
             fail_enable = true;
-            assert(!rebuild_root(a, true, ranges, 1) && isolation_pending() && members == 4);
+            assert(!rebuild_root(rt_a, a, true, ranges, 1) && isolation_pending(rt_a) && members == 4);
+            // VM B 的 PCI 隔离状态与回滚债务必须与 VM A 完全独立。
+            assert(!isolation_pending(rt_b) && !krnl_pt_has_pending_rollback(rt_b));
             fail_enable = false;
-            assert(!rebuild_root(b, true, ranges, 1) && members == 4);
+            assert(!rebuild_root(rt_a, b, true, ranges, 1) && members == 4);
             fail_disable = true;
-            assert(!rebuild_root(a, false, ranges, 0) && isolation_pending());
+            assert(!rebuild_root(rt_a, a, false, ranges, 0) && isolation_pending(rt_a));
             fail_disable = false;
-            assert(rebuild_root(a, false, ranges, 0) && !isolation_pending() && !members);
-            assert(rebuild_root(a, true, ranges, 1) && members == 4);
+            assert(rebuild_root(rt_a, a, false, ranges, 0) && !isolation_pending(rt_a) && !members);
+            assert(rebuild_root(rt_a, a, true, ranges, 1) && members == 4);
             assert(dma.bind(iommu, 0, pages[0], 512 * page, 3) == krnl::pci::status::ok);
             a.hw_quiesced = false;
-            assert(!rebuild_root(b, true, ranges, 1) && members == 4);
+            assert(!rebuild_root(rt_a, b, true, ranges, 1) && members == 4);
             a.hw_quiesced = true;
-            assert(rebuild_root(b, true, ranges, 1) && members == 12);
+            assert(rebuild_root(rt_a, b, true, ranges, 1) && members == 12);
             assert(peer.dma().bind(iommu, 0, pages[0], 512 * page, 3) == krnl::pci::status::ok);
             fail_enable = true;
-            assert(!rebuild_root(a, false, ranges, 1) && isolation_pending());
+            assert(!rebuild_root(rt_a, a, false, ranges, 1) && isolation_pending(rt_a));
             fail_enable = false;
-            assert(rebuild_root(a, false, ranges, 1) && members == 8);
+            assert(rebuild_root(rt_a, a, false, ranges, 1) && members == 8);
             dev.fail_flushes = 1;
-            assert(!dma.drain() && isolation_pending());
-            assert(rebuild_root(b, false, ranges, 0) && !members);
-            assert(peer.dma().drain() && dma.drain() && !isolation_pending());
+            assert(!dma.drain() && isolation_pending(rt_a));
+            assert(rebuild_root(rt_a, b, false, ranges, 0) && !members);
+            assert(peer.dma().drain() && dma.drain() && !isolation_pending(rt_a));
             assert(peer.restore());
             a.hardware = b.hardware = nullptr;
+            a.owner = b.owner = nullptr;
+
+            // 多 VM 宿主机中断向量无锁路由隔离测试：
+            // 分别给 rt_a 与 rt_b 分配独立宿主机向量，验证 syle_krnl_pt_host_irq_dispatch 仅置位所属 VM 的 pt_pending_irqs。
+            uint32_t base_a = 0u, base_b = 0u;
+            assert(krnl_pt_alloc_host_vecs(rt_a, 0u, 2u, base_a));
+            assert(krnl_pt_alloc_host_vecs(rt_b, 1u, 2u, base_b));
+            assert(base_a != base_b);
+            syle_krnl_pt_host_irq_dispatch(base_a + 1u);
+            assert(rt_a.pt_pending_irqs == (UINT32_C(1) << (base_a + 1u)));
+            assert(rt_b.pt_pending_irqs == 0u);
+            syle_krnl_pt_host_irq_dispatch(base_b);
+            assert(rt_a.pt_pending_irqs == (UINT32_C(1) << (base_a + 1u)));
+            assert(rt_b.pt_pending_irqs == (UINT32_C(1) << base_b));
+            // 释放向量后再次触发同一向量不得误投递给任何 VM，且所属 VM 的残留待投递位被清除。
+            krnl_pt_free_host_vecs(rt_a, base_a, 2u);
+            assert(rt_a.pt_pending_irqs == 0u);
+            syle_krnl_pt_host_irq_dispatch(base_a + 1u);
+            assert(rt_a.pt_pending_irqs == 0u && rt_b.pt_pending_irqs == (UINT32_C(1) << base_b));
+            krnl_pt_free_host_vecs(rt_b, base_b, 2u);
+            assert(rt_b.pt_pending_irqs == 0u);
         }
         assert(pt.restore());
         assert(pt.acquire(bdf, cfg) == krnl::pci::status::ok);

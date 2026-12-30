@@ -334,8 +334,6 @@ namespace syle::vmx {
 }
 
 namespace syle::mach::detail_rt {
-    constinit umach_kernel_runtime g_rt{};
-    umach_kernel_runtime &runtime() noexcept { return g_rt; }
     namespace {
         struct borrower final : vp {
             uint32_t index{}, clears{};
@@ -369,11 +367,12 @@ namespace syle::mach::detail_rt {
         return true;
     }
     void grant_test() {
+        umach_kernel_runtime rt{};
         vmx::vp owner;
         borrower wrong;
         for (unsigned round = 0; round < 4; ++round) {
             for (unsigned i = 0; i < kMaxRuntimeVcpus; ++i) {
-                auto &grant = grants[g_rt.index][i];
+                auto &grant = grant_at(rt, i);
                 assert(!grant.arch && !grant.borrower && !grant.pa && !used[i]);
                 cpus[i].index = i;
                 grant.borrower = &cpus[i];
@@ -383,24 +382,24 @@ namespace syle::mach::detail_rt {
                 assert(acquire_vmcs02(&grant, pa, va) && va == backing[i]);
                 assert(!acquire_vmcs02(&grant, pa, va));
             }
-            assert(!krnl_nested_release_all_l2_vmcs());
-            assert(!krnl_nested_clear_vcpu_l2_vmcs(0, wrong) && !wrong.clears);
+            assert(!krnl_nested_release_all_l2_vmcs(rt));
+            assert(!krnl_nested_clear_vcpu_l2_vmcs(rt, 0, wrong) && !wrong.clears);
             cpus[0].running = true;
-            assert(!krnl_nested_clear_vcpu_l2_vmcs(0, cpus[0]));
+            assert(!krnl_nested_clear_vcpu_l2_vmcs(rt, 0, cpus[0]));
             cpus[0].running = false;
             cpus[0].reject_clear = true;
-            assert(!krnl_nested_clear_vcpu_l2_vmcs(0, cpus[0]));
+            assert(!krnl_nested_clear_vcpu_l2_vmcs(rt, 0, cpus[0]));
             for (unsigned i = kMaxRuntimeVcpus; i > 1; --i)
-                assert(krnl_nested_clear_vcpu_l2_vmcs(i - 1, cpus[i - 1]));
-            assert(!krnl_nested_release_all_l2_vmcs() && used[0]);
+                assert(krnl_nested_clear_vcpu_l2_vmcs(rt, i - 1, cpus[i - 1]));
+            assert(!krnl_nested_release_all_l2_vmcs(rt) && used[0]);
             cpus[0].reject_clear = false;
-            assert(krnl_nested_clear_vcpu_l2_vmcs(0, cpus[0]));
-            assert(krnl_nested_clear_vcpu_l2_vmcs(0, cpus[0]));
+            assert(krnl_nested_clear_vcpu_l2_vmcs(rt, 0, cpus[0]));
+            assert(krnl_nested_clear_vcpu_l2_vmcs(rt, 0, cpus[0]));
             assert(cpus[0].clears == 2 * (round + 1));
             fail_first = true;
-            assert(!krnl_nested_release_all_l2_vmcs() && used[0]);
+            assert(!krnl_nested_release_all_l2_vmcs(rt) && used[0]);
             fail_first = false;
-            assert(krnl_nested_release_all_l2_vmcs() && !used[0]);
+            assert(krnl_nested_release_all_l2_vmcs(rt) && !used[0]);
         }
     }
 }
