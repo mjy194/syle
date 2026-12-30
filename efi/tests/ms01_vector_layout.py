@@ -46,7 +46,7 @@ def check_layout(source, frame_sources):
             assert match, (name, declaration)
             fields.extend(field.strip() for field in match.group(1).split(','))
         assert fields == FIELDS, (name, fields)
-    stop = source.split('exception_stop:\n', 1)[1].split('.data', 1)[0]
+    stop = re.split(r'\n(?:\.section\s+\.rodata|\.data)\b', source.split('exception_stop:\n', 1)[1], maxsplit=1)[0]
     assert 'cli' in stop and 'hlt' in stop and 'jmp exception_stop' in stop and 'iret' not in stop
 
 
