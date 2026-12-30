@@ -15,10 +15,30 @@ FS_CXX_FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsaf
 check_obj_clean() {
     obj="$1"
     label="$2"
-    if "$READELF" -S "$obj" | grep -Eq '\.(init_array|fini_array|ctors|dtors)'; then
+    sec_out="$TMP/readelf_clean.out"
+    "$READELF" -WS "$obj" > "$sec_out"
+    if grep -Eq '\.(init_array|fini_array|ctors|dtors)' "$sec_out"; then
         echo "FAIL: $label emitted forbidden static constructor/destructor sections" >&2
         exit 1
     fi
+    python3 - "$sec_out" "$label" <<'PYEOF'
+import re, sys
+
+sec_pat = re.compile(r'^\s*\[\s*\d+\]\s+(\.data(?:\.\S*)?)\s+\S+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\b')
+label = sys.argv[2]
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for line in fh:
+        m = sec_pat.match(line)
+        if not m:
+            continue
+        name, size_hex = m.group(1), m.group(2)
+        if name == ".data.rel.ro" or name.startswith(".data.rel.ro."):
+            continue
+        size = int(size_hex, 16)
+        if size != 0:
+            sys.stderr.write(f"FAIL: {label} emitted non-zero {name} section ({size} bytes; expected 0)\n")
+            sys.exit(1)
+PYEOF
     if "$NM" -u "$obj" | grep -Eq '__cxa_|__gxx_personality|_Unwind_|_Znwm|_ZdlPv'; then
         echo "FAIL: $label references forbidden C++ runtime helpers" >&2
         exit 1
