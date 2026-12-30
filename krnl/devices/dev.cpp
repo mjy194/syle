@@ -2,6 +2,7 @@
 #include "../../include/krnl/diag.hpp"
 #include "../acpi/acpi.hpp"
 #include "../devices/platform_policy.h"
+#include "../sync/pci_cfg.hpp"
 
 #include "blk_internal.h"
 #include "input_internal.h"
@@ -28,70 +29,40 @@ namespace krnl::dev {
             const uint64_t bus_pa = krnl::acpi::ecam_base(seg, bus);
             if (bus_pa == 0u)
                 return nullptr;
-            for (uint32_t i = 0u; i < g_ecam_cache_cnt; ++i) {
+            const uint32_t cached_cnt = __atomic_load_n(&g_ecam_cache_cnt, __ATOMIC_ACQUIRE);
+            for (uint32_t i = 0u; i < cached_cnt; ++i) {
+                if (g_ecam_cache[i].pa == bus_pa)
+                    return g_ecam_cache[i].va;
+            }
+            sync::irq_lock_guard guard(sync::g_pci_cfg_lock);
+            const uint32_t cur_cnt = __atomic_load_n(&g_ecam_cache_cnt, __ATOMIC_RELAXED);
+            for (uint32_t i = 0u; i < cur_cnt; ++i) {
                 if (g_ecam_cache[i].pa == bus_pa)
                     return g_ecam_cache[i].va;
             }
             // Cap total MMIO bus mappings to kEcamCacheCap so uncached buses degrade safely
             // instead of repeatedly allocating new MMIO VA windows on every config access.
-            if (g_ecam_cache_cnt >= kEcamCacheCap)
+            if (cur_cnt >= kEcamCacheCap)
                 return nullptr;
             const auto mapped = krnl::mem::pgt::mmio(bus_pa, 1024u * 1024u, krnl::mem::pgt::cache::uc);
             if (!mapped)
                 return nullptr;
             auto *va = reinterpret_cast<volatile uint8_t *>(mapped.get());
-            g_ecam_cache[g_ecam_cache_cnt++] = {bus_pa, va};
+            g_ecam_cache[cur_cnt] = {bus_pa, va};
+            __atomic_store_n(&g_ecam_cache_cnt, cur_cnt + 1u, __ATOMIC_RELEASE);
             return va;
         }
 
         uint32_t legacy_cfg_rd32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) noexcept {
-#ifdef SYLE_KERNEL
-            const uint32_t addr = UINT32_C(0x80000000) | (static_cast<uint32_t>(bus) << 16u) |
-                                  (static_cast<uint32_t>(dev & 31u) << 11u) |
-                                  (static_cast<uint32_t>(fn & 7u) << 8u) | static_cast<uint32_t>(off & 0xfcu);
-            uint32_t out = 0xffffffffu;
-            __asm__ volatile("outl %0, %1" ::"a"(addr), "Nd"(static_cast<uint16_t>(0xcf8u)));
-            __asm__ volatile("inl %1, %0" : "=a"(out) : "Nd"(static_cast<uint16_t>(0xcfcu)));
-            return out;
-#else
-            (void)bus;
-            (void)dev;
-            (void)fn;
-            (void)off;
-            return 0xffffffffu;
-#endif
+            return sync::pci_legacy_rd32(bus, dev, fn, off);
         }
 
         void legacy_cfg_wr32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t val) noexcept {
-#ifdef SYLE_KERNEL
-            const uint32_t addr = UINT32_C(0x80000000) | (static_cast<uint32_t>(bus) << 16u) |
-                                  (static_cast<uint32_t>(dev & 31u) << 11u) |
-                                  (static_cast<uint32_t>(fn & 7u) << 8u) | static_cast<uint32_t>(off & 0xfcu);
-            __asm__ volatile("outl %0, %1" ::"a"(addr), "Nd"(static_cast<uint16_t>(0xcf8u)));
-            __asm__ volatile("outl %0, %1" ::"a"(val), "Nd"(static_cast<uint16_t>(0xcfcu)));
-#else
-            (void)bus;
-            (void)dev;
-            (void)fn;
-            (void)off;
-            (void)val;
-#endif
+            sync::pci_legacy_wr32(bus, dev, fn, off, val);
         }
 
         void legacy_cfg_wr16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t val) noexcept {
-#ifdef SYLE_KERNEL
-            const uint32_t addr = UINT32_C(0x80000000) | (static_cast<uint32_t>(bus) << 16u) |
-                                  (static_cast<uint32_t>(dev & 31u) << 11u) |
-                                  (static_cast<uint32_t>(fn & 7u) << 8u) | static_cast<uint32_t>(off & 0xfcu);
-            __asm__ volatile("outl %0, %1" ::"a"(addr), "Nd"(static_cast<uint16_t>(0xcf8u)));
-            __asm__ volatile("outw %0, %1" ::"a"(val), "Nd"(static_cast<uint16_t>(0xcfcu + (off & 2u))));
-#else
-            (void)bus;
-            (void)dev;
-            (void)fn;
-            (void)off;
-            (void)val;
-#endif
+            sync::pci_legacy_wr16(bus, dev, fn, off, val);
         }
 
         uint16_t cfg_rd16(pci::bdf loc, uint16_t off) noexcept {

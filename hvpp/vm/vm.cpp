@@ -175,8 +175,12 @@ namespace syle {
             return false;
         _attempted = true;
         uint64_t staged = value;
-        if (!_route.ops->mmio(_route.ctx, _gpa, _width, _write, staged))
+        if (_route.ops->mmio_tx) {
+            if (_route.ops->mmio_tx(_route.ctx, _gpa, _width, _write, staged) != io_status::ok)
+                return false;
+        } else if (!_route.ops->mmio(_route.ctx, _gpa, _width, _write, staged)) {
             return false;
+        }
         value = staged;
         _success = true;
         return true;

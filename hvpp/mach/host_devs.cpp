@@ -281,11 +281,12 @@ namespace syle::mach::detail_rt {
         io_status krnl_display_mmio_tx(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
             constexpr uint64_t kDisplayMmioBase = UINT64_C(0xfd000000);
             if (!ctx)
-                return io_status::rejected;
+                return io_status::fault;
             auto &rt = *static_cast<umach_kernel_runtime *>(ctx);
-            if (!rt.display_bound ||
-                rt.framebuffer.valid != 1u || !rt.framebuffer.base ||
-                (width != 1u && width != 2u && width != 4u && width != 8u) ||
+            if (rt.index != 0u || !rt.display_bound ||
+                rt.framebuffer.valid != 1u || !rt.framebuffer.base)
+                return io_status::fault;
+            if ((width != 1u && width != 2u && width != 4u && width != 8u) ||
                 gpa < kDisplayMmioBase)
                 return io_status::rejected;
             const uint64_t offset = gpa - kDisplayMmioBase;
@@ -453,10 +454,13 @@ namespace syle::mach::detail_rt {
             return 0u;
         }
 
-        bool krnl_fwcfg_dma(umach_kernel_runtime &rt, uint64_t desc_gpa) noexcept {
+        io_status krnl_fwcfg_stage_dma(umach_kernel_runtime &rt, uint64_t desc_gpa,
+                                       umach_kernel_runtime::fw_cfg_stage_state &st) noexcept {
             uint8_t raw[16]{};
-            if (!krnl_ram_range_owned(rt, desc_gpa, 16u) || !krnl_guest_gpa_rw(&rt, desc_gpa, raw, 16u, false))
-                return false;
+            if (!krnl_ram_range_owned(rt, desc_gpa, 16u))
+                return io_status::rejected;
+            if (!krnl_guest_gpa_rw(&rt, desc_gpa, raw, 16u, false))
+                return io_status::fault;
             const uint32_t ctl = bswap32_u(*reinterpret_cast<const uint32_t *>(raw));
             const uint32_t len = bswap32_u(*reinterpret_cast<const uint32_t *>(raw + 4u));
             const uint64_t addr = bswap64_u(*reinterpret_cast<const uint64_t *>(raw + 8u));
@@ -465,111 +469,93 @@ namespace syle::mach::detail_rt {
             const bool skip_op = (ctl & 0x04u) != 0u;
             const bool write_op = (ctl & 0x10u) != 0u;
             if ((ctl & ~UINT32_C(0xffff001e)) != 0u || (ctl & 1u) != 0u)
-                return false;
-            auto &pio = rt.pending_pio[(rt.current_step_vcpu < kMaxRuntimeVcpus) ? rt.current_step_vcpu : 0u];
-            const uint16_t cur_sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : rt.fw_cfg_selector;
-            const uint64_t cur_cursor = pio.has_fwcfg_cursor ? pio.fwcfg_cursor : rt.fw_cfg_cursor;
-            const uint16_t eff_sel = sel_op ? static_cast<uint16_t>(ctl >> 16) : cur_sel;
-            uint64_t next_cursor = sel_op ? 0u : cur_cursor;
-            bool stage_ramfb = false;
-            uint64_t next_ramfb_addr = 0u;
-            uint32_t next_ramfb_w = 0u, next_ramfb_h = 0u, next_ramfb_stride = 0u;
-            bool ok = true;
+                return io_status::rejected;
+            const uint16_t eff_sel = sel_op ? static_cast<uint16_t>(ctl >> 16) : rt.fw_cfg_selector;
+            const uint64_t start_cursor = sel_op ? 0u : rt.fw_cfg_cursor;
+            uint64_t next_cursor = start_cursor;
+
+            st = {};
+            st.has_dma_hi = true;
+            st.dma_hi = 0u;
+            st.has_dma = true;
+            st.dma_desc_gpa = desc_gpa;
+            if (sel_op) {
+                st.has_sel = true;
+                st.sel = eff_sel;
+                st.has_cursor = true;
+                st.cursor = 0u;
+            }
+
             if (write_op) {
-                if (rt.index != 0u || eff_sel != 0x0020u || len != 28u || !krnl_ram_range_owned(rt, addr, 28u)) {
-                    ok = false;
-                } else {
-                    uint8_t cfg[28]{};
-                    if (!krnl_guest_gpa_rw(&rt, addr, cfg, 28u, false)) {
-                        ok = false;
-                    } else {
-                        const uint64_t fb_gpa = bswap64_u(*reinterpret_cast<const uint64_t *>(cfg));
-                        const uint32_t fourcc = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 8u));
-                        const uint32_t flags = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 12u));
-                        const uint32_t w = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 16u));
-                        const uint32_t h = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 20u));
-                        const uint32_t stride = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 24u));
-                        const uint64_t row_bytes = static_cast<uint64_t>(w) * 4u;
-                        const uint64_t span = (h > 0u)
-                                                  ? (static_cast<uint64_t>(h - 1u) * stride + row_bytes)
-                                                  : 0u;
-                        if (fourcc != UINT32_C(0x34325258) || flags != 0u || w < 16u || w > 1024u ||
-                            h < 16u || h > 768u || stride < row_bytes ||
-                            !krnl_ram_range_owned(rt, fb_gpa, span)) {
-                            ok = false;
-                        } else {
-                            stage_ramfb = true;
-                            next_ramfb_addr = fb_gpa;
-                            next_ramfb_w = w;
-                            next_ramfb_h = h;
-                            next_ramfb_stride = stride;
-                        }
-                    }
-                }
+                if (rt.index != 0u || eff_sel != 0x0020u || len != 28u || !krnl_ram_range_owned(rt, addr, 28u))
+                    return io_status::rejected;
+                uint8_t cfg[28]{};
+                if (!krnl_guest_gpa_rw(&rt, addr, cfg, 28u, false))
+                    return io_status::fault;
+                const uint64_t fb_gpa = bswap64_u(*reinterpret_cast<const uint64_t *>(cfg));
+                const uint32_t fourcc = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 8u));
+                const uint32_t flags = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 12u));
+                const uint32_t w = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 16u));
+                const uint32_t h = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 20u));
+                const uint32_t stride = bswap32_u(*reinterpret_cast<const uint32_t *>(cfg + 24u));
+                const uint64_t row_bytes = static_cast<uint64_t>(w) * 4u;
+                const uint64_t span = (h > 0u)
+                                          ? (static_cast<uint64_t>(h - 1u) * stride + row_bytes)
+                                          : 0u;
+                if (fourcc != UINT32_C(0x34325258) || flags != 0u || w < 16u || w > 1024u ||
+                    h < 16u || h > 768u || stride < row_bytes ||
+                    !krnl_ram_range_owned(rt, fb_gpa, span))
+                    return io_status::rejected;
+                st.has_ramfb = true;
+                st.ramfb_addr = fb_gpa;
+                st.ramfb_width = w;
+                st.ramfb_height = h;
+                st.ramfb_stride = stride;
             } else if (read_op) {
-                if (len > 65536u || (len > 0u && !krnl_ram_range_owned(rt, addr, len))) {
-                    ok = false;
-                } else if (len > 0u) {
-                    uint8_t chunk[64]{};
-                    uint32_t done = 0u;
-                    while (done < len) {
-                        const uint32_t n = (len - done < 64u) ? (len - done) : 64u;
-                        for (uint32_t i = 0u; i < n; ++i)
-                            chunk[i] = fwcfg_read_item_byte(rt, eff_sel, next_cursor + done + i);
-                        if (!krnl_guest_gpa_rw(&rt, addr + done, chunk, n, true)) {
-                            ok = false;
-                            break;
-                        }
-                        done += n;
-                    }
-                    if (ok)
-                        next_cursor += len;
-                }
+                if (len > 65536u || (len > 0u && !krnl_ram_range_owned(rt, addr, len)))
+                    return io_status::rejected;
+                st.dma_read = true;
+                st.dma_dst_gpa = addr;
+                st.dma_len = len;
+                st.dma_sel = eff_sel;
+                st.dma_src_cursor = start_cursor;
+                next_cursor += len;
             } else if (skip_op) {
                 next_cursor += len;
             }
-            uint32_t out_ctl = bswap32_u(ok ? 0u : 1u);
-            if (!krnl_guest_gpa_rw(&rt, desc_gpa, &out_ctl, 4u, true))
-                return false;
-            if (sel_op) {
-                pio.has_fwcfg_sel = true;
-                pio.fwcfg_sel = eff_sel;
-                pio.has_fwcfg_cursor = true;
-                pio.fwcfg_cursor = 0u;
-            }
-            if (ok) {
-                pio.has_fwcfg_cursor = true;
-                pio.fwcfg_cursor = next_cursor;
-                if (stage_ramfb) {
-                    pio.ramfb_addr = next_ramfb_addr;
-                    pio.ramfb_width = next_ramfb_w;
-                    pio.ramfb_height = next_ramfb_h;
-                    pio.ramfb_stride = next_ramfb_stride;
-                    pio.has_ramfb = true;
-                }
-            }
-            return ok;
+            st.has_cursor = true;
+            st.cursor = next_cursor;
+            return io_status::ok;
         }
 
-        io_status krnl_fwcfg_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_fwcfg_pio_stage(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val,
+                                       uint64_t &token) noexcept {
+            token = 0u;
             if (!ctx)
                 return io_status::fault;
             auto &rt = *static_cast<umach_kernel_runtime *>(ctx);
-            auto &pio = rt.pending_pio[(rt.current_step_vcpu < kMaxRuntimeVcpus) ? rt.current_step_vcpu : 0u];
+            if (rt.fw_cfg_faulted || rt.fw_cfg_stage_active)
+                return io_status::fault;
             if (port == 0x510u && write && width == 2u) {
-                pio.has_fwcfg_sel = true;
-                pio.fwcfg_sel = static_cast<uint16_t>(val & 0xffffu);
-                pio.has_fwcfg_cursor = true;
-                pio.fwcfg_cursor = 0u;
+                umach_kernel_runtime::fw_cfg_stage_state st{};
+                st.has_sel = true;
+                st.sel = static_cast<uint16_t>(val & 0xffffu);
+                st.has_cursor = true;
+                st.cursor = 0u;
+                rt.fw_cfg_staged = st;
+                rt.fw_cfg_stage_active = true;
+                token = port;
                 return io_status::ok;
             }
             if (port == 0x511u && !write && width == 1u) {
-                const uint16_t sel = pio.has_fwcfg_sel ? pio.fwcfg_sel : rt.fw_cfg_selector;
-                const uint64_t cur = pio.has_fwcfg_cursor ? pio.fwcfg_cursor : rt.fw_cfg_cursor;
-                const uint8_t byte = fwcfg_read_item_byte(rt, sel, cur);
-                pio.has_fwcfg_cursor = true;
-                pio.fwcfg_cursor = cur + 1u;
+                const uint8_t byte = fwcfg_read_item_byte(rt, rt.fw_cfg_selector, rt.fw_cfg_cursor);
+                umach_kernel_runtime::fw_cfg_stage_state st{};
+                st.has_cursor = true;
+                st.cursor = rt.fw_cfg_cursor + 1u;
+                rt.fw_cfg_staged = st;
+                rt.fw_cfg_stage_active = true;
                 val = (val & ~UINT64_C(0xff)) | byte;
+                token = port;
                 return io_status::ok;
             }
             if (port == 0x514u && !write && width == 4u) {
@@ -577,22 +563,84 @@ namespace syle::mach::detail_rt {
                 return io_status::ok;
             }
             if (port == 0x514u && write && width == 4u) {
-                pio.has_fwcfg_dma_hi = true;
-                pio.fwcfg_dma_hi = bswap32_u(static_cast<uint32_t>(val));
+                umach_kernel_runtime::fw_cfg_stage_state st{};
+                st.has_dma_hi = true;
+                st.dma_hi = bswap32_u(static_cast<uint32_t>(val));
+                rt.fw_cfg_staged = st;
+                rt.fw_cfg_stage_active = true;
+                token = port;
                 return io_status::ok;
             }
             if (port == 0x518u && write && width == 4u) {
-                const uint32_t hi = pio.has_fwcfg_dma_hi ? pio.fwcfg_dma_hi : rt.fw_cfg_dma_hi;
                 const uint32_t lo = bswap32_u(static_cast<uint32_t>(val));
-                const uint64_t gpa = (static_cast<uint64_t>(hi) << 32) | lo;
-                pio.has_fwcfg_dma_hi = true;
-                pio.fwcfg_dma_hi = 0u;
-                return krnl_fwcfg_dma(rt, gpa) ? io_status::ok : io_status::fault;
+                const uint64_t desc_gpa = (static_cast<uint64_t>(rt.fw_cfg_dma_hi) << 32) | lo;
+                umach_kernel_runtime::fw_cfg_stage_state st{};
+                const io_status rc = krnl_fwcfg_stage_dma(rt, desc_gpa, st);
+                if (rc != io_status::ok)
+                    return rc;
+                rt.fw_cfg_staged = st;
+                rt.fw_cfg_stage_active = true;
+                token = port;
+                return io_status::ok;
             }
             return io_status::rejected;
         }
 
-        constexpr dev_ops kKernelFwCfgOps{.pio_tx = krnl_fwcfg_pio_tx};
+        void krnl_fwcfg_pio_commit(void *ctx, uint64_t token, bool publish) noexcept {
+            if (!ctx)
+                return;
+            auto &rt = *static_cast<umach_kernel_runtime *>(ctx);
+            if (!rt.fw_cfg_stage_active)
+                return;
+            const auto st = rt.fw_cfg_staged;
+            rt.fw_cfg_staged = {};
+            rt.fw_cfg_stage_active = false;
+            if (!publish || token == 0u)
+                return;
+            if (st.has_dma_hi)
+                rt.fw_cfg_dma_hi = st.dma_hi;
+            if (st.has_dma) {
+                bool dma_ok = true;
+                if (st.dma_read && st.dma_len > 0u) {
+                    uint8_t chunk[64]{};
+                    uint32_t done = 0u;
+                    while (done < st.dma_len) {
+                        const uint32_t n = (st.dma_len - done < 64u) ? (st.dma_len - done) : 64u;
+                        for (uint32_t i = 0u; i < n; ++i)
+                            chunk[i] = fwcfg_read_item_byte(rt, st.dma_sel, st.dma_src_cursor + done + i);
+                        if (!krnl_guest_gpa_rw(&rt, st.dma_dst_gpa + done, chunk, n, true)) {
+                            dma_ok = false;
+                            rt.fw_cfg_faulted = true;
+                            break;
+                        }
+                        done += n;
+                    }
+                }
+                uint32_t out_ctl = bswap32_u(dma_ok ? 0u : 1u);
+                if (!krnl_guest_gpa_rw(&rt, st.dma_desc_gpa, &out_ctl, 4u, true)) {
+                    rt.fw_cfg_faulted = true;
+                    return;
+                }
+                if (!dma_ok)
+                    return;
+            }
+            if (st.has_sel)
+                rt.fw_cfg_selector = st.sel;
+            if (st.has_cursor)
+                rt.fw_cfg_cursor = st.cursor;
+            if (st.has_ramfb) {
+                rt.ramfb_addr = st.ramfb_addr;
+                rt.ramfb_width = st.ramfb_width;
+                rt.ramfb_height = st.ramfb_height;
+                rt.ramfb_stride = st.ramfb_stride;
+                rt.ramfb_active = true;
+            }
+        }
+
+        constexpr dev_ops kKernelFwCfgOps{
+            .pio_stage = krnl_fwcfg_pio_stage,
+            .pio_commit = krnl_fwcfg_pio_commit,
+        };
 
         void krnl_display_present_ramfb(umach_kernel_runtime &rt) noexcept {
             if (!rt.ramfb_active || !rt.display_bound || rt.framebuffer.valid != 1u || !rt.framebuffer.base)

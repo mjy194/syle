@@ -299,6 +299,69 @@ int main() {
         assert(mcfg.dwords[0x5c / 4] == 0x00000005u);
     }
 
+    // Verify restore_cfg writes managed registers in exact reverse order of save_cfg:
+    // PMCSR (0x74) -> MSI-X ctl (0x62) -> MSI (disable 0x52, addr/data/mask, ctl 0x52) -> Command (0x04).
+    {
+        struct order_dev {
+            uint32_t dwords[64]{};
+            uint8_t log[32]{};
+            unsigned log_count{};
+            bool record{};
+        } odev{};
+        const pci_cfg_ops oops{
+            &odev,
+            [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off) noexcept -> uint32_t {
+                return static_cast<order_dev *>(ctx)->dwords[off / 4u];
+            },
+            [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint32_t v) noexcept {
+                auto &d = *static_cast<order_dev *>(ctx);
+                if (d.record && d.log_count < 32u)
+                    d.log[d.log_count++] = off;
+                d.dwords[off / 4u] = v;
+            },
+            [](void *ctx, uint8_t, uint8_t, uint8_t, uint8_t off, uint16_t v) noexcept {
+                auto &d = *static_cast<order_dev *>(ctx);
+                if (d.record && d.log_count < 32u)
+                    d.log[d.log_count++] = off;
+                auto &w = d.dwords[off / 4u];
+                const unsigned shift = (off & 2u) * 8u;
+                w = (w & ~(0xffffu << shift)) | (static_cast<uint32_t>(v) << shift);
+            },
+        };
+        odev.dwords[0x00 / 4] = 0x12348086u;
+        odev.dwords[0x04 / 4] = 0x00100007u;  // CapList + IO/MEM/BME
+        odev.dwords[0x34 / 4] = 0x50u;
+        odev.dwords[0x50 / 4] = 0x01816005u;  // 64-bit MSI + per-vector mask + enabled, next=0x60
+        odev.dwords[0x54 / 4] = 0xfee01000u;
+        odev.dwords[0x58 / 4] = 0x00000001u;
+        odev.dwords[0x5c / 4] = 0x00000044u;
+        odev.dwords[0x60 / 4] = 0x00000003u;  // MSI mask at 0x50+16 = 0x60? No, move MSI-X to 0x68!
+        odev.dwords[0x50 / 4] = 0x01816805u;  // next=0x68
+        odev.dwords[0x68 / 4] = 0x80037411u;  // MSI-X cap at 0x68, next=0x74
+        odev.dwords[0x74 / 4] = 0x00000001u;  // PM cap at 0x74, next=0
+        odev.dwords[0x78 / 4] = 0x00000100u;  // PMCSR at 0x78
+        assert(pt.acquire(id, oops) == status::ok);
+        assert(pt.pm_cap() == 0x74u);
+        assert(pt.quiesce());
+        odev.dwords[0x78 / 4] = 0x00000003u;  // Mutate PMCSR
+        odev.record = true;
+        assert(pt.restore());
+        // Expected exact reverse order:
+        // 0: 0x78 (PMCSR)
+        // 1: 0x6a (MSI-X ctl)
+        // 2: 0x52 (MSI disable)
+        // 3: 0x54 (MSI addr_lo)
+        // 4: 0x58 (MSI addr_hi)
+        // 5: 0x5c (MSI data)
+        // 6: 0x60 (MSI mask)
+        // 7: 0x52 (MSI ctl restore)
+        // 8: 0x04 (Command)
+        assert(odev.log_count == 9u);
+        const uint8_t expected[9] = {0x78u, 0x6au, 0x52u, 0x54u, 0x58u, 0x5cu, 0x60u, 0x52u, 0x04u};
+        for (unsigned i = 0u; i < 9u; ++i)
+            assert(odev.log[i] == expected[i]);
+    }
+
     // Status formatting invokes callbacks cleanly.
     static unsigned text_calls = 0, hex_calls = 0;
     text_calls = 0; hex_calls = 0;

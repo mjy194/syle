@@ -107,12 +107,17 @@ namespace krnl::cpu {
     void publish_online(ap_ref) noexcept;
     void set_ipi_handler(void (*)(void *), void *) noexcept;
 
+    // Dedicated IPI vector for cross-core TLB shootdown (0x40 is AP worker wake).
+    inline constexpr uint8_t kTlbShootdownVector = 0x41u;
+
     // Register runtime core table after SMP bringup so public krnl::cpu::core works.
     // discovered defaults to total (online); when discovered > total, cur() can still
     // resolve offline/discovered logical indices while cnt() reports online count.
     void register_cores(uint32_t total, const uint32_t *apic_ids, const ap_ref *ap_handles,
                         const apic &bsp_apic, uint32_t discovered = 0u) noexcept;
     [[nodiscard]] bool dispatch_bsp_handler(uint64_t val) noexcept;
+    [[nodiscard]] bool tlb_shootdown(uint64_t va, size_t pages, uint32_t spins = 0u) noexcept;
+    void handle_tlb_shootdown_ipi() noexcept;
 
 }  // namespace krnl::cpu
 

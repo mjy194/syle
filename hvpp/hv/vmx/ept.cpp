@@ -422,17 +422,17 @@ namespace syle::vmx {
         constinit spin_lock g_ept_table_lock{};
         constinit ept_space_slot g_ept_spaces[kMaxEptSpaces]{};
 
-        constinit uint64_t g_next_view_token = 1u;
+        constinit uint64_t g_next_view_token{};
 
         uint64_t alloc_view_token() noexcept {
             uint64_t cur = __atomic_load_n(&g_next_view_token, __ATOMIC_RELAXED);
             for (;;) {
-                if (cur == 0u)
+                if (cur == UINT64_MAX)
                     return 0u;
-                const uint64_t next = (cur == UINT64_MAX) ? 0u : (cur + 1u);
+                const uint64_t next = cur + 1u;
                 if (__atomic_compare_exchange_n(&g_next_view_token, &cur, next, false, __ATOMIC_ACQ_REL,
                                                 __ATOMIC_RELAXED))
-                    return cur;
+                    return next;
             }
         }
 

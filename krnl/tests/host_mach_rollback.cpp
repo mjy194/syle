@@ -313,7 +313,7 @@ int main() {
         g_mem_backend.fail_alloc = false;
     }
 
-    // 2. krnl_bridge_release_all: try_close_all() failure must preserve pending_pio, ACPI/SMP flags,
+    // 2. krnl_bridge_release_all: try_close_all() failure must preserve staged fw_cfg/PIO, ACPI/SMP flags,
     //    perf, and ramfb display state until retry succeeds.
     {
         g_mmu = {};
@@ -330,8 +330,8 @@ int main() {
         };
         assert(rt.manager->guest_vm().dev_bus().register_device(&fdev, &fops));
         rt.display_mmio_registered = true;
-        rt.pending_pio[0].has_fwcfg_sel = true;
-        rt.pending_pio[0].fwcfg_sel = 0x19u;
+        rt.fw_cfg_stage_active = true;
+        rt.fw_cfg_faulted = true;
         rt.full_pc_acpi = true;
         rt.fw_cfg_acpi_ready = true;
         rt.fw_cfg_smp_ready = true;
@@ -341,7 +341,7 @@ int main() {
 
         assert(!syle::mach::krnl_bridge_release_all(&rt));
         assert(fdev.closes == 1u);
-        assert(rt.pending_pio[0].has_fwcfg_sel && rt.pending_pio[0].fwcfg_sel == 0x19u);
+        assert(rt.fw_cfg_stage_active && rt.fw_cfg_faulted);
         assert(rt.full_pc_acpi && rt.fw_cfg_acpi_ready && rt.fw_cfg_smp_ready);
         assert(rt.fw_cfg_acpi_tables_size == 128u);
         assert(rt.ramfb_active && rt.ramfb_addr == UINT64_C(0xdead0000));
@@ -350,7 +350,7 @@ int main() {
         fdev.fail_close = false;
         assert(syle::mach::krnl_bridge_release_all(&rt));
         assert(fdev.closes == 2u);
-        assert(!rt.pending_pio[0].has_fwcfg_sel && rt.pending_pio[0].fwcfg_sel == 0u);
+        assert(!rt.fw_cfg_stage_active && !rt.fw_cfg_faulted);
         assert(!rt.full_pc_acpi && !rt.fw_cfg_acpi_ready && !rt.fw_cfg_smp_ready);
         assert(rt.fw_cfg_acpi_tables_size == 0u);
         assert(!rt.ramfb_active && rt.ramfb_addr == 0u);

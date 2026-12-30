@@ -1,4 +1,5 @@
 #include "../../include/krnl/diag.hpp"
+#include "../sync/spinlock.hpp"
 #include "uart_input.h"
 
 #ifndef SYLE_DIAG_STANDALONE_TEST
@@ -24,6 +25,7 @@ namespace krnl::diag {
     namespace {
 
         constexpr size_t kRingCap = 262144u - 16u;
+        constexpr unsigned kDefaultSerialPollBudget = 10000u;
 
         struct boot_fb_ops final {
             void (*putc)(char c){};
@@ -41,10 +43,48 @@ namespace krnl::diag {
             log::hooks bound{};
             boot_fb_ops boot_fb{};
             bool uart_present{};
-            unsigned serial_poll_budget{10000u};
+            unsigned serial_poll_budget{};
         };
 
         constinit ring_state g_ring{};
+        constinit sync::irq_spinlock<sync::lock_rank::diag> g_diag_lock{};
+        constinit uint32_t g_diag_panic_mode{};
+
+        class diag_guard final {
+            public:
+                diag_guard() noexcept {
+                    if (__atomic_load_n(&g_diag_panic_mode, __ATOMIC_ACQUIRE) != 0u) {
+                        for (unsigned i = 0u; i < 10000u; ++i) {
+                            if (g_diag_lock.try_lock(_flags)) {
+                                _locked = true;
+                                return;
+                            }
+                            sync::cpu_relax();
+                        }
+                        // Emergency panic bypass: lock is held by a crashed/halted core.
+                        _flags = sync::irq_save_disable();
+                        _bypassed = true;
+                        return;
+                    }
+                    _flags = g_diag_lock.lock();
+                    _locked = true;
+                }
+
+                ~diag_guard() noexcept {
+                    if (_locked)
+                        g_diag_lock.unlock(_flags);
+                    else if (_bypassed)
+                        sync::irq_restore(_flags);
+                }
+
+                diag_guard(const diag_guard &) = delete;
+                diag_guard &operator=(const diag_guard &) = delete;
+
+            private:
+                uint64_t _flags{};
+                bool _locked{};
+                bool _bypassed{};
+        };
 
         uint8_t port_in8(uint16_t port) noexcept {
 #ifdef SYLE_DIAG_HOST_TEST
@@ -95,7 +135,8 @@ namespace krnl::diag {
 #if defined(SYLE_KERNEL) || defined(SYLE_DIAG_HOST_TEST)
             if (!g_ring.uart_present)
                 return;
-            for (unsigned i = 0u; i < g_ring.serial_poll_budget; ++i) {
+            const unsigned budget = g_ring.serial_poll_budget ? g_ring.serial_poll_budget : kDefaultSerialPollBudget;
+            for (unsigned i = 0u; i < budget; ++i) {
                 if ((port_in8(0x3fdu) & 0x20u) != 0u) {
                     port_out8(0x3f8u, static_cast<uint8_t>(c));
                     return;
@@ -170,48 +211,58 @@ namespace krnl::diag {
     namespace log {
 
         void set_sink(sink mode) noexcept {
+            diag_guard guard;
             g_ring.mode = mode;
         }
 
         sink get_sink() noexcept {
+            diag_guard guard;
             return g_ring.mode;
         }
 
         void bind_sink(const hooks &h) noexcept {
+            diag_guard guard;
             g_ring.bound = h;
         }
 
         void rebind_fb(void *va) noexcept {
+            diag_guard guard;
             if (g_ring.boot_fb.rebind_base && va)
                 g_ring.boot_fb.rebind_base(va);
         }
 
         void fb_panic_style() noexcept {
+            diag_guard guard;
             if (g_ring.boot_fb.panic_style)
                 g_ring.boot_fb.panic_style();
         }
 
         void serial_probe() noexcept {
+            diag_guard guard;
             serial_probe_impl();
         }
 
         void set_uart_present(bool present) noexcept {
+            diag_guard guard;
             g_ring.uart_present = present;
         }
 
         void serial_drain_mode() noexcept {
+            diag_guard guard;
             g_ring.serial_poll_budget = 1000000u;
             if (!g_ring.uart_present)
                 serial_probe_impl();
         }
 
         int uart_getc() noexcept {
+            diag_guard guard;
             return krnl_uart_poll(g_ring.uart_present, nullptr, uart_read8_cb);
         }
 
         void write(const char *buf, size_t len) noexcept {
             if (!buf || len == 0u)
                 return;
+            diag_guard guard;
             for (size_t i = 0u; i < len; ++i)
                 push_char(buf[i]);
         }
@@ -219,12 +270,14 @@ namespace krnl::diag {
         void text(const char *s) noexcept {
             if (!s)
                 return;
+            diag_guard guard;
             while (*s)
                 push_char(*s++);
         }
 
         void hex(uint64_t val) noexcept {
             static constexpr char kHex[] = "0123456789abcdef";
+            diag_guard guard;
             push_char('0');
             push_char('x');
             for (int shift = 60; shift >= 0; shift -= 4)
@@ -233,11 +286,15 @@ namespace krnl::diag {
         }
 
         ring_view ring() noexcept {
+            diag_guard guard;
             return {g_ring.buf, kRingCap, g_ring.head, g_ring.len, g_ring.base_seq, g_ring.dropped};
         }
 
         size_t copy_ring(char *dst, size_t max_len) noexcept {
-            if (!dst || max_len == 0u || g_ring.len == 0u)
+            if (!dst || max_len == 0u)
+                return 0u;
+            diag_guard guard;
+            if (g_ring.len == 0u)
                 return 0u;
             const size_t take = (g_ring.len < max_len) ? g_ring.len : max_len;
             const size_t skip = g_ring.len - take;
@@ -288,6 +345,7 @@ namespace krnl::diag {
     }  // namespace dbg
 
     [[noreturn]] void panic(const char *msg) noexcept {
+        __atomic_store_n(&g_diag_panic_mode, 1u, __ATOMIC_RELEASE);
         if (msg) {
             log::text("PANIC: ");
             log::text(msg);
@@ -305,8 +363,13 @@ namespace krnl::diag {
 /* Unified C-linkage diagnostic entry points backed by the single krnl::diag ring. */
 extern "C" {
 
+void krnl_diag_enter_panic_mode(void) {
+    __atomic_store_n(&krnl::diag::g_diag_panic_mode, 1u, __ATOMIC_RELEASE);
+}
+
 void krnl_diag_register_boot_fb(void (*putc_fn)(char), void (*panic_style_fn)(void),
                                 void (*rebind_base_fn)(void *)) {
+    krnl::diag::diag_guard guard;
     krnl::diag::g_ring.boot_fb = {putc_fn, panic_style_fn, rebind_base_fn};
 }
 
@@ -320,10 +383,12 @@ void krnl_diag_set_uart_present(int present) {
 
 #ifdef SYLE_DIAG_HOST_TEST
 int krnl_diag_test_uart_present(void) {
+    krnl::diag::diag_guard guard;
     return krnl::diag::g_ring.uart_present ? 1 : 0;
 }
 
 void krnl_diag_test_serial_putc(char c) {
+    krnl::diag::diag_guard guard;
     krnl::diag::serial_putc_raw(c);
 }
 #endif
@@ -337,10 +402,11 @@ int krnl_diag_uart_getc(void) {
 }
 
 unsigned krnl_diag_serial_begin(void) {
+    krnl::diag::diag_guard guard;
     if (!krnl::diag::g_ring.uart_present)
-        krnl::diag::log::serial_probe();
-    const unsigned prev = static_cast<unsigned>(krnl::diag::log::get_sink());
-    krnl::diag::log::set_sink(krnl::diag::log::sink::chr);
+        krnl::diag::serial_probe_impl();
+    const unsigned prev = static_cast<unsigned>(krnl::diag::g_ring.mode);
+    krnl::diag::g_ring.mode = krnl::diag::log::sink::chr;
     return prev;
 }
 

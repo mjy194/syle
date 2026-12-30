@@ -319,9 +319,9 @@ namespace syle::mach {
                 rt.uart_stage_active = false;
                 rt.pci_cfg_addr_staged = 0u;
                 rt.pci_cfg_addr_stage_active = false;
-                for (auto &p : rt.pending_pio)
-                    p = {};
-                rt.current_step_vcpu = 0u;
+                rt.fw_cfg_staged = {};
+                rt.fw_cfg_stage_active = false;
+                rt.fw_cfg_faulted = false;
                 rt.full_pc_acpi = false;
                 rt.fw_cfg_acpi_ready = false;
                 rt.fw_cfg_smp_ready = false;
@@ -1308,8 +1308,6 @@ namespace syle::mach {
                     burst_start_ns = detail_rt::krnl_host_now_ns(nullptr);
                 }
                 const uint32_t self_pcpu = detail_rt::krnl_current_pcpu(nullptr);
-                rt.pending_pio[chosen] = {};
-                rt.current_step_vcpu = chosen;
                 rt.running = true;
                 hv_exit exit{};
                 exit_act act = exit_act::fault;
@@ -1561,15 +1559,14 @@ namespace syle::mach {
                     }
                 }
                 detail_rt::krnl_pt_deliver_pending_irqs(rt);
-                auto &pio_done = rt.pending_pio[chosen];
+                if (rt.fw_cfg_faulted)
+                    act = exit_act::fault;
                 const auto completion = detail_rt::classify_step_completion(step_retired, act);
                 if (completion == detail_rt::step_completion::retry_no_commit) {
-                    pio_done = {};
                     return 0;  // Unentered turn; never publish staged firmware I/O.
                 }
                 if (completion == detail_rt::step_completion::power_off ||
                     (completion == detail_rt::step_completion::publish && rt.pc_fw.poweroff_requested())) {
-                    pio_done = {};
                     /* SYLE_GUEST_POWERED_OFF may only be published once guest, L2, PCI DMA, and storage are quiescent.
                      */
                     if (!krnl_bridge_quiesce(&rt)) {
@@ -1601,20 +1598,6 @@ namespace syle::mach {
                     return SYLE_GUEST_POWERED_OFF;
                 }
                 if (completion == detail_rt::step_completion::publish) {
-                    if (pio_done.has_fwcfg_sel)
-                        rt.fw_cfg_selector = pio_done.fwcfg_sel;
-                    if (pio_done.has_fwcfg_cursor)
-                        rt.fw_cfg_cursor = pio_done.fwcfg_cursor;
-                    if (pio_done.has_fwcfg_dma_hi)
-                        rt.fw_cfg_dma_hi = pio_done.fwcfg_dma_hi;
-                    if (pio_done.has_ramfb) {
-                        rt.ramfb_addr = pio_done.ramfb_addr;
-                        rt.ramfb_width = pio_done.ramfb_width;
-                        rt.ramfb_height = pio_done.ramfb_height;
-                        rt.ramfb_stride = pio_done.ramfb_stride;
-                        rt.ramfb_active = true;
-                    }
-                    pio_done = {};
                     if (rt.ramfb_active && rt.display_bound) {
                         const uint64_t present_now = detail_rt::krnl_host_now_ns(nullptr);
                         if (rt.last_ramfb_present_ns == 0u || present_now < rt.last_ramfb_present_ns ||
@@ -1647,7 +1630,6 @@ namespace syle::mach {
                     }
                     continue;
                 }
-                pio_done = {};
                 log_text("FAIL vcpu=");
                 log_dec(chosen);
                 log_text(" raw=");
