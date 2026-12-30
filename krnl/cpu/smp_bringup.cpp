@@ -3,6 +3,9 @@
 #include "../../include/syle/boot.h"
 #include "../../include/syle/runtime_profile.h"
 
+#include <cstddef>
+#include <new>
+
 namespace krnl::cpu {
 
     namespace {
@@ -10,7 +13,7 @@ namespace krnl::cpu {
         constexpr uint32_t kMaxPoolHosts = 4u;
 
         constinit uint32_t g_boot_apic_ids[kMaxHostPcpus]{};
-        constinit ap_ref g_boot_ap_handles[HOST_AP_LIMIT]{};
+        alignas(ap_ref) constinit std::byte g_boot_ap_handles_storage[sizeof(ap_ref) * HOST_AP_LIMIT]{};
 
         bool start_host_smp(const syle_boot_info &boot, const topology &topo, const char *&err_out) noexcept {
             const auto &profile = boot.runtime;
@@ -54,7 +57,8 @@ namespace krnl::cpu {
             uint32_t ap_count = n - 1u;
             if (ap_count > HOST_AP_LIMIT)
                 ap_count = HOST_AP_LIMIT;
-            if (!prepare_workers(boot, topo, wake_mode::poll, ap_count, g_boot_ap_handles, dispatch_bsp_handler)) {
+            ap_ref *const boot_ap_handles = ::new (g_boot_ap_handles_storage) ap_ref[HOST_AP_LIMIT]{};
+            if (!prepare_workers(boot, topo, wake_mode::poll, ap_count, boot_ap_handles, dispatch_bsp_handler)) {
                 err_out = "HOST PARALLEL AP PREPARE FAILED";
                 return false;
             }
@@ -63,13 +67,13 @@ namespace krnl::cpu {
                 err_out = "HOST PARALLEL BSP APIC INIT FAILED";
                 return false;
             }
-            register_cores(1u, g_boot_apic_ids, g_boot_ap_handles, bsp_apic, n);
+            register_cores(1u, g_boot_apic_ids, boot_ap_handles, bsp_apic, n);
             for (uint32_t i = 0u; i < ap_count; ++i) {
-                if (start_ap(g_boot_ap_handles[i], bsp_apic) != ap_start_result::started) {
+                if (start_ap(boot_ap_handles[i], bsp_apic) != ap_start_result::started) {
                     err_out = "HOST PARALLEL AP START FAILED";
                     return false;
                 }
-                register_cores(i + 2u, g_boot_apic_ids, g_boot_ap_handles, bsp_apic, n);
+                register_cores(i + 2u, g_boot_apic_ids, boot_ap_handles, bsp_apic, n);
             }
             return true;
         }
