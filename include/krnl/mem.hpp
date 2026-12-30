@@ -95,6 +95,19 @@ namespace krnl::mem {
             uint64_t iova{};
             const uint64_t *pages{};
             size_t cnt{};
+            bool (*page_at)(const void *ctx, size_t idx, uint64_t &out_hpa) noexcept {};
+            const void *ctx{};
+
+            [[nodiscard]] bool resolve(size_t idx, uint64_t &out_hpa) const noexcept {
+                if (idx >= cnt)
+                    return false;
+                if (page_at)
+                    return page_at(ctx, idx, out_hpa);
+                if (!pages)
+                    return false;
+                out_hpa = pages[idx];
+                return true;
+            }
         };
 
         [[nodiscard]] bool supported(bdf dev) noexcept;

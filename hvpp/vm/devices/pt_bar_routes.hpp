@@ -32,11 +32,16 @@ namespace syle {
 
             explicit constexpr pt_bar_routes(bus &target) noexcept : _bus(target) {}
 
+            struct interval {
+                    uint64_t base{};
+                    uint64_t size{};
+            };
+
             struct binding {
                     pt_device *device{};
                     void *host{};
                     const dev_ops *ops{};
-                    uint64_t start{}, last{};
+                    interval bars[6]{};
                     bool withdrawn{};
             };
 
@@ -45,7 +50,6 @@ namespace syle {
             [[nodiscard]] uint64_t proposed_base(const pt_device &, unsigned, uint64_t, bool) noexcept;
             static constexpr uint64_t kBase = UINT64_C(0xe0000000), kLimit = UINT64_C(0xf0000000);
             bus &_bus;
-            uint64_t _next{kBase};
             binding _devices[16]{};
     };
 }  // namespace syle

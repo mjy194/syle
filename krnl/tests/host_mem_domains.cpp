@@ -72,47 +72,94 @@ int main() {
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 3 * page_size, 0, first));
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 3 * page_size, 0, last));
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 2u, 2 * page_size, 0, peer));
-    assert(first.pages == pages_a && last.pages == pages_a + 3 && peer.pages == pages_b);
+    assert(!first.pages && first.page_at && first.page_ctx == &a && first.page_handle != 0);
+    assert(!last.pages && last.page_at && last.page_ctx == &a && last.page_handle != 0);
+    assert(!peer.pages && peer.page_at && peer.page_ctx == &b && peer.page_handle != 0);
+    uint64_t hpa = 0;
+    assert(first.resolve_page(0, hpa) && hpa == pages_a[0]);
+    assert(last.resolve_page(0, hpa) && hpa == pages_a[3]);
+    assert(peer.resolve_page(0, hpa) && hpa == pages_b[0]);
     for (auto &page : ram) for (auto byte : page) assert(byte == std::byte{});
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 0u, first) == free_rc::locked);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 3u, first) == free_rc::locked);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 2u, first) == free_rc::locked);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, peer) == free_rc::locked);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, {0, page_size, first.pages}) == free_rc::locked);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, {0, first.size, first.pages + 1}) == free_rc::locked);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, {0, 6 * page_size, first.pages}) == free_rc::locked);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::ok && a.guest_pages_used == 6);
+    hv_phys_ext bad_size = first;
+    bad_size.size = page_size;
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, bad_size) == free_rc::locked);
+    hv_phys_ext bad_handle = first;
+    bad_handle.page_handle += 64u;
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, bad_handle) == free_rc::locked);
+    hv_phys_ext oversized = first;
+    oversized.size = 6 * page_size;
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, oversized) == free_rc::locked);
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::ok && a.guest_pages_used == 3);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::locked);
 
     // A partial allocation in a non-tail hole retains only its failed pages.
     allocations_left = 2;
     blocked = 2 * page_size;
-    assert(!ops.alloc(const_cast<mem_pool_table *>(&table), 1u, first.size, 0, failed) && !failed.pages);
-    assert(a.guest_page_span_count == 2 && a.guest_page_spans[0].rollback);
+    assert(!ops.alloc(const_cast<mem_pool_table *>(&table), 1u, first.size, 0, failed) && !failed.page_at);
+    assert(a.guest_grant_count == 2 && a.guest_pages_used == 4);
     assert(!pages_a[0] && pages_a[1] == blocked && pages_a[3] == 4 * page_size);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, {0, 2 * page_size, pages_a}) == free_rc::locked);
     assert(service.drain(&a) == -SYLE_HV_EQUARANTINED && service.drain(&b) == 0);
     assert(!ops.alloc(const_cast<mem_pool_table *>(&table), 1u, page_size, 0, failed));
     blocked = 0;
-    assert(krnl_retry_guest_pages(a) && a.guest_page_span_count == 1 && a.guest_pages_used == 6);
+    assert(krnl_retry_guest_pages(a) && a.guest_grant_count == 1 && a.guest_pages_used == 3);
 
     // The allocation that fails to map must itself be retained on failed release.
     allocations_left = count;
     bad_view = blocked = 3 * page_size;
     assert(!ops.alloc(const_cast<mem_pool_table *>(&table), 1u, first.size, 0, failed) && pages_a[2] == blocked);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, last) == free_rc::ok && a.guest_pages_used == 3);
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, last) == free_rc::ok && a.guest_pages_used == 1);
     bad_view = blocked = 0;
-    assert(service.drain(&a) == 0 && !a.guest_pages_used && !a.guest_page_span_count);
+    assert(service.drain(&a) == 0 && !a.guest_pages_used && !a.guest_grant_count);
     allocations_left = count;
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 6 * page_size, 0, first));
     blocked = page_size;
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::retry);
-    assert(krnl_retry_guest_pages(a) && pages_a[0] == blocked); // vmm::quota owns this retry.
+    assert(krnl_retry_guest_pages(a) && pages_a[0] == blocked && a.guest_pages_used == 1);  // vmm::quota owns this retry.
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 2u, peer) == free_rc::ok);
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 2u, 2 * page_size, 0, peer) && pages_b[0] == 2 * page_size);
     blocked = 0;
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::ok && page_used[1] && page_used[2]);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 2u, peer) == free_rc::ok);
+
+    // Middle grant quarantined on partial free: freed slots on both sides must be
+    // aggregated into a single large non-contiguous allocation, and full capacity
+    // must recover after retrying the quarantined grant.
+    allocations_left = count;
+    hv_phys_ext g0{}, g1{}, g2{}, spanned{}, full{};
+    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 2 * page_size, 0, g0));
+    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 2 * page_size, 0, g1));
+    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 2 * page_size, 0, g2));
+    uint64_t mid_pa = 0;
+    assert(g1.resolve_page(0, mid_pa) && mid_pa == pages_a[2]);
+    // Free g0 and g2 cleanly; quarantine g1's first page while freeing its second page.
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g0) == free_rc::ok);
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g2) == free_rc::ok);
+    blocked = mid_pa;
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g1) == free_rc::retry);
+    assert(a.guest_pages_used == 1 && pages_a[2] == mid_pa && !pages_a[3]);
+    // 5 free slots remain ({0, 1, 3, 4, 5}) split across quarantined slot 2.
+    allocations_left = count;
+    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 5 * page_size, 0, spanned));
+    assert(a.guest_pages_used == 6);
+    for (size_t i = 0; i < 5u; ++i) {
+        uint64_t resolved = 0;
+        assert(spanned.resolve_page(i, resolved) && resolved != 0 && resolved != mid_pa);
+    }
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, spanned) == free_rc::ok);
+    assert(a.guest_pages_used == 1);
+    blocked = 0;
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g1) == free_rc::ok);
+    assert(a.guest_pages_used == 0 && a.guest_grant_count == 0);
+    allocations_left = count;
+    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 6 * page_size, 0, full));
+    assert(a.guest_pages_used == 6);
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, full) == free_rc::ok);
+    assert(a.guest_pages_used == 0 && a.guest_grant_count == 0);
 
     // Saved callbacks must bind explicitly to their owning runtime.
     const auto ca = krnl_stage2_control_ops(a);
@@ -134,6 +181,24 @@ int main() {
     a.running = false;
     a.hwcpu_count = 0;
     assert(ca.release_tables(ca.ctx) && !a.ept.used);
+
+    // stage2_pages::release() partial failure must compact quarantined pages to the
+    // front and immediately reclaim freed slots for subsequent allocations.
+    allocations_left = count;
+    const uint64_t e0 = tb.allocate(tb.ctx, 4, 0);
+    const uint64_t e1 = tb.allocate(tb.ctx, 3, 0);
+    const uint64_t e2 = tb.allocate(tb.ctx, 2, 0);
+    assert(e0 && e1 && e2 && b.ept.used == 3);
+    blocked = e1;
+    assert(!cb.release_tables(cb.ctx));
+    assert(b.ept.used == 1 && b.ept.pages[0] == e1 && b.ept.pages[1] == 0 && b.ept.pages[2] == 0);
+    assert(tb.owns(tb.ctx, e1) && !tb.owns(tb.ctx, e0) && !tb.owns(tb.ctx, e2));
+    // Reallocate into the compacted slots immediately.
+    allocations_left = count;
+    const uint64_t e3 = tb.allocate(tb.ctx, 4, 0);
+    assert(e3 && b.ept.used == 2 && b.ept.pages[0] == e1 && b.ept.pages[1] == e3);
+    blocked = 0;
+    assert(cb.release_tables(cb.ctx) && b.ept.used == 0);
     for (bool live : page_used) assert(!live);
-    std::puts("Host RAM: two owners, exact spans, partial rollback, reuse and EPT controls PASS");
+    std::puts("Host RAM: two owners, non-contiguous cross-hole reuse, partial rollback, and EPT compaction PASS");
 }

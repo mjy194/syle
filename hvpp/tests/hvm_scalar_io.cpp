@@ -899,8 +899,56 @@ namespace {
         assert(next_owner.begin(left.device, &left, bar_ops));
         assert(next_owner.withdraw(left.device) && next_owner.finish(left.device, true));
         assert(next_owner.reset_if_empty() && b.bus_devs().try_close_all());
+
+        // Out-of-order withdrawal/finish of middle devices must release aligned GPA
+        // holes without unloading tail devices and allow refilling the full 256 MiB window.
+        {
+            syle::vmm hole_vm;
+            auto &routes = hole_vm.guest_bar_routes();
+            constexpr uint64_t k64M = UINT64_C(64) << 20;
+            constexpr uint64_t k32M = UINT64_C(32) << 20;
+            pt_host_fixture f0{hole_vm, 0x10}, f1{hole_vm, 0x20}, f2{hole_vm, 0x30}, f3{hole_vm, 0x40};
+            pt_host_fixture f4{hole_vm, 0x50}, f5{hole_vm, 0x60};
+            assert(routes.begin(f0.device, &f0, bar_ops) && routes.expose(f0.device, 0, 0x10000000, k64M, 0, false));
+            assert(routes.begin(f1.device, &f1, bar_ops) && routes.expose(f1.device, 0, 0x20000000, k64M, 0, false));
+            assert(routes.begin(f2.device, &f2, bar_ops) && routes.expose(f2.device, 0, 0x30000000, k64M, 0, false));
+            assert(routes.begin(f3.device, &f3, bar_ops) && routes.expose(f3.device, 0, 0x40000000, k64M, 0, false));
+            assert(f0.device.bars[0].guest_base == UINT64_C(0xe0000000));
+            assert(f1.device.bars[0].guest_base == UINT64_C(0xe4000000));
+            assert(f2.device.bars[0].guest_base == UINT64_C(0xe8000000));
+            assert(f3.device.bars[0].guest_base == UINT64_C(0xec000000));
+            // Full 256 MiB window is now saturated.
+            assert(routes.begin(f4.device, &f4, bar_ops));
+            assert(!routes.can_place(f4.device, 0, 4096, false));
+            // Withdrawing f1 without finish() must still keep [0xe4000000, 0xe8000000) reserved.
+            assert(routes.withdraw(f1.device));
+            assert(!routes.can_place(f4.device, 0, k64M, false));
+            assert(!routes.can_place(f4.device, 0, 4096, false));
+            // Finishing f1 immediately exposes its 64 MiB hole while f2 and f3 remain active at the tail.
+            assert(routes.finish(f1.device, false));
+            assert(routes.can_place(f4.device, 0, k32M, false));
+            assert(routes.expose(f4.device, 0, 0x50000000, k32M, 0, false));
+            assert(f4.device.bars[0].guest_base == UINT64_C(0xe4000000));
+            assert(routes.begin(f5.device, &f5, bar_ops));
+            assert(routes.expose(f5.device, 0, 0x60000000, k32M, 0, false));
+            assert(f5.device.bars[0].guest_base == UINT64_C(0xe6000000));
+            // Window is saturated again; also test unloading head device f0 out-of-order.
+            assert(routes.withdraw(f0.device) && routes.finish(f0.device, false));
+            assert(routes.begin(f1.device, &f1, bar_ops));
+            assert(routes.expose(f1.device, 0, 0x70000000, k64M, 0, false));
+            assert(f1.device.bars[0].guest_base == UINT64_C(0xe0000000));
+            // Verify MMIO routing on reused hole and untouched tail device.
+            assert(hole_vm.bus_devs().mmio(UINT64_C(0xe4000000), 4, false, data) && data == f4.read_value);
+            assert(hole_vm.bus_devs().mmio(UINT64_C(0xe6000000), 4, false, data) && data == f5.read_value);
+            assert(hole_vm.bus_devs().mmio(UINT64_C(0xec000000), 4, false, data) && data == f3.read_value);
+            assert(hole_vm.bus_devs().mmio(UINT64_C(0xe0000000), 4, false, data) && data == f1.read_value);
+            // Tear down all devices and verify empty reset.
+            for (auto *fx : {&f1, &f2, &f3, &f4, &f5})
+                assert(routes.withdraw(fx->device) && routes.finish(fx->device, false));
+            assert(routes.reset_if_empty() && hole_vm.bus_devs().try_close_all());
+        }
         std::puts(
-            "VM-owned BAR routes: normal grant/revoke, isolated routes and exclusive ownership through finish PASS");
+            "VM-owned BAR routes: normal grant/revoke, isolated routes, out-of-order hole reuse and exclusive ownership through finish PASS");
     }
 
     void ordinary_run_turns() {

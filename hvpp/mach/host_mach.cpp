@@ -26,6 +26,7 @@ namespace syle::mach {
         constinit mem_pool_table g_mem_pool_table{};
         constexpr uint64_t second_ram = UINT64_C(128) << 20;
         constinit uint64_t peer_pages[kMachineCount - 1][second_ram / 4096 + 2048]{};
+        static_assert(sizeof(peer_pages[0]) / sizeof(peer_pages[0][0]) <= kMaxGuestPages);
         static_assert(kMachineCount == ::vmm::sched::slots);
         constinit syle_runtime_profile profile{};
         constinit unsigned widths[kMachineCount]{};
@@ -509,7 +510,8 @@ namespace syle::mach {
                 }
                 const size_t fw_pages = fw_sz / 4096u;
                 for (size_t i = 0; i < fw_pages; ++i) {
-                    void *va = krnl::mem::view(rt.fw_grant.ext.pages[i]).get();
+                    uint64_t page_hpa = 0u;
+                    void *va = rt.fw_grant.ext.resolve_page(i, page_hpa) ? krnl::mem::view(page_hpa).get() : nullptr;
                     if (!va) {
                         (void)krnl_bridge_release_all(&rt);
                         return false;
@@ -535,7 +537,9 @@ namespace syle::mach {
                     }
                     const size_t vars_pages = vars_sz / 4096u;
                     for (size_t i = 0; i < vars_pages; ++i) {
-                        void *va = krnl::mem::view(rt.vars_grant.ext.pages[i]).get();
+                        uint64_t page_hpa = 0u;
+                        void *va = rt.vars_grant.ext.resolve_page(i, page_hpa) ? krnl::mem::view(page_hpa).get()
+                                                                               : nullptr;
                         if (!va) {
                             (void)krnl_bridge_release_all(&rt);
                             return false;

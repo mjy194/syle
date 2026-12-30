@@ -172,18 +172,26 @@ namespace syle::mach::detail_rt {
         domain *root{};
         uconf config{};
         bool assembled{};
-        struct guest_page_span {
-            size_t base{};
-            size_t pages{};
+        struct guest_grant_record {
+            uint64_t handle{};
+            size_t map_base{};
+            size_t live_pages{};
+            size_t orig_pages{};
+            bool in_use{};
             bool rollback{};
+            bool quarantined{};
         };
+        static constexpr size_t kGuestBitmapWords = (kMaxGuestPages + 63u) / 64u;
         // Keep the zero-filled page pool in .bss even when runtime fields have
         // nonzero defaults. In the 4 GiB profile this array alone exceeds the EFI file limit.
         uint64_t *guest_pages{};
         size_t page_capacity{};
-        guest_page_span guest_page_spans[::vmm::quota::kMaxGrants]{};
-        size_t guest_page_span_count{};
+        uint64_t guest_page_bitmap[kGuestBitmapWords]{};
+        uint32_t guest_slot_map[kMaxGuestPages]{};
+        guest_grant_record guest_grants[::vmm::quota::kMaxGrants]{};
+        size_t guest_grant_count{};
         size_t guest_pages_used{};
+        uint64_t guest_grant_gen{};
         static constexpr size_t kEntryCtxBytes = 256u;
         alignas(16) uint8_t entry_ctxs[kMaxRuntimeVcpus][kEntryCtxBytes]{};
         stage2_pages ept{};
