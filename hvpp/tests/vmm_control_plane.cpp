@@ -800,17 +800,24 @@ namespace {
         assert(coord.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h0), 0u) == 0);
 
         // 3. 多线程压力测试：主线程循环 CREATE/START/STOP/DESTROY，工作线程高频并发调用 group_register_service。
+        std::atomic<bool> worker_ready{false};
         std::atomic<bool> stop{false};
         std::atomic<unsigned> worker_ok{0u};
         std::thread worker([&] {
-            while (!stop.load(std::memory_order_acquire)) {
+            worker_ready.store(true, std::memory_order_release);
+            while (!stop.load(std::memory_order_acquire) ||
+                   worker_ok.load(std::memory_order_relaxed) == 0u) {
                 const void *id = nullptr;
                 if (coord.group_register_service(&kSvc, &s0_ctx, &id)) {
                     assert(id != nullptr);
                     worker_ok.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    std::this_thread::yield();
                 }
             }
         });
+        while (!worker_ready.load(std::memory_order_acquire))
+            std::this_thread::yield();
         auto call_retry_busy = [&](uint64_t op, uint64_t h, uint64_t arg) -> int64_t {
             for (;;) {
                 const int64_t rc = coord.group_call(op, h, arg);
@@ -826,6 +833,7 @@ namespace {
             assert(call_retry_busy(SYLE_GUEST_START, static_cast<uint64_t>(h), 0u) == 0);
             assert(call_retry_busy(SYLE_GUEST_STOP, static_cast<uint64_t>(h), 0u) == 0);
             assert(call_retry_busy(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0u) == 0);
+            std::this_thread::yield();
         }
         stop.store(true, std::memory_order_release);
         worker.join();

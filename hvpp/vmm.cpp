@@ -818,7 +818,8 @@ namespace vmm {
                 __asm__ volatile("pause" ::: "memory");
         }
         slot *target = _preparing_slot;
-        const bool ok = target && target->_preparing && target->register_service(service, context, hv_identity);
+        const bool ok = target && __atomic_load_n(&target->_preparing, __ATOMIC_ACQUIRE) &&
+                        target->register_service(service, context, hv_identity);
         __atomic_store_n(&_prepare_lock, false, __ATOMIC_RELEASE);
         return ok;
     }
