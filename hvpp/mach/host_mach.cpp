@@ -2069,22 +2069,6 @@ namespace syle::mach {
 }  // namespace syle::mach
 
 #ifdef SYLE_KERNEL
-extern "C" bool syle_mach_install(const struct syle_runtime_profile *profile) {
-    return profile && syle::mach::install(*profile);
-}
-
-extern "C" bool firmware_disk_bind(const void *p, size_t n) {
-    return syle::mach::bind_firmware_disk(p, n);
-}
-
-extern "C" bool firmware_display_bind(const struct syle_framebuffer *f) {
-    return syle::mach::bind_firmware_display(f);
-}
-
-extern "C" void firmware_early_storage(void) {
-    syle::mach::probe_early_storage();
-}
-
 extern "C" int firmware_power_menu_key(void) {
     krnl::dev::inp::key_evt evt{};
     if (!krnl::dev::inp::poll_key(evt) || evt.ext || evt.released)

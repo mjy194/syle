@@ -98,7 +98,7 @@ if(NOT SYLE_IOMMU_BDF EQUAL 65536)
     endif()
 endif()
 
-target_compile_definitions(syle_kernel PRIVATE
+target_compile_definitions(syle_krnl PRIVATE
     SYLE_PLATFORM_BLOCK_TRANSPORT=${block_transport}u
     SYLE_PLATFORM_BLOCK_VIEW=${block_view}u
     SYLE_PLATFORM_BLOCK_PERSIST=$<BOOL:${SYLE_BLOCK_PERSIST}>

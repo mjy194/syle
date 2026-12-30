@@ -1,5 +1,6 @@
-// Included by the kernel entry after the loader and memory types are visible.
-#include "second_disk.h"
+// Included by upper-layer boot composition (hvpp/mach/host_boot.cpp) and host tests
+// after the loader and memory types are visible.
+#include "../../include/syle/host_block.h"
 
 namespace {
     constexpr uint64_t disk_bytes = SYLE_BOOT_SECOND_DISK_BYTES;

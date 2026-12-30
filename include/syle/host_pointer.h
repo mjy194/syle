@@ -10,7 +10,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifndef SYLE_HOST_POINTER_SAMPLE_DEFINED
+#define SYLE_HOST_POINTER_SAMPLE_DEFINED
 struct host_pointer_sample { uint8_t buttons; int8_t dx,dy; };
+#endif
 bool host_pointer_present(void);
 bool host_pointer_read(struct host_pointer_sample *);
 #ifdef __cplusplus

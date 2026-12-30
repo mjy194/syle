@@ -2,7 +2,7 @@
 #include "../../include/krnl/dev.hpp"
 
 #ifndef SYLE_DIAG_STANDALONE_TEST
-#include "../../include/syle/host_log.h"
+#include "log_c.h"
 #endif
 
 namespace krnl::diag::ckpt {

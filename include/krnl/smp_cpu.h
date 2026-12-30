@@ -2,10 +2,20 @@
 #define SYLE_SMP_CPU_H
 #include <stdint.h>
 #include <stdbool.h>
-#include "../syle/host_cpu.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifndef HOST_AP_LIMIT
+#if defined(SYLE_HOST_CPU_COUNT)
+#if SYLE_HOST_CPU_COUNT < 2 || SYLE_HOST_CPU_COUNT > 128
+#error "SYLE_HOST_CPU_COUNT must include the BSP and 1 to 127 APs"
+#endif
+#define HOST_AP_LIMIT (SYLE_HOST_CPU_COUNT-1u)
+#else
+#define HOST_AP_LIMIT 127u
+#endif
+#endif
+volatile uint64_t *smp_cpu_vmx_fault_slot(void);
 /* BSP initializes valid=0 before startup and
  * reads fields only after acquire-loading valid. Fault handling never logs. */
 struct smp_cpu_fault {

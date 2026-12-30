@@ -1,7 +1,7 @@
 #include "internal.hpp"
 
 #include "../../include/krnl/mem.hpp"
-#include "../../include/syle/host_interrupt.h"
+#include "../arch/x86_64/exceptions.h"
 
 namespace krnl::cpu {
 

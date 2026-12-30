@@ -78,7 +78,7 @@ if find "$ROOT/krnl" \( -path "$ROOT/krnl/tests" -o -path "$ROOT/krnl/host-tests
 fi
 
 # 1. Public headers: standalone freestanding compile (-O1 and -O2) + zero C++ runtime + no forbidden symbols/macros.
-for hdr in cpu.hpp mem.hpp dev.hpp diag.hpp user.hpp; do
+for hdr in boot.hpp cpu.hpp mem.hpp dev.hpp diag.hpp user.hpp; do
     p="$ROOT/include/krnl/$hdr"
     if grep -Eq 'struct svc\b|::ref\(\)|acpi_rsdp|SYLE_WINDOWS_GUEST|SYLE_DOMAIN_PROBE|SYLE_NESTED_VMX|SYLE_UEFI_ROM_EMBEDDED' "$p"; then
         echo "FAIL: include/krnl/$hdr contains forbidden legacy/guest/ACPI identifier" >&2
@@ -128,7 +128,7 @@ while IFS= read -r p; do
     fi
 
     # 2a. -MM dependency closure: zero direct/transitive dependency on hv/, hvpp/, include/hv/, vmm/, efi/src/,
-    # krnl/vmm/, krnl/hv_host_*, or deprecated include/syle/host_{memory,context,debug,console,dma}.h.
+    # krnl/vmm/, krnl/hv_host_*, or any of the 11 deprecated include/syle/host_*.h headers.
     case "$tu" in
         *.cpp)
             raw_deps="$($CXX -std=c++20 -DSYLE_KERNEL -I"$ROOT/include" -MM "$p")"
@@ -138,9 +138,10 @@ while IFS= read -r p; do
             ;;
     esac
     deps="$(normalize_mm_deps "$raw_deps")"
-    if printf '%s\n' "$deps" | grep -Eq '^(hvpp/|hv/|include/hv/|vmm/|efi/src/|krnl/hv_host_|krnl/vmm/|include/syle/host_(memory|context|debug|console|dma)\.h$)'; then
+    FORBIDDEN_DEP_RE='^(hvpp/|hv/|include/hv/|vmm/|efi/src/|krnl/hv_host_|krnl/vmm/|include/syle/host_(memory|context|debug|console|dma|block|i8042|pointer|log|cpu|interrupt)\.h$)'
+    if printf '%s\n' "$deps" | grep -Eq "$FORBIDDEN_DEP_RE"; then
         echo "FAIL: $tu has forbidden direct/transitive dependency:" >&2
-        printf '%s\n' "$deps" | grep -E '^(hvpp/|hv/|include/hv/|vmm/|efi/src/|krnl/hv_host_|krnl/vmm/|include/syle/host_(memory|context|debug|console|dma)\.h$)' >&2
+        printf '%s\n' "$deps" | grep -E "$FORBIDDEN_DEP_RE" >&2
         exit 1
     fi
     if grep -Eq 'SYLE_WINDOWS_GUEST|SYLE_KERNEL_DEBUG_NESTED' "$p"; then
@@ -206,20 +207,14 @@ while IFS= read -r p; do
                 echo "FAIL: krnl/boot/main.cpp penetrates forbidden internal/hv header" >&2
                 exit 1
             fi
-            if grep -Eq 'SYLE_WINDOWS_GUEST|SYLE_DOMAIN_PROBE|SYLE_NESTED_VMX|SYLE_UEFI_ROM_EMBEDDED' "$p"; then
-                echo "FAIL: krnl/boot/main.cpp contains guest-OS or experiment macro" >&2
+            if grep -Eq 'SYLE_WINDOWS_GUEST|SYLE_DOMAIN_PROBE|SYLE_NESTED_VMX|SYLE_UEFI_ROM_EMBEDDED|SYLE_FIRMWARE_MANAGED|SYLE_FIRMWARE_PROBE|SYLE_FIRMWARE_DISK|SYLE_FIRMWARE_GRAPHICS|SYLE_MANAGED_GUEST|SYLE_EARLY_STORAGE_LOG|SIMPLE_GUEST_PROTOTYPE|LINUX_FIRST_EXIT_RECOVERY|LINUX_CR_RECOVERY|LINUX_PF_RECOVERY|NESTED_WT_PLATFORM_TEST|NESTED_UC_PLATFORM_TEST|CACHE_UC_TEST' "$p"; then
+                echo "FAIL: krnl/boot/main.cpp contains forbidden upper-layer profile, guest-OS, or retired experiment macro" >&2
                 exit 1
             fi
-            # Also verify firmware-managed compilation profile stays clean and decoupled.
-            fw_defs="-DSYLE_KERNEL -DSYLE_FIRMWARE_MANAGED -DSYLE_FIRMWARE_PROBE -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_GRAPHICS"
-            raw_fw_deps="$($CXX -std=c++20 $fw_defs -I"$ROOT/include" -MM "$p")"
-            fw_deps="$(normalize_mm_deps "$raw_fw_deps")"
-            if printf '%s\n' "$fw_deps" | grep -Eq '^(hvpp/|hv/|include/hv/|vmm/|krnl/hv_host_|krnl/vmm/|krnl/acpi/acpi\.hpp|krnl/devices/internal\.hpp|include/syle/hv\.h)$'; then
-                echo "FAIL: krnl/boot/main.cpp (firmware-managed) has forbidden dependency" >&2
+            if grep -Eq '\b(syle_mach_install|syle_platform_probe|firmware_early_storage|firmware_disk_bind|firmware_display_bind|firmware_probe_run|firmware_crash_log_bind|linux_recovery_pf_probe|linux_recovery_cr_probe|linux_recovery_first_exit|cache_registered_platform_type|cache_registered_platform|cache_uc_probe|simple_guest_bind|simple_guest_succeeded|linux_guest_startup_install)\b' "$p"; then
+                echo "FAIL: krnl/boot/main.cpp references forbidden bare upper-layer symbol" >&2
                 exit 1
             fi
-            $CXX $FS_CXX_FLAGS -O2 $fw_defs -I"$ROOT/include" -c "$p" -o "$TMP/main_fw_managed.o"
-            check_obj_clean "$TMP/main_fw_managed.o" "krnl/boot/main.cpp (-O2, firmware-managed)"
             ;;
         krnl/user/ring3.cpp)
             if printf '%s\n' "$deps" | grep -Eq '^include/syle/hv\.h$'; then
@@ -243,6 +238,85 @@ while IFS= read -r p; do
     esac
 done < "$TU_LIST"
 
+# 2e. Link-time undefined-symbol closure gate across ALL krnl/ production objects (C/C++ -O2 + ASM).
+# Verify zero upward references to hvpp, syle_mach_*, firmware_*, syle_platform_probe, linux_*,
+# simple_guest_*, cache_*, and allow only explicit linker-script symbols, console bridge, and the
+# single upward handoff entry point (krnl_boot_handoff).
+ASM_LIST="$TMP/krnl_prod_asm.list"
+find "$ROOT/krnl" \
+    \( -path "$ROOT/krnl/tests" -o -path "$ROOT/krnl/host-tests" \) -prune -o \
+    -name '*.S' -print | sort > "$ASM_LIST"
+while IFS= read -r s; do
+    rel="${s#"$ROOT/"}"
+    if [ "$rel" = "krnl/arch/x86_64/image.S" ]; then
+        continue
+    fi
+    safe_asm="$(printf '%s' "$rel" | tr '/.' '__')"
+    $CC -g -fno-pie -c "$s" -o "$TMP/${safe_asm}-O2.o"
+done < "$ASM_LIST"
+
+python3 - "$TMP" "$NM" <<'PYEOF'
+import glob, os, re, subprocess, sys
+
+tmp_dir = sys.argv[1]
+nm_bin = sys.argv[2]
+
+objs = sorted(glob.glob(os.path.join(tmp_dir, "krnl_*-O2.o")))
+if len(objs) < 30:
+    sys.stderr.write(f"FAIL: expected >=30 krnl production objects for nm -u closure, found {len(objs)}\n")
+    sys.exit(1)
+
+defined = set()
+undef_by_sym = {}
+for obj in objs:
+    name = os.path.basename(obj)
+    out_def = subprocess.check_output([nm_bin, "-g", "--defined-only", obj], text=True)
+    for line in out_def.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            defined.add(parts[2])
+    out_u = subprocess.check_output([nm_bin, "-u", obj], text=True)
+    for line in out_u.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            sym = parts[-1]
+            undef_by_sym.setdefault(sym, []).append(name)
+
+external_undef = sorted(s for s in undef_by_sym if s not in defined)
+
+forbidden_re = re.compile(
+    r"(hvpp|syle_mach_|firmware_|syle_platform_probe|linux_|simple_guest_|cache_)",
+    re.IGNORECASE,
+)
+allowlist = {
+    # Linker script section boundary symbols (krnl/arch/x86_64/link.ld)
+    "__kernel_start",
+    "__kernel_end",
+    "__text_end",
+    "__rodata_start",
+    "__rodata_end",
+    # PIC/GOT anchor emitted by default toolchain when not passing -fno-pie
+    "_GLOBAL_OFFSET_TABLE_",
+    # Early boot console binding provided by efi/src/console.c
+    "syle_boot_console_bind",
+    # Single explicit upward handoff entry point (include/krnl/boot.hpp)
+    "krnl_boot_handoff",
+}
+
+errors = []
+for sym in external_undef:
+    if forbidden_re.search(sym):
+        errors.append(f"forbidden upper-layer symbol '{sym}' referenced by {', '.join(undef_by_sym[sym])}")
+    elif sym not in allowlist:
+        errors.append(f"unexpected external symbol '{sym}' referenced by {', '.join(undef_by_sym[sym])}")
+
+if errors:
+    sys.stderr.write("FAIL: krnl production object nm -u closure gate failed:\n")
+    for err in errors:
+        sys.stderr.write(f"  - {err}\n")
+    sys.exit(1)
+PYEOF
+
 # 3. ASan + UBSan runtime unit tests for acpi, cpu, mem, diag, and dev.
 $CXX -std=c++20 -g -O1 -pthread -Wall -Wextra -Werror -UNDEBUG \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -257,4 +331,4 @@ $CXX -std=c++20 -g -O1 -pthread -Wall -Wextra -Werror -UNDEBUG \
     -o "$TMP/krnl_subsystems"
 "$TMP/krnl_subsystems"
 
-echo "PASS krnl_subsystems: 5 headers + $TU_COUNT/all krnl production TUs freestanding (-O1/-O2, -DSYLE_KERNEL), zero hv/hvpp/vmm/hv_host_* deps, acyclic deps, entry hygiene, runtime unit tests"
+echo "PASS krnl_subsystems: 6 headers + $TU_COUNT/all krnl production TUs freestanding (-O1/-O2, -DSYLE_KERNEL), zero hv/hvpp/vmm/hv_host_*/host_*.h deps, nm -u closure, acyclic deps, entry hygiene, runtime unit tests"

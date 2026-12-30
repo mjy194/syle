@@ -6,7 +6,19 @@
 #include "../../include/krnl/cpu.hpp"
 #include "../../include/krnl/ptr.hpp"
 #include "../../include/syle/boot.h"
-#include "../../include/syle/host_cpu.h"
+
+#ifndef HOST_AP_LIMIT
+#if defined(SYLE_HOST_CPU_COUNT)
+#if SYLE_HOST_CPU_COUNT < 2 || SYLE_HOST_CPU_COUNT > 128
+#error "SYLE_HOST_CPU_COUNT must include the BSP and 1 to 127 APs"
+#endif
+#define HOST_AP_LIMIT (SYLE_HOST_CPU_COUNT-1u)
+#else
+#define HOST_AP_LIMIT 127u
+#endif
+#endif
+
+extern "C" volatile uint64_t *smp_cpu_vmx_fault_slot(void);
 
 namespace krnl::cpu {
 

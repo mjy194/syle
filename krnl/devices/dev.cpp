@@ -3,9 +3,8 @@
 #include "../acpi/acpi.hpp"
 #include "../devices/platform_policy.h"
 
-#include "../../include/syle/host_block.h"
-#include "../../include/syle/host_i8042.h"
-#include "../../include/syle/host_pointer.h"
+#include "blk_internal.h"
+#include "input_internal.h"
 
 namespace krnl::dev {
 

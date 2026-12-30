@@ -4,7 +4,7 @@
 #include <initializer_list>
 #include "../../include/krnl/mem.hpp"
 #include "../../include/syle/boot.h"
-#include "../../krnl/boot/second_disk.inc"
+#include "../../hvpp/mach/second_disk.inc"
 #include "../../krnl/devices/mem_bridge.h"
 
 extern "C" int krnl_dev_free_page(uint64_t pa) {
