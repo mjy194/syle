@@ -4,6 +4,9 @@
 #include "../arch/x86_64/exceptions.h"
 #include "../sync/spinlock.hpp"
 
+#include <cstddef>
+#include <new>
+
 namespace krnl::cpu {
 
     namespace {
@@ -17,9 +20,13 @@ namespace krnl::cpu {
 
         struct core_slot final {
             uint32_t apic_id{};
-            ap_ref ap{};
-            worker_call async_call{};
+            ap_ref ap{0};  // Overwritten by register_cores() before _id > 0 is reachable; keeps g_cpu in .bss.
+            alignas(worker_call) std::byte async_call_storage[sizeof(worker_call)]{};
             uint8_t async_active{};
+
+            worker_call &async_call() noexcept {
+                return *__builtin_launder(reinterpret_cast<worker_call *>(async_call_storage));
+            }
         };
 
         struct tlb_shootdown_state final {
@@ -93,6 +100,8 @@ namespace krnl::cpu {
         for (uint32_t i = 0u; i < disc; ++i) {
             g_cpu.slots[i].apic_id = apic_ids[i];
             g_cpu.slots[i].ap = (i > 0u && i < total && ap_handles) ? ap_handles[i - 1u] : ap_ref{};
+            if (__atomic_load_n(&g_cpu.slots[i].async_active, __ATOMIC_ACQUIRE) == kAsyncIdle)
+                ::new (g_cpu.slots[i].async_call_storage) worker_call{};
             __atomic_store_n(&g_cpu.slots[i].async_active, kAsyncIdle, __ATOMIC_RELEASE);
         }
         __atomic_store_n(&g_cpu.discovered, disc, __ATOMIC_RELEASE);
@@ -286,13 +295,13 @@ namespace krnl::cpu {
         if (!__atomic_compare_exchange_n(&slot.async_active, &expected, kAsyncSubmitting, false,
                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return call_sts::busy;
-        if (!slot.async_call.reserve(slot.ap, fn, arg, tok)) {
+        if (!slot.async_call().reserve(slot.ap, fn, arg, tok)) {
             __atomic_store_n(&slot.async_active, kAsyncIdle, __ATOMIC_RELEASE);
             return call_sts::busy;
         }
         if (prep)
             prep(prep_arg);
-        slot.async_call.submit();
+        slot.async_call().submit();
         __atomic_store_n(&slot.async_active, kAsyncActive, __ATOMIC_RELEASE);
         return call_sts::ok;
     }
@@ -310,11 +319,11 @@ namespace krnl::cpu {
                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return call_sts::invalid;
         const uint32_t budget = spins ? spins : 50000000u;
-        if (!slot.async_call.join(budget, res)) {
+        if (!slot.async_call().join(budget, res)) {
             __atomic_store_n(&slot.async_active, kAsyncIdle, __ATOMIC_RELEASE);
             return call_sts::timeout;
         }
-        slot.async_call.release();
+        slot.async_call().release();
         __atomic_store_n(&slot.async_active, kAsyncIdle, __ATOMIC_RELEASE);
         return call_sts::ok;
     }

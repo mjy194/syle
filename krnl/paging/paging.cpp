@@ -15,7 +15,11 @@ extern "C" bool krnl_cpu_tlb_shootdown(uint64_t va, size_t pages) noexcept __att
 #define ADDR UINT64_C(0x000ffffffffff000)
 
 static uint64_t root;
+#ifdef PAGING_HOST_TEST
 static uint64_t mmio_va_next = MMIO_VA_BASE;
+#else
+static uint64_t mmio_va_next;
+#endif
 static uint64_t fb_virt_base;
 static int paging_ready;
 static int ap_start_attempted;
@@ -223,6 +227,8 @@ static void *map_mmio_flags(uint64_t physical, size_t size, uint64_t cache_flags
         if (pa_end <= LOW_LIMIT) {
             va_base = pa_base;
         } else {
+            if (!mmio_va_next)
+                mmio_va_next = MMIO_VA_BASE;
             va_base = mmio_va_next;
             if (va_base > UINT64_MAX - span)
                 return nullptr;

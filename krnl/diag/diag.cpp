@@ -25,6 +25,7 @@ namespace krnl::diag {
     namespace {
 
         constexpr size_t kRingCap = 262144u - 16u;
+        constexpr unsigned kDefaultSerialPollBudget = 10000u;
 
         struct boot_fb_ops final {
             void (*putc)(char c){};
@@ -42,7 +43,7 @@ namespace krnl::diag {
             log::hooks bound{};
             boot_fb_ops boot_fb{};
             bool uart_present{};
-            unsigned serial_poll_budget{10000u};
+            unsigned serial_poll_budget{};
         };
 
         constinit ring_state g_ring{};
@@ -134,7 +135,8 @@ namespace krnl::diag {
 #if defined(SYLE_KERNEL) || defined(SYLE_DIAG_HOST_TEST)
             if (!g_ring.uart_present)
                 return;
-            for (unsigned i = 0u; i < g_ring.serial_poll_budget; ++i) {
+            const unsigned budget = g_ring.serial_poll_budget ? g_ring.serial_poll_budget : kDefaultSerialPollBudget;
+            for (unsigned i = 0u; i < budget; ++i) {
                 if ((port_in8(0x3fdu) & 0x20u) != 0u) {
                     port_out8(0x3f8u, static_cast<uint8_t>(c));
                     return;
