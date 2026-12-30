@@ -235,8 +235,8 @@ with open(cmake_path, "r", encoding="utf-8") as fh:
                 sys.exit(1)
             vm_tus.append(rel)
 
-if len(vm_tus) != 18:
-    sys.stderr.write(f"FAIL: expected 18 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
+if len(vm_tus) != 19:
+    sys.stderr.write(f"FAIL: expected 19 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
     sys.exit(1)
 
 hv_dir = os.path.join(root, "hvpp", "hv")
@@ -382,6 +382,7 @@ hvpp/vm/devices/virtio_blk/transport.h
 "
 VM_FROZEN_CXX_HEADERS="
 hvpp/vm/vm.hpp
+hvpp/vm/pc_board.hpp
 hvpp/vm/vm_host_ops.hpp
 hvpp/vm/vm_profile.hpp
 hvpp/vm/vcpu/vcpu.hpp
@@ -529,4 +530,4 @@ while IFS= read -r s; do
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
 done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 18 VM TUs + 20 frozen VM headers + forward-compile + freestanding O1/O2): PASS"
+echo "arch_closure (self-contained hv + 19 VM TUs + 21 frozen VM headers + forward-compile + freestanding O1/O2): PASS"

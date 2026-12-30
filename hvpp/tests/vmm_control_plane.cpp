@@ -42,6 +42,13 @@ namespace {
     static_assert(!has_mgr_raw_mem<vmm::mgr::slot>, "vmm::mgr::slot 不得直接暴露 mem()");
     static_assert(!has_mgr_raw_dev<vmm::mgr::slot>, "vmm::mgr::slot 不得直接暴露 dev()");
 
+    template <class T>
+    concept has_cfg_vcpus = requires(T &c) { c.vcpus; };
+    template <class T>
+    concept has_cfg_nested = requires(T &c) { c.nested; };
+    static_assert(!has_cfg_vcpus<vmm::assembly_cfg>, "assembly_cfg 不得保留未兑现的 vcpus 字段");
+    static_assert(!has_cfg_nested<vmm::assembly_cfg>, "assembly_cfg 不得保留未兑现的 nested 字段");
+
     // ---------------- 1. vmm::sched 测试 ----------------
     void test_sched() {
         using vmm::sched;
@@ -173,10 +180,17 @@ namespace {
         assert(q.window_allows(ep2, 0x40000u, g1.ext.hpa, 4096u, 1u, 6u));
         assert(!q.window_allows(ep2, 0x40000u, g1.ext.hpa, 4096u, 2u, 6u));
 
-        // 仍有授权窗口引用时拒绝释放 grant。
+        // 仍有授权窗口引用时拒绝释放 grant；跨 VM 共享接收方窗口活跃时 revoke_window 必须 fail-closed 拒绝。
         assert(!q.try_free(1u, g1));
+        assert(!q.revoke_window(1u, g1, 0x20000u));
+        assert(q.window_allows(ep1, 0x20000u, g1.ext.hpa, 4096u, 3u, 6u));
         q.close_space(ep2);
         assert(!q.try_free(1u, g1));  // 属主窗口仍在
+        assert(!q.revoke_window(1u, g1, 0x21000u));  // GPA 不匹配拒绝
+        assert(!q.revoke_window(2u, g1, 0x20000u));  // 非属主拒绝
+        assert(q.revoke_window(1u, g1, 0x20000u));   // 跨 VM 共享已清除，单窗口撤销成功
+        assert(!q.revoke_window(1u, g1, 0x20000u));  // 不可重复撤销
+        assert(!q.window_allows(ep1, 0x20000u, g1.ext.hpa, 4096u, 3u, 6u));
         q.close_space(ep1);
 
         // 销毁隔离账本：retry -> quarantine_pending（仍占用配额）-> reap 释放后恢复配额。
@@ -633,12 +647,17 @@ namespace {
         assert(dm.reg(&dev, 1));
 
         struct stub_mmu {
+            vmm::quota *policy_mm{};
+            uint64_t policy_epoch{};
             unsigned maps{}, unmaps{}, pubs{}, syncs{}, closes{};
-            bool closed{}, published{}, failed{};
+            bool fail_pub{}, closed{}, published{}, failed{};
         } mmu{};
         constexpr syle::hv_mmu_ops mmu_ops{
-            [](void *raw, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
-                ++static_cast<stub_mmu *>(raw)->maps;
+            [](void *raw, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype, bool) noexcept {
+                auto &m = *static_cast<stub_mmu *>(raw);
+                if (m.policy_mm && !m.policy_mm->window_allows(m.policy_epoch, gpa, hpa, sz, perm, mtype))
+                    return syle::hv_mmu_rc::denied;
+                ++m.maps;
                 return syle::hv_mmu_rc::ok;
             },
             [](void *raw, uint64_t, uint64_t) noexcept {
@@ -665,6 +684,8 @@ namespace {
             [](void *raw) noexcept {
                 auto &m = *static_cast<stub_mmu *>(raw);
                 ++m.pubs;
+                if (m.fail_pub)
+                    return false;
                 m.published = true;
                 return true;
             },
@@ -688,20 +709,63 @@ namespace {
                 return UINT64_C(0x200000);
             },
         };
+
+        struct phys_copy_log {
+            unsigned calls{};
+            unsigned fail_on_call{};
+            uint64_t last_hpa{};
+            uint8_t first_bytes[4]{};
+        } copy_log{};
+        auto fake_phys_write = [](void *raw, uint64_t hpa, const void *src, size_t len) noexcept -> bool {
+            auto &log = *static_cast<phys_copy_log *>(raw);
+            ++log.calls;
+            if (log.fail_on_call && log.calls == log.fail_on_call)
+                return false;
+            if (!src || len != 4096u)
+                return false;
+            log.last_hpa = hpa;
+            if (log.calls <= 4u)
+                log.first_bytes[log.calls - 1u] = static_cast<const uint8_t *>(src)[0];
+            return true;
+        };
+
+        struct busy_vdev {
+            bool allow_close{};
+            unsigned close_calls{};
+        } vdev{};
+        constexpr syle::dev_ops kBusyDevOps{
+            .try_close = [](void *raw) noexcept -> bool {
+                auto &d = *static_cast<busy_vdev *>(raw);
+                ++d.close_calls;
+                return d.allow_close;
+            },
+        };
+
+        // 1. 绑定真实 quota::policy(vm_id) 空间策略，验证低/高 RAM + ROM + NVRAM 全链路装配、镜像拷贝与拆卸守卫。
+        assert(static_cast<bool>(mm.policy(7u)));
+        mmu.policy_mm = &mm;
+        mmu.policy_epoch = mm.open_space(7u);
+        assert(mmu.policy_epoch != 0u);
         syle::vm guest{};
         syle::domain::slat_view stage2(syle::hv_mmu(&mmu, &mmu_ops));
         int tag = 1;
         assert(guest.bind_memory(stage2, &tag));
 
-        static const uint8_t fake_fw[4096]{};
+        uint8_t fake_fw[4096]{};
+        uint8_t fake_vars[4096]{};
+        fake_fw[0] = 0xa5u;
+        fake_vars[0] = 0x5au;
         const uint16_t bdfs[1]{0x0100u};
         vmm::assembly_cfg cfg{};
-        cfg.vcpus = 2;
         cfg.ram_sz = UINT64_C(0x300000);
         cfg.mmio_base = UINT64_C(0x200000);
         cfg.mmio_sz = UINT64_C(0x100000);
         cfg.fw_img = fake_fw;
         cfg.fw_sz = sizeof(fake_fw);
+        cfg.vars_img = fake_vars;
+        cfg.vars_sz = sizeof(fake_vars);
+        cfg.phys_write = fake_phys_write;
+        cfg.phys_write_ctx = &copy_log;
         cfg.pci_pt = true;
         cfg.pt_bdfs = bdfs;
         cfg.pt_count = 1;
@@ -710,18 +774,67 @@ namespace {
         assert(vmm::vm_assembly::assemble(cfg, mm, dm, guest, 7u, rec));
         assert(!rec.empty() && rec.low_ram_sz == UINT64_C(0x200000) && rec.high_ram_base == UINT64_C(0x300000));
         assert(rec.high_ram_sz == UINT64_C(0x100000) && rec.fw_gpa == UINT64_C(0xfffff000));
-        assert(rec.pt_assigned_count() == 1u && mm.active_count(7u) == 3u && dm.assigned_count(7u) == 1u);
+        assert(rec.vars_gpa == UINT64_C(0xffffe000) && rec.vars_sz == sizeof(fake_vars));
+        assert(copy_log.calls == 2u && copy_log.first_bytes[0] == 0xa5u && copy_log.first_bytes[1] == 0x5au);
+        assert(rec.pt_assigned_count() == 1u && mm.active_count(7u) == 4u && dm.assigned_count(7u) == 1u);
         assert(vmm::vm_assembly::reset(guest) && mmu.syncs >= 1u);
+        // 板级固件桩与 ROM 只读写忽略均已就位。
+        uint64_t io_val = 0x1234u;
+        assert(guest.devs().mmio(rec.fw_gpa, 4u, true, io_val));
 
-        // DMA-before-release：直通设备吊销失败时不得关闭 Stage-2 或释放物理内存。
+        // 虚拟设备关闭失败时，try_teardown() 必须阻断 Stage-2 关闭与物理内存释放。
+        assert(guest.devs().register_device(&vdev, &kBusyDevOps));
         dev_b.revoke_mode = vmm::free_rc::retry;
         assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(!rec.empty() && dm.has_retained(7u) && !mmu.closed && mem_b.free_calls == 0u);
+        assert(!rec.empty() && vdev.close_calls == 1u && !mmu.closed && mmu.closes == 0u && mem_b.free_calls == 0u);
+        assert(mm.active_count(7u) == 4u);
 
+        // 允许虚拟设备关闭后，直通设备仍处于重试态时依旧阻断 Stage-2 关闭与物理内存释放。
+        vdev.allow_close = true;
+        assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
+        assert(!rec.empty() && dm.has_retained(7u) && !mmu.closed && mmu.closes == 0u && mem_b.free_calls == 0u);
+
+        // 直通设备回收后，重试关闭 Stage-2、撤销窗口并释放全部 4 段物理内存。
         dev_b.revoke_mode = vmm::free_rc::ok;
         assert(vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(rec.empty() && mmu.closed && mem_b.free_calls == 3u && mm.active_count(7u) == 0u);
+        assert(rec.empty() && mmu.closed && mem_b.free_calls == 4u && mm.active_count(7u) == 0u && !mm.has_retained(7u));
         assert(guest.unbind_memory());
+        mm.close_space(mmu.policy_epoch);
+
+        // 2. 受 quota::policy 保护域的装配中途失败局部回滚：
+        //    镜像拷贝失败与 Stage-2 pub() 失败均须完整 unmap -> revoke_window -> try_free 并归零计数。
+        stub_mmu mmu2{};
+        mmu2.policy_mm = &mm;
+        mmu2.policy_epoch = mm.open_space(8u);
+        assert(mmu2.policy_epoch != 0u);
+        syle::vm guest2{};
+        syle::domain::slat_view stage2_2(syle::hv_mmu(&mmu2, &mmu_ops));
+        int tag2 = 2;
+        assert(guest2.bind_memory(stage2_2, &tag2));
+
+        // 2a. NVRAM 镜像拷贝阶段失败（第 2 次 phys_write 失败），低/高 RAM 与 ROM 已授权并映射。
+        copy_log = {};
+        copy_log.fail_on_call = 2u;
+        vmm::assembly_receipt rec2{};
+        assert(!vmm::vm_assembly::assemble(cfg, mm, dm, guest2, 8u, rec2));
+        assert(rec2.empty() && mm.active_count(8u) == 0u && !mm.has_retained(8u));
+        assert(dm.assigned_count(8u) == 0u && !dm.has_retained(8u));
+
+        // 2b. Stage-2 pub() 阶段失败（全部 4 段、直通设备与固件桩均已注册）。
+        copy_log = {};
+        mmu2.fail_pub = true;
+        assert(!vmm::vm_assembly::assemble(cfg, mm, dm, guest2, 8u, rec2));
+        assert(rec2.empty() && mm.active_count(8u) == 0u && !mm.has_retained(8u));
+        assert(dm.assigned_count(8u) == 0u && !dm.has_retained(8u));
+
+        // 回滚后窗口与总线路由无残留，同 vm_id 可立即再次成功装配并干净拆卸。
+        mmu2.fail_pub = false;
+        assert(vmm::vm_assembly::assemble(cfg, mm, dm, guest2, 8u, rec2));
+        assert(!rec2.empty() && mm.active_count(8u) == 4u);
+        assert(vmm::vm_assembly::try_teardown(mm, dm, guest2, rec2));
+        assert(rec2.empty() && mmu2.closed && mm.active_count(8u) == 0u && !mm.has_retained(8u));
+        assert(guest2.unbind_memory());
+        mm.close_space(mmu2.policy_epoch);
     }
 
     void test_group_register_service_concurrency() {

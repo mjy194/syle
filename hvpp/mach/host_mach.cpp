@@ -288,30 +288,24 @@ namespace syle::mach {
 
             /* Phase 3: close virtual bus devices, unmap Guest RAM, destroy slat, then free RAM grants. */
             bool ok = true;
-            if (rt.uart_registered || rt.fw_stubs_registered || rt.pc_fw_registered || rt.fw_cfg_registered ||
-                rt.virtio_disk_registered || rt.pci_cfg_registered || rt.display_mmio_registered) {
-                // Retire the firmware's own PIO/MMIO receipts before the bus drops
-                // its routes. Otherwise reset() refuses and the next CREATE fails.
-                if (rt.pc_fw_registered)
-                    rt.pc_fw.unregister_from(rt.manager->bus_devs());
-                if (rt.manager->bus_devs().try_close_all()) {
-                    rt.uart_registered = false;
-                    rt.fw_stubs_registered = false;
-                    rt.pc_fw_registered = false;
-                    rt.pc_fw.reset();
-                    rt.fw_cfg_registered = false;
-                    rt.fw_cfg_selector = 0u;
-                    rt.fw_cfg_cursor = 0u;
-                    rt.fw_cfg_dma_hi = 0u;
-                    rt.virtio_disk_registered = false;
-                    rt.virtio_pio_mapped = false;
-                    rt.virtio_pio_base = 0xc000u;
-                    rt.pci_cfg_registered = false;
-                    rt.display_mmio_registered = false;
-                } else {
-                    ok = false;
-                }
-            }
+            auto clear_host_dev_flags = [&]() noexcept {
+                rt.uart_registered = false;
+                rt.pc_fw_registered = false;
+                rt.pc_fw.reset();
+                rt.fw_cfg_registered = false;
+                rt.fw_cfg_selector = 0u;
+                rt.fw_cfg_cursor = 0u;
+                rt.fw_cfg_dma_hi = 0u;
+                rt.virtio_disk_registered = false;
+                rt.virtio_pio_mapped = false;
+                rt.virtio_pio_base = 0xc000u;
+                rt.pci_cfg_registered = false;
+                rt.display_mmio_registered = false;
+            };
+            // Retire the firmware's own PIO/MMIO receipts before the bus drops
+            // its routes. Otherwise reset() refuses and the next CREATE fails.
+            if (rt.pc_fw_registered)
+                rt.pc_fw.unregister_from(rt.manager->bus_devs());
             rt.uart_staged = {};
             rt.uart_stage_active = false;
             rt.pci_cfg_addr_staged = 0u;
@@ -334,52 +328,34 @@ namespace syle::mach {
             if (!host_block_close(&rt.boot_store))
                 ok = false;
 
-            bool mem_closed = true;
-            if (auto *mem = rt.manager->memory()) {
-                if (mem->failed()) {
-                    if (mem->try_close()) {
-                        rt.vars_mapped = false;
-                        rt.fw_mapped = false;
-                        rt.high_mapped = false;
-                        rt.low_mapped = false;
+            const bool had_host_devs = rt.uart_registered || rt.pc_fw_registered || rt.fw_cfg_registered ||
+                                       rt.virtio_disk_registered || rt.pci_cfg_registered ||
+                                       rt.display_mmio_registered;
+            if (!rt.assembly.empty()) {
+                if (!rt.manager->try_teardown(rt.assembly))
+                    ok = false;
+                if (rt.assembly.empty() || !rt.assembly.close_devs_on_teardown)
+                    clear_host_dev_flags();
+            } else {
+                bool devs_closed = true;
+                if (had_host_devs) {
+                    if (rt.manager->bus_devs().try_close_all()) {
+                        clear_host_dev_flags();
                     } else {
+                        devs_closed = false;
                         ok = false;
-                        mem_closed = false;
                     }
-                } else {
-                    if (rt.vars_mapped) {
-                        if (mem->unmap(rt.vars_gpa))
-                            rt.vars_mapped = false;
-                        else
+                }
+                if (devs_closed) {
+                    if (auto *mem = rt.manager->memory()) {
+                        if (!mem->closed() && !mem->try_close())
                             ok = false;
                     }
-                    if (rt.fw_mapped) {
-                        if (mem->unmap(rt.fw_gpa))
-                            rt.fw_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (rt.high_mapped) {
-                        if (mem->unmap(UINT64_C(0x100000000)))
-                            rt.high_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (rt.low_mapped) {
-                        if (mem->unmap(0u))
-                            rt.low_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (!rt.vars_mapped && !rt.fw_mapped && !rt.high_mapped && !rt.low_mapped &&
-                        !mem->closed()) {
-                        if (!mem->try_close())
-                            ok = false;
-                    }
-                    mem_closed = mem->closed();
                 }
             }
-            if (mem_closed && !rt.vars_mapped && !rt.fw_mapped && !rt.high_mapped && !rt.low_mapped) {
+
+            const bool mem_closed = !rt.manager->memory() || rt.manager->memory()->closed();
+            if (mem_closed) {
                 bool detached = true;
                 if (rt.manager->memory()) {
                     detached = rt.manager->detach_memory(&rt);
@@ -397,19 +373,10 @@ namespace syle::mach {
                     }
                 }
             }
-            if (!rt.slat_held && !rt.slat_ready) {
-                if (!rt.vars_mapped && rt.vars_grant.id != 0)
-                    (void)rt.manager->try_free_mem(rt.vars_grant);
-                if (!rt.fw_mapped && rt.fw_grant.id != 0)
-                    (void)rt.manager->try_free_mem(rt.fw_grant);
-                if (!rt.high_mapped && rt.high_grant.id != 0)
-                    (void)rt.manager->try_free_mem(rt.high_grant);
-                if (!rt.low_mapped && rt.low_grant.id != 0)
-                    (void)rt.manager->try_free_mem(rt.low_grant);
-                /* Always reap & verify per-VM quarantined RAM grants on single-VM REAP/DESTROY retry. */
-                if (!rt.manager->reap_mem() || rt.manager->has_retained_mem() || rt.vars_grant.id != 0 ||
-                    rt.fw_grant.id != 0 || rt.high_grant.id != 0 || rt.low_grant.id != 0)
-                    ok = false;
+            if (rt.slat_held || rt.slat_ready) {
+                ok = false;
+            } else if (!rt.manager->reap_mem() || rt.manager->has_retained_mem() || !rt.assembly.empty()) {
+                ok = false;
             }
 #ifdef SYLE_NESTED_VMX
             if (!detail_rt::krnl_nested_release_all_l2_vmcs(rt))
@@ -437,8 +404,6 @@ namespace syle::mach {
                     log_hex((!rt.virtio_disk_registered && !rt.pc_fw_registered) ? 1u : 0u);
                     rt.pages_baseline_valid = false;
                 }
-                rt.vars_gpa = 0;
-                rt.fw_gpa = 0;
                 rt.nested_mode = false;
                 rt.running = false;
                 for (uint32_t i = 0u; i < ::vmm::admit::kMaxGuestSlots; ++i)
@@ -467,100 +432,36 @@ namespace syle::mach {
             if (!mem || !rt.root || rt.manager->owner_domain() != rt.root)
                 return false;
 
-            const uint64_t low_bytes = (bytes > detail_rt::kLowRamLimitBytes) ? detail_rt::kLowRamLimitBytes : bytes;
-            const uint64_t high_bytes =
-                (bytes > detail_rt::kLowRamLimitBytes) ? (bytes - detail_rt::kLowRamLimitBytes) : 0u;
-
-            if (!rt.manager->alloc_mem(low_bytes, 0u, rt.low_grant))
-                return false;
-            if (!rt.manager->authorize_mem(rt.low_grant, 0u, vm_assembly::kPermRwx, vm_assembly::kMemTypeWb) ||
-                !mem->map_ram(0u, rt.low_grant.ext, vm_assembly::kPermRwx, vm_assembly::kMemTypeWb, true)) {
-                if (mem->failed())
-                    rt.low_mapped = true;
-                (void)krnl_bridge_release_all(&rt);
-                return false;
-            }
-            rt.low_mapped = true;
-
-            if (high_bytes > 0u) {
-                if (!rt.manager->alloc_mem(high_bytes, 0u, rt.high_grant)) {
-                    (void)krnl_bridge_release_all(&rt);
+            assembly_cfg cfg{};
+            cfg.ram_sz = bytes;
+            cfg.mmio_base = detail_rt::kLowRamLimitBytes;
+            cfg.mmio_sz = pc_board::kTop4GiB - detail_rt::kLowRamLimitBytes;
+            cfg.phys_write = [](void *, uint64_t hpa, const void *src, size_t len) noexcept -> bool {
+                void *va = krnl::mem::view(hpa).get();
+                if (!va)
                     return false;
-                }
-                if (!rt.manager->authorize_mem(rt.high_grant, UINT64_C(0x100000000), vm_assembly::kPermRwx,
-                                               vm_assembly::kMemTypeWb) ||
-                    !mem->map_ram(UINT64_C(0x100000000), rt.high_grant.ext, vm_assembly::kPermRwx,
-                                  vm_assembly::kMemTypeWb, true)) {
-                    if (mem->failed())
-                        rt.high_mapped = true;
-                    (void)krnl_bridge_release_all(&rt);
-                    return false;
-                }
-                rt.high_mapped = true;
-            }
-
+                detail_rt::copy_bytes(va, src, len);
+                return true;
+            };
 #ifdef SYLE_UEFI_ROM_EMBEDDED
             const size_t fw_sz = static_cast<size_t>(firmware_probe_end - firmware_probe_start);
-            if (fw_sz > 0 && (fw_sz & 4095u) == 0 && fw_sz <= UINT64_C(0x100000000)) {
-                const uint64_t fw_gpa = UINT64_C(0x100000000) - static_cast<uint64_t>(fw_sz);
-                if (!rt.manager->alloc_mem(static_cast<uint64_t>(fw_sz), 0u, rt.fw_grant)) {
-                    (void)krnl_bridge_release_all(&rt);
-                    return false;
-                }
-                const size_t fw_pages = fw_sz / 4096u;
-                for (size_t i = 0; i < fw_pages; ++i) {
-                    void *va = krnl::mem::view(rt.fw_grant.ext.pages[i]).get();
-                    if (!va) {
-                        (void)krnl_bridge_release_all(&rt);
-                        return false;
-                    }
-                    detail_rt::copy_bytes(va, firmware_probe_start + i * 4096u, 4096u);
-                }
-                if (!rt.manager->authorize_mem(rt.fw_grant, fw_gpa, vm_assembly::kPermRx, vm_assembly::kMemTypeWb) ||
-                    !mem->map_ram(fw_gpa, rt.fw_grant.ext, vm_assembly::kPermRx, vm_assembly::kMemTypeWb, false)) {
-                    if (mem->failed())
-                        rt.fw_mapped = true;
-                    (void)krnl_bridge_release_all(&rt);
-                    return false;
-                }
-                rt.fw_gpa = fw_gpa;
-                rt.fw_mapped = true;
-
+            if (fw_sz > 0 && (fw_sz & (pc_board::kPageSize - 1u)) == 0 && fw_sz <= pc_board::kTop4GiB) {
+                cfg.fw_img = firmware_probe_start;
+                cfg.fw_sz = fw_sz;
                 const size_t vars_sz = static_cast<size_t>(firmware_vars_end - firmware_vars_start);
-                if (vars_sz > 0 && (vars_sz & 4095u) == 0 && vars_sz <= fw_gpa) {
-                    const uint64_t vars_gpa = fw_gpa - static_cast<uint64_t>(vars_sz);
-                    if (!rt.manager->alloc_mem(static_cast<uint64_t>(vars_sz), 0u, rt.vars_grant)) {
-                        (void)krnl_bridge_release_all(&rt);
-                        return false;
-                    }
-                    const size_t vars_pages = vars_sz / 4096u;
-                    for (size_t i = 0; i < vars_pages; ++i) {
-                        void *va = krnl::mem::view(rt.vars_grant.ext.pages[i]).get();
-                        if (!va) {
-                            (void)krnl_bridge_release_all(&rt);
-                            return false;
-                        }
-                        detail_rt::copy_bytes(va, firmware_vars_start + i * 4096u, 4096u);
-                    }
-                    if (!rt.manager->authorize_mem(rt.vars_grant, vars_gpa, vm_assembly::kPermRwx,
-                                                   vm_assembly::kMemTypeWb) ||
-                        !mem->map_ram(vars_gpa, rt.vars_grant.ext, vm_assembly::kPermRwx, vm_assembly::kMemTypeWb,
-                                      false)) {
-                        if (mem->failed())
-                            rt.vars_mapped = true;
-                        (void)krnl_bridge_release_all(&rt);
-                        return false;
-                    }
-                    rt.vars_gpa = vars_gpa;
-                    rt.vars_mapped = true;
+                if (vars_sz > 0 && (vars_sz & (pc_board::kPageSize - 1u)) == 0 &&
+                    vars_sz <= pc_board::kTop4GiB - static_cast<uint64_t>(fw_sz)) {
+                    cfg.vars_img = firmware_vars_start;
+                    cfg.vars_sz = vars_sz;
                 }
             }
 #endif
-
-            if (!mem->pub()) {
+            if (!rt.manager->assemble(cfg, rt.assembly)) {
                 (void)krnl_bridge_release_all(&rt);
                 return false;
             }
+            const uint64_t low_bytes = rt.assembly.low_ram_sz;
+            const uint64_t high_bytes = rt.assembly.high_ram_sz;
 
             linux_uart_init(&rt.uart);
             rt.uart.lcr = 3u; /* default 8N1 so early AP/firmware TX before LCR init succeeds */
@@ -573,17 +474,6 @@ namespace syle::mach {
                 return false;
             }
             rt.uart_registered = true;
-            if (!syle::vm_devices::register_firmware_stubs(rt.manager->bus_devs())) {
-                (void)krnl_bridge_release_all(&rt);
-                return false;
-            }
-            rt.fw_stubs_registered = true;
-            if (rt.fw_mapped && rt.fw_gpa != 0u &&
-                !syle::vm_devices::register_rom_write_ignore(rt.manager->bus_devs(), rt.fw_gpa,
-                                                             UINT64_C(0x100000000) - rt.fw_gpa)) {
-                (void)krnl_bridge_release_all(&rt);
-                return false;
-            }
             auto krnl_ioapic_deliver = [](void *ctx, uint32_t pin, uint32_t dest_apic, bool logical, uint8_t vec,
                                           bool level) noexcept {
                 auto &rt = *static_cast<detail_rt::umach_kernel_runtime *>(ctx);

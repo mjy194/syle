@@ -13,6 +13,9 @@
 
 namespace vmm {
 
+    struct assembly_cfg;
+    struct assembly_receipt;
+
     // 对已注册后端上下文执行的纯宽度准入查询；requested == 0 表示使用默认宽度。
     using width_admission = bool (*)(const void *, unsigned requested) noexcept;
 
@@ -128,6 +131,10 @@ namespace vmm {
                     [[nodiscard]] bool has_retained_devs() const noexcept;
                     [[nodiscard]] size_t assigned_dev_count() const noexcept;
 
+                    // 受控按槽 VM 装配与逆序拆卸委托（经由全局唯一 quota/admit 与本槽位 vm 运作）。
+                    [[nodiscard]] bool assemble(const assembly_cfg &cfg, assembly_receipt &receipt) noexcept;
+                    [[nodiscard]] bool try_teardown(assembly_receipt &receipt) noexcept;
+
                     // 受控组件访问与生命周期委托（全部经由 vm 公共接口）。
                     [[nodiscard]] syle::vcpu *cpu(unsigned id) noexcept { return _vm.cpu(id); }
 
@@ -223,7 +230,12 @@ namespace vmm {
 
                     // 受控 VM 宿主机操作、时钟与设备解绑。
                     [[nodiscard]] bool bind_vm_host_ops(const syle::vm_host_ops &ops) noexcept {
-                        return vm_operational() && _vm.bind_host_ops(ops);
+                        if (!vm_operational())
+                            return false;
+                        _transitioning = true;
+                        const bool ok = _vm.bind_host_ops(ops);
+                        _transitioning = false;
+                        return ok;
                     }
 
                     [[nodiscard]] bool bind_clock(void *ctx, bool (*sample_ns)(void *, uint64_t *)) noexcept {

@@ -72,6 +72,7 @@ namespace vmm {
             }
             [[nodiscard]] bool authorize(uint64_t owner, const mem_grant &, uint64_t gpa,
                                          uint8_t permissions, uint8_t cache) noexcept;
+            [[nodiscard]] bool revoke_window(uint64_t owner, const mem_grant &, uint64_t gpa) noexcept;
             [[nodiscard]] bool share(uint64_t owner, const mem_grant &, uint64_t recipient,
                                      uint64_t gpa, uint8_t permissions) noexcept;
 
