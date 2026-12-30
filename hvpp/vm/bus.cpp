@@ -85,7 +85,7 @@ namespace syle {
         if (static_only) {
             // Require explicit lifecycle registration and a dedicated emulated
             // MMIO callback. Never adopt the implicit/passthrough adapter.
-            if (!_aperture || _binding || !ctx || !ops->try_close || !ops->mmio || ops->mmio_tx ||
+            if (!_aperture || _binding || !ctx || !ops->try_close || (!ops->mmio_tx && !ops->mmio) ||
                 ops->pio || ops->pio_tx || ops->pio_stage || ops->pio_commit || ops->pci_cfg ||
                 ops->tick || ops->poll_irq)
                 return false;
@@ -423,7 +423,7 @@ namespace syle {
 
     bool pt_bar_routes::begin(pt_device &d, void *host, const dev_ops &ops) noexcept {
         detail::aperture_edit edit(_bus._aperture);
-        if (!edit || _bus._closing_all || !host || !ops.mmio)
+        if (!edit || _bus._closing_all || !host || (!ops.mmio_tx && !ops.mmio))
             return false;
         binding *free = nullptr;
         for (auto &b : _devices) {

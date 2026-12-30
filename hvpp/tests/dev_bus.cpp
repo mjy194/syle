@@ -393,6 +393,31 @@ int main() {
         uint64_t bad_fw = 0xffu;
         assert(sb.pio_tx(0x92u, 1u, true, bad_fw) == syle::io_status::rejected);
         assert(sb.mmio_tx(UINT64_C(0xfed40000), 1u, true, bad_fw) == syle::io_status::rejected);
+
+        // mmio_tx callbacks distinguish ok / rejected / fault through bus::mmio_tx
+        struct mmio_tx_dev {
+            syle::io_status next{syle::io_status::ok};
+            uint64_t reg{0x1234u};
+        } mdev{};
+        syle::dev_ops mmio_tx_ops{};
+        mmio_tx_ops.mmio_tx = [](void *ctx, uint64_t, uint8_t width, bool wr, uint64_t &v) noexcept -> syle::io_status {
+            auto &d = *static_cast<mmio_tx_dev *>(ctx);
+            if (d.next != syle::io_status::ok)
+                return d.next;
+            if (width != 4u)
+                return syle::io_status::rejected;
+            if (wr)
+                d.reg = v;
+            else
+                v = d.reg;
+            return syle::io_status::ok;
+        };
+        assert(sb.register_mmio(UINT64_C(0xe4000000), 0x1000u, &mdev, &mmio_tx_ops));
+        uint64_t mv = 0u;
+        assert(sb.mmio_tx(UINT64_C(0xe4000000), 1u, false, mv) == syle::io_status::rejected);
+        assert(sb.mmio_tx(UINT64_C(0xe4000000), 4u, false, mv) == syle::io_status::ok && mv == 0x1234u);
+        mdev.next = syle::io_status::fault;
+        assert(sb.mmio_tx(UINT64_C(0xe4000000), 4u, false, mv) == syle::io_status::fault);
     }
 
     std::puts("dev_bus: table-driven PIO/MMIO/PCI, firmware stubs rollback, tick fault latch and fail-closed close PASS");

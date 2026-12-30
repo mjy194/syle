@@ -2,6 +2,9 @@
 #include "../../include/krnl/diag.hpp"
 #include "../../include/syle/boot.h"
 #include "../arch/x86_64/exceptions.h"
+#include "../sync/spinlock.hpp"
+
+extern "C" bool krnl_cpu_tlb_shootdown(uint64_t va, size_t pages) noexcept __attribute__((weak));
 
 #define PAGE krnl::mem::kPageSize
 #define LOW_LIMIT krnl::mem::kLowDirectLimit
@@ -21,6 +24,7 @@ static uint64_t fb_virt_base;
 static int paging_ready;
 static int ap_start_attempted;
 static unsigned tables;
+static constinit krnl::sync::irq_spinlock<krnl::sync::lock_rank::pgt> g_pgt_lock{};
 extern char __kernel_start[], __text_end[], __rodata_start[], __rodata_end[], __kernel_end[];
 
 static void *phys_to_virt(uint64_t p) noexcept {
@@ -116,7 +120,25 @@ extern void paging_test_flush(void);
 extern uint64_t paging_test_cr3(void);
 extern uint64_t paging_test_cr4(void);
 extern uint64_t paging_test_pat(void);
+using paging_test_shootdown_fn = bool (*)(uint64_t va, size_t pages) noexcept;
+static paging_test_shootdown_fn g_paging_test_shootdown{};
 #endif
+
+static bool tlb_shootdown_available() noexcept {
+#ifdef PAGING_HOST_TEST
+    return g_paging_test_shootdown != nullptr;
+#else
+    return krnl_cpu_tlb_shootdown != nullptr;
+#endif
+}
+
+static bool tlb_shootdown_remote(uint64_t va, size_t pages) noexcept {
+#ifdef PAGING_HOST_TEST
+    return g_paging_test_shootdown ? g_paging_test_shootdown(va, pages) : false;
+#else
+    return krnl_cpu_tlb_shootdown ? krnl_cpu_tlb_shootdown(va, pages) : false;
+#endif
+}
 
 static int seal_context() noexcept {
 #ifdef PAGING_HOST_TEST
@@ -130,13 +152,16 @@ static int seal_context() noexcept {
 #endif
 }
 
-static void seal_flush() noexcept {
+static bool seal_flush() noexcept {
 #ifdef PAGING_HOST_TEST
     paging_test_flush();
 #else
     /* PGE and PCID are off: this includes aliases at other virtual addresses. */
     __asm__ volatile("mov %0,%%cr3" ::"r"(root) : "memory");
 #endif
+    if (__atomic_load_n(&ap_start_attempted, __ATOMIC_ACQUIRE) != 0)
+        return tlb_shootdown_remote(0u, 0u);
+    return true;
 }
 
 static unsigned seal_aliases(uint64_t table, int shift, uint64_t physical) noexcept {
@@ -187,41 +212,50 @@ static void require_flags(uint64_t p, uint64_t flags) noexcept {
 }
 
 static void *map_mmio_flags(uint64_t physical, size_t size, uint64_t cache_flags) noexcept {
-    if (!root || !physical || !size || physical > UINT64_MAX - size)
-        return nullptr;
-    uint64_t pa_base = physical & ~(PAGE - 1);
-    uint64_t pa_end = (physical + size + PAGE - 1) & ~(PAGE - 1);
-    uint64_t span = pa_end - pa_base;
-    if (pa_end > (UINT64_C(1) << 52) || span > UINT64_C(0x40000000))
-        return nullptr;
-    uint64_t va_base;
-    if (pa_end <= LOW_LIMIT) {
-        va_base = pa_base;
-    } else {
-        if (!mmio_va_next)
-            mmio_va_next = MMIO_VA_BASE;
-        va_base = mmio_va_next;
-        if (va_base > UINT64_MAX - span)
+    uint64_t va_base = 0u;
+    uint64_t span = 0u;
+    uint64_t pa_base = 0u;
+    {
+        krnl::sync::irq_lock_guard guard(g_pgt_lock);
+        if (!root || !physical || !size || physical > UINT64_MAX - size)
             return nullptr;
-        mmio_va_next = va_base + span;
-    }
-    for (uint64_t off = 0; off < span; off += PAGE) {
-        uint64_t pa = pa_base + off;
-        uint64_t va = va_base + off;
-        uint64_t *e = leaf(va, 1);
-        if (!e)
+        pa_base = physical & ~(PAGE - 1);
+        const uint64_t pa_end = (physical + size + PAGE - 1) & ~(PAGE - 1);
+        span = pa_end - pa_base;
+        if (pa_end > (UINT64_C(1) << 52) || span > UINT64_C(0x40000000))
             return nullptr;
-        if (*e & 1) {
-            /* Allow idempotent re-map of the exact same non-WB MMIO page; reject WB RAM. */
-            if ((*e & ADDR) != pa || (*e & (24 | 128)) == 0)
+        if (pa_end <= LOW_LIMIT) {
+            va_base = pa_base;
+        } else {
+            if (!mmio_va_next)
+                mmio_va_next = MMIO_VA_BASE;
+            va_base = mmio_va_next;
+            if (va_base > UINT64_MAX - span)
                 return nullptr;
+            mmio_va_next = va_base + span;
         }
-        *e = pa | NX | 3 | cache_flags;
+        for (uint64_t off = 0; off < span; off += PAGE) {
+            const uint64_t pa = pa_base + off;
+            const uint64_t va = va_base + off;
+            uint64_t *e = leaf(va, 1);
+            if (!e)
+                return nullptr;
+            if (*e & 1) {
+                /* Allow idempotent re-map of the exact same non-WB MMIO page; reject WB RAM. */
+                if ((*e & ADDR) != pa || (*e & (24 | 128)) == 0)
+                    return nullptr;
+            }
+            *e = pa | NX | 3 | cache_flags;
 #ifdef PAGING_HOST_TEST
-        paging_test_flush();
+            paging_test_flush();
 #else
-        __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory");
+            __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory");
 #endif
+        }
+    }
+    if (__atomic_load_n(&ap_start_attempted, __ATOMIC_ACQUIRE) != 0) {
+        if (!tlb_shootdown_remote(va_base, static_cast<size_t>(span / PAGE)))
+            return nullptr;
     }
     return reinterpret_cast<void *>(static_cast<uintptr_t>(va_base + (physical - pa_base)));
 }
@@ -409,42 +443,52 @@ namespace krnl::mem::pgt {
 
     bool seal_code(hpa physical) noexcept {
         const uint64_t pa = physical.val;
-        if (!::root || !pa || (pa & (PAGE - 1)) || pa >= krnl::mem::limit() || ::ap_start_attempted || !seal_context())
+        unsigned found = 0u;
+        {
+            krnl::sync::irq_lock_guard guard(g_pgt_lock);
+            const bool ap_started = __atomic_load_n(&::ap_start_attempted, __ATOMIC_ACQUIRE) != 0;
+            if (!::root || !pa || (pa & (PAGE - 1)) || pa >= krnl::mem::limit() ||
+                (ap_started && !tlb_shootdown_available()) || !seal_context())
+                return false;
+            found = seal_aliases(::root, 39, pa);
+        }
+        if (!found)
             return false;
-        unsigned found = seal_aliases(::root, 39, pa);
-        if (found)
-            seal_flush();
-        return found != 0;
+        return seal_flush();
     }
 
     bool prepare_smp(uint64_t trampoline, uint64_t lapic) noexcept {
-        if (!::root || !trampoline || trampoline >= 0x100000 || (trampoline & 4095) || lapic >= LOW_LIMIT ||
-            (lapic & 4095) || lapic < 0x100000)
-            return false;
-        uint64_t *code = leaf(trampoline, 0);
-        uint64_t *device = leaf(lapic, 0);
-        if (!code || (*code & 3) != 3 || (*code & ADDR) != trampoline || (*code & (24 | 128)) ||
-            (device && (*device & 1)))
-            return false;
-        if (!seal_code(hpa{trampoline}))
-            return false;
-        device = leaf(lapic, 1);
-        *device = lapic | NX | 3 | 24; /* present/RW, PAT3 UC */
-        *code = trampoline | 1;        /* read/execute; immutable after AP setup */
+        {
+            krnl::sync::irq_lock_guard guard(g_pgt_lock);
+            const bool ap_started = __atomic_load_n(&::ap_start_attempted, __ATOMIC_ACQUIRE) != 0;
+            if (!::root || !trampoline || trampoline >= 0x100000 || (trampoline & 4095) || lapic >= LOW_LIMIT ||
+                (lapic & 4095) || lapic < 0x100000 || (ap_started && !tlb_shootdown_available()) || !seal_context())
+                return false;
+            uint64_t *code = leaf(trampoline, 0);
+            uint64_t *device = leaf(lapic, 0);
+            if (!code || (*code & 3) != 3 || (*code & ADDR) != trampoline || (*code & (24 | 128)) ||
+                (device && (*device & 1)))
+                return false;
+            if (!seal_aliases(::root, 39, trampoline))
+                return false;
+            device = leaf(lapic, 1);
+            *device = lapic | NX | 3 | 24; /* present/RW, PAT3 UC */
+            *code = trampoline | 1;        /* read/execute; immutable after AP setup */
 #ifdef PAGING_HOST_TEST
-        paging_test_flush();
+            paging_test_flush();
 #else
-        __asm__ volatile("invlpg (%0);invlpg (%1)" ::"r"(trampoline), "r"(lapic) : "memory");
+            __asm__ volatile("invlpg (%0);invlpg (%1)" ::"r"(trampoline), "r"(lapic) : "memory");
 #endif
-        return true;
+        }
+        return seal_flush();
     }
 
     void note_ap_start() noexcept {
-        ::ap_start_attempted = 1;
+        __atomic_store_n(&::ap_start_attempted, 1, __ATOMIC_RELEASE);
     }
 
     bool ap_start_attempted() noexcept {
-        return ::ap_start_attempted != 0;
+        return __atomic_load_n(&::ap_start_attempted, __ATOMIC_ACQUIRE) != 0;
     }
 
 }  // namespace krnl::mem::pgt

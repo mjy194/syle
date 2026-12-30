@@ -476,6 +476,7 @@ test ! -e "$root/hvpp/vm/nested/orchestrator.cpp"
 VM_FROZEN_C_HEADERS="
 hvpp/vm/devices/acpi_tables.h
 hvpp/vm/devices/firmware_fwcfg.h
+hvpp/vm/devices/pci_pt_mapping.h
 hvpp/vm/devices/uart/model.h
 hvpp/vm/devices/virtio_blk/transport.h
 "

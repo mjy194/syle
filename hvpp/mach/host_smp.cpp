@@ -336,7 +336,6 @@ namespace syle::mach::detail_rt {
 #ifdef SYLE_PERF
                 ctx.rt.timings().cpus[ctx.vcpu_id].current.relock = perf::stamp() - start;
 #endif
-                ctx.rt.current_step_vcpu = ctx.vcpu_id;
             },
         };
         exit_act last_act = exit_act::cont;
@@ -382,8 +381,6 @@ namespace syle::mach::detail_rt {
                     __asm__ volatile("pause" ::: "memory");
                 continue;
             }
-            rt.current_step_vcpu = vcpu_id;
-            rt.pending_pio[vcpu_id] = {};
             hv_exit step_exit{};
             const uint64_t t0 = krnl_host_now_ns(nullptr);
 #ifdef SYLE_PERF
@@ -438,20 +435,10 @@ namespace syle::mach::detail_rt {
                 case exit_reason::tpr_below_threshold: ++pf.exit_irq_win; break;
                 default: ++pf.exit_other; break;
             }
-            auto &pio_done = rt.pending_pio[vcpu_id];
+            if (rt.fw_cfg_faulted)
+                act = exit_act::fault;
             const auto comp = classify_step_completion(step_retired, act);
             if (comp == step_completion::publish && !rt.pc_fw.poweroff_requested()) {
-                if (pio_done.has_fwcfg_sel) rt.fw_cfg_selector = pio_done.fwcfg_sel;
-                if (pio_done.has_fwcfg_cursor) rt.fw_cfg_cursor = pio_done.fwcfg_cursor;
-                if (pio_done.has_fwcfg_dma_hi) rt.fw_cfg_dma_hi = pio_done.fwcfg_dma_hi;
-                if (pio_done.has_ramfb) {
-                    rt.ramfb_addr = pio_done.ramfb_addr;
-                    rt.ramfb_width = pio_done.ramfb_width;
-                    rt.ramfb_height = pio_done.ramfb_height;
-                    rt.ramfb_stride = pio_done.ramfb_stride;
-                    rt.ramfb_active = true;
-                }
-                pio_done = {};
                 exit = step_exit;
                 last_act = act;
                 krnl_coord_unlock(rt);
@@ -461,7 +448,6 @@ namespace syle::mach::detail_rt {
                 }
                 continue;
             }
-            pio_done = {};
             exit = step_exit;
             last_act = act;
             __atomic_store_n(&rt.par_stop, 1u, __ATOMIC_RELEASE);
