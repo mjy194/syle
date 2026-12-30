@@ -42,12 +42,12 @@ ASAN_OPTIONS=detect_leaks=0 "$tmp/hw"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
  -DSYLE_KERNEL -ffunction-sections -fdata-sections -Wl,--gc-sections \
- -I"$root/include" "$here/pci_dma.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root"/krnl/devices/pci/*.cpp -o "$tmp/dma"
+ -I"$root/include" "$here/pci_dma.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" "$root"/krnl/devices/pci/*.cpp -o "$tmp/dma"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/dma"
 printf '%s\n' 'PCI DMA: rollback, quarantine, IOTLB retry and capacity recovery PASS'
 printf '%s\n' 'PCI passthrough hardware: direct C++20 contracts PASS'
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -g -O1 -fno-pie -no-pie \
  -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-sanitize-recover=all \
- "$root/hvpp/tests/pt_device.cpp" "$root/hvpp/vm/devices/pt_device.cpp" -o "$tmp/pt_device"
+ "$root/hvpp/tests/pt_device.cpp" "$root/hvpp/vm/devices/pt_device.cpp" "$root/hvpp/vm/devices/pci_pt_mapping.cpp" -o "$tmp/pt_device"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/pt_device"
 printf '%s\n' 'PCI passthrough device model: BAR callback & MSI-X contracts PASS'

@@ -228,21 +228,29 @@ namespace syle::mach::detail_rt {
         uint32_t ramfb_width{};
         uint32_t ramfb_height{};
         uint32_t ramfb_stride{};
-        struct pending_pio_state {
-            bool has_fwcfg_sel{};
-            uint16_t fwcfg_sel{};
-            bool has_fwcfg_cursor{};
-            uint64_t fwcfg_cursor{};
-            bool has_fwcfg_dma_hi{};
-            uint32_t fwcfg_dma_hi{};
+        struct fw_cfg_stage_state {
+            bool has_sel{};
+            uint16_t sel{};
+            bool has_cursor{};
+            uint64_t cursor{};
+            bool has_dma_hi{};
+            uint32_t dma_hi{};
             bool has_ramfb{};
             uint64_t ramfb_addr{};
             uint32_t ramfb_width{};
             uint32_t ramfb_height{};
             uint32_t ramfb_stride{};
+            bool has_dma{};
+            bool dma_read{};
+            uint64_t dma_desc_gpa{};
+            uint64_t dma_dst_gpa{};
+            uint32_t dma_len{};
+            uint16_t dma_sel{};
+            uint64_t dma_src_cursor{};
         };
-        pending_pio_state pending_pio[kMaxRuntimeVcpus]{};
-        uint32_t current_step_vcpu{};
+        fw_cfg_stage_state fw_cfg_staged{};
+        bool fw_cfg_stage_active{};
+        bool fw_cfg_faulted{};
         bool full_pc_acpi{};
         bool fw_cfg_acpi_ready{};
         bool fw_cfg_smp_ready{};
