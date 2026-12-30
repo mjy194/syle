@@ -1,6 +1,7 @@
 #include "../../include/krnl/mem.hpp"
 #include "../../include/syle/boot.h"
 #include "../../include/syle/boot_validate.h"
+#include "../sync/spinlock.hpp"
 #include <cstddef>
 
 namespace krnl::mem {
@@ -37,6 +38,7 @@ namespace krnl::mem {
         uint64_t g_address_limit{};
         pmm_counters g_stats{};
         bool g_ready{};
+        constinit sync::irq_spinlock<sync::lock_rank::pmm> g_pmm_lock{};
 
         uint64_t cpu_limit() noexcept {
 #ifdef PMM_TEST_PHYS_BITS
@@ -148,6 +150,7 @@ namespace krnl::mem {
         }
 
         uint64_t allocate_raw(uint64_t min, uint64_t max) noexcept {
+            sync::irq_lock_guard guard(g_pmm_lock);
             if (!g_ready || min >= max || min >= g_address_limit)
                 return 0;
             if (max > g_address_limit)
@@ -194,13 +197,15 @@ namespace krnl::mem {
     }  // namespace
 
     bool init(const syle_boot_info *b) noexcept {
+        sync::irq_lock_guard guard(g_pmm_lock);
         /* Never erase ownership for an already initialized allocator. */
         if (g_ready)
             return false;
         g_eligible_count = g_available_count = 0;
         g_stats = {};
         const uint64_t physical_limit = cpu_limit();
-        g_address_limit = physical_limit < kDirectMapLimit ? physical_limit : kDirectMapLimit;
+        const uint64_t addr_limit = physical_limit < kDirectMapLimit ? physical_limit : kDirectMapLimit;
+        __atomic_store_n(&g_address_limit, addr_limit, __ATOMIC_RELEASE);
         if (!physical_limit)
             return false;
         if (!b || b->magic != SYLE_BOOT_MAGIC || b->version != SYLE_BOOT_VERSION ||
@@ -271,7 +276,7 @@ namespace krnl::mem {
     }
 
     page alloc() noexcept {
-        return make_page(allocate_raw(0, g_address_limit));
+        return make_page(allocate_raw(0, limit()));
     }
 
     page alloc_below(uint64_t lim) noexcept {
@@ -279,11 +284,11 @@ namespace krnl::mem {
     }
 
     page alloc_above(uint64_t min) noexcept {
-        return make_page(allocate_raw(min, g_address_limit));
+        return make_page(allocate_raw(min, limit()));
     }
 
     page alloc_between(uint64_t min, uint64_t lim) noexcept {
-        return make_page(allocate_raw(min, lim ? lim : g_address_limit));
+        return make_page(allocate_raw(min, lim ? lim : limit()));
     }
 
     page alloc_zero() noexcept {
@@ -297,6 +302,7 @@ namespace krnl::mem {
     }
 
     bool free(hpa pa) noexcept {
+        sync::irq_lock_guard guard(g_pmm_lock);
         const uint64_t address = pa.val;
         if (!g_ready || !address || address % kPageSize || address >= g_address_limit)
             return false;
@@ -330,19 +336,21 @@ namespace krnl::mem {
     }
 
     krnl::ptr<std::byte> view(hpa physical) noexcept {
-        const uint64_t va = direct_map_va(physical.val, g_address_limit);
+        const uint64_t va = direct_map_va(physical.val, limit());
         return va ? krnl::ptr<std::byte>(static_cast<uintptr_t>(va)) : krnl::ptr<std::byte>{};
     }
 
     stats info() noexcept {
+        sync::irq_lock_guard guard(g_pmm_lock);
         return {g_address_limit, g_stats.usable_pages, g_stats.free_pages, g_stats.allocated_pages};
     }
 
     uint64_t limit() noexcept {
-        return g_address_limit;
+        return __atomic_load_n(&g_address_limit, __ATOMIC_ACQUIRE);
     }
 
     uint64_t used() noexcept {
+        sync::irq_lock_guard guard(g_pmm_lock);
         return g_stats.allocated_pages;
     }
 
