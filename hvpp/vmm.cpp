@@ -490,6 +490,16 @@ namespace vmm {
               slot(this, bootstrap_manager, kDefaultSlotPolicies[2], 3u),
           } {}
 
+    mgr::~mgr() noexcept {
+        if (_group_busy || _prepare_lock || _preparing_slot != nullptr || _quota.active_count(0) != 0u ||
+            _quota.has_retained(0) || _admit.assigned_count(0) != 0u || _admit.has_retained(0))
+            __builtin_trap();
+        for (unsigned i = 0; i < kMaxSlots; ++i) {
+            if (_slots[i].phase() != HV_INSTANCE_EMPTY || _slots[i].state() != SYLE_GUEST_EMPTY)
+                __builtin_trap();
+        }
+    }
+
     bool mgr::round_step::run(void *context) noexcept {
         auto &step = *static_cast<round_step *>(context);
         if (__atomic_exchange_n(&step.claimed, true, __ATOMIC_ACQ_REL)) {

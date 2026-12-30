@@ -242,6 +242,7 @@ int main() {
         assert(!pb.pci_cfg(2u, 4094u, 4u, false, pval) && pval == 0x55aa1234u);
         assert(!pb.pci_cfg(5u, 0u, 4u, false, pval) && pval == 0x55aa1234u);
         assert(pdev.pci_calls == 0u);
+        assert(pb.try_close_all());
     }
 
     // 6. Multi-step caller registration rollback on final-step conflict.
@@ -258,6 +259,7 @@ int main() {
             assert(rb.unregister_pio(0x600u, 4u, &cand));
         }
         assert(rb.pio_count() == 0u && rb.mmio_count() == 0u && rb.device_count() == 0u && rb.pci_count() == 1u);
+        assert(rb.try_close_all());
     }
 
     // 7. Full-capacity out-of-order try_close_all failure/retry -> full-capacity slot reuse.
@@ -393,6 +395,7 @@ int main() {
         uint64_t bad_fw = 0xffu;
         assert(sb.pio_tx(0x92u, 1u, true, bad_fw) == syle::io_status::rejected);
         assert(sb.mmio_tx(UINT64_C(0xfed40000), 1u, true, bad_fw) == syle::io_status::rejected);
+        assert(sb.try_close_all());
     }
 
     std::puts("dev_bus: table-driven PIO/MMIO/PCI, firmware stubs rollback, tick fault latch and fail-closed close PASS");

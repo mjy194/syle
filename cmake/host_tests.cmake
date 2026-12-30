@@ -91,6 +91,7 @@ syle_host_test(umach_rollback vmm sh hv/tests/umach_rollback.sh)
 syle_host_test(migration "hv;cpu" sh hv/tests/migration.sh)
 syle_host_test(check_pool "vmm;management" python3 -B experiments/m6-smp/test-check-pool.py)
 syle_host_test(host_mem_domains "kernel;memory" sh krnl/tests/host_mem_domains.sh)
+syle_host_test(host_mach_rollback "kernel;vmm" sh krnl/tests/host_mach_rollback.sh)
 syle_host_test(vm_io_contracts "vm;device" sh hv/tests/vm_io_contracts.sh)
 
 syle_host_test(guest_control "kernel;vmm" sh krnl/tests/guest_control.sh)

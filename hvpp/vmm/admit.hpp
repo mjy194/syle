@@ -74,6 +74,7 @@ namespace vmm {
             using host_resv_fn = bool (*)(krnl::dev::pci::bdf loc) noexcept;
 
             constexpr admit() noexcept = default;
+            ~admit() noexcept;
             admit(const admit &) = delete;
             admit &operator=(const admit &) = delete;
             admit(admit &&) = delete;

@@ -6,7 +6,7 @@ namespace syle {
 
     vm::~vm() noexcept {
         if (_run_gate.borrowed() || _aperture_gate.borrowed() || !_runtime.close() || _running ||
-            _memory.get() || !_pt_bars.empty())
+            _memory.get() || !_pt_bars.empty() || has_any_cpu() || !_bus.empty())
             __builtin_trap();
     }
 

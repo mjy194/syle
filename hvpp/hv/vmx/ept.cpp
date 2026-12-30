@@ -387,6 +387,7 @@ namespace syle::vmx {
                 static constexpr uint8_t kStateActive = 2u;
                 static constexpr uint8_t kStateClosing = 3u;
                 static constexpr uint8_t kStateDestroying = 4u;
+                static constexpr uint8_t kStateQuarantined = 5u;
 
                 uint8_t state{};
                 uint16_t space_id{};
@@ -706,6 +707,23 @@ namespace syle::vmx {
 
         bool slot_release_tables(void *raw) noexcept {
             auto &slot = *static_cast<ept_space_slot *>(raw);
+            if (slot.pages.try_free_page) {
+                bool all_freed = true;
+                for (size_t i = 0; i < slot.page_count; ++i) {
+                    if (slot.table_pages[i].live) {
+                        if (slot.pages.try_free_page(slot.pages.ctx, slot.table_pages[i].hpa, slot.table_pages[i].va)) {
+                            slot.table_pages[i].live = false;
+                        } else {
+                            all_freed = false;
+                        }
+                    }
+                }
+                if (!all_freed)
+                    return false;
+                slot.page_count = 0;
+                return true;
+            }
+            // Compatibility fallback for legacy void free_page (non-quarantinable boundary).
             if (!slot.pages.free_page)
                 return false;
             for (size_t i = 0; i < slot.page_count; ++i) {
@@ -827,7 +845,7 @@ namespace syle::vmx {
                                 uint64_t &root_token) noexcept {
         root_pa = 0;
         root_token = 0;
-        if (!ops.pages.alloc_page || !ops.pages.free_page || !ops.smp.broadcast_invept)
+        if (!ops.pages.alloc_page || (!ops.pages.try_free_page && !ops.pages.free_page) || !ops.smp.broadcast_invept)
             return hv_status::invalid_arg;
         const unsigned phys_bits = caps.phys_addr_bits ? static_cast<unsigned>(caps.phys_addr_bits) : 48u;
         if (phys_bits < 32u || phys_bits > 52u)
@@ -857,20 +875,29 @@ namespace syle::vmx {
         const hv_ept_pages pages{slot, slot_allocate_page, slot_map_page, slot_owns_page};
         const ept_control ctrl{slot, slot_quiescent, slot_invalidate, slot_detached, slot_release_tables};
 
-        if (!slot->ept_obj().initialize(ec, pages, ctrl)) {
-            (void)slot->ept_obj().close();
-            slot->ept_obj().~ept();
+        auto rollback_or_quarantine = [&]() noexcept {
+            if (slot->ept_obj().close()) {
+                slot->ept_obj().~ept();
+                spin_guard lk(g_ept_table_lock);
+                *slot = {};
+                __atomic_store_n(&slot->state, ept_space_slot::kStateFree, __ATOMIC_RELEASE);
+                return;
+            }
+            const uint64_t q_tok = slot->ept_obj().eptp();
+            const uint64_t q_pa = slot->ept_obj().root_pa();
             spin_guard lk(g_ept_table_lock);
-            *slot = {};
-            __atomic_store_n(&slot->state, ept_space_slot::kStateFree, __ATOMIC_RELEASE);
+            slot->ept_constructed = true;
+            __atomic_store_n(&slot->root_token, q_tok, __ATOMIC_RELEASE);
+            slot->root_pa = q_pa;
+            __atomic_store_n(&slot->state, ept_space_slot::kStateQuarantined, __ATOMIC_RELEASE);
+        };
+
+        if (!slot->ept_obj().initialize(ec, pages, ctrl)) {
+            rollback_or_quarantine();
             return hv_status::no_memory;
         }
         if (!slot->ept_obj().publish()) {
-            (void)slot->ept_obj().close();
-            slot->ept_obj().~ept();
-            spin_guard lk(g_ept_table_lock);
-            *slot = {};
-            __atomic_store_n(&slot->state, ept_space_slot::kStateFree, __ATOMIC_RELEASE);
+            rollback_or_quarantine();
             return hv_status::hw_fault;
         }
 
@@ -892,11 +919,13 @@ namespace syle::vmx {
         if (root_pa == 0)
             return hv_status::invalid_arg;
         ept_space_slot *slot = nullptr;
+        uint8_t prev_state = ept_space_slot::kStateActive;
         {
             spin_guard lk(g_ept_table_lock);
             for (size_t i = 0; i < kMaxEptSpaces; ++i) {
                 auto &s = g_ept_spaces[i];
-                if (s.state == ept_space_slot::kStateActive && s.ept_constructed && s.root_pa == root_pa) {
+                if ((s.state == ept_space_slot::kStateActive || s.state == ept_space_slot::kStateQuarantined) &&
+                    s.ept_constructed && s.root_pa == root_pa) {
                     if (s.external_backing)
                         return hv_status::invalid_state;
                     if (s.lookup_refs != 0u)
@@ -904,6 +933,7 @@ namespace syle::vmx {
                     if (__atomic_load_n(&s.attached_vcpus, __ATOMIC_ACQUIRE) != 0u ||
                         __atomic_load_n(&s.bound_vcpus, __ATOMIC_ACQUIRE) != 0u || slot_running_vcpus(s) != 0u)
                         return hv_status::hw_fault;
+                    prev_state = s.state;
                     __atomic_store_n(&s.state, ept_space_slot::kStateDestroying, __ATOMIC_RELEASE);
                     slot = &s;
                     break;
@@ -912,17 +942,17 @@ namespace syle::vmx {
         }
         if (!slot)
             return hv_status::invalid_arg;
-        auto restore_active = [&]() noexcept {
+        auto restore_state = [&](uint8_t st) noexcept {
             spin_guard lk(g_ept_table_lock);
-            __atomic_store_n(&slot->state, ept_space_slot::kStateActive, __ATOMIC_RELEASE);
+            __atomic_store_n(&slot->state, st, __ATOMIC_RELEASE);
         };
         ept_edit_guard guard(slot);
         if (!guard.acquired) {
-            restore_active();
+            restore_state(prev_state);
             return hv_status::busy;
         }
         if (!slot->ept_obj().close()) {
-            restore_active();
+            restore_state(ept_space_slot::kStateQuarantined);
             return hv_status::hw_fault;
         }
         slot->ept_obj().~ept();

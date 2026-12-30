@@ -2,7 +2,11 @@
 #include "../devices/pci/reset.hpp"
 #include "../devices/pci/diagnostics.hpp"
 #include <cassert>
+#include <csignal>
+#include <cstdio>
 #include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
 
 int main() {
     using namespace krnl::pci;
@@ -302,5 +306,31 @@ int main() {
     snap.slot = 1u; snap.bdf = 0x0100u; snap.irq_count = 2u; snap.obs = &obs;
     format_device_status(snap, [](const char *) { ++text_calls; }, [](uint64_t) { ++hex_calls; });
     assert(text_calls > 15u && hex_calls > 15u);
+
+    // Fail-closed msix_table destructor guard: restored succeeds; active/mapped traps.
+    {
+        alignas(16) uint32_t table_mem[16]{};
+        msix_layout layout{};
+        layout.phys_count = 2u;
+        layout.irq_count = 2u;
+        {
+            msix_table clean_tbl{};
+            assert(clean_tbl.prepare(table_mem, layout));
+            assert(clean_tbl.restore());
+        }
+        std::fflush(nullptr);
+        const pid_t pid = ::fork();
+        assert(pid >= 0);
+        if (pid == 0) {
+            {
+                msix_table dirty_tbl{};
+                assert(dirty_tbl.prepare(table_mem, layout));
+            }
+            ::_exit(0);  // unreachable if destructor traps
+        }
+        int st = 0;
+        assert(::waitpid(pid, &st, 0) == pid);
+        assert(WIFSIGNALED(st) && (WTERMSIG(st) == SIGILL || WTERMSIG(st) == SIGTRAP));
+    }
     return 0;
 }

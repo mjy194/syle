@@ -1,6 +1,9 @@
 #include <cassert>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <hv/hv.hpp>
 
 #include "../hv/backend/hv_backend.hpp"
@@ -3125,6 +3128,7 @@ namespace {
         assert(pctx.vmxon_checks == 1u);
         assert(syle::vmx::backend::disable_pcpu(0u) == syle::hv_status::ok);
         assert(pctx.vmxoff_checks == 1u);
+        assert(syle::vmx::backend::cpu_destroy(pctx.dummy_cpu) == syle::hv_status::ok);
         assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
 
         // 2. EPT table lock & lookup_refs re-entrancy: mmu_destroy during mmu_flush callback
@@ -4238,8 +4242,9 @@ int main() {
             ++x->allocs;
             return true;
         };
-        sops.free = [](void *c, struct nested_sparse_page) noexcept {
+        sops.free = [](void *c, struct nested_sparse_page) noexcept -> bool {
             ++static_cast<sparse_test_ctx *>(c)->frees;
+            return true;
         };
         sops.flush = [](void *c, uint64_t) noexcept -> bool {
             return static_cast<sparse_test_ctx *>(c)->allow_flush;
@@ -4424,6 +4429,283 @@ int main() {
         uint64_t efer_rb = 0u;
         assert(vmx_unit.get_msr(0xc0000080u, efer_rb) == syle::hv_status::ok && efer_rb == UINT64_C(0x101));
         assert(vmx_unit.destroy() == syle::hv_status::ok);
+    }
+
+    // 28. Fail-closed destructor guards: drained destruction succeeds; undrained traps (SIGILL/SIGTRAP).
+    {
+        auto expect_trap = [](auto &&fn) {
+            std::fflush(nullptr);
+            const pid_t pid = ::fork();
+            assert(pid >= 0);
+            if (pid == 0) {
+                fn();
+                ::_exit(0);
+            }
+            int st = 0;
+            assert(::waitpid(pid, &st, 0) == pid);
+            assert(WIFSIGNALED(st) && (WTERMSIG(st) == SIGILL || WTERMSIG(st) == SIGTRAP));
+        };
+
+        // 28a. syle::vp: clean default destruction succeeds; pending I/O traps.
+        {
+            syle::vp clean_vp{};
+            assert(!clean_vp.io_pending());
+        }
+        expect_trap([] {
+            struct dirty_vp final : syle::vp {
+                syle::hv_status get_regs(syle::hv_gprs &out) const noexcept override {
+                    out = {};
+                    return syle::hv_status::ok;
+                }
+                syle::hv_status set_regs(const syle::hv_gprs &) noexcept override { return syle::hv_status::ok; }
+                void stage_pending() {
+                    syle::hv_exit ex{};
+                    ex.reason = syle::exit_reason::io;
+                    ex.insn_len = 1u;
+                    ex.qual = (UINT64_C(0x3f8) << 16) | 8u;  // 1-byte IN
+                    pio_ops ops{};
+                    ops.ctx = this;
+                    ops.read = [](void *c, syle::hv_gprs &g) noexcept {
+                        return static_cast<dirty_vp *>(c)->get_regs(g);
+                    };
+                    ops.commit = [](void *c, const syle::hv_gprs &g) noexcept {
+                        return static_cast<dirty_vp *>(c)->set_regs(g);
+                    };
+                    assert(prepare_pio(ex, false, pio_source::serial, ops) == syle::hv_status::ok);
+                    assert(io_pending());
+                }
+            };
+            dirty_vp v{};
+            v.stage_pending();
+        });
+
+        // 28b. syle::vmx::vp: drained init/destroy succeeds; undrained init traps.
+        {
+            syle::vmx::vp clean_vmx_vp{};
+            assert(clean_vmx_vp.init(0u, UINT64_C(0x1000)) == syle::hv_status::ok);
+            assert(clean_vmx_vp.destroy() == syle::hv_status::ok);
+        }
+        expect_trap([] {
+            syle::vmx::vp dirty_vmx_vp{};
+            assert(dirty_vmx_vp.init(0u, UINT64_C(0x1000)) == syle::hv_status::ok);
+        });
+
+        // 28c. syle::vmx::session: drained register/unregister succeeds; undrained transport traps.
+        {
+            syle::vmx::session clean_sess{};
+            vmx_session raw_s{};
+            syle::vmx::session::transport_ops t{&raw_s};
+            assert(clean_sess.register_transport(t) == syle::hv_status::ok);
+            assert(clean_sess.unregister_transport() == syle::hv_status::ok);
+        }
+        expect_trap([] {
+            syle::vmx::session dirty_sess{};
+            vmx_session raw_s{};
+            syle::vmx::session::transport_ops t{&raw_s};
+            assert(dirty_sess.register_transport(t) == syle::hv_status::ok);
+        });
+    }
+
+    // 29. Legacy ept::registry fault-injection: try_free_page failure -> quarantine -> out-of-order retry -> re-init,
+    //     plus init() publish()+close() rollback failure retaining quarantined slot without trapping.
+    {
+        struct reg_alloc_ctx {
+            enum : unsigned { kMaxPages = 32u };
+            alignas(4096) uint8_t pages[kMaxPages][4096]{};
+            bool live[kMaxPages]{};
+            bool fail_free[kMaxPages]{};
+            bool fail_invept{};
+            unsigned alloc_count{};
+            unsigned free_ok_count{};
+            unsigned free_fail_count{};
+            unsigned live_count() const noexcept {
+                unsigned n = 0u;
+                for (bool v : live)
+                    if (v) ++n;
+                return n;
+            }
+        };
+        static reg_alloc_ctx rctx{};
+        rctx = {};
+
+        syle::host_ops hops{};
+        hops.pages.ctx = &rctx;
+        hops.pages.alloc_page = [](void *c, uint64_t &pa, void *&va) noexcept -> bool {
+            auto &x = *static_cast<reg_alloc_ctx *>(c);
+            for (unsigned i = 0u; i < reg_alloc_ctx::kMaxPages; ++i) {
+                if (!x.live[i]) {
+                    x.live[i] = true;
+                    pa = UINT64_C(0x4000000) + static_cast<uint64_t>(i) * 4096ull;
+                    va = x.pages[i];
+                    ++x.alloc_count;
+                    return true;
+                }
+            }
+            return false;
+        };
+        hops.pages.try_free_page = [](void *c, uint64_t pa, void *va) noexcept -> bool {
+            auto &x = *static_cast<reg_alloc_ctx *>(c);
+            assert(pa >= UINT64_C(0x4000000));
+            const uint64_t idx = (pa - UINT64_C(0x4000000)) / 4096ull;
+            assert(idx < reg_alloc_ctx::kMaxPages && va == x.pages[idx]);
+            // Must never double-free an already-freed page.
+            assert(x.live[idx]);
+            if (x.fail_free[idx]) {
+                ++x.free_fail_count;
+                return false;
+            }
+            x.live[idx] = false;
+            ++x.free_ok_count;
+            return true;
+        };
+        hops.smp.ctx = &rctx;
+        hops.smp.broadcast_invept = [](void *c, uint16_t, uint64_t) noexcept -> bool {
+            return !static_cast<reg_alloc_ctx *>(c)->fail_invept;
+        };
+
+        syle::hv_caps caps{};
+        caps.phys_addr_bits = 48u;
+
+        // 29a. Partial try_free_page failure during destroy() retains quarantined slot, rejects map/unmap,
+        //      retries cleanly with zero double-frees, and recovers slot for re-init.
+        uint64_t root_pa = 0u, root_token = 0u;
+        assert(syle::vmx::ept::registry::init(hops, caps, 1u, root_pa, root_token) == syle::hv_status::ok);
+        assert(root_pa != 0u && root_token != 0u);
+        const syle::mem_perm rwx{1, 1, 1};
+        assert(syle::vmx::ept::registry::map(root_pa, UINT64_C(0x1000), UINT64_C(0x5000000), 4096u,
+                                             rwx) == syle::hv_status::ok);
+        assert(rctx.live_count() == 4u);  // PML4 + PDPT + PD + PT
+
+        // Fail freeing pages 0 and 2 on first destroy().
+        rctx.fail_free[0] = true;
+        rctx.fail_free[2] = true;
+        assert(syle::vmx::ept::registry::destroy(root_pa) == syle::hv_status::hw_fault);
+        assert(rctx.live_count() == 2u && rctx.live[0] && !rctx.live[1] && rctx.live[2] && !rctx.live[3]);
+
+        // Quarantined slot must reject map and unmap.
+        assert(syle::vmx::ept::registry::map(root_pa, UINT64_C(0x2000), UINT64_C(0x5001000), 4096u,
+                                             rwx) == syle::hv_status::invalid_arg);
+        assert(syle::vmx::ept::registry::unmap(root_pa, UINT64_C(0x1000), 4096u) == syle::hv_status::invalid_arg);
+
+        // Out-of-order retry: unblock page 2 first, then page 0.
+        rctx.fail_free[2] = false;
+        assert(syle::vmx::ept::registry::destroy(root_pa) == syle::hv_status::hw_fault);
+        assert(rctx.live_count() == 1u && rctx.live[0] && !rctx.live[2]);
+
+        rctx.fail_free[0] = false;
+        assert(syle::vmx::ept::registry::destroy(root_pa) == syle::hv_status::ok);
+        assert(rctx.live_count() == 0u);
+
+        // Re-init after recovery succeeds.
+        uint64_t root_pa2 = 0u, root_token2 = 0u;
+        assert(syle::vmx::ept::registry::init(hops, caps, 2u, root_pa2, root_token2) == syle::hv_status::ok);
+        assert(syle::vmx::ept::registry::destroy(root_pa2) == syle::hv_status::ok);
+        assert(rctx.live_count() == 0u);
+
+        // 29b. destroy() with invept failure followed by try_free_page failure retains quarantined slot,
+        //      and subsequent destroy() retry after both clear frees the root page and recovers the slot.
+        uint64_t q_pa = 0u, q_token = 0u;
+        assert(syle::vmx::ept::registry::init(hops, caps, 3u, q_pa, q_token) == syle::hv_status::ok);
+        assert(rctx.live_count() == 1u && rctx.live[0]);
+        rctx.fail_invept = true;
+        rctx.fail_free[0] = true;
+        assert(syle::vmx::ept::registry::destroy(q_pa) == syle::hv_status::hw_fault);
+        assert(rctx.live_count() == 1u && rctx.live[0]);
+        // Unblock invept while free still fails -> stays quarantined.
+        rctx.fail_invept = false;
+        assert(syle::vmx::ept::registry::destroy(q_pa) == syle::hv_status::hw_fault);
+        assert(rctx.live_count() == 1u && rctx.live[0]);
+        // Unblock free -> destroy recovers slot cleanly.
+        rctx.fail_free[0] = false;
+        assert(syle::vmx::ept::registry::destroy(q_pa) == syle::hv_status::ok);
+        assert(rctx.live_count() == 0u);
+    }
+
+    // 30. nested_ept_sparse fault-injection: bool ops.free failure retains unfreed nodes/leaves with poisoned=true,
+    //     nested_ept_sparse_init_mode rejects active/poisoned trees, retry frees remaining pages with zero double-free.
+    {
+        struct sparse_fi_ctx {
+            enum : unsigned { kMaxPages = 16u };
+            alignas(4096) uint8_t pages[kMaxPages][4096]{};
+            bool live[kMaxPages]{};
+            bool fail_free[kMaxPages]{};
+            unsigned live_count() const noexcept {
+                unsigned n = 0u;
+                for (bool v : live)
+                    if (v) ++n;
+                return n;
+            }
+        } fctx{};
+
+        struct nested_sparse_ops fops{};
+        fops.alloc = [](void *c, struct nested_sparse_page *pg) noexcept -> bool {
+            auto &x = *static_cast<sparse_fi_ctx *>(c);
+            for (unsigned i = 0u; i < sparse_fi_ctx::kMaxPages; ++i) {
+                if (!x.live[i]) {
+                    x.live[i] = true;
+                    pg->view = x.pages[i];
+                    pg->hpa = UINT64_C(0x200000) + static_cast<uint64_t>(i) * 4096ull;
+                    return true;
+                }
+            }
+            return false;
+        };
+        fops.free = [](void *c, struct nested_sparse_page pg) noexcept -> bool {
+            auto &x = *static_cast<sparse_fi_ctx *>(c);
+            assert(pg.hpa >= UINT64_C(0x200000));
+            const uint64_t idx = (pg.hpa - UINT64_C(0x200000)) / 4096ull;
+            assert(idx < sparse_fi_ctx::kMaxPages && pg.view == x.pages[idx]);
+            // Must never double-free an already-freed page.
+            assert(x.live[idx]);
+            if (x.fail_free[idx])
+                return false;
+            x.live[idx] = false;
+            return true;
+        };
+        fops.flush = [](void *, uint64_t) noexcept -> bool { return true; };
+
+        struct nested_ept_sparse tree{};
+        assert(nested_ept_sparse_init(&tree, &fops, &fctx, 48u));
+        assert(fctx.live_count() == 2u);
+
+        // Active tree cannot be overwritten by nested_ept_sparse_init_mode.
+        assert(!nested_ept_sparse_init_mode(&tree, &fops, &fctx, 48u, false));
+
+        struct nested_ept_result res{};
+        res.status = NESTED_EPT_OK;
+        res.leaf_resolved = true;
+        res.l1_gpa = UINT64_C(0x1000);
+        res.hpa = UINT64_C(0x800000);
+        res.effective12 = 7u;
+        res.effective02 = 7u;
+        assert(nested_ept_sparse_fill(&tree, UINT64_C(0x1000), &res) == NESTED_SPARSE_OK);
+        const unsigned filled_live = fctx.live_count();
+        assert(filled_live > 2u);
+
+        // 30a. Fail free on leaf page (last allocated) during reset -> poisons tree, rejects init_mode.
+        fctx.fail_free[filled_live - 1u] = true;
+        assert(!nested_ept_sparse_reset(&tree));
+        assert(tree.poisoned);
+        assert(!nested_ept_sparse_init_mode(&tree, &fops, &fctx, 48u, false));
+
+        // 30b. Also fail free on root table (page 0) during destroy -> retains remaining pages.
+        fctx.fail_free[0] = true;
+        assert(!nested_ept_sparse_destroy(&tree));
+        assert(tree.poisoned && fctx.live_count() > 0u);
+        assert(!nested_ept_sparse_init_mode(&tree, &fops, &fctx, 48u, false));
+
+        // Unblock leaf first, then root -> retry frees remaining pages with zero double-free.
+        fctx.fail_free[filled_live - 1u] = false;
+        assert(!nested_ept_sparse_destroy(&tree));
+        assert(tree.poisoned && fctx.live[0]);
+
+        fctx.fail_free[0] = false;
+        assert(nested_ept_sparse_destroy(&tree));
+        assert(!tree.poisoned && !tree.root && !tree.nodes && !tree.leaves && fctx.live_count() == 0u);
+
+        // Re-init after full destroy succeeds.
+        assert(nested_ept_sparse_init(&tree, &fops, &fctx, 48u));
+        assert(nested_ept_sparse_destroy(&tree) && fctx.live_count() == 0u);
     }
 
     syle::detail::domain_core_test_access::test_dispatch_tokens();

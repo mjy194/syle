@@ -138,7 +138,7 @@ bool nested_ept_ad_update_prefix(const struct nested_ept_ad_trace *trace,
 struct nested_sparse_page { uint64_t hpa; void *view; };
 struct nested_sparse_ops {
     bool (*alloc)(void *context,struct nested_sparse_page *page);
-    void (*free)(void *context,struct nested_sparse_page page);
+    bool (*free)(void *context,struct nested_sparse_page page);
     bool (*flush)(void *context,uint64_t eptp);
 };
 /* Trusted immutable lease binding: admission must validate owned HPA and

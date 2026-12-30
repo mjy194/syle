@@ -35,6 +35,7 @@ namespace syle {
             };
 
             constexpr bus() noexcept = default;
+            ~bus() noexcept;
             bus(const bus &) = delete;
             bus &operator=(const bus &) = delete;
 
@@ -65,6 +66,7 @@ namespace syle {
             [[nodiscard]] size_t mmio_count() const noexcept;
             [[nodiscard]] size_t pci_count() const noexcept;
             [[nodiscard]] size_t device_count() const noexcept;
+            [[nodiscard]] bool empty() const noexcept;
             [[nodiscard]] bool tick_failed() const noexcept;
 
             [[nodiscard]] bool pio(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept;

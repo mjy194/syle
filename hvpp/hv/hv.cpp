@@ -232,6 +232,11 @@ namespace syle {
         ::new (_io_storage) pio_retirement{};
     }
 
+    vp::~vp() noexcept {
+        if (_domain != nullptr || io_pending())
+            __builtin_trap();
+    }
+
     vp::pio_retirement &vp::io_state() noexcept {
         return *__builtin_launder(reinterpret_cast<pio_retirement *>(_io_storage));
     }

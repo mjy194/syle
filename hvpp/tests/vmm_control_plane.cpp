@@ -1,10 +1,13 @@
 #include <atomic>
 #include <cassert>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits.h>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 
 #include "../hv/mmu.hpp"
 #include "../vmm/admit.hpp"
@@ -198,10 +201,21 @@ namespace {
         backend.free_mode = vmm::free_rc::ok;
         assert(!q.alloc(1u, 4096u, 0u, g_reject));
         assert(!q.has_retained(1u));
-        backend.free_mode = vmm::free_rc::locked;
-        assert(!q.alloc(1u, 4096u, 0u, g_reject));
-        assert(q.has_retained(1u) && q.stats(1u).locked == 1u && q.stats(1u).locked_bytes == 4u * 4096u);
-        assert(!q.reap(1u));  // locked 隔离账目不可被 reap 清除
+        {
+            // 永久 locked 隔离实例不可合法析构，使用静态生命周期存储验证其拒绝 reap 契约。
+            alignas(vmm::quota) static std::byte locked_storage[sizeof(vmm::quota)]{};
+            auto &q_locked = *::new (locked_storage) vmm::quota{};
+            fake_mem_backend locked_backend{};
+            locked_backend.force_oversize = 4u * 4096u;
+            locked_backend.free_mode = vmm::free_rc::locked;
+            assert(q_locked.bind_backend(ops, &locked_backend));
+            assert(q_locked.set_global_budget(5u * 4096u));
+            assert(q_locked.set_vm_budget(1u, 3u * 4096u));
+            assert(!q_locked.alloc(1u, 4096u, 0u, g_reject));
+            assert(q_locked.has_retained(1u) && q_locked.stats(1u).locked == 1u &&
+                   q_locked.stats(1u).locked_bytes == 4u * 4096u);
+            assert(!q_locked.reap(1u));  // locked 隔离账目不可被 reap 清除
+        }
         backend.force_oversize = 0u;
 
         // 清理 VM 2 的 grant。
@@ -367,12 +381,19 @@ namespace {
         assert(!dm.has_retained(1u) && dm.assigned_count(0u) == 0u);
         assert(!dm.has_owner(inv[0].loc.packed(), owner));
 
-        // 再次分配后模拟 locked 永久隔离。
-        assert(dm.assign(2u, inv[0].loc.packed(), grant));
-        backend.revoke_mode = vmm::free_rc::locked;
-        assert(!dm.try_revoke(2u, grant));
-        assert(dm.stats(2u).locked == 1u && !dm.reap(2u));
-        assert(dm.has_retained(2u));
+        // 再次分配后模拟 locked 永久隔离（永久隔离实例不可析构，使用静态存储期验证）。
+        {
+            alignas(admit) static std::byte locked_dm_storage[sizeof(admit)]{};
+            auto &dm_locked = *::new (locked_dm_storage) admit{};
+            fake_dev_backend locked_dev_backend{};
+            assert(dm_locked.bind_backend({fake_dev_assign, fake_dev_try_revoke}, &locked_dev_backend));
+            assert(dm_locked.reg_from_krnl(&inv[0], 1u, false, {}));
+            assert(dm_locked.assign(2u, inv[0].loc.packed(), grant));
+            locked_dev_backend.revoke_mode = vmm::free_rc::locked;
+            assert(!dm_locked.try_revoke(2u, grant));
+            assert(dm_locked.stats(2u).locked == 1u && !dm_locked.reap(2u));
+            assert(dm_locked.has_retained(2u));
+        }
     }
 
     // ---------------- 4. vmm::mgr 状态机与控制面测试 ----------------
@@ -857,6 +878,98 @@ namespace {
         assert(hv_management_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE) == -SYLE_GUEST_EPERM);
     }
 
+    void test_fail_closed_destructors() {
+        auto expect_trap = [](auto &&fn) {
+            std::fflush(nullptr);
+            const pid_t pid = ::fork();
+            assert(pid >= 0);
+            if (pid == 0) {
+                fn();
+                ::_exit(0);
+            }
+            int st = 0;
+            assert(::waitpid(pid, &st, 0) == pid);
+            assert(WIFSIGNALED(st) && (WTERMSIG(st) == SIGILL || WTERMSIG(st) == SIGTRAP));
+        };
+
+        // 1. syle::bus: drained destruction succeeds; active route traps.
+        syle::dev_ops dummy_pio_ops{};
+        dummy_pio_ops.pio = [](void *, uint16_t, uint8_t, bool, uint64_t &) noexcept { return true; };
+        {
+            syle::bus b{};
+            assert(b.register_pio(0x3f8u, 8u, nullptr, &dummy_pio_ops));
+            assert(b.try_close_all());
+        }
+        expect_trap([&] {
+            syle::bus b{};
+            assert(b.register_pio(0x3f8u, 8u, nullptr, &dummy_pio_ops));
+        });
+
+        // 2. syle::vm: drained destruction succeeds; undrained _bus or _cpus[] traps.
+        {
+            syle::vm v{};
+            assert(v.dev_bus().register_pio(0x3f8u, 8u, nullptr, &dummy_pio_ops));
+            assert(v.dev_bus().try_close_all());
+        }
+        expect_trap([&] {
+            syle::vm v{};
+            assert(v.dev_bus().register_pio(0x3f8u, 8u, nullptr, &dummy_pio_ops));
+        });
+        expect_trap([] {
+            syle::vp mock_hw{};
+            syle::vm v{};
+            assert(v.create_cpu(0u, mock_hw) != nullptr);
+        });
+
+        // 3. vmm::quota: drained succeeds; active grant or open space traps.
+        expect_trap([] {
+            fake_mem_backend b{};
+            vmm::quota q{};
+            assert(q.bind_backend({fake_mem_alloc, fake_mem_try_free}, &b));
+            vmm::mem_grant g{};
+            assert(q.alloc(1u, 4096u, 0u, g));
+        });
+        expect_trap([] {
+            vmm::quota q{};
+            assert(q.open_space(1u) != 0u);
+        });
+
+        // 4. vmm::admit: drained succeeds; assigned device traps.
+        expect_trap([] {
+            fake_dev_backend b{};
+            vmm::admit dm{};
+            assert(dm.bind_backend({fake_dev_assign, fake_dev_try_revoke}, &b));
+            const vmm::dev_desc d{0x0100u, 0u, 0x020000u, vmm::dev_desc::kFlagMsi | vmm::dev_desc::kFlagDma};
+            assert(dm.reg(&d, 1u));
+            vmm::pt_grant g{};
+            assert(dm.assign(1u, d.bdf, g));
+        });
+
+        // 5. vmm::assembly_receipt: empty succeeds; non-empty traps.
+        {
+            vmm::assembly_receipt r{};
+            assert(r.empty());
+        }
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.vm_id = 1u;
+            assert(!r.empty());
+        });
+
+        // 6. vmm::mgr: drained succeeds; active quota grant traps.
+        {
+            vmm::mgr m{};
+            assert(m.phase() == HV_INSTANCE_EMPTY);
+        }
+        expect_trap([] {
+            fake_mem_backend mb{};
+            vmm::mgr m{};
+            assert(m.bind_mem_backend({fake_mem_alloc, fake_mem_try_free}, &mb));
+            vmm::mem_grant g{};
+            assert(m.alloc_mem(1u, 4096u, 0u, g));
+        });
+    }
+
 }  // namespace
 
 int main() {
@@ -868,6 +981,7 @@ int main() {
     test_group_register_service_concurrency();
     test_vm_assembly();
     test_hv_c_abi();
-    std::puts("vmm_control_plane (sched + quota + admit + assembly + mgr + hv C ABI): PASS");
+    test_fail_closed_destructors();
+    std::puts("vmm_control_plane (sched + quota + admit + assembly + mgr + hv C ABI + dtors): PASS");
     return 0;
 }

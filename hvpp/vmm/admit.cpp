@@ -4,6 +4,11 @@
 
 namespace vmm {
 
+    admit::~admit() noexcept {
+        if (_busy || assigned_count(0) != 0u || has_retained(0))
+            __builtin_trap();
+    }
+
     namespace {
 
         static_assert(static_cast<unsigned>(admit::pci_owner::guest) == SYLE_PCI_OWNER_GUEST);
