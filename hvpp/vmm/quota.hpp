@@ -40,7 +40,16 @@ namespace vmm {
             static constexpr uint64_t kPageSize = 4096u;
 
             constexpr quota() noexcept = default;
-            ~quota() noexcept;
+            ~quota() noexcept {
+                if (_busy || active_count(0) != 0u || has_retained(0))
+                    __builtin_trap();
+                for (const auto &s : _spaces)
+                    if (s.epoch != 0u)
+                        __builtin_trap();
+                for (const auto &w : _windows)
+                    if (w.grant != nullptr)
+                        __builtin_trap();
+            }
             quota(const quota &) = delete;
             quota &operator=(const quota &) = delete;
             quota(quota &&) = delete;

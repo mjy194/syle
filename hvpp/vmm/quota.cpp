@@ -2,17 +2,6 @@
 
 namespace vmm {
 
-    quota::~quota() noexcept {
-        if (_busy || active_count(0) != 0u || has_retained(0))
-            __builtin_trap();
-        for (const auto &s : _spaces)
-            if (s.epoch != 0u)
-                __builtin_trap();
-        for (const auto &w : _windows)
-            if (w.grant != nullptr)
-                __builtin_trap();
-    }
-
     bool quota::bind_backend(const mem_backend_ops &ops, void *ctx) noexcept {
         if (_busy || !ops.alloc || !ops.try_free)
             return false;
