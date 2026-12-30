@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "dev_ops.hpp"
+#include "../plat_conf.h"
 
 namespace syle {
     class bus;
@@ -16,8 +17,9 @@ namespace syle::vm_devices {
      * Kept inline/constexpr so standalone C ABI shims share a single source of truth
      * without introducing extra link dependencies for minimal host tests. */
 
-    inline constexpr bool fw_port92_io(uint16_t port, unsigned width, bool input, uint64_t &rax) noexcept {
-        if (port != 0x92u || width != 1u)
+    inline constexpr bool fw_port92_io(uint16_t port, unsigned width, bool input, uint64_t &rax,
+                                       const plat_conf &cfg = {}) noexcept {
+        if (port != cfg.port92_port || width != 1u)
             return false;
         if (!input)
             return static_cast<uint8_t>(rax) == 2u;
@@ -25,19 +27,21 @@ namespace syle::vm_devices {
         return true;
     }
 
-    inline constexpr bool fw_cpuhp_absent_io(uint16_t port, unsigned width, bool input, uint64_t &rax) noexcept {
-        if (port == 0xaf00u && width == 4u) {
+    inline constexpr bool fw_cpuhp_absent_io(uint16_t port, unsigned width, bool input, uint64_t &rax,
+                                             const plat_conf &cfg = {}) noexcept {
+        if (port == cfg.cpuhp_base_port && width == 4u) {
             if (input) {
                 rax = UINT64_C(0xffffffff);
                 return true;
             }
             return static_cast<uint32_t>(rax) == 0u;
         }
-        return port == 0xaf05u && width == 1u && !input && static_cast<uint8_t>(rax) == 0u;
+        return port == cfg.cpuhp_cmd_port && width == 1u && !input && static_cast<uint8_t>(rax) == 0u;
     }
 
-    inline constexpr bool fw_tpm_absent_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value) noexcept {
-        if (gpa != UINT64_C(0xfed40000) || width != 1u || write)
+    inline constexpr bool fw_tpm_absent_mmio(uint64_t gpa, unsigned width, bool write, uint64_t &value,
+                                             const plat_conf &cfg = {}) noexcept {
+        if (gpa != cfg.tpm_mmio_base || width != 1u || write)
             return false;
         value = UINT64_C(0xff);
         return true;

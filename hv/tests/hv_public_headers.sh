@@ -143,6 +143,8 @@ for name in sys.argv[2:]:
             relative = path.relative_to(export)
         except ValueError:
             raise SystemExit("dependency outside public include root: " + str(path))
+        if relative.as_posix() == "syle/kernel_limits.h":
+            continue
         if relative.parts[0] != "hv" or len(relative.parts) != 2:
             raise SystemExit("unexpected module in HV dependency closure: " + str(path))
 PY

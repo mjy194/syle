@@ -5,8 +5,6 @@
 namespace {
 
     using syle::vm_detail::bus_binding;
-    constexpr uint64_t ioapic_base = 0xfec00000;
-    constexpr uint64_t hpet_base = 0xfed00000;
     constexpr uint64_t page_mask = ~UINT64_C(4095);
 
     constexpr bool port_width(unsigned w) noexcept {
@@ -320,9 +318,9 @@ namespace syle {
             return io_status::rejected;
         const auto &b = *_binding;
         bus_binding::access op{};
-        if ((gpa & page_mask) == ioapic_base && w == 4)
+        if ((gpa & page_mask) == _platform.ioapic_base && w == 4)
             op = b.ioapic;
-        else if ((gpa & page_mask) == hpet_base)
+        else if ((gpa & page_mask) == _platform.hpet_base)
             op = b.hpet;
         if (!op)
             return io_status::rejected;

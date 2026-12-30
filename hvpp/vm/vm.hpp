@@ -7,6 +7,7 @@
 #include "devices/pt_bar_routes.hpp"
 #include "../support/object_slot.hpp"
 #include "../support/runtime_gate.hpp"
+#include "plat_conf.h"
 #include "scheduler.hpp"
 #include "vclock.hpp"
 #include "irq/virq.hpp"
@@ -15,6 +16,59 @@
 #include "vm_host_ops.hpp"
 
 namespace syle {
+
+    class vm;
+
+    namespace detail {
+        struct domain_borrow_access final {
+            private:
+                friend class ::syle::vm;
+                using turn = domain::turn;
+                using group_turn = domain::group_turn;
+
+                [[nodiscard]] static aperture_gate &membership_gate(const domain &d) noexcept {
+                    return d.membership_gate();
+                }
+                [[nodiscard]] static vp *cpu_locked(domain &d, uint32_t id) noexcept {
+                    return d.cpu_locked(id);
+                }
+                [[nodiscard]] static bool borrowed_by_locked(const domain &d, const void *token) noexcept {
+                    return d.borrowed_by_locked(token);
+                }
+                [[nodiscard]] static bool owns_member_locked(const domain &d, const vp &member) noexcept {
+                    return d.owns_member_locked(member);
+                }
+                [[nodiscard]] static bool admitted_member_locked(const domain &d, const vp &member) noexcept {
+                    return d.admitted_member_locked(member);
+                }
+                [[nodiscard]] static hv_status borrow_memory_locked(domain &d, const void *token,
+                                                                    const hv *expected_owner,
+                                                                    domain::slat_view &out,
+                                                                    bool breakpoint_client) noexcept {
+                    return d.borrow_memory_locked(token, expected_owner, out, breakpoint_client);
+                }
+                [[nodiscard]] static bool return_memory_locked(domain &d, const void *token) noexcept {
+                    return d.return_memory_locked(token);
+                }
+                [[nodiscard]] static bool attach_cpu_locked(domain &d, const void *token, uint32_t id,
+                                                            const vp &member) noexcept {
+                    return d.attach_cpu_locked(token, id, member);
+                }
+                [[nodiscard]] static bool detach_cpu_locked(domain &d, const void *token, uint32_t id,
+                                                            const vp &member) noexcept {
+                    return d.detach_cpu_locked(token, id, member);
+                }
+                [[nodiscard]] static bool sole_attached_locked(domain &d, const void *token, uint32_t id,
+                                                               const vp &member) noexcept {
+                    return d.sole_attached_locked(token, id, member);
+                }
+                static void request_turn_stop(domain &d) noexcept { d.request_turn_stop(); }
+                [[nodiscard]] static bool turn_stop_acknowledged(const domain &d) noexcept {
+                    return d.turn_stop_acknowledged();
+                }
+                [[nodiscard]] static bool resume_turns(domain &d) noexcept { return d.resume_turns(); }
+        };
+    }  // namespace detail
 
     // 单 VM 装配与执行机制容器：仅负责 vCPU、vmem、vclock、virq、bus 与设备路由，
     // 不持有公开 VM 生命周期状态机，也不反向耦合 vmm::mgr。
@@ -102,7 +156,7 @@ namespace syle {
                     friend class vm;
                     detail::aperture_borrow _run_owner;
                     detail::aperture_edit _membership;
-                    domain::group_turn _group;
+                    detail::domain_borrow_access::group_turn _group;
                     uint32_t _mask{};
                     hv_status _status{hv_status::invalid_state};
             };
@@ -152,6 +206,8 @@ namespace syle {
             [[nodiscard]] bus &dev_bus() noexcept { return _bus; }
             [[nodiscard]] pt_bar_routes &guest_bar_routes() noexcept { return _pt_bars; }
             [[nodiscard]] bus &devs() noexcept { return _bus; }
+            [[nodiscard]] bool set_platform_config(const vm_devices::plat_conf &cfg) noexcept;
+            [[nodiscard]] const vm_devices::plat_conf &platform_config() const noexcept { return _platform; }
 
             [[nodiscard]] bool bind_host_ops(const vm_host_ops &ops) noexcept;
             [[nodiscard]] bool bind_clock_sampler(vclock::sample_fn sampler, void *ctx,
@@ -203,6 +259,7 @@ namespace syle {
             bool _clock_binding{};
             bool _running{};
             vm_scheduler _scheduler{};
+            vm_devices::plat_conf _platform{};
             bus _bus{_aperture_gate};
             pt_bar_routes _pt_bars{_bus};
     };

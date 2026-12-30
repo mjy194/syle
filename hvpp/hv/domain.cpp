@@ -20,7 +20,7 @@ namespace syle {
         static constexpr uint16_t turn_member_mask = 0xffu, turn_group_bit = 0x4000u, turn_stop = 0x8000u;
         uint16_t _turn_state{};
         uint32_t _group_mask{};
-        const vm *_borrower{};
+        const void *_borrower{};
         bool _attached[kMaxCpus]{};
         // Established before the first CPU and revoked only after the
         // last CPU is destroyed. CPU readers see a stable opt-in mode.
@@ -287,8 +287,8 @@ namespace syle {
         return stopped == 0u;
     }
 
-    bool domain::borrowed_by_locked(const vm &holder) const noexcept {
-        return state()._borrower == &holder;
+    bool domain::borrowed_by_locked(const void *borrower_token) const noexcept {
+        return borrower_token != nullptr && state()._borrower == borrower_token;
     }
 
     bool domain::owns_member_locked(const vp &member) const noexcept {
@@ -384,9 +384,11 @@ namespace syle {
         return hv_status::ok;
     }
 
-    hv_status domain::borrow_memory_locked(const vm &holder, const hv *expected_owner, slat_view &out,
-                                              bool breakpoint_client) noexcept {
+    hv_status domain::borrow_memory_locked(const void *borrower_token, const hv *expected_owner, slat_view &out,
+                                           bool breakpoint_client) noexcept {
         out = {};
+        if (!borrower_token)
+            return hv_status::invalid_arg;
         if (!state()._owner || (expected_owner && expected_owner != state()._owner) || !bound_to_locked(*state()._owner))
             return hv_status::invalid_state;
         if (state()._borrower || (breakpoint_client && state()._mem.active_vcpus() != 0u))
@@ -404,15 +406,15 @@ namespace syle {
         if (breakpoint_client)
             state()._breakpoint_view = internal;
         state()._breakpoint_client = breakpoint_client;
-        state()._borrower = &holder;
+        state()._borrower = borrower_token;
         out = internal;
         out._mapping_owner = this;
         out._topology_owner = breakpoint_client ? this : nullptr;
         return hv_status::ok;
     }
 
-    bool domain::return_memory_locked(const vm &holder) noexcept {
-        if (state()._borrower != &holder ||
+    bool domain::return_memory_locked(const void *borrower_token) noexcept {
+        if (!borrower_token || state()._borrower != borrower_token ||
             (__atomic_load_n(&state()._turn_state, __ATOMIC_ACQUIRE) & state_type::turn_member_mask))
             return false;
         for (bool attached : state()._attached)
@@ -434,24 +436,26 @@ namespace syle {
         return true;
     }
 
-    bool domain::attach_cpu_locked(const vm &holder, uint32_t id, const vp &member) noexcept {
-        if (id >= kMaxCpus || state()._borrower != &holder || state()._closing || cpu_locked(id) != &member || state()._attached[id])
+    bool domain::attach_cpu_locked(const void *borrower_token, uint32_t id, const vp &member) noexcept {
+        if (!borrower_token || id >= kMaxCpus || state()._borrower != borrower_token || state()._closing ||
+            cpu_locked(id) != &member || state()._attached[id])
             return false;
         state()._attached[id] = true;
         return true;
     }
 
-    bool domain::detach_cpu_locked(const vm &holder, uint32_t id, const vp &member) noexcept {
-        if (id >= kMaxCpus || state()._borrower != &holder || cpu_locked(id) != &member || !state()._attached[id] ||
-            member.io_pending())
+    bool domain::detach_cpu_locked(const void *borrower_token, uint32_t id, const vp &member) noexcept {
+        if (!borrower_token || id >= kMaxCpus || state()._borrower != borrower_token || cpu_locked(id) != &member ||
+            !state()._attached[id] || member.io_pending())
             return false;
         state()._attached[id] = false;
         return true;
     }
 
-    bool domain::sole_attached_locked(const vm &holder, uint32_t id, const vp &member) noexcept {
-        return state()._borrower == &holder && state()._initialized && !state()._closing && state()._mem.active_vcpus() == 1u &&
-               id < kMaxCpus && state()._attached[id] && cpu_locked(id) == &member;
+    bool domain::sole_attached_locked(const void *borrower_token, uint32_t id, const vp &member) noexcept {
+        return borrower_token != nullptr && state()._borrower == borrower_token && state()._initialized &&
+               !state()._closing && state()._mem.active_vcpus() == 1u && id < kMaxCpus && state()._attached[id] &&
+               cpu_locked(id) == &member;
     }
 
     hv_status hv::create_domain(syle::domain &domain, const hv_cpu_controls &controls) noexcept {

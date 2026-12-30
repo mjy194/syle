@@ -24,6 +24,10 @@ static syle_u64 host_msr(u32 reg)
     return ((syle_u64)hi << 32) | lo;
 }
 static DEFINE_MUTEX(cycle_lock);
+static bool vmx_quarantined;
+static bool allow_nested;
+module_param(allow_nested, bool, 0600);
+MODULE_PARM_DESC(allow_nested, "Allow VMX self-test when CPUID hypervisor bit is set");
 struct cycle { void *on, *vmcs; struct syle_vmx_result result; };
 static void set_cr4(void *unused, syle_u64 v) { (void)unused; __write_cr4(v); }
 #define VMX_OP(name, insn) \
@@ -41,11 +45,24 @@ static unsigned vmx_current(void *unused, syle_u64 *pa)
     asm volatile("vmptrst %1; setna %0" : "=qm"(fail), "=m"(*pa) : : "cc", "memory");
     return fail;
 }
-static void vmx_off(void *unused)
+static unsigned vmx_off(void *unused)
 {
     unsigned char fail; (void)unused;
     asm volatile("vmxoff; setna %0" : "=qm"(fail) : : "cc", "memory");
-    if (fail) panic("syle_host: VMXOFF failed; cannot release VMX memory");
+    return fail;
+}
+static bool probe_requires_32bit_phys(void)
+{
+    u32 a, b, ecx, d;
+    bool intel_vmx, hypervisor;
+    host_cpuid(0, &a, &b, &ecx, &d);
+    intel_vmx = b == 0x756e6547 && d == 0x49656e69 && ecx == 0x6c65746e;
+    host_cpuid(1, &a, &b, &ecx, &d);
+    intel_vmx &= !!(ecx & (1u << 5));
+    hypervisor = !!(ecx & (1u << 31));
+    if (!intel_vmx || (hypervisor && !allow_nested))
+        return false;
+    return syle_vmx_requires_32bit_phys(host_msr(0x480)) != 0;
 }
 static void run_cycle(void *opaque)
 {
@@ -61,9 +78,10 @@ static void run_cycle(void *opaque)
     host_cpuid(1, &a, &b, &ecx, &d);
     c.intel_vmx &= !!(ecx & (1u << 5));
     c.hypervisor = !!(ecx & (1u << 31));
+    c.flags = allow_nested ? SYLE_VMX_GATE_ALLOW_NESTED : 0u;
     c.cr0 = read_cr0(); c.cr4 = __read_cr4();
     c.physical_bits = boot_cpu_data.x86_phys_bits;
-    if (c.intel_vmx && !c.hypervisor) {
+    if (c.intel_vmx && (!c.hypervisor || allow_nested)) {
         c.feature = host_msr(0x3a); c.basic = host_msr(0x480);
         c.cr0_fixed0 = host_msr(0x486); c.cr0_fixed1 = host_msr(0x487);
         c.cr4_fixed0 = host_msr(0x488); c.cr4_fixed1 = host_msr(0x489);
@@ -121,21 +139,37 @@ static long syle_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
     struct cycle t = {0};
     int ret;
+    gfp_t gfp;
+    bool retain_pages = false;
     (void)file;
     if (!capable(CAP_SYS_ADMIN)) return -EPERM;
     if (cmd == SYLE_IOCTL_PCI) return pci_inventory(arg);
     if (cmd != SYLE_IOCTL_CYCLE) return -ENOTTY;
     if (mutex_lock_interruptible(&cycle_lock)) return -ERESTARTSYS;
-    t.on = (void *)get_zeroed_page(GFP_KERNEL | GFP_DMA32);
-    t.vmcs = (void *)get_zeroed_page(GFP_KERNEL | GFP_DMA32);
+    if (vmx_quarantined) {
+        t.result.abi = SYLE_HOST_ABI;
+        t.result.step = SYLE_STEP_GATE;
+        t.result.error = SYLE_QUARANTINED;
+        ret = copy_to_user((void __user *)arg, &t.result, sizeof(t.result)) ? -EFAULT : 0;
+        goto out;
+    }
+    gfp = GFP_KERNEL | (probe_requires_32bit_phys() ? GFP_DMA32 : 0);
+    t.on = (void *)get_zeroed_page(gfp);
+    t.vmcs = (void *)get_zeroed_page(gfp);
     if (!t.on || !t.vmcs) { ret = -ENOMEM; goto out; }
     cpus_read_lock();
     ret = smp_call_function_single(cpumask_first(cpu_online_mask), run_cycle, &t, 1);
     cpus_read_unlock();
+    if (!ret && t.result.error == SYLE_QUARANTINED) {
+        vmx_quarantined = true;
+        retain_pages = true;
+    }
     if (!ret && copy_to_user((void __user *)arg, &t.result, sizeof(t.result))) ret = -EFAULT;
 out:
-    if (t.on) free_page((unsigned long)t.on);
-    if (t.vmcs) free_page((unsigned long)t.vmcs);
+    if (!retain_pages) {
+        if (t.on) free_page((unsigned long)t.on);
+        if (t.vmcs) free_page((unsigned long)t.vmcs);
+    }
     mutex_unlock(&cycle_lock);
     return ret;
 }
