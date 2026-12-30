@@ -210,9 +210,11 @@ namespace syle::vm_devices {
             return true;
         uint64_t start = state.msix_table & ~7u;
         uint64_t length = static_cast<uint64_t>(state.phys_msix_count) * 16u;
-        if (bar == (state.msix_table & 7u) && offset < start + length && offset + width > start) {
+        if (bar == (state.msix_table & 7u) && width > 0u && offset <= UINT64_MAX - width &&
+            offset < start + length && offset + width > start) {
             handled = true;
-            if ((width != 4u && width != 8u) || !in_range(offset, width, start, length))
+            if ((width != 4u && width != 8u) || ((offset - start) & (width - 1u)) != 0u ||
+                !in_range(offset, width, start, length))
                 return false;
             const unsigned index = static_cast<unsigned>((offset - start) / 16u);
             const unsigned word = static_cast<unsigned>(((offset - start) % 16u) / 4u);
@@ -241,9 +243,11 @@ namespace syle::vm_devices {
         }
         start = state.msix_pba & ~7u;
         length = ((static_cast<uint64_t>(state.phys_msix_count) + 63u) / 64u) * 8u;
-        if (bar == (state.msix_pba & 7u) && offset < start + length && offset + width > start) {
+        if (bar == (state.msix_pba & 7u) && width > 0u && offset <= UINT64_MAX - width &&
+            offset < start + length && offset + width > start) {
             handled = true;
-            if ((width != 4u && width != 8u) || !in_range(offset, width, start, length))
+            if ((width != 4u && width != 8u) || ((offset - start) & (width - 1u)) != 0u ||
+                !in_range(offset, width, start, length))
                 return false;
             if (!write) {
                 const uint64_t hw_bits = read_hw_pba ? read_hw_pba(pba_ctx, bar, start) : 0;

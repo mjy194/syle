@@ -55,6 +55,7 @@ namespace krnl::pci {
             [[nodiscard]] bool restore() noexcept;
             [[nodiscard]] uint8_t msi_cap() const noexcept { return _saved.msi_cap; }
             [[nodiscard]] uint8_t msix_cap() const noexcept { return _saved.msix_cap; }
+            [[nodiscard]] uint8_t pm_cap() const noexcept { return _saved.pm_cap; }
             [[nodiscard]] bool msi_64bit() const noexcept { return (_saved.msi_ctl & 0x80u) != 0u; }
             [[nodiscard]] uint16_t msix_control() const noexcept { return _saved.msix_ctl; }
             [[nodiscard]] bool held() const noexcept { return _held; }

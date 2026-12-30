@@ -39,16 +39,16 @@ VM 通过 [公开接口](../../include/hv/)借用硬件执行与内存视图，�
 - **三态 `io_status` 与 fail-closed 契约（`hvpp/vm/devices/dev_ops.hpp`、`hvpp/vm/bus.{hpp,cpp}`）**：
   - `enum class io_status : uint8_t { ok = 0, rejected = 1, fault = 2 }`：`rejected` 表示纯静态校验拒绝（未绑定端口、非法宽度、越界访问等，不故障 vCPU、不推进 RIP），`fault` 表示设备/宿主状态损坏或不可恢复失败（锁存 vCPU `mark_faulted()`）。
   - **旧 `bool` 回调 fail-closed**：未迁移至 `pio_tx`/`mmio_tx`/`pio_stage` 的旧 `bool` `dev_ops`（`.pio` / `.mmio`）与旧 `bus_binding`（`port_access` / `passthrough` / `ioapic` / `hpet`）返回 `false` 时，一律收口映射为 `io_status::fault`，严禁误判为 `rejected`。
-  - **生产设备绑定（`krnl/hv_host_devs.cpp`、`hvpp/vm/devices/fw_devs.cpp`）**：`kKernelUartOps` 与 PCI 配置地址口 `0xCF8`（`kKernelPciCfgOps`）使用两阶段 `.pio_stage` / `.pio_commit`（仅 `publish == true` 时发布 `g_rt.uart` / `g_rt.pci_cfg_addr`）；`kKernelVirtioBlkOps`、`kKernelPciCfgDataOps`（`0xCFC..0xCFF`，可能即时变更 BAR/端口映射或直通配置）、`kKernelFwCfgOps` 使用单阶段 `.pio_tx`，`kKernelDisplayOps` 使用 `.mmio_tx`；`fw_devs.cpp`（`kPort92Ops`、`kCpuhpAbsentOps`、`kTpmAbsentOps`）使用 `.pio_tx`/`.mmio_tx`（非法访问返回 `rejected`）。
+  - **生产设备绑定（`hvpp/mach/host_devs.cpp`、`hvpp/mach/host_pci_vtd.cpp`、`hvpp/vm/devices/fw_devs.cpp`）**：`kKernelUartOps`、PCI 配置地址口 `0xCF8`（`kKernelPciCfgOps`）与 `kKernelFwCfgOps`（`0x510..0x51b`）均使用两阶段 `.pio_stage` / `.pio_commit`（仅 `publish == true` 时发布寄存器与 DMA 写回，DMA 写回失败则锁存 fail-closed 故障）；`kKernelVirtioBlkOps`、`kKernelPciCfgDataOps`（`0xCFC..0xCFF`，可能即时变更 BAR/端口映射或直通配置）使用单阶段 `.pio_tx`，`kKernelDisplayOps` 与 `kKernelPtBarMmioOps` 使用 `.mmio_tx`；`fw_devs.cpp`（`kPort92Ops`、`kCpuhpAbsentOps`、`kTpmAbsentOps`）使用 `.pio_tx`/`.mmio_tx`（非法访问返回 `rejected`）。
 - **按 I/O 类型的生产提交与故障边界（`hvpp/vm/vcpu/vcpu.cpp`）**：
   - **标量 PIO** 收到 `hv_io_kind::pio` 时，`step_on` 先调用 `bus::pio_stage`，再通过 `_hw->complete_io` 提交一次性 I/O 凭据。若有暂存操作，`pio_finish` 仅在设备和 CPU 均成功时发布。干净拒绝保留 RIP，设备故障或提交失败锁存 `mark_faulted()`。没有凭据的兼容路径通过 `_hw->set_regs` 提交寄存器。
   - **字符串 PIO（`count != 0` 与 `count == 0`）**：`INS` 经 `prepare_write_gva` 预校验目标 GVA；初始 `_hw->set_regs(regs)` 失败一律视为硬件寄存器状态不确定并立即 `mark_faulted()`（不回滚）；步进中 `bus.pio_tx` 返回 `io_status::rejected` 时干净回滚 `saved_regs`（不锁存 `mark_faulted()`，仅当恢复 `saved_regs` 失败才锁存 `mark_faulted()`）；`bus.pio_tx` 返回 `io_status::fault` 时直接锁存 `mark_faulted()`（不回滚）。
   - **MMIO（含 `MOVS` 预校验与 `count == 0` `REP`）**：`MOVS` 先经 `prepare_write_gva` 预校验目标 GVA；`count == 0` 的 `REP STOS`/`REP MOVS` 走 `commit_after_io()`（`hw.set_regs` 失败返回 `mmio_tx_status::fatal` 并锁存 `mark_faulted()`）；非零 MMIO 区分 `rejected`（不推进 RIP）与 `fault`（锁存 `mark_faulted()`）。
-  - **PCI 配置空间（`0xCF8`/`0xCFC..0xCFF`）**：`0xCF8` 地址锁存走两阶段 `.pio_stage`/`.pio_commit`，`0xCFC..0xCFF` 数据访问走单阶段 `.pio_tx`；非法宽度/对齐/跨界（含 `0xCF9..0xCFB`）返回 `io_status::rejected`，未使能配置周期、非 0 号总线、非 0 功能或空槽探测返回全 1 与 `io_status::ok`，已认领设备（`virtio_blk` 或直通设备 `pt_device::handle_cfg_rw`）处理失败返回 `io_status::fault`。
+  - **PCI 配置空间（`0xCF8`/`0xCFC..0xCFF`）**：`0xCF8` 地址锁存走两阶段 `.pio_stage`/`.pio_commit`，`0xCFC..0xCFF` 数据访问走单阶段 `.pio_tx`；非法宽度/对齐/跨界（含 `0xCF9..0xCFB`）返回 `io_status::rejected`，未使能配置周期、非 0 号总线、非 0 功能或空槽探测返回全 1 与 `io_status::ok`，直通设备 `pt_device::handle_cfg_rw` 默认拒绝未纳入 `save_cfg`/`restore_cfg` 白名单的配置写并返回 `io_status::rejected`，宿主设备不可访问或 `virtio_blk` 失败返回 `io_status::fault`。
 
-### 3.4 `pt_device` 普通 BAR 与 MSI-X 表洞区分契约（`pt_device.cpp:132–148, 183–185`）
-- **MSI-X 表洞拦截（`pt_device.cpp:144–181`）**：由 `pt_device` 在纯 Guest 影子表 `guest_msix[]` 内直接处理，不依赖 `ops.bar_mmio_rw`；非 4 字节/未对齐访问或越界 entry 按表洞语义直接返回 `true`（读越界返回 masked 状态），写有效 entry 后若绑定了 `ops.sync_irqs` 则触发中断重同步。
-- **普通 BAR MMIO 访问（`pt_device.cpp:183–185`）**：覆盖 1/2/4/8 字节宽度与 BAR 边界校验；若 `!ops.bar_mmio_rw` 必须 fail-closed 返回 `false`，否则委托 `ops.bar_mmio_rw` 执行物理访问。两者不得混写为同一失败契约。
+### 3.4 `pt_device` 普通 BAR 与 MSI-X 表洞/PBA 区分契约（`pt_device.cpp`、`pci_pt_mapping.cpp`）
+- **MSI-X 表洞与 PBA 拦截**：统一复用 `pci_pt_mapping`（`pci_pt_msix_mmio_access`）执行整段跨度重叠判定与只读 PBA 拦截；合法表洞读写在纯 Guest 影子表 `guest_msix[]` 内完成并在需要时触发 `ops.sync_irqs` 返回 `io_status::ok`，非法宽度、未对齐或跨界访问返回 `io_status::rejected`。
+- **普通 BAR MMIO 访问**：覆盖 1/2/4/8 字节宽度、对齐与 BAR 边界校验（静态非法返回 `io_status::rejected`）；若 `!ops.bar_mmio_rw` 或物理访问失败必须 fail-closed 返回 `io_status::fault`，否则返回 `io_status::ok`。两者与配置写白名单（仅放行 `Command`、`Status` W1C、虚拟化 `BAR`、受管 `MSI`/`MSI-X` 与 `PMCSR`）共同对齐物理 `save_cfg`/`restore_cfg` 逆序恢复面（`PMCSR -> MSI-X -> MSI -> Command`）。
 
 ### 3.5 嵌套 VMX 的执行边界
 
