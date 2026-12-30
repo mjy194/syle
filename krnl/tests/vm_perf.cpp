@@ -44,7 +44,8 @@ int main() {
     b.acquire.add(25);
     assert(b.acquire.peak == 25 && b.acquire.ticks == 40);
 
-    static vrw_batch batch{};
+    static uint8_t batch_bytes[512u * 2u]{};
+    static vrw_batch batch{.sectors = 2u, .transfer = nullptr, .bytes = batch_bytes};
     batch.transfer = [](void *p, bool wr, uint64_t lba, unsigned n, uint8_t *buf) {
         return p == &batch && wr && lba == 6 && n == 2 && buf == batch.bytes;
     };

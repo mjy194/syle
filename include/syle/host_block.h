@@ -10,17 +10,12 @@ extern "C" {
  * A transport failure may follow partial I/O. No callback may reenter,
  * mutate queue metadata, or resume the guest. */
 /* Optional contiguous transfer window owned exclusively by the backing store. */
-#ifdef SYLE_WINDOWS_GUEST
-#define VRW_BATCH_SECTORS 128u
-#else
-#define VRW_BATCH_SECTORS 16u
-#endif
 #ifndef SYLE_BLK_TYPES_DEFINED
 #define SYLE_BLK_TYPES_DEFINED
 struct vrw_batch {
  unsigned sectors;
  bool (*transfer)(void*,bool,uint64_t,unsigned,uint8_t*);
- uint8_t bytes[512*VRW_BATCH_SECTORS];
+ uint8_t *bytes;
 };
 struct vrw_store {
  void *ctx;uint64_t sectors;

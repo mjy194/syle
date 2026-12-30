@@ -17,7 +17,7 @@ extern "C" {
 struct vrw_batch {
     unsigned sectors;
     bool (*transfer)(void *, bool, uint64_t, unsigned, uint8_t *);
-    uint8_t bytes[512u * VRW_BATCH_SECTORS];
+    uint8_t *bytes;
 };
 
 struct vrw_store {

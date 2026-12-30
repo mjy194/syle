@@ -14,10 +14,14 @@ struct stack_bounds {
     uintptr_t low, high;
 };
 static struct stack_bounds stacks[2];
+static bool pf_armed;
 static const char *stop_reason;
 static void (*inspect_stop)(void);
 static bool (*read_mem_cb)(uint64_t, uint64_t *);
 static bool (*custom_cmd_handler)(const char *);
+
+bool host_debug_pf_armed(void) { return pf_armed; }
+void host_debug_pf_hit(void) { pf_armed = false; }
 
 void kernel_debug_set_cmd_handler(bool (*handler)(const char *cmd)) {
     custom_cmd_handler = handler;
@@ -204,6 +208,10 @@ static void session(const struct frame *f, bool resumable, uint64_t cr2) {
         if (equal(command, "help")) {
             log_text("pt <root> <va>  |  ept <root> <pa>  (hex)\n");
             log_text("help  regs  bt  stack  inspect  continue  halt\n");
+            log_text("break l1 pf read 0  Arm L1 kernel page-fault breakpoint\n");
+        } else if (equal(command, "break l1 pf read 0")) {
+            pf_armed = true;
+            log_text("L1 kernel page-fault breakpoint armed.\n");
         } else if (equal(command, "regs")) registers(f);
         else if (equal(command, "bt")) show_stack(f, true);
         else if (equal(command, "stack")) show_stack(f, false);

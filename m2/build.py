@@ -21,11 +21,6 @@ p.add_argument('--nested',action='store_true',help='enable the guest VMX initial
 p.add_argument('--host-cpus',type=int,choices=range(1,129),metavar='1..128',
                help='default QEMU host topology')
 p.add_argument('--host-parallel',action='store_true',help='default to SMP discovery at boot')
-p.add_argument('--trace-display',action='store_true',help='sample Windows boot and BasicDisplay framebuffer mappings')
-p.add_argument('--trace-e1-cr8',action='store_true',help='trace BSP CR8 writes during Windows vector 0xe1')
-p.add_argument('--trace-l2-clock',action='store_true',help='trace explicitly tagged L2 RDTSC samples')
-p.add_argument('--trace-windows-ipi',action='store_true',help='count post-receipt AP interrupt groups and delivered guest IPIs')
-p.add_argument('--trace-l1-latency',action='store_true',help='account for tagged L1 wakeup probe windows')
 p.add_argument('--nested-vmx-timer',action='store_true',help='advertise the L1 VMX preemption timer')
 p.add_argument('--domain-probe',action='store_true',help='M4 two-host-CPU isolation test with a single L1 vCPU')
 p.add_argument('--multi-vm',action='store_true',help='two managed single-vCPU machines on one or two host CPUs')
@@ -68,16 +63,6 @@ runtime_hosts=a.host_cpus or 4
 if a.dual_vcpu and a.vcpus not in (None,2):
     p.error('--dual-vcpu is an alias for --vcpus 2')
 vcpu_count=a.vcpus if a.vcpus is not None else (2 if a.dual_vcpu else 1)
-if a.trace_display and not (a.windows and a.host_parallel and a.vcpus==4):
-    p.error('--trace-display requires --windows --vcpus 4 --host-parallel')
-if a.trace_e1_cr8 and not (a.windows and a.host_parallel and a.vcpus==4):
-    p.error('--trace-e1-cr8 requires --windows --vcpus 4 --host-parallel')
-if a.trace_l2_clock and not (vcpu_count==2 and a.nested and not a.runtime_vcpus):
-    p.error('--trace-l2-clock requires a fixed --vcpus 2 build with --nested')
-if a.trace_windows_ipi and not (a.windows and a.host_parallel and a.vcpus==4):
-    p.error('--trace-windows-ipi requires --windows --vcpus 4 --host-parallel')
-if a.trace_l1_latency and not a.runtime_vcpus:
-    p.error('--trace-l1-latency requires --runtime-vcpus')
 if a.nested_vmx_timer and not (a.host_parallel and a.nested):
     p.error('--nested-vmx-timer requires --host-parallel and --nested')
 repo=Path(__file__).resolve().parents[1]
@@ -86,13 +71,6 @@ out.mkdir(parents=True,exist_ok=False)
 src=out/'source'
 for part in ['efi','boot','krnl','hv','hvpp','include','user']:
     shutil.copytree(repo/part,src/part,ignore=shutil.ignore_patterns('build','tests','__pycache__','.git'))
-# HV implementations belong to hv; only firmware/host assembly is overlaid.
-platform_dir=repo/'m2/platform'
-if platform_dir.is_dir():
-    for platform_part in platform_dir.iterdir():
-        if platform_part.name not in ('efi','krnl'):
-            raise RuntimeError(f'unsupported source overlay: {platform_part.name}')
-        shutil.copytree(platform_part,src/platform_part.name,dirs_exist_ok=True)
 build_dir = src / 'efi/build'
 settings = {
     'BUILD_TESTING': 'OFF',
@@ -110,10 +88,7 @@ if a.windows:
 if a.vm_pool:
     settings.update(VM_POOL='ON', POOL_B=counts[1], POOL_C=counts[2], POOL_HOSTS=a.host_cpus)
 for option in ('windows', 'host_parallel', 'runtime_vcpus', 'nested', 'kernel_debug',
-               'trace_display', 'trace_e1_cr8', 'trace_l2_clock', 'trace_windows_ipi',
-                'trace_l1_latency', 'nested_vmx_timer', 'domain_probe', 'multi_vm'):
-    if option.startswith('trace_') and not getattr(a, option):
-        continue
+               'nested_vmx_timer', 'domain_probe', 'multi_vm'):
     settings[option.upper()] = 'ON' if getattr(a, option) else 'OFF'
 subprocess.run(['cmake', '-S', str(repo), '-B', str(build_dir), '-G', 'Ninja',
                 *(f'-D{name}={value}' for name, value in settings.items())], check=True)

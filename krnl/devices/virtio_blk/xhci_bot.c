@@ -63,6 +63,7 @@ struct xhci_ring {
     uint8_t cycle;
 };
 
+static uint8_t xhci_batch_bytes[512u * VRW_BATCH_SECTORS];
 static struct vrw_batch xhci_batch;
 
 static struct {
@@ -1226,6 +1227,7 @@ bool syle_xhci_bind(struct vrw_store *out, const struct host_block_policy *polic
     xh.ready = true;
     xhci_batch.sectors = VRW_BATCH_SECTORS;
     xhci_batch.transfer = xhci_transfer;
+    xhci_batch.bytes = xhci_batch_bytes;
     *out = (struct vrw_store){
         .ctx = 0, .sectors = xh.sectors, .read = xhci_read_sector, .write = xhci_write_sector,
         .flush = xhci_flush, .batch = &xhci_batch,
