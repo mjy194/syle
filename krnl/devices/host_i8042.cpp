@@ -1,4 +1,4 @@
-#include "../../include/syle/host_i8042.h"
+#include "input_internal.h"
 
 #include "host_i8042_policy.hpp"
 

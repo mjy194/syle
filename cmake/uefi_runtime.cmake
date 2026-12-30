@@ -1,43 +1,9 @@
-# M2 firmware disk kernel, in link order. Source-specific definitions follow.
+# M2 firmware disk kernel: syle_krnl and hvpp/mach sources are already declared
+# in efi/CMakeLists.txt. Attach only the embedded firmware ROM/manager blobs here.
 target_sources(syle_kernel PRIVATE
-    ${kernel}/acpi/acpi.cpp
-    ${kernel}/mem/memory.cpp
-    ${kernel}/mem/vtd_iommu.cpp
-    ${kernel}/paging/paging.cpp
-    ${kernel}/boot/entry.S
-    ${efi}/console.c
-    ${kernel}/arch/x86_64/exceptions.c
-    ${kernel}/arch/x86_64/exceptions.S
-    ${kernel}/boot/runtime.c
-    ${kernel}/cpu/cpu.cpp
-    ${kernel}/cpu/ap.cpp
-    ${kernel}/cpu/workers.cpp
-    ${kernel}/cpu/topology.cpp
-    ${kernel}/cpu/subsystem.cpp
-    ${kernel}/cpu/smp_bringup.cpp
-    ${kernel}/diag/diag.cpp
-    ${kernel}/diag/ckpt.cpp
-    ${kernel}/devices/dev.cpp
-    ${kernel}/user/ring3_entry.S
-    ${kernel}/boot/user_elf.c
-    ${kernel}/boot/firmware_probe_mem.c
-    ${kernel}/devices/host_block.c
-    ${kernel}/devices/host_pointer.cpp
-    ${kernel}/devices/host_i8042.cpp
-    ${kernel}/devices/virtio_blk/ata_pio.c
-    ${kernel}/devices/virtio_blk/xhci_bot.c
-    ${kernel}/boot/main.cpp
-    ${hvpp}/mach/host_mach.cpp
-    ${hvpp}/mach/host_smp.cpp
-    ${hvpp}/mach/host_mem.cpp
-    ${hvpp}/mach/host_devs.cpp
-    ${hvpp}/mach/host_pci_vtd.cpp
-    ${hvpp}/mach/host_nested.cpp
-    ${kernel}/user/ring3.cpp
     ${PROJECT_BINARY_DIR}/fo-rom.S
     ${PROJECT_BINARY_DIR}/fmg-image.S
 )
-set_source_files_properties(${kernel}/devices/host_block.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
 
 set_property(SOURCE
     ${kernel}/boot/runtime.c
@@ -56,7 +22,7 @@ target_compile_definitions(syle_machine INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_UEFI_ROM_EMBEDDED>")
 
 set_property(SOURCE
-    ${kernel}/boot/main.cpp
+    ${hvpp}/mach/host_boot.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS
     SYLE_FIRMWARE_GRAPHICS
     SYLE_FIRMWARE_DISK
@@ -137,8 +103,9 @@ if(WINDOWS)
     endif()
 endif()
 if(WINDOWS)
-    target_sources(syle_kernel PRIVATE ${kernel}/diag/crash_log.cpp)
-    set_property(SOURCE ${kernel}/boot/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
+    target_sources(syle_krnl PRIVATE ${kernel}/diag/crash_log.cpp)
+    target_compile_definitions(syle_krnl PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:VRW_BATCH_SECTORS=128u>")
+    set_property(SOURCE ${hvpp}/mach/host_boot.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYLE_EARLY_STORAGE_LOG)
     set_property(SOURCE ${kernel}/devices/virtio_blk/ata_pio.c APPEND PROPERTY COMPILE_DEFINITIONS SYLE_ATA_PIIX_DMA)
 endif()
 if(DOMAIN_PROBE)
@@ -159,7 +126,9 @@ if(NESTED_VMX_TIMER)
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_NESTED_VMX_TIMER>")
 endif()
 if(KERNEL_DEBUG)
-    target_sources(syle_kernel PRIVATE ${kernel}/diag/kernel_debugger.c ${kernel}/diag/kernel_debug_break.S)
+    target_sources(syle_krnl PRIVATE ${kernel}/diag/kernel_debugger.c ${kernel}/diag/kernel_debug_break.S)
+    target_compile_options(syle_krnl PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer;-fno-optimize-sibling-calls>")
+    target_compile_definitions(syle_krnl PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX,ASM>:SYLE_KERNEL_DEBUG>")
     target_compile_options(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer;-fno-optimize-sibling-calls>")
     target_compile_definitions(syle_machine INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX,ASM>:SYLE_KERNEL_DEBUG>")
     if(NESTED)

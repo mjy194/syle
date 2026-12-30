@@ -15,6 +15,8 @@ extern "C" {
 #else
 #define VRW_BATCH_SECTORS 16u
 #endif
+#ifndef SYLE_BLK_TYPES_DEFINED
+#define SYLE_BLK_TYPES_DEFINED
 struct vrw_batch {
  unsigned sectors;
  bool (*transfer)(void*,bool,uint64_t,unsigned,uint8_t*);
@@ -40,6 +42,8 @@ struct host_block_binding {
  bool pending, servicing; /* Host-owned; never move a running binding. */
 };
 enum host_block_progress { HOST_BLOCK_REJECTED, HOST_BLOCK_PENDING, HOST_BLOCK_DONE };
+struct host_block_controller { uint8_t bus,device,function; };
+#endif /* SYLE_BLK_TYPES_DEFINED */
 /* Submit work/context once; pass NULL/NULL to continue it. Work/context and all accessed
  * Guest memory must remain live until DONE. No reentry, parallel calls, guest
  * resume from work, or close while pending. DONE means callback completion,
@@ -64,7 +68,6 @@ void host_block_report_cost(const struct host_block_binding *,uint64_t generatio
 bool host_block_write_commands(const struct host_block_binding *,uint64_t *out);
 /* Append driver failure details; no I/O, close or task cancellation. */
 void host_block_report_failure(const struct host_block_binding *);
-struct host_block_controller { uint8_t bus,device,function; };
 /* Serialized with driver operations and passthrough discovery. A null
  * registration is a no-op; only an explicit clear drops the snapshot. */
 void host_block_register_boot_controller(const struct host_block_controller *);

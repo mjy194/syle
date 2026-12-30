@@ -1,6 +1,6 @@
 #include "host_block_policy.h"
 #include "mem_bridge.h"
-#include "../../include/syle/host_log.h"
+#include "../diag/log_c.h"
 #include "virtio_blk/ata_pio.h"
 #include "virtio_blk/xhci_bot.h"
 

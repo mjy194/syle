@@ -431,7 +431,7 @@ for f in "$root"/hvpp/mach/host_*; do
         -qE '\b(bsp_guest|worker_guest|g_pci_slots|g_pt_pending_irqs|g_root_retry|execution_scope)\b|detail_rt::runtime\(' "$f"
 done
 HOST_MACH_FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror"
-for host_tu in hvpp/mach/host_mach.cpp hvpp/mach/host_smp.cpp hvpp/mach/host_mem.cpp hvpp/mach/host_devs.cpp hvpp/mach/host_pci_vtd.cpp hvpp/mach/host_nested.cpp; do
+for host_tu in hvpp/mach/host_boot.cpp hvpp/mach/host_mach.cpp hvpp/mach/host_smp.cpp hvpp/mach/host_mem.cpp hvpp/mach/host_devs.cpp hvpp/mach/host_pci_vtd.cpp hvpp/mach/host_nested.cpp; do
     f="$root/$host_tu"
     extra_defs=""
     if [ "$host_tu" = "hvpp/mach/host_nested.cpp" ]; then

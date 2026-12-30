@@ -1,6 +1,7 @@
 # These diagnostics share the standalone kernel's small fixed CPU capacity.
 # Keep the root-mode VMX variant out of the ordinary capability probe.
 add_library(efi_test_core OBJECT EXCLUDE_FROM_ALL
+    ${CMAKE_CURRENT_SOURCE_DIR}/boot_handoff.cpp
     ${hvpp}/hv/hv.cpp ${hvpp}/hv/domain.cpp ${hvpp}/hv/slat.cpp
     ${hvpp}/vm/vm.cpp ${hvpp}/vm/vmem/vmem.cpp ${hvpp}/vm/vclock.cpp
     ${hvpp}/vm/scheduler.cpp ${hvpp}/vm/vcpu/vcpu.cpp

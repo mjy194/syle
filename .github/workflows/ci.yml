@@ -54,8 +54,6 @@ jobs:
           FS_C="gcc -std=c11 -ffreestanding -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O1 -DSYLE_KERNEL -Iinclude -Ikrnl"
 
           $FS_CXX \
-            -DSYLE_FIRMWARE_GRAPHICS -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_PROBE \
-            -DSYLE_FIRMWARE_MANAGED -DSYLE_EARLY_STORAGE_LOG \
             -DSYLE_PLATFORM_BLOCK_TRANSPORT=0u -DSYLE_PLATFORM_BLOCK_VIEW=0u \
             -DSYLE_PLATFORM_BLOCK_PERSIST=0 -DSYLE_PLATFORM_BLOCK_BDF=0x10000u \
             -DSYLE_PLATFORM_BLOCK_PORT=0u -DSYLE_PLATFORM_BLOCK_SECTORS=0ULL \
@@ -63,6 +61,11 @@ jobs:
             -DSYLE_PLATFORM_BLOCK_GPT_LO=0ULL -DSYLE_PLATFORM_BLOCK_GPT_HI=0ULL \
             -DSYLE_PLATFORM_IOMMU_BDF=0x10000u \
             -fsyntax-only krnl/boot/main.cpp
+
+          $FS_CXX -Ihvpp \
+            -DSYLE_FIRMWARE_GRAPHICS -DSYLE_FIRMWARE_DISK -DSYLE_FIRMWARE_PROBE \
+            -DSYLE_FIRMWARE_MANAGED -DSYLE_EARLY_STORAGE_LOG \
+            -fsyntax-only hvpp/mach/host_boot.cpp
 
           $FS_CXX -Iexperiments/m4-linux-kvm \
             -DSYLE_DOMAIN_PROBE -DSYLE_NESTED_VMX -DSYLE_UEFI_ROM_EMBEDDED \

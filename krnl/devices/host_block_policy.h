@@ -2,7 +2,7 @@
 #define SYLE_KRNL_HOST_BLOCK_POLICY_H
 
 #include "platform_policy.h"
-#include "../../include/syle/host_block.h"
+#include "blk_internal.h"
 
 #ifdef __cplusplus
 extern "C" {

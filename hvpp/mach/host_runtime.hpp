@@ -8,6 +8,8 @@
 
 struct syle_runtime_profile;
 
+struct syle_framebuffer;
+
 namespace syle::mach {
     enum class stor : uint8_t { virtio, nvme };
     enum class acpi : uint8_t { min, full };
@@ -34,6 +36,11 @@ namespace syle::mach {
     };
 
     [[nodiscard]] bool install(const syle_runtime_profile &profile) noexcept;
+#ifdef SYLE_KERNEL
+    [[nodiscard]] bool bind_firmware_disk(const void *p, size_t n) noexcept;
+    [[nodiscard]] bool bind_firmware_display(const ::syle_framebuffer *f) noexcept;
+    void probe_early_storage() noexcept;
+#endif
 }  // namespace syle::mach
 
 namespace syle::mach::detail_rt {

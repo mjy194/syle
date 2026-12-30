@@ -1,3 +1,4 @@
+#include "../../include/krnl/boot.hpp"
 #include "../../include/krnl/mem.hpp"
 #include "../../include/krnl/dev.hpp"
 #include "../../include/krnl/diag.hpp"
@@ -14,35 +15,29 @@ extern "C" {
 #include "../tests/smp.h"
 #endif
 
-#ifdef SIMPLE_GUEST_PROTOTYPE
-// The retired experiment supplies these two entry points when linked.
-bool simple_guest_bind(const void *, size_t);
-bool simple_guest_succeeded(void);
-#endif
 bool krnl_acpi_init(const struct syle_boot_info *);
-bool syle_mach_install(const struct syle_runtime_profile *);
-void syle_platform_probe(void);
-void firmware_early_storage(void);
-bool firmware_disk_bind(const void*,size_t);
-bool firmware_display_bind(const struct syle_framebuffer*);
-void log_output_mode(unsigned);
-bool firmware_probe_run(void);
-bool linux_recovery_pf_probe(void);
-bool linux_recovery_cr_probe(void);
-bool linux_recovery_first_exit(void);
-bool cache_registered_platform_type(const struct syle_boot_info *,uint8_t);
-bool cache_registered_platform(const struct syle_boot_info *);
-void cache_uc_probe(const struct syle_boot_info *);
 extern char __rodata_start[];
 }
 
-#ifdef SYLE_FIRMWARE_MANAGED
-#include "second_disk.inc"
+namespace {
+
+    constinit krnl::boot::handoff_hooks g_handoff_hooks{};
+
+#if !defined(FAULT_TEST) && !defined(SMOKE_TEST)
+    [[noreturn]] void start_user_entry(const syle_boot_info *boot) noexcept {
+        ring3_start(boot);
+    }
 #endif
 
-#ifdef SYLE_EARLY_STORAGE_LOG
-extern "C" void firmware_crash_log_bind(const struct syle_boot_info *boot);
-#endif
+}  // namespace
+
+namespace krnl::boot {
+
+    void set_handoff_hooks(const handoff_hooks &hooks) noexcept {
+        g_handoff_hooks = hooks;
+    }
+
+}  // namespace krnl::boot
 
 #ifdef VMX_ROOT_TEST
 extern "C" bool syle_vmx_probe_alloc_page(bool below_4g, uint64_t *pa_out, void **va_out) {
@@ -62,11 +57,6 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("cli" ::: "memory");
     if (!syle_boot_info_valid(boot))
         panic("INVALID BOOT INFO");
-#ifdef SYLE_FIRMWARE_MANAGED
-    if (!boot->mode && (boot->size != sizeof(*boot) || !syle_runtime_profile_admitted(&boot->runtime) ||
-                        boot->host_cpus != boot->runtime.hosts))
-        panic("INVALID RUNTIME PROFILE");
-#endif
     log_text("SYLE.KRNL_ENTRY\nBOOT_INFO.V4\n");
     log_text("BOOT.MAP_BYTES="); log_hex(boot->memory_map_bytes);
     log_text("BOOT.IMAGE_BASE="); log_hex(boot->image.base);
@@ -76,9 +66,6 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     log_text("STAGE0.POST_EBS\n");
     log_text("IDT+IST READY\n");
     if (!krnl::mem::init(boot)) panic("INVALID PHYSICAL MEMORY MAP");
-#ifdef SYLE_FIRMWARE_MANAGED
-    if (!boot->mode && !second_reserved(*boot)) panic("INVALID RUNTIME PROFILE OR DISK RESERVATION");
-#endif
     log_text("KRNL.PMM_READY\n");
     auto probe = krnl::mem::alloc();
     if (!probe || !krnl::mem::free(probe))
@@ -105,94 +92,19 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     }
 #endif
     (void)krnl_acpi_init(boot);
-#ifdef SYLE_FIRMWARE_MANAGED
-    if (!boot->mode && boot->runtime.slots > 1) {
-        second.seed = reinterpret_cast<const uint8_t *>(krnl::mem::view(boot->second_disk.base).get());
-        second.overlay = reinterpret_cast<uint8_t *>(krnl::mem::view(boot->second_disk_overlay.base).get());
-        if (!second.seed || !second.overlay) panic("SECOND DISK MAPPING FAILED");
-        log_text("KRNL.SECOND_DISK_RESERVED base="); log_hex(boot->second_disk.base);
-        if (boot->runtime.slots == 3) {
-            third.seed = second.seed;
-            third.overlay = reinterpret_cast<uint8_t *>(krnl::mem::view(boot->third_disk_overlay.base).get());
-            if (!third.overlay) panic("THIRD DISK MAPPING FAILED");
-            log_text("KRNL.THIRD_DISK_OVERLAY base="); log_hex(boot->third_disk_overlay.base);
-        }
-    }
-#endif
-#ifdef SYLE_EARLY_STORAGE_LOG
-    firmware_crash_log_bind(boot);
-#endif
-    if (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE)
-        firmware_early_storage();
-#ifdef SYLE_FIRMWARE_PROBE
-#ifdef SYLE_FIRMWARE_MANAGED
-    if (!boot->mode) {
-#endif
-#ifdef SYLE_FIRMWARE_DISK
-    if(!firmware_disk_bind(krnl::mem::view(krnl::mem::hpa{boot->user_image.base}).get(),(size_t)boot->user_image.size))panic("INVALID FIRMWARE DISK");
-#endif
-#ifdef SYLE_FIRMWARE_MANAGED
-#ifdef SYLE_FIRMWARE_GRAPHICS
-    struct syle_framebuffer mapped_fb = boot->framebuffer;
-    if (mapped_fb.valid && krnl::mem::pgt::fb())
-        mapped_fb.base = reinterpret_cast<uint64_t>(krnl::mem::pgt::fb().get());
-    if(!firmware_display_bind(&mapped_fb))panic("GUEST DISPLAY TARGET UNAVAILABLE");
-    log_text("DISPLAY.GOP width=");log_hex(mapped_fb.width);
-    log_text(" height=");log_hex(mapped_fb.height);
-    log_text(" stride=");log_hex(mapped_fb.stride);
-    if (boot->uart_present) krnl::diag::log::set_sink(krnl::diag::log::sink::chr);
-#endif
-    if(!syle_mach_install(&boot->runtime))panic("FIRMWARE MANAGEMENT BACKEND UNAVAILABLE");
-    ring3_start(boot);
-    }
-#else
-    bool firmware_ok = firmware_probe_run();
-    __asm__ volatile("outl %0,%1" : : "a"(firmware_ok ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));
-    for (;;) __asm__ volatile("cli; hlt");
-#endif
-#endif
-#if defined(LINUX_FIRST_EXIT_RECOVERY) || defined(LINUX_CR_RECOVERY) || defined(LINUX_PF_RECOVERY)
-#if defined(LINUX_PF_RECOVERY)
-    bool observed = linux_recovery_pf_probe();
-#elif defined(LINUX_CR_RECOVERY)
-    bool observed = linux_recovery_cr_probe();
-#else
-    bool observed = linux_recovery_first_exit();
-#endif
-    __asm__ volatile("outl %0,%1" : : "a"(observed ? 0x10u : 0x11u), "Nd"((uint16_t)0xf4));
-    for (;;) __asm__ volatile("cli; hlt");
-#endif
-#ifdef SIMPLE_GUEST_PROTOTYPE
-    /* The loader-owned file stays reserved by the existing V4 payload ranges.
-     * A separate opt-in target is the only consumer of this provisional ABI. */
-    if (boot->user_image.size > SYLE_BOOT_SIMPLE_GUEST_MAX_BYTES ||
-        !simple_guest_bind(krnl::mem::view(krnl::mem::hpa{boot->user_image.base}).get(),
-                           (size_t)boot->user_image.size)) {
-        log_text("SIMPLE_GUEST.IMAGE_REJECTED no_vmx_attempt\n");
-    } else {
-        syle_platform_probe();
-    }
-    bool completed = simple_guest_succeeded();
-    log_text(completed ? "SIMPLE_GUEST.PROTOTYPE_PASS\n" :
-                         "SIMPLE_GUEST.NOT_COMPLETED\n");
-    /* This image is a QEMU-targeted prototype, never the default boot image.
-     * Missing VMX and all rejected/failed paths use failure status, not smoke. */
-    __asm__ volatile ("outl %0,%1" : : "a"(completed ? 0x10u : 0x11u),
-                      "Nd"((uint16_t)0xf4));
-    for (;;) __asm__ volatile("cli; hlt");
-#endif
-#ifdef NESTED_WT_PLATFORM_TEST
-    if(cache_registered_platform_type(boot,4))syle_platform_probe();
-    else log_text("NESTED.WT_PLATFORM_BLOCKED no_transition\n");
-#elif defined(NESTED_UC_PLATFORM_TEST)
-    if(cache_registered_platform(boot))syle_platform_probe();
-    else log_text("NESTED.UC_PLATFORM_BLOCKED no_transition\n");
-#elif defined(CACHE_UC_TEST)
-    cache_uc_probe(boot);
-#elif defined(SMP_TEST)
+#ifdef SMP_TEST
     smp_probe(boot);
 #else
-    syle_platform_probe();
+    krnl::boot::handoff_context ctx{};
+    ctx.boot = boot;
+    ctx.early_storage_configured = (SYLE_PLATFORM_BLOCK_TRANSPORT != HOST_BLOCK_NONE);
+#if !defined(FAULT_TEST) && !defined(SMOKE_TEST)
+    ctx.start_user = start_user_entry;
+#endif
+    if (g_handoff_hooks.on_platform_ready)
+        g_handoff_hooks.on_platform_ready(ctx);
+    else
+        krnl_boot_handoff(&ctx);
 #endif
     /* Verify that high frames are actually writable through the new mapping,
      * not merely counted by the allocator. No requirement on small machines. */
@@ -247,13 +159,8 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
     __asm__ volatile ("outl %0,%1" : : "a"(0x10u), "Nd"((uint16_t)0xf4));
 #endif
 #if !defined(RING3_TEST) && !defined(FAULT_TEST) && !defined(SMOKE_TEST)
-    if (boot->mode == 0) {
-#ifdef SYLE_MANAGED_GUEST
-        extern bool linux_guest_startup_install(void);
-        if (!linux_guest_startup_install()) panic("MANAGED GUEST BACKEND UNAVAILABLE");
-#endif
+    if (boot->mode == 0)
         ring3_start(boot);
-    }
     log_text("KRNL.DIAGNOSTIC_IDLE\n");
 #endif
     for (;;) __asm__ volatile ("hlt");
