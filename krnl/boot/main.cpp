@@ -136,7 +136,8 @@ extern "C" [[noreturn]] void syle_main(const struct syle_boot_info *boot) {
 #elif MEMORY_CASE == 4
     *(volatile unsigned char *)__rodata_start = 0x90;
 #elif MEMORY_CASE == 5
-    static unsigned char nx_data[4096] __attribute__((aligned(4096))) = {0xc3};
+    static unsigned char nx_data[4096] __attribute__((aligned(4096)));
+    *(volatile unsigned char *)nx_data = 0xc3;
     ((void (*)(void))(uintptr_t)nx_data)();
 #endif
     panic("MEMORY PROTECTION FAILED");
