@@ -2183,7 +2183,8 @@ exception_stop:
     cli
     hlt
     jmp exception_stop
-.data
+.section .rodata
+.balign 8
 .globl exception_stubs
 exception_stubs:
     .quad exception_0

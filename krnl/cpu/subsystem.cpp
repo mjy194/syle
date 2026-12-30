@@ -3,16 +3,23 @@
 #include "../../include/krnl/mem.hpp"
 #include "../arch/x86_64/exceptions.h"
 
+#include <cstddef>
+#include <new>
+
 namespace krnl::cpu {
 
     namespace {
 
         struct core_slot final {
             uint32_t apic_id{};
-            ap_ref ap{};
-            worker_call async_call{};
+            ap_ref ap{0};  // Overwritten by register_cores() before _id > 0 is reachable; keeps g_cpu in .bss.
+            alignas(worker_call) std::byte async_call_storage[sizeof(worker_call)]{};
             uint64_t async_tok{};
             bool async_active{};
+
+            worker_call &async_call() noexcept {
+                return *__builtin_launder(reinterpret_cast<worker_call *>(async_call_storage));
+            }
         };
 
         struct cpu_runtime final {
@@ -74,6 +81,8 @@ namespace krnl::cpu {
         for (uint32_t i = 0u; i < disc; ++i) {
             g_cpu.slots[i].apic_id = apic_ids[i];
             g_cpu.slots[i].ap = (i > 0u && i < total && ap_handles) ? ap_handles[i - 1u] : ap_ref{};
+            if (!g_cpu.slots[i].async_active)
+                ::new (g_cpu.slots[i].async_call_storage) worker_call{};
             g_cpu.slots[i].async_tok = 0u;
             g_cpu.slots[i].async_active = false;
         }
@@ -193,13 +202,13 @@ namespace krnl::cpu {
             return call_sts::offline;
         if (slot.async_active || slot.async_tok != 0u)
             return call_sts::busy;
-        if (!slot.async_call.reserve(slot.ap, fn, arg, tok))
+        if (!slot.async_call().reserve(slot.ap, fn, arg, tok))
             return call_sts::busy;
         if (prep)
             prep(prep_arg);
         slot.async_tok = tok;
         slot.async_active = true;
-        slot.async_call.submit();
+        slot.async_call().submit();
         return call_sts::ok;
     }
 
@@ -214,9 +223,9 @@ namespace krnl::cpu {
         if (!slot.async_active)
             return call_sts::invalid;
         const uint32_t budget = spins ? spins : 50000000u;
-        if (!slot.async_call.join(budget, res))
+        if (!slot.async_call().join(budget, res))
             return call_sts::timeout;
-        slot.async_call.release();
+        slot.async_call().release();
         slot.async_tok = 0u;
         slot.async_active = false;
         return call_sts::ok;
