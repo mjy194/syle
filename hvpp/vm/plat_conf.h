@@ -11,6 +11,10 @@ namespace syle::vm_devices {
             uint64_t lapic_base{0xfee00000ULL};
             uint64_t ioapic_base{0xfec00000ULL};
             uint64_t hpet_base{0xfed00000ULL};
+            uint64_t tpm_mmio_base{0xfed40000ULL};
+            uint16_t port92_port{0x92u};
+            uint16_t cpuhp_base_port{0xaf00u};
+            uint16_t cpuhp_cmd_port{0xaf05u};
             uint32_t pm1a_evt_blk{0xb000u};
             uint32_t pm1a_cnt_blk{0xb004u};
             uint32_t pm_tmr_blk{0xb008u};
@@ -52,6 +56,7 @@ namespace syle::vm_devices {
                 constexpr uint32_t kPmEventBlockBytes = 4u;
                 constexpr uint32_t kPmControlBlockBytes = 2u;
                 constexpr uint32_t kPmTimerBlockBytes = 4u;
+                constexpr uint32_t kCpuhpBaseBytes = 4u;
                 constexpr uint64_t kPageSize = 4096u;
                 constexpr uint64_t kPageMask = kPageSize - 1u;
                 constexpr uint64_t kMaximumMadtAddress = UINT32_MAX;
@@ -91,9 +96,18 @@ namespace syle::vm_devices {
                        sci_irq < ioapic_pin_count && sci_irq <= kMaximumSciIrq && lapic_base <= kMaximumMadtAddress &&
                        (lapic_base & kPageMask) == 0u && ioapic_base <= kMaximumMadtAddress &&
                        page_range_valid(ioapic_base) && page_range_valid(hpet_base) &&
+                       page_range_valid(tpm_mmio_base) &&
                        !overlaps(ioapic_base, kPageSize, hpet_base, kPageSize) &&
                        !overlaps(lapic_base, kPageSize, ioapic_base, kPageSize) &&
-                       !overlaps(lapic_base, kPageSize, hpet_base, kPageSize) && hpet_period_fs != 0u &&
+                       !overlaps(lapic_base, kPageSize, hpet_base, kPageSize) &&
+                       !overlaps(tpm_mmio_base, kPageSize, lapic_base, kPageSize) &&
+                       !overlaps(tpm_mmio_base, kPageSize, ioapic_base, kPageSize) &&
+                       !overlaps(tpm_mmio_base, kPageSize, hpet_base, kPageSize) &&
+                       kCpuhpBaseBytes - 1u <= kMaximumIoPort - cpuhp_base_port &&
+                       !overlaps(port92_port, 1u, cpuhp_base_port, kCpuhpBaseBytes) &&
+                       !overlaps(port92_port, 1u, cpuhp_cmd_port, 1u) &&
+                       !overlaps(cpuhp_base_port, kCpuhpBaseBytes, cpuhp_cmd_port, 1u) &&
+                       hpet_period_fs != 0u &&
                        hpet_period_fs <= kMaximumHpetPeriodFs && pm1a_evt_blk <= kMaximumIoPort &&
                        kPmEventBlockBytes - 1u <= kMaximumIoPort - pm1a_evt_blk && pm1a_cnt_blk <= kMaximumIoPort &&
                        kPmControlBlockBytes - 1u <= kMaximumIoPort - pm1a_cnt_blk && pm_tmr_blk <= kMaximumIoPort &&

@@ -7,6 +7,7 @@
 #include <hv/vp.hpp>
 #include "../irq/vlapic.hpp"
 #include "../irq/vtimer.hpp"
+#include "../plat_conf.h"
 #include "../vmem/vmem.hpp"
 #include "cpu_model.hpp"
 
@@ -137,6 +138,9 @@ namespace syle {
             [[nodiscard]] uint64_t tsc_khz() const noexcept { return _tsc_khz; }
             void set_tsc_origin(uint64_t origin) noexcept { _tsc_origin = origin; }
             void set_clock_offset_ns(uint64_t offset_ns) noexcept { _clock_offset_ns = offset_ns; }
+            void set_platform_config(const vm_devices::plat_conf &cfg) noexcept { _lapic_base = cfg.lapic_base; }
+            void set_lapic_base(uint64_t base) noexcept { _lapic_base = base; }
+            [[nodiscard]] uint64_t lapic_base() const noexcept { return _lapic_base; }
             void mark_faulted() noexcept {
                 _faulted = true;
                 request_stop();
@@ -178,6 +182,7 @@ namespace syle {
                 return __atomic_load_n(&_pending_startup, __ATOMIC_ACQUIRE) != 0;
             }
             uint8_t _exec_state{static_cast<uint8_t>(exec_state::idle)};
+            uint64_t _lapic_base{vm_devices::plat_conf{}.lapic_base};
             cpu_model _model{};
             vtimer _timer{};
             ipi_sink _ipi{};

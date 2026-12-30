@@ -213,5 +213,26 @@ int main() {
 
     // Entry 0 is masked, entry 1 is unmasked -> delivers entry 1 while retaining bit 0.
     assert(syle_pci_pt_take_pending_irq(&irq, 0x3u, &vec, &dest) && vec == 0x62u && dest == 7u && irq.pending == 1u);
+
+    // Custom non-default LAPIC base: default 0xfee00000 must be rejected, custom base accepted.
+    syle_pci_pt_irq_state custom_irq = irq;
+    custom_irq.lapic_base = 0xfef00000u;
+    custom_irq.guest_msix_control = 0u;
+    custom_irq.guest_msi_en = true;
+    custom_irq.guest_msi_addr_lo = 0xfee02000u;
+    custom_irq.guest_msi_addr_hi = 0u;
+    custom_irq.guest_msi_data = 0x45u;
+    custom_irq.pending = 0u;
+    assert(!pci_pt_msi_active(custom_irq));
+    custom_irq.guest_msi_addr_lo = 0xfef02000u;
+    assert(pci_pt_msi_active(custom_irq));
+    assert(pci_pt_take_pending_irq(custom_irq, 1u, &vec, &dest) && vec == 0x45u && dest == 2u);
+
+    custom_irq.guest_msi_en = false;
+    custom_irq.guest_msix_control = 0x8000u;
+    msix_entries[1].address_lo = 0xfee07000u;
+    assert(!pci_pt_take_pending_irq(custom_irq, 0x2u, &vec, &dest));
+    msix_entries[1].address_lo = 0xfef07000u;
+    assert(pci_pt_take_pending_irq(custom_irq, 0x2u, &vec, &dest) && vec == 0x62u && dest == 7u);
     return 0;
 }

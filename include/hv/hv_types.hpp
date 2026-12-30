@@ -3,27 +3,12 @@
 
 #include <cstddef>
 #include <cstdint>
-
-#define SYLE_HV_EQUARANTINED 8
-
-enum hv_instance_phase {
-    HV_INSTANCE_EMPTY,
-    HV_INSTANCE_DISABLED,
-    HV_INSTANCE_ENABLED,
-    HV_INSTANCE_DRAINING
-};
-
-struct hv_instance_resources {
-    int (*acquire)(void *context);
-    int (*release)(void *context);
-};
-
-struct hv_instance_service {
-    int (*drain)(void *context);
-};
+#include <syle/kernel_limits.h>
 
 namespace syle {
-    inline constexpr size_t kHvMaxPcpus = 128u;
+    inline constexpr size_t kHvMaxPcpus = SYLE_MAX_CPUS;
+    static_assert(kHvMaxPcpus == SYLE_MAX_CPUS && kHvMaxPcpus > 0u,
+                  "kHvMaxPcpus must match SYLE_MAX_CPUS");
 
 
     enum class hv_status : int32_t {

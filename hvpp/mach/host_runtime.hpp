@@ -99,6 +99,8 @@ namespace syle::mach::detail_rt {
     constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
     constexpr size_t kMaxEptPages = static_cast<size_t>(kGuestMemoryMib / 2u) + 512u;
     constexpr uint32_t kMaxRuntimeVcpus = SYLE_GUEST_MAX_VCPUS;
+    static_assert(kMaxRuntimeVcpus == SYLE_MAX_CPUS && kMaxRuntimeVcpus == syle::domain::kMaxCpus,
+                  "kMaxRuntimeVcpus must match SYLE_MAX_CPUS and domain::kMaxCpus");
     inline constexpr unsigned kMachineCount = 3;
 #ifdef SYLE_PERF
     // Keep all slots in .bss even though the primary runtime has nonzero initializers.

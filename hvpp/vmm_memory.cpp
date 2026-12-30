@@ -18,7 +18,7 @@ namespace vmm {
                                          const void **provider) noexcept {
         // 先校验参数再接管托管视图；已激活的 MMU 不可在注册失败时静默丢弃。
         if (!can_bind_memory(true) || !hooks.tag || !hooks.context || !provider ||
-            !_hv.accepts_service(service, hooks.context))
+            !accepts_service(service, hooks.context))
             return nullptr;
         if (hooks.domain) {
             if (mmu.bound() || !_vm.bind_managed_memory(*hooks.domain, machine, &_hv))
