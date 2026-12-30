@@ -1,6 +1,7 @@
 #ifndef SYLE_GUEST_CONTROL_ABI_H
 #define SYLE_GUEST_CONTROL_ABI_H
 #include <stdint.h>
+#include "kernel_limits.h"
 /* int 0x80: rax=operation; rdi=handle (zero for create); rsi=argument.
  * No user pointers, host addresses, flags or arbitrary images are accepted.
  * Successful create returns a positive handle, status a state, console recv
@@ -36,7 +37,14 @@ enum syle_guest_error { SYLE_GUEST_EINVAL=1, SYLE_GUEST_EPERM,
     SYLE_GUEST_EEXHAUSTED };
 #define SYLE_GUEST_BOOT_PROFILE 1u
 #define SYLE_GUEST_NESTED_BOOT_PROFILE 2u
-#define SYLE_GUEST_MAX_VCPUS 128u
+#define SYLE_GUEST_MAX_VCPUS SYLE_MAX_CPUS
+#ifdef __cplusplus
+static_assert(SYLE_GUEST_MAX_VCPUS == SYLE_MAX_CPUS && SYLE_GUEST_MAX_VCPUS > 0u,
+              "SYLE_GUEST_MAX_VCPUS must match SYLE_MAX_CPUS");
+#else
+_Static_assert(SYLE_GUEST_MAX_VCPUS == SYLE_MAX_CPUS && SYLE_GUEST_MAX_VCPUS > 0u,
+               "SYLE_GUEST_MAX_VCPUS must match SYLE_MAX_CPUS");
+#endif
 /* Runtime SMP create argument. Bits 0..7 hold the profile. The remaining
  * bits hold the vCPU count, with zero selecting the slot's default. */
 #define SYLE_GUEST_CREATE_PROFILE_MASK UINT64_C(0xff)

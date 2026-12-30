@@ -1,32 +1,15 @@
 #include "vmx_session.h"
 unsigned syle_vmx_gate(const struct syle_vmx_caps *c, syle_u64 on, syle_u64 vmcs)
 {
-    unsigned size;
-    syle_u64 cr4;
-    if (!c->intel_vmx) return SYLE_NOT_INTEL_VMX;
-    if (c->hypervisor) return SYLE_HYPERVISOR_PRESENT;
-    if (!(c->feature & 1)) return SYLE_FEATURE_UNLOCKED;
-    if (!(c->feature & 4)) return SYLE_FIRMWARE_DISABLED;
-    size = (unsigned)((c->basic >> 32) & 0x1fff);
-    if (!size || size > 4096 || (c->basic & (1ull << 31)) ||
-        ((c->basic >> 50) & 15) != 6) return SYLE_BAD_BASIC;
-    if (c->cr4 & SYLE_VMXE) return SYLE_ALREADY_OWNED;
-    if ((c->cr0 & c->cr0_fixed0) != c->cr0_fixed0 || (c->cr0 & ~c->cr0_fixed1))
-        return SYLE_CR0_INVALID;
-    cr4 = c->cr4 | SYLE_VMXE;
-    if ((cr4 & c->cr4_fixed0) != c->cr4_fixed0 || (cr4 & ~c->cr4_fixed1))
-        return SYLE_CR4_INVALID;
-    if (c->physical_bits < 32 || c->physical_bits > 52 || !on || !vmcs ||
-        on == vmcs || ((on | vmcs) & 4095) ||
-        ((on | vmcs) >> c->physical_bits) ||
-        ((c->basic & (1ull << 48)) && ((on | vmcs) >> 32))) return SYLE_BAD_ADDRESS;
-    return SYLE_OK;
+    unsigned err = syle_vmx_gate_caps(c);
+    if (err) return err;
+    return syle_vmx_gate_addrs(c, on, vmcs);
 }
 void syle_vmx_cycle(const struct syle_vmx_caps *c, syle_u64 on, syle_u64 vmcs,
                     const struct syle_vmx_ops *ops, struct syle_vmx_result *r)
 {
     syle_u64 active_vmcs = 0;
-    unsigned status;
+    unsigned status, off_status;
     r->abi = SYLE_HOST_ABI;
     r->basic = c->basic;
     r->step = SYLE_STEP_GATE;
@@ -51,7 +34,13 @@ void syle_vmx_cycle(const struct syle_vmx_caps *c, syle_u64 on, syle_u64 vmcs,
     status = ops->clear(ops->ctx, vmcs);
     if (!status) r->step = SYLE_STEP_DONE;
 off:
-    ops->off(ops->ctx);
+    off_status = ops->off(ops->ctx);
+    if (off_status) {
+        /* VMXOFF failed: do not clear CR4.VMXE or release VMX pages. */
+        r->error = SYLE_QUARANTINED;
+        r->instruction_status = off_status;
+        return;
+    }
 restore:
     ops->cr4(ops->ctx, c->cr4);
     if (status) { r->error = SYLE_INSTRUCTION_FAILED; r->instruction_status = status; }

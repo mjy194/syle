@@ -29,6 +29,7 @@ extern "C++" {
 #include <cstdint>
 
 #include "../plat_conf.h"
+#include <syle/kernel_limits.h>
 
     namespace syle::vm_devices {
 
@@ -85,7 +86,9 @@ extern "C++" {
         /* Direct freestanding C++20 ACPI table builder for Windows acpi.sys & OVMF fw_cfg. */
         class acpi_builder final {
             public:
-                static constexpr uint32_t kMaxCpus = 128u;
+                static constexpr uint32_t kMaxCpus = SYLE_MAX_CPUS;
+                static_assert(kMaxCpus == SYLE_MAX_CPUS && kMaxCpus > 0u,
+                              "acpi_builder::kMaxCpus must match SYLE_MAX_CPUS");
                 static constexpr size_t kLoaderCommandBytes = 128u;
                 static constexpr size_t kLoaderBytes = 10u * kLoaderCommandBytes;
                 static constexpr size_t kDirectoryBytes = SYLE_ACPI_WIN_DIRECTORY_BYTES;
