@@ -27,7 +27,7 @@ static unsigned char syscall_stack[32768] __attribute__((aligned(16)));
 #define SYLE_RING3_DIAGNOSTIC
 extern unsigned char mgmt_image_start[], mgmt_image_end[];
 #endif
-static uint64_t user_entry = USER_BASE;
+static uint64_t user_entry;
 extern "C" {
 extern void ring3_syscall_entry(void);
 extern __attribute__((noreturn)) void ring3_kernel_switch(uint64_t, uint64_t, void (*)(void));
@@ -187,7 +187,7 @@ static __attribute__((noreturn)) void runtime(void) {
     if (!g_control_hooks.enable || g_control_hooks.enable() != 0) panic("FIRMWARE HV ENABLE FAILED");
 #endif
     /* Assembly-only entry, no synthetic return address. */
-    ring3_enter(user_entry, USER_BASE+4*PAGE-16, RING3_CASE, fault_probe_address);
+    ring3_enter(user_entry ? user_entry : USER_BASE, USER_BASE+4*PAGE-16, RING3_CASE, fault_probe_address);
 }
 extern "C" __attribute__((noreturn)) void ring3_start(const struct syle_boot_info *boot) {
     if (!boot || boot->image.base >= UINT64_C(0x100000000) ||
