@@ -1,5 +1,6 @@
 #include "ata_pio.h"
 #include "ata_identify.h"
+static uint8_t batch_bytes[512u * VRW_BATCH_SECTORS];
 static struct vrw_batch batch;
 static bool ready,failed,direct_writes;static uint64_t sectors;
 static uint8_t in8(uint16_t p){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p):"memory");return v;}
@@ -77,7 +78,7 @@ bool syle_ata_bind(struct vrw_store*out,const struct host_block_policy *policy){
 #ifdef SYLE_ATA_PIIX_DMA
  if(!dma_bind(id[49]))return bad();
  if(dma_port){
-  batch.sectors=VRW_BATCH_SECTORS;batch.transfer=dma_transfer;
+  batch.sectors=VRW_BATCH_SECTORS;batch.transfer=dma_transfer;batch.bytes=batch_bytes;
  }else
 #endif
  {
@@ -87,7 +88,7 @@ bool syle_ata_bind(struct vrw_store*out,const struct host_block_policy *policy){
    while(count*2<=max&&count*2<=VRW_BATCH_SECTORS)count*=2;
    out8(0x1f2,(uint8_t)count);out8(0x1f7,0xc6);delay();
    if(!wait(false))return false;
-   batch.sectors=count;batch.transfer=transfer;
+   batch.sectors=count;batch.transfer=transfer;batch.bytes=batch_bytes;
   }
  }
  direct_writes=policy->persistent;
@@ -123,5 +124,5 @@ bool syle_ata_close(void){
   dma_port=0;
  }
 #endif
- ready=false;direct_writes=false;sectors=0;batch.sectors=0;return true;
+ ready=false;direct_writes=false;sectors=0;batch.sectors=0;batch.transfer=0;batch.bytes=0;return true;
 }

@@ -75,7 +75,8 @@ static bool raw_write(void *ctx,uint64_t lba,const uint8_t in[512]){
  assert(!ctx&&lba<22u&&in[511]==0x90);++raw_writes;return true;
 }
 static bool raw_flush(void *ctx){assert(!ctx);++raw_flushes;return true;}
-static struct vrw_batch raw_batch={.sectors=2};
+static uint8_t raw_batch_bytes[512u * 2u];
+static struct vrw_batch raw_batch={.sectors=2,.bytes=raw_batch_bytes};
 
 bool syle_ata_bind(struct vrw_store*s,const struct host_block_policy *p){
  assert(p->transport==HOST_BLOCK_ATA);ata_calls++;

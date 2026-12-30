@@ -27,6 +27,20 @@ assert_grep_no_match() {
 assert_grep_no_match 'physical PCI operations leaked into HV' -rEw \
     'pci_bdf|pci_cfg_ops|iommu_ops|host_irq_ops|pci_bar_info|bind_iommu' "$root/include/hv" "$root/hvpp/hv"
 
+assert_grep_no_match \
+    'guest OS macro leaked into hvpp/, include/hv/, or include/syle/' \
+    -rnEw 'SYLE_WINDOWS_GUEST|SYLE_LINUX_GUEST|SYLE_M2_WINDOWS|SYLE_M2_LINUX|SYLE_WINDOWS_RAM_4G' \
+    "$root/hvpp" "$root/include/hv" "$root/include/syle"
+
+assert_grep_no_match \
+    'hv/CMakeLists.txt must not link syle_hv directly to syle_machine (use syle_hv_machine)' \
+    -nEw 'syle_machine' "$root/hv/CMakeLists.txt"
+
+if ! grep -qEw 'target_link_libraries[[:space:]]*\([[:space:]]*syle_hv[[:space:]]+PRIVATE[[:space:]]+syle_hv_machine[[:space:]]*\)' "$root/hv/CMakeLists.txt"; then
+    echo "FAIL: hv/CMakeLists.txt must link syle_hv PRIVATE syle_hv_machine" >&2
+    exit 1
+fi
+
 # Usage: run_mm_deps <expected_repo_rel> <wrapper_abs_or_empty> <compiler_cmd...>
 # Run a `-MM` dependency command without hiding compiler exit status in a pipe,
 # validate a single Make dependency rule, fail closed on Make-special path forms or

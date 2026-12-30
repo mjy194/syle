@@ -1962,11 +1962,9 @@ namespace syle::mach {
             return hv_management_call(op, handle, arg);
         };
         user_hooks.on_exit = []() noexcept -> int64_t { return hv_management_exit(); };
-#ifdef SYLE_WINDOWS_GUEST
         user_hooks.fallback_console_recv = []() noexcept -> int {
             return hv_management_powered_off() ? firmware_power_menu_key() : SYLE_HOST_CONSOLE_EMPTY;
         };
-#endif
         krnl::user::set_control_hooks(user_hooks);
 #endif
         detail_rt::g_mem_pool_table = {detail_rt::machines, detail_rt::kMachineCount};

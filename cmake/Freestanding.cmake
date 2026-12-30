@@ -30,9 +30,13 @@ target_compile_definitions(syle_kernel_flags INTERFACE
     "$<$<COMPILE_LANGUAGE:C,CXX>:SYLE_KERNEL>")
 target_include_directories(syle_kernel_flags INTERFACE "${SYLE_SOURCE_DIR}/include")
 
+# Pure guest-OS-agnostic HV core interface flags (consumed by syle_hv).
+add_library(syle_hv_machine INTERFACE)
+target_link_libraries(syle_hv_machine INTERFACE syle_kernel_flags)
+
 # Keep production feature definitions out of diagnostic kernels.
 add_library(syle_machine INTERFACE)
-target_link_libraries(syle_machine INTERFACE syle_kernel_flags)
+target_link_libraries(syle_machine INTERFACE syle_hv_machine)
 
 function(syle_check_freestanding target)
     # Neither kernel_entry nor the management entry walks constructor arrays.
