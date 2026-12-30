@@ -401,6 +401,9 @@ namespace syle::vmx {
                 uint32_t bound_vcpus{};
                 static constexpr uint32_t kExecEditBit = UINT32_C(1) << 31;
                 uint32_t exec_state{};
+                uint32_t stage2_generation{};
+                bool stage2_quarantined{};
+                uint32_t synced_generation[kHvMaxPcpus]{};
                 alignas(vmx::ept) uint8_t ept_storage[sizeof(vmx::ept)]{};
                 bool ept_constructed{};
                 bool external_backing{};
@@ -470,6 +473,8 @@ namespace syle::vmx {
                 ept_edit_guard &operator=(const ept_edit_guard &) = delete;
         };
 
+        void mark_broadcast_synced(ept_space_slot &slot) noexcept;
+
         hv_status close_managed_ept_slot(ept_space_slot &slot) noexcept {
             {
                 spin_guard lk(g_ept_table_lock);
@@ -495,6 +500,7 @@ namespace syle::vmx {
                 return hv_status::busy;
             }
             if (!slot.ept_obj().closed() && !slot.ept_obj().close()) {
+                __atomic_store_n(&slot.stage2_quarantined, true, __ATOMIC_RELEASE);
                 restore_active();
                 return hv_status::hw_fault;
             }
@@ -517,28 +523,40 @@ namespace syle::vmx {
                 ept_edit_guard guard(slot);
                 if (!guard.acquired)
                     return hv_mmu_rc::inval;
-                return to_mmu_rc(slot->ept_obj().map(gpa, hpa, sz, perm, mtype, large));
+                const auto r = slot->ept_obj().map(gpa, hpa, sz, perm, mtype, large);
+                if (r == HV_EPT_OK)
+                    __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+                return to_mmu_rc(r);
             },
             [](void *ctx, uint64_t gpa, uint64_t sz) noexcept {
                 auto *slot = static_cast<ept_space_slot *>(ctx);
                 ept_edit_guard guard(slot);
                 if (!guard.acquired)
                     return hv_mmu_rc::inval;
-                return to_mmu_rc(slot->ept_obj().unmap(gpa, sz));
+                const auto r = slot->ept_obj().unmap(gpa, sz);
+                if (r == HV_EPT_OK)
+                    __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+                return to_mmu_rc(r);
             },
             [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t perm) noexcept {
                 auto *slot = static_cast<ept_space_slot *>(ctx);
                 ept_edit_guard guard(slot);
                 if (!guard.acquired)
                     return hv_mmu_rc::inval;
-                return to_mmu_rc(slot->ept_obj().protect(gpa, sz, perm));
+                const auto r = slot->ept_obj().protect(gpa, sz, perm);
+                if (r == HV_EPT_OK)
+                    __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+                return to_mmu_rc(r);
             },
             [](void *ctx, uint64_t gpa, uint64_t sz, uint8_t mtype) noexcept {
                 auto *slot = static_cast<ept_space_slot *>(ctx);
                 ept_edit_guard guard(slot);
                 if (!guard.acquired)
                     return hv_mmu_rc::inval;
-                return to_mmu_rc(slot->ept_obj().retype(gpa, sz, mtype));
+                const auto r = slot->ept_obj().retype(gpa, sz, mtype);
+                if (r == HV_EPT_OK)
+                    __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+                return to_mmu_rc(r);
             },
             [](const void *ctx, uint64_t gpa, hv_mmu_map &out) noexcept {
                 hv_ept_mapping m{};
@@ -556,12 +574,18 @@ namespace syle::vmx {
             [](void *ctx) noexcept {
                 auto *slot = static_cast<ept_space_slot *>(ctx);
                 ept_edit_guard guard(slot);
-                return guard.acquired && slot->ept_obj().synchronize();
+                if (!guard.acquired || !slot->ept_obj().synchronize())
+                    return false;
+                mark_broadcast_synced(*slot);
+                return true;
             },
             [](void *ctx) noexcept {
                 auto *slot = static_cast<ept_space_slot *>(ctx);
                 ept_edit_guard guard(slot);
-                return guard.acquired && slot->ept_obj().publish();
+                if (!guard.acquired || !slot->ept_obj().publish())
+                    return false;
+                mark_broadcast_synced(*slot);
+                return true;
             },
             [](void *ctx) noexcept {
                 auto *slot = static_cast<ept_space_slot *>(ctx);
@@ -697,11 +721,27 @@ namespace syle::vmx {
                    slot_running_vcpus(slot) == 0u;
         }
 
+        void mark_broadcast_synced(ept_space_slot &slot) noexcept {
+            const uint32_t gen = __atomic_load_n(&slot.stage2_generation, __ATOMIC_ACQUIRE);
+            if (gen == 0u)
+                return;
+            uint32_t count = kHvMaxPcpus;
+            if (slot.smp.pcpu_count) {
+                const uint32_t online = slot.smp.pcpu_count(slot.smp.ctx);
+                count = (online < kHvMaxPcpus) ? online : kHvMaxPcpus;
+            }
+            for (uint32_t i = 0u; i < count; ++i)
+                __atomic_store_n(&slot.synced_generation[i], gen, __ATOMIC_RELEASE);
+        }
+
         bool slot_invalidate(void *raw, uint64_t eptp) noexcept {
             auto &slot = *static_cast<ept_space_slot *>(raw);
             if (!slot.smp.broadcast_invept)
                 return false;
-            return slot.smp.broadcast_invept(slot.smp.ctx, slot.space_id, eptp);
+            if (!slot.smp.broadcast_invept(slot.smp.ctx, slot.space_id, eptp))
+                return false;
+            mark_broadcast_synced(slot);
+            return true;
         }
 
         bool slot_release_tables(void *raw) noexcept {
@@ -752,10 +792,13 @@ namespace syle::vmx {
         }
 
         bool slot_external_ops_invalidate(void *raw, uint64_t eptp) {
-            const auto &slot = *static_cast<const ept_space_slot *>(raw);
+            auto &slot = *static_cast<ept_space_slot *>(raw);
             if (!slot.external_ctrl_ops.invalidate)
                 return false;
-            return slot.external_ctrl_ops.invalidate(slot.external_ctrl_ops.ctx, eptp);
+            if (!slot.external_ctrl_ops.invalidate(slot.external_ctrl_ops.ctx, eptp))
+                return false;
+            mark_broadcast_synced(slot);
+            return true;
         }
 
         bool slot_external_ops_release_tables(void *raw) {
@@ -785,10 +828,13 @@ namespace syle::vmx {
         }
 
         bool slot_external_invalidate(void *raw, uint64_t eptp) noexcept {
-            const auto &slot = *static_cast<const ept_space_slot *>(raw);
+            auto &slot = *static_cast<ept_space_slot *>(raw);
             if (!slot.external_ctrl.invalidate)
                 return false;
-            return slot.external_ctrl.invalidate(slot.external_ctrl.context, eptp);
+            if (!slot.external_ctrl.invalidate(slot.external_ctrl.context, eptp))
+                return false;
+            mark_broadcast_synced(slot);
+            return true;
         }
 
         bool slot_external_release_tables(void *raw) noexcept {
@@ -879,6 +925,9 @@ namespace syle::vmx {
         {
             spin_guard lk(g_ept_table_lock);
             slot->ept_constructed = true;
+            __atomic_store_n(&slot->stage2_generation, 1u, __ATOMIC_RELEASE);
+            mark_broadcast_synced(*slot);
+            __atomic_store_n(&slot->stage2_quarantined, false, __ATOMIC_RELEASE);
             __atomic_store_n(&slot->root_token, tok, __ATOMIC_RELEASE);
             slot->root_pa = pa;
             __atomic_store_n(&slot->state, ept_space_slot::kStateActive, __ATOMIC_RELEASE);
@@ -922,6 +971,7 @@ namespace syle::vmx {
             return hv_status::busy;
         }
         if (!slot->ept_obj().close()) {
+            __atomic_store_n(&slot->stage2_quarantined, true, __ATOMIC_RELEASE);
             restore_active();
             return hv_status::hw_fault;
         }
@@ -950,7 +1000,10 @@ namespace syle::vmx {
             return hv_status::busy;
         if (slot->ept_obj().failed())
             return hv_status::invalid_state;
-        return to_hv_status(slot->ept_obj().map(gpa, hpa, size, perms, mtype, true));
+        const auto r = slot->ept_obj().map(gpa, hpa, size, perms, mtype, true);
+        if (r == HV_EPT_OK)
+            __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+        return to_hv_status(r);
     }
 
     hv_status ept::registry::unmap(uint64_t root_pa, uint64_t gpa, uint64_t size) noexcept {
@@ -965,7 +1018,10 @@ namespace syle::vmx {
             return hv_status::busy;
         if (slot->ept_obj().failed())
             return hv_status::invalid_state;
-        return to_hv_status(slot->ept_obj().unmap(gpa, size));
+        const auto r = slot->ept_obj().unmap(gpa, size);
+        if (r == HV_EPT_OK)
+            __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+        return to_hv_status(r);
     }
 
     hv_status ept::registry::protect(uint64_t root_pa, uint64_t gpa, uint64_t size, mem_perm perm) noexcept {
@@ -983,7 +1039,10 @@ namespace syle::vmx {
             return hv_status::busy;
         if (slot->ept_obj().failed())
             return hv_status::invalid_state;
-        return to_hv_status(slot->ept_obj().protect(gpa, size, perms));
+        const auto r = slot->ept_obj().protect(gpa, size, perms);
+        if (r == HV_EPT_OK)
+            __atomic_add_fetch(&slot->stage2_generation, 1u, __ATOMIC_ACQ_REL);
+        return to_hv_status(r);
     }
 
     hv_status ept::registry::flush(uint16_t space_id, uint64_t root_token) noexcept {
@@ -1065,6 +1124,9 @@ namespace syle::vmx {
         const uint64_t pa = s.ept_obj().root_pa();
         {
             spin_guard lk(g_ept_table_lock);
+            __atomic_store_n(&s.stage2_quarantined, false, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&s.stage2_generation, 1u, __ATOMIC_ACQ_REL);
+            mark_broadcast_synced(s);
             __atomic_store_n(&s.root_token, tok, __ATOMIC_RELEASE);
             s.root_pa = pa;
         }
@@ -1138,10 +1200,18 @@ namespace syle::vmx {
         if (!ref)
             return false;
         const auto &s = *ref.get();
-        if (__atomic_load_n(&s.root_token, __ATOMIC_ACQUIRE) == 0u)
+        if (__atomic_load_n(&s.root_token, __ATOMIC_ACQUIRE) == 0u ||
+            __atomic_load_n(&s.stage2_quarantined, __ATOMIC_ACQUIRE))
             return false;
         const auto &ept = s.ept_obj();
         return !ept.closed() && !ept.closing() && !ept.failed();
+    }
+
+    uint32_t ept::registry::managed_generation(uint32_t slot_idx) noexcept {
+        auto ref = acquire_managed_ept_slot(slot_idx);
+        if (!ref)
+            return 0u;
+        return __atomic_load_n(&ref.get()->stage2_generation, __ATOMIC_ACQUIRE);
     }
 
     hv_status ept::registry::managed_close(uint32_t slot_idx) noexcept {
@@ -1225,6 +1295,9 @@ namespace syle::vmx {
         const uint64_t pa = s.ept_obj().root_pa();
         {
             spin_guard lk(g_ept_table_lock);
+            __atomic_store_n(&s.stage2_quarantined, false, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&s.stage2_generation, 1u, __ATOMIC_ACQ_REL);
+            mark_broadcast_synced(s);
             __atomic_store_n(&s.root_token, tok, __ATOMIC_RELEASE);
             s.root_pa = pa;
         }
@@ -1299,6 +1372,46 @@ namespace syle::vmx {
         return out.acquire(_slot, root_token);
     }
 
+    bool ept::cpu_link::ready(uint64_t root_token) const noexcept {
+        if (!attached())
+            return true;
+        const auto *slot = tracked_ept_slot(_slot, root_token);
+        return slot && __atomic_load_n(&slot->state, __ATOMIC_ACQUIRE) == ept_space_slot::kStateActive &&
+               !__atomic_load_n(&slot->stage2_quarantined, __ATOMIC_ACQUIRE) && slot->ept_obj().ready();
+    }
+
+    bool ept::cpu_link::quarantined(uint64_t root_token) const noexcept {
+        if (!attached())
+            return false;
+        const auto *slot = tracked_ept_slot(_slot, root_token);
+        if (!slot)
+            return true;
+        return __atomic_load_n(&slot->state, __ATOMIC_ACQUIRE) != ept_space_slot::kStateActive ||
+               __atomic_load_n(&slot->stage2_quarantined, __ATOMIC_ACQUIRE) ||
+               slot->ept_obj().failed() || slot->ept_obj().closing();
+    }
+
+    uint32_t ept::cpu_link::stage2_generation(uint64_t root_token) const noexcept {
+        if (!attached())
+            return 0u;
+        const auto *slot = tracked_ept_slot(_slot, root_token);
+        return slot ? __atomic_load_n(&slot->stage2_generation, __ATOMIC_ACQUIRE) : 0u;
+    }
+
+    uint32_t ept::cpu_link::pcpu_synced_generation(uint64_t root_token, uint32_t pcpu_id) const noexcept {
+        if (!attached() || pcpu_id >= kHvMaxPcpus)
+            return 0u;
+        const auto *slot = tracked_ept_slot(_slot, root_token);
+        return slot ? __atomic_load_n(&slot->synced_generation[pcpu_id], __ATOMIC_ACQUIRE) : 0u;
+    }
+
+    void ept::cpu_link::mark_pcpu_synced(uint64_t root_token, uint32_t pcpu_id, uint32_t gen) const noexcept {
+        if (!attached() || pcpu_id >= kHvMaxPcpus)
+            return;
+        if (auto *slot = tracked_ept_slot(_slot, root_token))
+            __atomic_store_n(&slot->synced_generation[pcpu_id], gen, __ATOMIC_RELEASE);
+    }
+
     hv_status ept::run_permit::acquire(int32_t idx, uint64_t root_token) noexcept {
         if (_admitted || root_token == 0u || idx < -1 || idx >= static_cast<int32_t>(kMaxEptSpaces))
             return hv_status::invalid_state;
@@ -1327,7 +1440,37 @@ namespace syle::vmx {
             return true;  // Caller-supplied legacy EPTP has no attachment.
         const auto &slot = g_ept_spaces[static_cast<size_t>(_slot)];
         return __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) == ept_space_slot::kStateActive &&
+               !__atomic_load_n(&slot.stage2_quarantined, __ATOMIC_ACQUIRE) &&
                slot.ept_obj().ready();
+    }
+
+    bool ept::run_permit::quarantined() const noexcept {
+        if (!_admitted)
+            return true;
+        if (_slot < 0)
+            return false;
+        const auto &slot = g_ept_spaces[static_cast<size_t>(_slot)];
+        return __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != ept_space_slot::kStateActive ||
+               __atomic_load_n(&slot.stage2_quarantined, __ATOMIC_ACQUIRE) ||
+               slot.ept_obj().failed() || slot.ept_obj().closing();
+    }
+
+    uint32_t ept::run_permit::stage2_generation() const noexcept {
+        if (!_admitted || _slot < 0)
+            return 0u;
+        return __atomic_load_n(&g_ept_spaces[static_cast<size_t>(_slot)].stage2_generation, __ATOMIC_ACQUIRE);
+    }
+
+    uint32_t ept::run_permit::pcpu_synced_generation(uint32_t pcpu_id) const noexcept {
+        if (!_admitted || _slot < 0 || pcpu_id >= kHvMaxPcpus)
+            return 0u;
+        return __atomic_load_n(&g_ept_spaces[static_cast<size_t>(_slot)].synced_generation[pcpu_id], __ATOMIC_ACQUIRE);
+    }
+
+    void ept::run_permit::mark_pcpu_synced(uint32_t pcpu_id, uint32_t gen) const noexcept {
+        if (!_admitted || _slot < 0 || pcpu_id >= kHvMaxPcpus)
+            return;
+        __atomic_store_n(&g_ept_spaces[static_cast<size_t>(_slot)].synced_generation[pcpu_id], gen, __ATOMIC_RELEASE);
     }
 
     void ept::run_permit::release() noexcept {

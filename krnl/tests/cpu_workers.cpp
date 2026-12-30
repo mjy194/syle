@@ -14,17 +14,25 @@ namespace syle::mach::detail_rt {
     constinit umach_kernel_runtime guests[kMachineCount]{};
     static unsigned flushed[3]{};
     static std::atomic<bool> bsp_entered{}, bsp_resume{};
+    static std::atomic<bool> broadcast_ap1_block{}, broadcast_ap1_entered{};
     bool krnl_hv_pcpu_active(uint32_t cpu) noexcept { return cpu < 3; }
     bool krnl_hv_pcpu_invept(uint32_t cpu, uint64_t root) noexcept {
         assert(cpu == krnl_current_pcpu(nullptr));
         if (root == 0xbad) {
-            assert(cpu == 0);
-            return false;
+            return cpu != 0;
         }
         if (root == 0xfeed) {
             assert(cpu == 0);
             bsp_entered = true;
             while (!bsp_resume) std::this_thread::yield();
+            return true;
+        }
+        if (root == 0xdead) {
+            if (cpu == 1) {
+                broadcast_ap1_entered = true;
+                while (broadcast_ap1_block) std::this_thread::yield();
+            }
+            ++flushed[cpu];
             return true;
         }
         assert(root == 0x1234);
@@ -40,10 +48,28 @@ namespace {
     } aps[2];
     thread_local unsigned id = 0;
     void (*launch)(void *);
+    void (*bsp_ipi_fn)(void *);
+    void *bsp_ipi_arg{};
+    std::atomic<bool> bsp_ipi_pending{}, bsp_ipi_stop{}, bsp_ipi_block{}, bsp_ipi_reject{};
+    std::atomic<unsigned> bsp_ipi_count{};
     bool reject, late_failure;
     std::atomic<bool> entered{}, proceed{};
     std::atomic<bool> hold_first{};
     constexpr unsigned budget = 10000000;
+
+    void pump_bsp_ipi_loop() {
+        id = 0;
+        while (!bsp_ipi_stop.load(std::memory_order_acquire)) {
+            if (!bsp_ipi_block.load(std::memory_order_acquire) &&
+                bsp_ipi_pending.exchange(false, std::memory_order_acq_rel)) {
+                ++bsp_ipi_count;
+                if (bsp_ipi_fn)
+                    bsp_ipi_fn(bsp_ipi_arg);
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    }
 
     void slow(void *p) noexcept {
         assert(id == 1 && park_ap({1}, 0) == call_result::invalid);
@@ -117,25 +143,81 @@ namespace {
         assert(!request_bsp(0x1234, 0)); // BSP cannot submit to itself
         worker_call call;
         bool result{};
-        // Without a BSP join the request expires before claim. A later join
-        // must not pick it up, even with a new operation already pending.
+        // Block BSP IPI delivery to test timeout -> quarantine -> explicit claim.
+        bsp_ipi_block = true;
+        bsp_entered = bsp_resume = false;
+        const uint64_t bsp_test_tok = next_call_token(first);
+        assert(bsp_test_tok != 0u);
         assert(call.reserve(first, [](void *) noexcept {
+            // With BSP IPI blocked and BSP not in join, request_bsp times out and quarantines.
+            assert(!request_bsp(0x1234, 0));
+            assert(krnl::cpu::bsp_quarantined());
+            const uint64_t qtok = krnl::cpu::bsp_quarantined_token();
+            assert(qtok != 0u);
+            // Second request while quarantined must fail.
             assert(!request_bsp(0x1234, 0));
             entered = true;
-            assert(!request_bsp(0xfeed, budget));
-            assert(bsp_entered && !request_bsp(0x1234, 0));
-            bsp_resume = true;
+            // Wait until BSP drains and acks quarantine, then run a live IPI-driven flush.
+            while (!proceed) std::this_thread::yield();
+            assert(request_bsp(0x1234, budget));
             return true;
-        }, nullptr));
+        }, nullptr, bsp_test_tok));
         call.submit();
         while (!entered) std::this_thread::yield();
+        const uint64_t bsp_qtok = krnl::cpu::bsp_quarantined_token();
+        assert(bsp_qtok != 0u && krnl::cpu::bsp_quarantined());
+        // Unblock BSP IPI so the delayed request executes on BSP; it must stay quarantined until acked.
+        bsp_ipi_block = false;
+        while (!krnl::cpu::ack_bsp_quarantine(bsp_qtok)) std::this_thread::yield();
+        assert(!krnl::cpu::bsp_quarantined());
+        assert(flushed[0] == 4);
+        proceed = true;
         assert(call.join(budget, result) && result);
         call.release();
-        assert(flushed[0] == 3);
-        assert(krnl_call_on_pcpu(nullptr, 2, [](void *) noexcept {
-            return krnl_broadcast_invept(nullptr, 0, 0x1234);
-        }, nullptr, 9) == status::ok);
-        assert(flushed[0] == 4 && flushed[1] == 3 && flushed[2] == 3);
+        assert(flushed[0] == 5);
+        entered = proceed = false;
+
+        // AP-triggered broadcast INVEPT via BSP IPI while BSP is NOT inside worker_call::join().
+        const unsigned ipi_before = bsp_ipi_count.load(std::memory_order_acquire);
+        std::atomic<bool> ap_bcast_done{};
+        const uint64_t ap_bcast_tok = next_call_token(second);
+        assert(call.reserve(second, [](void *raw) noexcept {
+            const bool ok = krnl_broadcast_invept(nullptr, 0, 0x1234);
+            static_cast<std::atomic<bool> *>(raw)->store(true, std::memory_order_release);
+            return ok;
+        }, &ap_bcast_done, ap_bcast_tok));
+        call.submit();
+        // Deliberately wait on atomic instead of entering worker_call::join(), proving IPI drives BSP.
+        while (!ap_bcast_done.load(std::memory_order_acquire)) std::this_thread::yield();
+        assert(call.join(budget, result) && result);
+        call.release();
+        assert(bsp_ipi_count.load(std::memory_order_acquire) > ipi_before);
+        assert(flushed[0] == 6 && flushed[1] == 3 && flushed[2] == 3);
+
+        // Broadcast timeout injection: AP 1 blocks and times out, AP 2 and BSP still complete,
+        // failed bitmap records AP 1, AP 1 stays quarantined until explicitly acknowledged.
+        const unsigned f0 = flushed[0], f1 = flushed[1], f2 = flushed[2];
+        broadcast_ap1_entered = false;
+        broadcast_ap1_block = true;
+        assert(!krnl_broadcast_invept(nullptr, 0, 0xdead));
+        assert(broadcast_ap1_entered);
+        assert(flushed[0] == f0 + 1 && flushed[2] == f2 + 1);
+        assert((g_host.invept_failed_mask[0] & (1ULL << 1)) != 0u);
+        assert((g_host.invept_failed_mask[0] & (1ULL << 0)) == 0u);
+        assert((g_host.invept_failed_mask[0] & (1ULL << 2)) == 0u);
+        const uint64_t ap1_qtok = g_host.aps[0].quarantined_token;
+        assert(ap1_qtok != 0u && krnl::cpu::at(1).quarantined());
+        broadcast_ap1_block = false;
+        while (flushed[1] != f1 + 1) std::this_thread::yield();
+        // Still quarantined after AP 1 finishes! drain must fail until receipt is claimed.
+        assert(!drain_worker(first, 0));
+        assert(!krnl_drain_all_aps());
+        while (!krnl::cpu::at(1).ack_quarantine(ap1_qtok)) std::this_thread::yield();
+        g_host.aps[0].quarantined_token = 0u;
+        assert(!krnl::cpu::at(1).quarantined());
+        assert(krnl_drain_all_aps());
+
+        // Timeout on krnl_call_on_pcpu: stays quarantined until krnl_is_call_retired claims receipt.
         entered = false;
         auto late = [](void *p) noexcept {
             entered = true;
@@ -146,9 +228,9 @@ namespace {
         assert(!krnl_is_call_retired(nullptr, 1, 7));
         assert(krnl_call_on_pcpu(nullptr, 1, increment, &counter, 8) == status::busy);
         proceed = true;
+        while (!krnl_is_call_retired(nullptr, 1, 7)) std::this_thread::yield();
+        assert(!krnl_is_call_retired(nullptr, 2, 7) && !krnl_is_call_retired(nullptr, 1, 7));
         assert(krnl_drain_all_aps() && counter == 4);
-        assert(!krnl_is_call_retired(nullptr, 2, 7) && krnl_is_call_retired(nullptr, 1, 7));
-        assert(!krnl_is_call_retired(nullptr, 1, 7));
         entered = proceed = false;
         id = 99;
         assert(krnl_call_on_pcpu(nullptr, 0, increment, &counter, 6) == status::offline);
@@ -163,15 +245,18 @@ namespace {
         host::resident_round<round> work;
         bool running = false;
         unsigned mailbox{};
+        uint64_t tok = 0u;
         auto publish = [&] {
             worker_call call;
             assert(work.borrow());
+            tok = next_call_token(first);
+            assert(tok != 0u);
             assert(call.reserve(first, [](void *p) noexcept {
                 entered = true;
                 while (!proceed) std::this_thread::yield();
                 ++*static_cast<unsigned *>(p);
                 return true;
-            }, &mailbox));
+            }, &mailbox, tok));
             call.submit();
             while (!entered) std::this_thread::yield();
             bool result{};
@@ -181,6 +266,8 @@ namespace {
         auto drain = [&] { return work.drain(running, [&] { return drain_worker(first, 0); }); };
         assert(!drain() && !work.borrow() && !work.begin(mailbox, 1));
         proceed = true;
+        // Must remain quarantined after completion until receipt is explicitly claimed.
+        while (!collect_retired(first, tok)) std::this_thread::yield();
         assert(drain_worker(first, budget) && mailbox == 1);
         aps[first.slot].fault = true;
         assert(!drain() && work.pending());
@@ -194,14 +281,17 @@ namespace {
         // The simulated AP is online but blocked just before the poll loop.
         unsigned value{};
         bool result{};
+        const uint64_t tok = next_call_token(first);
+        assert(tok != 0u);
         {
             worker_call call;
-            assert(call.reserve(first, increment, &value));
+            assert(call.reserve(first, increment, &value, tok));
             call.submit();
             assert(!call.join(0, result));
         }
         assert(!drain_worker(first, 0) && !value);
         hold_first = false;
+        while (!collect_retired(first, tok)) std::this_thread::yield();
         assert(drain_worker(first, budget) && value == 1);
     }
 
@@ -209,15 +299,17 @@ namespace {
         unsigned value{};
         bool result{};
         worker_call call, rival;
-        assert(!call.reserve({}, increment, &value));
+        // Zero identity and invalid handle must be rejected.
+        assert(!call.reserve({}, increment, &value, 1));
+        assert(!call.reserve(first, increment, &value, 0));
         assert(call.reserve(first, increment, &value, 1));
-        assert(!rival.reserve(first, increment, &value));
+        assert(!rival.reserve(first, increment, &value, 2));
         assert(!drain_worker(first, 0));
         assert(call_ap(first, record, &value, 0) == call_result::busy);
         call.submit();
         assert(call.join(budget, result) && !result && value == 1);
         assert(wait_ap(first, 0) == call_result::busy);
-        assert(!rival.reserve(first, increment, &value));
+        assert(!rival.reserve(first, increment, &value, 2));
         call.release();
 
         // An actual AP callback can call its peer, but cannot enqueue on itself.
@@ -225,19 +317,20 @@ namespace {
         assert(call.reserve(first, [](void *raw) noexcept {
             auto &c = *static_cast<peer_call *>(raw);
             worker_call peer;
-            assert(id == 1 && !peer.reserve(c.self, increment, &c.output));
-            assert(peer.reserve(c.peer, increment, &c.output));
+            assert(id == 1 && !peer.reserve(c.self, increment, &c.output, 10));
+            assert(peer.reserve(c.peer, increment, &c.output, 11));
             peer.submit();
             bool result{};
             assert(peer.join(budget, result) && !result);
             peer.release();
             return true;
-        }, &context));
+        }, &context, 12));
         call.submit();
         assert(call.join(budget, result) && result && context.output == 1);
         call.release();
 
-        // Force timeout while running, then fill every receipt without collecting.
+        // Force timeout while running: mailbox enters quarantine and must not return to idle
+        // until collect_retired explicitly claims the receipt.
         auto delayed = [](void *p) noexcept {
             entered = true;
             while (!proceed) std::this_thread::yield();
@@ -245,23 +338,23 @@ namespace {
         };
         for (unsigned n = 1; n <= worker_call::receipt_capacity; ++n) {
             entered = proceed = false;
+            const unsigned before = value;
             assert(call.reserve(first, delayed, &value, n));
             call.submit();
             while (!entered) std::this_thread::yield();
             assert(!call.join(0, result) && !collect_retired(first, n));
-            assert(!drain_worker(first, 0) && !rival.reserve(first, increment, &value));
+            assert(!drain_worker(first, 0) && !rival.reserve(first, increment, &value, 500 + n));
             proceed = true;
-            assert(drain_worker(first, budget));
-            assert(!rival.reserve(first, increment, &value, n));
-        }
-        assert(!rival.reserve(first, increment, &value, 9999));
-        assert(call.reserve(first, increment, &value)); // resident cleanup needs no receipt
-        call.submit();
-        if (call.join(0, result)) call.release();
-        assert(drain_worker(first, budget));
-        for (unsigned n = worker_call::receipt_capacity; n; --n) {
+            while (value == before) std::this_thread::yield();
+            // Even after completion, quarantined mailbox rejects drain and new reservations.
+            assert(worker_quarantined(first));
+            assert(!drain_worker(first, 0));
+            assert(!rival.reserve(first, increment, &value, 500 + n));
             assert(!collect_retired(second, n));
-            assert(collect_retired(first, n) && !collect_retired(first, n));
+            while (!collect_retired(first, n)) std::this_thread::yield();
+            assert(!collect_retired(first, n));
+            assert(!worker_quarantined(first));
+            assert(drain_worker(first, budget));
         }
         for (unsigned n = 1; n <= 10000; ++n) {
             assert(call.reserve(first, increment, &value, n));
@@ -270,11 +363,12 @@ namespace {
                 assert(result == (value % 2 == 0));
                 call.release();
             } else {
-                assert(drain_worker(first, budget) && collect_retired(first, n));
+                while (!collect_retired(first, n)) std::this_thread::yield();
+                assert(drain_worker(first, budget));
             }
             assert(!collect_retired(first, n));
         }
-        assert(value == 10002 + worker_call::receipt_capacity);
+        assert(value == 10001 + worker_call::receipt_capacity);
         // Keep the winner's reservation live until both producers have attempted it.
         struct race {
             ap_ref target;
@@ -286,7 +380,7 @@ namespace {
             worker_call ticket;
             ++r.arrived;
             while (r.arrived != 2) std::this_thread::yield();
-            const bool won = ticket.reserve(r.target, increment, &r.output);
+            const bool won = ticket.reserve(r.target, increment, &r.output, next_call_token(r.target));
             ++r.attempts;
             while (r.attempts != 2) std::this_thread::yield();
             if (won) {
@@ -297,7 +391,7 @@ namespace {
             }
             return won;
         };
-        assert(call.reserve(first, compete, &contenders));
+        assert(call.reserve(first, compete, &contenders, next_call_token(first)));
         call.submit();
         const bool bsp_won = compete(&contenders);
         assert(call.join(budget, result) && result != bsp_won && contenders.output == 1);
@@ -334,7 +428,16 @@ namespace krnl::cpu {
         aps[id-1].handler = fn;
         aps[id-1].arg = arg;
     }
+    void set_bsp_ipi_handler(void (*fn)(void *), void *arg) noexcept {
+        bsp_ipi_fn = fn;
+        bsp_ipi_arg = arg;
+    }
     bool apic_send(const apic &, uint32_t target, uint32_t cmd) noexcept {
+        if (target == 0 && cmd == 0x40) {
+            if (bsp_ipi_reject.load(std::memory_order_acquire)) return false;
+            bsp_ipi_pending.store(true, std::memory_order_release);
+            return true;
+        }
         assert(!id && target >= 1 && target <= 2 && cmd == 0x40);
         if (reject) return false;
         aps[target-1].interrupt = true;
@@ -367,12 +470,13 @@ int main(int argc, char **argv) {
     auto run = [](unsigned i) { id = i + 1; launch(aps[i].context); };
     hold_first = !ipi;
     std::thread first(run, 0), second(run, 1);
+    std::thread bsp_irq(pump_bsp_ipi_loop);
     while (!aps[0].online || !aps[1].online) std::this_thread::yield();
     assert(call_ap({}, record, &a, 0) == call_result::invalid);
     assert(call_ap(h[0], nullptr, &a, 0) == call_result::invalid);
     if (ipi) {
         worker_call async;
-        assert(!async.reserve(h[0], increment, &a));
+        assert(!async.reserve(h[0], increment, &a, 1));
         reject = true;
         assert(call_ap(h[0], record, &a, 0) == call_result::send_failed);
         reject = false;
@@ -386,7 +490,7 @@ int main(int argc, char **argv) {
         detached_probe(h[0]);
         aps[0].fault = true;
         worker_call rejected;
-        assert(!drain_worker(h[0], 0) && !rejected.reserve(h[0], increment, &a));
+        assert(!drain_worker(h[0], 0) && !rejected.reserve(h[0], increment, &a, 1));
         aps[0].fault = false;
     }
     assert(call_ap(h[0], slow, &a, 0) == call_result::pending);
@@ -411,6 +515,8 @@ int main(int argc, char **argv) {
         aps[1].fault = true;
         assert(wait_ap(h[1], 0) == call_result::fault);
     }
+    bsp_ipi_stop.store(true, std::memory_order_release);
+    bsp_irq.join();
     first.join();
     second.join();
 }

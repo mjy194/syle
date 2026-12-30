@@ -165,4 +165,8 @@ namespace krnl::cpu {
         smp_cpu_set_ipi(handler, context);
     }
 
+    void set_bsp_ipi_handler(void (*handler)(void *), void *context) noexcept {
+        smp_cpu_set_bsp_ipi(handler, context);
+    }
+
 }  // namespace krnl::cpu

@@ -89,6 +89,8 @@ extern "C" void smp_cpu_set_ipi(void (*fn)(void *), void *p) {
     stage = 6;
 }
 
+extern "C" void smp_cpu_set_bsp_ipi(void (*)(void *), void *) {}
+
 namespace krnl::cpu {
     void native::prepare_local_cpu() noexcept {
         assert(stage == 1);

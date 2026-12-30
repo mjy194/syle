@@ -186,9 +186,27 @@ extern "C" void smp_cpu_set_ipi(void (*handler)(void *), void *context) {
     __asm__ volatile("" ::: "memory");
 }
 
+struct smp_bsp_ipi_ctrl {
+        void (*handler)(void *);
+        void *context;
+};
+static struct smp_bsp_ipi_ctrl bsp_ipi_ctrl;
+
+extern "C" void smp_cpu_set_bsp_ipi(void (*handler)(void *), void *context) {
+    __atomic_store_n(&bsp_ipi_ctrl.context, context, __ATOMIC_RELEASE);
+    __atomic_store_n(&bsp_ipi_ctrl.handler, handler, __ATOMIC_RELEASE);
+}
+
 extern "C" void smp_cpu_ipi_dispatch(void) {
     struct smp_cpu_local *cpu = current_ap();
-    if (!cpu || !cpu->ipi_handler)
-        smp_cpu_fault_publish(0x40, 0, 0, 0);
-    cpu->ipi_handler(cpu->ipi_context);
+    if (cpu) {
+        if (!cpu->ipi_handler)
+            smp_cpu_fault_publish(0x40, 0, 0, 0);
+        cpu->ipi_handler(cpu->ipi_context);
+        return;
+    }
+    void (*fn)(void *) = __atomic_load_n(&bsp_ipi_ctrl.handler, __ATOMIC_ACQUIRE);
+    if (!fn)
+        return;
+    fn(__atomic_load_n(&bsp_ipi_ctrl.context, __ATOMIC_ACQUIRE));
 }
