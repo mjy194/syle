@@ -15,17 +15,17 @@ namespace {
     };
 
     constinit crash_record_t g_crash_record{};
-    char16_t g_crash_name[] = u"SyleLastFailure";
+    constexpr char16_t kCrashName[] = u"SyleLastFailure";
     alignas(8) uint8_t g_crash_guid[16]{};
     alignas(16) uint8_t g_crash_stack[32768] asm("crash_stack") __attribute__((used)){};
     constinit uint64_t g_crash_entry{};
 
-    using efi_set_variable_fn = uint64_t(__attribute__((ms_abi)) *)(char16_t *, void *, uint32_t, uint64_t, void *);
+    using efi_set_variable_fn = uint64_t(__attribute__((ms_abi)) *)(const char16_t *, void *, uint32_t, uint64_t, void *);
 
     extern "C" uint64_t crash_write_physical(void) asm("crash_write_physical");
     extern "C" __attribute__((used, noinline)) uint64_t crash_write_physical(void) {
         return reinterpret_cast<efi_set_variable_fn>(static_cast<uintptr_t>(g_crash_entry))(
-            g_crash_name, g_crash_guid, 7u, sizeof(g_crash_record), &g_crash_record);
+            kCrashName, g_crash_guid, 7u, sizeof(g_crash_record), &g_crash_record);
     }
 
     /* The kernel ELF and its static buffers were loaded at identity addresses
