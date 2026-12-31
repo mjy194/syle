@@ -24,6 +24,31 @@ assert_grep_no_match() {
     fi
 }
 
+# Usage: check_obj_zero_data <readelf_ws_file> <label>
+# Fails if any writable .data or .data.* section (excluding .data.rel.ro*) has non-zero size.
+check_obj_zero_data() {
+    sec_file=$1
+    label=$2
+    python3 - "$sec_file" "$label" << 'PYEOF'
+import re, sys
+
+sec_pat = re.compile(r'^\s*\[\s*\d+\]\s+(\.data(?:\.\S*)?)\s+\S+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\b')
+label = sys.argv[2]
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for line in fh:
+        m = sec_pat.match(line)
+        if not m:
+            continue
+        name, size_hex = m.group(1), m.group(2)
+        if name == ".data.rel.ro" or name.startswith(".data.rel.ro."):
+            continue
+        size = int(size_hex, 16)
+        if size != 0:
+            sys.stderr.write(f"FAIL: {label} emitted non-zero {name} section ({size} bytes; expected 0)\n")
+            sys.exit(1)
+PYEOF
+}
+
 assert_grep_no_match 'physical PCI operations leaked into HV' -rEw \
     'pci_bdf|pci_cfg_ops|iommu_ops|host_irq_ops|pci_bar_info|bind_iommu' "$root/include/hv" "$root/hvpp/hv"
 
@@ -157,7 +182,7 @@ for forbidden in \
     hvpp/vm/devices/isa_bus.h hvpp/vm/devices/isa_bus.cpp \
     hvpp/vm/devices/virtio_blk/rw_blk.h hvpp/vm/devices/virtio_blk/rw_blk.cpp \
     hvpp/vm/devices/port80.h hvpp/vm/devices/pci_pt_access.h hvpp/vm/devices/pci_serial.h \
-    hvpp/vm/vm_profile.h \
+    hvpp/vm/vm_profile.h hvpp/vm/vm_profile.hpp \
     hvpp/vm/legacy_disk_runtime.h hvpp/vm/uefi_control_state.h \
     hvpp/vm/vcpu/cpu_commit.cpp hvpp/vm/vcpu/firmware_gp_history.h \
     hvpp/vm/vcpu/irq_router.cpp hvpp/vm/vcpu/microcode_model.cpp \
@@ -185,6 +210,12 @@ assert_grep_no_match \
     "hvpp/hv/ must be self-contained with zero includes to old hv/" \
     -rnE '#include[[:space:]]+"\.\./\.\./\.\./hv/' "$root/hvpp/hv"
 
+# 2b. Public and private HV headers/sources must never reference upper VM/VMM types or macros.
+assert_grep_no_match \
+    "include/hv/ or hvpp/hv/ references forbidden upper-layer VM/VMM symbols" \
+    -rnE '\bclass[[:space:]]+vm\b|\bhv_instance_resources\b|\bhv_instance_service\b|\bSYLE_HV_EQUARANTINED\b' \
+    "$root/include/hv" "$root/hvpp/hv"
+
 # 3. Strict unidirectional DAG: hvpp/hv/ must never include vm/, vmm/, mach/, or krnl/.
 assert_grep_no_match \
     "upward dependency found in hvpp/hv/" \
@@ -204,10 +235,11 @@ if [ -e "$root/vmm" ]; then
 fi
 
 # Build checked manifests (no pipe-masked failures, no word-splitting/globbing):
-# - vm_tus.manifest: all 18 VM production TUs parsed from hvpp/CMakeLists.txt
+# - vm_tus.manifest: all VM production TUs parsed from hvpp/CMakeLists.txt (must match disk hvpp/vm/**/*.cpp)
+# - vm_hdrs.manifest: all VM headers auto-enumerated from hvpp/vm/**/*.{h,hpp}
 # - hv_cpp.manifest: all core hvpp/hv/**/*.cpp TUs (must be non-empty)
 # - hv_asm.manifest: all core hvpp/hv/**/*.S assembly files (must be non-empty)
-# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support/mach + 18 VM TUs)
+# - fs_cxx.manifest: full freestanding C++20 TU list (hv_cpp + vmm/support + all VM TUs)
 python3 - "$root" "$tmp" << 'PYEOF'
 import os, re, sys
 
@@ -235,17 +267,62 @@ with open(cmake_path, "r", encoding="utf-8") as fh:
                 sys.exit(1)
             vm_tus.append(rel)
 
-if len(vm_tus) != 18:
-    sys.stderr.write(f"FAIL: expected 18 VM production TUs in hvpp/CMakeLists.txt, found {len(vm_tus)}\n")
+if len(vm_tus) != len(set(vm_tus)):
+    sys.stderr.write("FAIL: duplicate VM TU entries in hvpp/CMakeLists.txt\n")
+    sys.exit(1)
+
+vm_dir = os.path.join(root, "hvpp", "vm")
+if not os.path.isdir(vm_dir):
+    sys.stderr.write(f"FAIL: missing VM directory: {vm_dir}\n")
+    sys.exit(1)
+
+def on_walk_error(err):
+    raise err
+
+vm_disk_tus = []
+vm_hdrs = []
+try:
+    for dirpath, dirnames, filenames in os.walk(vm_dir, onerror=on_walk_error, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            if "\n" in full or "\r" in full:
+                sys.stderr.write(f"FAIL: unsupported newline in VM path: {full!r}\n")
+                sys.exit(1)
+            if not os.path.isfile(full):
+                continue
+            if name.endswith(".cpp"):
+                vm_disk_tus.append(os.path.relpath(full, os.path.join(root, "hvpp")))
+            elif name.endswith(".h") or name.endswith(".hpp"):
+                vm_hdrs.append(os.path.relpath(full, root))
+except OSError as exc:
+    sys.stderr.write(f"FAIL: failed to enumerate {vm_dir}: {exc}\n")
+    sys.exit(1)
+
+vm_disk_tus.sort()
+vm_hdrs.sort()
+if not vm_disk_tus:
+    sys.stderr.write("FAIL: VM C++ enumeration is unexpectedly empty\n")
+    sys.exit(1)
+if not vm_hdrs:
+    sys.stderr.write("FAIL: VM header enumeration is unexpectedly empty\n")
+    sys.exit(1)
+
+missing_in_cmake = sorted(set(vm_disk_tus) - set(vm_tus))
+extra_in_cmake = sorted(set(vm_tus) - set(vm_disk_tus))
+if missing_in_cmake or extra_in_cmake:
+    sys.stderr.write("FAIL: hvpp/CMakeLists.txt VM TU list does not match hvpp/vm/**/*.cpp on disk\n")
+    if missing_in_cmake:
+        sys.stderr.write(f"  missing from hvpp/CMakeLists.txt: {', '.join(missing_in_cmake)}\n")
+    if extra_in_cmake:
+        sys.stderr.write(f"  extra in hvpp/CMakeLists.txt: {', '.join(extra_in_cmake)}\n")
     sys.exit(1)
 
 hv_dir = os.path.join(root, "hvpp", "hv")
 if not os.path.isdir(hv_dir):
     sys.stderr.write(f"FAIL: missing core HV directory: {hv_dir}\n")
     sys.exit(1)
-
-def on_walk_error(err):
-    raise err
 
 hv_cpp = []
 hv_asm = []
@@ -299,12 +376,39 @@ def write_manifest(path, items):
             fh.write(item + "\n")
 
 write_manifest(os.path.join(tmp, "vm_tus.manifest"), vm_tus)
+write_manifest(os.path.join(tmp, "vm_hdrs.manifest"), vm_hdrs)
 write_manifest(os.path.join(tmp, "hv_cpp.manifest"), hv_cpp)
 write_manifest(os.path.join(tmp, "hv_asm.manifest"), hv_asm)
 write_manifest(os.path.join(tmp, "fs_cxx.manifest"), fs_cxx)
 PYEOF
 
 deps_out="$tmp/deps.out"
+
+# Core HV layer TUs (all hvpp/hv/**/*.cpp) must have ZERO direct or transitive
+# dependency on hvpp/vm/, hvpp/vmm*, hvpp/mach/, vmm/, or krnl/.
+HV_FORBIDDEN_DEP_RE='^(hvpp/vm/|hvpp/vmm([_/.]|$)|hvpp/mach/|vmm/|krnl/)'
+while IFS= read -r f; do
+    rel_f=${f#"$root/"}
+    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_NESTED_VMX"; do
+        run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+        assert_grep_no_match \
+            "$rel_f has forbidden direct or transitive dependency under ($defs)" \
+            -qE "$HV_FORBIDDEN_DEP_RE" "$deps_out"
+    done
+done < "$tmp/hv_cpp.manifest"
+
+# Support layer TUs must have ZERO direct or transitive dependency on
+# hvpp/hv/, hvpp/vm/, hvpp/vmm*, hvpp/mach/, vmm/, or krnl/.
+SUPPORT_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vm/|hvpp/vmm([_/.]|$)|hvpp/mach/|vmm/|krnl/)'
+for f in "$root/hvpp/support/compact_trace.cpp" "$root/hvpp/support/diag.cpp"; do
+    rel_f=${f#"$root/"}
+    for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_NESTED_VMX"; do
+        run_mm_deps "$rel_f" "" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" "$f" > "$deps_out"
+        assert_grep_no_match \
+            "$rel_f has forbidden direct or transitive dependency under ($defs)" \
+            -qE "$SUPPORT_FORBIDDEN_DEP_RE" "$deps_out"
+    done
+done
 
 # Physical workers and PCI hardware are kernel resources. Keep the duplicate
 # dispatch loop and the previous HV hardware wrapper out of the live tree.
@@ -355,7 +459,7 @@ for f in "$root/hvpp/mach/host_smp.cpp" "$root/hvpp/mach/host_mem.cpp" \
         -qE '^hvpp/hv/(vmx|svm)/' "$deps_out"
 done
 
-# All 18 VM production TUs must have ZERO direct or transitive dependency on
+# All VM production TUs must have ZERO direct or transitive dependency on
 # private hvpp/hv/*, hvpp/vmm*, hvpp/mach/*, or krnl/*. Public HV
 # includes resolve under include/hv/, outside the private implementation.
 VM_FORBIDDEN_DEP_RE='^(hvpp/hv/|hvpp/vmm([_/.]|$)|hvpp/mach/|vmm/|krnl/)'
@@ -373,30 +477,14 @@ done < "$tmp/vm_tus.manifest"
 # reject resurrection of that architecture implementation in VM.
 test ! -e "$root/hvpp/vm/nested/orchestrator.hpp"
 test ! -e "$root/hvpp/vm/nested/orchestrator.cpp"
-# All remaining frozen VM headers (4 C11 + 15 C++20) must pass the same ban.
+# C11 public VM headers must remain C11-compatible; ALL hvpp/vm/**/*.{h,hpp}
+# headers are auto-enumerated into vm_hdrs.manifest for C++20 -MM and syntax checks.
 VM_FROZEN_C_HEADERS="
 hvpp/vm/devices/acpi_tables.h
 hvpp/vm/devices/firmware_fwcfg.h
+hvpp/vm/devices/pci_pt_mapping.h
 hvpp/vm/devices/uart/model.h
 hvpp/vm/devices/virtio_blk/transport.h
-"
-VM_FROZEN_CXX_HEADERS="
-hvpp/vm/vm.hpp
-hvpp/vm/vm_host_ops.hpp
-hvpp/vm/vm_profile.hpp
-hvpp/vm/vcpu/vcpu.hpp
-hvpp/vm/vmem/vmem.hpp
-hvpp/vm/vmem/guest_access.hpp
-hvpp/vm/bus.hpp
-hvpp/vm/vclock.hpp
-hvpp/vm/irq/virq.hpp
-hvpp/vm/irq/vlapic.hpp
-hvpp/vm/irq/vtimer.hpp
-hvpp/vm/devices/dev_ops.hpp
-hvpp/vm/devices/pio_retire.hpp
-hvpp/vm/devices/fw_devs.hpp
-hvpp/vm/devices/pc_firmware.hpp
-hvpp/vm/devices/pt_device.hpp
 "
 
 for h in $VM_FROZEN_C_HEADERS; do
@@ -406,18 +494,18 @@ for h in $VM_FROZEN_C_HEADERS; do
         "C11 frozen VM header $h has forbidden transitive dependency" \
         -qE "$VM_FORBIDDEN_DEP_RE" "$deps_out"
 done
-for h in $VM_FROZEN_C_HEADERS $VM_FROZEN_CXX_HEADERS; do
+while IFS= read -r h; do
     printf '#include "%s"\n' "$h" > "$tmp/hdr.cpp"
     for defs in "-DSYLE_KERNEL" "-DSYLE_KERNEL -DSYLE_NESTED_VMX"; do
         run_mm_deps "$h" "$tmp/hdr.cpp" ${CXX:-g++} -std=c++20 -MM $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" "$tmp/hdr.cpp" > "$deps_out"
         assert_grep_no_match \
-            "C++20 frozen VM header $h has forbidden transitive dependency under ($defs)" \
+            "C++20 VM header $h has forbidden transitive dependency under ($defs)" \
             -qE "$VM_FORBIDDEN_DEP_RE" "$deps_out"
     done
-done
+done < "$tmp/vm_hdrs.manifest"
 
 # 3c. Forward-compile compatibility check (SEPARATE from VM reverse-dep ban):
-# Verify standalone freestanding compilation of frozen VM headers and upper-layer
+# Verify standalone freestanding compilation of all VM headers and upper-layer
 # host/test callers (hvpp/mach/host_runtime.hpp legitimately includes mach/vmm).
 CFLAGS_FS="-std=c11 -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror"
 FLAGS="-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -mno-red-zone -mgeneral-regs-only -fno-pic -fno-pie -Wall -Wextra -Werror -O2"
@@ -426,10 +514,10 @@ for h in $VM_FROZEN_C_HEADERS; do
     printf '#include "%s"\n' "$h" > "$tmp/hdr.c"
     ${CC:-gcc} $CFLAGS_FS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" -fsyntax-only "$tmp/hdr.c"
 done
-for h in $VM_FROZEN_C_HEADERS $VM_FROZEN_CXX_HEADERS; do
+while IFS= read -r h; do
     printf '#include "%s"\n' "$h" > "$tmp/hdr.cpp"
     ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root" -fsyntax-only "$tmp/hdr.cpp"
-done
+done < "$tmp/vm_hdrs.manifest"
 
 printf '#include "hvpp/mach/host_runtime.hpp"\n' > "$tmp/host_rt.cpp"
 ${CXX:-g++} $FLAGS -I"$root/include" -I"$root/hv" -I"$root/hvpp" -I"$root/krnl" -I"$root" -fsyntax-only "$tmp/host_rt.cpp"
@@ -455,24 +543,11 @@ for host_tu in hvpp/mach/host_boot.cpp hvpp/mach/host_mach.cpp hvpp/mach/host_sm
         out="$tmp/$(printf '%s' "$host_tu" | tr '/' '_')${opt}.o"
         ${CXX:-g++} $HOST_MACH_FLAGS $opt -DSYLE_KERNEL $extra_defs -I"$root/include" -I"$root/hvpp" -c "$f" -o "$out"
         sec_out="$tmp/readelf.out"
-        readelf -S -W "$out" > "$sec_out"
+        readelf -WS "$out" > "$sec_out"
         assert_grep_no_match \
             "$host_tu ($opt) emitted static constructor/destructor section" \
             -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
-        if [ "$host_tu" = "hvpp/mach/host_mach.cpp" ]; then
-            python3 - "$sec_out" "$opt" << 'PYEOF'
-import sys
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    for line in fh:
-        parts = line.split()
-        for i, tok in enumerate(parts):
-            if tok == ".data" and i + 4 < len(parts):
-                size = int(parts[i + 4], 16)
-                if size != 0:
-                    sys.stderr.write(f"FAIL: host_mach.cpp ({sys.argv[2]}) .data size is {size} bytes (expected 0)\n")
-                    sys.exit(1)
-PYEOF
-        fi
+        check_obj_zero_data "$sec_out" "$host_tu ($opt)"
         nm_out="$tmp/nm.out"
         nm -u "$out" > "$nm_out"
         assert_grep_no_match \
@@ -491,10 +566,11 @@ for vmm_tu in hvpp/vmm/quota.cpp hvpp/vmm/admit.cpp hvpp/vmm/assembly.cpp hvpp/v
     out="$tmp/$(printf '%s' "$vmm_tu" | tr '/' '_')_O1.o"
     ${CXX:-g++} $HOST_MACH_FLAGS -O1 -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
     sec_out="$tmp/readelf.out"
-    readelf -S "$out" > "$sec_out"
+    readelf -WS "$out" > "$sec_out"
     assert_grep_no_match \
         "$vmm_tu (-O1) emitted static constructor/destructor section" \
         -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
+    check_obj_zero_data "$sec_out" "$vmm_tu (-O1)"
     nm_out="$tmp/nm.out"
     nm -u "$out" > "$nm_out"
     assert_grep_no_match \
@@ -502,7 +578,7 @@ for vmm_tu in hvpp/vmm/quota.cpp hvpp/vmm/admit.cpp hvpp/vmm/assembly.cpp hvpp/v
         -qE '__cxa|_Unwind|__gxx|_Znwm|_ZdlP' "$nm_out"
 done
 
-# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + 18 vm + support TUs).
+# 4. Freestanding C++20 -O2 gate across checked manifests (core hvpp/hv/ + vmm + vm + support + krnl TUs).
 obj_idx=0
 while IFS= read -r f; do
     obj_idx=$((obj_idx + 1))
@@ -511,10 +587,11 @@ while IFS= read -r f; do
     case "$f" in "$root"/krnl/*) defs='-DSYLE_KERNEL';; esac
     ${CXX:-g++} $FLAGS $defs -I"$root/include" -I"$root/hv" -I"$root/hvpp" -c "$f" -o "$out"
     sec_out="$tmp/readelf.out"
-    readelf -S "$out" > "$sec_out"
+    readelf -WS "$out" > "$sec_out"
     assert_grep_no_match \
         "$f emitted static constructor/destructor section" \
         -qE '\.(init_array|fini_array|ctors|dtors)' "$sec_out"
+    check_obj_zero_data "$sec_out" "${f#"$root/"}"
     nm_out="$tmp/nm.out"
     nm -u "$out" > "$nm_out"
     assert_grep_no_match \
@@ -529,4 +606,7 @@ while IFS= read -r s; do
     ${CC:-gcc} -g -fno-pie -c "$s" -o "$out"
 done < "$tmp/hv_asm.manifest"
 
-echo "arch_closure (self-contained hv + 18 VM TUs + 20 frozen VM headers + forward-compile + freestanding O1/O2): PASS"
+hv_tu_count=$(wc -l < "$tmp/hv_cpp.manifest" | tr -d ' ')
+vm_tu_count=$(wc -l < "$tmp/vm_tus.manifest" | tr -d ' ')
+vm_hdr_count=$(wc -l < "$tmp/vm_hdrs.manifest" | tr -d ' ')
+echo "arch_closure (self-contained $hv_tu_count HV TUs + 2 support TUs + 5 VMM TUs + 7 host bridge TUs + $vm_tu_count VM TUs + $vm_hdr_count VM headers + forward-compile + freestanding O1/O2 + .data==0): PASS"

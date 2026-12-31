@@ -1,4 +1,5 @@
 #include "pci_pt_mapping.h"
+#include "../plat_conf.h"
 
 namespace syle::vm_devices {
     namespace {
@@ -131,9 +132,13 @@ namespace syle::vm_devices {
     }
 
     namespace {
-        bool valid_msi_message(uint32_t lo, uint32_t hi, uint32_t data) noexcept {
-            return !hi && (lo & 0xfff00fffu) == 0xfee00000u && !(data & ~0x40ffu) && (data & 255u) >= 32u &&
-                   (data & 255u) != 255u;
+        uint32_t resolve_lapic_base(const syle_pci_pt_irq_state &state) noexcept {
+            return state.lapic_base ? state.lapic_base : static_cast<uint32_t>(plat_conf{}.lapic_base);
+        }
+
+        bool valid_msi_message(uint32_t lo, uint32_t hi, uint32_t data, uint32_t lapic_base) noexcept {
+            return !hi && (lo & 0xfff00fffu) == (lapic_base & 0xfff00fffu) && !(data & ~0x40ffu) &&
+                   (data & 255u) >= 32u && (data & 255u) != 255u;
         }
 
         bool in_range(uint64_t offset, uint64_t size, uint64_t start, uint64_t length) noexcept {
@@ -146,7 +151,7 @@ namespace syle::vm_devices {
             return false;
         const auto &e = state.msix[index];
         return (state.guest_msix_control & 0xc000u) == 0x8000u && !(e.control & 1u) &&
-               valid_msi_message(e.address_lo, e.address_hi, e.data);
+               valid_msi_message(e.address_lo, e.address_hi, e.data, resolve_lapic_base(state));
     }
 
     uint64_t pci_pt_msix_unmasked_mask(const syle_pci_pt_irq_state &state) noexcept {
@@ -161,7 +166,8 @@ namespace syle::vm_devices {
 
     bool pci_pt_msi_active(const syle_pci_pt_irq_state &state) noexcept {
         return state.has_msi && state.guest_msi_en && !(state.guest_msix_control & 0x8000u) &&
-               valid_msi_message(state.guest_msi_addr_lo, state.guest_msi_addr_hi, state.guest_msi_data);
+               valid_msi_message(state.guest_msi_addr_lo, state.guest_msi_addr_hi, state.guest_msi_data,
+                                 resolve_lapic_base(state));
     }
 
     bool pci_pt_vcfg_write_irq(syle_pci_pt_irq_state &state, unsigned reg, uint32_t val,
@@ -210,9 +216,11 @@ namespace syle::vm_devices {
             return true;
         uint64_t start = state.msix_table & ~7u;
         uint64_t length = static_cast<uint64_t>(state.phys_msix_count) * 16u;
-        if (bar == (state.msix_table & 7u) && offset < start + length && offset + width > start) {
+        if (bar == (state.msix_table & 7u) && width > 0u && offset <= UINT64_MAX - width &&
+            offset < start + length && offset + width > start) {
             handled = true;
-            if ((width != 4u && width != 8u) || !in_range(offset, width, start, length))
+            if ((width != 4u && width != 8u) || ((offset - start) & (width - 1u)) != 0u ||
+                !in_range(offset, width, start, length))
                 return false;
             const unsigned index = static_cast<unsigned>((offset - start) / 16u);
             const unsigned word = static_cast<unsigned>(((offset - start) % 16u) / 4u);
@@ -241,9 +249,11 @@ namespace syle::vm_devices {
         }
         start = state.msix_pba & ~7u;
         length = ((static_cast<uint64_t>(state.phys_msix_count) + 63u) / 64u) * 8u;
-        if (bar == (state.msix_pba & 7u) && offset < start + length && offset + width > start) {
+        if (bar == (state.msix_pba & 7u) && width > 0u && offset <= UINT64_MAX - width &&
+            offset < start + length && offset + width > start) {
             handled = true;
-            if ((width != 4u && width != 8u) || !in_range(offset, width, start, length))
+            if ((width != 4u && width != 8u) || ((offset - start) & (width - 1u)) != 0u ||
+                !in_range(offset, width, start, length))
                 return false;
             if (!write) {
                 const uint64_t hw_bits = read_hw_pba ? read_hw_pba(pba_ctx, bar, start) : 0;
@@ -274,7 +284,8 @@ namespace syle::vm_devices {
                 data = state.msix[j].data;
             } else {
                 if (j || !state.guest_msi_en ||
-                    !valid_msi_message(state.guest_msi_addr_lo, state.guest_msi_addr_hi, state.guest_msi_data))
+                    !valid_msi_message(state.guest_msi_addr_lo, state.guest_msi_addr_hi, state.guest_msi_data,
+                                       resolve_lapic_base(state)))
                     continue;
                 lo = state.guest_msi_addr_lo;
                 data = state.guest_msi_data;

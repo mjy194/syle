@@ -99,6 +99,8 @@ namespace syle::mach::detail_rt {
     constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
     constexpr size_t kMaxEptPages = static_cast<size_t>(kGuestMemoryMib / 2u) + 512u;
     constexpr uint32_t kMaxRuntimeVcpus = SYLE_GUEST_MAX_VCPUS;
+    static_assert(kMaxRuntimeVcpus == SYLE_MAX_CPUS && kMaxRuntimeVcpus == syle::domain::kMaxCpus,
+                  "kMaxRuntimeVcpus must match SYLE_MAX_CPUS and domain::kMaxCpus");
     inline constexpr unsigned kMachineCount = 3;
 #ifdef SYLE_PERF
     // Keep all slots in .bss even though the primary runtime has nonzero initializers.
@@ -129,6 +131,8 @@ namespace syle::mach::detail_rt {
     // Host-owned arguments remain resident until the CPU worker retires the call.
     struct ap_context {
         uint32_t vmx_ready{};
+        uint64_t async_token{};
+        uint64_t quarantined_token{};
         umach_kernel_runtime *wave_rt{};
         remote_invept_args invept_arg{};
         remote_step_args step_arg{};
@@ -155,6 +159,7 @@ namespace syle::mach::detail_rt {
     // VMM-owned per-AP runtime state; physical CPU topology and workers live in krnl::cpu.
     struct host_runtime {
         ap_context aps[HOST_AP_LIMIT]{};
+        uint64_t invept_failed_mask[2]{};
     };
     extern host_runtime g_host;
 
@@ -236,21 +241,29 @@ namespace syle::mach::detail_rt {
         uint32_t ramfb_width{};
         uint32_t ramfb_height{};
         uint32_t ramfb_stride{};
-        struct pending_pio_state {
-            bool has_fwcfg_sel{};
-            uint16_t fwcfg_sel{};
-            bool has_fwcfg_cursor{};
-            uint64_t fwcfg_cursor{};
-            bool has_fwcfg_dma_hi{};
-            uint32_t fwcfg_dma_hi{};
+        struct fw_cfg_stage_state {
+            bool has_sel{};
+            uint16_t sel{};
+            bool has_cursor{};
+            uint64_t cursor{};
+            bool has_dma_hi{};
+            uint32_t dma_hi{};
             bool has_ramfb{};
             uint64_t ramfb_addr{};
             uint32_t ramfb_width{};
             uint32_t ramfb_height{};
             uint32_t ramfb_stride{};
+            bool has_dma{};
+            bool dma_read{};
+            uint64_t dma_desc_gpa{};
+            uint64_t dma_dst_gpa{};
+            uint32_t dma_len{};
+            uint16_t dma_sel{};
+            uint64_t dma_src_cursor{};
         };
-        pending_pio_state pending_pio[kMaxRuntimeVcpus]{};
-        uint32_t current_step_vcpu{};
+        fw_cfg_stage_state fw_cfg_staged{};
+        bool fw_cfg_stage_active{};
+        bool fw_cfg_faulted{};
         bool full_pc_acpi{};
         bool fw_cfg_acpi_ready{};
         bool fw_cfg_smp_ready{};

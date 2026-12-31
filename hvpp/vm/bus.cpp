@@ -5,8 +5,6 @@
 namespace {
 
     using syle::vm_detail::bus_binding;
-    constexpr uint64_t ioapic_base = 0xfec00000;
-    constexpr uint64_t hpet_base = 0xfed00000;
     constexpr uint64_t page_mask = ~UINT64_C(4095);
 
     constexpr bool port_width(unsigned w) noexcept {
@@ -32,6 +30,16 @@ namespace {
 }  // namespace
 
 namespace syle {
+
+    bool bus::empty() const noexcept {
+        return pio_count() == 0u && mmio_count() == 0u && pci_count() == 0u && device_count() == 0u &&
+               _pt_bar_leases == 0u && !_closing_all && _binding == nullptr;
+    }
+
+    bus::~bus() noexcept {
+        if (!empty())
+            __builtin_trap();
+    }
 
     bool bus::register_pio(uint16_t base, uint32_t size, void *ctx, const dev_ops *ops) noexcept {
         detail::aperture_edit edit(_aperture);
@@ -85,7 +93,7 @@ namespace syle {
         if (static_only) {
             // Require explicit lifecycle registration and a dedicated emulated
             // MMIO callback. Never adopt the implicit/passthrough adapter.
-            if (!_aperture || _binding || !ctx || !ops->try_close || !ops->mmio || ops->mmio_tx ||
+            if (!_aperture || _binding || !ctx || !ops->try_close || (!ops->mmio_tx && !ops->mmio) ||
                 ops->pio || ops->pio_tx || ops->pio_stage || ops->pio_commit || ops->pci_cfg ||
                 ops->tick || ops->poll_irq)
                 return false;
@@ -320,9 +328,9 @@ namespace syle {
             return io_status::rejected;
         const auto &b = *_binding;
         bus_binding::access op{};
-        if ((gpa & page_mask) == ioapic_base && w == 4)
+        if ((gpa & page_mask) == _platform.ioapic_base && w == 4)
             op = b.ioapic;
-        else if ((gpa & page_mask) == hpet_base)
+        else if ((gpa & page_mask) == _platform.hpet_base)
             op = b.hpet;
         if (!op)
             return io_status::rejected;
@@ -423,7 +431,7 @@ namespace syle {
 
     bool pt_bar_routes::begin(pt_device &d, void *host, const dev_ops &ops) noexcept {
         detail::aperture_edit edit(_bus._aperture);
-        if (!edit || _bus._closing_all || !host || !ops.mmio)
+        if (!edit || _bus._closing_all || !host || (!ops.mmio_tx && !ops.mmio))
             return false;
         binding *free = nullptr;
         for (auto &b : _devices) {

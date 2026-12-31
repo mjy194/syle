@@ -314,8 +314,8 @@ namespace syle::mach::detail_rt {
         }
 
         int krnl_mem_service_drain(void *ctx) {
-            if (!krnl_ept_quiescent(ctx) || !krnl_ept_detached(ctx)) return -SYLE_HV_EQUARANTINED;
-            return krnl_retry_guest_pages(*static_cast<umach_kernel_runtime *>(ctx)) ? 0 : -SYLE_HV_EQUARANTINED;
+            if (!krnl_ept_quiescent(ctx) || !krnl_ept_detached(ctx)) return -SYLE_GUEST_EQUARANTINED;
+            return krnl_retry_guest_pages(*static_cast<umach_kernel_runtime *>(ctx)) ? 0 : -SYLE_GUEST_EQUARANTINED;
         }
 
         constexpr hv_instance_service kKernelMemService{krnl_mem_service_drain};

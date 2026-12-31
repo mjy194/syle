@@ -28,6 +28,16 @@ namespace vmm {
     struct assembly_receipt {
         static constexpr size_t kMaxPtGrants = admit::kMaxGuestSlots;
 
+        constexpr assembly_receipt() noexcept = default;
+        ~assembly_receipt() noexcept {
+            if (!empty())
+                __builtin_trap();
+        }
+        assembly_receipt(const assembly_receipt &) = delete;
+        assembly_receipt &operator=(const assembly_receipt &) = delete;
+        assembly_receipt(assembly_receipt &&) = delete;
+        assembly_receipt &operator=(assembly_receipt &&) = delete;
+
         uint64_t vm_id{};
         uint64_t low_ram_sz{};
         uint64_t high_ram_base{};

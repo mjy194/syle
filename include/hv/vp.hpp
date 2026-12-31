@@ -22,7 +22,7 @@ namespace syle {
     class vp {
         public:
             vp() noexcept;
-            ~vp() noexcept = default;
+            ~vp() noexcept;
 
             vp(const vp &) = delete;
             vp &operator=(const vp &) = delete;

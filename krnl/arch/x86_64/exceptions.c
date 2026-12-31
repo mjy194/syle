@@ -4,6 +4,8 @@
 #endif
 
 extern void krnl_diag_fb_panic_style(void);
+extern void krnl_diag_enter_panic_mode(void) __attribute__((weak));
+extern void smp_tlb_ipi_entry(void) __attribute__((weak));
 
 struct __attribute__((packed)) table_ptr { uint16_t limit; uint64_t base; };
 struct __attribute__((packed)) gate {
@@ -49,6 +51,11 @@ void exceptions_init(void) {
         idt[i] = (struct gate){address & 0xffff, 8, i == 8 ? 2 : i == 2 ? 3 : 1, 0x8e,
                               (address >> 16) & 0xffff, address >> 32, 0};
     }
+    if (smp_tlb_ipi_entry) {
+        uint64_t tlb_addr = (uintptr_t)smp_tlb_ipi_entry;
+        idt[0x41] = (struct gate){tlb_addr & 0xffff, 8, 1, 0x8e,
+                                  (tlb_addr >> 16) & 0xffff, tlb_addr >> 32, 0};
+    }
     struct table_ptr idtr = {sizeof(idt)-1, (uintptr_t)idt};
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");
 }
@@ -76,6 +83,7 @@ static __attribute__((noreturn)) void halt(void) {
 static void begin_panic(void) {
     __asm__ volatile("cli" ::: "memory");
     if (__atomic_exchange_n(&panicking, 1, __ATOMIC_RELAXED)) halt();
+    if (krnl_diag_enter_panic_mode) krnl_diag_enter_panic_mode();
     /* Complete the UART pass before touching potentially broken MMIO. */
     log_output_mode(1);
 }

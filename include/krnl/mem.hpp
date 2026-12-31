@@ -110,6 +110,8 @@ namespace krnl::mem {
             }
         };
 
+        [[nodiscard]] bool authorize(bdf dev) noexcept;
+        [[nodiscard]] bool revoke(bdf dev) noexcept;
         [[nodiscard]] bool supported(bdf dev) noexcept;
         [[nodiscard]] bool active() noexcept;
         [[nodiscard]] bool enable(const bdf *devs, uint32_t dev_cnt,
@@ -134,8 +136,10 @@ namespace krnl::mem {
                 [[nodiscard]] bool flush(uint16_t packed_bdf = 0xffffu) noexcept;
                 [[nodiscard]] bool close() noexcept;
                 [[nodiscard]] bool is_open() const noexcept { return _open; }
+                [[nodiscard]] uint16_t did() const noexcept;
 
             private:
+                uint16_t _slot{UINT16_MAX};
                 bool _open{};
         };
     }  // namespace dma

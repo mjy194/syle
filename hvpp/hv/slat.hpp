@@ -72,6 +72,8 @@ namespace syle {
             }
 
             [[nodiscard]] uint32_t stage2_generation() const noexcept {
+                if (_managed_slot != kInvalidManagedSlot && _managed.generation)
+                    return _managed.generation(_managed_slot);
                 return _stage2_generation;
             }
 
@@ -116,6 +118,7 @@ namespace syle {
                     hv_mmu_rc (*translate)(uint32_t slot, uint64_t gpa, hv_mmu_map &out) noexcept {};
                     uint64_t (*root_token)(uint32_t slot) noexcept {};
                     bool (*accepts_vcpu)(uint32_t slot) noexcept {};
+                    uint32_t (*generation)(uint32_t slot) noexcept {};
                     hv_status (*close)(uint32_t slot) noexcept {};
                     hv_status (*release)(uint32_t slot) noexcept {};
             };

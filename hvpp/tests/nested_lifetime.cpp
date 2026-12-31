@@ -119,7 +119,7 @@ namespace syle::vmx {
                 assert(flushed == memory[i].base + 0x1e);
             }
             memory[0].fail = true;
-            assert(!cpus[0].destroy_ept02() && memory[0].live == 1);
+            assert(!cpus[0].destroy_ept02() && memory[0].live == 3);
             assert(!extra.ensure_ept02(guest_root));
             assert(cpus[1].destroy_ept02() && !memory[1].live);
             assert(extra.ensure_ept02(guest_root));
@@ -130,6 +130,8 @@ namespace syle::vmx {
             assert(cpus[0].ensure_ept02(guest_root));
             for (unsigned i = capacity; i-- > 0;)
                 assert(cpus[i].destroy_ept02() && !memory[i].live);
+            for (auto &v : cpus)
+                v.pcpu_id = -1;
             m.current = 0;
             m.transport.ops.invept = saved;
         }
@@ -207,7 +209,7 @@ namespace syle::vmx {
                 const auto index = (pa - 0x100000) / 4096;
                 assert(index < 2 && va == m.pages[index]);
                 if (m.fail_free && !index) return false;
-                assert(index == 1u - m.released);
+                assert(index == m.released);
                 ++m.released;
                 return true;
             };
@@ -276,15 +278,15 @@ namespace syle::vmx {
             assert(cpu.clear_l2(other) == hv_status::invalid_arg && !m.released);
             m.fail_flush = false;
             m.fail_free = true;
-            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && s.quarantined && m.released == 1);
-            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && s.quarantined && m.released == 1);
+            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && s.quarantined && m.released == 0);
+            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && s.quarantined && m.released == 0);
             m.fail_free = false;
             assert(cpu.clear_l2(vmcs02) == hv_status::ok && !s.quarantined);
             assert(m.broadcasts == 2 && m.released == 2);
             m.allocated = m.released = 0;
             assert(cpu.sync_l2_ctx(vmcs02, ctx) == hv_status::ok && m.allocated == 2);
             m.fail_free = true;
-            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && m.released == 1);
+            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && m.released == 0);
             m.fail_free = false;
             assert(cpu.clear_l2(vmcs02) == hv_status::ok && m.released == 2 && !s.quarantined);
             const auto broadcast = cpu.smp.broadcast_invept;
@@ -294,7 +296,7 @@ namespace syle::vmx {
             assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && s.quarantined && !m.released);
             cpu.smp.broadcast_invept = broadcast;
             m.fail_free = true;
-            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && m.released == 1);
+            assert(cpu.clear_l2(vmcs02) == hv_status::hw_fault && m.released == 0);
             m.fail_free = false;
             assert(cpu.clear_l2(vmcs02) == hv_status::ok && m.released == 2 && !s.quarantined);
 
@@ -329,6 +331,9 @@ namespace syle::vmx {
             assert(cpu.clear_l2(vmcs02) == hv_status::ok && !s.quarantined);
             s.cpu.active = false;
             assert(slot.unregister_transport() == hv_status::ok);
+            cpu.vmcs_pa = 0;
+            cpu.eptp = 0;
+            cpu.pcpu_id = -1;
         }
     };
 }

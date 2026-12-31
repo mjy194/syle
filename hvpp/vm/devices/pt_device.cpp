@@ -13,15 +13,32 @@ namespace syle {
     }
 
     void pt_device::configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
-                                   const pt_host_cfg_ops &ops) noexcept {
+                                   const pt_host_cfg_ops &ops, uint8_t pm_cap_off) noexcept {
         msi_cap = msi_cap_off;
         msix_cap = msix_cap_off;
+        pm_cap = (pm_cap_off >= 0x40u && pm_cap_off <= 0xf8u) ? pm_cap_off : 0u;
         msi_64bit = msi_is_64bit;
         has_msix = msix_usable;
         hide_msix_cap = false;
         hide_msix_link_is_cap_ptr = false;
         hide_msix_link_off = 0u;
         hide_msix_next = 0u;
+
+        if (pm_cap == 0u && ops.read32 && (ops.read32(ops.ctx, 0x04u) & 0x00100000u) != 0u) {
+            uint8_t cur = static_cast<uint8_t>(ops.read32(ops.ctx, 0x34u) & 0xfcu);
+            for (unsigned steps = 0u; cur >= 0x40u && steps < 48u; ++steps) {
+                const uint32_t cv = ops.read32(ops.ctx, cur);
+                if ((cv & 0xffu) == 0x01u) {
+                    if (cur <= 0xf8u)
+                        pm_cap = cur;
+                    break;
+                }
+                const uint8_t nxt = static_cast<uint8_t>((cv >> 8) & 0xfcu);
+                if (nxt == 0u || nxt == cur)
+                    break;
+                cur = nxt;
+            }
+        }
 
         if (msix_cap != 0u && !has_msix && ops.read32) {
             const uint32_t msix_hdr = ops.read32(ops.ctx, msix_cap);
@@ -119,10 +136,33 @@ namespace syle {
         return false;
     }
 
-    bool pt_device::handle_bar_mmio(uint64_t gpa, uint8_t width, bool write, uint64_t &val,
-                                    const pt_host_cfg_ops &ops) noexcept {
-        if (width != 1u && width != 2u && width != 4u && width != 8u)
+    syle_pci_pt_bar_view pt_device::bar_view(unsigned idx) const noexcept {
+        if (idx >= 6u || !bars[idx].mmio_registered)
+            return {};
+        const auto &b = bars[idx];
+        return syle_pci_pt_bar_view{b.host_base, b.size, b.guest_base, false, b.wide, false};
+    }
+
+    bool pt_device::bar_placement_valid(unsigned idx, uint64_t guest_base, uint64_t host_base,
+                                        uint64_t size, bool wide) const noexcept {
+        if (idx >= 6u || (wide && idx == 5u) || !host_base)
             return false;
+        const syle_pci_pt_bar_view cand{host_base, size, guest_base, false, wide, false};
+        if (!vm_devices::pci_pt_bar_range_valid(cand, nullptr))
+            return false;
+        for (unsigned j = 0u; j < 6u; ++j) {
+            if (j == idx || !bars[j].mmio_registered)
+                continue;
+            if (vm_devices::pci_pt_bars_overlap(cand, bar_view(j)))
+                return false;
+        }
+        return true;
+    }
+
+    io_status pt_device::handle_bar_mmio(uint64_t gpa, uint8_t width, bool write, uint64_t &val,
+                                         const pt_host_cfg_ops &ops) noexcept {
+        if (width != 1u && width != 2u && width != 4u && width != 8u)
+            return io_status::rejected;
         for (unsigned i = 0u; i < 6u; ++i) {
             const auto &b = bars[i];
             if (!b.mmio_registered || gpa < b.guest_base)
@@ -130,56 +170,85 @@ namespace syle {
             const uint64_t off = gpa - b.guest_base;
             if (off > b.size || width > b.size - off)
                 continue;
-            /* Intercept Guest MSI-X vector table accesses to preserve host APIC routing. */
-            if (has_msix && i == msix_table_bar) {
-                const uint64_t tbl_end = msix_table_off + static_cast<uint64_t>(msix_phys_count) * 16u;
-                if (off >= msix_table_off && off < tbl_end) {
-                    if (width != 4u || (off & 3u) != 0u)
-                        return true;
-                    const uint64_t rel = off - msix_table_off;
-                    const unsigned entry = static_cast<unsigned>(rel / 16u);
-                    const unsigned field = static_cast<unsigned>((rel % 16u) / 4u);
-                    if (entry >= kPtMaxMsixEntries) {
-                        if (!write)
-                            val = (field == 3u) ? 1u : 0u;
-                        return true;
+            /* Intercept Guest MSI-X vector table and read-only PBA via canonical pci_pt_mapping policy. */
+            if (has_msix) {
+                syle_pci_pt_msix_entry shadow[kPtMaxMsixEntries]{};
+                for (unsigned j = 0u; j < kPtMaxMsixEntries; ++j) {
+                    shadow[j] = {
+                        guest_msix[j].addr_lo,
+                        guest_msix[j].addr_hi,
+                        guest_msix[j].data,
+                        (guest_msix[j].unmasked & 1u) != 0u ? 0u : 1u,
+                    };
+                }
+                syle_pci_pt_irq_state state{};
+                state.has_msix = true;
+                state.guest_msix_control = guest_msix_ctrl;
+                state.msix_table = static_cast<uint32_t>((msix_table_off & ~UINT64_C(7)) | (msix_table_bar & 7u));
+                state.msix_pba = has_msix_pba
+                                     ? static_cast<uint32_t>((msix_pba_off & ~UINT64_C(7)) | (msix_pba_bar & 7u))
+                                     : 7u;
+                state.phys_msix_count = msix_phys_count;
+                state.irq_count = kPtMaxMsixEntries;
+                state.msix = shadow;
+
+                struct pba_read_ctx {
+                    const pt_host_cfg_ops *ops;
+                    const pt_bar *bars;
+                } pctx{&ops, bars};
+                auto read_hw_pba = +[](void *raw, unsigned bar, uint64_t pba_offset) -> uint64_t {
+                    const auto *c = static_cast<const pba_read_ctx *>(raw);
+                    if (!c || !c->ops || !c->ops->bar_mmio_rw || bar >= 6u || !c->bars[bar].mmio_registered)
+                        return 0u;
+                    const uint64_t bsize = c->bars[bar].size;
+                    if (pba_offset > bsize)
+                        return 0u;
+                    uint64_t bits = 0u;
+                    if (bsize - pba_offset >= 8u && (pba_offset & 7u) == 0u) {
+                        if (c->ops->bar_mmio_rw(c->ops->ctx, bar, pba_offset, 8u, false, bits))
+                            return bits;
+                    } else if (bsize - pba_offset >= 4u && (pba_offset & 3u) == 0u) {
+                        if (c->ops->bar_mmio_rw(c->ops->ctx, bar, pba_offset, 4u, false, bits))
+                            return bits & UINT32_MAX;
                     }
-                    auto &e = guest_msix[entry];
+                    return 0u;
+                };
+
+                bool handled = false;
+                bool sync_needed = false;
+                uint64_t staged = val;
+                const bool ok = vm_devices::pci_pt_msix_mmio_access(
+                    state, i, off, width, write, staged, &pctx, read_hw_pba, 0u, handled, sync_needed);
+                if (handled) {
+                    if (!ok)
+                        return io_status::rejected;
                     if (write) {
-                        const uint32_t wv = static_cast<uint32_t>(val);
-                        if (field == 0u)
-                            e.addr_lo = wv;
-                        else if (field == 1u)
-                            e.addr_hi = wv;
-                        else if (field == 2u)
-                            e.data = wv;
-                        else
-                            e.unmasked = ((wv & 1u) == 0u) ? 1u : 0u;
-                        if (ops.sync_irqs)
+                        for (unsigned j = 0u; j < kPtMaxMsixEntries; ++j) {
+                            guest_msix[j].addr_lo = shadow[j].address_lo;
+                            guest_msix[j].addr_hi = shadow[j].address_hi;
+                            guest_msix[j].data = shadow[j].data;
+                            guest_msix[j].unmasked = ((shadow[j].control & 1u) == 0u) ? 1u : 0u;
+                        }
+                        if (sync_needed && ops.sync_irqs)
                             ops.sync_irqs(ops.ctx);
                     } else {
-                        if (field == 0u)
-                            val = e.addr_lo;
-                        else if (field == 1u)
-                            val = e.addr_hi;
-                        else if (field == 2u)
-                            val = e.data;
-                        else
-                            val = ((e.unmasked & 1u) != 0u) ? 0u : 1u;
+                        val = staged;
                     }
-                    return true;
+                    return io_status::ok;
                 }
             }
+            if ((off & (width - 1u)) != 0u)
+                return io_status::rejected;
             if (!ops.bar_mmio_rw)
-                return false;
-            return ops.bar_mmio_rw(ops.ctx, i, off, width, write, val);
+                return io_status::fault;
+            return ops.bar_mmio_rw(ops.ctx, i, off, width, write, val) ? io_status::ok : io_status::fault;
         }
-        return false;
+        return io_status::rejected;
     }
 
     bool pt_device::handle_cfg_rw(unsigned reg_off, uint8_t width, bool write, uint64_t &val,
                                   const pt_host_cfg_ops &ops) noexcept {
-        if (reg_off >= 256u || (width != 1u && width != 2u && width != 4u) || !ops.read32)
+        if (!vm_devices::pci_pt_cfg_access_valid(reg_off, width) || !ops.read32)
             return false;
 
         const uint8_t aligned = static_cast<uint8_t>(reg_off & 0xfcu);
@@ -325,15 +394,15 @@ namespace syle {
             return true;
         }
 
-        /* Forward remaining safe config writes (e.g. PCIe device control / PMCSR). */
-        if (width == 4u && (reg_off & 3u) == 0u) {
-            if (ops.write32)
-                ops.write32(ops.ctx, aligned, static_cast<uint32_t>(val));
-        } else if (width == 2u && (reg_off & 1u) == 0u) {
+        /* Managed PMCSR (pm_cap + 4): explicitly covered by physical save_cfg/restore_cfg. */
+        if (pm_cap != 0u && reg_off == static_cast<unsigned>(pm_cap + 4u) && (width == 2u || width == 4u)) {
             if (ops.write16)
-                ops.write16(ops.ctx, static_cast<uint8_t>(reg_off), static_cast<uint16_t>(val));
+                ops.write16(ops.ctx, static_cast<uint8_t>(pm_cap + 4u), static_cast<uint16_t>(val & 0xffffu));
+            return true;
         }
-        return true;
+
+        /* Default-deny all unsnapshotted configuration registers (e.g. 0x30 ROM BAR, PCIe, vendor offsets). */
+        return false;
     }
 
 }  // namespace syle

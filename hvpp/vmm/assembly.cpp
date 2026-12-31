@@ -15,7 +15,24 @@ namespace vmm {
         }
 
         void clear_receipt(assembly_receipt &r) noexcept {
-            r = {};
+            r.vm_id = 0;
+            r.low_ram_sz = 0;
+            r.high_ram_base = 0;
+            r.high_ram_sz = 0;
+            r.fw_gpa = 0;
+            r.low_grant = {};
+            r.high_grant = {};
+            r.fw_grant = {};
+            for (unsigned i = 0; i < assembly_receipt::kMaxPtGrants; ++i) {
+                r.pt_grants[i] = {};
+                r.pt_active[i] = false;
+            }
+            r.pt_count = 0;
+            r.low_mapped = false;
+            r.high_mapped = false;
+            r.fw_mapped = false;
+            r.stubs_registered = false;
+            r.close_devs_on_teardown = false;
         }
 
         bool rollback_partial(quota &mm, admit &dm, syle::vm &dst, assembly_receipt &r) noexcept {

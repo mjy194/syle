@@ -104,6 +104,10 @@ namespace syle {
                     return ept::registry::managed_accepts_vcpu(slot);
                 }
 
+                static uint32_t mmu_managed_generation(uint32_t slot) noexcept {
+                    return ept::registry::managed_generation(slot);
+                }
+
                 static hv_status mmu_managed_close(uint32_t slot) noexcept {
                     return ept::registry::managed_close(slot);
                 }

@@ -19,18 +19,18 @@ namespace {
 
     // No ordinary owner API can forge or release the upper VM's leases.
     template <class T>
-    concept public_borrow = requires(T &owner, vm &holder, domain::slat_view &mmu) {
+    concept public_borrow = requires(T &owner, const void *token, domain::slat_view &mmu) {
         owner.borrow_mmu(mmu);
-    } || requires(T &owner, vm &holder, domain::slat_view &mmu) { owner.borrow_memory_locked(holder, nullptr, mmu); };
+    } || requires(T &owner, const void *token, domain::slat_view &mmu) { owner.borrow_memory_locked(token, nullptr, mmu, false); };
     template <class T>
-    concept public_return = requires(T &owner, vm &holder) { owner.return_mmu(); } ||
-                            requires(T &owner, vm &holder) { owner.return_memory_locked(holder); };
+    concept public_return = requires(T &owner, const void *token) { owner.return_mmu(); } ||
+                            requires(T &owner, const void *token) { owner.return_memory_locked(token); };
     template <class T>
-    concept public_attach = requires(T &owner, vm &holder, vp &cpu) { owner.attach_cpu(0u, cpu); } ||
-                            requires(T &owner, vm &holder, vp &cpu) { owner.attach_cpu_locked(holder, 0u, cpu); };
+    concept public_attach = requires(T &owner, const void *token, vp &cpu) { owner.attach_cpu(0u, cpu); } ||
+                            requires(T &owner, const void *token, vp &cpu) { owner.attach_cpu_locked(token, 0u, cpu); };
     template <class T>
-    concept public_detach = requires(T &owner, vm &holder, vp &cpu) { owner.detach_cpu(0u, cpu); } ||
-                            requires(T &owner, vm &holder, vp &cpu) { owner.detach_cpu_locked(holder, 0u, cpu); };
+    concept public_detach = requires(T &owner, const void *token, vp &cpu) { owner.detach_cpu(0u, cpu); } ||
+                            requires(T &owner, const void *token, vp &cpu) { owner.detach_cpu_locked(token, 0u, cpu); };
     static_assert(!public_borrow<domain> && !public_return<domain>);
     static_assert(!public_attach<domain> && !public_detach<domain>);
 
