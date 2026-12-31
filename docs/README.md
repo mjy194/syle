@@ -6,6 +6,7 @@ Syle 是从 UEFI 启动的裸机虚拟机监控器。外层固件加载内核，
 |---|---|
 | 编译项目 | [本页构建命令](#构建与运行) |
 | 找到代码入口和模块职责 | [系统架构](ARCHITECTURE.md) |
+| 评审全仓库盘点、新版架构与门禁方案 | [全仓库盘点与新版架构及自动化门禁设计方案](REPO-AUDIT-AND-ARCH-GATE-DESIGN.md) |
 | 调整启动菜单、内存或用户程序 | [启动与内核](krnl/README.md) |
 | 跟踪硬件执行、VMCS 或资源回收 | [HV 类图与执行路径](hvpp/hv-classes.md) |
 | 修改虚拟设备、I/O 或中断处理 | [VM 与设备](hvpp/vm-design.md) |
