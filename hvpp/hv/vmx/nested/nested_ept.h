@@ -153,6 +153,8 @@ struct nested_ept_sparse {
     void *context;
     struct nested_sparse_node *root,*nodes;
     struct nested_sparse_leaf *leaves;
+    struct nested_sparse_page retained_pages[2];
+    uint8_t retained_count;
     uint64_t eptp,generation,fill_count;
     unsigned maxphys;
     bool poisoned,hardware_ad;
@@ -171,15 +173,19 @@ enum nested_sparse_lookup {
 };
 /* Trusted allocator contract: every successful allocation owns a distinct
  * live 4K RAM page, with a unique HPA and nonaliasing aligned CPU view.
- * free cannot fail. Failed alloc transfers no ownership. No allocator page
- * may alias external guest/backing pages or another tree's pages.
- * The core validates alignment/width; uniqueness is the allocator's duty.
+ * free returns false when a page cannot yet be released; unfreed pages
+ * remain owned by the tree (in nodes/leaves/retained_pages) with poisoned=true
+ * until a subsequent destroy succeeds. Failed alloc transfers no ownership.
+ * No allocator page may alias external guest/backing pages or another tree's
+ * pages. The core validates alignment/width; uniqueness is the allocator's duty.
  * Caller serializes all operations and stops guest execution during edits.
- * init requires a fresh/uninitialized object; reinitializing a live tree is
- * forbidden. There are no fixed GPA windows or node-count arrays. */
+ * init requires a fresh/uninitialized object; reinitializing a live or
+ * poisoned/retaining tree is forbidden. There are no fixed GPA windows or
+ * node-count arrays. */
 /* init flushes the empty EPTP to invalidate any prior use of its root HPA.
- * On flush failure returns false with poisoned owned pages: call destroy
- * to retry invalidation before freeing. Failed init must not be abandoned. */
+ * On flush failure or rollback free failure, returns false with poisoned owned
+ * pages (including retained_pages): call destroy to retry invalidation/freeing.
+ * Failed init with poisoned/retained pages must not be abandoned. */
 bool nested_ept_sparse_init(struct nested_ept_sparse *tree,
     const struct nested_sparse_ops *ops,void *context,unsigned maxphys);
 /* Caller gates hardware EPT A/D capability before selecting this mode. */

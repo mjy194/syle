@@ -137,6 +137,12 @@ namespace syle::vmx {
     // policy is not part of this registry.
     class ept::registry final {
         public:
+            // Legacy EPT registry lifecycle contract:
+            // - hv_status::ok: active slot created; root_pa != 0 and root_token != 0.
+            // - error with root_pa == 0: clean rollback; no slot is retained.
+            // - error with root_pa != 0 (root_token == 0): rollback failed and the slot
+            //   remains quarantined under recovery handle root_pa; map/unmap/protect/flush
+            //   reject it, and caller must retry destroy(root_pa) until hv_status::ok.
             static hv_status init(const host_ops &ops, const hv_caps &caps, uint16_t space_id, uint64_t &root_pa, uint64_t &root_token) noexcept;
             static hv_status destroy(uint64_t root_pa) noexcept;
             static hv_status map(uint64_t root_pa, uint64_t gpa, uint64_t hpa, uint64_t size, mem_perm perm) noexcept;

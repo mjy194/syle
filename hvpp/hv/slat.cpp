@@ -110,6 +110,18 @@ namespace syle {
         uint64_t root_token = 0;
         const auto st = mmu.init(host.host(), host.caps(), space_id, root_pa, root_token);
         if (st != hv_status::ok) {
+            if (root_pa != 0) {
+                // Backend rollback failed and quarantined the slot under recovery handle root_pa.
+                // Retain ownership in quarantined state so caller must drain via destroy(host).
+                _stage2 = {mmu.destroy, mmu.map, mmu.unmap, mmu.protect, mmu.flush};
+                _owner_id = reinterpret_cast<uintptr_t>(&host);
+                _owner_epoch = epoch;
+                _root_pa = root_pa;
+                _root_token = 0;
+                _space_id = space_id;
+                _stage2_quarantined = true;
+                return st;
+            }
             host.release_stage2_root();
             return st;
         }

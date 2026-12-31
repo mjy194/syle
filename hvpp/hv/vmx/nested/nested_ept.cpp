@@ -253,10 +253,24 @@ static bool address_ok(const struct nested_ept_sparse *t,uint64_t p) {
 static bool perm_ok(uint8_t p) {
     return p && !(p&~7u) && (!(p&2)||(p&1)) && (!(p&4)||(p&1));
 }
+static void retain_page(struct nested_ept_sparse *t,struct nested_sparse_page page) {
+    if(t->retained_count<2u) t->retained_pages[t->retained_count++]=page;
+    t->poisoned=true;
+}
+static bool free_retained_pages(struct nested_ept_sparse *t) {
+    uint8_t remain=0;
+    for(uint8_t i=0;i<t->retained_count;i++) {
+        if(!t->ops.free(t->context,t->retained_pages[i]))
+            t->retained_pages[remain++]=t->retained_pages[i];
+    }
+    for(uint8_t i=remain;i<2u;i++) t->retained_pages[i]=nested_sparse_page{};
+    t->retained_count=remain;
+    return remain==0;
+}
 static bool alloc_page(struct nested_ept_sparse *t,struct nested_sparse_page *p) {
     if(!t->ops.alloc(t->context,p)) return false;
     if(!address_ok(t,p->hpa)||!p->view||((uintptr_t)p->view&4095)) {
-        if(!t->ops.free(t->context,*p)) t->poisoned=true;
+        if(!t->ops.free(t->context,*p)) retain_page(t,*p);
         return false;
     }
     return true;
@@ -269,7 +283,7 @@ static struct nested_sparse_node *new_node(struct nested_ept_sparse *t) {
     struct nested_sparse_page table,meta;
     if(!alloc_page(t,&table)) return NULL;
     if(!alloc_page(t,&meta)) {
-        if(!t->ops.free(t->context,table)) t->poisoned=true;
+        if(!t->ops.free(t->context,table)) retain_page(t,table);
         return NULL;
     }
     auto *n=static_cast<nested_sparse_node *>(meta.view);
@@ -340,12 +354,15 @@ bool nested_ept_sparse_init(struct nested_ept_sparse *t,
 }
 bool nested_ept_sparse_init_mode(struct nested_ept_sparse *t,
     const struct nested_sparse_ops *ops,void *context,unsigned maxphys,bool hardware_ad) {
-    if(!t||t->root||t->nodes||t->leaves||t->poisoned) return false;
+    if(!t||t->root||t->nodes||t->leaves||t->retained_count||t->poisoned) return false;
     *t=nested_ept_sparse{};
     if(!ops||!ops->alloc||!ops->free||!ops->flush||maxphys<12||maxphys>48) return false;
     t->ops=*ops;t->context=context;t->maxphys=maxphys;t->hardware_ad=hardware_ad;
     t->root=new_node(t);
-    if(!t->root) return false;
+    if(!t->root) {
+        if(!t->retained_count&&!t->poisoned) *t=nested_ept_sparse{};
+        return false;
+    }
     t->nodes=t->root;t->eptp=t->root->table.hpa|(hardware_ad?0x5e:0x1e);
     /* A recycled root HPA can name an old cached EPT context. Retain all
      * ownership if initial invalidation fails, just as after publication. */
@@ -529,7 +546,8 @@ bool nested_ept_sparse_reset(struct nested_ept_sparse *t) {
 bool nested_ept_sparse_destroy_guarded(struct nested_ept_sparse *t,
     nested_sparse_retire_fn receipt,void *context) {
     if(!t) return false;
-    if(!t->root&&!t->nodes&&!t->leaves) return !t->poisoned;
+    if(!t->root&&!t->nodes&&!t->leaves&&!t->retained_count) return !t->poisoned;
+    if(!t->ops.free) return false;
     if(t->root&&t->eptp) {
         if(!t->ops.flush(t->context,t->eptp)) {t->poisoned=true;return false;}
         if(receipt&&!receipt(context,t)) {t->poisoned=true;return false;}
@@ -541,6 +559,7 @@ bool nested_ept_sparse_destroy_guarded(struct nested_ept_sparse *t,
         ok=free_nodes(t,&t->nodes,NULL);
         if(ok) t->root=NULL;
     }
+    ok=free_retained_pages(t)&&ok;
     if(!ok) {t->poisoned=true;return false;}
     *t=nested_ept_sparse{};
     return true;

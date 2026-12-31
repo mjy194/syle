@@ -921,27 +921,36 @@ namespace syle::vmx {
         const hv_ept_pages pages{slot, slot_allocate_page, slot_map_page, slot_owns_page};
         const ept_control ctrl{slot, slot_quiescent, slot_invalidate, slot_detached, slot_release_tables};
 
-        auto rollback_or_quarantine = [&]() noexcept {
+        auto rollback_or_quarantine = [&]() noexcept -> bool {
             if (slot->ept_obj().close()) {
                 slot->ept_obj().~ept();
                 spin_guard lk(g_ept_table_lock);
                 *slot = {};
                 __atomic_store_n(&slot->state, ept_space_slot::kStateFree, __ATOMIC_RELEASE);
-                return;
+                return true;
             }
-            const uint64_t q_tok = slot->ept_obj().eptp();
-            const uint64_t q_pa = slot->ept_obj().root_pa();
+            uint64_t q_pa = slot->ept_obj().root_pa();
+            if (q_pa == 0u) {
+                for (size_t i = 0; i < slot->page_count; ++i) {
+                    if (slot->table_pages[i].live && slot->table_pages[i].hpa != 0u) {
+                        q_pa = slot->table_pages[i].hpa;
+                        break;
+                    }
+                }
+            }
             spin_guard lk(g_ept_table_lock);
             slot->ept_constructed = true;
-            __atomic_store_n(&slot->root_token, q_tok, __ATOMIC_RELEASE);
+            __atomic_store_n(&slot->root_token, UINT64_C(0), __ATOMIC_RELEASE);
             slot->root_pa = q_pa;
             __atomic_store_n(&slot->stage2_quarantined, true, __ATOMIC_RELEASE);
             __atomic_store_n(&slot->state, ept_space_slot::kStateQuarantined, __ATOMIC_RELEASE);
+            root_pa = q_pa;
+            root_token = 0u;
+            return false;
         };
 
         if (!slot->ept_obj().initialize(ec, pages, ctrl)) {
-            rollback_or_quarantine();
-            return hv_status::no_memory;
+            return rollback_or_quarantine() ? hv_status::no_memory : hv_status::hw_fault;
         }
         if (!slot->ept_obj().publish()) {
             rollback_or_quarantine();

@@ -4787,16 +4787,130 @@ int main() {
         rctx.fail_free[0] = false;
         assert(syle::vmx::ept::registry::destroy(q_pa) == syle::hv_status::ok);
         assert(rctx.live_count() == 0u);
+
+        // 30c. init() failure (allocated page exceeds caps.phys_addr_bits) with clean rollback:
+        //      returns no_memory, root_pa == 0, root_token == 0, no slot or page retained.
+        struct init_fail_ctx {
+            alignas(4096) uint8_t page[4096]{};
+            uint64_t next_hpa{UINT64_C(1) << 36};
+            bool live{};
+            bool fail_free{};
+            unsigned free_ok{};
+            unsigned free_fail{};
+        } ifctx{};
+        syle::host_ops ifops{};
+        ifops.pages.ctx = &ifctx;
+        ifops.pages.alloc_page = [](void *c, uint64_t &pa, void *&va) noexcept -> bool {
+            auto &x = *static_cast<init_fail_ctx *>(c);
+            if (x.live)
+                return false;
+            x.live = true;
+            pa = x.next_hpa;
+            va = x.page;
+            return true;
+        };
+        ifops.pages.try_free_page = [](void *c, uint64_t pa, void *va) noexcept -> bool {
+            auto &x = *static_cast<init_fail_ctx *>(c);
+            assert(x.live && pa == x.next_hpa && va == x.page);
+            if (x.fail_free) {
+                ++x.free_fail;
+                return false;
+            }
+            x.live = false;
+            ++x.free_ok;
+            return true;
+        };
+        ifops.smp.ctx = &ifctx;
+        ifops.smp.broadcast_invept = [](void *, uint16_t, uint64_t) noexcept -> bool { return true; };
+
+        syle::hv_caps caps36{};
+        caps36.phys_addr_bits = 36u;
+        uint64_t if_pa = UINT64_C(0xdead), if_tok = UINT64_C(0xbeef);
+        assert(syle::vmx::ept::registry::init(ifops, caps36, 4u, if_pa, if_tok) == syle::hv_status::no_memory);
+        assert(if_pa == 0u && if_tok == 0u && !ifctx.live && ifctx.free_ok == 1u);
+
+        // 30d. init() failure with try_free_page failure: quarantines slot and returns stable recovery
+        //      credential root_pa != 0 (root_token == 0); rejects map/unmap/protect/flush;
+        //      destroy(root_pa) retries cleanly and recovers the slot for full-capacity reuse.
+        ifctx.fail_free = true;
+        assert(syle::vmx::ept::registry::init(ifops, caps36, 5u, if_pa, if_tok) == syle::hv_status::hw_fault);
+        assert(if_pa == ifctx.next_hpa && if_tok == 0u && ifctx.live && ifctx.free_fail == 1u);
+        assert(syle::vmx::ept::registry::map(if_pa, UINT64_C(0x1000), UINT64_C(0x2000), 4096u, rwx) ==
+               syle::hv_status::invalid_arg);
+        assert(syle::vmx::ept::registry::unmap(if_pa, UINT64_C(0x1000), 4096u) == syle::hv_status::invalid_arg);
+        assert(syle::vmx::ept::registry::protect(if_pa, UINT64_C(0x1000), 4096u, rwx) ==
+               syle::hv_status::invalid_arg);
+        assert(syle::vmx::ept::registry::flush(5u, 0u) == syle::hv_status::invalid_arg);
+        // Retry destroy while free still fails -> remains quarantined.
+        assert(syle::vmx::ept::registry::destroy(if_pa) == syle::hv_status::hw_fault);
+        assert(ifctx.live && ifctx.free_fail == 2u);
+        // Unblock free -> destroy completes and releases slot cleanly.
+        ifctx.fail_free = false;
+        assert(syle::vmx::ept::registry::destroy(if_pa) == syle::hv_status::ok);
+        assert(!ifctx.live && ifctx.free_ok == 2u);
+        // Subsequent destroy on recovered handle is rejected.
+        assert(syle::vmx::ept::registry::destroy(if_pa) == syle::hv_status::invalid_arg);
+        // Re-init with valid physical address succeeds using recovered slot.
+        ifctx.next_hpa = UINT64_C(0x6000000);
+        assert(syle::vmx::ept::registry::init(ifops, caps36, 6u, if_pa, if_tok) == syle::hv_status::ok);
+        assert(if_pa == UINT64_C(0x6000000) && if_tok != 0u && ifctx.live);
+        assert(syle::vmx::ept::registry::destroy(if_pa) == syle::hv_status::ok);
+        assert(!ifctx.live);
+
+        // 30e. domain::slat::init() propagates init-failure quarantine credential from ept::registry,
+        //      rejects operations while quarantined, and drains via domain::slat::destroy().
+        {
+            struct vmx_slat_if_backend : syle::vmx::backend {
+                static syle::hv_status probe(syle::hv_caps &out) noexcept {
+                    out = {};
+                    out.vendor = syle::hv_vendor::intel_vmx;
+                    out.phys_addr_bits = 36u;
+                    return syle::hv_status::ok;
+                }
+            };
+            ifctx.next_hpa = UINT64_C(1) << 36;
+            ifctx.fail_free = true;
+            syle::hv slat_host{};
+            assert(slat_host.init_backend<vmx_slat_if_backend>(ifops) == syle::hv_status::ok);
+            syle::test::memory_fixture mem{};
+            assert(mem.init(slat_host, 7u) == syle::hv_status::hw_fault);
+            assert(mem.stage2_quarantined() && !mem.valid() && !mem.closed());
+            assert(mem.root_pa() == ifctx.next_hpa && mem.root_token() == 0u);
+            assert(slat_host.active_mems() == 1u && ifctx.live);
+            assert(mem.init(slat_host, 7u) == syle::hv_status::invalid_state);
+            assert(mem.map(UINT64_C(0x1000), UINT64_C(0x2000), 4096u, rwx) == syle::hv_status::invalid_state);
+            assert(mem.unmap(UINT64_C(0x1000), 4096u) == syle::hv_status::invalid_state);
+            assert(mem.protect(UINT64_C(0x1000), 4096u, rwx) == syle::hv_status::invalid_state);
+            assert(mem.flush() == syle::hv_status::invalid_state);
+            // Retry destroy while free still fails -> stays quarantined.
+            assert(mem.destroy(slat_host) == syle::hv_status::hw_fault);
+            assert(mem.stage2_quarantined() && !mem.closed() && slat_host.active_mems() == 1u);
+            // Unblock free -> destroy drains quarantined slot and releases host stage2 reservation.
+            ifctx.fail_free = false;
+            assert(mem.destroy(slat_host) == syle::hv_status::ok);
+            assert(!mem.stage2_quarantined() && mem.closed() && slat_host.active_mems() == 0u && !ifctx.live);
+            // Re-init with valid HPA succeeds.
+            ifctx.next_hpa = UINT64_C(0x6000000);
+            assert(mem.init(slat_host, 8u) == syle::hv_status::ok);
+            assert(mem.valid() && mem.destroy(slat_host) == syle::hv_status::ok && !ifctx.live);
+            assert(slat_host.shutdown_backend() == syle::hv_status::ok);
+        }
     }
 
-    // 31. nested_ept_sparse fault-injection: bool ops.free failure retains unfreed nodes/leaves with poisoned=true,
-    //     nested_ept_sparse_init_mode rejects active/poisoned trees, retry frees remaining pages with zero double-free.
+    // 31. nested_ept_sparse fault-injection: bool ops.free failure retains unfreed nodes/leaves/orphan pages
+    //     with poisoned=true, nested_ept_sparse_init_mode rejects active/poisoned/retaining trees,
+    //     and destroy retries cleanly with zero double-free.
     {
         struct sparse_fi_ctx {
             enum : unsigned { kMaxPages = 16u };
             alignas(4096) uint8_t pages[kMaxPages][4096]{};
             bool live[kMaxPages]{};
             bool fail_free[kMaxPages]{};
+            unsigned fail_alloc_after{kMaxPages};
+            unsigned alloc_calls{};
+            bool bad_hpa_on_next_alloc{};
+            uint64_t bad_hpa_value{UINT64_C(1) << 48};
+            unsigned bad_hpa_slot{kMaxPages};
             unsigned live_count() const noexcept {
                 unsigned n = 0u;
                 for (bool v : live)
@@ -4808,11 +4922,20 @@ int main() {
         struct nested_sparse_ops fops{};
         fops.alloc = [](void *c, struct nested_sparse_page *pg) noexcept -> bool {
             auto &x = *static_cast<sparse_fi_ctx *>(c);
+            if (x.alloc_calls >= x.fail_alloc_after)
+                return false;
             for (unsigned i = 0u; i < sparse_fi_ctx::kMaxPages; ++i) {
                 if (!x.live[i]) {
                     x.live[i] = true;
+                    ++x.alloc_calls;
                     pg->view = x.pages[i];
-                    pg->hpa = UINT64_C(0x200000) + static_cast<uint64_t>(i) * 4096ull;
+                    if (x.bad_hpa_on_next_alloc) {
+                        x.bad_hpa_on_next_alloc = false;
+                        x.bad_hpa_slot = i;
+                        pg->hpa = x.bad_hpa_value;
+                    } else {
+                        pg->hpa = UINT64_C(0x200000) + static_cast<uint64_t>(i) * 4096ull;
+                    }
                     return true;
                 }
             }
@@ -4820,14 +4943,21 @@ int main() {
         };
         fops.free = [](void *c, struct nested_sparse_page pg) noexcept -> bool {
             auto &x = *static_cast<sparse_fi_ctx *>(c);
-            assert(pg.hpa >= UINT64_C(0x200000));
-            const uint64_t idx = (pg.hpa - UINT64_C(0x200000)) / 4096ull;
+            uint64_t idx = sparse_fi_ctx::kMaxPages;
+            if (x.bad_hpa_slot < sparse_fi_ctx::kMaxPages && pg.hpa == x.bad_hpa_value) {
+                idx = x.bad_hpa_slot;
+            } else {
+                assert(pg.hpa >= UINT64_C(0x200000));
+                idx = (pg.hpa - UINT64_C(0x200000)) / 4096ull;
+            }
             assert(idx < sparse_fi_ctx::kMaxPages && pg.view == x.pages[idx]);
             // Must never double-free an already-freed page.
             assert(x.live[idx]);
             if (x.fail_free[idx])
                 return false;
             x.live[idx] = false;
+            if (idx == x.bad_hpa_slot)
+                x.bad_hpa_slot = sparse_fi_ctx::kMaxPages;
             return true;
         };
         fops.flush = [](void *, uint64_t) noexcept -> bool { return true; };
@@ -4869,9 +4999,107 @@ int main() {
 
         fctx.fail_free[0] = false;
         assert(nested_ept_sparse_destroy(&tree));
-        assert(!tree.poisoned && !tree.root && !tree.nodes && !tree.leaves && fctx.live_count() == 0u);
+        assert(!tree.poisoned && !tree.root && !tree.nodes && !tree.leaves && tree.retained_count == 0u &&
+               fctx.live_count() == 0u);
+
+        // 31c. init() failure when alloc(table) succeeds, alloc(meta) fails with OOM, and rollback
+        //      ops.free(table) fails -> tree explicitly owns table in retained_pages, rejects init_mode,
+        //      and destroy() retries cleanly until free succeeds.
+        fctx.alloc_calls = 0u;
+        fctx.fail_alloc_after = 1u;  // table succeeds (slot 0), meta fails
+        fctx.fail_free[0] = true;
+        assert(!nested_ept_sparse_init(&tree, &fops, &fctx, 48u));
+        assert(tree.poisoned && !tree.root && !tree.nodes && !tree.leaves && tree.retained_count == 1u);
+        assert(fctx.live_count() == 1u && fctx.live[0]);
+        assert(!nested_ept_sparse_init_mode(&tree, &fops, &fctx, 48u, false));
+        assert(!nested_ept_sparse_destroy(&tree));
+        assert(tree.poisoned && tree.retained_count == 1u && fctx.live[0]);
+        fctx.fail_free[0] = false;
+        assert(nested_ept_sparse_destroy(&tree));
+        assert(!tree.poisoned && tree.retained_count == 0u && fctx.live_count() == 0u);
+
+        // 31d. init() failure when alloc(table) succeeds, alloc(meta) returns an invalid HPA, and
+        //      ops.free fails on BOTH meta and table -> both retained, out-of-order retry drains both.
+        fctx.alloc_calls = 0u;
+        fctx.fail_alloc_after = sparse_fi_ctx::kMaxPages;
+        fctx.fail_free[0] = true;
+        fctx.fail_free[1] = true;
+        // First alloc succeeds validly (slot 0), second alloc returns bad HPA (slot 1):
+        // set bad_hpa_on_next_alloc via a wrapper or by failing after 1 valid page.
+        struct two_orphan_ctx {
+            sparse_fi_ctx *inner;
+            unsigned step{};
+        } octx{&fctx, 0u};
+        struct nested_sparse_ops oops = fops;
+        oops.alloc = [](void *c, struct nested_sparse_page *pg) noexcept -> bool {
+            auto &o = *static_cast<two_orphan_ctx *>(c);
+            if (o.step == 1u)
+                o.inner->bad_hpa_on_next_alloc = true;
+            ++o.step;
+            return o.inner->live_count() < sparse_fi_ctx::kMaxPages &&
+                   ([&]() noexcept {
+                       for (unsigned i = 0u; i < sparse_fi_ctx::kMaxPages; ++i) {
+                           if (!o.inner->live[i]) {
+                               o.inner->live[i] = true;
+                               pg->view = o.inner->pages[i];
+                               if (o.inner->bad_hpa_on_next_alloc) {
+                                   o.inner->bad_hpa_on_next_alloc = false;
+                                   o.inner->bad_hpa_slot = i;
+                                   pg->hpa = o.inner->bad_hpa_value;
+                               } else {
+                                   pg->hpa = UINT64_C(0x200000) + static_cast<uint64_t>(i) * 4096ull;
+                               }
+                               return true;
+                           }
+                       }
+                       return false;
+                   })();
+        };
+        oops.free = [](void *c, struct nested_sparse_page pg) noexcept -> bool {
+            auto &o = *static_cast<two_orphan_ctx *>(c);
+            auto &x = *o.inner;
+            uint64_t idx = (x.bad_hpa_slot < sparse_fi_ctx::kMaxPages && pg.hpa == x.bad_hpa_value)
+                               ? x.bad_hpa_slot
+                               : (pg.hpa - UINT64_C(0x200000)) / 4096ull;
+            assert(idx < sparse_fi_ctx::kMaxPages && pg.view == x.pages[idx] && x.live[idx]);
+            if (x.fail_free[idx])
+                return false;
+            x.live[idx] = false;
+            if (idx == x.bad_hpa_slot)
+                x.bad_hpa_slot = sparse_fi_ctx::kMaxPages;
+            return true;
+        };
+        assert(!nested_ept_sparse_init(&tree, &oops, &octx, 48u));
+        assert(tree.poisoned && !tree.root && tree.retained_count == 2u && fctx.live_count() == 2u);
+        assert(!nested_ept_sparse_init_mode(&tree, &oops, &octx, 48u, false));
+        // Out-of-order unblock: free table (slot 0) first while bad meta (slot 1) still fails.
+        fctx.fail_free[0] = false;
+        assert(!nested_ept_sparse_destroy(&tree));
+        assert(tree.poisoned && tree.retained_count == 1u && fctx.live_count() == 1u && !fctx.live[0] && fctx.live[1]);
+        // Now unblock bad meta (slot 1).
+        fctx.fail_free[1] = false;
+        assert(nested_ept_sparse_destroy(&tree));
+        assert(!tree.poisoned && tree.retained_count == 0u && fctx.live_count() == 0u);
+
+        // 31e. fill() new_node rollback free failure retains orphan page alongside live root,
+        //      and destroy() drains both live tree and retained orphan page cleanly.
+        fctx.alloc_calls = 0u;
+        fctx.fail_alloc_after = 3u;  // root (2 pages) + 1 table page of child node, then meta fails
+        assert(nested_ept_sparse_init(&tree, &fops, &fctx, 48u));
+        assert(fctx.live_count() == 2u);
+        fctx.fail_free[2] = true;
+        assert(nested_ept_sparse_fill(&tree, UINT64_C(0x1000), &res) == NESTED_SPARSE_OOM);
+        assert(tree.poisoned && tree.retained_count == 1u && fctx.live_count() == 3u && fctx.live[2]);
+        assert(!nested_ept_sparse_destroy(&tree));
+        assert(tree.poisoned && !tree.root && !tree.nodes && tree.retained_count == 1u && fctx.live_count() == 1u &&
+               fctx.live[2]);
+        fctx.fail_free[2] = false;
+        assert(nested_ept_sparse_destroy(&tree));
+        assert(!tree.poisoned && tree.retained_count == 0u && fctx.live_count() == 0u);
 
         // Re-init after full destroy succeeds.
+        fctx.alloc_calls = 0u;
+        fctx.fail_alloc_after = sparse_fi_ctx::kMaxPages;
         assert(nested_ept_sparse_init(&tree, &fops, &fctx, 48u));
         assert(nested_ept_sparse_destroy(&tree) && fctx.live_count() == 0u);
     }
