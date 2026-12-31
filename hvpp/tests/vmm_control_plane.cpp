@@ -7,9 +7,11 @@
 #include <limits.h>
 #include <sys/wait.h>
 #include <thread>
+#include <type_traits>
 #include <unistd.h>
 
 #include "../hv/mmu.hpp"
+#include "../vm/devices/fw_devs.hpp"
 #include "../vmm/admit.hpp"
 #include "../vmm/assembly.hpp"
 #include "../vmm/mgr.hpp"
@@ -44,6 +46,13 @@ namespace {
     static_assert(!has_mgr_raw_dev<vmm::mgr>, "vmm::mgr 不得再直接暴露 dev() 原始引用");
     static_assert(!has_mgr_raw_mem<vmm::mgr::slot>, "vmm::mgr::slot 不得直接暴露 mem()");
     static_assert(!has_mgr_raw_dev<vmm::mgr::slot>, "vmm::mgr::slot 不得直接暴露 dev()");
+
+    template <class T>
+    concept has_cfg_vcpus = requires(T &c) { c.vcpus; };
+    template <class T>
+    concept has_cfg_nested = requires(T &c) { c.nested; };
+    static_assert(!has_cfg_vcpus<vmm::assembly_cfg>, "assembly_cfg 不得保留未兑现的 vcpus 字段");
+    static_assert(!has_cfg_nested<vmm::assembly_cfg>, "assembly_cfg 不得保留未兑现的 nested 字段");
 
     // ---------------- 1. vmm::sched 测试 ----------------
     void test_sched() {
@@ -176,10 +185,17 @@ namespace {
         assert(q.window_allows(ep2, 0x40000u, g1.ext.hpa, 4096u, 1u, 6u));
         assert(!q.window_allows(ep2, 0x40000u, g1.ext.hpa, 4096u, 2u, 6u));
 
-        // 仍有授权窗口引用时拒绝释放 grant。
+        // 仍有授权窗口引用时拒绝释放 grant；跨 VM 共享接收方窗口活跃时 revoke_window 必须 fail-closed 拒绝。
         assert(!q.try_free(1u, g1));
+        assert(!q.revoke_window(1u, g1, 0x20000u));
+        assert(q.window_allows(ep1, 0x20000u, g1.ext.hpa, 4096u, 3u, 6u));
         q.close_space(ep2);
         assert(!q.try_free(1u, g1));  // 属主窗口仍在
+        assert(!q.revoke_window(1u, g1, 0x21000u));  // GPA 不匹配拒绝
+        assert(!q.revoke_window(2u, g1, 0x20000u));  // 非属主拒绝
+        assert(q.revoke_window(1u, g1, 0x20000u));   // 跨 VM 共享已清除，单窗口撤销成功
+        assert(!q.revoke_window(1u, g1, 0x20000u));  // 不可重复撤销
+        assert(!q.window_allows(ep1, 0x20000u, g1.ext.hpa, 4096u, 3u, 6u));
         q.close_space(ep1);
 
         // 销毁隔离账本：retry -> quarantine_pending（仍占用配额）-> reap 释放后恢复配额。
@@ -640,6 +656,133 @@ namespace {
         assert(!s0->has_retained_devs() && !s0->has_retained_mem());
     }
 
+    void test_pc_board() {
+        // 1. compute_layout: 合法布局（仅低 RAM、MMIO 拆分低/高 RAM、4GiB 顶 ROM + 紧邻 NVRAM）与非法参数拒绝。
+        syle::pc_mem_layout layout{};
+        assert(syle::pc_board::compute_layout({4096u * 4u, 0u, 0u, 0u, 0u}, layout));
+        assert(layout.low_ram_base == 0u && layout.low_ram_sz == 4096u * 4u);
+        assert(layout.high_ram_base == 0u && layout.high_ram_sz == 0u && layout.fw_sz == 0u && layout.vars_sz == 0u);
+
+        assert(syle::pc_board::compute_layout(
+            {UINT64_C(0x50000000), UINT64_C(0x40000000), UINT64_C(0xc0000000), 8192u, 4096u}, layout));
+        assert(layout.low_ram_sz == UINT64_C(0x40000000));
+        assert(layout.high_ram_base == syle::pc_board::kTop4GiB && layout.high_ram_sz == UINT64_C(0x10000000));
+        assert(layout.fw_gpa == syle::pc_board::kTop4GiB - 8192u && layout.fw_sz == 8192u);
+        assert(layout.vars_gpa == layout.fw_gpa - 4096u && layout.vars_sz == 4096u);
+
+        assert(!syle::pc_board::compute_layout({0u, 0u, 0u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4095u, 0u, 0u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4096u, 1u, 4096u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4096u, 4096u, 1u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4096u, 0u, 0u, 0u, 4096u}, layout));      // vars without fw
+        assert(!syle::pc_board::compute_layout({4096u, 0u, 0u, 4095u, 0u}, layout));      // unaligned fw
+        assert(!syle::pc_board::compute_layout({4096u, 0u, 0u, 4096u, 4095u}, layout));   // unaligned vars
+        assert(!syle::pc_board::compute_layout({4096u, UINT64_MAX - 4095u, 8192u, 0u, 0u}, layout));  // mmio overflow
+        assert(!syle::pc_board::compute_layout(
+            {syle::pc_board::kTop4GiB, 0u, 0u, 4096u, 0u}, layout));  // low RAM overlaps ROM
+        assert(!syle::pc_board::compute_layout(
+            {syle::pc_board::kTop4GiB - 4096u, 0u, 0u, 4096u, 4096u}, layout));  // low RAM overlaps NVRAM
+        assert(!syle::pc_board::compute_layout(
+            {UINT64_C(0x300000), UINT64_C(0x200000), syle::pc_board::kTop4GiB - UINT64_C(0x201000), 4096u, 0u},
+            layout));  // high RAM overlaps ROM
+
+        // 2. load_image: 连续 hpa 与散列 pages 拷贝、边界/对齐校验及中途写入失败。
+        struct copy_rec {
+            unsigned calls{};
+            unsigned fail_on{};
+            uint64_t hpas[4]{};
+            uint8_t tags[4]{};
+        } rec{};
+        auto writer = [](void *ctx, uint64_t hpa, const void *src, size_t len) noexcept -> bool {
+            auto &r = *static_cast<copy_rec *>(ctx);
+            if (!src || len != syle::pc_board::kPageSize)
+                return false;
+            ++r.calls;
+            if (r.fail_on && r.calls == r.fail_on)
+                return false;
+            if (r.calls <= 4u) {
+                r.hpas[r.calls - 1u] = hpa;
+                r.tags[r.calls - 1u] = static_cast<const uint8_t *>(src)[0];
+            }
+            return true;
+        };
+        uint8_t img[8192]{};
+        img[0] = 0x11u;
+        img[4096] = 0x22u;
+
+        // 连续 HPA 装载 2 页。
+        syle::hv_phys_ext contig{UINT64_C(0x200000), sizeof(img), nullptr};
+        assert(syle::pc_board::load_image(contig, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u && rec.hpas[0] == UINT64_C(0x200000) && rec.hpas[1] == UINT64_C(0x201000));
+        assert(rec.tags[0] == 0x11u && rec.tags[1] == 0x22u);
+
+        // 散列 pages 装载 2 页。
+        rec = {};
+        uint64_t scattered[2]{UINT64_C(0x500000), UINT64_C(0x300000)};
+        syle::hv_phys_ext sg{0u, sizeof(img), scattered};
+        assert(syle::pc_board::load_image(sg, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u && rec.hpas[0] == UINT64_C(0x500000) && rec.hpas[1] == UINT64_C(0x300000));
+        assert(rec.tags[0] == 0x11u && rec.tags[1] == 0x22u);
+
+        // 非法参数与中途失败。
+        assert(!syle::pc_board::load_image(contig, nullptr, sizeof(img), writer, &rec));
+        assert(!syle::pc_board::load_image(contig, img, 0u, writer, &rec));
+        assert(!syle::pc_board::load_image(contig, img, sizeof(img), nullptr, &rec));
+        assert(!syle::pc_board::load_image(contig, img, 4095u, writer, &rec));
+        assert(!syle::pc_board::load_image({UINT64_C(0x200000), 4096u, nullptr}, img, sizeof(img), writer, &rec));
+        assert(!syle::pc_board::load_image({0u, sizeof(img), nullptr}, img, sizeof(img), writer, &rec));
+        assert(!syle::pc_board::load_image({UINT64_MAX - 4095u, sizeof(img), nullptr}, img, sizeof(img), writer, &rec));
+        uint64_t bad_pages[2]{UINT64_C(0x500000), 0u};
+        assert(!syle::pc_board::load_image({0u, sizeof(img), bad_pages}, img, sizeof(img), writer, &rec));
+        rec = {};
+        rec.fail_on = 2u;
+        assert(!syle::pc_board::load_image(contig, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u);
+
+        // 3. register_firmware / unregister_firmware: 对齐与边界校验、局部失败回滚、重复注销幂等与 fail-closed。
+        {
+            syle::bus b{};
+            syle::pc_firmware_state st{};
+            // 参数校验：未对齐、溢出、rom_size == 0 但 rom_base != 0 均拒绝且不污染总线。
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff001), 4096u, st));
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4095u, st));
+            assert(!syle::pc_board::register_firmware(b, UINT64_MAX - 4095u, 8192u, st));
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 0u, st));
+            assert(!st.active() && b.empty());
+
+            // 局部失败回滚：TPM 冲突时自动回滚已注册的 port92 与 cpuhp。
+            int blocker = 1;
+            syle::dev_ops dummy{};
+            dummy.mmio = [](void *, uint64_t, uint8_t, bool, uint64_t &) noexcept { return true; };
+            assert(b.register_mmio(UINT64_C(0xfed40000), 1u, &blocker, &dummy));
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4096u, st));
+            assert(!st.active() && b.pio_count() == 0u && b.mmio_count() == 1u);
+            assert(b.unregister_mmio(UINT64_C(0xfed40000), 1u, &blocker));
+            assert(b.empty());
+
+            // 正常注册（无 ROM）-> 重复注册拒绝 -> 注销 -> 重复注销幂等返回 true。
+            assert(syle::pc_board::register_firmware(b, 0u, 0u, st));
+            assert(st.active() && st.stubs_registered() && !st.rom_write_ignore_registered);
+            assert(!syle::pc_board::register_firmware(b, 0u, 0u, st));
+            assert(syle::pc_board::unregister_firmware(b, st));
+            assert(!st.active() && st.rom_base == 0u && st.rom_size == 0u && b.empty());
+            assert(syle::pc_board::unregister_firmware(b, st));  // 重复注销幂等
+            assert(!st.active() && b.empty());
+
+            // 正常注册（含 ROM）-> 外部移除某条路由导致 fail-closed 保留未注销项 -> 恢复后重试成功。
+            assert(syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4096u, st));
+            assert(st.active() && st.stubs_registered() && st.rom_write_ignore_registered);
+            assert(syle::vm_devices::unregister_cpuhp_absent(b));
+            assert(!syle::pc_board::unregister_firmware(b, st));
+            assert(st.active() && st.cpuhp_registered && !st.port92_registered && !st.tpm_registered &&
+                   !st.rom_write_ignore_registered && st.rom_base == 0u && st.rom_size == 0u);
+            assert(syle::vm_devices::register_cpuhp_absent(b));
+            assert(syle::pc_board::unregister_firmware(b, st));
+            assert(!st.active() && b.empty());
+            assert(syle::pc_board::unregister_firmware(b, st));  // 重复注销幂等
+        }
+    }
+
     void test_vm_assembly() {
         assert(g_constinit_receipt.empty());
         fake_mem_backend mem_b{};
@@ -654,12 +797,17 @@ namespace {
         assert(dm.reg(&dev, 1));
 
         struct stub_mmu {
+            vmm::quota *policy_mm{};
+            uint64_t policy_epoch{};
             unsigned maps{}, unmaps{}, pubs{}, syncs{}, closes{};
-            bool closed{}, published{}, failed{};
+            bool fail_pub{}, closed{}, published{}, failed{};
         } mmu{};
         constexpr syle::hv_mmu_ops mmu_ops{
-            [](void *raw, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
-                ++static_cast<stub_mmu *>(raw)->maps;
+            [](void *raw, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype, bool) noexcept {
+                auto &m = *static_cast<stub_mmu *>(raw);
+                if (m.policy_mm && !m.policy_mm->window_allows(m.policy_epoch, gpa, hpa, sz, perm, mtype))
+                    return syle::hv_mmu_rc::denied;
+                ++m.maps;
                 return syle::hv_mmu_rc::ok;
             },
             [](void *raw, uint64_t, uint64_t) noexcept {
@@ -686,6 +834,8 @@ namespace {
             [](void *raw) noexcept {
                 auto &m = *static_cast<stub_mmu *>(raw);
                 ++m.pubs;
+                if (m.fail_pub)
+                    return false;
                 m.published = true;
                 return true;
             },
@@ -709,20 +859,63 @@ namespace {
                 return UINT64_C(0x200000);
             },
         };
+
+        struct phys_copy_log {
+            unsigned calls{};
+            unsigned fail_on_call{};
+            uint64_t last_hpa{};
+            uint8_t first_bytes[4]{};
+        } copy_log{};
+        auto fake_phys_write = [](void *raw, uint64_t hpa, const void *src, size_t len) noexcept -> bool {
+            auto &log = *static_cast<phys_copy_log *>(raw);
+            ++log.calls;
+            if (log.fail_on_call && log.calls == log.fail_on_call)
+                return false;
+            if (!src || len != 4096u)
+                return false;
+            log.last_hpa = hpa;
+            if (log.calls <= 4u)
+                log.first_bytes[log.calls - 1u] = static_cast<const uint8_t *>(src)[0];
+            return true;
+        };
+
+        struct busy_vdev {
+            bool allow_close{};
+            unsigned close_calls{};
+        } vdev{};
+        constexpr syle::dev_ops kBusyDevOps{
+            .try_close = [](void *raw) noexcept -> bool {
+                auto &d = *static_cast<busy_vdev *>(raw);
+                ++d.close_calls;
+                return d.allow_close;
+            },
+        };
+
+        // 1. 绑定真实 quota::policy(vm_id) 空间策略，验证低/高 RAM + ROM + NVRAM 全链路装配、镜像拷贝与拆卸守卫。
+        assert(static_cast<bool>(mm.policy(7u)));
+        mmu.policy_mm = &mm;
+        mmu.policy_epoch = mm.open_space(7u);
+        assert(mmu.policy_epoch != 0u);
         syle::vm guest{};
         syle::domain::slat_view stage2(syle::hv_mmu(&mmu, &mmu_ops));
         int tag = 1;
         assert(guest.bind_memory(stage2, &tag));
 
-        static const uint8_t fake_fw[4096]{};
+        uint8_t fake_fw[4096]{};
+        uint8_t fake_vars[4096]{};
+        fake_fw[0] = 0xa5u;
+        fake_vars[0] = 0x5au;
         const uint16_t bdfs[1]{0x0100u};
         vmm::assembly_cfg cfg{};
-        cfg.vcpus = 2;
         cfg.ram_sz = UINT64_C(0x300000);
         cfg.mmio_base = UINT64_C(0x200000);
         cfg.mmio_sz = UINT64_C(0x100000);
         cfg.fw_img = fake_fw;
         cfg.fw_sz = sizeof(fake_fw);
+        cfg.vars_img = fake_vars;
+        cfg.vars_sz = sizeof(fake_vars);
+        cfg.phys_write = fake_phys_write;
+        cfg.phys_write_ctx = &copy_log;
         cfg.pci_pt = true;
         cfg.pt_bdfs = bdfs;
         cfg.pt_count = 1;
@@ -731,18 +924,127 @@ namespace {
         assert(vmm::vm_assembly::assemble(cfg, mm, dm, guest, 7u, rec));
         assert(!rec.empty() && rec.low_ram_sz == UINT64_C(0x200000) && rec.high_ram_base == UINT64_C(0x300000));
         assert(rec.high_ram_sz == UINT64_C(0x100000) && rec.fw_gpa == UINT64_C(0xfffff000));
-        assert(rec.pt_assigned_count() == 1u && mm.active_count(7u) == 3u && dm.assigned_count(7u) == 1u);
+        assert(rec.vars_gpa == UINT64_C(0xffffe000) && rec.vars_sz == sizeof(fake_vars));
+        assert(copy_log.calls == 2u && copy_log.first_bytes[0] == 0xa5u && copy_log.first_bytes[1] == 0x5au);
+        assert(rec.pt_assigned_count() == 1u && mm.active_count(7u) == 4u && dm.assigned_count(7u) == 1u);
         assert(vmm::vm_assembly::reset(guest) && mmu.syncs >= 1u);
+        // 板级固件桩与 ROM 只读写忽略均已就位。
+        uint64_t io_val = 0x1234u;
+        assert(guest.devs().mmio(rec.fw_gpa, 4u, true, io_val));
 
-        // DMA-before-release：直通设备吊销失败时不得关闭 Stage-2 或释放物理内存。
+        // 直通 DMA 未回收时，try_teardown() 必须阻断 Stage-2 关闭与物理内存释放（DMA-before-release）。
+        assert(guest.devs().register_device(&vdev, &kBusyDevOps));
         dev_b.revoke_mode = vmm::free_rc::retry;
         assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(!rec.empty() && dm.has_retained(7u) && !mmu.closed && mem_b.free_calls == 0u);
+        assert(!rec.empty() && vdev.close_calls == 1u && dm.has_retained(7u));
+        assert(!mmu.closed && mmu.closes == 0u && mem_b.free_calls == 0u && mm.active_count(7u) == 4u);
 
+        // 直通 DMA 回收后，即使非持有虚拟设备仍拒绝关闭，独立 Stage-2 关闭与物理内存配额返还仍应完成，
+        // 同时保持 rec 非空（close_devs_on_teardown == true）且 try_teardown() 返回 false。
         dev_b.revoke_mode = vmm::free_rc::ok;
+        assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
+        assert(!rec.empty() && rec.close_devs_on_teardown && vdev.close_calls == 2u);
+        assert(!dm.has_retained(7u) && mmu.closed && mem_b.free_calls == 4u && mm.active_count(7u) == 0u &&
+               !mm.has_retained(7u));
+
+        // 虚拟设备恢复后重试完成总线清理并清空回执。
+        vdev.allow_close = true;
         assert(vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(rec.empty() && mmu.closed && mem_b.free_calls == 3u && mm.active_count(7u) == 0u);
+        assert(rec.empty() && vdev.close_calls == 3u && mmu.closed && mem_b.free_calls == 4u &&
+               mm.active_count(7u) == 0u && !mm.has_retained(7u));
         assert(guest.unbind_memory());
+        mm.close_space(mmu.policy_epoch);
+
+        // 2. 受 quota::policy 保护域的装配中途失败局部回滚：
+        //    镜像拷贝失败与 Stage-2 pub() 失败均须完整 unmap -> revoke_window -> try_free 并归零计数。
+        stub_mmu mmu2{};
+        mmu2.policy_mm = &mm;
+        mmu2.policy_epoch = mm.open_space(8u);
+        assert(mmu2.policy_epoch != 0u);
+        syle::vm guest2{};
+        syle::domain::slat_view stage2_2(syle::hv_mmu(&mmu2, &mmu_ops));
+        int tag2 = 2;
+        assert(guest2.bind_memory(stage2_2, &tag2));
+
+        // 2a. NVRAM 镜像拷贝阶段失败（第 2 次 phys_write 失败），低/高 RAM 与 ROM 已授权并映射。
+        copy_log = {};
+        copy_log.fail_on_call = 2u;
+        vmm::assembly_receipt rec2{};
+        assert(!vmm::vm_assembly::assemble(cfg, mm, dm, guest2, 8u, rec2));
+        assert(rec2.empty() && mm.active_count(8u) == 0u && !mm.has_retained(8u));
+        assert(dm.assigned_count(8u) == 0u && !dm.has_retained(8u));
+
+        // 2b. Stage-2 pub() 阶段失败（全部 4 段、直通设备与固件桩均已注册）。
+        copy_log = {};
+        mmu2.fail_pub = true;
+        assert(!vmm::vm_assembly::assemble(cfg, mm, dm, guest2, 8u, rec2));
+        assert(rec2.empty() && mm.active_count(8u) == 0u && !mm.has_retained(8u));
+        assert(dm.assigned_count(8u) == 0u && !dm.has_retained(8u));
+
+        // 回滚后窗口与总线路由无残留，同 vm_id 可立即再次成功装配并干净拆卸。
+        mmu2.fail_pub = false;
+        assert(vmm::vm_assembly::assemble(cfg, mm, dm, guest2, 8u, rec2));
+        assert(!rec2.empty() && mm.active_count(8u) == 4u);
+        assert(vmm::vm_assembly::try_teardown(mm, dm, guest2, rec2));
+        assert(rec2.empty() && mmu2.closed && mm.active_count(8u) == 0u && !mm.has_retained(8u));
+        assert(guest2.unbind_memory());
+        mm.close_space(mmu2.policy_epoch);
+
+        // 3. pc_board 固件登记局部失败回滚 + 注销 fail-closed 与 VMM 回执清理完成条件一致。
+        {
+            syle::bus b{};
+            syle::dev_ops blocker_ops{};
+            blocker_ops.mmio = [](void *, uint64_t, uint8_t, bool, uint64_t &) noexcept { return true; };
+            assert(b.register_mmio(UINT64_C(0xfffff000), 4096u, &tag, &blocker_ops));
+            syle::pc_firmware_state fw_st{};
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4096u, fw_st));
+            assert(!fw_st.active());
+            assert(b.pio_count() == 0u && b.mmio_count() == 1u);
+            assert(b.unregister_mmio(UINT64_C(0xfffff000), 4096u, &tag));
+            assert(b.empty());
+
+            // 固件注销未完成时，try_teardown 必须 fail-closed 保留回执并阻断 Stage-2 关闭与物理内存释放。
+            stub_mmu mmu3{};
+            mmu3.policy_mm = &mm;
+            mmu3.policy_epoch = mm.open_space(9u);
+            assert(mmu3.policy_epoch != 0u);
+            syle::vm guest3{};
+            syle::domain::slat_view stage2_3(syle::hv_mmu(&mmu3, &mmu_ops));
+            int tag3 = 3;
+            assert(guest3.bind_memory(stage2_3, &tag3));
+            copy_log = {};
+            const unsigned frees_before = mem_b.free_calls;
+            vmm::assembly_receipt rec3{};
+            vmm::assembly_cfg cfg3 = cfg;
+            cfg3.pci_pt = false;
+            cfg3.pt_bdfs = nullptr;
+            cfg3.pt_count = 0;
+            assert(vmm::vm_assembly::assemble(cfg3, mm, dm, guest3, 9u, rec3));
+            assert(rec3.firmware.stubs_registered() && rec3.firmware.rom_write_ignore_registered);
+            // VM 侧关闭未完成前直接调用 try_release_quota 必须 fail-closed 拒绝且不释放任何配额。
+            assert(!vmm::vm_assembly::try_release_quota(mm, rec3));
+            assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u && !rec3.empty());
+            // 模拟外部移除 ROM 写忽略路由导致固件状态与总线不一致：
+            // 非持有固件注销失败不阻断独立 Stage-2 vmem 关闭与配额返还，但阻断回执清零并要求重试。
+            assert(syle::vm_devices::unregister_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
+            assert(!vmm::vm_assembly::try_close_vm(dm, guest3, rec3));
+            assert(!rec3.empty() && rec3.firmware.active() && rec3.firmware.rom_write_ignore_registered);
+            assert(rec3.close_devs_on_teardown && mmu3.closed && rec3.mem_unmapped());
+            assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u);
+            // 独立配额返还完成后，物理内存已全部释放，但因固件/总线未闭合，回执保持非空。
+            assert(vmm::vm_assembly::try_release_quota(mm, rec3));
+            assert(!rec3.empty() && rec3.firmware.active() && rec3.close_devs_on_teardown);
+            assert(mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u && !mm.has_retained(9u));
+            // 恢复 ROM 写忽略路由后重试 try_close_vm -> try_release_quota，清空回执。
+            assert(syle::vm_devices::register_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
+            assert(vmm::vm_assembly::try_close_vm(dm, guest3, rec3));
+            assert(!rec3.empty() && !rec3.firmware.active() && !rec3.close_devs_on_teardown && mmu3.closed);
+            assert(vmm::vm_assembly::try_release_quota(mm, rec3));
+            assert(rec3.empty() && mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u &&
+                   !mm.has_retained(9u));
+            assert(guest3.unbind_memory());
+            mm.close_space(mmu3.policy_epoch);
+        }
     }
 
     void test_group_register_service_concurrency() {
@@ -945,7 +1247,11 @@ namespace {
             assert(dm.assign(1u, d.bdf, g));
         });
 
-        // 5. vmm::assembly_receipt: empty succeeds; non-empty traps.
+        // 5. vmm::assembly_receipt: exclusive ownership; empty succeeds; non-empty (including new fields) traps.
+        static_assert(!std::is_copy_constructible_v<vmm::assembly_receipt>);
+        static_assert(!std::is_copy_assignable_v<vmm::assembly_receipt>);
+        static_assert(!std::is_move_constructible_v<vmm::assembly_receipt>);
+        static_assert(!std::is_move_assignable_v<vmm::assembly_receipt>);
         {
             vmm::assembly_receipt r{};
             assert(r.empty());
@@ -953,6 +1259,21 @@ namespace {
         expect_trap([] {
             vmm::assembly_receipt r{};
             r.vm_id = 1u;
+            assert(!r.empty());
+        });
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.vars_authorized = true;
+            assert(!r.empty());
+        });
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.firmware.rom_write_ignore_registered = true;
+            assert(!r.empty());
+        });
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.close_devs_on_teardown = true;
             assert(!r.empty());
         });
 
@@ -979,6 +1300,7 @@ int main() {
     test_mgr_state_machine();
     test_global_coordinator_multislot();
     test_group_register_service_concurrency();
+    test_pc_board();
     test_vm_assembly();
     test_hv_c_abi();
     test_fail_closed_destructors();

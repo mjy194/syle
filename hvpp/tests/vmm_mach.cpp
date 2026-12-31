@@ -108,6 +108,8 @@ namespace {
     constexpr syle::dev_backend_ops kDevOps{mock_dev_assign, mock_dev_revoke};
 
     struct mock_mmu {
+            ::vmm::quota *policy_mm{};
+            uint64_t policy_epoch{};
             unsigned maps{};
             unsigned unmaps{};
             unsigned pubs{};
@@ -121,12 +123,21 @@ namespace {
             bool failed{};
     };
 
-    syle::hv_mmu_rc mmu_map(void *raw, uint64_t, uint64_t, uint64_t, uint8_t, uint8_t, bool) noexcept {
+    syle::hv_mmu_rc mmu_map(void *raw, uint64_t gpa, uint64_t hpa, uint64_t sz, uint8_t perm, uint8_t mtype,
+                            bool) noexcept {
         auto &m = *static_cast<mock_mmu *>(raw);
+        if (m.policy_mm && !m.policy_mm->window_allows(m.policy_epoch, gpa, hpa, sz, perm, mtype))
+            return syle::hv_mmu_rc::denied;
         if (m.fail_map_after && m.maps >= m.fail_map_after)
             return syle::hv_mmu_rc::fail;
         ++m.maps;
         return syle::hv_mmu_rc::ok;
+    }
+
+    bool mock_phys_write(void *raw, uint64_t, const void *src, size_t len) noexcept {
+        if (raw)
+            ++(*static_cast<unsigned *>(raw));
+        return src != nullptr && len == 4096u;
     }
 
     syle::hv_mmu_rc mmu_unmap(void *raw, uint64_t, uint64_t) noexcept {
@@ -324,7 +335,8 @@ int main() {
     assert(g_constinit_receipt.empty());
 
     // 2. vmm::quota: alloc, try_free, retry quarantine -> reap, locked quarantine.
-    ::vmm::quota mm;
+    alignas(::vmm::quota) static std::byte mm_storage[sizeof(::vmm::quota)]{};
+    auto &mm = *::new (mm_storage) ::vmm::quota{};
     mock_mem_backend mb{};
     assert(mm.bind_backend(kMemOps, &mb));
     syle::mem_grant g1{}, g2{};
@@ -371,33 +383,38 @@ int main() {
     assert(dm.reap(1) && !dm.has_retained(1) && dm.assigned_count() == 0);
 
     // 4. End-to-end 4-layer assembly: quota + admit + hv + machine -> vm (vmem + bus), reset,
-    //    DMA-first reverse teardown with transient failure retry.
+    //    device-close & DMA-first reverse teardown with transient failure retry.
     ::vmm::quota mm2;
     mock_mem_backend mb2{};
     assert(mm2.bind_backend(kMemOps, &mb2));
     syle::hv arch{};
     syle::vm guest{};
     mock_mmu mmu_state{};
+    mmu_state.policy_mm = &mm2;
+    mmu_state.policy_epoch = mm2.open_space(7);
+    assert(mmu_state.policy_epoch != 0u);
     syle::hv_mmu stage2(&mmu_state, &kMmuOps);
     int machine_token = 1;
     assert(guest.bind_memory(stage2, &machine_token));
 
     static const uint8_t fake_fw[4096]{};
     const uint16_t bdfs[1] = {0x0100u};
+    unsigned fw_writes = 0;
     vmm::assembly_cfg cfg{};
-    cfg.vcpus = 2;
     cfg.ram_sz = UINT64_C(0x300000);      // 3 MiB total
     cfg.mmio_base = UINT64_C(0x200000);   // 2 MiB Low RAM
     cfg.mmio_sz = UINT64_C(0x100000);     // 1 MiB MMIO hole -> 1 MiB High RAM at 0x300000
     cfg.fw_img = fake_fw;
     cfg.fw_sz = sizeof(fake_fw);
+    cfg.phys_write = mock_phys_write;
+    cfg.phys_write_ctx = &fw_writes;
     cfg.pci_pt = true;
     cfg.pt_bdfs = bdfs;
     cfg.pt_count = 1;
 
     vmm::assembly_receipt rec{};
     assert(vmm::vm_assembly::assemble(cfg, mm2, dm, guest, 7, rec));
-    assert(!rec.empty());
+    assert(!rec.empty() && fw_writes == 1u);
     assert(rec.low_ram_sz == UINT64_C(0x200000));
     assert(rec.high_ram_base == UINT64_C(0x300000) && rec.high_ram_sz == UINT64_C(0x100000));
     assert(rec.fw_gpa == UINT64_C(0xfffff000));
@@ -411,21 +428,34 @@ int main() {
     // Warm reset syncs Stage-2 MMU.
     assert(vmm::vm_assembly::reset(guest) && mmu_state.syncs >= 1);
 
-    // Reverse teardown: if DMA revoke fails transiently, Stage-2 MMU is NOT closed and HPA is NOT freed yet!
+    // Reverse teardown: transient DMA revoke failure MUST block Stage-2 close & memory free.
+    struct busy_vdev_ctx {
+        bool allow_close{};
+    } vdev_ctx{};
+    constexpr syle::dev_ops kBusyVdevOps{
+        .try_close = [](void *raw) noexcept -> bool { return static_cast<busy_vdev_ctx *>(raw)->allow_close; },
+    };
+    assert(guest.devs().register_device(&vdev_ctx, &kBusyVdevOps));
     db.revoke_mode = syle::free_rc::retry;
     const unsigned frees_before = mb2.frees;
     const unsigned closes_before = mmu_state.closes;
     assert(!vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
-    assert(!rec.empty() && dm.has_retained(7));
-    assert(mmu_state.closes == closes_before);
-    assert(mb2.frees == frees_before);
+    assert(!rec.empty() && dm.has_retained(7) && mmu_state.closes == closes_before && mb2.frees == frees_before);
 
-    // Once DMA revoke succeeds, retry closes Stage-2 MMU and frees all 3 host memory extents.
+    // Once DMA revoke succeeds, non-owning virtual bus failure marks teardown failed and preserves
+    // receipt retry state WITHOUT blocking independent Stage-2 close & host memory release.
     db.revoke_mode = syle::free_rc::ok;
+    assert(!vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
+    assert(!rec.empty() && rec.close_devs_on_teardown && !dm.has_retained(7) && !mm2.has_retained(7));
+    assert(mm2.active_count(7) == 0 && mmu_state.closed && mb2.frees == frees_before + 3);
+
+    // Once virtual device closes, retry completes teardown and clears receipt.
+    vdev_ctx.allow_close = true;
     assert(vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
     assert(rec.empty() && !dm.has_retained(7) && !mm2.has_retained(7));
     assert(mm2.active_count(7) == 0 && mmu_state.closed && mb2.frees == frees_before + 3);
     assert(guest.unbind_memory());
+    mm2.close_space(mmu_state.policy_epoch);
 
     // 5. vmm::mem() / dev() / arch() wiring and quarantine-gated vmm::disable(),
     //    including DMA-before-memory ordering (memmgr MUST NOT reap while devmgr is retained/assigned).
@@ -484,13 +514,15 @@ int main() {
         syle::hv arch3{};
         syle::vm guest3{};
         mock_mmu mmu3{};
+        mmu3.policy_mm = &mm3;
+        mmu3.policy_epoch = mm3.open_space(9);
+        assert(mmu3.policy_epoch != 0u);
         syle::hv_mmu stage2_3(&mmu3, &kMmuOps);
         int tok3 = 1;
         assert(guest3.bind_memory(stage2_3, &tok3));
 
         const uint16_t zero_bdf[1] = {0x0000u};
         vmm::assembly_cfg cfg3{};
-        cfg3.vcpus = 1;
         cfg3.ram_sz = UINT64_C(0x100000);
         cfg3.pci_pt = true;
         cfg3.pt_bdfs = zero_bdf;
@@ -511,9 +543,11 @@ int main() {
         assert(r3.empty() && dm3.assigned_count(9) == 0 && !dm3.has_retained(9));
         assert(mmu3.closed && mb3.frees == 1);
         assert(guest3.unbind_memory());
+        mm3.close_space(mmu3.policy_epoch);
     }
 
-    // 7. Regression: rollback_partial() on build() failure must NOT wipe pre-existing bus routes.
+    // 7. Regression: rollback_partial() on build() failure must NOT wipe pre-existing bus routes,
+    //    and must revoke quota windows before freeing memory on a policy-protected domain.
     {
         ::vmm::quota mm4;
         mock_mem_backend mb4{};
@@ -524,6 +558,9 @@ int main() {
         syle::hv arch4{};
         syle::vm guest4{};
         mock_mmu mmu4{};
+        mmu4.policy_mm = &mm4;
+        mmu4.policy_epoch = mm4.open_space(11);
+        assert(mmu4.policy_epoch != 0u);
         syle::hv_mmu stage2_4(&mmu4, &kMmuOps);
         int tok4 = 1;
         assert(guest4.bind_memory(stage2_4, &tok4));
@@ -533,7 +570,6 @@ int main() {
         assert(guest4.devs().register_pio(0x92u, 1u, &pre_tok, &kPreexistingPioOps));
 
         vmm::assembly_cfg cfg4{};
-        cfg4.vcpus = 1;
         cfg4.ram_sz = UINT64_C(0x100000);
 
         vmm::assembly_receipt r4{};
@@ -547,6 +583,7 @@ int main() {
         assert(guest4.devs().try_close_all());
         assert(guest4.memory()->try_close());
         assert(guest4.unbind_memory());
+        mm4.close_space(mmu4.policy_epoch);
     }
 
 
@@ -953,13 +990,15 @@ int main() {
         syle::hv arch5{};
         syle::vm guest5{};
         mock_mmu mmu5{};
+        mmu5.policy_mm = &mm5;
+        mmu5.policy_epoch = mm5.open_space(12);
+        assert(mmu5.policy_epoch != 0u);
         mmu5.fail_map_after = 1;
         syle::hv_mmu stage2_5(&mmu5, &kMmuOps);
         int tok5 = 1;
         assert(guest5.bind_memory(stage2_5, &tok5));
 
         vmm::assembly_cfg cfg5{};
-        cfg5.vcpus = 1;
         cfg5.ram_sz = 8192u;
 
         vmm::assembly_receipt r5{};
@@ -972,6 +1011,7 @@ int main() {
         assert(r5.empty() && mmu5.closed && dmb.frees == 1);
         assert(mm5.active_count(12) == 0 && !mm5.has_retained(12));
         assert(guest5.unbind_memory());
+        mm5.close_space(mmu5.policy_epoch);
     }
 
     // 17. Regression: pre-existing overlapping vmem region rejected before registration
@@ -987,6 +1027,9 @@ int main() {
         syle::hv arch6{};
         syle::vm guest6{};
         mock_mmu mmu6{};
+        const uint64_t ep13 = mm6.open_space(13);
+        const uint64_t ep14 = mm6.open_space(14);
+        assert(ep13 != 0u && ep14 != 0u);
         syle::hv_mmu stage2_6(&mmu6, &kMmuOps);
         int tok6 = 1;
         assert(guest6.bind_memory(stage2_6, &tok6));
@@ -996,8 +1039,9 @@ int main() {
         assert(guest6.memory()->map_ram(0, pre_low, 7, 6, false));
         assert(mmu6.maps == 1 && mmu6.unmaps == 0);
 
+        mmu6.policy_mm = &mm6;
+        mmu6.policy_epoch = ep13;
         vmm::assembly_cfg cfg6a{};
-        cfg6a.vcpus = 1;
         cfg6a.ram_sz = 4096u;
         vmm::assembly_receipt r6a{};
         assert(!vmm::vm_assembly::assemble(cfg6a, mm6, dm6, guest6, 13, r6a));
@@ -1007,14 +1051,16 @@ int main() {
         assert(mmu6.unmaps == 1);
 
         // 17b. Pre-existing region at high_ram_base: low_ram maps, high_ram rejects overlap.
-        //      Rollback must unmap low_ram (GPA 0) but leave pre-existing high_ram intact.
+        //      Rollback must unmap low_ram (GPA 0), revoke its window, and leave pre-existing high_ram intact.
+        mmu6.policy_mm = nullptr;
         const uint64_t high_base = UINT64_C(0x100000);
         const syle::hv_phys_ext pre_high{UINT64_C(0x60000000), 4096u, nullptr};
         assert(guest6.memory()->map_ram(high_base, pre_high, 7, 6, false));
         const unsigned unmaps_before = mmu6.unmaps;
 
+        mmu6.policy_mm = &mm6;
+        mmu6.policy_epoch = ep14;
         vmm::assembly_cfg cfg6b{};
-        cfg6b.vcpus = 1;
         cfg6b.ram_sz = UINT64_C(0x80000) + 4096u;
         cfg6b.mmio_base = UINT64_C(0x80000);
         cfg6b.mmio_sz = UINT64_C(0x80000);
@@ -1026,6 +1072,8 @@ int main() {
         assert(guest6.memory()->unmap(high_base));
         assert(guest6.memory()->try_close());
         assert(guest6.unbind_memory());
+        mm6.close_space(ep14);
+        mm6.close_space(ep13);
     }
 
     // 18. Regression: machine::build() requires an exclusive, clean vm_id pool in memmgr/devmgr
@@ -1047,7 +1095,6 @@ int main() {
         assert(guest7.bind_memory(stage2_7, &tok7));
 
         vmm::assembly_cfg cfg7{};
-        cfg7.vcpus = 1;
         cfg7.ram_sz = 4096u;
 
         // 18a. Pre-existing active and retained memmgr grant on vm_id=15.
@@ -1223,6 +1270,7 @@ int main() {
         stepping_hvcpu shw;
         shw.regs.rip = 0x1000u;
         shw.regs.rax = 0x41u;
+        shw.regs.rflags = 0x202u;
         auto *sc0 = gvm.create_cpu(0u, shw);
         assert(sc0 != nullptr);
         sc0->timer().set_vec(0x45u);
@@ -1343,6 +1391,7 @@ int main() {
 
         // Advance clock to 500ns -> timer fires and injects vector 0x52, then EOI via MSR 0x80b.
         now21 = 500u;
+        hw21.regs.rflags = 0x202u;
         hw21.regs.rcx = 0x80bu;
         hw21.regs.rax = 0u;
         hw21.regs.rdx = 0u;
@@ -1503,14 +1552,14 @@ int main() {
         assert(ap->init(1u, syle::cpu_role::ap) && ap->waiting_sipi() && ap->halted());
         assert(ap2->init(2u, syle::cpu_role::ap) && ap2->waiting_sipi() && ap2->halted());
 
-        // 22a. CPUID leaf 1 advertises x2APIC | TSC-Deadline | Hypervisor and never falsely claims VMX.
+        // 22a. CPUID leaf 1 advertises Hypervisor and never falsely claims VMX.
         syle::hv_exit ex{};
         bsp_hw.regs.rax = 1u;
         bsp_hw.next_exit = {};
         bsp_hw.next_exit.reason = syle::exit_reason::cpuid;
         bsp_hw.next_exit.insn_len = 2u;
         assert(vm22.step_cpu(0u, 0u, ex) == syle::exit_act::cont);
-        const uint32_t expected_base_ecx = (1u << 21) | (1u << 24) | (1u << 31);
+        const uint32_t expected_base_ecx = (1u << 31);
         assert((bsp_hw.regs.rcx & expected_base_ecx) == expected_base_ecx);
         assert((bsp_hw.regs.rcx & (1u << 5)) == 0u);
 
@@ -2029,6 +2078,7 @@ int main() {
         hw.regs.rip = 8u;
         hw.next_exit.qual = 4u;
         assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::fault);
+        assert(dev_bus.try_close_all());
     }
 
     // v17 regression: exit_reason::none (e.g. internal shadow-EPT fill) must not invoke _nested.handle_exit

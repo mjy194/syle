@@ -22,6 +22,7 @@ ${CXX:-c++} -std=c++20 -O1 -g -DSYLE_KERNEL \
     "$root/hvpp/hv/vmx/vmx_entry.S" \
     "$root/hvpp/vm/vm.cpp" \
     "$root/hvpp/vm/bus.cpp" \
+    "$root/hvpp/vm/pc_board.cpp" \
     "$root/hvpp/vm/scheduler.cpp" \
     "$root/hvpp/vm/vcpu/vcpu.cpp" \
     "$root/hvpp/vm/vmem/vmem.cpp" \
