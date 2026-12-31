@@ -124,13 +124,20 @@ namespace syle::mach::detail_rt {
         const auto target = krnl::cpu::at(pcpu_id);
         if (!target.on())
             return smp_call_status::offline;
-        const auto st = target.call(fn, resident_ctx, prep, prep_arg, 0u, 20000000u);
+        const uint64_t tok = target.next_token();
+        if (!tok)
+            return smp_call_status::offline;
+        const auto st = target.call(fn, resident_ctx, prep, prep_arg, tok, 20000000u);
+        if (st == krnl::cpu::call_sts::timeout) {
+            __atomic_store_n(&g_host.aps[pcpu_id - 1u].quarantined_token, tok, __ATOMIC_RELEASE);
+            return smp_call_status::timed_out_unconfirmed;
+        }
         if (st == krnl::cpu::call_sts::ok && exit && act) {
             const auto &slot = g_host.aps[pcpu_id - 1u];
             *exit = slot.step_arg.exit;
             *act = slot.step_arg.result;
         }
-        if (st != krnl::cpu::call_sts::timeout && exit && act) {
+        if (exit && act) {
             g_host.aps[pcpu_id - 1u].step_arg.rt = nullptr;
         }
         return map_call_status(st);
@@ -230,13 +237,22 @@ namespace syle::mach::detail_rt {
         const uint32_t n = krnl_pcpu_count(ctx);
         if (self >= n)
             return false;
-        // No general dispatch to the BSP. Only this value-only operation can
-        // run cooperatively while the BSP waits for its workers.
-        if (self != 0u && krnl_hv_pcpu_active(0u) && !krnl::cpu::req_bsp(eptp, 20000000u))
-            return false;
+        bool all_ok = true;
+        uint64_t failed_mask[2]{};
+        auto mark_failed = [&](uint32_t pcpu_id) noexcept {
+            all_ok = false;
+            if (pcpu_id < krnl::cpu::kMaxCores)
+                failed_mask[pcpu_id / 64u] |= (UINT64_C(1) << (pcpu_id % 64u));
+        };
+        // IPI-driven BSP flush when initiated from an AP. Never early-return so
+        // every remaining online core still invalidates stale Stage-2 entries.
+        if (self != 0u && krnl_hv_pcpu_active(0u)) {
+            if (!krnl::cpu::req_bsp(eptp, 20000000u))
+                mark_failed(0u);
+        }
         if (krnl_hv_pcpu_active(self)) {
             if (!krnl_hv_pcpu_invept(self, eptp))
-                return false;
+                mark_failed(self);
         }
         struct invept_prep {
             ap_context *slot;
@@ -254,17 +270,21 @@ namespace syle::mach::detail_rt {
             auto &slot = g_host.aps[pcpu_id - 1u];
             if (__atomic_load_n(&slot.vmx_ready, __ATOMIC_ACQUIRE) == 0u) {
                 if (krnl_hv_pcpu_active(pcpu_id))
-                    return false;
+                    mark_failed(pcpu_id);
                 continue;
             }
-            if (!krnl::cpu::at(pcpu_id).on())
-                return false;
+            if (!krnl::cpu::at(pcpu_id).on()) {
+                mark_failed(pcpu_id);
+                continue;
+            }
             invept_prep pc{&slot, pcpu_id, eptp};
             const auto st = krnl_call_ap_resident(pcpu_id, prep, &pc, krnl_remote_invept_fn, &slot.invept_arg);
             if (st != smp_call_status::ok)
-                return false;
+                mark_failed(pcpu_id);
         }
-        return true;
+        __atomic_store_n(&g_host.invept_failed_mask[0], failed_mask[0], __ATOMIC_RELEASE);
+        __atomic_store_n(&g_host.invept_failed_mask[1], failed_mask[1], __ATOMIC_RELEASE);
+        return all_ok;
     }
 
     bool krnl_kick_pcpu(void *ctx, uint32_t pcpu_id) noexcept {
@@ -316,7 +336,6 @@ namespace syle::mach::detail_rt {
 #ifdef SYLE_PERF
                 ctx.rt.timings().cpus[ctx.vcpu_id].current.relock = perf::stamp() - start;
 #endif
-                ctx.rt.current_step_vcpu = ctx.vcpu_id;
             },
         };
         exit_act last_act = exit_act::cont;
@@ -362,8 +381,6 @@ namespace syle::mach::detail_rt {
                     __asm__ volatile("pause" ::: "memory");
                 continue;
             }
-            rt.current_step_vcpu = vcpu_id;
-            rt.pending_pio[vcpu_id] = {};
             hv_exit step_exit{};
             const uint64_t t0 = krnl_host_now_ns(nullptr);
 #ifdef SYLE_PERF
@@ -418,20 +435,10 @@ namespace syle::mach::detail_rt {
                 case exit_reason::tpr_below_threshold: ++pf.exit_irq_win; break;
                 default: ++pf.exit_other; break;
             }
-            auto &pio_done = rt.pending_pio[vcpu_id];
+            if (rt.fw_cfg_faulted)
+                act = exit_act::fault;
             const auto comp = classify_step_completion(step_retired, act);
             if (comp == step_completion::publish && !rt.pc_fw.poweroff_requested()) {
-                if (pio_done.has_fwcfg_sel) rt.fw_cfg_selector = pio_done.fwcfg_sel;
-                if (pio_done.has_fwcfg_cursor) rt.fw_cfg_cursor = pio_done.fwcfg_cursor;
-                if (pio_done.has_fwcfg_dma_hi) rt.fw_cfg_dma_hi = pio_done.fwcfg_dma_hi;
-                if (pio_done.has_ramfb) {
-                    rt.ramfb_addr = pio_done.ramfb_addr;
-                    rt.ramfb_width = pio_done.ramfb_width;
-                    rt.ramfb_height = pio_done.ramfb_height;
-                    rt.ramfb_stride = pio_done.ramfb_stride;
-                    rt.ramfb_active = true;
-                }
-                pio_done = {};
                 exit = step_exit;
                 last_act = act;
                 krnl_coord_unlock(rt);
@@ -441,7 +448,6 @@ namespace syle::mach::detail_rt {
                 }
                 continue;
             }
-            pio_done = {};
             exit = step_exit;
             last_act = act;
             __atomic_store_n(&rt.par_stop, 1u, __ATOMIC_RELEASE);
@@ -478,7 +484,13 @@ namespace syle::mach::detail_rt {
             p->slot->step_arg.result = exit_act::fault;
             p->slot->step_arg.step_dt_ns = 0u;
         };
-        return target.disp(krnl_remote_step_fn, &slot.step_arg, prep, &pc) == krnl::cpu::call_sts::ok;
+        const uint64_t tok = target.next_token();
+        if (!tok)
+            return false;
+        if (target.disp(krnl_remote_step_fn, &slot.step_arg, prep, &pc, tok) != krnl::cpu::call_sts::ok)
+            return false;
+        slot.async_token = tok;
+        return true;
     }
 
     smp_call_status krnl_join_ap_round_step(uint32_t target_pcpu, hv_exit &exit_out, exit_act &act_out,
@@ -488,8 +500,11 @@ namespace syle::mach::detail_rt {
         auto &slot = g_host.aps[target_pcpu - 1u];
         bool ok{};
         const auto st = krnl::cpu::at(target_pcpu).join(ok, 20000000u);
-        if (st == krnl::cpu::call_sts::timeout)
+        if (st == krnl::cpu::call_sts::timeout) {
+            __atomic_store_n(&slot.quarantined_token, slot.async_token, __ATOMIC_RELEASE);
             return smp_call_status::timed_out_unconfirmed;
+        }
+        slot.async_token = 0u;
         if (st == krnl::cpu::call_sts::ok && ok) {
             exit_out = slot.step_arg.exit;
             act_out = slot.step_arg.result;

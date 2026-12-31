@@ -4,6 +4,8 @@
 extern "C" {
     extern const uint32_t smp_pm_offset, smp_lm_offset;
     extern void smp_ipi_entry(void);
+    extern void smp_tlb_ipi_entry(void);
+    extern void krnl_cpu_tlb_ipi_handle(void) __attribute__((weak));
     extern const uintptr_t smp_exception_stubs[33];
     void smp_load_gdt(const void *);
 }
@@ -149,6 +151,16 @@ extern "C" void smp_cpu_init_at(unsigned slot, struct smp_cpu_fault *fault) {
                        static_cast<uint32_t>(a >> 32u),
                        0u};
     }
+    {
+        const uint64_t tlb_a = reinterpret_cast<uintptr_t>(smp_tlb_ipi_entry);
+        cpu->idt[0x41] = {static_cast<uint16_t>(tlb_a & 0xffffu),
+                          8u,
+                          4u,
+                          0x8e,
+                          static_cast<uint16_t>((tlb_a >> 16u) & 0xffffu),
+                          static_cast<uint32_t>(tlb_a >> 32u),
+                          0u};
+    }
     struct smp_table_ptr gdtr{static_cast<uint16_t>(sizeof cpu->gdt - 1u), reinterpret_cast<uintptr_t>(cpu->gdt)};
     struct smp_table_ptr idtr{static_cast<uint16_t>(sizeof cpu->idt - 1u), reinterpret_cast<uintptr_t>(cpu->idt)};
     smp_load_gdt(&gdtr);
@@ -186,9 +198,32 @@ extern "C" void smp_cpu_set_ipi(void (*handler)(void *), void *context) {
     __asm__ volatile("" ::: "memory");
 }
 
+struct smp_bsp_ipi_ctrl {
+        void (*handler)(void *);
+        void *context;
+};
+static struct smp_bsp_ipi_ctrl bsp_ipi_ctrl;
+
+extern "C" void smp_cpu_set_bsp_ipi(void (*handler)(void *), void *context) {
+    __atomic_store_n(&bsp_ipi_ctrl.context, context, __ATOMIC_RELEASE);
+    __atomic_store_n(&bsp_ipi_ctrl.handler, handler, __ATOMIC_RELEASE);
+}
+
 extern "C" void smp_cpu_ipi_dispatch(void) {
     struct smp_cpu_local *cpu = current_ap();
-    if (!cpu || !cpu->ipi_handler)
-        smp_cpu_fault_publish(0x40, 0, 0, 0);
-    cpu->ipi_handler(cpu->ipi_context);
+    if (cpu) {
+        if (!cpu->ipi_handler)
+            smp_cpu_fault_publish(0x40, 0, 0, 0);
+        cpu->ipi_handler(cpu->ipi_context);
+        return;
+    }
+    void (*fn)(void *) = __atomic_load_n(&bsp_ipi_ctrl.handler, __ATOMIC_ACQUIRE);
+    if (!fn)
+        return;
+    fn(__atomic_load_n(&bsp_ipi_ctrl.context, __ATOMIC_ACQUIRE));
+}
+
+extern "C" void smp_cpu_tlb_ipi_dispatch(void) {
+    if (krnl_cpu_tlb_ipi_handle)
+        krnl_cpu_tlb_ipi_handle();
 }

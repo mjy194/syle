@@ -11,6 +11,22 @@
 #include "quota.hpp"
 #include "sched.hpp"
 
+enum hv_instance_phase {
+    HV_INSTANCE_EMPTY,
+    HV_INSTANCE_DISABLED,
+    HV_INSTANCE_ENABLED,
+    HV_INSTANCE_DRAINING
+};
+
+struct hv_instance_resources {
+    int (*acquire)(void *context);
+    int (*release)(void *context);
+};
+
+struct hv_instance_service {
+    int (*drain)(void *context);
+};
+
 namespace vmm {
 
     struct assembly_cfg;
@@ -282,12 +298,23 @@ namespace vmm {
                     [[nodiscard]] int64_t disable_locked() noexcept;
                     [[nodiscard]] bool drain_devices_clear() noexcept;
                     [[nodiscard]] bool drain_memory_clear() noexcept;
+                    [[nodiscard]] int64_t acquire_resources() noexcept;
+                    [[nodiscard]] int64_t release_resources() noexcept;
+                    [[nodiscard]] bool accepts_service(const hv_instance_service *, void *) const noexcept;
+                    [[nodiscard]] bool register_service_locked(const hv_instance_service *, void *) noexcept;
+                    void reset_resources() noexcept;
 
                     mgr *_owner{};
                     uint64_t _vm_id{1};
                     slot_policy _slot_policy{};
 
                     syle::hv _hv{};
+                    hv_instance_resources _resources{};
+                    void *_resource_context{};
+                    bool _resources_owned{};
+                    hv_instance_service _service{};
+                    void *_service_context{};
+                    bool _service_registered{};
                     memory_binding_hooks _memory_hooks{};
                     syle::vm _vm{};
                     width_admission _admit_width{};
@@ -313,7 +340,7 @@ namespace vmm {
 
             explicit mgr(uint64_t bootstrap_manager = 1,
                          slot_policy primary_policy = kDefaultSlotPolicies[0]) noexcept;
-            ~mgr() noexcept = default;
+            ~mgr() noexcept;
             mgr(const mgr &) = delete;
             mgr &operator=(const mgr &) = delete;
             mgr(mgr &&) = delete;

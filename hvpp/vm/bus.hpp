@@ -6,6 +6,7 @@
 
 #include "../support/aperture_gate.hpp"
 #include "devices/dev_ops.hpp"
+#include "plat_conf.h"
 
 namespace syle {
 
@@ -35,6 +36,7 @@ namespace syle {
             };
 
             constexpr bus() noexcept = default;
+            ~bus() noexcept;
             bus(const bus &) = delete;
             bus &operator=(const bus &) = delete;
 
@@ -65,6 +67,7 @@ namespace syle {
             [[nodiscard]] size_t mmio_count() const noexcept;
             [[nodiscard]] size_t pci_count() const noexcept;
             [[nodiscard]] size_t device_count() const noexcept;
+            [[nodiscard]] bool empty() const noexcept;
             [[nodiscard]] bool tick_failed() const noexcept;
 
             [[nodiscard]] bool pio(uint16_t port, uint8_t w, bool wr, uint64_t &val) noexcept;
@@ -80,6 +83,15 @@ namespace syle {
             /* Peek at the next eligible IRQ. The vCPU owns acknowledgement and retirement. */
             bool poll_irq(uint8_t &vec, uint8_t &dest) noexcept;
             void tick(uint64_t now) noexcept;
+
+            [[nodiscard]] bool set_platform_config(const vm_devices::plat_conf &cfg) noexcept {
+                detail::aperture_edit edit(_aperture);
+                if (!edit || !cfg.valid())
+                    return false;
+                _platform = cfg;
+                return true;
+            }
+            [[nodiscard]] const vm_devices::plat_conf &platform_config() const noexcept { return _platform; }
 
         private:
             struct pio_entry {
@@ -126,6 +138,7 @@ namespace syle {
             void retire_device_exit(exit_request &) noexcept;
             const vm_detail::bus_binding *_binding{};
             detail::aperture_gate *_aperture{};
+            vm_devices::plat_conf _platform{};
             pio_entry _pio[kMaxPioRanges]{};
             mmio_entry _mmio[kMaxMmioRanges]{};
             pci_entry _pci[kMaxPciDevs]{};

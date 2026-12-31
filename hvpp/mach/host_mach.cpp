@@ -301,61 +301,60 @@ namespace syle::mach {
                 rt.virtio_pio_base = 0xc000u;
                 rt.pci_cfg_registered = false;
                 rt.display_mmio_registered = false;
+                rt.uart_staged = {};
+                rt.uart_stage_active = false;
+                rt.pci_cfg_addr_staged = 0u;
+                rt.pci_cfg_addr_stage_active = false;
+                rt.fw_cfg_staged = {};
+                rt.fw_cfg_stage_active = false;
+                rt.fw_cfg_faulted = false;
+                rt.full_pc_acpi = false;
+                rt.fw_cfg_acpi_ready = false;
+                rt.fw_cfg_smp_ready = false;
+                rt.fw_cfg_acpi_tables_size = 0u;
+                rt.fw_cfg_smp_tables_size = 0u;
+                rt.perf = {};
+                if (rt.ramfb_active) {
+                    detail_rt::krnl_display_clear_host(rt);
+                    rt.ramfb_active = false;
+                    rt.ramfb_addr = 0u;
+                    rt.last_ramfb_present_ns = 0u;
+                }
             };
             // Retire the firmware's own PIO/MMIO receipts before the bus drops
             // its routes. Otherwise reset() refuses and the next CREATE fails.
             if (rt.pc_fw_registered)
                 rt.pc_fw.unregister_from(rt.manager->bus_devs());
-            rt.uart_staged = {};
-            rt.uart_stage_active = false;
-            rt.pci_cfg_addr_staged = 0u;
-            rt.pci_cfg_addr_stage_active = false;
-            for (auto &p : rt.pending_pio)
-                p = {};
-            rt.current_step_vcpu = 0u;
-            rt.full_pc_acpi = false;
-            rt.fw_cfg_acpi_ready = false;
-            rt.fw_cfg_smp_ready = false;
-            rt.fw_cfg_acpi_tables_size = 0u;
-            rt.fw_cfg_smp_tables_size = 0u;
-            rt.perf = {};
-            if (rt.ramfb_active) {
-                detail_rt::krnl_display_clear_host(rt);
-                rt.ramfb_active = false;
-                rt.ramfb_addr = 0u;
-                rt.last_ramfb_present_ns = 0u;
-            }
             if (!host_block_close(&rt.boot_store))
                 ok = false;
 
             const bool had_host_devs = rt.uart_registered || rt.pc_fw_registered || rt.fw_cfg_registered ||
                                        rt.virtio_disk_registered || rt.pci_cfg_registered ||
                                        rt.display_mmio_registered;
+            bool bus_closed = true;
             if (!rt.assembly.empty()) {
                 if (!rt.manager->try_teardown(rt.assembly))
                     ok = false;
-                if (rt.assembly.empty() || !rt.assembly.close_devs_on_teardown)
-                    clear_host_dev_flags();
+                bus_closed = rt.assembly.empty() || !rt.assembly.close_devs_on_teardown;
             } else {
-                bool devs_closed = true;
                 if (had_host_devs) {
-                    if (rt.manager->bus_devs().try_close_all()) {
-                        clear_host_dev_flags();
-                    } else {
-                        devs_closed = false;
+                    if (!rt.manager->bus_devs().try_close_all()) {
+                        bus_closed = false;
                         ok = false;
                     }
                 }
-                if (devs_closed) {
+                if (bus_closed) {
                     if (auto *mem = rt.manager->memory()) {
                         if (!mem->closed() && !mem->try_close())
                             ok = false;
                     }
                 }
             }
+            if (bus_closed)
+                clear_host_dev_flags();
 
             const bool mem_closed = !rt.manager->memory() || rt.manager->memory()->closed();
-            if (mem_closed) {
+            if (bus_closed && mem_closed) {
                 bool detached = true;
                 if (rt.manager->memory()) {
                     detached = rt.manager->detach_memory(&rt);
@@ -429,8 +428,10 @@ namespace syle::mach {
             if (!ensure_stage2_attached(rt))
                 return false;
             auto *mem = rt.manager->memory();
-            if (!mem || !rt.root || rt.manager->owner_domain() != rt.root)
+            if (!mem || !rt.root || rt.manager->owner_domain() != rt.root) {
+                (void)krnl_bridge_release_all(&rt);
                 return false;
+            }
 
             assembly_cfg cfg{};
             cfg.ram_sz = bytes;
@@ -1192,8 +1193,6 @@ namespace syle::mach {
                     burst_start_ns = detail_rt::krnl_host_now_ns(nullptr);
                 }
                 const uint32_t self_pcpu = detail_rt::krnl_current_pcpu(nullptr);
-                rt.pending_pio[chosen] = {};
-                rt.current_step_vcpu = chosen;
                 rt.running = true;
                 hv_exit exit{};
                 exit_act act = exit_act::fault;
@@ -1445,15 +1444,14 @@ namespace syle::mach {
                     }
                 }
                 detail_rt::krnl_pt_deliver_pending_irqs(rt);
-                auto &pio_done = rt.pending_pio[chosen];
+                if (rt.fw_cfg_faulted)
+                    act = exit_act::fault;
                 const auto completion = detail_rt::classify_step_completion(step_retired, act);
                 if (completion == detail_rt::step_completion::retry_no_commit) {
-                    pio_done = {};
                     return 0;  // Unentered turn; never publish staged firmware I/O.
                 }
                 if (completion == detail_rt::step_completion::power_off ||
                     (completion == detail_rt::step_completion::publish && rt.pc_fw.poweroff_requested())) {
-                    pio_done = {};
                     /* SYLE_GUEST_POWERED_OFF may only be published once guest, L2, PCI DMA, and storage are quiescent.
                      */
                     if (!krnl_bridge_quiesce(&rt)) {
@@ -1485,20 +1483,6 @@ namespace syle::mach {
                     return SYLE_GUEST_POWERED_OFF;
                 }
                 if (completion == detail_rt::step_completion::publish) {
-                    if (pio_done.has_fwcfg_sel)
-                        rt.fw_cfg_selector = pio_done.fwcfg_sel;
-                    if (pio_done.has_fwcfg_cursor)
-                        rt.fw_cfg_cursor = pio_done.fwcfg_cursor;
-                    if (pio_done.has_fwcfg_dma_hi)
-                        rt.fw_cfg_dma_hi = pio_done.fwcfg_dma_hi;
-                    if (pio_done.has_ramfb) {
-                        rt.ramfb_addr = pio_done.ramfb_addr;
-                        rt.ramfb_width = pio_done.ramfb_width;
-                        rt.ramfb_height = pio_done.ramfb_height;
-                        rt.ramfb_stride = pio_done.ramfb_stride;
-                        rt.ramfb_active = true;
-                    }
-                    pio_done = {};
                     if (rt.ramfb_active && rt.display_bound) {
                         const uint64_t present_now = detail_rt::krnl_host_now_ns(nullptr);
                         if (rt.last_ramfb_present_ns == 0u || present_now < rt.last_ramfb_present_ns ||
@@ -1531,7 +1515,6 @@ namespace syle::mach {
                     }
                     continue;
                 }
-                pio_done = {};
                 log_text("FAIL vcpu=");
                 log_dec(chosen);
                 log_text(" raw=");
@@ -1684,8 +1667,9 @@ namespace syle::mach {
                         if (!base) { local = i; continue; }
                         auto &ap = g_host.aps[base - 1u];
                         ap.wave_rt = detail_rt::machines[i];
-                        if (!__atomic_load_n(&ap.vmx_ready, __ATOMIC_ACQUIRE) ||
-                            krnl::cpu::at(base).disp(step, steps[i]) != krnl::cpu::call_sts::ok) {
+                        const uint64_t tok = krnl::cpu::at(base).next_token();
+                        if (!__atomic_load_n(&ap.vmx_ready, __ATOMIC_ACQUIRE) || !tok ||
+                            krnl::cpu::at(base).disp(step, steps[i], tok) != krnl::cpu::call_sts::ok) {
                             ap.wave_rt = nullptr;
                             joined = false;
                             break;

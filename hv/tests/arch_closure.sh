@@ -182,7 +182,7 @@ for forbidden in \
     hvpp/vm/devices/isa_bus.h hvpp/vm/devices/isa_bus.cpp \
     hvpp/vm/devices/virtio_blk/rw_blk.h hvpp/vm/devices/virtio_blk/rw_blk.cpp \
     hvpp/vm/devices/port80.h hvpp/vm/devices/pci_pt_access.h hvpp/vm/devices/pci_serial.h \
-    hvpp/vm/vm_profile.h \
+    hvpp/vm/vm_profile.h hvpp/vm/vm_profile.hpp \
     hvpp/vm/legacy_disk_runtime.h hvpp/vm/uefi_control_state.h \
     hvpp/vm/vcpu/cpu_commit.cpp hvpp/vm/vcpu/firmware_gp_history.h \
     hvpp/vm/vcpu/irq_router.cpp hvpp/vm/vcpu/microcode_model.cpp \
@@ -209,6 +209,12 @@ assert_grep_no_match \
 assert_grep_no_match \
     "hvpp/hv/ must be self-contained with zero includes to old hv/" \
     -rnE '#include[[:space:]]+"\.\./\.\./\.\./hv/' "$root/hvpp/hv"
+
+# 2b. Public and private HV headers/sources must never reference upper VM/VMM types or macros.
+assert_grep_no_match \
+    "include/hv/ or hvpp/hv/ references forbidden upper-layer VM/VMM symbols" \
+    -rnE '\bclass[[:space:]]+vm\b|\bhv_instance_resources\b|\bhv_instance_service\b|\bSYLE_HV_EQUARANTINED\b' \
+    "$root/include/hv" "$root/hvpp/hv"
 
 # 3. Strict unidirectional DAG: hvpp/hv/ must never include vm/, vmm/, mach/, or krnl/.
 assert_grep_no_match \
@@ -476,6 +482,7 @@ test ! -e "$root/hvpp/vm/nested/orchestrator.cpp"
 VM_FROZEN_C_HEADERS="
 hvpp/vm/devices/acpi_tables.h
 hvpp/vm/devices/firmware_fwcfg.h
+hvpp/vm/devices/pci_pt_mapping.h
 hvpp/vm/devices/uart/model.h
 hvpp/vm/devices/virtio_blk/transport.h
 "

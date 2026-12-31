@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <new>
 
+extern "C" void smp_ipi_entry(void);
+
 namespace krnl::cpu {
 
     namespace {
@@ -68,6 +70,7 @@ namespace krnl::cpu {
                 return false;
             }
             register_cores(1u, g_boot_apic_ids, boot_ap_handles, bsp_apic, n);
+            (void)irq::reg(0x40u, smp_ipi_entry);
             for (uint32_t i = 0u; i < ap_count; ++i) {
                 if (start_ap(boot_ap_handles[i], bsp_apic) != ap_start_result::started) {
                     err_out = "HOST PARALLEL AP START FAILED";

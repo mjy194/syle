@@ -88,6 +88,8 @@ extern "C++" {
                 unsigned irq_count;
                 uint64_t pending;
                 struct syle_pci_pt_msix_entry *msix;
+                /* Optional platform LAPIC base (0 selects default plat_conf::lapic_base). */
+                uint32_t lapic_base;
         };
 
         typedef uint64_t (*syle_pci_pt_read_pba_fn)(void *ctx, unsigned bar, uint64_t pba_offset);

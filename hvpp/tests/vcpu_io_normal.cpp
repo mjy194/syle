@@ -260,6 +260,52 @@ namespace {
         }
     }
 
+    void test_custom_plat_conf_lapic_base() {
+        normal_mock_hvcpu hw{};
+        setup_64bit_sregs(hw.sregs);
+        syle::bus bus{};
+        syle::virq irq{};
+        irq.admit_cpu(0u);
+        auto *apic = irq.lapic(0u);
+        assert(apic);
+        apic->reset(0u, true);
+
+        syle::vm_devices::plat_conf cfg{};
+        cfg.lapic_base = UINT64_C(0xfef00000);
+        assert(cfg.valid());
+
+        syle::vcpu vc{0u, hw};
+        assert(vc.init(0u, syle::cpu_role::bsp) && vc.bind_vlapic(apic));
+        vc.set_platform_config(cfg);
+        assert(vc.lapic_base() == cfg.lapic_base);
+
+        mock_guest_mem mem{};
+        mem.code[0] = 0x89u;
+        mem.code[1] = 0x08u;  // MOV [rax], ecx
+        mem.code_len = 2u;
+        vc.bind_guest_mem_sink({&mem, read_gva_cb, nullptr, prepare_write_gva_cb});
+
+        syle::hv_exit ex{};
+        // Default 0xfee00000 must not route to vlapic when plat_conf overrides lapic_base.
+        hw.regs.rip = mem.code_base;
+        hw.regs.rax = UINT64_C(0xfee00000) + syle::vlapic::reg_tpr;
+        hw.regs.rcx = 0x40u;
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::mmio;
+        hw.next_exit.guest_phys = hw.regs.rax;
+        hw.next_exit.qual = 2u;
+        assert(vc.step_once(0u, 0u, bus, irq, ex) == syle::exit_act::fault);
+        assert(apic->tpr() == 0u);
+
+        // Custom lapic_base routes directly to vlapic.
+        hw.regs.rip = mem.code_base;
+        hw.regs.rax = cfg.lapic_base + syle::vlapic::reg_tpr;
+        hw.regs.rcx = 0x40u;
+        hw.next_exit.guest_phys = hw.regs.rax;
+        assert(vc.step_once(0u, 10u, bus, irq, ex) == syle::exit_act::cont);
+        assert(apic->tpr() == 0x40u && hw.regs.rip == mem.code_base + 2u);
+    }
+
 }  // namespace
 
 int main() {
@@ -287,6 +333,7 @@ int main() {
         dev.reject_pio = false;
         assert(vc.step_once(0u, 300u, b, irq, ex) == syle::exit_act::cont);
         assert(!vc.faulted() && hw.regs.rip == 0x1001u && (hw.regs.rax & 0xffu) == 0x5au && dev.pio_calls == 2u);
+        assert(b.try_close_all());
     }
 
     // 2. String PIO: clean device rejection rolls back; a valid split INS writes both segments.
@@ -351,6 +398,7 @@ int main() {
         assert(!vc.faulted() && hw.regs.rip == regs_before.rip + 1u && hw.regs.rdi == regs_before.rdi + 4u &&
                dev.pio_calls == pio_before + 2u && mem.prepare_calls == prepare_before + 2u);
         assert(mem.data[0] == 0x11u && mem.data[1] == 0x22u && mem.data2[0] == 0x33u && mem.data2[1] == 0x44u);
+        assert(b.try_close_all());
     }
 
     // 3. Scalar MMIO accept/reject and a valid MOVSB read into prepared RAM.
@@ -402,6 +450,7 @@ int main() {
                mem.prepare_calls == prepare_before + 1u && dev.prepares_at_mmio == prepare_before + 1u);
         assert(hw.regs.rip == mem.code_base + 1u && hw.regs.rsi == hw.next_exit.guest_phys + 1u &&
                hw.regs.rdi == mem.data_base + 1u && mem.data[0] == 0x5au && mem.data[1] == 0xc7u);
+        assert(b.try_close_all());
     }
 
     // 4. Pure-state staged scalar PIO (stage -> set_regs -> publish) & zero-count REP STOSB/MOVSB
@@ -561,9 +610,11 @@ int main() {
         assert(apic->inject_pic(0x2b, true));
         assert(vc.step_once(0u, 450u, b, irq, ex) == syle::exit_act::cont);
         assert(hw.event_calls == 3 && hw.last_event.vector == 0x2b && !apic->ppr());
+        assert(b.try_close_all());
     }
 
     test_cpuid_lapic_reload();
+    test_custom_plat_conf_lapic_base();
     std::puts("vcpu_io_normal: PIO, MOVSB, ordered staging, zero-count REP & CPUID.15 LAPIC wakeup PASS");
     return 0;
 }

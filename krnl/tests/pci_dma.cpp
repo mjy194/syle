@@ -307,6 +307,57 @@ namespace {
             krnl_pt_free_host_vecs(rt_b, base_b, 2u);
             assert(rt_b.pt_pending_irqs == 0u);
         }
+        // Verify kKernelPtBarMmioOps uses mmio_tx and distinguishes ok / rejected / fault.
+        {
+            using namespace syle::mach::detail_rt;
+            assert(kKernelPtBarMmioOps.mmio_tx != nullptr && kKernelPtBarMmioOps.mmio == nullptr);
+            alignas(8) uint8_t bar_mem[0x1000]{};
+            bar_mem[0x900] = 0x05u;  // HW PBA pending bits 0 and 2
+            umach_kernel_runtime rt_mmio{};
+            pci_slot &slot = rt_mmio.pci_slots[0];
+            slot.owner = &rt_mmio;
+            slot.hardware = &pt;
+            slot.assigned = true;
+            slot.bar_host_va[0] = bar_mem;
+            slot.pt.bars[0] = {UINT64_C(0xe0000000), UINT64_C(0xfe000000), 0x1000u, 0u, true, false, false, false};
+            slot.pt.has_msix = true;
+            slot.pt.has_msix_pba = true;
+            slot.pt.msix_phys_count = 4u;
+            slot.pt.msix_table_bar = 0u;
+            slot.pt.msix_table_off = 0x800u;
+            slot.pt.msix_pba_bar = 0u;
+            slot.pt.msix_pba_off = 0x900u;
+
+            // Not DMA-bound yet -> fault
+            uint64_t v = 0u;
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000010), 4u, false, v) == syle::io_status::fault);
+
+            // Bind DMA so slot is accessible.
+            assert(pt.dma().bind(iommu, 0, 0x100000, 4096, 3) == krnl::pci::status::ok);
+            // Normal BAR write/read -> ok
+            v = 0x12345678u;
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000010), 4u, true, v) == syle::io_status::ok);
+            v = 0u;
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000010), 4u, false, v) == syle::io_status::ok);
+            assert(v == 0x12345678u);
+            // Invalid width -> rejected (NOT fault)
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000010), 3u, false, v) == syle::io_status::rejected);
+            // MSI-X table hole span straddle -> rejected
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe00007fe), 4u, true, v) == syle::io_status::rejected);
+            // Read-only PBA read -> ok (reads HW PBA), write -> ok (no-op), bad width -> rejected
+            v = 0u;
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000900), 4u, false, v) == syle::io_status::ok);
+            assert((v & 0xffu) == 0x05u);
+            v = 0xffffffffu;
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000900), 4u, true, v) == syle::io_status::ok);
+            assert(bar_mem[0x900] == 0x05u);
+            assert(kKernelPtBarMmioOps.mmio_tx(&slot, UINT64_C(0xe0000900), 1u, false, v) == syle::io_status::rejected);
+
+            assert(pt.dma().drain());
+            slot.hardware = nullptr;
+            slot.owner = nullptr;
+            slot.assigned = false;
+        }
         assert(pt.restore());
         assert(pt.acquire(bdf, cfg) == krnl::pci::status::ok);
         assert(pt.quiesce() && pt.probe_bars(bars) && pt.restore());

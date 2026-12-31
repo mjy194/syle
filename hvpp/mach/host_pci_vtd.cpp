@@ -294,15 +294,15 @@ namespace syle::mach::detail_rt {
                     krnl_slot_on_cmd_write, krnl_slot_sync_irqs_cb, krnl_slot_bar_mmio_rw};
         }
 
-        bool krnl_pt_bar_mmio(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
+        io_status krnl_pt_bar_mmio_tx(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
             auto *slot = static_cast<pci_slot *>(ctx);
             if (!slot || !accessible(*slot))
-                return false;
+                return io_status::fault;
             const auto ops = krnl_make_slot_cfg_ops(*slot);
             return slot->pt.handle_bar_mmio(gpa, width, write, val, ops);
         }
 
-        constexpr dev_ops kKernelPtBarMmioOps{.mmio = krnl_pt_bar_mmio};
+        constexpr dev_ops kKernelPtBarMmioOps{.mmio_tx = krnl_pt_bar_mmio_tx};
 
         bool krnl_withdraw_slot_guest_bars(pci_slot &slot) noexcept {
             return !slot.guest_bars || slot.guest_bars->withdraw(slot.pt);
@@ -527,6 +527,9 @@ namespace syle::mach::detail_rt {
                 slot.bar_host_va[i] = va;
                 if (!guest_bars.expose(slot.pt, i, probed[i].host, probed[i].size, probed[i].flags, probed[i].wide))
                     return abort_early();
+                if (!slot.pt.bar_placement_valid(i, slot.pt.bars[i].guest_base, probed[i].host, probed[i].size,
+                                                 probed[i].wide))
+                    return abort_early();
                 bar_sizes[i] = probed[i].size;
                 bar_has_va[i] = true;
                 if (probed[i].wide && i + 1u < 6u)
@@ -548,10 +551,15 @@ namespace syle::mach::detail_rt {
                                          kPtMaxMsixEntries, free_vecs, layout)) {
                     const uint8_t tbar = static_cast<uint8_t>(table_reg & 7u);
                     const uint64_t toff = static_cast<uint64_t>(table_reg & ~7u);
+                    const uint8_t pbar = static_cast<uint8_t>(pba_reg & 7u);
+                    const uint64_t poff = static_cast<uint64_t>(pba_reg & ~7u);
                     msix_usable = true;
                     slot.pt.msix_phys_count = layout.phys_count;
                     slot.pt.msix_table_bar = tbar;
                     slot.pt.msix_table_off = toff;
+                    slot.pt.msix_pba_bar = pbar;
+                    slot.pt.msix_pba_off = poff;
+                    slot.pt.has_msix_pba = true;
                     table = reinterpret_cast<volatile uint32_t *>(slot.bar_host_va[tbar] + toff);
                     req_irqs = layout.irq_count;
                 } else if (msi_cap == 0u) {
@@ -560,7 +568,7 @@ namespace syle::mach::detail_rt {
             }
             const bool msi_64bit = hw->msi_64bit();
             const auto slot_cfg_ops = krnl_make_slot_cfg_ops(slot);
-            slot.pt.configure_caps(msi_cap, msix_cap, msi_64bit, msix_usable, slot_cfg_ops);
+            slot.pt.configure_caps(msi_cap, msix_cap, msi_64bit, msix_usable, slot_cfg_ops, hw->pm_cap());
 
             uint32_t vec_base_idx = 0u;
             if (!krnl_pt_alloc_host_vecs(*rt, gslot, req_irqs, vec_base_idx))
@@ -854,7 +862,7 @@ namespace syle::mach::detail_rt {
         if (!accessible(*slot))
             return io_status::fault;
         const auto ops = krnl_make_slot_cfg_ops(*slot);
-        return slot->pt.handle_cfg_rw(reg_off, width, write, val, ops) ? io_status::ok : io_status::fault;
+        return slot->pt.handle_cfg_rw(reg_off, width, write, val, ops) ? io_status::ok : io_status::rejected;
     }
 
 }  // namespace syle::mach::detail_rt

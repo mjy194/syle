@@ -176,6 +176,37 @@ int main() {
     assert(b.pio_count() == 0 && b.mmio_count() == 1);
     assert(b.unregister_mmio(UINT64_C(0xfed40000), 1u, &dev));
 
+    // Custom plat_conf firmware stubs: port92, cpuhp, and TPM MMIO follow bus platform_config().
+    {
+        syle::bus cb;
+        syle::vm_devices::plat_conf cfg{};
+        cfg.lapic_base = UINT64_C(0xfef00000);
+        cfg.ioapic_base = UINT64_C(0xfec20000);
+        cfg.hpet_base = UINT64_C(0xfed20000);
+        cfg.tpm_mmio_base = UINT64_C(0xfed50000);
+        cfg.port92_port = 0x94u;
+        cfg.cpuhp_base_port = 0xaf10u;
+        cfg.cpuhp_cmd_port = 0xaf15u;
+        assert(cfg.valid());
+        assert(cb.set_platform_config(cfg));
+        assert(syle::vm_devices::register_firmware_stubs(cb));
+
+        uint64_t cval = 0u;
+        assert(cb.pio_tx(0x92u, 1u, false, cval) == syle::io_status::rejected);
+        assert(cb.pio_tx(0xaf00u, 4u, false, cval) == syle::io_status::rejected);
+        assert(cb.pio_tx(0xaf05u, 1u, true, cval) == syle::io_status::rejected);
+        assert(cb.mmio_tx(UINT64_C(0xfed40000), 1u, false, cval) == syle::io_status::rejected);
+
+        assert(cb.pio_tx(cfg.port92_port, 1u, false, cval) == syle::io_status::ok && cval == 0x02u);
+        assert(cb.pio_tx(cfg.cpuhp_base_port, 4u, false, cval) == syle::io_status::ok && cval == 0xffffffffu);
+        cval = 0u;
+        assert(cb.pio_tx(cfg.cpuhp_cmd_port, 1u, true, cval) == syle::io_status::ok);
+        assert(cb.mmio_tx(cfg.tpm_mmio_base, 1u, false, cval) == syle::io_status::ok && cval == 0xffu);
+
+        syle::vm_devices::unregister_firmware_stubs(cb);
+        assert(cb.pio_count() == 0 && cb.mmio_count() == 0);
+    }
+
     // 4. Device lifecycle: poll_irq, tick fail-closed latching, and fail-closed try_close_all retention/retry.
     assert(b.register_device(&dev, &kMockOps) && b.device_count() == 1);
     assert(!b.register_device(&dev, &kMockOps));  // duplicate
@@ -242,6 +273,7 @@ int main() {
         assert(!pb.pci_cfg(2u, 4094u, 4u, false, pval) && pval == 0x55aa1234u);
         assert(!pb.pci_cfg(5u, 0u, 4u, false, pval) && pval == 0x55aa1234u);
         assert(pdev.pci_calls == 0u);
+        assert(pb.try_close_all());
     }
 
     // 6. Multi-step caller registration rollback on final-step conflict.
@@ -258,6 +290,7 @@ int main() {
             assert(rb.unregister_pio(0x600u, 4u, &cand));
         }
         assert(rb.pio_count() == 0u && rb.mmio_count() == 0u && rb.device_count() == 0u && rb.pci_count() == 1u);
+        assert(rb.try_close_all());
     }
 
     // 7. Full-capacity out-of-order try_close_all failure/retry -> full-capacity slot reuse.
@@ -393,6 +426,31 @@ int main() {
         uint64_t bad_fw = 0xffu;
         assert(sb.pio_tx(0x92u, 1u, true, bad_fw) == syle::io_status::rejected);
         assert(sb.mmio_tx(UINT64_C(0xfed40000), 1u, true, bad_fw) == syle::io_status::rejected);
+        // mmio_tx callbacks distinguish ok / rejected / fault through bus::mmio_tx
+        struct mmio_tx_dev {
+            syle::io_status next{syle::io_status::ok};
+            uint64_t reg{0x1234u};
+        } mdev{};
+        syle::dev_ops mmio_tx_ops{};
+        mmio_tx_ops.mmio_tx = [](void *ctx, uint64_t, uint8_t width, bool wr, uint64_t &v) noexcept -> syle::io_status {
+            auto &d = *static_cast<mmio_tx_dev *>(ctx);
+            if (d.next != syle::io_status::ok)
+                return d.next;
+            if (width != 4u)
+                return syle::io_status::rejected;
+            if (wr)
+                d.reg = v;
+            else
+                v = d.reg;
+            return syle::io_status::ok;
+        };
+        assert(sb.register_mmio(UINT64_C(0xe4000000), 0x1000u, &mdev, &mmio_tx_ops));
+        uint64_t mv = 0u;
+        assert(sb.mmio_tx(UINT64_C(0xe4000000), 1u, false, mv) == syle::io_status::rejected);
+        assert(sb.mmio_tx(UINT64_C(0xe4000000), 4u, false, mv) == syle::io_status::ok && mv == 0x1234u);
+        mdev.next = syle::io_status::fault;
+        assert(sb.mmio_tx(UINT64_C(0xe4000000), 4u, false, mv) == syle::io_status::fault);
+        assert(sb.try_close_all());
     }
 
     std::puts("dev_bus: table-driven PIO/MMIO/PCI, firmware stubs rollback, tick fault latch and fail-closed close PASS");

@@ -33,6 +33,7 @@ namespace syle::vmx {
     class vp final {
         public:
             vp() noexcept = default;
+            ~vp() noexcept;
             vp(const vp &) = delete;
 
             void set_host(const host_ops &host) noexcept;
@@ -348,7 +349,7 @@ namespace syle::vmx {
             bool release_vapic_page(vmx_session *owner_sess) noexcept;
             hv_status ensure_vapic_page(vmx_session &sess, uint32_t target_pcpu) noexcept;
             static bool l2_ept_page_alloc(void *ctx, ::nested_sparse_page *page) noexcept;
-            static void l2_ept_page_free(void *ctx, ::nested_sparse_page page) noexcept;
+            static bool l2_ept_page_free(void *ctx, ::nested_sparse_page page) noexcept;
             static bool l2_ept_flush(void *ctx, uint64_t eptp) noexcept;
             static bool vmcs12_peek_cb(const void *state, uint32_t field, uint64_t &val) noexcept;
             static bool vmcs12_exit_store_cb(void *state, uint32_t field, uint64_t val) noexcept;

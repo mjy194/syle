@@ -1,6 +1,7 @@
 #include "session.hpp"
 
 #include <cstddef>
+#include <new>
 
 #include "hw/locking.hpp"
 #include "vmx_backend.hpp"
@@ -11,12 +12,40 @@ extern "C" bool syle_vmx_enter_raw(syle::vmx::native_entry_ctx *ctx) noexcept;
 namespace syle::vmx {
 
     namespace {
+        struct pcpu_session_storage {
+                alignas(session) std::byte storage[sizeof(session)]{};
+                bool constructed{};
+        };
+
+        constinit spin_lock g_pcpu_init_lock{};
         constinit spin_lock g_pcpu_table_lock{};
-        constinit session g_pcpus[backend::kMaxPcpus]{};
+        constinit pcpu_session_storage g_pcpu_storage[backend::kMaxPcpus]{};
     }  // namespace
 
+    session::~session() noexcept {
+        if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != kStateFree ||
+            __atomic_load_n(&ctrl_busy, __ATOMIC_ACQUIRE) != 0u || permanent_quarantine ||
+            __atomic_load_n(&active_vcpus, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&uncleared_vmcs, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&owned_vmcs, __ATOMIC_ACQUIRE) != 0u || _held || _opened || _vmxe_enabled_by_us ||
+            _session.cpu.active || _session.cpu.page != 0u || _session.vmcs.page != 0u || _session.quarantined ||
+            transport.session != nullptr) {
+            __builtin_trap();
+        }
+    }
+
     session *session::at(uint32_t pcpu_id) noexcept {
-        return pcpu_id < kHvMaxPcpus ? &g_pcpus[pcpu_id] : nullptr;
+        if (pcpu_id >= kHvMaxPcpus)
+            return nullptr;
+        auto &slot = g_pcpu_storage[pcpu_id];
+        if (!__atomic_load_n(&slot.constructed, __ATOMIC_ACQUIRE)) {
+            spin_guard lk(g_pcpu_init_lock);
+            if (!slot.constructed) {
+                ::new (static_cast<void *>(slot.storage)) session();
+                __atomic_store_n(&slot.constructed, true, __ATOMIC_RELEASE);
+            }
+        }
+        return __builtin_launder(reinterpret_cast<session *>(slot.storage));
     }
 
     session *session::registered(int32_t pcpu_id) noexcept {

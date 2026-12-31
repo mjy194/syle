@@ -335,7 +335,8 @@ int main() {
     assert(g_constinit_receipt.empty());
 
     // 2. vmm::quota: alloc, try_free, retry quarantine -> reap, locked quarantine.
-    ::vmm::quota mm;
+    alignas(::vmm::quota) static std::byte mm_storage[sizeof(::vmm::quota)]{};
+    auto &mm = *::new (mm_storage) ::vmm::quota{};
     mock_mem_backend mb{};
     assert(mm.bind_backend(kMemOps, &mb));
     syle::mem_grant g1{}, g2{};
@@ -2077,6 +2078,7 @@ int main() {
         hw.regs.rip = 8u;
         hw.next_exit.qual = 4u;
         assert(vc.step_once(0u, 0u, dev_bus, irq_ctrl, ex) == syle::exit_act::fault);
+        assert(dev_bus.try_close_all());
     }
 
     // v17 regression: exit_reason::none (e.g. internal shadow-EPT fill) must not invoke _nested.handle_exit

@@ -6,7 +6,33 @@ namespace vmm {
     namespace {
 
         void clear_receipt(assembly_receipt &r) noexcept {
-            r = {};
+            r.vm_id = 0;
+            r.low_ram_sz = 0;
+            r.high_ram_base = 0;
+            r.high_ram_sz = 0;
+            r.fw_gpa = 0;
+            r.fw_sz = 0;
+            r.vars_gpa = 0;
+            r.vars_sz = 0;
+            r.low_grant = {};
+            r.high_grant = {};
+            r.fw_grant = {};
+            r.vars_grant = {};
+            for (unsigned i = 0; i < assembly_receipt::kMaxPtGrants; ++i) {
+                r.pt_grants[i] = {};
+                r.pt_active[i] = false;
+            }
+            r.pt_count = 0;
+            r.low_authorized = false;
+            r.high_authorized = false;
+            r.fw_authorized = false;
+            r.vars_authorized = false;
+            r.low_mapped = false;
+            r.high_mapped = false;
+            r.fw_mapped = false;
+            r.vars_mapped = false;
+            r.firmware = {};
+            r.close_devs_on_teardown = false;
         }
 
         bool rollback_partial(quota &mm, admit &dm, syle::vm &dst, assembly_receipt &r) noexcept {
@@ -252,18 +278,35 @@ namespace vmm {
         if (dm.has_retained(receipt.vm_id) && !dm.reap(receipt.vm_id))
             clean = false;
 
-        // 仅在全部虚拟设备关闭且全部直通 DMA 设备吊销并回收后关闭 Stage-2 MMU。
+        // 仅在全部虚拟设备关闭且全部直通 DMA 设备吊销并回收后解除 Stage-2 映射并关闭 Stage-2 MMU。
         const bool dma_clear = (dm.assigned_count(receipt.vm_id) == 0) && !dm.has_retained(receipt.vm_id);
         bool mmu_closed = devs_closed && dma_clear;
         if (mmu_closed) {
             if (auto *mem = dst.memory()) {
-                if (!mem->closed() && !mem->try_close())
+                bool unmap_failed = mem->failed();
+                auto unmap_segment = [&](uint64_t gpa, bool &mapped) noexcept {
+                    if (!unmap_failed && mapped) {
+                        if (mem->unmap(gpa))
+                            mapped = false;
+                        else
+                            unmap_failed = true;
+                    }
+                };
+                unmap_segment(receipt.vars_gpa, receipt.vars_mapped);
+                unmap_segment(receipt.fw_gpa, receipt.fw_mapped);
+                unmap_segment(receipt.high_ram_base, receipt.high_mapped);
+                unmap_segment(0u, receipt.low_mapped);
+                if (unmap_failed) {
+                    if (mem->try_close()) {
+                        receipt.vars_mapped = false;
+                        receipt.fw_mapped = false;
+                        receipt.high_mapped = false;
+                        receipt.low_mapped = false;
+                    } else {
+                        mmu_closed = false;
+                    }
+                } else if (!mem->closed() && !mem->try_close()) {
                     mmu_closed = false;
-                if (mmu_closed) {
-                    receipt.vars_mapped = false;
-                    receipt.fw_mapped = false;
-                    receipt.high_mapped = false;
-                    receipt.low_mapped = false;
                 }
             }
         }

@@ -94,6 +94,7 @@ namespace {
         val = 0u;
         assert(b.pio_stage(0x3f8u, 2u, false, val, tx, used) == syle::io_status::rejected);
         assert(!ctx.stage_active);
+        assert(b.try_close_all());
     }
 
     void test_pc_firmware_reset_port() {
@@ -656,6 +657,37 @@ namespace {
         assert(!matches(apics[1], 0x21u) && matches(apics[2], 0x21u));
     }
 
+    void test_custom_plat_conf_bus_and_firmware_stubs() {
+        syle::vm_devices::plat_conf cfg{};
+        cfg.lapic_base = UINT64_C(0xfef00000);
+        cfg.ioapic_base = UINT64_C(0xfec20000);
+        cfg.hpet_base = UINT64_C(0xfed20000);
+        cfg.tpm_mmio_base = UINT64_C(0xfed50000);
+        cfg.port92_port = 0x94u;
+        cfg.cpuhp_base_port = 0xaf10u;
+        cfg.cpuhp_cmd_port = 0xaf15u;
+        assert(cfg.valid());
+
+        syle::bus b{};
+        assert(b.set_platform_config(cfg));
+        assert(b.platform_config().ioapic_base == cfg.ioapic_base);
+        assert(b.platform_config().hpet_base == cfg.hpet_base);
+
+        // 1. pc_firmware IOAPIC/HPET routes follow plat_conf, not fixed PC addresses.
+        syle::vm_devices::pc_firmware fw{};
+        hpet_irq_ctx irq{};
+        fw.init({.platform = cfg, .vcpu_count = 1u, .clock_ctx = &irq, .now_ns = hpet_now,
+                 .irq_ctx = &irq, .ioapic_deliver = hpet_deliver});
+        assert(fw.register_on(b));
+
+        uint64_t val = 0u;
+        assert(b.mmio_tx(UINT64_C(0xfec00000), 4u, false, val) == syle::io_status::rejected);
+        assert(b.mmio_tx(UINT64_C(0xfed00000), 4u, false, val) == syle::io_status::rejected);
+        assert(b.mmio_tx(cfg.ioapic_base + 0x10u, 4u, false, val) == syle::io_status::ok);
+        assert(b.mmio_tx(cfg.hpet_base, 4u, false, val) == syle::io_status::ok);
+        fw.unregister_from(b);
+    }
+
 }  // namespace
 
 int main() {
@@ -669,6 +701,7 @@ int main() {
     test_unregister_failure_retains_registration_state();
     test_uart_runtime_irq_retry_contract();
     test_vlapic_tpr_threshold_and_logical_ppr_routing();
+    test_custom_plat_conf_bus_and_firmware_stubs();
     std::puts("vm_pio_devices: PASS");
     return 0;
 }

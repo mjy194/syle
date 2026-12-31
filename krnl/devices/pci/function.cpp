@@ -72,6 +72,20 @@ namespace krnl::pci {
 
     static bool restore_cfg(const pci_cfg_ops &ops, uint8_t bus, uint8_t dev, uint8_t fn,
                             const saved_cfg &saved) noexcept {
+        /* Restore saved fields in exact reverse order of save_cfg:
+         * PMCSR -> MSI-X control -> MSI (with MSI disabled during vector restore) -> Command. */
+        /* PME status is W1C; preserve a pending event when restoring controls. */
+        if (saved.pm_cap) {
+            ops.write16(ops.ctx, bus, dev, fn, static_cast<uint8_t>(saved.pm_cap + 4u),
+                        static_cast<uint16_t>(saved.pm_csr & ~0x8000u));
+            if ((read16(ops, bus, dev, fn, saved.pm_cap + 4u) ^ saved.pm_csr) & 0x103u)
+                return false;
+        }
+        if (saved.msix_cap) {
+            ops.write16(ops.ctx, bus, dev, fn, static_cast<uint8_t>(saved.msix_cap + 2u), saved.msix_ctl);
+            if (read16(ops, bus, dev, fn, saved.msix_cap + 2u) != saved.msix_ctl)
+                return false;
+        }
         if (saved.msi_cap) {
             const bool msi_64bit = (saved.msi_ctl & 0x0080u) != 0u;
             /* Disable MSI while restoring address/data/mask so no half-programmed vector fires. */
@@ -98,21 +112,9 @@ namespace krnl::pci {
             if (read16(ops, bus, dev, fn, cap + 2u) != saved.msi_ctl)
                 return false;
         }
-        if (saved.msix_cap) {
-            ops.write16(ops.ctx, bus, dev, fn, static_cast<uint8_t>(saved.msix_cap + 2u), saved.msix_ctl);
-            if (read16(ops, bus, dev, fn, saved.msix_cap + 2u) != saved.msix_ctl)
-                return false;
-        }
         ops.write16(ops.ctx, bus, dev, fn, 4u, saved.command);
         if (read16(ops, bus, dev, fn, 4u) != saved.command)
             return false;
-        /* PME status is W1C; preserve a pending event when restoring controls. */
-        if (saved.pm_cap) {
-            ops.write16(ops.ctx, bus, dev, fn, static_cast<uint8_t>(saved.pm_cap + 4u),
-                        static_cast<uint16_t>(saved.pm_csr & ~0x8000u));
-            if ((read16(ops, bus, dev, fn, saved.pm_cap + 4u) ^ saved.pm_csr) & 0x103u)
-                return false;
-        }
         return true;
     }
 

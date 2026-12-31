@@ -64,4 +64,18 @@ $CXX $CXXFLAGS $INCS \
     -o "$tmp/vm_pio_devices"
 "$tmp/vm_pio_devices"
 
-echo "vm_io_contracts (dev_bus + acpi_tables + pio_retire + vcpu_io_normal + vm_pio_devices): PASS"
+# 6. Production host fw_cfg two-phase PIO & display mmio_tx contracts
+$CXX $CXXFLAGS $INCS -I"$root/krnl" -DSYLE_KERNEL \
+    "$root/hvpp/tests/host_io_tx.cpp" \
+    "$root/hvpp/mach/host_devs.cpp" \
+    "$root/hvpp/vm/bus.cpp" \
+    "$root/hvpp/vm/vmem/vmem.cpp" \
+    "$root/hvpp/vm/devices/pt_device.cpp" \
+    "$root/hvpp/vm/devices/pci_pt_mapping.cpp" \
+    "$root/hvpp/vm/devices/acpi_tables.cpp" \
+    "$root/hvpp/hv/hv.cpp" \
+    "$root/hvpp/hv/domain.cpp" "$root/hvpp/hv/slat.cpp" \
+    -o "$tmp/host_io_tx"
+"$tmp/host_io_tx"
+
+echo "vm_io_contracts (dev_bus + acpi_tables + pio_retire + vcpu_io_normal + vm_pio_devices + host_io_tx): PASS"

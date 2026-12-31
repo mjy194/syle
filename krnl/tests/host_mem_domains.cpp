@@ -91,7 +91,7 @@ int main() {
     assert(a.guest_page_span_count == 2 && a.guest_page_spans[0].rollback);
     assert(!pages_a[0] && pages_a[1] == blocked && pages_a[3] == 4 * page_size);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, {0, 2 * page_size, pages_a}) == free_rc::locked);
-    assert(service.drain(&a) == -SYLE_HV_EQUARANTINED && service.drain(&b) == 0);
+    assert(service.drain(&a) == -SYLE_GUEST_EQUARANTINED && service.drain(&b) == 0);
     assert(!ops.alloc(const_cast<mem_pool_table *>(&table), 1u, page_size, 0, failed));
     blocked = 0;
     assert(krnl_retry_guest_pages(a) && a.guest_page_span_count == 1 && a.guest_pages_used == 6);

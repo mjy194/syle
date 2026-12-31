@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "dev_ops.hpp"
+#include "pci_pt_mapping.h"
+
 namespace syle {
 
     class pt_bar_routes;
@@ -59,8 +62,10 @@ namespace syle {
             uint8_t guest_pci_slot{};
             uint8_t msi_cap{};
             uint8_t msix_cap{};
+            uint8_t pm_cap{};
             bool msi_64bit{};
             bool has_msix{};
+            bool has_msix_pba{};
             bool hide_msix_cap{};
             bool hide_msix_link_is_cap_ptr{};
             uint8_t hide_msix_link_off{};
@@ -68,6 +73,8 @@ namespace syle {
             uint16_t msix_phys_count{};
             uint8_t msix_table_bar{};
             uint64_t msix_table_off{};
+            uint8_t msix_pba_bar{};
+            uint64_t msix_pba_off{};
             uint16_t guest_cmd{};
             uint16_t guest_msix_ctrl{};
             bool guest_msi_en{};
@@ -81,14 +88,21 @@ namespace syle {
                 for (unsigned i = 0u; i < 6u; ++i)
                     bars[i] = {};
                 has_msix = false;
+                has_msix_pba = false;
                 msix_phys_count = 0u;
                 msix_table_bar = 0u;
                 msix_table_off = 0u;
+                msix_pba_bar = 0u;
+                msix_pba_off = 0u;
             }
 
             /* Configure capability visibility; if msix_cap != 0 && !has_msix, unlink MSI-X from Guest cap list. */
             void configure_caps(uint8_t msi_cap_off, uint8_t msix_cap_off, bool msi_is_64bit, bool msix_usable,
-                                const pt_host_cfg_ops &ops) noexcept;
+                                const pt_host_cfg_ops &ops, uint8_t pm_cap_off = 0u) noexcept;
+
+            [[nodiscard]] syle_pci_pt_bar_view bar_view(unsigned idx) const noexcept;
+            [[nodiscard]] bool bar_placement_valid(unsigned idx, uint64_t guest_base, uint64_t host_base,
+                                                   uint64_t size, bool wide) const noexcept;
 
             [[nodiscard]] pt_guest_state snapshot_guest_state(uint16_t bdf) const noexcept;
             void apply_guest_state(const pt_guest_state &st, const pt_host_cfg_ops &ops) noexcept;
@@ -98,8 +112,8 @@ namespace syle {
             [[nodiscard]] bool resolve_guest_irq(uint32_t local_irq, uint64_t &out_addr,
                                                  uint32_t &out_data) const noexcept;
 
-            [[nodiscard]] bool handle_bar_mmio(uint64_t gpa, uint8_t width, bool write, uint64_t &val,
-                                               const pt_host_cfg_ops &ops) noexcept;
+            [[nodiscard]] io_status handle_bar_mmio(uint64_t gpa, uint8_t width, bool write, uint64_t &val,
+                                                    const pt_host_cfg_ops &ops) noexcept;
             [[nodiscard]] bool handle_cfg_rw(unsigned reg_off, uint8_t width, bool write, uint64_t &val,
                                              const pt_host_cfg_ops &ops) noexcept;
 

@@ -16,8 +16,52 @@ namespace vmm {
 
     mgr::slot::~slot() noexcept {
         if (_phase != HV_INSTANCE_EMPTY || _transitioning || _draining_devices || _op_busy ||
-            _guest_state != SYLE_GUEST_EMPTY)
+            _resources_owned || _service_registered || _guest_state != SYLE_GUEST_EMPTY)
             __builtin_trap();
+    }
+
+    int64_t mgr::slot::acquire_resources() noexcept {
+        if (!_resources.acquire)
+            return 0;
+        /* A callback can acquire partially before reporting failure. Ownership is
+         * recorded first and remains set until an explicit release succeeds. */
+        _resources_owned = true;
+        return _resources.acquire(_resource_context) ? -SYLE_GUEST_EQUARANTINED : 0;
+    }
+
+    int64_t mgr::slot::release_resources() noexcept {
+        if (_service_registered && _service.drain(_service_context))
+            return -SYLE_GUEST_EQUARANTINED;
+        if (_resources_owned) {
+            if (_resources.release(_resource_context))
+                return -SYLE_GUEST_EQUARANTINED;
+            _resources_owned = false;
+        }
+        return 0;
+    }
+
+    bool mgr::slot::accepts_service(const hv_instance_service *service, void *context) const noexcept {
+        return service && service->drain &&
+               (!_service_registered || (_service.drain == service->drain && _service_context == context));
+    }
+
+    bool mgr::slot::register_service_locked(const hv_instance_service *service, void *context) noexcept {
+        if (!accepts_service(service, context))
+            return false;
+        if (_service_registered)
+            return true;
+        _service = *service;
+        _service_context = context;
+        _service_registered = true;
+        return true;
+    }
+
+    void mgr::slot::reset_resources() noexcept {
+        _resources = {};
+        _resource_context = nullptr;
+        _service = {};
+        _service_context = nullptr;
+        _service_registered = false;
     }
 
     bool mgr::slot::drain_devices_clear() noexcept {
@@ -44,7 +88,7 @@ namespace vmm {
                                const hv_instance_resources *resources, void *resource_context,
                                width_admission admit) noexcept {
         if (_manager_closed || _phase != HV_INSTANCE_EMPTY || _transitioning || _op_busy ||
-            _hv._resources_owned || _hv._service_registered || !owner || !backend || !backend->prepare ||
+            _resources_owned || _service_registered || !owner || !backend || !backend->prepare ||
             !backend->start || !backend->stop || !backend->release ||
             (resources && (!resources->acquire || !resources->release)))
             return false;
@@ -60,8 +104,8 @@ namespace vmm {
         _quarantine = quarantine_stage::none;
         _configured = true;
         _admit_width = admit;
-        _hv._resources = resources ? *resources : hv_instance_resources{};
-        _hv._resource_context = resource_context;
+        _resources = resources ? *resources : hv_instance_resources{};
+        _resource_context = resource_context;
         _phase = HV_INSTANCE_DISABLED;
         return true;
     }
@@ -75,11 +119,11 @@ namespace vmm {
             return -SYLE_GUEST_ENOTSUP;
         if (_phase == HV_INSTANCE_ENABLED)
             return 0;
-        if (_hv._resources.acquire) {
+        if (_resources.acquire) {
             int64_t result;
             {
                 syle::detail::busy_scope busy(_transitioning);
-                result = _hv.acquire();
+                result = acquire_resources();
             }
             if (result) {
                 _phase = HV_INSTANCE_DRAINING;
@@ -205,7 +249,7 @@ namespace vmm {
 
     int64_t mgr::slot::disable_locked() noexcept {
         if (_phase == HV_INSTANCE_EMPTY ||
-            (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
+            (_phase == HV_INSTANCE_DISABLED && !_service_registered))
             return 0;
         _phase = HV_INSTANCE_DRAINING;
         // 先停止正在运行或此前停止失败（隔离态）的 VM，再吊销直通设备以确保重试可前进。
@@ -231,7 +275,7 @@ namespace vmm {
                 return -SYLE_GUEST_EQUARANTINED;
         }
         if (!result)
-            result = _hv.release();
+            result = release_resources();
         if (!result)
             _phase = HV_INSTANCE_DISABLED;
         return result;
@@ -242,7 +286,7 @@ namespace vmm {
         if (!edit || _transitioning || _op_busy)
             return -SYLE_GUEST_EBUSY;
         if (_phase == HV_INSTANCE_EMPTY ||
-            (_phase == HV_INSTANCE_DISABLED && !_hv._service_registered))
+            (_phase == HV_INSTANCE_DISABLED && !_service_registered))
             return 0;
         syle::detail::busy_scope busy(_transitioning);
         return disable_locked();
@@ -274,7 +318,7 @@ namespace vmm {
             __builtin_trap();
         if (hooks.on_destroy)
             hooks.on_destroy(hooks.context);
-        _hv.reset();
+        reset_resources();
         _phase = HV_INSTANCE_EMPTY;
         return 0;
     }
@@ -477,7 +521,7 @@ namespace vmm {
         if (!hv_identity || _manager_closed || _transitioning ||
             (_phase != HV_INSTANCE_ENABLED && _phase != HV_INSTANCE_DISABLED))
             return false;
-        if (!_hv.register_service(service, context))
+        if (!register_service_locked(service, context))
             return false;
         *hv_identity = &_hv;
         return true;
@@ -489,6 +533,16 @@ namespace vmm {
               slot(this, bootstrap_manager, kDefaultSlotPolicies[1], 2u),
               slot(this, bootstrap_manager, kDefaultSlotPolicies[2], 3u),
           } {}
+
+    mgr::~mgr() noexcept {
+        if (_group_busy || _prepare_lock || _preparing_slot != nullptr || _quota.active_count(0) != 0u ||
+            _quota.has_retained(0) || _admit.assigned_count(0) != 0u || _admit.has_retained(0))
+            __builtin_trap();
+        for (unsigned i = 0; i < kMaxSlots; ++i) {
+            if (_slots[i].phase() != HV_INSTANCE_EMPTY || _slots[i].state() != SYLE_GUEST_EMPTY)
+                __builtin_trap();
+        }
+    }
 
     bool mgr::round_step::run(void *context) noexcept {
         auto &step = *static_cast<round_step *>(context);
