@@ -6,16 +6,23 @@ namespace syle::vm_devices {
 
     namespace {
 
-        io_status port92_bus_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
-            return fw_port92_io(port, width, !write, val) ? io_status::ok : io_status::rejected;
+        constexpr plat_conf kDefaultPlat{};
+
+        const plat_conf &plat_from_ctx(void *ctx) noexcept {
+            return ctx ? *static_cast<const plat_conf *>(ctx) : kDefaultPlat;
         }
 
-        io_status cpuhp_bus_pio_tx(void *, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
-            return fw_cpuhp_absent_io(port, width, !write, val) ? io_status::ok : io_status::rejected;
+        io_status port92_bus_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+            return fw_port92_io(port, width, !write, val, plat_from_ctx(ctx)) ? io_status::ok : io_status::rejected;
         }
 
-        io_status tpm_bus_mmio_tx(void *, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
-            return fw_tpm_absent_mmio(gpa, width, write, val) ? io_status::ok : io_status::rejected;
+        io_status cpuhp_bus_pio_tx(void *ctx, uint16_t port, uint8_t width, bool write, uint64_t &val) noexcept {
+            return fw_cpuhp_absent_io(port, width, !write, val, plat_from_ctx(ctx)) ? io_status::ok
+                                                                                    : io_status::rejected;
+        }
+
+        io_status tpm_bus_mmio_tx(void *ctx, uint64_t gpa, uint8_t width, bool write, uint64_t &val) noexcept {
+            return fw_tpm_absent_mmio(gpa, width, write, val, plat_from_ctx(ctx)) ? io_status::ok : io_status::rejected;
         }
 
         io_status rom_write_ignore_mmio_tx(void *, uint64_t, uint8_t width, bool write, uint64_t &) noexcept {
@@ -44,35 +51,42 @@ namespace syle::vm_devices {
     }
 
     bool register_port92(bus &b) noexcept {
-        return b.register_pio(0x92u, 1u, nullptr, &kPort92Ops);
+        const auto &cfg = b.platform_config();
+        return b.register_pio(cfg.port92_port, 1u, const_cast<plat_conf *>(&cfg), &kPort92Ops);
     }
 
     bool unregister_port92(bus &b) noexcept {
-        return b.unregister_pio(0x92u, 1u, nullptr);
+        const auto &cfg = b.platform_config();
+        return b.unregister_pio(cfg.port92_port, 1u, &cfg);
     }
 
     bool register_cpuhp_absent(bus &b) noexcept {
-        if (!b.register_pio(0xaf00u, 4u, nullptr, &kCpuhpAbsentOps))
+        const auto &cfg = b.platform_config();
+        auto *ctx = const_cast<plat_conf *>(&cfg);
+        if (!b.register_pio(cfg.cpuhp_base_port, 4u, ctx, &kCpuhpAbsentOps))
             return false;
-        if (!b.register_pio(0xaf05u, 1u, nullptr, &kCpuhpAbsentOps)) {
-            (void)b.unregister_pio(0xaf00u, 4u, nullptr);
+        if (!b.register_pio(cfg.cpuhp_cmd_port, 1u, ctx, &kCpuhpAbsentOps)) {
+            (void)b.unregister_pio(cfg.cpuhp_base_port, 4u, ctx);
             return false;
         }
         return true;
     }
 
     bool unregister_cpuhp_absent(bus &b) noexcept {
-        const bool a = b.unregister_pio(0xaf00u, 4u, nullptr);
-        const bool c = b.unregister_pio(0xaf05u, 1u, nullptr);
+        const auto &cfg = b.platform_config();
+        const bool a = b.unregister_pio(cfg.cpuhp_base_port, 4u, &cfg);
+        const bool c = b.unregister_pio(cfg.cpuhp_cmd_port, 1u, &cfg);
         return a && c;
     }
 
     bool register_tpm_absent(bus &b) noexcept {
-        return b.register_mmio(UINT64_C(0xfed40000), 1u, nullptr, &kTpmAbsentOps);
+        const auto &cfg = b.platform_config();
+        return b.register_mmio(cfg.tpm_mmio_base, 1u, const_cast<plat_conf *>(&cfg), &kTpmAbsentOps);
     }
 
     bool unregister_tpm_absent(bus &b) noexcept {
-        return b.unregister_mmio(UINT64_C(0xfed40000), 1u, nullptr);
+        const auto &cfg = b.platform_config();
+        return b.unregister_mmio(cfg.tpm_mmio_base, 1u, &cfg);
     }
 
     bool register_firmware_stubs(bus &b) noexcept {

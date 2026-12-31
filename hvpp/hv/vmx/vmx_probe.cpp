@@ -1,4 +1,5 @@
 #include "vmx_probe.hpp"
+#include <syle/vmx_gate.h>
 
 #ifndef SYLE_VMX_PROBE_POLICY_ONLY
 #include <hv/hv.hpp>
@@ -18,23 +19,35 @@ bool syle_vmx_probe_free_page(uint64_t pa);
 namespace syle::vmx {
 
     const char *check_caps(const caps &c) noexcept {
-        if (!(c.feature_control & 1u))
-            return "FEATURE_CONTROL_UNLOCKED";
-        if (!(c.feature_control & 4u))
-            return "FIRMWARE_DISABLED";
-        const unsigned size = static_cast<unsigned>((c.basic >> 32) & 0x1fffu);
-        if (!size || size > 4096u || (c.basic & (uint64_t{1} << 31)))
-            return "INVALID_BASIC";
-        if (((c.basic >> 50) & 15u) != 6u)
-            return "UNSUPPORTED_MEMORY_TYPE";
-        if (c.cr4 & (uint64_t{1} << 13))
-            return "ALREADY_VMXE";
-        if ((c.cr0 & c.cr0_fixed0) != c.cr0_fixed0 || (c.cr0 & ~c.cr0_fixed1))
-            return "CR0_FIXED_BITS";
-        const uint64_t proposed = c.cr4 | (uint64_t{1} << 13);
-        if ((proposed & c.cr4_fixed0) != c.cr4_fixed0 || (proposed & ~c.cr4_fixed1))
-            return "CR4_FIXED_BITS";
-        return nullptr;
+        syle_vmx_caps shared{};
+        shared.feature = c.feature_control;
+        shared.basic = c.basic;
+        shared.cr0 = c.cr0;
+        shared.cr4 = c.cr4;
+        shared.cr0_fixed0 = c.cr0_fixed0;
+        shared.cr0_fixed1 = c.cr0_fixed1;
+        shared.cr4_fixed0 = c.cr4_fixed0;
+        shared.cr4_fixed1 = c.cr4_fixed1;
+        shared.intel_vmx = 1u;
+        shared.flags = SYLE_VMX_GATE_ALLOW_NESTED;
+        switch (syle_vmx_gate_caps(&shared)) {
+            case SYLE_OK:
+                return nullptr;
+            case SYLE_FEATURE_UNLOCKED:
+                return "FEATURE_CONTROL_UNLOCKED";
+            case SYLE_FIRMWARE_DISABLED:
+                return "FIRMWARE_DISABLED";
+            case SYLE_BAD_BASIC:
+                return (((c.basic >> 50) & 15u) != 6u) ? "UNSUPPORTED_MEMORY_TYPE" : "INVALID_BASIC";
+            case SYLE_ALREADY_OWNED:
+                return "ALREADY_VMXE";
+            case SYLE_CR0_INVALID:
+                return "CR0_FIXED_BITS";
+            case SYLE_CR4_INVALID:
+                return "CR4_FIXED_BITS";
+            default:
+                return "INVALID_BASIC";
+        }
     }
 
 #ifndef SYLE_VMX_PROBE_POLICY_ONLY
@@ -81,7 +94,7 @@ namespace syle::vmx {
         /* Explicit diagnostic build only. Never write IA32_FEATURE_CONTROL.
          * Allocator admits WB RAM only. Region uses required revision and alignment.
          * CPU may restrict VMX control structures to low 4 GiB via BASIC[48]. */
-        const bool below_4g = (hw.basic & (uint64_t{1} << 48)) != 0u;
+        const bool below_4g = syle_vmx_requires_32bit_phys(hw.basic) != 0;
         uint64_t physical = 0;
         void *region_va = nullptr;
         if (!syle_vmx_probe_alloc_page(below_4g, &physical, &region_va)) {

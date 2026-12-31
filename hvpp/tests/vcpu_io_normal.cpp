@@ -260,6 +260,52 @@ namespace {
         }
     }
 
+    void test_custom_plat_conf_lapic_base() {
+        normal_mock_hvcpu hw{};
+        setup_64bit_sregs(hw.sregs);
+        syle::bus bus{};
+        syle::virq irq{};
+        irq.admit_cpu(0u);
+        auto *apic = irq.lapic(0u);
+        assert(apic);
+        apic->reset(0u, true);
+
+        syle::vm_devices::plat_conf cfg{};
+        cfg.lapic_base = UINT64_C(0xfef00000);
+        assert(cfg.valid());
+
+        syle::vcpu vc{0u, hw};
+        assert(vc.init(0u, syle::cpu_role::bsp) && vc.bind_vlapic(apic));
+        vc.set_platform_config(cfg);
+        assert(vc.lapic_base() == cfg.lapic_base);
+
+        mock_guest_mem mem{};
+        mem.code[0] = 0x89u;
+        mem.code[1] = 0x08u;  // MOV [rax], ecx
+        mem.code_len = 2u;
+        vc.bind_guest_mem_sink({&mem, read_gva_cb, nullptr, prepare_write_gva_cb});
+
+        syle::hv_exit ex{};
+        // Default 0xfee00000 must not route to vlapic when plat_conf overrides lapic_base.
+        hw.regs.rip = mem.code_base;
+        hw.regs.rax = UINT64_C(0xfee00000) + syle::vlapic::reg_tpr;
+        hw.regs.rcx = 0x40u;
+        hw.next_exit = {};
+        hw.next_exit.reason = syle::exit_reason::mmio;
+        hw.next_exit.guest_phys = hw.regs.rax;
+        hw.next_exit.qual = 2u;
+        assert(vc.step_once(0u, 0u, bus, irq, ex) == syle::exit_act::fault);
+        assert(apic->tpr() == 0u);
+
+        // Custom lapic_base routes directly to vlapic.
+        hw.regs.rip = mem.code_base;
+        hw.regs.rax = cfg.lapic_base + syle::vlapic::reg_tpr;
+        hw.regs.rcx = 0x40u;
+        hw.next_exit.guest_phys = hw.regs.rax;
+        assert(vc.step_once(0u, 10u, bus, irq, ex) == syle::exit_act::cont);
+        assert(apic->tpr() == 0x40u && hw.regs.rip == mem.code_base + 2u);
+    }
+
 }  // namespace
 
 int main() {
@@ -568,6 +614,7 @@ int main() {
     }
 
     test_cpuid_lapic_reload();
+    test_custom_plat_conf_lapic_base();
     std::puts("vcpu_io_normal: PIO, MOVSB, ordered staging, zero-count REP & CPUID.15 LAPIC wakeup PASS");
     return 0;
 }

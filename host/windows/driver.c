@@ -5,6 +5,7 @@
 
 DRIVER_INITIALIZE DriverEntry;
 static FAST_MUTEX cycle_lock;
+static volatile LONG vmx_quarantined;
 static UNICODE_STRING link_name = RTL_CONSTANT_STRING(L"\\DosDevices\\SyleVmx");
 static const GUID device_guid = {0x2b8bd1b6,0xb90a,0x4ac2,{0x92,0x59,0x32,0x35,0x6a,0x71,0x34,0xa6}};
 extern unsigned SyleVmxOn(syle_u64 *);
@@ -17,10 +18,23 @@ static unsigned on(void *ctx, syle_u64 p) { UNREFERENCED_PARAMETER(ctx); return 
 static unsigned clear(void *ctx, syle_u64 p) { UNREFERENCED_PARAMETER(ctx); return SyleVmxClear(&p); }
 static unsigned load(void *ctx, syle_u64 p) { UNREFERENCED_PARAMETER(ctx); return SyleVmxLoad(&p); }
 static unsigned read_current(void *ctx, syle_u64 *p) { UNREFERENCED_PARAMETER(ctx); return SyleVmxCurrent(p); }
-static void off(void *ctx)
+static unsigned off(void *ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
-    if (SyleVmxOff()) KeBugCheckEx(DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS, 0x53594c45, 0, 0, 0);
+    return SyleVmxOff();
+}
+static BOOLEAN probe_requires_32bit_phys(void)
+{
+    int regs[4];
+    unsigned intel_vmx, hypervisor;
+    __cpuid(regs, 0);
+    intel_vmx = regs[1] == 0x756e6547 && regs[3] == 0x49656e69 && regs[2] == 0x6c65746e;
+    __cpuid(regs, 1);
+    intel_vmx &= !!(regs[2] & (1u << 5));
+    hypervisor = !!(regs[2] & (1u << 31));
+    if (!intel_vmx || hypervisor)
+        return FALSE;
+    return syle_vmx_requires_32bit_phys(__readmsr(0x480)) ? TRUE : FALSE;
 }
 static void run_cycle(void *on_page, void *vmcs_page, struct syle_vmx_result *r)
 {
@@ -55,8 +69,16 @@ static NTSTATUS cycle(struct syle_vmx_result *r)
     GROUP_AFFINITY target = {0}, previous;
     KIRQL old_irql;
     void *on_page, *vmcs_page;
+    BOOLEAN retain_pages = FALSE;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    high.QuadPart = 0xffffffffull;
+    RtlZeroMemory(r, sizeof(*r));
+    if (InterlockedCompareExchange(&vmx_quarantined, 0, 0) != 0) {
+        r->abi = SYLE_HOST_ABI;
+        r->step = SYLE_STEP_GATE;
+        r->error = SYLE_QUARANTINED;
+        return STATUS_SUCCESS;
+    }
+    high.QuadPart = probe_requires_32bit_phys() ? 0xffffffffll : 0x7fffffffffffffffll;
     /* Allocate before entering the pinned, nonpreemptible VMX transaction. */
     on_page = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, boundary, MmCached);
     vmcs_page = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, boundary, MmCached);
@@ -66,10 +88,18 @@ static NTSTATUS cycle(struct syle_vmx_result *r)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     RtlZeroMemory(on_page, PAGE_SIZE); RtlZeroMemory(vmcs_page, PAGE_SIZE);
-    RtlZeroMemory(r, sizeof(*r));
     target.Group = 0; target.Mask = 1;
     /* FAST_MUTEX raises to APC_LEVEL, where group affinity takes effect. */
     ExAcquireFastMutex(&cycle_lock);
+    if (InterlockedCompareExchange(&vmx_quarantined, 0, 0) != 0) {
+        r->abi = SYLE_HOST_ABI;
+        r->step = SYLE_STEP_GATE;
+        r->error = SYLE_QUARANTINED;
+        ExReleaseFastMutex(&cycle_lock);
+        MmFreeContiguousMemory(vmcs_page);
+        MmFreeContiguousMemory(on_page);
+        return STATUS_SUCCESS;
+    }
     KeSetSystemGroupAffinityThread(&target, &previous);
     old_irql = KeRaiseIrqlToDpcLevel();
     _disable();
@@ -77,8 +107,15 @@ static NTSTATUS cycle(struct syle_vmx_result *r)
     _enable();
     KeLowerIrql(old_irql);
     KeRevertToUserGroupAffinityThread(&previous);
+    if (r->error == SYLE_QUARANTINED) {
+        InterlockedExchange(&vmx_quarantined, 1);
+        retain_pages = TRUE;
+    }
     ExReleaseFastMutex(&cycle_lock);
-    MmFreeContiguousMemory(vmcs_page); MmFreeContiguousMemory(on_page);
+    if (!retain_pages) {
+        MmFreeContiguousMemory(vmcs_page);
+        MmFreeContiguousMemory(on_page);
+    }
     return STATUS_SUCCESS;
 }
 static NTSTATUS complete(PIRP irp, NTSTATUS status, ULONG_PTR bytes)

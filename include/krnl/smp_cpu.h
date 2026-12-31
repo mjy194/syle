@@ -48,6 +48,9 @@ void smp_cpu_init_at(unsigned slot,struct smp_cpu_fault *fault);
  * clears IF; callback must not enable it. Callback owns APIC EOI, if needed.
  * Callback must use kernel general-register-only/no-red-zone ABI. */
 void smp_cpu_set_ipi(void (*handler)(void *),void *context);
+/* BSP-only, while IF=0. Installs the BSP's dedicated vector 0x40 IPI callback
+ * used by APs to trigger lock-free BSP maintenance (e.g. INVEPT). */
+void smp_cpu_set_bsp_ipi(void (*handler)(void *),void *context);
 #ifdef __cplusplus
 }
 #endif

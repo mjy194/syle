@@ -176,6 +176,37 @@ int main() {
     assert(b.pio_count() == 0 && b.mmio_count() == 1);
     assert(b.unregister_mmio(UINT64_C(0xfed40000), 1u, &dev));
 
+    // Custom plat_conf firmware stubs: port92, cpuhp, and TPM MMIO follow bus platform_config().
+    {
+        syle::bus cb;
+        syle::vm_devices::plat_conf cfg{};
+        cfg.lapic_base = UINT64_C(0xfef00000);
+        cfg.ioapic_base = UINT64_C(0xfec20000);
+        cfg.hpet_base = UINT64_C(0xfed20000);
+        cfg.tpm_mmio_base = UINT64_C(0xfed50000);
+        cfg.port92_port = 0x94u;
+        cfg.cpuhp_base_port = 0xaf10u;
+        cfg.cpuhp_cmd_port = 0xaf15u;
+        assert(cfg.valid());
+        assert(cb.set_platform_config(cfg));
+        assert(syle::vm_devices::register_firmware_stubs(cb));
+
+        uint64_t cval = 0u;
+        assert(cb.pio_tx(0x92u, 1u, false, cval) == syle::io_status::rejected);
+        assert(cb.pio_tx(0xaf00u, 4u, false, cval) == syle::io_status::rejected);
+        assert(cb.pio_tx(0xaf05u, 1u, true, cval) == syle::io_status::rejected);
+        assert(cb.mmio_tx(UINT64_C(0xfed40000), 1u, false, cval) == syle::io_status::rejected);
+
+        assert(cb.pio_tx(cfg.port92_port, 1u, false, cval) == syle::io_status::ok && cval == 0x02u);
+        assert(cb.pio_tx(cfg.cpuhp_base_port, 4u, false, cval) == syle::io_status::ok && cval == 0xffffffffu);
+        cval = 0u;
+        assert(cb.pio_tx(cfg.cpuhp_cmd_port, 1u, true, cval) == syle::io_status::ok);
+        assert(cb.mmio_tx(cfg.tpm_mmio_base, 1u, false, cval) == syle::io_status::ok && cval == 0xffu);
+
+        syle::vm_devices::unregister_firmware_stubs(cb);
+        assert(cb.pio_count() == 0 && cb.mmio_count() == 0);
+    }
+
     // 4. Device lifecycle: poll_irq, tick fail-closed latching, and fail-closed try_close_all retention/retry.
     assert(b.register_device(&dev, &kMockOps) && b.device_count() == 1);
     assert(!b.register_device(&dev, &kMockOps));  // duplicate

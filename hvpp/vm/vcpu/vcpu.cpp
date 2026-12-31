@@ -282,10 +282,11 @@ namespace syle {
                 return (st == io_status::fault) ? mmio_tx_status::fatal : mmio_tx_status::rejected;
             };
             auto do_mmio = [&](uint64_t gpa, uint8_t w, bool write, uint64_t &val) noexcept -> io_status {
-                if (apic && gpa >= UINT64_C(0xfee00000) && gpa < UINT64_C(0xfee01000)) {
+                const uint64_t lapic_base = self.lapic_base();
+                if (apic && gpa >= lapic_base && gpa < lapic_base + UINT64_C(0x1000)) {
                     if (w != 4u || (gpa & 3u) != 0u)
                         return io_status::rejected;
-                    const uint32_t off = static_cast<uint32_t>(gpa - UINT64_C(0xfee00000));
+                    const uint32_t off = static_cast<uint32_t>(gpa - lapic_base);
                     if (!write) {
                         if (off == vlapic::reg_timer_ccr) {
                             uint32_t ccr = 0u;

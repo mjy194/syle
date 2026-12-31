@@ -4,7 +4,6 @@
 
 namespace syle {
 
-    class vm;
     class vmem;
     class hv;
     class vp;
@@ -14,6 +13,7 @@ namespace syle {
     namespace detail {
         class aperture_gate;
         class aperture_edit;
+        struct domain_borrow_access;
         struct domain_core_test_access;
     }
 
@@ -24,7 +24,9 @@ namespace syle {
      * Embedded CPU backing and Stage-2 memory fail-stop if not drained. */
     class domain final {
         public:
-            static constexpr uint32_t kMaxCpus = 128u;
+            static constexpr uint32_t kMaxCpus = static_cast<uint32_t>(kHvMaxPcpus);
+            static_assert(kMaxCpus == SYLE_MAX_CPUS && kMaxCpus == kHvMaxPcpus,
+                          "domain::kMaxCpus must match SYLE_MAX_CPUS and kHvMaxPcpus");
 
             // Trusted management interface. One successful bind pins a distinct
             // authorization set until the managed root has actually been released.
@@ -119,7 +121,7 @@ namespace syle {
             friend class hv;
             friend class vp;
             friend class vcpu;
-            friend class vm;
+            friend struct detail::domain_borrow_access;
             friend struct detail::domain_core_test_access;
 
             // A VM takes its aperture gate first, then this domain's
@@ -166,21 +168,21 @@ namespace syle {
             [[nodiscard]] bool owns_member_locked(const vp &member) const noexcept;
             [[nodiscard]] bool admitted_member_locked(const vp &member) const noexcept;
 
-            [[nodiscard]] bool borrowed_by_locked(const vm &holder) const noexcept;
+            [[nodiscard]] bool borrowed_by_locked(const void *borrower_token) const noexcept;
             [[nodiscard]] hv_status install_startup(vp &member, uint32_t pcpu_id, uint8_t vector) noexcept;
 
             [[nodiscard]] bool breakpoint_platform_locked() const noexcept;
 
-            [[nodiscard]] hv_status borrow_memory_locked(const vm &holder, const hv *expected_owner, slat_view &out,
-                                                      bool breakpoint_client) noexcept;
+            [[nodiscard]] hv_status borrow_memory_locked(const void *borrower_token, const hv *expected_owner,
+                                                         slat_view &out, bool breakpoint_client) noexcept;
 
-            [[nodiscard]] bool return_memory_locked(const vm &holder) noexcept;
+            [[nodiscard]] bool return_memory_locked(const void *borrower_token) noexcept;
 
-            [[nodiscard]] bool attach_cpu_locked(const vm &holder, uint32_t id, const vp &member) noexcept;
+            [[nodiscard]] bool attach_cpu_locked(const void *borrower_token, uint32_t id, const vp &member) noexcept;
 
-            [[nodiscard]] bool detach_cpu_locked(const vm &holder, uint32_t id, const vp &member) noexcept;
+            [[nodiscard]] bool detach_cpu_locked(const void *borrower_token, uint32_t id, const vp &member) noexcept;
 
-            [[nodiscard]] bool sole_attached_locked(const vm &holder, uint32_t id, const vp &member) noexcept;
+            [[nodiscard]] bool sole_attached_locked(const void *borrower_token, uint32_t id, const vp &member) noexcept;
 
             class slat;
             struct state_type;

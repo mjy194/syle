@@ -4,10 +4,6 @@
 #include "domain.hpp"
 #include "hv_types.hpp"
 
-namespace vmm {
-    class mgr;
-}
-
 namespace syle {
 
     namespace detail { struct mmu_dispatch; }
@@ -67,7 +63,7 @@ namespace syle {
             // Host lifecycle calls are serialized by the management owner. A busy
             // close leaves dispatch and the generation intact for cleanup retries.
             [[nodiscard]] hv_status shutdown_backend() noexcept {
-                if (_resources_owned || _active_mems || has_enabled_cpu())
+                if (_active_mems || has_enabled_cpu())
                     return hv_status::busy;
                 retire_dispatch();
                 return hv_status::ok;
@@ -118,17 +114,11 @@ namespace syle {
                 return false;
             }
 
-            friend class ::vmm::mgr;
             friend class domain;
             friend struct detail::domain_core_test_access;
             using cpu_factory_fn = hv_status (*)(void *, uint32_t, uint64_t, bool, const host_ops &) noexcept;
             [[nodiscard]] const detail::mmu_dispatch &mmu_dispatch() const noexcept;
 
-            [[nodiscard]] int64_t acquire() noexcept;
-            [[nodiscard]] int64_t release() noexcept;
-            [[nodiscard]] bool accepts_service(const hv_instance_service *, void *) const noexcept;
-            [[nodiscard]] bool register_service(const hv_instance_service *, void *) noexcept;
-            void reset() noexcept;
             [[nodiscard]] static uint64_t allocate_backend_epoch() noexcept;
             [[nodiscard]] bool acquire_stage2_root() noexcept {
                 if (_active_mems == UINT32_MAX)
@@ -147,16 +137,6 @@ namespace syle {
             [[nodiscard]] static hv_status make_cpu_impl(void *storage, uint32_t vcpu_id, uint64_t root_token,
                                                          bool memory_valid, const host_ops &host) noexcept;
 
-            [[nodiscard]] void *service_context() const noexcept {
-                return _service_registered ? _service_context : nullptr;
-            }
-
-            hv_instance_resources _resources{};
-            void *_resource_context{};
-            bool _resources_owned{};
-            hv_instance_service _service{};
-            void *_service_context{};
-            bool _service_registered{};
             host_ops _host_ops{};
             hv_caps _caps{};
             hv_status (*_enable_pcpu)(uint32_t, bool &) noexcept {};
@@ -165,7 +145,6 @@ namespace syle {
             const detail::mmu_dispatch *_mmu_dispatch{};
             uint64_t _backend_epoch{};
             // Includes failed explicit enables whose rollback must be retried.
-            // Host-managed sessions use _resources_owned.
             bool _cpu_held[kHvMaxPcpus]{};
             uint32_t _active_mems{};
             bool _ready{};

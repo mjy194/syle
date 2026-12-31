@@ -99,6 +99,8 @@ namespace syle::mach::detail_rt {
     constexpr size_t kMaxGuestPages = static_cast<size_t>(kGuestMemoryMib * 256u) + 2048u;
     constexpr size_t kMaxEptPages = static_cast<size_t>(kGuestMemoryMib / 2u) + 512u;
     constexpr uint32_t kMaxRuntimeVcpus = SYLE_GUEST_MAX_VCPUS;
+    static_assert(kMaxRuntimeVcpus == SYLE_MAX_CPUS && kMaxRuntimeVcpus == syle::domain::kMaxCpus,
+                  "kMaxRuntimeVcpus must match SYLE_MAX_CPUS and domain::kMaxCpus");
     inline constexpr unsigned kMachineCount = 3;
 #ifdef SYLE_PERF
     // Keep all slots in .bss even though the primary runtime has nonzero initializers.
@@ -129,6 +131,8 @@ namespace syle::mach::detail_rt {
     // Host-owned arguments remain resident until the CPU worker retires the call.
     struct ap_context {
         uint32_t vmx_ready{};
+        uint64_t async_token{};
+        uint64_t quarantined_token{};
         umach_kernel_runtime *wave_rt{};
         remote_invept_args invept_arg{};
         remote_step_args step_arg{};
@@ -155,6 +159,7 @@ namespace syle::mach::detail_rt {
     // VMM-owned per-AP runtime state; physical CPU topology and workers live in krnl::cpu.
     struct host_runtime {
         ap_context aps[HOST_AP_LIMIT]{};
+        uint64_t invept_failed_mask[2]{};
     };
     extern host_runtime g_host;
 

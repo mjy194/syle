@@ -134,6 +134,7 @@ namespace probe {
             if (!work.borrow()) return false;
             auto *sync = guest::bytes(a.mailbox);
             const auto ap = krnl::cpu::at(1u);
+            const uint64_t tok = ap.next_token();
             const auto sts = ap.disp(
                 [](void *p) noexcept { return guest::self(p).step(1); }, b,
                 [](void *p) noexcept {
@@ -142,7 +143,7 @@ namespace probe {
                     s[1] = 0;
                     s[4] = 1;
                 },
-                &a.mailbox);
+                &a.mailbox, tok);
             if (sts != krnl::cpu::call_sts::ok) {
                 work.joined();
                 return false;
