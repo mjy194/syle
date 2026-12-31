@@ -64,6 +64,7 @@ namespace {
         struct cpu_state {};
         static constexpr syle::hv_vendor vendor = syle::hv_vendor::intel_vmx;
         static inline bool fail_cpu_init{};
+        static inline bool fail_mmu_release{};
 
         static syle::hv_status probe(syle::hv_caps &caps) noexcept {
             caps.phys_addr_bits = 48u;
@@ -122,7 +123,9 @@ namespace {
             }
             return syle::hv_status::ok;
         }
-        static syle::hv_status mmu_managed_release(uint32_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status mmu_managed_release(uint32_t) noexcept {
+            return fail_mmu_release ? syle::hv_status::busy : syle::hv_status::ok;
+        }
 
         static syle::hv_status cpu_init(cpu_state &, uint32_t, uint64_t) noexcept {
             return fail_cpu_init ? syle::hv_status::hw_fault : syle::hv_status::ok;
@@ -460,6 +463,7 @@ int main() {
         g_display_clear_calls = 0u;
         g_fail_block_close = false;
         mock_hv_backend::fail_cpu_init = false;
+        mock_hv_backend::fail_mmu_release = false;
 
         assert(syle::mach::krnl_bridge_assemble(&rt, 4096u * 4u, 1u, syle::mach::acpi::min));
         assert(!rt.assembly.empty() && rt.assembly.close_devs_on_teardown && rt.assembly.firmware.active());
@@ -481,23 +485,37 @@ int main() {
         rt.ramfb_active = true;
         rt.ramfb_addr = UINT64_C(0xbeef0000);
 
-        // Bus close failure must preserve host staged/display state and block Stage-2 close & RAM free.
+        // Stage 1 blocked: bus close failure must preserve host staged/display state and block Stage-2 close & RAM free.
         assert(!syle::mach::krnl_bridge_release_all(&rt));
         assert(fdev.closes == 1u && rt.vcpu_count == 0u && rt.hwcpu_count == 0u);
         assert(rt.assembly.close_devs_on_teardown && !rt.assembly.empty());
         assert(rt.fw_cfg_stage_active && rt.ramfb_active && rt.ramfb_addr == UINT64_C(0xbeef0000));
         assert(g_display_clear_calls == 0u && rt.slat_held && g_mem_backend.free_calls == 0u);
 
-        // Unblock bus device while independent host_block_close fails:
-        // VM/bus/Stage-2/RAM cleanup must complete while release_all still returns false.
+        // Stage 2 succeeds (bus + VM vmem closed & detached), Stage 3 blocked (host domain close fails):
+        // host device state & vmem detach complete, but rt.slat_held stays true and ZERO RAM grants may be freed!
         fdev.fail_close = false;
-        g_fail_block_close = true;
+        mock_hv_backend::fail_mmu_release = true;
         assert(!syle::mach::krnl_bridge_release_all(&rt));
-        assert(fdev.closes == 2u && rt.assembly.empty());
+        assert(fdev.closes == 2u && !rt.assembly.close_devs_on_teardown && !rt.assembly.firmware.active());
         assert(!rt.uart_registered && !rt.pc_fw_registered && !rt.fw_cfg_stage_active && !rt.ramfb_active);
         assert(g_display_clear_calls == 1u);
+        assert(rt.manager->memory() == nullptr && !rt.slat_ready && rt.slat_held);
+        assert(g_mem_backend.free_calls == 0u && !rt.assembly.empty() && rt.assembly.low_grant.id != 0u);
+
+        // Stage 3 succeeds (host domain closed), Stage 4 enters quota quarantine (free_rc::retry):
+        mock_hv_backend::fail_mmu_release = false;
+        g_mem_backend.free_mode = vmm::free_rc::retry;
+        assert(!syle::mach::krnl_bridge_release_all(&rt));
         assert(!rt.slat_held && !rt.slat_ready && rt.manager->memory() == nullptr);
-        assert(g_mem_backend.free_calls == 1u && !rt.manager->has_retained_mem());
+        assert(g_mem_backend.free_calls >= 1u && rt.manager->has_retained_mem() && !rt.assembly.empty());
+
+        // Stage 4 completes (quota reaped & receipt cleared) while independent host_block_close fails:
+        // independent cleanup must never block Phases 3a-3c, but still gates overall ok.
+        g_mem_backend.free_mode = vmm::free_rc::ok;
+        g_fail_block_close = true;
+        assert(!syle::mach::krnl_bridge_release_all(&rt));
+        assert(rt.assembly.empty() && !rt.manager->has_retained_mem());
 
         // Retry after host_block_close recovers succeeds and allows clean re-assembly.
         g_fail_block_close = false;

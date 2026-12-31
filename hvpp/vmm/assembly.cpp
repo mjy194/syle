@@ -221,7 +221,7 @@ namespace vmm {
         return mem->sync();
     }
 
-    bool vm_assembly::try_teardown(quota &mm, admit &dm, syle::vm &dst, assembly_receipt &receipt) noexcept {
+    bool vm_assembly::try_close_vm(admit &dm, syle::vm &dst, assembly_receipt &receipt) noexcept {
         auto edit = dst.acquire_aperture_edit();
         if (!edit)
             return false;
@@ -300,42 +300,60 @@ namespace vmm {
                 } else if (!mem->closed() && !mem->try_close()) {
                     mmu_closed = false;
                 }
+            } else if (receipt.vars_mapped || receipt.fw_mapped || receipt.high_mapped || receipt.low_mapped) {
+                mmu_closed = false;
             }
         }
         if (!mmu_closed)
             clean = false;
 
-        if (mmu_closed) {
-            auto release_segment = [&](mem_grant &grant, uint64_t gpa, bool &authorized) noexcept {
-                if (authorized && grant.id != 0) {
-                    if (mm.revoke_window(receipt.vm_id, grant, gpa))
-                        authorized = false;
-                }
-                if (grant.id != 0) {
-                    if (mm.try_free(receipt.vm_id, grant)) {
-                        authorized = false;
-                    } else {
-                        if (grant.id == 0)
-                            authorized = false;
-                        clean = false;
-                    }
-                } else if (authorized) {
+        return clean;
+    }
+
+    bool vm_assembly::try_release_quota(quota &mm, assembly_receipt &receipt) noexcept {
+        if (receipt.empty())
+            return true;
+        // Fail-closed：VM 侧固件、虚拟设备、直通 DMA 与 Stage-2 映射未全部关闭前禁止返还配额。
+        if (receipt.firmware.active() || receipt.close_devs_on_teardown || receipt.pt_count != 0 ||
+            receipt.low_mapped || receipt.high_mapped || receipt.fw_mapped || receipt.vars_mapped)
+            return false;
+
+        bool clean = true;
+        auto release_segment = [&](mem_grant &grant, uint64_t gpa, bool &authorized) noexcept {
+            if (authorized && grant.id != 0) {
+                if (mm.revoke_window(receipt.vm_id, grant, gpa))
                     authorized = false;
+            }
+            if (grant.id != 0) {
+                if (mm.try_free(receipt.vm_id, grant)) {
+                    authorized = false;
+                } else {
+                    if (grant.id == 0)
+                        authorized = false;
+                    clean = false;
                 }
-            };
-            release_segment(receipt.vars_grant, receipt.vars_gpa, receipt.vars_authorized);
-            release_segment(receipt.fw_grant, receipt.fw_gpa, receipt.fw_authorized);
-            release_segment(receipt.high_grant, receipt.high_ram_base, receipt.high_authorized);
-            release_segment(receipt.low_grant, 0u, receipt.low_authorized);
-            if (mm.has_retained(receipt.vm_id) && !mm.reap(receipt.vm_id))
-                clean = false;
-            if (mm.active_count(receipt.vm_id) != 0 || mm.has_retained(receipt.vm_id))
-                clean = false;
-        }
+            } else if (authorized) {
+                authorized = false;
+            }
+        };
+        release_segment(receipt.vars_grant, receipt.vars_gpa, receipt.vars_authorized);
+        release_segment(receipt.fw_grant, receipt.fw_gpa, receipt.fw_authorized);
+        release_segment(receipt.high_grant, receipt.high_ram_base, receipt.high_authorized);
+        release_segment(receipt.low_grant, 0u, receipt.low_authorized);
+        if (mm.has_retained(receipt.vm_id) && !mm.reap(receipt.vm_id))
+            clean = false;
+        if (mm.active_count(receipt.vm_id) != 0 || mm.has_retained(receipt.vm_id))
+            clean = false;
 
         if (clean)
             clear_receipt(receipt);
         return clean;
+    }
+
+    bool vm_assembly::try_teardown(quota &mm, admit &dm, syle::vm &dst, assembly_receipt &receipt) noexcept {
+        if (!try_close_vm(dm, dst, receipt))
+            return false;
+        return try_release_quota(mm, receipt);
     }
 
     bool mgr::slot::assemble(const assembly_cfg &cfg, assembly_receipt &receipt) noexcept {
@@ -343,6 +361,30 @@ namespace vmm {
             (_phase != HV_INSTANCE_DISABLED && _phase != HV_INSTANCE_ENABLED))
             return false;
         return vm_assembly::assemble(cfg, _owner->_quota, _owner->_admit, _vm, _vm_id, receipt);
+    }
+
+    bool mgr::slot::try_close_vm(assembly_receipt &receipt) noexcept {
+        if (!_owner || _manager_closed)
+            return false;
+        const bool allowed_phase =
+            (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED ||
+             _phase == HV_INSTANCE_DRAINING);
+        if (!allowed_phase || (_transitioning && _phase != HV_INSTANCE_DRAINING))
+            return false;
+        return vm_assembly::try_close_vm(_owner->_admit, _vm, receipt);
+    }
+
+    bool mgr::slot::try_release_quota(assembly_receipt &receipt) noexcept {
+        if (!_owner || _manager_closed)
+            return false;
+        const bool allowed_phase =
+            (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED ||
+             _phase == HV_INSTANCE_DRAINING);
+        if (!allowed_phase || (_transitioning && _phase != HV_INSTANCE_DRAINING))
+            return false;
+        if (auto *mem = _vm.memory(); mem && !mem->closed())
+            return false;
+        return vm_assembly::try_release_quota(_owner->_quota, receipt);
     }
 
     bool mgr::slot::try_teardown(assembly_receipt &receipt) noexcept {

@@ -147,8 +147,10 @@ namespace vmm {
                     [[nodiscard]] bool has_retained_devs() const noexcept;
                     [[nodiscard]] size_t assigned_dev_count() const noexcept;
 
-                    // 受控按槽 VM 装配与逆序拆卸委托（经由全局唯一 quota/admit 与本槽位 vm 运作）。
+                    // 受控按槽 VM 装配与分阶段逆序拆卸委托（经由全局唯一 quota/admit 与本槽位 vm 运作）。
                     [[nodiscard]] bool assemble(const assembly_cfg &cfg, assembly_receipt &receipt) noexcept;
+                    [[nodiscard]] bool try_close_vm(assembly_receipt &receipt) noexcept;
+                    [[nodiscard]] bool try_release_quota(assembly_receipt &receipt) noexcept;
                     [[nodiscard]] bool try_teardown(assembly_receipt &receipt) noexcept;
 
                     // 受控组件访问与生命周期委托（全部经由 vm 公共接口）。

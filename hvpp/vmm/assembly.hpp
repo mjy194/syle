@@ -102,9 +102,16 @@ namespace vmm {
         // 仅同步 Stage-2 MMU 状态，不维护额外电源或生命周期状态机。
         [[nodiscard]] static bool reset(syle::vm &dst) noexcept;
 
-        // 严格按设备/DMA-before-release 逆序拆卸：先卸载板级固件并关闭全部虚拟设备、
-        // 吊销并回收全部直通 DMA 设备，仅在虚拟设备关闭且 DMA 清零后关闭 Stage-2，
-        // 再撤销窗口并释放物理内存授权。全部清空时重置 receipt 并返回 true。
+        // 阶段 1：仅负责 VM 侧资源关闭（板级固件注销、虚拟总线关闭、直通 DMA 吊销与回收、Stage-2 vmem 解映射与关闭）；
+        // 不释放物理内存配额，也不清零 receipt 中的 grant，供宿主协调层先终止宿主 Stage-2 域再执行配额返还。
+        [[nodiscard]] static bool try_close_vm(admit &dm, syle::vm &dst,
+                                               assembly_receipt &receipt) noexcept;
+
+        // 阶段 2：仅在阶段 1（try_close_vm）及宿主 Stage-2 域终止完成后执行配额窗口撤销、物理内存释放与隔离回收；
+        // 若回执仍含未清理的固件/虚拟设备/直通设备/映射标记则 fail-closed 返回 false。全部清空时重置 receipt 并返回 true。
+        [[nodiscard]] static bool try_release_quota(quota &mm, assembly_receipt &receipt) noexcept;
+
+        // 便捷组合接口（无外部宿主域终止步骤时使用）：依次执行 try_close_vm 与 try_release_quota。
         [[nodiscard]] static bool try_teardown(quota &mm, admit &dm, syle::vm &dst,
                                                assembly_receipt &receipt) noexcept;
     };

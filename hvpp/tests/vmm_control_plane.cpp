@@ -890,17 +890,23 @@ namespace {
             cfg3.pt_count = 0;
             assert(vmm::vm_assembly::assemble(cfg3, mm, dm, guest3, 9u, rec3));
             assert(rec3.firmware.stubs_registered() && rec3.firmware.rom_write_ignore_registered);
+            // VM 侧关闭未完成前直接调用 try_release_quota 必须 fail-closed 拒绝且不释放任何配额。
+            assert(!vmm::vm_assembly::try_release_quota(mm, rec3));
+            assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u && !rec3.empty());
             // 模拟外部移除 ROM 写忽略路由导致固件状态与总线不一致。
             assert(syle::vm_devices::unregister_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
             assert(!vmm::vm_assembly::try_teardown(mm, dm, guest3, rec3));
             assert(!rec3.empty() && rec3.firmware.active() && rec3.firmware.rom_write_ignore_registered);
             assert(rec3.close_devs_on_teardown && !mmu3.closed && mmu3.closes == 0u);
             assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u);
-            // 恢复 ROM 写忽略路由后重试拆卸，固件状态、总线、Stage-2 与内存全部干净清理。
+            // 恢复 ROM 写忽略路由后分段执行 try_close_vm -> try_release_quota，验证两阶段完成凭据严格分离。
             assert(syle::vm_devices::register_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
-            assert(vmm::vm_assembly::try_teardown(mm, dm, guest3, rec3));
-            assert(rec3.empty() && !rec3.firmware.active() && mmu3.closed);
-            assert(mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u && !mm.has_retained(9u));
+            assert(vmm::vm_assembly::try_close_vm(dm, guest3, rec3));
+            assert(!rec3.empty() && !rec3.firmware.active() && !rec3.close_devs_on_teardown && mmu3.closed);
+            assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u);
+            assert(vmm::vm_assembly::try_release_quota(mm, rec3));
+            assert(rec3.empty() && mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u &&
+                   !mm.has_retained(9u));
             assert(guest3.unbind_memory());
             mm.close_space(mmu3.policy_epoch);
         }

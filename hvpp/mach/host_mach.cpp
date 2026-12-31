@@ -321,6 +321,7 @@ namespace syle::mach {
                     rt.last_ramfb_present_ns = 0u;
                 }
             };
+            /* Phase 3a: close virtual bus devices, board firmware, PT DMA, and VM Stage-2 vmem. */
             // Retire the firmware's own PIO/MMIO receipts before the bus drops
             // its routes. Otherwise reset() refuses and the next CREATE fails.
             if (rt.pc_fw_registered)
@@ -337,28 +338,30 @@ namespace syle::mach {
                     ok = false;
                 }
             }
+            bool vm_closed = host_bus_closed;
             if (!rt.assembly.empty()) {
                 if (host_bus_closed) {
-                    if (!rt.manager->try_teardown(rt.assembly))
+                    if (!rt.manager->try_close_vm(rt.assembly)) {
+                        vm_closed = false;
                         ok = false;
+                    }
                     if (assembly_closes_bus && rt.assembly.close_devs_on_teardown)
                         host_bus_closed = false;
                 }
             } else if (host_bus_closed) {
                 if (auto *mem = rt.manager->memory()) {
-                    if (!mem->closed() && !mem->try_close())
+                    if (!mem->closed() && !mem->try_close()) {
+                        vm_closed = false;
                         ok = false;
+                    }
                 }
             }
             if (host_bus_closed)
                 clear_host_dev_flags();
 
-            // Independent host resource cleanup: never blocks VM/Stage-2 teardown, but gates overall ok.
-            if (!host_block_close(&rt.boot_store))
-                ok = false;
-
+            /* Phase 3b: host Stage-2 domain termination (detach vmem + close HV domain). */
             const bool mem_closed = !rt.manager->memory() || rt.manager->memory()->closed();
-            if (host_bus_closed && mem_closed) {
+            if (vm_closed && host_bus_closed && mem_closed) {
                 bool detached = true;
                 if (rt.manager->memory()) {
                     detached = rt.manager->detach_memory(&rt);
@@ -376,11 +379,21 @@ namespace syle::mach {
                     }
                 }
             }
-            if (rt.slat_held || rt.slat_ready) {
+
+            /* Phase 3c: quota return & quarantine reap — strictly after host Stage-2 domain is closed. */
+            const bool domain_closed = !rt.slat_held && !rt.slat_ready && !rt.manager->memory();
+            if (!domain_closed) {
                 ok = false;
-            } else if (!rt.manager->reap_mem() || rt.manager->has_retained_mem() || !rt.assembly.empty()) {
+            } else if (!rt.assembly.empty()) {
+                if (!rt.manager->try_release_quota(rt.assembly))
+                    ok = false;
+            } else if (!rt.manager->reap_mem() || rt.manager->has_retained_mem()) {
                 ok = false;
             }
+
+            /* Phase 3d: independent host resource cleanups (never block Phases 3a-3c, gate overall ok). */
+            if (!host_block_close(&rt.boot_store))
+                ok = false;
 #ifdef SYLE_NESTED_VMX
             if (!detail_rt::krnl_nested_release_all_l2_vmcs(rt))
                 ok = false;
