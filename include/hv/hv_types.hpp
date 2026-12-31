@@ -135,7 +135,7 @@ namespace syle {
             }
 
             [[nodiscard]] bool resolve_page(size_t page_index, uint64_t &out_hpa) const noexcept {
-                if (page_index >= size / 4096u)
+                if (page_index >= size / 4096u || (pages && page_at))
                     return false;
                 if (page_at)
                     return page_at(page_ctx, page_handle, page_index, out_hpa) && out_hpa != 0u;

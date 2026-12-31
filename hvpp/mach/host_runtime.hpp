@@ -68,7 +68,6 @@ namespace syle::mach::detail_rt {
 #include "../vm/devices/pc_firmware.hpp"
 #include "../vm/devices/acpi_tables.h"
 #include "../vm/devices/firmware_fwcfg.h"
-#include "../vm/devices/fw_devs.hpp"
 #include "../vm/devices/pt_device.hpp"
 #include "../vm/devices/uart/model.h"
 #include "../vm/vmem/guest_access.hpp"
@@ -186,13 +185,12 @@ namespace syle::mach::detail_rt {
             bool rollback{};
             bool quarantined{};
         };
-        static constexpr size_t kGuestBitmapWords = (kMaxGuestPages + 63u) / 64u;
-        // Keep the zero-filled page pool in .bss even when runtime fields have
-        // nonzero defaults. In the 4 GiB profile this array alone exceeds the EFI file limit.
+        // Keep the zero-filled page pool and index metadata in per-slot .bss arrays sized
+        // to each slot's actual capacity (primary vs peer) so 4 GiB profile does not triple-allocate.
         uint64_t *guest_pages{};
+        uint32_t *guest_slot_map{};
+        uint64_t *guest_page_bitmap{};
         size_t page_capacity{};
-        uint64_t guest_page_bitmap[kGuestBitmapWords]{};
-        uint32_t guest_slot_map[kMaxGuestPages]{};
         guest_grant_record guest_grants[::vmm::quota::kMaxGrants]{};
         size_t guest_grant_count{};
         size_t guest_pages_used{};
@@ -200,12 +198,7 @@ namespace syle::mach::detail_rt {
         static constexpr size_t kEntryCtxBytes = 256u;
         alignas(16) uint8_t entry_ctxs[kMaxRuntimeVcpus][kEntryCtxBytes]{};
         stage2_pages ept{};
-        mem_grant low_grant{};
-        mem_grant high_grant{};
-        mem_grant fw_grant{};
-        mem_grant vars_grant{};
-        uint64_t fw_gpa{};
-        uint64_t vars_gpa{};
+        assembly_receipt assembly{};
         linux_uart uart{};
         linux_uart uart_staged{};
         bool uart_stage_active{};
@@ -216,10 +209,6 @@ namespace syle::mach::detail_rt {
         uint32_t hwcpu_count{};
         bool slat_held{};
         bool slat_ready{};
-        bool low_mapped{};
-        bool high_mapped{};
-        bool fw_mapped{};
-        bool vars_mapped{};
         syle::vm_devices::plat_conf platform{};
         syle::vm_devices::pc_firmware pc_fw{};
         bool pc_fw_registered{};
@@ -278,7 +267,6 @@ namespace syle::mach::detail_rt {
         uint8_t fw_cfg_acpi_dir[SYLE_ACPI_WIN_DIRECTORY_BYTES]{};
         uint64_t last_ramfb_present_ns{};
         bool uart_registered{};
-        bool fw_stubs_registered{};
         bool nested_mode{};
         bool running{};
         const void *mem_provider{};

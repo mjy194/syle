@@ -83,7 +83,7 @@ namespace syle::mach::detail_rt {
             if (!ctx || !handle)
                 return false;
             const auto &rt = *static_cast<const umach_kernel_runtime *>(ctx);
-            if (!rt.guest_pages)
+            if (!rt.guest_pages || !rt.guest_slot_map || !rt.guest_page_bitmap)
                 return false;
             const size_t slot_idx = static_cast<size_t>((handle - 1u) & (::vmm::quota::kMaxGrants - 1u));
             const auto &rec = rt.guest_grants[slot_idx];
@@ -180,7 +180,8 @@ namespace syle::mach::detail_rt {
                 return false;
             auto &rt = *rtp;
             const size_t pages = static_cast<size_t>(sz / 4096u);
-            if (!rt.guest_pages || rt.page_capacity > kMaxGuestPages || pages > rt.page_capacity ||
+            if (!rt.guest_pages || !rt.guest_slot_map || !rt.guest_page_bitmap ||
+                rt.page_capacity > kMaxGuestPages || pages > rt.page_capacity ||
                 !krnl_retry_guest_pages(rt) || rt.guest_grant_count >= ::vmm::quota::kMaxGrants ||
                 pages > rt.page_capacity - rt.guest_pages_used)
                 return false;
@@ -245,7 +246,8 @@ namespace syle::mach::detail_rt {
                 !ext.size || (ext.size & 4095u) != 0)
                 return free_rc::locked;
             auto *rtp = resolve_mem_runtime(ctx, vm_id);
-            if (!rtp || !rtp->guest_pages || ext.page_ctx != rtp)
+            if (!rtp || !rtp->guest_pages || !rtp->guest_slot_map || !rtp->guest_page_bitmap ||
+                ext.page_ctx != rtp)
                 return free_rc::locked;
             auto &rt = *rtp;
             const size_t pages = static_cast<size_t>(ext.size / 4096u);

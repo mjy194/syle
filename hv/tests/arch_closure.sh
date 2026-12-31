@@ -201,6 +201,10 @@ for forbidden in \
     fi
 done
 
+assert_grep_no_match \
+    "hvpp/vm/vm.hpp must not retain friend class machine" \
+    -qE '\bfriend[[:space:]]+class[[:space:]]+machine\b' "$root/hvpp/vm/vm.hpp"
+
 # 2. Zero code references to retired hv/abi/, hv/host/, or old ../../../hv/ from hvpp/hv/.
 assert_grep_no_match \
     "found forbidden reference to retired hv/abi/ or hv/host/" \

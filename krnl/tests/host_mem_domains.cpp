@@ -15,6 +15,8 @@ namespace {
     unsigned allocations_left = count;
     umach_kernel_runtime a{}, b{};
     uint64_t pages_a[6]{}, pages_b[2]{};
+    uint32_t slot_map_a[6]{}, slot_map_b[2]{};
+    uint64_t bitmap_a[1]{}, bitmap_b[1]{};
     unsigned flushes{};
 }
 
@@ -56,9 +58,13 @@ namespace syle::mach::detail_rt {
 
 int main() {
     a.guest_pages = pages_a;
+    a.guest_slot_map = slot_map_a;
+    a.guest_page_bitmap = bitmap_a;
     a.page_capacity = 6;
     b.index = 1;
     b.guest_pages = pages_b;
+    b.guest_slot_map = slot_map_b;
+    b.guest_page_bitmap = bitmap_b;
     b.page_capacity = 2;
     umach_kernel_runtime *const pool_slots[2]{&a, &b};
     const mem_pool_table table{pool_slots, 2u};
@@ -126,40 +132,68 @@ int main() {
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, first) == free_rc::ok && page_used[1] && page_used[2]);
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 2u, peer) == free_rc::ok);
 
-    // Middle grant quarantined on partial free: freed slots on both sides must be
-    // aggregated into a single large non-contiguous allocation, and full capacity
-    // must recover after retrying the quarantined grant.
+    // Middle grant quarantined on partial free while another active grant (g2) remains live:
+    // - surviving active descriptors must remain stable across slot_map compaction;
+    // - quarantined grant must reject resolve_page() while retaining explicit ownership;
+    // - independently freed slots on both sides must be aggregated into a non-contiguous allocation;
+    // - retrying the quarantined grant must not disturb surviving active grants;
+    // - full 100% nominal capacity must recover across repeated cycles.
     allocations_left = count;
     hv_phys_ext g0{}, g1{}, g2{}, spanned{}, full{};
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 2 * page_size, 0, g0));
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 2 * page_size, 0, g1));
     assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 2 * page_size, 0, g2));
     uint64_t mid_pa = 0;
+    uint64_t g2_orig[2]{};
     assert(g1.resolve_page(0, mid_pa) && mid_pa == pages_a[2]);
-    // Free g0 and g2 cleanly; quarantine g1's first page while freeing its second page.
+    assert(g2.resolve_page(0, g2_orig[0]) && g2.resolve_page(1, g2_orig[1]));
+    // Free g0 cleanly (compacts slot_map); g1 and g2 must still resolve identically.
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g0) == free_rc::ok);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g2) == free_rc::ok);
+    uint64_t check_pa = 0;
+    assert(g1.resolve_page(0, check_pa) && check_pa == mid_pa);
+    assert(g2.resolve_page(0, check_pa) && check_pa == g2_orig[0]);
+    assert(g2.resolve_page(1, check_pa) && check_pa == g2_orig[1]);
+    // Quarantine g1's first page while freeing its second page (compacts again while g2 stays live).
     blocked = mid_pa;
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g1) == free_rc::retry);
-    assert(a.guest_pages_used == 1 && pages_a[2] == mid_pa && !pages_a[3]);
-    // 5 free slots remain ({0, 1, 3, 4, 5}) split across quarantined slot 2.
+    assert(a.guest_pages_used == 3 && a.guest_grant_count == 2 && pages_a[2] == mid_pa && !pages_a[3]);
+    assert(!g1.resolve_page(0, check_pa));  // Quarantined grant is not active-resolvable.
+    assert(g2.resolve_page(0, check_pa) && check_pa == g2_orig[0]);
+    assert(g2.resolve_page(1, check_pa) && check_pa == g2_orig[1]);
+    // 3 free slots remain ({0, 1, 3}) split across quarantined slot 2 while g2 occupies {4, 5}.
     allocations_left = count;
-    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 5 * page_size, 0, spanned));
-    assert(a.guest_pages_used == 6);
-    for (size_t i = 0; i < 5u; ++i) {
-        uint64_t resolved = 0;
-        assert(spanned.resolve_page(i, resolved) && resolved != 0 && resolved != mid_pa);
+    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 3 * page_size, 0, spanned));
+    assert(a.guest_pages_used == 6 && a.guest_grant_count == 3);
+    uint64_t spanned_orig[3]{};
+    for (size_t i = 0; i < 3u; ++i) {
+        assert(spanned.resolve_page(i, spanned_orig[i]) && spanned_orig[i] != 0 && spanned_orig[i] != mid_pa);
     }
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, spanned) == free_rc::ok);
-    assert(a.guest_pages_used == 1);
+    // Unblock and reap g1 while both g2 and spanned are still active: compaction must preserve both.
     blocked = 0;
     assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g1) == free_rc::ok);
+    assert(a.guest_pages_used == 5 && a.guest_grant_count == 2);
+    assert(g2.resolve_page(0, check_pa) && check_pa == g2_orig[0]);
+    assert(g2.resolve_page(1, check_pa) && check_pa == g2_orig[1]);
+    for (size_t i = 0; i < 3u; ++i) {
+        assert(spanned.resolve_page(i, check_pa) && check_pa == spanned_orig[i]);
+    }
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, g2) == free_rc::ok);
+    for (size_t i = 0; i < 3u; ++i) {
+        assert(spanned.resolve_page(i, check_pa) && check_pa == spanned_orig[i]);
+    }
+    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, spanned) == free_rc::ok);
     assert(a.guest_pages_used == 0 && a.guest_grant_count == 0);
-    allocations_left = count;
-    assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 6 * page_size, 0, full));
-    assert(a.guest_pages_used == 6);
-    assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, full) == free_rc::ok);
-    assert(a.guest_pages_used == 0 && a.guest_grant_count == 0);
+    // Repeated full-capacity reuse cycles.
+    for (unsigned round = 0; round < 3u; ++round) {
+        allocations_left = count;
+        assert(ops.alloc(const_cast<mem_pool_table *>(&table), 1u, 6 * page_size, 0, full));
+        assert(a.guest_pages_used == 6 && a.guest_grant_count == 1);
+        for (size_t i = 0; i < 6u; ++i) {
+            assert(full.resolve_page(i, check_pa) && check_pa != 0);
+        }
+        assert(ops.try_free(const_cast<mem_pool_table *>(&table), 1u, full) == free_rc::ok);
+        assert(a.guest_pages_used == 0 && a.guest_grant_count == 0);
+    }
 
     // Saved callbacks must bind explicitly to their owning runtime.
     const auto ca = krnl_stage2_control_ops(a);

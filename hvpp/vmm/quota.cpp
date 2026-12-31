@@ -213,6 +213,39 @@ namespace vmm {
         return issue(owner, g, owner, gpa, permissions, cache);
     }
 
+    bool quota::revoke_window(uint64_t owner, const mem_grant &g, uint64_t gpa) noexcept {
+        if (_busy || !owner || !g.id || (gpa & (kPageSize - 1u)))
+            return false;
+        const grant_slot *slot = nullptr;
+        for (const auto &s : _slots)
+            if (s.state == slot_state::active && s.id == g.id && s.vm_id == owner)
+                slot = &s;
+        if (!slot || !slot->ext.same_backing(g.ext))
+            return false;
+        uint64_t source = 0;
+        for (const auto &s : _spaces) {
+            if (s.owner == owner) {
+                source = s.epoch;
+                break;
+            }
+        }
+        if (!source)
+            return false;
+        window *target = nullptr;
+        for (auto &w : _windows) {
+            if (w.grant != slot)
+                continue;
+            // Fail-closed：存在任何跨 VM 共享接收方窗口或非目标窗口引用同一 grant 时拒绝撤销。
+            if (w.epoch != source || w.gpa != gpa)
+                return false;
+            target = &w;
+        }
+        if (!target)
+            return false;
+        *target = {};
+        return true;
+    }
+
     bool quota::share(uint64_t owner, const mem_grant &g, uint64_t recipient,
                       uint64_t gpa, uint8_t permissions) noexcept {
         if (recipient == owner)
