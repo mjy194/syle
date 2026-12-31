@@ -94,6 +94,7 @@ namespace {
         val = 0u;
         assert(b.pio_stage(0x3f8u, 2u, false, val, tx, used) == syle::io_status::rejected);
         assert(!ctx.stage_active);
+        assert(b.try_close_all());
     }
 
     void test_pc_firmware_reset_port() {

@@ -31,6 +31,16 @@ namespace {
 
 namespace syle {
 
+    bool bus::empty() const noexcept {
+        return pio_count() == 0u && mmio_count() == 0u && pci_count() == 0u && device_count() == 0u &&
+               _pt_bar_leases == 0u && !_closing_all && _binding == nullptr;
+    }
+
+    bus::~bus() noexcept {
+        if (!empty())
+            __builtin_trap();
+    }
+
     bool bus::register_pio(uint16_t base, uint32_t size, void *ctx, const dev_ops *ops) noexcept {
         detail::aperture_edit edit(_aperture);
         if (!edit || !ops || !size || size > UINT32_C(0x10000) - base)

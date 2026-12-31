@@ -378,6 +378,8 @@ namespace syle {
         const auto st = placed_cpu(storage).destroy();
         if (st != hv_status::ok)
             return st;
+        placed_cpu(storage)._domain = nullptr;
+        placed_cpu(storage).~vp();
         occupied = false;
         mem_id = 0;
         memory.release_vcpu();

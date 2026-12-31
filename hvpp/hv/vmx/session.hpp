@@ -32,6 +32,7 @@ namespace syle::vmx {
     class session final {
         public:
             constexpr session() noexcept = default;
+            ~session() noexcept;
             session(const session &) = delete;
             session &operator=(const session &) = delete;
 

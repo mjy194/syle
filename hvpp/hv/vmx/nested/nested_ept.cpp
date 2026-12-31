@@ -253,10 +253,24 @@ static bool address_ok(const struct nested_ept_sparse *t,uint64_t p) {
 static bool perm_ok(uint8_t p) {
     return p && !(p&~7u) && (!(p&2)||(p&1)) && (!(p&4)||(p&1));
 }
+static void retain_page(struct nested_ept_sparse *t,struct nested_sparse_page page) {
+    if(t->retained_count<2u) t->retained_pages[t->retained_count++]=page;
+    t->poisoned=true;
+}
+static bool free_retained_pages(struct nested_ept_sparse *t) {
+    uint8_t remain=0;
+    for(uint8_t i=0;i<t->retained_count;i++) {
+        if(!t->ops.free(t->context,t->retained_pages[i]))
+            t->retained_pages[remain++]=t->retained_pages[i];
+    }
+    for(uint8_t i=remain;i<2u;i++) t->retained_pages[i]=nested_sparse_page{};
+    t->retained_count=remain;
+    return remain==0;
+}
 static bool alloc_page(struct nested_ept_sparse *t,struct nested_sparse_page *p) {
     if(!t->ops.alloc(t->context,p)) return false;
     if(!address_ok(t,p->hpa)||!p->view||((uintptr_t)p->view&4095)) {
-        t->ops.free(t->context,*p);
+        if(!t->ops.free(t->context,*p)) retain_page(t,*p);
         return false;
     }
     return true;
@@ -268,30 +282,66 @@ static void zero_table(struct nested_sparse_node *n) {
 static struct nested_sparse_node *new_node(struct nested_ept_sparse *t) {
     struct nested_sparse_page table,meta;
     if(!alloc_page(t,&table)) return NULL;
-    if(!alloc_page(t,&meta)) {t->ops.free(t->context,table);return NULL;}
+    if(!alloc_page(t,&meta)) {
+        if(!t->ops.free(t->context,table)) retain_page(t,table);
+        return NULL;
+    }
     auto *n=static_cast<nested_sparse_node *>(meta.view);
     *n=nested_sparse_node{};n->self=meta;n->table=table;
     zero_table(n);
     return n;
 }
-static void free_nodes(struct nested_ept_sparse *t,struct nested_sparse_node *n) {
-    while(n) {
+static bool free_nodes(struct nested_ept_sparse *t,struct nested_sparse_node **list,
+    struct nested_sparse_node *keep) {
+    bool all_ok=true;
+    struct nested_sparse_node **link=list;
+    while(*link) {
+        struct nested_sparse_node *n=*link;
+        if(n==keep) {link=&n->next;continue;}
+        if(n->table.hpa||n->table.view) {
+            if(t->ops.free(t->context,n->table)) {
+                n->table=nested_sparse_page{};
+            } else {
+                all_ok=false;
+                link=&n->next;
+                continue;
+            }
+        }
         struct nested_sparse_node *next=n->next;
-        struct nested_sparse_page meta=n->self,table=n->table;
-        t->ops.free(t->context,table);
-        t->ops.free(t->context,meta);
-        n=next;
+        struct nested_sparse_page meta=n->self;
+        if(t->ops.free(t->context,meta)) {
+            *link=next;
+        } else {
+            all_ok=false;
+            link=&n->next;
+        }
+    }
+    return all_ok;
+}
+static void release_or_quarantine_staged(struct nested_ept_sparse *t,struct nested_sparse_node *staged) {
+    if(!free_nodes(t,&staged,NULL)) {
+        while(staged) {
+            struct nested_sparse_node *next=staged->next;
+            staged->next=t->nodes;t->nodes=staged;staged=next;
+        }
+        t->poisoned=true;
     }
 }
-static void free_leaves(struct nested_ept_sparse *t) {
-    struct nested_sparse_leaf *p=t->leaves;
-    while(p) {
+static bool free_leaves(struct nested_ept_sparse *t) {
+    bool all_ok=true;
+    struct nested_sparse_leaf **link=&t->leaves;
+    while(*link) {
+        struct nested_sparse_leaf *p=*link;
         struct nested_sparse_leaf *next=p->next;
         struct nested_sparse_page self=p->self;
-        t->ops.free(t->context,self);
-        p=next;
+        if(t->ops.free(t->context,self)) {
+            *link=next;
+        } else {
+            all_ok=false;
+            link=&p->next;
+        }
     }
-    t->leaves=NULL;
+    return all_ok;
 }
 static struct nested_sparse_node *find_node(struct nested_ept_sparse *t,uint64_t hpa) {
     for(struct nested_sparse_node *n=t->nodes;n;n=n->next)
@@ -304,12 +354,15 @@ bool nested_ept_sparse_init(struct nested_ept_sparse *t,
 }
 bool nested_ept_sparse_init_mode(struct nested_ept_sparse *t,
     const struct nested_sparse_ops *ops,void *context,unsigned maxphys,bool hardware_ad) {
-    if(!t) return false;
+    if(!t||t->root||t->nodes||t->leaves||t->retained_count||t->poisoned) return false;
     *t=nested_ept_sparse{};
     if(!ops||!ops->alloc||!ops->free||!ops->flush||maxphys<12||maxphys>48) return false;
     t->ops=*ops;t->context=context;t->maxphys=maxphys;t->hardware_ad=hardware_ad;
     t->root=new_node(t);
-    if(!t->root) return false;
+    if(!t->root) {
+        if(!t->retained_count&&!t->poisoned) *t=nested_ept_sparse{};
+        return false;
+    }
     t->nodes=t->root;t->eptp=t->root->table.hpa|(hardware_ad?0x5e:0x1e);
     /* A recycled root HPA can name an old cached EPT context. Retain all
      * ownership if initial invalidation fails, just as after publication. */
@@ -368,12 +421,12 @@ enum nested_sparse_fill nested_ept_sparse_fill_tracked(struct nested_ept_sparse 
         unsigned shift=39-9*depth,index=(unsigned)((gpa>>shift)&511);
         uint64_t *slot=&((uint64_t *)current->table.view)[index];
         if(*slot) {
-            if(((*slot&4095)&~(t->hardware_ad?UINT64_C(0x100):0))!=7) {free_nodes(t,staged);return NESTED_SPARSE_INVALID;}
+            if(((*slot&4095)&~(t->hardware_ad?UINT64_C(0x100):0))!=7) {release_or_quarantine_staged(t,staged);return NESTED_SPARSE_INVALID;}
             current=find_node(t,*slot&~UINT64_C(4095));
-            if(!current) {free_nodes(t,staged);return NESTED_SPARSE_INVALID;}
+            if(!current) {release_or_quarantine_staged(t,staged);return NESTED_SPARSE_INVALID;}
         } else {
             struct nested_sparse_node *n=new_node(t);
-            if(!n) {free_nodes(t,staged);return NESTED_SPARSE_OOM;}
+            if(!n) {release_or_quarantine_staged(t,staged);return NESTED_SPARSE_OOM;}
             n->next=staged;staged=n;
             if(!publish_slot) {publish_slot=slot;publish_value=n->table.hpa|7;}
             else *slot=n->table.hpa|7; /* slot belongs only to offline nodes */
@@ -382,13 +435,13 @@ enum nested_sparse_fill nested_ept_sparse_fill_tracked(struct nested_ept_sparse 
     }
     uint64_t *leaf_slot=&((uint64_t *)current->table.view)[(gpa>>12)&511];
     if(*leaf_slot) {
-        free_nodes(t,staged);
+        release_or_quarantine_staged(t,staged);
         for(struct nested_sparse_leaf *p=t->leaves;p;p=p->next)
             if(p->gpa==gpa) return NESTED_SPARSE_EXISTS;
         return NESTED_SPARSE_INVALID;
     }
     struct nested_sparse_page meta;
-    if(!alloc_page(t,&meta)) {free_nodes(t,staged);return NESTED_SPARSE_OOM;}
+    if(!alloc_page(t,&meta)) {release_or_quarantine_staged(t,staged);return NESTED_SPARSE_OOM;}
     auto *leaf=static_cast<nested_sparse_leaf *>(meta.view);
     *leaf=nested_sparse_leaf{};leaf->self=meta;leaf->gpa=gpa;leaf->resolved=*r;leaf->next=t->leaves;
     leaf->tracked=trap_write;leaf->installedperm=(uint8_t)(r->effective02&~(trap_write?2u:0u));
@@ -480,14 +533,10 @@ bool nested_ept_sparse_reset_guarded(struct nested_ept_sparse *t,
     zero_table(t->root);
     if(!t->ops.flush(t->context,t->eptp)) {t->poisoned=true;return false;}
     if(receipt&&!receipt(context,t)) {t->poisoned=true;return false;}
-    free_leaves(t);
+    const bool leaves_ok=free_leaves(t);
     /* Root may sit anywhere in the ownership list after staged publication. */
-    struct nested_sparse_node *n=t->nodes;
-    while(n) {
-        struct nested_sparse_node *next=n->next;
-        if(n!=t->root) {n->next=NULL;free_nodes(t,n);}
-        n=next;
-    }
+    const bool nodes_ok=free_nodes(t,&t->nodes,t->root);
+    if(!leaves_ok||!nodes_ok) {t->poisoned=true;return false;}
     t->root->next=NULL;t->nodes=t->root;t->generation++;t->fill_count=0;
     return true;
 }
@@ -497,10 +546,21 @@ bool nested_ept_sparse_reset(struct nested_ept_sparse *t) {
 bool nested_ept_sparse_destroy_guarded(struct nested_ept_sparse *t,
     nested_sparse_retire_fn receipt,void *context) {
     if(!t) return false;
-    if(!t->root) return true;
-    if(!t->ops.flush(t->context,t->eptp)) {t->poisoned=true;return false;}
-    if(receipt&&!receipt(context,t)) {t->poisoned=true;return false;}
-    free_leaves(t);free_nodes(t,t->nodes);
+    if(!t->root&&!t->nodes&&!t->leaves&&!t->retained_count) return !t->poisoned;
+    if(!t->ops.free) return false;
+    if(t->root&&t->eptp) {
+        if(!t->ops.flush(t->context,t->eptp)) {t->poisoned=true;return false;}
+        if(receipt&&!receipt(context,t)) {t->poisoned=true;return false;}
+        t->eptp=0;
+    }
+    bool ok=free_leaves(t);
+    ok=free_nodes(t,&t->nodes,t->root)&&ok;
+    if(ok&&t->root) {
+        ok=free_nodes(t,&t->nodes,NULL);
+        if(ok) t->root=NULL;
+    }
+    ok=free_retained_pages(t)&&ok;
+    if(!ok) {t->poisoned=true;return false;}
     *t=nested_ept_sparse{};
     return true;
 }

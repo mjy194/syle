@@ -30,31 +30,16 @@ namespace syle::vmx {
                 return true;
             }
 
-            // The sparse tree returns detached pages through a void callback.
-            // Failed frees retain their own retry link in the detached page.
-            struct retained_page {
-                uint64_t hpa;
-                retained_page *next;
-            };
-            retained_page *retained{};
             nested_sparse_page rejected{};
             bool reject_pending{};
 
-            bool pending() const noexcept { return retained || reject_pending; }
+            bool pending() const noexcept { return reject_pending; }
 
             bool close(const page_allocator_ops &pages) noexcept {
-                if (reject_pending && pages.try_free_page(pages.ctx, rejected.hpa, rejected.view)) {
+                if (reject_pending && pages.try_free_page &&
+                    pages.try_free_page(pages.ctx, rejected.hpa, rejected.view)) {
                     rejected = {};
                     reject_pending = false;
-                }
-                auto **link = &retained;
-                while (*link) {
-                    auto *page = *link;
-                    auto *next = page->next;
-                    if (pages.try_free_page(pages.ctx, page->hpa, page))
-                        *link = next;
-                    else
-                        link = &page->next;
                 }
                 if (!nested_ept_sparse_destroy(&tree) || pending()) return false;
                 if (source) {
@@ -93,18 +78,18 @@ namespace syle::vmx {
         return true;
     }
 
-    void vp::l2_ept_page_free(void *ctx, nested_sparse_page page) noexcept {
+    bool vp::l2_ept_page_free(void *ctx, nested_sparse_page page) noexcept {
         auto *slot = static_cast<nested_ctx::l2_ept02_slot *>(ctx);
         auto *cpu = slot->cpu;
         if (!cpu || page.hpa == 0u)
-            return;
-        if (cpu->pages.try_free_page) {
-            if (cpu->pages.try_free_page(cpu->pages.ctx, page.hpa, page.view))
-                return;
-            slot->retained = ::new (page.view) nested_ctx::l2_ept02_slot::retained_page{page.hpa, slot->retained};
-        } else if (cpu->pages.free_page) {
+            return false;
+        if (cpu->pages.try_free_page)
+            return cpu->pages.try_free_page(cpu->pages.ctx, page.hpa, page.view);
+        if (cpu->pages.free_page) {
             cpu->pages.free_page(cpu->pages.ctx, page.hpa, page.view);
+            return true;
         }
+        return false;
     }
 
     bool vp::l2_ept_flush(void *ctx, uint64_t eptp) noexcept {

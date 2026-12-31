@@ -23,6 +23,10 @@ namespace krnl::pci {
         public:
             static constexpr unsigned max_vectors = 64;
             constexpr msix_table() noexcept = default;
+            ~msix_table() noexcept {
+                if (_table != nullptr || _physical != 0u || _assigned != 0u)
+                    __builtin_trap();
+            }
             msix_table(const msix_table &) = delete;
             msix_table &operator=(const msix_table &) = delete;
             [[nodiscard]] bool prepare(volatile uint32_t *table, const msix_layout &layout) noexcept;

@@ -288,6 +288,7 @@ namespace syle::mach {
 
             /* Phase 3: close virtual bus devices, unmap Guest RAM, destroy slat, then free RAM grants. */
             bool ok = true;
+            bool bus_closed = true;
             if (rt.uart_registered || rt.fw_stubs_registered || rt.pc_fw_registered || rt.fw_cfg_registered ||
                 rt.virtio_disk_registered || rt.pci_cfg_registered || rt.display_mmio_registered) {
                 // Retire the firmware's own PIO/MMIO receipts before the bus drops
@@ -309,34 +310,62 @@ namespace syle::mach {
                     rt.pci_cfg_registered = false;
                     rt.display_mmio_registered = false;
                 } else {
+                    bus_closed = false;
                     ok = false;
                 }
             }
-            rt.uart_staged = {};
-            rt.uart_stage_active = false;
-            rt.pci_cfg_addr_staged = 0u;
-            rt.pci_cfg_addr_stage_active = false;
-            rt.fw_cfg_staged = {};
-            rt.fw_cfg_stage_active = false;
-            rt.fw_cfg_faulted = false;
-            rt.full_pc_acpi = false;
-            rt.fw_cfg_acpi_ready = false;
-            rt.fw_cfg_smp_ready = false;
-            rt.fw_cfg_acpi_tables_size = 0u;
-            rt.fw_cfg_smp_tables_size = 0u;
-            rt.perf = {};
-            if (rt.ramfb_active) {
-                detail_rt::krnl_display_clear_host(rt);
-                rt.ramfb_active = false;
-                rt.ramfb_addr = 0u;
-                rt.last_ramfb_present_ns = 0u;
+            if (bus_closed) {
+                rt.uart_staged = {};
+                rt.uart_stage_active = false;
+                rt.pci_cfg_addr_staged = 0u;
+                rt.pci_cfg_addr_stage_active = false;
+                rt.fw_cfg_staged = {};
+                rt.fw_cfg_stage_active = false;
+                rt.fw_cfg_faulted = false;
+                rt.full_pc_acpi = false;
+                rt.fw_cfg_acpi_ready = false;
+                rt.fw_cfg_smp_ready = false;
+                rt.fw_cfg_acpi_tables_size = 0u;
+                rt.fw_cfg_smp_tables_size = 0u;
+                rt.perf = {};
+                if (rt.ramfb_active) {
+                    detail_rt::krnl_display_clear_host(rt);
+                    rt.ramfb_active = false;
+                    rt.ramfb_addr = 0u;
+                    rt.last_ramfb_present_ns = 0u;
+                }
             }
             if (!host_block_close(&rt.boot_store))
                 ok = false;
 
             bool mem_closed = true;
             if (auto *mem = rt.manager->memory()) {
-                if (mem->failed()) {
+                bool unmap_failed = mem->failed();
+                if (!unmap_failed && rt.vars_mapped) {
+                    if (mem->unmap(rt.vars_gpa))
+                        rt.vars_mapped = false;
+                    else
+                        unmap_failed = true;
+                }
+                if (!unmap_failed && rt.fw_mapped) {
+                    if (mem->unmap(rt.fw_gpa))
+                        rt.fw_mapped = false;
+                    else
+                        unmap_failed = true;
+                }
+                if (!unmap_failed && rt.high_mapped) {
+                    if (mem->unmap(UINT64_C(0x100000000)))
+                        rt.high_mapped = false;
+                    else
+                        unmap_failed = true;
+                }
+                if (!unmap_failed && rt.low_mapped) {
+                    if (mem->unmap(0u))
+                        rt.low_mapped = false;
+                    else
+                        unmap_failed = true;
+                }
+                if (unmap_failed) {
                     if (mem->try_close()) {
                         rt.vars_mapped = false;
                         rt.fw_mapped = false;
@@ -344,40 +373,13 @@ namespace syle::mach {
                         rt.low_mapped = false;
                     } else {
                         ok = false;
-                        mem_closed = false;
                     }
-                } else {
-                    if (rt.vars_mapped) {
-                        if (mem->unmap(rt.vars_gpa))
-                            rt.vars_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (rt.fw_mapped) {
-                        if (mem->unmap(rt.fw_gpa))
-                            rt.fw_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (rt.high_mapped) {
-                        if (mem->unmap(UINT64_C(0x100000000)))
-                            rt.high_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (rt.low_mapped) {
-                        if (mem->unmap(0u))
-                            rt.low_mapped = false;
-                        else
-                            ok = false;
-                    }
-                    if (!rt.vars_mapped && !rt.fw_mapped && !rt.high_mapped && !rt.low_mapped &&
-                        !mem->closed()) {
-                        if (!mem->try_close())
-                            ok = false;
-                    }
-                    mem_closed = mem->closed();
+                } else if (!rt.vars_mapped && !rt.fw_mapped && !rt.high_mapped && !rt.low_mapped &&
+                           !mem->closed()) {
+                    if (!mem->try_close())
+                        ok = false;
                 }
+                mem_closed = mem->closed();
             }
             if (mem_closed && !rt.vars_mapped && !rt.fw_mapped && !rt.high_mapped && !rt.low_mapped) {
                 bool detached = true;
@@ -464,15 +466,19 @@ namespace syle::mach {
             if (!ensure_stage2_attached(rt))
                 return false;
             auto *mem = rt.manager->memory();
-            if (!mem || !rt.root || rt.manager->owner_domain() != rt.root)
+            if (!mem || !rt.root || rt.manager->owner_domain() != rt.root) {
+                (void)krnl_bridge_release_all(&rt);
                 return false;
+            }
 
             const uint64_t low_bytes = (bytes > detail_rt::kLowRamLimitBytes) ? detail_rt::kLowRamLimitBytes : bytes;
             const uint64_t high_bytes =
                 (bytes > detail_rt::kLowRamLimitBytes) ? (bytes - detail_rt::kLowRamLimitBytes) : 0u;
 
-            if (!rt.manager->alloc_mem(low_bytes, 0u, rt.low_grant))
+            if (!rt.manager->alloc_mem(low_bytes, 0u, rt.low_grant)) {
+                (void)krnl_bridge_release_all(&rt);
                 return false;
+            }
             if (!rt.manager->authorize_mem(rt.low_grant, 0u, vm_assembly::kPermRwx, vm_assembly::kMemTypeWb) ||
                 !mem->map_ram(0u, rt.low_grant.ext, vm_assembly::kPermRwx, vm_assembly::kMemTypeWb, true)) {
                 if (mem->failed())

@@ -328,7 +328,7 @@ namespace vmm {
 
             explicit mgr(uint64_t bootstrap_manager = 1,
                          slot_policy primary_policy = kDefaultSlotPolicies[0]) noexcept;
-            ~mgr() noexcept = default;
+            ~mgr() noexcept;
             mgr(const mgr &) = delete;
             mgr &operator=(const mgr &) = delete;
             mgr(mgr &&) = delete;

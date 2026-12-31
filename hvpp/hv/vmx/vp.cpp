@@ -1045,6 +1045,18 @@ namespace syle {
             cpu.pages = host.pages;
         }
 
+        vp::~vp() noexcept {
+            if (running || pcpu_id >= 0 || eptp != 0u || vmcs_pa != 0u || vmcs_va != nullptr || vmcs_owner_pcpu >= 0 ||
+                vmcs_active_pcpu >= 0 || msr_swap_pa != 0u || msr_swap_va != nullptr || msr_swap_owner_pcpu >= 0 ||
+                msr_bitmap_pa != 0u || msr_bitmap_va != nullptr || msr_bitmap_owner_pcpu >= 0 ||
+                vapic_page_pa != 0u || vapic_page_va != nullptr || vapic_owner_pcpu >= 0 ||
+                retained_page_pcpu >= 0 || unconfirmed_pcpu >= 0 || unconfirmed_call_token != 0u || migrating ||
+                migration_flush_pending || _ept_link.attached() || _nested._active || _nested._l1 != nullptr ||
+                _nested._active_pcpu >= 0 || _nested._ept02_id != 0u) {
+                __builtin_trap();
+            }
+        }
+
         hv_status vp::init(uint32_t vcpu_id, uint64_t root_token) noexcept {
             auto &cpu = *this;
             if (root_token == 0)
@@ -1064,7 +1076,12 @@ namespace syle {
             init_default_xstate(cpu.xstate);
             cpu.eptp = root_token;
             cpu.msr_pat = 0x0007040600070406ull;
-            return _ept_link.attach(root_token);
+            const hv_status st = _ept_link.attach(root_token);
+            if (st != hv_status::ok) {
+                cpu.eptp = 0u;
+                return st;
+            }
+            return hv_status::ok;
         }
 
         hv_status vp::destroy() noexcept {

@@ -333,6 +333,7 @@ int main() {
         dev.reject_pio = false;
         assert(vc.step_once(0u, 300u, b, irq, ex) == syle::exit_act::cont);
         assert(!vc.faulted() && hw.regs.rip == 0x1001u && (hw.regs.rax & 0xffu) == 0x5au && dev.pio_calls == 2u);
+        assert(b.try_close_all());
     }
 
     // 2. String PIO: clean device rejection rolls back; a valid split INS writes both segments.
@@ -397,6 +398,7 @@ int main() {
         assert(!vc.faulted() && hw.regs.rip == regs_before.rip + 1u && hw.regs.rdi == regs_before.rdi + 4u &&
                dev.pio_calls == pio_before + 2u && mem.prepare_calls == prepare_before + 2u);
         assert(mem.data[0] == 0x11u && mem.data[1] == 0x22u && mem.data2[0] == 0x33u && mem.data2[1] == 0x44u);
+        assert(b.try_close_all());
     }
 
     // 3. Scalar MMIO accept/reject and a valid MOVSB read into prepared RAM.
@@ -448,6 +450,7 @@ int main() {
                mem.prepare_calls == prepare_before + 1u && dev.prepares_at_mmio == prepare_before + 1u);
         assert(hw.regs.rip == mem.code_base + 1u && hw.regs.rsi == hw.next_exit.guest_phys + 1u &&
                hw.regs.rdi == mem.data_base + 1u && mem.data[0] == 0x5au && mem.data[1] == 0xc7u);
+        assert(b.try_close_all());
     }
 
     // 4. Pure-state staged scalar PIO (stage -> set_regs -> publish) & zero-count REP STOSB/MOVSB
@@ -607,6 +610,7 @@ int main() {
         assert(apic->inject_pic(0x2b, true));
         assert(vc.step_once(0u, 450u, b, irq, ex) == syle::exit_act::cont);
         assert(hw.event_calls == 3 && hw.last_event.vector == 0x2b && !apic->ppr());
+        assert(b.try_close_all());
     }
 
     test_cpuid_lapic_reload();

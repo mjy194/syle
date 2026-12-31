@@ -190,6 +190,7 @@ static void test_fwcfg_two_phase() {
     g_fail_gpa_write = false;
     assert(rt.fw_cfg_faulted);
     assert(b.pio_stage(0x514u, 4u, false, val, tx, used) == io_status::fault);
+    assert(b.try_close_all());
 }
 
 static void test_display_mmio_status() {
