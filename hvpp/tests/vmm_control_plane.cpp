@@ -656,6 +656,133 @@ namespace {
         assert(!s0->has_retained_devs() && !s0->has_retained_mem());
     }
 
+    void test_pc_board() {
+        // 1. compute_layout: 合法布局（仅低 RAM、MMIO 拆分低/高 RAM、4GiB 顶 ROM + 紧邻 NVRAM）与非法参数拒绝。
+        syle::pc_mem_layout layout{};
+        assert(syle::pc_board::compute_layout({4096u * 4u, 0u, 0u, 0u, 0u}, layout));
+        assert(layout.low_ram_base == 0u && layout.low_ram_sz == 4096u * 4u);
+        assert(layout.high_ram_base == 0u && layout.high_ram_sz == 0u && layout.fw_sz == 0u && layout.vars_sz == 0u);
+
+        assert(syle::pc_board::compute_layout(
+            {UINT64_C(0x50000000), UINT64_C(0x40000000), UINT64_C(0xc0000000), 8192u, 4096u}, layout));
+        assert(layout.low_ram_sz == UINT64_C(0x40000000));
+        assert(layout.high_ram_base == syle::pc_board::kTop4GiB && layout.high_ram_sz == UINT64_C(0x10000000));
+        assert(layout.fw_gpa == syle::pc_board::kTop4GiB - 8192u && layout.fw_sz == 8192u);
+        assert(layout.vars_gpa == layout.fw_gpa - 4096u && layout.vars_sz == 4096u);
+
+        assert(!syle::pc_board::compute_layout({0u, 0u, 0u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4095u, 0u, 0u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4096u, 1u, 4096u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4096u, 4096u, 1u, 0u, 0u}, layout));
+        assert(!syle::pc_board::compute_layout({4096u, 0u, 0u, 0u, 4096u}, layout));      // vars without fw
+        assert(!syle::pc_board::compute_layout({4096u, 0u, 0u, 4095u, 0u}, layout));      // unaligned fw
+        assert(!syle::pc_board::compute_layout({4096u, 0u, 0u, 4096u, 4095u}, layout));   // unaligned vars
+        assert(!syle::pc_board::compute_layout({4096u, UINT64_MAX - 4095u, 8192u, 0u, 0u}, layout));  // mmio overflow
+        assert(!syle::pc_board::compute_layout(
+            {syle::pc_board::kTop4GiB, 0u, 0u, 4096u, 0u}, layout));  // low RAM overlaps ROM
+        assert(!syle::pc_board::compute_layout(
+            {syle::pc_board::kTop4GiB - 4096u, 0u, 0u, 4096u, 4096u}, layout));  // low RAM overlaps NVRAM
+        assert(!syle::pc_board::compute_layout(
+            {UINT64_C(0x300000), UINT64_C(0x200000), syle::pc_board::kTop4GiB - UINT64_C(0x201000), 4096u, 0u},
+            layout));  // high RAM overlaps ROM
+
+        // 2. load_image: 连续 hpa 与散列 pages 拷贝、边界/对齐校验及中途写入失败。
+        struct copy_rec {
+            unsigned calls{};
+            unsigned fail_on{};
+            uint64_t hpas[4]{};
+            uint8_t tags[4]{};
+        } rec{};
+        auto writer = [](void *ctx, uint64_t hpa, const void *src, size_t len) noexcept -> bool {
+            auto &r = *static_cast<copy_rec *>(ctx);
+            if (!src || len != syle::pc_board::kPageSize)
+                return false;
+            ++r.calls;
+            if (r.fail_on && r.calls == r.fail_on)
+                return false;
+            if (r.calls <= 4u) {
+                r.hpas[r.calls - 1u] = hpa;
+                r.tags[r.calls - 1u] = static_cast<const uint8_t *>(src)[0];
+            }
+            return true;
+        };
+        uint8_t img[8192]{};
+        img[0] = 0x11u;
+        img[4096] = 0x22u;
+
+        // 连续 HPA 装载 2 页。
+        syle::hv_phys_ext contig{UINT64_C(0x200000), sizeof(img), nullptr};
+        assert(syle::pc_board::load_image(contig, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u && rec.hpas[0] == UINT64_C(0x200000) && rec.hpas[1] == UINT64_C(0x201000));
+        assert(rec.tags[0] == 0x11u && rec.tags[1] == 0x22u);
+
+        // 散列 pages 装载 2 页。
+        rec = {};
+        uint64_t scattered[2]{UINT64_C(0x500000), UINT64_C(0x300000)};
+        syle::hv_phys_ext sg{0u, sizeof(img), scattered};
+        assert(syle::pc_board::load_image(sg, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u && rec.hpas[0] == UINT64_C(0x500000) && rec.hpas[1] == UINT64_C(0x300000));
+        assert(rec.tags[0] == 0x11u && rec.tags[1] == 0x22u);
+
+        // 非法参数与中途失败。
+        assert(!syle::pc_board::load_image(contig, nullptr, sizeof(img), writer, &rec));
+        assert(!syle::pc_board::load_image(contig, img, 0u, writer, &rec));
+        assert(!syle::pc_board::load_image(contig, img, sizeof(img), nullptr, &rec));
+        assert(!syle::pc_board::load_image(contig, img, 4095u, writer, &rec));
+        assert(!syle::pc_board::load_image({UINT64_C(0x200000), 4096u, nullptr}, img, sizeof(img), writer, &rec));
+        assert(!syle::pc_board::load_image({0u, sizeof(img), nullptr}, img, sizeof(img), writer, &rec));
+        assert(!syle::pc_board::load_image({UINT64_MAX - 4095u, sizeof(img), nullptr}, img, sizeof(img), writer, &rec));
+        uint64_t bad_pages[2]{UINT64_C(0x500000), 0u};
+        assert(!syle::pc_board::load_image({0u, sizeof(img), bad_pages}, img, sizeof(img), writer, &rec));
+        rec = {};
+        rec.fail_on = 2u;
+        assert(!syle::pc_board::load_image(contig, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u);
+
+        // 3. register_firmware / unregister_firmware: 对齐与边界校验、局部失败回滚、重复注销幂等与 fail-closed。
+        {
+            syle::bus b{};
+            syle::pc_firmware_state st{};
+            // 参数校验：未对齐、溢出、rom_size == 0 但 rom_base != 0 均拒绝且不污染总线。
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff001), 4096u, st));
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4095u, st));
+            assert(!syle::pc_board::register_firmware(b, UINT64_MAX - 4095u, 8192u, st));
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 0u, st));
+            assert(!st.active() && b.empty());
+
+            // 局部失败回滚：TPM 冲突时自动回滚已注册的 port92 与 cpuhp。
+            int blocker = 1;
+            syle::dev_ops dummy{};
+            dummy.mmio = [](void *, uint64_t, uint8_t, bool, uint64_t &) noexcept { return true; };
+            assert(b.register_mmio(UINT64_C(0xfed40000), 1u, &blocker, &dummy));
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4096u, st));
+            assert(!st.active() && b.pio_count() == 0u && b.mmio_count() == 1u);
+            assert(b.unregister_mmio(UINT64_C(0xfed40000), 1u, &blocker));
+            assert(b.empty());
+
+            // 正常注册（无 ROM）-> 重复注册拒绝 -> 注销 -> 重复注销幂等返回 true。
+            assert(syle::pc_board::register_firmware(b, 0u, 0u, st));
+            assert(st.active() && st.stubs_registered() && !st.rom_write_ignore_registered);
+            assert(!syle::pc_board::register_firmware(b, 0u, 0u, st));
+            assert(syle::pc_board::unregister_firmware(b, st));
+            assert(!st.active() && st.rom_base == 0u && st.rom_size == 0u && b.empty());
+            assert(syle::pc_board::unregister_firmware(b, st));  // 重复注销幂等
+            assert(!st.active() && b.empty());
+
+            // 正常注册（含 ROM）-> 外部移除某条路由导致 fail-closed 保留未注销项 -> 恢复后重试成功。
+            assert(syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4096u, st));
+            assert(st.active() && st.stubs_registered() && st.rom_write_ignore_registered);
+            assert(syle::vm_devices::unregister_cpuhp_absent(b));
+            assert(!syle::pc_board::unregister_firmware(b, st));
+            assert(st.active() && st.cpuhp_registered && !st.port92_registered && !st.tpm_registered &&
+                   !st.rom_write_ignore_registered && st.rom_base == 0u && st.rom_size == 0u);
+            assert(syle::vm_devices::register_cpuhp_absent(b));
+            assert(syle::pc_board::unregister_firmware(b, st));
+            assert(!st.active() && b.empty());
+            assert(syle::pc_board::unregister_firmware(b, st));  // 重复注销幂等
+        }
+    }
+
     void test_vm_assembly() {
         assert(g_constinit_receipt.empty());
         fake_mem_backend mem_b{};
@@ -1165,6 +1292,7 @@ int main() {
     test_mgr_state_machine();
     test_global_coordinator_multislot();
     test_group_register_service_concurrency();
+    test_pc_board();
     test_vm_assembly();
     test_hv_c_abi();
     test_fail_closed_destructors();

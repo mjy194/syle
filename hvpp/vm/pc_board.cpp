@@ -107,8 +107,12 @@ namespace syle {
                                      pc_firmware_state &state) noexcept {
         if (state.active())
             return false;
-        if (rom_size > 0 && !range_ok(rom_base, rom_size))
+        if (rom_size > 0) {
+            if (!page_aligned(rom_base) || !page_aligned(rom_size) || !range_ok(rom_base, rom_size))
+                return false;
+        } else if (rom_base != 0) {
             return false;
+        }
         if (!vm_devices::register_port92(b))
             return false;
         state.port92_registered = true;
