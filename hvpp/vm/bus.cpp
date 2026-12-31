@@ -449,7 +449,7 @@ namespace syle {
 
         // A fresh claim must have neither a BAR nor another bus reference to
         // the same host slot. An aborted begin never installs a lease.
-        const binding fresh{&d, host, &ops, _next, _next, true};
+        const binding fresh{&d, host, &ops, {}, true};
         if (!verify_routes(fresh, false)) {
             __atomic_store_n(&d._bar_owner, static_cast<pt_bar_routes *>(nullptr), __ATOMIC_RELEASE);
             return false;
@@ -463,14 +463,39 @@ namespace syle {
 
     uint64_t pt_bar_routes::proposed_base(const pt_device &d, unsigned i, uint64_t size, bool wide) noexcept {
         const auto *b = find(d);
-        if (!b || b->withdrawn || i >= 6 || (wide && i == 5) || !size || (size & (size - 1u)))
+        if (!b || b->withdrawn || i >= 6 || (wide && i == 5) || !size || (size & (size - 1u)) ||
+            size > kLimit - kBase)
             return 0;
         if (d.bars[i].mmio_registered || (i && d.bars[i - 1].mmio_registered && d.bars[i - 1].wide) ||
             (wide && d.bars[i + 1].mmio_registered))
             return 0;
         const uint64_t align = size >= 4096u ? size : 4096u;
-        const uint64_t base = (_next + align - 1u) & ~(align - 1u);
-        return base >= _next && base <= kLimit && size <= kLimit - base ? base : 0;
+        uint64_t cand = (kBase + align - 1u) & ~(align - 1u);
+        if (cand < kBase)
+            return 0;
+        while (cand <= kLimit && size <= kLimit - cand) {
+            uint64_t conflict_end = 0;
+            for (const auto &dev : _devices) {
+                if (!dev.device)
+                    continue;
+                for (const auto &iv : dev.bars) {
+                    if (!iv.size)
+                        continue;
+                    const uint64_t iv_end = iv.base + iv.size;
+                    if (cand < iv_end && iv.base < cand + size) {
+                        if (iv_end > conflict_end)
+                            conflict_end = iv_end;
+                    }
+                }
+            }
+            if (!conflict_end)
+                return cand;
+            const uint64_t next = (conflict_end + align - 1u) & ~(align - 1u);
+            if (next <= cand || next < conflict_end)
+                return 0;
+            cand = next;
+        }
+        return 0;
     }
 
     bool pt_bar_routes::can_place(const pt_device &d, unsigned i, uint64_t size, bool wide) noexcept {
@@ -490,7 +515,7 @@ namespace syle {
         if (!b || !_bus.register_mmio_impl(base, size, b->host, b->ops, false, &d.bars[i]))
             return false;
         d.bars[i] = {base, host_base, size, flags, true, wide, false, false};
-        _next = b->last = base + size;
+        b->bars[i] = {base, size};
         return true;
     }
 
@@ -551,19 +576,13 @@ namespace syle {
         return true;
     }
 
-    bool pt_bar_routes::finish(pt_device &d, bool rewind_uncommitted) noexcept {
+    bool pt_bar_routes::finish(pt_device &d, bool) noexcept {
         detail::aperture_edit edit(_bus._aperture);
         if (!edit)
             return false;
         auto *b = find(d);
         if (!b || !b->withdrawn || !_bus._pt_bar_leases || !verify_routes(*b, false))
             return false;
-        bool tail_only = rewind_uncommitted && b->last == _next;
-        for (const auto &other : _devices)
-            if (&other != b && other.device && other.last > b->start)
-                tail_only = false;
-        if (tail_only)
-            _next = b->start;
         *b = {};
         --_bus._pt_bar_leases;
         __atomic_store_n(&d._bar_owner, static_cast<pt_bar_routes *>(nullptr), __ATOMIC_RELEASE);
@@ -613,10 +632,7 @@ namespace syle {
 
     bool pt_bar_routes::reset_if_empty() noexcept {
         detail::aperture_edit edit(_bus._aperture);
-        if (!edit || !empty())
-            return false;
-        _next = kBase;
-        return true;
+        return edit && empty();
     }
 
 }  // namespace syle

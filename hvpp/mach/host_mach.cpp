@@ -18,14 +18,20 @@ namespace syle::mach {
         static_assert(umach_kernel_runtime::kEntryCtxBytes >= syle::vmx::backend::kNativeEntryCtxBytes,
                       "kEntryCtxBytes too small for VMX native entry context");
 
+        constexpr uint64_t second_ram = UINT64_C(128) << 20;
+        constexpr size_t kPeerGuestPages = static_cast<size_t>(second_ram / 4096u) + 2048u;
         constinit uint64_t primary_pages[kMaxGuestPages]{};
+        constinit uint32_t primary_slot_map[kMaxGuestPages]{};
+        constinit uint64_t primary_page_bitmap[(kMaxGuestPages + 63u) / 64u]{};
         alignas(domain) constinit std::byte roots[kMachineCount][sizeof(domain)]{};
         static_assert(kMaxRuntimeVcpus <= domain::kMaxCpus);
         alignas(umach_kernel_runtime) constinit std::byte runtime_storage[kMachineCount][sizeof(umach_kernel_runtime)]{};
         constinit umach_kernel_runtime *machines[kMachineCount]{};
         constinit mem_pool_table g_mem_pool_table{};
-        constexpr uint64_t second_ram = UINT64_C(128) << 20;
-        constinit uint64_t peer_pages[kMachineCount - 1][second_ram / 4096 + 2048]{};
+        constinit uint64_t peer_pages[kMachineCount - 1][kPeerGuestPages]{};
+        constinit uint32_t peer_slot_map[kMachineCount - 1][kPeerGuestPages]{};
+        constinit uint64_t peer_page_bitmap[kMachineCount - 1][(kPeerGuestPages + 63u) / 64u]{};
+        static_assert(kPeerGuestPages <= kMaxGuestPages);
         static_assert(kMachineCount == ::vmm::sched::slots);
         constinit syle_runtime_profile profile{};
         constinit unsigned widths[kMachineCount]{};
@@ -1870,13 +1876,16 @@ namespace syle::mach {
             umach_acquire,
             umach_release_res,
         };
-        const auto configure = [](auto &rt, auto &pages, unsigned index) noexcept {
+        const auto configure = [](auto &rt, auto &pages, auto &slot_map, auto &bitmap, unsigned index) noexcept {
             rt.index = index;
             rt.guest_pages = pages;
+            rt.guest_slot_map = slot_map;
+            rt.guest_page_bitmap = bitmap;
             rt.page_capacity = sizeof(pages) / sizeof(pages[0]);
         };
         auto &primary = detail_rt::ensure_runtime(0u);
-        configure(primary, detail_rt::primary_pages, 0u);
+        configure(primary, detail_rt::primary_pages, detail_rt::primary_slot_map,
+                  detail_rt::primary_page_bitmap, 0u);
         primary.manager = syle::register_machine(backend, &primary, resources, &primary, umach_admit_width);
         if (!primary.manager) return false;
         constexpr hv_instance_resources shared{
@@ -1885,7 +1894,8 @@ namespace syle::mach {
         };
         for (unsigned i = 1; i < profile.slots; ++i) {
             auto &peer = detail_rt::ensure_runtime(i);
-            configure(peer, detail_rt::peer_pages[i - 1], i);
+            configure(peer, detail_rt::peer_pages[i - 1], detail_rt::peer_slot_map[i - 1],
+                      detail_rt::peer_page_bitmap[i - 1], i);
             if (i == 2) peer.manager = syle::register_tertiary(backend, &peer, shared, &peer, umach_admit_width);
             else
                 peer.manager = syle::register_secondary(backend, &peer, shared, &peer, umach_admit_width);

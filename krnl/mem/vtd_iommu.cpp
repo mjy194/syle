@@ -303,12 +303,14 @@ static bool dma_ranges_valid(const krnl::mem::dma::range *ranges, size_t count) 
     if(!ranges||!count||count>4096u)return false;
     for(size_t r=0;r<count;r++){
         const krnl::mem::dma::range *v=&ranges[r];
-        if(!v->pages||!v->cnt||(v->cnt&511u)||
+        if((!v->pages && !v->page_at)||!v->cnt||(v->cnt&511u)||
            (v->iova&((UINT64_C(1)<<21)-1))||v->iova<end||v->iova>=limit||
            v->cnt>(limit-v->iova)/4096u)return false;
         end=v->iova+v->cnt*4096u;
-        for(size_t p=0;p<v->cnt;p++)
-            if(!v->pages[p]||(v->pages[p]&~UINT64_C(0x000ffffffffff000)))return false;
+        for(size_t p=0;p<v->cnt;p++){
+            uint64_t pa = 0;
+            if(!v->resolve(p, pa) || !pa || (pa & ~UINT64_C(0x000ffffffffff000))) return false;
+        }
     }
     return true;
 }
@@ -339,7 +341,10 @@ static bool build_slpt_shared(const krnl::mem::dma::range *ranges, size_t range_
         if (!pt_pa) return false;
         pds[pdpt_idx][pd_idx] = pt_pa | 3u;
         for (unsigned j = 0; j < 512u; j++) {
-            pt[j] = ranges[r].pages[page + j] | 3u; /* Read | Write */
+            uint64_t pa = 0;
+            if (!ranges[r].resolve(page + j, pa))
+                return false;
+            pt[j] = pa | 3u; /* Read | Write */
         }
     }
     }

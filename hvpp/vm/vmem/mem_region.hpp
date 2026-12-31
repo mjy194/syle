@@ -13,6 +13,24 @@ namespace syle {
             // Borrowed immutable page inventory, indexed by byte offset in this region.
             bool (*resolve)(void *, uint64_t offset, uint64_t *hpa){};
             unsigned (*cache_type)(void *, uint64_t offset){};
+            bool (*page_at)(const void *ctx, uint64_t handle, size_t page_index, uint64_t &out_hpa) noexcept {};
+            uint64_t page_handle{};
+
+            [[nodiscard]] bool resolve_page(uint64_t offset, uint64_t &out_hpa) const noexcept {
+                if (kind == backing_kind::contiguous) {
+                    out_hpa = hpa + (offset & ~UINT64_C(4095));
+                    return true;
+                }
+                if (kind == backing_kind::pages) {
+                    if (page_at)
+                        return (offset & 4095u) == 0u &&
+                               page_at(context, page_handle, static_cast<size_t>(offset / 4096u), out_hpa) &&
+                               out_hpa != 0u;
+                    if (resolve)
+                        return resolve(context, offset & ~UINT64_C(4095), &out_hpa);
+                }
+                return false;
+            }
     };
 
     struct mem_region {

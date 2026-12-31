@@ -12,13 +12,7 @@ namespace syle {
         }
 
         bool resolve_region_hpa(const mem_region &r, uint64_t off, uint64_t &out_hpa) noexcept {
-            if (r.backing.kind == backing_kind::contiguous) {
-                out_hpa = r.backing.hpa + (off & ~UINT64_C(4095));
-                return true;
-            }
-            if (r.backing.kind == backing_kind::pages && r.backing.resolve)
-                return r.backing.resolve(r.backing.context, off & ~UINT64_C(4095), &out_hpa);
-            return false;
+            return r.backing.resolve_page(off & ~UINT64_C(4095), out_hpa);
         }
 
     }  // namespace

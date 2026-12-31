@@ -60,7 +60,7 @@ namespace syle {
         // 计算低/高 RAM（含 MMIO 空洞）、4 GiB 顶 ROM 与可选 NVRAM（紧邻 ROM 下方）布局。
         [[nodiscard]] static bool compute_layout(const pc_board_spec &spec, pc_mem_layout &out) noexcept;
 
-        // 通过注入的宿主物理页写入回调将镜像拷贝至物理扩展区间 ext（支持 pages 散列与连续 hpa）。
+        // 通过注入的宿主物理页写入回调将镜像拷贝至物理扩展区间 ext（统一经 resolve_page 支持连续 hpa、pages 数组与 page_at 回调）。
         [[nodiscard]] static bool load_image(const hv_phys_ext &ext, const void *img, size_t sz,
                                              host_phys_write_fn write_fn, void *write_ctx) noexcept;
 

@@ -678,8 +678,20 @@ namespace syle::vmx {
 
         uint64_t slot_allocate_page(void *raw, unsigned, uint64_t) noexcept {
             auto &slot = *static_cast<ept_space_slot *>(raw);
-            if (!slot.pages.alloc_page || slot.page_count >= kMaxEptPagesPerSpace)
+            if (!slot.pages.alloc_page)
                 return 0;
+            size_t target = kMaxEptPagesPerSpace;
+            for (size_t i = 0; i < slot.page_count; ++i) {
+                if (!slot.table_pages[i].live) {
+                    target = i;
+                    break;
+                }
+            }
+            if (target == kMaxEptPagesPerSpace) {
+                if (slot.page_count >= kMaxEptPagesPerSpace)
+                    return 0;
+                target = slot.page_count;
+            }
             uint64_t hpa = 0;
             void *va = nullptr;
             if (!slot.pages.alloc_page(slot.pages.ctx, hpa, va))
@@ -693,7 +705,9 @@ namespace syle::vmx {
             auto *words = static_cast<uint64_t *>(va);
             for (size_t i = 0; i < 512; ++i)
                 words[i] = 0;
-            slot.table_pages[slot.page_count++] = {hpa, va, true};
+            slot.table_pages[target] = {hpa, va, true};
+            if (target == slot.page_count)
+                ++slot.page_count;
             return hpa;
         }
 
@@ -747,33 +761,33 @@ namespace syle::vmx {
 
         bool slot_release_tables(void *raw) noexcept {
             auto &slot = *static_cast<ept_space_slot *>(raw);
-            if (slot.pages.try_free_page) {
-                bool all_freed = true;
-                for (size_t i = 0; i < slot.page_count; ++i) {
-                    if (slot.table_pages[i].live) {
-                        if (slot.pages.try_free_page(slot.pages.ctx, slot.table_pages[i].hpa, slot.table_pages[i].va)) {
-                            slot.table_pages[i].live = false;
-                        } else {
-                            all_freed = false;
-                        }
-                    }
-                }
-                if (!all_freed)
-                    return false;
-                slot.page_count = 0;
-                return true;
-            }
-            // Compatibility fallback for legacy void free_page (non-quarantinable boundary).
-            if (!slot.pages.free_page)
+            if (!slot.pages.try_free_page && !slot.pages.free_page)
                 return false;
+            size_t kept = 0u;
             for (size_t i = 0; i < slot.page_count; ++i) {
-                if (slot.table_pages[i].live) {
+                if (!slot.table_pages[i].live) {
+                    slot.table_pages[i] = {};
+                    continue;
+                }
+                bool freed = false;
+                if (slot.pages.try_free_page) {
+                    freed = slot.pages.try_free_page(slot.pages.ctx, slot.table_pages[i].hpa, slot.table_pages[i].va);
+                } else {
                     slot.pages.free_page(slot.pages.ctx, slot.table_pages[i].hpa, slot.table_pages[i].va);
-                    slot.table_pages[i].live = false;
+                    freed = true;
+                }
+                if (freed) {
+                    slot.table_pages[i] = {};
+                } else {
+                    if (kept != i) {
+                        slot.table_pages[kept] = slot.table_pages[i];
+                        slot.table_pages[i] = {};
+                    }
+                    ++kept;
                 }
             }
-            slot.page_count = 0;
-            return true;
+            slot.page_count = kept;
+            return kept == 0u;
         }
 
         uint64_t slot_external_alloc(void *raw, unsigned level, uint64_t hint) {

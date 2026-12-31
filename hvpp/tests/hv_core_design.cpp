@@ -2171,6 +2171,10 @@ namespace {
         tpool.fail_free = false;
         assert(tslot.destroy(tmem) == syle::hv_status::ok);
         assert(!tslot.active());
+        // Verify legacy EPT slot_release_tables partial refusal compacts freed pages and retries cleanly.
+        tpool.fail_free = true;
+        assert(tmem.destroy(host_hv) == syle::hv_status::hw_fault);
+        tpool.fail_free = false;
         assert(tmem.destroy(host_hv) == syle::hv_status::ok);
         assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
         assert(tpool.frees == tpool.allocs && tpool.allocs == 2u);  // EPT root + VMCS both freed via try_free_page!

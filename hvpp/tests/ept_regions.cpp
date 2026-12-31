@@ -258,14 +258,24 @@ namespace {
         assert(!memory.add(ram) && slots[0].occupied && slots[0].failed && !memory.ready());
         assert(memory.try_close());
 
-        // Verify hv_phys_ext + vmem::map_ram (contiguous & discrete pages) + retype + short aliases.
+        // Verify hv_phys_ext + vmem::map_ram (contiguous, dense & resolver-backed pages) + retype + short aliases.
         assert(initialize(e, p));
         const uint64_t ext_pages[2] = {0x1000000, 0x1200000};
+        const uint64_t cb_pages[2] = {0x1800000, 0x1a00000};
         const syle::hv_phys_ext disc_ext{0, 8192, ext_pages};
         const syle::hv_phys_ext cont_ext{0x1400000, 4096, nullptr};
+        auto resolve_cb = [](const void *ctx, uint64_t handle, size_t idx, uint64_t &out_hpa) noexcept -> bool {
+            if (!ctx || handle != 0x55u || idx >= 2u)
+                return false;
+            out_hpa = static_cast<const uint64_t *>(ctx)[idx];
+            return true;
+        };
+        const syle::hv_phys_ext cb_ext{0, 8192, nullptr, resolve_cb, cb_pages, 0x55u};
         assert(memory.map_ram(0x400000, disc_ext, 7, 6));
         assert(memory.map_ram(0x500000, cont_ext, 3, 6, false));
+        assert(memory.map_ram(0x600000, cb_ext, 7, 6));
         assert(query(e, 0x401000).hpa == 0x1200000 && query(e, 0x500000).hpa == 0x1400000);
+        assert(query(e, 0x600000).hpa == 0x1800000 && query(e, 0x601000).hpa == 0x1a00000);
         assert(memory.retype(0x500000, 1) && query(e, 0x500000).memory_type == 1);
         assert(memory.prot(0x500000, 1) && query(e, 0x500000).permissions == 1);
         assert(memory.pub() && memory.ready());

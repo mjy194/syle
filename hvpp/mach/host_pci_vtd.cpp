@@ -344,13 +344,18 @@ namespace syle::mach::detail_rt {
                 if (!r || r->kind != region_kind::ram || r->gpa != base || r->size == 0u ||
                     (r->gpa & (k2M - 1u)) != 0u || (r->size & (k2M - 1u)) != 0u)
                     continue;
-                if (r->backing.kind != backing_kind::pages || !r->backing.context)
+                if (r->backing.kind != backing_kind::pages)
                     continue;
-                const auto *pages = static_cast<const uint64_t *>(r->backing.context);
                 const size_t page_count = static_cast<size_t>(r->size / 4096u);
-                if (page_count == 0u || (page_count & 511u) != 0u || pages[0] == 0u)
+                uint64_t first_hpa = 0u;
+                if (page_count == 0u || (page_count & 511u) != 0u ||
+                    !r->backing.resolve_page(0u, first_hpa) || first_hpa == 0u)
                     continue;
-                out[count++] = {r->gpa, pages, page_count};
+                auto resolve_dma_page = [](const void *ctx, size_t idx, uint64_t &out_hpa) noexcept -> bool {
+                    const auto *region = static_cast<const mem_region *>(ctx);
+                    return region && region->backing.resolve_page(static_cast<uint64_t>(idx) * 4096u, out_hpa);
+                };
+                out[count++] = {r->gpa, nullptr, page_count, resolve_dma_page, r};
             }
             return count;
         }
@@ -412,9 +417,10 @@ namespace syle::mach::detail_rt {
                 return false;
             bool matched = false;
             for (size_t i = 0u; i < range_count; ++i) {
+                uint64_t first_hpa = 0u;
                 if (ranges[i].iova == gpa &&
                     static_cast<uint64_t>(ranges[i].cnt) * 4096u == size &&
-                    ranges[i].pages[0] == hpa) {
+                    ranges[i].resolve(0u, first_hpa) && first_hpa == hpa) {
                     matched = true;
                     break;
                 }
@@ -585,8 +591,9 @@ namespace syle::mach::detail_rt {
             const krnl::pci::iommu_ops iops{rt, krnl_iommu_map_dma, krnl_iommu_unmap_dma, krnl_iommu_flush_iotlb};
             for (size_t i = 0u; i < range_count; ++i) {
                 const uint64_t span_size = static_cast<uint64_t>(ranges[i].cnt) * 4096u;
-                const uint64_t first_hpa = ranges[i].pages[0];
-                if (from_pci_status(hw->dma().bind(iops, ranges[i].iova, first_hpa, span_size, 3u)) != hv_status::ok)
+                uint64_t first_hpa = 0u;
+                if (!ranges[i].resolve(0u, first_hpa) ||
+                    from_pci_status(hw->dma().bind(iops, ranges[i].iova, first_hpa, span_size, 3u)) != hv_status::ok)
                     return abort_early();
             }
             slot.pt.guest_pci_slot = static_cast<uint8_t>(guest_pci_slot);

@@ -120,7 +120,9 @@ namespace vmm {
         _busy = false;
         if (!ok || !ext.size || ext.size < sz || (ext.size & (kPageSize - 1u)) != 0)
             return false;
-        if (!ext.pages && (!ext.hpa || (ext.hpa & (kPageSize - 1u)) != 0 || ext.hpa > UINT64_MAX - (ext.size - 1u)))
+        if (ext.pages && ext.page_at)
+            return false;
+        if (!ext.is_discrete() && (!ext.hpa || (ext.hpa & (kPageSize - 1u)) != 0 || ext.hpa > UINT64_MAX - (ext.size - 1u)))
             return false;
         // 后端返回的物理区间可能大于请求值，若超出配额则 fail-closed 回滚或隔离。
         if (!can_allocate(vm_id, ext.size)) {
@@ -152,8 +154,7 @@ namespace vmm {
                 break;
             }
         }
-        if (idx == kMaxGrants || g.ext.hpa != _slots[idx].ext.hpa || g.ext.pages != _slots[idx].ext.pages ||
-            g.ext.size != _slots[idx].ext.size)
+        if (idx == kMaxGrants || !g.ext.same_backing(_slots[idx].ext))
             return false;
         for (const auto &w : _windows)
             if (w.grant == &_slots[idx])
@@ -219,8 +220,7 @@ namespace vmm {
         for (const auto &s : _slots)
             if (s.state == slot_state::active && s.id == g.id && s.vm_id == owner)
                 slot = &s;
-        if (!slot || slot->ext.hpa != g.ext.hpa || slot->ext.pages != g.ext.pages ||
-            slot->ext.size != g.ext.size)
+        if (!slot || !slot->ext.same_backing(g.ext))
             return false;
         uint64_t source = 0;
         for (const auto &s : _spaces) {
@@ -262,8 +262,7 @@ namespace vmm {
         for (const auto &s : _slots)
             if (s.state == slot_state::active && s.id == g.id && s.vm_id == owner)
                 slot = &s;
-        if (!slot || slot->ext.hpa != g.ext.hpa || slot->ext.pages != g.ext.pages ||
-            slot->ext.size != g.ext.size || gpa >= (UINT64_C(1) << 48) ||
+        if (!slot || !slot->ext.same_backing(g.ext) || gpa >= (UINT64_C(1) << 48) ||
             g.ext.size > (UINT64_C(1) << 48) - gpa)
             return false;
         uint64_t target = 0, source = 0;
@@ -315,11 +314,14 @@ namespace vmm {
                 continue;
             if (size > ext.size - offset || (perm & ~w.permissions) || cache != w.cache)
                 return false;
-            if (!ext.pages)
+            if (!ext.is_discrete())
                 return hpa == ext.hpa + offset;
-            for (uint64_t i = 0; i < size; i += kPageSize)
-                if (ext.pages[(offset + i) / kPageSize] != hpa + i)
+            for (uint64_t i = 0; i < size; i += kPageSize) {
+                uint64_t expected_hpa = 0u;
+                if (!ext.resolve_page(static_cast<size_t>((offset + i) / kPageSize), expected_hpa) ||
+                    expected_hpa != hpa + i)
                     return false;
+            }
             return true;
         }
         return false;

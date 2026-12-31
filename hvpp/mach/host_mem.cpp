@@ -68,34 +68,91 @@ namespace syle::mach::detail_rt {
     }
 
     namespace {
-        // Keep the complete slice reserved until every page has been returned.
-        // A retry sees zeroes for pages already released, even after PMM reuse.
-        bool release_span(umach_kernel_runtime &rt, size_t idx) noexcept {
-            const auto span = rt.guest_page_spans[idx];
-            bool released = true;
-            for (size_t n = span.pages; n; --n) {
-                auto &pa = rt.guest_pages[span.base + n - 1u];
-                if (!pa) continue;
-                if (krnl::mem::free(pa)) pa = 0;
-                else released = false;
+        static_assert((::vmm::quota::kMaxGrants & (::vmm::quota::kMaxGrants - 1u)) == 0u,
+                      "kMaxGrants must be a power of two");
+
+        void set_page_bit(umach_kernel_runtime &rt, size_t slot) noexcept {
+            rt.guest_page_bitmap[slot / 64u] |= (UINT64_C(1) << (slot & 63u));
+        }
+
+        void clear_page_bit(umach_kernel_runtime &rt, size_t slot) noexcept {
+            rt.guest_page_bitmap[slot / 64u] &= ~(UINT64_C(1) << (slot & 63u));
+        }
+
+        bool krnl_mem_resolve_page(const void *ctx, uint64_t handle, size_t page_index, uint64_t &out_hpa) noexcept {
+            if (!ctx || !handle)
+                return false;
+            const auto &rt = *static_cast<const umach_kernel_runtime *>(ctx);
+            if (!rt.guest_pages || !rt.guest_slot_map || !rt.guest_page_bitmap)
+                return false;
+            const size_t slot_idx = static_cast<size_t>((handle - 1u) & (::vmm::quota::kMaxGrants - 1u));
+            const auto &rec = rt.guest_grants[slot_idx];
+            if (!rec.in_use || rec.rollback || rec.quarantined || rec.handle != handle ||
+                page_index >= rec.live_pages)
+                return false;
+            const size_t pool_slot = rt.guest_slot_map[rec.map_base + page_index];
+            if (pool_slot >= rt.page_capacity)
+                return false;
+            const uint64_t pa = rt.guest_pages[pool_slot];
+            if (!pa)
+                return false;
+            out_hpa = pa;
+            return true;
+        }
+
+        // Immediately return every successfully freed page slot to the bitmap and
+        // compact the slot index map so only refused (quarantined) pages stay held.
+        bool release_grant(umach_kernel_runtime &rt, size_t grant_idx) noexcept {
+            auto &rec = rt.guest_grants[grant_idx];
+            if (!rec.in_use)
+                return true;
+            for (size_t i = rec.live_pages; i; --i) {
+                const size_t pool_slot = rt.guest_slot_map[rec.map_base + i - 1u];
+                auto &pa = rt.guest_pages[pool_slot];
+                if (!pa)
+                    continue;
+                if (krnl::mem::free(pa)) {
+                    pa = 0u;
+                    clear_page_bit(rt, pool_slot);
+                    --rt.guest_pages_used;
+                }
             }
-            if (!released) return false;
-            for (size_t i = idx + 1u; i < rt.guest_page_span_count; ++i)
-                rt.guest_page_spans[i - 1u] = rt.guest_page_spans[i];
-            rt.guest_page_spans[--rt.guest_page_span_count] = {};
-            rt.guest_pages_used = 0u;
-            if (rt.guest_page_span_count) {
-                const auto &last = rt.guest_page_spans[rt.guest_page_span_count - 1u];
-                rt.guest_pages_used = last.base + last.pages;
+            size_t kept = 0u;
+            for (size_t i = 0u; i < rec.live_pages; ++i) {
+                const size_t pool_slot = rt.guest_slot_map[rec.map_base + i];
+                if (rt.guest_pages[pool_slot] != 0u)
+                    rt.guest_slot_map[rec.map_base + kept++] = static_cast<uint32_t>(pool_slot);
             }
+            const size_t freed = rec.live_pages - kept;
+            if (freed > 0u) {
+                const size_t tail_start = rec.map_base + rec.live_pages;
+                const size_t old_total = rt.guest_pages_used + freed;
+                for (size_t i = tail_start; i < old_total; ++i)
+                    rt.guest_slot_map[i - freed] = rt.guest_slot_map[i];
+                for (size_t i = rt.guest_pages_used; i < old_total; ++i)
+                    rt.guest_slot_map[i] = 0u;
+                for (auto &other : rt.guest_grants) {
+                    if (&other != &rec && other.in_use && other.map_base > rec.map_base)
+                        other.map_base -= freed;
+                }
+                rec.live_pages = kept;
+            }
+            if (kept > 0u) {
+                if (!rec.rollback)
+                    rec.quarantined = true;
+                return false;
+            }
+            rec = {};
+            --rt.guest_grant_count;
             return true;
         }
     }  // namespace
 
     bool krnl_retry_guest_pages(umach_kernel_runtime &rt) noexcept {
         bool ok = true;
-        for (size_t i = rt.guest_page_span_count; i; --i) {
-            if (rt.guest_page_spans[i - 1u].rollback && !release_span(rt, i - 1u)) ok = false;
+        for (size_t i = 0u; i < ::vmm::quota::kMaxGrants; ++i) {
+            if (rt.guest_grants[i].in_use && rt.guest_grants[i].rollback && !release_grant(rt, i))
+                ok = false;
         }
         return ok;
     }
@@ -123,57 +180,82 @@ namespace syle::mach::detail_rt {
                 return false;
             auto &rt = *rtp;
             const size_t pages = static_cast<size_t>(sz / 4096u);
-            if (!rt.guest_pages || pages > rt.page_capacity || !krnl_retry_guest_pages(rt) ||
-                rt.guest_page_span_count >= ::vmm::quota::kMaxGrants)
+            if (!rt.guest_pages || !rt.guest_slot_map || !rt.guest_page_bitmap ||
+                rt.page_capacity > kMaxGuestPages || pages > rt.page_capacity ||
+                !krnl_retry_guest_pages(rt) || rt.guest_grant_count >= ::vmm::quota::kMaxGrants ||
+                pages > rt.page_capacity - rt.guest_pages_used)
                 return false;
-            size_t base = 0u;
-            size_t idx = 0u;
-            for (; idx < rt.guest_page_span_count; ++idx) {
-                const auto &sp = rt.guest_page_spans[idx];
-                if (sp.base - base >= pages) break;
-                base = sp.base + sp.pages;
+            size_t grant_idx = ::vmm::quota::kMaxGrants;
+            for (size_t i = 0u; i < ::vmm::quota::kMaxGrants; ++i) {
+                if (!rt.guest_grants[i].in_use) {
+                    grant_idx = i;
+                    break;
+                }
             }
-            if (base > rt.page_capacity - pages) return false;
+            if (grant_idx == ::vmm::quota::kMaxGrants)
+                return false;
+            const uint64_t next_gen = rt.guest_grant_gen + 1u;
+            if (!next_gen || (next_gen >> 58u) != 0u)
+                return false;
+            rt.guest_grant_gen = next_gen;
+            const uint64_t handle = ((next_gen << 6u) | static_cast<uint64_t>(grant_idx)) + 1u;
+
             // Reserve before acquisition. Until publication the host owns this
             // rollback record, because quota has not issued a grant yet.
-            for (size_t i = rt.guest_page_span_count; i > idx; --i)
-                rt.guest_page_spans[i] = rt.guest_page_spans[i - 1u];
-            ++rt.guest_page_span_count;
-            auto &span = rt.guest_page_spans[idx];
-            span = {base, 0u, true};
-            for (size_t i = 0; i < pages; ++i) {
+            auto &rec = rt.guest_grants[grant_idx];
+            rec = {handle, rt.guest_pages_used, 0u, pages, true, true, false};
+            ++rt.guest_grant_count;
+
+            const size_t word_limit = (rt.page_capacity + 63u) / 64u;
+            size_t word = 0u;
+            for (size_t i = 0u; i < pages; ++i) {
+                while (word < word_limit && rt.guest_page_bitmap[word] == ~UINT64_C(0))
+                    ++word;
+                if (word >= word_limit) {
+                    (void)release_grant(rt, grant_idx);
+                    return false;
+                }
+                const unsigned bit = static_cast<unsigned>(__builtin_ctzll(~rt.guest_page_bitmap[word]));
+                const size_t pool_slot = word * 64u + bit;
+                if (pool_slot >= rt.page_capacity) {
+                    (void)release_grant(rt, grant_idx);
+                    return false;
+                }
                 const uint64_t pa = krnl::mem::alloc();
                 if (pa) {
-                    rt.guest_pages[base + i] = pa;
-                    ++span.pages;
-                    if (idx + 1u == rt.guest_page_span_count) rt.guest_pages_used = base + span.pages;
+                    rt.guest_pages[pool_slot] = pa;
+                    set_page_bit(rt, pool_slot);
+                    rt.guest_slot_map[rec.map_base + rec.live_pages] = static_cast<uint32_t>(pool_slot);
+                    ++rec.live_pages;
+                    ++rt.guest_pages_used;
                 }
                 const auto va = pa ? krnl::mem::view(pa) : krnl::ptr<std::byte>{};
                 if (!va) {
-                    (void)release_span(rt, idx); // On refusal the span remains marked for rollback.
+                    (void)release_grant(rt, grant_idx);  // On refusal only failed pages remain for rollback.
                     return false;
                 }
                 zero_page(va.get());
             }
-            span.rollback = false;
-            out = {0u, sz, &rt.guest_pages[base]};
+            rec.rollback = false;
+            out = {0u, sz, nullptr, krnl_mem_resolve_page, &rt, handle};
             return true;
         }
 
         free_rc krnl_mem_try_free(void *ctx, uint64_t vm_id, const hv_phys_ext &ext) noexcept {
-            if (ext.hpa || !ext.pages || !ext.size || (ext.size & 4095u) != 0)
+            if (ext.hpa || ext.pages || ext.page_at != krnl_mem_resolve_page || !ext.page_handle ||
+                !ext.size || (ext.size & 4095u) != 0)
                 return free_rc::locked;
             auto *rtp = resolve_mem_runtime(ctx, vm_id);
-            if (!rtp || !rtp->guest_pages)
+            if (!rtp || !rtp->guest_pages || !rtp->guest_slot_map || !rtp->guest_page_bitmap ||
+                ext.page_ctx != rtp)
                 return free_rc::locked;
             auto &rt = *rtp;
             const size_t pages = static_cast<size_t>(ext.size / 4096u);
-            for (size_t i = 0; i < rt.guest_page_span_count; ++i) {
-                const auto &span = rt.guest_page_spans[i];
-                if (!span.rollback && span.pages == pages && ext.pages == rt.guest_pages + span.base)
-                    return release_span(rt, i) ? free_rc::ok : free_rc::retry;
-            }
-            return free_rc::locked;
+            const size_t grant_idx = static_cast<size_t>((ext.page_handle - 1u) & (::vmm::quota::kMaxGrants - 1u));
+            const auto &rec = rt.guest_grants[grant_idx];
+            if (!rec.in_use || rec.rollback || rec.handle != ext.page_handle || rec.orig_pages != pages)
+                return free_rc::locked;
+            return release_grant(rt, grant_idx) ? free_rc::ok : free_rc::retry;
         }
 
         constexpr mem_backend_ops kKernelMemOps{krnl_mem_alloc, krnl_mem_try_free};
@@ -271,14 +353,19 @@ namespace syle::mach::detail_rt {
     }
 
     bool stage2_pages::release() noexcept {
-        bool ok = true;
+        size_t kept = 0u;
         for (size_t i = 0; i < used; ++i) {
             if (!pages[i]) continue;
-            if (krnl::mem::free(pages[i])) pages[i] = 0;
-            else ok = false;
+            if (krnl::mem::free(pages[i])) {
+                pages[i] = 0u;
+            } else {
+                const uint64_t pa = pages[i];
+                pages[i] = 0u;
+                pages[kept++] = pa;
+            }
         }
-        if (ok) used = 0;
-        return ok;
+        used = kept;
+        return kept == 0u;
     }
 
     stage2_control_ops krnl_stage2_control_ops(umach_kernel_runtime &rt) noexcept {

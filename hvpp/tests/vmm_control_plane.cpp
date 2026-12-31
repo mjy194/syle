@@ -238,6 +238,57 @@ namespace {
         backend.free_mode = vmm::free_rc::ok;
         assert(q.try_free(2u, g2));
         assert(q.active_count(2u) == 0u);
+
+        // 回调解析型 hv_phys_ext：revoke_window 与 try_free 必须严格校验 same_backing（page_handle/page_ctx/page_at）。
+        {
+            struct resolver_ctx {
+                uint64_t hpas[2]{UINT64_C(0x900000), UINT64_C(0x700000)};
+            } rctx{};
+            auto resolve_fn = [](const void *c, uint64_t handle, size_t idx, uint64_t &out_hpa) noexcept -> bool {
+                if (!c || handle != 42u || idx >= 2u)
+                    return false;
+                out_hpa = static_cast<const resolver_ctx *>(c)->hpas[idx];
+                return true;
+            };
+            vmm::quota rq{};
+            const vmm::mem_backend_ops rops{
+                [](void *raw, uint64_t, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept -> bool {
+                    if (sz != 8192u)
+                        return false;
+                    out = {0u, sz, nullptr,
+                           [](const void *c, uint64_t handle, size_t idx, uint64_t &out_hpa) noexcept -> bool {
+                               if (!c || handle != 42u || idx >= 2u)
+                                   return false;
+                               out_hpa = static_cast<const resolver_ctx *>(c)->hpas[idx];
+                               return true;
+                           },
+                           raw, 42u};
+                    return true;
+                },
+                [](void *, uint64_t, const syle::hv_phys_ext &) noexcept -> vmm::free_rc { return vmm::free_rc::ok; },
+            };
+            assert(rq.bind_backend(rops, &rctx));
+            vmm::mem_grant rg{};
+            assert(rq.alloc(1u, 8192u, 0u, rg));
+            const uint64_t ep = rq.open_space(1u);
+            assert(ep != 0u);
+            assert(rq.authorize(1u, rg, 0x30000u, 3u, 6u));
+            assert(rq.window_allows(ep, 0x30000u, UINT64_C(0x900000), 4096u, 3u, 6u));
+            assert(rq.window_allows(ep, 0x31000u, UINT64_C(0x700000), 4096u, 3u, 6u));
+            // 伪造 page_handle / page_ctx / page_at 的 grant 描述必须被 revoke_window 拒绝。
+            vmm::mem_grant forged = rg;
+            forged.ext.page_handle = 99u;
+            assert(!rq.revoke_window(1u, forged, 0x30000u));
+            forged = rg;
+            forged.ext.page_ctx = nullptr;
+            assert(!rq.revoke_window(1u, forged, 0x30000u));
+            forged = rg;
+            forged.ext.page_at = resolve_fn;
+            assert(!rq.revoke_window(1u, forged, 0x30000u));
+            assert(rq.revoke_window(1u, rg, 0x30000u));
+            rq.close_space(ep);
+            assert(rq.try_free(1u, rg));
+        }
     }
 
     // ---------------- 3. vmm::admit 测试 ----------------
@@ -724,6 +775,24 @@ namespace {
         assert(rec.calls == 2u && rec.hpas[0] == UINT64_C(0x500000) && rec.hpas[1] == UINT64_C(0x300000));
         assert(rec.tags[0] == 0x11u && rec.tags[1] == 0x22u);
 
+        // 回调解析 page_at 装载 2 页（非连续物理页），并拒绝 pages && page_at 歧义或解析失败。
+        rec = {};
+        const uint64_t resolved_pages[2]{UINT64_C(0x800000), UINT64_C(0x400000)};
+        auto page_resolver = [](const void *c, uint64_t handle, size_t idx, uint64_t &out_hpa) noexcept -> bool {
+            if (!c || handle != 7u || idx >= 2u)
+                return false;
+            out_hpa = static_cast<const uint64_t *>(c)[idx];
+            return true;
+        };
+        syle::hv_phys_ext cb_ext{0u, sizeof(img), nullptr, page_resolver, resolved_pages, 7u};
+        assert(syle::pc_board::load_image(cb_ext, img, sizeof(img), writer, &rec));
+        assert(rec.calls == 2u && rec.hpas[0] == UINT64_C(0x800000) && rec.hpas[1] == UINT64_C(0x400000));
+        assert(rec.tags[0] == 0x11u && rec.tags[1] == 0x22u);
+        syle::hv_phys_ext ambiguous_ext{0u, sizeof(img), scattered, page_resolver, resolved_pages, 7u};
+        assert(!syle::pc_board::load_image(ambiguous_ext, img, sizeof(img), writer, &rec));
+        syle::hv_phys_ext bad_handle_ext{0u, sizeof(img), nullptr, page_resolver, resolved_pages, 99u};
+        assert(!syle::pc_board::load_image(bad_handle_ext, img, sizeof(img), writer, &rec));
+
         // 非法参数与中途失败。
         assert(!syle::pc_board::load_image(contig, nullptr, sizeof(img), writer, &rec));
         assert(!syle::pc_board::load_image(contig, img, 0u, writer, &rec));
@@ -1044,6 +1113,187 @@ namespace {
                    !mm.has_retained(9u));
             assert(guest3.unbind_memory());
             mm.close_space(mmu3.policy_epoch);
+        }
+
+        // 4. 回调解析型非连续页池全链路装配验收（pc_board::load_image + quota::revoke_window +
+        //    分阶段隔离回收 + 独立容量归还复用 + 重复满容装配）。
+        {
+            struct pool_backend {
+                enum : size_t { kCap = 8u, kMaxRec = 16u };
+                struct grant_rec {
+                    uint64_t handle{};
+                    uint32_t slots[kCap]{};
+                    size_t count{};
+                    bool in_use{};
+                    bool quarantined{};
+                };
+                uint8_t mem[kCap][4096]{};
+                bool used[kCap]{};
+                grant_rec recs[kMaxRec]{};
+                uint64_t next_handle{1u};
+                uint64_t blocked_handle{};
+
+                size_t used_pages() const noexcept {
+                    size_t n = 0;
+                    for (bool u : used)
+                        if (u)
+                            ++n;
+                    return n;
+                }
+
+                static bool resolve(const void *c, uint64_t h, size_t idx, uint64_t &out_hpa) noexcept {
+                    const auto &p = *static_cast<const pool_backend *>(c);
+                    for (const auto &r : p.recs) {
+                        if (r.in_use && !r.quarantined && r.handle == h && idx < r.count) {
+                            out_hpa = UINT64_C(0x40000000) + static_cast<uint64_t>(r.slots[idx]) * 4096u;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                static bool alloc(void *raw, uint64_t, uint64_t sz, uint32_t, syle::hv_phys_ext &out) noexcept {
+                    auto &p = *static_cast<pool_backend *>(raw);
+                    const size_t pages = static_cast<size_t>(sz / 4096u);
+                    if (!pages || p.used_pages() + pages > kCap)
+                        return false;
+                    grant_rec *dst = nullptr;
+                    for (auto &r : p.recs) {
+                        if (!r.in_use) {
+                            dst = &r;
+                            break;
+                        }
+                    }
+                    if (!dst)
+                        return false;
+                    dst->handle = p.next_handle++;
+                    dst->count = 0;
+                    dst->in_use = true;
+                    dst->quarantined = false;
+                    for (size_t s = 0; s < kCap && dst->count < pages; ++s) {
+                        if (!p.used[s]) {
+                            p.used[s] = true;
+                            std::memset(p.mem[s], 0, 4096u);
+                            dst->slots[dst->count++] = static_cast<uint32_t>(s);
+                        }
+                    }
+                    out = {0u, sz, nullptr, resolve, &p, dst->handle};
+                    return true;
+                }
+
+                static vmm::free_rc try_free(void *raw, uint64_t, const syle::hv_phys_ext &ext) noexcept {
+                    auto &p = *static_cast<pool_backend *>(raw);
+                    for (auto &r : p.recs) {
+                        if (!r.in_use || r.handle != ext.page_handle)
+                            continue;
+                        if (p.blocked_handle == r.handle) {
+                            r.quarantined = true;
+                            return vmm::free_rc::retry;
+                        }
+                        for (size_t i = 0; i < r.count; ++i)
+                            p.used[r.slots[i]] = false;
+                        r = {};
+                        return vmm::free_rc::ok;
+                    }
+                    return vmm::free_rc::locked;
+                }
+            } pool{};
+
+            vmm::quota pmm{};
+            vmm::admit pdm{};
+            assert(pmm.bind_backend({pool_backend::alloc, pool_backend::try_free}, &pool));
+            assert(pmm.set_global_budget(pool_backend::kCap * 4096u));
+
+            auto pool_write = [](void *ctx, uint64_t hpa, const void *src, size_t len) noexcept -> bool {
+                auto &p = *static_cast<pool_backend *>(ctx);
+                if (hpa < UINT64_C(0x40000000) || len != 4096u)
+                    return false;
+                const size_t slot = static_cast<size_t>((hpa - UINT64_C(0x40000000)) / 4096u);
+                if (slot >= pool_backend::kCap || !p.used[slot])
+                    return false;
+                std::memcpy(p.mem[slot], src, len);
+                return true;
+            };
+
+            uint8_t fw_data[4096]{};
+            uint8_t vars_data[4096]{};
+            fw_data[0] = 0x5Au;
+            fw_data[4095] = 0xA5u;
+            vars_data[0] = 0x3Cu;
+            vars_data[4095] = 0xC3u;
+
+            vmm::assembly_cfg pcfg{};
+            pcfg.ram_sz = 4u * 4096u;       // 2 pages low + 2 pages high
+            pcfg.mmio_base = 2u * 4096u;
+            pcfg.mmio_sz = 4u * 4096u;
+            pcfg.fw_img = fw_data;
+            pcfg.fw_sz = sizeof(fw_data);
+            pcfg.vars_img = vars_data;
+            pcfg.vars_sz = sizeof(vars_data);
+            pcfg.phys_write = pool_write;
+            pcfg.phys_write_ctx = &pool;
+
+            // 重复 3 轮完整装配 -> 镜像内容校验 -> 分阶段回收（第 1 轮注入单段隔离并验证独立容量复用）-> 满容复用。
+            for (unsigned round = 0; round < 3u; ++round) {
+                stub_mmu pmmu{};
+                pmmu.policy_mm = &pmm;
+                pmmu.policy_epoch = pmm.open_space(10u);
+                assert(pmmu.policy_epoch != 0u);
+                syle::vm pguest{};
+                syle::domain::slat_view pstage2(syle::hv_mmu(&pmmu, &mmu_ops));
+                int ptag = 10;
+                assert(pguest.bind_memory(pstage2, &ptag));
+
+                vmm::assembly_receipt prec{};
+                assert(vmm::vm_assembly::assemble(pcfg, pmm, pdm, pguest, 10u, prec));
+                assert(pool.used_pages() == 6u && pmm.active_count(10u) == 4u);
+
+                // 校验 pc_board::load_image 经回调解析写入了正确的 ROM/NVRAM 字节。
+                uint64_t fw_hpa = 0u, vars_hpa = 0u;
+                assert(prec.fw_grant.ext.resolve_page(0u, fw_hpa));
+                assert(prec.vars_grant.ext.resolve_page(0u, vars_hpa));
+                const size_t fw_slot = static_cast<size_t>((fw_hpa - UINT64_C(0x40000000)) / 4096u);
+                const size_t vars_slot = static_cast<size_t>((vars_hpa - UINT64_C(0x40000000)) / 4096u);
+                assert(pool.mem[fw_slot][0] == 0x5Au && pool.mem[fw_slot][4095] == 0xA5u);
+                assert(pool.mem[vars_slot][0] == 0x3Cu && pool.mem[vars_slot][4095] == 0xC3u);
+
+                assert(vmm::vm_assembly::try_close_vm(pdm, pguest, prec));
+                assert(pmmu.closed && prec.mem_unmapped());
+
+                if (round == 0u) {
+                    // 阻塞 fw_grant 释放：验证未回收项保有明确归属，其余 3 段（5 页）立即归还可被独立复用。
+                    pool.blocked_handle = prec.fw_grant.ext.page_handle;
+                    assert(!vmm::vm_assembly::try_release_quota(pmm, prec));
+                    assert(pmm.has_retained(10u) && pmm.retained_bytes(10u) == 4096u && pool.used_pages() == 1u);
+                    // 另一 VM 可立即复用全部剩余容量（kCap - 1 = 7 页）。
+                    vmm::mem_grant peer_g{};
+                    assert(pmm.alloc(11u, (pool_backend::kCap - 1u) * 4096u, 0u, peer_g));
+                    assert(pool.used_pages() == pool_backend::kCap);
+                    uint64_t peer_orig[pool_backend::kCap - 1u]{};
+                    for (size_t i = 0; i < pool_backend::kCap - 1u; ++i)
+                        assert(peer_g.ext.resolve_page(i, peer_orig[i]));
+                    // 解除阻塞并 reap VM 10，同时验证 VM 11 活跃描述稳定性不受影响。
+                    pool.blocked_handle = 0u;
+                    assert(vmm::vm_assembly::try_release_quota(pmm, prec));
+                    assert(prec.empty() && !pmm.has_retained(10u) && pool.used_pages() == pool_backend::kCap - 1u);
+                    for (size_t i = 0; i < pool_backend::kCap - 1u; ++i) {
+                        uint64_t cur = 0u;
+                        assert(peer_g.ext.resolve_page(i, cur) && cur == peer_orig[i]);
+                    }
+                    assert(pmm.try_free(11u, peer_g));
+                } else {
+                    assert(vmm::vm_assembly::try_release_quota(pmm, prec));
+                }
+
+                assert(prec.empty() && pool.used_pages() == 0u && pmm.active_count(10u) == 0u && !pmm.has_retained(10u));
+                assert(pguest.unbind_memory());
+                pmm.close_space(pmmu.policy_epoch);
+            }
+            // 全部轮次结束后验证 100% 满容分配复用。
+            vmm::mem_grant full_g{};
+            assert(pmm.alloc(12u, pool_backend::kCap * 4096u, 0u, full_g));
+            assert(pool.used_pages() == pool_backend::kCap);
+            assert(pmm.try_free(12u, full_g) && pool.used_pages() == 0u);
         }
     }
 

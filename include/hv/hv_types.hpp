@@ -118,12 +118,45 @@ namespace syle {
         denied  // Policy rejected the entire edit before any page changed.
     };
 
-    /* Host physical memory extent: contiguous range when pages == nullptr,
-     * otherwise a 4 KiB-indexed array of host physical page addresses. */
+    /* Host physical memory extent:
+     * - contiguous range when pages == nullptr && page_at == nullptr;
+     * - dense 4 KiB-indexed array when pages != nullptr;
+     * - resolver-backed (possibly non-contiguous) page collection when page_at != nullptr. */
     struct hv_phys_ext {
             uint64_t hpa{};
             uint64_t size{};
             const uint64_t *pages{};
+            bool (*page_at)(const void *ctx, uint64_t handle, size_t page_index, uint64_t &out_hpa) noexcept {};
+            const void *page_ctx{};
+            uint64_t page_handle{};
+
+            [[nodiscard]] constexpr bool is_discrete() const noexcept {
+                return pages != nullptr || page_at != nullptr;
+            }
+
+            [[nodiscard]] bool resolve_page(size_t page_index, uint64_t &out_hpa) const noexcept {
+                if (page_index >= size / 4096u || (pages && page_at))
+                    return false;
+                if (page_at)
+                    return page_at(page_ctx, page_handle, page_index, out_hpa) && out_hpa != 0u;
+                if (pages) {
+                    out_hpa = pages[page_index];
+                    return out_hpa != 0u;
+                }
+                if (!hpa || (hpa & 4095u) != 0u)
+                    return false;
+                const uint64_t off = static_cast<uint64_t>(page_index) * 4096u;
+                if (off > UINT64_MAX - hpa)
+                    return false;
+                out_hpa = hpa + off;
+                return true;
+            }
+
+            [[nodiscard]] constexpr bool same_backing(const hv_phys_ext &other) const noexcept {
+                return hpa == other.hpa && size == other.size && pages == other.pages &&
+                       page_at == other.page_at && page_ctx == other.page_ctx &&
+                       page_handle == other.page_handle;
+            }
     };
 
     struct hv_mmu_map {

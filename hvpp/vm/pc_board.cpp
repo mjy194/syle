@@ -87,16 +87,8 @@ namespace syle {
         const size_t pages = sz / kPageSize;
         for (size_t i = 0; i < pages; ++i) {
             uint64_t hpa = 0;
-            if (ext.pages) {
-                hpa = ext.pages[i];
-                if (!hpa)
-                    return false;
-            } else {
-                const uint64_t off = static_cast<uint64_t>(i) * kPageSize;
-                if (!ext.hpa || ext.hpa > UINT64_MAX - off)
-                    return false;
-                hpa = ext.hpa + off;
-            }
+            if (!ext.resolve_page(i, hpa))
+                return false;
             if (!write_fn(write_ctx, hpa, src + i * kPageSize, kPageSize))
                 return false;
         }

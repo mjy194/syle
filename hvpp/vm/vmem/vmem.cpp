@@ -96,7 +96,7 @@ namespace syle {
             !type(r.memory_type) ||
             (r.backing.kind == backing_kind::contiguous &&
              ((r.backing.hpa & 4095) || r.size > UINT64_MAX - r.backing.hpa)) ||
-            (r.backing.kind == backing_kind::pages && !r.backing.resolve) ||
+            (r.backing.kind == backing_kind::pages && !r.backing.resolve && !r.backing.page_at) ||
             (r.backing.cache_type && r.backing.kind != backing_kind::pages))
             return false;
         if (r.backing.kind != backing_kind::trapped && !_mmu.permits_mapping(topology, r.gpa, r.size))
@@ -142,7 +142,7 @@ namespace syle {
                 uint64_t hpa = 0;
                 const unsigned cache =
                     r.backing.cache_type ? r.backing.cache_type(r.backing.context, offset) : r.memory_type;
-                if (!type(cache) || !r.backing.resolve(r.backing.context, offset, &hpa) || _region_failed ||
+                if (!type(cache) || !r.backing.resolve_page(offset, hpa) || _region_failed ||
                     !insert(offset, hpa, 4096, static_cast<uint8_t>(cache), false)) {
                     ok = false;
                     break;
@@ -160,11 +160,24 @@ namespace syle {
     }
 
     bool vmem::map_ram(uint64_t gpa, const hv_phys_ext &ext, uint8_t perm, uint8_t mtype, bool large) noexcept {
-        if (!range(gpa, ext.size))
+        if (!range(gpa, ext.size) || (ext.pages && ext.page_at))
             return false;
-        if (!ext.pages) {
+        if (!ext.is_discrete()) {
             const mem_region region{gpa, ext.size, region_kind::ram, perm, mtype,
                                     {backing_kind::contiguous, ext.hpa}, large};
+            return add(region);
+        }
+        if (ext.page_at) {
+            const mem_region region{
+                gpa,
+                ext.size,
+                region_kind::ram,
+                perm,
+                mtype,
+                {backing_kind::pages, 0, const_cast<void *>(ext.page_ctx), nullptr, nullptr, ext.page_at,
+                 ext.page_handle},
+                false,
+            };
             return add(region);
         }
         auto resolve_ext = [](void *ctx, uint64_t offset, uint64_t *hpa) noexcept -> bool {
@@ -317,7 +330,7 @@ namespace syle {
                 hv_mmu_map current{};
                 uint64_t expected = 0;
                 const unsigned cache = r.backing.cache_type(r.backing.context, off);
-                if (!type(cache) || !r.backing.resolve || !r.backing.resolve(r.backing.context, off, &expected) ||
+                if (!type(cache) || !r.backing.resolve_page(off, expected) ||
                     _mmu.xlate(r.gpa + off, current) != hv_mmu_rc::ok || current.hpa != expected ||
                     current.perm != r.permissions ||
                     _mmu.retype(r.gpa + off, 4096, static_cast<uint8_t>(cache)) != hv_mmu_rc::ok || _region_failed) {
