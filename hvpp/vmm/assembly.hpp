@@ -76,12 +76,22 @@ namespace vmm {
             return n;
         }
 
+        [[nodiscard]] constexpr bool mem_unmapped() const noexcept {
+            return !low_mapped && !high_mapped && !fw_mapped && !vars_mapped;
+        }
+
+        [[nodiscard]] constexpr bool devs_closed() const noexcept {
+            return !firmware.active() && !close_devs_on_teardown;
+        }
+
+        [[nodiscard]] constexpr bool dma_cleared() const noexcept {
+            return pt_count == 0;
+        }
+
         [[nodiscard]] constexpr bool empty() const noexcept {
             return !vm_id && !low_authorized && !high_authorized && !fw_authorized && !vars_authorized &&
-                   !low_mapped && !high_mapped && !fw_mapped && !vars_mapped && !firmware.active() &&
-                   !close_devs_on_teardown &&
-                   low_grant.id == 0 && high_grant.id == 0 && fw_grant.id == 0 && vars_grant.id == 0 &&
-                   pt_count == 0;
+                   mem_unmapped() && devs_closed() && dma_cleared() &&
+                   low_grant.id == 0 && high_grant.id == 0 && fw_grant.id == 0 && vars_grant.id == 0;
         }
     };
 
@@ -102,16 +112,19 @@ namespace vmm {
         // 仅同步 Stage-2 MMU 状态，不维护额外电源或生命周期状态机。
         [[nodiscard]] static bool reset(syle::vm &dst) noexcept;
 
-        // 阶段 1：仅负责 VM 侧资源关闭（板级固件注销、虚拟总线关闭、直通 DMA 吊销与回收、Stage-2 vmem 解映射与关闭）；
-        // 不释放物理内存配额，也不清零 receipt 中的 grant，供宿主协调层先终止宿主 Stage-2 域再执行配额返还。
+        // 阶段 1：执行 VM 侧独立设备清理（板级固件注销、非持有虚拟总线关闭）与 DMA-before-memory 门控下的
+        // Stage-2 vmem 解映射与关闭。与 AGENTS.md 第 3 节一致：非持有虚拟总线/固件失败仅标记失败并保留重试状态，
+        // 不阻断独立 Guest RAM vmem 解映射与关闭；仅直通 DMA 未完全回收时阻断 Stage-2 关闭。
+        // 不释放物理内存配额，供宿主协调层先终止宿主 Stage-2 域再执行配额返还。
         [[nodiscard]] static bool try_close_vm(admit &dm, syle::vm &dst,
                                                assembly_receipt &receipt) noexcept;
 
-        // 阶段 2：仅在阶段 1（try_close_vm）及宿主 Stage-2 域终止完成后执行配额窗口撤销、物理内存释放与隔离回收；
-        // 若回执仍含未清理的固件/虚拟设备/直通设备/映射标记则 fail-closed 返回 false。全部清空时重置 receipt 并返回 true。
+        // 阶段 2：仅在直通 DMA 清零、Stage-2 vmem 解映射/关闭且宿主 Stage-2 域终止后执行配额窗口撤销、
+        // 物理内存释放与隔离回收（非持有虚拟总线/固件失败不阻断独立配额返还）。
+        // 仅当全部配额归还且 devs_closed() 均完成时才重置 receipt；若仍有残留 DMA/映射标记则 fail-closed 返回 false。
         [[nodiscard]] static bool try_release_quota(quota &mm, assembly_receipt &receipt) noexcept;
 
-        // 便捷组合接口（无外部宿主域终止步骤时使用）：依次执行 try_close_vm 与 try_release_quota。
+        // 便捷组合接口（无外部宿主域终止步骤时使用）：依次执行 try_close_vm 与（满足 DMA/vmem 条件时的）try_release_quota。
         [[nodiscard]] static bool try_teardown(quota &mm, admit &dm, syle::vm &dst,
                                                assembly_receipt &receipt) noexcept;
     };

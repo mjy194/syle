@@ -235,14 +235,11 @@ namespace vmm {
             clean = false;
         }
 
-        bool devs_closed = fw_cleared;
         if (fw_cleared && receipt.close_devs_on_teardown) {
-            if (dst.devs().try_close_all()) {
+            if (dst.devs().try_close_all())
                 receipt.close_devs_on_teardown = false;
-            } else {
-                devs_closed = false;
+            else
                 clean = false;
-            }
         }
 
         for (unsigned i = 0; i < receipt.pt_count; ++i) {
@@ -270,9 +267,11 @@ namespace vmm {
         if (dm.has_retained(receipt.vm_id) && !dm.reap(receipt.vm_id))
             clean = false;
 
-        // 仅在全部虚拟设备关闭且全部直通 DMA 设备吊销并回收后解除 Stage-2 映射并关闭 Stage-2 MMU。
-        const bool dma_clear = (dm.assigned_count(receipt.vm_id) == 0) && !dm.has_retained(receipt.vm_id);
-        bool mmu_closed = devs_closed && dma_clear;
+        // 独立内存清理（AGENTS.md §3）：非持有虚拟总线/固件失败不阻断 Guest RAM vmem 解映射与关闭；
+        // 仅直通 DMA 未完全吊销并回收时阻断 Stage-2 解映射与关闭（DMA-before-release）。
+        const bool dma_clear = receipt.dma_cleared() &&
+                               (dm.assigned_count(receipt.vm_id) == 0) && !dm.has_retained(receipt.vm_id);
+        bool mmu_closed = dma_clear;
         if (mmu_closed) {
             if (auto *mem = dst.memory()) {
                 bool unmap_failed = mem->failed();
@@ -300,7 +299,7 @@ namespace vmm {
                 } else if (!mem->closed() && !mem->try_close()) {
                     mmu_closed = false;
                 }
-            } else if (receipt.vars_mapped || receipt.fw_mapped || receipt.high_mapped || receipt.low_mapped) {
+            } else if (!receipt.mem_unmapped()) {
                 mmu_closed = false;
             }
         }
@@ -313,9 +312,9 @@ namespace vmm {
     bool vm_assembly::try_release_quota(quota &mm, assembly_receipt &receipt) noexcept {
         if (receipt.empty())
             return true;
-        // Fail-closed：VM 侧固件、虚拟设备、直通 DMA 与 Stage-2 映射未全部关闭前禁止返还配额。
-        if (receipt.firmware.active() || receipt.close_devs_on_teardown || receipt.pt_count != 0 ||
-            receipt.low_mapped || receipt.high_mapped || receipt.fw_mapped || receipt.vars_mapped)
+        // Fail-closed：直通 DMA 未清零或 Stage-2 映射未全部解除前禁止返还配额；
+        // 非持有虚拟总线/固件关闭失败不阻断独立配额返还，但阻断最终 clear_receipt。
+        if (!receipt.dma_cleared() || !receipt.mem_unmapped())
             return false;
 
         bool clean = true;
@@ -345,15 +344,20 @@ namespace vmm {
         if (mm.active_count(receipt.vm_id) != 0 || mm.has_retained(receipt.vm_id))
             clean = false;
 
-        if (clean)
+        if (clean && receipt.devs_closed())
             clear_receipt(receipt);
         return clean;
     }
 
     bool vm_assembly::try_teardown(quota &mm, admit &dm, syle::vm &dst, assembly_receipt &receipt) noexcept {
-        if (!try_close_vm(dm, dst, receipt))
-            return false;
-        return try_release_quota(mm, receipt);
+        const bool vm_ok = try_close_vm(dm, dst, receipt);
+        if (receipt.empty())
+            return vm_ok;
+        const bool mem_ready = receipt.dma_cleared() && receipt.mem_unmapped() &&
+                               dm.assigned_count(receipt.vm_id) == 0 && !dm.has_retained(receipt.vm_id) &&
+                               (!dst.memory() || dst.memory()->closed());
+        const bool quota_ok = mem_ready && try_release_quota(mm, receipt);
+        return vm_ok && quota_ok;
     }
 
     bool mgr::slot::assemble(const assembly_cfg &cfg, assembly_receipt &receipt) noexcept {
@@ -381,6 +385,8 @@ namespace vmm {
             (_phase == HV_INSTANCE_DISABLED || _phase == HV_INSTANCE_ENABLED ||
              _phase == HV_INSTANCE_DRAINING);
         if (!allowed_phase || (_transitioning && _phase != HV_INSTANCE_DRAINING))
+            return false;
+        if (_owner->_admit.assigned_count(_vm_id) != 0 || _owner->_admit.has_retained(_vm_id))
             return false;
         if (auto *mem = _vm.memory(); mem && !mem->closed())
             return false;

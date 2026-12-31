@@ -321,7 +321,9 @@ namespace syle::mach {
                     rt.last_ramfb_present_ns = 0u;
                 }
             };
-            /* Phase 3a: close virtual bus devices, board firmware, PT DMA, and VM Stage-2 vmem. */
+            /* Phase 3a: independent non-owning virtual bus/firmware close + Guest RAM vmem unmap/close.
+             * Per AGENTS.md §3, bus/firmware failure marks teardown failed and preserves host device
+             * state without blocking independent Guest RAM vmem/Stage-2/quota cleanup. */
             // Retire the firmware's own PIO/MMIO receipts before the bus drops
             // its routes. Otherwise reset() refuses and the next CREATE fails.
             if (rt.pc_fw_registered)
@@ -338,30 +340,25 @@ namespace syle::mach {
                     ok = false;
                 }
             }
-            bool vm_closed = host_bus_closed;
             if (!rt.assembly.empty()) {
-                if (host_bus_closed) {
-                    if (!rt.manager->try_close_vm(rt.assembly)) {
-                        vm_closed = false;
-                        ok = false;
-                    }
-                    if (assembly_closes_bus && rt.assembly.close_devs_on_teardown)
-                        host_bus_closed = false;
-                }
-            } else if (host_bus_closed) {
-                if (auto *mem = rt.manager->memory()) {
-                    if (!mem->closed() && !mem->try_close()) {
-                        vm_closed = false;
-                        ok = false;
-                    }
-                }
+                if (!rt.manager->try_close_vm(rt.assembly))
+                    ok = false;
+                if (assembly_closes_bus && !rt.assembly.devs_closed())
+                    host_bus_closed = false;
+            } else if (auto *mem = rt.manager->memory()) {
+                if (!mem->closed() && !mem->try_close())
+                    ok = false;
             }
             if (host_bus_closed)
                 clear_host_dev_flags();
 
-            /* Phase 3b: host Stage-2 domain termination (detach vmem + close HV domain). */
-            const bool mem_closed = !rt.manager->memory() || rt.manager->memory()->closed();
-            if (vm_closed && host_bus_closed && mem_closed) {
+            /* Phase 3b: dependent host Stage-2 domain termination (detach vmem + close HV domain).
+             * Requires DMA clear and vmem unmapped/closed; independent of bus/block status. */
+            const bool dma_clear = rt.assembly.dma_cleared() &&
+                                   rt.manager->assigned_dev_count() == 0 && !rt.manager->has_retained_devs();
+            const bool vmem_closed = dma_clear && rt.assembly.mem_unmapped() &&
+                                     (!rt.manager->memory() || rt.manager->memory()->closed());
+            if (vmem_closed) {
                 bool detached = true;
                 if (rt.manager->memory()) {
                     detached = rt.manager->detach_memory(&rt);
@@ -378,10 +375,13 @@ namespace syle::mach {
                         ok = false;
                     }
                 }
+            } else {
+                ok = false;
             }
 
-            /* Phase 3c: quota return & quarantine reap — strictly after host Stage-2 domain is closed. */
-            const bool domain_closed = !rt.slat_held && !rt.slat_ready && !rt.manager->memory();
+            /* Phase 3c: dependent quota return & quarantine reap — strictly after host Stage-2 domain
+             * is closed (!slat_held && !slat_ready && !memory()); independent of bus/block status. */
+            const bool domain_closed = dma_clear && !rt.slat_held && !rt.slat_ready && !rt.manager->memory();
             if (!domain_closed) {
                 ok = false;
             } else if (!rt.assembly.empty()) {

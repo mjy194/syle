@@ -428,7 +428,7 @@ int main() {
     // Warm reset syncs Stage-2 MMU.
     assert(vmm::vm_assembly::reset(guest) && mmu_state.syncs >= 1);
 
-    // Reverse teardown: if a virtual device refuses to close, Stage-2 MMU is NOT closed and HPA is NOT freed yet!
+    // Reverse teardown: transient DMA revoke failure MUST block Stage-2 close & memory free.
     struct busy_vdev_ctx {
         bool allow_close{};
     } vdev_ctx{};
@@ -440,17 +440,17 @@ int main() {
     const unsigned frees_before = mb2.frees;
     const unsigned closes_before = mmu_state.closes;
     assert(!vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
-    assert(!rec.empty() && mmu_state.closes == closes_before && mb2.frees == frees_before);
+    assert(!rec.empty() && dm.has_retained(7) && mmu_state.closes == closes_before && mb2.frees == frees_before);
 
-    // Once virtual devices close, transient DMA revoke failure still blocks Stage-2 close & memory free.
-    vdev_ctx.allow_close = true;
-    assert(!vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
-    assert(!rec.empty() && dm.has_retained(7));
-    assert(mmu_state.closes == closes_before);
-    assert(mb2.frees == frees_before);
-
-    // Once DMA revoke succeeds, retry closes Stage-2 MMU, revokes windows, and frees all 3 host memory extents.
+    // Once DMA revoke succeeds, non-owning virtual bus failure marks teardown failed and preserves
+    // receipt retry state WITHOUT blocking independent Stage-2 close & host memory release.
     db.revoke_mode = syle::free_rc::ok;
+    assert(!vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
+    assert(!rec.empty() && rec.close_devs_on_teardown && !dm.has_retained(7) && !mm2.has_retained(7));
+    assert(mm2.active_count(7) == 0 && mmu_state.closed && mb2.frees == frees_before + 3);
+
+    // Once virtual device closes, retry completes teardown and clears receipt.
+    vdev_ctx.allow_close = true;
     assert(vmm::vm_assembly::try_teardown(mm2, dm, guest, rec));
     assert(rec.empty() && !dm.has_retained(7) && !mm2.has_retained(7));
     assert(mm2.active_count(7) == 0 && mmu_state.closed && mb2.frees == frees_before + 3);

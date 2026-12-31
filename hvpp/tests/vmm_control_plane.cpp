@@ -932,22 +932,26 @@ namespace {
         uint64_t io_val = 0x1234u;
         assert(guest.devs().mmio(rec.fw_gpa, 4u, true, io_val));
 
-        // 虚拟设备关闭失败时，try_teardown() 必须阻断 Stage-2 关闭与物理内存释放。
+        // 直通 DMA 未回收时，try_teardown() 必须阻断 Stage-2 关闭与物理内存释放（DMA-before-release）。
         assert(guest.devs().register_device(&vdev, &kBusyDevOps));
         dev_b.revoke_mode = vmm::free_rc::retry;
         assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(!rec.empty() && vdev.close_calls == 1u && !mmu.closed && mmu.closes == 0u && mem_b.free_calls == 0u);
-        assert(mm.active_count(7u) == 4u);
+        assert(!rec.empty() && vdev.close_calls == 1u && dm.has_retained(7u));
+        assert(!mmu.closed && mmu.closes == 0u && mem_b.free_calls == 0u && mm.active_count(7u) == 4u);
 
-        // 允许虚拟设备关闭后，直通设备仍处于重试态时依旧阻断 Stage-2 关闭与物理内存释放。
-        vdev.allow_close = true;
-        assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(!rec.empty() && dm.has_retained(7u) && !mmu.closed && mmu.closes == 0u && mem_b.free_calls == 0u);
-
-        // 直通设备回收后，重试关闭 Stage-2、撤销窗口并释放全部 4 段物理内存。
+        // 直通 DMA 回收后，即使非持有虚拟设备仍拒绝关闭，独立 Stage-2 关闭与物理内存配额返还仍应完成，
+        // 同时保持 rec 非空（close_devs_on_teardown == true）且 try_teardown() 返回 false。
         dev_b.revoke_mode = vmm::free_rc::ok;
+        assert(!vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
+        assert(!rec.empty() && rec.close_devs_on_teardown && vdev.close_calls == 2u);
+        assert(!dm.has_retained(7u) && mmu.closed && mem_b.free_calls == 4u && mm.active_count(7u) == 0u &&
+               !mm.has_retained(7u));
+
+        // 虚拟设备恢复后重试完成总线清理并清空回执。
+        vdev.allow_close = true;
         assert(vmm::vm_assembly::try_teardown(mm, dm, guest, rec));
-        assert(rec.empty() && mmu.closed && mem_b.free_calls == 4u && mm.active_count(7u) == 0u && !mm.has_retained(7u));
+        assert(rec.empty() && vdev.close_calls == 3u && mmu.closed && mem_b.free_calls == 4u &&
+               mm.active_count(7u) == 0u && !mm.has_retained(7u));
         assert(guest.unbind_memory());
         mm.close_space(mmu.policy_epoch);
 
@@ -1020,17 +1024,21 @@ namespace {
             // VM 侧关闭未完成前直接调用 try_release_quota 必须 fail-closed 拒绝且不释放任何配额。
             assert(!vmm::vm_assembly::try_release_quota(mm, rec3));
             assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u && !rec3.empty());
-            // 模拟外部移除 ROM 写忽略路由导致固件状态与总线不一致。
+            // 模拟外部移除 ROM 写忽略路由导致固件状态与总线不一致：
+            // 非持有固件注销失败不阻断独立 Stage-2 vmem 关闭与配额返还，但阻断回执清零并要求重试。
             assert(syle::vm_devices::unregister_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
-            assert(!vmm::vm_assembly::try_teardown(mm, dm, guest3, rec3));
+            assert(!vmm::vm_assembly::try_close_vm(dm, guest3, rec3));
             assert(!rec3.empty() && rec3.firmware.active() && rec3.firmware.rom_write_ignore_registered);
-            assert(rec3.close_devs_on_teardown && !mmu3.closed && mmu3.closes == 0u);
+            assert(rec3.close_devs_on_teardown && mmu3.closed && rec3.mem_unmapped());
             assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u);
-            // 恢复 ROM 写忽略路由后分段执行 try_close_vm -> try_release_quota，验证两阶段完成凭据严格分离。
+            // 独立配额返还完成后，物理内存已全部释放，但因固件/总线未闭合，回执保持非空。
+            assert(vmm::vm_assembly::try_release_quota(mm, rec3));
+            assert(!rec3.empty() && rec3.firmware.active() && rec3.close_devs_on_teardown);
+            assert(mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u && !mm.has_retained(9u));
+            // 恢复 ROM 写忽略路由后重试 try_close_vm -> try_release_quota，清空回执。
             assert(syle::vm_devices::register_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
             assert(vmm::vm_assembly::try_close_vm(dm, guest3, rec3));
             assert(!rec3.empty() && !rec3.firmware.active() && !rec3.close_devs_on_teardown && mmu3.closed);
-            assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u);
             assert(vmm::vm_assembly::try_release_quota(mm, rec3));
             assert(rec3.empty() && mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u &&
                    !mm.has_retained(9u));

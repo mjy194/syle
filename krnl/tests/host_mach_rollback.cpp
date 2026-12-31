@@ -450,10 +450,14 @@ int main() {
         assert(!rt.slat_held && !rt.slat_ready && rt.assembly.empty());
     }
 
-    // 4. Full krnl_bridge_assemble -> krnl_bridge_release_all lifecycle:
-    //    flaky bus device blocks teardown & preserves host staged/display state,
-    //    independent host_block_close failure does not block VM/Stage-2/RAM cleanup,
-    //    and recovery allows clean re-assembly.
+    // 4. Full krnl_bridge_assemble -> krnl_bridge_release_all lifecycle (AGENTS.md §3 phase invariants):
+    //    - non-owning bus (flaky_dev) & host_block_close failures mark teardown failed and preserve
+    //      host staged/display state WITHOUT blocking independent vmem unmap/close, Stage-2 domain
+    //      termination, or RAM grant try_free/reap;
+    //    - dependent Stage-2 domain close failure (fail_mmu_release) keeps rt.slat_held == true and
+    //      strictly blocks RAM grant try_free (free_calls == 0);
+    //    - receipt stays non-empty until both quota and bus/firmware cleanup complete, and full
+    //      recovery allows clean re-assembly.
     assert(ctrl.group_enable() == 0);
     {
         const int64_t h = ctrl.group_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
@@ -485,39 +489,53 @@ int main() {
         rt.ramfb_active = true;
         rt.ramfb_addr = UINT64_C(0xbeef0000);
 
-        // Stage 1 blocked: bus close failure must preserve host staged/display state and block Stage-2 close & RAM free.
-        assert(!syle::mach::krnl_bridge_release_all(&rt));
-        assert(fdev.closes == 1u && rt.vcpu_count == 0u && rt.hwcpu_count == 0u);
-        assert(rt.assembly.close_devs_on_teardown && !rt.assembly.empty());
-        assert(rt.fw_cfg_stage_active && rt.ramfb_active && rt.ramfb_addr == UINT64_C(0xbeef0000));
-        assert(g_display_clear_calls == 0u && rt.slat_held && g_mem_backend.free_calls == 0u);
-
-        // Stage 2 succeeds (bus + VM vmem closed & detached), Stage 3 blocked (host domain close fails):
-        // host device state & vmem detach complete, but rt.slat_held stays true and ZERO RAM grants may be freed!
-        fdev.fail_close = false;
+        // Step A: bus + host_block_close + host Stage-2 domain close all fail simultaneously.
+        // - Phase 2 drains vCPUs/hwcpus;
+        // - bus failure preserves host staged/display state & close_devs_on_teardown;
+        // - independent vmem unmap/close & detach_memory STILL proceed despite bus + block failure;
+        // - dependent rt.root->close() failure retains rt.slat_held == true and strictly blocks RAM free!
+        g_fail_block_close = true;
         mock_hv_backend::fail_mmu_release = true;
         assert(!syle::mach::krnl_bridge_release_all(&rt));
-        assert(fdev.closes == 2u && !rt.assembly.close_devs_on_teardown && !rt.assembly.firmware.active());
-        assert(!rt.uart_registered && !rt.pc_fw_registered && !rt.fw_cfg_stage_active && !rt.ramfb_active);
-        assert(g_display_clear_calls == 1u);
-        assert(rt.manager->memory() == nullptr && !rt.slat_ready && rt.slat_held);
-        assert(g_mem_backend.free_calls == 0u && !rt.assembly.empty() && rt.assembly.low_grant.id != 0u);
+        assert(fdev.closes == 1u && rt.vcpu_count == 0u && rt.hwcpu_count == 0u);
+        assert(!rt.assembly.firmware.active() && rt.assembly.close_devs_on_teardown && !rt.assembly.empty());
+        assert(rt.fw_cfg_stage_active && rt.ramfb_active && rt.ramfb_addr == UINT64_C(0xbeef0000));
+        assert(g_display_clear_calls == 0u);
+        assert(g_mmu.closed && rt.assembly.mem_unmapped() && rt.manager->memory() == nullptr && !rt.slat_ready);
+        assert(rt.slat_held && g_mem_backend.free_calls == 0u && rt.assembly.low_grant.id != 0u);
 
-        // Stage 3 succeeds (host domain closed), Stage 4 enters quota quarantine (free_rc::retry):
+        // Step B: unblock host Stage-2 domain close while bus + host_block_close STILL fail,
+        // and inject quota free_rc::retry.
+        // - Domain closes independently of bus/block;
+        // - RAM grant try_free runs strictly AFTER !slat_held && !slat_ready and enters quarantine;
+        // - Host staged/display state remains preserved while bus is unclosed.
         mock_hv_backend::fail_mmu_release = false;
         g_mem_backend.free_mode = vmm::free_rc::retry;
         assert(!syle::mach::krnl_bridge_release_all(&rt));
+        assert(fdev.closes == 2u && rt.assembly.close_devs_on_teardown && !rt.assembly.empty());
+        assert(rt.fw_cfg_stage_active && rt.ramfb_active && g_display_clear_calls == 0u);
         assert(!rt.slat_held && !rt.slat_ready && rt.manager->memory() == nullptr);
-        assert(g_mem_backend.free_calls >= 1u && rt.manager->has_retained_mem() && !rt.assembly.empty());
+        assert(g_mem_backend.free_calls >= 1u && rt.manager->has_retained_mem() && rt.assembly.low_grant.id == 0u);
 
-        // Stage 4 completes (quota reaped & receipt cleared) while independent host_block_close fails:
-        // independent cleanup must never block Phases 3a-3c, but still gates overall ok.
+        // Step C: unblock quota reap while bus + host_block_close STILL fail.
+        // - Quota quarantine reaps cleanly independently of bus/block;
+        // - Receipt stays non-empty (close_devs_on_teardown == true) and host device state stays preserved.
         g_mem_backend.free_mode = vmm::free_rc::ok;
-        g_fail_block_close = true;
         assert(!syle::mach::krnl_bridge_release_all(&rt));
-        assert(rt.assembly.empty() && !rt.manager->has_retained_mem());
+        assert(fdev.closes == 3u && !rt.manager->has_retained_mem());
+        assert(!rt.assembly.empty() && rt.assembly.close_devs_on_teardown);
+        assert(rt.fw_cfg_stage_active && rt.ramfb_active && g_display_clear_calls == 0u);
 
-        // Retry after host_block_close recovers succeeds and allows clean re-assembly.
+        // Step D: unblock bus while host_block_close STILL fails.
+        // - Bus closes, host device/display state clears, and receipt becomes empty;
+        // - Overall teardown still returns false until independent host_block_close recovers.
+        fdev.fail_close = false;
+        assert(!syle::mach::krnl_bridge_release_all(&rt));
+        assert(fdev.closes == 4u && !rt.assembly.close_devs_on_teardown && rt.assembly.empty());
+        assert(!rt.uart_registered && !rt.pc_fw_registered && !rt.fw_cfg_stage_active && !rt.ramfb_active);
+        assert(g_display_clear_calls == 1u);
+
+        // Step E: unblock host_block_close -> teardown completes and allows clean re-assembly.
         g_fail_block_close = false;
         assert(syle::mach::krnl_bridge_release_all(&rt));
         assert(ctrl.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0u) == 0);
