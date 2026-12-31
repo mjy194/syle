@@ -96,16 +96,23 @@ namespace krnl::cpu {
     [[nodiscard]] bool prepare_workers(const syle_boot_info &, const topology &, wake_mode, unsigned count,
                                        ap_ref *out, bsp_callback handler = nullptr) noexcept;
     [[nodiscard]] bool request_bsp(uint64_t value, unsigned spins) noexcept;
+    [[nodiscard]] bool bsp_work_quarantined() noexcept;
+    [[nodiscard]] uint64_t bsp_work_quarantined_token() noexcept;
+    [[nodiscard]] bool collect_bsp_retired(uint64_t id, bool *out_result = nullptr) noexcept;
+    [[nodiscard]] uint64_t next_call_token(ap_ref) noexcept;
+    [[nodiscard]] bool worker_quarantined(ap_ref) noexcept;
     [[nodiscard]] call_result call_ap(ap_ref, ap_callback, void *, unsigned spins) noexcept;
     [[nodiscard]] call_result wait_ap(ap_ref, unsigned spins) noexcept;
     [[nodiscard]] call_result park_ap(ap_ref, unsigned spins) noexcept;
-    [[nodiscard]] bool collect_retired(ap_ref, uint64_t id) noexcept;
+    [[nodiscard]] bool collect_retired(ap_ref, uint64_t id, bool *out_result = nullptr) noexcept;
     [[nodiscard]] bool drain_worker(ap_ref, unsigned spins) noexcept;
     [[nodiscard]] uint64_t ap_stack_top(ap_ref) noexcept;
     [[nodiscard]] bool ap_online(ap_ref) noexcept;
     [[nodiscard]] bool read_ap_fault(ap_ref, ap_fault &) noexcept;
     void publish_online(ap_ref) noexcept;
     void set_ipi_handler(void (*)(void *), void *) noexcept;
+    void set_bsp_ipi_handler(void (*)(void *), void *) noexcept;
+    void set_bsp_local_apic(const apic &) noexcept;
 
     // Dedicated IPI vector for cross-core TLB shootdown (0x40 is AP worker wake).
     inline constexpr uint8_t kTlbShootdownVector = 0x41u;

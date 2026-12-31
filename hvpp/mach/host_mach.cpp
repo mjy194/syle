@@ -1776,8 +1776,9 @@ namespace syle::mach {
                         if (!base) { local = i; continue; }
                         auto &ap = g_host.aps[base - 1u];
                         ap.wave_rt = detail_rt::machines[i];
-                        if (!__atomic_load_n(&ap.vmx_ready, __ATOMIC_ACQUIRE) ||
-                            krnl::cpu::at(base).disp(step, steps[i]) != krnl::cpu::call_sts::ok) {
+                        const uint64_t tok = krnl::cpu::at(base).next_token();
+                        if (!__atomic_load_n(&ap.vmx_ready, __ATOMIC_ACQUIRE) || !tok ||
+                            krnl::cpu::at(base).disp(step, steps[i], tok) != krnl::cpu::call_sts::ok) {
                             ap.wave_rt = nullptr;
                             joined = false;
                             break;

@@ -151,6 +151,7 @@ namespace syle::vmx {
             static hv_mmu_rc managed_translate(uint32_t slot, uint64_t gpa, hv_mmu_map &out) noexcept;
             static uint64_t managed_root_token(uint32_t slot) noexcept;
             static bool managed_accepts_vcpu(uint32_t slot) noexcept;
+            static uint32_t managed_generation(uint32_t slot) noexcept;
             static hv_status managed_close(uint32_t slot) noexcept;
             static hv_status managed_release(uint32_t slot) noexcept;
     };
@@ -193,6 +194,10 @@ namespace syle::vmx {
             run_permit(const run_permit &) = delete;
             run_permit &operator=(const run_permit &) = delete;
             bool ready() const noexcept;
+            bool quarantined() const noexcept;
+            uint32_t stage2_generation() const noexcept;
+            uint32_t pcpu_synced_generation(uint32_t pcpu_id) const noexcept;
+            void mark_pcpu_synced(uint32_t pcpu_id, uint32_t gen) const noexcept;
             void release() noexcept;
 
         private:
@@ -214,6 +219,11 @@ namespace syle::vmx {
             void unbind(uint64_t root_token) noexcept;
             hv_status enter(uint64_t root_token, run_permit &out) const noexcept;
             bool attached() const noexcept { return _slot >= 0; }
+            bool ready(uint64_t root_token) const noexcept;
+            bool quarantined(uint64_t root_token) const noexcept;
+            uint32_t stage2_generation(uint64_t root_token) const noexcept;
+            uint32_t pcpu_synced_generation(uint64_t root_token, uint32_t pcpu_id) const noexcept;
+            void mark_pcpu_synced(uint64_t root_token, uint32_t pcpu_id, uint32_t gen) const noexcept;
 
         private:
             int32_t _slot{-1};

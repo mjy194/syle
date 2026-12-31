@@ -231,8 +231,8 @@ namespace syle {
             return hv_status::hw_fault;
         }
         _managed = {mmu.managed_init, mmu.managed_borrow, mmu.managed_revoke, mmu.managed_can_edit,
-                    mmu.managed_translate, mmu.managed_root_token, mmu.managed_accepts_vcpu, mmu.managed_close,
-                    mmu.managed_release};
+                    mmu.managed_translate, mmu.managed_root_token, mmu.managed_accepts_vcpu, mmu.managed_generation,
+                    mmu.managed_close, mmu.managed_release};
         _managed_slot = slot;
         _owner_id = reinterpret_cast<uintptr_t>(&host);
         _owner_epoch = epoch;

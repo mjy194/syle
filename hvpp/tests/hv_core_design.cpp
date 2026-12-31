@@ -4426,6 +4426,174 @@ int main() {
         assert(vmx_unit.destroy() == syle::hv_status::ok);
     }
 
+    // 28. Stage-2 generation tracking, quarantine rejection, and per-pCPU INVEPT in enter_once/migrate.
+    {
+        test_vmx_pcpu_hw hw0{}, hw1{};
+        test_ept_page_pool ept_pool{};
+        vmx_session sess0{}, sess1{};
+        auto init_sess = [](vmx_session &sess, test_vmx_pcpu_hw &hw) {
+            vmx_ops ops_out{};
+            ops_out.context = &hw;
+            ops_out.physical_bits = 48u;
+            ops_out.intel_vmx = true;
+            ops_out.capture = test_vmx_pcpu_hw::capture;
+            ops_out.read_msr = [](void *ctx, uint32_t msr, uint64_t *out) noexcept -> bool {
+                if (msr == 0x48cu) {
+                    *out = (1ull << 20) | (1ull << 25);
+                    return true;
+                }
+                return test_vmx_pcpu_hw::read_msr(ctx, msr, out);
+            };
+            ops_out.vmxon = test_vmx_pcpu_hw::vmxon;
+            ops_out.vmclear = test_vmx_pcpu_hw::vmclear;
+            ops_out.vmptrld = test_vmx_pcpu_hw::vmptrld;
+            ops_out.vmwrite = test_vmx_pcpu_hw::vmwrite;
+            ops_out.invept = test_vmx_pcpu_hw::invept;
+            ops_out.vmxoff = test_vmx_pcpu_hw::vmxoff;
+            sess.ops = ops_out;
+            sess.host.cs = 0x08u;
+            sess.memory = {&hw, test_vmx_pcpu_hw::mem_alloc, test_vmx_pcpu_hw::mem_release,
+                           test_vmx_pcpu_hw::mem_map, test_vmx_pcpu_hw::mem_wb};
+        };
+        init_sess(sess0, hw0);
+        init_sess(sess1, hw1);
+
+        uint32_t active_pcpu = 0u;
+        uint32_t online_pcpus = 1u;
+        auto cur_vmcs0 = +[](void *raw) noexcept -> uint64_t {
+            return static_cast<test_vmx_pcpu_hw *>(raw)->current_vmcs;
+        };
+        syle::vmx::backend::pcpu_transport t0{
+            &sess0, &hw0, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter,
+        };
+        t0.current_vmcs = cur_vmcs0;
+        syle::vmx::backend::pcpu_transport t1{
+            &sess1, &hw1, test_vmx_pcpu_hw::vmread, test_vmx_pcpu_hw::enter,
+        };
+        t1.current_vmcs = cur_vmcs0;
+        assert(syle::vmx::backend::register_pcpu(0u, t0) == syle::hv_status::ok);
+        assert(syle::vmx::backend::register_pcpu(1u, t1) == syle::hv_status::ok);
+
+        struct smp28_ctx {
+            test_ept_page_pool *pool{};
+            uint32_t *cur{};
+            uint32_t *online{};
+        } smp28{&ept_pool, &active_pcpu, &online_pcpus};
+        syle::host_ops ops{};
+        ops.pages = {&ept_pool, test_ept_page_pool::alloc_page, test_ept_page_pool::free_page};
+        ops.smp.ctx = &smp28;
+        ops.smp.current_pcpu = [](void *raw) noexcept -> uint32_t {
+            return *static_cast<smp28_ctx *>(raw)->cur;
+        };
+        ops.smp.pcpu_count = [](void *raw) noexcept -> uint32_t {
+            return *static_cast<smp28_ctx *>(raw)->online;
+        };
+        ops.smp.broadcast_invept = [](void *raw, uint16_t sid, uint64_t eptp) noexcept -> bool {
+            return test_ept_page_pool::broadcast_invept(static_cast<smp28_ctx *>(raw)->pool, sid, eptp);
+        };
+        ops.smp.call_on_pcpu = [](void *raw, uint32_t cpu_id, bool (*fn)(void *) noexcept, void *arg,
+                                  uint64_t) noexcept -> syle::smp_call_status {
+            auto &sc = *static_cast<smp28_ctx *>(raw);
+            const uint32_t prev = *sc.cur;
+            *sc.cur = cpu_id;
+            const bool ok = fn(arg);
+            *sc.cur = prev;
+            return ok ? syle::smp_call_status::ok : syle::smp_call_status::failed;
+        };
+
+        syle::hv host_hv{};
+        assert(host_hv.init_backend<vmx_stage2_test_backend>(ops) == syle::hv_status::ok);
+        assert(host_hv.enable_on_cpu(0u) == syle::hv_status::ok);
+        active_pcpu = 1u;
+        assert(host_hv.enable_on_cpu(1u) == syle::hv_status::ok);
+        active_pcpu = 0u;
+
+        syle::test::memory_fixture mem{};
+        assert(mem.init(host_hv, 42u) == syle::hv_status::ok);
+        const uint64_t gen0 = mem.stage2_generation();
+        assert(gen0 >= 1u && !mem.stage2_quarantined());
+
+        syle::test::cpu_fixture cpu{};
+        assert(cpu.make(host_hv, 0u, mem) == syle::hv_status::ok);
+        assert(cpu->bind_pcpu(0u) == syle::hv_status::ok);
+
+        // First map increments generation; failed broadcast_invept leaves EPT unready and blocks run & migrate_pcpu.
+        assert(mem.map(0x2000u, 0x402000u, 0x1000u, {1, 1, 0, syle::mem_cache_type::wb}) == syle::hv_status::ok);
+        const uint64_t gen1 = mem.stage2_generation();
+        assert(gen1 > gen0);
+
+        ept_pool.fail_invept = true;
+        assert(mem.flush() == syle::hv_status::hw_fault);
+
+        syle::hv_exit ex{};
+        const uint32_t enters0 = hw0.enter_calls;
+        assert(cpu->run(ex) == syle::hv_status::invalid_state);
+        assert(hw0.enter_calls == enters0);
+        assert(cpu->migrate_pcpu(1u) == syle::hv_status::invalid_state);
+        assert(cpu->bound_pcpu() == 0);
+
+        // Retry broadcast flush succeeds while only pCPU 0 is counted online -> pCPU 0 is synced (no extra INVEPT),
+        // while pCPU 1 remains at synced_generation == 0 < gen1.
+        ept_pool.fail_invept = false;
+        assert(mem.flush() == syle::hv_status::ok);
+
+        const uint32_t invept0_before = hw0.invept_calls;
+        assert(cpu->run(ex) == syle::hv_status::ok);
+        assert(hw0.invept_calls == invept0_before);
+        assert(hw0.enter_calls == enters0 + 1u);
+
+        // Second vCPU bound to lagging pCPU 1: if local INVEPT fails on pCPU 1, enter_once must refuse entry.
+        syle::test::cpu_fixture cpu1{};
+        assert(cpu1.make(host_hv, 1u, mem) == syle::hv_status::ok);
+        active_pcpu = 1u;
+        assert(cpu1->bind_pcpu(1u) == syle::hv_status::ok);
+        sess1.ops.invept = [](void *, uint64_t) noexcept { return false; };
+        const uint32_t enters1_before = hw1.enter_calls;
+        assert(cpu1->run(ex) == syle::hv_status::hw_fault);
+        assert(hw1.enter_calls == enters1_before);
+
+        // Restoring local INVEPT on lagging pCPU 1 allows enter_once to sync and enter; subsequent run does not repeat.
+        sess1.ops.invept = test_vmx_pcpu_hw::invept;
+        const uint32_t invept1_before = hw1.invept_calls;
+        assert(cpu1->run(ex) == syle::hv_status::ok);
+        assert(hw1.invept_calls == invept1_before + 1u);
+        assert(hw1.enter_calls == enters1_before + 1u);
+        assert(cpu1->run(ex) == syle::hv_status::ok);
+        assert(hw1.invept_calls == invept1_before + 1u);
+        assert(hw1.enter_calls == enters1_before + 2u);
+        assert(cpu1.destroy(mem) == syle::hv_status::ok);
+        active_pcpu = 0u;
+
+        // Protect increments generation; flush covers pCPU 0; migrate_pcpu(1u) runs local INVEPT on pCPU 1 and syncs it.
+        assert(mem.protect(0x2000u, 0x1000u, {1, 0, 0, syle::mem_cache_type::wb}) == syle::hv_status::ok);
+        const uint64_t gen2 = mem.stage2_generation();
+        assert(gen2 > gen1);
+        assert(mem.flush() == syle::hv_status::ok);
+
+        hw1.field_count = hw0.field_count;
+        std::memcpy(hw1.field_ids, hw0.field_ids, sizeof(hw0.field_ids));
+        std::memcpy(hw1.field_vals, hw0.field_vals, sizeof(hw0.field_vals));
+        const uint32_t invept1_mig = hw1.invept_calls;
+        assert(cpu->migrate_pcpu(1u) == syle::hv_status::ok);
+        assert(cpu->bound_pcpu() == 1);
+        assert(hw1.invept_calls == invept1_mig + 1u);
+        active_pcpu = 1u;
+        assert(cpu->run(ex) == syle::hv_status::ok);
+        assert(hw1.invept_calls == invept1_mig + 1u);
+        assert(hw1.enter_calls == enters1_before + 3u);
+
+        active_pcpu = 0u;
+        assert(cpu.destroy(mem) == syle::hv_status::ok);
+        assert(mem.destroy(host_hv) == syle::hv_status::ok);
+        active_pcpu = 1u;
+        assert(host_hv.disable_on_cpu(1u) == syle::hv_status::ok);
+        active_pcpu = 0u;
+        assert(host_hv.disable_on_cpu(0u) == syle::hv_status::ok);
+        assert(host_hv.shutdown_backend() == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(1u) == syle::hv_status::ok);
+        assert(syle::vmx::backend::unregister_pcpu(0u) == syle::hv_status::ok);
+    }
+
     syle::detail::domain_core_test_access::test_dispatch_tokens();
     std::puts("hv_core_design: PASS");
     return 0;

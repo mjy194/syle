@@ -16,12 +16,14 @@ namespace krnl::cpu {
             kAsyncSubmitting = 1u,
             kAsyncActive = 2u,
             kAsyncJoining = 3u,
+            kAsyncQuarantined = 4u,
         };
 
         struct core_slot final {
             uint32_t apic_id{};
             ap_ref ap{0};  // Overwritten by register_cores() before _id > 0 is reachable; keeps g_cpu in .bss.
             alignas(worker_call) std::byte async_call_storage[sizeof(worker_call)]{};
+            uint64_t async_tok{};
             uint8_t async_active{};
 
             worker_call &async_call() noexcept {
@@ -97,11 +99,13 @@ namespace krnl::cpu {
             sync::irq_lock_guard guard(g_cpu_irq_lock);
             g_cpu.bsp_apic = bsp_apic;
         }
+        set_bsp_local_apic(bsp_apic);
         for (uint32_t i = 0u; i < disc; ++i) {
             g_cpu.slots[i].apic_id = apic_ids[i];
             g_cpu.slots[i].ap = (i > 0u && i < total && ap_handles) ? ap_handles[i - 1u] : ap_ref{};
             if (__atomic_load_n(&g_cpu.slots[i].async_active, __ATOMIC_ACQUIRE) == kAsyncIdle)
                 ::new (g_cpu.slots[i].async_call_storage) worker_call{};
+            __atomic_store_n(&g_cpu.slots[i].async_tok, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_cpu.slots[i].async_active, kAsyncIdle, __ATOMIC_RELEASE);
         }
         __atomic_store_n(&g_cpu.discovered, disc, __ATOMIC_RELEASE);
@@ -212,6 +216,18 @@ namespace krnl::cpu {
         return request_bsp(val, spins ? spins : 20000000u);
     }
 
+    bool bsp_quarantined() noexcept {
+        return bsp_work_quarantined();
+    }
+
+    uint64_t bsp_quarantined_token() noexcept {
+        return bsp_work_quarantined_token();
+    }
+
+    bool ack_bsp_quarantine(uint64_t tok, bool *out_result) noexcept {
+        return collect_bsp_retired(tok, out_result);
+    }
+
     uint32_t cnt() noexcept {
         return effective_total();
     }
@@ -285,8 +301,14 @@ namespace krnl::cpu {
         return apic_id() & 1u;
     }
 
+    uint64_t core::next_token() const noexcept {
+        if (_id == 0u || _id >= effective_total())
+            return 0u;
+        return next_call_token(g_cpu.slots[_id].ap);
+    }
+
     call_sts core::disp(task_fn fn, void *arg, prep_fn prep, void *prep_arg, uint64_t tok) const noexcept {
-        if (!fn || _id == 0u || _id >= effective_total())
+        if (!fn || tok == 0u || _id == 0u || _id >= effective_total())
             return call_sts::invalid;
         auto &slot = g_cpu.slots[_id];
         if (!ap_online(slot.ap))
@@ -301,6 +323,7 @@ namespace krnl::cpu {
         }
         if (prep)
             prep(prep_arg);
+        __atomic_store_n(&slot.async_tok, tok, __ATOMIC_RELEASE);
         slot.async_call().submit();
         __atomic_store_n(&slot.async_active, kAsyncActive, __ATOMIC_RELEASE);
         return call_sts::ok;
@@ -320,10 +343,11 @@ namespace krnl::cpu {
             return call_sts::invalid;
         const uint32_t budget = spins ? spins : 50000000u;
         if (!slot.async_call().join(budget, res)) {
-            __atomic_store_n(&slot.async_active, kAsyncIdle, __ATOMIC_RELEASE);
+            __atomic_store_n(&slot.async_active, kAsyncQuarantined, __ATOMIC_RELEASE);
             return call_sts::timeout;
         }
         slot.async_call().release();
+        __atomic_store_n(&slot.async_tok, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&slot.async_active, kAsyncIdle, __ATOMIC_RELEASE);
         return call_sts::ok;
     }
@@ -340,7 +364,7 @@ namespace krnl::cpu {
                 prep(prep_arg);
             return fn(arg) ? call_sts::ok : call_sts::fault;
         }
-        if (_id == 0u)
+        if (_id == 0u || tok == 0u)
             return call_sts::invalid;
         const auto &slot = g_cpu.slots[_id];
         if (!ap_online(slot.ap))
@@ -383,14 +407,36 @@ namespace krnl::cpu {
         if (_id >= effective_total())
             return false;
         if (_id == 0u)
-            return true;
+            return !bsp_work_quarantined();
         return drain_worker(g_cpu.slots[_id].ap, spins ? spins : 50000000u);
     }
 
-    bool core::retired(uint64_t tok) const noexcept {
-        if (_id == 0u || _id >= effective_total() || tok == 0u)
+    bool core::quarantined() const noexcept {
+        if (_id >= effective_total())
             return false;
-        return collect_retired(g_cpu.slots[_id].ap, tok);
+        if (_id == 0u)
+            return bsp_work_quarantined();
+        return worker_quarantined(g_cpu.slots[_id].ap);
+    }
+
+    bool core::ack_quarantine(uint64_t tok, bool *out_result) const noexcept {
+        if (_id >= effective_total() || tok == 0u)
+            return false;
+        if (_id == 0u)
+            return collect_bsp_retired(tok, out_result);
+        auto &slot = g_cpu.slots[_id];
+        if (!collect_retired(slot.ap, tok, out_result))
+            return false;
+        uint64_t expected_tok = tok;
+        if (__atomic_compare_exchange_n(&slot.async_tok, &expected_tok, 0u, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&slot.async_active, kAsyncIdle, __ATOMIC_RELEASE);
+        }
+        return true;
+    }
+
+    bool core::retired(uint64_t tok) const noexcept {
+        return ack_quarantine(tok, nullptr);
     }
 
     bool core::fault(fault_info &out) const noexcept {

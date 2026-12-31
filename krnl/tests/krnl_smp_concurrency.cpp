@@ -338,9 +338,15 @@ namespace krnl::cpu {
     bool apic_send(const apic &, uint32_t, uint32_t) noexcept { return true; }
     void apic_eoi(const apic &) noexcept {}
     bool drain_worker(ap_ref, unsigned) noexcept { return true; }
-    bool collect_retired(ap_ref, uint64_t) noexcept { return false; }
+    uint64_t next_call_token(ap_ref) noexcept { return 1u; }
+    bool worker_quarantined(ap_ref) noexcept { return false; }
+    bool collect_retired(ap_ref, uint64_t, bool *) noexcept { return false; }
     bool read_ap_fault(ap_ref, ap_fault &) noexcept { return false; }
     bool request_bsp(uint64_t, unsigned) noexcept { return false; }
+    bool bsp_work_quarantined() noexcept { return false; }
+    uint64_t bsp_work_quarantined_token() noexcept { return 0u; }
+    bool collect_bsp_retired(uint64_t, bool *) noexcept { return false; }
+    void set_bsp_local_apic(const apic &) noexcept {}
     bool worker_call::reserve(ap_ref target, bool (*)(void *) noexcept, void *, uint64_t) noexcept {
         bool expected = false;
         if (!g_worker_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel))

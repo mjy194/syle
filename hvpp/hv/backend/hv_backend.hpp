@@ -117,6 +117,7 @@ namespace syle::detail {
             hv_mmu_rc (*managed_translate)(uint32_t slot, uint64_t gpa, hv_mmu_map &out) noexcept {};
             uint64_t (*managed_root_token)(uint32_t slot) noexcept {};
             bool (*managed_accepts_vcpu)(uint32_t slot) noexcept {};
+            uint32_t (*managed_generation)(uint32_t slot) noexcept {};
             hv_status (*managed_close)(uint32_t slot) noexcept {};
             hv_status (*managed_release)(uint32_t slot) noexcept {};
     };
@@ -247,6 +248,11 @@ namespace syle::detail {
             d.managed_translate = &Backend::mmu_managed_translate;
             d.managed_root_token = &Backend::mmu_managed_root_token;
             d.managed_accepts_vcpu = &Backend::mmu_managed_accepts_vcpu;
+            if constexpr (requires(uint32_t slot) {
+                              { Backend::mmu_managed_generation(slot) } noexcept -> std::same_as<uint32_t>;
+                          }) {
+                d.managed_generation = &Backend::mmu_managed_generation;
+            }
             d.managed_close = &Backend::mmu_managed_close;
             d.managed_release = &Backend::mmu_managed_release;
         }

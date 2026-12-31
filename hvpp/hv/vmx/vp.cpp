@@ -1353,6 +1353,11 @@ namespace syle {
             const auto caps = sess.caps.ept;
             if (!sess.ops.invept(sess.ops.context, (caps & invept_single) ? eptp : 0u))
                 return false;
+            if (pcpu_id >= 0) {
+                const uint32_t gen = _ept_link.stage2_generation(eptp);
+                if (gen != 0u)
+                    _ept_link.mark_pcpu_synced(eptp, static_cast<uint32_t>(pcpu_id), gen);
+            }
             if (migration_vpid && !core.transport.invvpid(core.transport.run_ctx, migration_vpid,
                                                           !(caps & invvpid_single)))
                 return false;
@@ -1399,7 +1404,9 @@ namespace syle {
         bool vp::migrate_to(void *raw) noexcept {
             auto &cpu = *static_cast<vp *>(raw);
             auto *core = session::registered(cpu.pcpu_id);
-            if (!core || !cpu.on_bound_core() || !cpu.flush_migration(*core))
+            if (!core || !cpu.on_bound_core() ||
+                (cpu._ept_link.attached() && (cpu._ept_link.quarantined(cpu.eptp) || !cpu._ept_link.ready(cpu.eptp))) ||
+                !cpu.flush_migration(*core))
                 return false;
             auto &sess = *core->transport.session;
             // VMCLEAR saved the entire image. Keep every guest and control
@@ -1419,7 +1426,8 @@ namespace syle {
                 _nested._active_pcpu >= 0 || _nested._sync_failed || _nested._cleared_pa)
                 return hv_status::busy;
             if (quarantined() || !vmcs_pa || vmcs_cleared || pcpu_id < 0 || pcpu_id != owner ||
-                !smp.current_pcpu || smp.current_pcpu(smp.ctx) != 0u)
+                !smp.current_pcpu || smp.current_pcpu(smp.ctx) != 0u ||
+                (_ept_link.attached() && (_ept_link.quarantined(eptp) || !_ept_link.ready(eptp))))
                 return hv_status::invalid_state;
             auto *from = session::registered(pcpu_id);
             auto *to = session::at(target);
@@ -2171,8 +2179,18 @@ namespace syle {
             // entry, including when hardware entry returns before capture.
             if (cpu._nested._active)
                 _nested.invalidate_capture(static_cast<uint32_t>(cpu.pcpu_id));
-            if (!permit.ready())
+            if (permit.quarantined() || !permit.ready())
                 return hv_status::invalid_state;
+            const uint32_t req_gen = permit.stage2_generation();
+            const uint32_t cur_pcpu = static_cast<uint32_t>(cpu.pcpu_id);
+            if (req_gen != 0u && permit.pcpu_synced_generation(cur_pcpu) != req_gen) {
+                if (!sess.ops.invept)
+                    return hv_status::hw_fault;
+                const uint64_t eptp_arg = (sess.caps.ept & invept_single) ? cpu.eptp : 0u;
+                if (!sess.ops.invept(sess.ops.context, eptp_arg))
+                    return hv_status::hw_fault;
+                permit.mark_pcpu_synced(cur_pcpu, req_gen);
+            }
             session::vmcs_ref current{};
             const auto sw_st = cpu.ensure_current_vmcs(*slot, true, &current);
             if (sw_st != hv_status::ok)
