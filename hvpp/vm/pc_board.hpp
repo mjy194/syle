@@ -35,13 +35,19 @@ namespace syle {
 
     // 记录本次板级装配注册的固件桩与只读 ROM 写忽略区间；支持 constinit 零初始化。
     struct pc_firmware_state {
-        bool stubs_registered{};
+        bool port92_registered{};
+        bool cpuhp_registered{};
+        bool tpm_registered{};
         bool rom_write_ignore_registered{};
         uint64_t rom_base{};
         uint64_t rom_size{};
 
+        [[nodiscard]] constexpr bool stubs_registered() const noexcept {
+            return port92_registered && cpuhp_registered && tpm_registered;
+        }
+
         [[nodiscard]] constexpr bool active() const noexcept {
-            return stubs_registered || rom_write_ignore_registered;
+            return port92_registered || cpuhp_registered || tpm_registered || rom_write_ignore_registered;
         }
     };
 
@@ -62,8 +68,9 @@ namespace syle {
         [[nodiscard]] static bool register_firmware(bus &b, uint64_t rom_base, uint64_t rom_size,
                                                     pc_firmware_state &state) noexcept;
 
-        // 逆序注销本次注册的 ROM 写忽略区间与固件桩，并清零 state。
-        static void unregister_firmware(bus &b, pc_firmware_state &state) noexcept;
+        // 逆序注销本次注册的 ROM 写忽略区间与固件桩；仅在对应路由注销成功时清零状态位。
+        // 全部路由完成注销且 state 不再活跃时返回 true，否则 fail-closed 保留未注销项并返回 false。
+        [[nodiscard]] static bool unregister_firmware(bus &b, pc_firmware_state &state) noexcept;
     };
 
 }  // namespace syle

@@ -107,32 +107,54 @@ namespace syle {
                                      pc_firmware_state &state) noexcept {
         if (state.active())
             return false;
-        if (!vm_devices::register_firmware_stubs(b))
+        if (rom_size > 0 && !range_ok(rom_base, rom_size))
             return false;
+        if (!vm_devices::register_port92(b))
+            return false;
+        state.port92_registered = true;
+        if (!vm_devices::register_cpuhp_absent(b)) {
+            (void)unregister_firmware(b, state);
+            return false;
+        }
+        state.cpuhp_registered = true;
+        if (!vm_devices::register_tpm_absent(b)) {
+            (void)unregister_firmware(b, state);
+            return false;
+        }
+        state.tpm_registered = true;
         if (rom_size > 0) {
             if (!vm_devices::register_rom_write_ignore(b, rom_base, rom_size)) {
-                vm_devices::unregister_firmware_stubs(b);
+                (void)unregister_firmware(b, state);
                 return false;
             }
             state.rom_write_ignore_registered = true;
             state.rom_base = rom_base;
             state.rom_size = rom_size;
         }
-        state.stubs_registered = true;
         return true;
     }
 
-    void pc_board::unregister_firmware(bus &b, pc_firmware_state &state) noexcept {
+    bool pc_board::unregister_firmware(bus &b, pc_firmware_state &state) noexcept {
         if (state.rom_write_ignore_registered) {
-            (void)vm_devices::unregister_rom_write_ignore(b, state.rom_base, state.rom_size);
-            state.rom_write_ignore_registered = false;
-            state.rom_base = 0;
-            state.rom_size = 0;
+            if (vm_devices::unregister_rom_write_ignore(b, state.rom_base, state.rom_size)) {
+                state.rom_write_ignore_registered = false;
+                state.rom_base = 0;
+                state.rom_size = 0;
+            }
         }
-        if (state.stubs_registered) {
-            vm_devices::unregister_firmware_stubs(b);
-            state.stubs_registered = false;
+        if (state.tpm_registered) {
+            if (vm_devices::unregister_tpm_absent(b))
+                state.tpm_registered = false;
         }
+        if (state.cpuhp_registered) {
+            if (vm_devices::unregister_cpuhp_absent(b))
+                state.cpuhp_registered = false;
+        }
+        if (state.port92_registered) {
+            if (vm_devices::unregister_port92(b))
+                state.port92_registered = false;
+        }
+        return !state.active();
     }
 
 }  // namespace syle

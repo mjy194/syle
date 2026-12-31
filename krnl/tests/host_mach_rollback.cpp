@@ -63,6 +63,7 @@ namespace {
     struct mock_hv_backend {
         struct cpu_state {};
         static constexpr syle::hv_vendor vendor = syle::hv_vendor::intel_vmx;
+        static inline bool fail_cpu_init{};
 
         static syle::hv_status probe(syle::hv_caps &caps) noexcept {
             caps.phys_addr_bits = 48u;
@@ -123,7 +124,9 @@ namespace {
         }
         static syle::hv_status mmu_managed_release(uint32_t) noexcept { return syle::hv_status::ok; }
 
-        static syle::hv_status cpu_init(cpu_state &, uint32_t, uint64_t) noexcept { return syle::hv_status::ok; }
+        static syle::hv_status cpu_init(cpu_state &, uint32_t, uint64_t) noexcept {
+            return fail_cpu_init ? syle::hv_status::hw_fault : syle::hv_status::ok;
+        }
         static syle::hv_status cpu_destroy(cpu_state &) noexcept { return syle::hv_status::ok; }
         static syle::hv_status cpu_bind(cpu_state &, uint32_t) noexcept { return syle::hv_status::ok; }
         static syle::hv_status cpu_unbind(cpu_state &) noexcept { return syle::hv_status::ok; }
@@ -158,6 +161,7 @@ namespace {
     } g_mem_backend{};
 
     unsigned g_display_clear_calls{};
+    bool g_fail_block_close{};
 
     constexpr guest_backend kStubGuestBackend{
         [](void *, uint64_t) { return 0; },
@@ -184,7 +188,7 @@ namespace krnl::mem {
 
 extern "C" void log_text(const char *) {}
 extern "C" void log_hex(uint64_t) {}
-extern "C" bool host_block_close(struct host_block_binding *) { return true; }
+extern "C" bool host_block_close(struct host_block_binding *) { return !g_fail_block_close; }
 extern "C" bool host_block_bind_or_probe_ata(struct host_block_binding *) { return false; }
 extern "C" bool vrt_init(struct vrt *, struct vro_io, const uint8_t *, size_t) { return false; }
 extern "C" bool vrt_init_rw(struct vrt *, struct vro_io, struct vro_block_ops) { return false; }
@@ -223,7 +227,12 @@ namespace syle::mach::detail_rt {
     bool krnl_is_call_retired(void *, uint32_t, uint64_t) noexcept { return true; }
     bool krnl_host_has_iommu() noexcept { return false; }
     stage2_table_ops stage2_pages::tables() noexcept { return {}; }
-    const dev_ops &krnl_uart_ops() noexcept { static constexpr dev_ops ops{}; return ops; }
+    const dev_ops &krnl_uart_ops() noexcept {
+        static constexpr dev_ops ops{
+            .pio = [](void *, uint16_t, uint8_t, bool, uint64_t &) noexcept { return true; },
+        };
+        return ops;
+    }
     const dev_ops &krnl_pci_cfg_ops() noexcept { static constexpr dev_ops ops{}; return ops; }
     const dev_ops &krnl_pci_cfg_data_ops() noexcept { static constexpr dev_ops ops{}; return ops; }
     const dev_ops &krnl_virtio_blk_ops() noexcept { static constexpr dev_ops ops{}; return ops; }
@@ -438,7 +447,90 @@ int main() {
         assert(!rt.slat_held && !rt.slat_ready && rt.assembly.empty());
     }
 
+    // 4. Full krnl_bridge_assemble -> krnl_bridge_release_all lifecycle:
+    //    flaky bus device blocks teardown & preserves host staged/display state,
+    //    independent host_block_close failure does not block VM/Stage-2/RAM cleanup,
+    //    and recovery allows clean re-assembly.
+    assert(ctrl.group_enable() == 0);
+    {
+        const int64_t h = ctrl.group_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h > 0);
+        g_mmu = {};
+        g_mem_backend = {};
+        g_display_clear_calls = 0u;
+        g_fail_block_close = false;
+        mock_hv_backend::fail_cpu_init = false;
+
+        assert(syle::mach::krnl_bridge_assemble(&rt, 4096u * 4u, 1u, syle::mach::acpi::min));
+        assert(!rt.assembly.empty() && rt.assembly.close_devs_on_teardown && rt.assembly.firmware.active());
+        assert(rt.uart_registered && rt.pc_fw_registered && rt.vcpu_count == 1u && rt.hwcpu_count == 1u);
+        assert(rt.slat_held && rt.slat_ready && rt.manager->memory() != nullptr);
+
+        struct flaky_dev {
+            bool fail_close{true};
+            unsigned closes{};
+        } fdev{};
+        syle::dev_ops fops{};
+        fops.try_close = [](void *c) noexcept -> bool {
+            auto &d = *static_cast<flaky_dev *>(c);
+            ++d.closes;
+            return !d.fail_close;
+        };
+        assert(rt.manager->guest_vm().dev_bus().register_device(&fdev, &fops));
+        rt.fw_cfg_stage_active = true;
+        rt.ramfb_active = true;
+        rt.ramfb_addr = UINT64_C(0xbeef0000);
+
+        // Bus close failure must preserve host staged/display state and block Stage-2 close & RAM free.
+        assert(!syle::mach::krnl_bridge_release_all(&rt));
+        assert(fdev.closes == 1u && rt.vcpu_count == 0u && rt.hwcpu_count == 0u);
+        assert(rt.assembly.close_devs_on_teardown && !rt.assembly.empty());
+        assert(rt.fw_cfg_stage_active && rt.ramfb_active && rt.ramfb_addr == UINT64_C(0xbeef0000));
+        assert(g_display_clear_calls == 0u && rt.slat_held && g_mem_backend.free_calls == 0u);
+
+        // Unblock bus device while independent host_block_close fails:
+        // VM/bus/Stage-2/RAM cleanup must complete while release_all still returns false.
+        fdev.fail_close = false;
+        g_fail_block_close = true;
+        assert(!syle::mach::krnl_bridge_release_all(&rt));
+        assert(fdev.closes == 2u && rt.assembly.empty());
+        assert(!rt.uart_registered && !rt.pc_fw_registered && !rt.fw_cfg_stage_active && !rt.ramfb_active);
+        assert(g_display_clear_calls == 1u);
+        assert(!rt.slat_held && !rt.slat_ready && rt.manager->memory() == nullptr);
+        assert(g_mem_backend.free_calls == 1u && !rt.manager->has_retained_mem());
+
+        // Retry after host_block_close recovers succeeds and allows clean re-assembly.
+        g_fail_block_close = false;
+        assert(syle::mach::krnl_bridge_release_all(&rt));
+        assert(ctrl.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h), 0u) == 0);
+
+        const int64_t h2 = ctrl.group_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h2 > 0);
+        assert(syle::mach::krnl_bridge_assemble(&rt, 4096u * 4u, 1u, syle::mach::acpi::min));
+        assert(syle::mach::krnl_bridge_release_all(&rt));
+        assert(ctrl.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h2), 0u) == 0);
+        assert(rt.assembly.empty() && !rt.slat_held && !rt.slat_ready && !rt.manager->has_retained_mem());
+    }
+
+    // 5. Mid-assembly rollback after rt.manager->assemble() succeeds (create_vp failure):
+    //    must tear down assembly receipt, firmware stubs, host devices, Stage-2, and RAM cleanly.
+    {
+        const int64_t h3 = ctrl.group_call(SYLE_GUEST_CREATE, 0u, SYLE_GUEST_BOOT_PROFILE);
+        assert(h3 > 0);
+        g_mmu = {};
+        g_mem_backend = {};
+        mock_hv_backend::fail_cpu_init = true;
+        assert(!syle::mach::krnl_bridge_assemble(&rt, 4096u * 4u, 1u, syle::mach::acpi::min));
+        mock_hv_backend::fail_cpu_init = false;
+        assert(ctrl.group_call(SYLE_GUEST_DESTROY, static_cast<uint64_t>(h3), 0u) == 0);
+        assert(rt.assembly.empty() && !rt.uart_registered && !rt.pc_fw_registered);
+        assert(rt.vcpu_count == 0u && rt.hwcpu_count == 0u);
+        assert(!rt.slat_held && !rt.slat_ready && rt.manager->memory() == nullptr);
+        assert(rt.manager->bus_devs().empty() && g_mem_backend.free_calls == 1u && !rt.manager->has_retained_mem());
+    }
+
+    assert(ctrl.group_disable() == 0);
     assert(slot->arch().shutdown_backend() == syle::hv_status::ok);
-    std::puts("host_mach_rollback (low_grant rollback + bus quarantine + unmap->try_close cutover): PASS");
+    std::puts("host_mach_rollback (low_grant rollback + bus quarantine + unmap->try_close + full lifecycle): PASS");
     return 0;
 }

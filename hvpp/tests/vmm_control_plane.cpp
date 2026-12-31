@@ -7,9 +7,11 @@
 #include <limits.h>
 #include <sys/wait.h>
 #include <thread>
+#include <type_traits>
 #include <unistd.h>
 
 #include "../hv/mmu.hpp"
+#include "../vm/devices/fw_devs.hpp"
 #include "../vmm/admit.hpp"
 #include "../vmm/assembly.hpp"
 #include "../vmm/mgr.hpp"
@@ -856,6 +858,52 @@ namespace {
         assert(rec2.empty() && mmu2.closed && mm.active_count(8u) == 0u && !mm.has_retained(8u));
         assert(guest2.unbind_memory());
         mm.close_space(mmu2.policy_epoch);
+
+        // 3. pc_board 固件登记局部失败回滚 + 注销 fail-closed 与 VMM 回执清理完成条件一致。
+        {
+            syle::bus b{};
+            syle::dev_ops blocker_ops{};
+            blocker_ops.mmio = [](void *, uint64_t, uint8_t, bool, uint64_t &) noexcept { return true; };
+            assert(b.register_mmio(UINT64_C(0xfffff000), 4096u, &tag, &blocker_ops));
+            syle::pc_firmware_state fw_st{};
+            assert(!syle::pc_board::register_firmware(b, UINT64_C(0xfffff000), 4096u, fw_st));
+            assert(!fw_st.active());
+            assert(b.pio_count() == 0u && b.mmio_count() == 1u);
+            assert(b.unregister_mmio(UINT64_C(0xfffff000), 4096u, &tag));
+            assert(b.empty());
+
+            // 固件注销未完成时，try_teardown 必须 fail-closed 保留回执并阻断 Stage-2 关闭与物理内存释放。
+            stub_mmu mmu3{};
+            mmu3.policy_mm = &mm;
+            mmu3.policy_epoch = mm.open_space(9u);
+            assert(mmu3.policy_epoch != 0u);
+            syle::vm guest3{};
+            syle::domain::slat_view stage2_3(syle::hv_mmu(&mmu3, &mmu_ops));
+            int tag3 = 3;
+            assert(guest3.bind_memory(stage2_3, &tag3));
+            copy_log = {};
+            const unsigned frees_before = mem_b.free_calls;
+            vmm::assembly_receipt rec3{};
+            vmm::assembly_cfg cfg3 = cfg;
+            cfg3.pci_pt = false;
+            cfg3.pt_bdfs = nullptr;
+            cfg3.pt_count = 0;
+            assert(vmm::vm_assembly::assemble(cfg3, mm, dm, guest3, 9u, rec3));
+            assert(rec3.firmware.stubs_registered() && rec3.firmware.rom_write_ignore_registered);
+            // 模拟外部移除 ROM 写忽略路由导致固件状态与总线不一致。
+            assert(syle::vm_devices::unregister_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
+            assert(!vmm::vm_assembly::try_teardown(mm, dm, guest3, rec3));
+            assert(!rec3.empty() && rec3.firmware.active() && rec3.firmware.rom_write_ignore_registered);
+            assert(rec3.close_devs_on_teardown && !mmu3.closed && mmu3.closes == 0u);
+            assert(mem_b.free_calls == frees_before && mm.active_count(9u) == 4u);
+            // 恢复 ROM 写忽略路由后重试拆卸，固件状态、总线、Stage-2 与内存全部干净清理。
+            assert(syle::vm_devices::register_rom_write_ignore(guest3.devs(), rec3.fw_gpa, rec3.fw_sz));
+            assert(vmm::vm_assembly::try_teardown(mm, dm, guest3, rec3));
+            assert(rec3.empty() && !rec3.firmware.active() && mmu3.closed);
+            assert(mem_b.free_calls == frees_before + 4u && mm.active_count(9u) == 0u && !mm.has_retained(9u));
+            assert(guest3.unbind_memory());
+            mm.close_space(mmu3.policy_epoch);
+        }
     }
 
     void test_group_register_service_concurrency() {
@@ -1058,7 +1106,11 @@ namespace {
             assert(dm.assign(1u, d.bdf, g));
         });
 
-        // 5. vmm::assembly_receipt: empty succeeds; non-empty traps.
+        // 5. vmm::assembly_receipt: exclusive ownership; empty succeeds; non-empty (including new fields) traps.
+        static_assert(!std::is_copy_constructible_v<vmm::assembly_receipt>);
+        static_assert(!std::is_copy_assignable_v<vmm::assembly_receipt>);
+        static_assert(!std::is_move_constructible_v<vmm::assembly_receipt>);
+        static_assert(!std::is_move_assignable_v<vmm::assembly_receipt>);
         {
             vmm::assembly_receipt r{};
             assert(r.empty());
@@ -1066,6 +1118,21 @@ namespace {
         expect_trap([] {
             vmm::assembly_receipt r{};
             r.vm_id = 1u;
+            assert(!r.empty());
+        });
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.vars_authorized = true;
+            assert(!r.empty());
+        });
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.firmware.rom_write_ignore_registered = true;
+            assert(!r.empty());
+        });
+        expect_trap([] {
+            vmm::assembly_receipt r{};
+            r.close_devs_on_teardown = true;
             assert(!r.empty());
         });
 

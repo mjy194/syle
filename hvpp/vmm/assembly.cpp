@@ -38,8 +38,8 @@ namespace vmm {
         bool rollback_partial(quota &mm, admit &dm, syle::vm &dst, assembly_receipt &r) noexcept {
             bool clean = true;
             // 仅撤销本次失败装配注册的板级固件，不触碰调用前已存在的总线路由。
-            if (r.firmware.active())
-                syle::pc_board::unregister_firmware(dst.devs(), r.firmware);
+            if (r.firmware.active() && !syle::pc_board::unregister_firmware(dst.devs(), r.firmware))
+                clean = false;
 
             // 1. DMA-before-release：优先吊销全部直通设备。
             for (unsigned i = 0; i < r.pt_count; ++i) {
@@ -67,35 +67,24 @@ namespace vmm {
             if (dm.assigned_count(r.vm_id) != 0 || dm.has_retained(r.vm_id))
                 clean = false;
 
-            // 2. 仅在全部 DMA 设备吊销完成后解除 Stage-2 映射。
+            // 2. 仅在全部 DMA 设备吊销完成后解除 Stage-2 映射；首次 unmap 失败即停止继续分段 unmap。
             bool mmu_safe = (dm.assigned_count(r.vm_id) == 0) && !dm.has_retained(r.vm_id);
             if (mmu_safe) {
                 if (auto *mem = dst.memory()) {
-                    if (r.vars_mapped) {
-                        if (!mem->unmap(r.vars_gpa))
-                            mmu_safe = false;
-                        else
-                            r.vars_mapped = false;
-                    }
-                    if (r.fw_mapped) {
-                        if (!mem->unmap(r.fw_gpa))
-                            mmu_safe = false;
-                        else
-                            r.fw_mapped = false;
-                    }
-                    if (r.high_mapped) {
-                        if (!mem->unmap(r.high_ram_base))
-                            mmu_safe = false;
-                        else
-                            r.high_mapped = false;
-                    }
-                    if (r.low_mapped) {
-                        if (!mem->unmap(0))
-                            mmu_safe = false;
-                        else
-                            r.low_mapped = false;
-                    }
-                    if (mem->failed())
+                    bool unmap_failed = mem->failed();
+                    auto unmap_segment = [&](uint64_t gpa, bool &mapped) noexcept {
+                        if (!unmap_failed && mapped) {
+                            if (mem->unmap(gpa))
+                                mapped = false;
+                            else
+                                unmap_failed = true;
+                        }
+                    };
+                    unmap_segment(r.vars_gpa, r.vars_mapped);
+                    unmap_segment(r.fw_gpa, r.fw_mapped);
+                    unmap_segment(r.high_ram_base, r.high_mapped);
+                    unmap_segment(0u, r.low_mapped);
+                    if (unmap_failed || mem->failed())
                         mmu_safe = false;
                 } else if (r.vars_mapped || r.fw_mapped || r.high_mapped || r.low_mapped) {
                     mmu_safe = false;
@@ -240,11 +229,14 @@ namespace vmm {
             return true;
 
         bool clean = true;
-        if (receipt.firmware.active())
-            syle::pc_board::unregister_firmware(dst.devs(), receipt.firmware);
+        bool fw_cleared = true;
+        if (receipt.firmware.active() && !syle::pc_board::unregister_firmware(dst.devs(), receipt.firmware)) {
+            fw_cleared = false;
+            clean = false;
+        }
 
-        bool devs_closed = true;
-        if (receipt.close_devs_on_teardown) {
+        bool devs_closed = fw_cleared;
+        if (fw_cleared && receipt.close_devs_on_teardown) {
             if (dst.devs().try_close_all()) {
                 receipt.close_devs_on_teardown = false;
             } else {
@@ -320,10 +312,15 @@ namespace vmm {
                         authorized = false;
                 }
                 if (grant.id != 0) {
-                    if (mm.try_free(receipt.vm_id, grant))
+                    if (mm.try_free(receipt.vm_id, grant)) {
                         authorized = false;
-                    else
+                    } else {
+                        if (grant.id == 0)
+                            authorized = false;
                         clean = false;
+                    }
+                } else if (authorized) {
+                    authorized = false;
                 }
             };
             release_segment(receipt.vars_grant, receipt.vars_gpa, receipt.vars_authorized);

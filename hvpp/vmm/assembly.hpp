@@ -79,6 +79,7 @@ namespace vmm {
         [[nodiscard]] constexpr bool empty() const noexcept {
             return !vm_id && !low_authorized && !high_authorized && !fw_authorized && !vars_authorized &&
                    !low_mapped && !high_mapped && !fw_mapped && !vars_mapped && !firmware.active() &&
+                   !close_devs_on_teardown &&
                    low_grant.id == 0 && high_grant.id == 0 && fw_grant.id == 0 && vars_grant.id == 0 &&
                    pt_count == 0;
         }

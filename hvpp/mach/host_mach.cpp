@@ -325,36 +325,40 @@ namespace syle::mach {
             // its routes. Otherwise reset() refuses and the next CREATE fails.
             if (rt.pc_fw_registered)
                 rt.pc_fw.unregister_from(rt.manager->bus_devs());
-            if (!host_block_close(&rt.boot_store))
-                ok = false;
 
             const bool had_host_devs = rt.uart_registered || rt.pc_fw_registered || rt.fw_cfg_registered ||
                                        rt.virtio_disk_registered || rt.pci_cfg_registered ||
                                        rt.display_mmio_registered;
-            bool bus_closed = true;
-            if (!rt.assembly.empty()) {
-                if (!rt.manager->try_teardown(rt.assembly))
+            const bool assembly_closes_bus = !rt.assembly.empty() && rt.assembly.close_devs_on_teardown;
+            bool host_bus_closed = true;
+            if (had_host_devs && !assembly_closes_bus) {
+                if (!rt.manager->bus_devs().try_close_all()) {
+                    host_bus_closed = false;
                     ok = false;
-                bus_closed = rt.assembly.empty() || !rt.assembly.close_devs_on_teardown;
-            } else {
-                if (had_host_devs) {
-                    if (!rt.manager->bus_devs().try_close_all()) {
-                        bus_closed = false;
-                        ok = false;
-                    }
-                }
-                if (bus_closed) {
-                    if (auto *mem = rt.manager->memory()) {
-                        if (!mem->closed() && !mem->try_close())
-                            ok = false;
-                    }
                 }
             }
-            if (bus_closed)
+            if (!rt.assembly.empty()) {
+                if (host_bus_closed) {
+                    if (!rt.manager->try_teardown(rt.assembly))
+                        ok = false;
+                    if (assembly_closes_bus && rt.assembly.close_devs_on_teardown)
+                        host_bus_closed = false;
+                }
+            } else if (host_bus_closed) {
+                if (auto *mem = rt.manager->memory()) {
+                    if (!mem->closed() && !mem->try_close())
+                        ok = false;
+                }
+            }
+            if (host_bus_closed)
                 clear_host_dev_flags();
 
+            // Independent host resource cleanup: never blocks VM/Stage-2 teardown, but gates overall ok.
+            if (!host_block_close(&rt.boot_store))
+                ok = false;
+
             const bool mem_closed = !rt.manager->memory() || rt.manager->memory()->closed();
-            if (bus_closed && mem_closed) {
+            if (host_bus_closed && mem_closed) {
                 bool detached = true;
                 if (rt.manager->memory()) {
                     detached = rt.manager->detach_memory(&rt);
